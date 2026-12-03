@@ -31,7 +31,8 @@
 //! - **Disconnects** — when the host loses a client (EOF, socket error or read timeout) it
 //!   stops waiting for it and adds `Dropped(army)` to that turn's bundle; every remaining peer
 //!   hands the army to a deterministic [`ScriptedAi`] at that turn, so the match continues
-//!   with identical state everywhere. Losing the host (the relay) ends the match.
+//!   with identical state everywhere. Phase 65: losing the host (the relay) migrates the
+//!   relay to the lowest remaining player ([`MigratingClient`], `net_migrate.rs`).
 //! - **Desync dumps** — on a hash mismatch peers stop simulating, exchange their state
 //!   summaries for a few null turns and write `desyncs/<timestamp>-army<N>/` (replay of every
 //!   executed command + per-peer summaries), see [`write_desync_dump`].
@@ -47,12 +48,20 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::play::PlaySession;
-use crate::replay::{
-    decode_command, encode_command, read_i64, read_str, read_u32, read_u64, read_u8, write_str,
-};
+use crate::replay::{decode_command, encode_command, read_i64, read_str, read_u8, read_u32, read_u64, write_str};
 use crate::skirmish::{ArmyId, ArmySetup, Command, Skirmish};
 use crate::skirmish_ai::ScriptedAi;
 use crate::udp_transport::{NetemConfig, NetemStats, ROLE_HOST, UdpChannel, UdpMux};
+
+mod broadcast;
+mod rejoin;
+pub use broadcast::{Broadcaster, Broadcasting, DEFAULT_BROADCAST_DELAY, RelayObserver, run_watch_headless};
+pub(crate) use rejoin::ConnRoute;
+pub use rejoin::{LinkStatus, Reconnect, RejoinSources, RejoiningClient};
+/// Phase 65 host migration (child module so it can reuse the private framing and codecs).
+#[path = "net_migrate.rs"]
+mod migrate;
+pub use migrate::{MigratingClient, MigrationConfig};
 
 pub const TURN_TICKS: u64 = 3;
 /// Turns between collecting a command and executing it (latency hiding).
@@ -81,18 +90,48 @@ const ADAPTIVE_DOWN_HYSTERESIS: u8 = 2;
 /// transfer, `NetControl::Rejoined`).
 /// v16 (Phase 51): automatic lobby/handshake mod sync with hash verification.
 /// v17: both of the above (Phase 45 rejoin + Phase 51 mod sync).
-pub const PROTOCOL_VERSION: u32 = 17;
+/// v18 (Phase 59): sim rules v11 (air speeds, acceleration, turn rates & flight model).
+/// v19 (Phase 65): host migration (`NetControl::MigrateAddr`, migration hello / resume frames).
+/// v20 (Phase 70): co-op campaign — handshake carries the mission script; sim rules v13
+/// (`Command::GiveUnits`, up to 16 armies).
+/// v21 (Phase 79): handshake carries the AI profiles digest (`skirmish_ai::profiles_digest`);
+/// every peer runs the AI slots, so peers whose (self-play tuned) profiles differ are refused.
+/// v22 (Phase 85): lobby wire only — `Hello` v2 (install id + password), vote requests, lobby
+/// state with per-peer moderation / rating / votes and the mod vote pool. The lockstep
+/// handshake and turn stream are unchanged.
+/// v23 (Phase 88): the handshake carries the map's content hash; the sync request asks for the
+/// map too and the host streams it as a `FARMP1` bundle (chunk index [`MAP_CHUNK_INDEX`]).
+/// Lobby state: map hash / size, the host's map vote pool, per-peer map status.
+/// v24 (Phase 89): `Command::Teleport` (command tag 31); sim rules v16.
+/// v25 (Phase 122): the handshake ends with a faction table naming every non-FA faction an
+/// army plays (wire id, stable key, content hash); FA factions keep ids 0..4 and are not
+/// listed. Lobby slot faction indices cover mod factions after the FA four.
+/// v26 (Phase 103): the handshake carries the game options (victory condition, unit cap,
+/// share condition) and the game mode source; the lobby state carries the options and the
+/// mode id / name. Sim rules v19.
+/// v27 (Phase 99): custom-map `_script.lua` compatibility subset (sandboxed deterministic
+/// Lua VM stepped inside the sim tick; `map_hash` already covers map scripts and modules).
+/// Sim rules v22.
+/// v28 (Phase 124): `Command::Mutate` (command tag 32); sim rules v23 (faction layers).
+/// v29 (Phase 125): `Command::Deploy`, `SwapHardpoint`, `ScrapUnit` (tags 33–35); sim rules v24 (salvage economy).
+/// v30 (Phase 126): `Command::GateTransit` (tag 36) and `Command::TetherNode` (tag 37); sim rules v25.
+pub const PROTOCOL_VERSION: u32 = 30;
 /// The host's army (star-topology relay); only it may change the game speed.
 pub const HOST_ARMY: ArmyId = 0;
 /// Sender id of host-generated control messages (`Dropped`).
 pub const SYSTEM_SENDER: ArmyId = 255;
 /// Synchronized pauses each player may request per match.
 pub const MAX_PAUSES_PER_PLAYER: u8 = 3;
+/// Phase 91: per-tick hashes kept for desync dumps (≈ 1.8 h of game time, 1 MiB).
+pub const HASH_TRAIL_TICKS: usize = 1 << 16;
+
 /// Null turns exchanged after a desync (beyond the input delay) to collect peer summaries.
 const DESYNC_EXTRA_TURNS: u64 = 3;
 const MAX_CONTROLS: usize = 1024;
 const MAX_FRAME_BYTES: usize = 2 * 1024 * 1024;
 const MOD_CHUNK_BYTES: usize = 512 * 1024;
+/// Phase 88: chunk index of the map bundle in the handshake sync stream (mods use 0..n).
+const MAP_CHUNK_INDEX: u32 = u32::MAX;
 const NET_TIMEOUT: Duration = Duration::from_secs(60);
 const HISTORY_TURNS: usize = 4;
 const MSG_HANDSHAKE: u8 = 1;
@@ -131,6 +170,46 @@ pub struct Handshake {
     pub join_turn: u64,
     /// Phase 24/51: host-authoritative enabled mod identities (synced automatically in v16).
     pub mods: Vec<crate::mods::ModIdentity>,
+    /// Phase 70: mission script of a co-op operation (with its `difficulty` / `coop` lines);
+    /// every peer installs it into the tick-0 world. `None` = skirmish.
+    pub mission: Option<String>,
+    /// Phase 88: content hash of the map folder ([`crate::map_pack`]); 0 = not identified
+    /// (peers load the map by id, nothing is synced).
+    pub map_hash: u64,
+    /// Phase 122: every non-FA faction an army plays (wire id >= 4, key, content hash);
+    /// peers whose catalog has a different faction there refuse the match.
+    pub factions: Vec<crate::faction::FactionWire>,
+    /// Phase 88, not on the wire: this peer's folder of the map — the host's source for map
+    /// sync, the client's local copy (found or downloaded) after the handshake.
+    pub map_dir: Option<PathBuf>,
+    /// Phase 103: host-authoritative game options (victory, unit cap, share condition).
+    pub options: crate::skirmish::GameOptions,
+    /// Phase 103: game mode source with rules (KOTH / survival / mod modes); `setups` already
+    /// include its wave army.
+    pub game_mode: Option<String>,
+}
+
+impl Handshake {
+    /// Phase 122: lists the non-FA factions of `setups` from the host's `catalog`.
+    pub fn with_factions(mut self, catalog: &crate::skirmish::Catalog) -> Self {
+        self.factions = crate::faction::catalog_wire_entries(catalog, self.setups.iter().map(|s| s.faction));
+        self
+    }
+
+    /// Phase 88: identifies the match map by `files`' folder (content hash + source folder).
+    pub fn with_map_files(mut self, files: &crate::scenario::MapFiles) -> Result<Self, String> {
+        self.map_hash = crate::map_pack::hash_map_dir(&files.dir)?.hash;
+        self.map_dir = Some(files.dir.clone());
+        Ok(self)
+    }
+
+    /// Phase 88: the map identity (`None` when the host did not identify it).
+    pub fn map_identity(&self) -> Option<crate::map_pack::MapIdentity> {
+        (self.map_hash != 0).then(|| crate::map_pack::MapIdentity {
+            id: crate::map_pack::base_id(&self.map_id).to_string(),
+            hash: self.map_hash,
+        })
+    }
 }
 
 /// Phase 38: first army id given to live observers (they send empty turns, so their
@@ -185,6 +264,9 @@ pub enum NetControl {
     /// Phase 45, host-generated ([`SYSTEM_SENDER`]): the dropped `army`'s player rejoined; the
     /// takeover AI hands control back at the start of `turn` (its packets count from then).
     Rejoined { army: ArmyId, turn: u64 },
+    /// Phase 65: the sender's host-migration listener (UI-only for the sim; every peer keeps
+    /// the latest address per army so it can reach the next host if the relay drops).
+    MigrateAddr(SocketAddr),
 }
 
 impl NetControl {
@@ -229,6 +311,10 @@ fn encode_control(out: &mut Vec<u8>, c: &NetControl) {
             out.push(*army);
             out.extend_from_slice(&turn.to_le_bytes());
         }
+        NetControl::MigrateAddr(addr) => {
+            out.push(8);
+            crate::rendezvous::write_addr(out, *addr);
+        }
     }
 }
 
@@ -253,6 +339,7 @@ fn decode_control(data: &[u8], pos: &mut usize) -> Result<NetControl, String> {
         }),
         6 => Ok(NetControl::InputDelay(read_u8(data, pos)?)),
         7 => Ok(NetControl::Rejoined { army: read_u8(data, pos)?, turn: read_u64(data, pos)? }),
+        8 => Ok(NetControl::MigrateAddr(crate::rendezvous::read_addr(data, pos)?)),
         t => Err(format!("unknown net control tag {t}")),
     }
 }
@@ -272,29 +359,32 @@ fn write_frame(stream: &mut TcpStream, payload: &[u8]) -> Result<(), String> {
     let mut buf = Vec::with_capacity(4 + payload.len());
     buf.extend_from_slice(&len.to_le_bytes());
     buf.extend_from_slice(payload);
-    stream
-        .write_all(&buf)
-        .map_err(|e| format!("net write: {e}"))?;
+    stream.write_all(&buf).map_err(|e| format!("net write: {e}"))?;
     stream.flush().map_err(|e| format!("net flush: {e}"))
 }
 
-fn read_frame(stream: &mut TcpStream) -> Result<Vec<u8>, String> {
+fn read_frame(stream: &mut impl Read) -> Result<Vec<u8>, String> {
     let mut len_buf = [0u8; 4];
-    stream
-        .read_exact(&mut len_buf)
-        .map_err(|e| format!("net read len: {e}"))?;
+    stream.read_exact(&mut len_buf).map_err(|e| format!("net read len: {e}"))?;
     let len = u32::from_le_bytes(len_buf) as usize;
     if len == 0 || len > MAX_FRAME_BYTES {
         return Err(format!("invalid net frame length {len}"));
     }
-    let mut buf = vec![0u8; len];
-    stream
-        .read_exact(&mut buf)
-        .map_err(|e| format!("net read payload: {e}"))?;
+    read_payload(stream, len).map_err(|e| format!("net read payload: {e}"))
+}
+
+/// Phase 95: reads exactly `len` bytes, growing the buffer as data arrives (a peer that
+/// announces a large frame and sends nothing costs no up-front allocation).
+pub(crate) fn read_payload(stream: &mut impl Read, len: usize) -> std::io::Result<Vec<u8>> {
+    let mut buf = Vec::with_capacity(len.min(64 * 1024));
+    stream.take(len as u64).read_to_end(&mut buf)?;
+    if buf.len() != len {
+        return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "frame truncated"));
+    }
     Ok(buf)
 }
 
-fn encode_handshake(h: &Handshake) -> Vec<u8> {
+pub(crate) fn encode_handshake(h: &Handshake) -> Vec<u8> {
     let mut out = Vec::with_capacity(160);
     out.push(MSG_HANDSHAKE);
     out.extend_from_slice(&PROTOCOL_VERSION.to_le_bytes());
@@ -317,19 +407,42 @@ fn encode_handshake(h: &Handshake) -> Vec<u8> {
     crate::mods::encode_identities(&mut out, &h.mods);
     // Protocol v17 (Phase 45): first turn the receiver submits packets for.
     out.extend_from_slice(&h.join_turn.to_le_bytes());
+    // Protocol v20 (Phase 70): co-op mission script.
+    match &h.mission {
+        Some(src) => {
+            out.push(1);
+            write_str(&mut out, src);
+        }
+        None => out.push(0),
+    }
+    // Protocol v21 (Phase 79): AI profile data every peer's AI slots must share.
+    out.extend_from_slice(&crate::skirmish_ai::profiles_digest().to_le_bytes());
+    // Protocol v23 (Phase 88): map content hash (0 = load by id, no map sync).
+    out.extend_from_slice(&h.map_hash.to_le_bytes());
+    // Protocol v25 (Phase 122): non-FA faction table.
+    crate::faction::encode_wire(&mut out, &h.factions);
+    // Protocol v26 (Phase 103): game options and mode.
+    out.push(h.options.victory.code());
+    out.extend_from_slice(&h.options.unit_cap.to_le_bytes());
+    out.push(h.options.share.code());
+    match &h.game_mode {
+        Some(src) => {
+            out.push(1);
+            write_str(&mut out, src);
+        }
+        None => out.push(0),
+    }
     out
 }
 
-fn decode_handshake(data: &[u8]) -> Result<Handshake, String> {
+pub(crate) fn decode_handshake(data: &[u8]) -> Result<Handshake, String> {
     let mut pos = 0;
     if read_u8(data, &mut pos)? != MSG_HANDSHAKE {
         return Err("expected handshake message".to_string());
     }
     let version = read_u32(data, &mut pos)?;
     if version != PROTOCOL_VERSION {
-        return Err(format!(
-            "lockstep protocol mismatch: host v{version}, local v{PROTOCOL_VERSION}"
-        ));
+        return Err(format!("lockstep protocol mismatch: host v{version}, local v{PROTOCOL_VERSION}"));
     }
     let map_id = read_str(data, &mut pos)?;
     let seed = read_u64(data, &mut pos)?;
@@ -339,8 +452,8 @@ fn decode_handshake(data: &[u8]) -> Result<Handshake, String> {
     let player_count = read_u8(data, &mut pos)? as usize;
     let assigned_army = read_u8(data, &mut pos)?;
     let n = read_u32(data, &mut pos)? as usize;
-    if n > 16 {
-        return Err(format!("handshake lists {n} armies (max 16)"));
+    if n > crate::skirmish::MAX_ARMIES {
+        return Err(format!("handshake lists {n} armies (max {})", crate::skirmish::MAX_ARMIES));
     }
     let mut setups = Vec::with_capacity(n);
     for _ in 0..n {
@@ -349,22 +462,44 @@ fn decode_handshake(data: &[u8]) -> Result<Handshake, String> {
         let x = read_i64(data, &mut pos)?;
         let y = read_i64(data, &mut pos)?;
         let team = read_u8(data, &mut pos)?;
-        setups.push(ArmySetup {
-            name,
-            faction,
-            start: (x, y),
-            team,
-        });
+        setups.push(ArmySetup { name, faction, start: (x, y), team });
     }
     let mods = crate::mods::decode_identities(data, &mut pos)?;
     let join_turn = read_u64(data, &mut pos)?;
-    if player_count < 2 || player_count > setups.len() {
+    let mission = match read_u8(data, &mut pos)? {
+        0 => None,
+        _ => Some(read_str(data, &mut pos)?),
+    };
+    let ai_digest = read_u64(data, &mut pos)?;
+    if ai_digest != crate::skirmish_ai::profiles_digest() {
         return Err(format!(
-            "handshake player_count {player_count} invalid for {} armies",
-            setups.len()
+            "AI profile mismatch: host {ai_digest:016x}, local {:016x} (different data/ai/hard.profile)",
+            crate::skirmish_ai::profiles_digest()
         ));
     }
+    let map_hash = read_u64(data, &mut pos)?;
+    let factions = crate::faction::decode_wire(data, &mut pos)?;
+    let vc = read_u8(data, &mut pos)?;
+    let victory =
+        crate::skirmish::VictoryCondition::from_code(vc).ok_or_else(|| format!("unknown victory condition {vc}"))?;
+    let unit_cap = read_u32(data, &mut pos)?;
+    let sc = read_u8(data, &mut pos)?;
+    let share =
+        crate::skirmish::ShareCondition::from_code(sc).ok_or_else(|| format!("unknown share condition {sc}"))?;
+    let options = crate::skirmish::GameOptions { victory, unit_cap, share };
+    let game_mode = match read_u8(data, &mut pos)? {
+        0 => None,
+        _ => Some(read_str(data, &mut pos)?),
+    };
+    if player_count < 2 || player_count > setups.len() {
+        return Err(format!("handshake player_count {player_count} invalid for {} armies", setups.len()));
+    }
     Ok(Handshake {
+        factions,
+        map_hash,
+        map_dir: None,
+        options,
+        game_mode,
         observers: 0,
         join_turn,
         map_id,
@@ -376,6 +511,7 @@ fn decode_handshake(data: &[u8]) -> Result<Handshake, String> {
         tick_limit,
         assigned_army,
         mods,
+        mission,
     })
 }
 
@@ -383,17 +519,20 @@ fn decode_handshake(data: &[u8]) -> Result<Handshake, String> {
 // Phase 51: Handshake mod sync wire codecs & transfer
 // ---------------------------------------------------------------------------
 
-fn encode_mod_sync_req(indices: &[u32]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(5 + indices.len() * 4);
+fn encode_mod_sync_req(indices: &[u32], want_map: bool) -> Vec<u8> {
+    let mut out = Vec::with_capacity(6 + indices.len() * 4);
     out.push(MSG_MOD_SYNC_REQ);
     out.extend_from_slice(&(indices.len() as u32).to_le_bytes());
     for &i in indices {
         out.extend_from_slice(&i.to_le_bytes());
     }
+    // Protocol v23 (Phase 88): the peer lacks the map and asks for it too.
+    out.push(u8::from(want_map));
     out
 }
 
-fn decode_mod_sync_req(data: &[u8]) -> Result<Vec<u32>, String> {
+/// `(missing mod indices, wants the map)`.
+fn decode_mod_sync_req(data: &[u8]) -> Result<(Vec<u32>, bool), String> {
     let mut pos = 0;
     if read_u8(data, &mut pos)? != MSG_MOD_SYNC_REQ {
         return Err("expected mod sync request message".to_string());
@@ -406,10 +545,11 @@ fn decode_mod_sync_req(data: &[u8]) -> Result<Vec<u32>, String> {
     for _ in 0..n {
         out.push(read_u32(data, &mut pos)?);
     }
+    let want_map = read_u8(data, &mut pos)? != 0;
     if pos != data.len() {
         return Err(format!("mod sync request has {} trailing bytes", data.len() - pos));
     }
-    Ok(out)
+    Ok((out, want_map))
 }
 
 fn encode_mod_chunk(mod_idx: u32, total_len: u32, offset: u32, chunk: &[u8]) -> Vec<u8> {
@@ -456,7 +596,8 @@ fn decode_mod_sync_ack(data: &[u8]) -> Result<Result<(), String>, String> {
 
 /// Host side of the v16 handshake: sends `Handshake` (carrying `host_mods` identities),
 /// reads the peer's missing-mod request, streams each requested bundle in 512 KiB chunks,
-/// and waits for the peer's verified acknowledgement.
+/// and waits for the peer's verified acknowledgement. Phase 88: a peer without the map gets
+/// the map folder of `hs.map_dir` the same way (chunk index [`MAP_CHUNK_INDEX`]).
 fn host_send_handshake_and_sync(
     stream: &mut PeerStream,
     hs: &Handshake,
@@ -466,8 +607,8 @@ fn host_send_handshake_and_sync(
     client_hs.mods = host_mods.iter().map(crate::mods::Mod::identity).collect();
     stream.write_frame(&encode_handshake(&client_hs))?;
     let req_raw = stream.read_frame().map_err(|e| format!("mod sync request read failed: {e}"))?;
-    let missing = decode_mod_sync_req(&req_raw)?;
-    if missing.is_empty() {
+    let (missing, want_map) = decode_mod_sync_req(&req_raw)?;
+    if missing.is_empty() && !want_map {
         return Ok(());
     }
     let mut sent = vec![false; host_mods.len()];
@@ -481,13 +622,18 @@ fn host_send_handshake_and_sync(
         }
         sent[i] = true;
         let bundle = crate::mods::encode_mod_bundle(&host_mods[i])?;
-        let total = u32::try_from(bundle.len()).map_err(|_| "mod bundle exceeds u32 length".to_string())?;
-        let mut offset = 0usize;
-        while offset < bundle.len() {
-            let end = (offset + MOD_CHUNK_BYTES).min(bundle.len());
-            stream.write_frame(&encode_mod_chunk(idx, total, offset as u32, &bundle[offset..end]))?;
-            offset = end;
-        }
+        send_chunks(stream, idx, &bundle)?;
+    }
+    if want_map {
+        let (Some(dir), Some(want)) = (hs.map_dir.as_deref(), hs.map_identity()) else {
+            return Err(format!("peer requested map {} but the host has no map folder to send", hs.map_id));
+        };
+        let bundle = crate::map_pack::encode_map_bundle(&want.id, dir)?;
+        // The folder changed on disk since the lobby identified it: refuse rather than send
+        // something the peer will reject anyway.
+        let check = crate::map_pack::decode_map_bundle(&bundle, &want).map_err(|e| format!("host map: {e}"))?;
+        drop(check);
+        send_chunks(stream, MAP_CHUNK_INDEX, &bundle)?;
     }
     let ack_raw = stream.read_frame().map_err(|e| format!("mod sync ack read failed: {e}"))?;
     match decode_mod_sync_ack(&ack_raw)? {
@@ -496,17 +642,71 @@ fn host_send_handshake_and_sync(
     }
 }
 
+fn send_chunks(stream: &mut PeerStream, idx: u32, bundle: &[u8]) -> Result<(), String> {
+    let total = u32::try_from(bundle.len()).map_err(|_| "bundle exceeds u32 length".to_string())?;
+    let mut offset = 0usize;
+    while offset < bundle.len() {
+        let end = (offset + MOD_CHUNK_BYTES).min(bundle.len());
+        stream.write_frame(&encode_mod_chunk(idx, total, offset as u32, &bundle[offset..end]))?;
+        offset = end;
+    }
+    Ok(())
+}
+
+/// Receives one chunked bundle with index `idx` (≤ `max` bytes); `progress(done, total)` after
+/// every chunk.
+fn recv_chunks(
+    stream: &mut PeerStream,
+    idx: u32,
+    what: &str,
+    max: usize,
+    progress: &mut dyn FnMut(usize, usize),
+) -> Result<Vec<u8>, String> {
+    let mut buf: Vec<u8> = Vec::new();
+    let mut expected_total: Option<usize> = None;
+    loop {
+        let raw = stream.read_frame().map_err(|e| format!("{what} download failed: {e}"))?;
+        let (c_idx, total_len, offset, payload) = decode_mod_chunk(&raw)?;
+        if c_idx != idx {
+            return Err(format!("unexpected chunk index {c_idx} (expected {idx})"));
+        }
+        let total = total_len as usize;
+        if total == 0 || total > max {
+            return Err(format!("{what} size {total} exceeds {} MiB limit", max / (1024 * 1024)));
+        }
+        if let Some(prev) = expected_total {
+            if prev != total {
+                return Err(format!("{what} inconsistent bundle size {total} != {prev}"));
+            }
+        } else {
+            expected_total = Some(total);
+            buf.reserve(total.min(1024 * 1024));
+        }
+        if offset as usize != buf.len() || buf.len() + payload.len() > total {
+            return Err(format!("{what} invalid chunk offset {offset} / len {}", payload.len()));
+        }
+        buf.extend_from_slice(payload);
+        progress(buf.len(), total);
+        if buf.len() == total {
+            return Ok(buf);
+        }
+    }
+}
+
 /// Client side of the v16 handshake: given the already-read `MSG_HANDSHAKE` frame, requests
 /// any missing host mods, verifies their content hashes against `hs.mods`, installs them into
-/// `cache_dir`, and returns `(Handshake, synced_mods, downloaded_count)`.
+/// `cache_dir`, and returns `(Handshake, synced_mods, downloaded_count)`. Phase 88: when the
+/// host identified its map (`hs.map_hash`) and no local copy has that hash, the map is
+/// requested, verified and installed into `maps.cache_dir`; `hs.map_dir` is the local copy.
 fn client_finish_handshake_and_sync(
     stream: &mut PeerStream,
     first_frame: &[u8],
     local_mods: &[crate::mods::Mod],
     cache_dir: &Path,
     search_mods_dir: bool,
+    maps: &crate::map_pack::MapSyncCfg,
 ) -> Result<(Handshake, Vec<crate::mods::Mod>, usize), String> {
-    let hs = decode_handshake(first_frame)?;
+    let mut hs = decode_handshake(first_frame)?;
     let mut resolved: Vec<Option<crate::mods::Mod>> = vec![None; hs.mods.len()];
     let mut missing: Vec<u32> = Vec::new();
     for (i, want) in hs.mods.iter().enumerate() {
@@ -516,83 +716,75 @@ fn client_finish_handshake_and_sync(
             missing.push(i as u32);
         }
     }
-    stream.write_frame(&encode_mod_sync_req(&missing))?;
+    let want_map = hs.map_identity();
+    if let Some(w) = &want_map {
+        // Phase 102: a generated map is regenerated from its seed (hash-verified) instead of
+        // being transferred.
+        hs.map_dir = crate::map_pack::find_or_generate_local_map(&maps.game_dir, &maps.cache_dir, w);
+    }
+    let need_map = want_map.is_some() && hs.map_dir.is_none();
+    stream.write_frame(&encode_mod_sync_req(&missing, need_map))?;
+    let nack = |stream: &mut PeerStream, msg: String| -> String {
+        let _ = stream.write_frame(&encode_mod_sync_ack(false, &msg));
+        msg
+    };
     let downloaded = missing.len();
-    if !missing.is_empty() {
-        for idx in missing {
-            let i = idx as usize;
-            let expected = &hs.mods[i];
-            let mut buf: Vec<u8> = Vec::new();
-            let mut expected_total: Option<usize> = None;
-            loop {
-                let raw = match stream.read_frame() {
-                    Ok(r) => r,
-                    Err(e) => {
-                        let msg = format!("mod '{}' download failed: {e}", expected.name);
-                        let _ = stream.write_frame(&encode_mod_sync_ack(false, &msg));
-                        return Err(msg);
-                    }
-                };
-                let (c_idx, total_len, offset, payload) = match decode_mod_chunk(&raw) {
-                    Ok(v) => v,
-                    Err(e) => {
-                        let _ = stream.write_frame(&encode_mod_sync_ack(false, &e));
-                        return Err(e);
-                    }
-                };
-                if c_idx != idx {
-                    let msg = format!("unexpected mod chunk index {c_idx} (expected {idx})");
-                    let _ = stream.write_frame(&encode_mod_sync_ack(false, &msg));
-                    return Err(msg);
-                }
-                let total = total_len as usize;
-                if total == 0 || total > crate::mods::MAX_MOD_BUNDLE_BYTES {
-                    let msg = format!(
-                        "mod '{}' size {total} exceeds {} MiB limit",
-                        expected.name,
-                        crate::mods::MAX_MOD_BUNDLE_BYTES / (1024 * 1024)
-                    );
-                    let _ = stream.write_frame(&encode_mod_sync_ack(false, &msg));
-                    return Err(msg);
-                }
-                if let Some(prev) = expected_total {
-                    if prev != total {
-                        let msg = format!("mod '{}' inconsistent bundle size {total} != {prev}", expected.name);
-                        let _ = stream.write_frame(&encode_mod_sync_ack(false, &msg));
-                        return Err(msg);
-                    }
-                } else {
-                    expected_total = Some(total);
-                    buf.reserve(total.min(1024 * 1024));
-                }
-                if offset as usize != buf.len() || buf.len() + payload.len() > total {
-                    let msg = format!("mod '{}' invalid chunk offset {offset} / len {}", expected.name, payload.len());
-                    let _ = stream.write_frame(&encode_mod_sync_ack(false, &msg));
-                    return Err(msg);
-                }
-                buf.extend_from_slice(payload);
-                if buf.len() == total {
-                    break;
-                }
+    for idx in missing {
+        let i = idx as usize;
+        let expected = &hs.mods[i];
+        let what = format!("mod '{}'", expected.name);
+        let buf = match recv_chunks(stream, idx, &what, crate::mods::MAX_MOD_BUNDLE_BYTES, &mut |_, _| {}) {
+            Ok(b) => b,
+            Err(e) => return Err(nack(stream, e)),
+        };
+        let mut decoded = match crate::mods::decode_mod_bundle(&buf, expected) {
+            Ok(m) => m,
+            Err(e) => return Err(nack(stream, e)),
+        };
+        match crate::mods::install_cached_mod(&decoded, cache_dir) {
+            Ok(dir) => {
+                decoded.dir = Some(dir);
+                resolved[i] = Some(decoded);
             }
-            let mut decoded = match crate::mods::decode_mod_bundle(&buf, expected) {
-                Ok(m) => m,
-                Err(e) => {
-                    let _ = stream.write_frame(&encode_mod_sync_ack(false, &e));
-                    return Err(e);
-                }
-            };
-            match crate::mods::install_cached_mod(&decoded, cache_dir) {
-                Ok(dir) => {
-                    decoded.dir = Some(dir);
-                    resolved[i] = Some(decoded);
-                }
-                Err(e) => {
-                    let _ = stream.write_frame(&encode_mod_sync_ack(false, &e));
-                    return Err(e);
-                }
+            Err(e) => return Err(nack(stream, e)),
+        }
+    }
+    if let (true, Some(want)) = (need_map, want_map) {
+        let what = format!("map '{}'", want.id);
+        let report = |done: usize, total: usize, finished: Option<Result<(), String>>| {
+            maps.report(crate::map_pack::Transfer {
+                map: want.id.clone(),
+                done: done as u64,
+                total: total as u64,
+                finished,
+            });
+        };
+        report(0, 0, None);
+        let got = recv_chunks(
+            stream,
+            MAP_CHUNK_INDEX,
+            &what,
+            crate::map_pack::MAX_MAP_BUNDLE_BYTES + 64 * 1024,
+            &mut |d, t| report(d, t, None),
+        )
+        .and_then(|buf| {
+            let n = buf.len();
+            crate::map_pack::decode_map_bundle(&buf, &want).map(|b| (b, n))
+        })
+        .and_then(|(b, n)| crate::map_pack::install_synced_map(&b, &maps.cache_dir).map(|d| (d, n)));
+        match got {
+            Ok((dir, n)) => {
+                report(n, n, Some(Ok(())));
+                println!("synced map {} from host into {}", want, dir.display());
+                hs.map_dir = Some(dir);
+            }
+            Err(e) => {
+                report(0, 0, Some(Err(e.clone())));
+                return Err(nack(stream, e));
             }
         }
+    }
+    if downloaded > 0 || need_map {
         stream.write_frame(&encode_mod_sync_ack(true, ""))?;
     }
     let synced: Vec<crate::mods::Mod> = resolved.into_iter().flatten().collect();
@@ -634,7 +826,7 @@ fn decode_turn(data: &[u8]) -> Result<TurnPacket, String> {
     let turn = read_u64(data, &mut pos)?;
     let hash = read_u64(data, &mut pos)?;
     let n = read_u32(data, &mut pos)? as usize;
-    let mut commands = Vec::with_capacity(n.min(4096));
+    let mut commands = Vec::with_capacity(crate::replay::bounded_capacity(n, data, pos, 5));
     for _ in 0..n {
         commands.push(decode_command(data, &mut pos)?);
     }
@@ -696,7 +888,7 @@ fn decode_turn_bundle(data: &[u8]) -> Result<TurnBundle, String> {
     for _ in 0..nb {
         let army = read_u8(data, &mut pos)?;
         let nc = read_u32(data, &mut pos)? as usize;
-        let mut cmds = Vec::with_capacity(nc.min(4096));
+        let mut cmds = Vec::with_capacity(crate::replay::bounded_capacity(nc, data, pos, 5));
         for _ in 0..nc {
             cmds.push(decode_command(data, &mut pos)?);
         }
@@ -714,12 +906,7 @@ fn decode_turn_bundle(data: &[u8]) -> Result<TurnBundle, String> {
     if pos != data.len() {
         return Err(format!("turn bundle has {} trailing bytes", data.len() - pos));
     }
-    Ok(canonicalize_bundle(TurnBundle {
-        turn,
-        hashes,
-        batches,
-        controls,
-    }))
+    Ok(canonicalize_bundle(TurnBundle { turn, hashes, batches, controls }))
 }
 
 /// Canonical execution order shared by all peers: hashes and batches sorted by ascending
@@ -761,6 +948,11 @@ pub fn issue_bundle(world: &mut Skirmish, bundle: &TurnBundle) {
 /// Blocking per-turn exchange: submit the local packet, get the canonical bundle back.
 pub trait TurnTransport: Send {
     fn exchange(&mut self, pkt: TurnPacket) -> Result<TurnBundle, String>;
+
+    /// Phase 64: reconnect state for the UI (auto-retrying clients only).
+    fn link_status(&self) -> Option<LinkStatus> {
+        None
+    }
 }
 
 /// Transport abstraction so the lockstep core runs identically over TCP or reliable-ordered UDP.
@@ -902,13 +1094,14 @@ pub struct LockstepHost {
 /// Phase 45: host-side reconnect & late-join bookkeeping.
 #[derive(Default)]
 struct RejoinState {
-    /// Spare clone of the accept listener (TCP direct hosts) until rejoin is enabled.
-    spare: Option<TcpListener>,
+    /// Phase 64: the match's connection sources (TCP listener, UDP mux, invite-code
+    /// registration) kept for rejoins until [`LockstepHost::enable_rejoin`].
+    spare: RejoinSources,
     hs: Option<Handshake>,
-    /// `(stream, requested army)` from the rejoin accept thread.
-    rx: Option<Receiver<(TcpStream, ArmyId)>>,
-    stop: Option<Arc<std::sync::atomic::AtomicBool>>,
-    thread: Option<JoinHandle<()>>,
+    /// `(stream, requested army)` from the rejoin acceptor.
+    rx: Option<Receiver<(PeerStream, ArmyId)>>,
+    /// Phase 64: accept threads (TCP, UDP, relay tunnels) + the kept rendezvous registration.
+    acceptor: Option<rejoin::RejoinAcceptor>,
     /// How long a turn is held for a dropped player to reconnect before the AI takes over.
     grace: Duration,
     /// Every broadcast bundle (encoded), turn 0 onwards: the history a rejoiner re-simulates.
@@ -918,20 +1111,9 @@ struct RejoinState {
     /// Dropped player armies currently run by the takeover AI.
     ai_armies: Vec<ArmyId>,
     next_observer: ArmyId,
-    deferred: Vec<(TcpStream, ArmyId)>,
+    deferred: Vec<(PeerStream, ArmyId)>,
     /// `(turn, army)` of peers that reconnected (in the grace window or later).
     rejoins: Vec<(u64, ArmyId)>,
-}
-
-impl Drop for RejoinState {
-    fn drop(&mut self) {
-        if let Some(stop) = &self.stop {
-            stop.store(true, std::sync::atomic::Ordering::Relaxed);
-        }
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
-        }
-    }
 }
 
 fn encode_rejoin(army: ArmyId) -> Vec<u8> {
@@ -988,70 +1170,12 @@ impl LockstepHost {
         hs: &Handshake,
         mut on_join: impl FnMut(ArmyId, SocketAddr),
     ) -> Result<(Self, SocketAddr), String> {
-        let listener =
-            TcpListener::bind(addr).map_err(|e| format!("failed to bind {addr}: {e}"))?;
-        let local_addr = listener
-            .local_addr()
-            .map_err(|e| format!("local_addr failed: {e}"))?;
+        let listener = TcpListener::bind(addr).map_err(|e| format!("failed to bind {addr}: {e}"))?;
+        let local_addr = listener.local_addr().map_err(|e| format!("local_addr failed: {e}"))?;
         let spare = listener.try_clone().ok();
         let mut host = Self::accept_players(listener, hs, &mut on_join)?;
-        host.rejoin.spare = spare;
+        host.rejoin.spare.tcp = spare;
         Ok((host, local_addr))
-    }
-
-    /// Phase 45: keeps accepting on `listener` (or the listener [`Self::bind_players`] bound)
-    /// for the rest of the match. A peer sending `MSG_REJOIN` gets the handshake plus every
-    /// turn so far, re-simulates them and continues:
-    /// - a player that dropped reconnects within `grace` → the turn is held for it and the
-    ///   match continues exactly as if it never left (same hashes as an uninterrupted run);
-    /// - a player whose army the AI already took over → control is handed back at a
-    ///   synchronized turn ([`NetControl::Rejoined`]);
-    /// - `REJOIN_OBSERVER` → a new live observer joins the running match.
-    ///
-    /// Must be called before the first turn (the history starts at turn 0).
-    pub fn enable_rejoin(&mut self, listener: Option<TcpListener>, hs: &Handshake, grace: Duration) -> Result<(), String> {
-        if self.next_turn != 0 {
-            return Err("rejoin must be enabled before the first turn".to_string());
-        }
-        let listener = listener
-            .or_else(|| self.rejoin.spare.take())
-            .ok_or_else(|| "rejoin needs a direct TCP host listener".to_string())?;
-        listener.set_nonblocking(true).map_err(|e| format!("set_nonblocking failed: {e}"))?;
-        let (tx, rx) = mpsc::channel::<(TcpStream, ArmyId)>();
-        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let astop = stop.clone();
-        let thread = std::thread::spawn(move || {
-            while !astop.load(std::sync::atomic::Ordering::Relaxed) {
-                match listener.accept() {
-                    Ok((mut s, _)) => {
-                        let tx = tx.clone();
-                        // Read the request off-thread: a silent connection must not block others.
-                        std::thread::spawn(move || {
-                            let _ = s.set_nonblocking(false);
-                            let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
-                            match read_frame(&mut s).and_then(|raw| decode_rejoin(&raw)) {
-                                Ok(army) => {
-                                    let _ = tx.send((s, army));
-                                }
-                                Err(e) => eprintln!("lockstep host: ignored connection ({e})"),
-                            }
-                        });
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                        std::thread::sleep(Duration::from_millis(20));
-                    }
-                    Err(_) => return,
-                }
-            }
-        });
-        self.rejoin.hs = Some(hs.clone());
-        self.rejoin.rx = Some(rx);
-        self.rejoin.stop = Some(stop);
-        self.rejoin.thread = Some(thread);
-        // Other peers time out after NET_TIMEOUT while a turn is held.
-        self.rejoin.grace = grace.min(NET_TIMEOUT / 2);
-        self.rejoin.next_observer = OBSERVER_ARMY_BASE + hs.observers as ArmyId;
-        Ok(())
     }
 
     /// Phase 45: `(turn, army)` of every peer that reconnected so far.
@@ -1060,22 +1184,40 @@ impl LockstepHost {
         &self.rejoin.rejoins
     }
 
+    /// Test hook: blocks until `n` late-join requests are queued for the next
+    /// [`Self::adopt_late_joiners`] (or `timeout` passes) and returns how many are. Lets a
+    /// test pin the turn they are adopted at instead of racing the accept thread.
+    #[cfg(test)]
+    fn wait_for_late_joiners(&mut self, n: usize, timeout: Duration) -> usize {
+        let deadline = Instant::now() + timeout;
+        while self.rejoin.deferred.len() < n {
+            let Some(rx) = &self.rejoin.rx else { break };
+            match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(req) => self.rejoin.deferred.push(req),
+                Err(_) => break,
+            }
+        }
+        self.rejoin.deferred.len()
+    }
+
     /// Sends a rejoining peer its handshake (`join_turn`) and the full turn history.
-    fn send_rejoin_state(&self, mut stream: TcpStream, army: ArmyId, join_turn: u64) -> Result<PeerStream, String> {
+    fn send_rejoin_state(&self, mut stream: PeerStream, army: ArmyId, join_turn: u64) -> Result<PeerStream, String> {
         let hs = self.rejoin.hs.as_ref().ok_or("rejoin disabled")?;
         let mut h = hs.clone();
         h.assigned_army = army;
         h.join_turn = join_turn;
-        let _ = stream.set_nodelay(true);
-        let _ = stream.set_read_timeout(Some(NET_TIMEOUT));
-        write_frame(&mut stream, &encode_handshake(&h))?;
+        if let PeerStream::Tcp(s) = &stream {
+            let _ = s.set_nodelay(true);
+        }
+        stream.set_read_timeout(Some(NET_TIMEOUT));
+        stream.write_frame(&encode_handshake(&h))?;
         let mut hdr = vec![MSG_HISTORY];
         hdr.extend_from_slice(&(self.rejoin.log.len() as u64).to_le_bytes());
-        write_frame(&mut stream, &hdr)?;
+        stream.write_frame(&hdr)?;
         for f in &self.rejoin.log {
-            write_frame(&mut stream, f)?;
+            stream.write_frame(f)?;
         }
-        Ok(PeerStream::Tcp(stream))
+        Ok(stream)
     }
 
     /// Phase 45: adopts queued late joiners at the start of `turn` (AI hand-back / observers).
@@ -1086,6 +1228,12 @@ impl LockstepHost {
         let mut reqs = std::mem::take(&mut self.rejoin.deferred);
         reqs.extend(rx.try_iter());
         for (stream, want) in reqs {
+            // Phase 64: a connected peer asking again lost its link (UDP / relay drops are
+            // not always visible to the host): swap the link at this very turn.
+            if self.clients.iter().any(|(a, _)| *a == want) {
+                self.replace_link(want, stream, turn);
+                continue;
+            }
             let join = turn + self.adaptive.current_delay + 1;
             let army = if want == REJOIN_OBSERVER {
                 if self.rejoin.next_observer >= REJOIN_OBSERVER - 1 {
@@ -1093,7 +1241,8 @@ impl LockstepHost {
                 }
                 self.rejoin.next_observer += 1;
                 self.rejoin.next_observer - 1
-            } else if self.rejoin.ai_armies.contains(&want) && !self.clients.iter().any(|(a, _)| *a == want) {
+            } else if self.rejoin.ai_armies.contains(&want) || (is_observer(want) && want < self.rejoin.next_observer) {
+                // A dropped player, or (Phase 64) a dropped observer getting its seat back.
                 want
             } else {
                 eprintln!("lockstep host: rejected rejoin request for army {want} (not a dropped player)");
@@ -1124,7 +1273,10 @@ impl LockstepHost {
             return None;
         }
         let grace = self.rejoin.grace;
-        eprintln!("lockstep host: army {army} lost at turn {turn}; holding the match up to {}s for it to rejoin", grace.as_secs());
+        eprintln!(
+            "lockstep host: army {army} lost at turn {turn}; holding the match up to {}s for it to rejoin",
+            grace.as_secs()
+        );
         let deadline = Instant::now() + grace;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
@@ -1164,7 +1316,9 @@ impl LockstepHost {
     ) -> Result<(Self, SocketAddr), String> {
         let mux = UdpMux::bind(addr, netem)?;
         let local_addr = mux.local_addr();
-        Self::accept_players_udp(mux, hs, &mut on_join).map(|h| (h, local_addr))
+        let mut host = Self::accept_players_udp(mux.clone(), hs, &mut on_join)?;
+        host.rejoin.spare.udp = Some(mux);
+        Ok((host, local_addr))
     }
 
     /// Accepts `hs.player_count - 1` reliable-ordered UDP clients on an already-bound [`UdpMux`].
@@ -1178,18 +1332,13 @@ impl LockstepHost {
             return Err(format!("player count {n} out of range 2..=8"));
         }
         if hs.setups.len() < n {
-            return Err(format!(
-                "{n} players need at least {n} armies, got {}",
-                hs.setups.len()
-            ));
+            return Err(format!("{n} players need at least {n} armies, got {}", hs.setups.len()));
         }
         let host_mods = crate::mods::active()?;
         mux.set_accepting(true);
         let mut clients = Vec::with_capacity(n - 1 + hs.observers);
         for slot in 1..n + hs.observers {
-            let mut ch = mux
-                .accept(None)
-                .map_err(|e| format!("udp accept slot {slot} failed: {e}"))?;
+            let mut ch = mux.accept(None).map_err(|e| format!("udp accept slot {slot} failed: {e}"))?;
             let peer = ch.peer_addr();
             ch.set_read_timeout(Some(NET_TIMEOUT));
             let army = slot_army(slot, n);
@@ -1218,6 +1367,19 @@ impl LockstepHost {
         rendezvous_addr: &str,
         hs: &Handshake,
         netem: NetemConfig,
+        on_join: impl FnMut(ArmyId, SocketAddr, crate::rendezvous::ConnectVia),
+    ) -> Result<(Self, SocketAddr, String), String> {
+        Self::bind_players_udp_with_code_notify(addr, rendezvous_addr, hs, netem, |_| {}, on_join)
+    }
+
+    /// [`Self::bind_players_udp_with_code`] that reports the invite code (`on_code`) as soon
+    /// as it is registered, before the players join.
+    pub fn bind_players_udp_with_code_notify(
+        addr: &str,
+        rendezvous_addr: &str,
+        hs: &Handshake,
+        netem: NetemConfig,
+        on_code: impl FnOnce(&str),
         mut on_join: impl FnMut(ArmyId, SocketAddr, crate::rendezvous::ConnectVia),
     ) -> Result<(Self, SocketAddr, String), String> {
         let n = hs.player_count;
@@ -1227,14 +1389,10 @@ impl LockstepHost {
         if hs.setups.len() < n {
             return Err(format!("{n} players need at least {n} armies, got {}", hs.setups.len()));
         }
-        let listener =
-            TcpListener::bind(addr).map_err(|e| format!("failed to bind {addr}: {e}"))?;
-        let local_addr = listener
-            .local_addr()
-            .map_err(|e| format!("local_addr failed: {e}"))?;
-        listener
-            .set_nonblocking(true)
-            .map_err(|e| format!("set_nonblocking failed: {e}"))?;
+        let listener = TcpListener::bind(addr).map_err(|e| format!("failed to bind {addr}: {e}"))?;
+        let local_addr = listener.local_addr().map_err(|e| format!("local_addr failed: {e}"))?;
+        listener.set_nonblocking(true).map_err(|e| format!("set_nonblocking failed: {e}"))?;
+        let spare_tcp = listener.try_clone().ok();
 
         let udp_mux = match UdpMux::bind(&local_addr.to_string(), netem.clone()) {
             Ok(m) => m,
@@ -1260,10 +1418,7 @@ impl LockstepHost {
                 match listener.accept() {
                     Ok((s, p)) => {
                         let _ = s.set_nonblocking(false);
-                        if atx
-                            .send((PeerStream::Tcp(s), p, crate::rendezvous::ConnectVia::Direct(p)))
-                            .is_err()
-                        {
+                        if atx.send((PeerStream::Tcp(s), p, crate::rendezvous::ConnectVia::Direct(p))).is_err() {
                             return;
                         }
                     }
@@ -1280,10 +1435,7 @@ impl LockstepHost {
             while !ustop.load(std::sync::atomic::Ordering::Relaxed) {
                 if let Ok(ch) = umux.accept(Some(Duration::from_millis(50))) {
                     let p = ch.peer_addr();
-                    if utx
-                        .send((PeerStream::Udp(ch), p, crate::rendezvous::ConnectVia::UdpPunched(p)))
-                        .is_err()
-                    {
+                    if utx.send((PeerStream::Udp(ch), p, crate::rendezvous::ConnectVia::UdpPunched(p))).is_err() {
                         return;
                     }
                 }
@@ -1291,6 +1443,11 @@ impl LockstepHost {
         });
 
         let rtx = tx.clone();
+        // Phase 64: relay tunnels opened during the match are re-routed to the rejoin acceptor.
+        let route = rejoin::ConnRoute::new(move |s, p| {
+            let _ = rtx.send((PeerStream::Tcp(s), p, crate::rendezvous::ConnectVia::Relayed(p)));
+        });
+        let relay = route.clone();
         let punch_mux = udp_mux.clone();
         let reg = crate::rendezvous::HostRegistration::register_with_udp(
             rendezvous_addr,
@@ -1299,14 +1456,12 @@ impl LockstepHost {
             "Host",
             &hs.map_id,
             Duration::from_secs(4),
-            Box::new(move |s, p| {
-                let _ = rtx.send((PeerStream::Tcp(s), p, crate::rendezvous::ConnectVia::Relayed(p)));
-            }),
+            Box::new(move |s, p| relay.deliver(s, p)),
             Box::new(move |token, targets| {
                 let _ = punch_mux.start_punch(token, ROLE_HOST, targets, Duration::from_secs(3));
             }),
         );
-        let mut reg = match reg {
+        let reg = match reg {
             Ok(r) => r,
             Err(e) => {
                 stop.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -1318,13 +1473,13 @@ impl LockstepHost {
         };
         let code = reg.code.clone();
         println!("Invite code: {code} (rendezvous {rendezvous_addr}, UDP punch + TCP relay)");
+        on_code(&code);
 
         let host_mods = crate::mods::active()?;
         let mut clients = Vec::with_capacity(n - 1 + hs.observers);
         for slot in 1..n + hs.observers {
-            let (mut stream, peer, via) = rx
-                .recv()
-                .map_err(|_| format!("accept slot {slot} failed: listener closed"))?;
+            let (mut stream, peer, via) =
+                rx.recv().map_err(|_| format!("accept slot {slot} failed: listener closed"))?;
             if let PeerStream::Tcp(s) = &stream {
                 let _ = s.set_nodelay(true);
                 let _ = s.set_write_timeout(Some(NET_TIMEOUT));
@@ -1338,24 +1493,24 @@ impl LockstepHost {
             clients.push((army, stream));
         }
 
-        reg.close();
+        // Phase 64: the code stays registered (and the sockets open) for rejoins.
+        route.close();
         udp_mux.set_accepting(false);
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         let _ = tcp_thread.join();
         let _ = udp_thread.join();
 
         let has_udp = clients.iter().any(|(_, s)| s.is_udp());
-        Ok((
-            Self {
-                clients,
-                local_army: 0,
-                next_turn: 0,
-                adaptive: AdaptiveDelayController::new(has_udp, hs.input_delay, hs.turn_ticks),
-                rejoin: RejoinState::default(),
-            },
-            local_addr,
-            code,
-        ))
+        let mut host = Self {
+            clients,
+            local_army: 0,
+            next_turn: 0,
+            adaptive: AdaptiveDelayController::new(has_udp, hs.input_delay, hs.turn_ticks),
+            rejoin: RejoinState::default(),
+        };
+        host.rejoin.spare =
+            RejoinSources { tcp: spare_tcp, udp: Some(udp_mux), registration: Some(reg), route: Some(route) };
+        Ok((host, local_addr, code))
     }
 
     /// Binds `addr` AND registers an invite code on `rendezvous_addr`, accepting `hs.player_count - 1`
@@ -1364,6 +1519,20 @@ impl LockstepHost {
         addr: &str,
         rendezvous_addr: &str,
         hs: &Handshake,
+        on_join: impl FnMut(ArmyId, SocketAddr, bool),
+    ) -> Result<(Self, SocketAddr, String), String> {
+        Self::bind_players_with_code_opts(addr, rendezvous_addr, hs, &mut |_| Ok(()), None, on_join)
+    }
+
+    /// Phase 83: [`Self::bind_players_with_code`] that hands the registered code to `on_code`
+    /// before accepting (a ranked host tells the matchmaker) and gives up when not every
+    /// player connected within `accept_timeout`.
+    pub fn bind_players_with_code_opts(
+        addr: &str,
+        rendezvous_addr: &str,
+        hs: &Handshake,
+        on_code: &mut dyn FnMut(&str) -> Result<(), String>,
+        accept_timeout: Option<Duration>,
         mut on_join: impl FnMut(ArmyId, SocketAddr, bool),
     ) -> Result<(Self, SocketAddr, String), String> {
         let n = hs.player_count;
@@ -1373,14 +1542,10 @@ impl LockstepHost {
         if hs.setups.len() < n {
             return Err(format!("{n} players need at least {n} armies, got {}", hs.setups.len()));
         }
-        let listener =
-            TcpListener::bind(addr).map_err(|e| format!("failed to bind {addr}: {e}"))?;
-        let local_addr = listener
-            .local_addr()
-            .map_err(|e| format!("local_addr failed: {e}"))?;
-        listener
-            .set_nonblocking(true)
-            .map_err(|e| format!("set_nonblocking failed: {e}"))?;
+        let listener = TcpListener::bind(addr).map_err(|e| format!("failed to bind {addr}: {e}"))?;
+        let local_addr = listener.local_addr().map_err(|e| format!("local_addr failed: {e}"))?;
+        listener.set_nonblocking(true).map_err(|e| format!("set_nonblocking failed: {e}"))?;
+        let spare_tcp = listener.try_clone().ok();
 
         let (tx, rx) = mpsc::channel::<(TcpStream, SocketAddr, bool)>();
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1403,17 +1568,19 @@ impl LockstepHost {
         });
 
         let rtx = tx.clone();
+        let route = rejoin::ConnRoute::new(move |s, p| {
+            let _ = rtx.send((s, p, true));
+        });
+        let relay = route.clone();
         let reg = crate::rendezvous::HostRegistration::register(
             rendezvous_addr,
             local_addr,
             "Host",
             &hs.map_id,
             Duration::from_secs(4),
-            Box::new(move |s, p| {
-                let _ = rtx.send((s, p, true));
-            }),
+            Box::new(move |s, p| relay.deliver(s, p)),
         );
-        let mut reg = match reg {
+        let reg = match reg {
             Ok(r) => r,
             Err(e) => {
                 stop.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -1424,39 +1591,55 @@ impl LockstepHost {
         let code = reg.code.clone();
         println!("Invite code: {code} (rendezvous {rendezvous_addr})");
 
-        let host_mods = crate::mods::active()?;
-        let mut clients = Vec::with_capacity(n - 1 + hs.observers);
-        for slot in 1..n + hs.observers {
-            let (stream, peer, relayed) = rx
-                .recv()
-                .map_err(|_| format!("accept slot {slot} failed: listener closed"))?;
-            let _ = stream.set_nodelay(true);
-            let _ = stream.set_read_timeout(Some(NET_TIMEOUT));
-            let _ = stream.set_write_timeout(Some(NET_TIMEOUT));
-            let army = slot_army(slot, n);
-            let mut client_hs = hs.clone();
-            client_hs.assigned_army = army;
-            let mut ps = PeerStream::Tcp(stream);
-            host_send_handshake_and_sync(&mut ps, &client_hs, &host_mods)?;
-            on_join(army, peer, relayed);
-            clients.push((army, ps));
-        }
+        let deadline = accept_timeout.map(|t| Instant::now() + t);
+        let mut accept_all = || -> Result<Vec<(ArmyId, PeerStream)>, String> {
+            on_code(&code)?;
+            let host_mods = crate::mods::active()?;
+            let mut clients = Vec::with_capacity(n - 1 + hs.observers);
+            for slot in 1..n + hs.observers {
+                let (stream, peer, relayed) = match deadline {
+                    Some(d) => rx
+                        .recv_timeout(d.saturating_duration_since(Instant::now()))
+                        .map_err(|_| format!("accept slot {slot} failed: no player within the accept timeout"))?,
+                    None => rx.recv().map_err(|_| format!("accept slot {slot} failed: listener closed"))?,
+                };
+                let _ = stream.set_nodelay(true);
+                let _ = stream.set_read_timeout(Some(NET_TIMEOUT));
+                let _ = stream.set_write_timeout(Some(NET_TIMEOUT));
+                let army = slot_army(slot, n);
+                let mut client_hs = hs.clone();
+                client_hs.assigned_army = army;
+                let mut ps = PeerStream::Tcp(stream);
+                host_send_handshake_and_sync(&mut ps, &client_hs, &host_mods)?;
+                on_join(army, peer, relayed);
+                clients.push((army, ps));
+            }
+            Ok(clients)
+        };
+        let clients = match accept_all() {
+            Ok(c) => c,
+            Err(e) => {
+                route.close();
+                stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                let _ = accept_thread.join();
+                return Err(e);
+            }
+        };
 
-        reg.close();
+        // Phase 64: the code stays registered (and the listener open) for rejoins.
+        route.close();
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         let _ = accept_thread.join();
 
-        Ok((
-            Self {
-                clients,
-                local_army: 0,
-                next_turn: 0,
-                adaptive: AdaptiveDelayController::new(false, hs.input_delay, hs.turn_ticks),
-                rejoin: RejoinState::default(),
-            },
-            local_addr,
-            code,
-        ))
+        let mut host = Self {
+            clients,
+            local_army: 0,
+            next_turn: 0,
+            adaptive: AdaptiveDelayController::new(false, hs.input_delay, hs.turn_ticks),
+            rejoin: RejoinState::default(),
+        };
+        host.rejoin.spare = RejoinSources { tcp: spare_tcp, udp: None, registration: Some(reg), route: Some(route) };
+        Ok((host, local_addr, code))
     }
 
     pub fn accept_players(
@@ -1479,16 +1662,11 @@ impl LockstepHost {
             return Err(format!("player count {n} out of range 2..=8"));
         }
         if hs.setups.len() < n {
-            return Err(format!(
-                "{n} players need at least {n} armies, got {}",
-                hs.setups.len()
-            ));
+            return Err(format!("{n} players need at least {n} armies, got {}", hs.setups.len()));
         }
         let mut clients = Vec::with_capacity(n - 1 + hs.observers);
         for slot in 1..n + hs.observers {
-            let (stream, peer) = listener
-                .accept()
-                .map_err(|e| format!("accept slot {slot} failed: {e}"))?;
+            let (stream, peer) = listener.accept().map_err(|e| format!("accept slot {slot} failed: {e}"))?;
             let _ = stream.set_nodelay(true);
             let _ = stream.set_read_timeout(Some(NET_TIMEOUT));
             let _ = stream.set_write_timeout(Some(NET_TIMEOUT));
@@ -1534,7 +1712,7 @@ impl TurnTransport for LockstepHost {
             if self.rejoin.listen_from.get(&army).is_some_and(|&j| turn < j) {
                 continue;
             }
-            let p = match self.clients[idx].1.read_frame().and_then(|raw| decode_turn(&raw)) {
+            let p = match self.read_client_turn(idx, turn) {
                 Ok(p) if p.turn == turn => p,
                 other => {
                     let why = match other {
@@ -1574,12 +1752,7 @@ impl TurnTransport for LockstepHost {
         {
             controls.push((SYSTEM_SENDER, NetControl::InputDelay(new_delay as u8)));
         }
-        let bundle = canonicalize_bundle(TurnBundle {
-            turn,
-            hashes,
-            batches,
-            controls,
-        });
+        let bundle = canonicalize_bundle(TurnBundle { turn, hashes, batches, controls });
         let encoded = encode_turn_bundle(&bundle);
         if self.rejoin.rx.is_some() {
             self.rejoin.log.push(encoded.clone());
@@ -1616,8 +1789,14 @@ impl LockstepClient {
             let local_mods = crate::mods::active().unwrap_or_default();
             let cache_dir = crate::mods::downloaded_mods_dir();
             let mut ps = PeerStream::Tcp(stream);
-            let (hs, synced, dl) =
-                client_finish_handshake_and_sync(&mut ps, &raw, &local_mods, &cache_dir, true)?;
+            let (hs, synced, dl) = client_finish_handshake_and_sync(
+                &mut ps,
+                &raw,
+                &local_mods,
+                &cache_dir,
+                true,
+                &crate::map_pack::MapSyncCfg::user_default(),
+            )?;
             activate_synced_mods(&hs, synced, dl);
             (ps, hs)
         } else {
@@ -1627,13 +1806,8 @@ impl LockstepClient {
             let _ = stream.set_write_timeout(Some(NET_TIMEOUT));
             (PeerStream::Tcp(stream), hs)
         };
-        let client = Self {
-            stream,
-            local_army: hs.assigned_army,
-            next_turn: 0,
-            silent_until: 0,
-            backlog: VecDeque::new(),
-        };
+        let client =
+            Self { stream, local_army: hs.assigned_army, next_turn: 0, silent_until: 0, backlog: VecDeque::new() };
         Ok((client, hs))
     }
 
@@ -1645,22 +1819,26 @@ impl LockstepClient {
         local_mods: &[crate::mods::Mod],
         cache_dir: &Path,
     ) -> Result<(Self, Handshake, Vec<crate::mods::Mod>), String> {
-        let mut stream =
-            TcpStream::connect(addr).map_err(|e| format!("failed to connect {addr}: {e}"))?;
+        Self::connect_with_sync(addr, local_mods, cache_dir, &crate::map_pack::MapSyncCfg::user_default())
+    }
+
+    /// Phase 88: [`Self::connect_with_mods`] with an explicit map lookup / cache setup.
+    #[allow(dead_code)]
+    pub fn connect_with_sync(
+        addr: &str,
+        local_mods: &[crate::mods::Mod],
+        cache_dir: &Path,
+        maps: &crate::map_pack::MapSyncCfg,
+    ) -> Result<(Self, Handshake, Vec<crate::mods::Mod>), String> {
+        let mut stream = TcpStream::connect(addr).map_err(|e| format!("failed to connect {addr}: {e}"))?;
         let _ = stream.set_nodelay(true);
         let _ = stream.set_read_timeout(Some(NET_TIMEOUT));
         let _ = stream.set_write_timeout(Some(NET_TIMEOUT));
         let raw = read_frame(&mut stream)?;
         let mut ps = PeerStream::Tcp(stream);
-        let (hs, synced, _) =
-            client_finish_handshake_and_sync(&mut ps, &raw, local_mods, cache_dir, false)?;
-        let client = Self {
-            stream: ps,
-            local_army: hs.assigned_army,
-            next_turn: 0,
-            silent_until: 0,
-            backlog: VecDeque::new(),
-        };
+        let (hs, synced, _) = client_finish_handshake_and_sync(&mut ps, &raw, local_mods, cache_dir, false, maps)?;
+        let client =
+            Self { stream: ps, local_army: hs.assigned_army, next_turn: 0, silent_until: 0, backlog: VecDeque::new() };
         Ok((client, hs, synced))
     }
 
@@ -1670,22 +1848,22 @@ impl LockstepClient {
         let local_mods = crate::mods::active().unwrap_or_default();
         let cache_dir = crate::mods::downloaded_mods_dir();
         let mut ps = PeerStream::Udp(channel);
-        let (hs, synced, dl) =
-            client_finish_handshake_and_sync(&mut ps, &raw, &local_mods, &cache_dir, true)?;
+        let (hs, synced, dl) = client_finish_handshake_and_sync(
+            &mut ps,
+            &raw,
+            &local_mods,
+            &cache_dir,
+            true,
+            &crate::map_pack::MapSyncCfg::user_default(),
+        )?;
         activate_synced_mods(&hs, synced, dl);
-        let client = Self {
-            stream: ps,
-            local_army: hs.assigned_army,
-            next_turn: 0,
-            silent_until: 0,
-            backlog: VecDeque::new(),
-        };
+        let client =
+            Self { stream: ps, local_army: hs.assigned_army, next_turn: 0, silent_until: 0, backlog: VecDeque::new() };
         Ok((client, hs))
     }
 
     pub fn connect(addr: &str) -> Result<(Self, Handshake), String> {
-        let stream =
-            TcpStream::connect(addr).map_err(|e| format!("failed to connect {addr}: {e}"))?;
+        let stream = TcpStream::connect(addr).map_err(|e| format!("failed to connect {addr}: {e}"))?;
         Self::from_stream(stream)
     }
 
@@ -1694,15 +1872,16 @@ impl LockstepClient {
         Self::from_udp(channel)
     }
 
-    pub fn connect_udp_retry(
-        addr: &str,
-        netem: NetemConfig,
-        timeout: Duration,
-    ) -> Result<(Self, Handshake), String> {
+    pub fn connect_udp_retry(addr: &str, netem: NetemConfig, timeout: Duration) -> Result<(Self, Handshake), String> {
         let t0 = Instant::now();
         loop {
+            // One connection attempt gets the whole remaining time: it resends its SYN every
+            // 60 ms by itself, so a host that is not up yet is no reason to start over. Giving
+            // up after 2 s and reconnecting on a fresh socket could leave the host with the
+            // abandoned attempt accepted (its SYN_ACK late under load): the host then sent the
+            // handshake into the void and waited `NET_TIMEOUT` on it.
             let left = timeout.saturating_sub(t0.elapsed()).max(Duration::from_millis(200));
-            match Self::connect_udp(addr, netem.clone(), left.min(Duration::from_secs(2))) {
+            match Self::connect_udp(addr, netem.clone(), left) {
                 Ok(c) => return Ok(c),
                 Err(e) if t0.elapsed() >= timeout => return Err(e),
                 Err(_) => std::thread::sleep(Duration::from_millis(50)),
@@ -1755,12 +1934,7 @@ impl LockstepClient {
     ) -> Result<(Self, Handshake, crate::rendezvous::ConnectVia), String> {
         let t0 = Instant::now();
         loop {
-            match crate::rendezvous::connect_via_code(
-                rendezvous_addr,
-                code,
-                force_relay,
-                Duration::from_millis(800),
-            ) {
+            match crate::rendezvous::connect_via_code(rendezvous_addr, code, force_relay, Duration::from_millis(800)) {
                 Ok((stream, via)) => match Self::from_stream(stream) {
                     Ok((c, hs)) => return Ok((c, hs, via)),
                     Err(e) if t0.elapsed() >= timeout => return Err(e),
@@ -1778,38 +1952,13 @@ impl LockstepClient {
     /// Phase 45: reconnects to a running match on `addr` as `army` (or [`REJOIN_OBSERVER`]).
     /// Receives the handshake and the turn history; the caller re-simulates the history by
     /// running its lockstep loop as usual (packets before `hs.join_turn` are not sent).
+    #[allow(dead_code)]
     pub fn connect_rejoin(addr: &str, army: ArmyId) -> Result<(Self, Handshake), String> {
-        let mut stream = TcpStream::connect(addr).map_err(|e| format!("failed to connect {addr}: {e}"))?;
-        let _ = stream.set_nodelay(true);
-        let _ = stream.set_read_timeout(Some(NET_TIMEOUT));
-        write_frame(&mut stream, &encode_rejoin(army))?;
-        let hs = decode_handshake(&read_frame(&mut stream).map_err(|e| format!("rejoin refused by host: {e}"))?)?;
-        // A rejoining peer must already have the host's mods (it played this match before).
-        crate::mods::check_match(&hs.mods, &crate::mods::active_identities(), "the host")?;
-        let raw = read_frame(&mut stream)?;
-        let mut pos = 0;
-        if read_u8(&raw, &mut pos)? != MSG_HISTORY {
-            return Err("expected turn history after the rejoin handshake".to_string());
-        }
-        let count = read_u64(&raw, &mut pos)?;
-        if count > hs.join_turn || count > MAX_HISTORY_TURNS {
-            return Err(format!("invalid turn history length {count} (join turn {})", hs.join_turn));
-        }
-        let mut backlog = VecDeque::with_capacity(count as usize);
-        for _ in 0..count {
-            backlog.push_back(read_frame(&mut stream)?);
-        }
-        let client = Self {
-            stream: PeerStream::Tcp(stream),
-            local_army: hs.assigned_army,
-            next_turn: 0,
-            silent_until: hs.join_turn,
-            backlog,
-        };
-        Ok((client, hs))
+        Self::connect_rejoin_via(&Reconnect::Tcp(addr.to_string()), army)
     }
 
     /// [`Self::connect_rejoin`] retried until `timeout` (the host may still be busy).
+    #[allow(dead_code)]
     pub fn connect_rejoin_retry(addr: &str, army: ArmyId, timeout: Duration) -> Result<(Self, Handshake), String> {
         let t0 = Instant::now();
         loop {
@@ -1887,27 +2036,89 @@ pub(crate) fn lobby_is_handshake(data: &[u8]) -> bool {
 /// Finishes a lockstep [`Handshake`] on an already-open lobby TCP stream, performing v16
 /// automatic mod sync (downloading, hash-verifying, caching and activating any missing host mods).
 pub(crate) fn lobby_finish_handshake(stream: &mut TcpStream, first_frame: &[u8]) -> Result<Handshake, String> {
+    lobby_finish_handshake_with(stream, first_frame, None, None).map(|(hs, _)| hs)
+}
+
+/// Phase 85: where a lobby client looks for / caches the host's mods. `None` in
+/// [`lobby_finish_handshake_with`] = the process-wide enabled mods and the per-user cache,
+/// and the synced mods are activated process-wide (the menu path).
+#[derive(Debug, Clone)]
+pub struct LobbyModSync {
+    /// Mods already loaded on this client.
+    pub local: Vec<crate::mods::Mod>,
+    /// Download cache for missing mods.
+    pub cache_dir: std::path::PathBuf,
+    /// Also search the user's mods directory.
+    pub search_mods_dir: bool,
+}
+
+/// Finishes the lockstep handshake on a lobby stream with an explicit mod sync setup; returns
+/// the handshake and the mods of the match (host order). Phase 88: `maps` = where the host's
+/// map is looked up / cached (`None` = the process-wide game dir and per-user cache).
+pub(crate) fn lobby_finish_handshake_with(
+    stream: &mut TcpStream,
+    first_frame: &[u8],
+    sync: Option<&LobbyModSync>,
+    maps: Option<&crate::map_pack::MapSyncCfg>,
+) -> Result<(Handshake, Vec<crate::mods::Mod>), String> {
+    let default_maps;
+    let maps = match maps {
+        Some(m) => m,
+        None => {
+            default_maps = crate::map_pack::MapSyncCfg::user_default();
+            &default_maps
+        }
+    };
     let _ = stream.set_read_timeout(Some(NET_TIMEOUT));
     let _ = stream.set_write_timeout(Some(NET_TIMEOUT));
     let cloned = stream.try_clone().map_err(|e| format!("socket clone failed: {e}"))?;
-    let local_mods = crate::mods::active().unwrap_or_default();
-    let cache_dir = crate::mods::downloaded_mods_dir();
     let mut ps = PeerStream::Tcp(cloned);
-    let (hs, synced, dl) =
-        client_finish_handshake_and_sync(&mut ps, first_frame, &local_mods, &cache_dir, true)?;
-    activate_synced_mods(&hs, synced, dl);
-    Ok(hs)
+    match sync {
+        Some(cfg) => {
+            let (hs, synced, dl) = client_finish_handshake_and_sync(
+                &mut ps,
+                first_frame,
+                &cfg.local,
+                &cfg.cache_dir,
+                cfg.search_mods_dir,
+                maps,
+            )?;
+            if dl > 0 {
+                let names: Vec<String> = synced.iter().map(|m| m.identity().to_string()).collect();
+                println!("synced {dl} mod(s) from host: {}", names.join(", "));
+            }
+            Ok((hs, synced))
+        }
+        None => {
+            let local_mods = crate::mods::active().unwrap_or_default();
+            let cache_dir = crate::mods::downloaded_mods_dir();
+            let (hs, synced, dl) =
+                client_finish_handshake_and_sync(&mut ps, first_frame, &local_mods, &cache_dir, true, maps)?;
+            activate_synced_mods(&hs, synced.clone(), dl);
+            Ok((hs, synced))
+        }
+    }
 }
 
 impl LockstepHost {
     /// Hands lobby connections over to lockstep: sends every peer its [`Handshake`]
     /// (`assigned_army` filled in) and streams any missing host mods on the already-open stream.
+    #[allow(dead_code)]
     pub fn from_lobby(peers: Vec<(ArmyId, TcpStream)>, hs: &Handshake) -> Result<Self, String> {
+        Self::from_lobby_with_mods(peers, hs, &crate::mods::active()?)
+    }
+
+    /// Phase 85: [`Self::from_lobby`] with the match's mods given explicitly (the lobby's
+    /// voted set); their identities replace `hs.mods` on the wire.
+    pub fn from_lobby_with_mods(
+        peers: Vec<(ArmyId, TcpStream)>,
+        hs: &Handshake,
+        host_mods: &[crate::mods::Mod],
+    ) -> Result<Self, String> {
         let n = hs.player_count;
         if !(2..=8).contains(&n) || peers.len() + 1 != n {
             return Err(format!("lobby start with {} peers for {n} players", peers.len()));
         }
-        let host_mods = crate::mods::active()?;
         let mut clients = Vec::with_capacity(peers.len());
         for (army, stream) in peers {
             let _ = stream.set_nodelay(true);
@@ -1916,8 +2127,7 @@ impl LockstepHost {
             let mut client_hs = hs.clone();
             client_hs.assigned_army = army;
             let mut ps = PeerStream::Tcp(stream);
-            host_send_handshake_and_sync(&mut ps, &client_hs, &host_mods)
-                .map_err(|e| format!("army {army}: {e}"))?;
+            host_send_handshake_and_sync(&mut ps, &client_hs, host_mods).map_err(|e| format!("army {army}: {e}"))?;
             clients.push((army, ps));
         }
         clients.sort_by_key(|(a, _)| *a);
@@ -2008,15 +2218,39 @@ pub enum TickOutcome {
 /// Session events for the UI ([`LockstepCore::drain_events`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NetEvent {
-    Chat { from: ArmyId, allies: bool, text: String },
-    Paused { by: ArmyId, paused: bool, pauses_left: u8 },
-    PauseDenied { by: ArmyId },
-    Speed { by: ArmyId, speed: u32 },
-    SpeedDenied { by: ArmyId },
-    Dropped { army: ArmyId, tick: u64 },
+    Chat {
+        from: ArmyId,
+        allies: bool,
+        text: String,
+    },
+    Paused {
+        by: ArmyId,
+        paused: bool,
+        pauses_left: u8,
+    },
+    PauseDenied {
+        by: ArmyId,
+    },
+    Speed {
+        by: ArmyId,
+        speed: u32,
+    },
+    SpeedDenied {
+        by: ArmyId,
+    },
+    Dropped {
+        army: ArmyId,
+        tick: u64,
+    },
     /// Phase 45: a dropped player reconnected; the takeover AI handed control back.
-    Rejoined { army: ArmyId, tick: u64 },
-    InputDelay { turn: u64, delay: u64 },
+    Rejoined {
+        army: ArmyId,
+        tick: u64,
+    },
+    InputDelay {
+        turn: u64,
+        delay: u64,
+    },
 }
 
 /// A pause/speed/drop control as applied at a turn start — identical on every peer.
@@ -2064,6 +2298,14 @@ pub struct LockstepCore {
     /// Every command applied to the local world `(tick, army, command)` (all sources).
     recorded: Vec<(u64, ArmyId, Command)>,
     checkpoints: Vec<(u64, u64)>,
+    /// Phase 91: `(tick, state hash)` after every executed sim tick (the newest
+    /// [`HASH_TRAIL_TICKS`]), written to desync dumps so `farust desync-bisect` can pinpoint
+    /// the exact tick a peer's live state left the deterministic re-simulation.
+    hash_trail: VecDeque<(u64, u64)>,
+    /// Phase 91 test hook: perturb the world right after stepping to this tick (one peer
+    /// only), the way a non-deterministic bug would.
+    #[cfg(test)]
+    pub(crate) debug_perturb: Option<(u64, crate::skirmish::DebugPerturb)>,
     /// Map id used for desync-dump replays.
     pub map_id: String,
     /// Desync dump base directory (default `savegame::data_dir("desyncs")`).
@@ -2071,19 +2313,28 @@ pub struct LockstepCore {
 }
 
 impl LockstepCore {
-    pub fn new(
-        world: &Skirmish,
-        local_army: ArmyId,
-        player_count: usize,
-        turn_ticks: u64,
-        input_delay: u64,
-    ) -> Self {
-        let shared_ais = world
-            .armies()
-            .iter()
-            .filter(|a| a.id as usize >= player_count)
-            .map(|a| ScriptedAi::new(a.id))
-            .collect();
+    pub fn new(world: &Skirmish, local_army: ArmyId, player_count: usize, turn_ticks: u64, input_delay: u64) -> Self {
+        // Phase 70: in a co-op operation only the mission's `ai D` armies get a shared AI (the
+        // others are driven by the script alone), with their declared difficulty / style.
+        let shared_ais = match world.mission() {
+            Some(rt) => rt
+                .mission
+                .armies
+                .iter()
+                .filter(|d| d.index >= player_count)
+                .filter_map(|d| match &d.control {
+                    crate::mission::Control::Ai(diff) => Some(ScriptedAi::with_personality(
+                        d.index as ArmyId,
+                        diff.parse().unwrap_or_default(),
+                        d.personality,
+                    )),
+                    _ => None,
+                })
+                .collect(),
+            None => {
+                world.armies().iter().filter(|a| a.id as usize >= player_count).map(|a| ScriptedAi::new(a.id)).collect()
+            }
+        };
         Self {
             local_army,
             player_count,
@@ -2113,6 +2364,9 @@ impl LockstepCore {
             delay_changes: Vec::new(),
             recorded: Vec::new(),
             checkpoints: Vec::new(),
+            hash_trail: VecDeque::new(),
+            #[cfg(test)]
+            debug_perturb: None,
             map_id: String::from("UNKNOWN"),
             dump_dir: None,
         }
@@ -2131,14 +2385,13 @@ impl LockstepCore {
 
     fn make_packet(&mut self, world: &Skirmish) -> TurnPacket {
         let hash = world.state_hash();
+        self.packet_with_hash(world, hash)
+    }
+
+    fn packet_with_hash(&mut self, world: &Skirmish, hash: u64) -> TurnPacket {
         let turn = self.next_submit;
         self.next_submit += 1;
-        self.sent.push_back(SentTurn {
-            turn,
-            hash,
-            tick: world.tick(),
-            summary: world.desync_summary(),
-        });
+        self.sent.push_back(SentTurn { turn, hash, tick: world.tick(), summary: world.desync_summary() });
         TurnPacket {
             turn,
             hash,
@@ -2253,7 +2506,7 @@ impl LockstepCore {
     }
 
     /// Verifies a received bundle against the hash this peer submitted for that turn.
-    pub fn receive(&mut self, bundle: TurnBundle) -> Result<(), DesyncReport> {
+    pub fn receive(&mut self, bundle: TurnBundle) -> Result<(), Box<DesyncReport>> {
         // Disconnect notices first: a dropped army's hash is absent from this very bundle.
         for (from, c) in &bundle.controls {
             if let (SYSTEM_SENDER, NetControl::Dropped(a)) = (*from, c)
@@ -2267,16 +2520,9 @@ impl LockstepCore {
         let (local_hash, tick, summary) = sent_idx
             .map(|i| (self.sent[i].hash, self.sent[i].tick, self.sent[i].summary.clone()))
             .unwrap_or((0, 0, String::new()));
-        let mut mismatches: Vec<(ArmyId, u64)> = bundle
-            .hashes
-            .iter()
-            .filter(|(a, h)| *a != self.local_army && *h != local_hash)
-            .copied()
-            .collect();
-        let own_ok = bundle
-            .hashes
-            .iter()
-            .all(|(a, h)| *a != self.local_army || *h == local_hash);
+        let mut mismatches: Vec<(ArmyId, u64)> =
+            bundle.hashes.iter().filter(|(a, h)| *a != self.local_army && *h != local_hash).copied().collect();
+        let own_ok = bundle.hashes.iter().all(|(a, h)| *a != self.local_army || *h == local_hash);
         let present = bundle.hashes.len() + self.dropped.len() >= self.player_count;
         if bundle.turn != expected || sent_idx.is_none() || !own_ok || !present {
             mismatches.push((255, bundle.turn));
@@ -2286,10 +2532,24 @@ impl LockstepCore {
                 bundle.hashes.len(),
                 if own_ok { "" } else { " (own hash altered)" }
             );
-            return Err(self.report(bundle.turn, tick, local_hash, mismatches, bundle.hashes.clone(), summary));
+            return Err(Box::new(self.report(
+                bundle.turn,
+                tick,
+                local_hash,
+                mismatches,
+                bundle.hashes.clone(),
+                summary,
+            )));
         }
         if !mismatches.is_empty() {
-            return Err(self.report(bundle.turn, tick, local_hash, mismatches, bundle.hashes.clone(), summary));
+            return Err(Box::new(self.report(
+                bundle.turn,
+                tick,
+                local_hash,
+                mismatches,
+                bundle.hashes.clone(),
+                summary,
+            )));
         }
         // Drop hash records that are verified.
         while self.sent.front().is_some_and(|s| s.turn <= bundle.turn) {
@@ -2301,11 +2561,7 @@ impl LockstepCore {
                 && (*from as usize) < self.teams.len()
                 && (!*allies || self.allied(*from, self.local_army))
             {
-                self.events.push(NetEvent::Chat {
-                    from: *from,
-                    allies: *allies,
-                    text: text.clone(),
-                });
+                self.events.push(NetEvent::Chat { from: *from, allies: *allies, text: text.clone() });
             }
         }
         self.next_recv += 1;
@@ -2327,27 +2583,14 @@ impl LockstepCore {
             .iter()
             .rev()
             .map(|b| {
-                let cmds: Vec<String> = b
-                    .batches
-                    .iter()
-                    .map(|(a, c)| format!("A{a}:{c:?}"))
-                    .collect();
+                let cmds: Vec<String> = b.batches.iter().map(|(a, c)| format!("A{a}:{c:?}")).collect();
                 let mut line = format!("turn {}: ", b.turn);
                 let joined = if cmds.is_empty() { "-".to_string() } else { cmds.join(" ; ") };
                 line.push_str(&joined.chars().take(400).collect::<String>());
                 line
             })
             .collect();
-        DesyncReport {
-            turn,
-            tick,
-            local_army: self.local_army,
-            local_hash,
-            mismatches,
-            peer_hashes,
-            summary,
-            recent,
-        }
+        DesyncReport { turn, tick, local_army: self.local_army, local_hash, mismatches, peer_hashes, summary, recent }
     }
 
     /// Applies a bundle's pause / speed / disconnect controls at its turn start.
@@ -2355,12 +2598,8 @@ impl LockstepCore {
         let tick = world.tick();
         // Phase 45: hand-backs due at this turn (announced `input_delay + 1` turns earlier,
         // so the rejoined peer's packets are part of this very bundle).
-        let due: Vec<ArmyId> = self
-            .pending_handbacks
-            .iter()
-            .filter(|(t, _)| *t <= bundle.turn)
-            .map(|(_, a)| *a)
-            .collect();
+        let due: Vec<ArmyId> =
+            self.pending_handbacks.iter().filter(|(t, _)| *t <= bundle.turn).map(|(_, a)| *a).collect();
         self.pending_handbacks.retain(|(t, _)| *t > bundle.turn);
         for a in due {
             self.shared_ais.retain(|x| x.army != a);
@@ -2429,22 +2668,13 @@ impl LockstepCore {
                     if clamped != self.input_delay {
                         self.input_delay = clamped;
                         self.delay_changes.push((bundle.turn, clamped));
-                        self.events.push(NetEvent::InputDelay {
-                            turn: bundle.turn,
-                            delay: clamped,
-                        });
+                        self.events.push(NetEvent::InputDelay { turn: bundle.turn, delay: clamped });
                     }
                     continue;
                 }
                 _ => continue,
             };
-            self.applied.push(AppliedControl {
-                turn: bundle.turn,
-                tick,
-                from,
-                control: c.clone(),
-                accepted,
-            });
+            self.applied.push(AppliedControl { turn: bundle.turn, tick, from, control: c.clone(), accepted });
         }
     }
 
@@ -2467,17 +2697,29 @@ impl LockstepCore {
                 self.history.pop_front();
             }
         }
+        let mut stepped_hash = None;
         if !self.turn_paused && world.result().is_none() {
             for ai in &mut self.shared_ais {
                 ai.think(world);
             }
             let t = world.tick();
-            self.recorded
-                .extend(world.pending_view().iter().map(|(a, c)| (t, *a, c.clone())));
+            self.recorded.extend(world.pending_view().iter().map(|(a, c)| (t, *a, c.clone())));
             world.step();
             let t = world.tick();
-            if t % crate::replay::CHECKPOINT_INTERVAL == 0 && self.checkpoints.last().is_none_or(|c| c.0 < t) {
-                self.checkpoints.push((t, world.state_hash()));
+            #[cfg(test)]
+            if let Some((at, p)) = self.debug_perturb
+                && at == t
+            {
+                world.debug_perturb(&p);
+            }
+            let hash = world.state_hash();
+            if self.hash_trail.len() >= HASH_TRAIL_TICKS {
+                self.hash_trail.pop_front();
+            }
+            self.hash_trail.push_back((t, hash));
+            stepped_hash = Some(hash);
+            if t.is_multiple_of(crate::replay::CHECKPOINT_INTERVAL) && self.checkpoints.last().is_none_or(|c| c.0 < t) {
+                self.checkpoints.push((t, hash));
             }
         }
         self.tick_in_turn += 1;
@@ -2486,18 +2728,19 @@ impl LockstepCore {
             self.next_exec += 1;
             let target_submit = self.next_exec + self.input_delay;
             let mut out = Vec::new();
+            // The world was hashed right after this call's step: reuse it.
+            let fresh = stepped_hash;
             while self.next_submit < target_submit {
-                out.push(self.make_packet(world));
+                out.push(match fresh {
+                    Some(h) => self.packet_with_hash(world, h),
+                    None => self.make_packet(world),
+                });
             }
             out
         } else {
             Vec::new()
         };
-        if self.turn_paused {
-            TickOutcome::Paused(pkts)
-        } else {
-            TickOutcome::Stepped(pkts)
-        }
+        if self.turn_paused { TickOutcome::Paused(pkts) } else { TickOutcome::Stepped(pkts) }
     }
 
     // ----- post-desync diagnostics exchange ----------------------------------------------
@@ -2549,27 +2792,25 @@ impl LockstepCore {
 /// Writes `desyncs/<timestamp>-army<N>/`: `commands.farust-replay` (every command this peer
 /// executed, verifiable with `farust replay verify`), `report.txt` (report, all hashes of the
 /// offending turn, per-peer summaries) and one `peer-army<N>.txt` per summary received.
+/// Phase 91: plus `hashes.txt` (per-tick hash trail) and `state.txt` (full field dump of the
+/// live world), the inputs of `farust desync-bisect`.
 pub fn write_desync_dump(
     core: &LockstepCore,
     world: &Skirmish,
     report: &DesyncReport,
     summaries: &BTreeMap<ArmyId, String>,
 ) -> Result<PathBuf, String> {
-    let base = core
-        .dump_dir
-        .clone()
-        .unwrap_or_else(|| crate::savegame::data_dir("desyncs"));
+    let base = core.dump_dir.clone().unwrap_or_else(|| crate::savegame::data_dir("desyncs"));
     let dir = unique_dir(&base, &format!("{}-army{}", crate::savegame::utc_stamp(), core.local_army));
     std::fs::create_dir_all(&dir).map_err(|e| format!("failed to create {}: {e}", dir.display()))?;
-    let mut rec = crate::replay::ReplayRecorder::new(&core.map_id, world.seed(), crate::savegame::setups_of(world));
+    let mut rec = crate::replay::ReplayRecorder::for_world(&core.map_id, world);
     for (tick, army, cmd) in core.recorded.iter().filter(|c| c.0 < world.tick()) {
         rec.record(*tick, *army, cmd);
     }
     for &(tick, hash) in &core.checkpoints {
         rec.maybe_checkpoint(tick, hash);
     }
-    rec.finish(world.tick(), world.state_hash())
-        .save(&dir.join("commands.farust-replay"))?;
+    rec.finish(world.tick(), world.state_hash()).save(&dir.join("commands.farust-replay"))?;
     let mut txt = format!("{report}\n\nhashes of turn {} (tick {}):\n", report.turn, report.tick);
     for (a, h) in &report.peer_hashes {
         let tag = if *h == report.local_hash { "" } else { "   <-- differs from local" };
@@ -2593,6 +2834,13 @@ pub fn write_desync_dump(
         }
     }
     std::fs::write(dir.join("report.txt"), txt).map_err(|e| format!("failed to write report: {e}"))?;
+    std::fs::write(
+        dir.join(crate::desync_bisect::HASH_TRAIL_FILE),
+        crate::desync_bisect::trail_to_text(&core.hash_trail),
+    )
+    .map_err(|e| format!("failed to write hash trail: {e}"))?;
+    std::fs::write(dir.join(crate::desync_bisect::STATE_FILE), world.state_dump().to_text())
+        .map_err(|e| format!("failed to write state dump: {e}"))?;
     Ok(dir)
 }
 
@@ -2621,6 +2869,30 @@ pub fn run_headless(
     run_headless_with(transport, core, world, ticks, &mut |_, _| true)
 }
 
+/// Phase 70: [`run_headless`] with the local army played by `ai` (e.g. `--human-ai hard`).
+pub fn run_headless_ai(
+    transport: &mut dyn TurnTransport,
+    core: &mut LockstepCore,
+    world: &mut Skirmish,
+    ticks: u64,
+    ai: ScriptedAi,
+) -> Result<u64, String> {
+    run_headless_inner(transport, core, world, ticks, Some(ai), &mut |_, _| true)
+}
+
+/// Phase 70: [`run_headless_with`] without a local AI — `hook` issues every local command
+/// (scripted co-op tests).
+#[cfg(test)]
+pub fn run_headless_scripted(
+    transport: &mut dyn TurnTransport,
+    core: &mut LockstepCore,
+    world: &mut Skirmish,
+    ticks: u64,
+    hook: &mut dyn FnMut(&mut LockstepCore, &Skirmish) -> bool,
+) -> Result<u64, String> {
+    run_headless_inner(transport, core, world, ticks, None, hook)
+}
+
 /// [`run_headless`] with a per-iteration `hook` (queue controls, inspect state); returning
 /// `false` leaves the match immediately (the transport is dropped by the caller =
 /// disconnect). On a desync the peer runs the summary exchange, writes the dump and errors.
@@ -2631,6 +2903,18 @@ pub fn run_headless_with(
     ticks: u64,
     hook: &mut dyn FnMut(&mut LockstepCore, &Skirmish) -> bool,
 ) -> Result<u64, String> {
+    let ai = ScriptedAi::new(core.local_army);
+    run_headless_inner(transport, core, world, ticks, Some(ai), hook)
+}
+
+fn run_headless_inner(
+    transport: &mut dyn TurnTransport,
+    core: &mut LockstepCore,
+    world: &mut Skirmish,
+    ticks: u64,
+    mut ai: Option<ScriptedAi>,
+    hook: &mut dyn FnMut(&mut LockstepCore, &Skirmish) -> bool,
+) -> Result<u64, String> {
     // Round the limit up to a turn boundary so every peer stops after the same exchange.
     let limit = ticks.div_ceil(core.turn_ticks) * core.turn_ticks;
     let mut primed: VecDeque<TurnPacket> = core.prime(world).into();
@@ -2638,14 +2922,15 @@ pub fn run_headless_with(
         let b = transport.exchange(pkt)?;
         receive_or_dump(transport, core, world, b, &mut primed)?;
     }
-    let mut ai = ScriptedAi::new(core.local_army);
     let mut ai_tick = None;
     while world.tick() < limit && world.result().is_none() {
         if !hook(core, world) {
             return Ok(world.state_hash());
         }
         // Decide once per sim tick (paused null turns do not advance it).
-        if ai_tick != Some(world.tick()) {
+        if ai_tick != Some(world.tick())
+            && let Some(ai) = ai.as_mut()
+        {
             ai_tick = Some(world.tick());
             let cmds = ai.decide(world);
             core.queue_local(cmds);
@@ -2669,36 +2954,6 @@ pub fn run_headless_with(
         }
     }
     Ok(world.state_hash())
-}
-
-/// Phase 45: re-simulates a rejoined peer's history up to `join_turn` without local input
-/// (every turn is verified against the recorded hashes). Returns the first packets that must
-/// go over the wire (turns `>= join_turn`).
-pub fn catch_up(
-    transport: &mut dyn TurnTransport,
-    core: &mut LockstepCore,
-    world: &mut Skirmish,
-    join_turn: u64,
-) -> Result<Vec<TurnPacket>, String> {
-    let mut live = Vec::new();
-    let mut pending: VecDeque<TurnPacket> = core.prime(world).into();
-    loop {
-        while let Some(pkt) = pending.pop_front() {
-            if pkt.turn >= join_turn {
-                live.push(pkt);
-                continue;
-            }
-            let b = transport.exchange(pkt)?;
-            receive_or_dump(transport, core, world, b, &mut pending)?;
-        }
-        if !live.is_empty() {
-            return Ok(live);
-        }
-        match core.tick(world) {
-            TickOutcome::Stalled => return Err(format!("rejoin catch-up stalled at tick {}", world.tick())),
-            TickOutcome::Stepped(p) | TickOutcome::Paused(p) => pending.extend(p),
-        }
-    }
 }
 
 /// Verifies `bundle`; on a desync exchanges summaries (after sending any still `unsent`
@@ -2757,11 +3012,7 @@ impl AsyncLockstepBridge {
                 }
             }
         });
-        Self {
-            tx: Some(req_tx),
-            rx: resp_rx,
-            worker: Some(worker),
-        }
+        Self { tx: Some(req_tx), rx: resp_rx, worker: Some(worker) }
     }
 
     pub fn submit(&self, pkt: TurnPacket) -> Result<(), String> {
@@ -2776,7 +3027,6 @@ impl AsyncLockstepBridge {
         self.rx.try_recv().ok()
     }
 
-    #[cfg(test)]
     pub fn recv_timeout(&self, timeout: Duration) -> Option<Result<(TurnBundle, Duration), String>> {
         self.rx.recv_timeout(timeout).ok()
     }
@@ -2820,6 +3070,10 @@ pub struct NetPlay {
     recorded_seen: usize,
     /// Sim tick the `F1` assist AI last decided on (once per tick, not per stalled call).
     assist_tick: Option<u64>,
+    /// Phase 64: reconnect state of an auto-retrying client transport.
+    link: Option<LinkStatus>,
+    /// Phase 64: turns before this are history being re-simulated behind the overlay.
+    catch_up_to: u64,
 }
 
 /// Shared handle stored on [`PlaySession::net`] (Clone + Debug like the session).
@@ -2833,16 +3087,14 @@ impl fmt::Debug for NetHandle {
 }
 
 fn army_label(world: &Skirmish, army: ArmyId) -> String {
-    world
-        .army(army)
-        .map(|a| a.name.clone())
-        .unwrap_or_else(|| format!("ARMY {army}"))
+    world.army(army).map(|a| a.name.clone()).unwrap_or_else(|| format!("ARMY {army}"))
 }
 
 impl NetHandle {
     /// Primes the first `input_delay` turns and starts the worker.
     pub fn start(world: &Skirmish, hs: &Handshake, transport: Box<dyn TurnTransport>) -> Result<Self, String> {
         let mut core = LockstepCore::from_handshake(world, hs);
+        let link = transport.link_status();
         let bridge = AsyncLockstepBridge::spawn(transport);
         for pkt in core.prime(world) {
             bridge.submit(pkt)?;
@@ -2857,39 +3109,33 @@ impl NetHandle {
             desync: None,
             recorded_seen: 0,
             assist_tick: None,
+            link,
+            catch_up_to: 0,
         }))))
     }
 
-    /// Phase 45: like [`Self::start`] for a peer that rejoined a running match
-    /// ([`LockstepClient::connect_rejoin`]): re-simulates the turn history synchronously
-    /// (at full speed) before the window opens, then continues live from `hs.join_turn`.
-    pub fn start_rejoined(world: &mut Skirmish, hs: &Handshake, mut transport: Box<dyn TurnTransport>) -> Result<Self, String> {
-        let mut core = LockstepCore::from_handshake(world, hs);
-        let live = catch_up(transport.as_mut(), &mut core, world, hs.join_turn)?;
-        let bridge = AsyncLockstepBridge::spawn(transport);
-        for pkt in live {
-            bridge.submit(pkt)?;
+    /// Phase 45/64: like [`Self::start`] for a peer that rejoined a running match
+    /// ([`LockstepClient::connect_rejoin_via`]): the window opens at once and the turn
+    /// history is re-simulated in time-boxed bursts behind the "RECONNECTING…
+    /// (RE-SIMULATING x %)" overlay, then the match continues live from `hs.join_turn`.
+    pub fn start_rejoined(world: &Skirmish, hs: &Handshake, transport: Box<dyn TurnTransport>) -> Result<Self, String> {
+        let handle = Self::start(world, hs, transport)?;
+        if let Ok(mut n) = handle.0.lock() {
+            n.catch_up_to = hs.join_turn;
         }
-        Ok(Self(Arc::new(Mutex::new(NetPlay {
-            core,
-            bridge,
-            failure: None,
-            rtt_ms: 0.0,
-            stall_ticks: 0,
-            stalled_now: false,
-            desync: None,
-            recorded_seen: 0,
-            assist_tick: None,
-        }))))
+        Ok(handle)
+    }
+
+    /// Phase 64: "RECONNECTING…" overlay text while the link is re-established or the
+    /// history is re-simulated.
+    pub fn reconnect_banner(&self) -> Option<String> {
+        self.0.lock().ok().and_then(|n| rejoin::overlay_text(&n))
     }
 
     /// Turns a fresh single-player session into a networked one for `hs.assigned_army`.
     pub fn attach(self, session: &mut PlaySession) {
-        let (army, shared) = self
-            .0
-            .lock()
-            .map(|n| (n.core.local_army, n.core.shared_ai_armies()))
-            .unwrap_or((0, Vec::new()));
+        let (army, shared) =
+            self.0.lock().map(|n| (n.core.local_army, n.core.shared_ai_armies())).unwrap_or((0, Vec::new()));
         session.human_army = army;
         // Phase 38: live observers stay in spectate mode (observer HUD, no local commands).
         session.spectate = is_observer(army);
@@ -2903,10 +3149,7 @@ impl NetHandle {
         session.status_banner = format!("LOCKSTEP: ARMY {army}");
         // Everything the lockstep core applies is recorded (saves, auto replay); AI slots
         // are logged so a loaded save resumes them exactly.
-        let mut rec = crate::savegame::MatchRecorder {
-            from_net: true,
-            ..Default::default()
-        };
+        let mut rec = crate::savegame::MatchRecorder { from_net: true, ..Default::default() };
         for a in shared {
             rec.ai_event(0, a, true);
         }
@@ -2928,6 +3171,12 @@ impl NetHandle {
         if n.failure.is_some() {
             return;
         }
+        // Phase 64: re-simulate history (fresh rejoin or after a reconnect) at full speed.
+        let target = rejoin::catch_up_target(n);
+        if n.core.exec_turn() < target {
+            rejoin::catch_up_burst(n, s, target);
+            return;
+        }
         while let Some(msg) = n.bridge.try_recv() {
             match msg {
                 Ok((bundle, rtt)) => {
@@ -2943,7 +3192,7 @@ impl NetHandle {
                         let mut summaries = BTreeMap::new();
                         summaries.insert(n.core.local_army, d.summary.clone());
                         n.desync = Some(DesyncState {
-                            report: d,
+                            report: *d,
                             until,
                             summaries,
                             started: Instant::now(),
@@ -2970,8 +3219,7 @@ impl NetHandle {
         // Everything in `pending` was issued by local input since the last tick.
         let local = n.core.local_army;
         let drained = s.world.drain_pending();
-        n.core
-            .queue_local(drained.into_iter().filter(|(a, _)| *a == local).map(|(_, c)| c));
+        n.core.queue_local(drained.into_iter().filter(|(a, _)| *a == local).map(|(_, c)| c));
         // F1 assist AI for the local army also goes over the wire.
         if n.assist_tick != Some(s.world.tick()) {
             n.assist_tick = Some(s.world.tick());
@@ -3012,8 +3260,14 @@ impl NetHandle {
             // Record what the core applied this step (bundles + shared AI) and sample stats.
             let new = &n.core.recorded[n.recorded_seen..];
             let mut counts = Vec::new();
-            for (_, a, _) in new {
+            for (_, a, c) in new {
                 crate::savegame::bump(&mut counts, *a);
+                if let Some(t) = s.achievements.as_mut() {
+                    t.command(*a, c);
+                }
+            }
+            if let Some(t) = s.achievements.as_mut() {
+                t.observe(&s.world);
             }
             if let Some(rec) = s.recorder.as_mut() {
                 rec.commands.extend(new.iter().cloned());
@@ -3035,6 +3289,11 @@ impl NetHandle {
         self.0.lock().ok().and_then(|n| n.failure.clone())
     }
 
+    /// Phase 70: human peers of the match (armies `0..player_count`).
+    pub fn player_count(&self) -> usize {
+        self.0.lock().map(|n| n.core.player_count).unwrap_or(0)
+    }
+
     #[allow(dead_code)]
     pub fn local_army(&self) -> ArmyId {
         self.0.lock().map(|n| n.core.local_army).unwrap_or(0)
@@ -3053,10 +3312,7 @@ impl NetHandle {
     /// Pauses the local player may still request.
     #[allow(dead_code)]
     pub fn pauses_left(&self) -> u8 {
-        self.0
-            .lock()
-            .map(|n| n.core.pauses_left(n.core.local_army))
-            .unwrap_or(0)
+        self.0.lock().map(|n| n.core.pauses_left(n.core.local_army)).unwrap_or(0)
     }
 
     /// Requests a synchronized pause / resume (applied by every peer at the same turn).
@@ -3199,16 +3455,8 @@ fn format_status(n: &NetPlay) -> String {
         n.core.buffered_turns(),
         n.core.input_delay,
         n.core.in_flight_turns(),
-        if n.stalled_now {
-            format!(" WAIT {}", n.stall_ticks)
-        } else {
-            String::new()
-        },
-        if n.core.dropped.is_empty() {
-            String::new()
-        } else {
-            format!(" DROPPED {}", n.core.dropped.len())
-        }
+        if n.stalled_now { format!(" WAIT {}", n.stall_ticks) } else { String::new() },
+        if n.core.dropped.is_empty() { String::new() } else { format!(" DROPPED {}", n.core.dropped.len()) }
     )
 }
 
@@ -3218,41 +3466,282 @@ fn format_status(n: &NetPlay) -> String {
 
 /// Builds the deterministic world every peer simulates from the handshake.
 pub fn world_from_handshake(
-    catalog: crate::skirmish::Catalog,
+    mut catalog: crate::skirmish::Catalog,
     map: &crate::skirmish::MapContext,
     hs: &Handshake,
 ) -> Result<Skirmish, String> {
     if !map.map_id.eq_ignore_ascii_case(&hs.map_id) {
         return Err(format!("map mismatch: host {} local {}", hs.map_id, map.map_id));
     }
-    let mut world = Skirmish::new(
-        catalog,
-        map.grid.clone(),
-        map.size,
-        map.mass_points.clone(),
-        &hs.setups,
-        hs.seed,
-    )?;
+    // Phase 122: mod factions must be the same definitions on every peer.
+    crate::faction::verify_wire(&catalog, &hs.factions)?;
+    let use_map_script =
+        hs.mission.is_none() && hs.game_mode.is_none() && crate::map_script::map_has_custom_script(map);
+    if use_map_script {
+        crate::map_script::preload_map_unit_types(map, &mut catalog);
+    }
+    let mut world = Skirmish::new(catalog, map.grid.clone(), map.size, map.mass_points.clone(), &hs.setups, hs.seed)?;
     world.attach_map(map);
+    // Phase 70: a co-op operation installs its script (victory condition, starting units,
+    // triggers) exactly like a single-player mission world.
+    if let Some(m) = handshake_mission(hs)? {
+        crate::mission::install_world(&m, &mut world, map)?;
+    } else {
+        // Phase 103: skirmish options and game mode (the setups already hold its wave army).
+        world.set_options(hs.options);
+        crate::game_mode::install_source(hs.game_mode.as_deref(), &mut world, Some(map))?;
+        if use_map_script {
+            crate::map_script::MapScriptRuntime::install_for_world(
+                &mut world,
+                map,
+                &std::collections::BTreeMap::new(),
+            )?;
+        }
+    }
     Ok(world)
 }
 
+/// Phase 70: the parsed co-op mission of `hs` (`None` for a skirmish). The mission's
+/// campaign blueprints must be in the catalog first ([`ensure_handshake_types`]).
+pub fn handshake_mission(hs: &Handshake) -> Result<Option<crate::mission::Mission>, String> {
+    hs.mission.as_deref().map(crate::mission::Mission::parse).transpose().map_err(|e| format!("co-op mission: {e}"))
+}
+
+/// Phase 70/99: loads the campaign / civilian blueprints a co-op mission or custom map script references.
+pub fn ensure_handshake_types(
+    catalog: &mut crate::skirmish::Catalog,
+    game_dir: &std::path::Path,
+    hs: &Handshake,
+) -> Result<(), String> {
+    match handshake_mission(hs)? {
+        Some(m) => m.ensure_catalog_types(catalog, game_dir),
+        None => {
+            if hs.game_mode.is_none()
+                && let Some(dir) = hs.map_dir.as_deref()
+            {
+                for id in crate::map_script::scan_map_referenced_unit_ids(dir) {
+                    if catalog.get(&id).is_none() {
+                        let _ = catalog.ensure_mission_types(game_dir, &[id]);
+                    }
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Phase 70: the host handshake of a co-op operation: `source` (with its `coop N` line) on
+/// `map`, the peers being the mission's co-op group (armies `0..players`), every other
+/// mission army simulated on all peers by the script (and its own AI when declared `ai D`).
+pub fn coop_handshake(
+    source: &str,
+    catalog: &crate::skirmish::Catalog,
+    map: &crate::skirmish::MapContext,
+    seed: u64,
+    tick_limit: u64,
+) -> Result<Handshake, String> {
+    let m = crate::mission::Mission::parse(source)?;
+    if !map.map_id.eq_ignore_ascii_case(&m.map) {
+        return Err(format!("mission is for map {} but {} is loaded", m.map, map.map_id));
+    }
+    if m.players < 2 || m.coop_group.first() != Some(&0) {
+        return Err("a co-op operation needs `coop 2..4` and the human army as army 0".into());
+    }
+    Ok(Handshake {
+        map_id: map.map_id.clone(),
+        seed,
+        setups: crate::mission::mission_setups(&m, catalog, map)?,
+        player_count: m.players,
+        turn_ticks: TURN_TICKS,
+        input_delay: DEFAULT_INPUT_DELAY,
+        tick_limit,
+        assigned_army: 0,
+        observers: 0,
+        join_turn: 0,
+        mods: catalog.mods.clone(),
+        mission: Some(source.to_string()),
+        factions: Vec::new(),
+        map_hash: 0,
+        map_dir: None,
+        options: crate::skirmish::GameOptions::default(),
+        game_mode: None,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Phase 95: fuzz targets (`farust fuzz-net`)
+// ---------------------------------------------------------------------------
+
+fn fuzz_handshake() -> Handshake {
+    let setups = (0..4)
+        .map(|i| ArmySetup {
+            name: format!("ARMY_{}", i + 1),
+            faction: i % 4,
+            start: (1000 * i as i64, -500),
+            team: (i % 2) as u8,
+        })
+        .collect();
+    Handshake {
+        map_id: "SCMP_001".into(),
+        seed: 4242,
+        setups,
+        player_count: 2,
+        turn_ticks: TURN_TICKS,
+        input_delay: DEFAULT_INPUT_DELAY,
+        tick_limit: 900,
+        assigned_army: 1,
+        observers: 0,
+        join_turn: 0,
+        mods: vec![crate::mods::ModIdentity {
+            name: "Fuzz Mod".into(),
+            uid: "fuzz-uid".into(),
+            version: "1.0.0".into(),
+            hash: 0xfeed,
+        }],
+        mission: None,
+        map_hash: 0x1234,
+        factions: Vec::new(),
+        map_dir: None,
+        options: crate::skirmish::GameOptions::default(),
+        game_mode: None,
+    }
+}
+
+fn fuzz_control(rng: &mut crate::fuzz::Rng) -> NetControl {
+    use crate::fuzz_net::{gen_addr, gen_string, gen_u32, gen_u64};
+    match rng.below(8) {
+        0 => NetControl::Pause(rng.below(2) == 0),
+        1 => NetControl::Speed(gen_u32(rng)),
+        2 => NetControl::Chat { allies: rng.below(2) == 0, text: crate::chat::sanitize(&gen_string(rng)) },
+        3 => NetControl::Dropped(rng.next() as u8),
+        4 => NetControl::DesyncSummary {
+            turn: gen_u64(rng),
+            tick: gen_u64(rng),
+            hash: gen_u64(rng),
+            text: gen_string(rng),
+        },
+        5 => NetControl::InputDelay(rng.next() as u8),
+        6 => NetControl::Rejoined { army: rng.next() as u8, turn: gen_u64(rng) },
+        _ => NetControl::MigrateAddr(gen_addr(rng)),
+    }
+}
+
+fn fuzz_turn(rng: &mut crate::fuzz::Rng) -> TurnPacket {
+    TurnPacket {
+        turn: crate::fuzz_net::gen_u64(rng),
+        hash: rng.next(),
+        commands: (0..rng.below(8)).map(|_| crate::fuzz_net::gen_command(rng)).collect(),
+        controls: (0..rng.below(4)).map(|_| fuzz_control(rng)).collect(),
+    }
+}
+
+fn fuzz_bundle(rng: &mut crate::fuzz::Rng) -> TurnBundle {
+    TurnBundle {
+        turn: crate::fuzz_net::gen_u64(rng),
+        hashes: (0..rng.below(9)).map(|_| (rng.next() as u8, rng.next())).collect(),
+        batches: (0..rng.below(9))
+            .map(|_| (rng.next() as u8, (0..rng.below(5)).map(|_| crate::fuzz_net::gen_command(rng)).collect()))
+            .collect(),
+        controls: (0..rng.below(5)).map(|_| (rng.next() as u8, fuzz_control(rng))).collect(),
+    }
+}
+
+/// Phase 95: lockstep decoders — handshake, turn packets, bundles, mod/map sync, rejoin,
+/// turn history header and the TCP frame reader.
+pub(crate) fn fuzz_targets() -> Vec<crate::fuzz_net::Target> {
+    use crate::fuzz_net::{Outcome, Target};
+    let mut rng = crate::fuzz::Rng::new(95);
+    let migrate = migrate::fuzz_targets();
+    let mut hs_coop = fuzz_handshake();
+    hs_coop.mission = Some("mission 'x'".into());
+    hs_coop.mods.clear();
+    let turns: Vec<Vec<u8>> = (0..24).map(|_| encode_turn(&fuzz_turn(&mut rng))).collect();
+    let bundles: Vec<Vec<u8>> =
+        (0..24).map(|_| encode_turn_bundle(&canonicalize_bundle(fuzz_bundle(&mut rng)))).collect();
+    let mut frames = Vec::new();
+    for payload in [&turns[0][..], &bundles[0][..], b"x"] {
+        let mut f = (payload.len() as u32).to_le_bytes().to_vec();
+        f.extend_from_slice(payload);
+        frames.push(f);
+    }
+    let mut history = vec![MSG_HISTORY];
+    history.extend_from_slice(&77u64.to_le_bytes());
+    vec![
+        Target::new("net.handshake", vec![encode_handshake(&fuzz_handshake()), encode_handshake(&hs_coop)], |d| {
+            Outcome::encoded(decode_handshake(d), encode_handshake)
+        }),
+        Target::new("net.turn", turns, |d| Outcome::encoded(decode_turn(d), encode_turn))
+            .with_generator(|rng| encode_turn(&fuzz_turn(rng))),
+        Target::new("net.bundle", bundles, |d| Outcome::encoded(decode_turn_bundle(d), encode_turn_bundle))
+            .with_generator(|rng| encode_turn_bundle(&fuzz_bundle(rng))),
+        Target::new(
+            "net.modsync",
+            vec![
+                encode_mod_sync_req(&[0, 3, 7], true),
+                encode_mod_sync_req(&[], false),
+                encode_mod_chunk(2, 1000, 512, &[7u8; 40]),
+                encode_mod_sync_ack(true, ""),
+                encode_mod_sync_ack(false, "hash mismatch"),
+            ],
+            |d| match d.first() {
+                Some(&MSG_MOD_SYNC_REQ) => {
+                    Outcome::encoded(decode_mod_sync_req(d), |(v, m)| encode_mod_sync_req(v, *m))
+                }
+                Some(&MSG_MOD_CHUNK) => {
+                    Outcome::encoded(decode_mod_chunk(d), |(i, t, o, c)| encode_mod_chunk(*i, *t, *o, c))
+                }
+                _ => Outcome::encoded(decode_mod_sync_ack(d), |r| match r {
+                    Ok(()) => encode_mod_sync_ack(true, ""),
+                    Err(e) => encode_mod_sync_ack(false, e),
+                }),
+            },
+        ),
+        Target::new("net.rejoin", vec![encode_rejoin(3), encode_rejoin(REJOIN_OBSERVER), history], |d| {
+            if d.first() == Some(&MSG_HISTORY) {
+                let mut pos = 0;
+                let r = read_u8(d, &mut pos).and_then(|_| read_u64(d, &mut pos));
+                return Outcome::accepted(r);
+            }
+            Outcome::encoded(decode_rejoin(d), |a| encode_rejoin(*a))
+        }),
+        Target::new("net.frame", frames, |d| {
+            let mut r = d;
+            let mut n = 0;
+            while let Ok(f) = read_frame(&mut r) {
+                n += f.len();
+            }
+            if n > 0 { Outcome::Accepted } else { Outcome::Rejected }
+        }),
+    ]
+    .into_iter()
+    .chain(migrate)
+    .collect()
+}
+
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// Phase 95: a frame header announcing the maximum size reserves nothing up front.
+    #[test]
+    fn announced_frame_size_is_not_allocated_before_the_bytes_arrive() {
+        let mut wire = (MAX_FRAME_BYTES as u32).to_le_bytes().to_vec();
+        wire.extend_from_slice(&[1; 10]);
+        crate::fuzz::alloc_guard::arm();
+        let e = read_frame(&mut &wire[..]).unwrap_err();
+        assert!(crate::fuzz::alloc_guard::disarm() <= 64 * 1024, "{e}");
+        assert!(e.contains("truncated"), "{e}");
+        let mut ok = 3u32.to_le_bytes().to_vec();
+        ok.extend_from_slice(b"abc");
+        assert_eq!(read_frame(&mut &ok[..]).unwrap(), b"abc");
+        assert!(read_frame(&mut &(MAX_FRAME_BYTES as u32 + 1).to_le_bytes()[..]).is_err());
+    }
     use crate::pathfinding::PathGrid;
     use crate::sim::SCALE;
     use crate::skirmish::tests::test_catalog;
 
     fn setups(n: usize) -> Vec<ArmySetup> {
-        let spots = [
-            (45, 45),
-            (205, 205),
-            (205, 45),
-            (45, 205),
-            (125, 30),
-            (125, 220),
-        ];
+        let spots = [(45, 45), (205, 205), (205, 45), (45, 205), (125, 30), (125, 220)];
         (0..n)
             .map(|i| ArmySetup {
                 name: format!("ARMY_{}", i + 1),
@@ -3265,12 +3754,8 @@ mod tests {
 
     fn world(setups: &[ArmySetup], seed: u64) -> Skirmish {
         let grid = PathGrid::new(64, 64, 4 * SCALE);
-        let mass = setups
-            .iter()
-            .map(|s| (s.start.0 - 5 * SCALE, s.start.1 - 5 * SCALE))
-            .collect();
-        Skirmish::new(test_catalog(), grid, (256 * SCALE, 256 * SCALE), mass, setups, seed)
-            .unwrap()
+        let mass = setups.iter().map(|s| (s.start.0 - 5 * SCALE, s.start.1 - 5 * SCALE)).collect();
+        Skirmish::new(test_catalog(), grid, (256 * SCALE, 256 * SCALE), mass, setups, seed).unwrap()
     }
 
     fn handshake(players: usize, armies: usize, seed: u64, ticks: u64) -> Handshake {
@@ -3286,6 +3771,12 @@ mod tests {
             tick_limit: ticks,
             assigned_army: 0,
             mods: Vec::new(),
+            mission: None,
+            factions: Vec::new(),
+            map_hash: 0,
+            map_dir: None,
+            options: crate::skirmish::GameOptions::default(),
+            game_mode: None,
         }
     }
 
@@ -3296,6 +3787,169 @@ mod tests {
             Command::Stop { units: vec![] },
             Command::Build { builder: 1, unit_type: "UEB1103".into(), x: 5, y: 6, queue: false },
         ]
+    }
+
+    // -----------------------------------------------------------------------------------
+    // Phase 70: co-op campaign over lockstep (synthetic operation, no game data)
+    // -----------------------------------------------------------------------------------
+
+    pub(crate) fn coop_handshake_for_test(players: usize, ticks: u64) -> Handshake {
+        let map = crate::mission::test_map_context("TEST_MAP");
+        let src = crate::mission::source_with_coop(crate::mission::COOP_TEST_MISSION, players, &[]);
+        coop_handshake(&src, &test_catalog(), &map, 7070, ticks).unwrap()
+    }
+
+    pub(crate) fn coop_world(hs: &Handshake) -> Skirmish {
+        world_from_handshake(test_catalog(), &crate::mission::test_map_context("TEST_MAP"), hs).unwrap()
+    }
+
+    /// The co-op plan of `army` (commands only from `from_tick` on, so a rejoined peer does
+    /// not repeat what its history already holds): both commanders head for the rendezvous,
+    /// army 0 lends its first tank to army 1, army 1 pings and then moves the lent tank.
+    pub(crate) fn coop_plan(army: ArmyId, from_tick: u64) -> impl FnMut(&mut LockstepCore, &Skirmish) -> bool {
+        let mut last = None;
+        move |core, w| {
+            let t = w.tick();
+            if last == Some(t) || t < from_tick {
+                return true;
+            }
+            last = Some(t);
+            let tank = || w.units().filter(|u| u.alive && u.type_id == "RT").map(|u| (u.army, u.id)).min();
+            let cmd = match (army, t) {
+                (_, 10) => w.commander_of(army).map(|c| Command::Move {
+                    units: vec![c.id],
+                    x: (116 + 6 * army as i64) * SCALE,
+                    y: 120 * SCALE,
+                    queue: false,
+                }),
+                (0, 20) => tank().map(|(_, id)| Command::GiveUnits { units: vec![id], to: 1 }),
+                (1, 40) => Some(Command::Ping { kind: 1, x: 120 * SCALE, y: 120 * SCALE }),
+                (1, 90) => w.units().find(|u| u.army == 1 && u.type_id == "RT").map(|u| Command::Move {
+                    units: vec![u.id],
+                    x: 110 * SCALE,
+                    y: 110 * SCALE,
+                    queue: false,
+                }),
+                _ => None,
+            };
+            core.queue_local(cmd);
+            true
+        }
+    }
+
+    /// Host + `players - 1` co-op clients over loopback TCP (rejoin enabled); with
+    /// `leave = Some((army, tick))` that client drops its link at `tick` and rejoins.
+    /// Returns every peer's `(army, final hash, world)`.
+    fn run_coop(players: usize, ticks: u64, leave: Option<(ArmyId, u64)>) -> Vec<(ArmyId, u64, Skirmish)> {
+        let hs = coop_handshake_for_test(players, ticks);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let spare = listener.try_clone().unwrap();
+        let hs_host = hs.clone();
+        let host = std::thread::spawn(move || {
+            let mut t = LockstepHost::accept_players(listener, &hs_host, &mut |_, _| {}).unwrap();
+            t.enable_rejoin(Some(spare), &hs_host, Duration::from_secs(30)).unwrap();
+            let mut w = coop_world(&hs_host);
+            let mut core = LockstepCore::from_handshake(&w, &hs_host);
+            assert!(core.shared_ai_armies().is_empty(), "script-only armies get no shared AI");
+            let h = run_headless_scripted(&mut t, &mut core, &mut w, hs_host.tick_limit, &mut coop_plan(0, 0)).unwrap();
+            (0, h, w)
+        });
+        let clients: Vec<_> = (1..players)
+            .map(|_| {
+                let addr = addr.clone();
+                std::thread::spawn(move || {
+                    let (mut c, hs) = LockstepClient::connect_retry(&addr, Duration::from_secs(10)).unwrap();
+                    assert!(hs.mission.is_some(), "the handshake carries the operation");
+                    let army = hs.assigned_army;
+                    let mut w = coop_world(&hs);
+                    let mut core = LockstepCore::from_handshake(&w, &hs);
+                    let mut plan = coop_plan(army, 0);
+                    let Some((_, at)) = leave.filter(|(a, _)| *a == army) else {
+                        let h = run_headless_scripted(&mut c, &mut core, &mut w, hs.tick_limit, &mut plan).unwrap();
+                        return (army, h, w);
+                    };
+                    run_headless_scripted(&mut c, &mut core, &mut w, hs.tick_limit, &mut |core, w| {
+                        plan(core, w) && w.tick() < at
+                    })
+                    .unwrap();
+                    drop(c); // "process killed"
+                    let (mut c, hs) =
+                        LockstepClient::connect_rejoin_retry(&addr, army, Duration::from_secs(30)).unwrap();
+                    assert!(hs.join_turn > 0 && hs.mission.is_some());
+                    let mut w = coop_world(&hs);
+                    let mut core = LockstepCore::from_handshake(&w, &hs);
+                    let mut plan = coop_plan(army, hs.join_turn * hs.turn_ticks);
+                    let h = run_headless_scripted(&mut c, &mut core, &mut w, hs.tick_limit, &mut plan).unwrap();
+                    (army, h, w)
+                })
+            })
+            .collect();
+        let mut out = vec![host.join().unwrap()];
+        out.extend(clients.into_iter().map(|c| c.join().unwrap()));
+        out
+    }
+
+    /// Phase 70 exit check (no game data): a 2-peer co-op operation ends on one hash with
+    /// Victory on both peers; the lent tank and the partner's ping reach both worlds.
+    #[test]
+    fn coop_operation_ends_in_victory_on_one_hash_with_lend_and_ping() {
+        let peers = run_coop(2, 6000, None);
+        assert_eq!(peers.len(), 2);
+        let (h0, w0) = (peers[0].1, &peers[0].2);
+        assert_eq!(w0.result(), Some(crate::skirmish::GameResult::Victory(0)), "the operation is won");
+        assert!(w0.tick() < 6000, "won before the tick limit ({})", w0.tick());
+        for (army, h, w) in &peers {
+            assert_eq!(*h, h0, "army {army}: {h:016x} vs host {h0:016x}");
+            assert_eq!(w.tick(), w0.tick());
+            let report = crate::campaign::MatchReport::from_world(w, *army, &[]);
+            assert_eq!(report.outcome, crate::campaign::Outcome::Victory, "army {army}");
+            assert_eq!(report.text.as_deref(), Some("[HQ]: Linked up."));
+            // Army 0's first tank now belongs to army 1 and followed army 1's order.
+            let lent = w.units().find(|u| u.type_id == "RT" && u.army == 1).expect("a lent tank");
+            assert!(lent.pos.x > 80 * SCALE, "army 1 moved it ({})", lent.pos.x);
+            assert_eq!(w.units().filter(|u| u.type_id == "RT" && u.army == 0).count(), 1);
+            assert!(w.pings().any(|p| p.1 == 1 && p.2 == 1), "army 1's ping reached army {army}");
+        }
+    }
+
+    /// Phase 64 + 70: a co-op partner whose link breaks rejoins (the host holds its seat) and
+    /// the operation still ends on the uninterrupted hash.
+    #[test]
+    fn coop_partner_rejoins_and_the_operation_ends_on_the_uninterrupted_hash() {
+        let reference = run_coop(2, 6000, None);
+        let peers = run_coop(2, 6000, Some((1, 50)));
+        for (army, h, w) in &peers {
+            assert_eq!(*h, reference[0].1, "army {army}: {h:016x} vs uninterrupted {:016x}", reference[0].1);
+            assert_eq!(w.result(), Some(crate::skirmish::GameResult::Victory(0)));
+        }
+    }
+
+    #[test]
+    fn coop_handshake_carries_the_mission_and_only_ai_armies_get_shared_ais() {
+        let hs = coop_handshake_for_test(2, 0);
+        assert_eq!((hs.player_count, hs.setups.len()), (2, 3));
+        assert_eq!(hs.setups[1].name, "Coop1");
+        assert_eq!(hs.setups[1].team, hs.setups[0].team);
+        let back = decode_handshake(&encode_handshake(&hs)).unwrap();
+        assert_eq!(back, hs);
+        assert!(back.mission.as_deref().unwrap().contains("\ncoop 2"));
+        let w = coop_world(&back);
+        assert_eq!(w.mission().unwrap().mission.coop_group, vec![0, 1]);
+        assert!(LockstepCore::from_handshake(&w, &back).shared_ai_armies().is_empty());
+        // A mission army declared `ai D` is played by a shared AI on every peer.
+        let src = crate::mission::source_with_coop(
+            &crate::mission::COOP_TEST_MISSION.replace("team 1 ai none", "team 1 ai hard"),
+            2,
+            &[],
+        );
+        let hs = coop_handshake(&src, &test_catalog(), &crate::mission::test_map_context("TEST_MAP"), 1, 0).unwrap();
+        assert_eq!(LockstepCore::from_handshake(&coop_world(&hs), &hs).shared_ai_armies(), vec![2]);
+        // Single-player sources and the wrong map are refused.
+        let map = crate::mission::test_map_context("TEST_MAP");
+        assert!(coop_handshake(crate::mission::COOP_TEST_MISSION, &test_catalog(), &map, 1, 0).is_err());
+        let other = crate::mission::test_map_context("OTHER");
+        assert!(coop_handshake(&src, &test_catalog(), &other, 1, 0).is_err());
     }
 
     #[test]
@@ -3323,7 +3977,11 @@ mod tests {
             turn: 1234,
             hashes: vec![(0, 1), (1, u64::MAX), (2, 77)],
             batches: vec![(0, sample_commands()), (2, vec![Command::Stop { units: vec![9] }])],
-            controls: vec![(0, NetControl::Speed(2)), (1, NetControl::Chat { allies: false, text: "hi".into() }), (SYSTEM_SENDER, NetControl::Dropped(2))],
+            controls: vec![
+                (0, NetControl::Speed(2)),
+                (1, NetControl::Chat { allies: false, text: "hi".into() }),
+                (SYSTEM_SENDER, NetControl::Dropped(2)),
+            ],
         };
         let enc = encode_turn_bundle(&b);
         assert_eq!(decode_turn_bundle(&enc).unwrap(), b);
@@ -3340,20 +3998,11 @@ mod tests {
         let b = canonicalize_bundle(TurnBundle {
             turn: 5,
             hashes: vec![(2, 20), (0, 0), (1, 10), (2, 20)],
-            batches: vec![
-                (2, vec![c(1), c(2)]),
-                (0, vec![]),
-                (1, vec![c(3)]),
-                (2, vec![c(4)]),
-                (0, vec![c(5)]),
-            ],
+            batches: vec![(2, vec![c(1), c(2)]), (0, vec![]), (1, vec![c(3)]), (2, vec![c(4)]), (0, vec![c(5)])],
             controls: vec![(2, NetControl::Pause(true)), (0, NetControl::Speed(3)), (2, NetControl::Pause(false))],
         });
         assert_eq!(b.hashes, vec![(0, 0), (1, 10), (2, 20)]);
-        assert_eq!(
-            b.batches,
-            vec![(0, vec![c(5)]), (1, vec![c(3)]), (2, vec![c(1), c(2), c(4)])]
-        );
+        assert_eq!(b.batches, vec![(0, vec![c(5)]), (1, vec![c(3)]), (2, vec![c(1), c(2), c(4)])]);
         // Permuted arrival yields the identical canonical bundle.
         let b2 = canonicalize_bundle(TurnBundle {
             turn: 5,
@@ -3458,11 +4107,34 @@ mod tests {
         assert!(is_observer(OBSERVER_ARMY_BASE) && !is_observer(7));
     }
 
+    /// Host transport for [`run_rejoin`]: at turn `hold_turn` it releases the late joiners
+    /// (`go`) and blocks until all `want` of their requests are queued, so they are adopted
+    /// at exactly that turn however slow the machine is.
+    struct HoldForJoiners {
+        host: LockstepHost,
+        hold_turn: Option<u64>,
+        want: usize,
+        go: Arc<(Mutex<bool>, std::sync::Condvar)>,
+    }
+
+    impl TurnTransport for HoldForJoiners {
+        fn exchange(&mut self, pkt: TurnPacket) -> Result<TurnBundle, String> {
+            if self.hold_turn == Some(pkt.turn) {
+                *self.go.0.lock().unwrap() = true;
+                self.go.1.notify_all();
+                let queued = self.host.wait_for_late_joiners(self.want, Duration::from_secs(60));
+                assert_eq!(queued, self.want, "late joiners never reached the host");
+            }
+            self.host.exchange(pkt)
+        }
+    }
+
     /// Phase 45 harness: host (rejoin enabled with `grace`) + `players - 1` clients; client
     /// `leaver` quits at tick `leave_at`, then reconnects as `rejoin_as` (and optionally a
-    /// late observer joins). The host holds at tick `host_wait_at` until the rejoiner has
-    /// asked (so late adoption happens mid-match). Returns `(army, final hash, end tick)`
-    /// for host, staying clients and rejoiners, plus the host core's hand-backs.
+    /// late observer joins). With `host_wait_at`, the reconnects only start once the host
+    /// reaches the turn of that tick, and the host holds that turn until they arrived (so
+    /// late adoption happens mid-match, at a known turn). Returns `(army, final hash, end
+    /// tick)` for host, staying clients and rejoiners, plus the host core's hand-backs.
     #[allow(clippy::type_complexity)]
     fn run_rejoin(
         players: usize,
@@ -3472,41 +4144,30 @@ mod tests {
         host_wait_at: Option<u64>,
         late_observer: bool,
     ) -> (Vec<(ArmyId, u64, u64)>, Vec<(u64, ArmyId)>) {
-        use std::sync::atomic::{AtomicUsize, Ordering};
         let hs = handshake(players, players, 4242, ticks);
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap().to_string();
         let spare = listener.try_clone().unwrap();
-        let asked = Arc::new(AtomicUsize::new(0));
-        let want_asks = 1 + usize::from(late_observer);
+        // Without a hold the reconnects start right away (released from the beginning).
+        let go = Arc::new((Mutex::new(host_wait_at.is_none()), std::sync::Condvar::new()));
+        let want = 1 + usize::from(late_observer);
         let hs_host = hs.clone();
-        let host_asked = asked.clone();
+        let host_go = go.clone();
         let host = std::thread::spawn(move || {
-            let mut t = LockstepHost::accept_players(listener, &hs_host, &mut |_, _| {}).unwrap();
-            t.enable_rejoin(Some(spare), &hs_host, grace).unwrap();
+            let mut host = LockstepHost::accept_players(listener, &hs_host, &mut |_, _| {}).unwrap();
+            host.enable_rejoin(Some(spare), &hs_host, grace).unwrap();
+            let mut t =
+                HoldForJoiners { host, hold_turn: host_wait_at.map(|at| at.div_ceil(TURN_TICKS)), want, go: host_go };
             let mut w = world(&hs_host.setups, hs_host.seed);
             let mut core = LockstepCore::from_handshake(&w, &hs_host);
-            let mut waited = false;
-            let h = run_headless_with(&mut t, &mut core, &mut w, hs_host.tick_limit, &mut |_, w| {
-                if !waited && host_wait_at.is_some_and(|at| w.tick() >= at) {
-                    waited = true;
-                    let t0 = Instant::now();
-                    while host_asked.load(Ordering::SeqCst) < want_asks && t0.elapsed() < Duration::from_secs(20) {
-                        std::thread::sleep(Duration::from_millis(10));
-                    }
-                    // The request is read by the accept thread after the connect.
-                    std::thread::sleep(Duration::from_millis(300));
-                }
-                true
-            })
-            .unwrap();
+            let h = run_headless(&mut t, &mut core, &mut w, hs_host.tick_limit).unwrap();
             (h, w.tick(), core.handbacks().to_vec())
         });
         let leaver = (players - 1) as ArmyId;
         let mut handles = Vec::new();
         for _ in 1..players {
             let addr = addr.clone();
-            let asked = asked.clone();
+            let go = go.clone();
             handles.push(std::thread::spawn(move || {
                 let (mut c, hs) = LockstepClient::connect_retry(&addr, Duration::from_secs(10)).unwrap();
                 let mut w = world(&hs.setups, hs.seed);
@@ -3527,10 +4188,16 @@ mod tests {
                     .into_iter()
                     .map(|want| {
                         let addr = addr.clone();
-                        let asked = asked.clone();
+                        let go = go.clone();
                         std::thread::spawn(move || {
-                            asked.fetch_add(1, Ordering::SeqCst);
-                            let (mut c, hs) = LockstepClient::connect_rejoin_retry(&addr, want, Duration::from_secs(10)).unwrap();
+                            let (lock, cv) = &*go;
+                            let released = cv
+                                .wait_timeout_while(lock.lock().unwrap(), Duration::from_secs(60), |go| !*go)
+                                .unwrap();
+                            assert!(*released.0, "the host never reached its hold turn");
+                            drop(released);
+                            let (mut c, hs) =
+                                LockstepClient::connect_rejoin_retry(&addr, want, Duration::from_secs(30)).unwrap();
                             assert!(hs.join_turn > 0);
                             let mut w = world(&hs.setups, hs.seed);
                             let mut core = LockstepCore::from_handshake(&w, &hs);
@@ -3619,9 +4286,8 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap().to_string();
         let hs_host = hs.clone();
-        let host_t = std::thread::spawn(move || {
-            LockstepHost::accept_players(listener, &hs_host, &mut |_, _| {}).unwrap()
-        });
+        let host_t =
+            std::thread::spawn(move || LockstepHost::accept_players(listener, &hs_host, &mut |_, _| {}).unwrap());
         let (client, hs_c) = LockstepClient::connect_retry(&addr, Duration::from_secs(10)).unwrap();
         let host = host_t.join().unwrap();
         let mut peers = vec![
@@ -3645,10 +4311,7 @@ mod tests {
                     core.queue_local(vec![Command::Stop { units: vec![] }]);
                     match core.tick(w) {
                         TickOutcome::Stalled => {
-                            let (bundle, _) = b
-                                .recv_timeout(Duration::from_secs(5))
-                                .expect("bundle")
-                                .expect("ok");
+                            let (bundle, _) = b.recv_timeout(Duration::from_secs(5)).expect("bundle").expect("ok");
                             core.receive(bundle).unwrap();
                         }
                         TickOutcome::Stepped(pkts) | TickOutcome::Paused(pkts) => {
@@ -3804,7 +4467,9 @@ mod tests {
         // Every pause/resume pair spans zero ticks; overall the sim still reached the limit.
         let paused_turns: u64 = log
             .windows(2)
-            .filter(|w| w[0].control == NetControl::Pause(true) && w[0].accepted && w[1].control == NetControl::Pause(false))
+            .filter(|w| {
+                w[0].control == NetControl::Pause(true) && w[0].accepted && w[1].control == NetControl::Pause(false)
+            })
             .map(|w| {
                 assert_eq!(w[0].tick, w[1].tick);
                 w[1].turn - w[0].turn
@@ -3889,6 +4554,63 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    /// Phase 91 exit: a desync injected on one peer (army 1's commander loses 5 hp on peer
+    /// 0's world right after tick 40, outside any command) is pinpointed by
+    /// `desync-bisect` on the two real dumps to exactly tick 40 and `units[ID].hp`.
+    #[test]
+    fn desync_bisect_pinpoints_an_injected_desync_to_its_tick_and_field() {
+        const AT: u64 = 40;
+        let base = std::env::temp_dir().join(format!(
+            "farust-bisect-test-{}-{}",
+            std::process::id(),
+            crate::savegame::utc_stamp()
+        ));
+        fn perturb_on_army0(army: ArmyId) -> Hook {
+            let mut armed = army == 0;
+            Box::new(move |core, w| {
+                if armed {
+                    armed = false;
+                    let unit = w.commander_of(1).expect("army 1 commander").id;
+                    core.debug_perturb = Some((AT, crate::skirmish::DebugPerturb::UnitHp { unit, delta: -5 }));
+                }
+                true
+            })
+        }
+        let peers = run_session(handshake(2, 2, 9191, 600), same_seed, Some(base.clone()), perturb_on_army0);
+        let dirs: Vec<PathBuf> = peers
+            .iter()
+            .map(|p| {
+                let err = p.result.as_ref().expect_err("the injected desync is detected");
+                assert!(err.contains("LOCKSTEP DESYNC"), "{err}");
+                err.split("desync dump: ").nth(1).map(PathBuf::from).expect("dump path")
+            })
+            .collect();
+        for d in &dirs {
+            assert!(d.join("hashes.txt").is_file() && d.join("state.txt").is_file(), "{}", d.display());
+        }
+        let a = crate::desync_bisect::DumpInput::load(&dirs[0]).unwrap();
+        let b = crate::desync_bisect::DumpInput::load(&dirs[1]).unwrap();
+        let rep = crate::desync_bisect::bisect(&a, &b, &mut |h| Ok(world(&h.setups, h.seed))).unwrap();
+        let text = crate::desync_bisect::format_text(&rep, 20);
+        let _ = std::fs::remove_dir_all(&base);
+        assert_eq!(rep.first_divergent_tick, Some(AT), "{text}");
+        assert_eq!(rep.trail_divergence, Some(AT), "{text}");
+        assert_eq!(rep.live[0].first_bad_tick, Some(AT), "{text}");
+        assert_eq!(rep.live[0].last_good_tick, Some(AT - 1), "{text}");
+        assert_eq!(rep.live[1].first_bad_tick, None, "{text}");
+        assert_eq!(rep.resim_divergence, None, "same commands re-simulate identically: {text}");
+        assert!(rep.command_diff.is_none() && rep.header_diffs.is_empty(), "{text}");
+        let id = world(&setups(2), 9191).commander_of(1).unwrap().id;
+        let paths: Vec<&str> = rep.fields().iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, vec![format!("units[{id}].hp")], "{text}");
+        let f = &rep.fields()[0];
+        let (live, resim): (i64, i64) =
+            (f.a.as_ref().unwrap().parse().unwrap(), f.b.as_ref().unwrap().parse().unwrap());
+        assert_eq!(live - resim, -5, "{text}");
+        assert!(rep.verdict.starts_with("NON-REPRODUCIBLE"), "{text}");
+        assert!(text.contains(&format!("FIRST DIVERGENT TICK: {AT}")), "{text}");
+    }
+
     #[test]
     fn control_codec_round_trips_in_packets_and_rejects_forged_drops() {
         let pkt = TurnPacket {
@@ -3946,8 +4668,7 @@ mod tests {
                 let mut cn = client_netem_base.clone();
                 cn.seed = cn.seed.wrapping_add((idx as u64) * 7919);
                 std::thread::spawn(move || {
-                    let (mut c, hs) =
-                        LockstepClient::connect_udp_retry(&addr, cn, Duration::from_secs(15)).unwrap();
+                    let (mut c, hs) = LockstepClient::connect_udp_retry(&addr, cn, Duration::from_secs(15)).unwrap();
                     let mut w = world(&hs.setups, hs.seed);
                     let mut core = LockstepCore::from_handshake(&w, &hs);
                     let h = run_headless(&mut c, &mut core, &mut w, hs.tick_limit).unwrap();
@@ -3971,24 +4692,13 @@ mod tests {
         }
         seen.sort();
         assert_eq!(seen, (1..players as ArmyId).collect::<Vec<_>>());
-        UdpLoopbackRun {
-            hashes,
-            host_netem: host_st,
-            client_netem: client_sts,
-            delay_changes: dcs,
-        }
+        UdpLoopbackRun { hashes, host_netem: host_st, client_netem: client_sts, delay_changes: dcs }
     }
 
     #[test]
     fn udp_lossy_netem_2_and_3_peer_matches_tcp_hash() {
-        let lossy = NetemConfig {
-            loss_pct: 5.0,
-            dup_pct: 2.0,
-            reorder_window: 3,
-            delay_ms: 0,
-            jitter_ms: 0,
-            seed: 44_001,
-        };
+        let lossy =
+            NetemConfig { loss_pct: 5.0, dup_pct: 2.0, reorder_window: 3, delay_ms: 0, jitter_ms: 0, seed: 44_001 };
         for (players, armies, ticks) in [(2, 2, 240u64), (3, 4, 240u64)] {
             let tcp_hashes = run_loopback(players, armies, ticks);
             assert!(tcp_hashes.iter().all(|h| *h == tcp_hashes[0]));
@@ -4009,10 +4719,10 @@ mod tests {
             );
             let total_dropped: u64 =
                 lossy_run.host_netem.dropped + lossy_run.client_netem.iter().map(|s| s.dropped).sum::<u64>();
-            let total_duped: u64 = lossy_run.host_netem.duplicated
-                + lossy_run.client_netem.iter().map(|s| s.duplicated).sum::<u64>();
-            let total_reordered: u64 = lossy_run.host_netem.reordered
-                + lossy_run.client_netem.iter().map(|s| s.reordered).sum::<u64>();
+            let total_duped: u64 =
+                lossy_run.host_netem.duplicated + lossy_run.client_netem.iter().map(|s| s.duplicated).sum::<u64>();
+            let total_reordered: u64 =
+                lossy_run.host_netem.reordered + lossy_run.client_netem.iter().map(|s| s.reordered).sum::<u64>();
             assert!(total_dropped > 0, "expected simulated drops ({players}p)");
             assert!(total_duped > 0, "expected simulated duplicates ({players}p)");
             assert!(total_reordered > 0, "expected simulated reorders ({players}p)");
@@ -4085,29 +4795,16 @@ mod tests {
         assert_eq!(c1.input_delay, 2);
 
         // 4. Live high-RTT UDP loopback triggers host-driven adaptive delay and stays in sync.
-        let high_rtt = NetemConfig {
-            loss_pct: 2.0,
-            dup_pct: 1.0,
-            reorder_window: 0,
-            delay_ms: 95,
-            jitter_ms: 15,
-            seed: 44_999,
-        };
+        let high_rtt =
+            NetemConfig { loss_pct: 2.0, dup_pct: 1.0, reorder_window: 0, delay_ms: 95, jitter_ms: 15, seed: 44_999 };
         let run = run_udp_loopback(2, 2, 48, high_rtt.clone(), high_rtt);
         assert_eq!(run.hashes[0], run.hashes[1], "high-RTT UDP peers desynced");
-        assert!(
-            !run.delay_changes[0].is_empty(),
-            "expected host to increase input_delay under ~200ms RTT"
-        );
+        assert!(!run.delay_changes[0].is_empty(), "expected host to increase input_delay under ~200ms RTT");
         assert_eq!(
             run.delay_changes[0], run.delay_changes[1],
             "all peers must apply identical delay changes on the same turns"
         );
-        assert!(
-            run.delay_changes[0][0].1 > DEFAULT_INPUT_DELAY,
-            "expected delay > 2, got {:?}",
-            run.delay_changes[0]
-        );
+        assert!(run.delay_changes[0][0].1 > DEFAULT_INPUT_DELAY, "expected delay > 2, got {:?}", run.delay_changes[0]);
     }
 
     #[test]
@@ -4115,14 +4812,8 @@ mod tests {
         let rv = crate::rendezvous::RendezvousServer::bind("127.0.0.1:0").unwrap();
         let rv_addr = rv.local_addr().to_string();
         let hs = handshake(2, 2, 7744, 150);
-        let lossy = NetemConfig {
-            loss_pct: 5.0,
-            dup_pct: 2.0,
-            reorder_window: 3,
-            delay_ms: 0,
-            jitter_ms: 0,
-            seed: 44_777,
-        };
+        let lossy =
+            NetemConfig { loss_pct: 5.0, dup_pct: 2.0, reorder_window: 3, delay_ms: 0, jitter_ms: 0, seed: 44_777 };
         let (code_tx, code_rx) = mpsc::channel();
         let hs_host = hs.clone();
         let rv_h = rv_addr.clone();
@@ -4156,14 +4847,8 @@ mod tests {
         });
 
         let code = code_rx.recv_timeout(Duration::from_secs(5)).unwrap();
-        let (mut client, c_hs, via) = LockstepClient::connect_code_udp_retry(
-            &rv_addr,
-            &code,
-            false,
-            lossy,
-            Duration::from_secs(10),
-        )
-        .unwrap();
+        let (mut client, c_hs, via) =
+            LockstepClient::connect_code_udp_retry(&rv_addr, &code, false, lossy, Duration::from_secs(10)).unwrap();
         assert!(via.is_udp(), "expected punched UDP connection, got {via:?}");
         let mut w_c = world(&c_hs.setups, c_hs.seed);
         let mut core_c = LockstepCore::from_handshake(&w_c, &c_hs);
@@ -4184,11 +4869,8 @@ mod tests {
             Defense = { MaxHealth = 500 },
             Weapon = { { Damage = 85, MaxRadius = 32, RateOfFire = 2.0, MuzzleVelocity = 48, DamageRadius = 2.5 } },
         }"#;
-        let host_mod = Mod::from_memory(
-            mod_info,
-            vec![("units/UEL0201/UEL0201_unit.bp".into(), mod_bp.into())],
-            "sync-heavy",
-        );
+        let host_mod =
+            Mod::from_memory(mod_info, vec![("units/UEL0201/UEL0201_unit.bp".into(), mod_bp.into())], "sync-heavy");
         let expected_id = host_mod.identity();
 
         let base_bp = r#"UnitBlueprint {
@@ -4232,7 +4914,8 @@ mod tests {
                 &mut |_, _| {},
             )
             .unwrap();
-            let mut w = build_modded_world(&hs_for_host.setups, hs_for_host.seed, std::slice::from_ref(&host_mod_clone));
+            let mut w =
+                build_modded_world(&hs_for_host.setups, hs_for_host.seed, std::slice::from_ref(&host_mod_clone));
             let mut core = LockstepCore::from_handshake(&w, &hs_for_host);
             run_headless(&mut t, &mut core, &mut w, hs_for_host.tick_limit).unwrap()
         });
@@ -4264,7 +4947,10 @@ mod tests {
 
         let host_mod = Mod::from_memory(
             "name = 'Tamper Test'\nuid = 'tamper-test-v1'\nversion = 1\n",
-            vec![("units/UEL0201/UEL0201_unit.bp".into(), "UnitBlueprint { Merge = true, Defense = { MaxHealth = 500 } }".into())],
+            vec![(
+                "units/UEL0201/UEL0201_unit.bp".into(),
+                "UnitBlueprint { Merge = true, Defense = { MaxHealth = 500 } }".into(),
+            )],
             "tamper",
         );
         let mut bad_bundle = encode_mod_bundle(&host_mod).unwrap();
@@ -4281,18 +4967,169 @@ mod tests {
             let mut ps = PeerStream::Tcp(stream);
             ps.write_frame(&encode_handshake(&hs_host)).unwrap();
             let req = decode_mod_sync_req(&ps.read_frame().unwrap()).unwrap();
-            assert_eq!(req, vec![0]);
+            assert_eq!(req, (vec![0], false));
             ps.write_frame(&encode_mod_chunk(0, bad_bundle.len() as u32, 0, &bad_bundle)).unwrap();
             decode_mod_sync_ack(&ps.read_frame().unwrap()).unwrap()
         });
 
         let cache_dir = std::env::temp_dir().join(format!("farust-net-modsync-bad-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&cache_dir);
-        let Err(client_err) = LockstepClient::connect_with_mods(&addr, &[], &cache_dir) else { panic!("expected a hash mismatch") };
+        let Err(client_err) = LockstepClient::connect_with_mods(&addr, &[], &cache_dir) else {
+            panic!("expected a hash mismatch")
+        };
         assert!(client_err.contains("hash mismatch"), "expected hash mismatch error, got: {client_err}");
         let host_ack = host_t.join().unwrap();
         assert!(host_ack.is_err(), "host should receive mod sync rejection");
         assert!(!cache_dir.exists() || std::fs::read_dir(&cache_dir).unwrap().count() == 0);
         let _ = std::fs::remove_dir_all(&cache_dir);
+    }
+
+    /// Phase 102: a client without a generated map regenerates it from the seed in its id and
+    /// requests no transfer; when the host's folder differs from the regenerated one (hash
+    /// mismatch) the client falls back to the Phase 88 transfer and gets the host's bytes.
+    #[test]
+    fn generated_map_syncs_by_seed_and_falls_back_to_transfer() {
+        use crate::map_pack::{MapSyncCfg, TempDir, hash_map_dir};
+        let g = crate::mapgen::generate(&crate::mapgen::Spec::new(77, 5, 2).unwrap(), 2).unwrap();
+        let host_game = TempDir::new("gen_host");
+        let host_dir = g.write_to(&host_game.0).unwrap();
+        let client_game = TempDir::new("gen_client");
+        let cache = TempDir::new("gen_cache");
+        let cfg = MapSyncCfg {
+            game_dir: client_game.0.clone(),
+            cache_dir: cache.0.join("maps"),
+            progress: Some(Default::default()),
+        };
+        let mut hs = handshake(2, 2, 88, 30);
+        hs.map_id = g.id.clone();
+        hs.map_hash = g.hash;
+        hs.map_dir = Some(host_dir.clone());
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let hs_host = hs.clone();
+        let host_t = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut ps = PeerStream::Tcp(stream);
+            ps.write_frame(&encode_handshake(&hs_host)).unwrap();
+            decode_mod_sync_req(&ps.read_frame().unwrap()).unwrap()
+        });
+        let (_c, chs, _) = LockstepClient::connect_with_sync(&addr, &[], &cache.0.join("mods"), &cfg).unwrap();
+        assert_eq!(host_t.join().unwrap(), (vec![], false), "no map transfer requested");
+        let got = chs.map_dir.clone().expect("regenerated");
+        assert!(got.starts_with(cache.0.join("maps")));
+        assert_eq!(hash_map_dir(&got).unwrap().hash, g.hash);
+        assert!(cfg.progress.as_ref().unwrap().lock().unwrap().is_none(), "no download");
+        let ctx = crate::skirmish::MapContext::load_for_handshake(&client_game.0, &chs).unwrap();
+        assert_eq!(ctx.starts.len(), 2);
+
+        // A host whose folder differs (edited after generation): regeneration gives another hash,
+        // so the client requests the map and installs the host's bytes.
+        let save = host_dir.join(format!("{}_save.lua", g.id));
+        let mut text = std::fs::read_to_string(&save).unwrap();
+        text.push_str("-- edited\n");
+        std::fs::write(&save, text).unwrap();
+        let edited = hash_map_dir(&host_dir).unwrap();
+        assert_ne!(edited.hash, g.hash);
+        hs.map_hash = edited.hash;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let hs_host = hs.clone();
+        let host_t = std::thread::spawn(move || {
+            LockstepHost::accept_players_with_mods(listener, &hs_host, &[], &mut |_, _| {}).map(|_| ())
+        });
+        let (_c, chs, _) = LockstepClient::connect_with_sync(&addr, &[], &cache.0.join("mods"), &cfg).unwrap();
+        host_t.join().unwrap().unwrap();
+        assert_eq!(hash_map_dir(&chs.map_dir.unwrap()).unwrap(), edited);
+        let t = cfg.progress.as_ref().unwrap().lock().unwrap().clone().expect("transfer");
+        assert_eq!(t.finished, Some(Ok(())));
+    }
+
+    /// Phase 88: the CLI host path streams the map to a client without it; a host that sends a
+    /// tampered map (byte flipped / forged content) or an oversize one is refused, nothing is
+    /// cached and the host gets the rejection.
+    #[test]
+    fn map_sync_over_the_handshake_and_tamper_or_oversize_refusal() {
+        use crate::map_pack::{MapSyncCfg, TempDir, encode_map_bundle, hash_map_dir, write_test_map};
+        let host_game = TempDir::new("wire_host");
+        let host_dir = write_test_map(&host_game.0.join("maps"), "PACK_W", 3);
+        let want = hash_map_dir(&host_dir).unwrap();
+        let client_game = TempDir::new("wire_client");
+        let cache = TempDir::new("wire_cache");
+        let cfg = |sub: &str| MapSyncCfg {
+            game_dir: client_game.0.clone(),
+            cache_dir: cache.0.join(sub),
+            progress: Some(Default::default()),
+        };
+        let mut hs = handshake(2, 2, 88, 30);
+        hs.map_id = "PACK_W".into();
+        hs.map_hash = want.hash;
+        hs.map_dir = Some(host_dir.clone());
+
+        // Honest CLI host.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let hs_host = hs.clone();
+        let host_t = std::thread::spawn(move || {
+            LockstepHost::accept_players_with_mods(listener, &hs_host, &[], &mut |_, _| {}).map(|_| ())
+        });
+        let ok_cfg = cfg("ok");
+        let (_c, chs, _) = LockstepClient::connect_with_sync(&addr, &[], &cache.0.join("mods"), &ok_cfg).unwrap();
+        host_t.join().unwrap().unwrap();
+        let got = chs.map_dir.clone().unwrap();
+        assert_eq!(hash_map_dir(&got).unwrap(), want);
+        assert_eq!(chs.map_identity().unwrap().hash, want.hash);
+        let ctx = crate::skirmish::MapContext::load_for_handshake(&client_game.0, &chs).unwrap();
+        assert_eq!((ctx.map_id.as_str(), ctx.starts.len()), ("PACK_W", 4));
+        // A second join finds the cached copy and requests nothing.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let hs_again = hs.clone();
+        let host_t = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut ps = PeerStream::Tcp(stream);
+            ps.write_frame(&encode_handshake(&hs_again)).unwrap();
+            decode_mod_sync_req(&ps.read_frame().unwrap()).unwrap()
+        });
+        let (_c, chs2, _) = LockstepClient::connect_with_sync(&addr, &[], &cache.0.join("mods"), &ok_cfg).unwrap();
+        assert_eq!(host_t.join().unwrap(), (vec![], false));
+        assert_eq!(chs2.map_dir, Some(got));
+
+        // Malicious hosts: a flipped byte, forged content under the advertised hash, oversize.
+        let honest = encode_map_bundle("PACK_W", &host_dir).unwrap();
+        let mut flipped = honest.clone();
+        let n = flipped.len();
+        flipped[n - 3] ^= 0x40;
+        let files = vec![("PACK_W_scenario.lua".to_string(), b"ScenarioInfo = {}".to_vec())];
+        let forged = crate::map_pack::encode_bundle_raw("PACK_W", want.hash, &files);
+        let oversize_total = (crate::map_pack::MAX_MAP_BUNDLE_BYTES + 64 * 1024 + 1) as u32;
+        for (case, bundle, total, expect) in [
+            ("flip", flipped, None, "hash mismatch"),
+            ("forged", forged, None, "hash mismatch"),
+            ("oversize", vec![0u8; 1024], Some(oversize_total), "exceeds"),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap().to_string();
+            let hs_bad = hs.clone();
+            let host_t = std::thread::spawn(move || {
+                let (stream, _) = listener.accept().unwrap();
+                let mut ps = PeerStream::Tcp(stream);
+                ps.write_frame(&encode_handshake(&hs_bad)).unwrap();
+                let req = decode_mod_sync_req(&ps.read_frame().unwrap()).unwrap();
+                assert_eq!(req, (vec![], true), "the client asks for the map");
+                let total = total.unwrap_or(bundle.len() as u32);
+                ps.write_frame(&encode_mod_chunk(MAP_CHUNK_INDEX, total, 0, &bundle)).unwrap();
+                decode_mod_sync_ack(&ps.read_frame().unwrap()).unwrap()
+            });
+            let bad_cfg = cfg(case);
+            let Err(e) = LockstepClient::connect_with_sync(&addr, &[], &cache.0.join("mods"), &bad_cfg) else {
+                panic!("{case}: tampered map accepted");
+            };
+            assert!(e.contains(expect), "{case}: {e}");
+            assert!(host_t.join().unwrap().is_err(), "{case}: the host is told");
+            let slot = cache.0.join(case);
+            assert!(crate::map_pack::synced_map_dirs(&slot).is_empty(), "{case}: nothing cached");
+            let t = bad_cfg.progress.as_ref().unwrap().lock().unwrap().clone().unwrap();
+            assert!(matches!(t.finished, Some(Err(_))), "{case}: {t:?}");
+        }
     }
 }

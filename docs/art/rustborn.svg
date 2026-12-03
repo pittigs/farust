@@ -1,0 +1,349 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1600" height="1320" viewBox="0 0 1600 1320">
+  <title>Rustborn Salvage Fleets — concept sheet</title>
+  <desc>Original faction for farust. Palette, team-colour zones, eight roster silhouettes, strategic icon frames and mechanic visuals (hold fill, hauler routes, hardpoint cassettes, folded and deployed tripods). CC-BY-SA 4.0. Names and mechanics: docs/FACTIONS.md; rules: docs/ART_STYLE.md section 3.</desc>
+  <style>
+    text { font-family: 'Barlow', 'Helvetica Neue', Arial, sans-serif; fill: #EDE3D9; }
+    .h1 { font-family: 'Chakra Petch', 'Arial Narrow', Arial, sans-serif; font-size: 36px; font-weight: 700; fill: #F2B63D; letter-spacing: 1px; }
+    .sub { font-size: 15px; fill: #B5A597; }
+    .h2 { font-family: 'Chakra Petch', 'Arial Narrow', Arial, sans-serif; font-size: 21px; font-weight: 700; fill: #F2B63D; }
+    .lab { font-size: 14px; }
+    .hex { font-family: 'Space Mono', Consolas, monospace; font-size: 13px; fill: #B5A597; }
+    .sm { font-size: 12px; fill: #B5A597; }
+    .cn { font-size: 15px; font-weight: 700; fill: #1F1A17; }
+    .cd { font-size: 12px; fill: #514640; }
+    .sil { fill: #1F1A17; }
+    .silS { fill: none; stroke: #1F1A17; stroke-linecap: round; }
+    .cut { fill: none; stroke: #E6E0D8; }
+    .panel { fill: #1E1916; stroke: #3A2E26; stroke-width: 1; }
+    .card { fill: #E6E0D8; }
+    .lt { fill: #D8CFC4; }
+    .fr { fill: #E8EEF5; stroke: #10141A; stroke-width: 2; stroke-linejoin: round; }
+    .frs { fill: #FFFFFF; stroke: #FFE060; stroke-width: 2; stroke-linejoin: round; }
+    .gl { fill: #12161E; }
+    .glS { fill: none; stroke: #12161E; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+    .pip { fill: #E8EEF5; stroke: #10141A; stroke-width: 0.7; }
+  </style>
+  <defs>
+    <pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+      <line x1="0" y1="0" x2="0" y2="6" stroke="#6E6A66" stroke-width="2"/>
+    </pattern>
+    <pattern id="stripe" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+      <rect width="6" height="6" fill="#F2B63D"/>
+      <line x1="0" y1="0" x2="0" y2="6" stroke="#B07E1E" stroke-width="2"/>
+    </pattern>
+    <!-- Rustborn strategic icon frames, 32x32 cell -->
+    <path id="rb-land" d="M7 7 L25 7 L29 11 L29 14 L27 16 L29 18 L29 21 L25 25 L7 25 L3 21 L3 18 L5 16 L3 14 L3 11 Z"/>
+    <path id="rb-air" d="M2 13 L9 8 L23 8 L30 13 L30 18 L24 18 L21 25 L11 25 L8 18 L2 18 Z"/>
+    <path id="rb-naval" d="M3 9 L29 9 L29 18 L26.5 25 L20.5 25 L18.5 20 L13.5 20 L11.5 25 L5.5 25 L3 18 Z"/>
+    <path id="rb-gantry" d="M3 27 L3 5 L29 5 L29 27 L22 27 L22 22 L10 22 L10 27 Z"/>
+    <path id="rb-clamp" d="M8 4 L24 4 L24 7 L28 7 L28 25 L24 25 L24 28 L8 28 L8 25 L4 25 L4 7 L8 7 Z"/>
+    <path id="g-tank" d="M10 19 L16 10 L22 19 L19 19 L16 14.5 L13 19 Z"/>
+    <path id="g-fac" d="M10 19 L10 15 L13 15 L13 12 L16 12 L16 15 L19 15 L19 9 L22 9 L22 19 Z"/>
+    <path id="g-gun" d="M10 9 L22 9 L22 11 L10 11 Z M11 20 L16 13 L21 20 L18.5 20 L16 16.5 L13.5 20 Z"/>
+    <path id="g-socket" d="M16 9 L21.2 12 L21.2 18 L16 21 L10.8 18 L10.8 12 Z"/>
+    <path id="g-bin" d="M10 10 L12 20 L20 20 L22 10"/>
+    <g id="pips1"><rect x="14.5" y="29" width="3" height="2.2" class="pip"/></g>
+    <g id="pips2"><rect x="12.5" y="29" width="3" height="2.2" class="pip"/><rect x="16.5" y="29" width="3" height="2.2" class="pip"/></g>
+    <!-- Hauler in colour; team zones use currentColor -->
+    <g id="hauler-c">
+      <ellipse cx="80" cy="134" rx="74" ry="6" fill="#000" opacity="0.3"/>
+      <rect x="10" y="96" width="142" height="12" fill="#4E555B"/>
+      <path d="M8 96 L8 66 L20 54 L46 54 L46 96 Z" fill="#8C4A2F"/>
+      <path d="M20 54 L46 54 L46 61 L14 61 Z" fill="currentColor"/>
+      <path d="M12 66 L22 64 L22 78 L12 78 Z" fill="#252729"/>
+      <rect x="4" y="92" width="10" height="8" fill="#D68D24"/>
+      <rect x="46" y="82" width="8" height="16" fill="#D68D24"/>
+      <path d="M58 88 L66 52 L134 52 L148 66 L148 96 L58 96 Z" fill="#9AA1A6"/>
+      <path d="M66 52 L78 42 L86 50 L96 38 L108 48 L118 40 L128 50 L134 52 Z" fill="#9AA1A6"/>
+      <path d="M90 50 L96 44 L102 50 Z M114 46 L118 42 L122 48 Z" fill="#FF8F2E"/>
+      <path d="M54 98 L54 60 L66 52 L66 98 Z M66 60 L150 58 L150 98 L66 98 Z" fill="#8C4A2F"/>
+      <path d="M68 64 L148 62 L148 74 L68 76 Z" fill="currentColor"/>
+      <g stroke="#5C2F1E" stroke-width="2"><line x1="90" y1="62" x2="90" y2="98"/><line x1="114" y1="61" x2="114" y2="98"/><line x1="136" y1="60" x2="136" y2="98"/></g>
+      <rect x="66" y="56" width="84" height="4" fill="#4E555B"/>
+      <g fill="#252729"><circle cx="30" cy="114" r="15"/><circle cx="92" cy="114" r="15"/><circle cx="130" cy="114" r="15"/></g>
+      <g fill="#4E555B"><circle cx="30" cy="114" r="6"/><circle cx="92" cy="114" r="6"/><circle cx="130" cy="114" r="6"/></g>
+    </g>
+    <g id="hauler-m">
+      <rect x="10" y="96" width="142" height="12" fill="#000"/>
+      <path d="M8 96 L8 66 L20 54 L46 54 L46 96 Z" fill="#000"/>
+      <path d="M20 54 L46 54 L46 61 L14 61 Z" fill="#FFF"/>
+      <path d="M58 88 L66 52 L134 52 L148 66 L148 96 L58 96 Z" fill="#000"/>
+      <path d="M66 52 L78 42 L86 50 L96 38 L108 48 L118 40 L128 50 L134 52 Z" fill="#000" stroke="#333"/>
+      <path d="M54 98 L54 60 L66 52 L66 98 Z M66 60 L150 58 L150 98 L66 98 Z" fill="#000" stroke="#333"/>
+      <path d="M68 64 L148 62 L148 74 L68 76 Z" fill="#FFF"/>
+      <rect x="54" y="84" width="96" height="3" fill="#5E5E5E"/>
+      <g fill="#000" stroke="#333"><circle cx="30" cy="114" r="15"/><circle cx="92" cy="114" r="15"/><circle cx="130" cy="114" r="15"/></g>
+    </g>
+  </defs>
+
+  <rect width="1600" height="1320" fill="#141110"/>
+  <text x="40" y="60" class="h1">RUSTBORN SALVAGE FLEETS</text>
+  <text x="40" y="90" class="sub">Concept sheet · original faction for farust · mobile crawler yards, open trusses, ochre hardpoint rails, visible holds · CC-BY-SA 4.0 · rules: docs/ART_STYLE.md §3</text>
+
+  <!-- 1. Palette -->
+  <rect x="40" y="118" width="500" height="404" rx="10" class="panel"/>
+  <text x="60" y="150" class="h2">Palette</text>
+  <g>
+    <rect x="60" y="170" width="64" height="44" rx="2" fill="#8C4A2F"/><text x="136" y="188" class="lab">Corten oxide (hull)</text><text x="136" y="206" class="hex">#8C4A2F</text>
+    <rect x="60" y="236" width="64" height="44" rx="2" fill="#4E555B"/><text x="136" y="254" class="lab">Girder gunmetal (frame)</text><text x="136" y="272" class="hex">#4E555B</text>
+    <rect x="60" y="302" width="64" height="44" rx="2" fill="#D68D24"/><text x="136" y="320" class="lab">Caution ochre (rails)</text><text x="136" y="338" class="hex">#D68D24</text>
+    <rect x="60" y="368" width="64" height="44" rx="2" fill="#252729" stroke="#4E555B"/><text x="136" y="386" class="lab">Soot iron (treads)</text><text x="136" y="404" class="hex">#252729</text>
+    <rect x="60" y="434" width="64" height="44" rx="2" fill="#DE6A26" stroke="#EDE3D9" stroke-width="2"/><text x="136" y="452" class="lab">Foundry orange (army)</text><text x="136" y="470" class="hex">#DE6A26 default</text>
+    <rect x="300" y="170" width="64" height="44" rx="2" fill="#FF8F2E"/><text x="376" y="188" class="lab">Furnace slag (glow)</text><text x="376" y="206" class="hex">#FF8F2E</text>
+    <rect x="300" y="236" width="64" height="44" rx="2" fill="#FFECC2"/><text x="376" y="254" class="lab">Arc white (glow)</text><text x="376" y="272" class="hex">#FFECC2</text>
+    <rect x="300" y="302" width="64" height="44" rx="2" fill="#9AA1A6"/><text x="376" y="320" class="lab">Raw steel (scrap)</text><text x="376" y="338" class="hex">#9AA1A6</text>
+    <rect x="300" y="368" width="64" height="44" rx="2" fill="#F2B63D"/><text x="376" y="386" class="lab">Overlay ochre</text><text x="376" y="404" class="hex">#F2B63D</text>
+    <rect x="300" y="434" width="64" height="44" rx="2" fill="#161210" stroke="#ED8E45" stroke-width="2"/><text x="376" y="452" class="lab">UI panel / border</text><text x="376" y="470" class="hex">#161210 / #ED8E45</text>
+  </g>
+  <text x="60" y="506" class="sm">Mismatched plates: neighbours differ in wear and primer tone, never in hue family.</text>
+
+  <!-- 2. Team colour zones -->
+  <rect x="560" y="118" width="560" height="404" rx="10" class="panel"/>
+  <text x="580" y="150" class="h2">Team-colour zones — Hauler (T1)</text>
+  <g transform="translate(600,196)"><rect x="-12" y="-6" width="176" height="160" rx="4" fill="#2A221D"/><use xlink:href="#hauler-m"/></g>
+  <g transform="translate(780,196)" style="color:#DE6A26"><rect x="-12" y="-6" width="176" height="160" rx="4" fill="#2A221D"/><use xlink:href="#hauler-c"/></g>
+  <g transform="translate(960,196)" style="color:#56B4E9"><rect x="-12" y="-6" width="176" height="160" rx="4" fill="#2A221D"/><use xlink:href="#hauler-c"/></g>
+  <text x="590" y="378" class="lab">A channel (mask)</text>
+  <text x="770" y="378" class="lab">army #DE6A26</text>
+  <text x="950" y="378" class="lab">army #56B4E9</text>
+  <text x="580" y="412" class="sm">1.0  cab roof + hopper side banner (≈ 22 % of top-projected area)</text>
+  <text x="580" y="432" class="sm">0.35 worn overspray band · 0.0 corten, girder, treads, rails, scrap pile</text>
+  <text x="580" y="452" class="sm">Caution-ochre rails and joints are never masked: they mark function.</text>
+  <text x="580" y="472" class="sm">The scrap pile (raw steel, hot glints above 60 %) is the hold read,</text>
+  <text x="580" y="492" class="sm">visible to everyone from above; no team colour on cargo.</text>
+
+  <!-- 3. Strategic icon frames -->
+  <rect x="1140" y="118" width="420" height="404" rx="10" class="panel"/>
+  <text x="1160" y="150" class="h2">Strategic icon frames</text>
+  <g transform="translate(1166,176) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#rb-land" class="fr"/><use xlink:href="#g-tank" class="gl"/></g><use xlink:href="#pips1"/></g>
+  <g transform="translate(1246,176) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#rb-air" class="fr"/><use xlink:href="#g-gun" class="gl"/></g><use xlink:href="#pips2"/></g>
+  <g transform="translate(1326,176) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#rb-naval" class="fr"/><path d="M10 12 Q13 9.5 16 12 T22 12 M10 16.5 Q13 14 16 16.5 T22 16.5" class="glS"/></g><use xlink:href="#pips2"/></g>
+  <g transform="translate(1406,176) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#rb-gantry" class="fr"/><use xlink:href="#g-fac" class="gl" transform="translate(0,-1)"/></g></g>
+  <text x="1170" y="262" class="sm">land</text><text x="1252" y="262" class="sm">air</text><text x="1328" y="262" class="sm">naval</text><text x="1396" y="262" class="sm">Crawler</text>
+  <g transform="translate(1166,286) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#rb-clamp" class="fr"/><use xlink:href="#g-socket" class="glS"/><circle cx="16" cy="15" r="1.6" class="gl"/></g></g>
+  <g transform="translate(1246,286) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#rb-land" class="frs"/><path d="M10 19 L16 10 L22 19 L19 19 L16 14.5 L13 19 Z" fill="#FFE060"/></g></g>
+  <g transform="translate(1326,286) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#rb-land" class="fr"/><use xlink:href="#g-bin" class="glS"/><rect x="11.6" y="15" width="8.8" height="5" class="gl"/></g><use xlink:href="#pips1"/></g>
+  <g transform="translate(1406,286) scale(2)"><g transform="translate(1.92 1.92) scale(0.88)"><use xlink:href="#rb-land" class="fr"/><use xlink:href="#g-bin" class="glS"/><path d="M10.5 11 L21.5 11 L20 20 L12 20 Z" class="gl"/></g><use xlink:href="#pips1"/></g>
+  <text x="1160" y="372" class="sm">Field Depot</text><text x="1252" y="372" class="sm">:sel</text><text x="1316" y="372" class="sm">Hauler ½</text><text x="1396" y="372" class="sm">Hauler full</text>
+  <text x="1160" y="408" class="sm">Cargo-tag land · duct-wing air · catamaran naval</text>
+  <text x="1160" y="428" class="sm">U-gantry for every Crawler, Barge and Skyhook</text>
+  <text x="1160" y="448" class="sm">Clamp block for depots, deployed tripods, statics;</text>
+  <text x="1160" y="468" class="sm">a folded tripod uses the land tag.</text>
+  <text x="1160" y="488" class="sm">Full grid: docs/art/icons.svg</text>
+
+  <!-- 4. Silhouettes -->
+  <rect x="40" y="542" width="1520" height="500" rx="10" class="panel"/>
+  <text x="60" y="574" class="h2">Silhouettes — 3/4 view, solid fill test</text>
+  <text x="560" y="574" class="sm">Tier ladder = bogies and deck length. Keep truss gaps open: they are what survives at 200 m.</text>
+
+  <!-- card 1: Scrap Buggy -->
+  <g transform="translate(60,590)">
+    <rect width="362" height="210" rx="4" class="card"/>
+    <ellipse cx="180" cy="152" rx="100" ry="6" class="sil" opacity="0.18"/>
+    <rect x="96" y="100" width="168" height="14" class="sil"/>
+    <path d="M110 104 L140 70 L220 70 L252 104 M140 70 L150 104 M220 70 L208 104" class="silS" stroke-width="5"/>
+    <rect x="232" y="84" width="34" height="18" class="sil"/>
+    <path d="M222 70 L262 20" class="silS" stroke-width="2.5"/>
+    <circle cx="122" cy="128" r="23" class="sil"/><circle cx="242" cy="128" r="23" class="sil"/>
+    <circle cx="122" cy="128" r="8" class="lt"/><circle cx="242" cy="128" r="8" class="lt"/>
+    <text x="16" y="182" class="cn">Scrap Buggy</text>
+    <text x="16" y="200" class="cd">T1 scout · open roll cage, big wheels, whip antenna</text>
+  </g>
+  <!-- card 2: Clanker -->
+  <g transform="translate(432,590)">
+    <rect width="362" height="210" rx="4" class="card"/>
+    <ellipse cx="185" cy="150" rx="105" ry="6" class="sil" opacity="0.18"/>
+    <rect x="90" y="112" width="190" height="34" rx="16" class="sil"/>
+    <polygon points="100,114 110,84 150,84 150,78 200,78 200,84 250,84 272,114" class="sil"/>
+    <rect x="240" y="58" width="9" height="28" class="sil"/>
+    <rect x="160" y="68" width="52" height="12" class="sil"/>
+    <rect x="150" y="44" width="72" height="26" class="sil"/>
+    <rect x="58" y="50" width="94" height="9" class="sil"/>
+    <g class="cut" stroke-width="2"><line x1="120" y1="122" x2="120" y2="138"/><line x1="160" y1="122" x2="160" y2="138"/><line x1="200" y1="122" x2="200" y2="138"/><line x1="240" y1="122" x2="240" y2="138"/></g>
+    <text x="16" y="182" class="cn">Clanker</text>
+    <text x="16" y="200" class="cd">T1 main tank · welded plates, one rail collar, cannon cassette</text>
+  </g>
+  <!-- card 3: Rail Tripod (deployed) -->
+  <g transform="translate(804,590)">
+    <rect width="362" height="210" rx="4" class="card"/>
+    <ellipse cx="190" cy="150" rx="100" ry="6" class="sil" opacity="0.18"/>
+    <g class="silS" stroke-width="7"><path d="M178 100 L104 148"/><path d="M196 100 L282 148"/><path d="M186 104 L192 150"/></g>
+    <polygon points="96,150 112,142 116,152" class="sil"/><polygon points="274,142 290,150 270,152" class="sil"/>
+    <polygon points="150,106 160,80 216,80 226,106" class="sil"/>
+    <g transform="rotate(22 190 76)" class="sil"><rect x="40" y="66" width="156" height="7"/><rect x="40" y="78" width="156" height="7"/><rect x="150" y="62" width="48" height="26"/></g>
+    <text x="16" y="182" class="cn">Rail Tripod (deployed)</text>
+    <text x="16" y="200" class="cd">T2 artillery-lite · three outriggers, twin rail raised</text>
+  </g>
+  <!-- card 4: Bulldozer -->
+  <g transform="translate(1176,590)">
+    <rect width="362" height="210" rx="4" class="card"/>
+    <ellipse cx="185" cy="152" rx="135" ry="7" class="sil" opacity="0.18"/>
+    <rect x="96" y="116" width="104" height="34" rx="15" class="sil"/><rect x="206" y="116" width="104" height="34" rx="15" class="sil"/>
+    <rect x="92" y="94" width="222" height="26" class="sil"/>
+    <rect x="196" y="100" width="14" height="24" class="sil"/>
+    <rect x="214" y="54" width="56" height="42" class="sil"/>
+    <rect x="110" y="72" width="80" height="24" class="sil"/>
+    <rect x="270" y="80" width="40" height="16" class="sil"/>
+    <rect x="150" y="62" width="44" height="7" class="sil"/>
+    <path d="M44 152 Q32 100 64 66 L88 70 Q66 104 78 152 Z" class="sil"/>
+    <path d="M72 112 L112 104 M76 88 L112 88" class="silS" stroke-width="7"/>
+    <g class="cut" stroke-width="2"><rect x="222" y="62" width="18" height="12"/><rect x="246" y="62" width="18" height="12"/></g>
+    <text x="16" y="182" class="cn">Bulldozer</text>
+    <text x="16" y="200" class="cd">T3 assault · twin-segment crawler behind a huge blade</text>
+  </g>
+  <!-- card 5: Rotor -->
+  <g transform="translate(60,814)">
+    <rect width="362" height="210" rx="4" class="card"/>
+    <ellipse cx="190" cy="156" rx="80" ry="5" class="sil" opacity="0.15"/>
+    <path d="M108 92 L128 70 L252 70 L272 86 L272 106 L118 108 Z" class="sil"/>
+    <rect x="146" y="54" width="10" height="18" class="sil"/><rect x="236" y="54" width="10" height="18" class="sil"/>
+    <ellipse cx="151" cy="52" rx="66" ry="5" class="sil"/><ellipse cx="241" cy="50" rx="66" ry="5" class="sil"/>
+    <rect x="112" y="106" width="40" height="16" class="sil"/><rect x="74" y="110" width="40" height="5" class="sil"/>
+    <path d="M140 108 L134 128 M240 106 L246 128 M124 128 L260 128" class="silS" stroke-width="4"/>
+    <rect x="196" y="78" width="40" height="16" class="cut" stroke-width="2"/>
+    <text x="16" y="182" class="cn">Rotor</text>
+    <text x="16" y="200" class="cd">T2 gunship · twin rotors, chin cassette (guns / AA)</text>
+  </g>
+  <!-- card 6: Land Crawler T1 -->
+  <g transform="translate(432,814)">
+    <rect width="362" height="210" rx="4" class="card"/>
+    <ellipse cx="185" cy="152" rx="150" ry="7" class="sil" opacity="0.18"/>
+    <rect x="60" y="120" width="116" height="30" rx="14" class="sil"/><rect x="190" y="120" width="116" height="30" rx="14" class="sil"/>
+    <rect x="52" y="104" width="262" height="18" class="sil"/>
+    <polygon points="314,104 346,146 334,148 306,120" class="sil"/>
+    <rect x="42" y="78" width="34" height="28" class="sil"/>
+    <rect x="84" y="28" width="16" height="78" class="sil"/><rect x="268" y="28" width="16" height="78" class="sil"/>
+    <rect x="84" y="24" width="200" height="18" class="sil"/>
+    <path d="M100 41 L120 25 L140 41 L160 25 L180 41 L200 25 L220 41 L240 25 L260 41" class="cut" stroke-width="3"/>
+    <path d="M176 42 L176 68" class="silS" stroke-width="2"/><rect x="166" y="68" width="20" height="10" class="sil"/>
+    <text x="16" y="182" class="cn">Land Crawler T1</text>
+    <text x="16" y="200" class="cd">factory · two bogies under one open gantry, rear ramp</text>
+  </g>
+  <!-- card 7: Tapper T1 -->
+  <g transform="translate(804,814)">
+    <rect width="362" height="210" rx="4" class="card"/>
+    <ellipse cx="185" cy="152" rx="110" ry="6" class="sil" opacity="0.18"/>
+    <rect x="86" y="136" width="198" height="12" class="sil"/>
+    <polygon points="170,136 186,62 202,136 192,136 186,94 180,136" class="sil"/>
+    <g transform="rotate(-8 186 60)" class="sil"><rect x="100" y="55" width="172" height="10"/></g>
+    <path d="M100 50 Q82 68 98 94 L110 92 Q102 70 112 54 Z" class="sil"/>
+    <path d="M104 94 L104 136" class="silS" stroke-width="3"/>
+    <rect x="94" y="114" width="20" height="22" class="sil"/>
+    <path d="M262 50 L252 110" class="silS" stroke-width="6"/>
+    <circle cx="252" cy="112" r="20" class="sil"/>
+    <rect x="226" y="118" width="46" height="18" class="sil"/>
+    <text x="16" y="182" class="cn">Tapper T1</text>
+    <text x="16" y="200" class="cd">extractor · pump-jack rig; tier adds rocking beams</text>
+  </g>
+  <!-- card 8: Scrap Leviathan -->
+  <g transform="translate(1176,814)">
+    <rect width="362" height="210" rx="4" class="card"/>
+    <ellipse cx="180" cy="154" rx="160" ry="7" class="sil" opacity="0.18"/>
+    <rect x="40" y="124" width="82" height="28" rx="12" class="sil"/><rect x="128" y="124" width="90" height="28" rx="12" class="sil"/><rect x="224" y="124" width="96" height="28" rx="12" class="sil"/>
+    <rect x="34" y="104" width="290" height="22" class="sil"/>
+    <polygon points="324,104 352,148 340,150 316,124" class="sil"/>
+    <rect x="34" y="76" width="44" height="30" class="sil"/>
+    <rect x="6" y="80" width="30" height="7" class="sil"/><rect x="6" y="92" width="30" height="7" class="sil"/>
+    <rect x="110" y="34" width="12" height="72" class="sil"/><rect x="168" y="34" width="12" height="72" class="sil"/>
+    <rect x="104" y="30" width="80" height="12" class="sil"/><rect x="66" y="32" width="40" height="6" class="sil"/>
+    <path d="M74 38 L74 62" class="silS" stroke-width="2"/><rect x="66" y="62" width="16" height="8" class="sil"/>
+    <rect x="212" y="22" width="12" height="84" class="sil"/><rect x="268" y="22" width="12" height="84" class="sil"/>
+    <rect x="206" y="18" width="96" height="12" class="sil"/><rect x="300" y="20" width="40" height="6" class="sil"/>
+    <path d="M332 26 L332 52" class="silS" stroke-width="2"/><rect x="324" y="52" width="16" height="8" class="sil"/>
+    <path d="M122 92 Q145 78 168 92 Z" class="cut" stroke-width="2"/>
+    <text x="16" y="182" class="cn">The Scrap Leviathan</text>
+    <text x="16" y="200" class="cd">experimental · moving yard, twin gantry cranes, rear ramp</text>
+  </g>
+
+  <!-- 5. Mechanics -->
+  <rect x="40" y="1062" width="1520" height="236" rx="10" class="panel"/>
+  <text x="60" y="1094" class="h2">Mechanic visuals</text>
+
+  <!-- hold fill -->
+  <text x="60" y="1120" class="lab">Hold fill (3.7.1): hopper pile + owner hold bar</text>
+  <g transform="translate(64,1140)">
+    <path d="M0 50 L0 10 L70 6 L70 50 Z" fill="#8C4A2F"/><path d="M4 50 L4 46 L66 44 L66 50 Z" fill="#9AA1A6"/>
+    <rect x="0" y="62" width="70" height="10" fill="#2A221D" stroke="#F2B63D"/>
+    <text x="0" y="96" class="sm">5 %</text>
+  </g>
+  <g transform="translate(164,1140)">
+    <path d="M0 50 L0 10 L70 6 L70 50 Z" fill="#8C4A2F"/><path d="M4 50 L4 28 L20 22 L34 28 L48 20 L66 26 L66 50 Z" fill="#9AA1A6"/>
+    <rect x="0" y="62" width="70" height="10" fill="#2A221D" stroke="#F2B63D"/><rect x="0" y="62" width="42" height="10" fill="url(#stripe)"/>
+    <g stroke="#1E1916" stroke-width="1.5"><line x1="14" y1="62" x2="14" y2="72"/><line x1="28" y1="62" x2="28" y2="72"/><line x1="42" y1="62" x2="42" y2="72"/><line x1="56" y1="62" x2="56" y2="72"/></g>
+    <text x="0" y="96" class="sm">60 %: glints start</text>
+  </g>
+  <g transform="translate(284,1140)">
+    <path d="M0 50 L0 10 L70 6 L70 50 Z" fill="#8C4A2F"/><path d="M4 50 L4 4 L14 -4 L26 4 L38 -6 L52 2 L66 -2 L66 50 Z" fill="#9AA1A6"/>
+    <path d="M22 2 L26 -2 L30 4 Z M44 0 L48 -4 L52 2 Z" fill="#FF8F2E"/>
+    <rect x="0" y="62" width="70" height="10" fill="url(#stripe)" stroke="#F2B63D"/><rect x="70" y="60" width="4" height="14" fill="#F2B63D"/>
+    <g stroke="#1E1916" stroke-width="1.5"><line x1="14" y1="62" x2="14" y2="72"/><line x1="28" y1="62" x2="28" y2="72"/><line x1="42" y1="62" x2="42" y2="72"/><line x1="56" y1="62" x2="56" y2="72"/></g>
+    <text x="0" y="96" class="sm">full: notch cap</text>
+  </g>
+
+  <!-- hauler routes -->
+  <text x="420" y="1120" class="lab">Hauler routes (3.7.2), overlay, top-down</text>
+  <rect x="420" y="1132" width="360" height="150" rx="4" fill="#3B342C"/>
+  <circle cx="460" cy="1166" r="9" fill="#9AA1A6"/><text x="446" y="1150" class="sm">Picker</text>
+  <circle cx="730" cy="1230" r="34" fill="none" stroke="#F2B63D" stroke-width="2"/>
+  <g stroke="#F2B63D" stroke-width="3"><line x1="730" y1="1192" x2="730" y2="1199"/><line x1="730" y1="1261" x2="730" y2="1268"/><line x1="692" y1="1230" x2="699" y2="1230"/><line x1="761" y1="1230" x2="768" y2="1230"/><line x1="703" y1="1203" x2="708" y2="1208"/><line x1="752" y1="1252" x2="757" y2="1257"/><line x1="757" y1="1203" x2="752" y2="1208"/><line x1="703" y1="1257" x2="708" y2="1252"/></g>
+  <rect x="716" y="1220" width="28" height="20" fill="#4E555B"/><text x="700" y="1278" class="sm">Refinery</text>
+  <g fill="#F2B63D">
+    <g transform="translate(500,1182) rotate(14)"><path d="M-6 -7 L7 0 L-6 7 Z"/></g>
+    <g transform="translate(530,1190) rotate(14)"><path d="M-6 -7 L7 0 L-6 7 Z"/></g>
+    <g transform="translate(620,1212) rotate(14)"><path d="M-6 -7 L7 0 L-6 7 Z"/></g>
+    <g transform="translate(650,1219) rotate(14)"><path d="M-6 -7 L7 0 L-6 7 Z"/></g>
+  </g>
+  <g transform="translate(575,1203) rotate(14)"><rect x="-14" y="-8" width="28" height="16" fill="#8C4A2F"/><rect x="-10" y="-5" width="16" height="10" fill="#9AA1A6"/></g>
+  <text x="560" y="1240" class="sm">Hauler</text>
+  <g fill="none" stroke="#F2B63D" stroke-width="1.5">
+    <g transform="translate(660,1188) rotate(194)"><path d="M-5 -6 L6 0 L-5 6"/></g>
+    <g transform="translate(610,1176) rotate(194)"><path d="M-5 -6 L6 0 L-5 6"/></g>
+    <g transform="translate(560,1164) rotate(194)"><path d="M-5 -6 L6 0 L-5 6"/></g>
+    <g transform="translate(510,1152) rotate(194)"><path d="M-5 -6 L6 0 L-5 6"/></g>
+  </g>
+  <g transform="translate(676,1226) rotate(14)"><rect x="-10" y="-5" width="20" height="10" fill="url(#hatch)" stroke="#6E6A66"/></g>
+  <text x="430" y="1258" class="sm">solid: laden leg · open: empty return</text><text x="430" y="1274" class="sm">hatched: leg inside enemy range</text>
+
+  <!-- tripods -->
+  <text x="820" y="1120" class="lab">Tripod: folded crate → deployed (4 s)</text>
+  <g transform="translate(830,1160)">
+    <rect x="0" y="20" width="80" height="34" fill="#8C4A2F"/><rect x="0" y="16" width="80" height="8" fill="#DE6A26"/>
+    <rect x="4" y="30" width="30" height="5" fill="#D68D24"/><rect x="44" y="30" width="30" height="5" fill="#D68D24"/>
+    <path d="M-4 58 L86 58" stroke="#4E555B" stroke-width="5"/>
+    <text x="0" y="86" class="sm">folded (cargo-tag icon)</text>
+  </g>
+  <path d="M928 1196 L962 1196" stroke="#B5A597" stroke-width="2"/><polygon points="962,1191 972,1196 962,1201" fill="#B5A597"/>
+  <g transform="translate(990,1140)">
+    <g stroke="#D68D24" stroke-width="6" stroke-linecap="round"><path d="M44 50 L0 82"/><path d="M56 50 L104 82"/><path d="M50 54 L52 86"/></g>
+    <rect x="24" y="30" width="54" height="24" fill="#8C4A2F"/><rect x="24" y="26" width="54" height="6" fill="#DE6A26"/>
+    <rect x="34" y="10" width="34" height="18" fill="#4E555B"/><rect x="66" y="14" width="36" height="6" fill="#4E555B"/>
+    <text x="0" y="106" class="sm">deployed (clamp-block icon)</text>
+  </g>
+
+  <!-- cassettes -->
+  <text x="1150" y="1120" class="lab">Hardpoint cassettes on the ochre rail (3.7.3)</text>
+  <g transform="translate(1160,1150)">
+    <rect x="0" y="40" width="60" height="8" fill="#D68D24"/><rect x="8" y="18" width="44" height="22" fill="#4E555B"/><rect x="-26" y="24" width="36" height="6" fill="#4E555B"/>
+    <text x="0" y="68" class="sm">cannon</text>
+  </g>
+  <g transform="translate(1240,1150)">
+    <rect x="0" y="40" width="60" height="8" fill="#D68D24"/><rect x="10" y="22" width="40" height="18" fill="#4E555B"/><circle cx="14" cy="18" r="8" fill="#8C4A2F"/><circle cx="34" cy="18" r="8" fill="#8C4A2F"/><path d="M10 28 L-6 22 L-6 36 Z" fill="#4E555B"/>
+    <text x="0" y="68" class="sm">flamer</text>
+  </g>
+  <g transform="translate(1320,1150)">
+    <rect x="0" y="40" width="60" height="8" fill="#D68D24"/><rect x="8" y="16" width="44" height="24" rx="10" fill="#4E555B"/><rect x="-22" y="20" width="32" height="4" fill="#4E555B"/><rect x="-22" y="28" width="32" height="4" fill="#4E555B"/>
+    <text x="-6" y="68" class="sm">autocannon</text>
+  </g>
+  <g transform="translate(1400,1150)">
+    <rect x="0" y="40" width="60" height="8" fill="#D68D24"/><path d="M6 40 L10 22 L50 22 L54 40 Z" fill="none" stroke="#4E555B" stroke-width="4"/><g stroke="#4E555B" stroke-width="4"><path d="M18 22 L10 4"/><path d="M26 22 L22 2"/><path d="M34 22 L38 2"/><path d="M42 22 L50 4"/></g>
+    <text x="10" y="68" class="sm">flak</text>
+  </g>
+  <g transform="translate(1480,1150)">
+    <rect x="0" y="40" width="60" height="8" fill="#D68D24"/><rect x="6" y="12" width="48" height="28" fill="#4E555B"/>
+    <g fill="#252729"><circle cx="16" cy="20" r="3.5"/><circle cx="30" cy="20" r="3.5"/><circle cx="44" cy="20" r="3.5"/><circle cx="16" cy="32" r="3.5"/><circle cx="30" cy="32" r="3.5"/><circle cx="44" cy="32" r="3.5"/></g>
+    <text x="-4" y="68" class="sm">rocket pod</text>
+  </g>
+  <text x="1150" y="1250" class="sm">Swap: depot jib (or Crawler gantry) lifts the old cassette, lowers the new,</text>
+  <text x="1150" y="1266" class="sm">bolts lock with an arc flash; 5 s clip `swap_hardpoint`.</text>
+</svg>

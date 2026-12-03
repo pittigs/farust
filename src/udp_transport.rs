@@ -52,7 +52,17 @@ const MAX_RTO_MS: f64 = 2000.0;
 const FAST_RETX_THRESHOLD: u8 = 3;
 const KEEPALIVE_INTERVAL: Duration = Duration::from_millis(1000);
 const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
-const GRACEFUL_CLOSE_TIMEOUT: Duration = Duration::from_millis(1500);
+/// How long a graceful close (and the mux shutdown) keeps retransmitting unacked segments
+/// before the FIN. It used to be 1.5 s, below a backed-off RTO (up to [`MAX_RTO_MS`]): one
+/// lost segment of the final turn bundle on a lossy or loaded link was given up and the
+/// peer failed. While closing, retransmits also ignore the backoff (see
+/// [`CLOSING_MAX_RTO_MS`]), so a live peer is flushed long before this.
+const GRACEFUL_CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
+const CLOSING_MAX_RTO_MS: f64 = 200.0;
+/// After a FIN that announces segments we never got, how long late (reordered) segments may
+/// still arrive. The sender is gone and never retransmits them, so without this limit the
+/// channel only failed at the idle timeout (60 s).
+const FIN_GAP_LINGER: Duration = Duration::from_secs(3);
 const SYN_RETRY_INTERVAL: Duration = Duration::from_millis(60);
 const PUNCH_RETRY_INTERVAL: Duration = Duration::from_millis(40);
 const PUNCH_LINGER: Duration = Duration::from_millis(600);
@@ -62,10 +72,7 @@ const RV_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(10);
 static CONN_ID_SEQ: AtomicU32 = AtomicU32::new(1);
 
 fn next_conn_id() -> u32 {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0);
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0);
     let seq = CONN_ID_SEQ.fetch_add(1, Ordering::Relaxed) as u64;
     let pid = std::process::id() as u64;
     let mut x = nanos ^ seq.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (pid << 13);
@@ -111,19 +118,8 @@ fn decode_chan_header(buf: &[u8]) -> Option<(ChanHeader, &[u8])> {
     let conn_id = u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]);
     let seq = u32::from_le_bytes([buf[8], buf[9], buf[10], buf[11]]);
     let ack = u32::from_le_bytes([buf[12], buf[13], buf[14], buf[15]]);
-    let ack_bits = u64::from_le_bytes([
-        buf[16], buf[17], buf[18], buf[19], buf[20], buf[21], buf[22], buf[23],
-    ]);
-    Some((
-        ChanHeader {
-            kind,
-            conn_id,
-            seq,
-            ack,
-            ack_bits,
-        },
-        &buf[HEADER_LEN..],
-    ))
+    let ack_bits = u64::from_le_bytes([buf[16], buf[17], buf[18], buf[19], buf[20], buf[21], buf[22], buf[23]]);
+    Some((ChanHeader { kind, conn_id, seq, ack, ack_bits }, &buf[HEADER_LEN..]))
 }
 
 /// Encodes a NAT hole-punch probe or confirmation datagram.
@@ -147,16 +143,15 @@ pub fn decode_punch_packet(buf: &[u8]) -> Option<(bool, u64, u8)> {
         PKT_PUNCH_ACK => true,
         _ => return None,
     };
-    let token = u64::from_le_bytes([
-        buf[4], buf[5], buf[6], buf[7], buf[8], buf[9], buf[10], buf[11],
-    ]);
+    let token = u64::from_le_bytes([buf[4], buf[5], buf[6], buf[7], buf[8], buf[9], buf[10], buf[11]]);
     Some((ack, token, buf[12]))
 }
 
 /// Encodes a UDP registration datagram sent to the rendezvous server so it observes our NAT mapping.
 pub fn encode_rv_reg(role: u8, token: u64, code: &str) -> Vec<u8> {
     let cb = code.as_bytes();
-    let clen = cb.len().min(32);
+    // At most 32 bytes, cut on a char boundary (the receiver insists on UTF-8).
+    let clen = (0..=cb.len().min(32)).rev().find(|&n| code.is_char_boundary(n)).unwrap_or(0);
     let mut out = Vec::with_capacity(14 + clen);
     out.extend_from_slice(&UDP_MAGIC);
     out.push(UDP_PROTO_VERSION);
@@ -174,9 +169,7 @@ pub fn decode_rv_reg(buf: &[u8]) -> Option<(u8, u64, String)> {
         return None;
     }
     let role = buf[4];
-    let token = u64::from_le_bytes([
-        buf[5], buf[6], buf[7], buf[8], buf[9], buf[10], buf[11], buf[12],
-    ]);
+    let token = u64::from_le_bytes([buf[5], buf[6], buf[7], buf[8], buf[9], buf[10], buf[11], buf[12]]);
     let clen = buf[13] as usize;
     if buf.len() != 14 + clen {
         return None;
@@ -212,9 +205,7 @@ pub fn decode_rv_ack(buf: &[u8]) -> Option<(u64, SocketAddr)> {
     if buf.len() < 13 || buf[0..2] != UDP_MAGIC || buf[2] != UDP_PROTO_VERSION || buf[3] != PKT_RV_ACK {
         return None;
     }
-    let token = u64::from_le_bytes([
-        buf[4], buf[5], buf[6], buf[7], buf[8], buf[9], buf[10], buf[11],
-    ]);
+    let token = u64::from_le_bytes([buf[4], buf[5], buf[6], buf[7], buf[8], buf[9], buf[10], buf[11]]);
     match buf[12] {
         4 if buf.len() == 19 => {
             let ip = Ipv4Addr::new(buf[13], buf[14], buf[15], buf[16]);
@@ -254,24 +245,13 @@ pub struct NetemConfig {
 
 impl Default for NetemConfig {
     fn default() -> Self {
-        Self {
-            loss_pct: 0.0,
-            dup_pct: 0.0,
-            reorder_window: 0,
-            delay_ms: 0,
-            jitter_ms: 0,
-            seed: 0x5EED_4400,
-        }
+        Self { loss_pct: 0.0, dup_pct: 0.0, reorder_window: 0, delay_ms: 0, jitter_ms: 0, seed: 0x5EED_4400 }
     }
 }
 
 impl NetemConfig {
     pub fn is_active(&self) -> bool {
-        self.loss_pct > 0.0
-            || self.dup_pct > 0.0
-            || self.reorder_window > 0
-            || self.delay_ms > 0
-            || self.jitter_ms > 0
+        self.loss_pct > 0.0 || self.dup_pct > 0.0 || self.reorder_window > 0 || self.delay_ms > 0 || self.jitter_ms > 0
     }
 
     /// Parses a comma-separated spec such as `loss=5,dup=2,reorder=3,delay=40,jitter=10,seed=1`.
@@ -352,13 +332,7 @@ struct NetemSocket {
 impl NetemSocket {
     fn new(sock: UdpSocket, cfg: NetemConfig, stats: Arc<Mutex<NetemStats>>) -> Self {
         let rng = if cfg.seed == 0 { 0x9E37_79B9_7F4A_7C15 } else { cfg.seed };
-        Self {
-            sock,
-            cfg,
-            rng,
-            delayed: Vec::new(),
-            stats,
-        }
+        Self { sock, cfg, rng, delayed: Vec::new(), stats }
     }
 
     fn next_u64(&mut self) -> u64 {
@@ -387,6 +361,13 @@ impl NetemSocket {
             } else {
                 i += 1;
             }
+        }
+    }
+
+    fn flush_all(&mut self) {
+        self.delayed.sort_by_key(|(due, _, _)| *due);
+        for (_, addr, data) in self.delayed.drain(..) {
+            let _ = self.sock.send_to(&data, addr);
         }
     }
 
@@ -426,8 +407,7 @@ impl NetemSocket {
             if wait_ms == 0 {
                 let _ = self.sock.send_to(buf, addr);
             } else {
-                self.delayed
-                    .push((now + Duration::from_millis(wait_ms), addr, buf.to_vec()));
+                self.delayed.push((now + Duration::from_millis(wait_ms), addr, buf.to_vec()));
             }
         }
         if let Ok(mut st) = self.stats.lock() {
@@ -465,11 +445,7 @@ impl Default for RttEstimator {
 
 impl RttEstimator {
     pub fn new() -> Self {
-        Self {
-            srtt_ms: None,
-            rttvar_ms: 0.0,
-            rto_ms: INITIAL_RTO_MS,
-        }
+        Self { srtt_ms: None, rttvar_ms: 0.0, rto_ms: INITIAL_RTO_MS }
     }
 
     /// Updates SRTT/RTTVAR/RTO with a fresh RTT sample (caller enforces Karn's rule:
@@ -519,6 +495,8 @@ pub struct ChannelStats {
     pub packets_sent: u64,
     pub retransmits: u64,
     pub dupes_dropped: u64,
+    /// Phase 64: when the last datagram (data, ack or keepalive) arrived from the peer.
+    pub last_recv: Option<Instant>,
 }
 
 // ---------------------------------------------------------------------------
@@ -570,6 +548,11 @@ struct PeerState {
     closing: bool,
     close_deadline: Option<Instant>,
     remote_fin_seq: Option<u32>,
+    /// When the remote FIN arrived (see [`FIN_GAP_LINGER`]).
+    remote_fin_at: Option<Instant>,
+    /// The application dropped its receiving end (every `UdpChannel` clone is gone): incoming
+    /// frames are acked and discarded, and the channel closes gracefully (with a FIN).
+    app_gone: bool,
     closed: bool,
 }
 
@@ -614,6 +597,8 @@ impl PeerState {
             closing: false,
             close_deadline: None,
             remote_fin_seq: None,
+            remote_fin_at: None,
+            app_gone: false,
             closed: false,
         }
     }
@@ -712,9 +697,11 @@ impl PeerState {
             },
             &[],
         );
-        // Send twice so a single dropped FIN does not force an idle timeout.
-        let _ = sock.send_to(&pkt, self.remote);
-        let _ = sock.send_to(&pkt, self.remote);
+        // Nobody retransmits a FIN: send it three times so a lost one does not leave the
+        // peer waiting for its idle timeout.
+        for _ in 0..3 {
+            let _ = sock.send_to(&pkt, self.remote);
+        }
         self.last_send = now;
     }
 
@@ -756,12 +743,7 @@ impl PeerState {
     fn process_acks(&mut self, ack: u32, ack_bits: u64, sock: &mut NetemSocket, now: Instant) {
         let mut highest_acked = ack;
         // Cumulative ACKs: seq <= ack
-        let cum_seqs: Vec<u32> = self
-            .send_unacked
-            .keys()
-            .copied()
-            .filter(|&s| s <= ack)
-            .collect();
+        let cum_seqs: Vec<u32> = self.send_unacked.keys().copied().filter(|&s| s <= ack).collect();
         for seq in cum_seqs {
             if let Some(seg) = self.send_unacked.remove(&seq)
                 && seg.send_count == 1
@@ -806,7 +788,7 @@ impl PeerState {
         self.drain_send_window(sock, now);
     }
 
-    fn deliver_in_order(&mut self) {
+    fn deliver_in_order(&mut self, sock: &mut NetemSocket, now: Instant) {
         while let Some((flags, chunk)) = self.recv_buf.remove(&(self.recv_ack + 1)) {
             self.recv_ack += 1;
             if (flags & FRAG_START) != 0 {
@@ -820,6 +802,8 @@ impl PeerState {
                 self.reasm.clear();
                 self.reasm_active = false;
                 let _ = self.in_tx.send(Err("udp frame exceeds MAX_FRAME_BYTES".into()));
+                // Tell the peer, or it would only notice after its idle timeout.
+                self.send_fin(sock, now);
                 self.closed = true;
                 return;
             }
@@ -827,9 +811,11 @@ impl PeerState {
             if (flags & FRAG_END) != 0 {
                 let frame = std::mem::take(&mut self.reasm);
                 self.reasm_active = false;
-                if self.in_tx.send(Ok(frame)).is_err() {
-                    self.closed = true;
-                    return;
+                // The application may just have dropped the channel while this frame was in
+                // flight. Closing silently here would leave the peer without a FIN until its
+                // idle timeout (a 60 s stall under load); `tick` closes gracefully instead.
+                if !self.app_gone && self.in_tx.send(Ok(frame)).is_err() {
+                    self.app_gone = true;
                 }
             }
         }
@@ -843,6 +829,9 @@ impl PeerState {
 
     fn on_packet(&mut self, hdr: ChanHeader, payload: &[u8], src: SocketAddr, sock: &mut NetemSocket, now: Instant) {
         self.last_recv = now;
+        if let Ok(mut st) = self.stats.lock() {
+            st.last_recv = Some(now);
+        }
         self.remote = src;
         match hdr.kind {
             PKT_SYN_ACK => {
@@ -897,7 +886,7 @@ impl PeerState {
                     self.sync_stats(0, 0, 1);
                 } else if seq <= self.recv_ack.saturating_add(MAX_RECV_WINDOW) {
                     self.recv_buf.insert(seq, (frag_flags, body.to_vec()));
-                    self.deliver_in_order();
+                    self.deliver_in_order(sock, now);
                 }
             }
             PKT_ACK => {
@@ -910,6 +899,7 @@ impl PeerState {
                     self.process_acks(hdr.ack, hdr.ack_bits, sock, now);
                 }
                 self.remote_fin_seq = Some(hdr.seq);
+                self.remote_fin_at.get_or_insert(now);
                 if self.recv_ack >= hdr.seq || self.closing {
                     self.closed = true;
                     let _ = self.in_tx.send(Err("udp peer closed connection".into()));
@@ -938,7 +928,13 @@ impl PeerState {
                         self.close_deadline = Some(now + GRACEFUL_CLOSE_TIMEOUT);
                         break;
                     }
-                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Empty) => {
+                        if self.app_gone {
+                            self.closing = true;
+                            self.close_deadline = Some(now + GRACEFUL_CLOSE_TIMEOUT);
+                        }
+                        break;
+                    }
                 }
             }
         }
@@ -959,13 +955,7 @@ impl PeerState {
             }
             if now.duration_since(self.last_syn) >= SYN_RETRY_INTERVAL {
                 let syn = encode_chan_packet(
-                    ChanHeader {
-                        kind: PKT_SYN,
-                        conn_id: self.conn_id,
-                        seq: 0,
-                        ack: 0,
-                        ack_bits: 0,
-                    },
+                    ChanHeader { kind: PKT_SYN, conn_id: self.conn_id, seq: 0, ack: 0, ack_bits: 0 },
                     &[],
                 );
                 let _ = sock.send_to(&syn, self.remote);
@@ -979,19 +969,20 @@ impl PeerState {
             return;
         }
 
+        // The peer closed with segments still missing here: give stragglers a moment, then fail.
+        if let (Some(fin_seq), Some(at)) = (self.remote_fin_seq, self.remote_fin_at)
+            && now.duration_since(at) >= FIN_GAP_LINGER
+        {
+            let missing = fin_seq.saturating_sub(self.recv_ack);
+            let _ = self.in_tx.send(Err(format!("udp peer closed connection ({missing} segments lost)")));
+            self.closed = true;
+            return;
+        }
+
         // Idle timeout check.
-        let timeout = self
-            .idle_timeout
-            .lock()
-            .ok()
-            .and_then(|g| *g)
-            .unwrap_or(DEFAULT_IDLE_TIMEOUT);
+        let timeout = self.idle_timeout.lock().ok().and_then(|g| *g).unwrap_or(DEFAULT_IDLE_TIMEOUT);
         if now.duration_since(self.last_recv) >= timeout {
-            let _ = self.in_tx.send(Err(format!(
-                "udp peer {} timed out after {}ms",
-                self.remote,
-                timeout.as_millis()
-            )));
+            let _ = self.in_tx.send(Err(format!("udp peer {} timed out after {}ms", self.remote, timeout.as_millis())));
             self.closed = true;
             return;
         }
@@ -1013,7 +1004,8 @@ impl PeerState {
         let mut timed_out: Vec<(u32, u8, Vec<u8>)> = Vec::new();
         for (&seq, seg) in &mut self.send_unacked {
             let elapsed_ms = now.duration_since(seg.last_sent).as_secs_f64() * 1000.0;
-            if elapsed_ms >= seg.rto_ms {
+            let rto_ms = if self.closing { seg.rto_ms.min(CLOSING_MAX_RTO_MS) } else { seg.rto_ms };
+            if elapsed_ms >= rto_ms {
                 seg.last_sent = now;
                 seg.send_count += 1;
                 seg.rto_ms = (seg.rto_ms * 2.0).min(MAX_RTO_MS);
@@ -1127,20 +1119,14 @@ impl UdpMux {
 
     pub fn from_socket(sock: UdpSocket, netem: NetemConfig) -> Result<Arc<Self>, String> {
         let local_addr = sock.local_addr().map_err(|e| format!("udp local_addr: {e}"))?;
-        sock.set_read_timeout(Some(Duration::from_millis(4)))
-            .map_err(|e| format!("udp set_read_timeout: {e}"))?;
+        sock.set_read_timeout(Some(Duration::from_millis(4))).map_err(|e| format!("udp set_read_timeout: {e}"))?;
         let wake_ip = match local_addr.ip() {
             ip if ip.is_unspecified() && local_addr.is_ipv4() => IpAddr::V4(Ipv4Addr::LOCALHOST),
             ip if ip.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
             ip => ip,
         };
         let wake_addr = SocketAddr::new(wake_ip, local_addr.port());
-        let wake_sock = UdpSocket::bind(if wake_addr.is_ipv4() {
-            "0.0.0.0:0"
-        } else {
-            "[::]:0"
-        })
-        .ok();
+        let wake_sock = UdpSocket::bind(if wake_addr.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" }).ok();
 
         let (cmd_tx, cmd_rx) = mpsc::channel::<MuxCmd>();
         let (accept_tx, accept_rx) = mpsc::channel::<UdpChannel>();
@@ -1192,9 +1178,7 @@ impl UdpMux {
     pub fn accept(&self, timeout: Option<Duration>) -> Result<UdpChannel, String> {
         let rx = self.accept_rx.lock().map_err(|_| "udp accept lock poisoned".to_string())?;
         match timeout {
-            Some(t) => rx
-                .recv_timeout(t)
-                .map_err(|e| format!("udp accept timed out: {e}")),
+            Some(t) => rx.recv_timeout(t).map_err(|e| format!("udp accept timed out: {e}")),
             None => rx.recv().map_err(|_| "udp mux closed".to_string()),
         }
     }
@@ -1221,14 +1205,7 @@ impl UdpMux {
             .map_err(|_| "udp mux closed".to_string())?;
         self.wake();
         match rep_rx.recv_timeout(timeout + Duration::from_millis(250)) {
-            Ok(Ok(())) => Ok(UdpChannel::new(
-                self.clone(),
-                remote,
-                out_tx,
-                in_rx,
-                stats,
-                idle_timeout,
-            )),
+            Ok(Ok(())) => Ok(UdpChannel::new(self.clone(), remote, out_tx, in_rx, stats, idle_timeout)),
             Ok(Err(e)) => Err(e),
             Err(_) => Err(format!("udp connect to {remote} timed out")),
         }
@@ -1244,13 +1221,7 @@ impl UdpMux {
         timeout: Duration,
     ) -> Receiver<Result<SocketAddr, String>> {
         let (tx, rx) = mpsc::channel();
-        let _ = self.cmd_tx.send(MuxCmd::StartPunch {
-            token,
-            role,
-            targets,
-            timeout,
-            reply: tx,
-        });
+        let _ = self.cmd_tx.send(MuxCmd::StartPunch { token, role, targets, timeout, reply: tx });
         self.wake();
         rx
     }
@@ -1283,15 +1254,7 @@ impl UdpMux {
     ) -> Result<SocketAddr, String> {
         let (tx, rx) = mpsc::channel();
         self.cmd_tx
-            .send(MuxCmd::RegisterRv {
-                rv_addr,
-                role,
-                token,
-                code,
-                timeout,
-                keepalive,
-                reply: tx,
-            })
+            .send(MuxCmd::RegisterRv { rv_addr, role, token, code, timeout, keepalive, reply: tx })
             .map_err(|_| "udp mux closed".to_string())?;
         self.wake();
         match rx.recv_timeout(timeout + Duration::from_millis(250)) {
@@ -1308,7 +1271,9 @@ impl UdpMux {
 
 impl Drop for UdpMux {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+        // Release: every frame / close command sent before the last handle went away is
+        // visible to the mux thread once it sees the flag.
+        self.stop.store(true, Ordering::Release);
         self.wake();
         if let Ok(mut g) = self.thread.lock()
             && let Some(h) = g.take()
@@ -1351,26 +1316,14 @@ impl UdpChannel {
         stats: Arc<Mutex<ChannelStats>>,
         idle_timeout: Arc<Mutex<Option<Duration>>>,
     ) -> Self {
-        let guard = Arc::new(ChannelCloseGuard {
-            mux,
-            out_tx: out_tx.clone(),
-        });
-        Self {
-            guard,
-            remote,
-            out_tx,
-            in_rx: Arc::new(Mutex::new(in_rx)),
-            stats,
-            idle_timeout,
-        }
+        let guard = Arc::new(ChannelCloseGuard { mux, out_tx: out_tx.clone() });
+        Self { guard, remote, out_tx, in_rx: Arc::new(Mutex::new(in_rx)), stats, idle_timeout }
     }
 
     /// Connects directly to `addr` on a fresh ephemeral UDP socket (with optional `netem`).
     pub fn connect(addr: &str, netem: NetemConfig, timeout: Duration) -> Result<Self, String> {
-        let addrs: Vec<SocketAddr> = addr
-            .to_socket_addrs()
-            .map_err(|e| format!("cannot resolve UDP {addr}: {e}"))?
-            .collect();
+        let addrs: Vec<SocketAddr> =
+            addr.to_socket_addrs().map_err(|e| format!("cannot resolve UDP {addr}: {e}"))?.collect();
         let mut last = format!("no address for UDP {addr}");
         for sa in addrs {
             let bind_local = match sa {
@@ -1415,9 +1368,7 @@ impl UdpChannel {
         if payload.is_empty() || payload.len() > MAX_FRAME_BYTES {
             return Err(format!("invalid udp frame length {}", payload.len()));
         }
-        self.out_tx
-            .send(OutCmd::Frame(payload.to_vec()))
-            .map_err(|_| "udp channel closed".to_string())?;
+        self.out_tx.send(OutCmd::Frame(payload.to_vec())).map_err(|_| "udp channel closed".to_string())?;
         self.guard.mux.wake();
         Ok(())
     }
@@ -1426,13 +1377,25 @@ impl UdpChannel {
         let timeout = self.idle_timeout.lock().ok().and_then(|g| *g);
         let rx = self.in_rx.lock().map_err(|_| "udp recv lock poisoned".to_string())?;
         match timeout {
-            Some(t) => rx
-                .recv_timeout(t)
-                .map_err(|e| format!("udp read frame: {e}"))?,
-            None => rx
-                .recv()
-                .map_err(|_| "udp channel closed".to_string())?,
+            Some(t) => rx.recv_timeout(t).map_err(|e| format!("udp read frame: {e}"))?,
+            None => rx.recv().map_err(|_| "udp channel closed".to_string())?,
         }
+    }
+
+    /// Phase 64: waits up to `timeout` for the next frame without touching the idle timeout;
+    /// `Ok(None)` when nothing arrived in time.
+    pub fn poll_frame(&mut self, timeout: Duration) -> Result<Option<Vec<u8>>, String> {
+        let rx = self.in_rx.lock().map_err(|_| "udp recv lock poisoned".to_string())?;
+        match rx.recv_timeout(timeout) {
+            Ok(frame) => frame.map(Some),
+            Err(mpsc::RecvTimeoutError::Timeout) => Ok(None),
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err("udp channel closed".to_string()),
+        }
+    }
+
+    /// Phase 64: how long the peer has been completely silent (its keepalives stopped too).
+    pub fn silent_for(&self) -> Duration {
+        self.stats().last_recv.map(|t| t.elapsed()).unwrap_or_default()
     }
 
     pub fn shutdown(&self) {
@@ -1475,20 +1438,17 @@ fn mux_loop(
     let mut shutdown_deadline: Option<Instant> = None;
 
     loop {
+        // Read the stop flag *before* this iteration's peer ticks: the shutdown check below
+        // must only run after every peer drained what the application queued before the
+        // flag was set. Checking it after the ticks raced the final `write_frame` + drop: the
+        // FIN went out before that last frame (the peer saw "udp peer closed connection"
+        // instead of the frame).
+        let stopping = stop.load(Ordering::Acquire);
         let now = Instant::now();
         // 1. Drain control commands.
         while let Ok(cmd) = cmd_rx.try_recv() {
             match cmd {
-                MuxCmd::Connect {
-                    conn_id,
-                    remote,
-                    timeout,
-                    out_rx,
-                    in_tx,
-                    stats,
-                    idle_timeout,
-                    reply,
-                } => {
+                MuxCmd::Connect { conn_id, remote, timeout, out_rx, in_tx, stats, idle_timeout, reply } => {
                     let peer = PeerState::new(
                         conn_id,
                         remote,
@@ -1503,13 +1463,7 @@ fn mux_loop(
                     peers.insert(conn_id, peer);
                 }
                 MuxCmd::SetAccepting(a) => accepting = a,
-                MuxCmd::StartPunch {
-                    token,
-                    role,
-                    targets,
-                    timeout,
-                    reply,
-                } => {
+                MuxCmd::StartPunch { token, role, targets, timeout, reply } => {
                     punches.push(ActivePunch {
                         token,
                         local_role: role,
@@ -1520,23 +1474,9 @@ fn mux_loop(
                         linger_until: None,
                     });
                 }
-                MuxCmd::RegisterRv {
-                    rv_addr,
-                    role,
-                    token,
-                    code,
-                    timeout,
-                    keepalive,
-                    reply,
-                } => {
+                MuxCmd::RegisterRv { rv_addr, role, token, code, timeout, keepalive, reply } => {
                     if keepalive {
-                        rv_keepalive = Some(RvKeepalive {
-                            role,
-                            token,
-                            code: code.clone(),
-                            rv_addr,
-                            last_send: now,
-                        });
+                        rv_keepalive = Some(RvKeepalive { role, token, code: code.clone(), rv_addr, last_send: now });
                     }
                     rv_regs.push(PendingRvReg {
                         role,
@@ -1626,26 +1566,13 @@ fn mux_loop(
                             );
                             // Reply SYN_ACK immediately.
                             let syn_ack = encode_chan_packet(
-                                ChanHeader {
-                                    kind: PKT_SYN_ACK,
-                                    conn_id: hdr.conn_id,
-                                    seq: 0,
-                                    ack: 0,
-                                    ack_bits: 0,
-                                },
+                                ChanHeader { kind: PKT_SYN_ACK, conn_id: hdr.conn_id, seq: 0, ack: 0, ack_bits: 0 },
                                 &[],
                             );
                             let _ = sock.send_to(&syn_ack, src);
                             peer.last_send = now;
                             peers.insert(hdr.conn_id, peer);
-                            let ch = UdpChannel::new(
-                                mux_arc,
-                                src,
-                                out_tx,
-                                in_rx,
-                                stats,
-                                idle_timeout,
-                            );
+                            let ch = UdpChannel::new(mux_arc, src, out_tx, in_rx, stats, idle_timeout);
                             let _ = accept_tx.send(ch);
                         }
                     }
@@ -1697,10 +1624,7 @@ fn mux_loop(
         while j < rv_regs.len() {
             if now >= rv_regs[j].deadline {
                 let reg = rv_regs.swap_remove(j);
-                let _ = reg.reply.send(Err(format!(
-                    "rendezvous UDP registration to {} timed out",
-                    reg.rv_addr
-                )));
+                let _ = reg.reply.send(Err(format!("rendezvous UDP registration to {} timed out", reg.rv_addr)));
             } else {
                 if now.duration_since(rv_regs[j].last_send) >= RV_REG_RETRY_INTERVAL {
                     let pkt = encode_rv_reg(rv_regs[j].role, rv_regs[j].token, &rv_regs[j].code);
@@ -1718,20 +1642,20 @@ fn mux_loop(
             ka.last_send = now;
         }
 
-        if stop.load(Ordering::Relaxed) {
+        if stopping {
             let now = Instant::now();
             let dl = *shutdown_deadline.get_or_insert(now + GRACEFUL_CLOSE_TIMEOUT);
             let pending = !sock.delayed.is_empty()
-                || peers
-                    .values()
-                    .any(|p| p.established && (p.has_unsent_or_unacked() || p.ack_dirty));
+                || peers.values().any(|p| p.established && (p.has_unsent_or_unacked() || p.ack_dirty));
             if !pending || now >= dl {
                 for peer in peers.values_mut() {
                     if peer.established && !peer.closed {
                         peer.send_fin(&mut sock, now);
                     }
                 }
-                sock.flush_due(now);
+                // The socket closes now: hand netem-delayed datagrams (FINs included) to the
+                // OS instead of discarding them (a real link would still deliver them).
+                sock.flush_all();
                 break;
             }
         }
@@ -1741,15 +1665,159 @@ fn mux_loop(
 /// Generates a random non-zero 64-bit punch token.
 pub fn next_punch_token() -> u64 {
     static SEQ: AtomicU64 = AtomicU64::new(1);
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0);
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0);
     let s = SEQ.fetch_add(1, Ordering::Relaxed);
     let mut z = nanos ^ s.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ ((std::process::id() as u64) << 19);
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     (z ^ (z >> 31)) | 1
+}
+
+// ---------------------------------------------------------------------------
+// Phase 95: fuzz targets (`farust fuzz-net`)
+// ---------------------------------------------------------------------------
+
+/// Every datagram the mux decodes: reliable-channel header, punch probes, rendezvous UDP
+/// registration and its reply.
+fn fuzz_datagram(d: &[u8]) -> crate::fuzz_net::Outcome {
+    use crate::fuzz_net::Outcome;
+    if d.len() < 4 {
+        return Outcome::Rejected;
+    }
+    match d[3] {
+        PKT_PUNCH | PKT_PUNCH_ACK => match decode_punch_packet(d) {
+            Some((ack, token, role)) => Outcome::Encoded(encode_punch_packet(ack, token, role)),
+            None => Outcome::Rejected,
+        },
+        PKT_RV_REG => match decode_rv_reg(d) {
+            Some((role, token, code)) => Outcome::Encoded(encode_rv_reg(role, token, &code)),
+            None => Outcome::Rejected,
+        },
+        PKT_RV_ACK => match decode_rv_ack(d) {
+            Some((token, addr)) => Outcome::Encoded(encode_rv_ack(token, addr)),
+            None => Outcome::Rejected,
+        },
+        _ => match decode_chan_header(d) {
+            Some((h, payload)) => Outcome::Encoded(encode_chan_packet(h, payload)),
+            None => Outcome::Rejected,
+        },
+    }
+}
+
+const FUZZ_CONN: u32 = 0x00C0_FFEE;
+
+thread_local! {
+    /// One silent socket per fuzz thread (netem drops every send: no syscalls per case).
+    static FUZZ_SOCK: std::cell::RefCell<Option<NetemSocket>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Feeds a sequence of `u16 len | datagram` records into a fresh established channel and
+/// checks its buffers stay within their limits.
+fn fuzz_channel(d: &[u8]) -> crate::fuzz_net::Outcome {
+    use crate::fuzz_net::Outcome;
+    let remote: SocketAddr = "127.0.0.1:9".parse().expect("addr");
+    FUZZ_SOCK.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if slot.is_none() {
+            let Ok(sock) = UdpSocket::bind("127.0.0.1:0") else { return Outcome::Rejected };
+            let cfg = NetemConfig { loss_pct: 100.0, ..NetemConfig::default() };
+            *slot = Some(NetemSocket::new(sock, cfg, Arc::new(Mutex::new(NetemStats::default()))));
+        }
+        let sock = slot.as_mut().expect("socket");
+        let (_out_tx, out_rx) = mpsc::channel();
+        let (in_tx, in_rx) = mpsc::channel();
+        let mut peer = PeerState::new(
+            FUZZ_CONN,
+            remote,
+            true,
+            None,
+            None,
+            out_rx,
+            in_tx,
+            Arc::new(Mutex::new(ChannelStats::default())),
+            Arc::new(Mutex::new(Some(DEFAULT_IDLE_TIMEOUT))),
+        );
+        // Something to acknowledge: two queued segments.
+        peer.enqueue_frame(vec![1; MAX_UDP_PAYLOAD + 10]);
+        let now = Instant::now();
+        peer.drain_send_window(sock, now);
+        let mut pos = 0;
+        let mut frames = 0usize;
+        while pos + 2 <= d.len() && !peer.closed {
+            let len = u16::from_le_bytes([d[pos], d[pos + 1]]) as usize;
+            pos += 2;
+            let end = (pos + len).min(d.len()).min(pos + MAX_DATAGRAM_BYTES);
+            if let Some((hdr, payload)) = decode_chan_header(&d[pos..end])
+                && hdr.conn_id == FUZZ_CONN
+            {
+                peer.on_packet(hdr, payload, remote, sock, now);
+            }
+            pos = end;
+            assert!(peer.recv_buf.len() <= MAX_RECV_WINDOW as usize, "receive window overrun");
+            assert!(peer.reasm.len() <= MAX_FRAME_BYTES, "reassembly overrun");
+            while let Ok(f) = in_rx.try_recv() {
+                if let Ok(f) = f {
+                    assert!(f.len() <= MAX_FRAME_BYTES);
+                    frames += 1;
+                }
+            }
+        }
+        peer.tick(sock, now + Duration::from_millis(300));
+        if frames > 0 { Outcome::Accepted } else { Outcome::Rejected }
+    })
+}
+
+/// Valid channel traffic: a single-segment frame, a three-fragment frame, an ACK and a FIN.
+fn fuzz_channel_seeds() -> Vec<Vec<u8>> {
+    let pkt = |kind: u8, seq: u32, ack: u32, body: &[u8]| {
+        encode_chan_packet(ChanHeader { kind, conn_id: FUZZ_CONN, seq, ack, ack_bits: 0 }, body)
+    };
+    let data = |seq: u32, flags: u8, payload: &[u8]| {
+        let mut b = vec![flags];
+        b.extend_from_slice(payload);
+        pkt(PKT_DATA, seq, 0, &b)
+    };
+    let records = |dgrams: Vec<Vec<u8>>| {
+        let mut out = Vec::new();
+        for g in dgrams {
+            out.extend_from_slice(&(g.len() as u16).to_le_bytes());
+            out.extend_from_slice(&g);
+        }
+        out
+    };
+    vec![
+        records(vec![data(1, FRAG_START | FRAG_END, b"hello")]),
+        records(vec![
+            data(2, 0, &[2; 100]),
+            data(1, FRAG_START, &[1; 100]),
+            pkt(PKT_ACK, 0, 1, &[]),
+            data(3, FRAG_END, &[3; 50]),
+            data(4, FRAG_START | FRAG_END, b"z"),
+            pkt(PKT_FIN, 4, 2, &[]),
+        ]),
+        records(vec![pkt(PKT_SYN, 0, 0, &[]), data(1, FRAG_START | FRAG_END, b"a"), pkt(PKT_ACK, 0, 2, &[])]),
+    ]
+}
+
+pub(crate) fn fuzz_targets() -> Vec<crate::fuzz_net::Target> {
+    use crate::fuzz_net::Target;
+    let h = ChanHeader { kind: PKT_DATA, conn_id: 9, seq: 3, ack: 2, ack_bits: 0xF0 };
+    vec![
+        Target::new(
+            "udp.datagram",
+            vec![
+                encode_chan_packet(h, b"\x03payload"),
+                encode_chan_packet(ChanHeader { kind: PKT_FIN, ..h }, &[]),
+                encode_punch_packet(false, 0xCAFE, ROLE_CLIENT),
+                encode_punch_packet(true, 7, ROLE_HOST),
+                encode_rv_reg(ROLE_HOST, 98765, "ABCD-2345"),
+                encode_rv_ack(5, "10.1.2.3:4567".parse().expect("addr")),
+                encode_rv_ack(5, "[2001:db8::1]:80".parse().expect("addr")),
+            ],
+            fuzz_datagram,
+        ),
+        Target::new("udp.channel", fuzz_channel_seeds(), fuzz_channel),
+    ]
 }
 
 #[cfg(test)]
@@ -1758,13 +1826,7 @@ mod tests {
 
     #[test]
     fn packet_codecs_round_trip_and_reject_corrupt() {
-        let h = ChanHeader {
-            kind: PKT_DATA,
-            conn_id: 0x1234_5678,
-            seq: 42,
-            ack: 40,
-            ack_bits: 0x00FF_00AA_5500_0001,
-        };
+        let h = ChanHeader { kind: PKT_DATA, conn_id: 0x1234_5678, seq: 42, ack: 40, ack_bits: 0x00FF_00AA_5500_0001 };
         let enc = encode_chan_packet(h, b"hello-udp");
         let (h2, p2) = decode_chan_header(&enc).unwrap();
         assert_eq!(h2, h);
@@ -1781,10 +1843,7 @@ mod tests {
         assert!(decode_punch_packet(&p[..12]).is_none());
 
         let reg = encode_rv_reg(ROLE_HOST, 98765, "ABCD-2345");
-        assert_eq!(
-            decode_rv_reg(&reg),
-            Some((ROLE_HOST, 98765, "ABCD-2345".to_string()))
-        );
+        assert_eq!(decode_rv_reg(&reg), Some((ROLE_HOST, 98765, "ABCD-2345".to_string())));
         assert!(decode_rv_reg(&reg[..10]).is_none());
 
         let sa: SocketAddr = "203.0.113.7:41234".parse().unwrap();
@@ -1831,22 +1890,10 @@ mod tests {
 
     #[test]
     fn udp_reliable_ordered_fragmentation_survives_loss_dup_reorder() {
-        let host_netem = NetemConfig {
-            loss_pct: 10.0,
-            dup_pct: 5.0,
-            reorder_window: 4,
-            delay_ms: 0,
-            jitter_ms: 0,
-            seed: 1001,
-        };
-        let client_netem = NetemConfig {
-            loss_pct: 10.0,
-            dup_pct: 5.0,
-            reorder_window: 4,
-            delay_ms: 0,
-            jitter_ms: 0,
-            seed: 2002,
-        };
+        let host_netem =
+            NetemConfig { loss_pct: 10.0, dup_pct: 5.0, reorder_window: 4, delay_ms: 0, jitter_ms: 0, seed: 1001 };
+        let client_netem =
+            NetemConfig { loss_pct: 10.0, dup_pct: 5.0, reorder_window: 4, delay_ms: 0, jitter_ms: 0, seed: 2002 };
         let host_mux = UdpMux::bind("127.0.0.1:0", host_netem).unwrap();
         host_mux.set_accepting(true);
         let addr = host_mux.local_addr();
@@ -1900,9 +1947,7 @@ mod tests {
         let token = next_punch_token();
 
         let rx_a = a.start_punch(token, ROLE_HOST, vec![addr_b], Duration::from_secs(2));
-        let punched_host = b
-            .punch(token, ROLE_CLIENT, vec![addr_a], Duration::from_secs(2))
-            .unwrap();
+        let punched_host = b.punch(token, ROLE_CLIENT, vec![addr_a], Duration::from_secs(2)).unwrap();
         let punched_client = rx_a.recv_timeout(Duration::from_secs(2)).unwrap().unwrap();
         assert_eq!(punched_host, addr_a);
         assert_eq!(punched_client, addr_b);
@@ -1917,5 +1962,64 @@ mod tests {
         ch_b.write_frame(b"punched-hello").unwrap();
         assert_eq!(ch_b.read_frame().unwrap(), b"punched-world");
         accept_t.join().unwrap();
+    }
+
+    /// A host that writes its last frame and drops the channel at once (a match ending):
+    /// the frame always arrives before the FIN. The mux used to check "anything left to
+    /// send?" before draining the frame queued right before shutdown, sent the FIN first, and
+    /// the peer saw "udp peer closed connection" instead of the final turn bundle.
+    #[test]
+    fn last_frame_before_drop_arrives_before_the_close() {
+        for round in 0..200 {
+            let mux = UdpMux::bind("127.0.0.1:0", NetemConfig::default()).unwrap();
+            mux.set_accepting(true);
+            let addr = mux.local_addr().to_string();
+            let mut client = UdpChannel::connect(&addr, NetemConfig::default(), Duration::from_secs(20)).unwrap();
+            let mut host = mux.accept(Some(Duration::from_secs(20))).unwrap();
+            drop(mux);
+            client.write_frame(b"hello").unwrap();
+            assert_eq!(host.read_frame().unwrap(), b"hello");
+            host.write_frame(b"last").unwrap();
+            drop(host); // last handle: the mux shuts down
+            assert_eq!(client.read_frame(), Ok(b"last".to_vec()), "round {round}");
+            let end = client.read_frame().unwrap_err();
+            assert!(end.contains("closed"), "round {round}: {end}");
+        }
+    }
+
+    /// A peer whose application dropped the channel while a frame was in flight still
+    /// closes with a FIN. Delivering that frame used to fail on the dropped receiver and
+    /// close the link silently, so the sender only noticed at its idle timeout (60 s: the
+    /// slow path of `udp_match_survives_host_loss` under load).
+    #[test]
+    fn frame_for_a_dropped_channel_still_ends_in_a_fin() {
+        let local = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let remote = UdpSocket::bind("127.0.0.1:0").unwrap();
+        remote.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let mut sock = NetemSocket::new(local, NetemConfig::default(), Arc::default());
+        let (out_tx, out_rx) = mpsc::channel();
+        let (in_tx, in_rx) = mpsc::channel();
+        let stats = Arc::new(Mutex::new(ChannelStats::default()));
+        let idle = Arc::new(Mutex::new(Some(DEFAULT_IDLE_TIMEOUT)));
+        let remote_addr = remote.local_addr().unwrap();
+        let mut peer = PeerState::new(7, remote_addr, true, None, None, out_rx, in_tx, stats, idle);
+        // The application goes away (all `UdpChannel` handles dropped)...
+        drop((in_rx, out_tx));
+        // ... and the remote's next data segment arrives before the mux ticks the peer.
+        let hdr = ChanHeader { kind: PKT_DATA, conn_id: 7, seq: 1, ack: 0, ack_bits: 0 };
+        let body = [FRAG_START | FRAG_END, b'x'];
+        let now = Instant::now();
+        peer.on_packet(hdr, &body, remote_addr, &mut sock, now);
+        peer.tick(&mut sock, now);
+        assert!(peer.closed, "the peer closes");
+        let mut buf = [0u8; MAX_DATAGRAM_BYTES];
+        loop {
+            let (n, _) = remote.recv_from(&mut buf).expect("a FIN before the timeout");
+            let (h, _) = decode_chan_header(&buf[..n]).unwrap();
+            if h.kind == PKT_FIN {
+                assert_eq!(h.ack, 1, "the FIN acknowledges the segment");
+                break;
+            }
+        }
     }
 }

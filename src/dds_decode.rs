@@ -28,20 +28,57 @@ impl SpecGlowMap {
             pixels.push(g); // G = specular intensity
             pixels.push(b); // B = emissive/glow mask
         }
-        Self {
-            width: spec.width,
-            height: spec.height,
-            pixels,
-        }
+        Self { width: spec.width, height: spec.height, pixels }
     }
 }
 
 pub fn decode_dds_rgba8(data: &[u8]) -> Result<RgbaImage, String> {
     let header = parse_dds(data)?;
-    let payload = data
-        .get(header.data_offset..)
-        .ok_or_else(|| "DDS data offset out of bounds".to_string())?;
+    let payload = data.get(header.data_offset..).ok_or_else(|| "DDS data offset out of bounds".to_string())?;
     decode_payload_rgba8(&header, payload)
+}
+
+/// Phase 94: decodes a DDS no larger than `max` px on its longer side: the first stored mip
+/// level that fits (no decoding of the larger levels), else the full image box-filtered down.
+/// `None` (or an image that fits) is exactly [`decode_dds_rgba8`].
+pub fn decode_dds_rgba8_max(data: &[u8], max: Option<u32>) -> Result<RgbaImage, String> {
+    let Some(max) = max.filter(|m| *m >= 1) else {
+        return decode_dds_rgba8(data);
+    };
+    let header = parse_dds(data)?;
+    if header.width.max(header.height) <= max {
+        return decode_dds_rgba8(data);
+    }
+    let payload = data.get(header.data_offset..).ok_or_else(|| "DDS data offset out of bounds".to_string())?;
+    if header.mip_count > 1 && !header.is_cubemap && !header.is_volume {
+        let (mut w, mut h, mut offset) = (header.width, header.height, 0usize);
+        let mut level = 0u32;
+        while w.max(h) > max && level + 1 < header.mip_count {
+            let Ok(len) = dds_mip_byte_len(&header.format, w, h) else { break };
+            offset += len;
+            w = (w / 2).max(1);
+            h = (h / 2).max(1);
+            level += 1;
+        }
+        if level > 0
+            && let Some(mip) = payload.get(offset..)
+        {
+            let mut sub = header.clone();
+            sub.width = w;
+            sub.height = h;
+            if let Ok(img) = decode_payload_rgba8(&sub, mip) {
+                return Ok(match crate::low_end::limit_pixels(&img.pixels, img.width, img.height, 4, Some(max)) {
+                    Some((pixels, width, height)) => RgbaImage { width, height, pixels },
+                    None => img,
+                });
+            }
+        }
+    }
+    let img = decode_payload_rgba8(&header, payload)?;
+    Ok(match crate::low_end::limit_pixels(&img.pixels, img.width, img.height, 4, Some(max)) {
+        Some((pixels, width, height)) => RgbaImage { width, height, pixels },
+        None => img,
+    })
 }
 
 pub fn decode_payload_rgba8(header: &DdsHeader, payload: &[u8]) -> Result<RgbaImage, String> {
@@ -73,8 +110,7 @@ pub fn decode_payload_rgba8(header: &DdsHeader, payload: &[u8]) -> Result<RgbaIm
         DdsFormat::Dxt3 => decode_dxt3(width, height, payload, &mut pixels)?,
         DdsFormat::Dxt5 => decode_dxt5(width, height, payload, &mut pixels)?,
         DdsFormat::Bgra8 => {
-            let stride =
-                resolve_row_stride(header.pitch_or_linear_size, width, height, 4, payload.len())?;
+            let stride = resolve_row_stride(header.pitch_or_linear_size, width, height, 4, payload.len())?;
             let w = width as usize;
             for y in 0..height as usize {
                 let src_row = &payload[y * stride..y * stride + w * 4];
@@ -89,8 +125,7 @@ pub fn decode_payload_rgba8(header: &DdsHeader, payload: &[u8]) -> Result<RgbaIm
             }
         }
         DdsFormat::Rgba8 => {
-            let stride =
-                resolve_row_stride(header.pitch_or_linear_size, width, height, 4, payload.len())?;
+            let stride = resolve_row_stride(header.pitch_or_linear_size, width, height, 4, payload.len())?;
             let w = width as usize;
             for y in 0..height as usize {
                 let src_row = &payload[y * stride..y * stride + w * 4];
@@ -99,8 +134,7 @@ pub fn decode_payload_rgba8(header: &DdsHeader, payload: &[u8]) -> Result<RgbaIm
             }
         }
         DdsFormat::Bgr8 => {
-            let stride =
-                resolve_row_stride(header.pitch_or_linear_size, width, height, 3, payload.len())?;
+            let stride = resolve_row_stride(header.pitch_or_linear_size, width, height, 3, payload.len())?;
             let w = width as usize;
             for y in 0..height as usize {
                 let src_row = &payload[y * stride..y * stride + w * 3];
@@ -116,8 +150,7 @@ pub fn decode_payload_rgba8(header: &DdsHeader, payload: &[u8]) -> Result<RgbaIm
             }
         }
         DdsFormat::A8 => {
-            let stride =
-                resolve_row_stride(header.pitch_or_linear_size, width, height, 1, payload.len())?;
+            let stride = resolve_row_stride(header.pitch_or_linear_size, width, height, 1, payload.len())?;
             let w = width as usize;
             for y in 0..height as usize {
                 let src_row = &payload[y * stride..y * stride + w];
@@ -132,8 +165,7 @@ pub fn decode_payload_rgba8(header: &DdsHeader, payload: &[u8]) -> Result<RgbaIm
             }
         }
         DdsFormat::L8 => {
-            let stride =
-                resolve_row_stride(header.pitch_or_linear_size, width, height, 1, payload.len())?;
+            let stride = resolve_row_stride(header.pitch_or_linear_size, width, height, 1, payload.len())?;
             let w = width as usize;
             for y in 0..height as usize {
                 let src_row = &payload[y * stride..y * stride + w];
@@ -148,18 +180,11 @@ pub fn decode_payload_rgba8(header: &DdsHeader, payload: &[u8]) -> Result<RgbaIm
             }
         }
         _ => {
-            return Err(format!(
-                "unsupported DDS format for RGBA8 decode: {}",
-                header.format
-            ));
+            return Err(format!("unsupported DDS format for RGBA8 decode: {}", header.format));
         }
     }
 
-    Ok(RgbaImage {
-        width,
-        height,
-        pixels,
-    })
+    Ok(RgbaImage { width, height, pixels })
 }
 
 fn dds_mip_byte_len(format: &DdsFormat, w: u32, h: u32) -> Result<usize, String> {
@@ -171,9 +196,7 @@ fn dds_mip_byte_len(format: &DdsFormat, w: u32, h: u32) -> Result<usize, String>
         DdsFormat::A8 | DdsFormat::L8 => (w as usize, h as usize, 1),
         _ => return Err(format!("unsupported cubemap DDS format: {format}")),
     };
-    bw.checked_mul(bh)
-        .and_then(|n| n.checked_mul(unit))
-        .ok_or_else(|| "DDS mip byte size overflow".to_string())
+    bw.checked_mul(bh).and_then(|n| n.checked_mul(unit)).ok_or_else(|| "DDS mip byte size overflow".to_string())
 }
 
 /// Decodes all 6 cubemap faces (`+X, -X, +Y, -Y, +Z, -Z` at mip 0) from a DDS cubemap file.
@@ -182,9 +205,7 @@ pub fn decode_dds_cubemap_rgba8(data: &[u8]) -> Result<[RgbaImage; 6], String> {
     if !header.is_cubemap {
         return Err("DDS image is not a cubemap".to_string());
     }
-    let payload = data
-        .get(header.data_offset..)
-        .ok_or_else(|| "DDS cubemap data offset out of bounds".to_string())?;
+    let payload = data.get(header.data_offset..).ok_or_else(|| "DDS cubemap data offset out of bounds".to_string())?;
     // A u32 mip chain is at most 32 levels deep; corrupt counts must not loop for billions.
     let mips = header.mip_count.clamp(1, 32);
     let mut face_bytes: usize = 0;
@@ -206,9 +227,7 @@ pub fn decode_dds_cubemap_rgba8(data: &[u8]) -> Result<[RgbaImage; 6], String> {
     for f in 0..6 {
         faces.push(decode_payload_rgba8(&header, single_face_payload(f)?)?);
     }
-    faces
-        .try_into()
-        .map_err(|_| "cubemap decode failed".to_string())
+    faces.try_into().map_err(|_| "cubemap decode failed".to_string())
 }
 
 /// Resizes an [`RgbaImage`] with repeating bilinear filtering (safe for tiled terrain textures).
@@ -243,11 +262,7 @@ pub fn resize_rgba_bilinear(img: &RgbaImage, dst_w: u32, dst_h: u32) -> RgbaImag
             }
         }
     }
-    RgbaImage {
-        width: dst_w,
-        height: dst_h,
-        pixels: out,
-    }
+    RgbaImage { width: dst_w, height: dst_h, pixels: out }
 }
 
 fn resolve_row_stride(
@@ -257,35 +272,20 @@ fn resolve_row_stride(
     bytes_per_pixel: usize,
     payload_len: usize,
 ) -> Result<usize, String> {
-    let min_stride = (width as usize)
-        .checked_mul(bytes_per_pixel)
-        .ok_or_else(|| "row stride overflow".to_string())?;
-    let tight_size = min_stride
-        .checked_mul(height as usize)
-        .ok_or_else(|| "image size overflow".to_string())?;
+    let min_stride = (width as usize).checked_mul(bytes_per_pixel).ok_or_else(|| "row stride overflow".to_string())?;
+    let tight_size = min_stride.checked_mul(height as usize).ok_or_else(|| "image size overflow".to_string())?;
 
-    let candidate_stride = if (pitch_or_linear_size as usize) >= min_stride {
-        pitch_or_linear_size as usize
-    } else {
-        min_stride
-    };
+    let candidate_stride =
+        if (pitch_or_linear_size as usize) >= min_stride { pitch_or_linear_size as usize } else { min_stride };
 
     match candidate_stride.checked_mul(height as usize) {
         Some(pitched_size) if pitched_size <= payload_len => Ok(candidate_stride),
         _ if tight_size <= payload_len => Ok(min_stride),
-        _ => Err(format!(
-            "truncated DDS payload: expected at least {} bytes, got {}",
-            tight_size, payload_len
-        )),
+        _ => Err(format!("truncated DDS payload: expected at least {} bytes, got {}", tight_size, payload_len)),
     }
 }
 
-fn check_block_grid(
-    width: u32,
-    height: u32,
-    block_bytes: usize,
-    payload_len: usize,
-) -> Result<(usize, usize), String> {
+fn check_block_grid(width: u32, height: u32, block_bytes: usize, payload_len: usize) -> Result<(usize, usize), String> {
     let blocks_x = width.div_ceil(4) as usize;
     let blocks_y = height.div_ceil(4) as usize;
     let required = blocks_x
@@ -293,10 +293,7 @@ fn check_block_grid(
         .and_then(|n| n.checked_mul(block_bytes))
         .ok_or_else(|| "DDS block size overflow".to_string())?;
     if payload_len < required {
-        return Err(format!(
-            "truncated DDS block payload: expected at least {} bytes, got {}",
-            required, payload_len
-        ));
+        return Err(format!("truncated DDS block payload: expected at least {} bytes, got {}", required, payload_len));
     }
     Ok((blocks_x, blocks_y))
 }
@@ -306,11 +303,7 @@ fn unpack_rgb565(c: u16) -> [u8; 3] {
     let r5 = ((c >> 11) & 0x1F) as u8;
     let g6 = ((c >> 5) & 0x3F) as u8;
     let b5 = (c & 0x1F) as u8;
-    [
-        (r5 << 3) | (r5 >> 2),
-        (g6 << 2) | (g6 >> 4),
-        (b5 << 3) | (b5 >> 2),
-    ]
+    [(r5 << 3) | (r5 >> 2), (g6 << 2) | (g6 >> 4), (b5 << 3) | (b5 >> 2)]
 }
 
 #[inline]
@@ -398,9 +391,8 @@ fn decode_dxt3(width: u32, height: u32, payload: &[u8], pixels: &mut [u8]) -> Re
         for bx in 0..blocks_x {
             let block_offset = (by * blocks_x + bx) * 16;
             let block = &payload[block_offset..block_offset + 16];
-            let alpha_bits = u64::from_le_bytes([
-                block[0], block[1], block[2], block[3], block[4], block[5], block[6], block[7],
-            ]);
+            let alpha_bits =
+                u64::from_le_bytes([block[0], block[1], block[2], block[3], block[4], block[5], block[6], block[7]]);
             let (palette, lut) = decode_bc1_color_block(&block[8..16], true);
 
             for py in 0..4usize {
@@ -445,13 +437,11 @@ fn decode_dxt5(width: u32, height: u32, payload: &[u8], pixels: &mut [u8]) -> Re
             alpha_lut[1] = a1;
             if a0 > a1 {
                 for j in 1..=6u16 {
-                    alpha_lut[(j + 1) as usize] =
-                        (((7 - j) * a0 as u16 + j * a1 as u16 + 3) / 7) as u8;
+                    alpha_lut[(j + 1) as usize] = (((7 - j) * a0 as u16 + j * a1 as u16 + 3) / 7) as u8;
                 }
             } else {
                 for j in 1..=4u16 {
-                    alpha_lut[(j + 1) as usize] =
-                        (((5 - j) * a0 as u16 + j * a1 as u16 + 2) / 5) as u8;
+                    alpha_lut[(j + 1) as usize] = (((5 - j) * a0 as u16 + j * a1 as u16 + 2) / 5) as u8;
                 }
                 alpha_lut[6] = 0;
                 alpha_lut[7] = 255;
@@ -510,12 +500,7 @@ mod tests {
         dds
     }
 
-    fn make_header(
-        width: u32,
-        height: u32,
-        pitch_or_linear_size: u32,
-        format: DdsFormat,
-    ) -> DdsHeader {
+    fn make_header(width: u32, height: u32, pitch_or_linear_size: u32, format: DdsFormat) -> DdsHeader {
         let dds = make_dxt1_dds_bytes(4, 4, &[0u8; 8]);
         let mut header = parse_dds(&dds).expect("valid minimal DXT1 header");
         header.width = width;
@@ -523,6 +508,41 @@ mod tests {
         header.pitch_or_linear_size = pitch_or_linear_size;
         header.format = format;
         header
+    }
+
+    /// Phase 94: the capped decode picks the stored mip level that fits, else box-filters.
+    #[test]
+    fn capped_decode_uses_the_fitting_mip_level() {
+        // A solid-colour DXT1 block: colour0 = c, all indices 0.
+        let block = |c: u16| {
+            let mut b = [0u8; 8];
+            b[0..2].copy_from_slice(&c.to_le_bytes());
+            b[2..4].copy_from_slice(&c.to_le_bytes());
+            b
+        };
+        let mut payload = Vec::new();
+        for _ in 0..4 {
+            payload.extend_from_slice(&block(0xF800)); // 8x8 red
+        }
+        payload.extend_from_slice(&block(0x07E0)); // 4x4 green
+        payload.extend_from_slice(&block(0x001F)); // 2x2 blue
+        let mut dds = make_dxt1_dds_bytes(8, 8, &payload);
+        dds[28..32].copy_from_slice(&3u32.to_le_bytes());
+        let full = decode_dds_rgba8_max(&dds, None).unwrap();
+        assert_eq!((full.width, full.height, &full.pixels[0..3]), (8, 8, &[255u8, 0, 0][..]));
+        assert_eq!(full, decode_dds_rgba8(&dds).unwrap());
+        assert_eq!(decode_dds_rgba8_max(&dds, Some(8)).unwrap(), full);
+        let m1 = decode_dds_rgba8_max(&dds, Some(4)).unwrap();
+        assert_eq!((m1.width, m1.height, &m1.pixels[0..3]), (4, 4, &[0u8, 255, 0][..]));
+        let m2 = decode_dds_rgba8_max(&dds, Some(3)).unwrap();
+        assert_eq!((m2.width, m2.height, &m2.pixels[0..3]), (2, 2, &[0u8, 0, 255][..]));
+        // Below the smallest stored level: that level, box-filtered.
+        let m3 = decode_dds_rgba8_max(&dds, Some(1)).unwrap();
+        assert_eq!((m3.width, m3.height, &m3.pixels[0..3]), (1, 1, &[0u8, 0, 255][..]));
+        // Without mips: the full image box-filtered.
+        let dds1 = make_dxt1_dds_bytes(8, 8, &payload[..32]);
+        let f = decode_dds_rgba8_max(&dds1, Some(4)).unwrap();
+        assert_eq!((f.width, f.height, &f.pixels[0..3]), (4, 4, &[255u8, 0, 0][..]));
     }
 
     #[test]
@@ -557,7 +577,7 @@ mod tests {
     #[test]
     fn test_dxt3_explicit_alpha_and_non_multiple_of_4() {
         let mut payload = [0u8; 32];
-        let alpha0: u64 = (0x0u64) | (0xFu64 << 4) | (0x8u64 << 8) | (0x5u64 << (4 * 11));
+        let alpha0: u64 = (0xFu64 << 4) | (0x8u64 << 8) | (0x5u64 << (4 * 11));
         payload[0..8].copy_from_slice(&alpha0.to_le_bytes());
         payload[8..10].copy_from_slice(&0x001Fu16.to_le_bytes());
         payload[10..12].copy_from_slice(&0xF800u16.to_le_bytes());
@@ -601,7 +621,7 @@ mod tests {
 
         let hdr = make_header(4, 2, 0, DdsFormat::Dxt5);
         let img_hi = decode_payload_rgba8(&hdr, &block_hi).expect("decode DXT5 a0 > a1");
-        let alphas_hi: Vec<u8> = img_hi.pixels.chunks_exact(4).map(|p| p[3]).collect();
+        let alphas_hi: Vec<u8> = img_hi.pixels.as_chunks::<4>().0.iter().map(|p| p[3]).collect();
         assert_eq!(alphas_hi, vec![210, 0, 180, 150, 120, 90, 60, 30]);
 
         let mut block_lo = [0u8; 16];
@@ -611,25 +631,17 @@ mod tests {
         block_lo[8..10].copy_from_slice(&0xFFFFu16.to_le_bytes());
 
         let img_lo = decode_payload_rgba8(&hdr, &block_lo).expect("decode DXT5 a0 <= a1");
-        let alphas_lo: Vec<u8> = img_lo.pixels.chunks_exact(4).map(|p| p[3]).collect();
+        let alphas_lo: Vec<u8> = img_lo.pixels.as_chunks::<4>().0.iter().map(|p| p[3]).collect();
         assert_eq!(alphas_lo, vec![50, 200, 80, 110, 140, 170, 0, 255]);
     }
 
     #[test]
     fn test_uncompressed_bgra8_rgba8_bgr8_a8_l8() {
-        let bgra_payload = [
-            10, 20, 30, 40, 50, 60, 70, 80, 0xAA, 0xBB, 0xCC, 0xDD,
-            1, 2, 3, 4, 5, 6, 7, 8, 0xEE, 0xFF, 0x11, 0x22,
-        ];
+        let bgra_payload =
+            [10, 20, 30, 40, 50, 60, 70, 80, 0xAA, 0xBB, 0xCC, 0xDD, 1, 2, 3, 4, 5, 6, 7, 8, 0xEE, 0xFF, 0x11, 0x22];
         let hdr_bgra = make_header(2, 2, 12, DdsFormat::Bgra8);
         let img_bgra = decode_payload_rgba8(&hdr_bgra, &bgra_payload).expect("BGRA8");
-        assert_eq!(
-            img_bgra.pixels,
-            vec![
-                30, 20, 10, 40, 70, 60, 50, 80,
-                3, 2, 1, 4, 7, 6, 5, 8,
-            ]
-        );
+        assert_eq!(img_bgra.pixels, vec![30, 20, 10, 40, 70, 60, 50, 80, 3, 2, 1, 4, 7, 6, 5, 8,]);
 
         let hdr_fallback = make_header(2, 2, 16, DdsFormat::Bgra8);
         let tight_bgra = [10u8, 20, 30, 40, 50, 60, 70, 80, 1, 2, 3, 4, 5, 6, 7, 8];

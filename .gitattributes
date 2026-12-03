@@ -1,0 +1,11 @@
+# Phase 58: check out LF everywhere (Windows runners default to core.autocrlf=true). The
+# missions are baked into the binary with include_str! and carried in saves / replays, so
+# a CRLF checkout would build a Windows binary with different mission text.
+* text=auto eol=lf
+*.png binary
+*.dds binary
+*.scd binary
+*.zip binary
+# Phase 123: the farust-content package lists the SHA-256 of every shipped file, so its bytes
+# must never be rewritten by EOL conversion on any platform.
+content/farust-content/** -text

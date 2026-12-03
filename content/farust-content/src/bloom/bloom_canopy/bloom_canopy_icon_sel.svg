@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+  <!-- bloom_canopy: Bloom structure frame, shield glyph (kit). CC-BY-SA-4.0 -->
+  <path d="M6.5,20.5 L6.5,13.5 C6.5,4.5 25.5,4.5 25.5,13.5 L25.5,19.5 L21,18.8 L16,21.5 L11,18.8 Z" fill="#FFFFFF" stroke="#10141A" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M10,16.5 C10,10.5 22,10.5 22,16.5 L20,16.5 C20,12.8 12,12.8 12,16.5 Z" fill="#FFE060"/>
+  <rect x="12.5" y="25.5" width="3" height="2" fill="#FFFFFF" stroke="#10141A" stroke-width="1"/><rect x="16.5" y="25.5" width="3" height="2" fill="#FFFFFF" stroke="#10141A" stroke-width="1"/>
+  <path d="M1,4 V1 H4" stroke="#FFE060" stroke-width="2" fill="none"/><path d="M28,1 H31 V4" stroke="#FFE060" stroke-width="2" fill="none"/><path d="M1,28 V31 H4" stroke="#FFE060" stroke-width="2" fill="none"/>
+</svg>

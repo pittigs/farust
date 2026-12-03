@@ -1,0 +1,999 @@
+//! Render-side inter-tick interpolation for smooth unit, turret, projectile and overlay motion.
+//!
+//! The deterministic simulation advances at a fixed [`TICK_HZ`] (10 Hz). Rendering directly from
+//! `world.units()` and `world.projectiles()` therefore steps everything at 10 positions per second
+//! regardless of display refresh rate.
+//!
+//! [`RenderInterp`] keeps a render-only snapshot of the previous sim tick and precomputes one
+//! contiguous per-unit / per-projectile motion segment once per sim tick. Every draw path reads
+//! its visual transform through [`RenderInterp::unit_visual`] / [`RenderInterp::unit_visual_aligned`]
+//! and [`RenderInterp::proj_visual`] / [`RenderInterp::proj_visual_aligned`] at the current sub-tick
+//! blend factor `alpha` in `0.0..=1.0` (rendering one tick behind, interpolating `prev -> curr`).
+//!
+//! Nothing in this module feeds back into the simulation, alters tick state or affects hashes.
+
+use crate::flowfield::NavDomain;
+use crate::sca::wrap_angle_pi;
+use crate::sim::{SCALE, TICK_HZ};
+use crate::skirmish::{ArmyId, Projectile, Skirmish, Unit, UnitId};
+
+/// Linear interpolation between `a` and `b` at `alpha` (`0.0..=1.0`).
+#[inline]
+pub fn lerp(a: f32, b: f32, alpha: f32) -> f32 {
+    a + (b - a) * alpha
+}
+
+/// Shortest signed angular delta in `(-pi, pi]` from `from` to `to` (radians).
+#[inline]
+pub fn shortest_angle_delta(from: f32, to: f32) -> f32 {
+    wrap_angle_pi(to - from)
+}
+
+/// Shortest-arc angular interpolation from `from` to `to` at `alpha` (`0.0..=1.0`), wrapped to
+/// `(-pi, pi]`.
+#[inline]
+pub fn lerp_angle(from: f32, to: f32, alpha: f32) -> f32 {
+    wrap_angle_pi(from + shortest_angle_delta(from, to) * alpha)
+}
+
+// ---------------------------------------------------------------------------
+// Sub-tick simulation frame clock
+// ---------------------------------------------------------------------------
+
+/// Result of advancing [`SimClock`] by one display frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClockAdvance {
+    /// Number of simulation steps executed during this frame.
+    pub steps: u32,
+    /// True if a step jumped across multiple ticks (rejoin catch-up or seek) or went backwards.
+    pub discontinuity: bool,
+}
+
+/// Sub-tick frame clock driving fixed-timestep sim stepping and render interpolation.
+///
+/// Tracks progress in *tick fractions* (`0.0..=1.0`) rather than raw seconds so changing game
+/// speed mid-tick never causes a position pop or burst of extra steps, pausing freezes visual
+/// motion at the exact sub-tick instant, and lockstep stalls clamp smoothly at `1.0` without
+/// rubber-banding backwards.
+#[derive(Debug, Clone, Copy)]
+pub struct SimClock {
+    tick_frac: f64,
+    max_steps_per_frame: u32,
+}
+
+impl Default for SimClock {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SimClock {
+    pub fn new() -> Self {
+        Self { tick_frac: 0.0, max_steps_per_frame: 8 }
+    }
+
+    /// Current sub-tick blend factor in `0.0..=1.0`.
+    #[inline]
+    pub fn alpha(&self) -> f32 {
+        self.tick_frac.clamp(0.0, 1.0) as f32
+    }
+
+    /// Clears accumulated fractional progress (used on replay seek, save load, rejoin catch-up).
+    pub fn reset(&mut self) {
+        self.tick_frac = 0.0;
+    }
+
+    /// Advances the clock by `dt_secs` at `speed`x game speed.
+    ///
+    /// When `active` is `false` (paused or modal menu), `tick_frac` is frozen untouched so units
+    /// neither snap backwards nor drift while paused.
+    ///
+    /// `step_once(tick_before, will_be_last)` executes one simulation step and returns the world's
+    /// new tick. Returning the same tick signals a stall / synchronized pause / end-of-replay and
+    /// clamps `alpha` to `1.0` cleanly.
+    pub fn advance<F>(
+        &mut self,
+        dt_secs: f64,
+        speed: u32,
+        active: bool,
+        mut cur_tick: u64,
+        mut step_once: F,
+    ) -> ClockAdvance
+    where
+        F: FnMut(u64, bool) -> u64,
+    {
+        if !active {
+            return ClockAdvance { steps: 0, discontinuity: false };
+        }
+        let dt = if dt_secs.is_finite() { dt_secs.clamp(0.0, 0.25) } else { 0.0 };
+        let spd = speed.max(1) as f64;
+        self.tick_frac += dt * (TICK_HZ as f64) * spd;
+        let mut steps = 0u32;
+        let mut discontinuity = false;
+        while self.tick_frac >= 1.0 && steps < self.max_steps_per_frame {
+            let will_be_last = (self.tick_frac - 1.0) < 1.0 || steps + 1 >= self.max_steps_per_frame;
+            let next_tick = step_once(cur_tick, will_be_last);
+            if next_tick == cur_tick {
+                // Lockstep stall, synchronized net pause or end of replay: hold cleanly at `curr`
+                // (`alpha = 1.0`) rather than draining `tick_frac` backwards to `0.0`.
+                self.tick_frac = 1.0;
+                break;
+            }
+            if next_tick != cur_tick.saturating_add(1) {
+                // Multi-tick jump (e.g. rejoin catch-up burst) or backward seek: reset cleanly.
+                discontinuity = true;
+                self.tick_frac = 0.0;
+                steps += 1;
+                break;
+            }
+            cur_tick = next_tick;
+            self.tick_frac -= 1.0;
+            steps += 1;
+        }
+        if steps >= self.max_steps_per_frame && self.tick_frac > 1.0 {
+            // Cap debt after a long hitch so we never overshoot or spiral.
+            self.tick_frac = 1.0;
+        }
+        ClockAdvance { steps, discontinuity }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Visual transform outputs (the single accessor return types)
+// ---------------------------------------------------------------------------
+
+/// Interpolated visual transform of a live unit for the current render frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct UnitVisual {
+    /// Interpolated world-space horizontal position `[x, z]` in meters.
+    pub xz: [f32; 2],
+    /// Interpolated sim altitude above terrain in meters (`u.altitude / SCALE`, before bob/takeoff).
+    pub altitude: f32,
+    /// Interpolated hull / flight heading in radians (`atan2(dx, dz)`, shortest-arc).
+    pub heading: f32,
+    /// Whether `heading` comes from sim motion / heading (false for stationary structures or
+    /// brand-new units that have not moved yet).
+    pub has_heading: bool,
+    /// Interpolated sim bank / roll angle in radians (aircraft; 0 for non-air).
+    pub bank: f32,
+    /// Interpolated sim turret yaw in radians (shortest-arc).
+    pub turret_yaw: f32,
+    /// Horizontal velocity over the tick `(vx, vz)` in meters/sec (0 on discontinuity).
+    pub vel_xz: [f32; 2],
+    /// Hull yaw angular rate over the tick in rad/sec (0 on discontinuity).
+    pub yaw_rate: f32,
+    /// True on the tick of a discontinuity (spawn, teleport, transport load/unload, army handoff,
+    /// replay seek / catch-up) so callers can reset trails / contrails.
+    pub snapped: bool,
+}
+
+/// Interpolated visual transform of a live projectile for the current render frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ProjVisual {
+    /// Interpolated world-space horizontal position `[x, z]` in meters.
+    pub xz: [f32; 2],
+    /// Interpolated normalized flight progress `0.0..=1.0` along the trajectory arc.
+    pub t_frac: f32,
+    /// True when no previous tick was available (first frame / seek).
+    pub snapped: bool,
+}
+
+// ---------------------------------------------------------------------------
+// Per-tick snapshots and precomputed motion segments
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy)]
+struct UnitSnap {
+    id: UnitId,
+    xz: [f32; 2],
+    altitude: f32,
+    heading: f32,
+    bank: f32,
+    turret_yaw: f32,
+    army: ArmyId,
+    carried_by: Option<UnitId>,
+    teleport_progress: u32,
+    gate_charge: u32,
+    max_step_m: f32,
+    has_heading: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct UnitMotion {
+    prev_xz: [f32; 2],
+    curr_xz: [f32; 2],
+    prev_alt: f32,
+    curr_alt: f32,
+    prev_heading: f32,
+    delta_heading: f32,
+    prev_bank: f32,
+    delta_bank: f32,
+    prev_turret: f32,
+    delta_turret: f32,
+    vel_xz: [f32; 2],
+    yaw_rate: f32,
+    has_heading: bool,
+    snapped: bool,
+}
+
+impl UnitMotion {
+    #[inline]
+    fn eval(&self, alpha: f32) -> UnitVisual {
+        UnitVisual {
+            xz: [lerp(self.prev_xz[0], self.curr_xz[0], alpha), lerp(self.prev_xz[1], self.curr_xz[1], alpha)],
+            altitude: lerp(self.prev_alt, self.curr_alt, alpha),
+            heading: wrap_angle_pi(self.prev_heading + self.delta_heading * alpha),
+            has_heading: self.has_heading,
+            bank: wrap_angle_pi(self.prev_bank + self.delta_bank * alpha),
+            turret_yaw: wrap_angle_pi(self.prev_turret + self.delta_turret * alpha),
+            vel_xz: self.vel_xz,
+            yaw_rate: self.yaw_rate,
+            snapped: self.snapped,
+        }
+    }
+
+    fn snapped_from(cur: &UnitSnap, fallback_vel: [f32; 2]) -> Self {
+        Self {
+            prev_xz: cur.xz,
+            curr_xz: cur.xz,
+            prev_alt: cur.altitude,
+            curr_alt: cur.altitude,
+            prev_heading: cur.heading,
+            delta_heading: 0.0,
+            prev_bank: cur.bank,
+            delta_bank: 0.0,
+            prev_turret: cur.turret_yaw,
+            delta_turret: 0.0,
+            vel_xz: fallback_vel,
+            yaw_rate: 0.0,
+            has_heading: cur.has_heading,
+            snapped: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ProjSnap {
+    id: u32,
+    xz: [f32; 2],
+    ticks_lived: u32,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ProjMotion {
+    prev_xz: [f32; 2],
+    curr_xz: [f32; 2],
+    prev_t_frac: f32,
+    curr_t_frac: f32,
+    snapped: bool,
+}
+
+impl ProjMotion {
+    #[inline]
+    fn eval(&self, alpha: f32) -> ProjVisual {
+        ProjVisual {
+            xz: [lerp(self.prev_xz[0], self.curr_xz[0], alpha), lerp(self.prev_xz[1], self.curr_xz[1], alpha)],
+            t_frac: lerp(self.prev_t_frac, self.curr_t_frac, alpha).clamp(0.0, 1.0),
+            snapped: self.snapped,
+        }
+    }
+}
+
+/// Active sim turret yaw in milliradians: prefers the per-tick slewing `WeaponState::yaw` over
+/// the shot-only `Unit::turret_yaw_mrad` so turrets track targets smoothly even between shots.
+fn sim_turret_yaw_mrad(u: &Unit) -> i64 {
+    match u.weapons.as_slice() {
+        [] => u.turret_yaw_mrad,
+        [w] => w.yaw,
+        ws => {
+            if u.last_shot.is_some() {
+                ws.iter()
+                    .min_by_key(|w| crate::combat::wrap_mrad(w.yaw - u.turret_yaw_mrad).abs())
+                    .map_or(u.turret_yaw_mrad, |w| w.yaw)
+            } else {
+                ws.iter().find(|w| w.yaw != 0).map_or(ws[0].yaw, |w| w.yaw)
+            }
+        }
+    }
+}
+
+fn snapshot_unit(u: &Unit, prev: Option<&UnitSnap>) -> UnitSnap {
+    let scale = SCALE as f32;
+    let immobile = u.is_immobile_structure();
+    let has_heading = !immobile
+        && (prev.is_some_and(|p| p.has_heading)
+            || u.heading_mrad != 0
+            || u.moving
+            || u.cur_speed > 0
+            || u.vel != (0, 0));
+    let heading = if has_heading { wrap_angle_pi(u.heading_mrad as f32 / 1000.0) } else { 0.0 };
+    let bank = if u.domain == NavDomain::Air { wrap_angle_pi(u.bank_mrad as f32 / 1000.0) } else { 0.0 };
+    UnitSnap {
+        id: u.id,
+        xz: [u.pos.x as f32 / scale, u.pos.y as f32 / scale],
+        altitude: u.altitude as f32 / scale,
+        heading,
+        bank,
+        turret_yaw: wrap_angle_pi(sim_turret_yaw_mrad(u) as f32 / 1000.0),
+        army: u.army,
+        carried_by: u.carried_by,
+        teleport_progress: u.teleport_progress,
+        gate_charge: u.lay.field.gate_charge,
+        max_step_m: (u.speed as f32 / scale).max(0.0),
+        has_heading,
+    }
+}
+
+fn fallback_unit_vel(u: &Unit) -> [f32; 2] {
+    let scale = SCALE as f32;
+    let hz = TICK_HZ as f32;
+    [(u.vel.0 as f32 / scale) * hz, (u.vel.1 as f32 / scale) * hz]
+}
+
+/// True when a unit underwent a discontinuous jump between consecutive sim ticks that must snap
+/// rather than smear (army handoff, transport load/unload, staging dock/undock, teleport,
+/// phase-gate transit or script warp).
+fn is_unit_discontinuity(prev: &UnitSnap, curr: &UnitSnap) -> bool {
+    if prev.army != curr.army || prev.carried_by != curr.carried_by {
+        return true;
+    }
+    if prev.teleport_progress > 0 && curr.teleport_progress == 0 {
+        return true;
+    }
+    let dx = curr.xz[0] - prev.xz[0];
+    let dz = curr.xz[1] - prev.xz[1];
+    let d2 = dx * dx + dz * dz;
+    // Phase 126: Phase Gate transit clears `gate_charge` and warps the unit to the exit gate.
+    if prev.gate_charge > 0 && curr.gate_charge == 0 && d2 > 0.25 {
+        return true;
+    }
+    if (curr.altitude - prev.altitude).abs() > 12.0 {
+        return true;
+    }
+    // Normal max 1-tick step is `speed` + separation push (`<= 0.71 * speed + 0.15 m`).
+    // Anything past `2.5 * speed + 2.5 m` is a teleport / phase-gate transit / script warp.
+    let max_step = prev.max_step_m.max(curr.max_step_m) * 2.5 + 2.5;
+    d2 > max_step * max_step
+}
+
+fn build_unit_motion(prev: Option<&UnitSnap>, cur: &UnitSnap, u: &Unit) -> UnitMotion {
+    let Some(p) = prev else {
+        return UnitMotion::snapped_from(cur, [0.0, 0.0]);
+    };
+    if is_unit_discontinuity(p, cur) {
+        let _ = u;
+        return UnitMotion::snapped_from(cur, [0.0, 0.0]);
+    }
+    let (prev_heading, delta_heading) =
+        if !cur.has_heading { (0.0, 0.0) } else { (p.heading, shortest_angle_delta(p.heading, cur.heading)) };
+    let delta_bank = shortest_angle_delta(p.bank, cur.bank);
+    let delta_turret = shortest_angle_delta(p.turret_yaw, cur.turret_yaw);
+    let hz = TICK_HZ as f32;
+    UnitMotion {
+        prev_xz: p.xz,
+        curr_xz: cur.xz,
+        prev_alt: p.altitude,
+        curr_alt: cur.altitude,
+        prev_heading,
+        delta_heading,
+        prev_bank: p.bank,
+        delta_bank,
+        prev_turret: p.turret_yaw,
+        delta_turret,
+        vel_xz: [(cur.xz[0] - p.xz[0]) * hz, (cur.xz[1] - p.xz[1]) * hz],
+        yaw_rate: delta_heading * hz,
+        has_heading: cur.has_heading,
+        snapped: false,
+    }
+}
+
+fn raw_unit_visual(u: &Unit) -> UnitVisual {
+    let snap = snapshot_unit(u, None);
+    UnitVisual {
+        xz: snap.xz,
+        altitude: snap.altitude,
+        heading: snap.heading,
+        has_heading: snap.has_heading,
+        bank: snap.bank,
+        turret_yaw: snap.turret_yaw,
+        vel_xz: fallback_unit_vel(u),
+        yaw_rate: 0.0,
+        snapped: true,
+    }
+}
+
+fn raw_proj_visual(p: &Projectile) -> ProjVisual {
+    let scale = SCALE as f32;
+    let t_frac = (p.ticks_lived as f32 / p.total_ticks.max(1) as f32).clamp(0.0, 1.0);
+    ProjVisual { xz: [p.pos.x as f32 / scale, p.pos.y as f32 / scale], t_frac, snapped: true }
+}
+
+// ---------------------------------------------------------------------------
+// RenderInterp — single render-side visual transform source
+// ---------------------------------------------------------------------------
+
+/// Render-side inter-tick snapshot and visual transform accessor owned by [`crate::play::PlaySession`].
+#[derive(Debug, Clone)]
+pub struct RenderInterp {
+    curr_tick: Option<u64>,
+    has_prev: bool,
+    alpha: f32,
+    post_sim_secs: f32,
+    curr_units: Vec<UnitSnap>,
+    prev_units: Vec<UnitSnap>,
+    unit_ids: Vec<UnitId>,
+    unit_motions: Vec<UnitMotion>,
+    curr_projs: Vec<ProjSnap>,
+    prev_projs: Vec<ProjSnap>,
+    proj_ids: Vec<u32>,
+    proj_motions: Vec<ProjMotion>,
+}
+
+impl Default for RenderInterp {
+    fn default() -> Self {
+        Self {
+            curr_tick: None,
+            has_prev: false,
+            alpha: 1.0,
+            post_sim_secs: 0.0,
+            curr_units: Vec::new(),
+            prev_units: Vec::new(),
+            unit_ids: Vec::new(),
+            unit_motions: Vec::new(),
+            curr_projs: Vec::new(),
+            prev_projs: Vec::new(),
+            proj_ids: Vec::new(),
+            proj_motions: Vec::new(),
+        }
+    }
+}
+
+impl RenderInterp {
+    /// Drops all tick history so the next frame renders cleanly at the current sim tick with no
+    /// interpolation smear (replay seek, save load, rejoin catch-up).
+    pub fn reset(&mut self) {
+        self.curr_tick = None;
+        self.has_prev = false;
+        self.alpha = 1.0;
+        self.post_sim_secs = 0.0;
+        self.curr_units.clear();
+        self.prev_units.clear();
+        self.unit_ids.clear();
+        self.unit_motions.clear();
+        self.curr_projs.clear();
+        self.prev_projs.clear();
+        self.proj_ids.clear();
+        self.proj_motions.clear();
+    }
+
+    /// Sets the sub-tick blend factor (`0.0` = previous sim tick, `1.0` = current sim tick).
+    pub fn set_alpha(&mut self, alpha: f32) {
+        self.alpha = if alpha.is_finite() { alpha.clamp(0.0, 1.0) } else { 1.0 };
+    }
+
+    /// Effective blend factor (`1.0` when no valid previous tick exists yet).
+    #[inline]
+    pub fn alpha(&self) -> f32 {
+        if self.has_prev { self.alpha } else { 1.0 }
+    }
+
+    /// True if a valid consecutive previous tick (`curr_tick - 1`) is loaded.
+    #[allow(dead_code)]
+    #[inline]
+    pub fn has_prev(&self) -> bool {
+        self.has_prev
+    }
+
+    /// Advances post-match animation time (e.g. so the winning ACU explosion & death clips finish
+    /// playing smoothly after `world.result().is_some()` stops sim stepping).
+    pub fn advance_post_sim(&mut self, dt_secs: f32) {
+        if dt_secs.is_finite() && dt_secs > 0.0 {
+            self.post_sim_secs = (self.post_sim_secs + dt_secs).min(60.0);
+        }
+    }
+
+    /// Continuous simulation-aligned render clock in seconds:
+    /// - When interpolating between `tick - 1` and `tick` at `alpha`: `(tick - 1 + alpha) / TICK_HZ`
+    /// - Otherwise (tick 0, first frame, or after a reset): `tick / TICK_HZ`
+    ///
+    /// Advances smoothly with frame time at every game speed, freezes cleanly when paused, and
+    /// stays continuous across tick boundaries (`alpha = 1.0` on tick `T` equals `alpha = 0.0`
+    /// on tick `T + 1`).
+    #[inline]
+    pub fn render_time(&self, tick: u64) -> f32 {
+        let base = if self.has_prev && self.curr_tick == Some(tick) && tick > 0 {
+            ((tick - 1) as f64 + f64::from(self.alpha)) / TICK_HZ as f64
+        } else {
+            tick as f64 / TICK_HZ as f64
+        };
+        base as f32 + self.post_sim_secs
+    }
+
+    /// Ensures the world's pre-step state is captured before stepping from `world.tick()` to
+    /// `world.tick() + 1`.
+    ///
+    /// On normal single-step frames, `curr_tick` already matches `world.tick()` from the previous
+    /// frame so this is a single integer comparison (O(1) no-op). On multi-step frames (high speed
+    /// or frame hitch), calling this before the final step captures `tick N - 1` so `N - 1 -> N`
+    /// still interpolates smoothly.
+    pub fn capture_before_step(&mut self, world: &Skirmish) {
+        let tick = world.tick();
+        if self.curr_tick == Some(tick) {
+            return;
+        }
+        let alive: Vec<&Unit> = world.units().collect();
+        self.sync_fresh(world, &alive, tick);
+    }
+
+    /// Synchronises the interpolation snapshot with `world` for the current frame.
+    ///
+    /// - Same tick & same unit set (non-tick frames): O(1) no-op (~2 ns).
+    /// - Consecutive tick (`tick == prev + 1`): O(1) buffer swap + one linear merge pass building
+    ///   all unit and projectile motion segments (zero steady-state allocations).
+    /// - First frame or non-consecutive tick jump (seek, load, catch-up): snaps cleanly (`has_prev = false`).
+    #[allow(dead_code)]
+    pub fn sync_world(&mut self, world: &Skirmish) {
+        let alive: Vec<&Unit> = world.units().collect();
+        self.sync_world_with_alive(world, &alive);
+    }
+
+    /// Same as [`Self::sync_world`], reusing an already-collected `alive = world.units().collect()`.
+    pub fn sync_world_with_alive(&mut self, world: &Skirmish, alive: &[&Unit]) {
+        let tick = world.tick();
+        if self.curr_tick == Some(tick)
+            && self.unit_ids.len() == alive.len()
+            && self.unit_ids.first() == alive.first().map(|u| &u.id)
+            && self.unit_ids.last() == alive.last().map(|u| &u.id)
+        {
+            return;
+        }
+
+        if let Some(prev_tick) = self.curr_tick
+            && tick == prev_tick.saturating_add(1)
+        {
+            self.sync_consecutive(world, alive, tick);
+        } else {
+            self.sync_fresh(world, alive, tick);
+        }
+    }
+
+    fn sync_fresh(&mut self, world: &Skirmish, alive: &[&Unit], tick: u64) {
+        self.prev_units.clear();
+        self.curr_units.clear();
+        self.unit_ids.clear();
+        self.unit_motions.clear();
+        self.curr_units.reserve(alive.len());
+        self.unit_ids.reserve(alive.len());
+        self.unit_motions.reserve(alive.len());
+        for &u in alive {
+            let snap = snapshot_unit(u, None);
+            let vel = fallback_unit_vel(u);
+            self.unit_ids.push(u.id);
+            self.unit_motions.push(UnitMotion::snapped_from(&snap, vel));
+            self.curr_units.push(snap);
+        }
+
+        let scale = SCALE as f32;
+        self.prev_projs.clear();
+        self.curr_projs.clear();
+        self.proj_ids.clear();
+        self.proj_motions.clear();
+        for p in world.projectiles() {
+            let xz = [p.pos.x as f32 / scale, p.pos.y as f32 / scale];
+            let tf = (p.ticks_lived as f32 / p.total_ticks.max(1) as f32).clamp(0.0, 1.0);
+            self.curr_projs.push(ProjSnap { id: p.id, xz, ticks_lived: p.ticks_lived });
+            self.proj_ids.push(p.id);
+            self.proj_motions.push(ProjMotion {
+                prev_xz: xz,
+                curr_xz: xz,
+                prev_t_frac: tf,
+                curr_t_frac: tf,
+                snapped: true,
+            });
+        }
+
+        self.curr_tick = Some(tick);
+        self.has_prev = false;
+        self.post_sim_secs = 0.0;
+    }
+
+    fn sync_consecutive(&mut self, world: &Skirmish, alive: &[&Unit], tick: u64) {
+        std::mem::swap(&mut self.prev_units, &mut self.curr_units);
+        self.curr_units.clear();
+        self.unit_ids.clear();
+        self.unit_motions.clear();
+        self.curr_units.reserve(alive.len());
+        self.unit_ids.reserve(alive.len());
+        self.unit_motions.reserve(alive.len());
+
+        let mut pi = 0usize;
+        let prev_len = self.prev_units.len();
+        for &u in alive {
+            while pi < prev_len && self.prev_units[pi].id < u.id {
+                pi += 1;
+            }
+            let prev = (pi < prev_len && self.prev_units[pi].id == u.id).then(|| &self.prev_units[pi]);
+            let cur = snapshot_unit(u, prev);
+            let motion = build_unit_motion(prev, &cur, u);
+            self.unit_ids.push(u.id);
+            self.unit_motions.push(motion);
+            self.curr_units.push(cur);
+        }
+
+        std::mem::swap(&mut self.prev_projs, &mut self.curr_projs);
+        self.curr_projs.clear();
+        self.proj_ids.clear();
+        self.proj_motions.clear();
+
+        let scale = SCALE as f32;
+        let mut ppi = 0usize;
+        let prev_plen = self.prev_projs.len();
+        for p in world.projectiles() {
+            while ppi < prev_plen && self.prev_projs[ppi].id < p.id {
+                ppi += 1;
+            }
+            let prev = (ppi < prev_plen && self.prev_projs[ppi].id == p.id).then(|| &self.prev_projs[ppi]);
+            let curr_xz = [p.pos.x as f32 / scale, p.pos.y as f32 / scale];
+            let den = p.total_ticks.max(1) as f32;
+            let curr_t = (p.ticks_lived as f32 / den).clamp(0.0, 1.0);
+            let motion = if let Some(pp) = prev
+                && p.ticks_lived >= pp.ticks_lived
+            {
+                ProjMotion {
+                    prev_xz: pp.xz,
+                    curr_xz,
+                    prev_t_frac: (pp.ticks_lived as f32 / den).clamp(0.0, 1.0),
+                    curr_t_frac: curr_t,
+                    snapped: false,
+                }
+            } else if p.ticks_lived == 1 {
+                // `step_weapons` spawns a projectile and `step_projectiles` advances it 1 tick
+                // within the same sim tick, so tick 0 was `p.start`!
+                ProjMotion {
+                    prev_xz: [p.start.x as f32 / scale, p.start.y as f32 / scale],
+                    curr_xz,
+                    prev_t_frac: 0.0,
+                    curr_t_frac: curr_t,
+                    snapped: false,
+                }
+            } else {
+                ProjMotion { prev_xz: curr_xz, curr_xz, prev_t_frac: curr_t, curr_t_frac: curr_t, snapped: true }
+            };
+            self.curr_projs.push(ProjSnap { id: p.id, xz: curr_xz, ticks_lived: p.ticks_lived });
+            self.proj_ids.push(p.id);
+            self.proj_motions.push(motion);
+        }
+
+        self.curr_tick = Some(tick);
+        self.has_prev = true;
+        self.post_sim_secs = 0.0;
+    }
+
+    /// O(1) visual transform lookup when `idx` is the unit's position in `world.units()`.
+    #[inline]
+    pub fn unit_visual_aligned(&self, idx: usize, u: &Unit) -> UnitVisual {
+        if self.unit_ids.get(idx) == Some(&u.id) {
+            return self.unit_motions[idx].eval(self.alpha());
+        }
+        self.unit_visual(u)
+    }
+
+    /// Visual transform of unit `u` at the current sub-tick `alpha` (O(log N) binary search).
+    #[inline]
+    pub fn unit_visual(&self, u: &Unit) -> UnitVisual {
+        if let Ok(idx) = self.unit_ids.binary_search(&u.id) {
+            self.unit_motions[idx].eval(self.alpha())
+        } else {
+            raw_unit_visual(u)
+        }
+    }
+
+    /// Interpolated horizontal world position `(x, z)` in meters for unit `u`.
+    #[inline]
+    pub fn unit_visual_xz(&self, u: &Unit) -> (f32, f32) {
+        let v = self.unit_visual(u);
+        (v.xz[0], v.xz[1])
+    }
+
+    /// O(1) visual transform lookup when `idx` is the projectile's position in `world.projectiles()`.
+    #[inline]
+    pub fn proj_visual_aligned(&self, idx: usize, p: &Projectile) -> ProjVisual {
+        if self.proj_ids.get(idx) == Some(&p.id) {
+            return self.proj_motions[idx].eval(self.alpha());
+        }
+        self.proj_visual(p)
+    }
+
+    /// Visual transform of projectile `p` at the current sub-tick `alpha`.
+    #[inline]
+    pub fn proj_visual(&self, p: &Projectile) -> ProjVisual {
+        if let Ok(idx) = self.proj_ids.binary_search(&p.id) {
+            self.proj_motions[idx].eval(self.alpha())
+        } else {
+            raw_proj_visual(p)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pathfinding::PathGrid;
+    use crate::skirmish::{ArmySetup, Command, Skirmish};
+    use std::f32::consts::PI;
+
+    fn mini_world(seed: u64) -> Skirmish {
+        Skirmish::new(
+            crate::skirmish::tests::test_catalog(),
+            PathGrid::new(64, 64, 4 * SCALE),
+            (256 * SCALE, 256 * SCALE),
+            vec![],
+            &[
+                ArmySetup { name: "A".into(), faction: 0, start: (60 * SCALE, 60 * SCALE), team: 0 },
+                ArmySetup { name: "B".into(), faction: 1, start: (200 * SCALE, 200 * SCALE), team: 1 },
+            ],
+            seed,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn shortest_arc_angle_blending_crosses_pi_seam_cleanly() {
+        // +170 deg to -170 deg is a +20 deg turn across +pi/-pi, NOT a -340 deg spin through 0.
+        let from = 170.0_f32.to_radians();
+        let to = (-170.0_f32).to_radians();
+        let mid = lerp_angle(from, to, 0.5);
+        assert!((mid.abs() - PI).abs() < 1e-4, "expected +/-pi, got {mid}");
+
+        let q1 = lerp_angle(from, to, 0.25);
+        assert!((q1 - 175.0_f32.to_radians()).abs() < 1e-4, "expected 175 deg, got {}", q1.to_degrees());
+
+        let q3 = lerp_angle(from, to, 0.75);
+        assert!((q3 - (-175.0_f32).to_radians()).abs() < 1e-4, "expected -175 deg, got {}", q3.to_degrees());
+
+        // Reverse direction: -170 deg to +170 deg goes through +/-pi as well.
+        let mid_rev = lerp_angle(to, from, 0.5);
+        assert!((mid_rev.abs() - PI).abs() < 1e-4, "expected +/-pi, got {mid_rev}");
+
+        // Endpoints match exact inputs.
+        assert!((shortest_angle_delta(lerp_angle(from, to, 0.0), from)).abs() < 1e-5);
+        assert!((shortest_angle_delta(lerp_angle(from, to, 1.0), to)).abs() < 1e-5);
+    }
+
+    #[test]
+    fn sim_clock_alpha_across_speeds_pause_multistep_and_stall() {
+        let mut clock = SimClock::new();
+        let mut tick = 0u64;
+
+        // 60 fps at 1x speed (10 Hz sim): 6 frames per tick, uniform 1/6 increments.
+        // Note: 12 * (1/60 * 10) can land at 1.9999999999999998 in IEEE 754 (tick=1, alpha=1.0),
+        // which represents the exact same continuous sim time 2.0 as (tick=2, alpha=0.0).
+        let mut continuous_ticks = Vec::new();
+        for _ in 0..18 {
+            clock.advance(1.0 / 60.0, 1, true, tick, |t, _| {
+                tick = t + 1;
+                tick
+            });
+            continuous_ticks.push(tick as f64 + f64::from(clock.alpha()));
+        }
+        assert!(tick >= 2);
+        for (i, &ct) in continuous_ticks.iter().enumerate() {
+            let expected = (i + 1) as f64 / 6.0;
+            assert!((ct - expected).abs() < 1e-4, "frame {i}: got {ct}, expected {expected}");
+        }
+
+        // Pause freezes alpha at exact sub-tick position without snapping backwards.
+        let frozen_alpha = clock.alpha();
+        let adv_pause = clock.advance(0.05, 1, false, tick, |t, _| t + 1);
+        assert_eq!(adv_pause.steps, 0);
+        assert_eq!(clock.alpha(), frozen_alpha);
+
+        // Changing game speed mid-tick (1x -> 4x) does not pop or jump alpha.
+        let mut clock_spd = SimClock::new();
+        clock_spd.advance(0.04, 1, true, tick, |t, _| t + 1); // alpha = 0.4
+        assert!((clock_spd.alpha() - 0.4).abs() < 1e-5);
+        let adv_4x = clock_spd.advance(0.01, 4, true, tick, |t, _| t + 1); // +0.4 ticks -> alpha = 0.8, 0 steps!
+        assert_eq!(adv_4x.steps, 0);
+        assert!((clock_spd.alpha() - 0.8).abs() < 1e-5);
+
+        // Multi-step frame (2.5 ticks in one frame at 1x): steps twice, marks last step, leaves 0.5.
+        let mut clock_multi = SimClock::new();
+        let mut last_flags = Vec::new();
+        let mut t_m = 10u64;
+        let adv_m = clock_multi.advance(0.25, 1, true, t_m, |t, is_last| {
+            last_flags.push(is_last);
+            t_m = t + 1;
+            t_m
+        });
+        assert_eq!(adv_m.steps, 2);
+        assert_eq!(last_flags, vec![false, true]);
+        assert!((clock_multi.alpha() - 0.5).abs() < 1e-5);
+
+        // Cap at 8 steps per frame on huge dt (e.g. 8x speed + 0.25s hitch = 20 ticks).
+        let mut clock_cap = SimClock::new();
+        let mut t_c = 0u64;
+        let adv_c = clock_cap.advance(0.25, 8, true, t_c, |t, _| {
+            t_c = t + 1;
+            t_c
+        });
+        assert_eq!(adv_c.steps, 8);
+        assert_eq!(clock_cap.alpha(), 1.0);
+
+        // Lockstep stall (step returns unchanged tick): holds at alpha = 1.0 cleanly, no wrap-back.
+        let mut clock_stall = SimClock::new();
+        let adv_s = clock_stall.advance(0.15, 1, true, 50, |t, _| t);
+        assert_eq!(adv_s.steps, 0);
+        assert_eq!(clock_stall.alpha(), 1.0);
+
+        // Catch-up burst (tick jumps by > 1): signals discontinuity and resets alpha to 0.
+        let mut clock_jump = SimClock::new();
+        let adv_j = clock_jump.advance(0.15, 1, true, 50, |t, _| t + 20);
+        assert!(adv_j.discontinuity);
+        assert_eq!(clock_jump.alpha(), 0.0);
+    }
+
+    #[test]
+    fn first_frame_and_consecutive_tick_interpolation_work_cleanly() {
+        let mut w = mini_world(1);
+        let tank = w.spawn_unit(0, "RT", (80 * SCALE, 80 * SCALE)).unwrap();
+        w.issue(0, Command::Move { units: vec![tank], x: 160 * SCALE, y: 80 * SCALE, queue: false });
+
+        let mut interp = RenderInterp::default();
+        // First frame (no prev tick): renders directly at curr even when alpha = 0.0.
+        interp.sync_world(&w);
+        interp.set_alpha(0.0);
+        assert!(!interp.has_prev());
+        let v0 = interp.unit_visual(w.unit(tank).unwrap());
+        assert!(v0.snapped);
+        assert!((v0.xz[0] - 80.0).abs() < 1e-4 && (v0.xz[1] - 80.0).abs() < 1e-4);
+
+        // Advance a few ticks until the tank is moving at steady speed.
+        for _ in 0..5 {
+            interp.capture_before_step(&w);
+            w.step();
+            interp.sync_world(&w);
+        }
+        assert!(interp.has_prev());
+        let u = w.unit(tank).unwrap();
+        interp.set_alpha(0.0);
+        let va = interp.unit_visual(u);
+        interp.set_alpha(0.5);
+        let vm = interp.unit_visual(u);
+        interp.set_alpha(1.0);
+        let vb = interp.unit_visual(u);
+        assert!(!vm.snapped);
+        assert!(vb.xz[0] > va.xz[0] + 0.05, "tank must advance between ticks");
+        let mid_x = 0.5 * (va.xz[0] + vb.xz[0]);
+        assert!((vm.xz[0] - mid_x).abs() < 1e-4, "alpha=0.5 must be exact midpoint");
+        assert!((vb.xz[0] - u.pos.x as f32 / SCALE as f32).abs() < 1e-4, "alpha=1.0 equals curr sim pos");
+    }
+
+    #[test]
+    fn discontinuities_snap_without_smearing() {
+        // 1. Teleport / phase-gate large jump snaps.
+        let p = UnitSnap {
+            id: 1,
+            xz: [50.0, 50.0],
+            altitude: 0.0,
+            heading: 0.0,
+            bank: 0.0,
+            turret_yaw: 0.0,
+            army: 0,
+            carried_by: None,
+            teleport_progress: 0,
+            gate_charge: 0,
+            max_step_m: 0.4,
+            has_heading: true,
+        };
+        let mut c = p;
+        c.xz = [120.0, 50.0];
+        assert!(is_unit_discontinuity(&p, &c), "large teleport jump must snap");
+
+        // 2. Short FA teleport and Phase Gate transit detected via charge transition even within step budget.
+        let mut p_tp = p;
+        p_tp.teleport_progress = 10;
+        let mut c_tp = p;
+        c_tp.xz = [51.0, 50.0];
+        c_tp.teleport_progress = 0;
+        assert!(is_unit_discontinuity(&p_tp, &c_tp), "short teleport completion must snap");
+
+        let mut p_gate = p;
+        p_gate.gate_charge = 19;
+        let mut c_gate = p;
+        c_gate.xz = [51.0, 50.0];
+        c_gate.gate_charge = 0;
+        assert!(is_unit_discontinuity(&p_gate, &c_gate), "phase-gate transit must snap");
+
+        // 3. Transport load & unload snap.
+        let mut c_load = p;
+        c_load.carried_by = Some(99);
+        assert!(is_unit_discontinuity(&p, &c_load), "transport load must snap");
+        assert!(is_unit_discontinuity(&c_load, &p), "transport unload must snap");
+
+        // 4. Handed to another army (`GiveUnits`) snaps.
+        let mut c_army = p;
+        c_army.army = 1;
+        assert!(is_unit_discontinuity(&p, &c_army), "army transfer must snap");
+
+        // 5. Normal 1-tick step is continuous (does NOT snap).
+        let mut c_norm = p;
+        c_norm.xz = [50.35, 50.0];
+        assert!(!is_unit_discontinuity(&p, &c_norm), "normal movement must interpolate");
+
+        // 6. Non-consecutive tick jump (replay seek / fast-forward / rejoin catch-up) snaps.
+        let mut w = mini_world(2);
+        let tank = w.spawn_unit(0, "RT", (80 * SCALE, 80 * SCALE)).unwrap();
+        w.issue(0, Command::Move { units: vec![tank], x: 180 * SCALE, y: 80 * SCALE, queue: false });
+        let mut interp = RenderInterp::default();
+        interp.sync_world(&w);
+        w.run(10); // jump 10 ticks without stepping interp
+        interp.sync_world(&w);
+        assert!(!interp.has_prev(), "multi-tick jump must clear prev snapshot");
+        interp.set_alpha(0.0);
+        let u = w.unit(tank).unwrap();
+        let v = interp.unit_visual(u);
+        assert!(v.snapped);
+        assert!((v.xz[0] - u.pos.x as f32 / SCALE as f32).abs() < 1e-4, "must snap to curr after seek jump");
+    }
+
+    #[test]
+    fn render_time_is_continuous_across_tick_boundaries() {
+        let mut w = mini_world(3);
+        let mut interp = RenderInterp::default();
+        interp.sync_world(&w);
+        assert!((interp.render_time(0) - 0.0).abs() < 1e-6);
+
+        interp.capture_before_step(&w);
+        w.step();
+        interp.sync_world(&w);
+        interp.set_alpha(0.0);
+        assert!((interp.render_time(1) - 0.0).abs() < 1e-6);
+        interp.set_alpha(0.5);
+        assert!((interp.render_time(1) - 0.05).abs() < 1e-6);
+        interp.set_alpha(1.0);
+        let t_end = interp.render_time(1);
+        assert!((t_end - 0.1).abs() < 1e-6);
+
+        interp.capture_before_step(&w);
+        w.step();
+        interp.sync_world(&w);
+        interp.set_alpha(0.0);
+        let t_next_start = interp.render_time(2);
+        assert!((t_next_start - t_end).abs() < 1e-6, "render_time must be seamless across tick boundary");
+    }
+
+    #[test]
+    fn give_units_triggers_discontinuity_in_live_world() {
+        let setups = [
+            ArmySetup { name: "A".into(), faction: 0, start: (50 * SCALE, 50 * SCALE), team: 0 },
+            ArmySetup { name: "B".into(), faction: 0, start: (70 * SCALE, 50 * SCALE), team: 0 },
+            ArmySetup { name: "C".into(), faction: 1, start: (200 * SCALE, 200 * SCALE), team: 1 },
+        ];
+        let mut w = Skirmish::new(
+            crate::skirmish::tests::test_catalog(),
+            PathGrid::new(64, 64, 4 * SCALE),
+            (256 * SCALE, 256 * SCALE),
+            vec![],
+            &setups,
+            4,
+        )
+        .unwrap();
+        let t1 = w.spawn_unit(0, "RT", (80 * SCALE, 80 * SCALE)).unwrap();
+        w.issue(0, Command::Move { units: vec![t1], x: 160 * SCALE, y: 80 * SCALE, queue: false });
+        let mut interp = RenderInterp::default();
+        interp.sync_world(&w);
+        for _ in 0..3 {
+            interp.capture_before_step(&w);
+            w.step();
+            interp.sync_world(&w);
+        }
+        assert!(!interp.unit_visual(w.unit(t1).unwrap()).snapped);
+
+        w.issue(0, Command::GiveUnits { units: vec![t1], to: 1 });
+        interp.capture_before_step(&w);
+        w.step();
+        interp.sync_world(&w);
+        let v = interp.unit_visual(w.unit(t1).unwrap());
+        assert!(v.snapped, "unit handed to another army must snap");
+    }
+}

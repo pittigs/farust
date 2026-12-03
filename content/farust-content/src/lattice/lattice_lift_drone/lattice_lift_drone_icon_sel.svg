@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+  <!-- lattice_lift_drone: Lattice air frame, trans glyph (kit). CC-BY-SA-4.0 -->
+  <path d="M16,2 L28.5,19.5 L16,15.2 L3.5,19.5 Z" fill="#FFFFFF" stroke="#10141A" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M12.5,11.0 H19.5 V14.6 H12.5 Z" fill="#FFE060"/>
+  <rect x="14.5" y="26.5" width="3" height="2" fill="#FFFFFF" stroke="#10141A" stroke-width="1"/>
+  <path d="M1,4 V1 H4" stroke="#FFE060" stroke-width="2" fill="none"/>
+  <path d="M28,1 H31 V4" stroke="#FFE060" stroke-width="2" fill="none"/>
+  <path d="M1,28 V31 H4" stroke="#FFE060" stroke-width="2" fill="none"/>
+</svg>

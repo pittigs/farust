@@ -1,6 +1,11 @@
 # Phase 57: tests, golden hashes, fuzzers and lints on every push / PR, on all three
 # desktop platforms and both CPU architectures. No Forged Alliance data is needed: tests
 # that need the game skip themselves, everything else uses the built-in test catalog.
+# Phase 58: clippy denies warnings (host + Windows / macOS targets) and rustfmt is checked.
+# macos-13 is retired; macos-15-intel is the x86_64 macOS runner.
+# Phase 86: the lint job also clippies `--features steam` (Steamworks, off by default).
+# Phase 91: perf gate - the head's sim ticks/s (synthetic battle, `farust sim-profile`) must
+# stay within 10 % of the base commit's, both built and measured in the same job.
 name: CI
 
 on:
@@ -17,8 +22,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, macos-latest, macos-13]
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, macos-latest, macos-15-intel]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -36,16 +42,51 @@ jobs:
 
   lint:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy
+          components: clippy, rustfmt
+          targets: x86_64-pc-windows-gnu, aarch64-apple-darwin, x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
-      - name: Clippy (report only until the backlog is cleared, see docs/RELEASE.md)
-        run: cargo clippy --release --all-targets --locked
-      - name: Cross-target type checks
+      - name: Formatting
+        run: cargo fmt --all --check
+      - name: Clippy (warnings are errors)
+        run: cargo clippy --release --all-targets --locked -- -D warnings
+      # Phase 86: the optional Steamworks binding. steamworks-sys bundles the SDK headers and
+      # libsteam_api, so this needs no download; it is only type-checked / linted, never run
+      # (and never part of a release artifact - see docs/STEAM.md, licensing).
+      - name: Clippy with the steam feature
+        run: cargo clippy --release --all-targets --locked --features steam -- -D warnings
+      - name: Cross-target clippy (Windows, macOS arm64 / x86_64; type-checks tests too)
         run: |
-          rustup target add x86_64-pc-windows-gnu aarch64-apple-darwin
-          cargo check --release --locked --target x86_64-pc-windows-gnu
-          cargo check --release --locked --target aarch64-apple-darwin
+          for target in x86_64-pc-windows-gnu aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo clippy --release --all-targets --locked --target "$target" -- -D warnings
+          done
+
+  perf-gate:
+    name: perf gate (sim ticks/s, -10 % max)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The base commit is built from history in the same job.
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Gate self-test (same build passes, injected 25 % sim.tick slowdown fails)
+        run: scripts/perf-gate.sh --self-test
+      - name: Ticks/s regression gate against the base commit
+        env:
+          # PR: the target branch (merge-base taken by the script); push: the previous tip.
+          PERF_GATE_BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: scripts/perf-gate.sh
+      - name: Upload sim profiles
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sim-profiles
+          path: target/perf-gate/**/*.json
+          if-no-files-found: ignore

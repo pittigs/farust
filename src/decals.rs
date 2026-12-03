@@ -8,10 +8,10 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use crate::flowfield::NavDomain;
 use crate::scene::GpuVertex;
 use crate::scmap::ScMap;
 use crate::skirmish::{Skirmish, UnitId};
-use crate::flowfield::NavDomain;
 
 /// Decal kinds (index into the per-kind arrays).
 pub const SCORCH: usize = 0;
@@ -34,6 +34,12 @@ pub const TEXTURES: [&str; KINDS] = [
 /// Distance (map units) a land unit travels between two tread marks.
 const TREAD_SPACING: f32 = 2.5;
 
+/// Phase 94: live marks of `kind` allowed now ([`BUDGET`] × the low-end budget scale).
+pub fn budget(kind: usize) -> usize {
+    let s = crate::low_end::fx_scale();
+    if s >= 1.0 { BUDGET[kind] } else { ((BUDGET[kind] as f32 * s) as usize).max(16) }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Mark {
     pub x: f32,
@@ -48,6 +54,8 @@ pub struct DecalTracker {
     pub marks: [VecDeque<Mark>; KINDS],
     last_tick: u64,
     wrecks_seen: BTreeSet<UnitId>,
+    /// Phase 144: last seen commander position per army (for the death-nuke scorch).
+    cmdr_last: BTreeMap<crate::skirmish::ArmyId, (f32, f32)>,
     /// Splash shells in flight: id → (target x, z, splash radius).
     shells: BTreeMap<u32, (f32, f32, f32)>,
     tread_last: BTreeMap<UnitId, (f32, f32)>,
@@ -57,8 +65,9 @@ pub struct DecalTracker {
 
 impl DecalTracker {
     fn push(&mut self, kind: usize, m: Mark) {
+        let cap = budget(kind);
         let q = &mut self.marks[kind];
-        if q.len() >= BUDGET[kind] {
+        while q.len() >= cap {
             q.pop_front();
         }
         q.push_back(m);
@@ -90,6 +99,34 @@ impl DecalTracker {
         for &(id, x, z, r) in &wrecks {
             if self.wrecks_seen.insert(id) && !first {
                 self.push(CRATER, Mark { x, z, radius: r, yaw: (id % 628) as f32 / 100.0, born: tick });
+                // Phase 144: large wrecks (structures, experimentals) also burn a scorch
+                // mark into the ground; small mobiles only crater.
+                if r >= 6.0 {
+                    self.push(
+                        SCORCH,
+                        Mark { x, z, radius: (r * 1.25).clamp(4.0, 34.0), yaw: (id % 628) as f32 / 100.0, born: tick },
+                    );
+                }
+                changed = true;
+            }
+        }
+
+        // Phase 144: a commander leaves no wreck in the sim, so without this its death
+        // nuke left no ground mark at all. Track each army's ACU while it lives; when it
+        // vanishes, stamp the large scorch + crater of the Death Nuke at its last spot.
+        for a in w.armies() {
+            if let Some(c) = w.commander_of(a.id) {
+                self.cmdr_last.insert(a.id, (c.pos.x as f32 / s, c.pos.y as f32 / s));
+            }
+        }
+        let gone_cmdrs: Vec<crate::skirmish::ArmyId> =
+            self.cmdr_last.keys().filter(|a| w.commander_of(**a).is_none()).copied().collect();
+        for a in gone_cmdrs {
+            if let Some((x, z)) = self.cmdr_last.remove(&a)
+                && !first
+            {
+                self.push(SCORCH, Mark { x, z, radius: 30.0, yaw: 0.4, born: tick });
+                self.push(CRATER, Mark { x, z, radius: 22.0, yaw: 0.4, born: tick });
                 changed = true;
             }
         }
@@ -104,9 +141,13 @@ impl DecalTracker {
             .filter(|p| p.splash_radius > 0)
             .map(|p| (p.id, (p.target.x as f32 / s, p.target.y as f32 / s, p.splash_radius as f32 / s)))
             .collect();
-        let landed: Vec<(u32, (f32, f32, f32))> = self.shells.iter().filter(|(id, _)| !now.contains_key(id)).map(|(id, v)| (*id, *v)).collect();
+        let landed: Vec<(u32, (f32, f32, f32))> =
+            self.shells.iter().filter(|(id, _)| !now.contains_key(id)).map(|(id, v)| (*id, *v)).collect();
         for (id, (x, z, splash)) in landed {
-            self.push(SCORCH, Mark { x, z, radius: (splash * 2.0).clamp(2.0, 30.0), yaw: (id % 628) as f32 / 100.0, born: tick });
+            self.push(
+                SCORCH,
+                Mark { x, z, radius: (splash * 2.0).clamp(2.0, 30.0), yaw: (id % 628) as f32 / 100.0, born: tick },
+            );
             changed = true;
         }
         self.shells = now;
@@ -119,7 +160,10 @@ impl DecalTracker {
             match self.tread_last.get(&u.id).copied() {
                 Some((px, pz)) if ((x - px).powi(2) + (z - pz).powi(2)).sqrt() >= TREAD_SPACING => {
                     let yaw = (x - px).atan2(z - pz);
-                    self.push(TREAD, Mark { x, z, radius: (u.radius as f32 / s * 1.6).clamp(0.6, 4.0), yaw, born: tick });
+                    self.push(
+                        TREAD,
+                        Mark { x, z, radius: (u.radius as f32 / s * 1.6).clamp(0.6, 4.0), yaw, born: tick },
+                    );
                     self.tread_last.insert(u.id, (x, z));
                     changed = true;
                 }
@@ -135,8 +179,14 @@ impl DecalTracker {
         let foot: Vec<Mark> = w
             .units()
             .filter(|u| u.alive && u.role.is_structure() && u.role != crate::skirmish::Role::Wall)
-            .take(BUDGET[FOOTPRINT])
-            .map(|u| Mark { x: u.pos.x as f32 / s, z: u.pos.y as f32 / s, radius: (u.radius as f32 / s * 1.5).clamp(1.0, 14.0), yaw: 0.0, born: 0 })
+            .take(budget(FOOTPRINT))
+            .map(|u| Mark {
+                x: u.pos.x as f32 / s,
+                z: u.pos.y as f32 / s,
+                radius: (u.radius as f32 / s * 1.5).clamp(1.0, 14.0),
+                yaw: 0.0,
+                born: 0,
+            })
             .collect();
         if foot.len() != self.marks[FOOTPRINT].len() || foot.iter().zip(&self.marks[FOOTPRINT]).any(|(a, b)| a != b) {
             self.marks[FOOTPRINT] = foot.into();
@@ -187,7 +237,11 @@ impl DecalTracker {
                     let wx = m.x + lx * cy + lz * sy;
                     let wz = m.z - lx * sy + lz * cy;
                     v.push(GpuVertex {
-                        position: [wx, crate::scene::sample_scmap_height(scmap, wx, wz) + 0.06 + kind as f32 * 0.01, wz],
+                        position: [
+                            wx,
+                            crate::scene::sample_scmap_height(scmap, wx, wz) + 0.06 + kind as f32 * 0.01,
+                            wz,
+                        ],
                         normal: crate::scene::sample_scmap_normal(scmap, wx, wz),
                         uv: [u, vv],
                         color: [1.0, 1.0, 1.0, alpha],

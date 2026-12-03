@@ -1,0 +1,68 @@
+-- Built-in faction definition (Phase 122). The four FA factions are data like any mod
+-- faction; blueprint ids, roles and order here reproduce the pre-Phase-122 tables exactly
+-- (wire id 2 is the replay / handshake faction index and never changes).
+FactionBlueprint {
+    Key = 'aeon',
+    Name = 'Aeon',
+    Category = 'AEON',
+    WireId = 2,
+    LobbyOrder = 1,
+    -- Roster slots: the units the AI, lobby and scripted openings refer to. Build trees per
+    -- factory / engineer tier are derived from the blueprints' BuildableCategory (Phase 24)
+    -- restricted to this faction's Category.
+    Roster = {
+        Commander = 'UAL0001',
+        Factory = 'UAB0101',
+        Extractor = 'UAB1103',
+        Generator = 'UAB1101',
+        PointDefense = 'UAB2101',
+        Radar = 'UAB3101',
+        Engineer = 'UAL0105',
+        LandUnits = { 'UAL0201', 'UAL0106', 'UAL0103' },
+        AirFactory = 'UAB0102',
+        NavalFactory = 'UAB0103',
+        Hydro = 'UAB1102',
+        MassStorage = 'UAB1106',
+        EnergyStorage = 'UAB1105',
+        Shield = 'UAB4202',
+        AntiAir = 'UAB2104',
+        TacticalMissile = 'UAB2108',
+        StrategicMissile = 'UAB2305',
+        TacticalDefense = 'UAB4201',
+        StrategicDefense = 'UAB4302',
+        Experimental = 'UAL0401',
+        T2LandFactory = 'UAB0201',
+        T3LandFactory = 'UAB0301',
+        T2AirFactory = 'UAB0202',
+        T3AirFactory = 'UAB0302',
+        T2NavalFactory = 'UAB0203',
+        T3NavalFactory = 'UAB0303',
+        T2Extractor = 'UAB1202',
+        T3Extractor = 'UAB1302',
+        T2Generator = 'UAB1201',
+        T3Generator = 'UAB1301',
+        T3Shield = 'UAB4301',
+        T2AntiAir = 'UAB2204',
+        T2Engineer = 'UAL0208',
+        T3Engineer = 'UAL0309',
+        T2LandUnits = { 'UAL0202' },
+        T3LandUnits = { 'UAL0303' },
+        AirUnits = { 'UAA0102', 'UAA0103', 'UAA0203', 'UAA0304' },
+        NavalUnits = { 'UAS0103', 'UAS0201', 'UAS0302' },
+        -- Phase 18 extras: transports (+ Cybran mobile stealth) and stealth field generators.
+        ExtraProducible = { 'UAA0107', 'UAA0104' },
+        ExtraBuildable = { 'UAB4203' },
+    },
+    -- Faction mechanic hooks; 'Standard' is the FA behaviour.
+    Mechanics = { Economy = 'Standard', Construction = 'Standard', Movement = 'Standard' },
+    -- HUD / menu theme (RGBA).
+    Theme = { Primary = { 0.18, 0.78, 0.44, 1.00 }, Border = { 0.32, 0.90, 0.58, 0.95 }, Accent = { 0.90, 0.86, 0.38, 1.00 }, PanelBg = { 0.05, 0.11, 0.08, 0.86 } },
+    -- Announcer / unit voice set and weapon-effect style (FA banks by faction).
+    Voice = 'aeon',
+    Effects = 'aeon',
+    -- AI build-order tables (Phase 19 opening: grabs a hydrocarbon early (cheap, large energy) when one is near).
+    Ai = {
+        OpeningAcu = { 'LandFactory', 'Mex', 'Mex', 'Pgen', 'Hydro', 'Pgen', 'Mex', 'Mex', 'LandFactory', 'Pgen', 'Pgen' },
+        OpeningFactory = { 'Engineer', 'Engineer', 'Engineer', 'Scout', 'Line', 'Engineer' },
+    },
+}

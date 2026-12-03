@@ -10,6 +10,32 @@ Default: `/home/bas_pit/.local/share/Steam/steamapps/common/Supreme Commander Fo
 
 Override: `FA_PATH=/path/to/game cargo run -- inventory`
 
+First launch (no `settings.ini` yet) opens a setup wizard that checks the game folder (with a
+folder picker and a specific message for a wrong folder, a Steam library, Supreme Commander
+without FA, a partial install or a damaged archive), picks a graphics preset from the GPU and a
+language, then offers tutorial / skirmish / campaign. The folder picked there is saved as
+`game_dir=` and used when `FA_PATH` is unset; Options → Setup Wizard runs it again.
+
+## Settings
+
+Options has seven tabs (Graphics, Audio, Camera, Controls, Network, Accessibility, Interface)
+covering every player setting; changes preview live and SAVE & APPLY writes `settings.ini`
+(rows that only take effect in a match or on save are marked). **Detect best settings** (and
+the setup wizard) runs a ~10 s render benchmark and picks MINIMUM / LOW / MEDIUM / HIGH / ULTRA
+(`farust detect-preset` in a terminal). For laptops and integrated GPUs (Phase 94) there are
+Render Scale (fixed or dynamic resolution, HUD stays native), Low-End Mode (half-rate shadows /
+water, frame-time effect budgets, 4 threads, smaller textures) and a Battery Frame Cap. `settings.ini` carries `schema=N`; files from every
+earlier version are migrated on load (backup kept). Every `FARUST_*` environment variable is
+listed in [docs/SETTINGS.md](docs/SETTINGS.md) (`farust env-vars`): the player-relevant ones
+have an Options row and still override the saved setting.
+
+```sh
+cargo run --release -- menu --screen options --tab audio --snapshot fa-unpack/renders/options_audio.png
+cargo run --release -- detect-preset --size 1920x1080
+cargo run --release -- bench-render SCMP_001 --units 1700 --teams 2v2 --profile min --emulate igpu --sim-every 4.5
+cargo run --release -- env-vars
+```
+
 ## Step 1 — done: read-only .scd inspector
 
 `.scd` files are ZIP archives. Commands:
@@ -102,6 +128,18 @@ cargo run --release -- join 127.0.0.1:15000
 cargo run --release -- bench-scale SCMP_001 --units 2048 --ticks 200
 ```
 
+Desync & perf triage (Phase 91; no game data needed for the synthetic scenarios):
+
+```sh
+cargo run --release -- desync-bisect desyncs/<stamp>-army0 desyncs/<stamp>-army1   # first divergent tick + fields
+cargo run --release -- desync-bisect --demo        # two logs differing by one command
+cargo run --release -- sim-profile                 # ticks/s + per-system ms/tick (synthetic battle)
+scripts/perf-gate.sh                               # CI gate: head vs merge-base, fails on > 10 % ticks/s loss
+scripts/perf-gate.sh --self-test                   # proves the gate (injected 25 % slowdown fails)
+cargo run --release -- choke-bench                 # Phase 98: 200 mixed units through a 12 m choke vs ideal stream
+cargo run --release -- move-soak --maps SCMP_009 --seeds 1,2   # AI games: stuck movers, blocked cells, 1t == 4t
+```
+
 ## Steps 11–16 — done: animation, combined arms, RTS controls, audio, multiplayer & lobby, scale
 
 Details in [docs/PLAN.md](docs/PLAN.md).
@@ -115,6 +153,8 @@ cargo run --release -- host 127.0.0.1:15000 SCMP_001 --players 3 --headless-tick
 cargo run --release -- host 127.0.0.1:15000 SCMP_001 --players 2 --observers 1 --play  # 3rd joiner spectates
 cargo run --release -- host 127.0.0.1:15000 SCMP_001 --players 2 --play --rejoin-grace 30  # dropped players may reconnect
 cargo run --release -- join 127.0.0.1:15000 --rejoin 1 --play        # reconnect as army 1 (or --rejoin observer)
+cargo run --release -- host 127.0.0.1:15000 SCMP_001 --players 2 --play --broadcast --broadcast-delay 180  # prints a broadcast code
+cargo run --release -- watch XXXX-XXXX --play             # relay observer, 3 min behind, fed by the rendezvous
 cargo run --release -- audio render-mix fa-unpack/audio/mix.wav SCMP_001 --from 7200 --ticks 1200
 ```
 
@@ -251,6 +291,31 @@ FARUST_LANG=de cargo run --release -- menu --screen options --snapshot fa-unpack
 FARUST_LANG=de FARUST_SNAPSHOT_SELECT=acu FARUST_SNAPSHOT_HOVER=card:0 cargo run --release -- play SCMP_001 --snapshot fa-unpack/renders/tooltip_de.png --snapshot-ticks 10
 ```
 
+## Step 90 — done: accessibility & UI II
+
+- **UI scale** (`ui_scale=auto|75..200`, Options → UI Scale, `FARUST_UI_SCALE`): menu, lobbies, HUD, tooltips and minimap from 1280×720 to 4K; `auto` follows window size and DPI.
+- **Gamepad** (`src/gamepad.rs`, Linux evdev / Windows XInput, no extra libraries): left stick pans, triggers zoom, right stick moves the cursor, A selects, B commands, other buttons run key actions (`pad.<button>=…` in `settings.ini`).
+- **Colour-blind audit** and **loc coverage** for every FA language:
+
+```sh
+cargo run --release -- colorblind-audit
+cargo run --release -- loc-coverage --min 95
+cargo run --release -- gamepad --seconds 10
+FARUST_UI_SCALE=150 cargo run --release -- menu --screen skirmish --size 1920x1080 --snapshot fa-unpack/renders/skirmish_150.png
+```
+
+## Step 92 — done: first-run experience
+
+- **Setup wizard** (clean profile, or just the folder check when the game folder is broken): game folder → graphics preset (from the GPU probe) → language → tutorial / skirmish / campaign. A clean profile reaches its first skirmish in 5 clicks.
+- **Install diagnostics** for any folder, plus every install found in Steam libraries (incl. app manifests), GOG / Heroic / Lutris, Wine / Proton prefixes and the Windows registry:
+
+```sh
+cargo run --release -- install-check                      # found installs + the folder in use
+cargo run --release -- install-check ~/Downloads --json   # why a folder is not the game
+cargo run --release -- first-run --snapshots /tmp/fr      # wizard driven headless to a skirmish
+cargo run --release -- menu --screen first-run-browse --snapshot /tmp/browse.png
+```
+
 ## Step 43 — done: announcer, map ambience & adaptive music
 
 - **Tactical & Economy Announcer** (`src/xact.rs`, `src/audio_play.rs`): Recursive `sounds/` scan indexes `Voice/US/XGG.xsb` (89 wavebanks, 3,163 cues, plus direct `"Bank#Index"` wave playback). Render-side detection drives a single-voice priority queue with 10–60 s per-event cooldowns for the focus army & shared allied intel (nuke launch/inbound/intercepted, commander under attack, 12 unit-specific experimental callouts, 15 directional/domain/tier base-under-attack callouts, 8 structure-lost callouts, shield down, mass/energy low/empty, unit cap, transport full; SupCom 1 storage-full cues reported `MISSING` on standalone FA).
@@ -367,3 +432,200 @@ cargo check --release --target x86_64-pc-windows-gnu    # also *-apple-darwin, a
 cargo run --release -- version
 bash packaging/package.sh            # -> dist/farust-<version>-<os>-<arch>.tar.gz
 ```
+
+## Step 67 — campaign shell & mission DSL v2
+
+- Main menu → CAMPAIGN: operation select with per-operation difficulty, briefing (map
+  preview with the opening playable area and objective markers, voice-line captions),
+  debrief (result, objectives, statistics); progress in `<data dir>/campaign/progress.ini`.
+- Mission DSL v2 (`src/mission.rs` header): `phase` / `during` with playable areas,
+  `reinforce … in m:ss`, `nis m:ss`, `camera … over m:ss`, objective markers,
+  `difficulty`, `briefing`, `debrief`. DSL v1 scripts run unchanged.
+
+```sh
+cargo run --release -- campaign --op X1CA_001 --difficulty hard --human-ai hard --snapshots /tmp/camp
+cargo run --release -- mission missions/x1ca_001.farust-mission --human-ai hard --difficulty hard
+```
+
+## Step 70 — co-op campaign
+
+- Two (up to four) players share the player team of an operation over lockstep: each has
+  their own army (the partner gates in beside the player's commander); objectives count the
+  whole team, and losing any player's commander loses the operation.
+- Menu: CAMPAIGN → briefing → HOST CO-OP opens a 2-seat lobby for that operation and
+  difficulty; the partner joins it from MULTIPLAYER with the invite code or address and
+  picks a faction. Ctrl+Shift+G lends the selected units to the partner; Alt+click pings.
+- A co-op win completes the operation in each player's own progress file.
+
+```sh
+cargo run --release -- host 0.0.0.0:15000 --mission X1CA_001 --difficulty hard --play
+cargo run --release -- join HOST:15000 --play
+cargo run --release -- mission missions/x1ca_001.farust-mission --coop 2 --human-ai hard
+```
+
+## Step 79 — self-play AI tuner
+
+- AI profiles are data (`key = value` files over a base difficulty); the `hard` AI is the
+  self-play tuned `data/ai/hard.profile`, the hand-written Phase 52 hard stays available as
+  `hard52`. Lockstep peers compare an AI profile digest in the handshake.
+- `farust ai-tune` hill-climbs profile knobs with a seeded (1+1)-ES against an Elo ladder
+  of fixed opponents (parallel matches, `--race` early rejection, checkpoints + log);
+  `farust ai-tune eval A B` plays held-out head-to-heads.
+- Held-out (200 games on maps / seeds not used in tuning): tuned hard 113 – 55 – 32 vs
+  hard52 (64.5 % score, 67.3 % of decisive games).
+
+```sh
+cargo run --release -- ai-tune --pool hard52,hard19 --seeds 1-4 --iters 60 --threads 16 --out tuned.profile --log tune.log
+cargo run --release -- ai-tune eval hard hard52 --maps SCMP_003,SCMP_004,SCMP_006,SCMP_007,SCMP_010 \
+  --seeds 101-120 --factions uef:uef,aeon:aeon,cybran:cybran,seraphim:seraphim --threads 16
+```
+
+## Step 80 — naval & air depth
+
+- On maps with a sea lane between the bases the hard AI builds naval factories (scaled with
+  income, upgraded), mixes its fleet against what the enemy fields, defends its coast, hunts
+  enemy fleets and subs and bombards the shore; air control adds fighter screens over the
+  army / fleet, bomber runs and gunship raids; on island maps transports drop raiding parties.
+  All of it is profile data (`navy`, `air_ctl`, `drops`, …); older profiles are unchanged.
+- `ai-tune water` lists each map's sea lanes; `ai-tune eval` counts naval battles
+  (ship-vs-ship kills) and Phase 80 operations, `--trace TICKS` prints a per-side timeline.
+- Held-out (200 games, 6 water + 4 land maps): hard 108 – 65 – 27 vs hard52 (60.8 % score,
+  62.4 % of decisive games); hard vs hard has naval battles in 14 of 60 water-map games.
+
+```sh
+cargo run --release -- ai-tune water --maps SCMP_008,SCMP_011,X1MP_003
+cargo run --release -- ai-tune eval hard hard52 --maps SCMP_008,SCMP_011,SCMP_029,SCMP_035,X1MP_003,X1MP_012 \
+  --seeds 301-310 --factions uef:uef,aeon:aeon,cybran:cybran,seraphim:seraphim --threads 16
+cargo run --release -- ai-tune eval hard hard52 --maps SCMP_020 --seeds 1 --factions uef:uef --trace 3000
+```
+
+## Step 102 — random map generator
+
+- `farust mapgen` writes a complete FA map folder (`.scmap` v2.60 with heightmap, water, splat
+  masks, normal map, preview and reclaimable props, plus scenario / save / script Lua) from a seed,
+  size (5/10/20 km), 2–8 players and a style (`land`, `lakes`, `islands`, `mountains`). Integer-only
+  math: the same id gives the same bytes on every platform and thread count.
+- Spawns are symmetric (dihedral symmetry about the centre, exact for 2 and 4 players), every
+  spawn sees the same resources, and every spawn / resource is reachable (land, or amphibious +
+  naval on islands) — checked on the sim's own pathing grids.
+- The map id encodes the spec (`RMG1_S42_10KM_4P_LAND_W2_R1_T2`): lobby peers without the map
+  regenerate it from the seed and verify the content hash instead of downloading it (fallback:
+  the normal map transfer). SKIRMISH has a RANDOM MAP block (seed, size, players, style, GENERATE).
+- `farust mapgen-check` is the exit harness: generation, `map-lint`, per-spawn fairness and
+  hard-vs-hard AI games with a desync re-run on 100 seeds × 3 sizes.
+
+```sh
+cargo run --release -- mapgen --seed 42 --size 10 --players 4 --style lakes
+cargo run --release -- skirmish RMG1_S42_10KM_4P_LAKES_W2_R1_T2
+cargo run --release -- mapgen-check --seeds 1-100 --sizes 5,10,20 --threads 10 --json target/mapgen-check.json
+```
+
+## Step 82 — adaptive difficulty
+
+- `adaptive` (menu / `--ai adaptive`) measures both sides every 30 s — income, army value,
+  damage trade, extractors, tech, APM — and moves a level 0..1000 with a rate-limited PI
+  controller; the level interpolates every AI profile knob from a soft floor
+  (`data/ai/adaptive-floor.profile`) through `normal` (500) to the tuned `hard` (1000). No
+  resource cheats; the F12 overlay and `ai-tune eval --trace` show the level and the lead.
+- Human stand-ins for testing are profile data: `standin-weak` (slow, idle factories, blind
+  small waves) and `standin-strong` (hard's macro at human speed).
+- Held-out (216 games each, 6 maps × 18 seeds × both sides): weak scores 49.5 % against
+  adaptive (49.2 % of decisive games, 40 % draws), strong 54.4 % (54.6 % of decisive); the
+  same weak loses 1 – 215 to normal and the same strong beats normal 77 %.
+
+```sh
+cargo run --release -- ai-tune eval adaptive standin-weak --maps SCMP_003,SCMP_004,SCMP_006,SCMP_007,SCMP_010,SCMP_016 \
+  --seeds 501-509,601-609 --factions uef:uef,aeon:aeon,cybran:cybran,seraphim:seraphim --threads 16
+cargo run --release -- ai-tune eval adaptive standin-strong --maps SCMP_003 --seeds 601 --factions cybran:cybran --trace 1800
+```
+
+## Step 96 — updates, patch notes & legacy replays
+
+```bash
+# A replay recorded under older sim rules: this build refuses to mis-play it and points here.
+cargo run --release -- legacy which old.farust-replay
+# Fetch the archived build of its rules version (release asset), or build that commit
+# locally from this git checkout (dev fallback, cargo -j4), then verify / watch with it.
+cargo run --release -- legacy verify tests/fixtures/replays/rules14_scmp001.farust-replay --build-from-source
+cargo run --release -- legacy play old.farust-replay --build-from-source
+cargo run --release -- legacy list            # cached archived builds per rules version
+cargo run --release -- update-check --force   # one GET to the GitHub releases API
+```
+
+The update check is **off** by default (first-run wizard / Options → Interface → Check for
+Updates); when on, the menu asks GitHub at most once a day and sends nothing but the request.
+The PATCH NOTES screen shows `docs/CHANGELOG.md` and the newest release's notes.
+
+## Step 86 — Steam (optional `steam` build feature)
+
+Steam lobbies, friend invites, rich presence and the Steam Datagram Relay, so friends play
+without open ports or a rendezvous server. **Off by default** — default builds and CI
+artifacts contain no Steam code. Details: [docs/STEAM.md](docs/STEAM.md).
+
+```sh
+cargo build --release --features steam      # libsteam_api is copied next to the binary
+./target/release/farust                     # MULTIPLAYER -> STEAM: host / join / invite
+./target/release/farust steam-smoke --public
+```
+
+- farust uses Valve's public test **App ID 480 ("Spacewar")**: friends see you playing
+  *Spacewar*, **everyone needs the Steam client running and logged in**, and accepting an
+  invite needs farust already running. 480 is shared with every Steamworks developer, so
+  lobby lists are filtered by farust's lobby metadata and protocol version. 480 is not for
+  store releases; a real App ID goes into Options → Network → Steam App ID
+  (`steam_app_id`, `FARUST_STEAM_APP_ID`; `0` = off).
+- The farust lobby and lockstep protocols run unchanged through an SDR tunnel (no protocol
+  change; the same hashes as direct TCP).
+- **Licensing:** a binary built with `--features steam` links Valve's proprietary
+  `libsteam_api`. Building it for yourself is fine; *distributing* such a binary needs a GPL
+  linking exception from the copyright holder — a proposed text is in
+  [docs/STEAM.md](docs/STEAM.md#licensing--read-before-distributing-a-steam-build) (not in
+  effect).
+
+## Step 95 — stability soak & hardening
+
+- `farust fuzz-net` fuzzes every decoder that reads network or file input (lockstep
+  handshake / turns / bundles / mod sync / rejoin / migration / frames, UDP datagrams and the
+  reliable channel state machine, rendezvous messages of all 59 ids + frames + profiles + a
+  live server session, lobby messages, replays, saves, map / mod bundles, desync dumps, the
+  vault index, chat, mod versions, `settings.ini`, and hostile commands against a live world).
+  In-tree and seeded: mutation, truncation, length-field inflation, splicing, tag swaps and
+  structure-aware generators; panics are minimized, outsized allocations and unstable round
+  trips are failures.
+- `farust soak --hours 8` loops AI 4v4 matches on the eight-spot FA maps (replay + save
+  round trip and reload), 4-player loopback matches with a forced disconnect / rejoin, and
+  seek-heavy replay playback, sampling RSS / open files / threads every minute into
+  `target/soak/soak-*.csv`; it fails on a crash or > 5 % RSS drift after the warm-up.
+- Truncated or corrupted saves, replays, packs, dumps and indexes load with an error message;
+  zip entries, frames and record files are size-capped and read without trusting declared
+  sizes.
+
+```sh
+cargo run --release -- fuzz-net --cases 10M --threads 8
+cargo run --release -- fuzz-net --decoder rv.server,sim.commands --cases 100k
+cargo run --release -- soak --hours 8
+```
+
+## Step 104 — challenges & achievements
+
+- Main menu → CHALLENGES: 15 hand-made scenarios (timed defence, eco races, build orders,
+  kiting, target priority, Overcharge, air defence / strike, reclaim, naval, experimentals)
+  across the four factions, each with bronze / silver / gold thresholds shown before (list),
+  during (HUD tracker) and after (result screen) play; best medals per profile. WATCH
+  SOLUTION plays the challenge's scripted gold solution.
+- 37 local achievements (challenges, campaign, skirmish, multiplayer, lifetime stats), counted
+  live and recomputable from replays; ids map 1:1 to Steam achievement names (`ACH_<ID>`).
+
+```sh
+cargo run --release -- challenge list
+cargo run --release -- challenge suite --threads 4          # every scripted solution → gold
+cargo run --release -- achievements recompute REPLAY... --compare
+cargo run --release -- menu --screen challenges --snapshot /tmp/challenges.png
+```
+
+## License
+
+FARust is free software under the GNU General Public License v3.0 or later (see `LICENSE`).
+It contains no Forged Alliance assets; an installed copy of the game is required and is only read.
+The optional `steam` build feature links the proprietary Steamworks SDK; see
+[docs/STEAM.md](docs/STEAM.md) before distributing such a build.

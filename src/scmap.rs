@@ -51,29 +51,84 @@ impl Default for ScMapLighting {
     }
 }
 
-/// Water shader parameters parsed from `.scmap`.
-#[derive(Debug, Clone)]
+/// Water shader parameters parsed from `.scmap` (the v2.60 `WaterShaderProperties` block:
+/// 20 floats, cubemap + ramp paths, 4 normal repeats and 4 wave layers).
+#[derive(Debug, Clone, PartialEq)]
 #[allow(dead_code)]
 pub struct ScMapWaterParams {
     pub surface_color: [f32; 3],
     pub color_lerp: [f32; 2],
+    /// Phase 76: screen-space refraction distortion (`RefractionScale`).
+    pub refraction_scale: f32,
     pub fresnel_bias: f32,
     pub fresnel_power: f32,
+    /// Phase 76: weight of the planar (unit) reflection and the sky cubemap reflection.
+    pub unit_reflection: f32,
+    pub sky_reflection: f32,
+    /// Phase 76: sun glint (`SunShininess`, `SunStrength`, `SunDirection`, `SunColor`,
+    /// `SunReflection`, `SunGlow`).
+    pub sun_shininess: f32,
+    pub sun_strength: f32,
+    pub sun_direction: [f32; 3],
+    pub sun_color: [f32; 3],
+    pub sun_reflection: f32,
+    pub sun_glow: f32,
     pub water_cubemap: String,
     pub water_ramp: String,
+    /// Phase 76: world-space UV scale of each wave normal layer.
+    pub normal_repeats: [f32; 4],
+    /// Phase 76: UV scroll (per second) of each wave normal layer.
+    pub wave_movements: [[f32; 2]; 4],
     pub wave_textures: Vec<String>,
 }
 
 impl Default for ScMapWaterParams {
     fn default() -> Self {
+        // FA's editor defaults (`WaterShaderProperties` of a new map).
         Self {
-            surface_color: [0.06, 0.09, 0.12],
-            color_lerp: [0.25, 0.05],
-            fresnel_bias: 0.06,
-            fresnel_power: 1.8,
+            surface_color: [0.0, 0.7, 1.5],
+            color_lerp: [0.064, 0.119],
+            refraction_scale: 0.375,
+            fresnel_bias: 0.15,
+            fresnel_power: 1.5,
+            unit_reflection: 0.5,
+            sky_reflection: 1.5,
+            sun_shininess: 50.0,
+            sun_strength: 10.0,
+            sun_direction: [0.09954818, -0.9626309, 0.2518569],
+            sun_color: [0.8, 0.7, 0.5],
+            sun_reflection: 5.0,
+            sun_glow: 0.1,
             water_cubemap: String::new(),
             water_ramp: String::new(),
+            normal_repeats: [0.0009, 0.009, 0.05, 0.5],
+            wave_movements: [[0.5, -0.95], [0.05, -0.095], [0.01, 0.03], [0.0005, 0.0009]],
             wave_textures: Vec::new(),
+        }
+    }
+}
+
+impl ScMapWaterParams {
+    /// Parameters from the 20 shader floats (`wf`), with non-finite values replaced by defaults.
+    fn from_floats(wf: &[f32; 20]) -> Self {
+        let d = Self::default();
+        let f = |v: f32, dv: f32| if v.is_finite() { v } else { dv };
+        let v3 = |i: usize, dv: [f32; 3]| [f(wf[i], dv[0]), f(wf[i + 1], dv[1]), f(wf[i + 2], dv[2])];
+        Self {
+            surface_color: v3(0, d.surface_color),
+            color_lerp: [f(wf[3], d.color_lerp[0]), f(wf[4], d.color_lerp[1])],
+            refraction_scale: f(wf[5], d.refraction_scale),
+            fresnel_bias: f(wf[6], 0.06),
+            fresnel_power: if wf[7].is_finite() && wf[7] > 0.0 { wf[7] } else { 1.8 },
+            unit_reflection: f(wf[8], d.unit_reflection),
+            sky_reflection: f(wf[9], d.sky_reflection),
+            sun_shininess: f(wf[10], d.sun_shininess),
+            sun_strength: f(wf[11], d.sun_strength),
+            sun_direction: v3(12, d.sun_direction),
+            sun_color: v3(15, d.sun_color),
+            sun_reflection: f(wf[18], d.sun_reflection),
+            sun_glow: f(wf[19], d.sun_glow),
+            ..d
         }
     }
 }
@@ -184,9 +239,10 @@ impl<'a> Reader<'a> {
     }
 
     fn read_bytes(&mut self, len: usize) -> Result<&'a [u8], String> {
-        let end = self.pos.checked_add(len).ok_or_else(|| {
-            format!("offset overflow at byte {}: requested {} bytes", self.pos, len)
-        })?;
+        let end = self
+            .pos
+            .checked_add(len)
+            .ok_or_else(|| format!("offset overflow at byte {}: requested {} bytes", self.pos, len))?;
         if end > self.data.len() {
             return Err(format!(
                 "unexpected EOF at byte {}: needed {} bytes, {} remaining",
@@ -238,9 +294,10 @@ impl<'a> Reader<'a> {
 
     fn read_cstr_raw(&mut self) -> Result<(String, Vec<u8>), String> {
         let rest = &self.data[self.pos..];
-        let rel_end = rest.iter().position(|&b| b == 0).ok_or_else(|| {
-            format!("unterminated string starting at byte {}", self.pos)
-        })?;
+        let rel_end = rest
+            .iter()
+            .position(|&b| b == 0)
+            .ok_or_else(|| format!("unterminated string starting at byte {}", self.pos))?;
         let bytes = &rest[..rel_end];
         self.pos += rel_end + 1;
         Ok((decode_cstr_bytes(bytes), bytes.to_vec()))
@@ -269,11 +326,16 @@ fn parse_terrain_textures(tail: &[u8], hm_w: u32, hm_h: u32) -> Option<TerrainTe
     let water_cubemap = r.read_cstr().ok()?;
     let water_ramp = r.read_cstr().ok()?;
     // 4 wave normal repeats
-    r.skip(16).ok()?;
+    let mut normal_repeats = [0.0_f32; 4];
+    for slot in &mut normal_repeats {
+        *slot = r.read_f32().ok()?;
+    }
     // 4 wave layers (vec2 movement + texture path)
     let mut wave_textures = Vec::with_capacity(4);
-    for _ in 0..4 {
-        r.skip(8).ok()?;
+    let mut wave_movements = [[0.0_f32; 2]; 4];
+    for mv in &mut wave_movements {
+        mv[0] = r.read_f32().ok()?;
+        mv[1] = r.read_f32().ok()?;
         wave_textures.push(r.read_cstr().ok()?);
     }
     let wave_gen_count = usize::try_from(r.read_u32().ok()?).ok()?;
@@ -384,14 +446,20 @@ fn parse_terrain_textures(tail: &[u8], hm_w: u32, hm_h: u32) -> Option<TerrainTe
         None => (Vec::new(), None),
     };
 
+    let defaults = ScMapWaterParams::default();
+    let finite_or = |v: f32, d: f32| if v.is_finite() { v } else { d };
     let water_params = ScMapWaterParams {
-        surface_color: [wf[0], wf[1], wf[2]],
-        color_lerp: [wf[3], wf[4]],
-        fresnel_bias: if wf[6].is_finite() { wf[6] } else { 0.06 },
-        fresnel_power: if wf[7].is_finite() && wf[7] > 0.0 { wf[7] } else { 1.8 },
         water_cubemap,
         water_ramp,
+        normal_repeats: std::array::from_fn(|i| finite_or(normal_repeats[i], defaults.normal_repeats[i])),
+        wave_movements: std::array::from_fn(|i| {
+            [
+                finite_or(wave_movements[i][0], defaults.wave_movements[i][0]),
+                finite_or(wave_movements[i][1], defaults.wave_movements[i][1]),
+            ]
+        }),
         wave_textures,
+        ..ScMapWaterParams::from_floats(&wf)
     };
 
     Some(TerrainTextures {
@@ -408,11 +476,7 @@ fn parse_terrain_textures(tail: &[u8], hm_w: u32, hm_h: u32) -> Option<TerrainTe
     })
 }
 
-fn parse_props_tail(
-    r: &mut Reader<'_>,
-    hm_w: u32,
-    hm_h: u32,
-) -> Option<(Vec<ScMapProp>, (usize, usize))> {
+fn parse_props_tail(r: &mut Reader<'_>, hm_w: u32, hm_h: u32) -> Option<(Vec<ScMapProp>, (usize, usize))> {
     // Unknown v60 u32 (usually 1) + watermap DDS length/payload
     r.skip(4).ok()?;
     let wmap_len = usize::try_from(r.read_u32().ok()?).ok()?;
@@ -420,9 +484,7 @@ fn parse_props_tail(
 
     // Half-res water foam/flatness/depthbias + full-res terrain-type bytes
     let half = ((hm_w as usize) / 2).checked_mul((hm_h as usize) / 2)?;
-    let terrain_masks_len = half
-        .checked_mul(3)?
-        .checked_add((hm_w as usize).checked_mul(hm_h as usize)?)?;
+    let terrain_masks_len = half.checked_mul(3)?.checked_add((hm_w as usize).checked_mul(hm_h as usize)?)?;
     r.skip(terrain_masks_len).ok()?;
 
     // SkyBox + Planets + Cirrus layers (v2.60)
@@ -486,8 +548,8 @@ impl ScMap {
         let unknown3 = r.read_u32()?;
         let unknown4 = r.read_u16()?;
 
-        let preview_dds_len = usize::try_from(r.read_u32()?)
-            .map_err(|_| "preview DDS length exceeds addressable range".to_string())?;
+        let preview_dds_len =
+            usize::try_from(r.read_u32()?).map_err(|_| "preview DDS length exceeds addressable range".to_string())?;
         let preview_dds = r.read_bytes(preview_dds_len)?.to_vec();
 
         let version_minor = r.read_i32()?;
@@ -501,12 +563,8 @@ impl ScMap {
         }
         let height_scale = r.read_f32()?;
 
-        let sample_w = (hm_w as usize)
-            .checked_add(1)
-            .ok_or_else(|| format!("heightmap width overflow: {}", hm_w))?;
-        let sample_h = (hm_h as usize)
-            .checked_add(1)
-            .ok_or_else(|| format!("heightmap height overflow: {}", hm_h))?;
+        let sample_w = (hm_w as usize).checked_add(1).ok_or_else(|| format!("heightmap width overflow: {}", hm_w))?;
+        let sample_h = (hm_h as usize).checked_add(1).ok_or_else(|| format!("heightmap height overflow: {}", hm_h))?;
         let sample_count = sample_w
             .checked_mul(sample_h)
             .ok_or_else(|| format!("heightmap dimensions overflow: {}x{}", hm_w, hm_h))?;
@@ -516,7 +574,7 @@ impl ScMap {
 
         let hm_bytes = r.read_bytes(hm_byte_len)?;
         let mut heightmap = Vec::with_capacity(sample_count);
-        for chunk in hm_bytes.chunks_exact(2) {
+        for chunk in hm_bytes.as_chunks::<2>().0 {
             heightmap.push(u16::from_le_bytes([chunk[0], chunk[1]]));
         }
 
@@ -528,8 +586,8 @@ impl ScMap {
 
         let mut cubemaps_raw = Vec::new();
         let cubemaps = if version_minor >= 60 {
-            let count = usize::try_from(r.read_u32()?)
-                .map_err(|_| "cubemap count exceeds addressable range".to_string())?;
+            let count =
+                usize::try_from(r.read_u32()?).map_err(|_| "cubemap count exceeds addressable range".to_string())?;
             // Cap preallocation by remaining bytes (each pair needs at least two null bytes) to avoid OOM on corrupt headers.
             let mut pairs = Vec::with_capacity(count.min(r.remaining() / 2));
             for _ in 0..count {
@@ -584,12 +642,7 @@ impl ScMap {
             sky_cubemap_path,
             cubemaps,
             lighting,
-            water: WaterInfo {
-                has_water,
-                elevation,
-                elevation_deep,
-                elevation_abyss,
-            },
+            water: WaterInfo { has_water, elevation, elevation_deep, elevation_abyss },
             terrain_textures,
             unknown1,
             unknown2,
@@ -645,11 +698,8 @@ impl ScMap {
         if self.version_minor >= 60 {
             out.extend_from_slice(&(self.cubemaps.len() as u32).to_le_bytes());
             for (i, (name, path)) in self.cubemaps.iter().enumerate() {
-                let (nr, pr) = self
-                    .cubemaps_raw
-                    .get(i)
-                    .map(|(a, b)| (a.as_slice(), b.as_slice()))
-                    .unwrap_or((&[], &[]));
+                let (nr, pr) =
+                    self.cubemaps_raw.get(i).map(|(a, b)| (a.as_slice(), b.as_slice())).unwrap_or((&[], &[]));
                 cstr(&mut out, nr, name);
                 cstr(&mut out, pr, path);
             }
@@ -657,14 +707,28 @@ impl ScMap {
         let l = &self.lighting;
         let lf = [
             l.lighting_multiplier,
-            l.sun_direction[0], l.sun_direction[1], l.sun_direction[2],
-            l.sun_ambience[0], l.sun_ambience[1], l.sun_ambience[2],
-            l.sun_color[0], l.sun_color[1], l.sun_color[2],
-            l.shadow_fill_color[0], l.shadow_fill_color[1], l.shadow_fill_color[2],
-            l.specular_color[0], l.specular_color[1], l.specular_color[2], l.specular_color[3],
+            l.sun_direction[0],
+            l.sun_direction[1],
+            l.sun_direction[2],
+            l.sun_ambience[0],
+            l.sun_ambience[1],
+            l.sun_ambience[2],
+            l.sun_color[0],
+            l.sun_color[1],
+            l.sun_color[2],
+            l.shadow_fill_color[0],
+            l.shadow_fill_color[1],
+            l.shadow_fill_color[2],
+            l.specular_color[0],
+            l.specular_color[1],
+            l.specular_color[2],
+            l.specular_color[3],
             l.bloom,
-            l.fog_color[0], l.fog_color[1], l.fog_color[2],
-            l.fog_start, l.fog_end,
+            l.fog_color[0],
+            l.fog_color[1],
+            l.fog_color[2],
+            l.fog_start,
+            l.fog_end,
         ];
         for v in lf {
             out.extend_from_slice(&v.to_le_bytes());
@@ -685,11 +749,21 @@ impl ScMap {
                 out.extend_from_slice(p.blueprint_path.as_bytes());
                 out.push(0);
                 let vals = [
-                    p.position[0], p.position[1], p.position[2],
-                    p.rot_x[0], p.rot_x[1], p.rot_x[2],
-                    p.rot_y[0], p.rot_y[1], p.rot_y[2],
-                    p.rot_z[0], p.rot_z[1], p.rot_z[2],
-                    p.scale[0], p.scale[1], p.scale[2],
+                    p.position[0],
+                    p.position[1],
+                    p.position[2],
+                    p.rot_x[0],
+                    p.rot_x[1],
+                    p.rot_x[2],
+                    p.rot_y[0],
+                    p.rot_y[1],
+                    p.rot_y[2],
+                    p.rot_z[0],
+                    p.rot_z[1],
+                    p.rot_z[2],
+                    p.scale[0],
+                    p.scale[1],
+                    p.scale[2],
                 ];
                 for v in vals {
                     out.extend_from_slice(&v.to_le_bytes());
@@ -846,8 +920,7 @@ impl ScMap {
 
     /// Reads and parses a `.scmap` file from disk.
     pub fn parse_file(path: &Path) -> Result<ScMap, String> {
-        let data = fs::read(path)
-            .map_err(|e| format!("failed to read '{}': {}", path.display(), e))?;
+        let data = fs::read(path).map_err(|e| format!("failed to read '{}': {}", path.display(), e))?;
         Self::parse(&data)
     }
 
@@ -859,12 +932,8 @@ impl ScMap {
             return None;
         }
         let stride = (self.heightmap_width as usize).checked_add(1)?;
-        let idx = (z as usize)
-            .checked_mul(stride)?
-            .checked_add(x as usize)?;
-        self.heightmap
-            .get(idx)
-            .map(|&sample| sample as f32 * self.height_scale)
+        let idx = (z as usize).checked_mul(stride)?.checked_add(x as usize)?;
+        self.heightmap.get(idx).map(|&sample| sample as f32 * self.height_scale)
     }
 
     /// Returns `(min, max, avg)` height in world units, or `(0.0, 0.0, 0.0)` if empty.
@@ -882,8 +951,7 @@ impl ScMap {
             max_h = max_h.max(h);
             sum += u64::from(sample);
         }
-        let avg_h =
-            ((sum as f64 / self.heightmap.len() as f64) * self.height_scale as f64) as f32;
+        let avg_h = ((sum as f64 / self.heightmap.len() as f64) * self.height_scale as f64) as f32;
         (min_h, max_h, avg_h)
     }
 }
@@ -983,16 +1051,8 @@ mod tests {
             terrain_shader: b"TTerrain",
             background_path: b"/textures/environment/default_background.dds",
             sky_cubemap_path: b"/textures/environment/default_sky.dds",
-            cubemaps: &[
-                (b"default", b"/env/default.dds"),
-                (b"water", b"/env/water.dds"),
-            ],
-            water: WaterInfo {
-                has_water: true,
-                elevation: 17.5,
-                elevation_deep: 15.0,
-                elevation_abyss: 5.0,
-            },
+            cubemaps: &[(b"default", b"/env/default.dds"), (b"water", b"/env/water.dds")],
+            water: WaterInfo { has_water: true, elevation: 17.5, elevation_deep: 15.0, elevation_abyss: 5.0 },
         };
         build_synthetic_scmap(&spec)
     }
@@ -1024,14 +1084,8 @@ mod tests {
         assert_eq!(map.height_stats(), (5.0, 45.0, 25.0));
 
         assert_eq!(map.terrain_shader, "TTerrain");
-        assert_eq!(
-            map.background_path,
-            "/textures/environment/default_background.dds"
-        );
-        assert_eq!(
-            map.sky_cubemap_path,
-            "/textures/environment/default_sky.dds"
-        );
+        assert_eq!(map.background_path, "/textures/environment/default_background.dds");
+        assert_eq!(map.sky_cubemap_path, "/textures/environment/default_sky.dds");
         assert_eq!(
             map.cubemaps,
             vec![
@@ -1065,12 +1119,7 @@ mod tests {
                 background_path: b"/env/bg.dds",
                 sky_cubemap_path: b"/env/sky.dds",
                 cubemaps: &[],
-                water: WaterInfo {
-                    has_water: false,
-                    elevation: 0.0,
-                    elevation_deep: 0.0,
-                    elevation_abyss: 0.0,
-                },
+                water: WaterInfo { has_water: false, elevation: 0.0, elevation_deep: 0.0, elevation_abyss: 0.0 },
             };
             let bytes = build_synthetic_scmap(&spec);
             let map = ScMap::parse(&bytes).expect("older minor version should parse");
@@ -1096,11 +1145,7 @@ mod tests {
     fn rejects_all_truncated_prefixes() {
         let bytes = valid_v2_60_bytes();
         for len in 0..bytes.len() {
-            assert!(
-                ScMap::parse(&bytes[..len]).is_err(),
-                "truncated buffer of length {} unexpectedly succeeded",
-                len
-            );
+            assert!(ScMap::parse(&bytes[..len]).is_err(), "truncated buffer of length {} unexpectedly succeeded", len);
         }
     }
 
@@ -1126,12 +1171,7 @@ mod tests {
             background_path: b"B",
             sky_cubemap_path: b"K",
             cubemaps: &[],
-            water: WaterInfo {
-                has_water: false,
-                elevation: 0.0,
-                elevation_deep: 0.0,
-                elevation_abyss: 0.0,
-            },
+            water: WaterInfo { has_water: false, elevation: 0.0, elevation_deep: 0.0, elevation_abyss: 0.0 },
         });
         assert!(ScMap::parse(&zero_w).is_err());
     }
@@ -1176,12 +1216,7 @@ mod tests {
             background_path: b"bg",
             sky_cubemap_path: b"sky",
             cubemaps: &[],
-            water: WaterInfo {
-                has_water: false,
-                elevation: 0.0,
-                elevation_deep: 0.0,
-                elevation_abyss: 0.0,
-            },
+            water: WaterInfo { has_water: false, elevation: 0.0, elevation_deep: 0.0, elevation_abyss: 0.0 },
         };
         let bytes = build_synthetic_scmap(&spec);
         let map = ScMap::parse(&bytes).expect("latin1 string should decode");
@@ -1205,14 +1240,17 @@ mod tests {
             sky_cubemap_path: String::new(),
             cubemaps: Vec::new(),
             lighting: ScMapLighting::default(),
-            water: WaterInfo {
-                has_water: false,
-                elevation: 0.0,
-                elevation_deep: 0.0,
-                elevation_abyss: 0.0,
-            },
-            unknown1: 0, unknown2: 0, unknown3: 0, unknown4: 0, post_heightmap_byte: 0,
-            shader_raw: Vec::new(), background_raw: Vec::new(), sky_raw: Vec::new(), cubemaps_raw: Vec::new(), tail_bytes: Vec::new(),
+            water: WaterInfo { has_water: false, elevation: 0.0, elevation_deep: 0.0, elevation_abyss: 0.0 },
+            unknown1: 0,
+            unknown2: 0,
+            unknown3: 0,
+            unknown4: 0,
+            post_heightmap_byte: 0,
+            shader_raw: Vec::new(),
+            background_raw: Vec::new(),
+            sky_raw: Vec::new(),
+            cubemaps_raw: Vec::new(),
+            tail_bytes: Vec::new(),
             terrain_textures: None,
         };
         assert_eq!(map.height_stats(), (0.0, 0.0, 0.0));

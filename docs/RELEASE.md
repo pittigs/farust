@@ -6,14 +6,12 @@ same archive for the host (or a given `--target`).
 
 ## Decisions only the maintainer can make
 
-- [ ] **License.** The repository has no `LICENSE` yet. Pick one, add `LICENSE`, set
-      `license = "…"` in `Cargo.toml` and `<project_license>` in
-      `packaging/linux/org.farust.Farust.metainfo.xml`. Packaging copies `LICENSE`
-      automatically once it exists.
+- [x] **License.** GPL-3.0-or-later (`LICENSE`, `license` in `Cargo.toml`,
+      `<project_license>` in the metainfo); packaging ships `LICENSE`.
 - [ ] **App id / names.** `org.farust.Farust` is a placeholder id used by the desktop
       file, AppStream metadata and Flatpak manifest; change it if you own a domain or
       GitHub org, and add a `<url type="homepage">` to the metainfo (AppStream warns without one).
-- [ ] **Remote + CI.** Push the branch to a GitHub repository; CI (`ci.yml`) runs on push.
+- [x] **Remote + CI.** `roadmap-28-57` is pushed to `github.com/pittigs/farust`; CI (`ci.yml`) runs on push.
 - [ ] **Steam (Phase 46)** stays out of 1.0 until a Steam App ID exists.
 
 ## Before tagging
@@ -30,6 +28,8 @@ same archive for the host (or a given `--target`).
       and `PROTOCOL_VERSION` bumped).
 - [ ] Campaign: `farust mission missions/x1ca_001.farust-mission --human-ai hard` →
       `Victory(0)`, all six primary objectives complete.
+- [ ] Campaign shell: `farust campaign --op X1CA_001 --human-ai hard --progress /tmp/p.ini`
+      → briefing → `Victory(0)` → debrief, `/tmp/p.ini` records `completed`.
 - [ ] Reconnect: kill a client mid-match and `join … --rejoin N`; the final hash equals
       an uninterrupted run (Phase 45).
 - [ ] Mod sync: host with `--mod examples/mods/heavy_strikers`, client without it;
@@ -37,7 +37,7 @@ same archive for the host (or a given `--target`).
 - [ ] Performance: `farust bench-render SCMP_001 --units 10000` p50 ≤ 16.6 ms on the
       reference GPU; `farust bench-scale` ≥ 60 ticks/s at 10k units.
 - [ ] Crash reporter: `farust crash-test` writes `<data>/crashes/…/crash.txt`.
-- [ ] Clippy backlog: decide whether 1.0 ships with the pre-existing warnings
+- [x] Clippy backlog cleared (Phase 58): CI runs clippy with `-D warnings` and `cargo fmt --check`
       (CI reports them without failing) or clears them and adds `-D warnings`.
 - [ ] README "getting started" reviewed; `FIRST-RUN.txt` in the archive is accurate.
 

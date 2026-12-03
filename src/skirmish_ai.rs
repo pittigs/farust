@@ -22,25 +22,39 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::str::FromStr;
 
+pub mod adaptive;
+mod air;
+mod fields;
+mod navy;
+mod salvage;
+mod strategic;
+pub use navy::sea_report;
+
 use crate::ai_build::{self, FactoryStep, Step, StepCounts};
 use crate::ai_legacy::LegacyAi;
 use crate::ai_threat::{self, Power, Reach, ThreatMap, VIS_RADAR, VIS_SIGHT};
 use crate::flowfield::NavDomain;
 use crate::pathfinding::PathGrid;
-use crate::sim::SCALE;
+use crate::sim::{SCALE, TICK_HZ};
 use crate::skirmish::{
-    ArmyId, Command, Faction, OVERCHARGE_ENERGY_COST, OVERCHARGE_RANGE, Role, Skirmish, Unit, UnitId, UnitOrder,
-    UnitType, isqrt,
+    AdjAffect, ArmyId, Command, Faction, OVERCHARGE_ENERGY_COST, OVERCHARGE_RANGE, Role, Skirmish, Unit, UnitId,
+    UnitOrder, UnitType, VictoryCondition, isqrt,
 };
 
 /// One world unit in milli-units.
 const U: i64 = SCALE;
 const DEFEND_RADIUS: i64 = 70 * U;
 const GATHER_DIST: i64 = 28 * U;
+/// Phase 68: land-only units an island-map AI still builds as base guards (no amphibious type yet).
+const ISLAND_LAND_GUARDS: usize = 12;
+/// Phase 68: how close to an enemy start land units must get for the map not to count as water-locked.
+const ISLAND_REACH: i64 = 48 * U;
+/// Phase 68: ticks without progress toward an attack target before it counts as unreachable.
+const STALL_TICKS: u64 = 1_200;
 const ACU_LEASH: i64 = 60 * U;
 const ACU_MEX_RANGE: i64 = 60 * U;
 /// Number of [`Role`] codes (`Role::code` is 0..ROLES).
-const ROLES: usize = 22;
+const ROLES: usize = 23;
 /// Raids start after 4 minutes of game time.
 const RAID_START: u64 = 2_400;
 /// Air units at least this fast (milli per tick) are used for strikes, otherwise kept home.
@@ -65,16 +79,18 @@ pub enum Difficulty {
     Adaptive,
     /// Phase 52: the Phase 19 `hard` profile, frozen as an arena benchmark (`hard19`).
     Hard19,
+    /// Phase 79: the hand-written Phase 52 `hard` profile, frozen as the benchmark the
+    /// self-play tuned `hard` ([`HARD_PROFILE`]) is measured against (`hard52`).
+    Hard52,
+    /// Phase 82 human stand-ins (benchmarks for `adaptive`, not in the menu): a beginner and a
+    /// good player, as profile data ([`STANDIN_WEAK`], [`STANDIN_STRONG`]).
+    StandinWeak,
+    StandinStrong,
 }
 
 impl Difficulty {
-    pub const ALL: [Difficulty; 5] = [
-        Difficulty::Easy,
-        Difficulty::Normal,
-        Difficulty::Hard,
-        Difficulty::Adaptive,
-        Difficulty::Legacy,
-    ];
+    pub const ALL: [Difficulty; 5] =
+        [Difficulty::Easy, Difficulty::Normal, Difficulty::Hard, Difficulty::Adaptive, Difficulty::Legacy];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -84,6 +100,9 @@ impl Difficulty {
             Difficulty::Hard => "hard",
             Difficulty::Adaptive => "adaptive",
             Difficulty::Hard19 => "hard19",
+            Difficulty::Hard52 => "hard52",
+            Difficulty::StandinWeak => "standin-weak",
+            Difficulty::StandinStrong => "standin-strong",
         }
     }
 
@@ -93,9 +112,14 @@ impl Difficulty {
             Difficulty::Legacy => "original Phase 6-12 scripted AI",
             Difficulty::Easy => "slow decisions, loose opening, fixed waves, no micro",
             Difficulty::Normal => "faction openings, threat-map targeting, scouting, retreats",
-            Difficulty::Hard => "fast APM, tight queued openings, raids, overcharge & focus-fire micro",
-            Difficulty::Adaptive => "normal that plays harder while losing and softer while winning",
+            Difficulty::Hard => {
+                "self-play tuned: fast APM, tight queued openings, raids, overcharge & focus-fire micro"
+            }
+            Difficulty::Adaptive => "tracks how you play and keeps the match close (soft to hard)",
             Difficulty::Hard19 => "the Phase 19 hard AI, kept as a benchmark",
+            Difficulty::Hard52 => "the hand-written Phase 52 hard AI, kept as a benchmark",
+            Difficulty::StandinWeak => "human stand-in: a beginner (slow, idle factories, small waves)",
+            Difficulty::StandinStrong => "human stand-in: a good player (hard macro at human APM)",
         }
     }
 }
@@ -112,13 +136,14 @@ impl FromStr for Difficulty {
         match s.trim().to_ascii_lowercase().as_str() {
             "legacy" | "old" => Ok(Difficulty::Legacy),
             "hard19" => Ok(Difficulty::Hard19),
+            "hard52" => Ok(Difficulty::Hard52),
+            "standin-weak" | "weak" => Ok(Difficulty::StandinWeak),
+            "standin-strong" | "strong" => Ok(Difficulty::StandinStrong),
             "easy" => Ok(Difficulty::Easy),
             "normal" | "medium" => Ok(Difficulty::Normal),
             "hard" => Ok(Difficulty::Hard),
             "adaptive" | "auto" => Ok(Difficulty::Adaptive),
-            other => Err(format!(
-                "unknown AI difficulty '{other}' (easy, normal, hard, adaptive, legacy)"
-            )),
+            other => Err(format!("unknown AI difficulty '{other}' (easy, normal, hard, adaptive, legacy)")),
         }
     }
 }
@@ -139,7 +164,8 @@ pub enum Personality {
 }
 
 impl Personality {
-    pub const ALL: [Personality; 5] = [Personality::Balanced, Personality::Rush, Personality::Turtle, Personality::Air, Personality::Tech];
+    pub const ALL: [Personality; 5] =
+        [Personality::Balanced, Personality::Rush, Personality::Turtle, Personality::Air, Personality::Tech];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -173,7 +199,13 @@ impl Personality {
                 guards: 0,
                 ..p
             },
-            Personality::Turtle => Profile { attack_ratio: p.attack_ratio.max(170), min_attack_power: p.min_attack_power * 3, guards: 6, turtle: true, ..p },
+            Personality::Turtle => Profile {
+                attack_ratio: p.attack_ratio.max(170),
+                min_attack_power: p.min_attack_power * 3,
+                guards: 6,
+                turtle: true,
+                ..p
+            },
             Personality::Air => Profile { air_focus: true, air: true, ..p },
             Personality::Tech => Profile { tech_push: true, tech: true, fac_upgrade: true, exp_income: 45, ..p },
         }
@@ -182,7 +214,8 @@ impl Personality {
 
 /// Parses `rush` (every army) or a per-army list `rush,turtle` (cycled to `armies`).
 pub fn parse_personality_list(s: &str, armies: usize) -> Result<Vec<Personality>, String> {
-    let list: Vec<Personality> = s.split(',').filter(|x| !x.trim().is_empty()).map(Personality::parse).collect::<Result<_, _>>()?;
+    let list: Vec<Personality> =
+        s.split(',').filter(|x| !x.trim().is_empty()).map(Personality::parse).collect::<Result<_, _>>()?;
     if list.is_empty() {
         return Err("empty --personality list".into());
     }
@@ -192,8 +225,9 @@ pub fn parse_personality_list(s: &str, armies: usize) -> Result<Vec<Personality>
 /// Phase 52: Elo ladder over arena results `(left, right, winner side)` (draws = ½).
 /// Batch Elo: 40 passes over the games with a shrinking K so the ratings do not depend
 /// on game order; everyone starts at 1500.
-pub fn elo_ratings(games: &[(Difficulty, Difficulty, Option<u8>)]) -> std::collections::BTreeMap<Difficulty, f64> {
-    let mut r: std::collections::BTreeMap<Difficulty, f64> = std::collections::BTreeMap::new();
+/// Phase 79: generic over the player key (difficulties in `ai-arena`, profiles in `ai-tune`).
+pub fn elo_ratings<K: Ord + Copy>(games: &[(K, K, Option<u8>)]) -> std::collections::BTreeMap<K, f64> {
+    let mut r: std::collections::BTreeMap<K, f64> = std::collections::BTreeMap::new();
     for &(a, b, _) in games {
         r.entry(a).or_insert(1500.0);
         r.entry(b).or_insert(1500.0);
@@ -220,11 +254,8 @@ pub fn elo_ratings(games: &[(Difficulty, Difficulty, Option<u8>)]) -> std::colle
 
 /// Parses `hard` (every army) or a per-army list `hard,normal` (cycled to `armies`).
 pub fn parse_difficulty_list(s: &str, armies: usize) -> Result<Vec<Difficulty>, String> {
-    let list: Vec<Difficulty> = s
-        .split(',')
-        .filter(|x| !x.trim().is_empty())
-        .map(str::parse)
-        .collect::<Result<_, _>>()?;
+    let list: Vec<Difficulty> =
+        s.split(',').filter(|x| !x.trim().is_empty()).map(str::parse).collect::<Result<_, _>>()?;
     if list.is_empty() {
         return Err("empty --ai list".into());
     }
@@ -289,6 +320,81 @@ pub struct Profile {
     pub turtle: bool,
     pub air_focus: bool,
     pub exp_income: i64,
+    /// Phase 79 tuner knobs (former constants; the defaults keep every older profile's
+    /// behaviour). Mass income per second for the land factory T1→T2 / T2→T3 upgrades.
+    pub fac_t2_income: i64,
+    pub fac_t3_income: i64,
+    /// Mass income per second for the first air factory (without enemy air seen).
+    pub air_income: i64,
+    /// Mass income per second for T2→T3 extractor upgrades.
+    pub mex_t3_income: i64,
+    /// Tick from which raid groups are formed.
+    pub raid_start: u64,
+    /// Micro: units below this percent of max HP retreat home.
+    pub hurt_pct: i64,
+    /// An attack is broken off for base defence when the raid's power exceeds this percent
+    /// of the home defence.
+    pub defend_urgent: i64,
+    /// Mass income per second for the first point defense (0 = derived: 10 micro, 8 tech, 5).
+    pub pd_income: i64,
+    /// While mass-stalled, plan energy for the construction drain scaled by the share of the
+    /// mass drain income covers (stalled builds draw less energy) instead of the full drain.
+    pub energy_by_mass: bool,
+    /// Phase 80 naval depth ([`navy`]): on maps with a sea lane to the focus enemy, naval
+    /// factories scale with income (one per `naval_fac_income` mass/s, at most
+    /// `max_naval_fac`) and upgrade, fleets mix line ships / anti-air / sub hunters, sortie
+    /// once their power reaches `fleet_power`, hunt enemy fleets and subs and bombard the
+    /// shore; no navy without a sea lane. Off: the Phase 19 navy. `naval_income`: mass/s for
+    /// the first naval factory.
+    pub navy: bool,
+    pub naval_income: i64,
+    pub naval_fac_income: i64,
+    pub max_naval_fac: usize,
+    pub fleet_power: i64,
+    /// Phase 80 air control ([`air`]): fighter screens over the army and fleet, bomber runs
+    /// on single targets, gunship raids on outlying eco, a mixed strike wing. 0 = off (the
+    /// Phase 19 air), 1 = on water maps only (a sea lane to the focus enemy), 2 = everywhere.
+    pub air_ctl: usize,
+    /// Phase 80 transport drops: air transports kept for drops (0 = none) and units per drop.
+    pub drops: usize,
+    pub drop_size: usize,
+    /// Phase 81 experimentals ([`strategic`]): once a T3 engineer exists and mass income
+    /// reaches `exp_income`, build the experimental that suits the map (reach, enemy AA) one
+    /// at a time up to `exp_max` alive, escort each with `exp_escort` army units (anti-air
+    /// first), send it at high-value targets / enemy experimentals and pull it home for
+    /// repairs below `exp_retreat` % health. Off: the Phase 19 experimental (faction table
+    /// type, only while mass floats, part of the army).
+    pub exps: bool,
+    pub exp_max: usize,
+    pub exp_escort: usize,
+    pub exp_retreat: i64,
+    /// Phase 81: T3 engineers kept (beyond `eng_max`) for experimentals, launchers and
+    /// artillery once T3 tech is up; they start and assist strategic builds first.
+    pub strat_eng: usize,
+    /// Phase 81 strategic missiles: launchers from `nuke_income` mass/s (a second at three
+    /// times that), energy planned for loading, targets picked by remembered value and known
+    /// anti-nuke coverage.
+    pub nukes: bool,
+    pub nuke_income: i64,
+    /// Phase 81 anti-nukes (SMD): as soon as an enemy launcher or missile is seen, or from
+    /// tick `smd_tick` once enemy T3 was seen (0 = only on sight), with energy storage to
+    /// keep them loaded.
+    pub smd: bool,
+    pub smd_tick: u64,
+    /// Phase 81 heavy artillery: from `arty_income` mass/s when the enemy base is in range
+    /// of a site near ours; targets the most valuable known structures in range.
+    pub arty: bool,
+    pub arty_income: i64,
+    /// Phase 82 handicaps (human stand-ins and the soft end of `adaptive`): ticks an idle
+    /// factory / engineer / commander waits before it gets new orders (reaction time, idle
+    /// factories; 0 = none) and the most extractors held (0 = no cap).
+    pub idle_delay: u64,
+    pub mex_cap: usize,
+    /// Phase 82: at most this many factories produce at a time (the oldest; 0 = all), so a
+    /// softened adaptive AI does not keep running every factory it built while harder.
+    pub busy_fac: usize,
+    /// Phase 82: units each fixed wave grows by (`wave_units + wave_grow * waves`, at most 30).
+    pub wave_grow: usize,
 }
 
 impl Profile {
@@ -331,6 +437,38 @@ impl Profile {
             turtle: false,
             air_focus: false,
             exp_income: 0,
+            fac_t2_income: 15,
+            fac_t3_income: 35,
+            air_income: 18,
+            mex_t3_income: 40,
+            raid_start: RAID_START,
+            hurt_pct: 25,
+            defend_urgent: 80,
+            pd_income: 0,
+            energy_by_mass: false,
+            navy: false,
+            naval_income: 8,
+            naval_fac_income: 15,
+            max_naval_fac: 3,
+            fleet_power: 600,
+            air_ctl: 0,
+            drops: 0,
+            drop_size: 6,
+            exps: false,
+            exp_max: 3,
+            exp_escort: 8,
+            exp_retreat: 35,
+            strat_eng: 10,
+            nukes: false,
+            nuke_income: 120,
+            smd: false,
+            smd_tick: 21_000,
+            arty: false,
+            arty_income: 250,
+            idle_delay: 0,
+            mex_cap: 0,
+            busy_fac: 0,
+            wave_grow: 4,
         };
         match d {
             Difficulty::Easy => Self {
@@ -364,9 +502,14 @@ impl Profile {
                 naval: false,
                 ..normal
             },
+            // Phase 79: hard is data — the self-play tuned profile checked in as
+            // `data/ai/hard.profile` (over hard52).
+            Difficulty::Hard => *tuned_hard(),
+            Difficulty::StandinWeak => *embedded(0),
+            Difficulty::StandinStrong => *embedded(1),
             // Phase 52: hard keeps hard19's economy / APM but fights like a committed
             // normal (Phase 19 hard over-retreated and bled units into raids).
-            Difficulty::Hard => Self {
+            Difficulty::Hard52 => Self {
                 attack_ratio: 110,
                 retreat_ratio: 180,
                 min_attack_power: 900,
@@ -411,6 +554,276 @@ impl Profile {
 }
 
 // ---------------------------------------------------------------------------
+// Phase 79: profiles as data
+// ---------------------------------------------------------------------------
+
+/// The self-play tuned `hard` profile (`farust ai-tune`), embedded at build time so every
+/// lockstep peer of a build plays the same AI; [`profiles_digest`] is part of the net
+/// handshake.
+pub const HARD_PROFILE: &str = include_str!("../data/ai/hard.profile");
+
+/// Phase 82 human stand-ins (benchmarks for `adaptive`).
+pub const STANDIN_WEAK: &str = include_str!("../data/ai/standin-weak.profile");
+pub const STANDIN_STRONG: &str = include_str!("../data/ai/standin-strong.profile");
+
+fn embedded(k: usize) -> &'static Profile {
+    static P: [std::sync::OnceLock<Profile>; 2] = [std::sync::OnceLock::new(), std::sync::OnceLock::new()];
+    let (src, name) = [(STANDIN_WEAK, "standin-weak"), (STANDIN_STRONG, "standin-strong")][k];
+    P[k].get_or_init(|| Profile::parse_text(src).unwrap_or_else(|e| panic!("data/ai/{name}.profile: {e}")))
+}
+
+fn tuned_hard() -> &'static Profile {
+    static P: std::sync::OnceLock<Profile> = std::sync::OnceLock::new();
+    P.get_or_init(|| Profile::parse_text(HARD_PROFILE).unwrap_or_else(|e| panic!("data/ai/hard.profile: {e}")))
+}
+
+/// Integer view of one profile field (booleans are 0 / 1).
+trait Knob {
+    fn get(&self) -> i64;
+    fn put(&mut self, v: i64);
+}
+
+impl Knob for i64 {
+    fn get(&self) -> i64 {
+        *self
+    }
+    fn put(&mut self, v: i64) {
+        *self = v;
+    }
+}
+
+impl Knob for u64 {
+    fn get(&self) -> i64 {
+        i64::try_from(*self).unwrap_or(i64::MAX)
+    }
+    fn put(&mut self, v: i64) {
+        *self = v.max(0) as u64;
+    }
+}
+
+impl Knob for usize {
+    fn get(&self) -> i64 {
+        i64::try_from(*self).unwrap_or(i64::MAX)
+    }
+    fn put(&mut self, v: i64) {
+        *self = v.max(0) as usize;
+    }
+}
+
+impl Knob for bool {
+    fn get(&self) -> i64 {
+        i64::from(*self)
+    }
+    fn put(&mut self, v: i64) {
+        *self = v != 0;
+    }
+}
+
+macro_rules! profile_knobs {
+    ($($f:ident),* $(,)?) => {
+        impl Profile {
+            /// Every field name, in file order.
+            pub const KNOBS: &'static [&'static str] = &[$(stringify!($f)),*];
+
+            /// Field `k` as an integer (booleans 0 / 1).
+            pub fn knob(&self, k: &str) -> Option<i64> {
+                match k {
+                    $(stringify!($f) => Some(Knob::get(&self.$f)),)*
+                    _ => None,
+                }
+            }
+
+            /// Sets field `k` (negative values clamp to 0 for unsigned fields).
+            pub fn set_knob(&mut self, k: &str, v: i64) -> Result<(), String> {
+                match k {
+                    $(stringify!($f) => {
+                        Knob::put(&mut self.$f, v);
+                        Ok(())
+                    })*
+                    _ => Err(format!("unknown AI profile key '{k}'")),
+                }
+            }
+        }
+    };
+}
+
+profile_knobs!(
+    think,
+    max_cmds,
+    reorder,
+    eng_base,
+    eng_max,
+    eng_parallel,
+    max_land_fac,
+    fac_per_income,
+    queue_opening,
+    sloppy_opening,
+    energy_margin,
+    energy_ratio,
+    max_pgen_batch,
+    attack_ratio,
+    retreat_ratio,
+    min_attack_power,
+    wave_units,
+    micro,
+    overcharge,
+    scouting,
+    raids,
+    guards,
+    smart_comp,
+    threat_targets,
+    mex_danger,
+    mex_range,
+    mex_upgrade_income,
+    mex_parallel,
+    fac_upgrade,
+    team_coord,
+    tech,
+    air,
+    naval,
+    tech_push,
+    turtle,
+    air_focus,
+    exp_income,
+    fac_t2_income,
+    fac_t3_income,
+    air_income,
+    mex_t3_income,
+    raid_start,
+    hurt_pct,
+    defend_urgent,
+    pd_income,
+    energy_by_mass,
+    navy,
+    naval_income,
+    naval_fac_income,
+    max_naval_fac,
+    fleet_power,
+    air_ctl,
+    drops,
+    drop_size,
+    exps,
+    exp_max,
+    exp_escort,
+    exp_retreat,
+    strat_eng,
+    nukes,
+    nuke_income,
+    smd,
+    smd_tick,
+    arty,
+    arty_income,
+    idle_delay,
+    mex_cap,
+    busy_fac,
+    wave_grow,
+);
+
+impl Profile {
+    /// Parses a profile file: `#` comments, `base = <difficulty>` (default `hard52`) gives
+    /// every key not listed, then `key = integer` lines (booleans `true`/`false` or 0/1).
+    pub fn parse_text(src: &str) -> Result<Self, String> {
+        let mut base = Difficulty::Hard52;
+        let mut sets: Vec<(String, i64)> = Vec::new();
+        for (n, raw) in src.lines().enumerate() {
+            let line = raw.split('#').next().unwrap_or("").trim();
+            if line.is_empty() {
+                continue;
+            }
+            let (k, v) = line.split_once('=').ok_or_else(|| format!("line {}: expected 'key = value'", n + 1))?;
+            let (k, v) = (k.trim(), v.trim());
+            if k == "base" {
+                base = v.parse().map_err(|e| format!("line {}: {e}", n + 1))?;
+                if base == Difficulty::Hard {
+                    return Err(format!("line {}: base must not be the tuned 'hard' itself", n + 1));
+                }
+                continue;
+            }
+            let val = match v {
+                "true" => 1,
+                "false" => 0,
+                _ => v.parse::<i64>().map_err(|_| format!("line {}: '{k}' needs an integer, got '{v}'", n + 1))?,
+            };
+            if Self::of(Difficulty::Normal).knob(k).is_none() {
+                return Err(format!("line {}: unknown AI profile key '{k}'", n + 1));
+            }
+            sets.push((k.to_string(), val));
+        }
+        let mut p = Self::of(base);
+        for (k, v) in sets {
+            p.set_knob(&k, v)?;
+        }
+        Ok(p)
+    }
+
+    /// Profile file listing every key over `base`; keys that differ from it are marked.
+    pub fn to_text(self, base: Difficulty, header: &str) -> String {
+        let b = Self::of(base);
+        let mut out = String::new();
+        for l in header.lines() {
+            out.push_str(&format!("# {l}\n").replace("# \n", "#\n"));
+        }
+        out.push_str(&format!("base = {}\n", base.name()));
+        for k in Self::KNOBS {
+            let (v, bv) = (self.knob(k).unwrap_or(0), b.knob(k).unwrap_or(0));
+            if v == bv {
+                out.push_str(&format!("{k} = {v}\n"));
+            } else {
+                out.push_str(&format!("{k} = {v}  # {} {bv}\n", base.name()));
+            }
+        }
+        out
+    }
+
+    /// Replaces "derived" zero values by what they derive to (`exp_income` / `pd_income` 0 =
+    /// difficulty default); plays exactly like `self`.
+    pub fn explicit(mut self) -> Self {
+        if self.exp_income == 0 {
+            self.exp_income = if self.micro { 70 } else { 90 };
+        }
+        if self.pd_income == 0 {
+            self.pd_income = if self.micro {
+                10
+            } else if self.tech {
+                8
+            } else {
+                5
+            };
+        }
+        self
+    }
+
+    /// FNV-1a over every field.
+    pub fn digest(&self) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for k in Self::KNOBS {
+            for b in self.knob(k).unwrap_or(0).to_le_bytes() {
+                h = (h ^ b as u64).wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+        h
+    }
+}
+
+/// Phase 79: digest of every difficulty's profile. Lockstep peers run the AI slots
+/// locally, so the net handshake refuses peers whose AI profiles differ.
+pub fn profiles_digest() -> u64 {
+    let h = [
+        Difficulty::Easy,
+        Difficulty::Normal,
+        Difficulty::Hard,
+        Difficulty::Hard19,
+        Difficulty::Hard52,
+        Difficulty::StandinWeak,
+        Difficulty::StandinStrong,
+    ]
+    .iter()
+    .fold(0x5157_1a1e_u64, |h, d| splitmix(h ^ Profile::of(*d).digest()));
+    // Phase 82: the adaptive floor anchor (the rest of its range is normal / hard).
+    splitmix(h ^ adaptive::floor().digest())
+}
+
+// ---------------------------------------------------------------------------
 // Public AI handle
 // ---------------------------------------------------------------------------
 
@@ -451,6 +864,24 @@ impl ScriptedAi {
         ai
     }
 
+    /// Phase 82: an `adaptive` AI with explicit controller settings (`ai-tune` experiments).
+    pub fn with_adaptive(army: ArmyId, cfg: adaptive::Cfg) -> Self {
+        let mut ai = Self::with_difficulty(army, Difficulty::Adaptive);
+        if let Brain::Smart(s) = &mut ai.brain {
+            s.adapt = Some(Box::new(adaptive::Adapt::new(cfg)));
+        }
+        ai
+    }
+
+    /// Phase 79: a smart AI playing an explicit `profile` (the tuner's candidates).
+    pub fn with_profile(army: ArmyId, profile: Profile) -> Self {
+        let mut ai = Self::with_difficulty(army, Difficulty::Hard);
+        if let Brain::Smart(s) = &mut ai.brain {
+            s.custom = Some(profile);
+        }
+        ai
+    }
+
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn personality(&self) -> Personality {
         match &self.brain {
@@ -468,6 +899,60 @@ impl ScriptedAi {
         }
     }
 
+    /// Phase 82: the adaptive controller's level / lead (`None` unless `adaptive`).
+    pub fn adaptive_status(&self) -> Option<adaptive::Status> {
+        match &self.brain {
+            Brain::Smart(s) => s.adapt.as_ref().map(|a| a.status()),
+            Brain::Legacy(_) => None,
+        }
+    }
+
+    /// Phase 82: `(tick, level, lead)` per controller evaluation (empty unless `adaptive`).
+    pub fn adaptive_history(&self) -> &[(u64, i16, i16)] {
+        match &self.brain {
+            Brain::Smart(s) => s.adapt.as_ref().map_or(&[], |a| &a.history),
+            Brain::Legacy(_) => &[],
+        }
+    }
+
+    /// Phase 101b (mission tuning trace): the land army's phase and target.
+    pub fn army_status(&self, w: &Skirmish) -> String {
+        match &self.brain {
+            Brain::Smart(s) => format!(
+                "{:?} {:?} tech_push {} starts {:?} target {:?} unreachable {:?} exps {:?} enemy_exps {:?}",
+                s.phase,
+                s.personality,
+                s.personality.apply(s.profile()).tech_push,
+                w.armies()
+                    .iter()
+                    .filter(|a| !a.defeated && !w.are_allies(self.army, a.id))
+                    .map(|a| (
+                        a.id,
+                        s.land.as_ref().map(|r| (r.near(a.start, 2), r.near_world(a.start, ISLAND_REACH))),
+                        s.amph.as_ref().map(|r| r.near_world(a.start, ISLAND_REACH))
+                    ))
+                    .collect::<Vec<_>>(),
+                s.target.map(|t| (t.0 / U, t.1 / U)),
+                s.unreachable.iter().map(|(t, until)| (t.0 / U, t.1 / U, *until)).collect::<Vec<_>>(),
+                s.strat
+                    .exps
+                    .iter()
+                    .map(|(id, o)| (*id, o.mode, o.target.map(|t| (t.0 / U, t.1 / U))))
+                    .collect::<Vec<_>>(),
+                s.strat.enemy_exps.iter().map(|(id, (q, _, t))| (*id, q.0 / U, q.1 / U, *t)).collect::<Vec<_>>()
+            ),
+            Brain::Legacy(_) => String::new(),
+        }
+    }
+
+    /// Phase 80 operation counts: `[fleet sorties, bomber runs, gunship raids, drops landed]`.
+    pub fn ops(&self) -> [u32; 4] {
+        match &self.brain {
+            Brain::Smart(s) => [s.fleet.sorties, s.air.runs, s.air.raids, s.air.drops_flown],
+            Brain::Legacy(_) => [0; 4],
+        }
+    }
+
     pub fn think(&mut self, w: &mut Skirmish) {
         let cmds = self.decide(w);
         for c in cmds {
@@ -477,6 +962,11 @@ impl ScriptedAi {
 
     /// Commands for this tick (empty on non-decision ticks).
     pub fn decide(&mut self, w: &Skirmish) -> Vec<Command> {
+        let _p = crate::profiler::scope("ai.decide");
+        // Phase 103: a game mode's scripted army (survival waves) is driven by the mode only.
+        if w.is_scripted_army(self.army) {
+            return Vec::new();
+        }
         match &mut self.brain {
             Brain::Legacy(l) => l.decide(w),
             Brain::Smart(s) => s.decide(w),
@@ -557,8 +1047,8 @@ fn role_of(w: &Skirmish, id: &str) -> Option<Role> {
     w.catalog().get(id).map(|t| t.role)
 }
 
-fn radius_of(w: &Skirmish, id: &str) -> i64 {
-    w.catalog().get(id).map(|t| t.radius).unwrap_or(2 * U)
+fn box_half_of(w: &Skirmish, id: &str) -> (i64, i64) {
+    w.catalog().get(id).map(crate::skirmish::UnitType::box_half).unwrap_or((2 * U, 2 * U))
 }
 
 fn mass_index(w: &Skirmish, p: (i64, i64)) -> Option<usize> {
@@ -585,7 +1075,9 @@ fn upgrade_target(w: &Skirmish, u: &Unit) -> Option<String> {
 }
 
 fn is_engineer_type(f: &Faction, id: &str) -> bool {
-    id == f.engineer || (!f.t2_engineer.is_empty() && id == f.t2_engineer) || (!f.t3_engineer.is_empty() && id == f.t3_engineer)
+    id == f.engineer
+        || (!f.t2_engineer.is_empty() && id == f.t2_engineer)
+        || (!f.t3_engineer.is_empty() && id == f.t3_engineer)
 }
 
 fn is_idle(u: &Unit) -> bool {
@@ -628,6 +1120,11 @@ fn kind_of(t: &UnitType) -> Kind {
     }
 }
 
+/// Phase 124: mobile artillery (`INDIRECTFIRE` category, surface weapons).
+fn is_artillery(t: &UnitType) -> bool {
+    !t.role.is_structure() && t.ext.categories.iter().any(|c| c == "INDIRECTFIRE") && t.can_fire_surface()
+}
+
 fn eco_value(w: &Skirmish, u: &Unit) -> i32 {
     let cost = w.catalog().get(&u.type_id).map(|t| t.cost_mass / SCALE).unwrap_or(0) as i32;
     match u.role {
@@ -642,17 +1139,33 @@ fn eco_value(w: &Skirmish, u: &Unit) -> i32 {
 
 /// Deterministic focus enemy shared by a whole team: the alive enemy army whose start is
 /// closest (summed) to the team's alive starts, ties by lower army id.
+/// Phase 103: the enemy must be hunted down rather than beheaded (supremacy / annihilation,
+/// or a survival mode's waves).
+fn hunting(w: &Skirmish) -> bool {
+    matches!(w.options().victory, VictoryCondition::Supremacy | VictoryCondition::Annihilation)
+        || w.mode().is_some_and(|m| m.wave_army.is_some())
+        || w.map_script().is_some()
+}
+
 fn focus_enemy(w: &Skirmish, me: ArmyId) -> Option<(ArmyId, (i64, i64))> {
+    let scripted = w.map_script().is_some();
     let team = w.army(me)?.team;
     let mates: Vec<(i64, i64)> = w
         .armies()
         .iter()
-        .filter(|a| a.team == team && !a.defeated)
+        .filter(|a| !a.defeated && if scripted { w.are_allies(me, a.id) } else { a.team == team })
         .map(|a| a.start)
         .collect();
     let mut best: Option<(i64, ArmyId, (i64, i64))> = None;
+    // Phase 68: in a mission with a playable area, enemies whose base lies inside it come first
+    // (orders toward one outside are clamped to the border, where the army would idle).
+    let is_enemy = |a: &crate::skirmish::Army| {
+        if scripted { w.are_enemies(me, a.id) } else { a.team != team }
+    };
+    let inside = w.armies().iter().any(|a| !a.defeated && is_enemy(a) && w.in_playable(a.start.0, a.start.1));
     for a in w.armies() {
-        if a.defeated || a.team == team {
+        // Phase 103: a mode's scripted army (survival waves) has no base to attack.
+        if a.defeated || !is_enemy(a) || (inside && !w.in_playable(a.start.0, a.start.1)) || w.is_scripted_army(a.id) {
             continue;
         }
         let s: i64 = mates.iter().map(|&m| dist(m, a.start)).sum();
@@ -661,6 +1174,36 @@ fn focus_enemy(w: &Skirmish, me: ArmyId) -> Option<(ArmyId, (i64, i64))> {
         }
     }
     best.map(|(_, id, p)| (id, p))
+}
+
+/// Phase 80: unit types factory `fac` can produce — its blueprint roster plus the faction
+/// table `table` (the Phase 19 lists, which also cover catalogs without a roster) —
+/// ordered by `(tier, id)`.
+fn producible<'a>(w: &'a Skirmish, f: &Faction, fac: &Unit, table: &[String]) -> Vec<&'a UnitType> {
+    let cat = w.catalog();
+    let mut out: BTreeMap<(u8, &str), &UnitType> = BTreeMap::new();
+    if let Some(fi) = cat.factions.iter().position(|x| x.key == f.key) {
+        for t in cat.faction_roster(fi) {
+            if cat.builder_can_produce(&fac.type_id, &t.id) && !w.is_build_restricted(fac.army, &t.id) {
+                out.insert((t.tier, t.id.as_str()), t);
+            }
+        }
+    }
+    for id in table {
+        if let Some(t) = cat.get(id)
+            && !w.is_build_restricted(fac.army, &t.id)
+        {
+            out.insert((t.tier, t.id.as_str()), t);
+        }
+    }
+    out.into_values().collect()
+}
+
+/// Phase 68: the campaign-only AI behaviour (amphibious island armies, skipping cleared or
+/// unreachable targets, playable-area targeting) runs in DSL v2 missions with a playable area
+/// only, so skirmishes and v1 missions play exactly as before.
+fn campaign(w: &Skirmish) -> bool {
+    w.playable_area().is_some()
 }
 
 /// Nearest unblocked cell centre of `grid` within `max_r` of `p` (optionally inside `reach`).
@@ -700,6 +1243,13 @@ enum Task {
     AirDef,
     AirStrike,
     Naval,
+    /// Phase 80 air control / drops.
+    Bomber,
+    Gunship,
+    Drop,
+    /// Phase 81: an experimental and its escort.
+    Exp,
+    Escort,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -728,6 +1278,9 @@ struct Contact {
     structure: bool,
     power: Power,
     eco: i32,
+    /// Phase 80: a ship / a submarine.
+    naval: bool,
+    sub: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -750,6 +1303,7 @@ struct Wants {
     aa: u32,
     radar: u32,
     estor: u32,
+    mstor: u32,
     shield: u32,
     tml: u32,
     exp: u32,
@@ -790,7 +1344,7 @@ struct View<'a> {
     have: [u32; ROLES],
     planned: [u32; ROLES],
     contacts: Vec<Contact>,
-    reserved: Vec<(i64, i64, i64)>,
+    reserved: Vec<crate::skirmish::RectBox>,
     tgt_mass: BTreeSet<usize>,
     tgt_hydro: BTreeSet<usize>,
     eng_queued: usize,
@@ -856,6 +1410,13 @@ struct Smart {
     phase_tick: u64,
     target: Option<(i64, i64)>,
     attack_power: i64,
+    /// Phase 68: `(target, closest front distance, tick it was reached)` of the current push.
+    progress: Option<((i64, i64), i64, u64)>,
+    /// Phase 68: targets a push could not get closer to, ignored until the tick given.
+    unreachable: Vec<((i64, i64), u64)>,
+    /// Phase 101b (campaign): the commander's HP at an earlier think `(hp, tick)` — a commander
+    /// shelled by something it cannot see falls back to its army.
+    acu_hp_seen: (i64, u64),
     waves: u32,
     raid_target: Option<(i64, i64)>,
     raid_cursor: usize,
@@ -865,9 +1426,14 @@ struct Smart {
     enemy_acu: BTreeMap<ArmyId, ((i64, i64), u64)>,
     enemy_air_seen: i32,
     enemy_def_seen: i32,
+    /// Phase 124: highest per-unit DPS of enemy mobile artillery (`INDIRECTFIRE`) seen.
+    enemy_arty_dps: i32,
     base_hit_tick: u64,
     base_hit_peak: i32,
-    last_adapt: u64,
+    /// Phase 82: the adaptive controller (only for [`Difficulty::Adaptive`]).
+    adapt: Option<Box<adaptive::Adapt>>,
+    /// Phase 82 `idle_delay`: tick each idle factory / engineer / commander was first seen idle.
+    idle_since: BTreeMap<UnitId, u64>,
     /// Phase 52 tech push: factory held back for its upgrade.
     upgrade_reserve: Option<UnitId>,
     /// Phase 53 play style and the newest ally ping already handled `(tick, army)`.
@@ -875,6 +1441,17 @@ struct Smart {
     ping_seen: (u64, ArmyId),
     /// Engineers lent to an ally after a move ping, until the given tick.
     lent: BTreeMap<UnitId, u64>,
+    /// Phase 79: explicit profile overriding the difficulty's (tuner candidates).
+    custom: Option<Profile>,
+    /// Phase 80: sea lanes (charted on the first think of a navy profile), fleet command and
+    /// air / drop operations.
+    sea: Option<navy::Sea>,
+    fleet: navy::Fleet,
+    air: air::AirOps,
+    /// Phase 81: experimental / strategic weapon state.
+    strat: strategic::Strategic,
+    /// Phase 126: control-field faction state.
+    fields: fields::FieldAi,
 }
 
 impl Smart {
@@ -898,6 +1475,9 @@ impl Smart {
             phase_tick: 0,
             target: None,
             attack_power: 0,
+            progress: None,
+            unreachable: Vec::new(),
+            acu_hp_seen: (0, 0),
             waves: 0,
             raid_target: None,
             raid_cursor: 0,
@@ -907,14 +1487,29 @@ impl Smart {
             enemy_acu: BTreeMap::new(),
             enemy_air_seen: 0,
             enemy_def_seen: 0,
+            enemy_arty_dps: 0,
             base_hit_tick: 0,
             base_hit_peak: 0,
-            last_adapt: 0,
+            adapt: (level == Difficulty::Adaptive).then(Box::default),
+            idle_since: BTreeMap::new(),
             upgrade_reserve: None,
             personality: Personality::Balanced,
             ping_seen: (0, 0),
             lent: BTreeMap::new(),
+            custom: None,
+            sea: None,
+            fleet: navy::Fleet::default(),
+            air: air::AirOps::default(),
+            strat: strategic::Strategic::default(),
+            fields: fields::FieldAi::default(),
         }
+    }
+
+    fn profile(&self) -> Profile {
+        if let Some(a) = &self.adapt {
+            return a.profile;
+        }
+        self.custom.unwrap_or_else(|| Profile::of(self.eff))
     }
 
     fn rand(&mut self) -> u64 {
@@ -969,25 +1564,40 @@ impl Smart {
         }
     }
 
-    /// `adaptive`: re-evaluate every minute from the public kill/loss score.
+    /// Phase 82 `adaptive`: sample both sides every 30 s and move the level (see [`adaptive`]).
     fn adapt(&mut self, w: &Skirmish) {
-        if self.level != Difficulty::Adaptive {
-            return;
-        }
-        let tick = w.tick();
-        if tick < 1_800 || tick < self.last_adapt + 600 {
-            return;
-        }
-        self.last_adapt = tick;
-        let Some(a) = w.army(self.army) else { return };
-        let ratio = (a.kills as i64 + 3) * 100 / (a.units_lost as i64 + 3);
-        self.eff = if ratio < 70 {
-            Difficulty::Hard
-        } else if ratio > 170 {
-            Difficulty::Easy
-        } else {
-            Difficulty::Normal
+        let Some(a) = self.adapt.as_mut() else { return };
+        a.update(w, self.army);
+        self.eff = match a.level {
+            l if l < 250 => Difficulty::Easy,
+            l if l < 750 => Difficulty::Normal,
+            _ => Difficulty::Hard,
         };
+    }
+
+    /// Phase 82 `idle_delay`: remembers when factories, engineers and the commander fell idle.
+    fn track_idle(&mut self, v: &View) {
+        if v.p.idle_delay == 0 {
+            self.idle_since.clear();
+            return;
+        }
+        let mut next = BTreeMap::new();
+        let idle_fac = |f: &Unit| f.production.is_empty() && is_idle(f);
+        for u in v
+            .factories
+            .iter()
+            .filter(|f| idle_fac(f))
+            .chain(v.engineers.iter().filter(|e| is_idle(e)))
+            .chain(v.acu.iter().filter(|a| is_idle(a)))
+        {
+            next.insert(u.id, self.idle_since.get(&u.id).copied().unwrap_or(v.tick));
+        }
+        self.idle_since = next;
+    }
+
+    /// Whether idle unit `id` has waited out `idle_delay`.
+    fn idle_ready(&self, id: UnitId, tick: u64, delay: u64) -> bool {
+        delay == 0 || self.idle_since.get(&id).is_some_and(|&t| tick >= t + delay)
     }
 
     fn decide(&mut self, w: &Skirmish) -> Vec<Command> {
@@ -995,8 +1605,8 @@ impl Smart {
             return Vec::new();
         }
         let tick = w.tick();
-        let think = Profile::of(self.eff).think;
-        if (tick + self.army as u64 * 3) % think != 0 {
+        let think = self.profile().think.max(1);
+        if !(tick + self.army as u64 * 3).is_multiple_of(think) {
             return Vec::new();
         }
         let Some(me) = w.army(self.army) else {
@@ -1012,41 +1622,68 @@ impl Smart {
             self.initialize(w);
         }
         self.adapt(w);
-        let p = self.personality.apply(Profile::of(self.eff));
+        let p = self.personality.apply(self.profile());
+        if (p.navy || p.air_ctl == 1) && self.sea.is_none() {
+            self.sea = Some(navy::Sea::chart(w, self.army, self.tm()));
+        }
         self.prune(w, tick);
         let mut v = self.view(w, f, p);
+        self.track_idle(&v);
+        self.air.on = match p.air_ctl {
+            0 => false,
+            1 => self.wet(&v),
+            _ => true,
+        };
         self.update_intel(&mut v);
+        if Self::strat_on(&p) {
+            self.strat_intel(&v);
+        }
         self.compute_wants(&mut v);
+        self.field_wants(&mut v);
         self.assign_tasks(&v);
         let bt = self.base_threat(&v);
+        if Self::strat_on(&p) {
+            self.strat_plan(&mut v, &bt);
+        }
         let mut out = Out { cmds: Vec::new(), budget: p.max_cmds };
 
         self.plan_acu(&mut v, &bt, &mut out);
+        self.plan_mutations(&v, &mut out);
+        self.plan_salvage(&v, &mut out);
         self.answer_pings(&v, &mut out);
         self.plan_army(&v, &bt, &mut out);
+        if p.exps {
+            self.plan_experimentals(&v, &bt, &mut out);
+        }
         self.plan_factories(&mut v, &mut out);
         self.plan_engineers(&mut v, &mut out);
         self.plan_mex_upgrades(&v, &mut out);
         self.plan_air_naval(&v, &bt, &mut out);
         self.plan_raids(&v, &mut out);
+        self.plan_drops(&v, &mut out);
         self.plan_scouts(&v, &mut out);
         self.plan_silos(&v, &mut out);
+        if p.nukes {
+            self.plan_nukes(&v, &mut out);
+        }
+        if p.arty {
+            self.plan_arty(&v, &mut out);
+        }
+        self.plan_fields(&v, &mut out);
         out.cmds
     }
 
     fn prune(&mut self, w: &Skirmish, tick: u64) {
         let me = self.army;
         let alive = |id: &UnitId| w.unit(*id).is_some_and(|u| u.army == me);
-        let scout_died = self
-            .tasks
-            .iter()
-            .any(|(id, t)| *t == Task::Scout && !alive(id));
+        let scout_died = self.tasks.iter().any(|(id, t)| *t == Task::Scout && !alive(id));
         if scout_died {
             self.scout_lost_tick = tick;
         }
         self.tasks.retain(|id, _| alive(id));
         self.last_cmd.retain(|id, _| alive(id));
         self.jobs.retain(|id, j| alive(id) && tick < j.tick + 600);
+        self.unreachable.retain(|(_, until)| tick < *until);
     }
 
     // ----- perception ---------------------------------------------------------
@@ -1058,7 +1695,7 @@ impl Smart {
         let mut enemy_starts = Vec::new();
         let mut ally_starts = Vec::new();
         for x in w.armies() {
-            if x.defeated || x.id == me {
+            if x.defeated || x.id == me || w.is_scripted_army(x.id) {
                 continue;
             }
             if w.are_allies(me, x.id) {
@@ -1068,12 +1705,19 @@ impl Smart {
             }
         }
         let focus = focus_enemy(w, me);
-        let gather = match focus {
-            Some((_, fs)) => {
+        // Phase 103 king of the hill: the army gathers on (and so contests) the hill.
+        let hill = w
+            .mode()
+            .and_then(|m| m.hill())
+            .map(|(x, z, _)| (x, z))
+            .filter(|g| self.land.as_ref().is_none_or(|r| r.near(*g, 1)));
+        let gather = match (hill, focus) {
+            (Some(g), _) => g,
+            (None, Some((_, fs))) => {
                 let g = clamp_map(w, toward(start, fs, GATHER_DIST));
                 if self.land.as_ref().is_none_or(|r| r.near(g, 1)) { g } else { start }
             }
-            None => start,
+            (None, None) => start,
         };
         let mut v = View {
             w,
@@ -1147,7 +1791,7 @@ impl Smart {
                 for (k, o) in u.orders.iter().enumerate() {
                     if let UnitOrder::Build { unit_type, x, y } = o {
                         let role = role_of(w, unit_type);
-                        v.reserved.push((*x, *y, radius_of(w, unit_type)));
+                        v.reserved.push(crate::skirmish::RectBox::from_center(*x, *y, box_half_of(w, unit_type)));
                         match role {
                             Some(Role::Extractor) => {
                                 if let Some(i) = mass_index(w, (*x, *y)) {
@@ -1182,7 +1826,7 @@ impl Smart {
             }
             for &(role, site) in &job.items {
                 v.planned[role.code() as usize] += 1;
-                v.reserved.push((site.0, site.1, 4 * U));
+                v.reserved.push(crate::skirmish::RectBox::from_center(site.0, site.1, (4 * U, 4 * U)));
                 if role == Role::Extractor
                     && let Some(i) = mass_index(w, site)
                 {
@@ -1216,7 +1860,7 @@ impl Smart {
         tm.clear_observed();
         let (mut air_now, mut def_now) = (0i32, 0i32);
         for u in w.units() {
-            if w.are_allies(me, u.army) {
+            if !w.are_enemies(me, u.army) {
                 continue;
             }
             let p = pos(u);
@@ -1231,6 +1875,8 @@ impl Smart {
                         structure: u.role.is_structure(),
                         power: ai_threat::unit_power(u),
                         eco: eco_value(w, u),
+                        naval: u.domain == NavDomain::Naval,
+                        sub: u.domain == NavDomain::Naval && w.catalog().get(&u.type_id).is_some_and(navy::is_sub),
                     };
                     tm.add_enemy(p, c.power, c.air, c.structure, c.eco);
                     if c.air {
@@ -1244,14 +1890,28 @@ impl Smart {
                     }
                     v.contacts.push(c);
                 }
-                VIS_RADAR => tm.add_blip(p),
+                // Phase 124: spore clouds are radar-transparent.
+                VIS_RADAR if !w.in_spore_cloud(u) => tm.add_blip(p),
                 _ => {}
             }
         }
         self.enemy_air_seen = ai_threat::decay(self.enemy_air_seen, dt, 6_000).max(air_now);
         self.enemy_def_seen = ai_threat::decay(self.enemy_def_seen, dt, 6_000).max(def_now);
-        self.enemy_acu
-            .retain(|a, (_, t)| tick < *t + 3_000 && w.army(*a).is_some_and(|x| !x.defeated));
+        // Phase 124: strongest enemy artillery seen (factions with `Ai.CounterBattery`).
+        if v.f.def.as_ref().is_some_and(|d| d.counter_battery.is_some()) {
+            for c in v.contacts.iter().filter(|c| !c.structure && !c.air && !c.naval) {
+                if let Some(t) = w.unit(c.id).and_then(|u| w.catalog().get(&u.type_id)).filter(|t| is_artillery(t)) {
+                    let dps: i64 = t
+                        .weapons
+                        .iter()
+                        .filter(|wp| wp.anti_surface)
+                        .map(|wp| wp.damage * wp.burst.shots() * TICK_HZ as i64 / i64::from(wp.reset.max(1)) / SCALE)
+                        .sum();
+                    self.enemy_arty_dps = self.enemy_arty_dps.max(dps.min(i64::from(i32::MAX)) as i32);
+                }
+            }
+        }
+        self.enemy_acu.retain(|a, (_, t)| tick < *t + 3_000 && w.army(*a).is_some_and(|x| !x.defeated));
     }
 
     fn base_threat(&mut self, v: &View) -> BaseThreat {
@@ -1307,6 +1967,36 @@ impl Smart {
         bt
     }
 
+    /// Phase 52 map awareness: no enemy base is reachable by land (island maps; hard only).
+    /// Phase 101b: in campaign missions for every profile — the Phase 79 tuned hard profile
+    /// turned `tech_push` off, which silently disabled the Phase 68 island army (land units no
+    /// longer wade through the sea since Phase 98, so they piled up on the shore to the cap).
+    fn island(&self, v: &View) -> bool {
+        (v.p.tech_push || campaign(v.w))
+            && !v.enemy_starts.is_empty()
+            && self.land.as_ref().is_some_and(|r| v.enemy_starts.iter().all(|(_, s)| !r.near(*s, 2)))
+    }
+
+    /// Phase 68: hard AI on a true island map — no enemy start is reachable by land even
+    /// within [`ISLAND_REACH`] of it (start markers often sit on blocked base cells or bluffs),
+    /// but one is reachable by amphibious units.
+    /// Phase 101b: also when every target of the active primary objectives lies beyond land
+    /// reach (Op 6's Fletcher and Vedetta sit on their own plateaus while the Seraphim bases
+    /// are reachable: the land army piled up at the nearest shore).
+    fn water_locked(&self, v: &View) -> bool {
+        if !campaign(v.w) {
+            return false;
+        }
+        let locked = |pts: &mut dyn Iterator<Item = (i64, i64)>| {
+            let pts: Vec<(i64, i64)> = pts.collect();
+            !pts.is_empty()
+                && self.land.as_ref().is_some_and(|r| pts.iter().all(|p| !r.near_world(*p, ISLAND_REACH)))
+                && self.amph.as_ref().is_some_and(|r| pts.iter().any(|p| r.near_world(*p, ISLAND_REACH)))
+        };
+        (self.island(v) && locked(&mut v.enemy_starts.iter().map(|(_, s)| *s)))
+            || locked(&mut self.objective_targets(v).into_iter())
+    }
+
     fn free_mex_count(&self, v: &View) -> usize {
         let w = v.w;
         let r2 = sq(v.p.mex_range.saturating_mul(U));
@@ -1335,14 +2025,19 @@ impl Smart {
         let hydro_out = cat.get(&f.hydro).map(|t| t.energy_per_tick).unwrap_or(0);
         let planned_out = v.planned[Role::Generator.code() as usize] as i64 * pgen_out
             + v.planned[Role::Hydro.code() as usize] as i64 * hydro_out;
-        let target = (v.dem_e * p.energy_margin / 100).max(v.inc_m * p.energy_ratio);
+        let dem_e = if p.energy_by_mass && v.mass_stall() && v.dem_m > 0 {
+            v.dem_e * v.inc_m.clamp(0, v.dem_m) / v.dem_m
+        } else {
+            v.dem_e
+        } + self.strat_energy(v);
+        let target = (dem_e * p.energy_margin / 100).max(v.inc_m * p.energy_ratio);
         let deficit = target - v.inc_e - planned_out;
         let full = v.energy_cap > 0 && v.energy * 10 >= v.energy_cap * 9;
         let mut pg = if deficit > 0 { (deficit + pgen_out - 1) / pgen_out } else { 0 };
-        if full && v.inc_e >= v.dem_e {
+        if full && v.inc_e >= dem_e {
             pg = 0;
         }
-        if pg == 0 && v.energy * 10 < v.energy_cap && v.inc_e < v.dem_e && planned_out == 0 {
+        if pg == 0 && v.energy * 10 < v.energy_cap && v.inc_e < dem_e && planned_out == 0 {
             pg = 1;
         }
         want.pgens = pg.min(p.max_pgen_batch);
@@ -1352,7 +2047,7 @@ impl Smart {
         if v.mass_float() && lands >= want.land {
             want.land = (lands + 1).min(p.max_land_fac as u32);
         }
-        if p.air && has(w, &f.air_factory) && lands >= 1 && (self.enemy_air_seen > 0 || inc >= 18) {
+        if p.air && has(w, &f.air_factory) && lands >= 1 && (self.enemy_air_seen > 0 || inc >= p.air_income) {
             want.air = 1 + u32::from(p.micro && inc >= 45);
         }
         if p.naval && self.naval_home.is_some() && has(w, &f.naval_factory) && inc >= 10 && lands >= 2 {
@@ -1363,10 +2058,7 @@ impl Smart {
         }
         // Phase 52 map awareness: when no enemy base is reachable by land (island maps),
         // scale air / naval production with income.
-        let island = p.tech_push
-            && !v.enemy_starts.is_empty()
-            && self.land.as_ref().is_some_and(|r| v.enemy_starts.iter().all(|(_, s)| !r.near(*s, 2)));
-        if island {
+        if self.island(v) {
             if p.air && has(w, &f.air_factory) && lands >= 1 {
                 want.air = (2 + (inc / 30) as u32).min(5);
             }
@@ -1374,9 +2066,24 @@ impl Smart {
                 want.naval = (2 + (inc / 30) as u32).min(5);
             }
         }
+        // Phase 80: a navy only where a sea lane reaches the enemy; air scales on island maps.
+        if p.navy {
+            self.navy_wants(v, &mut want);
+        }
+        if self.air.on && p.air && has(w, &f.air_factory) && lands >= 1 && inc >= 8 && self.land_locked(v) {
+            want.air = want.air.max((2 + (inc / 30) as u32).min(4));
+        }
         if has(w, &f.point_defense) {
             let attacked = self.base_hit_tick > 0 && v.tick < self.base_hit_tick + 1_500;
-            let base_inc = if p.micro { 10 } else if p.tech { 8 } else { 5 };
+            let base_inc = if p.pd_income > 0 {
+                p.pd_income
+            } else if p.micro {
+                10
+            } else if p.tech {
+                8
+            } else {
+                5
+            };
             let mut pd = u32::from(inc >= base_inc);
             if attacked {
                 pd += 1 + (self.base_hit_peak / 300) as u32;
@@ -1395,6 +2102,21 @@ impl Smart {
         if p.overcharge && v.inc_e >= 6_000 && has(w, &f.energy_storage) {
             want.estor = 1;
         }
+        if p.tech && inc >= 18 && has(w, &f.mass_storage) {
+            let ms_buffs_mex = w.catalog().get(&f.mass_storage).is_some_and(|ms| {
+                w.catalog()
+                    .get(&f.t2_mex)
+                    .or_else(|| w.catalog().get(&f.extractor))
+                    .is_some_and(|mx| !w.catalog().adjacency.pair_effects(ms, mx).is_empty())
+            });
+            if ms_buffs_mex {
+                let mex23 = w
+                    .units()
+                    .filter(|u| u.army == self.army && u.alive && u.role == Role::Extractor && u.tier >= 2)
+                    .count() as u32;
+                want.mstor = (mex23 * 4).min(12);
+            }
+        }
         if p.turtle && inc >= 15 && has(w, &f.shield) {
             want.shield = 1 + u32::from(inc >= 35);
         } else if p.tech && inc >= 30 && has(w, &f.shield) {
@@ -1404,25 +2126,32 @@ impl Smart {
             want.tml = 1;
         }
         // Phase 30: one staging platform (two with a big air force) once aircraft fly.
-        let aircraft = w
-            .units()
-            .filter(|u| u.army == self.army && u.alive && u.domain == NavDomain::Air && u.speed > 0)
-            .count() as u32;
+        let aircraft =
+            w.units().filter(|u| u.army == self.army && u.alive && u.domain == NavDomain::Air && u.speed > 0).count()
+                as u32;
         if aircraft >= 4 && inc >= 8 && staging_type(w, v.f).is_some() {
             want.staging = 1 + u32::from(aircraft >= 20);
         }
-        let exp_inc = if p.exp_income > 0 { p.exp_income } else if p.micro { 70 } else { 90 };
+        let exp_inc = if p.exp_income > 0 {
+            p.exp_income
+        } else if p.micro {
+            70
+        } else {
+            90
+        };
         if p.tech && has(w, &f.experimental) && inc >= exp_inc && v.mass_float() {
             want.exp = v.have[Role::Experimental.code() as usize] + 1;
         }
         let free = self.free_mex_count(v);
         want.eng = (p.eng_base + free.div_ceil(3) + (inc / 10) as usize).clamp(p.eng_base, p.eng_max);
+        // Phase 125: salvage factions keep extra engineers for salvage work.
+        want.eng += Self::salvage_extra_engineers(v);
         v.want = want;
     }
 
     fn assign_tasks(&mut self, v: &View) {
         let p = v.p;
-        let mut n = [0usize; 7];
+        let mut n = [0usize; 12];
         let slot = |t: Task| t as usize;
         for t in self.tasks.values() {
             n[slot(*t)] += 1;
@@ -1435,13 +2164,24 @@ impl Smart {
                 continue;
             }
             let fast_land = u.tier == 1 && u.speed >= 380 && u.max_hp < 150 * U;
-            let t = if u.domain == NavDomain::Air {
+            let t = if p.exps && u.role == Role::Experimental && u.domain != NavDomain::Naval {
+                // Phase 81: experimentals (land and air) get their own command.
+                Task::Exp
+            } else if u.domain == NavDomain::Air && (self.air.on || p.drops > 0) {
+                // Phase 80: transports stay off the combat tasks (drops use them).
+                match self.air_task(v, u) {
+                    None => continue,
+                    Some(t) if self.air.on => t,
+                    Some(_) if u.can_fire_surface && p.raids > 0 && u.speed >= AIR_STRIKE_SPEED => Task::AirStrike,
+                    Some(_) => Task::AirDef,
+                }
+            } else if u.domain == NavDomain::Air {
                 if u.can_fire_surface && p.raids > 0 && u.speed >= AIR_STRIKE_SPEED {
                     Task::AirStrike
                 } else {
                     Task::AirDef
                 }
-            } else if u.domain == NavDomain::Naval || naval_types.iter().any(|t| *t == u.type_id) {
+            } else if u.domain == NavDomain::Naval || naval_types.contains(&u.type_id) {
                 Task::Naval
             } else if u.role == Role::Experimental {
                 Task::Army
@@ -1451,7 +2191,7 @@ impl Smart {
                 && v.tick >= self.scout_lost_tick + if p.micro { 900 } else { 1_800 }
             {
                 Task::Scout
-            } else if p.raids > 0 && fast_land && n[slot(Task::Raid)] < p.raids && v.tick >= RAID_START {
+            } else if p.raids > 0 && fast_land && n[slot(Task::Raid)] < p.raids && v.tick >= p.raid_start {
                 Task::Raid
             } else if n[slot(Task::Guard)] < guard_target {
                 Task::Guard
@@ -1464,33 +2204,62 @@ impl Smart {
     }
 
     fn task_units<'a>(&self, v: &View<'a>, t: Task) -> Vec<&'a Unit> {
-        v.combat
-            .iter()
-            .copied()
-            .filter(|u| self.tasks.get(&u.id) == Some(&t))
-            .collect()
+        v.combat.iter().copied().filter(|u| self.tasks.get(&u.id) == Some(&t)).collect()
     }
 
     // ----- placement ----------------------------------------------------------
 
-    /// Ring search for a free, reachable, unreserved site around `anchor`.
+    /// Ring search for a free, reachable, unreserved site around `anchor` (Phase 60:
+    /// grid-snapped rectangular box placement).
     fn find_site(&self, v: &mut View, type_id: &str, anchor: (i64, i64), max_ring: i64) -> Option<(i64, i64)> {
+        // Phase 124: a root-network faction prefers sites its roots reach (or will); failing
+        // that any free site — `issue_builds` then plants a Root Node in front of it.
+        if (v.w.root_rule(self.army).is_some() || self.field_gated(v.w, type_id))
+            && let Some(s) = self.find_site_in(v, type_id, anchor, max_ring, true)
+        {
+            return Some(s);
+        }
+        self.find_site_in(v, type_id, anchor, max_ring, false)
+    }
+
+    fn find_site_in(
+        &self,
+        v: &mut View,
+        type_id: &str,
+        anchor: (i64, i64),
+        max_ring: i64,
+        rooted: bool,
+    ) -> Option<(i64, i64)> {
         let w = v.w;
         let t = w.catalog().get(type_id)?;
-        let naval = t.role == Role::NavalFactory;
-        let r = t.radius;
-        let step = ((r * 2 + 2 * U).max(4 * U) / U) * U;
+        let naval = t.role == Role::NavalFactory || t.ext.water_only;
+        let half = t.box_half();
+        let (bw, bh) = t.box_size();
+        // Step by whole grid cells: eco structures pack flush box-to-box (adjacency),
+        // factories / experimentals keep a 2 m lane so their units can roll out; at least
+        // 3 m for 1×1 structures so forward defenses still scan a wide enough area.
+        let gap = if t.role.is_factory() || t.role == Role::Experimental { 2 * U } else { 0 };
+        let step_x = (bw + gap).max(3 * U);
+        let step_z = (bh + gap).max(3 * U);
+        let base = t.snap_pos(anchor.0, anchor.1);
         for ring in 0..=max_ring {
             for dy in -ring..=ring {
                 for dx in -ring..=ring {
                     if dx.abs() != ring && dy.abs() != ring {
                         continue;
                     }
-                    let (x, y) = (anchor.0 + dx * step, anchor.1 + dy * step);
-                    if v.reserved.iter().any(|&(rx, ry, rr)| d2((rx, ry), (x, y)) < sq(rr + r + U)) {
+                    let (x, y) = (base.0 + dx * step_x, base.1 + dy * step_z);
+                    let cand = crate::skirmish::RectBox::from_center(x, y, half);
+                    if v.reserved.iter().any(|rb| rb.overlaps(&cand)) {
                         continue;
                     }
                     if !naval && self.amph.as_ref().is_some_and(|a| !a.near((x, y), 1)) {
+                        continue;
+                    }
+                    if rooted
+                        && (!w.root_site_ok(self.army, None, type_id, x, y, true)
+                            || !w.field_site_ok(self.army, None, type_id, x, y, true))
+                    {
                         continue;
                     }
                     if v.site_budget == 0 {
@@ -1504,6 +2273,130 @@ impl Smart {
             }
         }
         None
+    }
+
+    /// Cheap flush adjacency placement: scans up to 6 priority anchors and picks the first
+    /// valid free ring slot (keeping factory south roll-off lanes clear when `skip_south`).
+    fn find_adj_slot(&self, v: &mut View, type_id: &str, anchors: &[UnitId], skip_south: bool) -> Option<(i64, i64)> {
+        let w = v.w;
+        let t = w.catalog().get(type_id)?;
+        let half = t.box_half();
+        let naval = t.role == Role::NavalFactory || t.ext.water_only;
+        let rooted = w.root_rule(self.army).is_some() || self.field_gated(w, type_id);
+        for &aid in anchors.iter().take(6) {
+            let Some(a) = w.unit(aid) else {
+                continue;
+            };
+            let south_z = a.footprint_box().z1;
+            for (slot, ok) in w.adjacency_ring_slots(aid, type_id) {
+                if !ok {
+                    continue;
+                }
+                if skip_south && slot.1 >= south_z {
+                    continue;
+                }
+                let cand = crate::skirmish::RectBox::from_center(slot.0, slot.1, half);
+                if v.reserved.iter().any(|rb| rb.overlaps(&cand)) {
+                    continue;
+                }
+                if !naval && self.amph.as_ref().is_some_and(|am| !am.near(slot, 1)) {
+                    continue;
+                }
+                if rooted
+                    && (!w.root_site_ok(self.army, None, type_id, slot.0, slot.1, true)
+                        || !w.field_site_ok(self.army, None, type_id, slot.0, slot.1, true))
+                {
+                    continue;
+                }
+                if v.site_budget == 0 {
+                    return None;
+                }
+                v.site_budget -= 1;
+                return Some(slot);
+            }
+        }
+        None
+    }
+
+    /// Picks a flush FA-adjacency site for `type_id` (T2 / T3 generators and hydro-tier givers
+    /// against factories, then shields / radar / silos; energy storages against the
+    /// highest-tier pgens / hydros; mass storages against T3 / T2 extractors).
+    fn find_adj_site(&self, v: &mut View, type_id: &str) -> Option<(i64, i64)> {
+        let w = v.w;
+        let bt = w.catalog().get(type_id)?;
+        let table = &w.catalog().adjacency;
+        let me = self.army;
+        match bt.role {
+            Role::Generator if !bt.is_fabricator() => {
+                // Only givers worth >= 10 % per contact (T2 / T3 pgens, hydro on factories,
+                // shields, radar) are sited against a receiver, as FA players do; a T1 pgen
+                // saves a SIZE16 factory 1.56 % and anchoring T1 pgens measurably weakened
+                // the FA hard AI (faction-balance, rules 26), so they keep the old siting.
+                let worth = |ut: &UnitType| {
+                    table.pair_effects(bt, ut).iter().any(|e| {
+                        matches!(e.affect, AdjAffect::EnergyActive | AdjAffect::EnergyMaintenance)
+                            && e.delta_ppm <= -100_000
+                    })
+                };
+                // 1. Land / air factories first (keep south exit clear so roll-offs never jam).
+                let mut facs: Vec<(i64, UnitId)> = v
+                    .factories
+                    .iter()
+                    .filter(|f| f.role != Role::NavalFactory && w.catalog().get(&f.type_id).is_some_and(worth))
+                    .map(|f| (f.adj.energy_build_ppm, f.id))
+                    .collect();
+                // Prefer factories with less existing discount (higher energy_build_ppm).
+                facs.sort_unstable_by_key(|&(ppm, id)| (std::cmp::Reverse(ppm), id));
+                let fac_ids: Vec<UnitId> = facs.into_iter().map(|(_, id)| id).collect();
+                if let Some(s) = self.find_adj_slot(v, type_id, &fac_ids, true) {
+                    return Some(s);
+                }
+                // 2. Shields / radars / silos benefiting from energy maintenance or build reduction.
+                let upkeep_ids: Vec<UnitId> = w
+                    .units()
+                    .filter(|u| {
+                        u.army == me
+                            && u.alive
+                            && matches!(u.role, Role::Shield | Role::Radar | Role::MissileSilo)
+                            && w.catalog().get(&u.type_id).is_some_and(worth)
+                    })
+                    .map(|u| u.id)
+                    .collect();
+                self.find_adj_slot(v, type_id, &upkeep_ids, false)
+            }
+            Role::EnergyStorage => {
+                let mut gens: Vec<(std::cmp::Reverse<u8>, UnitId)> = w
+                    .units()
+                    .filter(|u| {
+                        u.army == me
+                            && u.alive
+                            && matches!(u.role, Role::Generator | Role::Hydro)
+                            && w.catalog().get(&u.type_id).is_some_and(|ut| !table.pair_effects(bt, ut).is_empty())
+                    })
+                    .map(|u| (std::cmp::Reverse(u.tier), u.id))
+                    .collect();
+                gens.sort_unstable();
+                let ids: Vec<UnitId> = gens.into_iter().map(|(_, id)| id).collect();
+                self.find_adj_slot(v, type_id, &ids, false)
+            }
+            Role::MassStorage => {
+                let mut mexes: Vec<(std::cmp::Reverse<u8>, i64, UnitId)> = w
+                    .units()
+                    .filter(|u| {
+                        u.army == me
+                            && u.alive
+                            && u.role == Role::Extractor
+                            && u.tier >= 2
+                            && w.catalog().get(&u.type_id).is_some_and(|ut| !table.pair_effects(bt, ut).is_empty())
+                    })
+                    .map(|u| (std::cmp::Reverse(u.tier), dist(v.start, pos(u)), u.id))
+                    .collect();
+                mexes.sort_unstable();
+                let ids: Vec<UnitId> = mexes.into_iter().map(|(_, _, id)| id).collect();
+                self.find_adj_slot(v, type_id, &ids, false)
+            }
+            _ => None,
+        }
     }
 
     fn pgen_anchor(&self, v: &View) -> (i64, i64) {
@@ -1522,9 +2415,18 @@ impl Smart {
         }
     }
 
-    fn best_mex(&self, v: &View, from: (i64, i64), is_acu: bool, near: Option<((i64, i64), i64)>) -> Option<(usize, (i64, i64))> {
+    fn best_mex(
+        &self,
+        v: &View,
+        from: (i64, i64),
+        is_acu: bool,
+        near: Option<((i64, i64), i64)>,
+    ) -> Option<(usize, (i64, i64))> {
         let w = v.w;
         let tm = self.tm();
+        if v.p.mex_cap > 0 && v.count(Role::Extractor) as usize >= v.p.mex_cap {
+            return None;
+        }
         let max_r = if is_acu { ACU_MEX_RANGE } else { v.p.mex_range.saturating_mul(U) };
         let enemy = v.focus.map(|f| f.1);
         let mut best: Option<(i64, usize, (i64, i64))> = None;
@@ -1588,10 +2490,11 @@ impl Smart {
             c(Role::EnergyStorage),
             c(Role::Radar),
             c(Role::PointDefense),
+            c(Role::NetworkNode),
         ])
     }
 
-    fn step_type<'a>(f: &'a Faction, s: Step) -> &'a str {
+    fn step_type(f: &Faction, s: Step) -> &str {
         match s {
             Step::Mex => &f.extractor,
             Step::Pgen => &f.generator,
@@ -1602,6 +2505,7 @@ impl Smart {
             Step::EnergyStorage => &f.energy_storage,
             Step::Radar => &f.radar,
             Step::PointDefense => &f.point_defense,
+            Step::RootNode => &f.root_node,
         }
     }
 
@@ -1633,21 +2537,27 @@ impl Smart {
             }
             Step::Pgen | Step::EnergyStorage => {
                 let a = self.pgen_anchor(v);
-                self.find_site(v, &ty, a, 10)?
+                self.find_adj_site(v, &ty).or_else(|| self.find_site(v, &ty, a, 10))?
             }
             Step::NavalFactory => self.find_site(v, &ty, self.naval_home?, 16)?,
             Step::PointDefense => {
                 let a = self.forward(v, 22 * U);
                 self.find_site(v, &ty, a, 8)?
             }
+            // Phase 124: a Root Node ahead of the base widens the network.
+            Step::RootNode => {
+                // Phase 126: a control-field faction's first static node powers the base.
+                let a = if self.field_faction(v.w) { self.field_home_anchor(v) } else { self.forward(v, 18 * U) };
+                self.find_site_in(v, &ty, a, 6, false)?
+            }
             _ => self.find_site(v, &ty, v.start, 14)?,
         };
-        v.reserved.push((site.0, site.1, radius_of(v.w, &ty)));
+        v.reserved.push(crate::skirmish::RectBox::from_center(site.0, site.1, box_half_of(v.w, &ty)));
         Some((ty, site))
     }
 
     /// Dynamic (post-opening) builder job.
-    fn pick_job(&self, v: &mut View, b: &Unit, is_acu: bool) -> Option<Work> {
+    fn pick_job(&mut self, v: &mut View, b: &Unit, is_acu: bool) -> Option<Work> {
         let w = v.w;
         let f = v.f;
         let bp = pos(b);
@@ -1660,15 +2570,65 @@ impl Smart {
                 v.want.pgens -= 5;
                 return Some(Work::Build(vec![(f.hydro.clone(), h)]));
             }
+            // Phase 81: strategic profiles build T3 power once a T3 builder and the income exist.
+            let t3 = Self::strat_on(&v.p)
+                && b.tier >= 3
+                && has(w, &f.t3_pgen)
+                && v.inc_m >= 6_000
+                && builder_may_build(w, f, b, &f.t3_pgen);
             let t2 = b.tier >= 2 && has(w, &f.t2_pgen) && v.inc_m >= 1_500;
-            let ty = if t2 { f.t2_pgen.clone() } else { f.generator.clone() };
+            let ty = if t3 {
+                f.t3_pgen.clone()
+            } else if t2 {
+                f.t2_pgen.clone()
+            } else {
+                f.generator.clone()
+            };
             if has(w, &ty) {
                 let a = self.pgen_anchor(v);
-                if let Some(s) = self.find_site(v, &ty, a, 10) {
-                    v.want.pgens -= if t2 { 20 } else { 1 };
+                if let Some(s) = self.find_adj_site(v, &ty).or_else(|| self.find_site(v, &ty, a, 10)) {
+                    v.want.pgens -= if t3 {
+                        let one = w.catalog().get(&f.generator).map(|t| t.energy_per_tick).unwrap_or(1).max(1);
+                        (w.catalog().get(&ty).map(|t| t.energy_per_tick).unwrap_or(0) / one).max(20)
+                    } else if t2 {
+                        20
+                    } else {
+                        1
+                    };
                     return Some(Work::Build(vec![(ty, s)]));
                 }
             }
+        }
+        // Phase 126: control-field economy (rally node, Lattice Wells, Phase Gates).
+        if let Some(job) = self.field_eco_job(v, b, is_acu) {
+            return Some(job);
+        }
+        // Phase 81: an anti-nuke against a seen nuke goes before expansion.
+        if let Some(job) = self.strat_urgent_job(v, b, is_acu) {
+            return Some(job);
+        }
+        // Phase 124: re-root severed structures before expanding further.
+        if !is_acu && let Some(job) = self.reroot_job(v) {
+            return Some(job);
+        }
+        if !is_acu && let Some(job) = self.grow_roots_job(v) {
+            return Some(job);
+        }
+        // Phase 125: salvage structures (refinery near the salvage work, field depot).
+        if !is_acu && let Some(job) = self.salvage_build_job(v, b) {
+            return Some(job);
+        }
+        // Phase 80: on a sea-lane map the first naval factory goes before further expansion.
+        if v.p.navy
+            && !is_acu
+            && v.want.naval > 0
+            && v.count(Role::NavalFactory) == 0
+            && !v.mass_stall()
+            && let Some(home) = self.naval_home
+            && builder_may_build(w, f, b, &f.naval_factory)
+            && let Some(s) = self.find_site(v, &f.naval_factory, home, 16)
+        {
+            return Some(Work::Build(vec![(f.naval_factory.clone(), s)]));
         }
         // 2. Mass.
         if has(w, &f.extractor)
@@ -1689,7 +2649,7 @@ impl Smart {
         let pd_anchor = self.forward(v, 22 * U);
         let pg_anchor = self.pgen_anchor(v);
         let staging_ty = staging_type(w, f).unwrap_or_default();
-        let wants: [WantRow; 11] = [
+        let wants: [WantRow; 12] = [
             (Role::Factory, &f.factory, v.want.land, Some(v.start), 14),
             (Role::AntiAir, &f.anti_air, v.want.aa, Some(v.start), 10),
             (Role::PointDefense, &f.point_defense, v.want.pd, Some(pd_anchor), 8),
@@ -1698,6 +2658,7 @@ impl Smart {
             (Role::Radar, &f.radar, v.want.radar, Some(v.start), 10),
             (Role::EnergyStorage, &f.energy_storage, v.want.estor, Some(pg_anchor), 10),
             (Role::Shield, &f.shield, v.want.shield, Some(v.start), 10),
+            (Role::MassStorage, &f.mass_storage, v.want.mstor, Some(v.start), 10),
             (Role::MissileSilo, &f.tac_missile, v.want.tml, Some(v.start), 12),
             (Role::Experimental, &f.experimental, v.want.exp, Some(v.start), 14),
             (Role::AirStaging, &staging_ty, v.want.staging, Some(v.start), 14),
@@ -1709,7 +2670,13 @@ impl Smart {
             }
             let heavy = matches!(
                 role,
-                Role::Factory | Role::AirFactory | Role::NavalFactory | Role::Experimental | Role::Shield | Role::MissileSilo
+                Role::Factory
+                    | Role::AirFactory
+                    | Role::NavalFactory
+                    | Role::Experimental
+                    | Role::Shield
+                    | Role::MassStorage
+                    | Role::MissileSilo
             );
             if heavy && v.mass_stall() {
                 continue;
@@ -1721,9 +2688,22 @@ impl Smart {
             if !builder_may_build(w, f, b, ty) {
                 continue;
             }
-            if let Some(s) = self.find_site(v, ty, anchor, ring) {
+            let site = if role == Role::MassStorage {
+                self.find_adj_site(v, ty)
+            } else if role == Role::EnergyStorage {
+                self.find_adj_site(v, ty).or_else(|| self.find_site(v, ty, anchor, ring))
+            } else {
+                self.find_site(v, ty, anchor, ring)
+            };
+            if let Some(s) = site {
                 return Some(Work::Build(vec![(ty.clone(), s)]));
             }
+        }
+        // Phase 81: experimentals, launchers, anti-nukes, heavy artillery.
+        if Self::strat_on(&v.p)
+            && let Some(job) = self.strat_job(v, b, is_acu)
+        {
+            return Some(job);
         }
         // 4. Reclaim battlefield wrecks.
         if !is_acu
@@ -1737,22 +2717,18 @@ impl Smart {
     }
 
     fn issue_builds(&mut self, v: &mut View, builder: UnitId, items: Vec<(String, (i64, i64))>, out: &mut Out) {
+        let items = self.with_root_nodes(v, builder, items);
+        let items = self.with_field_nodes(v, builder, items);
         let w = v.w;
         let mut job = Job { tick: v.tick, items: Vec::new() };
         for (k, (ty, (x, y))) in items.into_iter().enumerate() {
             let Some(role) = role_of(w, &ty) else { break };
-            let r = radius_of(w, &ty);
-            if !out.push(Command::Build {
-                builder,
-                unit_type: ty,
-                x,
-                y,
-                queue: k > 0,
-            }) {
+            let half = box_half_of(w, &ty);
+            if !out.push(Command::Build { builder, unit_type: ty, x, y, queue: k > 0 }) {
                 break;
             }
             v.planned[role.code() as usize] += 1;
-            v.reserved.push((x, y, r));
+            v.reserved.push(crate::skirmish::RectBox::from_center(x, y, half));
             job.items.push((role, (x, y)));
         }
         if !job.items.is_empty() {
@@ -1761,14 +2737,128 @@ impl Smart {
         }
     }
 
+    /// Phase 124: puts a Root Node in front of every item the builder's root network does
+    /// not (and will not) reach, so the structure can grow once the node's roots arrive.
+    fn with_root_nodes(
+        &self,
+        v: &mut View,
+        builder: UnitId,
+        items: Vec<(String, (i64, i64))>,
+    ) -> Vec<(String, (i64, i64))> {
+        let w = v.w;
+        let node = v.f.root_node.clone();
+        if w.root_rule(self.army).is_none() || node.is_empty() || !has(w, &node) {
+            return items;
+        }
+        let reach = w.catalog().get(&node).map(|t| t.ext.layer.root_reach).unwrap_or(0);
+        let mut planted: Vec<(i64, i64)> = Vec::new();
+        let mut out = Vec::with_capacity(items.len() + 1);
+        for (ty, site) in items {
+            let half = box_half_of(w, &ty);
+            let r = (reach + half.0.max(half.1) - 2 * U) as i128;
+            let by_plan = planted.iter().any(|p| d2(*p, site) <= r * r);
+            if !by_plan && !w.root_site_ok(self.army, Some(builder), &ty, site.0, site.1, true) {
+                // Between the site and home, close enough for its roots to reach the site.
+                let toward_home = toward(site, v.start, (reach / 2).max(4 * U));
+                if let Some(n) = self.find_site_in(v, &node, toward_home, 3, false) {
+                    v.reserved.push(crate::skirmish::RectBox::from_center(n.0, n.1, box_half_of(w, &node)));
+                    planted.push(n);
+                    out.push((node.clone(), n));
+                }
+            }
+            out.push((ty, site));
+        }
+        out
+    }
+
+    /// Phase 124: a Root Node next to the first severed own structure (roots lost).
+    fn reroot_job(&self, v: &mut View) -> Option<Work> {
+        let w = v.w;
+        let node = v.f.root_node.clone();
+        if w.root_rule(self.army).is_none() || node.is_empty() || !has(w, &node) {
+            return None;
+        }
+        let me = self.army;
+        let cut = w
+            .units()
+            .filter(|u| u.alive && u.army == me && u.role.is_structure() && u.lay.severed_ticks > 0)
+            .map(|u| (pos(u), u.half_extents))
+            .find(|(p, _)| !v.reserved.iter().any(|rb| rb.contains_point(p.0, p.1)))?;
+        let site = self.find_site_in(v, &node, toward(cut.0, v.start, cut.1.0.max(cut.1.1) + 3 * U), 3, false)?;
+        Some(Work::Build(vec![(node, site)]))
+    }
+
+    /// Phase 124: grows the network over the economy — a Root Node beside every own extractor
+    /// that has none within its reach, pushed towards the enemy (biomass + reach forward).
+    fn grow_roots_job(&self, v: &mut View) -> Option<Work> {
+        let w = v.w;
+        let node = v.f.root_node.clone();
+        if w.root_rule(self.army).is_none() || node.is_empty() || !has(w, &node) {
+            return None;
+        }
+        let me = self.army;
+        let nodes: Vec<(i64, i64)> =
+            w.units().filter(|u| u.alive && u.army == me && u.role == Role::NetworkNode).map(pos).collect();
+        let mexes: Vec<(i64, i64)> =
+            w.units().filter(|u| u.alive && u.army == me && u.role == Role::Extractor).map(pos).collect();
+        let planned = v.planned[Role::NetworkNode.code() as usize] as usize;
+        if nodes.len() + planned >= mexes.len() {
+            return None;
+        }
+        let reach = w.catalog().get(&node).map(|t| t.ext.layer.root_reach).unwrap_or(18 * U);
+        let target = v.focus.map(|(_, p)| p).unwrap_or(v.start);
+        let mex = mexes.into_iter().find(|m| {
+            !nodes.iter().any(|n| d2(*n, *m) <= sq(reach))
+                && !v.reserved.iter().any(|rb| d2((rb.x0 / 2 + rb.x1 / 2, rb.z0 / 2 + rb.z1 / 2), *m) <= sq(reach / 2))
+        })?;
+        let site = self.find_site_in(v, &node, toward(mex, target, 7 * U), 2, false)?;
+        Some(Work::Build(vec![(node, site)]))
+    }
+
+    /// Phase 124: mutates fully charged units once they are out of the fight (a cocoon is
+    /// immobile and cannot shoot) — the defensive branch (B) when the unit is hurt or the
+    /// enemy's mobile army out-powers ours nearby on the threat map, the offensive one (A)
+    /// otherwise.
+    fn plan_mutations(&mut self, v: &View, out: &mut Out) {
+        let w = v.w;
+        if w.layers().is_none() {
+            return;
+        }
+        let me = self.army;
+        let Some(tm) = self.threat.as_ref() else { return };
+        let mut a: Vec<UnitId> = Vec::new();
+        let mut b: Vec<UnitId> = Vec::new();
+        for u in w.units().filter(|u| u.alive && u.army == me && w.can_mutate(u)) {
+            let p = pos(u);
+            if tm.surface_threat(p, 30 * U) > 0 {
+                continue;
+            }
+            let hurt = u.hp * 2 < u.max_hp;
+            let r = 90 * U;
+            let outgunned = tm.surface_threat(p, r) * 2 > tm.sum(&tm.ally, p, r) * 3;
+            if hurt || outgunned { b.push(u.id) } else { a.push(u.id) }
+        }
+        if !a.is_empty() {
+            out.push(Command::Mutate { units: a, branch: 0 });
+        }
+        if !b.is_empty() {
+            out.push(Command::Mutate { units: b, branch: 1 });
+        }
+    }
+
     /// Something worth assisting near `from`: big builds, factory upgrades, busy factories.
-    fn assist_target(&self, v: &View, from: (i64, i64)) -> Option<UnitId> {
+    /// `near`: only work sites (a builder's job, a factory) within this circle (Phase 101b).
+    fn assist_target(&self, v: &View, from: (i64, i64), near: Option<((i64, i64), i64)>) -> Option<UnitId> {
         if v.mass_stall() {
             return None;
         }
         let w = v.w;
         let mut best: Option<(u8, i128, UnitId)> = None;
         let mut consider = |prio: u8, u: &Unit| {
+            let site = u.build.as_ref().map_or(pos(u), |j| (j.x, j.y));
+            if near.is_some_and(|(c, r)| d2(site, c) > sq(r)) {
+                return;
+            }
             let d = d2(from, pos(u));
             if best.is_none_or(|(bp, bd, bid)| (prio, d, u.id) < (bp, bd, bid)) {
                 best = Some((prio, d, u.id));
@@ -1802,6 +2892,31 @@ impl Smart {
         if busy_oc {
             return;
         }
+        // Phase 101b (campaign): losing HP fast to something out of sight (Op 6's Fatboy
+        // shelled the commander from beyond its base's vision at 100 m) -> fall back to the army.
+        if campaign(v.w) {
+            let (seen_hp, seen_tick) = self.acu_hp_seen;
+            if tick >= seen_tick + 50 || acu.hp > seen_hp {
+                self.acu_hp_seen = (acu.hp, tick);
+            }
+            let shelled = seen_hp - acu.hp >= acu.max_hp / 10 && tick < seen_tick + 60;
+            let unseen = !v.contacts.iter().any(|c| !c.air && d2(c.pos, ap) <= sq(acu.max_range + 15 * U));
+            // ... and an intruder far stronger than the commander (that Fatboy, once in sight)
+            // is left to the army rather than charged.
+            let overmatched = bt.pos.is_some_and(|ip| d2(ip, ap) <= sq(120 * U))
+                && bt.power > 2 * ai_threat::unit_power(acu).surface as i64;
+            if ((shelled && unseen) || overmatched) && !self.recent(acu.id, tick, p.reorder) {
+                let army = self.task_units(v, Task::Army);
+                let dest = centroid(&army).filter(|c| d2(*c, ap) > sq(40 * U)).unwrap_or(v.gather);
+                if d2(dest, ap) > sq(20 * U) {
+                    if out.push(Command::Move { units: vec![acu.id], x: dest.0, y: dest.1, queue: false }) {
+                        self.mark(&[acu.id], tick);
+                        self.acu_hp_seen = (acu.hp, tick);
+                    }
+                    return;
+                }
+            }
+        }
         // Overcharge the most valuable enemy in reach.
         let reserve = if p.micro { 0 } else { 1_000 * U };
         if p.overcharge && (p.micro || bt.power > 0) && v.energy >= OVERCHARGE_ENERGY_COST + reserve {
@@ -1811,11 +2926,7 @@ impl Smart {
                 if c.air || d2(c.pos, ap) > sq(reach) {
                     continue;
                 }
-                let val = if c.role == Role::Commander {
-                    100_000
-                } else {
-                    c.power.surface as i64 + c.eco as i64 / 2
-                };
+                let val = if c.role == Role::Commander { 100_000 } else { c.power.surface as i64 + c.eco as i64 / 2 };
                 if val < 60 {
                     continue;
                 }
@@ -1836,7 +2947,8 @@ impl Smart {
             let tm = self.tm();
             let danger = tm.surface_threat(ap, 30 * U);
             let ally = tm.sum(&tm.ally, ap, 30 * U);
-            let heading_home = matches!(acu.orders.front(), Some(UnitOrder::Move { x, y }) if d2((*x, *y), v.start) < sq(10 * U));
+            let heading_home =
+                matches!(acu.orders.front(), Some(UnitOrder::Move { x, y }) if d2((*x, *y), v.start) < sq(10 * U));
             if danger > 0 && danger * 100 > ally * 70 && !heading_home {
                 if out.push(Command::Move { units: vec![acu.id], x: v.start.0, y: v.start.1, queue: false }) {
                     self.mark(&[acu.id], tick);
@@ -1856,7 +2968,17 @@ impl Smart {
             }
             return;
         }
-        if !is_idle(acu) || self.recent(acu.id, tick, p.reorder) {
+        // Phase 101b (campaign): an assist order does not drag the commander off its leash (it
+        // followed an engineer that walked to a far build 300 m off Op 4's plateau, into a T3
+        // tank that killed it).
+        let assisting = matches!(acu.orders.front(), Some(UnitOrder::Assist(_) | UnitOrder::Guard(_)));
+        if campaign(v.w) && assisting && d2(ap, v.start) > sq(ACU_LEASH) && !self.recent(acu.id, tick, p.reorder) {
+            if out.push(Command::Move { units: vec![acu.id], x: v.start.0, y: v.start.1, queue: false }) {
+                self.mark(&[acu.id], tick);
+            }
+            return;
+        }
+        if !is_idle(acu) || self.recent(acu.id, tick, p.reorder) || !self.idle_ready(acu.id, tick, p.idle_delay) {
             return;
         }
         if d2(ap, v.start) > sq(ACU_LEASH) {
@@ -1866,7 +2988,7 @@ impl Smart {
             return;
         }
         // Opening build order, then dynamic eco.
-        let op = ai_build::opening(&v.f.key, p.sloppy_opening);
+        let op = ai_build::opening_for(v.f, p.sloppy_opening);
         let counts = Self::step_counts(v);
         let steps = {
             let vr: &View = v;
@@ -1888,7 +3010,17 @@ impl Smart {
             self.issue_builds(v, acu.id, items, out);
             return;
         }
-        if let Some(t) = self.assist_target(v, ap)
+        // Phase 125: a salvage faction's commander reclaims nearby (it is its own drop-off).
+        if let Some(wp) = self.salvage_acu_reclaim(v, acu)
+            && out.push(Command::Reclaim { units: vec![acu.id], x: wp.0, y: wp.1, queue: false })
+        {
+            self.mark(&[acu.id], tick);
+            return;
+        }
+        // Phase 101b (campaign): the commander only assists work inside its leash — it followed
+        // an engineer 300 m off Op 4's plateau into a T3 tank that killed it.
+        let near = campaign(v.w).then_some((v.start, ACU_LEASH));
+        if let Some(t) = self.assist_target(v, ap, near)
             && out.push(Command::Assist { units: vec![acu.id], target: t, queue: false })
         {
             self.mark(&[acu.id], tick);
@@ -1952,6 +3084,45 @@ impl Smart {
                 }
             }
         }
+        // Phase 68: on island maps only amphibious / hover units can reach the enemy, so land
+        // factories build those (or nothing beyond a few base guards) instead of filling the
+        // unit cap with an army stranded on the shore.
+        if self.water_locked(v) {
+            // The faction tables list one line unit per tier; hover / amphibious types come from
+            // the factory blueprint's own build list.
+            if let Some(fi) = cat.factions.iter().position(|x| x.key == f.key) {
+                for t in cat.faction_roster(fi) {
+                    if t.domain == NavDomain::Amphibious
+                        && t.role == Role::Mobile
+                        && t.tier <= fac.tier
+                        && t.weapons.iter().any(|w| w.anti_surface)
+                        && cat.builder_can_produce(&fac.type_id, &t.id)
+                        && !cands.iter().any(|(id, _)| **id == t.id)
+                    {
+                        cands.push((&t.id, t));
+                    }
+                }
+            }
+            if cands.iter().any(|(_, t)| t.domain == NavDomain::Amphibious) {
+                cands.retain(|(_, t)| t.domain == NavDomain::Amphibious);
+            } else if self.tasks.values().filter(|t| matches!(t, Task::Army | Task::Guard)).count()
+                >= ISLAND_LAND_GUARDS
+            {
+                return None;
+            }
+        }
+        // Phase 124: the faction's counter-battery artillery joins the candidates (weighted below).
+        if let Some(c) = v.f.def.as_ref().and_then(|d| d.counter_battery.as_ref()) {
+            for id in &c.units {
+                if let Some(t) = cat.get(id)
+                    && t.tier <= fac.tier
+                    && cat.builder_can_produce(&fac.type_id, id)
+                    && !cands.iter().any(|(x, _)| *x == id)
+                {
+                    cands.push((id, t));
+                }
+            }
+        }
         if cands.is_empty() {
             return None;
         }
@@ -1961,7 +3132,10 @@ impl Smart {
         }
         let top = cands.iter().map(|(_, t)| t.tier).max().unwrap_or(1);
         let raiders = self.tasks.values().filter(|t| **t == Task::Raid).count();
-        let raid_short = v.p.raids > 0 && raiders < v.p.raids && v.tick >= RAID_START;
+        let raid_short = v.p.raids > 0 && raiders < v.p.raids && v.tick >= v.p.raid_start;
+        let escort_aa_short = v.p.exps && self.enemy_air_seen > 0 && self.escort_aa(v) < 2 * self.strat.exps.len();
+        let counter = v.f.def.as_ref().and_then(|d| d.counter_battery.as_ref());
+        let battery = counter.is_some_and(|c| self.enemy_arty_dps > 0 && self.enemy_arty_dps >= c.min_dps);
         let items: Vec<(String, u32)> = cands
             .iter()
             .map(|(id, t)| {
@@ -1976,11 +3150,30 @@ impl Smart {
                 if k == Kind::Artillery && self.enemy_def_seen > 250 {
                     wgt += 30;
                 }
+                // Phase 124: counter-battery units only against an artillery-heavy enemy.
+                if let Some(c) = counter.filter(|c| c.units.contains(*id)) {
+                    wgt = if battery {
+                        let dps = i64::from(self.enemy_arty_dps.min(c.full_dps));
+                        if c.ramp_from_min {
+                            // Phase 126: from `MinDps` (just above 0) to `FullDps` (full weight).
+                            let (lo, hi) = (i64::from(c.min_dps), i64::from(c.full_dps.max(c.min_dps)));
+                            (i64::from(c.weight) * (dps - lo + 1).max(0) / (hi - lo + 1)) as u32
+                        } else {
+                            (i64::from(c.weight) * dps / i64::from(c.full_dps.max(1))) as u32
+                        }
+                    } else {
+                        0
+                    };
+                }
                 if k == Kind::Fast && raid_short {
                     wgt += 40;
                 }
                 if self.enemy_air_seen > 0 && t.weapons.iter().any(|w| w.anti_air) {
                     wgt += 40;
+                }
+                // Phase 81: anti-air for experimental escorts.
+                if escort_aa_short && k == Kind::AntiAir {
+                    wgt += 30;
                 }
                 ((*id).clone(), wgt)
             })
@@ -2006,9 +3199,7 @@ impl Smart {
             }
         }
         let best_of = |l: &[(&String, &UnitType)]| {
-            l.iter()
-                .max_by_key(|(id, t)| (t.tier, std::cmp::Reverse((*id).clone())))
-                .map(|(id, _)| (*id).clone())
+            l.iter().max_by_key(|(id, t)| (t.tier, std::cmp::Reverse((*id).clone()))).map(|(id, _)| (*id).clone())
         };
         let airdef = self.task_units(v, Task::AirDef);
         let my_aa: i64 = airdef.iter().map(|u| ai_threat::unit_power(u).aa as i64).sum();
@@ -2035,29 +3226,32 @@ impl Smart {
             return None;
         }
         let cat = v.w.catalog();
-        let items: Vec<(String, u32)> = v
-            .f
-            .naval_units
-            .iter()
-            .filter_map(|id| cat.get(id).map(|t| (id, t)))
-            .filter(|(_, t)| t.tier <= fac.tier && t.tier <= 3)
-            .map(|(id, t)| (id.clone(), if t.tier == fac.tier { 60 } else { 40 }))
-            .collect();
+        let items: Vec<(String, u32)> =
+            v.f.naval_units
+                .iter()
+                .filter_map(|id| cat.get(id).map(|t| (id, t)))
+                .filter(|(_, t)| t.tier <= fac.tier && t.tier <= 3)
+                .map(|(id, t)| (id.clone(), if t.tier == fac.tier { 60 } else { 40 }))
+                .collect();
         self.weighted(&items)
     }
 
     fn pick_factory_upgrade(&self, v: &View) -> Option<(UnitId, String)> {
         let p = v.p;
-        if !p.fac_upgrade || v.factories.iter().any(|f| upgrading(f)) || (v.want.pgens > 0 && !p.tech_push) {
+        // Phase 101b: a water-locked campaign army has nothing to build at T1 (no amphibious
+        // tier-1 units), so its land factories go to T2 / T3 without waiting for the income
+        // thresholds — the normal AI otherwise sat on Op 1's landing zone with a dozen guards.
+        let wl = self.water_locked(v);
+        if !p.fac_upgrade || v.factories.iter().any(|f| upgrading(f)) || (v.want.pgens > 0 && !p.tech_push && !wl) {
             return None;
         }
         let inc = v.inc_m_s();
         let lands: Vec<&&Unit> = v.factories.iter().filter(|f| f.role == Role::Factory).collect();
-        if lands.len() < 2 {
+        if lands.len() < 2 && !wl {
             return None;
         }
         let maxed = v.count(Role::Factory) >= v.want.land;
-        if !(maxed || v.mass_float()) {
+        if !(maxed || v.mass_float() || wl) {
             return None;
         }
         let mut cands: Vec<&&Unit> = v
@@ -2065,26 +3259,29 @@ impl Smart {
             .iter()
             .filter(|f| p.tech_push || (is_idle(f) && f.production.is_empty()))
             .filter(|f| match (f.role, f.tier) {
-                (Role::Factory, 1) => inc >= 15,
-                (Role::Factory, 2) => inc >= 35,
+                (Role::Factory, 1) => inc >= p.fac_t2_income || wl,
+                (Role::Factory, 2) => inc >= p.fac_t3_income || (wl && inc >= p.fac_t2_income),
                 (Role::AirFactory, 1) => p.micro && inc >= 30,
+                // Phase 80: destroyers / battleships need upgraded naval factories.
+                (Role::NavalFactory, 1) => p.navy && inc >= p.fac_t2_income + 5,
+                (Role::NavalFactory, 2) => p.navy && inc >= p.fac_t3_income + 10,
                 _ => false,
             })
             .collect();
         cands.sort_by_key(|f| (f.tier, f.role != Role::Factory, f.id));
-        cands
-            .into_iter()
-            .find_map(|f| upgrade_target(v.w, f).map(|t| (f.id, t)))
+        cands.into_iter().find_map(|f| upgrade_target(v.w, f).map(|t| (f.id, t)))
     }
 
     fn plan_factories(&mut self, v: &mut View, out: &mut Out) {
         let tick = v.tick;
         let p = v.p;
-        let op = ai_build::opening(&v.f.key, p.sloppy_opening);
+        let op = ai_build::opening_for(v.f, p.sloppy_opening);
         let mut upgrade = self.pick_factory_upgrade(v);
         if p.tech_push {
             // Keep one reserved factory until it has upgraded (or died).
-            let still = self.upgrade_reserve.and_then(|id| v.factories.iter().find(|f| f.id == id && !upgrading(f)).map(|f| f.id));
+            let still = self
+                .upgrade_reserve
+                .and_then(|id| v.factories.iter().find(|f| f.id == id && !upgrading(f)).map(|f| f.id));
             match (still, &upgrade) {
                 (Some(id), _) => {
                     let f = v.factories.iter().find(|f| f.id == id).unwrap();
@@ -2100,7 +3297,13 @@ impl Smart {
         let first_land = v.factories.iter().filter(|f| f.role == Role::Factory).map(|f| f.id).min();
         let mut eng_total = v.have[Role::Engineer.code() as usize] as usize + v.eng_queued;
         let mut eng_now = v.eng_queued;
-        let facs = v.factories.clone();
+        let mut t3_short = self.t3_engineers_short(v);
+        let mut facs = v.factories.clone();
+        if p.busy_fac > 0 {
+            // Phase 82: only the oldest `busy_fac` factories take new orders.
+            facs.sort_by_key(|f| f.id);
+            facs.truncate(p.busy_fac);
+        }
         for fac in facs {
             if !out.room() {
                 break;
@@ -2116,7 +3319,7 @@ impl Smart {
             if upg || !fac.production.is_empty() || fac.build.is_some() || !fac.orders.is_empty() {
                 continue;
             }
-            if self.recent(fac.id, tick, p.reorder) {
+            if self.recent(fac.id, tick, p.reorder) || !self.idle_ready(fac.id, tick, p.idle_delay) {
                 continue;
             }
             if let Some((uid, ty)) = &upgrade
@@ -2142,17 +3345,28 @@ impl Smart {
                             FactoryStep::Scout => Self::scout_type(v),
                             FactoryStep::Line => self.land_choice(v, fac),
                         }
+                    } else if t3_short > 0 && fac.tier >= 3 && eng_now < p.eng_parallel {
+                        // Phase 81: T3 engineers for strategic builds.
+                        t3_short -= 1;
+                        is_eng = true;
+                        Self::engineer_for(v, fac.tier)
                     } else if eng_total < v.want.eng && eng_now < p.eng_parallel {
                         is_eng = true;
                         Self::engineer_for(v, fac.tier)
+                    } else if let Some(h) = self.salvage_factory_choice(v) {
+                        // Phase 125: salvage factions keep their haulers up with the salvagers.
+                        Some(h)
                     } else {
                         self.land_choice(v, fac)
                     }
                 }
+                Role::AirFactory if self.air.on => self.air_ctl_choice(v, fac),
                 Role::AirFactory => self.air_choice(v, fac),
+                Role::NavalFactory if p.navy => self.fleet_choice(v, fac),
                 Role::NavalFactory => self.naval_choice(v, fac),
                 _ => None,
             };
+            let choice = if is_eng { choice } else { self.field_production(v, fac, choice) };
             let Some(ty) = choice else {
                 if from_opening {
                     self.fac_open += 1;
@@ -2192,7 +3406,7 @@ impl Smart {
         let tm = self.tm();
         let mut best: Option<((u8, i128, UnitId), String)> = None;
         for m in &v.mexes {
-            if !is_idle(m) || m.tier >= 3 || (m.tier == 2 && inc < 40) {
+            if !is_idle(m) || m.tier >= 3 || (m.tier == 2 && inc < p.mex_t3_income) {
                 continue;
             }
             if tm.surface_threat(pos(m), U) > 0 {
@@ -2229,7 +3443,9 @@ impl Smart {
                 })
                 .map(|e| e.id)
                 .collect();
-            if !flee.is_empty() && out.push(Command::Move { units: flee.clone(), x: v.start.0, y: v.start.1, queue: false }) {
+            if !flee.is_empty()
+                && out.push(Command::Move { units: flee.clone(), x: v.start.0, y: v.start.1, queue: false })
+            {
                 self.mark(&flee, tick);
             }
         }
@@ -2243,7 +3459,25 @@ impl Smart {
             }
             let idle = is_idle(e);
             let assisting = matches!(e.orders.front(), Some(UnitOrder::Assist(_)));
+            // Phase 81: T3 engineers start or assist strategic builds first.
+            if e.tier >= 3 && Self::strat_on(&p) && (idle || assisting) && !self.recent(e.id, tick, p.reorder) {
+                match self.strat_engineer(v, e, out) {
+                    Some(true) => continue,
+                    Some(false) => break,
+                    None => {}
+                }
+            }
             if !(idle || assisting) || self.recent(e.id, tick, if idle { p.reorder } else { 300 }) {
+                continue;
+            }
+            if idle && !self.idle_ready(e.id, tick, p.idle_delay) {
+                continue;
+            }
+            // Phase 125: salvage factions reclaim first with a share of their engineers.
+            if idle && let Some(wp) = self.salvage_reclaim_job(v, e) {
+                if out.push(Command::Reclaim { units: vec![e.id], x: wp.0, y: wp.1, queue: false }) {
+                    self.mark(&[e.id], tick);
+                }
                 continue;
             }
             match self.pick_job(v, e, false) {
@@ -2254,7 +3488,7 @@ impl Smart {
                     }
                 }
                 None => {
-                    if idle && let Some(t) = self.assist_target(v, pos(e)) {
+                    if idle && let Some(t) = self.assist_target(v, pos(e), None) {
                         assist.entry(t).or_default().push(e.id);
                     }
                 }
@@ -2275,9 +3509,9 @@ impl Smart {
         }
         match u.orders.front() {
             None => d2(pos(u), t) > sq(tol),
-            Some(UnitOrder::AttackMove { x, y }) | Some(UnitOrder::Move { x, y }) | Some(UnitOrder::Patrol { x, y }) => {
-                d2((*x, *y), t) > sq(tol)
-            }
+            Some(UnitOrder::AttackMove { x, y })
+            | Some(UnitOrder::Move { x, y })
+            | Some(UnitOrder::Patrol { x, y }) => d2((*x, *y), t) > sq(tol),
             Some(UnitOrder::Attack(_)) => false,
             _ => true,
         }
@@ -2297,17 +3531,78 @@ impl Smart {
         }
     }
 
+    /// Phase 101b (campaign): what the player's objective markers point at — hostile surface
+    /// units inside the area of an active primary objective, or within 40 m of its point (a
+    /// commander to defeat, an Arch to destroy, a palace to protect). A human sees these on
+    /// the map; the stand-in AI's threat map only remembers what its units have seen, so it
+    /// idled next to the last factory of Op 3's naval base and never targeted the Arch supports.
+    fn objective_targets(&self, v: &View) -> Vec<(i64, i64)> {
+        use crate::mission::{ObjectiveMarker, ObjectiveState, Place, PlayArea};
+        let Some(rt) = v.w.mission() else { return Vec::new() };
+        let mut out = Vec::new();
+        for (o, state) in rt.visible_objectives() {
+            if !o.primary || state != ObjectiveState::Active {
+                continue;
+            }
+            let inside: Box<dyn Fn((i64, i64)) -> bool> = match &o.marker {
+                Some(ObjectiveMarker::Area(PlayArea::Rect((x0, z0, x1, z1)))) => {
+                    let (x0, z0, x1, z1) = (*x0, *z0, *x1, *z1);
+                    Box::new(move |p: (i64, i64)| p.0 >= x0 && p.0 <= x1 && p.1 >= z0 && p.1 <= z1)
+                }
+                Some(ObjectiveMarker::At(Place::Pos(c))) => {
+                    let c = *c;
+                    Box::new(move |p: (i64, i64)| d2(p, c) <= sq(40 * U))
+                }
+                _ => continue,
+            };
+            for u in v.w.units() {
+                if u.alive
+                    && u.domain != NavDomain::Air
+                    && u.carried_by.is_none()
+                    && !v.w.are_allies(self.army, u.army)
+                    && inside(pos(u))
+                {
+                    out.push(pos(u));
+                }
+            }
+        }
+        out
+    }
+
     /// Best attack target `(position, estimated defence)` seen from `from`.
-    fn choose_target(&self, v: &View, from: (i64, i64), power: i64) -> Option<((i64, i64), i64)> {
-        let (focus_id, focus_start) = v.focus?;
-        if !v.p.threat_targets {
+    /// `cleared`: a target the army just reached and found empty (Phase 68: an enemy start
+    /// point there is skipped, so a razed start does not win again and again while that army's
+    /// last buildings stand elsewhere; known structures still count).
+    fn choose_target(
+        &self,
+        v: &View,
+        from: (i64, i64),
+        power: i64,
+        cleared: Option<(i64, i64)>,
+    ) -> Option<((i64, i64), i64)> {
+        // Phase 103: in modes won by hunting the enemy down (supremacy / annihilation, survival
+        // waves) the army also goes after what is left once the bases are gone.
+        let hunt = hunting(v.w);
+        let (focus_id, focus_start) = match v.focus {
+            Some(f) => f,
+            None if hunt => (ArmyId::MAX, v.start),
+            None => return None,
+        };
+        let blocked =
+            |pt: &(i64, i64)| self.unreachable.iter().any(|(b, until)| v.tick < *until && d2(*pt, *b) <= sq(40 * U));
+        let objective: Vec<(i64, i64)> = self.objective_targets(v).into_iter().filter(|p| !blocked(p)).collect();
+        if !v.p.threat_targets && v.focus.is_some() {
+            // Phase 101b: the nearest objective target first (campaign only).
+            if let Some(&t) = objective.iter().min_by_key(|p| (d2(**p, from), **p)) {
+                return Some((t, 0));
+            }
             let t = self.enemy_acu.get(&focus_id).map(|x| x.0).unwrap_or(focus_start);
             return Some((t, 0));
         }
         let tm = self.tm();
         let hard = v.p.micro;
-        let mut cands: Vec<((i64, i64), i64)> = Vec::new();
-        for (_, &(p, t)) in &self.enemy_acu {
+        let mut cands: Vec<((i64, i64), i64)> = objective.iter().map(|p| (*p, 800)).collect();
+        for &(p, t) in self.enemy_acu.values() {
             if v.tick < t + 1_200 {
                 cands.push((p, if hard { 3_000 } else { 1_500 }));
             }
@@ -2319,7 +3614,35 @@ impl Smart {
             }
         }
         for &(a, s) in &v.enemy_starts {
+            if (campaign(v.w) || hunt) && cleared.is_some_and(|cl| d2(s, cl) <= sq(35 * U)) {
+                continue;
+            }
             cands.push((s, if a == focus_id { 400 } else { 150 }));
+        }
+        if hunt {
+            for k in v.contacts.iter().filter(|k| !k.air) {
+                cands.push((k.pos, if k.structure { 120 } else { 80 }));
+            }
+            // Outlying extractors keep a supremacy / annihilation army alive: sweep the mass
+            // points our team does not hold.
+            if matches!(v.w.options().victory, VictoryCondition::Supremacy | VictoryCondition::Annihilation) {
+                for (i, &m) in v.w.mass_points().iter().enumerate() {
+                    let ours =
+                        v.w.mass_claim(i)
+                            .and_then(|id| v.w.unit(id))
+                            .is_some_and(|u| v.w.are_allies(self.army, u.army));
+                    if !ours {
+                        cands.push((m, 40));
+                    }
+                }
+            }
+        }
+        // Phase 68: targets outside a mission's playable area would be clamped to its border.
+        if cands.iter().any(|(pt, _)| v.w.in_playable(pt.0, pt.1)) {
+            cands.retain(|(pt, _)| v.w.in_playable(pt.0, pt.1));
+        }
+        if cands.iter().any(|(pt, _)| !blocked(pt)) {
+            cands.retain(|(pt, _)| !blocked(pt));
         }
         let mut best_ok: Option<(i64, (i64, i64), i64)> = None;
         let mut safest: Option<(i64, (i64, i64))> = None;
@@ -2357,10 +3680,7 @@ impl Smart {
                     e.0 += 1;
                 }
             }
-            let best = cells
-                .iter()
-                .max_by_key(|(i, (n, _))| (*n, std::cmp::Reverse(**i)))
-                .map(|(_, v)| *v);
+            let best = cells.iter().max_by_key(|(i, (n, _))| (*n, std::cmp::Reverse(**i))).map(|(_, v)| *v);
             if let Some((n, p)) = best
                 && n >= 6
             {
@@ -2380,13 +3700,12 @@ impl Smart {
         if !p.team_coord {
             return;
         }
-        let newest = v
-            .w
-            .pings()
-            .filter(|(t, a, ..)| *a != self.army && v.w.are_allies(*a, self.army) && tick.saturating_sub(*t) <= 300)
-            .filter(|(t, a, ..)| (*t, *a) > self.ping_seen)
-            .max_by_key(|(t, a, ..)| (*t, *a))
-            .copied();
+        let newest =
+            v.w.pings()
+                .filter(|(t, a, ..)| *a != self.army && v.w.are_allies(*a, self.army) && tick.saturating_sub(*t) <= 300)
+                .filter(|(t, a, ..)| (*t, *a) > self.ping_seen)
+                .max_by_key(|(t, a, ..)| (*t, *a))
+                .copied();
         let Some((pt, pa, kind, at)) = newest else { return };
         self.ping_seen = (pt, pa);
         match kind {
@@ -2406,12 +3725,11 @@ impl Smart {
             _ => {
                 let mut engs: Vec<&&Unit> = v.engineers.iter().filter(|e| !self.lent.contains_key(&e.id)).collect();
                 engs.sort_by_key(|e| (d2(pos(e), at), e.id));
-                let helper = v
-                    .w
-                    .units()
-                    .filter(|u| u.army == pa && u.alive && (u.role.is_builder() || u.role.is_factory()))
-                    .min_by_key(|u| (d2((u.pos.x, u.pos.y), at), u.id))
-                    .map(|u| u.id);
+                let helper =
+                    v.w.units()
+                        .filter(|u| u.army == pa && u.alive && (u.role.is_builder() || u.role.is_factory()))
+                        .min_by_key(|u| (d2((u.pos.x, u.pos.y), at), u.id))
+                        .map(|u| u.id);
                 for e in engs.into_iter().take(2) {
                     let cmd = match helper {
                         Some(h) => Command::Assist { units: vec![e.id], target: h, queue: false },
@@ -2440,7 +3758,7 @@ impl Smart {
                 .iter()
                 .filter(|u| {
                     u.role != Role::Experimental
-                        && u.hp * 4 < u.max_hp
+                        && u.hp * 100 < u.max_hp * p.hurt_pct
                         && d2(pos(u), v.start) > sq(80 * U)
                         && !self.recent(u.id, tick, p.reorder)
                 })
@@ -2459,12 +3777,15 @@ impl Smart {
         // Guards.
         let guard_spot = self.forward(v, 10 * U);
         if let Some(ip) = bt.pos {
-            let ids: Vec<UnitId> = guards.iter().filter(|u| self.needs(u, ip, 20 * U, tick, p.reorder)).map(|u| u.id).collect();
+            let ids: Vec<UnitId> =
+                guards.iter().filter(|u| self.needs(u, ip, 20 * U, tick, p.reorder)).map(|u| u.id).collect();
             self.push_group(out, ids, ip, 0, tick);
         } else {
             let ids: Vec<UnitId> = guards
                 .iter()
-                .filter(|u| u.orders.is_empty() && d2(pos(u), guard_spot) > sq(25 * U) && !self.recent(u.id, tick, p.reorder))
+                .filter(|u| {
+                    u.orders.is_empty() && d2(pos(u), guard_spot) > sq(25 * U) && !self.recent(u.id, tick, p.reorder)
+                })
                 .map(|u| u.id)
                 .collect();
             self.push_group(out, ids, guard_spot, 0, tick);
@@ -2476,7 +3797,7 @@ impl Smart {
             tm.sum(&tm.ally, v.start, DEFEND_RADIUS) - power.min(tm.sum(&tm.ally, v.start, DEFEND_RADIUS))
         };
         let defend_at = if let Some(ip) = bt.pos {
-            let urgent = bt.power * 100 > home_def * 80;
+            let urgent = bt.power * 100 > home_def * p.defend_urgent;
             (self.phase != Phase::Attack || urgent).then_some(ip)
         } else if p.team_coord && bt.ally_power >= 100 && self.phase != Phase::Attack {
             bt.ally_pos.filter(|ap| d2(*ap, v.start) <= sq(450 * U))
@@ -2494,22 +3815,25 @@ impl Smart {
         match self.phase {
             Phase::Defend => {
                 let t = self.target.unwrap_or(v.start);
-                let ids: Vec<UnitId> = army.iter().filter(|u| self.needs(u, t, 25 * U, tick, p.reorder)).map(|u| u.id).collect();
+                let ids: Vec<UnitId> =
+                    army.iter().filter(|u| self.needs(u, t, 25 * U, tick, p.reorder)).map(|u| u.id).collect();
                 self.push_group(out, ids, t, 0, tick);
             }
             Phase::Gather => {
                 let ids: Vec<UnitId> = army
                     .iter()
-                    .filter(|u| u.orders.is_empty() && d2(pos(u), v.gather) > sq(30 * U) && !self.recent(u.id, tick, p.reorder))
+                    .filter(|u| {
+                        u.orders.is_empty() && d2(pos(u), v.gather) > sq(30 * U) && !self.recent(u.id, tick, p.reorder)
+                    })
                     .map(|u| u.id)
                     .collect();
                 self.push_group(out, ids, v.gather, 0, tick);
                 if army.is_empty() {
                     return;
                 }
-                let target = self.choose_target(v, v.gather, power);
+                let target = self.choose_target(v, v.gather, power, None);
                 let ready = if p.wave_units > 0 {
-                    army.len() >= (p.wave_units + 4 * self.waves as usize).min(30)
+                    army.len() >= (p.wave_units + p.wave_grow * self.waves as usize).min(30)
                 } else {
                     let risk = target.map(|t| t.1).unwrap_or(0);
                     let need = (risk * p.attack_ratio / 100).max(p.min_attack_power);
@@ -2517,7 +3841,13 @@ impl Smart {
                 };
                 let ally = if p.team_coord { self.ally_push(v) } else { None };
                 let join = ally.is_some() && power * 2 >= p.min_attack_power;
-                let goal = if join { ally } else if ready { target.map(|t| t.0) } else { None };
+                let goal = if join {
+                    ally
+                } else if ready {
+                    target.map(|t| t.0)
+                } else {
+                    None
+                };
                 if let Some(t) = goal {
                     self.set_phase(Phase::Attack, tick);
                     self.target = Some(t);
@@ -2544,7 +3874,9 @@ impl Smart {
                     && let Some(acu) = v
                         .contacts
                         .iter()
-                        .filter(|k| k.role == Role::Commander && (d2(k.pos, t) <= sq(120 * U) || d2(k.pos, c) <= sq(80 * U)))
+                        .filter(|k| {
+                            k.role == Role::Commander && (d2(k.pos, t) <= sq(120 * U) || d2(k.pos, c) <= sq(80 * U))
+                        })
                         .min_by_key(|k| (d2(k.pos, c), k.id))
                 {
                     t = acu.pos;
@@ -2569,8 +3901,29 @@ impl Smart {
                 }
                 let arrived = front.iter().any(|u| d2(pos(u), t) <= sq(20 * U));
                 let enemies_left = v.contacts.iter().any(|k| !k.air && d2(k.pos, t) <= sq(35 * U));
-                if arrived && !enemies_left {
-                    match self.choose_target(v, c, power) {
+                // Phase 68: a push that gets no closer to its target for STALL_TICKS cannot reach
+                // it (cliffs, a base on a plateau); skip that spot for a while.
+                let closest = front.iter().map(|u| dist(pos(u), t)).min().filter(|_| campaign(v.w));
+                let mut stalled = false;
+                if let Some(d) = closest {
+                    match self.progress {
+                        Some((pt, bd, _)) if pt == t && d + 10 * U >= bd => {}
+                        _ => self.progress = Some((t, d, tick)),
+                    }
+                    if let Some((_, _, since)) = self.progress
+                        && tick > since + STALL_TICKS
+                    {
+                        stalled = true;
+                        self.unreachable.push((t, tick + 2 * STALL_TICKS));
+                        self.progress = None;
+                    }
+                }
+                if arrived && !enemies_left && hunting(v.w) {
+                    // Phase 103: swept and empty — look elsewhere for a while.
+                    self.unreachable.push((t, tick + 3_000));
+                }
+                if stalled || (arrived && !enemies_left) {
+                    match self.choose_target(v, c, power, Some(t)) {
                         Some((nt, risk)) if p.wave_units > 0 || risk * p.attack_ratio <= power * 100 => {
                             t = nt;
                             self.target = Some(t);
@@ -2601,7 +3954,8 @@ impl Smart {
                         })
                         .map(|u| u.id)
                         .collect();
-                    if !ids.is_empty() && out.push(Command::Attack { units: ids.clone(), target: acu.id, queue: false }) {
+                    if !ids.is_empty() && out.push(Command::Attack { units: ids.clone(), target: acu.id, queue: false })
+                    {
                         focused.extend(ids.iter().copied());
                         self.mark(&ids, tick);
                     }
@@ -2618,7 +3972,8 @@ impl Smart {
                     .filter(|u| !focused.contains(&u.id) && self.needs(u, t, 40 * U, tick, p.reorder))
                     .map(|u| u.id)
                     .collect();
-                let idle_home: Vec<UnitId> = home.iter().filter(|u| self.needs(u, t, 40 * U, tick, p.reorder)).map(|u| u.id).collect();
+                let idle_home: Vec<UnitId> =
+                    home.iter().filter(|u| self.needs(u, t, 40 * U, tick, p.reorder)).map(|u| u.id).collect();
                 if idle_home.len() >= min_group {
                     ids.extend(idle_home);
                 }
@@ -2668,7 +4023,8 @@ impl Smart {
             let arrived = d2(c, t) <= sq(18 * U);
             let left = v.contacts.iter().any(|k| !k.air && k.eco > 0 && d2(k.pos, t) <= sq(30 * U));
             if !(arrived && !left) {
-                let ids: Vec<UnitId> = raiders.iter().filter(|u| self.needs(u, t, 15 * U, tick, p.reorder)).map(|u| u.id).collect();
+                let ids: Vec<UnitId> =
+                    raiders.iter().filter(|u| self.needs(u, t, 15 * U, tick, p.reorder)).map(|u| u.id).collect();
                 self.push_group(out, ids, t, 0, tick);
                 return;
             }
@@ -2678,7 +4034,9 @@ impl Smart {
         if at_home < (p.raids / 2 + 1).max(2) && at_home < raiders.len() {
             let ids: Vec<UnitId> = raiders
                 .iter()
-                .filter(|u| u.orders.is_empty() && d2(pos(u), v.gather) > sq(30 * U) && !self.recent(u.id, tick, p.reorder))
+                .filter(|u| {
+                    u.orders.is_empty() && d2(pos(u), v.gather) > sq(30 * U) && !self.recent(u.id, tick, p.reorder)
+                })
                 .map(|u| u.id)
                 .collect();
             self.push_group(out, ids, v.gather, 1, tick);
@@ -2706,13 +4064,16 @@ impl Smart {
         }
         let target = best.map(|b| b.1).or_else(|| {
             let e = enemy?;
-            let pts: Vec<(i64, i64)> = v
-                .w
-                .mass_points()
-                .iter()
-                .copied()
-                .filter(|&m| d2(m, e) < d2(m, v.start) && d2(m, e) > sq(60 * U) && tm.surface_threat(m, 24 * U) * 100 <= power * 70)
-                .collect();
+            let pts: Vec<(i64, i64)> =
+                v.w.mass_points()
+                    .iter()
+                    .copied()
+                    .filter(|&m| {
+                        d2(m, e) < d2(m, v.start)
+                            && d2(m, e) > sq(60 * U)
+                            && tm.surface_threat(m, 24 * U) * 100 <= power * 70
+                    })
+                    .collect();
             if pts.is_empty() {
                 return None;
             }
@@ -2746,13 +4107,12 @@ impl Smart {
                 }
             }
             let anchor = v.focus.map(|f| f.1).unwrap_or(v.start);
-            let mut pts: Vec<(i64, i64)> = v
-                .w
-                .mass_points()
-                .iter()
-                .copied()
-                .filter(|&m| d2(m, v.start) > sq(120 * U) && self.land.as_ref().is_none_or(|r| r.near(m, 2)))
-                .collect();
+            let mut pts: Vec<(i64, i64)> =
+                v.w.mass_points()
+                    .iter()
+                    .copied()
+                    .filter(|&m| d2(m, v.start) > sq(120 * U) && self.land.as_ref().is_none_or(|r| r.near(m, 2)))
+                    .collect();
             pts.sort_by_key(|&m| (d2(m, anchor), m));
             route.extend(pts.into_iter().step_by(3).take(12));
             if route.is_empty() {
@@ -2774,6 +4134,20 @@ impl Smart {
     }
 
     fn plan_air_naval(&mut self, v: &View, bt: &BaseThreat, out: &mut Out) {
+        let p = v.p;
+        if self.air.on {
+            self.plan_air_ctl(v, bt, out);
+        } else {
+            self.plan_air_phase19(v, bt, out);
+        }
+        if p.navy {
+            self.plan_fleet(v, out);
+        } else {
+            self.plan_navy_phase19(v, out);
+        }
+    }
+
+    fn plan_air_phase19(&mut self, v: &View, bt: &BaseThreat, out: &mut Out) {
         let tick = v.tick;
         let p = v.p;
         // Air cover: chase air intruders, otherwise patrol over the base.
@@ -2786,10 +4160,15 @@ impl Smart {
             let len = isqrt((dx as i128) * (dx as i128) + (dy as i128) * (dy as i128)).max(1);
             let patrol = clamp_map(v.w, (v.start.0 - dy * 30 * U / len, v.start.1 + dx * 30 * U / len));
             if let Some(ap) = bt.air_pos {
-                let ids: Vec<UnitId> = airdef.iter().filter(|u| self.needs(u, ap, 20 * U, tick, p.reorder)).map(|u| u.id).collect();
+                let ids: Vec<UnitId> =
+                    airdef.iter().filter(|u| self.needs(u, ap, 20 * U, tick, p.reorder)).map(|u| u.id).collect();
                 self.push_group(out, ids, ap, 0, tick);
             } else {
-                let ids: Vec<UnitId> = airdef.iter().filter(|u| u.orders.is_empty() && !self.recent(u.id, tick, p.reorder)).map(|u| u.id).collect();
+                let ids: Vec<UnitId> = airdef
+                    .iter()
+                    .filter(|u| u.orders.is_empty() && !self.recent(u.id, tick, p.reorder))
+                    .map(|u| u.id)
+                    .collect();
                 self.push_group(out, ids, patrol, 2, tick);
             }
         }
@@ -2814,9 +4193,15 @@ impl Smart {
                 }
             }
             let goal = best.map(|b| b.1).unwrap_or(v.start);
-            let ids: Vec<UnitId> = strikers.iter().filter(|u| self.needs(u, goal, 20 * U, tick, p.reorder)).map(|u| u.id).collect();
+            let ids: Vec<UnitId> =
+                strikers.iter().filter(|u| self.needs(u, goal, 20 * U, tick, p.reorder)).map(|u| u.id).collect();
             self.push_group(out, ids, goal, 0, tick);
         }
+    }
+
+    fn plan_navy_phase19(&mut self, v: &View, out: &mut Out) {
+        let tick = v.tick;
+        let p = v.p;
         // Navy: push toward water near the focus enemy once a squadron exists.
         let navy = self.task_units(v, Task::Naval);
         if navy.is_empty() {
@@ -2827,22 +4212,24 @@ impl Smart {
         let c = centroid(&navy).unwrap_or(home);
         let danger = self.tm().surface_threat(c, 40 * U);
         if danger > 150 && danger * 100 > power * 150 {
-            let ids: Vec<UnitId> = navy.iter().filter(|u| self.needs(u, home, 30 * U, tick, p.reorder)).map(|u| u.id).collect();
+            let ids: Vec<UnitId> =
+                navy.iter().filter(|u| self.needs(u, home, 30 * U, tick, p.reorder)).map(|u| u.id).collect();
             self.push_group(out, ids, home, 1, tick);
             return;
         }
-        let goal = v
-            .focus
-            .and_then(|(fid, _)| self.naval_enemy.iter().find(|(a, _)| *a == fid).map(|x| x.1));
+        let goal = v.focus.and_then(|(fid, _)| self.naval_enemy.iter().find(|(a, _)| *a == fid).map(|x| x.1));
         match goal {
             Some(g) if navy.len() >= 3 => {
-                let ids: Vec<UnitId> = navy.iter().filter(|u| self.needs(u, g, 30 * U, tick, p.reorder)).map(|u| u.id).collect();
+                let ids: Vec<UnitId> =
+                    navy.iter().filter(|u| self.needs(u, g, 30 * U, tick, p.reorder)).map(|u| u.id).collect();
                 self.push_group(out, ids, g, 0, tick);
             }
             _ => {
                 let ids: Vec<UnitId> = navy
                     .iter()
-                    .filter(|u| u.orders.is_empty() && d2(pos(u), home) > sq(30 * U) && !self.recent(u.id, tick, p.reorder))
+                    .filter(|u| {
+                        u.orders.is_empty() && d2(pos(u), home) > sq(30 * U) && !self.recent(u.id, tick, p.reorder)
+                    })
                     .map(|u| u.id)
                     .collect();
                 self.push_group(out, ids, home, 1, tick);
@@ -2857,13 +4244,11 @@ impl Smart {
             if s.silo_missiles == 0 || !s.orders.is_empty() || self.recent(s.id, v.tick, 50) {
                 continue;
             }
-            let range = v
-                .w
-                .catalog()
-                .get(&s.type_id)
-                .map(|t| t.missile_range)
-                .filter(|r| *r > 0)
-                .unwrap_or(200 * U);
+            // Phase 81: strategic launchers pick their own targets.
+            if v.p.nukes && s.tier >= 3 {
+                continue;
+            }
+            let range = v.w.catalog().get(&s.type_id).map(|t| t.missile_range).filter(|r| *r > 0).unwrap_or(200 * U);
             let sp = pos(s);
             let acu = self
                 .enemy_acu
@@ -2904,10 +4289,7 @@ mod tests {
 
     fn play(seed: u64, diffs: [Difficulty; 2], ticks: u64) -> Skirmish {
         let mut w = test_world(seed);
-        let mut ais = [
-            ScriptedAi::with_difficulty(0, diffs[0]),
-            ScriptedAi::with_difficulty(1, diffs[1]),
-        ];
+        let mut ais = [ScriptedAi::with_difficulty(0, diffs[0]), ScriptedAi::with_difficulty(1, diffs[1])];
         for _ in 0..ticks {
             for ai in &mut ais {
                 ai.think(&mut w);
@@ -2928,17 +4310,136 @@ mod tests {
     fn golden_hashes_pin_cross_platform_determinism() {
         let (_, rep) = crate::sim::run_selftest(10_000, crate::sim::DEFAULT_SEED);
         assert_eq!(rep.hash, 0x35db_8f2b_d7a6_faf2, "Phase 4 synthetic sim");
+        // Phase 79: the frozen hard52 keeps the pre-tuning pin; the self-play tuned `hard`
+        // (data/ai/hard.profile) re-baselined the AI match hash deliberately.
+        // Phase 98 (rules 18): both re-pinned deliberately — group moves are formations now
+        // (hard52 was 0x7f12_b2d3_2c96_8cc9, hard 0x5476_d7ca_cdbf_3aab).
+        // Rules 26 (FA adjacency parity): both re-pinned deliberately — the test catalog's
+        // structures carry FA adjacency sets and structures pay upkeep
+        // (hard52 was 0x0a80_697c_58e9_cb92, hard 0x19fd_8586_e0d8_c8dd).
+        let w = play(4242, [Difficulty::Hard52, Difficulty::Normal], 3_000);
+        assert_eq!(w.state_hash(), 0x0018_99b2_5fdb_7ce0, "hard52 match on the test catalog: {:016x}", w.state_hash());
         let w = play(4242, [Difficulty::Hard, Difficulty::Normal], 3_000);
-        assert_eq!(w.state_hash(), 0x3c9c_66c0_199c_c7fb, "AI match on the test catalog: {:016x}", w.state_hash());
+        assert_eq!(w.state_hash(), 0x0bf8_1ce9_4dd4_e4a2, "AI match on the test catalog: {:016x}", w.state_hash());
         let atan: Vec<i64> = [(1, 0), (0, 1), (-7, 3), (12345, -6789), (-1, -1)]
             .iter()
             .map(|&(y, x)| crate::combat::atan2_mrad(y, x))
             .collect();
         assert_eq!(atan, vec![1571, 0, -1166, 2074, -2356], "{atan:?}");
-        let roots: Vec<i64> = [0i128, 1, 2, 99, 10_000_000_000_007, (1i128 << 62) + 12345].iter().map(|&v| crate::skirmish::isqrt(v)).collect();
+        let roots: Vec<i64> = [0i128, 1, 2, 99, 10_000_000_000_007, (1i128 << 62) + 12345]
+            .iter()
+            .map(|&v| crate::skirmish::isqrt(v))
+            .collect();
         assert_eq!(roots, vec![0, 1, 1, 9, 3_162_277, 2_147_483_648], "{roots:?}");
-        let q: Vec<i64> = [0.1f64, 2.675, -1.0005, 1e9 / 3.0, 0.3 * 3.0].iter().map(|&v| crate::sim::quantize(v)).collect();
+        let q: Vec<i64> =
+            [0.1f64, 2.675, -1.0005, 1e9 / 3.0, 0.3 * 3.0].iter().map(|&v| crate::sim::quantize(v)).collect();
         assert_eq!(q, vec![100, 2675, -1001, 333_333_333_333, 900], "{q:?}");
+    }
+
+    #[test]
+    fn adaptive_tracks_the_opponent_within_its_limits() {
+        use adaptive::{EVAL_TICKS, LEVEL_MAX};
+        let c = adaptive::Cfg::default();
+        let mut ends = Vec::new();
+        // Against the tuned hard and against an opponent that never gives an order.
+        for opp in [Some(Difficulty::Hard), None] {
+            for side in [0u8, 1] {
+                let run = || {
+                    let mut w = test_world(21);
+                    let mut me = ScriptedAi::with_difficulty(side, Difficulty::Adaptive);
+                    let mut other = opp.map(|d| ScriptedAi::with_difficulty(1 - side, d));
+                    for _ in 0..6_000 {
+                        me.think(&mut w);
+                        if let Some(o) = other.as_mut() {
+                            o.think(&mut w);
+                        }
+                        w.step();
+                        if w.result().is_some() {
+                            break;
+                        }
+                    }
+                    (w, me)
+                };
+                let ((w, ai), (w2, ai2)) = (run(), run());
+                assert_eq!(w.state_hash(), w2.state_hash(), "deterministic");
+                assert_eq!(ai, ai2, "AI state agrees across peers");
+                let h = ai.adaptive_history();
+                assert!(h.len() as u64 >= w.tick() / EVAL_TICKS - 1, "{opp:?}: {} evaluations", h.len());
+                for x in h {
+                    assert!((0..=LEVEL_MAX as i16).contains(&x.1));
+                    if x.0 < c.warmup {
+                        assert_eq!(x.1, c.start as i16, "no change during the warm-up");
+                    }
+                }
+                for p in h.windows(2) {
+                    let (down, up) = if p[1].0 < c.fast_until { (c.fast, c.fast_up) } else { (c.down, c.up) };
+                    assert!((-down as i16..=up as i16).contains(&(p[1].1 - p[0].1)), "rate limit: {p:?}");
+                }
+                let st = ai.adaptive_status().unwrap();
+                assert_eq!(st.level, h.last().unwrap().1 as i64);
+                let mean = h.iter().map(|x| x.1 as i64).sum::<i64>() / h.len() as i64;
+                ends.push((opp, side, st.level, st.lead, mean));
+            }
+        }
+        // The tiny test map favours one start, so against hard the level climbs on one side and
+        // falls on the other (it follows the measured lead); against an opponent that never
+        // plays it bottoms out on both.
+        for side in [0, 1] {
+            let vs_hard = ends.iter().find(|e| e.0.is_some() && e.1 == side).unwrap();
+            let vs_idle = ends.iter().find(|e| e.0.is_none() && e.1 == side).unwrap();
+            assert!(vs_hard.4 >= vs_idle.4, "never softer against hard (mean level): {ends:?}");
+            assert!(vs_idle.2 == 0 && vs_idle.3 < 0, "bottoms out against an idle opponent: {ends:?}");
+            assert_eq!(vs_hard.2 > c.start, vs_hard.3 > 0, "ends on the side of its lead: {ends:?}");
+        }
+        assert!(ends.iter().any(|e| e.0.is_some() && e.4 > c.start && e.2 > c.start), "climbs against hard: {ends:?}");
+    }
+
+    #[test]
+    fn handicaps_slow_production_and_cap_extractors() {
+        let n = Profile::of(Difficulty::Normal);
+        // Alone on the test map (the opponent gives no orders) for 4 minutes.
+        let built = |p: Profile| {
+            let mut w = test_world(7);
+            let mut ai = ScriptedAi::with_profile(0, p);
+            for _ in 0..2_400 {
+                ai.think(&mut w);
+                w.step();
+            }
+            let mex = w.units().filter(|u| u.army == 0 && u.role == Role::Extractor).count();
+            (w.army(0).unwrap().units_built, mex)
+        };
+        let (plain, plain_mex) = built(n);
+        let (slow, _) = built(Profile { idle_delay: 400, ..n });
+        assert!(slow < plain, "idle factories / engineers build less: {slow} vs {plain}");
+        let (_, capped) = built(Profile { mex_cap: 1, ..n });
+        assert!(plain_mex > 1 && capped <= 1, "mex cap: {capped} (uncapped {plain_mex})");
+        // Off by default: every shipped profile keeps its behaviour.
+        for d in [Difficulty::Easy, Difficulty::Normal, Difficulty::Hard, Difficulty::Hard19, Difficulty::Hard52] {
+            let p = Profile::of(d);
+            assert_eq!((p.idle_delay, p.mex_cap, p.busy_fac, p.wave_grow), (0, 0, 0, 4), "{d}");
+        }
+    }
+
+    #[test]
+    fn standins_are_profile_data_and_differ() {
+        let (wk, st, n, h) = (
+            Profile::of(Difficulty::StandinWeak),
+            Profile::of(Difficulty::StandinStrong),
+            Profile::of(Difficulty::Normal),
+            Profile::of(Difficulty::Hard),
+        );
+        assert_eq!(Profile::parse_text(STANDIN_WEAK), Ok(wk));
+        assert_eq!(Profile::parse_text(STANDIN_STRONG), Ok(st));
+        assert!(wk.think > n.think && wk.max_cmds < n.max_cmds && wk.idle_delay > 0 && wk.wave_units > 0);
+        // Strong: the tuned hard's macro at a human decision rate.
+        assert_eq!((st.eng_max, st.max_land_fac, st.fac_per_income), (h.eng_max, h.max_land_fac, h.fac_per_income));
+        assert!(st.think > h.think && st.max_cmds < h.max_cmds && st.idle_delay > 0);
+        for d in [Difficulty::StandinWeak, Difficulty::StandinStrong] {
+            assert_eq!(d.name().parse::<Difficulty>(), Ok(d));
+            assert!(!Difficulty::ALL.contains(&d), "benchmark only, not in the menu");
+        }
+        assert_eq!("weak".parse::<Difficulty>(), Ok(Difficulty::StandinWeak));
+        assert!(Difficulty::ALL.contains(&Difficulty::Adaptive), "adaptive is in the menu");
     }
 
     #[test]
@@ -2984,8 +4485,10 @@ mod tests {
     #[test]
     fn allied_ai_answers_pings_within_30_seconds() {
         let mut w = coop_world();
-        let tanks: Vec<UnitId> = (0..6).map(|i| w.spawn_unit(1, "RT", (60 * U + i * 2 * U, 190 * U)).unwrap()).collect();
-        let engs: Vec<UnitId> = (0..3).map(|i| w.spawn_unit(1, "RENG", (70 * U + i * 2 * U, 200 * U)).unwrap()).collect();
+        let tanks: Vec<UnitId> =
+            (0..6).map(|i| w.spawn_unit(1, "RT", (60 * U + i * 2 * U, 190 * U)).unwrap()).collect();
+        let engs: Vec<UnitId> =
+            (0..3).map(|i| w.spawn_unit(1, "RENG", (70 * U + i * 2 * U, 200 * U)).unwrap()).collect();
         let mut ai = ScriptedAi::with_difficulty(1, Difficulty::Normal);
         for _ in 0..40 {
             for c in ai.decide(&w) {
@@ -3024,14 +4527,17 @@ mod tests {
         // Alert ping: the army defends there.
         let alert = (60 * U, 60 * U);
         w.issue(0, Command::Ping { kind: 0, x: alert.0, y: alert.1 });
+        let a0: i128 = tanks.iter().filter_map(|t| w.unit(*t)).map(|u| d2(pos(u), alert)).sum();
         for _ in 0..300 {
             for c in ai.decide(&w) {
                 w.issue(1, c);
             }
             w.step();
         }
-        let near = tanks.iter().filter_map(|t| w.unit(*t)).filter(|u| d2(pos(u), alert) <= sq(40 * U)).count();
-        assert!(near >= 3, "army came to defend the alert ({near})");
+        // Phase 98: the army may be far out on its attack (formations keep pace now), so check
+        // that it turned round and closed in, like the attack ping above.
+        let a1: i128 = tanks.iter().filter_map(|t| w.unit(*t)).map(|u| d2(pos(u), alert)).sum();
+        assert!(a1 * 2 < a0, "army came to defend the alert ({a0} -> {a1})");
     }
 
     #[test]
@@ -3043,7 +4549,10 @@ mod tests {
         assert!(turtle.turtle && turtle.attack_ratio >= 170);
         assert!(Personality::Air.apply(base).air_focus);
         assert!(Personality::Tech.apply(base).tech_push);
-        assert_eq!(parse_personality_list("rush,turtle", 3).unwrap(), vec![Personality::Rush, Personality::Turtle, Personality::Rush]);
+        assert_eq!(
+            parse_personality_list("rush,turtle", 3).unwrap(),
+            vec![Personality::Rush, Personality::Turtle, Personality::Rush]
+        );
         assert!(Personality::parse("sneaky").is_err());
         assert_eq!(ScriptedAi::with_personality(0, Difficulty::Hard, Personality::Air).personality(), Personality::Air);
     }
@@ -3053,7 +4562,11 @@ mod tests {
         let mut games = Vec::new();
         for i in 0..100u32 {
             let hard_wins = i % 10 < 7;
-            let (l, r) = if i % 2 == 0 { (Difficulty::Hard, Difficulty::Hard19) } else { (Difficulty::Hard19, Difficulty::Hard) };
+            let (l, r) = if i % 2 == 0 {
+                (Difficulty::Hard, Difficulty::Hard19)
+            } else {
+                (Difficulty::Hard19, Difficulty::Hard)
+            };
             let hard_side = if l == Difficulty::Hard { 0 } else { 1 };
             games.push((l, r, Some(if hard_wins { hard_side } else { 1 - hard_side })));
         }
@@ -3065,11 +4578,9 @@ mod tests {
 
     #[test]
     fn profiles_scale_with_difficulty() {
-        let (e, n, h) = (
-            Profile::of(Difficulty::Easy),
-            Profile::of(Difficulty::Normal),
-            Profile::of(Difficulty::Hard),
-        );
+        // Phase 79: the hand-written ladder; the tuned `hard` is checked below.
+        let (e, n, h) =
+            (Profile::of(Difficulty::Easy), Profile::of(Difficulty::Normal), Profile::of(Difficulty::Hard52));
         assert!(e.think > n.think && n.think > h.think, "decision cadence");
         assert!(e.max_cmds < n.max_cmds && n.max_cmds < h.max_cmds, "APM");
         assert!(e.eng_max < n.eng_max && n.eng_max < h.eng_max);
@@ -3126,5 +4637,55 @@ mod tests {
         let fac = |a: ArmyId| w.units().filter(|u| u.army == a && u.role == Role::Factory).count();
         assert!(fac(0) >= 1 && mex(0) >= 1, "hard built eco: fac={} mex={}", fac(0), mex(0));
         assert!(w.units().any(|u| u.army == 0 && u.role == Role::Engineer));
+    }
+
+    #[test]
+    fn profile_files_round_trip_and_reject_bad_input() {
+        for d in [Difficulty::Easy, Difficulty::Normal, Difficulty::Hard, Difficulty::Hard19, Difficulty::Hard52] {
+            let p = Profile::of(d);
+            let txt = p.to_text(Difficulty::Hard52, "test header\n\nsecond line");
+            assert!(txt.starts_with("# test header\n#\n# second line\nbase = hard52\n"), "{txt}");
+            assert_eq!(Profile::parse_text(&txt), Ok(p), "{d}");
+            assert_eq!(p.digest(), Profile::parse_text(&txt).unwrap().digest());
+        }
+        // Missing keys come from the base; booleans accept true/false; comments anywhere.
+        let p = Profile::parse_text("base = normal\nattack_ratio = 150 # tuned\nmicro = true\n").unwrap();
+        assert_eq!(p, Profile { attack_ratio: 150, micro: true, ..Profile::of(Difficulty::Normal) });
+        assert_eq!(Profile::parse_text("# only a comment\n").unwrap(), Profile::of(Difficulty::Hard52));
+        assert!(Profile::parse_text("bogus_key = 1").unwrap_err().contains("unknown AI profile key"));
+        assert!(Profile::parse_text("attack_ratio = lots").unwrap_err().contains("integer"));
+        assert!(Profile::parse_text("attack_ratio 5").unwrap_err().contains("key = value"));
+        assert!(Profile::parse_text("base = hard").is_err(), "the tuned profile cannot be its own base");
+        assert_eq!(Profile::KNOBS.len(), 69);
+        assert_ne!(Profile::of(Difficulty::Easy).digest(), Profile::of(Difficulty::Normal).digest());
+    }
+
+    #[test]
+    fn tuned_hard_is_the_checked_in_profile() {
+        let h = Profile::of(Difficulty::Hard);
+        assert_eq!(Profile::parse_text(HARD_PROFILE), Ok(h));
+        let base = Profile::of(Difficulty::Hard52);
+        // The tuner never touches the cadence / APM budget or the hard-only switches.
+        assert_eq!((h.think, h.max_cmds, h.reorder, h.micro), (base.think, base.max_cmds, base.reorder, true));
+        assert!(h.think < Profile::of(Difficulty::Normal).think);
+        assert_eq!("hard52".parse::<Difficulty>(), Ok(Difficulty::Hard52));
+        assert!(!Difficulty::ALL.contains(&Difficulty::Hard52), "benchmark only, not in the menu");
+        // An explicit profile plays exactly like the difficulty it was taken from.
+        let mut w1 = crate::skirmish::tests::test_world(11);
+        let mut w2 = w1.clone();
+        let mut a =
+            [ScriptedAi::with_difficulty(0, Difficulty::Hard), ScriptedAi::with_difficulty(1, Difficulty::Normal)];
+        let mut b = [ScriptedAi::with_profile(0, h), ScriptedAi::with_difficulty(1, Difficulty::Normal)];
+        for _ in 0..800 {
+            for ai in &mut a {
+                ai.think(&mut w1);
+            }
+            for ai in &mut b {
+                ai.think(&mut w2);
+            }
+            w1.step();
+            w2.step();
+        }
+        assert_eq!(w1.state_hash(), w2.state_hash());
     }
 }

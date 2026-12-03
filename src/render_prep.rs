@@ -8,9 +8,9 @@ use std::sync::Arc;
 use crate::camera::OrbitCamera;
 use crate::jobs::{WorkerPool, par_map_ordered};
 use crate::scm::ScmMesh;
-use crate::viewer::{GpuMeshTemplate, GpuSceneResources, GpuUnitInstance};
 use crate::scmap::ScMap;
 use crate::sim::SimUnitSnapshot;
+use crate::viewer::{GpuMeshTemplate, GpuSceneResources, GpuUnitInstance};
 
 const FNV_OFFSET_BASIS: u64 = 0xCBF2_9CE4_8422_2325;
 const FNV_PRIME: u64 = 0x0000_0100_0000_01B3;
@@ -82,18 +82,13 @@ fn evaluate_unit_instance(
         let gx = (wx.round() as i64).clamp(0, map.heightmap_width as i64) as u32;
         let gz = (wz.round() as i64).clamp(0, map.heightmap_height as i64) as u32;
         let terrain_y = map.height_at(gx, gz).unwrap_or(0.0);
-        if map.water.has_water {
-            terrain_y.max(map.water.elevation)
-        } else {
-            terrain_y
-        }
+        if map.water.has_water { terrain_y.max(map.water.elevation) } else { terrain_y }
     } else {
         0.0
     };
 
-    let clip_row = |r: usize| -> f32 {
-        view_proj[0][r] * wx + view_proj[1][r] * wy + view_proj[2][r] * wz + view_proj[3][r]
-    };
+    let clip_row =
+        |r: usize| -> f32 { view_proj[0][r] * wx + view_proj[1][r] * wy + view_proj[2][r] * wz + view_proj[3][r] };
 
     let clip_x = clip_row(0);
     let clip_y = clip_row(1);
@@ -126,32 +121,14 @@ fn evaluate_unit_instance(
         2
     };
 
-    let health_ratio = if u.max_hp > 0 {
-        (u.hp as f32 / u.max_hp as f32).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
+    let health_ratio = if u.max_hp > 0 { (u.hp as f32 / u.max_hp as f32).clamp(0.0, 1.0) } else { 0.0 };
 
-    let model_matrix = [
-        [1.0, 0.0, 0.0, 0.0],
-        [0.0, 1.0, 0.0, 0.0],
-        [0.0, 0.0, 1.0, 0.0],
-        [wx, wy, wz, 1.0],
-    ];
+    let model_matrix = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [wx, wy, wz, 1.0]];
 
-    Some(RenderInstance {
-        unit_id: u.id,
-        model_matrix,
-        world_pos: [wx, wy, wz],
-        health_ratio,
-        lod,
-    })
+    Some(RenderInstance { unit_id: u.id, model_matrix, world_pos: [wx, wy, wz], health_ratio, lod })
 }
 
-fn finalize_prepared_frame(
-    units: &[SimUnitSnapshot],
-    results: Vec<Option<RenderInstance>>,
-) -> PreparedFrame {
+fn finalize_prepared_frame(units: &[SimUnitSnapshot], results: Vec<Option<RenderInstance>>) -> PreparedFrame {
     let mut instances = Vec::with_capacity(units.len());
     let mut culled_count = 0usize;
     let mut lod_counts = [0usize; 3];
@@ -178,12 +155,7 @@ fn finalize_prepared_frame(
         }
     }
 
-    PreparedFrame {
-        instances,
-        culled_count,
-        lod_counts,
-        digest_fnv1a: hash,
-    }
+    PreparedFrame { instances, culled_count, lod_counts, digest_fnv1a: hash }
 }
 
 pub fn prepare_render_frame(
@@ -194,9 +166,8 @@ pub fn prepare_render_frame(
     threads: usize,
 ) -> PreparedFrame {
     let scale = crate::sim::SCALE as f32;
-    let results = par_map_ordered(units, threads, |_, u| {
-        evaluate_unit_instance(u, scmap, &view_proj, &camera_eye, scale)
-    });
+    let results =
+        par_map_ordered(units, threads, |_, u| evaluate_unit_instance(u, scmap, &view_proj, &camera_eye, scale));
     finalize_prepared_frame(units, results)
 }
 
@@ -229,8 +200,10 @@ pub fn prepare_render_frame_pool(
 // strategic icons. Everything here only *reads* the simulation.
 // ---------------------------------------------------------------------------
 
-/// Batch-key suffix for LOD1 unit mesh templates.
-pub const LOD1_SUFFIX: &str = "#lod1";
+/// Phase 77: template key of LOD level `level` of unit type `id` (`<ID>` for LOD0).
+pub fn lod_key(id: &str, level: usize) -> String {
+    if level == 0 { id.to_string() } else { format!("{id}#lod{level}") }
+}
 /// Batch-key prefix for projectile mesh templates (`proj#<name>`).
 pub const PROJ_PREFIX: &str = "proj#";
 /// Ticks a turret keeps facing its last target after firing.
@@ -243,6 +216,14 @@ const RECOIL_RETURN_SECS: f32 = 0.45;
 const SHIELD_HIT_SECS: f32 = 0.7;
 /// Naval wrecks settle on the sea floor over this many seconds.
 const WRECK_SINK_SECS: f32 = 6.0;
+/// Land wrecks tilt and settle into the ground over this many seconds.
+const WRECK_LAND_SETTLE_SECS: f32 = 1.15;
+/// Crashing air wrecks tumble from cruise altitude to the ground over this many seconds.
+const WRECK_AIR_FALL_SECS: f32 = 1.35;
+/// Newly built / undocked aircraft climb from the pad to cruise altitude over this many seconds.
+const TAKEOFF_SECS: f32 = 2.1;
+/// Factory launch doors stay open this long after each produced unit rolls off.
+const FACTORY_DOOR_HOLD_SECS: f32 = 2.2;
 /// Death clips are capped / held on their last frame this long before the wreck appears.
 const DEATH_MAX_SECS: f32 = 5.0;
 const DEATH_HOLD_SECS: f32 = 0.25;
@@ -250,24 +231,17 @@ const DEATH_HOLD_SECS: f32 = 0.25;
 pub const SNAPSHOT_WARMUP_TICKS: u64 = 40;
 
 /// Normalization `(offset, scale)` mapping raw `.scm` space onto the play template space
-/// (`p_norm = (p_raw - offset) * scale`): XZ-centered, feet on `y = 0`, footprint `target_span`.
+/// (`p_norm = (p_raw - offset) * scale`): XZ-centered, footprint `target_span`, and (Phase 139)
+/// the mesh origin on `y = 0` like FA, which puts the model origin on the terrain: structure
+/// foundations below the origin stay underground and a mesh authored above its origin keeps
+/// its height (before, the lowest vertex sat on the ground and lifted every foundation).
 pub fn normalization_for_bounds(min: [f32; 3], max: [f32; 3], target_span: f32) -> ([f32; 3], f32) {
     let cx = (min[0] + max[0]) * 0.5;
     let cz = (min[2] + max[2]) * 0.5;
     let ex = (max[0] - min[0]).abs();
     let ez = (max[2] - min[2]).abs();
     let span = ex.max(ez).max(1e-3);
-    ([cx, min[1], cz], target_span / span)
-}
-
-/// Maps each vertex' first bone index from a `source` skeleton onto `target` bone indices by name
-/// (unmatched bones fall back to `0`, the root).
-pub fn remap_vertex_bones(source: &[&str], target: &[&str], vertex_bones: &[u8]) -> Vec<f32> {
-    let map = crate::sca::remap_bones_by_name(source, target);
-    vertex_bones
-        .iter()
-        .map(|&b| map.get(usize::from(b)).copied().flatten().unwrap_or(0) as f32)
-        .collect()
+    ([cx, 0.0, cz], target_span / span)
 }
 
 /// Deterministic per-unit animation phase in `[0, 1)` so neighbours don't walk in lock-step.
@@ -288,10 +262,7 @@ pub fn is_new_shot(shot_tick: u64, seen: Option<u64>, now_tick: u64) -> bool {
 /// Keys present in `prev` but absent from `now` (units/projectiles that disappeared).
 #[cfg(test)]
 pub fn vanished<K: Ord + Copy, V: Clone>(prev: &BTreeMap<K, V>, now: &BTreeMap<K, V>) -> Vec<(K, V)> {
-    prev.iter()
-        .filter(|(k, _)| !now.contains_key(k))
-        .map(|(k, v)| (*k, v.clone()))
-        .collect()
+    prev.iter().filter(|(k, _)| !now.contains_key(k)).map(|(k, v)| (*k, v.clone())).collect()
 }
 
 /// Builds the 128x128 RGBA fog-of-war mask (`255` = in vision, `110` = radar only, `0` = unseen)
@@ -384,6 +355,211 @@ pub fn bank_for_turn(yaw_rate: f32, bank_factor: f32, max_bank: f32) -> f32 {
     (yaw_rate * 0.32 * bank_factor.clamp(0.5, 6.0)).clamp(-max_bank, max_bank)
 }
 
+/// Aircraft nose pitch (radians, positive = nose up) derived purely from observed climb/dive rate,
+/// ground speed, longitudinal acceleration and turn bank (works with any sim flight model).
+pub fn air_pitch_for_motion(vy: f32, speed: f32, accel: f32, bank: f32, winged: bool) -> f32 {
+    if !vy.is_finite() || !speed.is_finite() || !accel.is_finite() || !bank.is_finite() {
+        return 0.0;
+    }
+    let climb = (vy / speed.max(2.5)).atan().clamp(-0.42, 0.48);
+    if winged {
+        // Fixed-wing aircraft pitch into climbs/dives, pull slight nose-up in hard banks and flare on decel.
+        (climb + bank.abs() * 0.10 + (-accel * 0.015).clamp(-0.10, 0.12)).clamp(-0.48, 0.52)
+    } else {
+        // Gunships and transports tilt nose-down in forward flight/acceleration and flare when braking.
+        (climb - (speed / 12.0).clamp(0.0, 0.16) - (accel * 0.035).clamp(-0.18, 0.18)).clamp(-0.38, 0.40)
+    }
+}
+
+/// Smoothstep takeoff altitude factor `0..=1` `elapsed` seconds after liftoff.
+pub fn takeoff_climb_factor(elapsed: f32, duration: f32) -> f32 {
+    crate::sca::crossfade_weight(elapsed.max(0.0), duration.max(0.1))
+}
+
+/// Smooth landing-approach altitude factor `0.05..=1.0` as an aircraft approaches a pad at distance `dist`.
+pub fn approach_descent_factor(dist: f32, pad_r: f32, approach_r: f32) -> f32 {
+    if !dist.is_finite() || approach_r <= pad_r + 1e-3 {
+        return 1.0;
+    }
+    let u = ((dist - pad_r) / (approach_r - pad_r)).clamp(0.0, 1.0);
+    let s = u * u * (3.0 - 2.0 * u);
+    0.05 + 0.95 * s
+}
+
+/// Size-scaled multi-harmonic naval rocking: returns `(pitch_rad, roll_rad, heave_y)` including
+/// outward turn heel and broadside firing recoil rock.
+pub fn naval_rocking(t: f32, phase: f32, radius: f32, yaw_rate: f32, shot_age: f32) -> (f32, f32, f32) {
+    let sz = (2.6 / radius.max(0.9)).clamp(0.45, 1.35);
+    let freq = 0.65 + 0.35 * sz;
+    let pitch = ((t * freq * 0.85 + phase).sin() * 0.022 + (t * freq * 1.45 + phase * 1.7).cos() * 0.009) * sz;
+    let mut roll = ((t * freq * 1.05 + phase * 1.3).sin() * 0.048 + (t * freq * 1.75 + phase * 0.7).cos() * 0.016) * sz;
+    let heave =
+        ((t * freq * 0.95 + phase * 0.5).sin() * 0.11 + (t * freq * 1.6 + phase * 1.9).cos() * 0.04) * sz.sqrt();
+    if yaw_rate.is_finite() {
+        // Ships heel outward under rudder torque.
+        roll += (-yaw_rate * 0.14).clamp(-0.14, 0.14);
+    }
+    if shot_age.is_finite() && (0.0..1.2).contains(&shot_age) {
+        let dir = if phase > std::f32::consts::PI { 1.0 } else { -1.0 };
+        roll += dir * (-shot_age * 3.8).exp() * (shot_age * 11.0).sin() * 0.045 * sz;
+    }
+    (pitch, roll, heave)
+}
+
+/// Hover / gliding land-unit motion: returns `(pitch_rad, roll_rad, hover_lift)`.
+pub fn hover_motion(t: f32, phase: f32, speed: f32, accel: f32, yaw_rate: f32) -> (f32, f32, f32) {
+    let lift = 0.22 + (t * 2.4 + phase).sin() * 0.10;
+    let pitch = if speed.is_finite() && accel.is_finite() {
+        (-(speed / 8.0).clamp(0.0, 0.09) - (accel * 0.025).clamp(-0.08, 0.08)).clamp(-0.16, 0.14)
+    } else {
+        0.0
+    };
+    let roll = if yaw_rate.is_finite() { (yaw_rate * 0.12).clamp(-0.22, 0.22) } else { 0.0 };
+    (pitch, roll, lift)
+}
+
+/// Tracked / wheeled land-vehicle chassis suspension: returns `(pitch_rad, roll_rad)`.
+pub fn vehicle_suspension(t: f32, phase: f32, speed: f32, accel: f32) -> (f32, f32) {
+    if !speed.is_finite() || !accel.is_finite() {
+        return (0.0, 0.0);
+    }
+    let drive = (speed / 3.0).clamp(0.0, 1.0);
+    let pitch = (accel * 0.018).clamp(-0.08, 0.08) + (t * 7.5 + phase).sin() * 0.012 * drive;
+    let roll = (t * 5.8 + phase * 1.4).sin() * 0.014 * drive;
+    (pitch, roll)
+}
+
+/// Phase 74: the per-frame state [`LivingBattlefield::wreck_pose`] reads, shareable across the
+/// render pool.
+pub(crate) struct WreckView<'a> {
+    time: f32,
+    /// Ids still playing a death clip (sorted).
+    dying: Vec<u32>,
+    wrecks_seen: &'a U32Map<(f32, u64)>,
+    dead_poses: &'a U32Map<DeadPose>,
+}
+
+impl WreckView<'_> {
+    /// Wreck render transform (`dy`, preserved `yaw`, `pitch`, `roll`); `None` hides the wreck
+    /// while its unit is still playing a death clip.
+    /// - Crashing air wrecks tumble from their last airborne altitude onto the ground/water.
+    /// - Land wrecks settle smoothly into their crater with resting tilt.
+    /// - Deep-water wrecks list and sink from the surface to the sea floor.
+    pub(crate) fn pose(&self, w: &crate::skirmish::Wreck, scmap: &crate::scmap::ScMap) -> Option<WreckTransform> {
+        let f = self;
+        if f.dying.binary_search(&w.id).is_ok() {
+            return None;
+        }
+        let scale = crate::sim::SCALE as f32;
+        let (wx, wz) = (w.pos.x as f32 / scale, w.pos.y as f32 / scale);
+        let floor = crate::scene::sample_scmap_height(scmap, wx, wz);
+        let since = f.wrecks_seen.get(&w.id).map(|&(s, _)| s).unwrap_or(f32::NEG_INFINITY);
+        let age = f.time - since;
+        let dp = f.dead_poses.get(&w.id).copied();
+
+        let target_pitch = (((w.id % 5) as f32) - 2.0) * 0.085;
+        let target_roll = ((((w.id / 5) % 5) as f32) - 2.0) * 0.095;
+        let yaw_deflect = ((((w.id / 25) % 7) as f32) - 3.0) * 0.07;
+        let preserved_yaw = dp.map(|p| crate::sca::wrap_angle_pi(p.yaw + yaw_deflect));
+
+        let deep_water = scmap.water.has_water && floor < scmap.water.elevation - 0.5;
+        let surface_y = if scmap.water.has_water { floor.max(scmap.water.elevation) } else { floor };
+
+        // 1. Crashing air wreck: tumble from altitude before settling / sinking.
+        if let Some(p) = dp
+            && p.was_air
+        {
+            let start_dy = (p.world_y - surface_y).max(0.0);
+            if start_dy > 0.5 && age < WRECK_AIR_FALL_SECS {
+                let (dy, pitch, roll, _) = air_wreck_fall(age, WRECK_AIR_FALL_SECS, start_dy, w.id);
+                return Some(WreckTransform { dy, yaw: preserved_yaw, pitch, roll });
+            }
+        }
+
+        // 2. Deep-water naval / crashed wreck sinking to the sea floor.
+        if deep_water {
+            let sink_age = if dp.is_some_and(|p| p.was_air) { (age - WRECK_AIR_FALL_SECS).max(0.0) } else { age };
+            let s = sink_fraction(sink_age, WRECK_SINK_SECS);
+            let list_sign = if w.id.is_multiple_of(2) { 1.0 } else { -1.0 };
+            return Some(WreckTransform {
+                dy: (floor - scmap.water.elevation) * s,
+                yaw: preserved_yaw,
+                pitch: target_pitch + 0.30 * s,
+                roll: target_roll + list_sign * 0.42 * s,
+            });
+        }
+
+        // 3. Land wreck settle into terrain crater.
+        let settle_age = if dp.is_some_and(|p| p.was_air) { (age - WRECK_AIR_FALL_SECS).max(0.0) } else { age };
+        let (sp, sr) = dp.map(|p| (p.pitch, p.roll)).unwrap_or((0.0, 0.0));
+        let (dy, pitch, roll) =
+            land_wreck_settle(settle_age, WRECK_LAND_SETTLE_SECS, sp, sr, target_pitch, target_roll, 0.16);
+        Some(WreckTransform { dy, yaw: preserved_yaw, pitch, roll })
+    }
+}
+
+/// Rendered wreck pose returned by [`LivingBattlefield::wreck_pose`].
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct WreckTransform {
+    /// Vertical offset relative to terrain/water sample (world units).
+    pub dy: f32,
+    /// Preserved heading yaw from the destroyed unit (if known; else caller hashes id).
+    pub yaw: Option<f32>,
+    /// Pitch tilt in radians.
+    pub pitch: f32,
+    /// Roll tilt in radians.
+    pub roll: f32,
+}
+
+/// Land wreck settling curve over `secs`: eases `(dy, pitch, roll)` from impact attitude into
+/// final charred resting tilt with a slight crater sink.
+pub fn land_wreck_settle(
+    age: f32,
+    secs: f32,
+    start_pitch: f32,
+    start_roll: f32,
+    target_pitch: f32,
+    target_roll: f32,
+    sink_depth: f32,
+) -> (f32, f32, f32) {
+    let s = sink_fraction(age, secs);
+    // Damped settle oscillation during the middle of the settle.
+    let bounce = if age.is_finite() && age >= 0.0 && age < secs {
+        let u = (age / secs.max(1e-3)).clamp(0.0, 1.0);
+        (u * std::f32::consts::PI * 2.0).sin() * (1.0 - u) * 0.05
+    } else {
+        0.0
+    };
+    let dy = -sink_depth * s;
+    let pitch = start_pitch + (target_pitch - start_pitch) * s + bounce;
+    let roll = start_roll + (target_roll - start_roll) * s - bounce * 0.7;
+    (dy, pitch, roll)
+}
+
+/// Crashing air wreck trajectory: falls parabolically from `start_dy` to `0` over `fall_secs`
+/// while tumbling; returns `(dy, pitch, roll, impacted)`.
+pub fn air_wreck_fall(age: f32, fall_secs: f32, start_dy: f32, seed: u32) -> (f32, f32, f32, bool) {
+    if !age.is_finite() || age >= fall_secs || start_dy <= 0.1 {
+        return (0.0, 0.14, if seed.is_multiple_of(2) { 0.22 } else { -0.22 }, true);
+    }
+    let u = (age.max(0.0) / fall_secs.max(0.1)).clamp(0.0, 1.0);
+    let dy = start_dy * (1.0 - u * u);
+    let spin_dir = if seed.is_multiple_of(2) { 1.0 } else { -1.0 };
+    let pitch = -0.35 - u * 0.55;
+    let roll = spin_dir * u * std::f32::consts::TAU * 0.85;
+    (dy, pitch, roll, false)
+}
+
+/// Transforms a normalized template-space point by an instance's 3x4 affine world matrix.
+#[inline]
+pub fn transform_inst_point(inst: &GpuUnitInstance, p: [f32; 3]) -> [f32; 3] {
+    [
+        inst.row0[0] * p[0] + inst.row0[1] * p[1] + inst.row0[2] * p[2] + inst.row0[3],
+        inst.row1[0] * p[0] + inst.row1[1] * p[1] + inst.row1[2] * p[2] + inst.row1[3],
+        inst.row2[0] * p[0] + inst.row2[1] * p[1] + inst.row2[2] * p[2] + inst.row2[3],
+    ]
+}
+
 /// Fraction `0..=1` a wreck in deep water has sunk `age` seconds after it appeared (smoothstep;
 /// wrecks without history, `age = inf`, already rest on the sea floor).
 pub fn sink_fraction(age: f32, secs: f32) -> f32 {
@@ -456,6 +632,15 @@ fn unit_lift_at(u: &crate::skirmish::Unit, t: f32) -> f32 {
     u.altitude as f32 / crate::sim::SCALE as f32 + bob
 }
 
+/// Same as [`unit_lift_at`], using the interpolated altitude from [`crate::interp::UnitVisual`].
+fn unit_lift_visual_at(u: &crate::skirmish::Unit, vis: crate::interp::UnitVisual, t: f32) -> f32 {
+    if u.domain != crate::flowfield::NavDomain::Air || vis.altitude <= 0.0 {
+        return 0.0;
+    }
+    let bob = (t * 1.6 + unit_anim_phase(u.id) * std::f32::consts::TAU).sin() * 0.35;
+    (vis.altitude + bob).max(0.0)
+}
+
 /// Points spaced `spacing` apart along `a -> b` (excluding `a`), at most `max`.
 fn points_along(a: [f32; 3], b: [f32; 3], spacing: f32, max: usize) -> Vec<[f32; 3]> {
     let d = sub3(b, a);
@@ -464,12 +649,42 @@ fn points_along(a: [f32; 3], b: [f32; 3], spacing: f32, max: usize) -> Vec<[f32;
     (1..=n).map(|i| add_scaled(a, d, i as f32 / n as f32)).collect()
 }
 
-/// LOD1 template geometry (normalized + bone-remapped onto the LOD0 rig).
-struct Lod1Mesh {
+/// LOD1+ template geometry (normalized + bone-remapped onto the LOD0 rig, Phase 77: re-bound
+/// where the LOD's bind pose differs).
+struct LodMesh {
+    key: String,
     vertices: Vec<crate::scene::GpuVertex>,
     indices: Vec<u32>,
     albedo: Option<crate::dds_decode::RgbaImage>,
     spec_glow: Option<crate::dds_decode::SpecGlowMap>,
+}
+
+/// Largest bounds mismatch of a coarser LOD with LOD0 (Σ|Δmin|+|Δmax| / span) still used.
+const MAX_LOD_BOUNDS_ERR: f32 = 1.0;
+
+/// Phase 77: LOD chain audit of one unit type (`farust lod --coverage`).
+#[derive(Debug, Clone, Default)]
+pub struct UnitLodAudit {
+    pub id: String,
+    /// `Display.Mesh.LODs` entries in the blueprint.
+    pub bp_levels: usize,
+    /// Levels loaded (LOD0 + coarser meshes with their textures).
+    pub loaded_levels: usize,
+    /// Triangles per loaded level.
+    pub triangles: Vec<usize>,
+    /// Cutoffs of the loaded chain (last = never hidden).
+    pub cutoffs: Vec<f32>,
+    /// Bone mapping of each coarser level onto the LOD0 rig.
+    pub bones: Vec<crate::mesh_lod::BoneCompat>,
+    pub rigged: bool,
+    /// Blueprint levels skipped: (level, reason).
+    pub skipped: Vec<(usize, &'static str)>,
+    /// Coarser-level bones without a LOD0 namesake: (level, bone name, LOD0 bone used).
+    pub unmatched: Vec<(usize, String, String)>,
+    /// Per coarser level: re-bound into the LOD0 bind pose (it matched LOD0's bounds better).
+    pub rebind_used: Vec<bool>,
+    /// Per coarser level: bounds mismatch with LOD0 after the choice (sum of |Δmin|+|Δmax| / span).
+    pub bounds_err: Vec<f32>,
 }
 
 /// Projectile mesh template (`<Name>_lod0.scm` scaled by `Display.UniformScale`, nose along +Z).
@@ -481,7 +696,39 @@ struct ProjMesh {
     length: f32,
 }
 
-/// Per-type render behaviour derived from the blueprint (Phase 17).
+/// Movement / flight animation family of a roster unit (used both at runtime and in `anim --coverage`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MotionAnimKind {
+    #[default]
+    Stationary,
+    WalkClip,
+    FlightModel,
+    NavalModel,
+    HoverModel,
+    TrackedWheeled,
+    None,
+}
+
+impl MotionAnimKind {
+    #[allow(dead_code)]
+    pub fn label(self) -> &'static str {
+        match self {
+            MotionAnimKind::Stationary => "stationary",
+            MotionAnimKind::WalkClip => "walk_clip",
+            MotionAnimKind::FlightModel => "flight_model",
+            MotionAnimKind::NavalModel => "naval_model",
+            MotionAnimKind::HoverModel => "hover_model",
+            MotionAnimKind::TrackedWheeled => "tracked_wheeled",
+            MotionAnimKind::None => "none",
+        }
+    }
+
+    pub fn has_move_or_flight(self) -> bool {
+        !matches!(self, MotionAnimKind::Stationary | MotionAnimKind::None)
+    }
+}
+
+/// Per-type render behaviour derived from the blueprint (Phase 17 + Phase 61).
 #[derive(Debug, Clone)]
 struct UnitFxInfo {
     /// Max barrel elevation (radians) and turret slew speeds (rad/s).
@@ -497,6 +744,13 @@ struct UnitFxInfo {
     bank_factor: f32,
     winged: bool,
     contrail: bool,
+    motion_kind: MotionAnimKind,
+    is_transport: bool,
+    is_staging: bool,
+    is_factory: bool,
+    is_builder: bool,
+    recoil_return_secs: f32,
+    build_rate: f32,
 }
 
 impl Default for UnitFxInfo {
@@ -512,6 +766,13 @@ impl Default for UnitFxInfo {
             bank_factor: 2.0,
             winged: true,
             contrail: false,
+            motion_kind: MotionAnimKind::Stationary,
+            is_transport: false,
+            is_staging: false,
+            is_factory: false,
+            is_builder: false,
+            recoil_return_secs: RECOIL_RETURN_SECS,
+            build_rate: 1.0,
         }
     }
 }
@@ -519,15 +780,145 @@ impl Default for UnitFxInfo {
 /// Per-unit-type render assets loaded once (in parallel) at startup.
 struct UnitRenderAssets {
     id: String,
-    lod1_key: Option<String>,
     rig: Option<crate::sca::UnitRig>,
     /// Bone index (as `f32`) per template vertex, matching `play::UnitMeshCache`'s mesh.
     vertex_bones: Vec<f32>,
-    lod1: Option<Lod1Mesh>,
-    lod_cutoff: f32,
+    /// Phase 77: LOD1.. meshes (LOD0 is `play::UnitMeshCache`'s template `<ID>`).
+    lods: Vec<LodMesh>,
+    /// Switch cutoff per level of the chain (`lods.len() + 1` entries, last = [`crate::gpu_cull::NEVER`]).
+    lod_cutoffs: Vec<f32>,
+    audit: UnitLodAudit,
     /// Template height (normalized units, before instance scale) for the build-up clip plane.
     height: f32,
     fx: UnitFxInfo,
+    /// Phase 139: template half extents `[x, z]` (footprint for slope fit / corner checks).
+    half_ext: [f32; 2],
+    /// Phase 139: pose grounding of land units and structures (`None`: air, naval, hover).
+    ground: Option<PoseGround>,
+    /// Phase 139: FA hover height of a hover-model unit (`Physics.Elevation` in this template's
+    /// scale, before instance scale): FA rides the mesh origin that high above the surface.
+    hover_elevation: f32,
+}
+
+/// Phase 139: per-bone hull points of a land unit / structure mesh, to keep its animated pose
+/// on the ground: the posed lowest point is held where the rest pose has it (walk cycles, idle,
+/// open / activate clips may otherwise lift the whole model off the terrain).
+struct PoseGround {
+    /// `(bone, template point)`: each bone's extreme vertices along 26 directions.
+    points: Vec<(u32, [f32; 3])>,
+    /// Lowest template `y` in the rest pose (`< 0` for foundations below the FA origin).
+    rest_floor: f32,
+    /// Structures are only lowered (an anim may never raise the foundation out of the ground);
+    /// mobile units are held on the floor both ways (feet stay planted).
+    structure: bool,
+}
+
+impl PoseGround {
+    fn new(positions: impl Iterator<Item = ([f32; 3], u32)>, structure: bool) -> Option<Self> {
+        let mut dirs = Vec::with_capacity(26);
+        for x in -1i32..=1 {
+            for y in -1i32..=1 {
+                for z in -1i32..=1 {
+                    if (x, y, z) != (0, 0, 0) {
+                        dirs.push([x as f32, y as f32, z as f32]);
+                    }
+                }
+            }
+        }
+        let mut best: BTreeMap<u32, Vec<(f32, [f32; 3])>> = BTreeMap::new();
+        let mut rest_floor = f32::INFINITY;
+        for (p, b) in positions {
+            rest_floor = rest_floor.min(p[1]);
+            let e = best.entry(b).or_insert_with(|| vec![(f32::NEG_INFINITY, p); dirs.len()]);
+            for (slot, d) in e.iter_mut().zip(&dirs) {
+                let v = p[0] * d[0] + p[1] * d[1] + p[2] * d[2];
+                if v > slot.0 {
+                    *slot = (v, p);
+                }
+            }
+        }
+        if !rest_floor.is_finite() {
+            return None;
+        }
+        let mut points = Vec::new();
+        for (b, ext) in best {
+            for (_, p) in ext {
+                if !points.iter().any(|&(pb, q): &(u32, [f32; 3])| pb == b && q == p) {
+                    points.push((b, p));
+                }
+            }
+        }
+        Some(Self { points, rest_floor, structure })
+    }
+
+    /// Lowest template `y` of the hull points under `palette`.
+    fn posed_floor(&self, palette: &[[[f32; 4]; 4]]) -> f32 {
+        self.points
+            .iter()
+            .filter_map(|&(b, p)| palette.get(b as usize).map(|m| crate::sca::skin_point(m, p)[1]))
+            .fold(f32::INFINITY, f32::min)
+    }
+
+    /// Shifts `palette` (template-space translation) so the posed floor rests where the rest
+    /// pose's does; returns the shift.
+    fn apply(&self, palette: &mut [[[f32; 4]; 4]]) -> f32 {
+        let floor = self.posed_floor(palette);
+        if !floor.is_finite() {
+            return 0.0;
+        }
+        let mut dy = self.rest_floor - floor;
+        if self.structure {
+            dy = dy.min(0.0);
+        }
+        if dy.abs() > 1e-6 {
+            for m in palette.iter_mut() {
+                m[3][1] += dy;
+            }
+        }
+        dy
+    }
+}
+
+/// Phase 139: pitch / roll `(rad)` of the drawn terrain under a footprint centred on `xz` with
+/// heading `yaw` and half extents `half = [right, forward]` (conventions of [`ypr_basis`]:
+/// nose-up pitch positive, positive roll lowers the local +X side).
+pub fn ground_tilt(scmap: &ScMap, xz: [f32; 2], yaw: f32, half: [f32; 2]) -> (f32, f32) {
+    let (sy, cy) = yaw.sin_cos();
+    let (hx, hz) = (half[0].max(0.25), half[1].max(0.25));
+    let h = |dx: f32, dz: f32| crate::play::sample_terrain_y(scmap, xz[0] + dx, xz[1] + dz);
+    let (front, back) = (h(sy * hz, cy * hz), h(-sy * hz, -cy * hz));
+    let (right, left) = (h(cy * hx, -sy * hx), h(-cy * hx, sy * hx));
+    (((front - back) / (2.0 * hz)).atan(), ((left - right) / (2.0 * hx)).atan())
+}
+
+/// Phase 139: drop (`<= 0`) that rests a level structure on the lowest drawn-terrain point of
+/// its footprint (FA flattens the ground under a structure; the render terrain is fixed, so a
+/// structure on uneven ground sinks into the high side instead of hanging over the low side).
+pub fn footprint_drop(scmap: &ScMap, xz: [f32; 2], half: [f32; 2]) -> f32 {
+    let h = |dx: f32, dz: f32| crate::play::sample_terrain_y(scmap, xz[0] + dx, xz[1] + dz);
+    let c = h(0.0, 0.0);
+    let lowest = [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0), (0.0, -1.0), (0.0, 1.0), (-1.0, 0.0), (1.0, 0.0)]
+        .iter()
+        .map(|&(a, b)| h(a * half[0], b * half[1]))
+        .fold(c, f32::min);
+    lowest - c
+}
+
+/// Phase 139: largest height above the drawn terrain of the four base corners (template
+/// `y = 0` plane, half extents `half` along `l` / `fw`) of a hull at `pos` with basis
+/// `(l, _, fw)`; `> 0` means a corner hangs in the air.
+pub fn footprint_hang(scmap: &ScMap, pos: [f32; 3], l: [f32; 3], fw: [f32; 3], half: [f32; 2]) -> f32 {
+    [(-1.0f32, -1.0f32), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)]
+        .iter()
+        .map(|&(a, b)| {
+            let p = [
+                pos[0] + l[0] * a * half[0] + fw[0] * b * half[1],
+                pos[1] + l[1] * a * half[0] + fw[1] * b * half[1],
+                pos[2] + l[2] * a * half[0] + fw[2] * b * half[1],
+            ];
+            p[1] - crate::play::sample_terrain_y(scmap, p[0], p[2])
+        })
+        .fold(f32::NEG_INFINITY, f32::max)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -537,7 +928,32 @@ struct FxUnit {
     acu: bool,
 }
 
-/// Render-only per-unit history (crossfades, turret slew, motion, shield hits, last pose).
+/// Visual flight phase of an air unit (derived purely from read-only sim state & frame diffs).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+enum AirFlightPhase {
+    #[default]
+    Airborne,
+    Takeoff,
+    ApproachStaging,
+    DockedOnPad,
+    TransportLoad,
+    TransportUnload,
+    IdleLanded,
+}
+
+/// Snapshot of a destroyed unit's last visual attitude so its wreck settles smoothly from it.
+#[derive(Clone, Copy, Debug)]
+struct DeadPose {
+    yaw: f32,
+    pitch: f32,
+    roll: f32,
+    world_y: f32,
+    was_air: bool,
+    impacted: bool,
+}
+
+/// Render-only per-unit history (crossfades, turret slew, motion, air flight/gear, factory doors,
+/// shield hits, last pose).
 #[derive(Clone, Debug)]
 struct UnitVis {
     seen: u64,
@@ -549,31 +965,75 @@ struct UnitVis {
     mode: Option<crate::sca::AnimMode>,
     prev_mode: crate::sca::AnimMode,
     mode_since: f32,
-    // Factory work clip (`AnimationBuild` loop / `AnimationOpen` one-shot).
+    // Factory/engineer work clip (`AnimationBuild` / `AnimationOpen`).
     work_t: f32,
     work_w: f32,
-    // Weapon aim: world yaw + elevation target, slewed relative yaw/pitch, last shot time.
+    // Per-produced-unit factory door/platform cycle & upgrade/activate/water clips.
+    door_open: f32,
+    door_hold_until: f32,
+    last_build_key: Option<(String, i64)>,
+    upgrade_w: f32,
+    upgrade_prog: f32,
+    activate_t: f32,
+    water_w: f32,
+    // Weapon aim: world yaw + elevation target, slewed relative yaw/pitch, recoil, fire/unpack/reload.
     aim_target: Option<(f32, f32)>,
     aim_yaw: f32,
     aim_pitch: f32,
     aim_init: bool,
     shot_at: f32,
-    // Motion: tick-to-tick velocity (world units/s), smoothed heading and bank.
+    shot_seq: u32,
+    fire_anim_at: f32,
+    reload_anim_at: f32,
+    unpack_w: f32,
+    last_muzzle_pos: Option<[f32; 3]>,
+    // Motion: tick-to-tick velocity (world units/s), interpolated heading, bank, pitch, accel.
     motion_init: bool,
-    last_xy: [f32; 2],
-    last_tick: u64,
-    last_move_time: f32,
+    last_snap_tick: u64,
     vel: [f32; 2],
+    prev_speed: f32,
+    accel: f32,
     heading: f32,
     heading_init: bool,
+    yaw_rate: f32,
     bank: f32,
+    pitch: f32,
+    wheel_angle: f32,
+    spinner_angle: f32,
     tips: Option<[[f32; 3]; 2]>,
     wake_accum: f32,
+    // Air takeoff/landing, landing gear, staging pad & transport load/unload state.
+    air_phase: AirFlightPhase,
+    alt_factor: f32,
+    takeoff_elapsed: f32,
+    prev_alt_y: Option<f32>,
+    gear_deploy: f32,
+    transport_open: f32,
+    prev_cargo_len: usize,
+    transport_hold_until: f32,
+    prev_carried_by: Option<u32>,
+    prev_was_docked: bool,
+    idle_secs: f32,
+    // Unloaded passenger drop-settle from transport altitude.
+    drop_settle_t: f32,
+    drop_from_dy: f32,
+    // Override position/yaw for docked aircraft (staging pad) or slung cargo (transport attach bone).
+    carried_override_pos: Option<[f32; 3]>,
+    carried_override_yaw: Option<f32>,
+    carried_override_pitch: f32,
+    carried_override_roll: f32,
+    // Naval heave / hover lift cached for play.rs.
+    extra_lift: f32,
+    // Phase 139: land units pitch / roll with the drawn terrain under their footprint;
+    // structures drop (`<= 0`) onto the lowest point of theirs.
+    ground_pitch: f32,
+    ground_roll: f32,
+    ground_dy: f32,
     // Shields.
     shield_hp: i64,
     hit_dir: [f32; 3],
     hit_at: f32,
-    // Last posed (pre-skin) instance, for the death clip.
+    // Last posed (pre-skin) instance, for the death clip & exact bone queries.
     last_inst: Option<GpuUnitInstance>,
     last_inst_frame: u64,
 }
@@ -591,21 +1051,58 @@ impl Default for UnitVis {
             mode_since: f32::NEG_INFINITY,
             work_t: 0.0,
             work_w: 0.0,
+            door_open: 0.0,
+            door_hold_until: f32::NEG_INFINITY,
+            last_build_key: None,
+            upgrade_w: 0.0,
+            upgrade_prog: 0.0,
+            activate_t: 0.0,
+            water_w: 0.0,
             aim_target: None,
             aim_yaw: 0.0,
             aim_pitch: 0.0,
             aim_init: false,
             shot_at: f32::NEG_INFINITY,
+            shot_seq: 0,
+            fire_anim_at: f32::NEG_INFINITY,
+            reload_anim_at: f32::NEG_INFINITY,
+            unpack_w: 0.0,
+            last_muzzle_pos: None,
             motion_init: false,
-            last_xy: [0.0; 2],
-            last_tick: 0,
-            last_move_time: f32::NEG_INFINITY,
+            last_snap_tick: u64::MAX,
             vel: [0.0; 2],
+            prev_speed: 0.0,
+            accel: 0.0,
             heading: 0.0,
             heading_init: false,
+            yaw_rate: 0.0,
             bank: 0.0,
+            pitch: 0.0,
+            wheel_angle: 0.0,
+            spinner_angle: 0.0,
             tips: None,
             wake_accum: 0.0,
+            air_phase: AirFlightPhase::Airborne,
+            alt_factor: 1.0,
+            takeoff_elapsed: TAKEOFF_SECS,
+            prev_alt_y: None,
+            gear_deploy: 0.0,
+            transport_open: 0.0,
+            prev_cargo_len: 0,
+            transport_hold_until: f32::NEG_INFINITY,
+            prev_carried_by: None,
+            prev_was_docked: false,
+            idle_secs: 0.0,
+            drop_settle_t: 1.0,
+            drop_from_dy: 0.0,
+            carried_override_pos: None,
+            carried_override_yaw: None,
+            carried_override_pitch: 0.0,
+            carried_override_roll: 0.0,
+            extra_lift: 0.0,
+            ground_pitch: 0.0,
+            ground_roll: 0.0,
+            ground_dy: 0.0,
             shield_hp: 0,
             hit_dir: [0.0, 1.0, 0.0],
             hit_at: f32::NEG_INFINITY,
@@ -616,13 +1113,9 @@ impl Default for UnitVis {
 }
 
 impl UnitVis {
-    /// Current ground speed (world units/s); `0` when the sim has not moved the unit recently.
-    fn speed(&self, now: f32) -> f32 {
-        if now - self.last_move_time > 0.6 {
-            0.0
-        } else {
-            (self.vel[0] * self.vel[0] + self.vel[1] * self.vel[1]).sqrt()
-        }
+    /// Current ground speed (world units/s) derived from the interpolated tick segment.
+    fn speed(&self) -> f32 {
+        (self.vel[0] * self.vel[0] + self.vel[1] * self.vel[1]).sqrt()
     }
 }
 
@@ -640,7 +1133,7 @@ struct Dying {
 /// A projectile to draw this frame.
 #[derive(Clone, Debug)]
 struct ProjDraw {
-    key: Option<String>,
+    key: Option<Arc<str>>,
     pos: [f32; 3],
     dir: [f32; 3],
     scale: f32,
@@ -663,6 +1156,13 @@ struct BuilderFx {
     faction: crate::effects::Faction,
 }
 
+/// Strategic icon anchor: world position, atlas UV rect, tint, native size `[w, h]` in pixels.
+pub(crate) type IconAnchor = ([f32; 3], [f32; 4], [f32; 4], [f32; 2]);
+/// Tracer streak: tail, head, width, rgba.
+type Streak = ([f32; 3], [f32; 3], f32, [f32; 4]);
+/// Active shield bubble: owner, center, radius, army, rgb.
+type ShieldSphere = (u32, [f32; 3], f32, crate::skirmish::ArmyId, [f32; 3]);
+
 #[derive(Default)]
 struct LivingFrame {
     time: f32,
@@ -671,34 +1171,35 @@ struct LivingFrame {
     tick: u64,
     frame_no: u64,
     primed: bool,
-    palette: Vec<[[f32; 4]; 4]>,
+    palette: PaletteSegments,
     vfx: crate::vfx::VfxSystem,
     spark_accum: f32,
-    icons: Vec<([f32; 3], [f32; 4], [f32; 4], f32)>,
+    icons: Vec<IconAnchor>,
     fow_digest: Option<u64>,
     icons_uploaded: bool,
     vfx_tex_uploaded: bool,
-    units: U32Map<UnitVis>,
+    units: UnitVisTable,
+    dead_poses: U32Map<DeadPose>,
     dying: Vec<Dying>,
     wrecks_seen: U32Map<(f32, u64)>,
-    proj_kind: U32Map<Option<String>>,
+    builder_origins: U32Map<Vec<[f32; 3]>>,
+    proj_kind: U32Map<Option<Arc<str>>>,
     proj_shooter: U32Map<String>,
-    prev_proj: U32Map<([f32; 3], f32, u64)>,
+    /// `(last_pos, last_trail_tail, splash_r, frame_no)` per live projectile.
+    prev_proj: U32Map<([f32; 3], [f32; 3], f32, u64)>,
     proj_draw: Vec<ProjDraw>,
     shields: Vec<GpuUnitInstance>,
     /// Immediate (this frame only) glow billboards `(pos, size, rgba)` and streaks `(a, b, width, rgba)`.
     glows: Vec<([f32; 3], f32, [f32; 4])>,
-    streaks: Vec<([f32; 3], [f32; 3], f32, [f32; 4])>,
+    streaks: Vec<Streak>,
     /// Immediate FA `BeamBlueprint` ribbons drawn through `vfx_pipeline`.
     beams: Vec<BeamDraw>,
     /// Immediate FA `TrailEmitterBlueprint` projectile ribbons `(tail, head, trail, width_scale)`.
-    trails: Vec<([f32; 3], [f32; 3], crate::effects::CompiledTrail, f32)>,
-    /// Skeletal poses queued by [`LivingBattlefield::skin_instance`] for this frame, solved in
-    /// parallel by [`LivingBattlefield::resolve_pose_jobs`].
-    pose_jobs: Vec<PoseJob>,
-    /// `(batch index, instance index)` of each queued pose job.
-    pose_targets: Vec<(usize, usize)>,
+    trails: Vec<TrailDraw>,
 }
+
+/// An FA `TrailEmitterBlueprint` ribbon `(tail, head, trail, width_scale)` (trail shared).
+type TrailDraw = ([f32; 3], [f32; 3], Arc<crate::effects::CompiledTrail>, f32);
 
 /// Everything needed to sample one unit's bone palette off the render thread.
 #[derive(Debug, Clone)]
@@ -712,34 +1213,1190 @@ struct PoseJob {
     phase: f32,
     work_w: f32,
     work_t: f32,
-    aim: crate::sca::AimPose,
+    door_w: f32,
+    upgrade_w: f32,
+    upgrade_prog: f32,
+    activate_t: f32,
+    activate_on: bool,
+    water_w: f32,
+    gear_deploy: f32,
+    gear_clip_on: bool,
+    transport_open_w: f32,
+    unpack_w: f32,
+    fire_elapsed: f32,
+    reload_elapsed: f32,
+    proc_pose: crate::sca::ProceduralPose,
 }
 
-fn compute_pose_palette(assets: &[UnitRenderAssets], j: &PoseJob) -> Vec<[[f32; 4]; 4]> {
-    let Some(rig) = assets.get(j.asset_idx).and_then(|a| a.rig.as_ref()) else {
-        return Vec::new();
+/// Matrices [`compute_pose_palette_into`] writes for `j` (one per rig bone, 0 without a rig).
+fn pose_palette_len(assets: &[UnitRenderAssets], j: &PoseJob) -> usize {
+    assets.get(j.asset_idx).and_then(|a| a.rig.as_ref()).map_or(0, |r| r.bones.len())
+}
+
+/// Samples `j`'s blended clip pose + procedural layers into `out`
+/// (`out.len() == pose_palette_len(assets, j)`).
+fn compute_pose_palette_into(assets: &[UnitRenderAssets], j: &PoseJob, out: &mut [[[f32; 4]; 4]]) {
+    let Some(asset) = assets.get(j.asset_idx) else {
+        return;
     };
-    let mut pose = rig.sample_pose(rig.clip_for(j.mode), rig.clip_time(j.mode, j.t, j.phase), true);
+    let Some(rig) = asset.rig.as_ref() else {
+        return;
+    };
+    POSE_SCRATCH.with(|sc| match sc.try_borrow_mut() {
+        Ok(mut sc) => sample_job_pose(rig, j, out, &mut sc),
+        Err(_) => sample_job_pose(rig, j, out, &mut PoseScratch::default()),
+    });
+    // Phase 139: no clip lifts a land unit / structure off the ground.
+    if let Some(g) = &asset.ground {
+        g.apply(out);
+    }
+}
+
+/// Phase 74: reused per-thread pose buffers of [`compute_pose_palette_into`].
+#[derive(Default)]
+struct PoseScratch {
+    pose: Vec<crate::sca::ScaBonePose>,
+    layer: Vec<crate::sca::ScaBonePose>,
+    tmp: Vec<crate::sca::ScaBonePose>,
+    sampled: Vec<crate::sca::ScaBonePose>,
+}
+
+impl PoseScratch {
+    /// `pose = blend(pose, sample(clip, t), w)` (the layering step of every overlay clip).
+    fn layer(&mut self, rig: &crate::sca::UnitRig, clip: &crate::sca::AnimClip, t: f32, looping: bool, w: f32) {
+        rig.sample_pose_into(Some(clip), t, looping, &mut self.layer, &mut self.sampled);
+        crate::sca::blend_poses_into(&self.pose, &self.layer, w, &mut self.tmp);
+        std::mem::swap(&mut self.pose, &mut self.tmp);
+    }
+}
+
+thread_local! {
+    static POSE_SCRATCH: std::cell::RefCell<PoseScratch> = std::cell::RefCell::new(PoseScratch::default());
+}
+
+fn sample_job_pose(rig: &crate::sca::UnitRig, j: &PoseJob, out: &mut [[[f32; 4]; 4]], sc: &mut PoseScratch) {
+    rig.sample_pose_into(
+        rig.clip_for(j.mode),
+        rig.clip_time(j.mode, j.t, j.phase),
+        true,
+        &mut sc.pose,
+        &mut sc.sampled,
+    );
     if j.blending {
-        let prev = rig.sample_pose(rig.clip_for(j.prev_mode), rig.clip_time(j.prev_mode, j.t, j.phase), true);
-        pose = crate::sca::blend_poses(&prev, &pose, j.w);
+        rig.sample_pose_into(
+            rig.clip_for(j.prev_mode),
+            rig.clip_time(j.prev_mode, j.t, j.phase),
+            true,
+            &mut sc.layer,
+            &mut sc.sampled,
+        );
+        crate::sca::blend_poses_into(&sc.layer, &sc.pose, j.w, &mut sc.tmp);
+        std::mem::swap(&mut sc.pose, &mut sc.tmp);
+    }
+    if j.water_w > 1e-3
+        && let Some(clip) = &rig.water
+    {
+        sc.layer(rig, clip, j.water_w * clip.duration(), false, j.water_w);
+    }
+    if j.activate_on
+        && let Some(clip) = &rig.activate
+    {
+        sc.layer(rig, clip, j.activate_t, true, 1.0);
     }
     if j.work_w > 1e-3
         && let Some((clip, looping)) = &rig.work
     {
-        let wp = rig.sample_pose(Some(clip), j.work_t, *looping);
-        pose = crate::sca::blend_poses(&pose, &wp, j.work_w);
+        sc.layer(rig, clip, j.work_t, *looping, j.work_w);
     }
-    rig.palette_from_pose(&pose, j.aim)
+    if j.door_w > 1e-3
+        && let Some(clip) = &rig.door
+    {
+        sc.layer(rig, clip, j.door_w * clip.duration(), false, j.door_w.clamp(0.0, 1.0));
+    }
+    if j.upgrade_w > 1e-3
+        && let Some(clip) = &rig.upgrade
+    {
+        sc.layer(rig, clip, j.upgrade_prog.clamp(0.0, 1.0) * clip.duration(), false, j.upgrade_w);
+    }
+    if j.gear_clip_on {
+        if let Some((clip, rev_to_deploy)) = &rig.land {
+            let frac = if *rev_to_deploy { 1.0 - j.gear_deploy.clamp(0.0, 1.0) } else { j.gear_deploy.clamp(0.0, 1.0) };
+            sc.layer(rig, clip, frac * clip.duration(), false, 1.0);
+        } else if let Some(clip) = &rig.takeoff {
+            let frac = 1.0 - j.gear_deploy.clamp(0.0, 1.0);
+            sc.layer(rig, clip, frac * clip.duration(), false, 1.0);
+        }
+    }
+    if j.transport_open_w > 1e-3
+        && let Some(clip) = &rig.transport_open
+    {
+        sc.layer(rig, clip, j.transport_open_w * clip.duration(), false, j.transport_open_w.clamp(0.0, 1.0));
+    }
+    if j.unpack_w > 1e-3
+        && let Some((clip, _)) = &rig.weapon_unpack
+    {
+        sc.layer(rig, clip, j.unpack_w * clip.duration(), false, j.unpack_w.clamp(0.0, 1.0));
+    }
+    if j.reload_elapsed >= 0.0
+        && let Some(clip) = &rig.reload
+    {
+        let dur = clip.duration().max(1e-3);
+        if j.reload_elapsed < dur {
+            let env = (1.0 - (j.reload_elapsed / dur).powi(4)).clamp(0.0, 1.0);
+            sc.layer(rig, clip, j.reload_elapsed, false, env);
+        }
+    }
+    if j.fire_elapsed >= 0.0
+        && let Some(fire) = &rig.fire
+    {
+        let play = fire.play_secs().max(1e-3);
+        if j.fire_elapsed < play {
+            let env = (1.0 - (j.fire_elapsed / play).powi(3)).clamp(0.0, 1.0);
+            sc.layer(rig, &fire.clip, j.fire_elapsed * fire.rate, false, env);
+        }
+    }
+    rig.palette_from_pose_ex_into(&sc.pose, j.proc_pose, out);
+}
+
+/// One run of the frame's bone palette: ready matrices, or (Phase 74) pose jobs whose palettes
+/// are sampled at upload time straight into the GPU staging buffer.
+enum PaletteSeg {
+    Mats(Vec<[[f32; 4]; 4]>),
+    Poses { jobs: Vec<PoseJob>, len: usize },
+}
+
+impl PaletteSeg {
+    fn len(&self) -> usize {
+        match self {
+            Self::Mats(m) => m.len(),
+            Self::Poses { len, .. } => *len,
+        }
+    }
+
+    /// Splits the segment over `dst` (`dst.len() == self.len()`) into work pieces of at most
+    /// `POSE_PIECE` pose jobs (balanced across the pool whatever the list sizes).
+    fn pieces<'s, 'd>(
+        &'s self,
+        assets: &[UnitRenderAssets],
+        dst: &'d mut [[[f32; 4]; 4]],
+        out: &mut Vec<PalPiece<'s, 'd>>,
+    ) {
+        match self {
+            Self::Mats(m) => out.push(PalPiece::Mats(m, dst)),
+            Self::Poses { jobs, .. } => {
+                let mut rest = dst;
+                for js in jobs.chunks(POSE_PIECE) {
+                    let n: usize = js.iter().map(|j| pose_palette_len(assets, j)).sum();
+                    let (d, tail) = std::mem::take(&mut rest).split_at_mut(n);
+                    out.push(PalPiece::Poses(js, d));
+                    rest = tail;
+                }
+            }
+        }
+    }
+}
+
+/// Pose jobs per parallel palette work piece.
+const POSE_PIECE: usize = 32;
+
+/// One parallel work piece of [`PaletteSegments::write`]: source and destination.
+enum PalPiece<'s, 'd> {
+    Mats(&'s [[[f32; 4]; 4]], &'d mut [[[f32; 4]; 4]]),
+    Poses(&'s [PoseJob], &'d mut [[[f32; 4]; 4]]),
+}
+
+impl PalPiece<'_, '_> {
+    /// Writes every destination matrix exactly once.
+    fn write(&mut self, assets: &[UnitRenderAssets]) {
+        match self {
+            Self::Mats(m, d) => d.copy_from_slice(m),
+            Self::Poses(jobs, d) => {
+                let mut rest: &mut [[[f32; 4]; 4]] = d;
+                for j in jobs.iter() {
+                    let (o, tail) = std::mem::take(&mut rest).split_at_mut(pose_palette_len(assets, j));
+                    compute_pose_palette_into(assets, j, o);
+                    rest = tail;
+                }
+            }
+        }
+    }
+}
+
+/// The frame's bone palette as contiguous segments (one per pose list of the parallel unit
+/// pass, plus the ready matrices of death clips); written into the upload buffer segment by
+/// segment in parallel.
+#[derive(Default)]
+struct PaletteSegments {
+    segs: Vec<PaletteSeg>,
+    len: usize,
+    /// The last segment is `Mats` and accepts [`Self::push`] appends.
+    open: bool,
+}
+
+impl PaletteSegments {
+    fn clear(&mut self) {
+        self.segs.clear();
+        self.len = 0;
+        self.open = false;
+    }
+
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Appends `mats`; returns their base index.
+    fn push(&mut self, mats: &[[[f32; 4]; 4]]) -> usize {
+        let base = self.len;
+        if !self.open {
+            self.segs.push(PaletteSeg::Mats(Vec::new()));
+            self.open = true;
+        }
+        if let Some(PaletteSeg::Mats(m)) = self.segs.last_mut() {
+            m.extend_from_slice(mats);
+        }
+        self.len += mats.len();
+        base
+    }
+
+    /// Appends a deferred run of `len` matrices sampled from `jobs` at upload time.
+    fn append_poses(&mut self, jobs: Vec<PoseJob>, len: usize) {
+        if len == 0 {
+            return;
+        }
+        self.len += len;
+        self.segs.push(PaletteSeg::Poses { jobs, len });
+        self.open = false;
+    }
+
+    /// Writes the whole palette into `dst` (`dst.len() == self.len()`), segments in parallel.
+    fn write(&self, assets: &[UnitRenderAssets], dst: &mut [[[f32; 4]; 4]], pool: &crate::jobs::WorkerPool) {
+        let mut rest = dst;
+        let mut pieces = Vec::with_capacity(self.segs.len() * 2);
+        for seg in &self.segs {
+            let (d, tail) = std::mem::take(&mut rest).split_at_mut(seg.len());
+            seg.pieces(assets, d, &mut pieces);
+            rest = tail;
+        }
+        let pieces: Vec<std::sync::Mutex<PalPiece<'_, '_>>> = pieces.into_iter().map(std::sync::Mutex::new).collect();
+        pool.scoped_for_each(pieces.len(), &|k| {
+            pieces[k].lock().unwrap_or_else(|e| e.into_inner()).write(assets);
+        });
+    }
+}
+
+/// Read-only inputs of the per-unit pass of [`LivingBattlefield::begin_frame`] (shared by the
+/// worker threads).
+struct UnitPassCtx<'a> {
+    world: &'a crate::skirmish::Skirmish,
+    scmap: &'a ScMap,
+    interp: &'a crate::interp::RenderInterp,
+    assets: &'a [UnitRenderAssets],
+    effects: &'a crate::effects::EffectLibrary,
+    asset_index: &'a HashMap<String, usize>,
+    viewer: Option<crate::skirmish::ArmyId>,
+    primed: bool,
+    t: f32,
+    dt: f32,
+    tick: u64,
+    frame_no: u64,
+    zb: f32,
+    water: Option<f32>,
+    army_rgbs: [[f32; 3]; 8],
+    air_factories: &'a [(u32, crate::skirmish::ArmyId, f32, f32, f32)],
+    boarding_transports: &'a U32Map<f32>,
+    shields: &'a [ShieldSphere],
+    ribbon_wakes: bool,
+}
+
+impl<'a> UnitPassCtx<'a> {
+    fn asset(&self, type_id: &str) -> Option<&'a UnitRenderAssets> {
+        self.asset_index.get(type_id).and_then(|&i| self.assets.get(i))
+    }
+
+    fn ground(&self, x: i64, z: i64, lift: f32) -> [f32; 3] {
+        let scale = crate::sim::SCALE as f32;
+        self.ground_xz(x as f32 / scale, z as f32 / scale, lift)
+    }
+
+    fn ground_xz(&self, wx: f32, wz: f32, lift: f32) -> [f32; 3] {
+        [wx, crate::play::sample_terrain_y(self.scmap, wx, wz) + lift, wz]
+    }
+
+    fn visible(&self, u: &crate::skirmish::Unit) -> bool {
+        use crate::skirmish::IntelVisibility;
+        let world = self.world;
+        match self.viewer {
+            Some(a) => {
+                if let Some(cid) = u.carried_by
+                    && let Some(carrier) = world.unit(cid)
+                {
+                    world.intel_visibility(a, carrier) == IntelVisibility::Visible
+                } else {
+                    world.intel_visibility(a, u) == IntelVisibility::Visible
+                }
+            }
+            None => true,
+        }
+    }
+
+    fn covering_shield(&self, target: [f32; 3], shooter_army: crate::skirmish::ArmyId) -> bool {
+        self.shields.iter().any(|s| {
+            let dx = target[0] - s.1[0];
+            let dz = target[2] - s.1[2];
+            !self.world.are_allies(s.3, shooter_army) && dx * dx + dz * dz <= s.2 * s.2
+        })
+    }
+
+    fn army_rgb(&self, army: crate::skirmish::ArmyId) -> [f32; 3] {
+        self.army_rgbs.get(usize::from(army)).copied().unwrap_or_else(|| crate::play::army_rgb(self.world, army))
+    }
+}
+
+/// A particle spawn recorded by a worker and replayed on the frame's [`crate::vfx::VfxSystem`].
+enum VfxOp<'a> {
+    Emitters(&'a [crate::effects::CompiledEmitter], [f32; 3], [f32; 3], f32),
+    MuzzleFlash([f32; 3], [f32; 3], f32),
+    Explosion([f32; 3], f32),
+    Contrail([f32; 3], f32),
+    Wake([f32; 3], [f32; 3], f32),
+}
+
+impl VfxOp<'_> {
+    fn apply(self, vfx: &mut crate::vfx::VfxSystem) {
+        match self {
+            VfxOp::Emitters(fx, p, d, s) => vfx.spawn_emitters(fx, p, d, s, None, crate::vfx::FxClass::Weapon),
+            VfxOp::MuzzleFlash(p, d, s) => vfx.spawn_muzzle_flash(p, d, s),
+            VfxOp::Explosion(p, s) => vfx.spawn_explosion(p, s),
+            VfxOp::Contrail(p, s) => vfx.spawn_contrail(p, s),
+            VfxOp::Wake(p, v, s) => vfx.spawn_wake(p, v, s),
+        }
+    }
+}
+
+/// Side effects of one chunk of the per-unit pass, in unit order.
+#[derive(Default)]
+struct UnitPassOut<'a> {
+    vfx: Vec<VfxOp<'a>>,
+    beams: Vec<BeamDraw>,
+    shots: Vec<([f32; 3], [f32; 3])>,
+    builders: Vec<BuilderFx>,
+    origins: Vec<(u32, Vec<[f32; 3]>)>,
+    vanished: Vec<(u32, FxUnit)>,
+    door_pokes: Vec<u32>,
+}
+
+/// Units per parallel chunk of the per-unit render passes (below this: one inline chunk).
+const UNIT_CHUNK_MIN: usize = 128;
+
+/// Phase 74: how long idle render-pool workers poll for the next dispatch before sleeping.
+const RENDER_POOL_SPIN_US: u64 = 300;
+
+/// Smallest projectile / wreck chunk of the parallel passes.
+const PROJ_CHUNK_MIN: usize = 256;
+
+/// Phase 74: runs `body(out, index, item)` over `items` in parallel contiguous chunks on
+/// `pool`; returns one output per chunk, in item order.
+pub(crate) fn par_chunks<T, R, F>(pool: &crate::jobs::WorkerPool, items: &[T], min_chunk: usize, body: F) -> Vec<R>
+where
+    T: Sync,
+    R: Default + Send,
+    F: Fn(&mut R, usize, &T) + Sync,
+{
+    let n = items.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let chunk = (n / (pool.threads() * 3).max(1)).max(min_chunk.max(1));
+    let work: Vec<std::sync::Mutex<R>> = (0..n.div_ceil(chunk)).map(|_| std::sync::Mutex::new(R::default())).collect();
+    pool.scoped_for_each(work.len(), &|ci| {
+        let mut out = work[ci].lock().unwrap_or_else(|e| e.into_inner());
+        let start = ci * chunk;
+        for (k, item) in items[start..(start + chunk).min(n)].iter().enumerate() {
+            body(&mut out, start + k, item);
+        }
+    });
+    work.into_iter().map(|m| m.into_inner().unwrap_or_else(|e| e.into_inner())).collect()
+}
+
+/// Runs `body(out, index, unit, state, ext)` for every live unit, in parallel contiguous
+/// chunks on `pool`; `units[i]` owns `vis[i]` and `ext[i]`. Returns `(first index, count,
+/// output)` per chunk, in unit order.
+fn par_unit_chunks<'u, R, E, F>(
+    pool: &crate::jobs::WorkerPool,
+    units: &[&'u crate::skirmish::Unit],
+    vis: &mut [Box<UnitVis>],
+    ext: &mut [E],
+    body: F,
+) -> Vec<(usize, usize, R)>
+where
+    R: Default + Send,
+    E: Send,
+    F: Fn(&mut R, usize, &'u crate::skirmish::Unit, &mut UnitVis, &mut E) + Sync,
+{
+    debug_assert_eq!(units.len(), vis.len());
+    debug_assert_eq!(units.len(), ext.len());
+    let n = units.len().min(vis.len()).min(ext.len());
+    let chunk = (n / (pool.threads() * 3).max(1)).max(UNIT_CHUNK_MIN);
+    type Work<'a, R, E> = std::sync::Mutex<(usize, &'a mut [Box<UnitVis>], &'a mut [E], R)>;
+    let work: Vec<Work<'_, R, E>> = vis[..n]
+        .chunks_mut(chunk)
+        .zip(ext[..n].chunks_mut(chunk))
+        .enumerate()
+        .map(|(ci, (v, e))| std::sync::Mutex::new((ci * chunk, v, e, R::default())))
+        .collect();
+    pool.scoped_for_each(work.len(), &|ci| {
+        let mut g = work[ci].lock().unwrap_or_else(|e| e.into_inner());
+        let (start, ref mut v, ref mut e, ref mut out) = *g;
+        for (k, (st, x)) in v.iter_mut().zip(e.iter_mut()).enumerate() {
+            body(out, start + k, units[start + k], st, x);
+        }
+    });
+    work.into_iter()
+        .map(|m| {
+            let (start, v, _, out) = m.into_inner().unwrap_or_else(|e| e.into_inner());
+            (start, v.len(), out)
+        })
+        .collect()
+}
+
+/// Phase 61 per-unit motion / flight / weapon / work animation state update (one unit of
+/// [`LivingBattlefield::begin_frame`]); side effects go to `out`.
+fn update_unit_vis<'a>(
+    ctx: &UnitPassCtx<'a>,
+    idx: usize,
+    u: &crate::skirmish::Unit,
+    st: &mut UnitVis,
+    is_new_unit: bool,
+    out: &mut UnitPassOut<'a>,
+) {
+    use crate::flowfield::NavDomain;
+    use crate::skirmish::Role;
+    let UnitPassCtx {
+        world,
+        scmap,
+        interp,
+        primed,
+        t,
+        dt,
+        tick,
+        frame_no,
+        zb,
+        water,
+        air_factories,
+        boarding_transports,
+        ..
+    } = *ctx;
+    let effects: &'a crate::effects::EffectLibrary = ctx.effects;
+    let scale = crate::sim::SCALE as f32;
+    let ground = |x: i64, z: i64, lift: f32| ctx.ground(x, z, lift);
+    let visible = |u: &crate::skirmish::Unit| ctx.visible(u);
+    let covering_shield = |target: [f32; 3], army: crate::skirmish::ArmyId| ctx.covering_shield(target, army);
+    let army_rgb_fast = |army: crate::skirmish::ArmyId| ctx.army_rgb(army);
+    let vis = visible(u);
+    let uvis = interp.unit_visual_aligned(idx, u);
+    let radius = (u.radius as f32 / scale).max(0.6);
+    let render_scale = if u.role.is_structure() { zb.powf(0.45) } else { zb * 1.15 };
+    let xy = uvis.xz;
+    let terrain_y = crate::play::sample_terrain_y(scmap, xy[0], xy[1]);
+    st.seen = frame_no;
+    st.carried_override_pos = None;
+    st.carried_override_yaw = None;
+    st.carried_override_pitch = 0.0;
+    st.carried_override_roll = 0.0;
+    st.extra_lift = 0.0;
+    let asset = st.asset_idx.and_then(|i| ctx.assets.get(i));
+    let fx = match asset {
+        Some(a) => &a.fx,
+        None => default_fx(),
+    };
+    let rig = asset.and_then(|a| a.rig.as_ref());
+
+    // 1. Motion state from `RenderInterp`: tick-to-tick velocity, interpolated heading, yaw rate.
+    if !st.motion_init {
+        st.motion_init = true;
+        st.prev_cargo_len = u.cargo.len();
+        st.prev_carried_by = u.carried_by;
+        st.prev_was_docked =
+            u.carried_by.is_some() && matches!(u.orders.front(), Some(crate::skirmish::UnitOrder::Dock(_)));
+        // Detect fresh aircraft spawning out of an allied factory -> smooth takeoff!
+        if is_new_unit
+            && primed
+            && u.domain == NavDomain::Air
+            && u.carried_by.is_none()
+            && let Some(&(fid, _, _, _, _)) = air_factories
+                .iter()
+                .find(|&&(_, a, fx_x, fx_z, fr)| a == u.army && (xy[0] - fx_x).hypot(xy[1] - fx_z) <= fr + 14.0)
+        {
+            st.air_phase = AirFlightPhase::Takeoff;
+            st.alt_factor = 0.05;
+            st.takeoff_elapsed = 0.0;
+            st.gear_deploy = 1.0;
+            out.door_pokes.push(fid);
+        }
+    }
+    if uvis.snapped && st.last_snap_tick != tick {
+        st.last_snap_tick = tick;
+        st.tips = None;
+        st.prev_alt_y = None;
+    }
+    st.vel = uvis.vel_xz;
+    let speed = st.speed();
+    let raw_accel = if dt > 1e-4 && !uvis.snapped { (speed - st.prev_speed) / dt } else { 0.0 };
+    st.accel += (raw_accel.clamp(-25.0, 25.0) - st.accel) * (1.0 - (-dt * 5.0).exp());
+    st.prev_speed = speed;
+
+    // Detect undocking / transport unload transitions.
+    let docked_now = u.carried_by.is_some() && matches!(u.orders.front(), Some(crate::skirmish::UnitOrder::Dock(_)));
+    if st.prev_carried_by.is_some() && u.carried_by.is_none() {
+        if st.prev_was_docked && u.domain == NavDomain::Air {
+            // Undocked from air staging platform: climb out smoothly!
+            st.air_phase = AirFlightPhase::Takeoff;
+            st.alt_factor = 0.05;
+            st.takeoff_elapsed = 0.0;
+            st.gear_deploy = 1.0;
+        } else if u.domain != NavDomain::Air {
+            // Dropped from air transport: smoothly settle down from transport belly.
+            st.drop_settle_t = 0.0;
+            st.drop_from_dy = 2.4 * zb.sqrt();
+        }
+    }
+    if st.drop_settle_t < 1.0 {
+        st.drop_settle_t = (st.drop_settle_t + dt / 0.42).min(1.0);
+    }
+    st.prev_carried_by = u.carried_by;
+    st.prev_was_docked = docked_now;
+
+    // Interpolated hull / flight heading and angular rate from the sim (shortest-arc, no order snapping).
+    st.heading = uvis.heading;
+    st.heading_init = uvis.has_heading;
+    st.yaw_rate = uvis.yaw_rate;
+
+    // 2. Aircraft flight model (bank, climb/accel pitch, takeoff/landing, landing gear, transport load/unload).
+    if u.domain == NavDomain::Air {
+        let base_alt = uvis.altitude.max(0.0);
+        // Transport load/unload detection.
+        let mut transport_loading = false;
+        let mut transport_unloading = false;
+        if fx.is_transport {
+            if u.cargo.len() != st.prev_cargo_len {
+                st.transport_hold_until = t + 1.5;
+            }
+            st.prev_cargo_len = u.cargo.len();
+            if boarding_transports.get(&u.id).is_some_and(|&d| d < 22.0) {
+                transport_loading = true;
+            }
+            match u.orders.front() {
+                Some(crate::skirmish::UnitOrder::Unload { x, y }) => {
+                    let d = (xy[0] - *x as f32 / scale).hypot(xy[1] - *y as f32 / scale);
+                    if d < 24.0 {
+                        transport_unloading = true;
+                    }
+                }
+                Some(crate::skirmish::UnitOrder::Ferry { from, to }) => {
+                    if u.cargo.is_empty() {
+                        let d = (xy[0] - from.0 as f32 / scale).hypot(xy[1] - from.1 as f32 / scale);
+                        if d < 18.0 {
+                            transport_loading = true;
+                        }
+                    } else {
+                        let d = (xy[0] - to.0 as f32 / scale).hypot(xy[1] - to.1 as f32 / scale);
+                        if d < 24.0 {
+                            transport_unloading = true;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            if t < st.transport_hold_until {
+                transport_unloading = true;
+            }
+        }
+
+        // Determine target altitude factor & flight phase.
+        let mut target_alt_factor = 1.0f32;
+        if docked_now {
+            st.air_phase = AirFlightPhase::DockedOnPad;
+            target_alt_factor = 0.0;
+            st.alt_factor = 0.0;
+        } else if let Some(crate::skirmish::UnitOrder::Dock(sid)) = u.orders.front()
+            && let Some(pad) = world.unit(*sid)
+        {
+            let pad_xz = interp.unit_visual(pad).xz;
+            let d = (xy[0] - pad_xz[0]).hypot(xy[1] - pad_xz[1]);
+            let pad_r = (pad.radius as f32 / scale).max(2.0);
+            if d < 28.0 {
+                st.air_phase = AirFlightPhase::ApproachStaging;
+                target_alt_factor = approach_descent_factor(d, pad_r, 28.0);
+            } else {
+                st.air_phase = AirFlightPhase::Airborne;
+            }
+        } else if transport_unloading {
+            st.air_phase = AirFlightPhase::TransportUnload;
+            target_alt_factor = 0.22;
+        } else if transport_loading {
+            st.air_phase = AirFlightPhase::TransportLoad;
+            target_alt_factor = 0.26;
+        } else if st.air_phase == AirFlightPhase::Takeoff {
+            st.takeoff_elapsed += dt;
+            target_alt_factor = takeoff_climb_factor(st.takeoff_elapsed, TAKEOFF_SECS);
+            st.alt_factor = target_alt_factor;
+            if st.takeoff_elapsed >= TAKEOFF_SECS {
+                st.air_phase = AirFlightPhase::Airborne;
+            }
+        } else {
+            // Stationary idle VTOL/gunship/transport touches down gently after 2.5s of idle.
+            if !fx.winged && u.orders.is_empty() && speed < 0.15 && u.last_shot.is_none_or(|(_, st_t)| st_t + 30 < tick)
+            {
+                st.idle_secs += dt;
+            } else {
+                st.idle_secs = 0.0;
+            }
+            if st.idle_secs > 2.5 && primed {
+                st.air_phase = AirFlightPhase::IdleLanded;
+                target_alt_factor = 0.04;
+            } else {
+                st.air_phase = AirFlightPhase::Airborne;
+                target_alt_factor = 1.0;
+            }
+        }
+
+        if st.air_phase != AirFlightPhase::Takeoff && st.air_phase != AirFlightPhase::DockedOnPad {
+            st.alt_factor =
+                if primed { approach(st.alt_factor, target_alt_factor, dt * 0.75) } else { target_alt_factor };
+        }
+
+        // Landing gear deployment & transport bay doors.
+        let want_gear = matches!(
+            st.air_phase,
+            AirFlightPhase::DockedOnPad
+                | AirFlightPhase::ApproachStaging
+                | AirFlightPhase::TransportLoad
+                | AirFlightPhase::TransportUnload
+                | AirFlightPhase::IdleLanded
+        ) || st.alt_factor < 0.55;
+        let target_gear = if want_gear { 1.0 } else { 0.0 };
+        st.gear_deploy = if primed { approach(st.gear_deploy, target_gear, dt / 0.85) } else { target_gear };
+        if fx.is_transport {
+            let want_open = transport_loading || transport_unloading || !u.cargo.is_empty();
+            let target_open = if want_open { 1.0 } else { 0.0 };
+            st.transport_open = if primed { approach(st.transport_open, target_open, dt / 0.75) } else { target_open };
+        }
+
+        // Observed vertical speed -> climb/dive pitch + turn bank.
+        let cur_alt_y = terrain_y + base_alt * st.alt_factor;
+        let vy = match st.prev_alt_y {
+            Some(py) if dt > 1e-4 => (cur_alt_y - py) / dt,
+            _ => 0.0,
+        };
+        st.prev_alt_y = Some(cur_alt_y);
+
+        if docked_now || st.air_phase == AirFlightPhase::IdleLanded {
+            let k = if primed { 1.0 - (-dt * 7.0).exp() } else { 1.0 };
+            st.bank = crate::interp::lerp_angle(st.bank, 0.0, k);
+            st.pitch = crate::interp::lerp_angle(st.pitch, 0.0, k);
+        } else {
+            if u.motion.bank_factor_milli > 0 || uvis.bank.abs() > 1e-4 {
+                st.bank = uvis.bank;
+            } else {
+                let target_bank = bank_for_turn(st.yaw_rate, fx.bank_factor, if fx.winged { 0.85 } else { 0.38 });
+                let k = if primed { 1.0 - (-dt * 5.5).exp() } else { 1.0 };
+                st.bank = crate::interp::lerp_angle(st.bank, target_bank, k);
+            }
+            let mut target_pitch = air_pitch_for_motion(vy, speed, st.accel, st.bank, fx.winged);
+            if st.air_phase == AirFlightPhase::Takeoff && st.alt_factor < 0.85 {
+                target_pitch = target_pitch.max(if fx.winged { 0.28 } else { 0.14 });
+            } else if matches!(st.air_phase, AirFlightPhase::ApproachStaging | AirFlightPhase::TransportUnload) {
+                target_pitch = (target_pitch + 0.10).clamp(-0.25, 0.28);
+            }
+            let kp = if primed { 1.0 - (-dt * 6.0).exp() } else { 1.0 };
+            st.pitch = crate::interp::lerp_angle(st.pitch, target_pitch, kp);
+        }
+    } else if u.domain == NavDomain::Naval {
+        let ph = unit_anim_phase(u.id) * std::f32::consts::TAU;
+        let (np, nr, nh) = naval_rocking(t, ph, radius, st.yaw_rate, t - st.shot_at);
+        st.pitch = np;
+        st.bank = nr;
+        st.extra_lift = nh;
+    } else if fx.motion_kind == MotionAnimKind::HoverModel {
+        let ph = unit_anim_phase(u.id) * std::f32::consts::TAU;
+        let (hp, hr, hl) = hover_motion(t, ph, speed, st.accel, st.yaw_rate);
+        st.pitch = hp;
+        st.bank = hr;
+        // Phase 139: FA's hover height (the mesh origin is the ground line) plus the bob.
+        st.extra_lift = hl + asset.map_or(0.0, |a| a.hover_elevation) * render_scale;
+    } else if fx.motion_kind == MotionAnimKind::TrackedWheeled {
+        let ph = unit_anim_phase(u.id) * std::f32::consts::TAU;
+        let (vp, vr) = vehicle_suspension(t, ph, speed, st.accel);
+        st.pitch = vp;
+        st.bank = vr;
+        st.wheel_angle = (st.wheel_angle + speed * dt * 1.8).rem_euclid(std::f32::consts::TAU);
+    }
+
+    // Continuous radar/spinner/blade rotation for live structures and ships.
+    if rig.is_some_and(|r| !r.controls.spinner_bones.is_empty()) {
+        st.spinner_angle = (st.spinner_angle + dt * 1.4).rem_euclid(std::f32::consts::TAU);
+    }
+    // Amphibious water mode (`AnimationWater`, e.g. engineer wheels folding in water).
+    if rig.is_some_and(|r| r.water.is_some()) {
+        let in_water = water.is_some_and(|wl| crate::scene::sample_scmap_height(scmap, xy[0], xy[1]) < wl - 0.15);
+        let tw = if in_water { 1.0 } else { 0.0 };
+        st.water_w = if primed { approach(st.water_w, tw, dt / 0.6) } else { tw };
+    }
+
+    // Phase 139: ground contact. Land units (not hover, not carried) pitch / roll with the
+    // drawn terrain under their footprint; structures rest on its lowest point.
+    st.ground_pitch = 0.0;
+    st.ground_roll = 0.0;
+    st.ground_dy = 0.0;
+    if u.carried_by.is_none()
+        && u.domain != NavDomain::Air
+        && u.domain != NavDomain::Naval
+        && fx.motion_kind != MotionAnimKind::HoverModel
+    {
+        let half = match asset {
+            Some(a) => a.half_ext,
+            // No FA rig (content units): the template spans `max(size, 1.6)` on its long axis
+            // (`play::UnitMeshCache`); the square of it is the conservative footprint.
+            None => {
+                let sz = world.catalog().get(&u.type_id).map_or([0; 3], |t| t.size);
+                let h = (sz[0].max(sz[2]) as f32 / scale).max(1.6) * 0.5;
+                [h, h]
+            }
+        };
+        let half = [half[0] * render_scale, half[1] * render_scale];
+        if u.is_immobile_structure() {
+            st.ground_dy = footprint_drop(scmap, xy, half);
+        } else {
+            let yaw = if st.heading_init { st.heading } else { 0.0 };
+            let (gp, gr) = ground_tilt(scmap, xy, yaw, half);
+            st.ground_pitch = gp;
+            st.ground_roll = gr;
+            // Suspension pitch / roll (and crests) pivot on the base edge that stays down
+            // instead of lifting the other end off the ground.
+            let (l, _, fw) = ypr_basis(yaw, st.pitch + gp, st.bank + gr);
+            st.ground_dy = -footprint_hang(scmap, [xy[0], terrain_y, xy[1]], l, fw, half).max(0.0);
+        }
+    }
+    let lift = if u.domain == NavDomain::Air && uvis.altitude > 0.0 {
+        let bob = (t * 1.6 + unit_anim_phase(u.id) * std::f32::consts::TAU).sin() * 0.35 * st.alt_factor;
+        (uvis.altitude * st.alt_factor + bob).max(0.0)
+    } else {
+        st.extra_lift + st.ground_dy
+    };
+    let pos = [xy[0], terrain_y + 0.9 * zb + lift, xy[1]];
+    if vis {
+        st.vis_fx = Some(FxUnit { pos, radius, acu: u.role == Role::Commander });
+    } else if let Some(d) = st.vis_fx.take()
+        && primed
+    {
+        out.vanished.push((u.id, d));
+    }
+
+    // Current-frame interpolated hull transform for exact zero-lag bone lookups (muzzles, build nozzles, attach points).
+    let hull_inst = {
+        let yw = if st.heading_init { st.heading } else { 0.0 };
+        let (l, up, fw) = ypr_basis(yw, st.pitch + st.ground_pitch, st.bank + st.ground_roll);
+        GpuUnitInstance::from_basis([xy[0], terrain_y + lift, xy[1]], l, up, fw, [render_scale; 3], [1.0; 4], [0.0; 4])
+    };
+
+    // 3. Weapon aim target, exact muzzle bone world pos, recoil, `AnimationFire`, unpack & reload.
+    st.aim_target = None;
+    st.last_muzzle_pos = None;
+    let mut engaging = false;
+    if let Some((tid, shot_tick)) = u.last_shot {
+        let seen = if primed { st.shot_seen } else { None };
+        let fresh = is_new_shot(shot_tick, seen, tick);
+        if let Some(tgt) = world.unit(tid) {
+            let tvis = interp.unit_visual(tgt);
+            let tgt_alt = if tgt.domain == NavDomain::Air && tvis.altitude > 0.0 { tvis.altitude } else { 0.0 };
+            let tp = ctx.ground_xz(tvis.xz[0], tvis.xz[1], 0.8 * zb + tgt_alt);
+            if shot_tick + TURRET_HOLD_TICKS >= tick {
+                engaging = true;
+                let dist = ((tp[0] - pos[0]).powi(2) + (tp[2] - pos[2]).powi(2)).sqrt();
+                let arc = if fx.indirect && tgt.domain != NavDomain::Air { (dist / 4.0).min(18.0) } else { 0.0 };
+                let pitch = crate::sca::aim_pitch(dist, tp[1] - pos[1], arc, -0.26, fx.max_pitch);
+                st.aim_target = Some((uvis.turret_yaw, pitch));
+            }
+            let dir = [tp[0] - pos[0], tp[1] - pos[1], tp[2] - pos[2]];
+            let len = (dir[0] * dir[0] + dir[2] * dir[2]).sqrt().max(1e-3);
+            if fresh {
+                st.shot_seq = st.shot_seq.wrapping_add(1);
+                st.shot_at = t;
+                st.fire_anim_at = t;
+                st.reload_anim_at = t + 0.15;
+            }
+            // Exact world-space muzzle bone position (cycling multi-barrel muzzles per shot).
+            let muzzle = if let Some(r) = rig
+                && !r.controls.muzzle_bones.is_empty()
+            {
+                let bi = r.controls.muzzle_bones[st.shot_seq as usize % r.controls.muzzle_bones.len()];
+                let cur_aim = crate::sca::AimPose {
+                    yaw: st.aim_yaw,
+                    pitch: st.aim_pitch,
+                    recoil: crate::sca::recoil_curve(t - st.shot_at, fx.recoil_return_secs),
+                };
+                transform_inst_point(&hull_inst, r.bone_norm_pos(bi, cur_aim))
+            } else {
+                let off = (radius * zb * 0.9).min(len * 0.5);
+                [pos[0] + dir[0] / len * off, pos[1] + 0.4 * zb, pos[2] + dir[2] / len * off]
+            };
+            st.last_muzzle_pos = Some(muzzle);
+
+            let wfx = effects.unit_weapon_fx(&u.type_id);
+            if vis
+                && tick.saturating_sub(shot_tick) <= 2
+                && let Some(beam) = wfx.and_then(|w| w.beam.as_ref())
+            {
+                out.beams.push(BeamDraw { a: muzzle, b: tp, beam: beam.clone(), width_scale: zb.sqrt(), tint: None });
+            }
+            if fresh {
+                out.shots.push((muzzle, tp));
+                if vis {
+                    if let Some(w) = wfx
+                        && !w.muzzle.is_empty()
+                    {
+                        out.vfx.push(VfxOp::Emitters(&w.muzzle, muzzle, dir, 0.85 * zb));
+                    } else {
+                        out.vfx.push(VfxOp::MuzzleFlash(muzzle, dir, 0.9 * zb));
+                    }
+                    if !covering_shield(tp, u.army) {
+                        if let Some(w) = wfx
+                            && !w.impact.is_empty()
+                        {
+                            let back = [-dir[0], -dir[1], -dir[2]];
+                            out.vfx.push(VfxOp::Emitters(&w.impact, tp, back, 0.85 * zb));
+                        } else {
+                            out.vfx.push(VfxOp::Explosion(tp, 0.9 * zb));
+                        }
+                    }
+                }
+            }
+        }
+        st.shot_seen = Some(shot_tick);
+    } else {
+        st.shot_seen = None;
+    }
+    if st.aim_target.is_none()
+        && let Some(crate::skirmish::UnitOrder::Attack(tid)) = u.orders.front()
+        && let Some(tgt) = world.unit(*tid).filter(|t| t.alive)
+    {
+        let tvis = interp.unit_visual(tgt);
+        let tgt_alt = if tgt.domain == NavDomain::Air && tvis.altitude > 0.0 { tvis.altitude } else { 0.0 };
+        let tp = ctx.ground_xz(tvis.xz[0], tvis.xz[1], 0.8 * zb + tgt_alt);
+        let dist = ((tp[0] - pos[0]).powi(2) + (tp[2] - pos[2]).powi(2)).sqrt();
+        if dist <= (u.max_range + tgt.radius) as f32 / scale + 2.0 {
+            let arc = if fx.indirect && tgt.domain != NavDomain::Air { (dist / 4.0).min(18.0) } else { 0.0 };
+            let pitch = crate::sca::aim_pitch(dist, tp[1] - pos[1], arc, -0.26, fx.max_pitch);
+            st.aim_target = Some((uvis.turret_yaw, pitch));
+        }
+    }
+    if matches!(
+        u.orders.front(),
+        Some(crate::skirmish::UnitOrder::Attack(_) | crate::skirmish::UnitOrder::AttackGround { .. })
+    ) && !u.moving
+    {
+        engaging = true;
+    }
+    if let Some((_, rate)) = rig.and_then(|r| r.weapon_unpack.as_ref()) {
+        let target_u = if engaging { 1.0 } else { 0.0 };
+        st.unpack_w = if primed { approach(st.unpack_w, target_u, dt * (*rate).max(0.5)) } else { target_u };
+    }
+
+    // 4. Factory work, per-produced-unit doors, upgrade & continuous activate animations.
+    let is_upgrading = matches!(u.orders.front(), Some(crate::skirmish::UnitOrder::Upgrade(_)));
+    let builder_active = u.build.is_some()
+        || (fx.is_builder
+            && matches!(
+                u.orders.front(),
+                Some(
+                    crate::skirmish::UnitOrder::Assist(_)
+                        | crate::skirmish::UnitOrder::Repair(_)
+                        | crate::skirmish::UnitOrder::Reclaim { .. }
+                )
+            ));
+    if let Some((clip, looping)) = rig.and_then(|r| r.work.as_ref()) {
+        let on = builder_active && !is_upgrading;
+        let dur = clip.duration().max(1e-3);
+        if *looping {
+            st.work_w = if primed {
+                approach(st.work_w, if on { 1.0 } else { 0.0 }, dt / 0.35)
+            } else if on {
+                1.0
+            } else {
+                0.0
+            };
+            if st.work_w > 0.0 {
+                st.work_t = crate::sca::wrap_anim_time(st.work_t + dt * fx.build_rate, dur);
+            }
+        } else {
+            let rate = fx.build_rate;
+            st.work_t = if primed {
+                (st.work_t + if on { dt * rate } else { -dt * rate }).clamp(0.0, dur)
+            } else if on {
+                dur
+            } else {
+                0.0
+            };
+            st.work_w = if st.work_t > 1e-3 { 1.0 } else { 0.0 };
+        }
+    }
+    if fx.is_factory {
+        let mut pre_open = false;
+        if let Some(job) = &u.build
+            && !is_upgrading
+        {
+            let prog = job.progress_permille();
+            if let Some((ref prev_tid, prev_prog)) = st.last_build_key
+                && (prev_tid != &job.unit_type || prog + 200 < prev_prog)
+            {
+                // Produced unit just completed and next queued unit started -> open door!
+                st.door_hold_until = t + FACTORY_DOOR_HOLD_SECS;
+            }
+            if prog >= 780 {
+                pre_open = true;
+            }
+            st.last_build_key = Some((job.unit_type.clone(), prog));
+        } else if let Some((_, prev_prog)) = st.last_build_key.take()
+            && prev_prog >= 350
+        {
+            st.door_hold_until = t + FACTORY_DOOR_HOLD_SECS;
+        }
+        let want_door = pre_open || t <= st.door_hold_until;
+        st.door_open = if primed {
+            approach(st.door_open, if want_door { 1.0 } else { 0.0 }, dt / 0.55)
+        } else if want_door {
+            1.0
+        } else {
+            0.0
+        };
+    }
+    if rig.is_some_and(|r| r.upgrade.is_some()) {
+        if is_upgrading && let Some(job) = &u.build {
+            st.upgrade_w = if primed { approach(st.upgrade_w, 1.0, dt / 0.35) } else { 1.0 };
+            st.upgrade_prog = (job.progress_permille() as f32 / 1000.0).clamp(0.0, 1.0);
+        } else {
+            st.upgrade_w = if primed { approach(st.upgrade_w, 0.0, dt / 0.35) } else { 0.0 };
+        }
+    }
+    if let Some(clip) = rig.and_then(|r| r.activate.as_ref()) {
+        let dur = clip.duration().max(1e-3);
+        if !is_upgrading {
+            st.activate_t = crate::sca::wrap_anim_time(st.activate_t + dt, dur);
+        }
+    }
+
+    // 5. Contrails off fast/winged aircraft wingtips (using full pitch+bank basis); bow/stern wakes.
+    if vis && u.domain == NavDomain::Air && fx.contrail && speed > 0.35 && st.alt_factor > 0.65 {
+        let (l, _, fw) = ypr_basis(st.heading, st.pitch, st.bank);
+        let half = radius * zb * 1.15 * 0.8;
+        let c = [xy[0], terrain_y + lift + 0.25 * zb, xy[1]];
+        let tips =
+            [add_scaled(add_scaled(c, l, half), fw, -half * 0.5), add_scaled(add_scaled(c, l, -half), fw, -half * 0.5)];
+        if let Some(mut prev) = st.tips {
+            let spacing = 0.9;
+            for k in 0..2 {
+                let d = sub3(tips[k], prev[k]);
+                let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+                if len >= spacing {
+                    for p in points_along(prev[k], tips[k], spacing, 10) {
+                        out.vfx.push(VfxOp::Contrail(p, 0.5 * zb.sqrt()));
+                    }
+                    prev[k] = tips[k];
+                }
+            }
+            st.tips = Some(prev);
+        } else {
+            st.tips = Some(tips);
+        }
+    } else {
+        st.tips = None;
+    }
+    if vis
+        && (u.domain == NavDomain::Naval || fx.motion_kind == MotionAnimKind::HoverModel)
+        && let Some(wl) = water
+        && speed > 0.4
+        && (u.domain == NavDomain::Naval || crate::scene::sample_scmap_height(scmap, xy[0], xy[1]) < wl + 0.1)
+    {
+        st.wake_accum += if primed { dt * (5.0 + speed * 1.2) } else { 4.0 };
+        let n = (st.wake_accum.floor() as usize).min(6);
+        st.wake_accum -= n as f32;
+        let fw = [st.heading.sin(), 0.0, st.heading.cos()];
+        let l = [st.heading.cos(), 0.0, -st.heading.sin()];
+        let r = radius * zb.powf(0.6);
+        let c = [xy[0], wl + 0.06, xy[1]];
+        let bow = add_scaled(c, fw, r * 0.95);
+        let stern = add_scaled(c, fw, -r * 0.9);
+        for i in 0..n {
+            let side = if i % 2 == 0 { 1.0 } else { -1.0 };
+            let wake_out = add_scaled(add_scaled([0.0; 3], l, side * (0.9 + speed * 0.22)), fw, -0.5);
+            if ctx.ribbon_wakes {
+                // Phase 76: bow spray only (every other step); the ribbon carries the trail.
+                if i % 2 == 0 {
+                    out.vfx.push(VfxOp::Wake(add_scaled(bow, l, side * r * 0.2), wake_out, 0.35 * r));
+                }
+                continue;
+            }
+            out.vfx.push(VfxOp::Wake(add_scaled(bow, l, side * r * 0.2), wake_out, 0.45 * r));
+            out.vfx.push(VfxOp::Wake(stern, add_scaled([0.0; 3], fw, -0.6), 0.6 * r));
+        }
+    }
+
+    // 6. Construction, factory production, assist, repair & reclaim beams from `BuildEffectBones`.
+    if vis && (fx.is_builder || fx.is_factory) {
+        let mut beam_target: Option<([f32; 3], [f32; 3])> = None;
+        let army_c = army_rgb_fast(u.army);
+        if let Some(job) = &u.build {
+            let prog = (job.progress_permille() as f32 / 1000.0).clamp(0.05, 0.98);
+            let target_h = ctx.asset(&job.unit_type).map(|a| a.height).unwrap_or(2.0);
+            let target_r =
+                world.catalog().get(&job.unit_type).map(|t| (t.radius as f32 / scale).max(0.8)).unwrap_or(1.5);
+            let target_rs = if world.catalog().get(&job.unit_type).is_some_and(|t| t.role.is_structure()) {
+                zb.powf(0.45)
+            } else {
+                zb * 1.15
+            };
+            let base_dst = if fx.is_factory && !is_upgrading {
+                if let Some(ab) = rig.and_then(|r| r.controls.build_attach_bone) {
+                    transform_inst_point(&hull_inst, rig.unwrap().bone_norm_pos(ab, crate::sca::AimPose::default()))
+                } else if u.speed > 0 {
+                    // Mobile factories (e.g. Fatboy, Megalith, Aircraft Carrier): anchor on interpolated hull.
+                    ctx.ground_xz(xy[0], xy[1], 0.15 * target_rs)
+                } else {
+                    ground(job.x, job.y, 0.15 * target_rs)
+                }
+            } else {
+                ground(job.x, job.y, 0.0)
+            };
+            let ph = unit_anim_phase(u.id) * std::f32::consts::TAU;
+            let sweep_r = target_r * target_rs * 0.38;
+            let seam_y = base_dst[1] + prog * target_h * target_rs;
+            let dst =
+                [base_dst[0] + (t * 2.8 + ph).cos() * sweep_r, seam_y, base_dst[2] + (t * 2.1 + ph).sin() * sweep_r];
+            beam_target = Some((dst, army_c));
+        } else if fx.is_builder {
+            match u.orders.front() {
+                Some(crate::skirmish::UnitOrder::Assist(tid)) => {
+                    if let Some(tgt) = world.unit(*tid).filter(|t| t.alive)
+                        && let Some(job) = &tgt.build
+                    {
+                        let tvis = interp.unit_visual(tgt);
+                        let d = (xy[0] - tvis.xz[0]).hypot(xy[1] - tvis.xz[1]);
+                        if d < 28.0 {
+                            let prog = (job.progress_permille() as f32 / 1000.0).clamp(0.05, 0.98);
+                            let th = ctx.asset(&job.unit_type).map(|a| a.height).unwrap_or(2.0);
+                            let dst = if tgt.role.is_factory() && tgt.speed > 0 {
+                                ctx.ground_xz(tvis.xz[0], tvis.xz[1], prog * th * zb.powf(0.45))
+                            } else {
+                                ground(job.x, job.y, prog * th * zb.powf(0.45))
+                            };
+                            beam_target = Some((dst, army_c));
+                        }
+                    }
+                }
+                Some(crate::skirmish::UnitOrder::Repair(tid)) => {
+                    if let Some(tgt) = world.unit(*tid).filter(|t| t.alive && t.hp < t.max_hp) {
+                        let tvis = interp.unit_visual(tgt);
+                        let d = (xy[0] - tvis.xz[0]).hypot(xy[1] - tvis.xz[1]);
+                        if d < 24.0 {
+                            let tgt_alt =
+                                if tgt.domain == NavDomain::Air && tvis.altitude > 0.0 { tvis.altitude } else { 0.0 };
+                            let dst = ctx.ground_xz(tvis.xz[0], tvis.xz[1], 0.8 * zb + tgt_alt);
+                            beam_target = Some((dst, [0.35, 0.95, 0.65]));
+                        }
+                    }
+                }
+                Some(crate::skirmish::UnitOrder::Reclaim { x, y }) => {
+                    let d = (xy[0] - *x as f32 / scale).hypot(xy[1] - *y as f32 / scale);
+                    if d < 18.0 {
+                        let dst = ground(*x, *y, 0.5 * zb);
+                        beam_target = Some((dst, [0.25, 0.92, 0.82]));
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some((dst, col)) = beam_target {
+            let fac = crate::effects::Faction::from_unit_id(&u.type_id);
+            let mut origins = Vec::new();
+            if let Some(r) = rig
+                && !r.controls.build_effect_bones.is_empty()
+            {
+                let cur_aim = crate::sca::AimPose { yaw: st.aim_yaw, pitch: st.aim_pitch, recoil: 0.0 };
+                for &bi in r.controls.build_effect_bones.iter().take(4) {
+                    origins.push(transform_inst_point(&hull_inst, r.bone_norm_pos(bi, cur_aim)));
+                }
+            } else {
+                origins.push([pos[0], pos[1] + 0.7 * zb, pos[2]]);
+            }
+            for &src in &origins {
+                out.builders.push(BuilderFx { src, dst, rgb: col, faction: fac });
+            }
+            out.origins.push((u.id, origins));
+        }
+    }
+}
+
+/// Per-unit render state for every live unit, sorted by unit id (boxed so re-aligning after
+/// spawns / deaths only moves pointers). Lines up index-for-index with `world.units()`.
+#[derive(Default)]
+struct UnitVisTable {
+    ids: Vec<u32>,
+    #[allow(clippy::vec_box)] // `UnitVis` is large; re-aligning after spawns / deaths only moves pointers
+    vis: Vec<Box<UnitVis>>,
+}
+
+impl UnitVisTable {
+    fn get(&self, id: &u32) -> Option<&UnitVis> {
+        self.ids.binary_search(id).ok().map(|i| &*self.vis[i])
+    }
+
+    fn get_mut(&mut self, id: &u32) -> Option<&mut UnitVis> {
+        self.ids.binary_search(id).ok().map(|i| &mut *self.vis[i])
+    }
+
+    #[allow(dead_code)]
+    fn len(&self) -> usize {
+        self.ids.len()
+    }
+
+    /// Re-aligns the table with `alive` (ascending ids, as `world.units()` yields them): new
+    /// units get a fresh entry (flagged in the returned `is_new`), vanished entries are
+    /// returned in ascending id order.
+    fn sync(&mut self, alive: &[&crate::skirmish::Unit]) -> (Vec<bool>, Vec<(u32, Box<UnitVis>)>) {
+        let mut is_new = vec![false; alive.len()];
+        let mut gone = Vec::new();
+        let same = self.ids.len() == alive.len() && self.ids.iter().zip(alive).all(|(&a, u)| a == u.id);
+        if !same {
+            let old_ids = std::mem::take(&mut self.ids);
+            let mut old = old_ids.into_iter().zip(std::mem::take(&mut self.vis)).peekable();
+            self.ids.reserve(alive.len());
+            self.vis.reserve(alive.len());
+            for (i, u) in alive.iter().enumerate() {
+                while let Some((oid, _)) = old.peek()
+                    && *oid < u.id
+                {
+                    gone.push(old.next().expect("peeked"));
+                }
+                let st = match old.peek() {
+                    Some((oid, _)) if *oid == u.id => old.next().expect("peeked").1,
+                    _ => {
+                        is_new[i] = true;
+                        Box::default()
+                    }
+                };
+                self.ids.push(u.id);
+                self.vis.push(st);
+            }
+            gone.extend(old);
+        }
+        (is_new, gone)
+    }
 }
 
 fn default_fx() -> &'static UnitFxInfo {
     static DEFAULT_FX: std::sync::OnceLock<UnitFxInfo> = std::sync::OnceLock::new();
     DEFAULT_FX.get_or_init(UnitFxInfo::default)
 }
-
-/// Pose jobs below this count are solved inline (thread hand-off would cost more).
-const PARALLEL_POSE_MIN: usize = 96;
 
 /// Render-only "living battlefield" state attached to `play::UnitMeshCache`.
 #[derive(Default)]
@@ -750,10 +2407,12 @@ pub struct LivingBattlefield {
     icon_names: Arc<BTreeMap<String, String>>,
     icon_atlas: Option<Arc<crate::scene::StrategicIconAtlas>>,
     effects: Arc<crate::effects::EffectLibrary>,
-    wall_clock: std::cell::Cell<Option<std::time::Instant>>,
     frame: std::cell::RefCell<LivingFrame>,
     /// Lazily created persistent pool for per-frame pose sampling.
     pose_pool: std::sync::OnceLock<Arc<crate::jobs::WorkerPool>>,
+    /// Phase 76: the water path draws wake ribbons, so ships only throw bow spray particles
+    /// (the stern puff trail of the pre-Phase-76 water is left out).
+    ribbon_wakes: std::cell::Cell<bool>,
 }
 
 impl Clone for LivingBattlefield {
@@ -765,9 +2424,9 @@ impl Clone for LivingBattlefield {
             icon_names: Arc::clone(&self.icon_names),
             icon_atlas: self.icon_atlas.clone(),
             effects: Arc::clone(&self.effects),
-            wall_clock: std::cell::Cell::new(self.wall_clock.get()),
             frame: std::cell::RefCell::new(LivingFrame::default()),
             pose_pool: self.pose_pool.clone(),
+            ribbon_wakes: std::cell::Cell::new(self.ribbon_wakes.get()),
         }
     }
 }
@@ -777,11 +2436,26 @@ impl std::fmt::Debug for LivingBattlefield {
         f.debug_struct("LivingBattlefield")
             .field("unit_types", &self.assets.len())
             .field("rigged", &self.rigged_count())
-            .field("lod1", &self.assets.iter().filter(|a| a.lod1.is_some()).count())
+            .field("lod_chains", &self.assets.iter().filter(|a| !a.lods.is_empty()).count())
             .field("projectile_meshes", &self.proj_meshes.len())
             .field("icon_atlas", &self.icon_atlas.is_some())
             .finish()
     }
+}
+
+/// Phase 77: archive paths `(mesh, albedo, spec-team)` of LOD `level` (>= 1) of unit `id`:
+/// the blueprint's names (bare names live in the unit folder) or FA's `<id>_lod<N>*` naming.
+fn unit_lod_paths(id: &str, level: usize, spec: Option<&crate::scene::MeshLodSpec>) -> (String, String, String) {
+    let l = id.to_ascii_lowercase();
+    let named = |p: Option<&String>| {
+        p.map(|p| if p.contains('/') { lc_norm(p) } else { format!("units/{l}/{}", p.to_ascii_lowercase()) })
+    };
+    (
+        named(spec.and_then(|s| s.mesh.as_ref())).unwrap_or_else(|| format!("units/{l}/{l}_lod{level}.scm")),
+        named(spec.and_then(|s| s.albedo.as_ref())).unwrap_or_else(|| format!("units/{l}/{l}_lod{level}_albedo.dds")),
+        named(spec.and_then(|s| s.specular.as_ref()))
+            .unwrap_or_else(|| format!("units/{l}/{l}_lod{level}_specteam.dds")),
+    )
 }
 
 fn lc_norm(p: &str) -> String {
@@ -853,21 +2527,258 @@ fn load_projectile_meshes(game_dir: &Path, ids: &BTreeSet<String>, threads: usiz
     .collect()
 }
 
+/// Collects all `.sca` paths referenced by `info` into `out`.
+fn collect_display_anim_paths(info: &crate::scene::UnitDisplayInfo, out: &mut BTreeSet<String>) {
+    for p in [
+        &info.walk_anim,
+        &info.idle_anim,
+        &info.build_anim,
+        &info.open_anim,
+        &info.perm_open_anim,
+        &info.upgrade_anim,
+        &info.activate_anim,
+        &info.finish_build_anim,
+        &info.land_anim,
+        &info.takeoff_anim,
+        &info.fire_anim,
+        &info.reload_anim,
+        &info.water_anim,
+        &info.surface_anim,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        out.insert(lc_norm(p));
+    }
+    for d in &info.death_anims {
+        out.insert(lc_norm(&d.path));
+    }
+    for w in &info.weapons {
+        for p in [&w.unpack_anim, &w.fire_anim, &w.reload_anim].into_iter().flatten() {
+            out.insert(lc_norm(p));
+        }
+    }
+}
+
+/// Shared Phase 61 rig + FX builder used by both [`LivingBattlefield::load`] and `farust anim --coverage`.
+#[allow(clippy::too_many_arguments)]
+fn build_unit_rig_and_fx(
+    utype: &crate::skirmish::UnitType,
+    scm: &ScmMesh,
+    norm_offset: [f32; 3],
+    norm_scale: f32,
+    span_raw: f32,
+    info: Option<&crate::scene::UnitDisplayInfo>,
+    anims: &BTreeMap<String, crate::sca::ScaAnimation>,
+    folder_scas: &[String],
+    proj_key: &dyn Fn(&Option<String>) -> Option<String>,
+) -> (crate::sca::UnitRig, UnitFxInfo, f32) {
+    use crate::flowfield::NavDomain;
+    let names: Vec<&str> = scm.bones.iter().map(|b| b.name.as_str()).collect();
+    let clip_path = |p: &str| {
+        let a = anims.get(&lc_norm(p))?;
+        crate::sca::AnimClip::new(a.clone(), &names)
+    };
+    let clip_opt = |p: &Option<String>| clip_path(p.as_deref()?);
+    let folder_clip = |needles: &[&str]| -> Option<crate::sca::AnimClip> {
+        folder_scas
+            .iter()
+            .find(|p| {
+                let base = p.rsplit('/').next().unwrap_or(p);
+                needles.iter().any(|n| base.contains(n))
+            })
+            .and_then(|p| clip_path(p))
+    };
+
+    let mut rig = crate::sca::UnitRig::new(scm.bones.clone(), norm_offset, norm_scale);
+    let mut fx = UnitFxInfo::default();
+    let is_factory = utype.role.is_factory() || utype.ext.mobile_factory;
+    let is_builder =
+        utype.role.is_builder() || utype.role == crate::skirmish::Role::EngStation || utype.ext.mobile_builder;
+    let is_transport = utype.ext.transport.is_some();
+    let is_staging = utype.ext.staging.is_some();
+    let is_air = utype.domain == NavDomain::Air;
+    let is_mobile = !utype.role.is_structure();
+    fx.is_factory = is_factory;
+    fx.is_builder = is_builder;
+    fx.is_transport = is_transport;
+    fx.is_staging = is_staging;
+
+    let lod_cutoff = match info {
+        Some(inf) => {
+            rig.walk = clip_opt(&inf.walk_anim);
+            rig.idle = clip_opt(&inf.idle_anim).or_else(|| folder_clip(&["_aidle"]));
+            rig.walk_rate = (inf.max_speed / inf.walk_rate).clamp(0.2, 4.0);
+            rig.death = inf
+                .death_anims
+                .iter()
+                .filter_map(|d| Some(crate::sca::OneShotClip { clip: clip_path(&d.path)?, rate: d.rate }))
+                .collect();
+
+            // Work clip: factories loop `AnimationBuild` (or folder `*_abuild*.sca`); engineers open/close.
+            let build_clip = clip_opt(&inf.build_anim).or_else(|| {
+                is_factory
+                    .then(|| folder_clip(&["_abuild"]))
+                    .flatten()
+                    .or_else(|| is_builder.then(|| folder_clip(&["_aconstruct"])).flatten())
+            });
+            let open_clip = clip_opt(&inf.open_anim);
+            rig.work = if is_transport {
+                build_clip.map(|c| (c, false))
+            } else if let Some(bc) = build_clip {
+                // Factories loop build arms; engineers open once and reverse when done.
+                Some((bc, is_factory))
+            } else if is_factory || is_builder || utype.role.is_structure() {
+                open_clip.clone().map(|c| (c, false))
+            } else {
+                None
+            };
+
+            // Per-produced-unit factory doors / launch platform clip.
+            if is_factory {
+                rig.door = clip_opt(&inf.finish_build_anim)
+                    .or_else(|| folder_clip(&["_aplatform"]))
+                    .or_else(|| open_clip.clone())
+                    .or_else(|| folder_clip(&["_aopen"]));
+            }
+
+            // Structure upgrade & continuous active loop (extractors, radars, power).
+            rig.upgrade = clip_opt(&inf.upgrade_anim)
+                .or_else(|| utype.role.is_structure().then(|| folder_clip(&["_aupgrade"])).flatten());
+            rig.activate = clip_opt(&inf.activate_anim).or_else(|| {
+                (utype.role.is_structure() && !is_factory)
+                    .then(|| folder_clip(&["_apump", "_aactivate", "_aloop"]))
+                    .flatten()
+            });
+
+            // Weapon firing, unpack, and reload clips.
+            let fire_clip = clip_opt(&inf.fire_anim)
+                .or_else(|| inf.weapons.iter().find_map(|w| clip_opt(&w.fire_anim)))
+                .or_else(|| folder_clip(&["_afire", "_attack"]));
+            rig.fire = fire_clip.map(|clip| crate::sca::OneShotClip { clip, rate: 1.0 });
+            rig.weapon_unpack = inf.weapons.iter().find_map(|w| Some((clip_opt(&w.unpack_anim)?, w.unpack_rate)));
+            rig.reload = clip_opt(&inf.reload_anim)
+                .or_else(|| inf.weapons.iter().find_map(|w| clip_opt(&w.reload_anim)))
+                .or_else(|| folder_clip(&["_areload", "_aload"]));
+
+            // Air takeoff, landing & transport bay open clips.
+            if is_air {
+                if let Some(p) = &inf.land_anim {
+                    if let Some(c) = clip_path(p) {
+                        let rev = p.to_ascii_lowercase().contains("takeoff");
+                        rig.land = Some((c, rev));
+                    }
+                } else if let Some(c) = folder_clip(&["_aland"]) {
+                    rig.land = Some((c, false));
+                }
+                rig.takeoff = clip_opt(&inf.takeoff_anim).or_else(|| folder_clip(&["_atakeoff"]));
+                if is_transport {
+                    rig.transport_open = open_clip
+                        .or_else(|| clip_opt(&inf.perm_open_anim))
+                        .or_else(|| folder_clip(&["_aopen", "_aunfold"]));
+                }
+            }
+
+            // Amphibious water transition clip (`AnimationWater`, e.g. `*_awheels.sca`).
+            rig.water = clip_opt(&inf.water_anim).or_else(|| {
+                (utype.domain == NavDomain::Amphibious).then(|| folder_clip(&["_awheels", "_aswim"])).flatten()
+            });
+
+            // Weapon aim/recoil/muzzle bones & build bones.
+            crate::scene::apply_weapon_bones(&mut rig, &inf.weapons, span_raw);
+            let build_refs: Vec<&str> = inf.build_effect_bones.iter().map(String::as_str).collect();
+            rig.set_build_bones(&build_refs, inf.build_attach_bone.as_deref());
+            // Fallback build effect bone for builders without explicit `BuildEffectBones` (e.g. UAL0105).
+            if (is_builder || is_factory) && rig.controls.build_effect_bones.is_empty() {
+                for (bi, b) in rig.bones.iter().enumerate() {
+                    let bl = b.name.to_ascii_lowercase();
+                    if bl.contains("muzzle") || bl.contains("build") || bl.contains("refpoint") {
+                        rig.controls.build_effect_bones.push(bi);
+                        if rig.controls.build_effect_bones.len() >= 2 {
+                            break;
+                        }
+                    }
+                }
+            }
+
+            let ws = &inf.weapons;
+            let deg_max = |f: fn(&crate::scene::WeaponDisplayInfo) -> f32, d: f32| {
+                ws.iter().map(f).fold(None, |m: Option<f32>, v| Some(m.map_or(v, |m| m.max(v)))).unwrap_or(d)
+            };
+            fx.max_pitch = deg_max(|w| w.pitch_range_deg, 70.0).clamp(5.0, 89.0).to_radians();
+            fx.yaw_speed = deg_max(|w| w.yaw_speed_deg, 90.0).clamp(30.0, 360.0).to_radians();
+            fx.pitch_speed = deg_max(|w| w.pitch_speed_deg, 60.0).clamp(20.0, 360.0).to_radians();
+            fx.indirect = ws.iter().any(|w| w.splash);
+            fx.shell_proj = ws.iter().filter(|w| w.splash).chain(ws.iter()).find_map(|w| proj_key(&w.projectile_id));
+            fx.missile_proj = ws
+                .iter()
+                .filter(|w| w.projectile_id.as_deref().is_some_and(|p| p.contains("missile") || p.contains("nuke")))
+                .find_map(|w| proj_key(&w.projectile_id));
+            fx.personal_shield = inf.personal_shield;
+            fx.bank_factor = if inf.bank_factor > 0.0 { inf.bank_factor } else { 2.0 };
+            fx.winged = inf.winged;
+            fx.contrail = inf.winged && (inf.max_airspeed >= 14.0 || utype.tier >= 2);
+            fx.build_rate = inf.build_rate.clamp(0.25, 10.0);
+            if let Some(rr) = ws
+                .iter()
+                .filter(|w| w.recoil_return_speed > 0.01 && w.recoil_distance.abs() > 0.01)
+                .map(|w| (w.recoil_distance.abs() / w.recoil_return_speed).clamp(0.18, 1.4))
+                .next()
+            {
+                fx.recoil_return_secs = rr;
+            }
+
+            let is_land_vehicle =
+                is_mobile && !is_air && utype.domain != NavDomain::Naval && rig.walk.is_none() && !inf.has_hover_fx;
+            rig.detect_procedural_bones(is_air, fx.winged, is_factory, is_transport || is_staging, is_land_vehicle);
+
+            fx.motion_kind = if !is_mobile {
+                MotionAnimKind::Stationary
+            } else if rig.walk.is_some() {
+                MotionAnimKind::WalkClip
+            } else if is_air {
+                MotionAnimKind::FlightModel
+            } else if utype.domain == NavDomain::Naval {
+                MotionAnimKind::NavalModel
+            } else if inf.has_hover_fx {
+                MotionAnimKind::HoverModel
+            } else if inf.has_treads || !rig.controls.wheel_bones.is_empty() || rig.water.is_some() {
+                MotionAnimKind::TrackedWheeled
+            } else {
+                MotionAnimKind::None
+            };
+            inf.lod0_cutoff.clamp(60.0, 400.0)
+        }
+        None => {
+            let is_land_vehicle = is_mobile && !is_air && utype.domain != NavDomain::Naval;
+            rig.detect_procedural_bones(is_air, fx.winged, is_factory, is_transport || is_staging, is_land_vehicle);
+            fx.motion_kind = if !is_mobile {
+                MotionAnimKind::Stationary
+            } else if is_air {
+                MotionAnimKind::FlightModel
+            } else if utype.domain == NavDomain::Naval {
+                MotionAnimKind::NavalModel
+            } else {
+                MotionAnimKind::None
+            };
+            150.0
+        }
+    };
+    (rig, fx, lod_cutoff)
+}
+
 impl LivingBattlefield {
-    /// Loads rigs (`.scm` skeleton + walk/idle/death/work `.sca` clips + weapon bones), LOD1
-    /// meshes/textures, projectile meshes and the strategic icon atlas for every catalog unit type.
+    /// Loads rigs (`.scm` skeleton + walk/idle/death/work/fire/door/upgrade/activate/gear `.sca`
+    /// clips + weapon/build/transport/procedural bones), LOD1 meshes/textures, projectile meshes
+    /// and the strategic icon atlas for every catalog unit type.
     /// Archive reads are batched, parsing is parallel.
     pub fn load(game_dir: Option<&Path>, catalog: &crate::skirmish::Catalog) -> Self {
-        let icon_names: BTreeMap<String, String> = catalog
-            .types
-            .iter()
-            .map(|(id, t)| (id.clone(), t.strategic_icon.clone()))
-            .collect();
+        let icon_names = crate::strategic_icons::catalog_icon_names(catalog);
         let Some(game_dir) = game_dir else {
-            return Self {
-                icon_names: Arc::new(icon_names),
-                ..Self::default()
-            };
+            // Phase 141: without an install every unit still gets its procedural symbol.
+            let list: Vec<String> = icon_names.values().cloned().collect();
+            let atlas = crate::scene::load_strategic_icon_atlas(None, &list);
+            return Self { icon_names: Arc::new(icon_names), icon_atlas: Some(Arc::new(atlas)), ..Self::default() };
         };
         let units_scd = crate::scd::gamedata_dir(game_dir).join("units.scd");
         let ids: Vec<String> = catalog.types.keys().cloned().collect();
@@ -880,17 +2791,21 @@ impl LivingBattlefield {
 
             // Pass 1: blueprints, meshes and LOD1 textures in one archive sweep.
             let mut wanted = BTreeSet::new();
+            let mut unit_dirs: BTreeSet<String> = BTreeSet::new();
             for id in &ids {
                 let l = id.to_ascii_lowercase();
-                for suffix in ["_unit.bp", "_lod0.scm", "_lod1.scm", "_lod1_albedo.dds", "_lod1_specteam.dds"] {
-                    wanted.insert(format!("units/{l}/{l}{suffix}"));
+                unit_dirs.insert(format!("units/{l}/"));
+                wanted.insert(format!("units/{l}/{l}_unit.bp"));
+                wanted.insert(format!("units/{l}/{l}_lod0.scm"));
+                for level in 1..crate::gpu_cull::MAX_LODS {
+                    let (m, a, sp) = unit_lod_paths(id, level, None);
+                    wanted.extend([m, a, sp]);
                 }
             }
-            let files: BTreeMap<String, Vec<u8>> = crate::scd::read_scd_matching(&units_scd, |n| {
-                wanted.contains(&lc_norm(n))
-            })
-            .map(|v| v.into_iter().map(|(k, b)| (lc_norm(&k), b)).collect())
-            .unwrap_or_default();
+            let mut files: BTreeMap<String, Vec<u8>> =
+                crate::scd::read_scd_matching(&units_scd, |n| wanted.contains(&lc_norm(n)))
+                    .map(|v| v.into_iter().map(|(k, b)| (lc_norm(&k), b)).collect())
+                    .unwrap_or_default();
             let file = |id: &str, suffix: &str| {
                 let l = id.to_ascii_lowercase();
                 files.get(&format!("units/{l}/{l}{suffix}"))
@@ -902,41 +2817,95 @@ impl LivingBattlefield {
                 let bp = crate::blueprint::parse_blueprint(&String::from_utf8_lossy(bytes)).ok()?;
                 Some(crate::scene::parse_unit_display_info(&bp))
             });
+            // Phase 77, pass 1b: LOD meshes / textures the blueprints name explicitly.
+            let named: BTreeSet<String> = ids
+                .iter()
+                .zip(&infos)
+                .flat_map(|(id, inf)| {
+                    let specs = inf.as_ref().map_or(&[][..], |i| i.lods.as_slice());
+                    (1..specs.len().min(crate::gpu_cull::MAX_LODS)).flat_map(move |level| {
+                        let (m, a, sp) = unit_lod_paths(id, level, specs.get(level));
+                        [m, a, sp]
+                    })
+                })
+                .filter(|p| !files.contains_key(p))
+                .collect();
+            if !named.is_empty()
+                && let Ok(extra) = crate::scd::read_scd_matching(&units_scd, |n| named.contains(&lc_norm(n)))
+            {
+                files.extend(extra.into_iter().map(|(k, b)| (lc_norm(&k), b)));
+            }
+            let file = |id: &str, suffix: &str| {
+                let l = id.to_ascii_lowercase();
+                files.get(&format!("units/{l}/{l}{suffix}"))
+            };
 
             // Projectile meshes for every referenced `ProjectileId`.
-            let proj_ids: BTreeSet<String> = infos
-                .iter()
-                .flatten()
-                .flat_map(|i| i.weapons.iter().filter_map(|w| w.projectile_id.clone()))
-                .collect();
+            let proj_ids: BTreeSet<String> =
+                infos.iter().flatten().flat_map(|i| i.weapons.iter().filter_map(|w| w.projectile_id.clone())).collect();
             let proj_job = scope.spawn(move || load_projectile_meshes(game_dir, &proj_ids, threads));
 
-            // Pass 2: every referenced walk/idle/death/work clip, parsed once.
+            // Pass 2: every referenced animation clip plus folder fallback `.sca` clips.
             let mut anim_paths = BTreeSet::new();
             for info in infos.iter().flatten() {
-                for p in [&info.walk_anim, &info.idle_anim, &info.build_anim, &info.open_anim]
-                    .into_iter()
-                    .flatten()
-                {
-                    anim_paths.insert(lc_norm(p));
+                collect_display_anim_paths(info, &mut anim_paths);
+            }
+            let anim_raw: Vec<(String, Vec<u8>)> = crate::scd::read_scd_matching(&units_scd, |n| {
+                let ln = lc_norm(n);
+                if anim_paths.contains(&ln) {
+                    return true;
                 }
-                for d in &info.death_anims {
-                    anim_paths.insert(lc_norm(&d.path));
+                if !ln.ends_with(".sca") {
+                    return false;
+                }
+                if let Some((dir, base)) = ln.rsplit_once('/') {
+                    let prefix = format!("{dir}/");
+                    if unit_dirs.contains(&prefix) {
+                        return [
+                            "_afire",
+                            "_attack",
+                            "_abuild",
+                            "_aopen",
+                            "_aplatform",
+                            "_aactivate",
+                            "_apump",
+                            "_atakeoff",
+                            "_aland",
+                            "_areload",
+                            "_aload",
+                            "_aupgrade",
+                            "_awheels",
+                            "_aswim",
+                            "_aconstruct",
+                            "_aunfold",
+                            "_aidle",
+                            "_aloop",
+                        ]
+                        .iter()
+                        .any(|pat| base.contains(pat));
+                    }
+                }
+                false
+            })
+            .unwrap_or_default();
+
+            let mut folder_scas: HashMap<String, Vec<String>> = HashMap::new();
+            for (k, _) in &anim_raw {
+                let ln = lc_norm(k);
+                if let Some((dir, _)) = ln.rsplit_once('/') {
+                    folder_scas.entry(dir.to_string()).or_default().push(ln);
                 }
             }
-            let anim_raw: Vec<(String, Vec<u8>)> = if anim_paths.is_empty() {
-                Vec::new()
-            } else {
-                crate::scd::read_scd_matching(&units_scd, |n| anim_paths.contains(&lc_norm(n)))
-                    .unwrap_or_default()
-            };
-            let anims: BTreeMap<String, crate::sca::ScaAnimation> =
-                par_map_ordered(&anim_raw, threads, |_, (k, b)| {
-                    crate::sca::ScaAnimation::parse(b).ok().map(|a| (lc_norm(k), a))
-                })
-                .into_iter()
-                .flatten()
-                .collect();
+            for list in folder_scas.values_mut() {
+                list.sort();
+            }
+
+            let anims: BTreeMap<String, crate::sca::ScaAnimation> = par_map_ordered(&anim_raw, threads, |_, (k, b)| {
+                crate::sca::ScaAnimation::parse(b).ok().map(|a| (lc_norm(k), a))
+            })
+            .into_iter()
+            .flatten()
+            .collect();
             let proj_meshes = proj_job.join().unwrap_or_default();
             let proj_key = |id: &Option<String>| {
                 let (_, name) = projectile_dir_and_name(id.as_deref()?)?;
@@ -944,127 +2913,191 @@ impl LivingBattlefield {
                 proj_meshes.contains_key(&key).then_some(key)
             };
 
+            // Phase 94: low-end mode decodes LOD textures from a smaller mip level.
+            let tex_max = crate::low_end::RenderProfile::current().max_mesh_texture();
             let built: Vec<Option<UnitRenderAssets>> = par_map_ordered(&ids, threads, |i, id| {
                 let utype = catalog.types.get(id)?;
-                let target_span =
-                    (utype.size[0].max(utype.size[2]) as f32 / crate::sim::SCALE as f32).max(1.6);
+                let target_span = (utype.size[0].max(utype.size[2]) as f32 / crate::sim::SCALE as f32).max(1.6);
                 // Same candidate order as `play::UnitMeshCache` so vertex bone indices line up.
-                let (used_lod0, scm) = [("_lod0.scm", true), ("_lod1.scm", false)]
-                    .into_iter()
-                    .find_map(|(suf, is0)| {
+                let (used_lod0, scm) =
+                    [("_lod0.scm", true), ("_lod1.scm", false)].into_iter().find_map(|(suf, is0)| {
                         let m = ScmMesh::parse(file(id, suf)?).ok()?;
-                        (!m.vertices.is_empty() && !m.indices.is_empty() && m.bounds.is_some())
-                            .then_some((is0, m))
+                        (!m.vertices.is_empty() && !m.indices.is_empty() && m.bounds.is_some()).then_some((is0, m))
                     })?;
                 let b = scm.bounds?;
                 let (norm_offset, norm_scale) = normalization_for_bounds(b.min, b.max, target_span);
                 let span_raw = (b.max[0] - b.min[0]).abs().max((b.max[2] - b.min[2]).abs());
-                let height = ((b.max[1] - b.min[1]).abs() * norm_scale).max(0.2);
-                let vertex_bones: Vec<f32> =
-                    scm.vertices.iter().map(|v| f32::from(v.bone_indices[0])).collect();
-                let info = infos[i].clone();
-                let names: Vec<&str> = scm.bones.iter().map(|b| b.name.as_str()).collect();
-                let clip = |p: &Option<String>| {
-                    let a = anims.get(&lc_norm(p.as_deref()?))?;
-                    crate::sca::AnimClip::new(a.clone(), &names)
-                };
-                let mut rig = crate::sca::UnitRig::new(scm.bones.clone(), norm_offset, norm_scale);
-                let mut fx = UnitFxInfo::default();
-                let lod_cutoff = match &info {
-                    Some(inf) => {
-                        rig.walk = clip(&inf.walk_anim);
-                        rig.idle = clip(&inf.idle_anim);
-                        rig.walk_rate = (inf.max_speed / inf.walk_rate).clamp(0.2, 4.0);
-                        rig.death = inf
-                            .death_anims
-                            .iter()
-                            .filter_map(|d| {
-                                Some(crate::sca::OneShotClip { clip: clip(&Some(d.path.clone()))?, rate: d.rate })
-                            })
-                            .collect();
-                        rig.work = clip(&inf.build_anim)
-                            .map(|c| (c, true))
-                            .or_else(|| clip(&inf.open_anim).map(|c| (c, false)));
-                        crate::scene::apply_weapon_bones(&mut rig, &inf.weapons, span_raw);
-                        let ws = &inf.weapons;
-                        let deg_max = |f: fn(&crate::scene::WeaponDisplayInfo) -> f32, d: f32| {
-                            ws.iter().map(f).fold(None, |m: Option<f32>, v| Some(m.map_or(v, |m| m.max(v)))).unwrap_or(d)
-                        };
-                        fx.max_pitch = deg_max(|w| w.pitch_range_deg, 70.0).clamp(5.0, 89.0).to_radians();
-                        fx.yaw_speed = deg_max(|w| w.yaw_speed_deg, 90.0).clamp(30.0, 360.0).to_radians();
-                        fx.pitch_speed = deg_max(|w| w.pitch_speed_deg, 60.0).clamp(20.0, 360.0).to_radians();
-                        fx.indirect = ws.iter().any(|w| w.splash);
-                        fx.shell_proj = ws
-                            .iter()
-                            .filter(|w| w.splash)
-                            .chain(ws.iter())
-                            .find_map(|w| proj_key(&w.projectile_id));
-                        fx.missile_proj = ws
-                            .iter()
-                            .filter(|w| {
-                                w.projectile_id.as_deref().is_some_and(|p| p.contains("missile") || p.contains("nuke"))
-                            })
-                            .find_map(|w| proj_key(&w.projectile_id));
-                        fx.personal_shield = inf.personal_shield;
-                        fx.bank_factor = if inf.bank_factor > 0.0 { inf.bank_factor } else { 2.0 };
-                        fx.winged = inf.winged;
-                        fx.contrail = inf.winged && (inf.max_airspeed >= 14.0 || utype.tier >= 2);
-                        inf.lod0_cutoff.clamp(60.0, 400.0)
-                    }
-                    None => 150.0,
-                };
-                let rig = (!scm.bones.is_empty() && rig.is_animated()).then_some(rig);
+                // Above-ground height (the origin is the ground line).
+                let height = (b.max[1] * norm_scale).max(0.2);
+                let vertex_bones: Vec<f32> = scm.vertices.iter().map(|v| f32::from(v.bone_indices[0])).collect();
+                let dir_key = format!("units/{}", id.to_ascii_lowercase());
+                let fscas = folder_scas.get(&dir_key).map(Vec::as_slice).unwrap_or(&[]);
+                let (rig, fx, lod_cutoff) = build_unit_rig_and_fx(
+                    utype,
+                    &scm,
+                    norm_offset,
+                    norm_scale,
+                    span_raw,
+                    infos[i].as_ref(),
+                    &anims,
+                    fscas,
+                    &proj_key,
+                );
+                let rig = (!scm.bones.is_empty()
+                    && (rig.is_animated()
+                        || !rig.controls.muzzle_bones.is_empty()
+                        || !rig.controls.build_effect_bones.is_empty()
+                        || !rig.controls.transport_attach_bones.is_empty()))
+                .then_some(rig);
 
-                let lod1 = if used_lod0 {
-                    file(id, "_lod1.scm")
+                // Phase 77: the blueprint's LOD chain (`MeshName` / FA naming), each level
+                // normalized like LOD0 and skinned by the LOD0 rig (bones mapped by name, else
+                // ancestor; re-bound where the bind pose differs).
+                let mut audit = UnitLodAudit {
+                    id: id.clone(),
+                    bp_levels: infos[i].as_ref().map_or(0, |inf| inf.lods.len()),
+                    loaded_levels: 1,
+                    triangles: vec![scm.indices.len() / 3],
+                    rigged: rig.is_some(),
+                    ..UnitLodAudit::default()
+                };
+                let specs: &[crate::scene::MeshLodSpec] = infos[i].as_ref().map_or(&[], |inf| inf.lods.as_slice());
+                let mut lods = Vec::new();
+                let mut lod_cutoffs = vec![lod_cutoff];
+                let levels = if used_lod0 { specs.len().max(2) } else { 1 };
+                for level in 1..levels.min(crate::gpu_cull::MAX_LODS) {
+                    let spec = specs.get(level);
+                    let paths = unit_lod_paths(id, level, spec);
+                    let Some(m) = files
+                        .get(&paths.0)
                         .and_then(|bytes| ScmMesh::parse(bytes).ok())
                         .filter(|m| !m.vertices.is_empty() && !m.indices.is_empty())
-                        .map(|m| {
-                            let src: Vec<&str> = m.bones.iter().map(|b| b.name.as_str()).collect();
-                            let vb: Vec<u8> = m.vertices.iter().map(|v| v.bone_indices[0]).collect();
-                            let bones = remap_vertex_bones(&src, &names, &vb);
-                            let vertices = m
-                                .vertices
-                                .iter()
-                                .zip(bones)
-                                .map(|(v, bone)| crate::scene::GpuVertex {
-                                    position: [
+                    else {
+                        if spec.is_some() {
+                            audit.skipped.push((level, "mesh missing"));
+                        }
+                        break;
+                    };
+                    let spec_tex =
+                        files.get(&paths.2).and_then(|b| crate::dds_decode::decode_dds_rgba8_max(b, tex_max).ok());
+                    let spec_glow = spec_tex.as_ref().map(crate::dds_decode::SpecGlowMap::from_spec_team);
+                    let Some(albedo) = files
+                        .get(&paths.1)
+                        .and_then(|b| crate::dds_decode::decode_dds_rgba8_max(b, tex_max).ok())
+                        .map(|a| crate::scene::pack_unit_albedo(a, spec_tex.as_ref(), id))
+                    else {
+                        audit.skipped.push((level, "albedo missing"));
+                        break;
+                    };
+                    let (map, compat) = crate::mesh_lod::map_lod_bones(&m.bones, &scm.bones);
+                    for (b, &t) in m.bones.iter().zip(&map) {
+                        if !scm.bones.iter().any(|x| crate::mesh_lod::same_bone(&x.name, &b.name)) {
+                            let used = scm.bones.get(t).map_or_else(String::new, |x| x.name.clone());
+                            audit.unmatched.push((level, b.name.trim().to_string(), used));
+                        }
+                    }
+                    // FA LOD skeletons are inconsistent: some LODs are modelled in LOD0's space,
+                    // others in their own bind pose. Re-bind only when that brings the level's
+                    // bounds closer to LOD0's (otherwise the raw model-space vertices are kept).
+                    let rebind = crate::mesh_lod::rebind_matrices(&m.bones, &scm.bones, &map);
+                    let pos_of = |v: &crate::scm::ScmVertex, on: bool| {
+                        let rb = if on { rebind.get(usize::from(v.bone_indices[0])).copied().flatten() } else { None };
+                        crate::mesh_lod::rebind_point(&rb, v.position, 1.0)
+                    };
+                    let err = |on: bool| {
+                        crate::mesh_lod::bounds_error(m.vertices.iter().map(|v| pos_of(v, on)), b.min, b.max, span_raw)
+                    };
+                    let (raw_err, reb_err) = (err(false), if compat.rebound > 0 { err(true) } else { f32::INFINITY });
+                    let use_rebind = reb_err + 0.02 < raw_err;
+                    // A level whose box is off by more than the mesh span either way is broken
+                    // in the data (e.g. UAA0203's LOD1 is ~10x too large): keep the finer level.
+                    if raw_err.min(reb_err) > MAX_LOD_BOUNDS_ERR {
+                        audit.skipped.push((level, "bounds off LOD0"));
+                        break;
+                    }
+                    audit.rebind_used.push(use_rebind);
+                    audit.bounds_err.push(if use_rebind { reb_err } else { raw_err });
+                    let vertices = m
+                        .vertices
+                        .iter()
+                        .map(|v| {
+                            let lb = usize::from(v.bone_indices[0]);
+                            let bone = map.get(lb).copied().unwrap_or(0);
+                            let rb = if use_rebind { rebind.get(lb).copied().flatten() } else { None };
+                            let pos = crate::mesh_lod::rebind_point(&rb, v.position, 1.0);
+                            let nrm = crate::mesh_lod::rebind_point(&rb, v.normal, 0.0);
+                            crate::scene::GpuVertex {
+                                position: [
+                                    (pos[0] - norm_offset[0]) * norm_scale,
+                                    (pos[1] - norm_offset[1]) * norm_scale,
+                                    (pos[2] - norm_offset[2]) * norm_scale,
+                                ],
+                                normal: normalize3(nrm),
+                                uv: v.uv0,
+                                color: [1.0, 1.0, 1.0, bone as f32],
+                            }
+                        })
+                        .collect();
+                    audit.bones.push(compat);
+                    audit.triangles.push(m.indices.len() / 3);
+                    audit.loaded_levels += 1;
+                    // Coarser levels switch at their own blueprint cutoff (FA order); LOD0's is
+                    // the clamped `lod_cutoff` above.
+                    lod_cutoffs.push(spec.map_or(0.0, |s| s.cutoff));
+                    lods.push(LodMesh {
+                        key: lod_key(id, level),
+                        vertices,
+                        indices: m.indices.iter().map(|&i| u32::from(i)).collect(),
+                        albedo: Some(albedo),
+                        spec_glow,
+                    });
+                }
+                // Units are never hidden by distance: the last level stays until the icon fade.
+                if let Some(last) = lod_cutoffs.last_mut() {
+                    *last = crate::gpu_cull::NEVER;
+                }
+                audit.cutoffs = lod_cutoffs.clone();
+                let half_ext =
+                    [0.5 * (b.max[0] - b.min[0]).abs() * norm_scale, 0.5 * (b.max[2] - b.min[2]).abs() * norm_scale];
+                // Phase 139: land units and structures keep animated poses on the ground.
+                let ground = (rig.is_some()
+                    && utype.domain != crate::flowfield::NavDomain::Air
+                    && utype.domain != crate::flowfield::NavDomain::Naval
+                    && fx.motion_kind != MotionAnimKind::HoverModel)
+                    .then(|| {
+                        PoseGround::new(
+                            scm.vertices.iter().map(|v| {
+                                (
+                                    [
                                         (v.position[0] - norm_offset[0]) * norm_scale,
                                         (v.position[1] - norm_offset[1]) * norm_scale,
                                         (v.position[2] - norm_offset[2]) * norm_scale,
                                     ],
-                                    normal: normalize3(v.normal),
-                                    uv: v.uv0,
-                                    color: [1.0, 1.0, 1.0, bone],
-                                })
-                                .collect();
-                            let spec = file(id, "_lod1_specteam.dds")
-                                .and_then(|b| crate::dds_decode::decode_dds_rgba8(b).ok());
-                            let spec_glow = spec.as_ref().map(crate::dds_decode::SpecGlowMap::from_spec_team);
-                            let albedo = file(id, "_lod1_albedo.dds")
-                                .and_then(|b| crate::dds_decode::decode_dds_rgba8(b).ok())
-                                .map(|a| crate::scene::pack_albedo_team_mask(a, spec.as_ref()));
-                            Lod1Mesh {
-                                vertices,
-                                indices: m.indices.iter().map(|&i| u32::from(i)).collect(),
-                                albedo,
-                                spec_glow,
-                            }
-                        })
-                        .filter(|l| l.albedo.is_some())
-                } else {
-                    None
+                                    u32::from(v.bone_indices[0]),
+                                )
+                            }),
+                            utype.role.is_structure(),
+                        )
+                    })
+                    .flatten();
+                let hover_elevation = match infos[i].as_ref() {
+                    Some(inf) if fx.motion_kind == MotionAnimKind::HoverModel => {
+                        inf.elevation * norm_scale / inf.uniform_scale
+                    }
+                    _ => 0.0,
                 };
-                let lod1_key = lod1.is_some().then(|| format!("{id}{LOD1_SUFFIX}"));
                 Some(UnitRenderAssets {
                     id: id.clone(),
-                    lod1_key,
                     rig,
                     vertex_bones,
-                    lod1,
-                    lod_cutoff,
+                    lods,
+                    lod_cutoffs,
+                    audit,
                     height,
                     fx,
+                    half_ext,
+                    ground,
+                    hover_elevation,
                 })
             });
             let mut assets = Vec::new();
@@ -1076,12 +3109,7 @@ impl LivingBattlefield {
                     asset_index.insert(id, idx);
                 }
             }
-            (
-                (assets, asset_index),
-                proj_meshes,
-                atlas_job.join().ok(),
-                effects_job.join().unwrap_or_default(),
-            )
+            ((assets, asset_index), proj_meshes, atlas_job.join().ok(), effects_job.join().unwrap_or_default())
         });
 
         Self {
@@ -1091,22 +3119,10 @@ impl LivingBattlefield {
             icon_names: Arc::new(icon_names),
             icon_atlas: atlas.map(Arc::new),
             effects: Arc::new(effects),
-            wall_clock: std::cell::Cell::new(None),
             frame: std::cell::RefCell::new(LivingFrame::default()),
             pose_pool: std::sync::OnceLock::new(),
+            ribbon_wakes: std::cell::Cell::new(false),
         }
-    }
-
-    /// True when the FA `EffectLibrary` (Phase 40 emitters/beams/trails + texture array) loaded.
-    pub fn has_effect_library(&self) -> bool {
-        self.effects.is_loaded()
-    }
-
-    /// True when `type_id` has an FA `BeamBlueprint` weapon beam.
-    pub fn has_weapon_beam(&self, type_id: &str) -> bool {
-        self.effects
-            .unit_weapon_fx(type_id)
-            .is_some_and(|w| w.beam.is_some())
     }
 
     fn asset(&self, type_id: &str) -> Option<&UnitRenderAssets> {
@@ -1118,28 +3134,13 @@ impl LivingBattlefield {
         self.assets.iter().filter(|a| a.rig.is_some()).count()
     }
 
-    /// Switches animation/VFX timing to the wall clock (interactive window). Snapshots keep the
-    /// deterministic `tick / TICK_HZ` clock.
-    pub fn enable_wall_clock(&self) {
-        if self.wall_clock.get().is_none() {
-            self.wall_clock.set(Some(std::time::Instant::now()));
-        }
-    }
-
-    /// The interactive window should redraw continuously so walk cycles & particles stay smooth.
-    pub fn wants_continuous_redraw(&self) -> bool {
-        self.wall_clock.get().is_some()
-    }
-
     /// Bone index (shader `color.w`) for template vertex `vi` of `type_id` (`0` when unrigged).
     pub fn vertex_bone(&self, type_id: &str, vi: usize) -> f32 {
-        self.asset(type_id)
-            .and_then(|a| a.vertex_bones.get(vi).copied())
-            .unwrap_or(0.0)
+        self.asset(type_id).and_then(|a| a.vertex_bones.get(vi).copied()).unwrap_or(0.0)
     }
 
-    /// Uploads LOD1 templates (`<ID>#lod1`) next to the LOD0 templates, plus projectile mesh
-    /// templates (`proj#<name>`).
+    /// Uploads LOD1.. templates (`<ID>#lod1`, `#lod2`, ..) next to the LOD0 templates, plus
+    /// projectile mesh templates (`proj#<name>`).
     pub(crate) fn create_lod_templates(
         &self,
         device: &wgpu::Device,
@@ -1148,9 +3149,10 @@ impl LivingBattlefield {
         templates: &mut BTreeMap<String, GpuMeshTemplate>,
     ) {
         for a in self.assets.iter() {
-            if let (Some(l), Some(key)) = (&a.lod1, &a.lod1_key)
-                && templates.contains_key(&a.id)
-            {
+            if !templates.contains_key(&a.id) {
+                continue;
+            }
+            for l in &a.lods {
                 let tpl = resources.create_mesh_template(
                     device,
                     queue,
@@ -1158,29 +3160,45 @@ impl LivingBattlefield {
                     &l.indices,
                     l.albedo.as_ref(),
                     l.spec_glow.as_ref(),
-                    key,
+                    &l.key,
                 );
-                templates.insert(key.clone(), tpl);
+                templates.insert(l.key.clone(), tpl);
             }
         }
         for (key, m) in self.proj_meshes.iter() {
-            let tpl = resources.create_mesh_template(device, queue, &m.vertices, &m.indices, m.albedo.as_ref(), None, key);
+            let tpl =
+                resources.create_mesh_template(device, queue, &m.vertices, &m.indices, m.albedo.as_ref(), None, key);
             templates.insert(key.clone(), tpl);
         }
     }
 
-    /// Instance batch key: `<ID>#lod1` beyond the blueprint `LODCutoff`, else `<ID>`.
+    /// Instance batch key at a fixed distance (no band): the finest level whose cutoff lies
+    /// beyond `|pos - eye|`.
     #[allow(dead_code)]
     pub fn batch_key(&self, type_id: &str, pos: [f32; 3], eye: [f32; 3]) -> String {
-        if let Some(a) = self.asset(type_id)
-            && let Some(key) = &a.lod1_key
-        {
+        if let Some(a) = self.asset(type_id) {
             let d = [pos[0] - eye[0], pos[1] - eye[1], pos[2] - eye[2]];
-            if d[0] * d[0] + d[1] * d[1] + d[2] * d[2] > a.lod_cutoff * a.lod_cutoff {
-                return key.clone();
-            }
+            let dist = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+            let level = a.lod_cutoffs.iter().position(|&c| dist < c).unwrap_or(a.lods.len()).min(a.lods.len());
+            return lod_key(type_id, level);
         }
         type_id.to_string()
+    }
+
+    /// Phase 77: `(key, cutoff)` per LOD level of `type_id` (see [`UnitPassView::lod_levels`]).
+    pub(crate) fn lod_levels(&self, type_id: &str) -> Option<Vec<(String, f32)>> {
+        self.pass_lod_levels(type_id)
+    }
+
+    fn pass_lod_levels(&self, type_id: &str) -> Option<Vec<(String, f32)>> {
+        let a = self.asset(type_id)?;
+        let keys = std::iter::once(a.id.clone()).chain(a.lods.iter().map(|l| l.key.clone()));
+        Some(keys.zip(a.lod_cutoffs.iter().copied()).collect())
+    }
+
+    /// Phase 77: LOD chain audit of every loaded unit type (`farust lod --coverage`).
+    pub fn lod_audit(&self) -> Vec<UnitLodAudit> {
+        self.assets.iter().map(|a| a.audit.clone()).collect()
     }
 
     /// Current render frame time (call after [`Self::begin_frame`]).
@@ -1188,25 +3206,223 @@ impl LivingBattlefield {
         self.frame.borrow().time
     }
 
-    /// Render height above terrain using a pre-fetched frame time (avoids per-unit RefCell borrows).
-    pub fn unit_lift_with_time(u: &crate::skirmish::Unit, time: f32) -> f32 {
-        unit_lift_at(u, time)
+    /// Phase 139: `type_id` is drawn with the hover motion model (hover lift and tilt).
+    pub(crate) fn is_hover_model(&self, type_id: &str) -> bool {
+        self.asset(type_id).is_some_and(|a| a.fx.motion_kind == MotionAnimKind::HoverModel)
     }
 
-    /// `(asset_idx, lod_cutoff_sq, lod1_key)` for per-frame type batch caching.
-    pub fn asset_lod_info(&self, type_id: &str) -> Option<(usize, f32, Option<&str>)> {
-        let &idx = self.asset_index.get(type_id)?;
-        let a = &self.assets[idx];
-        Some((idx, a.lod_cutoff * a.lod_cutoff, a.lod1_key.as_deref()))
+    /// Phase 139: CPU copy of this frame's bone palette, exactly as [`Self::upload`] writes it
+    /// to the GPU (`farust ground-audit`, tests).
+    pub(crate) fn palette_snapshot(&self) -> Vec<[[f32; 4]; 4]> {
+        let f = self.frame.borrow();
+        let mut out = vec![[[0.0; 4]; 4]; f.palette.len()];
+        f.palette.write(&self.assets, &mut out, self.render_pool());
+        out
     }
 
-    fn clock(&self, tick: u64) -> f32 {
-        match self.wall_clock.get() {
-            Some(start) => start.elapsed().as_secs_f32(),
-            None => tick as f32 / crate::sim::TICK_HZ as f32,
+    #[cfg(test)]
+    pub(crate) fn debug_shield_centers(&self) -> Vec<[f32; 3]> {
+        self.frame.borrow().shields.iter().map(|s| [s.row0[3], s.row1[3], s.row2[3]]).collect()
+    }
+
+    /// Render height above terrain using a pre-fetched frame time and interpolated visual transform.
+    pub fn unit_lift_visual(u: &crate::skirmish::Unit, vis: crate::interp::UnitVisual, time: f32) -> f32 {
+        unit_lift_visual_at(u, vis, time)
+    }
+
+    /// Per-unit Phase 61 render pose override computed during [`Self::begin_frame`]:
+    /// returns `(lift, optional_world_pos_override, optional_yaw_override)`.
+    /// Handles aircraft takeoff/landing altitude, docked pad slots, slung transport cargo,
+    /// unloaded passenger drop-settle, hover bob and naval wave heave.
+    pub fn unit_render_pose_override(
+        &self,
+        u: &crate::skirmish::Unit,
+        vis: crate::interp::UnitVisual,
+        frame_time: f32,
+    ) -> (f32, Option<[f32; 3]>, Option<f32>) {
+        let f = self.frame.borrow();
+        pose_override_of(f.units.get(&u.id), u, vis, frame_time)
+    }
+
+    /// Phase 74: runs `body(view, out, index, unit, slot, ext)` for every live unit in parallel
+    /// chunks (after [`Self::begin_frame`]); `slot` is that unit's render state and `ext[i]` a
+    /// caller-owned per-unit output slot. Returns `(first index, count, output)` per chunk.
+    pub(crate) fn par_unit_pass<'w, R, E, F>(
+        &self,
+        alive: &[&'w crate::skirmish::Unit],
+        interp: &'w crate::interp::RenderInterp,
+        ext: &mut [E],
+        body: F,
+    ) -> Vec<(usize, usize, R)>
+    where
+        R: Default + Send,
+        E: Send,
+        F: Fn(&UnitPassView<'_>, &mut R, usize, &'w crate::skirmish::Unit, &mut UnitSlot<'_>, &mut E) + Sync,
+    {
+        let mut fr = self.frame.borrow_mut();
+        let f = &mut *fr;
+        let frame_no = f.frame_no;
+        // `begin_frame` aligned the table with the same units this frame (cheap check).
+        let aligned = f.units.ids.len() == alive.len()
+            && f.units.ids.first() == alive.first().map(|u| &u.id)
+            && f.units.ids.last() == alive.last().map(|u| &u.id);
+        if !aligned {
+            let _ = f.units.sync(alive);
         }
+        let view = UnitPassView {
+            assets: &self.assets,
+            asset_index: &self.asset_index,
+            effects: &self.effects,
+            icon_atlas: self.icon_atlas.as_deref(),
+            icon_names: &self.icon_names,
+            builder_origins: &f.builder_origins,
+            interp,
+            clock: (f.time, f.dt, frame_no),
+        };
+        par_unit_chunks(self.render_pool(), alive, &mut f.units.vis, ext, |out: &mut R, i, u, st, x| {
+            body(&view, out, i, u, &mut UnitSlot { st }, x)
+        })
     }
 
+    /// Strategic icons queued this frame (tests).
+    #[cfg(test)]
+    pub(crate) fn queued_icons(&self) -> Vec<IconAnchor> {
+        self.frame.borrow().icons.clone()
+    }
+
+    /// Queues strategic icons collected by [`Self::par_unit_pass`] (in unit order).
+    pub(crate) fn push_icons(&self, icons: Vec<IconAnchor>) {
+        self.frame.borrow_mut().icons.extend(icons);
+    }
+}
+
+/// A skeletal pose sampled later by [`LivingBattlefield::resolve_poses`].
+pub(crate) struct PendingPose(PoseJob);
+
+/// Read-only per-frame render data for the parallel unit pass.
+pub(crate) struct UnitPassView<'a> {
+    assets: &'a [UnitRenderAssets],
+    asset_index: &'a HashMap<String, usize>,
+    effects: &'a crate::effects::EffectLibrary,
+    icon_atlas: Option<&'a crate::scene::StrategicIconAtlas>,
+    icon_names: &'a BTreeMap<String, String>,
+    builder_origins: &'a U32Map<Vec<[f32; 3]>>,
+    interp: &'a crate::interp::RenderInterp,
+    clock: (f32, f32, u64),
+}
+
+impl UnitPassView<'_> {
+    /// O(1) interpolated visual transform for unit `u` at aligned index `idx`.
+    #[inline]
+    pub(crate) fn unit_visual(&self, idx: usize, u: &crate::skirmish::Unit) -> crate::interp::UnitVisual {
+        self.interp.unit_visual_aligned(idx, u)
+    }
+
+    /// Interpolated visual transform for an arbitrary target unit `u` (O(log N)).
+    #[inline]
+    pub(crate) fn unit_visual_by_id(&self, u: &crate::skirmish::Unit) -> crate::interp::UnitVisual {
+        self.interp.unit_visual(u)
+    }
+
+    pub(crate) fn has_effect_library(&self) -> bool {
+        self.effects.is_loaded()
+    }
+
+    pub(crate) fn has_weapon_beam(&self, type_id: &str) -> bool {
+        self.effects.unit_weapon_fx(type_id).is_some_and(|w| w.beam.is_some())
+    }
+
+    /// World-space build-beam nozzle origins of builder / factory `id` this frame.
+    pub(crate) fn builder_beam_origins(&self, id: u32) -> &[[f32; 3]] {
+        self.builder_origins.get(&id).map_or(&[], Vec::as_slice)
+    }
+
+    /// Phase 77: `(key, cutoff)` per LOD level of a type with render assets (LOD0 = `<ID>`;
+    /// the last cutoff is [`crate::gpu_cull::NEVER`]).
+    pub(crate) fn lod_levels(&self, type_id: &str) -> Option<Vec<(String, f32)>> {
+        let a = &self.assets[*self.asset_index.get(type_id)?];
+        let keys = std::iter::once(a.id.clone()).chain(a.lods.iter().map(|l| l.key.clone()));
+        Some(keys.zip(a.lod_cutoffs.iter().copied()).collect())
+    }
+
+    /// Strategic icon for `u` in `state` (selected / hovered); `None` when no atlas is loaded.
+    pub(crate) fn strategic_icon(
+        &self,
+        u: &crate::skirmish::Unit,
+        pos: [f32; 3],
+        rgb: [f32; 3],
+        state: crate::strategic_icons::IconState,
+    ) -> Option<IconAnchor> {
+        let atlas = self.icon_atlas?;
+        Some(icon_anchor(atlas, self.icon_names, u, pos, rgb, state))
+    }
+}
+
+/// One unit's render state inside [`LivingBattlefield::par_unit_pass`].
+pub(crate) struct UnitSlot<'a> {
+    st: &'a mut UnitVis,
+}
+
+impl UnitSlot<'_> {
+    /// Same as [`LivingBattlefield::unit_render_pose_override`] for this unit.
+    pub(crate) fn pose_override(
+        &self,
+        u: &crate::skirmish::Unit,
+        vis: crate::interp::UnitVisual,
+        frame_time: f32,
+    ) -> (f32, Option<[f32; 3]>, Option<f32>) {
+        pose_override_of(Some(self.st), u, vis, frame_time)
+    }
+
+    /// Last computed world-space muzzle position (fallback weapon tracers).
+    pub(crate) fn muzzle_pos(&self) -> Option<[f32; 3]> {
+        self.st.last_muzzle_pos
+    }
+
+    /// Hull orientation + animation bookkeeping for `inst`; returns the posed instance and,
+    /// when `sample_pose` and the rig is not at rest, the pose to resolve.
+    pub(crate) fn skin(
+        &mut self,
+        view: &UnitPassView<'_>,
+        u: &crate::skirmish::Unit,
+        body_yaw: f32,
+        inst: GpuUnitInstance,
+        sample_pose: bool,
+    ) -> (GpuUnitInstance, Option<PendingPose>) {
+        let (inst, job) = skin_unit(view.assets, view.clock, self.st, u, body_yaw, inst, sample_pose);
+        (inst, job.map(PendingPose))
+    }
+}
+
+fn pose_override_of(
+    st: Option<&UnitVis>,
+    u: &crate::skirmish::Unit,
+    vis: crate::interp::UnitVisual,
+    frame_time: f32,
+) -> (f32, Option<[f32; 3]>, Option<f32>) {
+    {
+        let Some(st) = st else {
+            return (unit_lift_visual_at(u, vis, frame_time), None, None);
+        };
+        if let Some(pos) = st.carried_override_pos {
+            return (0.0, Some(pos), st.carried_override_yaw);
+        }
+        let lift = if u.domain == crate::flowfield::NavDomain::Air && vis.altitude > 0.0 {
+            let bob = (frame_time * 1.6 + unit_anim_phase(u.id) * std::f32::consts::TAU).sin() * 0.35 * st.alt_factor;
+            (vis.altitude * st.alt_factor + bob).max(0.0)
+        } else {
+            let drop_dy = if st.drop_settle_t < 1.0 {
+                st.drop_from_dy * (1.0 - crate::sca::crossfade_weight(st.drop_settle_t, 1.0))
+            } else {
+                0.0
+            };
+            st.extra_lift + st.ground_dy + drop_dy
+        };
+        (lift, None, None)
+    }
+}
+
+impl LivingBattlefield {
     fn fx_info(&self, type_id: &str) -> UnitFxInfo {
         self.asset(type_id).map(|a| a.fx.clone()).unwrap_or_default()
     }
@@ -1228,7 +3444,11 @@ impl LivingBattlefield {
 
     /// Picks the projectile template + shooter type_id for a freshly spawned projectile from the
     /// weapon blueprint of the unit that fired it.
-    fn resolve_projectile_key(&self, world: &crate::skirmish::Skirmish, p: &crate::skirmish::Projectile) -> (Option<String>, Option<String>) {
+    fn resolve_projectile_key(
+        &self,
+        world: &crate::skirmish::Skirmish,
+        p: &crate::skirmish::Projectile,
+    ) -> (Option<String>, Option<String>) {
         let d2 = |u: &crate::skirmish::Unit| {
             let dx = (u.pos.x - p.start.x) as i128;
             let dy = (u.pos.y - p.start.y) as i128;
@@ -1255,26 +3475,48 @@ impl LivingBattlefield {
         (mesh_key, shooter_type)
     }
 
+    /// Phase 76: see `ribbon_wakes` (set by the renderer before each frame).
+    pub fn set_ribbon_wakes(&self, on: bool) {
+        self.ribbon_wakes.set(on);
+    }
+
     /// Starts a render frame: advances the render clock, clears the bone palette / icon list and
     /// turns read-only sim state changes (shots, deaths, impacts, shield hits, construction,
     /// motion) into particles and per-unit render history.
+    /// `alive` = `world.units()` collected once for the frame (ascending id).
     pub fn begin_frame(
         &self,
         world: &crate::skirmish::Skirmish,
+        alive: &[&crate::skirmish::Unit],
+        interp: &crate::interp::RenderInterp,
         scmap: &crate::scmap::ScMap,
         viewer: Option<crate::skirmish::ArmyId>,
         zoom_boost: f32,
     ) {
         use crate::flowfield::NavDomain;
-        use crate::skirmish::{IntelVisibility, Role};
+        use crate::skirmish::IntelVisibility;
         let mut fr = self.frame.borrow_mut();
         let f = &mut *fr;
         let tick = world.tick();
-        let t = self.clock(tick);
+        if f.primed && tick < f.tick {
+            // Backward replay seek / fresh load: drop stale render history so nothing smears.
+            f.units = UnitVisTable::default();
+            f.dying.clear();
+            f.wrecks_seen.clear();
+            f.dead_poses.clear();
+            f.prev_proj.clear();
+            f.proj_kind.clear();
+            f.proj_shooter.clear();
+            f.primed = false;
+            f.last_time = None;
+        }
+        let t = interp.render_time(tick);
         let dt = match f.last_time {
             Some(lt) => (t - lt).clamp(0.0, 0.25),
             None => 0.0,
         };
+        let fx_step =
+            !f.primed || (dt > 0.0 && ((t * 10.0).floor() as i64) != (((t - dt).max(0.0) * 10.0).floor() as i64));
         f.time = t;
         f.last_time = Some(t);
         f.dt = dt;
@@ -1282,8 +3524,6 @@ impl LivingBattlefield {
         f.frame_no += 1;
         let frame_no = f.frame_no;
         f.palette.clear();
-        f.pose_jobs.clear();
-        f.pose_targets.clear();
         f.icons.clear();
         f.shields.clear();
         f.proj_draw.clear();
@@ -1291,17 +3531,25 @@ impl LivingBattlefield {
         f.streaks.clear();
         f.beams.clear();
         f.trails.clear();
+        // Phase 94: the low-end budget governor thins requests and shrinks the class budgets.
+        let fx_scale = crate::low_end::fx_scale();
+        f.vfx.set_density(crate::vfx::effect_density() * fx_scale);
+        f.vfx.set_budget_scale(fx_scale);
+        f.builder_origins.clear();
 
         let scale = crate::sim::SCALE as f32;
         let zb = zoom_boost.max(1.0);
         let water = scmap.water.has_water.then_some(scmap.water.elevation);
-        let ground = |x: i64, z: i64, lift: f32| {
-            let wx = x as f32 / scale;
-            let wz = z as f32 / scale;
-            [wx, crate::play::sample_terrain_y(scmap, wx, wz) + lift, wz]
-        };
         let visible = |u: &crate::skirmish::Unit| match viewer {
-            Some(a) => world.intel_visibility(a, u) == IntelVisibility::Visible,
+            Some(a) => {
+                if let Some(cid) = u.carried_by
+                    && let Some(carrier) = world.unit(cid)
+                {
+                    world.intel_visibility(a, carrier) == IntelVisibility::Visible
+                } else {
+                    world.intel_visibility(a, u) == IntelVisibility::Visible
+                }
+            }
             None => true,
         };
 
@@ -1310,253 +3558,262 @@ impl LivingBattlefield {
             *rgb = crate::play::army_rgb(world, idx as crate::skirmish::ArmyId);
         }
         let army_rgb_fast = |army: crate::skirmish::ArmyId| -> [f32; 3] {
-            army_rgbs
-                .get(usize::from(army))
-                .copied()
-                .unwrap_or_else(|| crate::play::army_rgb(world, army))
+            army_rgbs.get(usize::from(army)).copied().unwrap_or_else(|| crate::play::army_rgb(world, army))
         };
 
+        // Phase 74: align the per-unit render state with this frame's live units (ascending id).
+        let sync_span = crate::profiler::scope("render.begin.sync");
+        let (is_new, gone) = f.units.sync(alive);
+        drop(sync_span);
+        let pre_span = crate::profiler::scope("render.begin.pre");
+
+        // Pre-pass (parallel, merged in unit order): refresh type / asset, gather active
+        // factories (fresh air takeoff detection), boarding targets (transport load hover/open),
+        // carried/docked units and shielded units.
+        #[derive(Default)]
+        struct PrePass {
+            carried: Vec<u32>,
+            factories: Vec<(u32, crate::skirmish::ArmyId, f32, f32, f32)>,
+            boarding: Vec<(u32, f32)>,
+            shield_on: Vec<usize>,
+            shield_units: Vec<usize>,
+        }
+        let (assets, asset_index): (&[UnitRenderAssets], &HashMap<String, usize>) = (&self.assets, &self.asset_index);
+        let mut no_ext = vec![(); alive.len()];
+        let pres = par_unit_chunks(
+            self.render_pool(),
+            alive,
+            &mut f.units.vis,
+            &mut no_ext,
+            |out: &mut PrePass, i, u, st, _| {
+                st.seen = frame_no;
+                if st.type_id != u.type_id {
+                    st.type_id.clear();
+                    st.type_id.push_str(&u.type_id);
+                    st.asset_idx = asset_index.get(&u.type_id).copied();
+                }
+                if u.carried_by.is_some() {
+                    out.carried.push(u.id);
+                }
+                let fx = match st.asset_idx.and_then(|i| assets.get(i)) {
+                    Some(a) => &a.fx,
+                    None => default_fx(),
+                };
+                if fx.is_factory {
+                    let fxy = interp.unit_visual_aligned(i, u).xz;
+                    out.factories.push((u.id, u.army, fxy[0], fxy[1], (u.radius as f32 / scale).max(2.0)));
+                }
+                if let Some(crate::skirmish::UnitOrder::Board(tid)) = u.orders.front()
+                    && let Some(tr) = world.unit(*tid)
+                {
+                    let uxy = interp.unit_visual_aligned(i, u).xz;
+                    let txy = interp.unit_visual(tr).xz;
+                    out.boarding.push((*tid, (uxy[0] - txy[0]).hypot(uxy[1] - txy[1])));
+                }
+                if u.shield_on && u.shield_hp > 0 && u.shield_radius > 0 {
+                    out.shield_on.push(i);
+                }
+                if u.shield_max_hp > 0 {
+                    out.shield_units.push(i);
+                }
+            },
+        );
+        let mut air_factories: Vec<(u32, crate::skirmish::ArmyId, f32, f32, f32)> = Vec::new();
+        let mut boarding_transports: U32Map<f32> = U32Map::default();
+        let mut carried_units: Vec<u32> = Vec::new();
+        let mut shield_units: Vec<usize> = Vec::new();
         // Active shields: (owner, center, radius, army, rgb).
-        let shields: Vec<(u32, [f32; 3], f32, crate::skirmish::ArmyId, [f32; 3])> = world
-            .units()
-            .filter(|u| u.alive && u.shield_on && u.shield_hp > 0 && u.shield_radius > 0)
-            .map(|u| {
-                let (c, r) = self.shield_sphere(u, scmap, t, zb);
-                (u.id, c, r, u.army, army_rgb_fast(u.army))
-            })
-            .collect();
-        let covering_shield = |target: [f32; 3], shooter_army: crate::skirmish::ArmyId| {
-            shields.iter().any(|s| {
-                let dx = target[0] - s.1[0];
-                let dz = target[2] - s.1[2];
-                !world.are_allies(s.3, shooter_army) && dx * dx + dz * dz <= s.2 * s.2
-            })
-        };
+        let mut shields: Vec<ShieldSphere> = Vec::new();
+        for (_, _, p) in pres {
+            carried_units.extend(p.carried);
+            air_factories.extend(p.factories);
+            for (tid, d) in p.boarding {
+                let entry = boarding_transports.entry(tid).or_insert(f32::INFINITY);
+                if d < *entry {
+                    *entry = d;
+                }
+            }
+            for i in p.shield_on {
+                let u = alive[i];
+                let uvis = interp.unit_visual_aligned(i, u);
+                let (c, r) = self.shield_sphere(u, uvis, Some(&*f.units.vis[i]), scmap, t, zb);
+                shields.push((u.id, c, r, u.army, army_rgb_fast(u.army)));
+            }
+            shield_units.extend(p.shield_units);
+        }
 
+        drop(pre_span);
         let _sec = crate::profiler::scope("render.begin.units");
-        // Units: deaths -> explosions (ACU -> nuclear shockwave); shots -> muzzle flash + impact
-        // (shielded targets flash on the dome instead); motion, aim and work-clip history.
-        let mut alive_count = 0usize;
+        let ctx = UnitPassCtx {
+            world,
+            interp,
+            scmap,
+            assets: &self.assets,
+            effects: &self.effects,
+            asset_index,
+            viewer,
+            primed: f.primed,
+            t,
+            dt,
+            tick,
+            frame_no,
+            zb,
+            water,
+            army_rgbs,
+            air_factories: &air_factories,
+            boarding_transports: &boarding_transports,
+            shields: &shields,
+            ribbon_wakes: self.ribbon_wakes.get(),
+        };
+        // Per-unit animation state in parallel chunks; side effects come back per chunk and are
+        // applied in unit order, so particles (seeded RNG) and beams match a serial pass.
+        let outs = par_unit_chunks(
+            self.render_pool(),
+            alive,
+            &mut f.units.vis,
+            &mut no_ext,
+            |out: &mut UnitPassOut<'_>, i, u, st, _| update_unit_vis(&ctx, i, u, st, is_new[i], out),
+        );
         let mut vanished_fx: Vec<(u32, FxUnit)> = Vec::new();
         let mut builders: Vec<BuilderFx> = Vec::new();
         let mut shots: Vec<([f32; 3], [f32; 3])> = Vec::new();
-        for u in world.units() {
-            if !u.alive {
-                continue;
+        let mut factory_door_pokes: Vec<u32> = Vec::new();
+        for (_, _, o) in outs {
+            for op in o.vfx {
+                op.apply(&mut f.vfx);
             }
-            alive_count += 1;
-            let vis = visible(u);
-            let radius = (u.radius as f32 / scale).max(0.6);
-            let lift = unit_lift_at(u, t);
-            let pos = ground(u.pos.x, u.pos.y, 0.9 * zb + lift);
-            let st = f.units.entry(u.id).or_default();
-            st.seen = frame_no;
-            if st.type_id != u.type_id {
-                st.type_id.clear();
-                st.type_id.push_str(&u.type_id);
-                st.asset_idx = self.asset_index.get(&u.type_id).copied();
+            f.beams.extend(o.beams);
+            shots.extend(o.shots);
+            builders.extend(o.builders);
+            for (id, origins) in o.origins {
+                f.builder_origins.insert(id, origins);
             }
-            if vis {
-                st.vis_fx = Some(FxUnit { pos, radius, acu: u.role == Role::Commander });
-            } else if let Some(d) = st.vis_fx.take()
-                && f.primed
-            {
-                vanished_fx.push((u.id, d));
-            }
-            let asset = st.asset_idx.and_then(|i| self.assets.get(i));
-            let fx = match asset {
-                Some(a) => &a.fx,
-                None => default_fx(),
-            };
+            vanished_fx.extend(o.vanished);
+            factory_door_pokes.extend(o.door_pokes);
+        }
 
-            // Motion history: tick-to-tick velocity, smoothed heading, bank from the turn rate.
-            let xy = [u.pos.x as f32 / scale, u.pos.y as f32 / scale];
-            if !st.motion_init {
-                st.motion_init = true;
-                st.last_xy = xy;
-                st.last_tick = tick;
-            } else if tick > st.last_tick {
-                let secs = (tick - st.last_tick) as f32 / crate::sim::TICK_HZ as f32;
-                st.vel = [(xy[0] - st.last_xy[0]) / secs, (xy[1] - st.last_xy[1]) / secs];
-                if st.vel[0] != 0.0 || st.vel[1] != 0.0 {
-                    st.last_move_time = t;
-                }
-                st.last_xy = xy;
-                st.last_tick = tick;
+        drop(_sec);
+        let _sec = crate::profiler::scope("render.begin.carried");
+        // Apply factory door pokes triggered by freshly launching aircraft.
+        for fid in factory_door_pokes {
+            if let Some(fst) = f.units.get_mut(&fid) {
+                fst.door_hold_until = fst.door_hold_until.max(t + FACTORY_DOOR_HOLD_SECS);
+                fst.door_open = fst.door_open.max(0.85);
             }
-            let speed = st.speed(t);
-            if matches!(u.domain, NavDomain::Air | NavDomain::Naval) {
-                let prev_heading = st.heading;
-                if speed > 0.3 {
-                    let target = st.vel[0].atan2(st.vel[1]);
-                    let turn = match u.domain {
-                        NavDomain::Naval => 0.9,
-                        _ if fx.winged => 1.6,
-                        _ => 3.0,
-                    };
-                    if st.heading_init {
-                        st.heading = crate::sca::slew_angle(st.heading, target, turn * dt);
-                    } else {
-                        st.heading = target;
-                        st.heading_init = true;
-                    }
-                }
-                if u.domain == NavDomain::Air {
-                    let rate = if dt > 1e-4 { crate::sca::wrap_angle_pi(st.heading - prev_heading) / dt } else { 0.0 };
-                    let target_bank = bank_for_turn(rate, fx.bank_factor, if fx.winged { 0.8 } else { 0.35 });
-                    st.bank += (target_bank - st.bank) * (1.0 - (-dt * 5.0).exp());
-                }
-            }
+        }
 
-            // Weapon aim target (held after each shot) and recoil timing.
-            st.aim_target = None;
-            if let Some((tid, shot_tick)) = u.last_shot {
-                let seen = if f.primed { st.shot_seen } else { None };
-                let fresh = is_new_shot(shot_tick, seen, tick);
-                if let Some(tgt) = world.unit(tid) {
-                    let tp = ground(tgt.pos.x, tgt.pos.y, 0.8 * zb + unit_lift_at(tgt, t));
-                    if shot_tick + TURRET_HOLD_TICKS >= tick {
-                        let dist = ((tp[0] - pos[0]).powi(2) + (tp[2] - pos[2]).powi(2)).sqrt();
-                        let arc = if fx.indirect && tgt.domain != NavDomain::Air { (dist / 4.0).min(18.0) } else { 0.0 };
-                        let pitch = crate::sca::aim_pitch(dist, tp[1] - pos[1], arc, -0.26, fx.max_pitch);
-                        st.aim_target = Some((u.turret_yaw_mrad as f32 / 1000.0, pitch));
-                    }
-                    let dir = [tp[0] - pos[0], tp[1] - pos[1], tp[2] - pos[2]];
-                    let len = (dir[0] * dir[0] + dir[2] * dir[2]).sqrt().max(1e-3);
-                    let off = (radius * zb * 0.9).min(len * 0.5);
-                    let muzzle = [pos[0] + dir[0] / len * off, pos[1] + 0.4 * zb, pos[2] + dir[2] / len * off];
-                    let wfx = self.effects.unit_weapon_fx(&u.type_id);
-                    if vis
-                        && tick.saturating_sub(shot_tick) <= 2
-                        && let Some(beam) = wfx.and_then(|w| w.beam.as_ref())
+        // Second pass for carried/docked units: compute exact staging-pad slots & transport attach-point positions.
+        if !carried_units.is_empty() {
+            let mut pad_slot_counts: U32Map<usize> = U32Map::default();
+            for uid in carried_units {
+                let Some(u) = world.unit(uid) else { continue };
+                let Some(cid) = u.carried_by else { continue };
+                let Some(carrier) = world.unit(cid) else { continue };
+                let is_docked = matches!(u.orders.front(), Some(crate::skirmish::UnitOrder::Dock(s)) if *s == cid);
+                let c_uvis = interp.unit_visual(carrier);
+                let c_xy = c_uvis.xz;
+                let c_gy = crate::play::sample_terrain_y(scmap, c_xy[0], c_xy[1]);
+                let c_rs = if carrier.role.is_structure() { zb.powf(0.45) } else { zb * 1.15 };
+                let c_vis = f.units.get(&cid).cloned();
+                let c_asset = c_vis.as_ref().and_then(|s| s.asset_idx).and_then(|i| self.assets.get(i));
+                let c_rig = c_asset.and_then(|a| a.rig.as_ref());
+                let c_alt = if carrier.domain == NavDomain::Air && c_uvis.altitude > 0.0 {
+                    let af = c_vis.as_ref().map(|s| s.alt_factor).unwrap_or(1.0);
+                    let bob = (t * 1.6 + unit_anim_phase(cid) * std::f32::consts::TAU).sin() * 0.35 * af;
+                    (c_uvis.altitude * af + bob).max(0.0)
+                } else {
+                    c_vis.as_ref().map_or(0.0, |s| s.extra_lift)
+                };
+                let c_yaw = c_vis
+                    .as_ref()
+                    .filter(|s| s.heading_init)
+                    .map(|s| s.heading)
+                    .unwrap_or_else(|| if c_uvis.has_heading { c_uvis.heading } else { 0.0 });
+                let c_pitch = c_vis.as_ref().map(|s| s.pitch).unwrap_or(0.0);
+                let c_bank = c_vis.as_ref().map(|s| s.bank).unwrap_or(0.0);
+                let (cl, cup, cfw) = ypr_basis(c_yaw, c_pitch, c_bank);
+                let c_inst = GpuUnitInstance::from_basis(
+                    [c_xy[0], c_gy + c_alt, c_xy[1]],
+                    cl,
+                    cup,
+                    cfw,
+                    [c_rs; 3],
+                    [1.0; 4],
+                    [0.0; 4],
+                );
+                if is_docked {
+                    let slot = *pad_slot_counts.entry(cid).and_modify(|n| *n += 1).or_insert(0);
+                    let pad_r = (carrier.radius as f32 / scale).max(2.2) * c_rs;
+                    let slot_pos = if let Some(r) = c_rig
+                        && !r.controls.transport_attach_bones.is_empty()
                     {
-                        f.beams.push(BeamDraw {
-                            a: muzzle,
-                            b: tp,
-                            beam: beam.clone(),
-                            width_scale: zb.sqrt(),
-                            tint: None,
-                        });
+                        let (bi, _) = r.controls.transport_attach_bones[slot % r.controls.transport_attach_bones.len()];
+                        transform_inst_point(&c_inst, r.bone_norm_pos(bi, crate::sca::AimPose::default()))
+                    } else {
+                        let ang = slot as f32 * std::f32::consts::FRAC_PI_2 + 0.4;
+                        let rad = pad_r * 0.45;
+                        [c_xy[0] + ang.cos() * rad, c_gy + c_alt + 0.45 * c_rs, c_xy[1] + ang.sin() * rad]
+                    };
+                    if let Some(st) = f.units.get_mut(&uid) {
+                        st.carried_override_pos = Some(slot_pos);
+                        st.carried_override_yaw = Some(c_yaw + slot as f32 * std::f32::consts::FRAC_PI_2);
+                        st.carried_override_pitch = 0.0;
+                        st.carried_override_roll = 0.0;
+                        st.gear_deploy = 1.0;
                     }
-                    if fresh {
-                        st.shot_at = t;
-                        shots.push((pos, tp));
-                        if vis {
-                            if let Some(w) = wfx
-                                && !w.muzzle.is_empty()
-                            {
-                                f.vfx.spawn_emitters(&w.muzzle, muzzle, dir, 0.85 * zb, None, false);
-                            } else {
-                                f.vfx.spawn_muzzle_flash(muzzle, dir, 0.9 * zb);
-                            }
-                            if !covering_shield(tp, u.army) {
-                                if let Some(w) = wfx
-                                    && !w.impact.is_empty()
-                                {
-                                    let back = [-dir[0], -dir[1], -dir[2]];
-                                    f.vfx.spawn_emitters(&w.impact, tp, back, 0.85 * zb, None, false);
-                                } else {
-                                    f.vfx.spawn_explosion(tp, 0.9 * zb);
-                                }
-                            }
-                        }
-                    }
-                }
-                st.shot_seen = Some(shot_tick);
-            } else {
-                st.shot_seen = None;
-            }
-
-            // Factory work clip: `AnimationBuild` loops (faded in/out), `AnimationOpen` opens while
-            // working and closes in reverse when idle.
-            if let Some((clip, looping)) = asset.and_then(|a| a.rig.as_ref()).and_then(|r| r.work.as_ref()) {
-                let on = u.build.is_some();
-                let dur = clip.duration().max(1e-3);
-                if *looping {
-                    st.work_w = if f.primed { approach(st.work_w, if on { 1.0 } else { 0.0 }, dt / 0.35) } else if on { 1.0 } else { 0.0 };
-                    if st.work_w > 0.0 {
-                        st.work_t = crate::sca::wrap_anim_time(st.work_t + dt, dur);
+                    if visible(carrier) && fx_step && (u.hp < u.max_hp || (tick + u64::from(uid)).is_multiple_of(3)) {
+                        f.vfx.spawn_build_spark(slot_pos, [0.35, 0.92, 0.72]);
                     }
                 } else {
-                    st.work_t = if f.primed {
-                        (st.work_t + if on { dt } else { -dt }).clamp(0.0, dur)
-                    } else if on {
-                        dur
+                    // Slung underneath an air transport at its attach-point bone!
+                    let slot = carrier.cargo.iter().position(|&id| id == uid).unwrap_or(0);
+                    let slung_pos = if let Some(r) = c_rig
+                        && !r.controls.transport_attach_bones.is_empty()
+                    {
+                        let (bi, _) = r.controls.transport_attach_bones[slot % r.controls.transport_attach_bones.len()];
+                        let mut p = transform_inst_point(&c_inst, r.bone_norm_pos(bi, crate::sca::AimPose::default()));
+                        p[1] -= 0.45 * c_rs;
+                        p
                     } else {
-                        0.0
+                        let tr_r = (carrier.radius as f32 / scale).max(2.0) * c_rs;
+                        let side = if slot % 2 == 0 { -1.0 } else { 1.0 };
+                        let row = (slot / 2) as f32 - 0.5;
+                        let lp = [side * tr_r * 0.35, -0.55 * c_rs, row * tr_r * 0.35];
+                        add_scaled(
+                            add_scaled(add_scaled([c_xy[0], c_gy + c_alt, c_xy[1]], cl, lp[0]), cup, lp[1]),
+                            cfw,
+                            lp[2],
+                        )
                     };
-                    st.work_w = if st.work_t > 1e-3 { 1.0 } else { 0.0 };
-                }
-            }
-
-            // Contrails off fast aircraft wingtips; bow & stern wakes off moving ships.
-            if vis && u.domain == NavDomain::Air && fx.contrail && speed > 6.0 {
-                let (l, _, fw) = ypr_basis(st.heading, 0.0, st.bank);
-                let half = radius * zb * 1.15 * 0.8;
-                let c = ground(u.pos.x, u.pos.y, lift + 0.25 * zb);
-                let tips = [
-                    add_scaled(add_scaled(c, l, half), fw, -half * 0.5),
-                    add_scaled(add_scaled(c, l, -half), fw, -half * 0.5),
-                ];
-                if let Some(prev) = st.tips {
-                    for k in 0..2 {
-                        for p in points_along(prev[k], tips[k], 0.9, 10) {
-                            f.vfx.spawn_contrail(p, 0.5 * zb.sqrt());
-                        }
+                    if let Some(st) = f.units.get_mut(&uid) {
+                        st.carried_override_pos = Some(slung_pos);
+                        st.carried_override_yaw = Some(c_yaw);
+                        st.carried_override_pitch = c_pitch;
+                        st.carried_override_roll = c_bank;
                     }
                 }
-                st.tips = Some(tips);
-            } else {
-                st.tips = None;
-            }
-            if vis
-                && u.domain == NavDomain::Naval
-                && let Some(wl) = water
-                && speed > 0.4
-            {
-                st.wake_accum += if f.primed { dt * (5.0 + speed * 1.2) } else { 4.0 };
-                let n = (st.wake_accum.floor() as usize).min(6);
-                st.wake_accum -= n as f32;
-                let fw = [st.heading.sin(), 0.0, st.heading.cos()];
-                let l = [st.heading.cos(), 0.0, -st.heading.sin()];
-                let r = radius * zb.powf(0.6);
-                let c = [xy[0], wl + 0.06, xy[1]];
-                let bow = add_scaled(c, fw, r * 0.95);
-                let stern = add_scaled(c, fw, -r * 0.9);
-                for i in 0..n {
-                    let side = if i % 2 == 0 { 1.0 } else { -1.0 };
-                    let out = add_scaled(add_scaled([0.0; 3], l, side * (0.9 + speed * 0.22)), fw, -0.5);
-                    f.vfx.spawn_wake(add_scaled(bow, l, side * r * 0.2), out, 0.45 * r);
-                    f.vfx.spawn_wake(stern, add_scaled([0.0; 3], fw, -0.6), 0.6 * r);
-                }
-            }
-
-            if vis
-                && u.role.is_builder()
-                && let Some(job) = &u.build
-            {
-                let c = army_rgb_fast(u.army);
-                let src = [pos[0], pos[1] + 0.7 * zb, pos[2]];
-                let dst = ground(job.x, job.y, 0.6 * zb);
-                let fac = crate::effects::Faction::from_unit_id(&u.type_id);
-                builders.push(BuilderFx { src, dst, rgb: c, faction: fac });
             }
         }
 
         drop(_sec);
         let _sec = crate::profiler::scope("render.begin.shields");
+        // Refresh active shield centers with this frame's updated lift / altitude so mobile shields
+        // stay locked onto their unit meshes without a 1-frame lag.
+        for s in &mut shields {
+            if let Some(u) = world.unit(s.0) {
+                let (c, r) = self.shield_sphere(u, interp.unit_visual(u), f.units.get(&u.id), scmap, t, zb);
+                s.1 = c;
+                s.2 = r;
+            }
+        }
         // Shield HP drops -> ripple + flash where the incoming fire crossed the dome.
-        for u in world.units().filter(|u| u.alive && u.shield_max_hp > 0) {
-            let Some(st) = f.units.get_mut(&u.id) else {
-                continue;
-            };
+        for &i in &shield_units {
+            let u = alive[i];
+            let st = &mut *f.units.vis[i];
             if f.primed && u.shield_hp < st.shield_hp {
                 if let Some(s) = shields.iter().find(|s| s.0 == u.id) {
                     let (c, r) = (s.1, s.2);
-                    let entry = shots
-                        .iter()
-                        .filter_map(|(a, b)| segment_sphere_entry(*a, *b, c, r))
-                        .next();
+                    let entry = shots.iter().filter_map(|(a, b)| segment_sphere_entry(*a, *b, c, r)).next();
                     let dir = match entry {
                         Some(p) => normalize3(sub3(p, c)),
                         None => {
@@ -1571,7 +3828,7 @@ impl LivingBattlefield {
                         let fac = crate::effects::Faction::from_unit_id(&u.type_id);
                         let sh_fx = self.effects.shield_hit_fx(fac);
                         if !sh_fx.is_empty() {
-                            f.vfx.spawn_emitters(sh_fx, hit_pos, dir, zb, Some(s.4), false);
+                            f.vfx.spawn_emitters(sh_fx, hit_pos, dir, zb, Some(s.4), crate::vfx::FxClass::Ambient);
                         } else {
                             f.vfx.spawn_shield_hit(hit_pos, s.4);
                         }
@@ -1600,8 +3857,15 @@ impl LivingBattlefield {
             let tint = [0.30 + rgb[0] * 0.7, 0.30 + rgb[1] * 0.7, 0.30 + rgb[2] * 0.7, 0.55 + 0.45 * hp];
             let personal = self.fx_ref(&u.type_id).personal_shield;
             f.shields.push(
-                GpuUnitInstance::from_pos_yaw_scale(s.1, 0.0, 0.0, s.2, tint, [hp, k, f32::from(u8::from(personal)), 0.0])
-                    .with_extra([dir[0], dir[1], dir[2], if k > 0.0 { age } else { 0.0 }]),
+                GpuUnitInstance::from_pos_yaw_scale(
+                    s.1,
+                    0.0,
+                    0.0,
+                    s.2,
+                    tint,
+                    [hp, k, f32::from(u8::from(personal)), 0.0],
+                )
+                .with_extra([dir[0], dir[1], dir[2], if k > 0.0 { age } else { 0.0 }]),
             );
         }
 
@@ -1609,32 +3873,37 @@ impl LivingBattlefield {
         let _sec = crate::profiler::scope("render.begin.gone");
         // Units gone since the last frame: start their death clip (if the type has one and was on
         // screen), otherwise just drop their history. Only scan `f.units` when someone disappeared.
-        if f.units.len() > alive_count {
-            let mut gone: Vec<u32> = f
-                .units
-                .iter()
-                .filter(|(_, s)| s.seen != frame_no)
-                .map(|(&id, _)| id)
-                .collect();
-            gone.sort_unstable();
-            for id in gone {
-                let Some(st) = f.units.remove(&id) else {
-                    continue;
-                };
+        {
+            for (id, st) in gone {
+                let st = *st;
                 if f.primed
                     && let Some(d) = st.vis_fx
                 {
                     vanished_fx.push((id, d));
                 }
+                // Preserve dying attitude so land/air/naval wrecks settle cleanly from it.
+                if f.primed {
+                    let was_air = st
+                        .asset_idx
+                        .and_then(|i| self.assets.get(i))
+                        .is_some_and(|a| a.fx.motion_kind == MotionAnimKind::FlightModel);
+                    let world_y = st
+                        .last_inst
+                        .filter(|_| st.last_inst_frame + 3 >= frame_no)
+                        .map(|i| i.row1[3])
+                        .or_else(|| st.vis_fx.map(|d| d.pos[1]))
+                        .unwrap_or(0.0);
+                    f.dead_poses.insert(
+                        id,
+                        DeadPose { yaw: st.heading, pitch: st.pitch, roll: st.bank, world_y, was_air, impacted: false },
+                    );
+                }
                 if !f.primed || st.last_inst_frame + 3 < frame_no {
                     continue;
                 }
-                if let (Some(inst), Some(rig)) = (
-                    st.last_inst,
-                    st.asset_idx
-                        .and_then(|i| self.assets.get(i))
-                        .and_then(|a| a.rig.as_ref()),
-                ) && !rig.death.is_empty()
+                if let (Some(inst), Some(rig)) =
+                    (st.last_inst, st.asset_idx.and_then(|i| self.assets.get(i)).and_then(|a| a.rig.as_ref()))
+                    && !rig.death.is_empty()
                 {
                     let clip = (id as usize) % rig.death.len();
                     let secs = rig.death[clip].play_secs().clamp(0.3, DEATH_MAX_SECS);
@@ -1645,16 +3914,32 @@ impl LivingBattlefield {
         if f.primed && !vanished_fx.is_empty() {
             vanished_fx.sort_unstable_by_key(|(id, _)| *id);
             for (_, d) in vanished_fx {
+                // Phase 144: every death flashes light onto the terrain around it.
+                f.vfx.spawn_ground_flash(d.pos, if d.acu { 34.0 } else { (d.radius * zb * 2.2).clamp(2.0, 26.0) });
                 if d.acu {
                     if !self.effects.nuke.is_empty() {
-                        f.vfx.spawn_emitters(&self.effects.nuke, d.pos, [0.0, 1.0, 0.0], 2.5, None, true);
+                        f.vfx.spawn_emitters(
+                            &self.effects.nuke,
+                            d.pos,
+                            [0.0, 1.0, 0.0],
+                            2.5,
+                            None,
+                            crate::vfx::FxClass::Burst,
+                        );
                     }
                     f.vfx.spawn_acu_nuke(d.pos);
                 } else {
                     let rad = d.radius * zb * 1.4;
                     let exp_fx = self.effects.explosion_fx(rad);
                     if !exp_fx.is_empty() {
-                        f.vfx.spawn_emitters(exp_fx, d.pos, [0.0, 1.0, 0.0], (rad * 0.45).clamp(0.6, 4.0), None, true);
+                        f.vfx.spawn_emitters(
+                            exp_fx,
+                            d.pos,
+                            [0.0, 1.0, 0.0],
+                            (rad * 0.45).clamp(0.6, 4.0),
+                            None,
+                            crate::vfx::FxClass::Burst,
+                        );
                     } else {
                         f.vfx.spawn_explosion(d.pos, rad);
                     }
@@ -1666,23 +3951,39 @@ impl LivingBattlefield {
         let _sec = crate::profiler::scope("render.begin.wrecks");
         // Wrecks: remember when each appeared (sinking clock) and bubble while settling in water.
         let mut wreck_count = 0usize;
-        let dying_ids: Option<BTreeSet<u32>> = (!f.dying.is_empty())
-            .then(|| f.dying.iter().map(|d| d.id).collect());
+        let dying_ids: Option<BTreeSet<u32>> = (!f.dying.is_empty()).then(|| f.dying.iter().map(|d| d.id).collect());
         for w in world.wrecks() {
             wreck_count += 1;
-            let entry = f
-                .wrecks_seen
-                .entry(w.id)
-                .or_insert((if f.primed { t } else { f32::NEG_INFINITY }, frame_no));
+            let entry = f.wrecks_seen.entry(w.id).or_insert((if f.primed { t } else { f32::NEG_INFINITY }, frame_no));
             entry.1 = frame_no;
             let since = entry.0;
-            if let Some(wl) = water
-                && !dying_ids.as_ref().is_some_and(|s| s.contains(&w.id))
-                && t - since < WRECK_SINK_SECS
-            {
-                let wx = w.pos.x as f32 / scale;
-                let wz = w.pos.y as f32 / scale;
-                if crate::scene::sample_scmap_height(scmap, wx, wz) < wl - 0.5 && (frame_no + u64::from(w.id)) % 2 == 0 {
+            let age = t - since;
+            let wx = w.pos.x as f32 / scale;
+            let wz = w.pos.y as f32 / scale;
+            let floor = crate::scene::sample_scmap_height(scmap, wx, wz);
+            let surface_y = water.map(|wl| floor.max(wl)).unwrap_or(floor);
+            if !dying_ids.as_ref().is_some_and(|s| s.contains(&w.id)) {
+                // Crashing air wreck smoke trail & ground impact puff.
+                if let Some(dp) = f.dead_poses.get_mut(&w.id)
+                    && dp.was_air
+                    && !dp.impacted
+                {
+                    let start_dy = (dp.world_y - surface_y).max(0.0);
+                    let (dy, _, _, hit) = air_wreck_fall(age, WRECK_AIR_FALL_SECS, start_dy, w.id);
+                    if hit {
+                        dp.impacted = true;
+                        f.vfx.spawn_explosion([wx, surface_y + 0.5, wz], 1.1 * zb);
+                    } else if fx_step && (tick + u64::from(w.id)).is_multiple_of(2) {
+                        f.vfx.spawn_missile_trail([wx, surface_y + dy, wz]);
+                    }
+                }
+                // Deep-water wreck sinking bubbles & surface foam.
+                if let Some(wl) = water
+                    && age < WRECK_SINK_SECS
+                    && floor < wl - 0.5
+                    && fx_step
+                    && (tick + u64::from(w.id)).is_multiple_of(2)
+                {
                     f.vfx.spawn_wake([wx, wl + 0.06, wz], [0.0; 3], 0.9 * zb.sqrt());
                     f.vfx.spawn_bubbles([wx, wl + 0.1, wz]);
                 }
@@ -1690,6 +3991,7 @@ impl LivingBattlefield {
         }
         if f.wrecks_seen.len() > wreck_count {
             f.wrecks_seen.retain(|_, (_, sf)| *sf == frame_no);
+            f.dead_poses.retain(|id, _| f.wrecks_seen.contains_key(id) || f.dying.iter().any(|d| d.id == *id));
         }
         // Finished death clips: the wreck (same id) appears now, with a puff of smoke.
         let mut finished = Vec::new();
@@ -1710,103 +4012,167 @@ impl LivingBattlefield {
         drop(_sec);
         let _sec = crate::profiler::scope("render.begin.proj");
         // Projectiles: arcs, meshes/glows, continuous missile smoke, impacts when they vanish.
-        let mut proj_count = 0usize;
-        for p in world.projectiles() {
-            proj_count += 1;
-            let kind = ArcKind::of(p);
-            let tt = (p.ticks_lived as f32 / p.total_ticks.max(1) as f32).clamp(0.0, 1.0);
-            let (h, dh) = arc_profile(kind, tt);
-            let arc_h = p.arc_height as f32 / scale;
-            let base = ground(p.pos.x, p.pos.y, 1.2);
-            let pos = [base[0], base[1] + h * arc_h, base[2]];
-            let hd = [(p.target.x - p.start.x) as f32 / scale, (p.target.y - p.start.y) as f32 / scale];
-            let dir = normalize3([hd[0], dh * arc_h, hd[1]]);
-            let r = if p.is_nuke { 18.0 } else { (p.splash_radius as f32 / scale).max(0.8) * zb };
-            let key = match f.proj_kind.get(&p.id) {
-                Some(k) => k.clone(),
-                None => {
-                    let (k, shooter_tid) = self.resolve_projectile_key(world, p);
-                    f.proj_kind.insert(p.id, k.clone());
-                    if let Some(tid) = shooter_tid {
-                        f.proj_shooter.insert(p.id, tid);
-                    }
-                    k
+        // Phase 74: fresh projectiles get their mesh key / shooter serially (rare), then the
+        // per-projectile geometry and lookups run in parallel chunks; the outputs are applied
+        // in projectile order (particles use a seeded RNG, so the spawn order is kept).
+        let projs: Vec<&crate::skirmish::Projectile> = world.projectiles().collect();
+        let proj_count = projs.len();
+        for p in &projs {
+            if let std::collections::hash_map::Entry::Vacant(e) = f.proj_kind.entry(p.id) {
+                let (k, shooter_tid) = self.resolve_projectile_key(world, p);
+                e.insert(k.map(Arc::from));
+                if let Some(tid) = shooter_tid {
+                    f.proj_shooter.insert(p.id, tid);
                 }
-            };
-            let proj_wfx = f
-                .proj_shooter
-                .get(&p.id)
-                .and_then(|tid| self.effects.unit_weapon_fx(tid));
+            }
+        }
+        struct ProjOut<'e> {
+            id: u32,
+            pos: [f32; 3],
+            dir: [f32; 3],
+            r: f32,
+            len: f32,
+            pscale: f32,
+            /// Borrowed from `proj_kind` (cloning a shared `Arc` on every worker would contend).
+            key: Option<&'e Arc<str>>,
+            wfx: Option<&'e crate::effects::UnitWeaponFx>,
+            prev_trail_tail: Option<[f32; 3]>,
+        }
+        let (proj_kind, proj_shooter) = (&f.proj_kind, &f.proj_shooter);
+        let proj_outs: Vec<Vec<ProjOut<'_>>> = {
+            let prev_proj = &f.prev_proj;
+            let (effects, proj_meshes): (&crate::effects::EffectLibrary, &BTreeMap<String, ProjMesh>) =
+                (&self.effects, &self.proj_meshes);
+            par_chunks(self.render_pool(), &projs, PROJ_CHUNK_MIN, |out: &mut Vec<ProjOut<'_>>, idx, p| {
+                let kind = ArcKind::of(p);
+                let pvis = interp.proj_visual_aligned(idx, p);
+                let (h, dh) = arc_profile(kind, pvis.t_frac);
+                let arc_h = p.arc_height as f32 / scale;
+                let gy = crate::play::sample_terrain_y(scmap, pvis.xz[0], pvis.xz[1]);
+                let pos = [pvis.xz[0], gy + 1.2 + h * arc_h, pvis.xz[1]];
+                let hd = [(p.target.x - p.start.x) as f32 / scale, (p.target.y - p.start.y) as f32 / scale];
+                let dir = normalize3([hd[0], dh * arc_h, hd[1]]);
+                let r = if p.is_nuke { 18.0 } else { (p.splash_radius as f32 / scale).max(0.8) * zb };
+                let key = proj_kind.get(&p.id).and_then(Option::as_ref);
+                let wfx = proj_shooter.get(&p.id).and_then(|tid| effects.unit_weapon_fx(tid));
+                let mesh_len = key.and_then(|k| proj_meshes.get(&**k)).map(|m| m.length);
+                let min_len = if p.is_nuke {
+                    5.0
+                } else if p.is_missile {
+                    2.2
+                } else {
+                    1.0
+                };
+                let pscale = zb * mesh_len.map(|l| (min_len / l).max(1.0)).unwrap_or(1.0);
+                let len = mesh_len.map(|l| l * pscale).unwrap_or(min_len * zb);
+                let prev_trail_tail = prev_proj.get(&p.id).map(|(_, pt, _, _)| *pt);
+                out.push(ProjOut { id: p.id, pos, dir, r, len, pscale, key, wfx, prev_trail_tail });
+            })
+        };
+        for (o, p) in proj_outs.into_iter().flatten().zip(&projs) {
+            let ProjOut { id, pos, dir, r, len, pscale, key, wfx: proj_wfx, prev_trail_tail } = o;
             let rgb = army_rgb_fast(p.army);
             let hot = [0.55 + rgb[0] * 0.45, 0.55 + rgb[1] * 0.45, 0.55 + rgb[2] * 0.45, 0.95];
-            let mesh_len = key.as_ref().and_then(|k| self.proj_meshes.get(k)).map(|m| m.length);
-            let (min_len, glow) = if p.is_nuke {
-                (5.0, 3.2)
+            let glow = if p.is_nuke {
+                3.2
             } else if p.is_missile {
-                (2.2, 1.5)
+                1.5
             } else {
-                (1.0, 0.9)
+                0.9
             };
-            let pscale = zb * mesh_len.map(|l| (min_len / l).max(1.0)).unwrap_or(1.0);
-            let len = mesh_len.map(|l| l * pscale).unwrap_or(min_len * zb);
             let tail = add_scaled(pos, dir, -len * 0.5);
+            let mut next_trail_tail = prev_trail_tail.unwrap_or(tail);
             if p.is_overcharge {
                 f.glows.push((pos, 2.4 * zb, [0.45, 0.95, 1.0, 0.95]));
                 f.streaks.push((add_scaled(pos, dir, -4.0 * zb), pos, 0.9 * zb, [0.35, 0.85, 1.0, 0.85]));
+                next_trail_tail = tail;
             } else if p.is_missile || p.is_nuke {
                 f.glows.push((tail, glow * zb, [1.0, 0.78, 0.40, 0.95]));
-                let prev_tail = f
-                    .prev_proj
-                    .get(&p.id)
-                    .map(|(pp, _, _)| add_scaled(*pp, dir, -len * 0.5));
                 let fa_trails = proj_wfx.map(|w| w.trail_emitters.as_slice()).unwrap_or(&[]);
-                match prev_tail {
+                let spacing = 0.9 * zb.sqrt();
+                match prev_trail_tail {
                     Some(a) if f.primed => {
-                        for q in points_along(a, tail, 0.9 * zb.sqrt(), 16) {
-                            if !fa_trails.is_empty() {
-                                f.vfx.spawn_emitter(&fa_trails[0], q, [-dir[0], -dir[1], -dir[2]], 0.7 * zb.sqrt(), None, false);
-                            } else {
-                                f.vfx.spawn_missile_trail(q);
+                        let d = sub3(tail, a);
+                        if (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() >= spacing {
+                            for q in points_along(a, tail, spacing, 16) {
+                                if !fa_trails.is_empty() {
+                                    f.vfx.spawn_emitter(
+                                        &fa_trails[0],
+                                        q,
+                                        [-dir[0], -dir[1], -dir[2]],
+                                        0.7 * zb.sqrt(),
+                                        None,
+                                        crate::vfx::FxClass::Trail,
+                                    );
+                                } else {
+                                    f.vfx.spawn_missile_trail(q);
+                                }
                             }
+                            next_trail_tail = tail;
                         }
                     }
                     _ => {
                         for i in 0..6 {
                             let q = add_scaled(tail, dir, -(i as f32) * 0.8 * zb);
                             if !fa_trails.is_empty() {
-                                f.vfx.spawn_emitter(&fa_trails[0], q, [-dir[0], -dir[1], -dir[2]], 0.7 * zb.sqrt(), None, false);
+                                f.vfx.spawn_emitter(
+                                    &fa_trails[0],
+                                    q,
+                                    [-dir[0], -dir[1], -dir[2]],
+                                    0.7 * zb.sqrt(),
+                                    None,
+                                    crate::vfx::FxClass::Trail,
+                                );
                             } else {
                                 f.vfx.spawn_missile_trail(q);
                             }
                         }
+                        next_trail_tail = tail;
                     }
                 }
             } else {
                 f.glows.push((pos, if key.is_some() { 0.7 } else { 1.1 } * zb, hot));
                 if let Some(poly) = proj_wfx.and_then(|w| w.poly_trail.as_ref()) {
                     let tlen = (poly.bp.trail_length * 0.45 * zb).clamp(1.8 * zb, 9.0 * zb);
-                    f.trails.push((add_scaled(pos, dir, -tlen), pos, poly.clone(), zb.sqrt()));
+                    f.trails.push((add_scaled(pos, dir, -tlen), pos, Arc::clone(poly), zb.sqrt()));
                 } else {
                     f.streaks.push((add_scaled(pos, dir, -2.6 * zb), pos, 0.45 * zb, [hot[0], hot[1], hot[2], 0.7]));
                 }
                 if let Some(w) = proj_wfx
                     && !w.trail_emitters.is_empty()
-                    && (frame_no + u64::from(p.id)).is_multiple_of(2)
                 {
-                    f.vfx.spawn_emitter(&w.trail_emitters[0], tail, [-dir[0], -dir[1], -dir[2]], 0.5 * zb.sqrt(), None, false);
+                    let spacing = 1.5 * zb.sqrt();
+                    let emit = match prev_trail_tail {
+                        Some(a) if f.primed => {
+                            let d = sub3(tail, a);
+                            (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() >= spacing
+                        }
+                        _ => (tick + u64::from(id)).is_multiple_of(2),
+                    };
+                    if emit {
+                        f.vfx.spawn_emitter(
+                            &w.trail_emitters[0],
+                            tail,
+                            [-dir[0], -dir[1], -dir[2]],
+                            0.5 * zb.sqrt(),
+                            None,
+                            crate::vfx::FxClass::Trail,
+                        );
+                        next_trail_tail = tail;
+                    }
                 }
             }
-            f.prev_proj.insert(p.id, (pos, r, frame_no));
+            f.prev_proj.insert(id, (pos, next_trail_tail, r, frame_no));
             if key.is_some() {
-                f.proj_draw.push(ProjDraw { key, pos, dir, scale: pscale });
+                f.proj_draw.push(ProjDraw { key: key.cloned(), pos, dir, scale: pscale });
             }
         }
         if f.prev_proj.len() > proj_count {
             let mut vanished_proj: Vec<(u32, [f32; 3], f32)> = f
                 .prev_proj
                 .iter()
-                .filter(|(_, (_, _, sf))| *sf != frame_no)
-                .map(|(&id, &(pos, r, _))| (id, pos, r))
+                .filter(|(_, (_, _, _, sf))| *sf != frame_no)
+                .map(|(&id, &(pos, _, r, _))| (id, pos, r))
                 .collect();
             vanished_proj.sort_unstable_by_key(|(id, _, _)| *id);
             for (id, pos, r) in vanished_proj {
@@ -1815,7 +4181,14 @@ impl LivingBattlefield {
                 if f.primed {
                     if r >= 18.0 {
                         if !self.effects.nuke.is_empty() {
-                            f.vfx.spawn_emitters(&self.effects.nuke, pos, [0.0, 1.0, 0.0], 2.5, None, true);
+                            f.vfx.spawn_emitters(
+                                &self.effects.nuke,
+                                pos,
+                                [0.0, 1.0, 0.0],
+                                2.5,
+                                None,
+                                crate::vfx::FxClass::Burst,
+                            );
                         }
                         f.vfx.spawn_acu_nuke(pos);
                     } else if shields.iter().any(|s| {
@@ -1830,11 +4203,25 @@ impl LivingBattlefield {
                         .filter(|w| !w.impact.is_empty())
                         .map(|w| w.impact.as_slice())
                     {
-                        f.vfx.spawn_emitters(imp, pos, [0.0, 1.0, 0.0], (r * 0.65).clamp(0.6, 3.5), None, true);
+                        f.vfx.spawn_emitters(
+                            imp,
+                            pos,
+                            [0.0, 1.0, 0.0],
+                            (r * 0.65).clamp(0.6, 3.5),
+                            None,
+                            crate::vfx::FxClass::Burst,
+                        );
                     } else {
                         let exp_fx = self.effects.explosion_fx(r);
                         if !exp_fx.is_empty() {
-                            f.vfx.spawn_emitters(exp_fx, pos, [0.0, 1.0, 0.0], (r * 0.55).clamp(0.6, 3.5), None, true);
+                            f.vfx.spawn_emitters(
+                                exp_fx,
+                                pos,
+                                [0.0, 1.0, 0.0],
+                                (r * 0.55).clamp(0.6, 3.5),
+                                None,
+                                crate::vfx::FxClass::Burst,
+                            );
                         } else {
                             f.vfx.spawn_explosion(pos, r);
                         }
@@ -1871,7 +4258,14 @@ impl LivingBattlefield {
             let bfx = self.effects.build_sparks_fx(b.faction);
             if !bfx.is_empty() {
                 if spark_n > 0 {
-                    f.vfx.spawn_emitters(bfx, b.dst, [0.0, 1.0, 0.0], 0.55 * zb.sqrt(), Some(b.rgb), false);
+                    f.vfx.spawn_emitters(
+                        bfx,
+                        b.dst,
+                        [0.0, 1.0, 0.0],
+                        0.55 * zb.sqrt(),
+                        Some(b.rgb),
+                        crate::vfx::FxClass::Ambient,
+                    );
                 }
             } else {
                 for _ in 0..spark_n.min(8) {
@@ -1889,11 +4283,21 @@ impl LivingBattlefield {
 
     /// Shield sphere `(center, radius)`: bubbles sit on the generator (lower half in the ground),
     /// personal shields wrap the unit and scale with its render size.
-    fn shield_sphere(&self, u: &crate::skirmish::Unit, scmap: &crate::scmap::ScMap, t: f32, zb: f32) -> ([f32; 3], f32) {
+    fn shield_sphere(
+        &self,
+        u: &crate::skirmish::Unit,
+        vis: crate::interp::UnitVisual,
+        st: Option<&UnitVis>,
+        scmap: &crate::scmap::ScMap,
+        t: f32,
+        zb: f32,
+    ) -> ([f32; 3], f32) {
         let scale = crate::sim::SCALE as f32;
-        let wx = u.pos.x as f32 / scale;
-        let wz = u.pos.y as f32 / scale;
-        let gy = crate::play::sample_terrain_y(scmap, wx, wz) + unit_lift_at(u, t);
+        let (lift, pos_ovr, _) = pose_override_of(st, u, vis, t);
+        let (wx, gy, wz) = match pos_ovr {
+            Some(p) => (p[0], p[1], p[2]),
+            None => (vis.xz[0], crate::play::sample_terrain_y(scmap, vis.xz[0], vis.xz[1]) + lift, vis.xz[1]),
+        };
         let r = u.shield_radius as f32 / scale;
         if self.fx_ref(&u.type_id).personal_shield {
             let rr = r.max((u.radius as f32 / scale) * 1.3) * (zb * 1.15).max(1.0);
@@ -1903,178 +4307,63 @@ impl LivingBattlefield {
         }
     }
 
-    /// Poses a unit: aircraft bank/bob along their flight heading, ships sway, then animated rigs
-    /// queue a blended clip pose with turret aim + recoil. The returned instance is pushed by the
-    /// caller at `batch_vecs[batch_idx][slot]` (`target`); [`Self::resolve_pose_jobs`] later appends
-    /// the bone palettes (in queue order) and sets `extra.x`. `target = None` marks a frustum-culled
-    /// unit: render history still advances, but no pose is sampled or uploaded.
-    pub fn skin_instance(
-        &self,
-        u: &crate::skirmish::Unit,
-        body_yaw: f32,
-        mut inst: GpuUnitInstance,
-        target: Option<(usize, usize)>,
-    ) -> GpuUnitInstance {
-        use crate::flowfield::NavDomain;
-        use crate::sca::{AimPose, AnimMode};
-        let mut fr = self.frame.borrow_mut();
-        let f = &mut *fr;
-        let (t, dt, frame_no) = (f.time, f.dt, f.frame_no);
-        let Some(st) = f.units.get_mut(&u.id) else {
-            return inst;
-        };
-
-        // 1. Hull orientation: flight heading + bank for aircraft, slow roll/pitch sway for ships.
-        let mut yaw = body_yaw;
-        let reorient = match u.domain {
-            NavDomain::Air => {
-                if st.heading_init {
-                    yaw = st.heading;
-                }
-                Some((0.0, st.bank))
-            }
-            NavDomain::Naval => {
-                if st.heading_init {
-                    yaw = st.heading;
-                }
-                let ph = unit_anim_phase(u.id) * std::f32::consts::TAU;
-                Some(((t * 0.7 + ph).sin() * 0.012, (t * 0.9 + ph * 1.3).sin() * 0.03))
-            }
-            _ => None,
-        };
-        if let Some((pitch, roll)) = reorient {
-            let pos = [inst.row0[3], inst.row1[3], inst.row2[3]];
-            let s = (inst.row0[0] * inst.row0[0] + inst.row1[0] * inst.row1[0] + inst.row2[0] * inst.row2[0]).sqrt();
-            let (l, up, fw) = ypr_basis(yaw, pitch, roll);
-            inst = GpuUnitInstance::from_basis(pos, l, up, fw, [s; 3], inst.team_color, inst.flags).with_extra(inst.extra);
-        }
-        st.last_inst = Some(inst);
-        st.last_inst_frame = frame_no;
-
-        let Some(asset_idx) = st.asset_idx else {
-            return inst;
-        };
-        let asset = &self.assets[asset_idx];
-        let Some(rig) = asset.rig.as_ref() else {
-            return inst;
-        };
-        let fx = &asset.fx;
-
-        // 2. Clip crossfade bookkeeping.
-        let mode = rig.mode_for(u.moving);
-        if st.mode != Some(mode) {
-            match st.mode {
-                Some(prev) => {
-                    st.prev_mode = prev;
-                    st.mode_since = t;
-                }
-                None => {
-                    st.prev_mode = mode;
-                    st.mode_since = f32::NEG_INFINITY;
-                }
-            }
-            st.mode = Some(mode);
-        }
-        let w = crate::sca::crossfade_weight(t - st.mode_since, ANIM_BLEND_SECS);
-
-        // 3. Turret slew toward the held target (relative to the hull), recoil kick.
-        let (ty, tp) = st
-            .aim_target
-            .map(|(yw, p)| (crate::sca::wrap_angle_pi(yw - yaw), p))
-            .unwrap_or((0.0, 0.0));
-        if st.aim_init {
-            st.aim_yaw = crate::sca::slew_angle(st.aim_yaw, ty, fx.yaw_speed * dt);
-            st.aim_pitch = approach(st.aim_pitch, tp, fx.pitch_speed * dt);
-        } else {
-            st.aim_yaw = ty;
-            st.aim_pitch = tp;
-            st.aim_init = true;
-        }
-        let aim = AimPose {
-            yaw: st.aim_yaw,
-            pitch: st.aim_pitch,
-            recoil: crate::sca::recoil_curve(t - st.shot_at, RECOIL_RETURN_SECS),
-        };
-        let (work_w, work_t) = (st.work_w, st.work_t);
-        let blending = w < 1.0 && st.prev_mode != mode;
-        if mode == AnimMode::Rest && !blending && work_w <= 1e-3 && aim.is_neutral() {
-            return inst;
-        }
-        // Off-screen (culled) units keep their animation state but sample no pose.
-        let Some((batch_idx, slot)) = target else {
-            return inst;
-        };
-
-        // 4. Pose = blend(prev clip, clip) -> blend(work clip) -> aim/recoil -> palette (deferred).
-        f.pose_jobs.push(PoseJob {
-            asset_idx,
-            mode,
-            prev_mode: st.prev_mode,
-            blending,
-            w,
-            t,
-            phase: unit_anim_phase(u.id),
-            work_w,
-            work_t,
-            aim,
-        });
-        f.pose_targets.push((batch_idx, slot));
-        inst
-    }
-
-    /// Samples every queued pose (in parallel for large battles), appends the palettes in queue
-    /// order — the same layout the inline path produced — and patches each instance's `extra.x`.
-    pub fn resolve_pose_jobs(&self, batch_vecs: &mut [Vec<GpuUnitInstance>]) {
+    /// Lays out every queued pose in the frame's bone palette (one deferred segment per list, in
+    /// list order) and patches each target record's `extra.x` (bone palette base + 1). Phase 74:
+    /// the palettes themselves are sampled in [`Self::upload`], in parallel, straight into the
+    /// GPU staging buffer (no per-frame palette vectors or staging copies).
+    pub(crate) fn resolve_poses(&self, list: &mut crate::gpu_cull::UnitDrawList, jobs: Vec<Vec<(usize, PendingPose)>>) {
         let _p = crate::profiler::scope("render.poses");
-        let (jobs, targets) = {
-            let mut f = self.frame.borrow_mut();
-            (std::mem::take(&mut f.pose_jobs), std::mem::take(&mut f.pose_targets))
-        };
-        if jobs.is_empty() {
+        if jobs.iter().all(Vec::is_empty) {
             return;
         }
-        let palettes: Vec<Vec<[[f32; 4]; 4]>> = if jobs.len() >= PARALLEL_POSE_MIN {
-            let pool = self
-                .pose_pool
-                .get_or_init(|| Arc::new(crate::jobs::WorkerPool::new(crate::jobs::default_thread_count())));
-            let assets = Arc::clone(&self.assets);
-            pool.par_map_ordered_arc(Arc::new(jobs), Arc::new(move |_: usize, j: &PoseJob| compute_pose_palette(&assets, j)))
-        } else {
-            jobs.iter().map(|j| compute_pose_palette(&self.assets, j)).collect()
-        };
+        let assets: &[UnitRenderAssets] = &self.assets;
         let mut f = self.frame.borrow_mut();
-        for ((batch_idx, slot), mats) in targets.into_iter().zip(palettes) {
-            if mats.is_empty() {
-                continue;
+        for list_jobs in jobs {
+            let mut base = f.palette.len();
+            let start = base;
+            let mut seg = Vec::with_capacity(list_jobs.len());
+            for (rec, PendingPose(job)) in list_jobs {
+                let len = pose_palette_len(assets, &job);
+                if len > 0
+                    && let Some(r) = list.records.get_mut(rec)
+                {
+                    r.inst.extra[0] = base as f32 + 1.0;
+                }
+                base += len;
+                seg.push(job);
             }
-            let base = f.palette.len();
-            f.palette.extend_from_slice(&mats);
-            if let Some(inst) = batch_vecs.get_mut(batch_idx).and_then(|v| v.get_mut(slot)) {
-                inst.extra[0] = base as f32 + 1.0;
-            }
+            f.palette.append_poses(seg, base - start);
         }
     }
 
-    /// Wreck render adjustment `(dy, extra_tilt)`; `None` hides the wreck while its unit is still
-    /// playing a death clip. Wrecks over deep water sink from the surface to the sea floor.
-    pub fn wreck_pose(&self, w: &crate::skirmish::Wreck, scmap: &crate::scmap::ScMap) -> Option<(f32, f32)> {
-        let f = self.frame.borrow();
-        if f.dying.iter().any(|d| d.id == w.id) {
-            return None;
-        }
-        if !scmap.water.has_water {
-            return Some((0.0, 0.0));
-        }
-        let scale = crate::sim::SCALE as f32;
-        let (wx, wz) = (w.pos.x as f32 / scale, w.pos.y as f32 / scale);
-        let floor = crate::scene::sample_scmap_height(scmap, wx, wz);
-        let wl = scmap.water.elevation;
-        if floor >= wl - 0.5 {
-            return Some((0.0, 0.0));
-        }
-        let since = f.wrecks_seen.get(&w.id).map(|&(s, _)| s).unwrap_or(f32::NEG_INFINITY);
-        let s = sink_fraction(f.time - since, WRECK_SINK_SECS);
-        Some(((floor - wl) * s, 0.35 * s))
+    /// The persistent pool shared by the parallel render passes (units, poses).
+    pub(crate) fn render_pool(&self) -> &crate::jobs::WorkerPool {
+        // Phase 74: workers poll briefly between the frame's back-to-back dispatches.
+        self.pose_pool.get_or_init(|| {
+            Arc::new(crate::jobs::WorkerPool::with_spin(
+                crate::jobs::default_thread_count(),
+                std::time::Duration::from_micros(RENDER_POOL_SPIN_US),
+            ))
+        })
+    }
+
+    /// Wreck render transform (`dy`, preserved `yaw`, `pitch`, `roll`); `None` hides the wreck
+    /// while its unit is still playing a death clip.
+    /// - Crashing air wrecks tumble from their last airborne altitude onto the ground/water.
+    /// - Land wrecks settle smoothly into their crater with resting tilt.
+    /// - Deep-water wrecks list and sink from the surface to the sea floor.
+    #[allow(dead_code)] // the frame builder uses `with_wreck_view` (parallel wreck pass)
+    pub fn wreck_pose(&self, w: &crate::skirmish::Wreck, scmap: &crate::scmap::ScMap) -> Option<WreckTransform> {
+        self.with_wreck_view(|v| v.pose(w, scmap))
+    }
+
+    /// Phase 74: runs `f` with a thread-shareable [`WreckView`] of this frame (the parallel
+    /// wreck pass calls [`WreckView::pose`] from the render pool).
+    pub(crate) fn with_wreck_view<R>(&self, f: impl FnOnce(&WreckView<'_>) -> R) -> R {
+        let fr = self.frame.borrow();
+        let mut dying: Vec<u32> = fr.dying.iter().map(|d| d.id).collect();
+        dying.sort_unstable();
+        f(&WreckView { time: fr.time, dying, wrecks_seen: &fr.wrecks_seen, dead_poses: &fr.dead_poses })
     }
 
     /// Appends this frame's extra mesh instances: death-clip poses, construction build-up ghosts
@@ -2083,11 +4372,14 @@ impl LivingBattlefield {
     pub fn append_frame_instances(
         &self,
         world: &crate::skirmish::Skirmish,
+        alive: &[&crate::skirmish::Unit],
+        interp: &crate::interp::RenderInterp,
+        builders: &[usize],
         scmap: &crate::scmap::ScMap,
         viewer: Option<crate::skirmish::ArmyId>,
         zoom_boost: f32,
         strategic_zoom: bool,
-        batches: &mut BTreeMap<String, Vec<GpuUnitInstance>>,
+        batches: &mut crate::gpu_cull::UnitDrawList,
         has_texture: &dyn Fn(&str) -> bool,
     ) {
         let mut fr = self.frame.borrow_mut();
@@ -2104,20 +4396,25 @@ impl LivingBattlefield {
                 };
                 let ct = ((t - d.start) * clip.rate).clamp(0.0, clip.clip.duration());
                 let pose = rig.sample_pose(Some(&clip.clip), ct, false);
-                let mats = rig.palette_from_pose(&pose, crate::sca::AimPose::default());
+                let mut mats = rig.palette_from_pose(&pose, crate::sca::AimPose::default());
+                // Phase 139: a falling unit keeps its lowest point on the ground too.
+                if let Some(g) = self.asset(&d.type_id).and_then(|a| a.ground.as_ref()) {
+                    g.apply(&mut mats);
+                }
                 let mut inst = d.inst;
                 if !mats.is_empty() {
-                    inst.extra[0] = f.palette.len() as f32 + 1.0;
-                    f.palette.extend_from_slice(&mats);
+                    inst.extra[0] = f.palette.push(&mats) as f32 + 1.0;
                 }
-                batches.entry(d.type_id.clone()).or_default().push(inst);
+                batches.push_always(&d.type_id, inst);
             }
 
             // Construction ghosts rising out of the ground (deduplicated per site).
             let scale = crate::sim::SCALE as f32;
             let zb = zoom_boost.max(1.0);
             let mut sites = BTreeSet::new();
-            for u in world.units() {
+            // `builders` = indices of the live units with a build job, ascending (Phase 74: the
+            // unit pass collects them, so this loop skips the other units).
+            for u in builders.iter().filter_map(|&i| alive.get(i)) {
                 let Some(job) = u.build.as_ref().filter(|_| u.alive) else {
                     continue;
                 };
@@ -2131,20 +4428,57 @@ impl LivingBattlefield {
                     continue;
                 }
                 let prog = (job.progress_permille() as f32 / 1000.0).clamp(0.02, 0.98);
-                let (wx, wz) = (job.x as f32 / scale, job.y as f32 / scale);
-                let wy = crate::play::sample_terrain_y(scmap, wx, wz);
+                let (mut wx, mut wz) = (job.x as f32 / scale, job.y as f32 / scale);
+                let mut wy = crate::play::sample_terrain_y(scmap, wx, wz);
                 let rs = if jt.role.is_structure() { zb.powf(0.45) } else { zb * 1.15 };
+                // Anchor factory-produced units on the factory's `BuildAttachBone` pad when present
+                // (or the factory's interpolated position for mobile factories).
+                if (u.role.is_factory() || self.fx_ref(&u.type_id).is_factory)
+                    && !matches!(u.orders.front(), Some(crate::skirmish::UnitOrder::Upgrade(_)))
+                {
+                    if let Some(fst) = f.units.get(&u.id)
+                        && let Some(finst) = fst.last_inst
+                        && let Some(frig) = fst.asset_idx.and_then(|i| self.assets.get(i)).and_then(|a| a.rig.as_ref())
+                        && let Some(ab) = frig.controls.build_attach_bone
+                    {
+                        let ap = transform_inst_point(&finst, frig.bone_norm_pos(ab, crate::sca::AimPose::default()));
+                        wx = ap[0];
+                        wy = ap[1];
+                        wz = ap[2];
+                    } else if u.speed > 0 {
+                        let fxy = interp.unit_visual(u).xz;
+                        wx = fxy[0];
+                        wz = fxy[1];
+                        wy = crate::play::sample_terrain_y(scmap, wx, wz);
+                    }
+                }
                 let rgb = crate::play::army_rgb(world, u.army);
                 let height = self.asset(&job.unit_type).map(|a| a.height).unwrap_or(2.0);
                 let tex = if has_texture(&job.unit_type) { 1.0 } else { 0.0 };
-                batches.entry(job.unit_type.clone()).or_default().push(
-                    GpuUnitInstance::from_pos_yaw_scale([wx, wy, wz], 0.0, 0.0, rs, [rgb[0], rgb[1], rgb[2], 0.45], [tex, 0.0, 0.0, 0.85])
-                        .with_extra([0.0, height, 0.0, prog]),
+                batches.push_always(
+                    &job.unit_type,
+                    GpuUnitInstance::from_pos_yaw_scale(
+                        [wx, wy, wz],
+                        0.0,
+                        0.0,
+                        rs,
+                        crate::play::unit_team_tint(rgb),
+                        [
+                            tex,
+                            crate::play::unit_light_model(world.catalog(), &job.unit_type),
+                            0.0,
+                            crate::play::TEAM_MASK_STRENGTH,
+                        ],
+                    )
+                    .with_extra([0.0, height, 0.0, prog])
+                    .icon_faded(),
                 );
             }
         }
 
-        // Projectile meshes oriented along their flight direction.
+        // Projectile meshes oriented along their flight direction. Phase 74: shells of one weapon
+        // share their key `Arc`, so the batch lookup is skipped while the key repeats.
+        let mut last: Option<(&Arc<str>, u32)> = None;
         for p in &f.proj_draw {
             let Some(key) = &p.key else {
                 continue;
@@ -2152,44 +4486,30 @@ impl LivingBattlefield {
             let yaw = p.dir[0].atan2(p.dir[2]);
             let pitch_up = p.dir[1].clamp(-1.0, 1.0).asin();
             let (l, up, fw) = ypr_basis(yaw, pitch_up, 0.0);
-            batches.entry(key.clone()).or_default().push(GpuUnitInstance::from_basis(
-                p.pos,
-                l,
-                up,
-                fw,
-                [p.scale; 3],
-                [0.9, 0.9, 0.9, 0.6],
-                [1.0, 0.0, 0.0, 0.0],
-            ));
+            let b = match last {
+                Some((k, b)) if Arc::ptr_eq(k, key) => b,
+                _ => {
+                    let b = batches.batch(key);
+                    last = Some((key, b));
+                    b
+                }
+            };
+            batches.push_always_in(
+                b,
+                GpuUnitInstance::from_basis(p.pos, l, up, fw, [p.scale; 3], [0.9, 0.9, 0.9, 0.6], [1.0, 0.0, 0.0, 0.0]),
+            );
         }
     }
 
     /// Queues a strategic icon for `u` (far zoom). Returns `false` when no atlas is loaded.
-    pub fn push_strategic_icon(
-        &self,
-        u: &crate::skirmish::Unit,
-        pos: [f32; 3],
-        rgb: [f32; 3],
-        selected: bool,
-    ) -> bool {
+    #[allow(dead_code)] // the unit pass uses `UnitPassView::strategic_icon`
+    pub fn push_strategic_icon(&self, u: &crate::skirmish::Unit, pos: [f32; 3], rgb: [f32; 3], selected: bool) -> bool {
         let Some(atlas) = &self.icon_atlas else {
             return false;
         };
-        let name = self
-            .icon_names
-            .get(&u.type_id)
-            .map(String::as_str)
-            .unwrap_or("icon_land1_directfire");
-        let uv = atlas.uv(name, selected);
-        let px = if u.role == crate::skirmish::Role::Commander {
-            30.0
-        } else if u.role.is_structure() {
-            20.0
-        } else {
-            22.0
-        };
-        let c = if selected { [1.0, 1.0, 1.0, 1.0] } else { [rgb[0], rgb[1], rgb[2], 1.0] };
-        self.frame.borrow_mut().icons.push((pos, uv, c, px));
+        let state = crate::strategic_icons::IconState::of(selected, false);
+        let icon = icon_anchor(atlas, &self.icon_names, u, pos, rgb, state);
+        self.frame.borrow_mut().icons.push(icon);
         true
     }
 
@@ -2201,6 +4521,7 @@ impl LivingBattlefield {
         device: &wgpu::Device,
         resources: &mut GpuSceneResources,
         world: &crate::skirmish::Skirmish,
+        interp: &crate::interp::RenderInterp,
         scmap: &crate::scmap::ScMap,
         fow_viewer: Option<crate::skirmish::ArmyId>,
         camera: &OrbitCamera,
@@ -2211,8 +4532,10 @@ impl LivingBattlefield {
         let mut f = self.frame.borrow_mut();
         let f = &mut *f;
 
-        if !f.palette.is_empty() {
-            resources.set_bone_palette(device, &queue, &f.palette);
+        let _pal = crate::profiler::scope("render.living.palette");
+        if f.palette.len() > 0 {
+            let (palette, assets, pool) = (&f.palette, &self.assets[..], self.render_pool());
+            resources.set_bone_palette_with(device, &queue, palette.len(), |dst| palette.write(assets, dst, pool));
         }
 
         if !f.vfx_tex_uploaded
@@ -2225,21 +4548,93 @@ impl LivingBattlefield {
         let view = camera.view_matrix();
         let right = [view[0][0], view[1][0], view[2][0]];
         let up = [view[0][1], view[1][1], view[2][1]];
-        let (mut vv, mut vi) = f.vfx.build_billboards(right, up);
+        drop(_pal);
+        let _vfx = crate::profiler::scope("render.living.vfx");
         let eye = camera.eye_position();
-        for &(a, b, w, c) in &f.streaks {
-            crate::vfx::append_streak(&mut vv, &mut vi, a, b, w, c, eye);
+        // Phase 78: the compute pool integrates and draws the particles when it is on; the CPU
+        // fallback builds them here with the other VFX geometry (frustum-culled).
+        let vp = camera.view_proj_matrix();
+        let planes = crate::viewer::Frustum::from_view_proj(&vp).planes();
+        f.vfx.set_eye(eye);
+        f.vfx.set_backend(resources.gpu_particles_active());
+        if f.vfx.is_gpu() {
+            let _p = crate::profiler::scope("render.particles.upload");
+            let frame = f.vfx.take_gpu_frame();
+            resources.upload_particles(device, frame, right, up, &planes);
         }
-        for &(p, s, c) in &f.glows {
-            crate::vfx::append_glow(&mut vv, &mut vi, p, s, c, right, up);
+        resources.set_particle_stats(f.vfx.stats());
+        // Phase 74: particles, streaks, glows, beams and trails are built in parallel pieces
+        // (local indices) and drawn in this order, one base-vertex range per piece.
+        #[derive(Clone, Copy)]
+        enum VfxPiece {
+            Particles(usize, usize),
+            Streaks(usize, usize),
+            Glows(usize, usize),
+            Beams(usize, usize),
+            Trails(usize, usize),
         }
-        for bd in &f.beams {
-            crate::vfx::append_fa_beam(&mut vv, &mut vi, bd.a, bd.b, &bd.beam, bd.width_scale, f.time, eye, bd.tint);
+        const VFX_PIECE: usize = 1024;
+        let mut pieces = Vec::new();
+        let mut split = |n: usize, make: fn(usize, usize) -> VfxPiece| {
+            for a in (0..n).step_by(VFX_PIECE) {
+                pieces.push(make(a, (a + VFX_PIECE).min(n)));
+            }
+        };
+        if !f.vfx.is_gpu() && f.vfx.active_count() > 0 {
+            split(f.vfx.slot_count(), VfxPiece::Particles);
         }
-        for (tail, head, trail, wscale) in &f.trails {
-            crate::vfx::append_fa_trail(&mut vv, &mut vi, *tail, *head, trail, *wscale, f.time, eye);
+        split(f.streaks.len(), VfxPiece::Streaks);
+        split(f.glows.len(), VfxPiece::Glows);
+        split(f.beams.len(), VfxPiece::Beams);
+        split(f.trails.len(), VfxPiece::Trails);
+        type VfxOut = std::sync::Mutex<(Vec<crate::vfx::VfxVertex>, Vec<u32>)>;
+        let outs: Vec<VfxOut> = pieces.iter().map(|_| VfxOut::default()).collect();
+        {
+            let (vfx, streaks, glows, beams, trails, time) =
+                (&f.vfx, &f.streaks, &f.glows, &f.beams, &f.trails, f.time);
+            self.render_pool().scoped_for_each(pieces.len(), &|k| {
+                let mut g = outs[k].lock().unwrap_or_else(|e| e.into_inner());
+                let (vv, vi) = &mut *g;
+                match pieces[k] {
+                    VfxPiece::Particles(a, b) => vfx.build_billboards_into(a..b, right, up, Some(&planes), vv, vi),
+                    VfxPiece::Streaks(a, b) => {
+                        for &(sa, sb, w, c) in &streaks[a..b] {
+                            crate::vfx::append_streak(vv, vi, sa, sb, w, c, eye);
+                        }
+                    }
+                    VfxPiece::Glows(a, b) => {
+                        for &(p, sz, c) in &glows[a..b] {
+                            crate::vfx::append_glow(vv, vi, p, sz, c, right, up);
+                        }
+                    }
+                    VfxPiece::Beams(a, b) => {
+                        for bd in &beams[a..b] {
+                            crate::vfx::append_fa_beam(
+                                vv,
+                                vi,
+                                bd.a,
+                                bd.b,
+                                &bd.beam,
+                                bd.width_scale,
+                                time,
+                                eye,
+                                bd.tint,
+                            );
+                        }
+                    }
+                    VfxPiece::Trails(a, b) => {
+                        for (tail, head, trail, wscale) in &trails[a..b] {
+                            crate::vfx::append_fa_trail(vv, vi, *tail, *head, trail, *wscale, time, eye);
+                        }
+                    }
+                }
+            });
         }
-        resources.set_vfx(device, &vv, &vi);
+        let outs: Vec<(Vec<crate::vfx::VfxVertex>, Vec<u32>)> =
+            outs.into_iter().map(|m| m.into_inner().unwrap_or_else(|e| e.into_inner())).collect();
+        let segs: Vec<(&[crate::vfx::VfxVertex], &[u32])> =
+            outs.iter().map(|(v, i)| (v.as_slice(), i.as_slice())).collect();
+        resources.set_vfx_segments(device, &segs, Some(self.render_pool()));
         resources.set_shield_instances(device, &f.shields);
 
         if let Some(atlas) = &self.icon_atlas {
@@ -2247,10 +4642,27 @@ impl LivingBattlefield {
                 resources.set_strategic_icons_texture(device, &queue, &atlas.image);
                 f.icons_uploaded = true;
             }
-            let (iv, ii) = build_icon_quads(&f.icons, &camera.view_proj_matrix(), width, height);
+            // Phase 77: overlapping icons of one kind and army stack with a count at far zoom.
+            // Phase 141: FA's native pixel sizes × the whole-pixel UI scale.
+            let mut screen = project_icons(&f.icons, &camera.view_proj_matrix());
+            let k = crate::strategic_icons::pixel_scale(width, height);
+            for s in &mut screen {
+                s.size = [s.size[0] * k, s.size[1] * k];
+            }
+            let (w, h) = (width.max(1) as f32, height.max(1) as f32);
+            let stacked = crate::mesh_lod::declutter_icons(
+                &screen,
+                w,
+                h,
+                crate::mesh_lod::declutter_radius(crate::mesh_lod::lod_distance(camera)),
+            );
+            let digits = atlas.digit_uvs();
+            let (iv, ii) = crate::mesh_lod::icon_quads(&stacked, w, h, digits.as_ref());
             resources.set_hud_strategic_icons(device, &iv, &ii);
         }
 
+        drop(_vfx);
+        let _fow = crate::profiler::scope("render.living.icons_fow");
         let mask = match fow_viewer {
             Some(army) => {
                 let scale = crate::sim::SCALE as f32;
@@ -2258,17 +4670,26 @@ impl LivingBattlefield {
                     .units()
                     .filter(|u| u.alive && world.are_allies(army, u.army))
                     .map(|u| {
-                        (
-                            u.pos.x as f32 / scale,
-                            u.pos.y as f32 / scale,
-                            u.vision_radius as f32 / scale,
-                            u.radar_radius as f32 / scale,
-                        )
+                        let xy = interp.unit_visual(u).xz;
+                        (xy[0], xy[1], u.vision_radius as f32 / scale, u.radar_radius as f32 / scale)
                     })
                     .collect();
                 build_fow_mask(scmap.heightmap_width as f32, scmap.heightmap_height as f32, &circles)
             }
-            None => vec![255u8; 128 * 128 * 4],
+            None => {
+                // Phase 74: no fog: the constant all-visible mask (and its digest) is built once.
+                static CLEAR: std::sync::OnceLock<(Vec<u8>, u64)> = std::sync::OnceLock::new();
+                let (clear, digest) = CLEAR.get_or_init(|| {
+                    let m = vec![255u8; 128 * 128 * 4];
+                    let d = fnv1a_extend(FNV_OFFSET_BASIS, &m);
+                    (m, d)
+                });
+                if f.fow_digest != Some(*digest) {
+                    resources.update_fow_texture(&queue, clear);
+                    f.fow_digest = Some(*digest);
+                }
+                return;
+            }
         };
         let digest = fnv1a_extend(FNV_OFFSET_BASIS, &mask);
         if f.fow_digest != Some(digest) {
@@ -2276,6 +4697,212 @@ impl LivingBattlefield {
             f.fow_digest = Some(digest);
         }
     }
+}
+
+/// Poses a unit: aircraft bank/bob along their flight heading, ships sway, then animated rigs
+/// return a blended clip pose job with turret aim + recoil, which
+/// [`LivingBattlefield::resolve_poses`] samples and patches into the instance's `extra.x`.
+/// `sample_pose = false` marks a unit outside the (conservative) view frustum: render history
+/// still advances, but no pose is sampled or uploaded.
+#[allow(clippy::too_many_arguments)] // frame clock + unit state + instance, all per call
+fn skin_unit(
+    assets: &[UnitRenderAssets],
+    (t, dt, frame_no): (f32, f32, u64),
+    st: &mut UnitVis,
+    u: &crate::skirmish::Unit,
+    body_yaw: f32,
+    mut inst: GpuUnitInstance,
+    sample_pose: bool,
+) -> (GpuUnitInstance, Option<PoseJob>) {
+    use crate::flowfield::NavDomain;
+    use crate::sca::{AimPose, AnimMode};
+
+    // 1. Hull orientation: aircraft bank+pitch, ship rocking+heel, hover tilt, vehicle suspension,
+    // or inherited transport attitude for slung cargo.
+    let mut yaw = body_yaw;
+    let fx_opt = st.asset_idx.and_then(|i| assets.get(i)).map(|a| &a.fx);
+    let motion_kind = fx_opt.map(|fx| fx.motion_kind).unwrap_or(MotionAnimKind::Stationary);
+    let reorient = if st.carried_override_pos.is_some() {
+        if let Some(cy) = st.carried_override_yaw {
+            yaw = cy;
+        }
+        Some((st.carried_override_pitch, st.carried_override_roll))
+    } else {
+        match u.domain {
+            NavDomain::Air => {
+                if st.heading_init {
+                    yaw = st.heading;
+                }
+                Some((st.pitch, st.bank))
+            }
+            NavDomain::Naval => {
+                if st.heading_init {
+                    yaw = st.heading;
+                }
+                Some((st.pitch, st.bank))
+            }
+            _ => match motion_kind {
+                MotionAnimKind::HoverModel => {
+                    if st.heading_init {
+                        yaw = st.heading;
+                    }
+                    Some((st.pitch, st.bank))
+                }
+                // Phase 139: suspension on top of the terrain slope (`ground_*` are 0 off land).
+                MotionAnimKind::TrackedWheeled => {
+                    let (p, r) = (st.pitch + st.ground_pitch, st.bank + st.ground_roll);
+                    (p.abs() > 1e-4 || r.abs() > 1e-4).then_some((p, r))
+                }
+                _ => (st.ground_pitch.abs() > 1e-4 || st.ground_roll.abs() > 1e-4)
+                    .then_some((st.ground_pitch, st.ground_roll)),
+            },
+        }
+    };
+    if let Some((pitch, roll)) = reorient {
+        let pos = [inst.row0[3], inst.row1[3], inst.row2[3]];
+        let s = (inst.row0[0] * inst.row0[0] + inst.row1[0] * inst.row1[0] + inst.row2[0] * inst.row2[0]).sqrt();
+        let (l, up, fw) = ypr_basis(yaw, pitch, roll);
+        inst = GpuUnitInstance::from_basis(pos, l, up, fw, [s; 3], inst.team_color, inst.flags).with_extra(inst.extra);
+    }
+    st.last_inst = Some(inst);
+    st.last_inst_frame = frame_no;
+
+    let Some(asset_idx) = st.asset_idx else {
+        return (inst, None);
+    };
+    let asset = &assets[asset_idx];
+    let Some(rig) = asset.rig.as_ref() else {
+        return (inst, None);
+    };
+    let fx = &asset.fx;
+
+    // 2. Clip crossfade bookkeeping.
+    let mode = rig.mode_for(u.moving && u.carried_by.is_none());
+    if st.mode != Some(mode) {
+        match st.mode {
+            Some(prev) => {
+                st.prev_mode = prev;
+                st.mode_since = t;
+            }
+            None => {
+                st.prev_mode = mode;
+                st.mode_since = f32::NEG_INFINITY;
+            }
+        }
+        st.mode = Some(mode);
+    }
+    let w = crate::sca::crossfade_weight(t - st.mode_since, ANIM_BLEND_SECS);
+
+    // 3. Turret slew toward the held target (relative to the hull), recoil kick, procedural layers.
+    let (ty, tp) = st.aim_target.map(|(yw, p)| (crate::sca::wrap_angle_pi(yw - yaw), p)).unwrap_or((0.0, 0.0));
+    if st.aim_init {
+        st.aim_yaw = crate::sca::slew_angle(st.aim_yaw, ty, fx.yaw_speed * dt);
+        st.aim_pitch = approach(st.aim_pitch, tp, fx.pitch_speed * dt);
+    } else {
+        st.aim_yaw = ty;
+        st.aim_pitch = tp;
+        st.aim_init = true;
+    }
+    let aim = AimPose {
+        yaw: st.aim_yaw,
+        pitch: st.aim_pitch,
+        recoil: crate::sca::recoil_curve(t - st.shot_at, fx.recoil_return_secs),
+    };
+    let nacelle_tilt = if !rig.controls.nacelle_bones.is_empty() {
+        let spd = st.speed();
+        ((spd / 10.0).clamp(0.0, 1.0) * 0.45).clamp(0.0, 0.55)
+    } else {
+        0.0
+    };
+    let proc_pose = crate::sca::ProceduralPose {
+        aim,
+        shot_seq: st.shot_seq,
+        wheel_angle: if rig.controls.wheel_bones.is_empty() { 0.0 } else { st.wheel_angle },
+        spinner_angle: if rig.controls.spinner_bones.is_empty() { 0.0 } else { st.spinner_angle },
+        door_open: if rig.controls.door_bones.is_empty() { 0.0 } else { st.door_open },
+        gear_deploy: if rig.controls.gear_bones.is_empty() { 0.0 } else { st.gear_deploy },
+        nacelle_tilt,
+    };
+    let (work_w, work_t) = (st.work_w, st.work_t);
+    let door_w = if rig.door.is_some() { st.door_open } else { 0.0 };
+    let upgrade_w = if rig.upgrade.is_some() { st.upgrade_w } else { 0.0 };
+    let activate_on = rig.activate.is_some() && upgrade_w <= 1e-3;
+    let water_w = if rig.water.is_some() { st.water_w } else { 0.0 };
+    let gear_clip_on = rig.land.is_some() || rig.takeoff.is_some();
+    let transport_open_w = if rig.transport_open.is_some() { st.transport_open } else { 0.0 };
+    let unpack_w = if rig.weapon_unpack.is_some() { st.unpack_w } else { 0.0 };
+    let fire_elapsed = if let Some(fc) = &rig.fire {
+        let e = t - st.fire_anim_at;
+        if e.is_finite() && e >= 0.0 && e < fc.play_secs() { e } else { -1.0 }
+    } else {
+        -1.0
+    };
+    let reload_elapsed = if let Some(rc) = &rig.reload {
+        let e = t - st.reload_anim_at;
+        if e.is_finite() && e >= 0.0 && e < rc.duration() { e } else { -1.0 }
+    } else {
+        -1.0
+    };
+    let blending = w < 1.0 && st.prev_mode != mode;
+    let has_overlay = work_w > 1e-3
+        || door_w > 1e-3
+        || upgrade_w > 1e-3
+        || activate_on
+        || water_w > 1e-3
+        || gear_clip_on
+        || transport_open_w > 1e-3
+        || unpack_w > 1e-3
+        || fire_elapsed >= 0.0
+        || reload_elapsed >= 0.0;
+    if mode == AnimMode::Rest && !blending && !has_overlay && proc_pose.is_neutral() {
+        return (inst, None);
+    }
+    // Off-screen (culled) units keep their animation state but sample no pose.
+    if !sample_pose {
+        return (inst, None);
+    }
+
+    // 4. Pose = blend(prev clip, clip) -> overlays -> procedural layers -> palette (deferred).
+    let job = PoseJob {
+        asset_idx,
+        mode,
+        prev_mode: st.prev_mode,
+        blending,
+        w,
+        t,
+        phase: unit_anim_phase(u.id),
+        work_w,
+        work_t,
+        door_w,
+        upgrade_w,
+        upgrade_prog: st.upgrade_prog,
+        activate_t: st.activate_t,
+        activate_on,
+        water_w,
+        gear_deploy: st.gear_deploy,
+        gear_clip_on,
+        transport_open_w,
+        unpack_w,
+        fire_elapsed,
+        reload_elapsed,
+        proc_pose,
+    };
+    (inst, Some(job))
+}
+
+fn icon_anchor(
+    atlas: &crate::scene::StrategicIconAtlas,
+    icon_names: &BTreeMap<String, String>,
+    u: &crate::skirmish::Unit,
+    pos: [f32; 3],
+    rgb: [f32; 3],
+    state: crate::strategic_icons::IconState,
+) -> IconAnchor {
+    // Phase 141: FA's texture for the state at its native size, always in the army colour
+    // (the overlay tint keeps the selection rim white and the outline black).
+    let name = icon_names.get(&u.type_id).map(String::as_str).unwrap_or("icon_land1_directfire");
+    let r = atlas.rect(name, state);
+    (pos, r.uv, [rgb[0], rgb[1], rgb[2], 1.0], r.size)
 }
 
 /// CPU-only snapshot warm-up: builds (and discards) the render frame for each of the last
@@ -2302,17 +4929,10 @@ fn normalize3(v: [f32; 3]) -> [f32; 3] {
     if l > 1e-6 { [v[0] / l, v[1] / l, v[2] / l] } else { [0.0, 1.0, 0.0] }
 }
 
-/// Projects world-space icon anchors to NDC quads (`px` pixels wide) for the HUD pass.
-fn build_icon_quads(
-    icons: &[([f32; 3], [f32; 4], [f32; 4], f32)],
-    vp: &[[f32; 4]; 4],
-    width: u32,
-    height: u32,
-) -> (Vec<crate::viewer::HudVertex>, Vec<u32>) {
-    let mut v = Vec::with_capacity(icons.len() * 4);
-    let mut idx = Vec::with_capacity(icons.len() * 6);
-    let (w, h) = (width.max(1) as f32, height.max(1) as f32);
-    for &(p, uv, color, px) in icons {
+/// Projects world-space icon anchors to screen icons (NDC centres; off-screen ones dropped).
+fn project_icons(icons: &[IconAnchor], vp: &[[f32; 4]; 4]) -> Vec<crate::mesh_lod::ScreenIcon> {
+    let mut out = Vec::with_capacity(icons.len());
+    for &(p, uv, color, size) in icons {
         let cx = vp[0][0] * p[0] + vp[1][0] * p[1] + vp[2][0] * p[2] + vp[3][0];
         let cy = vp[0][1] * p[0] + vp[1][1] * p[1] + vp[2][1] * p[2] + vp[3][1];
         let cw = vp[0][3] * p[0] + vp[1][3] * p[1] + vp[2][3] * p[2] + vp[3][3];
@@ -2323,24 +4943,693 @@ fn build_icon_quads(
         if nx.abs() > 1.1 || ny.abs() > 1.1 {
             continue;
         }
-        let hx = px / w;
-        let hy = px / h;
-        let base = v.len() as u32;
-        for (dx, dy, u, vv) in [
-            (-hx, hy, uv[0], uv[1]),
-            (hx, hy, uv[2], uv[1]),
-            (hx, -hy, uv[2], uv[3]),
-            (-hx, -hy, uv[0], uv[3]),
-        ] {
-            v.push(crate::viewer::HudVertex {
-                pos: [nx + dx, ny + dy],
-                uv: [u, vv],
-                color,
-            });
-        }
-        idx.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+        out.push(crate::mesh_lod::ScreenIcon { ndc: [nx, ny], uv, color, size, count: 1 });
     }
-    (v, idx)
+    out
+}
+
+/// Projects world-space icon anchors to NDC quads (`px` pixels wide) for the HUD pass.
+#[cfg(test)]
+fn build_icon_quads(
+    icons: &[IconAnchor],
+    vp: &[[f32; 4]; 4],
+    width: u32,
+    height: u32,
+) -> (Vec<crate::viewer::HudVertex>, Vec<u32>) {
+    crate::mesh_lod::icon_quads(&project_icons(icons, vp), width as f32, height as f32, None)
+}
+
+// ---------------------------------------------------------------------------
+// Phase 61: `farust anim --coverage` roster audit & showcase snapshot suite
+// ---------------------------------------------------------------------------
+
+/// Per-unit animation audit produced by [`compute_anim_coverage`].
+#[derive(Debug, Clone)]
+pub struct UnitAnimAudit {
+    pub id: String,
+    pub faction: String,
+    pub tier: u8,
+    pub is_mobile: bool,
+    pub is_air: bool,
+    pub is_factory: bool,
+    pub is_builder: bool,
+    pub is_transport: bool,
+    pub has_weapons: bool,
+    pub motion_kind: MotionAnimKind,
+    pub has_idle: bool,
+    pub has_death: bool,
+    pub has_work: bool,
+    pub has_door: bool,
+    pub has_procedural_doors: bool,
+    pub has_upgrade: bool,
+    pub has_activate: bool,
+    pub has_fire_clip: bool,
+    pub has_unpack_clip: bool,
+    pub has_reload_clip: bool,
+    pub has_turret: bool,
+    pub has_recoil: bool,
+    pub has_muzzle_bones: bool,
+    pub has_build_bones: bool,
+    pub has_gear_anim: bool,
+    pub has_transport_open: bool,
+    pub has_transport_attach: bool,
+    pub has_water_clip: bool,
+    pub has_wheels: bool,
+    pub has_spinners: bool,
+}
+
+impl UnitAnimAudit {
+    /// True when a mobile unit has a working move animation or flight/naval/hover/vehicle model.
+    pub fn has_move_or_flight(&self) -> bool {
+        self.motion_kind.has_move_or_flight()
+    }
+}
+
+/// Summary report returned by [`compute_anim_coverage`].
+#[derive(Debug, Clone, Default)]
+pub struct AnimCoverageReport {
+    pub units: Vec<UnitAnimAudit>,
+}
+
+impl AnimCoverageReport {
+    pub fn mobile_total(&self) -> usize {
+        self.units.iter().filter(|u| u.is_mobile).count()
+    }
+
+    pub fn mobile_covered(&self) -> usize {
+        self.units.iter().filter(|u| u.is_mobile && u.has_move_or_flight()).count()
+    }
+
+    pub fn mobile_pct(&self) -> f64 {
+        let tot = self.mobile_total();
+        if tot == 0 { 100.0 } else { self.mobile_covered() as f64 * 100.0 / tot as f64 }
+    }
+
+    pub fn roster_total(&self) -> usize {
+        self.units.len()
+    }
+
+    /// Units that either have a working move/flight model (mobile) or active construction/structure
+    /// animation (stationary structures all rise with build progress + wreck settle, plus any
+    /// turret/door/work/activate/upgrade/death clips).
+    pub fn roster_animated(&self) -> usize {
+        self.units.iter().filter(|u| if u.is_mobile { u.has_move_or_flight() } else { true }).count()
+    }
+}
+
+/// Audits animation coverage across every playable unit of the FA roster using the exact same
+/// [`build_unit_rig_and_fx`] pipeline used by [`LivingBattlefield::load`].
+pub fn compute_anim_coverage(game_dir: &Path) -> Result<AnimCoverageReport, String> {
+    use crate::flowfield::NavDomain;
+    let catalog = crate::skirmish::Catalog::load(game_dir)?;
+    let units_scd = crate::scd::gamedata_dir(game_dir).join("units.scd");
+
+    let mut playable_ids: Vec<(String, String, u8)> = Vec::new();
+    for (id, entry) in &catalog.roster.entries {
+        if entry.status != crate::roster::Status::Playable {
+            continue;
+        }
+        let fac = entry
+            .faction
+            .and_then(|fi| crate::roster::FACTION_CATS.get(fi).map(|(k, _)| (*k).to_string()))
+            .unwrap_or_else(|| "-".to_string());
+        playable_ids.push((id.clone(), fac, entry.tier));
+    }
+    playable_ids.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let mut wanted = BTreeSet::new();
+    let mut unit_dirs = BTreeSet::new();
+    for (id, _, _) in &playable_ids {
+        let l = id.to_ascii_lowercase();
+        unit_dirs.insert(format!("units/{l}/"));
+        wanted.insert(format!("units/{l}/{l}_unit.bp"));
+        wanted.insert(format!("units/{l}/{l}_lod0.scm"));
+        wanted.insert(format!("units/{l}/{l}_lod1.scm"));
+    }
+    let files: BTreeMap<String, Vec<u8>> = crate::scd::read_scd_matching(&units_scd, |n| wanted.contains(&lc_norm(n)))
+        .map_err(|e| format!("{}: {e}", units_scd.display()))?
+        .into_iter()
+        .map(|(k, b)| (lc_norm(&k), b))
+        .collect();
+    let file = |id: &str, suffix: &str| {
+        let l = id.to_ascii_lowercase();
+        files.get(&format!("units/{l}/{l}{suffix}"))
+    };
+
+    let threads = crate::jobs::default_thread_count();
+    let infos: Vec<Option<crate::scene::UnitDisplayInfo>> = par_map_ordered(&playable_ids, threads, |_, (id, _, _)| {
+        let bytes = file(id, "_unit.bp")?;
+        let bp = crate::blueprint::parse_blueprint(&String::from_utf8_lossy(bytes)).ok()?;
+        Some(crate::scene::parse_unit_display_info(&bp))
+    });
+
+    let mut anim_paths = BTreeSet::new();
+    for info in infos.iter().flatten() {
+        collect_display_anim_paths(info, &mut anim_paths);
+    }
+    let anim_raw: Vec<(String, Vec<u8>)> = crate::scd::read_scd_matching(&units_scd, |n| {
+        let ln = lc_norm(n);
+        if anim_paths.contains(&ln) {
+            return true;
+        }
+        if !ln.ends_with(".sca") {
+            return false;
+        }
+        if let Some((dir, base)) = ln.rsplit_once('/') {
+            let prefix = format!("{dir}/");
+            if unit_dirs.contains(&prefix) {
+                return [
+                    "_afire",
+                    "_attack",
+                    "_abuild",
+                    "_aopen",
+                    "_aplatform",
+                    "_aactivate",
+                    "_apump",
+                    "_atakeoff",
+                    "_aland",
+                    "_areload",
+                    "_aload",
+                    "_aupgrade",
+                    "_awheels",
+                    "_aswim",
+                    "_aconstruct",
+                    "_aunfold",
+                    "_aidle",
+                    "_aloop",
+                ]
+                .iter()
+                .any(|pat| base.contains(pat));
+            }
+        }
+        false
+    })
+    .unwrap_or_default();
+
+    let mut folder_scas: HashMap<String, Vec<String>> = HashMap::new();
+    for (k, _) in &anim_raw {
+        let ln = lc_norm(k);
+        if let Some((dir, _)) = ln.rsplit_once('/') {
+            folder_scas.entry(dir.to_string()).or_default().push(ln);
+        }
+    }
+    for list in folder_scas.values_mut() {
+        list.sort();
+    }
+    let anims: BTreeMap<String, crate::sca::ScaAnimation> = par_map_ordered(&anim_raw, threads, |_, (k, b)| {
+        crate::sca::ScaAnimation::parse(b).ok().map(|a| (lc_norm(k), a))
+    })
+    .into_iter()
+    .flatten()
+    .collect();
+
+    let no_proj = |_: &Option<String>| -> Option<String> { None };
+    let units: Vec<UnitAnimAudit> = par_map_ordered(&playable_ids, threads, |i, (id, fac, tier)| {
+        let utype = catalog.types.get(id)?;
+        let scm = [("_lod0.scm", true), ("_lod1.scm", false)].into_iter().find_map(|(suf, _)| {
+            let m = ScmMesh::parse(file(id, suf)?).ok()?;
+            (!m.vertices.is_empty() && !m.indices.is_empty() && m.bounds.is_some()).then_some(m)
+        });
+        let dir_key = format!("units/{}", id.to_ascii_lowercase());
+        let fscas = folder_scas.get(&dir_key).map(Vec::as_slice).unwrap_or(&[]);
+        let (rig, fx) = match scm {
+            Some(ref m) => {
+                let b = m.bounds.unwrap();
+                let target_span = (utype.size[0].max(utype.size[2]) as f32 / crate::sim::SCALE as f32).max(1.6);
+                let (off, sc) = normalization_for_bounds(b.min, b.max, target_span);
+                let span_raw = (b.max[0] - b.min[0]).abs().max((b.max[2] - b.min[2]).abs());
+                let (rig, fx, _) =
+                    build_unit_rig_and_fx(utype, m, off, sc, span_raw, infos[i].as_ref(), &anims, fscas, &no_proj);
+                (Some(rig), fx)
+            }
+            None => (None, UnitFxInfo::default()),
+        };
+        let is_mobile = !utype.role.is_structure();
+        let is_air = utype.domain == NavDomain::Air;
+        let has_weapons = !utype.weapons.is_empty();
+        Some(UnitAnimAudit {
+            id: id.clone(),
+            faction: fac.clone(),
+            tier: *tier,
+            is_mobile,
+            is_air,
+            is_factory: fx.is_factory,
+            is_builder: fx.is_builder,
+            is_transport: fx.is_transport,
+            has_weapons,
+            motion_kind: fx.motion_kind,
+            has_idle: rig.as_ref().is_some_and(|r| r.idle.is_some()),
+            has_death: rig.as_ref().is_some_and(|r| !r.death.is_empty()),
+            has_work: rig.as_ref().is_some_and(|r| r.work.is_some()),
+            has_door: rig.as_ref().is_some_and(|r| r.door.is_some() || !r.controls.door_bones.is_empty()),
+            has_procedural_doors: rig.as_ref().is_some_and(|r| r.door.is_none() && !r.controls.door_bones.is_empty()),
+            has_upgrade: rig.as_ref().is_some_and(|r| r.upgrade.is_some()),
+            has_activate: rig.as_ref().is_some_and(|r| r.activate.is_some()),
+            has_fire_clip: rig.as_ref().is_some_and(|r| r.fire.is_some()),
+            has_unpack_clip: rig.as_ref().is_some_and(|r| r.weapon_unpack.is_some()),
+            has_reload_clip: rig.as_ref().is_some_and(|r| r.reload.is_some()),
+            has_turret: rig.as_ref().is_some_and(|r| r.has_turret()),
+            has_recoil: rig.as_ref().is_some_and(|r| !r.controls.recoil_bones.is_empty()),
+            has_muzzle_bones: rig.as_ref().is_some_and(|r| !r.controls.muzzle_bones.is_empty()),
+            has_build_bones: rig.as_ref().is_some_and(|r| !r.controls.build_effect_bones.is_empty()),
+            has_gear_anim: rig
+                .as_ref()
+                .is_some_and(|r| r.land.is_some() || r.takeoff.is_some() || !r.controls.gear_bones.is_empty()),
+            has_transport_open: rig.as_ref().is_some_and(|r| r.transport_open.is_some()),
+            has_transport_attach: rig.as_ref().is_some_and(|r| !r.controls.transport_attach_bones.is_empty()),
+            has_water_clip: rig.as_ref().is_some_and(|r| r.water.is_some()),
+            has_wheels: rig.as_ref().is_some_and(|r| !r.controls.wheel_bones.is_empty()),
+            has_spinners: rig.as_ref().is_some_and(|r| !r.controls.spinner_bones.is_empty()),
+        })
+    })
+    .into_iter()
+    .flatten()
+    .collect();
+
+    Ok(AnimCoverageReport { units })
+}
+
+/// CLI handler for `farust anim --coverage [GAME_DIR] [--faction F] [--missing] [--json]`.
+pub fn cmd_anim_coverage(args: &[String]) -> Result<(), String> {
+    let flag_val = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
+    let only_fac = flag_val("--faction").map(|s| s.to_ascii_lowercase());
+    let show_missing = args.iter().any(|a| a == "--missing");
+    let json = args.iter().any(|a| a == "--json");
+    let game_dir = args
+        .iter()
+        .enumerate()
+        .skip(2)
+        .find(|&(i, a)| {
+            !a.starts_with("--")
+                && !a.eq_ignore_ascii_case("coverage")
+                && args.get(i.saturating_sub(1)).map(String::as_str) != Some("--faction")
+        })
+        .map(|(_, a)| std::path::PathBuf::from(a))
+        .unwrap_or_else(crate::scd::default_game_dir);
+
+    let full = compute_anim_coverage(&game_dir)?;
+    let units: Vec<UnitAnimAudit> = full
+        .units
+        .into_iter()
+        .filter(|u| only_fac.as_ref().is_none_or(|f| u.faction.starts_with(f.as_str())))
+        .collect();
+    let rep = AnimCoverageReport { units };
+
+    let mob_tot = rep.mobile_total();
+    let mob_cov = rep.mobile_covered();
+    let mob_pct = rep.mobile_pct();
+    let tot = rep.roster_total();
+    let struct_tot = tot - mob_tot;
+
+    let count = |f: fn(&UnitAnimAudit) -> bool| rep.units.iter().filter(|u| f(u)).count();
+    let walk_n = count(|u| u.motion_kind == MotionAnimKind::WalkClip);
+    let flight_n = count(|u| u.motion_kind == MotionAnimKind::FlightModel);
+    let naval_n = count(|u| u.motion_kind == MotionAnimKind::NavalModel);
+    let hover_n = count(|u| u.motion_kind == MotionAnimKind::HoverModel);
+    let veh_n = count(|u| u.motion_kind == MotionAnimKind::TrackedWheeled);
+    let none_mob_n = count(|u| u.is_mobile && u.motion_kind == MotionAnimKind::None);
+
+    let armed_n = count(|u| u.has_weapons);
+    let muzzle_n = count(|u| u.has_weapons && u.has_muzzle_bones);
+    let turret_n = count(|u| u.has_weapons && u.has_turret);
+    let recoil_n = count(|u| u.has_weapons && u.has_recoil);
+    let fire_n = count(|u| u.has_fire_clip);
+    let unpack_n = count(|u| u.has_unpack_clip);
+    let reload_n = count(|u| u.has_reload_clip);
+
+    let builder_fac_n = count(|u| u.is_builder || u.is_factory);
+    let build_bones_n = count(|u| (u.is_builder || u.is_factory) && u.has_build_bones);
+    let fac_n = count(|u| u.is_factory);
+    let fac_door_n = count(|u| u.is_factory && u.has_door);
+    let fac_proc_door_n = count(|u| u.is_factory && u.has_procedural_doors);
+    let fac_work_n = count(|u| u.is_factory && u.has_work);
+    let upgrade_n = count(|u| u.has_upgrade);
+    let activate_n = count(|u| u.has_activate);
+    let spinner_n = count(|u| u.has_spinners);
+    let wheel_n = count(|u| u.has_wheels);
+    let death_n = count(|u| u.has_death);
+    let air_n = count(|u| u.is_air);
+    let air_gear_clip_n = count(|u| u.is_air && u.has_gear_anim);
+    let trans_n = count(|u| u.is_transport);
+    let trans_open_n = count(|u| u.is_transport && u.has_transport_open);
+    let trans_attach_n = count(|u| u.is_transport && u.has_transport_attach);
+    let water_n = count(|u| u.has_water_clip);
+    let idle_n = count(|u| u.has_idle);
+    let overall_pct = if tot == 0 { 100.0 } else { rep.roster_animated() as f64 * 100.0 / tot as f64 };
+
+    if json {
+        println!(
+            "{{\"roster_total\":{tot},\"mobile_total\":{mob_tot},\"mobile_covered\":{mob_cov},\"mobile_pct\":{mob_pct:.2},\"structures\":{struct_tot},\"overall_pct\":{overall_pct:.2},\"motion\":{{\"walk_clip\":{walk_n},\"flight_model\":{flight_n},\"naval_model\":{naval_n},\"hover_model\":{hover_n},\"tracked_wheeled\":{veh_n},\"wheel_bones\":{wheel_n},\"missing\":{none_mob_n}}},\"weapons\":{{\"armed\":{armed_n},\"muzzle_bones\":{muzzle_n},\"turret\":{turret_n},\"recoil\":{recoil_n},\"fire_clip\":{fire_n},\"unpack_clip\":{unpack_n},\"reload_clip\":{reload_n}}},\"construction\":{{\"builders_and_factories\":{builder_fac_n},\"build_effect_bones\":{build_bones_n},\"factories\":{fac_n},\"factory_doors\":{fac_door_n},\"factory_procedural_doors\":{fac_proc_door_n},\"factory_work_clips\":{fac_work_n},\"upgrade_clips\":{upgrade_n},\"activate_clips\":{activate_n}}},\"air_and_transport\":{{\"aircraft\":{air_n},\"takeoff_landing\":{flight_n},\"landing_gear\":{air_gear_clip_n},\"transports\":{trans_n},\"transport_open_clips\":{trans_open_n},\"transport_attach_bones\":{trans_attach_n}}},\"death_clips\":{death_n},\"wreck_settle\":{tot},\"spinners\":{spinner_n},\"water_clips\":{water_n},\"idle_clips\":{idle_n}}}"
+        );
+        return Ok(());
+    }
+
+    println!("anim coverage: {tot} playable roster units ({mob_tot} mobile, {struct_tot} structures)");
+    println!(
+        "  move / flight model (mobile): {mob_cov}/{mob_tot} ({mob_pct:.1}%) | roster overall: {}/{tot} ({overall_pct:.1}%)",
+        rep.roster_animated()
+    );
+    println!(
+        "    walk_clip={walk_n}  flight_model={flight_n}  naval_model={naval_n}  hover_model={hover_n}  tracked_wheeled={veh_n} (wheels={wheel_n})  missing={none_mob_n}"
+    );
+    println!(
+        "  construction & structures: rise+nano-seam={tot}/{tot}  build_effect_bones={build_bones_n}/{builder_fac_n}  factory_doors={fac_door_n}/{fac_n} (clip={} proc={fac_proc_door_n})  factory_work={fac_work_n}/{fac_n}  upgrade={upgrade_n}  activate={activate_n}  spinners={spinner_n}",
+        fac_door_n.saturating_sub(fac_proc_door_n)
+    );
+    println!(
+        "  weapons: muzzle_bones={muzzle_n}/{armed_n}  turret_aim={turret_n}/{armed_n}  recoil={recoil_n}/{armed_n}  fire_clip={fire_n}  unpack_clip={unpack_n}  reload_clip={reload_n}"
+    );
+    println!(
+        "  air / transports / naval / death: takeoff+landing={flight_n}/{air_n}  landing_gear(clip/bones)={air_gear_clip_n}/{air_n}  transports_attach={trans_attach_n}/{trans_n} (open_clips={trans_open_n})  naval_rocking={naval_n}/{naval_n}  water_clips={water_n}  idle_clips={idle_n}  death_clips={death_n}  wreck_settle={tot}/{tot}"
+    );
+
+    // Per-faction table.
+    println!("  per-faction mobile move/flight coverage:");
+    for &(fkey, _) in &crate::roster::FACTION_CATS {
+        if only_fac.as_ref().is_some_and(|f| !fkey.starts_with(f.as_str())) {
+            continue;
+        }
+        let fm: Vec<&UnitAnimAudit> = rep.units.iter().filter(|u| u.faction == fkey && u.is_mobile).collect();
+        let fc = fm.iter().filter(|u| u.has_move_or_flight()).count();
+        let ft = rep.units.iter().filter(|u| u.faction == fkey).count();
+        let fp = if fm.is_empty() { 100.0 } else { fc as f64 * 100.0 / fm.len() as f64 };
+        println!("    {fkey:<10} mobile {fc:>2}/{:<2} ({fp:5.1}%) | total roster {ft:>3}", fm.len());
+    }
+
+    if show_missing {
+        let missing_mob: Vec<&UnitAnimAudit> =
+            rep.units.iter().filter(|u| u.is_mobile && !u.has_move_or_flight()).collect();
+        if missing_mob.is_empty() {
+            println!("  missing mobile move/flight: none");
+        } else {
+            println!("  missing mobile move/flight ({}):", missing_mob.len());
+            for u in missing_mob {
+                println!("    {:<8} {:<9} T{}", u.id, u.faction, u.tier);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Renders the Phase 61 offscreen showcase snapshot set (`construction.png`, `firing.png`,
+/// `banking.png`) on `map_name` using the existing GPU skirmish snapshot renderer.
+pub fn cmd_anim_snapshots(
+    game_dir: &Path,
+    map_name: &str,
+    out_dir: &Path,
+    width: u32,
+    height: u32,
+) -> Result<(), String> {
+    use crate::sim::{SCALE, TICK_HZ};
+    use crate::skirmish::{Catalog, Command, GameOptions, MapContext, Skirmish, VictoryCondition};
+    std::fs::create_dir_all(out_dir).map_err(|e| format!("create {}: {e}", out_dir.display()))?;
+
+    let mut base_cat = Catalog::load(game_dir)?;
+    if let Some(t) = base_cat.types.get_mut("UEL0001") {
+        t.storage_mass = 5_000_000 * SCALE;
+        t.storage_energy = 50_000_000 * SCALE;
+        t.mass_per_tick = 10_000 * SCALE / TICK_HZ as i64;
+        t.energy_per_tick = 100_000 * SCALE / TICK_HZ as i64;
+    }
+    let map = MapContext::load(game_dir, map_name)?;
+    let meshes = crate::play::UnitMeshCache::load(Some(game_dir), &base_cat);
+    let aspect = width as f32 / height.max(1) as f32;
+    let scale_f = SCALE as f32;
+
+    let make_sandbox = || -> Result<(Skirmish, (i64, i64)), String> {
+        let w = Skirmish::on_map(base_cat.clone(), &map, &[(0, 0), (1, 1)], 1)?
+            .with_options(GameOptions { victory: VictoryCondition::Sandbox, ..Default::default() });
+        let s = w.armies()[0].start;
+        // Find a flat, open dry patch near Army 0's start.
+        let mut center = s;
+        for ring in 0..16i64 {
+            let mut found = None;
+            for (dx, dz) in [(1, 0), (0, 1), (-1, 0), (0, -1), (1, 1), (-1, 1), (1, -1), (-1, -1)] {
+                let cx = s.0 + dx * ring * 6 * SCALE;
+                let cz = s.1 + dz * ring * 6 * SCALE;
+                let fx = cx as f32 / scale_f;
+                let fz = cz as f32 / scale_f;
+                let h = crate::scene::sample_scmap_height(&map.scmap, fx, fz);
+                if (!map.scmap.water.has_water || h > map.scmap.water.elevation + 0.8)
+                    && w.site_is_free("UEB0101", cx, cz)
+                {
+                    found = Some((cx, cz));
+                    break;
+                }
+            }
+            if let Some(p) = found {
+                center = p;
+                break;
+            }
+        }
+        Ok((w, center))
+    };
+
+    // 1. Construction snapshot: ACU + engineers raising T1 structures with build beams + active factory.
+    {
+        let (mut w, c) = make_sandbox()?;
+        let acu = w.commander_of(0).map(|u| u.id);
+        let acu_pos = w.commander_of(0).map(|u| (u.pos.x, u.pos.y)).unwrap_or(c);
+        // Place construction cluster right next to the ACU so build beams start immediately!
+        let site_fac = (acu_pos.0 + 7 * SCALE, acu_pos.1 + SCALE);
+        let site_pgen = (acu_pos.0 - 6 * SCALE, acu_pos.1 + 5 * SCALE);
+        let e1 = w.spawn_unit(0, "UEL0105", (site_pgen.0 + 3 * SCALE, site_pgen.1 + 3 * SCALE));
+        let e2 = w.spawn_unit(0, "UEL0105", (acu_pos.0 + 3 * SCALE, acu_pos.1 + 5 * SCALE));
+        let e3 = w.spawn_unit(0, "UEL0105", (acu_pos.0 - 5 * SCALE, acu_pos.1 - 3 * SCALE));
+        let fac = w.spawn_unit(0, "UEB0101", (acu_pos.0 - 9 * SCALE, acu_pos.1 - 6 * SCALE));
+        if let Some(id) = acu {
+            w.issue(
+                0,
+                Command::Build { builder: id, unit_type: "UEB0102".into(), x: site_fac.0, y: site_fac.1, queue: false },
+            );
+        }
+        if let Some(id) = e1 {
+            w.issue(
+                0,
+                Command::Build {
+                    builder: id,
+                    unit_type: "UEB1101".into(),
+                    x: site_pgen.0,
+                    y: site_pgen.1,
+                    queue: false,
+                },
+            );
+        }
+        if let (Some(id), Some(aid)) = (e2, acu) {
+            w.issue(0, Command::Assist { units: vec![id], target: aid, queue: false });
+        }
+        if let (Some(id), Some(fid)) = (e3, fac) {
+            w.issue(0, Command::Assist { units: vec![id], target: fid, queue: false });
+        }
+        if let Some(fid) = fac {
+            w.issue(0, Command::Produce { factory: fid, unit_type: "UEL0201".into(), count: 3 });
+        }
+        let mut session = crate::play::PlaySession::new(w, 0, true, 1);
+        session.fog_of_war = false;
+        let fx = acu_pos.0 as f32 / scale_f;
+        let fz = acu_pos.1 as f32 / scale_f;
+        let fy = crate::play::sample_terrain_y(&map.scmap, fx, fz);
+        let mut cam = OrbitCamera::for_map(map.scmap.map_width, map.scmap.map_height, fy, aspect);
+        cam.target = [fx, fy + 1.5, fz];
+        cam.distance = 27.0;
+        cam.yaw = 0.55;
+        cam.pitch = 0.42;
+        let m_fresh = meshes.clone();
+        for _ in 0..90 {
+            session.interp.borrow_mut().capture_before_step(&session.world);
+            session.world.step();
+            let _ = crate::play::build_skirmish_render_frame(&session, &map.scmap, &m_fresh, &cam);
+            let active_builds = session
+                .world
+                .units()
+                .filter_map(|u| u.build.as_ref().map(|b| b.progress_permille()))
+                .filter(|p| (250..=800).contains(p))
+                .count();
+            if session.world.tick() >= 25 && active_builds >= 2 {
+                break;
+            }
+        }
+        let out = out_dir.join("construction.png");
+        let gpu = crate::play::render_skirmish_snapshot(
+            Some(game_dir),
+            &session,
+            &map,
+            &m_fresh,
+            width,
+            height,
+            &out,
+            Some(cam),
+        )?;
+        println!("snapshot [construction]: {} ({width}x{height}, {gpu}, tick={})", out.display(), session.world.tick());
+    }
+
+    // 2. Firing snapshot: tanks, Ravager (AnimationFire) & unpacked artillery firing with muzzle flashes, recoil & beams.
+    {
+        let (mut w, c) = make_sandbox()?;
+        let mut uef_units = Vec::new();
+        for (tid, dx, dz) in
+            [("UEL0202", -8, -4), ("UEL0202", -8, 0), ("UEL0201", -7, 4), ("XEB2306", -10, -1), ("UEL0304", -12, 3)]
+        {
+            if let Some(id) = w.spawn_unit(0, tid, (c.0 + dx * SCALE, c.1 + dz * SCALE)) {
+                uef_units.push(id);
+            }
+        }
+        let mut cyb_units = Vec::new();
+        for (tid, dx, dz) in
+            [("URL0202", 7, -3), ("URL0202", 7, 1), ("URL0303", 8, 4), ("URL0107", 6, -5), ("URL0202", 9, -1)]
+        {
+            if let Some(id) = w.spawn_unit(1, tid, (c.0 + dx * SCALE, c.1 + dz * SCALE)) {
+                cyb_units.push(id);
+            }
+        }
+        if let Some(&tgt) = cyb_units.first() {
+            w.issue(0, Command::Attack { units: uef_units.clone(), target: tgt, queue: false });
+        }
+        if let Some(&tgt) = uef_units.first() {
+            w.issue(1, Command::Attack { units: cyb_units.clone(), target: tgt, queue: false });
+        }
+        let mut session = crate::play::PlaySession::new(w, 0, true, 1);
+        session.fog_of_war = false;
+        let fx = c.0 as f32 / scale_f;
+        let fz = c.1 as f32 / scale_f;
+        let fy = crate::play::sample_terrain_y(&map.scmap, fx, fz);
+        let mut cam = OrbitCamera::for_map(map.scmap.map_width, map.scmap.map_height, fy, aspect);
+        cam.target = [fx - 1.0, fy + 1.2, fz];
+        cam.distance = 28.0;
+        cam.yaw = 0.42;
+        cam.pitch = 0.36;
+        let m_fresh = meshes.clone();
+        for _ in 0..90 {
+            session.interp.borrow_mut().capture_before_step(&session.world);
+            session.world.step();
+            let _ = crate::play::build_skirmish_render_frame(&session, &map.scmap, &m_fresh, &cam);
+            let now_t = session.world.tick();
+            let firing_now = session
+                .world
+                .units()
+                .filter(|u| u.last_shot.is_some_and(|(_, st)| now_t.saturating_sub(st) <= 1))
+                .count();
+            if now_t >= 20 && firing_now >= 3 {
+                break;
+            }
+        }
+        let out = out_dir.join("firing.png");
+        let gpu = crate::play::render_skirmish_snapshot(
+            Some(game_dir),
+            &session,
+            &map,
+            &m_fresh,
+            width,
+            height,
+            &out,
+            Some(cam),
+        )?;
+        println!("snapshot [firing]: {} ({width}x{height}, {gpu}, tick={})", out.display(), session.world.tick());
+    }
+
+    // 3. Banking snapshot: turning fighter/bomber squadron + slung transport cargo + air staging platform.
+    {
+        let (mut w, c) = make_sandbox()?;
+        let mut air = Vec::new();
+        for (tid, dx, dz) in [
+            ("UEA0102", -6, -3),
+            ("UEA0102", -4, 0),
+            ("UEA0102", -6, 3),
+            ("UEA0103", -8, -1),
+            ("UEA0303", -8, 2),
+            ("UEA0203", -3, 3),
+        ] {
+            if let Some(id) = w.spawn_unit(0, tid, (c.0 + dx * SCALE, c.1 + dz * SCALE)) {
+                air.push(id);
+            }
+        }
+        let tr = w.spawn_unit(0, "UEA0104", (c.0 - 2 * SCALE, c.1 - 4 * SCALE));
+        let p1 = w.spawn_unit(0, "UEL0201", (c.0 - 2 * SCALE, c.1 - 4 * SCALE));
+        let p2 = w.spawn_unit(0, "UEL0201", (c.0 - SCALE, c.1 - 4 * SCALE));
+        let _pad = w.spawn_unit(0, "UEB5202", (c.0 + 6 * SCALE, c.1 + 5 * SCALE));
+        if let Some(tid) = tr {
+            let passengers: Vec<u32> = [p1, p2].into_iter().flatten().collect();
+            if !passengers.is_empty() {
+                w.issue(0, Command::Load { units: passengers, transport: tid, queue: false });
+            }
+        }
+        // First fly +X so contrails and headings establish, then whip sharply perpendicular for peak bank.
+        w.issue(0, Command::Move { units: air.clone(), x: c.0 + 30 * SCALE, y: c.1, queue: false });
+        let mut session = crate::play::PlaySession::new(w, 0, true, 1);
+        session.fog_of_war = false;
+        let fx = c.0 as f32 / scale_f;
+        let fz = c.1 as f32 / scale_f;
+        let fy = crate::play::sample_terrain_y(&map.scmap, fx, fz);
+        let mut cam = OrbitCamera::for_map(map.scmap.map_width, map.scmap.map_height, fy, aspect);
+        cam.target = [fx - 3.0, fy + 10.0, fz];
+        cam.distance = 20.0;
+        cam.yaw = 0.75;
+        cam.pitch = 0.24;
+        let m_fresh = meshes.clone();
+        for step in 0..40 {
+            if step == 8
+                && let Some(tid) = tr
+            {
+                // Transport flies right alongside the squadron with slung cargo!
+                session.world.issue(
+                    0,
+                    Command::Move { units: vec![tid], x: c.0 + 20 * SCALE, y: c.1 - 2 * SCALE, queue: false },
+                );
+            }
+            if step == 18 {
+                // Sharp 110-degree bank turn mid-flight!
+                session.world.issue(
+                    0,
+                    Command::Move { units: air.clone(), x: c.0 - 15 * SCALE, y: c.1 - 35 * SCALE, queue: false },
+                );
+                if let Some(tid) = tr {
+                    session.world.issue(
+                        0,
+                        Command::Move { units: vec![tid], x: c.0 - 15 * SCALE, y: c.1 - 35 * SCALE, queue: false },
+                    );
+                }
+            }
+            session.interp.borrow_mut().capture_before_step(&session.world);
+            session.world.step();
+            let _ = crate::play::build_skirmish_render_frame(&session, &map.scmap, &m_fresh, &cam);
+            if step == 23 {
+                let mut sum = [0.0f32; 3];
+                let mut n = 0.0f32;
+                let interp = session.interp.borrow();
+                for &aid in &air {
+                    if let Some(u) = session.world.unit(aid) {
+                        let uvis = interp.unit_visual(u);
+                        let (ux, uz) = (uvis.xz[0], uvis.xz[1]);
+                        let (lift, _, _) =
+                            m_fresh.living.unit_render_pose_override(u, uvis, m_fresh.living.frame_time());
+                        sum[0] += ux;
+                        sum[1] += crate::play::sample_terrain_y(&map.scmap, ux, uz) + lift;
+                        sum[2] += uz;
+                        n += 1.0;
+                    }
+                }
+                drop(interp);
+                if n > 0.0 {
+                    cam.target = [sum[0] / n, sum[1] / n, sum[2] / n];
+                }
+                break;
+            }
+        }
+        let out = out_dir.join("banking.png");
+        let gpu = crate::play::render_skirmish_snapshot(
+            Some(game_dir),
+            &session,
+            &map,
+            &m_fresh,
+            width,
+            height,
+            &out,
+            Some(cam),
+        )?;
+        println!("snapshot [banking]: {} ({width}x{height}, {gpu}, tick={})", out.display(), session.world.tick());
+    }
+
+    Ok(())
 }
 
 #[cfg(test)]
@@ -2361,12 +5650,7 @@ mod tests {
 
     #[test]
     fn test_deterministic_parallel_vs_single_thread_512_units() {
-        let view_proj = [
-            [0.5, 0.0, 0.0, 0.0],
-            [0.0, 0.5, 0.0, 0.0],
-            [0.0, 0.0, 0.2, 1.0],
-            [0.0, 0.0, 10.0, 50.0],
-        ];
+        let view_proj = [[0.5, 0.0, 0.0, 0.0], [0.0, 0.5, 0.0, 0.0], [0.0, 0.0, 0.2, 1.0], [0.0, 0.0, 10.0, 50.0]];
         let camera_eye = [0.0, 20.0, -50.0];
 
         let units: Vec<SimUnitSnapshot> = (0..512u32)
@@ -2384,20 +5668,12 @@ mod tests {
         assert_eq!(frame_1.digest_fnv1a, frame_4.digest_fnv1a);
         assert!(!frame_1.instances.is_empty());
         assert!(frame_1.culled_count > 0);
-        assert_eq!(
-            frame_1.instances.len() + frame_1.culled_count,
-            units.len()
-        );
+        assert_eq!(frame_1.instances.len() + frame_1.culled_count, units.len());
     }
 
     #[test]
     fn test_frustum_culling_behind_camera_and_visible() {
-        let view_proj = [
-            [1.0, 0.0, 0.0, 0.0],
-            [0.0, 1.0, 0.0, 0.0],
-            [0.0, 0.0, 1.0, 1.0],
-            [0.0, 0.0, 0.0, 0.0],
-        ];
+        let view_proj = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 1.0], [0.0, 0.0, 0.0, 0.0]];
         let camera_eye = [0.0, 0.0, 0.0];
 
         let units = vec![
@@ -2415,12 +5691,7 @@ mod tests {
 
     #[test]
     fn test_lod_assignment_by_distance() {
-        let view_proj = [
-            [0.0, 0.0, 0.0, 0.0],
-            [0.0, 0.0, 0.0, 0.0],
-            [0.0, 0.0, 0.0, 0.0],
-            [0.0, 0.0, 1.0, 1000.0],
-        ];
+        let view_proj = [[0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 1.0, 1000.0]];
         let camera_eye = [0.0, 0.0, 0.0];
 
         let units = vec![
@@ -2442,19 +5713,12 @@ mod tests {
     #[test]
     fn living_normalization_matches_template_space() {
         let (off, s) = normalization_for_bounds([-2.0, 1.0, -4.0], [2.0, 5.0, 4.0], 4.0);
-        assert_eq!(off, [0.0, 1.0, 0.0]);
+        // Phase 139: the mesh origin (not the lowest vertex) is the ground line.
+        assert_eq!(off, [0.0, 0.0, 0.0]);
         assert!((s - 0.5).abs() < 1e-6);
         // Degenerate bounds never divide by zero.
         let (_, s2) = normalization_for_bounds([0.0; 3], [0.0; 3], 2.0);
         assert!(s2.is_finite() && s2 > 0.0);
-    }
-
-    #[test]
-    fn living_lod1_vertex_bones_remap_by_name() {
-        let lod1 = ["Root", "Leg_R", "Leg_L"];
-        let lod0 = ["root", "Torso", "leg_l", "LEG_R"];
-        let out = remap_vertex_bones(&lod1, &lod0, &[0, 1, 2, 7]);
-        assert_eq!(out, vec![0.0, 3.0, 2.0, 0.0]);
     }
 
     #[test]
@@ -2500,14 +5764,95 @@ mod tests {
         let cam = crate::camera::OrbitCamera::for_map(256.0, 256.0, 0.0, 1.0);
         let vp = cam.view_proj_matrix();
         let icons = vec![
-            (cam.target, [0.0, 0.0, 0.5, 0.5], [1.0; 4], 20.0),
-            ([cam.target[0] + 1.0e5, 0.0, cam.target[2]], [0.0; 4], [1.0; 4], 20.0),
+            (cam.target, [0.0, 0.0, 0.5, 0.5], [1.0; 4], [20.0, 16.0]),
+            ([cam.target[0] + 1.0e5, 0.0, cam.target[2]], [0.0; 4], [1.0; 4], [20.0, 16.0]),
         ];
         let (v, i) = build_icon_quads(&icons, &vp, 400, 400);
         assert_eq!(v.len(), 4);
         assert_eq!(i, vec![0, 1, 2, 0, 2, 3]);
         let w = v[1].pos[0] - v[0].pos[0];
         assert!((w - 0.1).abs() < 1e-4, "20px of 400px = 0.1 NDC, got {w}");
+        let hgt = v[0].pos[1] - v[3].pos[1];
+        assert!((hgt - 0.08).abs() < 1e-4, "16px of 400px = 0.08 NDC, got {hgt}");
+        // Pixel-aligned: the left edge sits on a whole pixel.
+        let left_px = (v[0].pos[0] + 1.0) * 200.0;
+        assert!((left_px - left_px.round()).abs() < 1e-3, "{left_px}");
         assert!(v[0].pos[0].abs() < 0.1 && v[0].pos[1].abs() < 0.1);
+    }
+
+    #[test]
+    fn air_bank_pitch_takeoff_and_approach_curves() {
+        // Winged aircraft climb nose-up and dive nose-down; VTOL pitches nose-down when moving forward.
+        assert!(air_pitch_for_motion(4.0, 10.0, 0.0, 0.0, true) > 0.25);
+        assert!(air_pitch_for_motion(-4.0, 10.0, 0.0, 0.0, true) < -0.25);
+        assert!(air_pitch_for_motion(0.0, 10.0, 2.0, 0.0, false) < -0.10);
+        assert!(air_pitch_for_motion(0.0, 0.0, -5.0, 0.0, false) > 0.10);
+        assert_eq!(air_pitch_for_motion(f32::NAN, 10.0, 0.0, 0.0, true), 0.0);
+
+        // Takeoff smoothstep rises from 0 to 1.
+        assert_eq!(takeoff_climb_factor(0.0, 2.0), 0.0);
+        assert!((takeoff_climb_factor(1.0, 2.0) - 0.5).abs() < 1e-5);
+        assert_eq!(takeoff_climb_factor(2.0, 2.0), 1.0);
+
+        // Staging approach descends smoothly from 1.0 far away to 0.05 at pad_r.
+        assert!((approach_descent_factor(40.0, 3.0, 28.0) - 1.0).abs() < 1e-5);
+        assert!(approach_descent_factor(15.0, 3.0, 28.0) > 0.4 && approach_descent_factor(15.0, 3.0, 28.0) < 0.65);
+        assert!((approach_descent_factor(2.0, 3.0, 28.0) - 0.05).abs() < 1e-5);
+    }
+
+    #[test]
+    fn naval_rocking_hover_and_vehicle_suspension_behave_smoothly() {
+        // Smaller ship (r=1.2) rocks deeper than battleship (r=6.0) and heels outward on turns.
+        let (_, r_small_turn, h_small) = naval_rocking(0.5, 0.0, 1.2, 0.8, 10.0);
+        let (_, r_big_still, _) = naval_rocking(0.5, 0.0, 6.0, 0.0, 10.0);
+        assert!(r_small_turn.abs() > r_big_still.abs());
+        assert!(h_small.abs() < 0.4);
+        // Firing impulse perturbs roll relative to non-firing.
+        let (_, r_idle, _) = naval_rocking(1.0, 0.5, 2.0, 0.0, 5.0);
+        let (_, r_shot, _) = naval_rocking(1.0, 0.5, 2.0, 0.0, 0.15);
+        assert!((r_shot - r_idle).abs() > 1e-3);
+
+        // Hover units float above terrain and lean into turns/forward speed.
+        let (hp, hr, hl) = hover_motion(0.2, 0.0, 6.0, 1.0, 1.0);
+        assert!(hl > 0.1 && hp < 0.0 && hr > 0.0);
+
+        // Tracked vehicle suspension squats on acceleration and rumbles while driving.
+        let (vp_still, vr_still) = vehicle_suspension(1.0, 0.0, 0.0, 0.0);
+        assert_eq!((vp_still, vr_still), (0.0, 0.0));
+        let (vp_accel, _) = vehicle_suspension(0.0, 0.0, 3.0, 4.0);
+        assert!(vp_accel > 0.01);
+    }
+
+    #[test]
+    fn land_and_air_wreck_settle_curves() {
+        // Land wreck starts at initial attitude and settles down into the crater over duration.
+        let (dy0, p0, r0) = land_wreck_settle(0.0, 1.0, 0.0, 0.0, 0.15, -0.2, 0.16);
+        assert!(dy0.abs() < 1e-5 && p0.abs() < 1e-5 && r0.abs() < 1e-5);
+        let (dy1, p1, r1) = land_wreck_settle(2.0, 1.0, 0.0, 0.0, 0.15, -0.2, 0.16);
+        assert!((dy1 + 0.16).abs() < 1e-5 && (p1 - 0.15).abs() < 1e-5 && (r1 + 0.2).abs() < 1e-5);
+
+        // Air crash wreck tumbles from start_dy to 0 and flags impact at fall_secs.
+        let (ady0, _, _, hit0) = air_wreck_fall(0.0, 1.2, 12.0, 3);
+        assert!((ady0 - 12.0).abs() < 1e-4 && !hit0);
+        let (adym, _, rollm, hitm) = air_wreck_fall(0.6, 1.2, 12.0, 3);
+        assert!((adym - 9.0).abs() < 1e-4 && !hitm && rollm.abs() > 1.0);
+        let (ady1, _, _, hit1) = air_wreck_fall(1.5, 1.2, 12.0, 3);
+        assert_eq!(ady1, 0.0);
+        assert!(hit1);
+    }
+
+    #[test]
+    fn transform_inst_point_applies_yaw_and_translation() {
+        // 90 deg yaw rotates local +Z (0, 0, 2) -> (+2, 0, 0), translated by (10, 5, 20).
+        let inst = GpuUnitInstance::from_pos_yaw_scale(
+            [10.0, 5.0, 20.0],
+            std::f32::consts::FRAC_PI_2,
+            0.0,
+            1.0,
+            [1.0; 4],
+            [0.0; 4],
+        );
+        let w = transform_inst_point(&inst, [0.0, 1.0, 2.0]);
+        assert!((w[0] - 12.0).abs() < 1e-4 && (w[1] - 6.0).abs() < 1e-4 && (w[2] - 20.0).abs() < 1e-4);
     }
 }

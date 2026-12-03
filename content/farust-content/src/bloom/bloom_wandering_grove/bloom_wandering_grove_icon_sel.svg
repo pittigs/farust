@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+  <!-- bloom_wandering_grove: Bloom land frame, exp glyph (kit). CC-BY-SA-4.0 -->
+  <path d="M16,2 C21.5,5.5 25.5,9.5 25.5,15 C25.5,19.5 21,22 16,22.5 C11,22 6.5,19.5 6.5,15 C6.5,9.5 10.5,5.5 16,2 Z" fill="#FFFFFF" stroke="#10141A" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M16,6.5 L18,11.2 L23,11.6 L19.2,14.8 L20.4,19.6 L16,17 L11.6,19.6 L12.8,14.8 L9,11.6 L14,11.2 Z" fill="#FFE060"/>
+  
+  <path d="M1,4 V1 H4" stroke="#FFE060" stroke-width="2" fill="none"/><path d="M28,1 H31 V4" stroke="#FFE060" stroke-width="2" fill="none"/><path d="M1,28 V31 H4" stroke="#FFE060" stroke-width="2" fill="none"/>
+</svg>

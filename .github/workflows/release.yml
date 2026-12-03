@@ -1,6 +1,8 @@
 # Phase 57: tagged releases (`git tag v1.0.0 && git push --tags`) build and publish
 # archives for Linux (x86_64 + aarch64, plus an x86_64 AppImage), Windows and macOS
 # (Apple Silicon + Intel) after the full test suite passed on each runner.
+# Phase 96: each platform also uploads its bare binary as `farust-rules<N>-<os>-<arch>`, the
+# archived build `farust legacy` fetches for replays of that sim rules version.
 name: Release
 
 on:
@@ -21,8 +23,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, macos-latest, macos-13]
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, macos-latest, macos-15-intel]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -48,11 +51,29 @@ jobs:
           $stage = "dist/$name"
           New-Item -ItemType Directory -Force -Path "$stage/docs", "$stage/missions", "$stage/examples" | Out-Null
           Copy-Item target/release/farust.exe, README.md $stage
-          Copy-Item docs/PLAN.md, docs/RELEASE.md "$stage/docs"
+          Copy-Item docs/PLAN.md, docs/RELEASE.md, docs/CHANGELOG.md "$stage/docs"
           Copy-Item missions/*.farust-mission "$stage/missions"
           Copy-Item -Recurse examples/mods "$stage/examples"
           if (Test-Path LICENSE) { Copy-Item LICENSE $stage }
           Compress-Archive -Path $stage -DestinationPath "dist/$name.zip"
+      # Phase 96: the bare binary as `farust-rules<N>-<os>-<arch>[.exe]`, the asset
+      # `farust legacy` downloads to play replays of sim rules v<N> after later releases.
+      - name: Legacy-replay asset (Linux / macOS)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          v="$(target/release/farust version)"
+          rules="$(echo "$v" | sed -E 's/.*rules v([0-9]+).*/\1/')"
+          osarch="$(echo "$v" | sed -E 's/.*, ([a-z]+)\/([a-z0-9_]+), build.*/\1-\2/')"
+          cp target/release/farust "dist/farust-rules${rules}-${osarch}"
+      - name: Legacy-replay asset (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $v = & target/release/farust.exe version
+          $rules = [regex]::Match($v, 'rules v(\d+)').Groups[1].Value
+          $m = [regex]::Match($v, ', ([a-z]+)/([a-z0-9_]+), build')
+          Copy-Item target/release/farust.exe "dist/farust-rules$rules-$($m.Groups[1].Value)-$($m.Groups[2].Value).exe"
       - uses: actions/upload-artifact@v4
         with:
           name: farust-${{ matrix.os }}
@@ -60,6 +81,7 @@ jobs:
             dist/*.tar.gz
             dist/*.zip
             dist/*.AppImage
+            dist/farust-rules*
           if-no-files-found: error
 
   publish:

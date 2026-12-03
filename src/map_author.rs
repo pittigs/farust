@@ -22,16 +22,13 @@ use winit::window::{Window, WindowId};
 
 use crate::camera::OrbitCamera;
 use crate::play::pick_terrain_point;
-use crate::scenario::{self, MapSource, Marker, SaveMarkers, ScenarioMeta};
 use crate::scd;
+use crate::scenario::{self, MapSource, Marker, SaveMarkers, ScenarioMeta};
 use crate::scene::{
-    self, GpuVertex, LoadedScene, build_map_scene_from_parts, build_terrain_and_overlay_meshes_opts,
-    load_map_props,
+    self, GpuVertex, LoadedScene, build_map_scene_from_parts, build_terrain_and_overlay_meshes_opts, load_map_props,
 };
 use crate::scmap::{BrushMode, ScMap, ScMapProp};
-use crate::ui_kit::{
-    self, Align, Canvas, Fonts, ImageStore, Rect, UiRenderer, WState, body, bold, hit_test, theme,
-};
+use crate::ui_kit::{self, Align, Canvas, Fonts, ImageStore, Rect, UiRenderer, WState, body, bold, hit_test, theme};
 use crate::viewer::{self, GpuSceneResources, create_attachment};
 
 const DEFAULT_SCRIPT_LUA: &str = "local ScenarioUtils = import('/lua/sim/ScenarioUtilities.lua')\n\nfunction OnPopulate()\n\tScenarioUtils.InitializeArmies()\nend\n\nfunction OnStart(self)\nend\n";
@@ -66,24 +63,14 @@ pub fn roundtrip_scmap_bytes(id: &str, bytes: &[u8]) -> Result<RoundtripReport, 
         let diff_pos = (0..min_len).find(|&i| bytes[i] != written[i]);
         match diff_pos {
             Some(i) => Some((i, bytes[i], written[i])),
-            None => Some((
-                min_len,
-                bytes.get(min_len).copied().unwrap_or(0),
-                written.get(min_len).copied().unwrap_or(0),
-            )),
+            None => {
+                Some((min_len, bytes.get(min_len).copied().unwrap_or(0), written.get(min_len).copied().unwrap_or(0)))
+            }
         }
     };
     let reparsed = ScMap::parse(&written).map_err(|e| format!("{id}: reparse failed: {e}"))?;
-    let prop_count = parsed
-        .terrain_textures
-        .as_ref()
-        .map(|t| t.props.len())
-        .unwrap_or(0);
-    let reparsed_props = reparsed
-        .terrain_textures
-        .as_ref()
-        .map(|t| t.props.len())
-        .unwrap_or(0);
+    let prop_count = parsed.terrain_textures.as_ref().map(|t| t.props.len()).unwrap_or(0);
+    let reparsed_props = reparsed.terrain_textures.as_ref().map(|t| t.props.len()).unwrap_or(0);
     let reparse_ok = reparsed.version_major == parsed.version_major
         && reparsed.version_minor == parsed.version_minor
         && reparsed.heightmap_width == parsed.heightmap_width
@@ -108,23 +95,12 @@ pub fn roundtrip_scmap_bytes(id: &str, bytes: &[u8]) -> Result<RoundtripReport, 
 pub fn cmd_map_roundtrip(args: &[String]) -> Result<(), String> {
     let all = args.iter().any(|a| a == "--all");
     let include_user = args.iter().any(|a| a == "--include-user");
-    let positionals: Vec<&str> = args
-        .iter()
-        .skip(2)
-        .filter(|a| !a.starts_with("--"))
-        .map(String::as_str)
-        .collect();
+    let positionals: Vec<&str> = args.iter().skip(2).filter(|a| !a.starts_with("--")).map(String::as_str).collect();
 
     if all {
-        let game_dir = positionals
-            .first()
-            .map(PathBuf::from)
-            .unwrap_or_else(scd::default_game_dir);
+        let game_dir = positionals.first().map(PathBuf::from).unwrap_or_else(scd::default_game_dir);
         let maps = scenario::list_maps(&game_dir)?;
-        let selected: Vec<_> = maps
-            .into_iter()
-            .filter(|m| include_user || m.source == MapSource::Stock)
-            .collect();
+        let selected: Vec<_> = maps.into_iter().filter(|m| include_user || m.source == MapSource::Stock).collect();
         if selected.is_empty() {
             return Err(format!("no maps found in {}", game_dir.display()));
         }
@@ -167,11 +143,7 @@ pub fn cmd_map_roundtrip(args: &[String]) -> Result<(), String> {
             total_bytes as f64 / (1024.0 * 1024.0)
         );
         if !failures.is_empty() {
-            return Err(format!(
-                "{} round-trip failure(s):\n{}",
-                failures.len(),
-                failures.join("\n")
-            ));
+            return Err(format!("{} round-trip failure(s):\n{}", failures.len(), failures.join("\n")));
         }
         return Ok(());
     }
@@ -179,17 +151,10 @@ pub fn cmd_map_roundtrip(args: &[String]) -> Result<(), String> {
     let Some(&map_name) = positionals.first() else {
         return Err("usage: farust map-roundtrip [--all | <MAP>] [GAME_DIR]".to_string());
     };
-    let game_dir = positionals
-        .get(1)
-        .map(PathBuf::from)
-        .unwrap_or_else(scd::default_game_dir);
+    let game_dir = positionals.get(1).map(PathBuf::from).unwrap_or_else(scd::default_game_dir);
     let m = scenario::find_map(&game_dir, map_name)?;
-    let scmap_path = m
-        .scmap_path
-        .as_deref()
-        .ok_or_else(|| format!("map '{}' has no .scmap file", m.id))?;
-    let bytes = std::fs::read(scmap_path)
-        .map_err(|e| format!("failed to read {}: {e}", scmap_path.display()))?;
+    let scmap_path = m.scmap_path.as_deref().ok_or_else(|| format!("map '{}' has no .scmap file", m.id))?;
+    let bytes = std::fs::read(scmap_path).map_err(|e| format!("failed to read {}: {e}", scmap_path.display()))?;
     let rep = roundtrip_scmap_bytes(&m.id, &bytes)?;
     println!(
         "{}: {} ({} bytes, v2.{}, heightmap {}x{}, props {}, reparse={})",
@@ -242,18 +207,14 @@ impl MapDocument {
         let scenario_text = String::from_utf8_lossy(&scenario_bytes).into_owned();
         let meta = scenario::parse_scenario(&scenario_text, &map_files.id)?;
 
-        let scmap_path = map_files
-            .scmap_path
-            .as_deref()
-            .ok_or_else(|| format!("map '{}' has no .scmap file", map_files.id))?;
+        let scmap_path =
+            map_files.scmap_path.as_deref().ok_or_else(|| format!("map '{}' has no .scmap file", map_files.id))?;
         let scmap = ScMap::parse_file(scmap_path)?;
 
-        let save_path = map_files
-            .save_path
-            .as_deref()
-            .ok_or_else(|| format!("map '{}' has no _save.lua file", map_files.id))?;
-        let save_bytes = std::fs::read(save_path)
-            .map_err(|e| format!("failed to read {}: {e}", save_path.display()))?;
+        let save_path =
+            map_files.save_path.as_deref().ok_or_else(|| format!("map '{}' has no _save.lua file", map_files.id))?;
+        let save_bytes =
+            std::fs::read(save_path).map_err(|e| format!("failed to read {}: {e}", save_path.display()))?;
         let save_text = String::from_utf8_lossy(&save_bytes).into_owned();
         let markers = scenario::parse_save_markers(&save_text, &meta.armies)?;
 
@@ -262,36 +223,16 @@ impl MapDocument {
             .map(|b| String::from_utf8_lossy(&b).into_owned());
 
         let prop_palette = build_prop_palette(&scmap);
-        Ok(Self {
-            src_id: map_files.id,
-            meta,
-            scmap,
-            markers,
-            scenario_text,
-            save_text,
-            script_text,
-            prop_palette,
-        })
+        Ok(Self { src_id: map_files.id, meta, scmap, markers, scenario_text, save_text, script_text, prop_palette })
     }
 
     /// Applies a terrain heightmap brush and re-snaps affected markers & props to terrain height.
-    pub fn apply_brush(
-        &mut self,
-        x: f32,
-        z: f32,
-        radius: f32,
-        strength: f32,
-        mode: BrushMode,
-    ) -> usize {
+    pub fn apply_brush(&mut self, x: f32, z: f32, radius: f32, strength: f32, mode: BrushMode) -> usize {
         let changed = self.scmap.apply_brush(x, z, radius, strength, mode);
         if changed > 0 {
             let snap_r = radius + 4.0;
             let snap_r2 = snap_r * snap_r;
-            for list in [
-                &mut self.markers.start_spots,
-                &mut self.markers.mass_points,
-                &mut self.markers.hydro_points,
-            ] {
+            for list in [&mut self.markers.start_spots, &mut self.markers.mass_points, &mut self.markers.hydro_points] {
                 for m in list.iter_mut() {
                     let dx = m.position[0] - x;
                     let dz = m.position[2] - z;
@@ -379,10 +320,7 @@ impl MapDocument {
             .start_spots
             .iter()
             .position(|m| m.name.eq_ignore_ascii_case(&target_name))
-            .or_else(|| {
-                (army_num_1based - 1 < self.markers.start_spots.len())
-                    .then_some(army_num_1based - 1)
-            })
+            .or_else(|| (army_num_1based - 1 < self.markers.start_spots.len()).then_some(army_num_1based - 1))
             .ok_or_else(|| {
                 format!(
                     "start spot {army_num_1based} ({target_name}) not found (map has {} start spots)",
@@ -437,26 +375,18 @@ impl MapDocument {
             let gd_norm = std::fs::canonicalize(gd).unwrap_or_else(|_| gd.to_path_buf());
             let dest_norm = std::fs::canonicalize(dest_root).unwrap_or_else(|_| dest_root.to_path_buf());
             if dest_norm.starts_with(&gd_norm) {
-                return Err(format!(
-                    "refusing to write edited map inside read-only game install '{}'",
-                    gd.display()
-                ));
+                return Err(format!("refusing to write edited map inside read-only game install '{}'", gd.display()));
             }
         }
-        std::fs::create_dir_all(&out_dir)
-            .map_err(|e| format!("failed to create '{}': {e}", out_dir.display()))?;
+        std::fs::create_dir_all(&out_dir).map_err(|e| format!("failed to create '{}': {e}", out_dir.display()))?;
 
         // 1. Write .scmap
         let scmap_out = out_dir.join(format!("{new_id}.scmap"));
         self.scmap.write_file(&scmap_out)?;
 
         // 2. Write _scenario.lua
-        let scenario_out_text = scenario::rewrite_scenario_for_clone(
-            &self.scenario_text,
-            &self.src_id,
-            new_id,
-            display_name,
-        );
+        let scenario_out_text =
+            scenario::rewrite_scenario_for_clone(&self.scenario_text, &self.src_id, new_id, display_name);
         let scenario_out = out_dir.join(format!("{new_id}_scenario.lua"));
         std::fs::write(&scenario_out, scenario_out_text)
             .map_err(|e| format!("failed to write '{}': {e}", scenario_out.display()))?;
@@ -491,13 +421,8 @@ pub fn validate_map_id(id: &str) -> Result<(), String> {
     if id.is_empty() || id.len() > 64 {
         return Err("map id must be 1..=64 ASCII characters".to_string());
     }
-    if !id
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-    {
-        return Err(format!(
-            "invalid map id '{id}': only ASCII letters, digits, '_' and '-' are allowed"
-        ));
+    if !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
+        return Err(format!("invalid map id '{id}': only ASCII letters, digits, '_' and '-' are allowed"));
     }
     Ok(())
 }
@@ -581,13 +506,7 @@ fn find_marker_near(list: &[Marker], x: f32, z: f32, max_dist: f32) -> Option<us
 
 #[derive(Debug, Clone)]
 enum EditOp {
-    Brush {
-        x: f32,
-        z: f32,
-        r: f32,
-        s: f32,
-        mode: BrushMode,
-    },
+    Brush { x: f32, z: f32, r: f32, s: f32, mode: BrushMode },
     AddMass(f32, f32),
     DelMass(f32, f32, f32),
     AddHydro(f32, f32),
@@ -604,10 +523,7 @@ fn parse_f32_csv(spec: &str, expected: usize, flag: &str) -> Result<Vec<f32>, St
     }
     let mut vals = Vec::with_capacity(expected);
     for p in parts {
-        let v: f32 = p
-            .trim()
-            .parse()
-            .map_err(|_| format!("invalid number '{p}' in {flag} '{spec}'"))?;
+        let v: f32 = p.trim().parse().map_err(|_| format!("invalid number '{p}' in {flag} '{spec}'"))?;
         if !v.is_finite() {
             return Err(format!("non-finite number '{p}' in {flag}"));
         }
@@ -618,13 +534,11 @@ fn parse_f32_csv(spec: &str, expected: usize, flag: &str) -> Result<Vec<f32>, St
 
 pub fn cmd_map_edit(args: &[String]) -> Result<(), String> {
     if args.len() < 4 {
-        return Err(
-            "usage: farust map-edit <SRC_MAP> <NEW_ID> [GAME_DIR] [--name TITLE] [--out-dir DIR] \
+        return Err("usage: farust map-edit <SRC_MAP> <NEW_ID> [GAME_DIR] [--name TITLE] [--out-dir DIR] \
              [--raise X,Z,R,H] [--lower X,Z,R,H] [--smooth X,Z,R,S] [--add-mass X,Z] \
              [--del-mass X,Z,R] [--add-hydro X,Z] [--del-hydro X,Z,R] [--move-start N,X,Z] \
              [--add-prop BP,X,Z[,SCALE]] [--del-prop X,Z,R]"
-                .to_string(),
-        );
+            .to_string());
     }
     let src_map = &args[2];
     let new_id = &args[3];
@@ -639,9 +553,7 @@ pub fn cmd_map_edit(args: &[String]) -> Result<(), String> {
     while i < args.len() {
         let flag = args[i].as_str();
         let next_val = |idx: usize, name: &str| -> Result<&str, String> {
-            args.get(idx + 1)
-                .map(String::as_str)
-                .ok_or_else(|| format!("missing value after {name}"))
+            args.get(idx + 1).map(String::as_str).ok_or_else(|| format!("missing value after {name}"))
         };
         match flag {
             "--name" => {
@@ -692,14 +604,10 @@ pub fn cmd_map_edit(args: &[String]) -> Result<(), String> {
                     .trim()
                     .parse()
                     .map_err(|_| format!("invalid army index '{}' in --move-start", parts[0]))?;
-                let x: f32 = parts[1]
-                    .trim()
-                    .parse()
-                    .map_err(|_| format!("invalid X '{}' in --move-start", parts[1]))?;
-                let z: f32 = parts[2]
-                    .trim()
-                    .parse()
-                    .map_err(|_| format!("invalid Z '{}' in --move-start", parts[2]))?;
+                let x: f32 =
+                    parts[1].trim().parse().map_err(|_| format!("invalid X '{}' in --move-start", parts[1]))?;
+                let z: f32 =
+                    parts[2].trim().parse().map_err(|_| format!("invalid Z '{}' in --move-start", parts[2]))?;
                 ops.push(EditOp::MoveStart(n, x, z));
                 i += 2;
             }
@@ -710,19 +618,10 @@ pub fn cmd_map_edit(args: &[String]) -> Result<(), String> {
                     return Err(format!("--add-prop expects BP,X,Z[,SCALE], got '{raw}'"));
                 }
                 let bp = parts[0].trim().to_string();
-                let x: f32 = parts[1]
-                    .trim()
-                    .parse()
-                    .map_err(|_| format!("invalid X '{}' in --add-prop", parts[1]))?;
-                let z: f32 = parts[2]
-                    .trim()
-                    .parse()
-                    .map_err(|_| format!("invalid Z '{}' in --add-prop", parts[2]))?;
+                let x: f32 = parts[1].trim().parse().map_err(|_| format!("invalid X '{}' in --add-prop", parts[1]))?;
+                let z: f32 = parts[2].trim().parse().map_err(|_| format!("invalid Z '{}' in --add-prop", parts[2]))?;
                 let scale: f32 = if parts.len() == 4 {
-                    parts[3]
-                        .trim()
-                        .parse()
-                        .map_err(|_| format!("invalid scale '{}' in --add-prop", parts[3]))?
+                    parts[3].trim().parse().map_err(|_| format!("invalid scale '{}' in --add-prop", parts[3]))?
                 } else {
                     1.0
                 };
@@ -803,21 +702,12 @@ pub fn cmd_map_edit(args: &[String]) -> Result<(), String> {
     }
 
     let out_dir = doc.save_as(&dest_root, new_id, display_name.as_deref(), Some(&game_dir))?;
-    println!(
-        "map-edit: '{}' -> '{}' ({})",
-        doc.src_id,
-        new_id,
-        out_dir.display()
-    );
+    println!("map-edit: '{}' -> '{}' ({})", doc.src_id, new_id, out_dir.display());
     println!(
         "  terrain samples edited: {samples_changed} | mass: {} (+{mass_added}/-{mass_removed}) | hydro: {} (+{hydro_added}/-{hydro_removed}) | starts moved: {starts_moved} | props: {} (+{props_added}/-{props_removed})",
         doc.markers.mass_points.len(),
         doc.markers.hydro_points.len(),
-        doc.scmap
-            .terrain_textures
-            .as_ref()
-            .map(|t| t.props.len())
-            .unwrap_or(0)
+        doc.scmap.terrain_textures.as_ref().map(|t| t.props.len()).unwrap_or(0)
     );
     Ok(())
 }
@@ -918,21 +808,12 @@ impl EditorState {
     }
 
     pub fn active_start_label(&self) -> &str {
-        self.doc
-            .markers
-            .start_spots
-            .get(self.active_start_idx)
-            .map(|m| m.name.as_str())
-            .unwrap_or("ARMY_1")
+        self.doc.markers.start_spots.get(self.active_start_idx).map(|m| m.name.as_str()).unwrap_or("ARMY_1")
     }
 
     pub fn active_prop_short(&self) -> &str {
-        let full = self
-            .doc
-            .prop_palette
-            .get(self.active_prop_idx)
-            .map(String::as_str)
-            .unwrap_or(DEFAULT_PROP_BLUEPRINT);
+        let full =
+            self.doc.prop_palette.get(self.active_prop_idx).map(String::as_str).unwrap_or(DEFAULT_PROP_BLUEPRINT);
         full.rsplit('/').next().unwrap_or(full)
     }
 
@@ -949,7 +830,9 @@ impl EditorState {
                     EditorTool::Mass => "Mass: LMB place or drag existing mass point, RMB delete nearest".into(),
                     EditorTool::Hydro => "Hydro: LMB place hydrocarbon marker, RMB delete nearest".into(),
                     EditorTool::Start => format!("Start: LMB move {}, RMB cycle start slot", self.active_start_label()),
-                    EditorTool::Prop => format!("Prop: LMB place {}, RMB delete nearest prop", self.active_prop_short()),
+                    EditorTool::Prop => {
+                        format!("Prop: LMB place {}, RMB delete nearest prop", self.active_prop_short())
+                    }
                 };
             }
             EditorAction::RadiusDown => {
@@ -1181,15 +1064,7 @@ impl EditorState {
         for tool in EditorTool::ALL {
             let bw = 78.0;
             let r = Rect::new(x, y, bw, bh);
-            c.button(
-                r,
-                tool.label(),
-                WState {
-                    hover: c.is_hover(r),
-                    active: self.tool == tool,
-                    ..Default::default()
-                },
-            );
+            c.button(r, tool.label(), WState { hover: c.is_hover(r), active: self.tool == tool, ..Default::default() });
             hits.push((r, EditorAction::SelectTool(tool)));
             x += bw + 6.0;
         }
@@ -1260,27 +1135,31 @@ impl EditorState {
             hits.push((id_field, EditorAction::FocusSaveId));
         }
         let save_lbl = if self.unsaved_changes > 0 { "SAVE*" } else { "SAVE" };
-        c.button(
-            save_btn,
-            save_lbl,
-            WState {
-                hover: c.is_hover(save_btn),
-                primary: true,
-                ..Default::default()
-            },
-        );
+        c.button(save_btn, save_lbl, WState { hover: c.is_hover(save_btn), primary: true, ..Default::default() });
         hits.push((save_btn, EditorAction::Save));
 
         // Bottom status strip
         let foot = Rect::new(8.0, c.h - 34.0, (c.w - 16.0).max(320.0), 26.0);
         c.rect(foot, theme::PANEL);
         c.outline(foot, 1.0, theme::BORDER);
-        let status_col = if self.status_error { theme::BAD } else { theme::TEXT };
+        let status_col = if self.status_error { theme::bad() } else { theme::TEXT };
         let fitted = c.fonts.fit(body(13.0), &self.status, foot.w - 220.0);
-        c.text_in(Rect::new(foot.x + 10.0, foot.y, foot.w - 220.0, foot.h), body(13.0), &fitted, status_col, Align::Left);
+        c.text_in(
+            Rect::new(foot.x + 10.0, foot.y, foot.w - 220.0, foot.h),
+            body(13.0),
+            &fitted,
+            status_col,
+            Align::Left,
+        );
         if let Some(p) = self.hover_world {
             let coord = format!("X:{:.1} Y:{:.1} Z:{:.1}", p[0], p[1], p[2]);
-            c.text_in(Rect::new(foot.right() - 210.0, foot.y, 200.0, foot.h), bold(13.0), &coord, theme::ACCENT, Align::Right);
+            c.text_in(
+                Rect::new(foot.right() - 210.0, foot.y, 200.0, foot.h),
+                bold(13.0),
+                &coord,
+                theme::ACCENT,
+                Align::Right,
+            );
         }
 
         (bar, hits)
@@ -1293,17 +1172,20 @@ impl EditorState {
         let mut idx = Vec::new();
         let span = self.doc.scmap.map_width.max(self.doc.scmap.map_height).max(256.0);
         let base_r = (span * 0.008).clamp(2.0, 14.0);
-        let min_y = if self.doc.scmap.water.has_water {
-            self.doc.scmap.water.elevation
-        } else {
-            0.0
-        };
+        let min_y = if self.doc.scmap.water.has_water { self.doc.scmap.water.elevation } else { 0.0 };
 
         // Hydrocarbon beacons (cyan pyramids)
         let hydro_r = base_r * 0.65;
         for h in &self.doc.markers.hydro_points {
             let y = h.position[1].max(min_y);
-            append_editor_pyramid(&mut verts, &mut idx, [h.position[0], y, h.position[2]], hydro_r, hydro_r * 2.8, [0.16, 0.78, 0.96, 0.50]);
+            append_editor_pyramid(
+                &mut verts,
+                &mut idx,
+                [h.position[0], y, h.position[2]],
+                hydro_r,
+                hydro_r * 2.8,
+                [0.16, 0.78, 0.96, 0.50],
+            );
         }
 
         // Active start-spot ring when Start tool is active
@@ -1359,11 +1241,7 @@ fn append_editor_pyramid(
         let p1 = ring[(side + 1) % 4];
         let e1 = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
         let e2 = [apex[0] - p0[0], apex[1] - p0[1], apex[2] - p0[2]];
-        let n = [
-            e1[1] * e2[2] - e1[2] * e2[1],
-            e1[2] * e2[0] - e1[0] * e2[2],
-            e1[0] * e2[1] - e1[1] * e2[0],
-        ];
+        let n = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
         let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-5);
         let normal = [n[0] / len, n[1] / len, n[2] / len];
         let base = verts.len() as u32;
@@ -1412,8 +1290,7 @@ fn append_terrain_ring(
 pub fn cmd_map_editor(args: &[String]) -> Result<(), String> {
     if args.len() < 3 {
         return Err(
-            "usage: farust map-editor <MAP> [GAME_DIR] [--out NEW_ID] [--size WxH] [--snapshot OUT.png]"
-                .to_string(),
+            "usage: farust map-editor <MAP> [GAME_DIR] [--out NEW_ID] [--size WxH] [--snapshot OUT.png]".to_string()
         );
     }
     let map_name = &args[2];
@@ -1426,27 +1303,17 @@ pub fn cmd_map_editor(args: &[String]) -> Result<(), String> {
     while i < args.len() {
         match args[i].as_str() {
             "--out" => {
-                out_id = Some(
-                    args.get(i + 1)
-                        .ok_or_else(|| "missing value after --out".to_string())?
-                        .clone(),
-                );
+                out_id = Some(args.get(i + 1).ok_or_else(|| "missing value after --out".to_string())?.clone());
                 i += 2;
             }
             "--snapshot" => {
-                snapshot = Some(PathBuf::from(
-                    args.get(i + 1)
-                        .ok_or_else(|| "missing value after --snapshot".to_string())?,
-                ));
+                snapshot =
+                    Some(PathBuf::from(args.get(i + 1).ok_or_else(|| "missing value after --snapshot".to_string())?));
                 i += 2;
             }
             "--size" => {
-                let raw = args
-                    .get(i + 1)
-                    .ok_or_else(|| "missing value after --size".to_string())?;
-                let (w, h) = raw
-                    .split_once(['x', 'X'])
-                    .ok_or_else(|| format!("invalid --size '{raw}'"))?;
+                let raw = args.get(i + 1).ok_or_else(|| "missing value after --size".to_string())?;
+                let (w, h) = raw.split_once(['x', 'X']).ok_or_else(|| format!("invalid --size '{raw}'"))?;
                 size = (
                     w.parse().map_err(|_| format!("invalid width in '{raw}'"))?,
                     h.parse().map_err(|_| format!("invalid height in '{raw}'"))?,
@@ -1476,12 +1343,7 @@ pub fn cmd_map_editor(args: &[String]) -> Result<(), String> {
 
     if let Some(out_path) = snapshot {
         let gpu = render_editor_snapshot(&game_dir, &scene, &state, size.0, size.1, &out_path)?;
-        println!(
-            "rendered map-editor '{}' on {} -> {}",
-            state.doc.src_id,
-            gpu,
-            out_path.display()
-        );
+        println!("rendered map-editor '{}' on {} -> {}", state.doc.src_id, gpu, out_path.display());
         return Ok(());
     }
 
@@ -1500,7 +1362,7 @@ fn render_editor_snapshot(
     height: u32,
     out_path: &Path,
 ) -> Result<String, String> {
-    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+    let instance = crate::gpu_ctx::instance();
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance,
         compatible_surface: None,
@@ -1515,8 +1377,7 @@ fn render_editor_snapshot(
     let msaa4_ok = viewer::hdr_msaa4_supported(&adapter);
     let mut camera = scene.initial_camera.clone();
     camera.set_aspect(width, height);
-    let mut resources =
-        GpuSceneResources::new(&device, &queue, scene, format, width, height, msaa4_ok, &camera);
+    let mut resources = GpuSceneResources::new(&device, &queue, scene, format, width, height, msaa4_ok, &camera);
     let (dv, di) = state.build_dynamic_overlay();
     resources.set_dynamic(&device, &dv, &di);
 
@@ -1576,9 +1437,7 @@ fn render_editor_snapshot(
         let _ = tx.send(res);
     });
     device.poll(wgpu::Maintain::Wait);
-    rx.recv()
-        .map_err(|e| format!("readback channel failed: {e}"))?
-        .map_err(|e| format!("GPU map failed: {e}"))?;
+    rx.recv().map_err(|e| format!("readback channel failed: {e}"))?.map_err(|e| format!("GPU map failed: {e}"))?;
     let mapped = slice.get_mapped_range();
     let mut pixels = Vec::with_capacity((bpr * height) as usize);
     for row in 0..height as usize {
@@ -1649,9 +1508,7 @@ fn run_editor_window(
         toolbar_rect: Rect::default(),
         toolbar_hits: Vec::new(),
     };
-    event_loop
-        .run_app(&mut app)
-        .map_err(|e| format!("event loop error: {e}"))?;
+    event_loop.run_app(&mut app).map_err(|e| format!("event loop error: {e}"))?;
     if let Some(err) = app.init_err {
         return Err(err);
     }
@@ -1663,15 +1520,10 @@ impl MapEditorApp {
         let attrs = Window::default_attributes()
             .with_title(self.scene.title.clone())
             .with_inner_size(PhysicalSize::new(self.init_size.0, self.init_size.1));
-        let window = Arc::new(
-            event_loop
-                .create_window(attrs)
-                .map_err(|e| format!("failed to create window: {e}"))?,
-        );
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
-        let surface = instance
-            .create_surface(window.clone())
-            .map_err(|e| format!("failed to create wgpu surface: {e}"))?;
+        let window = Arc::new(event_loop.create_window(attrs).map_err(|e| format!("failed to create window: {e}"))?);
+        let instance = crate::gpu_ctx::instance();
+        let surface =
+            instance.create_surface(window.clone()).map_err(|e| format!("failed to create wgpu surface: {e}"))?;
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             compatible_surface: Some(&surface),
@@ -1684,12 +1536,7 @@ impl MapEditorApp {
         let width = size.width.max(1);
         let height = size.height.max(1);
         let caps = surface.get_capabilities(&adapter);
-        let format = caps
-            .formats
-            .iter()
-            .copied()
-            .find(|f| f.is_srgb())
-            .unwrap_or(caps.formats[0]);
+        let format = caps.formats.iter().copied().find(|f| f.is_srgb()).unwrap_or(caps.formats[0]);
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format,
@@ -1705,16 +1552,7 @@ impl MapEditorApp {
         let mut camera = self.scene.initial_camera.clone();
         camera.set_aspect(width, height);
         let msaa4_ok = viewer::hdr_msaa4_supported(&adapter);
-        let resources = GpuSceneResources::new(
-            &device,
-            &queue,
-            &self.scene,
-            format,
-            width,
-            height,
-            msaa4_ok,
-            &camera,
-        );
+        let resources = GpuSceneResources::new(&device, &queue, &self.scene, format, width, height, msaa4_ok, &camera);
         let fonts = Fonts::load(&self.game_dir);
         let ui = UiRenderer::new(&device, &queue, format, &fonts);
         Ok(EditorGpu {
@@ -1758,6 +1596,13 @@ impl MapEditorApp {
 }
 
 impl ApplicationHandler for MapEditorApp {
+    /// Drops the window and every GPU object while the event loop (and so the Wayland
+    /// connection) is still alive; dropping them after `run_app` returned let driver teardown
+    /// write through a closed connection (see `gpu_ctx`).
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        self.gpu = None;
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.gpu.is_some() {
             return;
@@ -1937,22 +1782,46 @@ impl ApplicationHandler for MapEditorApp {
                         self.editor.apply_action(EditorAction::Save, &self.dest_root, &self.game_dir);
                     }
                     PhysicalKey::Code(KeyCode::Digit1) => {
-                        self.editor.apply_action(EditorAction::SelectTool(EditorTool::Brush), &self.dest_root, &self.game_dir);
+                        self.editor.apply_action(
+                            EditorAction::SelectTool(EditorTool::Brush),
+                            &self.dest_root,
+                            &self.game_dir,
+                        );
                     }
                     PhysicalKey::Code(KeyCode::Digit2) => {
-                        self.editor.apply_action(EditorAction::SelectTool(EditorTool::Smooth), &self.dest_root, &self.game_dir);
+                        self.editor.apply_action(
+                            EditorAction::SelectTool(EditorTool::Smooth),
+                            &self.dest_root,
+                            &self.game_dir,
+                        );
                     }
                     PhysicalKey::Code(KeyCode::Digit3) => {
-                        self.editor.apply_action(EditorAction::SelectTool(EditorTool::Mass), &self.dest_root, &self.game_dir);
+                        self.editor.apply_action(
+                            EditorAction::SelectTool(EditorTool::Mass),
+                            &self.dest_root,
+                            &self.game_dir,
+                        );
                     }
                     PhysicalKey::Code(KeyCode::Digit4) => {
-                        self.editor.apply_action(EditorAction::SelectTool(EditorTool::Hydro), &self.dest_root, &self.game_dir);
+                        self.editor.apply_action(
+                            EditorAction::SelectTool(EditorTool::Hydro),
+                            &self.dest_root,
+                            &self.game_dir,
+                        );
                     }
                     PhysicalKey::Code(KeyCode::Digit5) => {
-                        self.editor.apply_action(EditorAction::SelectTool(EditorTool::Start), &self.dest_root, &self.game_dir);
+                        self.editor.apply_action(
+                            EditorAction::SelectTool(EditorTool::Start),
+                            &self.dest_root,
+                            &self.game_dir,
+                        );
                     }
                     PhysicalKey::Code(KeyCode::Digit6) => {
-                        self.editor.apply_action(EditorAction::SelectTool(EditorTool::Prop), &self.dest_root, &self.game_dir);
+                        self.editor.apply_action(
+                            EditorAction::SelectTool(EditorTool::Prop),
+                            &self.dest_root,
+                            &self.game_dir,
+                        );
                     }
                     PhysicalKey::Code(KeyCode::BracketLeft) => {
                         self.editor.apply_action(EditorAction::RadiusDown, &self.dest_root, &self.game_dir);
@@ -2020,16 +1889,10 @@ impl ApplicationHandler for MapEditorApp {
                     }
                     Err(_) => return,
                 };
-                let resolve_view = frame
-                    .texture
-                    .create_view(&wgpu::TextureViewDescriptor::default());
-                let mut encoder = gpu
-                    .device
-                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                        label: Some("editor_3d_enc"),
-                    });
-                gpu.resources
-                    .encode_draw(&mut encoder, &resolve_view, self.scene.clear_color);
+                let resolve_view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
+                let mut encoder =
+                    gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("editor_3d_enc") });
+                gpu.resources.encode_draw(&mut encoder, &resolve_view, self.scene.clear_color);
                 gpu.queue.submit(Some(encoder.finish()));
 
                 let mut canvas = Canvas::new(
@@ -2068,11 +1931,7 @@ mod tests {
         fn new(prefix: &str) -> Self {
             static SEQ: AtomicUsize = AtomicUsize::new(0);
             let n = SEQ.fetch_add(1, Ordering::Relaxed);
-            let dir = std::env::temp_dir().join(format!(
-                "farust_map_author_{prefix}_{}_{}",
-                std::process::id(),
-                n
-            ));
+            let dir = std::env::temp_dir().join(format!("farust_map_author_{prefix}_{}_{}", std::process::id(), n));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).expect("create temp dir");
             Self(dir)
@@ -2102,12 +1961,7 @@ mod tests {
             sky_cubemap_path: "/env/sky.dds".to_string(),
             cubemaps: vec![("default".into(), "/env/sky.dds".into())],
             lighting: ScMapLighting::default(),
-            water: WaterInfo {
-                has_water: true,
-                elevation: 10.0,
-                elevation_deep: 8.0,
-                elevation_abyss: 2.0,
-            },
+            water: WaterInfo { has_water: true, elevation: 10.0, elevation_deep: 8.0, elevation_abyss: 2.0 },
             terrain_textures: None,
             unknown1: 1,
             unknown2: 2,
@@ -2168,9 +2022,8 @@ mod tests {
         // Rejects unsafe map id
         assert!(doc.save_as(&user_out.0, "../evil", None, Some(&game.0)).is_err());
 
-        let saved_dir = doc
-            .save_as(&user_out.0, "SYN_EDITED", Some("Edited Synth"), Some(&game.0))
-            .expect("save edited map");
+        let saved_dir =
+            doc.save_as(&user_out.0, "SYN_EDITED", Some("Edited Synth"), Some(&game.0)).expect("save edited map");
         assert!(saved_dir.join("SYN_EDITED.scmap").is_file());
         assert!(saved_dir.join("SYN_EDITED_scenario.lua").is_file());
         assert!(saved_dir.join("SYN_EDITED_save.lua").is_file());
@@ -2185,8 +2038,8 @@ mod tests {
         assert_eq!(meta.map_vfs_path, "/maps/SYN_EDITED/SYN_EDITED.scmap");
         assert_eq!(meta.save_vfs_path, "/maps/SYN_EDITED/SYN_EDITED_save.lua");
 
-        let markers = scenario::parse_save_markers_file(listed[0].save_path.as_deref().unwrap(), &meta.armies)
-            .expect("markers");
+        let markers =
+            scenario::parse_save_markers_file(listed[0].save_path.as_deref().unwrap(), &meta.armies).expect("markers");
         assert_eq!(markers.start_spots.len(), 2);
         assert!((markers.start_spots[0].position[0] - 48.0).abs() < 1e-3);
         assert_eq!(markers.mass_points.len(), 2);

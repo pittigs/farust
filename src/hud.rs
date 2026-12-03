@@ -42,7 +42,21 @@ pub struct HudGeometry {
     pub fg_i: Vec<u32>,
     pub ttf_v: Vec<HudVertex>,
     pub ttf_i: Vec<u32>,
+    /// Phase 74: minimap dot layers kept out of `fg_*` (render path only, see
+    /// [`build_hud_geometry_split`]): `(fg_i.len() at the insertion point, layer)`. The renderer
+    /// draws each layer at that point of the foreground pass, uploading it only when it changed.
+    pub dots: Vec<(u32, Arc<DotMesh>)>,
 }
+
+/// Phase 74: one cached minimap dot layer (`id` unique per rebuilt layer, process-wide).
+#[derive(Debug)]
+pub struct DotMesh {
+    pub id: u64,
+    pub v: Vec<HudVertex>,
+    pub i: Vec<u32>,
+}
+
+static NEXT_DOT_MESH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HudAction {
@@ -79,6 +93,10 @@ pub enum HudAction {
     Upgrade,
     /// Enhancement row (index into `PlaySession::enhancement_panel`).
     EnhanceRow(u16),
+    /// Phase 100: selection grid cell (index into `PlaySession::selection_grid_groups`).
+    SelGroup(u16),
+    /// Phase 100: enhancement queue entry (index into the unit's queue).
+    EnhQueueItem(u16),
 }
 
 /// Phase 21 modal match overlay.
@@ -116,6 +134,8 @@ pub enum MatchMenuAction {
     LoadSelected(PathBuf),
     SwitchScoreSeries(Series),
     WatchReplay,
+    /// Phase 105: open the post-game AI coach analysis screen for this match.
+    OpenAnalysis,
     ContinueWatching,
     QuitToMenu,
     QuitGame,
@@ -132,6 +152,9 @@ pub struct MatchMenuButton {
 
 #[derive(Debug, Clone)]
 pub struct MatchMenuLayout {
+    /// Phase 90 UI scale; every rect is in logical pixels, [`MatchMenuLayout::hit`] takes
+    /// physical ones.
+    pub scale: f32,
     pub panel: [f32; 4],
     pub buttons: Vec<MatchMenuButton>,
     pub load_rows: Vec<([f32; 4], usize)>,
@@ -143,8 +166,22 @@ impl MatchMenuLayout {
         if !session.menu.is_open() {
             return None;
         }
-        let w = width.max(480) as f32;
-        let h = height.max(360) as f32;
+        Self::compute_scaled(session, width, height, crate::settings::ui_scale_for(width, height))
+    }
+
+    /// Menu layout of a `width`×`height` physical window at UI `scale`.
+    pub fn compute_scaled(session: &PlaySession, width: u32, height: u32, scale: f32) -> Option<Self> {
+        if !session.menu.is_open() {
+            return None;
+        }
+        let w = (width as f32 / scale).max(480.0);
+        let h = (height as f32 / scale).max(360.0);
+        let mut out = Self::compute_logical(session, w, h)?;
+        out.scale = scale;
+        Some(out)
+    }
+
+    fn compute_logical(session: &PlaySession, w: f32, h: f32) -> Option<Self> {
         match &session.menu {
             MatchMenu::None => None,
             MatchMenu::Pause => {
@@ -178,7 +215,7 @@ impl MatchMenuLayout {
                     });
                     by += bh + gap;
                 }
-                Some(Self { panel: [px, py, pw, ph], buttons, load_rows: Vec::new(), graph: None })
+                Some(Self { scale: 1.0, panel: [px, py, pw, ph], buttons, load_rows: Vec::new(), graph: None })
             }
             MatchMenu::LoadList { entries, selected } => {
                 let pw = (w - 80.0).min(600.0);
@@ -217,11 +254,20 @@ impl MatchMenuLayout {
                         disabled: true,
                     });
                 }
-                Some(Self { panel: [px, py, pw, ph], buttons, load_rows, graph: None })
+                Some(Self { scale: 1.0, panel: [px, py, pw, ph], buttons, load_rows, graph: None })
             }
             MatchMenu::Score { series } => {
+                // Phase 142 (H-08/H-30): during normal play the score is the
+                // compact FA table only; statistics graphs are post-game /
+                // spectate, or appear when the player picks a series tab
+                // (`ui.score_graphs`). Caster/observer sessions keep graphs.
+                let graphs = session.spectate || session.world.result().is_some() || session.ui.score_graphs;
                 let pw = (w - 60.0).min(860.0);
-                let ph = (h - 60.0).min(560.0);
+                let ph = if graphs {
+                    (h - 60.0).min(560.0)
+                } else {
+                    (196.0 + session.world.armies().len().min(8) as f32 * 22.0).min(h - 60.0)
+                };
                 let px = (w - pw) * 0.5;
                 let py = (h - ph) * 0.5;
                 let armies = session.world.armies().len().min(8);
@@ -246,44 +292,39 @@ impl MatchMenuLayout {
                 }
                 let gy = tabs_y + 34.0;
                 let gh = (py + ph - 62.0 - gy).max(90.0);
-                let graph = Some([px + 18.0, gy, pw - 36.0, gh]);
+                let graph = graphs.then_some([px + 18.0, gy, pw - 36.0, gh]);
 
                 let by = py + ph - 48.0;
                 let can_replay = !session.is_replay() && session.recorder.is_some() && session.world.tick() > 0;
-                buttons.push(MatchMenuButton {
-                    rect: [px + 18.0, by, 164.0, 32.0],
-                    label: "CONTINUE WATCHING".to_string(),
-                    action: MatchMenuAction::ContinueWatching,
-                    active: false,
-                    disabled: false,
-                });
-                buttons.push(MatchMenuButton {
-                    rect: [px + 190.0, by, 146.0, 32.0],
-                    label: "WATCH REPLAY".to_string(),
-                    action: MatchMenuAction::WatchReplay,
-                    active: false,
-                    disabled: !can_replay,
-                });
-                buttons.push(MatchMenuButton {
-                    rect: [px + pw - 314.0, by, 144.0, 32.0],
-                    label: "QUIT TO MENU".to_string(),
-                    action: MatchMenuAction::QuitToMenu,
-                    active: true,
-                    disabled: false,
-                });
-                buttons.push(MatchMenuButton {
-                    rect: [px + pw - 162.0, by, 144.0, 32.0],
-                    label: "QUIT GAME".to_string(),
-                    action: MatchMenuAction::QuitGame,
-                    active: false,
-                    disabled: false,
-                });
-                Some(Self { panel: [px, py, pw, ph], buttons, load_rows: Vec::new(), graph })
+                let can_analyze = session.world.tick() > 0 && (session.recorder.is_some() || session.replay.is_some());
+                let bw = ((pw - 36.0 - 4.0 * 8.0) / 5.0).max(90.0);
+                let analysis_label = crate::loc::tr("coach.btn", "ANALYSIS");
+                for (k, (label, action, active, disabled)) in [
+                    ("CONTINUE", MatchMenuAction::ContinueWatching, false, false),
+                    ("WATCH REPLAY", MatchMenuAction::WatchReplay, false, !can_replay),
+                    (analysis_label.as_str(), MatchMenuAction::OpenAnalysis, false, !can_analyze),
+                    ("QUIT TO MENU", MatchMenuAction::QuitToMenu, true, false),
+                    ("QUIT GAME", MatchMenuAction::QuitGame, false, false),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    buttons.push(MatchMenuButton {
+                        rect: [px + 18.0 + k as f32 * (bw + 8.0), by, bw, 32.0],
+                        label: label.to_string(),
+                        action,
+                        active,
+                        disabled,
+                    });
+                }
+                Some(Self { scale: 1.0, panel: [px, py, pw, ph], buttons, load_rows: Vec::new(), graph })
             }
         }
     }
 
+    /// Hit test at physical window pixels.
     pub fn hit(&self, px: f32, py: f32) -> Option<MatchMenuAction> {
+        let (px, py) = (px / self.scale, py / self.scale);
         for &(r, idx) in &self.load_rows {
             if rect_hit(r, px, py) {
                 return Some(MatchMenuAction::SelectLoad(idx));
@@ -330,13 +371,7 @@ fn rect_hit(r: [f32; 4], px: f32, py: f32) -> bool {
 }
 
 impl TimelineLayout {
-    fn from_bounds(
-        x0: f32,
-        y: f32,
-        pw: f32,
-        bookmarks: &[crate::vault::Bookmark],
-        final_tick: u64,
-    ) -> Self {
+    fn from_bounds(x0: f32, y: f32, pw: f32, bookmarks: &[crate::vault::Bookmark], final_tick: u64) -> Self {
         let by = y + 6.0;
         let view = [x0 + pw - 8.0 - 104.0, by, 104.0, 24.0];
         let (prev_bm, next_bm) = if !bookmarks.is_empty() && pw >= 380.0 {
@@ -451,17 +486,20 @@ pub struct HudButton {
     pub active: bool,
 }
 
-// Phase 23 bottom-left command cluster geometry.
+// Phase 23 bottom-left command cluster geometry. Phase 142: FA sizes —
+// build/order icons are 48 px (`gamecommon.lua`: iconBmp 48 + 1 px pad),
+// the construction panel is 140 high and the orders panel 332×120
+// (`construct-panel_bmp_l.dds`, `order-panel_bmp.dds` in textures.scd).
 const MARGIN: f32 = 6.0;
-const SLOT: f32 = 54.0;
+const SLOT: f32 = 48.0;
 const SLOT_GAP: f32 = 4.0;
 const CARD_W: f32 = 8.0 + 5.0 * SLOT + 4.0 * SLOT_GAP + 8.0;
 const CARD_H: f32 = 52.0 + 3.0 * SLOT + 2.0 * SLOT_GAP + 10.0;
-const ORD_BW: f32 = 66.0;
-const ORD_BH: f32 = 26.0;
-const ORD_COLS: usize = 4;
+const ORD_BW: f32 = 48.0;
+const ORD_BH: f32 = 48.0;
+const ORD_COLS: usize = 6;
 const ORD_W: f32 = 6.0 + ORD_COLS as f32 * (ORD_BW + 4.0) + 2.0;
-const QUEUE_H: f32 = 78.0;
+const QUEUE_H: f32 = 64.0;
 const ENH_ROW_H: f32 = 22.0;
 
 /// Command card geometry (tabs, category chips, page button, grid slots).
@@ -496,7 +534,8 @@ impl CardLayout {
             let chip_w = ((inner - (n as f32 - 1.0) * 3.0) / n as f32).min(56.0);
             for k in 0..n {
                 let idx = if k == 0 { 255 } else { (k - 1) as u8 };
-                groups.push(([x0 + 8.0 + k as f32 * (chip_w + 3.0), y0 + 30.0, chip_w, 18.0], idx));
+                // Phase 90: 20 px tall so the chips stay >= 14 px at 75 % UI scale.
+                groups.push(([x0 + 8.0 + k as f32 * (chip_w + 3.0), y0 + 28.0, chip_w, 20.0], idx));
             }
             for i in 0..model.page_items().len() {
                 let (c, r) = ((i % 5) as f32, (i / 5) as f32);
@@ -528,7 +567,9 @@ impl QueueLayout {
         if fac.is_none() && upgrade.is_none() && upgrading.is_none() {
             return None;
         }
-        let panel = [x0, top - MARGIN - QUEUE_H, full_w, QUEUE_H];
+        // Phase 142b (H-10): the queue strip sits flush on the construction
+        // panel (FA's `que-panel_*` inside the construction panel), no gap.
+        let panel = [x0, top - QUEUE_H, full_w, QUEUE_H];
         let right = x0 + full_w - 8.0;
         let btn_x = right - 128.0;
         let max_entries = ((btn_x - 8.0 - (x0 + 8.0)) / 48.0).floor().max(1.0) as usize;
@@ -539,10 +580,9 @@ impl QueueLayout {
             .enumerate()
             .map(|(i, e)| ([x0 + 8.0 + i as f32 * 48.0, panel[1] + 24.0, 44.0, 44.0], e))
             .collect();
-        let repeat = fac.and_then(|id| session.world.unit(id)).map(|u| ([btn_x, panel[1] + 22.0, 128.0, 22.0], u.repeat_queue));
-        let upgrade = upgrade
-            .filter(|_| upgrading.is_none())
-            .map(|(t, _)| ([btn_x, panel[1] + 48.0, 128.0, 22.0], t));
+        let repeat =
+            fac.and_then(|id| session.world.unit(id)).map(|u| ([btn_x, panel[1] + 22.0, 128.0, 22.0], u.repeat_queue));
+        let upgrade = upgrade.filter(|_| upgrading.is_none()).map(|(t, _)| ([btn_x, panel[1] + 48.0, 128.0, 22.0], t));
         Some(Self { panel, entries, repeat, upgrade, upgrading })
     }
 }
@@ -555,10 +595,17 @@ pub struct EnhLayout {
     pub headers: Vec<([f32; 4], String)>,
     /// `(rect, row, index into PlaySession::enhancement_panel rows)`.
     pub rows: Vec<([f32; 4], EnhRow, usize)>,
+    /// Phase 100: queued enhancements `(rect, queue index, name)` (click / RMB cancels).
+    pub queue: Vec<([f32; 4], usize, String)>,
 }
 
 impl EnhLayout {
     fn compute(session: &PlaySession, x0: f32, top: f32, full_w: f32) -> Option<Self> {
+        // Phase 142 (H-09): the enhancement panel opens deliberately
+        // (`ui.enh_open`), it is not part of the default selected-commander HUD.
+        if !session.ui.enh_open {
+            return None;
+        }
         let (unit, rows) = session.enhancement_panel()?;
         let mut slots: Vec<String> = Vec::new();
         for r in &rows {
@@ -568,32 +615,42 @@ impl EnhLayout {
         }
         let ncols = slots.len().clamp(1, 4);
         slots.truncate(ncols);
-        let max_rows = slots
-            .iter()
-            .map(|s| rows.iter().filter(|r| r.slot == *s).count())
-            .max()
-            .unwrap_or(0)
-            .min(8);
-        let ph = 24.0 + 16.0 + max_rows as f32 * (ENH_ROW_H + 2.0) + 6.0;
+        let max_rows = slots.iter().map(|s| rows.iter().filter(|r| r.slot == *s).count()).max().unwrap_or(0).min(8);
+        // Phase 100: a row of queued enhancements under the title.
+        let queued = session.ui.enh_queue.queued(unit);
+        let qh = if queued.is_empty() { 0.0 } else { 24.0 };
+        let ph = 24.0 + qh + 16.0 + max_rows as f32 * (ENH_ROW_H + 2.0) + 6.0;
         let panel = [x0, top - MARGIN - ph, full_w, ph];
         let col_w = (full_w - 16.0 - (ncols as f32 - 1.0) * 6.0) / ncols as f32;
         let mut headers = Vec::new();
         let mut out = Vec::new();
         for (c, s) in slots.iter().enumerate() {
             let cx = x0 + 8.0 + c as f32 * (col_w + 6.0);
-            headers.push(([cx, panel[1] + 24.0, col_w, 14.0], s.clone()));
+            headers.push(([cx, panel[1] + 24.0 + qh, col_w, 14.0], s.clone()));
             for (k, (idx, r)) in rows.iter().enumerate().filter(|(_, r)| r.slot == *s).take(max_rows).enumerate() {
-                out.push(([cx, panel[1] + 40.0 + k as f32 * (ENH_ROW_H + 2.0), col_w, ENH_ROW_H], r.clone(), idx));
+                out.push(([cx, panel[1] + 40.0 + qh + k as f32 * (ENH_ROW_H + 2.0), col_w, ENH_ROW_H], r.clone(), idx));
             }
         }
-        Some(Self { panel, unit, headers, rows: out })
+        let chip_w = 118.0;
+        let max_chips = (((full_w - 16.0 - 70.0) + 4.0) / (chip_w + 4.0)).floor().max(1.0) as usize;
+        let queue = queued
+            .into_iter()
+            .take(max_chips)
+            .enumerate()
+            .map(|(k, n)| ([x0 + 78.0 + k as f32 * (chip_w + 4.0), panel[1] + 24.0, chip_w, 20.0], k, n))
+            .collect();
+        Some(Self { panel, unit, headers, rows: out, queue })
     }
 }
 
 #[derive(Debug, Clone)]
 pub struct HudLayout {
+    /// Logical size (physical / [`HudLayout::scale`]); every rect below is in logical pixels.
+    /// The public `hit_test_*` / `over_hud` / `timeline_*` methods take physical window pixels.
     pub width: f32,
     pub height: f32,
+    /// Phase 90 UI scale.
+    pub scale: f32,
     pub classic: bool,
     /// Additional chrome panels (used in `UiTheme::Classic` top-left econ & top-right clock pods).
     pub top_panels: Vec<[f32; 4]>,
@@ -608,15 +665,19 @@ pub struct HudLayout {
     pub enh: Option<EnhLayout>,
     /// Bounding box of the whole bottom command cluster.
     pub cluster: [f32; 4],
+    /// Phase 72 caster panels (spectate sessions only, hidden while a menu is open).
+    pub caster: Option<crate::caster::CasterLayout>,
+    /// Phase 100: unit-view panel (details or selection grid).
+    pub unit_view: Option<crate::hud_parity::UnitViewLayout>,
+    /// Phase 100: transmission (subtitle) window while a line is on screen.
+    pub transmission: Option<[f32; 4]>,
 }
 
 fn faction_palette(session: &PlaySession) -> crate::ui_kit::ClassicPalette {
-    let key = session
-        .world
-        .faction(session.human_army)
-        .map(|f| f.key.as_str())
-        .unwrap_or("uef");
-    crate::ui_kit::ClassicPalette::for_faction_key(key)
+    match session.world.faction(session.human_army) {
+        Some(f) => crate::ui_kit::ClassicPalette::for_faction(f),
+        None => crate::ui_kit::ClassicPalette::for_faction_key("uef"),
+    }
 }
 
 impl HudLayout {
@@ -624,47 +685,64 @@ impl HudLayout {
         Self::compute_with_theme(session, width, height, crate::settings::ui_theme())
     }
 
-    pub fn compute_with_theme(
+    pub fn compute_with_theme(session: &PlaySession, width: u32, height: u32, theme: crate::settings::UiTheme) -> Self {
+        Self::compute_scaled(session, width, height, theme, crate::settings::ui_scale_for(width, height))
+    }
+
+    /// Layout of a `width`×`height` physical window at UI `scale`.
+    pub fn compute_scaled(
         session: &PlaySession,
         width: u32,
         height: u32,
         theme: crate::settings::UiTheme,
+        scale: f32,
     ) -> Self {
-        let w = width.max(480) as f32;
-        let h = height.max(360) as f32;
+        let w = (width as f32 / scale).max(480.0);
+        let h = (height as f32 / scale).max(360.0);
         let classic = theme == crate::settings::UiTheme::Classic;
 
         let (minimap, dock_x, orders_x, card_x, top_panels) = if classic {
-            let mm_size = (h * 0.24).clamp(136.0, 200.0);
+            // Phase 142: FA minimap frame is ≈204 px (`mini-map-glow_bmp.dds`).
+            let mm_size = (h * 0.24).clamp(128.0, 204.0);
             let full_w = ORD_W + MARGIN + CARD_W;
             let (mm, dx) = if w >= 6.0 + mm_size + 10.0 + full_w + 6.0 {
                 ([6.0, h - mm_size - 6.0, mm_size, mm_size], 6.0 + mm_size + 10.0)
             } else {
-                ([6.0, 62.0, mm_size.min(136.0), mm_size.min(136.0)], MARGIN)
+                ([6.0, 62.0, mm_size.min(128.0), mm_size.min(128.0)], MARGIN)
             };
-            let econ = [6.0, 6.0, 412.0f32.min((w - 140.0).max(240.0)), 50.0];
-            let cw = 264.0f32.min((w - econ[0] - econ[2] - 18.0).max(120.0));
+            // Phase 142: FA economy panel is 324×72 (`resources_panel_bmp.dds`,
+            // `economy_mini.lua` at left 16, top 3); the score header is 236 wide
+            // (`panel-score_bmp_t.dds`, `score_mini.lua`).
+            let econ = [6.0, 6.0, 324.0f32.min((w - 140.0).max(240.0)), 56.0];
+            let cw = 236.0f32.min((w - econ[0] - econ[2] - 18.0).max(120.0));
             let clock = [(w - cw - 6.0).max(econ[0] + econ[2] + 8.0), 6.0, cw, 38.0];
             // Classic FA puts Orders immediately beside the minimap, followed by Build Card.
             (mm, dx, dx, dx + ORD_W + MARGIN, vec![econ, clock])
         } else {
-            let mm_size = (h * 0.24).clamp(136.0, 220.0);
+            let mm_size = (h * 0.24).clamp(128.0, 204.0);
             let mm = [w - mm_size - 12.0, h - mm_size - 12.0, mm_size, mm_size];
             (mm, MARGIN, MARGIN + CARD_W + MARGIN, MARGIN, Vec::new())
         };
 
         let card_y = h - MARGIN - CARD_H;
         let card = CardLayout::compute(session.card_model(), card_x, card_y);
-        let orders_panel = [orders_x, card_y, ORD_W, CARD_H];
+        // Phase 142: the orders panel fits its drawn icon rows (FA: 2 rows of
+        // 12 slots); empty chrome no longer swallows world clicks (H-26).
+        let mut order_kinds = session.order_buttons();
+        // Phase 142b: FA's grid order (`orders.lua` preferredSlot).
+        order_kinds.sort_by_key(|(k, _)| crate::command_card::order_fa(*k).1);
+        let ord_rows = (order_kinds.len().div_ceil(ORD_COLS)).clamp(1, 4);
+        let ord_h = 12.0 + ord_rows as f32 * (ORD_BH + 4.0);
+        let orders_panel = [orders_x, h - MARGIN - ord_h, ORD_W, ord_h];
         let mut buttons = Vec::new();
-        for (i, (kind, active)) in session.order_buttons().into_iter().enumerate() {
+        for (i, (kind, active)) in order_kinds.into_iter().enumerate() {
             let (col, row) = (i % ORD_COLS, i / ORD_COLS);
-            if row >= 7 {
+            if row >= 4 {
                 break;
             }
             buttons.push(HudButton {
                 x: orders_panel[0] + 6.0 + col as f32 * (ORD_BW + 4.0),
-                y: card_y + 6.0 + row as f32 * (ORD_BH + 6.0),
+                y: orders_panel[1] + 6.0 + row as f32 * (ORD_BH + 4.0),
                 w: ORD_BW,
                 h: ORD_BH,
                 label: kind.label(),
@@ -692,9 +770,39 @@ impl HudLayout {
             }
         });
 
+        let uv_rect = crate::hud_parity::unit_view_rect(w, h, classic, minimap, timeline.as_ref().map(|t| t.panel[1]));
+        let unit_view = crate::hud_parity::UnitViewLayout::compute(session, uv_rect);
+        // The observer panel (spectate sessions) is OBSERVER_COL_X[last] + 34 wide.
+        let observer_w =
+            (session.spectate && !session.menu.is_open()).then_some(OBSERVER_COL_X[OBSERVER_NCOLS - 1] + 34.0);
+        let transmission = crate::hud_parity::transmission_rect(session, w, classic, &top_panels, observer_w);
+        let caster = (session.spectate && !session.menu.is_open()).then(|| {
+            let mut top = top_panels.first().map_or(48.0, |p| p[1] + p[3]);
+            if session.world.mission().is_some_and(|m| !m.mission.objectives.is_empty()) {
+                top += 110.0;
+            }
+            let mut bottom = top.max(cluster[1].min(minimap[1] - 24.0));
+            if let Some(t) = &timeline {
+                bottom = bottom.min(t.panel[1] - 8.0);
+            }
+            let mut c =
+                crate::caster::CasterLayout::compute(&session.caster, session.world.armies().len(), w, h, top, bottom);
+            // Phase 100: the graph panel stops above the unit view's reserved rect.
+            if let Some((g, plot)) = &mut c.graph
+                && g[0] + g[2] > uv_rect[0]
+                && g[1] + g[3] > uv_rect[1] - 8.0
+            {
+                let gh = (uv_rect[1] - 8.0 - g[1]).max(90.0);
+                plot[3] = (plot[3] - (g[3] - gh)).max(20.0);
+                g[3] = gh;
+            }
+            c
+        });
+
         Self {
             width: w,
             height: h,
+            scale,
             classic,
             top_panels,
             buttons,
@@ -706,39 +814,108 @@ impl HudLayout {
             queue,
             enh,
             cluster,
+            caster,
+            unit_view,
+            transmission,
         }
+    }
+
+    /// Phase 142: every rectangle that covers battlefield pixels in this
+    /// layout (panels, minimap, top pods / modern top bar, unit view,
+    /// transmission, caster panels when present).
+    #[allow(dead_code)] // Phase 142: coverage audit (tests + docs/phase142 table).
+    pub fn coverage_rects(&self) -> Vec<[f32; 4]> {
+        let mut out: Vec<[f32; 4]> = self.panels().collect();
+        out.push(self.minimap);
+        if self.classic {
+            out.extend(self.top_panels.iter().copied());
+        } else {
+            out.push([0.0, 0.0, self.width, 46.0]);
+        }
+        if let Some(t) = self.transmission {
+            out.push(t);
+        }
+        if let Some(c) = &self.caster {
+            if let Some(g) = c.graph {
+                out.push(g.0);
+            }
+            if let Some(p) = c.pip {
+                out.push(p);
+            }
+        }
+        out
+    }
+
+    /// Phase 142: fraction of the logical screen covered by HUD rectangles
+    /// (exact union on a 2 px grid; overlaps counted once).
+    #[allow(dead_code)] // Phase 142: coverage audit (tests + docs/phase142 table).
+    pub fn coverage(&self) -> f32 {
+        hud_coverage(&self.coverage_rects(), self.width, self.height)
     }
 
     fn panels(&self) -> impl Iterator<Item = [f32; 4]> + '_ {
         [Some(self.card.panel), Some(self.orders_panel)]
             .into_iter()
             .chain([self.queue.as_ref().map(|q| q.panel), self.enh.as_ref().map(|e| e.panel)])
+            .chain([self.unit_view.as_ref().map(|u| u.panel)])
             .flatten()
             .chain(self.top_panels.iter().copied())
     }
 
-    /// True if `(px, py)` is over any HUD element that should swallow world hover/picks.
-    pub fn over_hud(&self, px: f32, py: f32) -> bool {
-        self.menu_open
-            || self.panels().any(|r| rect_hit(r, px, py))
-            || self.hit_test_button(px, py).is_some()
-            || self.hit_test_minimap(px, py).is_some()
-            || self.timeline.as_ref().is_some_and(|t| t.contains(px, py))
+    /// Physical window pixels → logical HUD pixels.
+    pub fn to_logical(&self, px: f32, py: f32) -> (f32, f32) {
+        (px / self.scale, py / self.scale)
     }
 
+    /// True if physical `(px, py)` is over any HUD element that should swallow world hover/picks.
+    pub fn over_hud(&self, px: f32, py: f32) -> bool {
+        let (x, y) = self.to_logical(px, py);
+        self.over_hud_l(x, y)
+    }
+
+    fn over_hud_l(&self, px: f32, py: f32) -> bool {
+        self.menu_open
+            || self.panels().any(|r| rect_hit(r, px, py))
+            || self.hit_test_button_l(px, py).is_some()
+            || self.hit_test_minimap_l(px, py).is_some()
+            || self.timeline.as_ref().is_some_and(|t| t.contains(px, py))
+            || self.caster.as_ref().is_some_and(|c| c.contains(px, py))
+    }
+
+    /// Phase 72: graph series tab under the (physical) cursor.
+    pub fn hit_test_caster_tab(&self, px: f32, py: f32) -> Option<Series> {
+        let (x, y) = self.to_logical(px, py);
+        self.caster.as_ref().and_then(|c| c.hit_tab(x, y))
+    }
+
+    /// Replay timeline control under the (physical) cursor.
+    pub fn timeline_hit(&self, px: f32, py: f32) -> Option<TimelineHit> {
+        let (x, y) = self.to_logical(px, py);
+        self.timeline.as_ref().and_then(|t| t.hit(x, y))
+    }
+
+    /// Seek-bar fraction at physical x.
+    pub fn timeline_frac(&self, px: f32) -> Option<f32> {
+        self.timeline.as_ref().map(|t| t.frac_at(px / self.scale))
+    }
+
+    /// HUD button under the physical cursor.
     pub fn hit_test_button(&self, px: f32, py: f32) -> Option<HudAction> {
-        if let Some(b) = self
-            .buttons
-            .iter()
-            .find(|b| px >= b.x && px <= b.x + b.w && py >= b.y && py <= b.y + b.h)
-        {
+        let (x, y) = self.to_logical(px, py);
+        self.hit_test_button_l(x, y)
+    }
+
+    pub(crate) fn hit_test_button_l(&self, px: f32, py: f32) -> Option<HudAction> {
+        if let Some(b) = self.buttons.iter().find(|b| px >= b.x && px <= b.x + b.w && py >= b.y && py <= b.y + b.h) {
             return Some(b.action);
         }
         let c = &self.card;
         if let Some(i) = c.slots.iter().position(|r| rect_hit(*r, px, py)) {
             return Some(HudAction::CardItem(i as u16));
         }
-        if let Some((_, t)) = c.tabs.iter().find(|(r, t)| rect_hit(*r, px, py) && c.model.tab_counts[(*t - 1) as usize] > 0) {
+        if let Some((_, t)) =
+            c.tabs.iter().find(|(r, t)| rect_hit(*r, px, py) && c.model.tab_counts[(*t - 1) as usize] > 0)
+        {
             return Some(HudAction::CardTab(*t));
         }
         if let Some((_, g)) = c.groups.iter().find(|(r, _)| rect_hit(*r, px, py)) {
@@ -758,23 +935,77 @@ impl HudLayout {
                 return Some(HudAction::Upgrade);
             }
         }
-        if let Some(e) = &self.enh
-            && let Some((_, _, idx)) = e.rows.iter().find(|(r, _, _)| rect_hit(*r, px, py))
-        {
-            return Some(HudAction::EnhanceRow(*idx as u16));
+        if let Some(e) = &self.enh {
+            if let Some((_, _, idx)) = e.rows.iter().find(|(r, _, _)| rect_hit(*r, px, py)) {
+                return Some(HudAction::EnhanceRow(*idx as u16));
+            }
+            if let Some((_, k, _)) = e.queue.iter().find(|(r, _, _)| rect_hit(*r, px, py)) {
+                return Some(HudAction::EnhQueueItem(*k as u16));
+            }
+        }
+        if let Some(a) = self.unit_view.as_ref().and_then(|u| u.hit(px, py)) {
+            return Some(a);
         }
         None
     }
 
     /// If `(px, py)` lies inside the minimap, returns normalized map `[u, v]` in `[0, 1]^2`.
+    /// Also covers the Phase 72 PiP minimap.
     pub fn hit_test_minimap(&self, px: f32, py: f32) -> Option<(f32, f32)> {
+        let (x, y) = self.to_logical(px, py);
+        self.hit_test_minimap_l(x, y)
+    }
+
+    fn hit_test_minimap_l(&self, px: f32, py: f32) -> Option<(f32, f32)> {
         let [mx, my, mw, mh] = self.minimap;
         if px >= mx && px <= mx + mw && py >= my && py <= my + mh {
             Some(((px - mx) / mw, (py - my) / mh))
         } else {
-            None
+            self.caster.as_ref().and_then(|c| c.hit_pip(px, py))
         }
     }
+}
+
+/// Phase 142: union coverage of `rects` over a `w`×`h` logical screen
+/// (2 px grid, overlaps counted once), as a fraction in `0.0..=1.0`.
+#[allow(dead_code)] // Phase 142: coverage audit (tests + docs/phase142 table).
+pub fn hud_coverage(rects: &[[f32; 4]], w: f32, h: f32) -> f32 {
+    if w <= 0.0 || h <= 0.0 {
+        return 0.0;
+    }
+    let cell = 2.0f32;
+    let cols = (w / cell).ceil() as usize;
+    let rows = (h / cell).ceil() as usize;
+    let mut covered = 0usize;
+    for r in 0..rows {
+        let y = r as f32 * cell + cell * 0.5;
+        for c in 0..cols {
+            let x = c as f32 * cell + cell * 0.5;
+            if rects.iter().any(|q| x >= q[0] && x < q[0] + q[2] && y >= q[1] && y < q[1] + q[3]) {
+                covered += 1;
+            }
+        }
+    }
+    covered as f32 / (cols * rows) as f32
+}
+
+/// Phase 142: FA's own default-layout coverage at a physical resolution,
+/// computed from the install's layout/texture sizes (FA draws fixed pixels,
+/// so the fraction falls as resolution grows). One unit selected:
+/// economy 324×72, collapsed score 236×64, minimap 204×204, orders
+/// 332×120, construction ≈500×140, unit view 332×116.
+#[allow(dead_code)] // Phase 142: FA target coverage (tests + docs/phase142 table).
+pub fn fa_layout_coverage(width: u32, height: u32) -> f32 {
+    let (w, h) = (width as f32, height as f32);
+    let rects: [[f32; 4]; 6] = [
+        [16.0, 3.0, 324.0, 72.0],
+        [w - 236.0 - 18.0, 7.0, 236.0, 64.0],
+        [0.0, h - 204.0, 204.0, 204.0],
+        [204.0, h - 120.0, 332.0, 120.0],
+        [536.0, h - 140.0, 500.0, 140.0],
+        [w - 332.0, h - 116.0 - 204.0, 332.0, 116.0],
+    ];
+    hud_coverage(&rects, w, h)
 }
 
 /// Builds `(minimap_v, minimap_i, bg_v, bg_i, icons_v, icons_i, text_v, text_i)` for the 2D HUD pass.
@@ -785,16 +1016,7 @@ pub fn build_hud_geometry(
     camera: &OrbitCamera,
     width: u32,
     height: u32,
-) -> (
-    Vec<HudVertex>,
-    Vec<u32>,
-    Vec<HudVertex>,
-    Vec<u32>,
-    Vec<HudVertex>,
-    Vec<u32>,
-    Vec<HudVertex>,
-    Vec<u32>,
-) {
+) -> (Vec<HudVertex>, Vec<u32>, Vec<HudVertex>, Vec<u32>, Vec<HudVertex>, Vec<u32>, Vec<HudVertex>, Vec<u32>) {
     build_hud_geometry_with_theme(session, map, camera, width, height, crate::settings::ui_theme())
 }
 
@@ -806,16 +1028,7 @@ pub fn build_hud_geometry_with_theme(
     width: u32,
     height: u32,
     theme: crate::settings::UiTheme,
-) -> (
-    Vec<HudVertex>,
-    Vec<u32>,
-    Vec<HudVertex>,
-    Vec<u32>,
-    Vec<HudVertex>,
-    Vec<u32>,
-    Vec<HudVertex>,
-    Vec<u32>,
-) {
+) -> (Vec<HudVertex>, Vec<u32>, Vec<HudVertex>, Vec<u32>, Vec<HudVertex>, Vec<u32>, Vec<HudVertex>, Vec<u32>) {
     let g = build_hud_geometry_ex(session, map, camera, width, height, theme);
     (g.mm_v, g.mm_i, g.bg_v, g.bg_i, g.ic_v, g.ic_i, g.fg_v, g.fg_i)
 }
@@ -828,9 +1041,38 @@ pub fn build_hud_geometry_ex(
     height: u32,
     theme: crate::settings::UiTheme,
 ) -> HudGeometry {
+    build_hud_geometry_impl(session, map, camera, width, height, theme, false)
+}
+
+/// Phase 74: [`build_hud_geometry_ex`] with the minimap dot layers left out of `fg_*` and
+/// returned in [`HudGeometry::dots`] (they only change with the sim, so the renderer keeps them
+/// in their own GPU buffer instead of copying and uploading ~4 vertices per unit every frame).
+pub(crate) fn build_hud_geometry_split(
+    session: &PlaySession,
+    map: &MapContext,
+    camera: &OrbitCamera,
+    width: u32,
+    height: u32,
+    theme: crate::settings::UiTheme,
+) -> HudGeometry {
+    build_hud_geometry_impl(session, map, camera, width, height, theme, true)
+}
+
+fn build_hud_geometry_impl(
+    session: &PlaySession,
+    map: &MapContext,
+    camera: &OrbitCamera,
+    width: u32,
+    height: u32,
+    theme: crate::settings::UiTheme,
+    split_dots: bool,
+) -> HudGeometry {
+    let mut dots: Vec<(u32, Arc<DotMesh>)> = Vec::new();
     let layout = HudLayout::compute_with_theme(session, width, height, theme);
     let w = layout.width;
     let h = layout.height;
+    // Phase 90: everything below is drawn in logical pixels; the cursor follows suit.
+    let cursor_l = session.ui.cursor_px.map(|(x, y)| layout.to_logical(x, y));
 
     let mut mm_v = Vec::new();
     let mut mm_i = Vec::new();
@@ -843,6 +1085,16 @@ pub fn build_hud_geometry_ex(
     let mut ttf_v: Vec<HudVertex> = Vec::with_capacity(1024);
     let mut ttf_i: Vec<u32> = Vec::with_capacity(1536);
     let ttf_fonts = active_fonts();
+    if let Some(f) = &ttf_fonts {
+        f.set_raster_scale(layout.scale);
+    }
+
+    // Phase 67 / 101: a scripted cinematic (NIS) shows only the letterbox and its subtitle — the
+    // HUD is hidden like in FA (Esc / Space skips).
+    if session.nis_letterbox() {
+        push_letterbox(&mut fg_v, &mut fg_i, session, w, h);
+        return HudGeometry { mm_v, mm_i, bg_v: v, bg_i: i, ic_v, ic_i, fg_v, fg_i, ttf_v, ttf_i, dots };
+    }
 
     let pal = layout.classic.then(|| faction_palette(session));
     let (brd_default, hdr_bg_default, title_gold, panel_bg_default) = match pal {
@@ -870,62 +1122,257 @@ pub fn build_hud_geometry_ex(
 
             let mx0 = econ[0] + 10.0;
             push_rect(&mut v, &mut i, mx0, econ[1] + 10.0, bw, 11.0, [0.08, 0.12, 0.10, 0.96], w, h);
-            push_rect(&mut v, &mut i, mx0, econ[1] + 10.0, bw * m_fill, 11.0, [0.24, 0.88, 0.44, 0.96], w, h);
-            push_rect_outline(&mut fg_v, &mut fg_i, mx0, econ[1] + 10.0, bw, 11.0, 1.0, p.border_inner, w, h);
-            let m_txt = format!(
-                "M {}/{} (+{:.1})",
-                a.mass / SCALE,
-                a.mass_cap / SCALE,
-                a.income_mass as f64 * TICK_HZ as f64 / SCALE as f64
+            push_rect(
+                &mut v,
+                &mut i,
+                mx0,
+                econ[1] + 10.0,
+                bw * m_fill,
+                11.0,
+                crate::colorblind::rgba(crate::colorblind::hud_palette().mass, 0.96),
+                w,
+                h,
             );
-            draw_text(&mut fg_v, &mut fg_i, mx0, econ[1] + 27.0, 1.5, &m_txt, [0.55, 0.98, 0.65, 1.0], w, h);
+            push_rect_outline(&mut fg_v, &mut fg_i, mx0, econ[1] + 10.0, bw, 11.0, 1.0, p.border_inner, w, h);
+            let ae = session.hud_cache.borrow_mut().army_econ(&session.world, session.human_army);
+            let adj_gain = session.hud_cache.borrow_mut().adj_gain(&session.world, session.human_army);
+            let m_txt = econ_text("M", a.mass, a.mass_cap, a.income_mass + ae.upkeep_mass_tick, ae.mass_out)
+                + &crate::adjacency_view::bar_suffix(adj_gain.0);
+            draw_label(
+                &mut fg_v,
+                &mut fg_i,
+                &mut ttf_v,
+                &mut ttf_i,
+                ttf_fonts.as_deref(),
+                mx0,
+                econ[1] + 27.0,
+                1.5,
+                &m_txt,
+                [0.55, 0.98, 0.65, 1.0],
+                w,
+                h,
+            );
+            if stalling(a.mass, a.mass_cap, a.income_mass + ae.upkeep_mass_tick, ae.mass_out) {
+                push_rect_outline(
+                    &mut fg_v,
+                    &mut fg_i,
+                    mx0 - 2.0,
+                    econ[1] + 8.0,
+                    bw + 4.0,
+                    15.0,
+                    2.0,
+                    stall_flash(),
+                    w,
+                    h,
+                );
+            }
 
             let ex0 = div_x + 10.0;
             push_rect(&mut v, &mut i, ex0, econ[1] + 10.0, bw, 11.0, [0.14, 0.12, 0.06, 0.96], w, h);
-            push_rect(&mut v, &mut i, ex0, econ[1] + 10.0, bw * e_fill, 11.0, [0.96, 0.80, 0.22, 0.96], w, h);
-            push_rect_outline(&mut fg_v, &mut fg_i, ex0, econ[1] + 10.0, bw, 11.0, 1.0, p.border_inner, w, h);
-            let e_txt = format!(
-                "E {}/{} (+{:.0})",
-                a.energy / SCALE,
-                a.energy_cap / SCALE,
-                a.income_energy as f64 * TICK_HZ as f64 / SCALE as f64
+            push_rect(
+                &mut v,
+                &mut i,
+                ex0,
+                econ[1] + 10.0,
+                bw * e_fill,
+                11.0,
+                crate::colorblind::rgba(crate::colorblind::hud_palette().energy, 0.96),
+                w,
+                h,
             );
-            draw_text(&mut fg_v, &mut fg_i, ex0, econ[1] + 27.0, 1.5, &e_txt, [1.0, 0.90, 0.42, 1.0], w, h);
+            push_rect_outline(&mut fg_v, &mut fg_i, ex0, econ[1] + 10.0, bw, 11.0, 1.0, p.border_inner, w, h);
+            let e_txt = econ_text("E", a.energy, a.energy_cap, a.income_energy + ae.upkeep_energy_tick, ae.energy_out)
+                + &crate::adjacency_view::bar_suffix(adj_gain.1);
+            draw_label(
+                &mut fg_v,
+                &mut fg_i,
+                &mut ttf_v,
+                &mut ttf_i,
+                ttf_fonts.as_deref(),
+                ex0,
+                econ[1] + 27.0,
+                1.5,
+                &e_txt,
+                [1.0, 0.90, 0.42, 1.0],
+                w,
+                h,
+            );
+            if stalling(a.energy, a.energy_cap, a.income_energy + ae.upkeep_energy_tick, ae.energy_out) {
+                push_rect_outline(
+                    &mut fg_v,
+                    &mut fg_i,
+                    ex0 - 2.0,
+                    econ[1] + 8.0,
+                    bw + 4.0,
+                    15.0,
+                    2.0,
+                    stall_flash(),
+                    w,
+                    h,
+                );
+            }
         }
 
         let secs = session.world.tick() / TICK_HZ;
         let speed_str = if session.paused { "PAUSED".to_string() } else { format!("{}X", session.speed) };
-        let n_units = session.world.units().filter(|u| u.army == session.human_army && !u.role.is_structure()).count();
+        let n_units = session.hud_cache.borrow_mut().own_mobile_units(&session.world, session.human_army);
         let top_txt = format!("{} {:02}:{:02} [{}]", p.name, secs / 60, secs % 60, speed_str);
-        draw_text(&mut fg_v, &mut fg_i, clock[0] + 10.0, clock[1] + 10.0, 1.55, &top_txt, p.title_gold, w, h);
-        let sub_txt = format!("UNITS:{n_units} SEL:{}", session.selected.len());
-        draw_text(&mut fg_v, &mut fg_i, clock[0] + 10.0, clock[1] + 24.0, 1.4, &sub_txt, [0.90, 0.95, 1.0, 1.0], w, h);
+        draw_label(
+            &mut fg_v,
+            &mut fg_i,
+            &mut ttf_v,
+            &mut ttf_i,
+            ttf_fonts.as_deref(),
+            clock[0] + 10.0,
+            clock[1] + 10.0,
+            1.55,
+            &top_txt,
+            p.title_gold,
+            w,
+            h,
+        );
+        let sub_txt = format!("UNITS:{}{} SEL:{}", n_units, unit_cap_suffix(session), session.selected.len());
+        draw_label(
+            &mut fg_v,
+            &mut fg_i,
+            &mut ttf_v,
+            &mut ttf_i,
+            ttf_fonts.as_deref(),
+            clock[0] + 10.0,
+            clock[1] + 24.0,
+            1.4,
+            &sub_txt,
+            [0.90, 0.95, 1.0, 1.0],
+            w,
+            h,
+        );
+        // Phase 103: hill score / wave progress under the clock.
+        if let Some(line) = mode_hud_line(session) {
+            let bw = text_w(&line, 1.35) + 14.0;
+            let (bx, by) = (clock[0] + clock[2] - bw, clock[1] + clock[3] + 26.0);
+            push_rect(&mut v, &mut i, bx, by, bw, 18.0, p.panel_bot, w, h);
+            draw_label(
+                &mut fg_v,
+                &mut fg_i,
+                &mut ttf_v,
+                &mut ttf_i,
+                ttf_fonts.as_deref(),
+                bx + 7.0,
+                by + 4.0,
+                1.35,
+                &line,
+                p.title_gold,
+                w,
+                h,
+            );
+        }
 
         if let Some(res) = session.world.result() {
             let banner = match res {
-                GameResult::Victory(a) if a == session.human_army => "VICTORY!",
+                // Phase 103: team wins (KOTH, survival) are a victory for every teammate.
+                GameResult::Victory(a) if session.world.are_allies(a, session.human_army) => "VICTORY!",
                 GameResult::Victory(_) => "DEFEAT",
                 GameResult::Draw => "DRAW",
             };
-            push_classic_chrome(&mut v, &mut i, &mut fg_v, &mut fg_i, [w * 0.5 - 120.0, 16.0, 240.0, 36.0], &p, 4.0, w, h);
-            draw_text(&mut fg_v, &mut fg_i, w * 0.5 - 64.0, 27.0, 2.5, banner, p.title_gold, w, h);
+            push_classic_chrome(
+                &mut v,
+                &mut i,
+                &mut fg_v,
+                &mut fg_i,
+                [w * 0.5 - 120.0, 16.0, 240.0, 36.0],
+                &p,
+                4.0,
+                w,
+                h,
+            );
+            draw_label(
+                &mut fg_v,
+                &mut fg_i,
+                &mut ttf_v,
+                &mut ttf_i,
+                ttf_fonts.as_deref(),
+                w * 0.5 - 64.0,
+                27.0,
+                2.5,
+                banner,
+                p.title_gold,
+                w,
+                h,
+            );
         } else if !session.status_banner.is_empty() {
             let trunc: String = session.status_banner.chars().take(40).collect();
             let bw = (text_w(&trunc, 1.35) + 14.0).min(clock[2]);
             let bx = clock[0] + clock[2] - bw;
             push_rect(&mut v, &mut i, bx, clock[1] + clock[3] + 4.0, bw, 18.0, p.panel_bot, w, h);
             push_rect_outline(&mut fg_v, &mut fg_i, bx, clock[1] + clock[3] + 4.0, bw, 18.0, 1.0, p.border_outer, w, h);
-            draw_text(&mut fg_v, &mut fg_i, bx + 7.0, clock[1] + clock[3] + 9.0, 1.35, &trunc, p.accent, w, h);
+            draw_label(
+                &mut fg_v,
+                &mut fg_i,
+                &mut ttf_v,
+                &mut ttf_i,
+                ttf_fonts.as_deref(),
+                bx + 7.0,
+                clock[1] + clock[3] + 9.0,
+                1.35,
+                &trunc,
+                p.accent,
+                w,
+                h,
+            );
         }
         if let Some(net) = &session.net {
             let ny = clock[1] + clock[3] + if session.status_banner.is_empty() { 6.0 } else { 26.0 };
             let nline = net.hud_line();
             let nw = text_w(&nline, 1.35) + 12.0;
-            draw_text(&mut fg_v, &mut fg_i, clock[0] + clock[2] - nw, ny, 1.35, &nline, [0.60, 0.95, 0.80, 0.95], w, h);
+            draw_label(
+                &mut fg_v,
+                &mut fg_i,
+                &mut ttf_v,
+                &mut ttf_i,
+                ttf_fonts.as_deref(),
+                clock[0] + clock[2] - nw,
+                ny,
+                1.35,
+                &nline,
+                [0.60, 0.95, 0.80, 0.95],
+                w,
+                h,
+            );
             if let Some(fail) = net.failure_banner() {
                 let fail: String = fail.chars().take(60).collect();
                 push_rect(&mut v, &mut i, w * 0.5 - 260.0, 64.0, 520.0, 30.0, [0.55, 0.04, 0.04, 0.92], w, h);
-                draw_text(&mut fg_v, &mut fg_i, w * 0.5 - 250.0, 72.0, 2.0, &fail, [1.0, 0.92, 0.85, 1.0], w, h);
+                draw_label(
+                    &mut fg_v,
+                    &mut fg_i,
+                    &mut ttf_v,
+                    &mut ttf_i,
+                    ttf_fonts.as_deref(),
+                    w * 0.5 - 250.0,
+                    72.0,
+                    2.0,
+                    &fail,
+                    [1.0, 0.92, 0.85, 1.0],
+                    w,
+                    h,
+                );
+            }
+            // Phase 64: reconnect / re-simulation overlay.
+            if let Some(text) = net.reconnect_banner() {
+                push_rect(&mut v, &mut i, w * 0.5 - 260.0, 64.0, 520.0, 30.0, [0.05, 0.10, 0.22, 0.92], w, h);
+                draw_label(
+                    &mut fg_v,
+                    &mut fg_i,
+                    &mut ttf_v,
+                    &mut ttf_i,
+                    ttf_fonts.as_deref(),
+                    w * 0.5 - 250.0,
+                    72.0,
+                    2.0,
+                    &text,
+                    [0.80, 0.92, 1.0, 1.0],
+                    w,
+                    h,
+                );
             }
         }
     } else {
@@ -938,153 +1385,264 @@ pub fn build_hud_geometry_ex(
 
             // Mass gauge
             push_rect(&mut v, &mut i, 14.0, 10.0, 180.0, 11.0, [0.12, 0.15, 0.18, 0.95], w, h);
-            push_rect(&mut v, &mut i, 14.0, 10.0, 180.0 * m_fill, 11.0, [0.24, 0.86, 0.44, 0.95], w, h);
-            let m_txt = format!(
-                "M {}/{} (+{:.1})",
-                a.mass / SCALE,
-                a.mass_cap / SCALE,
-                a.income_mass as f64 * TICK_HZ as f64 / SCALE as f64
+            push_rect(
+                &mut v,
+                &mut i,
+                14.0,
+                10.0,
+                180.0 * m_fill,
+                11.0,
+                crate::colorblind::rgba(crate::colorblind::hud_palette().mass, 0.95),
+                w,
+                h,
             );
-            draw_text(&mut fg_v, &mut fg_i, 14.0, 26.0, 1.6, &m_txt, [0.55, 0.98, 0.65, 1.0], w, h);
+            let ae = session.hud_cache.borrow_mut().army_econ(&session.world, session.human_army);
+            let adj_gain = session.hud_cache.borrow_mut().adj_gain(&session.world, session.human_army);
+            let m_txt = econ_text("M", a.mass, a.mass_cap, a.income_mass + ae.upkeep_mass_tick, ae.mass_out)
+                + &crate::adjacency_view::bar_suffix(adj_gain.0);
+            draw_label(
+                &mut fg_v,
+                &mut fg_i,
+                &mut ttf_v,
+                &mut ttf_i,
+                ttf_fonts.as_deref(),
+                14.0,
+                26.0,
+                1.6,
+                &m_txt,
+                [0.55, 0.98, 0.65, 1.0],
+                w,
+                h,
+            );
+            if stalling(a.mass, a.mass_cap, a.income_mass + ae.upkeep_mass_tick, ae.mass_out) {
+                push_rect_outline(&mut fg_v, &mut fg_i, 12.0, 8.0, 184.0, 15.0, 2.0, stall_flash(), w, h);
+            }
 
             // Energy gauge
             push_rect(&mut v, &mut i, 214.0, 10.0, 180.0, 11.0, [0.12, 0.15, 0.18, 0.95], w, h);
-            push_rect(&mut v, &mut i, 214.0, 10.0, 180.0 * e_fill, 11.0, [0.96, 0.80, 0.22, 0.95], w, h);
-            let e_txt = format!(
-                "E {}/{} (+{:.0})",
-                a.energy / SCALE,
-                a.energy_cap / SCALE,
-                a.income_energy as f64 * TICK_HZ as f64 / SCALE as f64
+            push_rect(
+                &mut v,
+                &mut i,
+                214.0,
+                10.0,
+                180.0 * e_fill,
+                11.0,
+                crate::colorblind::rgba(crate::colorblind::hud_palette().energy, 0.95),
+                w,
+                h,
             );
-            draw_text(&mut fg_v, &mut fg_i, 214.0, 26.0, 1.6, &e_txt, [1.0, 0.90, 0.42, 1.0], w, h);
+            let e_txt = econ_text("E", a.energy, a.energy_cap, a.income_energy + ae.upkeep_energy_tick, ae.energy_out)
+                + &crate::adjacency_view::bar_suffix(adj_gain.1);
+            draw_label(
+                &mut fg_v,
+                &mut fg_i,
+                &mut ttf_v,
+                &mut ttf_i,
+                ttf_fonts.as_deref(),
+                214.0,
+                26.0,
+                1.6,
+                &e_txt,
+                [1.0, 0.90, 0.42, 1.0],
+                w,
+                h,
+            );
+            if stalling(a.energy, a.energy_cap, a.income_energy + ae.upkeep_energy_tick, ae.energy_out) {
+                push_rect_outline(&mut fg_v, &mut fg_i, 212.0, 8.0, 184.0, 15.0, 2.0, stall_flash(), w, h);
+            }
         }
 
         let secs = session.world.tick() / TICK_HZ;
-        let speed_str = if session.paused {
-            "PAUSED".to_string()
-        } else {
-            format!("{}X", session.speed)
-        };
-        let n_units = session
-            .world
-            .units()
-            .filter(|u| u.army == session.human_army && !u.role.is_structure())
-            .count();
+        let speed_str = if session.paused { "PAUSED".to_string() } else { format!("{}X", session.speed) };
+        let n_units = session.hud_cache.borrow_mut().own_mobile_units(&session.world, session.human_army);
         let mid_txt = format!(
-            "{:02}:{:02} [{}] UNITS:{} SEL:{}",
+            "{:02}:{:02} [{}] UNITS:{}{} SEL:{}",
             secs / 60,
             secs % 60,
             speed_str,
             n_units,
+            unit_cap_suffix(session),
             session.selected.len()
         );
-        draw_text(&mut fg_v, &mut fg_i, 420.0, 16.0, 1.9, &mid_txt, [0.92, 0.95, 1.0, 1.0], w, h);
+        draw_label(
+            &mut fg_v,
+            &mut fg_i,
+            &mut ttf_v,
+            &mut ttf_i,
+            ttf_fonts.as_deref(),
+            420.0,
+            16.0,
+            1.9,
+            &mid_txt,
+            [0.92, 0.95, 1.0, 1.0],
+            w,
+            h,
+        );
+        if let Some(line) = mode_hud_line(session) {
+            draw_label(
+                &mut fg_v,
+                &mut fg_i,
+                &mut ttf_v,
+                &mut ttf_i,
+                ttf_fonts.as_deref(),
+                420.0,
+                58.0,
+                1.4,
+                &line,
+                [1.0, 0.85, 0.20, 1.0],
+                w,
+                h,
+            );
+        }
 
         if let Some(res) = session.world.result() {
             let banner = match res {
-                GameResult::Victory(a) if a == session.human_army => "VICTORY!",
+                GameResult::Victory(a) if session.world.are_allies(a, session.human_army) => "VICTORY!",
                 GameResult::Victory(_) => "DEFEAT",
                 GameResult::Draw => "DRAW",
             };
             push_rect(&mut v, &mut i, w * 0.5 - 120.0, 56.0, 240.0, 34.0, [0.06, 0.08, 0.12, 0.90], w, h);
-            draw_text(&mut fg_v, &mut fg_i, w * 0.5 - 64.0, 65.0, 2.5, banner, [1.0, 0.85, 0.20, 1.0], w, h);
+            draw_label(
+                &mut fg_v,
+                &mut fg_i,
+                &mut ttf_v,
+                &mut ttf_i,
+                ttf_fonts.as_deref(),
+                w * 0.5 - 64.0,
+                65.0,
+                2.5,
+                banner,
+                [1.0, 0.85, 0.20, 1.0],
+                w,
+                h,
+            );
         } else if !session.status_banner.is_empty() {
             let trunc: String = session.status_banner.chars().take(48).collect();
-            draw_text(&mut fg_v, &mut fg_i, 420.0, 32.0, 1.4, &trunc, [0.72, 0.82, 0.95, 0.95], w, h);
+            draw_label(
+                &mut fg_v,
+                &mut fg_i,
+                &mut ttf_v,
+                &mut ttf_i,
+                ttf_fonts.as_deref(),
+                420.0,
+                32.0,
+                1.4,
+                &trunc,
+                [0.72, 0.82, 0.95, 0.95],
+                w,
+                h,
+            );
         }
 
         // Phase 15 lockstep status (ping / turn buffer) and desync / network-failure banner.
         if let Some(net) = &session.net {
-            draw_text(&mut fg_v, &mut fg_i, 420.0, 44.0, 1.4, &net.hud_line(), [0.60, 0.95, 0.80, 0.95], w, h);
+            draw_label(
+                &mut fg_v,
+                &mut fg_i,
+                &mut ttf_v,
+                &mut ttf_i,
+                ttf_fonts.as_deref(),
+                420.0,
+                44.0,
+                1.4,
+                &net.hud_line(),
+                [0.60, 0.95, 0.80, 0.95],
+                w,
+                h,
+            );
             if let Some(fail) = net.failure_banner() {
                 let fail: String = fail.chars().take(60).collect();
                 push_rect(&mut v, &mut i, w * 0.5 - 260.0, 96.0, 520.0, 30.0, [0.55, 0.04, 0.04, 0.92], w, h);
-                draw_text(&mut fg_v, &mut fg_i, w * 0.5 - 250.0, 104.0, 2.0, &fail, [1.0, 0.92, 0.85, 1.0], w, h);
+                draw_label(
+                    &mut fg_v,
+                    &mut fg_i,
+                    &mut ttf_v,
+                    &mut ttf_i,
+                    ttf_fonts.as_deref(),
+                    w * 0.5 - 250.0,
+                    104.0,
+                    2.0,
+                    &fail,
+                    [1.0, 0.92, 0.85, 1.0],
+                    w,
+                    h,
+                );
+            }
+            if let Some(text) = net.reconnect_banner() {
+                push_rect(&mut v, &mut i, w * 0.5 - 260.0, 96.0, 520.0, 30.0, [0.05, 0.10, 0.22, 0.92], w, h);
+                draw_label(
+                    &mut fg_v,
+                    &mut fg_i,
+                    &mut ttf_v,
+                    &mut ttf_i,
+                    ttf_fonts.as_deref(),
+                    w * 0.5 - 250.0,
+                    104.0,
+                    2.0,
+                    &text,
+                    [0.80, 0.92, 1.0, 1.0],
+                    w,
+                    h,
+                );
             }
         }
     }
 
     // 3. Phase 23 command cluster (card, orders, queue, enhancements)
     {
-        let mut hb = HudBufs { v: &mut v, i: &mut i, ic_v: &mut ic_v, ic_i: &mut ic_i, fg_v: &mut fg_v, fg_i: &mut fg_i, w, h, pal };
+        let mut hb = HudBufs {
+            v: &mut v,
+            i: &mut i,
+            ic_v: &mut ic_v,
+            ic_i: &mut ic_i,
+            fg_v: &mut fg_v,
+            fg_i: &mut fg_i,
+            ttf_v: &mut ttf_v,
+            ttf_i: &mut ttf_i,
+            fonts: ttf_fonts.as_deref(),
+            w,
+            h,
+            pal,
+        };
         draw_command_interface(session, &layout, &mut hb);
     }
 
-    // 3b. Hover / selection stats card (above minimap in Modern, bottom-right Unit Avatar in Classic)
-    if let Some((cid, count)) = session.card_unit() {
-        let lines = crate::controls::unit_card_lines(&session.world, cid, count);
-        if !lines.is_empty() {
-            let portrait = if pal.is_some() { 54.0 } else { 0.0 };
-            let (cw, ch, lh) = if let Some(ref fonts) = ttf_fonts {
-                let lh = 17.0f32;
-                let max_w = lines
-                    .iter()
-                    .enumerate()
-                    .map(|(li, l)| fonts.measure(if li == 0 { ttf_bold(14.0) } else { ttf_body(12.5) }, l))
-                    .fold(0.0f32, f32::max);
-                let cw = (max_w + 26.0 + portrait).clamp(180.0 + portrait, 390.0);
-                let ch = (lines.len() as f32 * lh + 16.0).max(if pal.is_some() { 70.0 } else { 0.0 });
-                (cw, ch, lh)
-            } else {
-                let ts = 1.5;
-                let lh = 5.0 * ts + 5.0;
-                let max_chars = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0) as f32;
-                let cw = (max_chars * 4.0 * ts + 22.0 + portrait).clamp(160.0 + portrait, 360.0);
-                let ch = (lines.len() as f32 * lh + 16.0).max(if pal.is_some() { 68.0 } else { 0.0 });
-                (cw, ch, lh)
-            };
-            let cx = w - cw - (if pal.is_some() { 6.0 } else { 12.0 });
-            let cy = if pal.is_some() {
-                let floor_y = layout.timeline.as_ref().map(|tl| tl.panel[1] - 8.0).unwrap_or(h - 6.0);
-                (floor_y - ch).max(52.0)
-            } else {
-                (my - ch - 12.0).max(52.0)
-            };
-            if let Some(p) = pal {
-                push_classic_chrome(&mut v, &mut i, &mut fg_v, &mut fg_i, [cx, cy, cw, ch], &p, 4.0, w, h);
-                if let Some(u) = session.world.unit(cid) {
-                    let pr = [cx + 8.0, cy + 8.0, 44.0, 44.0];
-                    push_rect(&mut v, &mut i, pr[0], pr[1], pr[2], pr[3], [0.02, 0.03, 0.05, 0.96], w, h);
-                    push_rect_outline(&mut fg_v, &mut fg_i, pr[0], pr[1], pr[2], pr[3], 1.2, p.border_outer, w, h);
-                    let mut hb = HudBufs { v: &mut v, i: &mut i, ic_v: &mut ic_v, ic_i: &mut ic_i, fg_v: &mut fg_v, fg_i: &mut fg_i, w, h, pal };
-                    if !hb.icon(&u.type_id, [pr[0] + 2.0, pr[1] + 2.0, pr[2] - 4.0, pr[3] - 4.0], 0.98) {
-                        let rgb = army_rgb(&session.world, u.army);
-                        push_rect(&mut fg_v, &mut fg_i, pr[0] + 6.0, pr[1] + 6.0, pr[2] - 12.0, pr[3] - 12.0, [rgb[0], rgb[1], rgb[2], 0.9], w, h);
-                    }
-                    let frac = (u.hp as f32 / u.max_hp.max(1) as f32).clamp(0.0, 1.0);
-                    push_rect(&mut fg_v, &mut fg_i, pr[0], pr[1] + pr[3] + 3.0, pr[2], 4.0, [0.12, 0.15, 0.18, 0.95], w, h);
-                    push_rect(&mut fg_v, &mut fg_i, pr[0], pr[1] + pr[3] + 3.0, pr[2] * frac, 4.0, [0.22, 0.92, 0.35, 0.95], w, h);
-                }
-                for (li, line) in lines.iter().enumerate() {
-                    let col = if li == 0 { p.title_gold } else { [0.90, 0.94, 1.0, 1.0] };
-                    if let Some(ref fonts) = ttf_fonts {
-                        let st = if li == 0 { ttf_bold(14.0) } else { ttf_body(12.5) };
-                        let fit = fonts.fit(st, line, cw - 68.0);
-                        fonts.push_hud_text(&mut ttf_v, &mut ttf_i, cx + 60.0, cy + 7.0 + li as f32 * lh, st, &fit, col, w, h);
-                    } else {
-                        draw_text(&mut fg_v, &mut fg_i, cx + 60.0, cy + 8.0 + li as f32 * lh, 1.5, line, col, w, h);
-                    }
-                }
-            } else {
-                push_rect(&mut v, &mut i, cx, cy, cw, ch, [0.05, 0.07, 0.11, 0.88], w, h);
-                if let Some(u) = session.world.unit(cid) {
-                    let rgb = army_rgb(&session.world, u.army);
-                    push_rect(&mut fg_v, &mut fg_i, cx, cy, 4.0, ch, [rgb[0], rgb[1], rgb[2], 1.0], w, h);
-                    let frac = (u.hp as f32 / u.max_hp.max(1) as f32).clamp(0.0, 1.0);
-                    push_rect(&mut fg_v, &mut fg_i, cx + 4.0, cy + ch - 3.0, (cw - 4.0) * frac, 3.0, [0.22, 0.92, 0.35, 0.95], w, h);
-                }
-                push_rect_outline(&mut fg_v, &mut fg_i, cx, cy, cw, ch, 1.2, [0.30, 0.44, 0.64, 0.95], w, h);
-                for (li, line) in lines.iter().enumerate() {
-                    let col = if li == 0 { [1.0, 0.92, 0.55, 1.0] } else { [0.88, 0.93, 1.0, 1.0] };
-                    if let Some(ref fonts) = ttf_fonts {
-                        let st = if li == 0 { ttf_bold(14.0) } else { ttf_body(12.5) };
-                        let fit = fonts.fit(st, line, cw - 20.0);
-                        fonts.push_hud_text(&mut ttf_v, &mut ttf_i, cx + 12.0, cy + 6.0 + li as f32 * lh, st, &fit, col, w, h);
-                    } else {
-                        draw_text(&mut fg_v, &mut fg_i, cx + 12.0, cy + 7.0 + li as f32 * lh, 1.5, line, col, w, h);
-                    }
-                }
-            }
+    // 3b. Phase 100 unit view (hovered / selected unit details or the selection grid) and
+    // the transmission window; the economy overlay sits under every panel.
+    {
+        let mut d = crate::hud_parity::Draw {
+            v: &mut v,
+            i: &mut i,
+            ic_v: &mut ic_v,
+            ic_i: &mut ic_i,
+            fg_v: &mut fg_v,
+            fg_i: &mut fg_i,
+            ttf_v: &mut ttf_v,
+            ttf_i: &mut ttf_i,
+            w,
+            h,
+            fonts: ttf_fonts.as_deref(),
+            pal,
+        };
+        if session.ui.econ_overlay && !session.menu.is_open() {
+            crate::hud_parity::draw_econ_overlay(
+                &mut d,
+                session,
+                camera,
+                &map.scmap,
+                width,
+                height,
+                layout.scale,
+                |x, y| layout.over_hud_l(x, y),
+            );
+        }
+        if let Some(uv) = &layout.unit_view {
+            crate::hud_parity::draw_unit_view(&mut d, session, uv);
+        }
+        if let Some(r) = layout.transmission
+            && !session.nis_letterbox()
+        {
+            crate::hud_parity::draw_transmission(&mut d, session, r);
         }
     }
 
@@ -1093,13 +1651,27 @@ pub fn build_hud_geometry_ex(
         let [px, py, pw, ph] = tl.panel;
         push_rect(&mut v, &mut i, px, py, pw, ph, [0.05, 0.07, 0.11, 0.86], w, h);
         push_rect_outline(&mut fg_v, &mut fg_i, px, py, pw, ph, 1.2, [0.30, 0.44, 0.64, 0.95], w, h);
-        let btn = |v: &mut Vec<HudVertex>, i: &mut Vec<u32>, fv: &mut Vec<HudVertex>, fi: &mut Vec<u32>, r: [f32; 4], label: &str, active: bool| {
+        let btn = |v: &mut Vec<HudVertex>,
+                   i: &mut Vec<u32>,
+                   fv: &mut Vec<HudVertex>,
+                   fi: &mut Vec<u32>,
+                   r: [f32; 4],
+                   label: &str,
+                   active: bool| {
             let bg = if active { [0.18, 0.48, 0.78, 0.95] } else { [0.11, 0.15, 0.22, 0.92] };
             push_rect(v, i, r[0], r[1], r[2], r[3], bg, w, h);
             push_rect_outline(fv, fi, r[0], r[1], r[2], r[3], 1.2, [0.26, 0.34, 0.46, 0.95], w, h);
             draw_text(fv, fi, r[0] + 6.0, r[1] + 8.0, 1.45, label, [0.94, 0.97, 1.0, 1.0], w, h);
         };
-        btn(&mut v, &mut i, &mut fg_v, &mut fg_i, tl.pause, if session.paused { "PLAY" } else { "PAUSE" }, session.paused);
+        btn(
+            &mut v,
+            &mut i,
+            &mut fg_v,
+            &mut fg_i,
+            tl.pause,
+            if session.paused { "PLAY" } else { "PAUSE" },
+            session.paused,
+        );
         btn(&mut v, &mut i, &mut fg_v, &mut fg_i, tl.slower, "-", false);
         btn(&mut v, &mut i, &mut fg_v, &mut fg_i, tl.faster, "+", false);
         let persp = session.ui.replay.as_ref().and_then(|r| r.perspective);
@@ -1121,7 +1693,17 @@ pub fn build_hud_geometry_ex(
             crate::controls::fmt_ticks(fin),
             if session.seeking() { "  SEEKING.." } else { "" }
         );
-        draw_text(&mut fg_v, &mut fg_i, tl.faster[0] + 36.0, tl.pause[1] + 7.0, 1.6, &info, [0.92, 0.95, 1.0, 1.0], w, h);
+        draw_text(
+            &mut fg_v,
+            &mut fg_i,
+            tl.faster[0] + 36.0,
+            tl.pause[1] + 7.0,
+            1.6,
+            &info,
+            [0.92, 0.95, 1.0, 1.0],
+            w,
+            h,
+        );
 
         let [bx, by, bw, bh] = tl.bar;
         push_rect(&mut v, &mut i, bx, by, bw, bh, [0.12, 0.15, 0.18, 0.95], w, h);
@@ -1148,7 +1730,7 @@ pub fn build_hud_geometry_ex(
             push_rect(&mut fg_v, &mut fg_i, mx - 3.5, by - 6.0, 7.0, 4.0, col, w, h);
         }
         // Hover tooltip for bookmark pins.
-        if let Some((cx, cy)) = session.ui.cursor_px
+        if let Some((cx, cy)) = cursor_l
             && let Some(&(_, idx)) = tl.bookmark_pins.iter().rev().find(|(r, _)| rect_hit(*r, cx, cy))
             && let Some(bm) = bms.get(idx)
         {
@@ -1160,11 +1742,7 @@ pub fn build_hud_geometry_ex(
             push_rect_outline(&mut fg_v, &mut fg_i, tx, ty, tw, 20.0, 1.0, bm.kind.color(), w, h);
             draw_text(&mut fg_v, &mut fg_i, tx + 6.0, ty + 6.0, 1.35, &tip, [0.96, 0.98, 1.0, 1.0], w, h);
         }
-        let marker = session
-            .ui
-            .replay
-            .as_ref()
-            .and_then(|r| r.drag_tick.or(r.seek_target));
+        let marker = session.ui.replay.as_ref().and_then(|r| r.drag_tick.or(r.seek_target));
         if let Some(mt) = marker {
             let x = bx + bw * (mt as f32 / fin.max(1) as f32).clamp(0.0, 1.0);
             push_rect(&mut fg_v, &mut fg_i, x - 1.5, by - 4.0, 3.0, bh + 8.0, [1.0, 0.85, 0.25, 1.0], w, h);
@@ -1184,45 +1762,24 @@ pub fn build_hud_geometry_ex(
         push_rect_outline(&mut fg_v, &mut fg_i, mx, my, mw, mh, 1.0, p.border_inner, w, h);
         push_brackets(&mut fg_v, &mut fg_i, [mx - 4.0, my - 19.0, mw + 8.0, mh + 23.0], 14.0, 2.2, p.bracket, w, h);
     } else {
-        push_rect_outline(&mut fg_v, &mut fg_i, mx - 2.0, my - 2.0, mw + 4.0, mh + 4.0, 2.0, [0.30, 0.44, 0.64, 0.95], w, h);
-    }
-    let map_w = (map.size.0 as f32 / SCALE as f32).max(1.0);
-    let map_h = (map.size.1 as f32 / SCALE as f32).max(1.0);
-
-    for &(mpx, mpz) in session.world.mass_points() {
-        let ux = mx + ((mpx as f32 / SCALE as f32) / map_w) * mw;
-        let uy = my + ((mpz as f32 / SCALE as f32) / map_h) * mh;
-        push_rect(&mut fg_v, &mut fg_i, ux - 1.5, uy - 1.5, 3.0, 3.0, [0.22, 0.90, 0.42, 0.75], w, h);
-    }
-    for u in session.world.units() {
-        if session.fog_of_war && u.army != session.human_army {
-            match session.world.intel_visibility(session.human_army, u) {
-                IntelVisibility::Hidden => continue,
-                IntelVisibility::RadarBlip => {
-                    let ux = mx + ((u.pos.x as f32 / SCALE as f32) / map_w) * mw;
-                    let uy = my + ((u.pos.y as f32 / SCALE as f32) / map_h) * mh;
-                    push_rect(&mut fg_v, &mut fg_i, ux - 2.0, uy - 2.0, 4.0, 4.0, [0.96, 0.30, 0.25, 0.85], w, h);
-                    continue;
-                }
-                IntelVisibility::Visible => {}
-            }
-        }
-        let ux = mx + ((u.pos.x as f32 / SCALE as f32) / map_w) * mw;
-        let uy = my + ((u.pos.y as f32 / SCALE as f32) / map_h) * mh;
-        let dot = if u.role == Role::Commander { 5.0 } else if u.role.is_structure() { 3.5 } else { 2.5 };
-        let rgb = army_rgb(&session.world, u.army);
-        push_rect(
+        push_rect_outline(
             &mut fg_v,
             &mut fg_i,
-            ux - dot * 0.5,
-            uy - dot * 0.5,
-            dot,
-            dot,
-            [rgb[0], rgb[1], rgb[2], 1.0],
+            mx - 2.0,
+            my - 2.0,
+            mw + 4.0,
+            mh + 4.0,
+            2.0,
+            [0.30, 0.44, 0.64, 0.95],
             w,
             h,
         );
     }
+    let map_w = (map.size.0 as f32 / SCALE as f32).max(1.0);
+    let map_h = (map.size.1 as f32 / SCALE as f32).max(1.0);
+
+    let dots_out = split_dots.then_some(&mut dots);
+    push_minimap_units(session, layout.minimap, (map_w, map_h), 1.0, &mut fg_v, &mut fg_i, dots_out, w, h);
     // Phase 23 map pings (allies) on the minimap
     for (p, age) in session.chat.active_pings(Instant::now()) {
         let ux = mx + ((p.x as f32 / SCALE as f32) / map_w).clamp(0.0, 1.0) * mw;
@@ -1230,33 +1787,194 @@ pub fn build_hud_geometry_ex(
         let rgb = p.kind.rgb();
         let a = (1.0 - age).clamp(0.2, 1.0);
         let r = 3.0 + 9.0 * ((age * 8.0) % 1.0);
-        push_rect_outline(&mut fg_v, &mut fg_i, ux - r, uy - r, 2.0 * r, 2.0 * r, 1.5, [rgb[0], rgb[1], rgb[2], a * 0.8], w, h);
+        push_rect_outline(
+            &mut fg_v,
+            &mut fg_i,
+            ux - r,
+            uy - r,
+            2.0 * r,
+            2.0 * r,
+            1.5,
+            [rgb[0], rgb[1], rgb[2], a * 0.8],
+            w,
+            h,
+        );
         push_rect(&mut fg_v, &mut fg_i, ux - 2.5, uy - 2.5, 5.0, 5.0, [rgb[0], rgb[1], rgb[2], a], w, h);
     }
+    // Phase 67: mission playable area (outside shaded) and active objective markers.
+    if let Some(rt) = session.world.mission() {
+        let to_mm = |x: i64, z: i64| {
+            (
+                mx + ((x as f32 / SCALE as f32) / map_w).clamp(0.0, 1.0) * mw,
+                my + ((z as f32 / SCALE as f32) / map_h).clamp(0.0, 1.0) * mh,
+            )
+        };
+        if let Some((x0, z0, x1, z1)) = session.world.playable_area() {
+            let ((ax, ay), (bx, by)) = (to_mm(x0, z0), to_mm(x1, z1));
+            let shade = [0.0, 0.0, 0.0, 0.6];
+            push_rect(&mut fg_v, &mut fg_i, mx, my, mw, ay - my, shade, w, h);
+            push_rect(&mut fg_v, &mut fg_i, mx, by, mw, my + mh - by, shade, w, h);
+            push_rect(&mut fg_v, &mut fg_i, mx, ay, ax - mx, by - ay, shade, w, h);
+            push_rect(&mut fg_v, &mut fg_i, bx, ay, mx + mw - bx, by - ay, shade, w, h);
+            push_rect_outline(&mut fg_v, &mut fg_i, ax, ay, bx - ax, by - ay, 1.0, [0.42, 0.84, 0.96, 0.9], w, h);
+        }
+        for (o, state) in rt.visible_objectives() {
+            let Some(marker) = o.marker.as_ref().filter(|_| state == crate::mission::ObjectiveState::Active) else {
+                continue;
+            };
+            let col = if o.primary { [1.0, 0.82, 0.25, 1.0] } else { [0.80, 0.86, 0.92, 1.0] };
+            if let Some((x0, z0, x1, z1)) = marker.rect() {
+                let ((ax, ay), (bx, by)) = (to_mm(x0, z0), to_mm(x1, z1));
+                push_rect_outline(
+                    &mut fg_v,
+                    &mut fg_i,
+                    ax,
+                    ay,
+                    bx - ax,
+                    by - ay,
+                    1.0,
+                    [col[0], col[1], col[2], 0.75],
+                    w,
+                    h,
+                );
+            }
+            if let Some((x, z)) = marker.center() {
+                let (ux, uy) = to_mm(x, z);
+                push_rect(&mut fg_v, &mut fg_i, ux - 4.0, uy - 4.0, 8.0, 8.0, [0.0, 0.0, 0.0, 0.9], w, h);
+                push_rect(&mut fg_v, &mut fg_i, ux - 3.0, uy - 3.0, 6.0, 6.0, col, w, h);
+            }
+        }
+        // Objective list (phase title + visible objectives). Phase 142b
+        // (H-25): FA puts objectives at the right top, under the score/info
+        // container (`objectives2_mini.lua`: AtRightTopIn).
+        if !session.menu.is_open() && !rt.mission.objectives.is_empty() {
+            let mut y =
+                if layout.classic { layout.top_panels.get(1).map_or(62.0, |p| p[1] + p[3] + 8.0) } else { 56.0 };
+            let mut lines: Vec<(String, [f32; 4])> = Vec::new();
+            if let Some(p) = rt.current_phase() {
+                lines.push((p.title.to_uppercase(), [0.96, 0.84, 0.45, 1.0]));
+            }
+            for (o, state) in rt.visible_objectives() {
+                let (tag, col) = match state {
+                    crate::mission::ObjectiveState::Complete => ("[X]", [0.55, 0.95, 0.60, 0.95]),
+                    crate::mission::ObjectiveState::Failed => ("[!]", [1.0, 0.45, 0.40, 0.95]),
+                    crate::mission::ObjectiveState::Active if o.primary => ("[ ]", [0.95, 0.97, 1.0, 0.95]),
+                    crate::mission::ObjectiveState::Active => ("[ ]", [0.75, 0.80, 0.88, 0.95]),
+                };
+                let text: String = format!("{tag} {}", o.text).chars().take(64).collect();
+                lines.push((text, col));
+            }
+            let bw = lines.iter().map(|(t, _)| text_w(t, 1.35)).fold(0.0f32, f32::max) + 14.0;
+            let bh = lines.len() as f32 * 14.0 + 8.0;
+            let x0 = (w - bw - 8.0).max(12.0);
+            push_rect(&mut v, &mut i, x0 - 4.0, y - 4.0, bw, bh, [0.03, 0.05, 0.08, 0.62], w, h);
+            for (t, col) in lines {
+                draw_label(
+                    &mut fg_v,
+                    &mut fg_i,
+                    &mut ttf_v,
+                    &mut ttf_i,
+                    ttf_fonts.as_deref(),
+                    x0 + 2.0,
+                    y,
+                    1.35,
+                    &t,
+                    col,
+                    w,
+                    h,
+                );
+                y += 14.0;
+            }
+        }
+    }
+    // Phase 104: challenge medal tracker (top left, under the objective list).
+    if let Some(ch) = session.challenge.as_deref()
+        && !session.menu.is_open()
+    {
+        let tr = ch.tracker(&session.world);
+        // Below the objective list (same column, same style).
+        let mut y0 = if layout.classic { layout.top_panels.first().map_or(62.0, |p| p[1] + p[3] + 8.0) } else { 56.0 };
+        if let Some(rt) = session.world.mission() {
+            let n = rt.visible_objectives().count() + usize::from(rt.current_phase().is_some());
+            if n > 0 {
+                y0 += n as f32 * 14.0 + 14.0;
+            }
+        }
+        let metric = crate::loc::tr(&format!("chal.metric.{}", ch.metric().key()), ch.metric().key()).to_uppercase();
+        let mut lines: Vec<(String, [f32; 4])> = vec![
+            (
+                format!("{}: {}", crate::loc::tr("chal.tracker", "CHALLENGE"), ch.title().to_uppercase()),
+                [0.96, 0.84, 0.45, 1.0],
+            ),
+            (format!("{metric}: {}", crate::challenge::format_value(ch.metric(), tr.score)), [0.95, 0.97, 1.0, 0.95]),
+        ];
+        for t in crate::mission::MedalTier::ALL.into_iter().rev() {
+            let ok = ch.metric().meets(tr.score, ch.threshold(t));
+            // Lower-is-better medals can only be lost; higher-is-better ones are reached.
+            let (state, alpha) = match (tr.finished, ok) {
+                (true, _) if tr.medal == Some(t) => (crate::loc::tr("chal.earned", "EARNED"), 1.0),
+                (true, _) => (String::new(), 0.45),
+                (false, true) if ch.metric().lower_is_better() => (crate::loc::tr("chal.on_track", "ON TRACK"), 1.0),
+                (false, true) => (crate::loc::tr("chal.reached", "REACHED"), 1.0),
+                (false, false) if ch.metric().lower_is_better() => (crate::loc::tr("chal.missed", "MISSED"), 0.45),
+                (false, false) => (String::new(), 0.75),
+            };
+            let c = crate::challenge::medal_color(t);
+            let name = crate::loc::tr(&format!("chal.medal.{}", t.key()), t.key()).to_uppercase();
+            lines.push((format!("{name} {} {state}", ch.threshold_text(t)), [c[0], c[1], c[2], alpha]));
+        }
+        let bw = lines.iter().map(|(t, _)| text_w(t, 1.35)).fold(0.0f32, f32::max) + 14.0;
+        let x0 = 12.0;
+        let bh = lines.len() as f32 * 14.0 + 8.0;
+        push_rect(&mut v, &mut i, x0 - 4.0, y0 - 4.0, bw, bh, [0.03, 0.05, 0.08, 0.62], w, h);
+        let mut y = y0;
+        for (t, col) in lines {
+            draw_text(&mut fg_v, &mut fg_i, x0 + 2.0, y, 1.35, &t, col, w, h);
+            y += 14.0;
+        }
+    }
+    // Phase 104: achievement unlock toasts (top centre, newest last, fading out).
+    {
+        let mut y = 92.0;
+        for t in session.toasts.iter().filter(|t| t.alpha() > 0.0) {
+            let a = t.alpha();
+            let head = crate::loc::tr("ach.unlocked", "ACHIEVEMENT UNLOCKED");
+            let name = t.name.to_uppercase();
+            let desc: String = t.description.chars().take(70).collect();
+            let bw = [text_w(&head, 1.35), text_w(&name, 1.8), text_w(&desc, 1.35)].into_iter().fold(0.0f32, f32::max)
+                + 24.0;
+            let x0 = (w - bw) * 0.5;
+            push_rect(&mut v, &mut i, x0, y, bw, 56.0, [0.04, 0.06, 0.10, 0.85 * a], w, h);
+            push_rect(&mut v, &mut i, x0, y, 4.0, 56.0, [1.0, 0.80, 0.28, a], w, h);
+            draw_text(&mut fg_v, &mut fg_i, x0 + 12.0, y + 6.0, 1.35, &head, [1.0, 0.80, 0.28, a], w, h);
+            draw_text(&mut fg_v, &mut fg_i, x0 + 12.0, y + 20.0, 1.8, &name, [0.95, 0.97, 1.0, a], w, h);
+            draw_text(&mut fg_v, &mut fg_i, x0 + 12.0, y + 40.0, 1.35, &desc, [0.75, 0.80, 0.88, a], w, h);
+            y += 62.0;
+        }
+    }
+    // Phase 100: map markers on the minimap.
+    {
+        let mut d = crate::hud_parity::Draw {
+            v: &mut v,
+            i: &mut i,
+            ic_v: &mut ic_v,
+            ic_i: &mut ic_i,
+            fg_v: &mut fg_v,
+            fg_i: &mut fg_i,
+            ttf_v: &mut ttf_v,
+            ttf_i: &mut ttf_i,
+            w,
+            h,
+            fonts: ttf_fonts.as_deref(),
+            pal,
+        };
+        crate::hud_parity::draw_minimap_markers(&mut d, session, layout.minimap, (map_w, map_h));
+    }
     // Camera focus reticle on minimap
-    let cx = mx + (camera.target[0] / map_w).clamp(0.0, 1.0) * mw;
-    let cy = my + (camera.target[2] / map_h).clamp(0.0, 1.0) * mh;
-    let rw = (camera.distance / map_w * mw * 0.45).clamp(10.0, mw * 0.6);
-    let rh = rw / camera.aspect.max(0.5);
-    push_rect_outline(
-        &mut fg_v,
-        &mut fg_i,
-        (cx - rw * 0.5).clamp(mx, mx + mw - 4.0),
-        (cy - rh * 0.5).clamp(my, my + mh - 4.0),
-        rw.min(mw),
-        rh.min(mh),
-        1.2,
-        [1.0, 1.0, 1.0, 0.9],
-        w,
-        h,
-    );
+    push_camera_reticle(camera, layout.minimap, (map_w, map_h), &mut fg_v, &mut fg_i, w, h);
 
     // 5. Phase 21 in-game chat log + input bar (above bottom-left cluster / minimap)
-    let chat_base_y = if layout.classic {
-        layout.cluster[1].min(my - 22.0) - 10.0
-    } else {
-        layout.cluster[1] - 12.0
-    };
+    let chat_base_y = if layout.classic { layout.cluster[1].min(my - 22.0) - 10.0 } else { layout.cluster[1] - 12.0 };
     let now = Instant::now();
     let vis_chat = session.chat.visible(now);
     let mut cy_chat = if session.chat.is_typing() { chat_base_y - 26.0 } else { chat_base_y };
@@ -1292,6 +2010,15 @@ pub fn build_hud_geometry_ex(
         let col = if inp.allies { [0.45, 0.95, 0.65, 1.0] } else { [0.95, 0.97, 1.0, 1.0] };
         draw_text(&mut fg_v, &mut fg_i, 18.0, iy + 6.0, 1.5, &shown, col, w, h);
     }
+    // Phase 147: playtest note box (one line; Enter files the report, Esc cancels).
+    if let Some(ref note) = session.playtest.note {
+        let iy = chat_base_y - 52.0;
+        push_rect(&mut fg_v, &mut fg_i, 12.0, iy, 560.0, 22.0, [0.10, 0.07, 0.03, 0.94], w, h);
+        push_rect_outline(&mut fg_v, &mut fg_i, 12.0, iy, 560.0, 22.0, 1.2, [0.98, 0.80, 0.30, 0.95], w, h);
+        let prompt = crate::loc::tr("playtest.prompt", "REPORT>");
+        let shown: String = format!("{prompt} {note}_").chars().take(80).collect();
+        draw_text(&mut fg_v, &mut fg_i, 18.0, iy + 6.0, 1.5, &shown, [1.0, 0.92, 0.55, 1.0], w, h);
+    }
 
     // 6. Phase 21 save-load progress bar (blocking sim while re-simulating)
     if let Some((cur_t, target_t)) = session.load_progress() {
@@ -1309,23 +2036,89 @@ pub fn build_hud_geometry_ex(
         push_rect(&mut fg_v, &mut fg_i, bx + 18.0, by + 42.0, (bw - 36.0) * frac, 16.0, [0.28, 0.78, 0.95, 0.95], w, h);
     }
 
+    let _hs = crate::profiler::scope("hud.observer");
     // 6a. Phase 38 observer/caster panel: per-army economy, army size/value and APM.
     if session.spectate && !session.menu.is_open() {
-        let rows = observer_rows(&session.world);
+        let mut cache = session.hud_cache.borrow_mut();
+        let rows = cache.observer_rows(&session.world);
         if let Some(ref fonts) = ttf_fonts {
-            draw_observer_panel_ttf(fonts, &mut ttf_v, &mut ttf_i, &rows, pal, w, h);
+            draw_observer_panel_ttf(fonts, &mut ttf_v, &mut ttf_i, rows, pal, w, h);
         } else {
-            let mut hb = HudBufs { v: &mut v, i: &mut i, ic_v: &mut ic_v, ic_i: &mut ic_i, fg_v: &mut fg_v, fg_i: &mut fg_i, w, h, pal };
-            draw_observer_panel(&mut hb, &rows);
+            let mut hb = HudBufs {
+                v: &mut v,
+                i: &mut i,
+                ic_v: &mut ic_v,
+                ic_i: &mut ic_i,
+                fg_v: &mut fg_v,
+                fg_i: &mut fg_i,
+                ttf_v: &mut ttf_v,
+                ttf_i: &mut ttf_i,
+                fonts: None,
+                w,
+                h,
+                pal,
+            };
+            draw_observer_panel(&mut hb, rows);
         }
+    }
+
+    drop(_hs);
+    // 6a'. Phase 72 caster tools: live graphs, PiP overview minimap, follow-camera label.
+    if let Some(cl) = &layout.caster {
+        let brd = pal.map(|p| p.border_outer);
+        let mut c = crate::caster::Canvas { v: &mut fg_v, i: &mut fg_i, w, h };
+        crate::caster::draw_graph_panel(&mut c, session, cl, brd);
+        if let Some(r) = cl.pip {
+            push_quad_uv(&mut mm_v, &mut mm_i, r[0], r[1], r[2], r[3], [1.0, 1.0, 1.0, 0.98], w, h);
+            crate::caster::draw_pip_frame(&mut c, session, r, brd);
+            let dots_out = split_dots.then_some(&mut dots);
+            push_minimap_units(session, r, (map_w, map_h), 1.35, &mut fg_v, &mut fg_i, dots_out, w, h);
+            push_camera_reticle(camera, r, (map_w, map_h), &mut fg_v, &mut fg_i, w, h);
+        }
+    }
+    if !session.menu.is_open() && session.caster.follow.is_some() {
+        crate::caster::draw_follow_label(&mut crate::caster::Canvas { v: &mut fg_v, i: &mut fg_i, w, h }, session);
+    }
+
+    // 6a''. Phase 100 ping / marker wheel.
+    if session.ui.ping_wheel.is_some() && !session.menu.is_open() {
+        let mut d = crate::hud_parity::Draw {
+            v: &mut v,
+            i: &mut i,
+            ic_v: &mut ic_v,
+            ic_i: &mut ic_i,
+            fg_v: &mut fg_v,
+            fg_i: &mut fg_i,
+            ttf_v: &mut ttf_v,
+            ttf_i: &mut ttf_i,
+            w,
+            h,
+            fonts: ttf_fonts.as_deref(),
+            pal,
+        };
+        crate::hud_parity::draw_ping_wheel(&mut d, session);
     }
 
     // 6b. Phase 23/37 tooltip and targeting-mode label at the cursor
     if !session.menu.is_open()
-        && let Some(cur) = session.ui.cursor_px
+        && session.ui.ping_wheel.is_none()
+        && let Some(cur) = cursor_l
     {
-        let mut hb = HudBufs { v: &mut v, i: &mut i, ic_v: &mut ic_v, ic_i: &mut ic_i, fg_v: &mut fg_v, fg_i: &mut fg_i, w, h, pal };
-        if let Some(hit) = layout.hit_test_button(cur.0, cur.1) {
+        let mut hb = HudBufs {
+            v: &mut v,
+            i: &mut i,
+            ic_v: &mut ic_v,
+            ic_i: &mut ic_i,
+            fg_v: &mut fg_v,
+            fg_i: &mut fg_i,
+            ttf_v: &mut ttf_v,
+            ttf_i: &mut ttf_i,
+            fonts: ttf_fonts.as_deref(),
+            w,
+            h,
+            pal,
+        };
+        if let Some(hit) = layout.hit_test_button_l(cur.0, cur.1) {
             let lines = hud_tooltip(session, &layout, hit);
             // Cluster elements show their tooltip above the whole cluster.
             let anchor = if rect_hit(layout.cluster, cur.0, cur.1) { (cur.0, layout.cluster[1]) } else { cur };
@@ -1334,7 +2127,7 @@ pub fn build_hud_geometry_ex(
             } else {
                 draw_tooltip(&mut hb, anchor, &lines);
             }
-        } else if !layout.over_hud(cur.0, cur.1) {
+        } else if !layout.over_hud_l(cur.0, cur.1) {
             let label = match (session.current_order_mode(), session.build_mode.as_deref()) {
                 (Some(k), _) => Some((k.tooltip().0.to_uppercase(), k.rgb())),
                 (None, Some(t)) => {
@@ -1347,6 +2140,20 @@ pub fn build_hud_geometry_ex(
                 let tw = text_w(&txt, 1.5) + 8.0;
                 hb.fg([cur.0 + 16.0, cur.1 + 14.0, tw, 13.0], [0.0, 0.0, 0.0, 0.6]);
                 hb.text(cur.0 + 20.0, cur.1 + 17.0, 1.5, &txt, [rgb[0], rgb[1], rgb[2], 1.0]);
+                if session.current_order_mode().is_none()
+                    && let (Some(btype), Some(hover)) = (session.build_mode.as_deref(), session.hover_world)
+                {
+                    let hx = ((hover[0] * SCALE as f32).round() as i64, (hover[2] * SCALE as f32).round() as i64);
+                    // Phase 145: one line per direction, naming the neighbour and the saving now.
+                    let (per_site, _) = session.build_adjacency_preview(hx, btype);
+                    let lines = crate::adjacency_view::placement_lines(&session.world, btype, &per_site);
+                    for (k, adj_txt) in lines.iter().enumerate() {
+                        let y = cur.1 + 28.0 + k as f32 * 13.0;
+                        let aw = text_w(adj_txt, 1.35) + 8.0;
+                        hb.fg([cur.0 + 16.0, y, aw, 12.0], [0.0, 0.0, 0.0, 0.72]);
+                        hb.text(cur.0 + 20.0, y + 3.0, 1.35, adj_txt, [0.45, 0.95, 1.0, 1.0]);
+                    }
+                }
             }
         }
     }
@@ -1363,7 +2170,11 @@ pub fn build_hud_geometry_ex(
         }
         let title_str = match &session.menu {
             MatchMenu::Pause => {
-                if session.net.is_some() { "MATCH PAUSED (NETWORK)" } else { "MATCH PAUSED" }
+                if session.net.is_some() {
+                    "MATCH PAUSED (NETWORK)"
+                } else {
+                    "MATCH PAUSED"
+                }
             }
             MatchMenu::LoadList { .. } => "LOAD SAVE GAME",
             MatchMenu::Score { .. } => match session.world.result() {
@@ -1374,11 +2185,34 @@ pub fn build_hud_geometry_ex(
             },
             MatchMenu::None => "",
         };
-        draw_text(&mut fg_v, &mut fg_i, px + 16.0, py + 12.0, 2.0, title_str, title_gold, w, h);
+        draw_label(
+            &mut fg_v,
+            &mut fg_i,
+            &mut ttf_v,
+            &mut ttf_i,
+            ttf_fonts.as_deref(),
+            px + 16.0,
+            py + 12.0,
+            2.0,
+            title_str,
+            title_gold,
+            w,
+            h,
+        );
 
         if let MatchMenu::LoadList { entries, selected } = &session.menu {
             if entries.is_empty() {
-                draw_text(&mut fg_v, &mut fg_i, px + 22.0, py + 72.0, 1.6, "NO SAVE FILES FOUND (PRESS F6 TO QUICKSAVE)", [0.68, 0.74, 0.80, 1.0], w, h);
+                draw_text(
+                    &mut fg_v,
+                    &mut fg_i,
+                    px + 22.0,
+                    py + 72.0,
+                    1.6,
+                    "NO SAVE FILES FOUND (PRESS F6 TO QUICKSAVE)",
+                    [0.68, 0.74, 0.80, 1.0],
+                    w,
+                    h,
+                );
             } else {
                 for (r, idx) in &ml.load_rows {
                     let e = &entries[*idx];
@@ -1389,7 +2223,20 @@ pub fn build_hud_geometry_ex(
                     push_rect_outline(&mut fg_v, &mut fg_i, r[0], r[1], r[2], r[3], 1.0, brd, w, h);
                     let row_txt = format!("{}  [{}]", e.label, e.map_id);
                     let trim: String = row_txt.chars().take(62).collect();
-                    draw_text(&mut fg_v, &mut fg_i, r[0] + 8.0, r[1] + 8.0, 1.45, &trim, [0.92, 0.95, 1.0, 1.0], w, h);
+                    draw_label(
+                        &mut fg_v,
+                        &mut fg_i,
+                        &mut ttf_v,
+                        &mut ttf_i,
+                        ttf_fonts.as_deref(),
+                        r[0] + 8.0,
+                        r[1] + 8.0,
+                        1.45,
+                        &trim,
+                        [0.92, 0.95, 1.0, 1.0],
+                        w,
+                        h,
+                    );
                 }
             }
         }
@@ -1397,8 +2244,24 @@ pub fn build_hud_geometry_ex(
         if let MatchMenu::Score { series } = &session.menu {
             let rows = session.stats.rows(&session.world);
             let ty = py + 48.0;
-            let hdr = format!("{:<10} {:>5} {:>5} {:>5} {:>7} {:>7} {:>7} {:>4}", "ARMY", "BUILT", "LOST", "KILLS", "DAMAGE", "MASS+", "ENGY+", "APM");
-            draw_text(&mut fg_v, &mut fg_i, px + 18.0, ty, 1.45, &hdr, [0.58, 0.72, 0.84, 1.0], w, h);
+            let hdr = format!(
+                "{:<10} {:>5} {:>5} {:>5} {:>7} {:>7} {:>7} {:>4}",
+                "ARMY", "BUILT", "LOST", "KILLS", "DAMAGE", "MASS+", "ENGY+", "APM"
+            );
+            draw_label(
+                &mut fg_v,
+                &mut fg_i,
+                &mut ttf_v,
+                &mut ttf_i,
+                ttf_fonts.as_deref(),
+                px + 18.0,
+                ty,
+                1.45,
+                &hdr,
+                [0.58, 0.72, 0.84, 1.0],
+                w,
+                h,
+            );
             for (ri, r) in rows.iter().take(8).enumerate() {
                 let ry = ty + 20.0 + ri as f32 * 22.0;
                 let rgb = army_rgb(&session.world, r.army);
@@ -1409,7 +2272,20 @@ pub fn build_hud_geometry_ex(
                     nm, r.built, r.lost, r.kills, r.damage, r.mass_collected, r.energy_collected, r.apm
                 );
                 let col = if r.defeated { [0.62, 0.66, 0.72, 1.0] } else { [0.92, 0.96, 1.0, 1.0] };
-                draw_text(&mut fg_v, &mut fg_i, px + 30.0, ry + 2.0, 1.45, &line, col, w, h);
+                draw_label(
+                    &mut fg_v,
+                    &mut fg_i,
+                    &mut ttf_v,
+                    &mut ttf_i,
+                    ttf_fonts.as_deref(),
+                    px + 30.0,
+                    ry + 2.0,
+                    1.45,
+                    &line,
+                    col,
+                    w,
+                    h,
+                );
             }
 
             if let Some([gx, gy, gw, gh]) = ml.graph {
@@ -1421,7 +2297,17 @@ pub fn build_hud_geometry_ex(
                 let inner_h = (gh - 36.0).max(20.0);
                 let max_val = session.stats.max_of(*series).max(1.0);
                 let max_tick = session.stats.last_sample_tick().max(1);
-                draw_text(&mut fg_v, &mut fg_i, gx + 10.0, gy + 7.0, 1.4, &format!("{} (PEAK {:.0})", series.title(), max_val), [0.85, 0.90, 0.96, 1.0], w, h);
+                draw_text(
+                    &mut fg_v,
+                    &mut fg_i,
+                    gx + 10.0,
+                    gy + 7.0,
+                    1.4,
+                    &format!("{} (PEAK {:.0})", series.title(), max_val),
+                    [0.85, 0.90, 0.96, 1.0],
+                    w,
+                    h,
+                );
                 for g in 1..4 {
                     let y = inner_y + inner_h * (g as f32 / 4.0);
                     push_rect(&mut fg_v, &mut fg_i, inner_x, y, inner_w, 1.0, [0.16, 0.22, 0.28, 0.8], w, h);
@@ -1463,11 +2349,269 @@ pub fn build_hud_geometry_ex(
             let col = if b.disabled { [0.46, 0.50, 0.56, 1.0] } else { [0.94, 0.97, 1.0, 1.0] };
             let tx = b.rect[0] + 10.0;
             let ty = b.rect[1] + (b.rect[3] - 7.5) * 0.5;
-            draw_text(&mut fg_v, &mut fg_i, tx, ty, 1.45, &b.label, col, w, h);
+            draw_label(
+                &mut fg_v,
+                &mut fg_i,
+                &mut ttf_v,
+                &mut ttf_i,
+                ttf_fonts.as_deref(),
+                tx,
+                ty,
+                1.45,
+                &b.label,
+                col,
+                w,
+                h,
+            );
+        }
+        // Phase 147: post-game playtest prompt + this match's reports (score screen).
+        if matches!(session.menu, MatchMenu::Score { .. }) && session.world.result().is_some() {
+            let prompt = crate::loc::tr("playtest.postgame", "Anything wrong? (F9 during a match records a report)");
+            draw_text(&mut fg_v, &mut fg_i, px + 18.0, py + ph - 66.0, 1.4, &prompt, [1.0, 0.88, 0.45, 1.0], w, h);
+            for (i, id) in session.playtest.match_reports.iter().take(3).enumerate() {
+                let line = format!("Report {}: {}", i + 1, id);
+                draw_text(
+                    &mut fg_v,
+                    &mut fg_i,
+                    px + 18.0,
+                    py + ph - 66.0 + 16.0 + i as f32 * 14.0,
+                    1.25,
+                    &line,
+                    [0.80, 0.85, 0.90, 1.0],
+                    w,
+                    h,
+                );
+            }
         }
     }
 
-    HudGeometry { mm_v, mm_i, bg_v: v, bg_i: i, ic_v, ic_i, fg_v, fg_i, ttf_v, ttf_i }
+    // 6c. Phase 101 transmission log: drawn last, on top of every panel (their text under it is
+    // dropped, its opaque backdrop covers the rest).
+    if session.ui.transmission_log.is_some() && !session.menu.is_open() {
+        let r = crate::hud_parity::transmission_log_rect(w, h);
+        drop_quads_inside(&ttf_v, &mut ttf_i, r, w, h);
+        let mut d = crate::hud_parity::Draw {
+            v: &mut v,
+            i: &mut i,
+            ic_v: &mut ic_v,
+            ic_i: &mut ic_i,
+            fg_v: &mut fg_v,
+            fg_i: &mut fg_i,
+            ttf_v: &mut ttf_v,
+            ttf_i: &mut ttf_i,
+            w,
+            h,
+            fonts: ttf_fonts.as_deref(),
+            pal,
+        };
+        crate::hud_parity::draw_transmission_log(&mut d, session);
+    }
+
+    HudGeometry { mm_v, mm_i, bg_v: v, bg_i: i, ic_v, ic_i, fg_v, fg_i, ttf_v, ttf_i, dots }
+}
+
+/// Phase 67: NIS letterbox bars, the current subtitle and the skip hint.
+fn push_letterbox(fg_v: &mut Vec<HudVertex>, fg_i: &mut Vec<u32>, session: &PlaySession, w: f32, h: f32) {
+    let bar = (h * 0.11).round();
+    push_rect(fg_v, fg_i, 0.0, 0.0, w, bar, [0.0, 0.0, 0.0, 1.0], w, h);
+    push_rect(fg_v, fg_i, 0.0, h - bar, w, bar, [0.0, 0.0, 0.0, 1.0], w, h);
+    let caption = session.ui.transmissions.subtitle().map(|t| t.caption()).unwrap_or_default();
+    if !caption.is_empty() {
+        let t: String = caption.chars().take(110).collect();
+        draw_text(fg_v, fg_i, (w - text_w(&t, 1.6)) * 0.5, h - bar * 0.62, 1.6, &t, [0.95, 0.95, 0.90, 1.0], w, h);
+    }
+    let hint = "ESC / SPACE: SKIP";
+    draw_text(fg_v, fg_i, w - text_w(hint, 1.3) - 16.0, h - 18.0, 1.3, hint, [0.6, 0.6, 0.6, 1.0], w, h);
+}
+
+/// Phase 101: drops the indexed quads whose four corners all lie inside `r` (logical pixels) —
+/// text glyphs under a window drawn on top of them.
+fn drop_quads_inside(verts: &[HudVertex], idx: &mut Vec<u32>, r: [f32; 4], w: f32, h: f32) {
+    let (a, b) = (to_ndc(r[0], r[1], w, h), to_ndc(r[0] + r[2], r[1] + r[3], w, h));
+    let (x0, x1) = (a[0].min(b[0]), a[0].max(b[0]));
+    let (y0, y1) = (a[1].min(b[1]), a[1].max(b[1]));
+    let inside = |k: u32| {
+        verts.get(k as usize).is_some_and(|v| v.pos[0] >= x0 && v.pos[0] <= x1 && v.pos[1] >= y0 && v.pos[1] <= y1)
+    };
+    let kept: Vec<u32> =
+        idx.chunks(6).filter(|q| q.len() < 6 || !q.iter().all(|k| inside(*k))).flatten().copied().collect();
+    *idx = kept;
+}
+
+/// Mass points and (fog-filtered) unit dots on a minimap rectangle; `dot_scale` enlarges the
+/// dots on the bigger Phase 72 PiP map. The followed unit gets a white ring.
+#[allow(clippy::too_many_arguments)] // immediate-mode HUD primitive: buffers, rect, map size, viewport size
+fn push_minimap_units(
+    session: &PlaySession,
+    rect: [f32; 4],
+    (map_w, map_h): (f32, f32),
+    dot_scale: f32,
+    fg_v: &mut Vec<HudVertex>,
+    fg_i: &mut Vec<u32>,
+    split: Option<&mut Vec<(u32, Arc<DotMesh>)>>,
+    w: f32,
+    h: f32,
+) {
+    let _p = crate::profiler::scope("hud.minimap_units");
+    // Phase 74: the dots only move with the sim, so each layer is rebuilt when the world stamp
+    // (or the rect / viewer / followed unit) changes and appended from the cache otherwise.
+    let viewer = session.fog_viewer();
+    let geom = [rect[0], rect[1], rect[2], rect[3], map_w, map_h, dot_scale, w, h].map(f32::to_bits);
+    let key = (WorldStamp::of(&session.world), viewer, session.caster.follow, geom);
+    let mut cache = session.hud_cache.borrow_mut();
+    let layer = match cache.dots.iter().position(|d| d.key == key) {
+        Some(k) => k,
+        None => {
+            let (mut v, mut i) = (Vec::new(), Vec::new());
+            build_minimap_units(session, rect, (map_w, map_h), dot_scale, &mut v, &mut i, w, h);
+            // Main minimap + PiP: a handful of layers at most.
+            if cache.dots.len() >= 4 {
+                cache.dots.remove(0);
+            }
+            let id = NEXT_DOT_MESH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            cache.dots.push(DotLayer { key, mesh: Arc::new(DotMesh { id, v, i }) });
+            cache.dots.len() - 1
+        }
+    };
+    let d = &cache.dots[layer].mesh;
+    if let Some(split) = split {
+        split.push((fg_i.len() as u32, Arc::clone(d)));
+        return;
+    }
+    let base = fg_v.len() as u32;
+    fg_v.extend_from_slice(&d.v);
+    fg_i.extend(d.i.iter().map(|&k| k + base));
+}
+
+#[allow(clippy::too_many_arguments)] // immediate-mode HUD primitive: buffers, rect, scales, viewport size
+pub(crate) fn build_minimap_units(
+    session: &PlaySession,
+    rect: [f32; 4],
+    (map_w, map_h): (f32, f32),
+    dot_scale: f32,
+    fg_v: &mut Vec<HudVertex>,
+    fg_i: &mut Vec<u32>,
+    w: f32,
+    h: f32,
+) {
+    let [mx, my, mw, mh] = rect;
+    let at =
+        |x: i64, z: i64| (mx + ((x as f32 / SCALE as f32) / map_w) * mw, my + ((z as f32 / SCALE as f32) / map_h) * mh);
+    for &(mpx, mpz) in session.world.mass_points() {
+        let (ux, uy) = at(mpx, mpz);
+        let d = 3.0 * dot_scale;
+        push_rect(fg_v, fg_i, ux - d * 0.5, uy - d * 0.5, d, d, [0.22, 0.90, 0.42, 0.75], w, h);
+    }
+    let viewer = session.fog_viewer();
+    let mut army_rgbs = [[0.0f32; 3]; 8];
+    for (a, rgb) in army_rgbs.iter_mut().enumerate() {
+        *rgb = army_rgb(&session.world, a as crate::skirmish::ArmyId);
+    }
+    let rgb_of = |army: crate::skirmish::ArmyId| {
+        army_rgbs.get(usize::from(army)).copied().unwrap_or_else(|| army_rgb(&session.world, army))
+    };
+    fg_v.reserve(session.world.unit_slots() * 4);
+    fg_i.reserve(session.world.unit_slots() * 6);
+    for u in session.world.units() {
+        if let Some(v) = viewer
+            && u.army != v
+        {
+            match session.world.intel_visibility(v, u) {
+                IntelVisibility::Hidden => continue,
+                IntelVisibility::RadarBlip => {
+                    let (ux, uy) = at(u.pos.x, u.pos.y);
+                    let d = 4.0 * dot_scale;
+                    let blip = crate::colorblind::hud_palette().radar_blip;
+                    push_rect(fg_v, fg_i, ux - d * 0.5, uy - d * 0.5, d, d, crate::colorblind::rgba(blip, 0.85), w, h);
+                    // Phase 90: the dark blip gets a white rim against terrain.
+                    let o = d + 2.0;
+                    push_rect_outline(fg_v, fg_i, ux - o * 0.5, uy - o * 0.5, o, o, 1.0, [1.0; 4], w, h);
+                    continue;
+                }
+                IntelVisibility::Visible => {}
+            }
+        }
+        let (ux, uy) = at(u.pos.x, u.pos.y);
+        // Phase 141: whole-pixel dots with a dark 1 px rim, so army colours read on any
+        // terrain; commanders and structures larger than units (FA's minimap order).
+        let dot = (dot_scale
+            * if u.role == Role::Commander {
+                6.0
+            } else if u.role.is_structure() {
+                4.0
+            } else {
+                3.0
+            })
+        .round();
+        let rgb = rgb_of(u.army);
+        let (x0, y0) = ((ux - dot * 0.5).round(), (uy - dot * 0.5).round());
+        push_rect(fg_v, fg_i, x0 - 1.0, y0 - 1.0, dot + 2.0, dot + 2.0, [0.0, 0.0, 0.0, 0.8], w, h);
+        push_rect(fg_v, fg_i, x0, y0, dot, dot, [rgb[0], rgb[1], rgb[2], 1.0], w, h);
+        if session.caster.follow == Some(u.id) {
+            let r = 5.0 * dot_scale;
+            push_rect_outline(fg_v, fg_i, ux - r, uy - r, 2.0 * r, 2.0 * r, 1.2, [1.0, 1.0, 1.0, 0.95], w, h);
+        }
+    }
+}
+
+/// Phase 141: the camera's ground footprint `[x, z]` — the four screen corners cast onto the
+/// plane at the camera target's height (rays above the horizon end at 4× the zoom distance).
+pub(crate) fn camera_footprint(camera: &OrbitCamera) -> [[f32; 2]; 4] {
+    let y0 = camera.target[1];
+    let far = camera.distance.max(1.0) * 4.0;
+    [(-1.0, 1.0), (1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)].map(|(nx, ny)| {
+        let (o, d) = camera.screen_ray(nx, ny);
+        let t = if d[1] < -1e-4 { ((y0 - o[1]) / d[1]).clamp(0.0, far) } else { far };
+        [o[0] + d[0] * t, o[2] + d[2] * t]
+    })
+}
+
+/// Liang–Barsky: the part of segment `a → b` inside `[x0, y0, x0 + w, y0 + h]`.
+fn clip_segment(a: [f32; 2], b: [f32; 2], r: [f32; 4]) -> Option<([f32; 2], [f32; 2])> {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let (mut t0, mut t1) = (0.0f32, 1.0f32);
+    for (p, q) in [(-dx, a[0] - r[0]), (dx, r[0] + r[2] - a[0]), (-dy, a[1] - r[1]), (dy, r[1] + r[3] - a[1])] {
+        if p.abs() < 1e-9 {
+            if q < 0.0 {
+                return None;
+            }
+        } else {
+            let t = q / p;
+            if p < 0.0 {
+                t0 = t0.max(t);
+            } else {
+                t1 = t1.min(t);
+            }
+        }
+    }
+    (t0 <= t1).then(|| ([a[0] + dx * t0, a[1] + dy * t0], [a[0] + dx * t1, a[1] + dy * t1]))
+}
+
+/// Camera frame on a minimap rectangle: FA's view outline (the real ground footprint, a
+/// trapezoid under a tilted camera), drawn dark under bright so it reads on any terrain, plus
+/// a small focus mark.
+fn push_camera_reticle(
+    camera: &OrbitCamera,
+    rect: [f32; 4],
+    (map_w, map_h): (f32, f32),
+    fg_v: &mut Vec<HudVertex>,
+    fg_i: &mut Vec<u32>,
+    w: f32,
+    h: f32,
+) {
+    let [mx, my, mw, mh] = rect;
+    let to_px = |p: [f32; 2]| [mx + p[0] / map_w * mw, my + p[1] / map_h * mh];
+    let fp = camera_footprint(camera).map(to_px);
+    for (thick, col) in [(3.2, [0.0, 0.0, 0.0, 0.65]), (1.4, [1.0, 1.0, 1.0, 0.95])] {
+        for k in 0..4 {
+            if let Some((a, b)) = clip_segment(fp[k], fp[(k + 1) % 4], rect) {
+                push_line(fg_v, fg_i, a[0], a[1], b[0], b[1], thick, col, w, h);
+            }
+        }
+    }
+    let cx = mx + (camera.target[0] / map_w).clamp(0.0, 1.0) * mw;
+    let cy = my + (camera.target[2] / map_h).clamp(0.0, 1.0) * mh;
+    push_rect(fg_v, fg_i, cx - 1.5, cy - 1.5, 3.0, 3.0, [1.0, 1.0, 1.0, 0.9], w, h);
 }
 
 /// Geometry buffers of the 2D HUD pass (`bg` under icons, `ic` = unit icon atlas, `fg` on top).
@@ -1478,11 +2622,17 @@ struct HudBufs<'a> {
     ic_i: &'a mut Vec<u32>,
     fg_v: &'a mut Vec<HudVertex>,
     fg_i: &'a mut Vec<u32>,
+    /// Phase 142: TrueType text layer (one legible mixed-case font for the
+    /// whole HUD when the install's fonts are loaded; bitmap is fallback).
+    ttf_v: &'a mut Vec<HudVertex>,
+    ttf_i: &'a mut Vec<u32>,
+    fonts: Option<&'a Fonts>,
     w: f32,
     h: f32,
     pal: Option<crate::ui_kit::ClassicPalette>,
 }
 
+#[allow(clippy::too_many_arguments)] // immediate-mode HUD primitive: buffers, rect, colour, viewport size
 fn push_brackets(
     verts: &mut Vec<HudVertex>,
     indices: &mut Vec<u32>,
@@ -1509,6 +2659,7 @@ fn push_brackets(
     }
 }
 
+#[allow(clippy::too_many_arguments)] // immediate-mode HUD primitive: buffers, rect, colour, viewport size
 fn push_classic_chrome(
     v: &mut Vec<HudVertex>,
     i: &mut Vec<u32>,
@@ -1525,7 +2676,18 @@ fn push_classic_chrome(
         push_rect(v, i, r[0] + 2.0, r[1] + 2.0, (r[2] - 4.0).max(0.0), header_h, pal.header_bg, w, h);
     }
     push_rect_outline(fg_v, fg_i, r[0], r[1], r[2], r[3], 1.8, pal.border_outer, w, h);
-    push_rect_outline(fg_v, fg_i, r[0] + 3.0, r[1] + 3.0, (r[2] - 6.0).max(0.0), (r[3] - 6.0).max(0.0), 1.0, pal.border_inner, w, h);
+    push_rect_outline(
+        fg_v,
+        fg_i,
+        r[0] + 3.0,
+        r[1] + 3.0,
+        (r[2] - 6.0).max(0.0),
+        (r[3] - 6.0).max(0.0),
+        1.0,
+        pal.border_inner,
+        w,
+        h,
+    );
     push_brackets(fg_v, fg_i, [r[0] - 1.0, r[1] - 1.0, r[2] + 2.0, r[3] + 2.0], 11.0, 2.0, pal.bracket, w, h);
 }
 
@@ -1548,7 +2710,46 @@ impl HudBufs<'_> {
         }
     }
     fn text(&mut self, x: f32, y: f32, scale: f32, s: &str, c: [f32; 4]) {
-        draw_text(self.fg_v, self.fg_i, x, y, scale, s, c, self.w, self.h);
+        // Phase 142 (H-11/H-12): one legible mixed-case TrueType font for the
+        // command interface when loaded (size follows the logical HUD scale,
+        // which already includes the UI-scale setting); 3×5 bitmap fallback.
+        if let Some(f) = self.fonts {
+            let px = (scale * 7.5).clamp(9.0, 26.0);
+            let st = if scale >= 1.55 { ttf_bold(px) } else { ttf_body(px) };
+            f.push_hud_text(self.ttf_v, self.ttf_i, x, y, st, s, c, self.w, self.h);
+        } else {
+            draw_text(self.fg_v, self.fg_i, x, y, scale, s, c, self.w, self.h);
+        }
+    }
+    /// Width of `s` at bitmap `scale` in the active font.
+    fn text_w2(&self, s: &str, scale: f32) -> f32 {
+        match self.fonts {
+            Some(f) => f.measure(
+                if scale >= 1.55 {
+                    ttf_bold((scale * 7.5).clamp(9.0, 26.0))
+                } else {
+                    ttf_body((scale * 7.5).clamp(9.0, 26.0))
+                },
+                s,
+            ),
+            None => text_w(s, scale),
+        }
+    }
+    /// Phase 142: icon, or the procedural fallback tile when the atlas has
+    /// none (content factions / no install) — never a blank slot.
+    fn icon_or_fallback(&mut self, unit_type: &str, cat: Option<&crate::skirmish::UnitType>, r: [f32; 4]) -> bool {
+        if self.icon(unit_type, r, 0.98) {
+            return true;
+        }
+        let Some(t) = cat else { return false };
+        let fb = crate::command_card::fallback_icon(t);
+        self.fg(r, [fb.tint[0] * 0.35, fb.tint[1] * 0.35, fb.tint[2] * 0.35, 0.95]);
+        let tw = self.text_w2(fb.monogram, 1.6);
+        self.text(r[0] + ((r[2] - tw) * 0.5).max(2.0), r[1] + r[3] * 0.5 - 6.0, 1.6, fb.monogram, fb.tint);
+        for k in 0..fb.tier.min(3) {
+            self.fg([r[0] + 4.0 + k as f32 * 7.0, r[1] + r[3] - 7.0, 5.0, 3.0], [1.0, 1.0, 1.0, 0.9]);
+        }
+        true
     }
     /// Draws `unit_type`'s atlas icon into `r`; false if the atlas has no such icon.
     fn icon(&mut self, unit_type: &str, r: [f32; 4], alpha: f32) -> bool {
@@ -1570,21 +2771,76 @@ impl HudBufs<'_> {
     fn button(&mut self, r: [f32; 4], label: &str, active: bool, enabled: bool) {
         let (bg, brd, col) = match self.pal {
             Some(p) => (
-                if !enabled { [0.06, 0.07, 0.09, 0.86] } else if active { p.btn_active } else { p.btn },
+                if !enabled {
+                    [0.06, 0.07, 0.09, 0.86]
+                } else if active {
+                    p.btn_active
+                } else {
+                    p.btn
+                },
                 if active { p.bracket } else { p.border_outer },
-                if enabled { if active { p.title_gold } else { [0.94, 0.97, 1.0, 1.0] } } else { [0.45, 0.50, 0.56, 1.0] },
+                if enabled {
+                    if active { p.title_gold } else { [0.94, 0.97, 1.0, 1.0] }
+                } else {
+                    [0.45, 0.50, 0.56, 1.0]
+                },
             ),
             None => (
-                if !enabled { [0.07, 0.09, 0.11, 0.85] } else if active { [0.18, 0.48, 0.78, 0.95] } else { [0.11, 0.15, 0.22, 0.92] },
+                if !enabled {
+                    [0.07, 0.09, 0.11, 0.85]
+                } else if active {
+                    [0.18, 0.48, 0.78, 0.95]
+                } else {
+                    [0.11, 0.15, 0.22, 0.92]
+                },
                 if active { [0.45, 0.92, 1.0, 1.0] } else { [0.26, 0.34, 0.46, 0.95] },
                 if enabled { [0.94, 0.97, 1.0, 1.0] } else { [0.45, 0.50, 0.56, 1.0] },
             ),
         };
         self.bg(r, bg);
         self.outline(r, 1.2, brd);
-        let tw = text_w(label, 1.35);
+        let tw = self.text_w2(label, 1.35);
         self.text(r[0] + ((r[2] - tw) * 0.5).max(3.0), r[1] + (r[3] - 6.75) * 0.5, 1.35, label, col);
     }
+}
+
+/// Phase 100: economy bar text `M 640/650 +12.0 -8.5` (stored / storage, gross income per
+/// second, drain per second), like FA's resource bar.
+fn econ_text(tag: &str, stored: i64, cap: i64, income_per_tick: i64, drain_per_s: f32) -> String {
+    let inc = income_per_tick as f64 * TICK_HZ as f64 / SCALE as f64;
+    let fmt = |v: f64| if v.abs() < 100.0 { format!("{v:.1}") } else { format!("{v:.0}") };
+    format!("{tag} {}/{} +{} -{}", stored / SCALE, cap / SCALE, fmt(inc), fmt(drain_per_s as f64))
+}
+
+/// Phase 100: storage (nearly) empty while drain exceeds income — FA flashes the bar.
+fn stalling(stored: i64, cap: i64, income_per_tick: i64, drain_per_s: f32) -> bool {
+    let inc = income_per_tick as f32 * TICK_HZ as f32 / SCALE as f32;
+    stored <= (cap / 50).max(SCALE) && drain_per_s > inc + 0.05
+}
+
+fn stall_flash() -> [f32; 4] {
+    // Two-level blink in 0.3 s steps (not a smooth pulse) so consecutive HUD builds within a
+    // frame stay byte-identical (the split-dot cache test compares them).
+    let on = ((crate::ui_parity::ui_clock_secs() / 0.3) as u64).is_multiple_of(2);
+    [1.0, 0.22, 0.18, if on { 0.95 } else { 0.35 }]
+}
+
+/// Phase 100: `/cap` after the unit count when the match has a unit cap.
+/// Phase 103: the game mode's status (`HILL T1 120 / T2 40 | HELD BY T1 ...`, `WAVE 3/10 ...`).
+/// Phase 99: custom map-script status / unsupported-call notice when no game mode is active.
+fn mode_hud_line(session: &PlaySession) -> Option<String> {
+    session
+        .world
+        .mode()
+        .map(|m| m.status_line(&session.world).replace('·', "|").to_uppercase())
+        .or_else(|| session.world.map_script().and_then(|s| s.status_line()).map(|s| s.to_uppercase()))
+        // Phase 126: a control-field army's supply meter (`NET used/cap`, splits, offline drones).
+        .or_else(|| session.world.field_hud_line(session.human_army))
+}
+
+fn unit_cap_suffix(session: &PlaySession) -> String {
+    let cap = session.world.options().unit_cap;
+    if cap > 0 { format!("/{cap}") } else { String::new() }
 }
 
 fn text_w(s: &str, scale: f32) -> f32 {
@@ -1621,13 +2877,10 @@ fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut Hud
     b.panel(c.panel);
     match c.model.source {
         None => {
-            let msg = if session.is_replay() { "REPLAY" } else { "SELECT A BUILDER" };
+            // Phase 142 (H-20): no debug-style key dump in the default view;
+            // one mixed-case line (keys live in Options → Keys / tooltips).
+            let msg = if session.is_replay() { "Replay" } else { "Select a builder or factory" };
             b.text(c.panel[0] + 14.0, c.panel[1] + 14.0, 1.6, msg, [0.55, 0.62, 0.70, 1.0]);
-            if !session.is_replay() {
-                b.text(c.panel[0] + 14.0, c.panel[1] + 32.0, 1.6, "OR A FACTORY", [0.55, 0.62, 0.70, 1.0]);
-                b.text(c.panel[0] + 14.0, c.panel[1] + 60.0, 1.3, "F: COMMANDER  H: FACTORIES", [0.42, 0.48, 0.56, 1.0]);
-                b.text(c.panel[0] + 14.0, c.panel[1] + 74.0, 1.3, ".: IDLE ENGINEER", [0.42, 0.48, 0.56, 1.0]);
-            }
         }
         Some(src) => {
             for (r, t) in &c.tabs {
@@ -1650,11 +2903,21 @@ fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut Hud
             for (k, (r, item)) in c.slots.iter().zip(c.model.page_items()).enumerate() {
                 let placing = session.build_mode.as_deref() == Some(item.unit_type.as_str());
                 let hover = session.ui.hud_hover == Some(HudAction::CardItem(k as u16));
-                let bg = if placing { slot_active } else if hover { slot_hover } else { slot_bg };
+                let bg = if placing {
+                    slot_active
+                } else if hover {
+                    slot_hover
+                } else {
+                    slot_bg
+                };
                 b.bg(*r, bg);
                 let brd = if placing { slot_brd_active } else { slot_brd };
                 b.outline(*r, 1.2, brd);
-                if !b.icon(&item.unit_type, [r[0] + 3.0, r[1] + 3.0, r[2] - 6.0, r[3] - 6.0], 0.98) {
+                if !b.icon_or_fallback(
+                    &item.unit_type,
+                    session.world.catalog().get(&item.unit_type),
+                    [r[0] + 3.0, r[1] + 3.0, r[2] - 6.0, r[3] - 6.0],
+                ) {
                     b.text(r[0] + 4.0, r[1] + 16.0, 1.3, &trunc(&item.unit_type, 8), [0.92, 0.95, 1.0, 1.0]);
                     let fb = session.world.catalog().get(&item.unit_type).map(|t| t.name.trim()).unwrap_or("");
                     let name = crate::loc::unit_display_name(&item.unit_type, fb);
@@ -1686,28 +2949,45 @@ fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut Hud
             continue;
         };
         let hover = session.ui.hud_hover == Some(btn.action);
-        let bg = if btn.active { slot_active } else if hover { slot_hover } else { slot_bg };
+        let bg = if btn.active {
+            slot_active
+        } else if hover {
+            slot_hover
+        } else {
+            slot_bg
+        };
         b.bg(r, bg);
         let rgb = kind.rgb();
-        b.fg([r[0], r[1], 3.0, r[3]], [rgb[0], rgb[1], rgb[2], 0.95]);
+        b.fg([r[0], r[1], r[2], 3.0], [rgb[0], rgb[1], rgb[2], 0.95]);
         b.outline(r, 1.2, if btn.active { slot_brd_active } else { slot_brd });
-        let label = if kind == OrderKind::IdleEngineer {
-            format!("IDLE:{}", session.idle_engineers().len())
+        // Phase 142b (H-03/H-17): FA order icons from the install
+        // (`orders/<stem>_btn_up.dds`), original pictograms without it;
+        // name + hotkey live in the tooltip, never letter monograms.
+        if !b.icon(
+            &crate::command_card::order_icon_id(kind),
+            [r[0] + 2.0, r[1] + 2.0, r[2] - 4.0, r[3] - 4.0],
+            if btn.active { 1.0 } else { 0.92 },
+        ) {
+            let mono = crate::command_card::order_monogram(kind);
+            let tw = b.text_w2(mono, 1.7);
+            b.text(r[0] + ((r[2] - tw) * 0.5).max(2.0), r[1] + 12.0, 1.7, mono, [0.94, 0.97, 1.0, 1.0]);
+        }
+        let badge = if kind == OrderKind::IdleEngineer {
+            format!("{}", session.hud_cache.borrow_mut().idle_engineers(session))
         } else if kind == OrderKind::LaunchMissile {
             let n: u32 = session
                 .selected
                 .iter()
                 .filter_map(|id| session.world.unit(*id))
-                .filter(|u| u.role == Role::MissileSilo)
+                .filter(|u| u.role == Role::MissileSilo || u.enh.missile.is_some())
                 .map(|u| u.silo_missiles)
                 .sum();
-            format!("{}:{n}", trunc(&kind.short_label(), 6))
+            format!("{n}")
         } else {
-            kind.short_label()
+            String::new()
         };
-        b.text(r[0] + 6.0, r[1] + 4.0, 1.35, &label, [0.94, 0.97, 1.0, 1.0]);
-        if let Some(k) = kind.key_action().and_then(|a| keymap.label(a)) {
-            b.text(r[0] + 6.0, r[1] + 15.5, 1.1, &k, [0.62, 0.72, 0.84, 1.0]);
+        if !badge.is_empty() {
+            b.text(r[0] + r[2] - b.text_w2(&badge, 1.1) - 3.0, r[1] + r[3] - 11.0, 1.1, &badge, [0.55, 1.0, 0.60, 1.0]);
         }
     }
 
@@ -1723,13 +3003,23 @@ fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut Hud
         };
         b.text(q.panel[0] + 8.0, q.panel[1] + 7.0, 1.5, &title, title_col);
         if q.entries.is_empty() && session.queue_panel_unit().is_some() {
-            b.text(q.panel[0] + 10.0, q.panel[1] + 40.0, 1.35, "EMPTY - CLICK A UNIT ON THE CARD", [0.50, 0.58, 0.66, 1.0]);
+            b.text(
+                q.panel[0] + 10.0,
+                q.panel[1] + 40.0,
+                1.35,
+                "EMPTY - CLICK A UNIT ON THE CARD",
+                [0.50, 0.58, 0.66, 1.0],
+            );
         }
         for (k, (r, e)) in q.entries.iter().enumerate() {
             let hover = session.ui.hud_hover == Some(HudAction::QueueItem(k as u16));
             b.bg(*r, if hover { [0.30, 0.12, 0.12, 0.95] } else { slot_bg });
             b.outline(*r, 1.0, if e.progress.is_some() { slot_brd_active } else { slot_brd });
-            if !b.icon(&e.unit_type, [r[0] + 2.0, r[1] + 2.0, r[2] - 4.0, r[3] - 4.0], 0.98) {
+            if !b.icon_or_fallback(
+                &e.unit_type,
+                session.world.catalog().get(&e.unit_type),
+                [r[0] + 2.0, r[1] + 2.0, r[2] - 4.0, r[3] - 4.0],
+            ) {
                 b.text(r[0] + 3.0, r[1] + 16.0, 1.15, &trunc(&e.unit_type, 7), [0.92, 0.95, 1.0, 1.0]);
             }
             let s = format!("{}", e.count);
@@ -1769,16 +3059,19 @@ fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut Hud
             .unwrap_or_default();
         b.text(e.panel[0] + 8.0, e.panel[1] + 7.0, 1.5, &format!("ENHANCEMENTS  {}", trunc(&name, 30)), title_col);
         for (r, slot) in &e.headers {
-            b.text(r[0] + 2.0, r[1] + 2.0, 1.3, &crate::command_card::localized_slot_label(slot).to_uppercase(), [0.55, 0.72, 0.90, 1.0]);
+            b.text(
+                r[0] + 2.0,
+                r[1] + 2.0,
+                1.3,
+                &crate::command_card::localized_slot_label(slot),
+                [0.55, 0.72, 0.90, 1.0],
+            );
         }
         for (r, row, idx) in &e.rows {
             let hover = session.ui.hud_hover == Some(HudAction::EnhanceRow(*idx as u16));
             let (bg, txt) = match row.state {
                 EnhState::Installed => ([0.10, 0.30, 0.16, 0.95], [0.70, 1.0, 0.72, 1.0]),
-                EnhState::Available => (
-                    if hover { slot_hover } else { slot_bg },
-                    [0.94, 0.97, 1.0, 1.0],
-                ),
+                EnhState::Available => (if hover { slot_hover } else { slot_bg }, [0.94, 0.97, 1.0, 1.0]),
                 EnhState::Locked => ([0.07, 0.08, 0.10, 0.90], [0.45, 0.50, 0.56, 1.0]),
                 EnhState::InProgress(_) => (slot_bg, [1.0, 0.95, 0.70, 1.0]),
             };
@@ -1786,17 +3079,54 @@ fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut Hud
             if let EnhState::InProgress(p) = row.state {
                 b.bg([r[0], r[1], r[2] * p as f32 / 1000.0, r[3]], [0.22, 0.50, 0.28, 0.95]);
             }
-            b.outline(*r, 1.0, if hover { slot_brd_active } else { slot_brd });
-            let cost = match row.state {
-                EnhState::Installed => "OK".to_string(),
-                EnhState::InProgress(p) => format!("{}%", p / 10),
+            // Phase 100: queued rows carry their queue position and an amber border.
+            let queued = session.ui.enh_queue.position(e.unit, &row.name);
+            let brd = if queued.is_some() {
+                [1.0, 0.74, 0.20, 0.95]
+            } else if hover {
+                slot_brd_active
+            } else {
+                slot_brd
+            };
+            b.outline(*r, 1.0, brd);
+            let cost = match (row.state, queued) {
+                (EnhState::Installed, _) => "OK".to_string(),
+                (EnhState::InProgress(p), _) => format!("{}%", p / 10),
+                (_, Some(q)) => format!("#{q}"),
                 _ => format!("M{}", fmt_cost(row.cost_mass)),
             };
             let cw = text_w(&cost, 1.3);
             let max_chars = (((r[2] - cw - 14.0) / (4.0 * 1.3)).floor().max(3.0)) as usize;
             let enh_lbl = crate::loc::enhancement_name(&enh_uid, &row.name, &row.display);
-            b.text(r[0] + 5.0, r[1] + 8.0, 1.3, &trunc(&enh_lbl.to_uppercase(), max_chars), txt);
+            b.text(r[0] + 5.0, r[1] + 8.0, 1.3, &trunc(&enh_lbl, max_chars), txt);
             b.text(r[0] + r[2] - cw - 5.0, r[1] + 8.0, 1.3, &cost, txt);
+        }
+        // Phase 100: the enhancement queue (click / RMB cancels an entry).
+        if !e.queue.is_empty() {
+            b.text(e.panel[0] + 8.0, e.queue[0].0[1] + 7.0, 1.3, "QUEUE", [0.55, 0.72, 0.90, 1.0]);
+            let unit = session.world.unit(e.unit);
+            let spec_of = |n: &str| session.world.catalog().get(&enh_uid).and_then(|t| t.ext.enhancement(n)).cloned();
+            for (r, k, name) in &e.queue {
+                let hover = session.ui.hud_hover == Some(HudAction::EnhQueueItem(*k as u16));
+                b.bg(*r, if hover { slot_hover } else { slot_bg });
+                let running = unit.is_some_and(
+                    |u| matches!(u.orders.front(), Some(crate::skirmish::UnitOrder::Enhance(n)) if n == name),
+                );
+                if running && let Some(j) = unit.and_then(|u| u.build.as_ref()) {
+                    let p = j.progress_permille() as f32 / 1000.0;
+                    b.bg([r[0], r[1], r[2] * p, r[3]], [0.22, 0.50, 0.28, 0.95]);
+                }
+                b.outline(*r, 1.0, if hover { slot_brd_active } else { [1.0, 0.74, 0.20, 0.9] });
+                let spec = spec_of(name);
+                let label = match &spec {
+                    Some(sp) => crate::loc::enhancement_name(&enh_uid, &sp.name, &sp.display),
+                    None => name.clone(),
+                };
+                let label = if spec.as_ref().is_some_and(|sp| sp.is_removal()) { format!("- {label}") } else { label };
+                let max_chars = (((r[2] - 22.0) / (4.0 * 1.25)).floor().max(3.0)) as usize;
+                b.text(r[0] + 4.0, r[1] + 7.0, 1.25, &format!("{}", k + 1), title_col);
+                b.text(r[0] + 14.0, r[1] + 7.0, 1.25, &trunc(&label, max_chars), [0.94, 0.97, 1.0, 1.0]);
+            }
         }
     }
 }
@@ -1880,7 +3210,9 @@ pub fn hud_tooltip(session: &PlaySession, layout: &HudLayout, hit: HudAction) ->
                 }
                 v.push(match (r.state, &r.prerequisite) {
                     (EnhState::Installed, _) => crate::loc::tr("tt.installed", "Installed"),
-                    (EnhState::InProgress(p), _) => format!("{} {}%", crate::loc::tr("tt.installing", "Installing"), p / 10),
+                    (EnhState::InProgress(p), _) => {
+                        format!("{} {}%", crate::loc::tr("tt.installing", "Installing"), p / 10)
+                    }
                     (EnhState::Locked, Some(p)) => {
                         let pre_name = crate::loc::enhancement_name(&type_id, p, p);
                         format!("{} {pre_name}", crate::loc::tr("tt.requires", "Requires"))
@@ -1907,7 +3239,13 @@ pub fn hud_tooltip(session: &PlaySession, layout: &HudLayout, hit: HudAction) ->
         HudAction::CardGroup(g) => {
             if g == 255 {
                 let mut v = vec![crate::loc::tr("tt.filter_all", "All Categories")];
-                for line in crate::loc::word_wrap(&crate::loc::tr("tt.filter_all_desc", "Show every buildable unit and structure in this tech level."), 44) {
+                for line in crate::loc::word_wrap(
+                    &crate::loc::tr(
+                        "tt.filter_all_desc",
+                        "Show every buildable unit and structure in this tech level.",
+                    ),
+                    44,
+                ) {
                     v.push(line);
                 }
                 v
@@ -1926,6 +3264,37 @@ pub fn hud_tooltip(session: &PlaySession, layout: &HudLayout, hit: HudAction) ->
             format!("{} {}/{}", crate::loc::tr("tt.page", "Page"), layout.card.model.page + 1, layout.card.model.pages),
             crate::loc::tr("tt.page_hint", "Click to cycle command card page"),
         ],
+        // Phase 100: selection grid cell and enhancement queue entry.
+        HudAction::SelGroup(i) => match session.selection_grid_groups().get(i as usize) {
+            Some(g) => {
+                let fb = cat.get(&g.type_id).map(|t| t.name.as_str()).unwrap_or(&g.type_id);
+                vec![
+                    format!("{} x {}", g.units.len(), crate::loc::unit_display_name(&g.type_id, fb)),
+                    crate::loc::tr("tt.sel_group_hint", "Click: only these  Shift: deselect  Ctrl: one unit"),
+                    format!(
+                        "{}: {}",
+                        crate::loc::tr("tt.sel_cycle", "Cycle sub-groups"),
+                        keymap.label(crate::keymap::Action::CycleSubgroup).unwrap_or_default()
+                    ),
+                ]
+            }
+            None => Vec::new(),
+        },
+        HudAction::EnhQueueItem(k) => {
+            let Some((unit, _)) = session.enhancement_panel() else { return Vec::new() };
+            let q = session.ui.enh_queue.queued(unit);
+            let Some(name) = q.get(k as usize) else { return Vec::new() };
+            let type_id = session.world.unit(unit).map(|u| u.type_id.clone()).unwrap_or_default();
+            let disp = cat
+                .get(&type_id)
+                .and_then(|t| t.ext.enhancement(name))
+                .map(|s| crate::loc::enhancement_name(&type_id, &s.name, &s.display))
+                .unwrap_or_else(|| name.clone());
+            vec![
+                format!("{}. {disp}", k + 1),
+                crate::loc::tr("tt.enh_queue_hint", "Queued enhancement - click to cancel"),
+            ]
+        }
         _ => Vec::new(),
     }
 }
@@ -1987,7 +3356,15 @@ fn draw_tooltip_ttf(
     push_ttf_rect(verts, idx, wuv, [x, y, t, th], brd, w, h);
     push_ttf_rect(verts, idx, wuv, [x + tw - t, y, t, th], brd, w, h);
     if lines.len() > 1 {
-        push_ttf_rect(verts, idx, wuv, [x + 8.0, y + 7.0 + lh - 1.5, tw - 16.0, 1.0], [brd[0], brd[1], brd[2], 0.35], w, h);
+        push_ttf_rect(
+            verts,
+            idx,
+            wuv,
+            [x + 8.0, y + 7.0 + lh - 1.5, tw - 16.0, 1.0],
+            [brd[0], brd[1], brd[2], 0.35],
+            w,
+            h,
+        );
     }
     let last_idx = lines.len().saturating_sub(1);
     for (k, l) in lines.iter().enumerate() {
@@ -2004,26 +3381,33 @@ fn draw_tooltip_ttf(
 }
 
 /// Phase 38: one observer-panel row (already formatted) plus the army colour swatch.
+#[derive(Debug, Clone)]
 pub(crate) struct ObserverRow {
     pub rgb: [f32; 3],
     pub text: String,
     /// The same values split per column (name left-aligned, numbers right-aligned).
-    pub cols: [String; 6],
+    pub cols: [String; OBSERVER_NCOLS],
     pub defeated: bool,
 }
 
-pub(crate) const OBSERVER_HEADER: &str = "ARMY           MASS  ENERGY  UNITS  VALUE  APM";
+pub(crate) const OBSERVER_HEADER: &str = "ARMY           MASS  ENERGY  UNITS  VALUE  APM  T1  T2  T3 EXP";
+const OBSERVER_NCOLS: usize = 10;
 /// Column titles and their right edges (in TTF ems of 7 px) for the proportional-font panel.
-const OBSERVER_COLS: [&str; 6] = ["ARMY", "MASS", "ENERGY", "UNITS", "VALUE", "APM"];
-const OBSERVER_COL_X: [f32; 6] = [0.0, 138.0, 196.0, 244.0, 294.0, 330.0];
+/// Phase 72 added the mobile unit breakdown per tech tier (T1..EXP, commander excluded).
+const OBSERVER_COLS: [&str; OBSERVER_NCOLS] =
+    ["ARMY", "MASS", "ENERGY", "UNITS", "VALUE", "APM", "T1", "T2", "T3", "EXP"];
+const OBSERVER_COL_X: [f32; OBSERVER_NCOLS] = [0.0, 138.0, 196.0, 244.0, 294.0, 330.0, 358.0, 384.0, 410.0, 442.0];
 
 /// Phase 38: rows of the observer panel, one per army, in army order.
 pub(crate) fn observer_rows(world: &crate::skirmish::Skirmish) -> Vec<ObserverRow> {
+    // Phase 74: one census pass over the units for every army.
+    let census = crate::caster::army_census(world);
     world
         .armies()
         .iter()
-        .map(|a| {
-            let (mobile, _structs, value) = world.army_summary(a.id);
+        .zip(census)
+        .map(|(a, c)| {
+            let (mobile, value) = (c.mobile, c.value);
             // income_* is milli-resource per tick at 10 Hz -> resource per second.
             let m = a.income_mass as f64 * 10.0 / crate::sim::SCALE as f64;
             let e = a.income_energy as f64 * 10.0 / crate::sim::SCALE as f64;
@@ -2032,14 +3416,165 @@ pub(crate) fn observer_rows(world: &crate::skirmish::Skirmish) -> Vec<ObserverRo
                 name = format!("{} X", name.chars().take(10).collect::<String>());
             }
             let apm = world.apm(a.id);
+            let [t1, t2, t3, t4] = c.tiers;
             ObserverRow {
                 rgb: crate::play::army_rgb(world, a.id),
-                text: format!("{name:<12} {m:>6.1} {e:>7.0} {mobile:>6} {value:>6} {apm:>4}"),
-                cols: [name, format!("{m:.1}"), format!("{e:.0}"), mobile.to_string(), value.to_string(), apm.to_string()],
+                text: format!(
+                    "{name:<12} {m:>6.1} {e:>7.0} {mobile:>6} {value:>6} {apm:>4} {t1:>3} {t2:>3} {t3:>3} {t4:>3}"
+                ),
+                cols: [
+                    name,
+                    format!("{m:.1}"),
+                    format!("{e:.0}"),
+                    mobile.to_string(),
+                    value.to_string(),
+                    apm.to_string(),
+                    t1.to_string(),
+                    t2.to_string(),
+                    t3.to_string(),
+                    t4.to_string(),
+                ],
                 defeated: a.defeated,
             }
         })
         .collect()
+}
+
+/// Phase 74: what the sim-derived HUD pieces depend on. Everything they read only changes in a
+/// sim tick, an applied command or a unit spawn/removal, so a render frame between two ticks
+/// reuses them (never more than the current tick old).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct WorldStamp {
+    tick: u64,
+    commands: u64,
+    unit_slots: usize,
+    colorblind: bool,
+}
+
+impl WorldStamp {
+    pub(crate) fn of(world: &crate::skirmish::Skirmish) -> Self {
+        Self {
+            tick: world.tick(),
+            commands: world.commands_applied(),
+            unit_slots: world.unit_slots(),
+            colorblind: crate::settings::colorblind(),
+        }
+    }
+}
+
+/// Phase 74: one cached minimap dot layer (both minimaps, keyed by their rect and viewer).
+#[derive(Debug, Clone)]
+struct DotLayer {
+    key: (WorldStamp, Option<crate::skirmish::ArmyId>, Option<crate::skirmish::UnitId>, [u32; 9]),
+    mesh: Arc<DotMesh>,
+}
+
+/// Phase 74: per-session cache of the sim-derived HUD geometry and numbers (observer panel
+/// rows, the player's unit count, minimap dots), rebuilt when the [`WorldStamp`] moves.
+/// Render-only; never hashed or sent.
+#[derive(Debug, Clone, Default)]
+pub struct HudCache {
+    observer: Option<(WorldStamp, Vec<ObserverRow>)>,
+    own_units: Option<(WorldStamp, crate::skirmish::ArmyId, usize)>,
+    /// Phase 100: the army's summed per-unit income / drain (economy bar).
+    army_econ: Option<(WorldStamp, crate::skirmish::ArmyId, crate::ui_parity::UnitEcon)>,
+    idle_engineers: Option<(WorldStamp, crate::skirmish::ArmyId, usize)>,
+    /// Phase 145: every live adjacency giver → receiver pair (the always-on link effect).
+    adj_pairs: Option<(WorldStamp, crate::adjacency_view::PairList)>,
+    /// Phase 145: what adjacency is worth to the army per second `(mass, energy)` (economy bar).
+    adj_gain: Option<(WorldStamp, crate::skirmish::ArmyId, (f32, f32))>,
+    dots: Vec<DotLayer>,
+    /// Unclaimed mass pad overlay of the 3D frame: `(stamp, zoom boost bits, map)` key.
+    mass_pads: Option<(MassPadKey, MassPads)>,
+}
+
+/// Key of [`HudCache::mass_pads`]: world stamp, zoom boost (`f32` bits), map address.
+pub(crate) type MassPadKey = (WorldStamp, u32, usize);
+type MassPads = (Vec<crate::scene::GpuVertex>, Vec<u32>);
+
+impl HudCache {
+    fn observer_rows(&mut self, world: &crate::skirmish::Skirmish) -> &[ObserverRow] {
+        let stamp = WorldStamp::of(world);
+        if self.observer.as_ref().is_none_or(|(s, _)| *s != stamp) {
+            self.observer = Some((stamp, observer_rows(world)));
+        }
+        self.observer.as_ref().map_or(&[], |(_, rows)| rows.as_slice())
+    }
+
+    /// Phase 74: the mass pad overlay for `key`, rebuilt by `build` when the key changed.
+    pub(crate) fn mass_pads(&mut self, key: MassPadKey, build: impl FnOnce() -> MassPads) -> &MassPads {
+        if self.mass_pads.as_ref().is_some_and(|(k, _)| *k != key) {
+            self.mass_pads = None;
+        }
+        &self.mass_pads.get_or_insert_with(|| (key, build())).1
+    }
+
+    fn idle_engineers(&mut self, session: &PlaySession) -> usize {
+        let stamp = WorldStamp::of(&session.world);
+        match self.idle_engineers {
+            Some((s, a, n)) if s == stamp && a == session.human_army => n,
+            _ => {
+                let n = session.idle_engineers().len();
+                self.idle_engineers = Some((stamp, session.human_army, n));
+                n
+            }
+        }
+    }
+
+    /// Phase 100: the army's gross income and drain per second (FA's economy bar shows both).
+    pub(crate) fn army_econ(
+        &mut self,
+        world: &crate::skirmish::Skirmish,
+        army: crate::skirmish::ArmyId,
+    ) -> crate::ui_parity::UnitEcon {
+        let stamp = WorldStamp::of(world);
+        match self.army_econ {
+            Some((s, a, e)) if s == stamp && a == army => e,
+            _ => {
+                let e = crate::ui_parity::army_econ(world, army);
+                self.army_econ = Some((stamp, army, e));
+                e
+            }
+        }
+    }
+
+    /// Phase 145: the adjacency pair list, rebuilt when the world stamp moves.
+    pub(crate) fn adjacency_pairs(&mut self, world: &crate::skirmish::Skirmish) -> crate::adjacency_view::PairList {
+        let stamp = WorldStamp::of(world);
+        match &self.adj_pairs {
+            Some((s, p)) if *s == stamp => p.clone(),
+            _ => {
+                let p = crate::adjacency_view::build_pair_list(world);
+                self.adj_pairs = Some((stamp, p.clone()));
+                p
+            }
+        }
+    }
+
+    /// Phase 145: adjacency gain of `army` per second `(mass, energy)` for the economy bar.
+    pub(crate) fn adj_gain(&mut self, world: &crate::skirmish::Skirmish, army: crate::skirmish::ArmyId) -> (f32, f32) {
+        let stamp = WorldStamp::of(world);
+        match self.adj_gain {
+            Some((s, a, g)) if s == stamp && a == army => g,
+            _ => {
+                let g = crate::adjacency_view::army_adj_gain(world, army);
+                self.adj_gain = Some((stamp, army, g));
+                g
+            }
+        }
+    }
+
+    fn own_mobile_units(&mut self, world: &crate::skirmish::Skirmish, army: crate::skirmish::ArmyId) -> usize {
+        let stamp = WorldStamp::of(world);
+        match self.own_units {
+            Some((s, a, n)) if s == stamp && a == army => n,
+            _ => {
+                let n = world.units().filter(|u| u.army == army && !u.role.is_structure()).count();
+                self.own_units = Some((stamp, army, n));
+                n
+            }
+        }
+    }
 }
 
 fn observer_panel_rect(rows: usize, row_h: f32, pw: f32, w: f32) -> [f32; 4] {
@@ -2062,7 +3597,7 @@ fn draw_observer_panel_ttf(
     let st = ttf_body(12.5);
     let hdr = ttf_bold(12.5);
     let lh = 16.5f32;
-    let [x, y, pw, ph] = observer_panel_rect(rows.len(), lh, OBSERVER_COL_X[5] + 34.0, w);
+    let [x, y, pw, ph] = observer_panel_rect(rows.len(), lh, OBSERVER_COL_X[OBSERVER_NCOLS - 1] + 34.0, w);
     let wuv = fonts.white_uv();
     let (bg, brd, hdr_col) = match pal {
         Some(p) => (p.panel_bot, p.border_outer, p.title_gold),
@@ -2076,7 +3611,13 @@ fn draw_observer_panel_ttf(
     push_ttf_rect(verts, idx, wuv, [x + pw - t, y, t, ph], brd, w, h);
     let x0 = x + 24.0;
     // Column 0 is left-aligned at x0; the numeric columns are right-aligned at their edge.
-    let cell = |verts: &mut Vec<HudVertex>, idx: &mut Vec<u32>, c: usize, ty: f32, style: crate::ui_kit::TextStyle, s: &str, col: [f32; 4]| {
+    let cell = |verts: &mut Vec<HudVertex>,
+                idx: &mut Vec<u32>,
+                c: usize,
+                ty: f32,
+                style: crate::ui_kit::TextStyle,
+                s: &str,
+                col: [f32; 4]| {
         let cx = if c == 0 { x0 } else { x0 + OBSERVER_COL_X[c] - fonts.measure(style, s) };
         let fit = if c == 0 { fonts.fit(style, s, OBSERVER_COL_X[1] - 52.0) } else { s.to_string() };
         fonts.push_hud_text(verts, idx, cx, ty, style, &fit, col, w, h);
@@ -2144,7 +3685,8 @@ pub(crate) fn to_ndc(px: f32, py: f32, w: f32, h: f32) -> [f32; 2] {
     [(2.0 * px / w) - 1.0, 1.0 - (2.0 * py / h)]
 }
 
-fn push_quad_uv(
+#[allow(clippy::too_many_arguments)] // immediate-mode HUD primitive: buffers, rect, colour, viewport size
+pub(crate) fn push_quad_uv(
     verts: &mut Vec<HudVertex>,
     indices: &mut Vec<u32>,
     x: f32,
@@ -2165,6 +3707,7 @@ fn push_quad_uv(
     indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
 }
 
+#[allow(clippy::too_many_arguments)] // immediate-mode HUD primitive: buffers, rect, colour, viewport size
 pub(crate) fn push_rect(
     verts: &mut Vec<HudVertex>,
     indices: &mut Vec<u32>,
@@ -2179,6 +3722,7 @@ pub(crate) fn push_rect(
     push_quad_uv(verts, indices, x, y, rw, rh, color, w, h);
 }
 
+#[allow(clippy::too_many_arguments)] // immediate-mode HUD primitive: buffers, rect, colour, viewport size
 pub(crate) fn push_line(
     verts: &mut Vec<HudVertex>,
     indices: &mut Vec<u32>,
@@ -2210,6 +3754,7 @@ pub(crate) fn push_line(
     indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
 }
 
+#[allow(clippy::too_many_arguments)] // immediate-mode HUD primitive: buffers, rect, colour, viewport size
 pub(crate) fn push_rect_outline(
     verts: &mut Vec<HudVertex>,
     indices: &mut Vec<u32>,
@@ -2228,6 +3773,34 @@ pub(crate) fn push_rect_outline(
     push_rect(verts, indices, x + rw - t, y, t, rh, color, w, h);
 }
 
+/// Phase 142: HUD label through the one TrueType font when loaded
+/// (mixed case, logical-px size from the bitmap `scale`), else `draw_text`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_label(
+    fg_v: &mut Vec<HudVertex>,
+    fg_i: &mut Vec<u32>,
+    ttf_v: &mut Vec<HudVertex>,
+    ttf_i: &mut Vec<u32>,
+    fonts: Option<&Fonts>,
+    x: f32,
+    y: f32,
+    scale: f32,
+    text: &str,
+    color: [f32; 4],
+    w: f32,
+    h: f32,
+) {
+    match fonts {
+        Some(f) => {
+            let px = (scale * 7.5).clamp(9.0, 26.0);
+            let st = if scale >= 1.55 { ttf_bold(px) } else { ttf_body(px) };
+            f.push_hud_text(ttf_v, ttf_i, x, y, st, text, color, w, h);
+        }
+        None => draw_text(fg_v, fg_i, x, y, scale, text, color, w, h),
+    }
+}
+
+#[allow(clippy::too_many_arguments)] // immediate-mode HUD primitive: buffers, rect, colour, viewport size
 pub(crate) fn draw_text(
     verts: &mut Vec<HudVertex>,
     indices: &mut Vec<u32>,
@@ -2242,8 +3815,7 @@ pub(crate) fn draw_text(
     let mut cx = x;
     for ch in text.chars() {
         let g = glyph_3x5_char(ch);
-        for row in 0..5usize {
-            let bits = g[row];
+        for (row, &bits) in g.iter().enumerate() {
             for col in 0..3usize {
                 if (bits >> (2 - col)) & 1 != 0 {
                     push_rect(
@@ -2378,14 +3950,17 @@ mod tests {
                 sky_cubemap_path: String::new(),
                 cubemaps: vec![],
                 lighting: crate::scmap::ScMapLighting::default(),
-                water: WaterInfo {
-                    has_water: true,
-                    elevation: 10.0,
-                    elevation_deep: 8.0,
-                    elevation_abyss: 2.0,
-                },
-                unknown1: 0, unknown2: 0, unknown3: 0, unknown4: 0, post_heightmap_byte: 0,
-                shader_raw: Vec::new(), background_raw: Vec::new(), sky_raw: Vec::new(), cubemaps_raw: Vec::new(), tail_bytes: Vec::new(),
+                water: WaterInfo { has_water: true, elevation: 10.0, elevation_deep: 8.0, elevation_abyss: 2.0 },
+                unknown1: 0,
+                unknown2: 0,
+                unknown3: 0,
+                unknown4: 0,
+                post_heightmap_byte: 0,
+                shader_raw: Vec::new(),
+                background_raw: Vec::new(),
+                sky_raw: Vec::new(),
+                cubemaps_raw: Vec::new(),
+                tail_bytes: Vec::new(),
                 terrain_textures: None,
             },
             grid: PathGrid::new(64, 64, 4 * SCALE),
@@ -2399,6 +3974,7 @@ mod tests {
             props: Vec::new(),
             markers: Default::default(),
             areas: Default::default(),
+            script_info: None,
         }
     }
 
@@ -2412,10 +3988,7 @@ mod tests {
 
         // ACU selected: order buttons start with MOVE; the card lists its T1 structures.
         let b0 = &layout.buttons[0];
-        assert_eq!(
-            layout.hit_test_button(b0.x + 10.0, b0.y + 10.0),
-            Some(HudAction::Order(OrderKind::Move))
-        );
+        assert_eq!(layout.hit_test_button(b0.x + 10.0, b0.y + 10.0), Some(HudAction::Order(OrderKind::Move)));
         assert_eq!(layout.card.model.source, Some(CardSource::Construction));
         assert_eq!(layout.card.slots.len(), layout.card.model.page_items().len());
         let s0 = layout.card.slots[0];
@@ -2433,13 +4006,10 @@ mod tests {
         }
         assert!(layout.cluster[0] + layout.cluster[2] < layout.minimap[0]);
         let [mx, my, mw, mh] = layout.minimap;
-        let mm = layout
-            .hit_test_minimap(mx + mw * 0.25, my + mh * 0.75)
-            .expect("minimap hit");
+        let mm = layout.hit_test_minimap(mx + mw * 0.25, my + mh * 0.75).expect("minimap hit");
         assert!((mm.0 - 0.25).abs() < 1e-4 && (mm.1 - 0.75).abs() < 1e-4);
 
-        let (mv, mi, bg_v, bg_i, ic_v, ic_i, fg_v, fg_i) =
-            build_hud_geometry(&sess, &map, &cam, 1280, 800);
+        let (mv, mi, bg_v, bg_i, ic_v, ic_i, fg_v, fg_i) = build_hud_geometry(&sess, &map, &cam, 1280, 800);
         assert_eq!(mv.len(), 4);
         assert_eq!(mi.len(), 6);
         assert!(!bg_v.is_empty() && !bg_i.is_empty());
@@ -2471,6 +4041,133 @@ mod tests {
     }
 
     #[test]
+    fn caster_graphs_pip_and_follow_label_draw_for_observers_only() {
+        let map = dummy_map();
+        let cam = OrbitCamera::for_map(256.0, 256.0, 10.0, 1.6);
+        let mut sess = PlaySession::new(test_world(72), 0, true, 1);
+        for _ in 0..600 {
+            sess.step_sim();
+        }
+        let theme = crate::settings::UiTheme::Modern;
+        let geo = |s: &PlaySession| build_hud_geometry_ex(s, &map, &cam, 1280, 800, theme);
+        let to_px = |v: &HudVertex| ((v.pos[0] + 1.0) * 640.0, (1.0 - v.pos[1]) * 400.0);
+
+        // Graphs (default on): every army has line geometry inside the plot rectangle.
+        let layout = HudLayout::compute_with_theme(&sess, 1280, 800, theme);
+        let cl = layout.caster.clone().expect("caster layout while spectating");
+        let (panel, plot) = cl.graph.expect("graph panel");
+        let base = geo(&sess);
+        for a in sess.world.armies() {
+            let rgb = army_rgb(&sess.world, a.id);
+            let inside = base.fg_v.iter().filter(|v| v.color == [rgb[0], rgb[1], rgb[2], 0.98]).any(|v| {
+                let (x, y) = to_px(v);
+                x >= plot[0] - 2.0 && x <= plot[0] + plot[2] + 2.0 && y >= plot[1] - 2.0 && y <= plot[1] + plot[3] + 2.0
+            });
+            assert!(inside, "army {} graph line inside the plot", a.id);
+        }
+        assert!(layout.over_hud(panel[0] + 5.0, panel[1] + 5.0));
+        let tab = cl.tabs[1].0;
+        assert_eq!(layout.hit_test_caster_tab(tab[0] + 3.0, tab[1] + 3.0), Some(Series::MassIncome));
+
+        // PiP: a second textured minimap quad plus its dots; clicks map onto the whole map.
+        sess.caster.pip = true;
+        let pip_geo = geo(&sess);
+        assert_eq!(pip_geo.mm_v.len(), base.mm_v.len() + 4);
+        assert!(pip_geo.fg_v.len() > base.fg_v.len());
+        let pl = HudLayout::compute_with_theme(&sess, 1280, 800, theme);
+        let r = pl.caster.as_ref().unwrap().pip.unwrap();
+        let q = &pip_geo.mm_v[4..8];
+        let near = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 1e-3 && (a.1 - b.1).abs() < 1e-3;
+        assert!(near(to_px(&q[0]), (r[0], r[1])) && near(to_px(&q[2]), (r[0] + r[2], r[1] + r[3])));
+        let (u, v) = pl.hit_test_minimap(r[0] + r[2] * 0.5, r[1] + r[3] * 0.5).unwrap();
+        assert!((u - 0.5).abs() < 1e-4 && (v - 0.5).abs() < 1e-4);
+        assert!(r[0] + r[2] < panel[0] && r[1] + r[3] < pl.cluster[1]);
+
+        // Follow label + white ring on both minimaps.
+        sess.follow_next_commander();
+        let fol = geo(&sess);
+        let white = |g: &HudGeometry| g.fg_v.iter().filter(|v| v.color == [1.0, 1.0, 1.0, 0.95]).count();
+        assert!(white(&fol) >= white(&pip_geo) + 2 * 16, "follow ring on minimap and PiP");
+        assert!(fol.fg_v.len() > pip_geo.fg_v.len());
+
+        // POV fog hides enemy dots on the minimaps.
+        sess.caster.pov = Some(0);
+        assert!(geo(&sess).fg_v.len() < fol.fg_v.len(), "fog-filtered dots");
+        sess.caster.pov = None;
+
+        // Nothing of it for players or while a menu is open.
+        sess.menu = MatchMenu::Pause;
+        assert!(HudLayout::compute_with_theme(&sess, 1280, 800, theme).caster.is_none());
+        sess.menu = MatchMenu::None;
+        sess.spectate = false;
+        sess.caster.follow = None;
+        let player = geo(&sess);
+        assert!(HudLayout::compute_with_theme(&sess, 1280, 800, theme).caster.is_none());
+        assert_eq!(player.mm_v.len(), 4);
+        assert!(player.fg_v.len() < base.fg_v.len());
+    }
+
+    #[test]
+    fn hud_cache_tracks_every_sim_tick_and_split_dots_draw_like_inline_ones() {
+        // Phase 74: the cached observer rows / unit count / minimap dots are never older than the
+        // current tick, and the render path's separate dot layers draw exactly the triangles of
+        // the inline foreground, in the same order.
+        let map = dummy_map();
+        let cam = OrbitCamera::for_map(256.0, 256.0, 10.0, 1.6);
+        let theme = crate::settings::UiTheme::Modern;
+        let mut sess = PlaySession::new(test_world(74), 0, true, 1);
+        sess.caster.pip = true;
+        let tri_bytes = |v: &[HudVertex], i: &[u32]| -> Vec<u8> {
+            i.iter().flat_map(|&k| bytemuck::bytes_of(&v[k as usize]).to_vec()).collect()
+        };
+        for round in 0..12 {
+            build_hud_geometry_ex(&sess, &map, &cam, 1280, 800, theme);
+            let cached: Vec<String> =
+                sess.hud_cache.borrow_mut().observer_rows(&sess.world).iter().map(|r| r.text.clone()).collect();
+            let fresh: Vec<String> = observer_rows(&sess.world).iter().map(|r| r.text.clone()).collect();
+            assert_eq!(cached, fresh, "round {round}: observer rows match this tick");
+            let own = sess.world.units().filter(|u| u.army == 0 && !u.role.is_structure()).count();
+            assert_eq!(sess.hud_cache.borrow_mut().own_mobile_units(&sess.world, 0), own);
+
+            // Other tests may switch process-wide HUD state (language, fonts) concurrently: compare
+            // a split build only against inline builds taken right before and after it that agree.
+            let mut compared = false;
+            for _attempt in 0..50 {
+                let before = build_hud_geometry_ex(&sess, &map, &cam, 1280, 800, theme);
+                let split = build_hud_geometry_split(&sess, &map, &cam, 1280, 800, theme);
+                let after = build_hud_geometry_ex(&sess, &map, &cam, 1280, 800, theme);
+                let inline = tri_bytes(&before.fg_v, &before.fg_i);
+                if inline != tri_bytes(&after.fg_v, &after.fg_i) {
+                    continue;
+                }
+                assert_eq!(split.dots.len(), 2, "main minimap + PiP layers");
+                // The split build sits between the two inline ones, so a concurrent HUD-state
+                // flip and flip-back can still hit it alone: retry instead of failing.
+                if split.fg_v.len() >= before.fg_v.len() {
+                    continue;
+                }
+                let mut spliced = Vec::new();
+                let mut cur = 0usize;
+                for (pos, m) in &split.dots {
+                    spliced.extend(tri_bytes(&split.fg_v, &split.fg_i[cur..*pos as usize]));
+                    spliced.extend(tri_bytes(&m.v, &m.i));
+                    cur = *pos as usize;
+                }
+                spliced.extend(tri_bytes(&split.fg_v, &split.fg_i[cur..]));
+                if spliced != inline {
+                    continue;
+                }
+                compared = true;
+                break;
+            }
+            assert!(compared, "round {round}: split dot layers never reproduced the inline triangles (same order)");
+            for _ in 0..60 {
+                sess.step_sim();
+            }
+        }
+    }
+
+    #[test]
     fn match_menu_pause_load_and_score_hit_test() {
         let w = test_world(51);
         let mut sess = PlaySession::new(w, 0, true, 1);
@@ -2485,10 +4182,16 @@ mod tests {
         sess.menu = MatchMenu::Score { series: Series::MassIncome };
         let score_lay = MatchMenuLayout::compute(&sess, 1280, 800).unwrap();
         assert!(score_lay.graph.is_some());
+        let anal_btn = score_lay
+            .buttons
+            .iter()
+            .find(|b| b.action == MatchMenuAction::OpenAnalysis)
+            .expect("score screen has ANALYSIS button");
+        assert!(!anal_btn.disabled, "ANALYSIS enabled for recorded match");
+        assert_eq!(score_lay.hit(anal_btn.rect[0] + 5.0, anal_btn.rect[1] + 5.0), Some(MatchMenuAction::OpenAnalysis));
         let map = dummy_map();
         let cam = OrbitCamera::for_map(256.0, 256.0, 10.0, 1.6);
-        let (_mv, _mi, _bg_v, _bg_i, _ic_v, _ic_i, fg_v, fg_i) =
-            build_hud_geometry(&sess, &map, &cam, 1280, 800);
+        let (_mv, _mi, _bg_v, _bg_i, _ic_v, _ic_i, fg_v, fg_i) = build_hud_geometry(&sess, &map, &cam, 1280, 800);
         assert!(!fg_v.is_empty() && !fg_i.is_empty());
         assert!(fg_v.iter().all(|vx| vx.pos.iter().all(|c| c.is_finite())));
     }
@@ -2525,9 +4228,12 @@ mod tests {
             let p = crate::ui_kit::ClassicPalette::for_faction_key(fkey);
             assert!(!p.name.is_empty());
         }
+        // Phase 90: below 1280x720 the UI scale shrinks (here to 62.5 %) and the layout is in
+        // logical pixels.
         let narrow = HudLayout::compute_with_theme(&sess, 800, 600, UiTheme::Classic);
+        assert!((narrow.scale - 0.625).abs() < 1e-4 && narrow.width >= 1280.0);
         for b in &narrow.buttons {
-            assert!(b.x + b.w <= 800.0 && b.y + b.h <= 600.0);
+            assert!(b.x + b.w <= narrow.width && b.y + b.h <= narrow.height);
         }
 
         let (mv, mi, bg_v, bg_i, _ic_v, _ic_i, fg_v, fg_i) =
@@ -2579,5 +4285,494 @@ mod tests {
         let slot0 = hud_tooltip(&sess, &layout, HudAction::CardItem(0));
         assert!(slot0.iter().any(|l| l.contains("Masse")), "{slot0:?}");
         crate::loc::set_language(&prev);
+    }
+
+    /// Phase 90 exit: the match HUD (command card, orders, queue / enhancement panels, minimap,
+    /// caster panels, replay timeline, pause / score menus) fits every window from 1280×720 to
+    /// 4K at every UI scale: nothing off-screen, no overlapping panels or targets, every
+    /// clickable target at least `MIN_HIT_PX` physical pixels.
+    #[test]
+    fn hud_layout_fits_every_resolution_and_ui_scale() {
+        use crate::settings::{UiTheme, effective_ui_scale};
+        use crate::ui_kit::layout_check::{RESOLUTIONS, SCALES, problems};
+        let player = PlaySession::new(test_world(50), 0, false, 1);
+        let mut enhance = player.clone();
+        crate::command_card::snapshot_select(&mut enhance, "enhance");
+        let mut factory = player.clone();
+        let has_factory = crate::command_card::snapshot_select(&mut factory, "factory");
+        let mut observer = PlaySession::new(test_world(72), 0, true, 1);
+        observer.caster.pip = true;
+        // Phase 100: multi-selection grid (many types, overflow cell), unit view with a
+        // transmission on screen, and an enhancement panel with queued enhancements.
+        let mut grid = player.clone();
+        let mut ids: Vec<crate::skirmish::UnitId> = grid.world.commander_of(0).map(|u| u.id).into_iter().collect();
+        for (i, t) in ["RT", "RENG", "RA", "RT2", "RAIR", "RF", "RM", "RP", "RPD", "RRAD", "RSH", "RF2", "RT", "RENG"]
+            .iter()
+            .enumerate()
+        {
+            for k in 0..(1 + i % 3) {
+                if let Some(id) =
+                    grid.world.spawn_unit(0, t, ((60 + i as i64 * 2) * SCALE, (60 + k as i64 * 2) * SCALE))
+                {
+                    ids.push(id);
+                }
+            }
+        }
+        grid.selected = ids;
+        let mut talk = player.clone();
+        talk.ui.transmissions.push(crate::transmission::Transmission::from_say(
+            "[HQ]: A rather long transmission that wraps over more than one line of the window, HQ out.",
+            None,
+            &crate::transmission::VoiceLibrary::default(),
+        ));
+        talk.ui.transmissions.update(0.1, None);
+        talk.ui.transmissions.update(0.5, None);
+        assert!(talk.ui.transmissions.subtitle().is_some());
+        let (mut enhq, acu) = crate::ui_parity::test_session_with_acu_enhancements();
+        enhq.selected = vec![acu];
+        assert!(enhq.queue_enhancement(acu, "T3Engineering") && enhq.queue_enhancement(acu, "ShieldGeneratorField"));
+        let mut sessions = vec![
+            ("player", player),
+            ("enhance", enhance),
+            ("observer", observer),
+            ("grid", grid),
+            ("talk", talk),
+            ("enhqueue", enhq),
+        ];
+        if has_factory {
+            sessions.push(("factory", factory));
+        }
+        let mut errors = Vec::new();
+        for theme in [UiTheme::Modern, UiTheme::Classic] {
+            for (name, sess) in &sessions {
+                for (w, h) in RESOLUTIONS {
+                    for setting in SCALES {
+                        let s = effective_ui_scale(setting, w, h, 1.0);
+                        let l = HudLayout::compute_scaled(sess, w, h, theme, s);
+                        assert!((l.width - w as f32 / s).abs() < 0.01 && (l.height - h as f32 / s).abs() < 0.01);
+                        let ctx = format!("{theme:?} {name} {w}x{h} {} (scale {s})", setting.key());
+                        let mut targets: Vec<(String, [f32; 4])> = Vec::new();
+                        for b in &l.buttons {
+                            targets.push((format!("order {:?}", b.action), [b.x, b.y, b.w, b.h]));
+                        }
+                        for (r, t) in &l.card.tabs {
+                            targets.push((format!("tab {t}"), *r));
+                        }
+                        for (r, g) in &l.card.groups {
+                            targets.push((format!("group {g}"), *r));
+                        }
+                        if let Some(r) = l.card.page {
+                            targets.push(("page".into(), r));
+                        }
+                        for (i, r) in l.card.slots.iter().enumerate() {
+                            targets.push((format!("slot {i}"), *r));
+                        }
+                        if let Some(q) = &l.queue {
+                            for (i, (r, _)) in q.entries.iter().enumerate() {
+                                targets.push((format!("queue {i}"), *r));
+                            }
+                            if let Some((r, _)) = &q.repeat {
+                                targets.push(("repeat".into(), *r));
+                            }
+                            if let Some((r, _)) = &q.upgrade {
+                                targets.push(("upgrade".into(), *r));
+                            }
+                        }
+                        if let Some(e) = &l.enh {
+                            for (r, _, i) in &e.rows {
+                                targets.push((format!("enh {i}"), *r));
+                            }
+                            for (r, k, _) in &e.queue {
+                                targets.push((format!("enh queue {k}"), *r));
+                            }
+                        }
+                        if let Some(u) = &l.unit_view {
+                            for (r, i) in &u.cells {
+                                targets.push((format!("sel group {i}"), *r));
+                            }
+                        }
+                        targets.push(("minimap".into(), l.minimap));
+                        if let Some(c) = &l.caster {
+                            for (r, se) in &c.tabs {
+                                targets.push((format!("caster tab {se:?}"), *r));
+                            }
+                            if let Some(r) = c.pip {
+                                targets.push(("pip".into(), r));
+                            }
+                        }
+                        let mut panels: Vec<(String, [f32; 4])> = vec![
+                            ("card".into(), l.card.panel),
+                            ("orders".into(), l.orders_panel),
+                            ("minimap".into(), l.minimap),
+                        ];
+                        for (i, p) in l.top_panels.iter().enumerate() {
+                            panels.push((format!("top {i}"), *p));
+                        }
+                        if let Some(q) = &l.queue {
+                            panels.push(("queue".into(), q.panel));
+                        }
+                        if let Some(e) = &l.enh {
+                            panels.push(("enh".into(), e.panel));
+                        }
+                        if let Some(u) = &l.unit_view {
+                            panels.push(("unit view".into(), u.panel));
+                        }
+                        if let Some(t) = l.transmission {
+                            panels.push(("transmission".into(), t));
+                        }
+                        if let Some(c) = &l.caster {
+                            if let Some((g, _)) = c.graph {
+                                panels.push(("graph".into(), g));
+                            }
+                            if let Some(r) = c.pip {
+                                panels.push(("pip".into(), r));
+                            }
+                        }
+                        // Replay timeline, laid out against this HUD.
+                        let tl = if theme == UiTheme::Classic {
+                            TimelineLayout::compute_classic(
+                                l.width,
+                                l.height,
+                                l.cluster[0] + l.cluster[2],
+                                l.cluster[0],
+                                l.cluster[1],
+                                &[],
+                                1000,
+                            )
+                        } else {
+                            TimelineLayout::compute(
+                                l.width,
+                                l.height,
+                                l.minimap,
+                                l.cluster[0] + l.cluster[2],
+                                l.card.panel[1],
+                                &[],
+                                1000,
+                            )
+                        };
+                        if *name == "player" {
+                            // In a replay the unit view sits above the timeline (classic).
+                            if l.unit_view.is_some() {
+                                panels.retain(|(n, _)| n != "unit view");
+                                let r = crate::hud_parity::unit_view_rect(
+                                    l.width,
+                                    l.height,
+                                    l.classic,
+                                    l.minimap,
+                                    Some(tl.panel[1]),
+                                );
+                                panels.push(("unit view (replay)".into(), r));
+                            }
+                            panels.push(("timeline".into(), tl.panel));
+                            let tl_targets: Vec<(String, [f32; 4])> = vec![
+                                ("tl pause".into(), tl.pause),
+                                ("tl slower".into(), tl.slower),
+                                ("tl faster".into(), tl.faster),
+                                ("tl view".into(), tl.view),
+                                // The seek bar's hit area is padded (see `TimelineLayout::hit`).
+                                (
+                                    "tl bar".into(),
+                                    [tl.bar[0] - 4.0, tl.bar[1] - 6.0, tl.bar[2] + 8.0, tl.bar[3] + 12.0],
+                                ),
+                            ];
+                            for p in problems(&tl_targets, l.width, l.height, s, true) {
+                                errors.push(format!("{ctx}: {p}"));
+                            }
+                        }
+                        for p in problems(&targets, l.width, l.height, s, true) {
+                            errors.push(format!("{ctx}: {p}"));
+                        }
+                        for p in problems(&panels, l.width, l.height, s, false) {
+                            errors.push(format!("{ctx}: panels: {p}"));
+                        }
+                        // Pause and score menus.
+                        let mut menu_sess = sess.clone();
+                        for menu in [MatchMenu::Pause, MatchMenu::Score { series: Series::MassIncome }] {
+                            menu_sess.menu = menu;
+                            let ml = MatchMenuLayout::compute_scaled(&menu_sess, w, h, s).unwrap();
+                            let mut rects: Vec<(String, [f32; 4])> =
+                                ml.buttons.iter().map(|b| (b.label.clone(), b.rect)).collect();
+                            for (r, i) in &ml.load_rows {
+                                rects.push((format!("load {i}"), *r));
+                            }
+                            for p in problems(&rects, l.width, l.height, s, true) {
+                                errors.push(format!("{ctx}: menu: {p}"));
+                            }
+                            for (n, r) in &rects {
+                                let pnl = ml.panel;
+                                if r[0] < pnl[0]
+                                    || r[1] < pnl[1]
+                                    || r[0] + r[2] > pnl[0] + pnl[2] + 0.5
+                                    || r[1] + r[3] > pnl[1] + pnl[3] + 0.5
+                                {
+                                    errors.push(format!("{ctx}: menu: {n} {r:?} outside its panel {pnl:?}"));
+                                }
+                            }
+                            // Hit tests take physical pixels.
+                            let b0 = &ml.buttons[0];
+                            let (cx, cy) = ((b0.rect[0] + b0.rect[2] * 0.5) * s, (b0.rect[1] + b0.rect[3] * 0.5) * s);
+                            if !b0.disabled {
+                                assert_eq!(ml.hit(cx, cy), Some(b0.action.clone()), "{ctx}");
+                            }
+                        }
+                        // Physical-pixel hit tests land on the scaled button.
+                        if let Some(b) = l.buttons.first() {
+                            let (cx, cy) = ((b.x + b.w * 0.5) * s, (b.y + b.h * 0.5) * s);
+                            assert_eq!(l.hit_test_button(cx, cy), Some(b.action), "{ctx}");
+                            assert!(l.over_hud(cx, cy), "{ctx}");
+                        }
+                    }
+                }
+            }
+        }
+        errors.dedup();
+        assert!(errors.is_empty(), "{} layout problems:\n{}", errors.len(), errors[..errors.len().min(40)].join("\n"));
+    }
+
+    // ----- Phase 142 -------------------------------------------------------
+
+    #[test]
+    fn phase142_fa_panel_sizes_and_compact_coverage() {
+        use crate::settings::UiTheme;
+        let sess = PlaySession::new(test_world(50), 0, false, 1);
+        for theme in [UiTheme::Classic, UiTheme::Modern] {
+            let l = HudLayout::compute_with_theme(&sess, 1280, 720, theme);
+            // FA sizes: card slots 48 px, unit view 332×116, minimap ≤ 204.
+            assert_eq!(l.card.panel[2], CARD_W);
+            assert!(
+                l.card.panel[2] <= 280.0 && l.card.panel[3] <= 220.0,
+                "card {}x{}",
+                l.card.panel[2],
+                l.card.panel[3]
+            );
+            if let Some(uv) = &l.unit_view {
+                assert_eq!((uv.panel[2], uv.panel[3]), (crate::hud_parity::UV_W, crate::hud_parity::UV_H));
+            }
+            assert!(l.minimap[2] <= 204.5, "minimap {}", l.minimap[2]);
+            // Orders panel fits its drawn rows (no empty chrome).
+            let rows = l.buttons.len().div_ceil(ORD_COLS).max(1);
+            assert!(l.orders_panel[3] <= 12.0 + rows as f32 * (ORD_BH + 4.0) + 1.0);
+            for b in &l.buttons {
+                assert_eq!((b.w, b.h), (ORD_BW, ORD_BH), "order tiles are FA 48 px icons");
+            }
+            // Coverage: battlefield mostly visible at 720p, and below FA's
+            // own fixed-pixel layout at the same resolution (tolerance 0.03).
+            let cov = l.coverage();
+            let fa = fa_layout_coverage(1280, 720);
+            assert!(cov < 0.30, "{theme:?} coverage {cov:.3} at 1280x720");
+            assert!(cov <= fa + 0.06, "{theme:?} coverage {cov:.3} vs FA {fa:.3}");
+        }
+        // Enhancement panel hidden until opened (H-09).
+        let (mut enhq, acu) = crate::ui_parity::test_session_with_acu_enhancements();
+        enhq.selected = vec![acu];
+        let closed = HudLayout::compute(&enhq, 1280, 720);
+        assert!(closed.enh.is_none(), "enhancements hidden on mere selection");
+        enhq.ui.enh_open = true;
+        let open = HudLayout::compute(&enhq, 1280, 720);
+        assert!(open.enh.is_some(), "enhancements shown once opened");
+    }
+
+    #[test]
+    fn phase142_coverage_scales_and_empty_orders_area_does_not_block() {
+        use crate::settings::UiTheme;
+        let sess = PlaySession::new(test_world(50), 0, false, 1);
+        for (w, h) in [(1280u32, 720u32), (1920, 1080), (2560, 1440), (3840, 2160)] {
+            let l = HudLayout::compute_with_theme(&sess, w, h, UiTheme::Classic);
+            let cov = l.coverage();
+            assert!(cov > 0.0 && cov < 0.32, "coverage {cov:.3} at {w}x{h}");
+            let fa = fa_layout_coverage(w, h);
+            assert!(fa > 0.0 && fa < 0.30, "FA coverage {fa:.3} at {w}x{h}");
+        }
+        // A point just above the (short) orders panel is battlefield, not HUD.
+        let l = HudLayout::compute_with_theme(&sess, 1280, 720, UiTheme::Modern);
+        let above = (l.orders_panel[0] + 10.0, l.orders_panel[1] - 4.0);
+        assert!(!l.over_hud_l(above.0, above.1), "empty area above orders must not swallow clicks");
+        assert!(l.over_hud_l(l.orders_panel[0] + 10.0, l.orders_panel[1] + 10.0));
+    }
+
+    #[test]
+    fn phase142_score_is_compact_in_normal_play_graphs_opt_in() {
+        let mut sess = PlaySession::new(test_world(51), 0, false, 1);
+        sess.menu = MatchMenu::Score { series: Series::MassIncome };
+        let compact = MatchMenuLayout::compute(&sess, 1280, 800).unwrap();
+        assert!(compact.graph.is_none(), "no statistics graph during normal play");
+        sess.ui.score_graphs = true;
+        let expanded = MatchMenuLayout::compute(&sess, 1280, 800).unwrap();
+        assert!(expanded.graph.is_some(), "series opt-in shows the graph");
+        // Spectate (caster/observer) keeps graphs.
+        let mut obs = PlaySession::new(test_world(51), 0, true, 1);
+        obs.menu = MatchMenu::Score { series: Series::MassIncome };
+        assert!(MatchMenuLayout::compute(&obs, 1280, 800).unwrap().graph.is_some());
+    }
+
+    #[test]
+    fn phase142_no_blank_icon_for_synthetic_catalog_units() {
+        // Without any atlas (no install), every catalog unit still resolves
+        // to the procedural fallback — the `FA_PATH=/nonexistent` case.
+        crate::command_card::set_atlas_ids(None);
+        let sess = PlaySession::new(test_world(50), 0, false, 1);
+        let cat = sess.world.catalog();
+        assert!(!cat.types.is_empty());
+        for t in cat.types.values() {
+            assert!(crate::command_card::has_any_icon(&t.id, Some(t)), "blank icon for {}", t.id);
+            let fb = crate::command_card::fallback_icon(t);
+            assert!(!fb.monogram.is_empty(), "empty fallback for {}", t.id);
+        }
+        for kind in [
+            crate::command_card::OrderKind::Move,
+            crate::command_card::OrderKind::Attack,
+            crate::command_card::OrderKind::Teleport,
+            crate::command_card::OrderKind::Scrap,
+        ] {
+            assert_eq!(crate::command_card::order_monogram(kind).len(), 2);
+        }
+    }
+
+    #[test]
+    fn phase142_print_coverage_table() {
+        use crate::settings::UiTheme;
+        let sess = PlaySession::new(test_world(50), 0, false, 1);
+        for (w, h) in [(1280u32, 720u32), (1920, 1080), (2560, 1440), (3840, 2160)] {
+            for theme in [UiTheme::Classic, UiTheme::Modern] {
+                let l = HudLayout::compute_with_theme(&sess, w, h, theme);
+                eprintln!(
+                    "COVER {theme:?} {w}x{h} scale={:.2} cov={:.4} fa={:.4}",
+                    l.scale,
+                    l.coverage(),
+                    fa_layout_coverage(w, h)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn phase142b_content_faction_mesh_icons_are_pairwise_distinct() {
+        // Real content catalog + mesh cache; skips cleanly without an install.
+        let game_dir = crate::scd::default_game_dir();
+        let Ok(fa_roots) = crate::skirmish::Catalog::read_blueprints(&game_dir) else { return };
+        let content_dir = std::path::Path::new("content/farust-content");
+        let Ok(content) = crate::mods::Mod::load_dir(content_dir) else { return };
+        let mod_list = vec![content];
+        let Ok(catalog) = crate::skirmish::Catalog::from_roots_with_mods(&game_dir, fa_roots, &mod_list) else {
+            return;
+        };
+        let meshes = crate::play::UnitMeshCache::load(Some(&game_dir), &catalog);
+        for prefix in ["bloom_", "lattice_", "rustborn_"] {
+            let mut seen: std::collections::HashMap<Vec<u8>, String> = std::collections::HashMap::new();
+            let mut n = 0;
+            for t in catalog.types.values().filter(|t| t.id.to_lowercase().starts_with(prefix)) {
+                let Some(m) = meshes.mesh(&t.id) else { continue };
+                let spec = crate::strategic_icons::classify(t, None);
+                let icon = crate::command_card::mesh_icon(
+                    &m.positions,
+                    &m.indices,
+                    [0.62, 0.68, 0.75, 1.0],
+                    spec,
+                    (t.size[0] as f32 / crate::sim::SCALE as f32, t.size[2] as f32 / crate::sim::SCALE as f32),
+                    t.weapons.len().min(255) as u8,
+                    crate::command_card::icon_variant(&t.id),
+                );
+                n += 1;
+                if let Some(other) = seen.insert(icon.pixels.clone(), t.id.clone()) {
+                    panic!("{prefix} units {other} and {} share the same mesh icon", t.id);
+                }
+            }
+            assert!(n >= 10, "{prefix}: only {n} mesh icons checked");
+        }
+    }
+
+    #[test]
+    fn phase149_content_symbol_tiles_are_pairwise_distinct() {
+        // Phase 149: no two units of a content faction share a symbol tile
+        // (symbol + callsign + weapon mark), with no mesh needed.
+        let game_dir = crate::scd::default_game_dir();
+        let Ok(fa_roots) = crate::skirmish::Catalog::read_blueprints(&game_dir) else { return };
+        let content_dir = std::path::Path::new("content/farust-content");
+        let Ok(content) = crate::mods::Mod::load_dir(content_dir) else { return };
+        let mod_list = vec![content];
+        let Ok(catalog) = crate::skirmish::Catalog::from_roots_with_mods(&game_dir, fa_roots, &mod_list) else {
+            return;
+        };
+        for prefix in ["bloom_", "lattice_", "rustborn_"] {
+            let types: Vec<&crate::skirmish::UnitType> =
+                catalog.types.values().filter(|t| t.id.to_lowercase().starts_with(prefix)).collect();
+            assert!(types.len() >= 10, "{prefix}: {} types", types.len());
+            let callsigns = crate::strategic_icons::assign_callsigns(&types);
+            let mut seen: std::collections::HashMap<Vec<u8>, String> = std::collections::HashMap::new();
+            for t in &types {
+                let cs = &callsigns[&t.id];
+                assert!((1..=3).contains(&cs.len()), "{prefix} {}: callsign {cs:?}", t.id);
+                let icon = crate::command_card::symbol_icon(
+                    t,
+                    [0.85, 0.30, 0.25],
+                    crate::command_card::faction_tile_bg(prefix.trim_end_matches('_')),
+                    cs,
+                );
+                if let Some(other) = seen.insert(icon.pixels.clone(), t.id.clone()) {
+                    panic!("{prefix} units {other} and {} share the same symbol tile", t.id);
+                }
+            }
+            // Same-symbol groups exist and are told apart by the callsign.
+            let mut by_spec: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+            for t in &types {
+                by_spec
+                    .entry(crate::strategic_icons::classify(t, None).stem())
+                    .or_default()
+                    .push(callsigns[&t.id].clone());
+            }
+            for (stem, css) in by_spec.iter().filter(|(_, v)| v.len() > 1) {
+                let uniq: std::collections::HashSet<&String> = css.iter().collect();
+                assert_eq!(uniq.len(), css.len(), "{prefix} {stem}: callsigns not unique: {css:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn phase142_no_blank_icon_all_seven_factions_when_data_available() {
+        // Real FA + content catalogs; skips cleanly without an install
+        // (and therefore also passes under `FA_PATH=/nonexistent`, where the
+        // synthetic-catalog test above covers the fallback).
+        let game_dir = crate::scd::default_game_dir();
+        let Ok(fa_roots) = crate::skirmish::Catalog::read_blueprints(&game_dir) else { return };
+        let content_dir = std::path::Path::new("content/farust-content");
+        let Ok(content) = crate::mods::Mod::load_dir(content_dir) else { return };
+        let mod_list = vec![content];
+        let Ok(catalog) = crate::skirmish::Catalog::from_roots_with_mods(&game_dir, fa_roots, &mod_list) else {
+            return;
+        };
+        assert!(catalog.factions.len() >= 7, "expected 7 factions, got {}", catalog.factions.len());
+        crate::command_card::set_atlas_ids(None);
+        for t in catalog.types.values() {
+            assert!(crate::command_card::has_any_icon(&t.id, Some(t)), "blank icon for {}", t.id);
+        }
+    }
+
+    /// Phase 141: the minimap camera frame is the real ground footprint: centred on the
+    /// target looking straight down, a trapezoid (far edge wider) under a tilted camera, and it
+    /// grows with the zoom.
+    #[test]
+    fn camera_footprint_matches_the_view() {
+        let mut cam = OrbitCamera::for_map(512.0, 512.0, 0.0, 16.0 / 9.0);
+        cam.target = [256.0, 0.0, 256.0];
+        cam.pitch = 1.5;
+        cam.distance = 100.0;
+        let fp = camera_footprint(&cam);
+        let cx = fp.iter().map(|p| p[0]).sum::<f32>() / 4.0;
+        let cz = fp.iter().map(|p| p[1]).sum::<f32>() / 4.0;
+        assert!((cx - 256.0).abs() < 3.0 && (cz - 256.0).abs() < 3.0, "{fp:?}");
+        let wide = (fp[1][0] - fp[0][0]).abs();
+        cam.distance = 200.0;
+        let fp2 = camera_footprint(&cam);
+        assert!((fp2[1][0] - fp2[0][0]).abs() > wide * 1.9);
+        cam.pitch = 0.9;
+        let t = camera_footprint(&cam);
+        let far_edge = (t[1][0] - t[0][0]).abs();
+        let near_edge = (t[2][0] - t[3][0]).abs();
+        assert!(far_edge > near_edge * 1.2, "tilted view is a trapezoid: {t:?}");
+        // Clipping keeps segments inside the minimap.
+        let r = [10.0, 10.0, 100.0, 100.0];
+        let (a, b) = clip_segment([0.0, 50.0], [200.0, 50.0], r).unwrap();
+        assert_eq!((a, b), ([10.0, 50.0], [110.0, 50.0]));
+        assert!(clip_segment([0.0, 0.0], [5.0, 5.0], r).is_none());
     }
 }

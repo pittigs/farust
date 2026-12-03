@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+  <!-- bloom_leviathan_moth: Bloom air frame, tank glyph (kit). CC-BY-SA-4.0 -->
+  <path d="M16,4.5 C22,5.5 27.5,9 29.5,16.5 L22,15 L16,22.5 L10,15 L2.5,16.5 C4.5,9 10,5.5 16,4.5 Z" fill="#FFFFFF" stroke="#10141A" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M10.5,17.8 L16,9.2 L21.5,17.8 L18.8,17.8 L16,13.4 L13.2,17.8 Z" fill="#FFE060"/>
+  <rect x="10.5" y="25.5" width="3" height="2" fill="#FFFFFF" stroke="#10141A" stroke-width="1"/><rect x="14.5" y="25.5" width="3" height="2" fill="#FFFFFF" stroke="#10141A" stroke-width="1"/><rect x="18.5" y="25.5" width="3" height="2" fill="#FFFFFF" stroke="#10141A" stroke-width="1"/>
+  <path d="M1,4 V1 H4" stroke="#FFE060" stroke-width="2" fill="none"/><path d="M28,1 H31 V4" stroke="#FFE060" stroke-width="2" fill="none"/><path d="M1,28 V31 H4" stroke="#FFE060" stroke-width="2" fill="none"/>
+</svg>

@@ -5,7 +5,8 @@
 //! line, thread, panic message and location, a forced backtrace, and — when the newest
 //! desync dump is less than an hour old — its path and `report.txt`, so a crash right
 //! after a desync ships everything needed to replay it. Nothing is uploaded; the path is
-//! printed for the player to attach. `FARUST_NO_CRASH_REPORT=1` disables it.
+//! printed for the player to attach. `FARUST_NO_CRASH_REPORT=1` or the Phase 93
+//! `crash_reports=false` setting disables it.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -24,6 +25,11 @@ pub fn version_line() -> String {
     )
 }
 
+/// Phase 96: short build identity recorded in replays, e.g. `farust 0.1.0 build local`.
+pub fn build_id() -> String {
+    format!("farust {} build {}", env!("CARGO_PKG_VERSION"), option_env!("FARUST_BUILD_ID").unwrap_or("local"))
+}
+
 /// Installs the crash-report panic hook (no-op with `FARUST_NO_CRASH_REPORT`).
 pub fn install() {
     if std::env::var_os("FARUST_NO_CRASH_REPORT").is_some() {
@@ -32,6 +38,10 @@ pub fn install() {
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         default_hook(info);
+        // Phase 93: Options -> Interface -> Crash reports (read at panic time).
+        if !crate::settings::crash_reports() {
+            return;
+        }
         let msg = info
             .payload()
             .downcast_ref::<&str>()

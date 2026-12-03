@@ -148,10 +148,10 @@ pub fn decode_text_bytes(bytes: &[u8]) -> String {
 
 fn decode_cp1252(bytes: &[u8]) -> String {
     const CP1252_HI: [char; 32] = [
-        '\u{20AC}', '\u{FFFD}', '\u{201A}', '\u{0192}', '\u{201E}', '\u{2026}', '\u{2020}', '\u{2021}',
-        '\u{02C6}', '\u{2030}', '\u{0160}', '\u{2039}', '\u{0152}', '\u{FFFD}', '\u{017D}', '\u{FFFD}',
-        '\u{FFFD}', '\u{2018}', '\u{2019}', '\u{201C}', '\u{201D}', '\u{2022}', '\u{2013}', '\u{2014}',
-        '\u{02DC}', '\u{2122}', '\u{0161}', '\u{203A}', '\u{0153}', '\u{FFFD}', '\u{017E}', '\u{0178}',
+        '\u{20AC}', '\u{FFFD}', '\u{201A}', '\u{0192}', '\u{201E}', '\u{2026}', '\u{2020}', '\u{2021}', '\u{02C6}',
+        '\u{2030}', '\u{0160}', '\u{2039}', '\u{0152}', '\u{FFFD}', '\u{017D}', '\u{FFFD}', '\u{FFFD}', '\u{2018}',
+        '\u{2019}', '\u{201C}', '\u{201D}', '\u{2022}', '\u{2013}', '\u{2014}', '\u{02DC}', '\u{2122}', '\u{0161}',
+        '\u{203A}', '\u{0153}', '\u{FFFD}', '\u{017E}', '\u{0178}',
     ];
     let mut out = String::with_capacity(bytes.len());
     for &b in bytes {
@@ -428,9 +428,7 @@ pub fn parse_unit_descriptions(bytes: &[u8]) -> Result<HashMap<String, String>, 
 }
 
 fn next_char_pos(s: &str, pos: usize) -> usize {
-    s.get(pos..)
-        .and_then(|rest| rest.chars().next())
-        .map_or(s.len(), |c| pos + c.len_utf8())
+    s.get(pos..).and_then(|rest| rest.chars().next()).map_or(s.len(), |c| pos + c.len_utf8())
 }
 
 /// Parses `lua/ui/help/tooltips.lua` (`Tooltips = { move = { title = "...", description = "...", keyID = "..." }, ... }`).
@@ -576,12 +574,12 @@ fn skip_value(s: &str, pos: usize, depth: usize) -> Result<usize, String> {
     let mut i = skip_ws_and_comments(s, pos);
     let b = s.as_bytes();
     match b.get(i) {
-        Some(b'"' | b'\'') => parse_lua_quoted(s, i)
-            .map(|(_, n)| n)
-            .ok_or_else(|| format!("unterminated string at byte {i}")),
-        Some(b'[') => parse_lua_long_string(s, i)
-            .map(|(_, n)| n)
-            .ok_or_else(|| format!("unterminated long string at byte {i}")),
+        Some(b'"' | b'\'') => {
+            parse_lua_quoted(s, i).map(|(_, n)| n).ok_or_else(|| format!("unterminated string at byte {i}"))
+        }
+        Some(b'[') => {
+            parse_lua_long_string(s, i).map(|(_, n)| n).ok_or_else(|| format!("unterminated long string at byte {i}"))
+        }
         Some(b'{') => {
             i += 1;
             let mut level = 1usize;
@@ -603,8 +601,8 @@ fn skip_value(s: &str, pos: usize, depth: usize) -> Result<usize, String> {
                         i += 1;
                     }
                     b'"' | b'\'' => {
-                        let (_, next) = parse_lua_quoted(s, i)
-                            .ok_or_else(|| format!("unterminated string at byte {i}"))?;
+                        let (_, next) =
+                            parse_lua_quoted(s, i).ok_or_else(|| format!("unterminated string at byte {i}"))?;
                         i = next;
                     }
                     _ => i = next_char_pos(s, i),
@@ -656,20 +654,15 @@ fn extract_blueprint_enh_meta(bytes: &[u8]) -> Vec<(String, String, String)> {
 impl LocDb {
     pub fn empty(active_lang: &str) -> Self {
         let lang = normalize_lang(active_lang);
-        let languages = vec![
-            LangInfo {
-                code: "us".into(),
-                name: language_display_name("us"),
+        let languages = selectable_builtin_languages()
+            .into_iter()
+            .map(|code| LangInfo {
+                name: language_display_name(code),
+                code: code.to_string(),
                 source: LangSource::Builtin,
-                entry_count: builtin_count("us"),
-            },
-            LangInfo {
-                code: "de".into(),
-                name: language_display_name("de"),
-                source: LangSource::Builtin,
-                entry_count: builtin_count("de"),
-            },
-        ];
+                entry_count: builtin_count(code),
+            })
+            .collect();
         Self {
             active_lang: lang,
             languages,
@@ -729,6 +722,12 @@ impl LocDb {
 
         // 2. Loose loc/<LANG>/*.lua in game_dir and $XDG_DATA_HOME/farust/loc/<LANG>/*.lua
         let mut loose_roots = vec![game_dir.join("loc")];
+        // Phase 124: content packages / mods ship their own unit strings (`<mod>/loc/<LANG>/`).
+        for m in crate::mods::active().unwrap_or_default() {
+            if let Some(d) = &m.dir {
+                loose_roots.push(d.join("loc"));
+            }
+        }
         if let Some(dd) = crate::settings::data_dir() {
             loose_roots.push(dd.join("loc"));
         }
@@ -795,8 +794,9 @@ impl LocDb {
             }
         }
 
-        // 5. Build language roster: `us`, `de`, then any additional discovered languages.
-        let mut ordered: Vec<String> = vec!["us".into(), "de".into()];
+        // 5. Build language roster: farust's renderable built-in languages, then any
+        //    additional discovered languages.
+        let mut ordered: Vec<String> = selectable_builtin_languages().into_iter().map(String::from).collect();
         for k in sources.keys() {
             if !ordered.contains(k) {
                 ordered.push(k.clone());
@@ -806,17 +806,23 @@ impl LocDb {
             let source = sources.get(&code).cloned().unwrap_or(LangSource::Builtin);
             let loaded_count = db.tables.get(&code).map_or(0, HashMap::len);
             let entry_count = if loaded_count > 0 { loaded_count } else { builtin_count(&code) };
-            db.languages.push(LangInfo {
-                name: language_display_name(&code),
-                code,
-                source,
-                entry_count,
-            });
+            db.languages.push(LangInfo { name: language_display_name(&code), code, source, entry_count });
         }
 
         db
     }
+}
 
+/// Phase 90: languages offered in Options without an FA table: those whose farust strings the
+/// UI fonts can render (CJK needs an installed `loc_<LANG>.scd` and a CJK font).
+fn selectable_builtin_languages() -> Vec<&'static str> {
+    FA_LANGUAGES
+        .into_iter()
+        .filter(|l| farust_table(l).is_some_and(|t| t.entries.values().all(|v| renderable(v))))
+        .collect()
+}
+
+impl LocDb {
     /// True when the active language has a loaded external FA string table (`loc_<LANG>.scd` or loose dir).
     pub fn has_external_table(&self, lang: &str) -> bool {
         let code = normalize_lang(lang);
@@ -876,7 +882,8 @@ impl LocDb {
                 return v;
             }
             if !fallback.is_empty() {
-                if code == "de" && !self.has_external_table("de")
+                if code == "de"
+                    && !self.has_external_table("de")
                     && let Some(de_val) = de_phrase_fallback(fallback.trim())
                 {
                     return de_val;
@@ -886,7 +893,8 @@ impl LocDb {
             return k.to_string();
         }
         let fb = fallback.trim();
-        if code == "de" && !self.has_external_table("de")
+        if code == "de"
+            && !self.has_external_table("de")
             && let Some(de_val) = de_phrase_fallback(fb)
         {
             return de_val;
@@ -911,7 +919,8 @@ impl LocDb {
         }
         let fb = fallback_desc.trim();
         if !fb.is_empty() {
-            if code == "de" && !self.has_external_table("de")
+            if code == "de"
+                && !self.has_external_table("de")
                 && let Some(de_val) = de_phrase_fallback(fb)
             {
                 return de_val;
@@ -939,8 +948,8 @@ impl LocDb {
                     return Some(v.trim().to_string());
                 }
                 // Built-in translation by loc key or unit id
-                if let Some(v) = builtin_lookup(&code, &k.to_ascii_lowercase())
-                    .or_else(|| builtin_unit_desc(&code, &id))
+                if let Some(v) =
+                    builtin_lookup(&code, &k.to_ascii_lowercase()).or_else(|| builtin_unit_desc(&code, &id))
                 {
                     return Some(v.to_string());
                 }
@@ -968,7 +977,8 @@ impl LocDb {
             return self.resolve_lang(&code, raw_name);
         }
         let fb = fallback.trim();
-        if code == "de" && !self.has_external_table("de")
+        if code == "de"
+            && !self.has_external_table("de")
             && let Some(de_val) = de_phrase_fallback(fb)
         {
             return de_val;
@@ -988,17 +998,32 @@ impl LocDb {
     }
 
     /// Localized order title + help text from `tooltips.lua` + built-in fallback.
-    pub fn order_tooltip_lang(&self, lang: &str, tooltip_id: &str, fallback_title: &str, fallback_help: &str) -> (String, String) {
+    pub fn order_tooltip_lang(
+        &self,
+        lang: &str,
+        tooltip_id: &str,
+        fallback_title: &str,
+        fallback_help: &str,
+    ) -> (String, String) {
         let code = normalize_lang(lang);
         let id = tooltip_id.to_ascii_lowercase();
         let mut title = None;
         let mut desc = None;
+        // Phase 90: the FA tooltip text wins when `code`'s FA table has it; otherwise farust's
+        // own translation beats FA's English fallback.
+        let native = |raw: &str, farust_key: String| -> Option<String> {
+            let (key, _) = split_loc_tag(raw);
+            if key.is_some_and(|k| self.tables.get(&code).is_some_and(|t| t.contains_key(&k.to_ascii_lowercase()))) {
+                return Some(self.resolve_lang(&code, raw));
+            }
+            builtin_lookup(&code, &farust_key).map(str::to_string).or_else(|| Some(self.resolve_lang(&code, raw)))
+        };
         if let Some(tt) = self.tooltips.get(&id) {
             if !tt.title.is_empty() {
-                title = Some(self.resolve_lang(&code, &tt.title));
+                title = native(&tt.title, format!("order.{id}.title"));
             }
             if !tt.description.is_empty() {
-                desc = Some(self.resolve_lang(&code, &tt.description));
+                desc = native(&tt.description, format!("order.{id}.help"));
             }
         }
         let title_str = title
@@ -1061,10 +1086,8 @@ pub fn available_languages() -> Vec<(String, String)> {
     {
         return db.languages.iter().map(|l| (l.code.clone(), l.name.clone())).collect();
     }
-    vec![
-        ("us".into(), language_display_name("us")),
-        ("de".into(), language_display_name("de")),
-    ]
+    // Phase 92: without a loaded database, every language farust itself can draw.
+    selectable_builtin_languages().into_iter().map(|c| (c.to_string(), language_display_name(c))).collect()
 }
 
 fn with_db<R>(f: impl FnOnce(&LocDb, &str) -> R) -> R {
@@ -1117,6 +1140,15 @@ pub fn unit_display_name(unit_id: &str, fallback_desc: &str) -> String {
 
 pub fn unit_proper_name(unit_id: &str) -> Option<String> {
     with_db(|db, lang| db.unit_proper_name_lang(lang, unit_id))
+}
+
+/// Phase 124: help text of a content unit (`<id>_help` in the loaded tables, e.g. a content
+/// package's `loc/<LANG>/*.lua`), else `fallback` (the blueprint's `Help`).
+pub fn unit_help(unit_id: &str, fallback: &str) -> String {
+    let key = format!("{}_help", unit_id.to_ascii_lowercase());
+    with_db(|db, lang| db.lookup_lang(lang, &key))
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| fallback.to_string())
 }
 
 pub fn unit_description(unit_id: &str) -> Option<String> {
@@ -1180,20 +1212,90 @@ pub fn word_wrap(text: &str, max_chars: usize) -> Vec<String> {
 // ---------------------------------------------------------------------------
 
 fn builtin_count(lang: &str) -> usize {
+    let farust = farust_table(lang).map_or(0, |t| t.entries.len());
     match lang {
-        "us" => BUILTIN_US.len(),
-        "de" => BUILTIN_DE.len() + DE_PHRASES.len() + DE_UNIT_DESCS.len(),
-        _ => 0,
+        "de" => farust + BUILTIN_DE.len() + DE_PHRASES.len() + DE_UNIT_DESCS.len(),
+        _ => farust,
     }
 }
 
 fn builtin_lookup(lang: &str, key_lower: &str) -> Option<&'static str> {
+    if let Some(v) = farust_table(lang).and_then(|t| t.entries.get(key_lower)) {
+        return Some(v.as_str());
+    }
     let table: &[(&str, &str)] = match lang {
-        "us" => BUILTIN_US,
         "de" => BUILTIN_DE,
         _ => return None,
     };
     table.iter().find(|(k, _)| *k == key_lower).map(|(_, v)| *v)
+}
+
+// ---------------------------------------------------------------------------
+// Phase 90: farust UI string tables (`data/loc/farust/<lang>.lua`)
+// ---------------------------------------------------------------------------
+
+/// Every language Forged Alliance shipped a `loc_<LANG>.scd` for.
+pub const FA_LANGUAGES: [&str; 11] = ["us", "de", "fr", "it", "es", "ru", "pl", "cz", "cn", "tw", "kr"];
+
+/// farust's own UI strings per language, compiled in. `us.lua` is the master catalogue of
+/// every string farust displays through [`tr`]; the others are translations (the `-- status:`
+/// header says whether they are machine-translated).
+const UI_TABLE_SRC: [(&str, &str); 11] = [
+    ("us", include_str!("../data/loc/farust/us.lua")),
+    ("de", include_str!("../data/loc/farust/de.lua")),
+    ("fr", include_str!("../data/loc/farust/fr.lua")),
+    ("it", include_str!("../data/loc/farust/it.lua")),
+    ("es", include_str!("../data/loc/farust/es.lua")),
+    ("ru", include_str!("../data/loc/farust/ru.lua")),
+    ("pl", include_str!("../data/loc/farust/pl.lua")),
+    ("cz", include_str!("../data/loc/farust/cz.lua")),
+    ("cn", include_str!("../data/loc/farust/cn.lua")),
+    ("tw", include_str!("../data/loc/farust/tw.lua")),
+    ("kr", include_str!("../data/loc/farust/kr.lua")),
+];
+
+/// One parsed farust string table.
+#[derive(Debug)]
+pub struct FarustTable {
+    pub entries: HashMap<String, String>,
+    /// `-- status:` header (`source`, `machine-translated`, `reviewed`).
+    pub status: String,
+}
+
+fn farust_tables() -> &'static HashMap<&'static str, FarustTable> {
+    static TABLES: std::sync::OnceLock<HashMap<&'static str, FarustTable>> = std::sync::OnceLock::new();
+    TABLES.get_or_init(|| {
+        UI_TABLE_SRC
+            .iter()
+            .map(|(lang, src)| {
+                let status = src
+                    .lines()
+                    .find_map(|l| l.trim().strip_prefix("-- status:"))
+                    .map(|v| v.trim().to_string())
+                    .unwrap_or_default();
+                (*lang, FarustTable { entries: parse_strings_db_lossy(src.as_bytes()), status })
+            })
+            .collect()
+    })
+}
+
+/// farust's string table for `lang` (normalised code).
+pub fn farust_table(lang: &str) -> Option<&'static FarustTable> {
+    farust_tables().get(lang)
+}
+
+/// The master catalogue: keys of every UI string farust displays, sorted.
+pub fn farust_catalogue() -> Vec<&'static str> {
+    let mut keys: Vec<&'static str> =
+        farust_table("us").map(|t| t.entries.keys().map(String::as_str).collect()).unwrap_or_default();
+    keys.sort_unstable();
+    keys
+}
+
+/// Whether the UI fonts can draw every character of `s` (the glyph atlas holds ASCII,
+/// Latin-1, Latin Extended-A, Cyrillic and some punctuation, not CJK).
+pub fn renderable(s: &str) -> bool {
+    s.chars().all(crate::ttf::atlas_has_char)
 }
 
 fn builtin_unit_desc(lang: &str, unit_id_lower: &str) -> Option<&'static str> {
@@ -1212,146 +1314,11 @@ fn de_phrase_fallback(en: &str) -> Option<String> {
     None
 }
 
-const BUILTIN_US: &[(&str, &str)] = &[
-    // Main menu & options
-    ("ui.skirmish", "SKIRMISH"),
-    ("ui.multiplayer", "MULTIPLAYER"),
-    ("ui.replays", "REPLAYS"),
-    ("ui.mods", "MODS"),
-    ("ui.options", "OPTIONS"),
-    ("ui.quit_desktop", "QUIT TO DESKTOP"),
-    ("ui.profile", "COMMANDER PROFILE"),
-    ("ui.graphics_audio", "GRAPHICS & AUDIO"),
-    ("ui.gameplay_controls", "GAMEPLAY & CONTROLS"),
-    ("ui.resolution", "Resolution"),
-    ("ui.fullscreen", "Fullscreen"),
-    ("ui.vsync", "VSync"),
-    ("ui.shadows", "Shadows"),
-    ("ui.bloom", "Bloom"),
-    ("ui.aa", "Anti-Aliasing"),
-    ("ui.gamma", "Gamma"),
-    ("ui.ui_theme", "UI Theme"),
-    ("ui.language", "Language"),
-    ("ui.master_volume", "Master Volume"),
-    ("ui.music_volume", "Music Volume"),
-    ("ui.sfx_volume", "SFX Volume"),
-    ("ui.player_name", "Player Name"),
-    ("ui.default_faction", "Default Faction"),
-    ("ui.edge_scroll", "Edge Scroll"),
-    ("ui.default_host", "Default Host"),
-    ("ui.card_hotkeys", "Card Grid Keys"),
-    ("ui.key_bindings", "Key Bindings"),
-    ("ui.back", "BACK"),
-    ("ui.defaults", "DEFAULTS"),
-    ("ui.save_apply", "SAVE & APPLY"),
-    ("ui.on", "ON"),
-    ("ui.off", "OFF"),
-    // Tooltips & HUD
-    ("tt.mass", "Mass"),
-    ("tt.energy", "Energy"),
-    ("tt.time", "Time"),
-    ("tt.hp", "HP"),
-    ("tt.dps", "DPS"),
-    ("tt.range", "Range"),
-    ("tt.shield", "Shield"),
-    ("tt.radar", "Radar"),
-    ("tt.buildrate", "Buildrate"),
-    ("tt.cargo", "Cargo"),
-    ("tt.missile_range", "Missile Range"),
-    ("tt.key", "Key"),
-    ("tt.click_map", "Click on the map to target (Shift to queue)"),
-    ("tt.hint_prod", "LMB: Queue  Shift: x5  RMB: Remove"),
-    ("tt.hint_build", "LMB: Place  Drag: Line  Shift: Queue"),
-    ("tt.hint_queue", "Click: Cancel 1  Shift: Cancel 5"),
-    ("tt.upgrade_to", "Upgrade selected to"),
-    ("tt.installed", "Installed"),
-    ("tt.installing", "Installing"),
-    ("tt.requires", "Requires"),
-    ("tt.slot_occupied", "Slot occupied"),
-    ("tt.click_install", "Click to install"),
-    ("tt.entries", "entries"),
-    ("tt.next_tab", "Next tab"),
-    ("tt.page_hint", "Click to cycle command card page"),
-    ("tt.filter_all", "All Categories"),
-    ("tt.filter_all_desc", "Show every buildable unit and structure in this tech level."),
-    ("tt.slot_lch", "Left Arm"),
-    ("tt.slot_rch", "Right Arm"),
-    ("tt.slot_back", "Back"),
-    ("tt.slot_other", "Other"),
-    // Category tooltips
-    ("group.factories.title", "Factories"),
-    ("group.factories.desc", "Filter structures that produce land, air, or naval units."),
-    ("group.economy.title", "Economy"),
-    ("group.economy.desc", "Filter mass extractors, power generators, hydrocarbons, and storage."),
-    ("group.defense.title", "Defense"),
-    ("group.defense.desc", "Filter point defense, anti-air, artillery, and walls."),
-    ("group.intel.title", "Intelligence"),
-    ("group.intel.desc", "Filter radar, omni sensors, and stealth field generators."),
-    ("group.shields.title", "Shields"),
-    ("group.shields.desc", "Filter protective shield generators."),
-    ("group.missiles.title", "Missiles"),
-    ("group.missiles.desc", "Filter tactical/strategic missile launchers and defenses."),
-    ("group.experimental.title", "Experimental"),
-    ("group.experimental.desc", "Filter Tech 4 experimental super-units."),
-    ("group.engineers.title", "Engineers"),
-    ("group.engineers.desc", "Filter construction, repair, and reclaim units."),
-    ("group.land.title", "Land Units"),
-    ("group.land.desc", "Filter mobile ground and amphibious combat units."),
-    ("group.air.title", "Air Units"),
-    ("group.air.desc", "Filter aircraft, bombers, fighters, gunships, and transports."),
-    ("group.naval.title", "Naval Units"),
-    ("group.naval.desc", "Filter surface warships and submarines."),
-    // Order help text
-    ("order.move.title", "Move"),
-    ("order.move.help", "Order selected units to move to a target location."),
-    ("order.attack.title", "Attack"),
-    ("order.attack.help", "Order units to attack a target or attack-move along a path."),
-    ("order.patrol.title", "Patrol"),
-    ("order.patrol.help", "Patrol between waypoints, engaging enemies and repairing/reclaiming."),
-    ("order.stop.title", "Stop"),
-    ("order.stop.help", "Cancel all current and queued orders for selected units."),
-    ("order.assist.title", "Assist"),
-    ("order.assist.help", "Assist a friendly factory or engineer with construction or production."),
-    ("order.guard.title", "Guard"),
-    ("order.guard.help", "Escort and protect a friendly unit or assist a friendly structure."),
-    ("order.repair.title", "Repair"),
-    ("order.repair.help", "Repair a damaged friendly unit or structure."),
-    ("order.reclaim.title", "Reclaim"),
-    ("order.reclaim.help", "Reclaim wreckage to recover mass."),
-    ("order.load.title", "Load Transport"),
-    ("order.load.help", "Board selected land units onto a friendly air transport."),
-    ("order.transport.title", "Unload Transport"),
-    ("order.transport.help", "Drop carried units at the target drop zone."),
-    ("order.overcharge.title", "Overcharge"),
-    ("order.overcharge.help", "Fire a high-damage ACU Overcharge shot using stored energy."),
-    ("order.fire_tactical.title", "Launch Missile"),
-    ("order.fire_tactical.help", "Launch a loaded tactical or strategic missile at the target area."),
-    ("order.toggle_shield.title", "Shield Toggle"),
-    ("order.toggle_shield.help", "Turn the selected units' shields on or off to manage energy upkeep."),
-    ("order.toggle_repeat.title", "Repeat Queue"),
-    ("order.toggle_repeat.help", "Continuously repeat the selected factories' build queue."),
-    ("order.pause.title", "Pause Simulation"),
-    ("order.pause.help", "Pause or resume match simulation."),
-    ("order.fog.title", "Fog of War"),
-    ("order.fog.help", "Toggle Fog of War and radar intel visibility."),
-    ("order.ai.title", "AI Control"),
-    ("order.ai.help", "Hand control of your army to the AI or take manual control back."),
-    ("order.idle_engineer.title", "Idle Engineer"),
-    ("order.idle_engineer.help", "Select and cycle through idle engineers."),
-    ("order.attack_ground.title", "Attack Ground"),
-    ("order.attack_ground.help", "Fire at a map position until given another order."),
-    ("order.fire_state.title", "Fire State"),
-    ("order.fire_state.help", "Cycle fire at will, return fire and hold fire."),
-    ("order.pause_construction.title", "Pause Construction"),
-    ("order.pause_construction.help", "Pause or resume construction and production."),
-    ("order.ferry.title", "Ferry Route"),
-    ("order.ferry.help", "Click a pick-up point, then a drop-off point: transports shuttle idle units."),
-];
-
 const BUILTIN_DE: &[(&str, &str)] = &[
     // Main menu & options
     ("ui.skirmish", "GEFECHT"),
     ("ui.multiplayer", "MEHRSPIELER"),
+    ("ui.ranked_profile", "PROFIL"),
     ("ui.replays", "WIEDERHOLUNGEN"),
     ("ui.mods", "MODS"),
     ("ui.options", "OPTIONEN"),
@@ -1363,6 +1330,7 @@ const BUILTIN_DE: &[(&str, &str)] = &[
     ("ui.fullscreen", "Vollbild"),
     ("ui.vsync", "VSync"),
     ("ui.shadows", "Schatten"),
+    ("ui.water", "Wasser"),
     ("ui.bloom", "Bloom"),
     ("ui.aa", "Kantenglättung"),
     ("ui.gamma", "Gamma"),
@@ -1642,10 +1610,22 @@ const DE_PHRASES: &[(&str, &str)] = &[
 ];
 
 const DE_UNIT_DESCS: &[(&str, &str)] = &[
-    ("uel0001", "Beherbergt den Kommandanten. Kombiniert Kommandozentrale und Baueinheit mit Grundbauplänen für eine Armee."),
-    ("ual0001", "Beherbergt den Kommandanten. Kombiniert Kommandozentrale und Baueinheit mit Grundbauplänen für eine Armee."),
-    ("url0001", "Beherbergt den Kommandanten. Kombiniert Kommandozentrale und Baueinheit mit Grundbauplänen für eine Armee."),
-    ("xsl0001", "Beherbergt den Kommandanten. Kombiniert Kommandozentrale und Baueinheit mit Grundbauplänen für eine Armee."),
+    (
+        "uel0001",
+        "Beherbergt den Kommandanten. Kombiniert Kommandozentrale und Baueinheit mit Grundbauplänen für eine Armee.",
+    ),
+    (
+        "ual0001",
+        "Beherbergt den Kommandanten. Kombiniert Kommandozentrale und Baueinheit mit Grundbauplänen für eine Armee.",
+    ),
+    (
+        "url0001",
+        "Beherbergt den Kommandanten. Kombiniert Kommandozentrale und Baueinheit mit Grundbauplänen für eine Armee.",
+    ),
+    (
+        "xsl0001",
+        "Beherbergt den Kommandanten. Kombiniert Kommandozentrale und Baueinheit mit Grundbauplänen für eine Armee.",
+    ),
     ("ueb0101", "Produziert Tech-1-Landeinheiten. Aufwertbar auf Tech 2 und Tech 3 für fortschrittlichere Einheiten."),
     ("uab0101", "Produziert Tech-1-Landeinheiten. Aufwertbar auf Tech 2 und Tech 3 für fortschrittlichere Einheiten."),
     ("urb0101", "Produziert Tech-1-Landeinheiten. Aufwertbar auf Tech 2 und Tech 3 für fortschrittlichere Einheiten."),
@@ -1718,10 +1698,7 @@ pub fn cmd_loc(args: &[String]) -> Result<(), String> {
     }
 
     if check {
-        let game_dir = pos_args
-            .first()
-            .map(PathBuf::from)
-            .unwrap_or_else(crate::scd::default_game_dir);
+        let game_dir = pos_args.first().map(PathBuf::from).unwrap_or_else(crate::scd::default_game_dir);
         let db = LocDb::load(&game_dir);
         println!("game: {}", game_dir.display());
         println!("active language: {} ({})", db.active_lang, language_display_name(&db.active_lang));
@@ -1754,9 +1731,12 @@ pub fn cmd_loc(args: &[String]) -> Result<(), String> {
                     let files = crate::scd::read_scd_matching(&p, |n| n.to_ascii_lowercase().ends_with(".lua"))
                         .map_err(|e| format!("{}: {e}", p.display()))?;
                     for (inner, bytes) in files {
-                        let strict = parse_strings_db(&bytes)
-                            .map_err(|e| format!("{}::{inner}: {e}", p.display()))?;
-                        println!("  strict-check {}::{inner}: {} entries OK", p.file_name().unwrap_or_default().to_string_lossy(), strict.len());
+                        let strict = parse_strings_db(&bytes).map_err(|e| format!("{}::{inner}: {e}", p.display()))?;
+                        println!(
+                            "  strict-check {}::{inner}: {} entries OK",
+                            p.file_name().unwrap_or_default().to_string_lossy(),
+                            strict.len()
+                        );
                     }
                 }
             }
@@ -1772,10 +1752,7 @@ pub fn cmd_loc(args: &[String]) -> Result<(), String> {
     }
 
     if let Some(uid) = unit_id {
-        let game_dir = pos_args
-            .first()
-            .map(PathBuf::from)
-            .unwrap_or_else(crate::scd::default_game_dir);
+        let game_dir = pos_args.first().map(PathBuf::from).unwrap_or_else(crate::scd::default_game_dir);
         let db = LocDb::load(&game_dir);
         let code = lang.unwrap_or_else(|| db.active_lang.clone());
         let name = db.unit_display_name_lang(&code, &uid, &uid);
@@ -1797,17 +1774,13 @@ pub fn cmd_loc(args: &[String]) -> Result<(), String> {
         .first()
         .copied()
         .ok_or_else(|| "usage: farust loc --check [GAME_DIR] | farust loc <KEY> [--lang CODE] [GAME_DIR] | farust loc --unit <ID> [--lang CODE]".to_string())?;
-    let game_dir = pos_args
-        .get(1)
-        .map(PathBuf::from)
-        .unwrap_or_else(crate::scd::default_game_dir);
+    let game_dir = pos_args.get(1).map(PathBuf::from).unwrap_or_else(crate::scd::default_game_dir);
     let db = LocDb::load(&game_dir);
     let code = lang.unwrap_or_else(|| db.active_lang.clone());
     let val = if key.trim_start().to_ascii_lowercase().starts_with("<loc") {
         db.resolve_lang(&code, key)
     } else {
-        db.lookup_lang(&code, key)
-            .ok_or_else(|| format!("key '{key}' not found in language '{code}'"))?
+        db.lookup_lang(&code, key).ok_or_else(|| format!("key '{key}' not found in language '{code}'"))?
     };
     println!("{val}");
     Ok(())
@@ -1835,10 +1808,7 @@ mod tests {
         assert_eq!(m.get("uel0201_desc").map(String::as_str), Some("Mittlerer Panzer"));
         assert_eq!(m.get("enh_01").map(String::as_str), Some("Tech-2-Paket\nZeile 2"));
         assert_eq!(m.get("quoted_key").map(String::as_str), Some("Escaped \"quote\" and \\ slash"));
-        assert_eq!(
-            m.get("long_val").map(String::as_str),
-            Some("Mehrzeilige\nBeschreibung mit Umlauten: äöüÄÖÜß")
-        );
+        assert_eq!(m.get("long_val").map(String::as_str), Some("Mehrzeilige\nBeschreibung mit Umlauten: äöüÄÖÜß"));
     }
 
     #[test]
@@ -1850,14 +1820,8 @@ mod tests {
             b" 2006 GPG\nDescription = {\n ['uel0001'] = \"<LOC Unit_Description_0303>Houses Commander.\",\n ['uel0001-tm'] = '<LOC ud_tm>Mounts missile.',\n}\n",
         );
         let parsed_ud = parse_unit_descriptions(&ud).unwrap();
-        assert_eq!(
-            parsed_ud.get("uel0001").map(String::as_str),
-            Some("<LOC Unit_Description_0303>Houses Commander.")
-        );
-        assert_eq!(
-            parsed_ud.get("uel0001-tm").map(String::as_str),
-            Some("<LOC ud_tm>Mounts missile.")
-        );
+        assert_eq!(parsed_ud.get("uel0001").map(String::as_str), Some("<LOC Unit_Description_0303>Houses Commander."));
+        assert_eq!(parsed_ud.get("uel0001-tm").map(String::as_str), Some("<LOC ud_tm>Mounts missile."));
 
         let mut tt = b"# Copyright ".to_vec();
         tt.push(0xA9);
@@ -1867,10 +1831,7 @@ mod tests {
         let parsed_tt = parse_tooltips(&tt).unwrap();
         assert_eq!(parsed_tt.get("move").unwrap().title, "<LOC tooltipui0000>Move");
         assert_eq!(parsed_tt.get("move").unwrap().key_id.as_deref(), Some("move"));
-        assert_eq!(
-            parsed_tt.get("toggle_shield").unwrap().description,
-            "<LOC tooltipui0481>Turn shields on/off"
-        );
+        assert_eq!(parsed_tt.get("toggle_shield").unwrap().description, "<LOC tooltipui0481>Turn shields on/off");
     }
 
     #[test]
@@ -1884,15 +1845,9 @@ mod tests {
         let mut db = LocDb::empty("de");
         db.tables.insert(
             "us".into(),
-            HashMap::from([
-                ("only_us".into(), "US Only Text".into()),
-                ("both_key".into(), "US Both".into()),
-            ]),
+            HashMap::from([("only_us".into(), "US Only Text".into()), ("both_key".into(), "US Both".into())]),
         );
-        db.tables.insert(
-            "de".into(),
-            HashMap::from([("both_key".into(), "Deutscher Text mit Ümlaut".into())]),
-        );
+        db.tables.insert("de".into(), HashMap::from([("both_key".into(), "Deutscher Text mit Ümlaut".into())]));
 
         // 1. Active language (`de`) wins over `us` and inline fallback.
         assert_eq!(db.resolve("<LOC both_key>Inline"), "Deutscher Text mit Ümlaut");
@@ -1932,10 +1887,7 @@ mod tests {
         let db = LocDb::load(&dir);
         assert!(db.has_external_table("us"));
         assert!(db.has_external_table("de"));
-        assert_eq!(
-            db.unit_display_name_lang("de", "UEL0201", "Medium Tank"),
-            "Mittlerer Kampfpanzer (SCD)"
-        );
+        assert_eq!(db.unit_display_name_lang("de", "UEL0201", "Medium Tank"), "Mittlerer Kampfpanzer (SCD)");
         assert_eq!(db.lookup_lang("de", "only_us").as_deref(), Some("Hello"));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1943,14 +1895,8 @@ mod tests {
     #[test]
     fn german_builtin_fallback_works_without_loc_de_scd() {
         let db = LocDb::empty("de");
-        assert_eq!(
-            db.unit_display_name_lang("de", "UEL0001", "Armored Command Unit"),
-            "Gepanzerte Kommandoeinheit"
-        );
-        assert_eq!(
-            db.unit_display_name_lang("de", "UEB1103", "Mass Extractor"),
-            "Masseextraktor"
-        );
+        assert_eq!(db.unit_display_name_lang("de", "UEL0001", "Armored Command Unit"), "Gepanzerte Kommandoeinheit");
+        assert_eq!(db.unit_display_name_lang("de", "UEB1103", "Mass Extractor"), "Masseextraktor");
         let (title, help) = db.order_tooltip_lang("de", "overcharge", "Overcharge", "");
         assert_eq!(title, "Überladen");
         assert!(help.contains("Überladungsschuss"), "{help}");
@@ -1988,4 +1934,280 @@ mod tests {
         assert!(db.unit_description_lang("us", "UEL0001").is_some());
         assert!(db.unit_description_lang("de", "UEL0001").is_some());
     }
+
+    /// Phase 90 exit: >= 95 % of farust's UI strings in every FA language from farust's own
+    /// tables alone (no FA install; English fallbacks count as missing).
+    #[test]
+    fn loc_coverage_is_at_least_95_percent_in_every_fa_language() {
+        let db = LocDb::empty("us");
+        let cov = coverage(&db);
+        assert_eq!(cov.len(), FA_LANGUAGES.len());
+        let total = farust_catalogue().len();
+        assert!(total >= 200, "catalogue has {total} strings");
+        for c in &cov {
+            assert_eq!(c.total, total);
+            assert!(c.percent() >= 95.0, "{}: {:.1}% (missing {:?})", c.code, c.percent(), c.missing);
+            assert_eq!(c.from_fa, 0, "no FA tables loaded");
+        }
+        // Tables are honest about machine translation, and the Latin / Cyrillic ones render.
+        for code in ["fr", "it", "es", "ru", "pl", "cz", "cn", "tw", "kr"] {
+            assert_eq!(farust_table(code).unwrap().status, "machine-translated", "{code}");
+        }
+        for code in ["us", "de", "fr", "it", "es", "ru", "pl", "cz"] {
+            let c = cov.iter().find(|c| c.code == code).unwrap();
+            assert_eq!(c.renderable, c.covered(), "{code}: glyphs missing from the atlas");
+        }
+        assert_eq!(selectable_builtin_languages(), vec!["us", "de", "fr", "it", "es", "ru", "pl", "cz"]);
+    }
+
+    /// Every farust translation key exists in the US master with the same `{placeholders}`, and
+    /// every literal key passed to `tr` / `tr_lang` in the sources is in the catalogue.
+    #[test]
+    fn farust_tables_match_the_catalogue_and_sources_use_catalogued_keys() {
+        let us = &farust_table("us").unwrap().entries;
+        let ph = |s: &str| {
+            let mut v: Vec<String> = s.match_indices('{').map(|(i, _)| s[i..].chars().take(3).collect()).collect();
+            v.sort();
+            v
+        };
+        for code in FA_LANGUAGES {
+            for (k, v) in &farust_table(code).unwrap().entries {
+                let en = us.get(k).unwrap_or_else(|| panic!("{code}: '{k}' not in us.lua"));
+                assert_eq!(ph(v), ph(en), "{code}: placeholders of '{k}'");
+            }
+        }
+        let mut files = Vec::new();
+        let mut dirs = vec![std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src")];
+        while let Some(d) = dirs.pop() {
+            for e in std::fs::read_dir(&d).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    dirs.push(p);
+                } else if p.extension().is_some_and(|x| x == "rs") && !p.ends_with("loc.rs") {
+                    files.push(p);
+                }
+            }
+        }
+        let mut used = 0;
+        for f in files {
+            let text = std::fs::read_to_string(&f).unwrap();
+            for pat in ["tr(\"", "tr_lang(&lang, \"", "tr_lang(lang, \""] {
+                for (i, _) in text.match_indices(pat) {
+                    let rest = &text[i + pat.len()..];
+                    let key = &rest[..rest.find('"').unwrap()];
+                    if ["ui.", "tt.", "key.", "order.", "group."].iter().any(|p| key.starts_with(p)) {
+                        used += 1;
+                        assert!(us.contains_key(key), "{}: '{key}' is not in data/loc/farust/us.lua", f.display());
+                    }
+                }
+            }
+        }
+        assert!(used > 50, "found only {used} tr() keys");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Phase 90: `farust loc-coverage`
+// ---------------------------------------------------------------------------
+
+/// Coverage of farust's displayed UI strings in one language.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LangCoverage {
+    pub code: String,
+    pub name: String,
+    /// Entries in this language's installed FA string table (0 = `loc_<LANG>.scd` not installed).
+    pub fa_entries: usize,
+    pub total: usize,
+    /// Strings resolved from the FA table / farust's table; the rest fall back to English.
+    pub from_fa: usize,
+    pub from_farust: usize,
+    /// Of `from_farust`: strings from a table marked machine-translated.
+    pub machine_translated: usize,
+    pub missing: Vec<String>,
+    /// Covered strings the UI fonts can draw.
+    pub renderable: usize,
+    /// `-- status:` of farust's table (`source`, `machine-translated`, ...).
+    pub status: String,
+}
+
+impl LangCoverage {
+    pub fn covered(&self) -> usize {
+        self.from_fa + self.from_farust
+    }
+
+    pub fn percent(&self) -> f64 {
+        if self.total == 0 { 100.0 } else { self.covered() as f64 * 100.0 / self.total as f64 }
+    }
+}
+
+/// The FA string key behind a farust catalogue key, when FA ships the same text
+/// (order titles / help from `tooltips.lua`).
+fn fa_key_for(db: &LocDb, key: &str) -> Option<String> {
+    let rest = key.strip_prefix("order.")?;
+    let (id, field) = rest.rsplit_once('.')?;
+    let tt = db.tooltips.get(id)?;
+    let raw = match field {
+        "title" => &tt.title,
+        "help" => &tt.description,
+        _ => return None,
+    };
+    split_loc_tag(raw).0.map(str::to_ascii_lowercase)
+}
+
+/// Per-language coverage of every string in [`farust_catalogue`]. A string counts as covered in
+/// `lang` only when `lang`'s own FA table or farust's `lang` table has it; English fallbacks are
+/// counted as missing.
+pub fn coverage(db: &LocDb) -> Vec<LangCoverage> {
+    let keys = farust_catalogue();
+    FA_LANGUAGES
+        .iter()
+        .map(|&code| {
+            let fa = db.tables.get(code);
+            let mut c = LangCoverage {
+                code: code.to_string(),
+                name: language_display_name(code),
+                fa_entries: fa.map_or(0, HashMap::len),
+                total: keys.len(),
+                from_fa: 0,
+                from_farust: 0,
+                machine_translated: 0,
+                missing: Vec::new(),
+                renderable: 0,
+                status: farust_table(code).map(|t| t.status.clone()).unwrap_or_default(),
+            };
+            for key in &keys {
+                let from_fa = fa_key_for(db, key).and_then(|k| fa.and_then(|t| t.get(&k)).cloned());
+                let text = if let Some(v) = from_fa {
+                    c.from_fa += 1;
+                    v
+                } else if let Some(v) = builtin_lookup(code, key) {
+                    c.from_farust += 1;
+                    if c.status == "machine-translated"
+                        && farust_table(code).is_some_and(|t| t.entries.contains_key(*key))
+                    {
+                        c.machine_translated += 1;
+                    }
+                    v.to_string()
+                } else {
+                    c.missing.push((*key).to_string());
+                    continue;
+                };
+                if renderable(&text) {
+                    c.renderable += 1;
+                }
+            }
+            c
+        })
+        .collect()
+}
+
+/// `farust loc-coverage [GAME_DIR] [--json] [--min PCT] [--missing LANG]`.
+pub fn cmd_loc_coverage(args: &[String]) -> Result<(), String> {
+    let mut json = false;
+    let mut min: Option<f64> = None;
+    let mut missing_for: Option<String> = None;
+    let mut game_dir: Option<PathBuf> = None;
+    let mut i = 2;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--json" => json = true,
+            "--min" => {
+                i += 1;
+                min = Some(args.get(i).and_then(|v| v.parse().ok()).ok_or("--min needs a percentage")?);
+            }
+            "--missing" => {
+                i += 1;
+                missing_for = Some(normalize_lang(args.get(i).ok_or("--missing needs a language code")?));
+            }
+            s if s.starts_with('-') => return Err(format!("unknown flag '{s}' for loc-coverage")),
+            s => game_dir = Some(PathBuf::from(s)),
+        }
+        i += 1;
+    }
+    let game_dir = game_dir.unwrap_or_else(crate::scd::default_game_dir);
+    let db = LocDb::load(&game_dir);
+    let cov = coverage(&db);
+    let fa_us = db.tables.get("us").map_or(0, HashMap::len);
+    if json {
+        let mut out = format!(
+            "{{\"format\":\"farust-loc-coverage-1\",\"game_dir\":\"{}\",\"strings\":{},\"languages\":[",
+            game_dir.display().to_string().replace('\\', "/").replace('"', "'"),
+            cov.first().map_or(0, |c| c.total)
+        );
+        for (n, c) in cov.iter().enumerate() {
+            if n > 0 {
+                out.push(',');
+            }
+            out.push_str(&format!(
+                "{{\"code\":\"{}\",\"fa_entries\":{},\"covered\":{},\"total\":{},\"percent\":{:.1},\"from_fa\":{},\"from_farust\":{},\"machine_translated\":{},\"missing\":{},\"renderable\":{},\"status\":\"{}\"}}",
+                c.code,
+                c.fa_entries,
+                c.covered(),
+                c.total,
+                c.percent(),
+                c.from_fa,
+                c.from_farust,
+                c.machine_translated,
+                c.missing.len(),
+                c.renderable,
+                c.status
+            ));
+        }
+        out.push_str("]}");
+        println!("{out}");
+    } else {
+        println!("game: {}", game_dir.display());
+        println!(
+            "farust UI strings: {} (catalogue data/loc/farust/us.lua); FA tooltips.lua entries: {}",
+            cov.first().map_or(0, |c| c.total),
+            db.tooltips.len()
+        );
+        println!(
+            "{:<4} {:>9} {:>16} {:>5} {:>7} {:>6} {:>8} {:>8}  name",
+            "lang", "FA table", "covered", "FA", "farust", "(MT)", "missing", "glyphs"
+        );
+        for c in &cov {
+            let fa = if c.fa_entries > 0 { c.fa_entries.to_string() } else { "-".to_string() };
+            println!(
+                "{:<4} {:>9} {:>4}/{:<4} {:>5.1}% {:>5} {:>7} {:>6} {:>8} {:>7.1}%  {}",
+                c.code,
+                fa,
+                c.covered(),
+                c.total,
+                c.percent(),
+                c.from_fa,
+                c.from_farust,
+                c.machine_translated,
+                c.missing.len(),
+                if c.covered() == 0 { 0.0 } else { c.renderable as f64 * 100.0 / c.covered() as f64 },
+                c.name
+            );
+        }
+        let installed: Vec<&str> = cov.iter().filter(|c| c.fa_entries > 0).map(|c| c.code.as_str()).collect();
+        println!(
+            "FA game text (unit names, descriptions, FA tooltips) comes from loc_<LANG>.scd, installed here for: {} \
+             (loc_US.scd: {fa_us} entries); languages without it show that text in English.",
+            if installed.is_empty() { "none".to_string() } else { installed.join(", ") }
+        );
+        println!(
+            "FA = string from the language's own FA table; farust = data/loc/farust/<lang>.lua or the built-in table;"
+        );
+        println!(
+            "(MT) = machine-translated farust strings; glyphs = covered strings the UI fonts can draw (CJK needs a CJK font)."
+        );
+    }
+    if let Some(lang) = missing_for {
+        let c = cov.iter().find(|c| c.code == lang).ok_or_else(|| format!("unknown language '{lang}'"))?;
+        for k in &c.missing {
+            println!("missing[{lang}]: {k}");
+        }
+    }
+    if let Some(m) = min {
+        let low: Vec<String> =
+            cov.iter().filter(|c| c.percent() < m).map(|c| format!("{} {:.1}%", c.code, c.percent())).collect();
+        if !low.is_empty() {
+            return Err(format!("coverage below {m}%: {}", low.join(", ")));
+        }
+    }
+    Ok(())
 }

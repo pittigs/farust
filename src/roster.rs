@@ -18,7 +18,8 @@ use crate::flowfield::NavDomain;
 use crate::skirmish::Role;
 
 /// Faction keys in [`crate::skirmish::FACTION_TABLE`] order with their category names.
-pub const FACTION_CATS: [(&str, &str); 4] = [("uef", "UEF"), ("cybran", "CYBRAN"), ("aeon", "AEON"), ("seraphim", "SERAPHIM")];
+pub const FACTION_CATS: [(&str, &str); 4] =
+    [("uef", "UEF"), ("cybran", "CYBRAN"), ("aeon", "AEON"), ("seraphim", "SERAPHIM")];
 
 /// Blueprint facts the roster derivation needs (all strings upper-case).
 #[derive(Debug, Clone, PartialEq)]
@@ -35,6 +36,9 @@ pub struct BpInfo {
     pub name: String,
     /// Phase 33: `Display.Abilities` keys (`ability_*`, from `<LOC ability_x>` strings).
     pub abilities: Vec<String>,
+    /// Faction index: the first of the faction categories (default [`FACTION_CATS`], see
+    /// [`BpInfo::with_faction_cats`]) the blueprint carries.
+    pub faction_idx: Option<usize>,
 }
 
 impl BpInfo {
@@ -92,16 +96,24 @@ impl BpInfo {
             .filter_map(|a| a.strip_prefix("<LOC ").and_then(|r| r.split('>').next()))
             .map(str::to_string)
             .collect();
-        Self { id, cats, buildable, enh_adds, upgrades_to, domain, name, abilities }
+        let faction_idx = FACTION_CATS.iter().position(|(_, c)| cats.contains(*c));
+        Self { id, cats, buildable, enh_adds, upgrades_to, domain, name, abilities, faction_idx }
+    }
+
+    /// Phase 122: re-derives the faction index against a registry's categories (catalog
+    /// faction order; the FA four first, so FA blueprints keep their index).
+    pub fn with_faction_cats(mut self, cats: &[String]) -> Self {
+        self.faction_idx = cats.iter().position(|c| self.cats.contains(c));
+        self
     }
 
     pub fn has(&self, c: &str) -> bool {
         self.cats.contains(c)
     }
 
-    /// Faction index into [`FACTION_CATS`].
+    /// Faction index (into [`FACTION_CATS`] unless re-derived by [`BpInfo::with_faction_cats`]).
     pub fn faction(&self) -> Option<usize> {
-        FACTION_CATS.iter().position(|(_, c)| self.has(c))
+        self.faction_idx
     }
 
     /// Tech level 1..=4 (4 = experimental).
@@ -152,6 +164,40 @@ pub fn infer_role(b: &BpInfo) -> Result<Role, &'static str> {
     if h("MOBILESONAR") {
         return Ok(Role::Radar);
     }
+    // Phase 125: mobile deployables (tripods, mobile factories, reactor trucks, radar masts)
+    // keep their tactical structure role while remaining mobile non-structures in the sim.
+    if h("DEPLOYABLE") && h("MOBILE") {
+        if h("FACTORY") {
+            if h("AIR") {
+                return Ok(Role::AirFactory);
+            }
+            if h("NAVAL") {
+                return Ok(Role::NavalFactory);
+            }
+            return Ok(Role::Factory);
+        }
+        if h("ENERGYPRODUCTION") {
+            return Ok(Role::Generator);
+        }
+        if h("MASSSTORAGE") {
+            return Ok(Role::MassStorage);
+        }
+        if h("ANTIMISSILE") {
+            return Ok(Role::MissileDefense);
+        }
+        if h("TACTICALMISSILEPLATFORM") || h("SILO") {
+            return Ok(Role::MissileSilo);
+        }
+        if h("ANTIAIR") && !h("DIRECTFIRE") && !h("INDIRECTFIRE") {
+            return Ok(Role::AntiAir);
+        }
+        if h("DIRECTFIRE") || h("INDIRECTFIRE") || h("ARTILLERY") {
+            return Ok(Role::PointDefense);
+        }
+        if h("RADAR") || h("INTELLIGENCE") {
+            return Ok(Role::Radar);
+        }
+    }
     if b.is_mobile_kind() {
         if h("EXPERIMENTAL") {
             return Ok(Role::Experimental);
@@ -166,6 +212,9 @@ pub fn infer_role(b: &BpInfo) -> Result<Role, &'static str> {
     }
     if h("WALL") {
         return Ok(Role::Wall);
+    }
+    if h("NETWORKNODE") {
+        return Ok(Role::NetworkNode);
     }
     if h("AIRSTAGINGPLATFORM") {
         return Ok(Role::AirStaging);
@@ -266,8 +315,13 @@ impl BuildGroup {
             Role::Factory | Role::AirFactory | Role::NavalFactory | Role::AirStaging => BuildGroup::Factory,
             Role::EngStation => BuildGroup::Engineer,
             Role::Orbital => BuildGroup::Experimental,
-            Role::Extractor | Role::Generator | Role::Hydro | Role::MassStorage | Role::EnergyStorage => BuildGroup::Economy,
-            Role::PointDefense | Role::AntiAir | Role::Shield | Role::MissileDefense | Role::Wall => BuildGroup::Defense,
+            Role::NetworkNode => BuildGroup::Intel,
+            Role::Extractor | Role::Generator | Role::Hydro | Role::MassStorage | Role::EnergyStorage => {
+                BuildGroup::Economy
+            }
+            Role::PointDefense | Role::AntiAir | Role::Shield | Role::MissileDefense | Role::Wall => {
+                BuildGroup::Defense
+            }
             Role::Radar => BuildGroup::Intel,
             Role::MissileSilo => BuildGroup::Strategic,
             Role::Experimental => BuildGroup::Experimental,
@@ -375,7 +429,12 @@ fn sim_options(
                 continue;
             };
             if r.is_structure() || *r == Role::Experimental {
-                out.push(BuildOption { id: id.clone(), tier: c.tier(), kind: BuildKind::Build, group: BuildGroup::of(*r, c) });
+                out.push(BuildOption {
+                    id: id.clone(),
+                    tier: c.tier(),
+                    kind: BuildKind::Build,
+                    group: BuildGroup::of(*r, c),
+                });
             }
         }
     } else if role.is_factory() || mobile_factory {
@@ -391,8 +450,15 @@ fn sim_options(
             let Some(Ok(r)) = roles.get(id) else {
                 continue;
             };
-            if matches!(r, Role::Mobile | Role::Engineer) && (mobile_factory || mobile_domain_group(c) == want) {
-                out.push(BuildOption { id: id.clone(), tier: c.tier(), kind: BuildKind::Produce, group: BuildGroup::of(*r, c) });
+            let producible = matches!(r, Role::Mobile | Role::Engineer)
+                || (c.has("DEPLOYABLE") && matches!(r, Role::PointDefense | Role::AntiAir | Role::Radar));
+            if producible && (mobile_factory || mobile_domain_group(c) == want) {
+                out.push(BuildOption {
+                    id: id.clone(),
+                    tier: c.tier(),
+                    kind: BuildKind::Produce,
+                    group: BuildGroup::of(*r, c),
+                });
             }
         }
     }
@@ -400,7 +466,12 @@ fn sim_options(
         && let (Some(c), Some(Ok(r))) = (bps.get(up), roles.get(up))
         && c.faction() == faction
     {
-        out.push(BuildOption { id: up.clone(), tier: c.tier(), kind: BuildKind::Upgrade, group: BuildGroup::of(*r, c) });
+        out.push(BuildOption {
+            id: up.clone(),
+            tier: c.tier(),
+            kind: BuildKind::Upgrade,
+            group: BuildGroup::of(*r, c),
+        });
     }
     out.sort_by(|a, b| (a.kind, a.group, a.tier, &a.id).cmp(&(b.kind, b.group, b.tier, &b.id)));
     out
@@ -430,7 +501,9 @@ pub fn derive(bps: &BTreeMap<String, BpInfo>, fixed_roles: &BTreeMap<String, Rol
         .collect();
     let commanders: Vec<&String> = bps
         .iter()
-        .filter(|(id, b)| roles.get(*id) == Some(&Ok(Role::Commander)) && b.faction().is_some() && !b.buildable.is_empty())
+        .filter(|(id, b)| {
+            roles.get(*id) == Some(&Ok(Role::Commander)) && b.faction().is_some() && !b.buildable.is_empty()
+        })
         .map(|(id, _)| id)
         .collect();
 
@@ -456,7 +529,8 @@ pub fn derive(bps: &BTreeMap<String, BpInfo>, fixed_roles: &BTreeMap<String, Rol
             }
         }
     }
-    let mut playable: Vec<BTreeSet<String>> = vec![BTreeSet::new(); FACTION_CATS.len()];
+    let factions = bps.values().filter_map(BpInfo::faction).max().map_or(0, |m| m + 1).max(FACTION_CATS.len());
+    let mut playable: Vec<BTreeSet<String>> = vec![BTreeSet::new(); factions];
     let mut reached: BTreeSet<String> = BTreeSet::new();
     for c in &commanders {
         let Some(fi) = bps.get(*c).and_then(BpInfo::faction) else {
@@ -485,7 +559,9 @@ pub fn derive(bps: &BTreeMap<String, BpInfo>, fixed_roles: &BTreeMap<String, Rol
             } else if tree.contains(id) {
                 match roles.get(id) {
                     Some(Err(reason)) => Status::Excluded(reason),
-                    _ => Status::Excluded("only built by a unit whose production is not modelled (mobile factory / carrier / egg)"),
+                    _ => Status::Excluded(
+                        "only built by a unit whose production is not modelled (mobile factory / carrier / egg)",
+                    ),
                 }
             } else {
                 Status::NotInTree
@@ -576,7 +652,7 @@ pub const ABILITY_AUDIT: &[(&str, AbilityStatus, &str)] = &[
     ("ability_aquatic", AbilityStatus::Modelled, "naval / amphibious domains"),
     ("ability_carrier", AbilityStatus::Partial, "produces aircraft; no internal storage / launch"),
     ("ability_cloak", AbilityStatus::Modelled, "Phase 18 cloak + omni reveal"),
-    ("ability_customizable", AbilityStatus::Modelled, "Phase 18 enhancements"),
+    ("ability_customizable", AbilityStatus::Modelled, "Phase 18/89 data-driven enhancements"),
     ("ability_deathaoe", AbilityStatus::Modelled, "Phase 33 death weapon area damage"),
     ("ability_depthcharge", AbilityStatus::Partial, "fires as a surface weapon; no submarine layer"),
     ("ability_deploys", AbilityStatus::NotModelled, "deploy / pack-up states ignored"),
@@ -584,7 +660,7 @@ pub const ABILITY_AUDIT: &[(&str, AbilityStatus, &str)] = &[
     ("ability_factory", AbilityStatus::Modelled, "structure + mobile factories (Phase 32)"),
     ("ability_hover", AbilityStatus::Modelled, "hover units use the amphibious domain"),
     ("ability_jamming", AbilityStatus::Modelled, "Phase 18 radar jamming"),
-    ("ability_manuallaunch", AbilityStatus::Modelled, "silo LaunchMissile"),
+    ("ability_manuallaunch", AbilityStatus::Modelled, "silo / enhancement launcher LaunchMissile"),
     ("ability_massive", AbilityStatus::Partial, "experimental stats; no unit crushing"),
     ("ability_notcap", AbilityStatus::NotApplicable, "there is no capture mechanic"),
     ("ability_omni", AbilityStatus::Modelled, "omni sensors reveal cloak"),
@@ -629,7 +705,8 @@ pub fn cmd_roster_abilities(args: &[String]) -> Result<(), String> {
         .map(std::path::PathBuf::from)
         .unwrap_or_else(crate::scd::default_game_dir);
     let roots = Catalog::read_blueprints(&game_dir)?;
-    let infos: BTreeMap<String, BpInfo> = roots.iter().map(|(id, r)| (id.clone(), BpInfo::from_blueprint(id, r))).collect();
+    let infos: BTreeMap<String, BpInfo> =
+        roots.iter().map(|(id, r)| (id.clone(), BpInfo::from_blueprint(id, r))).collect();
     let cat = Catalog::load(&game_dir)?;
     let mut by: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (id, e) in &cat.roster.entries {
@@ -640,15 +717,22 @@ pub fn cmd_roster_abilities(args: &[String]) -> Result<(), String> {
             by.entry(a.to_ascii_lowercase()).or_default().push(id.clone());
         }
     }
-    let mut rows: Vec<(AbilityStatus, &String, &Vec<String>, &str)> =
-        by.iter().map(|(k, v)| { let (s, n) = ability_status(k); (s, k, v, n) }).collect();
+    let mut rows: Vec<(AbilityStatus, &String, &Vec<String>, &str)> = by
+        .iter()
+        .map(|(k, v)| {
+            let (s, n) = ability_status(k);
+            (s, k, v, n)
+        })
+        .collect();
     rows.sort_by(|a, b| (a.0, std::cmp::Reverse(a.2.len()), a.1).cmp(&(b.0, std::cmp::Reverse(b.2.len()), b.1)));
     // Data check: for mechanics with a concrete catalog field, how many listed units carry it.
     let has_data = |k: &str, id: &str| -> Option<bool> {
         let t = cat.get(id)?;
         Some(match k {
             "ability_deathaoe" => t.ext.death_damage > 0 || t.ext.stun.is_some_and(|s| s.3),
-            "ability_stun" => t.ext.stun.is_some() || t.missile_stun.is_some() || t.weapons.iter().any(|w| w.stun.is_some()),
+            "ability_stun" => {
+                t.ext.stun.is_some() || t.missile_stun.is_some() || t.weapons.iter().any(|w| w.stun.is_some())
+            }
             "ability_suicideweapon" => t.weapons.iter().any(|w| w.kamikaze),
             "ability_airstaging" => t.ext.staging.is_some(),
             "ability_factory" => t.role.is_factory() || t.ext.mobile_factory || t.ext.mobile_builder,
@@ -685,6 +769,262 @@ pub fn cmd_roster_abilities(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// Phase 59: one row of the `farust roster --speeds` blueprint-vs-effective speed audit.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpeedAuditRow {
+    pub id: String,
+    pub name: String,
+    pub faction: Option<usize>,
+    pub class: crate::skirmish::MotionKind,
+    /// Blueprint speed in world units/sec (`Air.MaxAirspeed` for air, `Physics.MaxSpeed` for
+    /// mobile ground/hover/naval, `0.0` for static structures).
+    pub blueprint_speed: f64,
+    /// Quantized expected speed in milli-units/tick.
+    pub expected_per_tick: i64,
+    /// Actual `UnitType::speed_per_tick` simulated by FARust (milli-units/tick).
+    pub effective_per_tick: i64,
+    /// Effective speed in world units/sec.
+    pub effective_speed: f64,
+    /// Acceleration (world units/s²).
+    pub accel: f64,
+    /// Turn rate (deg/s).
+    pub turn_deg_s: f64,
+    /// Bank factor (`Air.BankFactor`).
+    pub bank_factor: f64,
+    /// Flight/movement mode label (`ground`, `hover`, `naval`, `fighter`, `bomber`, `gunship`, `transport`, `vtol`, `static`).
+    pub mode: &'static str,
+    /// True when `effective_per_tick != expected_per_tick`.
+    pub mismatch: bool,
+}
+
+/// Phase 59: audits every unit in `cat.types` against its raw blueprint `Value`.
+/// Flags any mismatch between the blueprint's expected speed (`Air.MaxAirspeed` for aircraft,
+/// `Physics.MaxSpeed` for mobile land/hover/amphibious/naval, `0` for static structures) and
+/// the catalog's effective `UnitType::speed_per_tick`.
+pub fn audit_speeds(roots: &BTreeMap<String, Value>, cat: &crate::skirmish::Catalog) -> Vec<SpeedAuditRow> {
+    use crate::sim::{SCALE, TICK_HZ};
+    use crate::skirmish::MotionKind;
+    let mut rows = Vec::new();
+    for (id, ut) in &cat.types {
+        let key = id.to_ascii_uppercase();
+        let Some(root) = roots.get(&key) else {
+            continue;
+        };
+        let cats: Vec<String> = root.get("Categories").map(Value::string_list).unwrap_or_default();
+        let has_cat = |c: &str| cats.iter().any(|x| x.eq_ignore_ascii_case(c));
+        let phys = root.get("Physics");
+        let air = root.get("Air");
+        let motion = phys.and_then(|p| p.get_str("MotionType")).unwrap_or("");
+        let is_air = motion == "RULEUMT_Air" || (has_cat("AIR") && !ut.role.is_structure());
+        let is_static =
+            has_cat("STRUCTURE") || motion == "RULEUMT_None" || (ut.role.is_structure() && !has_cat("MOBILE"));
+        let bp_speed = if is_static {
+            0.0
+        } else if is_air {
+            air.and_then(|a| a.get_f64("MaxAirspeed"))
+                .or_else(|| phys.and_then(|p| p.get_f64("MaxSpeed")))
+                .unwrap_or(0.0)
+                .max(0.0)
+        } else {
+            phys.and_then(|p| p.get_f64("MaxSpeed")).unwrap_or(0.0).max(0.0)
+        };
+        let expected_per_tick = ((bp_speed * SCALE as f64).round() as i64) / TICK_HZ as i64;
+        let effective_per_tick = ut.speed_per_tick;
+        let effective_speed = effective_per_tick as f64 * TICK_HZ as f64 / SCALE as f64;
+        let class = if is_static {
+            MotionKind::None
+        } else if is_air {
+            if ut.ext.transport.is_some() { MotionKind::Transport } else { MotionKind::Air }
+        } else {
+            match motion {
+                "RULEUMT_Hover" => MotionKind::Hover,
+                "RULEUMT_Water" | "RULEUMT_SurfacingSub" => MotionKind::Naval,
+                "RULEUMT_Amphibious" | "RULEUMT_AmphibiousFloating" => MotionKind::Amphibious,
+                _ => MotionKind::Land,
+            }
+        };
+        let mode = if is_static {
+            "static"
+        } else if is_air {
+            if ut.ext.transport.is_some() {
+                "transport"
+            } else if ut.motion.bomber {
+                "bomber"
+            } else if ut.motion.winged {
+                if ut.weapons.is_empty() { "scout" } else { "fighter" }
+            } else if ut.motion.circling_air {
+                "gunship"
+            } else {
+                "vtol"
+            }
+        } else {
+            class.label()
+        };
+        let accel = ut.motion.accel_per_tick as f64 * (TICK_HZ * TICK_HZ) as f64 / SCALE as f64;
+        let turn_deg_s = (ut.motion.turn_rate_mrad as f64 * TICK_HZ as f64 / 1000.0).to_degrees();
+        let bank_factor = ut.motion.bank_factor_milli as f64 / 1000.0;
+        let faction = FACTION_CATS.iter().position(|(_, c)| has_cat(c));
+        rows.push(SpeedAuditRow {
+            id: ut.id.clone(),
+            name: ut.name.clone(),
+            faction,
+            class,
+            blueprint_speed: bp_speed,
+            expected_per_tick,
+            effective_per_tick,
+            effective_speed,
+            accel,
+            turn_deg_s,
+            bank_factor,
+            mode,
+            mismatch: effective_per_tick != expected_per_tick,
+        });
+    }
+    rows.sort_by(|a, b| (a.class, &a.id).cmp(&(b.class, &b.id)));
+    rows
+}
+
+/// `farust roster --speeds [GAME_DIR] [--faction F] [--class C] [--mismatches] [--json]`:
+/// audits every catalog unit's effective speed against its blueprint across land, hover,
+/// amphibious, naval, air, transports, and static structures.
+pub fn cmd_roster_speeds(args: &[String]) -> Result<(), String> {
+    use crate::skirmish::{Catalog, MotionKind};
+    let mut game_dir = None;
+    let mut only_faction: Option<String> = None;
+    let mut only_class: Option<String> = None;
+    let mut only_mismatches = false;
+    let mut json = false;
+    let mut i = 2;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--speeds" => {}
+            "--faction" => {
+                only_faction = args.get(i + 1).map(|s| s.to_ascii_lowercase());
+                i += 1;
+            }
+            "--class" => {
+                only_class = args.get(i + 1).map(|s| s.to_ascii_lowercase());
+                i += 1;
+            }
+            "--mismatches" => only_mismatches = true,
+            "--json" => json = true,
+            a if !a.starts_with("--") => game_dir = Some(std::path::PathBuf::from(a)),
+            _ => {}
+        }
+        i += 1;
+    }
+    let game_dir = game_dir.unwrap_or_else(crate::scd::default_game_dir);
+    let mut roots = Catalog::read_blueprints(&game_dir)?;
+    let active_mods = crate::mods::active()?;
+    crate::mods::apply(&mut roots, &active_mods)?;
+    let cat = Catalog::from_roots(&game_dir, &roots)?;
+    let fsel: Option<usize> = match &only_faction {
+        Some(f) => Some(
+            FACTION_CATS
+                .iter()
+                .position(|(k, _)| k.starts_with(f.as_str()))
+                .ok_or_else(|| format!("unknown faction '{f}' (uef, cybran, aeon, seraphim)"))?,
+        ),
+        None => None,
+    };
+    let all_rows = audit_speeds(&roots, &cat);
+    let rows: Vec<&SpeedAuditRow> = all_rows
+        .iter()
+        .filter(|r| fsel.is_none() || r.faction == fsel)
+        .filter(|r| only_class.as_ref().is_none_or(|c| r.class.label().starts_with(c.as_str())))
+        .collect();
+    let mismatches: usize = rows.iter().filter(|r| r.mismatch).count();
+    let mobile_count = rows.iter().filter(|r| r.class != MotionKind::None).count();
+    let static_count = rows.len() - mobile_count;
+
+    if json {
+        let mut o = format!(
+            "{{\"total\":{},\"mobile\":{},\"static\":{},\"mismatches\":{},\"units\":[",
+            rows.len(),
+            mobile_count,
+            static_count,
+            mismatches
+        );
+        let items: Vec<String> = rows
+            .iter()
+            .filter(|r| !only_mismatches || r.mismatch)
+            .map(|r| {
+                format!(
+                    "{{\"id\":\"{}\",\"faction\":\"{}\",\"class\":\"{}\",\"mode\":\"{}\",\"blueprint\":{:.2},\"effective\":{:.2},\"accel\":{:.2},\"turn_deg_s\":{:.1},\"bank\":{:.2},\"mismatch\":{},\"name\":\"{}\"}}",
+                    r.id,
+                    r.faction.map(|f| FACTION_CATS[f].0).unwrap_or("-"),
+                    r.class.label(),
+                    r.mode,
+                    r.blueprint_speed,
+                    r.effective_speed,
+                    r.accel,
+                    r.turn_deg_s,
+                    r.bank_factor,
+                    r.mismatch,
+                    json_esc(&r.name),
+                )
+            })
+            .collect();
+        o.push_str(&items.join(","));
+        o.push_str("]}");
+        println!("{o}");
+        return Ok(());
+    }
+
+    println!(
+        "speed audit: {} catalog units ({} mobile, {} static) | mismatches: {}",
+        rows.len(),
+        mobile_count,
+        static_count,
+        mismatches
+    );
+    println!("  {:<12} {:>6} {:>16} {:>10}", "class", "units", "speed (m/s)", "mismatches");
+    for cls in [
+        MotionKind::Land,
+        MotionKind::Amphibious,
+        MotionKind::Hover,
+        MotionKind::Naval,
+        MotionKind::Air,
+        MotionKind::Transport,
+        MotionKind::None,
+    ] {
+        let group: Vec<&&SpeedAuditRow> = rows.iter().filter(|r| r.class == cls).collect();
+        if group.is_empty() {
+            continue;
+        }
+        let min_v = group.iter().map(|r| r.effective_speed).fold(f64::INFINITY, f64::min);
+        let max_v = group.iter().map(|r| r.effective_speed).fold(0.0f64, f64::max);
+        let mm = group.iter().filter(|r| r.mismatch).count();
+        println!("  {:<12} {:>6} {:>7.2}..{:<7.2} {:>10}", cls.label(), group.len(), min_v, max_v, mm);
+    }
+    println!(
+        "\n  {:<8} {:<10} {:>7} {:>7} {:>6} {:>7} {:>5} {:<9} NAME",
+        "ID", "CLASS", "BP", "EFF", "ACCEL", "TURN", "BANK", "MODE"
+    );
+    for r in &rows {
+        if only_mismatches && !r.mismatch {
+            continue;
+        }
+        if r.class == MotionKind::None && !r.mismatch && only_class.is_none() {
+            continue;
+        }
+        let flag = if r.mismatch { "  <<< MISMATCH" } else { "" };
+        println!(
+            "  {:<8} {:<10} {:>7.2} {:>7.2} {:>6.1} {:>6.0}° {:>5.1} {:<9} {}{flag}",
+            r.id,
+            r.class.label(),
+            r.blueprint_speed,
+            r.effective_speed,
+            r.accel,
+            r.turn_deg_s,
+            r.bank_factor,
+            r.mode,
+            r.name.chars().take(34).collect::<String>(),
+        );
+    }
+    Ok(())
+}
+
 pub fn cmd_roster(args: &[String]) -> Result<(), String> {
     use crate::skirmish::Catalog;
     if args.iter().any(|a| a == "--verify") {
@@ -692,6 +1032,9 @@ pub fn cmd_roster(args: &[String]) -> Result<(), String> {
     }
     if args.iter().any(|a| a == "--abilities") {
         return cmd_roster_abilities(args);
+    }
+    if args.iter().any(|a| a == "--speeds") {
+        return cmd_roster_speeds(args);
     }
     let mut game_dir = None;
     let mut only: Option<String> = None;
@@ -722,7 +1065,9 @@ pub fn cmd_roster(args: &[String]) -> Result<(), String> {
         None => None,
     };
     let legacy = |fi: usize, id: &str| {
-        cat.factions.get(fi).is_some_and(|f| f.commander == id) || cat.faction_can_build(fi, id) || cat.faction_can_produce(fi, id)
+        cat.factions.get(fi).is_some_and(|f| f.commander == id)
+            || cat.faction_can_build(fi, id)
+            || cat.faction_can_produce(fi, id)
     };
     let mut builders: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for (b, opts) in &r.options {
@@ -745,14 +1090,10 @@ pub fn cmd_roster(args: &[String]) -> Result<(), String> {
     let before_total: usize = before.iter().flatten().sum();
     let mods: Vec<String> = cat.mods.iter().map(ToString::to_string).collect();
     let in_sel = |f: Option<usize>| fsel.is_none() || f == fsel;
-    let excluded: Vec<&RosterEntry> = r
-        .entries
-        .values()
-        .filter(|e| matches!(e.status, Status::Excluded(_)) && in_sel(e.faction))
-        .collect();
-    let units: Vec<&RosterEntry> = fsel
-        .map(|fi| cat.faction_roster(fi).iter().filter_map(|t| r.entries.get(&t.id)).collect())
-        .unwrap_or_default();
+    let excluded: Vec<&RosterEntry> =
+        r.entries.values().filter(|e| matches!(e.status, Status::Excluded(_)) && in_sel(e.faction)).collect();
+    let units: Vec<&RosterEntry> =
+        fsel.map(|fi| cat.faction_roster(fi).iter().filter_map(|t| r.entries.get(&t.id)).collect()).unwrap_or_default();
 
     if json {
         let mut o = format!(
@@ -765,7 +1106,15 @@ pub fn cmd_roster(args: &[String]) -> Result<(), String> {
             .filter(|(fi, _)| in_sel(Some(*fi)))
             .map(|(fi, (k, _))| {
                 let tiers: Vec<String> = (0..4)
-                    .map(|t| format!("{{\"tier\":{},\"playable\":{},\"tree\":{},\"before\":{}}}", t + 1, cov[fi][t].0, cov[fi][t].1, before[fi][t]))
+                    .map(|t| {
+                        format!(
+                            "{{\"tier\":{},\"playable\":{},\"tree\":{},\"before\":{}}}",
+                            t + 1,
+                            cov[fi][t].0,
+                            cov[fi][t].1,
+                            before[fi][t]
+                        )
+                    })
                     .collect();
                 format!("\"{k}\":[{}]", tiers.join(","))
             })
@@ -928,13 +1277,15 @@ pub fn cmd_roster_verify(args: &[String]) -> Result<(), String> {
                 (a.0 - b.0).abs() + (a.1 - b.1).abs()
             })
             .unwrap_or(1);
-        let mut w = Skirmish::on_map(cat, &map, &[(0, fi), (far, other)], 1)?.with_options(crate::skirmish::GameOptions {
-            victory: crate::skirmish::VictoryCondition::Sandbox,
-            ..Default::default()
-        });
+        let mut w =
+            Skirmish::on_map(cat, &map, &[(0, fi), (far, other)], 1)?.with_options(crate::skirmish::GameOptions {
+                victory: crate::skirmish::VictoryCondition::Sandbox,
+                ..Default::default()
+            });
         let start = w.armies()[0].start;
         // Candidate land / water spots on a lattice around the start, nearest first.
-        let (mut land, mut water): (Vec<(i64, i64)>, Vec<(i64, i64)>) = (Vec::new(), Vec::new());
+        let mut land: Vec<(i64, i64)> = Vec::new();
+        let mut water: Vec<(i64, i64)> = Vec::new();
         let step = 26 * SCALE;
         for ring in 1..40i64 {
             for dx in -ring..=ring {
@@ -943,7 +1294,11 @@ pub fn cmd_roster_verify(args: &[String]) -> Result<(), String> {
                         continue;
                     }
                     let p = (start.0 + dx * step, start.1 + dy * step);
-                    if p.0 < 20 * SCALE || p.1 < 20 * SCALE || p.0 > map.size.0 - 20 * SCALE || p.1 > map.size.1 - 20 * SCALE {
+                    if p.0 < 20 * SCALE
+                        || p.1 < 20 * SCALE
+                        || p.0 > map.size.0 - 20 * SCALE
+                        || p.1 > map.size.1 - 20 * SCALE
+                    {
                         continue;
                     }
                     let g = &map.grid;
@@ -975,7 +1330,7 @@ pub fn cmd_roster_verify(args: &[String]) -> Result<(), String> {
             note: &'static str,
         }
         let mut jobs: Vec<Job> = Vec::new();
-        let mut reserved: Vec<((i64, i64), i64)> = Vec::new();
+        let mut reserved: Vec<crate::skirmish::RectBox> = Vec::new();
         let playable: Vec<String> = r.playable.get(ri).map(|s| s.iter().cloned().collect()).unwrap_or_default();
         for x in &playable {
             if *x == f.commander {
@@ -998,7 +1353,8 @@ pub fn cmd_roster_verify(args: &[String]) -> Result<(), String> {
             };
             let tgt = base.get(x);
             let btype = base.get(b);
-            let needs_water = tgt.is_some_and(|t| t.ext.water_only || (t.domain == NavDomain::Naval && o.kind == BuildKind::Build))
+            let needs_water = tgt
+                .is_some_and(|t| t.ext.water_only || (t.domain == NavDomain::Naval && o.kind == BuildKind::Build))
                 || btype.is_some_and(|t| t.ext.water_only || t.role == Role::NavalFactory);
             let tgt_role = tgt.map(|t| t.role);
             let spot = if o.kind == BuildKind::Upgrade && matches!(btype.map(|t| t.role), Some(Role::Extractor)) {
@@ -1015,11 +1371,23 @@ pub fn cmd_roster_verify(args: &[String]) -> Result<(), String> {
                 land.pop()
             };
             let Some(p) = spot else {
-                jobs.push(Job { target: x.clone(), builder: 0, kind: o.kind, accepted: false, note: "no free spot on this map" });
+                jobs.push(Job {
+                    target: x.clone(),
+                    builder: 0,
+                    kind: o.kind,
+                    accepted: false,
+                    note: "no free spot on this map",
+                });
                 continue;
             };
             let Some(bid) = w.spawn_unit(0, b, p) else {
-                jobs.push(Job { target: x.clone(), builder: 0, kind: o.kind, accepted: false, note: "builder spawn failed" });
+                jobs.push(Job {
+                    target: x.clone(),
+                    builder: 0,
+                    kind: o.kind,
+                    accepted: false,
+                    note: "builder spawn failed",
+                });
                 continue;
             };
             let cmd = match o.kind {
@@ -1027,25 +1395,24 @@ pub fn cmd_roster_verify(args: &[String]) -> Result<(), String> {
                     let (tx, ty) = match tgt_role {
                         Some(Role::Extractor) | Some(Role::Hydro) => (p.0 - 3 * SCALE, p.1),
                         _ => {
-                            // First free site on a small spiral around the builder that no
-                            // other queued job reserved.
-                            let r = tgt.map(|t| t.radius).unwrap_or(SCALE);
-                            let mut site = (p.0, p.1 + 10 * SCALE);
-                            'search: for ring in 0..8i64 {
+                            // First free grid-snapped box on a small spiral around the
+                            // builder that no other queued job reserved.
+                            let half = tgt.map(crate::skirmish::UnitType::box_half).unwrap_or((SCALE, SCALE));
+                            let mut site =
+                                tgt.map(|t| t.snap_pos(p.0, p.1 + 10 * SCALE)).unwrap_or((p.0, p.1 + 10 * SCALE));
+                            'search: for ring in 0..12i64 {
                                 for (dx, dy) in [(0, 1), (1, 0), (0, -1), (-1, 0), (1, 1), (-1, -1), (1, -1), (-1, 1)] {
-                                    let c = (p.0 + dx * (6 + 4 * ring) * SCALE, p.1 + dy * (6 + 4 * ring) * SCALE);
-                                    let clear = reserved.iter().all(|&(q, qr): &((i64, i64), i64)| {
-                                        let d = (r + qr + 2 * SCALE) as i128;
-                                        let (ex, ey) = ((q.0 - c.0) as i128, (q.1 - c.1) as i128);
-                                        ex * ex + ey * ey >= d * d
-                                    });
+                                    let raw = (p.0 + dx * (6 + 4 * ring) * SCALE, p.1 + dy * (6 + 4 * ring) * SCALE);
+                                    let c = tgt.map(|t| t.snap_pos(raw.0, raw.1)).unwrap_or(raw);
+                                    let cb = crate::skirmish::RectBox::from_center(c.0, c.1, half);
+                                    let clear = reserved.iter().all(|rb| !rb.overlaps(&cb));
                                     if clear && w.site_is_free(x, c.0, c.1) {
                                         site = c;
                                         break 'search;
                                     }
                                 }
                             }
-                            reserved.push((site, r));
+                            reserved.push(crate::skirmish::RectBox::from_center(site.0, site.1, half));
                             site
                         }
                     };
@@ -1056,10 +1423,17 @@ pub fn cmd_roster_verify(args: &[String]) -> Result<(), String> {
             };
             let accepted = w.apply_command_direct(0, cmd);
             if accepted && (o.tier >= 4 || (o.tier >= 3 && o.kind == BuildKind::Build)) {
-                let helpers: Vec<UnitId> = (0..8).filter_map(|k| w.spawn_unit(0, b, (p.0 + (k - 4) * 2 * SCALE, p.1 - 6 * SCALE))).collect();
+                let helpers: Vec<UnitId> =
+                    (0..8).filter_map(|k| w.spawn_unit(0, b, (p.0 + (k - 4) * 2 * SCALE, p.1 - 6 * SCALE))).collect();
                 w.apply_command_direct(0, Command::Assist { units: helpers, target: bid, queue: false });
             }
-            jobs.push(Job { target: x.clone(), builder: bid, kind: o.kind, accepted, note: if accepted { "" } else { "command rejected" } });
+            jobs.push(Job {
+                target: x.clone(),
+                builder: bid,
+                kind: o.kind,
+                accepted,
+                note: if accepted { "" } else { "command rejected" },
+            });
         }
         let initial: std::collections::BTreeSet<UnitId> = w.units().map(|u| u.id).collect();
         let done_of = |w: &Skirmish, j: &Job| -> bool {
@@ -1181,7 +1555,9 @@ mod tests {
         assert_eq!(st("TSC0001"), Status::NotInTree);
 
         let fac = r.options_of("TSB0101");
-        assert!(fac.iter().any(|o| o.id == "TSL0105" && o.kind == BuildKind::Produce && o.group == BuildGroup::Engineer));
+        assert!(
+            fac.iter().any(|o| o.id == "TSL0105" && o.kind == BuildKind::Produce && o.group == BuildGroup::Engineer)
+        );
         assert!(fac.iter().any(|o| o.id == "TSB0201" && o.kind == BuildKind::Upgrade && o.tier == 2));
         assert!(!fac.iter().any(|o| o.id == "TSL0202"), "T2 unit needs the T2 factory");
         assert!(r.can("TSB0201", "TSL0202", BuildKind::Produce));
@@ -1202,5 +1578,89 @@ mod tests {
         let r = derive(&synthetic(), &fixed);
         assert_eq!(r.entries["TSB5101"].status, Status::Playable);
         assert_eq!(r.entries["TSB5101"].role, Some(Role::MassStorage));
+    }
+
+    #[test]
+    fn speed_audit_passes_for_all_motion_classes_and_flags_mismatches() {
+        use crate::skirmish::{Catalog, MotionKind, UnitType};
+        let specs: [(&str, Role, &str, MotionKind, f64); 8] = [
+            (
+                "T_LAND",
+                Role::Mobile,
+                "UnitBlueprint { Categories = {'UEF','MOBILE','LAND'}, Physics = { MaxSpeed = 3.4, MaxAcceleration = 3.4, TurnRate = 90, MotionType = 'RULEUMT_Land' } }",
+                MotionKind::Land,
+                3.4,
+            ),
+            (
+                "T_HOVER",
+                Role::Mobile,
+                "UnitBlueprint { Categories = {'AEON','MOBILE','LAND','HOVER'}, Physics = { MaxSpeed = 5.0, MaxAcceleration = 5.0, TurnRate = 90, MotionType = 'RULEUMT_Hover' } }",
+                MotionKind::Hover,
+                5.0,
+            ),
+            (
+                "T_AMPHIB",
+                Role::Commander,
+                "UnitBlueprint { Categories = {'UEF','MOBILE','LAND','COMMAND'}, Physics = { MaxSpeed = 1.7, MaxAcceleration = 1.7, TurnRate = 90, MotionType = 'RULEUMT_Amphibious' } }",
+                MotionKind::Amphibious,
+                1.7,
+            ),
+            (
+                "T_NAVAL",
+                Role::Mobile,
+                "UnitBlueprint { Categories = {'UEF','MOBILE','NAVAL'}, Physics = { MaxSpeed = 6.0, MaxAcceleration = 6.0, TurnRate = 60, MotionType = 'RULEUMT_Water' } }",
+                MotionKind::Naval,
+                6.0,
+            ),
+            (
+                "T_SONAR",
+                Role::Radar,
+                "UnitBlueprint { Categories = {'AEON','MOBILE','SONAR','MOBILESONAR'}, Physics = { MaxSpeed = 4.5, MaxAcceleration = 4.5, TurnRate = 60, MotionType = 'RULEUMT_Water' } }",
+                MotionKind::Naval,
+                4.5,
+            ),
+            (
+                "T_AIR",
+                Role::Mobile,
+                "UnitBlueprint { Categories = {'UEF','MOBILE','AIR','ANTIAIR'}, Physics = { MaxSpeed = 0.5, MotionType = 'RULEUMT_Air' }, Air = { MaxAirspeed = 15, MinAirspeed = 10, TurnSpeed = 1.5, BankFactor = 2, Winged = true } }",
+                MotionKind::Air,
+                15.0,
+            ),
+            (
+                "T_TRANS",
+                Role::Mobile,
+                "UnitBlueprint { Categories = {'UEF','MOBILE','AIR','TRANSPORTATION'}, Physics = { MaxSpeed = 0.5, MotionType = 'RULEUMT_Air' }, Transport = { TransportClass = 10 }, Air = { MaxAirspeed = 10, BankFactor = 0.1 } }",
+                MotionKind::Transport,
+                10.0,
+            ),
+            (
+                "T_STRUCT",
+                Role::Factory,
+                "UnitBlueprint { Categories = {'UEF','STRUCTURE','FACTORY'}, Physics = { MotionType = 'RULEUMT_None' } }",
+                MotionKind::None,
+                0.0,
+            ),
+        ];
+        let mut roots = BTreeMap::new();
+        let mut cat = Catalog::default();
+        for (id, role, src, _, _) in specs {
+            let root = parse_blueprint(src).unwrap();
+            let ut = UnitType::from_blueprint(id, role, &root);
+            roots.insert(id.to_string(), root);
+            cat.types.insert(id.to_string(), ut);
+        }
+        let rows = audit_speeds(&roots, &cat);
+        assert_eq!(rows.len(), specs.len());
+        assert_eq!(rows.iter().filter(|r| r.mismatch).count(), 0, "no mismatches: {rows:?}");
+        for (id, _, _, want_cls, want_speed) in specs {
+            let row = rows.iter().find(|r| r.id == id).unwrap();
+            assert_eq!(row.class, want_cls, "{id}");
+            assert!((row.effective_speed - want_speed).abs() < 1e-6, "{id}: {}", row.effective_speed);
+        }
+        // Inject a broken placeholder speed on the aircraft and verify the audit flags it.
+        cat.types.get_mut("T_AIR").unwrap().speed_per_tick = 50;
+        let bad = audit_speeds(&roots, &cat);
+        let flagged: Vec<&str> = bad.iter().filter(|r| r.mismatch).map(|r| r.id.as_str()).collect();
+        assert_eq!(flagged, vec!["T_AIR"]);
     }
 }

@@ -69,10 +69,7 @@ impl CardGroup {
             CardGroup::Air => ("air", "Air Units", "Filter aircraft and transports."),
             CardGroup::Naval => ("naval", "Naval Units", "Filter naval vessels."),
         };
-        (
-            crate::loc::tr(&format!("group.{key}.title"), fb_t),
-            crate::loc::tr(&format!("group.{key}.desc"), fb_d),
-        )
+        (crate::loc::tr(&format!("group.{key}.title"), fb_t), crate::loc::tr(&format!("group.{key}.desc"), fb_d))
     }
 }
 
@@ -104,7 +101,9 @@ pub fn structure_group(t: &UnitType) -> CardGroup {
         Role::Shield => CardGroup::Shields,
         Role::MissileSilo | Role::MissileDefense => CardGroup::Missiles,
         _ if t.intercept_radius > 0 || t.missile_range > 0 => CardGroup::Missiles,
-        _ if t.radar_radius > 0 || t.ext.intel.omni_radius > 0 || t.ext.intel.stealth_field_radius > 0 => CardGroup::Intel,
+        _ if t.radar_radius > 0 || t.ext.intel.omni_radius > 0 || t.ext.intel.stealth_field_radius > 0 => {
+            CardGroup::Intel
+        }
         _ if t.shield_max_hp > 0 => CardGroup::Shields,
         _ => CardGroup::Defense,
     }
@@ -146,12 +145,7 @@ fn sort_items(cat: &Catalog, items: &mut [CardItem]) {
         let ta = cat.get(&a.unit_type);
         let tb = cat.get(&b.unit_type);
         let key = |t: Option<&UnitType>, it: &CardItem| {
-            (
-                it.group,
-                it.tier,
-                t.map(|t| t.role.code()).unwrap_or(u8::MAX),
-                t.map(|t| t.cost_mass).unwrap_or(i64::MAX),
-            )
+            (it.group, it.tier, t.map(|t| t.role.code()).unwrap_or(u8::MAX), t.map(|t| t.cost_mass).unwrap_or(i64::MAX))
         };
         key(ta, a).cmp(&key(tb, b)).then_with(|| a.unit_type.cmp(&b.unit_type))
     });
@@ -201,10 +195,19 @@ pub fn construction_options_for_units(
     faction: usize,
     builders: &[&crate::skirmish::Unit],
 ) -> Vec<CardItem> {
+    // Deduplicate builders by capability signature so selecting hundreds/thousands of identical
+    // engineers checks each blueprint against 1 signature instead of N units.
+    let mut unique: Vec<&crate::skirmish::Unit> = Vec::with_capacity(builders.len().min(8));
+    for &b in builders {
+        let bt = builder_tier(b);
+        if !unique.iter().any(|u| u.type_id == b.type_id && u.role == b.role && builder_tier(u) == bt) {
+            unique.push(b);
+        }
+    }
     let mut out: Vec<CardItem> = cat
         .types
         .values()
-        .filter(|t| builders.iter().any(|b| unit_can_build(cat, faction, b, t)))
+        .filter(|t| unique.iter().any(|b| unit_can_build(cat, faction, b, t)))
         .map(|t| CardItem { unit_type: t.id.clone(), tier: t.tier.clamp(1, 4), group: structure_group(t) })
         .collect();
     sort_items(cat, &mut out);
@@ -232,10 +235,16 @@ pub fn production_options_for_units(
     faction: usize,
     factories: &[&crate::skirmish::Unit],
 ) -> Vec<CardItem> {
+    let mut unique: Vec<&crate::skirmish::Unit> = Vec::with_capacity(factories.len().min(8));
+    for &f in factories {
+        if !unique.iter().any(|u| u.type_id == f.type_id && u.role == f.role && u.tier == f.tier) {
+            unique.push(f);
+        }
+    }
     let mut out: Vec<CardItem> = cat
         .types
         .values()
-        .filter(|t| factories.iter().any(|f| unit_can_produce(cat, faction, f, t)))
+        .filter(|t| unique.iter().any(|f| unit_can_produce(cat, faction, f, t)))
         .map(|t| CardItem { unit_type: t.id.clone(), tier: t.tier.clamp(1, 4), group: production_group(t) })
         .collect();
     sort_items(cat, &mut out);
@@ -261,12 +270,27 @@ pub struct CardModel {
 
 impl CardModel {
     pub fn empty() -> Self {
-        Self { source: None, tab_counts: [0; 4], tab: 1, groups: Vec::new(), group: None, items: Vec::new(), page: 0, pages: 1 }
+        Self {
+            source: None,
+            tab_counts: [0; 4],
+            tab: 1,
+            groups: Vec::new(),
+            group: None,
+            items: Vec::new(),
+            page: 0,
+            pages: 1,
+        }
     }
 
     /// Builds the visible card from all entries and the requested tab / group / page; an
     /// empty requested tab falls back to the first non-empty one, a missing group to "all".
-    pub fn build(all: Vec<CardItem>, source: CardSource, req_tab: u8, req_group: Option<CardGroup>, req_page: usize) -> Self {
+    pub fn build(
+        all: Vec<CardItem>,
+        source: CardSource,
+        req_tab: u8,
+        req_group: Option<CardGroup>,
+        req_page: usize,
+    ) -> Self {
         let mut tab_counts = [0usize; 4];
         for it in &all {
             tab_counts[(it.tier.clamp(1, 4) - 1) as usize] += 1;
@@ -326,10 +350,7 @@ pub fn item_tooltip(cat: &Catalog, unit_type: &str, build_rate: i64) -> Vec<Stri
         _ => role_name,
     };
     let tier = if t.tier >= 4 { "EXP".to_string() } else { format!("T{}", t.tier.max(1)) };
-    let mut out = vec![
-        format!("{display} ({tier})"),
-        format!("{}  {:?}", t.id, t.role),
-    ];
+    let mut out = vec![format!("{display} ({tier})"), format!("{}  {:?}", t.id, t.role)];
     let l_mass = crate::loc::tr("tt.mass", "Mass");
     let l_energy = crate::loc::tr("tt.energy", "Energy");
     let l_time = crate::loc::tr("tt.time", "Time");
@@ -342,7 +363,7 @@ pub fn item_tooltip(cat: &Catalog, unit_type: &str, build_rate: i64) -> Vec<Stri
     let dps: f64 = t
         .weapons
         .iter()
-        .map(|w| (w.damage as f64 / SCALE as f64) * TICK_HZ as f64 / w.reset.max(1) as f64)
+        .map(|w| (w.damage * w.burst.shots()) as f64 / SCALE as f64 * TICK_HZ as f64 / w.reset.max(1) as f64)
         .sum();
     let l_hp = crate::loc::tr("tt.hp", "HP");
     if dps > 0.0 {
@@ -383,10 +404,119 @@ pub fn item_tooltip(cat: &Catalog, unit_type: &str, build_rate: i64) -> Vec<Stri
     if !extra.is_empty() {
         out.push(extra.join("  "));
     }
-    if let Some(desc) = crate::loc::unit_description(&t.id) {
+    // Phase 124: faction-layer lines (root reach, biomass, spore cloud, mutation branches).
+    let l = &t.ext.layer;
+    let m = |v: i64| v / SCALE;
+    let mut lay = Vec::new();
+    if l.root_reach > 0 {
+        lay.push(format!("{} {} m", crate::loc::tr("tt.root_reach", "Root reach"), m(l.root_reach)));
+    }
+    if l.biomass_radius > 0 {
+        lay.push(format!("{} {} m", crate::loc::tr("tt.biomass", "Biomass"), m(l.biomass_radius)));
+    }
+    if l.spore_radius > 0 {
+        lay.push(format!("{} {} m", crate::loc::tr("tt.spore_cloud", "Spore cloud"), m(l.spore_radius)));
+    }
+    if !lay.is_empty() {
+        out.push(lay.join("  "));
+    }
+    out.extend(field_tooltip_lines(&l.field));
+    if let Some(mu) = &l.mutation {
+        let names: Vec<String> =
+            mu.branches.iter().map(|b| cat.get(b).map(|bt| bt.name.clone()).unwrap_or_else(|| b.clone())).collect();
+        out.push(format!("{} {}", crate::loc::tr("tt.mutates", "Mutates:"), names.join(" / ")));
+    }
+    // Phase 125: salvage, deployable and modular hardpoint lines.
+    let sv = &t.ext.salv;
+    let mut sv_line = Vec::new();
+    if sv.hold_cap > 0 {
+        sv_line.push(format!("{} {}", crate::loc::tr("tt.hold", "Hold"), m(sv.hold_cap)));
+    }
+    if sv.reclaim_mult_pct > 100 {
+        sv_line.push(format!("{} {}%", crate::loc::tr("tt.reclaim_rate", "Reclaim"), sv.reclaim_mult_pct));
+    }
+    if sv.delivery_bonus_pct > 0 {
+        sv_line.push(format!("{} +{}%", crate::loc::tr("tt.delivery_bonus", "Refinery"), sv.delivery_bonus_pct));
+    }
+    if sv.service_radius > 0 {
+        sv_line.push(format!("{} {} m", crate::loc::tr("tt.service_radius", "Depot"), m(sv.service_radius)));
+    }
+    if let Some(d) = &sv.deploy {
+        sv_line.push(format!(
+            "{} {:.1} s",
+            crate::loc::tr("tt.deploy", "Deploy"),
+            d.ticks as f32 / crate::sim::TICK_HZ as f32
+        ));
+    }
+    if !sv_line.is_empty() {
+        out.push(sv_line.join("  "));
+    }
+    if let Some(hp) = &sv.hardpoints {
+        let names: Vec<&str> = hp.options.iter().map(|o| o.name.as_str()).collect();
+        out.push(format!("{} {}", crate::loc::tr("tt.hardpoints", "Hardpoints:"), names.join(" / ")));
+    }
+    if sv.rebuild.is_some() {
+        out.push(crate::loc::tr("tt.scrapyard", "Scrapyard: auto-reclaims & rebuilds T1/T2 wrecks"));
+    }
+    if let Some(help) = &t.ext.help {
+        for line in crate::loc::word_wrap(&crate::loc::unit_help(&t.id, help), 48).into_iter().take(4) {
+            out.push(line);
+        }
+    } else if let Some(desc) = crate::loc::unit_description(&t.id) {
         for line in crate::loc::word_wrap(&desc, 48).into_iter().take(4) {
             out.push(line);
         }
+    }
+    out
+}
+
+/// Phase 126: control-field tooltip lines (field / supply, drone needs, gate, well, tether).
+fn field_tooltip_lines(f: &crate::skirmish::fields::FieldUnitSpec) -> Vec<String> {
+    let tr = crate::loc::tr;
+    let m = |v: i64| v / SCALE;
+    let mut out = Vec::new();
+    let mut a = Vec::new();
+    if f.field_radius > 0 {
+        a.push(format!("{} {} m", tr("tt.field", "Control field"), m(f.field_radius)));
+    }
+    if f.field_supply > 0 {
+        a.push(format!("{} {}", tr("tt.supply", "Drone supply"), f.field_supply));
+    }
+    if f.relay_extend > 0 {
+        a.push(format!("{} +{} m", tr("tt.relay", "Field relay"), m(f.relay_extend)));
+    }
+    if !a.is_empty() {
+        out.push(a.join("  "));
+    }
+    if f.needs_field {
+        let what = if f.supply_cost > 0 {
+            format!(
+                "{} ({} {})",
+                tr("tt.needs_field", "Needs a control field"),
+                tr("tt.supply_cost", "supply"),
+                f.supply_cost
+            )
+        } else {
+            tr("tt.needs_field", "Needs a control field")
+        };
+        out.push(what);
+    } else if f.field_build {
+        out.push(tr("tt.field_build", "Placed inside a control field"));
+    }
+    if f.phase_gate {
+        out.push(tr("tt.phase_gate", "Phase Gate: teleports units within its network"));
+    }
+    if let Some((e, ms)) = f.lattice_well {
+        let per_s = |v: i64| v * crate::sim::TICK_HZ as i64 / SCALE;
+        out.push(format!(
+            "{} {} E/s -> {:.1} M/s",
+            tr("tt.well", "Lattice Well:"),
+            per_s(e),
+            (ms * crate::sim::TICK_HZ as i64) as f64 / SCALE as f64
+        ));
+    }
+    if let Some((r, _)) = f.tether {
+        out.push(format!("{} {} m", tr("tt.tether", "Network tether"), m(r)));
     }
     out
 }
@@ -405,7 +535,10 @@ pub struct QueueEntry {
 
 /// Groups a factory queue into runs; the in-progress job (if any) leads and absorbs a
 /// following run of the same type.
-pub fn queue_entries<'a>(active: Option<(&str, i64)>, production: impl IntoIterator<Item = &'a String>) -> Vec<QueueEntry> {
+pub fn queue_entries<'a>(
+    active: Option<(&str, i64)>,
+    production: impl IntoIterator<Item = &'a String>,
+) -> Vec<QueueEntry> {
     let mut out: Vec<QueueEntry> = Vec::new();
     if let Some((t, p)) = active {
         out.push(QueueEntry { unit_type: t.to_string(), count: 1, progress: Some(p.clamp(0, 1000)) });
@@ -441,21 +574,17 @@ pub struct EnhRow {
     pub state: EnhState,
 }
 
+/// Phase 100: display order of an enhancement slot (left arm, right arm, back, other).
+pub fn slot_order(slot: &str) -> u8 {
+    slot_rank(slot)
+}
+
 fn slot_rank(slot: &str) -> u8 {
     match slot.to_ascii_uppercase().as_str() {
         "LCH" => 0,
         "RCH" => 1,
         "BACK" => 2,
         _ => 3,
-    }
-}
-
-pub fn slot_label(slot: &str) -> &'static str {
-    match slot_rank(slot) {
-        0 => "LEFT ARM",
-        1 => "RIGHT ARM",
-        2 => "BACK",
-        _ => "OTHER",
     }
 }
 
@@ -470,7 +599,11 @@ pub fn localized_slot_label(slot: &str) -> String {
 
 /// Enhancement rows (removals excluded), ordered by slot (LCH, RCH, Back, …), then by
 /// prerequisite depth, then name.
-pub fn enhancement_rows(specs: &[EnhancementSpec], installed: &[(String, String)], active: Option<(&str, i64)>) -> Vec<EnhRow> {
+pub fn enhancement_rows(
+    specs: &[EnhancementSpec],
+    installed: &[(String, String)],
+    active: Option<(&str, i64)>,
+) -> Vec<EnhRow> {
     let prereq = |n: &str| specs.iter().find(|s| s.name == n).and_then(|s| s.prerequisite.clone());
     let depth = |n: &str| {
         let mut d = 0;
@@ -502,7 +635,7 @@ pub fn enhancement_rows(specs: &[EnhancementSpec], installed: &[(String, String)
             let state = if let Some((an, p)) = active.filter(|(an, _)| *an == s.name) {
                 let _ = an;
                 EnhState::InProgress(p.clamp(0, 1000))
-            } else if chain.iter().any(|n| *n == s.name) {
+            } else if chain.contains(&s.name) {
                 EnhState::Installed
             } else {
                 match (cur, s.prerequisite.as_deref()) {
@@ -567,6 +700,23 @@ pub enum OrderKind {
     PauseBuild,
     /// Phase 36: ferry route (click pick-up, then drop-off).
     Ferry,
+    /// Phase 89: charge the teleporter, then warp to the clicked point.
+    Teleport,
+    /// Phase 124: mutate fully charged units into their offensive (A) / defensive (B) branch.
+    MutateA,
+    MutateB,
+    /// Phase 126: send units through the Phase Gates (click near the destination gate).
+    Gate,
+    /// Phase 126: tether a Conduit to a friendly node (click the node).
+    Tether,
+    /// Phase 125: deploy / anchor (or fold / unanchor) crawlers, tripods, reactor trucks, radar masts.
+    Deploy,
+    /// Phase 125: swap modular weapon hardpoint option 0 / 1 / 2 at a Field Depot or Crawler.
+    Hardpoint0,
+    Hardpoint1,
+    Hardpoint2,
+    /// Phase 125: scrap own unit on the spot into a reclaimable wreck (60 % mass).
+    Scrap,
 }
 
 impl OrderKind {
@@ -594,6 +744,16 @@ impl OrderKind {
             OrderKind::FireState => "FIRE",
             OrderKind::PauseBuild => "HOLD BLD",
             OrderKind::Ferry => "FERRY",
+            OrderKind::Teleport => "TELEPORT",
+            OrderKind::MutateA => "MUTATE A",
+            OrderKind::MutateB => "MUTATE B",
+            OrderKind::Gate => "GATE",
+            OrderKind::Tether => "TETHER",
+            OrderKind::Deploy => "DEPLOY",
+            OrderKind::Hardpoint0 => "HP 1",
+            OrderKind::Hardpoint1 => "HP 2",
+            OrderKind::Hardpoint2 => "HP 3",
+            OrderKind::Scrap => "SCRAP",
         }
     }
 
@@ -622,6 +782,16 @@ impl OrderKind {
             OrderKind::FireState => "fire_state",
             OrderKind::PauseBuild => "pause_construction",
             OrderKind::Ferry => "ferry",
+            OrderKind::Teleport => "teleport",
+            OrderKind::MutateA => "mutate_a",
+            OrderKind::MutateB => "mutate_b",
+            OrderKind::Gate => "gate_transit",
+            OrderKind::Tether => "tether_node",
+            OrderKind::Deploy => "deploy",
+            OrderKind::Hardpoint0 => "hardpoint_0",
+            OrderKind::Hardpoint1 => "hardpoint_1",
+            OrderKind::Hardpoint2 => "hardpoint_2",
+            OrderKind::Scrap => "scrap",
         }
     }
 
@@ -630,7 +800,9 @@ impl OrderKind {
         crate::loc::order_tooltip(self.tooltip_id(), self.label(), "")
     }
 
-    /// Compact localized label for the 66px orders-panel button.
+    /// Compact localized label (Phase 142: orders are icon tiles, so this
+    /// now serves tooltips/fallback text rather than the tile itself).
+    #[allow(dead_code)]
     pub fn short_label(self) -> String {
         let key = format!("order.{}.short", self.tooltip_id());
         let short = crate::loc::tr(&key, "");
@@ -665,6 +837,9 @@ impl OrderKind {
                 | OrderKind::LaunchMissile
                 | OrderKind::AttackGround
                 | OrderKind::Ferry
+                | OrderKind::Teleport
+                | OrderKind::Gate
+                | OrderKind::Tether
         )
     }
 
@@ -690,16 +865,39 @@ impl OrderKind {
             OrderKind::Fog => A::ToggleFog,
             OrderKind::Ai => A::ToggleAi,
             OrderKind::IdleEngineer => A::IdleEngineer,
-            OrderKind::AttackGround | OrderKind::FireState | OrderKind::PauseBuild | OrderKind::Ferry => return None,
+            OrderKind::AttackGround
+            | OrderKind::FireState
+            | OrderKind::PauseBuild
+            | OrderKind::Ferry
+            | OrderKind::Teleport
+            | OrderKind::MutateA
+            | OrderKind::MutateB
+            | OrderKind::Deploy
+            | OrderKind::Hardpoint0
+            | OrderKind::Hardpoint1
+            | OrderKind::Hardpoint2
+            | OrderKind::Scrap
+            | OrderKind::Gate
+            | OrderKind::Tether => return None,
         })
     }
 
     pub fn rgb(self) -> [f32; 3] {
         match self {
-            OrderKind::Attack | OrderKind::Overcharge | OrderKind::LaunchMissile | OrderKind::AttackGround => [1.0, 0.35, 0.28],
-            OrderKind::Move | OrderKind::Patrol | OrderKind::Load | OrderKind::Unload | OrderKind::Ferry => [0.40, 0.85, 1.0],
+            OrderKind::Attack | OrderKind::Overcharge | OrderKind::LaunchMissile | OrderKind::AttackGround => {
+                [1.0, 0.35, 0.28]
+            }
+            OrderKind::Move | OrderKind::Patrol | OrderKind::Load | OrderKind::Unload | OrderKind::Ferry => {
+                [0.40, 0.85, 1.0]
+            }
             OrderKind::Assist | OrderKind::Guard | OrderKind::Repair => [0.45, 1.0, 0.55],
             OrderKind::Reclaim => [1.0, 0.85, 0.35],
+            OrderKind::Teleport | OrderKind::Gate | OrderKind::Tether => [0.72, 0.50, 1.0],
+            OrderKind::MutateA | OrderKind::MutateB => [1.0, 0.82, 0.25],
+            OrderKind::Deploy | OrderKind::Hardpoint0 | OrderKind::Hardpoint1 | OrderKind::Hardpoint2 => {
+                [0.95, 0.62, 0.20]
+            }
+            OrderKind::Scrap => [0.95, 0.40, 0.25],
             _ => [0.9, 0.92, 0.96],
         }
     }
@@ -723,7 +921,8 @@ impl Bookmarks {
     pub fn save(&mut self, slot: usize, cam: &OrbitCamera) -> bool {
         match self.slots.get_mut(slot) {
             Some(s) => {
-                *s = Some(CameraBookmark { target: cam.target, yaw: cam.yaw, pitch: cam.pitch, distance: cam.distance });
+                *s =
+                    Some(CameraBookmark { target: cam.target, yaw: cam.yaw, pitch: cam.pitch, distance: cam.distance });
                 true
             }
             None => false,
@@ -756,8 +955,20 @@ pub fn edge_scroll_dir(x: f32, y: f32, w: f32, h: f32, margin: f32) -> (f32, f32
     if x < 0.0 || y < 0.0 || x >= w || y >= h {
         return (0.0, 0.0);
     }
-    let dx = if x <= margin { -1.0 } else if x >= w - 1.0 - margin { 1.0 } else { 0.0 };
-    let dy = if y <= margin { 1.0 } else if y >= h - 1.0 - margin { -1.0 } else { 0.0 };
+    let dx = if x <= margin {
+        -1.0
+    } else if x >= w - 1.0 - margin {
+        1.0
+    } else {
+        0.0
+    };
+    let dy = if y <= margin {
+        1.0
+    } else if y >= h - 1.0 - margin {
+        -1.0
+    } else {
+        0.0
+    };
     (dx, dy)
 }
 
@@ -794,9 +1005,7 @@ pub fn load_icon_atlas(game_dir: &Path, ids: &[String]) -> Option<(RgbaImage, Ve
     let scd = crate::scd::gamedata_dir(game_dir).join("textures.scd");
     let files = crate::scd::read_scd_matching(&scd, |name| {
         let l = name.to_ascii_lowercase();
-        l.strip_prefix(prefix)
-            .and_then(|r| r.strip_suffix("_icon.dds"))
-            .is_some_and(|id| wanted.contains(id))
+        l.strip_prefix(prefix).and_then(|r| r.strip_suffix("_icon.dds")).is_some_and(|id| wanted.contains(id))
     })
     .ok()?;
     let mut decoded: HashMap<String, RgbaImage> = HashMap::with_capacity(files.len());
@@ -849,6 +1058,743 @@ pub fn set_atlas_ids(ids: Option<Vec<String>>) {
     }
 }
 
+/// Phase 142: procedural fallback shown whenever the FA icon atlas has no
+/// icon for a unit (content factions, or no install at all). Derived from
+/// the Phase 141 strategic-icon classification, so the tile speaks the same
+/// symbol language: domain/role monogram plus tech pips. Never blank.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FallbackIcon {
+    /// Two-letter role monogram drawn on the tile.
+    pub monogram: &'static str,
+    /// Tech tier pips (0 = none, commanders/experimentals).
+    pub tier: u8,
+    /// Tile tint (domain colour, presentation only).
+    pub tint: [f32; 4],
+}
+
+/// Phase 142: fallback icon for any catalog unit (always `Some` for a known
+/// unit type, so no build slot or portrait is ever blank).
+pub fn fallback_icon(t: &crate::skirmish::UnitType) -> FallbackIcon {
+    let spec = crate::strategic_icons::classify(t, None);
+    let (monogram, tint) = match spec.glyph {
+        crate::strategic_icons::Glyph::Engineer => ("EN", [0.30, 0.75, 0.45, 1.0]),
+        crate::strategic_icons::Glyph::Mass => ("MA", [0.45, 0.90, 0.45, 1.0]),
+        crate::strategic_icons::Glyph::Energy => ("EG", [0.95, 0.80, 0.25, 1.0]),
+        crate::strategic_icons::Glyph::Intel => ("IN", [0.45, 0.80, 0.95, 1.0]),
+        crate::strategic_icons::Glyph::Shield => ("SH", [0.50, 0.65, 1.0, 1.0]),
+        crate::strategic_icons::Glyph::Transport => ("TR", [0.75, 0.75, 0.80, 1.0]),
+        crate::strategic_icons::Glyph::Missile => ("MS", [0.95, 0.55, 0.30, 1.0]),
+        _ => ("DF", [0.90, 0.60, 0.35, 1.0]),
+    };
+    FallbackIcon { monogram, tier: spec.tier, tint }
+}
+
+/// Phase 149: faction-tinted tile background (dark, so the army-coloured
+/// symbol reads on it in every theme).
+pub fn faction_tile_bg(faction_key: &str) -> [u8; 4] {
+    match faction_key {
+        "uef" => [36, 50, 76, 255],
+        "cybran" => [72, 36, 36, 255],
+        "aeon" => [34, 66, 46, 255],
+        "seraphim" => [72, 58, 30, 255],
+        "bloom" => [40, 68, 40, 255],
+        "lattice" => [38, 56, 68, 255],
+        "rustborn" => [74, 48, 32, 255],
+        _ => [50, 57, 70, 255],
+    }
+}
+
+/// Phase 149: whether `t` gets a symbol tile in the panels: always for
+/// non-FA-style (content / mod) units, and for every unit when the
+/// `panel_symbols` option is on. FA units keep their unit pictures otherwise.
+pub fn uses_symbol_tile(t: &crate::skirmish::UnitType, panel_symbols: bool) -> bool {
+    panel_symbols || !crate::strategic_icons::is_fa_style_id(&t.id)
+}
+
+/// Phase 149: tiny 3×5 glyphs for the callsign stamp (A–Z, 0–9).
+fn callsign_glyph(c: char) -> [u8; 5] {
+    match c.to_ascii_uppercase() {
+        '0' => [7, 5, 5, 5, 7],
+        '1' => [2, 6, 2, 2, 7],
+        '2' => [7, 1, 7, 4, 7],
+        '3' => [7, 1, 7, 1, 7],
+        '4' => [5, 5, 7, 1, 1],
+        '5' => [7, 4, 7, 1, 7],
+        '6' => [7, 4, 7, 5, 7],
+        '7' => [7, 1, 1, 2, 2],
+        '8' => [7, 5, 7, 5, 7],
+        '9' => [7, 5, 7, 1, 7],
+        'A' => [2, 5, 7, 5, 5],
+        'B' => [6, 5, 6, 5, 6],
+        'C' => [7, 4, 4, 4, 7],
+        'D' => [6, 5, 5, 5, 6],
+        'E' => [7, 4, 6, 4, 7],
+        'F' => [7, 4, 6, 4, 4],
+        'G' => [7, 4, 5, 5, 7],
+        'H' => [5, 5, 7, 5, 5],
+        'I' => [7, 2, 2, 2, 7],
+        'J' => [1, 1, 1, 5, 7],
+        'K' => [5, 5, 6, 5, 5],
+        'L' => [4, 4, 4, 4, 7],
+        'M' => [5, 7, 7, 5, 5],
+        'N' => [6, 5, 5, 5, 5],
+        'O' => [7, 5, 5, 5, 7],
+        'P' => [7, 5, 7, 4, 4],
+        'Q' => [7, 5, 5, 7, 3],
+        'R' => [7, 5, 6, 5, 5],
+        'S' => [7, 4, 7, 1, 7],
+        'T' => [7, 2, 2, 2, 2],
+        'U' => [5, 5, 5, 5, 7],
+        'V' => [5, 5, 5, 5, 2],
+        'W' => [5, 5, 7, 7, 5],
+        'X' => [5, 5, 2, 5, 5],
+        'Y' => [5, 5, 2, 2, 2],
+        'Z' => [7, 1, 2, 4, 7],
+        _ => [0, 0, 0, 0, 0],
+    }
+}
+
+/// Phase 149: the large panel symbol tile of a unit, rasterised at the atlas
+/// cell size (64 px): Phase 141 symbol in the army colour on the faction tile,
+/// the unit's callsign stamped below and its weapon mark at the top right, so
+/// units sharing one symbol still differ. No mesh silhouette.
+pub fn symbol_icon(
+    t: &crate::skirmish::UnitType,
+    army: [f32; 3],
+    tile_bg: [u8; 4],
+    callsign: &str,
+) -> crate::dds_decode::RgbaImage {
+    let spec = crate::strategic_icons::classify(t, None);
+    let mut img = crate::strategic_icons::render_large(spec, ICON_CELL as u32, army, tile_bg);
+    let n = ICON_CELL as i32;
+    let mut set = |x: i32, y: i32, c: [u8; 4]| {
+        if (0..n).contains(&x) && (0..n).contains(&y) {
+            let i = ((y * n + x) * 4) as usize;
+            img.pixels[i..i + 4].copy_from_slice(&c);
+        }
+    };
+    // Callsign strip (bottom centre), 3×5 glyphs at 2×.
+    let cs: Vec<char> = callsign.chars().take(3).collect();
+    let cw = cs.len() as i32 * 8 - 2;
+    let x0 = (n - cw) / 2;
+    let y0 = n - 13;
+    for yy in y0 - 2..n - 1 {
+        for xx in x0 - 3..x0 + cw + 3 {
+            set(xx, yy, [10, 12, 16, 235]);
+        }
+    }
+    for (k, ch) in cs.iter().enumerate() {
+        let g = callsign_glyph(*ch);
+        for (row, bits) in g.iter().enumerate() {
+            for col in 0..3 {
+                if (bits >> (2 - col)) & 1 == 1 {
+                    for dy in 0..2 {
+                        for dx in 0..2 {
+                            set(x0 + k as i32 * 8 + col * 2 + dx, y0 + row as i32 * 2 + dy, [245, 248, 252, 255]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Weapon mark (top right), 1× on a dark plate.
+    let mark = crate::strategic_icons::weapon_mark(t);
+    for yy in 2..10 {
+        for xx in n - 10..n - 2 {
+            set(xx, yy, [10, 12, 16, 235]);
+        }
+    }
+    let g = callsign_glyph(mark);
+    for (row, bits) in g.iter().enumerate() {
+        for col in 0..3 {
+            if (bits >> (2 - col)) & 1 == 1 {
+                set(n - 8 + col, 3 + row as i32, [255, 214, 120, 255]);
+            }
+        }
+    }
+    img
+}
+
+/// Phase 142: true when `unit_type` will render a real or fallback icon
+/// (i.e. never a blank slot): an atlas icon, or a catalog unit that the
+/// procedural fallback covers.
+#[allow(dead_code)] // Phase 142: used by HUD tests / audits; draw sites use icon_or_fallback.
+pub fn has_any_icon(unit_type: &str, catalog_type: Option<&crate::skirmish::UnitType>) -> bool {
+    icon_uv(unit_type).is_some() || catalog_type.is_some()
+}
+
+/// Phase 142: two-letter glyph monogram for an order tile (FA draws order
+/// bitmaps; farust draws the same tile with this monogram and puts the full
+/// name plus hotkey in the tooltip).
+pub fn order_monogram(kind: OrderKind) -> &'static str {
+    match kind {
+        OrderKind::Move => "MV",
+        OrderKind::Attack => "AT",
+        OrderKind::Patrol => "PA",
+        OrderKind::Stop => "ST",
+        OrderKind::Assist => "AS",
+        OrderKind::Guard => "GD",
+        OrderKind::Repair => "RP",
+        OrderKind::Reclaim => "RC",
+        OrderKind::Load => "LD",
+        OrderKind::Unload => "UL",
+        OrderKind::Overcharge => "OC",
+        OrderKind::LaunchMissile => "NU",
+        OrderKind::ToggleShield => "SH",
+        OrderKind::ToggleRepeat => "RE",
+        OrderKind::Pause => "||",
+        OrderKind::Fog => "FG",
+        OrderKind::Ai => "AI",
+        OrderKind::IdleEngineer => "ID",
+        OrderKind::AttackGround => "GF",
+        OrderKind::FireState => "FS",
+        OrderKind::PauseBuild => "HB",
+        OrderKind::Ferry => "FE",
+        OrderKind::Teleport => "TP",
+        OrderKind::MutateA => "MA",
+        OrderKind::MutateB => "MB",
+        OrderKind::Gate => "GT",
+        OrderKind::Tether => "TE",
+        OrderKind::Deploy => "DP",
+        OrderKind::Hardpoint0 => "H1",
+        OrderKind::Hardpoint1 => "H2",
+        OrderKind::Hardpoint2 => "H3",
+        OrderKind::Scrap => "SC",
+    }
+}
+
+/// Phase 142b: every [`OrderKind`] (for atlas packing).
+pub const ORDER_KINDS: [OrderKind; 32] = [
+    OrderKind::Move,
+    OrderKind::Attack,
+    OrderKind::Patrol,
+    OrderKind::Stop,
+    OrderKind::Assist,
+    OrderKind::Guard,
+    OrderKind::Repair,
+    OrderKind::Reclaim,
+    OrderKind::Load,
+    OrderKind::Unload,
+    OrderKind::Overcharge,
+    OrderKind::LaunchMissile,
+    OrderKind::ToggleShield,
+    OrderKind::ToggleRepeat,
+    OrderKind::Pause,
+    OrderKind::Fog,
+    OrderKind::Ai,
+    OrderKind::IdleEngineer,
+    OrderKind::AttackGround,
+    OrderKind::FireState,
+    OrderKind::PauseBuild,
+    OrderKind::Ferry,
+    OrderKind::Teleport,
+    OrderKind::MutateA,
+    OrderKind::MutateB,
+    OrderKind::Gate,
+    OrderKind::Tether,
+    OrderKind::Deploy,
+    OrderKind::Hardpoint0,
+    OrderKind::Hardpoint1,
+    OrderKind::Hardpoint2,
+    OrderKind::Scrap,
+];
+
+/// Phase 142b: FA order-icon stem (`textures/ui/common/game/orders/<stem>_btn_up.dds`)
+/// and FA grid slot (`lua/ui/game/orders.lua` `defaultOrdersTable`:
+/// move 1, attack 2, patrol 3, stop 4, guard 5, fire-state 6, overcharge 7,
+/// unload 8, nuke/teleport/ferry 9, reclaim 10, repair 12). Farust-only
+/// orders take the nearest FA slot family.
+pub fn order_fa(kind: OrderKind) -> (&'static str, u8) {
+    match kind {
+        OrderKind::Move => ("move", 1),
+        OrderKind::Attack => ("attack", 2),
+        OrderKind::Patrol => ("patrol", 3),
+        OrderKind::Stop => ("stop", 4),
+        OrderKind::Assist => ("area-assist", 5),
+        OrderKind::Guard => ("guard", 5),
+        OrderKind::FireState => ("stand-ground", 6),
+        OrderKind::Overcharge => ("overcharge", 7),
+        OrderKind::ToggleShield => ("shield", 7),
+        OrderKind::Unload => ("unload", 8),
+        OrderKind::Load => ("load", 8),
+        OrderKind::LaunchMissile => ("launch-nuke", 9),
+        OrderKind::Teleport => ("teleport", 9),
+        OrderKind::Ferry => ("ferry", 9),
+        OrderKind::Reclaim => ("reclaim", 10),
+        OrderKind::Deploy => ("deploy", 10),
+        OrderKind::Repair => ("repair", 12),
+        OrderKind::ToggleRepeat => ("production", 9),
+        OrderKind::PauseBuild => ("production", 9),
+        OrderKind::AttackGround => ("attack", 2),
+        OrderKind::Pause => ("stop", 4),
+        OrderKind::Fog => ("intel", 8),
+        OrderKind::Ai => ("production", 9),
+        OrderKind::IdleEngineer => ("repair", 12),
+        OrderKind::MutateA | OrderKind::MutateB => ("activate-weapon", 11),
+        OrderKind::Gate => ("teleport", 9),
+        OrderKind::Tether => ("intel", 8),
+        OrderKind::Hardpoint0 | OrderKind::Hardpoint1 | OrderKind::Hardpoint2 => ("activate-weapon", 11),
+        OrderKind::Scrap => ("reclaim", 10),
+    }
+}
+
+/// Stable variant bits for [`mesh_icon`] (FNV-1a of the type id).
+pub fn icon_variant(type_id: &str) -> u32 {
+    let mut h = 0x811c9dc5u32;
+    for b in type_id.bytes() {
+        h = (h ^ u32::from(b)).wrapping_mul(0x01000193);
+    }
+    h
+}
+
+/// Atlas id of an order icon (`order:move`, …) in the bound HUD atlas.
+pub fn order_icon_id(kind: OrderKind) -> String {
+    format!("order:{}", order_fa(kind).0)
+}
+
+// --- Phase 142b original pictograms (no-install fallback for order icons) ---
+
+struct Pic {
+    px: [u8; 48 * 48 * 4],
+}
+impl Pic {
+    fn new() -> Self {
+        Self { px: [0; 48 * 48 * 4] }
+    }
+    fn set(&mut self, x: i32, y: i32, c: [u8; 4]) {
+        if (0..48).contains(&x) && (0..48).contains(&y) {
+            let i = ((y * 48 + x) * 4) as usize;
+            self.px[i..i + 4].copy_from_slice(&c);
+        }
+    }
+    fn line(&mut self, mut a: (i32, i32), b: (i32, i32), c: [u8; 4], thick: i32) {
+        let (dx, dy) = ((b.0 - a.0).abs(), -(b.1 - a.1).abs());
+        let (sx, sy) = (if a.0 < b.0 { 1 } else { -1 }, if a.1 < b.1 { 1 } else { -1 });
+        let mut err = dx + dy;
+        loop {
+            for ox in -thick..=thick {
+                for oy in -thick..=thick {
+                    if ox * ox + oy * oy <= thick * thick {
+                        self.set(a.0 + ox, a.1 + oy, c);
+                    }
+                }
+            }
+            if a == b {
+                break;
+            }
+            let e2 = 2 * err;
+            if e2 >= dy {
+                err += dy;
+                a.0 += sx;
+            }
+            if e2 <= dx {
+                err += dx;
+                a.1 += sy;
+            }
+        }
+    }
+    fn circle(&mut self, cx: i32, cy: i32, r: i32, c: [u8; 4], thick: i32) {
+        for a in 0..360i32 {
+            let (s, co) = ((a as f32).to_radians().sin(), (a as f32).to_radians().cos());
+            for rr in (r - thick)..=(r + thick) {
+                self.set(cx + (co * rr as f32) as i32, cy + (s * rr as f32) as i32, c);
+            }
+        }
+    }
+    fn rect(&mut self, x: i32, y: i32, w: i32, h: i32, c: [u8; 4], fill: bool) {
+        for yy in y..y + h {
+            for xx in x..x + w {
+                if fill || xx == x || xx == x + w - 1 || yy == y || yy == y + h - 1 {
+                    self.set(xx, yy, c);
+                }
+            }
+        }
+    }
+    fn tri(&mut self, a: (i32, i32), b: (i32, i32), c: (i32, i32), col: [u8; 4]) {
+        let edge = |p: (i32, i32), q: (i32, i32), r: (i32, i32)| (r.0 - p.0) * (q.1 - p.1) - (r.1 - p.1) * (q.0 - p.0);
+        let (x0, x1) = (a.0.min(b.0).min(c.0), a.0.max(b.0).max(c.0));
+        let (y0, y1) = (a.1.min(b.1).min(c.1), a.1.max(b.1).max(c.1));
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                let p = (x, y);
+                let (d1, d2, d3) = (edge(a, b, p), edge(b, c, p), edge(c, a, p));
+                if (d1 >= 0 && d2 >= 0 && d3 >= 0) || (d1 <= 0 && d2 <= 0 && d3 <= 0) {
+                    self.set(x, y, col);
+                }
+            }
+        }
+    }
+    fn arrow(&mut self, from: (i32, i32), to: (i32, i32), c: [u8; 4]) {
+        self.line(from, to, c, 1);
+        let ang = (to.1 - from.1) as f32;
+        let angx = (to.0 - from.0) as f32;
+        let base = f32::atan2(ang, angx);
+        for d in [2.6f32, -2.6] {
+            let a = base + d;
+            self.line(to, (to.0 + (a.cos() * 9.0) as i32, to.1 + (a.sin() * 9.0) as i32), c, 1);
+        }
+    }
+    fn img(self) -> RgbaImage {
+        RgbaImage { width: 48, height: 48, pixels: self.px.to_vec() }
+    }
+}
+
+/// Phase 142b: an original 48×48 pictogram for `kind` (arrow, crosshair,
+/// loop, square, shield, wrench, recycle, bolt, missile, …) — never letters.
+pub fn order_pictogram(kind: OrderKind) -> RgbaImage {
+    let w: [u8; 4] = [235, 240, 245, 255];
+    let a: [u8; 4] = [120, 200, 255, 255];
+    let g: [u8; 4] = [120, 255, 150, 255];
+    let y: [u8; 4] = [255, 210, 90, 255];
+    let r: [u8; 4] = [255, 120, 100, 255];
+    let mut p = Pic::new();
+    match kind {
+        OrderKind::Move => p.arrow((10, 32), (36, 16), a),
+        OrderKind::Attack | OrderKind::AttackGround => {
+            p.circle(24, 24, 13, r, 1);
+            p.line((24, 4), (24, 16), r, 1);
+            p.line((24, 32), (24, 44), r, 1);
+            p.line((4, 24), (16, 24), r, 1);
+            p.line((32, 24), (44, 24), r, 1);
+            p.set(24, 24, r);
+        }
+        OrderKind::Patrol => {
+            p.circle(24, 24, 13, a, 1);
+            p.tri((36, 12), (42, 20), (30, 20), a);
+        }
+        OrderKind::Stop | OrderKind::Pause => p.rect(14, 14, 20, 20, r, false),
+        OrderKind::Guard => {
+            p.line((24, 6), (38, 12), g, 1);
+            p.line((38, 12), (38, 26), g, 1);
+            p.line((38, 26), (24, 42), g, 1);
+            p.line((24, 42), (10, 26), g, 1);
+            p.line((10, 26), (10, 12), g, 1);
+            p.line((10, 12), (24, 6), g, 1);
+        }
+        OrderKind::Assist => {
+            p.arrow((8, 14), (22, 24), g);
+            p.arrow((40, 14), (26, 24), g);
+            p.circle(24, 30, 4, g, 1);
+        }
+        OrderKind::Repair | OrderKind::IdleEngineer => {
+            p.line((14, 34), (32, 16), y, 2);
+            p.circle(35, 13, 6, y, 1);
+            p.line((31, 17), (38, 10), [0, 0, 0, 0], 1);
+        }
+        OrderKind::Reclaim | OrderKind::Scrap => {
+            p.circle(24, 18, 9, y, 1);
+            p.tri((31, 10), (38, 16), (27, 17), y);
+            p.circle(24, 32, 9, y, 1);
+            p.tri((17, 40), (10, 34), (21, 33), y);
+        }
+        OrderKind::Load => {
+            p.arrow((24, 6), (24, 28), a);
+            p.line((10, 32), (38, 32), w, 1);
+            p.line((10, 32), (14, 40), w, 1);
+            p.line((38, 32), (34, 40), w, 1);
+            p.line((14, 40), (34, 40), w, 1);
+        }
+        OrderKind::Unload => {
+            p.arrow((24, 30), (24, 8), a);
+            p.line((10, 36), (38, 36), w, 1);
+            p.line((10, 36), (14, 44), w, 1);
+            p.line((38, 36), (34, 44), w, 1);
+        }
+        OrderKind::Overcharge => {
+            p.tri((26, 4), (14, 26), (22, 26), y);
+            p.tri((22, 26), (18, 44), (34, 20), y);
+            p.tri((34, 20), (26, 20), (22, 26), y);
+        }
+        OrderKind::LaunchMissile => {
+            p.rect(20, 8, 8, 22, r, false);
+            p.tri((20, 8), (28, 8), (24, 2), r);
+            p.tri((20, 30), (16, 40), (20, 38), y);
+            p.tri((28, 30), (32, 40), (28, 38), y);
+        }
+        OrderKind::ToggleShield => {
+            p.circle(24, 26, 15, a, 1);
+            p.line((9, 26), (39, 26), a, 1);
+        }
+        OrderKind::Teleport | OrderKind::Gate => {
+            p.circle(24, 24, 14, [200, 150, 255, 255], 1);
+            p.circle(24, 24, 7, [200, 150, 255, 255], 1);
+            p.set(24, 24, w);
+        }
+        OrderKind::Ferry => {
+            p.arrow((8, 36), (36, 12), a);
+            p.circle(10, 38, 3, w, 1);
+            p.circle(38, 10, 3, w, 1);
+        }
+        OrderKind::FireState => {
+            p.tri((24, 6), (14, 30), (34, 30), r);
+            p.tri((24, 20), (18, 40), (30, 40), y);
+        }
+        OrderKind::PauseBuild => {
+            p.rect(16, 12, 6, 24, w, true);
+            p.rect(26, 12, 6, 24, w, true);
+        }
+        OrderKind::ToggleRepeat => {
+            p.circle(24, 24, 12, g, 1);
+            p.tri((35, 14), (41, 22), (29, 21), g);
+            p.tri((13, 34), (7, 26), (19, 27), g);
+        }
+        OrderKind::Fog => {
+            p.circle(24, 24, 12, w, 1);
+            p.circle(24, 24, 4, w, 1);
+            p.line((12, 36), (36, 12), r, 1);
+        }
+        OrderKind::Ai => {
+            p.rect(14, 14, 20, 20, a, false);
+            for k in 0..3 {
+                p.line((18 + k * 6, 14), (18 + k * 6, 8), a, 0);
+                p.line((18 + k * 6, 34), (18 + k * 6, 40), a, 0);
+            }
+        }
+        OrderKind::MutateA => {
+            p.arrow((24, 38), (14, 12), y);
+            p.arrow((24, 38), (34, 12), y);
+        }
+        OrderKind::MutateB => {
+            p.arrow((24, 10), (14, 36), y);
+            p.arrow((24, 10), (34, 36), y);
+        }
+        OrderKind::Tether => {
+            p.circle(16, 24, 7, a, 1);
+            p.circle(32, 24, 7, a, 1);
+        }
+        OrderKind::Deploy => {
+            p.arrow((24, 6), (24, 30), g);
+            p.line((8, 38), (40, 38), w, 1);
+            p.line((16, 30), (24, 38), g, 1);
+            p.line((32, 30), (24, 38), g, 1);
+        }
+        OrderKind::Hardpoint0 | OrderKind::Hardpoint1 | OrderKind::Hardpoint2 => {
+            for yy in [14, 24, 34] {
+                for xx in [14, 24, 34] {
+                    p.circle(xx, yy, 3, y, 1);
+                }
+            }
+        }
+    }
+    p.img()
+}
+
+/// Phase 142b: order icons for the HUD atlas — FA's
+/// `orders/<stem>_btn_up.dds` from the install when available, the
+/// original pictogram otherwise. One `(atlas id, 64×64 image)` per kind.
+pub fn order_icons(game_dir: Option<&Path>) -> Vec<(String, RgbaImage)> {
+    let mut fa: std::collections::HashMap<String, RgbaImage> = std::collections::HashMap::new();
+    if let Some(dir) = game_dir {
+        let stems: std::collections::HashSet<&str> = ORDER_KINDS.iter().map(|k| order_fa(*k).0).collect();
+        let scd = crate::scd::gamedata_dir(dir).join("textures.scd");
+        let files = crate::scd::read_scd_matching(&scd, |name| {
+            let l = name.to_ascii_lowercase();
+            stems.iter().any(|s| l.ends_with(&format!("game/orders/{s}_btn_up.dds")))
+        });
+        if let Ok(files) = files {
+            for (name, bytes) in files {
+                let l = name.to_ascii_lowercase();
+                if let Some(stem) = stems.iter().find(|s| l.ends_with(&format!("game/orders/{s}_btn_up.dds")))
+                    && let Ok(img) = decode_dds_rgba8(&bytes)
+                {
+                    fa.insert(stem.to_string(), resize_rgba_bilinear(&img, ICON_CELL as u32, ICON_CELL as u32));
+                }
+            }
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    ORDER_KINDS
+        .iter()
+        .filter_map(|k| {
+            let stem = order_fa(*k).0;
+            if !seen.insert(stem) {
+                return None;
+            }
+            let img = fa
+                .get(stem)
+                .cloned()
+                .unwrap_or_else(|| resize_rgba_bilinear(&order_pictogram(*k), ICON_CELL as u32, ICON_CELL as u32));
+            Some((format!("order:{stem}"), img))
+        })
+        .collect()
+}
+
+/// Phase 142b: a distinct icon rendered from a unit mesh's own geometry:
+/// top-down silhouette shaded by height, role glyph badge top-right and
+/// tech bars bottom-left (like FA's build icons). Two different meshes
+/// give different silhouettes.
+pub fn mesh_icon(
+    positions: &[[f32; 3]],
+    indices: &[u32],
+    tint: [f32; 4],
+    spec: crate::strategic_icons::IconSpec,
+    footprint: (f32, f32),
+    weapons: u8,
+    variant: u32,
+) -> RgbaImage {
+    let n = 64usize;
+    let mut pixels = vec![0u8; n * n * 4];
+    let set = |pixels: &mut Vec<u8>, x: i32, y: i32, c: [u8; 4]| {
+        if (0..64).contains(&x) && (0..64).contains(&y) {
+            let i = (y as usize * n + x as usize) * 4;
+            pixels[i..i + 4].copy_from_slice(&c);
+        }
+    };
+    if positions.len() >= 3 {
+        let (mut x0, mut x1, mut y0, mut y1, mut z0, mut z1) =
+            (f32::MAX, f32::MIN, f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+        for p in positions {
+            x0 = x0.min(p[0]);
+            x1 = x1.max(p[0]);
+            y0 = y0.min(p[1]);
+            y1 = y1.max(p[1]);
+            z0 = z0.min(p[2]);
+            z1 = z1.max(p[2]);
+        }
+        let (sx, sz, sy) = ((x1 - x0).max(1e-3), (z1 - z0).max(1e-3), (y1 - y0).max(1e-3));
+        // Aspect-preserving top-down projection (a long hull stays long).
+        let k = 52.0 / sx.max(sz);
+        let proj =
+            |p: [f32; 3]| (32.0 + (p[0] - (x0 + x1) * 0.5) * k, 30.0 + (p[2] - (z0 + z1) * 0.5) * k, (p[1] - y0) / sy);
+        for t in indices.as_chunks::<3>().0 {
+            let (a, b, c) = (positions[t[0] as usize], positions[t[1] as usize], positions[t[2] as usize]);
+            let (pa, pb, pc) = (proj(a), proj(b), proj(c));
+            let shade = 0.62 + 0.38 * ((pa.2 + pb.2 + pc.2) / 3.0);
+            let col = [
+                (tint[0] * 255.0 * shade) as u8,
+                (tint[1] * 255.0 * shade) as u8,
+                (tint[2] * 255.0 * shade) as u8,
+                255,
+            ];
+            let edge =
+                |p: (f32, f32), q: (f32, f32), r: (f32, f32)| (r.0 - p.0) * (q.1 - p.1) - (r.1 - p.1) * (q.0 - p.0);
+            let (xa, xb) = (pa.0.min(pb.0).min(pc.0) as i32, pa.0.max(pb.0).max(pc.0) as i32);
+            let (ya, yb) = (pa.1.min(pb.1).min(pc.1) as i32, pa.1.max(pb.1).max(pc.1) as i32);
+            for yy in ya.clamp(0, 63)..=yb.clamp(0, 63) {
+                for xx in xa.clamp(0, 63)..=xb.clamp(0, 63) {
+                    let r = (xx as f32, yy as f32);
+                    let (d1, d2, d3) = (
+                        edge((pa.0, pa.1), (pb.0, pb.1), r),
+                        edge((pb.0, pb.1), (pc.0, pc.1), r),
+                        edge((pc.0, pc.1), (pa.0, pa.1), r),
+                    );
+                    if (d1 >= 0.0 && d2 >= 0.0 && d3 >= 0.0) || (d1 <= 0.0 && d2 <= 0.0 && d3 <= 0.0) {
+                        set(&mut pixels, xx, yy, col);
+                    }
+                }
+            }
+        }
+    }
+    // Tech bars (bottom-left, white), as on FA build icons.
+    for k in 0..spec.tier.min(3) as usize {
+        for yy in 56..60 {
+            for xx in (4 + k * 8)..(9 + k * 8) {
+                set(&mut pixels, xx as i32, yy, [255, 255, 255, 255]);
+            }
+        }
+    }
+    // Role badge (top-right): the Phase 141 glyph bitmap in white on a plate.
+    for yy in 3..17 {
+        for xx in 47..61 {
+            set(&mut pixels, xx, yy, [18, 22, 30, 230]);
+        }
+    }
+    for (row, line) in spec.glyph.bitmap().iter().enumerate() {
+        for (col, ch) in line.chars().enumerate() {
+            if ch == '#' {
+                for dy in 0..2 {
+                    for dx in 0..2 {
+                        set(&mut pixels, 49 + col as i32 * 2 + dx, 5 + row as i32 * 2 + dy, [255, 255, 255, 255]);
+                    }
+                }
+            }
+        }
+    }
+    // Variant stripe (bottom-centre): a stable 6-bit mark from the unit's
+    // blueprint identity, so even reskins of one hull stay tellable apart.
+    for k in 0..6 {
+        let on = (variant >> k) & 1 == 1;
+        for yy in 57..61 {
+            for xx in (24 + k * 6)..(28 + k * 6) {
+                set(&mut pixels, xx, yy, if on { [255, 255, 255, 255] } else { [40, 46, 56, 255] });
+            }
+        }
+    }
+    // Footprint frame + weapon pips: units sharing one hull in the content
+    // pack still differ by their blueprint footprint and armament.
+    let fw = (footprint.0.max(0.4) * 3.0).min(18.0) as i32;
+    let fh = (footprint.1.max(0.4) * 3.0).min(18.0) as i32;
+    for xx in 2..(2 + fw) {
+        set(&mut pixels, xx, 61, [160, 170, 180, 255]);
+        set(&mut pixels, xx, 61 - fh.min(8), [160, 170, 180, 255]);
+    }
+    for k in 0..weapons.min(6) as i32 {
+        for yy in 3..6 {
+            for xx in (3 + k * 5)..(6 + k * 5) {
+                set(&mut pixels, xx, yy, [255, 180, 90, 255]);
+            }
+        }
+    }
+    // Domain marker (bottom-right): shape-specific pixel pattern, so two
+    // units sharing a hull (e.g. a land crawler and its naval barge
+    // variant) still get different icons.
+    let shape_rows: &[&str] = match spec.shape {
+        crate::strategic_icons::Shape::Ship | crate::strategic_icons::Shape::Sub => &[".#.", "###", ".#."],
+        crate::strategic_icons::Shape::Fighter
+        | crate::strategic_icons::Shape::Bomber
+        | crate::strategic_icons::Shape::Gunship => &["..#..", ".###.", "#####"],
+        crate::strategic_icons::Shape::Factory | crate::strategic_icons::Shape::Structure => {
+            &["#####", "#...#", "#####"]
+        }
+        crate::strategic_icons::Shape::Commander | crate::strategic_icons::Shape::Experimental => {
+            &["#...#", ".#.#.", "..#.."]
+        }
+        _ => &[".###.", "#...#", ".###."],
+    };
+    for (row, line) in shape_rows.iter().enumerate() {
+        for (col, ch) in line.chars().enumerate() {
+            if ch == '#' {
+                set(&mut pixels, 50 + col as i32, 54 + row as i32, [255, 220, 120, 255]);
+            }
+        }
+    }
+    RgbaImage { width: n as u32, height: n as u32, pixels }
+}
+
+/// Phase 142b: append `extra` icons to a packed atlas (rebuilt with more
+/// rows; ids keep their cells in order, so existing UVs stay valid).
+pub fn extend_atlas(base: (RgbaImage, Vec<String>), extra: Vec<(String, RgbaImage)>) -> (RgbaImage, Vec<String>) {
+    let (img, mut ids) = base;
+    let mut cells: Vec<RgbaImage> = Vec::with_capacity(ids.len() + extra.len());
+    // Recover base cells.
+    for (slot, _) in ids.iter().enumerate() {
+        let (cx, cy) = ((slot % ICON_COLS) * ICON_CELL, (slot / ICON_COLS) * ICON_CELL);
+        let mut px = vec![0u8; ICON_CELL * ICON_CELL * 4];
+        for y in 0..ICON_CELL {
+            let src = (((cy + y) * img.width as usize) + cx) * 4;
+            px[y * ICON_CELL * 4..(y + 1) * ICON_CELL * 4].copy_from_slice(&img.pixels[src..src + ICON_CELL * 4]);
+        }
+        cells.push(RgbaImage { width: ICON_CELL as u32, height: ICON_CELL as u32, pixels: px });
+    }
+    for (id, im) in extra {
+        if !ids.contains(&id) {
+            ids.push(id);
+            cells.push(resize_rgba_bilinear(&im, ICON_CELL as u32, ICON_CELL as u32));
+        }
+    }
+    let rows = cells.len().div_ceil(ICON_COLS).max(1);
+    let (tw, th) = (ICON_COLS * ICON_CELL, rows * ICON_CELL);
+    let mut pixels = vec![0u8; tw * th * 4];
+    for (slot, cell) in cells.iter().enumerate() {
+        let (cx, cy) = ((slot % ICON_COLS) * ICON_CELL, (slot / ICON_COLS) * ICON_CELL);
+        for y in 0..ICON_CELL {
+            let dst = (((cy + y) * tw) + cx) * 4;
+            pixels[dst..dst + ICON_CELL * 4].copy_from_slice(&cell.pixels[y * ICON_CELL * 4..(y + 1) * ICON_CELL * 4]);
+        }
+    }
+    (RgbaImage { width: tw as u32, height: th as u32, pixels }, ids)
+}
+
 /// UV rect `[u0, v0, u1, v1]` of `unit_type` in the bound atlas.
 pub fn icon_uv(unit_type: &str) -> Option<[f32; 4]> {
     let g = ATLAS.read().ok()?;
@@ -893,19 +1839,13 @@ impl PlaySession {
             return CardModel::empty();
         };
         let cat = self.world.catalog();
-        let builders: Vec<&crate::skirmish::Unit> = self
-            .selected_builders()
-            .into_iter()
-            .filter_map(|id| self.world.unit(id))
-            .collect();
+        let builders: Vec<&crate::skirmish::Unit> =
+            self.selected_builders().into_iter().filter_map(|id| self.world.unit(id)).collect();
         let (all, source) = if !builders.is_empty() {
             (construction_options_for_units(cat, fi, &builders), CardSource::Construction)
         } else {
-            let facs: Vec<&crate::skirmish::Unit> = self
-                .selected_factories()
-                .into_iter()
-                .filter_map(|id| self.world.unit(id))
-                .collect();
+            let facs: Vec<&crate::skirmish::Unit> =
+                self.selected_factories().into_iter().filter_map(|id| self.world.unit(id)).collect();
             if facs.is_empty() {
                 return CardModel::empty();
             }
@@ -920,9 +1860,9 @@ impl PlaySession {
             .iter()
             .filter_map(|id| self.world.unit(*id))
             .filter(|u| u.army == self.human_army && (self.world.is_constructor(u) || self.world.is_producer(u)))
-            .filter_map(|u| {
+            .map(|u| {
                 let base = self.world.catalog().get(&u.type_id).map(|t| t.build_rate).unwrap_or(0);
-                Some(if u.enh.build_rate > 0 { u.enh.build_rate } else { base })
+                if u.enh.build_rate > 0 { u.enh.build_rate } else { base }
             })
             .max()
             .unwrap_or(0)
@@ -1016,7 +1956,7 @@ impl PlaySession {
             .map(|t| t.name.trim().to_string())
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| unit_type.to_string());
-        self.status_banner = format!("Place {name} (LMB place, drag = line, Shift queue, RMB cancel)");
+        self.status_banner = format!("Place {name} (LMB place/ring, drag = row, Shift queue, RMB cancel)");
     }
 
     /// Queues `count` × `unit_type` on every selected factory able to build it.
@@ -1038,7 +1978,7 @@ impl PlaySession {
             return;
         }
         for f in &facs {
-            self.world.issue(self.human_army, Command::Produce { factory: *f, unit_type: unit_type.to_string(), count });
+            self.issue_local(Command::Produce { factory: *f, unit_type: unit_type.to_string(), count });
         }
         self.status_banner = format!("Queued {count}x {} on {} factory(s)", t.name.trim(), facs.len());
     }
@@ -1050,12 +1990,13 @@ impl PlaySession {
             .into_iter()
             .filter(|id| {
                 self.world.unit(*id).is_some_and(|u| {
-                    u.production.iter().any(|t| t == unit_type) || u.build.as_ref().is_some_and(|j| j.unit_type == unit_type)
+                    u.production.iter().any(|t| t == unit_type)
+                        || u.build.as_ref().is_some_and(|j| j.unit_type == unit_type)
                 })
             })
             .collect();
         for f in &facs {
-            self.world.issue(self.human_army, Command::CancelProduce { factory: *f, unit_type: unit_type.to_string(), count });
+            self.issue_local(Command::CancelProduce { factory: *f, unit_type: unit_type.to_string(), count });
         }
         if !facs.is_empty() {
             self.status_banner = format!("Removed {count}x {unit_type} from queue");
@@ -1064,11 +2005,19 @@ impl PlaySession {
 
     /// Primary selected factory (first with a queue, else first) for the queue panel.
     pub fn queue_panel_unit(&self) -> Option<UnitId> {
-        let facs = self.selected_factories();
-        facs.iter()
-            .copied()
-            .find(|id| self.world.unit(*id).is_some_and(|u| u.build.is_some() || !u.production.is_empty()))
-            .or_else(|| facs.first().copied())
+        let mut first_fac = None;
+        for &id in &self.selected {
+            let Some(u) = self.world.unit(id) else { continue };
+            if u.army == self.human_army && self.world.is_producer(u) {
+                if u.build.is_some() || !u.production.is_empty() {
+                    return Some(id);
+                }
+                if first_fac.is_none() {
+                    first_fac = Some(id);
+                }
+            }
+        }
+        first_fac
     }
 
     /// Queue entries of the queue-panel factory.
@@ -1077,11 +2026,7 @@ impl PlaySession {
             return Vec::new();
         };
         let upgrading = matches!(u.orders.front(), Some(UnitOrder::Upgrade(_)));
-        let active = u
-            .build
-            .as_ref()
-            .filter(|_| !upgrading)
-            .map(|j| (j.unit_type.as_str(), j.progress_permille()));
+        let active = u.build.as_ref().filter(|_| !upgrading).map(|j| (j.unit_type.as_str(), j.progress_permille()));
         queue_entries(active, u.production.iter())
     }
 
@@ -1094,8 +2039,7 @@ impl PlaySession {
             return;
         };
         let count = if shift { 5 } else { 1 };
-        self.world
-            .issue(self.human_army, Command::CancelProduce { factory: f, unit_type: e.unit_type.clone(), count });
+        self.issue_local(Command::CancelProduce { factory: f, unit_type: e.unit_type.clone(), count });
         self.status_banner = format!("Cancelled {count}x {}", e.unit_type);
     }
 
@@ -1103,8 +2047,19 @@ impl PlaySession {
     /// upgradable type (mex, factories, …), not already upgrading.
     pub fn upgrade_target(&self) -> Option<(String, Vec<UnitId>)> {
         let cat = self.world.catalog();
+        let mut last_checked: Option<&str> = None;
         let first = self.selected.iter().filter_map(|id| self.world.unit(*id)).find(|u| {
-            u.army == self.human_army && cat.get(&u.type_id).and_then(|t| t.upgrades_to.as_ref()).is_some_and(|x| cat.get(x).is_some())
+            if u.army != self.human_army {
+                return false;
+            }
+            if last_checked == Some(u.type_id.as_str()) {
+                return false;
+            }
+            let ok = cat.get(&u.type_id).and_then(|t| t.upgrades_to.as_ref()).is_some_and(|x| cat.get(x).is_some());
+            if !ok {
+                last_checked = Some(u.type_id.as_str());
+            }
+            ok
         })?;
         let target = cat.get(&first.type_id)?.upgrades_to.clone()?;
         let target = cat.types.keys().find(|k| k.eq_ignore_ascii_case(&target)).cloned().unwrap_or(target);
@@ -1135,7 +2090,7 @@ impl PlaySession {
         };
         let n = units.len();
         for u in units {
-            self.world.issue(self.human_army, Command::Upgrade { unit: u, target_type: target.clone() });
+            self.issue_local(Command::Upgrade { unit: u, target_type: target.clone() });
         }
         self.status_banner = format!("Upgrading {n} unit(s) to {target}");
     }
@@ -1143,8 +2098,19 @@ impl PlaySession {
     /// `(unit, rows)` of the enhancement panel: first selected own unit with enhancements.
     pub fn enhancement_panel(&self) -> Option<(UnitId, Vec<EnhRow>)> {
         let cat = self.world.catalog();
+        let mut last_miss: Option<&str> = None;
         let u = self.selected.iter().filter_map(|id| self.world.unit(*id)).find(|u| {
-            u.army == self.human_army && cat.get(&u.type_id).is_some_and(|t| t.ext.enhancements.iter().any(|e| !e.is_removal()))
+            if u.army != self.human_army {
+                return false;
+            }
+            if last_miss == Some(u.type_id.as_str()) {
+                return false;
+            }
+            let ok = cat.get(&u.type_id).is_some_and(|t| t.ext.enhancements.iter().any(|e| !e.is_removal()));
+            if !ok {
+                last_miss = Some(u.type_id.as_str());
+            }
+            ok
         })?;
         let specs = &cat.get(&u.type_id)?.ext.enhancements;
         let active = match (u.orders.front(), u.build.as_ref()) {
@@ -1155,6 +2121,8 @@ impl PlaySession {
         Some((u.id, enhancement_rows(specs, &u.enh.installed, active)))
     }
 
+    /// Phase 100: click on an enhancement row queues it (with whatever it needs first, FAF
+    /// style); the queue sends it when the unit is free.
     pub fn trigger_enhance_row(&mut self, idx: usize) {
         let Some((unit, rows)) = self.enhancement_panel() else {
             return;
@@ -1163,18 +2131,33 @@ impl PlaySession {
             return;
         };
         match row.state {
-            EnhState::Available => {
-                self.world.issue(self.human_army, Command::Enhance { unit, name: row.name.clone() });
-                self.status_banner = format!("Installing {} (M{} E{})", row.display, row.cost_mass / SCALE, row.cost_energy / SCALE);
-            }
-            EnhState::Installed => self.status_banner = format!("{} already installed", row.display),
+            EnhState::Installed => self.ui_error(format!("{} already installed", row.display)),
             EnhState::InProgress(p) => self.status_banner = format!("{} in progress ({}%)", row.display, p / 10),
-            EnhState::Locked => {
-                self.status_banner = match &row.prerequisite {
-                    Some(p) => format!("{} requires {p}", row.display),
-                    None => format!("{} slot is occupied", slot_label(&row.slot)),
+            EnhState::Available | EnhState::Locked => {
+                if self.ui.enh_queue.position(unit, &row.name).is_some() {
+                    self.ui_error(format!("{} is already queued", row.display));
+                } else {
+                    self.queue_enhancement(unit, &row.name);
                 }
             }
+        }
+    }
+
+    /// Phase 100: RMB on an enhancement row cancels it when queued or being installed.
+    pub fn cancel_enhance_row(&mut self, idx: usize) {
+        let Some((unit, rows)) = self.enhancement_panel() else {
+            return;
+        };
+        let Some(row) = rows.get(idx) else {
+            return;
+        };
+        match self.ui.enh_queue.position(unit, &row.name) {
+            Some(pos) => self.cancel_enhancement(unit, pos - 1),
+            None if matches!(row.state, EnhState::InProgress(_)) => {
+                self.issue_local(Command::Stop { units: vec![unit] });
+                self.status_banner = format!("Cancelled {}", row.display);
+            }
+            None => self.ui_error(format!("{} is not queued", row.display)),
         }
     }
 
@@ -1203,12 +2186,51 @@ impl PlaySession {
         self.selected
             .iter()
             .copied()
-            .filter(|id| self.world.unit(*id).is_some_and(|u| u.army == self.human_army && u.carried_by.is_none() && pred(u)))
+            .filter(|id| {
+                self.world.unit(*id).is_some_and(|u| u.army == self.human_army && u.carried_by.is_none() && pred(u))
+            })
             .collect()
     }
 
+    /// Loaded missile silos and (Phase 89) loaded enhancement launchers.
     fn selected_silos(&self) -> Vec<UnitId> {
-        self.selected_with(|u| u.role == Role::MissileSilo && u.silo_missiles > 0)
+        self.selected_with(|u| (u.role == Role::MissileSilo || u.enh.missile.is_some()) && u.silo_missiles > 0)
+    }
+
+    /// Phase 89: selected units able to teleport.
+    fn selected_teleporters(&self) -> Vec<UnitId> {
+        self.selected_with(|u| self.world.can_teleport(u))
+    }
+
+    /// Phase 126: selected units that may use Phase Gates (mobile, T1–T3, not naval).
+    fn selected_gaters(&self) -> Vec<UnitId> {
+        self.selected_with(|u| {
+            u.speed > 0
+                && !u.role.is_structure()
+                && u.role != Role::Experimental
+                && u.tier <= 3
+                && u.domain != crate::flowfield::NavDomain::Naval
+        })
+    }
+
+    /// Phase 126: selected network tether projectors (the Conduit).
+    fn selected_tethers(&self) -> Vec<UnitId> {
+        let cat = self.world.catalog();
+        self.selected_with(|u| cat.get(&u.type_id).is_some_and(|t| t.ext.layer.field.tether.is_some()))
+    }
+
+    /// Phase 126: the player's live Phase Gates `(id, pos, network)`.
+    fn own_gates(&self) -> Vec<(UnitId, (i64, i64), u16)> {
+        let cat = self.world.catalog();
+        self.world
+            .units()
+            .filter(|u| {
+                u.alive
+                    && u.army == self.human_army
+                    && cat.get(&u.type_id).is_some_and(|t| t.ext.layer.field.phase_gate)
+            })
+            .map(|u| (u.id, (u.pos.x, u.pos.y), u.lay.field.net_id))
+            .collect()
     }
 
     fn selected_passengers(&self) -> Vec<UnitId> {
@@ -1217,54 +2239,206 @@ impl PlaySession {
     }
 
     /// Order buttons for the selection with their highlighted state.
+    /// Single-pass over `self.selected` with zero intermediate `Vec` allocations so
+    /// selecting 2,000+ units never hitches HUD layout or hover tests.
     pub fn order_buttons(&self) -> Vec<(OrderKind, bool)> {
         let mode = self.current_order_mode();
-        let mut out = Vec::new();
-        if !self.is_replay() {
-            let mobiles = !self.selected_with(|u| u.speed > 0).is_empty();
-            let builders = !self.selected_builders().is_empty();
+        let mut out = Vec::with_capacity(20);
+        if !self.is_replay() && !self.selected.is_empty() {
+            let cat = self.world.catalog();
+            let mut has_mobiles = false;
+            let mut has_builders = false;
+            let mut has_passengers = false;
+            let mut has_transports = false;
+            let mut has_commander = false;
+            let mut has_silo = false;
+            let mut has_teleport = false;
+            let mut has_armed = false;
+            let mut has_gunners = false;
+            let mut holding_fire = false;
+            let mut has_workers = false;
+            let mut build_paused = false;
+            let mut has_shields = false;
+            let mut shield_on = false;
+            let mut has_facs = false;
+            let mut repeat_on = false;
+
+            // Single-slot type cache eliminates redundant catalog lookups across 2,000 identical units.
+            let mut cached_tid: Option<&str> = None;
+            let mut cached_transport = false;
+            let mut cached_carryable = false;
+
+            for &id in &self.selected {
+                let Some(u) = self.world.unit(id) else {
+                    continue;
+                };
+                if u.army != self.human_army {
+                    continue;
+                }
+                if u.shield_max_hp > 0 {
+                    has_shields = true;
+                    if u.shield_on {
+                        shield_on = true;
+                    }
+                }
+                if self.world.is_producer(u) {
+                    has_facs = true;
+                    if u.repeat_queue {
+                        repeat_on = true;
+                    }
+                }
+                if u.carried_by.is_some() {
+                    continue;
+                }
+                if u.speed > 0 {
+                    has_mobiles = true;
+                }
+                if u.role.is_builder() {
+                    has_builders = true;
+                }
+                if u.role == Role::Commander {
+                    has_commander = true;
+                }
+                if u.role == Role::MissileSilo || u.enh.missile.is_some() {
+                    has_silo = true;
+                }
+                if !has_teleport && (u.enh.teleport || cat.get(&u.type_id).is_some_and(|t| t.ext.teleport_cap)) {
+                    has_teleport = true;
+                }
+                if u.can_fire_surface {
+                    has_armed = true;
+                }
+                if !u.weapons.is_empty() {
+                    has_gunners = true;
+                    if u.fire_state != crate::skirmish::FireState::FireAtWill {
+                        holding_fire = true;
+                    }
+                }
+                if u.build.is_some() || !u.production.is_empty() || u.build_paused {
+                    has_workers = true;
+                    if u.build_paused {
+                        build_paused = true;
+                    }
+                }
+                if !has_transports || (u.speed > 0 && !has_passengers) {
+                    if cached_tid != Some(u.type_id.as_str()) {
+                        cached_tid = Some(u.type_id.as_str());
+                        if let Some(t) = cat.get(&u.type_id) {
+                            cached_transport = t.ext.transport.is_some();
+                            cached_carryable = t.ext.transport_class > 0;
+                        } else {
+                            cached_transport = false;
+                            cached_carryable = false;
+                        }
+                    }
+                    if cached_transport {
+                        has_transports = true;
+                    }
+                    if u.speed > 0 && cached_carryable {
+                        has_passengers = true;
+                    }
+                }
+                if has_mobiles
+                    && has_builders
+                    && has_passengers
+                    && has_transports
+                    && has_commander
+                    && has_silo
+                    && has_armed
+                    && has_gunners
+                    && holding_fire
+                    && has_workers
+                    && build_paused
+                    && has_shields
+                    && shield_on
+                    && has_facs
+                    && repeat_on
+                {
+                    break;
+                }
+            }
+
             let mut push = |k: OrderKind, show: bool| {
                 if show {
                     out.push((k, mode == Some(k)));
                 }
             };
-            push(OrderKind::Move, mobiles);
-            push(OrderKind::Attack, mobiles);
-            push(OrderKind::Patrol, mobiles);
-            push(OrderKind::Stop, !self.selected.is_empty());
-            push(OrderKind::Guard, mobiles);
-            push(OrderKind::Assist, builders);
-            push(OrderKind::Repair, builders);
-            push(OrderKind::Reclaim, builders);
-            push(OrderKind::Load, !self.selected_passengers().is_empty());
-            push(OrderKind::Unload, !self.selected_transports().is_empty());
-            push(OrderKind::Ferry, !self.selected_transports().is_empty());
-            push(OrderKind::Overcharge, !self.selected_with(|u| u.role == Role::Commander).is_empty());
-            push(OrderKind::LaunchMissile, !self.selected_with(|u| u.role == Role::MissileSilo).is_empty());
-            // Phase 35: ground fire, fire state (lit unless firing at will) and build pause.
-            let armed = self.selected_with(|u| u.can_fire_surface);
-            push(OrderKind::AttackGround, !armed.is_empty());
-            let gunners = self.selected_with(|u| !u.weapons.is_empty());
-            if !gunners.is_empty() {
-                let holding = gunners
-                    .iter()
-                    .any(|id| self.world.unit(*id).is_some_and(|u| u.fire_state != crate::skirmish::FireState::FireAtWill));
-                out.push((OrderKind::FireState, holding));
+            push(OrderKind::Move, has_mobiles);
+            push(OrderKind::Attack, has_mobiles);
+            push(OrderKind::Patrol, has_mobiles);
+            push(OrderKind::Stop, true);
+            push(OrderKind::Guard, has_mobiles);
+            push(OrderKind::Assist, has_builders);
+            push(OrderKind::Repair, has_builders);
+            push(OrderKind::Reclaim, has_builders);
+            push(OrderKind::Load, has_passengers);
+            push(OrderKind::Unload, has_transports);
+            push(OrderKind::Ferry, has_transports);
+            push(OrderKind::Overcharge, has_commander);
+            push(OrderKind::LaunchMissile, has_silo);
+            push(OrderKind::Teleport, has_teleport);
+            // Phase 124: fully charged mutating units.
+            let can_mutate = self
+                .selected
+                .iter()
+                .filter_map(|id| self.world.unit(*id))
+                .any(|u| u.army == self.human_army && self.world.can_mutate(u));
+            push(OrderKind::MutateA, can_mutate);
+            push(OrderKind::MutateB, can_mutate);
+            // Phase 126: Phase Gate transit (two own gates) and Conduit tethers.
+            push(OrderKind::Gate, !self.selected_gaters().is_empty() && self.own_gates().len() >= 2);
+            push(OrderKind::Tether, !self.selected_tethers().is_empty());
+            push(OrderKind::AttackGround, has_armed);
+            // Phase 125: deployable units, modular hardpoints, and salvage scrapper.
+            if self.world.salvage_active() {
+                let mut has_deploy = false;
+                let mut any_deployed = false;
+                let mut max_hp_opts = 0usize;
+                let mut active_hp: Option<u8> = None;
+                let mut can_scrap = false;
+                let has_salv_rule = self.world.salvage_rule(self.human_army).is_some();
+                for id in &self.selected {
+                    let Some(u) = self.world.unit(*id).filter(|u| u.army == self.human_army) else {
+                        continue;
+                    };
+                    if self.world.is_deployable(u) {
+                        has_deploy = true;
+                        any_deployed |= u.salv.deployed || (u.salv.deploy_timer > 0 && u.salv.deploy_target);
+                    }
+                    if let Some(hp) = self.world.catalog().get(&u.type_id).and_then(|t| t.ext.salv.hardpoints.as_ref())
+                    {
+                        max_hp_opts = max_hp_opts.max(hp.options.len());
+                        active_hp.get_or_insert(u.salv.hardpoint);
+                    }
+                    if has_salv_rule && u.role != Role::Commander {
+                        can_scrap = true;
+                    }
+                }
+                if has_deploy {
+                    out.push((OrderKind::Deploy, any_deployed));
+                }
+                if max_hp_opts >= 2 {
+                    out.push((OrderKind::Hardpoint0, active_hp == Some(0)));
+                    out.push((OrderKind::Hardpoint1, active_hp == Some(1)));
+                }
+                if max_hp_opts >= 3 {
+                    out.push((OrderKind::Hardpoint2, active_hp == Some(2)));
+                }
+                if can_scrap {
+                    out.push((OrderKind::Scrap, false));
+                }
             }
-            let workers = self.selected_with(|u| u.build.is_some() || !u.production.is_empty() || u.build_paused);
-            if !workers.is_empty() {
-                let paused = workers.iter().any(|id| self.world.unit(*id).is_some_and(|u| u.build_paused));
-                out.push((OrderKind::PauseBuild, paused));
+            if has_gunners {
+                out.push((OrderKind::FireState, holding_fire));
             }
-            let shields = self.selected_shield_units();
-            if !shields.is_empty() {
-                let on = shields.iter().any(|id| self.world.unit(*id).is_some_and(|u| u.shield_on));
-                out.push((OrderKind::ToggleShield, on));
+            if has_workers {
+                out.push((OrderKind::PauseBuild, build_paused));
             }
-            let facs = self.selected_factories();
-            if !facs.is_empty() {
-                let on = facs.iter().any(|id| self.world.unit(*id).is_some_and(|u| u.repeat_queue));
-                out.push((OrderKind::ToggleRepeat, on));
+            if has_shields {
+                out.push((OrderKind::ToggleShield, shield_on));
+            }
+            if has_facs {
+                out.push((OrderKind::ToggleRepeat, repeat_on));
             }
         }
         out.push((OrderKind::Pause, self.paused));
@@ -1300,6 +2474,76 @@ impl PlaySession {
         match kind {
             OrderKind::Stop => self.trigger_stop(),
             OrderKind::ToggleShield => self.trigger_toggle_shield(),
+            OrderKind::MutateA | OrderKind::MutateB => {
+                let units = self.selected_with(|u| u.lay.cocoon.is_none());
+                let units: Vec<_> = units
+                    .into_iter()
+                    .filter(|id| self.world.unit(*id).is_some_and(|u| self.world.can_mutate(u)))
+                    .collect();
+                if !units.is_empty() {
+                    let branch = u8::from(kind == OrderKind::MutateB);
+                    let n = units.len();
+                    self.issue_local(Command::Mutate { units, branch });
+                    self.status_banner = format!("Mutating {n} unit(s) ({})", if branch == 0 { "A" } else { "B" });
+                }
+            }
+            OrderKind::Deploy => {
+                let units: Vec<_> = self
+                    .selected
+                    .iter()
+                    .copied()
+                    .filter(|id| {
+                        self.world.unit(*id).is_some_and(|u| u.army == self.human_army && self.world.is_deployable(u))
+                    })
+                    .collect();
+                if !units.is_empty() {
+                    let any_deployed = units.iter().any(|id| {
+                        self.world
+                            .unit(*id)
+                            .is_some_and(|u| u.salv.deployed || (u.salv.deploy_timer > 0 && u.salv.deploy_target))
+                    });
+                    let deployed = !any_deployed;
+                    let n = units.len();
+                    self.issue_local(Command::Deploy { units, deployed });
+                    self.status_banner = format!("{} {n} unit(s)", if deployed { "Deploying" } else { "Folding" });
+                }
+            }
+            OrderKind::Hardpoint0 | OrderKind::Hardpoint1 | OrderKind::Hardpoint2 => {
+                let option = match kind {
+                    OrderKind::Hardpoint0 => 0,
+                    OrderKind::Hardpoint1 => 1,
+                    _ => 2,
+                };
+                let units: Vec<_> = self
+                    .selected
+                    .iter()
+                    .copied()
+                    .filter(|id| {
+                        self.world.unit(*id).is_some_and(|u| {
+                            u.army == self.human_army
+                                && self
+                                    .world
+                                    .catalog()
+                                    .get(&u.type_id)
+                                    .and_then(|t| t.ext.salv.hardpoints.as_ref())
+                                    .is_some_and(|hp| (option as usize) < hp.options.len())
+                        })
+                    })
+                    .collect();
+                if !units.is_empty() {
+                    let n = units.len();
+                    self.issue_local(Command::SwapHardpoint { units, option });
+                    self.status_banner = format!("Swapping hardpoint (slot {}) on {n} unit(s)", option + 1);
+                }
+            }
+            OrderKind::Scrap => {
+                let units = self.selected_with(|u| u.role != Role::Commander);
+                if !units.is_empty() {
+                    let n = units.len();
+                    self.issue_local(Command::ScrapUnit { units });
+                    self.status_banner = format!("Scrapped {n} unit(s)");
+                }
+            }
             OrderKind::ToggleRepeat => self.trigger_toggle_repeat(),
             OrderKind::Pause => self.toggle_pause(),
             OrderKind::Fog => self.trigger_hud_action(crate::hud::HudAction::ToggleFog, false),
@@ -1310,7 +2554,7 @@ impl PlaySession {
                 let cur = units.first().and_then(|id| self.world.unit(*id)).map(|u| u.fire_state).unwrap_or_default();
                 let state = cur.next();
                 if !units.is_empty() {
-                    self.world.issue(self.human_army, Command::SetFireState { units, state });
+                    self.issue_local(Command::SetFireState { units, state });
                     self.status_banner = format!("Fire state: {state:?}");
                 }
             }
@@ -1318,8 +2562,9 @@ impl PlaySession {
                 let units = self.selected_with(|u| u.build.is_some() || !u.production.is_empty() || u.build_paused);
                 let paused = !units.iter().any(|id| self.world.unit(*id).is_some_and(|u| u.build_paused));
                 if !units.is_empty() {
-                    self.world.issue(self.human_army, Command::SetBuildPaused { units, paused });
-                    self.status_banner = if paused { "Construction paused".into() } else { "Construction resumed".into() };
+                    self.issue_local(Command::SetBuildPaused { units, paused });
+                    self.status_banner =
+                        if paused { "Construction paused".into() } else { "Construction resumed".into() };
                 }
             }
             _ => {}
@@ -1343,7 +2588,7 @@ impl PlaySession {
                 Some(from) => {
                     let transports = self.selected_transports();
                     if !transports.is_empty() {
-                        self.world.issue(army, Command::Ferry { transports, from, to: p, queue });
+                        self.issue_local(Command::Ferry { transports, from, to: p, queue });
                         self.status_banner = "Ferry route set".into();
                     }
                     self.ui.order_mode = None;
@@ -1357,16 +2602,19 @@ impl PlaySession {
         let enemy_at = self.world.unit_at(p, pick_radius, None, Some(army));
         let (cmd, banner): (Option<Command>, String) = match kind {
             OrderKind::Move => (
-                (!mobiles.is_empty()).then(|| Command::Move { units: mobiles, x: p.0, y: p.1, queue }),
+                (!mobiles.is_empty()).then_some(Command::Move { units: mobiles, x: p.0, y: p.1, queue }),
                 "Move ordered".into(),
             ),
             OrderKind::Patrol => (
-                (!mobiles.is_empty()).then(|| Command::Patrol { units: mobiles, x: p.0, y: p.1, queue }),
+                (!mobiles.is_empty()).then_some(Command::Patrol { units: mobiles, x: p.0, y: p.1, queue }),
                 "Patrol ordered".into(),
             ),
             OrderKind::AttackGround => {
                 let armed = self.selected_with(|u| u.can_fire_surface);
-                ((!armed.is_empty()).then_some(Command::AttackGround { units: armed, x: p.0, y: p.1, queue }), "Ground fire".into())
+                (
+                    (!armed.is_empty()).then_some(Command::AttackGround { units: armed, x: p.0, y: p.1, queue }),
+                    "Ground fire".into(),
+                )
             }
             OrderKind::Assist => match ally_at {
                 Some(t) if !builders.is_empty() => {
@@ -1374,7 +2622,10 @@ impl PlaySession {
                 }
                 _ => (None, "Assist: click a friendly factory or builder".into()),
             },
-            OrderKind::Guard => match ally_at.and_then(|t| self.world.unit(t)).map(|u| (u.id, u.role, (u.pos.x, u.pos.y))) {
+            OrderKind::Guard => match ally_at
+                .and_then(|t| self.world.unit(t))
+                .map(|u| (u.id, u.role, (u.pos.x, u.pos.y)))
+            {
                 Some((t, role, _)) if (role.is_factory() || role.is_builder()) && !builders.is_empty() => {
                     (Some(Command::Assist { units: builders, target: t, queue }), format!("Guarding #{t}"))
                 }
@@ -1393,7 +2644,7 @@ impl PlaySession {
             OrderKind::Reclaim => {
                 let at = self.world.wreck_at(p, pick_radius + 4 * SCALE).map(|(_, wp)| wp).unwrap_or(p);
                 (
-                    (!builders.is_empty()).then(|| Command::Reclaim { units: builders, x: at.0, y: at.1, queue }),
+                    (!builders.is_empty()).then_some(Command::Reclaim { units: builders, x: at.0, y: at.1, queue }),
                     "Reclaiming".into(),
                 )
             }
@@ -1405,7 +2656,10 @@ impl PlaySession {
                 match transport {
                     Some(t) => {
                         let pax: Vec<UnitId> = self.selected_passengers().into_iter().filter(|&id| id != t).collect();
-                        ((!pax.is_empty()).then(|| Command::Load { units: pax, transport: t, queue }), format!("Boarding #{t}"))
+                        (
+                            (!pax.is_empty()).then_some(Command::Load { units: pax, transport: t, queue }),
+                            format!("Boarding #{t}"),
+                        )
                     }
                     None => (None, "Load: click a friendly air transport".into()),
                 }
@@ -1413,7 +2667,9 @@ impl PlaySession {
             OrderKind::Overcharge => {
                 let acu = self.selected_with(|u| u.role == Role::Commander).first().copied();
                 match (acu, enemy_at) {
-                    (Some(unit), Some(target)) => (Some(Command::Overcharge { unit, target }), format!("OVERCHARGE -> #{target}")),
+                    (Some(unit), Some(target)) => {
+                        (Some(Command::Overcharge { unit, target }), format!("OVERCHARGE -> #{target}"))
+                    }
                     _ => (None, "Overcharge: click an enemy unit".into()),
                 }
             }
@@ -1421,10 +2677,75 @@ impl PlaySession {
                 Some(unit) => (Some(Command::LaunchMissile { unit, x: p.0, y: p.1 }), "Missile launched".into()),
                 None => (None, "No loaded missile silo selected".into()),
             },
+            OrderKind::Teleport => {
+                let units = self.selected_teleporters();
+                if units.is_empty() {
+                    (None, "No unit with a teleporter selected".into())
+                } else {
+                    (Some(Command::Teleport { units, x: p.0, y: p.1 }), "Teleporting".into())
+                }
+            }
+            OrderKind::Gate => {
+                // Destination: the own gate nearest the click; departure: the gate of the same
+                // network nearest the selection.
+                let units = self.selected_gaters();
+                let gates = self.own_gates();
+                let d2 = |a: (i64, i64), b: (i64, i64)| {
+                    let (x, y) = ((a.0 - b.0) as i128, (a.1 - b.1) as i128);
+                    x * x + y * y
+                };
+                let to = gates.iter().min_by_key(|g| (d2(g.1, p), g.0)).copied();
+                let centre = {
+                    let ps: Vec<(i64, i64)> =
+                        units.iter().filter_map(|id| self.world.unit(*id)).map(|u| (u.pos.x, u.pos.y)).collect();
+                    let n = ps.len().max(1) as i64;
+                    (ps.iter().map(|q| q.0).sum::<i64>() / n, ps.iter().map(|q| q.1).sum::<i64>() / n)
+                };
+                let from = to.and_then(|t| {
+                    gates
+                        .iter()
+                        .filter(|g| g.0 != t.0 && g.2 != 0 && g.2 == t.2)
+                        .min_by_key(|g| (d2(g.1, centre), g.0))
+                        .copied()
+                });
+                match (units.is_empty(), from, to) {
+                    (false, Some(f), Some(t)) => (
+                        Some(Command::GateTransit { units, from_gate: f.0, to_gate: t.0, queue }),
+                        format!("GATE #{} -> #{}", f.0, t.0),
+                    ),
+                    _ => (None, "Gate: click near a Phase Gate in the same network as another gate".into()),
+                }
+            }
+            OrderKind::Tether => {
+                let cat = self.world.catalog();
+                let node = self
+                    .world
+                    .units()
+                    .filter(|u| {
+                        u.alive
+                            && u.army == self.human_army
+                            && cat.get(&u.type_id).is_some_and(|t| crate::skirmish::fields::field_radius_of(t, u) > 0)
+                    })
+                    .filter(|u| {
+                        let (x, y) = ((u.pos.x - p.0) as i128, (u.pos.y - p.1) as i128);
+                        x * x + y * y <= (12 * SCALE) as i128 * (12 * SCALE) as i128
+                    })
+                    .min_by_key(|u| {
+                        let (x, y) = ((u.pos.x - p.0) as i128, (u.pos.y - p.1) as i128);
+                        (x * x + y * y, u.id)
+                    })
+                    .map(|u| u.id);
+                match (self.selected_tethers().first().copied(), node) {
+                    (Some(unit), Some(target)) if unit != target => {
+                        (Some(Command::TetherNode { unit, target }), format!("TETHER -> #{target}"))
+                    }
+                    _ => (None, "Tether: click a friendly node".into()),
+                }
+            }
             _ => (None, String::new()),
         };
         if let Some(c) = cmd {
-            self.world.issue(army, c);
+            self.issue_local(c);
         }
         if !banner.is_empty() {
             self.status_banner = banner;
@@ -1445,9 +2766,7 @@ impl PlaySession {
         builders
             .iter()
             .copied()
-            .find(|id| {
-                t.is_some_and(|ut| self.world.unit(*id).is_some_and(|u| unit_can_build(cat, fi, u, ut)))
-            })
+            .find(|id| t.is_some_and(|ut| self.world.unit(*id).is_some_and(|u| unit_can_build(cat, fi, u, ut))))
             .or_else(|| builders.first().copied())
             .or_else(|| self.world.commander_of(self.human_army).map(|u| u.id))
     }
@@ -1470,8 +2789,20 @@ impl PlaySession {
 
 /// Snapshot hook (`FARUST_SNAPSHOT_SELECT=acu|engineer|factory|enhance|card`): selects one
 /// unit class, and for `factory` / `enhance` starts a short queue / enhancement on the
-/// (throw-away) session clone so the panels show progress.
+/// (throw-away) session clone so the panels show progress. Phase 101: `tlog` opens the
+/// transmission log viewer with a few lines of Operation Black Day.
 pub fn snapshot_select(s: &mut PlaySession, what: &str) -> bool {
+    // Phase 100: several modes at once (`grid,talk,econ`).
+    if what.contains(',') {
+        let mut any = false;
+        for w in what.split(',') {
+            any |= snapshot_select(s, w.trim());
+        }
+        return any;
+    }
+    if snapshot_select_parity(s, what) {
+        return true;
+    }
     let army = s.human_army;
     let pick = |s: &PlaySession, f: &dyn Fn(&crate::skirmish::Unit) -> bool| {
         let mut v: Vec<&crate::skirmish::Unit> = s.world.units().filter(|u| u.army == army && f(u)).collect();
@@ -1525,6 +2856,132 @@ pub fn snapshot_select(s: &mut PlaySession, what: &str) -> bool {
     true
 }
 
+/// Phase 100 snapshot modes: `grid` (a mixed army selected: selection grid), `queue` (the
+/// commander with queued enhancements), `talk` (a transmission on screen: FA's text when the
+/// install has it), `econ` (economy overlay over a small base).
+fn snapshot_select_parity(s: &mut PlaySession, what: &str) -> bool {
+    let army = s.human_army;
+    let Some(acu) = s.world.commander_of(army).map(|u| (u.id, u.pos.x, u.pos.y)) else {
+        return false;
+    };
+    let fac = s.world.army(army).map(|a| a.faction).and_then(|f| s.world.catalog().factions.get(f)).cloned();
+    match what {
+        "grid" => {
+            let Some(f) = fac else { return false };
+            let mut ids = vec![acu.0];
+            let mut types: Vec<String> = f.land_units.iter().take(5).cloned().collect();
+            types.push(f.engineer.clone());
+            for (i, t) in types.iter().enumerate() {
+                for k in 0..(1 + i % 3) {
+                    let p = (acu.1 + (i as i64 * 4 - 10) * SCALE, acu.2 + (12 + k as i64 * 4) * SCALE);
+                    if let Some(id) = s.world.spawn_unit(army, t, p) {
+                        ids.push(id);
+                    }
+                }
+            }
+            s.selected = ids;
+            true
+        }
+        "queue" => {
+            s.selected = vec![acu.0];
+            let Some((_, rows)) = s.enhancement_panel() else { return false };
+            // The deepest chain first (its prerequisites are queued with it), then another slot.
+            let mut want: Vec<String> = Vec::new();
+            if let Some(r) = rows.iter().filter(|r| r.prerequisite.is_some()).max_by_key(|r| r.cost_mass) {
+                want.push(r.name.clone());
+                if let Some(o) = rows.iter().find(|o| o.slot != r.slot && o.state == EnhState::Available) {
+                    want.push(o.name.clone());
+                }
+            }
+            for n in want {
+                s.queue_enhancement(acu.0, &n);
+            }
+            for _ in 0..30 {
+                s.pump_enh_queue();
+                s.step_sim();
+            }
+            true
+        }
+        "talk" => {
+            let lib = crate::transmission::voice_library(None);
+            let t = crate::transmission::Transmission::from_say(
+                "[Fletcher]: You just gated into a hell of a mess, Colonel, but I'm glad you're here.",
+                Some("X01_Fletcher_M01_03419"),
+                &lib,
+            );
+            s.ui.transmissions.push(t);
+            s.ui.transmissions.update(0.1, None);
+            s.ui.transmissions.update(0.5, None);
+            true
+        }
+        // Phase 101: the transmission log viewer with a few lines of Operation Black Day.
+        "tlog" => {
+            let lib = crate::transmission::voice_library(None);
+            s.ui.transmissions.clear();
+            s.ui.transmissions.log.clear();
+            let lines = [
+                (
+                    0,
+                    "[HQ]: Like Hall said, your first objective is to assault and destroy the two Order bases located to your north. HQ out.",
+                    "X01_HQ_M01_02881",
+                ),
+                (
+                    100,
+                    "[Fletcher]: You just gated into a hell of a mess, Colonel, but I'm glad you're here.",
+                    "X01_Fletcher_M01_03419",
+                ),
+                (
+                    200,
+                    "[HQ]: We're uploading the Percival schematic to your ACU; it's a siege assault bot modified to cross water. HQ out.",
+                    "X01_HQ_M01_04230",
+                ),
+                (
+                    450,
+                    "[Gari]: On this day, the Coalition will fall. No one will escape our wrath.",
+                    "X01_Gari_M01_04005",
+                ),
+                (3160, "[HQ]: Air defences at the LZ are up. HQ out.", "X01_HQ_M01_05103"),
+            ];
+            for (tick, text, cue) in lines {
+                let t = crate::transmission::Transmission::from_say(text, Some(cue), &lib);
+                s.ui.transmissions.push(crate::transmission::Transmission { tick, ..t });
+                s.ui.transmissions.update(0.1, None);
+                s.ui.transmissions.update(60.0, None);
+            }
+            s.ui.transmission_log = Some(0);
+            true
+        }
+        "econ" => {
+            let Some(f) = fac else { return false };
+            for (i, t) in [&f.generator, &f.generator, &f.factory].iter().enumerate() {
+                let p = (acu.1 + (i as i64 * 12 - 12) * SCALE, acu.2 - 16 * SCALE);
+                s.world.spawn_unit(army, t, p);
+            }
+            let fid = s.world.units().find(|u| u.army == army && u.role.is_factory()).map(|u| u.id);
+            if let Some(fid) = fid {
+                let t = f.engineer.clone();
+                s.world.issue(army, Command::Produce { factory: fid, unit_type: t, count: 3 });
+            }
+            s.world.issue(
+                army,
+                Command::Build {
+                    builder: acu.0,
+                    unit_type: f.generator.clone(),
+                    x: acu.1 + 14 * SCALE,
+                    y: acu.2 + 6 * SCALE,
+                    queue: false,
+                },
+            );
+            for _ in 0..25 {
+                s.world.step();
+            }
+            s.ui.econ_overlay = true;
+            true
+        }
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1532,6 +2989,84 @@ mod tests {
 
     fn ids(v: &[CardItem]) -> Vec<&str> {
         v.iter().map(|i| i.unit_type.as_str()).collect()
+    }
+
+    #[test]
+    fn phase142b_order_pictograms_are_distinct_pictures_not_letters() {
+        let mut seen = std::collections::HashSet::new();
+        for k in [
+            OrderKind::Move,
+            OrderKind::Attack,
+            OrderKind::Patrol,
+            OrderKind::Stop,
+            OrderKind::Guard,
+            OrderKind::Repair,
+            OrderKind::Reclaim,
+            OrderKind::Overcharge,
+            OrderKind::LaunchMissile,
+            OrderKind::Teleport,
+        ] {
+            let img = order_pictogram(k);
+            assert_eq!((img.width, img.height), (48, 48));
+            let lit = img.pixels.iter().filter(|p| **p > 0).count();
+            assert!(lit > 100, "{k:?} pictogram nearly empty ({lit})");
+            assert!(seen.insert(img.pixels.clone()), "{k:?} pictogram duplicates another");
+        }
+        // FA grid order for the common orders.
+        let slots: Vec<u8> = [
+            OrderKind::Move,
+            OrderKind::Attack,
+            OrderKind::Patrol,
+            OrderKind::Stop,
+            OrderKind::Guard,
+            OrderKind::Repair,
+        ]
+        .iter()
+        .map(|k| order_fa(*k).1)
+        .collect();
+        assert_eq!(slots, [1, 2, 3, 4, 5, 12]);
+        // Without an install every kind still gets an atlas icon.
+        let icons = order_icons(None);
+        assert!(icons.len() >= 20 && icons.iter().all(|(_, i)| i.width == 64));
+    }
+
+    #[test]
+    fn phase142b_mesh_icons_differ_per_mesh() {
+        let box_mesh = |w: f32, h: f32, d: f32| -> (Vec<[f32; 3]>, Vec<u32>) {
+            let p = vec![[0.0, 0.0, 0.0], [w, 0.0, 0.0], [w, h, d], [0.0, h, d], [0.0, 0.0, d], [w, 0.0, d]];
+            (p, vec![0, 1, 2, 0, 2, 3, 0, 4, 5, 0, 5, 1])
+        };
+        let (p1, i1) = box_mesh(2.0, 1.0, 1.0);
+        let (p2, i2) = box_mesh(0.7, 2.5, 0.6);
+        let a = mesh_icon(
+            &p1,
+            &i1,
+            [0.6, 0.65, 0.72, 1.0],
+            crate::strategic_icons::IconSpec {
+                shape: crate::strategic_icons::Shape::Land,
+                glyph: crate::strategic_icons::Glyph::DirectFire,
+                tier: 1,
+            },
+            (2.0, 1.0),
+            1,
+            0b101010,
+        );
+        let b = mesh_icon(
+            &p2,
+            &i2,
+            [0.6, 0.65, 0.72, 1.0],
+            crate::strategic_icons::IconSpec {
+                shape: crate::strategic_icons::Shape::Land,
+                glyph: crate::strategic_icons::Glyph::DirectFire,
+                tier: 1,
+            },
+            (2.0, 1.0),
+            1,
+            0b101010,
+        );
+        assert_ne!(a.pixels, b.pixels, "different meshes must give different icons");
+        let lit = a.pixels.chunks(4).filter(|p| p[3] > 0).count();
+        assert!(lit > 50, "mesh icon nearly empty ({lit})");
     }
 
     #[test]
@@ -1569,7 +3104,10 @@ mod tests {
         let m = CardModel::build(t3.clone(), CardSource::Construction, 1, None, 0);
         assert_eq!(m.tab_counts, [6, 1, 0, 1]);
         assert_eq!(m.tab, 1);
-        assert_eq!(m.groups, vec![CardGroup::Factories, CardGroup::Economy, CardGroup::Defense, CardGroup::Intel, CardGroup::Shields]);
+        assert_eq!(
+            m.groups,
+            vec![CardGroup::Factories, CardGroup::Economy, CardGroup::Defense, CardGroup::Intel, CardGroup::Shields]
+        );
         assert_eq!(m.page_items().len(), 6);
         assert_eq!(m.next_tab(), 2);
         // Empty T3 tab falls back to T1; EXP tab holds the experimental.
@@ -1602,9 +3140,8 @@ mod tests {
         assert_eq!(both.len(), land1.len() + 1);
 
         // Paging: 17 items → 2 pages of 15.
-        let many: Vec<CardItem> = (0..17)
-            .map(|i| CardItem { unit_type: format!("U{i:02}"), tier: 1, group: CardGroup::Land })
-            .collect();
+        let many: Vec<CardItem> =
+            (0..17).map(|i| CardItem { unit_type: format!("U{i:02}"), tier: 1, group: CardGroup::Land }).collect();
         let p0 = CardModel::build(many.clone(), CardSource::Production, 1, None, 0);
         assert_eq!((p0.pages, p0.page_items().len()), (2, 15));
         let p1 = CardModel::build(many.clone(), CardSource::Production, 1, None, 1);
@@ -1653,7 +3190,11 @@ mod tests {
         ];
         let rows = enhancement_rows(&specs, &[], None);
         let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
-        assert_eq!(names, vec!["AdvEng", "T3Eng", "Gun", "Shield"], "slot order, then prerequisite depth; removals hidden");
+        assert_eq!(
+            names,
+            vec!["AdvEng", "T3Eng", "Gun", "Shield"],
+            "slot order, then prerequisite depth; removals hidden"
+        );
         assert_eq!(rows[0].state, EnhState::Available);
         assert_eq!(rows[1].state, EnhState::Locked);
         assert_eq!(rows[0].display, "AdvEng Suite");
@@ -1667,7 +3208,10 @@ mod tests {
         assert_eq!(st("Shield"), EnhState::Available);
         let inst = vec![("LCH".to_string(), "T3Eng".to_string())];
         let rows = enhancement_rows(&specs, &inst, None);
-        assert!(rows.iter().filter(|r| r.slot == "LCH").all(|r| r.state == EnhState::Installed), "whole chain installed");
+        assert!(
+            rows.iter().filter(|r| r.slot == "LCH").all(|r| r.state == EnhState::Installed),
+            "whole chain installed"
+        );
     }
 
     #[test]

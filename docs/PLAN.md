@@ -3,8 +3,8 @@
 Goal: Rust engine that loads original Forged Alliance data from the user's own
 install and runs a deterministic, multicore-capable RTS. No game assets in git.
 
-Game dir (default, override with `FA_PATH`):
-`/home/bas_pit/.local/share/Steam/steamapps/common/Supreme Commander Forged Alliance`
+Game dir: discovered automatically (Steam libraries, GOG, retail; `farust platform`),
+override with `FA_PATH`.
 
 ## Principles
 
@@ -452,7 +452,8 @@ bumps `SIM_VERSION`, re-baselines golden hashes deliberately, and keeps
 - Exit met: `host --players 2 --observers 1` with a player and an observer joined: all
   three peers end on hash `4f868f25ff409113`, identical to the same match with no observer
   (`live_observer_follows_a_2_player_match_without_desync_or_influence` covers it in tests).
-- Not done: army-value graph over time, follow-unit camera, picture-in-picture minimap.
+- Not done: army-value graph over time, follow-unit camera, picture-in-picture minimap
+  (all done in Phase 72).
 
 ### Phase 39 — Onboarding & accessibility (done)
 - Tutorial: `missions/tutorial.farust-mission` (built into the binary, main menu → TUTORIAL)
@@ -855,8 +856,5872 @@ bumps `SIM_VERSION`, re-baselines golden hashes deliberately, and keeps
 - Exit pending: "tagged 1.0 builds produced by CI for all three platforms" needs the
   repository pushed to GitHub (no remote is configured here) plus the license decision.
 
+## Roadmap — Phases 58–91 (planned)
+
+Same rules as 28–57: sim-touching phases bump `RULES_VERSION` (and
+`PROTOCOL_VERSION` when the wire changes), re-baseline golden hashes on purpose and
+keep `1t == Nt`; render/audio/UI phases leave every hash unchanged. Each phase has
+one concrete exit check. Open items of 38/45/46/55/56/57 are folded in below.
+
+### Arc H — Foundations & feel (58–62)
+
+### Phase 58 — CI green & clippy backlog (done locally; CI run needs a push)
+- Clippy: 93 warnings (77 in the binary + 16 test-only) → 0 with `-D warnings`, also for
+  `x86_64-pc-windows-gnu`, `aarch64-apple-darwin`, `x86_64-apple-darwin` and
+  `aarch64-unknown-linux-gnu` (`--all-targets`). Fixed in code (`is_multiple_of`, let
+  chains, `as_chunks`, type aliases, boxed `ClientPoll::Launch` / desync `Err`, …); 12
+  targeted `#[allow(clippy::…)]`s with a reason (HUD / render entry points with many
+  arguments, the single long-lived `ActiveMode`) and one test-only `dead_code` allow. Sim-side changes are exact equivalents only (unsigned
+  `%` → `is_multiple_of`, `let … else` → `?`, `loop`+`match` → `while let`).
+- Flake root cause: `late_rejoin_takes_control_back_from_the_ai_and_a_late_observer_follows`
+  synced on "rejoin thread is about to connect" plus a 300 ms sleep, and only passed when
+  the idle host (≈ 0.1 ms/tick) outran the reconnect to its tick-450 hold; under load the
+  rejoin was adopted at tick ~180–210 and `handback >= 450` failed (160/160 failures with
+  32 parallel copies + 20 CPU hogs). Now the harness wraps the host transport: at the hold
+  turn it releases the rejoiners and blocks until their requests are queued
+  (`LockstepHost::wait_for_late_joiners`, test-only), so adoption happens at exactly turn
+  150 (160/160 passes under the same load).
+- Audit of the other socket tests: ports are all `:0`, short timeouts are loopback
+  direct-connect attempts only, the adaptive-delay assertion is load-monotone. Two more
+  load-sensitive spots fixed: the 2,000-unit latency-probe test no longer asserts the
+  16.67 ms wall-clock budget in the parallel suite (`farust latency-probe --synthetic`
+  still enforces it; `FARUST_STRICT_PERF=1` restores the assert), and the fuzzer's panic
+  hook is installed once and only captures fuzzing threads (swapping the global hook per
+  run silenced panics of parallel tests and could leave it installed).
+- Platform: `.gitattributes` forces LF checkouts (Windows' `autocrlf` would bake CRLF
+  mission text into the binary via `include_str!`); Windows `home_dir()` ignores an MSYS
+  `HOME=/c/Users/…`; `macos-13` (retired) → `macos-15-intel`; job timeouts.
+- CI lint job: `cargo fmt --all --check`, clippy `-D warnings` on host and the three
+  cross targets. Tree formatted in one mechanical commit with `rustfmt.toml`
+  (`max_width = 120`, `use_small_heuristics = "Max"`: ~15k changed lines vs ~28k with
+  the defaults).
+- Persistent build ghosts (`pending_orders.rs`) draw the Phase 60 structure box outline
+  instead of rings (test: outline reaches all four box corners and stays inside the box).
+- Verified locally: clippy and fmt clean; `FA_PATH=/nonexistent cargo test --release`
+  400/400 three times sequentially, three suites concurrently, and 3 × 3 concurrent
+  suites with 20 CPU hogs and an empty `HOME`; golden hashes unchanged (AI
+  `7f12b2d32c968cc9`, Phase 4 `35db8f2bd7a6faf2`), rules v12 / protocol v18; workflow
+  YAML parses; `fuzz-parsers --no-real` 0 panics.
+- Exit pending: the five-runner CI run (no remote here; Windows tests can't be linked
+  locally without MinGW).
+
+### Phase 59 — Movement speeds & flight model (done)
+- Every non-structure aircraft flies at `Air.MaxAirspeed` (was: air transports only; the
+  rest used the `Physics.MaxSpeed` ground placeholder); mobile sonars now move too
+  (`Unit::is_immobile_structure` instead of the role test for walls / pathing).
+- `MotionSpec` per unit type, quantized once at load: acceleration / brake
+  (`Physics.MaxAcceleration` / `MaxBrake`, air fallback `MaxAirspeed × KMove`), turn rate
+  (`Air.TurnSpeed` / `CombatTurnSpeed`, else `Physics.TurnRate`), `Air.MinAirspeed`,
+  `BankFactor`, `BreakOffDistance` / `BreakOffTrigger`, winged / bomber / gunship class.
+  Units carry `cur_speed`, `heading_mrad`, `bank_mrad` and break-off ticks (all hashed).
+- Land / hover / naval units ramp up and brake, turn at their blueprint rate and pivot on
+  the spot beyond 60°. Winged aircraft fly on their heading: bombers make runs and extend
+  past the target, fighters dogfight (lead, combat turn, slow toward `MinAirspeed`), nose
+  guns / bombs fire only inside a forward cone, idle planes circle; gunships strafe-circle
+  their target; VTOLs and transports keep exact landings. `vel` now holds last tick's
+  velocity during movement (it briefly held the start position), so leads are correct.
+- `farust roster --speeds [--class C] [--mismatches] [--json]`: per-class summary and a
+  per-unit table (blueprint vs effective speed, acceleration, turn, bank, flight mode).
+- Rules v11, protocol v18; AI golden re-baselined to `4547d6b6bbb77d6d` on the branch
+  (`7f12b2d32c968cc9` after merging with Phase 60; Phase 4 golden
+  `35db8f2bd7a6faf2` unchanged).
+- Exit: speed audit on the FA catalog: 376 units (42 land, 25 amphibious, 17 hover,
+  39 naval, 47 air, 9 transports, 197 static), 0 mismatches. UEA0102 crosses SCMP_001
+  (992 m) in 662 ticks vs FA's 661 (+0.1 %; same on a synthetic map without game data).
+  AI vs AI on SCMP_001 plays to a victory (20:14); `bench-scale SCMP_001 --units 600`
+  `1t == 8t` exact. 379/379 tests. Done.
+
+### Phase 60 — Structure boxes & grid snapping (done)
+- Structures carry `Footprint.SizeX/SizeZ` cells (grid parity; implied from
+  `SkirtSize + 2·SkirtOffset` when the blueprint omits them) and a `Physics.SkirtSize`
+  box. `site_is_free` is box-vs-box (`RectBox::overlaps`, touching edges allowed) against
+  live structures, active construction sites and 2×2 / 6×6 mass / hydro keepouts, with a
+  per-cell terrain test on the unstamped grid; path cells are stamped from the box.
+  The old 1 m margin between buildings is gone, so walls, storages and pgens stand flush.
+- Snapping (`snap_grid_axis`, `Skirmish::snap_build_pos`): odd sizes to cell centres,
+  even sizes to cell corners, mex / hydro to their markers, clamped inside the map; a
+  0.6 m magnet to free adjacency slots. The ghost is the snapped box, one green / red
+  (crossed) quad per 1 m cell (`site_cell_grid`), rebuilt from the cursor every frame and
+  re-projected on camera pan / orbit / zoom.
+- Adjacency: hovering an own mex / fabricator / pgen / hydro with a matching type
+  (storages / pgens around a mex, pgens / storages around a fabricator, energy storages /
+  fabricators around a pgen) previews its flush ring (`ring_slots_around_box`, pinwheel
+  when the building is wider than the anchor edge); one click or one shift-drag across
+  anchors queues every free slot, other selected builders assist. Factories are not ring
+  anchors. Drag-rows (walls included) step box-to-box on the grid.
+- AI: Smart and legacy site searches step in whole boxes from a snapped base (eco packs
+  flush, factories keep a 2 m lane), reservations are boxes; `ai-arena --seeds 3` keeps
+  the HEAD pattern (6/9 decisive), default `skirmish` still ends in a victory.
+- Rules v12 (v11 is Phase 59; protocol stays v18, no wire change). Goldens after merging
+  59 + 60: Phase 4 sim `35db8f2bd7a6faf2` unchanged, AI match on the test catalog
+  re-baselined to `7f12b2d32c968cc9`, default `skirmish` `e6a8e3174cc07c3b` (victory,
+  army 1 at 20:51); `bench-scale SCMP_001 --units 600 --ticks 400` `b865bfa65d8051a3`,
+  exact `1t == 8t`.
+- Exit: one ring click and one shift-drag each queue 4 storages flush around a mex and
+  4 pgens around a fabricator; touching boxes accepted, 1-milli overlaps rejected, the
+  per-cell grid marks only overlapped cells; the ghost test follows three cursor
+  positions (376/376 tests). Done.
+- Not done: exact FA ghost visuals (decal textures); upgrades swap the box in place
+  without re-testing the site.
+
+### Phase 61 — Animation pass (done, landing gear mostly procedural)
+- `farust anim --coverage [--faction F] [--missing] [--json]` audits every playable
+  roster unit through the same rig builder `LivingBattlefield::load` uses
+  (`build_unit_rig_and_fx`): motion family (walk clip / flight / naval / hover /
+  tracked-wheeled), weapon, construction, air, transport and death coverage.
+- Blueprint parsing extended (`scene.rs`): `AnimationBuildRate`, `AnimationFinishBuildLand`,
+  `AnimationUpgrade/Activate/Land/TakeOff/PermOpen/Fire/Reload/Water`,
+  `General.BuildBones`, `Physics.MotionType`, tread/hover movement effects, per-weapon
+  `WeaponUnpackAnimation`, `AnimationFire/Reload`, `RackRecoilReturnSpeed`; unit folders'
+  `*_afire/_abuild/_aopen/_aplatform/_atakeoff/_apump/...` clips are used as fallbacks.
+  `farust view-unit --anim` accepts fire / unpack / reload / upgrade / activate / door /
+  land / takeoff / water.
+- Rig (`sca.rs`): muzzle, build-effect, build-attach and transport attach-point bones;
+  `bone_norm_pos` (bone position through the aim/recoil chain); `ProceduralPose` layers
+  for alternating multi-barrel recoil, wheels, radar/spinners, factory door bones
+  (name heuristic when no door clip), landing-gear bones and VTOL nacelles.
+- Render side (`render_prep.rs`, `play.rs`), all derived from sim state and frame-to-frame
+  diffs: construction beams leave the `BuildEffectBones` and sweep a seam rising with
+  build progress (assist / repair / reclaim beams too), factory builds sit on
+  `BuildAttachBone`; shots, flashes and tracers leave the muzzle bone with recoil and
+  `AnimationFire` / unpack / reload clips; aircraft bank from observed turn rate and
+  pitch from observed climb and acceleration (no new sim fields, so Phase 59's flight
+  model drops in), climb out of factories and air staging, descend onto pads, sit in pad
+  slots, touch down when idle (VTOL), deploy gear clips/bones; transports hover low and
+  open bays to load/unload, carry cargo on attach bones, dropped units settle; factory
+  doors / platforms cycle per produced unit; ships rock by size, heel in turns and rock
+  on broadsides; hover units bob and lean; tracked/wheeled chassis squat and sway;
+  upgrade, activate (mex pumps) and amphibious water clips play; wrecks keep the unit's
+  heading, settle with a tilt on land, tumble down from altitude for aircraft and list
+  as they sink at sea.
+- Render-only: `src/skirmish.rs` untouched, golden hashes, `RULES_VERSION` and
+  `PROTOCOL_VERSION` unchanged; 379 tests pass with `FA_PATH=/nonexistent`.
+- Exit: `anim --coverage` on the Steam install: 374 playable units, mobile move / flight
+  model 174/174 (100 %: walk clip 31, flight 54, naval 36, hover 18, tracked/wheeled 35);
+  muzzle bones 183/184 armed, build-effect bones 68/78 builders+factories, factory doors
+  45/51 (19 clip, 26 bone heuristic), transport attach bones 9/9. `farust anim
+  --snapshots DIR [--map M] [--size WxH]` renders `construction.png`, `firing.png` and
+  `banking.png` offscreen (verified visually). Done.
+- Limits: only 6/54 aircraft have gear clips or gear bones (the rest touch down by
+  altitude only); `AnimationFire` exists on 2 units, reload clips on 2; tracked units get
+  chassis motion but no tread-texture scroll; bone positions use the previous frame's
+  hull transform (one frame of lag on muzzle / nozzle origins).
+
+### Phase 62 — Responsiveness & order feedback (done)
+- `src/pending_orders.rs` (client-side only; sim, golden hashes, `RULES_VERSION` 10 and
+  `PROTOCOL_VERSION` 17 unchanged): every UI order goes through
+  `PlaySession::issue_local`, which records it at input time before `world.issue`.
+  It drives animated markers per order kind, queued-order paths (committed `Unit::orders`
+  plus in-flight orders; capped at 64 drawn selected units), and one grouped in-flight
+  order per formation drag carrying each unit's slot. In lockstep the pending state
+  stays until the turn applies it (6 s / 48-tick safety horizon).
+- Build ghosts persist from click until the builder's `Unit::build` starts that site,
+  and a Stop or non-queued order clears them at once.
+  `PendingOrderTracker::persistent_build_ghosts` is the read API for the ghost renderer
+  (Phase 60 footprints); the placement/drag ghost drawing is untouched.
+- Unit acknowledgements: `PendingAck` queue → UI click plus a per-unit
+  `<ID>_Move_Start` / `_Construct_Start` / `_Move_Stop` cue (falling back to the faction
+  select voice), played in the same input handler (`pump_immediate_acks`), so the click
+  is heard before the order executes in lockstep too.
+- `SmoothCamera`: frame-rate-independent exponential pan/zoom/orbit (zoom in log
+  distance), held-key panning without OS key-repeat stutter, a first-frame impulse on
+  wheel/key, drags stay direct. The surface uses `desired_maximum_frame_latency: 1`.
+- No hitches on large groups: selection/control-group merges are O(N) (hash set),
+  `order_buttons` / queue panel / upgrade / enhancement checks run in one pass,
+  build/production option checks deduplicate identical builders, HUD layout is cached
+  for cursor-move hit tests, selection rings/bars are simplified above 64/256 selected,
+  and dynamic/HUD GPU buffers are reused (grow-only) instead of reallocated every frame.
+- `farust latency-probe [MAP] [GAME_DIR] [--units N] [--synthetic] [--no-gpu] [--json]`
+  (also `play --latency-probe --headless`; in a window `--latency-probe` adds a HUD
+  readout and prints a summary on exit). It box-selects, then issues move, shift-queue,
+  attack and build orders and camera pan/zoom with no sim tick in between (the lockstep
+  case), timing input + frame prep + GPU per sample. The synthetic 2000-unit scene
+  needs no game data; test
+  `latency_probe_passes_one_frame_at_60fps_with_2000_selected_units_headless`.
+- Exit met: feedback lands in the next frame (`feedback_frames_max=1`) with 2000
+  selected. Synthetic scene, 2000 units: total p95 2.4 ms offscreen GPU (RTX 5080),
+  1.9 ms CPU headless. SCMP_001 real data, 4000 units (2001 selected): p95 5.8 ms
+  (0.35 frames @ 60 fps). That run is CPU-bound frame prep and goes over 16.7 ms when
+  the machine is heavily loaded. 380 tests pass with `FA_PATH=/nonexistent`.
+
+#### Follow-up: smooth unit movement — render-side inter-tick interpolation (done; user-reported bug)
+- Bug: units moved in visible 10 Hz steps. The window already redrew continuously (wall-clock
+  animation), but every draw path read the sim position of the latest tick, and land-unit facing
+  came from the current order's direction (it snapped on new orders).
+- Render-only (principle 2): sim, golden hashes (`sim-run --ticks 10000 --hash`
+  `35db8f2bd7a6faf2`), replays, saves, `RULES_VERSION` 25 and `PROTOCOL_VERSION` 30 unchanged.
+  Picking, selection and orders keep the true sim positions (at most one tick, ≤ 0.1 s of
+  motion, from what is drawn).
+- One mechanism, `src/interp.rs`: `RenderInterp` (owned by `PlaySession`) keeps the previous
+  and current tick snapshot of every unit (xz, altitude, sim heading, bank, turret yaw, army,
+  carrier, teleport / gate charge) and projectile (xz, flight progress) and builds one motion
+  segment per entity once per tick (sorted-id merge, no steady-state allocation). Draw paths
+  ask `unit_visual` / `unit_visual_aligned` / `proj_visual` for the transform at the frame's
+  blend factor; nothing else blends. The renderer draws one tick behind: alpha 0 = previous
+  tick, 1 = current. `SimClock` (replaces `accum_secs` in the play loop) counts progress in
+  tick fractions, so speed changes mid-tick do not pop, pause freezes at the exact sub-tick
+  instant, a lockstep stall holds at alpha 1, and several steps in one frame capture the tick
+  before the last step (`capture_before_step`). Animation / VFX time is
+  `RenderInterp::render_time` = (tick − 1 + alpha) / 10 s (plus post-match time), so walk
+  cycles, treads, rotors and bobbing advance with frame time and freeze when paused.
+- Headings blend along the shortest arc from the sim's `heading_mrad` / `bank_mrad` /
+  weapon yaw (Phase 59), not from orders. Discontinuities snap instead of smearing: a unit with
+  no previous snapshot (spawn, factory roll-off), death (the existing dying / wreck path),
+  carrier change (transport load / unload, docking), army change (`GiveUnits`), teleport or
+  Phase Gate transit completion, an altitude jump > 12 m, a step > 2.5 × speed + 2.5 m, and any
+  non-consecutive tick (replay seek / fast-forward, save load, rejoin catch-up all call
+  `reset`). Terrain height is sampled at the interpolated position.
+- Routed through it: unit meshes, LOD / strategic icons, health / shield bars, selection rings,
+  shield domes, weapon aim, muzzles, tracers and beams to moving targets, build beams (including
+  mobile factories and units being built on them), transport cargo (slung and docked), air
+  flight model, contrails, projectiles and their trails, wake ribbons (bow sample and age),
+  range / vision / shield rings, Phase 124–126 layer overlays (Bloom, salvage holds, Lattice
+  field rings and tethers), queued-order lines and markers, ghost builder lines, the follow
+  camera, the economy overlay labels and the fog-of-war vision circles. Left on sim positions
+  on purpose: picking / box select / select-on-screen, minimap dots (sub-pixel per tick), tread
+  decals (placed under the hull, < 1 tick ahead), audio emitters, wrecks (static), snapshot
+  camera placement.
+- Tests: `interp::tests` (shortest-arc blend, `SimClock` at 60 fps / speed change / pause /
+  multi-step / stall / jump, first frame, discontinuities incl. `GiveUnits`, continuous
+  `render_time`), `play::tests::smooth_movement_60fps_and_144fps_uniform_displacement`
+  (headless: a cruising tank over 3 s on a slope; per-frame displacement before = raw sim
+  position: 83.8 % / 93.3 % frames with zero motion and the largest step 6.2× / 14.9× the mean
+  at 60 / 144 fps; after: 0 % zero frames, max / mean 1.00, coefficient of variation ≤ 0.0001,
+  0 m terrain error), `attached_elements_stay_locked_on_moving_unit_mid_tick` (mesh, shield,
+  selection ring, health bar, range ring, order line and strategic icon at alpha 0.5 all within
+  1 cm of the blended position), heading without order snap, projectile / transport cargo, and
+  Lattice field ring / tether / Phase Gate snap; `water::tests` wake bow continuity.
+  `play --snapshot … --snapshot-alpha A --snapshot-select [--camera-dist D]` renders a mid-tick
+  frame.
+- Cost (`bench-render SCMP_001 --frames 240 --sim-every 6`, RTX 5080, 1920×1080, medians of the
+  unloaded samples of 7 interleaved base / head rounds on a shared machine): CPU prep p50
+  1k 0.79 → 0.88 ms, 5k 1.91 → 2.17 ms, 10k 2.87 → 3.01 ms; frame p50 5.59 → 5.47, 7.57 → 8.12,
+  9.73 → 9.67 ms (noise ±0.5 ms). `render.interp_sync` averages 0.013 ms / frame at 1k and
+  0.112 ms / frame at 10k (≈ 0.7 ms once per tick). Low-end (`--units 1700 --teams 2v2 --frames
+  300 --warmup-ticks 60 --sim-every 4.5 --profile min --emulate igpu`): game-loop mean 14.43 →
+  14.44 ms, p95 48.4 → 49.6 fps. No setting added: smooth is always on.
+
+### Arc I — Ship 1.0 (63–66)
+
+### Phase 63 — Cross-platform lockstep proof (planned; closes 56)
+- Windows build via MinGW (local) and CI artifacts; CI job that runs a 3-peer
+  loopback match with one peer per OS-built binary where runners allow (or a
+  scripted Linux host + Windows/Wine + macOS artifact matrix job).
+- Exercise WinMM / CoreAudio sinks on real machines; fix device-change handling.
+- Exit: Linux host + Windows client + macOS client end a headless match on one hash.
+
+### Phase 64 — Rejoin everywhere (done; closes 45 limits)
+- Every host accepts rejoins, AI hand-backs and late observers (`src/net/rejoin.rs`):
+  direct TCP, `--udp`, `--code` (TCP or UDP) and menu-lobby hosts keep their connection
+  sources (`RejoinSources`: TCP listener, UDP mux, invite-code registration) open for the
+  whole match. Relay tunnels are switched from the lobby to the rejoin acceptor
+  (`ConnRoute`), and the code stays registered until the host ends the match. The wire
+  format is unchanged (Phase 45 `MSG_REJOIN` / `MSG_HISTORY` over any `PeerStream`),
+  so protocol v18 stays.
+- Stale links: while the host waits for a peer's packet it watches the rejoin queue. A
+  request for that army replaces the old link at that turn (UDP / relay drops are not
+  always visible), and a UDP peer whose datagrams and keepalives stop for 6 s counts as
+  lost (then the `--rejoin-grace` hold applies). A dropped observer gets its seat back.
+- Clients: `join CODE|ADDR [--udp] --rejoin ARMY|observer` works on every host kind
+  (`Reconnect::{Tcp, Udp, Code}`). `RejoiningClient` (CLI `join` and menu-lobby matches)
+  reconnects by itself the way it first connected (backoff up to 45 s; stops on a
+  mod/version mismatch or an unregistered code), skips the turns it already executed and
+  resends the packet in flight if the host still needs it.
+- Interactive: `NetHandle::start_rejoined` opens the window at once and re-simulates the
+  history in 14 ms bursts behind a "RECONNECTING... (RE-SIMULATING x %)" overlay
+  ("RECONNECTING... (ATTEMPT n)" while an auto-retry runs). Local input is dropped until
+  the join turn, and every re-simulated command and hash checkpoint is recorded, so a
+  rejoined client's save / auto replay covers the whole match from tick 0.
+- Rendezvous fix (the code really lives for the match): the control-stream reader reported
+  an idle read timeout as "Resource temporarily unavailable", so the host's control
+  thread exited after 400 ms without traffic. After that, no hole punches, relay tunnels
+  or heartbeats got through, and the server dropped the code 30 s later. Idle timeouts
+  are now `TimedOut`, and a frame that has started is read whole (5 s stall limit).
+- Exit met (SCMP_001, real data, `host --code --udp --players 2 --headless-ticks 12000
+  --rejoin-grace 20`, uninterrupted `baed3b517752112a`): client `kill -9`'d about 2 s in
+  and rejoined via the code over punched UDP. (a) Rejoining at once: the link is
+  replaced at turn 2614. (b) Rejoining after the host noticed the silence: held at turn
+  2507. (c) Rejoining 34 s after the code was registered (`--rejoin-grace 30`): held at
+  turn 2112. All end on `baed3b517752112a` on host and client, and a late
+  `--rejoin observer` via the code (turn 2319, UDP) ends on the same hash.
+  Loopback tests (no game data):
+  `killed_client_of_a_code_udp_match_rejoins_via_the_code_on_the_uninterrupted_hash`,
+  `client_reconnects_by_itself_after_its_link_breaks`,
+  `udp_host_replaces_a_stale_link_and_takes_a_late_observer`,
+  `interactive_rejoin_resimulates_behind_the_overlay_and_records_the_whole_match`,
+  `interactive_client_reconnects_by_itself_and_plays_on`,
+  `control_stream_idle_timeouts_keep_the_registration_alive`, and the menu-lobby
+  `invite_code_lobby_direct_and_relayed_lockstep_match` (army 2 drops and rejoins via the
+  code, direct and relayed).
+- Limits: when the host leaves (match over or host crash), clients show "RECONNECTING…"
+  until the code is gone or 45 s pass (host migration is Phase 65). A rejoin carries
+  no credentials, so anyone with the code or address can take over a seat (same as
+  Phase 45).
+
+### Phase 65 — Host migration (done)
+- `net::MigratingClient` (`src/net_migrate.rs`) wraps every `join` / menu client: each
+  player binds a TCP migration listener (`--migrate-port P`, default any; `--no-migrate`
+  = old behaviour) and announces it once in its first packet (`NetControl::MigrateAddr`,
+  sim-inert), so every peer holds the same address directory from the bundles.
+- On losing the relay every survivor elects the lowest remaining player army (hash in its
+  last bundle, address announced) and connects to it — directly, or for invite-code
+  matches via the rendezvous under a code derived from the match code + new host army
+  (`HostRegistration::register_with_code`, TCP relay fallback). Followers send a hello
+  (army, lost host, next turn, last bundle); peers differ by at most one bundle, so the new
+  host takes the newest one, the **resume turn** is the turn after it, and a follower (or
+  the new host) one turn behind gets that bundle in the resume reply.
+- Survivors may notice the loss up to `NET_TIMEOUT` (60 s) apart (closed socket / UDP close
+  vs. silent link), so the new host gathers for 60 s + 20 s (done as soon as all expected
+  survivors arrived), followers wait correspondingly long, a hello reaching a peer still
+  served by that host is held until it notices the loss, and a too-late hello gets a
+  `Closed` reply (the sender ends instead of hosting alone). Found as a split brain in 3 of 16
+  parallel UDP test runs (lost UDP close) before the fix.
+- Drop rule: the new host's first bundle (resume turn) announces `Dropped(lost host)` (+
+  any survivor that never arrived in time), so the lost army goes to the takeover AI
+  everywhere at that turn — bit-identical to an uninterrupted relay where that player
+  disconnects at the resume turn. Repeats for later migrations; observers follow but never
+  host. After a migration the relay is TCP, keeps the current input delay, accepts no
+  rejoins, and game speed is fixed once army 0 is gone. Protocol v19; rules v12 and golden
+  hashes unchanged.
+- Tests (loopback, port 0, kill by tick predicate): 4 players + AI slot + observer over
+  TCP, 3 over UDP and 3 via invite code + rendezvous relay all end on one hash equal to an
+  in-memory never-failing relay dropping army 0 at the agreed turn (TCP case: dropping 10
+  turns later or never changes it); a migrated host dying mid-broadcast (bundle sent to
+  army 3 only) migrates again to army 2, which catches up from army 3's hello; survivors noticing the
+  loss far apart (hooked: follower first / new host first, `wait = 0`) end in one match.
+  The 7 migration tests pass 16× and 32× in parallel.
+- Exit met with the real binary (SCMP_001, seed 6565, headless, `kill -9` of the host):
+  3 players killed at turns 478 / 2037 / 3197 → both survivors migrate to army 1 and end on
+  one hash each time (`2f74b9c2826e31c2`, `ebe822928abe60fc`, `0c010f33f44c320d`; the
+  uninterrupted run ends on `0c010f33f44c320d` too: the takeover AI is the same
+  `ScriptedAi` the headless host ran for its army, so a late takeover need not change the
+  outcome, the earlier kills do); 4 players + 1 observer over TCP (turn 1422) and via `--code` + a local
+  rendezvous (turn 1410): all four survivors reach tick 36000 on one hash.
+- With Phase 64 (merged together): every `join` and menu client is a `MigratingClient`
+  around a Phase 64 `RejoiningClient`. A lost link is first rejoined on the same host for
+  `MigrationConfig::rejoin_window` (10 s; the full 45 s with `--no-migrate`), so short
+  outages need no migration; a host that stays unreachable is reported lost and the
+  survivors migrate (`rejoining_clients_fall_back_to_migration_when_the_host_is_gone`, TCP
+  and UDP, same hash as the reference relay). The RECONNECTING overlay shows during the
+  rejoin attempts.
+- Limits: a peer that never received bundle 0 cannot migrate; a rejoiner still
+  re-simulating its history is refused by the new host; menu clients migrate direct-only.
+
+### Phase 66 — 1.0 release (planned; closes 57)
+- License chosen, app id/homepage set, version 1.0.0, release notes from PLAN arcs,
+  tag → `release.yml` artifacts verified on each OS, checklist in `docs/RELEASE.md`.
+- Exit: published GitHub release `v1.0.0` with CI-built archives for all platforms.
+
+### Arc J — Campaign (67–71)
+
+### Phase 67 — Campaign shell (done)
+- `src/campaign.rs`: operation list (built-in `X1CA_001`), `CampaignFlow` state machine
+  Select → Briefing → Playing → Debrief (locked operations, failed launch back to the
+  briefing), per-operation difficulty, `MatchReport` (outcome, time, visible objectives,
+  built/lost/kills/enemy losses/damage/mass/energy, phase reached, debrief text) and a
+  tolerant INI progress file `<data dir>/campaign/progress.ini` (`FARUST_CAMPAIGN_PROGRESS`
+  override; last difficulty, best difficulty won, best time, attempts, victories, last
+  result; atomic write). The next operation unlocks when the previous one is completed.
+- Menu (`src/menu/campaign_screens.rs`): main menu CAMPAIGN → operation select (status,
+  difficulty cycler, stats) → briefing (map preview with the opening playable area shaded,
+  numbered objective markers, later-phase objectives "classified", voice-line captions) →
+  START OPERATION → debrief (result, objectives, statistics, progress path) → CONTINUE.
+  Leaving or finishing a campaign match always builds the debrief and saves progress.
+- Mission DSL v2 (`src/mission.rs`): `phase ID "TITLE" [area AREA|X0,Z0,X1,Z1|full]`,
+  `during ID|all` scoping of triggers (times relative to the phase start) and objectives
+  (revealed when the phase begins), action/condition `phase ID`, action `area …`,
+  `reinforce A TYPE xN at P [GOAL P] in m:ss`, `nis m:ss`, `camera P [zoom D] over m:ss`
+  (queued keys), objective markers `at P | area AREA`, `difficulty easy|normal|hard`
+  (line + condition `difficulty [OP] D`; the shell appends it to the source, so it travels
+  with replays and saves), `briefing "TEXT" [voice CUE]`, `debrief victory|defeat "TEXT"`.
+- Sim: `Skirmish::playable` (hashed only when set; set from the first phase in
+  `set_mission`): player/AI orders are clamped into it, builds and attacks on targets
+  outside are refused, script actions are exempt. Phase/reinforcement state is only mixed
+  into the mission digest when used, so v1 scripts and all goldens are unchanged — no
+  `RULES_VERSION` bump.
+- Play (render side only): camera follows the timed track (eased), NIS letterbox with input
+  lock (Esc/Space skips to the last key), "New phase" banner, objective list with phase
+  title under the top bar, minimap shading outside the playable area plus objective
+  markers. `farust campaign [--op ID] [--difficulty D] [--human-ai DIFF] [--progress FILE]
+  [--snapshots DIR]` drives the real menu widgets headless; `farust mission --difficulty D`.
+- `missions/x1ca_001.farust-mission` on DSL v2: briefing (X01_B01) and debrief texts, phases
+  m1–m4 on the map's `M1..M4_Playable_Area`, NIS camera moves on the `Cam_*` markers,
+  timed Percival/Titan/Fatboy reinforcements, objective markers, hard-only extra raids and
+  an easy-only Titan drop.
+- Exit: `farust campaign --op X1CA_001 --difficulty hard --human-ai hard` → select →
+  briefing (3 objectives marked, 5 classified, 6 captions) → `Victory(0)` after 11947 ticks
+  (19:54; phases m2 @9:53, m3 @12:17, m4 @15:09), all objectives complete → debrief →
+  `progress.ini` with `completed = hard`, `best_time = 11947` → back to select; snapshots of
+  all three screens rendered. Phase 49 check re-run: `mission … --human-ai hard` →
+  `Victory(0)` after 11424 ticks, hash `79f5b39c6f1dc29d`, recorded replay verifies; also
+  won on `--human-ai normal` (12584), seeds 7/99/1234 and with `--difficulty hard`; idle
+  player loses (`Victory(2)` at 4675). The v1 X1CA_001 script gives the same result and
+  hash (`ff4d7b613b115a9a`, 10951 ticks) on the pre-phase and new binaries; `sim-run
+  --ticks 10000` `35db8f2bd7a6faf2`, AI match `0x7f12_b2d3_2c96_8cc9` and
+  `hold_the_line` (`9d6d7d5e0d135125`) unchanged. 408/408 tests (state machine, progress
+  file, briefing view, debrief report, DSL v2 parser/runtime incl. clone determinism,
+  menu click-through of the whole flow).
+- Not done: `--human-ai easy` also wins X1CA_001 (already true for the v1 script after
+  Phases 58–60; easy tuning belongs to Phase 68); NIS has no voice-synced timing or
+  unit-level choreography; the 3D view does not draw the playable-area border.
+
+### Phase 68 — Operations 2–3 (done)
+- `missions/x1ca_002.farust-mission` ("Operation: Dawn", X1CA_002): 8 armies (player, Loyalist
+  camp + guerrilla bases, Celene's Order command, the Order assault group and forward base, QAI's
+  southern base, the Order prison garrison, QAI's main base and commander), phases m1–m4 on the
+  map's `M1`/`M2`/`M2_2`/`M3_Playable_Area`, 6 primary + 3 secondary objectives (camp, assault,
+  forward base → guard posts around the holding facility → hold the joint counterattack for 5:00 →
+  kill QAI's commander), NIS camera moves on `Cam_*`, Titan reinforcements, hard-only raids, an
+  easy-only tank drop and a late Order battle group that razes the camp if the forward base stands.
+- `missions/x1ca_003.farust-mission` ("Operation: Red Flag", X1CA_003, island map): 8 armies
+  (player, Rhiza's beachhead, the Princess's palace, the Seraphim naval base, southern base,
+  bomber yard and the two Seraphim commanders), phases m1–m3, 5 primary + 3 secondary objectives
+  (naval-base factories → kill the bomber-yard engineer crews within 25:00 → defeat both
+  commanders while the palace stands); losing deadline at 55:00 if the naval base still stands.
+  Base layouts, markers and areas from the scenario data; script, briefings and dialogue are
+  FARust's own wording.
+- Both registered in `campaign::builtin_operations()` after X1CA_001 (each unlocks on completing
+  the previous one); `farust campaign`/`mission` default tick limit 36000 → 72000 (Op 3 runs
+  ~1 h).
+- DSL: `objective ID active` (neither complete nor failed, for deadlines) and `count … in area
+  X0,Z0,X1,Z1` (world rectangle). Skirmish AI, only in missions with a playable area (so
+  skirmishes and v1 missions are untouched): targets/focus enemies inside the playable area first,
+  a razed enemy start is not re-targeted, a push that gets no closer for 2 min marks the spot
+  unreachable for 4 min, and on water-locked maps (no enemy start reachable by land, one by
+  amphibious units) land factories build amphibious/hover units or only 12 base guards.
+- X1CA_001 retune: new primary `m1_aa` — two T1 AA turrets (`UEB2104`) at the LZ by 12:00, else
+  defeat. The easy AI wins every combat phase faster than normal/hard (~17:30 vs 25–31 min), so
+  extra Ythotha waves never fired; it never builds AA and loses at 12:00.
+- Tuning with `--trace`: QAI's commander died around 20–25 min but no trigger completed `m4_qai`
+  (hard runs hit the tick limit at 120 min) → `dead commander 7` trigger; QAI's southern base was
+  usually razed in m3/m4, after its `during m2` trigger → moved to `during all`, and its raids stop
+  once it is gone; Op 3's 45:00 naval-base deadline beat the hard AI on `--difficulty hard` (seed
+  99 finished m1 at 42:04 on normal) → 55:00 (easy has not touched the base by then: 30/30
+  structures at 45:00).
+- Exit met (`farust mission … --human-ai D [--seed S]`, mission difficulty normal, seeds
+  default/7/99/1234):
+  - X1CA_001: easy loses 4/4 (12:00, AA deadline); normal wins 4/4 (13729–17740 ticks); hard wins
+    4/4 (15843–18645), all primaries; `--difficulty hard` + hard AI 4/4.
+  - X1CA_002: easy loses 4/4 (ACU killed at 10:01, or the camp razed at 27:56–37:28); normal wins
+    4/4 (19780–27855); hard wins 4/4 (12188–14384), all 6 primaries; `--difficulty hard` 4/4.
+  - X1CA_003: easy loses 4/4 (55:00 deadline, naval base untouched); normal wins 4/4
+    (27371–35606); hard wins 4/4 (33572–36621), all 5 primaries; `--difficulty hard` 3/4 (seed 7
+    leaves 5 naval-base structures at the deadline).
+  - Recorded hard replays verify: X1CA_001 `5b265a8f2dbbff7d` (18645 ticks), X1CA_002
+    `ada842c2d6b8fa3c` (12440), X1CA_003 `fb65114b2d8b8723` (36621). `farust campaign --human-ai
+    hard` chained X1CA_001 → 002 → 003 on one progress file (002 refused as locked before), each
+    `completed = normal` with its debrief.
+- No `RULES_VERSION` bump: `sim-run --ticks 10000` `35db8f2bd7a6faf2`, AI match
+  `0x7f12_b2d3_2c96_8cc9` and `hold_the_line` `9d6d7d5e0d135125` unchanged. 424/424 tests
+  (`objective … active` deadline + rectangle counts at runtime, both operations parse with a
+  completion trigger and marker for every primary and a trigger into every phase, campaign order
+  and locking).
+- Not done: X1CA_002/003 have no voice cues (captions only; voiced in Phase 100); Op 3's bombers are a scripted defeat,
+  not flying experimentals; `--difficulty hard` Op 3 not 100%.
+
+### Phase 69 — Operations 4–6 (done)
+- `missions/x1ca_004.farust-mission` ("Operation: Meltdown", Hades): player, Dostya's base, the
+  Seraphim forward base, the two western bases with the captured jammer, the ring of nine M3 bases
+  and HQ's recall pylons; phases m1 → m2 → m2b (Dostya's base overrun and defeated) → m3 (hold the
+  plateau 20:00); 3 primaries + 3 secondaries. Ythotha set pieces walk out of the ring at 5:00,
+  10:00 and 17:00 (hard: more) and go for two recall pylons on the rim, guarded by an HQ
+  detachment (Fatboy, Percivals, PD), so they are fought away from the commander.
+- `missions/x1ca_005.farust-mission` ("Operation: Mind Games", Pearl II): Hex5's northern forces
+  (landing zone, three resource camps, prison camp), Hex5's southern fortress and ACU, QAI's
+  bases, Fletcher (gates in with a base after m1) and Brackman; m1 clear the landing zone's
+  factories/defences → m2 kill Hex5 (Monkeylords, Fletcher's Fatboys) → m3 destroy QAI's land-base
+  factories, then Brackman's Megalith walks to the mainframe (`order`); 5 primaries + 4 secondaries.
+- `missions/x1ca_006.farust-mission` ("Operation: Overlord", Earth): player on Fletcher's and
+  Rhiza's coastal camps with their gifts (Fatboy, Colossus, two SCUs), Rhiza, Fletcher and Vedetta
+  (both turn in m2), the coastal, forward and Arch Seraphim bases and their commander; m1 coastal
+  base → m2 kill Fletcher and Vedetta → m3 destroy both Quantum Arch supports. Final set pieces: a
+  Seraphim SCU, Ythothas rift in at 6:00/13:00 (hard: every 5:00) and patrol the approach, an
+  Ahwassa experimental bomber flies out at 9:00 (hard: also 16:00) and bombs Rhiza's base,
+  Rhiza's fleet and gunships join. 4 primaries + 2 secondaries.
+- Layouts come from the scenario `_save.lua` groups (normal = the `_D2` groups incl. nested `_D1`;
+  western Hades bases, Pearl II and the Arch stronghold use the lighter `_D1` layouts, walls,
+  wreckage, engineers, naval bases and adaptive groups dropped), markers/areas/cameras from the
+  maps; titles from FA, scripts and all dialogue FARust's own. Easy loses on deadlines: Op 4 m1/m2
+  40:00, Op 5 m1 45:00 (m2 60:00, m3 55:00), Op 6 m1 45:00 (m2 55:00, m3 70:00).
+- Registered after X1CA_003 in `campaign::builtin_operations()`; each unlocks on completing the
+  previous one. Campaign select rows shrink (70 → 56 px) so six operations fit.
+- DSL: action `order A TYPE|any|experimental attack|move|patrol P` (re-tasks existing mobile
+  units, commanders excluded). `farust mission --suite campaign [--seeds S,S] [--human-ai D]
+  [--difficulty D]` plays all operations in parallel and prints per-run and per-op results;
+  `--trace` accepts fractional minutes and prints each commander's position (read-only).
+- Phase 68 leftovers: Op 3's experimental bombers now launch at 25:00 as three XSA0402 flying at
+  the palace (new phase m2x; shooting all three down completes the objective, the palace falling
+  loses; they reach it in ~70 s); Op 3's naval-base deadline 55:00 → 60:00 (hard-difficulty seed 7
+  cleared it at 57:25).
+- Tuning found with `--trace`: Ythothas placed at tick 0 wandered into Dostya's base and the
+  player (spawned in m3 instead); hard-only Seraphim snipers, not the Ythothas, killed the ACU on
+  `--difficulty hard`; an Ahwassa aimed at open ground hunted the player's base and wiped its
+  power; Pearl II's QAI naval base (water) and the main base north of the mainframe were targets
+  the AI never reached (stalled 30 min with 800 units) → dropped / taken out of `m3_path`; Hex5's
+  landing zone kept a few economy buildings the AI ignored → objective counts factories and
+  defences, like FA's; the second T3 fab in the Pearl II prefab drove energy negative.
+- Exit met (`farust mission --suite campaign --seeds 64087,1,7,99,1234`, 71 s wall on 20 cores):
+  - `--human-ai hard`: 30/30 wins, all primaries (X1CA_004 40:24–42:05, X1CA_005 46:04–86:30,
+    X1CA_006 48:56–67:03; ops 1–3 20:18–61:02).
+  - `--human-ai easy`: 0/30 (deadlines; Op 4 seed 7 ACU killed at 10:02).
+  - `--human-ai hard --difficulty hard`: 28/30 (X1CA_004 seed 64087 and X1CA_005 seed 1 lost).
+  - `--human-ai normal`: 20/30 (ops 2–4 5/5 each, Op 1 4/5, Op 5 1/5 — m2 deadline, Op 6 0/5 —
+    the Arch phase outlasts the 2 h limit).
+  - Recorded hard replays verify: X1CA_003 `35f80f83c8908c99` (36621 ticks), X1CA_004
+    `6bb1fa0bf6a63216` (25253), X1CA_005 `6977a89fb412ebb5` (27645), X1CA_006
+    `cb28fdbde4d60285` (33343). `farust campaign --human-ai hard` refused X1CA_005 while locked,
+    then chained X1CA_004 → 005 → 006 on one progress file, same hashes as headless.
+- No `RULES_VERSION` bump (no sim or AI change): `sim-run --ticks 10000` `35db8f2bd7a6faf2`, AI
+  match `0x7f12_b2d3_2c96_8cc9`, `hold_the_line` `9d6d7d5e0d135125`, X1CA_001 hard
+  `5b265a8f2dbbff7d` unchanged. 440/440 tests (static walk of all six scripts: every phase
+  reachable, every primary completable, losable; `order` at runtime; six-op unlock chain; suite
+  error without game data).
+- Not done: captions only (no voice cues) for ops 2–6 (voiced in Phase 100); Op 5 Brackman escort is a plain move (no
+  path-following escort AI); normal AI does not finish Op 6 within 2 h; nukes, the control
+  centre and faction-specific secondaries of ops 4–6 are left out.
+
+### Phase 70 — Co-op campaign (done)
+- Design: each human gets their own army on one shared player team (FA's co-op feel: own
+  commander, economy and base; lend-units only makes sense between armies). Mission DSL
+  `coop N [FACTION ...]` (2–4 players; appended by the shell like `difficulty`, so it
+  travels with handshake, replays and saves) inserts partner armies right after the human
+  army and renumbers every later army and every script reference at parse time — scripts
+  stay single-player text and lockstep peers stay armies `0..players`. Partners gate in
+  6 m east of the player's start per partner (`coop_start PLACE` overrides), with the
+  player's team and faction (or the chosen one), ACU only. Conditions on the human army
+  count for the whole group: `count` sums it, `no units` needs all empty, `dead commander`
+  fires when any player's ACU is dead (the operation is lost), `defeat` defeats all;
+  reinforcements and `order` still go to army 0. Sim limit 8 → 16 armies (`MAX_ARMIES`;
+  ops 2–3 already declare 8; `omni_mask` u8 → u16).
+- `Command::GiveUnits { units, to }` (replay tag 30): lends own units to an allied,
+  undefeated army — commanders, carried units and drones refused; cargo and a station's
+  pods go along; orders, build jobs, factory queues and rally cleared; receiver unit cap
+  respected. In play Ctrl+Shift+G gives the selection to the co-op partner (else the lowest
+  ally). Co-op pings are the Phase 53 `Command::Ping` + chat pings, unchanged; a test
+  checks the partner's ping lands in both worlds.
+- Net (protocol v20): `Handshake.mission` carries the operation script;
+  `world_from_handshake` installs it (`mission::install_world`, same path as
+  `build_world`), `ensure_handshake_types` loads its campaign blueprints first,
+  `net::coop_handshake` builds the host handshake from `mission_setups`. Shared AIs in a
+  mission world are only its `ai D` armies (script-only `ai none` armies get none). Menu
+  lobby state carries a `CoopLobby` (op, title, difficulty); a co-op lobby has 2 seats, no
+  team rules, the partner's seat faction becomes the partner army's faction
+  (`into_coop_transport`).
+- Start: briefing → HOST CO-OP opens the lobby (invite code or address, as any lobby) →
+  partner joins from MULTIPLAYER → START; both enter the match with campaign tracking and
+  get the debrief. CLI: `farust host [ADDR] --mission OP_ID|FILE [--difficulty D]
+  [--players 2..4] [--partner-faction F] [--human-ai D] [--code] [--udp] [--play]`, `farust
+  join … [--human-ai D]` (headless peers print the co-op outcome); `farust mission … --coop
+  N` and `--suite campaign --coop N` play all partners with `--human-ai` in one process.
+- Progress: each player keeps their own file; the host can host only unlocked operations, a
+  partner may join any. A co-op attempt is recorded for each player like a solo one, and a
+  co-op victory completes the operation for each player at the host's difficulty (so the
+  partner unlocks the next one too) and counts in a new `coop_victories` key (written only
+  when > 0, so solo files are unchanged).
+- Exit met. Loopback (no game data, synthetic operation on a flat test map, port 0,
+  event-based): `coop_operation_ends_in_victory_on_one_hash_with_lend_and_ping` (2 peers,
+  scripted plan: both ACUs to the rendezvous, army 0 lends a tank, army 1 pings and moves
+  it → `Victory(0)` at tick 463 on one hash, both debriefs Victory),
+  `coop_partner_rejoins_and_the_operation_ends_on_the_uninterrupted_hash`,
+  `coop_operation_survives_host_loss` (3 peers, host killed, migrated relay = reference
+  relay hash), `coop_lobby_starts_the_operation_and_both_peers_win_on_one_hash` (menu
+  lobby path), plus mission/campaign/menu/controls tests. Real data (X1CA_001, two headless
+  peers, `--human-ai hard` both): TCP normal → `Victory(0)` at 23:53, 9/9 objectives,
+  `6d67ab6ffa56fc6a` on both; invite code over punched UDP via a local rendezvous → same
+  hash; client `kill -9`'d ~3 s in and `--rejoin 1` (held at turn 2361) → same hash;
+  `--difficulty hard` → 25:49, `87444c0152fa8c82` on both; 3-player co-op with the host
+  `kill -9`'d → survivors migrate to army 1 at turn 2504, Victory at 26:46 on
+  `7943dbad1bf212ac`. `mission --suite campaign --coop 2 --human-ai hard --seeds
+  64087,1,7`: 18/18 wins, all primaries (ops 1–6: 26:50–30:01, 18:22–18:28, 54:11–56:43,
+  35:29–38:17, 47:31–59:57, 54:43–58:24).
+- Rules v13 (new command, 16 armies), protocol v20. Single-player hashes unchanged (no
+  re-baseline): `sim-run --ticks 10000` `35db8f2bd7a6faf2`, AI match `0x7f12_b2d3_2c96_8cc9`,
+  `hold_the_line` `9d6d7d5e0d135125`, X1CA_001 hard `5b265a8f2dbbff7d`. 462/462 tests (run
+  twice, once as two parallel copies).
+- Not done: partners start with an ACU only (no share of the scripted base) and ops have
+  no hand-placed `coop_start` spots; no lend UI beyond the hotkey (no per-unit target
+  picker); menu co-op is 2 seats (CLI up to 4); NIS cameras play for both players.
+
+### Phase 71 — Campaign AI base managers (done)
+- `src/base_manager.rs`, run by the mission runtime before the triggers every tick (inside the
+  deterministic sim, cloned and hashed with it). Mission DSL: `wave ID TYPE xN ...` (wave
+  template), `base ID army A area AREA [engineers TYPE xN] [income M[,E]] [rebuild m:ss]
+  [build P%] [guard WAVE]` (a `during` scope activates the base with its phase) and `base ID
+  waves W[,W] every m:ss [from m:ss] [until m:ss] attack P|player [factory TYPE] [difficulty
+  [OP] D]`. Co-op renumbering, marker/area resolution and blueprint loading cover them.
+- A base maintains the army's structures inside its area at activation (the operation's
+  `start` layout): a destroyed one is rebuilt by an idle base engineer after the rebuild
+  delay; T2/T3 factories and upgraded extractors are rebuilt as the base of their
+  `upgrades_to` chain and upgraded in place. It keeps N engineers alive (factory-produced
+  first), idle engineers repair, else assist a busy factory. `guard` keeps a home platoon at
+  strength; wave schedules queue their template (round-robin) on the base's factories, the
+  produced units gather and attack-move to the target (`player` = nearest enemy structure)
+  when complete or after one period. Enemies in the area (+25 m) pull garrison and gathering
+  units onto the nearest intruder; they return when it is clear.
+- Economy: an active base adds 4000 mass / 40000 energy storage (script armies without an ACU
+  could not bank their extractor income), its `income` and a build-rate bonus for the army's
+  factories and engineers (`Skirmish::mission_eco`, FA's AI cheat). Mission difficulty scales
+  wave size (easy 75 %, hard 125 %), income and build bonus (50 % / 150 %) and the rebuild
+  delay (150 % / 50 %). `farust mission --trace` prints each base (sites standing, engineers,
+  gathering, waves, units sent, rebuilt).
+- X1CA_001: the two Order forward bases (m1) and the Seabring assault base (m2) are base
+  managers (2 T2 engineers each, income 25, build 250 %, guard platoon, rebuild 0:15); their
+  raids (same templates and cadence as the old `spawn` waves, hard-only raids kept) come from
+  their factories. X1CA_002: the Order forward base (m1) builds its raids (rebuild 0:20, no
+  bonus). Other operations unchanged.
+- Exit met. Op 1, `--human-ai hard`, mission difficulty normal, time to win before → after
+  (all primaries every run): seed 64087 31:04 → 33:44, 1 31:34 → 33:48, 7 26:24 → 27:06, 99
+  26:52 → 27:55, 1234 27:10 → 37:11, 42 25:27 → 29:30, 2 24:23 → 32:35, 3 25:45 → 27:57, 4
+  27:35 → 48:38, 5 25:33 → 29:04, 6 24:25 → 35:14, 8 27:23 → 34:55, 9 22:56 → 29:07, 10 29:42 →
+  32:33: longer on all 14 seeds, mean 26:52 → 32:48 (+22 %); seeds 11–30 also 20/20 wins
+  (26:11–46:57). Op 2 hard before → after: 20:44 → 21:29, 24:04 → 21:51, 20:18 → 23:49, 20:48
+  → 21:12, 23:58 → 23:10.
+- `mission --suite campaign --seeds 64087,1,7,99,1234`: `--human-ai hard` 30/30 wins (all
+  primaries), `--human-ai easy` 0/30; `--coop 2 --human-ai hard --seeds 64087,1,7` 18/18 (Op 1
+  27:22–30:13, Op 2 17:55–18:20); `--coop 2 --human-ai easy` 1/18 (Op 2 seed 1; two easy AIs
+  won Op 2 3/3 before). Ops 3–6 hashes identical to before (no base declared → nothing changes).
+  Recorded hard replays verify: X1CA_001 `c5bf240cb97e4ca2` (20248 ticks), X1CA_002
+  `464c1faf9410d299` (12899).
+- Rules v14 (protocol unchanged at v20); pre-v14 campaign replays are refused. Base managers are
+  gated to missions that declare bases (`mission_eco` and base state are only hashed when set):
+  `sim-run --ticks 10000` `35db8f2bd7a6faf2`, AI match `0x7f12_b2d3_2c96_8cc9`, `hold_the_line`
+  `9d6d7d5e0d135125` unchanged, no re-baseline. 476/476 tests (synthetic outpost without game
+  data: a destroyed point defense and a T2 factory are rebuilt — the factory as T1 + upgrade —
+  and the rebuilt factory launches a wave that attack-moves to its target; engineers replaced;
+  deterministic across runs and clones; the garrison reacts to an intruder; parser errors;
+  missions without bases keep the economy untouched).
+- Not done: `--difficulty hard` Op 1 4/5 (seed 64087: the m4 Ythotha kills Fletcher while the
+  player AI assaults Shun-Ullevash — the same m4 weakness that cost seed 1 at build 300 %
+  during tuning); no base managers for Gari, the Seraphim or ops 3–6; rebuilding rarely
+  matters in Op 1 (the hard AI razes a base in one push: 0–3 rebuilds per base); bases do not
+  use transports, naval factories or experimentals.
+
+### Arc K — Observer & caster II (72–73)
+
+### Phase 72 — Caster tools (done; closes 38 leftovers)
+- `src/caster.rs`: per-session `CasterState` (never hashed or sent) for every spectate
+  session — live observers, `play --spectate`, replay playback. HUD-only; reads the world
+  and the Phase 21 `ScoreSampler`, never writes either.
+- Live graph panel under the observer panel (default on, `Alt+G`): army value / mass /
+  energy / unit count over time per army, clickable series tabs (`Alt+Shift+G` cycles),
+  value grid, minute ticks, legend with current values. Only samples ≤ the current tick
+  are drawn. Replay playback and seeking now feed the sampler too (it restarts on a seek
+  back), so replays get graphs and APM totals.
+- Follow camera (`Ctrl+F`): the hovered unit, else the first selected one, else the POV
+  army's commander; the same key on the followed unit stops; `Ctrl+Shift+F` cycles through
+  the commanders. `SmoothCamera::follow` glides onto the unit every frame, so zoom and orbit
+  stay with the user; panning (keys, edge scroll, drag, minimap click) ends it, a dead or
+  fogged-out target clears it. "FOLLOWING …" label, white ring on both minimaps.
+- Picture-in-picture overview minimap (`Alt+M`): a second, larger textured minimap at the
+  left with unit dots, camera reticle and a POV header; clicks move the camera like the
+  main minimap. The minimap dot / reticle drawing is shared (`push_minimap_units`).
+- Player-POV fog: `PlaySession::fog_viewer()` is used by the unit renderer, minimap dots and
+  hover picking. `V` keeps the replay perspective switch and now also cycles live observers
+  through the armies still in the game via `caster.pov`, without touching `human_army`
+  (an observer's army id stays ≥ 200).
+- Observer panel gained mobile unit counts per tier (T1 / T2 / T3 / EXP, commander
+  excluded; `caster::tier_counts`).
+- `farust replay play FILE --snapshot OUT.png --caster graphs,pip,follow[=ID|acu:A],pov=A,series=S`
+  sets the caster HUD for headless snapshots and centres the camera on the followed unit.
+- Exit met: HUD vertex tests (graph lines of every army inside the plot, PiP quad + hit
+  mapping, follow rings, fog-filtered dots, nothing for players or under a menu), layout,
+  polyline, tier census, POV, follow selection / target loss, a follow camera staying
+  within 2 units of a moving commander, `--caster` parsing, and replay graphs restarting on
+  a seek back while every tick hash still matches. Snapshots of a recorded SCMP_009 AI
+  match (seed 7272, 9000 ticks) with graphs, PiP and follow cam at 10:00, and with army 2's
+  POV at 15:00, checked by eye; the playback ends on the recorded `0e5f48df9ebbdac9`.
+  `RULES_VERSION` 12, `PROTOCOL_VERSION` 19 and all golden hashes unchanged; 430/430 tests.
+- Not done: no PiP *3D* view (a second camera pass would touch the main render
+  pipeline); caster toggles are not saved in `settings.ini`; graphs use the 3×5 bitmap
+  font, not the TTF atlas.
+
+### Phase 73 — Broadcast relay (done)
+- `farust host … --broadcast [--broadcast-delay SECS]` (default 120 s, server max 15 min)
+  opens a delayed observer stream on the rendezvous (`--rendezvous`, as for `--code`; works
+  for TCP, UDP and code hosts, interactive or headless) and prints a **broadcast code**,
+  separate from the invite code (an invite code can take a dropped seat, a broadcast code
+  only watches). `farust watch CODE [--play]` is a relay observer (army 254
+  `RELAY_OBSERVER_ARMY`, observer HUD, fog off).
+- Lockstep side (`src/net/broadcast.rs`): `Broadcasting<T>` wraps the turn-stream holder's
+  transport; every confirmed bundle is a channel push to an uploader thread that encodes it
+  and sends it **once** over one TCP stream (`BroadcastUplink`). The turn path never waits
+  on the rendezvous: a dead, slow (> 20k bundles behind) or refusing rendezvous only stops
+  the broadcast. Headless hosts `finish()` (upload rest + end marker) before exiting.
+  `RelayObserver` is a `TurnTransport` that sends nothing and returns the feed's next bundle,
+  so the normal `LockstepCore` runs the match and verifies every player hash of every
+  bundle against its own state (desync report + dump like any peer).
+- Rendezvous side (`src/rendezvous_broadcast.rs`, backward-compatible v1 messages
+  `23..=28`: open / opened / bundle / end / watch / info): the server stores each bundle
+  frame once with its arrival time (payloads stay opaque) and feeds every watcher from that
+  buffer on its own thread, releasing a bundle (and the end) `delay` after arrival. A late
+  watcher gets the handshake + every bundle already past the delay as one batched burst
+  (`join_turn` = that count, so `--play` re-simulates behind the Phase 64 overlay), then the
+  delayed live edge. 5 s keepalives both ways, 45 s silence limit; a lost upload ends the
+  broadcast after the bundles that arrived; limits 64 broadcasts, 512 watchers each,
+  120k bundles / 96 MiB each; ended broadcasts stay watchable for delay + 5 min.
+- The lockstep wire format is unchanged (the feed carries the regular encoded handshake and
+  bundles), so `PROTOCOL_VERSION` stays 20; `RULES_VERSION` 14 and golden hashes unchanged.
+- Exit met. Loopback test
+  `twenty_relay_observers_follow_one_match_without_touching_player_latency`: one 2-player TCP
+  match (2400 ticks) broadcast to 20 relay observers (15 from turn 0 — 2 simulating live, the
+  rest buffering the feed so 20 in-process sims don't steal the players' CPU — and 5 joining
+  after a third of the match, catching up): all 20 end on the players' hash, which equals the
+  unbroadcast match's. Players' per-exchange turn latency: without relay host p50 0.007 /
+  p95 0.014 ms, client 0.008 / 0.021 ms; with 20 relay observers host 0.007 / 0.014 ms,
+  client 0.007 / 0.014 ms. Also: `relay_observers_verify_the_player_hashes_of_every_bundle`
+  (a flipped hash in bundle 100 → desync at turn 100), `a_dead_rendezvous_only_stops_the_broadcast`,
+  `broadcast_relay_applies_the_delay_and_catches_up_late_watchers` (400 ms delay: nothing
+  early, late watcher's catch-up is one burst), `lost_upload_ends_the_broadcast`.
+- Real binary (SCMP_001, seed 7373, headless, local `farust rendezvous`, `--broadcast-delay 5`,
+  15 `farust watch` processes from the start + 5 joining 6–8 s later): 9000 ticks → host,
+  client and all 20 watchers on `7201de36b2c3ee71` (host 1778 ms vs. 1721 / 1788 ms without
+  `--broadcast`); `--headless-ticks 36000` (match decided at tick 16915) → all 22 on
+  `5cb52468343898a3`, the late watchers catching up 2227–2228 of 5640 turns.
+- Not done: only the host broadcasts (the wrapper works on any peer's transport, but `join`
+  has no `--broadcast` and a host migration ends the broadcast instead of moving the upload
+  to the new host); no menu UI for broadcasts or watching; the delay is the host's choice
+  (no server-enforced minimum); no rendezvous-side listing of running broadcasts; the
+  in-process latency numbers are loopback (sub-ms), not WAN.
+
+### Arc L — Rendering IV (74–78)
+
+### Phase 74 — GPU-driven culling (done)
+- `src/gpu_cull.rs`: the frame builder emits one `UnitDrawList` (every unit / wreck /
+  projectile / death-clip / ghost instance with cull sphere and LOD0/LOD1 batch). A WGSL
+  compute pass tests the six frustum planes, picks the LOD by eye distance, appends each
+  visible record to its batch region with an atomic counter, and every batch is one
+  `draw_indexed_indirect` (no readback; counters reset by a copy in each encode, so
+  re-encoding a frame is safe). Needs `DownlevelFlags::COMPUTE_SHADERS |
+  INDIRECT_EXECUTION` and 5 storage buffers; `MULTI_DRAW_INDIRECT` /
+  `INDIRECT_FIRST_INSTANCE` are not needed (each batch binds its own mesh, material and
+  instance slice) and only reported. Without them, or with `FARUST_CULL=cpu` /
+  `bench-render --cull cpu`, `UnitDrawList::cpu_cull` runs the same predicate into classic
+  instanced batches. Test `gpu_cull_matches_cpu_fallback_visible_set` compares both
+  visible sets (record + LOD batch) for 1…20,000 records, encoding each upload twice.
+- CPU prep, first round: `begin_frame` and the unit pass run in parallel chunks on the render
+  pool (`WorkerPool::scoped_for_each`), side effects (particles, beams, icons, overlay
+  geometry) merged in unit order; per-unit render state lives in an id-sorted table aligned
+  with `world.units()`; bone palettes are only sampled for units inside a padded frustum
+  (culled units keep their animation history); cull records and the segmented dynamic
+  overlay (`base_vertex` per segment, merged when `BASE_VERTEX` is missing) are copied in
+  parallel into one staging write each; projectile trails share their `CompiledTrail`
+  (`Arc`) instead of cloning three strings each.
+  First round measured (same bench, medians of 3 interleaved runs, a game using the GPU at
+  ~70 %): 10k: CPU prep p50 8.86 → 4.76 ms, frame p50 13.02 → 9.33 ms; 20k: prep 22.46 →
+  10.32 ms, frame p50 29.53 → 16.94 ms (~59–62 fps, borderline).
+- CPU prep, second round (profiler-driven, `bench-render` scope table before/after each step):
+  - Worker pool (`src/jobs.rs`): the submitter used to wait until *every* worker had woken up
+    on the shared condvar and left the job, even with nothing to do (~0.1 ms per dispatch,
+    worse under load, ~10 dispatches per frame). It now counts finished chunks and returns
+    when the last one is done (late workers find the job exhausted and never call it; the
+    `scoped_for_each` safety argument was updated). The render pool
+    (`WorkerPool::with_spin`, 300 µs) lets idle workers poll between the frame's
+    back-to-back dispatches before they sleep; the sim's pools keep blocking immediately.
+  - HUD (`HudCache` in `PlaySession`, render-only): observer rows (one census pass for all
+    armies, `caster::army_census`, instead of two full scans per army), the player's unit
+    and idle-engineer counts and the minimap dot layers are keyed on a `WorldStamp` (tick,
+    applied commands, unit slots, colour-blind flag), so they are rebuilt on the first frame
+    after a tick and never older than the current tick. The render path keeps the dot layers
+    out of the foreground mesh (`build_hud_geometry_split`): they live in their own GPU buffer,
+    re-uploaded only when a layer changes, and are drawn at their exact position inside the
+    foreground pass (same pipeline, same triangle order; `build_hud_geometry_ex` still inlines
+    them for tests and other callers).
+  - Wrecks (`WreckView`, shareable view of the wreck state) and projectiles run in parallel
+    chunks; projectile outputs are applied in projectile order (particle RNG order kept),
+    shared mesh keys are borrowed (`Arc<str>`) instead of cloned per worker, fresh projectiles
+    resolve their key serially first. Mass pads are cached per stamp + zoom, the build-ghost
+    army scan of the pending-order overlay per stamp (cleared builders still filtered every
+    frame), construction ghosts iterate only the builders the unit pass collected.
+  - Poses: `resolve_poses` only lays the palette out (offsets from the rig's bone count) and
+    patches `extra.x`; `LivingBattlefield::upload` samples every pose straight into the
+    queue's staging buffer (`set_bone_palette_with`), in pieces of 32 jobs across the pool —
+    no per-frame palette vectors, no second copy. Sampling reuses per-thread scratch
+    (`sample_pose_into`, `blend_poses_into`, skinning straight from the rig's `ScmBone`s
+    without a `SkinBoneRef` list); the math is unchanged (snapshots byte-identical).
+  - VFX: particles / streaks / glows / beams / trails are built in parallel pieces into one
+    persistent segmented buffer (`set_vfx_segments`) instead of two fresh GPU buffers per
+    frame; the no-fog FoW mask and its digest are built once.
+- Render-only: sim, golden hashes (Phase 4 `35db8f2bd7a6faf2` via `bench-multicore`, AI match
+  `0x7f12_b2d3_2c96_8cc9` test), `RULES_VERSION` 12 and `PROTOCOL_VERSION` 19 unchanged; the
+  only `skirmish.rs` change is the read-only `unit_slots()` accessor. Output compared with the
+  previous build with the water-wave clock pinned (a temporary local patch, not committed —
+  `bench-render` snapshots otherwise differ by the wall-clock water phase): `anim
+  --snapshots` (construction, firing, banking) and `bench-render --snapshot --cull cpu` at
+  10k / 20k byte-identical; `--cull gpu` differs in 0.019 % of pixels, the same as two runs of
+  the previous build (0.009–0.02 %, atomic append order); `replay play --snapshot --caster
+  graphs,pip,follow=acu:0` (minimap + PiP dot layers) byte-identical. `latency-probe
+  --synthetic` still lands feedback in the next frame (input→screen p50 3.79 → 2.15 ms).
+  New tests: single-pass census = `army_summary` + `tier_counts`; the HUD cache matches a
+  fresh build every tick and the split dot layers draw the inline foreground's triangles in
+  the same order; the spinning pool finishes every chunk of 2,000 tiny back-to-back jobs.
+  435 tests pass with `FA_PATH=/nonexistent`.
+- Measured (`bench-render SCMP_001 --units 10000,20000 --frames 120 --no-sim`, RTX 5080,
+  1920x1080, medians of 3 interleaved runs against the first-round build; GPU idle, CPU load
+  average 5–10 from another agent's parallel `farust mission` / `skirmish` runs):
+  10k: CPU prep p50 3.62 → 1.62 ms (p95 4.20 → 1.83), frame p50 6.42 → 4.45 ms (p95 7.18 →
+  4.83); 20k: prep 8.07 → 3.78 ms (p95 8.62 → 4.38), frame p50 11.76 → 7.54 ms (p95 12.29 →
+  8.15) ≈ 133 fps. (The first-round figures were taken with a game on the GPU; on that
+  machine state the first-round build measured prep p50 / p95 4.56 / 6.21 ms and frame p50
+  9.19 ms at 10k.) Unit draws: 9 indirect draws for 20,790 candidates → 15,479 visible.
+- Profiler top costs after (10k, avg ms/frame): pose sampling into staging 0.26, VFX pieces
+  0.22, projectile pass 0.20, unit pass 0.19, per-unit animation state 0.17, cull-record /
+  overlay upload 0.13, HUD 0.10 (cache hit), pre-pass 0.10, frame instances 0.09.
+- Re-measured under heavy contention (same bench, 120 frames, medians of 3 interleaved runs
+  against the base build `c65be79`; a game holding the GPU at ~90 % and ~3.6 cores, plus
+  another agent's `farust` runs, load average 11–17 on 20 threads): 10k: prep p50 4.64 →
+  1.85 ms (p95 7.33 → 3.63), frame p50 9.45 → 6.80 ms (p95 12.39 → 8.38); 20k: prep p50
+  11.13 → 4.33 ms (p95 14.36 → 6.56), frame p50 18.07 → 11.04 ms (p95 21.48 → 13.74) ≈ 90 fps.
+  Profiler top costs in that state (10k): unit pass 0.36, palette sampling into staging
+  0.35, `begin.units` 0.26, projectile pass 0.24, VFX 0.16, HUD 0.14 ms.
+- Exit met: CPU prep < 2 ms at 10k (p50 1.62, p95 1.83 idle; p50 1.85 under the contention
+  above, where p95 rises to 3.6 ms because the pool's workers lose their cores), 20k ≥ 60 fps
+  (frame p95 8.15 ms idle, 13.74 ms contended).
+- Tick frames: in `--no-sim` every frame after the first reuses the HUD / overlay caches; a
+  frame right after a sim tick rebuilds them. With a sim step before every frame
+  (`bench-render` without `--no-sim`, prep excludes the step) prep is 6.24 → 4.60 ms at 10k and
+  12.20 → 9.46 ms at 20k; on those frames the HUD costs ~0.6 ms at 10k (observer census 0.25,
+  minimap dots 0.13) and the dynamic terrain decals (`render.decals`, rebuilt per tracker
+  revision) 1.4 ms — the next lever for tick frames, untouched here. At 60 fps and 10 Hz that
+  is one frame in six.
+
+### Phase 75 — Shadows (done)
+- `src/shadows.rs`: cascaded shadow maps replace Phase 22's single camera-centred map. Sun
+  direction from the `.scmap` lighting block (as before). Each frame `compute_cascades` clips
+  the camera frustum against the scene box (terrain bounds + 60 m headroom; 17 × 17 sampled
+  rays + box corners), splits the depth range of what is visible (practical split, λ 0.6 / 0.75),
+  and fits every slice with a square light-space box, sized in quarter-octave steps and snapped
+  to whole texels (no shimmer while panning). The light depth always spans the whole scene box,
+  so casters between the sun and a cascade are never clipped.
+- One depth atlas, one pass, one viewport per tile. Quality levels (`shadow_quality=off|low|high`,
+  `FARUST_SHADOWS`, the Options cycler; `medium` from old settings files reads as `high`; default
+  `high`): `low` = 2 × 1024² cascades with 4 bilinear-compare taps, `high` = 4 × 2048² with
+  9 taps. Receivers (terrain, props / units, terrain decals) pick the finest cascade that holds the
+  point, use a normal offset of 1.5 texels and a depth bias of 0.6 texels (plus a slope-scaled
+  caster bias), and cross-fade into the next cascade over the last 4 % / 7 % of a tile, so no
+  seams show.
+- Casters: terrain in 16 × 16 index-range chunks culled per cascade; prop chunks by AABB, alpha-tested
+  only for `alpha_cutout` props (tree cards; rocks / logs are depth-only); units, wrecks and
+  projectiles through the Phase 74 path. The GPU culler culls the main view and every cascade
+  in one dispatch (`MULTI_CULL_WGSL`: own draw args and output region per view, LOD always from
+  the camera eye). With only the main view it still runs the original single-view shader. The CPU
+  fallback runs the same predicate per cascade. Sharing the main view's visible set would be
+  wrong (units just off screen cast into view). Skinned units cast their sampled pose (same bone
+  palette as the main pass); the pose gate now also passes units inside a cascade, so off-screen
+  casters animate too.
+- `off` renders exactly the pre-phase image: it skips the pass and builds its pipelines from the
+  pre-Phase-75 terrain / instanced / decal shader sources, byte for byte (the cascaded variants
+  are generated from them by replacing only the shadow function). Tests: the off sources'
+  FNV-1a hashes are pinned to `7b4082d`; a synthetic GPU scene renders byte-identical when it is
+  built `off` and when it is switched live from `high` to `off`, and `low` / `high` only darken
+  it, inside a bounded patch next to the caster; multi-view GPU cull matches the CPU per view;
+  cascade fitting covers the visible ground, keeps scene depth in `[0, 1]`, is texel-snapped;
+  terrain chunking keeps every triangle once. Checked by hand against a `7b4082d` build (shadows
+  forced off, `--cull cpu`, `FARUST_FIXED_TIME` pinning the water clock): SCMP_001 / 009 / 015
+  at camera distance 40 and 150, all six PNGs byte-identical.
+- Fixed on the way: with no shadow pass the GPU timer still resolved the unwritten timestamp
+  queries 0/1, and Vulkan waits on them forever (pre-existing `bench-render` hang with shadows
+  off); only written queries are resolved now. Also new: `bench-render --shadows
+  off|low|high --camera-pitch --camera-yaw` (prints shadow-pass GPU time) and
+  `FARUST_FIXED_TIME` (pins the shader clock for byte-comparable snapshots).
+- Render-only: sim, golden hashes (Phase 4 `35db8f2bd7a6faf2` via `sim-run --ticks 10000`,
+  AI match `0x7f12_b2d3_2c96_8cc9` test), `RULES_VERSION` 12, `PROTOCOL_VERSION` 19
+  unchanged. 447 tests pass with `FA_PATH=/nonexistent`.
+- Exit: snapshot set (SCMP_001 / 009 / 015 × camera distance 40 / 150 / 700 (strategic) ×
+  off / low / high, plus `anim --snapshots` construction / firing / banking close-ups), checked
+  by eye with shadow-mask images (lit ÷ unlit luminance). No acne on flat or rough ground, unit /
+  structure / tree shadows attached at the base, no cascade seams; no pixel gets brighter.
+  `bench-render SCMP_001 --no-sim --frames 120 --units 10000`, RTX 5080, 1920x1080, medians of 3
+  interleaved runs (GPU otherwise ~10 % busy, another agent's `farust` on 1–6 cores, load average
+  10–13): pre-phase build (stock 2048² map): frame p50 4.96 ms, prep 1.84, GPU 1.99; `off` 4.77 /
+  2.04 / 1.46; `low` 5.99 / 2.22 / 2.34 (shadow pass 0.59 ms); `high` 6.92 / 1.95 / 3.44 (shadow
+  pass 1.37 ms). 20k `high`: frame p50 9.91 ms (shadow pass 2.02). Earlier, with a game holding
+  50–99 % GPU and ~5 cores: frame p50 `off` ~7.0, `low` ~9.1, `high` ~10.2 ms (shadow pass
+  ~2.5 ms). `high` shadow-pass cost is mostly alpha-tested tree cards (~1 ms of it under
+  contention), then units (~0.5 ms); terrain is negligible. Done.
+
+### Phase 76 — Water II (done)
+- `.scmap` water parameters (`src/scmap.rs`): all 20 `WaterShaderProperties` floats (surface
+  colour, colour lerp, refraction scale, fresnel bias / power, unit / sky reflection, sun
+  shininess / strength / direction / colour / reflection / glow), cubemap + ramp, the four normal
+  repeats and wave layers (movement + texture). `farust map` prints them with the water area;
+  `farust map --preview-png` exports FA's own preview render, `farust dds --png` any texture.
+- `src/water.rs` + `water_quality=off|low|high` (`FARUST_WATER`, Options cycler "Water",
+  default `high`). `low` / `high`:
+  - Reflection pass: the scene mirrored at the water plane (`vp · M`) into an HDR target
+    (`low`: half resolution, terrain + units; `high`: full resolution, + props). Pipelines are
+    the main terrain / instanced shaders (either shadow mode) with the uniform read from an extra
+    bind group and a `discard` below the water plane, clockwise front faces. Terrain chunks and
+    props are culled against the mirrored frustum; units go through the Phase 74 path as one more
+    cull view after the shadow cascades (near plane replaced by the water plane, so submerged
+    units are skipped): GPU indirect (multi-view shader, now up to 5 extra views) or CPU batches.
+    Only when wet map area is in view (wet bounds from the depth map).
+  - Refraction: the main pass is split after the opaque geometry, the resolved HDR image copied;
+    props / units are drawn with alpha 0 in that part, so the wave-offset lookup never pulls a
+    hull or tree into the water and hulls below the waterline get a shallow tint.
+  - Water shader (FA `water2.fx` recipe with the map's values): four wave layers, depth tint from
+    the map's water ramp (per-texel `R16Float` depth map from the heightmap), colour lerp, fresnel,
+    blurred cubemap + planar reflection, sun glint × fresnel, wave crests, the Phase 75 cascades
+    (shadows on the water) and shore foam from FA's `FoamTest001` texture: surf lines and a ragged
+    contact line placed by distance to the shoreline (depth / depth gradient), so the band has the
+    same width on cliffs and beaches.
+  - Wakes (`WakeTracker`, render-only, `PlaySession::wakes`): one point per sim tick at the bow
+    of every moving visible naval unit (not submerged, not carried), 4.5 s life; a ribbon on the
+    water whose edges are the Kelvin arms and whose young centre is the propeller wash, spreading
+    with age × speed, capped by the local turning radius of the (±2-sample smoothed) course and
+    faded where it bends sharply. Ships then throw only bow spray particles (the pre-phase stern
+    puff trail is left out).
+- `off` renders the pre-phase image: old water shader and pass structure, no reflection pass, no
+  wakes, unchanged particles. Checked against a `95bf73f` build (`FARUST_WATER=off`,
+  `FARUST_FIXED_TIME=10`, `--cull cpu`): SCMP_009 / SCMP_021 / X1MP_003 at camera distance 40 and
+  150, all six PNGs byte-identical; `--cull gpu` differs in 0.0095 % of pixels (atomic append order,
+  same as two runs of one build). CPU and GPU culling give byte-identical `high` images with moving
+  ships and reflections.
+- Tests: mirror / reflection view-projection / reflection cull view; reflection shader variants of
+  all four terrain / instanced sources; water uniform from map values, depth-map uv, wet bounds;
+  half floats; mip chains; wake ribbon geometry (width growth, cap, ageing, bow fade); settings
+  round-trip + `FARUST_WATER` hook; a GPU scene with half its ground under water: `off` is the same
+  image built off or switched off live from `high`, `low` / `high` run the reflection pass, change
+  the water pixels and move dry pixels by at most the bloom halo (≤ 3 levels). 455 tests pass with
+  `FA_PATH=/nonexistent` (`udp_lossy_netem_2_and_3_peer_matches_tcp_hash` timed out once under
+  load and passed on rerun).
+- Also new: `bench-render --water off|low|high`, `--naval N` (N ships per army passing each other
+  in open water, for wakes), `--camera-target X,Z`; it prints the camera and the reflection-pass
+  GPU time (timestamp queries 6 / 7).
+- Render-only: sim, golden hashes (Phase 4 `35db8f2bd7a6faf2` via `sim-run --ticks 10000`, AI match
+  `0x7f12_b2d3_2c96_8cc9` test), `RULES_VERSION` 12, `PROTOCOL_VERSION` 19 unchanged.
+- Exit: snapshot set (off / low / high each, `FARUST_FIXED_TIME=10`): shoreline close-ups on
+  SCMP_009 (cliff coast), SCMP_034 (desert beach), X1MP_003 (tundra); moving naval groups with wakes
+  on SCMP_009 / X1MP_003; low-angle open water with ship, shore and sky reflections on SCMP_009 /
+  SCMP_021; SCMP_030 overview and a 10k battle. No FA screenshots were available; "FA's look" was
+  judged against FA's own top-down preview renders stored in each `.scmap` (terrain brightness of
+  ours and FA's match there, so water colour is comparable): SCMP_009 deep water ours
+  (13, 67, 114) vs FA (16, 48, 92), shallows teal over the seabed in both; SCMP_034's muddy brown
+  and X1MP_003's deep blue follow the map ramps as in FA. The pre-phase water was flat cyan.
+  `bench-render <map> --no-sim --frames 120 --units 10000 --shadows high`, RTX 5080, 1920x1080,
+  medians of 3 interleaved runs (no game running, GPU otherwise ~9 % busy, load average 3–5 from a
+  browser and another agent): SCMP_009 frame p50 / CPU prep / GPU: `off` 6.69 / 2.09 / 3.31 ms,
+  `low` 6.99 / 1.85 / 3.76 (reflection pass 0.35), `high` 8.49 / 2.40 / 4.56 (reflection pass 0.95;
+  one run's prep spiked to p95 7.8 under CPU contention); X1MP_003 (88 % water): `off` 5.39 / 1.67 /
+  2.38, `low` 6.15 / 1.81 / 2.80 (0.32), `high` 6.44 / 1.87 / 3.13 (0.66). Budget (≤ 16.6 ms) held.
+- Left: the map editor's live terrain edits do not refresh the water depth map (foam / tint use the
+  heights the map was loaded with until it is reopened); sun glitter under FA's near-vertical water
+  sun is strong when looking straight down (strategic top-down zoom). Done.
+
+### Phase 77 — Mesh LOD & strategic zoom polish (done)
+- LOD chains from the blueprints (`scene::parse_mesh_lods`: `Display.Mesh.LODs` `MeshName`,
+  `LODCutoff`, `AlbedoName` / `NormalsName` / `SpecularName`, `ShaderName`; `IconFadeInZoom`). Units:
+  LOD0 stays `play::UnitMeshCache`'s mesh, LOD1.. load the named files or FA's `<id>_lod<N>*`
+  names (`render_prep::unit_lod_paths`), templates `<ID>#lod<N>`; the last level is never hidden
+  by distance. Props: every level of the prop blueprint (FA trees: lighter LOD1, top-down impostor
+  cards at LOD2/3), the last `LODCutoff` hides the prop as in FA. Normal maps are parsed but not
+  loaded (the unit / prop shader has no normal mapping).
+- Culling (`gpu_cull.rs`, Phase 74 path): `CullRecord` (160 bytes) holds a chain of up to 4 batches
+  and cutoffs; `CullView::emit` is the shared CPU / WGSL predicate. Every cutoff owns a ±10 % band in
+  which colour views split the screen-space dither range between the two levels (complementary,
+  so each pixel shows exactly one mesh) and fade the record out at the hide cutoff; the culler
+  writes the keep range into the new `GpuUnitInstance::fade` (instance 96 → 112 bytes, vertex
+  location 10). One compute shader loops over all views (main, 4 cascades, reflection), each with
+  its own LOD scale: shadows 2× coarser with a hard switch at the band middle (depth-only pass),
+  water reflection 1.5× coarser and dithered; hide distances always use the plain eye distance.
+  Props became static cull records (uploaded once, views per frame; CPU fallback: chunk AABB
+  prefilter + the same predicate per view, re-culled only when a view changes).
+- Dither (`mesh_lod::dither_variant`, injected into the instanced shader for every shadow / water
+  mode; the pre-Phase-75 pinned source is unchanged): interleaved gradient noise of the pixel,
+  discard outside `[fade.x, 1 - fade.y)`; zero fade skips the test. Shadow casters use the same
+  test in `fs_cutout` while meshes fade into icons.
+- Skinning on every level: coarser skeletons map onto the LOD0 rig by name (`lodN_` prefixes, tabs /
+  spaces ignored), unmatched roots onto the LOD0 root, other bones onto their nearest mapped
+  ancestor. FA's LOD bind poses are inconsistent (some LODs are modelled in LOD0's space, others in
+  their own bind pose), so a level is re-bound into the LOD0 bind pose only when that brings its
+  bounds closer to LOD0's; levels whose bounds are off by more than the mesh span are skipped
+  (UAA0203's LOD1 is ~10× too large). `farust lod --coverage [--verbose]` (Steam install): 376 unit
+  types, 363 with a 2-level chain (LOD1 = 11.8 % of LOD0's triangles), 8 levels skipped for missing
+  albedo, 2 for bounds; 333 levels map every bone by name, 15 via ancestors, 15 leave a part on the
+  root (it does not articulate on LOD1); 33 levels re-bound (those LOD1s were drawn displaced before
+  — real pops); 310 of 324 rigged chained units skin every level fully. SCMP_001: 20 prop blueprints
+  (10 with 2+ levels), 10,939 instances; all at LOD0 7.52 M triangles, all at the coarsest 0.28 M.
+- Strategic zoom: meshes dither out and icons fade in over camera distance 290 → 390 (was a hard
+  switch at 340; `mesh_lod::icon_fade`), wrecks / death clips / construction ghosts fade with the
+  units. De-cluttering (`mesh_lod::declutter_icons`): from distance 450 on, icons of the same kind
+  (icon + selection state) and army that overlap on screen stack (greedy in unit order, merge radius
+  ramping to 1.5 icon widths at 900) at their mean position with a count drawn from new digit tiles
+  in the strategic icon atlas.
+- Tools: `bench-render --sweep N --sweep-range D0,D1 --sweep-out DIR` (zoom sweep: each step is also
+  rendered with the previous step's LOD / icon state via `mesh_lod::set_lod_camera`, so the
+  difference isolates what the transitions changed), `--showcase ID,..` (a row of unit types for
+  LOD close-ups), `FARUST_LOD_BIAS` (scales every LOD switch distance; hide distances unchanged).
+- Render-only: sim, golden hashes (Phase 4 `35db8f2bd7a6faf2`, AI match `0x7f12_b2d3_2c96_8cc9`
+  test), `RULES_VERSION` 12, `PROTOCOL_VERSION` 19 unchanged. Tests: chain sanitising, band
+  cross-fade / hide / hard switch / icon fade intervals, GPU = CPU per view (record, batch and dither
+  interval; 6 views, static records with new views), a prop LOD scene byte-identical through GPU and
+  CPU culling (and different from plain LOD0), bone mapping and re-binding, icon stacking and digit
+  tiles, the dither variant. 466 tests pass with `FA_PATH=/nonexistent`.
+- Exit, sweep (`bench-render SCMP_001 --no-sim --units 10000 --shadows high --water high --sweep 120
+  --sweep-range 60,1400`, `FARUST_FIXED_TIME=10`): the LOD / icon state change alone touches at most
+  0.93 % of the pixels per step through the unit and prop LOD range (60–290), is spread over the icon
+  band (≤ 2.1 % per step) and the stacking ramp (≤ 3.5 % per step, 450–900); the largest step is 1.35×
+  the median of its ±3 neighbours (no spike). Separate-process snapshots of both builds at 80
+  distances: plain frame-to-frame change has its largest outlier at 1.05× its neighbours (pre-phase
+  build: 1.19× at the 340 hard switch). Frames at 129, 310, 344, 383 and 616 checked by eye.
+- Exit, GPU time (`bench-render SCMP_001 --no-sim --frames 120 --units 10000 --shadows high --water
+  high`, RTX 5080, 1920x1080, medians of 3 interleaved runs against the `c1ac3cf` build; a Unity game
+  holding the GPU at 35–90 % and ~3.5 cores, load average 10–13): bench camera (150): GPU 5.46 →
+  3.34 ms (−39 %; main 2.31 → 2.00, shadow pass 1.73 → 0.60, reflection 1.48 → 0.94), frame p50 10.14
+  → 8.74 ms; mid zoom (300): GPU 7.64 → 4.07 ms (−47 %; main 2.73 → 1.93, shadow 2.59 → 1.10,
+  reflection 1.68 → 0.84), frame 12.65 → 8.59 ms. CPU prep 2.44 → 2.77 ms (150) and 2.49 → 2.94 ms
+  (300): larger records and per-type chains in the unit pass. Most of the saving is props (trees at
+  LOD1 / impostor cards, small rocks hidden at FA's cutoffs, coarser casters); at 150 the units were
+  already ~90 % LOD1. `--cull cpu` vs `gpu` snapshots differ in 0.011 % of pixels (two GPU runs:
+  0.008 %, atomic append order).
+- Left: per-type `IconFadeInZoom` is parsed but one global band is used (528 of 563 units use 130);
+  LOD0 `MeshName` overrides are still not loaded (LOD0 comes from `<id>_lod0.scm`); some FA LOD1
+  textures differ in colour / glow from LOD0 (URB2304, XSB2401), visible as a soft change inside the
+  band. Done.
+
+### Phase 78 — GPU particles (done)
+- Pool (`src/vfx.rs`): particles live in slots split into four class budgets (`FxClass`): `Burst`
+  (explosions, nukes, deaths, impacts; high priority), `Weapon` (muzzle flashes, weapon
+  emitters), `Trail` (projectile / missile trails, contrails), `Ambient` (wakes, bubbles, build
+  sparks, shield shimmer). The CPU owns allocation without any readback, because particles only
+  die of age and its slot-age sweep does the same f32 `age += dt` as the shader: a free list per
+  class (ascending slots), a FIFO for eviction, a generation per slot. Degradation, in order:
+  density copies are skipped above 80 % class occupancy; above 60 % low-priority requests are
+  thinned with eye distance (0 at 120, full pressure at 480; pressure = smoothstep of the
+  occupancy); a full class drops low-priority requests, and `Burst` evicts its oldest particle.
+  Budgets: compute pool 128 Ki slots (52 / 40 / 24 / 12 Ki; 160 B state + 80 B quad each,
+  30 MiB), CPU fallback the old 4,096 (1,536 / 1,024 / 768 / 768; `FARUST_CPU_PARTICLES=N` sizes
+  it like the GPU split, for benchmarks).
+- Effect density (`FARUST_FX_DENSITY`, `bench-render --effect-density D`, 0.1–8): every request
+  places D particles (fractions accumulate); the extra ones are jittered copies (position,
+  velocity, size, spin; same lifetime and age) from a PCG hash shared by Rust and WGSL. On the GPU
+  path copies share their request's record, so FA curves are still sampled once per request and
+  a copy costs a 16-byte entry. Density 1 makes no extra RNG or hash calls (pre-phase behaviour).
+- Compute (`src/gpu_particles.rs`): the CPU uploads one 160-byte record per request, one entry
+  `(slot, record, copy, seed)` per placed particle and the steps between them (several
+  `begin_frame`s before one upload, e.g. snapshot warm-up, keep their own `dt`; dynamic-offset
+  uniform slots, merged after 64). One compute pass: per step `cs_emit` (scatter into slots,
+  jitter copies) + `cs_integrate` (age, velocity += accel·dt, drag, position, spin — the same
+  `Particle::step` as the CPU); then `cs_count` (live and inside the frustum, per 256-wide
+  workgroup), `cs_scan` (one workgroup, exclusive prefix, writes the indirect instance count) and
+  `cs_write` (local prefix, writes the quad of `Particle::billboard`: size lerp, 4-stop colour /
+  alpha ramp, sub-UV, rotation, flat or camera-facing). The scan keeps the draw in slot order
+  (deterministic, the same order as the CPU fallback; no atomic append). Steps run once per
+  upload, count / scan / write on every encode, so re-encoding a frame is safe; a pool reset
+  (epoch) clears the state buffer first.
+- Draw: one `draw_indirect` (6 vertices × visible count) through the VFX shader's new
+  `vs_particle` (per-instance quad, same fragment shader and blending), before the CPU-built VFX
+  segments (streaks, glows, beams, trails). Needs `COMPUTE_SHADERS | INDIRECT_EXECUTION`, 5
+  storage buffers and 256-wide workgroups (`gpu_particles::supported`); no vertex-stage storage.
+  Otherwise, or with `FARUST_PARTICLES=cpu` / `bench-render --particles cpu`, the CPU fallback
+  integrates and builds the quads (now frustum-culled with the same sphere test). Switching
+  backends carries live CPU particles over as records with their age.
+- `bench-render`: `--effect-density D`, `--particles gpu|cpu`, `--sim-every N` (sim step before
+  every Nth frame; 6 = the game's 10 Hz sim at 60 fps, the default 1 is six times the game's
+  event rate); prints the pool line (live p50 / max, per-class live / budget, placed / copies /
+  dropped (full, far, copy) / evicted per frame, uploaded records / entries) and the compute pass
+  GPU time (new timestamp queries 8 / 9, `gpu.particles_compute`).
+- Tests: GPU = CPU fallback over 90 frames with density 3, small budgets (eviction, distance
+  thinning, full drops, skipped copies all happen), 1–2 steps per upload: same live slots, state
+  within 2e-4 relative (exact ramp / uv / mode / layer / lifetime), same visible quads in the same
+  order; re-encoding draws without stepping, a reset clears every slot; class budgets / eviction,
+  density copies and the copy threshold, far thinning, superseded spawns and backend migration,
+  pinned hash values, record round trip and WGSL layouts. 500 tests pass with
+  `FA_PATH=/nonexistent`.
+- Render-only: sim untouched, Phase 4 golden `35db8f2bd7a6faf2` (`sim-run --ticks 10000`),
+  `RULES_VERSION` 14, `PROTOCOL_VERSION` 20 unchanged.
+- Measured (`bench-render SCMP_001 --frames 240`, RTX 5080, 1920x1080, shadows / water high,
+  medians of 5 interleaved runs against a `4fcb9af` build patched only with `--sim-every`;
+  another agent's `farust-tune` held ~11 cores, load average 12–20, so CPU prep is bimodal):
+
+  | scenario | build / path | frame p50 / p95 ms | CPU prep p50 | GPU (main / compute) | live particles | placed / frame |
+  |---|---|---|---|---|---|---|
+  | 10k units, `--sim-every 6` | pre-phase, 1× | 6.87 / 11.28 | 2.46 | 2.99 (1.40 / –) | ≤ 4,096 (cap) | – |
+  | | GPU pool, 1× | 6.93 / 11.16 | 2.51 | 3.06 (1.47 / 0.033) | 65,455 | 1,434 |
+  | | GPU pool, 3× | 6.84 / 11.42 | 2.40 | 3.08 (1.47 / 0.035) | 77,082 | 1,712 |
+  | | CPU fallback, 3× | 6.72 / 10.23 | 2.32 | 3.00 | 2,451 | 658 |
+  | | CPU fallback, 3×, 128 Ki budget | 8.40 / 18.88 | 3.33 | 3.05 | 77,786 | 1,559 |
+  | 2k units, `--sim-every 6` | pre-phase, 1× | 3.78 / 5.22 | 0.82 | 2.10 (1.04 / –) | ≤ 4,096 (cap) | – |
+  | | GPU pool, 1× | 3.72 / 5.28 | 0.76 | 2.12 (1.06 / 0.029) | 17,793 | 435 |
+  | | GPU pool, 3× | 3.67 / 5.38 | 0.73 | 2.16 (1.09 / 0.031) | 53,037 | 1,205 |
+  | | CPU fallback, 3×, 128 Ki budget | 5.07 / 7.58 | 1.48 | 2.16 | 54,885 | 1,196 |
+
+  Particle spans (avg ms / frame, 10k, `--sim-every 6`): GPU 3× `render.begin.vfx` (slot-age
+  sweep) 0.038, `render.particles.upload` 0.023, `render.living.vfx` (all VFX geometry, upload
+  included) 0.122; the CPU fallback holding the same 3× density spends 0.24 + 1.24 ms there.
+- Exit met: in the 10k battle at game pacing, 3× effect density on the GPU pool runs at the
+  frame time of the pre-phase build at 1× (6.84 vs 6.87 ms p50, prep 2.40 vs 2.46), drawing
+  77k live particles where the old path capped at 4,096 (and dropped most requests: the
+  CPU fallback with the old budget keeps 2.5k live, places ~660 per frame and drops ~1,150 of
+  ~1,800 requests plus all copies). In the unsaturated 2k battle the 3× run holds 2.98× the 1×
+  particles (53k vs 17.8k; < 1 far-thinned request per frame, no full or copy drops) at 3.67 vs
+  3.78 ms. The CPU path asked to hold the same density costs +1.3–1.5 ms.
+- Stress case (sim step every frame = 6× the game's event rate, 10k): only the two quiet run
+  pairs are usable (the medians are dominated by the contention): pre-phase 9.82 / 9.89 ms frame
+  (prep 5.24 / 5.28) vs GPU 3× 11.26 / 11.03 (prep 6.39 / 6.11), CPU fallback 128 Ki 13.89. The
+  pool places ~9.9k particles per frame there (83k live, budgets full; the old path dropped more
+  than half of the requests at its cap); spans: slot-age sweep and evictions 0.25–0.38 ms, upload
+  of ~1.5 MB of records 0.14–0.20 ms, compute 0.09 ms, the rest is CPU curve sampling of twice as
+  many requests in the unit / projectile passes.
+- Left: FA emitter curves are still sampled on the CPU once per request (the stress-case cost);
+  moving curve evaluation (`EmitRateCurve` over emitter lifetime, per-particle curve sampling) to
+  the GPU would make requests constant-size. No per-particle depth sorting or soft-particle depth
+  fade (slot order, as before). The compute pass covers all 128 Ki slots every frame (≤ 0.1 ms).
+  `drag` is integrated but FA blueprints have no drag curve, so only the field exists. `Trail` and
+  `Ambient` stay nearly empty in the SCMP_001 land benchmark; the split is a guess, not tuned
+  from games. The live particle count is not shown in the in-game profiler overlay. Done.
+
+### Arc M — AI IV (79–82)
+
+### Phase 79 — Self-play tuner (done)
+- AI profiles are data: every `Profile` field is an integer knob with a `key = value` file
+  format (`base = <difficulty>` + overrides, `#` comments; `Profile::parse_text` /
+  `to_text`). Former constants became knobs with unchanged defaults (`fac_t2_income`,
+  `fac_t3_income`, `air_income`, `mex_t3_income`, `raid_start`, `hurt_pct`,
+  `defend_urgent`, `pd_income`, plus a new `energy_by_mass` switch, off). `hard` is
+  `data/ai/hard.profile`, embedded with `include_str!` so every peer of a build plays the
+  same AI; the hand-written Phase 52 hard is frozen as `hard52` (benchmark only, not in
+  the menu, like `hard19`). The net handshake carries `skirmish_ai::profiles_digest()`
+  (protocol v21) and refuses peers whose AI profiles differ. Sim rules unchanged
+  (`RULES_VERSION` 14).
+- `farust ai-tune` (`src/ai_tune.rs`): seeded (1+1)-ES over 31 knobs (`ai_tune::SEARCH`:
+  economy, factories, energy, engagement ratios, raids / guards, expansion risk, tech
+  thresholds, a few on/off switches; cadence / APM — `think`, `max_cmds`, `reorder` —
+  stay fixed). Each iteration mutates 1–3 knobs of the incumbent (1–3 steps, step scale
+  adapts: up on success, down after 6 failures), plays the candidate against a ladder
+  pool (default `hard52,hard19`) on maps × seeds × both sides in parallel (`--threads`,
+  `jobs::par_map_ordered`), rates everyone with the batch Elo ladder
+  (`elo_ratings`, now generic over the player key) including the pool's own games, and
+  keeps the candidate when its Elo over `hard52` beats the incumbent's. `--race N` drops a
+  candidate whose anchor score trails the incumbent by more than N points before its other
+  pool games. Deterministic and reproducible from the flags; accepted profiles are
+  checkpointed to `--out`, every iteration is logged (`--log`; this run: `data/ai/hard.tune.log`),
+  `--minutes` caps the run.
+  `farust ai-tune eval A B` plays a mirrored head-to-head between difficulties or profile
+  files (per-map tallies, win / score / decisive %, Elo, `--json`).
+- Run: stage 1 `--maps SCMP_001,002,005,009,014 --seeds 1-4` (factions cycled
+  uef:cybran, aeon:seraphim, cybran:aeon, seraphim:uef), 80 games per candidate, 30k-tick
+  limit, ~2 min per iteration on 16 threads: 50 iterations, 9 accepted, tuning Elo
+  +0.2 → +77.1 over hard52. Stage 2 (mirror factions, `--race 3`, from stage 1) reached
+  +54.9 on its own set but validated worse, so stage 1 was kept. Selection between the
+  two used a separate validation set (held-out maps, seeds 201–204): stage 1 27-8-5
+  (73.8 % score), stage 2 22-10-8 (65 %).
+- Tuned `hard` vs `hard52`: fac_per_income 4→3, queue_opening 3→1, energy_margin
+  100→110, max_pgen_batch 2→4, guards 3→5, mex_danger 150→180, mex_parallel 2→1,
+  tech_push off, air_income 18→14, mex_t3_income 40→35 (exp_income 70 / pd_income 10 are
+  hard52's derived defaults written out). Leaner opening queue, more factories per
+  income, bigger power batches, more home guards, a little more expansion risk.
+- Exit (held-out: `SCMP_003/004/006/007/010` × seeds 101–120 × both sides = 200 games,
+  60-min limit, none used while tuning or validating): mirror factions (uef / aeon /
+  cybran / seraphim cycled) tuned hard 113 – 55 – 32 vs hard52 = 64.5 % score, 67.3 % of
+  decisive games, Elo +88 (56.5 % outright wins); mixed factions 111 – 72 – 17 = 59.8 %
+  score, 60.7 % of decisive, Elo +56. Ladder context (80 held-out mirror games each):
+  vs hard19 62.5 % score, vs normal 80.6 %. Done on score / decisive games; outright wins
+  alone stay below 60 % because of the 16 % draws.
+- Golden hashes: the test-catalog AI match (hard vs normal, seed 4242) re-baselined
+  deliberately to `0x5476_d7ca_cdbf_3aab`; hard52 vs normal keeps the old
+  `0x7f12_b2d3_2c96_8cc9` pin (frozen benchmark unchanged). Phase 4 `35db8f2bd7a6faf2`
+  unchanged; normal / easy / adaptive / hard19 behaviour unchanged. Mission `ai hard` slots
+  now play the tuned profile. 497/497 tests.
+- Lessons / leftovers: mixed-faction pairs are dominated by faction strength (mirrored
+  games mostly split 1-1 whatever the AI does), so the stage-1 gain looked like noise on
+  mixed validation (52 %) but is clear with mirror factions — tune and evaluate with
+  mirror factions next time. The tuning-set Elo overstates the gain (deterministic seeds
+  are overfit); always validate on held-out seeds. `energy_by_mass` (energy planned for
+  the mass-throttled drain) lost 33.8 % vs hard52 and stays off, although one aeon side
+  still overbuilds generators while mass-starved in long games. Seraphim vs seraphim on
+  `SCMP_013` (Winter Duel) ends in a draw at tick 131 with both commanders dead (sim
+  issue, excluded from evaluation). Stage 2 was cut short by a machine restart after 10
+  iterations. Next: per-faction / per-map-type profiles, mirror-faction tuning with more
+  seeds, personalities and normal through the same tuner.
+
+### Phase 80 — Naval & air depth (done on score / decisive games; outright wins 54 %)
+- Planned: naval build/attack logic (fleets, sub hunting, shore bombardment), air control
+  (fighter screens, bomber runs, gunship raids), transport drops. Exit: on water maps AI vs
+  AI produces naval battles; hard AI wins ≥ 60 % vs Phase 52.
+- New AI modules `src/skirmish_ai/navy.rs` and `src/skirmish_ai/air.rs`, driven by new
+  profile knobs that are off / behaviour-preserving in easy, normal, hard19 and hard52 (their
+  hashes and the `0x7f12_b2d3_2c96_8cc9` pin are unchanged): `navy`, `naval_income` (8),
+  `naval_fac_income` (15), `max_naval_fac` (3), `fleet_power` (600), `air_ctl` (0 off, 1 water
+  maps, 2 everywhere), `drops`, `drop_size` (6). `data/ai/hard.profile` sets `navy = 1`,
+  `air_ctl = 1`, `drops = 1`. 54 knobs; the AI profile digest in the handshake changes
+  (protocol unchanged — v23 after Phase 88, `RULES_VERSION` 15 unchanged).
+- Water detection (`Sea::chart`, once per army): flood the naval grid from the coast within
+  90 m of the start; a *sea lane* to an enemy exists when that water body is ≥ 0.19 km²
+  (12 000 FA path cells) and reaches within 110 m of the enemy start. Per threat-map cell it
+  also stores a reachable water spot within 34 m (shore bombardment spot). `farust ai-tune
+  water --maps ..` prints each army's water, shore cells and lanes. With lanes: SCMP_002, 005
+  (one side), 008, 009, 010, 011, 014, 020, 028, 029, 035, X1MP_003, 011, 012; small seas
+  (no navy): SCMP_019, 025, 032–034, 037, 039, X1MP_004, 005, 017.
+- Navy: naval factories only with a sea lane (none on small seas, where Phase 19 built one),
+  the first before further expansion once income reaches `naval_income`, then one per
+  `naval_fac_income` up to `max_naval_fac` (+1 on island maps), T1→T2→T3 naval factory
+  upgrades. Fleet mix from the factory's whole roster (subs, sub hunters, AA boats, cruisers;
+  no strategic subs / carriers): line ships first, anti-air boats when enemy air outguns the
+  fleet's AA, torpedo / depth-charge ships when enemy subs were seen. Fleet command: defend
+  the coast against enemy ships, gather at the coast until `fleet_power`, then sortie —
+  hunt a beatable remembered enemy fleet, else bombard the best shore cell (eco / defence
+  value per distance, risk against `attack_ratio`), else sail the lane; torpedo ships focus
+  the nearest visible sub (sub hunting); retreat when outgunned (`retreat_ratio`) or below
+  35 % of the sortie power; stragglers rejoin in groups.
+- Air control (`air_ctl`): fighters intercept near the base, screen the army front / the
+  fleet when enemy air is about (patrol over it, intercept raiders within 60 m), else
+  patrol; bombers (≥ 3) fly runs on one target (`Attack`; eco structures, ships when an
+  enemy fleet is about, the commander with ≥ 6 bombers) with acceptable AA; gunships (≥ 3)
+  raid outlying eco and break off under AA. Production: fighters until the screen matches
+  enemy air, transports for drops, then a 12-plane strike wing alternating bombers and
+  gunships (torpedo bombers against fleets).
+- Transport drops (island maps only: a sea lane and no land path, not even within 48 m of
+  an enemy start): an idle transport loads `drop_size` army units (capped by its small
+  slots) at the gather point, unloads them on poorly defended enemy eco (low AA / surface
+  threat, far from the enemy base) and flies home; landed units raid eco by eco, then the
+  base. Boarding times out after 600 ticks.
+- Stats / tools: `Skirmish::naval_stats()` (ship-vs-ship kills, naval units lost — not hashed,
+  not saved); `ScriptedAi::ops()` (fleet sorties, bomber runs, gunship raids, drops);
+  `ai-tune eval` prints both per map (a *naval battle* = ≥ 3 ship-vs-ship kills in a game) and
+  takes `--trace TICKS` (per-side land / naval / air units, naval factories, transports, ops);
+  `ai-tune --knobs a,b` tunes a subset (the Phase 80 knobs joined the search space).
+- Exit (held-out, never used for development or tuning: water maps SCMP_008, 011, 029, 035,
+  X1MP_003, 012 + land maps SCMP_003, 004, 006, 007 × seeds 301–310 × both sides = 200
+  games, mirror factions, 60-min limit): **hard 108 – 65 – 27 vs hard52 = 60.8 % score,
+  62.4 % of decisive games, 54.0 % outright wins, Elo +87**. Naval battles: hard vs hard on the
+  six water maps (seeds 301–305, 60 games) 14 games with naval battles, 114 ship-vs-ship
+  kills; hard vs hard52 6 of 200 (hard52 builds few ships late); the Phase 79 hard had none
+  (0 ship-vs-ship kills in all its water games).
+- Honest attribution: the Phase 79 hard scores 105 – 57 – 38 on the same 200 games (62.0 %
+  score, 64.8 % decisive, 52.5 % wins). Land maps play identically (by design); on the held-out
+  water maps Phase 80 turns draws into decisive games (21 vs 32 draws, 45 % vs 42.5 % wins)
+  but scores 53.8 % vs 55.8 % — within noise. On the development water sets Phase 80 was
+  ahead (seeds 1–12: 57.7 % vs 51.2 %), on validation seeds 201–206 behind (59.5 % vs 63.7 %);
+  pooled over all 252 development water games 58.3 % vs 55.3 %. So the ≥ 60 % exit holds on
+  score / decisive games, but it is carried by the Phase 79 tuning; Phase 80's own effect on
+  win rate is neutral to slightly positive, its effect on naval play is large.
+- Measured and rejected: harassment drops on land maps (dev land 62.5 % → 50 %; drops-
+  everywhere on water seeds 5–12 50.4 % vs 57.6 % island-only); air control on land maps
+  (58.8 % / 48.6 % vs 62.5 % / 57 % on two land sets — kept to water maps); a tuning run over
+  the Phase 80 knobs (18 iterations, `data/ai/hard.tune.log`: `max_naval_fac 3→1`,
+  `drops 1→2`, +78 → +118 Elo on its set) validated worse (53.3 % vs 56.2 %), so the hand
+  values stayed. Its ablations agree with the design: turning navy, air control or drops off
+  cost 25–80 Elo on the tuning set.
+- Golden hashes: the test-catalog AI match (hard vs normal) stays `0x5476_d7ca_cdbf_3aab` —
+  the test catalog has no air or naval factory, so the new code never runs there; hard52
+  `0x7f12_b2d3_2c96_8cc9` and Phase 4 `35db8f2bd7a6faf2` unchanged. 545/545 tests (new:
+  synthetic sea map — lanes charted only where fleets reach the enemy, a navy profile builds
+  a naval factory and orders ships, opposing fleets sortie and fight (≥ 3 ship-vs-ship kills,
+  deterministic); Phase 80 knobs off for every shipped benchmark).
+- Leftovers: outright wins stay below 60 % (draws); the land grid splits some dry maps
+  (SCMP_001 army 0 cannot reach the enemy by land in the AI's reach map — hard52's Phase 52
+  `island()` misfires there); subs are identified by blueprint name (the sim has no sub
+  layer, so sub hunting is target priority only); transports fly straight (no AA-aware
+  routing); drops and fleets ignore allies; small seas get no navy at all; per-map-type
+  profiles (Phase 79 leftover) would let water maps get their own tuned economy.
+
+### Phase 81 — Experimentals & artillery AI (done; nukes are rarely intercepted)
+- Planned: when to tech to experimentals, escort and target them; T3 artillery / nukes /
+  anti-nuke decisions. Exit: in 60-minute games the AI fields experimentals and defends
+  against nukes.
+- New AI module `src/skirmish_ai/strategic.rs`, driven by new profile knobs that are off in easy,
+  normal, hard19 and hard52 (their behaviour and hashes are unchanged): `exps`, `exp_max` (3),
+  `exp_escort` (8), `exp_retreat` (35 %), `strat_eng` (10), `nukes`, `nuke_income` (120),
+  `smd`, `smd_tick` (21 000), `arty`, `arty_income` (250); `exp_income` is reused as the
+  experimental income bar. 65 knobs, all in the `ai-tune` search space. `data/ai/hard.profile`
+  sets `exps = 1`, `exp_income = 100`, `nukes = 1`, `nuke_income = 200`, `smd = 1` (`arty` off).
+  `RULES_VERSION` 16 and protocol v24 unchanged; the profile digest in the handshake changes.
+- Intel: a memory of seen enemy structures (position, role, tier, mass value, anti-nuke and
+  shield radius; dropped when their spot is in sight and they are gone, or after 15 min) and
+  enemy experimentals; a nuke threat once an enemy strategic launcher or a missile in flight
+  is seen; enemy T3 seen.
+- Tech decision: T3 tech (a T3 factory or engineer) and mass income ≥ `exp_income` (half of it
+  near the unit cap, with floating mass or after an enemy experimental was seen), not while the
+  base is under a heavy attack; one at a time (two from 3× the bar), at most `exp_max` alive.
+  `strat_eng` extra T3 engineers are produced by T3 factories once one strategic build is in
+  reach; T3 engineers start strategic builds and assist the one with the most work left (an
+  experimental is ~150–210k build work: the 14 mostly-T1 hard engineers alone needed ~50 min).
+  Strategic profiles also build T3 power generators with T3 builders.
+- Which experimental: every roster experimental an own engineer may build (≤ 60k mass; the
+  ~300k superweapons are skipped), reachable from our start (land / amphibious path to the
+  focus enemy, any air unit, ships only with a sea lane), scored by surface power
+  (√(dps × (hp + shield))) per (mass + work / 8); air loses a quarter against known enemy
+  anti-air, ships half. In practice the faction's land experimental (all four are amphibious);
+  air experimentals need T3 engineers' roster rights.
+- Escort and command: each experimental (`Task::Exp`) recruits `exp_escort` army units from home,
+  anti-air first (land factories add anti-air weight while escorts lack it), which `Guard` it.
+  Gather until the escort is there (≤ 60 s), then attack: base defence against an enemy
+  experimental or a heavy raid first, else the best target by value per distance — enemy
+  experimentals it can beat, launchers / anti-nukes / artillery (×4 / ×3), eco and factories,
+  threat-map eco and defence cells, enemy starts — with acceptable risk (surface or anti-air
+  threat vs group power × `attack_ratio`); spots under known shields lose value per shield.
+  Below `exp_retreat` % health it walks home and up to four engineers repair it; back to the
+  fight at 90 %. Escorts of a dead experimental rejoin the army.
+- Strategic missiles: one launcher from `nuke_income` (a second at 3×), energy planned for
+  loading one missile per 5 min and energy storage for one loading step (the sim loads only from
+  stored energy). Target: the most remembered value (mass) within the blast — structures,
+  enemy experimentals, an unscouted enemy start counts 3 000 — not covered by a known anti-nuke
+  (target or flight path within its radius), no own losses above a quarter of the value;
+  ≥ 6 000 mass (≥ 2 500 with a full launcher). Tactical launchers keep the Phase 19 targeting.
+- Anti-nukes: urgent (before expansion) once a nuke threat is seen — one, up to three as income
+  allows (or two against two launchers) — else one speculative from `smd_tick` (35 min) once
+  enemy T3 was seen and income is half the nuke bar. Each covers the most valuable own structure
+  cluster not yet covered; energy storage and planned energy keep it loaded (the sim loads
+  interceptors from stored energy automatically).
+- Heavy artillery (`arty`, off in hard): the faction's longest-range T3 artillery (≤ 120k mass)
+  when the focus enemy's start is in range of a site within 40 m of ours; `Attack` on the most
+  valuable visible structure / experimental in range, else `AttackGround` on the most valuable
+  remembered spot, else back to automatic fire.
+- Counters: `ai-tune eval` observes every game from outside the sim (not hashed): experimentals
+  (tier-4 units) built / lost / killed and first-field tick, launchers, SMDs (first tick), T3+
+  artillery, nukes launched / intercepted / hit / launched while the defender had a loaded SMD;
+  printed per contestant (`strategic:` line), in `--trace` lines and in `--json`.
+- Exit (FA maps, 60-min limit, mirror factions unless noted):
+  - **No regression**: new hard vs the Phase 80 hard (`data/ai/hard.profile` before this phase;
+    plays bit-identically on the new binary) on 100 held-out games (SCMP_004, 006, 008, 010,
+    011, 014, 016, 020, 029, X1MP_003 × seeds 401–405 × both sides): **52 – 36 – 12, 58.0 %
+    score, 59.1 % of decisive, Elo +54**. Development set (SCMP_001/002/003/007/009/015 × seeds
+    1–4): 57.3 %.
+  - hard vs hard52 (SCMP_004/006/010/016/020 × seeds 401–404 × 2): 27 – 12 – 1, 68.8 % score.
+  - **Experimentals**: hard vs hard (52 unique games: the run above plus SCMP_001/003/015 with
+    mixed faction pairs) — in games that last ≥ 35 min, 81–89 % of sides field at least one
+    (both sides in 12 of 14 such games of the second run), median first at ~36 min; most
+    shorter games end before T3 income allows one, so over all games 22–40 % of sides do.
+    vs hard52 62 % of sides in games ≥ 35 min (hard52: 2 of 40 games); vs Phase 80 hard
+    experimentals appear in 33 of 100 games (37 % of sides in games ≥ 35 min, 50 % ≥ 50 min).
+  - **Nukes / anti-nukes**: launchers come up at ~35–45 min; loading is energy bound, so first
+    nukes fly at 40–58 min and only in long games: hard vs hard 3 of 52 games, 10 nukes; vs
+    hard52 2 of 40 games (10 nukes, all hit — no SMD); vs Phase 80 hard 10 of 100 games
+    (19 nukes, none intercepted — it builds no SMD). When hard was nuked by hard, the
+    defender had an SMD up (loaded) before the first nuke on 3 of 4 attacking sides
+    (40.9–44.4 min vs first nukes at 50–55 min; the fourth lost at 51 min); **0 of 10 nukes were
+    intercepted** — the attacker had scouted the anti-nuke and aimed at the most valuable
+    uncovered cluster, which is the intended targeting but leaves the defence partial. hard
+    builds an SMD in 28 of 100 games vs Phase 80 hard (speculative, 35 min).
+  - Synthetic tests (test catalog + a launcher, anti-nuke, valuable structure, experimental):
+    the launcher fires at the open cluster and never into the known anti-nuke's cover, the open
+    cluster dies and the covered one stands; the sim intercepts a missile aimed into the cover;
+    the enemy AI answers the seen launcher (urgent SMD); an experimental recruits its escort,
+    which guards it, then attacks; all deterministic. 640/640 tests.
+- Golden hashes: the test-catalog AI match (hard vs normal) stays `0x5476_d7ca_cdbf_3aab` (the
+  test catalog has no T3 factory, launcher or experimental, so the new code never acts there),
+  hard52 `0x7f12_b2d3_2c96_8cc9` unchanged.
+- Measured and rejected: experimentals / launchers from 120 mass/s (lost 0–2 on a probe), and
+  from 150 / 200 with a launcher at 2× (50.0 % vs Phase 80 on the dev set); experimentals
+  without nukes (55.2 %, within noise of the kept 57.3 %); heavy artillery at 300 mass/s
+  (built in 1 of 48 games, no score change — 90k mass is rarely affordable in 60 min).
+- Leftovers: nukes are almost never intercepted between AIs (more SMDs cost more than they
+  save at these game lengths; an attacker does not saturate or snipe anti-nukes either); naval
+  experimentals are scored but never win against the amphibious land ones; air experimentals
+  only with T3 engineers' roster rights (the faction table's land experimental can be placed by
+  any engineer in the sim — the AI still waits for T3 tech); no experimental-vs-experimental
+  micro beyond targeting; T2 artillery and TML targeting are the Phase 19 ones (no TMD
+  avoidance); the sim loads launchers / SMDs whenever stored energy allows (no pause), so a
+  silo can starve energy-hungry builds; the speculative SMD is a fixed 35-min timer; tuning the
+  new knobs with `ai-tune --knobs` (they are in the search space) was not run.
+
+### Phase 82 — Adaptive difficulty (done on score / decisive games; the weak stand-in draws 40 %)
+- Planned: AI that tracks the player's performance in a match and adjusts aggression/eco.
+  Exit: win rate of scripted "weak" and "strong" human stand-ins both land at 40–60 %.
+- Replaces the Phase 19 `adaptive` (normal that switched to easy / hard once a minute from the
+  kill / loss count) with a measured controller, `src/skirmish_ai/adaptive.rs`. Same name, same
+  `--ai adaptive`, same menu entry (the skirmish difficulty selector already listed it; it now
+  reads "tracks how you play and keeps the match close (soft to hard)").
+- Tracking (part of the AI brain — integer, cloned and compared with it, so lockstep peers
+  agree; the samples come from the shared sim): every 30 s both sides — opponents and own
+  team, averaged per army — are sampled: mass income, army value (mass cost of mobile
+  non-commander units), damage dealt, kills / losses, extractors held, tech tier
+  (4 = an experimental) and APM from the accepted command stream (`Skirmish::apm`). Per-metric
+  leads are bounded differences `1000 (h − a) / (h + a + k)` over sliding windows (2 min for
+  income / army / territory, 3 min for the damage trade); the lead (−1000..1000, + = the player
+  is ahead) is their weighted mean, income first (10 : 2 : 1 : 2 : 0 : 1 for income, army,
+  trade, territory, tech, APM). Army value and trade mislead (a big idle army is no progress
+  while the other side out-ecos it 2 : 1; equal weights let the strong stand-in win 71 %), and
+  who techs first says little, so tech is measured and shown but not weighted.
+- Controller: a velocity-form PI on the lead (kp 0.6, ki 0.3 per 30 s), ±60 dead-band, hard
+  bounds 0..1000, start 800, nothing moves before the 1-minute warm-up. Rate limits per 30 s:
+  rising 50 (100 / min), falling 25 (50 / min); in the first 6 minutes, while the lead is clear
+  (≥ 150), the gains double and falling may go 150 (300 / min) — the calibration phase
+  (a beginner's economy is obvious after a minute; a good player's only pulls away after
+  5–8 minutes, so the start is high and the controller must not fall far on an even opening).
+  Below level 500 the target lead shifts in the player's favour (`mercy`, up to +350 at
+  level 0): at equal income the weak stand-in still loses every fight, so without it the AI
+  climbed back to `hard` as soon as the beginner out-earned the capped floor (integral wind-up
+  against a slowly answering economy) and won 65–70 %.
+- Mapping: the level interpolates every profile knob (switches flip half-way) along
+  floor (0, `data/ai/adaptive-floor.profile`) → `normal` (500) → tuned `hard` (1000): decision
+  cadence / APM, engineers, factories and how many produce, energy planning, extractor cap,
+  attack timing and size (small fixed waves at the soft end, power-based from normal), retreat
+  thresholds, tech pace, raids, micro, navy / air control, experimentals / nukes / anti-nukes
+  (from ~750). No resource changes anywhere. Strength along the path is monotone (fixed levels
+  on the dev set, adaptive's score: vs weak 7.5 / 94 / 100 % at levels 0 / 250 / 500, vs strong
+  0 / 0 / 17.5 / 57.5 / 67.5 % at 0 / 250 / 500 / 750 / 1000); the weak stand-in balances
+  around level 100, the strong one around 700–800.
+- New profile knobs (69 now; all off / unchanged in easy, normal, hard, hard19 and hard52, so
+  those play bit-identically): `idle_delay` (ticks an idle factory / engineer / commander waits
+  before new orders), `mex_cap` (most extractors held), `busy_fac` (only the oldest N factories
+  take orders — a softened AI does not keep running every factory it built while harder),
+  `wave_grow` (fixed waves grow by N per wave; default 4 = the old constant). `mex_cap` /
+  `busy_fac` 0 ("no cap") interpolate through 40 / 8.
+- Human stand-ins (profile data, benchmark-only difficulties `standin-weak` / `standin-strong`,
+  aliases `weak` / `strong`, not in the menu; they play through the normal command path):
+  weak = normal with a 4 s decision cadence and 3 orders per decision, factories / engineers /
+  commander idle for 20 s, sloppy opening, 2 factories / 4 engineers, late tech, no scouting /
+  overcharge / smart composition / threat targeting, blind 8-unit waves growing by one;
+  strong = the tuned hard's macro (economy, navy / air, experimentals, nukes) at a 1.5 s cadence
+  with 15 orders per decision and a 2 s reaction to idle factories.
+- Transparency: `ai-tune eval` prints the adaptive level distribution (game mean, p10 / median /
+  p90, final, mean in won / lost / drawn games), `--trace N` adds `adaptive lvl L lead X
+  [income, army, trade, territory, tech, APM]` and each side's APM, `--json` carries per-game
+  level summaries; the F12 overlay shows `AI n ADAPTIVE LEVEL L / 1000 LEAD ±X` for every
+  adaptive AI. `ai-tune eval adaptive:key=value,...` overrides the controller (start, warmup,
+  dead_band, kp, ki, up, down, rate, fast, fast_up, fast_lead, fast_until, mercy,
+  w=a:b:c:d:e:f, floor / mid / top = difficulty or profile file) for experiments.
+- Development: ~25 controller variants on SCMP_001/002/009/014/015 × seeds 1–4, then 5–12
+  (mirror factions, 40–80 games each, `target/p82/*.log` while working). Seeds 1–4 alone were
+  misleading (a config at 42.5 / 57.5 % there gave 35 / 65 % on seeds 5–12).
+- Exit (held-out maps never used in development: SCMP_003, 004, 006, 007, 010, 016 × seeds
+  501–509 and 601–609 × both sides = 216 games per matchup, mirror factions cycled, 60-min
+  limit; stand-in's numbers):
+  - **vs weak: adaptive 66 – 64 – 86 → weak 49.5 % score, 49.2 % of decisive games, 29.6 %
+    outright wins** (40 % draws); mean level 79 (median 35, p90 149).
+  - **vs strong: adaptive 93 – 112 – 11 → strong 54.4 % score, 54.6 % of decisive, 51.9 %
+    outright wins**; mean level 832 (p10 630, median 916).
+  - Per seed set: 501–509 weak 51.4 % / strong 51.4 %; 601–609 (fresh) weak 47.7 % / strong
+    57.4 %. Seeds 501–509 had been played once before with the previous candidate (start 800,
+    mercy 300, fast fall all game, falling 50 / min): weak 49.1 %, strong 61.6 % (just out);
+    one more development round on seeds 5–12 (fast fall only in the calibration phase,
+    falling 25 / min: strong 61.6 → 50 % there) gave the final defaults.
+  - Stand-ins really differ (same 216 held-out games): weak vs normal 1 – 215, vs hard
+    1 – 215 (0.5 %); strong vs easy 172 – 44 (79.6 %), vs normal 166 – 49 – 1 (77.1 %).
+    (Even the tuned hard only scores 77.5 % vs easy's early rushes on the dev set.)
+  - Trajectories (level at 3-min steps, held-out seed 601): vs weak on SCMP_007 267 → 0 by
+    6 min, back up 14 → 96 → 396 → 696 from 12 min once weak led by +300…+470 on income
+    (adaptive won at 23 min); vs weak on SCMP_003 265 → 0 and stays (weak never caught up,
+    adaptive won at 56 min); vs strong on SCMP_003 800 → 887 → 1000 from 9 min as strong
+    out-earned it 47 : 27 (adaptive won at 37 min); vs strong on SCMP_007 817 → 1000 by 6 min,
+    ~980 for 40 min, eased to 266 over the last 10 min while it led 485 : 171 on income (draw).
+- Golden hashes unchanged: hard vs normal `0x5476_d7ca_cdbf_3aab`, hard52 `0x7f12_b2d3_2c96_8cc9`,
+  Phase 4 `35db8f2bd7a6faf2`. `RULES_VERSION` 16 and protocol v24 unchanged (no sim change); the
+  AI profile digest in the handshake changes (new knobs, the floor and stand-in profiles are
+  part of it). Tests: controller unit tests (interpolation hits the anchors, monotone in the
+  strength knobs, bounded differences, the lead follows the stronger side), adaptive vs hard /
+  vs an idle opponent on the test catalog (deterministic, peers agree, warm-up, rate limits,
+  bottoms out against a player who never plays, climbs when behind), handicap knobs (idle
+  factories build less, extractor cap), stand-ins are profile data and differ.
+- Leftovers: 40 % of weak games are 60-minute draws (blind small waves stall against the soft
+  AI's reactive point defences — the point-defence want adds towers whenever the base is hit,
+  regardless of `pd_income`), so the weak stand-in's outright win rate is 29.6 %; map variance
+  is large (vs weak SCMP_016 adaptive 25 – 11, SCMP_010 4 – 20). The stand-ins are bots: a real
+  player's APM (every click counts) is far above any bot's, so APM keeps a weight of 1 and is
+  compared with the AI's own; not validated with people. Only 1v1 was evaluated (team games
+  use per-army averages). A late army lead can still ease the AI off against a booming player
+  (the SCMP_007 draw above). Savegames resume every AI as `normal` (pre-existing: difficulty
+  and AI state are not saved), so a loaded adaptive game restarts as normal.
+
+### Arc N — Online II (83–86)
+
+### Phase 83 — Matchmaking & ranking (done)
+- `farust queue 1v1|2v2 --name NAME [GAME_DIR] [--rendezvous ADDR] [--faction F|random]
+  [--human-ai DIFF] [--queue-timeout SECS]` queues on the rendezvous, plays the assigned match
+  headless (local army on the AI) and prints the verdict; `farust ratings [1v1|2v2] [--name N]
+  [--top N]` prints the ladder. `farust rendezvous` gains `--ratings-dir DIR` (default
+  `<data>/rendezvous-ratings`, env `FARUST_RENDEZVOUS_RATINGS_DIR`), `--match-ticks N` (default
+  36000 = 1 h game time), `--maps-1v1 A,B` / `--maps-2v2 A,B` (defaults: 512×512 maps
+  SCMP_019/023/007/015 and 4-player SCMP_015/017/022/026).
+- Identity is only the chosen name (`[A-Za-z0-9_.-]{1,24}`, case-insensitive); the first queue
+  binds it to a hash of the install's random key (`<data>/matchmaking/player.key`, or
+  `FARUST_MM_KEY`), later queues under that name must present the same key.
+- Rendezvous side (`src/rendezvous_match.rs`, backward-compatible v1 messages `29..=39`:
+  queue join / status / leave, matched, hosted, code, joined, report, result, ratings query /
+  ratings; one `RvMsg::Mm` variant, codec in the child module). Matching runs on a 100 ms
+  ticker: the oldest waiting player is served first with the closest `mu` within the larger of
+  the two players' windows (`150 + 15/s waited`, max 800); 2v2 picks the split of the four with
+  the smallest team-`mu` gap; armies alternate teams (A0 = host army 0, B0, A1, B1); map and
+  seed come from the random match id. Army 0 opens an invite-code lockstep host
+  (`LockstepHost::bind_players_with_code_opts`: code callback + accept deadline) and sends the
+  code; the server releases it to **one joiner at a time**, each confirming the army the host's
+  handshake gave it, so the accept order equals the server's seat order without a lockstep wire
+  change. Joiners refuse a host handshake that differs from the assignment (map, seed, tick
+  limit, player count, teams, own army: `ranked::verify_handshake`).
+- Results: every peer reports `(army, outcome, final tick, final state hash)` with its per-seat
+  ticket on a one-shot connection and waits for the verdict. The outcome is derived from the
+  world (`ranked::ranked_outcome`: the winner's team; at the tick limit the team with more
+  materiel = mass cost of living non-commander units/structures; else a draw). Ratings change
+  only when **all** seats reported and all reports agree; a disagreeing report (hash, tick or
+  outcome), a second different report, a wrong army or an early report voids at once; missing
+  reports void after 120 s (setup steps time out after 90 s, an unreported running match after
+  4 h). Voids go to stderr and `matches.log`, leave every rating untouched, and every reporter
+  gets the same verdict. A name cannot queue twice or while it is in an unresolved match.
+- Rating model (`src/rating.rs`): TrueSkill two-team update (μ 1500, σ 500, β 250, τ 5, 10 %
+  draws, ladder shows μ − 3σ) in integer fixed point (`F = 10⁹`, i128): exp by range
+  reduction + Taylor, normal tail by Abramowitz–Stegun 26.2.17 below 2 and the Laplace
+  continued fraction above, integer Newton square roots — bit-identical everywhere, within
+  0.01 points of a float reference (four new players: ±186.499, σ 466.462; 1v1: ±263.750,
+  σ 430.289). Each player's shift is `σ'²/c · v`, computed per σ and applied with opposite
+  signs, so equal-σ teams are exactly zero-sum. Ratings are per mode, stored in
+  `ratings.farust-ratings` (`FARRT1` text: key hashes + `r MODE NAME MU SIGMA G W L D`),
+  rewritten atomically after every rated match and loaded lazily.
+- No lockstep wire change: `PROTOCOL_VERSION` stays 20, `RULES_VERSION` 14, golden hashes
+  unchanged (`sim-run` `35db8f2bd7a6faf2`).
+- Exit met. Loopback test `four_headless_clients_queue_play_and_ratings_update_consistently`
+  (synthetic world, no game data, 1.6 s): four clients queue 2v2 → one match, every seat plays
+  its own army over invite-code lockstep, all four end on one hash and get one identical rated
+  verdict; winners +186.499, losers −186.499, every σ shrinks, μ total conserved, the store holds
+  exactly the reported values. A second 2v2 is balanced by the new ratings (each team one
+  round-1 winner + one loser) and starts from round 1's ratings; the same four then queue 1v1 →
+  two pairs, both zero-sum, 2v2 ratings untouched; everything survives a server restart.
+  `a_tampered_report_voids_the_played_match`: a played 1v1 where one peer flips its hash →
+  void for both, nobody rated. Protocol-level `mismatching_or_missing_reports_void_and_agreeing_reports_rate`
+  (hash mismatch, outcome claim, lone report → timeout void, forged ticket rejected, then a
+  rated match; log: 3 void + 1 rated), `queue_rejects_name_theft_duplicates_and_far_ratings_until_the_window_widens`,
+  codec round trip, four rating-math tests. 509/509 release tests pass.
+- Real binary (local `farust rendezvous --match-ticks 600`, FA data): four `farust queue 2v2`
+  processes → SCMP_026, all four on `2ce58c79f947941b`, rated (team 1 +186 μ); four
+  `farust queue 1v1 --faction random` → two pairs on the default pool (SCMP_019
+  `282722b02633769a`, SCMP_023 `ed67c42d0758948c`), both peers per pair on one hash, both rated; `farust ratings` shows both ladders; queueing as `Ash` with
+  another key → `name 'Ash' is registered to another player key`.
+- Found on the way (not changed, sim): on the 256×256 duel maps SCMP_013/016 the Seraphim ACU
+  kills the enemy ACU from ~207 units at 00:13 (12 shots, every faction pairing, also in plain
+  `farust skirmish`), hence the 512×512 default 1v1 pool.
+- Leftovers: `--play` (the play window does not hand its final world back for the report);
+  ranked clients use the plain lockstep client (no Phase 64 rejoin / Phase 65 migration yet —
+  a dropped peer just doesn't report and the match voids); no UDP / hole punch for ranked
+  matches (TCP direct or relay via the code); a seat that crashes mid-match locks its name
+  until the match resolves (report timeout, or 4 h if nobody reports); no menu UI (Phase 84/85),
+  no rating decay, no placement or party queue.
+
+### Phase 84 — Profiles & stats (done)
+- `farust profile [NAME] [--rendezvous ADDR] [--history N] [--export FILE|-] [--opt-in|--opt-out]`
+  (export runs first, so `--export F --opt-out` saves before deleting); `farust queue ...
+  --profile on|off` opts in/out on the queue join. Menu: **PROFILE** entry on the main menu
+  (`farust menu --screen profile`), `src/menu/profile_screen.rs`.
+- Server (`src/rendezvous_profile.rs`, child of the matchmaking module; same port, same
+  ratings dir): new message ids `40..=47` after Phase 83's (`29..=39` unchanged): queue join v2
+  (+ profile choice, only sent when not "keep"), report v2 (+ faction key of every army),
+  profile query / profile, profile set / state, export / export data. A profile exists only
+  after an opt-in authenticated by the Phase 83 per-install key (the name binding; first use
+  binds it like a queue join). From then on every **rated** match appends a history entry per
+  mode (time, match id, rating before/after, W/L/D, team, map, faction, team mates and
+  opponents by name) and bumps per-mode faction stats (games/W/L/D). Void matches and games
+  before the opt-in are not recorded. History keeps the last 1000 entries per mode (stats keep
+  counting). Store `profiles.farust-profiles` (`FARPF1` text), rewritten atomically with the
+  rating store. Factions come from the peers' v2 reports (the host handshake's resolved
+  factions, so `random` is resolved); reports that disagree on the faction list void the match
+  like a hash mismatch; a v1 report falls back to the requested faction (`random`/`factionN`).
+- Privacy: the chosen name is the only identity; no address, key or client data is stored
+  (only Phase 83's key hash binding). Profiles are public only while opted in (anyone may
+  query an opted-in name; others get `no public profile`). Opt-out (key) deletes history and
+  faction stats at once; the ladder rating stays (public Phase 83 data). Export (key only)
+  returns everything stored about the name as JSON (`farust-profile-export-1`: key binding
+  hash, ratings, profile with history/faction stats, and every `matches.log` line naming it);
+  exporting an unregistered name returns an empty export and does not bind it.
+- Menu page: name field + REFRESH (worker thread; never blocks the UI), current ratings for
+  both modes, a step-line rating graph (ladder rating μ − 3σ, dots coloured by result), the
+  history list (newest first: date, W/L/D, map, faction, opponents, rating change), faction
+  stats for the selected mode, footer mode cycler (1v1/2v2), OPT IN / OPT OUT (second click
+  confirms the deletion) and EXPORT (`<data>/matchmaking/profile-export-NAME.json`). Offline it
+  degrades gracefully: the last fetched copy (`<data>/matchmaking/profile-NAME.cache`) with an
+  OFFLINE banner and a RETRY button, or an explanation when there is no cache; a non-ranked
+  name never reaches the network.
+- No lockstep wire change: `PROTOCOL_VERSION` 20, `RULES_VERSION` 14, golden hashes unchanged.
+- Exit met. `three_ranked_games_show_up_on_the_menu_profile_page` (loopback, Phase 83 harness,
+  synthetic world): Ash (opted in on the queue) and Birch play three rated 1v1s over
+  invite-code lockstep; the profile holds exactly three entries matching each verdict (match
+  id, before/after, team, map, opponent, the faction Ash's army played, result), chained
+  ratings, faction stats equal to the per-faction W/L/D of those games, ladder games = 3;
+  Birch has no public profile; the menu page fetches it from the server and lays out three
+  history rows, a four-point graph and the faction rows. `profiles_are_opt_in_key_bound_exportable_and_deleted_on_opt_out`
+  (wrong key refused, pre-opt-in and void games not recorded, faction disagreement voids,
+  export content/auth, unregistered export does not bind, restart persistence, opt-out leaves
+  nothing in the store but keeps the ladder), `profile_store_caps_history_and_roundtrips`,
+  `profile_page_lays_out_history_graph_and_faction_stats` (3 sizes; graph rises on wins, falls
+  on the loss; opt-out needs a confirm), `profile_page_degrades_gracefully_offline`, codec round
+  trips incl. Phase 83 ids unchanged. 514/514 release tests pass.
+- Real binary (local `farust rendezvous --match-ticks 600`, FA data): three `farust queue 1v1
+  --faction random` pairs (Ash with `--profile on`) → SCMP_019 draw / SCMP_007 win / SCMP_023
+  loss; `farust profile Ash` lists 3 games, cybran 2 (0-1-1) / uef 1 (1-0-0), `--export` JSON
+  2.2 KB; `farust profile Birch` → no public profile. `farust menu --screen profile --snapshot`
+  shows the page live and, with the server stopped, the cached copy marked OFFLINE.
+- Leftovers: no full "forget me" (opt-out keeps the ladder rating, key binding and
+  `matches.log` lines; export shows them); profiles are not signed by the server (a cached copy
+  is trusted as-is); no per-map stats or opponent head-to-head; history paging beyond the last
+  1000 entries per mode; menu has no queue button yet (Phase 85).
+
+### Phase 85 — Lobby II (done)
+- Rules in `src/lobby_ii.rs` (pure, unit-tested), wire in `src/net_lobby.rs`, browser server in
+  `src/rendezvous_lobby.rs` (child of the rendezvous), menu in `src/menu/lobby_ii_screens.rs`.
+- **Team balance by rating**: the host fetches every seated player's Phase 83 ladder entry from
+  the rendezvous on a worker thread (`NetLobbyHost::fetch_ratings`; later joiners on arrival);
+  a player's lobby rating is `mu` (points) of the mode with more rated games (2v2 wins ties),
+  unrated players and AI slots count 1500. BALANCE TEAMS tries every split of the seated
+  armies (2..=8, team sizes differ by at most one, army 0 always on T1 → ≤ 128 masks) and keeps
+  the smallest rating-sum gap, ties to the lowest mask, so it is deterministic. The lobby shows
+  each player's rating and a `TEAM RATINGS: T1 … (n) · T2 … (n)` line on every peer.
+- **Map / mod vote**: every peer may vote for one map (cycles through its own map list) and
+  approve any of the mods the host offers (the host's installed mods, ≤ 16, `mod_pool` in the
+  lobby state). The host's APPLY VOTES switches to the winning map when it has it installed
+  (most votes; tie → the host's vote, then the current map, then the smallest id; map votes
+  reset after a switch) and enables exactly the pool mods with a strict majority of the seated
+  players (an exact half passes only with the host's yes); mods the host enabled outside the
+  pool stay. At START the voted identities are resolved to the host's loaded mods and handed to
+  `LockstepHost::from_lobby_with_mods` (the host activates them before loading its catalog);
+  clients sync missing ones exactly as in Phase 51.
+- **Moderation**: per-player client-side MUTE (persisted `<data>/lobby/mutes.txt`, `FARMUTE1`;
+  muted names' chat lines are hidden, system lines never); host HUSH silences a peer's lobby
+  chat for everyone (shown as `(hushed)`, the peer is told); a flood guard drops a peer's
+  chat beyond 5 lines per 5 s. KICK (may rejoin) and BAN: the host's persistent ban list
+  (`<data>/lobby/bans.txt`, `FARBAN1`: name + per-install id + time) refuses a joiner whose
+  name (case-insensitive) or install id matches. The install id is a domain-separated hash of
+  the Phase 83 install key (`lobby_ii::install_id`; the key never leaves the machine and the id
+  differs from the rendezvous name binding). `farust lobby-bans [list | unban NAME | ban NAME]`.
+  Optional lobby password (hub field: the host sets it, joiners present it; browser shows it).
+- **Lobby browser**: a menu host with an invite code lists its lobby by default (LISTED /
+  UNLISTED toggle): `LobbyListing` (code, host, map, mode label `1v1`/`3v3`/`2v2v2`/`ffa`/`coop`
+  from the slot teams, players / max / free slots, mod names, password flag, avg/min/max
+  rating) published on one-shot connections authenticated by the code's registration token
+  (`HostRegistration::listing_handle`), coalesced on a worker thread whenever it changes. The
+  listing lives in the code's room, so it vanishes with the registration (start, close, host
+  gone). Queries filter on the server (`LobbyFilter`: map substring, mode, min free slots,
+  average-rating range, with/without mods or a mod name, password yes/no, host substring;
+  joinable and fuller lobbies first, ≤ 200). Menu: MULTIPLAYER → BROWSE PUBLIC LOBBIES
+  (`farust menu --screen lobbies`): filter bar, list, password field, JOIN by code; offline it
+  keeps the last list with a note. CLI: `farust lobbies [--map M] [--mode 3v3] [--free N]
+  [--rating MIN-MAX] [--mods any|no|yes|NAME] [--password any|no|yes] [--host NAME]`.
+- Wire: rendezvous ids `48..=52` (lobby publish / unpublish / ok / query / list) after
+  Phase 84's (`29..=47` unchanged). Lobby protocol: `MSG_HELLO_V2` (18: + install id +
+  password), request kinds 3/4 (map vote, mod ballot), lobby state with per-peer hushed /
+  rating / votes and the mod pool + password flag → `PROTOCOL_VERSION` 22 (lockstep handshake
+  and turn stream unchanged; the menu lobby carries the protocol version in `Welcome`).
+  `RULES_VERSION` 14 and golden hashes unchanged (no sim change).
+- Exit met. `six_player_lobby_balanced_by_rating_votes_a_mod_and_plays_synced` (loopback,
+  synthetic world): a rendezvous seeded with six known ratings (Ash 2000, Birch 1100, Cedar
+  1800, Dune 1200, Elm 1500, Fir 1300 — Fir 1v1-only); Ash hosts with an invite code and
+  lists the lobby, five clients join by code (each with its own mod cache; Birch already has
+  the mod). The host sees all six ratings; the lobby browser finds it with map / rating-range /
+  password filters (average 1483, 0 free) and drops it from a `free ≥ 1` query. Map vote 3:3 →
+  the host's map stays; a fourth vote switches to `LOOP2` without evicting anyone. Mod vote
+  3/6 with the host against → off; 4/6 → enabled. BALANCE TEAMS equals the exhaustive optimum
+  (gap 100 for these six; again → unchanged), every client shows the same team sums, the
+  handshake's teams match. START: launch mods = the voted mod, four clients download it (Birch
+  doesn't), all six peers play 200 ticks on one hash, which differs from the unmodded world.
+  `bans_persist_passwords_gate_and_host_mutes_chat` (kick may rejoin; hush → nobody sees the
+  line and the peer is told, unhush works; flood guard delivers 5 of 7; ban persisted with
+  install id; same name / other install and other name / same install refused; a restarted
+  host reloads the list; wrong password refused; unban readmits),
+  `published_lobbies_are_filtered_and_vanish_with_the_registration` (3 hosts, every filter,
+  order, limit, forged token refused, unpublish, listing gone after close), codec round trips
+  (lobby + rendezvous), `balance_finds_the_optimal_split_deterministically` (vs brute force,
+  2..=8 armies × 40 random sets), vote tallies, ban/mute list persistence, filter matching,
+  mode labels; menu `lobby_room_lays_out_votes_balance_and_moderation` and
+  `lobby_browser_lays_out_filters_rows_and_join` (3 window sizes, clicks), browser added to the
+  all-screens draw/hit tests. 533/533 release tests pass.
+- Leftovers: the install id is self-reported (a new key file evades an install ban; the
+  name ban still applies); a menu peer's vote needs the map installed on the host (others are
+  reported, not applied) and mods outside the host's pool cannot be proposed (Phase 87 mod
+  browser); no automatic re-balance on join/leave; ratings are not shown to clients before the
+  host fetches them; the browser has no paging beyond 200 and no ping / region column; hush is
+  lobby-only (in-game chat moderation is Phase 110); no server-side abuse limits on publish
+  rate; still no ranked-queue button in the menu (Phase 84 leftover).
+
+### Phase 86 — Steamworks (done, optional `steam` feature on test App ID 480; two-machine SDR play not yet tested live)
+- Steam lobbies, friend invites, rich presence, Steam Datagram Relay transport.
+- Was blocked on a Steam App ID; the user approved Valve's public test App ID **480
+  ("Spacewar")** as a workaround (the project is for the user and friends, no store release).
+  Consequences, documented in `docs/STEAM.md` and the README: players show as *Spacewar*,
+  everyone needs Steam running and logged in, accepting an invite needs farust already
+  running (Steam would launch Spacewar), 480's lobby list is shared with every Steamworks
+  developer (always filtered by farust metadata + protocol), and 480 is not for public store
+  releases. The App ID is a setting: `steam_app_id` (default 480, `0` = Steam off; Options →
+  Network → Steam App ID; `FARUST_STEAM_APP_ID`, a player variable in the Phase 93 inventory;
+  settings schema 14 with a v13 fixture).
+- **Licensing / build**: all Steam code is behind the cargo feature `steam`, **off by
+  default** — default builds, tests and CI artifacts contain no SDK. `steamworks` (steamworks-rs)
+  pinned `=0.13.1` (May 2026, MIT/Apache); `steamworks-sys` 0.13.0 bundles the SDK headers and
+  the redistributables (`libsteam_api.so` x86-64 / arm64, `steam_api64.dll`,
+  `libsteam_api.dylib`), so no download is needed. `build.rs` (steam only) links with
+  `rpath $ORIGIN` / `@executable_path` and copies the redistributable next to the binary.
+  Distributing a steam binary links a proprietary library and needs a GPL linking exception
+  from the copyright holder: a proposed GPLv3 section 7 additional permission is in
+  `docs/STEAM.md` (`LICENSE` unchanged).
+- **Runtime**: Steam starts only for the interactive menu and `farust steam-status` /
+  `steam-smoke` (never for snapshots, tools, tests, `host` / `join`). `Client::init_app(id)`
+  sets `SteamAppId` / `SteamGameId` (no `steam_appid.txt` needed); no
+  `RestartAppIfNecessary` (with 480 it would start Spacewar). Steam not running / not logged in
+  / App ID 0 → one clear line (`steam: Steam is not available (...) - continuing without
+  Steam`) and the game runs without the STEAM screen. A missing `libsteam_api` next to a
+  steam binary is refused by the OS loader before `main` (load-time linking; documented). One
+  service thread owns the client (callbacks, commands, tunnels); a clean `SteamAPI_Shutdown`
+  on exit (without it Steam's socket thread asserted at process exit in the first live run).
+- **Design** (`src/steam_net.rs`, always compiled and tested; `src/steam_client.rs`, feature
+  only): the Steam lobby is the discovery / invite layer, the farust lobby (Phase 20/85: slots,
+  votes, balance, password, bans, map + mod sync, chat) and the lockstep turn stream run
+  unchanged over TCP through an **SDR tunnel**: on the host every accepted Steam networking
+  socket (P2P by SteamID, virtual port 86) is bridged to the lobby's `127.0.0.1` port; on a
+  client a `127.0.0.1` listener bridges each local connection to the host's SteamID (so Phase
+  64 rejoins reconnect through a fresh SDR connection). Tunnel framing: `Hello{tunnel v1,
+  farust protocol}` → `Welcome` / `Reject(reason)`, then `Data` chunks ≤ 60 KiB verbatim,
+  `Ping`/`Pong` each second (smoothed RTT + Steam's own ping, shown in the lobby subtitle),
+  `Close`; back-pressure both ways (Steam `LimitExceeded` → queue, TCP `WouldBlock` →
+  buffer). The bytes are untouched, so the wire is unchanged: **PROTOCOL_VERSION stays 26,
+  RULES_VERSION 20, golden hashes unchanged**. The SDR side is a trait pair (`SdrBackend` /
+  `SdrLink`) with a mock in the tests. Steam-hosted farust lobbies bind `127.0.0.1` only
+  (no open port, no rendezvous).
+- **Lobbies**: metadata `farust_game=farust`, `farust_proto`, `farust_build`, `farust_host`
+  (SteamID), `farust_port`, `name`, `map`, `players`, `max_players`, `mode`, `password`,
+  `state`; friends-only or public; kept in step with the farust lobby (`state=playing` at
+  START). The public list is filtered on Steam's side (string + numeric filter, worldwide,
+  50) and again by `parse_lobby` (foreign / other-protocol / host-less lobbies dropped). A
+  joined lobby that fails the filter is left with a reason.
+- **Invites / presence**: STEAM INVITE DIALOG (overlay — only when launched through Steam),
+  per-friend INVITE (`InviteUserToGame` with the connect string), `GameLobbyJoinRequested` /
+  `GameRichPresenceJoinRequested` and the launch argument `+connect_lobby <lobby id>` join the
+  lobby (the existing `+connect_lobby <code | host:port>` keeps working). Rich presence:
+  `status` ("In the main menu" / "In a lobby: MAP (n/max)" / "In a match: MODE - N min"),
+  `connect`, `steam_player_group(_size)`, `farust_proto` / `farust_lobby` (friends' lobbies
+  are discovered from these); `steam_display` `#Status_*` tokens only for a real App ID
+  (template `packaging/steam/rich_presence.vdf`; 480's tokens are Spacewar's).
+- **Menu**: MULTIPLAYER → **STEAM** (footer button, only in a steam build with Steam up):
+  HOST STEAM LOBBY (+ PUBLIC checkbox), FRIENDS & LOBBIES (friends' lobbies, public farust
+  lobbies, online friends with INVITE while in a lobby), REFRESH, JOIN, STEAM INVITE DIALOG,
+  RETURN TO LOBBY; the lobby room gets STEAM INVITE and `STEAM LOBBY <id>, relay N ms` in its
+  subtitle; leaving the session leaves the Steam lobby; invites during a match are deferred.
+- Verified: `cargo fmt --check`, clippy `-D warnings` (default, `--features steam`, and the
+  three cross targets on default features), `FA_PATH=/nonexistent cargo test --release`
+  768 passed / 0 failed / 1 ignored.
+- **CI**: the lint job also runs `cargo clippy --features steam` on Linux (SDK bundled by the
+  crate; type-check / lint only, never run).
+- **Tested** — mocked (default features, `cargo test`): metadata round trip + filtering,
+  connect strings, presence keys (480 vs own App ID, VDF tokens), tunnel codec, 3 MB echoed
+  byte-exact through the tunnel with a 4-message send queue (back-pressure), protocol-mismatch
+  rejection, the Phase 85 lobby (join, ready, chat, START, handover, a turn) over the tunnel,
+  a 2-player 600-tick lockstep match over the tunnel ending on the **same hash as direct TCP**
+  with the tunnel RTT measured, STEAM screen rows / metadata / no-Steam fallback.
+  **Live** on this machine (Steam running, one account), `farust steam-smoke --public`: init
+  as App ID 480, public lobby created with farust metadata + SDR listen socket, the filtered
+  public 480 list returned exactly our lobby (no foreign lobbies leaked), rich presence set
+  with the connect string, an SDR tunnel to our own SteamID echoed through the local lobby
+  stand-in (~20 ms, tunnel RTT ~1.8 ms — a self-connection, so Steam likely short-circuited
+  it locally rather than via a relay), clean shutdown (exit 0); `steam-status` OK; the STEAM
+  screen rendered with live Steam data (one-off snapshot). **Not tested live**: two machines /
+  accounts over real SDR relays, invites and "Join game" between real friends, the overlay
+  dialog (no overlay outside a Steam launch), Windows / macOS steam builds (not even
+  type-checked: cross clippy runs default features).
+- Leftovers: host migration (Phase 65) is not available over Steam (peers are reachable only
+  through the host's SteamID); a steam binary missing `libsteam_api` fails at load time (true
+  lazy loading would need replacing steamworks-rs's link-time binding); no Steam auth tickets
+  (the farust lobby's password / bans / install id still apply; any Steam user who knows a
+  public lobby can connect); friends' lobbies need their rich presence (same App ID);
+  `RestartAppIfNecessary` / own App ID setup for a store build; the linking exception is a
+  proposal until the copyright holder adopts it.
+
+### Arc O — Modding II (87–89)
+
+### Phase 87 — Mod browser (done)
+- Rendezvous-hosted mod index (upload/download like replays, hash-addressed),
+  in-game browser, dependencies and version constraints.
+- Exit: publish a mod from client A, install it from client B's browser, play.
+- Manifest (`src/mod_index.rs`): `mod_info.lua` `version` is read as semver
+  (`MAJOR[.MINOR[.PATCH]]`, missing parts 0, so FA's `version = 1` is 1.0.0) plus Lua string
+  tables `dependencies = { "uid REQ", ... }` (FA's `requires` too) and `conflicts = { ... }`
+  (single- or multi-line, comments stripped, no Lua runs). Requirements: `*`, `=1.2`, `>`,
+  `>=`, `<`, `<=`, `^1.2` (compatible; `^0.3` → `<0.4`), `~1.2`, bare = `^`, comma/space
+  conjunctions. The raw `version` string stays part of the Phase 51 `ModIdentity`, so lockstep
+  handshakes, replays and lobby sync are unchanged.
+- Resolver (`mod_index::resolve`, pure): depth-first with backtracking, candidates tried
+  highest version first, requirements in declaration order → deterministic regardless of the
+  index order. One version per uid, every requirement and declared conflict (both
+  directions) honoured; the result comes back in load order (dependencies first, topological,
+  ties by uid). Errors name the problem: `no version of 'b' satisfies ^2 (required by a 1.0.0);
+  available: 1.0.0`, `q 1.0.0 conflicts with r 1.0.0 (declares 'r')`, `dependency cycle:
+  a -> b -> c -> a` (no load order exists), or "gave up after 20000 steps" on a pathological
+  index. The Mod Manager reports enabled mods whose dependencies are missing, enabled after
+  them or in a wrong version, and enabled declared conflicts (`ModConflict::Dependency`); a
+  mod that declares a dependency on an earlier mod may override that mod's blueprints
+  without a blueprint-collision warning (it builds on it on purpose).
+- Server (`src/rendezvous_mods.rs`, child of the rendezvous; ids `53..=59`: publish /
+  published / search / versions / list / download / data, after Phase 85's `48..=52`,
+  earlier ids unchanged): uploads are `FARMD1` bundles (the Phase 51 sync format), ≤ 8 MiB
+  (one frame), total quota (default 512 MiB, `--max-mods-mb`), stored as
+  `blobs/<sha256>.farmod` (new dependency-free `src/sha256.rs`, FIPS test vectors) with a
+  `FARMX1` index (`e SHA PUBLISHER TIME DOWNLOADS`, atomic rewrite) in `--mods-dir` (default
+  `<data>/rendezvous-mods`, env `FARUST_RENDEZVOUS_MODS_DIR`). Validation: bundle structure,
+  path safety, header identity = content (`decode_mod_bundle_any`), blueprints parse, uid
+  `[A-Za-z0-9_.-]{1,64}`, semver version, dependency/conflict syntax, no self-dependency, every
+  dependency satisfiable on the index ("publish it first"). Identical bytes deduplicate to
+  the existing entry; a published uid+version is immutable. Ownership: the publisher name is
+  bound to the Phase 83 per-install key (the same name binding as the ranked ladder, so a
+  ranked name and a publisher name are one identity) and a uid belongs to the name that
+  published it first; nobody else may publish further versions. On load every blob is
+  re-hashed and re-decoded (metadata comes from the blob), so a blob tampered with on disk is
+  dropped, never served; downloads are counted.
+- Queries: text search (all words over name / uid / author / description / publisher,
+  case-insensitive), one result per uid (its highest version, downloads summed over versions),
+  sort by name / newest / downloads, paging (≤ 50 per page, total returned); `versions` returns
+  every version of up to 64 uids for the resolver.
+- Client: `plan_install` fetches every version of the requested uid and, transitively, of
+  every uid any candidate depends on / conflicts with (≤ 64 uids), resolves, and diffs with the
+  mods folder (Keep / Install / Update; a hand-made folder with the uid is never overwritten).
+  `execute_plan` downloads each bundle, checks its SHA-256 against the index entry, decodes it
+  against the entry's identity (Phase 51 content hash) and declared dependencies, writes it to
+  `<mods dir>/<uid>/` via a temp folder + rename with a `.farust-index` marker, re-verifies
+  from disk; enabling moves the plan's uids to the end of `mods=` in load order.
+  CLI: `farust mod publish DIR [--name NAME]` (name defaults to the settings player name, key
+  from `FARUST_MM_KEY` / `<data>/matchmaking/player.key`), `farust mod search [TEXT] [--sort
+  name|newest|downloads] [--page N]`, `farust mod info UID`, `farust mod install UID[@REQ]
+  [--enable] [--mods-dir DIR]`; `farust rendezvous` gains `--mods-dir`, `--max-mods-mb`.
+- Menu: MODS → BROWSE ONLINE MODS (`farust menu --screen mod-browser`,
+  `src/menu/mod_browser_screen.rs`): search field (Enter), sort cycler, REFRESH, page < >,
+  rows with version, publisher, downloads, dependencies and the local state (INSTALLED /
+  UPDATE x -> y / LOCAL), details panel (status, uid, author, publisher, depends on, conflicts,
+  size, downloads, SHA-256, description), INSTALL & ENABLE / UPDATE & ENABLE (worker thread:
+  plan, download, verify, install, then enabled in dependency order and saved). Offline keeps
+  the last results with a note. The Mod Manager's details show "Depends on".
+- No lockstep or lobby wire change: `PROTOCOL_VERSION` 22, `RULES_VERSION` 15, golden hashes
+  unchanged (no sim change; the rendezvous messages are new ids only).
+- Exit met. `publish_from_a_install_from_b_with_dependency_and_play_synced` (loopback,
+  synthetic world): A writes base-pack 1.0.0 / 1.2.0 and strike-pack 1.0.0 (`base-pack ^1.0`)
+  / 1.1.0 (`base-pack >=1.0, <1.2`) to disk and publishes them (strike-pack first is refused:
+  "publish it first"). B searches "strike" → one hit, strike-pack 1.1.0 with its dependency;
+  installs it → plan `base-pack 1.0.0 (install), strike-pack 1.1.0 (install)` (1.2.0 is
+  excluded by the constraint), both downloaded + verified into B's mods folder with markers,
+  enabled in order, no conflicts (strike-pack merges onto base-pack's tank by design), the
+  index shows one download each. A hosts with the same two mods, B joins with its installed
+  copies: nothing is synced (B's mod cache stays empty), both end 240 ticks on one hash,
+  which differs from stock and from base-pack alone. A then publishes strike-pack 1.1.1: B's
+  next install is `base-pack 1.0.0 (installed), strike-pack 1.1.0 -> 1.1.1`, replacing the
+  folder; `strike-pack@>=2` fails with `available: 1.0.0, 1.1.0, 1.1.1`. Also:
+  `mod_browser_installs_a_mod_with_its_dependency_from_a_live_index` (the menu page against a
+  loopback index: search, INSTALL pulls the dependency, `mods=core-lib,tank-pack`, row shows
+  INSTALLED), `mod_index_enforces_ownership_immutability_limits_and_detects_tampering`
+  (dedupe, other key / other name refused, immutable versions, missing / self dependency,
+  garbage / hash-inconsistent / non-semver / oversize uploads, MITM byte flip caught by
+  SHA-256, forged entry hash caught by the content hash, download counting, restart with a
+  tampered blob dropped and ownership kept, quota), `resolver_picks_highest_satisfying_versions_and_explains_failures`
+  (backtracking around constraints and conflicts, both conflict directions, cycles,
+  self-dependency, diamond, index-order independence), `resolver_search_is_bounded`,
+  semver / manifest / search / enabled-dependency checks, SHA-256 vectors, codec round trip
+  (ids 19/52 unchanged), `mod_browser_lays_out_search_rows_details_and_install` (3 window
+  sizes, row states, paging, offline), browser added to the all-screens draw/hit tests.
+  547/547 release tests pass (two full runs in parallel).
+- Real binary (local `farust rendezvous --mods-dir`, FA data): `farust mod publish` of a
+  dependent addon first → "publish it first"; `examples/mods/heavy_strikers` then the addon
+  (`farust-example-heavy-strikers-v1 >=1`) published as Ash; Ash with another key →
+  "registered to another player key"; `farust mod search armor` / `info` list it;
+  `farust mod install striker-armor-addon --enable` into an empty mods dir installs both,
+  `mods=farust-example-heavy-strikers-v1,striker-armor-addon`; again → both "(installed)".
+  `farust host … SCMP_009 --mod <both>` + `farust join` with B's installed mods: both peers
+  3000 ticks on `fd50f5d1d7dcabe0`, nothing synced (stock: `71fd6eb42efb8acb`; a client with
+  an empty mods dir syncs both from the host instead). `farust menu --screen mod-browser
+  --snapshot` shows both mods INSTALLED with the dependency line.
+- Leftovers: no yank / delete / transfer of a published uid; ownership is a self-held
+  per-install key (losing `player.key` loses publishing rights; no server signatures);
+  uploads are capped at 8 MiB (one frame; lobby sync allows 32 MiB) and the index has no
+  publish rate limits or moderation; the lobby still cannot propose mods outside the host's
+  pool (a peer must install them first); installs go to the user mods folder only (no
+  per-match temporary installs); the resolver ignores mods installed locally but missing on
+  the index; no pre-release semver tags; no dependency-aware "enable" in the Mod Manager
+  (enabling a mod with missing dependencies only reports them).
+
+### Phase 88 — Map & mission packs (done)
+- Mods may ship maps and missions; lobby sync transfers maps too; map/mission
+  validation (mission DSL lint, unreachable objectives detector via `--trace`).
+- Exit: a client without the host's map receives it and the match starts.
+- **Map identity** (`src/map_pack.rs`): folder id + content hash = SHA-256 (first 8 bytes LE;
+  `src/sha256.rs` gained an incremental hasher) over every file of the map folder (relative `/`
+  paths in byte order, hidden `.` entries skipped, domain-separated `path \0 len bytes`),
+  streamed file by file and cached per folder by (file list, sizes, mtimes). Byte-identical
+  installs agree, so stock maps never travel; a modified map with the same id does.
+- **Packs in mods**: an enabled mod's `maps/<NAME>/` folders (FA layout; loose or `.scd`/`.zip`)
+  and `missions/*.farust-mission` scripts. `scenario::list_maps` now merges stock → FA user
+  folders → `$XDG_DATA_HOME/farust/maps` → `$FARUST_MAPS_DIR` → enabled mods' maps (`MapSource::Mod`)
+  → the synced-map cache (`MapSource::Synced`); stock/user duplicates keep first-wins, a mod or
+  synced map whose id is taken is listed as `ID@hash8` unless it is byte-identical
+  (`merge_map_listing`). `find_map` resolves `ID@hash8` (any source, hash prefix) and map folder
+  paths. The menu map picker / lobby map list / `farust maps` show them (source column `mod` /
+  `synced`). The mod's own identity hash is unchanged (blueprints only), so a mod's maps never
+  change its lockstep identity — maps are identified and synced by their own hash.
+  Custom missions (enabled mods + `<data>/farust/missions/`) follow the six operations in the
+  CAMPAIGN list (`campaign::all_operations`, `Operation::custom`), always unlocked, shown as
+  `ORIGIN · MAP`, progress key `MOD_<origin>_<file>`; scripts that fail to parse are skipped
+  with a warning.
+- **Map sync** (protocol v23): the lockstep `Handshake` carries `map_hash` (0 = not identified →
+  old load-by-id behaviour) plus a host-only `map_dir`; the Phase 51 sync request gained a
+  "want map" byte; the host streams a `FARMP1` bundle (id, hash, ≤ 1024 files, ≤ 64 MiB) in the
+  same 512 KiB chunk frames (index `u32::MAX`) before the ack. The client first looks for a
+  local copy with that hash (all listed maps with the base id + `<cache>/<hash>/`), else
+  requests it, checks the size cap per chunk, decodes (path safety via the Phase 51 validator,
+  no hidden / duplicate paths, header id = host id, recomputed content hash = header = host hash,
+  top-level `*_scenario.lua`), installs into `$FARUST_MAPS_CACHE_DIR` or
+  `<cache>/farust/synced-maps/<hash>/<ID>/` (temp folder + rename, re-hashed from disk) and
+  loads the match from there (`MapContext::load_for_handshake`; rejoin / relay handshakes look the
+  hash up locally). Any failure nacks the host with the reason and aborts before a byte is cached.
+  Works for CLI `host`/`join` (TCP, UDP, code) and menu lobbies; the lobby START → handshake is
+  the gate, exactly like mods. Live progress: `MapSyncCfg::progress` (`Transfer`, label
+  `DOWNLOADING MAP X: 45% (3.2/7.1 MIB)` → `... RECEIVED (HASH VERIFIED)` / `... FAILED: reason`).
+- **Lobby** (v23 wire): state carries `map_hash` / `map_bytes`, the host's **map vote pool**
+  (≤ 64 non-stock maps: user / mod / synced) and per-peer `map_state` (unknown / have / missing,
+  request kind 5 `MapStatus`, sent by each client whenever the map or its hash changes). The menu
+  host identifies its map on open, map change and APPLY VOTES; a client's vote cycler offers its
+  own maps plus the host's pool, so a vote can pick a map only the host has (the host still only
+  switches to maps it has). The room shows `MAP SENT AT START TO PAT (9.4 MIB)` /
+  `MAP: EVERYONE HAS IT` (host) or `MAP: INSTALLED` / `MAP: NOT INSTALLED - FROM HOST AT START`
+  and the download progress (client).
+- **Validation** (`src/pack_lint.rs`): `farust map-lint <DIR|ID> [GAME_DIR]` — scenario / save /
+  script present and resolvable (folder or game data), Lua bracket / string / long-comment
+  balance with line numbers, `.scmap` parses and matches the scenario size, a start marker per
+  army, ≥ 2 armies on skirmish maps, markers / areas on the map, mass / hydro under water or
+  stacked, start spots in one land domain (else "amphibious only" / "air / naval only"), the
+  sync caps, the content identity. `farust mission-lint FILE [GAME_DIR] [--map DIR|ID] [--run
+  TICKS] [--human-ai D] [--trace MIN] [--seed S]` — every syntax error with its line (the bad
+  line is blanked and parsing resumes; whole-script errors locate the quoted name), `map`
+  installed, every referenced marker / area present, unit ids against the catalog (+ mission
+  blueprints from `units.scd`), objectives no trigger completes, then the **unreachable
+  objectives detector**: statically each objective's targets (its marker ±16 / area and the
+  `count … >= N` regions of its completing triggers) must be on the map, inside some phase's
+  playable area and in the land (else amphibious) flood of the player's start (the AI's
+  8-neighbour `Reach`, same as the A*); dynamically `--run` plays it headless
+  (`mission::run_headless_on`, `--trace` lines kept) and reports every objective that never
+  completed and whether its completing triggers (by line) ever fired (`MissionRuntime::trigger_fired`).
+  Exit code ≠ 0 on errors.
+- `PROTOCOL_VERSION` 22 → 23 (handshake + sync request + lobby state/request). `RULES_VERSION` 15
+  and golden hashes unchanged (no sim change; `sim-run --ticks 10000` still `35db8f2bd7a6faf2`).
+- Exit met. `client_without_the_host_map_receives_it_and_the_match_starts_synced` (loopback lobby,
+  synthetic 4-start maps written by `map_pack::write_test_map`, no FA data): the host offers
+  `PACK_88` (only it and Kim have it; Pat has another map with the same id) in its pool, both
+  clients vote it in, APPLY VOTES switches and the host identifies it; Kim reports HAVE, Pat
+  MISSING (host line `peers_missing_map = [Pat]`); START → Pat receives the folder into
+  `<cache>/<hash>/PACK_88` (progress finished `Ok`, label HASH VERIFIED, re-hash equal), Kim
+  downloads nothing and uses her copy, Pat's own map is untouched; all three peers load the map
+  they have, build the world from the handshake and play 240 ticks on one hash with identical
+  starts / mass points. `map_sync_over_the_handshake_and_tamper_or_oversize_refusal` (CLI host
+  path: received + loadable; a second join reuses the cache and requests nothing; a malicious host
+  sending a flipped byte, forged content under the advertised hash, or an oversize total is
+  refused with `hash mismatch` / `exceeds`, the host is nacked, nothing is cached, progress shows
+  FAILED). Also `map_hash_is_content_addressed_and_bundle_round_trips`,
+  `tampered_or_unsafe_map_bundles_are_refused` (flip, forged, self-consistent-but-other,
+  wrong id, `..` / absolute / hidden / duplicate paths, no scenario, oversize, bad ids),
+  `mods_ship_maps_and_missions` (mod maps listed as `Mod`, missions parsed with errors reported by
+  line, custom operations unlocked, campaign still opens on op 1),
+  `mod_and_synced_maps_merge_with_qualified_ids`, `lobby_room_shows_map_sync_and_votes_pool_maps`
+  (3 window sizes, pool vote click, all status texts), `lua_check_reports_lines`,
+  `map_lint_passes_a_good_map_and_flags_a_broken_one`,
+  `mission_lint_finds_syntax_errors_bad_refs_and_unreachable_objectives` (a deliberately broken
+  mission on a map whose centre is walled in by cliffs: syntax lines 3/6, missing marker on line 8,
+  unknown unit id, orphan objective, centre objectives not reachable by land and never completed
+  in a 900-tick run with their trigger lines, the timed objective completes, a clean mission has no
+  issues), SHA-256 incremental vectors. 564/564 release tests pass (two full runs in parallel).
+- Real binary (FA data): `farust map-edit SCMP_009 P88_RIDGE --raise … --add-mass 300,300` in a
+  host-only `XDG_DATA_HOME`; `farust map-lint P88_RIDGE` → identity `#66ffd10eaccfca82`, 1 warning
+  (the added mass is under water). `farust host 127.0.0.1:47388 P88_RIDGE --headless-ticks 3000` +
+  `farust join` from a client with empty data / cache dirs → `synced map P88_RIDGE
+  #66ffd10eaccfca82 from host into …/synced-maps/66ffd10eaccfca82/P88_RIDGE`, both peers end on
+  `71fd6eb42efb8acb` (idle armies, so equal to stock SCMP_009); a second join reuses the cache
+  (no transfer, both `d3c9654985f697f5` at 600 ticks) and `farust maps` lists it as `synced`.
+  `map-lint` on stock maps: SCMP_002 / SCMP_009 clean, SCMP_001 / SCMP_005 warn that some starts
+  are only amphibiously connected on farust's grid. `mission-lint` of all eight bundled missions:
+  0 errors (land-reachability warnings on the island / coastal operations X1CA_001/003/006);
+  `mission-lint missions/hold_the_line.farust-mission --run 3000 --trace 2` prints the trace and
+  reports the 10-minute objectives as not completed in 3000 ticks with their trigger lines.
+- Leftovers: the host streams the map synchronously at START (menu host UI blocks for the
+  transfer; peers are served one after another) and shows no per-peer progress; no pre-START
+  background download; the 3D renderer resolves a synced map by plain id, so with an id clash
+  (`ID@hash8`) the scene may draw the other copy while the sim uses the synced one; the synced
+  cache is never pruned; peers can only vote for maps in their own list or the host's ≤ 64-map
+  pool, and the host cannot fetch a map it lacks from a peer; the land-reachability heuristic
+  ignores structures / walls and pathing of amphibious-only maps is a warning only; custom
+  missions do not travel in co-op lobbies by themselves (the script does, but the partner's
+  briefing list only has the built-in operations); the campaign list does not scroll beyond the
+  rows that fit.
+
+### Phase 89 — Data-driven abilities II (done)
+- Goal: remaining unit abilities as blueprint data (teleport, cloak fields, buffs from
+  enhancements, shield variants) so mods can add them without code.
+- `src/skirmish/abilities.rs`: one data model for everything a unit gains from its blueprint
+  or an ACU/SCU enhancement; `Skirmish::refresh_abilities` refolds it whenever an
+  enhancement finishes or a timed buff starts / ends (replaces the per-field
+  `refresh_enhancement_effects`).
+  - **Buffs**: FA `BuffBlueprint` semantics (`BuffCalculate`: `(base + ΣAdd) × ΠMult`, lowest
+    `Floor` / highest `Ceil`; `Stacks` REPLACE / IGNORE / ALWAYS by `BuffType`; `Duration`).
+    Affects: `MaxHealth` (delta, veterancy kept), `Regen`, `RegenPercent`, `BuildRate`,
+    `VisionRadius`, `OmniRadius`, `RadarRadius`, `Damage`, `DamageRadius`, `MaxRadius`,
+    `RateOfFire` (FA rule: rate / value), `MoveMult`, `EnergyProduction`, `MassProduction`.
+    farust extension: `Weapons = { 'Label' }` on an affect limits it to those weapons.
+  - **FA enhancements without per-unit code**: the keys FA's unit scripts read are translated
+    to one permanent buff per enhancement — `NewHealth`, `NewRegenRate`, `NewBuildRate`,
+    `NewVisionRadius`, `NewOmniRadius`, `ProductionPerSecond*`, and on the primary weapon
+    `NewMaxRadius` (also re-ranges Overcharge and, from one data row, the Cybran MLG for
+    `CoolingUpgrade`), `NewRateOfFire`, `ZephyrDamageMod` / `NewDamageMod` /
+    `AdditionalDamage`, `NewDamageRadius`. Seraphim `RegenAura` / `AdvancedRegenAura`
+    (`Radius`, `RegenPerSecond`, `RegenCeiling`, `RegenFloor`, `MaxHealthFactor`) become a 5 s
+    aura on own `BUILTBYTIER3FACTORY / BUILTBYQUANTUMGATE / NEEDMOBILEBUILD` units, like
+    `RegenBuffThread`. Blueprint `Defense.RegenRate` is now modelled (ACUs 10 hp/s, SCUs,
+    experimentals) and is the `Regen` base.
+  - **Enhancement weapons**: `EnabledByEnhancement` weapons (and `ManualFire` weapons labelled
+    like an enhancement — FA's Seraphim `Missile`, enabled from the script) switch on with
+    their enhancement: Cybran MLG / torpedo (naval targets only), Aeon Chrono Dampener (stun),
+    Cybran SCU nanite AA missiles. `ManualFire` counted weapons are **missile launchers**
+    (UEF TML / Billy, Seraphim Laanse): missiles built at the unit's build rate with the cost
+    of the projectile blueprint's `Economy` (or the weapon's farust `ProjectileEconomy`),
+    `MaxProjectileStorage` stored, fired only by `Command::LaunchMissile` (reused; range
+    checked); switching / removing the launcher empties it, as in FA.
+  - **Teleport**: `General.CommandCaps.RULEUCC_Teleport`, an FA `Teleporter` enhancement, or an
+    enhancement `CommandCaps = { RULEUCC_Teleport = true }`. FA `InitiateTeleportThread` costs:
+    `BuildCostMass × TeleportMassMod + BuildCostEnergy × TeleportEnergyMod` energy (mods
+    default 0.01) drained evenly over `energy × TeleportTimeMod` s (an energy stall pauses
+    the charge), immobile meanwhile, then warp (snapped to walkable ground). FA has no range
+    limit; farust `Economy.TeleportMaxRange` adds one. ACUs: 150,000 E over 15 s; Aeon SCU
+    369,000 E / Seraphim SCU 292,500 E. New `Command::Teleport { units, x, y }` (tag 31) and
+    `UnitOrder::Teleport`; the teleporter no longer drains its 10,000 E/s "maintenance"
+    continuously (FA only uses it for display).
+  - **Cloak / stealth fields** from enhancements (`RadarStealthFieldRadius`,
+    `CloakFieldRadius`), plus `RadarStealth` / `Cloak` keys (FA Cybran names still work);
+    upkeep is only charged for maintained effects (shield, stealth, cloak, jammer, fields, or
+    `MaintenanceActive = true`).
+  - **Auras** (farust `Aura = {..}` / `Auras = { {..} }` on a unit or enhancement): `Radius`,
+    `Period`, `Categories` (any-of), `Allies`, `IncludeSelf`, `Buffs`.
+  - **Shields** (blueprint and enhancement, personal or bubble, upgrades via slot +
+    prerequisite): FA `shield.lua` timing — collapse → `ShieldRechargeTime` then back **full**;
+    energy stall → `ShieldEnergyDrainRechargeTime` with health kept (upkeep is paid while
+    recharging; a stall pauses it); regen resumes `ShieldRegenStartTime` after a hit; a shot
+    bigger than the remaining shield is swallowed unless `PassOverkillDamage = true`. Before:
+    fixed 5 s, back at 20 %, overkill passed through, regen never paused.
+  - Any unit with blueprint `Enhancements` can install them (no longer only commanders /
+    engineers).
+- Data format for modders: unit `.bp` files as before; enhancement tables take every key
+  above (`Buffs = { 'Name', { Affects = {..} } }`, `Aura`, `CommandCaps`, field radii, shield
+  keys); weapons take `EnabledByEnhancement`, `ManualFire`, `MaxProjectileStorage`,
+  `ProjectileEconomy`; buffs referenced by name live in `BuffBlueprint { Name = .. }` files
+  anywhere under the mod's `units/` (one per file; `mods::buff_blueprints`, skipped as
+  units).
+- UI hooks only: order card TELEPORT button (targeted, any unit that can teleport) and the
+  MISSILE button / counter also for enhancement launchers; pending-order marker, audio cue.
+- Exit met: `mod_adds_a_new_ability_combination_via_blueprint_only` — a synthetic mod (no FA
+  data: two new units + a `BuffBlueprint` file, through `mods::apply`) gives a new unit three
+  enhancements: a named buff (gun damage ×2 on `Gun` only, +1000 hp, Lance rate ×2) that also
+  enables a beam and a 2-missile launcher (built at build rate, range-checked launch kills the
+  target); a bubble shield with FA timing (swallows a 1000-damage shot, full again after 2 s)
+  plus a rally aura (+30 hp/s, ×1.5 speed on own LAND units, wears off out of range); a
+  teleporter (10,000 E over exactly 40 ticks, then warp) with a cloak field. Run twice: same
+  hash. FA data (`fa_acu_enhancements_enable_weapons_launchers_and_teleport`): UEF ACU regen
+  10 hp/s; Cybran MLG enabled at 22, Cooling Upgrade re-ranges gun and MLG to 30, torpedo
+  naval-only 60; UEF Zephyr Amplifier → range 30, +100 damage, Overcharge 30; UEF TML 6000
+  damage / 256 range / 180 mass 3600 E 300 build time from `TIFMissileCruiseCDR`; remove →
+  teleporter → warp after exactly 150 ticks at 1000 E per tick; Seraphim `Missile` launcher
+  and Restoration Field aura; Aeon Chrono Dampener (3.5 s stun) and Heavy Shield (44,000 hp,
+  200 s recharge). Plus buff stacking / expiry and parsing unit tests.
+- Rules v15 → v16; protocol v23 → v24 (`Command::Teleport`, replay / lockstep tag 31; the
+  decoder only gains one arm). Golden hashes: `sim-run --ticks 10000` `35db8f2bd7a6faf2`,
+  AI match `0x5476_d7ca_cdbf_3aab` and hard52 `0x7f12_b2d3_2c96_8cc9` unchanged (test catalog:
+  no regen, enhancements or shield hits; new state is hashed only when non-default),
+  `hold_the_line --human-ai normal` `550c23fc71b56355` unchanged (no regenerating unit or
+  shield takes damage in it). Changed, on purpose: X1CA_001 `--human-ai hard`
+  `3bea6e8c279faa79` (Victory at 11772 ticks) → `85f81ba00a7c1ea5` (Victory at 11445) —
+  both blueprint regen and the FA shield rules change it (with regen disabled it is
+  `cac787d407245556`). `ai-arena --seeds 2` (SCMP_001): same winners and standings as before,
+  game lengths within 1.3 %. `1t == Nt` unchanged (`parallel_skirmish_matches_single_thread_hash`).
+- Leftovers: manual Overcharge; `naval_only` targeting is set on enhancement weapons only
+  (base torpedo weapons still hit surface units) and naval-only weapons do not drive target
+  acquisition; Chrono Dampener stuns around its target, not around the ACU (FA `OnFire`), and
+  ignores `TargetAllow/Disallow`; the UEF Nano-Repair `SetRegenRate` is modelled as an Add
+  (210 instead of 200 hp/s); ACU / SCU shoulder pods, Sacrifice, EMP charge and RemoteViewing
+  are not modelled; shield recharge does not slow with partial energy (only pauses on a
+  stall); AIs do not buy enhancements or teleport; no teleport charge visual.
+
+### Phase 90 — Accessibility & UI II (done)
+- Goal: UI scale setting, controller/gamepad camera, full key rebinding coverage,
+  colour-blind HUD audit, all FA languages in `loc` coverage reports.
+- UI scale (`src/settings.rs`, `src/ui_kit.rs`, `src/menu.rs`, `src/hud.rs`, `src/play.rs`):
+  `ui_scale=auto|75..200` (Options → UI Scale presets AUTO/75/90/100/110/125/150/175/200,
+  `FARUST_UI_SCALE` override). `auto` = max(window DPI factor, window vs 1920×1080) snapped down
+  to quarter steps, never below 100 %; any scale is capped so the logical canvas stays ≥
+  1280×720 (smaller windows shrink the UI, down to 50 %). Menu, lobbies and snapshots draw a
+  logical canvas (`Canvas::new_scaled`: logical = physical / scale, text snapped to the physical
+  grid, glyph faces picked for `px × scale` from a larger atlas: body to 36 px, bold to 40,
+  title to 72, 2048 px wide). The match HUD, minimap, tooltips, caster panels, timeline and
+  pause/score menus are laid out in logical pixels (`HudLayout::scale`); the public hit tests
+  (`hit_test_*`, `over_hud`, `timeline_hit/_frac`, `MatchMenuLayout::hit`) take physical
+  pixels, world picking stays physical. Winit `ScaleFactorChanged` updates the DPI hint.
+- Gamepad (`src/gamepad.rs`, no new crates): `PadState` (6 axes + buttons) → `PadConfig::frame`
+  → `PadFrame` (pan, zoom, cursor, button edges) is pure and unit-tested; radial deadzone with
+  rescale + squared response. Native backends: Linux evdev (sysfs `BTN_GAMEPAD` capability
+  scan, non-blocking `/dev/input/eventN`, `EVIOCGABS` ranges, hot-plug rescans every 2 s),
+  Windows XInput loaded at runtime (`xinput1_4` / `1_3` / `9_1_0`); macOS and others report
+  backend `none`. In matches: left stick pans, RT/LT zoom, right stick moves the cursor (OS
+  cursor where supported; dispatched as ordinary cursor events, so hover / tooltips /
+  box-select work), A = select (left click), B = command (right click), others run key-map
+  actions (X stop, Y centre, LB/RB orbit held, Start menu, Back score, L3 ACU, R3 army, D-pad
+  idle engineer / factories / groups 1–2). Settings `gamepad`, `pad_deadzone` (0–60 %),
+  `pad_speed` (25–300 %), `pad_invert_y`, `pad.<button>=select|command|<action id>`; Options
+  rows for the first four. `farust gamepad [--seconds N]` prints backend, bindings and live
+  mapped frames. The keyboard action dispatcher became `PlayApp::run_key_action` (shared).
+- Key rebinding: all 100 in-match actions (67 + 10 groups + 8 bookmarks + 15 card slots) were
+  already rebindable, conflict-checked and persisted; Phase 90 adds localized labels
+  (`keymap::localized_label`, `key.<id>` / family templates) and a localized Keys screen. Test
+  `every_action_is_rebindable_persisted_and_labelled_in_every_language` lists every `Action`
+  variant (exhaustive `match`, a new variant fails to compile until listed) and checks: binding
+  entry, default chord, rebinding round-trips through `settings.ini`, conflict detection, label
+  in all 11 languages without placeholders. `keys_screen_lists_every_action_by_scrolling`.
+  Not rebindable by design: text editing inside chat, Esc/Space to skip a cinematic, menu
+  navigation keys, and the dev viewers (`view-unit`, `map-editor`).
+- Colour-blind audit (`src/colorblind.rs`, `farust colorblind-audit [--json]`): Machado et al.
+  2009 protanopia / deuteranopia / tritanopia matrices (severity 1, linear sRGB), CIELAB D65,
+  CIEDE2000 (checked against Sharma et al. reference pairs). Sets: 8 team colours (min ΔE00 10),
+  health high/mid/low, mass vs energy, status good vs bad, radar blip vs every team (min 12).
+  Findings and fixes: Okabe–Ito slot 8 grey vs slot 4 reddish purple was 5.9 under
+  deuteranopia → slot 8 is now a cool near-white (all team pairs ≥ 10.8 under every
+  simulation); colour-blind mode now also swaps health bars to sky blue / yellow /
+  vermillion, mass / energy to sky blue / yellow, status good / bad to sky blue / orange
+  (`theme::good()/bad()`), and lobby slot swatches to the team palette; the red radar blip was
+  2.9 from the red team even with normal vision → dark mauve with a white rim in both modes.
+  The standard palette still fails under CVD (expected: that is what the mode is for) and is
+  reported, not asserted.
+- Loc coverage (`src/loc.rs`, `data/loc/farust/<lang>.lua`, `farust loc-coverage [GAME_DIR]
+  [--json] [--min PCT] [--missing LANG]`): farust's UI strings moved into compiled-in FA-format
+  tables; `us.lua` is the catalogue (224 strings: menu / options / HUD tooltips / order and
+  category help / key-action labels / new Phase 90 rows). A string counts as covered in a
+  language only from that language's own FA table (order titles / help via `tooltips.lua` LOC
+  keys) or its farust table; English fallbacks count as missing. Order tooltips now prefer
+  farust's translation over FA's English fallback when `loc_<LANG>.scd` is absent. Translations
+  for de (93 new keys; the Phase 37 table covers the rest), fr, it, es, ru, pl, cz, cn, tw, kr
+  are machine-translated and marked `-- status: machine-translated` (the report shows the MT
+  count). Glyph atlas gained Latin Extended-A (pl, cz). Options offers the languages whose
+  strings the fonts can draw (us, de, fr, it, es, ru, pl, cz); CJK appears only with an
+  installed FA table. Tests: coverage ≥ 95 % everywhere without FA data, every table key exists
+  in `us.lua` with the same placeholders, every literal `tr("…")` key in `src/` is catalogued.
+- Exit met:
+  - Layout sweeps `menu_layout_fits_every_resolution_and_ui_scale` (14 screens, with an
+    8-player lobby and 20 replays) and `hud_layout_fits_every_resolution_and_ui_scale` (modern +
+    classic, player / enhancement / observer with graphs + PiP, replay timeline, pause + score
+    menus) at 1280×720, 1920×1080, 2560×1440, 3840×2160 × {auto, 75, 100, 125, 150, 200} %:
+    nothing off the logical canvas, no partially overlapping targets or panels, every target
+    ≥ 14 physical px, no menu geometry outside the window. Fixes they forced: category chips
+    18 → 20 px, caster graph tabs 15 → 19 px, Mods screen help lines fitted. Snapshots checked
+    by eye (Options 4K auto = 200 %, Keys 1440p in Polish, skirmish lobby 1080p at 150 %, main
+    menu 720p at 75 %, `play SCMP_001` 4K with card tooltip): the lobby at 720 logical px drew
+    the AI / victory / unit-cap cyclers over the map info lines (also at 100 % on a 1280×720
+    window) → compact one-line map summary below `lobby::INFO_FULL_H`; now asserted.
+  - `farust loc-coverage --min 95` (real FA install, only `loc_US.scd` shipped on Steam):
+    us 224/224 (15 from FA, 209 farust); de, fr, it, es, ru, pl, cz, cn, tw, kr 224/224 =
+    100.0 % each from farust tables (de 93 MT, others 224 MT); glyphs renderable 100 % for the
+    Latin / Cyrillic languages, 0 % for cn / tw / kr. FA game text (unit names etc.) is only
+    available in English on this install.
+  - `cargo test --release` 579/579 (`FA_PATH=/nonexistent`), clippy clean on the host and the
+    Windows / macOS cross targets, no new dependencies; `sim-run --ticks 10000` hash
+    `35db8f2bd7a6faf2`; RULES_VERSION 15, PROTOCOL_VERSION 23 unchanged (no sim / wire change).
+- Leftovers: gamepad not yet verified with a physical pad (no device on the build machine;
+  evdev / XInput decoding is unit-tested) and no macOS backend (IOKit HID); pad buttons are
+  rebindable in `settings.ini` only (no Options UI) and the pad does not drive the menus (Phase
+  111); CJK needs a CJK font before cn / tw / kr can be selected; hundreds of hard-coded menu
+  strings are still outside the catalogue (Phase 115), so the coverage figures are for
+  loc-routed strings; machine translations await native review; the 3×5 HUD glyph font scales by
+  magnification (blocky at 175–200 %), only TrueType text uses the larger faces; profiler / latency overlays stay unscaled (debug).
+
+### Phase 91 — Desync & perf triage tools (done)
+- Goal: desync bisector that replays two dumps and reports the first divergent tick and the
+  differing unit/army state; per-system sim profiler in CI with regression gates.
+- State walker (`src/skirmish/state_dump.rs`, child module of `skirmish` so it sees private
+  fields): `Skirmish::state_dump()` yields every piece of tick state as `(path, value)` pairs
+  in a fixed order (`armies[1].mass`, `units[17].hp`, `units[17].orders[0]`,
+  `units[17].weapons[0].cooldown`, `projectiles[9].pos`, claims, props, wrecks, counters,
+  mission digest, …), including unhashed state that feeds back into the hash (paths,
+  velocities, hit attribution, cached economy, omni masks). `StateDump::diff` lists differing
+  paths in walk order and folds an entity that only one side has into one header line; text
+  round trip (`# farust-state-dump 1`, `path = value`). Read-only.
+- Desync dumps (`net::write_desync_dump`) now also hold `hashes.txt` (per-tick live hash trail:
+  `LockstepCore` hashes the world after every executed tick, last 65 536 ticks, the
+  turn-boundary packet hash reuses it) and `state.txt` (the live world's state dump at the
+  dump tick). Local files only: no wire change.
+- `farust desync-bisect A B [GAME_DIR] [--json] [--out F] [--max-fields N]` (`src/desync_bisect.rs`)
+  takes two dump directories or `.farust-replay` files, re-simulates both command streams from
+  their recorded start side by side (`ReplayHeader::build_world`, now shared with
+  `replay verify` and `savegame::origin_world`) and cross-checks four sources: (1) first
+  differing `(tick, army, command)`; (2) re-simulation A vs B, per-tick hash → first divergent
+  tick + field diff at exactly that tick (reproducible divergence: different start or commands);
+  (3) per peer, live hashes (trail, 300-tick checkpoints, final) vs its own re-simulation →
+  first tick that peer's live sim did something its commands do not explain (non-determinism,
+  memory corruption, other build), fields = live `state.txt` vs re-simulation at the dump tick;
+  (4) live trails A vs B. First divergent tick = earliest of these; verdict REPRODUCIBLE /
+  NON-REPRODUCIBLE. Text or JSON (`farust-desync-bisect-1`). Old dumps without trail/state
+  degrade to checkpoint windows. Synthetic-map replays (`SYNTH_PROBE`) re-simulate without
+  game data; `--demo` records two AI-vs-AI logs on it that differ by one `Stop` and bisects them.
+- Injection is test-only: `#[cfg(test)] Skirmish::debug_perturb` / `LockstepCore::debug_perturb`
+  (does not exist in release binaries).
+- Per-system profiler: the Phase 25 scoped profiler already wrapped every sim system
+  (`sim.movement`, `sim.weapons`, `sim.economy`, `sim.construction`, `sim.intel`,
+  `move.*`, `weapons.*`, `astar.find_path`, `flowfield.*`); added `ai.decide` and
+  `sim.mission` (one relaxed atomic load each while off). `farust sim-profile [--units N]
+  [--ticks T] [--runs R] [--json] [--out F] [--inject-slowdown SPAN=PCT]`
+  (`src/sim_profile.rs`): fixed synthetic battle, no FA data (the Phase 62 synthetic map and
+  catalog, now `perf_cmds::synthetic_probe_map_and_catalog`), 400 tanks per side attack-moving
+  into each other plus a `ScriptedAi` per army, 1200 ticks, one thread, warm-up run; JSON
+  `farust-sim-profile-1` with median ticks/s, per-run ticks/s, final hash + workload
+  (determinism check), per-span ms/tick, calls/tick and share of `sim.tick`.
+- Gate: `farust perf-gate --base A.json.. --head B.json.. [--max-regression 10]` pools the
+  per-run samples and compares medians; > 10 % slower fails (exit 1), faster always passes, a
+  different final hash is flagged (rules changed) but not failed. Design choice: relative,
+  not a checked-in number - CI runners vary too much in speed. `scripts/perf-gate.sh` (CI and
+  local) builds the head and the base (PR: merge-base with the target branch; push: previous
+  tip; default `merge-base origin/main HEAD`) in the same job (base in a temporary worktree
+  sharing the target dir, so only the farust crate is rebuilt), runs 5 interleaved rounds
+  (alternating order), and confirms a failing verdict with 5 more rounds (all samples pooled)
+  before failing. A base that predates `sim-profile` passes with a bootstrap notice.
+  `--inject-slowdown SPAN=PCT` busy-waits PCT % of that span's own duration on the
+  profiling thread only (profiler-side, sim untouched, hashes identical).
+- CI: new `perf-gate` job (ubuntu-latest, fetch-depth 0): `scripts/perf-gate.sh --self-test`
+  (same build vs itself must pass, `--inject-slowdown sim.tick=25` must fail), then the real
+  gate against the base; profiles uploaded as an artifact, verdict table in the step summary.
+- No sim or wire change: `RULES_VERSION` 15, `PROTOCOL_VERSION` 21, golden hashes unchanged
+  (`sim-run --ticks 10000` `35db8f2bd7a6faf2`, AI-match pins in
+  `golden_hashes_pin_cross_platform_determinism`).
+- Exit met. Desync: `desync_bisect_pinpoints_an_injected_desync_to_its_tick_and_field`
+  (loopback lockstep over TCP, 2 peers, synthetic world): peer 0's world has army 1's
+  commander lose 5 hp right after tick 40, outside any command; both peers detect the
+  desync and write dumps; `bisect` on the two real dump directories reports first divergent
+  tick 40 (trail A vs B = 40, peer 0 left its re-simulation at 40, last good 39, peer 1
+  clean), no re-simulation divergence (identical commands), verdict NON-REPRODUCIBLE, and
+  exactly one field: `units[ID].hp`, live − re-sim = −5. Command flavour:
+  `demo_pinpoints_an_extra_command_to_its_tick_and_fields` (extra `Stop` at tick 120 → first
+  command difference tick 120 army 0, re-simulation divergence and first divergent tick 121,
+  fields `commands_applied`, the commander's `orders`/`path`/`pos`/`cur_speed`, …).
+  Gate: `scripts/perf-gate.sh --self-test` locally: same build −0.1 % PASS; injected 25 %
+  `sim.tick` slowdown → −19.9 % FAIL, confirmed −19.9 % over 10 rounds (per-span table shows
+  only `sim.tick` +25 %). Real base build: `--base` the first Phase 91 commit → −0.0 % PASS
+  (1662 ticks/s both); `--base 97a7f0c` → bootstrap PASS. Unit tests:
+  `gate_passes_noise_and_fails_a_regression_over_ten_percent`,
+  `injected_slowdown_trips_the_gate_and_does_not_change_the_sim` (in-process, interleaved,
+  hash identical with and without injection), `profile_summary_json_round_trips`,
+  `state_dump_is_deterministic_round_trips_and_diffs_fields`, `hash_trail_round_trips`.
+  530/530 release tests pass; clippy clean on host + Windows/macOS targets.
+- Leftovers: for a non-reproducible desync the field diff is taken at the dump tick (live
+  `state.txt` vs re-sim), not at the divergent tick itself, so effects that spread for a few
+  ticks before detection show up too (keeping per-tick live state would cost a world clone per
+  tick); fields outside `state_hash` can diverge before the reported (hash-based) tick; the
+  per-tick trail hash costs ~66 µs per tick at ~640 units (≈ +4 % lockstep CPU at 10 Hz,
+  irrelevant in real time, visible in fast catch-up); `state.txt` is ~0.5 MB at ~640 units
+  (more on prop-heavy FA maps); no in-game "send dump to host" (peers' dumps are collected by
+  hand); the gate measures one synthetic land battle single-threaded (no naval/air/mission or
+  worker-pool scenario yet; Phase 120 can add more scenarios and per-system budgets); the
+  per-system table is informational only, the gate fails on total ticks/s.
+
 ### Other known gaps
 - FAF network/replay compatibility stays out of scope (see Risks).
+- Fixed (rules v15): Seraphim ACUs sniped enemy ACUs from ~207 units at 0:13 on the
+  256×256 duels (SCMP_013/016; Seraphim mirror drew at tick 131). XSL0001/XSL0301 carry a
+  `Missile` weapon (Laanse TML, 6000 damage, `MaxRadius` 256, `ManualFire`, enabled only by
+  the `Missile` enhancement in the unit script) without `EnabledByEnhancement`, and it was
+  neither excluded by label nor gated, so it became an always-on auto weapon. Weapon
+  extraction now drops every `ManualFire` weapon (after the silo/nuke path, which still reads
+  them) and every `EnabledByEnhancement` weapon. Same class, also fixed: the Cybran ACU
+  `Torpedo` (250 dmg, range 60, hit land targets from spawn) and Cybran SCU `NMissile`; the UEF
+  ACU no longer reports a 256 "missile range" from its gated `TacNukeMissile`. Duels on
+  SCMP_013/016 now last 11–31 min for every pairing. Golden hashes: `sim-run`
+  `35db8f2bd7a6faf2` and the test-catalog AI matches unchanged; `hold_the_line --human-ai
+  normal` `9d6d7d5e0d135125` → `550c23fc71b56355` (its Cybran commander loses the torpedo).
+  Tests: `manual_fire_and_enhancement_weapons_are_not_auto_weapons` (inline blueprint) and
+  `fa_seraphim_acu_cannot_snipe_on_scmp_013` (FA data only: every ACU's auto range is 22, no
+  commander dies in 2 min of AI play, Seraphim vs each faction). Enhancement weapons (UEF/
+  Seraphim TML, Cybran MLG/torpedo, Aeon Chrono Dampener) are modelled since Phase 89;
+  manual Overcharge is still open.
+- Fixed: UDP net test flakes under load (`src/udp_transport.rs`, wire format unchanged,
+  protocol v20). (1) The mux checked "anything left to send?" before draining a frame queued
+  right before the last handle was dropped, so the FIN overtook the final turn bundle
+  ("udp peer closed connection" in the lossy-netem and direct-UDP reference matches). (2) A
+  frame arriving for a channel the app had just dropped closed the link silently, so the
+  peer only noticed after its 60 s idle timeout (the 60 s path of
+  `udp_match_survives_host_loss`, 27/96 runs under load → 0/128). Also: graceful close
+  now waits 3 s instead of 1.5 s (below the 2 s max RTO) and skips the backoff, netem-delayed
+  datagrams are flushed at shutdown, FINs go out three times, a FIN with missing segments fails after 3 s
+  instead of 60 s, and `connect_udp_retry` gives one attempt the whole timeout (fresh 2 s
+  attempts could leave the host holding an abandoned one). Regression tests:
+  `last_frame_before_drop_arrives_before_the_close`,
+  `frame_for_a_dropped_channel_still_ends_in_a_fin` (both fail 10/10 on the old code).
+  Still open: an unaccepted `UdpChannel` in a mux's accept queue keeps that mux alive
+  (reference cycle), and Phase 64 UDP rejoin attempts still use 2 s connects (the host
+  replaces stale rejoin links, so no hang).
+- Fixed: GPU init (`src/gpu_ctx.rs`). Two SIGSEGVs, both in driver code (NVIDIA 620.x,
+  Vulkan loader 1.4.x, Wayland/KWin): (1) tests that created and dropped `wgpu::Instance`s
+  on several threads crashed inside `vkEnumerateInstanceExtensionProperties` (the loader
+  re-scans and re-negotiates ICDs without its instance lock while `vkDestroyInstance`
+  unloads them; null call in the ICD negotiation; ~2 % of 16-thread stress runs, also with
+  Vulkan only). (2) Closing the GUI crashed on every exit (two copies at once: 8/8): the
+  default `Backends::all()` brought up wgpu's GL/EGL backend, whose EGL display is bound to
+  winit's `wl_display`; the windows/surfaces were dropped after `run_app` returned and had
+  closed the Wayland connection, so `eglTerminate` (libnvidia-egl-wayland2) wrote through
+  the dead connection. Fix: one process-wide instance (`gpu_ctx::instance()`, created once,
+  never dropped) with `Backends::PRIMARY` (GL only as a fallback when no primary adapter
+  exists, or via `WGPU_BACKEND`), and every `ApplicationHandler` drops its window + GPU
+  state in `exiting()` while the event loop is still alive. Verified: 0/480 stress runs
+  crash with a shared instance, 300/300 runs of the GPU tests (12 processes × 32 test
+  threads) pass, and 10/10 rounds of two simultaneously launched GUIs closed via KWin
+  exit 0.
+
+## Roadmap — Phases 92–121 (planned)
+
+Goal of this block: turn a feature-complete engine into a product people install,
+finish their first match in, and keep playing: first-run polish, FA-faithful feel,
+replayable single-player, a living community, reach on more devices, and the
+tooling to keep it healthy after 1.0. Same rules as 58–91 (sim phases bump
+`RULES_VERSION`, re-baseline goldens on purpose, keep `1t == Nt`; one concrete exit
+check each). Leftovers of 71/73/78–91 are folded in below where they fit.
+
+### Arc Q — First hour (92–96)
+
+### Phase 92 — First-run experience (done)
+- Goal: guided first launch: game-dir detection result with a folder picker and clear
+  "what is missing" diagnostics (wrong folder, SupCom without FA, partial install),
+  hardware probe → graphics preset, language pick, then tutorial / skirmish / campaign.
+- Install diagnostics (`src/install_check.rs`, `farust install-check [DIR...] [--json]`):
+  `diagnose(dir)` classifies a folder as OK or one specific problem — empty, not found, not a
+  folder, unreadable, Steam library root (or its `steamapps` / `common`), a folder inside the
+  install (`gamedata`, `bin`, `maps`, ...), wrong folder, Supreme Commander without FA (no
+  Seraphim `XS*` unit blueprints), partial install (lists the missing required archives of
+  `units/lua/textures/env/effects/projectiles/meshes/props.scd` and `maps/`), damaged archive
+  (zip central directory unreadable: truncated, 0 bytes, not a zip), FA without unit data —
+  plus non-fatal warnings (no `loc_*.scd`, no fonts, no sounds) and a suggestion of a nearby
+  *working* install (parent, Steam library entry, sibling, child). Reads directory listings and
+  archive indexes only (real install: ~30 ms). Headline / detail / warnings are loc keys
+  (`ui.install.*`) with actionable text. `scan_installs()` diagnoses every candidate: Steam
+  libraries incl. `appmanifest_9420.acf` `installdir`, GOG / Heroic / Lutris folders, Wine and
+  Proton (`compatdata/*/pfx/drive_c`) prefixes, the Windows registry via `reg query` (THQ,
+  GOG, Steam uninstall keys; parser unit-tested), and Steam's original Supreme Commander (9350).
+  `game_dir=` in `settings.ini` (picked in the wizard) is used after `FA_PATH`.
+- First-run wizard (`src/menu/first_run_screens.rs`, `src/first_run.rs`):
+  `ScreenId::FirstRun(Install | Browse | Hardware | Language | Start)`, opened on a clean
+  profile (`first_run_done` false; a `settings.ini` from before Phase 92 counts as done), as the
+  folder check alone when the folder in use is broken, and from Options → Setup Wizard.
+  Folder page: verdict + detail + warnings, USE SUGGESTED FOLDER, BROWSE (built-in
+  `ui_kit::DirBrowser`: sub-folders, parent, places — home, Steam `common` folders, mounts /
+  drives — with a live verdict; USE THIS FOLDER on `gamedata/` or a library root takes the
+  suggested install), SYSTEM DIALOG when `zenity` / `kdialog` / `osascript` / PowerShell
+  exists (worker thread, polled), RE-CHECK, and the detected installs list. A working pick
+  switches the menu at once (maps, art, FA text, fonts; the window re-uploads its glyph atlas
+  on `MenuEvent::GameDirChanged`). Hardware page: adapter name / class / backend from
+  `gpu_ctx::instance()` + CPU threads + RAM → LOW / MEDIUM / HIGH preset (shadows, water,
+  bloom, AA; recommendation: dedicated → HIGH, integrated → MEDIUM, small machine one lower,
+  software / virtual → LOW), overridable. Language page: the selectable languages,
+  preselected from `FARUST_LANG` or the OS locale; the wizard redraws in the pick at once.
+  Start page: TUTORIAL (the Phase 39 mission), SKIRMISH (lobby with an easy AI preselected),
+  CAMPAIGN, MAIN MENU. Finishing saves preset, language, picked folder and
+  `first_run_done=true`; SKIP SETUP saves only the flag. 86 new strings in all 11 farust
+  tables (machine-translated, glyph-checked; coverage stays ≥ 95 %).
+- Startup audit: the menu start path (settings, loc, fonts, menu art, map scan, campaign
+  list, replays, mods) only uses fallible loaders on install data; tests add damaged-font
+  loading (truncations / byte flips of FA's Arial, random bytes) and broken-fixture match
+  builds (errors, no panics). Found and fixed on the way: the Options "MOUSE" legend header
+  drew below the panel at 720p once the column had 14 rows; the suggestion search accepted
+  a broken sibling folder.
+- Exit met:
+  - `first_run_reaches_first_skirmish_in_five_clicks`: clean temp profile + synthetic FA
+    install, synthetic clicks via the menu hit tests at 1280×720 / 1280×800 / 1920×1080:
+    NEXT, NEXT, NEXT, SKIRMISH, START GAME = 5 clicks to `MenuEvent::StartSkirmish`; the
+    profile is saved and the next start goes to the main menu. Real install:
+    `farust first-run --ticks 600` → PASS in 5 clicks (RTX 5080 → HIGH, LANG=de → German
+    preselected), match built in 0.6 s and run 600 ticks.
+  - Six broken-install fixtures (random folder, Steam library root, Supreme Commander without
+    FA, partial install, truncated `units.scd`, FA without unit blueprints) each show their own
+    headline (EN and DE) through `MenuState::new` → `maybe_start_first_run` → draw, never a
+    panic (`broken_install_fixtures_show_their_message_at_startup`, plus
+    `broken_install_fixtures_each_get_their_specific_message` with 4 more cases). The release
+    binary's snapshot path (`menu DIR --screen first-run --snapshot`) on the same fixtures on
+    disk and on the Steam root showed the specific messages, the suggestion and the found
+    install; snapshots of all pages were checked by eye (1280×800, browse at 1920×1080).
+  - `cargo test --release` 593/593 (`FA_PATH=/nonexistent`), clippy clean, no new
+    dependencies; `sim-run --ticks 10000` hash `35db8f2bd7a6faf2`; RULES_VERSION 15,
+    PROTOCOL_VERSION 23 unchanged (no sim / wire change).
+- Leftovers: the wizard was driven headless and snapshotted, not clicked in a live window
+  (the native dialog and the atlas re-upload after a folder switch are untested
+  interactively); the Windows registry and macOS dialog paths are untested on those OSes;
+  the preset comes from the adapter class (the 10-second benchmark is Phase 93); archives are
+  checked by their index only (damaged entry data surfaces at load time); with a broken folder
+  the menu uses the HUD glyph font (no accents) until a working folder is picked; CJK stays
+  unselectable (Phase 90 leftover); the 86 new strings await native review.
+
+### Phase 93 — Settings completeness & presets (done)
+- Goal: one options screen covering every flag/env knob that players need (graphics, audio
+  buses, camera, controls, net, accessibility), live-apply where possible, auto
+  preset from a 10-second benchmark, settings schema versioning and migration.
+- Env-var inventory (`src/env_vars.rs`, `docs/SETTINGS.md`, `farust env-vars`): all 44
+  `FARUST_*` names the sources read, classified — 20 player-relevant (settings key + Options
+  row: language, theme, UI scale, shadows, water, bloom, AA, gamma, colour-blind, card keys,
+  rendezvous, force relay, mods, mods / maps folders, effect density, LOD detail, profiler
+  overlay, replay recording, crash reports), the rest env-only for developers (15), tests /
+  snapshots (4), the rendezvous server (3) and the build (1). Overrides now go through one
+  function (`settings::apply_env_overrides`) that the accessors use (`settings::effective`),
+  so the variable keeps winning over the saved setting; an overridden row shows "SET BY
+  FARUST_…". `loc.rs`'s `FARUST_TABLE_SRC` const became `UI_TABLE_SRC` (not an env var).
+- New settings (`schema 11`): voice / ambience / interface volumes, effect density (25–200 %),
+  detail distance (50–200 %, `lod_bias`), performance overlay, scroll / zoom speed (25–300 %),
+  always-relay, record replays, crash reports, extra maps folder, mods folder. The volume
+  settings now actually reach the mixer (they never did: only `master_volume=0` muted):
+  `Mixer::set_user_volumes` scales the stock bus gains, re-applied by the match audio whenever
+  the settings generation changes; camera speeds scale keyboard / edge pan and wheel zoom.
+- Options screen (`src/menu/options_screen.rs`): seven tabs (Graphics 13 rows, Audio 6,
+  Camera 3, Controls 6 + mouse legend, Network 4, Accessibility 4, Interface 9), one
+  `OptRow` per row with its settings key, widget kind and when it applies. Changes are a
+  live preview (the draft is published as the active settings: UI scale, theme, language,
+  palette, volumes, speeds), BACK without saving restores the saved settings, DEFAULTS keeps
+  the game folder / wizard state / mods. Rows the menu cannot show carry NEXT MATCH (render
+  quality, gamma, effects, detail, overlay, recording) or ON SAVE (resolution, fullscreen,
+  vsync, folders — rescanned on save); nothing needs a restart. 44 new strings in all 11
+  languages (machine-translated, marked). `farust menu --screen options --tab NAME`.
+- Auto preset (`src/graphics_bench.rs`, Options → Detect best settings, first-run hardware
+  page, `farust detect-preset`): a 1,000-unit `bench-render` battle on SCMP_009 (synthetic map
+  without game data) rendered offscreen at the player's resolution through the real
+  renderer, each tier's settings applied to the benchmark thread only
+  (`settings::with_thread_override`) while the menu keeps drawing. HIGH first, then ULTRA (if
+  HIGH ≤ 16.7 ms) or MEDIUM; ≤ 3.2 s / 400 frames per tier, ≤ 10 s in all. `preset_for_timings`
+  picks the highest tier whose p90 frame time fits (ULTRA ≤ 11.1, HIGH ≤ 16.7, MEDIUM ≤ 25 ms,
+  unmeasured tiers estimated by relative cost). New ULTRA preset (HIGH + 150 % effects /
+  detail); LOW / MEDIUM now also lower effects / detail. The wizard's GPU-type guess stands
+  until the measurement finishes, unless the player picked a preset by hand.
+- Schema versioning (`src/settings_migrate.rs`): files start with `schema=11`; earlier files
+  are recognised by their keys (formats 1–10 reconstructed from the history of
+  `src/settings.rs`: Phases 20, 26–27, 37, 39, 42, 51, 75, 76, 90, 92) and stepped up:
+  `shadow_quality=medium` → `high` (Phase 75), a missing `first_run_done` → `true` (Phase 92),
+  `music_volume=80` (the old default that never reached the mixer) → 100 and Phase 92
+  LOW / MEDIUM graphics gain their preset's effects / detail (Phase 93). Unknown keys (newer
+  version, unknown action / pad button) are kept verbatim, written back and reported; a newer
+  schema is read as far as understood. The menu upgrades the file on start and keeps
+  `settings.ini.schema<N>.bak`.
+- Exit results: the inventory test greps `src/`, `examples/`, `packaging/`, `scripts/` and
+  README for `FARUST_[A-Z0-9_]+` and fails on any name missing from the inventory (and on
+  stale entries); every player-relevant variable is checked to have a `settings.ini` key, an
+  Options row editing it, and to override it with its example value; `docs/SETTINGS.md` must
+  list every variable. Nine fixture files (`tests/fixtures/settings/v01…v10`, generated from
+  the per-phase key lists and keymap tables in git history; schema 7 changed only a value)
+  migrate to schema 11 with the expected values and round-trip. Every Options tab passes the
+  Phase 90 layout sweep (1280×720 … 4K × every UI scale, both themes). Benchmark on this
+  machine (RTX 5080, SCMP_009, 1920×1080): HIGH p90 3.8 ms, ULTRA 5.4 ms → ULTRA in 6.8 s.
+  Sim untouched: rules 15, protocol 23, golden hashes unchanged.
+- Leftovers: there is still no in-match options screen, so "live" settings show in the menu
+  and the match picks them up when it starts (the mixer / camera / render caches follow the
+  settings generation, ready for one); the benchmark does not cover CPU-heavy late games
+  (sim cost is excluded from the frame times); folder rows are typed paths (no browse button
+  yet); the 44 new strings await native review.
+
+### Phase 94 — Low-end & laptop target (done on mean / median fps under emulation; p95 borderline, no real iGPU run)
+- Goal: minimum-spec profile (integrated GPU, 4 cores, 8 GB): dynamic resolution, half-rate
+  shadows/water, particle and decal budgets tied to frame time, battery mode cap.
+  Exit: 2v2 on a 20 km map with 1,500 units holds ≥ 45 fps at 1080p on an iGPU-class
+  bench config (`bench-render --profile min`), image still readable at strategic zoom.
+- `src/low_end.rs` + three settings (`schema 12`, `src/settings_migrate.rs`, fixture
+  `tests/fixtures/settings/v11_phase93.ini`): `render_scale` (`auto` or 50–100 %,
+  `FARUST_RENDER_SCALE`), `low_end` (`FARUST_LOW_END`), `battery_fps_cap` (off / 30 / 45 / 60,
+  default 30, `FARUST_BATTERY_CAP`). New preset **MINIMUM** (`GraphicsPreset::Min`: LOW's knobs
+  with low shadows, detail 60 %, render scale `auto`, low-end mode on). The first-run guess gives it
+  to integrated GPUs on small machines (< 4 threads or < 7.5 GiB), LOW to 4-core / < 12 GiB iGPU
+  machines; "Detect best settings" now gives LOW a 30 fps budget and falls back to MINIMUM.
+- Render scale / dynamic resolution (`viewer.rs`): the HDR, depth, bloom and FXAA targets are
+  built at `scale × window`, and the tonemap / FXAA pass upscales them bilinearly into the
+  window. HUD, strategic icons, text and minimap are drawn after that at native resolution.
+  `DynResController`: EMA of the GPU frame time; over budget it drops at once to the
+  pixel-proportional estimate (at least one 5 % step); it goes up one step only after 30 frames
+  under 75 % of the budget, and only when the predicted time at the next step stays under 90 %;
+  8 frames cool-down after each change; range 50–100 %. Budget: 15 ms of GPU time (two thirds of a
+  45 fps frame; while a battery cap is in force, 90 % of the capped frame time). GPU time
+  comes from a new whole-frame timestamp span (query 10 in an empty pass at the start of the
+  frame → end of the post / HUD pass, culling included; `GpuSceneResources::last_gpu_frame_ms`).
+  `play.rs` feeds prep + encode CPU time and that span to `low_end_frame` after each submit.
+- Low-end mode: shadow cascades and the water reflection are re-rendered on alternate frames
+  (shadows on even, reflection on odd; both at once when nothing is cached, after a resize or
+  when water comes into view). Cascades fitted on a frame without a shadow pass wait in
+  `pending_cascades`, so receivers always use the matrices the cached atlas was rendered with.
+  Shadow tiles shrink by a quarter (low 1024² → 768², high 2048² → 1024²) and the water
+  reflection renders at 0.7× its quality's scale (low 0.5 → 0.35). `BudgetGovernor` scales
+  particle and decal budgets (`low_end::fx_scale`, 25–100 %) when frames run 5 % over budget and
+  dynamic resolution cannot help (CPU-bound, or already at its floor), and restores them 10 %
+  per step under 80 %. The particle pool caps every class at its share (`VfxSystem::set_budget_scale`;
+  bursts still evict), request density is multiplied by it, and the decal rings shrink
+  (`decals::budget`). `jobs::default_thread_count` is capped at 4 (render pool, loaders, bench
+  sim pool). Unit / LOD textures are decoded from the DDS mip level that fits 512 px
+  (`dds_decode::decode_dds_rgba8_max`, which never decodes the larger levels). Other material,
+  terrain-stratum and decal textures are box-filtered to 1024 px on upload (HUD atlases stay full
+  size). The FA textures carry no runtime mip chains here, so the smaller levels also alias less at
+  distance. SCMP_001 bench scene: GPU texture data 1,387 → 654 MiB, peak RSS of the bench process
+  6.1 → 3.3 GB.
+- Battery mode: `low_end::power_source` reads `/sys/class/power_supply` on Linux (an online
+  Mains / USB supply wins; a discharging *system* battery means battery; `scope=Device` batteries
+  such as this machine's wireless mouse are ignored), `GetSystemPowerStatus` on Windows and
+  `pmset -g batt` on macOS (not IOKit, so there is no framework FFI to maintain; untested on real
+  macOS / Windows hardware), cached for 5 s. Anywhere else it reports unknown, treated as mains.
+  `low_end::pace_frame` at the top of the match's `RedrawRequested` sleeps so frames start at most
+  `battery_fps_cap` times a second while on battery. `FARUST_POWER=battery|ac` (dev) pretends a
+  source.
+- Options → Graphics gains Render Scale (100 / 85 / 75 / 67 / 50 % / AUTO (DYNAMIC)), Low-End
+  Mode and Battery Frame Cap (16 rows; the row pitch may now shrink to 26 px so 720p still fits). 5 new strings in all 11
+  languages (machine-translated, marked). Env inventory: 3 player variables (with settings key,
+  Options row and override example) + `FARUST_POWER` (dev). `docs/SETTINGS.md` updated.
+- `bench-render`: `--profile min|low|medium|high|ultra` (the preset on default settings, bench
+  thread only), `--render-scale`, `--emulate igpu|680m`, `--teams 2v2`. `spawn_team_battle` sets up 4 armies on
+  start spots 1–4, paired by closest starts, each with a base of ~8 % structures, ~72 % tech 1–3
+  land units and ~20 % air, placed 80 % of the way to the map centre and attack-moving onto the
+  enemy team. `--sim-every` takes fractions (4.5 = the 10 Hz sim at 45 fps). The run prints the
+  render / budget scale, GPU span, texture MiB, peak RSS, sim step time and the emulated frame times.
+- **iGPU-class emulation (method and uncertainty).** Times are measured on the RTX 5080 /
+  Core Ultra 7 265K and scaled. GPU: the whole-frame GPU span × the ratio of 3DMark Time Spy
+  *Graphics* scores (RTX 5080 ~32,800 from reviews / leaks; Notebookcheck medians: Intel Iris Xe
+  G7 96EU ~1,560 → **×21**, AMD Radeon 680M ~2,300 → **×14**). CPU: prep and encode / submit
+  times and the sim step × **1.6** (Cinebench R23 single thread i5-1135G7 ~1,340 vs ~2,050 for
+  the 265K ≈ 1.5, rounded up for sustained laptop clocks), with the worker pools at 4 threads.
+  Dynamic resolution and the budgets are driven by the *emulated* times, as they would be on the
+  laptop. Frame model ("game loop"): `play.rs` prepares a frame before acquiring the swapchain
+  image while the GPU still renders the previous one (frame latency 1), then encodes and submits,
+  and the sim steps on the render thread before the frame. So a frame ≈ max(prep, GPU) + submit +
+  (sim step when one ran this frame). The pessimistic "serial" model (everything back to back)
+  is printed too. Uncertainty: synthetic-score ratios do not map linearly onto this renderer's
+  mix (iGPUs share memory bandwidth with the CPU and lose more on bandwidth-heavy passes like
+  bloom and the HDR resolve, and less on fixed per-pass overhead, which the 5080 hides). Laptop
+  iGPUs vary ±30 % with TDP (Notebookcheck's Iris Xe range is 700–1,870). The CPU factor ignores
+  cache and memory differences. Read the numbers as ±40 %, not as a measurement on real hardware.
+- Exit, `bench-render SCMP_001 --units 1700 --teams 2v2 --frames 300 --warmup-ticks 60
+  --sim-every 4.5` (SCMP_001 Burial Mounds is a 20 km map; 1,684 units alive at the first timed
+  frame, 1,483 at the end: the battle is joined), 1920×1080, 3 interleaved rounds. Load average
+  7.5–11 from other agents on the 20 threads, which shows in the CPU / sim numbers.
+  Medians, emulated, game-loop model:
+
+  | config | render scale | GPU p50 | mean fps | p50 fps | p95 fps (frames with a sim step) | serial model mean / p95 |
+  |---|---|---|---|---|---|---|
+  | MINIMUM, Iris Xe ×21, mid zoom (150) | 0.70 | 14.0 ms | 59.1 (58.8–62.5) | 65.1 | 43.7 (43.0–48.4) | 51.3 / 36.1 |
+  | MINIMUM, Radeon 680M ×14, mid zoom | 0.85 | 11.9 ms | 68.8 (61.7–70.9) | 75.9 | 48.2 (39.2–52.2) | 58.9 / 39.6 |
+  | MINIMUM, Iris Xe, strategic (900, pitch 1.1) | 0.70–0.75 | 12.8 ms | 67.3 (66.8–73.6) | 74.4 | 47.3 (46.7–50.1) | 57.1 / 38.6 |
+  | LOW (no Phase 94 machinery), Iris Xe, mid zoom | 1.00 | 23.7 ms | 36.0 | 36.7 | 28.6 | 32.9 / 25.0 |
+  | HIGH, Iris Xe, mid zoom (separate earlier run) | 1.00 | 45.7 ms | 20.2 | 20.3 | 17.9 | 19.3 / 16.7 |
+
+  Measured on the 5080 itself, MINIMUM vs HIGH in the same scene: GPU span 0.67 vs 2.18 ms. A first
+  round with a 16.7 ms dynamic-resolution budget held scale 0.75 at mean 57 / p95 41.7–45.8 fps,
+  which is why the budget is 15 ms now. Readability, checked by eye on snapshots
+  (`target/p94/exit_min_igpu_strategic.png`, `exit_min_igpu_fullmap.png`, `exit_high_strategic.png`,
+  `exit_min_igpu_mid.png`; not committed): at strategic zoom the bases, the battle's strategic icons with their
+  stack counts, the minimap and the HUD stay crisp (they are drawn at native resolution). Terrain and
+  water are softer than HIGH (bilinear 0.70–0.85 upscale, low shadows, no bloom) but nothing
+  that matters for reading the battle is lost. At mid zoom unit silhouettes, beams and shields
+  stay distinct.
+- Verdict: under this emulation the MINIMUM profile holds ≥ 45 fps mean and median on an
+  Iris-Xe-class laptop (59 / 65 fps) and a 680M (69 / 76 fps). The p95 frames are the
+  ~22 % of frames that also carry a 10 Hz sim step (~5–7 ms emulated): they sit at 43–48 fps on
+  Iris Xe and 39–52 fps on the 680M depending on machine load. The serial model puts p95 under 45.
+  So the exit is met on mean / median, borderline on p95, and not verified on real hardware.
+- Tests: dynamic resolution converges without oscillation on fixed + pixel-proportional GPU
+  models, respects bounds / hysteresis / spikes; budget governor; battery-cap waits and budgets;
+  power-source rules (desktop with a device battery = mains, `pmset` parsing); texture
+  halving; capped DDS decode picks the fitting mip; settings keys parse / validate / pack, the
+  round trip and the schema 11 fixture; particle class caps under a budget scale; a GPU test (skips
+  without an adapter): stock image unchanged, a 50 % renderer builds 160×100 targets and fills
+  the window, switched back to 100 % it is byte-identical to stock, low-end mode alternates the
+  shadow / reflection passes (both on the first frame), dynamic resolution shrinks the targets
+  when over budget; preset recognition (MINIMUM), detection fallback, the Options layout sweep with 16
+  Graphics rows, env inventory, loc catalogue. 691 tests pass with `FA_PATH=/nonexistent`.
+- Render-only: sim untouched (Phase 4 golden `35db8f2bd7a6faf2` via `sim-run --ticks 10000`),
+  `RULES_VERSION` 17, `PROTOCOL_VERSION` 25 unchanged.
+- Leftovers: no measurement on a real iGPU laptop (the factors above are the whole claim). p95
+  is dominated by the sim step on the render thread, so moving the sim off the render thread (or
+  spreading a tick over frames) would lift it more than further rendering cuts. The menu does not apply the battery cap
+  (only the match window does). Decal budgets only cover the Phase 41 dynamic marks, not the
+  map's static decals. Textures are box-filtered or picked from stored DDS mips, but there are
+  still no GPU mip chains (a real mip bias would need them). Peak RSS is 3.3 GB because every unit type in the catalogue is loaded
+  (UnitMeshCache), not just the ones in the match. Loading only the match's units would fit 8 GB
+  with more room. Power detection on macOS / Windows is untested here. The 5 new strings await
+  native review.
+
+### Phase 95 — Stability soak & hardening (done)
+- 8-hour soak (AI 4v4 loops, reconnects, seek-heavy replays) watching memory/handles;
+  structured fuzzing of every network decoder and the rendezvous protocol
+  (`fuzz-net`), save/replay corruption recovery, OOM-safe asset loading.
+- Exit: 8 h soak with flat RSS (< 5 % drift) and 0 crashes; 10M fuzz cases per decoder,
+  0 panics; truncated saves/replays give an error message, never a crash.
+- `farust fuzz-net [--decoder NAME[,..]|all] [--cases 10M] [--seed S] [--threads T] [--list]`
+  (`src/fuzz_net.rs`, `src/fuzz_files.rs`, `src/fuzz_sim.rs`; targets registered next to their
+  codecs so private decoders stay private). In-tree and deterministic (xorshift PRNG, cases
+  split across threads by index). Each case comes from the target's valid encodings by one of:
+  byte/bit mutation (the Phase 25 mutator), length-field inflation (u32s that look like length
+  prefixes set to 0, ±1, the remaining length, huge values), splicing two seeds, truncation,
+  tag / message-id swaps, a valid header with a random tail, or a structure-aware generator
+  (random `Command`s of all 31 tags, `NetControl`s, turn packets, bundles, replays, saves,
+  world-aware command batches). A case fails on a panic (`catch_unwind`; the input is
+  minimized by chunk removal + byte zeroing and printed with the panic site), on a single
+  allocation above 1 MiB + 64× the input (the Phase 25 allocation guard is now the allocator
+  of every build: one relaxed atomic load per allocation while nobody measures), or on an
+  unstable round trip (`encode(decode(x))` must decode and re-encode to the same bytes).
+- 24 targets: `net.handshake`, `net.turn`, `net.bundle`, `net.modsync` (request / chunk /
+  ack), `net.rejoin` (+ turn history header), `net.frame` (TCP framing), `net.migrate`
+  (hello / resume), `udp.datagram` (channel header, punch, rendezvous UDP registration +
+  reply), `udp.channel` (datagram sequences through the reliable channel's ACK / SACK /
+  reassembly state machine, asserting window and reassembly limits), `rv.msg` (all 59
+  rendezvous ids; a test pins that the corpus covers 1–59), `rv.frame`, `rv.profile`,
+  `rv.server` (a client connection's byte stream against a live in-process server: no panic
+  in its connection threads, still answering a lookup every 64 cases), `lobby.msg`,
+  `file.replay`, `file.save`, `file.mapbundle` (FARMP1), `file.modbundle`,
+  `file.desyncdump` (hash trail + state dump), `file.vault`, `text.chat` (+ pings),
+  `text.modversion`, `text.settings`, `sim.commands` (hostile command batches — real unit
+  ids, on/off-map coordinates, catalog blueprints and garbage — issued to a clone of an FA
+  4-army SCMP_009 world after a 900-tick AI opening, stepped 4 ticks; synthetic scene without
+  game data).
+- Runs on this machine: **10M cases for each of the 23 decoders** (seed 95, 8 threads,
+  230M cases, 20 min — 1–3 s per byte decoder, 115 s settings, 1,046 s `sim.commands`):
+  0 panics, 0 outsized allocations, 0 round-trip failures; a second pass with **100M cases for
+  each of the 21 byte decoders** (seed 9595, 6 threads, 2.1 billion cases, 418 s): 0
+  failures; `rv.server` **1M sessions** (seed 95, 2,556 s — every session costs a TCP
+  connection and the server's 20 ms accept poll): 0 failures. `fuzz-parsers` (Phase 25,
+  now also XWB / XSB audio banks and the allocation check outside tests) 1M iterations: 0.
+  CI: `every_decoder_survives_a_ci_sized_fuzz_run` (20k cases per decoder, 2k server
+  sessions, ~10 s).
+- Bugs found and fixed: a panic in mod dependency parsing (`Dependency::parse` split a
+  string on a multi-byte whitespace such as U+00A0 mid-character — reachable from mod index
+  data and `mod install`); up-front allocations sized by corrupt counts (replay commands /
+  checkpoints up to 8 MB, save AI events, vault index entries 1.4 MB, turn-packet command
+  lists, ratings / profile history) — now `replay::bounded_capacity` (never more than the rest
+  of the input can hold); lockstep and rendezvous frame readers allocated the announced length
+  (2 MiB / the replay-upload limit) before any byte arrived — now grown as data arrives;
+  rendezvous address lists with more than 16 entries were half-read (the rest misparsed as the
+  next fields) — now rejected; the rendezvous UDP registration encoder could cut an invite code
+  mid-character (its own decoder then refused it); a state dump whose last line ends in `\r`
+  did not round-trip; the rendezvous server used `lock().unwrap()` on its room / tunnel maps,
+  so one panicking connection would have poisoned them for every later client — now
+  poison-tolerant. Valid encodings are unchanged (protocol 23).
+- Corruption recovery (`fuzz_files` tests): every prefix of a save, a replay (also loaded as a
+  save), a map bundle, mod bundles and the vault index fails with a non-empty error message,
+  and 20k (saves / replays) / 5k (packs, index) random corruptions never panic; a truncated
+  save on disk reports "truncated", a desync dump with a cut replay fails to load; a save
+  whose commands were corrupted but still decode loads to its tick (hash mismatch reported,
+  no panic). `settings.ini` with a damaged (non-UTF-8) line used to fall back to all defaults
+  — it is now decoded lossily with a warning and keeps every readable setting.
+- OOM-safe loading: archive entries (`.scd` / zipped maps, `scd::read_entry_bounded`) are
+  refused above 256 MiB or when the declared size exceeds 1100× the compressed size (FA's
+  largest entry is 18 MB), read with a bounded buffer hint and checked against the bytes
+  actually present; replays, saves and the vault index refuse files over 256 MiB
+  (`replay::read_record_file`); XACT sound bank tables are sized by what the file can hold.
+  DDS / SCMAP / SCM / SCA were already bounded in Phase 25.
+- `farust soak [GAME_DIR] [--hours H] [--out DIR] [--sample-secs S] [--warmup-min M]
+  [--window-min M] [--max-drift PCT] [--match-ticks N] [--net-ticks N] [--maps A,B]`
+  (`src/soak.rs`): cycles over the 14 FA maps with eight start spots; each cycle plays an
+  AI 4v4 (eight scripted AIs, normal / hard, two teams, 9,000 ticks or a result) recorded as a
+  replay, writes / reads the replay and a save of the end state (truncated copies must fail)
+  and loads the save back by re-simulation to its recorded hash, plays the replay with 12
+  random backward / forward seeks plus seeks onto hash checkpoints (checked) and to the end
+  (final hash checked), then hosts a 4-player + 4-AI lockstep match over loopback TCP with
+  rejoin enabled where the last client drops at a random tick, reconnects through the rejoin
+  path and re-simulates the history (every peer must end on the host's hash, one rejoin). A
+  sampler writes RSS / threads (`/proc/self/status`) and open files (`/proc/self/fd`) every
+  minute to `soak-*.csv`; the verdict compares the median RSS of the first and last 30 minutes
+  after a 30-minute warm-up (fails on > 5 % or any crash / failed check).
+- Soak (`farust soak --hours 8`, binary of `dd1617f`, 2026-12-01 12:31–20:31, sharing the
+  machine with AI evaluations): **8.01 h, 367 cycles, 0 crashes** — 367 AI 4v4 matches
+  (3,303,000 ticks), 367 saves written / read / reloaded to their hash, 9,175 replay seeks
+  (checkpoint and final hashes verified), 367 loopback 4-player matches each with a forced
+  disconnect and rejoin (all peers on the host's hash). RSS median of the first / last 30
+  minutes after the 30-minute warm-up: 1,216 → 1,229 MiB, **drift +1.05 %** (451 samples,
+  peak 1,702 MiB while a 4096-wide map is loaded); open files 6 → 6, threads 2 → 2 between
+  workloads. No leak to fix. An earlier run was killed after 2 h 08 min when the desktop
+  session that launched it quit (systemd stopped its cgroup; 92 cycles, 0 crashes, −0.9 %), so
+  the soak now runs in its own systemd user unit.
+- Sim untouched: rules 15, protocol 23, golden hashes unchanged (626 tests pass with
+  `FA_PATH=/nonexistent`).
+- Leftovers: the soak's network workload is TCP only (UDP / relay rejoins are covered by the
+  existing loopback tests, not soaked); `rv.server` ran 1M sessions, not 10M (each costs a TCP
+  connection and up to the server's 20 ms accept poll — 10M would take ~7 h); the in-match
+  "load save" error is shown through the existing menu / CLI error paths (no new UI).
+
+### Phase 96 — Updates, patch notes & legacy replays (done; release-asset path untested until a tagged release)
+- Planned: in-app "new version" notice (GitHub releases, opt-in, no data sent beyond the
+  request), patch-notes screen, and legacy replay playback: replays record their rules
+  version, and the vault can fetch/run the matching archived build (or a bundled
+  legacy-rules interpreter for the last N rules versions). Exit: a replay recorded under
+  rules 14 plays to its recorded final hash on a build with rules ≥ 15.
+- **Legacy replays — archived builds, not an interpreter** (`src/legacy.rs`). Keeping N old
+  sims inside one binary would freeze every shared system (pathing, combat, AI-visible state)
+  in N copies; a rules version already marks "a different program", so the program is kept
+  instead. `LEGACY_BUILDS` maps rules 1–17 to the **last first-parent commit of
+  `roadmap-28-57` that simulated them** (found by walking the history for changes of
+  `RULES_VERSION`; rules 1 = header v1–v4). A `RULES_VERSION` bump must add the previous
+  rules' last commit there (a unit test fails otherwise). Archived binaries live in
+  `<data>/legacy/rules-<N>/farust[.exe]` (+ `build.txt`; `FARUST_LEGACY_DIR` moves the cache).
+  A missing one is obtained from (1) a GitHub release asset `farust-rules<N>-<os>-<arch>[.exe]`
+  — the release workflow now uploads the bare binary under that name on every platform,
+  the newest release carrying the name wins — else (2) the **dev fallback**: `git worktree
+  add --detach` of the table's commit into the cache, `cargo build --release --locked -j N`
+  (default 4 jobs: a full old build is memory-hungry) with its own target folder, binary
+  copied, worktree and target folder removed (`--keep-target` keeps the latter). The binary
+  must report the expected rules (`farust version`); it runs `replay verify|play FILE
+  GAME_DIR` with `FARUST_DATA_DIR` under the cache, and `verify` succeeds only when it
+  re-simulates every checkpoint and reaches the replay's recorded final hash.
+- **This build refuses** a replay of other rules instead of mis-playing it: `farust replay
+  verify|play` (which never checked the rules for `play` before) fails with a message naming
+  `farust legacy verify|play FILE`; a newer-rules replay says "update farust". The Replays
+  screen turns VERIFY HASH / WATCH REPLAY into **VERIFY / WATCH (LEGACY BUILD)** for such
+  replays (worker thread: fetch or build, then verify, or open the old build's viewer window).
+- `farust legacy list | which FILE | fetch RULES | verify FILE [GAME_DIR] | play FILE
+  [GAME_DIR] [viewer flags] | clean [RULES]` with `--build-from-source --repo DIR --commit SHA
+  --jobs N --keep-target --releases-url URL|none --cache DIR`.
+- **Replay header v7** (backward compatible; v1–v6 still read): the recording build's identity
+  (`farust <version> build <FARUST_BUILD_ID|local>`) after the mission script; `farust legacy
+  which` prints it. Tagged CI builds stamp the tag, so a v7 replay names its release.
+  `PROTOCOL_VERSION` unchanged (the replay header is not on the lockstep wire; shared replays
+  travel as opaque bytes).
+- **Update notice** (`src/update_check.rs`, `src/http_fetch.rs`): setting `update_check`
+  (default **off**, settings schema 13; asked once on the first-run wizard's last page,
+  Options → Interface → Check for Updates, `FARUST_UPDATE_CHECK`). When on, the menu starts a
+  background thread that sends at most one plain `GET
+  https://api.github.com/repos/pittigs/farust/releases/latest` per 24 h (cached in
+  `<data>/updates/`, the timestamp also on failure so an offline machine does not retry each
+  launch), headers `Host`, `User-Agent: farust-update-check`, `Accept` only. `tag_name` is
+  compared as semver (pre-releases below their release) with `CARGO_PKG_VERSION`; a newer one
+  shows a gold line on the main menu (click → patch notes). No HTTP/TLS crate was in the
+  tree, and rustls + ring (or native-tls) for one GET a day is a heavy C-compiling dependency
+  on five CI targets, so `https://` goes through the system `curl` (Windows 10+, macOS and
+  desktop Linux ship it; `-q`, `--proto =https,http`, `--max-time 8`) and `http://` (mocked
+  tests, mirrors; `FARUST_UPDATE_URL`) through a ~150-line std client. No curl / offline /
+  timeout = no notice, never an error dialog; startup never waits.
+- **Patch notes**: new `docs/CHANGELOG.md` (history grouped by sim rules version, bundled with
+  `include_str!` and in the release archives) on a PATCH NOTES screen (main-menu link,
+  Options → Interface, `--screen patch-notes`), with the fetched release's notes on top and
+  OPEN RELEASE PAGE (system browser, else the link is copied). `farust update-check [--force]
+  [--url URL]` runs one check by hand. 7 new strings in all 11 languages (machine-translated,
+  marked).
+- **Exit (met)**: `tests/fixtures/replays/rules14_scmp001.farust-replay` (9 KB) was recorded by
+  a build of `e601d1b` — the parent of the rules-15 bump `6aba97d` — with `farust skirmish
+  SCMP_001 --max-ticks 6000 --record` (AI vs AI, 251 commands, 864 shots, 50 kills, final
+  hash `81ea6c4d2be8d580`). Re-simulated under rules 18 it desyncs at the first checkpoint
+  (tick 300), and the rules-18 build now refuses it. `farust legacy verify
+  tests/fixtures/replays/rules14_scmp001.farust-replay --build-from-source` on the rules-18
+  build: no release asset yet → built `26241882fe14` (the table's rules-14 commit, a later
+  commit than the recorder) with `-j4` in 78 s on this machine, `farust version` = rules v14,
+  `legacy replay verified: ... rules v14 ... ticks=6000 | hash=81ea6c4d2be8d580 (recorded
+  81ea6c4d2be8d580)`. Automated as the ignored test
+  `legacy::tests::legacy_exit_rules14_replay_plays_to_its_recorded_hash` (needs FA data and an
+  old-commit build); fast tests cover dispatch / refusal / output parsing, the fixture's
+  detection, release-asset discovery and download from a mocked releases list, the update
+  check against a mocked API (once a day, cache, no notice for older releases, generic headers
+  only, offline), semver ordering and the patch-notes markdown.
+- Left: the release-asset path has only run against the mock (no tagged release exists yet);
+  legacy builds of rules ≤ 13 are untested and may not compile with today's toolchain (the
+  source fallback reports cargo's error); replays recorded with mods need the same mods
+  enabled for the old build; the legacy viewer is a separate window of the old build (its own
+  settings era, not the current HUD); no checksum pinning of downloaded assets beyond the
+  rules self-report; the new strings await native review.
+
+### Arc R — Feels like Forged Alliance (97–101)
+
+### Phase 97 — Balance parity harness (done; FAF-balance ruleset mod left as a plan note)
+- Planned: automated check of every unit's DPS, range, speed, build time and TTK matchups vs
+  values derived from the original blueprints; a report lists divergences with cause (engine
+  approximation vs bug). Optional FAF-balance ruleset as a bundled mod. Exit: ≥ 95 % of T1–T3
+  land/air/naval units within 5 % of reference DPS/TTK in the harness; remaining ones
+  documented with a reason.
+- `farust balance-parity [GAME_DIR] [--units FILTER] [--json FILE] [--threads N] [--quick]`
+  (`src/balance_parity.rs`): per unit and metric reference vs engine, deviation and verdict
+  (`ok` ≤ 5 % — TTK also within one 0.1 s tick —, `approx` with a documented cause, `BUG?`
+  otherwise), representative duels, the exit share; `--json` writes the same as JSON.
+  Population: every mobile TECH1–3 LAND / AIR / NAVAL blueprint in the catalog (no
+  commanders, SCUs, experimentals, structures, pods): 155 units, 122 armed (the exit set).
+- **Reference model** reads the raw blueprint tables itself (never the sim's `UnitType`), so
+  parse bugs show. Weapon DPS follows the FAF in-game unit view (`unitviewDetail.lua`) fire
+  cycle on 0.1 s ticks: damage per projectile `Damage × DoTPulses + InitialDamage`, beams
+  `Damage × (1 + ⌊round(10·BeamLifetime) / (round(10·BeamCollisionDelay) + 1)⌋)`;
+  `FC = max(1, round(10 / RateOfFire))`, charge / muzzle delay (+ `MuzzleChargeDelay`) /
+  reload rounded to ticks (≥ 1 when non-zero); projectiles per rack = `#MuzzleBones` when
+  `MuzzleSalvoDelay = 0`, else `MuzzleSalvoSize`; racks that do not `RackFireTogether` take
+  `max(FC, sub + CT + 1)` each; the cycle ends with `FC`, or `sub + CT + RT + 1` when
+  `FC ≤ sub + CT + RT`. `ManualFire`, `Kamikaze`, `Defense`, `Death`, countermeasure and
+  enhancement weapons have no DPS; energy-charged weapons are assumed powered and
+  `DamageToShields` ignored (both as in the FAF view). Target buckets land / naval / air from
+  `FireTargetLayerCapsTable` (`Land` / `Water` / `Air`) and `TargetRestrictOnlyAllow` /
+  `Disallow`. Reference TTK replays the tick schedule (every weapon starts at t = 0, each hit
+  after its flight time `d / MuzzleVelocity`) against the same-tier victim's `MaxHealth` +
+  personal shield with `RegenRate`, from first hit to kill; victims (no shields): land
+  UEL0201 / UEL0202 / XEL0305, naval UES0103 / UES0201 / UES0302, air UEA0102 / UEA0203 /
+  UEA0303. Speed `Physics.MaxSpeed` (`Air.MaxAirspeed`), t90 = `0.9 · speed / MaxAcceleration`,
+  build time `BuildTime / BuildRate` of the lowest-tier factory that produces the unit.
+- **Engine measurement**: deterministic micro-scenarios on a flat open 512² map, no
+  commanders, a T3 power plant + energy storage per army far from the lane (shields and
+  energy weapons need energy), shooter and target held with `Skirmish::bench_hold`: DPS =
+  damage dealt over ≥ 60 reference cycles from the first hit on an indestructible held dummy
+  per bucket (UEL0202 / UES0201 / UEA0203), at 80 % of the shortest bucket range (inside every
+  min-range band); TTK = first damage to death of the held, hold-fire victim; range = the
+  sim's weapon range; speed = best 1 s displacement on a straight 380-unit move; build =
+  order-to-rollout with unlimited resources. Duels: A and B held at 95 % of A's range, both
+  firing, winner vs the reference duel.
+- **Exit: 121 / 122 armed T1–T3 land/air/naval units (99.2 %) within 5 % on DPS and TTK**
+  (baseline before the fixes: 19 / 122, 15.6 %). All 908 other metrics within tolerance
+  (DPS per bucket, TTK, range, speed, t90, build); 0 suspected bugs; all 17 duels won by the
+  side the reference picks (T1/T2/T3 land, artillery vs PD, air vs air, AA vs bombers,
+  naval incl. subs). The one outside: XSS0202 (Seraphim T2 cruiser) TTK vs the T2 gunship,
+  2.2 s vs 1.9 s — a three-hit kill by two AA guns whose relative timing differs because
+  non-splash anti-air is hitscan in the sim (documented approximation `HitscanAa`).
+  `balance_parity::tests::phase97_exit_parity_on_fa_data` (FA-data gated) asserts ≥ 95 %, no
+  DPS suspected bug and no flipped duel; synthetic tests (no FA data) cover the cycle formula
+  (single shot, salvo with delay, multi-muzzle, racks in turn / together, charge + reload,
+  muzzle charge), beam / DoT pulses, exclusions and target buckets, reference TTK with flight
+  time and regen, the engine fire cycle == the reference schedule, the engine bench reproducing
+  reference DPS / TTK on a synthetic salvo unit, and a weapon firing every `reset` ticks.
+- **Bugs fixed (sim, `RULES_VERSION` 16 → 17)**:
+  - Weapons fired every `reset + 1` ticks (cooldown decremented, then checked next tick):
+    −8 … −9 % DPS on every weapon. Now the cooldown runs down and the weapon fires in the same
+    tick.
+  - Fire cycle ignored `MuzzleSalvoSize`, multiple muzzle bones, racks, `RackSalvoChargeTime`
+    / `RackSalvoReloadTime` and `MuzzleChargeDelay` (−40 … −70 % for most T2/T3 units). New
+    `skirmish::Burst` (racks × muzzle events × projectiles, delays in ticks) from the FA cycle
+    rule; `WeaponState::burst_next` fires the cycle's events (projectiles of one event land as
+    one hit), `reset` is now the whole cycle; rate-of-fire buffs scale the cycle.
+  - Beam pulses (`BeamLifetime` / `BeamCollisionDelay`) and `DoTPulses` / `InitialDamage` were
+    ignored (one `Damage` per shot); now folded into the per-projectile damage.
+  - Torpedoes (target layers `Water|Sub|Seabed` only) fired at land units; now naval-only, and
+    torpedo-only units (subs) acquire only naval targets and range with their torpedoes.
+  - Depth charges (`Seabed|Sub` without `Water`) hit surface ships; now submarines
+    (`SUBMERSIBLE`) only.
+  - `TargetRestrictDisallow = '…AIR'` (e.g. the Loyalist EMP) and `TargetRestrictOnlyAllow =
+    'AIR'` were ignored; `Defense` (anti-missile / anti-torpedo flak) and `Death` weapons were
+    auto weapons that shot units.
+  - `ai_threat` unit power and the HUD / build-card DPS readouts count projectiles per cycle.
+  - Golden hashes unchanged: the pinned Phase 4 synthetic sim, hard52 and hard test-catalog
+    matches fire no shot inside their pinned windows; FA-data matches change (AI-vs-AI exit
+    tests still pass); replays / saves recorded under rules 16 are refused as usual.
+    1 thread == N threads holds (existing determinism tests pass; the changes sit in the
+    sequential weapon pass and a deterministic acquisition-snapshot flag).
+- Documented engine approximations (none currently pushes a unit out of tolerance, but they
+  bound what the harness measures): projectiles of one salvo event and beam / DoT pulses land
+  as one hit (TTK granularity); non-splash anti-air is hitscan; no `MinRadius` (minimum
+  range) in the sim; energy-charged weapons (`EnergyRequired`) are throttled since rules 26
+  (adjacency follow-up below; the bench powers them); weapon reach
+  is `MaxRadius` + target radius; `DamageToShields` and scripted fragmentation (vanilla Lobo /
+  Zthuee shells split in Lua; FAF-only `Physics.Fragments`) are in neither model; torpedoes can
+  still hit hover units (`Disallow HOVER` ignored).
+- Leftovers: the bench holds units still, so the flight model (bomber passes, gunship circling,
+  dogfights), turret slew and first-shot latency are outside DPS / TTK (duel times include
+  them); turn rates are not measured; `skirmish_ai/strategic.rs` still estimates experimental
+  DPS as `damage / reset` (Phase 82 area — multiply by `burst.shots()`); commanders / SCUs /
+  experimentals / structures are not in the per-unit population (structures only as duel
+  targets); Phase 127 cross-faction TTK tables can reuse `reference_ttk` / `measure_ttk`.
+- FAF-balance ruleset mod (optional, not built): plan — a bundled blueprint mod (Phase 25
+  `mods` pipeline, `*_unit.bp` merge patches) carrying the FAF balance values, with
+  `balance-parity` run against a catalog built with that mod (`Catalog::from_roots_with_mods`
+  already takes a mod list) so the harness gates FAF parity the same way.
+
+#### Follow-up: FA structure adjacency parity (done; user-reported bug; rules 26)
+- Bug: power generators next to a land factory did not lower its energy drain, and storages
+  did not raise extractor / generator output the FA way. `recompute_adjacency` gave one
+  hard-coded `adjacency_bonus_pct` (storage +12 %, pgen-near-factory +10 %, cap 50) on a loose
+  centre-distance test, applied only as a *production* multiplier — so factories (which
+  produce nothing) never benefited, and nothing else FA rewards existed.
+- **Source of truth = the install** (`src/skirmish/adjacency.rs`): each structure
+  blueprint's top-level `Adjacency = '<Set>'` (44 FA structures, 11 sets) and the 95
+  `BuffBlueprint`s of `lua/sim/AdjacencyBuffs.lua` in `gamedata/lua.scd`, parsed at catalog
+  load into `Catalog::adjacency` (fixed-point, parts per million). Without an install a
+  verbatim fallback table is used; `fa_lua_scd_adjacency_buffs_match_fallback_exactly`
+  checks it against the install (stock FA tags both storage buffs `BuffType =
+  'MASSBUILDBONUS'` and has `T2PowerEnergyBuildBonusSize20 = -0.0125`; kept as is). Content
+  factions take part through the same field; none of their blueprints declares one yet.
+- FA rules implemented (FA sources in `lua.scd` / `mohodata.scd`):
+
+  | Buff set (giver) | Affects (receiver check) | SIZE4 / 8 / 12 / 16 / 20 per touching giver |
+  |---|---|---|
+  | `T1PowerGeneratorAdjacencyBuffs` (L14) | EnergyActive, EnergyMaintenance | −6.25 / −3.125 / −2.0833 / −1.5625 / −1.25 % |
+  | | EnergyWeapon | −2.5 / −1.25 / −0.8333 / −0.625 / −0.5 % |
+  | | RateOfFire (`STRUCTURE SIZE4 ARTILLERY` only) | −2.5 % delay |
+  | `T2PowerGeneratorAdjacencyBuffs` (L441), `HydrocarbonAdjacencyBuffs` (L417, same buffs) | EnergyActive | −12.5 % (SIZE20: −1.25 %, stock typo L537) |
+  | | EnergyMaintenance / EnergyWeapon / RateOfFire (SIZE4 ARTILLERY) | −12.5 % / −5 % / −5 % |
+  | `T3PowerGeneratorAdjacencyBuffs` (L845) | EnergyActive, EnergyMaintenance / EnergyWeapon / RateOfFire (SIZE4 ARTILLERY) | −18.75 % / −7.5 % / −7.5 % (all sizes) |
+  | `T1/T2/T3MassExtractorAdjacencyBuffs` (L1248 / 1358 / 1468) | MassActive | T1 −10 / −5 / −3.333 / −2.5 / −2 %; T2 −15 / −7.5 / −5 / −3.75 / −3 %; T3 −20 / −10 / −6.667 / −5 / −4 % |
+  | `T1MassFabricatorAdjacencyBuffs` (L1578), `T3…` (L1687) | MassActive | T1 −2.5 / −1.25 / −0.833 / −0.625 / −0.5 %; T3 −7.5 % (all sizes) |
+  | `T1EnergyStorageAdjacencyBuffs` (L1796) | EnergyProduction | +12.5 / +6.25 / +4.1667 / +3.125 / +2.5 % |
+  | `T1MassStorageAdjacencyBuffs` (L1905) | MassProduction | +12.5 / +6.25 / +4.1667 / +3.125 / +2.5 % |
+
+  - Receiver checks (`AdjacencyBuffFunctions.lua` L24–165): build buffs need a non-empty
+    `Economy.BuildableCategory` or `STRUCTURE SILO`; maintenance buffs a
+    `MaintenanceConsumptionPerSecondEnergy`; weapon buffs a weapon that uses energy; RoF any
+    weapon; production buffs a positive `ProductionPerSecond*`. Category `STRUCTURE SIZEn`
+    is the receiver's size class (land factory SIZE16, T1 pgen / extractor / storage SIZE4,
+    T2 pgen / hydro / shield SIZE12, naval factory SIZE20).
+  - Stacking (`Buff.lua` `BuffCalculate` L452–497): every adjacency buff stacks `ALWAYS`;
+    value = `(1 + ΣAdd) × ΠMult`, Floor / Ceil applied.
+  - Application (`Unit.lua` `UpdateConsumptionValues` L690–752, `UpdateProductionValues`
+    L755–760; `defaultweapons.lua` L132–164; `Buff.lua` L400–423): build / upgrade / silo cost
+    of the *builder's own* work × `EnergyBuildAdjMod` / `MassBuildAdjMod`, floored at 1 (an
+    assisting engineer pays its share unbuffed); upkeep × `…MaintAdjMod`; production ×
+    `…ProdAdjMod`; `EnergyRequired` × `AdjEnergyMod` with `EnergyDrainPerSecond` unchanged
+    (the charge just finishes sooner); RoF scales the fire delay; build *rate* never changes.
+  - Contact (`defaultunits.lua` `OnAdjacentTo` / `OnNotAdjacentTo` L357–385; the Lua only
+    rejects units still being built — which pairs the engine reports is engine code, farust
+    assumes same army): finished, alive structures whose Phase 60 boxes share an edge of positive length;
+    corners and gaps give nothing; paused / unpowered givers keep giving; death, reclaim,
+    capture, hand-over, upgrade and moving (deployables) recompute (`adjacency_dirty`,
+    sweep-line over boxes, ascending ids; only when something changed).
+- Parts of FA economy the bonuses act on, added with them: structures pay FA
+  `MaintenanceConsumptionPerSecond{Energy,Mass}` (extractor 2 / 9 / 54 E/s, radar 20 / 250 /
+  2000, sonar, stealth, optics, fabricator 150 / 3500; shields kept their Phase 18 path),
+  all-or-nothing in id order after income — intel structures and fabricators switch off while
+  unpaid (`maint_stalled`), extractors produce in proportion to the energy paid. Army
+  `income_*` stays net of paid upkeep (as it was for fabricators), so the AI, coach,
+  missions and the top bar keep their meaning (the top bar adds upkeep back so `+` is gross).
+  Weapons with `EnergyRequired` + `EnergyDrainPerSecond` (T2 / T3 / experimental artillery,
+  Ravager, Salvation, Mavor, Scathis) charge from army energy before the next salvo
+  (`energy_debt`), also before the first unless `EnergyChargeForFirstShot = false`; ACU
+  Overcharge keeps its own path.
+- Determinism: integers only (PPM), stable order, `AdjState` / `maint_stalled` /
+  `energy_debt` in `state_hash` and the state dump, 1 thread == N threads
+  (`adjacency_determinism_1t_eq_nt_and_state_hash_coverage`). `RULES_VERSION` 25 → 26
+  (legacy entry 25 → b420695); `PROTOCOL_VERSION` stays 30 (no wire change).
+- UI: unit view `ADJ` line (bonuses received and given), link beams + neighbour outlines on
+  hover / selection (interpolated positions), placement ghost text and beams for the bonus a
+  new building would get / give, `is_adjacency_pair_in` ring pairs from the table (factories
+  never ring anchors), economy overlay / unit view with adjusted figures; strings in all 11
+  loc tables (`ui.adj.*`).
+- AI (`find_adj_site`): givers worth ≥ 10 % per contact (T2 / T3 pgens) go flush against
+  land / air factories (south exit kept clear), then shields / radar / silos; energy
+  storages against the highest-tier pgens; tech personalities ring T2 / T3 extractors with
+  mass storages. T1 pgens keep the old siting: anchoring them (−1.56 % on a SIZE16 factory)
+  made the FA hard AI lose more to every content faction (Bloom vs UEF / Cybran / Aeon /
+  Seraphim 68.0 / 47.5 / 50.0 / 45.0 % with it, 55.0 / 33.0 / 39.0 / 41.0 % without).
+- Parity tracking: `balance-parity` adds 18 adjacency checks (reference = install Lua ×
+  raw blueprint values, engine = live micro-scenarios: factory build cost E / M with T1 / T2 /
+  T3 pgens and extractors, extractor / pgen / hydro output with storages, shield / radar /
+  T3 fabricator upkeep, energy per charge and fire cycle of T2 / T3 / Ravager / Salvation,
+  diagonal / gapped storages = 0) — all within tolerance; `phase97_exit_parity_on_fa_data`
+  asserts them. Tests: `src/skirmish/adjacency_tests.rs`, `controls::tests::
+  adjacency_hover_preview_and_data_driven_ring_pairs`, `ui_parity::tests::
+  unit_view_and_econ_reflect_fa_adjacency_bonuses`.
+- Knock-on effects (measured on the merged tree, before = build of c66de53):
+  - `sim-run --ticks 10000 --hash` unchanged `35db8f2bd7a6faf2` (no structures in it);
+    `bench-scale SCMP_001 --units 10000 --ticks 100 --threads 16` 2 508 / 2 523 → 2 555 /
+    2 553 ms (≈ +1.5 %, 1t == 16t, same hash `d3281d0d694bac36`; mobile units only).
+  - Hard-AI skirmishes (`skirmish MAP --ai hard,hard`, to victory), before → after:
+    SCMP_007 uef/seraphim army 0 at 11 710 `b3b49fb23167caef` → army 1 at 22 899
+    `a0e1cab433e61748`; SCMP_015 cybran/aeon army 0 at 13 047 `97b8bb11bb50f206` → army 1 at
+    14 391 `f5106926dc76b499`; SCMP_002 aeon/uef army 0 at 16 583 `71658c931908fec6` → army 0
+    at 18 549 `7cded2b693e9e788`; SCMP_009 seraphim/cybran army 1 at 14 853
+    `fc41d63c478c1ef1` → army 1 at 9 993 `8dcddfdb61eda595`.
+  - `balance-parity`: 121 / 122 units, 908 ok, 0 suspected bugs (unchanged) + 18 / 18
+    adjacency checks within tolerance. `coach suite`: 26 / 26 PASS (case 20's idle injection
+    moved 06:00 → 07:00: storage now fills at 05:08, so the overflow block overlapped it).
+    `challenge suite --threads 4`: 15 / 15 gold (tech_up 2:35 → 2:47, first_wave 2:23 →
+    2:39). `mission --suite campaign` (human army idle): 0 / 6 as before, X1CA_003 / 004 / 005
+    end at 11:34 / 5:50 / 6:40 (was 10:59 / 5:46 / 6:41). Phase 103 FA modes test moved to
+    seed 5 (seed 7's survival game now falls on the last wave; survival over seeds 1–7:
+    6 / 7 before, 5 / 7 after).
+  - Faction win rates (`faction-balance --mod content/farust-content`, seeds 1–20, 200
+    games per pairing, not retuned — Phase 127):
+
+    | content faction vs | UEF | Cybran | Aeon | Seraphim |
+    |---|---|---|---|---|
+    | Bloom before → after | 48.5 → 53.5 | 55.0 → 33.0 | 52.0 → 36.0 | 54.5 → 42.0 |
+    | Rustborn before → after | 53.0 → 52.5 | 58.5 → 45.5 | 51.5 → 46.0 | 44.0 → 41.5 |
+    | Lattice before → after | 56.5 → 49.5 | 45.5 → 25.0 | 50.5 → 33.0 | 50.5 → 45.0 |
+
+    The FA factions now use real adjacency (storages, T2 / T3 pgens) and pay upkeep the
+    content factions mostly do not have; Cybran and Aeon gain most.
+- Not done: FA's proportional stall model for every consumer (farust: all-or-nothing
+  upkeep in id order, extractors proportional); production on / off toggles for fabricators
+  (UI-PARITY row 5, still waived); no buff of mobile units (FA has none either).
+
+### Phase 98 — Pathfinding & formations II (done)
+- Hierarchical flow fields for large groups, FA-style formation movement (speed
+  matching, attack-move formations), better congestion at chokes and factory exits,
+  naval/hover/amphibious layer transitions.
+- Exit: 200 mixed units cross a choke map in ≤ 1.2× the time of an ideal stream with no
+  stuck units after 5 min; sim ticks/s at 10k units within 10 % of before.
+- **Hierarchy** (`src/hpath.rs`): every layer grid is cut into 8 × 8-cell clusters (32 m);
+  passable cells of a cluster are flood-filled into *regions* (8-connected, same no-corner-cut
+  rule as A* / flow fields); regions in neighbouring clusters are linked where a legal move
+  crosses the border (the portals), edge cost = octile distance of the region centroids;
+  union-find gives connected components. Built lazily per layer after any grid change (walls /
+  structures, `set_domain_grids`, hover grid), O(cells), deterministic. Uses:
+  - O(1) reachability; `nearest_reachable(_avoiding)` snaps an unreachable goal to the closest
+    cell of the start's component (rings around the goal, then the nearest region centre);
+  - **hierarchical A\*** (`hpath::find_path`): blocked start → nearest open cell; unreachable goal
+    → snapped (the unit stops there and the order completes; `Unit::path_snap`); short paths
+    (≤ 16 cells) plain A*, long ones coarse A* over regions then fine A* restricted to the
+    corridor (route regions + neighbour ring, `pathfinding::find_path_masked`), plain A* as
+    fallback; an off-centre first leg that would clip a blocked corner goes via the cell centre.
+    The sim's per-layer A* batches (worker pool, `1t == Nt`) all go through it;
+  - **coarse flow field per destination** (`RegionField`, Dijkstra over regions) shared by a
+    formation; the formation's fine field is integrated only over the corridor of regions whose
+    coarse cost ≤ the farthest member's + 2 clusters (`FlowField::compute_masked`), cached per
+    `(formation, layer)` — the "refine locally" half (test: a short hop integrates < 2 000 of
+    4 096 cells and never the far side of the map).
+- **Formations** (`src/formation.rs`, driven from `Skirmish::step_formations`): a non-queued
+  group `Move` / `AttackMove` / `FormationMove` of ≥ 2 surface units becomes a `Formation`
+  (naval units their own; aircraft keep plain slots).
+  - Slots: rows across the travel direction (centroid → target), i.e. the block is rotated to
+    face where it goes; rank 0 = direct-fire, 1 = range > 28 m (artillery, missiles), 2 = no
+    weapons, front to back; inside a row members keep their left-to-right order (no crossing);
+    spacing `max(3 m, 2 × largest radius + 1 m)`; `FormationMove` keeps its explicit line. Slots
+    are made reachable per unit (distinct stand-in cells when several are snapped) and stay the
+    units' ordinary `Move`/`AttackMove { x, y }` orders — UI, queues and AI see nothing new.
+  - Anchor: invisible front-centre leader on the hierarchical A* path of the most restrictive
+    member layer (land > amphibious > hover), at the **slowest member's speed**; it starts far
+    enough forward that no member begins ahead of its slot (re-issued orders never stall a
+    moving group) and **pauses while ≥ 1/3 of the members fight** (attack-move in formation).
+  - Members head for the anchor's **trail** point `back` metres behind it, shifted `lateral`
+    across the trail direction; where that point is blocked or out of line of sight of the trail
+    the offset halves down to 0 — the block funnels into a column at a choke and fans out after
+    it. Speed cap `min(own, formation + lag / 10)`; members ahead of their moving slot wait.
+    Straight line to the slot target when the grid line is clear, else the corridor field. Once
+    the anchor arrives, members finish to their exact slots with hierarchical A*; membership
+    ends with the order (new order, arrival, death, boarding) and empty formations dissolve.
+  - Formation anchors are mixed into the state hash (`P98F`, only while formations exist);
+    `formation`, `path_snap`, `rolloff_n` are in the state dump.
+- **Congestion**: separation never pushes a surface unit from an open cell onto a blocked cell of
+  its layer (slides along the edge on the free axis), standing units yield to movers (×2 push,
+  movers ×½), head-on movers both sidestep right; movement itself never steps from an open onto
+  a blocked cell (slide, else stop and re-plan); a unit within `radius + 1 m` of a goal another
+  friendly unit already stands on counts as arrived. Flow-field steering no longer marks the
+  path as planned (a group shrinking below 6 used to keep a stale one-step leg into a structure).
+  **Factory exits**: roll-offs go to slot `k` of rings of 6/12/18… slots (3 m) around the rally
+  point (default 8 m past the exit), made walkable and reachable.
+- **Layers** (`flowfield::NavLayer`): Land / Naval / Amphibious / Hover. Hover units keep the
+  amphibious domain (targeting, transports) but path on a **hover grid**: land cells as on the
+  land grid, every water cell open whatever the seabed slope (`flowfield::build_hover_grid`,
+  stamped with structures like the others); amphibious walkers keep the seabed slope limit.
+  Shoreline transitions: goals snap per layer (a tank sent into a lake stops on the shore, a
+  ship sent inland at the coast); a unit on a blocked cell (unloaded, pushed, built over) walks
+  back to the nearest open cell first.
+- **Exit harness** `farust choke-bench [--units N] [--choke CELLS] [--seed S] [--minutes M]
+  [--threads N] [--attack-move] [--tanks-only] [--verbose] [--json]` (`src/choke_bench.rs`, no
+  game data): 384 × 256 m map, a 16 m-thick cliff line with one gap (default 12 m), 200 units
+  (55 % tanks 3.0 m/s r 0.45, 20 % artillery 2.6 m/s, 20 % hover 3.4 m/s, 5 % heavy 1.8 m/s
+  r 1.0) in a block west of it, one group `Move` 260 m east. *Ideal stream* = per unit the
+  shortest grid path start → slot at the formation speed (slowest member), with the choke as a
+  queue: units pass in order of path distance to it, at most `lanes × v / pitch` per tick
+  (`pitch = 2 × mean radius + 0.5 m`, the separation spacing; `lanes = ⌊width / pitch⌋`), plus
+  10 ticks of acceleration. *Free flow* = same without queue at each unit's own speed. Stuck =
+  still holding the move order after 5 min; also counted: units on blocked cells (end and every
+  tick), deep overlaps (centres closer than half the radii sum), 1 thread vs `--threads` hash.
+- **Exit met**:
+  - choke-bench (default, 12 m choke): **1 591 ticks vs ideal 1 634 → 0.974×**, 200/200 arrived,
+    0 stuck, 0 unit-ticks on blocked cells, `1t == 4t`. Attack-move 0.974×; seeds 7 / 11:
+    0.979× / 0.988×; 8 m choke 0.933×; 200 tanks only 0.995× (12 m) and 0.769× (4 m: the soft
+    separation lets units compress below the ideal's pitch; deep overlaps ≤ 2 pair-ticks).
+    Before (rules 16) the same map gave 1 600 ticks (0.991×) — no speed matching, so the fast
+    units arrived early and the heavies alone set the time; units clipped cliff edges.
+  - 10k units (`sim-profile --units 5000 --ticks 300`, 1 thread, base `f4c7802` and head
+    interleaved, 5 rounds each on a shared 20-core box at load ≈ 20): median **25.7 → 24.7
+    ticks/s (−3.9 %)**, comparable workload (kills 4 475 → 4 573). Per tick: A* 88.3 calls /
+    3.67 ms → 24.8 / 0.12 ms, flow fields 1.81 → 1.31 ms, new `move.formations` 2.9 ms,
+    separation 2.54 → 2.33 ms; region-graph builds ≈ 0.
+  - Real FA maps, `farust move-soak` (hard AI vs hard AI, 30 min cap, stuck = same `Move` order
+    for 60 s without moving 2 m, plus surface units on blocked cells every 10 s, re-run on a
+    4-thread pool): **60/60 games clean** on 12 maps (SCMP_001/003/007/009/013/016/017/019/023/025, X1MP_002/014) × seeds 1–5: 0 stuck movers, 0 units on blocked cells, all `1t == 4t`; 43 decisive, 17 at the cap, median 13334 ticks, 57900 units built in total. (Earlier iterations of this phase found 8 failing games — stale one-step legs into new structures, several units snapped onto one stand-in cell, a formation's last member with a blocked line to its slot — all fixed above.)
+  - `ai-arena` on SCMP_007/009/016/017/025, X1MP_002 (4 seeds, 4 matchups, 144 games): same
+    standings order as before; 143/144 decisive (base 144/144).
+- `RULES_VERSION` → **18** (written as 17 on the branch; Phase 97 merged first with 17, so the merge took 18).
+  Golden hashes re-pinned deliberately (AI behaviour follows movement): test-catalog hard52
+  match `0x7f12_b2d3_2c96_8cc9` → `0x0a80_697c_58e9_cb92`, hard match `0x5476_d7ca_cdbf_3aab` →
+  `0x19fd_8586_e0d8_c8dd`; Phase 4 `sim-run --ticks 10000` stays `35db8f2bd7a6faf2`. No wire
+  change (`PROTOCOL_VERSION` unchanged). Test adjustments: `allied_ai_answers_pings_within_30_
+  seconds` now checks that the army closes in on the alert (it may be far out on its attack —
+  formations keep pace), and the host-migration sensitivity check drops the host 40 turns later
+  instead of 10 (with formations a drop anywhere in the first ~20 turns converges).
+- Tests: hpath (regions / components / snapping, hierarchical path through a gap, corridor),
+  formation geometry (rank order, choke collapse, line of sight), and `skirmish/movement_tests.rs`:
+  speed matching + shape + dissolve, slot ranking and facing, attack-move pause, choke with 60
+  units on 1t vs 3t, lake shore snapping, hover over a steep seabed vs amphibious detour,
+  separation never into cliffs, factory roll-off spread, unreachable attack target, corridor
+  detour field. `cargo test --release` 678/678 (`FA_PATH=/nonexistent`), clippy and fmt clean.
+- Leftovers: separation stays soft (units may compress to ~½ spacing; real FA collision is
+  harder); formations are one block per command (no FA formation presets such as attack /
+  growth / guard, no wheeling of the block mid-route — rows rotate along the trail only);
+  aircraft are not in formations; hover / amphibious transitions are grid-level only (no
+  altitude / submerge change in the sim); stuck detection is a harness metric, the sim has no
+  "give up" rule beyond close-enough arrival; hierarchy rebuilds the whole layer on a change
+  (cheap at FA map sizes; incremental per-cluster rebuild left for later).
+
+### Phase 99 — Map script compatibility subset (done)
+- Goal: run the common subset of custom-map `_script.lua` (ScenarioUtilities, ScenarioFramework,
+  SimObjectives, BaseManager, EntropyLib, Adaptive Maps, survival and co-op scenarios) through a
+  sandboxed, deterministic Lua 5.0-dialect interpreter inside the sim tick, reporting every
+  unsupported call/import per map.
+- Exit: 10 chosen community script maps load; ≥ 7 play to meaningful completion (through the map's
+  intended play path — rejecting timeouts, disabled scripts, and trivially early / pre-wave
+  collapses) with the same outcome and final sim hash on 1 thread and N threads. **Met: 10 / 10
+  loaded, 10 / 10 bit-identical on 1t vs 4t, 8 / 10 passed the tightened completion bar** (see
+  table below; the 2 non-completing maps hit line-verified upstream bugs in the published map
+  scripts themselves and stay deterministic without panicking).
+- **Lua 5.0-dialect VM** (`src/lua_vm.rs`, pure Rust, zero new crates, zero `unsafe`, zero
+  `HashMap`): lexer, single-pass bytecode compiler, resumable coroutine threads (`ForkThread` /
+  `WaitSeconds` / `WaitTicks` / `KillThread`), boxed upvalues for loop closures, deterministic
+  `BTreeMap<TableKey, Val>` tables, metatables (`__index`, `__newindex`, `__call`), `pcall`/`xpcall`,
+  FA syntax extensions (`!=`, `continue`, `#` line comments, `+=`/`-=`/`*=`/`/=`, Lua 5.0
+  `for k, v in tbl do`, implicit `arg` vararg table), first-class `Val::Category(CatExpr)` algebra
+  (`+`, `-`, `*`), stdlib (`table`, `string`, `math` with deterministic xorshift64* PRNG), and
+  deterministic mark-and-sweep GC (`LuaVm::collect_garbage`).
+- **Sandbox & fuzzing**: no `os`, `io`, `debug`, `loadstring`, `dofile`, `loadfile`, or network
+  globals; hard caps on per-tick instructions (`DEFAULT_TICK_BUDGET = 2_000_000`,
+  `DEFAULT_INIT_BUDGET = 15_000_000`), live heap bytes (64 MiB), live tables (65,536), live
+  threads (1,024), call stack depth (96), and parser depth (128). VFS `import`/`doscript`
+  normalizes `.` / `..` logically within the map folder and refuses escapes outside `map_dir` or
+  read-only `<game_dir>/maps/` (plus drive letters). Overruns or fatal script errors disable the
+  script cleanly without panicking or hanging. Registered in both fuzz harnesses: `Kind::MapScript`
+  in `src/fuzz.rs` (`farust fuzz-parsers`, 0 panics) and `text.mapscript` in `src/fuzz_files.rs`
+  (`farust fuzz-net`, 20,000+ cases, 0 failures).
+- **Map-script runtime & sim bridge** (`src/map_script.rs`, `src/skirmish.rs`, `src/scenario.rs`,
+  `src/skirmish_ai.rs`; `RULES_VERSION` 21 → **22**, `PROTOCOL_VERSION` 26 → **27**, `LEGACY_BUILDS`
+  updated for rules 21):
+  - Trivial stock/RMG skirmish scripts (`ScenarioUtils.InitializeArmies()` + empty `OnStart`)
+    are skipped so stock maps, built-in missions, and `sim-run --ticks 10000 --hash`
+    (`35db8f2bd7a6faf2`) are unchanged.
+  - Opt-in hooks on `Skirmish`: `map_script: Option<Box<MapScriptRuntime>>`, pairwise directed
+    `alliances` matrix (`SetAlliance` and `SetAllianceOneWay`) supporting non-transitive alliances
+    (e.g. `Survival Versus`), `_save.lua` `Alliances` & `NEUTRAL_CIVILIAN` initialization in
+    `InitializeArmies`/`InitializeScenarioArmies`, co-op campaign `Sandbox` victory + no spurious
+    tick-0 player skirmish ACU, per-army build restrictions (`AddBuildRestriction` /
+    `RemoveBuildRestriction`), `SetIgnoreArmyUnitCap` / `SetArmyUnitCap`, `CreateResources` override
+    + `CreateResourceDeposit`, `CreateUnitHPR` / `Kill` / `Destroy` / `ChangeUnitArmy` / enhancements
+    / shields (properly `SCALE`-scaled milli-HP, regen, and maintenance upkeep) / weapon stat mods
+    (milli-scaled damage) / `Weapon:GetBlueprint` / `GetCurrentLayer` / `IsUnitState` / live unit
+    economy queries (`SetConsumptionPerSecondEnergy(0)` preserves positive energy production) and
+    `Brain:GetEconomyIncome`, FA-faithful `Brain:GetListOfUnits` (ignoring unused `needToBeIdle`),
+    `_options.lua` loader supporting both 1-based index and direct `key`-value `default` entries,
+    bombers holding bombs on plain `IssueMove` in scripted worlds, `Unit.OnKilled` hooks,
+    `ScenarioInfo.UnitNames` (indexed by army name and index), `ScenarioFramework.CreateAreaTrigger`
+    6-arg `aiBrain` signature, and virtual standard FA modules (`ScenarioUtilities`,
+    `ScenarioFramework`, `SimObjectives`, `Utilities`, `ScenarioPlatoonAI`, `BaseManager`,
+    `AIUtilities`, `GameColors`, `Weather`, `Cinematics`, `TauntManager`, `EffectTemplates`,
+    `Victory`, `Entity`, `SimDialogue`, `SimSync`).
+  - Integrated into `game_mode::build_world`, `game_mode::prepare_handshake`,
+    `net::ensure_handshake_types`, `net::world_from_handshake` (`map_hash` already covers all
+    `.lua` files in a map folder recursively), `ReplayHeader::build_world` (replays & saves),
+    `farust replay play`, `SkirmishAi` (hunting, pairwise enemy checks, build restrictions), and
+    in-game HUD/banners (`src/play.rs`, `src/hud.rs`) showing script announcements and a visible
+    notice when unsupported calls occur or a script is disabled.
+- **CLI, `--trace` timeline & pinned 10-map corpus** (`src/map_script_check.rs`,
+  `scripts/fetch-phase99-maps.sh`): `farust mapscript fetch|check|report|suite` (with `--trace`
+  printing chronological per-minute army snapshots, wave bursts, objective transitions, ACU/defense
+  deaths, and victory/defeat calls). Third-party maps are never committed to git; `fetch` downloads
+  and SHA-256-verifies all 10 maps from `content.faforever.com/maps/` into git-ignored
+  `fa-unpack/community-maps/`.
+- **Tightened completion bar** (`RunSummary::completed()`): requires a real outcome (not timeout or
+  `script-disabled`) reached through the map's intended play path — survival maps must spawn ≥ 3
+  post-init wave bursts and fight ≥ 60 s past the first wave (or win) with player units built and
+  ≥ 20 kills; co-op scenarios must last ≥ 60 s with ≥ 20 kills and resolve ≥ 1 assigned objective;
+  adaptive skirmishes must last ≥ 120 s with ≥ 10 units built and ≥ 10 kills.
+- **10-map real FA corpus results** (`farust mapscript suite --threads 4`, seed 1, Normal AI):
+  | Map (pinned FAF zip) | Category | Outcome | Game Time | Stage / Waves | Objectives | Kills | 1t=4t | Pass | Final Hash | Errs | Unsupported calls |
+  |---|---|---|---:|---|---|---:|:---:|:---:|---|---:|---|
+  | `survival_5thdimension.v0001` | survival-classic | `victory:ARMY_SURVIVAL_ENEMY` | 424.5 s | 28w / 588u @150s | `-` | 458 | OK | YES | `2ee545a71a20a3e8` | 0 | `CreatePropHPR(68)`, `CreateSplat(68)` |
+  | `survival_5th_dimension_center_ee.v0007` | survival-ee | `victory:ARMY_SURVIVAL_ENEMY` | 458.0 s | 16w / 336u @300s | `-` | 266 | OK | YES | `d4695e209087c6e8` | 0 | `CreatePropHPR(68)`, `CreateSplat(68)` |
+  | `survival_extreme.v0002` | survival-extreme | `timeout` (upstream bug) | 1800.0 s | 3w / 164u @91s | `-` | 220 | OK | NO | `42a09e3895481af3` | 1 | `CreatePropHPR(69)`, `CreateSplat(69)`, `Utilities.UserConRequest(1)` |
+  | `survival_horde.v0005` | survival-horde | `draw` (script defeats all) | 312.0 s | 17w / 457u @80s | 0/1 (1F) | 340 | OK | YES | `08d5413b3fe1a8e6` | 0 | `CreatePropHPR(28)`, `CreateSplat(28)` |
+  | `survival_horde_ee.v0021` | survival-horde-ee | `draw` (script defeats all) | 292.0 s | 16w / 941u @2s | 0/1 (1F) | 304 | OK | YES | `3f54b373e1d3d443` | 0 | `CreatePropHPR(28)`, `CreateSplat(28)`, `Unit:PlayTeleportInEffects(1026)`, `Unit:PlayUnitAmbientSound(1026)`, `Unit:PlayUnitSound(2052)`, `Unit:StopUnitAmbientSound(1026)` |
+  | `aeon_illuminate_survival.v0011` | survival-adaptive | `victory:ARMY_SURVIVAL_ENEMY` | 320.3 s | 21w / 632u @120s | `-` | 253 | OK | YES | `c22f71081c1f1733` | 0 | `CreatePropHPR(36)`, `CreateSplat(36)`, `Weather.CreateWeather(1)` |
+  | `beach_survival_ee.v0005` | survival-coastal | `script-disabled` (upstream bug) | 0.0 s | 0 waves | `-` | 0 | OK | NO | `b84ff8131611f370` | 0 | `CreatePropHPR(68)`, `CreateSplat(68)` |
+  | `survival_versus.v0028` | survival-versus | `victory:BOTTOM_BOT` | 556.4 s | 47w / 870u @10s | 1/2 | 768 | OK | YES | `cdfc033835d3640d` | 11 | `CreatePropHPR(60)`, `CreateSplat(60)`, `ScenarioFramework.CreateUnitCapturedTrigger(2)`, `Unit:PlayTeleportInEffects(164)`, `Unit:PlayUnitAmbientSound(164)`, `Unit:PlayUnitSound(328)`, `Unit:StopUnitAmbientSound(164)` |
+  | `adaptive_canis_river.v0001` | adaptive-skirmish | `victory:ARMY_2` | 884.7 s | skirmish (384b/224k) | `-` | 224 | OK | YES | `6c357f4413eed7f5` | 0 | `CreatePropHPR(48)`, `CreateSplat(48)` |
+  | `faf_coop_theban_colony.v0001` | coop-scenario | `victory:UEF` | 133.0 s | M1 / 4w / 275u | 0/1 (1F) | 306 | OK | YES | `d1274be6b8301c6b` | 0 | `ScenarioFramework.CreateVisibleAreaLocation(1)`, `TauntManager(2)` |
+- **Tests**: self-written CI fixtures under `tests/fixtures/mapscript/` (`survival_waves.lua`,
+  `coop_triggers.lua`, `sandbox_abuse.lua`), unit tests in `src/lua_vm.rs` (5 tests) and
+  `src/map_script_tests.rs` (15 tests covering 1t vs 4t, `Skirmish::clone`, milli-unit HP/shield/
+  regen/damage scaling & energy production preservation, `_save.lua` alliances & `_options.lua`
+  key-value defaults & busy-unit `GetListOfUnits` & `CreateAreaTrigger` `aiBrain`, bomber plain-move
+  hold, tightened completion bar rejections, sandbox caps & VFS traversal, replay & savegame
+  round-trip parity, 2-peer loopback TCP lockstep multiplayer parity, fuzzing, and the FA-data
+  gated `phase99_community_maps_exit_check`). `FA_PATH=/nonexistent cargo test --release --locked`
+  799 / 799 passed (1 ignored).
+- **Honest caveats / verified upstream bugs / remaining gaps**:
+  - Cosmetic / visual-only FA calls (`CreatePropHPR`, `CreateSplat`, `Weather.CreateWeather`,
+    `Unit:PlayUnitSound` / `PlayTeleportInEffects`, `TauntManager`, `CreateVisibleAreaLocation`)
+    and `CreateUnitCapturedTrigger` are tracked as unsupported no-ops rather than driving rendering
+    or audio.
+  - `survival_horde.v0005` (`survival_horde_script.lua:3769`) and `survival_horde_ee.v0021`
+    (`survival_horde_ee_script.lua:1054`) both write `if (army == "ARMY_1" or ... or "ARMY_5") then GetArmyBrain(army):OnDefeat() end`; because `"ARMY_5"` is always truthy in Lua, player defeat calls `OnDefeat()` on every army (including `ARMY_SURVIVAL_ENEMY`), producing `draw` after the `Hold The Line` objective fails.
+  - `faf_coop_theban_colony.v0001` (`FAF_Coop_Theban_Colony_script.lua:245, 389, 404`) is a WIP v1
+    co-op prologue whose script comments out `--IntroMission2()` and runs `while true do` UEF attack
+    waves until `Defend the Colony` fails (< 80% of 16 civilian buildings surviving), which occurs
+    naturally at 133.0 s after 4 UEF waves, Cybran reinforcements at 40 s, and 306 total kills.
+  - **Verified upstream script bugs (confirmed line-by-line against real FA Lua 5.0)**:
+    - `beach_survival_ee.v0005`: `_options.lua:181` and `_script.lua:70` define `opt_BeachAutoReclaim`,
+      but `_script.lua:84-86` reads `ScenarioInfo.Options.opt_CenterAutoReclaim` (`nil`) and evaluates
+      `if percentage > 0 then` (`nil > 0` throws `attempt to compare nil with number` in FA Lua 5.0).
+      Our sandbox catches the error cleanly and disables the script.
+    - `survival_extreme.v0002`: `_script.lua:28` sets `specials = {nil, nil, nil, nil}`, line 480
+      comments out `--spawnSpecials()`, line 705 calls `spawnWaves()` before line 711 calls
+      `spawnSpecials()`, and line 750–751 invokes `fireNukes()` which indexes `specials[i].isNuke`
+      on `nil` at line 658 (tick 2110), terminating the wave thread in FA Lua 5.0 too.
+    - `survival_versus.v0028`: `src/survival/SurvivalUnitSpawner.lua:77-80` calls `local acu = next(acus); return acu == nil and false or acu[1]` on the 1-based array returned by `GetListOfUnits`, indexing the numeric key `1` (`attempt to index a number value` in FA Lua 5.0 too). Logged as 11 non-fatal ForkThread warnings on random air events while primary transport waves, Stage 1 → Stage 2 escalation, and PvP survival victory run to completion.
+  - Complex custom-unit class hooks (`Class(Unit) { ... }`), custom lobby option UI pickers for
+    `*_options.lua`, and full FAF `BaseManager` / `OpAI` factory Platoon builders remain partial
+    (maps using them fall back to default `_options.lua` values and simplified `BaseManager` stubs).
+
+### Phase 100 — Interface parity & polish (done)
+- Goal: remaining FA UI behaviours: unit-view panel details, enhancement queue UI,
+  multi-selection grid with sub-group cycling, economy overlay, ping/marker wheel, and
+  a full sound-cue pass (incl. the campaign voice cues still missing from 67–71).
+- Checklist `docs/UI-PARITY.md`: 62 FA HUD behaviours (economy bar / overlay, unit view,
+  multi-selection, card / orders / queues, minimap / pings, objectives / transmissions,
+  avatars / sounds, chat / score / misc), each with a code + test pointer or a waiver.
+  **62 / 62 resolved: 56 done, 6 waived** (fabricator toggles and resource gifts need new sim
+  commands; transmission log viewer → Phase 101; ACU / idle-factory avatars are covered by
+  hotkeys, the unit view and the orders panel; mid-match diplomacy needs sim support).
+  `ui_parity_checklist_is_fully_resolved` parses the file and keeps the summary honest.
+- Unit view (`src/ui_parity.rs` `UnitView`, drawn by `src/hud_parity.rs`; replaces the old
+  floating stats card): portrait with tier and army colour, name / description, HP, shield,
+  fuel, veterancy pips + progress to the next level and kills, DPS vs surface / air (the
+  Phase 97 fire-cycle numbers), range, speed, per-unit mass / energy flow, build / upgrade /
+  enhancement progress bar, one box per enhancement slot (installed + queued count), status
+  tags. Hovering a world unit shows it (FA rollover). Classic: bottom-right above the replay
+  timeline; modern: above the minimap; caster graphs stop above it.
+- Multi-selection grid: one cell per unit type (icon, count, mean health; commander,
+  experimentals, combat, engineers, structures; `+N MORE` overflow); click = only that type,
+  Shift+click = remove it, Ctrl+click = one unit. Tab-style sub-group cycling
+  (`Ctrl+Tab`, Shift = back) walks the type groups and returns to the whole selection, the
+  grid keeps the full selection with the active group highlighted.
+- Enhancement queue: client-side `EnhQueue` that issues ordinary `Command::Enhance` when the
+  previous enhancement finishes (no new command: protocol 25 / rules 17 unchanged).
+  `plan_enhancement` queues missing prerequisites and, FAF style, the removal of a
+  conflicting installed branch first (e.g. `T3EngineeringRemove` before Resource
+  Allocation). Queue chips with progress in the enhancement panel, `#n` badges on rows;
+  click / RMB cancels an entry and every later entry of that slot; cancelling the running one
+  stops the unit; another order mid-install drops the queue (as in FA).
+- Economy: the bar shows stored / storage, gross income **and** drain (summed per-unit flow,
+  cached per tick) and flashes when a resource stalls; unit count shows `/cap`. Economy
+  overlay (`Ctrl+Shift+E`): per-unit net mass / energy labels over the focus army's units.
+- Ping / marker wheel (`Alt+Q` with the cursor on the map or minimap): alert / move / attack
+  / marker segments, LMB sends, RMB / Esc cancels. Pings go out as before (allies-only chat
+  line + `Command::Ping` for allied AIs); markers are a new chat ping kind (`#PING K`) that
+  persists 10 min, is drawn on the minimap and is removed by placing one on your own.
+- Sound-cue pass: `UiSound` requests → FA `Interface` cues (HUD click / rollover / tab /
+  enhancement / error on rejected input, objective new / complete / failed, score and pause
+  windows, camera bookmarks, ping sent / received, economy toggle, transmission open / close
+  chirps per faction); menu rollover / click (`MenuAudio`); briefing voice
+  (`Op_Briefing/X0N_B01`) on the briefing screen and the debrief voice per outcome.
+  `farust audio cues` lists them all (172 slots; the 2 missing are the SupCom-1-only
+  storage-full announcer cues, as in Phase 43).
+- Campaign transmissions (`src/transmission.rs`): `VoiceLibrary` reads FA's own
+  `maps/X1CA_00N/X1CA_00N_strings.lua` tables from the install (979 voiced lines; nothing is
+  copied into git); every mission `say` becomes a `Transmission` shown one at a time in a
+  transmission window (faction portrait, speaker, wrapped words) until its voice ends
+  (reading time without audio), voiced by `GameAudio::pump_transmission`, with FA's words as
+  the subtitle and the script caption as fallback; the NIS letterbox shows the same line.
+  Mission DSL: `debrief victory|defeat "TEXT" voice CUE`.
+- Voice cues: every `say` of ops 1–6 now names an FA cue (ops 2–6 had none; op 1's six
+  later-phase lines were silent and its per-paragraph briefing cues did not exist):
+  X1CA_001 31/31 lines, 32 cues; X1CA_002 31/31, 34; X1CA_003 35/35, 38; X1CA_004 34/34,
+  37; X1CA_005 37/37, 39; X1CA_006 37/37, 39 — all resolve to sounds in the install, all
+  with FA subtitle text, plus briefing and both debriefs per operation (`farust audio
+  voices`). The captions stay farust's own wording; the cue is the FA line that fits the
+  situation best.
+- New key actions `cycle_subgroup`, `econ_overlay`, `ping_wheel` (rebindable, labelled in all
+  11 languages); new tooltips for grid cells and queue entries (11 languages); snapshot hooks
+  `FARUST_SNAPSHOT_SELECT=grid|queue|talk|econ` (comma-separated) and
+  `FARUST_SNAPSHOT_WHEEL=1`.
+- Exit met:
+  - `docs/UI-PARITY.md` 100 % resolved (test above).
+  - `phase100_every_campaign_operation_plays_all_its_voice_cues`: static (no game data) —
+    every `say` of every operation is voiced and sits in a reachable phase, briefing and both
+    debriefs voiced; with FA data — every cue resolves to a playable sound, every line fires
+    through the mission engine (`rt.voices` in order), becomes a transmission with FA text and
+    is played by the audio engine, briefing / debrief voices play in the menu audio, every
+    `UiSound` cue plays.
+  - Layout sweep `hud_layout_fits_every_resolution_and_ui_scale` gained the selection grid
+    (15 types, overflow), a transmission on screen and an enhancement queue: 1280×720 …
+    3840×2160 × auto / 75–200 %, both themes, no overlaps, every target ≥ 14 px.
+  - Snapshots checked by eye (`fa-unpack/renders/p100_*.png`, SCMP_001): classic grid +
+    transmission, modern queue + transmission + unit view, classic enhancement queue chips,
+    economy overlay + ping wheel + marker.
+  - Tests: queue order / branch swap / cancel / drop-on-new-order, grid narrow / remove /
+    one / cycle, unit view economy + progress + veterancy, wheel segments, pings / markers,
+    strings parser (escapes, `#` header lines), transmission timing, UI cue names.
+    `cargo test --release` 688/688 with `FA_PATH=/nonexistent` (two parallel runs; the FA-gated voice exit test also passes on the real install), clippy
+    clean, `sim-run --ticks 10000` `35db8f2bd7a6faf2`; RULES_VERSION 17 and PROTOCOL_VERSION
+    25 unchanged (no sim / wire change; mission digests only hash the log length, so the
+    added voice cues leave campaign hashes alone).
+- Leftovers: transmission log viewer; mass fabricator toggles and resource gifts (need sim
+  commands); no ACU / idle-factory avatar column; the marker has no text label; the tutorial
+  and `hold_the_line` are not voiced (no FA lines for them); ops 2–6 lines use the closest FA
+  cue, so the spoken words can differ from the farust caption (the subtitle follows the
+  voice); the 3×5 HUD font still renders some new texts when no TrueType atlas is loaded.
+
+### Phase 101 — Campaign polish (done)
+- Planned: briefing screens with map previews, mid-mission cinematics via the camera script,
+  Gari/Seraphim/ops 3–6 base managers (71 leftovers), op 1 hard-difficulty fix,
+  difficulty-balanced co-op scaling, per-op medals. Exit: all six ops won by hard AI 5/5 seeds
+  on every difficulty in the campaign suite, normal AI ≥ 3/5 on easy; no op won by a co-op easy
+  pair on hard.
+- **Baseline after Phase 97** (rules v17 roughly doubled many weapons' DPS; seeds
+  64087/1/7/99/1234): hard AI 30/30 on easy, 29/30 on normal (Op 5 4/5), 27/30 on hard (Op 1
+  4/5 — the commander killed by the m1 gunship raids at 5:42, Op 5 3/5 — a hard-only Soul
+  Ripper flew at the player's commander); normal AI on easy 18/30 (Op 4 1/5, Op 5 0/5, Op 6
+  3/5); co-op easy pair on hard 1/30 (Op 2).
+- **Base managers (Phase 71 leftovers, mission data only)**: Op 1 Gari's main base (m3, sniper
+  / heavy-assault raids at the player, guard platoon, 2 engineers) and the Seraphim main base
+  (m4, the raids on Fort Clarke now come from its factories); Op 3 the naval base's air wing
+  (m1), the northern commander's main base and the western air base (m3) — hovercraft raids stay
+  scripted, the islands have no land factories, the bomber yard is left alone (its engineers are
+  the objective); Op 4 the forward base (m1, 2 engineers, rebuild 1:00), the western bases (m2)
+  and the six ring bases around the plateau (m3); Op 5 Hex5's northern base (m1, 2 engineers),
+  Hex5's fortress (m2, waves only — rebuilding made it impregnable for the AI) and QAI's land
+  base (m3); Op 6 the coastal base (m1), Fletcher's, Vedetta's and the Seraphim forward base
+  (m2) and the Arch stronghold (m3, until 30:00). Every raid that came from an `every … spawn`
+  in front of a base now comes out of that base's factories (same templates and cadence, scaled
+  by difficulty and co-op players, and it stops when the factories are gone). Base managers now
+  leave an idle scripted unit they do not build to its script (a hard-only Ythotha dropped into Op 6's
+  coastal base was adopted as a wave unit and sent at the player's commander).
+- **Op 1 hard fix** (documented in the script): the Ythotha and the Seraphim raids attack-moved
+  onto Fletcher's own position, so Fletcher (a lose condition) fought the experimental in person
+  while the player was still crossing the map. As in FA he now falls back behind the fort's guns
+  (`order 1 UEL0001 move …`; `order` may name a commander by type) and the Ythotha marches on the
+  fort's eastern gun line — losing Fort Clarke itself still fails the operation. Rules v17 also
+  made the m1 Order gunships about twice as deadly (4/10 hard seeds lost the commander at the LZ
+  around 5:00): the raids carry two gunships instead of three, the first raids leave 0:40–0:45
+  later and the hard-only third group starts at 4:30 (every 2:30). Hard, 10 seeds: 10/10.
+- **Other tuning (all in mission data, each commented in its script)**: Op 5 — the hard-only
+  Soul Ripper goes for Fletcher's base like the Monkeylords; Hex5 leaves his fortress to come for
+  the player himself (easy 15:00, normal 20:00, hard 25:00 into m2; a short mid-mission
+  cinematic shows him at the gate) — the AI's assaults stalled against the massed point defences
+  for the full hour, and when it did raze the fortress Hex5 had walked to Fletcher's dead base
+  where the AI had no vision. Op 6 — Fletcher leaves his base to go after Rhiza (easy 12:00,
+  normal 18:00, hard 24:00, also with a cinematic), easy is spared his gunship raids, his Fatboy
+  and the second Ythotha, and gets ten more minutes at the Arch. Op 4 — easy is spared the
+  second Ythotha and two of the three final ones (the normal AI's commander kept walking into
+  them). `par` times (Swift medal) on all six.
+- **Co-op scaling by difficulty** (`base_manager::coop_scale`): each partner beyond the first
+  player adds 40 % (easy), 60 % (normal) or 80 % (hard) to enemy script `spawn`s (armies hostile
+  to the players; the players' own spawns, reinforcements and allies are unchanged), base-manager
+  wave sizes and base income / build-rate bonus (`difficulty_scale(d, players)`).
+- **Medals** (`campaign::Medal`, saved per operation): a service star for the best difficulty
+  won (bronze / silver / gold), **Swift** for a victory within the operation's `par m:ss` (new DSL
+  line; 30:00 / 25:00 / 45:00 / 45:00 / 65:00 / 55:00) and **Thorough** for a victory with every
+  secondary objective complete (all phases, revealed or not). `progress.ini` gains `medals =
+  swift,thorough` (written only when earned; old files load unchanged); medals are never taken
+  away. Operation select: three medal slots per row and a medals block with what earns each;
+  briefing: the medals on offer at the chosen difficulty; debrief: the medals of the attempt,
+  NEW for first-time ones.
+- **Briefing**: the map preview (FA's scmap preview, heightmap fallback) keeps the opening
+  playable area and numbered objective markers and now adds intel — enemy base-manager areas
+  active at the start (red, "ENEMY BASE") and the player's gate-in point (LZ); the voiced briefing
+  is Phase 100's.
+- **Cinematics**: DSL `camera hold m:ss` rests the camera track on its last key (render-side
+  `CameraKey`, never hashed; a test checks the hash is identical with and without a hold); holds
+  added to Op 1's m4 opening and the new Op 5 / Op 6 mid-mission cinematics. While a NIS runs the
+  HUD is hidden (FA style: only the letterbox, the subtitle and the skip hint; Esc / Space skips
+  as before; input lock unchanged); offscreen snapshots taken during a NIS frame the camera track
+  and show the line being said.
+- **Transmission log viewer** (Phase 100 waiver, docs/UI-PARITY.md row 48 now done, 57 done / 5
+  waived): `Alt+L` (`transmission_log`, rebindable, labelled in 11 languages) opens a window with
+  every line said so far, newest first — mission time, speaker in faction colour, FA's words
+  (`TransmissionQueue::history`, last 64) — on top of every panel; the wheel scrolls, Esc /
+  `Alt+L` closes.
+- Tuning tools: `farust mission --suite campaign … [--threads N] [--ops ID,ID]`; `--trace` shows
+  each army's mobile-force centroid (`mob@x,z`) and the hostile units within 90 m of the human
+  commander with its HP (found the Op 6 Fatboy and the Op 5 Soul Ripper).
+- **Exit met** — `farust mission --suite campaign --seeds 64087,1,7,99,1234 --threads 12`, final
+  binary (rules v18):
+
+  | human army / mission difficulty | Op 1 | Op 2 | Op 3 | Op 4 | Op 5 | Op 6 | total |
+  |---|---|---|---|---|---|---|---|
+  | hard AI / easy | 5/5 (22:23–32:29) | 5/5 (23:33–24:35) | 5/5 (37:31–46:37) | 5/5 (38:10–40:44) | 5/5 (51:23–57:14) | 5/5 (44:37–61:47) | 30/30 |
+  | hard AI / normal | 5/5 (29:34–36:31) | 5/5 (22:58–25:43) | 5/5 (33:22–36:56) | 5/5 (38:27–42:53) | 5/5 (57:10–63:23) | 5/5 (49:00–58:31) | 30/30 |
+  | hard AI / hard | 5/5 (29:16–34:02) | 5/5 (22:13–27:17) | 5/5 (37:25–47:16) | 5/5 (39:39–43:43) | 5/5 (65:49–67:47) | 5/5 (52:24–57:12) | 30/30 |
+  | normal AI / easy | 5/5 (35:38–45:04) | 5/5 (32:19–36:14) | 5/5 (46:36–56:17) | 5/5 (41:49–45:03) | 5/5 (50:07–64:32) | 3/5 (62:40–74:47) | 28/30 |
+  | co-op pair of easy AIs / hard | 0/5 | 0/5 | 0/5 | 0/5 | 0/5 | 0/5 | 0/30 |
+
+  Wins in (min–max time). Before Phase 101 the same runs gave 30 / 29 / 27, 18 and 1. Ten-seed
+  spot checks (seeds 2–6 added): hard AI on hard Op 1 10/10, Op 3 10/10, Op 4 10/10, Op 5 10/10,
+  Op 6 10/10; normal AI on easy Op 3 10/10, Op 4 10/10, Op 6 7/10. Recorded hard replays verify:
+  X1CA_001 `c5998b745ec38ebb` (19685 ticks), X1CA_005 `d6e4c7a6d406a4c6` (40678 ticks).
+- Tests: `phase101_medals_are_earned_saved_and_kept`, `phase101_camera_hold_par_and_commander_orders`,
+  `phase101_coop_scaling_by_difficulty`, `phase101_base_manager_garrisons_scripted_units_it_does_not_build`,
+  `phase101_transmission_log_lists_lines_newest_first_and_scrolls`, the UI-parity checklist
+  test; the Phase 100 voice test covers the new lines (all 6 ops fully voiced, `farust audio
+  voices`). `FA_PATH=/nonexistent cargo test --release` 700/700 (two parallel runs), clippy
+  clean. Snapshots checked by eye: briefing (intel + medal slots), debrief (Gold Star +
+  Thorough, NEW), operation select with medals, Op 1's opening cinematic (letterbox, subtitle,
+  no HUD), transmission log over a busy HUD.
+- **Rules v20** (`RULES_VERSION` 17 → 18 on the branch; merged after Phases 98 (18) and 103 (19), so it became 20): co-op enemy spawn / base scaling, the base-manager
+  garrison rule and commander `order`s change how co-op and campaign replays play back; skirmish
+  goldens unchanged (`sim-run --ticks 10000` `35db8f2bd7a6faf2`). Note for the merger: Phase 98
+  (pathfinding) may also bump `RULES_VERSION` — reconcile to one bump (19) with both notes.
+  Campaign hashes change (expected).
+- Leftovers: Op 6 on easy for the normal AI is 3/5 on the exit seeds (7/10 on ten) — the two
+  losers reach the Arch but never target its supports (an AI targeting limit, not mission
+  timing); hovercraft raids in Op 3 and Op 6's Ahwassa / Ythotha set pieces stay scripted; base
+  managers still do not use transports, naval factories or experimentals; Swift par times are
+  hand-set (no par per difficulty); the co-op partner still starts with an ACU only.
+
+### Arc S — Replayable single-player (102–105)
+
+- **After the merge with Phases 98 (formations) and 103 (game modes), rules v20** — the exit no
+  longer held; suite on the merged build (`--seeds 64087,1,7,99,1234`): hard AI easy 25/30,
+  normal 23/30, hard 25/30 (Op 3 Red Flag 0/5 on hard, 1–2/5 on easier), normal AI on easy 14/30
+  (Ops 1, 3, 6 0/5), co-op easy pair on hard 1/30 (Op 4 seed 1234 won at 65:28).
+- **Phase 101b — retune after the merge (rules v21, exit restored).** Root causes, found with
+  `--trace` and the new trace probes (`FARUST_TRACE_ARMY=N` — an army's mobile units by type /
+  order, its formations and AI phase / target; `FARUST_TRACE_NEAR=X,Z,R`;
+  `FARUST_TRACE_REACH="X,Z …"`; the human commander's HP and last attacker):
+  - *Old movement hid water*: before Phase 98 a unit with no A* path walked straight, so land
+    armies waded across the sea. Op 1's landing zone, Op 3's islands and Op 6's Fletcher / Vedetta
+    plateaus are not land-connected (`map-lint` already warned); now the land army piled up on
+    the shore — in Op 3 to the unit cap. Phase 68's water-locked island army (amphibious / hover
+    only) never fired: `island()` was gated on `tech_push`, which the Phase 79 tuned hard profile
+    turned off. **AI (campaign only)**: `island()` holds in every campaign profile; an army is
+    also water-locked when every target of the active primary objectives is beyond land reach
+    (Op 6); water-locked land factories upgrade without the income / factory-count gates (no T1
+    amphibious units — the normal AI sat on Op 1's LZ with a dozen guards).
+  - *Engine bug — attack-move standing in front of a cliff* (rules 21): an attack-moving or
+    patrolling unit stopped as soon as its acquired target was in range, even when every direct
+    shot was soaked by the terrain; Percivals on the sea floor below Op 3's naval-base island fired
+    into the cliff for 20+ minutes and, being ≥ ⅓ of their formation, held the formation still.
+    Such a unit now keeps closing in (`Skirmish::shot_blocked`, the weapon's muzzle → centre line;
+    lobbed weapons, aircraft and flat maps unchanged — `sim-run --ticks 10000` stays
+    `35db8f2bd7a6faf2`, AI goldens unchanged).
+  - *The stand-in AI did not see what a player sees*: hostile units inside an active primary
+    objective's area / within 40 m of its point are attack candidates (Op 3's last naval-base
+    factory survived 20 minutes unseen next to the army; the Arch supports are targeted now).
+  - *Campaign AI fixes found on the way* (all `campaign()`-gated, skirmish AI unchanged): the
+    commander drops an assist order that drags it off its leash (Op 4: it followed an engineer
+    300 m off the plateau into a T3 tank), falls back to its army when shelled from out of sight
+    or facing a far stronger intruder (Op 6's Fatboy), and experimentals skip targets they get no
+    closer to or their layer cannot reach (Op 6: eight Fatboys and ~70 escorts sat in the harbour
+    below Fletcher's plateau all game).
+  - *Mission data (commented in the scripts)*: **Op 3** gains FA's Princess base
+    (`M3_Princess_Base_D3` layout — four T3 air factories, point defences, SAMs, shields — and a
+    base manager with FA's air-defence patrols, more on easy): the farust port had left the palace
+    undefended and it fell to the first western raid while the slower post-Phase 98 army was still
+    crossing. Base managers of armies allied with the player are no longer scaled by difficulty /
+    co-op (no earlier mission had one). **Op 5**: QAI's "pulling my defences back" also sends its
+    m3 set-piece experimentals home (one loitered on Brackman's road).
+  - `RULES_VERSION` 20 → **21** (attack-move line of fire); rules 20 (`f5cc247`) added to
+    `LEGACY_BUILDS`. Campaign hashes change (expected).
+- **Exit met again** — `farust mission --suite campaign --seeds 64087,1,7,99,1234 --threads 15`,
+  final binary (rules v21):
+
+  | human army / mission difficulty | Op 1 | Op 2 | Op 3 | Op 4 | Op 5 | Op 6 | total |
+  |---|---|---|---|---|---|---|---|
+  | hard AI / easy | 5/5 (33:01–37:27) | 5/5 (27:14–37:29) | 5/5 (35:34–39:40) | 5/5 (40:35–42:58) | 5/5 (54:05–63:10) | 5/5 (51:41–62:31) | 30/30 |
+  | hard AI / normal | 5/5 (31:02–38:42) | 5/5 (26:44–34:15) | 5/5 (34:38–42:06) | 5/5 (39:39–42:38) | 5/5 (54:06–66:21) | 5/5 (50:54–60:19) | 30/30 |
+  | hard AI / hard | 5/5 (36:00–42:01) | 5/5 (25:58–35:29) | 5/5 (37:29–42:54) | 5/5 (39:56–46:00) | 5/5 (67:16–70:12) | 5/5 (43:40–55:00) | 30/30 |
+  | normal AI / easy | 5/5 (41:04–43:15) | 5/5 (33:45–39:35) | 5/5 (46:15–50:18) | 5/5 (42:43–44:03) | 5/5 (53:08–80:47) | 5/5 (49:07–75:23) | 30/30 |
+  | co-op pair of easy AIs / hard | 0/5 | 0/5 | 0/5 | 0/5 | 0/5 | 0/5 | 0/30 |
+
+  Ten-seed spot checks (seeds 2–6 added) of the previously failing operations: hard AI on hard
+  Op 1, 3, 4, 5, 6 10/10 each; on normal Op 1, 3, 5, 6 10/10; on easy Op 1, 3 10/10, Op 6 9/10;
+  normal AI on easy Op 1, 3, 4 10/10, Op 6 9/10. Recorded hard replays verify on the final
+  binary: X1CA_001 `ce504fdb5c7d3ad4` (24047 ticks), X1CA_003 `350fe18b07cba42a` (22490 ticks).
+- Leftovers (101b): hard AI on easy Op 6 seed 6 misses the 45:00 coastal-base deadline — its
+  Fatboys and their escorts go after Fletcher's base (army 2 is hostile from tick 0 in the mission
+  data although he only turns in m2) and stall below his plateau; normal AI on easy Op 6 seed 5
+  runs out the Arch timer. The stand-in AI still attacks in small reinforcement groups (each its
+  own formation) and spams interceptors against gunship raids; making experimentals prefer the
+  objective targets fixed the first but traded it for an Op 5 loss, so it was left out.
+
+### Phase 102 — Random map generator (done)
+- Seeded generator (terrain, water, mass/hydro, props, symmetric spawns for 2–8
+  players) writing real `.scmap` + scenario files; generated maps sync via seed only.
+- Exit: 100 seeds × 3 sizes generate valid maps that pass map lint, are fair (spawn
+  resource deltas < 5 %), and AI-vs-AI completes on each.
+- **Spec & identity** (`src/mapgen.rs`): a map is a pure function of `Spec` = (generator
+  version, seed, size 5/10/20 km = 256/512/1024, players 2–8, style `land|lakes|islands|mountains`,
+  water 0–3, resources 0–2, teams 0|2). The map id *is* the spec —
+  `RMG1_S42_10KM_4P_LAND_W2_R1_T2` (`Spec::map_id` / `Spec::from_map_id`, canonical form only,
+  other generator versions are not parsed) — so lobby state and the handshake already carry it.
+- **Determinism**: integer-only pipeline — SplitMix64 streams, hashed value noise with a quintic
+  fade in 16.16 fixed point, CORDIC `atan2`/`sin`/`cos` on binary angles (exact at quarter
+  turns), integer square roots; floats appear only when an integer is written out. Row work runs
+  on N threads but rows are independent: 1 thread and N threads write identical bytes, and two
+  content hashes are pinned in a test (`generated_bytes_are_pinned`) so any platform drift fails.
+- **Symmetry**: the dihedral group D_P about the map centre (P rotations + P mirrors), spawns on
+  the mirror axes. The base field is evaluated at each point's canonical representative in the
+  fundamental wedge `[φ0, φ0 + π/P]` (blended with its mirror images near the axes so there is
+  no crease); every feature, resource and prop is placed once in canonical space and stamped at
+  all its images, and an orbit is kept only if *every* image is valid — so every spawn sees the
+  same resources by construction. For 2 and 4 players φ0 = 45° and the group is made of square
+  symmetries: the heightmap is bit-exactly symmetric (tested); other counts are symmetric up to
+  grid sampling. Two-team maps order `ARMY_1..P` around the circle so `ARMY_1..P/2` are neighbours.
+- **Terrain**: slope-limited 3-octave land field; plateaus with a 1.5-unit cliff and a ramp notch
+  cut into the top (blended over 10° so nothing protrudes); oriented rough ridges (impassable);
+  lakes (shore slope 0.35); islands style = sea floor + an island per spawn (sized to fit
+  between neighbours) + expansion islands with gentle beaches. Features whose own images would
+  overlap are shrunk to fit (narrow wedges at 6–8 players). Spawn bases (r 24–30) and every
+  resource spot are flattened. **Connectivity** is checked on the sim's own grids
+  (`flowfield::build_domain_grids`, `ai_threat::Reach`): land styles need every spawn and
+  resource land-reachable; islands need amphibious reach plus one sea component touching every
+  spawn's surroundings (naval access). A failing layout is retried with new features (up to 6
+  attempts, the last without blocking features); unreachable resource orbits are dropped.
+- **Resources & props**: per spawn 4 base mexes + a hydro behind the base; expansion clusters
+  (1–3 mexes, sometimes a hydro, more with `--resources`; islands put one on every expansion
+  island); an extra hydro between neighbouring spawns on 10/20 km. Props are FA evergreen env
+  blueprints by path (pine/oak/birch/dc trees and tree groups in noise forests, rocks and
+  fieldstones in rocky patches / near cliffs, bushes) — reclaimable through the normal
+  `MapContext::load_props` path (`ReclaimMassMax` from `env.scd`). Resources and props keep 2–3
+  units away from the fairness reach ring so rounding can never move one across it.
+- **Files** (`Generated::write_to`, temp folder + rename): `ID.scmap` written from scratch as v2.60
+  — 256² ARGB preview (splat colours + hillshade + water), heightmap (scale 1/128), `TTerrain`
+  with evergreen sky/env cubemaps, lighting, water (elevation 20 / deep 17 / abyss 5) and shader
+  params, 10 albedo + 9 normal strata (FA evergreen layer textures by path), half-res ARGB splat
+  masks (sand by water, dirt patches + base pads, gravel/rock by slope), DXT5 normal map in FA's
+  convention (x in alpha, z in green; own integer DXT5 encoder), DXT5 water map, water/terrain
+  type masks, skybox, props — and `ID_scenario.lua` (size, map/save/script paths, armies,
+  `customprops.FarustMapgen`), `ID_save.lua` (ARMY_n, MASS_n, HYDROCARBON_n, `Expansion Area`,
+  `Rally Point`, `Naval Area` / `Naval Rally Point` markers, armies), `ID_script.lua`. The
+  `.scmap` round-trips byte-exactly through `ScMap::parse`/`write`; the folder loads with the
+  normal loader, `map-lint`, `view-map` and the menu map list.
+- **CLI**: `farust mapgen --seed S --size 5|10|20 --players P [--style ..] [--water 0-3]
+  [--resources 0-2] [--teams 0|2] [--out DIR]` (default `$XDG_DATA_HOME/farust/maps`) or
+  `farust mapgen --id RMG1_…`; 20 km maps generate in ~0.2–0.4 s. Any command that takes a map id
+  (`skirmish`, `play`, `ai-arena`, `host`, …) accepts an uninstalled generated id:
+  `scenario::find_map` generates it into the synced-map cache.
+- **Sync via seed** (no wire change, `PROTOCOL_VERSION` stays 24): the handshake / lobby already
+  carry the id + Phase 88 content hash; `map_pack::find_or_generate_local_map` (used by the
+  client handshake, the lobby client's map check and `MapContext::load_for_handshake`) first
+  looks for a local copy, then regenerates a generated id with the local generator, installs it
+  into the synced cache only if its hash equals the host's, else falls back to the Phase 88
+  `FARMP1` transfer. The lobby shows `MAP: GENERATED FROM SEED (HASH VERIFIED)`.
+  Test: `generated_map_syncs_by_seed_and_falls_back_to_transfer` (no map request; an edited
+  host folder → transfer of the host's bytes).
+- **Menu**: the skirmish screen has a RANDOM MAP block under the map list (seed −/+/RANDOM,
+  size, players, style cyclers, GENERATE): the map is written to the user map folder, listed,
+  selected, and two-team maps pre-assign teams 1/2 by halves. It is then a normal user map:
+  the multiplayer host can pick it and peers regenerate it from the seed.
+- **Exit harness** `farust mapgen-check [GAME_DIR] --seeds 1-100 --sizes 5,10,20 [--threads N]
+  [--max-ticks T] [--no-ai] [--no-desync-check] [--json FILE]` (`src/mapgen_check.rs`): players
+  cycle 2..8 with the seed and the style with seed and size; per map it writes the folder, runs
+  `map-lint` (0 errors), measures fairness from the written files (per spawn: mass points,
+  hydrocarbons, prop reclaim mass within the reach radius = half the smallest spawn distance;
+  largest relative spread < 5 %), then plays hard AI on every spawn (teams by halves on team
+  maps, else FFA; factions cycle) to a tick cap, catching panics, and re-runs the game on a
+  2-thread sim pool — "completes" = no panic and the same final tick and state hash.
+- **Exit met** (`mapgen-check --seeds 1-100 --sizes 5,10,20 --threads 10 --max-ticks 18000`,
+  507 s wall on 10 of 20 cores, `target/mapgen-check.json`): **300/300** maps generated, **300/300**
+  `map-lint` with 0 errors (non-islands maps also 0 warnings; islands only the expected
+  "amphibious units only"), **300/300 fair** — worst per-spawn spread 0.00 % for mass, hydro and
+  reclaim (every spawn sees identical resources), **300/300 AI-vs-AI games completed** with no
+  panic and no desync (pooled re-run ended on the same tick + hash): 254 decisive, 46 hit the
+  30-minute cap (5 km 99/1, 10 km 93/7, 20 km 62/38); median game 11 617 ticks. Per map on
+  average: 5 km 45 mass / 5 hydro / 281 props, 10 km 66 / 8 / 1 318, 20 km 100 / 12 / 6 100;
+  generation 30 / 90 / 361 ms average, 823 ms max (single thread inside the harness).
+- Tests: CORDIC accuracy, id round trip, same bytes for 1 vs 4 threads (and another seed →
+  another map), pinned hashes, exact 2/4-player heightmap symmetry, identical per-spawn
+  resource profiles for 2–8 players, land / amphibious + naval connectivity, lint-clean folder
+  that loads (`MapContext`), decodes (preview / masks / normal map) and round-trips, regenerate
+  only on matching hash, lobby GENERATE, harness fairness from files, seed sync over the handshake.
+- `RULES_VERSION` 16 and golden hashes unchanged (no sim change).
+- Leftovers: one biome (evergreen textures / props; desert, tundra, lava are data tables away);
+  no decals or wave generators; 3/5/6/7/8-player maps are symmetric up to grid sampling only; the
+  skirmish AI ignores the Expansion / Rally / Naval markers (written for FA and future AI work);
+  the multiplayer lobby has no own random-map row (generate in SKIRMISH, then host it); islands
+  maps lint with the expected "amphibious units only" warnings.
+
+### Phase 103 — Game modes (done)
+- Survival waves, king of the hill, assassination/supremacy/annihilation variants,
+  unit caps and share conditions as lobby options, all as data-driven mission rules.
+- Exit: each mode plays a full AI match headless with the expected win condition and
+  a verifying replay.
+- **Mode files** (`src/game_mode.rs`, `*.farust-mode`, line-based like missions, `#` comments):
+  `mode ID "NAME"`, `describe "TOOLTIP"`, `victory assassination|supremacy|annihilation|sandbox`;
+  king of the hill: `hill center|X,Z|MARKER radius R`, `hill_points P` (per second), `hill_target N`,
+  `time_limit m:ss`; survival: `players allied`, `wave_army "NAME" faction KEY`, `spawn edges` (or
+  `spawn X,Z|MARKER` lines), `per_player`, `wave m:ss TOKEN xN …` (tokens `tank scout artillery t2 t3
+  interceptor bomber gunship experimental` resolve against the wave army's faction with fallback
+  to a lower tier, or a literal blueprint id), `survive waves` and/or `survive m:ss`. Every bad line
+  is reported with its number; whole-file rules (a hill needs a target or a limit, waves need a
+  wave army and a survive rule, not hill + waves). Six built-ins compiled in from `data/modes/`
+  (assassination — the default — supremacy, annihilation, koth, survival, sandbox); mods ship more in
+  `modes/*.farust-mode` (Phase 88 packs, load order) and users in `<data>/farust/modes/`; an id
+  already taken is skipped with a warning. `farust modes` lists them, `farust mode-lint FILE|ID
+  [GAME_DIR] [--map ID]` checks syntax, the wave faction and every token against the catalog
+  (fallbacks are warnings), markers / hill / spawns on the map.
+- **Sim** (`RULES_VERSION` 18 → **19**): victory-only modes are just `GameOptions::victory` (nothing
+  installed). A rules mode installs a `ModeRuntime` (boxed in `Skirmish::mode`, stepped after the
+  mission each tick with script orders unrestricted; its digest — scores, holder, wave index,
+  spawned count, outcome — is mixed into the state hash only when present). KOTH: every second the
+  live non-air, non-structure, uncarried units inside the hill radius are counted per team; one
+  team alone scores `hill_points`; first to the target wins, at the time limit the best score wins
+  (tie = draw); assassination etc. still apply. Survival: the mode's setup step (once, when the
+  match is created — handshakes and replays store the result) puts every player on team 0 and
+  appends the wave army (its own team, start = first spawn point); install removes its Commander.
+  `spawn edges` = corners / edge midpoints inset 1/14, ≥ 35 % of the short side from every player
+  start (else the farthest), snapped to land reachable from army 0. Waves spawn in formation at
+  rotating spawn points and attack-move at the nearest player unit; idle wave units re-target every
+  5 s. Players win when every wave has spawned and died (or at the survive time); they lose when
+  all are defeated (the normal result: the wave army's team is the last standing). Scripted armies
+  skip the supremacy / annihilation check and get no AI decisions.
+- **Share conditions** (`GameOptions::share`, FA lobby option): `destroy` (default, the old rule),
+  `full-share` (units go to the strongest surviving ally — most units, then lowest id),
+  `until-death` (destroyed, and every unit the army gave to allies via `GiveUnits` dies too —
+  units remember their first donor), `to-killer` (given to the enemy that killed its Commander /
+  last unit that tick; destroyed when unknown). Transfers on defeat ignore the unit cap and keep
+  cargo / drones with their carrier. Mixed into the hash only when not `destroy`, so default games
+  hash exactly as before: `sim-run --ticks 10000` stays `35db8f2bd7a6faf2`, golden AI hashes
+  unchanged (no re-pin).
+- **Wire / replays**: `PROTOCOL_VERSION` 25 → **26** — the lockstep handshake carries the options
+  (victory, unit cap, share) and the rules-mode source (multiplayer used to always play default
+  options), the lobby state carries options + mode id / name (the source stays host-side until the
+  handshake). `farust host --mode M --victory V --unit-cap N --share S`. Replay **v8** (v7 on the
+  branch; Phase 96 took v7 for the build id, so the merge made this v8): share condition after the
+  unit cap, mode source after the build id, up to 16 armies (v1–v7 still read); rules 18 added to
+  the legacy build table (`src/legacy.rs`);
+  `ReplayRecorder::for_world` records options / mission / mode — the play auto-recorder and the
+  net desync dump used to drop the options.
+- **AI** (small, mode-gated): scripted armies are never focus enemies or enemy starts; KOTH armies
+  gather on the hill (so they contest it); in supremacy / annihilation and survival the target
+  choice also hunts — visible enemy units, and (supremacy / annihilation) every mass point the team
+  does not hold, swept points skipped for 5 min — which fixes armies bouncing forever on a razed
+  start while outlying extractors kept the loser alive. Survival armies have no base to attack and
+  defend / clear waves.
+- **Lobby / menu**: skirmish screen MODE cycler (all modes; sets the victory condition), UNIT CAP,
+  SHARE (own row, or beside the cap on small screens) with word-wrapped hover tooltips; the
+  multiplayer room has a host row MODE / CAP / SHARE (clients see the line + tooltip); CLI
+  `skirmish` / `play` `--mode` / `--share` (`ai-arena` takes victory-only modes). HUD: hill score /
+  holder / time or wave n/N, hostiles, next wave, hold timer under the clock; victory banner for every
+  teammate of the winner. New loc keys (`ui.mode`, `ui.unit_cap`, `ui.share`, `ui.unlimited`,
+  `share.*`, `tt.share.*`, `tt.unit_cap`, `mode.<id>.name/desc`, `mode.hud.*`) in all 11 tables
+  (machine-translated, marked).
+- **Exit met** (synthetic 512 × 512 map + the synthetic FA-like catalog, no game data; hard AIs;
+  every run records a replay, round-trips the v7 codec, re-simulates without AI to the same final
+  tick + hash with checkpoints, and replays on a 4-thread pool to the same result / tick / hash):
+  `phase103_exit_assassination` (army 1 wins at tick 8 993, the loser's Commander dead),
+  `…_supremacy` (army 1 at 14 905, nothing of the loser left), `…_annihilation` (army 1 at 14 905),
+  `…_king_of_the_hill` (2v2 on four corners, full share: team 1 wins by the hill 300 : 55 at tick
+  12 160 with the other team alive), `…_survival` (two allied AIs vs 10 per-player waves: all 80
+  wave units destroyed, players win at 10 763), `phase103_survival_overruns_an_idle_player` (a
+  data-only mod-style mode: 24 + 20 units overrun an idle Commander → the wave army wins). With FA
+  data (`phase103_exit_modes_on_fa_data`, SCMP_013, uef + aeon, seed 7): KOTH won by the hill
+  300 : 10 at tick 7 870, survival won by the players with every wave destroyed at 10 241; both
+  replays verify and 1t == 4t. CLI on SCMP_013 survival hard + hard, seeds 1–4 × two faction pairs:
+  players win 7 / 8.
+- Tests: built-in parse + lint, every-error-by-line, mod / user discovery with duplicates and broken
+  files, survival setups (allied, wave army, no Commander, token resolution, spawns away from bases),
+  all four share conditions with real combat, handshake + lobby state codecs and
+  `world_from_handshake`, default options / victory-only modes hash exactly like before.
+  `FA_PATH=/nonexistent cargo test --release` 724/724 (two runs in parallel), clippy
+  `-D warnings` and fmt clean; FA-data run of `phase103_exit_modes_on_fa_data` passes.
+- Leftovers: KOTH has one hill (no rotating / multiple hills) and the AI only gathers there (no
+  dedicated hold-vs-raid logic); survival waves are a fixed schedule (no endless mode, no
+  difficulty scaling beyond `per_player`), land spawns only check land reachability from army 0
+  and air waves spawn at the same points; `to-killer` without a known killer destroys; FA's "full
+  share" picks the highest-*rated* ally, farust the one with most units; ai-arena / mapgen-check /
+  ranked do not take rules modes; a client's tooltip for a mod mode it lacks shows only the name
+  (mode sources travel at START, not in the lobby); HUD glyph font draws CJK mode text only with an
+  installed FA table.
+
+### Phase 104 — Challenges & achievements (done)
+- Hand-made challenge scenarios (defend X minutes, eco race, micro tests) with
+  bronze/silver/gold, local achievements tracked from replays (verifiable, so they
+  can later map to Steam achievements).
+- Exit: 15 challenges, each with a scripted solution replay reaching gold; achievements
+  recomputed from replays match the live counters.
+- **Challenges are missions** (`missions/challenges/*.farust-mission`, the Phase 48 DSL, compiled
+  in; `src/challenge.rs`). Three new lines the sim never reads: `challenge ID CATEGORY`
+  (`defence eco build micro air reclaim naval experimental`), `score time|lost|kills|health|
+  structures|mass` and `medal bronze|silver|gold N` (`m:ss` for time; medals must get harder
+  bronze → gold, every missing / bad line is reported with its number). New read-only mission
+  conditions, usable by any mission: `income A mass|energy OP N` (per second), `stored A
+  mass|energy OP N`, `kills A OP N`, `lost A OP N`, `built A OP N` (co-op groups sum). A medal
+  needs a victory of the human army (the script's `win 0`); the score is a pure function of the
+  final world (`challenge::score`: seconds, units lost, kills, Commander health %, structures
+  standing, stored mass), so a replay re-simulates to the same medal (`challenge::verify_replay`).
+  Best medal / best score / attempts / wins per profile in `<data>/challenges/<profile>.ini`
+  (`FARUST_CHALLENGE_PROGRESS` override; tolerant INI, atomic write; profile = `player_name`).
+- **Scripted solutions** (`src/challenge_solutions.rs`): one deterministic controller per
+  challenge (`Solver::think(world, army) -> commands` every tick), not a recording — the replay
+  is produced from the script at run time, so it cannot go stale against the sim rules. Shared
+  parts: a build-order executor (extractors on the nearest free mass points, structures on the
+  nearest free site, factory production, upgrades, idle engineers assist) and a combat helper
+  (target priority, focus on the most damaged, kiting by range band, guard zones, closing in
+  before attacking). `farust challenge solve ID [--threads N] [--record OUT]` plays one;
+  `farust challenge suite [--threads N] [--record-dir DIR]` plays all 15, verifies each replay
+  (re-simulation → same win / score / medal; checkpoints + final hash) and, with `--threads`,
+  that an N-thread run is the same game (4.3 s for all 15 with `--threads 4`).
+- **The 15 challenges** (FA maps from the install; original text). Thresholds: gold sits just
+  above the scripted solution, bronze around what the built-in hard AI manages (`farust
+  challenge run ID --human-ai hard`), an idle player earns nothing:
+
+  | id | category | faction | map | score | bronze / silver / gold | solution | hard AI | idle |
+  |---|---|---|---|---|---|---|---|---|
+  | hold_the_ridge | defence (7 min) | UEF | SCMP_013 | units lost | ≤12 / ≤6 / ≤2 | **0 lost, gold** | ACU killed | ACU killed |
+  | last_light | defence (5 min) | Seraphim | SCMP_007 | units lost | ≤30 / ≤16 / ≤10 | **9 lost, gold** | 30, bronze | ACU killed |
+  | mass_rush | eco race (14 mass/s) | Aeon | SCMP_007 | time | 4:00 / 2:15 / 1:30 | **1:18, gold** | 3:52, bronze | fails |
+  | power_surge | eco race (200 energy/s) | Cybran | SCMP_013 | time | 3:00 / 2:00 / 1:35 | **1:25, gold** | 2:41, bronze | fails |
+  | tech_up | build order (T2 land factory) | UEF | SCMP_007 | time | 12:00 / 4:00 / 2:50 | **2:35, gold** | 11:16, bronze | fails |
+  | first_wave | build order (8 Mantis) | Cybran | SCMP_013 | time | 6:00 / 3:45 / 2:40 | **2:23, gold** | 5:14, bronze | fails |
+  | hit_and_run | micro: kiting | Aeon | SCMP_007 | units lost | ≤4 / ≤2 / 0 | **0 lost, gold** | all lost | all lost |
+  | priority_targets | micro: target priority | UEF | SCMP_007 | units lost | ≤8 / ≤5 / ≤3 | **3 lost, gold** | 5, silver | everything lost |
+  | overcharge | micro: Commander + Overcharge | Seraphim | SCMP_013 | Commander health | ≥30 / ≥70 / ≥95 % | **100 %, gold** | 98 %, gold | ACU killed |
+  | clear_skies | air defence | Aeon | SCMP_007 | units lost | ≤5 / ≤2 / 0 | **0 lost, gold** | 7, none | 6, none |
+  | strike_package | air strike around an AA belt | Seraphim | SCMP_007 | bombers lost | ≤3 / ≤1 / 0 | **0 lost, gold** | never attacks | fails |
+  | scrapyard | reclaim (4 PDs, no free mass points) | Cybran | SCMP_036 | time | 5:00 / 3:00 / 2:00 | **1:44, gold** | fails | fails |
+  | broadside | naval | UEF | X1MP_004 | ships lost | ≤3 / ≤1 / 0 | **0 lost, gold** | all lost | all lost |
+  | spider_walk | experimental: Monkeylord raid | Cybran | SCMP_007 | time | 4:00 / 2:30 / 1:50 | **1:36, gold** | 2:52, bronze | fails |
+  | colossus | experimental: GC + repairing engineers | Aeon | SCMP_013 | time | 4:00 / 2:40 / 2:00 | **1:46, gold** | 2:53, bronze | fails |
+
+  Design notes from tuning: a Commander-vs-Commander duel was dropped — FA's Commander death
+  explosion (45 000 damage within 30 m) kills the winner of any Overcharge-range duel, so it
+  became the Overcharge defence; `structures standing` was replaced by `units lost` for the
+  defence / air challenges because the AI "scored" by building more structures.
+- **Achievements** (`src/achievements.rs`, list in `data/achievements/achievements.farust-ach`,
+  compiled in): 37 definitions — 8 challenge, 6 campaign, 7 skirmish, 5 multiplayer, 11 lifetime
+  statistics. Line format `achievement ID "NAME" "DESC" [kind K,..] [if STAT OP N [and ..]]
+  sum STAT|best STAT|games|distinct key|map|faction >= N` (errors by line; unknown statistic /
+  kind / field refused; ids unique). Each id maps 1:1 to a Steam achievement API name
+  `ACH_<ID>` (`farust achievements ids`).
+  - `Tracker` watches one game from one army: the world at tick 0 and after every step, plus every
+    applied command. Its `GameFacts`: finished / won / defeat / draw, seconds, built, lost, kills,
+    damage, experimentals and tech-3 units fielded (distinct ids), peak mass / energy income,
+    peak unit count, enemy Commanders destroyed, own Commander alive, commands, Overcharges,
+    challenge medal, campaign difficulty, enemies, allies; key = challenge id / operation title /
+    map id, plus map and faction.
+  - `Ledger` — per-profile `<data>/achievements/<profile>.ledger` (`FARUST_ACHIEVEMENTS`
+    override), one line per counted game keyed by the replay's SHA-256 prefix, so a game never
+    counts twice. Progress = every definition evaluated over the ledger.
+  - **Recompute** (`achievements::facts_from_replay`, `farust achievements recompute REPLAY...
+    [--army N] [--threads N] [--compare]` / `record`): re-simulates the replay through
+    `Replay::resimulate` (the old `verify` plus an observer hook), so every checkpoint and the
+    final hash must match — a tampered replay is rejected; other sim rules are refused with the
+    Phase 96 legacy message (`farust legacy …` plays them, but old builds have no achievement
+    code, so they are not counted); a replay without a perspective needs `--army`.
+  - **Replay header v9** (rules unchanged): session kind (skirmish / multiplayer / campaign /
+    challenge; v1–v8 read as unknown, missions are still recognised) and the recording player's
+    army. The play session writes both into its automatic replay; multiplayer = a lockstep match.
+- **Live play** (`src/play.rs`, `src/savegame.rs`, `src/net.rs`): the session's tracker observes
+  every single-player and lockstep step; at the end of the match (or when it is left) the game is
+  counted once — facts into the ledger, new unlocks as HUD toasts ("ACHIEVEMENT UNLOCKED", top
+  centre, 8 s fade), a challenge's result into the profile's best medals. Loaded saves and
+  mid-game joins have no live tracker and are evaluated from their replay. HUD medal tracker
+  under the objective list: challenge, current score, each medal's threshold with ON TRACK /
+  MISSED (lower-is-better) or REACHED, EARNED at the end.
+- **Menu** (`src/menu/challenge_screens.rs`): main menu CHALLENGES (between TUTORIAL and
+  MULTIPLAYER; ten entries now at a 44 px pitch so they still fit 1280×720) → list of the 15 with
+  the best medal per row, detail panel (category · faction · map · score, task, the three
+  thresholds with earned medals, best result) with PLAY and WATCH SOLUTION (runs the scripted
+  solution headless and opens its replay); after a challenge match the result screen (victory /
+  defeat / abandoned, score, the medal, NEW PERSONAL BEST, thresholds met, previous best,
+  achievements unlocked, RETRY); ACHIEVEMENTS (all 37 with name, description, progress bar,
+  value / target, unlocked highlighted). `farust menu --screen challenges|challenge-result|
+  achievements --snapshot`. 49 new loc keys (`ui.challenges`, `ui.achievements`, `chal.*`,
+  `ach.unlocked*`) in all 11 tables (machine-translated, marked).
+- **CLI**: `farust challenge list|show ID|run ID [--human-ai D]|solve ID|suite|verify REPLAY|probe
+  MAP X,Z R` (`probe`: mass / hydro / reclaim / pathability around a point, for authoring;
+  `FARUST_CHALLENGE_TRACE=N` prints every unit every N ticks of a run), `farust achievements
+  list|recompute|record|ids`.
+- **Determinism / versions**: no `RULES_VERSION` (22) or `PROTOCOL_VERSION` (27) bump — the new
+  conditions only exist in missions that use them, the challenge lines are never read by the
+  sim, tracking is read-only; `farust sim-run --ticks 10000 --hash` still `35db8f2bd7a6faf2`.
+  Replay header 8 → 9 (session kind + perspective; older headers still read).
+- **Exit met.** `phase104_exit_every_solution_reaches_gold` (FA data; skips with a message
+  without an install): all 15 solutions win gold; each replay survives its codec and re-verifies
+  to the same score and medal; the live tracker's facts equal the facts recomputed from the
+  replay on 4 sim threads; a 4-thread run reproduces the 1-thread tick + hash; the ledger
+  unlocks "Perfectionist". `phase104_exit_achievements_recomputed_from_replays_match_live_counters`
+  (synthetic map + catalog, no FA install needed): a 1v1 skirmish, a 2v2 tagged multiplayer, a
+  challenge and a hard-difficulty mission played live with hard AIs; the ledger recomputed from
+  the replays (through the file codec) equals the live ledger game by game and in every
+  achievement's progress, on 1 and 4 threads, and a live 4-thread run gives the same hashes and
+  facts. `tampered_and_other_rules_replays_are_refused` (dropped command, forged final hash,
+  rules v21, missing perspective). Plus DSL / medal / progress / ledger / definition-file / replay
+  v9 codec tests and a menu flow + layout test (`challenge_and_achievement_screens_flow_and_lay_out`;
+  the three screens also go through the existing 4-resolution × 6-scale layout check and the
+  classic-theme pass). CLI: `farust challenge suite --threads 4` → "15 of 15 solutions reach
+  gold (verified replays)"; `farust achievements recompute <15 suite replays> --threads 4
+  --compare` → 15 games, 12 unlocked, 0 mismatches. `FA_PATH=/nonexistent cargo test --release --locked` 813/813
+  (1 ignored, as before) and with the FA install 813/813; clippy `-D warnings` (also
+  `--features steam`) and fmt clean; a tampered replay → `rejected: replay final mismatch`.
+- **Limits / caveats**: thresholds were calibrated against these solutions and the hard AI, not
+  against human players; in `overcharge` the hard AI also reaches gold. `experimentals` counts
+  experimentals *fielded* — a challenge that starts with one counts (Experimental Science
+  unlocks from Spider Walk). Local files are not anti-cheat: the ledger and progress files can
+  be edited; only `recompute` re-derives them from verified replays. Achievement names and
+  descriptions are English only (`ach.<id>.name/desc` keys are looked up but not in the tables
+  yet). No Steam stats/achievements call: Phase 86's `steam` feature has no stats interface, so
+  nothing is sent (the `ACH_*` names are ready). Toasts fade only while frames are drawn. Mods
+  cannot add challenges yet (a custom mission with a `challenge` line plays as a normal
+  mission). Live multiplayer achievements are covered by the same tracker but were not tested
+  over a real two-machine match.
+
+### Phase 105 — AI coach & post-game analysis (done)
+- Post-match report: eco curves vs a reference, idle factories/engineers, unspent
+  resources, army trades, with timestamps that jump into the replay.
+- Exit: on 20 recorded games the report flags injected mistakes (idle factory 2 min,
+  mass overflow 1 min) with their correct timestamps.
+- **Analyzer** (`src/coach.rs`, `coach::analyze_replay`): a pure function of the replay. It
+  re-simulates through `Replay::resimulate` (the Phase 104 observer hook), so every checkpoint
+  and the final hash must match — a tampered replay is rejected; other sim rules get the Phase 96
+  legacy message (archived builds have no coach). The observer only reads the world after each
+  step: no sim change, rules 23 / protocol 28 unchanged, `sim-run --ticks 10000 --hash` still
+  `35db8f2bd7a6faf2`. All report numbers are integers in BTree order; 1 thread and 4 threads give
+  the same `CoachReport` and byte-identical JSON (tested, also on a Verdant Bloom game).
+- **Reference** (named in the UI header, the chart legend and the CLI): the built-in **hard AI
+  replaying the same game setup** — same map, start spots, factions, seed, options and mods
+  from the replay header, every army driven by `ScriptedAi` at Hard (for a mission replay: the
+  mission's own AI armies at hard) — simulated for the replay's length, capped at 60 min
+  (`reference_max_ticks`). The player's curves and timings are compared with the reference army
+  in the same slot. It is a benchmark of "what the hard AI does from this start", not an optimal
+  build; when the player *is* the hard AI (AI-vs-AI replays) it matches 100 %. `--no-reference`
+  skips it.
+- **Report per player**: mass / energy income, spend, storage and army value every 5 s, plus
+  the reference curve; totals (collected / spent / wasted, the score screen's
+  `stats::spent_and_waste` formula), average income vs reference, APM; idle factory and idle
+  engineer intervals (unit, position, estimated mass of unused build power); mass / energy
+  overflow, unspent-mass float, mass / energy stall intervals; army trades per engagement
+  (deaths clustered within 80 m and 15 s, mass lost / killed, efficiency, verdict); milestones
+  (first extractor, generator, factory, air / naval factory, first T2 / T3 unit and factory,
+  first experimental) for player and reference; the first 16 structures / T2+ units built; and
+  the **findings**: every interval above its threshold becomes a finding with severity, time
+  range, map position, plain-language text and a tip, ranked by severity then estimated mass
+  impact — the first three are the "top leaks".
+- **Thresholds** (`data/coach/thresholds.ini`, compiled in, documented inline, `--thresholds
+  FILE` override; unknown keys / bad numbers / duplicates rejected with line numbers):
+
+  | finding | condition (per tick) | minimum | high severity |
+  |---|---|---|---|
+  | idle factory | no build, empty queue, no upgrade order (or paused while the army is not stalling); not at unit cap | 60 s, ≥ 85 % of the span idle, 1 s gaps | ≥ 100 s |
+  | idle engineer | no orders, not building, not a drone | 45 s | (medium at ≥ 100 s) |
+  | mass overflow | mass wasted at full storage | 35 s and ≥ 150 mass; 2 s gaps bridged while storage ≥ 95 % | ≥ 55 s or ≥ 400 mass |
+  | energy overflow | energy wasted at full storage | 120 s and ≥ 40 000 energy | — (low / medium) |
+  | unspent mass | storage ≥ 80 % and ≥ 1000 mass, spending ≤ 70 % of income | 60 s | — |
+  | mass stall | storage ≤ 2 %, build demand ≥ 140 % of income | 45 s, 2 s gaps | — (medium at ≥ 90 s) |
+  | energy stall | storage ≤ 5 %, demand ≥ 110 % of income or a shield / enhancement power-stalled | 15 s, 2 s gaps | ≥ 30 s |
+  | bad trade | engagement with ≥ 600 mass lost, ≥ 350 more lost than killed, efficiency ≤ 65 % | — | deficit ≥ 1200 |
+  | eco behind | after 3:00, income < 65 % of the reference while the reference makes ≥ 6 mass/s | 2 min | ≤ 50 % and ≥ 800 mass short |
+
+- **UI** (`src/menu/analysis_screen.rs`): MATCH ANALYSIS screen — player tabs; ECONOMY VS
+  REFERENCE chart with six series (mass / energy income and spend, mass stored, army value),
+  the player line, the dashed reference line and the finding intervals shaded by severity;
+  TIMINGS & BUILD / ARMY TRADES / SUMMARY tabs; KEY FINDINGS & LEAKS list (paged). Clicking a
+  finding, milestone, build step or engagement opens the replay **at that tick** (the existing
+  replay seek, `PlaySession::seek_and_focus`) with the camera on the finding's position and the
+  findings added as timeline bookmarks; WATCH REPLAY opens it from the start. Reached from the
+  score screen's new ANALYSIS button (match → menu `PlayExit::ToAnalysis`; the five score
+  buttons got shorter labels, "CONTINUE WATCHING" is now "CONTINUE") and from the Replay
+  Vault's ANALYSIS button (disabled for legacy-rules replays). Analysis runs on a worker
+  thread; the menu stays responsive. Standalone `farust play` has no menu, so there ANALYSIS
+  saves the replay and shows / prints the `farust coach FILE` command instead of quitting.
+  `farust menu --screen analysis --replay FILE --snapshot OUT.png` renders it headless. The
+  chart copies the caster graph's look (grid, peak labels, minute ticks); the caster's own
+  `draw_graph_panel` reads a live `PlaySession` on the HUD canvas, so the menu canvas got a
+  `line` primitive (same quad as `hud::push_line`) instead. All UI text and finding texts go
+  through loc (87 new keys, 11 tables; non-English entries are machine-translated).
+- **CLI**: `farust coach REPLAY [GAME_DIR] [--player N] [--threads N] [--no-reference]
+  [--thresholds FILE] [--json]` (text report: summary, top leaks with tips, all findings,
+  timings vs reference, engagements; `--json` = schema `farust-coach-1`, every curve and
+  interval). 0.2 s for a 2.5-min challenge replay, 2.7 s for a 14-min hard-AI game with the reference.
+  `farust coach suite [GAME_DIR] [--synthetic] [--threads N] [--json]` runs the exit check and
+  fails (exit 1) unless everything passes.
+- **Exit harness** (`src/coach/suite.rs`): 20 games generated at test time (no binary replays
+  committed), hard AI vs hard AI, 5 FA maps (SCMP_007 / 012 / 013 / 016 / 019), all four FA
+  factions, target army 0 or 1, 7 idle-factory games, 7 mass-overflow games, 6 games with both.
+  Mistakes are injected by recording extra commands and filtering the AI's commands for the
+  target army: *idle factory* = `Stop` + repeat off on its oldest factory and no new orders for
+  2:00; *mass overflow* = pause every factory / builder ~40 s ahead so storage fills, then
+  block spending for 1:00 of actual overflow and release. Ground truth is measured in the
+  recording sim (the tick the Stop was issued / the first and last tick mass was wasted), the
+  replay is round-tripped through the binary codec and analysed without the reference (faster;
+  the reference is covered by unit tests). Each game is also recorded **unmodified** (same
+  seed) as a control. Pass = the matching finding (same unit for idle factories) within
+  **±5 s** at both ends, and zero idle-factory / mass-overflow findings in the controls, for
+  the other army in both games, or outside the injection windows in the injected game.
+  FA result (`farust coach suite --threads 4`, 62 s):
+
+  | # | map | faction | army | mistake | injected | detected | Δ start / end |
+  |---|---|---|---|---|---|---|---|
+  | 1 | SCMP_012 | UEF | 0 | idle factory | 2:00–4:00 | 2:00–4:01 | 0.0 / 1.0 s |
+  | 2 | SCMP_013 | Aeon | 1 | idle factory | 2:30–4:30 | 2:29–4:31 | 0.5 / 1.7 s |
+  | 3 | SCMP_016 | Aeon | 0 | idle factory | 3:00–5:00 | 2:59–5:00 | 0.6 / 0.0 s |
+  | 4 | SCMP_007 | UEF | 1 | idle factory | 3:30–5:30 | 3:30–5:30 | 0.0 / 0.7 s |
+  | 5 | SCMP_019 | UEF | 0 | idle factory | 4:00–6:00 | 4:00–6:01 | 0.0 / 1.0 s |
+  | 6 | SCMP_012 | Seraphim | 1 | idle factory | 3:00–5:00 | 3:00–5:00 | 0.0 / 0.7 s |
+  | 7 | SCMP_007 | Aeon | 0 | idle factory | 4:30–6:30 | 4:30–6:31 | 0.0 / 1.0 s |
+  | 8 | SCMP_013 | Seraphim | 0 | mass overflow | 4:21–5:21 | 4:21–5:21 | 0.0 / 0.1 s |
+  | 9 | SCMP_016 | Seraphim | 1 | mass overflow | 3:58–4:58 | 3:58–4:58 | 0.0 / 0.1 s |
+  | 10 | SCMP_007 | Cybran | 0 | mass overflow | 4:48–5:48 | 4:48–5:48 | 0.0 / 0.1 s |
+  | 11 | SCMP_019 | Cybran | 1 | mass overflow | 6:05–7:05 | 6:05–7:05 | 0.0 / 0.1 s |
+  | 12 | SCMP_012 | Seraphim | 0 | mass overflow | 4:58–5:58 | 4:58–5:58 | 0.0 / 0.1 s |
+  | 13 | SCMP_013 | Cybran | 1 | mass overflow | 5:33–6:33 | 5:33–6:33 | 0.0 / 0.1 s |
+  | 14 | SCMP_019 | Cybran | 0 | mass overflow | 6:15–7:15 | 6:15–7:15 | 0.0 / 0.1 s |
+  | 15 | SCMP_012 | Aeon | 0 | idle factory + overflow | 2:00–4:00, 6:20–7:20 | 1:59–4:00, 6:20–7:20 | ≤ 0.2 / 0.1 s |
+  | 16 | SCMP_013 | UEF | 1 | overflow + idle factory | 3:45–4:45, 5:30–7:30 | 3:45–4:45, 5:30–7:30 | 0.0 / ≤ 0.7 s |
+  | 17 | SCMP_016 | UEF | 0 | idle factory + overflow | 2:30–4:30, 6:51–7:51 | 2:30–4:31, 6:51–7:52 | 0.0 / ≤ 1.0 s |
+  | 18 | SCMP_007 | Seraphim | 1 | overflow + idle factory | 4:52–5:52, 6:00–8:00 | 4:52–5:52, 6:00–8:00 | 0.0 / ≤ 0.7 s |
+  | 19 | SCMP_019 | Aeon | 0 | idle factory + overflow | 3:00–5:00, 6:47–7:47 | 3:00–5:01, 6:47–7:49 | 0.0 / ≤ 1.5 s |
+  | 20 | SCMP_007 | Cybran | 1 | overflow + idle factory | 4:20–5:20, 6:00–8:00 | 4:20–5:20, 6:00–8:00 | 0.0 / ≤ 0.7 s |
+
+  **26 / 26 injected mistakes detected**, worst error 0.6 s at the start and 1.7 s at the end
+  (tolerance 5 s). False positives: **0** idle-factory / mass-overflow findings in the 20 control
+  games, 0 for the untouched army, 0 stray ones in the injected games. Other findings in the
+  control games (target army): 43 mass stalls, 58 energy stalls, 7 bad trades (108 in 20 games) — real hard-AI behaviour (it stalls power
+  while teching), not injected, reported so the noise level is visible. The synthetic version
+  (`--synthetic`, two synthetic factions on four generated maps, no FA install; runs in
+  `FA_PATH=/nonexistent cargo test`) also detects 26 / 26 (≤ 0.0 / 1.0 s, 0 false positives;
+  20 mass + 20 energy stalls in its controls), 11 s.
+- **Tests** (`src/coach/tests.rs`, menu tests): thresholds parsing; 1 vs 4 threads identical
+  report + JSON; tampered checkpoint / final hash and legacy rules refused; both 20-game suites
+  (the FA one skips with a message without an install); idle engineer detected at the right
+  time; a scripted lopsided attack clustered into engagements, flagged as a bad trade for the
+  attacker and favourable for the defender (synthetic thresholds via the override); a Verdant
+  Bloom vs UEF game (FA install + content pack, otherwise skipped) with an injected idle
+  factory found and 1 vs 4 threads identical; Analysis screen in every menu snapshot / classic
+  theme / scale sweep; Replays → ANALYSIS → tabs → finding click emits `StartReplayAt` and the
+  replay seek lands on exactly that tick → BACK; score screen ANALYSIS button hit-test.
+- **Limits / caveats**: the injected mistakes come from filtering a scripted AI, not from human
+  play, and the overflow ground truth uses the same waste formula as the detector, so that
+  check validates the interval logic (start, end, gaps, thresholds), not the waste formula
+  itself. Thresholds were set by hand on hard-AI games, not tuned on human replays; energy
+  stalls are frequent for the hard AI and can crowd the top-3 list. The estimated mass of an
+  idle factory / engineer is a rough build-power conversion. Engagement clustering follows a
+  moving centroid, so a long base siege can become one large engagement. The reference is the
+  hard AI, which is weak at some things (e.g. it rarely overflows, it stalls power), and only
+  covers 60 min. Advice is generic — no faction-specific tips, and content factions (Bloom)
+  get the same generic analysis (they work, they are not specialised). The CLI's text labels
+  are English; the findings are localized. Non-English strings are machine-translated.
+
+### Arc T — Community (106–110)
+
+### Phase 106 — Friends, parties & presence (planned)
+- Rendezvous friends list (names only, opt-in), party queue for 2v2, presence
+  (in menu / in lobby / watching), invites without codes.
+- Exit: 3 clients befriend, form a party, queue as a pair and are matched together.
+
+### Phase 107 — Broadcast browser & casting II (planned)
+- List of live broadcasts on the rendezvous, watch from the menu, host-migration
+  handoff of the broadcast upload, broadcast from any peer, minimum delay policy
+  (73 leftovers); caster overlay presets.
+- Exit: after a host migration the broadcast continues and 20 watchers keep matching
+  hashes; menu lists and opens a running broadcast.
+
+### Phase 108 — Tournaments (planned)
+- Brackets (single/double elimination, Swiss), check-in, auto-created lobbies with
+  fixed settings, results from confirmed final hashes, casting integration.
+- Exit: an 8-player headless bracket runs to a champion with every result confirmed.
+
+### Phase 109 — Clips & video export (planned)
+- Deterministic replay rendering to video (offline, fixed frame rate, audio mix),
+  highlight detection (big fights, experimental deaths), shareable clip links in the vault.
+- Exit: a 60 s clip renders bit-identically twice to the same frames; the highlight
+  finder hits ≥ 4 of 5 hand-marked fights in a test replay.
+
+### Phase 110 — Moderation & safety (planned)
+- Report flow, chat filters (opt-in), rate limits, per-account blocks, admin tools on
+  the rendezvous, a written code of conduct and privacy notice.
+- Exit: abuse scenarios (chat spam, lobby flood, fake results) are each stopped by a
+  test; privacy notice lists every stored field.
+
+### Arc U — Reach (111–115)
+
+### Phase 111 — Controller & handheld (planned)
+- Full gamepad scheme (radial build menu, cursor snap, group cycling), Steam Deck /
+  handheld layout at 1280×800, on-screen keyboard for chat.
+- Exit: tutorial and a full skirmish vs easy AI completed with a gamepad only.
+
+### Phase 112 — Distribution channels (planned)
+- Flathub submission, AUR/Homebrew/winget/Scoop manifests generated by the release
+  workflow, signed macOS build, Windows code signing (once certificates exist).
+- Exit: install from at least three channels on clean VMs launches and finds the game.
+
+### Phase 113 — Dedicated servers & self-hosting (planned)
+- Container image for rendezvous + relay, config docs, metrics endpoint, horizontal
+  relay scaling, community-server list in the client.
+- Exit: `docker compose up` gives a working rendezvous; 50 concurrent headless matches
+  on one relay with < 5 ms added latency p95.
+
+### Phase 114 — Platform proof (planned; closes 63)
+- Close Phase 63 with CI artifacts: Linux/Windows/macOS lockstep on one hash, ARM64
+  Linux, Wayland/X11 matrix, HiDPI and multi-monitor checks.
+- Exit: the Phase 63 exit plus an ARM64 Linux client in the same match.
+
+### Phase 115 — Localization of farust strings (planned)
+- All engine-owned strings (menus, campaign shell, errors) in translatable files, with
+  community translation workflow and RTL-safe text layout checks.
+- Exit: the menu and HUD in 3 non-English languages with 100 % engine-string coverage.
+
+### Arc V — Sustain (116–121)
+
+### Phase 116 — Modding SDK & docs site (planned)
+- Generated reference for the mission DSL, blueprint extensions and mod manifest; an
+  example-mods repo; a static docs site built in CI.
+- Exit: a new modder follows the guide to publish an ability mod (Phase 89) without
+  reading engine code (dry-run by a fresh agent following only the docs).
+
+### Phase 117 — Opt-in telemetry & perf dashboards (planned)
+- Strictly opt-in, anonymous perf/crash summaries (frame-time percentiles, GPU model,
+  crash signatures), a public dashboard, data retention policy.
+- Exit: off by default; when on, one session uploads only the fields in the published
+  schema (test asserts the payload), dashboard shows it.
+
+### Phase 118 — Balance patch pipeline (planned)
+- Balance changes as versioned rules data with changelog, A/B ladder seasons, the
+  Phase 79 tuner and Phase 97 harness gating each patch.
+- Exit: a sample balance patch goes from data change → harness → tuner check →
+  release notes automatically.
+
+### Phase 119 — Contributor experience (planned)
+- `CONTRIBUTING.md`, architecture overview, good-first-issue labels, faster CI
+  (cache, split test shards), golden-hash re-baseline helper.
+- Exit: CI wall time ≤ 15 min; a fresh checkout builds and passes tests by following
+  the guide only.
+
+### Phase 120 — Performance budget gates II (planned)
+- Frame-time and memory budgets per scene in CI (render + sim + load time), regression
+  bisect bot on failures, cold start ≤ 5 s to menu.
+- Exit: CI fails on a > 10 % frame-time or > 15 % memory regression in the bench scenes;
+  cold start to menu ≤ 5 s on the reference machine.
+
+### Phase 121 — 1.x launch readiness review (planned)
+- End-to-end audit: install → tutorial → campaign → ranked → replay → mod, with a
+  bug bash, accessibility review, and a release-candidate freeze.
+- Exit: zero open "blocker" issues; the full journey passes as a scripted smoke test on
+  all three platforms.
+
+## Roadmap — Phases 122–130: new factions (planned)
+
+Full design (mechanics, rosters, balance bands): `docs/FACTIONS.md`; art: `docs/ART_STYLE.md`.
+
+Goal: original factions next to UEF / Aeon / Cybran / Seraphim, each with its own
+economy twist and play pattern, playable against and with the FA factions. FA data
+stays read from the user's install; new-faction art, audio and text are original
+content under a licence we can ship (no assets copied or traced from FA or other
+games). Sim phases bump `RULES_VERSION`; FA-only matches keep their golden hashes.
+
+### Arc W — Faction framework & content pipeline (122–123)
+
+### Phase 122 — Faction framework (done)
+- A faction becomes data: roster, build trees per factory/engineer tier, ACU and
+  enhancement set, faction mechanic hooks (economy, construction, movement rules),
+  UI theme, announcer/voice set, AI build-order tables. The four FA factions move
+  onto it unchanged; mods can declare a faction (Phase 89 abilities as building blocks).
+- Exit: all FA goldens unchanged after the move; a test mod adds a fifth faction made of
+  re-skinned FA units purely as data and it plays a full AI-vs-AI skirmish.
+- `src/faction.rs`: `FactionDef` parsed from `FactionBlueprint { .. }` files (engine blueprint
+  syntax): stable `Key`, `Name`, blueprint `Category`, wire id, content hash (FNV of the file, plus
+  the mod's uid and content hash), roster slots, `Reskin` rules / `Units` picks / `Names`,
+  `Mechanics`, `Theme`, `Voice`, `Effects`, `Ai` opening tables, optional `Base` FA faction to
+  inherit unset parts from. File format: `docs/FACTIONS.md` "Faction definition files".
+  - FA factions: `data/factions/{uef,cybran,aeon,seraphim}.bp`, compiled in (`include_str!`).
+    They replace `FACTION_TABLE` / `EXTENDED_FACTIONS` / `PHASE18_EXTRAS` (skirmish.rs), the Phase
+    19 opening constants (ai_build.rs) and the HUD theme colours (`scene::faction_theme`); a test
+    pins the data to the old tables (ids, roles, load order, extras, openings, colours).
+  - Registry (`faction::registry(mods)`): FA four with wire ids 0..4 for ever (UEF, Cybran, Aeon,
+    Seraphim — the replay / handshake army faction index), then mod factions in mod order; keys
+    unique. Mods carry factions in `factions/**/*.bp` (only `FactionBlueprint` files are read
+    there, so content packages' `factions/<f>/units/` stay out) or anywhere under `units/`;
+    they are part of the mod's file list, so the mod hash, streaming and conflict checks cover
+    them.
+  - Catalog: `Catalog::load_with_mods` → `from_roots_with_mods` (blueprint mods → faction
+    re-skins → `from_roots_with_factions(defs)`); each def's `RosterSlots::load_plan` loads
+    exactly what the old tables loaded (same roles; core slots required). `Faction` gains
+    `category` and `def` (theme / voice / mechanics / content hash accessors). The Phase 24 roster
+    assigns blueprints to the first registry category they carry (`BpInfo::with_faction_cats`;
+    FA order first, so FA indices are unchanged) and its playable sets follow catalog faction
+    order; factions sharing a category share its set. `Catalog::art_source` maps re-skinned ids
+    to their source unit (`art_id`), used by transport attach-point meshes and `UnitMeshCache`.
+  - Re-skins (`apply_reskins`): clones source blueprints under new ids; in every string token the
+    source faction category becomes the faction's `Category` and sibling ids become their new
+    ids (BuildableCategory, UpgradesTo, enhancement BuildableCategoryAdds), so the derived build
+    trees per factory / engineer tier come out as the source faction's; `Units` picks win over
+    the prefix rename (an Aeon ACU as `VNL0001`), with an enhancement whitelist (`XRemove` kept
+    with `X`); name overrides set `Description` / `General.UnitName`; clashing ids are refused.
+  - Mechanic hooks (`Mechanics`): `EconomyRule`, `ConstructionRule`, `MovementRule`, each
+    `Standard` (FA, the default) or `Scaled { pct }`; the catalog applies non-standard variants to
+    the faction's own unit types (production, build rate, surface speed), and `Command::Build`
+    asks `ConstructionRule::allows_site` (true for every current variant: site rules such as root
+    reach arrive with Phase 124 as new variants).
+  - AI: `ai_build::opening_for(faction)` reads the definition's tables (FA keys / hand-made test
+    factions fall back to the built-in data, unknown keys to UEF's as before); the two call sites
+    in `skirmish_ai.rs` changed by one line each. Unit picks already went through the `Faction`
+    slots and the derived roster.
+  - Presentation: `ClassicPalette::for_faction` (HUD) recolours the base FA palette with a mod
+    faction's `Theme` (FA palettes unchanged); the announcer / voice set follows `Voice`
+    (`audio_play`); `scene::faction_theme` reads the data.
+  - Lobbies: the skirmish lobby's faction cycler and `faction_label`, the net lobby's slot
+    factions (`net_lobby::faction_keys`) and `vault::sim_faction_label` list the FA four in lobby
+    order, then the enabled mods' factions; `--factions` accepts any registry key. The persisted
+    default faction and ranked (incl. `random`) stay FA-only.
+  - Handshake: protocol v25 appends a faction table (wire id, key, content hash) for every non-FA
+    faction in the setups (`Handshake::with_factions`, net lobby), checked by
+    `net::world_from_handshake` after mod sync (`faction mismatch: ...` names both sides). Replays
+    and saves are unchanged: their mod identities (content hashes) pin the registry.
+  - `farust factions [GAME_DIR] [--mod DIR]` lists the registry with roster sizes and ACUs.
+- RULES_VERSION stays 16 (no sim rule changed: the scaled hooks are catalog data, the build hook
+  allows every FA site); PROTOCOL_VERSION 24 → 25.
+- Exit met:
+  - FA goldens unchanged: `sim-run --ticks 10000` = 35db8f2bd7a6faf2, `golden_hashes_pin_cross_
+    platform_determinism` and the full suite with and without FA data pass; against a build of
+    235c553 on real FA data, hard-AI skirmishes are bit-identical (`skirmish --ai hard,hard`, to
+    victory: SCMP_007 uef/seraphim 15 089 ticks #3b07b44b10a3548a, SCMP_015 cybran/aeon 18 112
+    #97b1ddcdae549771, SCMP_002 aeon/uef 15 389 #321946aeb1a4869a, SCMP_009 seraphim/cybran 16 602
+    #2316d6c470966389; plus 6 000-tick runs), and `roster --json` / `roster --verify` match.
+  - Test mod "Vanguard Compact" (`faction_tests.rs`, data only): UEF tree re-skinned to `VN` /
+    `VX` / `VD` ids under category `VANGUARD`, the Aeon ACU as commander with two enhancements,
+    own colours, Cybran announcer, Economy (energy 110 %) and Construction (build rate 110 %)
+    hook variants. It shows up as the fifth lobby faction (wire id 4); its derived build tree is
+    its own (the re-skinned ACU builds `VNB0101`, not `UEB0101`).
+  - `phase122_exit_fifth_faction_plays_ai_vs_ai_synthetic` (always runs): synthetic FA
+    blueprints for the four factions + the mod; hard-AI Vanguard vs easy-AI Cybran on a 512 m
+    synthetic map ends in Victory(0) at tick 9 163, identical on 1 and 4 threads (hard vs hard
+    on the T1-only synthetic roster stalemates for 60 000 ticks, hence the easy opponent).
+  - `phase122_exit_fifth_faction_plays_ai_vs_ai_fa_data` (FA data): the real UEF tree
+    re-skinned (95 playable units, like UEF) with the real Aeon ACU, hard AI vs hard-AI Cybran
+    on SCMP_013 plays to Victory(1) at tick 8 121 (#70bb26103add96c9), 1 thread == 4 threads.
+    `farust skirmish SCMP_013 --mod DIR --factions vanguard,cybran --ai hard,hard` shows the
+    Vanguard AI out-expanding (8 mex / 21 pgen / 7 factories, T2 units by 15:00).
+  - Tests also cover parse errors (duplicate key, missing slots / category, unknown `Base`,
+    slot, rule, opening step, voice set), re-skin details (categories, build lists, names,
+    enhancement whitelist, id clash), the wire table codec and mismatch errors, and that FA
+    factions in a catalog with a mod faction are unchanged.
+- Leftovers: only meshes follow `art_id`; per-unit sounds (weapon / construct cues), weapon-effect
+  style, strategic icons and animation rigs of re-skinned units are still looked up by the new
+  id (they fall back to defaults) — Phase 128 presentation work; `Effects` is parsed but the VFX
+  path still derives style from id prefixes. Mod factions' names are not localized; the faction
+  select screen / lore is Phase 128. The settings' default faction and ranked queues stay FA-only.
+  Mechanic hooks are scaling variants only (catalog transforms); sim-layer rules (root network,
+  biomass, fields) are Phases 124–126 and will bump RULES_VERSION. The content package's own
+  units (`factions/bloom/units/*.bp`, Phase 123) are not loaded as a faction yet (Phase 124
+  declares the Bloom faction file and loads its units). The net lobby's faction list is the local
+  enabled mods (peers see a mod faction after mod sync); the handshake table is the hard check.
+
+### Phase 123 — Original asset pipeline (done)
+- glTF 2.0 → engine meshes/skeletons/animations, PNG/KTX2 → engine textures with team
+  colour masks, LOD generation (Phase 77 chain), sound import; an art style guide
+  (silhouette readability at strategic zoom, faction colour language, strategic icons);
+  assets in a separate `farust-content` repo/package with its own licence (CC-BY-SA or
+  CC0), downloaded like a mod.
+- Exit: a sample unit authored in Blender goes through the pipeline and renders with LODs,
+  team colour, animation and icon; package verified by hash on install.
+- glTF reader (`src/gltf.rs`, no new crate: the engine's JSON reader + own accessor code):
+  `.gltf` (external `.bin` next to it or base64 `data:` URIs) and `.glb`; every accessor
+  component type incl. normalized integers and byte strides, nodes with TRS or `matrix`,
+  meshes / primitives, skins, LINEAR / STEP / CUBICSPLINE animation samplers. Rejected with a
+  reason: sparse accessors, `extensionsRequired` (Draco etc.), out-of-range accessors / indices,
+  node cycles, non-relative buffer URIs.
+- Importer (`src/asset_import.rs`, `farust asset import SRC.glb|SRC_DIR --package DIR [--id]
+  [--faction] [--class swarm|t1|t2|t3|acu|experimental|projectile] [--name] [--previews DIR]
+  [--dry-run] [--strict]`; `farust content …` is an alias). Output is the engine's own formats,
+  so every existing loader reads it: `meshes/<id>_lod{N}.scm` (MODL v5), `anims/<id>_<clip>.sca`
+  (ANIM v5, 30 fps), `textures/<id>_Albedo.dds` + `_SpecTeam.dds` (+ `_normalsTS.dds`; BGRA8
+  with mips; SpecTeam = metallic / legacy spec `(1 − R)(0.35 + 0.65 G)` / emissive / team
+  mask, i.e. exactly what `pack_albedo_team_mask` and `SpecGlowMap` consume), `icons/<id>_rest
+  .png` + `_sel.png`, `audio/<folder>/<id>_<event>.wav` (48 kHz 16-bit `PcmClip`s) and
+  `units/<id>.bp` (FA blueprint syntax: `Display.Mesh.LODs` with `LODCutoff`, `AnimationIdle` /
+  `AnimationWalk`, `Display.Clips`, `Display.StrategicIcon`, `Audio`, `Import.SourceSha256`).
+  `load_content_unit` reads it back into meshes, a `UnitRig` (idle / move→walk / fire / build /
+  death clips) and packed textures.
+  - Coordinate frame: FA meshes are +Y up, +Z forward, +X = the unit's left (checked on the
+    UEF / Cybran / Aeon ACU bone positions), which is glTF's frame, so nothing is mirrored; 1
+    Blender unit = 1 world unit. glTF inverse bind matrices are stored as-is (same layout as the
+    SCM raw rows); bone rest TRS = `inverse(world(parent joint)) · world(joint)`, so armature
+    object transforms are folded into `root`.
+  - Skinning: the engine skins rigidly (one bone per vertex), so up to 4 influences are
+    accepted and each vertex follows its dominant joint (blended vertices are counted in the
+    report); `JOINTS_1` (> 4 influences) is an error.
+  - Errors with a fix hint: no UVs, no `root` bone or several root bones, bone budget per class
+    (ART_STYLE §1.4) / 255, non-unit bone scale in the rest pose, negative (mirroring) node
+    scale, > 65 535 vertices per level, non-contiguous / > 4 LOD levels, centimetre exports
+    (> 50 units), Z-up exports (stands on Z = 0, centred in Y), unknown clip names (`idle move
+    fire build death deploy mutate swap_hardpoint`, `<clip>.<variant>`), root motion, missing
+    weights, non-triangle primitives. Warnings: origin off the ground / off-centre, size outside
+    the class band, LOD triangle budgets, non-seamless loops, clip lengths (`fire` ≤ 0.6 s,
+    `idle` 2–6 s, `swap_hardpoint` 5 s), ignored scale keys, several materials, UVs outside 0–1,
+    bind ≠ rest pose, missing normals (computed).
+  - LOD generation (`src/mesh_simplify.rs`): quadric error metric half-edge collapse with UV /
+    normal seams, open borders and rigid-bone borders locked, flip and link-condition checks,
+    deterministic tie-breaks; the cost adds `area · |Δuv|²` and collapses that cross the
+    team-mask border (sampled from `<id>_albedo_team` per vertex) run last, so the army-colour
+    zone survives to the coarsest level (found by the exit render: without it LOD2 of the sample
+    lost its frond plates to their rim UVs). Authored `<id>_LOD1..3` are used as given; missing
+    levels are generated to the class budgets with the class's suggested cutoffs (T1 70 / 160 m,
+    last level never hidden: the icon fade takes over).
+  - Textures: PNG (any colour type / depth) and KTX2 (uncompressed R8G8B8(A8) UNORM/SRGB; BCn /
+    Basis rejected with a "commit the PNG" hint). Power-of-two, class size budget, `_rme` same
+    size as `_albedo_team`. Team-mask rules (ART_STYLE §1.3) measured: coverage of the
+    **top-projected** LOD0 area (software raster of the top view, 12–45 % allowed, 18–30 %
+    target), mid-value masks, saturated RGB under the mask, emissive texels carrying the mask,
+    glow area cap, too-dark albedo.
+  - Icons: authored 32×32 `<id>_icon_rest.png` (+ `_sel`) validated (size, clear bottom-right
+    10×10 count corner, light fill + dark contour), or a placeholder generated from the top-down
+    silhouette with tier pips; `:sel` derived when missing.
+  - Silhouette check (ART_STYLE §1.2 two-angle test): LOD0 as solid black on white at 48×48 from
+    the top and in the 3/4 gameplay view; < 10 % fill warns (it flagged the first version of the
+    sample at 7 % in 3/4 — shell, legs and antenna were bulked up to 12 %); `--previews DIR`
+    writes the images.
+  - Sounds: WAV (PCM 8/16/24/32, float 32, extensible) and Ogg Vorbis (`lewton =0.10.2`, pure
+    Rust, the only new dependency) → resampled to 48 kHz; peak, channel and length checks.
+- Content package (`src/content_pack.rs`, `content/farust-content/`, `farust asset pack | check
+  | bundle | install | view`): `package.toml` (`[package]` with uid / version / **licence**
+  limited to `CC0-1.0` or `CC-BY-SA-4.0`; `[files]` = SHA-256 of every shipped file, rewritten
+  by `pack`), `mod_info.lua` (Phase 24/87 identity, must match), `LICENSE-<licence>.txt` (full
+  legal text required), `CREDITS.toml` (PIPELINE §6 fields; every shipped file must match an
+  `[[asset]]` glob; NC/ND or unlisted licences refused; `ai_assisted = true` needs notes), runtime
+  files under `factions/<faction>/…`; `src/` (authoring sources) is never shipped. Bundle =
+  `FARCP1` + manifest + files. Install goes through the Phase 87 index path, generalised as
+  `mod_index::install_index_mod_with_assets` (binary assets + a re-verification callback; the
+  text-only `install_index_mod` is unchanged): bundle SHA-256 vs the expected / index hash, every
+  file vs the manifest, no missing or unlisted files, temp copy re-hashed from disk before it
+  replaces `<mods dir>/<uid>/`, `.farust-index` marker, hand-made folders never replaced. The
+  package has no `units/` folder at its root, so enabling it as a mod changes no FA roster.
+  `.gitattributes` keeps the package's bytes free of EOL conversion (hashes).
+- Sample unit `bloom_gnat` (Verdant Bloom T1 scout, ART_STYLE §2.6): original design (fluted
+  seed shell, seed-glass cockpit blister, two veined frond plates as the team zone inside a
+  verdigris rim, three arched root legs with graft collars, whip antenna with a frond tip).
+  Blender is not installed here, so `src/bloom/bloom_gnat/author_bloom_gnat.py` (stdlib Python)
+  writes what Blender's exporter writes with the PIPELINE §2.5 settings: `.glb` with armature
+  node `bloom_gnat_rig`, 10 bones (`root`, `body`, three 2-bone legs, 2-bone antenna), mesh
+  `bloom_gnat_LOD0` (1 340 triangles), sampled `idle` (3 s breathing loop) and `move` (0.8 s
+  tripod gait) actions, PBR PNGs (256² albedo/team + RME, 64² flat normal), icons from SVG via
+  `rsvg-convert` (Bloom leaf-shield land frame, eye-ring scout glyph, one T1 pip), a synthesised
+  footstep WAV and a selection chirp encoded to Ogg with ffmpeg. Import: LOD1 580 / LOD2 222
+  triangles generated, team colour 22 % of the top view, silhouettes 30 % / 12 %, zero warnings.
+  `CREDITS.toml` marks it original and AI-assisted (script written by Claude).
+- `farust asset view PKG UNIT [--distance --pitch --yaw --anim CLIP --anim-time --armies
+  '#RRGGBB,…' --telephoto --size] --snapshot OUT.png` (`src/asset_view.rs`) renders through the
+  skirmish unit path: `create_mesh_template` per LOD with the packed albedo/team + spec/glow,
+  GPU skinning from the rig palette, a `UnitDrawList` record per army with the Phase 77
+  `LodChain` and the mesh → icon fade, and the authored `:rest` icon in the HUD icon pass tinted
+  with the army colour; GPU only through `gpu_ctx`. `--telephoto` narrows the lens so a unit
+  fills the frame at any distance while LOD selection keeps the real eye distance.
+- Exit met (`asset_view::tests`, snapshots in `target/asset_pipeline/`, all looked at):
+  - `committed_sample_matches_a_fresh_import`: re-importing the committed sources reproduces
+    every committed engine file (byte-identical; SCM/SCA floats within 1e-5 because slerp's
+    transcendental functions may differ by an ulp across platforms), with no warnings, and the
+    committed package passes `asset check`.
+  - `phase123_exit_install_and_render_sample_unit`: the package is bundled, installed with its
+    SHA-256 verified; flipping one bit of the albedo inside the bundle is refused naming
+    `bloom_gnat_Albedo.dds` ("fails hash verification"), the same bundle against the original
+    hash is refused too. From the installed copy: telephoto renders at 40 / 115 / 230 m select
+    LOD0 / LOD1 / LOD2 (asserted through the culler's `CullView::emit`), each differs from the
+    ground-only image and changes where the army colour changes (team zone present on every
+    level); two armies (moss `#7AB82E`-ish and Okabe–Ito `#CC79A7`) each show their own colour
+    (swap test + hue sign); idle vs. two points of the walk cycle differ by > 800 pixels; at
+    480 m both meshes are faded out (no LOD emitted, icon alpha 1) and each unit shows the
+    authored icon tinted in its army colour with its dark contour.
+  - Unit tests: glTF (GLB = JSON parse, error cases), simplifier (closed sphere reaches target
+    without flips and keeps volume, borders / bone borders locked, deterministic), importer
+    (skinned box → SCM/SCA/DDS round trips, rig skinning identity at rest, every validation
+    error, textures / KTX2 / icon / WAV / OGG), package (TOML subset, globs, pack → check →
+    bundle → install, tamper / unlisted / uncredited / licence / hand-made-folder refusals).
+- Leftovers: the skirmish catalogue does not spawn content units yet (Phase 122's faction
+  framework can now declare a faction; loading the package's `units/<id>.bp` is Phase 124); engine skinning stays rigid (blended weights are baked to
+  the dominant bone); shipping textures are uncompressed BGRA8 DDS (BC7/BC5 KTX2 encoding is not
+  written; KTX2 input is uncompressed only); normal maps are imported but the unit shader does
+  not sample them yet; `_cutout` second material slots are not supported; scale keys
+  (`hold_fill`, rings) are dropped at import and must be driven by the engine at runtime; the
+  rendezvous mod index stores text-only `FARMD1` bundles, so content bundles install from a file
+  / folder (`--sha256` = the published hash) and publishing them to the index is still to do;
+  Blender itself was not available, so the sample follows the exporter conventions from a
+  script rather than a `.blend`. `asset view` uses the engine's default lighting (no map), where
+  bright army colours read pale on upward faces. The `:sel` icons carry corner ticks in the cell
+  margin; `asset view` packs its icons with a transparent gutter because bilinear sampling at a
+  quad edge picked the neighbouring cell's ticks up as a faint line — the game's tightly packed
+  `StrategicIconAtlas` needs a gutter or half-texel UV inset before content icons join it.
+
+### Arc X — Three new factions (124–128)
+
+### Phase 124 — The Verdant Bloom (done; Cybran pairing on the 55 % band edge, several roster details simplified)
+- Planned: bio-engineered colonists. Structures are grown from a root network that must reach
+  the build site; mass extractors spread biomass that slowly heals Bloom units and slows enemies
+  on it; units can mutate in the field into one of two upgrade branches; weak static defence,
+  strong regeneration, expensive to scout through (spore clouds). Roster: T1–T3 land/air, light
+  naval, ACU with 6 enhancements, one experimental (a walking seed-tree that plants forward root
+  nodes). Exit: full roster playable; AI plays Bloom; Bloom vs each FA faction 45–55 % win rate
+  in 200 hard-AI games per pairing.
+- **Content** (`content/farust-content/`, the Phase 123 package, enabled like a mod with
+  `--mod content/farust-content` or installed from its bundle): faction file
+  `factions/bloom/bloom_faction.bp` (key `bloom`, category `BLOOM`, wire id 4 when it is the
+  first mod faction), 66 gameplay blueprints `units/bloom_*/bloom_*_unit.bp` generated from one
+  stat table (`src/bloom/gameplay/gen_bloom_units.py`; whole-faction and per-tier knobs, the
+  Phase 124 tuned values committed), unit strings `loc/us/bloom_units.lua` (`<id>_desc`,
+  `<id>_help`), art for every unit. The package's own `units/` folder only adds `BLOOM`
+  blueprints; FA rosters are unchanged (tested). The installer now hashes the package's mod text
+  files into the installed mod identity (`content_pack::install_bundle`).
+- **Roster** (62 playable + 4 mutation branches; T2/T3 eco structures and factories are
+  upgrades):
+
+  | | T1 | T2 | T3 / Exp |
+  |---|---|---|---|
+  | Command | Gardener (ACU: thorn cannon, root reach 10 m; Engineering Graft T2 → Advanced T3, Thorn Lance, Seed Launcher, Deep Roots, Symbiotic Carapace, Pollinator) | | |
+  | Engineers | Seedling | Grafter | Arborist |
+  | Land | Gnat (scout, death biomass), Thornback (→ Ripper / Bulwark), Spitter (raider), Puffball (AA), Mortar Bloom (artillery) | Carapace (→ Siegeshell / Hornet Nest), Strangler Vine (2 s root/stun), Spore Bearer (spore cloud + biomass trail), Lancer Beetle (amphibious assault), Boomer Pod (artillery) | Juggernaut Tusk, Canopy Walker (AA + spores), Ironwood Mortar, Hivemother (sniper) |
+  | Air | Dragonfly (scout), Wasp (interceptor), Dropper (bomber), Sky Pod (transport) | Stinger Swarm (gunship), Pollen Bomber (torpedo), Glider (fighter-bomber) | Monarch (ASF), Blight Bomber, Leviathan Moth (gunship), Great Sky Pod |
+  | Naval | Lilypad (frigate, biomass trail), Eel (sub) | Kraken Seed (destroyer), Kelp Bed (regen aura) | Reef Titan (battleship) |
+  | Structures | Root Node, Tap Root (→ T2 → T3), Sun Spire (→ T2 → T3), Seed Vault, Sap Cistern, Land / Air / Naval Nursery (→ T2 → T3), Briar (PD), Spore Turret, Mycelium Sensor | Hydra Bloom (PD), Spore Turret T2, Canopy (shield + spores), Tendril Launcher (TML) | Antibody Spire (SMD), Rot Seed Silo (nuke) |
+  | Experimental | | | Wandering Grove (plants a Root Node every 20 m, max 8; biomass 16 m; root slam + AA spores; dies into a grove: 25 m permanent biomass + 8 nodes) |
+
+- **Sim layers** (`src/skirmish/layers.rs`, data-driven so Rustborn / Lattice reuse the hooks;
+  file format in `docs/FACTIONS.md`): faction rules `Mechanics.Construction = { Kind =
+  'RootNetwork' }` and `Mechanics.Biomass`, unit keys `FactionLayers` / `Mutation`, enhancement
+  keys `NewRootReach` / `NewBiomassRadius` / `SporeCloudRadius` / `NewBuildRange`.
+  - Root network: per-unit grown reach (static sources +2 m/s, mobile sources carry it), a
+    root grid (army bitmask per 2 m cell, ≤ 512 cells per side) stamped from static sources and
+    the commander at 1 Hz. `Command::Build` (and the start of construction) is refused / waits
+    unless the site touches the grid — except an army's first factory and `RootSeed` structures
+    (Root Node, Tap Root) planted by a mobile root source; issue time also accepts reach still
+    growing and seeds queued earlier by the same builder; a site no live source can reach drops
+    the order. Structures outside the grid are severed after 10 s (no biomass regeneration,
+    factories / builders at 50 %).
+  - Biomass: per-unit grown radius (1 m / 3 s), dead-source patches shrinking 1 m / 2 s, the
+    Gnat's timed death patch, the Grove's permanent grove; biomass grid at 1 Hz. Bloom units on
+    own / allied biomass regenerate the faction's tier share per second (doubled after 5 s
+    undamaged and inside cocoons); enemy land units on it are slowed 15 % (hover 5 %) in
+    `advance_along_path`.
+  - Mutation: damage dealt and taken charges units with a `Mutation` spec (1 per 100); at full
+    charge `Command::Mutate { units, branch }` (replay / net tag 32) pays 15 % of the branch's
+    cost and cocoons the unit for 6 s (stunned) before `complete_upgrade` turns it into the
+    branch type.
+  - Spore clouds stealth own and allied units against radar in `step_intel`.
+  - State is hashed only when non-default (`P124U` per unit, `P124P` patches); grids are a pure
+    function of hashed state. Layers stay `None` until a layered unit / faction spawns, so FA-only
+    games run no new code path. Saves, rejoin and replays carry everything through the command
+    stream (`Command::Mutate` added to the codec, pending-order feedback and audio cue);
+    `StateDump` walks the new unit state through the hash.
+- **AI** (`src/skirmish_ai.rs`, Bloom through its faction data): opening with a `RootNode`
+  step; `find_site` prefers sites the roots reach; `issue_builds` puts a Root Node in front of
+  any site the network will not reach; engineers re-root severed structures before expanding;
+  fully charged units mutate (branch B when hurt or outgunned on the threat map, else A); the
+  hard AI's radar picture ignores blips inside spore clouds; the Grove is built and used by the
+  Phase 81 experimental planner like any land experimental. New faction AI table
+  `Ai.CounterBattery = { MinDps, FullDps, Weight, Units }`: Bloom's artillery (Mortar Bloom,
+  Boomer Pod) is not in its regular land lists and is built only once enemy artillery of at
+  least `MinDps` per unit has been seen, weighted by how strong it was. Reason (found while
+  balancing): under the engine's hard AI the FA factions are far from even on the five 2-player
+  maps — Aeon beats UEF 94 / 100, Seraphim 95 / 100, Cybran 81 / 100; Cybran beats UEF 88 / 100
+  — because Aeon's (100 DPS) and Cybran's (39 DPS) T1 artillery out-trade UEF's (12) and
+  Seraphim's (16). Faction strength is otherwise close to one-dimensional, so no single Bloom
+  stat set lands within 45–55 % of both groups; reacting to the artillery actually seen (never
+  to the faction key) is what makes it possible.
+- **Balance tooling**: `farust faction-balance [--faction bloom] [--vs ..] [--maps ..] [--seeds
+  1-20] [--ai hard] [--json FILE]` (`src/faction_balance.rs`): the Phase 79 deterministic
+  self-play matches, the tested faction from both start positions on every map × seed, per
+  pairing / map / side win rates and per-game hashes. Default maps: the five 2-player FA maps
+  SCMP_012, SCMP_013, SCMP_016, SCMP_019, SCMP_023; seeds 1–20 → 200 games per pairing.
+  `src/bloom/gameplay/tune_bloom.py` is the Phase 79-style (1+1) random-search tuner over
+  Bloom-only knobs (per-tier HP / damage / cost, T1 range / alpha, artillery range / damage,
+  build time, eco, biomass regen / slow, counter-battery weights), screening on seeds 1–10.
+- **Exit — win rates, hard AI both sides, 200 games per pairing** (5 maps × seeds 1–20 × both
+  sides, 60 min tick cap, draws count as non-wins; `farust faction-balance --mod
+  content/farust-content --json ...`):
+
+  | Bloom vs | seeds 1–20 (exit sample, 200 games) | per map 012 / 013 / 016 / 019 / 023 | as army 0 / 1 | held-out seeds 21–40 (200) | all 400 |
+  |---|---|---|---|---|---|
+  | UEF | **97–95–8 = 48.5 %** | 35.0 / 27.5 / 40.0 / 87.5 / 52.5 | 48.0 / 49.0 | 99–94–7 = 49.5 % | 49.0 % |
+  | Cybran | **110–89–1 = 55.0 %** | 80.0 / 42.5 / 17.5 / 70.0 / 65.0 | 59.0 / 51.0 | 106–89–5 = 53.0 % | 54.0 % |
+  | Aeon | **104–95–1 = 52.0 %** | 75.0 / 62.5 / 45.0 / 57.5 / 20.0 | 57.0 / 47.0 | 93–105–2 = 46.5 % | 49.3 % |
+  | Seraphim | **109–87–4 = 54.5 %** | 32.5 / 17.5 / 57.5 / 82.5 / 82.5 | 53.0 / 56.0 | 102–97–1 = 51.0 % | 52.8 % |
+
+  All four pairings are inside 45–55 % on the exit sample (Cybran exactly on the 55 % edge) and
+  on the held-out seeds. Per-game results with hashes: `docs/balance/phase124_bloom_seeds1-20
+  .json`, `docs/balance/phase124_bloom_seeds21-40_heldout.json` (a run takes ~2.5 min on 20
+  threads and reproduces bit-for-bit). Before tuning (first playable version, same sample):
+  57.0 / 14.0 / 8.5 / 65.0 %. Tuned values (committed in `gen_bloom_units.py` and the faction
+  file): mobile combat HP ×1.2 (T1 / T2 a further ×1.1), damage T1 ×1.1 / T2 ×1.2 / T3 ×0.95,
+  T2 cost ×1.15, T1 direct-fire alpha ×1.2 (rate ÷1.2), eco ×1.1, artillery range +6 / +12 m and
+  damage ×2.3 / ×1.8 (T1 / T2), biomass regeneration 0.4 / 0.28 / 0.2 / 0.1 %/s, full mutation
+  charge at 2× max HP of damage, counter-battery `MinDps 25, FullDps 170, Weight 120`. Tuning
+  screened on seeds 1–10 (`tune_bloom.py`, then hand probes over seeds 1–40), so the exit sample
+  is partly in-sample; seeds 21–40 never fed a decision before the final check.
+
+- UI: Bloom is selectable in the skirmish / net lobby when the package is enabled (Phase 122
+  faction cycler); build cards come from the derived build trees; MUTATE A / MUTATE B order
+  buttons with loc strings; unit tooltips show root reach / biomass / spore cloud / mutation
+  branches and the `<id>_help` text (mods may ship `loc/<LANG>/*.lua`); terrain rings for
+  biomass (green), root reach (ochre, with a builder selected), spore clouds (teal, wide),
+  severed structures (red), cocoons (white) and the selected units' mutation charge (gold,
+  bright when ready). Content units render their package art in game (`Display.ContentUnit` →
+  `load_content_unit`, static mesh; content rigs / icons in the strategic icon atlas are Phase
+  128).
+- Art: the 9 hand-authored core units (previous commit) + 44 units from the roster kit
+  `src/bloom/kit/author_bloom_kit.py` (walker / flyer / ship / structure / grove archetypes over
+  `bloom_common.py`, 128² textures, idle / move / death clips, icons with eight new glyphs,
+  synthesised select sounds), every one imported with `--strict` and zero warnings. Placeholders
+  (honest list): all 44 kit units are simple archetype art; T2 / T3 extractors, generators and
+  nurseries reuse their T1 mesh scaled; air and naval nurseries reuse the land nursery mesh;
+  Spore Turret T2 reuses the T1 mesh; ships are authored small and scaled by the engine; no
+  ground decals for roots / biomass (rings instead), no 128² build cards, no faction voice kit.
+- Versions: `RULES_VERSION` 22 → 23 (legacy entry rules 22 = 1b57294, the last rules-22 build, which reads replay header v9), `PROTOCOL_VERSION`
+  27 → 28. FA-only games are bit-identical to rules 22: `sim-run --ticks 10000` =
+  35db8f2bd7a6faf2; hard-AI FA skirmishes on SCMP_013 / 019 / 007 / 016 / 002 give the same
+  hashes as a build of e7d9626, with and without the content package enabled
+  (`fa_matches_ignore_the_bloom_mod` checks the same on the synthetic catalog).
+- Tests (`src/skirmish/layer_tests.rs`, no FA data needed — the in-repo package on the synthetic
+  FA catalog): faction / roster loading (every land / air / naval tier, FA rosters unchanged),
+  root growth and gating (first-factory exemption, seeds, queued seeds, waiting for roots),
+  severing (grace, no regen, 50 % rate), biomass (growth, regen, 15 % slow measured on movement,
+  shrinking patch), mutation (charge from damage, cost, cocoon, both branches, foreign armies
+  refused), spore clouds (radar hidden, vision sees), the Grove (planting, mature grove), a full
+  hard-AI Bloom match 1 thread == 4 threads, mid-game hashes and layer grids equal on 1 and 3
+  threads, FA matches ignoring the mod, the Mutate codec round trip.
+- Leftovers / caveats:
+  - The band is met against the current FA hard AI, which is itself far from even (Aeon beats
+    UEF 94 %); the result depends on Bloom's counter-battery reaction and will move when the FA
+    AI or Phase 127's cross-faction work changes. Per-map spread is large (17.5–87.5 %), which
+    Phase 127's per-map band (35–65 %) does not yet satisfy on SCMP_013 / 016 / 023; Bloom as
+    army 0 vs Cybran wins 59 %, as army 1 51 %.
+  - Mechanics shown in AI play (FA data, 4 hard-AI games on SCMP_019,
+    `phase124_ai_plays_bloom_on_fa_data`): 51 Root Nodes, 106 counter-battery artillery (vs
+    Cybran / Aeon only), but only 3 completed mutations — the AI starts many cocoons out of combat,
+    yet most stall on its empty mass bank and are caught before they finish. Mutation is a minor
+    factor in these results.
+    No faction (FA or Bloom) reaches the hard AI's experimental income bar in these games, so the
+    Wandering Grove only appears with a boosted economy
+    (`hard_ai_fields_the_wandering_grove_with_the_income_for_it`).
+  - Design simplifications (full list in `docs/FACTIONS.md` "Implementation status"): mobile
+    engineer reach only plants seeds; Rotting Ground, Thorn Wall, slowing goo, acid DoT, Rot Seed
+    blight, Canopy artillery halving, Ironwood deploy and the Seed Launcher's node shot are not
+    built; the Rot Seed silo does FA nuke damage (the sim floors strategic missiles).
+  - Presentation: content units render as static meshes in game (their rigs / clips are used by
+    `asset view` only); their strategic icons fall back to the role icons of the game atlas
+    (content icons need the atlas gutter noted in Phase 123); overlays, MUTATE orders and
+    tooltips are code-reviewed and unit-tested through the command-card / tooltip paths, the GPU
+    match view with Bloom was not played interactively in this phase. The FACTIONS.md
+    cost-efficiency bands are not measured for Bloom (Phase 127 harness extension). The package
+    grew to ~30 MB of shipped files (44 kit units at ~320 KB each).
+
+### Phase 125 — Rustborn Salvage Fleets (partial: full roster, mechanics and AI done; win rates in band for 2 of 4 pairings on the exit sample, reclaim share 42.7 % < 50 %)
+- Planned: scavenger clans with no fixed bases: crawler factories and mobile refineries;
+  economy mainly reclaim (wrecks and props reclaimed faster and stored in haulers that can be
+  sniped); modular hardpoints swapped at field depots; deployables instead of static turrets;
+  strong in long games on wreck-heavy maps, weak if pinned early. Roster T1–T3 land / hover /
+  naval, limited air, ACU, one experimental (a moving scrapyard that rebuilds destroyed units
+  from nearby wrecks). Exit: as 124, plus ≥ 50 % of a Rustborn AI's mass from reclaim after
+  15 min on a standard map.
+- **Content** (`content/farust-content/`, same package as Bloom): faction file
+  `factions/rustborn/rustborn_faction.bp` (key `rustborn`, category `RUSTBORN`, wire id 6 — 5 before the Lattice merge — after
+  Bloom), 57 gameplay blueprints `units/rustborn_*/rustborn_*_unit.bp` generated from one stat
+  table (`src/rustborn/gameplay/gen_rustborn_units.py`, whole-faction / per-tier knobs, tuned
+  values committed), unit strings `loc/us/rustborn_units.lua`, art for every unit. Bloom and FA
+  rosters are unchanged (tested); `gen_bloom_units.py` now only prunes `bloom_*` folders (its
+  output is byte-identical).
+- **Roster** (57 playable; crawler / tapper tiers are upgrades):
+
+  | | T1 | T2 | T3 / Exp |
+  |---|---|---|---|
+  | Command | Foreman (ACU: rivet gun, 1,000 hold, reclaims 3×, drop-off and 12 m hardpoint service; T2 Rig → T3 Rig, Big Gun, Magnet Arm, Cargo Frame, Overclock) | | |
+  | Engineers | Picker (200 hold) | Tinker (400) | Rig Engineer (800) |
+  | Land | Scrap Buggy (scout), Clanker (cannon / flamer hardpoint), Hopper (hover raider), Hauler (1,500 hold, no weapon), Slag Mortar (counter-battery artillery) | Brawler (autocannon / flak / rocket-pod hardpoint), Junk Golem (healed by nearby reclaim), Smoke Truck (16 m radar-stealth field), Magnet Truck (deflector bubble) | Bulldozer, Wreck Cannon (50 mass per shot from hold / storage), Big Hauler (6,000 hold) |
+  | Deployables | Tripod (PD), Flak Tripod, Radar Mast | Flak Tripod T2, Rail Tripod (artillery), Reactor Truck T2 | Reactor Truck T3 |
+  | Air (limited) | Kite (scout), Buzzard (interceptor), Skyhook Lifter (transport) | Junk Bomber (bombs leave 40-mass scrap wrecks), Rotor (guns / AA hardpoint) | Vulture (ASF) |
+  | Naval | Raft (frigate, reclaims sea wrecks, 300 hold), Diver (sub) | Ironclad (deck guns / depth charges hardpoint), Ram Ship | Dreadnought Scrap (regenerating battleship), Salvage Carrier (auto-reclaim 30 m, 4,000 hold, drop-off) |
+  | Mobile factories | Land Crawler T1 (→ T2 carries 4 tripods → T3), Skyhook T1 (hover air factory → T2 → T3 "Skyhook"), Barge T1 (→ T2 "Barge" → T3) | Refinery Crawler (drop-off, +10 % delivered mass anchored, 1,000 storage) | |
+  | Structures | Tapper (→ T2 → T3; 55 % of FA yield after tuning), Generator (25 E/s design value, 85 % after tuning), Field Depot (20 m hardpoint service), Fuel Tank, Scrap Wall (100 % wreck) | Junk Yard (3,000 storage, drop-off, pulps mass props within 40 m at 50 %), Launch Rack (TML) | Interceptor Battery (SMD), Dirty Bomb Silo (nuke) |
+  | Experimental | | | Scrap Leviathan (70k HP; auto-reclaims wrecks within 30 m into a 40k hold; rebuilds Rustborn T1 / T2 units from them at 50 % cost, 4 s each, ≤ 2 per 10 s, foreign / structure wrecks give a Clanker or Brawler; dies into an 80 % wreck + its hold) |
+
+- **Sim** (`src/skirmish/salvage.rs`, generic data hooks; file format in `docs/FACTIONS.md`):
+  faction rule `Mechanics.Salvage = { ReclaimRatePct, WreckRetentionPct, DeliveryRadius,
+  TransferRadius, MobileBuildPct, WreckDiscountPct, WreckDiscountRadius, ScrapReturnPct }`,
+  unit blocks `Salvage`, `Deploy`, `Hardpoints`, enhancement keys `NewHoldCap` /
+  `NewReclaimMultPct`, roster slots `Hauler` / `Refinery` / `FieldDepot` / `JunkYard`.
+  - Holds: reclaim by a unit with `HoldCapacity` goes into its hold (faction rate, 150 % after
+    tuning) instead of storage; at 2 Hz holds pass to haulers within 12 m and are credited at
+    drop-offs within 15 m (only what fits in storage; refinery bonus while anchored). Haulers
+    auto-ferry at 1 Hz (pick up from salvagers, stage near active reclaimers, deliver at half
+    load); a full salvager with no hauler within 80 m delivers itself (`UnitOrder::
+    DeliverHold`). A killed unit drops its hold into its wreck. `RECLAIM` non-builders (Raft)
+    take reclaim orders only with salvage data (FA units carrying the category are unchanged).
+  - Wrecks: kills by a salvage faction leave `WreckRetentionPct` (100 %) instead of 81 %; per-unit
+    `WreckPct` (Scrap Wall 100, Leviathan 80); construction started within 10 m of a wreck costs
+    15 % less mass; `Command::ScrapUnit` turns own non-commander units into 60 % wrecks;
+    `WreckBombMass` projectiles leave scrap wrecks.
+  - Deploy (`Command::Deploy`, modes Factory / Turret / Power / Radar / Refinery): 3–4 s
+    transitions; turrets fire, reactor trucks produce, masts see on radar and refineries give
+    their bonus only when deployed; unanchored mobile factories build at 50 %; a deployed unit
+    given a move order folds first and then moves. Engineer-placed deployables and built crawlers
+    start deployed; factory-rolled ones leave folded. `DEPLOYABLE` + `MOBILE` units keep their
+    structure role (PD / AA / radar / generator / factory) in the roster and the AI.
+  - Hardpoints (`Command::SwapHardpoint`): the unit drives to the nearest Field Depot / Crawler /
+    Foreman service radius, is immobile for 5 s while paying 10 % of its cost like construction,
+    then its weapons are the option's (`refresh_abilities`); the option survives saves (hashed).
+  - Junk Yard prop conversion (1 Hz, mass props only); Leviathan auto-reclaim and rebuild queue.
+  - State is hashed only when non-default (`P125U` per unit); the pass runs only once a salvage
+    faction or unit is in play (`salvage_active`), so FA and Bloom games run no new code path.
+    Saves / rejoin / replays carry it through the command stream (Deploy / SwapHardpoint /
+    ScrapUnit = replay and net tags 33–35, pending-order feedback, audio cue); `StateDump` walks
+    the salvage state. Army telemetry (not hashed): mass from income vs reclaim, swaps, deploys,
+    rebuilds, hold-carriers lost with cargo — printed by `farust skirmish`.
+- **AI** (`src/skirmish_ai/salvage.rs`, four hooks in `skirmish_ai.rs`, driven by the faction's
+  salvage rule and the new `Ai.Salvage = { ReclaimSharePct, ExtraEngineers, SalvagersPerHauler,
+  MaxHaulers }` table): extra salvage engineers; expansion first (only the extra engineers
+  salvage while free extractor spots remain, then 60 % of all engineers); salvage targets scored
+  by wreck mass per distance on the own half / around the gather point, safe on the threat map,
+  else mass props; the idle Foreman reclaims near home; crawlers keep one Hauler per two
+  salvagers (≤ 8); threatened haulers run to the nearest drop-off; Refinery Crawler near the
+  salvage work (T2 builders), a Field Depot at the gather point once hardpoint units exist;
+  crawlers far from home under heavy threat fold and fall back, the refinery follows the
+  salvagers, idle folded deployables anchor; hardpoint loadouts from what was seen (AA for a
+  third of the units when enemy air outweighs own AA, depth charges against seen subs, the
+  short-ranged option against short-ranged armies); the Scrap Leviathan through the Phase 81
+  experimental planner; `Ai.CounterBattery` builds the Slag Mortar against observed enemy
+  artillery (never keyed on the faction). Tried and reverted: counting reclaim as income for the
+  AI's tech / upgrade thresholds made Rustborn over-invest (start point 54 / 62 / 82 / 46 % →
+  26 / 22 / 34 / 20 % on the same seeds).
+- **Balance tooling**: `farust faction-balance --faction rustborn` (Phase 124 harness);
+  `--reclaim-share MINUTES` plays the same matches to that minute and reports the faction's
+  credited mass split (`Army::mass_from_income` vs `mass_from_reclaim`) per pairing / map and
+  per game; `src/rustborn/gameplay/tune_rustborn.py` ((1+1) random search over Rustborn-only
+  knobs incl. faction rule, `Ai.Salvage` and counter-battery numbers; objective = worst
+  pairing's distance from 50 %, or 1.5 × the reclaim shortfall below 52 % if larger).
+- **Exit — win rates, hard AI both sides, 200 games per pairing** (5 maps SCMP_012 / 013 / 016 /
+  019 / 023 × 20 seeds × both sides, 60 min cap, draws are non-wins; `farust --mod
+  content/farust-content faction-balance --faction rustborn --seeds S --json ...`):
+
+  | Rustborn vs | seeds 1–20 (exit sample) | per map 012 / 013 / 016 / 019 / 023 | as army 0 / 1 | seeds 21–40 | held-out 41–60 | all 600 |
+  |---|---|---|---|---|---|---|
+  | UEF | **106–93–1 = 53.0 %** | 35.0 / 85.0 / 0.0 / 60.0 / 85.0 | 46.0 / 60.0 | 112–87–1 = 56.0 % | 113–86–1 = 56.5 % | 55.2 % |
+  | Cybran | **117–83–0 = 58.5 %** ✗ | 25.0 / 87.5 / 5.0 / 75.0 / 100.0 | 59.0 / 58.0 | 102–97–1 = 51.0 % | 102–98–0 = 51.0 % | 53.5 % |
+  | Aeon | **103–97–0 = 51.5 %** | 35.0 / 85.0 / 12.5 / 35.0 / 90.0 | 49.0 / 54.0 | 99–101–0 = 49.5 % | 107–91–2 = 53.5 % | 51.5 % |
+  | Seraphim | **88–109–3 = 44.0 %** ✗ | 10.0 / 67.5 / 2.5 / 42.5 / 97.5 | 39.0 / 49.0 | 89–107–4 = 44.5 % | 88–110–2 = 44.0 % | 44.2 % |
+
+  Not met: on the exit sample Cybran (58.5 %) and Seraphim (44.0 %) are outside 45–55 %; on the
+  held-out seeds UEF (56.5 %) and Seraphim (44.0 %) are. Over all 600 games per pairing UEF,
+  Cybran and Aeon sit inside the band and Seraphim 0.8 points below it. Seeds 1–40 fed tuning
+  decisions; seeds 41–60 never did. Per-game results with hashes:
+  `docs/balance/phase125_rustborn_seeds1-20.json`, `…_seeds21-40.json`,
+  `…_seeds41-60_heldout.json` (each run ~3 min on 20 threads, reproducible bit for bit). First
+  playable version (seeds 1–5): 28 / 34 / 26 / 26 %. Tuned values (committed): mobile combat HP
+  ×1.26 (T2 ×1.05), damage ×1.15 (T1 ×0.95, T3 ×0.9), cost ×0.75 (T1 ×1.05), build time ×0.85,
+  T1 direct-fire range +2 m, Slag Mortar damage ×2.25, extractors 55 % of FA (design 70 %),
+  power 85 %, reclaim 150 % (design 200 %), `Ai.CounterBattery { MinDps 25, FullDps 60, Weight
+  22 }`, `Ai.Salvage { 60 %, 6 extra engineers, 2 salvagers per hauler, 8 haulers }`. Why the
+  band is not closed: the Seraphim and UEF pairings move together under every general lever
+  (HP, damage, cost, range), and counter-battery cannot separate Seraphim from Cybran (lowering
+  MinDps to 14 so it answers Seraphim's ~16 DPS artillery pushed Seraphim to 57–74 % at weights
+  that left Cybran / Aeon at 37–41 %); a further lever (for example a Seraphim-specific
+  observation such as shield or T1 tank composition) was not built.
+- **Exit — reclaim share** (`faction-balance --faction rustborn --reclaim-share 15 --seeds 1-20`,
+  same 800 matchups played to 15:00, `docs/balance/phase125_rustborn_reclaim15_seeds1-20.json`):
+  **42.7 % of Rustborn's credited mass came from reclaim**, pooled over the 512 games still
+  running at 15:00 (288 had ended earlier); per opponent 39.6 / 44.1 / 45.2 / 42.6 % (UEF /
+  Cybran / Aeon / Seraphim); per map 34.5–54.0 %, best on SCMP_013 Winter Duel (48.0–54.0 %);
+  86 of 512 games at ≥ 50 %. **Not met** (≥ 50 %). Mass still in holds is not counted; income is
+  gross extractor + commander production. The map's prop mass (3.9k / 4.6k / 4.4k / 8.2k / 19k on
+  012 / 013 / 016 / 019 / 023, half per side) caps prop reclaim, the opponent's AI reclaims a
+  share of the battlefield wrecks too, and every tuning move that raised the share (lower
+  extractor yield, more salvage engineers) cost win rate.
+- Mechanics in AI play (10 full hard-AI games vs UEF / Aeon on the five maps): reclaim
+  25–59 % of credited mass per game, haulers lost with cargo in 9 of 10 games (0–20 per game),
+  hardpoint swaps in 3 games (3 / 6 / 8), T3 (Wreck Cannon, Bulldozer, Rig Engineer) in 1 game;
+  no factory-rolled deployables (the AI places tripods / flak tripods / radar masts with
+  engineers, which arrive unfolded, so the deploy counter stays 0); no Scrap Leviathan at normal
+  income (as with Bloom's Grove) — with a boosted economy the hard AI fields it at 8:45 and it
+  reclaims and rebuilds (`hard_ai_fields_the_scrap_leviathan_with_the_income_for_it`).
+- UI: Rustborn is selectable in the skirmish / net lobby with the package enabled (Phase 122
+  cycler); build cards from the derived trees; DEPLOY (fold / unfold, anchor / unanchor),
+  HP 1–3 (hardpoint options) and SCRAP orders with loc strings in all 11 languages; HOLD bar and
+  DEPLOYED / FOLDED / DEPLOYING / SWAPPING flags in the unit view; rings for loaded holds
+  (visible to the enemy: hauler sniping), drop-off radius (with a hold-carrier selected),
+  service radius (with a hardpoint unit selected), Leviathan reclaim radius and Junk Yard
+  radius; tooltips show hold, reclaim rate, refinery bonus, service radius, deploy time,
+  hardpoint options and the unit help (`<id>_help`). Order buttons / commands / tooltips are
+  unit-tested (`rustborn_orders_and_tooltips_go_through_the_command_card`); the GPU match view
+  with Rustborn was not played interactively in this phase.
+- Art: the 9 hand-authored core units (merged from `t3/rustborn-core-roster-art`) + 32 units
+  from the roster kit `src/rustborn/kit/author_rustborn_kit.py` (vehicle / walker / tripod /
+  flyer / ship / structure / leviathan archetypes over `rustborn_common.py`, 128² textures,
+  idle / move / deploy / death clips, icons with kit frames for air / naval and nine new glyphs,
+  synthesised select sounds; team-zone size fitted per unit to the importer's 18–30 % target),
+  all imported with `--strict` and zero warnings and covered by
+  `committed_rustborn_units_match_a_fresh_import`. Placeholders (honest list): all 32 kit units
+  are simple archetype art; every Skyhook and Barge tier and the T2 / T3 land crawlers reuse the
+  T1 crawler mesh scaled; Flak Tripods reuse the Tripod; Tapper T2 / T3 and Reactor Trucks reuse
+  the Tapper / Generator meshes scaled; Tinker and Big Hauler reuse Picker / Hauler; no
+  cargo-spill prop, 128² build cards, route overlays, `theme.toml` or radio voice lines.
+- Versions: `RULES_VERSION` 23 → 24 (legacy entry rules 23 = 763ada8, the Phase 124 merge),
+  `PROTOCOL_VERSION` 28 → 29. FA-only and Bloom games are bit-identical to rules 23: `sim-run
+  --ticks 10000` = 35db8f2bd7a6faf2; hard-AI skirmishes SCMP_013 / 019 / 007 / 016 / 002 (FA,
+  with and without the package) and Bloom vs UEF / Cybran / Aeon (SCMP_013 / 019 / 016) give
+  the same results and hashes as a build of 763ada8 with its own package; the Bloom table
+  (`faction-balance --mod content/farust-content`) is unchanged at 48.5 / 55.0 / 52.0 / 54.5 %;
+  `challenge suite` (15 / 15 gold, verified), `balance-parity --quick` (121 / 122 within 5 %),
+  `mission --suite campaign` and `mapscript suite` print identical output on both builds.
+- Tests (`src/skirmish/salvage_tests.rs`, synthetic FA catalog + the in-repo package, no FA data
+  needed): faction / roster loading (roles of mobile factories and deployables, every tier,
+  hover, FA and Bloom rosters unchanged), holds at the faction rate + hold cap + hauler
+  transfer + auto-ferry delivery, dropped cargo and 100 % kill wrecks, crawler anchor / 50 %
+  moving rate / unanchor delay, turret fire only when deployed + fold-to-move, reactor truck
+  power and radar mast radar, hardpoint swap (service point, 10 % cost, 5 s, weapons), scrapper
+  and wreck discount, Junk Yard, Scrap Leviathan reclaim / rebuild cap / death wreck, a full
+  hard-AI Rustborn match 1 thread == 4 threads, mid-game hashes and salvage state equal on 1 and
+  3 threads, FA and Bloom matches unchanged with vs without Rustborn in the package, the codec,
+  save / load to an identical hash, the command card, the Leviathan AI.
+- Leftovers / caveats:
+  - The band and the reclaim check are not met (above). Per-map spread is extreme (SCMP_016:
+    0–12.5 %, SCMP_023: 85–100 %), so Phase 127's per-map band (35–65 %) fails on three maps.
+  - Design simplifications (full list in `docs/FACTIONS.md` "Implementation status").
+
+### Phase 126 — The Lattice (partial: full roster, field mechanics, AI and field-rule tests done; win rates in band for 3 of 4 pairings on the exit sample — UEF 56.5 %)
+- Planned: a distributed machine intelligence. Few expensive node units project control
+  fields; cheap drones only act inside a field (outside they idle and decay); phase gates give
+  in-network teleport logistics; energy-heavy economy with mass from fusion "lattice wells".
+  Roster: T1–T3 drones of every layer, nodes per tier, ACU, one experimental (a mobile field
+  projector that links two separated networks). Exit: as 124; field rules covered by sim tests
+  (a drone outside a field stops within 1 tick; gate transit deterministic on 1t / Nt).
+- **Content** (`content/farust-content/`, the same package as Bloom and Rustborn): faction file
+  `factions/lattice/lattice_faction.bp` (key `lattice`, category `LATTICE`, wire id 5 — Bloom 4,
+  Rustborn 6; the registry follows the package's file order), 71 gameplay blueprints
+  `units/lattice_*/lattice_*_unit.bp` generated from one stat table
+  (`src/lattice/gameplay/gen_lattice_units.py`; whole-faction / per-tier / node / field knobs,
+  tuned values committed; tuner `tune_lattice.py`), unit strings `loc/us/lattice_units.lua`, art
+  for every unit: the 9 hand-authored core units (merged from `t3/lattice-core-art-roster`) + 47
+  from the roster kit `src/lattice/kit/author_lattice_kit.py` (drone / node / flyer / ship /
+  structure / Conduit archetypes over `lattice_common.py`), all re-imported with `--strict` to
+  byte-identical files (`committed_lattice_roster_matches_a_fresh_import`,
+  `committed_lattice_kit_matches_a_fresh_import`). `CREDITS.toml` lists the kit, blueprints and
+  strings (AI-assisted: Gemini 4 Neon / Claude).
+- **Roster** (71 playable; T2 / T3 extractors, Cores, factories and Listening Arrays are
+  upgrades):
+
+  | | T1 | T2 | T3 / Exp |
+  |---|---|---|---|
+  | Command | The Kernel (ACU: 37.5 m field, 40 supply, pulse beam, Spike overcharge stuns 1 s; Compiler T2 → T3, Swarm Core, Phase Step, Broadcast, Redundancy, Firewall) | | |
+  | Engineers | Seed (node-lite 12 m field), Builder Swarm (field-bound) | Assembler | Architect |
+  | Mobile nodes | Walker Node (30 m, 30 supply) | Hub Crawler (45 m, 60), Sky Node (air, 27 m, 25), Tide Node (naval, 45 m, 60) | Nexus Walker (67.5 m, 120, shield), Bastion Hull (battleship, node-lite 22.5 m) |
+  | Land drones | Ping (scout, works anywhere), Spark (raider), Prism Drone (beam ramp +65 % over 3 s), Flak Drone, Focus Drone (counter-battery artillery) | Lancet, Bastion Drone (takes 25 % of nearby node damage), Arc Drone (chain lightning, 0.5 s stun), Mirror Drone (shield), Relay Drone (+8 m field) | Monolith Drone, Pylon Lance (artillery), Swarm Mother (builds Sparks from energy) |
+  | Air | Glint (scout), Needle, Pulse Bomber, Lift Drone (transport) | Halo (gunship) | Corona, Eclipse Bomber, Choir |
+  | Naval | Skimmer | Shard, Sonar Drone | Bastion Hull |
+  | Structures | Siphon (→ T2 → T3), Core (→ T2 → T3), Node Pylon (→ Hub → Nexus), Land / Air / Naval Matrix (→ T2 → T3), Spike Tower, Flak Spire, Listening Array (→ T2 → T3), Mass Vault, Capacitor | Phase Gate, Lattice Well, Firewall Pylon, Overwatch, Injector, Spike Tower T2, Flak Spire T2 | Lattice Well T3, Null Spire, Cascade Silo (EMP: stuns 40 m for 10 s, zeroes shields) |
+  | Experimental | | | The Conduit (90 m field, 200 supply, 180 m network tether, arc lattice chaining to 8 enemies) |
+
+- **Sim layer** (`src/skirmish/fields.rs`, generic and data-driven — `Mechanics.ControlField`
+  and `FactionLayers` keys, file format in `docs/FACTIONS.md`; hooks in `skirmish.rs` /
+  `layers.rs` only): per army a network grid on the layer cells (army-owned field discs,
+  networks = union-find components of touching discs in ascending unit id, canonical ids by
+  lowest member, relays and tether corridors), rebuilt every `UpdateTicks` (5) and right after
+  field events; drone power re-read after movement every tick. Drones (`NeedsField`) outside
+  every own field stop, cannot fire or build, decay 1 % max HP/s, accept only move orders that
+  end inside a field (50 % speed), and do not chase attack-move targets out of their field.
+  Per-network supply (over capacity = half rate of fire); dead nodes leave a 5 s residual field
+  (15 s with Redundancy), stunned nodes project nothing; Phase Gates (`Command::GateTransit`, tag
+  36): same live network, 2 s charge, 50 % of the unit's energy cost, 3 / 8 / 20 s gate cooldown,
+  no experimentals / ships; Lattice Wells convert energy to mass only in the primary network;
+  the Conduit tethers to a node of another network (`Command::TetherNode`, tag 37) and the 6 m
+  corridor counts as field; live fields detect cloaked units; field-bound structures
+  (`FieldBuild`: factories, gates, wells, defences) are placed only inside a field; unit
+  mechanics (beam ramp, chain arc, node damage redirect, drone spawners, relay, overcharge stun,
+  EMP shield break, Kernel enhancements). State hashed only when present (`P126U` per unit,
+  `P126R` residuals; grids are a pure function of hashed state); the layer is `None` until a
+  field faction / unit spawns, so FA, Bloom and Rustborn games run no new code path. Saves,
+  rejoin and replays carry it through the command stream; `StateDump` walks the unit state.
+- **AI** (`src/skirmish_ai/fields.rs`, one-line hooks in `skirmish_ai.rs`; everything through the
+  faction's data): field-aware `find_site` and a Node Pylon queued in front of any field-bound
+  site the field does not cover; first static node over the factories; a node over the rally
+  point; the net pushed over extractors and grown from the Commander's network towards the
+  enemy; land factories keep one mobile node (best tier) per 10 drones; mobile nodes stay out
+  of attack orders and walk with the drone army (half a radius ahead of its centroid, towards the
+  nearest enemy, drones that ran out first); drone orders are leashed into fields, stranded
+  drones walked back in; an energy:mass cap (no more Cores above 25 E per mass, the T3 drones and
+  Swarm Mothers would otherwise keep every engineer on Cores); Lattice Wells from the energy
+  surplus; two Phase Gates kept in the home network (one gate job at a time) and army units sent
+  through them towards the push; the Conduit through the Phase 81 experimental planner (its
+  tether is automatic, the AI can also order one). Counter-battery: Focus Drones / Lancets with
+  `Ai.CounterBattery = { MinDps 13, FullDps 39, Weight 80, RampFromMin = true }` — new generic
+  option `RampFromMin` (Bloom keeps the Phase 124 formula): the weight ramps from MinDps instead
+  of from 0, because the plain formula could not give Seraphim's weak artillery (15 DPS) a small
+  weight and Cybran's (39) a large one (with any non-trivial Seraphim weight Lattice won ~66 %).
+- **Exit — win rates, hard AI both sides, 200 games per pairing** (5 maps × seeds 1–20 × both
+  sides, 60 min cap, draws count as non-wins; `farust faction-balance --mod
+  content/farust-content --faction lattice`, merged tree with Phase 125):
+
+  | Lattice vs | seeds 1–20 (exit sample, 200 games) | per map 012 / 013 / 016 / 019 / 023 | as army 0 / 1 | held-out seeds 21–40 (200) | all 400 |
+  |---|---|---|---|---|---|
+  | UEF | **113–67–20 = 56.5 %** (out) | 45.0 / 55.0 / 32.5 / 70.0 / 80.0 | 56.0 / 57.0 | 115–71–14 = 57.5 % | 57.0 % |
+  | Cybran | **91–105–4 = 45.5 %** | 20.0 / 37.5 / 25.0 / 45.0 / 100.0 | 47.0 / 44.0 | 91–109–0 = 45.5 % | 45.5 % |
+  | Aeon | **101–94–5 = 50.5 %** | 32.5 / 55.0 / 22.5 / 50.0 / 92.5 | 47.0 / 54.0 | 93–97–10 = 46.5 % | 48.5 % |
+  | Seraphim | **101–88–11 = 50.5 %** | 50.0 / 30.0 / 20.0 / 52.5 / 100.0 | 47.0 / 54.0 | 116–73–11 = 58.0 % (out) | 54.3 % |
+
+  3 of 4 pairings inside 45–55 % on the exit sample (Cybran on the edge, UEF 1.5 points over);
+  on the held-out seeds UEF and Seraphim are out (57.5 / 58.0 %). Per-game results with hashes:
+  `docs/balance/phase126_lattice_seeds1-20.json`, `..._seeds21-40_heldout.json` (~5 min per
+  800 games on 20 threads, bit-for-bit reproducible). First playable version (design stats,
+  before the AI fixes): 0–5 % against everyone. Tuning (hand probes of 100–200 games per pairing,
+  `tune_lattice.py` screens; the exit sample is in-sample, the held-out seeds were never used for
+  a decision): field radii ×1.5 (with the design radii the AI lost every pairing — a drone's
+  reach ended short of FA T1 artillery), nodes at 60 % of the table cost (node cost is the
+  strongest lever: at 100 % Lattice won 11–40 %), Focus Drone +8 m range / ×2 damage, T2 cost
+  ×0.9 / T3 ×1.15, economy ×0.87, drone HP / damage ×1.0. Responses are steep and noisy (±5
+  points between neighbouring settings on 200 games; e.g. counter-battery weight 70 / 80 / 90 gave
+  Cybran 40.0 / 45.5 / 44.0 %); UEF — the weakest FA faction under the hard AI (Phase 124) — was
+  56.5–57 % in the probes that kept the other three in band; weaker settings that brought UEF
+  into the band pushed Cybran / Aeon / Seraphim below 45 % first.
+- **Field-rule tests** (`src/skirmish/field_tests.rs`, synthetic FA catalog + the in-repo
+  package, no FA data): `drone_outside_a_field_stops_within_one_tick_and_decays` (stops on the
+  tick after it leaves, never moves on, decays 10 pulses in 10 s, walks back at 50 % speed),
+  `gate_transit_is_deterministic_on_1_and_n_threads` (12 units through two gates, state hash equal
+  every tick on 1 and 4 threads), `phase_gate_transit_charges_pays_and_cools_down`,
+  `unpowered_drones_hold_fire`, `over_capacity_networks_fire_at_half_rate`,
+  `residual_failover_then_decay_and_emp_drops_a_field`, `lattice_wells_run_only_in_the_primary_network`,
+  `conduit_tether_links_two_networks`, `field_bound_structures_need_a_field_site`,
+  `fields_detect_cloaked_enemies`, `cascade_silo_emp_drops_shields_and_fields`,
+  `roster_mechanics_ramp_chain_redirect_spawn_relay_broadcast`,
+  `field_state_matches_on_1_and_n_threads_mid_game` (hash + grids every 500 ticks),
+  `phase126_lattice_ai_match_is_deterministic_on_1_and_n_threads` (hard Lattice vs easy Cybran:
+  Victory at 15 459, 1 thread == 4), `lattice_save_load_reaches_identical_hash` (gate / tether
+  orders, save, re-simulated load, continue), `fa_and_bloom_matches_ignore_the_lattice`, the codec
+  round trip, `field_ui_shows_coverage_offline_drones_and_gate_orders`,
+  `hard_ai_fields_the_conduit_gates_and_wells_with_the_income_for_it` (boosted economy: Conduit at
+  tick 5 490, tethered, 2 gates in one network, 8 units sent through, 4 wells, by tick 8 200), and
+  on FA data `phase126_ai_plays_lattice_on_fa_data` (SCMP_019 vs each FA faction: 4–6 static and
+  8–22 mobile nodes per game, 19–68 counter-battery Focus Drones against the artillery factions).
+- **UI**: Lattice in the skirmish / net lobby when the package is enabled (Phase 122 cycler);
+  build cards from the derived trees; terrain rings for own / allied field coverage (violet;
+  orange when that network is over supply), residual fields (dim), tether corridors (violet
+  lines), and a red ring on own drones standing outside every field; HUD line `NET used/cap`
+  (+ `OVERCAP`, `(N NETS)`, `| N OFFLINE`); GATE (click near the destination gate) and TETHER
+  (click a node) orders with loc strings; tooltips show field / supply / supply cost / field
+  build / gate / well / tether and the unit's `<id>_help` text.
+- Versions (after merging Phase 125, which took rules 24 / protocol 29): `RULES_VERSION` 24 → 25
+  (legacy entry rules 24 = 3d6f8b1, the last rules-24 build), `PROTOCOL_VERSION` 29 → 30. FA-only
+  games are bit-identical: `sim-run --ticks 10000` = 35db8f2bd7a6faf2; hard-AI FA skirmishes on
+  SCMP_013 / 019 / 007 / 016 / 002 give the same hashes as builds of 763ada8 and 3d6f8b1, with
+  and without the package; the Bloom table (800 games) and the Rustborn table (800 games) are
+  bit-identical per game (Bloom 48.5 / 55.0 / 52.0 / 54.5 %, Rustborn 53.0 / 58.5 / 51.5 / 44.0 %);
+  `challenge suite` (15 / 15 gold), `mission --suite campaign --human-ai hard` (6 / 6),
+  `balance-parity` (121 / 122) and `mapscript suite` give the same output as the 3d6f8b1 build.
+- Leftovers / caveats:
+  - The win-rate exit is not met (UEF 56.5 % on the exit sample; UEF and Seraphim out on the
+    held-out seeds). Per-map spread is extreme: SCMP_023 80–100 % against everyone, SCMP_016
+    17.5–32.5 % — Phase 127's per-map band (35–65 %) is far off. Not understood yet; making the
+    drones land units instead of hover did not change SCMP_023.
+  - In the four real-map AI games (SCMP_019) the matches end in 19–24 minutes, before Phase
+    Gates, Lattice Wells or the Conduit appear; they are shown with a boosted economy (test
+    above). Gate logistics only fire while two gates share a network.
+  - Design simplifications (full list in `docs/FACTIONS.md` "Implementation status (Phase
+    126)"): field radii ×1.5, Assembler / Architect carry their own power cell, the Pylon Lance
+    has no telegraphed 4 s charge, the Eclipse Bomber drops a heavy bomb, the Cascade Silo's blast
+    uses the sim's strategic-missile floor, Core adjacency +15 %.
+  - Presentation (Phase 128): content units render as static meshes in game; strategic icons
+    fall back to the role icons; no field edge decals (rings instead), no `:off` icon state, no
+    build cards, no voices. The GPU match view with Lattice was not played interactively; the
+    overlay / orders / tooltips are unit-tested through the session paths.
+
+### Phase 127 — Cross-faction AI & balance (planned)
+- AI build orders, threat evaluation and counter-composition for the new mechanics
+  (root reach, haul protection, field coverage), Phase 79 tuner run per faction,
+  Phase 97 harness extended with cross-faction TTK tables.
+- Exit: all 7×7 faction pairings within 42–58 % over 100 hard-AI games each; no faction's
+  win rate on any of the 10 ladder maps outside 35–65 %.
+
+### Phase 128 — Faction presentation (planned)
+- Faction select screen with lore blurbs, faction UI themes, announcer and unit voice
+  sets (original recordings or licensed TTS), music stingers, per-faction tutorial
+  challenge (Phase 104), loc strings for every new unit.
+- Exit: each new faction has 100 % voice/icon/tooltip coverage in `anim --coverage`-style
+  audits and its own playable tutorial challenge.
+
+### Arc Y — Faction stories (129–130)
+
+### Phase 129 — Faction mini-campaign (planned)
+- Three-operation campaign per new faction on the mission engine (or one combined
+  campaign where the new factions enter the Infinite-War-style setting through an
+  original storyline), co-op capable, with AI base managers for the new factions.
+- Exit: every op won by hard AI 5/5 seeds and lost by easy AI on hard; co-op playable.
+
+### Phase 130 — Faction modding kit (planned)
+- Documentation and a template so the community can ship a whole faction as a mod:
+  framework (122) + pipeline (123) + AI tables (127) + presentation (128).
+- Exit: a fresh agent following only the docs ships a small 10-unit faction mod that
+  plays a full AI match.
+
+## Roadmap — Phases 131–138: Nemesis, the learning AI (planned)
+
+Goal: in bot games the AI learns the human it plays against (from finished games and the
+player's replays) and counters them hard, while staying deterministic, fog-honest and
+beatable. Design: `docs/FACTIONS.md` → "Nemesis AI". Builds on Phases 79 (self-play tuner),
+82 (adaptive difficulty) and 105 (post-game analysis). No learning inside the sim: the
+model only changes between matches and its snapshot is part of the match setup.
+
+### Arc Z — Learning AI (131–138)
+
+### Phase 131 — Strategy portfolio (planned)
+- Turn the AI's plan into explicit, data-defined strategy templates per faction (rush, eco,
+  air-first, naval, tech-rush, raid-heavy, turtle-breaker, …) with parameters the Phase 79
+  tuner can optimise; the AI can be forced to a template (`--ai-plan NAME`).
+- Exit: ≥ 8 templates per FA faction, each with a distinct measured signature (timings,
+  composition) and each ≥ 40 % vs current hard over 100 games.
+
+### Phase 132 — Player model from replays (planned)
+- Extract openings, composition curves, aggression, tech timings and weak spots from replays
+  into a per-profile model (`<data>/nemesis/`, opt-in, deletable, local only);
+  `farust nemesis rebuild|show|forget`. Deterministic: same replays → bit-identical model.
+- Exit: model rebuilt twice from 50 replays is identical; the model's opening cluster for a
+  scripted stand-in matches its scripted opening in ≥ 95 % of games.
+
+### Phase 133 — Prediction (planned)
+- In-match predictor: next tech timing, next attack target/time, composition shift; Bayesian
+  update from scouting; feeds the AI's threat map and scouting schedule.
+- Exit: on held-out replays the predictor beats a "population average" baseline by ≥ 20 %
+  (log-loss) on T2 timing and first-attack target.
+
+### Phase 134 — Counter planning (planned)
+- Contextual bandit (Thompson sampling) picks the strategy template vs this human before the
+  match; the AI pre-positions counters to predictions and probes recorded weak spots;
+  re-plans when scouting contradicts the prediction. Model snapshot + plan + seed go into the
+  replay header.
+- Exit: vs a fixed-opening stand-in, Nemesis climbs from ≤ 50 % to ≥ 80 % within 15 games while
+  hard AI stays flat; every game replays to its final hash.
+
+### Phase 135 — Robustness vs adaptive humans (planned)
+- Anti-overfit: exploration floor, decay of old data, detection of "the human changed style",
+  mixed strategies; stand-ins that switch strategy, mirror the AI, or bait predictions.
+- Exit: vs a switching stand-in Nemesis stays ≥ 55 %; vs a baiting stand-in it never falls
+  below hard AI's win rate by more than 5 points.
+
+### Phase 136 — Micro learning (planned)
+- Learn the human's micro habits (kiting, focus fire, retreat thresholds, ACU aggression) and
+  adapt engagement decisions (when to take fights, target priority, retreat timing); trained
+  offline by self-play against stand-ins with those habits, shipped as data.
+- Exit: in a 20-unit skirmish micro test vs a kiting stand-in, Nemesis's trade efficiency
+  improves ≥ 25 % after learning, without regressions vs non-kiting stand-ins.
+
+### Phase 137 — Nemesis difficulty & UI (planned)
+- "Nemesis" difficulty with a strength slider, profile picker, "What Nemesis learned about
+  you" post-game screen (predictions, hits/misses, exploited weak spot, link to replay times),
+  privacy controls (view/export/delete model), co-op consent.
+- Exit: UI run shows the learned screen after 3 games; deleting the model resets behaviour to
+  the base portfolio (hash-checked).
+
+### Phase 138 — Nemesis for the new factions (planned; after 127)
+- Strategy portfolios, predictors and counters for Bloom, Rustborn and Lattice mechanics
+  (root/biomass denial, hauler sniping, node hunting), and learning which new-faction
+  mechanics the human uses.
+- Exit: Phase 134's exit holds for each of the 7 factions as the AI's side.
+
+## Roadmap — Phases 139–146: hands-on feel (planned; runs before 127)
+
+Goal: fix what the first real play session (2026-12-03) showed. The owner played skirmish and
+reported: the in-game HUD and the controls need much more work, units float slightly above the
+ground everywhere, explosions look poor, and units are hard to see both close up and zoomed
+out. Phases 100 (UI parity, 63 / 63 rows) and 77 / 91 (effects, LOD) passed their audits and
+still felt wrong in play, so every exit here needs side-by-side screenshots against the
+original game and a sign-off by the owner after playing, not only a coverage number.
+
+Order: 139 first (small, visible), then 140 + 141 and 142 + 143 in parallel pairs, 144 last.
+None of these may change the sim: `RULES_VERSION` and all sim hashes stay as they are.
+
+### Arc AA — Look and feel (139–146)
+
+### Phase 139 — Ground contact (done, awaiting the owner's play check)
+- Find why every unit renders with a gap to the terrain, also on flat ground: mesh origin vs
+  lowest vertex, blueprint collision / mesh offsets, unit scale, render height sampling
+  (`render_prep.rs` / `play.rs` bilinear height vs the terrain mesh triangles), hover-lift or
+  suspension terms applied to non-hover units, shadow bias making grounded units look lifted.
+- `farust ground-audit`: for every unit in the roster on flat ground and on a 15° slope,
+  report the gap between the lowest rendered vertex (tracks, feet, foundation) and the terrain.
+- Structures sit on their flattened footprint; land units pitch / roll with the slope; hover
+  units and aircraft keep their intended height; wrecks and props follow the same rule.
+- Exit: audit gap ≤ 0.02 world units for every land unit and structure of all seven
+  factions; close-up snapshots of 10 units per faction show contact; owner confirms in play.
+
+**Status (2026-12-03): audit exit met for all seven factions; owner play check open.** Render
+side only: `RULES_VERSION` 26, `PROTOCOL_VERSION` 30 and `sim-run --ticks 10000 --hash`
+(`35db8f2bd7a6faf2`) are unchanged.
+
+Causes found (measured, in order of weight):
+1. **Lowest vertex instead of the FA mesh origin on the ground.** FA places a unit's mesh origin
+   (raw `y = 0`) on the terrain; structure meshes carry foundations below it (UEB0101 land
+   factory raw `y` −17 … +39, UAB2204 −5.8 … +1.3, URB0303 / UEB0303 naval factories).
+   farust normalized the lowest vertex to the ground, so every such structure stood on its own
+   foundation: 109 of 197 FA structures were lifted > 0.02, by 0.6–1.2 world units on average
+   per faction and up to 11.5 (UEB0303), 8.5 (XSB0103); ships rode on their keel (all 39 FA
+   ships, up to 2.5). This is the "floating everywhere, also on flat ground" look. Mobile land
+   units were barely affected (≤ 0.03, except Scathis 0.93).
+2. **Placement sampler ≠ drawn terrain.** Units used the bilinear full-resolution heightmap;
+   the drawn terrain mesh is decimated (`max(hm) / 512` samples per edge: 2 on 20 km, 4 on
+   40 km, 8 on 81 km maps) and split along one diagonal. Over all 62 stock maps the old
+   placement sat up to 0.65 (5 / 10 km), 6.9 (20 km), 5.1 (40 km), 7.3 (81 km) units above
+   the drawn surface (mean |Δ| 0.004 / 0.023 / 0.086 / 0.21).
+3. **No slope following.** Land units never pitched / rolled with the terrain and level
+   structures overhung falling ground: on the 15° audit slope 366 of the 391 land units and
+   structures of the seven factions hung a base corner in the air, by up to 1.1 units.
+4. **Animated poses lifting units.** Stray `*_Aidle*.sca` clips FA never plays (FA only
+   plays `Display.AnimationIdle`; farust also picks the folder file: URL0105 +0.47), walk
+   cycles (UAL0106 +0.23, UEL0106 +0.18 while walking), open / activate clips (Scathis +0.70,
+   UAB2204 +0.10).
+5. **Suspension pivot.** The cosmetic acceleration pitch rotated vehicles about their centre
+   and lifted the nose (0.06–0.38).
+6. **Wrecks** got a resting tilt about their centre (± 0.17 / 0.19 rad) and hung an edge
+   (up to 4.5 units on large structures); **props** authored on FA's full-resolution terrain
+   hang above the coarser drawn mesh (50 295 of 424 968 stock props > 0.02).
+- Not a cause: **shadow bias.** Same frame rendered with the current CSM biases and with all
+  biases 0: identical contact at the feet (the bias scales with the texel, ~1–3 screen pixels
+  at any zoom). Shadows are faint (the sun term only drops to 40 % in shadow), which reads as
+  weak grounding — a Phase 140 item (contact shadows / sun and ambient levels).
+- Not a cause: **unit scale** (scaling is about the origin). For the record, farust's
+  footprint-based mesh scale vs FA `UniformScale` has a median ratio 1.01 (p10 0.52, p90 1.87).
+
+What was done (`render_prep.rs`, `play.rs`, `scene.rs`; audit in `ground_audit.rs`):
+- `normalization_for_bounds` / `normalize_scm`: the FA mesh origin is the ground line (LODs,
+  rigs and the build-up clip height follow).
+- `sample_terrain_y` = `scene::sample_terrain_mesh_height` (exactly the drawn triangles) plus
+  water; everything placed with it (units, wrecks, rings, markers) touches the visible terrain.
+- Land units (not hover, not carried) pitch / roll with the drawn terrain under their footprint
+  (`ground_tilt`) and pivot on the base edge that stays down (`footprint_hang`, also covers
+  suspension and crests); immobile structures rest on the lowest point of their footprint
+  (`footprint_drop`, FA flattens the ground there; the sim terrain is not changed).
+- `PoseGround`: each land unit / structure rig keeps per-bone hull points; after the bone
+  palette is sampled (and for death clips) a template-space shift holds the posed lowest point
+  where the rest pose has it (mobile both ways, structures only down). The shadow pass shares
+  the palette.
+- FA hover units ride at `Physics.Elevation` (converted into the template's scale) plus the
+  existing bob; aircraft unchanged.
+- Wrecks: `play::wreck_placement` — terrain slope plus resting tilt, sunk until no corner hangs.
+  Props: never above the drawn terrain (`load_map_props`).
+- `farust ground-audit [GAME_DIR] [--json] [--faction F] [--all] [--maps ID,..|all]`: spawns the
+  whole roster per faction on a flat and a 15° synthetic map, builds real frames with
+  `build_skirmish_render_frame`, applies the frame's bone palette on the CPU like the vertex
+  shader and reports the lowest-vertex gap, base-corner hang and tilt error — idle on flat,
+  idle on the slope, and the worst of five frames driving / walking; plus each type's settled
+  wreck (via `wreck_placement` / `wreck_pose`). `--maps` compares placement with the drawn
+  terrain on real maps and counts props above it. Exit code 1 on any failure.
+
+Audit (`farust ground-audit --mod content/farust-content`, tolerance 0.02, same audit compiled
+into the pre-Phase-139 tree for "before"):
+
+| faction | land units + structures | before: max gap / max hang / failures | after: max gap / max hang / failures | wrecks failing before → after |
+|---|---|---|---|---|
+| UEF | 70 | 0.186 / 1.056 / 67 | 0.000 / 0.000 / 0 | 61 / 95 → 0 |
+| Cybran | 80 | 0.702 / 1.125 / 75 | 0.001 / 0.000 / 0 | 64 / 103 → 0 |
+| Aeon | 58 | 0.243 / 0.643 / 54 | 0.002 / 0.000 / 0 | 57 / 94 → 0 |
+| Seraphim | 55 | 0.276 / 0.840 / 52 | 0.000 / 0.000 / 0 | 47 / 82 → 0 |
+| Bloom | 46 | 0.000 / 0.938 / 42 | −0.002 / 0.000 / 0 | 44 / 62 → 0 |
+| Lattice | 44 | 0.000 / 0.938 / 40 | 0.000 / 0.000 / 0 | 47 / 71 → 0 |
+| Rustborn | 38 | 0.000 / 0.863 / 36 | 0.000 / 0.000 / 0 | 37 / 57 → 0 |
+
+The "before" gap column cannot show cause 1 (the old normalization put the lowest vertex on
+the ground by construction); the lifted-origin numbers above are its measure. FA meshes drawn
+above their own origin (FA hovers them too) are held at that height and listed, not failed:
+UAL0111, XSB0102, XSB0202, XSB0302 (XSL0305 is drawn with the hover model). Close-ups before /
+after (SCMP_009, 20 km map, same camera) for 14 units incl. two content-faction structures:
+`docs/phase139/*.png`.
+
+Left open:
+- Owner play check (exit). Only 2 of the content factions' units have close-ups (they were
+  already grounded apart from slopes); the 10-per-faction close-up set is not done.
+- Weak / faint unit shadows and missing contact darkening (Phase 140).
+- farust still plays folder `*_Aidle*.sca` clips FA does not (now grounded, but the pose is
+  not FA's); CPU-side bone lookups (muzzle flashes, build beams) do not include the pose
+  grounding shift (≤ 0.5 units on the few affected rigs).
+- Content-faction hover units declare no `Physics.Elevation` and sit on the ground (as before).
+- Landed aircraft, submarines and ships in shallow water were not audited (ships now sit at
+  their waterline, as in FA).
+
+### Phase 140 — Unit readability (implemented; on the merged roadmap (with 139 / 141 / 145) meshes at the farthest mesh zoom: 11 of 1 400 renders under the gate in the FA look, icons: 0 for normal vision; outline default and in-play confirmation are the owner's call)
+- Units must stand out from the terrain at normal play zoom: team-colour strength and
+  saturation, a rim / outline option, ambient and sun levels against FA's values per map,
+  contact shadows, selection rings and health bars sized in screen pixels with a minimum.
+- Fix both armies showing the same colour in the scoreboard and in game.
+- Measured, not guessed: `farust readability-audit` renders each unit on each terrain type
+  and reports the luminance / colour contrast of unit vs background and of army A vs army B,
+  for normal and the three colour-blind modes (Phase 86 palette).
+- Exit: contrast above the agreed threshold for every unit on every stock terrain; side by
+  side with FA screenshots at the same zoom; owner confirms.
+
+**Causes found (measured, then fixed; render / UI only, no sim change, sim-run golden unchanged)**
+
+1. *Same colour for both armies.* `army_rgb` keyed the colour on the faction: mirror matches
+   always shared one colour, and a faction without an FA key fell back to `army % 4`, so a
+   content faction on army 1 next to UEF on army 2 got UEF blue twice (scoreboard, minimap and
+   meshes all read `army_rgb`). Measured: army A vs B on the same unit (ΔE00 between the frame
+   and the frame with the two colours swapped) was **0.0 for every FA faction**. Now
+   `readability::assign_army_colours`: an army keeps its faction colour (FA tints = slots 1–4
+   of the audited `colorblind::STANDARD` palette; content factions their `Theme` primary, or
+   the most saturated theme colour when the primary is near grey) unless an earlier army holds
+   one within ΔE00 20, then it takes the first free slot colour. Colour-blind mode keeps its
+   per-slot Okabe–Ito colours. Tests: every FA mirror, content + UEF, 8 × one faction, all 49
+   pairings of the seven factions and a seven-faction FFA stay ≥ ΔE00 20 apart.
+2. *Team colour fed to a linear shader as sRGB.* The unit shader lights in linear space
+   (albedo textures are `Rgba8UnormSrgb`), but the instance tint was the raw sRGB palette value,
+   so UEF blue `0.22, 0.56, 0.98` rendered as pale sky blue (`0.51, 0.78, 0.99` before
+   lighting); the HUD drew the same triple as intended. The tint is now converted to linear
+   (`play::unit_team_tint`). Team-mask strength 0.85 → 1.0 (FA's `lerp(teamColor, albedo,
+   1 - SpecTeam.a)`).
+3. *Unit lighting was not FA's.* farust lit units with `ShadowFillColor` plus hard-coded
+   ambient constants (`+0.36..0.48`), never used the map's `SunAmbience`, and applied FA's
+   numbers to linear values. FA's `ComputeLight` (`effects/mesh.fx`) is `LightingMultiplier ·
+   (SunColor · N·L · shadow + SunAmbience) + ShadowFillColor · (1 − that)` on **gamma-space**
+   values (D3D9, no sRGB): on Seton's Clutch shadowed faces get 0.54 and lit faces ~1.9 in
+   gamma, i.e. 0.26 and ~4.1 in linear, where farust had ~0.74 / ~1.97 in linear — flat,
+   washed-out units. The instanced shader now evaluates `ComputeLight` with the map's own
+   lighting on gamma values and converts back (`unit_light` uniform carries `SunAmbience`).
+   Props share the shader and get the same FA lighting.
+4. *Faction shaders.* FA lights Cybran art with `NormalMappedInsectPS`: **2 × sunDiffuse** plus
+   an anisotropic sheen from `textures/engine/insectlookup.dds` (flat along the reflection
+   axis, rising steeply with N·L) × `SpecTeam.g`. Cybran albedo is ~0.004 linear, so with one
+   sun Cybran units were black. Now a per-type light model in `flags.y` (−1 = Insect; values ≤ 0
+   never trigger the alpha cutout) doubles the sun and adds the fitted sheen. Seraphim art
+   (`UnitFalloffPS`) has **no team mask at all** (`SpecTeam.a` = 0 in FA's own textures) and
+   gets its silver look from a falloff ramp (`falloff_seraphim_lookup.dds`, white where the
+   surface faces the camera) weighted by the albedo alpha plus a dark `<seraphim>` env cube
+   (linear mean ≈ 0.1) × `SpecTeam.r`; farust has neither texture bound, so Seraphim rendered
+   as black silhouettes. Both terms are baked into the albedo at load
+   (`scene::pack_unit_albedo`; `SERAPHIM_FALLOFF` 0.85, `SERAPHIM_ENV` 0.10). Aeon keeps 1 ×
+   `ComputeLight` (FA's 0.6 × multiplier is balanced by an env-cube term farust cannot sample;
+   the spec map carries only G / B).
+5. *Overlays sized in world units.* Selection rings and health bars now keep screen-pixel floors
+   (`readability::overlay_sizes`: ring line ≥ 2 px after pitch foreshortening, ring radius ≥ 7
+   px, bar ≥ 18 × 3 px, all at 1080 lines and scaled with the viewport height); health / build
+   bars face the camera sideways instead of lying in the world x axis.
+6. *Contact shadows:* units already cast and receive cascaded shadows with the default `High`
+   shadows; nothing added (FA has no separate contact-shadow term). Floating units are Phase 139.
+
+**What "normal play zoom" means after Phase 141 (merged 2026-12-03).** Phase 141 draws meshes at
+their true size (no zoom boost) and fades FA's strategic icons in from camera distance 104
+(`0.8 × IconFadeInZoom 130`) to 130; FA's own blueprints end the unit LODs at `LODCutoff` 215
+(most units: LOD0 to 100, LOD1 to 215), so from the start-of-match camera (220) on, FA and now
+farust show units as icons only — meshes past 215 are not drawn. The player therefore reads
+units in two ways, and the audit measures both: **meshes** up to distance ~104 and **icons** from
+130 out. The first audit (camera 220) measured meshes there; on the merged build it found
+only 797 of 1 400 units (icons drawn over 4-px meshes, many meshes past their last LOD) and
+`army A-B 0.0` for UEF UEL0105 / UEB1101: a measurement artefact — those meshes are not drawn
+at 220 (`LODCutoff` 215), and the old nearest-centre assignment (0.55 grid steps) gave the
+empty spot stray pixels of a neighbour, unchanged by the colour swap.
+
+**`farust readability-audit [GAME_DIR] [--json] [--map MAP] [--spots N] [--size WxH]
+[--distance D] [--icon-distances A,B] [--factions a,b] [--snapshots DIR [--all-frames]]
+[--outline] [--survey]`** (`src/readability.rs`, headless offscreen wgpu). One stock map per
+FA tileset (`--survey` lists all 62): Seton's Clutch (evergreen), Fields of Isis (desert),
+Syrtis Major (red barrens), Arctic Refuge (tundra), Varga Pass (lava), Eye of the Storm
+(tropical: no spot of 80 × 55 m flat dry land 70 m from both starts, reported as skipped),
+Daroza's Sanctuary (geothermal), Liberiam Battles (crystalline); per map up to 2 flat dry
+spots with different dominant strata (10 terrains). Per faction (all seven with `--mod
+content/farust-content`) a mirror match of two allied armies with 10 units each: ACU, engineer,
+two T1 land combat units, T2 and T3 land, an aircraft, land factory, power generator, point
+defence — 1 400 units, each measured in three layers (4 200 renders; units that cannot be
+measured are listed with the reason; on the stock run none):
+- **mesh@100** — camera distance 100 (pitch 0.95, 1920 × 1080): the farthest zoom without
+  icons, the worst case for meshes. Unit pixels from a mask frame (meshes untextured magenta,
+  no bloom, icon overlay removed), each given to the nearest projected unit centre within the
+  unit's own footprint radius.
+- **icon@220** (start camera) and **icon@400** (pure strategic view, below the de-clutter merge
+  from 450). Icon pixels = where the frame differs from the same frame without the icon overlay
+  (drawn after tone mapping, so nothing else changes), compared with the ground without units.
+Per layer and unit: **px ΔE00** = median over its pixels of CIEDE2000(pixel, the ground pixel
+it hides) — the gate; mean-colour ΔE00, WCAG luminance ratio and the ground's own
+unit-width self-difference as columns; **army A vs B** = 95th percentile of ΔE00(pixel, same
+pixel with the two armies' colours swapped). Normal vision uses the standard palette,
+protan / deutan / tritan (Machado 2009) the colour-blind palette. Default settings regardless
+of the user's `settings.ini`; shader clock pinned so frames compare 1:1.
+
+**Threshold.** Gate **px ΔE00 ≥ 10** for every unit (every vision type) and army A vs B ≥ 10 —
+for icons always (they are tinted with the army colour), for meshes on art with team panels
+(mean `SpecTeam.a` ≥ 5 %). 10 is the colour-alone minimum the project already uses for team
+colours (`colorblind::MIN_TEAM_DE`, about five just-noticeable differences), here demanded of
+half of each unit's pixels against its own ground; it is above the median unit-width
+self-difference of the stock terrains (≈ 6) — busy strata (Seton's dirt, Arctic ice) reach
+10–16, which is why a stricter signal-to-noise rule (2 × ground noise) failed most units in
+every variant, including the FA-faithful one. FA itself cannot be run here, so the "FA
+reference" is FA's own shader math applied to FA's own art (items 3–4).
+
+**Audit before / after on the merged roadmap** (before = `roadmap-28-57` look — Phases 139 /
+141 / 145 in, Phase 140's colour and lighting changes out — measured with this audit; after =
+this branch; 1 400 units per layer):
+
+| layer | | before | after (FA look, default) | after + `unit_outline` |
+|---|---|---|---|---|
+| mesh@100 | px ΔE00 median / p5 / min (normal) | 27.0 / 10.0 / 1.6 | 27.8 / 14.2 / 6.2 | 44.1 / 24.6 / 10.7 |
+| | below 10, normal | 73 | **11** | **0** |
+| | below 10, protan / deutan / tritan | 107 / 94 / 73 | 49 / 31 / 24 | 27 / 22 / 1 |
+| | army A vs B (team-panel art) median / min; below 10 | 30.6 / 0.0; 160 | 49.3 / 2.9; 4 (9 cvd) | 47.1 / 16.8; 0 |
+| | below any gate | 265 | 62 | 27 |
+| icon@220 | px ΔE00 median / min (normal) | 41.6 / 12.9 | 40.0 / 12.9 | 38.2 / 6.8 |
+| | below 10: normal / protan / deutan / tritan | 0 / 15 / 0 / 0 | 0 / 14 / 0 / 0 | 4 / 17 / 5 / 3 |
+| | army A vs B median / min | **0.0 / 0.0** (800 below: every FA mirror) | 44.3 / 30.8 | 44.3 / 30.8 |
+| icon@400 | below 10: normal / protan | 0 / 12 | 0 / 12 | 0 / 12 |
+| | army A vs B median / min | **0.0 / 0.0** (800 below) | 44.3 / 30.8 | 44.3 / 30.8 |
+
+mesh@100 per terrain (after; median px ΔE00 / min / normal renders below 10, before in
+brackets): evergreen 29.8 / 13.9 / 0 (0), desert 25.8 / 12.8 / 0 (0), red barrens 21.1 / 12.8 /
+0 (0), tundra ice 32.5 / 16.0 / 0 (0), tundra snow 43.5 / 17.0 / 0 (9), lava cracked 36.2 /
+7.6 / 2 (38), lava gravel 33.1 / 9.5 / 1 (18), geothermal 26.3 / 9.8 / 1 (3) and 25.4 / 9.0 / 1
+(4), crystalline 19.9 / 6.2 / 6 (1). Per faction (median, before → after): UEF 22.5 → 22.2,
+Cybran 21.2 → 23.3 (min 1.9 → 7.6), Aeon 24.9 → 24.9, Seraphim 21.3 → 24.3 (min 1.6 → 6.2),
+Bloom 28.5 → 33.1, Lattice 40.1 → 32.4 (its team colour is now its violet theme instead of
+the slot-1 blue), Rustborn 33.5 → 33.5.
+
+What is still below the gate (after, FA look):
+- mesh@100, normal vision (11): small Seraphim units on the crystalline wet sand (XSL0105,
+  XSL0101, XSL0201, XSL0303; 6.2–10.0), Cybran URL0107 on lava (7.6, 9.5), Aeon UAL0106 on lava
+  (8.7), UEF UEL0303 on geothermal (9.0, 9.8) — dark or silver FA art on ground of the same
+  value; the colour-blind columns add mostly the same units.
+- mesh@100, army A vs B (4 normal / 9 colour-blind): Aeon UAL0106 — at distance 100 it is at
+  its LOD0 / LOD1 switch (`LODCutoff` 100) and FA's `ual0106_lod1_specteam.dds` has almost no
+  team mask (mean alpha 1 / 255), so FA shows no army colour on it either; Lattice Kernel and
+  Rustborn Buzzard once each on geothermal under colour-blind simulation.
+- icons (14 at 220, 12 at 400): only protanopia, only on Arctic Refuge snow: army 1's
+  colour-blind blue (Okabe–Ito `0.00, 0.45, 0.70`) on the bluish snow, small icons (8.0–9.7).
+  Same before and after; a fix needs the Phase 90 colour-blind palette or the Phase 141 icon
+  renderer, so it is left for the owner.
+- With `unit_outline` the meshes pass for normal vision (0) and army A vs B everywhere; the 4
+  normal-vision icon@220 renders below 10 with the outline on are most likely icons next to
+  their own glowing 4-px meshes (not investigated further). The option stays **off by default** (owner's decision after playing).
+
+**Army colours on the merged code.** `army_rgb` / `army_palette` feed the Phase 141 icon tint,
+the minimap dots and the score / observer rows; tested in
+`play::tests::mirror_match_icons_minimap_and_scoreboard_use_distinct_army_colours` (a UEF mirror
+match: icon tints, minimap dot colours and observer rows equal the palette, ΔE00 ≥ 20 apart).
+
+**Snapshots** (`docs/phase140/`, left = before, right = after, centre crops of the 1080p audit
+frames on the merged build): meshes at distance 100 — `tundra_snow_uef`, `desert_seraphim`,
+`evergreen_cybran`, `lava_cybran`, `crystalline_aeon`, `redbarrens_rustborn`
+(`*_mesh100_before_after.png`); icons at the start camera — `tundra_snow_uef`,
+`evergreen_cybran` (`*_icons220_before_after.png`, the mirror match's second army changes from
+the first army's colour to its own); the outline option — `lava_cybran`,
+`geothermal_seraphim` (`*_mesh100_outline_off_on.png`).
+
+**Open (owner)**
+- Exit asks for every unit above the gate: icons meet it for normal vision; meshes at their
+  farthest zoom have 11 / 1 400 renders below (FA's own dark-on-dark and team-maskless LOD1
+  art); with `unit_outline` 0. Decide whether the outline becomes the default.
+- Colour-blind icons on snow (protanopia, see above).
+- Side by side with FA screenshots at the same zoom: not done (no FA runtime here); owner
+  confirmation in play pending.
+- Leads outside this phase: the terrain shader is not FA's `ComputeLight` either (constant
+  ambient terms, linear space) and its strata tile at `scale × 2.4`; Varga Pass renders very
+  dark overall. Map scripts' `SetArmyColor` is parsed but not applied to the renderer.
+
+### Phase 141 — Strategic zoom (implemented; awaiting the owner's sign-off)
+- Owner request: the icons are "not right" today and should be NATO-style symbols, which is
+  what FA's strategic icons are (shape = domain: land / air / naval / structure; inner glyph
+  = role: direct fire, artillery, anti-air, engineer, ...; bars = tech level). Use FA's own
+  icon textures from the install per the blueprint's `StrategicIconName`; for content
+  factions draw the same symbol language instead of the role-icon fallback.
+- Zoomed-out view like FA: strategic icons with FA's own icon set and sizes, fixed pixel
+  size, team-coloured, selected / under-attack states, icons fade in as meshes shrink, no
+  pop; stacked units stay countable; range rings limited to selected units or a toggle
+  (they overwhelm the view today); minimap icons and camera frame readable.
+- Zoom from ground level to the full map in one continuous motion, cursor-anchored.
+- Exit: snapshots at 5 zoom levels on 3 maps match FA's icon choice and size per unit class;
+  200-unit battle stays readable at full zoom-out; owner confirms.
+
+**Findings (what was wrong, with evidence).**
+- Wrong icon per unit: FA blueprints carry `StrategicIconName` at the top level (e.g.
+  `UEA0104_unit.bp`: `StrategicIconName = 'icon_gunship2_transport'` after `SizeZ`), but
+  `UnitType::from_blueprint` read it from `Display`, so nearly every FA unit got
+  `default_strategic_icon(role, tier)`: every mobile unit `icon_land1_directfire`, T2 / T3
+  drawn as T1, aircraft / ships / subs as land diamonds. The classifier cross-check of
+  `farust icon-audit` showed it: 54 % tier and 70 % shape agreement before the fix (wrong
+  reference), 98.7 % / 96.3 % after.
+- Wrong size and blur: FA's icons are 12×12 … 24×20 px DXT5 textures meant to be drawn 1:1
+  (selected = rest + 4 px). The atlas resized every one to 32×32 (stretching 16×12 icons), and
+  they were drawn at 20 / 22 / 30 px with linear filtering at sub-pixel positions.
+- Wrong tint: the textures are greyscale (fill `0x7b`, shade `0x5a`, black outline / glyph,
+  white tech stem); multiplying by the army colour gave ~48 % dark, muddy icons, and selected
+  icons were tinted pure white (army colour lost) instead of using FA's `_selected` rim.
+- No icons at all without an install (the atlas was only built from `textures.scd`; boxes
+  were drawn instead); content factions used the role fallback names.
+- Fade: icons only appeared from camera distance 290 (FA: `IconFadeInZoom = 130` for 528 of
+  568 stock blueprints) while meshes were scaled up to 3.2× when zooming out (they should
+  shrink).
+- Rings: the content-faction layer rings (Bloom biomass / spore, root network, patches,
+  salvage auto-reclaim, Lattice field coverage) were drawn for every unit at all times; that is
+  what buried the zoomed-out view. Weapon / vision / radar rings were already selection-only.
+- Camera: zoom was centred on the screen, at a fixed pitch, so zooming out never showed the
+  whole map; the minimap frame was an axis-aligned guess (`distance × 0.45`).
+
+**What changed.** `src/strategic_icons.rs` (FA name parser, category-driven classifier,
+procedural renderer in FA's greyscale convention, FA fade, pixel scale), `src/icon_audit.rs`
+(`farust icon-audit`), atlas with native sizes and four states (`scene.rs`), overlay-tint
+pipeline with nearest sampling (`viewer.rs`), pixel-snapped quads and stack labels that never
+overlap, merge radius 0.6 icon widths instead of 1.5 (`mesh_lod.rs`), hover state and no mesh
+inflation (`play.rs`), top-level `StrategicIconName` (`skirmish.rs`, display string only),
+cursor anchor and strategic tilt (`camera.rs`), selection-only layer rings and the
+`Ctrl+Shift+R` "range rings: all units" toggle (`controls.rs`, `keymap.rs`, 11 languages),
+minimap footprint frame and rimmed dots (`hud.rs`).
+
+**Measured.** `farust icon-audit`: 570 / 570 units of UEF 97, Cybran 103, Aeon 94,
+Seraphim 82, Bloom 66, Lattice 71, Rustborn 57 resolve to a proper icon (376 FA textures,
+194 procedural; no generic). The content classifier, run on the FA units against FA's own
+icon choice: shape 96.3 %, glyph 92.6 %, tier 98.7 % (the misses are FA's naval special
+cases: frigates as intel, destroyers as anti-navy). Snapshots in `docs/phase141/`: 5 zoom
+levels (40, 130, 260, a third of max, full map) on Winter Duel (UEF vs Cybran), Finn's
+Revenge (Aeon vs Seraphim) and Seton's Clutch (Bloom vs Lattice vs Rustborn), plus the
+200-unit `bench-render` battle at 600 / 1200 / 2150.
+
+**Open.** The owner's sign-off after playing. No side-by-side FA screenshots at the same zoom
+(none exist in the repo; the icon choice and sizes are checked against the textures
+themselves). Icons are not click targets yet (Phase 143). Radar blips are still boxes, not FA's
+unknown-unit icons. `IconFadeInZoom` is FA's dominant 130 for every unit, not read per
+blueprint (the 40 exceptions are props, beacons and drones).
+
+### Phase 142 — In-game HUD II (implemented; awaiting the owner's play check)
+- Step 1: issue list from play. Owner plays 2–3 skirmishes; every complaint goes into
+  `docs/HUD-ISSUES.md` with a screenshot. An agent adds a pixel-level comparison of each HUD
+  panel against FA screenshots (construction panel, orders panel, unit view, selection
+  list, economy bar, minimap, score, tooltips, build queue, pause / menu overlays).
+- Step 2: fix the list. Known already: build menu without icons for content factions, blank
+  portraits, panel sizes and spacing off, text hard to read, UI scale at 1440p / 4K.
+- Exit: every row in `docs/HUD-ISSUES.md` closed or waived by the owner; panels match FA's
+  layout within the documented tolerance at 1080p, 1440p and 4K.
+
+**Status (2026-12-03): implemented on this branch; owner play check open.**
+Render/UI only: `RULES_VERSION` 26, `PROTOCOL_VERSION` 30 and
+`sim-run --ticks 10000 --hash` (`35db8f2bd7a6faf2`) unchanged.
+`docs/HUD-ISSUES.md` holds 35 rows (27 fixed, 3 waived, 5 open: H-10 queue
+merge, H-23 pause font, H-24 chat font, H-25 objectives position, H-35
+snapshot legibility). FA sizes come from the install's layout Lua and DDS
+headers (icons 48 px, unit view 332×116, economy 324×72, score 236 wide,
+minimap ≈204). Panels shrunk to those sizes, orders became a 48 px icon
+grid, the score screen is compact in normal play (graphs post-game /
+spectate / series-tab opt-in), the enhancement panel only opens on
+demand, the debug key strip (`B:Fac M:Mex …`) is gone from the default
+view, HUD text routes through the one TrueType font in mixed case, and
+content-faction units get procedural build icons/portraits so no slot is
+ever blank (all seven factions tested, also with `FA_PATH=/nonexistent`).
+Coverage (one unit selected, `hud::hud_coverage`): 1280×720 classic
+0.280 → 0.225 (FA target 0.248), modern 0.311 → 0.259; full table in
+`docs/phase142/README.md`, snapshots in `docs/phase142/`.
+
+**Follow-up (2026-12-03, merged roadmap review):** order buttons now use
+FA's real order icons from the install in FA's grid order (original
+pictograms without it, never letter monograms); content-faction build
+icons are distinct per unit (mesh-silhouette + role badge + tech bars,
+pairwise-distinct test); range rings are thin, single-colour per type
+and merged per unit type; health bars are small, at the unit, and only
+for damaged/selected units; `--snapshot-human` proves the human default
+is compact (the earlier wide score/graph shots were the spectated
+snapshot harness); default UI scale at 1440p/4K dropped (coverage
+0.060 classic at both, FA 0.062/0.028); H-10/H-23/H-24/H-25 closed.
+Issue list now 38 rows: 34 fixed, 3 waived, 1 open (H-35).
+
+### Phase 143 — Controls & feel (implemented; awaiting the owner's sign-off)
+- Same two steps for input: selection (click, box, double-click same type, shift / ctrl
+  groups), order feedback (click markers, waypoint lines, queued orders), camera (edge
+  scroll, drag pan, zoom speed, rotation, follow), build placement (ghost, snap, drag
+  lines, rotate), hotkeys against FA's defaults, cursor states per order.
+- Owner request: units are too hard to click. Click and hover targets use a screen-space
+  minimum size (FA's selection-size behaviour: blueprint `SizeX/Z` and `SelectionSizeX/Z`
+  with a pixel floor), nearest-to-cursor wins among overlaps, units before structures and
+  props, strategic icons are clickable at their full icon size, and box select catches a unit
+  when any part of it is inside. Test: scripted clicks 0–12 px off centre at 5 zoom levels.
+- Measure input-to-screen latency for select and move orders; no order may wait for the next
+  sim tick to show feedback.
+- Exit: scripted input test for every row of the list; latency under 50 ms for feedback;
+  owner plays a full game without hitting a control that behaves unlike FA.
+
+**Why units were hard to click (measured before the fix).** Clicks ray-cast the terrain
+(`pick_terrain_point`) and tested that ground point against sim positions
+(`Skirmish::unit_at`, world radius from camera distance). Scripted clicks (8 compass
+directions at each offset from the unit's rendered screen centre, 1280×720, synthetic
+catalog on flat ground; `RT` small, `RT2` large, `RF` factory, `RAIR` at 16 m altitude):
+
+| unit | zoom 30 | 80 | 160 | 320 | 900 (strategic) |
+|---|---|---|---|---|---|
+| small `RT` | 8/8 at 0–12 px | 8/8 | 8/8 | 8/8 | 6/8 at 9–12 px |
+| large `RT2` | 8/8 | 8/8 | 8/8 | 8/8 | 8/8 |
+| factory `RF` | **0/8 at all offsets** | **0/8** | 1–7/8 | 8/8 | 8/8 |
+| air `RAIR` | **0/8 at all offsets** | **0/8** | **0/8** | 1–3/8 | 8/8 |
+
+Causes: (1) the pick tested the ground point, not the drawn mesh — an aircraft drawn
+16 m up projects many pixels away from its ground point at play zooms, and a structure's
+rendered centre likewise misses close-up; (2) no screen-pixel floor, so at strategic zoom
+a small unit's world radius shrank below the icon; (3) strategic icons were not pick
+targets at all (Phase 141 note); (4) ranking was nearest sim centre with no class
+priority, and box select required the centre inside the box. Ground mobiles at play zoom
+only looked fine because the world pick radius had a 2.5 m floor.
+
+**What changed (input / UI only; `RULES_VERSION` / protocol unchanged).**
+- `UnitType.selection_size` from blueprint `SelectionSizeX/Z` (present in 385/400 sampled
+  FA blueprints; fallback `SizeX/Z`); the sim never reads it.
+- `controls::pick_unit_screen`: every candidate is projected where it is drawn
+  (interpolated XZ, terrain + altitude + half mesh height), tested against its projected
+  selection box with a 14 px minimum half-size (`MIN_PICK_HALF_PX`); at strategic zoom
+  the full drawn icon (`IconSpec::drawn_size`, incl. the +4 px selected rim) is the
+  target. Nearest cursor distance wins; mobiles rank before structures; wrecks/props are
+  only consulted by callers when no unit hits, so they cannot steal a unit click. Hover
+  (`update_hover_screen`) runs the identical pick, so hover = click. Right-click unit
+  targets (attack / repair / assist, aircraft included) and attack-move targets resolve
+  through the same screen pick (`issue_right_click_screen`,
+  `issue_left_click_action_screen`); ground orders keep the terrain point.
+- Box select catches a unit when any part of its selection volume overlaps the box.
+- Selection variants: Shift-click toggles a unit in/out; double-click = same type on
+  screen; Ctrl+double-click = same type on the whole map; control groups unchanged
+  (assign / add / recall / double-tap centres). New FA selection keys below.
+- Order feedback was already same-frame (`issue_local` records the pending marker before
+  the world sees the command; overlays draw waypoint/queue lines from the pending
+  tracker); now also asserted by test without stepping the sim. Cursor follows the
+  hovered target (attack = crosshair, repair/assist = copy) on top of the order-mode
+  cursors.
+- Camera: edge scroll, RMB/MMB drag pan, keyboard pan, rotation (Q/E + MMB), reset,
+  follow and the Options → Camera pan/zoom speeds already existed (Phases 62/72/93);
+  covered by a scripted test, no behaviour change. Build placement keeps Phase 145's
+  flush snap untouched.
+
+**Hotkeys vs FA's defaults** (install `lua/keymap/defaultKeyMap.lua`, read directly).
+Already matching: `Esc`, groups `1–0` / `Ctrl+digit` assign / `Shift+digit` append,
+`A` attack, `S` stop, `B` build mode (farust: build factory), `.` cycle engineers,
+speed `Num±`, chat `Enter`. Added with FA's chords: `Ctrl-B` select engineers,
+`Ctrl-X` select all, `Ctrl-Z` same type on map, `Alt+.` select all idle engineers,
+`,` go-to commander, `Ctrl+Shift+A/S/L` select air/naval/land (FA uses these for the
+nearest air/naval factory and `Ctrl-A/S/L` for the classes; farust's `Ctrl-A/S/L`-family
+slots are its Phase 23 order keys — `Ctrl+A` assist, `Ctrl+C` reclaim, `Ctrl+L` load —
+so the class keys sit on the Shift variant and the difference is recorded here).
+Kept farust defaults where FA's chord is taken by an established farust binding:
+order keys are `Ctrl+M/P/A/G/E/C/L/O/N` + the command card (FA: plain `M/P/R/E/I/U/L/O/N`;
+plain letters here are build/produce/orbit), reset camera `R` (FA `V`, taken by replay
+perspective), quicksave `F6` (FA `F3`), score `Tab` (FA `F2`, taken by fog toggle),
+follow `Ctrl+F` (FA `T` track, taken by produce-tank). All are rebindable in Options →
+Keys; new actions have labels in all 11 languages.
+
+**Measured after.** Same scripted clicks through `pick_unit_screen`: 8/8 at every offset
+0–12 px, all 5 zooms, all four classes (isolated worlds so neighbours cannot win the
+nearest contest). Latency: the probe records feedback presented 1 frame after input
+(~16.7 ms at 60 fps; total < 50 ms with the sim tick untouched — markers exist before
+`step_sim`). Tests: `src/pick_tests.rs` (13 tests: hit rate, priority, hover=click,
+shift toggle, double vs Ctrl+double, box overlap, groups, class/idle selection,
+right-click on a drawn aircraft, same-frame feedback, queued-order path, camera,
+FA hotkeys, selection-size fallback), run with and without `FA_PATH=/nonexistent`.
+
+**Open.** The owner's sign-off after playing. Not verified interactively (scripted /
+offscreen only). Wreck/props hover cursor (reclaim-over-wreck with no order mode) and
+FA's plain-letter order keys remain farust's documented divergences above; the
+`Ctrl+Shift+digit` factory-group recall of FA has no farust equivalent.
+
+### Phase 144 — Explosions & effects II (implemented; awaiting the owner's sign-off)
+- Weapon impacts, unit deaths and building collapses use FA's emitter blueprints with the
+  right scale, colour, duration and layering: flash, fireball, smoke, sparks, debris,
+  shockwave ring, scorch decal, wreck left behind; big deaths (experimentals, ACU, nukes)
+  get their full sequences; light flash on terrain; sound in sync.
+- Owner request: the ACU must explode like a nuclear bomb, as in FA. Visual: FA's commander
+  death sequence (white flash, expanding fireball, shockwave ring, mushroom cloud, long
+  smoke, large scorch decal, camera shake, the nuke sound). Gameplay: the sim already has
+  death weapons (`death_damage` / `death_radius`); check that the ACU's FA death weapon
+  (blueprint `DeathWeapon` / "Death Nuke": damage and radius from the install) is loaded and
+  applied to friend and foe. If it is missing or wrong, fixing it is a sim change: bump
+  `RULES_VERSION`, add the legacy entry, re-pin affected hashes, and say so in the report.
+- `farust effects --coverage` already reports which weapons have effects; add a frame-strip
+  snapshot (`effects strip UNIT`) of each death and impact for side-by-side review against FA.
+- Budget: effect load in a 500-unit battle stays within the Phase 120 frame budget; particle
+  LOD when zoomed out.
+- Exit: frame strips for every death class and weapon family reviewed against FA; no
+  placeholder or missing explosion in a full AI match; owner confirms.
+
+**Findings (what was wrong, with evidence).** Strips before the fix
+(`docs/phase144/before/`, `farust effects strip`): the ACU death peaked at 32 live
+particles and was gone after frame 2 of 8 (12 s strip); T1–T3 deaths peaked at 8–16
+particles with several byte-identical strips across tech levels and domains; the
+building and the experimental peaked at 11. Root causes: `vfx::spawn_emitter` clamped
+particle life to 3.2 s (FA `LifetimeCurve` smoke runs 85–390 ticks = 8.5–39 s, e.g.
+`nuke_plume_01`) and sizes to 38 (FA `nuke_concussion_ring_*` end sizes 76–90);
+`effects::emitter_burst_count` clamped FA's authored emit rates (sparks 30/s, gate
+bursts 65/s) to 5 particles; `spawn_emitters` dropped every emitter after the 4th, so
+5+-layer templates lost their last layers; the ACU sequence was a single 27-particle
+procedural burst ending at 48 units / 3.7 s; a dead commander stamped no ground mark
+(the sim leaves it no wreck and `DecalTracker` only watched wrecks and splash shells);
+no terrain light flash and no camera shake existed. Sound was already in sync
+(`AcuDied` → the faction's nuke cue at 1.6×, nuke `Explosion` → `UEF_Nuke_Impact`).
+
+**ACU death weapon (sim checked, not changed).** All four FA ACU blueprints carry
+`DeathWeapon` ("Death Nuke") with `NukeInnerRingDamage = 45000`,
+`NukeInnerRingRadius = 30`, `NukeOuterRingDamage = 5000`, `NukeOuterRingRadius = 40`.
+The catalog loads exactly the inner ring (test
+`fa_acu_death_weapons_match_blueprints` prints `UEL0001/UAL0001/URL0001/XSL0001:
+loaded death_damage=45000 death_radius=30`), applied flat to friend and foe
+(`splash_damage(..., friendly_fire = true)`). FA's outer ring (5000 out to 40 m) is
+not modelled — noted, not fixed, so no rules bump: `RULES_VERSION` stays 26 and
+`sim-run --ticks 10000 --hash` stays `35db8f2bd7a6faf2`.
+
+**What changed (render / audio side only).** `vfx.rs`: burst spawns keep up to 14
+particles per emitter and 8 emitters per template, FA lifetimes up to 15 s (bursts) /
+6 s (trails) and burst sizes up to 96; `spawn_acu_nuke` rebuilt at FA scale (white
+flash, 56-unit fireball, twin shockwaves to 88/72, fire stem, 22-particle mushroom
+cap with 8.5–13 s lives, ground dust, ballistic debris — 61 particles before FA's own
+`TNuke*` emitters on top); `spawn_explosion` gained a white first frame, debris for
+large radii and smoke that outlives the flash; new `spawn_ground_flash` (the terrain
+light flash, called for every death in `render_prep.rs`). `effects.rs`: burst counts
+keep FA's rate up to 16; new `farust effects strip <UNIT_ID|impact:UNIT_ID|NUKE>
+[--out FILE]` (8 frames over the lifetime, CPU particles, 216-colour PNG; works
+without an install via the procedural fallbacks). `decals.rs`: large wrecks also
+scorch; a vanished commander stamps scorch 30 + crater 22 at its last position.
+`camera.rs` / `play.rs`: ACU death kicks a decaying camera shake that never moves the
+desired target. Content-faction units keep the generic FA explosion templates /
+layered procedural fallback (strip `death-content-bloom_bulwark.png`).
+
+**Measured.** After: ACU death peaks at 68 particles with smoke alive in frame 8;
+deaths 19–41 and impacts 8–28 by class (`docs/phase144/after/`). Tests: 924 passed /
+2 ignored with and without `FA_PATH=/nonexistent` (5 new). `bench-render --units 500
+--frames 60` (RTX 5080, density 1.5): frame p50 5.42 ms before vs 5.61/6.11 ms after
+(run-to-run spread 9 %), GPU p50 2.45 vs 2.32/2.36 ms, live particles 19 718 →
+23 166 max of the 131 072 pool, 0 dropped — within the Phase 120 regression noise;
+zoomed-out cost stays bounded by the per-class budgets, density/budget scaling and
+eye-distance thinning.
+
+**Open.** The owner's sign-off after playing. Not verified interactively (scripted
+strips and offscreen benches only). FA's outer death ring (5000 / 40 m) is not in the
+sim; emitter `LODCutoff` values are parsed but only the pool's distance thinning
+enforces them; the strip is a side-view particle plot, not the textured in-game
+render, and the nuke plume is capped at 15 s (FA: ~39 s) by the pool budget.
+
+### Phase 145 — Adjacency made visible (implemented; owner confirmation in play pending)
+- Owner request after rules 26: "I would like to have these savings between the objects, like
+  energy helps to improve the factory". The bonuses are in the sim since `a3449aa`, but the
+  owner did not see them while playing. First reproduce in a live skirmish that a T1 generator
+  flush against a land factory lowers its build energy drain and a storage flush against an
+  extractor raises its income, in the economy bar numbers; fix whatever does not show.
+- Make it visible like FA: the link effect between adjacent structures (FA draws a beam /
+  node between the two buildings), the placement ghost snapping to flush positions with the
+  bonus shown as text ("-12.5 % energy for Land Factory") before placing, the unit view
+  listing given and received bonuses with numbers, and the economy bar reflecting the saving.
+- Exit: snapshots of each giver / receiver class pair with the link drawn; a scripted
+  skirmish shows the economy-bar numbers change when the generator is added and removed;
+  owner confirms in play.
+- **Reproduction** (`farust adjacency repro`, `adjacency_view::repro_faction`): a
+  `PlaySession` on SCMP_001 driven through the same calls as the mouse and the frame loop
+  (`issue_left_click_action` with the build mode set, `step_sim`; storage kept topped up so
+  nothing stalls). The ACU builds a land factory 16 m east, the factory produces engineers,
+  the ACU places a T1 generator aimed 0.7 m beyond the flush spot east of the factory
+  (0.3 m off its centre line), an extractor on the nearest mass point and a mass storage aimed
+  0.6 m beyond the extractor's east side; then generator and storage are destroyed. Identical
+  for UEF / Cybran / Aeon / Seraphim (all land factories SIZE16 8×8, T1 generators and
+  storages SIZE4 2×2):
+
+  | step | economy bar (M in / out, E in / out per s) | receiver |
+  |---|---|---|
+  | factory producing engineers | +1.00 −4.00, +20.00 −20.00 | factory −20.00 E/s |
+  | T1 generator flush | +1.00 −4.00, +40.00 **−19.68** (`ADJ+0.3`) | factory −19.68 (−1.5625 %) |
+  | extractor built | +3.00 −4.00, +40.00 −21.68 | extractor +2.00 M/s |
+  | mass storage flush | **+3.25** −4.00, +40.00 −21.68 (`ADJ+0.2`) | extractor +2.25 (+12.5 %) |
+  | generator destroyed | +3.25 −4.00, +20.00 −22.00 | factory −20.00 |
+  | storage destroyed | +3.00 −4.00, +20.00 −22.00 | extractor +2.00 |
+
+- **What was wrong.** The sim was right (rules 26 values take effect while the factory works,
+  vanish when the giver dies). Two things kept the owner from seeing it:
+  1. *Hand placement missed the contact.* Factories are deliberately not ring anchors, so
+     the 0.6 m ring-slot magnet never helped next to them, and the plain 1 m grid needs the
+     cursor inside a 1 m band to end flush. Sweeping the cursor −1 … +1 m around the flush spot
+     east of the factory (0.1 m steps): 10 flush, 6 with a **1 m gap** (no edge contact, no
+     bonus), 5 blocked (red ghost, click refused). The reproduction's own clicks (0.7 m /
+     0.6 m beyond) left a 1.0 m gap for both the generator and the storage with the old snap.
+  2. *Nothing told the player.* One T1 generator on a SIZE16 factory is FA's −1.5625 %
+     (20.0 → 19.7 E/s on the bar); the old link beams went centre to centre 0.55 m above the
+     ground, i.e. inside the factory mesh, and only on hover / selection.
+- **Changes (UI / input only; no sim change, `RULES_VERSION` stays 26).**
+  - `adjacency_view::flush_snap`, used by `PlaySession::snap_single_build_pos` (ghost, click,
+    preview): when the grid site does not already touch a bonus partner, it snaps flush
+    against the nearest own structure the new one exchanges an FA adjacency bonus with in
+    either direction (`adjacency::exchanges_adjacency`, factories included) if the grid site
+    is within 1.5 m of that side (or overlaps it by up to half its own width); the along-edge
+    coordinate stays on the grid and is pulled in by whole cells so the shared edge stays
+    positive; blocked and queued sites are skipped. Ring clicks on factories stay off. Sweep
+    after: 21 / 21 flush.
+  - Link effect (`adjacency_view::append_link_effects`, drawn every frame from the HUD
+    cache's pair list `adjacency::adjacency_pairs`, same contact rule as the sim): FA's
+    `CreateAdjacencyBeams` layout — one hub on each building's mesh edge (`SizeX/Z / 2`)
+    facing the other, in the middle of the shared edge, a beam just above the ground between
+    them and a node at each hub (receiver's larger). Colour = the receiver faction's FA beam
+    `StartColor` from `effects.scd` (`adjacency_uef/cybran/aeon_beam_01_emit.bp`), hue
+    normalised (FA blends additively over a texture at alpha 0.1–0.5); Seraphim (node
+    emitters only in FA) and content factions use original colours. Own and allied pairs,
+    every pair when spectating / in replays; brighter on hover / selection, where the
+    neighbours are also outlined. The candidate site's links use the same style.
+  - Placement ghost text (`placement_lines`): one line per direction naming the neighbour
+    type and what the receivers' current work gains: `ADJ: -1.56% E build for Land Factory
+    (+0.32 E/s now)`, `ADJ: +12.5% M output for Mass Extractor (+0.25 M/s now)`.
+  - Unit view (`unit_view_lines` → `UnitView::adj_details`, up to 3 lines under the `ADJ`
+    summary): `from 3x Power Generator: -4.69% E build`, `to Land Factory: …`,
+    `ADJ now: +0.94 E/s` (own flows for a receiver, the receivers' for a giver; from
+    `ui_parity::unit_econ_with`, the unit's flows with and without the bonus).
+  - Economy bar: `ADJ+x` after each resource's income / drain = what adjacency is worth to the
+    army per second (`army_adj_gain`); the figures themselves already included it.
+  - Strings `ui.adj.for / from / to / now` in all 11 loc tables.
+- Snapshots (`farust adjacency snapshot`, `docs/phase145/`): UEF T1 generators → land
+  factory (producing, bar shows `ADJ+0.9`), Cybran mass storages → extractor, Aeon energy
+  storages → T1 generator, Seraphim T2 generator → land factory (−12.5 %), UEF T1 generators
+  → T2 shield, and the placement ghost next to a UEF land factory.
+- Tests: `src/adjacency_view_tests.rs` (synthetic catalog, run with `FA_PATH=/nonexistent`:
+  hand placement sweep, the scripted session with bar numbers before / with / after the
+  giver, link hubs, pair list vs. sim, bar suffix and army gain; FA-gated: the four-faction
+  reproduction on SCMP_001 and the link colours from the install).
+  `play::tests::build_ghost_box_follows_cursor_every_frame_and_marks_blocked_cells` now
+  expects a half-overlap with the extractor to be pushed out flush (green) and checks the red
+  cells against a radar, which exchanges no bonus with a storage. 908 passed / 2 ignored with
+  and without `FA_PATH=/nonexistent` (7 new).
+- Knock-on: none in the sim. `sim-run --ticks 10000 --hash` `35db8f2bd7a6faf2`;
+  `challenge suite --threads 4` 15 / 15 gold (same hashes as rules 26); `coach suite` 26 / 26
+  PASS; `balance-parity` 908 ok, 1 approximation, 0 suspected bugs, adjacency checks ok.
+- Not verified: how it looks and feels in live interactive play (scripted and offscreen
+  only) — owner confirmation pending. FA's moving beam textures and node meshes are not
+  rendered (flat coloured quads in their place).
+
+### Phase 146 — Terrain lighting & map look (implemented; owner confirmation in play pending)
+- Found during Phase 140: units now use FA's `ComputeLight` with the map's own lighting, the
+  terrain does not. Some stock maps render far too dark (the lava map SCMP_023 is almost
+  black, Varga Pass very dark), the terrain shader tiles its layer textures at a fixed x2.4
+  (unit-sized dark blotches on Seton's Clutch), and the owner's "visibility" complaint is
+  partly the ground, not the units.
+- Terrain shaded as FA does it: the map's `SunColor`, `SunAmbience`, `ShadowFillColor`,
+  `LightingMultiplier`, sun direction, the per-layer texture scales stored in the `.scmap`,
+  FA's terrain shader variants (`TTerrain`, `TTerrainXP`) from `effects/terrain.fx`, normal
+  map layers, the map's water colour / fog / bloom settings; same gamma handling as units.
+- `farust terrain-audit`: per stock map, mean and percentile luminance of the lit terrain at
+  the start camera, against the value FA's formula gives for that map's settings; flags maps
+  that deviate. The Phase 140 `readability-audit` is re-run afterwards (it measures units
+  against this ground).
+- Exit: no stock map outside the documented luminance tolerance; before / after snapshots of
+  all terrain tilesets; readability audit not worse than before; owner confirms in play.
+  Render side only, no sim change.
+
+**Causes found (measured against `effects/terrain.fx` / `effects/mesh.fx` from the
+install, and every stock `.scmap`; render side only).**
+
+1. *Wrong light, wrong colour space.* The terrain shader lit in linear space with
+   `ShadowFillColor`-based hemisphere ambient plus invented constants (`+0.12..0.34`)
+   and `SunColor × LightingMultiplier × 0.65 × N·L`; `SunAmbience` never reached the
+   terrain (only the instanced shader had it, since Phase 140) and `SpecularColor`
+   was parsed but never uploaded. FA's `CalculateLighting` (terrain.fx, the
+   `ComputeLight` shape) is `LightingMultiplier · (SunColor · N·L · shadow +
+   SunAmbience [+ specular]) + ShadowFillColor · (1 − that)` on **gamma** values.
+   In linear space a dark albedo is crushed twice (gamma 0.1 → linear 0.006): Varga
+   Pass's strata average byte 20–31/255, so the old terrain sat at display luma
+   ≈ 0.03 with its cracks and relief invisible (`docs/phase146/before/`).
+2. *Layer weights.* FA's albedo weights are `saturate(mask · 2 − 1)` (terrain.fx
+   `TerrainPS` / `TerrainAlbedoXP`); the stored `texturemap` values span 0..255
+   with most texels at 0 (measured on SCMP_009 / SCMP_023), so farust's raw weights
+   blended every upper stratum at up to half strength everywhere — the muddy,
+   darkened mix. FA's normals passes use the raw mask; both are now matched.
+3. *Tile scale.* Textures tiled at `scale × 2.4` world units; FA samples at
+   `position · TerrainScale · <Layer>Tile` with the `.scmap` scale as the tile size
+   in world units (one tile = `scale` m; macro layers carry scale ≈ 128). The 2.4×
+   stretch made ~10 m features out of Seton's 4 m strata — the unit-sized blotches.
+4. *Technique ignored.* Stock maps name `TTerrain` (39), `TTerrainXP` (20) and
+   `TTerrainGlow` (1: SCMP_023); farust always blended 8 strata plus a macro
+   multiply. `TTerrain` blends lower + 4 strata, `TTerrainXP` lower + 8, and both
+   lerp the upper layer by its alpha (was: `0.68 + 0.64 × macro` multiply).
+5. *Gamma-space filtering.* The strata array was uploaded `Rgba8UnormSrgb`, so at
+   minification the hardware averaged in linear light, brightening every speckled
+   stratum (evergreen gravel) against FA; FA filtered its DXT textures in gamma
+   space. The array is plain `Unorm` now and `alb.rgb` is FA's gamma albedo
+   directly (the instanced/unit path keeps its sRGB uploads and its pow pair).
+6. *Normals damped.* The blended stratum normal was scaled by 0.55 with its z
+   clamped at 0.25; FA blends (`TerrainNormalsPS` / `XP`, raw masks) and normalises.
+
+**What changed.** `src/viewer.rs`: the terrain fragment shader evaluates FA's
+light in gamma space (per-technique specular: `CalculateLighting`'s scalar term
+with `SpecularColor.x · (1 − albedo.a)`; `TerrainAlbedoXP`'s
+`pow(dot(reflect(viewDir, n), Sun), 80) · albedo.a · SpecularColor.a · rgb` added
+to the albedo), with `SunAmbience` (`unit_light`) and `SpecularColor` +
+technique now in the terrain uniforms; masks, scales, technique and upper layer
+as above; seabed tint normalised by the map's water elevation / abyss (FA lerps
+to its `WaterRamp`); FoW, distance fog (the renderer's existing map-driven term),
+shadow reception (same cascades as units) and the ACES/exposure/bloom post —
+unchanged — apply after the gamma→linear return, so terrain and units sit in one
+model. The decal shader and the baked / procedural fallback shader (`SHADER_WGSL`)
+use the same light; `scene::bake_terrain_albedo` (fallback + audit reference)
+blends with FA's weights / scales / upper lerp. `src/scene.rs`:
+`TerrainSplatData.technique` from the map's shader name. `src/shadows.rs`: decal
+CSM variant anchors on the new shadow term. Water surface colour / lighting stays
+Phase 76's `water2.fx` path from the map's water settings. No terrain geometry
+changed: `ground-audit` still 0 failures, sim hashes unchanged.
+
+**`farust terrain-audit [GAME_DIR] [--json] [--maps ID,..|all] [--snapshots DIR]`**
+(`src/terrain_audit.rs`, headless): renders each stock map's terrain alone at the
+army-1 start camera (220 m, shadows off) and compares mean / p5 / p50 / p95 display
+luminance with FA's formula on CPU (bake-blended albedo at 1024, heightmap
+normals, visible samples weighted by projected area, the shader's seabed tint and
+distance fog, the renderer's exposure + ACES + sRGB encode; the view-dependent
+specular omitted). Tolerance ±0.09 on the mean (largest post-fix residual 0.079,
+`SCMP_020` seabed strata normals; `SCMP_008` +0.074 is the omitted specular).
+Before (pre-146 shader, same audit): **43/61 within tolerance, worst −0.225
+(SCMP_035), −0.221 (SCMP_031), +0.143 (SCMP_022)**. After: **61/61, worst −0.079
+(SCMP_020), +0.074 (SCMP_008)**. Tileset representatives (rendered → FA, mean):
+evergreen SCMP_009 0.365 vs 0.381 (before 0.291), desert SCMP_015 0.619 vs 0.646
+(0.495), red barrens SCMP_017 0.104 vs 0.105 (0.118), tundra SCMP_022 0.513 vs
+0.507 (0.650), lava SCMP_023 0.032 vs 0.030 (0.036; FA's own data is this dark —
+albedo bytes 20–31 — but its relief is now visible, see snapshots), geothermal
+X1MP_006 0.211 vs 0.203 (0.268), crystalline X1MP_009 0.172 vs 0.170 (0.229),
+tropical X1MP_017 0.310 vs 0.344 (0.192). No stock map uses the swamp tileset.
+
+**Snapshots** (`docs/phase146/{before,after}/`, 960×540, 216 colours): one map per
+tileset above at the full-map start view (`view-map`) and at mesh zoom
+(`bench-render --camera-dist 100`, play view with HUD). Varga Pass goes from
+near-black to dark but legible cracked lava; Seton's blotches are gone.
+
+**Readability re-run** (`farust readability-audit --mod content/farust-content`,
+4 200 renders; before = integration binary, after = this branch). Per layer,
+renders below the ΔE00 ≥ 10 gate:
+
+| layer | before | after |
+|---|---|---|
+| mesh@100 | 62 | 100 |
+| icon@220 | 14 | 0 |
+| icon@400 | 12 | 0 |
+| total | 88 | 100 |
+
+Icons — what the player reads at the start camera and beyond — now pass
+everywhere (the 26 protanopia-on-snow failures were the old ground). Meshes got
+worse on two tilesets: geothermal 16 → 48 (Cybran's near-black art, URL0107 /
+URL0001 and UEF UEA0102, on the now-correctly-dark `geo_lavamd` mud the old
+over-blend had artificially brightened) and crystalline 10 → 21 (Seraphim silver
+art on `cr_sandwet`, whose correctly masked tone sits next to it); recoveries on
+lava (26 → 24) and red barrens (7 → 3). These are FA's own dark-on-dark
+combinations under FA's ground (the terrain audit pins that ground to FA's
+formula); median ΔE per tileset barely moved (geothermal 26.6/25.4 → 24.2/26.0,
+crystalline 19.9 → 18.4). With `unit_outline` the mesh layer is covered the same
+way Phase 140 measured: with `--outline` this branch totals 18 below (mesh@100
+7, icon@220 11 — the outline's own glow next to icons — icon@400 0). The net
++12 against the "not worse" bar is recorded here as the one unmet clause: fixing
+it would take non-FA ground or a unit-side change, both outside this phase.
+
+**Performance.** `bench-render --units 500 --frames 120` (RTX 5080, identical
+deterministic scenes, sequential runs): 20 km SCMP_001 GPU p50 2.21 ms → 2.45 ms
+(frame 6.07 → 5.96 ms), 81 km SCMP_029 GPU p50 1.52 ms → 1.83 ms (frame 4.69 →
+7.78 ms on a noisy host CPU; the GPU delta, ≈ +0.3 ms for the gamma/specular
+work, is the terrain cost). Well inside the frame budget. The terrain shader
+keeps its 19 unconditional samples (literal layer indices — dynamic
+texture-array indices in the blend loop segfault this Vulkan driver, reproduced
+and avoided). Low-end profile untouched and covered by its render tests.
+
+**Tests.** `terrain_audit` unit tests (FA light formula on SCMP_009's values,
+mask remap, technique names, percentiles) run without an install; the shader
+fingerprint test was re-pinned deliberately (terrain + decal hashes, with the
+reason recorded at the test). Full suite: see the phase report for the final
+counts; `sim-run --ticks 10000 --hash` stays `35db8f2bd7a6faf2`, `RULES_VERSION`
+26 / protocol 30 untouched.
+
+**Open.** Owner confirmation in play (Varga Pass stays a dark map — that is FA's
+data, now with its relief and lava visible). FA's embedded per-pixel heightmap
+normal texture (`normal_map_dds`, its bicubic basis pass) is not sampled; slope
+shading comes from the mesh normals plus the strata normals, as before. The CPU
+audit reference omits the view-dependent specular and per-texel strata normals
+(the two explained residuals above). No FA reference screenshot exists here, so
+the comparison is FA's shader maths on FA's data, not captured FA frames.
+
+## Roadmap — Phases 147–158: playable like the original (planned)
+
+Goal: after Phases 139–146 fixed what the first play session showed, close the remaining gap
+between "passes its audits" and "feels like Forged Alliance when the owner plays it". Three
+lessons from 2026-12-03 shape this block: (1) the owner's reports are short and general, so
+the game needs a way to capture precise feedback while playing; (2) agents cannot play, and
+snapshots judged by agents missed things the owner saw at once, so real FA reference images
+are needed; (3) several phases shipped a correct mechanism that the player could not see or
+reach (adjacency), so every phase ends with a scripted "player path" proof plus sign-off.
+
+Order: 147 and 148 first (they make every later phase cheaper to check), then 149–153 in
+parallel pairs by file area (149 + 151, 150 + 152, 153), then 154–158. Phase 127 (balance)
+and Phase 146 (terrain) are already running; 128–130 follow 127; the Nemesis arc (131–138)
+and the online / release arc (106–121) stay behind this block.
+
+### Arc AB — Feedback loop (147–148)
+
+### Phase 147 — Playtest feedback capture (done, awaiting the owner's live sign-off)
+- One hotkey in a match (default `F9`, rebindable in Options → Keys; Quickload moved to
+  `Shift+F9`) opens a one-line note box: single player pauses while typing, multiplayer
+  keeps running; Enter files the report, Esc cancels. A report is one folder
+  `<user data dir>/playtest/<UTC timestamp>-<n>/` with `shot.png` (the frame as seen, HUD
+  included), `report.json` (note, sim tick + hash, map, factions/armies, seed, game mode,
+  rules/protocol versions, build, camera, selection, hovered unit/panel, cursor, window,
+  UI scale, relevant settings, OS) and `replay.farust-replay` (the match so far, via the
+  existing `MatchRecorder::to_replay`; no replay format change). Writing runs on a
+  background thread and never crashes the match: failures surface as a toast, success
+  confirms "Report N saved". Reports stay local; `report.json` holds no machine paths.
+- `farust playtest list [--open]|show ID|export [--out docs/PLAYTEST.md]|close ID
+  [--note TEXT]|reopen ID|open ID [--snapshot OUT.png]`; status lives in `report.json`.
+  `open` re-simulates the report's replay to its tick (hash-verified), restores camera
+  and selection, renders the frame with the shader clock pinned (or opens the live
+  window there), and prints the pixel difference against the saved shot.
+- Main menu shows `PLAYTEST REPORTS (N open)` with a list screen (screenshot thumbnail,
+  note, map, tick; open at that moment via replay seek, mark closed/reopen, delete);
+  the post-game score screen prompts "Anything wrong? (F9 during a match records a
+  report)" and lists the reports taken in that match. Strings in all 11 languages;
+  `docs/PLAYTEST.md` carries the three-sentence owner workflow over the export table.
+- Exit: `playtest::tests::report_reproduces_the_same_frame_headless` (scripted session
+  on SCMP_001, tick 150) reproduces the frame from the replay: same-process diff
+  mean 0.000 / 0.00 % changed pixels; a fresh-process `playtest open --snapshot` round
+  trip measured mean 0.42 / 1.37 % changed (tolerance: mean < 6, changed < 5 %). A second
+  scripted test files five reports in one match; the final sim hash is identical with
+  and without reports, and each report's replay re-simulates to its tick/hash.
+  `sim-run --ticks 10000 --hash` stays `35db8f2bd7a6faf2`; rules 26 / protocol 30
+  untouched (no hard-coded version: the report reads the live constants).
+- Open: the owner files five reports in a live match (agents cannot press keys in a
+  live window; the note box, pause-while-typing and toast paths are code-verified and
+  scripted-tested, not key-pressed live).
+
+### Phase 148 — FA reference set & side-by-side harness (planned)
+- A guided capture list (`docs/REFERENCE-SHOTS.md`): about 60 named situations in the
+  original game (each HUD panel, each zoom level, each faction's base at T1 / T2 / T3, an ACU
+  death, ten weapon impacts, adjacency links, each terrain tileset, strategic view of a big
+  battle) with exact map, camera and setup so the owner can take them once in real FA.
+  Screenshots stay outside the repo (they are FA output); the repo stores only their hashes
+  and measured numbers.
+- `farust side-by-side SHOT_ID`: renders the same situation in farust, puts both images next
+  to each other and reports measurable differences (panel rectangles, icon sizes, colour
+  statistics of terrain / units, effect duration from frame sequences).
+- Every look-and-feel phase from here on cites reference shots in its exit.
+- Exit: the capture list is complete and the harness produces a comparison for every shot
+  the owner has supplied; the first batch of differences is filed as PLAYTEST rows.
+
+### Arc AC — Look, sound and motion (149–153)
+
+### Phase 149 — Symbols in the panels (implemented; owner picks the two option defaults)
+- Owner request (2026-12-03): "why don't we use the NATO symbols". They are used in the
+  strategic view since Phase 141 but not in the panels. For the three content factions the
+  build menu, selection strip, queue and unit portrait show the large Phase 141 symbol
+  (shape = domain, glyph = role, bars = tech) in the army colour on a faction-tinted tile,
+  with the unit name under the cursor; the pale mesh silhouettes from Phase 142 go.
+- Options (Interface tab), both off by default so FA's look stays the default:
+  "Symbols instead of unit pictures" (all seven factions use symbols in the panels) and
+  "Unit symbols on the battlefield" (a small symbol above each unit model at close zoom,
+  fading into the strategic icon when zooming out).
+- Health bars as in FA: thin, at the unit's base, only damaged or selected units, never
+  wider than the unit (open point from Phase 142's second round).
+- Exit: no content unit without a readable symbol tile (contrast-checked like Phase 140);
+  both options work in play and in snapshots; owner picks the defaults.
+
+**What changed (UI / render only; `RULES_VERSION` 26 / protocol 30 unchanged).**
+`strategic_icons::render_large` rasterises the Phase 141 symbol directly at the
+tile's pixel size (normalised shape test, glyph blocks, tech bars — not a scaled
+strategic bitmap); `command_card::symbol_icon` stamps a 1–3 character callsign
+(from the unit name, disambiguated per symbol group by `assign_callsigns`) and a
+weapon mark (A/R/N/M/E/S/D) on the faction-tinted tile, so no two units of a
+faction share a tile (pairwise test over Bloom/Lattice/Rustborn). The HUD atlas
+(`play::upload_hud_icons`) now packs symbol tiles for content factions — the
+`mesh_icon` silhouettes survive only as the no-install fallback for FA units —
+and, with the new option, for all seven factions. Settings schema 16 adds
+`panel_symbols` / `battlefield_symbols` (Options → Interface, both off by
+default, `FARUST_PANEL_SYMBOLS` / `FARUST_BATTLEFIELD_SYMBOLS`, all 11
+languages, migration fixture `v15_phase140.ini`). Battlefield symbols reuse the
+single Phase 141 icon per unit: at close zoom it sits above the model
+(`battlefield_anchor_offset` eases to the strategic `+0.5` anchor by zoom 130,
+alpha = max of the two fades — no doubling, no pop), stays fixed-pixel, is
+hidden under fog (`Hidden`/`RadarBlip` never reach the icon code) and is
+clickable (`controls::unit_pick_half_px` grows by the symbol's offset).
+
+**Health-bar root cause.** Phase 142b anchored the bar at
+`wy + (radius_m * 1.05).max(1.5) + 0.35` and sized it from `overlay_sizes`'
+`radius_m * 1.6` clamp — the sim radius, not the drawn footprint. A large
+structure's bar therefore floated a full radius above its base at up to 8 m
+wide, exactly what `after2_human_uef_1280x720.png` shows. `readability::bar_layout`
+now derives the bar from the Phase 139 footprint (`SizeX` × render scale at the
+drawn base): bottom edge `+0.22` m, width 92 % of the projected footprint
+capped at the projection (Phase 140's 18 px minimum kept), thin height from
+the pixel floor; the build bar stacks on the same anchor. Test
+`phase149_bars_stay_at_the_base_within_the_projected_footprint` measures bar
+vs projected rect for small/large/structure/aircraft footprints at distances
+40/130/400.
+
+**Measured.** `farust icon-audit --mod content/farust-content`: 570/570.
+`readability-audit --symbols`: 570 symbol tiles, every tile above the gates
+(symbol vs tile, tile vs panel, army A vs B ≥ ΔE00 10). Full
+`readability-audit`: 100 renders below a gate, all `mesh@100` (unchanged from
+Phase 146); with `--battlefield-symbols`, 100 of those 100 belong to a unit
+whose icon-layer row passes — the symbol the player sees at that zoom passes
+where the bare mesh does not. Snapshots in `docs/phase149/` (content panels
+before/after, option (a) UEF + Cybran, option (b) at 40/130/400 on geothermal
+Cybran and crystalline Seraphim, health bars before/after).
+
+**Open.** The owner picks the defaults of the two new options (both ship
+off, keeping FA's look) and confirms in play. Not verified interactively
+(scripted snapshots and audits only).
+
+### Phase 150 — Sound in play (done; owner listening review open)
+- Nobody has listened to a match yet. Audit and fix what a player hears: unit
+  acknowledgements on select / move / attack per faction, weapon and impact sounds in sync
+  and positioned, construction and factory loops, ambient per tileset, UI clicks, the
+  economy and attack warnings FA's announcer gives ("commander under attack", "energy
+  stalling"), music that follows peace / battle, the nuke siren.
+- `farust audio trace REPLAY`: which cue played when and why, against the list FA's Lua
+  would trigger for the same events; a mix check (no clipping, loudness per bus, no cue
+  repeated more than FA's cool-downs allow).
+- Content factions: placeholder voices marked as such until Phase 128.
+- Exit: every FA event class that makes a sound in FA makes one here; a recorded 10-minute
+  match mix reviewed by the owner.
+- Done: `docs/AUDIO-ISSUES.md` (76 rows; 5 open per-variant refinements needing sim-event
+  data or blueprint/UI plumbing, named there); `farust audio trace
+  <REPLAY|--mission FILE|--skirmish MAP> [--seed S] [--ticks N] [--json]` (deterministic:
+  two runs byte-identical, hash matches the no-audio run) and `farust audio mix-check`
+  (3000-tick SCMP_001: PASS, peak −4.0 dBFS, 0 clipped, 16/40 voices, 0 cue-repeat
+  violations). Fixes: selection-voice 0.30 s drag-select gate, teleport cue candidate,
+  air-layer impact cue. 10-minute mix rendered to `/tmp/farust-phase150-match-mix.wav`
+  (outside the repo; peak −4.0 dBFS, 0 clipped, 18/40 voices). Not done: owner has not
+  yet listened to the mix (no listening verification was possible headless); per-damage-type
+  impact cues, water-layer impacts and per-faction tactical-launch cues need sim-event
+  fields (no sim change in this phase); idle unit ambience and error cue on every rejected
+  order remain open in the inventory.
+
+### Phase 151 — Motion & animation feel (planned)
+- Follow-up to the smooth-movement fix: units still need FA's motion character.
+  Acceleration, braking and turn rates from the blueprints shown without snapping; no
+  sliding feet (walk cycle speed tied to ground speed); tracked units turning in place;
+  turrets and barrels tracking smoothly and returning to rest; aircraft banking, circling
+  and landing; ships with wake and inertia; hover bob; unit collisions that push instead of
+  jitter; formations that hold shape while moving; only the idle clips FA plays.
+- Sim side only where FA data is being ignored (list each case; rules bump bundled with
+  Phase 152).
+- `farust motion-audit`: per unit, foot-slide ratio, heading jerk, speed overshoot, turret
+  lag, from scripted move orders.
+- Exit: audit within tolerance for all seven factions; side-by-side clips of ten units
+  against reference captures; owner confirms.
+
+### Phase 152 — Gameplay parity leftovers (planned; one rules bump)
+- Small known gaps against FA collected during 97, 144 and 145, done together so replays
+  break once: the ACU death nuke's outer ring (5000 damage to radius 40); energy and mass
+  stall scaling everything proportionally instead of all-or-nothing upkeep; adjacency
+  across allied armies exactly as FA's buff code does it; hover heights and build ranges
+  that Phase 139 / 143 found approximated; the AI siting T1 generators for adjacency once
+  it no longer weakens it; whatever Phase 151 lists.
+- Each item: FA source file and value, a test, the parity harness row.
+- Exit: `balance-parity` rows added and green; FA-vs-FA win rates re-measured and the
+  change explained; content factions re-checked against Phase 127's band.
+
+### Phase 153 — Water, sky, shadows and atmosphere (planned)
+- After terrain lighting (146): water with FA's wave normals, shore foam, depth colour and
+  reflections; skybox and horizon per map; unit and prop shadows with contact; fog and
+  bloom from the map; props (trees, rocks) lit like units, trees burning and falling;
+  build beams, shields and tread marks.
+- Quality presets keep the low-end path; frame budget from Phase 120.
+- Exit: side-by-side with reference shots for one map per tileset; frame budget held on the
+  reference low-end and high-end configurations.
+
+### Arc AD — Whole-game checks (154–158)
+
+### Phase 154 — Real-play performance & stability (planned)
+- Measure a full human-speed match, not benches: frame pacing (1 % lows, stutter on
+  explosions, zoom and selection), load time to first frame, memory over an hour, GPU
+  out-of-memory seen in snapshot runs (Phase 142), behaviour on window resize, alt-tab,
+  monitor change, suspend.
+- A soak mode that plays AI matches with the real renderer and scripted camera / input for
+  hours and reports stutters with the frame's profiler capture.
+- Exit: no frame above 50 ms in a 1000-unit match on the reference machine outside loading;
+  eight-hour soak without crash, leak or GPU error.
+
+### Phase 155 — AI that plays like an opponent (planned)
+- The hard AI wins or loses by numbers; nobody has watched whether it plays sensibly.
+  Review from recorded matches: build order timing against FA's AI, expansion, scouting,
+  reaction to raids, use of T2 / T3 and experimentals (matches end in 19–24 minutes before
+  they appear), retreat and regroup, not suiciding the ACU, using adjacency and shields.
+- Difficulty ladder that feels right to a human: easy loses to a beginner, hard beats an
+  average player without cheating; the owner's own win rate per level as the measure.
+- Exit: scripted "sanity" checks for each behaviour on ten maps; owner plays each level.
+
+### Phase 156 — Campaign & skirmish playthrough (planned)
+- Hands-on pass over what is only suite-tested: the first-run flow, tutorial, three campaign
+  operations per FA faction, skirmish setup options, game modes (103), challenges (104),
+  save / load mid-mission, the analysis screen (105). Each with a scripted player path and
+  an owner session through Phase 147's feedback tool.
+- Exit: every PLAYTEST row from these sessions closed or waived.
+
+### Phase 157 — Two real machines (planned)
+- Multiplayer has only run on one host. LAN and internet matches between two real
+  computers: lobby, map and mod transfer, desync check, reconnect, host migration (65),
+  spectators, a content-faction match, replay exchange between different OS builds.
+- Exit: ten complete matches without desync across two machines and two operating systems.
+
+**First run, 2026-12-03 (owner's PC ↔ a remote Debian 13 server over a VPN, 46 ms round
+trip).** Five headless lockstep matches (server hosts, PC joins; SCMP_019 ×2, SCMP_012,
+SCMP_016 over `--udp`, SCMP_023; 3000–8271 ticks; all four FA factions; players idle, two AI
+armies fighting): final hashes identical on both sides in all five. Findings to fix in this
+phase:
+- The stock build needs glibc 2.44 and does not start on Debian 13 (2.41); a static
+  `x86_64-unknown-linux-musl` build works headless and gives the same `sim-run` golden.
+  Ship a portable Linux build.
+- A client with a different set of FA data files joins without complaint and desyncs at
+  tick 0. The sim depends on `units`, `lua`, `projectiles`, `loc_US`, `mohodata`, `moholua`,
+  `schook`, `mods`, `env` (`.scd`) and `maps/`; `env.scd` (map props) is the non-obvious one.
+  The lobby must compare a hash of the sim-relevant data before start and name the files
+  that differ. `install-check` should know a "headless / server" data set (3.5 GB instead
+  of 7.9 GB: no textures, meshes, effects, sounds, movies).
+- Headless matches run turn-locked at network pace (3000 ticks in 45 s at 46 ms RTT); the
+  human slots issue no orders, so this proves transport and determinism, not play.
+- `farust platform | head` panics on the closed pipe and writes a crash report; treat
+  `EPIPE` on stdout as a normal exit.
+- Still open for the exit: a second operating system (Windows), real player input on both
+  sides, reconnect, host migration, spectators, a content-faction match, replay exchange.
+
+### Phase 158 — Sign-off sweep (planned)
+- Re-open every phase since 139 marked "awaiting the owner's sign-off"; for each, the
+  reference shots, the PLAYTEST rows and the owner's verdict; fix or waive what is left;
+  then update `docs/UI-PARITY.md`, `docs/HUD-ISSUES.md` and the README screenshots.
+- Exit: no phase left in "awaiting sign-off"; the 1.x launch review (Phase 121) can start.
+
+### Order of all remaining work (as of 2026-12-03)
+
+| Step | Phases | Why here |
+|---|---|---|
+| running | 127 balance, 146 terrain lighting | started 2026-12-03 |
+| 1 | 147 feedback capture, 148 FA reference set | make every later check cheaper and more honest |
+| 2 | 149 symbols, 150 sound, 151 motion, 153 water / atmosphere | what a player sees and hears every second |
+| 3 | 152 parity leftovers (rules bump), 128 faction presentation | one replay break; needs 127 done |
+| 4 | 154 performance, 155 AI behaviour, 156 playthroughs, 157 two machines | whole-game checks |
+| 5 | 158 sign-off sweep | closes the hands-on block |
+| 6 | 129–130 faction stories, 131–138 Nemesis AI | new content on a game that feels right |
+| 7 | 106–121 online, distribution, launch review | release work last |
 
 ## Risks / non-goals
 

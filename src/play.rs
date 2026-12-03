@@ -25,17 +25,15 @@ use winit::window::{Window, WindowId};
 
 use crate::camera::OrbitCamera;
 use crate::dds_decode::{RgbaImage, SpecGlowMap, decode_dds_rgba8};
+use crate::gpu_cull::UnitDrawList;
 use crate::hud::{self, HudAction, HudLayout};
 use crate::replay::Replay;
 use crate::scd;
+use crate::scene::{self, GpuVertex, LoadedScene};
 use crate::scm::ScmMesh;
 use crate::scmap::ScMap;
-use crate::scene::{self, GpuVertex, LoadedScene};
 use crate::sim::{SCALE, TICK_HZ};
-use crate::skirmish::{
-    ArmyId, Catalog, Command, GameResult, IntelVisibility, MapContext, Role, Skirmish, UnitId,
-    UnitOrder,
-};
+use crate::skirmish::{ArmyId, Catalog, Command, GameResult, IntelVisibility, MapContext, Role, Skirmish, UnitId};
 use crate::skirmish_ai::ScriptedAi;
 use crate::viewer::{self, GpuMeshTemplate, GpuSceneResources, GpuUnitInstance};
 
@@ -43,44 +41,12 @@ use crate::viewer::{self, GpuMeshTemplate, GpuSceneResources, GpuUnitInstance};
 // Terrain sampling & mouse-ray picking
 // ---------------------------------------------------------------------------
 
+/// Ground height under world `(wx, wz)` as drawn (water surface where it is higher). Phase 139:
+/// the drawn terrain mesh ([`scene::sample_terrain_mesh_height`]), not the bilinear heightmap,
+/// so everything placed with it (units, wrecks, rings, markers) touches the visible terrain.
 pub fn sample_terrain_y(scmap: &ScMap, wx: f32, wz: f32) -> f32 {
-    let hm_w = scmap.heightmap_width;
-    let hm_h = scmap.heightmap_height;
-    if hm_w == 0 || hm_h == 0 {
-        return 0.0;
-    }
-    let mw = if scmap.map_width > 0.0 {
-        scmap.map_width
-    } else {
-        hm_w as f32
-    };
-    let mh = if scmap.map_height > 0.0 {
-        scmap.map_height
-    } else {
-        hm_h as f32
-    };
-    let gx = ((wx / mw) * hm_w as f32).clamp(0.0, hm_w as f32);
-    let gz = ((wz / mh) * hm_h as f32).clamp(0.0, hm_h as f32);
-    let x0 = (gx.floor() as u32).min(hm_w);
-    let z0 = (gz.floor() as u32).min(hm_h);
-    let x1 = (x0 + 1).min(hm_w);
-    let z1 = (z0 + 1).min(hm_h);
-    let tx = (gx - x0 as f32).clamp(0.0, 1.0);
-    let tz = (gz - z0 as f32).clamp(0.0, 1.0);
-
-    let h00 = scmap.height_at(x0, z0).unwrap_or(0.0);
-    let h10 = scmap.height_at(x1, z0).unwrap_or(h00);
-    let h01 = scmap.height_at(x0, z1).unwrap_or(h00);
-    let h11 = scmap.height_at(x1, z1).unwrap_or(h00);
-
-    let h0 = h00 + (h10 - h00) * tx;
-    let h1 = h01 + (h11 - h01) * tx;
-    let terrain = h0 + (h1 - h0) * tz;
-    if scmap.water.has_water {
-        terrain.max(scmap.water.elevation)
-    } else {
-        terrain
-    }
+    let terrain = scene::sample_terrain_mesh_height(scmap, wx, wz);
+    if scmap.water.has_water { terrain.max(scmap.water.elevation) } else { terrain }
 }
 
 pub fn pick_terrain_point(
@@ -98,11 +64,7 @@ pub fn pick_terrain_point(
     let ndc_y = 1.0 - (2.0 * py / height as f32);
     let (eye, dir) = camera.screen_ray(ndc_x, ndc_y);
     let (min_h, max_h, avg_h) = scmap.height_stats();
-    let surface_min = if scmap.water.has_water {
-        min_h.max(scmap.water.elevation)
-    } else {
-        min_h
-    };
+    let surface_min = if scmap.water.has_water { min_h.max(scmap.water.elevation) } else { min_h };
     let surface_max = max_h.max(surface_min + 0.5);
 
     if dir[1].abs() <= 1e-6 {
@@ -165,10 +127,7 @@ pub fn pick_terrain_point(
 }
 
 fn world_f32_to_milli(p: [f32; 3]) -> (i64, i64) {
-    (
-        (p[0] as f64 * SCALE as f64).round() as i64,
-        (p[2] as f64 * SCALE as f64).round() as i64,
-    )
+    ((p[0] as f64 * SCALE as f64).round() as i64, (p[2] as f64 * SCALE as f64).round() as i64)
 }
 
 fn pick_radius_for_camera(camera: &OrbitCamera) -> i64 {
@@ -199,15 +158,30 @@ pub struct UnitMeshCache {
 }
 
 impl UnitMeshCache {
+    /// Phase 142b: normalized mesh of a unit type (HUD mesh icons).
+    pub fn mesh(&self, type_id: &str) -> Option<&NormalizedMesh> {
+        self.by_type.get(type_id)
+    }
+
+    /// Phase 140: mean team-mask weight (`SpecTeam.a`) over `type_id`'s albedo.
+    pub(crate) fn team_mask_coverage(&self, type_id: &str) -> Option<f32> {
+        let a = self.by_type.get(type_id)?.albedo.as_ref()?;
+        let n = a.pixels.len() / 4;
+        (n > 0).then(|| {
+            a.pixels.as_chunks::<4>().0.iter().map(|p| u32::from(p[3])).sum::<u32>() as f32 / (255.0 * n as f32)
+        })
+    }
+
     /// Loads normalized `.scm` meshes (`LOD1`/`LOD0`) and `_Albedo`+`_SpecTeam` textures from
     /// `units.scd` (with `textures.scd` fallback) in parallel, concurrently with [`LivingBattlefield::load`].
     pub fn load(game_dir: Option<&Path>, catalog: &Catalog) -> Self {
-        let entries: Vec<(String, Role, f32)> = catalog
+        // Phase 122: a re-skinned unit loads its source unit's art (`Catalog::art_id`).
+        let entries: Vec<(String, Role, f32, String)> = catalog
             .types
             .iter()
             .map(|(id, utype)| {
                 let target_span = (utype.size[0].max(utype.size[2]) as f32 / SCALE as f32).max(1.6);
-                (id.clone(), utype.role, target_span)
+                (id.clone(), utype.role, target_span, catalog.art_id(id).to_ascii_lowercase())
             })
             .collect();
 
@@ -219,8 +193,7 @@ impl UnitMeshCache {
                 let units_scd = gamedata.join("units.scd");
                 let norm_key = |n: &str| n.replace('\\', "/").trim_start_matches('/').to_ascii_lowercase();
                 let mut wanted = std::collections::HashSet::with_capacity(entries.len() * 4);
-                for (id, _, _) in &entries {
-                    let l = id.to_ascii_lowercase();
+                for (_, _, _, l) in &entries {
                     for suf in ["_lod0.scm", "_lod1.scm", "_albedo.dds", "_specteam.dds"] {
                         wanted.insert(format!("units/{l}/{l}{suf}"));
                     }
@@ -232,16 +205,14 @@ impl UnitMeshCache {
 
                 let missing_albedo: std::collections::HashSet<String> = entries
                     .iter()
-                    .filter_map(|(id, _, _)| {
-                        let l = id.to_ascii_lowercase();
+                    .filter_map(|(_, _, _, l)| {
                         let p = format!("units/{l}/{l}_albedo.dds");
                         (!files.contains_key(&p)).then_some(p)
                     })
                     .collect();
                 if !missing_albedo.is_empty() {
                     let textures_scd = gamedata.join("textures.scd");
-                    if let Ok(extra) =
-                        scd::read_scd_matching(&textures_scd, |n| missing_albedo.contains(&norm_key(n)))
+                    if let Ok(extra) = scd::read_scd_matching(&textures_scd, |n| missing_albedo.contains(&norm_key(n)))
                     {
                         for (k, b) in extra {
                             files.entry(norm_key(&k)).or_insert(b);
@@ -250,8 +221,9 @@ impl UnitMeshCache {
                 }
 
                 let threads = crate::jobs::default_thread_count();
-                crate::jobs::par_map_ordered(&entries, threads, |_, (id, role, target_span)| {
-                    let l = id.to_ascii_lowercase();
+                // Phase 94: low-end mode decodes unit textures from a smaller mip level.
+                let tex_max = crate::low_end::RenderProfile::current().max_mesh_texture();
+                crate::jobs::par_map_ordered(&entries, threads, |_, (id, role, target_span, l)| {
                     let mut loaded = None;
                     for suf in ["_lod0.scm", "_lod1.scm"] {
                         if let Some(bytes) = files.get(&format!("units/{l}/{l}{suf}"))
@@ -260,12 +232,12 @@ impl UnitMeshCache {
                         {
                             let spec = files
                                 .get(&format!("units/{l}/{l}_specteam.dds"))
-                                .and_then(|b| crate::dds_decode::decode_dds_rgba8(b).ok());
+                                .and_then(|b| crate::dds_decode::decode_dds_rgba8_max(b, tex_max).ok());
                             norm.spec_glow = spec.as_ref().map(SpecGlowMap::from_spec_team);
                             norm.albedo = files
                                 .get(&format!("units/{l}/{l}_albedo.dds"))
-                                .and_then(|b| crate::dds_decode::decode_dds_rgba8(b).ok())
-                                .map(|albedo| scene::pack_albedo_team_mask(albedo, spec.as_ref()));
+                                .and_then(|b| crate::dds_decode::decode_dds_rgba8_max(b, tex_max).ok())
+                                .map(|albedo| scene::pack_unit_albedo(albedo, spec.as_ref(), l));
                             loaded = Some(norm);
                             break;
                         }
@@ -277,13 +249,35 @@ impl UnitMeshCache {
             } else {
                 entries
                     .iter()
-                    .map(|(id, role, target_span)| (id.clone(), procedural_role_mesh(*role, *target_span)))
+                    .map(|(id, role, target_span, _)| (id.clone(), procedural_role_mesh(*role, *target_span)))
                     .collect()
             };
 
-            let living = living_job
-                .join()
-                .unwrap_or_else(|_| crate::render_prep::LivingBattlefield::load(None, catalog));
+            let mut by_type = by_type;
+            // Phase 124: content-package units (Verdant Bloom) load their art from the package.
+            let mut art_cache: BTreeMap<String, Option<NormalizedMesh>> = BTreeMap::new();
+            for (id, utype) in &catalog.types {
+                let Some(art) = utype.ext.content_art.as_deref() else { continue };
+                let span = (utype.size[0].max(utype.size[2]) as f32 / SCALE as f32).max(1.6);
+                let key = format!("{art}@{span}");
+                let mesh = art_cache
+                    .entry(key)
+                    .or_insert_with(|| {
+                        catalog.content_dirs.iter().find_map(|dir| {
+                            let cu = crate::asset_import::load_content_unit(dir, art).ok()?;
+                            let mut norm = normalize_scm(&cu.lods.first()?.0, span)?;
+                            norm.albedo = Some(cu.albedo_team.clone());
+                            norm.spec_glow = Some(cu.spec_glow.clone());
+                            Some(norm)
+                        })
+                    })
+                    .clone();
+                if let Some(m) = mesh {
+                    by_type.insert(id.clone(), m);
+                }
+            }
+            let living =
+                living_job.join().unwrap_or_else(|_| crate::render_prep::LivingBattlefield::load(None, catalog));
             (by_type, living)
         });
 
@@ -299,29 +293,59 @@ impl UnitMeshCache {
             Role::Wall,
         ]
         .into_iter()
-        .map(|r| (r, procedural_role_mesh(r, match r { Role::Factory => 5.0, Role::Wall => 1.0, _ => 1.8 })))
+        .map(|r| {
+            (
+                r,
+                procedural_role_mesh(
+                    r,
+                    match r {
+                        Role::Factory => 5.0,
+                        Role::Wall => 1.0,
+                        _ => 1.8,
+                    },
+                ),
+            )
+        })
         .collect();
 
         Self { by_type, fallback, living }
     }
 
     pub fn mesh_for(&self, type_id: &str, role: Role) -> &NormalizedMesh {
+        self.tex_lookup().mesh_for(type_id, role)
+    }
+
+    /// Thread-shareable view of the meshes (the render-state half of the cache is not `Sync`).
+    pub(crate) fn tex_lookup(&self) -> MeshLookup<'_> {
+        MeshLookup { by_type: &self.by_type, fallback: &self.fallback }
+    }
+}
+
+/// Read-only mesh lookup usable from the parallel unit pass.
+#[derive(Clone, Copy)]
+pub(crate) struct MeshLookup<'a> {
+    by_type: &'a BTreeMap<String, NormalizedMesh>,
+    fallback: &'a [(Role, NormalizedMesh)],
+}
+
+impl<'a> MeshLookup<'a> {
+    pub(crate) fn mesh_for(&self, type_id: &str, role: Role) -> &'a NormalizedMesh {
         self.by_type.get(type_id).unwrap_or_else(|| {
             let target = match role {
                 Role::AirFactory | Role::NavalFactory => Role::Factory,
                 Role::Hydro | Role::MassStorage | Role::EnergyStorage => Role::Generator,
                 Role::AirStaging | Role::EngStation | Role::Orbital => Role::Factory,
+                Role::NetworkNode => Role::Radar,
                 Role::Shield | Role::AntiAir | Role::MissileSilo | Role::MissileDefense => Role::PointDefense,
                 Role::Experimental => Role::Mobile,
                 r => r,
             };
-            &self
-                .fallback
-                .iter()
-                .find(|(r, _)| *r == target)
-                .unwrap_or(&self.fallback[0])
-                .1
+            &self.fallback.iter().find(|(r, _)| *r == target).unwrap_or(&self.fallback[0]).1
         })
+    }
+
+    pub(crate) fn has_albedo(&self, type_id: &str, role: Role) -> bool {
+        self.mesh_for(type_id, role).albedo.is_some()
     }
 }
 
@@ -330,35 +354,19 @@ fn normalize_scm(scm: &ScmMesh, target_span: f32) -> Option<NormalizedMesh> {
         return None;
     }
     let bounds = scm.bounds?;
-    let cx = (bounds.min[0] + bounds.max[0]) * 0.5;
-    let cz = (bounds.min[2] + bounds.max[2]) * 0.5;
-    let min_y = bounds.min[1];
-    let ex = (bounds.max[0] - bounds.min[0]).abs();
-    let ez = (bounds.max[2] - bounds.min[2]).abs();
-    let span = ex.max(ez).max(1e-3);
-    let s = target_span / span;
+    // Phase 139: same normalization as the living rigs (the FA mesh origin on the ground).
+    let ([cx, oy, cz], s) = crate::render_prep::normalization_for_bounds(bounds.min, bounds.max, target_span);
 
     let mut positions = Vec::with_capacity(scm.vertices.len());
     let mut normals = Vec::with_capacity(scm.vertices.len());
     let mut uvs = Vec::with_capacity(scm.vertices.len());
     for v in &scm.vertices {
-        positions.push([
-            (v.position[0] - cx) * s,
-            (v.position[1] - min_y) * s,
-            (v.position[2] - cz) * s,
-        ]);
+        positions.push([(v.position[0] - cx) * s, (v.position[1] - oy) * s, (v.position[2] - cz) * s]);
         normals.push(normalize_or_up(v.normal));
         uvs.push(v.uv0);
     }
     let indices = scm.indices.iter().map(|&i| u32::from(i)).collect();
-    Some(NormalizedMesh {
-        positions,
-        normals,
-        uvs,
-        indices,
-        albedo: None,
-        spec_glow: None,
-    })
+    Some(NormalizedMesh { positions, normals, uvs, indices, albedo: None, spec_glow: None })
 }
 
 fn procedural_role_mesh(role: Role, span: f32) -> NormalizedMesh {
@@ -369,56 +377,215 @@ fn procedural_role_mesh(role: Role, span: f32) -> NormalizedMesh {
     let half = span * 0.5;
     match role {
         Role::Commander => {
-            append_local_box(&mut positions, &mut normals, &mut uvs, &mut indices, [0.0, 0.0, 0.0], [half * 0.75, span * 0.85, half * 0.75]);
-            append_local_box(&mut positions, &mut normals, &mut uvs, &mut indices, [0.0, span * 0.85, 0.0], [half * 0.9, span * 0.35, half * 0.65]);
-            append_local_box(&mut positions, &mut normals, &mut uvs, &mut indices, [0.0, span * 1.2, 0.0], [half * 0.42, span * 0.35, half * 0.42]);
+            append_local_box(
+                &mut positions,
+                &mut normals,
+                &mut uvs,
+                &mut indices,
+                [0.0, 0.0, 0.0],
+                [half * 0.75, span * 0.85, half * 0.75],
+            );
+            append_local_box(
+                &mut positions,
+                &mut normals,
+                &mut uvs,
+                &mut indices,
+                [0.0, span * 0.85, 0.0],
+                [half * 0.9, span * 0.35, half * 0.65],
+            );
+            append_local_box(
+                &mut positions,
+                &mut normals,
+                &mut uvs,
+                &mut indices,
+                [0.0, span * 1.2, 0.0],
+                [half * 0.42, span * 0.35, half * 0.42],
+            );
         }
         Role::Factory => {
-            append_local_box(&mut positions, &mut normals, &mut uvs, &mut indices, [-half * 0.72, 0.0, 0.0], [half * 0.25, span * 0.45, half * 0.95]);
-            append_local_box(&mut positions, &mut normals, &mut uvs, &mut indices, [half * 0.72, 0.0, 0.0], [half * 0.25, span * 0.45, half * 0.95]);
-            append_local_box(&mut positions, &mut normals, &mut uvs, &mut indices, [0.0, 0.0, -half * 0.72], [half * 0.95, span * 0.38, half * 0.25]);
+            append_local_box(
+                &mut positions,
+                &mut normals,
+                &mut uvs,
+                &mut indices,
+                [-half * 0.72, 0.0, 0.0],
+                [half * 0.25, span * 0.45, half * 0.95],
+            );
+            append_local_box(
+                &mut positions,
+                &mut normals,
+                &mut uvs,
+                &mut indices,
+                [half * 0.72, 0.0, 0.0],
+                [half * 0.25, span * 0.45, half * 0.95],
+            );
+            append_local_box(
+                &mut positions,
+                &mut normals,
+                &mut uvs,
+                &mut indices,
+                [0.0, 0.0, -half * 0.72],
+                [half * 0.95, span * 0.38, half * 0.25],
+            );
         }
         Role::Extractor => {
-            append_local_box(&mut positions, &mut normals, &mut uvs, &mut indices, [0.0, 0.0, 0.0], [half * 0.8, span * 0.55, half * 0.8]);
-            append_local_box(&mut positions, &mut normals, &mut uvs, &mut indices, [0.0, span * 0.55, 0.0], [half * 0.35, span * 0.85, half * 0.35]);
+            append_local_box(
+                &mut positions,
+                &mut normals,
+                &mut uvs,
+                &mut indices,
+                [0.0, 0.0, 0.0],
+                [half * 0.8, span * 0.55, half * 0.8],
+            );
+            append_local_box(
+                &mut positions,
+                &mut normals,
+                &mut uvs,
+                &mut indices,
+                [0.0, span * 0.55, 0.0],
+                [half * 0.35, span * 0.85, half * 0.35],
+            );
         }
         Role::Generator => {
-            append_local_box(&mut positions, &mut normals, &mut uvs, &mut indices, [0.0, 0.0, 0.0], [half * 0.85, span * 0.45, half * 0.85]);
-            append_local_box(&mut positions, &mut normals, &mut uvs, &mut indices, [0.0, span * 0.45, 0.0], [half * 0.55, span * 0.45, half * 0.55]);
+            append_local_box(
+                &mut positions,
+                &mut normals,
+                &mut uvs,
+                &mut indices,
+                [0.0, 0.0, 0.0],
+                [half * 0.85, span * 0.45, half * 0.85],
+            );
+            append_local_box(
+                &mut positions,
+                &mut normals,
+                &mut uvs,
+                &mut indices,
+                [0.0, span * 0.45, 0.0],
+                [half * 0.55, span * 0.45, half * 0.55],
+            );
         }
         Role::PointDefense => {
-            append_local_box(&mut positions, &mut normals, &mut uvs, &mut indices, [0.0, 0.0, 0.0], [half * 0.7, span * 0.65, half * 0.7]);
-            append_local_box(&mut positions, &mut normals, &mut uvs, &mut indices, [0.0, span * 0.65, half * 0.3], [half * 0.28, span * 0.28, half * 0.9]);
+            append_local_box(
+                &mut positions,
+                &mut normals,
+                &mut uvs,
+                &mut indices,
+                [0.0, 0.0, 0.0],
+                [half * 0.7, span * 0.65, half * 0.7],
+            );
+            append_local_box(
+                &mut positions,
+                &mut normals,
+                &mut uvs,
+                &mut indices,
+                [0.0, span * 0.65, half * 0.3],
+                [half * 0.28, span * 0.28, half * 0.9],
+            );
         }
         Role::Radar => {
-            append_local_box(&mut positions, &mut normals, &mut uvs, &mut indices, [0.0, 0.0, 0.0], [half * 0.6, span * 0.5, half * 0.6]);
-            append_local_box(&mut positions, &mut normals, &mut uvs, &mut indices, [0.0, span * 0.5, 0.0], [half * 0.18, span * 1.1, half * 0.18]);
-            append_local_box(&mut positions, &mut normals, &mut uvs, &mut indices, [0.0, span * 1.45, 0.0], [half * 0.75, span * 0.25, half * 0.22]);
+            append_local_box(
+                &mut positions,
+                &mut normals,
+                &mut uvs,
+                &mut indices,
+                [0.0, 0.0, 0.0],
+                [half * 0.6, span * 0.5, half * 0.6],
+            );
+            append_local_box(
+                &mut positions,
+                &mut normals,
+                &mut uvs,
+                &mut indices,
+                [0.0, span * 0.5, 0.0],
+                [half * 0.18, span * 1.1, half * 0.18],
+            );
+            append_local_box(
+                &mut positions,
+                &mut normals,
+                &mut uvs,
+                &mut indices,
+                [0.0, span * 1.45, 0.0],
+                [half * 0.75, span * 0.25, half * 0.22],
+            );
         }
         Role::Engineer => {
-            append_local_box(&mut positions, &mut normals, &mut uvs, &mut indices, [0.0, 0.0, 0.0], [half * 0.75, span * 0.32, half * 0.85]);
-            append_local_box(&mut positions, &mut normals, &mut uvs, &mut indices, [0.0, span * 0.32, half * 0.3], [half * 0.35, span * 0.35, half * 0.35]);
+            append_local_box(
+                &mut positions,
+                &mut normals,
+                &mut uvs,
+                &mut indices,
+                [0.0, 0.0, 0.0],
+                [half * 0.75, span * 0.32, half * 0.85],
+            );
+            append_local_box(
+                &mut positions,
+                &mut normals,
+                &mut uvs,
+                &mut indices,
+                [0.0, span * 0.32, half * 0.3],
+                [half * 0.35, span * 0.35, half * 0.35],
+            );
         }
         Role::Wall => {
-            append_local_box(&mut positions, &mut normals, &mut uvs, &mut indices, [0.0, 0.0, 0.0], [half, span * 0.9, half]);
+            append_local_box(
+                &mut positions,
+                &mut normals,
+                &mut uvs,
+                &mut indices,
+                [0.0, 0.0, 0.0],
+                [half, span * 0.9, half],
+            );
         }
         Role::Mobile | Role::Experimental => {
-            append_local_box(&mut positions, &mut normals, &mut uvs, &mut indices, [0.0, 0.0, 0.0], [half * 0.75, span * 0.35, half]);
-            append_local_box(&mut positions, &mut normals, &mut uvs, &mut indices, [0.0, span * 0.35, half * 0.1], [half * 0.4, span * 0.25, half * 0.65]);
+            append_local_box(
+                &mut positions,
+                &mut normals,
+                &mut uvs,
+                &mut indices,
+                [0.0, 0.0, 0.0],
+                [half * 0.75, span * 0.35, half],
+            );
+            append_local_box(
+                &mut positions,
+                &mut normals,
+                &mut uvs,
+                &mut indices,
+                [0.0, span * 0.35, half * 0.1],
+                [half * 0.4, span * 0.25, half * 0.65],
+            );
         }
-        Role::AirFactory | Role::NavalFactory | Role::Hydro | Role::MassStorage | Role::EnergyStorage | Role::Shield | Role::AntiAir | Role::MissileSilo | Role::MissileDefense | Role::AirStaging | Role::EngStation | Role::Orbital => {
-            append_local_box(&mut positions, &mut normals, &mut uvs, &mut indices, [0.0, 0.0, 0.0], [half * 0.75, span * 0.55, half * 0.75]);
-            append_local_box(&mut positions, &mut normals, &mut uvs, &mut indices, [0.0, span * 0.55, 0.0], [half * 0.45, span * 0.35, half * 0.45]);
+        Role::AirFactory
+        | Role::NavalFactory
+        | Role::Hydro
+        | Role::MassStorage
+        | Role::EnergyStorage
+        | Role::Shield
+        | Role::AntiAir
+        | Role::MissileSilo
+        | Role::MissileDefense
+        | Role::AirStaging
+        | Role::EngStation
+        | Role::Orbital
+        | Role::NetworkNode => {
+            append_local_box(
+                &mut positions,
+                &mut normals,
+                &mut uvs,
+                &mut indices,
+                [0.0, 0.0, 0.0],
+                [half * 0.75, span * 0.55, half * 0.75],
+            );
+            append_local_box(
+                &mut positions,
+                &mut normals,
+                &mut uvs,
+                &mut indices,
+                [0.0, span * 0.55, 0.0],
+                [half * 0.45, span * 0.35, half * 0.45],
+            );
         }
     }
-    NormalizedMesh {
-        positions,
-        normals,
-        uvs,
-        indices,
-        albedo: None,
-        spec_glow: None,
-    }
+    NormalizedMesh { positions, normals, uvs, indices, albedo: None, spec_glow: None }
 }
 
 fn append_local_box(
@@ -502,16 +669,37 @@ pub struct PlaySession {
     pub auto_record: bool,
     /// Phase 41: render-only dynamic decal tracker (observed while preparing frames).
     pub decals: std::cell::RefCell<crate::decals::DecalTracker>,
+    /// Phase 76: render-only naval wake trails (sampled per sim tick from unit motion).
+    pub wakes: std::cell::RefCell<crate::water::WakeTracker>,
+    /// Render-only inter-tick interpolation state (previous/current tick snapshots & sub-tick alpha).
+    pub interp: std::cell::RefCell<crate::interp::RenderInterp>,
+    /// Phase 62: client-side pending orders, animated markers, persistent build ghosts & acks.
+    pub pending: crate::pending_orders::PendingOrderTracker,
+    /// Phase 62: `--latency-probe` input→screen latency tracker (zero overhead when disabled).
+    pub latency_probe: crate::pending_orders::LatencyProbe,
+    /// Phase 72: caster view state (graphs, PiP minimap, follow camera, observer POV).
+    pub caster: crate::caster::CasterState,
+    /// Phase 74: sim-derived HUD pieces (observer rows, minimap dots), rebuilt per sim change.
+    pub hud_cache: std::cell::RefCell<hud::HudCache>,
+    /// Phase 104: live achievement tracker of the human army (`None` for spectators, replays,
+    /// loaded saves and mid-game joins — those games are evaluated from their replay).
+    pub achievements: Option<crate::achievements::Tracker>,
+    /// Phase 104: the game was already counted (ledger + challenge progress).
+    pub achievements_done: bool,
+    /// Phase 104: the challenge this match plays (medal tracker on the HUD).
+    pub challenge: Option<std::sync::Arc<crate::challenge::Challenge>>,
+    /// Phase 104: result of a finished challenge match (for the menu's result screen).
+    pub challenge_result: Option<crate::challenge::MatchResult>,
+    /// Phase 104: achievement unlock toasts.
+    pub toasts: Vec<crate::achievements::Toast>,
+    /// Phase 147: playtest note box + reports filed in this match.
+    pub playtest: crate::playtest::PlaytestState,
 }
 
 impl PlaySession {
     pub fn new(world: Skirmish, human_army: ArmyId, spectate: bool, speed: u32) -> Self {
-        let ais: Vec<ScriptedAi> = world
-            .armies()
-            .iter()
-            .filter(|a| spectate || a.id != human_army)
-            .map(|a| ScriptedAi::new(a.id))
-            .collect();
+        let ais: Vec<ScriptedAi> =
+            world.armies().iter().filter(|a| spectate || a.id != human_army).map(|a| ScriptedAi::new(a.id)).collect();
         let mut selected = Vec::new();
         if !spectate && let Some(acu) = world.commander_of(human_army) {
             selected.push(acu.id);
@@ -522,7 +710,25 @@ impl PlaySession {
         }
         let mut stats = crate::stats::ScoreSampler::default();
         stats.prime(&world);
+        let challenge = world
+            .mission_source()
+            .and_then(|src| crate::challenge::Challenge::from_source(&src).ok())
+            .map(std::sync::Arc::new);
+        let achievements = (!spectate && world.tick() == 0).then(|| {
+            let mut t = crate::achievements::Tracker::new(
+                human_army,
+                crate::replay::SessionKind::for_mission(world.mission_source().as_deref()),
+            );
+            t.observe(&world);
+            t
+        });
         Self {
+            achievements,
+            achievements_done: false,
+            challenge,
+            challenge_result: None,
+            toasts: Vec::new(),
+            playtest: Default::default(),
             world,
             ais,
             human_army,
@@ -537,11 +743,10 @@ impl PlaySession {
             audio: Default::default(),
             hover_world: None,
             drag_box_world: None,
-            status_banner: if spectate {
-                "Spectator AI active (F1 take control, F2 FOW)".to_string()
-            } else {
-                "B:Fac M:Mex P:PGen D:PD N:Rad | G/T/Y/U:Build | F1:AI F2:FOW".to_string()
-            },
+            // Phase 142 (H-20): no debug-style key strip in the default view;
+            // the banner only carries transient match messages. Keys live in
+            // Options → Keys and in tooltips.
+            status_banner: if spectate { "Spectating — F1 to take control".to_string() } else { String::new() },
             replay: None,
             ui: crate::controls::UiState::default(),
             net: None,
@@ -553,6 +758,12 @@ impl PlaySession {
             end_shown: false,
             auto_record: !crate::savegame::recording_disabled(),
             decals: Default::default(),
+            wakes: Default::default(),
+            interp: Default::default(),
+            pending: Default::default(),
+            latency_probe: Default::default(),
+            caster: Default::default(),
+            hud_cache: Default::default(),
         }
     }
 
@@ -560,7 +771,17 @@ impl PlaySession {
         let ui = crate::controls::UiState::for_replay(&world);
         let mut stats = crate::stats::ScoreSampler::default();
         stats.prime(&world);
+        let challenge = world
+            .mission_source()
+            .and_then(|src| crate::challenge::Challenge::from_source(&src).ok())
+            .map(std::sync::Arc::new);
         Self {
+            achievements: None,
+            achievements_done: true,
+            challenge,
+            challenge_result: None,
+            toasts: Vec::new(),
+            playtest: Default::default(),
             world,
             ais: Vec::new(),
             human_army: 0,
@@ -587,7 +808,27 @@ impl PlaySession {
             end_shown: false,
             auto_record: false,
             decals: Default::default(),
+            wakes: Default::default(),
+            interp: Default::default(),
+            pending: Default::default(),
+            latency_probe: Default::default(),
+            caster: Default::default(),
+            hud_cache: Default::default(),
         }
+    }
+
+    /// Interpolated horizontal world position `(x, z)` in meters for unit `u` on this render frame.
+    #[inline]
+    pub fn unit_visual_xz(&self, u: &crate::skirmish::Unit) -> (f32, f32) {
+        self.interp.borrow().unit_visual_xz(u)
+    }
+
+    /// Issues a local human player command into the simulation while synchronously recording
+    /// client-side visual/audio feedback (markers, queued paths, persistent build ghosts, unit acks).
+    pub fn issue_local(&mut self, cmd: Command) {
+        let now = self.ui.now_secs();
+        self.pending.record_command(&self.world, self.human_army, &cmd, now);
+        self.world.issue(self.human_army, cmd);
     }
 
     pub fn toggle_spectate(&mut self) {
@@ -614,6 +855,7 @@ impl PlaySession {
                 rec.ai_event(tick, self.human_army, false);
             }
             self.ais.retain(|ai| ai.army != self.human_army);
+            self.caster.pov = None;
             self.status_banner = "Manual command active".to_string();
         }
     }
@@ -628,7 +870,9 @@ impl PlaySession {
         if self.net.is_some() {
             return true;
         }
-        !self.paused && !self.menu.blocks_sim()
+        // Phase 147: single player pauses while the playtest note is typed
+        // (multiplayer above keeps running).
+        !self.paused && !self.menu.blocks_sim() && !self.playtest.typing()
     }
 
     /// `Space` / HUD pause button: local pause in single player, synchronized pause request
@@ -637,9 +881,7 @@ impl PlaySession {
         if let Some(net) = self.net.clone() {
             let want = !net.is_paused();
             match net.request_pause(want) {
-                Ok(()) => {
-                    self.status_banner = if want { "PAUSE REQUESTED" } else { "RESUME REQUESTED" }.to_string()
-                }
+                Ok(()) => self.status_banner = if want { "PAUSE REQUESTED" } else { "RESUME REQUESTED" }.to_string(),
                 Err(e) => self.chat.system(&e.to_uppercase()),
             }
             return;
@@ -665,11 +907,7 @@ impl PlaySession {
         if self.net.is_some() {
             return;
         }
-        let name = self
-            .world
-            .army(self.human_army)
-            .map(|a| a.name.clone())
-            .unwrap_or_else(|| "YOU".to_string());
+        let name = self.world.army(self.human_army).map(|a| a.name.clone()).unwrap_or_else(|| "YOU".to_string());
         for (allies, text) in std::mem::take(&mut self.chat.outbox) {
             self.chat.push(Some(self.human_army), &name, &text, allies);
         }
@@ -692,7 +930,15 @@ impl PlaySession {
             Some(rec) => rec.record_pending(&self.world),
             None => Vec::new(),
         };
+        if let Some(t) = self.achievements.as_mut() {
+            for (a, c) in self.world.pending_view() {
+                t.command(*a, c);
+            }
+        }
         self.world.step();
+        if let Some(t) = self.achievements.as_mut() {
+            t.observe(&self.world);
+        }
         if let Some(rec) = self.recorder.as_mut() {
             rec.after_step(&self.world);
         }
@@ -709,6 +955,8 @@ impl PlaySession {
         if let Some(net) = self.net.clone() {
             let _p = crate::profiler::scope("net.step_session");
             net.step_session(self);
+            let now = self.ui.now_secs();
+            self.pending.reconcile(&self.world, true, now);
             return;
         }
         if let Some((ref rep, ref mut cursor)) = self.replay {
@@ -717,12 +965,16 @@ impl PlaySession {
                 return;
             }
             let t = self.world.tick();
+            let mut counts: Vec<(ArmyId, u32)> = Vec::new();
             while *cursor < rep.commands.len() && rep.commands[*cursor].tick == t {
                 let rc = &rep.commands[*cursor];
                 self.world.issue(rc.army, rc.command.clone());
+                crate::stats::count_action(&mut counts, rc.army);
                 *cursor += 1;
             }
             self.world.step();
+            // Phase 72: replays feed the caster graphs too (read-only on the world).
+            self.stats.observe(&self.world, &counts);
             self.selected.retain(|id| self.world.unit(*id).is_some());
             return;
         }
@@ -734,12 +986,15 @@ impl PlaySession {
         }
         self.step_recorded();
         self.selected.retain(|id| self.world.unit(*id).is_some());
+        let now = self.ui.now_secs();
+        self.pending.reconcile(&self.world, false, now);
     }
 
+    /// World-space pick retained for headless callers; the windowed path uses the
+    /// Phase 143 screen-space pick (`controls::pick_unit_screen`).
+    #[allow(dead_code)]
     pub fn select_at(&mut self, world_xz: (i64, i64), additive: bool, pick_radius: i64) {
-        let hit = self
-            .world
-            .unit_at(world_xz, pick_radius, Some(self.human_army), None);
+        let hit = self.world.unit_at(world_xz, pick_radius, Some(self.human_army), None);
         if !additive {
             self.selected.clear();
         }
@@ -751,25 +1006,47 @@ impl PlaySession {
     }
 
     pub fn select_box(&mut self, a: (i64, i64), b: (i64, i64), additive: bool) {
-        let mut hits = self.world.units_in_rect(self.human_army, a, b);
-        let has_mobile_or_acu = hits.iter().any(|id| {
-            self.world
-                .unit(*id)
-                .is_some_and(|u| !u.role.is_structure())
-        });
+        // Phase 143: a unit is caught when any part of its selection volume overlaps
+        // the box (FA), not only its centre.
+        let (x0, x1) = (a.0.min(b.0), a.0.max(b.0));
+        let (y0, y1) = (a.1.min(b.1), a.1.max(b.1));
+        let mut hits: Vec<UnitId> = self
+            .world
+            .units()
+            .filter(|u| u.army == self.human_army && u.carried_by.is_none())
+            .filter(|u| {
+                let (hx, hz) = if u.role.is_structure() {
+                    u.half_extents
+                } else {
+                    self.world
+                        .catalog()
+                        .get(&u.type_id)
+                        .map(|t| (t.selection_size[0] / 2, t.selection_size[1] / 2))
+                        .unwrap_or((u.radius, u.radius))
+                };
+                u.pos.x + hx >= x0 && u.pos.x - hx <= x1 && u.pos.y + hz >= y0 && u.pos.y - hz <= y1
+            })
+            .map(|u| u.id)
+            .collect();
+        let has_mobile_or_acu = hits.iter().any(|id| self.world.unit(*id).is_some_and(|u| !u.role.is_structure()));
         if has_mobile_or_acu {
-            hits.retain(|id| {
-                self.world
-                    .unit(*id)
-                    .is_some_and(|u| !u.role.is_structure())
-            });
+            hits.retain(|id| self.world.unit(*id).is_some_and(|u| !u.role.is_structure()));
         }
+        // O(N) selection update: avoids O(N^2) contains() hitch when box-selecting 2,000+ units.
         if !additive {
-            self.selected.clear();
-        }
-        for id in hits {
-            if !self.selected.contains(&id) {
-                self.selected.push(id);
+            self.selected = hits;
+        } else if self.selected.len() + hits.len() > 16 {
+            let mut seen: std::collections::HashSet<UnitId> = self.selected.iter().copied().collect();
+            for id in hits {
+                if seen.insert(id) {
+                    self.selected.push(id);
+                }
+            }
+        } else {
+            for id in hits {
+                if !self.selected.contains(&id) {
+                    self.selected.push(id);
+                }
             }
         }
     }
@@ -782,29 +1059,16 @@ impl PlaySession {
     }
 
     pub fn select_factories(&mut self) {
-        self.selected = self
-            .world
-            .units()
-            .filter(|u| u.army == self.human_army && u.role == Role::Factory)
-            .map(|u| u.id)
-            .collect();
+        self.selected =
+            self.world.units().filter(|u| u.army == self.human_army && u.role == Role::Factory).map(|u| u.id).collect();
     }
 
     pub fn select_army(&mut self) {
-        self.selected = self
-            .world
-            .units()
-            .filter(|u| u.army == self.human_army && u.role == Role::Mobile)
-            .map(|u| u.id)
-            .collect();
+        self.selected =
+            self.world.units().filter(|u| u.army == self.human_army && u.role == Role::Mobile).map(|u| u.id).collect();
     }
 
-    pub fn issue_left_click_action(
-        &mut self,
-        world_xz: (i64, i64),
-        queue: bool,
-        pick_radius: i64,
-    ) -> bool {
+    pub fn issue_left_click_action(&mut self, world_xz: (i64, i64), queue: bool, pick_radius: i64) -> bool {
         if self.handle_left_click_unload(world_xz, queue) {
             return true;
         }
@@ -838,26 +1102,29 @@ impl PlaySession {
                     }
                 }
             } else {
-                if !self.world.site_is_free(btype, world_xz.0, world_xz.1) {
+                // Phase 60: clicking directly on a compatible anchor (mex, fabricator, pgen)
+                // fills all free flush neighbour slots in one "ring" click.
+                if let Some(anchor) = self.adjacency_hover_anchor(world_xz, btype) {
+                    return self.queue_adjacency_ring(anchor, btype, queue);
+                }
+                let snapped = self.snap_single_build_pos(btype, world_xz);
+                if !self.world.site_is_free(btype, snapped.0, snapped.1) {
                     self.status_banner = "Blocked build site".to_string();
                     return true;
                 }
-                world_xz
+                snapped
             };
-            self.world.issue(
-                self.human_army,
-                Command::Build {
-                    builder: builder_id,
-                    unit_type: btype.clone(),
-                    x: target.0,
-                    y: target.1,
-                    queue,
-                },
-            );
+            self.issue_local(Command::Build {
+                builder: builder_id,
+                unit_type: btype.clone(),
+                x: target.0,
+                y: target.1,
+                queue,
+            });
             // Phase 23: the other selected builders assist the primary one.
             let helpers: Vec<UnitId> = self.selected_builders().into_iter().filter(|&b| b != builder_id).collect();
             if !helpers.is_empty() {
-                self.world.issue(self.human_army, Command::Assist { units: helpers, target: builder_id, queue: true });
+                self.issue_local(Command::Assist { units: helpers, target: builder_id, queue: true });
             }
             self.status_banner = format!("Ordered build: {btype}");
             if !queue {
@@ -870,18 +1137,10 @@ impl PlaySession {
             let units = self.selected_mobiles();
             let enemy = self.world.unit_at(world_xz, pick_radius, None, Some(self.human_army));
             if let (false, Some(target)) = (units.is_empty(), enemy) {
-                self.world.issue(self.human_army, Command::Attack { units, target, queue });
+                self.issue_local(Command::Attack { units, target, queue });
                 self.status_banner = format!("Attack target #{target}");
             } else if !units.is_empty() {
-                self.world.issue(
-                    self.human_army,
-                    Command::AttackMove {
-                        units,
-                        x: world_xz.0,
-                        y: world_xz.1,
-                        queue,
-                    },
-                );
+                self.issue_local(Command::AttackMove { units, x: world_xz.0, y: world_xz.1, queue });
                 self.status_banner = "Attack-move ordered".to_string();
             }
             if !queue {
@@ -904,55 +1163,37 @@ impl PlaySession {
             return;
         }
 
-        let factories: Vec<UnitId> = self
-            .selected
-            .iter()
-            .copied()
-            .filter(|id| {
-                self.world
-                    .unit(*id)
-                    .is_some_and(|u| u.army == self.human_army && u.role == Role::Factory)
-            })
-            .collect();
-        let mobiles = self.selected_mobiles();
-        let builders: Vec<UnitId> = self
-            .selected
-            .iter()
-            .copied()
-            .filter(|id| {
-                self.world
-                    .unit(*id)
-                    .is_some_and(|u| u.army == self.human_army && u.role.is_builder())
-            })
-            .collect();
+        let mut factories = Vec::new();
+        let mut mobiles = Vec::new();
+        let mut builders = Vec::new();
+        for &id in &self.selected {
+            let Some(u) = self.world.unit(id) else {
+                continue;
+            };
+            if u.army != self.human_army {
+                continue;
+            }
+            if u.role == Role::Factory {
+                factories.push(id);
+            }
+            if u.speed > 0 {
+                mobiles.push(id);
+            }
+            if u.role.is_builder() {
+                builders.push(id);
+            }
+        }
 
         if mobiles.is_empty() && !factories.is_empty() {
             for f in factories {
-                self.world.issue(
-                    self.human_army,
-                    Command::Rally {
-                        factory: f,
-                        x: world_xz.0,
-                        y: world_xz.1,
-                    },
-                );
+                self.issue_local(Command::Rally { factory: f, x: world_xz.0, y: world_xz.1 });
             }
             self.status_banner = "Factory rally point updated".to_string();
             return;
         }
 
-        if let Some(target) = self
-            .world
-            .unit_at(world_xz, pick_radius, None, Some(self.human_army))
-        {
-            self.world.issue(
-                self.human_army,
-                Command::Attack {
-                    units: mobiles,
-                    target,
-                    queue,
-                },
-            );
+        if let Some(target) = self.world.unit_at(world_xz, pick_radius, None, Some(self.human_army)) {
+            self.issue_local(Command::Attack { units: mobiles, target, queue });
             self.status_banner = format!("Attack target #{target}");
             return;
         }
@@ -972,53 +1213,23 @@ impl PlaySession {
                 .map(|u| (u.id, u.hp, u.max_hp, u.role))
             {
                 if ally_hp < ally_max_hp {
-                    self.world.issue(
-                        self.human_army,
-                        Command::Repair {
-                            units: builders,
-                            target: ally_id,
-                            queue,
-                        },
-                    );
+                    self.issue_local(Command::Repair { units: builders, target: ally_id, queue });
                     self.status_banner = format!("Repairing #{ally_id}");
                     return;
                 } else if ally_role == Role::Factory || ally_role.is_builder() {
-                    self.world.issue(
-                        self.human_army,
-                        Command::Assist {
-                            units: builders,
-                            target: ally_id,
-                            queue,
-                        },
-                    );
+                    self.issue_local(Command::Assist { units: builders, target: ally_id, queue });
                     self.status_banner = format!("Assisting #{ally_id}");
                     return;
                 }
             }
             if let Some((_, wp)) = self.world.wreck_at(world_xz, pick_radius + 4 * SCALE) {
-                self.world.issue(
-                    self.human_army,
-                    Command::Reclaim {
-                        units: builders,
-                        x: wp.0,
-                        y: wp.1,
-                        queue,
-                    },
-                );
+                self.issue_local(Command::Reclaim { units: builders, x: wp.0, y: wp.1, queue });
                 self.status_banner = "Reclaiming wreck".to_string();
                 return;
             }
         }
 
-        self.world.issue(
-            self.human_army,
-            Command::Move {
-                units: mobiles,
-                x: world_xz.0,
-                y: world_xz.1,
-                queue,
-            },
-        );
+        self.issue_local(Command::Move { units: mobiles, x: world_xz.0, y: world_xz.1, queue });
         self.status_banner = "Move ordered".to_string();
     }
 
@@ -1037,7 +1248,7 @@ impl PlaySession {
         self.attack_move_mode = false;
         self.ui.unload_mode = false;
         self.build_mode = Some(tid.clone());
-        self.status_banner = format!("Place {tid} (LMB place, Shift+LMB queue, RMB cancel)");
+        self.status_banner = format!("Place {tid} (LMB place/ring, drag = row, Shift queue, RMB cancel)");
     }
 
     pub fn trigger_produce_engineer(&mut self, count: u32) {
@@ -1062,11 +1273,7 @@ impl PlaySession {
             .selected
             .iter()
             .copied()
-            .filter(|id| {
-                self.world
-                    .unit(*id)
-                    .is_some_and(|u| u.army == self.human_army && u.role == Role::Factory)
-            })
+            .filter(|id| self.world.unit(*id).is_some_and(|u| u.army == self.human_army && u.role == Role::Factory))
             .collect();
         if factories.is_empty() {
             factories = self
@@ -1081,14 +1288,7 @@ impl PlaySession {
             return;
         }
         for fid in &factories {
-            self.world.issue(
-                self.human_army,
-                Command::Produce {
-                    factory: *fid,
-                    unit_type: utype.clone(),
-                    count,
-                },
-            );
+            self.issue_local(Command::Produce { factory: *fid, unit_type: utype.clone(), count });
         }
         self.status_banner = format!("Queued {count}x {utype}");
     }
@@ -1100,13 +1300,7 @@ impl PlaySession {
         let acu_id = acu.id;
         let acu_pos = (acu.pos.x, acu.pos.y);
         if let Some(target) = self.world.unit_at(acu_pos, 26 * SCALE, None, Some(self.human_army)) {
-            self.world.issue(
-                self.human_army,
-                Command::Overcharge {
-                    unit: acu_id,
-                    target,
-                },
-            );
+            self.issue_local(Command::Overcharge { unit: acu_id, target });
             self.status_banner = format!("OVERCHARGE -> #{target}!");
         } else {
             self.status_banner = "No enemy in Overcharge range".to_string();
@@ -1119,7 +1313,7 @@ impl PlaySession {
         self.ui.unload_mode = false;
         if !self.selected.is_empty() {
             let units = self.selected.clone();
-            self.world.issue(self.human_army, Command::Stop { units });
+            self.issue_local(Command::Stop { units });
             self.status_banner = "Stopped selected units".to_string();
         }
     }
@@ -1163,7 +1357,12 @@ impl PlaySession {
             }
             HudAction::UnloadTransport => self.trigger_unload_mode(),
             HudAction::ToggleRepeat => self.trigger_toggle_repeat(),
-            HudAction::EnhanceNext => self.trigger_enhance_selected(shift),
+            HudAction::EnhanceNext => {
+                // Phase 142 (H-09): the Enhance action opens the panel;
+                // cycling the choice only happens while it is open.
+                self.ui.enh_open = true;
+                self.trigger_enhance_selected(shift);
+            }
             HudAction::ToggleShield => self.trigger_toggle_shield(),
             HudAction::Order(kind) => self.trigger_order(kind),
             HudAction::CardItem(idx) => self.trigger_card_item(idx as usize, shift, false),
@@ -1173,6 +1372,12 @@ impl PlaySession {
             HudAction::QueueItem(idx) => self.trigger_queue_cancel(idx as usize, shift),
             HudAction::Upgrade => self.trigger_upgrade(),
             HudAction::EnhanceRow(idx) => self.trigger_enhance_row(idx as usize),
+            HudAction::SelGroup(idx) => self.trigger_sel_group(idx as usize, shift, self.ui.ctrl_held),
+            HudAction::EnhQueueItem(idx) => {
+                if let Some((unit, _)) = self.enhancement_panel() {
+                    self.cancel_enhancement(unit, idx as usize);
+                }
+            }
         }
     }
 
@@ -1188,6 +1393,17 @@ impl PlaySession {
                 self.trigger_queue_cancel(idx as usize, shift);
                 true
             }
+            // Phase 100: RMB on an enhancement row / queue entry cancels it.
+            HudAction::EnhanceRow(idx) => {
+                self.cancel_enhance_row(idx as usize);
+                true
+            }
+            HudAction::EnhQueueItem(idx) => {
+                if let Some((unit, _)) = self.enhancement_panel() {
+                    self.cancel_enhancement(unit, idx as usize);
+                }
+                true
+            }
             _ => false,
         }
     }
@@ -1196,11 +1412,7 @@ impl PlaySession {
         self.selected
             .iter()
             .copied()
-            .filter(|id| {
-                self.world
-                    .unit(*id)
-                    .is_some_and(|u| u.army == self.human_army && u.speed > 0)
-            })
+            .filter(|id| self.world.unit(*id).is_some_and(|u| u.army == self.human_army && u.speed > 0))
             .collect()
     }
 
@@ -1237,89 +1449,115 @@ impl PlaySession {
 // Colors, Instanced Unit Batches & Dynamic Overlays (Tracers, Projectiles, Icons)
 // ---------------------------------------------------------------------------
 
-/// Phase 39: Okabe–Ito colour-blind safe palette, one colour per army slot.
-pub(crate) const COLORBLIND_ARMY_RGB: [[f32; 3]; 8] = [
-    [0.00, 0.45, 0.70],
-    [0.90, 0.62, 0.00],
-    [0.00, 0.62, 0.45],
-    [0.80, 0.47, 0.65],
-    [0.34, 0.71, 0.91],
-    [0.95, 0.90, 0.25],
-    [0.84, 0.37, 0.00],
-    [0.60, 0.60, 0.60],
-];
-
+/// Colour of `army` (sRGB, as the HUD draws it). Phase 140: every army of a match has its own
+/// colour (see [`crate::readability::assign_army_colours`]); before, the colour followed the
+/// faction, so mirror matches and content factions on army 1 showed two armies in one colour.
 pub(crate) fn army_rgb(world: &Skirmish, army: ArmyId) -> [f32; 3] {
-    if crate::settings::colorblind() {
-        return COLORBLIND_ARMY_RGB[(army & 7) as usize];
+    army_palette(world)[usize::from(army & 7)]
+}
+
+/// Phase 140: the army colours of `world`'s match, cached per thread on the colour mode and the
+/// (army, faction) list.
+pub(crate) fn army_palette(world: &Skirmish) -> [[f32; 3]; 8] {
+    use std::hash::{Hash, Hasher};
+    let cb = crate::settings::colorblind();
+    let cat = world.catalog();
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    cb.hash(&mut h);
+    for a in world.armies() {
+        a.id.hash(&mut h);
+        cat.factions.get(a.faction).map(|f| f.key.as_str()).unwrap_or("").hash(&mut h);
     }
-    let faction_key = world
-        .army(army)
-        .and_then(|a| world.catalog().factions.get(a.faction))
-        .map(|f| f.key.as_str())
-        .unwrap_or("");
-    match faction_key {
-        "uef" => [0.22, 0.56, 0.98],
-        "cybran" => [0.94, 0.24, 0.22],
-        "aeon" => [0.20, 0.84, 0.44],
-        "seraphim" => [0.96, 0.80, 0.22],
-        _ => match army % 4 {
-            0 => [0.22, 0.56, 0.98],
-            1 => [0.94, 0.24, 0.22],
-            2 => [0.20, 0.84, 0.44],
-            _ => [0.96, 0.80, 0.22],
-        },
+    let swap = AUDIT_SWAP_ARMY_COLOURS.load(std::sync::atomic::Ordering::Relaxed);
+    swap.hash(&mut h);
+    let key = h.finish();
+    thread_local! {
+        static CACHE: std::cell::Cell<Option<(u64, [[f32; 3]; 8])>> = const { std::cell::Cell::new(None) };
+    }
+    if let Some((k, p)) = CACHE.with(std::cell::Cell::get)
+        && k == key
+    {
+        return p;
+    }
+    let mut p = crate::readability::army_palette(world, cb);
+    if swap {
+        p.swap(0, 1);
+    }
+    CACHE.with(|c| c.set(Some((key, p))));
+    p
+}
+
+/// Phase 140: light model of a unit mesh, carried in the instance's `flags.y` (values `<= 0`
+/// never trigger the alpha cutout, which tests `flags.y > 0.5`): `-1` = FA's `Insect` shader
+/// (Cybran art: `2 * sunDiffuse` in `NormalMappedInsectPS`), `0` = FA's `ComputeLight`.
+pub(crate) fn unit_light_model(catalog: &Catalog, type_id: &str) -> f32 {
+    match crate::scene::shader_family(catalog.art_id(type_id)) {
+        crate::scene::ShaderFamily::Insect => -1.0,
+        _ => 0.0,
     }
 }
+
+/// Phase 140: team-mask strength of unit meshes (FA lerps the albedo fully to the army colour
+/// where `SpecTeam.a` is set; was 0.85).
+pub(crate) const TEAM_MASK_STRENGTH: f32 = 1.0;
+
+/// Phase 140: instance tint of a unit mesh: the army colour converted to linear light (the
+/// scene shaders light in linear space; the palette is sRGB like the HUD, so the raw values
+/// rendered far paler than the scoreboard showed them) and the specular strength in `w`.
+pub(crate) fn unit_team_tint(rgb: [f32; 3]) -> [f32; 4] {
+    let lin = |c: f32| {
+        let c = c.clamp(0.0, 1.0);
+        if c <= 0.040_45 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    };
+    [lin(rgb[0]), lin(rgb[1]), lin(rgb[2]), 0.45]
+}
+
+/// Phase 140: height in pixels of the viewport the frame is built for (overlay pixel floors);
+/// set by [`upload_frame_resources`].
+pub(crate) static VIEWPORT_H: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1080);
+
+/// Phase 140: `farust readability-audit` draws unit meshes untextured magenta to find their
+/// exact pixels.
+pub(crate) static AUDIT_MASK_UNITS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Phase 140: `farust readability-audit` swaps armies 1 and 2's colours to measure what the
+/// team colour changes on each unit.
+pub(crate) static AUDIT_SWAP_ARMY_COLOURS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Phase 140: `farust readability-audit` measures bare units (no health bars / selection
+/// rings in its unit masks).
+pub(crate) static AUDIT_HIDE_UNIT_OVERLAYS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn army_color(world: &Skirmish, army: ArmyId) -> [f32; 4] {
     let c = army_rgb(world, army);
     [c[0], c[1], c[2], 0.45]
 }
 
-fn unit_yaw(world: &Skirmish, u: &crate::skirmish::Unit) -> f32 {
-    // Walking units face their path; turrets (GPU-skinned) track the target independently.
-    if u.moving
-        && let Some(UnitOrder::Move { x, y } | UnitOrder::AttackMove { x, y } | UnitOrder::Patrol { x, y }) =
-            u.orders.front()
-        && (*x != u.pos.x || *y != u.pos.y)
-    {
-        return ((x - u.pos.x) as f32).atan2((y - u.pos.y) as f32);
-    }
-    if let Some((tid, _)) = u.last_shot
-        && let Some(t) = world.unit(tid)
-    {
-        return ((t.pos.x - u.pos.x) as f32).atan2((t.pos.y - u.pos.y) as f32);
-    }
-    match u.orders.front() {
-        Some(UnitOrder::Move { x, y })
-        | Some(UnitOrder::AttackMove { x, y })
-        | Some(UnitOrder::Patrol { x, y })
-        | Some(UnitOrder::LaunchMissile { x, y })
-        | Some(UnitOrder::Build { x, y, .. })
-        | Some(UnitOrder::Reclaim { x, y }) => {
-            ((x - u.pos.x) as f32).atan2((y - u.pos.y) as f32)
-        }
-        Some(UnitOrder::Attack(tid))
-        | Some(UnitOrder::Repair(tid))
-        | Some(UnitOrder::Assist(tid))
-        | Some(UnitOrder::Overcharge(tid)) => world
-            .unit(*tid)
-            .map(|t| ((t.pos.x - u.pos.x) as f32).atan2((t.pos.y - u.pos.y) as f32))
-            .unwrap_or(0.0),
-        Some(UnitOrder::Unload { x, y }) => ((x - u.pos.x) as f32).atan2((y - u.pos.y) as f32),
-        Some(UnitOrder::Board(_) | UnitOrder::Enhance(_)) => 0.0,
-        Some(UnitOrder::AttackGround { x, y }) => ((x - u.pos.x) as f32).atan2((y - u.pos.y) as f32),
-        Some(UnitOrder::Ferry { from, to }) => {
-            let g = if u.cargo.is_empty() { *from } else { *to };
-            ((g.0 - u.pos.x) as f32).atan2((g.1 - u.pos.y) as f32)
-        }
-        Some(UnitOrder::Guard(tid)) | Some(UnitOrder::Dock(tid)) => world
-            .unit(*tid)
-            .map(|t| ((t.pos.x - u.pos.x) as f32).atan2((t.pos.y - u.pos.y) as f32))
-            .unwrap_or(0.0),
-        Some(UnitOrder::Upgrade(_)) | None => 0.0,
-    }
+/// Wreck mesh placement `(origin, right, up, forward, scale)`: the settle / fall pose of
+/// [`crate::render_prep::WreckView::pose`] on the drawn terrain. Phase 139: the wreck lies on the
+/// terrain slope plus its resting tilt and sinks until no corner of its base hangs in the air
+/// (also used by `farust ground-audit`).
+pub(crate) fn wreck_placement(
+    scmap: &ScMap,
+    catalog: &Catalog,
+    w: &crate::skirmish::Wreck,
+    wt: &crate::render_prep::WreckTransform,
+    zoom_boost: f32,
+) -> ([f32; 3], [f32; 3], [f32; 3], [f32; 3], f32) {
+    let scale = SCALE as f32;
+    let (wx, wz) = (w.pos.x as f32 / scale, w.pos.y as f32 / scale);
+    let wy = sample_terrain_y(scmap, wx, wz) + wt.dy;
+    let yaw =
+        wt.yaw.unwrap_or_else(|| ((w.id.wrapping_mul(2654435761) & 1023) as f32 / 1024.0) * std::f32::consts::TAU);
+    let render_scale = zoom_boost * 1.10;
+    let half = catalog.get(&w.type_id).map_or(0.8, |t| (t.size[0].max(t.size[2]) as f32 / scale).max(1.6) * 0.5)
+        * render_scale;
+    let (tp, tr) = crate::render_prep::ground_tilt(scmap, [wx, wz], yaw, [half, half]);
+    let (l, up, fw) = crate::render_prep::ypr_basis(yaw, wt.pitch + tp, wt.roll + tr);
+    // A falling air wreck (`dy > 0`) is checked against its resting height.
+    let rest_y = wy - wt.dy.max(0.0) - 0.12 * render_scale;
+    let hang = crate::render_prep::footprint_hang(scmap, [wx, rest_y, wz], l, fw, [half, half]).max(0.0);
+    ([wx, wy - 0.12 * render_scale - hang, wz], l, up, fw, render_scale)
 }
 
 pub(crate) fn build_skirmish_render_frame(
@@ -1327,23 +1565,50 @@ pub(crate) fn build_skirmish_render_frame(
     scmap: &ScMap,
     meshes: &UnitMeshCache,
     camera: &OrbitCamera,
-) -> (BTreeMap<String, Vec<GpuUnitInstance>>, Vec<GpuVertex>, Vec<u32>) {
+) -> (UnitDrawList, DynSegments) {
+    build_skirmish_render_frame_ex(session, scmap, meshes, camera, &[])
+}
+
+/// [`build_skirmish_render_frame`] with this frame's shadow cascades (Phase 75): units inside a
+/// cascade but off screen still get their bone palette sampled, so their shadows animate.
+pub(crate) fn build_skirmish_render_frame_ex(
+    session: &PlaySession,
+    scmap: &ScMap,
+    meshes: &UnitMeshCache,
+    camera: &OrbitCamera,
+    shadow_views: &[crate::gpu_cull::CullView],
+) -> (UnitDrawList, DynSegments) {
     let _p = crate::profiler::scope("render.build_frame");
-    let mut batches: BTreeMap<String, Vec<GpuUnitInstance>> = BTreeMap::new();
+    // Phase 74: every candidate mesh instance with its cull sphere; culled on the GPU
+    // (compute + indirect draws) or by `UnitDrawList::cpu_cull` with the same predicate.
+    let mut batches = UnitDrawList::default();
     let mut verts = Vec::with_capacity(8192);
     let mut indices = Vec::with_capacity(16384);
     let scale = SCALE as f32;
     let zoom_boost = (camera.distance / 320.0).clamp(1.0, 3.2);
-    let strategic_zoom = camera.distance > 340.0;
+    // Phase 77: meshes dither out and strategic icons fade in over a camera-distance band
+    // (`mesh_fade` is applied by the culler to icon-faded records, `icon_alpha` to the icons).
+    // Phase 141: icons fade in at FA's `IconFadeInZoom` (130) and sit over the shrinking meshes
+    // until those dither out (FA's look), so the hand-over has no gap and no pop.
+    let (mesh_fade, _) = crate::mesh_lod::icon_fade(crate::mesh_lod::lod_distance(camera));
+    let icon_alpha = crate::strategic_icons::icon_alpha(crate::mesh_lod::lod_distance(camera));
+    let strategic_zoom = mesh_fade <= 0.0;
+    let icons_on = icon_alpha > 0.0;
+    let hover_unit = session.ui.hover_unit;
     let world = &session.world;
     let selected_set = &session.selected;
-    let fow_viewer = session.fog_of_war.then_some(session.human_army);
+    let fow_viewer = session.fog_viewer();
+    let alive: Vec<&crate::skirmish::Unit> = world.units().collect();
+    {
+        let _p = crate::profiler::scope("render.interp_sync");
+        session.interp.borrow_mut().sync_world_with_alive(world, &alive);
+    }
+    let interp = session.interp.borrow();
     {
         let _p = crate::profiler::scope("render.begin_frame");
-        meshes.living.begin_frame(world, scmap, fow_viewer, zoom_boost);
+        meshes.living.begin_frame(world, &alive, &interp, scmap, fow_viewer, zoom_boost);
     }
     let frame_time = meshes.living.frame_time();
-    let eye = camera.eye_position();
     // CPU frustum culling of unit/wreck mesh instances, bone poses and bars (generous margin so
     // shadows of units just off-screen still land in view).
     let frustum = viewer::Frustum::from_view_proj(&camera.view_proj_matrix());
@@ -1353,10 +1618,8 @@ pub(crate) fn build_skirmish_render_frame(
     for idx in 0..8usize {
         let a = idx as ArmyId;
         army_colors[idx] = army_color(world, a);
-        army_is_cybran[idx] = world
-            .army(a)
-            .and_then(|ar| world.catalog().factions.get(ar.faction))
-            .is_some_and(|f| f.key == "cybran");
+        army_is_cybran[idx] =
+            world.army(a).and_then(|ar| world.catalog().factions.get(ar.faction)).is_some_and(|f| f.key == "cybran");
     }
     let sel_lookup: Option<std::collections::HashSet<UnitId>> =
         (selected_set.len() > 8).then(|| selected_set.iter().copied().collect());
@@ -1370,355 +1633,414 @@ pub(crate) fn build_skirmish_render_frame(
         }
     };
 
-    // 1. Unclaimed mass deposit pads + emerald locator rings
-    for (idx, &(mx, mz)) in world.mass_points().iter().enumerate() {
-        if world.mass_claim(idx).is_some() {
-            continue;
-        }
-        let wx = mx as f32 / scale;
-        let wz = mz as f32 / scale;
-        let wy = sample_terrain_y(scmap, wx, wz) + 0.10;
-        let s = zoom_boost.sqrt();
-        append_box_world(&mut verts, &mut indices, [wx, wy - 0.06, wz], 0.85 * s, 0.12, [0.018, 0.022, 0.028, 0.45]);
-        append_ring(
-            &mut verts,
-            &mut indices,
-            [wx, wy + 0.08, wz],
-            1.15 * s,
-            0.26 * s,
-            [0.14, 0.86, 0.40, 0.22],
-            12,
-        );
+    // 1. Unclaimed mass deposit pads + emerald locator rings (Phase 74: rebuilt only when the
+    //    claims (world stamp), the zoom boost or the map change; the first dynamic segment).
+    {
+        let key = (hud::WorldStamp::of(world), zoom_boost.to_bits(), std::ptr::from_ref(scmap) as usize);
+        let mut cache = session.hud_cache.borrow_mut();
+        let pads = cache.mass_pads(key, || {
+            let (mut v, mut i) = (Vec::new(), Vec::new());
+            for (idx, &(mx, mz)) in world.mass_points().iter().enumerate() {
+                if world.mass_claim(idx).is_some() {
+                    continue;
+                }
+                let wx = mx as f32 / scale;
+                let wz = mz as f32 / scale;
+                let wy = sample_terrain_y(scmap, wx, wz) + 0.10;
+                let s = zoom_boost.sqrt();
+                append_box_world(&mut v, &mut i, [wx, wy - 0.06, wz], 0.85 * s, 0.12, [0.018, 0.022, 0.028, 0.45]);
+                append_ring(&mut v, &mut i, [wx, wy + 0.08, wz], 1.15 * s, 0.26 * s, [0.14, 0.86, 0.40, 0.22], 12);
+            }
+            (v, i)
+        });
+        verts.extend_from_slice(&pads.0);
+        indices.extend_from_slice(&pads.1);
     }
 
     // 2. Reclaimable wrecks (charred real unit .scm meshes; box fallback in strategic zoom or missing type)
-    for w in world.wrecks() {
-        let Some((sink_dy, sink_tilt)) = meshes.living.wreck_pose(w, scmap) else {
-            continue;
-        };
-        let wx = w.pos.x as f32 / scale;
-        let wz = w.pos.y as f32 / scale;
-        let wy = sample_terrain_y(scmap, wx, wz) + sink_dy;
-        if strategic_zoom || w.type_id.is_empty() {
-            let sz = 0.48 * zoom_boost.sqrt();
-            append_box_world(&mut verts, &mut indices, [wx, wy, wz], sz, sz * 0.35, [0.05, 0.045, 0.042, 0.25]);
-        } else {
-            let use_tex = if meshes.mesh_for(&w.type_id, Role::Mobile).albedo.is_some() {
-                1.0
-            } else {
-                0.0
+    //    Phase 74: parallel chunks in wreck order. Box fallbacks become their own dynamic
+    //    segments right after the mass pads; mesh records use a chunk-local batch table and are
+    //    appended + remapped in chunk order (same records, keys and draw order as a serial pass).
+    let wreck_span = crate::profiler::scope("render.wrecks");
+    #[derive(Default)]
+    struct WreckChunk {
+        verts: Vec<GpuVertex>,
+        indices: Vec<u32>,
+        keys: Vec<String>,
+        records: Vec<crate::gpu_cull::CullRecord>,
+    }
+    let wrecks: Vec<&crate::skirmish::Wreck> = world.wrecks().collect();
+    let tex_lookup = meshes.tex_lookup();
+    // Phase 77: wrecks use their unit's LOD chain (looked up once per type, outside the pool).
+    let wreck_lods: std::collections::HashMap<&str, Vec<(String, f32)>> = if strategic_zoom {
+        Default::default()
+    } else {
+        wrecks
+            .iter()
+            .map(|w| w.type_id.as_str())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .filter_map(|t| Some((t, meshes.living.lod_levels(t)?)))
+            .collect()
+    };
+    let wreck_chunks: Vec<WreckChunk> = meshes.living.with_wreck_view(|wv| {
+        crate::render_prep::par_chunks(meshes.living.render_pool(), &wrecks, 256, |out: &mut WreckChunk, _, w| {
+            let Some(wt) = wv.pose(w, scmap) else {
+                return;
             };
-            let yaw = ((w.id.wrapping_mul(2654435761) & 1023) as f32 / 1024.0) * std::f32::consts::TAU;
-            let tilt = (((w.id % 5) as f32) - 2.0) * 0.07 + sink_tilt;
-            let render_scale = zoom_boost * 1.10;
-            if !frustum.sphere_visible([wx, wy, wz], 6.0 * render_scale + 4.0) {
-                continue;
+            let wx = w.pos.x as f32 / scale;
+            let wz = w.pos.y as f32 / scale;
+            let wy = sample_terrain_y(scmap, wx, wz) + wt.dy;
+            if strategic_zoom || w.type_id.is_empty() {
+                let sz = 0.48 * zoom_boost.sqrt();
+                append_box_world(
+                    &mut out.verts,
+                    &mut out.indices,
+                    [wx, wy, wz],
+                    sz,
+                    sz * 0.35,
+                    [0.05, 0.045, 0.042, 0.25],
+                );
+            } else {
+                let use_tex = if tex_lookup.mesh_for(&w.type_id, Role::Mobile).albedo.is_some() { 1.0 } else { 0.0 };
+                // Phase 141: meshes keep their true size when zoomed out (no zoom boost).
+                let (pos, l, up, fw, render_scale) = wreck_placement(scmap, world.catalog(), w, &wt, 1.0);
+                let mut intern = |k: &str| match out.keys.iter().position(|x| x == k) {
+                    Some(b) => b as u32,
+                    None => {
+                        out.keys.push(k.to_string());
+                        (out.keys.len() - 1) as u32
+                    }
+                };
+                let chain = match wreck_lods.get(w.type_id.as_str()) {
+                    Some(levels) => {
+                        let lv: Vec<(u32, f32)> = levels.iter().map(|(k, c)| (intern(k), *c)).collect();
+                        crate::gpu_cull::LodChain::new(&lv)
+                    }
+                    None => crate::gpu_cull::LodChain::single(intern(&w.type_id)),
+                };
+                out.records.push(crate::gpu_cull::make_record(
+                    GpuUnitInstance::from_basis(
+                        pos,
+                        l,
+                        up,
+                        fw,
+                        [render_scale; 3],
+                        [0.45, 0.42, 0.40, 0.12],
+                        [use_tex, 0.0, 1.0, 0.10],
+                    )
+                    .icon_faded(),
+                    [wx, wy, wz],
+                    6.0 * render_scale + 4.0,
+                    chain,
+                ));
             }
-            batches.entry(w.type_id.clone()).or_default().push(
-                GpuUnitInstance::from_pos_yaw_scale(
-                    [wx, wy - 0.12 * render_scale, wz],
-                    yaw,
-                    tilt,
-                    render_scale,
-                    [0.45, 0.42, 0.40, 0.12],
-                    [use_tex, 0.0, 1.0, 0.10],
-                ),
-            );
+        })
+    });
+    let mut wreck_segs = Vec::new();
+    for c in wreck_chunks {
+        let r0 = batches.records.len();
+        batches.records.extend(c.records);
+        let r1 = batches.records.len();
+        batches.remap_range(r0..r1, &c.keys);
+        if !c.indices.is_empty() {
+            wreck_segs.push((c.verts, c.indices));
         }
     }
 
-    // 3. Units (instanced real .scm meshes at close/mid zoom, crisp strategic icons when zoomed far out)
-    struct TypeBatchCache {
-        use_tex: f32,
-        lod_cutoff_sq: f32,
-        lod0_idx: usize,
-        lod1_idx: Option<usize>,
-    }
-    fn intern_batch(
-        key: &str,
-        keys: &mut Vec<String>,
-        vecs: &mut Vec<Vec<GpuUnitInstance>>,
-        map: &mut std::collections::HashMap<String, usize>,
-    ) -> usize {
-        if let Some(&idx) = map.get(key) {
-            idx
-        } else {
-            let idx = keys.len();
-            keys.push(key.to_string());
-            vecs.push(Vec::new());
-            map.insert(key.to_string(), idx);
-            idx
-        }
-    }
-    let mut batch_keys: Vec<String> = Vec::with_capacity(32);
-    let mut batch_vecs: Vec<Vec<GpuUnitInstance>> = Vec::with_capacity(32);
-    let mut batch_key_to_idx: std::collections::HashMap<String, usize> = std::collections::HashMap::with_capacity(32);
-    let mut type_cache: std::collections::HashMap<&str, TypeBatchCache> = std::collections::HashMap::with_capacity(32);
+    drop(wreck_span);
+    // 3. Units (instanced real .scm meshes at close/mid zoom, crisp strategic icons when zoomed far
+    //    out). Phase 74: one parallel pass over the live units (chunk outputs merged in unit order).
+    let sel_ring_segs: u32 = if selected_set.len() > 256 {
+        8
+    } else if selected_set.len() > 64 {
+        12
+    } else {
+        16
+    };
+    let draw_full_hp_sel_bars = selected_set.len() <= 256;
+    let hide_overlays = AUDIT_HIDE_UNIT_OVERLAYS.load(std::sync::atomic::Ordering::Relaxed);
+    let viewport_h = VIEWPORT_H.load(std::sync::atomic::Ordering::Relaxed) as f32;
+    // Bars face the camera sideways (they used to lie in the world x axis).
+    let bar_right = [camera.yaw.cos(), 0.0, -camera.yaw.sin()];
+    let mask_units = AUDIT_MASK_UNITS.load(std::sync::atomic::Ordering::Relaxed);
+    let tick = world.tick();
 
     let units_span = crate::profiler::scope("render.units");
-    for u in world.units() {
-        let vis = if session.fog_of_war {
-            world.intel_visibility(session.human_army, u)
+    // One fixed record slot per live unit (dead when drawn as icon / blip / not at all), so the
+    // workers write their records in place and nothing is merged afterwards.
+    let unit_rec_base = batches.records.len();
+    batches.records.resize(unit_rec_base + alive.len(), crate::gpu_cull::DEAD_RECORD);
+    let unit_body = |view: &crate::render_prep::UnitPassView<'_>,
+                     out: &mut UnitChunk,
+                     i: usize,
+                     u: &crate::skirmish::Unit,
+                     slot: &mut crate::render_prep::UnitSlot<'_>,
+                     rec: &mut crate::gpu_cull::CullRecord| {
+        if u.build.is_some() {
+            out.builders.push(i);
+        }
+        let vis = if let Some(viewer) = fow_viewer {
+            if let Some(cid) = u.carried_by
+                && let Some(carrier) = world.unit(cid)
+            {
+                world.intel_visibility(viewer, carrier)
+            } else {
+                world.intel_visibility(viewer, u)
+            }
         } else {
             IntelVisibility::Visible
         };
         if vis == IntelVisibility::Hidden {
-            continue;
+            return;
         }
-        let wx = u.pos.x as f32 / scale;
-        let wz = u.pos.y as f32 / scale;
-        let wy = sample_terrain_y(scmap, wx, wz) + crate::render_prep::LivingBattlefield::unit_lift_with_time(u, frame_time);
-        let color = army_colors
-            .get(usize::from(u.army))
-            .copied()
-            .unwrap_or_else(|| army_color(world, u.army));
+        let uvis = view.unit_visual(i, u);
+        let (lift, pos_ovr, yaw_ovr) = slot.pose_override(u, uvis, frame_time);
+        let (wx, wy, wz) = match pos_ovr {
+            Some(p) => (p[0], p[1], p[2]),
+            None => {
+                let (wx, wz) = (uvis.xz[0], uvis.xz[1]);
+                (wx, sample_terrain_y(scmap, wx, wz) + lift, wz)
+            }
+        };
+        let color = army_colors.get(usize::from(u.army)).copied().unwrap_or_else(|| army_color(world, u.army));
 
         if vis == IntelVisibility::RadarBlip {
+            if u.carried_by.is_some() {
+                return;
+            }
             let r = 1.8 * zoom_boost.sqrt();
-            append_box_world(&mut verts, &mut indices, [wx, wy + 0.6, wz], r, r * 1.4, [1.0, 0.3, 0.25, 0.2]);
-            continue;
+            append_box_world(&mut out.verts, &mut out.indices, [wx, wy + 0.6, wz], r, r * 1.4, [1.0, 0.3, 0.25, 0.2]);
+            return;
         }
 
-        let render_scale = if u.role.is_structure() {
-            zoom_boost.powf(0.45)
-        } else {
-            zoom_boost * 1.15
-        };
+        // Phase 141: meshes keep their true size when zooming out (they shrink on screen like
+        // FA's); the strategic icons take over readability.
+        let render_scale = if u.role.is_structure() { 1.0 } else { 1.15 };
         let cull_r = (u.radius as f32 / scale).max(1.0) * render_scale * 2.5 + 6.0;
         let on_screen = frustum.sphere_visible([wx, wy, wz], cull_r);
         let is_sel = is_unit_selected(u.id);
 
-        if strategic_zoom
-            && !meshes.living.push_strategic_icon(
-                u,
-                [wx, wy + 0.5, wz],
-                [color[0], color[1], color[2]],
-                is_sel,
-            )
-        {
-            let s = (u.radius as f32 / scale).max(1.2) * (zoom_boost * 0.75);
-            let h = if u.role == Role::Commander { s * 1.6 } else if u.role.is_structure() { s * 0.9 } else { s * 1.1 };
-            append_box_world(&mut verts, &mut indices, [wx, wy + 0.3, wz], s, h, color);
-        } else if !strategic_zoom {
-            let yaw = if u.role.is_structure() { 0.0 } else { unit_yaw(world, u) };
-            if on_screen {
-                let (use_tex, lod_cutoff_sq, lod0_idx, lod1_idx) = if let Some(c) = type_cache.get(u.type_id.as_str()) {
-                    (c.use_tex, c.lod_cutoff_sq, c.lod0_idx, c.lod1_idx)
-                } else {
-                    let use_tex = if meshes.mesh_for(&u.type_id, u.role).albedo.is_some() {
-                        1.0
-                    } else {
-                        0.0
-                    };
-                    let lod0_idx = intern_batch(&u.type_id, &mut batch_keys, &mut batch_vecs, &mut batch_key_to_idx);
-                    let (lod_cutoff_sq, lod1_idx) = match meshes.living.asset_lod_info(&u.type_id) {
-                        Some((_, cutoff_sq, Some(l1_key))) => (
-                            cutoff_sq,
-                            Some(intern_batch(l1_key, &mut batch_keys, &mut batch_vecs, &mut batch_key_to_idx)),
-                        ),
-                        _ => (f32::INFINITY, None),
-                    };
-                    type_cache.insert(
-                        u.type_id.as_str(),
-                        TypeBatchCache { use_tex, lod_cutoff_sq, lod0_idx, lod1_idx },
-                    );
-                    (use_tex, lod_cutoff_sq, lod0_idx, lod1_idx)
-                };
-                let batch_idx = if let Some(l1) = lod1_idx {
-                    let dx = wx - eye[0];
-                    let dy = wy - eye[1];
-                    let dz = wz - eye[2];
-                    if dx * dx + dy * dy + dz * dz > lod_cutoff_sq { l1 } else { lod0_idx }
-                } else {
-                    lod0_idx
-                };
-                let inst = GpuUnitInstance::from_pos_yaw_scale(
-                    [wx, wy, wz],
-                    yaw,
-                    0.0,
-                    render_scale,
-                    color,
-                    [use_tex, 0.0, 0.0, 0.85],
-                );
-                let slot = batch_vecs[batch_idx].len();
-                let inst = meshes.living.skin_instance(u, yaw, inst, Some((batch_idx, slot)));
-                batch_vecs[batch_idx].push(inst);
+        // Phase 149 (option b): with battlefield symbols on, the same single
+        // strategic icon is also shown at close zoom above the model; its
+        // anchor eases to the strategic anchor while zooming out, so it
+        // cross-fades into the Phase 141 icon with no doubling and no pop.
+        // Hidden under fog: `Hidden` returned above, `RadarBlip` returns
+        // before this point, so neither draws a symbol.
+        let battlefield = crate::settings::battlefield_symbols();
+        if (icons_on || battlefield) && u.carried_by.is_none() {
+            let state = crate::strategic_icons::IconState::of(is_sel, hover_unit == Some(u.id));
+            let dist = crate::mesh_lod::lod_distance(camera);
+            let unit_h =
+                world.catalog().get(&u.type_id).map(|t| (t.size[1] as f32 / scale) * render_scale).unwrap_or(1.0);
+            let anchor_y = if battlefield {
+                wy + crate::strategic_icons::battlefield_anchor_offset(unit_h, dist)
             } else {
-                let inst = GpuUnitInstance::from_pos_yaw_scale(
-                    [wx, wy, wz],
-                    yaw,
-                    0.0,
-                    render_scale,
-                    color,
-                    [0.0, 0.0, 0.0, 0.85],
-                );
-                meshes.living.skin_instance(u, yaw, inst, None);
+                wy + 0.5
+            };
+            let alpha =
+                if battlefield { icon_alpha.max(crate::strategic_icons::battlefield_alpha(dist)) } else { icon_alpha };
+            match view.strategic_icon(u, [wx, anchor_y, wz], [color[0], color[1], color[2]], state) {
+                Some(mut icon) => {
+                    icon.2[3] *= alpha;
+                    out.icons.push(icon);
+                }
+                None if !strategic_zoom => {}
+                None => {
+                    let s = (u.radius as f32 / scale).max(1.2) * (zoom_boost * 0.75);
+                    let h = if u.role == Role::Commander {
+                        s * 1.6
+                    } else if u.role.is_structure() {
+                        s * 0.9
+                    } else {
+                        s * 1.1
+                    };
+                    append_box_world(&mut out.verts, &mut out.indices, [wx, wy + 0.3, wz], s, h, color);
+                }
+            }
+        }
+        if !strategic_zoom {
+            let yaw = yaw_ovr.unwrap_or_else(|| if u.is_immobile_structure() { 0.0 } else { uvis.heading });
+            let tb = out.type_batch(&u.type_id, || {
+                let use_tex = if tex_lookup.has_albedo(&u.type_id, u.role) { 1.0 } else { 0.0 };
+                let levels =
+                    view.lod_levels(&u.type_id).unwrap_or_else(|| vec![(u.type_id.clone(), crate::gpu_cull::NEVER)]);
+                (use_tex, levels, unit_light_model(world.catalog(), &u.type_id))
+            });
+            let inst = GpuUnitInstance::from_pos_yaw_scale(
+                [wx, wy, wz],
+                yaw,
+                0.0,
+                render_scale,
+                if mask_units { [1.0, 0.0, 1.0, 0.0] } else { unit_team_tint([color[0], color[1], color[2]]) },
+                [if mask_units { 0.0 } else { tb.0 }, tb.2, 0.0, TEAM_MASK_STRENGTH],
+            )
+            .icon_faded();
+            // Bone palettes are sampled on the CPU, so the pose is gated by a conservative sphere
+            // test (a superset of what either cull path draws); culled units only keep history.
+            let gate_r = cull_r * POSE_GATE_SCALE + POSE_GATE_PAD;
+            let pose_gate = frustum.sphere_visible([wx, wy, wz], gate_r)
+                || shadow_views.iter().any(|v| v.sphere_visible([wx, wy, wz], gate_r));
+            let (inst, pose) = slot.skin(view, u, yaw, inst, pose_gate);
+            *rec = crate::gpu_cull::make_record(inst, [wx, wy, wz], cull_r, tb.1);
+            if let Some(p) = pose {
+                out.poses.push((unit_rec_base + i, p));
             }
         }
 
         let radius_m = (u.radius as f32 / scale) * render_scale;
+        // Phase 140: ring / bar sizes with screen-pixel floors.
+        let ov = crate::readability::overlay_sizes(camera, [wx, wy, wz], viewport_h, radius_m, zoom_boost);
 
-        if is_sel {
+        if is_sel && on_screen && u.carried_by.is_none() && !hide_overlays {
             append_ring(
-                &mut verts,
-                &mut indices,
+                &mut out.verts,
+                &mut out.indices,
                 [wx, wy + 0.18, wz],
-                radius_m.max(1.2) + 0.55 * zoom_boost.sqrt(),
-                0.35 * zoom_boost.sqrt(),
+                ov.ring_radius,
+                ov.ring_width,
                 [0.25, 1.0, 0.45, 0.25],
-                16,
+                sel_ring_segs,
             );
         }
 
-        if on_screen && (is_sel || u.hp < u.max_hp || u.role == Role::Commander) {
-            let bar_y = wy + (radius_m * 1.25).max(2.4) + 1.2;
-            let bar_w = (radius_m * 1.6).clamp(2.2, 8.0);
-            let bar_h = 0.45 * zoom_boost.sqrt();
+        // Phase 149: FA health bars — thin, anchored at the unit's drawn
+        // base (Phase 139 footprint), never wider than its projected width
+        // (Phase 140 pixel minimum kept), green/yellow/red, only for
+        // damaged or selected units. The Phase 142b code floated the bar
+        // a full sim radius above the base and sized it from that radius,
+        // so large structures got a wide bar floating over the building.
+        let foot_w = world
+            .catalog()
+            .get(&u.type_id)
+            .map(|t| (t.size[0] as f32 / scale) * render_scale)
+            .unwrap_or_else(|| radius_m * 2.0);
+        let bar = crate::readability::bar_layout(camera, [wx, wy, wz], viewport_h, foot_w);
+        if on_screen
+            && u.carried_by.is_none()
+            && !hide_overlays
+            && ((is_sel && draw_full_hp_sel_bars) || u.hp < u.max_hp)
+        {
+            let bar_y = wy + bar.y_offset;
+            let (bar_w, bar_h) = (bar.width, bar.height);
             let frac = (u.hp as f32 / u.max_hp.max(1) as f32).clamp(0.0, 1.0);
-            let hp_col = if frac > 0.55 {
-                [0.22, 0.92, 0.35, 0.10]
-            } else if frac > 0.25 {
-                [0.95, 0.78, 0.18, 0.10]
-            } else {
-                [0.95, 0.22, 0.20, 0.10]
-            };
-            append_bar_billboard(&mut verts, &mut indices, [wx, bar_y, wz], bar_w, bar_h, frac, hp_col);
+            // Phase 90: colour-blind mode swaps green / yellow / red for blue / yellow / vermillion.
+            let hp = crate::colorblind::hud_palette().hp;
+            let hp_col = crate::colorblind::rgba(
+                if frac > 0.55 {
+                    hp[0]
+                } else if frac > 0.25 {
+                    hp[1]
+                } else {
+                    hp[2]
+                },
+                0.92,
+            );
+            append_bar_billboard(
+                &mut out.verts,
+                &mut out.indices,
+                [wx, bar_y, wz],
+                bar_w,
+                bar_h,
+                frac,
+                hp_col,
+                bar_right,
+            );
         }
 
         if let Some(ref job) = u.build {
             let prog = (job.progress_permille() as f32 / 1000.0).clamp(0.0, 1.0);
-            let bar_y = wy + (radius_m * 1.25).max(2.4) + 2.0;
-            let bar_w = (radius_m * 1.6).clamp(2.4, 8.0);
+            // Phase 149: build bar follows the health bar's base anchor,
+            // stacked directly above it.
+            let bar_y = wy + bar.y_offset + bar.height + 0.14;
+            let bar_w = bar.width;
             append_bar_billboard(
-                &mut verts,
-                &mut indices,
+                &mut out.verts,
+                &mut out.indices,
                 [wx, bar_y, wz],
                 bar_w,
-                0.4 * zoom_boost.sqrt(),
+                bar.height,
                 prog,
                 [0.20, 0.85, 1.0, 0.15],
+                bar_right,
             );
-            if u.role.is_builder() && !meshes.living.has_effect_library() {
-                let bx = job.x as f32 / scale;
-                let bz = job.y as f32 / scale;
+            if (u.role.is_builder() || u.role.is_factory()) && !view.has_effect_library() {
+                let (bx, bz) = if u.role.is_factory() && u.speed > 0 {
+                    (wx, wz)
+                } else {
+                    (job.x as f32 / scale, job.y as f32 / scale)
+                };
                 let by = sample_terrain_y(scmap, bx, bz) + 1.2;
-                append_beam(
-                    &mut verts,
-                    &mut indices,
-                    [wx, wy + 1.6 * render_scale, wz],
-                    [bx, by, bz],
-                    0.22 * zoom_boost.sqrt(),
-                    [1.0, 0.85, 0.25, 0.80],
-                );
+                let origins = view.builder_beam_origins(u.id);
+                if origins.is_empty() {
+                    append_beam(
+                        &mut out.verts,
+                        &mut out.indices,
+                        [wx, wy + 1.6 * render_scale, wz],
+                        [bx, by, bz],
+                        0.22 * zoom_boost.sqrt(),
+                        [1.0, 0.85, 0.25, 0.80],
+                    );
+                } else {
+                    for &orig in origins {
+                        append_beam(
+                            &mut out.verts,
+                            &mut out.indices,
+                            orig,
+                            [bx, by, bz],
+                            0.22 * zoom_boost.sqrt(),
+                            [1.0, 0.85, 0.25, 0.80],
+                        );
+                    }
+                }
             }
         }
 
         if let Some((tid, shot_tick)) = u.last_shot
-            && world.tick().saturating_sub(shot_tick) <= 2
-            && !meshes.living.has_weapon_beam(&u.type_id)
+            && tick.saturating_sub(shot_tick) <= 2
+            && !view.has_weapon_beam(&u.type_id)
             && let Some(t) = world.unit(tid)
         {
-            let tx = t.pos.x as f32 / scale;
-            let tz = t.pos.y as f32 / scale;
-            let ty = sample_terrain_y(scmap, tx, tz) + 1.2 + crate::render_prep::LivingBattlefield::unit_lift_with_time(t, frame_time);
+            let tvis = view.unit_visual_by_id(t);
+            let (tx, tz) = (tvis.xz[0], tvis.xz[1]);
+            let ty = sample_terrain_y(scmap, tx, tz)
+                + 1.2
+                + crate::render_prep::LivingBattlefield::unit_lift_visual(t, tvis, frame_time);
             let is_cybran = army_is_cybran.get(usize::from(u.army)).copied().unwrap_or(false);
-            let tracer_col = if is_cybran {
-                [1.0, 0.28, 0.22, 0.95]
-            } else {
-                [0.45, 0.88, 1.0, 0.95]
-            };
-            append_beam(
-                &mut verts,
-                &mut indices,
-                [wx, wy + 1.3 * render_scale, wz],
-                [tx, ty, tz],
-                0.28 * zoom_boost.sqrt(),
-                tracer_col,
-            );
+            let tracer_col = if is_cybran { [1.0, 0.28, 0.22, 0.95] } else { [0.45, 0.88, 1.0, 0.95] };
+            let muzzle = slot.muzzle_pos().unwrap_or([wx, wy + 1.3 * render_scale, wz]);
+            append_beam(&mut out.verts, &mut out.indices, muzzle, [tx, ty, tz], 0.28 * zoom_boost.sqrt(), tracer_col);
         }
-
-        if is_sel {
-            let mut prev = [wx, wy + 0.35, wz];
-            for ord in &u.orders {
-                let (dest, col) = match ord {
-                    UnitOrder::Move { x, y } => ((*x, *y), [0.25, 0.95, 0.45, 0.2]),
-                    UnitOrder::AttackMove { x, y } => ((*x, *y), [1.0, 0.55, 0.15, 0.2]),
-                    UnitOrder::Patrol { x, y } => ((*x, *y), [0.40, 0.70, 1.0, 0.2]),
-                    UnitOrder::LaunchMissile { x, y } => ((*x, *y), [1.0, 0.35, 0.20, 0.2]),
-                    UnitOrder::Build { x, y, .. } => ((*x, *y), [1.0, 0.88, 0.25, 0.2]),
-                    UnitOrder::Reclaim { x, y } => ((*x, *y), [0.25, 0.90, 0.78, 0.2]),
-                    UnitOrder::Upgrade(_) => continue,
-                    UnitOrder::Unload { x, y } => ((*x, *y), [0.85, 0.80, 0.30, 0.2]),
-                    UnitOrder::Board(_) | UnitOrder::Enhance(_) => continue,
-                    UnitOrder::AttackGround { x, y } => ((*x, *y), [1.0, 0.45, 0.10, 0.2]),
-                    UnitOrder::Ferry { from, to } => (if u.cargo.is_empty() { *from } else { *to }, [0.85, 0.80, 0.30, 0.2]),
-                    UnitOrder::Guard(tid) => match world.unit(*tid) {
-                        Some(t) => ((t.pos.x, t.pos.y), [0.45, 1.0, 0.55, 0.2]),
-                        None => continue,
-                    },
-                    UnitOrder::Dock(tid) => match world.unit(*tid) {
-                        Some(t) => ((t.pos.x, t.pos.y), [0.40, 0.85, 1.0, 0.2]),
-                        None => continue,
-                    },
-                    UnitOrder::Attack(tid) | UnitOrder::Overcharge(tid) => {
-                        if let Some(t) = world.unit(*tid) {
-                            ((t.pos.x, t.pos.y), [1.0, 0.22, 0.22, 0.2])
-                        } else {
-                            continue;
-                        }
-                    }
-                    UnitOrder::Repair(tid) | UnitOrder::Assist(tid) => {
-                        if let Some(t) = world.unit(*tid) {
-                            ((t.pos.x, t.pos.y), [0.30, 0.75, 1.0, 0.2])
-                        } else {
-                            continue;
-                        }
-                    }
-                };
-                let dx = dest.0 as f32 / scale;
-                let dz = dest.1 as f32 / scale;
-                let dy = sample_terrain_y(scmap, dx, dz) + 0.35;
-                let next = [dx, dy, dz];
-                append_beam(&mut verts, &mut indices, prev, next, 0.22 * zoom_boost.sqrt(), col);
-                prev = next;
-            }
-            if u.role == Role::Factory
-                && let Some((rx, ry)) = u.rally
-            {
-                let dx = rx as f32 / scale;
-                let dz = ry as f32 / scale;
-                let dy = sample_terrain_y(scmap, dx, dz) + 0.35;
-                append_beam(
-                    &mut verts,
-                    &mut indices,
-                    [wx, wy + 0.35, wz],
-                    [dx, dy, dz],
-                    0.22 * zoom_boost.sqrt(),
-                    [0.25, 0.85, 1.0, 0.2],
-                );
-            }
-        }
-    }
-
-    // 4. Death clips, construction build-up ghosts & projectile meshes (glows/trails: VFX pass)
+    };
+    let chunks = meshes.living.par_unit_pass(&alive, &interp, &mut batches.records[unit_rec_base..], unit_body);
     drop(units_span);
-    meshes.living.resolve_pose_jobs(&mut batch_vecs);
-    for (key, vec) in batch_keys.into_iter().zip(batch_vecs) {
-        if vec.is_empty() {
-            continue;
-        }
-        match batches.entry(key) {
-            std::collections::btree_map::Entry::Vacant(e) => {
-                e.insert(vec);
-            }
-            std::collections::btree_map::Entry::Occupied(mut e) => {
-                e.get_mut().extend(vec);
-            }
-        }
+
+    let merge_span = crate::profiler::scope("render.units_merge");
+    // 4. Merge the unit chunks (unit order), then death clips, construction build-up ghosts &
+    //    projectile meshes (glows/trails: VFX pass).
+    let mut dyn_mesh = DynSegments::default();
+    dyn_mesh.segs.push((std::mem::take(&mut verts), std::mem::take(&mut indices)));
+    dyn_mesh.segs.extend(wreck_segs);
+    let mut poses = Vec::with_capacity(chunks.len());
+    let mut icons = Vec::new();
+    let mut builders = Vec::new();
+    for (start, n, c) in chunks {
+        let r0 = unit_rec_base + start;
+        batches.remap_range(r0..r0 + n, &c.keys);
+        dyn_mesh.segs.push((c.verts, c.indices));
+        poses.push(c.poses);
+        icons.extend(c.icons);
+        builders.extend(c.builders);
     }
+    meshes.living.push_icons(icons);
+    drop(merge_span);
+    meshes.living.resolve_poses(&mut batches, poses);
     let _pfi = crate::profiler::scope("render.frame_instances");
     meshes.living.append_frame_instances(
         world,
+        &alive,
+        &interp,
+        &builders,
         scmap,
         fow_viewer,
         zoom_boost,
@@ -1726,39 +2048,13 @@ pub(crate) fn build_skirmish_render_frame(
         &mut batches,
         &|id| meshes.mesh_for(id, Role::Mobile).albedo.is_some(),
     );
+    drop(interp);
 
-    // 5. Build placement ghost
-    if let (Some(btype), Some(hover), None) = (&session.build_mode, session.hover_world, session.ui.build_drag) {
-        let mut hx = world_f32_to_milli(hover);
-        let is_mex = world
-            .catalog()
-            .get(btype)
-            .is_some_and(|t| t.role == Role::Extractor);
-        let valid = if is_mex {
-            if let Some((_, p)) = world.snap_extractor(hx.0, hx.1) {
-                hx = p;
-                true
-            } else {
-                false
-            }
-        } else {
-            world.site_is_free(btype, hx.0, hx.1)
-        };
-        let gx = hx.0 as f32 / scale;
-        let gz = hx.1 as f32 / scale;
-        let gy = sample_terrain_y(scmap, gx, gz) + 0.25;
-        let radius = world
-            .catalog()
-            .get(btype)
-            .map(|t| t.radius as f32 / scale)
-            .unwrap_or(2.0);
-        let gcol = if valid {
-            [0.25, 0.95, 0.45, 0.35]
-        } else {
-            [0.98, 0.22, 0.22, 0.35]
-        };
-        append_ring(&mut verts, &mut indices, [gx, gy, gz], radius, 0.5 * zoom_boost.sqrt(), gcol, 20);
-    }
+    // 5. Phase 60: rectangular build placement ghost (grid-snapped per-cell green/red box,
+    //    or flush neighbour ring slots when hovering a compatible mex/fabricator/pgen)
+    drop(_pfi);
+    let _ov = crate::profiler::scope("render.ui_overlays");
+    append_build_placement_ghost(session, scmap, &mut verts, &mut indices, zoom_boost);
 
     // 6. Box selection rectangle
     if let Some((a, b)) = session.drag_box_world {
@@ -1783,7 +2079,73 @@ pub(crate) fn build_skirmish_render_frame(
     // 7. Phase 13 overlays: range rings, formation preview, area circle, drag-line ghosts
     crate::controls::append_ui_overlays(session, scmap, &mut verts, &mut indices, zoom_boost);
 
-    (batches, verts, indices)
+    // 8. Phase 62 overlays: queued-order paths (sim + pending), persistent build ghosts, order markers
+    crate::pending_orders::append_pending_overlays(session, scmap, &mut verts, &mut indices, zoom_boost);
+
+    dyn_mesh.segs.push((verts, indices));
+    (batches, dyn_mesh)
+}
+
+/// Phase 74: the frame's dynamic overlay mesh as segments with local indices (unit chunks
+/// are uploaded as they come out of the parallel pass, drawn with `base_vertex`).
+#[derive(Debug, Default)]
+pub(crate) struct DynSegments {
+    pub segs: Vec<(Vec<GpuVertex>, Vec<u32>)>,
+}
+
+impl DynSegments {
+    /// One mesh with global indices (tests and CPU-only callers).
+    pub(crate) fn flatten(self) -> (Vec<GpuVertex>, Vec<u32>) {
+        let mut v = Vec::new();
+        let mut i = Vec::new();
+        for (sv, si) in self.segs {
+            let base = v.len() as u32;
+            v.extend(sv);
+            i.extend(si.into_iter().map(|x| x + base));
+        }
+        (v, i)
+    }
+}
+
+/// Pose sampling gate = cull sphere × this + pad (a superset of both cull paths' visible set).
+const POSE_GATE_SCALE: f32 = 1.25;
+const POSE_GATE_PAD: f32 = 2.0;
+
+/// `(use_tex, LOD chain over chunk-local batches, light model)` of one unit type in a
+/// [`UnitChunk`] (light model: see [`unit_light_model`]).
+type TypeBatch = (f32, crate::gpu_cull::LodChain, f32);
+
+/// One worker chunk of the parallel unit pass in [`build_skirmish_render_frame`].
+#[derive(Default)]
+struct UnitChunk {
+    verts: Vec<GpuVertex>,
+    indices: Vec<u32>,
+    /// Chunk-local batch table (remapped into the frame's [`UnitDrawList`] on merge).
+    keys: Vec<String>,
+    /// Per type: `(use_tex, LOD chain, light model)`.
+    types: std::collections::HashMap<String, TypeBatch>,
+    poses: Vec<(usize, crate::render_prep::PendingPose)>,
+    icons: Vec<crate::render_prep::IconAnchor>,
+    /// Indices (into the frame's live units) of units with a build job (construction ghosts).
+    builders: Vec<usize>,
+}
+
+impl UnitChunk {
+    fn type_batch(&mut self, type_id: &str, info: impl FnOnce() -> (f32, Vec<(String, f32)>, f32)) -> TypeBatch {
+        if let Some(&t) = self.types.get(type_id) {
+            return t;
+        }
+        let (use_tex, levels, light) = info();
+        let mut intern = |k: &str| {
+            let i = self.keys.len() as u32;
+            self.keys.push(k.to_string());
+            i
+        };
+        let lv: Vec<(u32, f32)> = levels.iter().map(|(k, c)| (intern(k), *c)).collect();
+        let t = (use_tex, crate::gpu_cull::LodChain::new(&lv), light);
+        self.types.insert(type_id.to_string(), t);
+        t
+    }
 }
 
 #[allow(dead_code)]
@@ -1793,8 +2155,8 @@ pub fn build_skirmish_dynamic_mesh(
     meshes: &UnitMeshCache,
     camera: &OrbitCamera,
 ) -> (Vec<GpuVertex>, Vec<u32>) {
-    let (_batches, verts, indices) = build_skirmish_render_frame(session, scmap, meshes, camera);
-    (verts, indices)
+    let (_batches, dyn_mesh) = build_skirmish_render_frame(session, scmap, meshes, camera);
+    dyn_mesh.flatten()
 }
 
 fn append_box_world(
@@ -1809,22 +2171,10 @@ fn append_box_world(
     let mut nrm = Vec::new();
     let mut uvs = Vec::new();
     let mut idx = Vec::new();
-    append_local_box(
-        &mut pos,
-        &mut nrm,
-        &mut uvs,
-        &mut idx,
-        base_center,
-        [half_xz, height, half_xz],
-    );
+    append_local_box(&mut pos, &mut nrm, &mut uvs, &mut idx, base_center, [half_xz, height, half_xz]);
     let base = verts.len() as u32;
     for ((p, n), uv) in pos.into_iter().zip(nrm).zip(uvs) {
-        verts.push(GpuVertex {
-            position: p,
-            normal: n,
-            uv,
-            color,
-        });
+        verts.push(GpuVertex { position: p, normal: n, uv, color });
     }
     indices.extend(idx.into_iter().map(|i| base + i));
 }
@@ -1867,6 +2217,7 @@ pub(crate) fn append_ring(
     }
 }
 
+#[allow(clippy::too_many_arguments)] // geometry helper: target buffers, placement, fill and the facing axis
 fn append_bar_billboard(
     verts: &mut Vec<GpuVertex>,
     indices: &mut Vec<u32>,
@@ -1875,32 +2226,35 @@ fn append_bar_billboard(
     height: f32,
     fill_frac: f32,
     fill_color: [f32; 4],
+    right: [f32; 3],
 ) {
-    let x0 = center[0] - width * 0.5;
-    let x1 = center[0] + width * 0.5;
-    let xf = x0 + width * fill_frac.clamp(0.0, 1.0);
-    let y0 = center[1];
-    let y1 = center[1] + height;
-    let z = center[2];
+    // Phase 140: the bar spans `right` (the camera's horizontal axis) so it never shows edge on;
+    // the fill sits a hair toward the camera.
+    let at = |s: f32, y: f32, toward: f32| {
+        [center[0] + right[0] * s - right[2] * toward, center[1] + y, center[2] + right[2] * s + right[0] * toward]
+    };
+    let (s0, s1) = (-width * 0.5, width * 0.5);
+    let sf = s0 + width * fill_frac.clamp(0.0, 1.0);
     let n = [0.0, 1.0, 0.0];
 
-    let bg = [0.08, 0.08, 0.10, 0.0];
+    // Phase 142b: dark backing so the thin fill reads against any terrain.
+    let bg = [0.05, 0.06, 0.08, 0.55];
     let b = verts.len() as u32;
     verts.extend_from_slice(&[
-        GpuVertex { position: [x0, y0, z], normal: n, uv: [0.5, 0.5], color: bg },
-        GpuVertex { position: [x1, y0, z], normal: n, uv: [0.5, 0.5], color: bg },
-        GpuVertex { position: [x1, y1, z], normal: n, uv: [0.5, 0.5], color: bg },
-        GpuVertex { position: [x0, y1, z], normal: n, uv: [0.5, 0.5], color: bg },
+        GpuVertex { position: at(s0, 0.0, 0.0), normal: n, uv: [0.5, 0.5], color: bg },
+        GpuVertex { position: at(s1, 0.0, 0.0), normal: n, uv: [0.5, 0.5], color: bg },
+        GpuVertex { position: at(s1, height, 0.0), normal: n, uv: [0.5, 0.5], color: bg },
+        GpuVertex { position: at(s0, height, 0.0), normal: n, uv: [0.5, 0.5], color: bg },
     ]);
     indices.extend_from_slice(&[b, b + 1, b + 2, b, b + 2, b + 3]);
 
-    if xf > x0 + 0.01 {
+    if sf > s0 + 0.01 {
         let f = verts.len() as u32;
         verts.extend_from_slice(&[
-            GpuVertex { position: [x0, y0, z + 0.05], normal: n, uv: [0.5, 0.5], color: fill_color },
-            GpuVertex { position: [xf, y0, z + 0.05], normal: n, uv: [0.5, 0.5], color: fill_color },
-            GpuVertex { position: [xf, y1, z + 0.05], normal: n, uv: [0.5, 0.5], color: fill_color },
-            GpuVertex { position: [x0, y1, z + 0.05], normal: n, uv: [0.5, 0.5], color: fill_color },
+            GpuVertex { position: at(s0, 0.0, 0.05), normal: n, uv: [0.5, 0.5], color: fill_color },
+            GpuVertex { position: at(sf, 0.0, 0.05), normal: n, uv: [0.5, 0.5], color: fill_color },
+            GpuVertex { position: at(sf, height, 0.05), normal: n, uv: [0.5, 0.5], color: fill_color },
+            GpuVertex { position: at(s0, height, 0.05), normal: n, uv: [0.5, 0.5], color: fill_color },
         ]);
         indices.extend_from_slice(&[f, f + 1, f + 2, f, f + 2, f + 3]);
     }
@@ -1933,6 +2287,166 @@ pub(crate) fn append_beam(
     indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
 }
 
+/// Phase 60: the build placement ghost under the cursor (`hover_world`): a grid-snapped
+/// per-cell green/red box, or the flush neighbour ring slots when hovering a compatible
+/// anchor (mex, fabricator, pgen). Rebuilt every frame from the live cursor.
+pub(crate) fn append_build_placement_ghost(
+    session: &PlaySession,
+    scmap: &ScMap,
+    verts: &mut Vec<GpuVertex>,
+    indices: &mut Vec<u32>,
+    zoom_boost: f32,
+) {
+    let world = &session.world;
+    if let (Some(btype), Some(hover), None) = (&session.build_mode, session.hover_world, session.ui.build_drag) {
+        let hx = world_f32_to_milli(hover);
+        let role = world.catalog().get(btype).map(|t| t.role);
+        if role == Some(Role::Extractor) {
+            let (pos, ok) = match world.snap_extractor(hx.0, hx.1) {
+                Some((_, p)) => (p, true),
+                None => (world.snap_build_pos(btype, hx.0, hx.1), false),
+            };
+            if let Some(mut grid) = world.site_cell_grid(btype, pos.0, pos.1) {
+                grid.cells.fill(ok);
+                append_build_box_ghost(verts, indices, scmap, &grid, zoom_boost, false);
+            }
+        } else if role == Some(Role::Hydro) {
+            let (pos, ok) = match world.snap_hydro(hx.0, hx.1) {
+                Some((_, p)) => (p, true),
+                None => (world.snap_build_pos(btype, hx.0, hx.1), false),
+            };
+            if let Some(mut grid) = world.site_cell_grid(btype, pos.0, pos.1) {
+                grid.cells.fill(ok);
+                append_build_box_ghost(verts, indices, scmap, &grid, zoom_boost, false);
+            }
+        } else if let Some(anchor_id) = session.adjacency_hover_anchor(hx, btype) {
+            if let Some(anchor) = world.unit(anchor_id) {
+                append_box_outline(
+                    verts,
+                    indices,
+                    scmap,
+                    anchor.footprint_box(),
+                    (0.11 * zoom_boost.sqrt()).clamp(0.08, 0.38),
+                    0.34,
+                    [0.35, 0.92, 1.0, 0.35],
+                );
+            }
+            for ((sx, sz), ok) in session.adjacency_ring_preview(anchor_id, btype) {
+                if let Some(mut grid) = world.site_cell_grid(btype, sx, sz) {
+                    if !ok && grid.all_free() {
+                        grid.cells.fill(false);
+                    }
+                    append_build_box_ghost(verts, indices, scmap, &grid, zoom_boost, true);
+                }
+            }
+        } else {
+            let (sx, sz) = session.snap_single_build_pos(btype, hx);
+            if let Some(grid) = world.site_cell_grid(btype, sx, sz) {
+                append_build_box_ghost(verts, indices, scmap, &grid, zoom_boost, false);
+            }
+        }
+    }
+}
+
+/// Phase 60: terrain-draped rectangular outline for `rect` (subdivided per metre so edges
+/// follow uneven ground cleanly).
+pub(crate) fn append_box_outline(
+    verts: &mut Vec<GpuVertex>,
+    indices: &mut Vec<u32>,
+    scmap: &ScMap,
+    rect: crate::skirmish::RectBox,
+    half_width: f32,
+    y_bias: f32,
+    color: [f32; 4],
+) {
+    let scale = SCALE as f32;
+    let x0 = rect.x0 as f32 / scale;
+    let z0 = rect.z0 as f32 / scale;
+    let x1 = rect.x1 as f32 / scale;
+    let z1 = rect.z1 as f32 / scale;
+    let sx = ((x1 - x0).round() as u32).max(1);
+    let sz = ((z1 - z0).round() as u32).max(1);
+    let pt = |x: f32, z: f32| [x, sample_terrain_y(scmap, x, z) + y_bias, z];
+
+    for i in 0..sx {
+        let a = x0 + (x1 - x0) * (i as f32 / sx as f32);
+        let b = x0 + (x1 - x0) * ((i + 1) as f32 / sx as f32);
+        append_beam(verts, indices, pt(a, z0), pt(b, z0), half_width, color);
+        append_beam(verts, indices, pt(a, z1), pt(b, z1), half_width, color);
+    }
+    for i in 0..sz {
+        let a = z0 + (z1 - z0) * (i as f32 / sz as f32);
+        let b = z0 + (z1 - z0) * ((i + 1) as f32 / sz as f32);
+        append_beam(verts, indices, pt(x0, a), pt(x0, b), half_width, color);
+        append_beam(verts, indices, pt(x1, a), pt(x1, b), half_width, color);
+    }
+}
+
+/// Phase 60: terrain-draped rectangular placement ghost showing every 1 m cell of `grid`
+/// in green (free) or red with an X cross (blocked), framed by a bold perimeter box.
+pub(crate) fn append_build_box_ghost(
+    verts: &mut Vec<GpuVertex>,
+    indices: &mut Vec<u32>,
+    scmap: &ScMap,
+    grid: &crate::skirmish::SiteCellGrid,
+    zoom_boost: f32,
+    highlight_ring: bool,
+) {
+    let scale = SCALE as f32;
+    let base_x = grid.rect.x0 as f32 / scale;
+    let base_z = grid.rect.z0 as f32 / scale;
+    let all_ok = grid.all_free();
+    let free_col = if highlight_ring { [0.16, 0.98, 0.64, 0.35] } else { [0.20, 0.92, 0.40, 0.30] };
+    let blocked_col = [0.98, 0.16, 0.16, 0.35];
+    let cross_col = [1.0, 0.32, 0.24, 0.40];
+    let border_col = if all_ok {
+        if highlight_ring { [0.24, 1.0, 0.76, 0.40] } else { [0.26, 1.0, 0.48, 0.35] }
+    } else {
+        [1.0, 0.20, 0.18, 0.40]
+    };
+
+    let n = [0.0, 1.0, 0.0];
+    let cross_w = (0.07 * zoom_boost.sqrt()).clamp(0.05, 0.24);
+    for iz in 0..grid.nz {
+        let cz0 = base_z + iz as f32;
+        for ix in 0..grid.nx {
+            let cx0 = base_x + ix as f32;
+            let ok = grid.cell_free(ix, iz);
+            let inset = if ok { 0.18 } else { 0.08 };
+            let x0 = cx0 + inset;
+            let x1 = cx0 + 1.0 - inset;
+            let z0 = cz0 + inset;
+            let z1 = cz0 + 1.0 - inset;
+            let col = if ok { free_col } else { blocked_col };
+            let y_off = if ok { 0.22 } else { 0.25 };
+            let p00 = [x0, sample_terrain_y(scmap, x0, z0) + y_off, z0];
+            let p10 = [x1, sample_terrain_y(scmap, x1, z0) + y_off, z0];
+            let p11 = [x1, sample_terrain_y(scmap, x1, z1) + y_off, z1];
+            let p01 = [x0, sample_terrain_y(scmap, x0, z1) + y_off, z1];
+            let b = verts.len() as u32;
+            verts.extend_from_slice(&[
+                GpuVertex { position: p00, normal: n, uv: [0.5, 0.5], color: col },
+                GpuVertex { position: p10, normal: n, uv: [0.5, 0.5], color: col },
+                GpuVertex { position: p11, normal: n, uv: [0.5, 0.5], color: col },
+                GpuVertex { position: p01, normal: n, uv: [0.5, 0.5], color: col },
+            ]);
+            indices.extend_from_slice(&[b, b + 1, b + 2, b, b + 2, b + 3]);
+
+            if !ok {
+                let c00 = [x0, p00[1] + 0.08, z0];
+                let c10 = [x1, p10[1] + 0.08, z0];
+                let c11 = [x1, p11[1] + 0.08, z1];
+                let c01 = [x0, p01[1] + 0.08, z1];
+                append_beam(verts, indices, c00, c11, cross_w, cross_col);
+                append_beam(verts, indices, c10, c01, cross_w, cross_col);
+            }
+        }
+    }
+
+    let edge_w = (0.09 * zoom_boost.sqrt()).clamp(0.06, 0.34);
+    append_box_outline(verts, indices, scmap, grid.rect, edge_w, 0.30, border_col);
+}
+
 fn normalize_or_up(v: [f32; 3]) -> [f32; 3] {
     let l2 = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
     if l2.is_finite() && l2 > 1e-12 {
@@ -1962,16 +2476,14 @@ pub fn initial_army_camera(world: &Skirmish, scmap: &ScMap, army: ArmyId, aspect
     cam.pitch = 0.95;
     cam.distance = 220.0_f32.clamp(12.0, span * 1.2);
     cam.max_distance = span * 3.5;
+    // Phase 141: FA's strategic zoom tilts towards top-down as the camera zooms out.
+    cam.strategic_tilt = true;
     cam
 }
 
 pub fn battle_snapshot_camera(world: &Skirmish, scmap: &ScMap, aspect: f32) -> OrbitCamera {
     let scale = SCALE as f32;
-    let water_y = if scmap.water.has_water {
-        scmap.water.elevation
-    } else {
-        f32::NEG_INFINITY
-    };
+    let water_y = if scmap.water.has_water { scmap.water.elevation } else { f32::NEG_INFINITY };
     let units: Vec<_> = world.units().collect();
 
     // Pick a unit on dry land right in the thickest active battle cluster.
@@ -1983,9 +2495,7 @@ pub fn battle_snapshot_camera(world: &Skirmish, scmap: &ScMap, aspect: f32) -> O
             if sample_terrain_y(scmap, ux, uz) < water_y + 0.5 {
                 return None;
             }
-            let recent_shot = u
-                .last_shot
-                .is_some_and(|(_, tick)| tick + 80 >= world.tick());
+            let recent_shot = u.last_shot.is_some_and(|(_, tick)| tick + 80 >= world.tick());
             let mut min_enemy_d2 = f32::MAX;
             let mut enemies_near = 0u64;
             let mut allies_near = 0u64;
@@ -2005,11 +2515,9 @@ pub fn battle_snapshot_camera(world: &Skirmish, scmap: &ScMap, aspect: f32) -> O
                 }
             }
             // Also check active combat near this unit vs nearest enemy distance.
-            let closeness = (5000 - (min_enemy_d2.sqrt() as u64).min(5000)) as u64;
-            let score = (u64::from(recent_shot) << 44)
-                | (enemies_near.min(63) << 36)
-                | (allies_near.min(63) << 28)
-                | closeness;
+            let closeness = 5000 - (min_enemy_d2.sqrt() as u64).min(5000);
+            let score =
+                (u64::from(recent_shot) << 44) | (enemies_near.min(63) << 36) | (allies_near.min(63) << 28) | closeness;
             Some((score, (ux, uz)))
         })
         .max_by_key(|(score, _)| *score)
@@ -2037,12 +2545,8 @@ pub(crate) fn build_terrain_loaded_scene(
     let terrain_splat = game_dir.and_then(|d| scene::load_terrain_splat_data(d, &map.scmap));
     let water = game_dir.and_then(|d| scene::load_water_gpu_data(d, &map.scmap));
     let sky_cube = game_dir.and_then(|d| scene::load_sky_cubemap(d, &map.scmap));
-    let prop_batches = game_dir
-        .map(|d| scene::load_map_props(d, &map.scmap))
-        .unwrap_or_default();
-    let decal_batches = game_dir
-        .map(|d| scene::load_map_decals(d, &map.scmap))
-        .unwrap_or_default();
+    let prop_batches = game_dir.map(|d| scene::load_map_props(d, &map.scmap)).unwrap_or_default();
+    let decal_batches = game_dir.map(|d| scene::load_map_decals(d, &map.scmap)).unwrap_or_default();
 
     let baked = if terrain_splat.is_some() {
         None
@@ -2052,14 +2556,8 @@ pub(crate) fn build_terrain_loaded_scene(
     let textured = terrain_splat.is_some() || baked.is_some();
     let (vertices, indices, overlay_vertices, overlay_indices) =
         scene::build_terrain_and_overlay_meshes_opts(&map.scmap, None, textured, water.is_none());
-    let minimap_img = decode_dds_rgba8(&map.scmap.preview_dds)
-        .ok()
-        .or_else(|| baked.clone());
-    let albedo = baked.unwrap_or_else(|| RgbaImage {
-        width: 1,
-        height: 1,
-        pixels: vec![255, 255, 255, 255],
-    });
+    let minimap_img = decode_dds_rgba8(&map.scmap.preview_dds).ok().or_else(|| baked.clone());
+    let albedo = baked.unwrap_or_else(|| RgbaImage { width: 1, height: 1, pixels: vec![255, 255, 255, 255] });
     let fc = map.scmap.lighting.fog_color;
     let scene = LoadedScene {
         title: format!("{} ({})", map.map_name, map.map_id),
@@ -2121,6 +2619,7 @@ pub(crate) fn upload_unit_templates(
     templates
 }
 
+#[allow(clippy::too_many_arguments)] // established render entry point: device, resources and per-frame inputs
 pub(crate) fn upload_frame_resources(
     device: &wgpu::Device,
     resources: &mut GpuSceneResources,
@@ -2133,6 +2632,7 @@ pub(crate) fn upload_frame_resources(
     height: u32,
 ) {
     let _p = crate::profiler::scope("render.prep_upload");
+    VIEWPORT_H.store(height.max(1), std::sync::atomic::Ordering::Relaxed);
     // Phase 41: dynamic terrain marks (rebuilt only when the tracker's revision moves).
     {
         let _p = crate::profiler::scope("render.decals");
@@ -2146,26 +2646,72 @@ pub(crate) fn upload_frame_resources(
             resources.dyn_decal_rev = t.revision;
         }
     }
-    let (batches, dyn_v, dyn_i) = build_skirmish_render_frame(session, &map.scmap, meshes, camera);
+    // Phase 77: every view applies the mesh → icon fade of this camera distance.
+    let (mesh_fade, _) = crate::mesh_lod::icon_fade(crate::mesh_lod::lod_distance(camera));
+    resources.set_unit_mesh_fade(mesh_fade);
+    let shadow_views: Vec<crate::gpu_cull::CullView> =
+        resources.shadow_cull_views(camera).into_iter().map(|v| v.with_mesh_fade(mesh_fade)).collect();
+    // Phase 76: the water reflection is one more cull view (units posed for it too).
+    let refl_view = resources.reflection_cull_view(camera).map(|v| v.with_mesh_fade(mesh_fade));
+    let pose_views: Vec<crate::gpu_cull::CullView> = shadow_views.iter().copied().chain(refl_view).collect();
+    meshes.living.set_ribbon_wakes(resources.water2_active());
+    let (batches, dyn_mesh) = build_skirmish_render_frame_ex(session, &map.scmap, meshes, camera, &pose_views);
+    if resources.water2_active() {
+        let _p = crate::profiler::scope("render.wakes");
+        let alpha = session.interp.borrow().alpha();
+        let alpha_bits = alpha.to_bits();
+        let mut w = session.wakes.borrow_mut();
+        w.observe(&session.world, session.fog_viewer());
+        if w.revision != resources.wake_rev || (!w.is_empty() && w.last_alpha_bits != alpha_bits) {
+            let (v, i) = w.geometry_at(map.scmap.water.elevation, alpha);
+            resources.set_wakes(device, &v, &i);
+            resources.wake_rev = w.revision;
+            w.last_alpha_bits = alpha_bits;
+        }
+    }
     {
         let _p = crate::profiler::scope("render.upload_units");
-        let gpu_batches: Vec<(&GpuMeshTemplate, &[GpuUnitInstance])> = batches
-            .iter()
-            .filter_map(|(tid, insts)| templates.get(tid).map(|tpl| (tpl, insts.as_slice())))
-            .collect();
-        resources.set_unit_batches(device, gpu_batches);
-        resources.set_dynamic(device, &dyn_v, &dyn_i);
+        let view = crate::gpu_cull::CullView::new(&camera.view_proj_matrix(), crate::mesh_lod::lod_eye(camera))
+            .with_lod(crate::mesh_lod::lod_bias(), true)
+            .with_mesh_fade(mesh_fade);
+        let pool = Some(meshes.living.render_pool());
+        resources.set_unit_draw_list(device, &batches, templates, &view, &shadow_views, refl_view.as_ref(), pool);
+        let segs: Vec<(&[GpuVertex], &[u32])> =
+            dyn_mesh.segs.iter().map(|(v, i)| (v.as_slice(), i.as_slice())).collect();
+        resources.set_dynamic_segments(device, &segs, pool);
     }
-    let fow_viewer = session.fog_of_war.then_some(session.human_army);
+    let fow_viewer = session.fog_viewer();
     {
         let _p = crate::profiler::scope("render.upload_living");
-        meshes.living.upload(device, resources, &session.world, &map.scmap, fow_viewer, camera, width, height);
+        let interp = session.interp.borrow();
+        meshes.living.upload(device, resources, &session.world, &interp, &map.scmap, fow_viewer, camera, width, height);
     }
 
     let _p = crate::profiler::scope("render.hud");
-    let mut g = hud::build_hud_geometry_ex(session, map, camera, width, height, crate::settings::ui_theme());
+    let mut g = hud::build_hud_geometry_split(session, map, camera, width, height, crate::settings::ui_theme());
     crate::profiler::append_overlay(&mut g.bg_v, &mut g.bg_i, &mut g.fg_v, &mut g.fg_i, width as f32, height as f32);
+    // Phase 82: adaptive AI level / measured lead above the F12 overlay.
+    if crate::profiler::overlay_visible() {
+        let mut y = 50.0;
+        for (ai, st) in session.ais.iter().filter_map(|ai| ai.adaptive_status().map(|st| (ai, st))) {
+            let line = format!("AI {} ADAPTIVE LEVEL {} / 1000  LEAD {:+}", ai.army, st.level, st.lead);
+            let (fw, fh) = (width as f32, height as f32);
+            crate::hud::draw_text(&mut g.fg_v, &mut g.fg_i, 12.0, y, 1.4, &line, [0.95, 0.85, 0.5, 1.0], fw, fh);
+            y -= 12.0;
+        }
+    }
+    session.latency_probe.append_hud_overlay(
+        &mut g.bg_v,
+        &mut g.bg_i,
+        &mut g.fg_v,
+        &mut g.fg_i,
+        session.selected.len(),
+        width as f32,
+        height as f32,
+    );
+    let _hu = crate::profiler::scope("render.hud_upload");
     resources.set_hud(device, &g.mm_v, &g.mm_i, &g.bg_v, &g.bg_i, &g.ic_v, &g.ic_i, &g.fg_v, &g.fg_i);
+    resources.set_hud_dots(device, &g.dots);
     resources.set_hud_ttf(device, &g.ttf_v, &g.ttf_i);
 }
 
@@ -2175,35 +2721,103 @@ pub(crate) fn upload_hud_icons(
     queue: &wgpu::Queue,
     resources: &mut GpuSceneResources,
     session: &PlaySession,
+    meshes: &UnitMeshCache,
 ) {
     // Phase 23/37: grid atlas of every catalog unit icon, TrueType HUD font atlas, and FA localization tables.
-    let Some(dir) = game_dir else {
-        crate::command_card::set_atlas_ids(None);
-        hud::set_hud_fonts(None);
-        return;
-    };
-    crate::loc::init(dir);
-    let hud_fonts = std::sync::Arc::new(crate::ui_kit::Fonts::load(dir));
-    if hud_fonts.has_faces() {
-        resources.set_hud_font_texture(device, queue, &hud_fonts.atlas);
-        hud::set_hud_fonts(Some(hud_fonts));
+    if let Some(dir) = game_dir {
+        crate::loc::init(dir);
+        let hud_fonts = std::sync::Arc::new(crate::ui_kit::Fonts::load(dir));
+        if hud_fonts.has_faces() {
+            resources.set_hud_font_texture(device, queue, &hud_fonts.atlas);
+            hud::set_hud_fonts(Some(hud_fonts));
+        } else {
+            hud::set_hud_fonts(None);
+        }
     } else {
         hud::set_hud_fonts(None);
     }
-    let ids = crate::command_card::atlas_icon_ids(session.world.catalog());
-    match crate::command_card::load_icon_atlas(dir, &ids) {
-        Some((atlas, found_ids)) => {
-            resources.set_hud_icons_texture(device, queue, &atlas);
-            crate::command_card::set_atlas_ids(Some(found_ids));
+    // Phase 142b: FA build icons where the install has them; a distinct
+    // mesh-silhouette icon for every other unit (content factions, missing
+    // DDS, no install), plus FA order icons / original pictograms. The HUD
+    // is therefore complete with no install and no blank slot anywhere.
+    let cat = session.world.catalog();
+    let ids = crate::command_card::atlas_icon_ids(cat);
+    let base = game_dir.and_then(|dir| crate::command_card::load_icon_atlas(dir, &ids)).unwrap_or_else(|| {
+        (crate::dds_decode::RgbaImage { width: 1024, height: 64, pixels: vec![0u8; 1024 * 64 * 4] }, Vec::new())
+    });
+    let found: std::collections::HashSet<&str> = base.1.iter().map(String::as_str).collect();
+    let mut extra = crate::command_card::order_icons(game_dir);
+    // Phase 149: symbol tiles for content factions (and for every faction
+    // with the panel-symbols option); the pale mesh silhouettes are gone.
+    // FA unit pictures stay for FA factions by default, even where the
+    // install has no icon (the mesh fallback below covers those).
+    let panel_symbols = crate::settings::panel_symbols();
+    let human_rgb = army_rgb(&session.world, session.human_army);
+    let sym_types: Vec<&crate::skirmish::UnitType> = ids
+        .iter()
+        .filter(|id| !found.contains(id.as_str()))
+        .filter_map(|id| cat.get(id))
+        .filter(|t| crate::command_card::uses_symbol_tile(t, panel_symbols))
+        .collect();
+    let callsigns = crate::strategic_icons::assign_callsigns(&sym_types);
+    // Faction key per type id (for the tile tint), from the roster lists.
+    let faction_of = |id: &str| -> &str {
+        cat.factions
+            .iter()
+            .find(|f| {
+                f.commander == id
+                    || f.factory == id
+                    || f.land_units.iter().any(|u| u == id)
+                    || f.t2_land_units.iter().any(|u| u == id)
+                    || f.t3_land_units.iter().any(|u| u == id)
+                    || f.air_units.iter().any(|u| u == id)
+            })
+            .map(|f| f.key.as_str())
+            .unwrap_or("")
+    };
+    for id in &ids {
+        if found.contains(id.as_str()) {
+            continue;
         }
-        None => crate::command_card::set_atlas_ids(None),
+        let Some(t) = cat.get(id) else { continue };
+        if crate::command_card::uses_symbol_tile(t, panel_symbols) {
+            let cs = callsigns.get(&t.id).cloned().unwrap_or_else(|| crate::strategic_icons::callsign(&t.name, &t.id));
+            extra.push((
+                id.clone(),
+                crate::command_card::symbol_icon(
+                    t,
+                    human_rgb,
+                    crate::command_card::faction_tile_bg(faction_of(id)),
+                    &cs,
+                ),
+            ));
+            continue;
+        }
+        let Some(m) = meshes.mesh(id) else { continue };
+        let spec = crate::strategic_icons::classify(t, None);
+        extra.push((
+            id.clone(),
+            crate::command_card::mesh_icon(
+                &m.positions,
+                &m.indices,
+                [0.62, 0.68, 0.75, 1.0],
+                spec,
+                (t.size[0] as f32 / crate::sim::SCALE as f32, t.size[2] as f32 / crate::sim::SCALE as f32),
+                t.weapons.len().min(255) as u8,
+                crate::command_card::icon_variant(&t.id),
+            ),
+        ));
     }
+    let (atlas, all_ids) = crate::command_card::extend_atlas(base, extra);
+    resources.set_hud_icons_texture(device, queue, &atlas);
+    crate::command_card::set_atlas_ids(Some(all_ids));
 }
 
 // ---------------------------------------------------------------------------
 // Offscreen PNG snapshot renderer
 // ---------------------------------------------------------------------------
 
+#[allow(clippy::too_many_arguments)] // established offscreen render entry point used by several CLI commands
 pub fn render_skirmish_snapshot(
     game_dir: Option<&Path>,
     session: &PlaySession,
@@ -2214,13 +2828,50 @@ pub fn render_skirmish_snapshot(
     out_path: &Path,
     camera_override: Option<OrbitCamera>,
 ) -> Result<String, String> {
+    render_skirmish_snapshot_fixed(game_dir, session, map, meshes, width, height, out_path, camera_override, None)
+}
+
+/// Phase 147: [`render_skirmish_snapshot`] with the shader clock pinned
+/// (`Some(1.0)` in the playtest reproducer, like `FARUST_FIXED_TIME`).
+#[allow(clippy::too_many_arguments)]
+pub fn render_skirmish_snapshot_fixed(
+    game_dir: Option<&Path>,
+    session: &PlaySession,
+    map: &MapContext,
+    meshes: &UnitMeshCache,
+    width: u32,
+    height: u32,
+    out_path: &Path,
+    camera_override: Option<OrbitCamera>,
+    fixed_time: Option<f32>,
+) -> Result<String, String> {
     if width == 0 || height == 0 {
         return Err("render dimensions must be non-zero".to_string());
     }
     let aspect = width as f32 / height as f32;
-    let mut camera = camera_override
-        .unwrap_or_else(|| initial_army_camera(&session.world, &map.scmap, session.human_army, aspect));
+    let scripted_camera = camera_override.is_none();
+    let mut camera =
+        camera_override.unwrap_or_else(|| initial_army_camera(&session.world, &map.scmap, session.human_army, aspect));
     camera.set_aspect(width, height);
+    // Phase 101: a snapshot taken during a scripted cinematic frames the camera track (eased
+    // between the previous key and the current one), like the live camera.
+    if scripted_camera
+        && let Some(rt) = session.world.mission()
+        && rt.nis_active(session.world.tick())
+        && let Some((i, f)) = crate::mission::camera_track_at(&rt.camera_track, session.world.tick())
+    {
+        let k = rt.camera_track[i];
+        let to = (k.at.0 as f32 / 1000.0, k.at.1 as f32 / 1000.0);
+        let (from, from_d) = match i.checked_sub(1).map(|j| rt.camera_track[j]) {
+            Some(p) => ((p.at.0 as f32 / 1000.0, p.at.1 as f32 / 1000.0), p.zoom.map_or(camera.distance, |z| z as f32)),
+            None => ((camera.target[0], camera.target[2]), camera.distance),
+        };
+        let (x, z) = (from.0 + (to.0 - from.0) * f, from.1 + (to.1 - from.1) * f);
+        camera.target = [x, sample_terrain_y(&map.scmap, x, z), z];
+        if let Some(zm) = k.zoom {
+            camera.distance = from_d + (zm as f32 - from_d) * f;
+        }
+    }
     // Test hook: `FARUST_SNAPSHOT_SELECT=1` pre-selects the human army so selection overlays
     // (range rings, stats card) appear in offscreen snapshots. Phase 23: `=acu`, `=engineer`,
     // `=factory` (with a queue) or `=enhance` (ACU mid-enhancement) select one unit class for
@@ -2229,6 +2880,20 @@ pub fn render_skirmish_snapshot(
     if let Some(dir) = game_dir {
         crate::loc::init(dir);
     }
+    // Phase 101: mission snapshots show the line being said (the cinematic subtitle).
+    let talking;
+    let session = if session.world.mission().is_some_and(|rt| !rt.log.is_empty())
+        && session.ui.transmissions.subtitle().is_none()
+    {
+        let mut s = session.clone();
+        s.pump_transmissions();
+        s.ui.transmissions.update(0.5, None);
+        s.ui.transmissions.update(0.5, None);
+        talking = s;
+        &talking
+    } else {
+        session
+    };
     let preselected;
     let session = if let Ok(sel) = std::env::var("FARUST_SNAPSHOT_SELECT") {
         let mut s = session.clone();
@@ -2254,9 +2919,21 @@ pub fn render_skirmish_snapshot(
                 _ => None,
             };
             if let Some(r) = target_rect {
-                s.ui.cursor_px = Some((r[0] + r[2] * 0.5, r[1] + r[3] * 0.5));
-                s.ui.hud_hover = layout.hit_test_button(r[0] + r[2] * 0.5, r[1] + r[3] * 0.5);
+                // Layout rects are logical; the cursor is in physical pixels.
+                let (cx, cy) = ((r[0] + r[2] * 0.5) * layout.scale, (r[1] + r[3] * 0.5) * layout.scale);
+                s.ui.cursor_px = Some((cx, cy));
+                s.ui.hud_hover = layout.hit_test_button(cx, cy);
             }
+        }
+        // Phase 100: `FARUST_SNAPSHOT_WHEEL=1` opens the ping wheel mid-screen (MOVE hovered).
+        if std::env::var("FARUST_SNAPSHOT_WHEEL").is_ok() {
+            let layout = HudLayout::compute(&s, width, height);
+            let c = (layout.width * 0.5, layout.height * 0.42);
+            s.open_ping_wheel(c, (map.size.0 / 2, map.size.1 / 2));
+            if let Some(w) = s.ui.ping_wheel.as_mut() {
+                w.hover = Some(crate::ui_parity::WheelItem::Move);
+            }
+            s.send_ping_kind(crate::chat::PingKind::Marker, map.size.0 / 3, map.size.1 / 3);
         }
         let scale = SCALE as f32;
         let pts: Vec<(f32, f32)> = s
@@ -2279,7 +2956,7 @@ pub fn render_skirmish_snapshot(
     };
     let (scene, minimap_img) = build_terrain_loaded_scene(game_dir, map, camera.clone());
 
-    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+    let instance = crate::gpu_ctx::instance();
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance,
         compatible_surface: None,
@@ -2287,38 +2964,45 @@ pub fn render_skirmish_snapshot(
     }))
     .ok_or_else(|| "no compatible Vulkan/GPU adapter found".to_string())?;
     let adapter_info = adapter.get_info();
-    let (device, queue) = pollster::block_on(
-        adapter.request_device(&wgpu::DeviceDescriptor::default(), None),
-    )
-    .map_err(|e| format!("failed to create GPU device: {e}"))?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default(), None))
+        .map_err(|e| format!("failed to create GPU device: {e}"))?;
 
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
     let msaa4_ok = viewer::hdr_msaa4_supported(&adapter);
-    let mut resources =
-        GpuSceneResources::new(&device, &queue, &scene, format, width, height, msaa4_ok, &camera);
+    let mut resources = GpuSceneResources::new(&device, &queue, &scene, format, width, height, msaa4_ok, &camera);
+    if fixed_time.is_some() {
+        resources.set_fixed_time(fixed_time);
+    }
+    resources.enable_gpu_culling(&adapter, &device);
     if let Some(ref mm) = minimap_img {
         resources.set_minimap_texture(&device, &queue, mm);
     }
     resources.set_dynamic_decal_textures(&device, &queue, &scene::load_dynamic_decal_textures(game_dir));
-    upload_hud_icons(game_dir, &device, &queue, &mut resources, session);
+    upload_hud_icons(game_dir, &device, &queue, &mut resources, session, meshes);
     let templates = upload_unit_templates(&device, &queue, &resources, meshes);
-    upload_frame_resources(
-        &device,
-        &mut resources,
-        &templates,
-        session,
-        map,
-        meshes,
-        &camera,
-        width,
-        height,
-    );
+    upload_frame_resources(&device, &mut resources, &templates, session, map, meshes, &camera, width, height);
 
+    let pixels = render_to_rgba(&device, &queue, &mut resources, width, height, scene.clear_color)?;
+    write_rgba_png(out_path, width, height, &pixels)?;
+
+    Ok(format!("{} ({:?})", adapter_info.name, adapter_info.backend))
+}
+
+/// Phase 140: draws one frame of `resources` offscreen (sRGB RGBA8, `width × height`) and
+/// reads it back (tightly packed rows).
+pub(crate) fn render_to_rgba(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    resources: &mut GpuSceneResources,
+    width: u32,
+    height: u32,
+    clear_color: [f64; 4],
+) -> Result<Vec<u8>, String> {
     let (resolve_tex, resolve_view) = viewer::create_attachment(
-        &device,
+        device,
         width,
         height,
-        format,
+        wgpu::TextureFormat::Rgba8UnormSrgb,
         1,
         wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         "play_snap_resolve",
@@ -2334,10 +3018,9 @@ pub fn render_skirmish_snapshot(
         mapped_at_creation: false,
     });
 
-    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some("play_snap_encoder"),
-    });
-    resources.encode_draw(&mut encoder, &resolve_view, scene.clear_color);
+    let mut encoder =
+        device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("play_snap_encoder") });
+    resources.encode_draw(&mut encoder, &resolve_view, clear_color);
     encoder.copy_texture_to_buffer(
         wgpu::TexelCopyTextureInfo {
             texture: &resolve_tex,
@@ -2353,11 +3036,7 @@ pub fn render_skirmish_snapshot(
                 rows_per_image: Some(height),
             },
         },
-        wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
+        wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
     );
     queue.submit(Some(encoder.finish()));
 
@@ -2379,26 +3058,22 @@ pub fn render_skirmish_snapshot(
     }
     drop(mapped);
     readback_buf.unmap();
+    Ok(pixels)
+}
 
+/// Phase 140: writes tightly packed RGBA8 pixels as a PNG (parent directories created).
+pub(crate) fn write_rgba_png(out_path: &Path, width: u32, height: u32, pixels: &[u8]) -> Result<(), String> {
     if let Some(parent) = out_path.parent()
         && !parent.as_os_str().is_empty()
     {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
+        std::fs::create_dir_all(parent).map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
     }
-    let file = File::create(out_path)
-        .map_err(|e| format!("failed to create {}: {e}", out_path.display()))?;
+    let file = File::create(out_path).map_err(|e| format!("failed to create {}: {e}", out_path.display()))?;
     let mut png_enc = png::Encoder::new(BufWriter::new(file), width, height);
     png_enc.set_color(png::ColorType::Rgba);
     png_enc.set_depth(png::BitDepth::Eight);
-    let mut writer = png_enc
-        .write_header()
-        .map_err(|e| format!("png header error: {e}"))?;
-    writer
-        .write_image_data(&pixels)
-        .map_err(|e| format!("png write error: {e}"))?;
-
-    Ok(format!("{} ({:?})", adapter_info.name, adapter_info.backend))
+    let mut writer = png_enc.write_header().map_err(|e| format!("png header error: {e}"))?;
+    writer.write_image_data(pixels).map_err(|e| format!("png write error: {e}"))
 }
 
 // ---------------------------------------------------------------------------
@@ -2415,9 +3090,7 @@ pub fn run_play_window(
 ) -> Result<(), String> {
     let event_loop = EventLoop::new().map_err(|e| format!("failed to create event loop: {e}"))?;
     let mut app = PlayApp::new(game_dir, session, map, meshes, width, height);
-    event_loop
-        .run_app(&mut app)
-        .map_err(|e| format!("event loop error: {e}"))?;
+    event_loop.run_app(&mut app).map_err(|e| format!("event loop error: {e}"))?;
     if let Some(err) = app.init_err {
         return Err(err);
     }
@@ -2433,6 +3106,14 @@ struct PlayGpuState {
     resources: GpuSceneResources,
     templates: BTreeMap<String, GpuMeshTemplate>,
     camera: OrbitCamera,
+    /// Phase 62: smooth pan/zoom/orbit controller for `camera`.
+    smooth_cam: crate::camera::SmoothCamera,
+    /// Phase 144: which armies still had a commander last frame (ACU-death shake).
+    fx_prev_acu: Vec<bool>,
+    /// Phase 62: monotonically increasing presented-frame counter for `--latency-probe`.
+    frame_index: u64,
+    /// Phase 62: cached `HudLayout` for high-rate `CursorMoved` hit-testing without hitching.
+    cached_hud: Option<(u32, u32, u64, usize, HudLayout)>,
     clear_color: [f64; 4],
     modifiers: ModifiersState,
     cursor_px: Option<(f64, f64)>,
@@ -2443,7 +3124,8 @@ struct PlayGpuState {
     mmb_drag: bool,
     mmb_last_px: Option<(f64, f64)>,
     last_step: Instant,
-    accum_secs: f64,
+    sim_clock: crate::interp::SimClock,
+    net_pause_accum: f64,
     dirty_dynamic: bool,
     /// Phase 23: window focus (edge scrolling) and the OS cursor currently shown.
     focused: bool,
@@ -2455,8 +3137,29 @@ struct PlayGpuState {
     props_filtered_at: Instant,
 }
 
+/// Phase 60: re-projects the current window cursor into world terrain coordinates so the
+/// build ghost stays locked to the cursor even while the camera pans/zooms/orbits or when
+/// entering build mode via hotkey without moving the mouse.
+fn sync_hover_world(session: &mut PlaySession, st: &PlayGpuState, scmap: &ScMap) -> bool {
+    let Some((cx, cy)) = st.cursor_px else {
+        return session.hover_world.take().is_some();
+    };
+    let hud_layout = HudLayout::compute(session, st.config.width, st.config.height);
+    let new_hit = if hud_layout.over_hud(cx as f32, cy as f32) {
+        None
+    } else {
+        pick_terrain_point(&st.camera, scmap, cx as f32, cy as f32, st.config.width, st.config.height)
+    };
+    let changed = session.hover_world != new_hit;
+    session.hover_world = new_hit;
+    changed
+}
+
 /// Phase 34: `batches` without the props whose `.scmap` (x, z) position bits are in `gone`.
-fn filter_reclaimed_props(batches: &[crate::scene::PropMeshBatch], gone: &[(u32, u32)]) -> Vec<crate::scene::PropMeshBatch> {
+fn filter_reclaimed_props(
+    batches: &[crate::scene::PropMeshBatch],
+    gone: &[(u32, u32)],
+) -> Vec<crate::scene::PropMeshBatch> {
     let gone: std::collections::BTreeSet<(u32, u32)> = gone.iter().copied().collect();
     batches
         .iter()
@@ -2475,6 +3178,8 @@ fn filter_reclaimed_props(batches: &[crate::scene::PropMeshBatch], gone: &[(u32,
 pub enum PlayExit {
     /// Return to the main menu / lobby (standalone windows simply exit).
     ToMenu,
+    /// Phase 105: return to the menu's post-game Analysis screen for this match's replay.
+    ToAnalysis,
     /// Quit the program.
     Quit,
 }
@@ -2489,9 +3194,16 @@ pub(crate) struct PlayApp {
     init_err: Option<String>,
     /// Set when the player asked to leave the match; see [`PlayExit`].
     pub(crate) exit: Option<PlayExit>,
+    /// Phase 105: replay handed off to the Analysis screen on [`PlayExit::ToAnalysis`].
+    pub(crate) analysis_replay: Option<(Replay, Option<ArmyId>)>,
     /// True when hosted inside another app (menu/lobby) on the same event loop: a
     /// `PlayExit::ToMenu` request must then NOT call `event_loop.exit()`.
     pub(crate) embedded: bool,
+    /// Phase 90: gamepad camera / cursor and its settings (re-read every 2 s).
+    pads: crate::gamepad::Gamepads,
+    pad_cfg: Option<(Instant, crate::gamepad::PadConfig)>,
+    /// Phase 147: background playtest report writers (file IO off the render thread).
+    playtest_jobs: Vec<std::thread::JoinHandle<Result<crate::playtest::Report, String>>>,
 }
 
 impl PlayApp {
@@ -2505,7 +3217,8 @@ impl PlayApp {
         width: u32,
         height: u32,
     ) -> Self {
-        meshes.living.enable_wall_clock();
+        // Phase 93: Options -> Graphics -> Performance overlay shows F12 from the start.
+        crate::profiler::apply_settings();
         PlayApp {
             game_dir: game_dir.map(Path::to_path_buf),
             session,
@@ -2515,7 +3228,115 @@ impl PlayApp {
             state: None,
             init_err: None,
             exit: None,
+            analysis_replay: None,
             embedded: false,
+            pads: crate::gamepad::Gamepads::new(),
+            pad_cfg: None,
+            playtest_jobs: Vec::new(),
+        }
+    }
+
+    /// Phase 90: polls the gamepad and applies it: left stick pans, triggers zoom, the right
+    /// stick moves the cursor (dispatched as ordinary cursor events, so hover, tooltips and
+    /// box-select work unchanged), `select` / `command` buttons act as left / right clicks
+    /// and every other binding runs its key-map action (held for pan / orbit actions).
+    fn pump_gamepad(&mut self, event_loop: &ActiveEventLoop) {
+        use crate::gamepad::PadBinding;
+        let now = Instant::now();
+        if self.pad_cfg.as_ref().is_none_or(|(t, _)| now.duration_since(*t) > Duration::from_secs(2)) {
+            let cfg = crate::gamepad::PadConfig::from_settings(&crate::settings::input_settings());
+            self.pad_cfg = Some((now, cfg));
+        }
+        let Some((_, cfg)) = self.pad_cfg.as_ref() else {
+            return;
+        };
+        let Some(frame) = self.pads.poll(cfg) else {
+            return;
+        };
+        if frame.is_idle() || self.session.chat.is_typing() || self.session.nis_letterbox() {
+            return;
+        }
+        let Some(st) = self.state.as_mut() else {
+            return;
+        };
+        if !st.focused {
+            return;
+        }
+        let bounds = (self.map.scmap.map_width, self.map.scmap.map_height);
+        let window_id = st.window.id();
+        if !self.session.menu.is_open() {
+            if frame.pan != (0.0, 0.0) {
+                self.session.caster.follow = None;
+                st.smooth_cam.pan_smooth(&st.camera, frame.pan.0, frame.pan.1, bounds);
+            }
+            if (frame.zoom - 1.0).abs() > 1e-6 {
+                st.smooth_cam.add_zoom(&mut st.camera, frame.zoom.ln() / 0.85f32.ln());
+                st.resources.update_camera(&st.queue, &st.camera);
+            }
+            st.dirty_dynamic = true;
+            st.window.request_redraw();
+        }
+        if frame.cursor != (0.0, 0.0) {
+            let (w, h) = (st.config.width, st.config.height);
+            let s = f64::from(crate::settings::ui_scale_for(w, h));
+            let cur = st.cursor_px.unwrap_or((f64::from(w) * 0.5, f64::from(h) * 0.5));
+            let nx = (cur.0 + f64::from(frame.cursor.0) * s).clamp(0.0, f64::from(w.max(1) - 1));
+            let ny = (cur.1 + f64::from(frame.cursor.1) * s).clamp(0.0, f64::from(h.max(1) - 1));
+            let pos = winit::dpi::PhysicalPosition::new(nx, ny);
+            // Moves the OS cursor where supported (X11, Windows, macOS); Wayland keeps the
+            // virtual cursor only.
+            let _ = st.window.set_cursor_position(pos);
+            self.window_event(
+                event_loop,
+                window_id,
+                WindowEvent::CursorMoved { device_id: winit::event::DeviceId::dummy(), position: pos },
+            );
+        }
+        let swap = crate::settings::mouse_swap();
+        for (bind, pressed) in
+            frame.pressed.iter().map(|b| (*b, true)).chain(frame.released.iter().map(|b| (*b, false)))
+        {
+            use crate::camera::CameraKey as CK;
+            use crate::keymap::Action as KA;
+            let click = |left: bool| {
+                // The mouse handler applies `mouse_swap`; pre-swap so select stays select.
+                if left != swap { MouseButton::Left } else { MouseButton::Right }
+            };
+            match bind {
+                PadBinding::Select | PadBinding::Command => {
+                    let state = if pressed { ElementState::Pressed } else { ElementState::Released };
+                    let button = click(bind == PadBinding::Select);
+                    self.window_event(
+                        event_loop,
+                        window_id,
+                        WindowEvent::MouseInput { device_id: winit::event::DeviceId::dummy(), state, button },
+                    );
+                }
+                PadBinding::Key(action) => {
+                    let ck = match action {
+                        KA::PanUp => Some(CK::PanUp),
+                        KA::PanDown => Some(CK::PanDown),
+                        KA::PanLeft => Some(CK::PanLeft),
+                        KA::PanRight => Some(CK::PanRight),
+                        KA::OrbitLeft => Some(CK::OrbitLeft),
+                        KA::OrbitRight => Some(CK::OrbitRight),
+                        _ => None,
+                    };
+                    match (ck, pressed) {
+                        (Some(k), _) => {
+                            if let Some(st) = self.state.as_mut() {
+                                st.smooth_cam.set_key(k, pressed, &mut st.camera, bounds);
+                                st.window.request_redraw();
+                            }
+                        }
+                        (None, true) => self.run_key_action(action, false),
+                        (None, false) => {}
+                    }
+                }
+            }
+            if self.exit.is_some() {
+                return;
+            }
         }
     }
 
@@ -2523,6 +3344,16 @@ impl PlayApp {
     #[allow(dead_code)]
     pub(crate) fn take_exit(&mut self) -> Option<PlayExit> {
         self.exit.take()
+    }
+
+    /// Phase 105: replay handed off to the post-game Analysis screen.
+    pub(crate) fn take_analysis_replay(&mut self) -> Option<(Replay, Option<ArmyId>)> {
+        self.analysis_replay.take()
+    }
+
+    /// Phase 67: the running session (the shell builds the campaign debrief from it).
+    pub(crate) fn session(&self) -> &PlaySession {
+        &self.session
     }
 
     pub(crate) fn take_init_err(&mut self) -> Option<String> {
@@ -2535,16 +3366,12 @@ impl PlayApp {
             .with_title(title)
             .with_inner_size(PhysicalSize::new(self.init_size.0, self.init_size.1));
         let attrs = crate::settings::apply_window_attrs(attrs);
-        let window = Arc::new(
-            event_loop
-                .create_window(attrs)
-                .map_err(|e| format!("failed to create window: {e}"))?,
-        );
+        let window = Arc::new(event_loop.create_window(attrs).map_err(|e| format!("failed to create window: {e}"))?);
+        crate::settings::set_ui_dpi(window.scale_factor());
 
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
-        let surface = instance
-            .create_surface(window.clone())
-            .map_err(|e| format!("failed to create wgpu surface: {e}"))?;
+        let instance = crate::gpu_ctx::instance();
+        let surface =
+            instance.create_surface(window.clone()).map_err(|e| format!("failed to create wgpu surface: {e}"))?;
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             compatible_surface: Some(&surface),
@@ -2565,12 +3392,7 @@ impl PlayApp {
         let width = size.width.max(1);
         let height = size.height.max(1);
         let caps = surface.get_capabilities(&adapter);
-        let format = caps
-            .formats
-            .iter()
-            .copied()
-            .find(|f| f.is_srgb())
-            .unwrap_or(caps.formats[0]);
+        let format = caps.formats.iter().copied().find(|f| f.is_srgb()).unwrap_or(caps.formats[0]);
 
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
@@ -2580,45 +3402,32 @@ impl PlayApp {
             present_mode: crate::settings::present_mode(),
             alpha_mode: caps.alpha_modes[0],
             view_formats: vec![],
-            desired_maximum_frame_latency: 2,
+            // Phase 62: keep at most 1 swapchain frame queued for <= 1-frame input->screen latency.
+            desired_maximum_frame_latency: 1,
         };
         surface.configure(&device, &config);
 
         let aspect = width as f32 / height as f32;
-        let camera = initial_army_camera(
-            &self.session.world,
-            &self.map.scmap,
-            self.session.human_army,
-            aspect,
-        );
+        let camera = initial_army_camera(&self.session.world, &self.map.scmap, self.session.human_army, aspect);
         let (terrain_scene, minimap_img) =
             build_terrain_loaded_scene(self.game_dir.as_deref(), &self.map, camera.clone());
         let clear_color = terrain_scene.clear_color;
         let prop_cpu = terrain_scene.prop_batches.clone();
 
         let msaa4_ok = viewer::hdr_msaa4_supported(&adapter);
-        let mut resources = GpuSceneResources::new(
-            &device,
-            &queue,
-            &terrain_scene,
-            format,
-            width,
-            height,
-            msaa4_ok,
-            &camera,
-        );
+        let mut resources =
+            GpuSceneResources::new(&device, &queue, &terrain_scene, format, width, height, msaa4_ok, &camera);
         resources.enable_gpu_timer(&device, &queue);
+        resources.enable_gpu_culling(&adapter, &device);
         if let Some(ref mm) = minimap_img {
             resources.set_minimap_texture(&device, &queue, mm);
         }
-        resources.set_dynamic_decal_textures(&device, &queue, &scene::load_dynamic_decal_textures(self.game_dir.as_deref()));
-        upload_hud_icons(
-            self.game_dir.as_deref(),
+        resources.set_dynamic_decal_textures(
             &device,
             &queue,
-            &mut resources,
-            &self.session,
+            &scene::load_dynamic_decal_textures(self.game_dir.as_deref()),
         );
+        upload_hud_icons(self.game_dir.as_deref(), &device, &queue, &mut resources, &self.session, &self.meshes);
         let templates = upload_unit_templates(&device, &queue, &resources, &self.meshes);
         upload_frame_resources(
             &device,
@@ -2632,6 +3441,8 @@ impl PlayApp {
             height,
         );
 
+        let smooth_cam = crate::camera::SmoothCamera::new(&camera);
+
         Ok(PlayGpuState {
             window,
             surface,
@@ -2641,6 +3452,10 @@ impl PlayApp {
             resources,
             templates,
             camera,
+            smooth_cam,
+            fx_prev_acu: Vec::new(),
+            frame_index: 0,
+            cached_hud: None,
             clear_color,
             modifiers: ModifiersState::empty(),
             cursor_px: None,
@@ -2651,7 +3466,8 @@ impl PlayApp {
             mmb_drag: false,
             mmb_last_px: None,
             last_step: Instant::now(),
-            accum_secs: 0.0,
+            sim_clock: crate::interp::SimClock::new(),
+            net_pause_accum: 0.0,
             dirty_dynamic: false,
             focused: true,
             cursor_icon: winit::window::CursorIcon::Default,
@@ -2665,26 +3481,24 @@ impl PlayApp {
         let Some(st) = self.state.as_mut() else {
             return;
         };
-        let scale = SCALE as f32;
         let sel: Vec<(f32, f32)> = self
             .session
             .selected
             .iter()
             .filter_map(|id| self.session.world.unit(*id))
-            .map(|u| (u.pos.x as f32 / scale, u.pos.y as f32 / scale))
+            .map(|u| self.session.unit_visual_xz(u))
             .collect();
         let pos = if sel.is_empty() {
-            self.session
-                .world
-                .commander_of(self.session.human_army)
-                .map(|u| (u.pos.x as f32 / scale, u.pos.y as f32 / scale))
+            self.session.world.commander_of(self.session.human_army).map(|u| self.session.unit_visual_xz(u))
         } else {
             let n = sel.len() as f32;
             Some((sel.iter().map(|p| p.0).sum::<f32>() / n, sel.iter().map(|p| p.1).sum::<f32>() / n))
         };
         if let Some((wx, wz)) = pos {
             let wy = sample_terrain_y(&self.map.scmap, wx, wz);
-            st.camera.target = [wx, wy, wz];
+            let bounds = (self.map.scmap.map_width, self.map.scmap.map_height);
+            st.smooth_cam.glide_to(&st.camera, [wx, wy, wz], None, None, bounds);
+            st.smooth_cam.step(&mut st.camera, 1.0 / 60.0, bounds, |x, z| sample_terrain_y(&self.map.scmap, x, z));
             st.resources.update_camera(&st.queue, &st.camera);
             st.dirty_dynamic = true;
             st.window.request_redraw();
@@ -2692,7 +3506,11 @@ impl PlayApp {
     }
 
     fn leave_match(&mut self, event_loop: &ActiveEventLoop, target: PlayExit) {
+        if self.session.latency_probe.enabled() {
+            println!("{}", self.session.latency_probe.format_summary());
+        }
         let _ = self.session.write_auto_replay(&self.map.map_id);
+        self.session.finish_achievements(&self.map);
         self.exit = Some(target);
         if !self.embedded || target == PlayExit::Quit {
             event_loop.exit();
@@ -2715,6 +3533,93 @@ impl PlayApp {
         }
     }
 
+    /// Phase 147: files the typed playtest note: renders the current frame
+    /// (HUD included) offscreen, builds the report from the session and hands
+    /// all file IO to a background thread. Never touches the sim.
+    /// The capture itself, split out so the keyboard handler (which already
+    /// borrows the GPU state) can call it on disjoint fields.
+    fn capture_playtest(
+        st: &mut PlayGpuState,
+        session: &mut PlaySession,
+        map: &MapContext,
+        meshes: &UnitMeshCache,
+        jobs: &mut Vec<std::thread::JoinHandle<Result<crate::playtest::Report, String>>>,
+        note: String,
+    ) {
+        let (w, h) = (st.config.width, st.config.height);
+        upload_frame_resources(&st.device, &mut st.resources, &st.templates, session, map, meshes, &st.camera, w, h);
+        let shot = render_to_rgba(&st.device, &st.queue, &mut st.resources, w, h, st.clear_color)
+            .and_then(|px| crate::playtest::encode_png(w, h, &px));
+        let png = match shot {
+            Ok(p) => p,
+            Err(e) => {
+                session.toasts.push(crate::achievements::Toast {
+                    name: crate::loc::tr("playtest.failed", "REPORT FAILED"),
+                    description: e,
+                    born: Instant::now(),
+                });
+                return;
+            }
+        };
+        let input = crate::playtest::CaptureInput {
+            note,
+            camera: crate::playtest::CameraState::from(&st.camera),
+            window: (w, h),
+            cursor: st.cursor_px.map(|(x, y)| (x as f32, y as f32)),
+            map_name: map.map_name.clone(),
+        };
+        match crate::playtest::build_report(session, &map.map_id, &input) {
+            Ok((report, replay)) => {
+                jobs.push(crate::playtest::spawn_save(crate::playtest::playtest_dir(), report, replay, png));
+            }
+            Err(e) => {
+                session.toasts.push(crate::achievements::Toast {
+                    name: crate::loc::tr("playtest.failed", "REPORT FAILED"),
+                    description: e,
+                    born: Instant::now(),
+                });
+            }
+        }
+    }
+
+    /// Phase 147: collects finished background report writers into toasts.
+    fn poll_playtest_jobs(&mut self) {
+        let jobs = std::mem::take(&mut self.playtest_jobs);
+        let mut pending = Vec::new();
+        for job in jobs {
+            if job.is_finished() {
+                match job.join() {
+                    Ok(Ok(report)) => {
+                        self.session.playtest.match_reports.push(report.id.clone());
+                        let n = self.session.playtest.match_reports.len();
+                        self.session.toasts.push(crate::achievements::Toast {
+                            name: crate::loc::tr("playtest.saved", "REPORT SAVED"),
+                            description: format!("Report {n} saved ({})", report.id),
+                            born: Instant::now(),
+                        });
+                    }
+                    Ok(Err(e)) => {
+                        self.session.toasts.push(crate::achievements::Toast {
+                            name: crate::loc::tr("playtest.failed", "REPORT FAILED"),
+                            description: e,
+                            born: Instant::now(),
+                        });
+                    }
+                    Err(_) => {
+                        self.session.toasts.push(crate::achievements::Toast {
+                            name: crate::loc::tr("playtest.failed", "REPORT FAILED"),
+                            description: "report writer thread panicked".to_string(),
+                            born: Instant::now(),
+                        });
+                    }
+                }
+            } else {
+                pending.push(job);
+            }
+        }
+        self.playtest_jobs = pending;
+    }
+
     fn load_save_file(&mut self, path: &Path) {
         if self.session.net.is_some() {
             self.session.status_banner = "LOAD DISABLED IN NETWORKED MATCHES".to_string();
@@ -2728,6 +3633,10 @@ impl PlayApp {
                 loaded.muted = self.session.muted;
                 loaded.auto_record = self.session.auto_record;
                 self.session = loaded;
+                if let Some(st) = self.state.as_mut() {
+                    st.sim_clock.reset();
+                    st.net_pause_accum = 0.0;
+                }
             }
             Err(e) => {
                 let msg = format!("LOAD FAILED: {e}");
@@ -2747,6 +3656,10 @@ impl PlayApp {
                 let mut sess = PlaySession::new_replay(origin, rep, 1);
                 sess.muted = muted;
                 self.session = sess;
+                if let Some(st) = self.state.as_mut() {
+                    st.sim_clock.reset();
+                    st.net_pause_accum = 0.0;
+                }
             }
             Err(e) => {
                 self.session.status_banner = format!("REPLAY ERROR: {e}");
@@ -2768,9 +3681,7 @@ impl PlayApp {
                 self.session.menu = hud::MatchMenu::LoadList { entries, selected: 0 };
             }
             hud::MatchMenuAction::OpenScore => {
-                self.session.menu = hud::MatchMenu::Score {
-                    series: crate::stats::Series::MassIncome,
-                };
+                self.session.menu = hud::MatchMenu::Score { series: crate::stats::Series::MassIncome };
             }
             hud::MatchMenuAction::SelectLoad(idx) => {
                 if let hud::MatchMenu::LoadList { selected, .. } = &mut self.session.menu {
@@ -2781,21 +3692,59 @@ impl PlayApp {
                 self.load_save_file(&path);
             }
             hud::MatchMenuAction::SwitchScoreSeries(series) => {
+                // Phase 142: picking a series tab is the explicit opt-in that
+                // shows statistics graphs during normal play.
+                self.session.ui.score_graphs = true;
                 if let hud::MatchMenu::Score { series: s } = &mut self.session.menu {
                     *s = series;
                 }
             }
-            hud::MatchMenuAction::WatchReplay => {
-                match self.session.write_auto_replay(&self.map.map_id) {
-                    Ok(Some(p)) => self.switch_to_replay(&p),
-                    Ok(None) => {
-                        if let Some(p) = self.session.recorder.as_ref().and_then(|r| r.replay_path.clone()) {
-                            self.switch_to_replay(&p);
-                        } else {
-                            self.session.status_banner = "NO REPLAY RECORDED".to_string();
-                        }
+            hud::MatchMenuAction::WatchReplay => match self.session.write_auto_replay(&self.map.map_id) {
+                Ok(Some(p)) => self.switch_to_replay(&p),
+                Ok(None) => {
+                    if let Some(p) = self.session.recorder.as_ref().and_then(|r| r.replay_path.clone()) {
+                        self.switch_to_replay(&p);
+                    } else {
+                        self.session.status_banner = "NO REPLAY RECORDED".to_string();
                     }
-                    Err(e) => self.session.status_banner = format!("REPLAY ERROR: {e}"),
+                }
+                Err(e) => self.session.status_banner = format!("REPLAY ERROR: {e}"),
+            },
+            // Standalone `farust play` has no menu to return to: keep the match open, save the
+            // replay and point at the headless coach instead of quitting the program.
+            hud::MatchMenuAction::OpenAnalysis if !self.embedded => {
+                let saved = match self.session.write_auto_replay(&self.map.map_id) {
+                    Ok(Some(p)) => Some(p),
+                    _ => self.session.recorder.as_ref().and_then(|r| r.replay_path.clone()),
+                };
+                self.session.status_banner = match saved {
+                    Some(p) => {
+                        println!("analysis: farust coach {}", p.display());
+                        crate::coach::fmt_loc(
+                            &crate::loc::tr("coach.standalone", "ANALYSIS: run 'farust coach {p}'"),
+                            &[("p", &p.display().to_string())],
+                        )
+                    }
+                    None => crate::loc::tr("coach.no_replay_recorded", "NO REPLAY RECORDED FOR ANALYSIS"),
+                };
+            }
+            hud::MatchMenuAction::OpenAnalysis => {
+                let rep = self
+                    .session
+                    .replay
+                    .as_ref()
+                    .map(|(r, _)| r.clone())
+                    .or_else(|| self.session.match_replay(&self.map.map_id));
+                match rep {
+                    Some(r) => {
+                        let focus = (!self.session.spectate).then_some(self.session.human_army);
+                        self.analysis_replay = Some((r, focus));
+                        self.leave_match(event_loop, PlayExit::ToAnalysis);
+                    }
+                    None => {
+                        self.session.status_banner =
+                            crate::loc::tr("coach.no_replay_recorded", "NO REPLAY RECORDED FOR ANALYSIS");
+                    }
                 }
             }
             hud::MatchMenuAction::ContinueWatching => {
@@ -2806,9 +3755,497 @@ impl PlayApp {
             hud::MatchMenuAction::QuitGame => self.leave_match(event_loop, PlayExit::Quit),
         }
     }
+    /// Phase 90: runs one key-map action (keyboard press or a gamepad button bound to it).
+    fn run_key_action(&mut self, action: crate::keymap::Action, shift: bool) {
+        let Some(st) = self.state.as_mut() else {
+            return;
+        };
+        let mut cam_changed = false;
+        let mut ui_changed = false;
+        use crate::command_card::OrderKind as OK;
+        use crate::keymap::Action as KA;
+        match action {
+            KA::CancelOrMenu if self.session.ui.ping_wheel.is_some() => {
+                self.session.close_ping_wheel(None);
+                ui_changed = true;
+            }
+            // Phase 101: Esc closes the transmission log first.
+            KA::CancelOrMenu if self.session.ui.transmission_log.is_some() => {
+                self.session.toggle_transmission_log();
+                ui_changed = true;
+            }
+            KA::CancelOrMenu => {
+                if self.session.build_mode.is_some()
+                    || self.session.current_order_mode().is_some()
+                    || self.session.ui.template_mode.is_some()
+                {
+                    self.session.build_mode = None;
+                    self.session.clear_order_mode();
+                    self.session.ui.build_drag = None;
+                    self.session.status_banner = "Cancelled active mode".to_string();
+                    ui_changed = true;
+                } else if self.session.ui.formation_drag.is_some() || self.session.ui.area_drag.is_some() {
+                    self.session.ui.formation_drag = None;
+                    self.session.ui.formation_preview.clear();
+                    self.session.ui.area_drag = None;
+                    self.session.ui.rmb_drag = Some(crate::controls::RmbDrag::Pan);
+                    ui_changed = true;
+                } else {
+                    self.session.menu = match &self.session.menu {
+                        hud::MatchMenu::None => hud::MatchMenu::Pause,
+                        hud::MatchMenu::LoadList { .. } => hud::MatchMenu::Pause,
+                        hud::MatchMenu::Score { .. } => {
+                            self.session.end_shown = true;
+                            hud::MatchMenu::None
+                        }
+                        hud::MatchMenu::Pause => hud::MatchMenu::None,
+                    };
+                    self.session.ui_sound(if self.session.menu.is_open() {
+                        crate::ui_parity::UiSound::MenuOpen
+                    } else {
+                        crate::ui_parity::UiSound::MenuClose
+                    });
+                    ui_changed = true;
+                }
+            }
+            KA::ChatAll | KA::ChatAllies if !self.session.menu.is_open() => {
+                st.smooth_cam.clear_keys();
+                self.session.chat.open(action == KA::ChatAllies);
+                ui_changed = true;
+            }
+            KA::ChatAll | KA::ChatAllies => {}
+            KA::ScoreScreen => {
+                let open = matches!(self.session.menu, hud::MatchMenu::Score { .. });
+                self.session.menu = if open {
+                    hud::MatchMenu::None
+                } else {
+                    hud::MatchMenu::Score { series: crate::stats::Series::MassIncome }
+                };
+                self.session.ui_sound(if open {
+                    crate::ui_parity::UiSound::ScoreClose
+                } else {
+                    crate::ui_parity::UiSound::ScoreOpen
+                });
+                ui_changed = true;
+            }
+            KA::QuickSave => {
+                self.quick_save();
+                if let Some(st) = self.state.as_mut() {
+                    st.dirty_dynamic = true;
+                    st.window.set_title(&self.session.window_title(&self.map.map_name));
+                    st.window.request_redraw();
+                }
+                return;
+            }
+            KA::QuickLoad => {
+                let path = crate::savegame::data_dir("saves").join(crate::savegame::QUICKSAVE_FILE);
+                if path.is_file() {
+                    self.load_save_file(&path);
+                } else {
+                    let entries = crate::savegame::list_saves(Some(&self.map.map_id), 24);
+                    self.session.menu = hud::MatchMenu::LoadList { entries, selected: 0 };
+                }
+                if let Some(st) = self.state.as_mut() {
+                    st.dirty_dynamic = true;
+                    st.window.set_title(&self.session.window_title(&self.map.map_name));
+                    st.window.request_redraw();
+                }
+                return;
+            }
+            KA::Group(digit) => {
+                let slot = crate::controls::digit_slot(digit);
+                if st.modifiers.control_key() {
+                    self.session.assign_control_group(slot, shift);
+                } else {
+                    let now = self.session.ui.now_secs();
+                    if self.session.recall_control_group(slot, shift, now) {
+                        self.center_on_selection_or_commander();
+                    }
+                }
+                let Some(st) = self.state.as_mut() else {
+                    return;
+                };
+                st.dirty_dynamic = true;
+                st.window.set_title(&self.session.window_title(&self.map.map_name));
+                st.window.request_redraw();
+                return;
+            }
+            KA::SelectAcu => {
+                self.session.select_commander();
+                ui_changed = true;
+            }
+            KA::SelectFactories => {
+                self.session.select_factories();
+                ui_changed = true;
+            }
+            KA::SelectArmy => {
+                self.session.select_army();
+                ui_changed = true;
+            }
+            // Phase 143: FA selection keys.
+            KA::SelectEngineers => {
+                self.session.select_engineers(shift);
+                ui_changed = true;
+            }
+            KA::SelectAllUnits => {
+                self.session.select_all_units(shift);
+                ui_changed = true;
+            }
+            KA::SelectSameTypeMap => {
+                let seed = self.session.selected.first().copied().or(self.session.ui.hover_unit);
+                if let Some(id) = seed {
+                    self.session.select_same_type_map(id, shift);
+                }
+                ui_changed = true;
+            }
+            KA::SelectAir => {
+                self.session.select_class(crate::flowfield::NavDomain::Air, shift);
+                ui_changed = true;
+            }
+            KA::SelectNaval => {
+                self.session.select_class(crate::flowfield::NavDomain::Naval, shift);
+                ui_changed = true;
+            }
+            KA::SelectLand => {
+                self.session.select_class(crate::flowfield::NavDomain::Land, shift);
+                ui_changed = true;
+            }
+            KA::SelectIdleAll => {
+                self.session.select_idle_engineers(shift);
+                ui_changed = true;
+            }
+            KA::GotoCommander => {
+                self.session.select_commander();
+                self.center_on_selection_or_commander();
+                return;
+            }
+            KA::IdleEngineer => {
+                if self.session.cycle_idle_engineer().is_some() {
+                    self.center_on_selection_or_commander();
+                }
+                let Some(st) = self.state.as_mut() else {
+                    return;
+                };
+                st.dirty_dynamic = true;
+                st.window.request_redraw();
+                return;
+            }
+            KA::ReplayPerspective => {
+                self.session.cycle_perspective();
+                ui_changed = true;
+            }
+            KA::CasterGraphs => {
+                self.session.toggle_caster_graphs();
+                ui_changed = true;
+            }
+            KA::CasterGraphSeries => {
+                self.session.caster.graphs = true;
+                self.session.caster.series = crate::caster::next_series(self.session.caster.series);
+                ui_changed = true;
+            }
+            KA::CasterPip => {
+                self.session.toggle_caster_pip();
+                ui_changed = true;
+            }
+            KA::CasterFollow => {
+                self.session.toggle_follow();
+                ui_changed = true;
+            }
+            KA::CasterFollowNext => {
+                self.session.follow_next_commander();
+                ui_changed = true;
+            }
+            // Phase 100 interface parity.
+            KA::CycleSubgroup => {
+                self.session.cycle_subgroup(shift);
+                ui_changed = true;
+            }
+            KA::TransmissionLog => {
+                self.session.toggle_transmission_log();
+                ui_changed = true;
+            }
+            KA::RangeOverlay => {
+                self.session.ui.range_overlay = !self.session.ui.range_overlay;
+                self.session.status_banner = format!(
+                    "Range rings: {}",
+                    if self.session.ui.range_overlay { "all units" } else { "selected units" }
+                );
+                ui_changed = true;
+            }
+            KA::EconomyOverlay => {
+                self.session.ui.econ_overlay = !self.session.ui.econ_overlay;
+                self.session.status_banner =
+                    format!("Economy overlay {}", if self.session.ui.econ_overlay { "ON" } else { "OFF" });
+                self.session.ui_sound(crate::ui_parity::UiSound::Economy);
+                ui_changed = true;
+            }
+            KA::PingWheel => {
+                if self.session.ui.ping_wheel.is_some() {
+                    let hover = self.session.ui.ping_wheel.and_then(|w| w.hover);
+                    self.session.close_ping_wheel(hover);
+                } else if !self.session.is_replay() {
+                    let (w, h) = (st.config.width, st.config.height);
+                    let cur = st.cursor_px.unwrap_or((f64::from(w) * 0.5, f64::from(h) * 0.5));
+                    let layout = hud::HudLayout::compute(&self.session, w, h);
+                    let (px, py) = (cur.0 as f32, cur.1 as f32);
+                    let target = if let Some((u, v)) = layout.hit_test_minimap(px, py) {
+                        Some(((u as f64 * self.map.size.0 as f64) as i64, (v as f64 * self.map.size.1 as f64) as i64))
+                    } else {
+                        pick_terrain_point(&st.camera, &self.map.scmap, px, py, w, h).map(world_f32_to_milli)
+                    };
+                    match target {
+                        Some(t) => self.session.open_ping_wheel(layout.to_logical(px, py), t),
+                        None => self.session.ui_error("Point the cursor at the map to ping"),
+                    }
+                }
+                ui_changed = true;
+            }
+            KA::ReplayBack | KA::ReplayForward | KA::ReplayStart if self.session.is_replay() => {
+                let cur = self.session.world.tick();
+                let jump = 30 * TICK_HZ;
+                let target = match action {
+                    KA::ReplayBack => cur.saturating_sub(jump),
+                    KA::ReplayForward => cur + jump,
+                    _ => 0,
+                };
+                self.session.request_seek_tick(target);
+                ui_changed = true;
+            }
+            KA::ReplayBack | KA::ReplayForward | KA::ReplayStart => {}
+            KA::CenterSelection => {
+                self.center_on_selection_or_commander();
+                return;
+            }
+            KA::ToggleRepeat => {
+                self.session.trigger_hud_action(HudAction::ToggleRepeat, shift);
+                ui_changed = true;
+            }
+            KA::ResetCamera => {
+                let aspect = st.camera.aspect;
+                let (_, _, avg_h) = self.map.scmap.height_stats();
+                let fy = if self.map.scmap.water.has_water { self.map.scmap.water.elevation } else { avg_h };
+                st.camera = OrbitCamera::for_map(self.map.scmap.map_width, self.map.scmap.map_height, fy, aspect);
+                st.smooth_cam.sync_from(&st.camera);
+                cam_changed = true;
+            }
+            KA::PanUp | KA::PanDown | KA::PanLeft | KA::PanRight | KA::OrbitLeft | KA::OrbitRight => {
+                use crate::camera::CameraKey as CK;
+                // Phase 72: panning by hand ends the follow camera (orbiting keeps it).
+                if !matches!(action, KA::OrbitLeft | KA::OrbitRight) {
+                    self.session.caster.follow = None;
+                }
+                let ck = match action {
+                    KA::PanUp => CK::PanUp,
+                    KA::PanDown => CK::PanDown,
+                    KA::PanLeft => CK::PanLeft,
+                    KA::PanRight => CK::PanRight,
+                    KA::OrbitLeft => CK::OrbitLeft,
+                    _ => CK::OrbitRight,
+                };
+                let bounds = (self.map.scmap.map_width, self.map.scmap.map_height);
+                self.session.latency_probe.begin_input(crate::pending_orders::ProbeKind::CameraPan, st.frame_index);
+                let moved = st.smooth_cam.set_key(ck, true, &mut st.camera, bounds);
+                self.session.latency_probe.end_input(self.session.selected.len());
+                if moved {
+                    cam_changed = true;
+                }
+            }
+            KA::AttackMove => {
+                self.session.trigger_hud_action(HudAction::AttackMove, shift);
+                ui_changed = true;
+            }
+            KA::Stop => {
+                self.session.trigger_hud_action(HudAction::Stop, shift);
+                ui_changed = true;
+            }
+            KA::BuildFactory => {
+                self.session.trigger_hud_action(HudAction::BuildFactory, shift);
+                ui_changed = true;
+            }
+            KA::BuildExtractor => {
+                self.session.trigger_hud_action(HudAction::BuildExtractor, shift);
+                ui_changed = true;
+            }
+            KA::BuildGenerator => {
+                self.session.trigger_hud_action(HudAction::BuildGenerator, shift);
+                ui_changed = true;
+            }
+            KA::BuildPointDefense => {
+                self.session.trigger_hud_action(HudAction::BuildPointDefense, shift);
+                ui_changed = true;
+            }
+            KA::BuildRadar => {
+                self.session.trigger_hud_action(HudAction::BuildRadar, shift);
+                ui_changed = true;
+            }
+            KA::ProduceEngineer => {
+                self.session.trigger_hud_action(HudAction::ProduceEngineer, shift);
+                ui_changed = true;
+            }
+            KA::ProduceTank => {
+                self.session.trigger_hud_action(HudAction::ProduceTank, shift);
+                ui_changed = true;
+            }
+            KA::ProduceBot => {
+                self.session.trigger_hud_action(HudAction::ProduceBot, shift);
+                ui_changed = true;
+            }
+            KA::ProduceArtillery => {
+                self.session.trigger_hud_action(HudAction::ProduceArtillery, shift);
+                ui_changed = true;
+            }
+            KA::OverchargeNearest => {
+                self.session.trigger_overcharge_nearest();
+                ui_changed = true;
+            }
+            KA::UnloadMode => {
+                self.session.trigger_hud_action(HudAction::UnloadTransport, shift);
+                ui_changed = true;
+            }
+            KA::Enhance | KA::EnhanceCycle => {
+                self.session.trigger_hud_action(HudAction::EnhanceNext, action == KA::EnhanceCycle);
+                ui_changed = true;
+            }
+            KA::ToggleShield => {
+                self.session.trigger_hud_action(HudAction::ToggleShield, shift);
+                ui_changed = true;
+            }
+            KA::GiveToAlly => {
+                self.session.trigger_give_to_ally();
+                ui_changed = true;
+            }
+            KA::Pause => {
+                self.session.trigger_hud_action(HudAction::TogglePause, shift);
+                ui_changed = true;
+            }
+            KA::SpeedUp | KA::SpeedDown => {
+                self.session.change_speed(action == KA::SpeedUp);
+                ui_changed = true;
+            }
+            KA::ToggleAi => {
+                self.session.trigger_hud_action(HudAction::ToggleAi, false);
+                ui_changed = true;
+            }
+            KA::ToggleFog => {
+                self.session.trigger_hud_action(HudAction::ToggleFog, false);
+                ui_changed = true;
+            }
+            KA::ToggleProfiler => {
+                crate::profiler::toggle_overlay();
+                ui_changed = true;
+            }
+            KA::OrderMove
+            | KA::OrderPatrol
+            | KA::OrderAssist
+            | KA::OrderGuard
+            | KA::OrderRepair
+            | KA::OrderReclaim
+            | KA::OrderLoad
+            | KA::OrderOvercharge
+            | KA::OrderLaunchMissile => {
+                let kind = match action {
+                    KA::OrderMove => OK::Move,
+                    KA::OrderPatrol => OK::Patrol,
+                    KA::OrderAssist => OK::Assist,
+                    KA::OrderGuard => OK::Guard,
+                    KA::OrderRepair => OK::Repair,
+                    KA::OrderReclaim => OK::Reclaim,
+                    KA::OrderLoad => OK::Load,
+                    KA::OrderOvercharge => OK::Overcharge,
+                    _ => OK::LaunchMissile,
+                };
+                if !self.session.is_replay() {
+                    self.session.trigger_order(kind);
+                }
+                ui_changed = true;
+            }
+            KA::CardNextTab => {
+                self.session.cycle_card_tab();
+                ui_changed = true;
+            }
+            KA::HotbuildFactory | KA::HotbuildDefense | KA::HotbuildEconomy | KA::HotbuildIntel => {
+                use crate::roster::BuildGroup as G;
+                let g = match action {
+                    KA::HotbuildFactory => G::Factory,
+                    KA::HotbuildDefense => G::Defense,
+                    KA::HotbuildEconomy => G::Economy,
+                    _ => G::Intel,
+                };
+                if !self.session.is_replay() {
+                    self.session.hotbuild(g);
+                }
+                ui_changed = true;
+            }
+            KA::TemplateSave => {
+                self.session.save_template_from_selection();
+                ui_changed = true;
+            }
+            KA::TemplateCycle => {
+                if !self.session.is_replay() {
+                    self.session.cycle_template();
+                }
+                ui_changed = true;
+            }
+            KA::PlaytestCapture => {
+                if !self.session.is_replay() && !self.session.loading() && !self.session.chat.is_typing() {
+                    self.session.playtest.open();
+                }
+                ui_changed = true;
+            }
+            KA::CardSlot(i) => {
+                self.session.trigger_card_item(i as usize, shift, false);
+                ui_changed = true;
+            }
+            KA::BookmarkSave(i) | KA::BookmarkRecall(i) => {
+                let save = matches!(action, KA::BookmarkSave(_));
+                self.session.ui_sound(if save {
+                    crate::ui_parity::UiSound::CameraSave
+                } else {
+                    crate::ui_parity::UiSound::CameraRecall
+                });
+                let mut target_cam = st.camera.clone();
+                if self.session.apply_bookmark(i as usize, save, &mut target_cam) {
+                    let bounds = (self.map.scmap.map_width, self.map.scmap.map_height);
+                    st.smooth_cam.glide_to(
+                        &st.camera,
+                        target_cam.target,
+                        Some(target_cam.distance),
+                        Some((target_cam.yaw, target_cam.pitch)),
+                        bounds,
+                    );
+                    st.smooth_cam
+                        .step(&mut st.camera, 1.0 / 60.0, bounds, |x, z| sample_terrain_y(&self.map.scmap, x, z));
+                    cam_changed = true;
+                }
+                ui_changed = true;
+            }
+        }
+        if cam_changed {
+            st.resources.update_camera(&st.queue, &st.camera);
+            sync_hover_world(&mut self.session, st, &self.map.scmap);
+            st.dirty_dynamic = true;
+            st.window.request_redraw();
+        }
+        if ui_changed {
+            crate::audio_play::pump_immediate_acks(&mut self.session);
+            if self.session.build_mode.is_some() {
+                sync_hover_world(&mut self.session, st, &self.map.scmap);
+            }
+            st.dirty_dynamic = true;
+            st.window.set_title(&self.session.window_title(&self.map.map_name));
+            st.window.request_redraw();
+        }
+    }
 }
 
 impl ApplicationHandler for PlayApp {
+    /// Drops the window and every GPU object while the event loop (and so the Wayland
+    /// connection) is still alive; dropping them after `run_app` returned let driver teardown
+    /// write through a closed connection (see `gpu_ctx`).
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        self.state = None;
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.state.is_none() {
             match self.init_window(event_loop) {
@@ -2825,14 +4262,13 @@ impl ApplicationHandler for PlayApp {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        // Phase 147: background playtest writers finish into toasts.
+        self.poll_playtest_jobs();
+        // Phase 100: queued enhancements go out when the unit is free.
+        self.session.pump_enh_queue();
         if let Some(st) = self.state.as_ref() {
             let _p = crate::profiler::scope("audio.frame");
-            crate::audio_play::frame(
-                &mut self.session,
-                Some(&self.map.scmap),
-                self.game_dir.as_deref(),
-                &st.camera,
-            );
+            crate::audio_play::frame(&mut self.session, Some(&self.map.scmap), self.game_dir.as_deref(), &st.camera);
         }
         let Some(st) = self.state.as_mut() else {
             return;
@@ -2843,10 +4279,11 @@ impl ApplicationHandler for PlayApp {
 
         if self.session.loading() {
             self.session.pump_load(Duration::from_millis(24));
-            st.accum_secs = 0.0;
+            st.sim_clock.reset();
+            st.net_pause_accum = 0.0;
+            self.session.interp.borrow_mut().reset();
             st.dirty_dynamic = true;
-            st.window
-                .set_title(&self.session.window_title(&self.map.map_name));
+            st.window.set_title(&self.session.window_title(&self.map.map_name));
             st.window.request_redraw();
             event_loop.set_control_flow(ControlFlow::Poll);
             return;
@@ -2855,82 +4292,100 @@ impl ApplicationHandler for PlayApp {
         if self.session.seeking() {
             self.session.pump_replay_seek(Duration::from_millis(24));
             if !self.session.seeking()
-                && let Some((mx, mz)) = self
-                    .session
-                    .ui
-                    .replay
-                    .as_mut()
-                    .and_then(|r| r.camera_jump.take())
+                && let Some((mx, mz)) = self.session.ui.replay.as_mut().and_then(|r| r.camera_jump.take())
             {
                 let wx = mx as f32 / SCALE as f32;
                 let wz = mz as f32 / SCALE as f32;
                 let wy = sample_terrain_y(&self.map.scmap, wx, wz);
                 st.camera.target = [wx, wy, wz];
+                st.smooth_cam.sync_from(&st.camera);
                 st.resources.update_camera(&st.queue, &st.camera);
             }
-            st.accum_secs = 0.0;
+            st.sim_clock.reset();
+            st.net_pause_accum = 0.0;
+            self.session.interp.borrow_mut().reset();
             st.dirty_dynamic = true;
-            st.window
-                .set_title(&self.session.window_title(&self.map.map_name));
+            st.window.set_title(&self.session.window_title(&self.map.map_name));
             st.window.request_redraw();
             event_loop.set_control_flow(ControlFlow::Poll);
             return;
         }
-        if let Some((mx, mz)) = self
-            .session
-            .ui
-            .replay
-            .as_mut()
-            .and_then(|r| r.camera_jump.take())
-        {
+        if let Some((mx, mz)) = self.session.ui.replay.as_mut().and_then(|r| r.camera_jump.take()) {
             let wx = mx as f32 / SCALE as f32;
             let wz = mz as f32 / SCALE as f32;
             let wy = sample_terrain_y(&self.map.scmap, wx, wz);
-            st.camera.target = [wx, wy, wz];
+            let bounds = (self.map.scmap.map_width, self.map.scmap.map_height);
+            st.smooth_cam.glide_to(&st.camera, [wx, wy, wz], None, None, bounds);
+            st.smooth_cam.step(&mut st.camera, 1.0 / 60.0, bounds, |x, z| sample_terrain_y(&self.map.scmap, x, z));
             st.resources.update_camera(&st.queue, &st.camera);
             st.dirty_dynamic = true;
         }
 
-        if self.session.sim_active() {
-            let step_interval = 1.0 / (TICK_HZ as f64 * self.session.speed as f64);
-            st.accum_secs += dt;
-            let mut stepped = false;
-            let mut steps = 0;
-            while st.accum_secs >= step_interval && steps < 8 {
-                st.accum_secs -= step_interval;
-                {
+        let sim_active = self.session.sim_active();
+        let net_paused = sim_active && self.session.net.as_ref().is_some_and(|n| n.is_paused());
+        let mut animating_sim = false;
+        if sim_active && !net_paused {
+            st.net_pause_accum = 0.0;
+            let adv = st.sim_clock.advance(
+                dt,
+                self.session.speed,
+                true,
+                self.session.world.tick(),
+                |_tick_before, will_be_last| {
+                    if will_be_last {
+                        self.session.interp.borrow_mut().capture_before_step(&self.session.world);
+                    }
                     let _p = crate::profiler::scope("sim.step_sim");
                     self.session.step_sim();
-                }
-                stepped = true;
-                steps += 1;
+                    self.session.world.tick()
+                },
+            );
+            if adv.discontinuity {
+                self.session.interp.borrow_mut().reset();
+            } else {
+                self.session.interp.borrow_mut().set_alpha(st.sim_clock.alpha());
             }
-            if stepped {
+            if adv.steps > 0 {
                 if self.session.end_of_game_due() {
                     self.session.end_shown = true;
-                    self.session.menu = hud::MatchMenu::Score {
-                        series: crate::stats::Series::MassIncome,
-                    };
+                    self.session.menu = hud::MatchMenu::Score { series: crate::stats::Series::MassIncome };
                     let _ = self.session.write_auto_replay(&self.map.map_id);
+                    self.session.finish_achievements(&self.map);
                 }
+                st.window.set_title(&self.session.window_title(&self.map.map_name));
+            }
+            st.dirty_dynamic = true;
+            st.window.request_redraw();
+            animating_sim = true;
+        } else if net_paused {
+            // Synchronized multiplayer pause: keep `sim_clock` / `alpha` frozen at the exact
+            // sub-tick instant while still polling the lockstep network core at 10 Hz for unpause.
+            st.net_pause_accum += dt;
+            let step_interval = 1.0 / TICK_HZ as f64;
+            let mut stepped = false;
+            while st.net_pause_accum >= step_interval {
+                st.net_pause_accum -= step_interval;
+                let _p = crate::profiler::scope("sim.step_sim");
+                self.session.step_sim();
+                stepped = true;
+            }
+            if stepped {
                 st.dirty_dynamic = true;
-                st.window
-                    .set_title(&self.session.window_title(&self.map.map_name));
+                st.window.set_title(&self.session.window_title(&self.map.map_name));
                 st.window.request_redraw();
             }
-        } else {
-            st.accum_secs = 0.0;
+        } else if self.session.world.result().is_some() && !self.session.paused && !self.session.menu.blocks_sim() {
+            // Match finished: keep death clips & victory explosion advancing smoothly.
+            self.session.interp.borrow_mut().advance_post_sim(dt as f32);
+            st.dirty_dynamic = true;
+            st.window.request_redraw();
+            animating_sim = true;
         }
         if self.session.end_of_game_due() {
             self.session.end_shown = true;
-            self.session.menu = hud::MatchMenu::Score {
-                series: crate::stats::Series::MassIncome,
-            };
+            self.session.menu = hud::MatchMenu::Score { series: crate::stats::Series::MassIncome };
             let _ = self.session.write_auto_replay(&self.map.map_id);
-            st.dirty_dynamic = true;
-            st.window.request_redraw();
-        }
-        if self.meshes.living.wants_continuous_redraw() {
+            self.session.finish_achievements(&self.map);
             st.dirty_dynamic = true;
             st.window.request_redraw();
         }
@@ -2940,7 +4395,27 @@ impl ApplicationHandler for PlayApp {
             st.dirty_dynamic = true;
             st.window.request_redraw();
         }
-        // Phase 23: edge scrolling (Options -> Edge Scroll).
+        // Phase 100: subtitles appear / advance on real time; markers expire.
+        if self.session.ui.transmissions.current.is_some() || self.session.ui.transmissions.pending_len() > 0 {
+            st.dirty_dynamic = true;
+            st.window.request_redraw();
+        }
+        // Phase 62: keep animated order confirmation markers redrawing cleanly until expired.
+        let ui_now = self.session.ui.now_secs();
+        let is_net = self.session.net.is_some();
+        self.session.pending.reconcile(&self.session.world, is_net, ui_now);
+        let markers_active = self.session.pending.has_active_markers(ui_now);
+        if markers_active {
+            st.dirty_dynamic = true;
+            st.window.request_redraw();
+        }
+        // Phase 90: gamepad camera / cursor / buttons.
+        self.pump_gamepad(event_loop);
+        let Some(st) = self.state.as_mut() else {
+            return;
+        };
+        // Phase 23/62: smooth edge scrolling (Options -> Edge Scroll).
+        let bounds = (self.map.scmap.map_width, self.map.scmap.map_height);
         if st.focused
             && !self.session.menu.is_open()
             && !self.session.chat.is_typing()
@@ -2957,25 +4432,78 @@ impl ApplicationHandler for PlayApp {
                 4.0,
             );
             if dx != 0.0 || dy != 0.0 {
-                let speed = 1.1 * dt as f32;
-                st.camera.pan(dx * speed, dy * speed);
-                st.camera.target[0] = st.camera.target[0].clamp(0.0, self.map.scmap.map_width);
-                st.camera.target[2] = st.camera.target[2].clamp(0.0, self.map.scmap.map_height);
-                st.resources.update_camera(&st.queue, &st.camera);
-                st.dirty_dynamic = true;
-                st.window.request_redraw();
+                self.session.caster.follow = None;
+                let speed = 1.1 * dt as f32 * crate::settings::camera_speeds().0;
+                st.smooth_cam.pan_smooth(&st.camera, dx * speed, dy * speed, bounds);
             }
         }
+        // Phase 67: scripted camera track (`camera … over m:ss`) and NIS letterbox redraws.
+        let mut nis_anim = self.session.nis_letterbox();
+        if let Some(rt) = self.session.world.mission() {
+            let ui = &mut self.session.ui;
+            if ui.mission_track_done > rt.camera_track.len() {
+                // Replay seek back to before some keys were queued.
+                ui.mission_track_done = rt.camera_track.len();
+                ui.mission_track = None;
+            }
+            if let Some((i, f)) = crate::mission::camera_track_at(&rt.camera_track, self.session.world.tick())
+                && i >= ui.mission_track_done
+            {
+                let k = rt.camera_track[i];
+                if ui.mission_track.map(|t| t.0) != Some(i) {
+                    ui.mission_track = Some((i, (st.camera.target[0], st.camera.target[2]), st.camera.distance));
+                }
+                let (_, from, from_d) = ui.mission_track.expect("just set");
+                let to = (k.at.0 as f32 / 1000.0, k.at.1 as f32 / 1000.0);
+                let (x, z) = (from.0 + (to.0 - from.0) * f, from.1 + (to.1 - from.1) * f);
+                let d = k.zoom.map(|zm| from_d + (zm as f32 - from_d) * f);
+                st.smooth_cam.glide_to(&st.camera, [x, sample_terrain_y(&self.map.scmap, x, z), z], d, None, bounds);
+                if f >= 1.0 {
+                    ui.mission_track_done = i + 1;
+                    ui.mission_track = None;
+                }
+                nis_anim = true;
+            }
+        }
+        if nis_anim {
+            st.dirty_dynamic = true;
+            st.window.request_redraw();
+        }
+        // Phase 72: follow camera keeps gliding onto the followed unit.
+        if let Some((x, z)) = crate::caster::follow_point(&mut self.session) {
+            st.smooth_cam.follow(&st.camera, [x, sample_terrain_y(&self.map.scmap, x, z), z], bounds);
+        }
+        // Phase 144: a commander vanishing kicks the camera shake (render-only; the
+        // amplitude is a fixed fraction of the view distance so it reads at any zoom).
+        {
+            let w = &self.session.world;
+            let n = w.armies().len();
+            if st.fx_prev_acu.len() != n {
+                st.fx_prev_acu = (0..n).map(|a| w.commander_of(a as crate::skirmish::ArmyId).is_some()).collect();
+            } else {
+                for a in 0..n {
+                    let alive = w.commander_of(a as crate::skirmish::ArmyId).is_some();
+                    if st.fx_prev_acu[a] && !alive {
+                        st.smooth_cam.kick_shake((st.camera.distance * 0.006).clamp(0.4, 5.0));
+                    }
+                    st.fx_prev_acu[a] = alive;
+                }
+            }
+        }
+        // Phase 62: step smooth camera pan / zoom / orbit interpolation.
+        let cam_anim =
+            st.smooth_cam.step(&mut st.camera, dt as f32, bounds, |x, z| sample_terrain_y(&self.map.scmap, x, z));
+        if cam_anim {
+            st.resources.update_camera(&st.queue, &st.camera);
+            st.dirty_dynamic = true;
+            st.window.request_redraw();
+        }
 
-        event_loop.set_control_flow(ControlFlow::WaitUntil(now + Duration::from_millis(16)));
+        let wake_ms = if animating_sim || cam_anim || markers_active || nis_anim { 4 } else { 16 };
+        event_loop.set_control_flow(ControlFlow::WaitUntil(now + Duration::from_millis(wake_ms)));
     }
 
-    fn window_event(
-        &mut self,
-        event_loop: &ActiveEventLoop,
-        window_id: WindowId,
-        event: WindowEvent,
-    ) {
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, window_id: WindowId, event: WindowEvent) {
         crate::audio_play::window_event(&mut self.session, &event);
         let Some(st) = self.state.as_mut() else {
             return;
@@ -2990,17 +4518,38 @@ impl ApplicationHandler for PlayApp {
             }
             WindowEvent::ModifiersChanged(mods) => {
                 st.modifiers = mods.state();
+                self.session.ui.ctrl_held = st.modifiers.control_key();
+                let shift = st.modifiers.shift_key();
+                if self.session.ui.shift_held != shift {
+                    self.session.ui.shift_held = shift;
+                    if self.session.ui.build_drag.is_some() {
+                        self.session.ui.build_drag_shift = shift;
+                        st.dirty_dynamic = true;
+                        st.window.request_redraw();
+                    }
+                }
             }
             WindowEvent::Focused(f) => {
                 st.focused = f;
+                if !f {
+                    st.smooth_cam.clear_keys();
+                }
             }
             WindowEvent::CursorLeft { .. } => {
                 st.cursor_px = None;
                 self.session.ui.cursor_px = None;
-                if self.session.ui.hud_hover.take().is_some() {
+                let had_hover = self.session.hover_world.take().is_some();
+                if self.session.ui.hud_hover.take().is_some() || (had_hover && self.session.build_mode.is_some()) {
                     st.dirty_dynamic = true;
                     st.window.request_redraw();
                 }
+            }
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                // Phase 90: `ui_scale=auto` follows the display's DPI factor.
+                crate::settings::set_ui_dpi(scale_factor);
+                st.cached_hud = None;
+                st.dirty_dynamic = true;
+                st.window.request_redraw();
             }
             WindowEvent::Resized(new_size) => {
                 if new_size.width > 0 && new_size.height > 0 {
@@ -3010,8 +4559,8 @@ impl ApplicationHandler for PlayApp {
                     st.resources.resize(&st.device, new_size.width, new_size.height);
                     st.camera.set_aspect(new_size.width, new_size.height);
                     // Window re-config: apply active shadow & HDR post settings live.
-                    st.resources
-                        .set_shadow_quality(&st.device, crate::settings::shadow_quality());
+                    st.resources.set_shadow_quality(&st.device, crate::settings::shadow_quality());
+                    st.resources.set_water_quality(&st.device, crate::settings::water_quality());
                     st.resources.sync_render_settings(&st.device, &st.queue);
                     st.resources.update_camera(&st.queue, &st.camera);
                     st.dirty_dynamic = true;
@@ -3021,6 +4570,21 @@ impl ApplicationHandler for PlayApp {
             WindowEvent::CursorMoved { position, .. } => {
                 let cur = (position.x, position.y);
                 st.cursor_px = Some(cur);
+                // Phase 100: the ping wheel follows the cursor and swallows world hover.
+                if let Some(mut wheel) = self.session.ui.ping_wheel {
+                    let s = crate::settings::ui_scale_for(st.config.width, st.config.height);
+                    let item = wheel.item_at(cur.0 as f32 / s, cur.1 as f32 / s);
+                    if item != wheel.hover {
+                        wheel.hover = item;
+                        self.session.ui.ping_wheel = Some(wheel);
+                        if item.is_some() {
+                            self.session.ui_sound(crate::ui_parity::UiSound::Rollover);
+                        }
+                        st.dirty_dynamic = true;
+                        st.window.request_redraw();
+                    }
+                    return;
+                }
                 let hit = pick_terrain_point(
                     &st.camera,
                     &self.map.scmap,
@@ -3029,15 +4593,25 @@ impl ApplicationHandler for PlayApp {
                     st.config.width,
                     st.config.height,
                 );
-                let hud_layout =
-                    HudLayout::compute(&self.session, st.config.width, st.config.height);
+                let hud_key =
+                    (st.config.width, st.config.height, self.session.world.tick(), self.session.selected.len());
+                let hud_layout = match &st.cached_hud {
+                    Some((w, h, t, sel, layout)) if !st.dirty_dynamic && (*w, *h, *t, *sel) == hud_key => {
+                        layout.clone()
+                    }
+                    _ => {
+                        let layout = HudLayout::compute(&self.session, st.config.width, st.config.height);
+                        st.cached_hud = Some((hud_key.0, hud_key.1, hud_key.2, hud_key.3, layout.clone()));
+                        layout
+                    }
+                };
                 if let Some(ref mut rui) = self.session.ui.replay
                     && rui.dragging
-                    && let Some(ref tl) = hud_layout.timeline
+                    && let Some(frac) = hud_layout.timeline_frac(cur.0 as f32)
                 {
                     let fin = self.session.replay_progress().map(|p| p.1).unwrap_or(0);
                     if let Some(ref mut rui) = self.session.ui.replay {
-                        rui.drag_tick = Some(crate::controls::seek_target_tick(tl.frac_at(cur.0 as f32), fin));
+                        rui.drag_tick = Some(crate::controls::seek_target_tick(frac, fin));
                     }
                     st.dirty_dynamic = true;
                     st.window.request_redraw();
@@ -3055,16 +4629,22 @@ impl ApplicationHandler for PlayApp {
                     st.dirty_dynamic = true;
                     st.window.request_redraw();
                 }
-                let hover_xz = if over_hud { None } else { hit.map(world_f32_to_milli) };
-                if self
-                    .session
-                    .update_hover_unit(hover_xz, pick_radius_for_camera(&st.camera))
-                {
+                let world_hit = if over_hud { None } else { hit };
+                // Phase 60: keep `hover_world` live on every cursor move so entering build
+                // mode via hotkey shows the ghost immediately under the cursor.
+                self.session.hover_world = world_hit;
+                // Phase 143: hover = the screen-space pick a click would make.
+                if self.session.update_hover_screen(
+                    &st.camera,
+                    &self.map.scmap,
+                    if over_hud { None } else { Some((cur.0 as f32, cur.1 as f32)) },
+                    st.config.width as f32,
+                    st.config.height as f32,
+                ) {
                     st.dirty_dynamic = true;
                     st.window.request_redraw();
                 }
                 if self.session.build_mode.is_some() || st.lmb_down_px.is_some() {
-                    self.session.hover_world = hit;
                     if let (Some(start_px), Some(cur_w)) = (st.lmb_down_px, hit) {
                         let d = (cur.0 - start_px.0).hypot(cur.1 - start_px.1);
                         if d > 6.0
@@ -3072,6 +4652,7 @@ impl ApplicationHandler for PlayApp {
                             && let Some(start_xz) = self.session.ui.lmb_down_world
                         {
                             self.session.ui.build_drag = Some((start_xz, world_f32_to_milli(cur_w)));
+                            self.session.ui.build_drag_shift = st.modifiers.shift_key();
                         }
                         if d > 6.0
                             && self.session.build_mode.is_none()
@@ -3102,24 +4683,23 @@ impl ApplicationHandler for PlayApp {
                                 && !st.modifiers.alt_key()
                                 && self.session.ui.rmb_down_world.is_some();
                             let has_builder = self.session.selected.iter().any(|id| {
-                                self.session.world.unit(*id).is_some_and(|u| {
-                                    u.army == self.session.human_army && u.role.is_builder()
-                                })
+                                self.session
+                                    .world
+                                    .unit(*id)
+                                    .is_some_and(|u| u.army == self.session.human_army && u.role.is_builder())
                             });
-                            self.session.ui.rmb_drag = Some(if free_mode && st.modifiers.control_key() && has_builder {
-                                crate::controls::RmbDrag::Area
-                            } else if free_mode && self.session.has_mobile_selection() {
-                                crate::controls::RmbDrag::Formation
-                            } else {
-                                crate::controls::RmbDrag::Pan
-                            });
+                            self.session.ui.rmb_drag =
+                                Some(if free_mode && st.modifiers.control_key() && has_builder {
+                                    crate::controls::RmbDrag::Area
+                                } else if free_mode && self.session.has_mobile_selection() {
+                                    crate::controls::RmbDrag::Formation
+                                } else {
+                                    crate::controls::RmbDrag::Pan
+                                });
                         }
                     }
                     let drag_mode = self.session.ui.rmb_drag;
-                    if matches!(
-                        drag_mode,
-                        Some(crate::controls::RmbDrag::Formation | crate::controls::RmbDrag::Area)
-                    ) {
+                    if matches!(drag_mode, Some(crate::controls::RmbDrag::Formation | crate::controls::RmbDrag::Area)) {
                         if let (Some(a), Some(cur_w)) = (self.session.ui.rmb_down_world, hit) {
                             let b = world_f32_to_milli(cur_w);
                             if drag_mode == Some(crate::controls::RmbDrag::Formation) {
@@ -3135,8 +4715,11 @@ impl ApplicationHandler for PlayApp {
                     {
                         let dx = (cur.0 - px) as f32;
                         let dy = (cur.1 - py) as f32;
-                        st.camera.pan(-dx * 0.0018, dy * 0.0018);
+                        let bounds = (self.map.scmap.map_width, self.map.scmap.map_height);
+                        st.smooth_cam.pan_immediate(&mut st.camera, -dx * 0.0018, dy * 0.0018, bounds);
+                        self.session.caster.follow = None;
                         st.resources.update_camera(&st.queue, &st.camera);
+                        sync_hover_world(&mut self.session, st, &self.map.scmap);
                         st.dirty_dynamic = true;
                         st.window.request_redraw();
                     }
@@ -3147,8 +4730,9 @@ impl ApplicationHandler for PlayApp {
                     if let Some((px, py)) = st.mmb_last_px {
                         let dx = (cur.0 - px) as f32;
                         let dy = (cur.1 - py) as f32;
-                        st.camera.orbit(-dx * 0.006, dy * 0.006);
+                        st.smooth_cam.orbit_immediate(&mut st.camera, -dx * 0.006, dy * 0.006);
                         st.resources.update_camera(&st.queue, &st.camera);
+                        sync_hover_world(&mut self.session, st, &self.map.scmap);
                         st.dirty_dynamic = true;
                         st.window.request_redraw();
                     }
@@ -3163,17 +4747,29 @@ impl ApplicationHandler for PlayApp {
                     b => b,
                 };
                 let pressed = state == ElementState::Pressed;
-                let cur = st.cursor_px.unwrap_or((
-                    st.config.width as f64 * 0.5,
-                    st.config.height as f64 * 0.5,
-                ));
+                // Phase 67: scripted cinematics lock player input (releases still pass).
+                if pressed && self.session.nis_letterbox() {
+                    return;
+                }
+                // Phase 100: an open ping wheel takes the click (LMB sends, other buttons cancel).
+                if let Some(wheel) = self.session.ui.ping_wheel {
+                    if pressed {
+                        let item = if button == MouseButton::Left { wheel.hover } else { None };
+                        self.session.close_ping_wheel(item);
+                        crate::audio_play::pump_immediate_acks(&mut self.session);
+                        st.dirty_dynamic = true;
+                        st.window.request_redraw();
+                    }
+                    return;
+                }
+                let cur = st.cursor_px.unwrap_or((st.config.width as f64 * 0.5, st.config.height as f64 * 0.5));
                 let shift = st.modifiers.shift_key();
-                let hud_layout =
-                    HudLayout::compute(&self.session, st.config.width, st.config.height);
+                let hud_layout = HudLayout::compute(&self.session, st.config.width, st.config.height);
                 if self.session.loading() {
                     return;
                 }
-                if pressed && button == MouseButton::Left
+                if pressed
+                    && button == MouseButton::Left
                     && let Some(ml) = hud::MatchMenuLayout::compute(&self.session, st.config.width, st.config.height)
                 {
                     if let Some(act) = ml.hit(cur.0 as f32, cur.1 as f32) {
@@ -3208,18 +4804,8 @@ impl ApplicationHandler for PlayApp {
                             (_, true) => crate::chat::PingKind::Attack,
                             _ => crate::chat::PingKind::Alert,
                         };
-                        self.session.chat.send_ping(kind, x, z);
-                        self.session.flush_local_chat();
-                        // Phase 53: also a sim command, so allied AIs can react.
-                        if !self.session.is_replay() {
-                            let code = match kind {
-                                crate::chat::PingKind::Alert => 0,
-                                crate::chat::PingKind::Move => 1,
-                                crate::chat::PingKind::Attack => 2,
-                            };
-                            self.session.world.issue(self.session.human_army, Command::Ping { kind: code, x, y: z });
-                        }
-                        self.session.status_banner = format!("{} ping sent to allies", kind.label());
+                        self.session.send_ping_kind(kind, x, z);
+                        crate::audio_play::pump_immediate_acks(&mut self.session);
                         st.dirty_dynamic = true;
                         st.window.request_redraw();
                         return;
@@ -3240,10 +4826,7 @@ impl ApplicationHandler for PlayApp {
                             st.window.request_redraw();
                             return;
                         }
-                        if pressed
-                            && let Some(ref tl) = hud_layout.timeline
-                            && let Some(th) = tl.hit(cur.0 as f32, cur.1 as f32)
-                        {
+                        if pressed && let Some(th) = hud_layout.timeline_hit(cur.0 as f32, cur.1 as f32) {
                             let max_speed = self.session.max_speed();
                             match th {
                                 hud::TimelineHit::Seek(frac) => {
@@ -3276,17 +4859,29 @@ impl ApplicationHandler for PlayApp {
                             return;
                         }
                         if pressed {
+                            if let Some(series) = hud_layout.hit_test_caster_tab(cur.0 as f32, cur.1 as f32) {
+                                self.session.caster.series = series;
+                                st.dirty_dynamic = true;
+                                st.window.request_redraw();
+                                return;
+                            }
                             if let Some(act) = hud_layout.hit_test_button(cur.0 as f32, cur.1 as f32) {
+                                self.session.ui_sound(crate::ui_parity::UiSound::click_for(act));
                                 self.session.trigger_hud_action(act, shift);
                                 st.dirty_dynamic = true;
                                 st.window.request_redraw();
                                 return;
                             }
                             if let Some((u, v)) = hud_layout.hit_test_minimap(cur.0 as f32, cur.1 as f32) {
+                                self.session.caster.follow = None;
                                 let wx = u * self.map.scmap.map_width;
                                 let wz = v * self.map.scmap.map_height;
                                 let wy = sample_terrain_y(&self.map.scmap, wx, wz);
-                                st.camera.target = [wx, wy, wz];
+                                let bounds = (self.map.scmap.map_width, self.map.scmap.map_height);
+                                st.smooth_cam.glide_to(&st.camera, [wx, wy, wz], None, None, bounds);
+                                st.smooth_cam.step(&mut st.camera, 1.0 / 60.0, bounds, |x, z| {
+                                    sample_terrain_y(&self.map.scmap, x, z)
+                                });
                                 st.resources.update_camera(&st.queue, &st.camera);
                                 st.dirty_dynamic = true;
                                 st.window.request_redraw();
@@ -3310,6 +4905,9 @@ impl ApplicationHandler for PlayApp {
                             self.session.ui.lmb_down_world = None;
                             let drag_dist = (cur.0 - down.0).hypot(cur.1 - down.1);
                             if self.session.ui.build_drag.is_some() {
+                                self.session
+                                    .latency_probe
+                                    .begin_input(crate::pending_orders::ProbeKind::OrderBuild, st.frame_index);
                                 if !self.session.finish_build_drag(shift)
                                     && let Some(hit) = pick_terrain_point(
                                         &st.camera,
@@ -3323,6 +4921,8 @@ impl ApplicationHandler for PlayApp {
                                     let pick_r = pick_radius_for_camera(&st.camera);
                                     self.session.issue_left_click_action(world_f32_to_milli(hit), shift, pick_r);
                                 }
+                                self.session.latency_probe.end_input(self.session.selected.len());
+                                crate::audio_play::pump_immediate_acks(&mut self.session);
                                 st.dirty_dynamic = true;
                                 st.window.request_redraw();
                                 return;
@@ -3337,14 +4937,33 @@ impl ApplicationHandler for PlayApp {
                             ) {
                                 let pick_r = pick_radius_for_camera(&st.camera);
                                 let world_xz = world_f32_to_milli(hit);
-                                if drag_dist <= 6.0 || self.session.build_mode.is_some() || self.session.attack_move_mode {
-                                    if !self.session.issue_left_click_action(world_xz, shift, pick_r) {
+                                if drag_dist <= 6.0
+                                    || self.session.build_mode.is_some()
+                                    || self.session.attack_move_mode
+                                {
+                                    let pkind = if self.session.build_mode.is_some() {
+                                        crate::pending_orders::ProbeKind::OrderBuild
+                                    } else if self.session.attack_move_mode {
+                                        crate::pending_orders::ProbeKind::OrderAttack
+                                    } else {
+                                        crate::pending_orders::ProbeKind::Select
+                                    };
+                                    self.session.latency_probe.begin_input(pkind, st.frame_index);
+                                    if !self.session.issue_left_click_action_screen(
+                                        (cur.0 as f32, cur.1 as f32),
+                                        world_xz,
+                                        shift,
+                                        pick_r,
+                                        &st.camera,
+                                        &self.map.scmap,
+                                        st.config.width as f32,
+                                        st.config.height as f32,
+                                    ) {
                                         let now = self.session.ui.now_secs();
                                         self.session.click_select(
-                                            world_xz,
+                                            (cur.0 as f32, cur.1 as f32),
                                             shift,
                                             st.modifiers.control_key(),
-                                            pick_r,
                                             now,
                                             &st.camera,
                                             &self.map.scmap,
@@ -3352,6 +4971,8 @@ impl ApplicationHandler for PlayApp {
                                             st.config.height as f32,
                                         );
                                     }
+                                    self.session.latency_probe.end_input(self.session.selected.len());
+                                    crate::audio_play::pump_immediate_acks(&mut self.session);
                                 } else if let Some(start_hit) = pick_terrain_point(
                                     &st.camera,
                                     &self.map.scmap,
@@ -3359,18 +4980,23 @@ impl ApplicationHandler for PlayApp {
                                     down.1 as f32,
                                     st.config.width,
                                     st.config.height,
-                                ) && !self.session.finish_waypoint_drag(world_f32_to_milli(start_hit), world_xz, pick_r)
-                                {
-                                    self.session.select_box(
+                                ) {
+                                    self.session
+                                        .latency_probe
+                                        .begin_input(crate::pending_orders::ProbeKind::Select, st.frame_index);
+                                    if !self.session.finish_waypoint_drag(
                                         world_f32_to_milli(start_hit),
                                         world_xz,
-                                        shift,
-                                    );
+                                        pick_r,
+                                    ) {
+                                        self.session.select_box(world_f32_to_milli(start_hit), world_xz, shift);
+                                    }
+                                    self.session.latency_probe.end_input(self.session.selected.len());
+                                    crate::audio_play::pump_immediate_acks(&mut self.session);
                                 }
                             }
                             st.dirty_dynamic = true;
-                            st.window
-                                .set_title(&self.session.window_title(&self.map.map_name));
+                            st.window.set_title(&self.session.window_title(&self.map.map_name));
                             st.window.request_redraw();
                         }
                     }
@@ -3385,7 +5011,15 @@ impl ApplicationHandler for PlayApp {
                             if let Some((u, v)) = hud_layout.hit_test_minimap(cur.0 as f32, cur.1 as f32) {
                                 let wx = (u as f64 * self.map.size.0 as f64).round() as i64;
                                 let wz = (v as f64 * self.map.size.1 as f64).round() as i64;
+                                let pkind = if shift {
+                                    crate::pending_orders::ProbeKind::OrderQueue
+                                } else {
+                                    crate::pending_orders::ProbeKind::OrderMove
+                                };
+                                self.session.latency_probe.begin_input(pkind, st.frame_index);
                                 self.session.issue_right_click((wx, wz), shift, 4 * SCALE);
+                                self.session.latency_probe.end_input(self.session.selected.len());
+                                crate::audio_play::pump_immediate_acks(&mut self.session);
                                 st.dirty_dynamic = true;
                                 st.window.request_redraw();
                                 return;
@@ -3417,14 +5051,24 @@ impl ApplicationHandler for PlayApp {
                             self.session.ui.rmb_down_world = None;
                             match self.session.ui.rmb_drag.take() {
                                 Some(crate::controls::RmbDrag::Formation) => {
+                                    self.session
+                                        .latency_probe
+                                        .begin_input(crate::pending_orders::ProbeKind::OrderMove, st.frame_index);
                                     self.session.finish_formation_drag(shift);
+                                    self.session.latency_probe.end_input(self.session.selected.len());
+                                    crate::audio_play::pump_immediate_acks(&mut self.session);
                                     st.dirty_dynamic = true;
                                     st.window.request_redraw();
                                     return;
                                 }
                                 Some(crate::controls::RmbDrag::Area) => {
                                     if let Some((c, e)) = self.session.ui.area_drag.take() {
+                                        self.session
+                                            .latency_probe
+                                            .begin_input(crate::pending_orders::ProbeKind::Other, st.frame_index);
                                         self.session.issue_area_command(c, e, shift);
+                                        self.session.latency_probe.end_input(self.session.selected.len());
+                                        crate::audio_play::pump_immediate_acks(&mut self.session);
                                     }
                                     st.dirty_dynamic = true;
                                     st.window.request_redraw();
@@ -3443,14 +5087,27 @@ impl ApplicationHandler for PlayApp {
                                 )
                             {
                                 let pick_r = pick_radius_for_camera(&st.camera);
-                                self.session.issue_right_click(
-                                    world_f32_to_milli(hit),
+                                let pkind = if shift {
+                                    crate::pending_orders::ProbeKind::OrderQueue
+                                } else {
+                                    crate::pending_orders::ProbeKind::OrderMove
+                                };
+                                self.session.latency_probe.begin_input(pkind, st.frame_index);
+                                // Phase 143: unit targets resolve on screen first.
+                                if !self.session.issue_right_click_screen(
+                                    &st.camera,
+                                    &self.map.scmap,
+                                    (cur.0 as f32, cur.1 as f32),
+                                    st.config.width as f32,
+                                    st.config.height as f32,
                                     shift,
-                                    pick_r,
-                                );
+                                ) {
+                                    self.session.issue_right_click(world_f32_to_milli(hit), shift, pick_r);
+                                }
+                                self.session.latency_probe.end_input(self.session.selected.len());
+                                crate::audio_play::pump_immediate_acks(&mut self.session);
                                 st.dirty_dynamic = true;
-                                st.window
-                                    .set_title(&self.session.window_title(&self.map.map_name));
+                                st.window.set_title(&self.session.window_title(&self.map.map_name));
                                 st.window.request_redraw();
                             }
                         }
@@ -3467,16 +5124,94 @@ impl ApplicationHandler for PlayApp {
                     MouseScrollDelta::LineDelta(_, y) => y,
                     MouseScrollDelta::PixelDelta(p) => (p.y / 40.0) as f32,
                 };
-                if steps.abs() > 0.0 {
-                    st.camera.zoom(steps);
+                // Phase 101: the open transmission log takes the wheel (up = older lines).
+                if steps.abs() > 0.0 && self.session.ui.transmission_log.is_some() {
+                    self.session.scroll_transmission_log(if steps > 0.0 { 2 } else { -2 });
+                    st.window.request_redraw();
+                } else if steps.abs() > 0.0 && !self.session.nis_letterbox() {
+                    self.session
+                        .latency_probe
+                        .begin_input(crate::pending_orders::ProbeKind::CameraZoom, st.frame_index);
+                    // Phase 93: Options -> Camera -> Zoom speed. Phase 141: anchored on the
+                    // ground point under the cursor (FA's zoom-to-cursor).
+                    let bounds = (self.map.scmap.map_width, self.map.scmap.map_height);
+                    let anchor = self.session.hover_world;
+                    st.smooth_cam.add_zoom_at(
+                        &mut st.camera,
+                        steps * crate::settings::camera_speeds().1,
+                        anchor,
+                        bounds,
+                    );
+                    self.session.latency_probe.end_input(self.session.selected.len());
                     st.resources.update_camera(&st.queue, &st.camera);
+                    sync_hover_world(&mut self.session, st, &self.map.scmap);
                     st.dirty_dynamic = true;
                     st.window.request_redraw();
+                }
+            }
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Released => {
+                if let PhysicalKey::Code(code) = event.physical_key {
+                    let keymap = crate::keymap::active();
+                    let card_active = crate::settings::card_hotkeys_enabled() && self.session.card_active();
+                    let bounds = (self.map.scmap.map_width, self.map.scmap.map_height);
+                    // Check without modifiers too so releasing Shift/Ctrl mid-pan never leaves a key stuck.
+                    for mods in [
+                        (st.modifiers.control_key(), st.modifiers.shift_key(), st.modifiers.alt_key()),
+                        (false, false, false),
+                    ] {
+                        if let Some(action) = keymap.lookup(code, mods.0, mods.1, mods.2, card_active) {
+                            use crate::camera::CameraKey as CK;
+                            use crate::keymap::Action as KA;
+                            let ck = match action {
+                                KA::PanUp => Some(CK::PanUp),
+                                KA::PanDown => Some(CK::PanDown),
+                                KA::PanLeft => Some(CK::PanLeft),
+                                KA::PanRight => Some(CK::PanRight),
+                                KA::OrbitLeft => Some(CK::OrbitLeft),
+                                KA::OrbitRight => Some(CK::OrbitRight),
+                                _ => None,
+                            };
+                            if let Some(k) = ck {
+                                st.smooth_cam.set_key(k, false, &mut st.camera, bounds);
+                            }
+                        }
+                    }
                 }
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 let shift = st.modifiers.shift_key();
                 let ctrl = st.modifiers.control_key();
+                // Phase 147: the playtest note box takes the keyboard first.
+                if self.session.playtest.typing() {
+                    match event.physical_key {
+                        PhysicalKey::Code(KeyCode::Escape) => {
+                            self.session.playtest.cancel();
+                        }
+                        PhysicalKey::Code(KeyCode::Enter | KeyCode::NumpadEnter) => {
+                            if let Some(note) = self.session.playtest.submit() {
+                                Self::capture_playtest(
+                                    st,
+                                    &mut self.session,
+                                    &self.map,
+                                    &self.meshes,
+                                    &mut self.playtest_jobs,
+                                    note,
+                                );
+                            }
+                        }
+                        PhysicalKey::Code(KeyCode::Backspace) => {
+                            self.session.playtest.backspace();
+                        }
+                        _ => {
+                            if let Some(text) = &event.text {
+                                self.session.playtest.type_text(text.as_str());
+                            }
+                        }
+                    }
+                    st.dirty_dynamic = true;
+                    st.window.request_redraw();
+                    return;
+                }
                 if self.session.chat.is_typing() {
                     match event.physical_key {
                         PhysicalKey::Code(KeyCode::Escape) => {
@@ -3499,8 +5234,23 @@ impl ApplicationHandler for PlayApp {
                     st.window.request_redraw();
                     return;
                 }
-                let mut cam_changed = false;
-                let mut ui_changed = false;
+                // Phase 67: during a NIS only Esc / Space (skip) are handled.
+                if self.session.nis_letterbox() {
+                    if matches!(event.physical_key, PhysicalKey::Code(KeyCode::Escape | KeyCode::Space))
+                        && let Some((at, zoom)) = self.session.skip_nis()
+                    {
+                        let (wx, wz) = (at.0 as f32 / 1000.0, at.1 as f32 / 1000.0);
+                        st.camera.target = [wx, sample_terrain_y(&self.map.scmap, wx, wz), wz];
+                        if let Some(z) = zoom {
+                            st.camera.distance = z as f32;
+                        }
+                        st.smooth_cam.sync_from(&st.camera);
+                        st.resources.update_camera(&st.queue, &st.camera);
+                    }
+                    st.dirty_dynamic = true;
+                    st.window.request_redraw();
+                    return;
+                }
                 // Phase 23: every binding goes through the (remappable) key map.
                 let PhysicalKey::Code(code) = event.physical_key else {
                     return;
@@ -3510,373 +5260,68 @@ impl ApplicationHandler for PlayApp {
                 let Some(action) = keymap.lookup(code, ctrl, shift, st.modifiers.alt_key(), card_active) else {
                     return;
                 };
-                use crate::command_card::OrderKind as OK;
-                use crate::keymap::Action as KA;
-                match action {
-                    KA::CancelOrMenu => {
-                        if self.session.build_mode.is_some()
-                            || self.session.current_order_mode().is_some()
-                            || self.session.ui.template_mode.is_some()
-                        {
-                            self.session.build_mode = None;
-                            self.session.clear_order_mode();
-                            self.session.ui.build_drag = None;
-                            self.session.status_banner = "Cancelled active mode".to_string();
-                            ui_changed = true;
-                        } else if self.session.ui.formation_drag.is_some() || self.session.ui.area_drag.is_some() {
-                            self.session.ui.formation_drag = None;
-                            self.session.ui.formation_preview.clear();
-                            self.session.ui.area_drag = None;
-                            self.session.ui.rmb_drag = Some(crate::controls::RmbDrag::Pan);
-                            ui_changed = true;
-                        } else {
-                            self.session.menu = match &self.session.menu {
-                                hud::MatchMenu::None => hud::MatchMenu::Pause,
-                                hud::MatchMenu::LoadList { .. } => hud::MatchMenu::Pause,
-                                hud::MatchMenu::Score { .. } => {
-                                    self.session.end_shown = true;
-                                    hud::MatchMenu::None
-                                }
-                                hud::MatchMenu::Pause => hud::MatchMenu::None,
-                            };
-                            ui_changed = true;
-                        }
-                    }
-                    KA::ChatAll | KA::ChatAllies if !self.session.menu.is_open() => {
-                        self.session.chat.open(action == KA::ChatAllies);
-                        ui_changed = true;
-                    }
-                    KA::ChatAll | KA::ChatAllies => {}
-                    KA::ScoreScreen => {
-                        self.session.menu = if matches!(self.session.menu, hud::MatchMenu::Score { .. }) {
-                            hud::MatchMenu::None
-                        } else {
-                            hud::MatchMenu::Score { series: crate::stats::Series::MassIncome }
-                        };
-                        ui_changed = true;
-                    }
-                    KA::QuickSave => {
-                        self.quick_save();
-                        if let Some(st) = self.state.as_mut() {
-                            st.dirty_dynamic = true;
-                            st.window.set_title(&self.session.window_title(&self.map.map_name));
-                            st.window.request_redraw();
-                        }
-                        return;
-                    }
-                    KA::QuickLoad => {
-                        let path = crate::savegame::data_dir("saves").join(crate::savegame::QUICKSAVE_FILE);
-                        if path.is_file() {
-                            self.load_save_file(&path);
-                        } else {
-                            let entries = crate::savegame::list_saves(Some(&self.map.map_id), 24);
-                            self.session.menu = hud::MatchMenu::LoadList { entries, selected: 0 };
-                        }
-                        if let Some(st) = self.state.as_mut() {
-                            st.dirty_dynamic = true;
-                            st.window.set_title(&self.session.window_title(&self.map.map_name));
-                            st.window.request_redraw();
-                        }
-                        return;
-                    }
-                    KA::Group(digit) => {
-                        let slot = crate::controls::digit_slot(digit);
-                        if st.modifiers.control_key() {
-                            self.session.assign_control_group(slot, shift);
-                        } else {
-                            let now = self.session.ui.now_secs();
-                            if self.session.recall_control_group(slot, shift, now) {
-                                self.center_on_selection_or_commander();
-                            }
-                        }
-                        let Some(st) = self.state.as_mut() else {
-                            return;
-                        };
-                        st.dirty_dynamic = true;
-                        st.window
-                            .set_title(&self.session.window_title(&self.map.map_name));
-                        st.window.request_redraw();
-                        return;
-                    }
-                    KA::SelectAcu => {
-                        self.session.select_commander();
-                        ui_changed = true;
-                    }
-                    KA::SelectFactories => {
-                        self.session.select_factories();
-                        ui_changed = true;
-                    }
-                    KA::SelectArmy => {
-                        self.session.select_army();
-                        ui_changed = true;
-                    }
-                    KA::IdleEngineer => {
-                        if self.session.cycle_idle_engineer().is_some() {
-                            self.center_on_selection_or_commander();
-                        }
-                        let Some(st) = self.state.as_mut() else {
-                            return;
-                        };
-                        st.dirty_dynamic = true;
-                        st.window.request_redraw();
-                        return;
-                    }
-                    KA::ReplayPerspective => {
-                        self.session.cycle_replay_perspective();
-                        ui_changed = true;
-                    }
-                    KA::ReplayBack | KA::ReplayForward | KA::ReplayStart if self.session.is_replay() => {
-                        let cur = self.session.world.tick();
-                        let jump = 30 * TICK_HZ;
-                        let target = match action {
-                            KA::ReplayBack => cur.saturating_sub(jump),
-                            KA::ReplayForward => cur + jump,
-                            _ => 0,
-                        };
-                        self.session.request_seek_tick(target);
-                        ui_changed = true;
-                    }
-                    KA::ReplayBack | KA::ReplayForward | KA::ReplayStart => {}
-                    KA::CenterSelection => {
-                        self.center_on_selection_or_commander();
-                        return;
-                    }
-                    KA::ToggleRepeat => {
-                        self.session.trigger_hud_action(HudAction::ToggleRepeat, shift);
-                        ui_changed = true;
-                    }
-                    KA::ResetCamera => {
-                        let aspect = st.camera.aspect;
-                        let (_, _, avg_h) = self.map.scmap.height_stats();
-                        let fy = if self.map.scmap.water.has_water {
-                            self.map.scmap.water.elevation
-                        } else {
-                            avg_h
-                        };
-                        st.camera = OrbitCamera::for_map(
-                            self.map.scmap.map_width,
-                            self.map.scmap.map_height,
-                            fy,
-                            aspect,
-                        );
-                        cam_changed = true;
-                    }
-                    KA::PanUp => {
-                        st.camera.pan(0.0, 0.06);
-                        cam_changed = true;
-                    }
-                    KA::PanDown => {
-                        st.camera.pan(0.0, -0.06);
-                        cam_changed = true;
-                    }
-                    KA::PanLeft => {
-                        st.camera.pan(-0.06, 0.0);
-                        cam_changed = true;
-                    }
-                    KA::PanRight => {
-                        st.camera.pan(0.06, 0.0);
-                        cam_changed = true;
-                    }
-                    KA::OrbitLeft => {
-                        st.camera.orbit(-0.10, 0.0);
-                        cam_changed = true;
-                    }
-                    KA::OrbitRight => {
-                        st.camera.orbit(0.10, 0.0);
-                        cam_changed = true;
-                    }
-                    KA::AttackMove => {
-                        self.session.trigger_hud_action(HudAction::AttackMove, shift);
-                        ui_changed = true;
-                    }
-                    KA::Stop => {
-                        self.session.trigger_hud_action(HudAction::Stop, shift);
-                        ui_changed = true;
-                    }
-                    KA::BuildFactory => {
-                        self.session.trigger_hud_action(HudAction::BuildFactory, shift);
-                        ui_changed = true;
-                    }
-                    KA::BuildExtractor => {
-                        self.session.trigger_hud_action(HudAction::BuildExtractor, shift);
-                        ui_changed = true;
-                    }
-                    KA::BuildGenerator => {
-                        self.session.trigger_hud_action(HudAction::BuildGenerator, shift);
-                        ui_changed = true;
-                    }
-                    KA::BuildPointDefense => {
-                        self.session.trigger_hud_action(HudAction::BuildPointDefense, shift);
-                        ui_changed = true;
-                    }
-                    KA::BuildRadar => {
-                        self.session.trigger_hud_action(HudAction::BuildRadar, shift);
-                        ui_changed = true;
-                    }
-                    KA::ProduceEngineer => {
-                        self.session.trigger_hud_action(HudAction::ProduceEngineer, shift);
-                        ui_changed = true;
-                    }
-                    KA::ProduceTank => {
-                        self.session.trigger_hud_action(HudAction::ProduceTank, shift);
-                        ui_changed = true;
-                    }
-                    KA::ProduceBot => {
-                        self.session.trigger_hud_action(HudAction::ProduceBot, shift);
-                        ui_changed = true;
-                    }
-                    KA::ProduceArtillery => {
-                        self.session.trigger_hud_action(HudAction::ProduceArtillery, shift);
-                        ui_changed = true;
-                    }
-                    KA::OverchargeNearest => {
-                        self.session.trigger_overcharge_nearest();
-                        ui_changed = true;
-                    }
-                    KA::UnloadMode => {
-                        self.session.trigger_hud_action(HudAction::UnloadTransport, shift);
-                        ui_changed = true;
-                    }
-                    KA::Enhance | KA::EnhanceCycle => {
-                        self.session.trigger_hud_action(HudAction::EnhanceNext, action == KA::EnhanceCycle);
-                        ui_changed = true;
-                    }
-                    KA::ToggleShield => {
-                        self.session.trigger_hud_action(HudAction::ToggleShield, shift);
-                        ui_changed = true;
-                    }
-                    KA::Pause => {
-                        self.session.trigger_hud_action(HudAction::TogglePause, shift);
-                        ui_changed = true;
-                    }
-                    KA::SpeedUp | KA::SpeedDown => {
-                        self.session.change_speed(action == KA::SpeedUp);
-                        ui_changed = true;
-                    }
-                    KA::ToggleAi => {
-                        self.session.trigger_hud_action(HudAction::ToggleAi, false);
-                        ui_changed = true;
-                    }
-                    KA::ToggleFog => {
-                        self.session.trigger_hud_action(HudAction::ToggleFog, false);
-                        ui_changed = true;
-                    }
-                    KA::ToggleProfiler => {
-                        crate::profiler::toggle_overlay();
-                        ui_changed = true;
-                    }
-                    KA::OrderMove
-                    | KA::OrderPatrol
-                    | KA::OrderAssist
-                    | KA::OrderGuard
-                    | KA::OrderRepair
-                    | KA::OrderReclaim
-                    | KA::OrderLoad
-                    | KA::OrderOvercharge
-                    | KA::OrderLaunchMissile => {
-                        let kind = match action {
-                            KA::OrderMove => OK::Move,
-                            KA::OrderPatrol => OK::Patrol,
-                            KA::OrderAssist => OK::Assist,
-                            KA::OrderGuard => OK::Guard,
-                            KA::OrderRepair => OK::Repair,
-                            KA::OrderReclaim => OK::Reclaim,
-                            KA::OrderLoad => OK::Load,
-                            KA::OrderOvercharge => OK::Overcharge,
-                            _ => OK::LaunchMissile,
-                        };
-                        if !self.session.is_replay() {
-                            self.session.trigger_order(kind);
-                        }
-                        ui_changed = true;
-                    }
-                    KA::CardNextTab => {
-                        self.session.cycle_card_tab();
-                        ui_changed = true;
-                    }
-                    KA::HotbuildFactory | KA::HotbuildDefense | KA::HotbuildEconomy | KA::HotbuildIntel => {
-                        use crate::roster::BuildGroup as G;
-                        let g = match action {
-                            KA::HotbuildFactory => G::Factory,
-                            KA::HotbuildDefense => G::Defense,
-                            KA::HotbuildEconomy => G::Economy,
-                            _ => G::Intel,
-                        };
-                        if !self.session.is_replay() {
-                            self.session.hotbuild(g);
-                        }
-                        ui_changed = true;
-                    }
-                    KA::TemplateSave => {
-                        self.session.save_template_from_selection();
-                        ui_changed = true;
-                    }
-                    KA::TemplateCycle => {
-                        if !self.session.is_replay() {
-                            self.session.cycle_template();
-                        }
-                        ui_changed = true;
-                    }
-                    KA::CardSlot(i) => {
-                        self.session.trigger_card_item(i as usize, shift, false);
-                        ui_changed = true;
-                    }
-                    KA::BookmarkSave(i) | KA::BookmarkRecall(i) => {
-                        let save = matches!(action, KA::BookmarkSave(_));
-                        if self.session.apply_bookmark(i as usize, save, &mut st.camera) {
-                            cam_changed = true;
-                        }
-                        ui_changed = true;
-                    }
-                }
-                if cam_changed {
-                    st.resources.update_camera(&st.queue, &st.camera);
-                    st.dirty_dynamic = true;
-                    st.window.request_redraw();
-                }
-                if ui_changed {
-                    st.dirty_dynamic = true;
-                    st.window
-                        .set_title(&self.session.window_title(&self.map.map_name));
-                    st.window.request_redraw();
-                }
+                self.run_key_action(action, shift);
             }
             WindowEvent::RedrawRequested => {
+                // Phase 94: battery frame cap (no-op on mains / cap off).
+                crate::low_end::pace_frame();
                 // Phase 23: OS cursor follows the targeting mode.
-                use winit::window::CursorIcon as CI;
                 use crate::command_card::OrderKind as OK;
+                use winit::window::CursorIcon as CI;
                 let want = match (self.session.current_order_mode(), self.session.build_mode.is_some()) {
                     (Some(OK::Attack | OK::Overcharge | OK::LaunchMissile), _) => CI::Crosshair,
                     (Some(OK::Move | OK::Patrol | OK::Load | OK::Unload), _) => CI::Move,
                     (Some(OK::Assist | OK::Guard | OK::Repair), _) => CI::Copy,
                     (Some(OK::Reclaim), _) => CI::Grab,
                     (None, true) => CI::Cell,
-                    _ => CI::Default,
+                    (Some(_), _) => CI::Default,
+                    // Phase 143: cursor follows the hovered right-click target.
+                    (None, false) => match self.session.hover_context() {
+                        crate::controls::HoverContext::Attack => CI::Crosshair,
+                        crate::controls::HoverContext::Repair | crate::controls::HoverContext::Assist => CI::Copy,
+                        crate::controls::HoverContext::None => CI::Default,
+                    },
                 };
                 if want != st.cursor_icon {
                     st.cursor_icon = want;
                     st.window.set_cursor(want);
                 }
                 st.device.poll(wgpu::Maintain::Poll);
-                st.resources.poll_gpu_timer();
+                let gpu_ms = st.resources.poll_gpu_timer().map(|(s, m)| s + m).unwrap_or(0.0);
                 // Phase 48: mission messages / objective changes → banner, camera requests.
                 if let Some(rt) = self.session.world.mission() {
+                    // Phase 100: `say` lines are transmissions (subtitle box + voice), not banners.
                     let mut banner = None;
-                    if rt.log.len() > self.session.ui.mission_said {
-                        banner = rt.log.last().map(|(_, t)| t.clone());
-                    }
+                    let mut sounds = Vec::new();
                     let states: Vec<crate::mission::ObjectiveState> =
                         rt.mission.objectives.iter().map(|o| rt.objectives[&o.id]).collect();
                     for (i, o) in rt.mission.objectives.iter().enumerate() {
                         if self.session.ui.mission_objectives.get(i).is_some_and(|s| *s != states[i]) {
                             banner = Some(format!("Objective {:?}: {}", states[i], o.text));
+                            sounds.push(match states[i] {
+                                crate::mission::ObjectiveState::Complete => {
+                                    crate::ui_parity::UiSound::ObjectiveComplete
+                                }
+                                crate::mission::ObjectiveState::Failed => crate::ui_parity::UiSound::ObjectiveFailed,
+                                crate::mission::ObjectiveState::Active => crate::ui_parity::UiSound::ObjectiveNew,
+                            });
                         }
                     }
+                    if rt.phase_log.len() > self.session.ui.mission_phases.max(1)
+                        && let Some(p) = rt.phase_log.last().and_then(|(_, p)| rt.mission.phases.get(*p))
+                    {
+                        banner = Some(format!("New phase: {}", p.title));
+                        sounds.push(crate::ui_parity::UiSound::ObjectiveNew);
+                    }
+                    self.session.ui.mission_phases = rt.phase_log.len();
                     let cam = rt.camera;
                     self.session.ui.mission_said = rt.log.len();
                     self.session.ui.mission_objectives = states;
                     if let Some(b) = banner {
                         self.session.status_banner = b;
+                    }
+                    for snd in sounds {
+                        self.session.ui_sound(snd);
                     }
                     if let Some((t, at, zoom)) = cam
                         && self.session.ui.mission_camera != Some(t)
@@ -3887,8 +5332,39 @@ impl ApplicationHandler for PlayApp {
                         if let Some(z) = zoom {
                             st.camera.distance = z as f32;
                         }
+                        st.smooth_cam.sync_from(&st.camera);
                         st.resources.update_camera(&st.queue, &st.camera);
                         st.dirty_dynamic = true;
+                    }
+                }
+                // Phase 99: custom map-script announcements and unsupported-call / disable notices.
+                if let Some(ms) = self.session.world.map_script() {
+                    let anns = ms.announcements();
+                    if anns.len() > self.session.ui.script_announced {
+                        if let Some((_, text)) = anns.last() {
+                            let trimmed = text.trim();
+                            if !trimmed.is_empty() {
+                                self.session.status_banner = trimmed.to_string();
+                            }
+                        }
+                        self.session.ui.script_announced = anns.len();
+                    }
+                    let rep = ms.report();
+                    if let Some(ref reason) = rep.disabled_reason
+                        && !self.session.ui.script_warned_disabled
+                    {
+                        self.session.ui.script_warned_disabled = true;
+                        let msg = format!("Map script disabled: {reason}");
+                        eprintln!("[mapscript] {msg}");
+                        self.session.status_banner = msg;
+                    } else if rep.unsupported_calls.len() > self.session.ui.script_warned_unsup {
+                        self.session.ui.script_warned_unsup = rep.unsupported_calls.len();
+                        let names: Vec<&str> = rep.unsupported_calls.keys().take(4).map(String::as_str).collect();
+                        eprintln!(
+                            "[mapscript] {} unsupported script call(s): {}",
+                            rep.unsupported_calls.len(),
+                            names.join(", ")
+                        );
                     }
                 }
                 // Phase 34: hide reclaimed trees / rocks (also restores them after a seek back).
@@ -3899,10 +5375,17 @@ impl ApplicationHandler for PlayApp {
                     st.props_hidden = gone.len();
                     st.props_filtered_at = Instant::now();
                 }
-                if crate::profiler::overlay_visible() {
+                if crate::profiler::overlay_visible() || self.session.latency_probe.enabled() {
                     st.dirty_dynamic = true;
                 }
+                // Phase 60: re-project cursor every frame while placing so the ghost stays
+                // locked to the pointer even across camera moves or window resizes.
+                if self.session.build_mode.is_some() && sync_hover_world(&mut self.session, st, &self.map.scmap) {
+                    st.dirty_dynamic = true;
+                }
+                let mut prep_ms = 0.0;
                 if st.dirty_dynamic {
+                    let t_prep = Instant::now();
                     upload_frame_resources(
                         &st.device,
                         &mut st.resources,
@@ -3914,6 +5397,8 @@ impl ApplicationHandler for PlayApp {
                         st.config.width,
                         st.config.height,
                     );
+                    prep_ms = t_prep.elapsed().as_secs_f64() * 1000.0;
+                    st.cached_hud = None;
                     st.dirty_dynamic = false;
                 }
                 let frame = match st.surface.get_current_texture() {
@@ -3924,24 +5409,27 @@ impl ApplicationHandler for PlayApp {
                     }
                     Err(_) => return,
                 };
-                let resolve_view = frame
-                    .texture
-                    .create_view(&wgpu::TextureViewDescriptor::default());
-                let mut encoder =
-                    st.device
-                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                            label: Some("play_win_encoder"),
-                        });
+                let resolve_view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
+                let mut encoder = st
+                    .device
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("play_win_encoder") });
+                let t_encode = Instant::now();
                 {
                     let _p = crate::profiler::scope("render.encode_submit");
                     st.resources.encode_draw(&mut encoder, &resolve_view, st.clear_color);
                     st.queue.submit(Some(encoder.finish()));
                     st.resources.gpu_timer_after_submit();
                 }
+                // Phase 94: dynamic resolution / effect budgets follow the frame time.
+                let cpu_ms = prep_ms + t_encode.elapsed().as_secs_f64() * 1000.0;
+                let gpu_frame_ms = st.resources.last_gpu_frame_ms().max(gpu_ms);
+                st.resources.low_end_frame(&st.device, cpu_ms, gpu_frame_ms);
                 {
                     let _p = crate::profiler::scope("render.present");
                     frame.present();
                 }
+                st.frame_index = st.frame_index.wrapping_add(1);
+                self.session.latency_probe.on_frame_presented(st.frame_index, prep_ms, gpu_ms);
                 crate::profiler::end_frame(None);
                 if crate::profiler::overlay_visible() {
                     st.window.request_redraw();
@@ -3957,7 +5445,17 @@ mod tests {
 
     #[test]
     fn reclaimed_props_are_filtered_out_of_their_batches() {
-        let inst = |x: f32, z: f32| crate::viewer::GpuUnitInstance::from_basis([x, 0.0, z], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0; 3], [1.0; 4], [0.0; 4]);
+        let inst = |x: f32, z: f32| {
+            crate::viewer::GpuUnitInstance::from_basis(
+                [x, 0.0, z],
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 1.0],
+                [1.0; 3],
+                [1.0; 4],
+                [0.0; 4],
+            )
+        };
         let batch = crate::scene::PropMeshBatch {
             label: "t".into(),
             vertices: vec![],
@@ -3967,8 +5465,10 @@ mod tests {
             instances: vec![inst(10.5, 20.25), inst(30.0, 40.0)],
             bounds_min: [0.0; 3],
             bounds_max: [1.0; 3],
+            ..Default::default()
         };
-        let out = super::filter_reclaimed_props(&[batch.clone()], &[(10.5f32.to_bits(), 20.25f32.to_bits())]);
+        let out =
+            super::filter_reclaimed_props(std::slice::from_ref(&batch), &[(10.5f32.to_bits(), 20.25f32.to_bits())]);
         assert_eq!(out[0].instances.len(), 1);
         assert_eq!(out[0].instances[0].row0[3], 30.0);
         assert_eq!(super::filter_reclaimed_props(&[batch], &[])[0].instances.len(), 2);
@@ -3976,6 +5476,7 @@ mod tests {
 
     use super::*;
     use crate::scmap::{ScMap, WaterInfo};
+    use crate::skirmish::UnitOrder;
     use crate::skirmish::tests::test_world;
 
     fn test_scmap() -> ScMap {
@@ -3994,14 +5495,17 @@ mod tests {
             sky_cubemap_path: String::new(),
             cubemaps: vec![],
             lighting: crate::scmap::ScMapLighting::default(),
-            water: WaterInfo {
-                has_water: true,
-                elevation: 10.0,
-                elevation_deep: 8.0,
-                elevation_abyss: 2.0,
-            },
-            unknown1: 0, unknown2: 0, unknown3: 0, unknown4: 0, post_heightmap_byte: 0,
-            shader_raw: Vec::new(), background_raw: Vec::new(), sky_raw: Vec::new(), cubemaps_raw: Vec::new(), tail_bytes: Vec::new(),
+            water: WaterInfo { has_water: true, elevation: 10.0, elevation_deep: 8.0, elevation_abyss: 2.0 },
+            unknown1: 0,
+            unknown2: 0,
+            unknown3: 0,
+            unknown4: 0,
+            post_heightmap_byte: 0,
+            shader_raw: Vec::new(),
+            background_raw: Vec::new(),
+            sky_raw: Vec::new(),
+            cubemaps_raw: Vec::new(),
+            tail_bytes: Vec::new(),
             terrain_textures: None,
         }
     }
@@ -4045,10 +5549,7 @@ mod tests {
 
         sess.issue_right_click(p1, false, 3 * SCALE);
         sess.step_sim();
-        assert_eq!(
-            sess.world.unit(acu0).unwrap().orders.front(),
-            Some(&UnitOrder::Attack(acu1))
-        );
+        assert_eq!(sess.world.unit(acu0).unwrap().orders.front(), Some(&UnitOrder::Attack(acu1)));
 
         sess.trigger_stop();
         sess.step_sim();
@@ -4081,10 +5582,763 @@ mod tests {
         sess.step_sim();
 
         let cam = initial_army_camera(&sess.world, &scmap, 0, 1.6);
-        let (batches, v, i) = build_skirmish_render_frame(&sess, &scmap, &cache, &cam);
+        let (batches, dyn_mesh) = build_skirmish_render_frame(&sess, &scmap, &cache, &cam);
+        let (v, i) = dyn_mesh.flatten();
         assert!(!batches.is_empty());
         assert!(!v.is_empty() && !i.is_empty());
         assert!(v.iter().all(|vx| vx.position.iter().all(|c| c.is_finite())));
         assert!(i.iter().all(|&ix| (ix as usize) < v.len()));
+    }
+
+    #[test]
+    fn build_ghost_box_follows_cursor_every_frame_and_marks_blocked_cells() {
+        let mex_pos = (100 * SCALE + SCALE / 2, 100 * SCALE + SCALE / 2);
+        let mut cat = crate::skirmish::tests::test_catalog();
+        let mut ms = cat.get("RP").unwrap().clone();
+        ms.id = "RMS".into();
+        ms.role = Role::MassStorage;
+        ms.energy_per_tick = 0;
+        ms.storage_mass = 500 * SCALE;
+        ms.ext.adjacency = Some("T1MassStorageAdjacencyBuffs".into());
+        cat.types.insert("RMS".into(), ms);
+        cat.factions[0].mass_storage = "RMS".into();
+        let mut w = Skirmish::new(
+            cat,
+            crate::pathfinding::PathGrid::new(64, 64, 4 * SCALE),
+            (256 * SCALE, 256 * SCALE),
+            vec![mex_pos],
+            &[
+                crate::skirmish::ArmySetup { name: "A".into(), faction: 0, start: (94 * SCALE, 100 * SCALE), team: 0 },
+                crate::skirmish::ArmySetup { name: "B".into(), faction: 1, start: (220 * SCALE, 220 * SCALE), team: 1 },
+            ],
+            104,
+        )
+        .unwrap();
+        w.spawn_unit(0, "RM", mex_pos).unwrap();
+        // A radar exchanges no adjacency bonus with a mass storage (no Phase 145 flush snap).
+        w.spawn_unit(0, "RRAD", (100 * SCALE + SCALE / 2, 120 * SCALE + SCALE / 2)).unwrap();
+        w.step();
+
+        let scmap = test_scmap();
+        let mut sess = PlaySession::new(w, 0, false, 1);
+        let ghost = |sess: &PlaySession| {
+            let (mut v, mut i) = (Vec::new(), Vec::new());
+            append_build_placement_ghost(sess, &scmap, &mut v, &mut i, 1.0);
+            assert!(i.iter().all(|&ix| (ix as usize) < v.len()));
+            v
+        };
+
+        // No build mode / no cursor → no ghost.
+        sess.hover_world = Some([110.0, 20.0, 110.0]);
+        assert!(ghost(&sess).is_empty());
+
+        // 2×2 Mass Storage: the box snaps to the 1 m grid under each cursor position.
+        sess.build_mode = Some("RMS".into());
+        for (raw_x, raw_z, exp_x, exp_z) in [
+            (110.2f32, 110.8f32, 110.5f32, 110.5f32),
+            (114.9, 112.1, 114.5, 112.5),
+            (102.6, 100.4, 102.5, 100.5), // flush east of the mex
+        ] {
+            sess.hover_world = Some([raw_x, 20.0, raw_z]);
+            let g = ghost(&sess);
+            assert!(!g.is_empty(), "ghost emitted for ({raw_x}, {raw_z})");
+            let (mut x0, mut x1, mut z0, mut z1) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+            for vx in &g {
+                x0 = x0.min(vx.position[0]);
+                x1 = x1.max(vx.position[0]);
+                z0 = z0.min(vx.position[2]);
+                z1 = z1.max(vx.position[2]);
+            }
+            let (cx, cz) = (0.5 * (x0 + x1), 0.5 * (z0 + z1));
+            assert!(
+                (cx - exp_x).abs() < 0.2 && (cz - exp_z).abs() < 0.2,
+                "ghost snapped to ({cx:.2}, {cz:.2}), expected ({exp_x}, {exp_z})"
+            );
+            assert!((x1 - x0 - 2.0).abs() < 0.5 && (z1 - z0 - 2.0).abs() < 0.5, "2×2 box, not a ring");
+            assert!(g.iter().all(|vx| vx.color[1] > vx.color[0]), "open / flush site is all green");
+        }
+
+        // Phase 145: half-overlapping the mex (a bonus partner) pushes the ghost out flush, green.
+        sess.hover_world = Some([101.6, 20.0, 100.5]);
+        let flush = ghost(&sess);
+        let cx = flush.iter().map(|vx| vx.position[0]).fold(f32::MIN, f32::max);
+        assert!((cx - 103.5).abs() < 0.3, "pushed flush east of the mex (box 101.5..103.5), max x {cx}");
+        assert!(flush.iter().all(|vx| vx.color[1] > vx.color[0]), "flush site is all green");
+
+        // Half-overlapping the radar (no bonus with storage): the overlapping column is red,
+        // the other green.
+        sess.hover_world = Some([101.6, 20.0, 120.5]);
+        let part = ghost(&sess);
+        assert!(part.iter().any(|vx| vx.color[0] > 0.8 && vx.color[1] < 0.4), "red cells");
+        assert!(part.iter().any(|vx| vx.color[1] > 0.8 && vx.color[0] < 0.4), "green cells");
+
+        // Hovering the mex itself previews its 4 free neighbour slots.
+        sess.hover_world = Some([100.5, 20.0, 100.5]);
+        let ring = ghost(&sess);
+        assert!(ring.len() > part.len() * 3, "4 ring slot boxes ({} vs single {})", ring.len(), part.len());
+    }
+
+    #[test]
+    fn persistent_build_ghost_draws_the_structure_box_outline() {
+        let w = Skirmish::new(
+            crate::skirmish::tests::test_catalog(),
+            crate::pathfinding::PathGrid::new(64, 64, 4 * SCALE),
+            (256 * SCALE, 256 * SCALE),
+            vec![],
+            &[
+                crate::skirmish::ArmySetup { name: "A".into(), faction: 0, start: (60 * SCALE, 60 * SCALE), team: 0 },
+                crate::skirmish::ArmySetup { name: "B".into(), faction: 1, start: (220 * SCALE, 220 * SCALE), team: 1 },
+            ],
+            105,
+        )
+        .unwrap();
+        let acu = w.commander_of(0).unwrap().id;
+        let site = (90 * SCALE, 70 * SCALE);
+        let half = w.catalog().get("RP").unwrap().box_half();
+        let scmap = test_scmap();
+        let mut sess = PlaySession::new(w, 0, false, 1);
+        let cmd = Command::Build { builder: acu, unit_type: "RP".into(), x: site.0, y: site.1, queue: false };
+        // Recorded "in the future" so the click marker is not animating: only the ghost draws.
+        sess.pending.record_command(&sess.world, 0, &cmd, 1.0e6);
+        assert_eq!(sess.pending.persistent_build_ghosts(&sess.world, 0).len(), 1);
+
+        let (mut v, mut i) = (Vec::new(), Vec::new());
+        crate::pending_orders::append_pending_overlays(&sess, &scmap, &mut v, &mut i, 1.0);
+        assert!(!v.is_empty() && i.iter().all(|&ix| (ix as usize) < v.len()));
+        let s = SCALE as f32;
+        let (x0, x1) = ((site.0 - half.0) as f32 / s, (site.0 + half.0) as f32 / s);
+        let (z0, z1) = ((site.1 - half.1) as f32 / s, (site.1 + half.1) as f32 / s);
+        // A box outline reaches all four corners of the structure box (a ring would not).
+        for (cx, cz) in [(x0, z0), (x0, z1), (x1, z0), (x1, z1)] {
+            assert!(
+                v.iter().any(|p| (p.position[0] - cx).abs() < 0.16 && (p.position[2] - cz).abs() < 0.16),
+                "no outline vertex at box corner ({cx}, {cz})"
+            );
+        }
+        // ...and never leaves it. The builder link only runs west (toward the ACU), so the
+        // east half must stay inside the box plus the line width.
+        let cx = site.0 as f32 / s;
+        for p in v.iter().filter(|p| p.position[0] > cx) {
+            assert!(
+                p.position[0] <= x1 + 0.3 && p.position[2] >= z0 - 0.3 && p.position[2] <= z1 + 0.3,
+                "vertex ({}, {}) outside the {x0}..{x1} x {z0}..{z1} box",
+                p.position[0],
+                p.position[2]
+            );
+        }
+    }
+
+    fn sloped_scmap() -> ScMap {
+        let mut hm = vec![2000u16; 17 * 17];
+        for z in 0..17usize {
+            for x in 0..17usize {
+                hm[z * 17 + x] = 1500 + (x as u16) * 200;
+            }
+        }
+        ScMap { heightmap: hm, ..test_scmap() }
+    }
+
+    fn unit_instance_for(session: &PlaySession, batches: &UnitDrawList, id: UnitId) -> GpuUnitInstance {
+        let idx = session.world.units().position(|u| u.id == id).unwrap_or_else(|| panic!("unit {id} not alive"));
+        batches.records[idx].inst
+    }
+
+    #[test]
+    fn smooth_movement_60fps_and_144fps_uniform_displacement() {
+        let scmap = sloped_scmap();
+        for fps in [60u32, 144u32] {
+            let mut w = Skirmish::new(
+                crate::skirmish::tests::test_catalog(),
+                crate::pathfinding::PathGrid::new(64, 64, 4 * SCALE),
+                (256 * SCALE, 256 * SCALE),
+                vec![],
+                &[
+                    crate::skirmish::ArmySetup {
+                        name: "A".into(),
+                        faction: 0,
+                        start: (20 * SCALE, 20 * SCALE),
+                        team: 0,
+                    },
+                    crate::skirmish::ArmySetup {
+                        name: "B".into(),
+                        faction: 1,
+                        start: (230 * SCALE, 230 * SCALE),
+                        team: 1,
+                    },
+                ],
+                77,
+            )
+            .unwrap();
+            let tank = w.spawn_unit(0, "RT", (40 * SCALE, 128 * SCALE)).unwrap();
+            w.issue(0, Command::Move { units: vec![tank], x: 220 * SCALE, y: 128 * SCALE, queue: false });
+            let mut sess = PlaySession::new(w, 0, false, 1);
+            let meshes = UnitMeshCache::load(None, sess.world.catalog());
+            let mut cam = OrbitCamera::for_map(256.0, 256.0, 25.0, 16.0 / 9.0);
+            cam.target = [110.0, 25.0, 128.0];
+            cam.distance = 120.0;
+
+            // Warm up to steady cruise speed so per-tick sim speed is constant.
+            for _ in 0..10 {
+                sess.interp.borrow_mut().capture_before_step(&sess.world);
+                sess.world.step();
+                let _ = build_skirmish_render_frame(&sess, &scmap, &meshes, &cam);
+            }
+            let u0 = sess.world.unit(tank).unwrap();
+            assert_eq!(u0.cur_speed, u0.speed, "tank should be at cruise speed");
+
+            let dt = 1.0 / fps as f64;
+            let frames = (fps * 3) as usize;
+            let mut clock = crate::interp::SimClock::new();
+            let mut rendered_xs = Vec::with_capacity(frames);
+            let mut raw_xs = Vec::with_capacity(frames);
+            let mut anim_times = Vec::with_capacity(frames);
+            let mut max_terrain_err = 0.0f32;
+
+            for _ in 0..frames {
+                clock.advance(dt, 1, true, sess.world.tick(), |_, is_last| {
+                    if is_last {
+                        sess.interp.borrow_mut().capture_before_step(&sess.world);
+                    }
+                    sess.world.step();
+                    sess.world.tick()
+                });
+                sess.interp.borrow_mut().set_alpha(clock.alpha());
+                let (batches, _) = build_skirmish_render_frame(&sess, &scmap, &meshes, &cam);
+                let inst = unit_instance_for(&sess, &batches, tank);
+                let (wx, wy, wz) = (inst.row0[3], inst.row1[3], inst.row2[3]);
+                let expected_y = sample_terrain_y(&scmap, wx, wz);
+                max_terrain_err = max_terrain_err.max((wy - expected_y).abs());
+                rendered_xs.push(wx);
+                raw_xs.push(sess.world.unit(tank).unwrap().pos.x as f32 / SCALE as f32);
+                anim_times.push(meshes.living.frame_time());
+            }
+
+            let stats = |xs: &[f32]| {
+                let dxs: Vec<f32> = xs.windows(2).map(|p| p[1] - p[0]).collect();
+                let n = dxs.len() as f32;
+                let mean = dxs.iter().sum::<f32>() / n;
+                let var = dxs.iter().map(|&d| (d - mean) * (d - mean)).sum::<f32>() / n;
+                let cv = var.sqrt() / mean.max(1e-6);
+                let max_d = dxs.iter().copied().fold(0.0f32, f32::max);
+                let zero_pct = dxs.iter().filter(|&&d| d.abs() < 1e-5).count() as f32 * 100.0 / n;
+                (mean, cv, max_d / mean.max(1e-6), zero_pct)
+            };
+
+            let (r_mean, r_cv, r_max_ratio, r_zero_pct) = stats(&rendered_xs);
+            let (_b_mean, b_cv, b_max_ratio, b_zero_pct) = stats(&raw_xs);
+            println!(
+                "smoothness @{fps}fps (3s, {frames} frames): BEFORE zero_frames={b_zero_pct:.1}% max/mean={b_max_ratio:.2}x cv={b_cv:.3} | AFTER zero_frames={r_zero_pct:.1}% max/mean={r_max_ratio:.2}x cv={r_cv:.4} mean_dx={r_mean:.4}m terrain_err={max_terrain_err:.6}m"
+            );
+            assert_eq!(r_zero_pct, 0.0, "@{fps}fps: every frame must move smoothly");
+            assert!(r_cv < 0.02, "@{fps}fps: expected CV < 0.02, got {r_cv:.4}");
+            assert!(r_max_ratio < 1.05, "@{fps}fps: expected max/mean < 1.05, got {r_max_ratio:.3}");
+            assert!(max_terrain_err < 1e-4, "@{fps}fps: unit floated/sank on slope by {max_terrain_err}m");
+            assert!(b_zero_pct > 80.0, "@{fps}fps: raw baseline must show 10 Hz stepping");
+
+            // Animation clock advances uniformly each frame and freezes cleanly when paused.
+            let t_dts: Vec<f32> = anim_times.windows(2).map(|p| p[1] - p[0]).collect();
+            for &tdt in &t_dts {
+                assert!((tdt - dt as f32).abs() < 1e-3, "@{fps}fps: anim clock dt={tdt} vs {dt}");
+            }
+            let paused_t = meshes.living.frame_time();
+            clock.advance(dt, 1, false, sess.world.tick(), |t, _| t + 1);
+            sess.interp.borrow_mut().set_alpha(clock.alpha());
+            let _ = build_skirmish_render_frame(&sess, &scmap, &meshes, &cam);
+            assert_eq!(meshes.living.frame_time(), paused_t, "animation clock must freeze when paused");
+        }
+    }
+
+    #[test]
+    fn attached_elements_stay_locked_on_moving_unit_mid_tick() {
+        let scmap = sloped_scmap();
+        let mut cat = crate::skirmish::tests::test_catalog();
+        if let Some(rt) = cat.types.get_mut("RT") {
+            rt.shield_max_hp = 500;
+            rt.shield_radius = 6 * SCALE;
+            rt.vision_radius = 18 * SCALE;
+        }
+        let mut w = Skirmish::new(
+            cat,
+            crate::pathfinding::PathGrid::new(64, 64, 4 * SCALE),
+            (256 * SCALE, 256 * SCALE),
+            vec![],
+            &[
+                crate::skirmish::ArmySetup { name: "A".into(), faction: 0, start: (20 * SCALE, 20 * SCALE), team: 0 },
+                crate::skirmish::ArmySetup { name: "B".into(), faction: 1, start: (230 * SCALE, 230 * SCALE), team: 1 },
+            ],
+            88,
+        )
+        .unwrap();
+        let tank = w.spawn_unit(0, "RT", (50 * SCALE, 120 * SCALE)).unwrap();
+        w.issue(0, Command::Move { units: vec![tank], x: 210 * SCALE, y: 120 * SCALE, queue: false });
+        let mut sess = PlaySession::new(w, 0, false, 1);
+        sess.selected = vec![tank];
+        let meshes = UnitMeshCache::load(None, sess.world.catalog());
+        let mut cam = OrbitCamera::for_map(256.0, 256.0, 25.0, 16.0 / 9.0);
+        cam.target = [70.0, 25.0, 120.0];
+        cam.distance = 80.0;
+
+        let mut prev_sim_x = 0.0f32;
+        for _ in 0..8 {
+            prev_sim_x = sess.world.unit(tank).unwrap().pos.x as f32 / SCALE as f32;
+            sess.interp.borrow_mut().capture_before_step(&sess.world);
+            sess.world.step();
+            let _ = build_skirmish_render_frame(&sess, &scmap, &meshes, &cam);
+        }
+        let curr_sim_x = sess.world.unit(tank).unwrap().pos.x as f32 / SCALE as f32;
+        assert!(curr_sim_x - prev_sim_x > 0.25, "tank must move significantly per tick");
+        let mid_x = 0.5 * (prev_sim_x + curr_sim_x);
+        let z_expected = 120.0f32;
+
+        // Render exact mid-tick (alpha = 0.5).
+        sess.interp.borrow_mut().set_alpha(0.5);
+        let (batches, dyn_mesh) = build_skirmish_render_frame(&sess, &scmap, &meshes, &cam);
+
+        // 1. Unit mesh instance sits at exact interpolated midpoint + sloped terrain height.
+        let inst = unit_instance_for(&sess, &batches, tank);
+        let expected_y = sample_terrain_y(&scmap, mid_x, z_expected);
+        assert!((inst.row0[3] - mid_x).abs() < 1e-3, "mesh x={} vs mid={mid_x}", inst.row0[3]);
+        assert!((inst.row1[3] - expected_y).abs() < 1e-3, "mesh y={} vs slope={expected_y}", inst.row1[3]);
+        assert!((inst.row2[3] - z_expected).abs() < 1e-3, "mesh z={}", inst.row2[3]);
+
+        // 2. Shield dome sits at exact interpolated midpoint.
+        let shields = meshes.living.debug_shield_centers();
+        assert!(
+            shields.iter().any(|s| (s[0] - mid_x).abs() < 1e-3 && (s[2] - z_expected).abs() < 1e-3),
+            "shield center must match interpolated unit midpoint {mid_x}, got {shields:?}"
+        );
+
+        // 3. Selection ring & health bar vertices (in unit dyn_mesh segments) center on mid_x.
+        //    Selection ring is bright green (color[1] > 0.9, color[0] < 0.4) at y ≈ expected_y + 0.18.
+        let unit_verts: Vec<&GpuVertex> = dyn_mesh
+            .segs
+            .iter()
+            .skip(1)
+            .take(dyn_mesh.segs.len().saturating_sub(2))
+            .flat_map(|(v, _)| v.iter())
+            .collect();
+        let sel_xs: Vec<f32> = unit_verts
+            .iter()
+            .filter(|v| v.color[1] > 0.9 && v.color[0] < 0.4 && (v.position[1] - (expected_y + 0.18)).abs() < 0.05)
+            .map(|v| v.position[0])
+            .collect();
+        assert!(!sel_xs.is_empty(), "selection ring vertices must exist");
+        let sel_cx = 0.5
+            * (sel_xs.iter().copied().fold(f32::INFINITY, f32::min)
+                + sel_xs.iter().copied().fold(f32::NEG_INFINITY, f32::max));
+        assert!((sel_cx - mid_x).abs() < 1e-2, "selection ring center {sel_cx} drifted from {mid_x}");
+
+        // Phase 149: the bar sits at the unit's base (+0.22 m), not floating
+        // a radius above it as the pre-149 code (and this filter) assumed.
+        let hp_xs: Vec<f32> = unit_verts
+            .iter()
+            .filter(|v| {
+                v.position[1] > expected_y + 0.20
+                    && v.position[1] < expected_y + 1.2
+                    && (v.position[2] - z_expected).abs() < 1.0
+            })
+            .map(|v| v.position[0])
+            .collect();
+        assert!(!hp_xs.is_empty(), "health bar vertices must exist");
+        let hp_cx = 0.5
+            * (hp_xs.iter().copied().fold(f32::INFINITY, f32::min)
+                + hp_xs.iter().copied().fold(f32::NEG_INFINITY, f32::max));
+        assert!((hp_cx - mid_x).abs() < 1e-2, "health bar center {hp_cx} drifted from {mid_x}");
+
+        // 4. Range/vision/shield rings (`controls::append_ui_overlays`) center on mid_x.
+        let (mut rv, mut ri) = (Vec::new(), Vec::new());
+        crate::controls::append_ui_overlays(&sess, &scmap, &mut rv, &mut ri, 1.0);
+        let range_xs: Vec<f32> =
+            rv.iter().filter(|v| v.color[0] > 0.9 && v.color[1] < 0.4).map(|v| v.position[0]).collect();
+        assert!(!range_xs.is_empty(), "weapon range ring must exist");
+        let range_cx = 0.5
+            * (range_xs.iter().copied().fold(f32::INFINITY, f32::min)
+                + range_xs.iter().copied().fold(f32::NEG_INFINITY, f32::max));
+        assert!((range_cx - mid_x).abs() < 1e-2, "range ring center {range_cx} drifted from {mid_x}");
+
+        // 5. Order line (`pending_orders::append_pending_overlays`) starts at mid_x (not raw curr_sim_x).
+        let (mut pv, mut pi) = (Vec::new(), Vec::new());
+        crate::pending_orders::append_pending_overlays(&sess, &scmap, &mut pv, &mut pi, 1.0);
+        let min_ox = pv.iter().map(|v| v.position[0]).fold(f32::INFINITY, f32::min);
+        assert!((min_ox - mid_x).abs() < 0.05, "order line start {min_ox} must match mid_x {mid_x} (raw={curr_sim_x})");
+
+        // 6. Phase 141: the strategic icon (procedural without an install) is anchored at the
+        // exact interpolated midpoint too.
+        let mut far_cam = cam.clone();
+        far_cam.distance = 620.0;
+        let _ = build_skirmish_render_frame(&sess, &scmap, &meshes, &far_cam);
+        let icons = meshes.living.queued_icons();
+        let near_tank: Vec<f32> = icons
+            .iter()
+            .filter(|(p, ..)| (p[0] - mid_x).abs() < 8.0 && (p[2] - z_expected).abs() < 8.0)
+            .map(|(p, ..)| p[0])
+            .collect();
+        assert!(!near_tank.is_empty(), "strategic icon must exist");
+        let icon_cx = near_tank[0];
+        assert!((icon_cx - mid_x).abs() < 1e-2, "strategic icon center {icon_cx} drifted from {mid_x}");
+    }
+
+    /// Phase 140 on top of Phase 141: in a mirror match (both armies one faction, the case that
+    /// showed one colour twice) the strategic icons, the minimap dots and the score / observer
+    /// rows all use the per-army colours of `army_palette`, and those differ.
+    #[test]
+    fn mirror_match_icons_minimap_and_scoreboard_use_distinct_army_colours() {
+        let scmap = test_scmap();
+        let mut cat = crate::skirmish::tests::test_catalog();
+        cat.factions[0].key = "uef".into();
+        let mut w = Skirmish::new(
+            cat,
+            crate::pathfinding::PathGrid::new(64, 64, 4 * SCALE),
+            (256 * SCALE, 256 * SCALE),
+            vec![],
+            &[
+                crate::skirmish::ArmySetup { name: "A".into(), faction: 0, start: (40 * SCALE, 40 * SCALE), team: 0 },
+                crate::skirmish::ArmySetup { name: "B".into(), faction: 0, start: (220 * SCALE, 220 * SCALE), team: 1 },
+            ],
+            7,
+        )
+        .unwrap();
+        let a = w.spawn_unit(0, "RT", (100 * SCALE, 100 * SCALE)).unwrap();
+        let b = w.spawn_unit(1, "RT", (140 * SCALE, 100 * SCALE)).unwrap();
+        let mut sess = PlaySession::new(w, 0, true, 1);
+        sess.fog_of_war = false;
+        let pal = army_palette(&sess.world);
+        let d = crate::colorblind::distance(pal[0], pal[1], crate::colorblind::Cvd::Normal);
+        assert!(d >= crate::readability::MIN_ARMY_DE, "mirror match armies only dE00 {d:.1} apart");
+
+        // Strategic icons (Phase 141, procedural without an install), zoomed out.
+        let meshes = UnitMeshCache::load(None, sess.world.catalog());
+        let mut cam = OrbitCamera::for_map(256.0, 256.0, 25.0, 16.0 / 9.0);
+        cam.target = [120.0, 25.0, 100.0];
+        cam.distance = 400.0;
+        let _ = build_skirmish_render_frame(&sess, &scmap, &meshes, &cam);
+        let icons = meshes.living.queued_icons();
+        let icon_rgb = |id: UnitId| {
+            let u = sess.world.unit(id).unwrap();
+            let x = u.pos.x as f32 / SCALE as f32;
+            icons.iter().find(|(p, ..)| (p[0] - x).abs() < 1.0).map(|(_, _, c, _)| [c[0], c[1], c[2]]).expect("icon")
+        };
+        assert_eq!(icon_rgb(a), pal[0]);
+        assert_eq!(icon_rgb(b), pal[1]);
+
+        // Minimap dots.
+        let (mut v, mut i) = (Vec::new(), Vec::new());
+        crate::hud::build_minimap_units(
+            &sess,
+            [0.0, 0.0, 200.0, 200.0],
+            (256.0, 256.0),
+            1.0,
+            &mut v,
+            &mut i,
+            1920.0,
+            1080.0,
+        );
+        for c in [pal[0], pal[1]] {
+            assert!(v.iter().any(|x| x.color == [c[0], c[1], c[2], 1.0]), "minimap dot in {c:?}");
+        }
+
+        // Score / observer rows.
+        let rows = crate::hud::observer_rows(&sess.world);
+        assert_eq!((rows[0].rgb, rows[1].rgb), (pal[0], pal[1]));
+        assert_eq!(army_rgb(&sess.world, 0), pal[0]);
+        assert_eq!(army_rgb(&sess.world, 1), pal[1]);
+    }
+
+    #[test]
+    fn heading_blends_smoothly_without_order_snap_and_holds_on_arrival() {
+        let scmap = test_scmap();
+        let mut w = Skirmish::new(
+            crate::skirmish::tests::test_catalog(),
+            crate::pathfinding::PathGrid::new(64, 64, 4 * SCALE),
+            (256 * SCALE, 256 * SCALE),
+            vec![],
+            &[
+                crate::skirmish::ArmySetup { name: "A".into(), faction: 0, start: (20 * SCALE, 20 * SCALE), team: 0 },
+                crate::skirmish::ArmySetup { name: "B".into(), faction: 1, start: (230 * SCALE, 230 * SCALE), team: 1 },
+            ],
+            91,
+        )
+        .unwrap();
+        let tank = w.spawn_unit(0, "RT", (60 * SCALE, 120 * SCALE)).unwrap();
+        w.issue(0, Command::Move { units: vec![tank], x: 75 * SCALE, y: 120 * SCALE, queue: false });
+        let mut sess = PlaySession::new(w, 0, false, 1);
+        let meshes = UnitMeshCache::load(None, sess.world.catalog());
+        let cam = OrbitCamera::for_map(256.0, 256.0, 20.0, 16.0 / 9.0);
+
+        // Drive east until arriving at (75, 120).
+        for _ in 0..80 {
+            sess.interp.borrow_mut().capture_before_step(&sess.world);
+            sess.world.step();
+            let _ = build_skirmish_render_frame(&sess, &scmap, &meshes, &cam);
+            if sess.world.unit(tank).unwrap().orders.is_empty() {
+                break;
+            }
+        }
+        assert!(sess.world.unit(tank).unwrap().orders.is_empty(), "tank should have arrived");
+        let (batches, _) = build_skirmish_render_frame(&sess, &scmap, &meshes, &cam);
+        let inst = unit_instance_for(&sess, &batches, tank);
+        let yaw_arrived = inst.row0[2].atan2(inst.row2[2]);
+        assert!(
+            (yaw_arrived - std::f32::consts::FRAC_PI_2).abs() < 0.15,
+            "tank must hold east arrival heading (+pi/2), not snap to 0; got {yaw_arrived}"
+        );
+
+        // Now issue a sharp 180-degree reversal west; on the next tick, yaw must turn smoothly
+        // via sim heading (NOT immediately snap to -pi/2).
+        sess.world.issue(0, Command::Move { units: vec![tank], x: 30 * SCALE, y: 120 * SCALE, queue: false });
+        sess.interp.borrow_mut().capture_before_step(&sess.world);
+        sess.world.step();
+        sess.interp.borrow_mut().set_alpha(0.5);
+        let (batches2, _) = build_skirmish_render_frame(&sess, &scmap, &meshes, &cam);
+        let yaw_mid =
+            unit_instance_for(&sess, &batches2, tank).row0[2].atan2(unit_instance_for(&sess, &batches2, tank).row2[2]);
+        let delta_from_east = crate::interp::shortest_angle_delta(yaw_arrived, yaw_mid).abs();
+        assert!(
+            delta_from_east > 0.01 && delta_from_east < 1.0,
+            "tank should pivot gradually rather than snapping 180 deg to the order; delta={delta_from_east}"
+        );
+    }
+
+    #[test]
+    fn projectile_and_transport_cargo_interpolate_smoothly_mid_tick() {
+        let scmap = test_scmap();
+        let mut cat = crate::skirmish::tests::test_catalog();
+        // Give RT a slow artillery-like projectile so it stays airborne for multiple ticks.
+        if let Some(rt) = cat.types.get_mut("RT") {
+            for w in &mut rt.weapons {
+                w.muzzle_velocity = 10 * SCALE;
+                w.range = 60 * SCALE;
+                w.beam = false;
+            }
+        }
+        // Add a simple air transport to the synthetic catalog.
+        let mut tr_type = cat.types.get("RT").unwrap().clone();
+        tr_type.id = "TR".into();
+        tr_type.domain = crate::flowfield::NavDomain::Air;
+        tr_type.elevation = 12 * SCALE;
+        tr_type.speed_per_tick = 2 * SCALE;
+        tr_type.ext.transport = Some(crate::skirmish::TransportSpec {
+            small: 4,
+            medium: 2,
+            large: 1,
+            class2_size: 2,
+            class3_size: 4,
+            carries_commander: false,
+        });
+        cat.types.insert("TR".into(), tr_type);
+
+        let mut w = Skirmish::new(
+            cat,
+            crate::pathfinding::PathGrid::new(64, 64, 4 * SCALE),
+            (256 * SCALE, 256 * SCALE),
+            vec![],
+            &[
+                crate::skirmish::ArmySetup { name: "A".into(), faction: 0, start: (20 * SCALE, 20 * SCALE), team: 0 },
+                crate::skirmish::ArmySetup { name: "B".into(), faction: 1, start: (230 * SCALE, 230 * SCALE), team: 1 },
+            ],
+            99,
+        )
+        .unwrap();
+        let shooter = w.spawn_unit(0, "RT", (60 * SCALE, 120 * SCALE)).unwrap();
+        let target = w.spawn_unit(1, "RT", (100 * SCALE, 120 * SCALE)).unwrap();
+        w.issue(0, Command::Attack { units: vec![shooter], target, queue: false });
+
+        let tr = w.spawn_unit(0, "TR", (60 * SCALE, 180 * SCALE)).unwrap();
+        let pax = w.spawn_unit(0, "RT", (60 * SCALE, 180 * SCALE)).unwrap();
+        w.issue(0, Command::Load { units: vec![pax], transport: tr, queue: false });
+
+        let mut sess = PlaySession::new(w, 0, false, 1);
+        let meshes = UnitMeshCache::load(None, sess.world.catalog());
+        let cam = OrbitCamera::for_map(256.0, 256.0, 20.0, 16.0 / 9.0);
+
+        let mut checked_proj = false;
+        let mut sent_tr = false;
+        let mut checked_cargo = false;
+        for _ in 0..50 {
+            sess.interp.borrow_mut().capture_before_step(&sess.world);
+            sess.world.step();
+            let _ = build_skirmish_render_frame(&sess, &scmap, &meshes, &cam);
+
+            if !checked_proj
+                && let Some(p) = sess.world.projectiles().next()
+                && p.ticks_lived == 1
+            {
+                sess.interp.borrow_mut().set_alpha(0.0);
+                let p0 = sess.interp.borrow().proj_visual(p);
+                sess.interp.borrow_mut().set_alpha(0.5);
+                let p5 = sess.interp.borrow().proj_visual(p);
+                sess.interp.borrow_mut().set_alpha(1.0);
+                let p1 = sess.interp.borrow().proj_visual(p);
+                assert!(!p5.snapped, "newly fired ticks_lived==1 projectile must interpolate from p.start");
+                assert!((p0.xz[0] - p.start.x as f32 / SCALE as f32).abs() < 1e-3);
+                assert!((p5.xz[0] - 0.5 * (p0.xz[0] + p1.xz[0])).abs() < 1e-3);
+                assert!(p5.t_frac > p0.t_frac && p5.t_frac < p1.t_frac);
+                checked_proj = true;
+            }
+
+            if !sent_tr && sess.world.unit(pax).is_some_and(|u| u.carried_by == Some(tr)) {
+                sess.world.issue(0, Command::Move { units: vec![tr], x: 180 * SCALE, y: 180 * SCALE, queue: false });
+                sent_tr = true;
+            } else if sent_tr && !checked_cargo {
+                let u_tr = sess.world.unit(tr).unwrap();
+                if u_tr.cur_speed >= u_tr.speed / 2 && u_tr.pos.x > 70 * SCALE {
+                    sess.interp.borrow_mut().set_alpha(0.5);
+                    let (batches, _) = build_skirmish_render_frame(&sess, &scmap, &meshes, &cam);
+                    let tr_inst = unit_instance_for(&sess, &batches, tr);
+                    let pax_inst = unit_instance_for(&sess, &batches, pax);
+                    let expected_tr = sess.interp.borrow().unit_visual(u_tr).xz;
+                    assert!((tr_inst.row0[3] - expected_tr[0]).abs() < 1e-2, "transport must interpolate");
+                    assert!(
+                        (pax_inst.row0[3] - tr_inst.row0[3]).abs() < 2.5
+                            && (pax_inst.row2[3] - tr_inst.row2[3]).abs() < 2.5,
+                        "slung passenger ({}, {}) must move in lockstep with transport ({}, {})",
+                        pax_inst.row0[3],
+                        pax_inst.row2[3],
+                        tr_inst.row0[3],
+                        tr_inst.row2[3]
+                    );
+                    // Verify passenger shifted with alpha=0.5 (not stuck at raw curr sim pos of transport).
+                    let raw_tr_x = u_tr.pos.x as f32 / SCALE as f32;
+                    assert!(
+                        (pax_inst.row0[3] - tr_inst.row0[3]).abs() < (pax_inst.row0[3] - raw_tr_x).abs() + 0.5,
+                        "slung passenger must track interpolated transport"
+                    );
+                    checked_cargo = true;
+                }
+            }
+            if checked_proj && checked_cargo {
+                break;
+            }
+        }
+        assert!(checked_proj, "expected to observe a ticks_lived==1 projectile");
+        assert!(checked_cargo, "expected to observe moving air transport with slung passenger");
+    }
+
+    #[test]
+    fn lattice_field_overlays_and_phase_gate_transit_do_not_smear() {
+        let content = Path::new(env!("CARGO_MANIFEST_DIR")).join("content/farust-content");
+        let md = crate::mods::Mod::load_dir(&content).expect("content package loads");
+        let cat = Catalog::from_roots_with_mods(
+            Path::new("/nonexistent"),
+            crate::faction::tests::synthetic_fa_roots(),
+            &[md],
+        )
+        .expect("catalog with lattice");
+        let li = cat.faction_index("lattice").expect("lattice faction");
+        let mut w = Skirmish::new(
+            cat,
+            crate::pathfinding::PathGrid::new(128, 128, 4 * SCALE),
+            (512 * SCALE, 512 * SCALE),
+            vec![],
+            &[
+                crate::skirmish::ArmySetup {
+                    name: "ARMY_1".into(),
+                    faction: li,
+                    start: (60 * SCALE, 60 * SCALE),
+                    team: 0,
+                },
+                crate::skirmish::ArmySetup {
+                    name: "ARMY_2".into(),
+                    faction: 1,
+                    start: (450 * SCALE, 450 * SCALE),
+                    team: 1,
+                },
+            ],
+            126,
+        )
+        .unwrap();
+        // Build a connected pylon chain linking both Phase Gates in a single field network.
+        let pr = w.catalog().get("LATTICE_NODE_PYLON").unwrap().ext.layer.field.field_radius;
+        let step = (pr * 18 / 10).max(10 * SCALE);
+        let (ax, bx, gy) = (150 * SCALE, 330 * SCALE, 250 * SCALE);
+        let n = ((bx - ax + step - 1) / step).max(1);
+        let mut first_pylon = None;
+        for i in 0..=n {
+            let pid = w.spawn_unit(0, "LATTICE_NODE_PYLON", (ax + (bx - ax) * i / n, gy)).unwrap();
+            if first_pylon.is_none() {
+                first_pylon = Some(pid);
+            }
+        }
+        let pylon = first_pylon.unwrap();
+        let ga = w.spawn_unit(0, "LATTICE_PHASE_GATE", (ax, gy + 8 * SCALE)).unwrap();
+        let gb = w.spawn_unit(0, "LATTICE_PHASE_GATE", (bx, gy + 8 * SCALE)).unwrap();
+        let drone = w.spawn_unit(0, "LATTICE_PRISM_DRONE", (ax, gy + 14 * SCALE)).unwrap();
+        let conduit = w.spawn_unit(0, "LATTICE_CONDUIT", (ax - 10 * SCALE, gy - 30 * SCALE)).unwrap();
+        // Run 60 ticks so the ACU banks enough energy and the field network connects both gates.
+        w.run(60);
+        w.issue(0, Command::GateTransit { units: vec![drone], from_gate: ga, to_gate: gb, queue: false });
+        w.issue(0, Command::TetherNode { unit: conduit, target: pylon });
+
+        let mut sess = PlaySession::new(w, 0, false, 1);
+        let mut saw_moving_conduit = false;
+        let mut saw_gate_snap = false;
+        let mut prev_drone_x = sess.world.unit(drone).unwrap().pos.x;
+
+        for k in 0..400u64 {
+            sess.interp.borrow_mut().capture_before_step(&sess.world);
+            sess.world.step();
+            let alive: Vec<&crate::skirmish::Unit> = sess.world.units().collect();
+            sess.interp.borrow_mut().sync_world_with_alive(&sess.world, &alive);
+
+            // Move the conduit once tethered and verify its field ring + tether endpoint interpolate at alpha=0.5.
+            if k == 10 {
+                sess.world.issue(
+                    0,
+                    Command::Move { units: vec![conduit], x: ax + 40 * SCALE, y: gy - 30 * SCALE, queue: false },
+                );
+            }
+            if !saw_moving_conduit
+                && k > 12
+                && let Some(cu) = sess.world.unit(conduit)
+                && cu.moving
+            {
+                sess.interp.borrow_mut().set_alpha(0.0);
+                let c0 = sess.unit_visual_xz(cu);
+                sess.interp.borrow_mut().set_alpha(1.0);
+                let c1 = sess.unit_visual_xz(cu);
+                if (c1.0 - c0.0).hypot(c1.1 - c0.1) > 0.1 {
+                    sess.interp.borrow_mut().set_alpha(0.5);
+                    let cm = sess.unit_visual_xz(cu);
+                    sess.ui.range_overlay = true;
+                    let (rings, lines) = crate::controls::field_overlay(&sess);
+                    sess.ui.range_overlay = false;
+                    assert!(
+                        rings.iter().any(|r| (r.0.0 - cm.0).abs() < 1e-3 && (r.0.1 - cm.1).abs() < 1e-3),
+                        "moving Conduit field ring must follow interpolated position {cm:?}"
+                    );
+                    assert!(!lines.is_empty(), "expected active Conduit tether line while tethered");
+                    assert!(
+                        lines.iter().any(|(a, b)| {
+                            ((a.0 - cm.0).abs() < 1e-3 && (a.1 - cm.1).abs() < 1e-3)
+                                || ((b.0 - cm.0).abs() < 1e-3 && (b.1 - cm.1).abs() < 1e-3)
+                        }),
+                        "Conduit tether endpoint must follow interpolated position {cm:?}, got {lines:?}"
+                    );
+                    saw_moving_conduit = true;
+                }
+            }
+
+            if let Some(du) = sess.world.unit(drone) {
+                if (du.pos.x - prev_drone_x).abs() > 100 * SCALE {
+                    // Exact tick of Phase Gate transit: must SNAP cleanly to exit gate (no mid-map smear)!
+                    sess.interp.borrow_mut().set_alpha(0.5);
+                    let dv = sess.interp.borrow().unit_visual(du);
+                    assert!(dv.snapped, "phase-gate transit must snap");
+                    assert!(
+                        (dv.xz[0] - du.pos.x as f32 / SCALE as f32).abs() < 1e-3,
+                        "transited drone must not smear across map at alpha=0.5: got {} vs {}",
+                        dv.xz[0],
+                        du.pos.x as f32 / SCALE as f32
+                    );
+                    saw_gate_snap = true;
+                }
+                prev_drone_x = du.pos.x;
+            }
+            if saw_moving_conduit && saw_gate_snap {
+                break;
+            }
+        }
+        assert!(saw_moving_conduit, "expected Conduit field ring & tether to move and interpolate");
+        assert!(saw_gate_snap, "expected Drone to complete Phase Gate transit and snap without smearing");
     }
 }

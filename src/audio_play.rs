@@ -24,12 +24,9 @@ use crate::flowfield::NavDomain;
 use crate::play::{self, PlaySession};
 use crate::scmap::ScMap;
 use crate::sim::{SCALE, TICK_HZ};
-use crate::skirmish::{
-    ArmyId, Catalog, Command, GameResult, IntelVisibility, Role, SimEvent, Skirmish, UnitId,
-};
+use crate::skirmish::{ArmyId, Catalog, Command, GameResult, IntelVisibility, Role, SimEvent, Skirmish, UnitId};
 use crate::xact::{
-    self, AudioEngine, Bus, CueId, CueLibrary, CueSpec, Listener, OUTPUT_SAMPLE_RATE,
-    TriggerOutcome, WaveBank,
+    self, AudioEngine, Bus, CueId, CueLibrary, CueSpec, Listener, OUTPUT_SAMPLE_RATE, TriggerOutcome, WaveBank,
 };
 
 // Cue playback policies (volume, cooldown s, max instances, steal priority).
@@ -48,6 +45,8 @@ const SPEC_SHIELD: CueSpec = CueSpec::sfx(0.35, 0.15, 2, 0.8);
 const SPEC_ENHANCE: CueSpec = CueSpec::sfx(0.8, 0.3, 2, 3.0);
 const SPEC_GATE_IN: CueSpec = CueSpec::sfx(0.9, 0.5, 2, 5.0);
 const SPEC_SELECT: CueSpec = CueSpec::voice(0.9, 0.15);
+/// Phase 62: immediate unit order-acknowledgement sound (short cooldown prevents rapid-click spam).
+const SPEC_ORDER_ACK: CueSpec = CueSpec::voice(0.82, 0.16);
 const SPEC_UI: CueSpec = CueSpec::ui(0.6, 0.04);
 /// Phase 43: announcer callout voice spec (high priority so SFX never steals it; queue
 /// enforces single-instance playback and per-event cooldowns).
@@ -89,6 +88,7 @@ const UI_ORDER_ATTACK: &str = "UI_Action_MouseDown";
 const UI_ORDER_BUILD: &str = "UI_Main_IG_Click";
 const UI_ORDER_PRODUCE: &str = "UI_MFD_Click";
 const UI_ORDER_STOP: &str = "UI_Menu_Cancel_02";
+const UI_ORDER_ENHANCE: &str = "UI_Enhancements_Click";
 const UI_MODE_TOGGLE: &str = "UI_Tab_Click_01";
 const UI_TOGGLE: &str = "UI_Menu_Select_01";
 const UI_VOLUME: &str = "UI_Menu_Rollover_Sml";
@@ -205,9 +205,11 @@ fn select_category(role: Role, domain: NavDomain, tier: u8) -> &'static str {
         Role::Extractor | Role::Generator | Role::Hydro | Role::MassStorage | Role::EnergyStorage => "Resource",
         Role::PointDefense => "Gun",
         Role::Radar => "Radar",
-        Role::Shield | Role::MissileSilo | Role::MissileDefense | Role::AntiAir | Role::Wall | Role::AirStaging => "Structure",
+        Role::Shield | Role::MissileSilo | Role::MissileDefense | Role::AntiAir | Role::Wall | Role::AirStaging => {
+            "Structure"
+        }
         Role::EngStation => "Factory",
-        Role::Orbital => "Structure",
+        Role::Orbital | Role::NetworkNode => "Structure",
         Role::Engineer => "Vehicle",
         Role::Experimental => "Bot",
         Role::Mobile => match domain {
@@ -229,6 +231,59 @@ fn selection_rank(role: Role) -> u8 {
     }
 }
 
+fn feedback_ui_cue(kind: crate::pending_orders::OrderFeedbackKind) -> &'static str {
+    use crate::pending_orders::OrderFeedbackKind as K;
+    match kind {
+        K::Move
+        | K::AttackMove
+        | K::Patrol
+        | K::Rally
+        | K::Load
+        | K::Unload
+        | K::Dock
+        | K::Guard
+        | K::MoveWaypoint
+        | K::Ferry
+        | K::Ping => UI_ORDER_MOVE,
+        K::Attack | K::AttackGround | K::Overcharge | K::LaunchMissile => UI_ORDER_ATTACK,
+        K::Build | K::Reclaim | K::Repair | K::Assist | K::Upgrade => UI_ORDER_BUILD,
+        K::Enhance => UI_ORDER_ENHANCE,
+        K::Produce => UI_ORDER_PRODUCE,
+        K::Stop | K::CancelProduce | K::Toggle => UI_ORDER_STOP,
+    }
+}
+
+/// Resolves unit-specific acknowledgement cue candidates for a locally issued order
+/// (tried in priority order: per-unit move/construct/stop cue, then faction category voice).
+pub fn unit_ack_cues(
+    kind: crate::pending_orders::OrderFeedbackKind,
+    faction_key: &str,
+    unit: &crate::pending_orders::AckUnitInfo,
+) -> Vec<String> {
+    use crate::pending_orders::OrderFeedbackKind as K;
+    let upper = unit.type_id.to_ascii_uppercase();
+    let fac = Fac::from_key(faction_key);
+    let cat = select_category(unit.role, unit.domain, unit.tier);
+    let sel_cat = format!("{}_Select_{cat}", fac.select_name());
+    let sel_fb = format!("{}_Select_Vehicle", fac.select_name());
+    match kind {
+        K::Move | K::AttackMove | K::Patrol | K::Guard | K::Load | K::Unload | K::Dock | K::Ferry | K::MoveWaypoint => {
+            vec![format!("{upper}_Move_Start"), sel_cat, sel_fb]
+        }
+        K::Attack | K::AttackGround | K::Overcharge | K::LaunchMissile => {
+            vec![format!("{upper}_Move_Start"), sel_cat, sel_fb]
+        }
+        K::Build | K::Reclaim | K::Repair | K::Assist => {
+            vec![format!("{upper}_Construct_Start"), sel_cat, sel_fb]
+        }
+        K::Stop => vec![format!("{upper}_Move_Stop"), UI_ORDER_STOP.to_string()],
+        K::Rally | K::Upgrade | K::Enhance | K::Produce | K::CancelProduce => {
+            vec![sel_cat, sel_fb]
+        }
+        K::Toggle | K::Ping => Vec::new(),
+    }
+}
+
 fn order_cue(cmd: &Command) -> &'static str {
     match cmd {
         Command::Move { .. }
@@ -247,9 +302,17 @@ fn order_cue(cmd: &Command) -> &'static str {
         Command::Load { .. } | Command::Unload { .. } | Command::Dock { .. } => UI_ORDER_MOVE,
         Command::SetAutoRefuel { .. } | Command::SetFireState { .. } | Command::SetBuildPaused { .. } => UI_ORDER_STOP,
         Command::AttackGround { .. } => UI_ORDER_ATTACK,
-        Command::Guard { .. } | Command::MoveWaypoint { .. } | Command::Ferry { .. } | Command::Ping { .. } => UI_ORDER_MOVE,
+        Command::Guard { .. } | Command::MoveWaypoint { .. } | Command::Ferry { .. } | Command::Ping { .. } => {
+            UI_ORDER_MOVE
+        }
         Command::Enhance { .. } => UI_ORDER_BUILD,
         Command::SetRepeat { .. } | Command::CancelProduce { .. } => UI_ORDER_PRODUCE,
+        Command::GiveUnits { .. } => UI_ORDER_STOP,
+        Command::Teleport { .. } => UI_ORDER_MOVE,
+        Command::Mutate { .. } | Command::Deploy { .. } | Command::SwapHardpoint { .. } | Command::ScrapUnit { .. } => {
+            UI_ORDER_MOVE
+        }
+        Command::GateTransit { .. } | Command::TetherNode { .. } => UI_ORDER_MOVE,
     }
 }
 
@@ -453,16 +516,12 @@ impl AnnouncerEvent {
             AnnouncerEvent::MassStorageLow => &["XGG_Computer_CV01_04771", "XGG_Computer_CV01_04770"],
             AnnouncerEvent::UnitCapReached => &["Computer_Computer_CommandCap_01298"],
             AnnouncerEvent::TransportFull => &["Computer_TransportIsFull", "XGG_Computer_CV01_04743"],
-            AnnouncerEvent::MassStorageFull => &[
-                "UEFComputer_Resources_01313",
-                "AeonComputer_Resources_01313",
-                "CybranComputer_Resources_01313",
-            ],
-            AnnouncerEvent::EnergyStorageFull => &[
-                "UEFComputer_Resources_01312",
-                "AeonComputer_Resources_01312",
-                "CybranComputer_Resources_01312",
-            ],
+            AnnouncerEvent::MassStorageFull => {
+                &["UEFComputer_Resources_01313", "AeonComputer_Resources_01313", "CybranComputer_Resources_01313"]
+            }
+            AnnouncerEvent::EnergyStorageFull => {
+                &["UEFComputer_Resources_01312", "AeonComputer_Resources_01312", "CybranComputer_Resources_01312"]
+            }
         }
     }
 
@@ -553,9 +612,7 @@ pub fn structure_lost_cue(role: Role) -> Option<&'static str> {
         Role::MassStorage => Some("XGG_HQ_GD1_04219"),
         Role::EnergyStorage => Some("XGG_HQ_GD1_04220"),
         Role::Shield => Some("XGG_HQ_GD1_04221"),
-        Role::PointDefense | Role::AntiAir | Role::MissileSilo | Role::MissileDefense => {
-            Some("XGG_HQ_GD1_04213")
-        }
+        Role::PointDefense | Role::AntiAir | Role::MissileSilo | Role::MissileDefense => Some("XGG_HQ_GD1_04213"),
         _ => None,
     }
 }
@@ -607,18 +664,10 @@ impl AnnouncerQueue {
         }
         let seq = self.next_seq;
         self.next_seq = self.next_seq.wrapping_add(1);
-        self.pending.push(PendingCallout {
-            event,
-            candidates: cands,
-            enqueued_at: now_secs,
-            seq,
-        });
+        self.pending.push(PendingCallout { event, candidates: cands, enqueued_at: now_secs, seq });
         if self.pending.len() > Self::MAX_PENDING
-            && let Some((drop_idx, _)) = self
-                .pending
-                .iter()
-                .enumerate()
-                .min_by_key(|(_, p)| (p.event.priority(), Reverse(p.seq)))
+            && let Some((drop_idx, _)) =
+                self.pending.iter().enumerate().min_by_key(|(_, p)| (p.event.priority(), Reverse(p.seq)))
         {
             self.pending.remove(drop_idx);
         }
@@ -654,9 +703,7 @@ impl AnnouncerQueue {
         let last_played = &self.last_played;
         self.pending.retain(|p| {
             now_secs - p.enqueued_at <= Self::MAX_QUEUE_AGE_SECS
-                && !last_played
-                    .get(&p.event)
-                    .is_some_and(|&t| now_secs - t < p.event.cooldown_secs())
+                && !last_played.get(&p.event).is_some_and(|&t| now_secs - t < p.event.cooldown_secs())
         });
 
         if voice_active {
@@ -855,13 +902,8 @@ pub enum MapBiome {
 }
 
 impl MapBiome {
-    pub const ALL: [MapBiome; 5] = [
-        MapBiome::Temperate,
-        MapBiome::Oceanic,
-        MapBiome::Volcanic,
-        MapBiome::Arid,
-        MapBiome::Tundra,
-    ];
+    pub const ALL: [MapBiome; 5] =
+        [MapBiome::Temperate, MapBiome::Oceanic, MapBiome::Volcanic, MapBiome::Arid, MapBiome::Tundra];
 
     pub const fn label(self) -> &'static str {
         match self {
@@ -875,10 +917,7 @@ impl MapBiome {
 
     pub const fn cues(self, has_coastal_water: bool) -> (&'static str, Option<&'static str>) {
         match self {
-            MapBiome::Temperate => (
-                AMBIENT_RUMBLE,
-                if has_coastal_water { Some(AMBIENT_WATER) } else { None },
-            ),
+            MapBiome::Temperate => (AMBIENT_RUMBLE, if has_coastal_water { Some(AMBIENT_WATER) } else { None }),
             MapBiome::Oceanic => (AMBIENT_RUMBLE, Some(AMBIENT_WATER)),
             MapBiome::Volcanic => (AMBIENT_RUMBLE, Some(AMBIENT_VOLCANIC)),
             MapBiome::Arid => (AMBIENT_RUMBLE, Some(AMBIENT_ARID)),
@@ -899,12 +938,7 @@ pub struct MapAmbience {
 
 impl Default for MapAmbience {
     fn default() -> Self {
-        Self {
-            biome: MapBiome::Temperate,
-            water_fraction: 0.0,
-            primary_cue: AMBIENT_RUMBLE,
-            detail_cue: None,
-        }
+        Self { biome: MapBiome::Temperate, water_fraction: 0.0, primary_cue: AMBIENT_RUMBLE, detail_cue: None }
     }
 }
 
@@ -936,11 +970,19 @@ impl MapAmbience {
                 let w = if i < 5 { 2 } else { 1 };
                 if p.contains("/lava/") {
                     volcanic += w * 2;
-                } else if p.contains("/crystalline/") || p.contains("/tundra/") || p.contains("snow") || p.contains("ice") {
+                } else if p.contains("/crystalline/")
+                    || p.contains("/tundra/")
+                    || p.contains("snow")
+                    || p.contains("ice")
+                {
                     tundra += w;
                 } else if p.contains("/desert/") || p.contains("/redrocks/") || p.contains("/red/") {
                     arid += w;
-                } else if p.contains("/evergreen") || p.contains("/tropical") || p.contains("/swamp") || p.contains("/paradise") {
+                } else if p.contains("/evergreen")
+                    || p.contains("/tropical")
+                    || p.contains("/swamp")
+                    || p.contains("/paradise")
+                {
                     lush += w;
                 }
             }
@@ -967,12 +1009,7 @@ impl MapAmbience {
         };
 
         let (primary_cue, detail_cue) = biome.cues(water_fraction >= 0.04);
-        Self {
-            biome,
-            water_fraction,
-            primary_cue,
-            detail_cue,
-        }
+        Self { biome, water_fraction, primary_cue, detail_cue }
     }
 
     /// `(primary_vol, detail_vol)` for `cam_distance` (world units from camera target).
@@ -987,10 +1024,9 @@ impl MapAmbience {
                 (0.18 + 0.75 * zoom_out, (0.08 + 0.36 * near_ground) * wf.sqrt())
             }
             MapBiome::Arid => (0.18 + 0.78 * zoom_out, 0.06 + 0.28 * near_ground),
-            MapBiome::Temperate => (
-                0.15 + 0.80 * zoom_out,
-                if self.detail_cue.is_some() { 0.05 + 0.24 * near_ground } else { 0.0 },
-            ),
+            MapBiome::Temperate => {
+                (0.15 + 0.80 * zoom_out, if self.detail_cue.is_some() { 0.05 + 0.24 * near_ground } else { 0.0 })
+            }
         }
     }
 }
@@ -1079,13 +1115,7 @@ impl MusicDirector {
     }
 
     /// Adds world-space combat impulse weighted by camera proximity and focus-army involvement.
-    pub fn add_spatial_combat(
-        &mut self,
-        amount: f32,
-        pos_xz: [f32; 2],
-        cam_xz: [f32; 2],
-        focus_involved: bool,
-    ) {
+    pub fn add_spatial_combat(&mut self, amount: f32, pos_xz: [f32; 2], cam_xz: [f32; 2], focus_involved: bool) {
         let d = ((pos_xz[0] - cam_xz[0]).powi(2) + (pos_xz[1] - cam_xz[1]).powi(2)).sqrt();
         let near_cam = (1.0 - (d - 110.0).max(0.0) / 260.0).clamp(0.25, 1.0);
         let w = if focus_involved { near_cam.max(0.75) } else { near_cam };
@@ -1108,11 +1138,7 @@ impl MusicDirector {
         if sim_dt > 0.0 {
             let inst_rate = impulse / sim_dt.max(0.05);
             let dt = real_dt.max(sim_dt.min(0.25));
-            let tau = if inst_rate > self.smoothed_rate {
-                Self::ATTACK_TAU
-            } else {
-                Self::RELEASE_TAU
-            };
+            let tau = if inst_rate > self.smoothed_rate { Self::ATTACK_TAU } else { Self::RELEASE_TAU };
             let alpha = 1.0 - (-dt / tau).exp();
             self.smoothed_rate += (inst_rate - self.smoothed_rate) * alpha;
             let intensity = self.intensity();
@@ -1165,21 +1191,10 @@ impl MusicDirector {
             MusicMode::Peace => {
                 let v = self.peace_track;
                 self.peace_track = self.peace_track.wrapping_add(1);
-                (
-                    MUSIC_BASE,
-                    v,
-                    if mode_changed { 3.0 } else { 2.0 },
-                    if mode_changed { 2.5 } else { 2.0 },
-                )
+                (MUSIC_BASE, v, if mode_changed { 3.0 } else { 2.0 }, if mode_changed { 2.5 } else { 2.0 })
             }
         };
-        Some(MusicTransition {
-            mode: want_mode,
-            cue,
-            variant,
-            fade_out_secs,
-            fade_in_secs,
-        })
+        Some(MusicTransition { mode: want_mode, cue, variant, fade_out_secs, fade_in_secs })
     }
 }
 
@@ -1261,11 +1276,7 @@ impl LoopBook {
             let keep = active.get(&w.unit).is_some_and(|a| a.kind == w.kind && a.cue == w.cue);
             w.score + if keep { Self::KEEP_BONUS } else { 0.0 }
         };
-        wants.sort_by(|a, b| {
-            eff(b, &self.active)
-                .total_cmp(&eff(a, &self.active))
-                .then(a.unit.cmp(&b.unit))
-        });
+        wants.sort_by(|a, b| eff(b, &self.active).total_cmp(&eff(a, &self.active)).then(a.unit.cmp(&b.unit)));
         wants.truncate(limit);
         let mut plan = LoopPlan::default();
         let keep: BTreeMap<UnitId, &LoopWant> = wants.iter().map(|w| (w.unit, w)).collect();
@@ -1305,6 +1316,47 @@ impl LoopBook {
     }
 }
 
+/// Phase 150: one cue instance in an `audio trace` run.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TraceEntry {
+    pub tick: u64,
+    pub cue: String,
+    /// Why it played (event class, e.g. `weapon-fire`, `announcer`).
+    pub event: String,
+    pub pos: Option<[f32; 3]>,
+    pub bus: String,
+    /// Volume after distance/pan attenuation (linear, before bus gains).
+    pub volume: f32,
+}
+
+/// Phase 150: an expected FA event whose cue candidates all failed to resolve.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TraceMissing {
+    pub tick: u64,
+    pub event: String,
+    pub candidates: Vec<String>,
+}
+
+/// Returns cue-repeat violations: same cue restarted faster than `min_gap_secs`.
+pub fn trace_cooldown_violations(entries: &[TraceEntry], min_gap_secs: f64) -> Vec<String> {
+    let mut last: HashMap<&str, f64> = HashMap::new();
+    let mut out = Vec::new();
+    for e in entries {
+        let t = e.tick as f64 / TICK_HZ as f64;
+        if let Some(&prev) = last.get(e.cue.as_str())
+            && t - prev < min_gap_secs
+        {
+            out.push(format!("{} at tick {} repeats after {:.2}s (< {:.2}s)", e.cue, e.tick, t - prev, min_gap_secs));
+        }
+        last.insert(e.cue.as_str(), t);
+    }
+    out
+}
+
+fn json_escape(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
 /// Per-window audio state; owns an [`AudioEngine`] handle.
 pub struct GameAudio {
     engine: AudioEngine,
@@ -1313,11 +1365,18 @@ pub struct GameAudio {
     units: HashMap<UnitId, Tracked>,
     stamp: u32,
     primed: bool,
+    /// Phase 93: settings generation whose volumes the mixer holds (`0` = none yet).
+    volumes_gen: u64,
     last_tick: u64,
     audio_clock: f64,
     selection: Vec<UnitId>,
     ui: Option<UiFlags>,
     pending_seen: usize,
+    /// Phase 62: monotonic sequence of the last [`PendingAck`] already voiced.
+    last_ack_seq: u64,
+    /// Phase 62: `last_ack_seq` as of the previous `before_step` (acks voiced in between by
+    /// [`pump_immediate_acks`] still suppress the legacy pending-queue click).
+    step_ack_seq: u64,
     music_dir: MusicDirector,
     music: Option<u64>,
     music_retry: u32,
@@ -1327,10 +1386,12 @@ pub struct GameAudio {
     ambient_retry: u32,
     announcer: AnnouncerQueue,
     announcer_voice: Option<u64>,
-    /// Phase 49: index into `MissionRuntime::voices` already enqueued and sequential VO queue.
-    mission_voices_seen: usize,
-    dialogue_queue: std::collections::VecDeque<String>,
+    /// Phase 49 / 100: voice of the transmission on screen (`PlaySession::ui.transmissions`).
     dialogue_voice: Option<u64>,
+    /// Phase 100: transmission window open (its faction for the closing chirp).
+    comm_open: Option<Option<crate::ui_parity::CommFaction>>,
+    /// Phase 100: HUD element whose rollover sound played last.
+    last_hover: Option<crate::hud::HudAction>,
     econ_watch: EconWatch,
     seen_experimentals: HashSet<UnitId>,
     enemy_nukes: HashMap<u32, bool>,
@@ -1340,6 +1401,14 @@ pub struct GameAudio {
     loops: LoopBook,
     /// Played-cue histogram (render-mix log / cue mapping verification).
     pub played: BTreeMap<String, u32>,
+    /// Phase 150: ordered cue instances for `audio trace`.
+    pub trace: Vec<TraceEntry>,
+    /// Phase 150: expected events that produced no cue.
+    pub trace_missing: Vec<TraceMissing>,
+    trace_tick: u64,
+    trace_event: String,
+    last_listener: Option<Listener>,
+    last_select_voice_at: f64,
     /// Announcer events actually voiced during this session.
     pub announced: BTreeMap<AnnouncerEvent, u32>,
     /// Phase 39: captions of announcer lines played since the last frame.
@@ -1378,11 +1447,14 @@ impl GameAudio {
             units: HashMap::new(),
             stamp: 0,
             primed: false,
+            volumes_gen: 0,
             last_tick: 0,
             audio_clock: 0.0,
             selection: Vec::new(),
             ui: None,
             pending_seen: 0,
+            last_ack_seq: 0,
+            step_ack_seq: 0,
             music_dir: MusicDirector::new(),
             music: None,
             music_retry: 0,
@@ -1392,9 +1464,9 @@ impl GameAudio {
             ambient_retry: 0,
             announcer: AnnouncerQueue::default(),
             announcer_voice: None,
-            mission_voices_seen: 0,
-            dialogue_queue: std::collections::VecDeque::new(),
             dialogue_voice: None,
+            comm_open: None,
+            last_hover: None,
             econ_watch: EconWatch::default(),
             seen_experimentals: HashSet::new(),
             enemy_nukes: HashMap::new(),
@@ -1402,6 +1474,12 @@ impl GameAudio {
             result_seen: false,
             loops: LoopBook::default(),
             played: BTreeMap::new(),
+            trace: Vec::new(),
+            trace_missing: Vec::new(),
+            trace_tick: 0,
+            trace_event: String::new(),
+            last_listener: None,
+            last_select_voice_at: -10.0,
             announced: BTreeMap::new(),
             captions: Vec::new(),
         })
@@ -1423,10 +1501,7 @@ impl GameAudio {
     }
 
     fn focus_army(s: &PlaySession) -> ArmyId {
-        s.ui.replay
-            .as_ref()
-            .and_then(|r| r.perspective)
-            .unwrap_or(s.human_army)
+        s.ui.replay.as_ref().and_then(|r| r.perspective).unwrap_or(s.human_army)
     }
 
     fn is_transport_full(world: &Skirmish, u: &crate::skirmish::Unit) -> bool {
@@ -1449,6 +1524,24 @@ impl GameAudio {
         id
     }
 
+    fn record_trace(&mut self, cue: &str, bus: Bus, pos: Option<[f32; 3]>, volume: f32) {
+        let attenuated = match (pos, self.last_listener) {
+            (Some(p), Some(l)) => {
+                let (gl, gr) = xact::spatial_gains(&l, p, volume);
+                (gl + gr) * 0.5
+            }
+            _ => volume,
+        };
+        self.trace.push(TraceEntry {
+            tick: self.trace_tick,
+            cue: cue.to_string(),
+            event: if self.trace_event.is_empty() { "unspecified".to_string() } else { self.trace_event.clone() },
+            pos,
+            bus: format!("{bus:?}"),
+            volume: attenuated,
+        });
+    }
+
     /// Triggers cue `name`; returns false if the cue does not exist / decode.
     fn play(&mut self, name: &str, spec: CueSpec, pos: Option<[f32; 3]>, volume: f32) -> bool {
         let Some(id) = self.cue(name, spec) else {
@@ -1456,6 +1549,7 @@ impl GameAudio {
         };
         if let TriggerOutcome::Played(_) = self.engine.trigger(id, pos, volume) {
             *self.played.entry(name.to_string()).or_insert(0) += 1;
+            self.record_trace(name, spec.bus, pos, volume * spec.volume);
         }
         true
     }
@@ -1467,6 +1561,13 @@ impl GameAudio {
                 return;
             }
         }
+        if !names.is_empty() {
+            self.trace_missing.push(TraceMissing {
+                tick: self.trace_tick,
+                event: if self.trace_event.is_empty() { "unspecified".to_string() } else { self.trace_event.clone() },
+                candidates: names.iter().map(|n| n.as_ref().to_string()).collect(),
+            });
+        }
     }
 
     /// Per-unit-type weapon cue (first `<TYPE>_*` cue in a `*Weapon*` SoundBank).
@@ -1476,16 +1577,13 @@ impl GameAudio {
             return n.clone();
         }
         let prefix = format!("{}_", type_id.to_ascii_uppercase());
-        let found = self
-            .engine
-            .with_library_ref(|lib| lib.find_prefixed(&prefix, "weapon", WEAPON_EXCLUDE))
-            .flatten();
+        let found = self.engine.with_library_ref(|lib| lib.find_prefixed(&prefix, "weapon", WEAPON_EXCLUDE)).flatten();
         self.dyn_names.insert(key, found.clone());
         found
     }
 
     fn faction(world: &Skirmish, army: ArmyId) -> Fac {
-        world.faction(army).map(|f| Fac::from_key(&f.key)).unwrap_or(Fac::Uef)
+        world.faction(army).map(|f| Fac::from_key(f.voice_key())).unwrap_or(Fac::Uef)
     }
 
     /// Adopts the current world state without playing anything (headless fast-forward / seek).
@@ -1495,8 +1593,9 @@ impl GameAudio {
             self.engine.fade_out(v, 0.1);
         }
         self.announcer.clear_pending();
-        self.dialogue_queue.clear();
-        self.mission_voices_seen = s.world.mission().map_or(0, |rt| rt.voices.len());
+        // Phase 100: a seek skips the dialogue backlog.
+        s.ui.transmissions.clear();
+        s.ui.transmissions.seen = s.world.mission().map_or(0, |rt| rt.log.len());
         let focus = Self::focus_army(s);
         self.stamp = self.stamp.wrapping_add(1);
         self.units.clear();
@@ -1536,7 +1635,60 @@ impl GameAudio {
         self.selection = s.selected.clone();
         self.last_tick = s.world.tick();
         self.pending_seen = s.world.pending_view().len();
+        self.last_ack_seq = s.pending.last_ack_seq();
+        self.step_ack_seq = self.last_ack_seq;
         self.primed = true;
+    }
+
+    /// Plays immediate local order acknowledgements (UI click + unit-specific move/construct/
+    /// stop/voice cue) from [`PlaySession::pending`]. Works identically in lockstep before
+    /// the command executes on its turn.
+    pub fn pump_pending_acks(&mut self, s: &PlaySession) -> bool {
+        let mut played_any = false;
+        let mut ui_cue: Option<&'static str> = None;
+        let mut unit_ack: Option<(
+            crate::pending_orders::OrderFeedbackKind,
+            ArmyId,
+            crate::pending_orders::AckUnitInfo,
+        )> = None;
+        let mut load_onto_full = false;
+        let mut max_seq = self.last_ack_seq;
+        for ack in s.pending.acks_since(self.last_ack_seq) {
+            max_seq = max_seq.max(ack.seq);
+            played_any = true;
+            if ui_cue.is_none() {
+                ui_cue = Some(feedback_ui_cue(ack.kind));
+            }
+            if unit_ack.is_none()
+                && let Some(ref unit) = ack.lead_unit
+            {
+                unit_ack = Some((ack.kind, ack.army, unit.clone()));
+            }
+            if ack.load_onto_full {
+                load_onto_full = true;
+            }
+        }
+        self.last_ack_seq = max_seq;
+        if let Some(cue) = ui_cue {
+            self.trace_event = "ui-order".to_string();
+            self.play(cue, SPEC_UI, None, 1.0);
+        }
+        if let Some((kind, army, unit)) = unit_ack {
+            self.trace_event = "order-ack".to_string();
+            let fkey = s.world.faction(army).map(|f| f.key.as_str()).unwrap_or("uef");
+            let cues = unit_ack_cues(kind, fkey, &unit);
+            if !cues.is_empty() {
+                self.play_first(&cues, SPEC_ORDER_ACK, None, 1.0);
+            }
+        }
+        if load_onto_full {
+            self.announcer.enqueue(
+                AnnouncerEvent::TransportFull,
+                AnnouncerEvent::TransportFull.default_cues().iter().copied(),
+                self.audio_clock,
+            );
+        }
+        played_any
     }
 
     /// Call once per frame *before* stepping the sim: selection voices, order
@@ -1547,7 +1699,7 @@ impl GameAudio {
             attack_move: s.attack_move_mode,
             paused: s.paused,
             spectate: s.spectate,
-            fog: s.fog_of_war,
+            fog: s.fog_viewer().is_some(),
         };
         if let Some(prev) = self.ui
             && prev != flags
@@ -1562,13 +1714,34 @@ impl GameAudio {
         self.ui = Some(flags);
 
         if s.selected != self.selection {
-            let best = s
-                .selected
-                .iter()
-                .filter(|id| !self.selection.contains(id))
-                .filter_map(|id| s.world.unit(*id))
-                .max_by_key(|u| selection_rank(u.role));
-            if let Some(u) = best {
+            // O(N) diff via HashSet for large selections (avoids O(N^2) hitch at 2,000 units).
+            let prev_set: Option<HashSet<UnitId>> =
+                (self.selection.len() > 16).then(|| self.selection.iter().copied().collect());
+            let mut best: Option<(u8, &crate::skirmish::Unit)> = None;
+            for id in &s.selected {
+                let already = match &prev_set {
+                    Some(set) => set.contains(id),
+                    None => self.selection.contains(id),
+                };
+                if already {
+                    continue;
+                }
+                let Some(u) = s.world.unit(*id) else {
+                    continue;
+                };
+                let r = selection_rank(u.role);
+                if best.is_none_or(|(br, _)| r > br) {
+                    best = Some((r, u));
+                    if r == 5 {
+                        break;
+                    }
+                }
+            }
+            // Phase 150: FA plays one selection voice per selection event; gate drag-select
+            // growth so the voice does not restart every frame.
+            if let Some((_, u)) = best.filter(|_| self.audio_clock - self.last_select_voice_at >= 0.30) {
+                self.last_select_voice_at = self.audio_clock;
+                self.trace_event = "selection".to_string();
                 let fac = Self::faction(&s.world, u.army);
                 let cat = select_category(u.role, u.domain, u.tier);
                 let names = [
@@ -1581,52 +1754,60 @@ impl GameAudio {
             self.selection = s.selected.clone();
         }
 
+        // Phase 62: consume monotonic client-side order acknowledgements (survives lockstep drain
+        // and voices unit-specific cues immediately).
+        self.pump_pending_acks(s);
+        let handled_via_tracker = self.last_ack_seq != self.step_ack_seq;
+        self.step_ack_seq = self.last_ack_seq;
+
+        // Fallback for any commands queued directly via `world.issue` (tests / non-UI paths).
         let pending = s.world.pending_view();
         if pending.len() < self.pending_seen {
             self.pending_seen = 0;
         }
-        let mut load_onto_full = false;
-        let mut ack: Option<&'static str> = None;
-        for (army, cmd) in &pending[self.pending_seen..] {
-            if *army == s.human_army {
-                if ack.is_none() {
-                    ack = Some(order_cue(cmd));
+        if !handled_via_tracker {
+            let mut load_onto_full = false;
+            let mut ack: Option<&'static str> = None;
+            for (army, cmd) in &pending[self.pending_seen..] {
+                if *army == s.human_army {
+                    if ack.is_none() {
+                        ack = Some(order_cue(cmd));
+                    }
+                    if let Command::Load { transport, .. } = cmd
+                        && let Some(tu) = s.world.unit(*transport)
+                        && Self::is_transport_full(&s.world, tu)
+                    {
+                        load_onto_full = true;
+                    }
                 }
-                if let Command::Load { transport, .. } = cmd
-                    && let Some(tu) = s.world.unit(*transport)
-                    && Self::is_transport_full(&s.world, tu)
-                {
-                    load_onto_full = true;
-                }
+            }
+            if let Some(cue) = ack {
+                self.play(cue, SPEC_UI, None, 1.0);
+            }
+            if load_onto_full {
+                self.announcer.enqueue(
+                    AnnouncerEvent::TransportFull,
+                    AnnouncerEvent::TransportFull.default_cues().iter().copied(),
+                    self.audio_clock,
+                );
             }
         }
         self.pending_seen = pending.len();
-        if let Some(cue) = ack {
-            self.play(cue, SPEC_UI, None, 1.0);
-        }
-        if load_onto_full {
-            self.announcer.enqueue(
-                AnnouncerEvent::TransportFull,
-                AnnouncerEvent::TransportFull.default_cues().iter().copied(),
-                self.audio_clock,
-            );
-        }
     }
 
     /// Call once per frame *after* stepping: updates the listener from `cam`, turns the
     /// audio event stream and unit lifecycle changes into cues, runs the announcer, and
     /// drives adaptive music + map ambience.
     pub fn after_step(&mut self, s: &mut PlaySession, cam: &OrbitCamera) {
-        self.engine.set_listener(Listener {
-            view_proj: cam.view_proj_matrix(),
-            eye: cam.eye_position(),
-        });
+        let listener = Listener { view_proj: cam.view_proj_matrix(), eye: cam.eye_position() };
+        self.last_listener = Some(listener);
+        self.engine.set_listener(listener);
         let tick = s.world.tick();
+        self.trace_tick = tick;
         let dt = tick.saturating_sub(self.last_tick) as f32 / TICK_HZ as f32;
         let real_dt = dt / s.speed.max(1) as f32;
         if self.primed && tick == self.last_tick {
             // No sim progress since last frame (paused / input-only redraw): skip the scan.
-            self.pump_mission_dialogue(&s.world);
             self.pump_announcer();
             self.update_music_and_ambience(0.0, 0.0, cam);
             return;
@@ -1744,6 +1925,7 @@ impl GameAudio {
                 self.on_event(&s.world, focus, cam_xz, ev, &shooters, &to_world);
             }
         }
+        self.trace_event = "construction-start".to_string();
         for (type_id, army, role, p) in starts {
             let fac = Self::faction(&s.world, army);
             let own = format!("{}_Construct_Start", type_id.to_ascii_uppercase());
@@ -1755,6 +1937,7 @@ impl GameAudio {
                 self.play_first(&[own, a, b], SPEC_CONSTRUCT, Some(p), 1.0);
             }
         }
+        self.trace_event = "unit-complete".to_string();
         for (type_id, army, role, p) in births {
             let fac = Self::faction(&s.world, army);
             let upper = type_id.to_ascii_uppercase();
@@ -1770,6 +1953,7 @@ impl GameAudio {
             }
         }
         let mut lost_structure_role: Option<Role> = None;
+        self.trace_event = "unit-destroyed".to_string();
         for d in deaths {
             if d.role == Role::Commander {
                 continue; // SimEvent::AcuDied plays the nuke-scale blast.
@@ -1795,14 +1979,11 @@ impl GameAudio {
             }
         }
 
-        if !primed
-            && let Some(a) = s.world.army(focus)
-        {
+        if !primed && let Some(a) = s.world.army(focus) {
             self.econ_watch.seed(a.mass, a.mass_cap, a.energy, a.energy_cap);
         }
 
-        // ---- Phase 49 mission dialogue & Phase 43 announcer (render-side only) ------
-        self.pump_mission_dialogue(&s.world);
+        // ---- Phase 43 announcer (render-side only; mission dialogue: `pump_transmission`) --
         if primed && s.world.result().is_none() {
             self.detect_announcer_events(
                 &s.world,
@@ -1833,6 +2014,8 @@ impl GameAudio {
             let cue = if won { "UI_END_Game_Victory" } else { "UI_END_Game_Fail" };
             if self.engine.play_stream(cue, 0, Bus::Music, 1.0, false, 0.3).is_some() {
                 *self.played.entry(cue.to_string()).or_insert(0) += 1;
+                self.trace_event = "game-end".to_string();
+                self.record_trace(cue, Bus::Music, None, 1.0);
             }
         }
         self.update_music_and_ambience(dt, real_dt, cam);
@@ -1902,11 +2085,7 @@ impl GameAudio {
         // 3. Enemy experimental detected (vision / radar / allied shared intel)
         if let Some(exp_type) = sighted_exp {
             let specific = experimental_sighted_cue(exp_type);
-            self.announcer.enqueue(
-                AnnouncerEvent::ExperimentalDetected,
-                [specific, "XGG_HQ_GD1_04179"],
-                now,
-            );
+            self.announcer.enqueue(AnnouncerEvent::ExperimentalDetected, [specific, "XGG_HQ_GD1_04179"], now);
         }
 
         // 4. Base under attack (contextual domain / tech / compass callout)
@@ -1917,9 +2096,8 @@ impl GameAudio {
                 .filter(|u| u.alive && !world.are_allies(focus, u.army))
                 .min_by_key(|u| (u.pos.x - bx).abs() + (u.pos.y - by).abs())
                 .filter(|u| (u.pos.x - bx).abs() <= 70 * SCALE && (u.pos.y - by).abs() <= 70 * SCALE);
-            let (dom, tier, ax, ay) = near_enemy
-                .map(|u| (u.domain, u.tier, u.pos.x, u.pos.y))
-                .unwrap_or((NavDomain::Land, 1, bx, by));
+            let (dom, tier, ax, ay) =
+                near_enemy.map(|u| (u.domain, u.tier, u.pos.x, u.pos.y)).unwrap_or((NavDomain::Land, 1, bx, by));
             let cues = base_under_attack_cues(dom, tier, ax - base_origin.0, ay - base_origin.1);
             self.announcer.enqueue(AnnouncerEvent::BaseUnderAttack, cues, now);
         }
@@ -1977,53 +2155,74 @@ impl GameAudio {
         }
     }
 
-    fn pump_mission_dialogue(&mut self, world: &Skirmish) {
-        if let Some(rt) = world.mission() {
-            if rt.voices.len() < self.mission_voices_seen {
-                self.mission_voices_seen = rt.voices.len();
-                self.dialogue_queue.clear();
-            }
-            for (_, cue) in &rt.voices[self.mission_voices_seen..] {
-                if self.dialogue_queue.len() >= 8 {
-                    self.dialogue_queue.pop_front();
-                }
-                self.dialogue_queue.push_back(cue.clone());
-            }
-            self.mission_voices_seen = rt.voices.len();
-        } else {
-            self.mission_voices_seen = 0;
-        }
-        let dlg_active = self.dialogue_voice.is_some_and(|v| self.engine.voice_active(v));
-        if !dlg_active {
+    /// Phase 100: voices the transmission on screen (one at a time, after any announcer
+    /// line) with the faction's comm chirp when the window opens, and closes it with the
+    /// outgoing chirp when the queue runs dry. Returns whether its voice is still playing.
+    pub fn pump_transmission(&mut self, q: &mut crate::transmission::TransmissionQueue) -> Option<bool> {
+        use crate::ui_parity::{CommFaction, UiSound};
+        if !self.dialogue_voice.is_some_and(|v| self.engine.voice_active(v)) {
             self.dialogue_voice = None;
         }
         let ann_active = self.announcer_voice.is_some_and(|v| self.engine.voice_active(v));
-        if dlg_active || ann_active {
-            return;
-        }
-        while let Some(name) = self.dialogue_queue.pop_front() {
-            let id = match self.cues.get(name.as_str()) {
-                Some(c) => *c,
+        if let Some(cur) = &q.current
+            && cur.age >= 0.0
+            && !cur.voiced
+            && !cur.unvoiced
+            && !ann_active
+            && self.dialogue_voice.is_none()
+        {
+            let fac = CommFaction::parse(&cur.line.faction);
+            if self.comm_open.is_none() {
+                self.play(&UiSound::CommIn(fac).cue(), SPEC_UI, None, 0.8);
+                self.comm_open = Some(fac);
+            }
+            let id = cur.line.cue.clone().and_then(|name| match self.cues.get(name.as_str()) {
+                Some(c) => c.map(|c| (name, c)),
                 None => {
                     let resolved = self.engine.resolve(&name, SPEC_DIALOGUE);
                     self.cues.insert(name.clone(), resolved);
-                    resolved
+                    resolved.map(|c| (name, c))
                 }
-            };
-            if let Some(cid) = id
-                && let TriggerOutcome::Played(vid) = self.engine.trigger(cid, None, 1.0)
-            {
-                *self.played.entry(name).or_insert(0) += 1;
-                self.dialogue_voice = Some(vid);
-                break;
+            });
+            match id.map(|(name, cid)| (name, self.engine.trigger(cid, None, 1.0))) {
+                Some((name, TriggerOutcome::Played(vid))) => {
+                    *self.played.entry(name).or_insert(0) += 1;
+                    self.dialogue_voice = Some(vid);
+                    q.mark_voiced();
+                }
+                _ => q.mark_unvoiced(),
             }
+        }
+        if q.current.is_none()
+            && q.pending_len() == 0
+            && let Some(fac) = self.comm_open.take()
+        {
+            self.play(&UiSound::CommOut(fac).cue(), SPEC_UI, None, 0.8);
+        }
+        Some(self.dialogue_voice.is_some())
+    }
+
+    /// Phase 100: plays queued UI sound requests and HUD rollovers.
+    pub fn pump_ui_sounds(&mut self, s: &mut PlaySession) {
+        self.trace_event = "ui".to_string();
+        for snd in std::mem::take(&mut s.ui.ui_sounds) {
+            self.play(&snd.cue(), SPEC_UI, None, 1.0);
+        }
+        if s.ui.hud_hover != self.last_hover {
+            self.last_hover = s.ui.hud_hover;
+            if let Some(snd) = s.ui.hud_hover.and_then(crate::ui_parity::UiSound::rollover_for) {
+                self.play(&snd.cue(), SPEC_UI, None, 0.6);
+            }
+        }
+        let me = Some(s.human_army);
+        if std::mem::take(&mut s.chat.received).into_iter().any(|from| from != me) {
+            self.play(&crate::ui_parity::UiSound::PingReceived.cue(), SPEC_UI, None, 1.0);
         }
     }
 
     fn pump_announcer(&mut self) {
         let dlg_active = self.dialogue_voice.is_some_and(|v| self.engine.voice_active(v));
-        let voice_active =
-            dlg_active || self.announcer_voice.is_some_and(|v| self.engine.voice_active(v));
+        let voice_active = dlg_active || self.announcer_voice.is_some_and(|v| self.engine.voice_active(v));
         if !self.announcer_voice.is_some_and(|v| self.engine.voice_active(v)) {
             self.announcer_voice = None;
         }
@@ -2045,12 +2244,14 @@ impl GameAudio {
                     && let TriggerOutcome::Played(vid) = engine.trigger(cid, None, 1.0)
                 {
                     *played.entry(name.clone()).or_insert(0) += 1;
-                    return Some(vid);
+                    return Some((vid, name.clone()));
                 }
             }
             None
         });
-        if let Some((ev, vid)) = outcome {
+        if let Some((ev, (vid, cue_name))) = outcome {
+            self.trace_event = format!("announcer:{}", ev.slug());
+            self.record_trace(&cue_name, Bus::Voice, None, SPEC_ANNOUNCER.volume);
             self.announcer_voice = Some(vid);
             *self.announced.entry(ev).or_insert(0) += 1;
             self.captions.push(ev.caption());
@@ -2121,6 +2322,8 @@ impl GameAudio {
             };
             if let TriggerOutcome::Played(v) = self.engine.start_loop(id, Some(w.pos), 1.0) {
                 *self.played.entry(w.cue.clone()).or_insert(0) += 1;
+                self.trace_event = "loop-start".to_string();
+                self.record_trace(&w.cue, Bus::Sfx, Some(w.pos), SPEC_LOOP.volume);
                 self.loops.started(&w, v);
             }
         }
@@ -2136,13 +2339,8 @@ impl GameAudio {
         to_world: &dyn Fn(i64, i64, i64) -> [f32; 3],
     ) {
         match ev {
-            SimEvent::WeaponFired {
-                from,
-                army,
-                heavy,
-                anti_air,
-                ..
-            } => {
+            SimEvent::WeaponFired { from, army, heavy, anti_air, .. } => {
+                self.trace_event = "weapon-fire".to_string();
                 let near = 4 * SCALE;
                 let shooter = shooters
                     .iter()
@@ -2164,13 +2362,19 @@ impl GameAudio {
                 );
             }
             SimEvent::Explosion { pos, radius, is_nuke } => {
+                self.trace_event = "impact".to_string();
                 let wpos = to_world(pos.0, pos.1, pos.2);
                 let p = Some(wpos);
                 if *is_nuke {
                     self.play("UEF_Nuke_Impact", SPEC_NUKE, p, 1.0);
                     self.music_dir.add_combat(6.0);
                 } else if *radius <= 5 * SCALE / 2 {
-                    self.play("Impact_Land_Gen_UEF", SPEC_IMPACT, p, 1.0);
+                    // Phase 150: air-layer impacts try an air cue before the land fallback.
+                    if pos.2 > 8 * SCALE {
+                        self.play_first(&["Impact_Air_Gen", "Impact_Land_Gen_UEF"], SPEC_IMPACT, p, 1.0);
+                    } else {
+                        self.play("Impact_Land_Gen_UEF", SPEC_IMPACT, p, 1.0);
+                    }
                     self.music_dir.add_spatial_combat(0.06, [wpos[0], wpos[2]], cam_xz, false);
                 } else if *radius < 6 * SCALE {
                     self.play("Explosion_Medium", SPEC_EXPLOSION, p, 1.0);
@@ -2188,12 +2392,7 @@ impl GameAudio {
             SimEvent::ShieldHit { pos, army } => {
                 let wpos = to_world(pos.0, pos.1, pos.2);
                 self.play("Impact_Land_Gen_AEON", SPEC_SHIELD, Some(wpos), 1.0);
-                self.music_dir.add_spatial_combat(
-                    0.06,
-                    [wpos[0], wpos[2]],
-                    cam_xz,
-                    world.are_allies(focus, *army),
-                );
+                self.music_dir.add_spatial_combat(0.06, [wpos[0], wpos[2]], cam_xz, world.are_allies(focus, *army));
             }
             SimEvent::MissileLaunched { pos, is_nuke } => {
                 let wpos = to_world(pos.0, pos.1, pos.2);
@@ -2210,6 +2409,15 @@ impl GameAudio {
             }
             SimEvent::UpgradeComplete { pos, .. } => {
                 self.play("GLB_Enhance_Stop", SPEC_ENHANCE, Some(to_world(pos.0, pos.1, pos.2)), 1.0);
+            }
+            SimEvent::Teleported { to, .. } => {
+                self.trace_event = "teleport".to_string();
+                self.play_first(
+                    &["GLB_Teleport", "GLB_Enhance_Stop"],
+                    SPEC_ENHANCE,
+                    Some(to_world(to.0, to.1, to.2)),
+                    1.0,
+                );
             }
             // Construction is voiced from the unit lifecycle diff (start / activate).
             SimEvent::BuildSpark { .. } => {}
@@ -2235,6 +2443,8 @@ impl GameAudio {
                     self.music = self.engine.play_stream(tr.cue, tr.variant, Bus::Music, vol, false, tr.fade_in_secs);
                     if self.music.is_some() {
                         *self.played.entry(tr.cue.to_string()).or_insert(0) += 1;
+                        self.trace_event = "music".to_string();
+                        self.record_trace(tr.cue, Bus::Music, None, vol);
                     } else {
                         self.music_retry = 300;
                     }
@@ -2252,6 +2462,8 @@ impl GameAudio {
                 self.ambient_primary = self.engine.play_stream(pri_cue, 0, Bus::Ambient, pri_vol, true, 2.5);
                 if self.ambient_primary.is_some() {
                     *self.played.entry(pri_cue.to_string()).or_insert(0) += 1;
+                    self.trace_event = "ambience".to_string();
+                    self.record_trace(pri_cue, Bus::Ambient, None, pri_vol);
                 } else {
                     self.ambient_retry = 300;
                 }
@@ -2265,6 +2477,8 @@ impl GameAudio {
                     self.ambient_detail = self.engine.play_stream(det_cue, 0, Bus::Ambient, det_vol, true, 2.5);
                     if self.ambient_detail.is_some() {
                         *self.played.entry(det_cue.to_string()).or_insert(0) += 1;
+                        self.trace_event = "ambience".to_string();
+                        self.record_trace(det_cue, Bus::Ambient, None, det_vol);
                     }
                 }
                 _ => {}
@@ -2359,16 +2573,121 @@ pub fn frame(s: &mut PlaySession, scmap: Option<&ScMap>, game_dir: Option<&Path>
         if let Some(m) = scmap {
             ga.set_map(m);
         }
+        // Phase 93: Options -> Audio volumes, re-applied whenever the settings change.
+        let settings_gen = crate::settings::generation();
+        if ga.volumes_gen != settings_gen {
+            ga.volumes_gen = settings_gen;
+            ga.engine.set_user_volumes(&crate::settings::audio_volumes());
+        }
         ga.after_step(s, cam);
         ga.before_step(s);
+        ga.pump_ui_sounds(s);
+        s.pump_transmissions();
+        let playing = ga.pump_transmission(&mut s.ui.transmissions);
+        s.step_transmissions(playing);
         let caps = std::mem::take(&mut ga.captions);
         if crate::settings::subtitles()
             && let Some(c) = caps.last()
         {
             s.status_banner = c.clone();
         }
+    } else {
+        // No audio: dialogue runs on reading time, UI sounds are dropped.
+        s.ui.ui_sounds.clear();
+        s.chat.received.clear();
+        s.pump_transmissions();
+        s.step_transmissions(None);
     }
     s.audio = slot;
+}
+
+/// Phase 100: front-end audio — menu rollover / click cues and the campaign briefing and
+/// debrief voices. Built lazily by the menu shell and dropped while a match runs (the
+/// match has its own [`GameAudio`]).
+pub struct MenuAudio {
+    engine: AudioEngine,
+    cues: HashMap<String, Option<CueId>>,
+    voice: Option<(String, u64)>,
+    volumes_gen: u64,
+    /// Cues played (tests / logs).
+    pub played: BTreeMap<String, u32>,
+}
+
+impl MenuAudio {
+    /// Realtime menu audio; `None` without FA sound banks.
+    pub fn new(game_dir: &Path) -> Option<Self> {
+        if !game_dir.join("sounds").is_dir() {
+            return None;
+        }
+        Self::with_engine(AudioEngine::new(Some(game_dir), false))
+    }
+
+    /// Offline (no device) menu audio for tests.
+    #[cfg(test)]
+    pub fn offline(game_dir: &Path) -> Option<Self> {
+        Self::with_engine(AudioEngine::offline(Some(game_dir)))
+    }
+
+    fn with_engine(engine: AudioEngine) -> Option<Self> {
+        (engine.cue_count() > 0).then(|| Self {
+            engine,
+            cues: HashMap::new(),
+            voice: None,
+            volumes_gen: 0,
+            played: BTreeMap::new(),
+        })
+    }
+
+    fn resolve(&mut self, name: &str, spec: CueSpec) -> Option<CueId> {
+        let gen_now = crate::settings::generation();
+        if self.volumes_gen != gen_now {
+            self.volumes_gen = gen_now;
+            self.engine.set_user_volumes(&crate::settings::audio_volumes());
+        }
+        if let Some(c) = self.cues.get(name) {
+            return *c;
+        }
+        let c = self.engine.resolve(name, spec);
+        self.cues.insert(name.to_string(), c);
+        c
+    }
+
+    /// Plays a UI cue (see [`crate::ui_parity::menu_cues`]).
+    pub fn play_ui(&mut self, name: &str) -> bool {
+        let Some(id) = self.resolve(name, SPEC_UI) else { return false };
+        let ok = matches!(self.engine.trigger(id, None, 0.8), TriggerOutcome::Played(_));
+        if ok {
+            *self.played.entry(name.to_string()).or_insert(0) += 1;
+        }
+        ok
+    }
+
+    /// Plays `cue` as the screen's voice (briefing / debrief), replacing any other; `None`
+    /// stops it. Re-requesting the voice already playing does nothing.
+    pub fn set_voice(&mut self, cue: Option<&str>) -> bool {
+        if self.voice.as_ref().map(|(c, _)| c.as_str()) == cue {
+            return true;
+        }
+        if let Some((_, v)) = self.voice.take() {
+            self.engine.fade_out(v, 0.25);
+        }
+        let Some(name) = cue else { return true };
+        let Some(id) = self.resolve(name, SPEC_DIALOGUE) else { return false };
+        match self.engine.trigger(id, None, 1.0) {
+            TriggerOutcome::Played(v) => {
+                *self.played.entry(name.to_string()).or_insert(0) += 1;
+                self.voice = Some((name.to_string(), v));
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The voice cue currently playing.
+    #[cfg(test)]
+    pub fn voice(&self) -> Option<&str> {
+        self.voice.as_ref().filter(|(_, v)| self.engine.voice_active(*v)).map(|(c, _)| c.as_str())
+    }
 }
 
 /// Window-event hook: audio hotkeys (F3 mute, F4/F5 volume).
@@ -2376,6 +2695,16 @@ pub fn window_event(s: &mut PlaySession, event: &WindowEvent) {
     if let SessionAudio::On(ga) = &mut s.audio {
         ga.handle_window_event(event);
     }
+}
+
+/// Immediately plays any queued local order acknowledgement sounds without waiting for the
+/// next `about_to_wait` or lockstep turn.
+pub fn pump_immediate_acks(s: &mut PlaySession) {
+    let mut slot = std::mem::take(&mut s.audio);
+    if let SessionAudio::On(ga) = &mut slot {
+        ga.pump_pending_acks(s);
+    }
+    s.audio = slot;
 }
 
 // ---------------------------------------------------------------------------
@@ -2497,11 +2826,7 @@ pub fn render_mix(
         .map_err(|e| format!("write {}: {e}", out.display()))?;
     let ms = ga.engine.stats();
 
-    println!(
-        "render-mix: {} (ticks {window_start}..{} rendered, mixed in {mix_ms:.0} ms)",
-        out.display(),
-        stepped
-    );
+    println!("render-mix: {} (ticks {window_start}..{} rendered, mixed in {mix_ms:.0} ms)", out.display(), stepped);
     println!(
         "levels:   duration {:.1}s | peak {:.3} ({:.1} dBFS) | rms {:.1} dBFS | active rms {:.1} dBFS | silent windows {:.0}% | clipped samples {}",
         st.seconds,
@@ -2514,7 +2839,13 @@ pub fn render_mix(
     );
     println!(
         "mixer:    triggered {} | cooldown-dropped {} | voice-limit-dropped {} | stolen {} | inaudible {} | peak voices {} | min limiter gain {:.2}",
-        ms.triggered, ms.dropped_cooldown, ms.dropped_voice_limit, ms.stolen, ms.dropped_inaudible, ms.peak_voices, ms.min_limiter_gain
+        ms.triggered,
+        ms.dropped_cooldown,
+        ms.dropped_voice_limit,
+        ms.stolen,
+        ms.dropped_inaudible,
+        ms.peak_voices,
+        ms.min_limiter_gain
     );
     println!(
         "ambience: biome {} (water {:.0}%, primary={}, detail={}) | music: mode={:?} peak_intensity={:.2} transitions={}",
@@ -2526,11 +2857,7 @@ pub fn render_mix(
         ga.music_dir.peak_intensity,
         ga.music_dir.transitions,
     );
-    let ann_summary: Vec<String> = ga
-        .announced
-        .iter()
-        .map(|(ev, n)| format!("{}x{n}", ev.slug()))
-        .collect();
+    let ann_summary: Vec<String> = ga.announced.iter().map(|(ev, n)| format!("{}x{n}", ev.slug())).collect();
     println!(
         "announcer: {} callout(s) ({})",
         ga.announcer.played_count,
@@ -2552,6 +2879,212 @@ pub fn render_mix(
         return Err("audio changed the simulation state hash".to_string());
     }
     Ok(())
+}
+
+/// Phase 150: `farust audio trace` — runs `session` headless, records every cue instance
+/// (tick, event, position, bus, attenuated volume) plus expected events with no cue.
+/// Deterministic for a given session/seed (audio never feeds back into the sim).
+pub fn trace_match(
+    game_dir: &Path,
+    session: PlaySession,
+    scmap: &ScMap,
+    ticks: u64,
+    json: bool,
+) -> Result<String, String> {
+    let mut ga = GameAudio::offline(game_dir)
+        .ok_or_else(|| format!("no FA sound banks under {}", game_dir.join("sounds").display()))?;
+    ga.set_map(scmap);
+    let mut s = session;
+    let fpt = (OUTPUT_SAMPLE_RATE as u64 / TICK_HZ) as usize;
+    let aspect = 16.0 / 9.0;
+    let mut cam = play::initial_army_camera(&s.world, scmap, 0, aspect);
+    for t in 0..ticks {
+        match t {
+            20 => s.select_commander(),
+            900 => s.select_factories(),
+            1800 => s.select_army(),
+            _ => {}
+        }
+        ga.before_step(&s);
+        if s.world.result().is_none() {
+            s.step_sim();
+        }
+        if t % 50 == 0 && t >= 300 {
+            cam = play::battle_snapshot_camera(&s.world, scmap, aspect);
+            cam.distance = 90.0;
+        }
+        ga.after_step(&mut s, &cam);
+        let _ = ga.engine.render(fpt);
+        if s.world.result().is_some() {
+            break;
+        }
+    }
+    let hash = s.world.hash_hex();
+    if json {
+        let mut out = String::from("{\"entries\":[");
+        for (i, e) in ga.trace.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            let pos = e.pos.map(|p| format!("[{:.1},{:.1},{:.1}]", p[0], p[1], p[2])).unwrap_or_else(|| "null".into());
+            out.push_str(&format!(
+                "{{\"tick\":{},\"cue\":\"{}\",\"event\":\"{}\",\"pos\":{},\"bus\":\"{}\",\"volume\":{:.3}}}",
+                e.tick,
+                json_escape(&e.cue),
+                json_escape(&e.event),
+                pos,
+                e.bus,
+                e.volume
+            ));
+        }
+        out.push_str("],\"missing\":[");
+        for (i, m) in ga.trace_missing.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str(&format!(
+                "{{\"tick\":{},\"event\":\"{}\",\"candidates\":[{}]}}",
+                m.tick,
+                json_escape(&m.event),
+                m.candidates.iter().map(|c| format!("\"{}\"", json_escape(c))).collect::<Vec<_>>().join(",")
+            ));
+        }
+        out.push_str(&format!("],\"ticks\":{},\"hash\":\"{hash}\"}}", s.world.tick()));
+        return Ok(out);
+    }
+    let mut out = String::new();
+    out.push_str(&format!(
+        "audio trace: {} cue instance(s), {} missing, ticks 0..{}, hash {hash}\n",
+        ga.trace.len(),
+        ga.trace_missing.len(),
+        s.world.tick()
+    ));
+    for e in &ga.trace {
+        let pos = e.pos.map(|p| format!("({:.0},{:.0},{:.0})", p[0], p[1], p[2])).unwrap_or_else(|| "-".into());
+        out.push_str(&format!(
+            "  tick {:>6}  {:<38} {:<22} {:<8} vol {:.2} @{}\n",
+            e.tick, e.cue, e.event, e.bus, e.volume, pos
+        ));
+    }
+    for m in &ga.trace_missing {
+        out.push_str(&format!("  MISSING tick {:>6} {} -> {}\n", m.tick, m.event, m.candidates.join(" | ")));
+    }
+    let mut by_event: BTreeMap<&str, usize> = BTreeMap::new();
+    for e in &ga.trace {
+        *by_event.entry(e.event.as_str()).or_insert(0) += 1;
+    }
+    out.push_str("by event:");
+    for (k, v) in by_event {
+        out.push_str(&format!(" {k}={v}"));
+    }
+    out.push('\n');
+    Ok(out)
+}
+
+/// Phase 150: `farust audio mix-check` — offline mix analysis: clipping, loudness,
+/// voice-cap and cue-repeat checks. Returns a human report; `Ok` means PASS.
+pub fn mix_check(
+    game_dir: &Path,
+    session: PlaySession,
+    scmap: &ScMap,
+    ticks: u64,
+    out_wav: Option<&Path>,
+) -> Result<String, String> {
+    let mut ga = GameAudio::offline(game_dir)
+        .ok_or_else(|| format!("no FA sound banks under {}", game_dir.join("sounds").display()))?;
+    ga.set_map(scmap);
+    let mut reference = session.clone();
+    let mut s = session;
+    let fpt = (OUTPUT_SAMPLE_RATE as u64 / TICK_HZ) as usize;
+    let mut pcm: Vec<f32> = Vec::new();
+    let aspect = 16.0 / 9.0;
+    let mut cam = play::initial_army_camera(&s.world, scmap, 0, aspect);
+    let mut stepped = 0u64;
+    for t in 0..ticks {
+        match t {
+            20 => s.select_commander(),
+            900 => s.select_factories(),
+            1800 => s.select_army(),
+            _ => {}
+        }
+        ga.before_step(&s);
+        if s.world.result().is_none() {
+            s.step_sim();
+            stepped += 1;
+        }
+        if t % 50 == 0 && t >= 300 {
+            cam = play::battle_snapshot_camera(&s.world, scmap, aspect);
+            cam.distance = 90.0;
+        }
+        ga.after_step(&mut s, &cam);
+        pcm.extend(ga.engine.render(fpt));
+        if s.world.result().is_some() {
+            break;
+        }
+    }
+    pcm.extend(ga.engine.render(2 * OUTPUT_SAMPLE_RATE as usize));
+    for _ in 0..stepped {
+        if reference.world.result().is_some() {
+            break;
+        }
+        reference.step_sim();
+    }
+    if let Some(out) = out_wav {
+        let pcm16: Vec<i16> = pcm.iter().map(|&v| (v.clamp(-1.0, 1.0) * 32767.0).round() as i16).collect();
+        if let Some(parent) = out.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
+        }
+        std::fs::write(out, xact::wav_bytes_i16(OUTPUT_SAMPLE_RATE, 2, &pcm16))
+            .map_err(|e| format!("write {}: {e}", out.display()))?;
+    }
+    let st = pcm_stats(&pcm);
+    let ms = ga.engine.stats();
+    // Loop starts are per-unit instances of one cue (mixer caps them); repeats only
+    // count for one-shot cues.
+    let one_shots: Vec<TraceEntry> = ga.trace.iter().filter(|e| e.event != "loop-start").cloned().collect();
+    let violations = trace_cooldown_violations(&one_shots, 0.04);
+    let (ha, hb) = (s.world.hash_hex(), reference.world.hash_hex());
+    let mut bus_vol: BTreeMap<&str, (usize, f32)> = BTreeMap::new();
+    for e in &ga.trace {
+        let en = bus_vol.entry(e.bus.as_str()).or_insert((0, 0.0));
+        en.0 += 1;
+        en.1 += e.volume;
+    }
+    let pass = st.clipped == 0 && st.peak <= 1.0 && ms.peak_voices <= xact::MAX_VOICES && ha == hb;
+    let mut out = String::new();
+    out.push_str(&format!(
+        "mix-check: {} ({:.1}s, ticks 0..{})\n",
+        if pass { "PASS" } else { "FAIL" },
+        st.seconds,
+        s.world.tick()
+    ));
+    out.push_str(&format!(
+        "levels: peak {:.3} ({:.1} dBFS) | rms {:.1} dBFS | active rms {:.1} dBFS | clipped {}\n",
+        st.peak,
+        dbfs(st.peak),
+        dbfs(st.rms),
+        dbfs(st.active_rms),
+        st.clipped
+    ));
+    out.push_str(&format!(
+        "mixer: triggered {} | cooldown-dropped {} | voice-limit-dropped {} | stolen {} | peak voices {}/{} | min limiter {:.2}\n",
+        ms.triggered, ms.dropped_cooldown, ms.dropped_voice_limit, ms.stolen, ms.peak_voices, xact::MAX_VOICES, ms.min_limiter_gain
+    ));
+    for (bus, (n, sum)) in &bus_vol {
+        out.push_str(&format!("bus {bus}: {n} cue(s), mean attenuated volume {:.2}\n", sum / *n as f32));
+    }
+    out.push_str(&format!("cue-repeat violations (<0.04s): {}\n", violations.len()));
+    for v in violations.iter().take(10) {
+        out.push_str(&format!("  {v}\n"));
+    }
+    out.push_str(&format!(
+        "determinism: hash with audio {ha} vs without {hb} -> {}\n",
+        if ha == hb { "identical" } else { "MISMATCH" }
+    ));
+    if !pass {
+        return Err(out);
+    }
+    Ok(out)
 }
 
 /// Resolves a candidate cue or `"Bank#Index"` wave ref against `lib` for coverage reporting.
@@ -2580,11 +3113,7 @@ pub fn print_cue_mapping(game_dir: &Path, catalog: Option<&Catalog>, all: bool) 
     if all {
         let mut list: Vec<(String, String, usize)> = ga
             .engine
-            .with_library_ref(|lib| {
-                lib.cues()
-                    .map(|c| (c.soundbank.clone(), c.name.clone(), c.waves.len()))
-                    .collect()
-            })
+            .with_library_ref(|lib| lib.cues().map(|c| (c.soundbank.clone(), c.name.clone(), c.waves.len())).collect())
             .unwrap_or_default();
         list.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
         println!("all indexed cues ({}):", list.len());
@@ -2611,7 +3140,9 @@ pub fn print_cue_mapping(game_dir: &Path, catalog: Option<&Catalog>, all: bool) 
         add(&format!("{fs} factory build start"), &format!("{}B0101_Construct_Start", f.prefix()));
         add(&format!("{fs} structure complete (fallback)"), &format!("{}B0101_Activate", f.prefix()));
         add(&format!("{fs} ACU warp-in"), f.gate_in());
-        for cat in ["Commander", "Factory", "Resource", "Gun", "Radar", "Structure", "Vehicle", "Tank", "Bot", "Air", "Naval"] {
+        for cat in
+            ["Commander", "Factory", "Resource", "Gun", "Radar", "Structure", "Vehicle", "Tank", "Bot", "Air", "Naval"]
+        {
             add(&format!("{fs} select {cat}"), &format!("{fs}_Select_{cat}"));
         }
     }
@@ -2648,12 +3179,17 @@ pub fn print_cue_mapping(game_dir: &Path, catalog: Option<&Catalog>, all: bool) 
     for ev in AnnouncerEvent::ALL {
         add(&format!("announcer: {}", ev.slug()), ev.default_cues()[0]);
     }
+    // Phase 100: HUD / transmission / objective / menu sound cues.
+    for snd in crate::ui_parity::UiSound::all() {
+        add(&format!("UI: {snd:?}"), &snd.cue());
+    }
+    for c in crate::ui_parity::menu_cues::ALL {
+        add("menu", c);
+    }
     let mut missing = 0;
     for (slot, name) in &rows {
-        let info = ga
-            .engine
-            .with_library_ref(|lib| lib.cue(name).map(|c| (c.soundbank.clone(), c.waves.len())))
-            .flatten();
+        let info =
+            ga.engine.with_library_ref(|lib| lib.cue(name).map(|c| (c.soundbank.clone(), c.waves.len()))).flatten();
         match info {
             Some((bank, n)) if n > 0 => println!("  {slot:<38} {name:<38} {bank}.xsb, {n} wave(s)"),
             _ => {
@@ -2665,11 +3201,8 @@ pub fn print_cue_mapping(game_dir: &Path, catalog: Option<&Catalog>, all: bool) 
     println!("{} mapped cue slots, {missing} missing", rows.len());
 
     if let Some(cat) = catalog {
-        let mut ids: Vec<String> = cat
-            .factions
-            .iter()
-            .flat_map(|f| f.land_units.iter().cloned().chain([f.commander.clone()]))
-            .collect();
+        let mut ids: Vec<String> =
+            cat.factions.iter().flat_map(|f| f.land_units.iter().cloned().chain([f.commander.clone()])).collect();
         ids.sort();
         ids.dedup();
         let mut own = 0;
@@ -2711,9 +3244,8 @@ pub fn print_decode_coverage(sounds_dir: &Path) -> Result<(), String> {
             }
         };
         for (i, e) in wb.entries.iter().enumerate() {
-            let slot = tally
-                .entry((xact::format_name(e.format_tag).to_string(), e.bits_per_sample, e.channels))
-                .or_default();
+            let slot =
+                tally.entry((xact::format_name(e.format_tag).to_string(), e.bits_per_sample, e.channels)).or_default();
             slot.0 += 1;
             match wb.read_entry(i, Some(p)).and_then(|raw| xact::decode_wave_data(e, &raw)) {
                 Ok(clip) => {
@@ -2732,7 +3264,10 @@ pub fn print_decode_coverage(sounds_dir: &Path) -> Result<(), String> {
     for ((fmt, bits, ch), (n, ok, bad, secs)) in &tally {
         tw += n;
         td += ok;
-        println!("  {fmt:<9} {bits:>2}-bit {ch}ch: {n:>5} waves, {ok:>5} decoded, {bad:>3} failed, {:.1} min audio", secs / 60.0);
+        println!(
+            "  {fmt:<9} {bits:>2}-bit {ch}ch: {n:>5} waves, {ok:>5} decoded, {bad:>3} failed, {:.1} min audio",
+            secs / 60.0
+        );
     }
     println!("total: {td}/{tw} waves decoded ({silent} all-silent), {} unreadable banks", bank_errors.len());
     for e in &bank_errors {
@@ -2744,15 +3279,10 @@ pub fn print_decode_coverage(sounds_dir: &Path) -> Result<(), String> {
     println!("announcer events ({} indexed cues):", lib.len());
     let (mut mapped, mut missing) = (0usize, 0usize);
     for ev in AnnouncerEvent::ALL {
-        let resolved = ev
-            .default_cues()
-            .iter()
-            .find_map(|&c| resolve_cue_entry(&mut lib, c).map(|(src, n)| (c, src, n)));
+        let resolved =
+            ev.default_cues().iter().find_map(|&c| resolve_cue_entry(&mut lib, c).map(|(src, n)| (c, src, n)));
         let variants = ev.variant_cues();
-        let var_ok = variants
-            .iter()
-            .filter(|&&v| resolve_cue_entry(&mut lib, v).is_some())
-            .count();
+        let var_ok = variants.iter().filter(|&&v| resolve_cue_entry(&mut lib, v).is_some()).count();
         match resolved {
             Some((cue, src, n)) => {
                 mapped += 1;
@@ -2771,18 +3301,11 @@ pub fn print_decode_coverage(sounds_dir: &Path) -> Result<(), String> {
             }
             None => {
                 missing += 1;
-                println!(
-                    "  {:<28} -> {:<38} MISSING",
-                    ev.slug(),
-                    ev.default_cues()[0]
-                );
+                println!("  {:<28} -> {:<38} MISSING", ev.slug(), ev.default_cues()[0]);
             }
         }
     }
-    println!(
-        "announcer summary: {mapped}/{} events mapped, {missing} MISSING",
-        AnnouncerEvent::ALL.len()
-    );
+    println!("announcer summary: {mapped}/{} events mapped, {missing} MISSING", AnnouncerEvent::ALL.len());
 
     println!("ambience & adaptive music:");
     for b in MapBiome::ALL {
@@ -2793,11 +3316,7 @@ pub fn print_decode_coverage(sounds_dir: &Path) -> Result<(), String> {
             Some(d) => format!(" + {d} (MISSING)"),
             None => String::new(),
         };
-        println!(
-            "  biome {:<10} -> {pri}{}{det_str}",
-            b.label(),
-            if pri_ok { "" } else { " (MISSING)" }
-        );
+        println!("  biome {:<10} -> {pri}{}{det_str}", b.label(), if pri_ok { "" } else { " (MISSING)" });
     }
     for (slot, cue) in [("playlist peace", MUSIC_BASE), ("playlist battle", MUSIC_BATTLE)] {
         match resolve_cue_entry(&mut lib, cue) {
@@ -2811,9 +3330,7 @@ pub fn print_decode_coverage(sounds_dir: &Path) -> Result<(), String> {
 /// `farust audio play-cue <CUE>`: realtime smoke test of the output sink.
 pub fn play_cue_realtime(game_dir: &Path, cue: &str, muted: bool) -> Result<(), String> {
     let engine = AudioEngine::new(Some(game_dir), muted);
-    let id = engine
-        .resolve(cue, SPEC_UI)
-        .ok_or_else(|| format!("cue '{cue}' not found / not decodable"))?;
+    let id = engine.resolve(cue, SPEC_UI).ok_or_else(|| format!("cue '{cue}' not found / not decodable"))?;
     let t0 = std::time::Instant::now();
     let outcome = engine.trigger(id, None, 1.0);
     std::thread::sleep(std::time::Duration::from_millis(1500));
@@ -2850,6 +3367,24 @@ mod tests {
         assert!((st.peak - 0.5).abs() < 1e-6 && st.clipped == 0);
     }
 
+    #[test]
+    fn trace_cooldown_violations_flags_fast_repeats_only() {
+        let e = |tick: u64, cue: &str| TraceEntry {
+            tick,
+            cue: cue.to_string(),
+            event: "test".to_string(),
+            pos: None,
+            bus: "Sfx".to_string(),
+            volume: 1.0,
+        };
+        // Same cue 1 tick apart (0.1 s at 10 Hz) violates a 0.5 s gate; 10 ticks apart does not.
+        let v = trace_cooldown_violations(&[e(0, "A"), e(1, "A"), e(20, "A"), e(21, "B")], 0.5);
+        assert_eq!(v.len(), 1);
+        assert!(v[0].contains('A'));
+        assert!(trace_cooldown_violations(&[e(0, "A"), e(10, "A")], 0.5).is_empty());
+        assert_eq!(json_escape("a\"b\\c"), "a\\\"b\\\\c");
+    }
+
     fn want(unit: UnitId, kind: LoopKind, cue: &str, score: f32) -> LoopWant {
         LoopWant { unit, kind, cue: cue.into(), pos: [unit as f32, 0.0, 0.0], score }
     }
@@ -2874,7 +3409,10 @@ mod tests {
             book.started(w, 100 + i as u64);
         }
         let p = book.plan(
-            vec![want(1, LoopKind::Construct, "A_Construct_Loop", -10.0), want(2, LoopKind::Move, "B_Move_Loop", -20.0)],
+            vec![
+                want(1, LoopKind::Construct, "A_Construct_Loop", -10.0),
+                want(2, LoopKind::Move, "B_Move_Loop", -20.0),
+            ],
             2,
             |_| true,
         );
@@ -2914,9 +3452,7 @@ mod tests {
         assert_eq!(q.pending_len(), 3);
 
         // First poll starts highest-priority (`StrategicLaunchDetected`).
-        let (ev1, cue1) = q
-            .poll(10.2, false, |_, c| Some(c[0].clone()))
-            .expect("first line plays");
+        let (ev1, cue1) = q.poll(10.2, false, |_, c| Some(c[0].clone())).expect("first line plays");
         assert_eq!((ev1, cue1.as_str()), (AnnouncerEvent::StrategicLaunchDetected, "nuke_det"));
 
         // While voice is active, nothing else overlaps.
@@ -2928,9 +3464,7 @@ mod tests {
         assert!(q.poll(12.0, false, |_, c| Some(c[0].clone())).is_none());
         assert!(q.poll(12.2, false, |_, c| Some(c[0].clone())).is_none());
         // At t=12.4, next highest priority (`BaseUnderAttack`, updated candidate) plays.
-        let (ev2, cue2) = q
-            .poll(12.4, false, |_, c| Some(c[0].clone()))
-            .expect("second line plays");
+        let (ev2, cue2) = q.poll(12.4, false, |_, c| Some(c[0].clone())).expect("second line plays");
         assert_eq!((ev2, cue2.as_str()), (AnnouncerEvent::BaseUnderAttack, "base_atk_2"));
 
         // If `MassStorageFull` (MISSING cue) is higher than nothing else or queued alongside
@@ -2940,9 +3474,8 @@ mod tests {
         assert!(q.enqueue(AnnouncerEvent::EnergyStorageFull, ["missing_efull"], 30.0));
         // Wait: MassStorageLow was queued at 10.0 and cleared; re-enqueue at 30.0 alongside missing.
         assert!(q.enqueue(AnnouncerEvent::MassStorageLow, ["mass_low"], 30.0));
-        let (ev3, _) = q
-            .poll(30.0, false, |_, c| (!c[0].starts_with("missing")).then(|| c[0].clone()))
-            .expect("skips missing");
+        let (ev3, _) =
+            q.poll(30.0, false, |_, c| (!c[0].starts_with("missing")).then(|| c[0].clone())).expect("skips missing");
         assert_eq!(ev3, AnnouncerEvent::MassStorageLow);
         // Missing cue still entered cooldown when popped after MassStorageLow finishes:
         let _ = q.poll(32.0, false, |_, _| None::<String>); // marks end of voice
@@ -3048,8 +3581,16 @@ mod tests {
                 elevation_deep: water_elev - 5.0,
                 elevation_abyss: water_elev - 15.0,
             },
-            unknown1: 0, unknown2: 0, unknown3: 0, unknown4: 0, post_heightmap_byte: 0,
-            shader_raw: Vec::new(), background_raw: Vec::new(), sky_raw: Vec::new(), cubemaps_raw: Vec::new(), tail_bytes: Vec::new(),
+            unknown1: 0,
+            unknown2: 0,
+            unknown3: 0,
+            unknown4: 0,
+            post_heightmap_byte: 0,
+            shader_raw: Vec::new(),
+            background_raw: Vec::new(),
+            sky_raw: Vec::new(),
+            cubemaps_raw: Vec::new(),
+            tail_bytes: Vec::new(),
             terrain_textures: (!stratum_path.is_empty()).then(|| TerrainTextures {
                 strata_albedo: vec![TerrainStratum { path: stratum_path.into(), scale: 16.0 }],
                 strata_normal: Vec::new(),
@@ -3067,13 +3608,18 @@ mod tests {
 
     #[test]
     fn map_ambience_selects_loops_from_scmap_biome_and_water() {
-        let lava = MapAmbience::from_scmap(&synth_scmap("/env/lava/layers/lav_rock_albedo.dds", false, 0.0, vec![3000; 25]));
-        assert_eq!((lava.biome, lava.primary_cue, lava.detail_cue), (MapBiome::Volcanic, AMBIENT_RUMBLE, Some(AMBIENT_VOLCANIC)));
+        let lava =
+            MapAmbience::from_scmap(&synth_scmap("/env/lava/layers/lav_rock_albedo.dds", false, 0.0, vec![3000; 25]));
+        assert_eq!(
+            (lava.biome, lava.primary_cue, lava.detail_cue),
+            (MapBiome::Volcanic, AMBIENT_RUMBLE, Some(AMBIENT_VOLCANIC))
+        );
         // Zooming in boosts surface fire detail; zooming out boosts planetary rumble.
         assert!(lava.gains(50.0).1 > lava.gains(400.0).1);
         assert!(lava.gains(400.0).0 > lava.gains(50.0).0);
 
-        let ocean = MapAmbience::from_scmap(&synth_scmap("/env/evergreen/layers/grass.dds", true, 25.0, vec![1000; 25]));
+        let ocean =
+            MapAmbience::from_scmap(&synth_scmap("/env/evergreen/layers/grass.dds", true, 25.0, vec![1000; 25]));
         assert_eq!((ocean.biome, ocean.detail_cue), (MapBiome::Oceanic, Some(AMBIENT_WATER)));
 
         let tundra = MapAmbience::from_scmap(&synth_scmap("/env/tundra/layers/snow.dds", false, 0.0, vec![3000; 25]));
@@ -3113,11 +3659,14 @@ when at 0:00 do say "HQ briefing" voice X01_HQ_M01_02881; say "Fletcher reply" v
             units: HashMap::new(),
             stamp: 0,
             primed: false,
+            volumes_gen: 0,
             last_tick: 0,
             audio_clock: 0.0,
             selection: Vec::new(),
             ui: None,
             pending_seen: 0,
+            last_ack_seq: 0,
+            step_ack_seq: 0,
             music_dir: MusicDirector::new(),
             music: None,
             music_retry: 0,
@@ -3127,9 +3676,9 @@ when at 0:00 do say "HQ briefing" voice X01_HQ_M01_02881; say "Fletcher reply" v
             ambient_retry: 0,
             announcer: AnnouncerQueue::default(),
             announcer_voice: None,
-            mission_voices_seen: 0,
-            dialogue_queue: std::collections::VecDeque::new(),
             dialogue_voice: None,
+            comm_open: None,
+            last_hover: None,
             econ_watch: EconWatch::default(),
             seen_experimentals: HashSet::new(),
             enemy_nukes: HashMap::new(),
@@ -3137,20 +3686,188 @@ when at 0:00 do say "HQ briefing" voice X01_HQ_M01_02881; say "Fletcher reply" v
             result_seen: false,
             loops: LoopBook::default(),
             played: BTreeMap::new(),
+            trace: Vec::new(),
+            trace_missing: Vec::new(),
+            trace_tick: 0,
+            trace_event: String::new(),
+            last_listener: None,
+            last_select_voice_at: -10.0,
             announced: BTreeMap::new(),
             captions: Vec::new(),
         };
-        ga.pump_mission_dialogue(&w);
-        assert_eq!(ga.mission_voices_seen, 2);
-        assert!(ga.dialogue_queue.is_empty(), "unresolvable offline cues drain cleanly");
+        // Phase 100: the lines go through the transmission queue (one at a time).
+        let lib = crate::transmission::VoiceLibrary::default();
+        let voice_map = crate::transmission::mission_voice_map(&w.mission().unwrap().mission);
+        let mut q = crate::transmission::TransmissionQueue::default();
+        q.sync_mission_log(&w.mission().unwrap().log, |t| voice_map.get(t).cloned(), &lib);
+        assert_eq!(q.pending_len(), 2);
+        q.update(0.1, None);
+        q.update(0.5, None);
+        assert_eq!(q.subtitle().unwrap().cue.as_deref(), Some("X01_HQ_M01_02881"));
+        let mut q_real = q.clone();
+        assert_eq!(ga.pump_transmission(&mut q), Some(false));
+        assert!(q.current.as_ref().unwrap().unvoiced, "unresolvable offline cues fall back to reading time");
         assert_eq!(w.state_hash(), hash_before, "dialogue playback never mutates sim state");
 
         let gd = crate::scd::default_game_dir();
         if let Some(mut real_ga) = GameAudio::offline(&gd) {
-            real_ga.pump_mission_dialogue(&w);
+            assert_eq!(real_ga.pump_transmission(&mut q_real), Some(true));
             assert_eq!(real_ga.played.get("X01_HQ_M01_02881"), Some(&1));
-            assert_eq!(real_ga.dialogue_queue.len(), 1, "second line waits until first finishes");
+            assert!(real_ga.played.contains_key("UI_Comm_UEF_In"), "{:?}", real_ga.played);
+            assert_eq!(q_real.pending_len(), 1, "second line waits until first finishes");
             assert_eq!(w.state_hash(), hash_before);
         }
+    }
+
+    /// Phase 100 exit: every campaign operation voices every transmission, its briefing and
+    /// both debriefs. Static part (no game data): every `say` names a cue and sits in a trigger
+    /// whose phase is reachable. With FA data: every cue resolves to a sound in the install's
+    /// banks; every `say` fires through the mission engine, becomes a transmission with FA's
+    /// subtitle text and is voiced by the audio engine; briefing / debrief voices play in the
+    /// menu audio.
+    #[test]
+    fn phase100_every_campaign_operation_plays_all_its_voice_cues() {
+        use crate::mission::{Action, Mission};
+        use crate::transmission::{TransmissionQueue, mission_voice_map, voice_library};
+        let ops = crate::campaign::builtin_operations();
+        assert_eq!(ops.len(), 6);
+        for op in &ops {
+            let m = &op.mission;
+            let says = m.say_lines();
+            assert!(says.len() >= 25, "{}: {} lines", op.id, says.len());
+            let unvoiced: Vec<&str> = says.iter().filter(|(_, v)| v.is_none()).map(|(t, _)| *t).collect();
+            assert!(unvoiced.is_empty(), "{}: unvoiced transmissions {unvoiced:?}", op.id);
+            assert!(m.briefing.iter().any(|b| b.voice.is_some()), "{}: briefing voice", op.id);
+            assert!(m.debrief_win_voice.is_some() && m.debrief_lose_voice.is_some(), "{}: debrief voices", op.id);
+            // Every phase is reachable, so every scoped `say` can fire.
+            let idx = |id: &str| m.phases.iter().position(|p| p.id == id);
+            let mut reach = vec![false; m.phases.len()];
+            if let Some(r) = reach.first_mut() {
+                *r = true;
+            }
+            for _ in 0..m.phases.len() {
+                for t in &m.triggers {
+                    if t.phase.as_deref().and_then(idx).is_none_or(|p| reach[p]) {
+                        for a in &t.actions {
+                            if let Action::Phase(id) = a
+                                && let Some(p) = idx(id)
+                            {
+                                reach[p] = true;
+                            }
+                        }
+                    }
+                }
+            }
+            for t in &m.triggers {
+                let voiced = t.actions.iter().any(|a| matches!(a, Action::Say { voice: Some(_), .. }));
+                if voiced {
+                    let p = t.phase.as_deref().and_then(idx);
+                    assert!(p.is_none_or(|p| reach[p]), "{}: say in unreachable phase {:?}", op.id, t.phase);
+                }
+            }
+        }
+
+        let gd = crate::scd::default_game_dir();
+        if !gd.join("sounds").join("Voice").is_dir() {
+            return;
+        }
+        for r in crate::transmission::campaign_voice_report(&gd) {
+            assert!(r.complete(), "{}: {r:?}", r.op);
+            assert!(r.no_text.is_empty(), "{}: lines without FA subtitles {:?}", r.op, r.no_text);
+        }
+        let lib = voice_library(Some(&gd));
+        let mut ga = GameAudio::offline(&gd).expect("FA sound banks");
+        let mut menu = MenuAudio::offline(&gd).expect("FA sound banks");
+        for op in &ops {
+            let says = op.mission.say_lines();
+            // Fire every line through the mission engine (one trigger, same tick, file order).
+            let actions: Vec<String> = says
+                .iter()
+                .map(|(t, v)| {
+                    assert!(!t.contains('"'), "{t}");
+                    format!("say \"{t}\" voice {}", v.unwrap())
+                })
+                .collect();
+            let src = format!(
+                "mission \"Voice {}\"\nmap TESTMAP\nvictory sandbox\narmy 0 faction red human\narmy 1 faction blue ai none\n\
+                 when at 0:01 do {}\n",
+                op.id,
+                actions.join("; ")
+            );
+            let mut w = crate::skirmish::tests::test_world(1);
+            w.set_mission(Mission::parse(&src).unwrap());
+            w.run(15);
+            let rt = w.mission().unwrap();
+            let fired: Vec<&str> = rt.voices.iter().map(|(_, c)| c.as_str()).collect();
+            let want: Vec<&str> = says.iter().map(|(_, v)| v.unwrap()).collect();
+            assert_eq!(fired, want, "{}", op.id);
+            // Transmission queue → audio, one line at a time.
+            let map = mission_voice_map(&rt.mission);
+            let mut q = TransmissionQueue::default();
+            let mut voiced = Vec::new();
+            for k in 0..want.len() {
+                // Fed as the mission says them (a same-tick burst beyond the queue cap drops
+                // its oldest lines by design).
+                q.sync_mission_log(&rt.log[..=k], |t| map.get(t).cloned(), &lib);
+                q.update(0.1, Some(false));
+                q.update(0.5, Some(false));
+                let line = q.subtitle().cloned().expect("a line on screen");
+                ga.dialogue_voice = None;
+                ga.announcer_voice = None;
+                assert_eq!(ga.pump_transmission(&mut q), Some(true), "{}: {:?}", op.id, line.cue);
+                assert!(q.current.as_ref().unwrap().voiced);
+                if lib.get(line.cue.as_deref().unwrap()).is_some() {
+                    assert!(line.from_fa, "{:?}: FA subtitle text", line.cue);
+                }
+                voiced.push(line.cue.clone().unwrap());
+                if let Some(v) = ga.dialogue_voice.take() {
+                    ga.engine.fade_out(v, 0.0);
+                }
+                ga.engine.render(64);
+                q.update(2.0, Some(false));
+            }
+            assert_eq!(voiced, want.iter().map(|c| c.to_string()).collect::<Vec<_>>(), "{}", op.id);
+            for c in &want {
+                assert!(ga.played.get(*c).is_some_and(|n| *n > 0), "{}: {c} never played", op.id);
+            }
+            // Briefing and debrief voices in the menu.
+            let m = &op.mission;
+            for cue in [
+                m.briefing.iter().find_map(|b| b.voice.clone()),
+                m.debrief_win_voice.clone(),
+                m.debrief_lose_voice.clone(),
+            ] {
+                let cue = cue.unwrap();
+                assert!(menu.set_voice(Some(&cue)), "{}: {cue}", op.id);
+                assert_eq!(menu.voice(), Some(cue.as_str()));
+            }
+        }
+        assert!(menu.set_voice(None));
+        assert!(menu.play_ui(crate::ui_parity::menu_cues::CLICK));
+        // Every HUD sound request names a playable cue.
+        for snd in crate::ui_parity::UiSound::all() {
+            assert!(ga.play(&snd.cue(), SPEC_UI, None, 1.0), "{snd:?} -> {}", snd.cue());
+        }
+    }
+
+    #[test]
+    fn unit_ack_cues_resolve_for_move_build_attack_and_stop_before_sim_tick() {
+        use crate::pending_orders::{AckUnitInfo, OrderFeedbackKind};
+        let tank = AckUnitInfo { type_id: "uel0201".into(), role: Role::Mobile, domain: NavDomain::Land, tier: 1 };
+        let eng = AckUnitInfo { type_id: "uel0105".into(), role: Role::Engineer, domain: NavDomain::Land, tier: 1 };
+        assert_eq!(unit_ack_cues(OrderFeedbackKind::Move, "uef", &tank)[0], "UEL0201_Move_Start");
+        assert_eq!(unit_ack_cues(OrderFeedbackKind::Build, "uef", &eng)[0], "UEL0105_Construct_Start");
+        assert_eq!(unit_ack_cues(OrderFeedbackKind::Stop, "uef", &tank)[0], "UEL0201_Move_Stop");
+        assert_eq!(unit_ack_cues(OrderFeedbackKind::Attack, "cybran", &tank)[1], "Cybran_Select_Tank");
+
+        // Even when lockstep drains `world.pending` immediately, pending acks still trigger.
+        let w = crate::skirmish::tests::test_world(6209);
+        let mut sess = PlaySession::new(w, 0, false, 1);
+        sess.issue_right_click((120 * SCALE, 120 * SCALE), false, 3 * SCALE);
+        let _ = sess.world.drain_pending(); // simulates lockstep draining pending before tick executes
+        assert_eq!(sess.pending.acks_since(0).count(), 1);
+        let ack = sess.pending.acks_since(0).next().unwrap();
+        assert_eq!(ack.kind, OrderFeedbackKind::Move);
+        assert!(ack.lead_unit.is_some());
     }
 }

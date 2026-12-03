@@ -25,6 +25,8 @@ pub enum Action {
     ScoreScreen,
     QuickSave,
     QuickLoad,
+    /// Phase 147: file a playtest report of this exact moment (note box).
+    PlaytestCapture,
     SelectAcu,
     SelectFactories,
     SelectArmy,
@@ -58,6 +60,8 @@ pub enum Action {
     EnhanceCycle,
     ToggleShield,
     ToggleRepeat,
+    /// Phase 70: lend the selected units to the co-op partner / nearest ally.
+    GiveToAlly,
     Pause,
     SpeedUp,
     SpeedDown,
@@ -81,6 +85,29 @@ pub enum Action {
     HotbuildIntel,
     TemplateSave,
     TemplateCycle,
+    /// Phase 72 caster tools (spectate sessions).
+    CasterGraphs,
+    CasterGraphSeries,
+    CasterPip,
+    CasterFollow,
+    CasterFollowNext,
+    /// Phase 100: Tab-style selection sub-group cycling, economy overlay, ping wheel.
+    CycleSubgroup,
+    EconomyOverlay,
+    /// Phase 141: range / layer rings of every unit (default: selected units only).
+    RangeOverlay,
+    PingWheel,
+    /// Phase 101: campaign transmission log viewer.
+    TransmissionLog,
+    /// Phase 143: FA selection keys (`Ctrl-B/X/Z`, `Ctrl+Shift+A/S/L`, `Alt+.`, `,`).
+    SelectEngineers,
+    SelectAllUnits,
+    SelectSameTypeMap,
+    SelectAir,
+    SelectNaval,
+    SelectLand,
+    SelectIdleAll,
+    GotoCommander,
     /// Control group `0..=9`.
     Group(u8),
     /// Camera bookmark `0..4` (save / recall).
@@ -138,7 +165,8 @@ pub const BOOKMARKS: usize = 4;
 pub const CARD_SLOTS: usize = 15;
 
 /// Default card slot keys (FA grid layout).
-pub const CARD_GRID_KEYS: [&str; CARD_SLOTS] = ["Q", "W", "E", "R", "T", "A", "S", "D", "F", "G", "Z", "X", "C", "V", "B"];
+pub const CARD_GRID_KEYS: [&str; CARD_SLOTS] =
+    ["Q", "W", "E", "R", "T", "A", "S", "D", "F", "G", "Z", "X", "C", "V", "B"];
 
 const BOOKMARK_KEYS: [&str; BOOKMARKS] = ["F7", "F8", "F10", "F11"];
 
@@ -157,12 +185,13 @@ fn build_table() -> Vec<ActionInfo> {
         (A::ChatAllies, "chat_allies", "Chat (allies)", Exact, "Shift+Enter"),
         (A::ScoreScreen, "score", "Score screen", Shift, "Tab"),
         (A::QuickSave, "quicksave", "Quicksave", Exact, "F6"),
-        (A::QuickLoad, "quickload", "Quickload", Exact, "F9"),
+        (A::QuickLoad, "quickload", "Quickload", Exact, "Shift+F9"),
+        (A::PlaytestCapture, "playtest_capture", "Report a problem (playtest)", Exact, "F9"),
         (A::SelectAcu, "select_acu", "Select commander", Shift, "F"),
         (A::SelectFactories, "select_factories", "Select land factories", Shift, "H"),
         (A::SelectArmy, "select_army", "Select all mobile units", Shift, "J"),
         (A::IdleEngineer, "idle_engineer", "Next idle engineer", Shift, "Period"),
-        (A::ReplayPerspective, "replay_view", "Replay: cycle perspective", Shift, "V"),
+        (A::ReplayPerspective, "replay_view", "Cycle perspective (replay / observer fog)", Shift, "V"),
         (A::ReplayBack, "replay_back", "Replay: back 30s", Shift, "BracketLeft"),
         (A::ReplayForward, "replay_forward", "Replay: forward 30s", Shift, "BracketRight"),
         (A::ReplayStart, "replay_start", "Replay: restart", Shift, "Home"),
@@ -191,6 +220,7 @@ fn build_table() -> Vec<ActionInfo> {
         (A::EnhanceCycle, "enhance_cycle", "Cycle enhancement choice", Exact, "Shift+K"),
         (A::ToggleShield, "toggle_shield", "Toggle shields", Shift, "X"),
         (A::ToggleRepeat, "toggle_repeat", "Toggle factory repeat", Shift, "Z,Ctrl+R"),
+        (A::GiveToAlly, "give_ally", "Give selected units to your ally (co-op)", Exact, "Ctrl+Shift+G"),
         (A::Pause, "pause", "Pause", Shift, "Space"),
         (A::SpeedUp, "speed_up", "Game speed +", Shift, "Equal,NumpadAdd"),
         (A::SpeedDown, "speed_down", "Game speed -", Shift, "Minus,NumpadSubtract"),
@@ -213,6 +243,24 @@ fn build_table() -> Vec<ActionInfo> {
         (A::HotbuildIntel, "hotbuild_intel", "Hotbuild: cycle intel", Exact, "Alt+R"),
         (A::TemplateSave, "template_save", "Save selected structures as template", Exact, "Alt+S"),
         (A::TemplateCycle, "template_cycle", "Place / cycle build templates", Exact, "Alt+T"),
+        (A::CasterGraphs, "caster_graphs", "Observer: toggle live graphs", Exact, "Alt+G"),
+        (A::CasterGraphSeries, "caster_graph_series", "Observer: next graph series", Exact, "Alt+Shift+G"),
+        (A::CasterPip, "caster_pip", "Observer: toggle overview minimap (PiP)", Exact, "Alt+M"),
+        (A::CasterFollow, "caster_follow", "Follow camera: hovered / selected unit", Exact, "Ctrl+F"),
+        (A::CasterFollowNext, "caster_follow_next", "Follow camera: next commander", Exact, "Ctrl+Shift+F"),
+        (A::CycleSubgroup, "cycle_subgroup", "Cycle selection sub-groups (Shift: back)", Shift, "Ctrl+Tab"),
+        (A::EconomyOverlay, "econ_overlay", "Toggle economy overlay", Exact, "Ctrl+Shift+E"),
+        (A::RangeOverlay, "range_overlay", "Toggle range rings (all units)", Exact, "Ctrl+Shift+R"),
+        (A::PingWheel, "ping_wheel", "Ping / marker wheel", Exact, "Alt+Q"),
+        (A::TransmissionLog, "transmission_log", "Transmission log", Exact, "Alt+L"),
+        (A::SelectEngineers, "select_engineers", "Select all engineers", Shift, "Ctrl+B"),
+        (A::SelectAllUnits, "select_all_units", "Select all units", Shift, "Ctrl+X"),
+        (A::SelectSameTypeMap, "select_same_map", "Select all of selected type (map)", Shift, "Ctrl+Z"),
+        (A::SelectAir, "select_air", "Select all air units", Shift, "Ctrl+Shift+A"),
+        (A::SelectNaval, "select_naval", "Select all naval units", Shift, "Ctrl+Shift+S"),
+        (A::SelectLand, "select_land", "Select all land units", Shift, "Ctrl+Shift+L"),
+        (A::SelectIdleAll, "select_idle_all", "Select all idle engineers", Shift, "Alt+Period"),
+        (A::GotoCommander, "goto_commander", "Go to commander", Shift, "Comma"),
     ];
     let mut out: Vec<ActionInfo> = fixed
         .iter()
@@ -265,6 +313,44 @@ fn build_table() -> Vec<ActionInfo> {
         });
     }
     out
+}
+
+/// Phase 90: loc key of an action's label (`key.<id>`, or the shared template key of the
+/// numbered families: `key.group`, `key.bookmark_save`, `key.bookmark`, `key.card_slot`).
+pub fn label_key(info: &ActionInfo) -> String {
+    match info.action {
+        Action::Group(_) => "key.group".to_string(),
+        Action::BookmarkSave(_) => "key.bookmark_save".to_string(),
+        Action::BookmarkRecall(_) => "key.bookmark".to_string(),
+        Action::CardSlot(_) => "key.card_slot".to_string(),
+        _ => format!("key.{}", info.id),
+    }
+}
+
+/// Phase 90: the action's label in `lang` (placeholders `{n}`, `{r}`, `{c}` filled in).
+pub fn localized_label_lang(info: &ActionInfo, lang: &str) -> String {
+    let fallback = match info.action {
+        Action::Group(_) => "Control group {n} (Ctrl assign)",
+        Action::BookmarkSave(_) => "Save camera bookmark {n}",
+        Action::BookmarkRecall(_) => "Recall camera bookmark {n}",
+        Action::CardSlot(_) => "Card slot {n} (row {r}, col {c})",
+        _ => info.label.as_str(),
+    };
+    let t = crate::loc::tr_lang(lang, &label_key(info), fallback);
+    match info.action {
+        Action::Group(d) => t.replace("{n}", &d.to_string()),
+        Action::BookmarkSave(i) | Action::BookmarkRecall(i) => t.replace("{n}", &(i + 1).to_string()),
+        Action::CardSlot(i) => t
+            .replace("{n}", &(i + 1).to_string())
+            .replace("{r}", &(i / 5 + 1).to_string())
+            .replace("{c}", &(i % 5 + 1).to_string()),
+        _ => t,
+    }
+}
+
+/// The action's label in the active language.
+pub fn localized_label(info: &ActionInfo) -> String {
+    localized_label_lang(info, &crate::loc::active_language())
 }
 
 pub fn info(action: Action) -> Option<&'static ActionInfo> {
@@ -406,10 +492,7 @@ pub fn parse_key_name(s: &str) -> Option<KeyCode> {
     } else {
         alias
     };
-    NAMED_KEYS
-        .iter()
-        .find(|(n, _)| n.eq_ignore_ascii_case(alias))
-        .map(|(_, k)| *k)
+    NAMED_KEYS.iter().find(|(n, _)| n.eq_ignore_ascii_case(alias)).map(|(_, k)| *k)
 }
 
 /// `Ctrl+Shift+K` style chord parser.
@@ -545,11 +628,7 @@ impl KeyMap {
 
     /// `(settings key, value)` for every action, in table order.
     pub fn to_settings(&self) -> Vec<(String, String)> {
-        actions()
-            .iter()
-            .zip(&self.binds)
-            .map(|(a, b)| (format!("key.{}", a.id), chords_to_string(b)))
-            .collect()
+        actions().iter().zip(&self.binds).map(|(a, b)| (format!("key.{}", a.id), chords_to_string(b))).collect()
     }
 
     /// First chord of `action` as a short HUD label.
@@ -670,7 +749,9 @@ mod tests {
         assert_eq!(k(KeyCode::KeyW), Some(Action::PanUp));
         assert_eq!(k(KeyCode::ArrowUp), Some(Action::PanUp));
         assert_eq!(k(KeyCode::KeyR), Some(Action::ResetCamera));
-        assert_eq!(k(KeyCode::F9), Some(Action::QuickLoad));
+        // Phase 147: F9 files a playtest report; quickload moved to Shift+F9.
+        assert_eq!(k(KeyCode::F9), Some(Action::PlaytestCapture));
+        assert_eq!(m.lookup(KeyCode::F9, false, true, false, false), Some(Action::QuickLoad));
         assert_eq!(k(KeyCode::F7), Some(Action::BookmarkRecall(0)));
         assert_eq!(k(KeyCode::F10), Some(Action::BookmarkRecall(2)));
         assert_eq!(m.lookup(KeyCode::F8, true, false, false, false), Some(Action::BookmarkSave(1)));
@@ -728,5 +809,161 @@ mod tests {
         assert!(m.conflicts().is_empty());
         assert_eq!(short_label(&parse_chord("Ctrl+F7").unwrap()), "^F7");
         assert_eq!(short_label(&parse_chord("Digit4").unwrap()), "4");
+    }
+
+    /// Every `Action` value, written out so a new variant fails to compile here until it is
+    /// added (the `match` has no wildcard).
+    fn every_action() -> Vec<Action> {
+        use Action as A;
+        let mut v = vec![
+            A::CancelOrMenu,
+            A::ChatAll,
+            A::ChatAllies,
+            A::ScoreScreen,
+            A::QuickSave,
+            A::QuickLoad,
+            A::PlaytestCapture,
+            A::SelectAcu,
+            A::SelectFactories,
+            A::SelectArmy,
+            A::IdleEngineer,
+            A::ReplayPerspective,
+            A::ReplayBack,
+            A::ReplayForward,
+            A::ReplayStart,
+            A::CenterSelection,
+            A::ResetCamera,
+            A::PanUp,
+            A::PanDown,
+            A::PanLeft,
+            A::PanRight,
+            A::OrbitLeft,
+            A::OrbitRight,
+            A::AttackMove,
+            A::Stop,
+            A::BuildFactory,
+            A::BuildExtractor,
+            A::BuildGenerator,
+            A::BuildPointDefense,
+            A::BuildRadar,
+            A::ProduceEngineer,
+            A::ProduceTank,
+            A::ProduceBot,
+            A::ProduceArtillery,
+            A::OverchargeNearest,
+            A::UnloadMode,
+            A::Enhance,
+            A::EnhanceCycle,
+            A::ToggleShield,
+            A::ToggleRepeat,
+            A::GiveToAlly,
+            A::Pause,
+            A::SpeedUp,
+            A::SpeedDown,
+            A::ToggleAi,
+            A::ToggleFog,
+            A::ToggleProfiler,
+            A::OrderMove,
+            A::OrderPatrol,
+            A::OrderAssist,
+            A::OrderGuard,
+            A::OrderRepair,
+            A::OrderReclaim,
+            A::OrderLoad,
+            A::OrderOvercharge,
+            A::OrderLaunchMissile,
+            A::CardNextTab,
+            A::HotbuildFactory,
+            A::HotbuildDefense,
+            A::HotbuildEconomy,
+            A::HotbuildIntel,
+            A::TemplateSave,
+            A::TemplateCycle,
+            A::CasterGraphs,
+            A::CasterGraphSeries,
+            A::CasterPip,
+            A::CasterFollow,
+            A::CasterFollowNext,
+            A::CycleSubgroup,
+            A::EconomyOverlay,
+            A::RangeOverlay,
+            A::PingWheel,
+            A::TransmissionLog,
+            A::SelectEngineers,
+            A::SelectAllUnits,
+            A::SelectSameTypeMap,
+            A::SelectAir,
+            A::SelectNaval,
+            A::SelectLand,
+            A::SelectIdleAll,
+            A::GotoCommander,
+        ];
+        v.extend((0..=9).map(A::Group));
+        v.extend((0..BOOKMARKS as u8).map(A::BookmarkSave));
+        v.extend((0..BOOKMARKS as u8).map(A::BookmarkRecall));
+        v.extend((0..CARD_SLOTS as u8).map(A::CardSlot));
+        for a in &v {
+            // Exhaustiveness guard: add new variants to the list above.
+            match a {
+                A::CancelOrMenu | A::ChatAll | A::ChatAllies | A::ScoreScreen | A::QuickSave | A::QuickLoad => {}
+                A::PlaytestCapture => {}
+                A::SelectAcu | A::SelectFactories | A::SelectArmy | A::IdleEngineer | A::ReplayPerspective => {}
+                A::ReplayBack | A::ReplayForward | A::ReplayStart | A::CenterSelection | A::ResetCamera => {}
+                A::PanUp | A::PanDown | A::PanLeft | A::PanRight | A::OrbitLeft | A::OrbitRight => {}
+                A::AttackMove | A::Stop | A::BuildFactory | A::BuildExtractor | A::BuildGenerator => {}
+                A::BuildPointDefense | A::BuildRadar | A::ProduceEngineer | A::ProduceTank | A::ProduceBot => {}
+                A::ProduceArtillery | A::OverchargeNearest | A::UnloadMode | A::Enhance | A::EnhanceCycle => {}
+                A::ToggleShield | A::ToggleRepeat | A::GiveToAlly | A::Pause | A::SpeedUp | A::SpeedDown => {}
+                A::ToggleAi | A::ToggleFog | A::ToggleProfiler | A::OrderMove | A::OrderPatrol => {}
+                A::OrderAssist | A::OrderGuard | A::OrderRepair | A::OrderReclaim | A::OrderLoad => {}
+                A::OrderOvercharge | A::OrderLaunchMissile | A::CardNextTab | A::HotbuildFactory => {}
+                A::HotbuildDefense | A::HotbuildEconomy | A::HotbuildIntel | A::TemplateSave => {}
+                A::TemplateCycle | A::CasterGraphs | A::CasterGraphSeries | A::CasterPip | A::CasterFollow => {}
+                A::CasterFollowNext | A::Group(_) | A::BookmarkSave(_) | A::BookmarkRecall(_) | A::CardSlot(_) => {}
+                A::CycleSubgroup | A::EconomyOverlay | A::PingWheel | A::TransmissionLog => {}
+                A::RangeOverlay => {}
+                A::SelectEngineers | A::SelectAllUnits | A::SelectSameTypeMap | A::SelectAir => {}
+                A::SelectNaval | A::SelectLand | A::SelectIdleAll | A::GotoCommander => {}
+            }
+        }
+        v
+    }
+
+    /// Phase 90: every hotkey action is in the rebinding table with a default binding, a
+    /// settings key that round-trips a rebinding, and a localized label in every FA language.
+    #[test]
+    fn every_action_is_rebindable_persisted_and_labelled_in_every_language() {
+        let all = every_action();
+        let table: Vec<Action> = actions().iter().map(|a| a.action).collect();
+        assert_eq!(all.len(), table.len(), "table vs enum");
+        for a in &all {
+            let info = info(*a).unwrap_or_else(|| panic!("{a:?} has no binding entry"));
+            assert!(!info.defaults.is_empty(), "{a:?} has no default binding");
+            // Rebind to an unusual chord, persist, reload.
+            let mut s = crate::settings::Settings::default();
+            s.set(&format!("key.{}", info.id), "Ctrl+Alt+F12").unwrap();
+            let (back, warnings) = crate::settings::Settings::parse(&s.to_ini());
+            assert!(warnings.is_empty(), "{warnings:?}");
+            assert_eq!(back.keys.get(*a), &[KeyChord { ctrl: true, alt: true, ..KeyChord::plain(KeyCode::F12) }]);
+            // The new chord collides with nothing else; binding it to a second action is reported.
+            if !matches!(a, Action::CardSlot(_)) {
+                assert!(back.keys.conflicts_with(*a).is_empty(), "{a:?}");
+            }
+            let key = label_key(info);
+            for lang in crate::loc::FA_LANGUAGES {
+                let t = crate::loc::tr_lang(lang, &key, "");
+                assert!(!t.is_empty(), "{a:?}: no {lang} label ({key})");
+                let shown = localized_label_lang(info, lang);
+                assert!(!shown.contains('{'), "{a:?} {lang}: unfilled placeholder in '{shown}'");
+            }
+        }
+        // Conflicts are detected: bind Stop to the Pause key.
+        let mut m = KeyMap::default();
+        m.set(Action::Stop, m.get(Action::Pause).to_vec());
+        assert!(m.conflicts_with(Action::Stop).contains(&Action::Pause));
+        // Numbered families get their numbers.
+        let g = info(Action::Group(3)).unwrap();
+        assert_eq!(localized_label_lang(g, "us"), "Control group 3 (Ctrl assign)");
+        assert_eq!(localized_label_lang(info(Action::CardSlot(6)).unwrap(), "de"), "Kartenfeld 7 (Zeile 2, Spalte 2)");
     }
 }

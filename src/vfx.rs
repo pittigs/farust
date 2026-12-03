@@ -2,13 +2,173 @@
 //! nuclear shockwaves, smoke/projectile trails, build beams & sparks, and shield impacts),
 //! driven by Forged Alliance `EmitterBlueprint` / `BeamBlueprint` / `TrailEmitterBlueprint`
 //! curves and textures with procedural fallbacks.
+//!
+//! Phase 78: particles live in a slot pool split into per-class budgets ([`FxClass`],
+//! [`PoolBudgets`]). The CPU owns allocation (free list per class, FIFO eviction for bursts,
+//! distance thinning under pressure) and knows every slot's age without readback; the state
+//! itself is either integrated here (CPU fallback) or uploaded as spawn records and integrated
+//! by the compute pool in `gpu_particles.rs`.
+
+use std::collections::VecDeque;
 
 use bytemuck::{Pod, Zeroable};
 
 use crate::effects::{ColorRamp, CompiledBeam, CompiledEmitter, CompiledTrail, MOHO_TICK_HZ};
+use crate::gpu_particles::{GpuParticle, SpawnEntry};
 
-/// Maximum concurrent live particles across the scene.
+/// Maximum concurrent live particles of the CPU fallback (the pre-Phase-78 cap).
+#[cfg_attr(not(test), allow(dead_code))]
 pub const MAX_PARTICLES: usize = 4096;
+
+/// Phase 78: effect classes, each with its own slot budget.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FxClass {
+    /// Explosions, nukes, deaths and impacts: high priority, evicts its oldest particle when full.
+    Burst = 0,
+    /// Muzzle flashes and weapon emitters.
+    Weapon = 1,
+    /// Projectile / missile smoke trails and contrails.
+    Trail = 2,
+    /// Wakes, bubbles, build sparks and shield shimmer.
+    Ambient = 3,
+}
+
+pub const FX_CLASSES: usize = 4;
+pub const FX_CLASS_NAMES: [&str; FX_CLASSES] = ["burst", "weapon", "trail", "ambient"];
+
+/// Slots per [`FxClass`] (class `c` owns `base(c)..base(c) + budget[c]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PoolBudgets(pub [u32; FX_CLASSES]);
+
+impl PoolBudgets {
+    /// CPU fallback: the old 4,096 cap, split by class.
+    pub const CPU: Self = Self([1536, 1024, 768, 768]);
+    /// Compute pool: 128 Ki particles (30 MiB of state + quads).
+    pub const GPU: Self = Self([53248, 40960, 24576, 12288]);
+
+    /// The CPU fallback's budgets: [`Self::CPU`], or `FARUST_CPU_PARTICLES=N` slots split like
+    /// [`Self::GPU`] (benchmarks: the CPU path holding as many particles as the compute pool).
+    pub fn cpu_fallback() -> Self {
+        static B: std::sync::OnceLock<PoolBudgets> = std::sync::OnceLock::new();
+        *B.get_or_init(|| {
+            let Some(n) = std::env::var("FARUST_CPU_PARTICLES").ok().and_then(|v| v.trim().parse::<u32>().ok()) else {
+                return Self::CPU;
+            };
+            let n = n.clamp(1024, 1 << 20);
+            let g = Self::GPU;
+            let t = g.total();
+            Self(g.0.map(|b| (u64::from(b) * u64::from(n) / u64::from(t)) as u32))
+        })
+    }
+
+    pub fn total(&self) -> u32 {
+        self.0.iter().sum()
+    }
+
+    pub fn base(&self, c: usize) -> u32 {
+        self.0[..c].iter().sum()
+    }
+}
+
+/// Pool counters (cumulative except `live`).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct PoolStats {
+    pub gpu: bool,
+    pub live: [u32; FX_CLASSES],
+    pub budget: [u32; FX_CLASSES],
+    /// Particles placed in a slot (copies included).
+    pub spawned: u64,
+    /// Of those, density copies.
+    pub copies: u64,
+    /// Requests dropped because the class was full (not high priority).
+    pub dropped_full: u64,
+    /// Requests thinned out by distance under budget pressure.
+    pub dropped_far: u64,
+    /// Density copies skipped under budget pressure.
+    pub dropped_copy: u64,
+    /// Live particles replaced by a high-priority request.
+    pub evicted: u64,
+    /// Spawn records / entries handed to the GPU pool.
+    pub gpu_records: u64,
+    pub gpu_entries: u64,
+}
+
+impl PoolStats {
+    pub fn live_total(&self) -> u32 {
+        self.live.iter().sum()
+    }
+}
+
+/// Above this class occupancy, density copies are skipped.
+const COPY_MAX_OCCUPANCY: f32 = 0.8;
+/// Above this class occupancy, low-priority requests far from the camera are thinned.
+const THIN_START_OCCUPANCY: f32 = 0.6;
+/// Thinning ramps from 0 at `THIN_NEAR` to the full pressure at `THIN_FAR` eye distance.
+const THIN_NEAR: f32 = 120.0;
+const THIN_FAR: f32 = 480.0;
+/// Pending GPU steps before further steps are merged (snapshot warm-up without uploads).
+const MAX_PENDING_STEPS: usize = 32;
+
+static DENSITY_BITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Phase 78: effect density multiplier (`bench-render --effect-density`, else the Phase 93
+/// `effect_density` setting / `FARUST_FX_DENSITY`): every particle request places `density`
+/// particles (extra ones are jittered copies).
+pub fn effect_density() -> f32 {
+    let bits = DENSITY_BITS.load(std::sync::atomic::Ordering::Relaxed);
+    if bits != 0 {
+        return f32::from_bits(bits);
+    }
+    sanitize_density(crate::settings::effect_density())
+}
+
+pub fn set_effect_density(d: f32) {
+    DENSITY_BITS.store(sanitize_density(d).to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+fn sanitize_density(d: f32) -> f32 {
+    if d.is_finite() { d.clamp(0.1, 8.0) } else { 1.0 }
+}
+
+/// PCG hash shared with the compute shader (`hash32` in `gpu_particles::PARTICLE_WGSL`).
+#[inline]
+pub fn hash32(x: u32) -> u32 {
+    let state = x.wrapping_mul(747_796_405).wrapping_add(2_891_336_453);
+    let word = ((state >> ((state >> 28) + 4)) ^ state).wrapping_mul(277_803_737);
+    (word >> 22) ^ word
+}
+
+/// `[-1, 1)` from `hash32(seed + i)` (exact on CPU and GPU).
+#[inline]
+pub fn hash_signed(seed: u32, i: u32) -> f32 {
+    (hash32(seed.wrapping_add(i)) >> 8) as f32 * (2.0 / 16_777_216.0) - 1.0
+}
+
+/// Seed of density copy `k` of request `serial`.
+#[inline]
+pub fn copy_seed(serial: u32, k: u32) -> u32 {
+    hash32(serial.wrapping_mul(0x9E37_79B9) ^ k.wrapping_mul(0x85EB_CA6B))
+}
+
+/// Phase 78: turns a particle into a density copy (same lifetime and age, so the CPU's slot
+/// bookkeeping stays exact; position, velocity, size and spin jittered). Mirrored by `jitter`
+/// in the compute shader.
+pub fn jitter_copy(p: &mut Particle, seed: u32) {
+    let r = |i: u32| hash_signed(seed, i);
+    let s = p.size_start.max(0.2);
+    p.pos[0] += r(0) * 0.6 * s;
+    p.pos[1] += r(1) * 0.3 * s;
+    p.pos[2] += r(2) * 0.6 * s;
+    let sp = p.vel[0].abs() + p.vel[1].abs() + p.vel[2].abs();
+    let k = 1.0 + 0.2 * r(3);
+    p.vel[0] = p.vel[0] * k + r(4) * 0.12 * sp;
+    p.vel[1] = p.vel[1] * k + r(5) * 0.12 * sp;
+    p.vel[2] = p.vel[2] * k + r(6) * 0.12 * sp;
+    p.size_start *= 1.0 + 0.15 * r(7);
+    p.size_end *= 1.0 + 0.15 * r(8);
+    p.rotation += r(9) * std::f32::consts::PI;
+    p.rot_rate *= 1.0 + 0.25 * r(10);
+}
 
 /// GPU vertex for billboarded, ground-ring, and textured FA VFX particles & beams.
 #[repr(C)]
@@ -26,11 +186,13 @@ pub struct VfxVertex {
     pub tex_layer: u32,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Particle {
     pub pos: [f32; 3],
     pub vel: [f32; 3],
     pub accel: [f32; 3],
+    /// Phase 78: linear drag (1/s; velocity scaled by `max(0, 1 - drag * dt)` per step).
+    pub drag: f32,
     pub size_start: f32,
     pub size_end: f32,
     /// 4-stop RGBA color ramp evaluated over `[0.0, 1.0]` normalized age.
@@ -45,6 +207,17 @@ pub struct Particle {
     pub uv_rect: [f32; 4],
     /// Horizontal ground-aligned quad (`Flat = true` in FA emitter or shockwave/wake).
     pub flat: bool,
+}
+
+/// One camera-facing (or flat) quad: centre, half axes (rotation applied), colour, sub-UV.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Billboard {
+    pub center: [f32; 3],
+    pub axis_r: [f32; 3],
+    pub axis_u: [f32; 3],
+    pub color: [f32; 4],
+    pub uv: [f32; 4],
+    pub half: f32,
 }
 
 impl Particle {
@@ -72,11 +245,10 @@ impl Particle {
             pos,
             vel,
             accel: [0.0, gravity, 0.0],
+            drag: 0.0,
             size_start,
             size_end,
-            ramp: ColorRamp {
-                stops: [color_start, lerp(1.0 / 3.0), lerp(2.0 / 3.0), color_end],
-            },
+            ramp: ColorRamp { stops: [color_start, lerp(1.0 / 3.0), lerp(2.0 / 3.0), color_end] },
             age: 0.0,
             lifetime,
             rotation: 0.0,
@@ -87,14 +259,126 @@ impl Particle {
             flat: mode >= 1.5,
         }
     }
+
+    /// One integration step (mirrored by `cs_integrate`). Returns `false` once expired.
+    #[inline]
+    pub fn step(&mut self, dt: f32) -> bool {
+        self.age += dt;
+        if self.age >= self.lifetime {
+            return false;
+        }
+        self.vel[0] += self.accel[0] * dt;
+        self.vel[1] += self.accel[1] * dt;
+        self.vel[2] += self.accel[2] * dt;
+        if self.drag > 0.0 {
+            let k = (1.0 - self.drag * dt).max(0.0);
+            self.vel = [self.vel[0] * k, self.vel[1] * k, self.vel[2] * k];
+        }
+        self.pos[0] += self.vel[0] * dt;
+        self.pos[1] += self.vel[1] * dt;
+        self.pos[2] += self.vel[2] * dt;
+        self.rotation += self.rot_rate * dt;
+        true
+    }
+
+    /// The quad this particle draws as (mirrored by `billboard` in the compute shader).
+    #[inline]
+    pub fn billboard(&self, cam_right: [f32; 3], cam_up: [f32; 3]) -> Billboard {
+        let t = if self.lifetime > 1e-5 { (self.age / self.lifetime).clamp(0.0, 1.0) } else { 1.0 };
+        let half = 0.5 * (self.size_start + (self.size_end - self.size_start) * t);
+        let color = self.ramp.sample(t);
+        let (base_r, base_u) = if self.flat {
+            ([half, 0.0, 0.0], [0.0, 0.0, half])
+        } else {
+            (
+                [cam_right[0] * half, cam_right[1] * half, cam_right[2] * half],
+                [cam_up[0] * half, cam_up[1] * half, cam_up[2] * half],
+            )
+        };
+        let (axis_r, axis_u) = if self.rotation.abs() > 1e-4 {
+            let (sr, cr) = self.rotation.sin_cos();
+            (
+                [base_r[0] * cr + base_u[0] * sr, base_r[1] * cr + base_u[1] * sr, base_r[2] * cr + base_u[2] * sr],
+                [-base_r[0] * sr + base_u[0] * cr, -base_r[1] * sr + base_u[1] * cr, -base_r[2] * sr + base_u[2] * cr],
+            )
+        } else {
+            (base_r, base_u)
+        };
+        Billboard { center: self.pos, axis_r, axis_u, color, uv: self.uv_rect, half }
+    }
+}
+
+/// `true` unless the particle's bounding sphere lies outside one of the (normalised) planes.
+#[inline]
+pub fn billboard_visible(b: &Billboard, planes: &[[f32; 4]; 6]) -> bool {
+    let r = b.half.abs() * 1.4143 + 0.05;
+    let c = b.center;
+    planes.iter().all(|p| p[0] * c[0] + p[1] * c[1] + p[2] * c[2] + p[3] >= -r)
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SlotMeta {
+    /// Bumped on every allocation (stale FIFO entries / superseded GPU spawns).
+    generation: u32,
+    /// Index in the class's `live` list, `u32::MAX` when free.
+    live_idx: u32,
+}
+
+#[derive(Debug, Clone, Default)]
+struct ClassPool {
+    budget: u32,
+    /// Free slots (popped from the back: ascending slot order on a fresh pool).
+    free: Vec<u32>,
+    live: Vec<u32>,
+    /// Age and lifetime of `live[i]` (dense, so the per-frame age sweep is a linear scan).
+    live_age: Vec<f32>,
+    live_life: Vec<f32>,
+    /// Allocation order `(slot, gen)` for evicting the oldest particle.
+    fifo: VecDeque<(u32, u32)>,
+}
+
+/// Spawns not yet handed to the GPU pool: records (one per request), entries (one per placed
+/// particle: slot, record, copy index, seed) and the steps between them.
+#[derive(Debug, Clone, Default)]
+struct GpuPending {
+    records: Vec<GpuParticle>,
+    entries: Vec<SpawnEntry>,
+    entry_gens: Vec<u32>,
+    /// `(entries_end, dt)`: emit `entries[prev_end..entries_end]`, then integrate by `dt`.
+    steps: Vec<(u32, f32)>,
+}
+
+/// One frame's spawn upload for the GPU pool (see [`VfxSystem::take_gpu_frame`]).
+#[derive(Debug, Clone, Default)]
+pub struct GpuParticleFrame {
+    /// Bumped whenever the pool was reset (the GPU clears its particles first).
+    pub epoch: u64,
+    pub records: Vec<GpuParticle>,
+    pub entries: Vec<SpawnEntry>,
+    pub steps: Vec<(u32, f32)>,
 }
 
 /// Purely visual billboard particle emitter pool (never alters simulation determinism).
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 pub struct VfxSystem {
+    budgets: PoolBudgets,
+    gpu: bool,
+    slots: Vec<SlotMeta>,
+    classes: [ClassPool; FX_CLASSES],
+    /// CPU fallback: particle state by slot (empty on the GPU path).
     particles: Vec<Particle>,
     rng: u64,
+    class: FxClass,
+    density: f32,
+    density_acc: f32,
+    /// Phase 94: share of each class budget in use (`1` = the full budget; the low-end
+    /// governor lowers it when frames run over budget).
+    budget_scale: f32,
+    serial: u32,
+    eye: Option<[f32; 3]>,
+    stats: PoolStats,
+    epoch: u64,
+    pending: GpuPending,
 }
 
 impl Default for VfxSystem {
@@ -103,21 +387,134 @@ impl Default for VfxSystem {
     }
 }
 
-#[allow(dead_code)]
 impl VfxSystem {
     pub fn new() -> Self {
-        Self {
-            particles: Vec::with_capacity(512),
+        Self::with_backend(false, PoolBudgets::cpu_fallback())
+    }
+
+    /// A pool integrated on the CPU (`gpu = false`) or by the compute pool, with `budgets`.
+    pub fn with_backend(gpu: bool, budgets: PoolBudgets) -> Self {
+        let mut s = Self {
+            budgets,
+            gpu,
+            slots: Vec::new(),
+            classes: Default::default(),
+            particles: Vec::new(),
             rng: 0x517C_C1B7_2722_0A95,
+            class: FxClass::Weapon,
+            density: 1.0,
+            density_acc: 0.0,
+            budget_scale: 1.0,
+            serial: 0,
+            eye: None,
+            stats: PoolStats::default(),
+            epoch: 0,
+            pending: GpuPending::default(),
+        };
+        s.reset_pool();
+        s
+    }
+
+    fn reset_pool(&mut self) {
+        let total = self.budgets.total() as usize;
+        self.slots = vec![SlotMeta { generation: 0, live_idx: u32::MAX }; total];
+        for (c, cp) in self.classes.iter_mut().enumerate() {
+            let base = self.budgets.base(c);
+            let budget = self.budgets.0[c];
+            *cp = ClassPool {
+                budget,
+                free: (base..base + budget).rev().collect(),
+                live: Vec::with_capacity(budget.min(4096) as usize),
+                live_age: Vec::with_capacity(budget.min(4096) as usize),
+                live_life: Vec::with_capacity(budget.min(4096) as usize),
+                fifo: VecDeque::new(),
+            };
         }
+        self.particles = if self.gpu { Vec::new() } else { vec![Particle::default(); total] };
+        self.pending = GpuPending::default();
+        self.epoch += 1;
+        self.stats.gpu = self.gpu;
+        self.stats.budget = self.budgets.0;
+        self.stats.live = [0; FX_CLASSES];
     }
 
     pub fn active_count(&self) -> usize {
-        self.particles.len()
+        self.classes.iter().map(|c| c.live.len()).sum()
     }
 
+    /// Slots of the pool (`build_billboards_into` ranges are slot ranges).
+    pub fn slot_count(&self) -> usize {
+        self.slots.len()
+    }
+
+    pub fn is_gpu(&self) -> bool {
+        self.gpu
+    }
+
+    pub fn stats(&self) -> PoolStats {
+        let mut s = self.stats;
+        for (c, cp) in self.classes.iter().enumerate() {
+            s.live[c] = cp.live.len() as u32;
+        }
+        s
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn clear(&mut self) {
-        self.particles.clear();
+        self.reset_pool();
+    }
+
+    pub fn set_density(&mut self, d: f32) {
+        let d = sanitize_density(d);
+        if d != self.density {
+            self.density = d;
+            self.density_acc = 0.0;
+        }
+    }
+
+    /// Phase 94: uses `s` (`0.05..=1`) of every class budget; live particles above a lowered
+    /// budget age out, new low-priority requests are dropped and bursts evict until it fits.
+    pub fn set_budget_scale(&mut self, s: f32) {
+        self.budget_scale = if s.is_finite() { s.clamp(0.05, 1.0) } else { 1.0 };
+    }
+
+    /// Class budget in use (see [`Self::set_budget_scale`]).
+    fn soft_budget(&self, c: usize) -> u32 {
+        let b = self.classes[c].budget;
+        if self.budget_scale >= 1.0 { b } else { ((b as f32 * self.budget_scale) as u32).clamp(16.min(b), b) }
+    }
+
+    /// Camera eye of the last frame (distance thinning under budget pressure).
+    pub fn set_eye(&mut self, eye: [f32; 3]) {
+        self.eye = Some(eye);
+    }
+
+    /// Switches between the CPU fallback and the compute pool. Live CPU particles move into
+    /// the GPU pool (as spawn records with their age); switching back starts empty.
+    pub fn set_backend(&mut self, gpu: bool) {
+        if gpu == self.gpu {
+            return;
+        }
+        let carried: Vec<(usize, Particle)> = if gpu {
+            let mut v = Vec::with_capacity(self.active_count());
+            for (c, cp) in self.classes.iter().enumerate() {
+                v.extend(cp.live.iter().map(|&s| (c, self.particles[s as usize].clone())));
+            }
+            v
+        } else {
+            Vec::new()
+        };
+        self.gpu = gpu;
+        self.budgets = if gpu { PoolBudgets::GPU } else { PoolBudgets::cpu_fallback() };
+        self.reset_pool();
+        for (c, p) in carried {
+            if let Some(slot) = self.alloc(c, p.age, p.lifetime, false) {
+                self.place_original(slot, p, 0);
+            }
+        }
+        if gpu && !self.pending.entries.is_empty() {
+            self.pending.steps.push((self.pending.entries.len() as u32, 0.0));
+        }
     }
 
     #[inline]
@@ -133,19 +530,173 @@ impl VfxSystem {
         self.rand01() * 2.0 - 1.0
     }
 
-    fn push_particle(&mut self, p: Particle, high_priority: bool) {
-        if self.particles.len() >= MAX_PARTICLES {
-            if !high_priority {
-                return;
+    fn occupancy(&self, c: usize) -> f32 {
+        let cp = &self.classes[c];
+        cp.live.len() as f32 / self.soft_budget(c).max(1) as f32
+    }
+
+    /// Takes a slot of class `c` for a particle of `lifetime` (already `age` old): a free one,
+    /// else (high priority only) the oldest live one of the class.
+    fn alloc(&mut self, c: usize, age: f32, lifetime: f32, high_priority: bool) -> Option<u32> {
+        let full = self.classes[c].live.len() as u32 >= self.soft_budget(c);
+        let free = if full { None } else { self.classes[c].free.pop() };
+        let slot = match free {
+            Some(s) => s,
+            None if high_priority => {
+                let s = loop {
+                    let (s, g) = self.classes[c].fifo.pop_front()?;
+                    let m = self.slots[s as usize];
+                    if m.generation == g && m.live_idx != u32::MAX {
+                        break s;
+                    }
+                };
+                self.release(c, s);
+                self.stats.evicted += 1;
+                self.classes[c].free.pop()?
             }
-            // Evict oldest low/normal particle so explosions & rings still spawn cleanly.
-            self.particles.swap_remove(0);
+            None => return None,
+        };
+        let cp = &mut self.classes[c];
+        let m = &mut self.slots[slot as usize];
+        m.generation = m.generation.wrapping_add(1);
+        m.live_idx = cp.live.len() as u32;
+        cp.live.push(slot);
+        cp.live_age.push(age);
+        cp.live_life.push(lifetime);
+        cp.fifo.push_back((slot, m.generation));
+        self.stats.spawned += 1;
+        Some(slot)
+    }
+
+    /// Returns a live slot of class `c` to its free list.
+    fn release(&mut self, c: usize, slot: u32) {
+        let cp = &mut self.classes[c];
+        let idx = self.slots[slot as usize].live_idx as usize;
+        cp.live.swap_remove(idx);
+        cp.live_age.swap_remove(idx);
+        cp.live_life.swap_remove(idx);
+        if let Some(&moved) = cp.live.get(idx) {
+            self.slots[moved as usize].live_idx = idx as u32;
         }
-        self.particles.push(p);
+        self.slots[slot as usize].live_idx = u32::MAX;
+        cp.free.push(slot);
+    }
+
+    /// Stores an original (non-copy) particle in `slot`: CPU state, or a new GPU record +
+    /// entry. Returns the record index on the GPU path.
+    fn place_original(&mut self, slot: u32, p: Particle, seed: u32) -> u32 {
+        if self.gpu {
+            let rec = self.pending.records.len() as u32;
+            self.pending.records.push(GpuParticle::from_particle(&p));
+            self.push_entry(slot, rec, 0, seed);
+            self.stats.gpu_records += 1;
+            rec
+        } else {
+            self.particles[slot as usize] = p;
+            0
+        }
+    }
+
+    fn push_entry(&mut self, slot: u32, record: u32, copy: u32, seed: u32) {
+        self.pending.entries.push(SpawnEntry { slot, record, copy, seed });
+        self.pending.entry_gens.push(self.slots[slot as usize].generation);
+        self.stats.gpu_entries += 1;
+    }
+
+    /// Far-away low-priority requests are thinned once the class fills up.
+    fn thinned(&self, c: usize, pos: [f32; 3], serial: u32) -> bool {
+        let occ = self.occupancy(c);
+        if occ <= THIN_START_OCCUPANCY {
+            return false;
+        }
+        let Some(eye) = self.eye else {
+            return false;
+        };
+        let d = ((pos[0] - eye[0]).powi(2) + (pos[1] - eye[1]).powi(2) + (pos[2] - eye[2]).powi(2)).sqrt();
+        let f = ((d - THIN_NEAR) / (THIN_FAR - THIN_NEAR)).clamp(0.0, 1.0);
+        if f <= 0.0 {
+            return false;
+        }
+        let x = ((occ - THIN_START_OCCUPANCY) / (1.0 - THIN_START_OCCUPANCY)).clamp(0.0, 1.0);
+        let pressure = x * x * (3.0 - 2.0 * x);
+        (hash_signed(serial ^ 0x2545_F491, 0) * 0.5 + 0.5) < pressure * f
+    }
+
+    /// Places one particle request of the current class (plus density copies).
+    fn push_particle(&mut self, p: Particle, high_priority: bool) {
+        let c = self.class as usize;
+        let n = if self.density == 1.0 {
+            1
+        } else {
+            let x = self.density + self.density_acc;
+            let n = x.floor();
+            self.density_acc = x - n;
+            n as u32
+        };
+        if n == 0 {
+            return;
+        }
+        self.serial = self.serial.wrapping_add(1);
+        let serial = self.serial;
+        if !high_priority && self.thinned(c, p.pos, serial) {
+            self.stats.dropped_far += 1;
+            return;
+        }
+        let Some(slot) = self.alloc(c, p.age, p.lifetime, high_priority) else {
+            self.stats.dropped_full += 1;
+            return;
+        };
+        let (age, lifetime) = (p.age, p.lifetime);
+        let copy_src = if n > 1 && !self.gpu { Some(p.clone()) } else { None };
+        let rec = self.place_original(slot, p, 0);
+        for k in 1..n {
+            if self.occupancy(c) > COPY_MAX_OCCUPANCY {
+                self.stats.dropped_copy += u64::from(n - k);
+                break;
+            }
+            let Some(s) = self.alloc(c, age, lifetime, false) else {
+                self.stats.dropped_copy += u64::from(n - k);
+                break;
+            };
+            let seed = copy_seed(serial, k);
+            self.stats.copies += 1;
+            if self.gpu {
+                self.push_entry(s, rec, k, seed);
+            } else if let Some(src) = &copy_src {
+                let mut q = src.clone();
+                jitter_copy(&mut q, seed);
+                self.particles[s as usize] = q;
+            }
+        }
+    }
+
+    /// Hands the spawns since the last call to the GPU pool (entries superseded by a later
+    /// allocation of the same slot are dropped; a trailing step with `dt = 0` emits spawns
+    /// made after the last step).
+    pub fn take_gpu_frame(&mut self) -> GpuParticleFrame {
+        let p = std::mem::take(&mut self.pending);
+        let mut steps = p.steps;
+        if steps.last().map_or(0, |s| s.0) < p.entries.len() as u32 {
+            steps.push((p.entries.len() as u32, 0.0));
+        }
+        let mut entries = Vec::with_capacity(p.entries.len());
+        let mut out_steps = Vec::with_capacity(steps.len());
+        let mut i = 0usize;
+        for &(end, dt) in &steps {
+            while i < end as usize {
+                let e = p.entries[i];
+                if self.slots[e.slot as usize].generation == p.entry_gens[i] {
+                    entries.push(e);
+                }
+                i += 1;
+            }
+            out_steps.push((entries.len() as u32, dt));
+        }
+        GpuParticleFrame { epoch: self.epoch, records: p.records, entries, steps: out_steps }
     }
 
     /// Evaluates one FA `CompiledEmitter`'s curves and pushes its burst of textured particles
-    /// into the GPU pool, respecting `MAX_PARTICLES`.
+    /// into the pool (`class` budget; `Burst` is high priority).
     pub fn spawn_emitter(
         &mut self,
         em: &CompiledEmitter,
@@ -153,16 +704,14 @@ impl VfxSystem {
         dir: [f32; 3],
         scale: f32,
         tint: Option<[f32; 3]>,
-        high_priority: bool,
+        class: FxClass,
     ) {
+        self.class = class;
+        let high_priority = class == FxClass::Burst;
         let bp = &em.bp;
         let s = scale.clamp(0.25, 8.0);
         let dlen = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
-        let fwd = if dlen > 1e-4 {
-            [dir[0] / dlen, dir[1] / dlen, dir[2] / dlen]
-        } else {
-            [0.0, 0.0, 1.0]
-        };
+        let fwd = if dlen > 1e-4 { [dir[0] / dlen, dir[1] / dlen, dir[2] / dlen] } else { [0.0, 0.0, 1.0] };
         // Local tangent basis `(right, up, fwd)` when `LocalVelocity` is enabled.
         let up_ref = if fwd[1].abs() < 0.95 { [0.0, 1.0, 0.0] } else { [1.0, 0.0, 0.0] };
         let rx = up_ref[1] * fwd[2] - up_ref[2] * fwd[1];
@@ -176,7 +725,12 @@ impl VfxSystem {
             fwd[0] * right[1] - fwd[1] * right[0],
         ];
 
-        let count = em.burst_count.clamp(1, 5);
+        // Phase 144: bursts (deaths, impacts, nukes) keep up to 14 authored particles per
+        // emitter; weapon / trail / ambient spawns stay at the old budget.
+        let count = match class {
+            FxClass::Burst => em.burst_count.clamp(1, 14),
+            _ => em.burst_count.clamp(1, 5),
+        };
         let x_span = bp.repeat_time.max(bp.lifetime.max(0.1));
         let strips = bp.texture_strip_count.max(1);
         let frames = bp.texture_frame_count.max(1);
@@ -192,17 +746,18 @@ impl VfxSystem {
         };
 
         for idx in 0..count {
-            let sample_x = if count == 1 {
-                x_span * 0.5
-            } else {
-                x_span * (idx as f32 / (count - 1) as f32)
-            };
+            let sample_x = if count == 1 { x_span * 0.5 } else { x_span * (idx as f32 / (count - 1) as f32) };
 
-            let life_ticks = bp
-                .lifetime_curve
-                .sample(sample_x, self.rand_signed())
-                .abs();
-            let lifetime = (life_ticks / MOHO_TICK_HZ).clamp(0.18, 3.2);
+            let life_ticks = bp.lifetime_curve.sample(sample_x, self.rand_signed()).abs();
+            // Phase 144: FA's long smoke / plume curves (85–390 ticks = 8.5–39 s) were
+            // truncated to 3.2 s, so every explosion vanished at once. Bursts keep 15 s,
+            // trails 6 s; the pool budgets + distance thinning bound the cost.
+            let max_life = match class {
+                FxClass::Burst => 15.0,
+                FxClass::Trail => 6.0,
+                _ => 3.2,
+            };
+            let lifetime = (life_ticks / MOHO_TICK_HZ).clamp(0.18, max_life);
 
             let speed_ticks = bp.velocity.sample(sample_x, self.rand_signed());
             let speed = (speed_ticks * MOHO_TICK_HZ * 0.5).clamp(-40.0, 40.0);
@@ -256,33 +811,23 @@ impl VfxSystem {
                 (0.7, 0.25)
             };
             // FA units are ~0.7m wide while FARust renders normalized units ~2.2x larger.
-            let size_start = (sz0 * s * 2.4).clamp(0.45 * s, 24.0);
-            let size_end = (sz1 * s * 2.4).clamp(0.15 * s, 38.0);
+            // Phase 144: burst effects (FA nuke rings end at 76–90) keep a 96-unit ceiling
+            // instead of being clamped to a third of FA's size.
+            let (cap0, cap1) = if class == FxClass::Burst { (48.0, 96.0) } else { (24.0, 38.0) };
+            let size_start = (sz0 * s * 2.4).clamp(0.45 * s, cap0);
+            let size_end = (sz1 * s * 2.4).clamp(0.15 * s, cap1);
 
-            let init_rot = bp
-                .init_rot
-                .sample(sample_x, self.rand_signed())
-                .to_radians();
-            let rot_rate = (bp.rot_rate.sample(sample_x, self.rand_signed()) * MOHO_TICK_HZ * 0.25)
-                .to_radians();
+            let init_rot = bp.init_rot.sample(sample_x, self.rand_signed()).to_radians();
+            let rot_rate = (bp.rot_rate.sample(sample_x, self.rand_signed()) * MOHO_TICK_HZ * 0.25).to_radians();
 
             // Select strip / frame sub-UV if the sprite texture is a sheet.
             let uv_rect = if strips > 1 || frames > 1 {
-                let sel = bp
-                    .tex_select
-                    .sample(sample_x, self.rand_signed())
-                    .abs()
-                    .floor() as u32;
+                let sel = bp.tex_select.sample(sample_x, self.rand_signed()).abs().floor() as u32;
                 let strip_idx = sel % strips;
                 let frame_idx = (sel / strips) % frames;
                 let du = 1.0 / frames as f32;
                 let dv = 1.0 / strips as f32;
-                [
-                    frame_idx as f32 * du,
-                    strip_idx as f32 * dv,
-                    (frame_idx + 1) as f32 * du,
-                    (strip_idx + 1) as f32 * dv,
-                ]
+                [frame_idx as f32 * du, strip_idx as f32 * dv, (frame_idx + 1) as f32 * du, (strip_idx + 1) as f32 * dv]
             } else {
                 [0.0, 0.0, 1.0, 1.0]
             };
@@ -311,6 +856,7 @@ impl VfxSystem {
                     ramp,
                     age: 0.0,
                     lifetime,
+                    drag: 0.0,
                     rotation: init_rot,
                     rot_rate,
                     mode,
@@ -331,19 +877,21 @@ impl VfxSystem {
         dir: [f32; 3],
         scale: f32,
         tint: Option<[f32; 3]>,
-        high_priority: bool,
+        class: FxClass,
     ) {
-        for em in emitters.iter().take(4) {
-            self.spawn_emitter(em, pos, dir, scale, tint, high_priority);
+        // Phase 144: a death / nuke template layers 5+ emitters (flash, fire, smoke,
+        // sparks, ring); the old 4-emitter cut dropped the last layer(s).
+        let cap = if class == FxClass::Burst { 8 } else { 4 };
+        for em in emitters.iter().take(cap) {
+            self.spawn_emitter(em, pos, dir, scale, tint, class);
         }
     }
 
     /// Emits a sharp bright muzzle flash + tiny puff along `dir` (procedural fallback).
     pub fn spawn_muzzle_flash(&mut self, pos: [f32; 3], dir: [f32; 3], scale: f32) {
+        self.class = FxClass::Weapon;
         let s = scale.clamp(0.4, 4.0);
-        let norm = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2])
-            .sqrt()
-            .max(1e-4);
+        let norm = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt().max(1e-4);
         let dx = dir[0] / norm;
         let dy = dir[1] / norm;
         let dz = dir[2] / norm;
@@ -364,9 +912,45 @@ impl VfxSystem {
         );
     }
 
+    /// Phase 144: brief additive ground glow (the terrain light flash of an impact / death).
+    pub fn spawn_ground_flash(&mut self, pos: [f32; 3], radius: f32) {
+        self.class = FxClass::Burst;
+        let r = radius.clamp(1.0, 45.0);
+        self.push_particle(
+            Particle::from_two_colors(
+                [pos[0], pos[1] + 0.22, pos[2]],
+                [0.0, 0.0, 0.0],
+                0.0,
+                r * 0.8,
+                r * 2.6,
+                [1.0, 0.86, 0.55, 0.85],
+                [1.0, 0.50, 0.16, 0.0],
+                0.55 + r * 0.012,
+                2.0,
+            ),
+            true,
+        );
+    }
+
     /// Emits a multi-layered explosion: flash core, radial hot sparks, smoke plume, and ground ring.
     pub fn spawn_explosion(&mut self, pos: [f32; 3], radius: f32) {
+        self.class = FxClass::Burst;
         let r = radius.clamp(1.0, 18.0);
+        // Phase 144: white-hot first frame (FA's flash emitters), then the fireball.
+        self.push_particle(
+            Particle::from_two_colors(
+                pos,
+                [0.0, 0.4, 0.0],
+                0.0,
+                r * 0.7,
+                r * 1.9,
+                [1.0, 1.0, 0.96, 1.0],
+                [1.0, 0.72, 0.30, 0.0],
+                0.22,
+                0.0,
+            ),
+            true,
+        );
         self.push_particle(
             Particle::from_two_colors(
                 pos,
@@ -420,12 +1004,37 @@ impl VfxSystem {
             );
         }
 
+        // Phase 144: dark debris chunks arc out of big explosions (FA debris emitters).
+        if r >= 5.0 {
+            for _ in 0..((r * 0.9) as usize).clamp(3, 9) {
+                let vx = self.rand_signed() * r * 2.6;
+                let vy = (0.7 + self.rand01() * 1.3) * r * 1.9;
+                let vz = self.rand_signed() * r * 2.6;
+                let life = 0.9 + self.rand01() * 0.8;
+                self.push_particle(
+                    Particle::from_two_colors(
+                        pos,
+                        [vx, vy, vz],
+                        -9.8,
+                        0.30 + r * 0.05,
+                        0.10,
+                        [0.16, 0.14, 0.13, 0.95],
+                        [0.08, 0.07, 0.07, 0.0],
+                        life,
+                        1.0,
+                    ),
+                    false,
+                );
+            }
+        }
+
         let smoke_count = ((r * 1.4) as usize).clamp(3, 8);
         for _ in 0..smoke_count {
             let ox = self.rand_signed() * r * 0.45;
             let oz = self.rand_signed() * r * 0.45;
             let vy = 1.4 + self.rand01() * 1.6;
-            let life = 1.1 + self.rand01() * 0.6;
+            // Phase 144: smoke outlives the flash by seconds on big deaths, not 1.7 s flat.
+            let life = (1.1 + self.rand01() * 0.6) * (1.0 + r * 0.16);
             self.push_particle(
                 Particle::from_two_colors(
                     [pos[0] + ox, pos[1] + 0.3, pos[2] + oz],
@@ -443,34 +1052,51 @@ impl VfxSystem {
         }
     }
 
-    /// Emits a massive Forged Alliance style nuclear / ACU detonation effect.
+    /// Phase 144: FA's commander-death / strategic-nuke sequence at FA scale. The Death
+    /// Nuke's outer ring reaches 40 m (FA `nuke_concussion_ring_*` end sizes 76–90), the
+    /// fireball and mushroom plume (`nuke_plume_01`, 390-tick particle life) climb and
+    /// linger for many seconds — the old version ended at 48 units / 3.7 s.
     pub fn spawn_acu_nuke(&mut self, pos: [f32; 3]) {
+        self.class = FxClass::Burst;
+        // White flash (first frames), then the expanding fireball.
         self.push_particle(
             Particle::from_two_colors(
-                [pos[0], pos[1] + 1.5, pos[2]],
-                [0.0, 2.0, 0.0],
+                [pos[0], pos[1] + 2.0, pos[2]],
+                [0.0, 1.0, 0.0],
                 0.0,
-                6.0,
-                26.0,
-                [1.0, 0.98, 0.82, 1.0],
-                [1.0, 0.40, 0.06, 0.0],
-                1.35,
+                7.0,
+                34.0,
+                [1.0, 1.0, 0.97, 1.0],
+                [1.0, 0.78, 0.38, 0.0],
+                0.55,
                 0.0,
             ),
             true,
         );
+        self.push_particle(
+            Particle::from_two_colors(
+                [pos[0], pos[1] + 2.5, pos[2]],
+                [0.0, 2.2, 0.0],
+                0.0,
+                9.0,
+                56.0,
+                [1.0, 0.96, 0.78, 1.0],
+                [1.0, 0.38, 0.05, 0.0],
+                2.6,
+                0.0,
+            ),
+            true,
+        );
+        self.spawn_ground_flash(pos, 34.0);
 
-        // Dual concentric ground shockwaves
-        for (size_end, life, col) in [
-            (48.0, 1.8, [1.0, 0.88, 0.58, 0.95]),
-            (32.0, 1.2, [0.85, 0.94, 1.0, 0.78]),
-        ] {
+        // Dual concentric ground shockwaves out to the outer ring (76–90 in FA).
+        for (size_end, life, col) in [(88.0, 2.3, [1.0, 0.88, 0.58, 0.92]), (72.0, 1.7, [0.85, 0.94, 1.0, 0.72])] {
             self.push_particle(
                 Particle::from_two_colors(
                     [pos[0], pos[1] + 0.35, pos[2]],
                     [0.0, 0.0, 0.0],
                     0.0,
-                    2.0,
+                    3.0,
                     size_end,
                     col,
                     [col[0], col[1], col[2], 0.0],
@@ -481,31 +1107,89 @@ impl VfxSystem {
             );
         }
 
-        // Rising fireball stem & mushroom cap smoke
-        for i in 0..24 {
-            let frac = i as f32 / 24.0;
-            let angle = frac * std::f32::consts::TAU;
+        // Fire stem climbing into the cap.
+        for i in 0..10 {
+            let frac = i as f32 / 10.0;
+            let angle = frac * std::f32::consts::TAU + self.rand01();
             let (s, c) = angle.sin_cos();
-            let is_fire = i % 3 == 0;
-            let v_out_1 = 2.5 + self.rand01() * 3.0;
-            let v_up = 4.5 + self.rand01() * 4.5;
-            let v_out_2 = 2.5 + self.rand01() * 3.0;
-            let life = if is_fire { 1.8 } else { 2.8 + self.rand01() * 0.9 };
+            let v_up = 5.0 + self.rand01() * 3.5;
+            let life = 2.4 + self.rand01();
             self.push_particle(
                 Particle::from_two_colors(
-                    [pos[0] + c * 1.8, pos[1] + 1.0 + frac * 6.0, pos[2] + s * 1.8],
-                    [c * v_out_1, v_up, s * v_out_2],
-                    0.3,
-                    if is_fire { 4.2 } else { 5.0 },
-                    if is_fire { 10.5 } else { 15.0 },
-                    if is_fire {
-                        [1.0, 0.65, 0.16, 0.92]
-                    } else {
-                        [0.24, 0.21, 0.19, 0.78]
-                    },
-                    [0.10, 0.09, 0.09, 0.0],
+                    [pos[0] + c * 2.2, pos[1] + 1.2 + frac * 7.0, pos[2] + s * 2.2],
+                    [c * 2.4, v_up, s * 2.4],
+                    0.25,
+                    4.6,
+                    12.0,
+                    [1.0, 0.62, 0.15, 0.92],
+                    [0.30, 0.12, 0.05, 0.0],
                     life,
-                    if is_fire { 0.0 } else { 1.0 },
+                    0.0,
+                ),
+                true,
+            );
+        }
+        // Mushroom cap + long smoke (the part that must still be there at t = 10 s).
+        for i in 0..22 {
+            let frac = i as f32 / 22.0;
+            let angle = frac * std::f32::consts::TAU + self.rand01() * 0.6;
+            let (s, c) = angle.sin_cos();
+            let cap_r = 3.0 + frac * 9.0;
+            let v_out = 2.0 + self.rand01() * 2.5;
+            let v_up = 1.1 + self.rand01() * 1.4;
+            let life = 8.5 + self.rand01() * 4.5;
+            self.push_particle(
+                Particle::from_two_colors(
+                    [pos[0] + c * cap_r, pos[1] + 8.5 + frac * 4.0, pos[2] + s * cap_r],
+                    [c * v_out, v_up, s * v_out],
+                    0.12,
+                    6.0,
+                    21.0,
+                    [0.26, 0.23, 0.21, 0.80],
+                    [0.11, 0.10, 0.10, 0.0],
+                    life,
+                    1.0,
+                ),
+                true,
+            );
+        }
+        // Ground dust rolling outward, low and slow.
+        for i in 0..10 {
+            let angle = (i as f32 / 10.0) * std::f32::consts::TAU + self.rand01() * 0.5;
+            let (s, c) = angle.sin_cos();
+            let life = 5.5 + self.rand01() * 2.5;
+            self.push_particle(
+                Particle::from_two_colors(
+                    [pos[0] + c * 3.0, pos[1] + 0.7, pos[2] + s * 3.0],
+                    [c * 7.5, 0.5, s * 7.5],
+                    0.0,
+                    5.0,
+                    17.0,
+                    [0.32, 0.28, 0.24, 0.62],
+                    [0.14, 0.13, 0.12, 0.0],
+                    life,
+                    1.0,
+                ),
+                true,
+            );
+        }
+        // Hot debris on ballistic arcs.
+        for _ in 0..14 {
+            let vx = self.rand_signed() * 15.0;
+            let vy = 9.0 + self.rand01() * 13.0;
+            let vz = self.rand_signed() * 15.0;
+            let life = 1.6 + self.rand01() * 1.1;
+            self.push_particle(
+                Particle::from_two_colors(
+                    pos,
+                    [vx, vy, vz],
+                    -9.8,
+                    0.42,
+                    0.08,
+                    [1.0, 0.82, 0.30, 0.98],
+                    [0.90, 0.20, 0.02, 0.0],
+                    life,
+                    0.0,
                 ),
                 true,
             );
@@ -514,6 +1198,7 @@ impl VfxSystem {
 
     /// Emits engineering build / repair welding sparks tinted slightly toward team color.
     pub fn spawn_build_spark(&mut self, pos: [f32; 3], team_rgb: [f32; 3]) {
+        self.class = FxClass::Ambient;
         for _ in 0..2 {
             let vx = self.rand_signed() * 2.2;
             let vy = 1.0 + self.rand01() * 2.8;
@@ -525,12 +1210,7 @@ impl VfxSystem {
                     -6.5,
                     0.45,
                     0.10,
-                    [
-                        0.45 + team_rgb[0] * 0.55,
-                        0.72 + team_rgb[1] * 0.28,
-                        0.90 + team_rgb[2] * 0.10,
-                        0.90,
-                    ],
+                    [0.45 + team_rgb[0] * 0.55, 0.72 + team_rgb[1] * 0.28, 0.90 + team_rgb[2] * 0.10, 0.90],
                     [team_rgb[0], team_rgb[1], 1.0, 0.0],
                     0.32,
                     0.0,
@@ -542,6 +1222,7 @@ impl VfxSystem {
 
     /// Emits an electric shield impact shimmer.
     pub fn spawn_shield_hit(&mut self, pos: [f32; 3], team_rgb: [f32; 3]) {
+        self.class = FxClass::Ambient;
         self.push_particle(
             Particle::from_two_colors(
                 pos,
@@ -549,12 +1230,7 @@ impl VfxSystem {
                 0.0,
                 2.2,
                 4.5,
-                [
-                    (team_rgb[0] + 0.4).min(1.0),
-                    (team_rgb[1] + 0.6).min(1.0),
-                    1.0,
-                    0.92,
-                ],
+                [(team_rgb[0] + 0.4).min(1.0), (team_rgb[1] + 0.6).min(1.0), 1.0, 0.92],
                 [0.35, 0.78, 1.0, 0.0],
                 0.28,
                 0.0,
@@ -565,6 +1241,7 @@ impl VfxSystem {
 
     /// Emits a dense missile exhaust puff.
     pub fn spawn_missile_trail(&mut self, pos: [f32; 3]) {
+        self.class = FxClass::Trail;
         let vx = self.rand_signed() * 0.4;
         let vz = self.rand_signed() * 0.4;
         self.push_particle(
@@ -585,6 +1262,7 @@ impl VfxSystem {
 
     /// Emits a thin, long-lived condensation puff behind an aircraft wingtip.
     pub fn spawn_contrail(&mut self, pos: [f32; 3], size: f32) {
+        self.class = FxClass::Trail;
         let s = size.clamp(0.2, 3.0);
         let vx = self.rand_signed() * 0.08;
         let vz = self.rand_signed() * 0.08;
@@ -606,6 +1284,7 @@ impl VfxSystem {
 
     /// Emits a flat foam patch on the water surface (`mode 3`) drifting with `vel`.
     pub fn spawn_wake(&mut self, pos: [f32; 3], vel: [f32; 3], size: f32) {
+        self.class = FxClass::Ambient;
         let s = size.clamp(0.2, 8.0);
         let jx = self.rand_signed() * 0.15;
         let jz = self.rand_signed() * 0.15;
@@ -627,6 +1306,7 @@ impl VfxSystem {
 
     /// Emits a few rising bubbles/spray puffs above a sinking wreck.
     pub fn spawn_bubbles(&mut self, pos: [f32; 3]) {
+        self.class = FxClass::Ambient;
         for _ in 0..2 {
             let ox = self.rand_signed() * 0.8;
             let oz = self.rand_signed() * 0.8;
@@ -648,115 +1328,125 @@ impl VfxSystem {
         }
     }
 
-    /// Advances all live particles by `dt_sec` seconds and removes expired ones.
+    /// Advances all live particles by `dt_sec` seconds and removes expired ones. On the GPU
+    /// path only the slot ages advance here; the step is queued for the compute pool.
     pub fn step(&mut self, dt_sec: f32) {
+        if self.gpu && self.pending.entries.len() > 4 * self.slots.len() {
+            // Frames built for a long time without an upload: start over instead of growing.
+            self.reset_pool();
+        }
+        if self.gpu {
+            let end = self.pending.entries.len() as u32;
+            let full = self.pending.steps.len() >= MAX_PENDING_STEPS;
+            match self.pending.steps.last_mut() {
+                Some(last) if full => {
+                    last.0 = end;
+                    last.1 += dt_sec.max(0.0);
+                }
+                _ => self.pending.steps.push((end, dt_sec)),
+            }
+        }
         if dt_sec <= 0.0 {
             return;
         }
-        let mut i = 0;
-        while i < self.particles.len() {
-            let p = &mut self.particles[i];
-            p.age += dt_sec;
-            if p.age >= p.lifetime {
-                self.particles.swap_remove(i);
-                continue;
+        for c in 0..FX_CLASSES {
+            if self.gpu {
+                // Same `age += dt` as `cs_integrate`; a vectorised pass, then the (few) deaths.
+                for a in &mut self.classes[c].live_age {
+                    *a += dt_sec;
+                }
             }
-            p.vel[0] += p.accel[0] * dt_sec;
-            p.vel[1] += p.accel[1] * dt_sec;
-            p.vel[2] += p.accel[2] * dt_sec;
-            p.pos[0] += p.vel[0] * dt_sec;
-            p.pos[1] += p.vel[1] * dt_sec;
-            p.pos[2] += p.vel[2] * dt_sec;
-            p.rotation += p.rot_rate * dt_sec;
-            i += 1;
+            let mut i = 0;
+            while i < self.classes[c].live.len() {
+                let cp = &mut self.classes[c];
+                let slot = cp.live[i] as usize;
+                let alive = if self.gpu {
+                    cp.live_age[i] < cp.live_life[i]
+                } else {
+                    let p = &mut self.particles[slot];
+                    let alive = p.step(dt_sec);
+                    cp.live_age[i] = p.age;
+                    alive
+                };
+                if alive {
+                    i += 1;
+                } else {
+                    self.release(c, slot as u32);
+                }
+            }
+            while let Some(&(s, g)) = self.classes[c].fifo.front() {
+                let m = self.slots[s as usize];
+                if m.generation == g && m.live_idx != u32::MAX {
+                    break;
+                }
+                self.classes[c].fifo.pop_front();
+            }
         }
+    }
+
+    /// CPU fallback: the live particle in `slot`, if any.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn particle(&self, slot: usize) -> Option<&Particle> {
+        let m = self.slots.get(slot)?;
+        if m.live_idx == u32::MAX { None } else { self.particles.get(slot) }
     }
 
     /// Builds camera-facing billboard quads and horizontal ground quads ready for `vfx_pipeline`.
-    pub fn build_billboards(
+    #[cfg_attr(not(test), allow(dead_code))] // the renderer builds ranges in parallel
+    pub fn build_billboards(&self, cam_right: [f32; 3], cam_up: [f32; 3]) -> (Vec<VfxVertex>, Vec<u32>) {
+        let n = self.active_count();
+        let mut verts = Vec::with_capacity(n * 4);
+        let mut indices = Vec::with_capacity(n * 6);
+        self.build_billboards_into(0..self.slot_count(), cam_right, cam_up, None, &mut verts, &mut indices);
+        (verts, indices)
+    }
+
+    /// Phase 74: [`Self::build_billboards`] for the live particles in slots `range`, appended to
+    /// `verts` / `indices` (indices relative to `verts`). Phase 78: slot order; particles
+    /// outside `planes` (when given) are skipped. Nothing on the GPU path.
+    pub fn build_billboards_into(
         &self,
+        range: std::ops::Range<usize>,
         cam_right: [f32; 3],
         cam_up: [f32; 3],
-    ) -> (Vec<VfxVertex>, Vec<u32>) {
-        let mut verts = Vec::with_capacity(self.particles.len() * 4);
-        let mut indices = Vec::with_capacity(self.particles.len() * 6);
-
-        for p in &self.particles {
-            let t = if p.lifetime > 1e-5 {
-                (p.age / p.lifetime).clamp(0.0, 1.0)
-            } else {
-                1.0
-            };
-            let half = 0.5 * (p.size_start + (p.size_end - p.size_start) * t);
-            let col = p.ramp.sample(t);
-
-            let (base_r, base_u) = if p.flat {
-                ([half, 0.0, 0.0], [0.0, 0.0, half])
-            } else {
-                (
-                    [cam_right[0] * half, cam_right[1] * half, cam_right[2] * half],
-                    [cam_up[0] * half, cam_up[1] * half, cam_up[2] * half],
-                )
-            };
-
-            let (rx, ux) = if p.rotation.abs() > 1e-4 {
-                let (sr, cr) = p.rotation.sin_cos();
-                (
-                    [
-                        base_r[0] * cr + base_u[0] * sr,
-                        base_r[1] * cr + base_u[1] * sr,
-                        base_r[2] * cr + base_u[2] * sr,
-                    ],
-                    [
-                        -base_r[0] * sr + base_u[0] * cr,
-                        -base_r[1] * sr + base_u[1] * cr,
-                        -base_r[2] * sr + base_u[2] * cr,
-                    ],
-                )
-            } else {
-                (base_r, base_u)
-            };
-
-            let [u0, v0, u1, v1] = p.uv_rect;
+        planes: Option<&[[f32; 4]; 6]>,
+        verts: &mut Vec<VfxVertex>,
+        indices: &mut Vec<u32>,
+    ) {
+        let range = range.start.min(self.particles.len())..range.end.min(self.particles.len());
+        for slot in range {
+            if self.slots[slot].live_idx == u32::MAX {
+                continue;
+            }
+            let p = &self.particles[slot];
+            let b = p.billboard(cam_right, cam_up);
+            if planes.is_some_and(|pl| !billboard_visible(&b, pl)) {
+                continue;
+            }
+            let (c, rx, ux, col) = (b.center, b.axis_r, b.axis_u, b.color);
+            let [u0, v0, u1, v1] = b.uv;
             let base = verts.len() as u32;
-            let c = p.pos;
+            let vtx = |sx: f32, sy: f32, uv: [f32; 2]| VfxVertex {
+                position: [
+                    c[0] + sx * rx[0] + sy * ux[0],
+                    c[1] + sx * rx[1] + sy * ux[1],
+                    c[2] + sx * rx[2] + sy * ux[2],
+                ],
+                uv,
+                color: col,
+                mode: p.mode,
+                tex_layer: p.tex_layer,
+            };
             verts.extend_from_slice(&[
-                VfxVertex {
-                    position: [c[0] - rx[0] - ux[0], c[1] - rx[1] - ux[1], c[2] - rx[2] - ux[2]],
-                    uv: [u0, v0],
-                    color: col,
-                    mode: p.mode,
-                    tex_layer: p.tex_layer,
-                },
-                VfxVertex {
-                    position: [c[0] + rx[0] - ux[0], c[1] + rx[1] - ux[1], c[2] + rx[2] - ux[2]],
-                    uv: [u1, v0],
-                    color: col,
-                    mode: p.mode,
-                    tex_layer: p.tex_layer,
-                },
-                VfxVertex {
-                    position: [c[0] + rx[0] + ux[0], c[1] + rx[1] + ux[1], c[2] + rx[2] + ux[2]],
-                    uv: [u1, v1],
-                    color: col,
-                    mode: p.mode,
-                    tex_layer: p.tex_layer,
-                },
-                VfxVertex {
-                    position: [c[0] - rx[0] + ux[0], c[1] - rx[1] + ux[1], c[2] - rx[2] + ux[2]],
-                    uv: [u0, v1],
-                    color: col,
-                    mode: p.mode,
-                    tex_layer: p.tex_layer,
-                },
+                vtx(-1.0, -1.0, [u0, v0]),
+                vtx(1.0, -1.0, [u1, v0]),
+                vtx(1.0, 1.0, [u1, v1]),
+                vtx(-1.0, 1.0, [u0, v1]),
             ]);
             indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
         }
-
-        (verts, indices)
     }
 }
-
 /// Appends one camera-facing glow billboard (`mode 0`) that lives for this frame only.
 pub fn append_glow(
     verts: &mut Vec<VfxVertex>,
@@ -771,13 +1461,11 @@ pub fn append_glow(
     let r = [cam_right[0] * h, cam_right[1] * h, cam_right[2] * h];
     let u = [cam_up[0] * h, cam_up[1] * h, cam_up[2] * h];
     let base = verts.len() as u32;
-    for (sx, sy, uv) in [(-1.0, -1.0, [0.0, 0.0]), (1.0, -1.0, [1.0, 0.0]), (1.0, 1.0, [1.0, 1.0]), (-1.0, 1.0, [0.0, 1.0])] {
+    for (sx, sy, uv) in
+        [(-1.0, -1.0, [0.0, 0.0]), (1.0, -1.0, [1.0, 0.0]), (1.0, 1.0, [1.0, 1.0]), (-1.0, 1.0, [0.0, 1.0])]
+    {
         verts.push(VfxVertex {
-            position: [
-                pos[0] + r[0] * sx + u[0] * sy,
-                pos[1] + r[1] * sx + u[1] * sy,
-                pos[2] + r[2] * sx + u[2] * sy,
-            ],
+            position: [pos[0] + r[0] * sx + u[0] * sy, pos[1] + r[1] * sx + u[1] * sy, pos[2] + r[2] * sx + u[2] * sy],
             uv,
             color,
             mode: 0.0,
@@ -865,22 +1553,12 @@ pub fn append_fa_beam(
     let v_rep = (seg_len * beam.bp.repeat_rate * 0.25).clamp(1.0, 16.0);
     let u_off = beam.bp.u_shift * time_sec * 4.0;
     let v_off = beam.bp.v_shift * time_sec * 4.0;
-    let mode = if beam.has_texture {
-        if beam.bp.blend_mode.is_additive() { 7.0 } else { 6.0 }
-    } else {
-        0.0
-    };
+    let mode = if beam.has_texture { if beam.bp.blend_mode.is_additive() { 7.0 } else { 6.0 } } else { 0.0 };
     let tex_layer = if beam.has_texture { beam.tex_layer } else { 0 };
 
     let base = verts.len() as u32;
     verts.extend_from_slice(&[
-        VfxVertex {
-            position: [a[0] - s[0], a[1] - s[1], a[2] - s[2]],
-            uv: [u_off, v_off],
-            color: c0,
-            mode,
-            tex_layer,
-        },
+        VfxVertex { position: [a[0] - s[0], a[1] - s[1], a[2] - s[2]], uv: [u_off, v_off], color: c0, mode, tex_layer },
         VfxVertex {
             position: [a[0] + s[0], a[1] + s[1], a[2] + s[2]],
             uv: [1.0 + u_off, v_off],
@@ -939,11 +1617,7 @@ pub fn append_fa_trail(
     let v_rep = (seg_len * trail.bp.texture_repeat_rate * 0.25).clamp(1.0, 12.0);
     let u_off = trail.bp.u_shift * time_sec * 3.0;
     let v_off = trail.bp.v_shift * time_sec * 3.0;
-    let mode = if trail.has_texture {
-        if trail.bp.blend_mode.is_additive() { 7.0 } else { 6.0 }
-    } else {
-        0.0
-    };
+    let mode = if trail.has_texture { if trail.bp.blend_mode.is_additive() { 7.0 } else { 6.0 } } else { 0.0 };
     let tex_layer = if trail.has_texture { trail.tex_layer } else { 0 };
 
     let base = verts.len() as u32;
@@ -1005,7 +1679,166 @@ mod tests {
         for i in 0..6000 {
             vfx.spawn_build_spark([i as f32 * 0.1, 1.0, 0.0], [0.2, 0.6, 1.0]);
         }
-        assert_eq!(vfx.active_count(), MAX_PARTICLES);
+        // Phase 78: sparks are ambient effects and fill only their class budget.
+        assert_eq!(vfx.active_count(), PoolBudgets::CPU.0[FxClass::Ambient as usize] as usize);
+        assert_eq!(PoolBudgets::CPU.total() as usize, MAX_PARTICLES);
+        assert!(vfx.stats().dropped_full > 0);
+    }
+
+    /// Phase 78: a full burst class evicts its oldest particle for high-priority requests and
+    /// drops low-priority ones; other classes are unaffected.
+    #[test]
+    fn class_budgets_evict_oldest_bursts_and_drop_the_rest() {
+        let mut vfx = VfxSystem::with_backend(false, PoolBudgets([8, 4, 4, 4]));
+        // 6+ particles per explosion (flash + ring high priority, sparks / smoke low).
+        for i in 0..4 {
+            vfx.spawn_explosion([i as f32, 0.0, 0.0], 2.0);
+            vfx.step(0.01);
+        }
+        let s = vfx.stats();
+        assert_eq!(s.live[FxClass::Burst as usize], 8);
+        assert!(s.evicted > 0 && s.dropped_full > 0, "{s:?}");
+        // The two high-priority particles of the last explosion are live (newest wins).
+        let last: Vec<_> = (0..vfx.slot_count()).filter_map(|k| vfx.particle(k)).filter(|p| p.age < 0.011).collect();
+        assert!(last.len() >= 2);
+        vfx.spawn_muzzle_flash([0.0; 3], [1.0, 0.0, 0.0], 1.0);
+        assert_eq!(vfx.stats().live[FxClass::Weapon as usize], 1);
+        // Slots stay inside their class region.
+        for k in 0..vfx.slot_count() {
+            if let Some(p) = vfx.particle(k) {
+                assert_eq!(k >= 8, p.mode == 0.0 && p.size_start < 0.9 && p.lifetime < 0.2, "slot {k}");
+            }
+        }
+    }
+
+    /// Phase 94: a lowered budget scale caps every class at its share (16 at least); bursts
+    /// still evict their oldest, scale 1 is the full budget again.
+    #[test]
+    fn budget_scale_caps_the_classes() {
+        let mut vfx = VfxSystem::with_backend(false, PoolBudgets([64, 64, 64, 64]));
+        vfx.set_budget_scale(0.25);
+        for _ in 0..60 {
+            vfx.spawn_muzzle_flash([0.0; 3], [1.0, 0.0, 0.0], 1.0);
+        }
+        assert_eq!(vfx.stats().live[FxClass::Weapon as usize], 16);
+        assert!(vfx.stats().dropped_full > 0);
+        for i in 0..20 {
+            vfx.spawn_explosion([i as f32, 0.0, 0.0], 2.0);
+        }
+        assert_eq!(vfx.stats().live[FxClass::Burst as usize], 16);
+        assert!(vfx.stats().evicted > 0);
+        vfx.set_budget_scale(1.0);
+        for _ in 0..60 {
+            vfx.spawn_muzzle_flash([0.0; 3], [1.0, 0.0, 0.0], 1.0);
+        }
+        assert_eq!(vfx.stats().live[FxClass::Weapon as usize], 64);
+    }
+
+    /// Density 3 places three particles per request (jittered copies with the original's
+    /// lifetime) until the class passes the copy threshold; fractional densities accumulate.
+    #[test]
+    fn density_copies_and_copy_threshold() {
+        let mut vfx = VfxSystem::with_backend(false, PoolBudgets([64, 64, 64, 64]));
+        vfx.set_density(3.0);
+        vfx.spawn_muzzle_flash([0.0; 3], [1.0, 0.0, 0.0], 1.0);
+        assert_eq!(vfx.active_count(), 3);
+        let ps: Vec<Particle> = (0..vfx.slot_count()).filter_map(|k| vfx.particle(k).cloned()).collect();
+        assert!(ps.iter().all(|p| p.lifetime == ps[0].lifetime && p.age == 0.0));
+        assert!(ps[1].pos != ps[0].pos && ps[2].pos != ps[1].pos);
+        for _ in 0..40 {
+            vfx.spawn_muzzle_flash([0.0; 3], [1.0, 0.0, 0.0], 1.0);
+        }
+        let s = vfx.stats();
+        // Copies stop at 80 % (51 of 64), originals fill the class.
+        assert_eq!(s.live[FxClass::Weapon as usize], 64);
+        assert!(s.dropped_copy > 0 && s.dropped_full > 0);
+        let mut half = VfxSystem::with_backend(false, PoolBudgets([64, 64, 64, 64]));
+        half.set_density(1.5);
+        for _ in 0..10 {
+            half.spawn_muzzle_flash([0.0; 3], [1.0, 0.0, 0.0], 1.0);
+        }
+        assert_eq!(half.active_count(), 15);
+    }
+
+    /// Under budget pressure, far low-priority requests are thinned; near ones are not.
+    #[test]
+    fn far_requests_thin_under_pressure() {
+        let mut vfx = VfxSystem::with_backend(false, PoolBudgets([4, 100, 4, 4]));
+        vfx.set_eye([0.0, 0.0, 0.0]);
+        for _ in 0..70 {
+            vfx.spawn_muzzle_flash([0.0, 0.0, 10.0], [1.0, 0.0, 0.0], 1.0);
+        }
+        assert_eq!(vfx.stats().dropped_far, 0);
+        for _ in 0..200 {
+            vfx.spawn_muzzle_flash([0.0, 0.0, 900.0], [1.0, 0.0, 0.0], 1.0);
+        }
+        let s = vfx.stats();
+        assert!(s.dropped_far > 20, "{s:?}");
+        // Thinning gets stronger as the class fills (the last slots are reached slowly).
+        assert!((90..=100).contains(&s.live[FxClass::Weapon as usize]), "{s:?}");
+    }
+
+    /// GPU bookkeeping: a slot reallocated before the upload only keeps its newest spawn, ages
+    /// advance without particle state, and switching backends carries live particles over.
+    #[test]
+    fn gpu_frames_supersede_reused_slots_and_migrate() {
+        let mut cpu = VfxSystem::with_backend(false, PoolBudgets::CPU);
+        cpu.spawn_explosion([0.0; 3], 3.0);
+        cpu.step(0.1);
+        let n = cpu.active_count();
+        cpu.set_backend(true);
+        assert!(cpu.is_gpu() && cpu.active_count() == n);
+        let fr = cpu.take_gpu_frame();
+        assert_eq!((fr.records.len(), fr.entries.len()), (n, n));
+        assert_eq!(fr.steps, vec![(n as u32, 0.0)]);
+        assert!(fr.records.iter().all(|r| (r.age - 0.1).abs() < 1e-6));
+
+        let mut vfx = VfxSystem::with_backend(true, PoolBudgets([2, 2, 2, 2]));
+        vfx.spawn_shield_hit([0.0; 3], [1.0; 3]); // ambient slot A (life 0.28)
+        vfx.step(0.3); // dies
+        vfx.spawn_shield_hit([1.0; 3], [1.0; 3]); // reuses A
+        vfx.step(0.0);
+        let fr = vfx.take_gpu_frame();
+        assert_eq!(fr.records.len(), 2);
+        assert_eq!(fr.entries.len(), 1, "superseded spawn dropped");
+        assert_eq!(fr.entries[0].record, 1);
+        assert_eq!(fr.steps, vec![(0, 0.3), (1, 0.0)]);
+        assert_eq!(vfx.active_count(), 1);
+        assert!(vfx.take_gpu_frame().entries.is_empty());
+    }
+
+    #[test]
+    fn acu_nuke_reaches_fa_scale_and_smoke_lingers() {
+        // Phase 144: FA's rings end at 76–90 and its plume lives ~39 s; the sequence must
+        // still have smoke in the air at t = 6 s (it used to end at 48 units / 3.7 s).
+        let mut vfx = VfxSystem::new();
+        vfx.spawn_acu_nuke([0.0, 1.0, 0.0]);
+        assert!(vfx.active_count() >= 55, "layered nuke particle count ({})", vfx.active_count());
+        let mut max_end = 0.0f32;
+        let mut max_life = 0.0f32;
+        for slot in 0..vfx.slot_count() {
+            if let Some(p) = vfx.particle(slot) {
+                max_end = max_end.max(p.size_end);
+                max_life = max_life.max(p.lifetime);
+            }
+        }
+        assert!(max_end >= 80.0, "shockwave reaches FA's outer ring ({max_end})");
+        assert!(max_life >= 8.0, "smoke lifetime ({max_life})");
+        vfx.step(6.0);
+        assert!(vfx.active_count() >= 8, "mushroom smoke still alive at 6 s ({})", vfx.active_count());
+    }
+
+    #[test]
+    fn copy_jitter_hash_is_stable() {
+        // Pinned values: the WGSL `hash32` must produce the same bits.
+        assert_eq!(hash32(0), 129_708_002);
+        assert_eq!(hash32(1), 2_831_084_092);
+        assert_eq!(hash_signed(7, 0), (hash32(7) >> 8) as f32 / 8_388_608.0 - 1.0);
+        let mut p = Particle { size_start: 1.0, lifetime: 1.0, vel: [1.0, 2.0, 3.0], ..Particle::default() };
+        let q = p.clone();
+        jitter_copy(&mut p, copy_seed(5, 1));
+        assert_eq!(p.lifetime, q.lifetime);
+        assert!(p.pos != q.pos && p.vel != q.vel);
     }
 
     #[test]
@@ -1022,7 +1855,7 @@ mod tests {
         let mut has_glow = false;
         let mut has_smoke = false;
         let mut has_ring = false;
-        for chunk in verts.chunks_exact(4) {
+        for chunk in verts.as_chunks::<4>().0 {
             match chunk[0].mode as i32 {
                 0 => has_glow = true,
                 1 => has_smoke = true,
@@ -1046,7 +1879,7 @@ mod tests {
         assert_eq!(vfx.active_count(), 4);
         vfx.step(0.5);
         let (verts, _) = vfx.build_billboards([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
-        let foam: Vec<_> = verts.chunks_exact(4).filter(|c| c[0].mode == 3.0).collect();
+        let foam: Vec<_> = verts.as_chunks::<4>().0.iter().filter(|c| c[0].mode == 3.0).collect();
         assert_eq!(foam.len(), 1);
         // Foam lies flat on the water and drifted downstream (+X).
         assert!(foam[0].iter().all(|v| (v.position[1] - 1.0).abs() < 1e-4));
@@ -1099,7 +1932,7 @@ EmitterBlueprint {
             ramp: ColorRamp::default(),
         };
         let mut vfx = VfxSystem::new();
-        vfx.spawn_emitter(&compiled, [1.0, 2.0, 3.0], [1.0, 0.0, 0.0], 1.0, None, false);
+        vfx.spawn_emitter(&compiled, [1.0, 2.0, 3.0], [1.0, 0.0, 0.0], 1.0, None, FxClass::Weapon);
         assert_eq!(vfx.active_count(), 3);
         let (verts, idx) = vfx.build_billboards([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
         assert_eq!(verts.len(), 12);

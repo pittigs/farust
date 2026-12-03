@@ -79,8 +79,6 @@ pub mod theme {
     pub const FAINT: [f32; 4] = [0.36, 0.41, 0.46, 1.0];
     pub const ACCENT: [f32; 4] = [0.47, 0.86, 0.96, 1.0];
     pub const GOLD: [f32; 4] = [0.95, 0.82, 0.48, 1.0];
-    pub const GOOD: [f32; 4] = [0.42, 0.86, 0.42, 1.0];
-    pub const BAD: [f32; 4] = [0.95, 0.38, 0.30, 1.0];
     pub const PANEL: [f32; 4] = [0.035, 0.05, 0.07, 0.90];
     pub const PANEL_HI: [f32; 4] = [0.07, 0.10, 0.13, 0.92];
     pub const BORDER: [f32; 4] = [0.27, 0.34, 0.40, 1.0];
@@ -100,6 +98,24 @@ pub mod theme {
         [0.30, 0.90, 0.92, 1.0],
         [0.90, 0.90, 0.90, 1.0],
     ];
+
+    /// Phase 90: lobby / roster slot colour for the active colour-blind setting.
+    pub fn slot_color(i: usize) -> [f32; 4] {
+        if crate::settings::colorblind() {
+            crate::colorblind::rgba(crate::colorblind::COLORBLIND_TEAMS[i % 8], 1.0)
+        } else {
+            SLOT_COLORS[i % 8]
+        }
+    }
+
+    /// Phase 90: "good" / "bad" status colours (colour-blind mode: sky blue / orange).
+    pub fn good() -> [f32; 4] {
+        crate::colorblind::rgba(crate::colorblind::hud_palette().good, 1.0)
+    }
+
+    pub fn bad() -> [f32; 4] {
+        crate::colorblind::rgba(crate::colorblind::hud_palette().bad, 1.0)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -123,6 +139,29 @@ pub struct ClassicPalette {
 }
 
 impl ClassicPalette {
+    /// Phase 122: palette of a catalog faction — its FA base palette, recoloured with the
+    /// definition's `Theme` for mod factions (FA factions keep their hand-tuned palettes).
+    pub fn for_faction(f: &crate::skirmish::Faction) -> Self {
+        let mut p = Self::for_faction_key(f.theme_key());
+        if let Some(d) = f.def.as_deref()
+            && !d.is_builtin()
+            && let Some(t) = d.theme
+        {
+            let shade = |c: [f32; 4], k: f32, a: f32| [c[0] * k, c[1] * k, c[2] * k, a];
+            p.border_outer = t.border;
+            p.border_inner = shade(t.border, 0.55, 0.85);
+            p.bracket = t.primary;
+            p.accent = t.accent;
+            p.panel_top = [t.panel_bg[0] * 1.4, t.panel_bg[1] * 1.4, t.panel_bg[2] * 1.4, 0.94];
+            p.panel_bot = [t.panel_bg[0] * 0.6, t.panel_bg[1] * 0.6, t.panel_bg[2] * 0.6, 0.95];
+            p.header_bg = shade(t.primary, 0.3, 0.96);
+            p.btn = shade(t.primary, 0.2, 0.96);
+            p.btn_hover = shade(t.primary, 0.32, 0.98);
+            p.btn_active = shade(t.primary, 0.5, 0.98);
+        }
+        p
+    }
+
     pub fn for_faction_key(key: &str) -> Self {
         match key.trim().to_ascii_lowercase().as_str() {
             "aeon" => Self {
@@ -218,6 +257,10 @@ pub struct Fonts {
     pub atlas: RgbaImage,
     faces: Vec<(FontKind, AtlasFace)>,
     white_uv: [f32; 2],
+    /// Phase 90: physical pixels per logical UI pixel the text is rasterised for (`f32`
+    /// bits). Faces are picked for `px * raster`, so scaled-up UI text samples a larger
+    /// baked face instead of magnifying a small one; metrics stay in logical pixels.
+    raster: std::sync::atomic::AtomicU32,
 }
 
 impl Fonts {
@@ -227,19 +270,18 @@ impl Fonts {
             atlas: RgbaImage { width: 4, height: 4, pixels: vec![255; 64] },
             faces: Vec::new(),
             white_uv: [0.5, 0.5],
+            raster: std::sync::atomic::AtomicU32::new(1.0f32.to_bits()),
         }
     }
 
     /// Bakes the FA install's fonts; falls back to the glyph font when they are missing.
     pub fn load(game_dir: &Path) -> Self {
         let dir = game_dir.join("fonts");
-        let files: Vec<_> = std::fs::read_dir(&dir)
-            .map(|rd| rd.filter_map(|e| e.ok()).map(|e| e.path()).collect())
-            .unwrap_or_default();
+        let files: Vec<_> =
+            std::fs::read_dir(&dir).map(|rd| rd.filter_map(|e| e.ok()).map(|e| e.path()).collect()).unwrap_or_default();
         let load = |name: &str| -> Option<Font> {
-            let p = files.iter().find(|p| {
-                p.file_name().is_some_and(|f| f.to_string_lossy().eq_ignore_ascii_case(name))
-            })?;
+            let p =
+                files.iter().find(|p| p.file_name().is_some_and(|f| f.to_string_lossy().eq_ignore_ascii_case(name)))?;
             Font::parse(std::fs::read(p).ok()?).ok()
         };
         let Some(body_f) = load("ARIAL.TTF") else {
@@ -250,26 +292,38 @@ impl Fonts {
         let bold_ref = bold_f.as_ref().unwrap_or(&body_f);
         let title_ref = title_f.as_ref().unwrap_or(bold_ref);
         let mut specs: Vec<(FontKind, &Font, f32)> = Vec::new();
-        for px in [11.0, 13.0, 15.0, 17.0, 20.0] {
+        // Phase 90: the larger faces serve UI scales up to 200 %.
+        for px in [11.0, 13.0, 15.0, 17.0, 20.0, 24.0, 30.0, 36.0] {
             specs.push((FontKind::Body, &body_f, px));
         }
-        for px in [12.0, 14.0, 16.0, 19.0, 22.0, 26.0] {
+        for px in [12.0, 14.0, 16.0, 19.0, 22.0, 26.0, 32.0, 40.0] {
             specs.push((FontKind::Bold, bold_ref, px));
         }
-        for px in [16.0, 20.0, 26.0, 34.0, 46.0] {
+        for px in [16.0, 20.0, 26.0, 34.0, 46.0, 60.0, 72.0] {
             specs.push((FontKind::Title, title_ref, px));
         }
         let atlas_specs: Vec<(&Font, f32)> = specs.iter().map(|(_, f, px)| (*f, *px)).collect();
-        let (atlas, faces, white_uv) = build_atlas(&atlas_specs, 1024);
+        let (atlas, faces, white_uv) = build_atlas(&atlas_specs, 2048);
         Self {
             atlas,
             faces: specs.iter().map(|(k, _, _)| *k).zip(faces).collect(),
             white_uv,
+            raster: std::sync::atomic::AtomicU32::new(1.0f32.to_bits()),
         }
     }
 
     pub fn white_uv(&self) -> [f32; 2] {
         self.white_uv
+    }
+
+    /// Phase 90: sets the UI scale text is rasterised for (see [`Fonts::raster`]).
+    pub fn set_raster_scale(&self, scale: f32) {
+        let s = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+        self.raster.store(s.to_bits(), std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn raster_scale(&self) -> f32 {
+        f32::from_bits(self.raster.load(std::sync::atomic::Ordering::Relaxed))
     }
 
     /// Appends TrueType textured quads for `s` at `(x, y)` into raw HUD vertex/index buffers
@@ -321,6 +375,7 @@ impl Fonts {
     }
 
     fn face(&self, kind: FontKind, px: f32) -> Option<&AtlasFace> {
+        let px = px * self.raster_scale();
         let pick = |want: Option<FontKind>| {
             self.faces
                 .iter()
@@ -451,8 +506,11 @@ pub struct WState {
 }
 
 pub struct Canvas<'a> {
+    /// Logical size (physical pixels / [`Canvas::scale`]); every layout works in these units.
     pub w: f32,
     pub h: f32,
+    /// Phase 90 UI scale: physical pixels per logical pixel.
+    pub scale: f32,
     pub fonts: &'a Fonts,
     pub images: &'a ImageStore,
     pub hover: Option<(f32, f32)>,
@@ -467,7 +525,30 @@ impl<'a> Canvas<'a> {
         } else {
             None
         };
-        Self { w, h, fonts, images, hover, classic, batches: Vec::new() }
+        fonts.set_raster_scale(1.0);
+        Self { w, h, scale: 1.0, fonts, images, hover, classic, batches: Vec::new() }
+    }
+
+    /// Phase 90: a canvas for a `phys_w`×`phys_h` target drawn at UI `scale`: the logical
+    /// size is `phys / scale` and `hover` is in logical pixels.
+    pub fn new_scaled(
+        phys_w: f32,
+        phys_h: f32,
+        scale: f32,
+        fonts: &'a Fonts,
+        images: &'a ImageStore,
+        hover: Option<(f32, f32)>,
+    ) -> Self {
+        let s = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+        let mut c = Self::new(phys_w / s, phys_h / s, fonts, images, hover);
+        c.scale = s;
+        fonts.set_raster_scale(s);
+        c
+    }
+
+    /// Rounds a logical coordinate to the physical pixel grid.
+    fn snap(&self, v: f32) -> f32 {
+        (v * self.scale).round() / self.scale
     }
 
     pub fn set_classic(&mut self, pal: Option<ClassicPalette>) {
@@ -491,12 +572,8 @@ impl<'a> Canvas<'a> {
 
     /// Quad with per-corner colors (top-left, top-right, bottom-right, bottom-left).
     pub fn quad4(&mut self, tex: Tex, r: Rect, uv: [f32; 4], c: [[f32; 4]; 4]) {
-        let p = [
-            self.ndc(r.x, r.y),
-            self.ndc(r.x + r.w, r.y),
-            self.ndc(r.x + r.w, r.y + r.h),
-            self.ndc(r.x, r.y + r.h),
-        ];
+        let p =
+            [self.ndc(r.x, r.y), self.ndc(r.x + r.w, r.y), self.ndc(r.x + r.w, r.y + r.h), self.ndc(r.x, r.y + r.h)];
         let b = self.batch(tex);
         let base = b.verts.len() as u32;
         b.verts.extend_from_slice(&[
@@ -533,6 +610,33 @@ impl<'a> Canvas<'a> {
         self.rect(Rect::new(r.x, r.bottom() - t, r.w, t), color);
         self.rect(Rect::new(r.x, r.y + t, t, r.h - 2.0 * t), color);
         self.rect(Rect::new(r.right() - t, r.y + t, t, r.h - 2.0 * t), color);
+    }
+
+    /// Straight line segment in logical pixels (rotated quad using the atlas white pixel).
+    pub fn line(&mut self, a: (f32, f32), b: (f32, f32), thickness: f32, color: [f32; 4]) {
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let len = dx.hypot(dy);
+        if len <= 1e-4 {
+            return;
+        }
+        let hw = thickness * 0.5;
+        let (nx, ny) = (-dy / len * hw, dx / len * hw);
+        let uv = self.fonts.white_uv;
+        let p = [
+            self.ndc(a.0 + nx, a.1 + ny),
+            self.ndc(b.0 + nx, b.1 + ny),
+            self.ndc(b.0 - nx, b.1 - ny),
+            self.ndc(a.0 - nx, a.1 - ny),
+        ];
+        let batch = self.batch(Tex::Atlas);
+        let base = batch.verts.len() as u32;
+        batch.verts.extend_from_slice(&[
+            HudVertex { pos: p[0], uv, color },
+            HudVertex { pos: p[1], uv, color },
+            HudVertex { pos: p[2], uv, color },
+            HudVertex { pos: p[3], uv, color },
+        ]);
+        batch.idx.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
     }
 
     /// FA-style corner brackets.
@@ -599,12 +703,12 @@ impl<'a> Canvas<'a> {
         let fonts = self.fonts;
         if let Some(face) = fonts.face(st.font, st.px) {
             let k = st.px / face.px;
-            let base = (y + face.ascent * k).round();
+            let base = self.snap(y + face.ascent * k);
             let mut pen = x;
             for ch in s.chars() {
                 let g = *face.glyph(ch);
                 if g.width > 0.0 {
-                    let r = Rect::new((pen + g.left * k).round(), base + g.top * k, g.width * k, g.height * k);
+                    let r = Rect::new(self.snap(pen + g.left * k), base + g.top * k, g.width * k, g.height * k);
                     self.quad4(Tex::Atlas, r, g.uv, [color; 4]);
                 }
                 pen += g.advance * k;
@@ -664,12 +768,24 @@ impl<'a> Canvas<'a> {
             let chdr = Rect::new(r.x + 2.0, r.y + 2.0, r.w - 4.0, 30.0);
             self.gradient_h(chdr, pal.header_bg, pal.panel_bot);
             self.rect(Rect::new(r.x + 2.0, chdr.bottom(), r.w - 4.0, 1.5), pal.border_outer);
-            self.text_in(Rect::new(r.x + 14.0, chdr.y, hdr.w - 20.0, chdr.h), bold(16.0), title_text, pal.title_gold, Align::Left);
+            self.text_in(
+                Rect::new(r.x + 14.0, chdr.y, hdr.w - 20.0, chdr.h),
+                bold(16.0),
+                title_text,
+                pal.title_gold,
+                Align::Left,
+            );
             return Rect::new(r.x + 12.0, chdr.bottom() + 10.0, r.w - 24.0, r.h - chdr.h - 22.0);
         }
         self.gradient_h(hdr, [0.10, 0.17, 0.21, 0.95], [0.04, 0.06, 0.08, 0.0]);
         self.rect(Rect::new(r.x + 1.0, hdr.bottom(), r.w - 2.0, 1.0), [0.47, 0.86, 0.96, 0.35]);
-        self.text_in(Rect::new(r.x + 14.0, hdr.y, hdr.w - 20.0, hdr.h), bold(16.0), title_text, theme::GOLD, Align::Left);
+        self.text_in(
+            Rect::new(r.x + 14.0, hdr.y, hdr.w - 20.0, hdr.h),
+            bold(16.0),
+            title_text,
+            theme::GOLD,
+            Align::Left,
+        );
         Rect::new(r.x + 12.0, hdr.bottom() + 10.0, r.w - 24.0, r.h - hdr.h - 22.0)
     }
 
@@ -698,7 +814,13 @@ impl<'a> Canvas<'a> {
             if !st.disabled && (st.hover || st.active || st.primary) {
                 self.rect(Rect::new(r.x + 3.0, r.y + 2.0, r.w - 6.0, 1.0), pal.accent);
             }
-            let color = if st.disabled { theme::FAINT } else if st.primary { pal.title_gold } else { theme::TEXT };
+            let color = if st.disabled {
+                theme::FAINT
+            } else if st.primary {
+                pal.title_gold
+            } else {
+                theme::TEXT
+            };
             let px = (r.h * 0.48).clamp(12.0, 22.0);
             let label = self.fonts.fit(bold(px), label, r.w - 12.0);
             self.text_in(r, bold(px), &label, color, Align::Center);
@@ -769,7 +891,13 @@ impl<'a> Canvas<'a> {
             self.rect(b.inset(4.0), acc);
         }
         let label = if on { "ON" } else { "OFF" };
-        self.text_in(Rect::new(b.right() + 10.0, r.y, 60.0, r.h), body(15.0), label, if on { theme::TEXT } else { theme::DIM }, Align::Left);
+        self.text_in(
+            Rect::new(b.right() + 10.0, r.y, 60.0, r.h),
+            body(15.0),
+            label,
+            if on { theme::TEXT } else { theme::DIM },
+            Align::Left,
+        );
     }
 
     /// Horizontal slider, `frac` in `0..=1`, with a value label at the right.
@@ -782,11 +910,7 @@ impl<'a> Canvas<'a> {
         };
         self.outline(track, 1.0, brd);
         let f = frac.clamp(0.0, 1.0);
-        self.gradient_h(
-            Rect::new(track.x + 1.0, track.y + 1.0, (track.w - 2.0) * f, track.h - 2.0),
-            fill_lo,
-            acc,
-        );
+        self.gradient_h(Rect::new(track.x + 1.0, track.y + 1.0, (track.w - 2.0) * f, track.h - 2.0), fill_lo, acc);
         let kx = track.x + track.w * f;
         let knob = Rect::new(kx - 5.0, r.y + r.h * 0.5 - 9.0, 10.0, 18.0);
         self.rect(knob, if st.hover { theme::TEXT } else { [0.70, 0.78, 0.84, 1.0] });
@@ -801,7 +925,13 @@ impl<'a> Canvas<'a> {
             Some(pal) => (pal.accent, pal.border_outer, pal.bracket),
             None => (theme::ACCENT, theme::BORDER, [0.40, 0.50, 0.58, 1.0]),
         };
-        let border = if focused { acc } else if st.hover { hov_brd } else { base_brd };
+        let border = if focused {
+            acc
+        } else if st.hover {
+            hov_brd
+        } else {
+            base_brd
+        };
         self.outline(r, 1.0, border);
         let px = (r.h * 0.55).clamp(11.0, 17.0);
         let inner = Rect::new(r.x + 8.0, r.y, r.w - 16.0, r.h);
@@ -850,6 +980,221 @@ impl<'a> Canvas<'a> {
 }
 
 // ---------------------------------------------------------------------------
+// Phase 92: built-in directory browser (folder picker without a native dialog)
+// ---------------------------------------------------------------------------
+
+/// Clicks on a [`DirBrowser`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DirBrowserAction {
+    /// Open the `i`-th listed sub-folder.
+    Open(usize),
+    /// Go to the parent folder.
+    Up,
+    /// Jump to the `i`-th quick place.
+    Place(usize),
+    /// Scroll the folder list by rows.
+    Scroll(i32),
+}
+
+/// Texts the browser draws (passed in so callers localize them).
+pub struct DirBrowserLabels<'a> {
+    pub up: &'a str,
+    pub places: &'a str,
+    pub empty: &'a str,
+    pub prev: &'a str,
+    pub more: &'a str,
+}
+
+/// A folder picker: the current folder's sub-folders (hidden ones skipped, case-insensitive
+/// order), a parent button, quick places (home, Steam libraries, drives) and scrolling.
+/// Listing never panics; unreadable folders show their error instead of entries.
+#[derive(Debug, Clone)]
+pub struct DirBrowser {
+    pub cwd: std::path::PathBuf,
+    pub entries: Vec<String>,
+    pub scroll: usize,
+    pub error: Option<String>,
+    pub places: Vec<(String, std::path::PathBuf)>,
+    /// List rows visible at the last layout (scroll clamping).
+    pub visible_rows: std::cell::Cell<usize>,
+}
+
+pub const DIR_ROW_H: f32 = 28.0;
+const DIR_PLACES_W: f32 = 250.0;
+
+impl DirBrowser {
+    /// Opens at `start`, or its nearest existing ancestor (or the first place).
+    pub fn new(start: &Path, places: Vec<(String, std::path::PathBuf)>) -> Self {
+        let mut b = Self {
+            cwd: std::path::PathBuf::new(),
+            entries: Vec::new(),
+            scroll: 0,
+            error: None,
+            places,
+            visible_rows: std::cell::Cell::new(12),
+        };
+        let dir = start
+            .ancestors()
+            .find(|p| !p.as_os_str().is_empty() && p.is_dir())
+            .map(Path::to_path_buf)
+            .or_else(|| b.places.first().map(|(_, p)| p.clone()))
+            .unwrap_or_else(|| std::path::PathBuf::from("/"));
+        b.open(&dir);
+        b
+    }
+
+    pub fn open(&mut self, dir: &Path) {
+        self.cwd = dir.to_path_buf();
+        self.scroll = 0;
+        self.entries.clear();
+        self.error = None;
+        match std::fs::read_dir(dir) {
+            Ok(rd) => {
+                let mut v: Vec<String> = rd
+                    .flatten()
+                    .filter(|e| e.path().is_dir())
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .filter(|n| !n.starts_with('.') && !n.starts_with('$'))
+                    .collect();
+                v.sort_by_key(|n| n.to_lowercase());
+                self.entries = v;
+            }
+            Err(e) => self.error = Some(e.to_string()),
+        }
+    }
+
+    pub fn apply(&mut self, a: DirBrowserAction) {
+        match a {
+            DirBrowserAction::Open(i) => {
+                if let Some(name) = self.entries.get(i).cloned() {
+                    let p = self.cwd.join(name);
+                    self.open(&p);
+                }
+            }
+            DirBrowserAction::Up => {
+                if let Some(p) = self.cwd.parent().map(Path::to_path_buf) {
+                    self.open(&p);
+                }
+            }
+            DirBrowserAction::Place(i) => {
+                if let Some((_, p)) = self.places.get(i).cloned() {
+                    self.open(&p);
+                }
+            }
+            DirBrowserAction::Scroll(d) => self.scroll_by(d),
+        }
+    }
+
+    pub fn scroll_by(&mut self, d: i32) {
+        let max = self.entries.len().saturating_sub(self.visible_rows.get().max(1));
+        self.scroll = (self.scroll as i64 + d as i64).clamp(0, max as i64) as usize;
+    }
+
+    /// (list panel, places panel) inside `r`.
+    fn panels(r: Rect) -> (Rect, Rect) {
+        let pw = DIR_PLACES_W.min(r.w * 0.35);
+        (Rect::new(r.x, r.y, r.w - pw - 16.0, r.h), Rect::new(r.right() - pw, r.y, pw, r.h))
+    }
+
+    /// Clickable areas inside `r` (the whole browser region).
+    pub fn widgets(&self, r: Rect) -> Vec<(Rect, DirBrowserAction)> {
+        let (list, places) = Self::panels(r);
+        let mut out = Vec::new();
+        let top = list.y + 40.0;
+        out.push((Rect::new(list.x + 10.0, list.y + 6.0, 150.0, 28.0), DirBrowserAction::Up));
+        let rows = (((list.bottom() - 40.0) - top) / DIR_ROW_H).floor().max(1.0) as usize;
+        self.visible_rows.set(rows);
+        for (k, i) in (self.scroll..self.entries.len()).take(rows).enumerate() {
+            out.push((
+                Rect::new(list.x + 8.0, top + k as f32 * DIR_ROW_H, list.w - 16.0, DIR_ROW_H - 2.0),
+                DirBrowserAction::Open(i),
+            ));
+        }
+        let by = list.bottom() - 36.0;
+        if self.scroll > 0 {
+            out.push((Rect::new(list.x + 8.0, by, 110.0, 28.0), DirBrowserAction::Scroll(-(rows as i32))));
+        }
+        if self.scroll + rows < self.entries.len() {
+            out.push((Rect::new(list.right() - 118.0, by, 110.0, 28.0), DirBrowserAction::Scroll(rows as i32)));
+        }
+        let mut y = places.y + 40.0;
+        for i in 0..self.places.len() {
+            if y + DIR_ROW_H > places.bottom() - 6.0 {
+                break;
+            }
+            out.push((Rect::new(places.x + 8.0, y, places.w - 16.0, DIR_ROW_H - 2.0), DirBrowserAction::Place(i)));
+            y += DIR_ROW_H;
+        }
+        out
+    }
+
+    pub fn draw(&self, c: &mut Canvas, r: Rect, labels: &DirBrowserLabels) {
+        let (list, places) = Self::panels(r);
+        c.panel(list);
+        c.panel(places);
+        let path = self.cwd.display().to_string();
+        let path_r = Rect::new(list.x + 172.0, list.y + 6.0, list.w - 182.0, 28.0);
+        let shown = c.fonts.fit(bold(14.0), &path, path_r.w);
+        c.text_in(path_r, bold(14.0), &shown, theme::ACCENT, Align::Left);
+        c.text_in(
+            Rect::new(places.x + 12.0, places.y + 6.0, places.w - 24.0, 28.0),
+            bold(14.0),
+            labels.places,
+            theme::DIM,
+            Align::Left,
+        );
+        for (wr, a) in self.widgets(r) {
+            let hover = c.is_hover(wr);
+            match a {
+                DirBrowserAction::Up => c.button(wr, labels.up, WState { hover, ..Default::default() }),
+                DirBrowserAction::Scroll(d) => {
+                    c.button(wr, if d < 0 { labels.prev } else { labels.more }, WState { hover, ..Default::default() })
+                }
+                DirBrowserAction::Open(i) => {
+                    c.list_row(wr, false, hover);
+                    let name = c.fonts.fit(
+                        body(15.0),
+                        &format!("{}{}", self.entries[i], std::path::MAIN_SEPARATOR),
+                        wr.w - 16.0,
+                    );
+                    c.text_in(
+                        Rect::new(wr.x + 8.0, wr.y, wr.w - 16.0, wr.h),
+                        body(15.0),
+                        &name,
+                        theme::TEXT,
+                        Align::Left,
+                    );
+                }
+                DirBrowserAction::Place(i) => {
+                    let (name, p) = &self.places[i];
+                    c.list_row(wr, *p == self.cwd, hover);
+                    let t = c.fonts.fit(body(14.0), name, wr.w - 16.0);
+                    c.text_in(Rect::new(wr.x + 8.0, wr.y, wr.w - 16.0, wr.h), body(14.0), &t, theme::TEXT, Align::Left);
+                }
+            }
+        }
+        if let Some(ref e) = self.error {
+            let t = c.fonts.fit(body(15.0), e, list.w - 24.0);
+            c.text_in(
+                Rect::new(list.x + 12.0, list.y + 44.0, list.w - 24.0, 26.0),
+                body(15.0),
+                &t,
+                theme::bad(),
+                Align::Left,
+            );
+        } else if self.entries.is_empty() {
+            c.text_in(
+                Rect::new(list.x + 12.0, list.y + 44.0, list.w - 24.0, 26.0),
+                body(15.0),
+                labels.empty,
+                theme::DIM,
+                Align::Left,
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Screen frame (header / content / footer) shared by every sub-screen
 // ---------------------------------------------------------------------------
 
@@ -865,7 +1210,7 @@ pub struct Frame {
 
 impl Frame {
     pub fn new(w: f32, h: f32) -> Self {
-        let cw = (w - 48.0).min(1500.0).max(200.0);
+        let cw = (w - 48.0).clamp(200.0, 1500.0);
         let cx = ((w - cw) * 0.5).round();
         Self {
             header: Rect::new(0.0, 0.0, w, HEADER_H),
@@ -943,7 +1288,11 @@ impl Canvas<'_> {
         self.backdrop(0.42);
         self.gradient_v(f.header, [0.02, 0.03, 0.04, 0.96], [0.04, 0.06, 0.08, 0.92]);
         self.rect(Rect::new(0.0, f.header.bottom() - 2.0, self.w, 1.0), [0.47, 0.86, 0.96, 0.55]);
-        self.gradient_v(Rect::new(0.0, f.header.bottom() - 1.0, self.w, 8.0), [0.47, 0.86, 0.96, 0.18], [0.47, 0.86, 0.96, 0.0]);
+        self.gradient_v(
+            Rect::new(0.0, f.header.bottom() - 1.0, self.w, 8.0),
+            [0.47, 0.86, 0.96, 0.18],
+            [0.47, 0.86, 0.96, 0.0],
+        );
         let tx = f.content.x;
         self.rect(Rect::new(tx, 18.0, 4.0, 30.0), theme::ACCENT);
         self.text_in(Rect::new(tx + 16.0, 8.0, 900.0, 50.0), title(34.0), title_text, theme::TEXT, Align::Left);
@@ -1106,7 +1455,11 @@ impl UiRenderer {
                 aspect: wgpu::TextureAspect::All,
             },
             &img.pixels,
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * size.width), rows_per_image: Some(size.height) },
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4 * size.width),
+                rows_per_image: Some(size.height),
+            },
             size,
         );
         let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
@@ -1126,7 +1479,14 @@ impl UiRenderer {
         self.images.remove(name);
     }
 
-    pub fn draw(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, target: &wgpu::TextureView, canvas: &Canvas, clear: [f64; 3]) {
+    pub fn draw(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        target: &wgpu::TextureView,
+        canvas: &Canvas,
+        clear: [f64; 3],
+    ) {
         self.draw_with_load(
             device,
             queue,
@@ -1137,7 +1497,13 @@ impl UiRenderer {
     }
 
     /// Draws `canvas` composited on top of an already-rendered target (preserving its contents).
-    pub fn draw_overlay(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, target: &wgpu::TextureView, canvas: &Canvas) {
+    pub fn draw_overlay(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        target: &wgpu::TextureView,
+        canvas: &Canvas,
+    ) {
         self.draw_with_load(device, queue, target, canvas, wgpu::LoadOp::Load);
     }
 
@@ -1189,10 +1555,7 @@ impl UiRenderer {
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: target,
                     resolve_target: None,
-                    ops: wgpu::Operations {
-                        load,
-                        store: wgpu::StoreOp::Store,
-                    },
+                    ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
                 })],
                 depth_stencil_attachment: None,
                 timestamp_writes: None,
@@ -1232,7 +1595,7 @@ pub fn render_png(
     images: &ImageStore,
     build: impl FnOnce(&mut Canvas),
 ) -> Result<String, String> {
-    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+    let instance = crate::gpu_ctx::instance();
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance,
         compatible_surface: None,
@@ -1256,7 +1619,9 @@ pub fn render_png(
     });
     let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
     let mut r = UiRenderer::new(&device, &queue, format, fonts);
-    let mut canvas = Canvas::new(width as f32, height as f32, fonts, images, None);
+    // Phase 90: snapshots honour the UI scale like the window does.
+    let scale = crate::settings::ui_scale_for(width, height);
+    let mut canvas = Canvas::new_scaled(width as f32, height as f32, scale, fonts, images, None);
     build(&mut canvas);
     r.draw(&device, &queue, &view, &canvas, CLEAR);
 
@@ -1271,10 +1636,19 @@ pub fn render_png(
     });
     let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
     enc.copy_texture_to_buffer(
-        wgpu::TexelCopyTextureInfo { texture: &tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+        wgpu::TexelCopyTextureInfo {
+            texture: &tex,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
         wgpu::TexelCopyBufferInfo {
             buffer: &buf,
-            layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(padded), rows_per_image: Some(height) },
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(padded),
+                rows_per_image: Some(height),
+            },
         },
         extent,
     );
@@ -1310,9 +1684,7 @@ pub fn save_png(img: &RgbaImage, out: &Path) -> Result<(), String> {
     let mut enc = png::Encoder::new(BufWriter::new(file), img.width, img.height);
     enc.set_color(png::ColorType::Rgba);
     enc.set_depth(png::BitDepth::Eight);
-    enc.write_header()
-        .and_then(|mut w| w.write_image_data(&img.pixels))
-        .map_err(|e| format!("png write error: {e}"))
+    enc.write_header().and_then(|mut w| w.write_image_data(&img.pixels)).map_err(|e| format!("png write error: {e}"))
 }
 
 // ---------------------------------------------------------------------------
@@ -1337,10 +1709,9 @@ impl WindowGpu {
             .with_min_inner_size(PhysicalSize::new(800u32, 600u32));
         let attrs = crate::settings::apply_window_attrs(attrs);
         let window = Arc::new(event_loop.create_window(attrs).map_err(|e| format!("failed to create window: {e}"))?);
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
-        let surface = instance
-            .create_surface(window.clone())
-            .map_err(|e| format!("failed to create wgpu surface: {e}"))?;
+        let instance = crate::gpu_ctx::instance();
+        let surface =
+            instance.create_surface(window.clone()).map_err(|e| format!("failed to create wgpu surface: {e}"))?;
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             compatible_surface: Some(&surface),
@@ -1377,6 +1748,12 @@ impl WindowGpu {
             self.config.height = h;
             self.surface.configure(&self.device, &self.config);
         }
+    }
+
+    /// Phase 92: re-uploads the glyph atlas (fonts of a newly picked game folder) and drops
+    /// cached image textures.
+    pub fn reload_fonts(&mut self, fonts: &Fonts) {
+        self.renderer = UiRenderer::new(&self.device, &self.queue, self.config.format, fonts);
     }
 
     /// Applies vsync changes from the active settings.
@@ -1421,10 +1798,80 @@ mod tests {
         c.text(0.0, 0.0, body(14.0), "HI", theme::TEXT);
         assert!(c.image("img", Rect::new(0.0, 0.0, 4.0, 4.0), theme::TEXT));
         assert!(!c.image("missing", Rect::new(0.0, 0.0, 4.0, 4.0), theme::TEXT));
-        c.button(Rect::new(0.0, 0.0, 100.0, 30.0), "OK", WState { hover: c.is_hover(Rect::new(0.0, 0.0, 10.0, 10.0)), ..Default::default() });
+        c.button(
+            Rect::new(0.0, 0.0, 100.0, 30.0),
+            "OK",
+            WState { hover: c.is_hover(Rect::new(0.0, 0.0, 10.0, 10.0)), ..Default::default() },
+        );
         let kinds: Vec<_> = c.batches.iter().map(|b| b.tex.clone()).collect();
         assert_eq!(kinds, vec![Tex::Atlas, Tex::Image("img".into()), Tex::Atlas]);
-        assert!(c.batches.iter().all(|b| b.idx.len() % 6 == 0 && b.verts.iter().all(|v| v.pos.iter().all(|p| p.is_finite()))));
+        assert!(
+            c.batches
+                .iter()
+                .all(|b| b.idx.len() % 6 == 0 && b.verts.iter().all(|v| v.pos.iter().all(|p| p.is_finite())))
+        );
         assert_eq!(fonts.measure(body(14.0), "ABC"), 3.0 * 4.0 * 2.0);
+    }
+}
+
+/// Phase 90: shared checks for the UI-scale layout sweeps (menu and HUD tests).
+#[cfg(test)]
+pub mod layout_check {
+    use crate::settings::UiScale;
+
+    /// Window sizes every layout is checked at.
+    pub const RESOLUTIONS: [(u32, u32); 4] = [(1280, 720), (1920, 1080), (2560, 1440), (3840, 2160)];
+    /// UI scale settings checked at every resolution.
+    pub const SCALES: [UiScale; 6] = [
+        UiScale::Auto,
+        UiScale::Percent(75),
+        UiScale::Percent(100),
+        UiScale::Percent(125),
+        UiScale::Percent(150),
+        UiScale::Percent(200),
+    ];
+    /// Smallest side of any clickable target, in physical pixels.
+    pub const MIN_HIT_PX: f32 = 14.0;
+
+    /// `[x, y, w, h]` lies inside a `w`×`h` canvas (half a pixel of slack).
+    pub fn inside(r: [f32; 4], w: f32, h: f32) -> bool {
+        r[0] >= -0.5 && r[1] >= -0.5 && r[0] + r[2] <= w + 0.5 && r[1] + r[3] <= h + 0.5
+    }
+
+    /// Overlap of more than a pixel in both directions.
+    pub fn overlap(a: [f32; 4], b: [f32; 4]) -> bool {
+        let ix = (a[0] + a[2]).min(b[0] + b[2]) - a[0].max(b[0]);
+        let iy = (a[1] + a[3]).min(b[1] + b[3]) - a[1].max(b[1]);
+        ix > 1.0 && iy > 1.0
+    }
+
+    /// Every problem of a list of named rects: off-canvas, too small (`targets` only, at
+    /// `scale`) and pairwise overlaps.
+    pub fn problems(rects: &[(String, [f32; 4])], w: f32, h: f32, scale: f32, targets: bool) -> Vec<String> {
+        let mut out = Vec::new();
+        for (n, r) in rects {
+            if !inside(*r, w, h) {
+                out.push(format!("{n} {r:?} off the {w:.0}x{h:.0} canvas"));
+            }
+            if targets && r[2].min(r[3]) * scale < MIN_HIT_PX {
+                out.push(format!("{n} {r:?} smaller than {MIN_HIT_PX}px at scale {scale}"));
+            }
+        }
+        // A target nested completely inside another (a toggle inside its list row) is a
+        // deliberate priority target, not a collision.
+        let contains = |o: [f32; 4], i: [f32; 4]| {
+            i[0] >= o[0] - 0.5
+                && i[1] >= o[1] - 0.5
+                && i[0] + i[2] <= o[0] + o[2] + 0.5
+                && i[1] + i[3] <= o[1] + o[3] + 0.5
+        };
+        for (i, (na, a)) in rects.iter().enumerate() {
+            for (nb, b) in &rects[i + 1..] {
+                if overlap(*a, *b) && !contains(*a, *b) && !contains(*b, *a) {
+                    out.push(format!("{na} {a:?} overlaps {nb} {b:?}"));
+                }
+            }
+        }
+        out
     }
 }

@@ -1,0 +1,412 @@
+# Changelog
+
+farust has not published a tagged release yet; everything below ships as **0.1.0**. The
+history is grouped by **sim rules version** — the number replays and saves record. A replay
+recorded under older rules plays in the archived build of its rules version
+(`farust legacy play FILE`, or WATCH / VERIFY (LEGACY BUILD) on the Replays screen). Details
+of every phase are in `docs/PLAN.md`.
+
+## 0.1.0 (unreleased)
+
+### rules v26 — current (protocol v30, replay header v9, settings schema 16)
+
+- **Phase 150: sound in play** (audio/presentation only; no sim, replay or protocol
+  change). `docs/AUDIO-ISSUES.md`: 76-row inventory of FA sound event classes with FA
+  triggers, cues, cool-downs and farust status (69 ok/fixed/placeholder, 5 open
+  per-variant refinements). New `farust audio trace <REPLAY|--mission FILE|--skirmish
+  MAP> [--seed S] [--ticks N] [--json]` (deterministic per-tick cue log with event,
+  position, bus, attenuated volume and missing-cue list) and `farust audio mix-check`
+  (clipping / loudness / voice-cap / cue-repeat checks, optional WAV). Fixes:
+  selection voice no longer restarts during drag-select (0.30 s gate), teleport tries
+  a teleport cue before the enhance fallback, air-layer impacts try an air cue.
+  10-minute AI match mix rendered offline (peak −4.0 dBFS, 0 clipped, hash identical
+  muted vs unmuted).
+- **Phase 147: playtest feedback capture** (UI only; no sim, replay or protocol
+  change). Pressing F9 in a match opens a one-line note box (single player
+  pauses while typing, multiplayer keeps running); Enter files a report under
+  `<user data dir>/playtest/<UTC timestamp>-<n>/` with the frame as seen
+  (`shot.png`, HUD included), `report.json` (note, tick, map, factions, seed,
+  camera, selection, hovered unit/panel, cursor, window, UI scale, settings,
+  build, rules/protocol versions) and the match replay so far. Saving runs on
+  a background thread and confirms with a toast; a full or read-only disk
+  shows the error instead of crashing the match. Quickload moved from F9 to
+  Shift+F9. New `farust playtest list [--open]|show|export|close|reopen|open`
+  commands; `open ID --snapshot OUT.png` re-simulates the report's replay to
+  its tick headless with the shader clock pinned and renders the same frame
+  (the CLI also prints the pixel difference against the saved shot). The main
+  menu shows the number of open reports with a list screen (thumbnail, open
+  at that moment, mark closed, delete); the post-game score screen prompts
+  "Anything wrong?" and lists the match's reports. `docs/PLAYTEST.md` is the
+  export target.
+
+- **Phase 149: symbols in the panels** (UI only; settings schema 16): content
+  factions (Bloom/Lattice/Rustborn) now show the large Phase 141 NATO symbol
+  (shape/glyph/tech bars, rasterised at tile size) in the army colour on a
+  faction-tinted tile in the build menu, selection strip, factory queue and
+  unit portrait — with a callsign + weapon mark so no two units share a tile;
+  the pale mesh silhouettes are gone from those panels. Two new Options →
+  Interface toggles (both off by default, so FA's look stays the default):
+  "Symbols instead of unit pictures" (all seven factions) and "Unit symbols
+  on the battlefield" (one fixed-pixel symbol per unit at close zoom,
+  cross-fading into the strategic icon, fog-hidden, clickable). Health bars
+  were re-anchored at the unit's drawn base and capped at its projected
+  width (they previously floated a sim radius above large buildings).
+  `farust readability-audit --symbols` checks all 570 symbol tiles
+  (all above the Phase 140 gates); `docs/HUD-ISSUES.md` H-39…H-41.
+- **Phase 142 follow-up** (UI only): FA order icons in FA grid order
+  (original pictograms without the install), distinct mesh-rendered
+  build icons for every content unit, thin merged range rings, FA-style
+  health bars, human-session snapshot mode, smaller default UI scale at
+  1440p/4K, and the queue strip merged onto the construction panel;
+  pause/chat/objectives now use the HUD TrueType font and FA's
+  objectives position. `docs/HUD-ISSUES.md`: 38 rows, 34 fixed.
+- **Phase 146: terrain lighting & map look** (render only; no sim, replay or protocol
+  change). The terrain now uses FA's own terrain lighting (`effects/terrain.fx`
+  `CalculateLighting` / `TerrainAlbedoXP`, the `ComputeLight` shape of
+  `effects/mesh.fx`) with the map's `SunColor` / `SunAmbience` / `ShadowFillColor` /
+  `LightingMultiplier` / `SpecularColor`, evaluated in gamma space like the units
+  (previously a linear-space ambient + sun approximation that crushed dark maps to
+  black). Layer blending follows the technique the map names (`TTerrain` /
+  `TTerrainGlow`: 4 strata; `TTerrainXP`: 8), FA's `saturate(mask * 2 - 1)` mask
+  weights, one texture tile per `.scmap` scale in world units (was scale × 2.4),
+  the upper layer lerped by its alpha, and gamma-space texture filtering; terrain
+  decals and the baked / procedural fallback use the same light. New
+  `farust terrain-audit` compares every stock map's lit terrain at the start
+  camera against FA's formula: 61/61 within the documented ±0.09 mean-luminance
+  tolerance (pre-change shader: 43/61 under the same audit). Snapshots:
+  `docs/phase146/`.
+
+- **Phase 142: in-game HUD II** (UI only; no sim, replay or protocol change).
+  New issue list `docs/HUD-ISSUES.md` (35 rows against FA's layout Lua and
+  panel textures: 27 fixed, 3 waived, 5 open for the owner). Panels now use
+  FA's sizes (48 px build/order icons, unit view 332×116, economy 324 wide,
+  minimap ≤204): HUD coverage at 1280×720 fell from 0.280 to 0.225 (classic;
+  FA target 0.248). Orders are an icon grid with name/hotkey tooltips, the
+  score screen is compact during normal play (statistics graphs post-game,
+  spectate, or on series-tab opt-in), the enhancement panel opens only on
+  demand, the debug key strip is gone from the default view, HUD text uses
+  the one TrueType font in mixed case, and content-faction units get
+  procedural build icons and portraits so no slot or portrait is blank.
+
+- Phase 140, **unit readability** (render / UI only; no sim, replay or protocol change). Every
+  army of a match now has its own colour in game, on the minimap and in the scoreboard (bug fix:
+  mirror matches, and a content faction next to UEF, showed both armies in the same blue).
+  Unit lighting follows FA's own shaders: `ComputeLight` with the map's `SunAmbience` /
+  `ShadowFillColor` / `LightingMultiplier`, evaluated on gamma values like FA; team colour at
+  full mask strength and converted to linear light (it rendered washed out); Cybran units get
+  FA's Insect lighting (double sun, anisotropic sheen) and Seraphim units FA's falloff / env
+  terms (they rendered black). Selection rings and health bars keep a minimum size in screen
+  pixels; bars face the camera. New Accessibility option **Unit Outline** (`unit_outline`,
+  `FARUST_UNIT_OUTLINE`, off by default; settings schema 15). New `farust readability-audit`
+  measures unit vs terrain and army A vs B contrast on every stock tileset — meshes at the
+  farthest zoom without strategic icons and the icons at the start camera and further out —
+  for normal vision and three colour-blind simulations (numbers and threshold: PLAN, Phase 140).
+
+- **Phase 143: controls & feel** (input / UI only; rules, protocol and every golden
+  unchanged). Units were too hard to click because picking ray-cast the terrain and
+  tested the ground point against sim positions: aircraft (drawn 16 m above their ground
+  point) scored 0/8 clicks at every offset at play zooms, structures 0/8 close-up, and
+  strategic icons were not pickable at their drawn size. Now picking is screen-space:
+  the blueprint `SelectionSizeX/Z` (fallback `SizeX/Z`) box where the unit is drawn
+  (aircraft at altitude), a 14 px minimum half-size, nearest-to-cursor wins with mobiles
+  before structures before wrecks/props, icons clickable over their full drawn size,
+  box select catches any overlapping part, and hover highlights exactly what a click
+  selects (scripted hit rate 8/8 at 0–12 px offsets at 5 zooms for small/large units,
+  structures and aircraft). FA selection keys added (`Ctrl-B/X/Z`, `Ctrl+Shift+A/S/L`,
+  `Alt+.`, `,` go-to-commander), Shift-click toggles, Ctrl+double-click selects the type
+  map-wide, right-click targets resolve on screen, the cursor follows the hovered
+  target, and order feedback (markers, waypoint lines) is drawn in the same frame —
+  measured input→feedback 1 frame, well under the 50 ms bar (no waiting for the 10 Hz
+  tick).
+- **Phase 144: explosions & effects II** (render / audio side only; rules stay v26,
+  `sim-run` hash unchanged). Explosions were single short puffs: the emitter spawner
+  clamped every particle to 3.2 s and size 38 (FA smoke lives 8.5–39 s, nuke rings end
+  at 76–90), burst counts to 5 (FA authors up to 65/s) and dropped every emitter after
+  the 4th. Now bursts keep up to 14 particles per emitter and 8 emitters, FA-authored
+  lifetimes up to 15 s and sizes to 96; the ACU / strategic-nuke sequence is rebuilt at
+  FA scale (white flash, 56-unit fireball, twin shockwaves to 88, mushroom cap still
+  smoking at 10 s+, ground dust, debris) next to FA's own `TNuke*` templates; every
+  death and impact flashes light on the terrain; large wrecks burn a scorch mark and a
+  dead commander stamps the 30-unit nuke scorch (it leaves no wreck); an ACU death
+  shakes the camera. The ACU death weapon was verified, not changed: all four FA ACUs
+  load `death_damage 45000 / death_radius 30`, exactly the blueprints' Death Nuke inner
+  ring (outer ring 5000/40 remains unmodelled). New: `farust effects strip
+  <UNIT_ID|impact:UNIT_ID|NUKE>` renders an 8-frame effect strip for review
+  (`docs/phase144/`, before/after).
+- **Flaky fuzz-net allocation guard fixed** (test harness / profiler only; rules, protocol
+  and every golden unchanged). `every_decoder_survives_a_ci_sized_fuzz_run` failed in
+  roughly 1 of 4 full parallel runs on `sim.commands` with a multi-MB single allocation
+  whose case and size varied. Backtraces captured in the allocation guard showed every
+  such allocation was the profiler's shared sink buffer (`Sink.pending`, a
+  `Vec<Event>` doubling toward its 262144-event cap: 1.5 / 3.0 / 6.0 / 12 MB growth
+  steps) being extended from `profiler::Span::drop` inside `Skirmish::step` on an armed
+  fuzz thread. The profiler test leaked the process-global recording switch on, so all
+  later tests recorded spans into the shared sink and whichever armed thread crossed a
+  growth boundary was charged for it. The profiler test now restores the switch, the
+  profiler gained a per-thread mute (`profiler::set_thread_muted`), and the fuzz-net
+  harness mutes its own thread while the allocation guard is armed, so the measured
+  window contains only the decoder's own allocations.
+
+- **Phase 145: adjacency made visible** (UI / input only; rules, protocol and every golden
+  unchanged). A scripted reproduction through the interactive session
+  (`farust adjacency repro`) showed the rules 26 bonuses work in a real skirmish for all
+  four FA factions (land factory building engineers 20.0 → 19.68 E/s with one T1 generator
+  flush, back to 20.0 when it dies; extractor 2.00 → 2.25 M/s with one mass storage), but a
+  building aimed by hand "next to" a factory or extractor often never touched it: with the
+  plain 1 m grid, 6 of 21 cursor positions within ±1 m of the flush spot left a 1 m gap
+  (no contact, no bonus) and 5 were blocked; the reproduction's own click 0.7 m out left a
+  gap for both the generator and the storage. Now:
+  - hand placement (ghost and click) snaps flush against any own structure the new one
+    exchanges an FA adjacency bonus with, factories included (a gap of up to 1.5 m closes,
+    the shared edge stays positive; ring clicks on factories stay off);
+  - FA's link effect is drawn between every own / allied giver and receiver all the time —
+    hubs on the two meshes' facing edges, the faction's beam colour read from the install's
+    `adjacency_<faction>_beam_01_emit.bp` (original colour for Seraphim and content
+    factions), brighter when either structure is hovered or selected;
+  - the placement ghost names the receiver and the saving now
+    (`ADJ: -1.56% E build for Land Factory (+0.32 E/s now)`);
+  - the unit view lists bonuses per neighbour type (`from 3x Power Generator: -4.69% E
+    build`, `to Land Factory: ...`) and what they are worth per second right now;
+  - the economy bar adds what adjacency is worth to the army (`E ... -19.7 ADJ+0.3`).
+  Snapshots of five giver / receiver pairs and the ghost: `docs/phase145/`
+  (`farust adjacency snapshot`).
+- **Strategic zoom (Phase 141, render / UI only, no rules change).** The zoomed-out view
+  now uses FA's own strategic icons the way FA does. Bug fix: FA blueprints carry
+  `StrategicIconName` at the top level, but the catalog read it from `Display`, so nearly
+  every FA unit fell back to a role icon (every mobile unit was a T1 land direct-fire diamond).
+  Icons come from the install's `strategicicons/*.dds` at their native pixel size
+  (12–24 px, drawn 1:1 or at whole-pixel UI scales, nearest sampling, pixel-aligned), in all
+  four states (rest, selected with FA's white rim, hover, selected + hover), tinted in
+  the army colour with FA's overlay blend (mid-grey = army colour, black and white kept).
+  The Bloom, Lattice and Rustborn units get original procedural symbols in the same language
+  (shape = domain, glyph = role, white bars = tech), classified from their blueprint
+  categories; without an install every unit gets these symbols instead of nothing. Icons
+  fade in at FA's `IconFadeInZoom` (130) over the shrinking meshes (meshes no longer grow
+  when zooming out), only heavily overlapping icons of one type and army merge into a
+  counted stack, and the camera zooms to the cursor and tilts towards top-down as it zooms
+  out, so one motion goes from ground level to the whole map. Range and layer rings (Bloom
+  biomass / spore / root, Lattice field coverage, salvage radii) show only for the selection
+  (root and field coverage while placing or with drones selected); `Ctrl+Shift+R` shows every
+  unit's. Minimap: the camera frame is the real ground footprint, and unit dots have a dark
+  rim. New `farust icon-audit [GAME_DIR] [--json] [--all] [--mismatches]`: 570 / 570 units of
+  the seven factions resolve to a proper icon (376 FA textures, 194 procedural).
+
+- **Units touch the ground** (Phase 139, render only; bug fix: units floated slightly above
+  the terrain everywhere). Meshes are placed by their FA origin like the original game, so
+  structure foundations stay underground instead of lifting the building (up to 11 units)
+  and ships sit at their waterline; units, wrecks and markers are placed on the terrain as it
+  is drawn (the old height sampler sat up to 7 units above it on large maps); land units tilt
+  with the slope and pivot on the edge that stays down; structures rest on the low side of
+  uneven ground; walk / idle / open animations no longer lift units; FA hover units ride at
+  their blueprint hover height; wrecks lie on the slope without a hanging corner; map props
+  never float above the terrain. New `farust ground-audit` measures every unit of every
+  faction on flat and sloped ground, moving, and as a wreck (0 failures for all seven
+  factions, 723 before).
+- **FA structure adjacency parity** (bug fix: building power generators next to a factory did
+  nothing). Adjacency now comes from the install's own data: each structure blueprint's
+  `Adjacency` buff set and the 95 buff blueprints in `lua/sim/AdjacencyBuffs.lua`
+  (`lua.scd`), loaded at start-up (a verbatim fallback table is used only without an
+  install). A bonus applies only when two finished, same-army structures share an edge
+  (diagonal corners and gaps give nothing) and stacks per touching neighbour with FA's
+  per-size values: power generators / hydrocarbon plants cut **build and upgrade energy
+  cost** of factories, silos, upgrading structures and anything else that builds, **energy upkeep**
+  (shields, radar, sonar, stealth, fabricators, extractors), **energy per shot** of
+  energy-charged weapons and the fire cycle of small artillery; extractors and fabricators
+  cut **build mass cost**; energy / mass storages raise **production** of generators,
+  hydrocarbon plants, extractors and fabricators. Assisting engineers pay their own (full)
+  share, as in FA.
+- Structures now pay FA's `MaintenanceConsumptionPerSecond*` upkeep (extractors 2 / 9 /
+  54 E/s, radar 20 / 250 / 2000, sonar, stealth, optics, fabricators 150 / 3500); intel
+  structures and fabricators switch off while it cannot be paid, extractors slow down. Army
+  income (`+` in the top bar is gross, upkeep shows in `-`) and AI planning see the net
+  figure. Weapons with `EnergyRequired` (T2 / T3 / experimental artillery, the Ravager)
+  charge from the army's energy at `EnergyDrainPerSecond` before each salvo — the first one
+  too, unless the blueprint sets `EnergyChargeForFirstShot = false` (Mavor, Scathis).
+- UI: the unit view lists the bonuses a structure gets and gives, hovering / selecting a
+  structure draws links to the neighbours involved, the placement ghost previews the bonus
+  the new building would get and give; ring slots follow the pairs FA rewards (factories
+  are still never click-ring anchors). The economy overlay and unit view show
+  adjacency-adjusted figures.
+- AI: T2 / T3 power generators go flush against land / air factories (then shields / radar /
+  silos), energy storages against the highest-tier generators, mass storages around T2 / T3
+  extractors (tech personalities). Faction win rates of Bloom / Rustborn / Lattice moved
+  (FA factions gain, most of all Cybran and Aeon; see PLAN, Phase 97 follow-up); not retuned.
+- `farust balance-parity` reports 18 adjacency checks (reference = install Lua + raw
+  blueprint values).
+- Every game with structures simulates differently from rules 25 (legacy build b420695);
+  the synthetic `sim-run` golden (`35db8f2bd7a6faf2`) has none and is unchanged.
+
+### rules v25 (protocol v30, replay header v9, settings schema 14)
+
+- Phase 126: **The Lattice**, the third original faction (same `farust-content` package):
+  71 playable units — T1–T3 land / air / naval drones, static and mobile nodes per tier, the
+  Kernel ACU with 7 enhancements, the Conduit experimental. New control-field sim layer
+  (hashed, saved through replays, 1 thread == N threads, only active when a field faction or
+  unit is in play): nodes project fields that power drones (outside they stop within a tick,
+  cannot fire and decay), per-network drone supply (over capacity = half rate of fire), 5 s
+  residual failover, EMP drops fields, Phase Gate transit inside a network
+  (`Command::GateTransit`), Lattice Wells (mass from energy inside the primary network), the
+  Conduit's network tether (`Command::TetherNode`), fields detect cloaked units. Lattice hard
+  AI (field-aware siting, mobile nodes escorting the drone army, gates, wells, counter-battery
+  with the new `RampFromMin` option), field overlay / supply line / GATE and TETHER orders /
+  tooltips. FA-only, Bloom and Rustborn games simulate exactly as rules 24.
+- Smooth unit movement (bug fix, render-only: no sim, replay, save or protocol change). Units,
+  turrets, projectiles and everything attached to them (health bars, selection and range rings,
+  strategic icons, shields, build beams, order lines, field rings and tethers, wakes, trails)
+  used to move in 10 Hz steps because every draw read the sim position of the latest tick.
+  The renderer now draws one tick behind and blends the previous and current tick
+  (`src/interp.rs`: `RenderInterp` + `SimClock`) at the display frame rate and at every game
+  speed. Facing comes from the sim heading (shortest-arc blend) instead of snapping to the
+  order direction. Walk cycles, treads and rotors follow the interpolated sim clock. Spawn,
+  death, transport load / unload, teleport, Phase Gate transit, handing units to another army,
+  replay seek, save load and rejoin catch-up snap instead of smearing.
+
+### rules v24 (protocol v29, replay header v9, settings schema 14)
+
+- Phase 125: **Rustborn Salvage Fleets**, the second original faction (same `farust-content`
+  package): 57 playable units — T1–T3 land (incl. a hover raider), limited air, strong naval,
+  the Foreman ACU with 6 enhancements, the Scrap Leviathan experimental (a moving scrapyard
+  that reclaims wrecks around it and rebuilds destroyed T1 / T2 units). New generic salvage
+  layer (hashed, saved through replays, 1 thread == N threads, only active when a salvage
+  faction or unit is in play): reclaim goes into unit holds and is credited when delivered to
+  a drop-off (Refinery, Crawler, the Foreman), Haulers ferry it and drop it as a wreck when
+  killed, Rustborn kills leave full-value wrecks, mobile Crawler factories anchor / unanchor
+  (50 % build rate while moving), deployable turrets / radar masts / reactor trucks
+  (`Command::Deploy`), modular weapon hardpoints swapped at Field Depots and Crawlers
+  (`Command::SwapHardpoint`), on-the-spot scrapping (`Command::ScrapUnit`), the Junk Yard's
+  prop conversion. Rustborn hard AI (reclaim-first engineers, haulers, mobile base, hardpoint
+  choices, counter-battery), `faction-balance --reclaim-share`, DEPLOY / HP / SCRAP orders,
+  hold bars and rings, tooltips. FA-only and Bloom games simulate exactly as rules 23.
+
+### rules v23 (protocol v28, replay header v9, settings schema 14)
+
+- Phase 105: MATCH ANALYSIS (AI coach) — after a match (score screen) or from the Replay
+  Vault: economy curves against the hard AI playing the same setup, idle factories and
+  engineers, overflow / unspent / stalled resources, army trades per engagement, build timings
+  and the three biggest leaks; click any finding to open the replay at that moment. Headless
+  `farust coach REPLAY [--json]` and the `farust coach suite` exit check (20 games, injected
+  mistakes found within 2 s, no false positives). Read-only: no sim or protocol change.
+- Phase 124: **The Verdant Bloom**, the first original faction (content package
+  `farust-content`, enabled like a mod): 62 playable units + 4 mutation branches — T1–T3
+  land / air, light naval, the Gardener ACU with 6 enhancements, the Wandering Grove
+  experimental. New sim layers (hashed, saved through replays, 1 thread == N threads): the
+  root network gates construction and severs structures, extractors and Root Nodes spread
+  biomass (regeneration for Bloom, slow for enemies), fully charged units mutate in the field
+  (`Command::Mutate`), spore clouds hide units from radar. Bloom hard AI (root planning,
+  mutation choices, counter-battery artillery), `farust faction-balance` win-rate harness,
+  in-game Bloom art, overlays, MUTATE orders and tooltips. FA-only games simulate exactly as
+  rules 22.
+
+### rules v22 (protocol v27, replay header v9, settings schema 14)
+
+- Phase 104: CHALLENGES — 15 hand-made scenarios (defence, eco races, build orders, micro, air,
+  reclaim, naval, experimentals) with bronze / silver / gold medals shown before, during and
+  after play, best medals per profile and a scripted gold solution for each (WATCH SOLUTION,
+  `farust challenge suite`); 37 local achievements counted live and recomputable from replays
+  (`farust achievements recompute`), ids ready for Steam (`ACH_<ID>`). Replays record the
+  session kind and the player's army (header v9).
+- Phase 99: custom-map `_script.lua` compatibility subset — pure-Rust sandboxed deterministic
+  Lua 5.0-dialect interpreter (`src/lua_vm.rs`, `src/map_script.rs`) stepped inside the sim tick
+  with ScenarioUtilities, ScenarioFramework, SimObjectives, EntropyLib, Adaptive Maps, survival,
+  and co-op scenario support; unsupported calls and `--trace` event timelines tracked per map
+  (`farust mapscript fetch|check|report|suite`), surfaced in the HUD/log, and verified
+  lockstep-synced across 1t/Nt, replays, saves, and multiplayer.
+
+### rules v18 — v21 (protocol v25–26, replay header v7, settings schema 13–14)
+
+- Phase 86: optional Steam support (`--features steam`, off by default): Steam lobbies
+  (friends-only / public, filtered by farust metadata), friend invites, rich presence and
+  the Steam Datagram Relay; uses the shared test App ID 480 ("Spacewar") until farust has
+  its own (Options → Network → Steam App ID, settings schema 14). See `docs/STEAM.md`.
+- Phase 96: opt-in update check (off by default; one plain GET to GitHub a day), this
+  PATCH NOTES screen, replays record the build that made them, and legacy playback of
+  replays of older sim rules through archived builds (`farust legacy`).
+- Phase 98: hierarchical pathfinding, FA-style formations, hover units over water.
+- Phase 94: low-end & laptop target — MINIMUM preset, dynamic resolution, battery frame cap.
+- Phase 93: settings completeness, presets, `settings.ini` schema versioning.
+- Phase 92: first-run wizard (game folder, hardware preset, language, first match).
+- Phase 100: interface parity & polish. Phase 102: random map generator.
+- Phases 122–123: faction framework and the original asset pipeline.
+
+### rules v17 — balance parity (Phase 97)
+
+- FA fire cycles on 0.1 s ticks (muzzle salvos, racks, charge / reload, beam and DoT pulses),
+  torpedo / depth-charge targeting, `TargetRestrict*` AIR honoured.
+- `farust balance-parity` harness against the original blueprints.
+
+### rules v16 — data-driven abilities II (Phase 89)
+
+- Buffs from enhancements and auras, regeneration, enhancement weapons, teleport, stealth /
+  cloak fields, FA shield timing.
+- Also in this generation: Phase 90 accessibility & UI II, Phase 91 desync & perf triage
+  tools (`farust desync-bisect`, perf gate), Phase 87–88 mod browser, map & mission packs.
+
+### rules v15 — manual-fire weapons
+
+- `ManualFire` / `EnabledByEnhancement` weapons never auto-fire (Seraphim ACU / SCU
+  missile, Cybran ACU torpedo, Cybran SCU nanite missile).
+
+### rules v14 — campaign AI base managers (Phase 71)
+
+- Campaign AI bases rebuild, send factory waves, defend and run a difficulty-scaled economy.
+- Also in this generation: Phases 72–73 caster tools & broadcast relay, 74–78 rendering IV
+  (GPU culling, shadows, water II, mesh LOD, GPU particles), 79–82 AI IV (self-play tuner,
+  naval & air, experimentals, adaptive difficulty), 83–85 matchmaking, profiles, lobby II.
+
+### rules v13 — co-op campaign (Phase 70)
+
+- Lend units to allies (`GiveUnits`), up to 16 armies; operations 1–6 (Phases 67–69).
+
+### rules v12 — flight model (Phase 59)
+
+- Air speeds, blueprint acceleration / turn rates and the aircraft flight model.
+
+### rules v11 — structure boxes (Phase 60)
+
+- Rectangular structure boxes and FA grid snapping. Also Phases 61–65: animation pass,
+  responsiveness, rejoin everywhere, host migration.
+
+### rules v10 — co-op pings (Phase 53)
+
+- Pings as sim commands (allied AIs react); AI personalities. Also Phases 44–58: UDP
+  lockstep, reconnect, replay vault, scenario scripting, first campaign operation, map
+  authoring, mod manager, strategic AI, 10k-unit sim & rendering, ports, CI and packaging.
+
+### rules v9 — ferries (Phase 36)
+
+- Build templates, hotbuild, waypoint editing and ferry routes. Also Phases 37–43:
+  localization, observers, onboarding, FA effects, decals, HDR bloom, announcer & music.
+
+### rules v8 — fire states (Phase 35)
+
+- Fire states, ground fire, guard and build pause.
+
+### rules v7 — reclaim (Phase 34)
+
+- Map prop reclaim and live-unit reclaim.
+
+### rules v6 — specials (Phase 33)
+
+- Novax satellite, EMP stun, death explosions and kamikaze weapons.
+
+### rules v5 — mobile factories (Phase 32)
+
+- Mobile factories, mobile air staging and hatching eggs.
+
+### rules v4 — engineering stations (Phase 31)
+
+- Engineering stations (Kennel / Hive) and pod drones.
+
+### rules v3 — air fuel (Phase 30)
+
+- Air fuel, staging platforms, docking and refuel.
+
+### rules v2 — ballistics (Phase 29)
+
+- Ballistic shells, turret slew, terrain line of fire, structure footprints blocking paths.
+
+### rules v1 — foundations (Phases 0–28)
+
+- Game data inspector, blueprints, viewer, deterministic lockstep sim, multicore, playable
+  skirmish, replays & TCP multiplayer, combined arms, RTS controls, audio, lobby, front end,
+  FA command interface, mods, online play, the old-school FA layout and walls.

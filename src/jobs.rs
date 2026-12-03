@@ -1,12 +1,16 @@
 //! Phase 5 scoped worker pool (`std::thread::scope`) and parallel asset batch decoding.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use crate::blueprint;
 use crate::dds_decode::decode_dds_rgba8;
 use crate::scm::ScmMesh;
+
+/// A run of results starting at item index `.0` (workers report chunks out of order).
+type IndexedChunk<R> = (usize, Vec<R>);
 
 const FNV1A_OFFSET_BASIS: u64 = 0xCBF2_9CE4_8422_2325;
 const FNV1A_PRIME: u64 = 0x0000_0100_0000_01B3;
@@ -22,9 +26,9 @@ fn fnv1a_update(mut hash: u64, bytes: &[u8]) -> u64 {
 
 /// Returns available hardware parallelism (minimum 1).
 pub fn default_thread_count() -> usize {
-    thread::available_parallelism()
-        .map(|n| n.get().max(1))
-        .unwrap_or(1)
+    let n = thread::available_parallelism().map(|n| n.get().max(1)).unwrap_or(1);
+    // Phase 94: low-end mode caps the worker pools (4-core minimum spec).
+    crate::low_end::thread_cap().map_or(n, |c| n.min(c))
 }
 
 /// Executes `f(index, &item)` across `threads.max(1)` scoped worker threads
@@ -42,11 +46,7 @@ where
 
     let worker_count = threads.max(1).min(items.len());
     if worker_count == 1 {
-        return items
-            .iter()
-            .enumerate()
-            .map(|(i, item)| f(i, item))
-            .collect();
+        return items.iter().enumerate().map(|(i, item)| f(i, item)).collect();
     }
 
     let next = AtomicUsize::new(0);
@@ -67,8 +67,8 @@ where
                     }
                     let end = (start + batch_size).min(len);
                     let mut chunk_out = Vec::with_capacity(end - start);
-                    for idx in start..end {
-                        chunk_out.push(f_ref(idx, &items[idx]));
+                    for (idx, item) in (start..end).zip(&items[start..end]) {
+                        chunk_out.push(f_ref(idx, item));
                     }
                     local.push((start, chunk_out));
                 }
@@ -76,32 +76,29 @@ where
             }));
         }
 
-        handles
-            .into_iter()
-            .map(|h| h.join().expect("worker thread panicked"))
-            .collect()
+        handles.into_iter().map(|h| h.join().expect("worker thread panicked")).collect()
     });
 
     let mut slots: Vec<Option<R>> = (0..len).map(|_| None).collect();
     for batch in worker_batches {
         for (start, chunk_out) in batch {
             for (offset, val) in chunk_out.into_iter().enumerate() {
-        slots[start + offset] = Some(val);
+                slots[start + offset] = Some(val);
             }
         }
     }
 
-    slots
-        .into_iter()
-        .map(|slot| slot.expect("all slots populated"))
-        .collect()
+    slots.into_iter().map(|slot| slot.expect("all slots populated")).collect()
 }
 
 struct ActiveJob {
     len: usize,
     chunk_size: usize,
     next: AtomicUsize,
-    pending_workers: AtomicUsize,
+    /// Phase 74: chunks not finished yet. The submitter returns once this reaches zero, not
+    /// when every worker has woken up and looked at the job (idle workers may arrive late and
+    /// only find the job exhausted, so they never call `func`).
+    remaining: AtomicUsize,
     done_mu: Mutex<()>,
     done_cv: Condvar,
     func: Arc<dyn Fn(usize, usize) + Send + Sync>,
@@ -119,35 +116,51 @@ pub struct WorkerPool {
     threads: usize,
     submit_lock: Mutex<()>,
     queue: Arc<(Mutex<PoolQueue>, Condvar)>,
+    /// Phase 74: mirror of `PoolQueue::seq` that spinning workers poll without the lock.
+    seq: Arc<AtomicU64>,
     workers: Vec<JoinHandle<()>>,
 }
 
 impl std::fmt::Debug for WorkerPool {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("WorkerPool")
-            .field("threads", &self.threads)
-            .finish()
+        f.debug_struct("WorkerPool").field("threads", &self.threads).finish()
     }
 }
 
 impl WorkerPool {
     pub fn new(threads: usize) -> Self {
+        Self::with_spin(threads, Duration::ZERO)
+    }
+
+    /// Phase 74: a pool whose idle workers poll for the next job for `spin` before they block
+    /// on the condvar. Back-to-back dispatches (the render prep issues several per frame) then
+    /// start without a futex wake-up per worker; between frames the workers still sleep.
+    pub fn with_spin(threads: usize, spin: Duration) -> Self {
         let threads = threads.max(1);
         let extra_workers = threads.saturating_sub(1);
-        let queue = Arc::new((
-            Mutex::new(PoolQueue {
-                seq: 0,
-                shutdown: false,
-                job: None,
-            }),
-            Condvar::new(),
-        ));
+        let queue = Arc::new((Mutex::new(PoolQueue { seq: 0, shutdown: false, job: None }), Condvar::new()));
+        let seq = Arc::new(AtomicU64::new(0));
         let mut workers = Vec::with_capacity(extra_workers);
         for _ in 0..extra_workers {
             let q = Arc::clone(&queue);
+            let seq = Arc::clone(&seq);
             workers.push(thread::spawn(move || {
                 let mut last_seq = 0u64;
                 loop {
+                    if !spin.is_zero() {
+                        let t0 = Instant::now();
+                        let mut k = 0u32;
+                        while seq.load(Ordering::Acquire) == last_seq {
+                            std::hint::spin_loop();
+                            k = k.wrapping_add(1);
+                            if k.is_multiple_of(64) {
+                                if t0.elapsed() >= spin {
+                                    break;
+                                }
+                                std::thread::yield_now();
+                            }
+                        }
+                    }
                     let job = {
                         let (lock, cv) = &*q;
                         let mut guard = lock.lock().expect("pool mutex poisoned");
@@ -162,20 +175,11 @@ impl WorkerPool {
                     };
                     if let Some(job) = job {
                         Self::run_job_chunks(&job);
-                        if job.pending_workers.fetch_sub(1, Ordering::AcqRel) == 1 {
-                            let _g = job.done_mu.lock().expect("done mutex poisoned");
-                            job.done_cv.notify_all();
-                        }
                     }
                 }
             }));
         }
-        Self {
-            threads,
-            submit_lock: Mutex::new(()),
-            queue,
-            workers,
-        }
+        Self { threads, submit_lock: Mutex::new(()), queue, seq, workers }
     }
 
     pub fn threads(&self) -> usize {
@@ -190,17 +194,16 @@ impl WorkerPool {
             }
             let end = (start + job.chunk_size).min(job.len);
             (job.func)(start, end);
+            if job.remaining.fetch_sub(1, Ordering::AcqRel) == 1 {
+                let _g = job.done_mu.lock().expect("done mutex poisoned");
+                job.done_cv.notify_all();
+            }
         }
     }
 
     /// Executes `f(start, end)` across `[0, len)` in contiguous chunks, utilizing the
     /// persistent worker threads plus the caller thread. Blocks until complete.
-    pub fn par_for_chunks(
-        &self,
-        len: usize,
-        min_chunk: usize,
-        f: Arc<dyn Fn(usize, usize) + Send + Sync>,
-    ) {
+    pub fn par_for_chunks(&self, len: usize, min_chunk: usize, f: Arc<dyn Fn(usize, usize) + Send + Sync>) {
         if len == 0 {
             return;
         }
@@ -214,7 +217,7 @@ impl WorkerPool {
             len,
             chunk_size,
             next: AtomicUsize::new(0),
-            pending_workers: AtomicUsize::new(self.workers.len()),
+            remaining: AtomicUsize::new(len.div_ceil(chunk_size)),
             done_mu: Mutex::new(()),
             done_cv: Condvar::new(),
             func: f,
@@ -224,14 +227,20 @@ impl WorkerPool {
             let mut guard = lock.lock().expect("pool mutex poisoned");
             guard.job = Some(Arc::clone(&job));
             guard.seq += 1;
+            self.seq.store(guard.seq, Ordering::Release);
             cv.notify_all();
         }
 
         // Caller helps execute chunks too so no core sits idle.
         Self::run_job_chunks(&job);
 
+        // Chunks still running on workers: spin briefly (they are short), then block.
+        let t0 = Instant::now();
+        while job.remaining.load(Ordering::Acquire) > 0 && t0.elapsed() < Duration::from_micros(50) {
+            std::hint::spin_loop();
+        }
         let mut g = job.done_mu.lock().expect("done mutex poisoned");
-        while job.pending_workers.load(Ordering::Acquire) > 0 {
+        while job.remaining.load(Ordering::Acquire) > 0 {
             g = job.done_cv.wait(g).expect("done condvar wait failed");
         }
         drop(g);
@@ -252,13 +261,9 @@ impl WorkerPool {
             return Vec::new();
         }
         if self.workers.is_empty() || len <= 1 {
-            return items
-                .iter()
-                .enumerate()
-                .map(|(i, item)| f(i, item))
-                .collect();
+            return items.iter().enumerate().map(|(i, item)| f(i, item)).collect();
         }
-        let out_chunks: Arc<Mutex<Vec<(usize, Vec<R>)>>> = Arc::new(Mutex::new(Vec::new()));
+        let out_chunks: Arc<Mutex<Vec<IndexedChunk<R>>>> = Arc::new(Mutex::new(Vec::new()));
         let items_ref = Arc::clone(&items);
         let f_ref = Arc::clone(&f);
         let out_ref = Arc::clone(&out_chunks);
@@ -267,8 +272,8 @@ impl WorkerPool {
             1,
             Arc::new(move |start, end| {
                 let mut local = Vec::with_capacity(end - start);
-                for idx in start..end {
-                    local.push(f_ref(idx, &items_ref[idx]));
+                for (idx, item) in (start..end).zip(&items_ref[start..end]) {
+                    local.push(f_ref(idx, item));
                 }
                 out_ref.lock().expect("out mutex").push((start, local));
             }),
@@ -281,6 +286,54 @@ impl WorkerPool {
             results.extend(chunk);
         }
         results
+    }
+
+    /// Phase 74: runs `f(i)` for every `i in 0..n` on the persistent workers plus the caller,
+    /// like `std::thread::scope` but without spawning threads, so `f` may borrow the caller's
+    /// stack (per-frame render data). Blocks until every call returned; a panic inside `f` is
+    /// caught on the thread that raised it and resumed here after all workers finished.
+    /// Must not be called from inside a job running on the same pool (it would wait on itself).
+    pub fn scoped_for_each<F>(&self, n: usize, f: &F)
+    where
+        F: Fn(usize) + Sync,
+    {
+        if n == 0 {
+            return;
+        }
+        if self.workers.is_empty() || n == 1 {
+            (0..n).for_each(f);
+            return;
+        }
+        type Panic = Box<dyn std::any::Any + Send>;
+        let panic: Arc<Mutex<Option<Panic>>> = Arc::new(Mutex::new(None));
+        let erased: &(dyn Fn(usize) + Sync) = f;
+        // SAFETY: the reference is only used by the job closure below. `par_for_chunks` does not
+        // return before every chunk's call of the closure has returned (`remaining` is
+        // decremented after each call, with release/acquire ordering); a worker that picks the
+        // job up later only finds it exhausted and never calls the closure. The closure never
+        // lets a panic unwind (so neither the caller nor a worker can leave early), and dropping
+        // it afterwards (workers release their `Arc` lazily) only drops the reference itself,
+        // never the referent. So no use of `f` outlives this call.
+        let erased: &'static (dyn Fn(usize) + Sync) = unsafe { std::mem::transmute(erased) };
+        let slot = Arc::clone(&panic);
+        self.par_for_chunks(
+            n,
+            1,
+            Arc::new(move |start, end| {
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    for i in start..end {
+                        erased(i);
+                    }
+                }));
+                if let Err(p) = r {
+                    slot.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(p);
+                }
+            }),
+        );
+        let payload = panic.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(p) = payload {
+            std::panic::resume_unwind(p);
+        }
     }
 }
 
@@ -358,13 +411,7 @@ pub fn decode_asset_entry(path: &str, bytes: &[u8]) -> Result<DecodedAssetInfo, 
         h = fnv1a_update(h, &(mesh.indices.len() as u64).to_le_bytes());
         h = fnv1a_update(h, &(mesh.bones.len() as u64).to_le_bytes());
 
-        Ok(DecodedAssetInfo {
-            path: path.to_string(),
-            kind: "scm",
-            primary_count,
-            secondary_count,
-            content_hash: h,
-        })
+        Ok(DecodedAssetInfo { path: path.to_string(), kind: "scm", primary_count, secondary_count, content_hash: h })
     } else if lower.ends_with(".dds") {
         let img = decode_dds_rgba8(bytes)?;
         let primary_count = (img.width as usize) * (img.height as usize);
@@ -379,26 +426,15 @@ pub fn decode_asset_entry(path: &str, bytes: &[u8]) -> Result<DecodedAssetInfo, 
             h = h.wrapping_mul(FNV1A_PRIME);
         }
 
-        Ok(DecodedAssetInfo {
-            path: path.to_string(),
-            kind: "dds",
-            primary_count,
-            secondary_count,
-            content_hash: h,
-        })
+        Ok(DecodedAssetInfo { path: path.to_string(), kind: "dds", primary_count, secondary_count, content_hash: h })
     } else {
         Err(format!("unsupported asset extension: {path}"))
     }
 }
 
-pub fn decode_assets_batch(
-    entries: &[(String, Vec<u8>)],
-    threads: usize,
-) -> Result<AssetBatchReport, String> {
+pub fn decode_assets_batch(entries: &[(String, Vec<u8>)], threads: usize) -> Result<AssetBatchReport, String> {
     let eff_threads = threads.max(1);
-    let results = par_map_ordered(entries, eff_threads, |_, (path, bytes)| {
-        decode_asset_entry(path, bytes)
-    });
+    let results = par_map_ordered(entries, eff_threads, |_, (path, bytes)| decode_asset_entry(path, bytes));
 
     let mut blueprints_parsed = 0usize;
     let mut meshes_parsed = 0usize;
@@ -446,6 +482,54 @@ pub fn decode_assets_batch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scoped_for_each_borrows_stack_data_and_resumes_panics() {
+        let pool = WorkerPool::new(4);
+        let input: Vec<u64> = (0..1000).collect();
+        let out: Vec<Mutex<u64>> = (0..input.len()).map(|_| Mutex::new(0)).collect();
+        for _ in 0..20 {
+            pool.scoped_for_each(input.len(), &|i| *out[i].lock().unwrap() += input[i] * 2);
+        }
+        assert!(out.iter().enumerate().all(|(i, v)| *v.lock().unwrap() == i as u64 * 40));
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            pool.scoped_for_each(64, &|i| assert!(i != 37, "boom"));
+        }));
+        assert!(r.is_err());
+        // The pool still works after a caught panic.
+        let sum = AtomicUsize::new(0);
+        pool.scoped_for_each(100, &|i| {
+            sum.fetch_add(i, Ordering::Relaxed);
+        });
+        assert_eq!(sum.load(Ordering::Relaxed), 4950);
+    }
+
+    #[test]
+    fn spinning_pool_finishes_every_chunk_before_returning() {
+        // Phase 74: the submitter waits for finished chunks, not for idle workers to wake up;
+        // late workers must find the job exhausted. Many tiny back-to-back jobs stress that.
+        let pool = WorkerPool::with_spin(8, std::time::Duration::from_micros(200));
+        for round in 0..2000usize {
+            let n = 1 + round % 37;
+            let hits: Vec<AtomicUsize> = (0..n).map(|_| AtomicUsize::new(0)).collect();
+            pool.scoped_for_each(n, &|i| {
+                hits[i].fetch_add(1, Ordering::Relaxed);
+            });
+            assert!(hits.iter().all(|h| h.load(Ordering::Relaxed) == 1), "round {round}");
+        }
+        for _ in 0..200 {
+            let total = Arc::new(AtomicUsize::new(0));
+            let t = Arc::clone(&total);
+            pool.par_for_chunks(
+                10_000,
+                7,
+                Arc::new(move |a, b| {
+                    t.fetch_add(b - a, Ordering::Relaxed);
+                }),
+            );
+            assert_eq!(total.load(Ordering::Relaxed), 10_000);
+        }
+    }
 
     fn make_synthetic_scm() -> Vec<u8> {
         let mut buf = Vec::with_capacity(512);

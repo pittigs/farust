@@ -25,7 +25,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::play::PlaySession;
 use crate::replay::{
-    CHECKPOINT_INTERVAL, REPLAY_MAGIC, Replay, ReplayRecorder, read_str, read_u32, read_u64, read_u8, write_str,
+    CHECKPOINT_INTERVAL, REPLAY_MAGIC, Replay, ReplayRecorder, read_str, read_u8, read_u32, read_u64, write_str,
 };
 use crate::skirmish::{ArmyId, ArmySetup, Catalog, Command, MapContext, Skirmish};
 use crate::skirmish_ai::ScriptedAi;
@@ -58,18 +58,16 @@ pub fn data_dir(kind: &str) -> PathBuf {
     crate::platform::data_home().join("farust").join(kind)
 }
 
-/// `--no-record` on the command line (or `FARUST_NO_RECORD` in the environment) disables
-/// writing the automatic match replay. Saves still work (they use the in-memory record).
+/// `--no-record` on the command line, `FARUST_NO_RECORD` in the environment or the Phase 93
+/// `record_replays=false` setting disables writing the automatic match replay. Saves still
+/// work (they use the in-memory record).
 pub fn recording_disabled() -> bool {
-    std::env::var_os("FARUST_NO_RECORD").is_some() || std::env::args().any(|a| a == "--no-record")
+    !crate::settings::record_replays()
 }
 
 /// UTC wall-clock stamp `YYYYMMDD-HHMMSS` for file names.
 pub fn utc_stamp() -> String {
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+    let secs = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let (y, m, d) = civil_from_days((secs / 86_400) as i64);
     let rem = secs % 86_400;
     format!("{y:04}{m:02}{d:02}-{:02}{:02}{:02}", rem / 3600, rem / 60 % 60, rem % 60)
@@ -99,37 +97,13 @@ pub fn setups_of(world: &Skirmish) -> Vec<ArmySetup> {
     world
         .armies()
         .iter()
-        .map(|a| ArmySetup {
-            name: a.name.clone(),
-            faction: a.faction,
-            start: a.start,
-            team: a.team,
-        })
+        .map(|a| ArmySetup { name: a.name.clone(), faction: a.faction, start: a.start, team: a.team })
         .collect()
 }
 
 /// Tick-0 world for a replay header on `map` (the same construction `replay verify` uses).
 pub fn origin_world(catalog: Catalog, map: &MapContext, replay: &Replay) -> Result<Skirmish, String> {
-    if !map.map_id.eq_ignore_ascii_case(&replay.header.map_id) {
-        return Err(format!(
-            "save is for map {} but {} is loaded",
-            replay.header.map_id, map.map_id
-        ));
-    }
-    crate::mods::check_match(&replay.header.mods, &catalog.mods, "this save")?;
-    replay.header.check_rules("this save")?;
-    let mut world = Skirmish::new(
-        catalog,
-        map.grid.clone(),
-        map.size,
-        map.mass_points.clone(),
-        &replay.header.setups,
-        replay.header.seed,
-    )?;
-    world.attach_map(map);
-    world.set_options(replay.header.options);
-    replay.header.apply_mission(&mut world, map)?;
-    Ok(world)
+    replay.header.build_world(catalog, map, "this save")
 }
 
 // ---------------------------------------------------------------------------
@@ -168,7 +142,7 @@ impl MatchRecorder {
     /// Hash checkpoint every [`CHECKPOINT_INTERVAL`] ticks (call after each step).
     pub fn after_step(&mut self, world: &Skirmish) {
         let t = world.tick();
-        if t > 0 && t % CHECKPOINT_INTERVAL == 0 && self.checkpoints.last().is_none_or(|c| c.0 < t) {
+        if t > 0 && t.is_multiple_of(CHECKPOINT_INTERVAL) && self.checkpoints.last().is_none_or(|c| c.0 < t) {
             self.checkpoints.push((t, world.state_hash()));
         }
     }
@@ -179,8 +153,8 @@ impl MatchRecorder {
 
     /// Replay of the match up to the current state of `world` (generic `replay.rs` codec).
     pub fn to_replay(&self, map_id: &str, world: &Skirmish) -> Replay {
-        let mut rec = ReplayRecorder::new(map_id, world.seed(), setups_of(world));
-        rec.set_mission(world.mission_source());
+        // Phase 103: options, mission and game mode as the world runs them.
+        let mut rec = ReplayRecorder::for_world(map_id, world);
         let now = world.tick();
         for (tick, army, cmd) in self.commands.iter().filter(|c| c.0 < now) {
             rec.record(*tick, *army, cmd);
@@ -292,7 +266,7 @@ impl SaveGame {
         if n > 100_000 {
             return Err(format!("save lists {n} AI events"));
         }
-        let mut ai_events = Vec::with_capacity(n);
+        let mut ai_events = Vec::with_capacity(crate::replay::bounded_capacity(n, data, pos, 10));
         for _ in 0..n {
             let tick = read_u64(data, &mut pos)?;
             let army = read_u8(data, &mut pos)?;
@@ -325,14 +299,13 @@ impl SaveGame {
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
         {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
+            std::fs::create_dir_all(parent).map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
         }
         std::fs::write(path, self.to_bytes()).map_err(|e| format!("failed to write {}: {e}", path.display()))
     }
 
     pub fn read(path: &Path) -> Result<Self, String> {
-        let bytes = std::fs::read(path).map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+        let bytes = crate::replay::read_record_file(path)?;
         Self::from_bytes(&bytes)
     }
 
@@ -367,6 +340,8 @@ impl SaveGame {
         s.status_banner = format!("LOADING {}", self.label);
         s.load = Some(Box::new(LoadJob::new(&self, rec.commands.clone())));
         s.recorder = Some(rec);
+        // Phase 104: a loaded game is counted from its replay when it ends.
+        s.achievements = None;
         Ok(s)
     }
 }
@@ -558,12 +533,13 @@ impl PlaySession {
             let counts = job.step(&mut self.world);
             self.stats.observe(&self.world, &counts);
             n += 1;
-            if n % 32 == 0 && t0.elapsed() >= budget {
+            if n.is_multiple_of(32) && t0.elapsed() >= budget {
                 break;
             }
         }
         let _ = self.world.drain_events();
         let _ = self.world.drain_audio_events();
+        self.interp.borrow_mut().reset();
         if !job.done(&self.world) {
             self.load = Some(job);
             return None;
@@ -607,10 +583,7 @@ impl PlaySession {
         if self.loading() {
             return Err("cannot save while a load is in progress".to_string());
         }
-        let rec = self
-            .recorder
-            .as_ref()
-            .ok_or_else(|| "this session is not recorded".to_string())?;
+        let rec = self.recorder.as_ref().ok_or_else(|| "this session is not recorded".to_string())?;
         Ok(SaveGame {
             replay: rec.to_replay(map_id, &self.world),
             human_army: self.human_army,
@@ -649,10 +622,99 @@ impl PlaySession {
                 data_dir("replays").join(format!("{}-{}.{REPLAY_EXT}", utc_stamp(), map_id.to_lowercase()))
             })
             .clone();
-        let replay = rec.to_replay(map_id, &self.world);
+        let n = rec.commands.len();
+        let replay = self.match_replay(map_id).ok_or("this session is not recorded")?;
         replay.save(&path)?;
-        rec.written = Some((tick, rec.commands.len()));
+        if let Some(rec) = self.recorder.as_mut() {
+            rec.written = Some((tick, n));
+        }
         Ok(Some(path))
+    }
+
+    /// Phase 104: the session kind this match counts as.
+    pub fn session_kind(&self) -> crate::replay::SessionKind {
+        if self.net.is_some() {
+            crate::replay::SessionKind::Multiplayer
+        } else {
+            crate::replay::SessionKind::for_mission(self.world.mission_source().as_deref())
+        }
+    }
+
+    /// Phase 104: the match replay so far, with its session kind and the player's army.
+    pub fn match_replay(&self, map_id: &str) -> Option<Replay> {
+        let rec = self.recorder.as_ref()?;
+        let mut replay = rec.to_replay(map_id, &self.world);
+        replay.header.session = self.session_kind();
+        replay.header.perspective = (!self.spectate).then_some(self.human_army);
+        Some(replay)
+    }
+
+    /// Phase 104: counts the finished (or abandoned) match once: its facts go into the profile's
+    /// achievement ledger (new unlocks become HUD toasts) and a challenge result into the
+    /// profile's best medals. Games without a live tracker are evaluated from their replay.
+    pub fn finish_achievements(&mut self, map: &crate::skirmish::MapContext) {
+        if self.achievements_done || self.is_replay() || self.loading() || self.spectate || self.world.tick() == 0 {
+            return;
+        }
+        self.achievements_done = true;
+        let Some(replay) = self.match_replay(&map.map_id) else {
+            return;
+        };
+        let kind = self.session_kind();
+        let facts = match self.achievements.as_mut() {
+            Some(t) => {
+                t.kind = kind;
+                Ok(t.finish(&self.world, &map.map_id))
+            }
+            None => crate::achievements::facts_from_replay(
+                &replay,
+                self.world.catalog().clone(),
+                map,
+                Some(self.human_army),
+                None,
+            ),
+        };
+        let profile = crate::challenge::current_profile();
+        if let Some(ch) = self.challenge.clone() {
+            let won = crate::challenge::won(&self.world, self.human_army);
+            let score = crate::challenge::score(&self.world, ch.metric(), self.human_army);
+            let path = crate::challenge::progress_path(&profile);
+            let mut prog = crate::challenge::Progress::load(&path);
+            let previous = prog.best(ch.id()).cloned().unwrap_or_default();
+            let improved = prog.record(&ch, won, score);
+            let saved = if cfg!(test) { Ok(()) } else { prog.save(&path) };
+            self.challenge_result = Some(crate::challenge::MatchResult {
+                id: ch.id().to_string(),
+                finished: self.world.result().is_some(),
+                won,
+                score,
+                medal: ch.medal_for(won, score),
+                previous,
+                improved,
+                saved: saved.err(),
+            });
+        }
+        let facts = match facts {
+            Ok(f) => f,
+            Err(e) => {
+                self.chat.system(&format!("ACHIEVEMENTS: GAME NOT COUNTED ({e})").to_uppercase());
+                return;
+            }
+        };
+        let defs = crate::achievements::definitions();
+        let path = crate::achievements::ledger_path(&profile);
+        let mut ledger = crate::achievements::Ledger::load(&path);
+        let new = ledger.record(&crate::achievements::replay_digest(&replay), facts, &defs);
+        if !cfg!(test)
+            && let Err(e) = ledger.save(&path)
+        {
+            eprintln!("achievements: {e}");
+        }
+        for id in new {
+            if let Some(d) = defs.iter().find(|d| d.id == id) {
+                self.toasts.push(crate::achievements::Toast::new(d));
+            }
+        }
     }
 }
 

@@ -1,6 +1,19 @@
 //! Phase 20 front-end shell: Main Menu, Skirmish, Multiplayer (Host/Join/Lobby), Replays,
 //! and Options on a single `winit` event loop that hands over cleanly to `play::PlayApp`.
 
+mod analysis_screen;
+mod campaign_screens;
+mod challenge_screens;
+mod first_run_screens;
+mod lobby_ii_screens;
+mod mod_browser_screen;
+mod options_screen;
+mod patch_notes_screen;
+mod playtest_screen;
+mod profile_screen;
+mod steam_screen;
+
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::{Duration, Instant};
@@ -18,17 +31,109 @@ use crate::play::{PlayApp, PlayExit, PlaySession, UnitMeshCache};
 use crate::replay::Replay;
 use crate::savegame;
 use crate::settings::{
-    self, FACTION_KEYS, RESOLUTIONS, Settings, ShadowQuality, UiTheme, validate_host_addr, validate_name,
+    self, FACTION_KEYS, RESOLUTIONS, Settings, ShadowQuality, UiTheme, WaterQuality, validate_host_addr, validate_name,
 };
-use crate::skirmish::{Catalog, GameOptions, MapContext, VictoryCondition};
+use crate::skirmish::{Catalog, GameOptions, MapContext};
 use crate::skirmish_ai::{Difficulty, ScriptedAi};
 use crate::ui_kit::{
-    Align, Canvas, ClassicPalette, Fonts, Frame, ImageStore, Rect, WState, WindowGpu, body, bold, render_png,
-    theme, title,
+    Align, Canvas, ClassicPalette, Fonts, Frame, ImageStore, Rect, WState, WindowGpu, body, bold, render_png, theme,
+    title,
 };
 use crate::vault::{self, Bookmark, VaultEntry, VaultIndex, VaultQuery};
+pub use first_run_screens::FirstRunStep;
 
 const UNIT_CAPS: [u32; 6] = [250, 500, 1000, 1500, 2000, 0];
+
+/// Phase 104: main menu entries and their vertical pitch.
+const MAIN_ENTRIES: usize = 10;
+const MAIN_PITCH: f32 = 44.0;
+
+/// Phase 103: display name of a unit cap (`0` = unlimited).
+pub(crate) fn unit_cap_label(cap: u32) -> String {
+    if cap == 0 { crate::loc::tr("ui.unlimited", "Unlimited") } else { cap.to_string() }
+}
+
+/// Phase 103: display name of a share condition.
+pub(crate) fn share_label(s: crate::skirmish::ShareCondition) -> String {
+    use crate::skirmish::ShareCondition as S;
+    match s {
+        S::Destroy => crate::loc::tr("share.destroy", "Destroy"),
+        S::FullShare => crate::loc::tr("share.full", "Full Share"),
+        S::UntilDeath => crate::loc::tr("share.until_death", "Until Death"),
+        S::ToKiller => crate::loc::tr("share.killer", "To Victor"),
+    }
+}
+
+/// Phase 103: tooltip of a share condition.
+pub(crate) fn share_tooltip(s: crate::skirmish::ShareCondition) -> String {
+    use crate::skirmish::ShareCondition as S;
+    match s {
+        S::Destroy => crate::loc::tr("tt.share.destroy", "A defeated player's units are destroyed."),
+        S::FullShare => crate::loc::tr(
+            "tt.share.full",
+            "A defeated player's units are transferred to the strongest surviving ally.",
+        ),
+        S::UntilDeath => crate::loc::tr(
+            "tt.share.until_death",
+            "A defeated player's units are destroyed, including every unit they gave to allies.",
+        ),
+        S::ToKiller => {
+            crate::loc::tr("tt.share.killer", "A defeated player's units are given to the player who defeated them.")
+        }
+    }
+}
+
+/// Phase 103: the multiplayer lobby's option row (mode, unit cap, share) right of the
+/// `SLOTS & PLAYERS` label.
+fn mp_option_rects(c: Rect, left_w: f32) -> [(Rect, Action); 3] {
+    let x0 = c.x + 160.0;
+    let total = (left_w - 172.0).max(150.0);
+    let w = (total - 12.0) / 3.0;
+    let y = c.y + 82.0;
+    [
+        (Rect::new(x0, y, w, 24.0), Action::MpHostCycleMode),
+        (Rect::new(x0 + w + 6.0, y, w, 24.0), Action::MpHostCycleUnitCap),
+        (Rect::new(x0 + 2.0 * (w + 6.0), y, w, 24.0), Action::MpHostCycleShare),
+    ]
+}
+
+/// Phase 103: a lobby mode's display name (localized for built-in ids).
+fn mode_label(id: &str, name: &str) -> String {
+    crate::loc::tr(&format!("mode.{id}.name"), name)
+}
+
+/// Phase 103: a mode's tooltip by id (`modes` = what this peer knows).
+fn mode_tooltip(modes: &[crate::game_mode::GameMode], id: &str) -> String {
+    match modes.iter().find(|m| m.id == id) {
+        Some(m) => m.tooltip(),
+        None => crate::loc::tr(&format!("mode.{id}.desc"), ""),
+    }
+}
+
+/// Phase 103: a word-wrapped tooltip panel under (or above) `anchor`.
+pub(crate) fn draw_tooltip_box(c: &mut Canvas, anchor: Rect, text: &str) {
+    let st = body(13.0);
+    let w = (anchor.w + 106.0).clamp(220.0, 380.0).min(c.w - 16.0);
+    let mut lines: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        match lines.last_mut() {
+            Some(l) if c.measure(st, &format!("{l} {word}")) <= w - 16.0 => {
+                l.push(' ');
+                l.push_str(word);
+            }
+            _ => lines.push(word.to_string()),
+        }
+    }
+    let h = lines.len() as f32 * 17.0 + 12.0;
+    let x = (anchor.right() - w).clamp(8.0, (c.w - w - 8.0).max(8.0));
+    let y = if anchor.bottom() + 4.0 + h <= c.h - 8.0 { anchor.bottom() + 4.0 } else { (anchor.y - 4.0 - h).max(8.0) };
+    let r = Rect::new(x, y, w, h);
+    c.rect(r, [0.02, 0.04, 0.06, 0.96]);
+    c.panel(r);
+    for (i, l) in lines.iter().enumerate() {
+        c.text(r.x + 8.0, r.y + 6.0 + i as f32 * 17.0, st, l, theme::TEXT);
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Public entry types
@@ -47,6 +152,34 @@ pub enum ScreenId {
     Options,
     /// Phase 23: Options -> Keys (key remapping).
     Keys,
+    /// Phase 67: campaign operation select.
+    Campaign,
+    /// Phase 67: operation briefing (map preview, objectives, captions).
+    Briefing,
+    /// Phase 67: operation debrief (result, objectives, statistics).
+    Debrief,
+    /// Phase 84: opt-in ranked profile (ratings, history, faction stats).
+    Profile,
+    /// Phase 85: public lobby browser (rendezvous listings with filters).
+    LobbyBrowser,
+    /// Phase 87: MODS -> BROWSE ONLINE (the rendezvous mod index).
+    ModBrowser,
+    /// Phase 92: first-run wizard page.
+    FirstRun(FirstRunStep),
+    /// Phase 96: bundled changelog and the latest release's notes.
+    PatchNotes,
+    /// Phase 86: Steam lobbies, friends and invites (feature `steam`, Steam running).
+    Steam,
+    /// Phase 104: challenge scenarios (medals, thresholds, best results).
+    Challenges,
+    /// Phase 104: result of the last challenge match.
+    ChallengeResult,
+    /// Phase 104: local achievements and their progress.
+    Achievements,
+    /// Phase 105: post-game AI coach analysis (eco curves vs reference, leaks, timings, trades).
+    Analysis,
+    /// Phase 147: playtest reports filed in matches (F9).
+    Playtest,
 }
 
 impl FromStr for ScreenId {
@@ -62,8 +195,26 @@ impl FromStr for ScreenId {
             "mods" | "mod" | "mod-manager" => Ok(ScreenId::Mods),
             "options" | "settings" => Ok(ScreenId::Options),
             "keys" | "keybinds" | "keybindings" | "controls" => Ok(ScreenId::Keys),
+            "campaign" | "operations" => Ok(ScreenId::Campaign),
+            "briefing" => Ok(ScreenId::Briefing),
+            "debrief" => Ok(ScreenId::Debrief),
+            "profile" | "stats" => Ok(ScreenId::Profile),
+            "lobbies" | "browser" | "lobby-browser" => Ok(ScreenId::LobbyBrowser),
+            "mod-browser" | "modbrowser" | "browse-mods" | "mod-index" => Ok(ScreenId::ModBrowser),
+            "first-run" | "setup" | "welcome" | "first-run-install" => Ok(ScreenId::FirstRun(FirstRunStep::Install)),
+            "first-run-browse" => Ok(ScreenId::FirstRun(FirstRunStep::Browse)),
+            "first-run-hardware" | "first-run-graphics" => Ok(ScreenId::FirstRun(FirstRunStep::Hardware)),
+            "first-run-language" => Ok(ScreenId::FirstRun(FirstRunStep::Language)),
+            "first-run-start" => Ok(ScreenId::FirstRun(FirstRunStep::Start)),
+            "patch-notes" | "changelog" | "whats-new" => Ok(ScreenId::PatchNotes),
+            "steam" => Ok(ScreenId::Steam),
+            "challenges" | "challenge" => Ok(ScreenId::Challenges),
+            "challenge-result" => Ok(ScreenId::ChallengeResult),
+            "achievements" => Ok(ScreenId::Achievements),
+            "analysis" | "coach" => Ok(ScreenId::Analysis),
+            "playtest" | "reports" => Ok(ScreenId::Playtest),
             other => Err(format!(
-                "unknown menu screen '{other}' (main, skirmish, multiplayer, mp-lobby, replays, mods, options, keys)"
+                "unknown menu screen '{other}' (main, skirmish, multiplayer, mp-lobby, replays, mods, options, keys, campaign, briefing, debrief, profile, lobbies, mod-browser, first-run, first-run-browse, first-run-hardware, first-run-language, first-run-start, patch-notes, steam, challenges, challenge-result, achievements, analysis, playtest)"
             )),
         }
     }
@@ -79,10 +230,34 @@ pub struct MenuOptions {
     pub autostart: bool,
     /// Optional Steam-compatible `+connect_lobby <CODE|HOST:PORT>` auto-join target.
     pub connect_lobby: Option<String>,
+    /// Phase 93: Options tab to open (`--tab graphics|audio|...`).
+    pub options_tab: Option<options_screen::OptTab>,
+    /// Phase 105: optional replay file to analyze immediately (`--screen analysis --replay FILE`).
+    pub replay: Option<PathBuf>,
+}
+
+/// Phase 93: parses an Options tab name (`--tab`).
+pub fn parse_options_tab(s: &str) -> Result<options_screen::OptTab, String> {
+    options_screen::OptTab::parse(s).ok_or_else(|| {
+        let names: Vec<&str> = options_screen::OptTab::ALL.iter().map(|t| t.key()).collect();
+        format!("unknown options tab '{s}' (use {})", names.join(", "))
+    })
+}
+
+/// Phase 93: `settings.ini` keys some Options row edits.
+#[cfg(test)]
+pub fn options_rows_by_setting_key() -> Vec<&'static str> {
+    options_screen::rows_by_setting_key()
 }
 
 pub fn run(game_dir: &Path, opts: MenuOptions) -> Result<(), String> {
+    // Phase 88: lobby map sync looks for the host's map in this install.
+    crate::map_pack::set_game_dir(game_dir);
     let mut state = MenuState::new(game_dir, &opts)?;
+    // Phase 92: clean profile -> first-run wizard; unusable game folder -> folder check.
+    if opts.snapshot.is_none() && opts.screen == ScreenId::Main && opts.connect_lobby.is_none() {
+        state.maybe_start_first_run();
+    }
 
     if let Some(ref out_path) = opts.snapshot {
         let (w, h) = opts.size.unwrap_or(state.settings.resolution);
@@ -91,16 +266,13 @@ pub fn run(game_dir: &Path, opts: MenuOptions) -> Result<(), String> {
         return Ok(());
     }
 
-    if opts.autostart && state.screen == ScreenId::Skirmish
+    if opts.autostart
+        && state.screen == ScreenId::Skirmish
         && let Some(ref mut lob) = state.lobby
         && let Ok(launch) = lob.launch()
     {
-        let (mut session, map, meshes) = build_skirmish_from_menu(
-            game_dir,
-            &launch,
-            state.ai_difficulty,
-            state.game_options,
-        )?;
+        let (mut session, map, meshes) =
+            build_skirmish_from_menu(game_dir, &launch, state.ai_difficulty, state.game_options, &state.game_mode)?;
         let (w, h) = opts.size.unwrap_or(state.settings.resolution);
         session.muted = state.settings.master_volume == 0;
         return crate::play::run_play_window(Some(game_dir), session, map, meshes, w, h);
@@ -116,10 +288,12 @@ pub fn run(game_dir: &Path, opts: MenuOptions) -> Result<(), String> {
         hover: None,
         modifiers: ModifiersState::empty(),
         lmb_down: false,
+        campaign_match: false,
+        challenge_match: false,
+        audio: MenuAudioSlot::Uninit,
+        hover_widget: None,
     };
-    event_loop
-        .run_app(&mut app)
-        .map_err(|e| format!("menu event loop error: {e}"))?;
+    event_loop.run_app(&mut app).map_err(|e| format!("menu event loop error: {e}"))?;
     if let Some(err) = app.init_err {
         return Err(err);
     }
@@ -154,7 +328,7 @@ enum MpSession {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FocusField {
+pub(crate) enum FocusField {
     None,
     MpHostAddr,
     MpRendezvous,
@@ -162,8 +336,19 @@ enum FocusField {
     MpChat,
     OptPlayerName,
     OptLastHost,
+    /// Phase 93: Options -> Network / Interface text rows.
+    OptRendezvous,
+    OptMapsDir,
+    OptModsDir,
     ReplaySearch,
     ReplayDownloadCode,
+    ProfileName,
+    /// Phase 85: lobby password (hub: host sets / join presents; browser: join).
+    MpPassword,
+    /// Phase 85: lobby browser map filter.
+    BrowserMap,
+    /// Phase 87: mod browser search text.
+    ModSearch,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -173,17 +358,28 @@ enum Action {
     Quit,
     /// Phase 39: launch the built-in tutorial mission.
     StartTutorial,
-    /// Phase 49: launch the built-in Forged Alliance campaign operation.
-    StartCampaign,
-    /// Phase 39 accessibility toggles.
-    ToggleColorblind,
-    ToggleMouseSwap,
-    ToggleSubtitles,
+    /// Phase 67 campaign shell: operation row, difficulty, briefing, start, back.
+    CampaignSelect(usize),
+    CampaignDifficulty,
+    CampaignBriefing,
+    CampaignStart,
+    CampaignBack,
+    /// Phase 70: host the briefed operation as a 2-player co-op lobby.
+    CampaignHostCoop,
+    /// Phase 104: challenge list row, play, watch the scripted solution, retry, back.
+    ChallengeSelect(usize),
+    ChallengePlay,
+    ChallengeWatch,
+    ChallengeRetry,
+    ChallengeBack,
     // Skirmish extras
     Skirmish(LobbyAction),
     CycleAiDiff,
-    CycleVictory,
+    /// Phase 103: game mode (victory variants, king of the hill, survival, mod modes).
+    CycleMode,
     CycleUnitCap,
+    /// Phase 103: share condition.
+    CycleShare,
     // Multiplayer Hub
     Focus(FocusField),
     ToggleMpUseCode,
@@ -196,6 +392,10 @@ enum Action {
     MpHostNextMap,
     MpHostPrevMap,
     MpHostSeedRandom,
+    /// Phase 103: host game options (mode, unit cap, share condition).
+    MpHostCycleMode,
+    MpHostCycleUnitCap,
+    MpHostCycleShare,
     MpHostMoveSlot(usize),
     MpHostCycleKind(usize),
     MpHostCycleFaction(usize),
@@ -205,45 +405,108 @@ enum Action {
     MpClientCycleFaction,
     MpSendChat,
     MpStartMatch,
+    // Phase 85 lobby II (room)
+    MpHostBan(u8),
+    MpHostSilence(u8),
+    MpMutePeer(u8),
+    MpVoteMap,
+    MpVoteMod(usize),
+    MpBalance,
+    MpApplyVotes,
+    MpTogglePublic,
+    // Phase 85 lobby browser
+    BrowserRefresh,
+    BrowserMode,
+    BrowserFree,
+    BrowserRating,
+    BrowserMods,
+    BrowserPassword,
+    BrowserSelect(usize),
+    BrowserJoin,
+    // Phase 87 mod browser
+    ModBrowserRefresh,
+    ModBrowserSort,
+    ModBrowserPage(i8),
+    ModBrowserSelect(usize),
+    ModBrowserInstall,
+    // Phase 86 Steam
+    SteamTogglePublic,
+    SteamHost,
+    SteamRefresh,
+    SteamSelect(usize),
+    SteamJoin,
+    SteamInviteDialog,
+    SteamInvite(usize),
+    // Phase 96 patch notes / update notice
+    PatchNotesScroll(i32),
+    OpenReleasePage,
     // Replays
     SelectReplay(usize),
     VerifyReplay,
+    /// Phase 105: open the AI coach Analysis screen for the selected replay.
+    AnalyzeReplay,
     WatchReplay,
     WatchReplayBookmark(usize),
     RefreshReplays,
     ClearReplaySearch,
     ShareReplay,
     DownloadReplay,
+    // Phase 147 playtest reports
+    PlaytestSelect(usize),
+    PlaytestOpen(usize),
+    PlaytestToggleClosed(usize),
+    PlaytestDelete(usize),
+    // Phase 105 Analysis screen
+    AnalysisPlayer(usize),
+    AnalysisSeries(crate::coach::CoachSeries),
+    AnalysisTab(analysis_screen::AnalysisTab),
+    AnalysisFinding(usize),
+    AnalysisDetailRow(usize),
+    AnalysisScroll(i32),
+    AnalysisWatch,
+    AnalysisBack,
     // Phase 51 Mod Manager
     SelectMod(usize),
     ToggleMod(usize),
     ToggleSelectedMod,
     DisableAllMods,
     RefreshMods,
-    // Options
-    CycleResolution,
-    ToggleFullscreen,
-    ToggleVsync,
-    CycleShadow,
-    ToggleBloom,
-    CycleAa,
-    SliderGamma(u16),
-    CycleUiTheme,
-    CycleLanguage,
-    SliderMaster(u8),
-    SliderMusic(u8),
-    SliderSfx(u8),
-    CycleDefaultFaction,
-    ToggleEdgeScroll,
+    // Options (Phase 93: one action per row / tab)
+    Opt(options_screen::OptRow),
+    OptTab(options_screen::OptTab),
     SaveOptions,
     ResetOptions,
     // Phase 23 key bindings
-    ToggleCardHotkeys,
     /// Start capturing a key for row `i` of [`crate::keymap::actions`].
     KeyRow(usize),
     KeysReset,
     KeysBack,
     KeysScroll(i32),
+    // Phase 84 profile page
+    ProfileRefresh,
+    ProfileMode,
+    ProfileOpt,
+    ProfileExport,
+    // Phase 92 first-run wizard
+    RunFirstRun,
+    FrNext,
+    FrBack,
+    FrSkip,
+    FrBrowse,
+    FrNative,
+    FrRecheck,
+    FrUseSuggested,
+    FrPickFound(usize),
+    FrBrowser(crate::ui_kit::DirBrowserAction),
+    FrBrowserUse,
+    FrPreset(usize),
+    FrLanguage(usize),
+    /// Phase 96: first-run "check for new versions" toggle.
+    FrUpdateCheck,
+    FrTutorial,
+    FrSkirmish,
+    FrCampaign,
+    FrMainMenu,
 }
 
 struct MenuState {
@@ -256,6 +519,9 @@ struct MenuState {
     lobby: Option<LobbyState>,
     ai_difficulty: Difficulty,
     game_options: GameOptions,
+    /// Phase 103: the skirmish game mode and every mode offered (built-in, mods, user).
+    game_mode: crate::game_mode::GameMode,
+    modes: Vec<crate::game_mode::GameMode>,
     vault_dir: PathBuf,
     vault_index: VaultIndex,
     replays: Vec<ReplayItem>,
@@ -285,15 +551,44 @@ struct MenuState {
     status: String,
     status_err: bool,
     map_count: usize,
+    /// Phase 67: campaign shell state machine + progress file.
+    campaign: crate::campaign::CampaignFlow,
+    /// Phase 67: briefing map markers for `(operation id, view)`.
+    campaign_view: Option<(String, crate::campaign::BriefingView)>,
+    /// Phase 84: profile page (fetched from the rendezvous on a worker thread).
+    profile: profile_screen::ProfilePage,
+    /// Phase 85: lobby password typed on the hub / browser.
+    mp_password: String,
+    /// Phase 85: client-side chat mute list (persisted).
+    mutes: crate::lobby_ii::MuteList,
+    /// Phase 85: public lobby browser.
+    browser: lobby_ii_screens::BrowserPage,
+    /// Phase 87: mod index browser.
+    mod_browser: mod_browser_screen::ModBrowserPage,
+    /// Phase 92: first-run wizard.
+    first_run: first_run_screens::FirstRunState,
+    /// Phase 93: Options tabs, live preview and the "Detect best settings" benchmark.
+    options: options_screen::OptionsState,
+    /// Where Options / the wizard save `settings.ini` (`None` in unit tests).
+    settings_file: Option<PathBuf>,
+    /// Phase 96: update check, patch notes scroll and the legacy replay worker.
+    update: patch_notes_screen::UpdatePage,
+    /// Phase 86: Steam lobbies / friends / presence (feature `steam`).
+    steam: steam_screen::SteamUi,
+    /// Phase 104: challenge / achievement screens.
+    challenges: challenge_screens::ChallengePage,
+    /// Phase 105: post-game AI coach analysis screen.
+    analysis: analysis_screen::AnalysisPage,
+    /// Phase 147: cached playtest reports (refreshed on navigation).
+    playtest_reports: Vec<crate::playtest::Report>,
+    playtest_selected: usize,
 }
 
 impl MenuState {
     fn new(game_dir: &Path, opts: &MenuOptions) -> Result<Self, String> {
         #[cfg(not(test))]
         let settings = {
-            let s = settings::settings_path()
-                .map(|p| Settings::load_from(&p).0)
-                .unwrap_or_default();
+            let s = settings::settings_path().map(|p| settings::load_upgrading(&p)).unwrap_or_default();
             settings::set_active(Some(s.clone()));
             s
         };
@@ -304,31 +599,12 @@ impl MenuState {
         crate::loc::init(game_dir);
 
         let fonts = Fonts::load(game_dir);
-        let mut images = ImageStore::default();
-        images.load_scd_textures(
-            game_dir,
-            &[
-                ("bg", "textures/ui/common/scx_menu/campaign-select/bg.dds"),
-                ("logo", "textures/ui/common/menus/main02/sc-logo-lg_bmp.dds"),
-                ("bg_classic", "textures/ui/common/menus/background-colossus_bmp.dds"),
-                ("bg_classic_sub", "textures/ui/common/menus/background-paint01_bmp.dds"),
-            ],
-        );
-        if !images.contains("bg") {
-            images.load_scd_textures(game_dir, &[("bg", "textures/ui/common/marketing/splash.dds")]);
-        }
+        let images = first_run_screens::load_menu_images(game_dir);
 
         let seed = opts.seed.unwrap_or(crate::sim::DEFAULT_SEED);
         let initial_map = opts.initial_map.as_deref().unwrap_or("SCMP_001");
         let lobby = lobby::scan_maps(game_dir).ok().map(|maps| {
-            LobbyState::with_maps(
-                game_dir,
-                maps,
-                initial_map,
-                seed,
-                &settings.player_name,
-                settings.default_faction,
-            )
+            LobbyState::with_maps(game_dir, maps, initial_map, seed, &settings.player_name, settings.default_faction)
         });
         let map_count = lobby.as_ref().map(|l| l.maps.len()).unwrap_or(0);
         let vault_dir = vault::default_vault_dir();
@@ -344,6 +620,8 @@ impl MenuState {
             lobby,
             ai_difficulty: Difficulty::Normal,
             game_options: GameOptions::default(),
+            game_mode: crate::game_mode::builtin_modes().remove(0),
+            modes: crate::game_mode::all_modes().0,
             vault_dir,
             vault_index: VaultIndex::default(),
             replays: Vec::new(),
@@ -370,25 +648,129 @@ impl MenuState {
             status: "Ready".to_string(),
             status_err: false,
             map_count,
+            campaign: crate::campaign::CampaignFlow::new(
+                // Phase 88: mods' and the user's missions follow the campaign.
+                if cfg!(test) { crate::campaign::builtin_operations() } else { crate::campaign::all_operations() },
+                if cfg!(test) { None } else { Some(crate::campaign::default_progress_path()) },
+            ),
+            campaign_view: None,
+            profile: profile_screen::ProfilePage::new(&settings.player_name),
+            mp_password: String::new(),
+            mutes: if cfg!(test) {
+                crate::lobby_ii::MuteList::in_memory()
+            } else {
+                crate::lobby_ii::MuteList::load_default()
+            },
+            browser: lobby_ii_screens::BrowserPage::new(),
+            mod_browser: mod_browser_screen::ModBrowserPage::new(if cfg!(test) {
+                std::env::temp_dir().join("farust-menu-test-no-mods")
+            } else {
+                crate::mods::mods_dir()
+            }),
+            first_run: first_run_screens::FirstRunState::new(game_dir),
+            options: options_screen::OptionsState::default(),
+            settings_file: if cfg!(test) { None } else { settings::settings_path() },
+            update: patch_notes_screen::UpdatePage::default(),
+            steam: steam_screen::SteamUi::default(),
+            challenges: challenge_screens::ChallengePage::new(&settings.player_name, !cfg!(test)),
+            analysis: analysis_screen::AnalysisPage::default(),
+            playtest_reports: crate::playtest::list_reports(&crate::playtest::playtest_dir()),
+            playtest_selected: 0,
         };
+        // Phase 96: opt-in update check on a background thread (never blocks startup).
+        if opts.snapshot.is_none() {
+            st.update.start(settings::update_check());
+        }
+        match st.screen {
+            ScreenId::Playtest => st.navigate(st.screen),
+            ScreenId::Challenges | ScreenId::Achievements | ScreenId::ChallengeResult => st.navigate(st.screen),
+            ScreenId::Analysis => {
+                if let Some(ref rp) = opts.replay {
+                    if opts.snapshot.is_some() {
+                        match analysis_screen::analyze_replay_sync(game_dir, rp) {
+                            Ok((rep, report)) => st.analysis.set_ready(Some(rep), Vec::new(), report, None),
+                            Err(e) => {
+                                st.analysis.view = analysis_screen::AnalysisView::Error(e.clone());
+                                st.set_status(e, true);
+                            }
+                        }
+                    } else {
+                        match Replay::load(rp) {
+                            Ok(rep) => {
+                                st.analysis.start_async(game_dir.to_path_buf(), rep, Vec::new(), None, ScreenId::Main)
+                            }
+                            Err(e) => {
+                                st.analysis.view = analysis_screen::AnalysisView::Error(e.clone());
+                                st.set_status(e, true);
+                            }
+                        }
+                    }
+                }
+            }
+            ScreenId::Briefing => st.navigate(ScreenId::Briefing),
+            ScreenId::Campaign => st.navigate(ScreenId::Campaign),
+            ScreenId::Profile => {
+                st.navigate(ScreenId::Profile);
+                // A snapshot has no event loop: wait for the fetch (bounded by its timeouts).
+                let t0 = Instant::now();
+                while st.snapshot_mode && st.profile.busy() && t0.elapsed() < Duration::from_secs(15) {
+                    st.poll_profile();
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
+            ScreenId::FirstRun(step) => {
+                // `--screen first-run-*`: open the wizard and walk to that page.
+                st.start_first_run(true);
+                let path: &[FirstRunStep] = match step {
+                    FirstRunStep::Install => &[],
+                    FirstRunStep::Browse => &[FirstRunStep::Browse],
+                    FirstRunStep::Hardware => &[FirstRunStep::Hardware],
+                    FirstRunStep::Language => &[FirstRunStep::Hardware, FirstRunStep::Language],
+                    FirstRunStep::Start => &[FirstRunStep::Hardware, FirstRunStep::Language, FirstRunStep::Start],
+                };
+                for s in path {
+                    st.first_run_go(*s);
+                }
+            }
+            ScreenId::Options => {
+                st.navigate(ScreenId::Options);
+                if let Some(t) = opts.options_tab {
+                    st.options.tab = t;
+                }
+            }
+            ScreenId::ModBrowser => {
+                st.navigate(ScreenId::ModBrowser);
+                let t0 = Instant::now();
+                while st.snapshot_mode && st.mod_browser.busy() && t0.elapsed() < Duration::from_secs(15) {
+                    st.poll_mod_browser();
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                if st.snapshot_mode && !st.mod_browser.page.entries.is_empty() {
+                    st.mod_browser_click(Action::ModBrowserSelect(0));
+                }
+            }
+            _ => {}
+        }
         #[cfg(not(test))]
         {
             st.refresh_replays(opts.screen == ScreenId::Replays);
             st.refresh_mods();
         }
         st.ensure_lobby_preview_image();
-        if let Some(ref target) = opts.connect_lobby {
+        if let Some(lobby) = opts.connect_lobby.as_deref().and_then(crate::steam_net::parse_connect_string) {
+            // Phase 86: `+connect_lobby <Steam lobby id>` (Steam launch / invite).
+            st.join_steam_lobby(lobby);
+            if crate::steam_net::global().is_none() {
+                st.screen = ScreenId::Multiplayer;
+            }
+        } else if let Some(ref target) = opts.connect_lobby {
             st.mp_join_addr = target.clone();
             if let Err(e) = st.start_join_lobby() {
                 st.screen = ScreenId::Multiplayer;
                 st.set_status(e, true);
             }
         } else if st.screen == ScreenId::MpLobby {
-            let bind_addr = if opts.snapshot.is_some() {
-                "127.0.0.1:0"
-            } else {
-                &st.mp_host_addr.clone()
-            };
+            let bind_addr = if opts.snapshot.is_some() { "127.0.0.1:0" } else { &st.mp_host_addr.clone() };
             if let Err(e) = st.start_host_lobby(bind_addr) {
                 st.status = e;
                 st.status_err = true;
@@ -430,15 +812,9 @@ impl MenuState {
     }
 
     fn available_maps(&self) -> Vec<LobbyMap> {
-        self.lobby
-            .as_ref()
-            .map(|l| l.maps.clone())
-            .unwrap_or_else(|| vec![LobbyMap {
-                id: "SCMP_001".into(),
-                name: "Burial Mounds".into(),
-                size: (256, 256),
-                armies: 2,
-            }])
+        self.lobby.as_ref().map(|l| l.maps.clone()).unwrap_or_else(|| {
+            vec![LobbyMap { id: "SCMP_001".into(), name: "Burial Mounds".into(), size: (256, 256), armies: 2 }]
+        })
     }
 
     fn start_host_lobby(&mut self, addr: &str) -> Result<(), String> {
@@ -455,16 +831,88 @@ impl MenuState {
             &self.settings.player_name,
             self.settings.default_faction as u8,
         );
+        self.open_host_lobby(addr, st)
+    }
+
+    /// Phase 70: CAMPAIGN → BRIEFING → HOST CO-OP: a 2-seat lobby for the briefed operation
+    /// at its difficulty (partner joins with the invite code or address like any lobby).
+    pub(crate) fn start_coop_lobby(&mut self) -> Result<(), String> {
+        let op = self.campaign.op().ok_or("no operation selected")?;
+        if self.campaign.stage != crate::campaign::Stage::Briefing {
+            return Err("open the operation's briefing first".into());
+        }
+        let coop = crate::net_lobby::CoopLobby {
+            op_id: op.id.clone(),
+            title: op.title().to_string(),
+            difficulty: self.campaign.difficulty(),
+        };
+        let map_id = op.mission.map.clone();
+        let seed = self.lobby.as_ref().map(|l| l.seed).unwrap_or(crate::sim::DEFAULT_SEED);
+        let st = NetLobbyState::new_coop(coop, &map_id, 2, seed, &self.settings.player_name, 0);
+        let addr = self.mp_host_addr.clone();
+        self.open_host_lobby(&addr, st)
+    }
+
+    /// Phase 88: identifies the host lobby's current map (content hash, size, folder) so peers
+    /// without it receive it at START (no-op when the map cannot be found / hashed).
+    pub(crate) fn identify_host_map(&mut self) {
+        let MpSession::Host(host) = &mut self.mp_session else {
+            return;
+        };
+        match crate::map_pack::local_identity(&self.game_dir, &host.state.map_id) {
+            Ok((_, dir, d)) => host.edit(|s| {
+                s.set_map_identity(d.hash, d.bytes, Some(dir));
+                Vec::new()
+            }),
+            Err(e) => {
+                if !cfg!(test) {
+                    eprintln!("lobby: map {} not identified for map sync: {e}", host.state.map_id);
+                }
+                host.edit(|s| {
+                    s.set_map_identity(0, 0, None);
+                    Vec::new()
+                });
+            }
+        }
+    }
+
+    fn open_host_lobby(&mut self, addr: &str, mut st: NetLobbyState) -> Result<(), String> {
+        // Phase 88: maps beyond the stock set are offered for the vote (peers may lack them).
+        if st.coop.is_none() {
+            st.map_pool = crate::lobby::pool_maps(&self.game_dir)
+                .into_iter()
+                .take(crate::net_lobby::MAX_MAP_POOL)
+                .map(|m| crate::net_lobby::PoolMap { id: m.id, name: m.name, armies: m.armies.min(255) as u8 })
+                .collect();
+        }
         let mut host = NetLobbyHost::bind(addr, st)?;
         self.mp_host_addr = host.local_addr.to_string();
+        // Phase 85: password, persistent ban list, installed mods offered for the vote.
+        if !self.mp_password.trim().is_empty() {
+            host.set_password(Some(self.mp_password.trim()));
+        }
+        #[cfg(not(test))]
+        {
+            host.set_ban_list(crate::lobby_ii::BanList::load_default());
+            let pool: Vec<crate::mods::Mod> = crate::mods::discover().into_iter().filter_map(|(_, m)| m.ok()).collect();
+            if !pool.is_empty() {
+                host.set_mod_pool(pool);
+            }
+        }
         let mut status_msg = format!("Hosting lobby on {}", self.mp_host_addr);
         if self.mp_use_code && (!self.snapshot_mode || std::env::var_os("FARUST_RENDEZVOUS").is_some()) {
             match host.register_invite(&self.mp_rendezvous, Duration::from_millis(250)) {
-                Ok(code) => status_msg = format!("Hosting on {} - Invite Code: {code}", self.mp_host_addr),
+                Ok(code) => {
+                    status_msg = format!("Hosting on {} - Invite Code: {code} (listed in LOBBIES)", self.mp_host_addr);
+                    // Phase 85: list publicly and rate the players (both via the rendezvous).
+                    let _ = host.set_public(true);
+                    host.fetch_ratings(&self.mp_rendezvous);
+                }
                 Err(_) => status_msg = format!("Hosting on {} (direct IP; rendezvous offline)", self.mp_host_addr),
             }
         }
         self.mp_session = MpSession::Host(Box::new(host));
+        self.identify_host_map();
         self.screen = ScreenId::MpLobby;
         self.focus = FocusField::MpChat;
         self.ensure_lobby_preview_image();
@@ -475,14 +923,14 @@ impl MenuState {
     fn start_join_lobby(&mut self) -> Result<(), String> {
         let raw = self.mp_join_addr.trim().to_string();
         if crate::rendezvous::looks_like_code(&raw) {
-            let code = crate::rendezvous::normalize_code(&raw)
-                .ok_or_else(|| format!("invalid invite code '{raw}'"))?;
+            let code = crate::rendezvous::normalize_code(&raw).ok_or_else(|| format!("invalid invite code '{raw}'"))?;
             let rv = if !self.mp_rendezvous.trim().is_empty() {
                 self.mp_rendezvous.trim().to_string()
             } else {
                 settings::effective_rendezvous(Some(&self.settings))
             };
-            let client = NetLobbyClient::connect_code(&rv, &code, false, &self.settings.player_name);
+            let client =
+                NetLobbyClient::connect_code_with(&rv, &code, false, &self.settings.player_name, self.join_options());
             self.mp_session = MpSession::Client(Box::new(client));
             self.screen = ScreenId::MpLobby;
             self.focus = FocusField::MpChat;
@@ -495,7 +943,7 @@ impl MenuState {
         if let Some(path) = settings::settings_path() {
             let _ = self.settings.save_to(&path);
         }
-        let client = NetLobbyClient::connect(&addr, &self.settings.player_name);
+        let client = NetLobbyClient::connect_with(&addr, &self.settings.player_name, self.join_options());
         self.mp_session = MpSession::Client(Box::new(client));
         self.screen = ScreenId::MpLobby;
         self.focus = FocusField::MpChat;
@@ -515,11 +963,7 @@ impl MenuState {
         let _ = self.vault_index.sync(
             &self.vault_dir,
             game_opt,
-            vault::SyncOptions {
-                run_sim: full_index,
-                generate_thumbs: full_index,
-                force_rebuild: false,
-            },
+            vault::SyncOptions { run_sim: full_index, generate_thumbs: full_index, force_rebuild: false },
         );
         self.apply_replay_filter();
         if full_index {
@@ -529,10 +973,7 @@ impl MenuState {
 
     fn apply_replay_filter(&mut self) {
         let q = VaultQuery::parse(&self.replay_search);
-        let selected_name = self
-            .replays
-            .get(self.replay_selected)
-            .map(|r| r.entry.file_name.clone());
+        let selected_name = self.replays.get(self.replay_selected).map(|r| r.entry.file_name.clone());
         self.replays = self
             .vault_index
             .search(&q)
@@ -560,10 +1001,7 @@ impl MenuState {
             if self.images.contains(&it.thumb_key) {
                 continue;
             }
-            let loaded = it
-                .entry
-                .thumb_path_in(&self.vault_dir)
-                .and_then(|p| vault::load_rgba_png(&p).ok());
+            let loaded = it.entry.thumb_path_in(&self.vault_dir).and_then(|p| vault::load_rgba_png(&p).ok());
             let img = loaded.unwrap_or_else(|| {
                 vault::render_thumbnail(
                     game_opt,
@@ -583,10 +1021,8 @@ impl MenuState {
         let mut matched_specs: Vec<bool> = vec![false; enabled_specs.len()];
 
         for (dir, res) in crate::mods::discover() {
-            let folder = dir
-                .file_name()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_else(|| dir.display().to_string());
+            let folder =
+                dir.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| dir.display().to_string());
             match res {
                 Ok(m) => {
                     let mut is_enabled = false;
@@ -684,11 +1120,7 @@ impl MenuState {
                 continue;
             }
             if let Some(ref e) = it.error {
-                let label = it
-                    .loaded
-                    .as_ref()
-                    .map(|m| m.name.clone())
-                    .unwrap_or_else(|| it.spec.clone());
+                let label = it.loaded.as_ref().map(|m| m.name.clone()).unwrap_or_else(|| it.spec.clone());
                 conflicts.push(crate::mods::ModConflict::LoadError { spec: label, error: e.clone() });
             } else if let Some(ref m) = it.loaded {
                 enabled_loaded.push(m.clone());
@@ -699,21 +1131,16 @@ impl MenuState {
     }
 
     fn persist_mods_selection(&mut self) {
-        let specs: Vec<String> = self
-            .mods_items
-            .iter()
-            .filter(|it| it.enabled)
-            .map(|it| it.spec.clone())
-            .collect();
+        let specs: Vec<String> = self.mods_items.iter().filter(|it| it.enabled).map(|it| it.spec.clone()).collect();
         self.settings.mods = specs.clone();
         self.draft.mods = specs.clone();
         #[cfg(not(test))]
         {
-            if let Some(p) = settings::settings_path() {
-                if let Err(e) = self.settings.save_to(&p) {
-                    self.set_status(format!("Failed to save settings.ini: {e}"), true);
-                    return;
-                }
+            if let Some(p) = settings::settings_path()
+                && let Err(e) = self.settings.save_to(&p)
+            {
+                self.set_status(format!("Failed to save settings.ini: {e}"), true);
+                return;
             }
             settings::set_active(Some(self.settings.clone()));
             crate::mods::set_runtime_enabled(specs);
@@ -724,10 +1151,7 @@ impl MenuState {
             self.set_status(format!("{enabled_n} mod(s) enabled (saved to settings.ini)"), false);
         } else {
             self.set_status(
-                format!(
-                    "{enabled_n} mod(s) enabled - {} CONFLICT(S) DETECTED",
-                    self.mods_conflicts.len()
-                ),
+                format!("{enabled_n} mod(s) enabled - {} CONFLICT(S) DETECTED", self.mods_conflicts.len()),
                 true,
             );
         }
@@ -738,6 +1162,10 @@ impl MenuState {
         let from = self.screen;
         self.screen = to;
         self.keys_capture = None;
+        // Phase 93: leaving Options / Keys without SAVE & APPLY drops the live preview.
+        if matches!(from, ScreenId::Options | ScreenId::Keys) && !matches!(to, ScreenId::Options | ScreenId::Keys) {
+            self.revert_preview();
+        }
         match to {
             // Options <-> Keys share one draft (unsaved key edits survive the round trip).
             ScreenId::Options if from == ScreenId::Keys => {
@@ -759,11 +1187,7 @@ impl MenuState {
                 #[cfg(test)]
                 self.apply_replay_filter();
                 self.set_status(
-                    format!(
-                        "{} replay(s) in vault ({})",
-                        self.replays.len(),
-                        self.vault_dir.display()
-                    ),
+                    format!("{} replay(s) in vault ({})", self.replays.len(), self.vault_dir.display()),
                     false,
                 );
             }
@@ -778,7 +1202,11 @@ impl MenuState {
                     self.set_status(format!("{en} enabled mod(s) - {cf} conflict(s) detected"), true);
                 } else {
                     self.set_status(
-                        format!("{} mod(s) discovered ({en} enabled) in {}", self.mods_items.len(), crate::mods::mods_dir().display()),
+                        format!(
+                            "{} mod(s) discovered ({en} enabled) in {}",
+                            self.mods_items.len(),
+                            crate::mods::mods_dir().display()
+                        ),
                         false,
                     );
                 }
@@ -790,6 +1218,95 @@ impl MenuState {
                 self.ensure_lobby_preview_image();
                 self.set_status("Configure map, teams, AI & rules", false);
             }
+            ScreenId::Campaign => {
+                self.campaign.back();
+                self.campaign.back();
+                self.set_status("Select an operation and difficulty", false);
+            }
+            ScreenId::Briefing => {
+                if self.campaign.stage == crate::campaign::Stage::Debrief {
+                    self.campaign.back();
+                }
+                if self.campaign.stage == crate::campaign::Stage::Select
+                    && let Err(e) = self.campaign.open_briefing()
+                {
+                    self.screen = ScreenId::Campaign;
+                    self.set_status(e, true);
+                    return;
+                }
+                self.ensure_briefing_view();
+                self.set_status(
+                    format!("Difficulty {} - START OPERATION when ready", self.campaign.difficulty().label()),
+                    false,
+                );
+            }
+            ScreenId::Profile => {
+                if self.profile.name.trim().is_empty() {
+                    self.profile.name = self.settings.player_name.clone();
+                }
+                self.set_status("Ranked profile: opt in to record rated games (name only, exportable)", false);
+                #[cfg(not(test))]
+                if !self.profile.busy()
+                    && matches!(self.profile.view, profile_screen::ProfileView::Empty(_))
+                    && crate::rendezvous::valid_name(&self.profile.name)
+                {
+                    let rv = settings::effective_rendezvous(Some(&self.settings));
+                    self.profile.start_fetch(&rv);
+                }
+            }
+            ScreenId::ModBrowser => {
+                self.mod_browser.refresh_local();
+                self.set_status("Mods on the rendezvous - search, select one and INSTALL", false);
+                #[cfg(not(test))]
+                if self.mod_browser.page.entries.is_empty() && !self.mod_browser.busy() {
+                    let rv = settings::effective_rendezvous(Some(&self.settings));
+                    self.mod_browser.start_search(&rv);
+                }
+            }
+            ScreenId::LobbyBrowser => {
+                self.set_status("Public lobbies - pick filters, select a lobby and JOIN", false);
+                #[cfg(not(test))]
+                if !self.browser.busy() {
+                    let rv = settings::effective_rendezvous(Some(&self.settings));
+                    self.browser.start_fetch(&rv);
+                }
+            }
+            ScreenId::Steam => {
+                if let Some(api) = crate::steam_net::global() {
+                    api.request_lobby_list();
+                    api.request_friends();
+                    self.set_status("Steam: friends' lobbies, public farust lobbies and invites", false);
+                }
+            }
+            ScreenId::Challenges | ScreenId::Achievements => {
+                self.challenges.profile = self.settings.player_name.clone();
+                self.challenges.reload();
+                self.set_status(
+                    if self.screen == ScreenId::Challenges {
+                        "Pick a challenge: PLAY it, or WATCH the scripted gold solution"
+                    } else {
+                        "Achievements are recomputed from your replays (farust achievements recompute)"
+                    },
+                    false,
+                );
+            }
+            ScreenId::Playtest => {
+                self.playtest_reports = crate::playtest::list_reports(&crate::playtest::playtest_dir());
+                self.ensure_playtest_thumbnails();
+                self.playtest_selected = self.playtest_selected.min(self.playtest_reports.len().saturating_sub(1));
+                let open = self.playtest_reports.iter().filter(|r| r.is_open()).count();
+                self.set_status(
+                    format!(
+                        "{} playtest report(s), {open} open (F9 in a match files one)",
+                        self.playtest_reports.len()
+                    ),
+                    false,
+                );
+            }
+            ScreenId::Main => {
+                self.playtest_reports = crate::playtest::list_reports(&crate::playtest::playtest_dir());
+            }
+            ScreenId::ChallengeResult => self.challenges.reload(),
             ScreenId::Multiplayer => {
                 self.mp_join_addr = self.settings.last_host.clone();
                 self.mp_rendezvous = settings::effective_rendezvous(Some(&self.settings));
@@ -837,6 +1354,20 @@ impl MenuState {
             ScreenId::Mods => self.draw_mods(c),
             ScreenId::Options => self.draw_options(c),
             ScreenId::Keys => self.draw_keys(c),
+            ScreenId::Campaign => self.draw_campaign(c),
+            ScreenId::Briefing => self.draw_briefing(c),
+            ScreenId::Debrief => self.draw_debrief(c),
+            ScreenId::Profile => self.draw_profile(c),
+            ScreenId::LobbyBrowser => self.draw_browser(c),
+            ScreenId::ModBrowser => self.draw_mod_browser(c),
+            ScreenId::FirstRun(_) => self.draw_first_run(c),
+            ScreenId::PatchNotes => self.draw_patch_notes(c),
+            ScreenId::Steam => self.draw_steam(c),
+            ScreenId::Challenges => self.draw_challenges(c),
+            ScreenId::ChallengeResult => self.draw_challenge_result(c),
+            ScreenId::Achievements => self.draw_achievements(c),
+            ScreenId::Analysis => self.draw_analysis(c),
+            ScreenId::Playtest => self.draw_playtest(c),
         }
     }
 
@@ -850,32 +1381,64 @@ impl MenuState {
             ScreenId::Mods => self.mods_widgets(w, h),
             ScreenId::Options => self.options_widgets(w, h),
             ScreenId::Keys => self.keys_widgets(w, h),
+            ScreenId::Campaign => self.campaign_widgets(w, h),
+            ScreenId::Briefing => self.briefing_widgets(w, h),
+            ScreenId::Debrief => self.debrief_widgets(w, h),
+            ScreenId::Profile => self.profile_widgets(w, h),
+            ScreenId::LobbyBrowser => self.browser_widgets(w, h),
+            ScreenId::ModBrowser => self.mod_browser_widgets(w, h),
+            ScreenId::FirstRun(_) => self.first_run_widgets(w, h),
+            ScreenId::PatchNotes => self.patch_notes_widgets(w, h),
+            ScreenId::Steam => self.steam_widgets(w, h),
+            ScreenId::Challenges => self.challenge_widgets(w, h),
+            ScreenId::ChallengeResult => self.challenge_result_widgets(w, h),
+            ScreenId::Achievements => self.achievement_widgets(w, h),
+            ScreenId::Analysis => self.analysis_widgets(w, h),
+            ScreenId::Playtest => self.playtest_widgets(w, h),
         }
     }
 
     // ---- Main Menu -----------------------------------------------------------
 
+    /// Phase 147: the playtest-reports link under the patch-notes link.
+    fn playtest_link_rect(w: f32, h: f32) -> Rect {
+        let bx = (w * 0.08).max(48.0);
+        let by0 = (h * 0.30).max(185.0);
+        Rect::new(bx, (by0 + MAIN_ENTRIES as f32 * MAIN_PITCH + 38.0).min(h - 26.0), 280.0, 24.0)
+    }
+
     fn main_widgets(&self, w: f32, h: f32) -> Vec<(Rect, Action)> {
         let bx = (w * 0.08).max(48.0);
         let bw = 280.0;
-        let bh = 40.0;
-        let gap = 8.0;
+        // Phase 104: ten entries (CHALLENGES added) at a 44 px pitch so they fit 1280x720.
+        let bh = MAIN_PITCH - 6.0;
+        let gap = 6.0;
         let by0 = (h * 0.30).max(185.0);
         let items = [
-            ("CAMPAIGN", Action::StartCampaign),
+            ("CAMPAIGN", Action::Go(ScreenId::Campaign)),
             ("SKIRMISH", Action::Go(ScreenId::Skirmish)),
             ("TUTORIAL", Action::StartTutorial),
+            ("CHALLENGES", Action::Go(ScreenId::Challenges)),
             ("MULTIPLAYER", Action::Go(ScreenId::Multiplayer)),
+            ("PROFILE", Action::Go(ScreenId::Profile)),
             ("REPLAYS", Action::Go(ScreenId::Replays)),
             ("MODS", Action::Go(ScreenId::Mods)),
             ("OPTIONS", Action::Go(ScreenId::Options)),
             ("QUIT TO DESKTOP", Action::Quit),
         ];
-        items
+        let mut out: Vec<(Rect, Action)> = items
             .into_iter()
             .enumerate()
             .map(|(i, (_, act))| (Rect::new(bx, by0 + i as f32 * (bh + gap), bw, bh), act))
-            .collect()
+            .collect();
+        // Phase 147: playtest reports entry (number of open reports in the label).
+        out.push((Self::playtest_link_rect(w, h), Action::Go(ScreenId::Playtest)));
+        // Phase 96: PATCH NOTES link and the new-version notice.
+        out.push((self.patch_notes_link_rect(w, h), Action::Go(ScreenId::PatchNotes)));
+        if let Some(r) = self.update_notice_rect(w) {
+            out.push((r, Action::Go(ScreenId::PatchNotes)));
+        }
+        out
     }
 
     fn draw_main(&self, c: &mut Canvas) {
@@ -892,27 +1455,34 @@ impl MenuState {
         let lang = self.preview_lang();
         let tr = |k: &str, fb: &str| crate::loc::tr_lang(&lang, k, fb);
         let by0 = (h * 0.30).max(185.0);
-        // Phase 49/51: eight entries of 40 px + 8 px gaps, plus 18 px padding top and bottom.
-        let nav_box = Rect::new(bx - 16.0, by0 - 18.0, 312.0, 8.0 * 48.0 - 8.0 + 36.0);
+        // Phase 104: ten entries at MAIN_PITCH (6 px gaps), plus 18 px padding top and bottom.
+        let nav_box = Rect::new(bx - 16.0, by0 - 18.0, 312.0, MAIN_ENTRIES as f32 * MAIN_PITCH - 6.0 + 36.0);
         c.panel(nav_box);
         let labels = [
             tr("ui.campaign", "CAMPAIGN"),
             tr("ui.skirmish", "SKIRMISH"),
             tr("ui.tutorial", "TUTORIAL"),
+            tr("ui.challenges", "CHALLENGES"),
             tr("ui.multiplayer", "MULTIPLAYER"),
+            tr("ui.ranked_profile", "PROFILE"),
             tr("ui.replays", "REPLAYS"),
             tr("ui.mods", "MODS"),
             tr("ui.options", "OPTIONS"),
             tr("ui.quit_desktop", "QUIT TO DESKTOP"),
         ];
-        for (i, (r, _)) in self.main_widgets(w, h).into_iter().enumerate() {
-            let st = WState {
-                hover: c.is_hover(r),
-                primary: i == 0,
-                ..Default::default()
-            };
+        for (i, (r, _)) in self.main_widgets(w, h).into_iter().enumerate().take(labels.len()) {
+            let st = WState { hover: c.is_hover(r), primary: i == 0, ..Default::default() };
             c.button(r, &labels[i], st);
         }
+        // Phase 147: open playtest reports, below the main entries.
+        {
+            let open = self.playtest_reports.iter().filter(|r| r.is_open()).count();
+            let r = Self::playtest_link_rect(w, h);
+            let st = WState { hover: c.is_hover(r), ..Default::default() };
+            let label = format!("{} ({open})", tr("ui.playtest", "PLAYTEST REPORTS"));
+            c.button(r, &label, st);
+        }
+        self.draw_update_notice(c);
 
         // Right-hand profile & engine overview card
         let rx = (w - 430.0).max(bx + 340.0);
@@ -935,10 +1505,22 @@ impl MenuState {
                 ("Audio Volume", format!("{}%", self.settings.master_volume)),
             ] {
                 c.text(inner.x, y, bold(14.0), k, theme::DIM);
-                c.text_in(Rect::new(inner.x + 150.0, y - 2.0, inner.w - 150.0, 22.0), body(15.0), &v, theme::TEXT, Align::Right);
+                c.text_in(
+                    Rect::new(inner.x + 150.0, y - 2.0, inner.w - 150.0, 22.0),
+                    body(15.0),
+                    &v,
+                    theme::TEXT,
+                    Align::Right,
+                );
                 y += 30.0;
             }
-            c.text(inner.x, inner.bottom() - 44.0, body(13.0), "In-match: F6 Quicksave | F9 Quickload", theme::DIM);
+            c.text(
+                inner.x,
+                inner.bottom() - 44.0,
+                body(13.0),
+                "In-match: F6 Quicksave | F9 Report a problem",
+                theme::DIM,
+            );
             c.text(inner.x, inner.bottom() - 22.0, body(13.0), "Enter Chat | Esc Pause Menu | Tab Score", theme::DIM);
         }
     }
@@ -950,10 +1532,8 @@ impl MenuState {
             let f = Frame::new(w, h);
             return vec![(f.footer_button(0, false, 160.0), Action::BackToMain)];
         };
-        let mut out: Vec<(Rect, Action)> = lobby::widgets(lob, w, h)
-            .into_iter()
-            .map(|(r, a)| (r, Action::Skirmish(a)))
-            .collect();
+        let mut out: Vec<(Rect, Action)> =
+            lobby::widgets(lob, w, h).into_iter().map(|(r, a)| (r, Action::Skirmish(a))).collect();
         // Extra cyclers placed neatly in the info block above the seed bar
         let c = Frame::new(w, h).content;
         let list_w = (c.w * 0.32).clamp(300.0, 430.0);
@@ -966,23 +1546,57 @@ impl MenuState {
         let info_w = (c.right() - preview_right - 32.0).max(100.0);
         let info_y = c.y + 12.0;
         let seed_y = info_y + size - 34.0;
-        let mut cy = (info_y + 142.0).min(seed_y - 98.0);
+        let mut cy = lobby::info_options_top(info_y, size);
         let cw = (info_w - 110.0).max(90.0);
-        if info_w >= 210.0 && cy + 88.0 <= seed_y {
-            for act in [Action::CycleAiDiff, Action::CycleVictory, Action::CycleUnitCap] {
+        if info_w >= 210.0 && cy + 90.0 <= seed_y - 4.0 {
+            // Phase 103: AI / mode / unit cap always; the share condition when it fits, else
+            // beside the unit cap.
+            for act in [Action::CycleAiDiff, Action::CycleMode, Action::CycleUnitCap] {
                 out.push((Rect::new(info_x + 106.0, cy, cw, 26.0), act));
                 cy += 30.0;
             }
+            if cy + 26.0 <= seed_y - 4.0 {
+                out.push((Rect::new(info_x + 106.0, cy, cw, 26.0), Action::CycleShare));
+            } else if cw >= 200.0 {
+                let half = (cw - 6.0) * 0.5;
+                if let Some((r, _)) = out.iter_mut().find(|(_, a)| matches!(a, Action::CycleUnitCap)) {
+                    r.w = half;
+                }
+                out.push((Rect::new(info_x + 106.0 + half + 6.0, cy - 30.0, half, 26.0), Action::CycleShare));
+            }
         }
         out
+    }
+
+    /// Phase 103: tooltip of a skirmish option cycler.
+    fn skirmish_tooltip(&self, act: &Action) -> Option<String> {
+        match act {
+            Action::CycleMode => Some(self.game_mode.tooltip()),
+            Action::CycleUnitCap => Some(crate::loc::tr(
+                "tt.unit_cap",
+                "Most units (and started constructions) each army may have at once.",
+            )),
+            Action::CycleShare => Some(share_tooltip(self.game_options.share)),
+            _ => None,
+        }
     }
 
     fn draw_skirmish(&self, c: &mut Canvas) {
         let Some(ref lob) = self.lobby else {
             let f = Frame::new(c.w, c.h);
             c.chrome(&f, "SKIRMISH", "No maps found");
-            c.text_in(f.content, bold(18.0), "Install Forged Alliance maps or set FA_PATH", theme::BAD, Align::Center);
-            c.button(f.footer_button(0, false, 160.0), "BACK", WState { hover: c.is_hover(f.footer_button(0, false, 160.0)), ..Default::default() });
+            c.text_in(
+                f.content,
+                bold(18.0),
+                "Install Forged Alliance maps or set FA_PATH",
+                theme::bad(),
+                Align::Center,
+            );
+            c.button(
+                f.footer_button(0, false, 160.0),
+                "BACK",
+                WState { hover: c.is_hover(f.footer_button(0, false, 160.0)), ..Default::default() },
+            );
             return;
         };
         lobby::draw(c, lob);
@@ -993,22 +1607,52 @@ impl MenuState {
                     c.text_in(Rect::new(r.x - 106.0, r.y, 100.0, r.h), bold(13.0), "AI LEVEL", theme::DIM, Align::Left);
                     c.cycler(r, self.ai_difficulty.name(), st);
                 }
-                Action::CycleVictory => {
-                    c.text_in(Rect::new(r.x - 106.0, r.y, 100.0, r.h), bold(13.0), "VICTORY", theme::DIM, Align::Left);
-                    c.cycler(r, self.game_options.victory.label(), st);
+                Action::CycleMode => {
+                    let lbl = crate::loc::tr("ui.mode", "MODE");
+                    c.text_in(Rect::new(r.x - 106.0, r.y, 100.0, r.h), bold(13.0), &lbl, theme::DIM, Align::Left);
+                    c.cycler(r, &self.game_mode.label(), st);
                 }
                 Action::CycleUnitCap => {
-                    c.text_in(Rect::new(r.x - 106.0, r.y, 100.0, r.h), bold(13.0), "UNIT CAP", theme::DIM, Align::Left);
-                    let lbl = if self.game_options.unit_cap == 0 {
-                        "Unlimited".to_string()
+                    let lbl = crate::loc::tr("ui.unit_cap", "UNIT CAP");
+                    c.text_in(Rect::new(r.x - 106.0, r.y, 100.0, r.h), bold(13.0), &lbl, theme::DIM, Align::Left);
+                    c.cycler(r, &unit_cap_label(self.game_options.unit_cap), st);
+                }
+                Action::CycleShare => {
+                    let lbl = crate::loc::tr("ui.share", "SHARE");
+                    if r.x > self.skirmish_label_x(c.w, c.h) + 120.0 {
+                        // Beside the unit cap: the label goes into the cycler.
+                        c.cycler(r, &format!("{lbl}: {}", share_label(self.game_options.share)), st);
                     } else {
-                        self.game_options.unit_cap.to_string()
-                    };
-                    c.cycler(r, &lbl, st);
+                        c.text_in(Rect::new(r.x - 106.0, r.y, 100.0, r.h), bold(13.0), &lbl, theme::DIM, Align::Left);
+                        c.cycler(r, &share_label(self.game_options.share), st);
+                    }
                 }
                 _ => {}
             }
         }
+        // Phase 103: hover tooltips for the option cyclers.
+        for (r, act) in self.skirmish_widgets(c.w, c.h) {
+            if c.is_hover(r)
+                && let Some(tip) = self.skirmish_tooltip(&act)
+            {
+                draw_tooltip_box(c, r, &tip);
+            }
+        }
+    }
+
+    /// Phase 103: a client's tooltip for the lobby's game options.
+    fn mp_options_tooltip(&self, ls: &crate::net_lobby::NetLobbyState) -> String {
+        let mode = mode_tooltip(&self.modes, &ls.mode_id);
+        format!("{} {}", mode, share_tooltip(ls.options.share)).trim().to_string()
+    }
+
+    /// Left edge of the option cyclers' labels on the skirmish screen.
+    fn skirmish_label_x(&self, w: f32, h: f32) -> f32 {
+        self.skirmish_widgets(w, h)
+            .iter()
+            .find(|(_, a)| matches!(a, Action::CycleAiDiff))
+            .map(|(r, _)| r.x - 106.0)
+            .unwrap_or(0.0)
     }
 
     // ---- Multiplayer Hub -----------------------------------------------------
@@ -1028,9 +1672,16 @@ impl MenuState {
             (Rect::new(left_x + 24.0, top + 154.0, col_w - 48.0, 32.0), Action::Focus(FocusField::MpRendezvous)),
             (Rect::new(left_x + 24.0, py + ph - 58.0, col_w - 48.0, 40.0), Action::HostLobby),
             (Rect::new(right_x + 24.0, top + 56.0, col_w - 48.0, 34.0), Action::Focus(FocusField::MpJoinAddr)),
+            // Phase 85: lobby password (host sets / join presents) and the lobby browser.
+            (Rect::new(right_x + 24.0, top + 176.0, col_w - 48.0, 30.0), Action::Focus(FocusField::MpPassword)),
+            (Rect::new(right_x + 24.0, py + ph - 104.0, col_w - 48.0, 38.0), Action::Go(ScreenId::LobbyBrowser)),
             (Rect::new(right_x + 24.0, py + ph - 58.0, col_w - 48.0, 40.0), Action::JoinLobby),
             (f.footer_button(0, false, 160.0), Action::BackToMain),
         ]
+        .into_iter()
+        // Phase 86: STEAM only in steam builds with Steam running.
+        .chain(crate::steam_net::global().map(|_| (f.footer_button(1, false, 160.0), Action::Go(ScreenId::Steam))))
+        .collect()
     }
 
     fn draw_mp_hub(&self, c: &mut Canvas) {
@@ -1045,17 +1696,48 @@ impl MenuState {
 
         let left_r = Rect::new(left_x, py, col_w, ph);
         let lin = c.titled_panel(left_r, "HOST LOBBY");
-        c.text(lin.x + 12.0, lin.y + 4.0, body(15.0), &format!("Host player: {}", self.settings.player_name), theme::TEXT);
+        c.text(
+            lin.x + 12.0,
+            lin.y + 4.0,
+            body(15.0),
+            &format!("Host player: {}", self.settings.player_name),
+            theme::TEXT,
+        );
         c.text(lin.x + 12.0, lin.y + 34.0, bold(13.0), "BIND ADDRESS (IP:PORT)", theme::DIM);
         c.text(lin.x + 12.0, lin.y + 102.0, bold(13.0), "INVITE CODE RELAY", theme::DIM);
         c.text(lin.x + 12.0, lin.y + 132.0, bold(13.0), "RENDEZVOUS SERVER (HOST:PORT)", theme::DIM);
 
         let right_r = Rect::new(right_x, py, col_w, ph);
         let rin = c.titled_panel(right_r, "JOIN GAME");
-        c.text(rin.x + 12.0, rin.y + 4.0, body(15.0), "Join by invite code (XXXX-XXXX) or direct IP:port.", theme::TEXT);
+        c.text(
+            rin.x + 12.0,
+            rin.y + 4.0,
+            body(15.0),
+            "Join by invite code (XXXX-XXXX) or direct IP:port.",
+            theme::TEXT,
+        );
         c.text(rin.x + 12.0, rin.y + 34.0, bold(13.0), "HOST ADDRESS OR INVITE CODE", theme::DIM);
-        c.text(rin.x + 12.0, rin.y + 106.0, body(13.0), "Direct TCP tried first; relays through rendezvous if NAT blocks.", theme::DIM);
-        c.text(rin.x + 12.0, rin.y + 128.0, body(13.0), "Self-host relay: `farust rendezvous 0.0.0.0:15050`", theme::ACCENT);
+        c.text(
+            rin.x + 12.0,
+            rin.y + 106.0,
+            body(13.0),
+            "Direct TCP tried first; relays through rendezvous if NAT blocks.",
+            theme::DIM,
+        );
+        c.text(
+            rin.x + 12.0,
+            rin.y + 128.0,
+            body(13.0),
+            "Self-host relay: `farust rendezvous 0.0.0.0:15050`",
+            theme::ACCENT,
+        );
+        c.text(
+            rin.x + 12.0,
+            rin.y + 154.0,
+            bold(13.0),
+            "LOBBY PASSWORD (OPTIONAL: HOST SETS / JOIN ENTERS)",
+            theme::DIM,
+        );
 
         for (r, act) in self.mp_hub_widgets(c.w, c.h) {
             let st = WState { hover: c.is_hover(r), ..Default::default() };
@@ -1065,18 +1747,36 @@ impl MenuState {
                 }
                 Action::ToggleMpUseCode => c.checkbox(r, self.mp_use_code, st),
                 Action::Focus(FocusField::MpRendezvous) => {
-                    c.text_field(r, &self.mp_rendezvous, self.focus == FocusField::MpRendezvous, crate::rendezvous::DEFAULT_ADDR, st);
+                    c.text_field(
+                        r,
+                        &self.mp_rendezvous,
+                        self.focus == FocusField::MpRendezvous,
+                        crate::rendezvous::DEFAULT_ADDR,
+                        st,
+                    );
                 }
                 Action::HostLobby => c.button(r, "OPEN MULTIPLAYER LOBBY", WState { primary: true, ..st }),
                 Action::Focus(FocusField::MpJoinAddr) => {
-                    c.text_field(r, &self.mp_join_addr, self.focus == FocusField::MpJoinAddr, "XXXX-XXXX or 127.0.0.1:15000", st);
+                    c.text_field(
+                        r,
+                        &self.mp_join_addr,
+                        self.focus == FocusField::MpJoinAddr,
+                        "XXXX-XXXX or 127.0.0.1:15000",
+                        st,
+                    );
                 }
                 Action::JoinLobby => c.button(r, "CONNECT TO HOST", WState { primary: true, ..st }),
+                Action::Focus(FocusField::MpPassword) => {
+                    let shown = "*".repeat(self.mp_password.chars().count());
+                    c.text_field(r, &shown, self.focus == FocusField::MpPassword, "no password", st);
+                }
+                Action::Go(ScreenId::LobbyBrowser) => c.button(r, "BROWSE PUBLIC LOBBIES", st),
+                Action::Go(ScreenId::Steam) => c.button(r, "STEAM", WState { primary: true, ..st }),
                 Action::BackToMain => c.button(r, "BACK", st),
                 _ => {}
             }
         }
-        c.footer_status(&f, &self.status, if self.status_err { theme::BAD } else { theme::DIM });
+        c.footer_status(&f, &self.status, if self.status_err { theme::bad() } else { theme::DIM });
     }
 
     // ---- Multiplayer Lobby Room ----------------------------------------------
@@ -1095,9 +1795,17 @@ impl MenuState {
                 let mw = left_w - 24.0;
                 if host.invite_code.is_some() {
                     out.push((Rect::new(c.x + left_w - 134.0, c.y + 8.0, 122.0, 24.0), Action::MpCopyInviteCode));
+                } else if self.steam.lobby.is_some() {
+                    out.push((Rect::new(c.x + left_w - 134.0, c.y + 8.0, 122.0, 24.0), Action::Go(ScreenId::Steam)));
                 }
-                out.push((Rect::new(c.x + 12.0, c.y + 44.0, mw - 120.0, 28.0), Action::MpHostNextMap));
+                // Phase 70: a co-op lobby plays the host's briefed operation (no map choice).
+                if st.coop.is_none() {
+                    out.push((Rect::new(c.x + 12.0, c.y + 44.0, mw - 120.0, 28.0), Action::MpHostNextMap));
+                }
                 out.push((Rect::new(c.x + 12.0 + mw - 112.0, c.y + 44.0, 112.0, 28.0), Action::MpHostSeedRandom));
+                if st.coop.is_none() {
+                    out.extend(mp_option_rects(c, left_w));
+                }
                 let _ = Action::MpHostPrevMap;
                 for i in 0..st.slots.len() {
                     let y = c.y + 116.0 + i as f32 * 32.0;
@@ -1110,7 +1818,8 @@ impl MenuState {
                         if pid == HOST_ID {
                             out.push((Rect::new(sx + sw * 0.82, y, sw * 0.18, 26.0), Action::MpHostMoveSlot(i)));
                         } else {
-                            out.push((Rect::new(sx + sw * 0.82, y, sw * 0.18, 26.0), Action::MpHostKick(pid)));
+                            out.push((Rect::new(sx + sw * 0.82, y, sw * 0.09 - 2.0, 26.0), Action::MpHostKick(pid)));
+                            out.push((Rect::new(sx + sw * 0.91, y, sw * 0.09, 26.0), Action::MpHostBan(pid)));
                         }
                     }
                 }
@@ -1134,6 +1843,8 @@ impl MenuState {
         let inp_y = chat_y + chat_h - 42.0;
         out.push((Rect::new(right_x + 12.0, inp_y, right_w - 104.0, 30.0), Action::Focus(FocusField::MpChat)));
         out.push((Rect::new(right_x + right_w - 84.0, inp_y, 72.0, 30.0), Action::MpSendChat));
+        // Phase 85: votes, balance, listing, mute / hush.
+        out.extend(self.room_widgets(w, h));
         out
     }
 
@@ -1151,6 +1862,10 @@ impl MenuState {
             },
             MpSession::None => "Disconnected".to_string(),
         };
+        let subtitle = match self.steam_lobby_suffix() {
+            Some(s) => format!("{s}  |  {subtitle}"),
+            None => subtitle,
+        };
         c.chrome(&f, "MULTIPLAYER LOBBY", &subtitle);
 
         let cnt = f.content;
@@ -1167,11 +1882,13 @@ impl MenuState {
 
         if let Some(st) = lobby_state {
             let max_map_w = if is_host { left_w - 156.0 } else { left_w - 28.0 };
-            let hdr_txt = c.fonts.fit(
-                bold(16.0),
-                &format!("MAP: {} ({})   SEED: {}", st.map_name, st.map_id, st.seed),
-                max_map_w,
-            );
+            let hdr = match &st.coop {
+                Some(op) => {
+                    format!("CO-OP: {} ({}) · {}   SEED: {}", op.title, op.op_id, op.difficulty.label(), st.seed)
+                }
+                None => format!("MAP: {} ({})   SEED: {}", st.map_name, st.map_id, st.seed),
+            };
+            let hdr_txt = c.fonts.fit(bold(16.0), &hdr, max_map_w);
             c.text(cnt.x + 14.0, cnt.y + 12.0, bold(16.0), &hdr_txt, theme::GOLD);
             let mods_line = if st.mods.is_empty() {
                 "MODS: Stock FA".to_string()
@@ -1192,8 +1909,14 @@ impl MenuState {
             let mw = left_w - 24.0;
             for (i, slot) in st.slots.iter().enumerate() {
                 let y = cnt.y + 116.0 + i as f32 * 32.0;
-                c.rect(Rect::new(cnt.x + 14.0, y + 4.0, 18.0, 18.0), theme::SLOT_COLORS[i % 8]);
-                c.text_in(Rect::new(cnt.x + 14.0, y, 18.0, 26.0), bold(12.0), &format!("{}", i + 1), [0.0, 0.0, 0.0, 1.0], Align::Center);
+                c.rect(Rect::new(cnt.x + 14.0, y + 4.0, 18.0, 18.0), theme::slot_color(i));
+                c.text_in(
+                    Rect::new(cnt.x + 14.0, y, 18.0, 26.0),
+                    bold(12.0),
+                    &format!("{}", i + 1),
+                    [0.0, 0.0, 0.0, 1.0],
+                    Align::Center,
+                );
 
                 if !is_host {
                     let sx = cnt.x + 48.0;
@@ -1209,8 +1932,20 @@ impl MenuState {
                         }
                     };
                     c.text_in(Rect::new(sx, y, sw * 0.36, 26.0), body(14.0), &who, theme::TEXT, Align::Left);
-                    c.text_in(Rect::new(sx + sw * 0.38, y, sw * 0.24, 26.0), body(14.0), &faction_label(slot.faction as usize), theme::TEXT, Align::Center);
-                    c.text_in(Rect::new(sx + sw * 0.64, y, sw * 0.16, 26.0), body(14.0), &format!("T{}", slot.team + 1), theme::DIM, Align::Center);
+                    c.text_in(
+                        Rect::new(sx + sw * 0.38, y, sw * 0.24, 26.0),
+                        body(14.0),
+                        &faction_label(slot.faction as usize),
+                        theme::TEXT,
+                        Align::Center,
+                    );
+                    c.text_in(
+                        Rect::new(sx + sw * 0.64, y, sw * 0.16, 26.0),
+                        body(14.0),
+                        &format!("T{}", slot.team + 1),
+                        theme::DIM,
+                        Align::Center,
+                    );
                     let _ = my_id;
                 }
             }
@@ -1226,34 +1961,63 @@ impl MenuState {
             let mut py = cnt.y + 42.0;
             for p in &st.peers {
                 let tag = if p.ready { "READY" } else { "WAIT" };
-                let col = if p.ready { theme::GOOD } else { theme::GOLD };
+                let col = if p.ready { theme::good() } else { theme::GOLD };
                 let relay_tag = match &self.mp_session {
                     MpSession::Host(h) if p.id != HOST_ID => {
-                        if h.peer_is_relayed(p.id) == Some(true) { " [R]" } else { " [D]" }
+                        if h.peer_is_relayed(p.id) == Some(true) {
+                            " [R]"
+                        } else {
+                            " [D]"
+                        }
                     }
                     _ => "",
                 };
-                let shown = format!("{}{}", p.name, relay_tag);
-                c.text(right_x + 168.0, py, body(14.0), &c.fonts.fit(body(14.0), &shown, right_w - 235.0), theme::TEXT);
-                c.text_in(Rect::new(right_x + right_w - 64.0, py - 2.0, 52.0, 20.0), bold(12.0), tag, col, Align::Right);
+                // Phase 85: rating, host mute and local mute markers.
+                let rating = p.rating.map(|r| format!(" {r}")).unwrap_or_default();
+                let marks = match (p.silenced, self.mutes.is_muted(&p.name)) {
+                    (true, _) => " (hushed)",
+                    (false, true) => " (muted)",
+                    _ => "",
+                };
+                let shown = format!("{}{}{rating}{marks}", p.name, relay_tag);
+                let name_w = if Some(p.id) == my_id { right_w - 235.0 } else { right_w - 352.0 };
+                c.text(
+                    right_x + 168.0,
+                    py,
+                    body(14.0),
+                    &c.fonts.fit(body(14.0), &shown, name_w.max(40.0)),
+                    theme::TEXT,
+                );
+                c.text_in(
+                    Rect::new(right_x + right_w - 64.0, py - 2.0, 52.0, 20.0),
+                    bold(12.0),
+                    tag,
+                    col,
+                    Align::Right,
+                );
                 py += 22.0;
             }
         } else {
-            c.text_in(Rect::new(cnt.x, cnt.y + 120.0, left_w, 40.0), bold(16.0), "Connecting to host lobby...", theme::ACCENT, Align::Center);
+            c.text_in(
+                Rect::new(cnt.x, cnt.y + 120.0, left_w, 40.0),
+                bold(16.0),
+                "Connecting to host lobby...",
+                theme::ACCENT,
+                Align::Center,
+            );
         }
 
         // Right bottom: Chat panel
         let chat_y = cnt.y + 210.0;
         let chat_h = (cnt.bottom() - chat_y).max(160.0);
         let cin = c.titled_panel(Rect::new(right_x, chat_y, right_w, chat_h), "LOBBY CHAT");
-        let lines = chat_log.iter().rev().take(7).collect::<Vec<_>>();
+        // Phase 85: lines from locally muted players are hidden.
+        let visible = self.mutes.visible(chat_log);
+        let lines = visible.into_iter().rev().take(7).collect::<Vec<_>>();
         for (idx, line) in lines.into_iter().rev().enumerate() {
             let y = cin.y + idx as f32 * 20.0;
-            let text = if line.from.is_empty() {
-                format!("* {}", line.text)
-            } else {
-                format!("{}: {}", line.from, line.text)
-            };
+            let text =
+                if line.from.is_empty() { format!("* {}", line.text) } else { format!("{}: {}", line.from, line.text) };
             let col = if line.from.is_empty() { theme::GOLD } else { theme::TEXT };
             let fit = c.fonts.fit(body(13.0), &text, cin.w);
             c.text(cin.x, y, body(13.0), &fit, col);
@@ -1265,11 +2029,27 @@ impl MenuState {
             match act {
                 Action::LeaveMpLobby => c.button(r, "LEAVE", st),
                 Action::MpCopyInviteCode => c.button(r, "COPY CODE", WState { primary: true, ..st }),
+                Action::Go(ScreenId::Steam) => c.button(r, "STEAM INVITE", WState { primary: true, ..st }),
                 Action::MpHostNextMap => {
                     let lbl = lobby_state.map(|s| format!("Map: {}", s.map_name)).unwrap_or_default();
                     c.cycler(r, &lbl, st);
                 }
                 Action::MpHostSeedRandom => c.button(r, "NEW SEED", st),
+                Action::MpHostCycleMode => {
+                    if let Some(ls) = lobby_state {
+                        c.cycler(r, &mode_label(&ls.mode_id, &ls.mode_name), st);
+                    }
+                }
+                Action::MpHostCycleUnitCap => {
+                    if let Some(ls) = lobby_state {
+                        c.cycler(r, &format!("CAP {}", unit_cap_label(ls.options.unit_cap)), st);
+                    }
+                }
+                Action::MpHostCycleShare => {
+                    if let Some(ls) = lobby_state {
+                        c.cycler(r, &share_label(ls.options.share), st);
+                    }
+                }
                 Action::MpHostCycleKind(i) => {
                     if let Some(ls) = lobby_state {
                         let lbl = match ls.slots[i].kind {
@@ -1322,7 +2102,43 @@ impl MenuState {
                     c.text_field(r, &self.mp_chat_input, self.focus == FocusField::MpChat, "Type chat & Enter...", st);
                 }
                 Action::MpSendChat => c.button(r, "SEND", st),
-                _ => {}
+                other => {
+                    self.draw_room_widget(c, r, other, st);
+                }
+            }
+        }
+        self.draw_room_extras(c);
+        // Phase 103: game options — the host's cyclers (above), every client sees them as text.
+        if let Some(ls) = lobby_state.filter(|ls| ls.coop.is_none()) {
+            let rects = mp_option_rects(cnt, left_w);
+            if !is_host {
+                let line = format!(
+                    "{} | {} {} | {}",
+                    mode_label(&ls.mode_id, &ls.mode_name),
+                    crate::loc::tr("ui.unit_cap", "UNIT CAP"),
+                    unit_cap_label(ls.options.unit_cap),
+                    share_label(ls.options.share)
+                );
+                let span = Rect::new(rects[0].0.x, rects[0].0.y, rects[2].0.right() - rects[0].0.x, rects[0].0.h);
+                let fit = c.fonts.fit(body(13.0), &line, span.w);
+                c.text_in(span, body(13.0), &fit, theme::ACCENT, Align::Left);
+                if c.is_hover(span) {
+                    draw_tooltip_box(c, span, &self.mp_options_tooltip(ls));
+                }
+            } else {
+                for (r, act) in rects {
+                    if c.is_hover(r) {
+                        let tip = match act {
+                            Action::MpHostCycleMode => mode_tooltip(&self.modes, &ls.mode_id),
+                            Action::MpHostCycleUnitCap => crate::loc::tr(
+                                "tt.unit_cap",
+                                "Most units (and started constructions) each army may have at once.",
+                            ),
+                            _ => share_tooltip(ls.options.share),
+                        };
+                        draw_tooltip_box(c, r, &tip);
+                    }
+                }
             }
         }
 
@@ -1333,7 +2149,7 @@ impl MenuState {
             },
             _ => self.status.clone(),
         };
-        c.footer_status(&f, &bar_msg, if self.status_err { theme::BAD } else { theme::DIM });
+        c.footer_status(&f, &bar_msg, if self.status_err { theme::bad() } else { theme::DIM });
     }
 
     // ---- Replay Vault Browser (Phase 20 / 47) --------------------------------
@@ -1349,15 +2165,9 @@ impl MenuState {
         let has_search = !self.replay_search.is_empty();
         let clear_w = if has_search { 56.0 } else { 0.0 };
         let search_w = (list_w - 24.0 - if has_search { clear_w + 6.0 } else { 0.0 }).max(120.0);
-        out.push((
-            Rect::new(c.x + 12.0, search_y, search_w, 28.0),
-            Action::Focus(FocusField::ReplaySearch),
-        ));
+        out.push((Rect::new(c.x + 12.0, search_y, search_w, 28.0), Action::Focus(FocusField::ReplaySearch)));
         if has_search {
-            out.push((
-                Rect::new(c.x + 12.0 + search_w + 6.0, search_y, clear_w, 28.0),
-                Action::ClearReplaySearch,
-            ));
+            out.push((Rect::new(c.x + 12.0 + search_w + 6.0, search_y, clear_w, 28.0), Action::ClearReplaySearch));
         }
 
         // Scrollable replay rows (each 56px tall with 48x48 thumbnail).
@@ -1373,10 +2183,7 @@ impl MenuState {
             if ry + 56.0 > c.bottom() - 6.0 {
                 break;
             }
-            out.push((
-                Rect::new(c.x + 12.0, ry, list_w - 24.0, 56.0),
-                Action::SelectReplay(idx),
-            ));
+            out.push((Rect::new(c.x + 12.0, ry, list_w - 24.0, 56.0), Action::SelectReplay(idx)));
         }
 
         // Right panel: bookmark buttons + bottom Share / Download bar.
@@ -1397,10 +2204,7 @@ impl MenuState {
                 if by + 22.0 > max_bm_y {
                     break;
                 }
-                out.push((
-                    Rect::new(det_x, by, det_w, 21.0),
-                    Action::WatchReplayBookmark(bi),
-                ));
+                out.push((Rect::new(det_x, by, det_w, 21.0), Action::WatchReplayBookmark(bi)));
                 by += 24.0;
             }
         }
@@ -1415,21 +2219,16 @@ impl MenuState {
             sx += share_btn_w + gap;
         }
         let code_w = (det_x + det_w - sx - dl_btn_w - gap).max(90.0);
-        out.push((
-            Rect::new(sx, share_bar_y, code_w, 30.0),
-            Action::Focus(FocusField::ReplayDownloadCode),
-        ));
-        out.push((
-            Rect::new(sx + code_w + gap, share_bar_y, dl_btn_w, 30.0),
-            Action::DownloadReplay,
-        ));
+        out.push((Rect::new(sx, share_bar_y, code_w, 30.0), Action::Focus(FocusField::ReplayDownloadCode)));
+        out.push((Rect::new(sx + code_w + gap, share_bar_y, dl_btn_w, 30.0), Action::DownloadReplay));
 
         // Footer buttons.
         out.push((f.footer_button(0, false, 150.0), Action::BackToMain));
         out.push((f.footer_button(1, false, 150.0), Action::RefreshReplays));
         if has_sel {
-            out.push((f.footer_button(1, true, 180.0), Action::VerifyReplay));
-            out.push((f.footer_button(0, true, 180.0), Action::WatchReplay));
+            out.push((f.footer_button(2, true, 155.0), Action::VerifyReplay));
+            out.push((f.footer_button(1, true, 155.0), Action::AnalyzeReplay));
+            out.push((f.footer_button(0, true, 155.0), Action::WatchReplay));
         }
         out
     }
@@ -1490,8 +2289,8 @@ impl MenuState {
             c.text(mx, my, bold(16.0), &c.fonts.fit(bold(16.0), &map_line, mw), theme::GOLD);
             my += 23.0;
 
-            let rules_col = if e.needs_older_build() { theme::BAD } else { theme::GOOD };
-            let win_col = if e.winner.is_some() { theme::GOOD } else { theme::DIM };
+            let rules_col = if e.needs_older_build() { theme::bad() } else { theme::good() };
+            let win_col = if e.winner.is_some() { theme::good() } else { theme::DIM };
             let rows: Vec<(&str, String, [f32; 4])> = vec![
                 ("Date", vault::format_utc_datetime(e.mtime_secs), theme::TEXT),
                 ("Duration", format!("{} ({} ticks)", e.duration_mmss(), e.duration_ticks), theme::ACCENT),
@@ -1503,7 +2302,11 @@ impl MenuState {
                     match &e.mission_name {
                         Some(m) => format!("Mission: {m}"),
                         None if !e.mods.is_empty() => format!("{} · {} mod(s)", e.victory.label(), e.mods.len()),
-                        None => format!("{} · Cap {}", e.victory.label(), if e.unit_cap == 0 { "Unlim".into() } else { e.unit_cap.to_string() }),
+                        None => format!(
+                            "{} · Cap {}",
+                            e.victory.label(),
+                            if e.unit_cap == 0 { "Unlim".into() } else { e.unit_cap.to_string() }
+                        ),
                     },
                     theme::TEXT,
                 ),
@@ -1532,11 +2335,11 @@ impl MenuState {
                 let row = i / cols;
                 let ax = det_in.x + col as f32 * col_w;
                 let ry = ay + row as f32 * 20.0;
-                c.rect(Rect::new(ax, ry + 3.0, 11.0, 11.0), theme::SLOT_COLORS[i % 8]);
+                c.rect(Rect::new(ax, ry + 3.0, 11.0, 11.0), theme::slot_color(i));
                 let tag = if win_id == Some(i as u8) { " [WIN]" } else { "" };
                 let line = format!("{} ({}, T{}){tag}", a.name, vault::sim_faction_label(a.faction), a.team + 1);
                 let fit = c.fonts.fit(body(13.0), &line, col_w - 22.0);
-                c.text(ax + 17.0, ry, body(13.0), &fit, if !tag.is_empty() { theme::GOOD } else { theme::TEXT });
+                c.text(ax + 17.0, ry, body(13.0), &fit, if !tag.is_empty() { theme::good() } else { theme::TEXT });
             }
 
             // Event bookmarks header (rows are painted in the widget pass below).
@@ -1559,10 +2362,17 @@ impl MenuState {
                 c.text(det_in.x, bm_y + 22.0, body(13.0), hint, theme::DIM);
             }
         } else {
-            c.text(det_in.x, det_in.y + 12.0, body(15.0), "Select a replay on the left, or download by share code below.", theme::DIM);
+            c.text(
+                det_in.x,
+                det_in.y + 12.0,
+                body(15.0),
+                "Select a replay on the left, or download by share code below.",
+                theme::DIM,
+            );
         }
 
         // Paint interactive widgets (search box, list rows with thumbnails, bookmarks, share/download, footer).
+        let legacy_sel = self.replays.get(self.replay_selected).is_some_and(|it| it.entry.needs_older_build());
         for (r, act) in self.replay_widgets(c.w, c.h) {
             let st = WState { hover: c.is_hover(r), ..Default::default() };
             match act {
@@ -1623,7 +2433,7 @@ impl MenuState {
                         meta_parts.push(format!("OLD v{}", e.rules));
                     }
                     let bot = c.fonts.fit(body(11.5), &meta_parts.join(" · "), tw);
-                    let bot_col = if e.needs_older_build() { theme::BAD } else { theme::GOLD };
+                    let bot_col = if e.needs_older_build() { theme::bad() } else { theme::GOLD };
                     c.text(tx, r.y + 39.0, body(11.5), &bot, bot_col);
                 }
                 Action::WatchReplayBookmark(bi) => {
@@ -1654,12 +2464,19 @@ impl MenuState {
                 Action::DownloadReplay => c.button(r, "DOWNLOAD", st),
                 Action::BackToMain => c.button(r, "BACK", st),
                 Action::RefreshReplays => c.button(r, "REFRESH", st),
+                // Phase 96: replays of other sim rules run in their archived build.
+                Action::VerifyReplay if legacy_sel => c.button(r, "VERIFY (LEGACY)", st),
+                Action::AnalyzeReplay if legacy_sel => {
+                    c.button(r, &crate::loc::tr("coach.btn", "ANALYSIS"), WState { disabled: true, ..st })
+                }
+                Action::WatchReplay if legacy_sel => c.button(r, "WATCH (LEGACY)", WState { primary: true, ..st }),
                 Action::VerifyReplay => c.button(r, "VERIFY HASH", st),
+                Action::AnalyzeReplay => c.button(r, &crate::loc::tr("coach.btn", "ANALYSIS"), st),
                 Action::WatchReplay => c.button(r, "WATCH REPLAY", WState { primary: true, ..st }),
                 _ => {}
             }
         }
-        c.footer_status(&f, &self.status, if self.status_err { theme::BAD } else { theme::GOOD });
+        c.footer_status(&f, &self.status, if self.status_err { theme::bad() } else { theme::good() });
     }
 
     // ---- Phase 51 Mod Manager ------------------------------------------------
@@ -1679,7 +2496,7 @@ impl MenuState {
                 break;
             }
             let ry = row_y0 + r as f32 * row_step;
-            if ry + 56.0 > c.bottom() - 6.0 {
+            if ry + 56.0 > c.bottom() - 52.0 {
                 break;
             }
             let row_x = c.x + 12.0;
@@ -1691,6 +2508,8 @@ impl MenuState {
 
         out.push((f.footer_button(0, false, 150.0), Action::BackToMain));
         out.push((f.footer_button(1, false, 150.0), Action::RefreshMods));
+        // Phase 87: the online mod index, below the list.
+        out.push((Rect::new(c.x + 12.0, c.bottom() - 46.0, list_w - 24.0, 34.0), Action::Go(ScreenId::ModBrowser)));
         if self.mods_items.iter().any(|m| m.enabled) {
             out.push((f.footer_button(1, true, 165.0), Action::DisableAllMods));
         }
@@ -1711,15 +2530,10 @@ impl MenuState {
             return true;
         };
         self.mods_conflicts.iter().any(|c| match c {
-            crate::mods::ModConflict::BlueprintOverride { mods, .. } => {
-                mods.iter().any(|(n, _)| n == &m.name)
-            }
-            crate::mods::ModConflict::DuplicateUid { uid, .. } => {
-                uid.eq_ignore_ascii_case(&m.uid)
-            }
-            crate::mods::ModConflict::LoadError { spec, .. } => {
-                spec == &m.name || spec == &it.spec
-            }
+            crate::mods::ModConflict::BlueprintOverride { mods, .. } => mods.iter().any(|(n, _)| n == &m.name),
+            crate::mods::ModConflict::DuplicateUid { uid, .. } => uid.eq_ignore_ascii_case(&m.uid),
+            crate::mods::ModConflict::LoadError { spec, .. } => spec == &m.name || spec == &it.spec,
+            crate::mods::ModConflict::Dependency { mod_name, .. } => mod_name == &m.name,
         })
     }
 
@@ -1729,12 +2543,8 @@ impl MenuState {
         let conflict_n = self.mods_conflicts.len();
         // The mods folder is shown per mod in the details panel (a long path would run into
         // the screen title here).
-        let subtitle = format!(
-            "{} installed · {} enabled · {} conflict(s)",
-            self.mods_items.len(),
-            enabled_n,
-            conflict_n
-        );
+        let subtitle =
+            format!("{} installed · {} enabled · {} conflict(s)", self.mods_items.len(), enabled_n, conflict_n);
         c.chrome(&f, "MOD MANAGER", &subtitle);
         let cnt = f.content;
         let list_w = (cnt.w * 0.48).clamp(360.0, 580.0);
@@ -1761,28 +2571,53 @@ impl MenuState {
         let conflict_top = (det_in.bottom() - 190.0).max(det_in.y + 180.0);
         if let Some(it) = self.mods_items.get(self.mods_selected) {
             let mut my = det_in.y + 4.0;
-            let title_str = it
-                .loaded
-                .as_ref()
-                .map(|m| format!("{}  v{}", m.name, m.version))
-                .unwrap_or_else(|| it.spec.clone());
+            let title_str =
+                it.loaded.as_ref().map(|m| format!("{}  v{}", m.name, m.version)).unwrap_or_else(|| it.spec.clone());
             c.text(det_in.x, my, bold(16.0), &c.fonts.fit(bold(16.0), &title_str, det_in.w), theme::GOLD);
             my += 24.0;
 
             let rows: Vec<(&str, String, [f32; 4])> = if let Some(ref m) = it.loaded {
                 vec![
-                    ("Status", if it.enabled { "Enabled (persisted)".into() } else { "Disabled".into() }, if it.enabled { theme::GOOD } else { theme::DIM }),
+                    (
+                        "Status",
+                        if it.enabled { "Enabled (persisted)".into() } else { "Disabled".into() },
+                        if it.enabled { theme::good() } else { theme::DIM },
+                    ),
                     ("UID", m.uid.clone(), theme::TEXT),
                     ("Author", if m.author.is_empty() { "-".into() } else { m.author.clone() }, theme::TEXT),
-                    ("Blueprints", format!("{} file(s): {}", m.files.len(), if it.blueprint_ids.is_empty() { "-".into() } else { it.blueprint_ids.join(", ") }), theme::ACCENT),
+                    (
+                        "Depends on",
+                        {
+                            let (deps, _) = crate::mod_index::declared(&m.mod_info);
+                            if deps.is_empty() { "-".into() } else { deps.join(", ") }
+                        },
+                        theme::TEXT,
+                    ),
+                    (
+                        "Blueprints",
+                        format!(
+                            "{} file(s): {}",
+                            m.files.len(),
+                            if it.blueprint_ids.is_empty() { "-".into() } else { it.blueprint_ids.join(", ") }
+                        ),
+                        theme::ACCENT,
+                    ),
                     ("Content Hash", format!("#{:016x}", m.hash), theme::DIM),
-                    ("Path", it.dir.as_ref().map(|d| d.display().to_string()).unwrap_or_else(|| "(in-memory)".into()), theme::DIM),
+                    (
+                        "Path",
+                        it.dir.as_ref().map(|d| d.display().to_string()).unwrap_or_else(|| "(in-memory)".into()),
+                        theme::DIM,
+                    ),
                 ]
             } else {
                 vec![
-                    ("Status", "Load Error".into(), theme::BAD),
+                    ("Status", "Load Error".into(), theme::bad()),
                     ("Spec", it.spec.clone(), theme::TEXT),
-                    ("Path", it.dir.as_ref().map(|d| d.display().to_string()).unwrap_or_else(|| "-".into()), theme::DIM),
+                    (
+                        "Path",
+                        it.dir.as_ref().map(|d| d.display().to_string()).unwrap_or_else(|| "-".into()),
+                        theme::DIM,
+                    ),
                 ]
             };
 
@@ -1811,32 +2646,33 @@ impl MenuState {
             {
                 my += 4.0;
                 let err_fit = c.fonts.fit(body(13.0), &format!("Error: {err}"), det_in.w);
-                c.text(det_in.x, my, body(13.0), &err_fit, theme::BAD);
+                c.text(det_in.x, my, body(13.0), &err_fit, theme::bad());
             }
         } else {
-            c.text(det_in.x, det_in.y + 8.0, body(14.0), "Select a mod on the left to inspect its blueprints and metadata.", theme::DIM);
+            c.text(
+                det_in.x,
+                det_in.y + 8.0,
+                body(14.0),
+                "Select a mod on the left to inspect its blueprints and metadata.",
+                theme::DIM,
+            );
         }
 
         // Right panel bottom: Conflicts list
         c.rect(Rect::new(det_in.x, conflict_top - 6.0, det_in.w, 1.0), theme::BORDER);
         let c_hdr = format!("CONFLICTS ({})", self.mods_conflicts.len());
-        let c_col = if self.mods_conflicts.is_empty() { theme::GOOD } else { theme::BAD };
+        let c_col = if self.mods_conflicts.is_empty() { theme::good() } else { theme::bad() };
         c.text(det_in.x, conflict_top + 2.0, bold(13.5), &c_hdr, c_col);
         if self.mods_conflicts.is_empty() {
-            c.text(
-                det_in.x,
-                conflict_top + 26.0,
-                body(13.0),
-                "No blueprint or load conflicts among enabled mods.",
-                theme::GOOD,
-            );
-            c.text(
-                det_in.x,
-                conflict_top + 48.0,
+            // Phase 90: fitted to the panel (overflowed the window at 1280 logical px).
+            let l1 = c.fonts.fit(body(13.0), "No blueprint or load conflicts among enabled mods.", det_in.w);
+            c.text(det_in.x, conflict_top + 26.0, body(13.0), &l1, theme::good());
+            let l2 = c.fonts.fit(
                 body(12.5),
                 "Multiplayer peers missing enabled mods receive them automatically with hash verification.",
-                theme::DIM,
+                det_in.w,
             );
+            c.text(det_in.x, conflict_top + 48.0, body(12.5), &l2, theme::DIM);
         } else {
             let mut cy = conflict_top + 24.0;
             for conflict in &self.mods_conflicts {
@@ -1845,7 +2681,7 @@ impl MenuState {
                 }
                 let line = format!("! {conflict}");
                 let fit = c.fonts.fit(body(12.5), &line, det_in.w);
-                c.text(det_in.x, cy, body(12.5), &fit, theme::BAD);
+                c.text(det_in.x, cy, body(12.5), &fit, theme::bad());
                 cy += 21.0;
             }
         }
@@ -1860,7 +2696,7 @@ impl MenuState {
                     let has_err = self.mod_has_conflict(it);
                     c.list_row(r, sel, st.hover);
                     if has_err {
-                        c.outline(r, 1.5, theme::BAD);
+                        c.outline(r, 1.5, theme::bad());
                     }
                     let tx = r.x + 66.0;
                     let tw = (r.right() - tx - 8.0).max(60.0);
@@ -1877,7 +2713,11 @@ impl MenuState {
                             format!("{} v{}", m.name, m.version),
                             badge,
                             format!("uid: {} · by {author}", m.uid),
-                            if m.description.is_empty() { "(no description)".to_string() } else { m.description.clone() },
+                            if m.description.is_empty() {
+                                "(no description)".to_string()
+                            } else {
+                                m.description.clone()
+                            },
                         )
                     } else {
                         (
@@ -1894,11 +2734,17 @@ impl MenuState {
                         Rect::new(r.right() - badge_w - 6.0, r.y + 4.0, badge_w, 18.0),
                         bold(11.5),
                         &top_r,
-                        if has_err { theme::BAD } else { theme::ACCENT },
+                        if has_err { theme::bad() } else { theme::ACCENT },
                         Align::Right,
                     );
                     let fit_mid = c.fonts.fit(body(12.0), &mid, tw);
-                    c.text(tx, r.y + 22.0, body(12.0), &fit_mid, if it.loaded.is_none() { theme::BAD } else { theme::DIM });
+                    c.text(
+                        tx,
+                        r.y + 22.0,
+                        body(12.0),
+                        &fit_mid,
+                        if it.loaded.is_none() { theme::bad() } else { theme::DIM },
+                    );
                     if !bot.is_empty() {
                         let fit_bot = c.fonts.fit(body(11.5), &bot, tw);
                         c.text(tx, r.y + 38.0, body(11.5), &fit_bot, theme::FAINT);
@@ -1906,14 +2752,11 @@ impl MenuState {
                 }
                 Action::ToggleMod(idx) => {
                     let on = self.mods_items[idx].enabled;
-                    c.button(
-                        r,
-                        if on { "ON" } else { "OFF" },
-                        WState { primary: on, active: on, ..st },
-                    );
+                    c.button(r, if on { "ON" } else { "OFF" }, WState { primary: on, active: on, ..st });
                 }
                 Action::BackToMain => c.button(r, "BACK", st),
                 Action::RefreshMods => c.button(r, "REFRESH", st),
+                Action::Go(ScreenId::ModBrowser) => c.button(r, "BROWSE ONLINE MODS", st),
                 Action::DisableAllMods => c.button(r, "DISABLE ALL", st),
                 Action::ToggleSelectedMod => {
                     let on = self.mods_items.get(self.mods_selected).is_some_and(|m| m.enabled);
@@ -1926,198 +2769,7 @@ impl MenuState {
                 _ => {}
             }
         }
-        c.footer_status(&f, &self.status, if self.status_err { theme::BAD } else { theme::GOOD });
-    }
-
-    // ---- Options -------------------------------------------------------------
-
-    fn options_widgets(&self, w: f32, h: f32) -> Vec<(Rect, Action)> {
-        let f = Frame::new(w, h);
-        let c = f.content;
-        let col_w = ((c.w - 24.0) * 0.5).max(320.0);
-        let lx = c.x;
-        let rx = c.x + col_w + 24.0;
-        let lw = 150.0;
-        let ctrl_w = (col_w - lw - 28.0).max(160.0);
-        let mut y = c.y + 52.0;
-        let step = ((c.h - 68.0) / 12.0).clamp(32.0, 42.0);
-        let row_h = (step - 10.0).clamp(24.0, 30.0);
-        let mut out = vec![
-            (Rect::new(lx + 14.0 + lw, y, ctrl_w, row_h), Action::CycleResolution),
-            (Rect::new(lx + 14.0 + lw, y + step, ctrl_w, row_h), Action::ToggleFullscreen),
-            (Rect::new(lx + 14.0 + lw, y + step * 2.0, ctrl_w, row_h), Action::ToggleVsync),
-            (Rect::new(lx + 14.0 + lw, y + step * 3.0, ctrl_w, row_h), Action::CycleShadow),
-            (Rect::new(lx + 14.0 + lw, y + step * 4.0, ctrl_w, row_h), Action::ToggleBloom),
-            (Rect::new(lx + 14.0 + lw, y + step * 5.0, ctrl_w, row_h), Action::CycleAa),
-            (Rect::new(lx + 14.0 + lw, y + step * 6.0, ctrl_w, row_h), Action::SliderGamma(self.draft.gamma_x100)),
-            (Rect::new(lx + 14.0 + lw, y + step * 7.0, ctrl_w, row_h), Action::SliderMaster(self.draft.master_volume)),
-            (Rect::new(lx + 14.0 + lw, y + step * 8.0, ctrl_w, row_h), Action::SliderMusic(self.draft.music_volume)),
-            (Rect::new(lx + 14.0 + lw, y + step * 9.0, ctrl_w, row_h), Action::SliderSfx(self.draft.sfx_volume)),
-            (Rect::new(lx + 14.0 + lw, y + step * 10.0, ctrl_w, row_h), Action::CycleUiTheme),
-            (Rect::new(lx + 14.0 + lw, y + step * 11.0, ctrl_w, row_h), Action::CycleLanguage),
-        ];
-        let _ = &mut y;
-        let rstep = 42.0;
-        let rctrl_w = (col_w - lw - 28.0).max(160.0);
-        out.extend([
-            (Rect::new(rx + 14.0 + lw, y, rctrl_w, 30.0), Action::Focus(FocusField::OptPlayerName)),
-            (Rect::new(rx + 14.0 + lw, y + rstep, rctrl_w, 30.0), Action::CycleDefaultFaction),
-            (Rect::new(rx + 14.0 + lw, y + rstep * 2.0, rctrl_w, 30.0), Action::ToggleEdgeScroll),
-            (Rect::new(rx + 14.0 + lw, y + rstep * 3.0, rctrl_w, 30.0), Action::Focus(FocusField::OptLastHost)),
-            (Rect::new(rx + 14.0 + lw, y + rstep * 4.0, rctrl_w, 30.0), Action::ToggleCardHotkeys),
-            (Rect::new(rx + 14.0 + lw, y + rstep * 5.0, rctrl_w, 30.0), Action::Go(ScreenId::Keys)),
-            (Rect::new(rx + 14.0 + lw, y + rstep * 6.0, rctrl_w, 30.0), Action::ToggleColorblind),
-            (Rect::new(rx + 14.0 + lw, y + rstep * 7.0, rctrl_w, 30.0), Action::ToggleMouseSwap),
-            (Rect::new(rx + 14.0 + lw, y + rstep * 8.0, rctrl_w, 30.0), Action::ToggleSubtitles),
-            (f.footer_button(0, false, 160.0), Action::BackToMain),
-            (f.footer_button(1, false, 160.0), Action::ResetOptions),
-            (f.footer_button(0, true, 220.0), Action::SaveOptions),
-        ]);
-        out
-    }
-
-    fn draw_options(&self, c: &mut Canvas) {
-        let lang = self.preview_lang();
-        let tr = |k: &str, fb: &str| crate::loc::tr_lang(&lang, k, fb);
-        let f = Frame::new(c.w, c.h);
-        let path_lbl = settings::settings_path()
-            .map(|p| p.display().to_string())
-            .unwrap_or_else(|| "settings.ini".to_string());
-        c.chrome(&f, &tr("ui.options", "OPTIONS"), &path_lbl);
-        let cnt = f.content;
-        let col_w = ((cnt.w - 24.0) * 0.5).max(320.0);
-        let lx = cnt.x;
-        let rx = cnt.x + col_w + 24.0;
-        let lw = 150.0;
-        c.titled_panel(Rect::new(lx, cnt.y, col_w, cnt.h), &tr("ui.graphics_audio", "GRAPHICS & AUDIO"));
-        c.titled_panel(Rect::new(rx, cnt.y, col_w, cnt.h), &tr("ui.gameplay_controls", "GAMEPLAY & CONTROLS"));
-
-        for (r, act) in self.options_widgets(c.w, c.h) {
-            let st = WState { hover: c.is_hover(r), ..Default::default() };
-            let mut label = |txt: &str| {
-                c.text_in(Rect::new(r.x - lw, r.y, lw - 8.0, r.h), bold(14.0), txt, theme::DIM, Align::Left);
-            };
-            match act {
-                Action::CycleResolution => {
-                    label(&tr("ui.resolution", "Resolution"));
-                    c.cycler(r, &format!("{}x{}", self.draft.resolution.0, self.draft.resolution.1), st);
-                }
-                Action::ToggleFullscreen => {
-                    label(&tr("ui.fullscreen", "Fullscreen"));
-                    c.checkbox(r, self.draft.fullscreen, st);
-                }
-                Action::ToggleVsync => {
-                    label(&tr("ui.vsync", "VSync"));
-                    c.checkbox(r, self.draft.vsync, st);
-                }
-                Action::CycleShadow => {
-                    label(&tr("ui.shadows", "Shadows"));
-                    c.cycler(r, self.draft.shadow_quality.key(), st);
-                }
-                Action::ToggleBloom => {
-                    label(&tr("ui.bloom", "Bloom"));
-                    c.checkbox(r, self.draft.bloom, st);
-                }
-                Action::CycleAa => {
-                    label(&tr("ui.aa", "Anti-Aliasing"));
-                    c.cycler(r, self.draft.aa.label(), st);
-                }
-                Action::SliderGamma(_) => {
-                    label(&tr("ui.gamma", "Gamma"));
-                    let frac = (self.draft.gamma_x100.saturating_sub(settings::GAMMA_MIN_X100)) as f32
-                        / (settings::GAMMA_MAX_X100 - settings::GAMMA_MIN_X100) as f32;
-                    c.slider(r, frac.clamp(0.0, 1.0), &settings::format_gamma_x100(self.draft.gamma_x100), st);
-                }
-                Action::CycleUiTheme => {
-                    label(&tr("ui.ui_theme", "UI Theme"));
-                    c.cycler(r, self.draft.ui_theme.label(), st);
-                }
-                Action::CycleLanguage => {
-                    label(&tr("ui.language", "Language"));
-                    let shown = crate::loc::language_display_name(&lang);
-                    c.cycler(r, &shown, st);
-                }
-                Action::SliderMaster(_) => {
-                    label(&tr("ui.master_volume", "Master Volume"));
-                    c.slider(r, self.draft.master_volume as f32 / 100.0, &format!("{}%", self.draft.master_volume), st);
-                }
-                Action::SliderMusic(_) => {
-                    label(&tr("ui.music_volume", "Music Volume"));
-                    c.slider(r, self.draft.music_volume as f32 / 100.0, &format!("{}%", self.draft.music_volume), st);
-                }
-                Action::SliderSfx(_) => {
-                    label(&tr("ui.sfx_volume", "SFX Volume"));
-                    c.slider(r, self.draft.sfx_volume as f32 / 100.0, &format!("{}%", self.draft.sfx_volume), st);
-                }
-                Action::Focus(FocusField::OptPlayerName) => {
-                    label(&tr("ui.player_name", "Player Name"));
-                    c.text_field(r, &self.draft.player_name, self.focus == FocusField::OptPlayerName, "Commander", st);
-                }
-                Action::CycleDefaultFaction => {
-                    label(&tr("ui.default_faction", "Default Faction"));
-                    c.cycler(r, &faction_label(self.draft.default_faction), st);
-                }
-                Action::ToggleEdgeScroll => {
-                    label(&tr("ui.edge_scroll", "Edge Scroll"));
-                    c.checkbox(r, self.draft.edge_scroll, st);
-                }
-                Action::Focus(FocusField::OptLastHost) => {
-                    label(&tr("ui.default_host", "Default Host"));
-                    c.text_field(r, &self.draft.last_host, self.focus == FocusField::OptLastHost, "127.0.0.1:15000", st);
-                }
-                Action::ToggleCardHotkeys => {
-                    label(&tr("ui.card_hotkeys", "Card Grid Keys"));
-                    c.checkbox(r, self.draft.card_hotkeys, st);
-                }
-                Action::ToggleColorblind => {
-                    label(&tr("ui.colorblind", "Colour-blind Mode"));
-                    c.checkbox(r, self.draft.colorblind, st);
-                }
-                Action::ToggleMouseSwap => {
-                    label(&tr("ui.mouse_swap", "Swap Mouse Buttons"));
-                    c.checkbox(r, self.draft.mouse_swap, st);
-                }
-                Action::ToggleSubtitles => {
-                    label(&tr("ui.subtitles", "Subtitles"));
-                    c.checkbox(r, self.draft.subtitles, st);
-                }
-                Action::Go(ScreenId::Keys) => {
-                    label(&tr("ui.key_bindings", "Key Bindings"));
-                    let n = self.draft.keys.conflicts().len();
-                    let txt = if n > 0 {
-                        format!("EDIT KEYS ({n} CONFLICTS)")
-                    } else if self.draft.keys.is_default() {
-                        "EDIT KEYS (DEFAULT)".to_string()
-                    } else {
-                        "EDIT KEYS (CUSTOM)".to_string()
-                    };
-                    c.button(r, &txt, st);
-                }
-                Action::BackToMain => c.button(r, &tr("ui.back", "BACK"), st),
-                Action::ResetOptions => c.button(r, &tr("ui.defaults", "DEFAULTS"), st),
-                Action::SaveOptions => c.button(r, &tr("ui.save_apply", "SAVE & APPLY"), WState { primary: true, ..st }),
-                _ => {}
-            }
-        }
-
-        // Mouse legend in lower half of right panel (keys: see EDIT KEYS)
-        let ky0 = cnt.y + 54.0 + 42.0 * 9.3;
-        c.text(rx + 14.0, ky0, bold(14.0), "MOUSE", theme::GOLD);
-        let binds = [
-            "LMB / Box : Select units   Dbl-click : Select same type",
-            "RMB / Drag : Order / Formation   Ctrl+RMB drag : Area",
-            "Card: LMB queue/place, Shift x5, RMB remove one",
-            "Alt+LMB : Alert ping   Alt+Shift+LMB : Attack ping",
-            "Alt+RMB : Move ping   Edge of screen : Scroll",
-        ];
-        for (i, line) in binds.iter().enumerate() {
-            let y = ky0 + 24.0 + i as f32 * 22.0;
-            if y + 20.0 < cnt.bottom() - 8.0 {
-                c.text(rx + 14.0, y, body(13.0), line, theme::TEXT);
-            }
-        }
-
-        c.footer_status(&f, &self.status, if self.status_err { theme::BAD } else { theme::GOOD });
+        c.footer_status(&f, &self.status, if self.status_err { theme::bad() } else { theme::good() });
     }
 
     // ---- Interaction handling ------------------------------------------------
@@ -2133,11 +2785,81 @@ impl MenuState {
         }
         match act {
             Action::Go(s) => self.navigate(s),
-            Action::StartCampaign => return MenuEvent::StartCampaign,
+            Action::ProfileRefresh | Action::ProfileMode | Action::ProfileOpt | Action::ProfileExport => {
+                self.profile_click(act)
+            }
+            Action::MpHostBan(_)
+            | Action::MpHostSilence(_)
+            | Action::MpMutePeer(_)
+            | Action::MpVoteMap
+            | Action::MpVoteMod(_)
+            | Action::MpBalance
+            | Action::MpApplyVotes
+            | Action::MpTogglePublic => self.room_click(act),
+            Action::BrowserRefresh
+            | Action::BrowserMode
+            | Action::BrowserFree
+            | Action::BrowserRating
+            | Action::BrowserMods
+            | Action::BrowserPassword
+            | Action::BrowserSelect(_)
+            | Action::BrowserJoin => self.browser_click(act),
+            Action::ModBrowserRefresh
+            | Action::ModBrowserSort
+            | Action::ModBrowserPage(_)
+            | Action::ModBrowserSelect(_)
+            | Action::ModBrowserInstall => self.mod_browser_click(act),
+            Action::PatchNotesScroll(_) | Action::OpenReleasePage => self.patch_notes_click(act),
+            Action::SteamTogglePublic
+            | Action::SteamHost
+            | Action::SteamRefresh
+            | Action::SteamSelect(_)
+            | Action::SteamJoin
+            | Action::SteamInviteDialog
+            | Action::SteamInvite(_) => self.steam_click(act),
+            Action::CampaignSelect(_)
+            | Action::CampaignDifficulty
+            | Action::CampaignBriefing
+            | Action::CampaignStart
+            | Action::CampaignHostCoop
+            | Action::CampaignBack => return self.campaign_click(act),
+            Action::ChallengeSelect(_)
+            | Action::ChallengePlay
+            | Action::ChallengeWatch
+            | Action::ChallengeRetry
+            | Action::ChallengeBack => return self.challenge_click(act),
+            Action::PlaytestSelect(_)
+            | Action::PlaytestOpen(_)
+            | Action::PlaytestToggleClosed(_)
+            | Action::PlaytestDelete(_) => return self.playtest_click(act),
+            Action::AnalysisPlayer(_)
+            | Action::AnalysisSeries(_)
+            | Action::AnalysisTab(_)
+            | Action::AnalysisFinding(_)
+            | Action::AnalysisDetailRow(_)
+            | Action::AnalysisScroll(_)
+            | Action::AnalysisWatch
+            | Action::AnalysisBack => return self.analysis_click(act),
             Action::StartTutorial => return MenuEvent::StartTutorial,
-            Action::ToggleColorblind => self.draft.colorblind = !self.draft.colorblind,
-            Action::ToggleMouseSwap => self.draft.mouse_swap = !self.draft.mouse_swap,
-            Action::ToggleSubtitles => self.draft.subtitles = !self.draft.subtitles,
+            Action::RunFirstRun => self.start_first_run(true),
+            Action::FrNext
+            | Action::FrBack
+            | Action::FrSkip
+            | Action::FrBrowse
+            | Action::FrNative
+            | Action::FrRecheck
+            | Action::FrUseSuggested
+            | Action::FrPickFound(_)
+            | Action::FrBrowser(_)
+            | Action::FrBrowserUse
+            | Action::FrPreset(_)
+            | Action::FrLanguage(_)
+            | Action::FrUpdateCheck
+            | Action::FrTutorial
+            | Action::FrSkirmish
+            | Action::FrCampaign
+            | Action::FrMainMenu => return self.first_run_click(act),
+            Action::Opt(_) | Action::OptTab(_) => return self.options_click(act, rect, px),
             Action::Quit => return MenuEvent::Quit,
             Action::BackToMain => self.navigate(ScreenId::Main),
             Action::Skirmish(la) => {
@@ -2155,14 +2877,25 @@ impl MenuState {
             Action::CycleAiDiff => {
                 let i = Difficulty::ALL.iter().position(|d| *d == self.ai_difficulty).unwrap_or(0);
                 self.ai_difficulty = Difficulty::ALL[(i + 1) % Difficulty::ALL.len()];
+                self.set_status(format!("AI {}: {}", self.ai_difficulty.name(), self.ai_difficulty.describe()), false);
+            }
+            Action::CycleMode => {
+                if self.modes.is_empty() {
+                    self.modes = crate::game_mode::builtin_modes();
+                }
+                let i = self.modes.iter().position(|m| m.id == self.game_mode.id).map_or(0, |i| i + 1);
+                self.game_mode = self.modes[i % self.modes.len()].clone();
+                self.game_mode.apply_options(&mut self.game_options);
+                self.set_status(format!("{}: {}", self.game_mode.label(), self.game_mode.tooltip()), false);
+            }
+            Action::CycleShare => {
+                let all = crate::skirmish::ShareCondition::ALL;
+                let i = all.iter().position(|v| *v == self.game_options.share).unwrap_or(0);
+                self.game_options.share = all[(i + 1) % all.len()];
                 self.set_status(
-                    format!("AI {}: {}", self.ai_difficulty.name(), self.ai_difficulty.describe()),
+                    format!("{}: {}", share_label(self.game_options.share), share_tooltip(self.game_options.share)),
                     false,
                 );
-            }
-            Action::CycleVictory => {
-                let i = VictoryCondition::ALL.iter().position(|v| *v == self.game_options.victory).unwrap_or(0);
-                self.game_options.victory = VictoryCondition::ALL[(i + 1) % VictoryCondition::ALL.len()];
             }
             Action::CycleUnitCap => {
                 let i = UNIT_CAPS.iter().position(|c| *c == self.game_options.unit_cap).unwrap_or(0);
@@ -2202,6 +2935,7 @@ impl MenuState {
                 if let MpSession::Host(ref mut host) = self.mp_session {
                     host.edit(|s| s.set_map(&m.id, &m.name, m.armies));
                 }
+                self.identify_host_map();
                 self.ensure_lobby_preview_image();
             }
             Action::MpHostSeedRandom => {
@@ -2229,6 +2963,38 @@ impl MenuState {
                 if let MpSession::Host(ref mut host) = self.mp_session {
                     host.edit(|s| {
                         s.cycle_faction(i);
+                        Vec::new()
+                    });
+                }
+            }
+            Action::MpHostCycleMode => {
+                if self.modes.is_empty() {
+                    self.modes = crate::game_mode::builtin_modes();
+                }
+                if let MpSession::Host(ref mut host) = self.mp_session {
+                    let i = self.modes.iter().position(|m| m.id == host.state.mode_id).map_or(0, |i| i + 1);
+                    let next = self.modes[i % self.modes.len()].clone();
+                    host.edit(|s| {
+                        s.set_mode(&next);
+                        Vec::new()
+                    });
+                }
+            }
+            Action::MpHostCycleUnitCap => {
+                if let MpSession::Host(ref mut host) = self.mp_session {
+                    host.edit(|s| {
+                        let i = UNIT_CAPS.iter().position(|c| *c == s.options.unit_cap).unwrap_or(0);
+                        s.options.unit_cap = UNIT_CAPS[(i + 1) % UNIT_CAPS.len()];
+                        Vec::new()
+                    });
+                }
+            }
+            Action::MpHostCycleShare => {
+                if let MpSession::Host(ref mut host) = self.mp_session {
+                    host.edit(|s| {
+                        let all = crate::skirmish::ShareCondition::ALL;
+                        let i = all.iter().position(|v| *v == s.options.share).unwrap_or(0);
+                        s.options.share = all[(i + 1) % all.len()];
                         Vec::new()
                     });
                 }
@@ -2295,6 +3061,14 @@ impl MenuState {
                 self.refresh_replays(true);
                 self.set_status(format!("Vault refreshed ({} replays)", self.replays.len()), false);
             }
+            Action::VerifyReplay | Action::WatchReplay | Action::WatchReplayBookmark(_)
+                if self.replays.get(self.replay_selected).is_some_and(|it| it.entry.needs_older_build()) =>
+            {
+                // Phase 96: never mis-play a replay of other sim rules; use its archived build.
+                let it = &self.replays[self.replay_selected];
+                let (path, rules) = (it.path.clone(), it.entry.rules);
+                self.start_legacy(path, rules, !matches!(act, Action::VerifyReplay));
+            }
             Action::VerifyReplay => {
                 if let Some(it) = self.replays.get(self.replay_selected) {
                     let t0 = Instant::now();
@@ -2305,7 +3079,12 @@ impl MenuState {
                     });
                     match res {
                         Ok(r) => self.set_status(
-                            format!("VERIFIED OK ({:.0}ms): {} ticks, hash {:016x}", t0.elapsed().as_secs_f64() * 1000.0, r.ticks, r.final_hash),
+                            format!(
+                                "VERIFIED OK ({:.0}ms): {} ticks, hash {:016x}",
+                                t0.elapsed().as_secs_f64() * 1000.0,
+                                r.ticks,
+                                r.final_hash
+                            ),
                             false,
                         ),
                         Err(e) => self.set_status(format!("Verify failed: {e}"), true),
@@ -2317,6 +3096,42 @@ impl MenuState {
                     match Replay::load(&it.path) {
                         Ok(rep) => return MenuEvent::StartReplay(Box::new(rep), it.entry.bookmarks, None),
                         Err(e) => self.set_status(format!("Cannot open replay: {e}"), true),
+                    }
+                }
+            }
+            Action::AnalyzeReplay => {
+                if let Some(it) = self.replays.get(self.replay_selected).cloned() {
+                    if let Some(msg) = crate::legacy::refusal(&it.path, it.entry.rules) {
+                        self.set_status(msg, true);
+                    } else {
+                        match Replay::load(&it.path) {
+                            Ok(rep) => {
+                                let focus = crate::achievements::perspective_of(&rep);
+                                self.analysis.start_async(
+                                    self.game_dir.clone(),
+                                    rep,
+                                    it.entry.bookmarks,
+                                    focus,
+                                    ScreenId::Replays,
+                                );
+                                self.navigate(ScreenId::Analysis);
+                                self.set_status(
+                                    format!(
+                                        "{} {}...",
+                                        crate::loc::tr("coach.analyzing", "Analyzing"),
+                                        it.entry.map_id
+                                    ),
+                                    false,
+                                );
+                            }
+                            Err(e) => self.set_status(
+                                crate::coach::fmt_loc(
+                                    &crate::loc::tr("coach.cannot_analyze", "Cannot analyze replay: {e}"),
+                                    &[("e", &e)],
+                                ),
+                                true,
+                            ),
+                        }
                     }
                 }
             }
@@ -2386,65 +3201,15 @@ impl MenuState {
                 let en = self.mods_items.iter().filter(|m| m.enabled).count();
                 self.set_status(format!("Refreshed: {} mod(s) found ({en} enabled)", self.mods_items.len()), false);
             }
-            Action::CycleResolution => {
-                let i = RESOLUTIONS.iter().position(|r| *r == self.draft.resolution).unwrap_or(0);
-                self.draft.resolution = RESOLUTIONS[(i + 1) % RESOLUTIONS.len()];
-            }
-            Action::ToggleFullscreen => self.draft.fullscreen = !self.draft.fullscreen,
-            Action::ToggleVsync => self.draft.vsync = !self.draft.vsync,
-            Action::CycleShadow => {
-                let i = ShadowQuality::ALL.iter().position(|q| *q == self.draft.shadow_quality).unwrap_or(0);
-                self.draft.shadow_quality = ShadowQuality::ALL[(i + 1) % ShadowQuality::ALL.len()];
-            }
-            Action::ToggleBloom => self.draft.bloom = !self.draft.bloom,
-            Action::CycleAa => {
-                let i = settings::AaMode::ALL.iter().position(|m| *m == self.draft.aa).unwrap_or(0);
-                self.draft.aa = settings::AaMode::ALL[(i + 1) % settings::AaMode::ALL.len()];
-            }
-            Action::SliderGamma(_) => {
-                let track_w = (rect.w - 56.0).max(20.0);
-                let frac = ((px - rect.x) / track_w).clamp(0.0, 1.0);
-                let span = (settings::GAMMA_MAX_X100 - settings::GAMMA_MIN_X100) as f32;
-                self.draft.gamma_x100 = settings::GAMMA_MIN_X100 + (frac * span).round() as u16;
-            }
-            Action::CycleUiTheme => {
-                let i = UiTheme::ALL.iter().position(|t| *t == self.draft.ui_theme).unwrap_or(0);
-                self.draft.ui_theme = UiTheme::ALL[(i + 1) % UiTheme::ALL.len()];
-                self.set_status(
-                    format!("Theme: {} (click SAVE & APPLY to keep)", self.draft.ui_theme.label()),
-                    false,
-                );
-            }
-            Action::CycleLanguage => {
-                let langs = crate::loc::available_languages();
-                let i = langs.iter().position(|(c, _)| c == &self.draft.language).unwrap_or(0);
-                let (next_code, next_name) = &langs[(i + 1) % langs.len()];
-                self.draft.language = next_code.clone();
-                self.set_status(
-                    format!("Language: {next_name} (click SAVE & APPLY to keep)"),
-                    false,
-                );
-            }
-            Action::SliderMaster(_) | Action::SliderMusic(_) | Action::SliderSfx(_) => {
-                let track_w = (rect.w - 56.0).max(20.0);
-                let val = (((px - rect.x) / track_w).clamp(0.0, 1.0) * 100.0).round() as u8;
-                match act {
-                    Action::SliderMaster(_) => self.draft.master_volume = val,
-                    Action::SliderMusic(_) => self.draft.music_volume = val,
-                    _ => self.draft.sfx_volume = val,
-                }
-            }
-            Action::CycleDefaultFaction => {
-                self.draft.default_faction = (self.draft.default_faction + 1) % FACTIONS.len();
-            }
-            Action::ToggleEdgeScroll => self.draft.edge_scroll = !self.draft.edge_scroll,
-            Action::ToggleCardHotkeys => self.draft.card_hotkeys = !self.draft.card_hotkeys,
             Action::KeyRow(i) => {
                 if let Some(info) = crate::keymap::actions().get(i) {
                     self.keys_capture = Some((info.action, self.shift_held));
                     let how = if self.shift_held { "add an alternative for" } else { "rebind" };
                     self.set_status(
-                        format!("Press a key to {how} '{}' (Esc cancel, Del unbind, Backspace default)", info.label),
+                        format!(
+                            "Press a key to {how} '{}' (Esc cancel, Del unbind, Backspace default)",
+                            crate::keymap::localized_label(info)
+                        ),
                         false,
                     );
                 }
@@ -2457,7 +3222,17 @@ impl MenuState {
             Action::KeysBack => self.navigate(ScreenId::Options),
             Action::KeysScroll(d) => self.scroll_keys(d, h),
             Action::ResetOptions => {
-                self.draft = Settings::default();
+                // Phase 93: the game folder, wizard state, enabled mods and kept unknown keys
+                // are not options; DEFAULTS leaves them alone.
+                let keep = self.draft.clone();
+                self.draft = Settings {
+                    game_dir: keep.game_dir,
+                    first_run_done: keep.first_run_done,
+                    mods: keep.mods,
+                    unknown: keep.unknown,
+                    ..Settings::default()
+                };
+                self.publish_preview();
                 self.set_status("Defaults restored (click SAVE & APPLY)", false);
             }
             Action::SaveOptions => {
@@ -2465,6 +3240,8 @@ impl MenuState {
                     self.set_status(e, true);
                 } else {
                     self.set_status("Settings saved and applied", false);
+                    // Phase 96: turning the update check on starts it now.
+                    self.update.start(settings::with_env(self.settings.clone()).update_check);
                     return MenuEvent::SettingsChanged;
                 }
             }
@@ -2473,32 +3250,7 @@ impl MenuState {
     }
 
     fn drag_slider(&mut self, w: f32, h: f32, px: f32, py: f32) -> bool {
-        if self.screen != ScreenId::Options {
-            return false;
-        }
-        for (r, act) in self.options_widgets(w, h) {
-            if matches!(
-                act,
-                Action::SliderMaster(_) | Action::SliderMusic(_) | Action::SliderSfx(_) | Action::SliderGamma(_)
-            ) && r.contains(px, py)
-            {
-                let track_w = (r.w - 56.0).max(20.0);
-                let frac = ((px - r.x) / track_w).clamp(0.0, 1.0);
-                let val = (frac * 100.0).round() as u8;
-                match act {
-                    Action::SliderMaster(_) => self.draft.master_volume = val,
-                    Action::SliderMusic(_) => self.draft.music_volume = val,
-                    Action::SliderSfx(_) => self.draft.sfx_volume = val,
-                    Action::SliderGamma(_) => {
-                        let span = (settings::GAMMA_MAX_X100 - settings::GAMMA_MIN_X100) as f32;
-                        self.draft.gamma_x100 = settings::GAMMA_MIN_X100 + (frac * span).round() as u16;
-                    }
-                    _ => {}
-                }
-                return true;
-            }
-        }
-        false
+        self.screen == ScreenId::Options && self.options_drag(w, h, px, py)
     }
 
     // ---- Phase 23 Keys screen --------------------------------------------------
@@ -2551,13 +3303,22 @@ impl MenuState {
     }
 
     fn draw_keys(&self, c: &mut Canvas) {
+        let lang = self.preview_lang();
+        let tr = |k: &str, fb: &str| crate::loc::tr_lang(&lang, k, fb);
         let f = Frame::new(c.w, c.h);
-        c.chrome(&f, "KEY BINDINGS", "Click a binding, press a key - Shift+click adds - Del unbinds - Backspace default");
+        c.chrome(
+            &f,
+            &tr("ui.keys_title", "KEY BINDINGS"),
+            &tr("ui.keys_hint", "Click a binding, press a key - Shift+click adds - Del unbinds - Backspace default"),
+        );
         let cnt = f.content;
         let col_w = ((cnt.w - 24.0) * 0.5).max(300.0);
         let total = crate::keymap::actions().len();
         let conflicts = self.draft.keys.conflicts();
-        c.titled_panel(Rect::new(cnt.x, cnt.y, cnt.w, cnt.h), &format!("{total} ACTIONS - {} CONFLICTS", conflicts.len()));
+        let summary = tr("ui.keys_summary", "{n} ACTIONS - {c} CONFLICTS")
+            .replace("{n}", &total.to_string())
+            .replace("{c}", &conflicts.len().to_string());
+        c.titled_panel(Rect::new(cnt.x, cnt.y, cnt.w, cnt.h), &summary);
         for (r, act) in self.keys_widgets(c.w, c.h) {
             let st = WState { hover: c.is_hover(r), ..Default::default() };
             match act {
@@ -2567,13 +3328,13 @@ impl MenuState {
                     let clash = self.draft.keys.conflicts_with(info.action);
                     let row = Rect::new(r.x - (col_w - r.w - 12.0) + 2.0, r.y, col_w - 4.0, r.h);
                     c.list_row(row, capturing, st.hover);
-                    let lab_col = if clash.is_empty() { theme::TEXT } else { theme::BAD };
+                    let lab_col = if clash.is_empty() { theme::TEXT } else { theme::bad() };
                     let lab_w = row.w - r.w - 20.0;
-                    let label = c.fonts.fit(body(14.0), &info.label, lab_w);
+                    let label = c.fonts.fit(body(14.0), &crate::keymap::localized_label_lang(info, &lang), lab_w);
                     c.text_in(Rect::new(row.x + 10.0, row.y, lab_w, row.h), body(14.0), &label, lab_col, Align::Left);
                     let chords = self.draft.keys.get(info.action);
                     let txt = if capturing {
-                        "PRESS A KEY...".to_string()
+                        tr("ui.press_key", "PRESS A KEY...")
                     } else if chords.is_empty() {
                         "-".to_string()
                     } else {
@@ -2581,17 +3342,21 @@ impl MenuState {
                     };
                     c.button(r, &txt, WState { active: capturing, ..st });
                     if !clash.is_empty() {
-                        c.outline(r, 2.0, theme::BAD);
+                        c.outline(r, 2.0, theme::bad());
                     }
                 }
-                Action::KeysBack => c.button(r, "BACK", st),
-                Action::KeysReset => c.button(r, "DEFAULTS", st),
-                Action::SaveOptions => c.button(r, "SAVE & APPLY", WState { primary: true, ..st }),
-                Action::KeysScroll(d) => c.button(r, if d < 0 { "UP" } else { "DOWN" }, st),
+                Action::KeysBack => c.button(r, &tr("ui.back", "BACK"), st),
+                Action::KeysReset => c.button(r, &tr("ui.defaults", "DEFAULTS"), st),
+                Action::SaveOptions => {
+                    c.button(r, &tr("ui.save_apply", "SAVE & APPLY"), WState { primary: true, ..st })
+                }
+                Action::KeysScroll(d) => {
+                    c.button(r, &if d < 0 { tr("ui.up", "UP") } else { tr("ui.down", "DOWN") }, st)
+                }
                 _ => {}
             }
         }
-        c.footer_status(&f, &self.status, if self.status_err { theme::BAD } else { theme::GOOD });
+        c.footer_status(&f, &self.status, if self.status_err { theme::bad() } else { theme::good() });
     }
 
     /// Key press while capturing on the Keys screen; returns `true` if consumed.
@@ -2599,7 +3364,7 @@ impl MenuState {
         let Some((action, add)) = self.keys_capture else {
             return false;
         };
-        let label = crate::keymap::info(action).map(|i| i.label.clone()).unwrap_or_default();
+        let label = crate::keymap::info(action).map(crate::keymap::localized_label).unwrap_or_default();
         match code {
             KeyCode::ShiftLeft
             | KeyCode::ShiftRight
@@ -2649,7 +3414,7 @@ impl MenuState {
             .keys
             .conflicts_with(action)
             .into_iter()
-            .filter_map(|a| crate::keymap::info(a).map(|i| i.label.clone()))
+            .filter_map(|a| crate::keymap::info(a).map(crate::keymap::localized_label))
             .collect();
         let ks = crate::keymap::chord_to_string(&chord);
         if clash.is_empty() {
@@ -2663,14 +3428,39 @@ impl MenuState {
     fn save_options(&mut self) -> Result<(), String> {
         let name = validate_name(&self.draft.player_name)?;
         let last_host = validate_host_addr(&self.draft.last_host)?;
+        let rendezvous = validate_host_addr(&self.draft.rendezvous_server)?;
+        let maps_dir = settings::validate_game_dir(&self.draft.maps_dir)?;
+        let mods_dir = settings::validate_game_dir(&self.draft.mods_dir)?;
         self.draft.player_name = name;
         self.draft.last_host = last_host;
-        if let Some(p) = settings::settings_path() {
-            self.draft.save_to(&p)?;
+        self.draft.rendezvous_server = rendezvous;
+        let folders_changed = maps_dir != self.settings.maps_dir || mods_dir != self.settings.mods_dir;
+        self.draft.maps_dir = maps_dir;
+        self.draft.mods_dir = mods_dir;
+        if let Some(p) = self.settings_file.as_ref() {
+            self.draft.save_to(p)?;
         }
         self.settings = self.draft.clone();
-        settings::set_active(Some(self.settings.clone()));
-        crate::loc::set_language(&self.settings.language);
+        self.options.previewing = false;
+        #[cfg(not(test))]
+        {
+            settings::set_active(Some(self.settings.clone()));
+            crate::loc::set_language(&self.settings.language);
+            // Phase 93: new maps / mods folders are scanned at once.
+            if folders_changed {
+                if let Ok(maps) = lobby::scan_maps(&self.game_dir) {
+                    let cur = self.lobby.as_ref().map(|l| l.map().id.clone()).unwrap_or_else(|| "SCMP_001".into());
+                    let seed = self.lobby.as_ref().map(|l| l.seed).unwrap_or(crate::sim::DEFAULT_SEED);
+                    let s = &self.settings;
+                    let lob =
+                        LobbyState::with_maps(&self.game_dir, maps, &cur, seed, &s.player_name, s.default_faction);
+                    self.map_count = lob.maps.len();
+                    self.lobby = Some(lob);
+                }
+                self.refresh_mods();
+            }
+        }
+        let _ = folders_changed;
         Ok(())
     }
 
@@ -2694,12 +3484,7 @@ impl MenuState {
         } else {
             settings::effective_rendezvous(Some(&self.settings))
         };
-        match crate::rendezvous::download_replay_into_vault(
-            &rv,
-            &code,
-            &self.vault_dir,
-            Duration::from_secs(10),
-        ) {
+        match crate::rendezvous::download_replay_into_vault(&rv, &code, &self.vault_dir, Duration::from_secs(10)) {
             Ok((saved, dl)) => {
                 self.replay_download_code.clear();
                 self.refresh_replays(true);
@@ -2732,8 +3517,15 @@ impl MenuState {
             FocusField::MpChat => Some(&mut self.mp_chat_input),
             FocusField::OptPlayerName => Some(&mut self.draft.player_name),
             FocusField::OptLastHost => Some(&mut self.draft.last_host),
+            FocusField::OptRendezvous => Some(&mut self.draft.rendezvous_server),
+            FocusField::OptMapsDir => Some(&mut self.draft.maps_dir),
+            FocusField::OptModsDir => Some(&mut self.draft.mods_dir),
             FocusField::ReplaySearch => Some(&mut self.replay_search),
             FocusField::ReplayDownloadCode => Some(&mut self.replay_download_code),
+            FocusField::ProfileName => Some(&mut self.profile.name),
+            FocusField::MpPassword => Some(&mut self.mp_password),
+            FocusField::BrowserMap => Some(&mut self.browser.filter.map),
+            FocusField::ModSearch => Some(&mut self.mod_browser.query.text),
             FocusField::None => None,
         }
     }
@@ -2745,28 +3537,16 @@ fn cnt_right_x(cx: f32, list_w: f32) -> f32 {
 
 fn replay_bookmarks_top(cnt_y: f32, e: &VaultEntry) -> f32 {
     let det_top = cnt_y + 40.0;
-    let army_rows = if e.armies.len() > 2 {
-        e.armies.len().div_ceil(2)
-    } else {
-        e.armies.len()
-    };
+    let army_rows = if e.armies.len() > 2 { e.armies.len().div_ceil(2) } else { e.armies.len() };
     det_top + 162.0 + 20.0 + army_rows as f32 * 20.0 + 10.0
 }
 
 fn copy_to_clipboard(text: &str) -> bool {
     use std::io::Write;
     use std::process::{Command, Stdio};
-    for (bin, args) in [
-        ("wl-copy", &[][..]),
-        ("xclip", &["-selection", "clipboard"][..]),
-        ("xsel", &["-b"][..]),
-    ] {
-        if let Ok(mut child) = Command::new(bin)
-            .args(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
+    for (bin, args) in [("wl-copy", &[][..]), ("xclip", &["-selection", "clipboard"][..]), ("xsel", &["-b"][..])] {
+        if let Ok(mut child) =
+            Command::new(bin).args(args).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
         {
             if let Some(mut stdin) = child.stdin.take() {
                 let _ = stdin.write_all(text.as_bytes());
@@ -2785,14 +3565,30 @@ enum MenuEvent {
     SettingsChanged,
     StartSkirmish(crate::lobby::LobbyLaunch),
     StartReplay(Box<Replay>, Vec<Bookmark>, Option<usize>),
-    StartCampaign,
+    /// Phase 105: open a replay seeking directly to `tick` and focusing the camera on `pos`.
+    StartReplayAt {
+        replay: Box<Replay>,
+        bookmarks: Vec<Bookmark>,
+        tick: u64,
+        pos: Option<(i64, i64)>,
+        label: String,
+    },
+    /// Phase 67: start the briefed campaign operation.
+    StartCampaign(crate::campaign::Launch),
+    /// Phase 104: play a challenge (its mission source).
+    StartChallenge(String),
+    /// Phase 104: watch a challenge's scripted solution (run headless, then replayed).
+    WatchSolution(String),
     StartTutorial,
+    /// Phase 92: the wizard switched the game folder (fonts / art changed: rebuild the atlas).
+    GameDirChanged,
 }
 
 // ---------------------------------------------------------------------------
 // Single winit event loop hosting Menu + PlayApp
 // ---------------------------------------------------------------------------
 
+#[allow(clippy::large_enum_variant)] // a single long-lived value; the menu's GPU state stays inline
 enum ActiveMode {
     Menu(Option<WindowGpu>),
     Match(Box<PlayApp>),
@@ -2806,17 +3602,136 @@ struct ShellApp {
     hover: Option<(f32, f32)>,
     modifiers: ModifiersState,
     lmb_down: bool,
+    /// Phase 67: the running match is a campaign operation (debrief on exit).
+    campaign_match: bool,
+    /// Phase 104: the running match is a challenge (result screen on exit).
+    challenge_match: bool,
+    /// Phase 100: menu sounds + briefing / debrief voices (dropped during a match).
+    audio: MenuAudioSlot,
+    /// Phase 100: widget under the cursor (rollover sound on change).
+    hover_widget: Option<Rect>,
+}
+
+/// Phase 100: lazily started menu audio.
+enum MenuAudioSlot {
+    Uninit,
+    Off,
+    On(Box<crate::audio_play::MenuAudio>),
+}
+
+impl MenuState {
+    /// Phase 100: the voice this screen plays — the operation's briefing wave on the
+    /// briefing, the victory / defeat debrief line on the debrief.
+    fn screen_voice(&self) -> Option<String> {
+        match self.screen {
+            ScreenId::Briefing => self.campaign.op()?.mission.briefing.iter().find_map(|b| b.voice.clone()),
+            ScreenId::Debrief => {
+                let d = self.campaign.debrief.as_ref()?;
+                let op = self.campaign.ops.iter().find(|o| o.id == d.op_id)?;
+                match d.report.outcome {
+                    crate::campaign::Outcome::Victory => op.mission.debrief_win_voice.clone(),
+                    _ => op.mission.debrief_lose_voice.clone(),
+                }
+            }
+            _ => None,
+        }
+    }
 }
 
 impl ShellApp {
+    /// Phase 100: the menu audio, started on first use (`None` without FA sounds).
+    fn menu_audio(&mut self) -> Option<&mut crate::audio_play::MenuAudio> {
+        if let MenuAudioSlot::Uninit = self.audio {
+            self.audio = match crate::audio_play::MenuAudio::new(&self.state.game_dir) {
+                Some(a) => MenuAudioSlot::On(Box::new(a)),
+                None => MenuAudioSlot::Off,
+            };
+        }
+        match &mut self.audio {
+            MenuAudioSlot::On(a) => Some(a),
+            _ => None,
+        }
+    }
+
+    /// Phase 100: keeps the screen's voice playing (briefing / debrief) or silent.
+    fn sync_menu_voice(&mut self) {
+        let want = self.state.screen_voice();
+        if want.is_none() && !matches!(self.audio, MenuAudioSlot::On(_)) {
+            return;
+        }
+        if let Some(a) = self.menu_audio() {
+            a.set_voice(want.as_deref());
+        }
+    }
+
+    /// Leaves a finished / abandoned match: campaign operations go to the debrief.
+    fn handle_play_exit(&mut self, event_loop: &ActiveEventLoop, exit: PlayExit) {
+        if std::mem::take(&mut self.campaign_match)
+            && let ActiveMode::Match(ref play) = self.active
+        {
+            let s = play.session();
+            let report = crate::campaign::MatchReport::from_world(&s.world, s.human_army, &s.stats.rows(&s.world));
+            self.state.finish_campaign(report);
+        }
+        if std::mem::take(&mut self.challenge_match)
+            && let ActiveMode::Match(ref play) = self.active
+        {
+            let s = play.session();
+            let unlocked = s.toasts.iter().map(|t| t.name.clone()).collect();
+            self.state.finish_challenge(s.challenge_result.clone(), unlocked);
+        }
+        let analysis_handoff = if exit == PlayExit::ToAnalysis
+            && let ActiveMode::Match(ref mut play) = self.active
+        {
+            play.take_analysis_replay()
+        } else {
+            None
+        };
+        match exit {
+            PlayExit::ToMenu => {
+                self.state.close_mp_session();
+                self.state.navigate(self.state.screen);
+                if let Err(e) = self.open_menu_window(event_loop) {
+                    self.init_err = Some(e);
+                    event_loop.exit();
+                }
+            }
+            PlayExit::ToAnalysis => {
+                self.state.close_mp_session();
+                if let Some((rep, focus)) = analysis_handoff {
+                    self.state.analysis.start_async(
+                        self.state.game_dir.clone(),
+                        rep,
+                        Vec::new(),
+                        focus,
+                        ScreenId::Main,
+                    );
+                }
+                self.state.navigate(ScreenId::Analysis);
+                if let Err(e) = self.open_menu_window(event_loop) {
+                    self.init_err = Some(e);
+                    event_loop.exit();
+                }
+            }
+            PlayExit::Quit => event_loop.exit(),
+        }
+    }
+
     fn open_menu_window(&mut self, event_loop: &ActiveEventLoop) -> Result<(), String> {
         let gpu = WindowGpu::create(event_loop, "FARust — Forged Alliance", self.size, &self.state.fonts)?;
+        settings::set_ui_dpi(gpu.window.scale_factor());
         gpu.window.request_redraw();
         self.active = ActiveMode::Menu(Some(gpu));
         Ok(())
     }
 
-    fn enter_match(&mut self, event_loop: &ActiveEventLoop, session: PlaySession, map: MapContext, meshes: UnitMeshCache) {
+    fn enter_match(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        session: PlaySession,
+        map: MapContext,
+        meshes: UnitMeshCache,
+    ) {
         let sz = match &self.active {
             ActiveMode::Menu(Some(gpu)) => (gpu.config.width, gpu.config.height),
             _ => self.size,
@@ -2835,19 +3750,26 @@ impl ShellApp {
             return;
         }
         self.active = ActiveMode::Match(play);
+        // Phase 100: the match has its own audio; the menu's restarts afterwards.
+        self.audio = MenuAudioSlot::Uninit;
     }
 
     fn handle_menu_event(&mut self, event_loop: &ActiveEventLoop, ev: MenuEvent) {
         match ev {
             MenuEvent::None => {}
             MenuEvent::Quit => event_loop.exit(),
+            MenuEvent::GameDirChanged => {
+                if let ActiveMode::Menu(Some(ref mut gpu)) = self.active {
+                    gpu.reload_fonts(&self.state.fonts);
+                    gpu.window.request_redraw();
+                }
+            }
             MenuEvent::SettingsChanged => {
                 self.size = self.state.settings.resolution;
                 if let ActiveMode::Menu(Some(ref mut gpu)) = self.active {
                     gpu.reconfigure();
                     let _ = gpu.window.request_inner_size(winit::dpi::PhysicalSize::new(self.size.0, self.size.1));
-                    let fs = self.state.settings.fullscreen
-                        .then_some(winit::window::Fullscreen::Borderless(None));
+                    let fs = self.state.settings.fullscreen.then_some(winit::window::Fullscreen::Borderless(None));
                     gpu.window.set_fullscreen(fs);
                 }
             }
@@ -2857,6 +3779,7 @@ impl ShellApp {
                     &launch,
                     self.state.ai_difficulty,
                     self.state.game_options,
+                    &self.state.game_mode,
                 ) {
                     Ok((mut sess, map, meshes)) => {
                         sess.muted = self.state.settings.master_volume == 0;
@@ -2865,12 +3788,37 @@ impl ShellApp {
                     Err(e) => self.state.set_status(format!("Start failed: {e}"), true),
                 }
             }
-            MenuEvent::StartCampaign => match build_campaign_from_menu(&self.state.game_dir) {
+            MenuEvent::StartCampaign(launch) => match build_mission_from_source(&self.state.game_dir, &launch.source) {
+                Ok((mut sess, map, meshes)) => {
+                    sess.muted = self.state.settings.master_volume == 0;
+                    self.enter_match(event_loop, sess, map, meshes);
+                    if matches!(self.active, ActiveMode::Match(_)) {
+                        self.campaign_match = true;
+                    } else {
+                        self.state.campaign.launch_failed();
+                    }
+                }
+                Err(e) => {
+                    self.state.campaign.launch_failed();
+                    self.state.set_status(format!("Campaign failed: {e}"), true);
+                }
+            },
+            MenuEvent::StartChallenge(source) => match build_mission_from_source(&self.state.game_dir, &source) {
+                Ok((mut sess, map, meshes)) => {
+                    sess.muted = self.state.settings.master_volume == 0;
+                    self.enter_match(event_loop, sess, map, meshes);
+                    self.challenge_match = matches!(self.active, ActiveMode::Match(_));
+                }
+                Err(e) => self.state.set_status(format!("Challenge failed: {e}"), true),
+            },
+            MenuEvent::WatchSolution(id) => match solution_replay(&self.state.game_dir, &id)
+                .and_then(|rep| build_replay_from_menu(&self.state.game_dir, rep, Vec::new(), None))
+            {
                 Ok((mut sess, map, meshes)) => {
                     sess.muted = self.state.settings.master_volume == 0;
                     self.enter_match(event_loop, sess, map, meshes);
                 }
-                Err(e) => self.state.set_status(format!("Campaign failed: {e}"), true),
+                Err(e) => self.state.set_status(format!("Solution failed: {e}"), true),
             },
             MenuEvent::StartTutorial => match build_tutorial_from_menu(&self.state.game_dir) {
                 Ok((mut sess, map, meshes)) => {
@@ -2888,6 +3836,26 @@ impl ShellApp {
                     Err(e) => self.state.set_status(format!("Replay failed: {e}"), true),
                 }
             }
+            MenuEvent::StartReplayAt { replay, bookmarks, tick, pos, label } => {
+                match build_replay_from_menu(&self.state.game_dir, *replay, bookmarks, None) {
+                    Ok((mut sess, map, meshes)) => {
+                        sess.muted = self.state.settings.master_volume == 0;
+                        sess.seek_and_focus(tick, pos, &label);
+                        self.enter_match(event_loop, sess, map, meshes);
+                    }
+                    Err(e) => self.state.set_status(format!("Replay failed: {e}"), true),
+                }
+            }
+        }
+    }
+
+    /// Phase 70: a co-op match is running — its end records progress and opens the debrief
+    /// (for an operation this build knows; others play without campaign tracking).
+    fn begin_coop_match(&mut self, op_id: &str) {
+        if matches!(self.active, ActiveMode::Match(_)) && self.state.campaign.begin_coop(op_id).is_ok() {
+            self.campaign_match = true;
+        } else if self.state.campaign.stage == crate::campaign::Stage::Briefing {
+            self.state.campaign.launch_failed();
         }
     }
 
@@ -2902,7 +3870,7 @@ impl ShellApp {
                 HostPoll::Idle => {}
                 HostPoll::Changed => dirty = true,
                 HostPoll::Launch(l) => {
-                    host_launch = Some(l);
+                    host_launch = Some(*l);
                     dirty = true;
                 }
                 HostPoll::Failed(e) => {
@@ -2911,10 +3879,14 @@ impl ShellApp {
                 }
             },
             MpSession::Client(client) => match client.poll() {
+                // Phase 88: the start handshake's map download progress.
+                ClientPoll::Idle if client.starting && client.map_transfer().is_some() => dirty = true,
                 ClientPoll::Idle => {}
                 ClientPoll::Changed => dirty = true,
                 ClientPoll::Launch(hs, transport) => {
-                    client_launch = Some((hs, transport));
+                    // Phase 64: the match client reconnects by itself the way it joined.
+                    let resilient = crate::net::RejoiningClient::new(*transport, client.reconnect.clone());
+                    client_launch = Some((hs, resilient));
                     dirty = true;
                 }
                 ClientPoll::Closed(e) => {
@@ -2935,8 +3907,27 @@ impl ShellApp {
         }
         if let Some(launch) = host_launch {
             self.state.mp_session = MpSession::None;
-            match start_net_host_match(&self.state.game_dir, launch, &self.state.settings) {
-                Ok((sess, map, meshes)) => self.enter_match(event_loop, sess, map, meshes),
+            // Phase 70: a co-op lobby starts the briefed operation with the seated partners.
+            let partners = launch.state.coop_partner_factions();
+            let partners: Vec<&str> = partners.iter().map(String::as_str).collect();
+            let coop = match launch.state.coop.as_ref() {
+                Some(_) => match self.state.campaign.coop_launch(launch.state.peer_armies().len(), &partners) {
+                    Ok(l) => Some(l),
+                    Err(e) => {
+                        self.state.screen = ScreenId::Multiplayer;
+                        self.state.set_status(format!("Co-op launch error: {e}"), true);
+                        return true;
+                    }
+                },
+                None => None,
+            };
+            match start_net_host_match(&self.state.game_dir, launch, coop.as_ref(), &self.state.settings) {
+                Ok((sess, map, meshes)) => {
+                    self.enter_match(event_loop, sess, map, meshes);
+                    if let Some(l) = coop {
+                        self.begin_coop_match(&l.op_id);
+                    }
+                }
                 Err(e) => {
                     self.state.screen = ScreenId::Multiplayer;
                     self.state.set_status(format!("Net launch error: {e}"), true);
@@ -2946,8 +3937,14 @@ impl ShellApp {
         }
         if let Some((hs, transport)) = client_launch {
             self.state.mp_session = MpSession::None;
+            let coop_op = crate::net::handshake_mission(&hs).ok().flatten().map(|m| m.map);
             match start_net_client_match(&self.state.game_dir, hs, transport, &self.state.settings) {
-                Ok((sess, map, meshes)) => self.enter_match(event_loop, sess, map, meshes),
+                Ok((sess, map, meshes)) => {
+                    self.enter_match(event_loop, sess, map, meshes);
+                    if let Some(op_id) = coop_op {
+                        self.begin_coop_match(&op_id);
+                    }
+                }
                 Err(e) => {
                     self.state.screen = ScreenId::Multiplayer;
                     self.state.set_status(format!("Net join error: {e}"), true);
@@ -2960,6 +3957,13 @@ impl ShellApp {
 }
 
 impl ApplicationHandler for ShellApp {
+    /// Drops the window and every GPU object while the event loop (and so the Wayland
+    /// connection) is still alive; dropping them after `run_app` returned let driver teardown
+    /// write through a closed connection (see `gpu_ctx`).
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        self.active = ActiveMode::Menu(None);
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if matches!(self.active, ActiveMode::Menu(None))
             && let Err(e) = self.open_menu_window(event_loop)
@@ -2971,29 +3975,53 @@ impl ApplicationHandler for ShellApp {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         if let ActiveMode::Match(ref mut play) = self.active {
+            // Phase 86: rich presence while playing (and Steam invites queue a notice).
+            self.state.poll_steam(true);
             play.about_to_wait(event_loop);
             if let Some(exit) = play.take_exit() {
-                match exit {
-                    PlayExit::ToMenu => {
-                        self.state.close_mp_session();
-                        self.state.navigate(self.state.screen);
-                        if let Err(e) = self.open_menu_window(event_loop) {
-                            self.init_err = Some(e);
-                            event_loop.exit();
-                        }
-                    }
-                    PlayExit::Quit => event_loop.exit(),
-                }
+                self.handle_play_exit(event_loop, exit);
             }
             return;
         }
 
+        self.sync_menu_voice();
         let mp_dirty = self.poll_mp(event_loop);
+        // `poll_mp` may just have entered a match (session handed over): keep the Steam lobby.
+        let steam_dirty = self.state.poll_steam(matches!(self.active, ActiveMode::Match(_)));
+        let profile_dirty = self.state.poll_profile();
+        let browser_dirty = self.state.poll_browser();
+        let mod_browser_dirty = self.state.poll_mod_browser();
+        let (first_run_dirty, ev) = self.state.poll_first_run();
+        // Phase 93: "Detect best settings" progress / result.
+        let bench_dirty = self.state.poll_bench();
+        // Phase 96: update check / legacy replay worker.
+        let update_dirty = self.state.poll_update();
+        // Phase 105: post-game analysis worker.
+        let analysis_dirty = self.state.poll_analysis();
+        if !matches!(ev, MenuEvent::None) {
+            self.handle_menu_event(event_loop, ev);
+        }
         if let ActiveMode::Menu(Some(ref gpu)) = self.active {
-            if mp_dirty {
+            if mp_dirty
+                || steam_dirty
+                || profile_dirty
+                || browser_dirty
+                || mod_browser_dirty
+                || first_run_dirty
+                || bench_dirty
+                || update_dirty
+                || analysis_dirty
+            {
                 gpu.window.request_redraw();
             }
-            let wait_ms = if matches!(self.state.mp_session, MpSession::None) { 100 } else { 20 };
+            let idle = matches!(self.state.mp_session, MpSession::None)
+                && self.state.first_run.native.is_none()
+                && !self.state.profile.busy()
+                && !self.state.browser.busy()
+                && !self.state.mod_browser.busy()
+                && !self.state.update.busy()
+                && !self.state.analysis.busy();
+            let wait_ms = if idle { 100 } else { 20 };
             event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(wait_ms)));
         }
     }
@@ -3002,17 +4030,7 @@ impl ApplicationHandler for ShellApp {
         if let ActiveMode::Match(ref mut play) = self.active {
             play.window_event(event_loop, window_id, event);
             if let Some(exit) = play.take_exit() {
-                match exit {
-                    PlayExit::ToMenu => {
-                        self.state.close_mp_session();
-                        self.state.navigate(self.state.screen);
-                        if let Err(e) = self.open_menu_window(event_loop) {
-                            self.init_err = Some(e);
-                            event_loop.exit();
-                        }
-                    }
-                    PlayExit::Quit => event_loop.exit(),
-                }
+                self.handle_play_exit(event_loop, exit);
             }
             return;
         }
@@ -3027,7 +4045,10 @@ impl ApplicationHandler for ShellApp {
             return;
         }
 
-        let (w, h) = gpu.size();
+        // Phase 90: every menu layout works in logical pixels (physical / UI scale).
+        let (pw, ph) = gpu.size();
+        let ui_scale = settings::ui_scale_for(pw as u32, ph as u32);
+        let (w, h) = (pw / ui_scale, ph / ui_scale);
         let mut redraw = false;
 
         match event {
@@ -3039,14 +4060,29 @@ impl ApplicationHandler for ShellApp {
             WindowEvent::Resized(s) => {
                 gpu.resize(s.width, s.height);
                 if let Some(ref mut lob) = self.state.lobby {
-                    lob.visible_rows = lobby::visible_rows(lob, s.width as f32, s.height as f32);
+                    let us = settings::ui_scale_for(s.width, s.height);
+                    lob.visible_rows = lobby::visible_rows(lob, s.width as f32 / us, s.height as f32 / us);
                     lob.ensure_visible();
                 }
                 redraw = true;
             }
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                settings::set_ui_dpi(scale_factor);
+                redraw = true;
+            }
             WindowEvent::CursorMoved { position, .. } => {
-                let p = (position.x as f32, position.y as f32);
+                let p = (position.x as f32 / ui_scale, position.y as f32 / ui_scale);
                 self.hover = Some(p);
+                // Phase 100: menu rollover sound when the cursor enters another widget.
+                let under = self.state.widgets(w, h).iter().rev().find(|(r, _)| r.contains(p.0, p.1)).map(|(r, _)| *r);
+                if under != self.hover_widget {
+                    self.hover_widget = under;
+                    if under.is_some()
+                        && let Some(a) = self.menu_audio()
+                    {
+                        a.play_ui(crate::ui_parity::menu_cues::ROLLOVER);
+                    }
+                }
                 if self.lmb_down {
                     self.state.drag_slider(w, h, p.0, p.1);
                 }
@@ -3069,11 +4105,21 @@ impl ApplicationHandler for ShellApp {
                             self.state.scroll_keys(d * 2, h);
                             redraw = true;
                         }
+                        ScreenId::PatchNotes => {
+                            self.state.patch_notes_wheel(d);
+                            redraw = true;
+                        }
                         ScreenId::Replays => {
                             let max = self.state.replays.len().saturating_sub(12);
                             self.state.replay_scroll =
                                 (self.state.replay_scroll as i64 + d as i64).clamp(0, max as i64) as usize;
                             redraw = true;
+                        }
+                        ScreenId::FirstRun(FirstRunStep::Browse) => {
+                            if let Some(b) = self.state.first_run.browser.as_mut() {
+                                b.scroll_by(d * 3);
+                                redraw = true;
+                            }
                         }
                         ScreenId::Mods => {
                             let max = self.state.mods_items.len().saturating_sub(8);
@@ -3090,6 +4136,12 @@ impl ApplicationHandler for ShellApp {
                 self.lmb_down = pressed;
                 self.state.shift_held = self.modifiers.shift_key();
                 if pressed && let Some((px, py)) = self.hover {
+                    // Phase 100: click sound on any widget.
+                    if self.state.widgets(w, h).iter().any(|(r, _)| r.contains(px, py))
+                        && let Some(a) = self.menu_audio()
+                    {
+                        a.play_ui(crate::ui_parity::menu_cues::CLICK);
+                    }
                     let ev = self.state.click(w, h, px, py);
                     self.handle_menu_event(event_loop, ev);
                     redraw = true;
@@ -3115,6 +4167,16 @@ impl ApplicationHandler for ShellApp {
                             } else if self.state.focus == FocusField::ReplayDownloadCode {
                                 self.state.download_replay_by_code();
                                 self.state.focus = FocusField::None;
+                            } else if self.state.focus == FocusField::ProfileName {
+                                self.state.focus = FocusField::None;
+                                self.state.profile_click(Action::ProfileRefresh);
+                            } else if self.state.focus == FocusField::BrowserMap {
+                                self.state.focus = FocusField::None;
+                                self.state.browser_click(Action::BrowserRefresh);
+                            } else if self.state.focus == FocusField::ModSearch {
+                                self.state.focus = FocusField::None;
+                                self.state.mod_browser.query.page = 0;
+                                self.state.mod_browser_click(Action::ModBrowserRefresh);
                             } else {
                                 self.state.focus = FocusField::None;
                             }
@@ -3133,9 +4195,17 @@ impl ApplicationHandler for ShellApp {
                         _ => {
                             if let Some(t) = &event.text {
                                 let is_search = self.state.focus == FocusField::ReplaySearch;
+                                // Phase 93: folder fields take long, non-ASCII paths.
+                                let is_path =
+                                    matches!(self.state.focus, FocusField::OptMapsDir | FocusField::OptModsDir);
                                 if let Some(f) = self.state.active_field_mut() {
                                     for ch in t.chars() {
-                                        if (ch.is_ascii_graphic() || ch == ' ') && f.len() < 48 {
+                                        let ok = if is_path {
+                                            !ch.is_control() && f.len() < 1024
+                                        } else {
+                                            (ch.is_ascii_graphic() || ch == ' ') && f.len() < 48
+                                        };
+                                        if ok {
                                             f.push(ch);
                                         }
                                     }
@@ -3160,6 +4230,10 @@ impl ApplicationHandler for ShellApp {
                                     self.state.navigate(ScreenId::Multiplayer);
                                 }
                                 ScreenId::Keys => self.state.navigate(ScreenId::Options),
+                                ScreenId::LobbyBrowser => self.state.navigate(ScreenId::Multiplayer),
+                                ScreenId::ModBrowser => self.state.navigate(ScreenId::Mods),
+                                ScreenId::Briefing | ScreenId::Debrief => self.state.navigate(ScreenId::Campaign),
+                                ScreenId::FirstRun(_) => self.state.first_run_back(),
                                 _ => self.state.navigate(ScreenId::Main),
                             }
                             redraw = true;
@@ -3194,19 +4268,291 @@ impl ApplicationHandler for ShellApp {
                 }
             }
             WindowEvent::RedrawRequested => {
-                let mut canvas = Canvas::new(w, h, &self.state.fonts, &self.state.images, self.hover);
+                let mut canvas =
+                    Canvas::new_scaled(pw, ph, ui_scale, &self.state.fonts, &self.state.images, self.hover);
                 self.state.draw(&mut canvas);
                 gpu.render(&canvas);
             }
             _ => {}
         }
 
-        if redraw
-            && let ActiveMode::Menu(Some(ref g)) = self.active
-        {
+        if redraw && let ActiveMode::Menu(Some(ref g)) = self.active {
             g.window.request_redraw();
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Phase 67: headless campaign driver
+// ---------------------------------------------------------------------------
+
+/// Clicks the first widget of the current screen matching `pred`.
+fn click_where(
+    st: &mut MenuState,
+    size: (f32, f32),
+    what: &str,
+    pred: impl Fn(&Action) -> bool,
+) -> Result<MenuEvent, String> {
+    let (x, y) = st
+        .widgets(size.0, size.1)
+        .into_iter()
+        .find(|(_, a)| pred(a))
+        .map(|(r, _)| r.center())
+        .ok_or_else(|| format!("no {what} control on the {:?} screen", st.screen))?;
+    Ok(st.click(size.0, size.1, x, y))
+}
+
+/// `farust campaign [GAME_DIR] [--op ID] [--difficulty D] [--human-ai DIFF] [--progress FILE]
+/// [--seed S] [--max-ticks N] [--snapshots DIR] [--size WxH]`: drives the real menu state
+/// machine headless — main menu CAMPAIGN → operation select → briefing → START → the mission
+/// (human army played by `--human-ai`, idle without it) → debrief → progress saved → CONTINUE.
+pub fn cmd_campaign(args: &[String]) -> Result<(), String> {
+    let flag = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).cloned();
+    let game_dir =
+        args.get(2).filter(|a| !a.starts_with("--")).map(PathBuf::from).unwrap_or_else(crate::scd::default_game_dir);
+    let size = flag("--size")
+        .map(|s| settings::parse_resolution(&s))
+        .transpose()?
+        .map(|(w, h)| (w as f32, h as f32))
+        .unwrap_or((1280.0, 800.0));
+    let snapshots = flag("--snapshots").map(PathBuf::from);
+    let mut st = MenuState::new(&game_dir, &MenuOptions::default())?;
+    let progress = flag("--progress").map(PathBuf::from).unwrap_or_else(crate::campaign::default_progress_path);
+    st.campaign.set_path(Some(progress.clone()));
+    println!("progress: {}", progress.display());
+    let snap = |st: &MenuState, name: &str| -> Result<(), String> {
+        if let Some(dir) = &snapshots {
+            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            let out = dir.join(name);
+            render_png(size.0 as u32, size.1 as u32, &out, &st.fonts, &st.images, |c| st.draw(c))?;
+            println!("snapshot: {:?} -> {}", st.screen, out.display());
+        }
+        Ok(())
+    };
+
+    click_where(&mut st, size, "CAMPAIGN", |a| *a == Action::Go(ScreenId::Campaign))?;
+    println!("[menu] main -> {:?}", st.screen);
+    let want = flag("--op").unwrap_or_else(|| st.campaign.ops[st.campaign.selected].id.clone());
+    let idx = st
+        .campaign
+        .ops
+        .iter()
+        .position(|o| o.id.eq_ignore_ascii_case(&want))
+        .ok_or_else(|| format!("unknown operation '{want}'"))?;
+    click_where(&mut st, size, "operation row", |a| *a == Action::CampaignSelect(idx))?;
+    if st.campaign.selected != idx {
+        return Err(st.status.clone());
+    }
+    if let Some(d) = flag("--difficulty") {
+        let d = crate::mission::MissionDifficulty::parse(&d).ok_or("bad --difficulty (easy, normal, hard)")?;
+        for _ in 0..3 {
+            if st.campaign.difficulty() == d {
+                break;
+            }
+            click_where(&mut st, size, "difficulty", |a| *a == Action::CampaignDifficulty)?;
+        }
+    }
+    let op = st.campaign.op().ok_or("no operation")?.clone();
+    println!("[campaign] selected {} \"{}\" on {}", op.id, op.title(), st.campaign.difficulty().label());
+    snap(&st, "campaign.png")?;
+
+    click_where(&mut st, size, "BRIEFING", |a| *a == Action::CampaignBriefing)?;
+    println!("[menu] campaign -> {:?}", st.screen);
+    if let Some((_, v)) = &st.campaign_view {
+        for (n, text, primary, marked) in &v.objectives {
+            let m = if *marked { "marked" } else { "unmarked" };
+            println!("  objective {n}: [{}] {text} ({m})", if *primary { "primary" } else { "secondary" });
+        }
+        if v.classified > 0 {
+            println!("  + {} objective(s) classified until later phases", v.classified);
+        }
+    }
+    for b in &op.mission.briefing {
+        println!("  caption: {}{}", b.text, b.voice.as_ref().map(|v| format!("  (voice {v})")).unwrap_or_default());
+    }
+    snap(&st, "briefing.png")?;
+
+    let MenuEvent::StartCampaign(launch) = click_where(&mut st, size, "START", |a| *a == Action::CampaignStart)? else {
+        return Err(format!("START OPERATION did not launch: {}", st.status));
+    };
+    println!(
+        "[menu] START OPERATION -> {} on {} (stage {:?})",
+        launch.op_id,
+        launch.difficulty.label(),
+        st.campaign.stage
+    );
+    let seed = flag("--seed")
+        .map(|s| s.parse::<u64>().map_err(|_| "bad --seed"))
+        .transpose()?
+        .unwrap_or(crate::sim::DEFAULT_SEED);
+    let max_ticks = flag("--max-ticks")
+        .map(|s| s.parse::<u64>().map_err(|_| "bad --max-ticks"))
+        .transpose()?
+        .unwrap_or(crate::mission::DEFAULT_MISSION_TICKS);
+    let human_ai = flag("--human-ai");
+    let opts =
+        crate::mission::HeadlessOpts { seed, max_ticks, human_ai: human_ai.as_deref(), record: false, trace: None };
+    let run = crate::mission::run_headless(&launch.source, &game_dir, &opts, &mut |l| println!("  {l}"))?;
+    println!(
+        "[play] result {:?} after {} ticks, hash {:016x}",
+        run.world.result(),
+        run.world.tick(),
+        run.world.state_hash()
+    );
+    if let Some(rt) = run.world.mission() {
+        let t = |p: &(u64, usize)| format!("{} @{}", run.mission.phases[p.1].id, crate::campaign::fmt_ticks(p.0));
+        println!("[play] phases: {}", rt.phase_log.iter().map(t).collect::<Vec<_>>().join(" -> "));
+    }
+    let report = crate::campaign::MatchReport::from_world(&run.world, run.human, &run.rows);
+    st.finish_campaign(report);
+    println!("[menu] play -> {:?}", st.screen);
+    if let Some(d) = &st.campaign.debrief {
+        let r = &d.report;
+        println!("  {} in {} on {}", r.outcome.title(), r.time_label(), r.difficulty.label());
+        for o in &r.objectives {
+            println!("  {:<9} {:?}  {}", if o.primary { "primary" } else { "secondary" }, o.state, o.text);
+        }
+        let s = &r.stats;
+        println!(
+            "  stats: built {} lost {} kills {} enemy-lost {} damage {} mass {} energy {}",
+            s.built, s.lost, s.kills, s.enemy_lost, s.damage, s.mass_collected, s.energy_collected
+        );
+        match &d.saved {
+            Ok(p) => println!(
+                "  progress saved: {}{}",
+                p.display(),
+                if d.first_completion { " (first completion)" } else { "" }
+            ),
+            Err(e) => println!("  progress NOT saved: {e}"),
+        }
+    }
+    snap(&st, "debrief.png")?;
+    click_where(&mut st, size, "CONTINUE", |a| *a == Action::CampaignBack)?;
+    println!("[menu] debrief -> {:?} (stage {:?})", st.screen, st.campaign.stage);
+    // Phase 101: the operation select again, with the medals just earned.
+    snap(&st, "campaign_after.png")?;
+    let text = std::fs::read_to_string(&progress).map_err(|e| format!("{}: {e}", progress.display()))?;
+    println!("--- {} ---\n{}", progress.display(), text.trim_end());
+    Ok(())
+}
+
+/// Phase 92: drives the first-run wizard of a clean profile to a started skirmish with the
+/// preselected defaults (NEXT, NEXT, NEXT, SKIRMISH, START); returns the clicks and the launch.
+fn first_run_to_skirmish(
+    st: &mut MenuState,
+    size: (f32, f32),
+    mut on_screen: impl FnMut(&MenuState, usize) -> Result<(), String>,
+) -> Result<(usize, crate::lobby::LobbyLaunch), String> {
+    if !st.maybe_start_first_run() {
+        return Err("the first-run wizard did not open (profile not clean, game folder fine)".into());
+    }
+    let mut clicks = 0usize;
+    on_screen(st, clicks)?;
+    type Pred = fn(&Action) -> bool;
+    let plan: [(&str, Pred); 5] = [
+        ("NEXT (game folder)", |a| *a == Action::FrNext),
+        ("NEXT (graphics)", |a| *a == Action::FrNext),
+        ("NEXT (language)", |a| *a == Action::FrNext),
+        ("SKIRMISH", |a| *a == Action::FrSkirmish),
+        ("START", |a| *a == Action::Skirmish(LobbyAction::Start)),
+    ];
+    for (what, pred) in plan {
+        let ev = click_where(st, size, what, pred)?;
+        clicks += 1;
+        if let MenuEvent::StartSkirmish(launch) = ev {
+            return Ok((clicks, launch));
+        }
+        on_screen(st, clicks)?;
+    }
+    Err(format!("no skirmish after {clicks} clicks: {} (screen {:?})", st.status, st.screen))
+}
+
+/// `farust first-run [GAME_DIR] [--snapshots DIR] [--size WxH] [--ticks N]`: a clean temporary
+/// profile, the real menu state machine driven by clicks through the first-run wizard to a
+/// started skirmish (clicks counted), then the match built from the install and run N ticks
+/// (default 300) headless. The user's own `settings.ini` is not touched.
+pub fn cmd_first_run(args: &[String]) -> Result<(), String> {
+    let flag = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).cloned();
+    let game_dir =
+        args.get(2).filter(|a| !a.starts_with("--")).map(PathBuf::from).unwrap_or_else(crate::scd::default_game_dir);
+    let size = flag("--size")
+        .map(|s| settings::parse_resolution(&s))
+        .transpose()?
+        .map(|(w, h)| (w as f32, h as f32))
+        .unwrap_or((1280.0, 800.0));
+    let ticks: u64 = flag("--ticks").map(|t| t.parse().map_err(|_| "bad --ticks")).transpose()?.unwrap_or(300);
+    let snapshots = flag("--snapshots").map(PathBuf::from);
+    let profile = std::env::temp_dir().join(format!("farust-first-run-{}", std::process::id())).join("settings.ini");
+    let _ = std::fs::remove_file(&profile);
+    println!("game dir: {}", game_dir.display());
+    println!("profile:  {} (clean)", profile.display());
+
+    let mut st = MenuState::new(&game_dir, &MenuOptions::default())?;
+    st.settings = Settings::default();
+    st.draft = Settings::default();
+    st.settings_file = Some(profile.clone());
+    let lang = st.settings.language.clone();
+    let d = crate::install_check::diagnose(&game_dir);
+    println!("install:  [{}] {} - {}", d.code(), d.headline(&lang), d.detail(&lang));
+    let names = ["install", "graphics", "language", "start", "lobby"];
+    let (clicks, launch) = first_run_to_skirmish(&mut st, size, |st, n| {
+        println!("[{n} clicks] {:?}: {}", st.screen, st.status);
+        if let ScreenId::FirstRun(FirstRunStep::Hardware) = st.screen
+            && let Some(hw) = &st.first_run.hardware
+        {
+            println!(
+                "    hardware: {} ({:?}, {}), {} threads, {} -> recommended {:?}",
+                hw.gpu_name,
+                hw.gpu,
+                hw.backend,
+                hw.cpu_threads,
+                hw.ram_gib.map_or("? GiB".into(), |g| format!("{g:.1} GiB")),
+                st.first_run.recommended
+            );
+        }
+        if let Some(dir) = &snapshots {
+            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            let out = dir.join(format!("first-run-{n}-{}.png", names.get(n).unwrap_or(&"screen")));
+            render_png(size.0 as u32, size.1 as u32, &out, &st.fonts, &st.images, |c| st.draw(c))?;
+            println!("    snapshot -> {}", out.display());
+        }
+        Ok(())
+    })?;
+    println!(
+        "[{clicks} clicks] skirmish started: map {} with {} armies, AI {}, seed {}",
+        launch.map_id,
+        launch.armies.len(),
+        st.ai_difficulty.name(),
+        launch.seed
+    );
+    let saved = Settings::load_from(&profile).0;
+    println!(
+        "profile saved: first_run_done={} language={} shadows={} water={} aa={}",
+        saved.first_run_done,
+        saved.language,
+        saved.shadow_quality.key(),
+        saved.water_quality.key(),
+        saved.aa.key()
+    );
+    if ticks > 0 {
+        let t0 = Instant::now();
+        let (mut session, _map, _meshes) =
+            build_skirmish_from_menu(&st.game_dir, &launch, st.ai_difficulty, st.game_options, &st.game_mode)?;
+        println!("[play] match built in {:.1}s", t0.elapsed().as_secs_f32());
+        while session.world.tick() < ticks {
+            for ai in &mut session.ais {
+                ai.think(&mut session.world);
+            }
+            session.world.step();
+        }
+        println!("[play] {} ticks, hash {:016x}", session.world.tick(), session.world.state_hash());
+    }
+    let _ = std::fs::remove_dir_all(profile.parent().unwrap_or(&profile));
+    if clicks > 5 {
+        return Err(format!("first skirmish took {clicks} clicks (limit 5)"));
+    }
+    println!("PASS: first skirmish in {clicks} clicks (limit 5)");
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -3218,9 +4564,10 @@ fn build_skirmish_from_menu(
     launch: &crate::lobby::LobbyLaunch,
     ai_diff: Difficulty,
     game_options: GameOptions,
+    mode: &crate::game_mode::GameMode,
 ) -> Result<(PlaySession, MapContext, UnitMeshCache), String> {
-    let (mut session, map, meshes) = lobby::build_match(game_dir, launch)?;
-    session.world.set_options(game_options);
+    // Phase 103: the mode may ally the players and add its wave army before the world exists.
+    let (mut session, map, meshes) = lobby::build_match(game_dir, launch, game_options, Some(mode))?;
     session.ais = session
         .world
         .armies()
@@ -3253,14 +4600,25 @@ fn build_mission_from_source(
     Ok((session, map, meshes))
 }
 
+/// Phase 104: the scripted solution of challenge `id`, played headless into a replay.
+fn solution_replay(game_dir: &Path, id: &str) -> Result<Replay, String> {
+    let ch = crate::challenge::find(id).ok_or_else(|| format!("unknown challenge '{id}'"))?;
+    let (catalog, map) = crate::challenge::load_data(&ch, game_dir)?;
+    let r = crate::challenge::run(
+        &ch,
+        catalog,
+        &map,
+        &crate::challenge::Player::Solution,
+        1,
+        crate::challenge::MAX_CHALLENGE_TICKS,
+        &mut |_| {},
+    )?;
+    Ok(r.replay)
+}
+
 /// Phase 39: the built-in tutorial mission as a ready-to-play session.
 fn build_tutorial_from_menu(game_dir: &Path) -> Result<(PlaySession, MapContext, UnitMeshCache), String> {
     build_mission_from_source(game_dir, crate::mission::TUTORIAL)
-}
-
-/// Phase 49: Forged Alliance campaign Operation 1 (`X1CA_001`) as a ready-to-play session.
-fn build_campaign_from_menu(game_dir: &Path) -> Result<(PlaySession, MapContext, UnitMeshCache), String> {
-    build_mission_from_source(game_dir, crate::mission::CAMPAIGN)
 }
 
 fn build_replay_from_menu(
@@ -3289,11 +4647,27 @@ fn build_replay_from_menu(
 fn start_net_host_match(
     game_dir: &Path,
     launch: crate::net_lobby::NetHostLaunch,
+    coop: Option<&crate::campaign::Launch>,
     settings: &Settings,
 ) -> Result<(PlaySession, MapContext, UnitMeshCache), String> {
-    let catalog = Catalog::load(game_dir)?;
+    // Phase 85: the lobby's voted mods are the match's mods (the catalog loads the active set).
+    let voted: Vec<crate::mods::ModIdentity> = launch.mods.iter().map(crate::mods::Mod::identity).collect();
+    if voted != crate::mods::active_identities() {
+        crate::mods::set_active_mods(launch.mods.clone());
+    }
+    let mut catalog = Catalog::load(game_dir)?;
     let map = MapContext::load(game_dir, &launch.state.map_id)?;
-    let (hs, host) = launch.into_transport(&map.starts)?;
+    let (hs, mut host) = match coop {
+        // Phase 70: the operation's own armies and script; the seats are armies 0..players.
+        Some(l) => {
+            crate::mission::ensure_mission_types_src(&l.source, &mut catalog, game_dir)?;
+            let seed = launch.state.seed;
+            launch.into_coop_transport(crate::net::coop_handshake(&l.source, &catalog, &map, seed, 0)?)?
+        }
+        None => launch.into_transport_on(&map, &catalog)?,
+    };
+    // Phase 64: the lobby listener / invite code keep accepting rejoins during the match.
+    host.enable_rejoin(None, &hs, std::time::Duration::from_secs(20))?;
     let meshes = UnitMeshCache::load(Some(game_dir), &catalog);
     let world = world_from_handshake(catalog, &map, &hs)?;
     let mut session = PlaySession::new(world, 0, false, 1);
@@ -3305,15 +4679,19 @@ fn start_net_host_match(
 fn start_net_client_match(
     game_dir: &Path,
     hs: crate::net::Handshake,
-    client: crate::net::LockstepClient,
+    client: crate::net::RejoiningClient,
     settings: &Settings,
 ) -> Result<(PlaySession, MapContext, UnitMeshCache), String> {
-    let catalog = Catalog::load(game_dir)?;
-    let map = MapContext::load(game_dir, &hs.map_id)?;
+    let mut catalog = Catalog::load(game_dir)?;
+    // Phase 70: a co-op operation brings its script; load its campaign blueprints first.
+    crate::net::ensure_handshake_types(&mut catalog, game_dir, &hs)?;
+    let map = MapContext::load_for_handshake(game_dir, &hs)?;
     let meshes = UnitMeshCache::load(Some(game_dir), &catalog);
     let world = world_from_handshake(catalog, &map, &hs)?;
     let mut session = PlaySession::new(world, hs.assigned_army, false, 1);
     session.muted = settings.master_volume == 0;
+    // Phase 65: survive the loss of the host (lowest remaining player takes over).
+    let client = crate::net::MigratingClient::new(client, &hs, crate::net::MigrationConfig::default());
     NetHandle::start(&session.world, &hs, Box::new(client))?.attach(&mut session);
     Ok((session, map, meshes))
 }
@@ -3326,6 +4704,7 @@ fn start_net_client_match(
 mod tests {
     use super::*;
     use crate::replay::ReplayHeader;
+    use crate::skirmish::VictoryCondition;
     use crate::ui_kit::hit_test;
 
     fn sample_vault_entry(name: &str, map_id: &str) -> VaultEntry {
@@ -3377,16 +4756,19 @@ mod tests {
         assert_eq!(ScreenId::from_str("mods").unwrap(), ScreenId::Mods);
         assert_eq!(ScreenId::from_str("options").unwrap(), ScreenId::Options);
         assert_eq!(ScreenId::from_str("keys").unwrap(), ScreenId::Keys);
+        assert_eq!(ScreenId::from_str("profile").unwrap(), ScreenId::Profile);
+        assert_eq!(ScreenId::from_str("lobbies").unwrap(), ScreenId::LobbyBrowser);
+        assert_eq!(ScreenId::from_str("mod-browser").unwrap(), ScreenId::ModBrowser);
+        assert_eq!(ScreenId::from_str("first-run").unwrap(), ScreenId::FirstRun(FirstRunStep::Install));
+        assert_eq!(ScreenId::from_str("first-run-start").unwrap(), ScreenId::FirstRun(FirstRunStep::Start));
+        assert_eq!(ScreenId::from_str("analysis").unwrap(), ScreenId::Analysis);
+        assert_eq!(ScreenId::from_str("coach").unwrap(), ScreenId::Analysis);
         assert!(ScreenId::from_str("bogus").is_err());
     }
 
     #[test]
     fn all_menu_screens_draw_and_hit_test_cleanly() {
-        let mut st = MenuState::new(
-            Path::new("/nonexistent"),
-            &MenuOptions::default(),
-        )
-        .unwrap();
+        let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
         let entry = sample_vault_entry("test.farust-replay", "SCMP_001");
         st.vault_index.entries.push(entry.clone());
         st.replays.push(ReplayItem {
@@ -3418,6 +4800,9 @@ mod tests {
         });
         st.recompute_mod_conflicts();
 
+        let (af_rep, af_report) = analysis_screen::analysis_screen_fixture();
+        st.analysis.set_ready(Some(af_rep), Vec::new(), af_report, Some(0));
+
         for screen in [
             ScreenId::Main,
             ScreenId::Skirmish,
@@ -3427,6 +4812,13 @@ mod tests {
             ScreenId::Mods,
             ScreenId::Options,
             ScreenId::Keys,
+            ScreenId::Profile,
+            ScreenId::LobbyBrowser,
+            ScreenId::ModBrowser,
+            ScreenId::Challenges,
+            ScreenId::ChallengeResult,
+            ScreenId::Achievements,
+            ScreenId::Analysis,
         ] {
             st.screen = screen;
             let mut c = Canvas::new(1280.0, 800.0, &st.fonts, &st.images, Some((200.0, 200.0)));
@@ -3450,12 +4842,12 @@ mod tests {
         st.navigate(ScreenId::Options);
         let ws = st.options_widgets(1280.0, 800.0);
         let find = |pred: fn(&Action) -> bool| ws.iter().find(|(_, a)| pred(a)).unwrap().0.center();
-        let (rx, ry) = find(|a| matches!(a, Action::CycleResolution));
+        let (rx, ry) = find(|a| matches!(a, Action::Opt(options_screen::OptRow::Resolution)));
         let before = st.draft.resolution;
         st.click(1280.0, 800.0, rx, ry);
         assert_ne!(st.draft.resolution, before);
 
-        let (vx, vy) = find(|a| matches!(a, Action::ToggleVsync));
+        let (vx, vy) = find(|a| matches!(a, Action::Opt(options_screen::OptRow::Vsync)));
         let bv = st.draft.vsync;
         st.click(1280.0, 800.0, vx, vy);
         assert_ne!(st.draft.vsync, bv);
@@ -3474,11 +4866,23 @@ mod tests {
         let d0 = st.ai_difficulty;
         st.click(1280.0, 800.0, dx, dy);
         assert_ne!(st.ai_difficulty, d0);
-        let (wx, wy) = sws.iter().find(|(_, a)| matches!(a, Action::CycleVictory)).unwrap().0.center();
+        let (wx, wy) = sws.iter().find(|(_, a)| matches!(a, Action::CycleMode)).unwrap().0.center();
         let v0 = st.game_options.victory;
         st.click(1280.0, 800.0, wx, wy);
         assert_ne!(st.game_options.victory, v0);
-        let _ = ReplayHeader { map_id: "A".into(), seed: 1, setups: vec![], options: st.game_options, mods: vec![], rules: crate::skirmish::RULES_VERSION, mission: None };
+        let _ = ReplayHeader {
+            map_id: "A".into(),
+            seed: 1,
+            setups: vec![],
+            options: st.game_options,
+            mods: vec![],
+            rules: crate::skirmish::RULES_VERSION,
+            mission: None,
+            build: String::new(),
+            mode: None,
+            session: Default::default(),
+            perspective: None,
+        };
     }
 
     #[test]
@@ -3543,6 +4947,8 @@ mod tests {
             0,
         ));
         st.start_host_lobby("127.0.0.1:0").unwrap();
+        let (af_rep, af_report) = analysis_screen::analysis_screen_fixture();
+        st.analysis.set_ready(Some(af_rep), Vec::new(), af_report, Some(0));
         for fidx in 0..FACTION_KEYS.len() {
             st.settings.default_faction = fidx;
             st.draft.default_faction = fidx;
@@ -3555,6 +4961,13 @@ mod tests {
                 ScreenId::Mods,
                 ScreenId::Options,
                 ScreenId::Keys,
+                ScreenId::Profile,
+                ScreenId::LobbyBrowser,
+                ScreenId::ModBrowser,
+                ScreenId::Challenges,
+                ScreenId::ChallengeResult,
+                ScreenId::Achievements,
+                ScreenId::Analysis,
             ] {
                 st.screen = screen;
                 let mut c = Canvas::new(1280.0, 800.0, &st.fonts, &st.images, Some((200.0, 200.0)));
@@ -3578,8 +4991,10 @@ mod tests {
         let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
         st.navigate(ScreenId::Options);
         assert_eq!(st.draft.language, "us");
+        st.options.tab = options_screen::OptTab::Interface;
         let ws = st.options_widgets(1280.0, 800.0);
-        let (cx, cy) = ws.iter().find(|(_, a)| matches!(a, Action::CycleLanguage)).unwrap().0.center();
+        let (cx, cy) =
+            ws.iter().find(|(_, a)| matches!(a, Action::Opt(options_screen::OptRow::Language))).unwrap().0.center();
         st.click(1280.0, 800.0, cx, cy);
         assert_eq!(st.draft.language, "de");
         let mut c = Canvas::new(1280.0, 800.0, &st.fonts, &st.images, None);
@@ -3591,13 +5006,7 @@ mod tests {
     fn main_menu_campaign_and_tutorial_buttons_dispatch_events() {
         let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
         let ws = st.widgets(1280.0, 800.0);
-        let (cx, cy) = ws
-            .iter()
-            .find(|(_, a)| matches!(a, Action::StartCampaign))
-            .expect("CAMPAIGN button on main menu")
-            .0
-            .center();
-        assert!(matches!(st.click(1280.0, 800.0, cx, cy), MenuEvent::StartCampaign));
+        assert!(ws.iter().any(|(_, a)| *a == Action::Go(ScreenId::Campaign)), "CAMPAIGN button on main menu");
         let (tx, ty) = ws
             .iter()
             .find(|(_, a)| matches!(a, Action::StartTutorial))
@@ -3607,13 +5016,136 @@ mod tests {
         assert!(matches!(st.click(1280.0, 800.0, tx, ty), MenuEvent::StartTutorial));
     }
 
+    /// Phase 67 exit flow through the real widgets: CAMPAIGN → select X1CA_001 → difficulty →
+    /// BRIEFING → START OPERATION → (match result) → debrief → progress file → CONTINUE.
+    #[test]
+    fn campaign_select_briefing_start_debrief_saves_progress() {
+        let size = (1280.0, 800.0);
+        let dir = std::env::temp_dir().join(format!("farust-menu-campaign-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let progress = dir.join("progress.ini");
+        let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
+        st.campaign.set_path(Some(progress.clone()));
+        let click = |st: &mut MenuState, act: Action| {
+            let (x, y) = st.widgets(size.0, size.1).into_iter().find(|(_, a)| *a == act).expect("widget").0.center();
+            st.click(size.0, size.1, x, y)
+        };
+        click(&mut st, Action::Go(ScreenId::Campaign));
+        assert_eq!(st.screen, ScreenId::Campaign);
+        click(&mut st, Action::CampaignSelect(0));
+        assert_eq!(st.campaign.op().unwrap().id, "X1CA_001");
+        let before = st.campaign.difficulty();
+        click(&mut st, Action::CampaignDifficulty);
+        assert_eq!(st.campaign.difficulty(), before.next());
+        let mut c = Canvas::new(size.0, size.1, &st.fonts, &st.images, None);
+        st.draw(&mut c);
+        click(&mut st, Action::CampaignBriefing);
+        assert_eq!((st.screen, st.campaign.stage), (ScreenId::Briefing, crate::campaign::Stage::Briefing));
+        let view = &st.campaign_view.as_ref().expect("briefing view").1;
+        assert!(view.classified > 0 && !view.objectives.is_empty(), "later-phase objectives classified");
+        let mut c = Canvas::new(size.0, size.1, &st.fonts, &st.images, None);
+        st.draw(&mut c);
+        assert!(c.batches.iter().map(|b| b.idx.len()).sum::<usize>() > 100);
+        let MenuEvent::StartCampaign(launch) = click(&mut st, Action::CampaignStart) else {
+            panic!("START OPERATION launches the operation: {}", st.status);
+        };
+        assert_eq!((launch.op_id.as_str(), launch.difficulty), ("X1CA_001", before.next()));
+        let m = crate::mission::Mission::parse(&launch.source).unwrap();
+        assert_eq!(m.difficulty, before.next());
+
+        // The match ran (a stand-in scripted world on the test map, won on the launched difficulty).
+        let src = format!(
+            "map TESTMAP\narmy 0 faction red human\narmy 1 faction blue ai none\nobjective o primary \"Win\"\n\
+             when at 0:01 do objective o complete; win 0\ndifficulty {}\n",
+            launch.difficulty.key()
+        );
+        let mut w = crate::skirmish::tests::test_world(3);
+        w.set_mission(crate::mission::Mission::parse(&src).unwrap());
+        w.run(30);
+        let report = crate::campaign::MatchReport::from_world(&w, 0, &[]);
+        assert_eq!((report.outcome, report.difficulty), (crate::campaign::Outcome::Victory, launch.difficulty));
+        st.finish_campaign(report);
+        assert_eq!(st.screen, ScreenId::Debrief);
+        let mut c = Canvas::new(size.0, size.1, &st.fonts, &st.images, None);
+        st.draw(&mut c);
+        let text = std::fs::read_to_string(&progress).expect("progress written");
+        assert!(
+            text.contains("[X1CA_001]") && text.contains(&format!("completed = {}", before.next().key())),
+            "{text}"
+        );
+        click(&mut st, Action::CampaignBack);
+        assert_eq!((st.screen, st.campaign.stage), (ScreenId::Campaign, crate::campaign::Stage::Select));
+        assert_eq!(st.campaign.op_progress(0).victories, 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Phase 70: BRIEFING → HOST CO-OP opens a 2-seat co-op lobby for the briefed operation;
+    /// a co-op win records progress like a solo one plus `coop_victories`.
+    #[test]
+    fn briefing_host_coop_opens_a_coop_lobby_and_records_coop_progress() {
+        let size = (1280.0, 800.0);
+        let dir = std::env::temp_dir().join(format!("farust-menu-coop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let progress = dir.join("progress.ini");
+        let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
+        st.campaign.set_path(Some(progress.clone()));
+        st.mp_host_addr = "127.0.0.1:0".into();
+        st.mp_use_code = false;
+        let click = |st: &mut MenuState, act: Action| {
+            let (x, y) = st.widgets(size.0, size.1).into_iter().find(|(_, a)| *a == act).expect("widget").0.center();
+            st.click(size.0, size.1, x, y)
+        };
+        click(&mut st, Action::Go(ScreenId::Campaign));
+        click(&mut st, Action::CampaignSelect(0));
+        click(&mut st, Action::CampaignDifficulty);
+        let difficulty = st.campaign.difficulty();
+        click(&mut st, Action::CampaignBriefing);
+        let mut c = Canvas::new(size.0, size.1, &st.fonts, &st.images, None);
+        st.draw(&mut c);
+        click(&mut st, Action::CampaignHostCoop);
+        assert_eq!(st.screen, ScreenId::MpLobby, "{}", st.status);
+        let MpSession::Host(ref host) = st.mp_session else { panic!("hosting") };
+        let coop = host.state.coop.clone().expect("a co-op lobby");
+        assert_eq!((coop.op_id.as_str(), coop.difficulty), ("X1CA_001", difficulty));
+        assert_eq!((host.state.map_id.as_str(), host.state.max_players), ("X1CA_001", 2));
+        assert!(!st.widgets(size.0, size.1).iter().any(|(_, a)| *a == Action::MpHostNextMap), "no map choice");
+        assert_eq!(st.campaign.stage, crate::campaign::Stage::Briefing, "briefing kept while the lobby fills");
+        let mut c = Canvas::new(size.0, size.1, &st.fonts, &st.images, None);
+        st.draw(&mut c);
+        // The match (lobby start) and its end, as the shell drives them.
+        let launch = st.campaign.coop_launch(2, &["aeon"]).unwrap();
+        let m = crate::mission::Mission::parse(&launch.source).unwrap();
+        assert_eq!((m.players, m.difficulty, m.armies[1].faction.as_str()), (2, difficulty, "aeon"));
+        st.close_mp_session();
+        st.campaign.begin_coop(&launch.op_id).unwrap();
+        let map = crate::mission::test_map_context("TEST_MAP");
+        let src = crate::mission::source_with_coop(crate::mission::COOP_TEST_MISSION, 2, &[]);
+        let mut w = crate::mission::build_world(
+            &crate::mission::Mission::parse(&src).unwrap(),
+            crate::skirmish::tests::test_catalog(),
+            &map,
+            1,
+        )
+        .unwrap();
+        for a in [0, 1] {
+            let acu = w.commander_of(a).unwrap().id;
+            w.issue(a, crate::skirmish::Command::Move { units: vec![acu], x: 120_000, y: 120_000, queue: false });
+        }
+        w.run(2400);
+        let report = crate::campaign::MatchReport::from_world(&w, 1, &[]);
+        assert_eq!((report.outcome, report.players), (crate::campaign::Outcome::Victory, 2));
+        st.finish_campaign(report);
+        assert_eq!(st.screen, ScreenId::Debrief);
+        let text = std::fs::read_to_string(&progress).expect("progress written");
+        assert!(text.contains("[X1CA_001]") && text.contains("coop_victories = 1"), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn replays_screen_filters_and_exposes_bookmarks_and_share_controls() {
         let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
-        st.vault_index.entries = vec![
-            sample_vault_entry("a.farust-replay", "SCMP_001"),
-            sample_vault_entry("b.farust-replay", "SCMP_009"),
-        ];
+        st.vault_index.entries =
+            vec![sample_vault_entry("a.farust-replay", "SCMP_001"), sample_vault_entry("b.farust-replay", "SCMP_009")];
         st.navigate(ScreenId::Replays);
         assert_eq!(st.replays.len(), 2);
 
@@ -3636,17 +5168,81 @@ mod tests {
         assert_eq!(st.replays.len(), 2);
     }
 
+    /// Phase 96: a replay of older sim rules is never re-simulated in this build: VERIFY /
+    /// WATCH become legacy-build actions (dispatched to the archived build's worker).
+    #[test]
+    fn older_rules_replay_routes_to_the_legacy_build() {
+        let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
+        let mut old = sample_vault_entry("old.farust-replay", "SCMP_001");
+        old.rules = 14;
+        st.vault_index.entries = vec![old];
+        st.navigate(ScreenId::Replays);
+        st.replay_selected = 0;
+        let ws = st.replay_widgets(1280.0, 800.0);
+        let (vx, vy) = ws.iter().find(|(_, a)| matches!(a, Action::VerifyReplay)).unwrap().0.center();
+        let ev = st.click(1280.0, 800.0, vx, vy);
+        assert!(matches!(ev, MenuEvent::None));
+        assert!(st.status.contains("archived rules v14 build"), "{}", st.status);
+        assert!(st.update.busy());
+        // A second request while one runs is refused.
+        let (wx, wy) = ws.iter().find(|(_, a)| matches!(a, Action::WatchReplay)).unwrap().0.center();
+        assert!(matches!(st.click(1280.0, 800.0, wx, wy), MenuEvent::None));
+        assert!(st.status_err && st.status.contains("already"), "{}", st.status);
+        let mut c = Canvas::new(1280.0, 800.0, &st.fonts, &st.images, Some((200.0, 200.0)));
+        st.draw(&mut c);
+    }
+
+    /// Phase 96: PATCH NOTES screen (bundled changelog + fetched notes) and the main-menu notice.
+    #[test]
+    fn patch_notes_screen_and_update_notice() {
+        let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
+        assert_eq!(ScreenId::from_str("patch-notes").unwrap(), ScreenId::PatchNotes);
+        assert!(st.update_notice_rect(1280.0).is_none(), "no check, no notice");
+        let main = st.main_widgets(1280.0, 720.0);
+        assert!(main.iter().any(|(r, a)| *a == Action::Go(ScreenId::PatchNotes) && r.bottom() <= 720.0));
+        st.update.outcome = Some(crate::update_check::Outcome {
+            latest: crate::update_check::ReleaseInfo {
+                tag: "v9.0.0".into(),
+                url: "https://github.com/pittigs/farust/releases/tag/v9.0.0".into(),
+                body: "## Highlights\n- legacy replays".into(),
+                ..Default::default()
+            },
+            newer: true,
+            cached: false,
+        });
+        let r = st.update_notice_rect(1280.0).unwrap();
+        st.screen = ScreenId::Main;
+        st.click(1280.0, 800.0, r.center().0, r.center().1);
+        assert_eq!(st.screen, ScreenId::PatchNotes);
+        let ws = st.widgets(1280.0, 800.0);
+        assert!(ws.iter().any(|(_, a)| *a == Action::OpenReleasePage));
+        let mut c = Canvas::new(1280.0, 800.0, &st.fonts, &st.images, Some((200.0, 200.0)));
+        st.draw(&mut c);
+        let lines = st.patch_note_lines(&c, 1000.0);
+        assert!(lines[0].text.contains("NEW RELEASE") && lines.iter().any(|l| l.text.contains("legacy replays")));
+        assert!(lines.iter().any(|l| l.text.contains("rules v14")), "bundled changelog follows");
+        let down = ws.iter().find(|(_, a)| matches!(a, Action::PatchNotesScroll(d) if *d > 0)).unwrap().0.center();
+        st.click(1280.0, 800.0, down.0, down.1);
+        assert!(st.update.scroll > 0);
+    }
+
     #[test]
     fn mods_screen_toggles_and_detects_conflicts() {
         let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
         let mod_a = crate::mods::Mod::from_memory(
             "name = 'Mod Alpha'\nuid = 'mod-alpha'\nversion = 1\nauthor = 'Alice'\ndescription = 'Overrides Striker'\n",
-            vec![("units/UEL0201/UEL0201_unit.bp".into(), "UnitBlueprint { Merge = true, Defense = { MaxHealth = 500 } }".into())],
+            vec![(
+                "units/UEL0201/UEL0201_unit.bp".into(),
+                "UnitBlueprint { Merge = true, Defense = { MaxHealth = 500 } }".into(),
+            )],
             "alpha",
         );
         let mod_b = crate::mods::Mod::from_memory(
             "name = 'Mod Beta'\nuid = 'mod-beta'\nversion = 2\nauthor = 'Bob'\ndescription = 'Also overrides Striker'\n",
-            vec![("units/UEL0201/UEL0201_unit.bp".into(), "UnitBlueprint { Merge = true, Defense = { MaxHealth = 700 } }".into())],
+            vec![(
+                "units/UEL0201/UEL0201_unit.bp".into(),
+                "UnitBlueprint { Merge = true, Defense = { MaxHealth = 700 } }".into(),
+            )],
             "beta",
         );
         st.mods_items = vec![
@@ -3693,5 +5289,602 @@ mod tests {
         st.click(1280.0, 800.0, dx, dy);
         assert!(st.settings.mods.is_empty());
         assert!(st.mods_conflicts.is_empty());
+    }
+
+    /// Phase 90 exit: every menu screen (main, skirmish lobby, multiplayer, MP lobby, replays,
+    /// mods, options, keys, campaign, briefing, debrief, profile, lobby browser, mod browser)
+    /// lays out at 1280×720 … 4K under every UI scale: all widgets on the logical canvas, no
+    /// overlapping widgets, every target at least `MIN_HIT_PX` physical pixels, and drawing
+    /// never puts geometry outside the window.
+    #[test]
+    fn menu_layout_fits_every_resolution_and_ui_scale() {
+        use crate::settings::effective_ui_scale;
+        use crate::ui_kit::layout_check::{RESOLUTIONS, SCALES, problems};
+        let screens = [
+            ScreenId::Main,
+            ScreenId::Skirmish,
+            ScreenId::Multiplayer,
+            ScreenId::MpLobby,
+            ScreenId::Replays,
+            ScreenId::Mods,
+            ScreenId::Options,
+            ScreenId::Keys,
+            ScreenId::Campaign,
+            ScreenId::Briefing,
+            ScreenId::Debrief,
+            ScreenId::Profile,
+            ScreenId::LobbyBrowser,
+            ScreenId::ModBrowser,
+            ScreenId::PatchNotes,
+            ScreenId::Challenges,
+            ScreenId::ChallengeResult,
+            ScreenId::Achievements,
+            ScreenId::Analysis,
+            ScreenId::FirstRun(FirstRunStep::Install),
+            ScreenId::FirstRun(FirstRunStep::Browse),
+            ScreenId::FirstRun(FirstRunStep::Hardware),
+            ScreenId::FirstRun(FirstRunStep::Language),
+            ScreenId::FirstRun(FirstRunStep::Start),
+        ];
+        let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
+        // Phase 92 wizard with a suggestion, detected installs, a browser and probed hardware.
+        st.start_first_run(true);
+        st.first_run.diagnosis.suggestion = Some(PathBuf::from("/games/Supreme Commander Forged Alliance"));
+        st.first_run.found = (0..6)
+            .map(|i| crate::install_check::Found {
+                source: "Steam",
+                diagnosis: crate::install_check::diagnose(Path::new(&format!("/nonexistent/fa{i}"))),
+            })
+            .collect();
+        st.first_run_go(FirstRunStep::Browse);
+        if let Some(b) = st.first_run.browser.as_mut() {
+            b.entries = (0..60).map(|i| format!("Folder {i:02}")).collect();
+            b.scroll = 3;
+        }
+        st.first_run_go(FirstRunStep::Hardware);
+        // Dense states: an 8-player skirmish lobby and a replay list with entries.
+        let maps = (0..12)
+            .map(|i| crate::lobby::LobbyMap {
+                id: format!("M{i}"),
+                name: format!("Map {i}"),
+                size: (512, 512),
+                armies: 8,
+            })
+            .collect();
+        let mut lob = LobbyState::with_maps(Path::new("/nonexistent"), maps, "M0", 7, "Tester", 0);
+        lob.select_map(0);
+        st.lobby = Some(lob);
+        st.vault_index.entries =
+            (0..20).map(|i| sample_vault_entry(&format!("r{i}.farust-replay"), "SCMP_001")).collect();
+        st.navigate(ScreenId::Replays);
+        assert_eq!(st.replays.len(), 20);
+        challenge_screen_fixture(&mut st);
+        let (af_rep, af_report) = analysis_screen::analysis_screen_fixture();
+        st.analysis.set_ready(Some(af_rep), Vec::new(), af_report, Some(0));
+        let mut errors = Vec::new();
+        for screen in screens {
+            st.screen = screen;
+            for (w, h) in RESOLUTIONS {
+                for setting in SCALES {
+                    let s = effective_ui_scale(setting, w, h, 1.0);
+                    let (lw, lh) = (w as f32 / s, h as f32 / s);
+                    let ctx = format!("{screen:?} {w}x{h} {} (scale {s})", setting.key());
+                    let rects: Vec<(String, [f32; 4])> =
+                        st.widgets(lw, lh).into_iter().map(|(r, a)| (format!("{a:?}"), [r.x, r.y, r.w, r.h])).collect();
+                    if rects.is_empty() {
+                        errors.push(format!("{ctx}: no widgets"));
+                    }
+                    // The lobby's option cyclers always fit (they used to overlap the map info).
+                    if screen == ScreenId::Skirmish && !rects.iter().any(|(n, _)| n == "CycleUnitCap") {
+                        errors.push(format!("{ctx}: lobby option cyclers dropped"));
+                    }
+                    for p in problems(&rects, lw, lh, s, true) {
+                        errors.push(format!("{ctx}: {p}"));
+                    }
+                    let mut c = Canvas::new_scaled(w as f32, h as f32, s, &st.fonts, &st.images, None);
+                    assert!((c.w - lw).abs() < 0.01 && (c.h - lh).abs() < 0.01);
+                    st.draw(&mut c);
+                    let outside = c
+                        .batches
+                        .iter()
+                        .flat_map(|b| b.verts.iter())
+                        .filter(|v| v.pos.iter().any(|p| !p.is_finite() || p.abs() > 1.001))
+                        .count();
+                    if outside > 0 {
+                        errors.push(format!("{ctx}: {outside} vertices drawn outside the window"));
+                    }
+                }
+            }
+        }
+        errors.dedup();
+        assert!(errors.is_empty(), "{} layout problems:\n{}", errors.len(), errors[..errors.len().min(60)].join("\n"));
+    }
+
+    /// Phase 93: every Options tab lays out at 1280×720 … 4K under every UI scale (no overlaps,
+    /// big enough targets, nothing drawn off-window, each row's label inside the panel), in
+    /// both themes, with an env override marker and a running benchmark shown.
+    #[test]
+    fn options_tabs_fit_every_resolution_and_ui_scale() {
+        use crate::settings::effective_ui_scale;
+        use crate::ui_kit::layout_check::{RESOLUTIONS, SCALES, problems};
+        use options_screen::OptTab;
+        let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
+        st.navigate(ScreenId::Options);
+        let mut errors = Vec::new();
+        for classic in [false, true] {
+            st.draft.ui_theme = if classic { UiTheme::Classic } else { UiTheme::Modern };
+            for tab in OptTab::ALL {
+                st.options.tab = tab;
+                for (w, h) in RESOLUTIONS {
+                    for setting in SCALES {
+                        let sc = effective_ui_scale(setting, w, h, 1.0);
+                        let (lw, lh) = (w as f32 / sc, h as f32 / sc);
+                        let ctx = format!("{tab:?} classic={classic} {w}x{h} {} (scale {sc})", setting.key());
+                        let ws = st.widgets(lw, lh);
+                        let rows = ws.iter().filter(|(_, a)| MenuState::row_of(*a).is_some()).count();
+                        if rows != tab.rows().len() {
+                            errors.push(format!("{ctx}: {rows} of {} rows laid out", tab.rows().len()));
+                        }
+                        let rects: Vec<(String, [f32; 4])> =
+                            ws.iter().map(|(r, a)| (format!("{a:?}"), [r.x, r.y, r.w, r.h])).collect();
+                        for p in problems(&rects, lw, lh, sc, true) {
+                            errors.push(format!("{ctx}: {p}"));
+                        }
+                        let f = Frame::new(lw, lh);
+                        for (r, a) in &ws {
+                            if MenuState::row_of(*a).is_some()
+                                && (r.x - 200.0 < f.content.x || r.bottom() > f.content.bottom())
+                            {
+                                errors.push(format!("{ctx}: row {a:?} at {r:?} leaves the panel"));
+                            }
+                        }
+                        let mut c = Canvas::new_scaled(w as f32, h as f32, sc, &st.fonts, &st.images, None);
+                        st.draw(&mut c);
+                        let outside = c
+                            .batches
+                            .iter()
+                            .flat_map(|b| b.verts.iter())
+                            .filter(|v| v.pos.iter().any(|p| !p.is_finite() || p.abs() > 1.001))
+                            .count();
+                        if outside > 0 {
+                            errors.push(format!("{ctx}: {outside} vertices drawn outside the window"));
+                        }
+                    }
+                }
+            }
+        }
+        errors.dedup();
+        assert!(errors.is_empty(), "{} layout problems:\n{}", errors.len(), errors[..errors.len().min(60)].join("\n"));
+    }
+
+    /// Phase 93: rows edit the draft, tabs switch, sliders drag, DEFAULTS keeps the game folder,
+    /// leaving without saving drops the preview, the preset cycler applies whole presets.
+    #[test]
+    fn options_rows_tabs_and_preview() {
+        use crate::first_run::GraphicsPreset;
+        use options_screen::{OptRow, OptTab};
+        let size = (1280.0, 800.0);
+        let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
+        st.navigate(ScreenId::Options);
+        let at = |st: &MenuState, pred: &dyn Fn(&Action) -> bool| {
+            st.options_widgets(size.0, size.1).into_iter().find(|(_, a)| pred(a)).map(|(r, _)| r).unwrap()
+        };
+        // Tabs.
+        let r = at(&st, &|a| *a == Action::OptTab(OptTab::Audio));
+        st.click(size.0, size.1, r.center().0, r.center().1);
+        assert_eq!(st.options.tab, OptTab::Audio);
+        // A volume slider: click at the left end = 0 %, drag to the right end = 100 %.
+        let r = at(&st, &|a| *a == Action::Opt(OptRow::Voice));
+        st.click(size.0, size.1, r.x + 1.0, r.center().1);
+        assert_eq!(st.draft.voice_volume, 0);
+        assert!(st.options.previewing, "a change is previewed live");
+        assert!(st.drag_slider(size.0, size.1, r.right() - 1.0, r.center().1));
+        assert_eq!(st.draft.voice_volume, 100);
+        // Camera speed slider snaps to 5 %.
+        st.options.tab = OptTab::Camera;
+        let r = at(&st, &|a| *a == Action::Opt(OptRow::ScrollSpeed));
+        st.click(size.0, size.1, r.x + (r.w - 56.0) * 0.37, r.center().1);
+        assert_eq!(st.draft.scroll_speed % 5, 0);
+        assert_ne!(st.draft.scroll_speed, 100);
+        // Graphics preset cycler: whole presets; a single knob makes it CUSTOM.
+        st.options.tab = OptTab::Graphics;
+        assert_eq!(GraphicsPreset::matching(&st.draft), Some(GraphicsPreset::High));
+        let r = at(&st, &|a| *a == Action::Opt(OptRow::Preset));
+        st.click(size.0, size.1, r.center().0, r.center().1);
+        assert_eq!(GraphicsPreset::matching(&st.draft), Some(GraphicsPreset::Ultra));
+        st.click(size.0, size.1, r.center().0, r.center().1);
+        assert_eq!(GraphicsPreset::matching(&st.draft), Some(GraphicsPreset::Min));
+        st.click(size.0, size.1, r.center().0, r.center().1);
+        assert_eq!(GraphicsPreset::matching(&st.draft), Some(GraphicsPreset::Low));
+        let r = at(&st, &|a| *a == Action::Opt(OptRow::Bloom));
+        st.click(size.0, size.1, r.center().0, r.center().1);
+        assert_eq!(GraphicsPreset::matching(&st.draft), None);
+        // The status says when a change applies.
+        assert!(st.status.contains("next match"), "{}", st.status);
+        // Network text rows edit their settings.
+        st.options.tab = OptTab::Network;
+        let r = at(&st, &|a| *a == Action::Focus(FocusField::OptRendezvous));
+        st.click(size.0, size.1, r.center().0, r.center().1);
+        assert_eq!(st.focus, FocusField::OptRendezvous);
+        *st.active_field_mut().unwrap() = "relay.example.org:15050".into();
+        // DEFAULTS keeps the game folder and the wizard state.
+        st.draft.game_dir = "/games/fa".into();
+        st.draft.first_run_done = true;
+        st.click(size.0, size.1, Frame::new(size.0, size.1).footer_button(1, false, 160.0).center().0, size.1 - 32.0);
+        assert_eq!(st.draft.game_dir, "/games/fa");
+        assert!(st.draft.first_run_done);
+        assert_eq!(st.draft.voice_volume, 100);
+        // SAVE validates and keeps; leaving without saving drops the preview.
+        st.draft.rendezvous_server = "bad address".into();
+        assert!(st.save_options().is_err());
+        st.draft.rendezvous_server = "relay.example.org:15050".into();
+        st.draft.music_volume = 33;
+        st.save_options().unwrap();
+        assert_eq!(st.settings.music_volume, 33);
+        assert!(!st.options.previewing);
+        st.draft.music_volume = 5;
+        st.publish_preview();
+        st.navigate(ScreenId::Main);
+        assert!(!st.options.previewing);
+        st.navigate(ScreenId::Options);
+        assert_eq!(st.draft.music_volume, 33, "the unsaved change is gone");
+        // Key bindings and the mod manager open their screens.
+        st.options.tab = OptTab::Controls;
+        let r = at(&st, &|a| *a == Action::Opt(OptRow::KeyBindings));
+        st.click(size.0, size.1, r.center().0, r.center().1);
+        assert_eq!(st.screen, ScreenId::Keys);
+    }
+
+    fn temp_root(tag: &str) -> crate::map_pack::TempDir {
+        let p = std::env::temp_dir().join(format!("farust-menu-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(&p).unwrap();
+        crate::map_pack::TempDir(p)
+    }
+
+    /// Phase 92 exit: a clean profile reaches a started skirmish in <= 5 clicks with the
+    /// preselected defaults; the wizard's choices are saved and it does not come back.
+    #[test]
+    fn first_run_reaches_first_skirmish_in_five_clicks() {
+        let t = temp_root("first-run");
+        let fa = crate::install_check::fixtures::fa_install(&t.0);
+        for size in [(1280.0, 720.0), (1280.0, 800.0), (1920.0, 1080.0)] {
+            let profile = t.0.join("profile").join("settings.ini");
+            let _ = std::fs::remove_file(&profile);
+            let mut st = MenuState::new(&fa, &MenuOptions::default()).unwrap();
+            st.settings_file = Some(profile.clone());
+            assert!(!st.settings.first_run_done, "clean profile");
+            let mut screens = Vec::new();
+            let (clicks, launch) = first_run_to_skirmish(&mut st, size, |st, _| {
+                screens.push(st.screen);
+                Ok(())
+            })
+            .unwrap();
+            assert!(clicks <= 5, "{clicks} clicks");
+            assert_eq!(
+                screens,
+                vec![
+                    ScreenId::FirstRun(FirstRunStep::Install),
+                    ScreenId::FirstRun(FirstRunStep::Hardware),
+                    ScreenId::FirstRun(FirstRunStep::Language),
+                    ScreenId::FirstRun(FirstRunStep::Start),
+                    ScreenId::Skirmish,
+                ]
+            );
+            assert_eq!(launch.map_id, "SCMP_001");
+            assert!(launch.armies.len() >= 2);
+            assert_eq!(st.ai_difficulty, Difficulty::Easy, "first skirmish vs an easy AI");
+            // Saved: done flag, the recommended preset (test probe: integrated GPU -> MEDIUM).
+            let saved = Settings::load_from(&profile).0;
+            assert!(saved.first_run_done);
+            assert_eq!(
+                crate::first_run::GraphicsPreset::matching(&saved),
+                Some(crate::first_run::GraphicsPreset::Medium)
+            );
+            // The next start goes straight to the main menu.
+            let mut again = MenuState::new(&fa, &MenuOptions::default()).unwrap();
+            again.settings = saved;
+            assert!(!again.maybe_start_first_run());
+            assert_eq!(again.screen, ScreenId::Main);
+        }
+    }
+
+    /// Phase 92 exit: each of the six broken-install fixtures goes through the real startup
+    /// path (menu state, maps, art, fonts, wizard) and shows its own message, never a panic;
+    /// starting a match from it fails with an error instead of a crash.
+    #[test]
+    fn broken_install_fixtures_show_their_message_at_startup() {
+        let t = temp_root("broken");
+        let fixtures = crate::install_check::fixtures::broken_fixtures(&t.0);
+        assert_eq!(fixtures.len(), 6);
+        for (dir, code, headline) in &fixtures {
+            let mut st = MenuState::new(dir, &MenuOptions::default()).unwrap();
+            st.settings.first_run_done = true; // an existing profile: only the folder check
+            assert!(st.maybe_start_first_run(), "{code}: no folder check");
+            assert_eq!(st.screen, ScreenId::FirstRun(FirstRunStep::Install));
+            assert!(!st.first_run.full);
+            assert_eq!(st.first_run.diagnosis.code(), *code);
+            let lines = st.first_run_install_lines("us");
+            assert_eq!(lines[0], *headline, "{code}");
+            assert!(lines.len() >= 2 && !lines[1].is_empty());
+            // German players read it in German.
+            assert_ne!(st.first_run_install_lines("de")[0], *headline);
+            for (w, h) in [(1280.0, 720.0), (1920.0, 1080.0)] {
+                let mut c = Canvas::new(w, h, &st.fonts, &st.images, Some((w * 0.5, h * 0.5)));
+                st.draw(&mut c);
+                assert!(c.batches.iter().map(|b| b.idx.len()).sum::<usize>() > 100, "{code}");
+            }
+            // CONTINUE ANYWAY -> main menu; every screen still draws without game data.
+            click_where(&mut st, (1280.0, 800.0), "NEXT", |a| *a == Action::FrNext).unwrap();
+            assert_eq!(st.screen, ScreenId::Main);
+            for screen in [ScreenId::Main, ScreenId::Skirmish, ScreenId::Campaign, ScreenId::Options] {
+                st.navigate(screen);
+                let mut c = Canvas::new(1280.0, 800.0, &st.fonts, &st.images, None);
+                st.draw(&mut c);
+            }
+            // The match builders report errors for broken data.
+            let launch = crate::lobby::LobbyLaunch {
+                map_id: "SCMP_001".into(),
+                seed: 1,
+                armies: vec![(0, "uef".into(), 1), (1, "cybran".into(), 2)],
+                human: Some(0),
+            };
+            let mode = crate::game_mode::builtin_modes().remove(0);
+            let _ = build_skirmish_from_menu(dir, &launch, Difficulty::Easy, GameOptions::default(), &mode).err();
+            assert!(build_tutorial_from_menu(dir).is_err(), "{code}: tutorial built from broken data");
+        }
+    }
+
+    /// Phase 92: the folder page offers the suggested folder, the browser picks a folder by
+    /// clicks, a working pick switches the menu to it, and the wizard re-runs from Options.
+    #[test]
+    fn first_run_folder_picking_and_rerun_from_options() {
+        let t = temp_root("pick");
+        let lib = t.0.join("SteamLibrary");
+        let fa = crate::install_check::fixtures::fa_install(&lib.join("steamapps").join("common"));
+        let mut st = MenuState::new(&lib, &MenuOptions::default()).unwrap();
+        st.settings.first_run_done = true;
+        assert!(st.maybe_start_first_run());
+        assert_eq!(st.first_run.diagnosis.code(), "steam_library_root");
+        assert_eq!(st.map_count, 0);
+        let size = (1280.0, 800.0);
+        let ev = click_where(&mut st, size, "USE SUGGESTED", |a| *a == Action::FrUseSuggested).unwrap();
+        assert!(matches!(ev, MenuEvent::GameDirChanged));
+        assert_eq!(st.game_dir, fa);
+        assert!(st.first_run.diagnosis.ok());
+        assert_eq!(st.map_count, 1, "maps of the new folder");
+
+        // Browse from the library root: steamapps -> common -> the install, USE THIS FOLDER.
+        st.first_run.selected = lib.clone();
+        click_where(&mut st, size, "BROWSE", |a| *a == Action::FrBrowse).unwrap();
+        assert_eq!(st.screen, ScreenId::FirstRun(FirstRunStep::Browse));
+        for name in ["steamapps", "common", "Supreme Commander Forged Alliance"] {
+            let i = st.first_run.browser.as_ref().unwrap().entries.iter().position(|e| e == name).unwrap();
+            click_where(&mut st, size, name, |a| *a == Action::FrBrowser(crate::ui_kit::DirBrowserAction::Open(i)))
+                .unwrap();
+        }
+        assert!(st.first_run.browse_diag.as_ref().unwrap().ok());
+        // Into gamedata/ (one level too deep): USE THIS FOLDER still takes the install.
+        let i = st.first_run.browser.as_ref().unwrap().entries.iter().position(|e| e == "gamedata").unwrap();
+        click_where(&mut st, size, "gamedata", |a| *a == Action::FrBrowser(crate::ui_kit::DirBrowserAction::Open(i)))
+            .unwrap();
+        assert_eq!(st.first_run.browse_diag.as_ref().unwrap().code(), "inside_install");
+        click_where(&mut st, size, "USE", |a| *a == Action::FrBrowserUse).unwrap();
+        assert_eq!(st.screen, ScreenId::FirstRun(FirstRunStep::Install));
+        assert_eq!(st.first_run.selected, fa);
+        assert!(st.first_run.picked && st.first_run.diagnosis.ok());
+        click_where(&mut st, size, "DONE", |a| *a == Action::FrNext).unwrap();
+        assert_eq!(st.screen, ScreenId::Main);
+        assert_eq!(st.settings.game_dir, fa.display().to_string(), "picked folder remembered");
+
+        // Options -> Setup wizard runs the full wizard again; the language page switches it.
+        st.navigate(ScreenId::Options);
+        st.options.tab = options_screen::OptTab::Interface;
+        click_where(&mut st, size, "RUN SETUP", |a| *a == Action::RunFirstRun).unwrap();
+        assert_eq!(st.screen, ScreenId::FirstRun(FirstRunStep::Install));
+        assert!(st.first_run.full);
+        click_where(&mut st, size, "NEXT", |a| *a == Action::FrNext).unwrap();
+        click_where(&mut st, size, "LOW", |a| *a == Action::FrPreset(1)).unwrap();
+        click_where(&mut st, size, "NEXT", |a| *a == Action::FrNext).unwrap();
+        let de = st.first_run.languages.iter().position(|(c, _)| c == "de").unwrap();
+        click_where(&mut st, size, "Deutsch", |a| *a == Action::FrLanguage(de)).unwrap();
+        click_where(&mut st, size, "NEXT", |a| *a == Action::FrNext).unwrap();
+        assert_eq!(st.status, "Einrichtung abgeschlossen - wie möchtest du beginnen?");
+        click_where(&mut st, size, "CAMPAIGN", |a| *a == Action::FrCampaign).unwrap();
+        assert_eq!(st.screen, ScreenId::Campaign);
+        assert_eq!(st.settings.language, "de");
+        assert_eq!(
+            crate::first_run::GraphicsPreset::matching(&st.settings),
+            Some(crate::first_run::GraphicsPreset::Low)
+        );
+    }
+
+    /// Phase 90: the Keys screen reaches every bindable action by scrolling, at 720p and 4K.
+    #[test]
+    fn keys_screen_lists_every_action_by_scrolling() {
+        let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
+        st.screen = ScreenId::Keys;
+        let total = crate::keymap::actions().len();
+        for (w, h) in [(1280.0, 720.0), (1920.0, 1080.0)] {
+            st.keys_scroll = 0;
+            let mut seen = std::collections::BTreeSet::new();
+            for _ in 0..200 {
+                let ws = st.widgets(w, h);
+                seen.extend(ws.iter().filter_map(|(_, a)| if let Action::KeyRow(i) = a { Some(*i) } else { None }));
+                let Some(down) = ws.iter().find_map(|(_, a)| match a {
+                    Action::KeysScroll(d) if *d > 0 => Some(*d),
+                    _ => None,
+                }) else {
+                    break;
+                };
+                st.scroll_keys(down, h);
+            }
+            assert_eq!(seen.len(), total, "{w}x{h}: rows reachable");
+        }
+    }
+
+    /// Phase 104: a finished challenge with a new best and unlocked achievements, plus a
+    /// ledger with games of every kind (dense result and achievement screens).
+    fn challenge_screen_fixture(st: &mut MenuState) {
+        use crate::achievements::GameFacts;
+        use crate::replay::SessionKind;
+        let ch = crate::challenge::find("hold_the_ridge").unwrap();
+        st.challenges.progress.record(&ch, true, 1);
+        st.challenges.result = Some(crate::challenge::MatchResult {
+            id: ch.id().into(),
+            finished: true,
+            won: true,
+            score: 1,
+            medal: Some(crate::mission::MedalTier::Gold),
+            previous: Default::default(),
+            improved: true,
+            saved: None,
+        });
+        st.challenges.unlocked = vec!["Proving Grounds".into(), "Gold Standard".into()];
+        let defs = crate::achievements::definitions();
+        for (i, kind) in
+            [SessionKind::Skirmish, SessionKind::Challenge, SessionKind::Campaign, SessionKind::Multiplayer]
+                .into_iter()
+                .enumerate()
+        {
+            let f = GameFacts {
+                kind,
+                key: format!("k{i}"),
+                map: "SCMP_001".into(),
+                faction: "uef".into(),
+                stats: [("finished", 1), ("won", 1), ("kills", 60), ("medal", 3), ("seconds", 400)]
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), *v))
+                    .collect(),
+            };
+            st.challenges.ledger.record(&format!("d{i}"), f, &defs);
+        }
+    }
+
+    #[test]
+    fn challenge_and_achievement_screens_flow_and_lay_out() {
+        let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
+        assert_eq!(ScreenId::from_str("challenges").unwrap(), ScreenId::Challenges);
+        assert_eq!(ScreenId::from_str("achievements").unwrap(), ScreenId::Achievements);
+        // Main menu: CHALLENGES between TUTORIAL and MULTIPLAYER, ten entries inside 1280x720.
+        let main = st.main_widgets(1280.0, 720.0);
+        let k = main.iter().position(|(_, a)| *a == Action::Go(ScreenId::Challenges)).unwrap();
+        assert_eq!(main[k - 1].1, Action::StartTutorial);
+        assert_eq!(main[k + 1].1, Action::Go(ScreenId::Multiplayer));
+        assert!(main.iter().all(|(r, _)| r.bottom() <= 720.0));
+        st.navigate(ScreenId::Challenges);
+        assert_eq!(st.challenges.list.len(), 15);
+        let ws = st.challenge_widgets(1280.0, 720.0);
+        assert_eq!(
+            ws.iter().filter(|(_, a)| matches!(a, Action::ChallengeSelect(_))).count(),
+            15,
+            "every row fits 720"
+        );
+        let row = ws.iter().find(|(_, a)| *a == Action::ChallengeSelect(6)).unwrap().0;
+        st.click(1280.0, 720.0, row.center().0, row.center().1);
+        assert_eq!(st.challenges.selected, 6);
+        let play = ws.iter().find(|(_, a)| *a == Action::ChallengePlay).unwrap().0;
+        let ev = st.click(1280.0, 720.0, play.center().0, play.center().1);
+        let MenuEvent::StartChallenge(src) = ev else { panic!("play starts the challenge") };
+        assert_eq!(src, st.challenges.list[6].mission.source);
+        let watch = ws.iter().find(|(_, a)| *a == Action::ChallengeWatch).unwrap().0;
+        let MenuEvent::WatchSolution(id) = st.click(1280.0, 720.0, watch.center().0, watch.center().1) else {
+            panic!("watch")
+        };
+        assert_eq!(id, st.challenges.list[6].id());
+        // Result screen, then RETRY plays the same challenge again.
+        challenge_screen_fixture(&mut st);
+        let r = st.challenges.result.clone();
+        st.finish_challenge(r, vec!["Gold Standard".into()]);
+        assert_eq!(st.screen, ScreenId::ChallengeResult);
+        let ws = st.challenge_result_widgets(1280.0, 720.0);
+        let retry = ws.iter().find(|(_, a)| *a == Action::ChallengeRetry).unwrap().0;
+        let MenuEvent::StartChallenge(src) = st.click(1280.0, 720.0, retry.center().0, retry.center().1) else {
+            panic!("retry")
+        };
+        assert_eq!(src, crate::challenge::find("hold_the_ridge").unwrap().mission.source);
+        for screen in [ScreenId::Challenges, ScreenId::ChallengeResult, ScreenId::Achievements] {
+            st.screen = screen;
+            for (w, h) in [(1280.0, 720.0), (1920.0, 1080.0)] {
+                let mut c = Canvas::new(w, h, &st.fonts, &st.images, None);
+                st.draw(&mut c);
+                let idx: usize = c.batches.iter().map(|b| b.idx.len()).sum();
+                assert!(idx > 300, "{screen:?} {w}x{h} drew {idx}");
+            }
+        }
+        // Achievements: BACK returns to the challenge list.
+        st.navigate(ScreenId::Achievements);
+        let back = st.achievement_widgets(1280.0, 720.0)[0].0;
+        st.click(1280.0, 720.0, back.center().0, back.center().1);
+        assert_eq!(st.screen, ScreenId::Challenges);
+    }
+
+    #[test]
+    fn analysis_screen_flows_and_jumps_to_replay_finding() {
+        let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
+        // Replay Vault exposes the ANALYSIS button when a replay is selected.
+        let entry = sample_vault_entry("match.farust-replay", "SCMP_001");
+        st.vault_index.entries.push(entry.clone());
+        st.replays.push(ReplayItem {
+            path: PathBuf::from("/tmp/match.farust-replay"),
+            thumb_key: "rthumb:1".into(),
+            entry,
+        });
+        st.navigate(ScreenId::Replays);
+        let rws = st.replay_widgets(1280.0, 720.0);
+        assert!(rws.iter().any(|(_, a)| *a == Action::AnalyzeReplay), "Replays screen has ANALYSIS button");
+
+        // Load a real analyzed synthetic replay onto the Analysis screen.
+        let (rep, report) = analysis_screen::analysis_screen_fixture();
+        let expected_tick = report.player(0).unwrap().findings[0].start_tick;
+        st.analysis.return_to = ScreenId::Replays;
+        st.analysis.set_ready(Some(rep.clone()), Vec::new(), report, Some(0));
+        st.navigate(ScreenId::Analysis);
+
+        // Switch series and detail tabs cleanly.
+        let ws = st.analysis_widgets(1280.0, 720.0);
+        let series_btn =
+            ws.iter().find(|(_, a)| *a == Action::AnalysisSeries(crate::coach::CoachSeries::ArmyValue)).unwrap().0;
+        st.click(1280.0, 720.0, series_btn.center().0, series_btn.center().1);
+        assert_eq!(st.analysis.series, crate::coach::CoachSeries::ArmyValue);
+
+        for tab in analysis_screen::AnalysisTab::ALL {
+            let ws = st.analysis_widgets(1280.0, 720.0);
+            let tb = ws.iter().find(|(_, a)| *a == Action::AnalysisTab(tab)).unwrap().0;
+            st.click(1280.0, 720.0, tb.center().0, tb.center().1);
+            assert_eq!(st.analysis.tab, tab);
+            let mut c = Canvas::new(1280.0, 720.0, &st.fonts, &st.images, None);
+            st.draw(&mut c);
+            let idx: usize = c.batches.iter().map(|b| b.idx.len()).sum();
+            assert!(idx > 400, "Analysis {tab:?} drew too few indices ({idx})");
+        }
+
+        // Click the first finding -> opens replay seeking to its start timestamp.
+        let ws = st.analysis_widgets(1280.0, 720.0);
+        let f0 = ws.iter().find(|(_, a)| *a == Action::AnalysisFinding(0)).unwrap().0;
+        let ev = st.click(1280.0, 720.0, f0.center().0, f0.center().1);
+        let MenuEvent::StartReplayAt { replay, bookmarks, tick, pos, label } = ev else {
+            panic!("clicking a finding must emit StartReplayAt");
+        };
+        assert_eq!(tick, expected_tick);
+        assert!(!bookmarks.is_empty());
+
+        // Verify the replay player actually seeks to that timestamp and queues camera focus.
+        let cat = crate::coach::suite::synthetic_catalog();
+        let map = crate::coach::suite::synthetic_map(&replay.header.map_id);
+        let origin = crate::savegame::origin_world(cat, &map, &replay).unwrap();
+        let mut sess = PlaySession::new_replay(origin, *replay, 1);
+        sess.set_replay_bookmarks(bookmarks);
+        sess.seek_and_focus(tick, pos, &label);
+        while sess.seeking() {
+            sess.pump_replay_seek(Duration::from_millis(50));
+        }
+        assert_eq!(sess.world.tick(), expected_tick, "replay seek landed on the finding timestamp");
+
+        // BACK returns to Replays.
+        let ws = st.analysis_widgets(1280.0, 720.0);
+        let back = ws.iter().find(|(_, a)| *a == Action::AnalysisBack).unwrap().0;
+        st.click(1280.0, 720.0, back.center().0, back.center().1);
+        assert_eq!(st.screen, ScreenId::Replays);
     }
 }

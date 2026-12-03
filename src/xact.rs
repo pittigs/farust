@@ -172,9 +172,7 @@ fn parse_layout(bytes: &[u8], total_len: usize) -> Result<BankLayout, String> {
     let names_ok = en_len > 0 && en_off + en_len <= bytes.len() && entry_name_size > 0;
     let entry_name = |i: usize| -> Option<String> {
         if names_ok && (i + 1) * entry_name_size <= en_len {
-            Some(read_fixed_cstr(
-                &bytes[en_off + i * entry_name_size..en_off + (i + 1) * entry_name_size],
-            ))
+            Some(read_fixed_cstr(&bytes[en_off + i * entry_name_size..en_off + (i + 1) * entry_name_size]))
         } else {
             None
         }
@@ -237,9 +235,7 @@ fn parse_layout(bytes: &[u8], total_len: usize) -> Result<BankLayout, String> {
 
 const ADPCM_COEF1: [i32; 7] = [256, 512, 0, 192, 240, 460, 392];
 const ADPCM_COEF2: [i32; 7] = [0, -256, 0, 64, 0, -208, -232];
-const ADPCM_ADAPT: [i32; 16] = [
-    230, 230, 230, 230, 307, 409, 512, 614, 768, 614, 512, 409, 307, 230, 230, 230,
-];
+const ADPCM_ADAPT: [i32; 16] = [230, 230, 230, 230, 307, 409, 512, 614, 768, 614, 512, 409, 307, 230, 230, 230];
 
 /// Decodes Microsoft ADPCM blocks (XACT stores `wBlockAlign - 22` per channel).
 fn decode_ms_adpcm(raw: &[u8], channels: usize, block_bytes: usize) -> Result<Vec<f32>, String> {
@@ -263,12 +259,8 @@ fn decode_ms_adpcm(raw: &[u8], channels: usize, block_bytes: usize) -> Result<Ve
             s1[c] = rd(3 * channels + 2 * c);
             s2[c] = rd(5 * channels + 2 * c);
         }
-        for c in 0..channels {
-            out.push(s2[c] as f32 / 32768.0);
-        }
-        for c in 0..channels {
-            out.push(s1[c] as f32 / 32768.0);
-        }
+        out.extend(s2[..channels].iter().map(|&s| s as f32 / 32768.0));
+        out.extend(s1[..channels].iter().map(|&s| s as f32 / 32768.0));
         let mut c = 0usize;
         for &byte in &block[header..] {
             for nib in [byte >> 4, byte & 0x0F] {
@@ -293,26 +285,18 @@ pub fn decode_wave_data(e: &WaveEntryInfo, raw: &[u8]) -> Result<PcmClip, String
     let samples = match (e.format_tag, e.bits_per_sample) {
         (FORMAT_PCM, 16) => {
             let n = raw.len() / 2 / ch * ch;
-            (0..n)
-                .map(|i| f32::from(i16::from_le_bytes([raw[2 * i], raw[2 * i + 1]])) / 32768.0)
-                .collect()
+            (0..n).map(|i| f32::from(i16::from_le_bytes([raw[2 * i], raw[2 * i + 1]])) / 32768.0).collect()
         }
         (FORMAT_PCM, 8) => {
             let n = raw.len() / ch * ch;
             raw[..n].iter().map(|&b| (f32::from(b) - 128.0) / 128.0).collect()
         }
-        (FORMAT_ADPCM, _) => {
-            decode_ms_adpcm(raw, ch, (usize::from(e.block_align) + 22) * ch)?
-        }
+        (FORMAT_ADPCM, _) => decode_ms_adpcm(raw, ch, (usize::from(e.block_align) + 22) * ch)?,
         (tag, bits) => {
             return Err(format!("unsupported wave format {} ({bits}-bit)", format_name(tag)));
         }
     };
-    Ok(PcmClip {
-        sample_rate: e.sample_rate,
-        channels: ch as u16,
-        samples,
-    })
+    Ok(PcmClip { sample_rate: e.sample_rate, channels: ch as u16, samples })
 }
 
 /// Builds a 16-bit PCM RIFF/WAVE file from interleaved samples.
@@ -347,23 +331,14 @@ impl WaveBank {
     /// Parses a binary XACT `.xwb` (`WBND`) WaveBank held fully in memory.
     pub fn parse(bytes: Vec<u8>) -> Result<Self, String> {
         let (name, version, compact, entries) = parse_layout(&bytes, bytes.len())?;
-        Ok(Self {
-            name,
-            version,
-            compact,
-            entries,
-            data: bytes,
-        })
+        Ok(Self { name, version, compact, entries, data: bytes })
     }
 
     /// Reads only the header/entry tables of a WaveBank file (wave data stays on disk;
     /// fetch it with [`WaveBank::read_entry`]). Keeps 250 MB music banks out of RAM.
     pub fn open_lazy(path: &Path) -> Result<Self, String> {
         let mut f = File::open(path).map_err(|e| format!("open {}: {e}", path.display()))?;
-        let total_len = f
-            .metadata()
-            .map_err(|e| format!("stat {}: {e}", path.display()))?
-            .len() as usize;
+        let total_len = f.metadata().map_err(|e| format!("stat {}: {e}", path.display()))?.len() as usize;
         let mut head = vec![0u8; 64.min(total_len)];
         f.read_exact(&mut head).map_err(|e| format!("read {}: {e}", path.display()))?;
         if head.len() < 52 || &head[0..4] != WBND_MAGIC {
@@ -386,21 +361,12 @@ impl WaveBank {
         f.seek(SeekFrom::Start(0)).map_err(|e| format!("seek: {e}"))?;
         f.read_exact(&mut bytes).map_err(|e| format!("read {}: {e}", path.display()))?;
         let (name, version, compact, entries) = parse_layout(&bytes, total_len)?;
-        Ok(Self {
-            name,
-            version,
-            compact,
-            entries,
-            data: Vec::new(),
-        })
+        Ok(Self { name, version, compact, entries, data: Vec::new() })
     }
 
     /// Returns wave `entry_idx`'s raw bytes from memory, or from `path` for lazy banks.
     pub fn read_entry(&self, entry_idx: usize, path: Option<&Path>) -> Result<Vec<u8>, String> {
-        let e = self
-            .entries
-            .get(entry_idx)
-            .ok_or_else(|| format!("wave #{entry_idx} out of range"))?;
+        let e = self.entries.get(entry_idx).ok_or_else(|| format!("wave #{entry_idx} out of range"))?;
         if let Some(raw) = self.data.get(e.data_offset..e.data_offset + e.data_length)
             && !self.data.is_empty()
         {
@@ -408,8 +374,7 @@ impl WaveBank {
         }
         let path = path.ok_or_else(|| format!("wave #{entry_idx} not resident"))?;
         let mut f = File::open(path).map_err(|e| format!("open {}: {e}", path.display()))?;
-        f.seek(SeekFrom::Start(e.data_offset as u64))
-            .map_err(|err| format!("seek: {err}"))?;
+        f.seek(SeekFrom::Start(e.data_offset as u64)).map_err(|err| format!("seek: {err}"))?;
         let mut raw = vec![0u8; e.data_length];
         f.read_exact(&mut raw).map_err(|err| format!("read wave #{entry_idx}: {err}"))?;
         Ok(raw)
@@ -425,11 +390,7 @@ impl WaveBank {
     pub fn decode_mono_f32(&self, entry_idx: usize) -> Option<(u32, Vec<f32>)> {
         let clip = self.decode(entry_idx).ok()?;
         let ch = usize::from(clip.channels.max(1));
-        let mono = clip
-            .samples
-            .chunks_exact(ch)
-            .map(|f| f.iter().sum::<f32>() / ch as f32)
-            .collect();
+        let mono = clip.samples.chunks_exact(ch).map(|f| f.iter().sum::<f32>() / ch as f32).collect();
         Some((clip.sample_rate, mono))
     }
 
@@ -438,10 +399,7 @@ impl WaveBank {
         let e = self.entries.get(entry_idx)?;
         if e.format_tag == FORMAT_PCM && e.bits_per_sample == 16 {
             let raw = self.read_entry(entry_idx, None).ok()?;
-            let pcm: Vec<i16> = raw
-                .chunks_exact(2)
-                .map(|b| i16::from_le_bytes([b[0], b[1]]))
-                .collect();
+            let pcm: Vec<i16> = raw.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
             return Some(wav_bytes_i16(e.sample_rate, e.channels, &pcm));
         }
         let clip = self.decode(entry_idx).ok()?;
@@ -490,12 +448,12 @@ fn extract_sound_tracks(data: &[u8], sound_off: usize, nwb: usize) -> Vec<Vec<(u
     }
     let chunk = &data[sound_off..sound_off + slen];
     if (sflags & 1) == 0 {
-        if chunk.len() >= 12 {
-            if let Ok(wi) = read_u16(chunk, 9) {
-                let wbi = chunk[11];
-                if usize::from(wbi) < nwb {
-                    return vec![vec![(wbi, wi)]];
-                }
+        if chunk.len() >= 12
+            && let Ok(wi) = read_u16(chunk, 9)
+        {
+            let wbi = chunk[11];
+            if usize::from(wbi) < nwb {
+                return vec![vec![(wbi, wi)]];
             }
         }
         return Vec::new();
@@ -581,27 +539,22 @@ impl SoundBank {
 
         // Read cue names sequentially from `offs[2]` (matches Cue order in XSB).
         let cn_off = offs[2] as usize;
-        let mut cue_names = Vec::with_capacity(num_total);
+        // Phase 95: capacities bounded by what the file can hold (counts are u16 each).
+        let mut cue_names = Vec::with_capacity(num_total.min(cue_name_table_len / 2 + 1));
         if cn_off < bytes.len() && cue_name_table_len > 0 {
             let cn_end = (cn_off + cue_name_table_len).min(bytes.len());
             let mut pos = cn_off;
             while pos < cn_end && cue_names.len() < num_total {
-                let rel_end = bytes[pos..cn_end]
-                    .iter()
-                    .position(|&b| b == 0)
-                    .unwrap_or(cn_end - pos);
+                let rel_end = bytes[pos..cn_end].iter().position(|&b| b == 0).unwrap_or(cn_end - pos);
                 if rel_end > 0 {
-                    let s: String = bytes[pos..pos + rel_end]
-                        .iter()
-                        .map(|&b| char::from(b))
-                        .collect();
+                    let s: String = bytes[pos..pos + rel_end].iter().map(|&b| char::from(b)).collect();
                     cue_names.push(s);
                 }
                 pos += rel_end + 1;
             }
         }
 
-        let mut cues = Vec::with_capacity(num_simple + num_complex);
+        let mut cues = Vec::with_capacity((num_simple + num_complex).min(bytes.len() / 5));
         let mut idx = 0usize;
 
         let sc_off = offs[0] as usize;
@@ -621,15 +574,8 @@ impl SoundBank {
                     .filter(|t| !t.is_empty())
                     .collect();
                 let resolved = tracks.iter().flatten().cloned().collect();
-                let cname = cue_names
-                    .get(idx)
-                    .cloned()
-                    .unwrap_or_else(|| format!("cue_{idx}"));
-                cues.push(SoundCue {
-                    name: cname,
-                    waves: resolved,
-                    tracks,
-                });
+                let cname = cue_names.get(idx).cloned().unwrap_or_else(|| format!("cue_{idx}"));
+                cues.push(SoundCue { name: cname, waves: resolved, tracks });
                 idx += 1;
             }
         }
@@ -651,27 +597,15 @@ impl SoundBank {
                     .filter(|t| !t.is_empty())
                     .collect();
                 let resolved = tracks.iter().flatten().cloned().collect();
-                let cname = cue_names
-                    .get(idx)
-                    .cloned()
-                    .unwrap_or_else(|| format!("cue_{idx}"));
-                cues.push(SoundCue {
-                    name: cname,
-                    waves: resolved,
-                    tracks,
-                });
+                let cname = cue_names.get(idx).cloned().unwrap_or_else(|| format!("cue_{idx}"));
+                cues.push(SoundCue { name: cname, waves: resolved, tracks });
                 idx += 1;
             }
         }
 
-        Ok(Self {
-            name,
-            wavebank_names,
-            cues,
-        })
+        Ok(Self { name, wavebank_names, cues })
     }
 }
-
 
 // ---------------------------------------------------------------------------
 // Cue library: every `.xsb` cue name -> waves in lazily opened `.xwb` banks
@@ -721,8 +655,7 @@ pub fn collect_sound_paths(sounds_dir: &Path) -> Vec<PathBuf> {
         };
         let mut entries: Vec<PathBuf> = rd.filter_map(|e| e.ok()).map(|e| e.path()).collect();
         entries.sort();
-        let (mut dirs, mut files): (Vec<PathBuf>, Vec<PathBuf>) =
-            entries.into_iter().partition(|p| p.is_dir());
+        let (mut dirs, mut files): (Vec<PathBuf>, Vec<PathBuf>) = entries.into_iter().partition(|p| p.is_dir());
         files.sort();
         dirs.sort();
         out.extend(files);
@@ -751,16 +684,8 @@ impl CueLibrary {
     pub fn scan(sounds_dir: &Path) -> Self {
         let mut lib = Self::empty();
         for p in collect_sound_paths(sounds_dir) {
-            let ext = p
-                .extension()
-                .and_then(|s| s.to_str())
-                .map(str::to_ascii_lowercase)
-                .unwrap_or_default();
-            let stem = p
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .map(str::to_ascii_lowercase)
-                .unwrap_or_default();
+            let ext = p.extension().and_then(|s| s.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
+            let stem = p.file_stem().and_then(|s| s.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
             if ext == "xwb" {
                 lib.bank_files.entry(stem).or_insert(p);
             } else if ext == "xsb"
@@ -773,12 +698,7 @@ impl CueLibrary {
                     if replace {
                         lib.cues.insert(
                             key,
-                            CueDef {
-                                name: cue.name,
-                                soundbank: sb.name.clone(),
-                                waves: cue.waves,
-                                tracks: cue.tracks,
-                            },
+                            CueDef { name: cue.name, soundbank: sb.name.clone(), waves: cue.waves, tracks: cue.tracks },
                         );
                     }
                 }
@@ -833,11 +753,7 @@ impl CueLibrary {
     fn bank(&mut self, wb_name: &str) -> Option<(Arc<WaveBank>, PathBuf)> {
         let key = wb_name.to_ascii_lowercase();
         let path = self.bank_files.get(&key)?.clone();
-        let bank = self
-            .banks
-            .entry(key)
-            .or_insert_with(|| WaveBank::open_lazy(&path).ok().map(Arc::new))
-            .clone()?;
+        let bank = self.banks.entry(key).or_insert_with(|| WaveBank::open_lazy(&path).ok().map(Arc::new)).clone()?;
         Some((bank, path))
     }
 
@@ -857,11 +773,7 @@ impl CueLibrary {
     pub fn layer_clips(&mut self, name: &str) -> Vec<Vec<Arc<PcmClip>>> {
         if let Some(def) = self.cue(name).cloned() {
             let tracks = if def.tracks.is_empty() { vec![def.waves.clone()] } else { def.tracks.clone() };
-            return tracks
-                .iter()
-                .map(|t| self.decode_waves(t))
-                .filter(|c| !c.is_empty())
-                .collect();
+            return tracks.iter().map(|t| self.decode_waves(t)).filter(|c| !c.is_empty()).collect();
         }
         if let Some((wb, idx)) = parse_wave_ref(name) {
             let decoded = self.decode_waves(&[(wb.to_string(), idx)]);
@@ -929,12 +841,7 @@ impl CueLibrary {
         }
         self.cues.insert(
             name.to_ascii_lowercase(),
-            CueDef {
-                name: name.to_string(),
-                soundbank: MEM_BANK.to_string(),
-                tracks: vec![waves.clone()],
-                waves,
-            },
+            CueDef { name: name.to_string(), soundbank: MEM_BANK.to_string(), tracks: vec![waves.clone()], waves },
         );
     }
 
@@ -997,20 +904,14 @@ impl PcmStream {
         let ch = usize::from(self.channels);
         let frames = STREAM_CHUNK_FRAMES.min(self.total_frames.saturating_sub(idx));
         let mut raw = vec![0u8; frames * ch * 2];
-        let ok = self
-            .file
-            .seek(SeekFrom::Start(self.data_offset + (idx * ch * 2) as u64))
-            .is_ok()
+        let ok = self.file.seek(SeekFrom::Start(self.data_offset + (idx * ch * 2) as u64)).is_ok()
             && self.file.read_exact(&mut raw).is_ok();
         if !ok || frames == 0 {
             self.total_frames = idx;
             return false;
         }
         self.buf.clear();
-        self.buf.extend(
-            raw.chunks_exact(2)
-                .map(|b| f32::from(i16::from_le_bytes([b[0], b[1]])) / 32768.0),
-        );
+        self.buf.extend(raw.as_chunks::<2>().0.iter().map(|b| f32::from(i16::from_le_bytes([b[0], b[1]])) / 32768.0));
         self.buf_start = idx;
         self.buf_frames = frames;
         true
@@ -1071,36 +972,15 @@ pub struct CueSpec {
 
 impl CueSpec {
     pub const fn sfx(volume: f32, cooldown_secs: f32, max_instances: usize, priority: f32) -> Self {
-        Self {
-            bus: Bus::Sfx,
-            volume,
-            cooldown_secs,
-            max_instances,
-            priority,
-            replace_oldest: false,
-        }
+        Self { bus: Bus::Sfx, volume, cooldown_secs, max_instances, priority, replace_oldest: false }
     }
 
     pub const fn ui(volume: f32, cooldown_secs: f32) -> Self {
-        Self {
-            bus: Bus::Ui,
-            volume,
-            cooldown_secs,
-            max_instances: 2,
-            priority: 4.0,
-            replace_oldest: true,
-        }
+        Self { bus: Bus::Ui, volume, cooldown_secs, max_instances: 2, priority: 4.0, replace_oldest: true }
     }
 
     pub const fn voice(volume: f32, cooldown_secs: f32) -> Self {
-        Self {
-            bus: Bus::Voice,
-            volume,
-            cooldown_secs,
-            max_instances: 1,
-            priority: 8.0,
-            replace_oldest: true,
-        }
+        Self { bus: Bus::Voice, volume, cooldown_secs, max_instances: 1, priority: 8.0, replace_oldest: true }
     }
 }
 
@@ -1276,6 +1156,10 @@ const LIMITER_CEILING: f32 = 0.97;
 /// Per-sample limiter release (~250 ms time constant at 48 kHz).
 const LIMITER_RELEASE: f32 = 8.3e-5;
 
+/// The stock mix: master gain and per-bus gains (`Sfx`, `Ui`, `Voice`, `Music`, `Ambient`).
+pub const STOCK_MASTER: f32 = 0.8;
+pub const STOCK_BUS_GAIN: [f32; 5] = [1.0, 0.8, 1.0, 0.45, 0.35];
+
 /// Voice mixer with buses, cooldowns, voice stealing and a peak limiter.
 pub struct Mixer {
     muted: bool,
@@ -1300,18 +1184,15 @@ impl Mixer {
     pub fn new() -> Self {
         Self {
             muted: false,
-            master: 0.8,
-            bus_gain: [1.0, 0.8, 1.0, 0.45, 0.35],
+            master: STOCK_MASTER,
+            bus_gain: STOCK_BUS_GAIN,
             listener: None,
             cues: Vec::new(),
             voices: Vec::with_capacity(MAX_VOICES + MAX_STREAM_VOICES),
             clock: 0,
             next_id: 1,
             limiter: 1.0,
-            stats: MixStats {
-                min_limiter_gain: 1.0,
-                ..MixStats::default()
-            },
+            stats: MixStats { min_limiter_gain: 1.0, ..MixStats::default() },
         }
     }
 
@@ -1324,12 +1205,7 @@ impl Mixer {
     /// per layer, round-robin per layer). Empty layers are dropped.
     pub fn register_layered_cue(&mut self, layers: Vec<Vec<Arc<PcmClip>>>, spec: CueSpec) -> CueId {
         let layers: Vec<Vec<Arc<PcmClip>>> = layers.into_iter().filter(|l| !l.is_empty()).collect();
-        self.cues.push(CueSlot {
-            next_variant: vec![0; layers.len()],
-            layers,
-            spec,
-            last_start: None,
-        });
+        self.cues.push(CueSlot { next_variant: vec![0; layers.len()], layers, spec, last_start: None });
         self.cues.len() - 1
     }
 
@@ -1354,6 +1230,20 @@ impl Mixer {
 
     pub fn set_master(&mut self, v: f32) {
         self.master = v.clamp(0.0, 1.5);
+    }
+
+    /// Phase 93: player volumes (`0..=1` each, 1 = the stock mix) for master and the buses.
+    pub fn set_user_volumes(&mut self, v: &crate::settings::AudioVolumes) {
+        self.master = (STOCK_MASTER * v.master).clamp(0.0, 1.5);
+        let user = [v.sfx, v.ui, v.voice, v.music, v.ambient];
+        for (i, g) in self.bus_gain.iter_mut().enumerate() {
+            *g = STOCK_BUS_GAIN[i] * user[i].clamp(0.0, 1.0);
+        }
+    }
+
+    #[cfg(test)]
+    pub fn bus_gains(&self) -> [f32; 5] {
+        self.bus_gain
     }
 
     pub fn stats(&self) -> MixStats {
@@ -1468,12 +1358,8 @@ impl Mixer {
             return TriggerOutcome::VoiceLimit;
         }
         if self.one_shot_count() >= MAX_VOICES {
-            let groups: Vec<u64> = self
-                .voices
-                .iter()
-                .filter(|v| !v.bus.is_stream() && v.id == v.group)
-                .map(|v| v.id)
-                .collect();
+            let groups: Vec<u64> =
+                self.voices.iter().filter(|v| !v.bus.is_stream() && v.id == v.group).map(|v| v.id).collect();
             if !self.steal_weakest(groups, weight, false) {
                 return TriggerOutcome::VoiceLimit;
             }
@@ -1544,9 +1430,7 @@ impl Mixer {
         if self.muted {
             return None;
         }
-        let streams: Vec<usize> = (0..self.voices.len())
-            .filter(|&i| self.voices[i].bus.is_stream())
-            .collect();
+        let streams: Vec<usize> = (0..self.voices.len()).filter(|&i| self.voices[i].bus.is_stream()).collect();
         if streams.len() >= MAX_STREAM_VOICES
             && let Some(oldest) = streams.into_iter().min_by_key(|&i| self.voices[i].id)
         {
@@ -1658,27 +1542,20 @@ pub struct AudioEngine {
 
 impl std::fmt::Debug for AudioEngine {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AudioEngine")
-            .field("realtime", &self.inner.realtime)
-            .field("muted", &self.is_muted())
-            .finish()
+        f.debug_struct("AudioEngine").field("realtime", &self.inner.realtime).field("muted", &self.is_muted()).finish()
     }
 }
 
 impl AudioEngine {
     /// Realtime engine over `game_dir/sounds`; spawns the output worker unless `muted`.
     pub fn new(game_dir: Option<&Path>, muted: bool) -> Self {
-        let lib = game_dir
-            .map(|d| CueLibrary::scan(&d.join("sounds")))
-            .unwrap_or_else(CueLibrary::empty);
+        let lib = game_dir.map(|d| CueLibrary::scan(&d.join("sounds"))).unwrap_or_else(CueLibrary::empty);
         Self::with_library(lib, muted, true)
     }
 
     /// Offline engine (no device; pull samples with [`AudioEngine::render`]).
     pub fn offline(game_dir: Option<&Path>) -> Self {
-        let lib = game_dir
-            .map(|d| CueLibrary::scan(&d.join("sounds")))
-            .unwrap_or_else(CueLibrary::empty);
+        let lib = game_dir.map(|d| CueLibrary::scan(&d.join("sounds"))).unwrap_or_else(CueLibrary::empty);
         Self::with_library(lib, false, false)
     }
 
@@ -1688,10 +1565,7 @@ impl AudioEngine {
         let engine = Self {
             inner: Arc::new(EngineInner {
                 mixer: Arc::new(Mutex::new(mixer)),
-                library: Mutex::new(LibState {
-                    lib,
-                    resolved: HashMap::new(),
-                }),
+                library: Mutex::new(LibState { lib, resolved: HashMap::new() }),
                 stop: Arc::new(AtomicBool::new(false)),
                 output_ok: Arc::new(AtomicBool::new(true)),
                 worker: Mutex::new(None),
@@ -1718,10 +1592,7 @@ impl AudioEngine {
         let mixer = Arc::clone(&self.inner.mixer);
         let stop = Arc::clone(&self.inner.stop);
         let ok = Arc::clone(&self.inner.output_ok);
-        *w = thread::Builder::new()
-            .name("farust-audio".into())
-            .spawn(move || run_audio_worker(mixer, stop, ok))
-            .ok();
+        *w = thread::Builder::new().name("farust-audio".into()).spawn(move || run_audio_worker(mixer, stop, ok)).ok();
     }
 
     fn mixer(&self) -> Option<std::sync::MutexGuard<'_, Mixer>> {
@@ -1750,11 +1621,7 @@ impl AudioEngine {
             return *r;
         }
         let layers = st.lib.layer_clips(name);
-        let id = if layers.is_empty() {
-            None
-        } else {
-            self.mixer().map(|mut m| m.register_layered_cue(layers, spec))
-        };
+        let id = if layers.is_empty() { None } else { self.mixer().map(|mut m| m.register_layered_cue(layers, spec)) };
         st.resolved.insert(key, id);
         id
     }
@@ -1763,9 +1630,7 @@ impl AudioEngine {
         if !self.output_available() {
             return TriggerOutcome::Muted;
         }
-        self.mixer()
-            .map(|mut m| m.trigger(cue, pos, volume))
-            .unwrap_or(TriggerOutcome::Muted)
+        self.mixer().map(|mut m| m.trigger(cue, pos, volume)).unwrap_or(TriggerOutcome::Muted)
     }
 
     /// Phase 24: starts `cue` looping; stop it with [`AudioEngine::fade_out`].
@@ -1773,9 +1638,7 @@ impl AudioEngine {
         if !self.output_available() {
             return TriggerOutcome::Muted;
         }
-        self.mixer()
-            .map(|mut m| m.start_loop(cue, pos, volume))
-            .unwrap_or(TriggerOutcome::Muted)
+        self.mixer().map(|mut m| m.start_loop(cue, pos, volume)).unwrap_or(TriggerOutcome::Muted)
     }
 
     /// Phase 24: moves a playing (looping) cue to `pos`.
@@ -1787,7 +1650,15 @@ impl AudioEngine {
 
     /// Plays wave `variant` of cue `name` non-spatially: streamed from disk when possible
     /// (music), otherwise decoded. Returns the voice id.
-    pub fn play_stream(&self, name: &str, variant: usize, bus: Bus, volume: f32, looping: bool, fade_in_secs: f32) -> Option<u64> {
+    pub fn play_stream(
+        &self,
+        name: &str,
+        variant: usize,
+        bus: Bus,
+        volume: f32,
+        looping: bool,
+        fade_in_secs: f32,
+    ) -> Option<u64> {
         if !self.output_available() || self.is_muted() {
             return None;
         }
@@ -1857,6 +1728,13 @@ impl AudioEngine {
         self.mixer().map(|m| m.stats()).unwrap_or_default()
     }
 
+    /// Phase 93: applies the player's master / bus volumes (Options -> Audio).
+    pub fn set_user_volumes(&self, v: &crate::settings::AudioVolumes) {
+        if let Some(mut m) = self.mixer() {
+            m.set_user_volumes(v);
+        }
+    }
+
     /// Offline pull: mixes `frames` interleaved stereo frames.
     pub fn render(&self, frames: usize) -> Vec<f32> {
         let mut out = vec![0.0f32; frames * 2];
@@ -1882,10 +1760,7 @@ struct ChildSink(Option<Child>);
 
 impl PcmSink for ChildSink {
     fn write(&mut self, bytes: &[u8]) -> bool {
-        self.0
-            .as_mut()
-            .and_then(|c| c.stdin.as_mut())
-            .is_some_and(|stdin| stdin.write_all(bytes).is_ok())
+        self.0.as_mut().and_then(|c| c.stdin.as_mut()).is_some_and(|stdin| stdin.write_all(bytes).is_ok())
     }
 
     fn alive(&mut self) -> bool {
@@ -1923,21 +1798,34 @@ fn spawn_pcm_sink(skip: usize) -> Option<(usize, Box<dyn PcmSink>)> {
         (
             "pw-cat",
             vec![
-                "--playback", "--raw", "--rate", &rate, "--channels", "2", "--format", "s16",
-                "--latency", "20ms", "--media-role", "Game", "-",
+                "--playback",
+                "--raw",
+                "--rate",
+                &rate,
+                "--channels",
+                "2",
+                "--format",
+                "s16",
+                "--latency",
+                "20ms",
+                "--media-role",
+                "Game",
+                "-",
             ],
         ),
         (
             "pacat",
             vec![
-                "--playback", "--raw", &pa_rate, "--channels=2", "--format=s16le",
-                "--latency-msec=30", "--client-name=farust",
+                "--playback",
+                "--raw",
+                &pa_rate,
+                "--channels=2",
+                "--format=s16le",
+                "--latency-msec=30",
+                "--client-name=farust",
             ],
         ),
-        (
-            "aplay",
-            vec!["-q", "-t", "raw", "-f", "S16_LE", "-r", &rate, "-c", "2", "--buffer-time=60000"],
-        ),
+        ("aplay", vec!["-q", "-t", "raw", "-f", "S16_LE", "-r", &rate, "-c", "2", "--buffer-time=60000"]),
     ];
     let total = natives.len() + candidates.len();
     for i in skip..total {
@@ -1948,12 +1836,8 @@ fn spawn_pcm_sink(skip: usize) -> Option<(usize, Box<dyn PcmSink>)> {
             continue;
         }
         let (cmd, args) = &candidates[i - natives.len()];
-        if let Ok(child) = Command::new(cmd)
-            .args(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
+        if let Ok(child) =
+            Command::new(cmd).args(args).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
         {
             return Some((i, Box::new(ChildSink(Some(child)))));
         }
@@ -2004,7 +1888,14 @@ mod native_sink {
 
         #[link(name = "winmm")]
         unsafe extern "system" {
-            pub fn waveOutOpen(out: *mut HWaveOut, device: u32, fmt: *const WaveFormatEx, cb: usize, inst: usize, flags: u32) -> u32;
+            pub fn waveOutOpen(
+                out: *mut HWaveOut,
+                device: u32,
+                fmt: *const WaveFormatEx,
+                cb: usize,
+                inst: usize,
+                flags: u32,
+            ) -> u32;
             pub fn waveOutPrepareHeader(h: HWaveOut, hdr: *mut WaveHdr, size: u32) -> u32;
             pub fn waveOutUnprepareHeader(h: HWaveOut, hdr: *mut WaveHdr, size: u32) -> u32;
             pub fn waveOutWrite(h: HWaveOut, hdr: *mut WaveHdr, size: u32) -> u32;
@@ -2177,7 +2068,12 @@ mod native_sink {
                 out: *mut AudioQueueRef,
             ) -> i32;
             pub fn AudioQueueAllocateBuffer(q: AudioQueueRef, size: u32, out: *mut AudioQueueBufferRef) -> i32;
-            pub fn AudioQueueEnqueueBuffer(q: AudioQueueRef, buf: AudioQueueBufferRef, n: u32, descs: *const c_void) -> i32;
+            pub fn AudioQueueEnqueueBuffer(
+                q: AudioQueueRef,
+                buf: AudioQueueBufferRef,
+                n: u32,
+                descs: *const c_void,
+            ) -> i32;
             pub fn AudioQueueStart(q: AudioQueueRef, start: *const c_void) -> i32;
             pub fn AudioQueueStop(q: AudioQueueRef, immediate: u8) -> i32;
             pub fn AudioQueueDispose(q: AudioQueueRef, immediate: u8) -> i32;
@@ -2201,7 +2097,11 @@ mod native_sink {
     unsafe impl Send for AudioQueueSink {}
 
     #[cfg(target_os = "macos")]
-    unsafe extern "C" fn aq_callback(user: *mut std::ffi::c_void, q: coreaudio::AudioQueueRef, buf: coreaudio::AudioQueueBufferRef) {
+    unsafe extern "C" fn aq_callback(
+        user: *mut std::ffi::c_void,
+        q: coreaudio::AudioQueueRef,
+        buf: coreaudio::AudioQueueBufferRef,
+    ) {
         // SAFETY: `user` is the leaked-until-dispose ring; `buf` is a queue-owned buffer.
         unsafe {
             let ring = &*(user as *const Ring);
@@ -2242,7 +2142,8 @@ mod native_sink {
         // SAFETY: valid format / out-pointer; a null run loop makes CoreAudio call back on
         // its own thread. `ring` stays alive until the queue is disposed in `drop`.
         unsafe {
-            if AudioQueueNewOutput(&fmt, aq_callback, ring as *mut _, std::ptr::null(), std::ptr::null(), 0, &mut queue) != 0
+            if AudioQueueNewOutput(&fmt, aq_callback, ring as *mut _, std::ptr::null(), std::ptr::null(), 0, &mut queue)
+                != 0
                 || queue.is_null()
             {
                 drop(Box::from_raw(ring as *mut Ring));
@@ -2359,84 +2260,128 @@ fn run_audio_worker(mixer: Arc<Mutex<Mixer>>, stop: Arc<AtomicBool>, output_ok: 
     drop(sink);
 }
 
+/// A one-cue SoundBank (tests and the Phase 25/95 parser fuzzer).
+pub(crate) fn synthetic_xsb() -> Vec<u8> {
+    let mut xsb = vec![0u8; 256];
+    xsb[0..4].copy_from_slice(SDBK_MAGIC);
+    xsb[19..21].copy_from_slice(&1u16.to_le_bytes()); // simple cues = 1
+    xsb[25..27].copy_from_slice(&1u16.to_le_bytes()); // total cues = 1
+    xsb[27] = 1; // 1 wavebank
+    let cn = b"Test_Cue\0";
+    xsb[30..32].copy_from_slice(&(cn.len() as u16).to_le_bytes());
+    let sc_off = 138u32;
+    let cn_off = 148u32;
+    let wb_off = 160u32;
+    let snd_off = 224u32;
+    let offs = [sc_off, u32::MAX, cn_off, u32::MAX, u32::MAX, u32::MAX, wb_off, u32::MAX, u32::MAX, snd_off];
+    for (i, v) in offs.iter().enumerate() {
+        xsb[34 + i * 4..38 + i * 4].copy_from_slice(&v.to_le_bytes());
+    }
+    xsb[74..78].copy_from_slice(b"Test");
+    xsb[sc_off as usize + 1..sc_off as usize + 5].copy_from_slice(&snd_off.to_le_bytes());
+    xsb[cn_off as usize..cn_off as usize + cn.len()].copy_from_slice(cn);
+    xsb[wb_off as usize..wb_off as usize + 4].copy_from_slice(b"Test");
+    xsb[snd_off as usize] = 0; // simple
+    xsb[snd_off as usize + 7..snd_off as usize + 9].copy_from_slice(&12u16.to_le_bytes());
+    xsb[snd_off as usize + 9..snd_off as usize + 11].copy_from_slice(&3u16.to_le_bytes());
+    xsb[snd_off as usize + 11] = 0;
+    xsb
+}
+
+/// A one-entry 16-bit PCM WaveBank (tests and the Phase 25/95 parser fuzzer).
+pub(crate) fn synthetic_xwb() -> Vec<u8> {
+    let mut buf = Vec::new();
+    buf.extend_from_slice(WBND_MAGIC);
+    buf.extend_from_slice(&43u32.to_le_bytes());
+    buf.extend_from_slice(&42u32.to_le_bytes());
+    let bank_data_off = 52u32;
+    let bank_data_len = 96u32;
+    let meta_off = bank_data_off + bank_data_len;
+    let meta_len = 24u32;
+    let names_off = meta_off + meta_len;
+    let names_len = 64u32;
+    let wave_off = names_off + names_len;
+    let wave_samples: Vec<i16> = (0..160).map(|i| ((i * 512) % 16000) as i16).collect();
+    let wave_len = (wave_samples.len() * 2) as u32;
+
+    for (o, l) in
+        [(bank_data_off, bank_data_len), (meta_off, meta_len), (0, 0), (names_off, names_len), (wave_off, wave_len)]
+    {
+        buf.extend_from_slice(&o.to_le_bytes());
+        buf.extend_from_slice(&l.to_le_bytes());
+    }
+
+    buf.extend_from_slice(&0u32.to_le_bytes()); // non-compact
+    buf.extend_from_slice(&1u32.to_le_bytes()); // entry_count=1
+    let mut bname = [0u8; 64];
+    bname[..4].copy_from_slice(b"Test");
+    buf.extend_from_slice(&bname);
+    buf.extend_from_slice(&24u32.to_le_bytes()); // meta_size
+    buf.extend_from_slice(&64u32.to_le_bytes()); // name_size
+    buf.extend_from_slice(&4u32.to_le_bytes()); // alignment
+    buf.extend_from_slice(&0u32.to_le_bytes()); // compact_fmt
+    buf.extend_from_slice(&[0u8; 8]);
+
+    // Entry metadata (24B): tag=0, ch=1, sr=32000, ba=2, bps16=1
+    let mini_fmt: u32 = (1 << 2) | (32000 << 5) | (2 << 23) | (1 << 31);
+    buf.extend_from_slice(&0u32.to_le_bytes());
+    buf.extend_from_slice(&mini_fmt.to_le_bytes());
+    buf.extend_from_slice(&0u32.to_le_bytes());
+    buf.extend_from_slice(&wave_len.to_le_bytes());
+    buf.extend_from_slice(&[0u8; 8]);
+
+    let mut ename = [0u8; 64];
+    ename[..5].copy_from_slice(b"boom0");
+    buf.extend_from_slice(&ename);
+
+    for s in wave_samples {
+        buf.extend_from_slice(&s.to_le_bytes());
+    }
+    buf
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn build_synthetic_xwb() -> Vec<u8> {
-        let mut buf = Vec::new();
-        buf.extend_from_slice(WBND_MAGIC);
-        buf.extend_from_slice(&43u32.to_le_bytes());
-        buf.extend_from_slice(&42u32.to_le_bytes());
-        let bank_data_off = 52u32;
-        let bank_data_len = 96u32;
-        let meta_off = bank_data_off + bank_data_len;
-        let meta_len = 24u32;
-        let names_off = meta_off + meta_len;
-        let names_len = 64u32;
-        let wave_off = names_off + names_len;
-        let wave_samples: Vec<i16> = (0..160).map(|i| ((i * 512) % 16000) as i16).collect();
-        let wave_len = (wave_samples.len() * 2) as u32;
-
-        for (o, l) in [
-            (bank_data_off, bank_data_len),
-            (meta_off, meta_len),
-            (0, 0),
-            (names_off, names_len),
-            (wave_off, wave_len),
-        ] {
-            buf.extend_from_slice(&o.to_le_bytes());
-            buf.extend_from_slice(&l.to_le_bytes());
+    /// Phase 93: player volumes scale the stock mix per bus; 100 % everywhere is the stock mix.
+    #[test]
+    fn user_volumes_scale_the_stock_bus_gains() {
+        let mut m = Mixer::new();
+        let full = crate::settings::Settings::default().audio_volumes();
+        m.set_user_volumes(&full);
+        assert_eq!(m.bus_gains(), STOCK_BUS_GAIN);
+        assert!((m.master() - STOCK_MASTER).abs() < 1e-6);
+        let s = crate::settings::Settings {
+            master_volume: 50,
+            music_volume: 0,
+            voice_volume: 25,
+            ambient_volume: 100,
+            ui_volume: 40,
+            sfx_volume: 80,
+            ..Default::default()
+        };
+        m.set_user_volumes(&s.audio_volumes());
+        let g = m.bus_gains();
+        let want = [STOCK_BUS_GAIN[0] * 0.8, STOCK_BUS_GAIN[1] * 0.4, STOCK_BUS_GAIN[2] * 0.25, 0.0, STOCK_BUS_GAIN[4]];
+        for (a, b) in g.iter().zip(want) {
+            assert!((a - b).abs() < 1e-6, "{g:?} vs {want:?}");
         }
-
-        buf.extend_from_slice(&0u32.to_le_bytes()); // non-compact
-        buf.extend_from_slice(&1u32.to_le_bytes()); // entry_count=1
-        let mut bname = [0u8; 64];
-        bname[..4].copy_from_slice(b"Test");
-        buf.extend_from_slice(&bname);
-        buf.extend_from_slice(&24u32.to_le_bytes()); // meta_size
-        buf.extend_from_slice(&64u32.to_le_bytes()); // name_size
-        buf.extend_from_slice(&4u32.to_le_bytes()); // alignment
-        buf.extend_from_slice(&0u32.to_le_bytes()); // compact_fmt
-        buf.extend_from_slice(&[0u8; 8]);
-
-        // Entry metadata (24B): tag=0, ch=1, sr=32000, ba=2, bps16=1
-        let mini_fmt: u32 = (1 << 2) | (32000 << 5) | (2 << 23) | (1 << 31);
-        buf.extend_from_slice(&0u32.to_le_bytes());
-        buf.extend_from_slice(&mini_fmt.to_le_bytes());
-        buf.extend_from_slice(&0u32.to_le_bytes());
-        buf.extend_from_slice(&wave_len.to_le_bytes());
-        buf.extend_from_slice(&[0u8; 8]);
-
-        let mut ename = [0u8; 64];
-        ename[..5].copy_from_slice(b"boom0");
-        buf.extend_from_slice(&ename);
-
-        for s in wave_samples {
-            buf.extend_from_slice(&s.to_le_bytes());
-        }
-        buf
+        assert!((m.master() - STOCK_MASTER * 0.5).abs() < 1e-6);
     }
 
     fn tone(frames: usize, amp: f32) -> PcmClip {
         PcmClip {
             sample_rate: OUTPUT_SAMPLE_RATE,
             channels: 1,
-            samples: (0..frames)
-                .map(|i| amp * (i as f32 * 0.07).sin())
-                .collect(),
+            samples: (0..frames).map(|i| amp * (i as f32 * 0.07).sin()).collect(),
         }
     }
 
     /// Identity view-projection: ndc == world xy, w == 1.
     fn flat_listener() -> Listener {
         Listener {
-            view_proj: [
-                [1.0, 0.0, 0.0, 0.0],
-                [0.0, 1.0, 0.0, 0.0],
-                [0.0, 0.0, 1.0, 0.0],
-                [0.0, 0.0, 0.0, 1.0],
-            ],
+            view_proj: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]],
             eye: [0.0, 0.0, 0.0],
         }
     }
@@ -2447,7 +2392,7 @@ mod tests {
 
     #[test]
     fn parses_xwb_decodes_pcm_and_emits_wav() {
-        let bytes = build_synthetic_xwb();
+        let bytes = super::synthetic_xwb();
         let wb = WaveBank::parse(bytes.clone()).expect("parse synthetic xwb");
         assert_eq!(wb.name, "Test");
         assert_eq!(wb.entries.len(), 1);
@@ -2506,30 +2451,7 @@ mod tests {
 
     #[test]
     fn parses_xsb_simple_cue() {
-        let mut xsb = vec![0u8; 256];
-        xsb[0..4].copy_from_slice(SDBK_MAGIC);
-        xsb[19..21].copy_from_slice(&1u16.to_le_bytes()); // simple cues = 1
-        xsb[25..27].copy_from_slice(&1u16.to_le_bytes()); // total cues = 1
-        xsb[27] = 1; // 1 wavebank
-        let cn = b"Test_Cue\0";
-        xsb[30..32].copy_from_slice(&(cn.len() as u16).to_le_bytes());
-        let sc_off = 138u32;
-        let cn_off = 148u32;
-        let wb_off = 160u32;
-        let snd_off = 224u32;
-        let offs = [sc_off, u32::MAX, cn_off, u32::MAX, u32::MAX, u32::MAX, wb_off, u32::MAX, u32::MAX, snd_off];
-        for (i, v) in offs.iter().enumerate() {
-            xsb[34 + i * 4..38 + i * 4].copy_from_slice(&v.to_le_bytes());
-        }
-        xsb[74..78].copy_from_slice(b"Test");
-        xsb[sc_off as usize + 1..sc_off as usize + 5].copy_from_slice(&snd_off.to_le_bytes());
-        xsb[cn_off as usize..cn_off as usize + cn.len()].copy_from_slice(cn);
-        xsb[wb_off as usize..wb_off as usize + 4].copy_from_slice(b"Test");
-        xsb[snd_off as usize] = 0; // simple
-        xsb[snd_off as usize + 7..snd_off as usize + 9].copy_from_slice(&12u16.to_le_bytes());
-        xsb[snd_off as usize + 9..snd_off as usize + 11].copy_from_slice(&3u16.to_le_bytes());
-        xsb[snd_off as usize + 11] = 0;
-
+        let xsb = super::synthetic_xsb();
         let sb = SoundBank::parse(&xsb).expect("parse synthetic xsb");
         assert_eq!(sb.name, "Test");
         assert_eq!(sb.cues.len(), 1);
@@ -2596,7 +2518,8 @@ mod tests {
         assert_eq!(m.active_voices(), 6);
         m.fade_out(g1, 0.0);
         // A plain cue is a single layer of variations (round-robin unchanged).
-        let plain = m.register_cue(vec![Arc::new(tone(100, 0.1)), Arc::new(tone(200, 0.1))], CueSpec::sfx(1.0, 0.0, 8, 1.0));
+        let plain =
+            m.register_cue(vec![Arc::new(tone(100, 0.1)), Arc::new(tone(200, 0.1))], CueSpec::sfx(1.0, 0.0, 8, 1.0));
         let before = m.active_voices();
         m.trigger(plain, None, 1.0);
         assert_eq!(m.active_voices(), before + 1);
@@ -2762,7 +2685,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&voice_dir).unwrap();
 
-        let xwb = build_synthetic_xwb();
+        let xwb = super::synthetic_xwb();
         std::fs::write(voice_dir.join("Test.xwb"), &xwb).unwrap();
 
         let mut xsb = vec![0u8; 256];

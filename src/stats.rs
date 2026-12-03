@@ -102,12 +102,7 @@ impl Default for ScoreSampler {
 
 impl ScoreSampler {
     pub fn new(interval: u64) -> Self {
-        Self {
-            interval: interval.max(1),
-            totals: Vec::new(),
-            series: Vec::new(),
-            last_tick: None,
-        }
+        Self { interval: interval.max(1), totals: Vec::new(), series: Vec::new(), last_tick: None }
     }
 
     fn ensure(&mut self, n: usize) {
@@ -152,7 +147,7 @@ impl ScoreSampler {
             t.energy_wasted += we;
             t.prev = Some((a.mass, a.energy));
         }
-        if tick % self.interval == 0 {
+        if tick.is_multiple_of(self.interval) {
             self.sample(world);
         }
     }
@@ -218,15 +213,19 @@ impl ScoreSampler {
 
     /// Largest value of `which` over all armies (graph scaling).
     pub fn max_of(&self, which: Series) -> f32 {
-        self.series
-            .iter()
-            .flat_map(|s| s.iter())
-            .map(|s| which.value(s))
-            .fold(0.0, f32::max)
+        self.series.iter().flat_map(|s| s.iter()).map(|s| which.value(s)).fold(0.0, f32::max)
     }
 
     pub fn last_sample_tick(&self) -> u64 {
         self.series.iter().filter_map(|s| s.last()).map(|s| s.tick).max().unwrap_or(0)
+    }
+}
+
+/// Adds one command of `army` to a per-step `(army, count)` list (replay playback).
+pub fn count_action(counts: &mut Vec<(ArmyId, u32)>, army: ArmyId) {
+    match counts.iter_mut().find(|(a, _)| *a == army) {
+        Some((_, n)) => *n += 1,
+        None => counts.push((army, 1)),
     }
 }
 

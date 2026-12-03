@@ -1,0 +1,68 @@
+-- Built-in faction definition (Phase 122). The four FA factions are data like any mod
+-- faction; blueprint ids, roles and order here reproduce the pre-Phase-122 tables exactly
+-- (wire id 3 is the replay / handshake faction index and never changes).
+FactionBlueprint {
+    Key = 'seraphim',
+    Name = 'Seraphim',
+    Category = 'SERAPHIM',
+    WireId = 3,
+    LobbyOrder = 3,
+    -- Roster slots: the units the AI, lobby and scripted openings refer to. Build trees per
+    -- factory / engineer tier are derived from the blueprints' BuildableCategory (Phase 24)
+    -- restricted to this faction's Category.
+    Roster = {
+        Commander = 'XSL0001',
+        Factory = 'XSB0101',
+        Extractor = 'XSB1103',
+        Generator = 'XSB1101',
+        PointDefense = 'XSB2101',
+        Radar = 'XSB3101',
+        Engineer = 'XSL0105',
+        LandUnits = { 'XSL0201', 'XSL0101', 'XSL0103' },
+        AirFactory = 'XSB0102',
+        NavalFactory = 'XSB0103',
+        Hydro = 'XSB1102',
+        MassStorage = 'XSB1106',
+        EnergyStorage = 'XSB1105',
+        Shield = 'XSB4202',
+        AntiAir = 'XSB2104',
+        TacticalMissile = 'XSB2108',
+        StrategicMissile = 'XSB2305',
+        TacticalDefense = 'XSB4201',
+        StrategicDefense = 'XSB4302',
+        Experimental = 'XSL0401',
+        T2LandFactory = 'XSB0201',
+        T3LandFactory = 'XSB0301',
+        T2AirFactory = 'XSB0202',
+        T3AirFactory = 'XSB0302',
+        T2NavalFactory = 'XSB0203',
+        T3NavalFactory = 'XSB0303',
+        T2Extractor = 'XSB1202',
+        T3Extractor = 'XSB1302',
+        T2Generator = 'XSB1201',
+        T3Generator = 'XSB1301',
+        T3Shield = 'XSB4301',
+        T2AntiAir = 'XSB2204',
+        T2Engineer = 'XSL0208',
+        T3Engineer = 'XSL0309',
+        T2LandUnits = { 'XSL0202' },
+        T3LandUnits = { 'XSL0303' },
+        AirUnits = { 'XSA0102', 'XSA0103', 'XSA0203', 'XSA0304' },
+        NavalUnits = { 'XSS0103', 'XSS0201', 'XSS0302' },
+        -- Phase 18 extras: transports (+ Cybran mobile stealth) and stealth field generators.
+        ExtraProducible = { 'XSA0107', 'XSA0104' },
+        ExtraBuildable = { 'XSB4203' },
+    },
+    -- Faction mechanic hooks; 'Standard' is the FA behaviour.
+    Mechanics = { Economy = 'Standard', Construction = 'Standard', Movement = 'Standard' },
+    -- HUD / menu theme (RGBA).
+    Theme = { Primary = { 0.92, 0.74, 0.20, 1.00 }, Border = { 0.98, 0.84, 0.36, 0.95 }, Accent = { 0.45, 0.88, 0.96, 1.00 }, PanelBg = { 0.12, 0.09, 0.04, 0.86 } },
+    -- Announcer / unit voice set and weapon-effect style (FA banks by faction).
+    Voice = 'seraphim',
+    Effects = 'seraphim',
+    -- AI build-order tables (Phase 19 opening: power first to keep the energy-hungry roster flowing).
+    Ai = {
+        OpeningAcu = { 'LandFactory', 'Pgen', 'Mex', 'Mex', 'Pgen', 'Mex', 'Mex', 'Pgen', 'LandFactory', 'Pgen', 'Pgen' },
+        OpeningFactory = { 'Engineer', 'Engineer', 'Scout', 'Engineer', 'Engineer', 'Line' },
+    },
+}

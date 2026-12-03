@@ -3,6 +3,38 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use zip::ZipArchive;
 
+/// Phase 95: largest archive entry farust reads into memory (FA's largest is ~18 MB).
+pub const MAX_ARCHIVE_ENTRY_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Deflate cannot expand more than ~1032:1; more claimed output means a corrupt or hostile
+/// central directory.
+const MAX_DEFLATE_RATIO: u64 = 1100;
+
+/// Phase 95: reads one archive entry OOM-safely. The declared size must be plausible (below
+/// [`MAX_ARCHIVE_ENTRY_BYTES`] and reachable from the compressed size), the buffer grows from
+/// a bounded hint, and the read stops one byte past the declared size, so a lying header can
+/// neither reserve nor inflate more memory than the cap.
+pub fn read_entry_bounded(entry: &mut impl Read, size: u64, compressed: u64, name: &str) -> io::Result<Vec<u8>> {
+    let invalid = |what: String| io::Error::new(io::ErrorKind::InvalidData, format!("archive entry {name}: {what}"));
+    if size > MAX_ARCHIVE_ENTRY_BYTES {
+        return Err(invalid(format!("{size} bytes exceeds the {} MiB limit", MAX_ARCHIVE_ENTRY_BYTES >> 20)));
+    }
+    if size > compressed.saturating_mul(MAX_DEFLATE_RATIO).saturating_add(4096) {
+        return Err(invalid(format!("claims {size} bytes from {compressed} compressed bytes")));
+    }
+    let mut buf = Vec::with_capacity(size.min(8 * 1024 * 1024) as usize);
+    entry.take(size + 1).read_to_end(&mut buf)?;
+    if buf.len() as u64 != size {
+        return Err(invalid(format!("holds {} bytes, header says {size}", buf.len())));
+    }
+    Ok(buf)
+}
+
+fn read_zip_entry<R: Read>(entry: &mut zip::read::ZipFile<'_, R>) -> io::Result<Vec<u8>> {
+    let (size, compressed, name) = (entry.size(), entry.compressed_size(), entry.name().to_string());
+    read_entry_bounded(entry, size, compressed, &name)
+}
+
 #[derive(Debug, Clone)]
 pub struct ScdEntry {
     pub name: String,
@@ -16,14 +48,10 @@ pub fn list_scd(path: &Path) -> io::Result<Vec<ScdEntry>> {
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("not a valid .scd zip: {e}")))?;
     let mut entries = Vec::with_capacity(archive.len());
     for i in 0..archive.len() {
-        let entry = archive.by_index(i).map_err(|e| {
-            io::Error::new(io::ErrorKind::InvalidData, format!("bad zip entry {i}: {e}"))
-        })?;
-        entries.push(ScdEntry {
-            name: entry.name().to_string(),
-            size: entry.size(),
-            is_dir: entry.is_dir(),
-        });
+        let entry = archive
+            .by_index(i)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("bad zip entry {i}: {e}")))?;
+        entries.push(ScdEntry { name: entry.name().to_string(), size: entry.size(), is_dir: entry.is_dir() });
     }
     entries.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(entries)
@@ -31,10 +59,7 @@ pub fn list_scd(path: &Path) -> io::Result<Vec<ScdEntry>> {
 
 /// Read every non-directory entry whose name matches `filter`, in one open.
 /// Returns `(inner_path, bytes)` sorted by path.
-pub fn read_scd_matching(
-    scd_path: &Path,
-    filter: impl Fn(&str) -> bool,
-) -> io::Result<Vec<(String, Vec<u8>)>> {
+pub fn read_scd_matching(scd_path: &Path, filter: impl Fn(&str) -> bool) -> io::Result<Vec<(String, Vec<u8>)>> {
     let file = File::open(scd_path)?;
     let mut archive = ZipArchive::new(file)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("not a valid .scd zip: {e}")))?;
@@ -50,11 +75,10 @@ pub fn read_scd_matching(
     names.sort();
     let mut out = Vec::with_capacity(names.len());
     for name in names {
-        let mut entry = archive.by_name(&name).map_err(|e| {
-            io::Error::new(io::ErrorKind::InvalidData, format!("bad zip entry {name}: {e}"))
-        })?;
-        let mut buf = Vec::with_capacity(entry.size() as usize);
-        entry.read_to_end(&mut buf)?;
+        let mut entry = archive
+            .by_name(&name)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("bad zip entry {name}: {e}")))?;
+        let buf = read_zip_entry(&mut entry)?;
         out.push((name, buf));
     }
     Ok(out)
@@ -65,14 +89,9 @@ pub fn read_scd_file(scd_path: &Path, inner_path: &str) -> io::Result<Vec<u8>> {
     let mut archive = ZipArchive::new(file)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("not a valid .scd zip: {e}")))?;
     let mut entry = archive.by_name(inner_path).map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::NotFound,
-            format!("{inner_path} not found in {}", scd_path.display()),
-        )
+        io::Error::new(io::ErrorKind::NotFound, format!("{inner_path} not found in {}", scd_path.display()))
     })?;
-    let mut buf = Vec::with_capacity(entry.size() as usize);
-    entry.read_to_end(&mut buf)?;
-    Ok(buf)
+    read_zip_entry(&mut entry)
 }
 
 /// Read an inner file case-insensitively (normalizing `/` and `\`), returning `(actual_name, bytes)`.
@@ -86,16 +105,15 @@ pub fn read_scd_file_ci(scd_path: &Path, inner_path: &str) -> io::Result<(String
         && !entry.is_dir()
     {
         let actual = entry.name().to_string();
-        let mut buf = Vec::with_capacity(entry.size() as usize);
-        entry.read_to_end(&mut buf)?;
+        let buf = read_zip_entry(&mut entry)?;
         return Ok((actual, buf));
     }
 
     let mut matched_name: Option<String> = None;
     for i in 0..archive.len() {
-        let entry = archive.by_index(i).map_err(|e| {
-            io::Error::new(io::ErrorKind::InvalidData, format!("bad zip entry {i}: {e}"))
-        })?;
+        let entry = archive
+            .by_index(i)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("bad zip entry {i}: {e}")))?;
         if !entry.is_dir() && entry.name().eq_ignore_ascii_case(&normalized) {
             matched_name = Some(entry.name().to_string());
             break;
@@ -103,16 +121,12 @@ pub fn read_scd_file_ci(scd_path: &Path, inner_path: &str) -> io::Result<(String
     }
 
     let actual = matched_name.ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::NotFound,
-            format!("{inner_path} not found in {}", scd_path.display()),
-        )
+        io::Error::new(io::ErrorKind::NotFound, format!("{inner_path} not found in {}", scd_path.display()))
     })?;
-    let mut entry = archive.by_name(&actual).map_err(|e| {
-        io::Error::new(io::ErrorKind::InvalidData, format!("bad zip entry {actual}: {e}"))
-    })?;
-    let mut buf = Vec::with_capacity(entry.size() as usize);
-    entry.read_to_end(&mut buf)?;
+    let mut entry = archive
+        .by_name(&actual)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("bad zip entry {actual}: {e}")))?;
+    let buf = read_zip_entry(&mut entry)?;
     Ok((actual, buf))
 }
 
@@ -135,14 +149,30 @@ mod tests {
     use super::*;
     use std::io::Write;
 
+    /// Phase 95: declared sizes are checked against the cap, the compressed size and the
+    /// bytes actually present; nothing is reserved beyond the bounded hint.
+    #[test]
+    fn archive_entries_are_read_oom_safely() {
+        let data = vec![7u8; 1000];
+        assert_eq!(read_entry_bounded(&mut &data[..], 1000, 1000, "a").unwrap(), data);
+        let e = read_entry_bounded(&mut &data[..], MAX_ARCHIVE_ENTRY_BYTES + 1, u64::MAX, "big").unwrap_err();
+        assert!(e.to_string().contains("limit"), "{e}");
+        let e = read_entry_bounded(&mut &data[..], 50_000_000, 10, "bomb").unwrap_err();
+        assert!(e.to_string().contains("compressed"), "{e}");
+        // The header lies in either direction: fewer or more bytes than declared.
+        assert!(read_entry_bounded(&mut &data[..], 2000, 2000, "short").is_err());
+        assert!(read_entry_bounded(&mut &data[..], 500, 500, "long").is_err());
+        crate::fuzz::alloc_guard::arm();
+        let _ = read_entry_bounded(&mut &data[..10], 200_000_000, 200_000_000, "liar");
+        assert!(crate::fuzz::alloc_guard::disarm() <= 8 << 20);
+    }
+
     fn make_test_zip(path: &Path) {
         let file = File::create(path).unwrap();
         let mut zip = zip::ZipWriter::new(file);
-        zip.start_file("lua/test.lua", zip::write::SimpleFileOptions::default())
-            .unwrap();
+        zip.start_file("lua/test.lua", zip::write::SimpleFileOptions::default()).unwrap();
         zip.write_all(b"return 1").unwrap();
-        zip.add_directory("lua/empty/", zip::write::SimpleFileOptions::default())
-            .unwrap();
+        zip.add_directory("lua/empty/", zip::write::SimpleFileOptions::default()).unwrap();
         zip.finish().unwrap();
     }
 

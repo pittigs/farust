@@ -64,13 +64,7 @@ pub struct UnitSpawn {
 
 impl UnitSpawn {
     pub fn new(blueprint_id: &str, x: i64, y: i64) -> Self {
-        Self {
-            blueprint_id: blueprint_id.to_string(),
-            x,
-            y,
-            hp_override: None,
-            weapon_damage_override: None,
-        }
+        Self { blueprint_id: blueprint_id.to_string(), x, y, hp_override: None, weapon_damage_override: None }
     }
 }
 
@@ -108,11 +102,7 @@ impl UnitParams {
     /// damage/range/rof never fire.
     pub fn from_summary(s: &UnitSummary) -> Self {
         let max_hp = s.health.map(quantize).unwrap_or(SCALE).max(1);
-        let speed_per_tick = s
-            .max_speed
-            .map(|v| quantize(v) / TICK_HZ as i64)
-            .unwrap_or(0)
-            .max(0);
+        let speed_per_tick = s.max_speed.map(|v| quantize(v) / TICK_HZ as i64).unwrap_or(0).max(0);
         let weapons = s
             .weapons
             .iter()
@@ -126,12 +116,7 @@ impl UnitParams {
                     })
                     .unwrap_or(-1);
                 let rof_milli = w.rate_of_fire.map(quantize).unwrap_or(0);
-                SimWeapon {
-                    damage,
-                    range_sq,
-                    cooldown: 0,
-                    reset: combat::cooldown_reset_ticks(TICK_HZ, rof_milli),
-                }
+                SimWeapon { damage, range_sq, cooldown: 0, reset: combat::cooldown_reset_ticks(TICK_HZ, rof_milli) }
             })
             .collect();
         Self {
@@ -140,11 +125,7 @@ impl UnitParams {
             weapons,
             cost_mass: s.build_cost_mass.map(quantize).unwrap_or(1).max(1),
             cost_energy: s.build_cost_energy.map(quantize).unwrap_or(1).max(1),
-            build_ticks: s
-                .build_time
-                .map(|t| t.max(1.0).round() as u64)
-                .unwrap_or(1)
-                .max(1),
+            build_ticks: s.build_time.map(|t| t.max(1.0).round() as u64).unwrap_or(1).max(1),
         }
     }
 }
@@ -338,13 +319,7 @@ impl World {
     pub fn build(&mut self, total_mass: i64, total_energy: i64, work_total: i64, build_rate: i64) -> u64 {
         let id = self.next_project;
         self.next_project += 1;
-        self.projects.push(ConstructionProject::new(
-            id,
-            total_mass,
-            total_energy,
-            work_total,
-            build_rate,
-        ));
+        self.projects.push(ConstructionProject::new(id, total_mass, total_energy, work_total, build_rate));
         id
     }
 
@@ -388,17 +363,14 @@ impl World {
         // then applies one mutation, so no borrow is held across the map.
         let ids: Vec<UnitId> = self.units.keys().copied().collect();
         for id in ids {
-            loop {
-                let (alive, pos, speed, head, ranges) = match self.units.get(&id) {
-                    Some(u) => (
-                        u.alive,
-                        u.pos,
-                        u.speed_per_tick,
-                        u.orders.front().cloned(),
-                        u.weapons.iter().map(|w| w.range_sq).collect::<Vec<_>>(),
-                    ),
-                    None => break,
-                };
+            while let Some(u) = self.units.get(&id) {
+                let (alive, pos, speed, head, ranges) = (
+                    u.alive,
+                    u.pos,
+                    u.speed_per_tick,
+                    u.orders.front().cloned(),
+                    u.weapons.iter().map(|w| w.range_sq).collect::<Vec<_>>(),
+                );
                 if !alive {
                     break;
                 }
@@ -432,9 +404,8 @@ impl World {
                             Some((tx, ty)) => {
                                 // Close to weapon range, then hold and let the
                                 // weapon step do the damage.
-                                let in_range = ranges.iter().any(|r| {
-                                    *r >= 0 && combat::dist_sq(pos.x, pos.y, tx, ty) <= *r
-                                });
+                                let in_range =
+                                    ranges.iter().any(|r| *r >= 0 && combat::dist_sq(pos.x, pos.y, tx, ty) <= *r);
                                 if in_range || speed <= 0 {
                                     break;
                                 }
@@ -530,13 +501,7 @@ impl World {
                     continue;
                 }
                 let alive = self.units.get(&target_id).is_some_and(|t| t.alive);
-                if combat::can_fire(
-                    0,
-                    alive,
-                    (g.range_sq >= 0).then_some(g.range_sq),
-                    d2,
-                    Some(g.damage),
-                ) {
+                if combat::can_fire(0, alive, (g.range_sq >= 0).then_some(g.range_sq), d2, Some(g.damage)) {
                     self.units.get_mut(&id).unwrap().weapons[wi].cooldown = g.reset;
                     self.shots_fired += 1;
                     let t = self.units.get_mut(&target_id).unwrap();
@@ -623,7 +588,7 @@ pub fn run_selftest(ticks: u64, seed: u64) -> (World, SelfTestReport) {
         speed_per_tick: 5 * SCALE / TICK_HZ as i64,
         weapons: vec![SimWeapon {
             damage: 100 * SCALE,
-            range_sq: (22 * SCALE as i64) as i128 * (22 * SCALE as i64) as i128,
+            range_sq: (22 * SCALE) as i128 * (22 * SCALE) as i128,
             cooldown: 0,
             reset: combat::cooldown_reset_ticks(TICK_HZ, SCALE),
         }],

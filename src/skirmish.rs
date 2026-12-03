@@ -12,17 +12,19 @@
 //! - Deterministic `SpatialGrid`, bounded `FlowFieldCache` group routing, and parallel
 //!   deterministic target acquisition with bit-identical `1t == Nt` state hashes.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
 use std::sync::Arc;
 
 use crate::blueprint::{self, Value};
 use crate::combat;
 use crate::economy::ConstructionProject;
-use crate::flowfield::{self, FlowFieldCache, NavDomain};
+use crate::flowfield::{self, FlowFieldCache, NavDomain, NavLayer};
+use crate::formation::{self, Formation};
+use crate::hpath::{self, NavHierarchy};
 use crate::jobs::WorkerPool;
 use crate::mods;
-use crate::pathfinding::{self, PathGrid, PathRequest};
+use crate::pathfinding::{PathGrid, PathRequest};
 use crate::roster;
 use crate::scd;
 use crate::scenario;
@@ -30,6 +32,38 @@ use crate::scmap::ScMap;
 use crate::sim::{SCALE, TICK_HZ, Vec2};
 use crate::spatial::{SPATIAL_CELL_MILLI, SpatialGrid};
 use crate::terrain::HeightField;
+
+mod abilities;
+#[cfg(test)]
+mod ability_tests;
+pub mod adjacency;
+#[cfg(test)]
+mod adjacency_tests;
+#[cfg(test)]
+mod field_tests;
+pub mod fields;
+#[cfg(test)]
+mod layer_tests;
+pub mod layers;
+#[cfg(test)]
+mod movement_tests;
+pub mod salvage;
+#[cfg(test)]
+mod salvage_tests;
+mod state_dump;
+pub use abilities::{
+    ActiveBuff, AuraSpec, BuffAffect, BuffDef, BuffMod, BuffRef, BuffStacks, MissileSpec, ShieldSpec, ShieldTiming,
+    TeleportSpec, buff_calc,
+};
+pub use adjacency::{
+    ADJ_PPM, AdjAffect, AdjLink, AdjState, AdjacencyTable, is_adjacency_pair_in, preview_adjacency_links,
+    unit_adjacency_links,
+};
+pub use layers::{EnhLayers, LayerSpec, LayerState, UnitLayers};
+pub use salvage::{DeployMode, EnhSalvage, SalvageSpec, UnitSalvage};
+#[cfg(test)]
+pub use state_dump::DebugPerturb;
+pub use state_dump::{FieldDiff, StateDump};
 
 pub type ArmyId = u8;
 pub type UnitId = u32;
@@ -56,8 +90,6 @@ pub const OVERCHARGE_DAMAGE: i64 = 12_000 * SCALE;
 pub const OVERCHARGE_SPLASH: i64 = 2_500;
 /// ACU Overcharge range.
 pub const OVERCHARGE_RANGE: i64 = 22 * SCALE;
-/// Shield downtime after collapse or energy stall (50 ticks = 5s).
-pub const SHIELD_RECHARGE_DELAY: u32 = 50;
 /// Phase 18: Forged Alliance default per-army unit cap.
 pub const DEFAULT_UNIT_CAP: u32 = 1000;
 /// Phase 18: anti-nuke interceptor cost (projectile blueprint `TIMMissileIntercerptor01`).
@@ -118,6 +150,57 @@ impl VictoryCondition {
     }
 }
 
+/// Phase 103 share condition (FA lobby option `Share`): what happens to a defeated army's
+/// units.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub enum ShareCondition {
+    /// They are destroyed with the army (the pre-Phase-103 rule).
+    #[default]
+    Destroy,
+    /// FA "Full Share": they transfer to the strongest surviving ally (most units, then the
+    /// lowest army id); destroyed when no ally is left.
+    FullShare,
+    /// FA "Share Until Death": destroyed, and every unit the army gave to allies dies too.
+    UntilDeath,
+    /// They are given to the army that defeated it (the killer of its last unit / Commander);
+    /// destroyed when that is unknown or already defeated.
+    ToKiller,
+}
+
+impl ShareCondition {
+    pub const ALL: [ShareCondition; 4] =
+        [ShareCondition::Destroy, ShareCondition::FullShare, ShareCondition::UntilDeath, ShareCondition::ToKiller];
+    pub fn code(self) -> u8 {
+        match self {
+            ShareCondition::Destroy => 0,
+            ShareCondition::FullShare => 1,
+            ShareCondition::UntilDeath => 2,
+            ShareCondition::ToKiller => 3,
+        }
+    }
+    pub fn from_code(c: u8) -> Option<Self> {
+        Self::ALL.into_iter().find(|v| v.code() == c)
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            ShareCondition::Destroy => "destroy",
+            ShareCondition::FullShare => "full-share",
+            ShareCondition::UntilDeath => "until-death",
+            ShareCondition::ToKiller => "to-killer",
+        }
+    }
+    /// Parses a CLI / lobby name (case-insensitive; FA keys `FullShare` / `ShareUntilDeath`).
+    pub fn parse(s: &str) -> Option<Self> {
+        let s = s.trim().to_ascii_lowercase().replace('_', "-");
+        match s.as_str() {
+            "fullshare" | "full" => Some(ShareCondition::FullShare),
+            "shareuntildeath" | "share-until-death" => Some(ShareCondition::UntilDeath),
+            "killer" => Some(ShareCondition::ToKiller),
+            _ => Self::ALL.into_iter().find(|v| v.label() == s),
+        }
+    }
+}
+
 /// Phase 18 game options. Stored in the replay header; `Default` reproduces the
 /// pre-Phase-18 rules exactly (assassination, FA unit cap 1000).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -125,14 +208,13 @@ pub struct GameOptions {
     pub victory: VictoryCondition,
     /// Max live units (+ started constructions) per army; `0` = unlimited.
     pub unit_cap: u32,
+    /// Phase 103: what happens to a defeated army's units.
+    pub share: ShareCondition,
 }
 
 impl Default for GameOptions {
     fn default() -> Self {
-        Self {
-            victory: VictoryCondition::Assassination,
-            unit_cap: DEFAULT_UNIT_CAP,
-        }
+        Self { victory: VictoryCondition::Assassination, unit_cap: DEFAULT_UNIT_CAP, share: ShareCondition::Destroy }
     }
 }
 
@@ -208,27 +290,32 @@ pub struct EnhancementSpec {
     pub cost_mass: i64,
     pub cost_energy: i64,
     pub build_work: i64,
-    /// Effects (0 / false = none).
-    pub new_build_rate: i64,
-    pub add_health: i64,
-    pub regen_per_tick: i64,
+    /// Engineering tech level granted (`BuildableCategoryAdds` TIER2 / TIER3).
     pub engineering_tier: u8,
-    pub new_max_radius: i64,
-    pub new_rate_of_fire_milli: i64,
-    pub damage_add: i64,
-    pub new_damage_radius: i64,
-    pub vision_radius: i64,
-    pub omni_radius: i64,
-    pub mass_per_tick: i64,
-    pub energy_per_tick: i64,
+    /// Phase 89: buffs while installed — FA enhancement keys (`NewHealth`, `NewRegenRate`,
+    /// `NewBuildRate`, `NewMaxRadius`, `NewRateOfFire`, `ZephyrDamageMod`, `NewVisionRadius`,
+    /// `ProductionPerSecond*`, ...) translated to one inline buff, plus the farust `Buffs` list.
+    pub buffs: Vec<BuffRef>,
+    /// Energy upkeep per tick of a maintained non-shield effect (stealth, cloak, jammer,
+    /// fields, or `MaintenanceActive = true`); FA's teleporter has none.
     pub upkeep_per_tick: i64,
-    pub shield_max_hp: i64,
-    pub shield_radius: i64,
-    pub shield_regen_per_tick: i64,
-    pub personal_shield: bool,
+    /// Phase 89: shield installed by this enhancement (personal or bubble, FA timing keys).
+    pub shield: Option<ShieldSpec>,
     pub radar_stealth: bool,
     pub cloak: bool,
     pub jammer_radius: i64,
+    /// Phase 89: stealth / cloak field around the unit (`RadarStealthFieldRadius` /
+    /// `CloakFieldRadius`), milli.
+    pub stealth_field_radius: i64,
+    pub cloak_field_radius: i64,
+    /// Phase 89: grants `RULEUCC_Teleport` (FA `Teleporter`, or `CommandCaps`).
+    pub teleport: bool,
+    /// Phase 89: periodic area buffs (FA Restoration Field, farust `Aura` / `Auras`).
+    pub auras: Vec<AuraSpec>,
+    /// Phase 124: root reach / biomass / spore cloud / build range granted.
+    pub layer: EnhLayers,
+    /// Phase 125: salvage hold capacity / reclaim rate granted.
+    pub salv: EnhSalvage,
 }
 
 impl EnhancementSpec {
@@ -281,6 +368,44 @@ pub struct UnitTypeExt {
     pub untargetable: bool,
     /// Phase 33: satellite an orbital launch centre keeps in orbit (resolved by the catalog).
     pub satellite: Option<String>,
+    /// Phase 89: blueprint categories (upper-case), for aura filters.
+    pub categories: Vec<String>,
+    /// Phase 89: `Defense.RegenRate` (milli-health per second).
+    pub regen_per_sec: i64,
+    /// Phase 89: blueprint shield timing (`Defense.Shield`).
+    pub shield_timing: ShieldTiming,
+    /// Phase 89: teleport costs (`Economy.Teleport*Mod`) and whether the blueprint itself
+    /// allows it (`General.CommandCaps.RULEUCC_Teleport`).
+    pub teleport: TeleportSpec,
+    pub teleport_cap: bool,
+    /// Phase 89: auras of the unit itself (farust `Aura` / `Auras`).
+    pub auras: Vec<AuraSpec>,
+    /// Phase 89: weapons switched on by an installed enhancement, `(enhancement, weapon)`:
+    /// `EnabledByEnhancement`, or a `ManualFire` weapon labelled like an enhancement (FA's
+    /// Seraphim `Missile`, enabled from the unit script).
+    pub enh_weapons: Vec<(String, WeaponType)>,
+    /// Phase 89: enhancement-enabled manual-fire missile launchers, `(enhancement, launcher)`;
+    /// they fire on `Command::LaunchMissile` only.
+    pub enh_missiles: Vec<(String, MissileSpec)>,
+    /// Phase 89: `(weapon label, projectile blueprint path)` of launchers whose missile cost
+    /// is read from the projectile's `Economy` when the catalog loads.
+    pub missile_projectiles: Vec<(String, String)>,
+    /// Phase 124: faction-layer data (`FactionLayers`, `Mutation`).
+    pub layer: LayerSpec,
+    /// Phase 125: salvage economy, deployable, hardpoint and scrapyard specs.
+    pub salv: SalvageSpec,
+    /// Phase 124: content-package art unit (`Display.ContentUnit`), e.g. `bloom_thornback`.
+    pub content_art: Option<String>,
+    /// Phase 124: rollover help of content units (blueprint `Help`, localized as `<id>_help`).
+    pub help: Option<String>,
+    /// FA `Adjacency` buff-set name from the unit blueprint (e.g. `T1PowerGeneratorAdjacencyBuffs`).
+    pub adjacency: Option<String>,
+    /// True when `Economy.BuildableCategory` is non-empty (FA `EnergyBuildBuffCheck`/`MassBuildBuffCheck`).
+    pub has_buildable_category: bool,
+    /// Non-shield structure energy upkeep per tick (`Economy.MaintenanceConsumptionPerSecondEnergy`).
+    pub maint_energy_per_tick: i64,
+    /// Structure mass upkeep per tick (`Economy.MaintenanceConsumptionPerSecondMass`).
+    pub maint_mass_per_tick: i64,
 }
 
 /// Phase 30: air staging platform data (`Transport.DockingSlots`, `AI.Refueling*`,
@@ -308,10 +433,11 @@ pub struct EnhancementState {
     pub build_rate: i64,
     /// Engineering tech level granted (0/1 = T1).
     pub engineering_tier: u8,
+    /// Health regenerated per tick (blueprint `Defense.RegenRate` plus buffs).
     pub regen_per_tick: i64,
     pub mass_per_tick: i64,
     pub energy_per_tick: i64,
-    /// Non-shield maintenance (stealth, cloak, jammer, teleporter) per tick.
+    /// Non-shield maintenance (stealth, cloak, jammer, fields) per tick.
     pub upkeep_per_tick: i64,
     pub radar_stealth: bool,
     pub cloak: bool,
@@ -320,6 +446,16 @@ pub struct EnhancementState {
     pub health_bonus: i64,
     /// Upkeep could not be paid this tick: intel effects are offline.
     pub stalled: bool,
+    /// Phase 89: fields, teleport, missile launcher and auras from installed enhancements.
+    pub stealth_field_radius: i64,
+    pub cloak_field_radius: i64,
+    pub teleport: bool,
+    pub missile: Option<MissileSpec>,
+    pub auras: Vec<AuraSpec>,
+    /// Phase 124: layer values of the installed enhancements.
+    pub layer: EnhLayers,
+    /// Phase 125: salvage values of the installed enhancements.
+    pub salv: EnhSalvage,
 }
 
 /// Strips a `<LOC key>` prefix from a blueprint display string.
@@ -331,15 +467,16 @@ fn strip_loc(s: &str) -> String {
 }
 
 /// Weapons skipped during standard weapon extraction (Overcharge/missiles/death use explicit paths).
-const EXCLUDED_WEAPONS: &[&str] = &[
-    "OverCharge",
-    "AutoOverCharge",
-    "DeathWeapon",
-    "DeathImpact",
-    "ChronoDampener",
-    "MLG",
-    "AntiTorpedo",
-];
+const EXCLUDED_WEAPONS: &[&str] =
+    &["OverCharge", "AutoOverCharge", "DeathWeapon", "DeathImpact", "ChronoDampener", "MLG", "AntiTorpedo"];
+
+/// Weapons that FA only switches on once an ACU/SCU enhancement is installed
+/// (`EnabledByEnhancement`, e.g. Cybran `Torpedo` / `NMissile` / `MLG`, UEF `TacMissile`).
+/// They are not auto weapons of the type; Phase 89 lists them in `UnitTypeExt::enh_weapons`
+/// / `enh_missiles` and switches them on with the enhancement.
+fn weapon_enhancement_gated(w: &Value) -> bool {
+    w.get_str("EnabledByEnhancement").is_some_and(|e| !e.is_empty())
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Role {
@@ -370,6 +507,9 @@ pub enum Role {
     EngStation,
     /// Phase 33: orbital launch centre (Novax) — keeps its satellite in orbit.
     Orbital,
+    /// Phase 124: network node — a cheap structure whose job is to extend a faction layer
+    /// (the Verdant Bloom Root Node; blueprint category `NETWORKNODE`).
+    NetworkNode,
 }
 
 impl Role {
@@ -394,6 +534,7 @@ impl Role {
                 | Role::AirStaging
                 | Role::EngStation
                 | Role::Orbital
+                | Role::NetworkNode
         )
     }
     pub fn is_factory(self) -> bool {
@@ -426,6 +567,7 @@ impl Role {
             Role::AirStaging => 19,
             Role::EngStation => 20,
             Role::Orbital => 21,
+            Role::NetworkNode => 22,
         }
     }
 }
@@ -435,6 +577,117 @@ pub enum IntelVisibility {
     Visible,
     RadarBlip,
     Hidden,
+}
+
+/// Phase 97: one FA fire cycle on 0.1 s ticks — `racks` racks fired `rack_interval` ticks
+/// apart (one rack when `RackFireTogether`), each firing `events` muzzle events
+/// `event_delay` ticks apart, `event_shots` projectiles per event. The whole cycle lasts
+/// the weapon's `reset` ticks (FAF unit-view cycle rule, see `balance_parity`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Burst {
+    pub racks: u16,
+    pub events: u16,
+    pub event_shots: u16,
+    pub event_delay: u16,
+    pub rack_interval: u16,
+}
+
+impl Burst {
+    /// One projectile per cycle.
+    pub const SINGLE: Burst = Burst { racks: 1, events: 1, event_shots: 1, event_delay: 0, rack_interval: 0 };
+
+    /// Fire events per cycle.
+    pub fn total_events(&self) -> u32 {
+        u32::from(self.racks.max(1)) * u32::from(self.events.max(1))
+    }
+
+    /// Projectiles per cycle (damage per cycle = `damage × shots()`).
+    pub fn shots(&self) -> i64 {
+        i64::from(self.total_events()) * i64::from(self.event_shots.max(1))
+    }
+
+    /// Tick offset of fire event `e` from the start of the cycle.
+    pub fn offset(&self, e: u32) -> u32 {
+        let ev = u32::from(self.events.max(1));
+        (e / ev) * u32::from(self.rack_interval) + (e % ev) * u32::from(self.event_delay)
+    }
+
+    /// Offset of the last event of the cycle.
+    pub fn last_offset(&self) -> u32 {
+        self.offset(self.total_events() - 1)
+    }
+
+    /// The FA fire cycle of a blueprint weapon: `(burst, cycle ticks)` for `rof` shots / s.
+    pub fn from_blueprint(t: &Value, rof: f64) -> (Self, u32) {
+        let iround = |x: f64| (x + 0.5).floor() as i64;
+        let ticks = |k: &str| {
+            let v = t.get_f64(k).unwrap_or(0.0);
+            if v > 0.0 { iround(v * TICK_HZ as f64).max(1) as u32 } else { 0 }
+        };
+        let fc = iround(TICK_HZ as f64 / rof).max(1) as u32;
+        let ct = ticks("RackSalvoChargeTime");
+        let rt = ticks("RackSalvoReloadTime");
+        let msd_raw = t.get_f64("MuzzleSalvoDelay").unwrap_or(0.0);
+        let md = ticks("MuzzleSalvoDelay") + ticks("MuzzleChargeDelay");
+        let together = t.get_bool("RackFireTogether").unwrap_or(false);
+        let salvo = t.get_f64("MuzzleSalvoSize").unwrap_or(1.0).max(1.0).round() as u32;
+        let mut racks: Vec<u32> = t
+            .get("RackBones")
+            .map(Value::table_list)
+            .unwrap_or_default()
+            .iter()
+            .map(|r| {
+                if msd_raw == 0.0 {
+                    (r.get("MuzzleBones").map(|m| m.string_list().len()).unwrap_or(1) as u32).max(1)
+                } else {
+                    salvo
+                }
+            })
+            .collect();
+        if racks.is_empty() {
+            racks.push(if msd_raw == 0.0 { 1 } else { salvo });
+        }
+        let n = racks.len() as u32;
+        let (mut cycle, mut sub, mut rack_step) = (0u32, 0u32, 0u32);
+        for (i, &mc) in racks.iter().enumerate() {
+            sub += mc * md;
+            if !together && i + 1 != racks.len() {
+                let step = if fc <= sub + ct { sub + ct + 1 } else { fc };
+                rack_step = rack_step.max(step);
+                cycle += step;
+                sub = 0;
+            }
+        }
+        cycle += if fc <= sub + ct + rt { sub + ct + rt + 1 } else { fc };
+        let mc = racks.iter().copied().max().unwrap_or(1);
+        let total: u32 = racks.iter().sum();
+        let clamp = |v: u32| v.min(u32::from(u16::MAX)) as u16;
+        let burst = if together || n == 1 {
+            // All racks fire their k-th muzzle together.
+            if md == 0 {
+                Burst { racks: 1, events: 1, event_shots: clamp(total), event_delay: 0, rack_interval: 0 }
+            } else {
+                Burst { racks: 1, events: clamp(mc), event_shots: clamp(n), event_delay: clamp(md), rack_interval: 0 }
+            }
+        } else if md == 0 {
+            Burst {
+                racks: clamp(n),
+                events: 1,
+                event_shots: clamp(mc),
+                event_delay: 0,
+                rack_interval: clamp(rack_step),
+            }
+        } else {
+            Burst {
+                racks: clamp(n),
+                events: clamp(mc),
+                event_shots: 1,
+                event_delay: clamp(md),
+                rack_interval: clamp(rack_step),
+            }
+        };
+        (burst, cycle.max(burst.last_offset() + 1))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -463,19 +716,41 @@ pub struct WeaponType {
     pub kamikaze: bool,
     /// Phase 33: weapon `Buffs` STUN applied on impact (ticks, radius).
     pub stun: Option<(u32, i64)>,
+    /// Phase 59: forward firing cone half-angle (mrad) for winged aircraft weapons; 0 = 360°.
+    pub forward_arc_mrad: i64,
+    /// Phase 89: blueprint `RateOfFire` (milli shots/s), for rate-of-fire buffs.
+    pub rof_milli: i64,
+    /// Phase 89: only fires at naval units (target layers without `Land` / `Air`, e.g. the
+    /// Cybran ACU torpedo). Set on enhancement weapons only (see Phase 89 leftovers).
+    pub naval_only: bool,
+    /// Phase 97: only fires at submarines (`SUBMERSIBLE` naval units; depth charges).
+    pub sub_only: bool,
+    /// Phase 97: FA fire cycle (salvos, racks); `damage` is per projectile.
+    pub burst: Burst,
+    /// FA `EnergyRequired` (milli-energy per shot; 0 = no energy charge).
+    pub energy_required: i64,
+    /// FA `EnergyDrainPerSecond` (milli-energy per tick).
+    pub energy_drain_per_tick: i64,
+    /// The weapon charges before its first salvo (FA default; `EnergyChargeForFirstShot = false`
+    /// clears it).
+    pub energy_charge_first: bool,
 }
 
 /// Phase 33: the first `BuffType = 'STUN'` entry of a weapon's `Buffs` list that applies
 /// on impact, as (ticks, radius milli).
 fn weapon_stun(w: &Value) -> Option<(u32, i64)> {
-    w.get("Buffs")?.table_list().into_iter().find_map(|b| {
-        let on_impact = b.get("Add").and_then(|a| a.get_bool("OnImpact")).unwrap_or(true);
-        (b.get_str("BuffType") == Some("STUN") && on_impact).then(|| {
-            let ticks = (b.get_f64("Duration").unwrap_or(0.0).max(0.0) * TICK_HZ as f64).round() as u32;
-            let radius = (b.get_f64("Radius").unwrap_or(0.0).max(0.0) * SCALE as f64).round() as i64;
-            (ticks, radius)
+    w.get("Buffs")?
+        .table_list()
+        .into_iter()
+        .find_map(|b| {
+            let on_impact = b.get("Add").and_then(|a| a.get_bool("OnImpact")).unwrap_or(true);
+            (b.get_str("BuffType") == Some("STUN") && on_impact).then(|| {
+                let ticks = (b.get_f64("Duration").unwrap_or(0.0).max(0.0) * TICK_HZ as f64).round() as u32;
+                let radius = (b.get_f64("Radius").unwrap_or(0.0).max(0.0) * SCALE as f64).round() as i64;
+                (ticks, radius)
+            })
         })
-    }).filter(|s| s.0 > 0)
+        .filter(|s| s.0 > 0)
 }
 
 /// Phase 33: a death effect to resolve after cleanup: (army, position, death damage, death
@@ -496,11 +771,653 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 /// 5 = Phase 32 mobile factories, mobile staging & hatching eggs; 6 = Phase 33 Novax
 /// satellite, EMP stun, death explosions & kamikaze weapons; 7 = Phase 34 prop reclaim;
 /// 8 = Phase 35 fire states, ground fire, guard & build pause; 9 = Phase 36 ferries;
-/// 10 = Phase 53 pings as sim commands (allied AIs react).
-pub const RULES_VERSION: u32 = 10;
+/// 10 = Phase 53 pings as sim commands (allied AIs react);
+/// 11 = Phase 59 air speeds, blueprint acceleration/turn rates & aircraft flight model;
+/// 12 = Phase 60 rectangular structure boxes & grid snapping;
+/// 13 = Phase 70 lend units to allies (`Command::GiveUnits`) and up to 16 armies (co-op);
+/// 14 = Phase 71 campaign AI base managers (rebuild, factory waves, base defence, base economy).
+/// 15 = `ManualFire` / `EnabledByEnhancement` weapons never auto-fire (Seraphim ACU/SCU
+///      Laanse missile, Cybran ACU torpedo, Cybran SCU nanite missile).
+/// 16 = Phase 89 data-driven abilities: buffs (FA `BuffCalculate`) from enhancements and
+///      auras, blueprint `Defense.RegenRate`, enhancement weapons and missile launchers,
+///      teleport (`Command::Teleport`), enhancement stealth / cloak fields, FA shield timing
+///      (recharge / drain recharge / regen start, full refill, no overkill pass-through) and
+///      no continuous teleporter upkeep.
+/// 17 = Phase 97 balance parity: FA fire cycles on 0.1 s ticks (muzzle salvos, racks,
+///      charge / reload, beam and DoT pulses), weapons fire every `reset` ticks (was
+///      `reset + 1`), torpedoes / depth charges only hit naval / submarine targets,
+///      `TargetRestrict*` AIR honoured, `Defense` / `Death` weapons never fire at units.
+/// 18 = Phase 98 pathing & formations II: hierarchical A* (clusters / regions / portals) with
+///      unreachable goals snapped to the nearest reachable cell, FA-style formations for group
+///      moves (speed matching, role-ordered rotated slots, trail-following, attack-move pause),
+///      hover units path over the water surface, separation never pushes into blocked cells
+///      and lets idle units yield / head-on movers sidestep, factory roll-offs spread around
+///      the rally point.
+/// 19 = Phase 103 game modes: data-driven mode rules stepped after the mission (king of the
+///      hill scoring, survival waves; scripted wave armies skip the supremacy / annihilation
+///      check) and share conditions on defeat (full share, share until death, to the killer).
+///      Default options without a mode simulate exactly as rules 18.
+/// 20 = Phase 101 campaign polish: co-op scaling of enemy script spawns and base-manager
+///      waves / income by difficulty, base managers garrison scripted units they do not build,
+///      `order` may name a commander by type (old co-op campaign replays would diverge).
+/// 21 = Phase 101b campaign retune: an attack-moving / patrolling unit whose direct line of
+///      fire to the target it acquired is soaked by the terrain keeps closing in instead of
+///      stopping in range (flat maps and lobbed weapons simulate exactly as rules 20).
+/// 22 = Phase 99 map script compatibility subset: custom maps with a non-trivial `_script.lua`
+///      run through a sandboxed deterministic Lua 5.0 interpreter stepped after the game mode
+///      (alliances, build restrictions, dynamic resources, script spawns/hooks). Unscripted
+///      stock maps and built-in missions simulate identically to rules 21.
+/// 23 = Phase 124 faction sim layers (Verdant Bloom): root network gating construction and
+///      severing structures, biomass regeneration / enemy slow, mutation (`Command::Mutate`)
+///      and spore clouds. Games without layered factions or units simulate as rules 22.
+/// 24 = Phase 125 salvage economy & deployables (Rustborn Salvage Fleets): mobile crawler
+///      anchoring, deployable turrets/power/radar (`Command::Deploy`), modular hardpoints
+///      (`Command::SwapHardpoint`), on-the-spot scrapping (`Command::ScrapUnit`), salvage
+///      holds/haulers/refineries and moving scrapyard rebuilding. Games without salvage
+///      factions or units simulate as rules 23.
+/// 25 = Phase 126 control-field sim layer (The Lattice): node control fields, out-of-field
+///      drone stop / decay, supply capacity, residual failover, Phase Gates
+///      (`Command::GateTransit`), Lattice Wells, Conduit network tether (`Command::TetherNode`).
+///      FA-only, Bloom-only and Rustborn-only games simulate identically to rules 24.
+/// 26 = FA structure adjacency parity: buff sets / values from the install's
+///      `lua/sim/AdjacencyBuffs.lua` (build cost, upkeep, production, weapon energy, rate of
+///      fire) on real edge contact, FA structure maintenance upkeep
+///      (`MaintenanceConsumptionPerSecond*`, unpowered intel / fabricators shut off) and
+///      `EnergyRequired` weapon charging. Changes every game.
+pub const RULES_VERSION: u32 = 26;
+
+/// Phase 99: a unit death captured during `step_cleanup` for active map scripts.
+#[derive(Debug, Clone)]
+pub struct ScriptUnitDeath {
+    pub id: UnitId,
+    pub army: ArmyId,
+    pub type_id: String,
+    pub is_commander: bool,
+    pub killer_unit: Option<UnitId>,
+}
+
+/// Phase 99: pairwise diplomatic relation stored in `Skirmish::alliances`.
+pub const ALLIANCE_DEFAULT: u8 = 0;
+pub const ALLIANCE_ALLY: u8 = 1;
+pub const ALLIANCE_ENEMY: u8 = 2;
+pub const ALLIANCE_NEUTRAL: u8 = 3;
+
+#[inline]
+fn is_enemy_with_matrix(
+    alliances: Option<&[[u8; MAX_ARMIES]; MAX_ARMIES]>,
+    a_army: ArmyId,
+    a_team: u8,
+    b_army: ArmyId,
+    b_team: u8,
+) -> bool {
+    if a_army == b_army {
+        return false;
+    }
+    if let Some(mat) = alliances
+        && (a_army as usize) < MAX_ARMIES
+        && (b_army as usize) < MAX_ARMIES
+    {
+        match mat[a_army as usize][b_army as usize] {
+            ALLIANCE_ENEMY => return true,
+            ALLIANCE_ALLY | ALLIANCE_NEUTRAL => return false,
+            _ => {}
+        }
+    }
+    a_team != b_team
+}
+
+/// Phase 70: most armies in one world (8 map armies plus co-op partners in campaign
+/// operations that already declare 8 armies).
+pub const MAX_ARMIES: usize = 16;
+
+/// Phase 60: axis-aligned rectangular structure box in milli-units (`[x0, x1] × [z0, z1]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RectBox {
+    pub x0: i64,
+    pub z0: i64,
+    pub x1: i64,
+    pub z1: i64,
+}
+
+impl RectBox {
+    pub const fn from_center(x: i64, z: i64, half: (i64, i64)) -> Self {
+        Self { x0: x - half.0, z0: z - half.1, x1: x + half.0, z1: z + half.1 }
+    }
+
+    /// True iff the two boxes have positive-area intersection (strictly overlapping).
+    /// Boxes that merely touch along an edge or corner return `false`.
+    pub const fn overlaps(&self, other: &Self) -> bool {
+        self.x0 < other.x1 && self.x1 > other.x0 && self.z0 < other.z1 && self.z1 > other.z0
+    }
+
+    /// True iff the two boxes share a positive-length edge without overlapping.
+    pub const fn touches_edge(&self, other: &Self) -> bool {
+        let touch_x = (self.x1 == other.x0 || self.x0 == other.x1) && self.z0 < other.z1 && self.z1 > other.z0;
+        let touch_z = (self.z1 == other.z0 || self.z0 == other.z1) && self.x0 < other.x1 && self.x1 > other.x0;
+        touch_x || touch_z
+    }
+
+    /// True if `(x, z)` lies inside or on the boundary of this box.
+    pub const fn contains_point(&self, x: i64, z: i64) -> bool {
+        x >= self.x0 && x <= self.x1 && z >= self.z0 && z <= self.z1
+    }
+
+    /// True if the closed line segment from `a` to `b` intersects this box (UI helper).
+    pub fn intersects_segment(&self, a: (i64, i64), b: (i64, i64)) -> bool {
+        if self.contains_point(a.0, a.1) || self.contains_point(b.0, b.1) {
+            return true;
+        }
+        let dx = (b.0 - a.0) as f64;
+        let dz = (b.1 - a.1) as f64;
+        let mut tmin = 0.0f64;
+        let mut tmax = 1.0f64;
+        let clip = |p: f64, q: f64, tmin: &mut f64, tmax: &mut f64| -> bool {
+            if p == 0.0 {
+                return q >= 0.0;
+            }
+            let r = q / p;
+            if p < 0.0 {
+                if r > *tmax {
+                    return false;
+                }
+                if r > *tmin {
+                    *tmin = r;
+                }
+            } else {
+                if r < *tmin {
+                    return false;
+                }
+                if r < *tmax {
+                    *tmax = r;
+                }
+            }
+            true
+        };
+        clip(-dx, (a.0 - self.x0) as f64, &mut tmin, &mut tmax)
+            && clip(dx, (self.x1 - a.0) as f64, &mut tmin, &mut tmax)
+            && clip(-dz, (a.1 - self.z0) as f64, &mut tmin, &mut tmax)
+            && clip(dz, (self.z1 - a.1) as f64, &mut tmin, &mut tmax)
+            && tmin <= tmax
+    }
+}
+
+/// Phase 60: per-cell build-site availability grid for one candidate structure placement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SiteCellGrid {
+    pub rect: RectBox,
+    pub nx: u32,
+    pub nz: u32,
+    /// Row-major `iz * nx + ix`: `true` = cell is free (green), `false` = blocked (red).
+    pub cells: Vec<bool>,
+}
+
+impl SiteCellGrid {
+    pub fn cell_free(&self, ix: u32, iz: u32) -> bool {
+        self.cells.get((iz as usize) * (self.nx as usize) + ix as usize).copied().unwrap_or(false)
+    }
+
+    pub fn all_free(&self) -> bool {
+        !self.cells.is_empty() && self.cells.iter().all(|&ok| ok)
+    }
+}
+
+/// Phase 60: snaps one coordinate (milli-units) to FA's 1 m build grid:
+/// odd cell counts snap to cell centres (`k * SCALE + SCALE / 2`), even cell counts to
+/// cell corners (`k * SCALE`).
+pub fn snap_grid_axis(coord: i64, cells: u32) -> i64 {
+    if cells & 1 == 1 {
+        coord.div_euclid(SCALE) * SCALE + SCALE / 2
+    } else {
+        (coord + SCALE / 2).div_euclid(SCALE) * SCALE
+    }
+}
+
+/// Phase 60: flush, mutually non-overlapping candidate centers of size `2 * build_half`
+/// ringing all four edges of `anchor` in clockwise order (North, East, South, West).
+/// When the placed building is wider than the anchor edge (e.g. an 8×8 T3 pgen around a
+/// 6×6 T3 mass fabricator), slots align in FA's pinwheel arrangement so corners never clash.
+pub fn ring_slots_around_box(anchor: RectBox, build_half: (i64, i64)) -> Vec<(i64, i64)> {
+    let bhx = build_half.0.max(SCALE / 2);
+    let bhz = build_half.1.max(SCALE / 2);
+    let bw = 2 * bhx;
+    let bh = 2 * bhz;
+    let ax = (anchor.x1 - anchor.x0).max(SCALE);
+    let az = (anchor.z1 - anchor.z0).max(SCALE);
+    let mut raw: Vec<(i64, i64)> = Vec::new();
+
+    // North edge (building's south edge touches anchor.z0)
+    let nz = anchor.z0 - bhz;
+    if bw <= ax {
+        let count = (ax / bw).max(1);
+        let pad = ((ax - count * bw) / SCALE / 2) * SCALE;
+        for i in 0..count {
+            raw.push((anchor.x0 + pad + i * bw + bhx, nz));
+        }
+    } else {
+        raw.push((anchor.x1 - bhx, nz));
+    }
+
+    // East edge (building's west edge touches anchor.x1)
+    let ex = anchor.x1 + bhx;
+    if bh <= az {
+        let count = (az / bh).max(1);
+        let pad = ((az - count * bh) / SCALE / 2) * SCALE;
+        for i in 0..count {
+            raw.push((ex, anchor.z0 + pad + i * bh + bhz));
+        }
+    } else {
+        raw.push((ex, anchor.z1 - bhz));
+    }
+
+    // South edge (building's north edge touches anchor.z1), right-to-left (clockwise)
+    let sz = anchor.z1 + bhz;
+    if bw <= ax {
+        let count = (ax / bw).max(1);
+        let pad = ((ax - count * bw) / SCALE / 2) * SCALE;
+        for i in (0..count).rev() {
+            raw.push((anchor.x0 + pad + i * bw + bhx, sz));
+        }
+    } else {
+        raw.push((anchor.x0 + bhx, sz));
+    }
+
+    // West edge (building's east edge touches anchor.x0), bottom-to-top (clockwise)
+    let wx = anchor.x0 - bhx;
+    if bh <= az {
+        let count = (az / bh).max(1);
+        let pad = ((az - count * bh) / SCALE / 2) * SCALE;
+        for i in (0..count).rev() {
+            raw.push((wx, anchor.z0 + pad + i * bh + bhz));
+        }
+    } else {
+        raw.push((wx, anchor.z0 + bhz));
+    }
+
+    let mut out: Vec<(i64, i64)> = Vec::with_capacity(raw.len());
+    let mut boxes: Vec<RectBox> = Vec::with_capacity(raw.len());
+    for (cx, cz) in raw {
+        let b = RectBox::from_center(cx, cz, (bhx, bhz));
+        if !boxes.iter().any(|prev| prev.overlaps(&b)) {
+            boxes.push(b);
+            out.push((cx, cz));
+        }
+    }
+    out
+}
 
 /// Phase 29: milliradians per degree, scaled by 1000 (17.453 mrad / deg).
 const MRAD_PER_DEG_MILLI: i64 = 17_453;
+
+/// Phase 59: high-level motion class from blueprint `Physics.MotionType` + transport/air data,
+/// used by the flight model and `farust roster --speeds`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub enum MotionKind {
+    #[default]
+    None,
+    Land,
+    Hover,
+    Amphibious,
+    Naval,
+    Air,
+    Transport,
+}
+
+impl MotionKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            MotionKind::None => "static",
+            MotionKind::Land => "land",
+            MotionKind::Hover => "hover",
+            MotionKind::Amphibious => "amphibious",
+            MotionKind::Naval => "naval",
+            MotionKind::Air => "air",
+            MotionKind::Transport => "transport",
+        }
+    }
+}
+
+/// Phase 59: quantized blueprint movement & flight dynamics (integer-only, derived once at load).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct MotionSpec {
+    /// Speed gain per tick (milli-units/tick per tick, i.e. `MaxAcceleration * SCALE / TICK_HZ^2`).
+    pub accel_per_tick: i64,
+    /// Braking deceleration per tick (same units as `accel_per_tick`).
+    pub brake_per_tick: i64,
+    /// Cruise turn rate (milliradians per tick).
+    pub turn_rate_mrad: i64,
+    /// Combat turn rate (milliradians per tick) for winged aircraft (`Air.CombatTurnSpeed`).
+    pub combat_turn_mrad: i64,
+    /// Minimum cruise airspeed per tick (milli-units/tick, `Air.MinAirspeed`); 0 = hover-capable.
+    pub min_speed_per_tick: i64,
+    /// Aircraft bank scaling (`Air.BankFactor * 1000`, milli).
+    pub bank_factor_milli: i64,
+    /// Fixed-wing aircraft (`Air.Winged == true`): flies passes & circles instead of hovering.
+    pub winged: bool,
+    /// Gunship / circling VTOL aircraft: strafe-circles targets at weapon range.
+    pub circling_air: bool,
+    /// Distance past target to extend after an attack pass (`Air.BreakOffDistance`, milli).
+    pub break_off_dist: i64,
+    /// Proximity to target that triggers a break-off pass (`Air.BreakOffTrigger`, milli).
+    pub break_off_trigger: i64,
+    /// Winged bomber (`BOMBER` or long surface pass): makes extended bombing runs.
+    pub bomber: bool,
+    /// Blueprint locomotion classification for speed auditing.
+    pub motion_kind: MotionKind,
+}
+
+impl MotionSpec {
+    /// Sensible quantized defaults for synthetic units (used by tests without raw blueprints).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn default_for(domain: NavDomain, speed_per_tick: i64, winged: bool) -> Self {
+        if speed_per_tick <= 0 {
+            return Self::default();
+        }
+        let accel = (speed_per_tick / TICK_HZ as i64).max(1);
+        if domain == NavDomain::Air {
+            let min_v = if winged { (speed_per_tick * 2 / 3).max(1) } else { 0 };
+            let turn = if winged { 150 } else { 180 };
+            Self {
+                accel_per_tick: accel,
+                brake_per_tick: accel,
+                turn_rate_mrad: turn,
+                combat_turn_mrad: turn,
+                min_speed_per_tick: min_v,
+                bank_factor_milli: if winged { 2_000 } else { 100 },
+                winged,
+                circling_air: false,
+                break_off_dist: if winged { 10 * SCALE } else { 0 },
+                break_off_trigger: if winged { 15 * SCALE } else { 0 },
+                bomber: false,
+                motion_kind: MotionKind::Air,
+            }
+        } else {
+            let turn = match domain {
+                NavDomain::Naval => 87, // ~50 deg/s
+                _ => 157,               // ~90 deg/s
+            };
+            let motion_kind = match domain {
+                NavDomain::Naval => MotionKind::Naval,
+                NavDomain::Amphibious => MotionKind::Amphibious,
+                _ => MotionKind::Land,
+            };
+            Self {
+                accel_per_tick: accel,
+                brake_per_tick: accel,
+                turn_rate_mrad: turn,
+                combat_turn_mrad: turn,
+                min_speed_per_tick: 0,
+                bank_factor_milli: 0,
+                winged: false,
+                circling_air: false,
+                break_off_dist: 0,
+                break_off_trigger: 0,
+                bomber: false,
+                motion_kind,
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn from_blueprint(
+        role: Role,
+        domain: NavDomain,
+        motion: &str,
+        is_static: bool,
+        speed_per_tick: i64,
+        root: &Value,
+        cats: &[String],
+        weapons: &[WeaponType],
+        is_transport: bool,
+    ) -> Self {
+        if is_static || speed_per_tick <= 0 {
+            return Self { motion_kind: MotionKind::None, ..Self::default() };
+        }
+        let q = |v: f64| (v * SCALE as f64).round() as i64;
+        let per_tick = |v: f64| q(v) / TICK_HZ as i64;
+        let accel_q = |v: f64| (v * SCALE as f64 / (TICK_HZ * TICK_HZ) as f64).round() as i64;
+        let deg_to_mrad_tick =
+            |deg: f64| (((deg * MRAD_PER_DEG_MILLI as f64) / 1000.0).round() as i64 / TICK_HZ as i64).max(1);
+        let rad_to_mrad_tick = |rad: f64| ((rad * 1000.0 / TICK_HZ as f64).round() as i64).max(1);
+        let has_cat = |c: &str| cats.iter().any(|x| x.eq_ignore_ascii_case(c));
+        let phys = root.get("Physics");
+        let air = root.get("Air");
+
+        if domain == NavDomain::Air {
+            let winged = air.and_then(|a| a.get_bool("Winged")).unwrap_or(false);
+            let max_v_f = air
+                .and_then(|a| a.get_f64("MaxAirspeed"))
+                .or_else(|| phys.and_then(|p| p.get_f64("MaxSpeed")))
+                .unwrap_or(speed_per_tick as f64 * TICK_HZ as f64 / SCALE as f64)
+                .max(0.1);
+            let k_move = air.and_then(|a| a.get_f64("KMove")).filter(|&v| v > 0.0).unwrap_or(1.0);
+            let raw_accel =
+                phys.and_then(|p| p.get_f64("MaxAcceleration")).filter(|&v| v > 0.0).unwrap_or(max_v_f * k_move);
+            let accel_per_tick = accel_q(raw_accel).clamp(1, speed_per_tick);
+            let brake_per_tick = phys
+                .and_then(|p| p.get_f64("MaxBrake"))
+                .filter(|&v| v > 0.0)
+                .map(accel_q)
+                .unwrap_or(accel_per_tick)
+                .clamp(1, speed_per_tick);
+            let turn_rate_mrad = if let Some(ts) = air.and_then(|a| a.get_f64("TurnSpeed")).filter(|&v| v > 0.0) {
+                rad_to_mrad_tick(ts)
+            } else if let Some(tr) = phys.and_then(|p| p.get_f64("TurnRate")).filter(|&v| v > 0.0) {
+                deg_to_mrad_tick(tr)
+            } else {
+                let kt = air.and_then(|a| a.get_f64("KTurn")).filter(|&v| v > 0.0).unwrap_or(1.0);
+                rad_to_mrad_tick((kt * 2.0).clamp(1.0, 4.0))
+            };
+            let combat_turn_mrad = air
+                .and_then(|a| a.get_f64("CombatTurnSpeed"))
+                .filter(|&v| v > 0.0)
+                .map(rad_to_mrad_tick)
+                .unwrap_or(turn_rate_mrad);
+            let raw_min = air.and_then(|a| a.get_f64("MinAirspeed")).filter(|&v| v > 0.0).map(per_tick).unwrap_or(0);
+            let min_speed_per_tick = if winged {
+                let m = if raw_min > 0 { raw_min } else { speed_per_tick * 2 / 3 };
+                m.clamp(1, speed_per_tick)
+            } else {
+                raw_min.clamp(0, speed_per_tick)
+            };
+            let bank_factor_milli = air
+                .and_then(|a| a.get_f64("BankFactor"))
+                .map(|b| q(b.abs()))
+                .unwrap_or(if winged { 2_000 } else { 100 });
+            let break_off_dist = air.and_then(|a| a.get_f64("BreakOffDistance")).map(|d| q(d.max(0.0))).unwrap_or(0);
+            let break_off_trigger = air
+                .and_then(|a| a.get_f64("BreakOffTrigger"))
+                .map(|d| q(d.max(0.0)))
+                .unwrap_or(if break_off_dist > 0 { 15 * SCALE } else { 0 });
+            let hover_over_attack = air.and_then(|a| a.get_bool("HoverOverAttack")).unwrap_or(false);
+            let has_surface_weapon = weapons.iter().any(|w| w.anti_surface);
+            let has_bomb_weapon = root.get("Weapon").map(Value::table_list).unwrap_or_default().iter().any(|w| {
+                w.get_bool("NeedToComputeBombDrop").unwrap_or(false) || w.get_str("WeaponCategory") == Some("Bomb")
+            });
+            let bomber = winged
+                && (has_cat("BOMBER") || has_bomb_weapon || (has_surface_weapon && break_off_dist >= 15 * SCALE));
+            let circling_air = !winged
+                && !hover_over_attack
+                && !is_transport
+                && min_speed_per_tick > 0
+                && role != Role::Engineer
+                && !weapons.is_empty();
+            let motion_kind = if is_transport { MotionKind::Transport } else { MotionKind::Air };
+            return Self {
+                accel_per_tick,
+                brake_per_tick,
+                turn_rate_mrad,
+                combat_turn_mrad,
+                min_speed_per_tick,
+                bank_factor_milli,
+                winged,
+                circling_air,
+                break_off_dist,
+                break_off_trigger,
+                bomber,
+                motion_kind,
+            };
+        }
+
+        let max_v_f = phys
+            .and_then(|p| p.get_f64("MaxSpeed"))
+            .unwrap_or(speed_per_tick as f64 * TICK_HZ as f64 / SCALE as f64)
+            .max(0.1);
+        let raw_accel = phys.and_then(|p| p.get_f64("MaxAcceleration")).filter(|&v| v > 0.0).unwrap_or(max_v_f);
+        let raw_brake = phys.and_then(|p| p.get_f64("MaxBrake")).filter(|&v| v > 0.0).unwrap_or(raw_accel);
+        let accel_per_tick = accel_q(raw_accel).clamp(1, speed_per_tick);
+        let brake_per_tick = accel_q(raw_brake).clamp(1, speed_per_tick);
+        let turn_deg = phys.and_then(|p| p.get_f64("TurnRate")).filter(|&v| v > 0.0).unwrap_or(90.0);
+        let turn_rate_mrad = deg_to_mrad_tick(turn_deg);
+        let motion_kind = match motion {
+            "RULEUMT_Hover" => MotionKind::Hover,
+            "RULEUMT_Water" | "RULEUMT_SurfacingSub" => MotionKind::Naval,
+            "RULEUMT_Amphibious" | "RULEUMT_AmphibiousFloating" => MotionKind::Amphibious,
+            _ => MotionKind::Land,
+        };
+        Self {
+            accel_per_tick,
+            brake_per_tick,
+            turn_rate_mrad,
+            combat_turn_mrad: turn_rate_mrad,
+            min_speed_per_tick: 0,
+            bank_factor_milli: 0,
+            winged: false,
+            circling_air: false,
+            break_off_dist: 0,
+            break_off_trigger: 0,
+            bomber: false,
+            motion_kind,
+        }
+    }
+}
+
+/// Phase 89: one auto weapon from its blueprint table (shared by always-on and
+/// enhancement-enabled weapons).
+fn weapon_type_from(t: &Value, label: String, r: f64, role: Role, tier: u8, is_winged_air: bool) -> Option<WeaponType> {
+    let q = |v: f64| (v * SCALE as f64).round() as i64;
+    let per_tick = |v: f64| q(v) / TICK_HZ as i64;
+    let mut d = t.get_f64("Damage").unwrap_or(0.0);
+    if d <= 0.0 && role != Role::PointDefense && role != Role::AntiAir && tier >= 2 {
+        // Fallback for salvo weapons without inline Damage parsed cleanly
+        d = if tier == 4 { 400.0 } else { 80.0 };
+    }
+    let rof = t.get_f64("RateOfFire").unwrap_or(1.0);
+    if d <= 0.0 || r <= 0.0 || rof <= 0.0 {
+        return None;
+    }
+    // Phase 97: damage per projectile — beams deal one hit per collision pulse over their
+    // lifetime, DoT shells all their pulses (both land as one hit per projectile).
+    let beam_life = t.get_f64("BeamLifetime").unwrap_or(0.0);
+    let d = if beam_life > 0.0 {
+        let iround = |x: f64| (x + 0.5).floor() as i64;
+        let delay = t.get_f64("BeamCollisionDelay").unwrap_or(0.0);
+        d * (1 + iround(beam_life * 10.0) / (iround(delay * 10.0) + 1)) as f64
+    } else {
+        d * t.get_f64("DoTPulses").unwrap_or(1.0).max(1.0) + t.get_f64("InitialDamage").unwrap_or(0.0)
+    };
+    let (burst, cycle) = Burst::from_blueprint(t, rof);
+
+    let layers_str = t
+        .get("FireTargetLayerCapsTable")
+        .map(|tbl| {
+            ["Land", "Air", "Water", "Seabed"].iter().filter_map(|k| tbl.get_str(k)).collect::<Vec<_>>().join("|")
+        })
+        .unwrap_or_default();
+    let range_cat = t.get_str("RangeCategory").unwrap_or("");
+    let explicit_aa =
+        role == Role::AntiAir || range_cat == "UWRC_AntiAir" || label.contains("AA") || layers_str.contains("Air");
+    let only_aa = role == Role::AntiAir
+        || range_cat == "UWRC_AntiAir"
+        || (layers_str.contains("Air")
+            && !layers_str.contains("Land")
+            && !layers_str.contains("Water")
+            && !layers_str.contains("Seabed"));
+    // Phase 97: `TargetRestrictOnlyAllow = 'AIR'` / `TargetRestrictDisallow = '.., AIR'`.
+    let restrict_has = |k: &str, cat: &str| {
+        t.get_str(k).is_some_and(|v| v.split([',', ' ']).any(|c| c.trim().eq_ignore_ascii_case(cat)))
+    };
+    let anti_air = explicit_aa && !restrict_has("TargetRestrictDisallow", "AIR");
+    let anti_surface = !only_aa && !restrict_has("TargetRestrictOnlyAllow", "AIR");
+    // Phase 97: depth charges (`Seabed|Sub` without `Water`) only hit submarines.
+    let sub_only = anti_surface
+        && layers_str.contains("Sub")
+        && !layers_str.contains("Water")
+        && !layers_str.contains("Land")
+        && !layers_str.contains("Air");
+    // Phase 97: torpedoes (target layers `Water` / `Sub` / `Seabed` only) never hit land.
+    let naval_only = anti_surface
+        && !layers_str.is_empty()
+        && !layers_str.contains("Land")
+        && !layers_str.contains("Air")
+        && (layers_str.contains("Water") || layers_str.contains("Sub"));
+
+    let splash_radius = t.get_f64("DamageRadius").map(q).unwrap_or(0).max(0);
+    let muzzle_velocity = t.get_f64("MuzzleVelocity").map(per_tick).unwrap_or(0).max(0);
+    let turret_yaw_bone = t.get_str("TurretBoneYaw").map(ToOwned::to_owned);
+    let turret_pitch_bone = t.get_str("TurretBonePitch").map(ToOwned::to_owned);
+    let deg_to_mrad = |deg: f64| ((deg * MRAD_PER_DEG_MILLI as f64) / 1000.0).round() as i64;
+    let turreted = t.get_bool("Turreted").unwrap_or(turret_yaw_bone.is_some()) && turret_yaw_bone.is_some();
+    let turret_yaw_speed = if turreted {
+        (deg_to_mrad(t.get_f64("TurretYawSpeed").unwrap_or(90.0).max(1.0)) / TICK_HZ as i64).max(1)
+    } else {
+        0
+    };
+    let firing_tolerance = deg_to_mrad(t.get_f64("FiringTolerance").unwrap_or(2.0).clamp(0.0, 180.0)).max(5);
+    let beam = t.get("BeamLifetime").is_some() || t.get_bool("ContinuousBeam").unwrap_or(false) || muzzle_velocity <= 0;
+    let lead_target = t.get_bool("LeadTarget").unwrap_or(true);
+    let emp = t.get_str("DamageType") == Some("EMP");
+    let stun = weapon_stun(t);
+    let kamikaze = t.get_str("WeaponCategory") == Some("Kamikaze");
+    let forward_arc_mrad = if is_winged_air {
+        let yaw_range = t.get_f64("TurretYawRange");
+        let is_bomb =
+            t.get_bool("NeedToComputeBombDrop").unwrap_or(false) || t.get_str("WeaponCategory") == Some("Bomb");
+        if let Some(yr) = yaw_range.filter(|&r| (10.0..179.0).contains(&r)) {
+            deg_to_mrad(yr)
+        } else if is_bomb || !t.get_bool("Turreted").unwrap_or(turret_yaw_bone.is_some()) {
+            785 // ±45° forward pass cone for bombs / fixed-wing nose mounts
+        } else {
+            0
+        }
+    } else {
+        0
+    };
+    // FA `defaultweapons.lua` `StartEconomyDrain` (L132-149): a weapon charges only with both
+    // `EnergyRequired` and `EnergyDrainPerSecond`; the charge takes at least 0.1 s (one tick).
+    let req = t.get_f64("EnergyRequired").filter(|&v| v > 0.0).map(q).unwrap_or(0);
+    let drain = t.get_f64("EnergyDrainPerSecond").filter(|&v| v > 0.0).map(per_tick).unwrap_or(0);
+    let (energy_required, energy_drain_per_tick) = if req > 0 && drain > 0 { (req, drain) } else { (0, 0) };
+    // `EnergyChargeForFirstShot = false` (L81-83): the first salvo is free (Mavor, Scathis);
+    // every other energy weapon charges before its first shot too.
+    let energy_charge_first = energy_required > 0 && t.get_bool("EnergyChargeForFirstShot") != Some(false);
+    Some(WeaponType {
+        label,
+        damage: q(d),
+        range: q(r),
+        reset: cycle,
+        splash_radius,
+        muzzle_velocity,
+        anti_air,
+        anti_surface,
+        turret_yaw_bone,
+        turret_pitch_bone,
+        turret_yaw_speed,
+        firing_tolerance,
+        beam: beam && !kamikaze,
+        lead_target,
+        emp,
+        kamikaze,
+        stun,
+        forward_arc_mrad,
+        rof_milli: q(rof),
+        naval_only: naval_only || sub_only,
+        sub_only,
+        burst,
+        energy_required,
+        energy_drain_per_tick,
+        energy_charge_first,
+    })
+}
 
 /// Quantized unit type derived once from a blueprint.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -515,6 +1432,8 @@ pub struct UnitType {
     pub max_hp: i64,
     pub speed_per_tick: i64,
     pub elevation: i64,
+    /// Phase 59: acceleration, turn rates, banking & flight-model spec from blueprint.
+    pub motion: MotionSpec,
     pub weapons: Vec<WeaponType>,
     /// Milli-mass / milli-energy.
     pub cost_mass: i64,
@@ -546,11 +1465,20 @@ pub struct UnitType {
     /// Footprint half-size (milli) and render size (milli).
     pub radius: i64,
     pub size: [i64; 3],
+    /// Phase 143: FA selection size (milli, X/Z): blueprint `SelectionSizeX/Z`, falling
+    /// back to `SizeX/Z`. UI picking only; the sim never reads it.
+    pub selection_size: [i64; 2],
+    /// Phase 60: FA grid footprint (`Footprint.SizeX/SizeZ`, cells >= 1) controlling odd/even
+    /// grid snapping (odd → cell centre `.5`, even → cell corner `.0`).
+    pub footprint_cells: (u32, u32),
+    /// Phase 60: structure skirt dimensions (`Physics.SkirtSizeX/SkirtSizeZ`, cells >= 1;
+    /// falls back to `footprint_cells`), defining the rectangular placement/blocking/adjacency box.
+    pub skirt_cells: (u32, u32),
     /// Phase 18: intel II, transport, enhancement and interception data.
     pub ext: UnitTypeExt,
 }
 
-fn default_strategic_icon(role: Role, tier: u8) -> &'static str {
+pub(crate) fn default_strategic_icon(role: Role, tier: u8) -> &'static str {
     match role {
         Role::Commander => "icon_commander_generic",
         Role::Factory => match tier {
@@ -592,12 +1520,33 @@ fn default_strategic_icon(role: Role, tier: u8) -> &'static str {
         Role::AirStaging => "icon_structure2_air",
         Role::EngStation => "icon_structure2_engineer",
         Role::Orbital => "icon_experimental_generic",
+        Role::NetworkNode => "icon_structure1_intel",
     }
 }
 
 impl UnitType {
     pub fn max_range(&self) -> i64 {
         self.weapons.iter().map(|w| w.range).max().unwrap_or(0)
+    }
+
+    /// Phase 60: half-extents `(hx, hz)` in milli-units of this unit's rectangular box.
+    pub fn box_half(&self) -> (i64, i64) {
+        ((self.skirt_cells.0.max(1) as i64) * SCALE / 2, (self.skirt_cells.1.max(1) as i64) * SCALE / 2)
+    }
+
+    /// Phase 60: full width & depth `(w, d)` in milli-units of this unit's rectangular box.
+    pub fn box_size(&self) -> (i64, i64) {
+        ((self.skirt_cells.0.max(1) as i64) * SCALE, (self.skirt_cells.1.max(1) as i64) * SCALE)
+    }
+
+    /// Phase 60: snaps `(x, z)` (milli) to FA's build grid for this blueprint's footprint.
+    pub fn snap_pos(&self, x: i64, z: i64) -> (i64, i64) {
+        (snap_grid_axis(x, self.footprint_cells.0), snap_grid_axis(z, self.footprint_cells.1))
+    }
+
+    /// Phase 60: true for mass fabricators (classified under `Role::Generator` with mass output).
+    pub fn is_fabricator(&self) -> bool {
+        self.role == Role::Generator && self.mass_per_tick > 0
     }
 
     #[allow(dead_code)]
@@ -624,10 +1573,7 @@ impl UnitType {
         let defense = root.get("Defense");
         let shield = defense.and_then(|d| d.get("Shield"));
 
-        let cats: Vec<String> = root
-            .get("Categories")
-            .map(Value::string_list)
-            .unwrap_or_default();
+        let cats: Vec<String> = root.get("Categories").map(Value::string_list).unwrap_or_default();
         let has_cat = |c: &str| cats.iter().any(|x| x.eq_ignore_ascii_case(c));
         let tier = if role == Role::Experimental || has_cat("EXPERIMENTAL") {
             4
@@ -644,16 +1590,19 @@ impl UnitType {
         if has_cat("AIR") && !role.is_structure() {
             domain = NavDomain::Air;
         }
+        let is_static_structure =
+            has_cat("STRUCTURE") || motion == "RULEUMT_None" || (role.is_structure() && !has_cat("MOBILE"));
+        let air_bp = root.get("Air");
+        let is_winged_air = domain == NavDomain::Air
+            && !is_static_structure
+            && air_bp.and_then(|a| a.get_bool("Winged")).unwrap_or(false);
         let elevation = if domain == NavDomain::Air {
             q(phys.and_then(|p| p.get_f64("Elevation")).unwrap_or(16.0).clamp(4.0, 25.0))
         } else {
             0
         };
 
-        let raw_weapons: Vec<&Value> = root
-            .get("Weapon")
-            .map(|w| w.table_list())
-            .unwrap_or_default();
+        let raw_weapons: Vec<&Value> = root.get("Weapon").map(|w| w.table_list()).unwrap_or_default();
 
         let mut missile_damage = 0i64;
         let mut missile_stun: Option<(u32, i64)> = None;
@@ -661,29 +1610,36 @@ impl UnitType {
         let mut missile_range = 0i64;
         let mut intercept_radius = 0i64;
 
-        let weapons = raw_weapons
+        let weapons: Vec<WeaponType> = raw_weapons
             .iter()
             .filter_map(|t| {
                 let label = t.get_str("Label").unwrap_or("").to_string();
-                if EXCLUDED_WEAPONS.iter().any(|x| label.contains(x)) {
+                if EXCLUDED_WEAPONS.iter().any(|x| label.contains(x)) || weapon_enhancement_gated(t) {
                     return None;
                 }
                 let r = t.get_f64("MaxRadius")?;
                 let nuke_dmg = t.get_f64("NukeInnerRingDamage").unwrap_or(0.0);
                 let is_nuke = label.contains("Nuke") || t.get("NukeInnerRingDamage").is_some();
-                let is_tac_missile = role == Role::MissileSilo
-                    && (label.contains("Missile") || has_cat("SILO"));
+                let is_tac_missile = role == Role::MissileSilo && (label.contains("Missile") || has_cat("SILO"));
 
                 if is_nuke || is_tac_missile {
                     missile_stun = missile_stun.or(weapon_stun(t));
-                    let md = t.get_f64("Damage").unwrap_or(0.0).max(nuke_dmg).max(if is_nuke { 70_000.0 } else { 6_000.0 });
-                    let mr = t.get_f64("NukeInnerRingRadius").or_else(|| t.get_f64("DamageRadius")).unwrap_or(if is_nuke { 25.0 } else { 4.0 });
+                    let md =
+                        t.get_f64("Damage").unwrap_or(0.0).max(nuke_dmg).max(if is_nuke { 70_000.0 } else { 6_000.0 });
+                    let mr = t
+                        .get_f64("NukeInnerRingRadius")
+                        .or_else(|| t.get_f64("DamageRadius"))
+                        .unwrap_or(if is_nuke { 25.0 } else { 4.0 });
                     missile_damage = q(md);
                     missile_splash = q(mr.max(2.0));
                     missile_range = q(r.min(2_000.0));
                     return None;
                 }
-                if role == Role::MissileDefense && (label.contains("AntiNuke") || t.get_str("RangeCategory") == Some("UWRC_Countermeasure") || r >= 25.0) {
+                if role == Role::MissileDefense
+                    && (label.contains("AntiNuke")
+                        || t.get_str("RangeCategory") == Some("UWRC_Countermeasure")
+                        || r >= 25.0)
+                {
                     intercept_radius = intercept_radius.max(q(r));
                     // Phase 18: countermeasure turrets only intercept missiles (no AA fire).
                     if label.contains("AntiNuke") || t.get_str("RangeCategory") == Some("UWRC_Countermeasure") {
@@ -693,79 +1649,21 @@ impl UnitType {
                 if label.contains("TacMissile") || label.contains("TacNuke") {
                     return None;
                 }
-
-                let mut d = t.get_f64("Damage").unwrap_or(0.0);
-                if d <= 0.0 && role != Role::PointDefense && role != Role::AntiAir && tier >= 2 {
-                    // Fallback for salvo weapons without inline Damage parsed cleanly
-                    d = if tier == 4 { 400.0 } else { 80.0 };
+                // `ManualFire` weapons only fire on an explicit player order (FA silo-style
+                // launchers: ACU/SCU tactical missiles); silos/nukes were handled above, and
+                // the sim has no manual-fire order for any other weapon, so they never auto-fire.
+                if t.get_bool("ManualFire").unwrap_or(false) {
+                    return None;
                 }
-                let rof = t.get_f64("RateOfFire").unwrap_or(1.0);
-                if d <= 0.0 || r <= 0.0 || rof <= 0.0 {
+                // Phase 97: `Defense` weapons (anti-torpedo / anti-missile flak) and death
+                // weapons only shoot projectiles or fire on death — never at units.
+                if matches!(t.get_str("WeaponCategory"), Some("Defense" | "Death"))
+                    || t.get_str("RangeCategory") == Some("UWRC_Countermeasure")
+                {
                     return None;
                 }
 
-                let layers_str = t
-                    .get("FireTargetLayerCapsTable")
-                    .map(|tbl| {
-                        ["Land", "Air", "Water", "Seabed"]
-                            .iter()
-                            .filter_map(|k| tbl.get_str(k))
-                            .collect::<Vec<_>>()
-                            .join("|")
-                    })
-                    .unwrap_or_default();
-                let range_cat = t.get_str("RangeCategory").unwrap_or("");
-                let explicit_aa = role == Role::AntiAir
-                    || range_cat == "UWRC_AntiAir"
-                    || label.contains("AA")
-                    || layers_str.contains("Air");
-                let only_aa = role == Role::AntiAir
-                    || range_cat == "UWRC_AntiAir"
-                    || (layers_str.contains("Air")
-                        && !layers_str.contains("Land")
-                        && !layers_str.contains("Water")
-                        && !layers_str.contains("Seabed"));
-                let anti_air = explicit_aa;
-                let anti_surface = !only_aa;
-
-                let splash_radius = t.get_f64("DamageRadius").map(q).unwrap_or(0).max(0);
-                let muzzle_velocity = t.get_f64("MuzzleVelocity").map(per_tick).unwrap_or(0).max(0);
-                let turret_yaw_bone = t.get_str("TurretBoneYaw").map(ToOwned::to_owned);
-                let turret_pitch_bone = t.get_str("TurretBonePitch").map(ToOwned::to_owned);
-                let deg_to_mrad = |deg: f64| ((deg * MRAD_PER_DEG_MILLI as f64) / 1000.0).round() as i64;
-                let turreted = t.get_bool("Turreted").unwrap_or(turret_yaw_bone.is_some()) && turret_yaw_bone.is_some();
-                let turret_yaw_speed = if turreted {
-                    (deg_to_mrad(t.get_f64("TurretYawSpeed").unwrap_or(90.0).max(1.0)) / TICK_HZ as i64).max(1)
-                } else {
-                    0
-                };
-                let firing_tolerance = deg_to_mrad(t.get_f64("FiringTolerance").unwrap_or(2.0).clamp(0.0, 180.0)).max(5);
-                let beam = t.get("BeamLifetime").is_some()
-                    || t.get_bool("ContinuousBeam").unwrap_or(false)
-                    || muzzle_velocity <= 0;
-                let lead_target = t.get_bool("LeadTarget").unwrap_or(true);
-                let emp = t.get_str("DamageType") == Some("EMP");
-                let stun = weapon_stun(t);
-                let kamikaze = t.get_str("WeaponCategory") == Some("Kamikaze");
-                Some(WeaponType {
-                    label,
-                    damage: q(d),
-                    range: q(r),
-                    reset: combat::cooldown_reset_ticks(TICK_HZ, q(rof)),
-                    splash_radius,
-                    muzzle_velocity,
-                    anti_air,
-                    anti_surface,
-                    turret_yaw_bone,
-                    turret_pitch_bone,
-                    turret_yaw_speed,
-                    firing_tolerance,
-                    beam: beam && !kamikaze,
-                    lead_target,
-                    emp,
-                    kamikaze,
-                    stun,
-                })
+                weapon_type_from(t, label, r, role, tier, is_winged_air)
             })
             .collect();
 
@@ -788,12 +1686,38 @@ impl UnitType {
         let size_y = root.get_f64("SizeY").unwrap_or(1.0).max(0.2);
         let size_z = root.get_f64("SizeZ").unwrap_or(1.0).max(0.2);
         let footprint = root.get("Footprint");
-        let fp = |k: &str, dflt: f64| footprint.and_then(|f| f.get_f64(k)).unwrap_or(dflt);
-        let half = if role.is_structure() {
-            fp("SizeX", size_x).max(fp("SizeZ", size_z)) * 0.5
-        } else {
-            size_x.max(size_z) * 0.5
+        let fp_opt = |k: &str| footprint.and_then(|f| f.get_f64(k)).filter(|&v| v >= 0.5);
+        let sk_opt = |k: &str| phys.and_then(|p| p.get_f64(k)).filter(|&v| v >= 0.5);
+        let sk_off = |k: &str| phys.and_then(|p| p.get_f64(k));
+        let axis_cells = |fp_k: &str, sk_k: &str, off_k: &str, fallback: f64| -> (u32, u32) {
+            let sk = if role.is_structure() { sk_opt(sk_k) } else { None };
+            let fp_cells = if let Some(v) = fp_opt(fp_k) {
+                v.round().max(1.0) as u32
+            } else if let Some(sv) = sk {
+                // FA blueprints often omit Footprint.SizeX/Z when SkirtSize & SkirtOffset are
+                // symmetric around an implicit footprint (e.g. Mex/Pgen/Storage: 2 + 2*(-0.5) = 1,
+                // SMD: 3 + 2*(-0.5) = 2, Nuke/Staging: 6 + 2*(-1.5) = 3).
+                if let Some(ov) = sk_off(off_k) {
+                    let implied = sv + 2.0 * ov;
+                    if implied >= 0.5 && implied <= sv + 0.01 {
+                        implied.round().max(1.0) as u32
+                    } else {
+                        fallback.round().max(1.0) as u32
+                    }
+                } else {
+                    sv.round().max(1.0) as u32
+                }
+            } else {
+                fallback.round().max(1.0) as u32
+            };
+            let skirt_cells = sk.map(|v| v.round().max(1.0) as u32).unwrap_or(fp_cells).max(1);
+            (fp_cells.max(1), skirt_cells)
         };
+        let (fp_x, sk_x) = axis_cells("SizeX", "SkirtSizeX", "SkirtOffsetX", size_x);
+        let (fp_z, sk_z) = axis_cells("SizeZ", "SkirtSizeZ", "SkirtOffsetZ", size_z);
+        let footprint_cells = (fp_x, fp_z);
+        let skirt_cells = (sk_x, sk_z);
+        let half = if role.is_structure() { (sk_x.max(sk_z) as f64) * 0.5 } else { size_x.max(size_z) * 0.5 };
         let name = s
             .description
             .as_deref()
@@ -802,14 +1726,15 @@ impl UnitType {
                 _ => d.to_string(),
             })
             .unwrap_or_else(|| id.to_string());
-        let strategic_icon = display
-            .and_then(|d| d.get_str("StrategicIconName"))
+        // Phase 141: FA blueprints carry `StrategicIconName` at the top level (render-only
+        // data; reading it from `Display` alone left nearly every FA unit on the role fallback).
+        let strategic_icon = root
+            .get_str("StrategicIconName")
+            .or_else(|| display.and_then(|d| d.get_str("StrategicIconName")))
+            .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| default_strategic_icon(role, tier))
             .to_string();
-        let upgrades_to = root
-            .get("General")
-            .and_then(|g| g.get_str("UpgradesTo"))
-            .map(|s| s.to_ascii_uppercase());
+        let upgrades_to = root.get("General").and_then(|g| g.get_str("UpgradesTo")).map(|s| s.to_ascii_uppercase());
 
         let shield_max_hp = shield.and_then(|s| s.get_f64("ShieldMaxHealth")).map(q).unwrap_or(0);
         let shield_radius = if shield_max_hp > 0 {
@@ -818,11 +1743,8 @@ impl UnitType {
         } else {
             0
         };
-        let shield_energy_upkeep = if shield_max_hp > 0 {
-            per_tick(econ_f("MaintenanceConsumptionPerSecondEnergy").max(50.0))
-        } else {
-            0
-        };
+        let shield_energy_upkeep =
+            if shield_max_hp > 0 { per_tick(econ_f("MaintenanceConsumptionPerSecondEnergy").max(50.0)) } else { 0 };
         let shield_regen_per_tick = if shield_max_hp > 0 {
             per_tick(shield.and_then(|s| s.get_f64("ShieldRegenRate")).unwrap_or(40.0)).max(1)
         } else {
@@ -831,17 +1753,10 @@ impl UnitType {
 
         let vet = root.get("Veteran");
         let v_lvl = |k: &str, dflt: u32| -> u32 {
-            vet.and_then(|v| v.get_f64(k))
-                .map(|x| x.round().max(1.0) as u32)
-                .unwrap_or(dflt)
+            vet.and_then(|v| v.get_f64(k)).map(|x| x.round().max(1.0) as u32).unwrap_or(dflt)
         };
-        let vet_thresholds = [
-            v_lvl("Level1", 5),
-            v_lvl("Level2", 10),
-            v_lvl("Level3", 25),
-            v_lvl("Level4", 50),
-            v_lvl("Level5", 100),
-        ];
+        let vet_thresholds =
+            [v_lvl("Level1", 5), v_lvl("Level2", 10), v_lvl("Level3", 25), v_lvl("Level4", 50), v_lvl("Level5", 100)];
 
         let default_build_range = match role {
             Role::Commander => 10.0,
@@ -856,31 +1771,33 @@ impl UnitType {
             Role::Radar => 20.0,
             _ => 18.0,
         };
-        let missile_cost_mass = if role == Role::MissileSilo {
-            if tier >= 3 { 12_000 * SCALE } else { 250 * SCALE }
-        } else {
+        let missile_cost_mass =
+            if role == Role::MissileSilo { if tier >= 3 { 12_000 * SCALE } else { 250 * SCALE } } else { 0 };
+        let missile_cost_energy =
+            if role == Role::MissileSilo { if tier >= 3 { 1_350_000 * SCALE } else { 5_000 * SCALE } } else { 0 };
+        let vision_radius = q(intel_f("VisionRadius").max(vision_default));
+        let ext = UnitTypeExt::from_blueprint(id, role, tier, domain, root, &cats, &raw_weapons, vision_radius);
+        // Phase 59: all non-structure aircraft fly at `Air.MaxAirspeed` (`Physics.MaxSpeed`
+        // is a ground placeholder for aircraft); mobile non-structures (including mobile
+        // sonars) read `Physics.MaxSpeed`.
+        let speed_per_tick = if is_static_structure {
             0
-        };
-        let missile_cost_energy = if role == Role::MissileSilo {
-            if tier >= 3 { 1_350_000 * SCALE } else { 5_000 * SCALE }
+        } else if domain == NavDomain::Air {
+            air_bp.and_then(|a| a.get_f64("MaxAirspeed")).or(s.max_speed).map(per_tick).unwrap_or(0).max(0)
         } else {
-            0
+            phys.and_then(|p| p.get_f64("MaxSpeed")).map(per_tick).unwrap_or(0).max(0)
         };
-        let ext = UnitTypeExt::from_blueprint(role, tier, domain, root, &cats, &raw_weapons);
-        // Phase 18: air transports fly at their `Air.MaxAirspeed` (Physics.MaxSpeed is a
-        // ground placeholder for aircraft).
-        let speed_per_tick = if role.is_structure() {
-            0
-        } else if ext.transport.is_some() && domain == NavDomain::Air {
-            root.get("Air")
-                .and_then(|a| a.get_f64("MaxAirspeed"))
-                .or(s.max_speed)
-                .map(per_tick)
-                .unwrap_or(0)
-                .max(0)
-        } else {
-            s.max_speed.map(per_tick).unwrap_or(0).max(0)
-        };
+        let motion_spec = MotionSpec::from_blueprint(
+            role,
+            domain,
+            motion,
+            is_static_structure,
+            speed_per_tick,
+            root,
+            &cats,
+            &weapons,
+            ext.transport.is_some(),
+        );
 
         Self {
             id: id.to_string(),
@@ -893,6 +1810,7 @@ impl UnitType {
             max_hp: s.health.map(q).unwrap_or(SCALE).max(1),
             speed_per_tick,
             elevation,
+            motion: motion_spec,
             weapons,
             cost_mass: s.build_cost_mass.map(q).unwrap_or(1).max(1),
             cost_energy: s.build_cost_energy.map(q).unwrap_or(1).max(1),
@@ -903,7 +1821,7 @@ impl UnitType {
             energy_per_tick: per_tick(econ_f("ProductionPerSecondEnergy")),
             storage_mass: q(econ_f("StorageMass")),
             storage_energy: q(econ_f("StorageEnergy")),
-            vision_radius: q(intel_f("VisionRadius").max(vision_default)),
+            vision_radius,
             radar_radius: q(intel_f("RadarRadius").max(0.0)),
             shield_max_hp,
             shield_radius,
@@ -919,6 +1837,12 @@ impl UnitType {
             intercept_radius,
             radius: q(half).max(SCALE / 4),
             size: [q(size_x), q(size_y), q(size_z)],
+            selection_size: [
+                q(root.get_f64("SelectionSizeX").filter(|v| *v >= 0.05).unwrap_or(size_x)),
+                q(root.get_f64("SelectionSizeZ").filter(|v| *v >= 0.05).unwrap_or(size_z)),
+            ],
+            footprint_cells,
+            skirt_cells,
             ext,
         }
     }
@@ -928,13 +1852,16 @@ impl UnitTypeExt {
     /// Phase 18 blueprint extraction: `Intel`, `Transport`, `Enhancements` and missile
     /// countermeasure data. Pure; mesh-derived transport capacity is filled in by
     /// [`Catalog::load`].
+    #[allow(clippy::too_many_arguments)]
     pub fn from_blueprint(
+        id: &str,
         role: Role,
         tier: u8,
         domain: NavDomain,
         root: &Value,
         cats: &[String],
         raw_weapons: &[&Value],
+        vision_radius: i64,
     ) -> Self {
         let q = |v: f64| (v * SCALE as f64).round() as i64;
         let per_tick = |v: f64| q(v) / TICK_HZ as i64;
@@ -985,18 +1912,25 @@ impl UnitTypeExt {
                 class3_size: t_f("Class3AttachSize").unwrap_or(4.0).clamp(1.0, 16.0) as u8,
                 carries_commander: has_cat("CANTRANSPORTCOMMANDER"),
             });
+        } else if has_cat("TRANSPORTATION") && t_f("CargoSlots").is_some_and(|s| s >= 1.0) {
+            // Phase 125: land carriers (Crawler T2 carrying folded tripods, Big Hauler).
+            let slots = t_f("CargoSlots").unwrap_or(4.0).clamp(1.0, 16.0).round() as u8;
+            out.transport = Some(TransportSpec {
+                small: slots,
+                medium: 0,
+                large: 0,
+                class2_size: 2,
+                class3_size: 4,
+                carries_commander: false,
+            });
         }
         if domain == NavDomain::Air && !role.is_structure() {
             let fuel = root.get("Physics").and_then(|p| p.get_f64("FuelUseTime")).unwrap_or(0.0);
             if fuel > 0.0 {
                 out.fuel_ticks = (fuel * TICK_HZ as f64).round().clamp(1.0, u32::MAX as f64 / 2.0) as u32;
-                out.fuel_recharge_milli = (root
-                    .get("Physics")
-                    .and_then(|p| p.get_f64("FuelRechargeRate"))
-                    .unwrap_or(5.0)
-                    .max(0.1)
-                    * 1000.0)
-                    .round() as i64;
+                out.fuel_recharge_milli =
+                    (root.get("Physics").and_then(|p| p.get_f64("FuelRechargeRate")).unwrap_or(5.0).max(0.1) * 1000.0)
+                        .round() as i64;
             }
         }
         for w in raw_weapons {
@@ -1027,10 +1961,7 @@ impl UnitTypeExt {
         }
         out.untargetable = has_cat("UNTARGETABLE");
         if role.is_structure() {
-            out.hatch = root
-                .get("Economy")
-                .and_then(|e| e.get_str("BuildUnit"))
-                .map(|id| id.to_ascii_uppercase());
+            out.hatch = root.get("Economy").and_then(|e| e.get_str("BuildUnit")).map(|id| id.to_ascii_uppercase());
         }
         if role == Role::EngStation {
             out.pods = root
@@ -1052,11 +1983,12 @@ impl UnitTypeExt {
                 repair_permille: (t_f("RepairRate").unwrap_or(0.1).clamp(0.0, 1.0) * 1000.0).round() as i64,
                 repair_energy: (ai_f("RepairConsumeEnergy", 5.0).max(0.0) * SCALE as f64).round() as i64,
                 repair_mass: (ai_f("RepairConsumeMass", 0.5).max(0.0) * SCALE as f64).round() as i64,
-                scan_radius: (ai_f("StagingPlatformScanRadius", 300.0).clamp(10.0, 2_000.0) * SCALE as f64).round() as i64,
+                scan_radius: (ai_f("StagingPlatformScanRadius", 300.0).clamp(10.0, 2_000.0) * SCALE as f64).round()
+                    as i64,
             });
         }
         if matches!(domain, NavDomain::Land | NavDomain::Amphibious)
-            && !role.is_structure()
+            && (!role.is_structure() || has_cat("DEPLOYABLE"))
             && role != Role::Experimental
             && !has_cat("EXPERIMENTAL")
             && !has_cat("CANNOTBETRANSPORTED")
@@ -1076,7 +2008,8 @@ impl UnitTypeExt {
                 let strategic = only.contains("STRATEGIC") || label.contains("AntiNuke");
                 if strategic {
                     out.intercept_strategic = true;
-                    out.ammo_cap = out.ammo_cap.max(w.get_f64("MaxProjectileStorage").unwrap_or(5.0).clamp(1.0, 20.0) as u32);
+                    out.ammo_cap =
+                        out.ammo_cap.max(w.get_f64("MaxProjectileStorage").unwrap_or(5.0).clamp(1.0, 20.0) as u32);
                 } else {
                     out.intercept_tactical = true;
                 }
@@ -1097,19 +2030,155 @@ impl UnitTypeExt {
             }
         }
 
+        // Phase 124: faction layers and mutation; content-package art.
+        out.layer = LayerSpec::from_blueprint(root);
+        // Phase 125: salvage economy, deployable, hardpoint and scrapyard specs.
+        let is_winged = domain == NavDomain::Air && root.get("Air").and_then(|a| a.get_bool("Winged")).unwrap_or(false);
+        out.salv = SalvageSpec::from_blueprint(root, role, tier, is_winged);
+        out.content_art = root.get("Display").and_then(|d| d.get_str("ContentUnit")).map(str::to_string);
+        out.help = root.get_str("Help").map(str::to_string);
+        out.adjacency = root.get_str("Adjacency").filter(|s| !s.is_empty()).map(str::to_string);
+        let econ = root.get("Economy");
+        out.has_buildable_category =
+            econ.and_then(|e| e.get("BuildableCategory")).is_some_and(|b| !b.string_list().is_empty());
+        let has_bp_shield =
+            root.get("Defense").and_then(|d| d.get("Shield")).and_then(|s| s.get_f64("ShieldMaxHealth")).unwrap_or(0.0)
+                > 0.0;
+        if role.is_structure() {
+            if !has_bp_shield {
+                out.maint_energy_per_tick = per_tick(
+                    econ.and_then(|e| e.get_f64("MaintenanceConsumptionPerSecondEnergy")).unwrap_or(0.0).max(0.0),
+                );
+            }
+            out.maint_mass_per_tick =
+                per_tick(econ.and_then(|e| e.get_f64("MaintenanceConsumptionPerSecondMass")).unwrap_or(0.0).max(0.0));
+        }
+
+        // Phase 89: data-driven abilities.
+        out.categories = cats.iter().map(|c| c.to_ascii_uppercase()).collect();
+        let defense = root.get("Defense");
+        out.regen_per_sec = q(defense.and_then(|d| d.get_f64("RegenRate")).unwrap_or(0.0).max(0.0));
+        if let Some(sh) = defense.and_then(|d| d.get("Shield")) {
+            out.shield_timing = ShieldTiming::from_value(sh);
+        }
+        out.teleport = TeleportSpec::from_economy(root.get("Economy"));
+        out.teleport_cap = root
+            .get("General")
+            .and_then(|g| g.get("CommandCaps"))
+            .and_then(|c| c.get_bool("RULEUCC_Teleport"))
+            .unwrap_or(false);
+        out.auras = AuraSpec::list_from(id, root);
+
+        let enh_names: Vec<&str> = root
+            .get("Enhancements")
+            .map(|e| e.keyed_tables().into_iter().map(|(n, _)| n).filter(|n| *n != "Slots").collect())
+            .unwrap_or_default();
+        let is_winged_air =
+            domain == NavDomain::Air && root.get("Air").and_then(|a| a.get_bool("Winged")).unwrap_or(false);
+        for w in raw_weapons {
+            let label = w.get_str("Label").unwrap_or("");
+            let manual = w.get_bool("ManualFire").unwrap_or(false);
+            let Some(enh) = w
+                .get_str("EnabledByEnhancement")
+                .filter(|e| !e.is_empty())
+                .map(str::to_string)
+                .or_else(|| (manual && enh_names.contains(&label)).then(|| label.to_string()))
+            else {
+                continue;
+            };
+            let counted = w.get_bool("CountedProjectile").unwrap_or(false)
+                || w.get("MaxProjectileStorage").is_some()
+                || w.get_str("WeaponCategory") == Some("Missile");
+            if manual {
+                // Manual-fire launchers (UEF TML / Billy, Seraphim Laanse) fire on explicit
+                // `LaunchMissile` orders; other manual weapons have no order and stay off.
+                if counted && let Some(m) = MissileSpec::from_weapon(label, w, None) {
+                    if w.get("ProjectileEconomy").is_none()
+                        && let Some(p) = w.get_str("ProjectileId")
+                    {
+                        out.missile_projectiles.push((label.to_string(), p.to_string()));
+                    }
+                    out.enh_missiles.push((enh, m));
+                }
+                continue;
+            }
+            let Some(r) = w.get_f64("MaxRadius") else {
+                continue;
+            };
+            if let Some(mut wt) = weapon_type_from(w, label.to_string(), r, role, tier, is_winged_air) {
+                let layers = w
+                    .get("FireTargetLayerCapsTable")
+                    .map(|tbl| {
+                        ["Land", "Air", "Water", "Seabed"]
+                            .iter()
+                            .filter_map(|k| tbl.get_str(k))
+                            .collect::<Vec<_>>()
+                            .join("|")
+                    })
+                    .unwrap_or_default();
+                wt.naval_only = !layers.is_empty() && !layers.contains("Land") && !layers.contains("Air");
+                out.enh_weapons.push((enh, wt));
+            }
+        }
+
         if let Some(enh) = root.get("Enhancements") {
+            let primary = raw_weapons.first().and_then(|w| {
+                Some((
+                    w.get_str("Label")?.to_string(),
+                    w.get_f64("MaxRadius").unwrap_or(0.0),
+                    w.get_f64("RateOfFire").unwrap_or(1.0),
+                ))
+            });
+            let radii = raw_weapons
+                .iter()
+                .filter_map(|w| Some((w.get_str("Label")?.to_string(), w.get_f64("MaxRadius")?)))
+                .collect();
+            let ctx = abilities::EnhCtx {
+                unit_id: id,
+                build_rate: root.get("Economy").and_then(|e| e.get_f64("BuildRate")).unwrap_or(0.0),
+                vision: vision_radius,
+                omni: out.intel.omni_radius,
+                primary,
+                radii,
+            };
             for (name, e) in enh.keyed_tables() {
                 if name == "Slots" {
                     continue;
                 }
                 let f = |k: &str| e.get_f64(k).unwrap_or(0.0);
-                let shield_hp = q(f("ShieldMaxHealth").max(0.0));
-                let shield_size = e.get_f64("ShieldSize");
-                let personal = e.get_bool("PersonalShield").unwrap_or(false)
-                    || (shield_hp > 0 && shield_size.is_none_or(|s| s <= 4.0));
                 let cat_adds = e.get_str("BuildableCategoryAdds").unwrap_or("").to_ascii_uppercase();
-                let cloak_enh = name.contains("Cloak");
-                let stealth_enh = name.contains("Stealth") || cloak_enh;
+                // FA's Cybran scripts switch personal stealth / cloak on by enhancement name;
+                // mods use the Intel-style `RadarStealth` / `Cloak` keys.
+                let cloak = e.get_bool("Cloak").unwrap_or(false) || name.contains("Cloak");
+                let radar_stealth = e.get_bool("RadarStealth").unwrap_or(false) || name.contains("Stealth") || cloak;
+                let (mut fa_mods, mut auras) = abilities::fa_enhancement_buffs(name, e, &ctx);
+                auras.extend(AuraSpec::list_from(&format!("{id}.{name}"), e));
+                let mut buffs = abilities::parse_buff_refs(&format!("{id}.{name}"), e.get("Buffs"));
+                if !fa_mods.is_empty() {
+                    fa_mods.sort_by_key(|m| m.affect);
+                    buffs.insert(
+                        0,
+                        BuffRef::Inline(Arc::new(BuffDef {
+                            name: format!("{id}.{name}"),
+                            buff_type: format!("{id}.{name}"),
+                            stacks: BuffStacks::Replace,
+                            duration_ticks: 0,
+                            mods: fa_mods,
+                        })),
+                    );
+                }
+                let shield = ShieldSpec::from_enhancement(e);
+                let jammer_radius = q(f("NewJammerRadius").max(0.0));
+                let stealth_field_radius = q(f("RadarStealthFieldRadius").max(0.0));
+                let cloak_field_radius = q(f("CloakFieldRadius").max(0.0));
+                let maintained = radar_stealth
+                    || cloak
+                    || jammer_radius > 0
+                    || stealth_field_radius > 0
+                    || cloak_field_radius > 0
+                    || e.get_bool("MaintenanceActive").unwrap_or(false);
+                let teleport = name == "Teleporter"
+                    || e.get("CommandCaps").and_then(|c| c.get_bool("RULEUCC_Teleport")).unwrap_or(false);
                 out.enhancements.push(EnhancementSpec {
                     name: name.to_string(),
                     display: strip_loc(e.get_str("Name").unwrap_or(name)),
@@ -1119,9 +2188,6 @@ impl UnitTypeExt {
                     cost_mass: q(f("BuildCostMass")).max(1),
                     cost_energy: q(f("BuildCostEnergy")).max(1),
                     build_work: (f("BuildTime").max(0.1) * TICK_HZ as f64).round().max(1.0) as i64,
-                    new_build_rate: f("NewBuildRate").round().max(0.0) as i64,
-                    add_health: q(f("NewHealth").max(0.0)),
-                    regen_per_tick: per_tick(f("NewRegenRate").max(0.0)),
                     engineering_tier: if cat_adds.contains("TIER3") {
                         3
                     } else if cat_adds.contains("TIER2") {
@@ -1129,30 +2195,22 @@ impl UnitTypeExt {
                     } else {
                         0
                     },
-                    new_max_radius: q(f("NewMaxRadius").max(0.0)),
-                    new_rate_of_fire_milli: q(f("NewRateOfFire").max(0.0)),
-                    damage_add: q(f("ZephyrDamageMod") + f("NewDamageMod") + f("AdditionalDamage")),
-                    new_damage_radius: q(f("NewDamageRadius").max(0.0)),
-                    vision_radius: q(f("NewVisionRadius").max(0.0)),
-                    omni_radius: q(f("NewOmniRadius").max(0.0)),
-                    mass_per_tick: per_tick(f("ProductionPerSecondMass").max(0.0)),
-                    energy_per_tick: per_tick(f("ProductionPerSecondEnergy").max(0.0)),
-                    upkeep_per_tick: per_tick(f("MaintenanceConsumptionPerSecondEnergy").max(0.0)),
-                    shield_max_hp: shield_hp,
-                    shield_radius: if shield_hp > 0 {
-                        q((shield_size.unwrap_or(3.0) * 0.5).max(1.5))
+                    buffs,
+                    upkeep_per_tick: if shield.is_none() && maintained {
+                        per_tick(f("MaintenanceConsumptionPerSecondEnergy").max(0.0))
                     } else {
                         0
                     },
-                    shield_regen_per_tick: if shield_hp > 0 {
-                        per_tick(e.get_f64("ShieldRegenRate").unwrap_or(40.0)).max(1)
-                    } else {
-                        0
-                    },
-                    personal_shield: personal,
-                    radar_stealth: stealth_enh,
-                    cloak: cloak_enh,
-                    jammer_radius: q(f("NewJammerRadius").max(0.0)),
+                    shield,
+                    radar_stealth,
+                    cloak,
+                    jammer_radius,
+                    stealth_field_radius,
+                    cloak_field_radius,
+                    teleport,
+                    auras,
+                    layer: EnhLayers::from_enhancement(e),
+                    salv: EnhSalvage::from_enhancement(e),
                 });
             }
         }
@@ -1185,7 +2243,9 @@ pub fn transport_attach_counts<'a>(bones: impl IntoIterator<Item = &'a str>) -> 
 }
 
 /// One playable faction with full T1–T4 combined-arms unit and structure rosters.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Phase 122: built from a [`crate::faction::FactionDef`] (`def`); the slot fields are the
+/// definition's roster, kept flat because the sim and the AI read them every tick.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Faction {
     pub key: String,
     pub commander: String,
@@ -1218,13 +2278,102 @@ pub struct Faction {
     pub t3_shield: String,
     pub t2_engineer: String,
     pub t3_engineer: String,
+    /// Phase 124: network node the AI plants (empty: none).
+    pub root_node: String,
+    /// Phase 125: salvage hauler, mobile refinery, field depot and junk yard (empty: none).
+    pub hauler: String,
+    pub refinery: String,
+    pub field_depot: String,
+    pub junk_yard: String,
     pub t2_land_units: Vec<String>,
     pub t3_land_units: Vec<String>,
     pub air_units: Vec<String>,
     pub naval_units: Vec<String>,
+    /// Phase 122: blueprint category selecting the faction's units (empty in hand-made
+    /// test catalogs).
+    pub category: String,
+    /// Phase 122: the data definition (`None` in hand-made test catalogs).
+    pub def: Option<Arc<crate::faction::FactionDef>>,
 }
 
 impl Faction {
+    /// Phase 122: catalog faction from its data definition.
+    pub fn from_def(def: &crate::faction::FactionDef) -> Self {
+        let r = &def.roster;
+        Faction {
+            key: def.key.clone(),
+            commander: r.commander.clone(),
+            factory: r.factory.clone(),
+            extractor: r.extractor.clone(),
+            generator: r.generator.clone(),
+            point_defense: r.point_defense.clone(),
+            radar: r.radar.clone(),
+            engineer: r.engineer.clone(),
+            land_units: r.land_units.clone(),
+            air_factory: r.air_factory.clone(),
+            naval_factory: r.naval_factory.clone(),
+            hydro: r.hydro.clone(),
+            mass_storage: r.mass_storage.clone(),
+            energy_storage: r.energy_storage.clone(),
+            shield: r.shield.clone(),
+            anti_air: r.anti_air.clone(),
+            tac_missile: r.tac_missile.clone(),
+            strat_missile: r.strat_missile.clone(),
+            tac_defense: r.tac_defense.clone(),
+            strat_defense: r.strat_defense.clone(),
+            experimental: r.experimental.clone(),
+            t2_land_factory: r.t2_land_factory.clone(),
+            t3_land_factory: r.t3_land_factory.clone(),
+            t2_mex: r.t2_mex.clone(),
+            t3_mex: r.t3_mex.clone(),
+            t2_pgen: r.t2_pgen.clone(),
+            t3_pgen: r.t3_pgen.clone(),
+            t3_shield: r.t3_shield.clone(),
+            t2_engineer: r.t2_engineer.clone(),
+            t3_engineer: r.t3_engineer.clone(),
+            root_node: r.root_node.clone(),
+            hauler: r.hauler.clone(),
+            refinery: r.refinery.clone(),
+            field_depot: r.field_depot.clone(),
+            junk_yard: r.junk_yard.clone(),
+            t2_land_units: r.t2_land_units.clone(),
+            t3_land_units: r.t3_land_units.clone(),
+            air_units: r.air_units.clone(),
+            naval_units: r.naval_units.clone(),
+            category: def.category.clone(),
+            def: Some(Arc::new(def.clone())),
+        }
+    }
+
+    /// Content hash of the definition (0 for hand-made test factions).
+    pub fn content_hash(&self) -> u64 {
+        self.def.as_ref().map(|d| d.content_hash).unwrap_or(0)
+    }
+
+    /// Faction mechanic hooks (FA's for hand-made test factions).
+    pub fn mechanics(&self) -> crate::faction::Mechanics {
+        self.def.as_ref().map(|d| d.mechanics).unwrap_or_default()
+    }
+
+    /// FA faction key whose announcer / unit voice banks this faction uses.
+    pub fn voice_key(&self) -> &str {
+        self.def.as_ref().map(|d| d.voice.as_str()).unwrap_or(&self.key)
+    }
+
+    /// FA faction key whose weapon-effect style this faction uses.
+    #[allow(dead_code)]
+    pub fn effects_key(&self) -> &str {
+        self.def.as_ref().map(|d| d.effects.as_str()).unwrap_or(&self.key)
+    }
+
+    /// FA faction key the HUD palette starts from (the faction itself or its `Base`).
+    pub fn theme_key(&self) -> &str {
+        match self.def.as_deref() {
+            Some(d) if !d.base.is_empty() => &d.base,
+            _ => &self.key,
+        }
+    }
+
     pub fn can_build(&self, unit_type: &str) -> bool {
         [
             &self.factory,
@@ -1264,212 +2413,6 @@ impl Faction {
     }
 }
 
-/// Core 10 T1 blueprint ids per faction `[commander, factory, mex, pgen, pd, radar, engineer, tank, bot, artillery]`.
-pub const FACTION_TABLE: &[(&str, &[&str])] = &[
-    (
-        "uef",
-        &[
-            "UEL0001", "UEB0101", "UEB1103", "UEB1101", "UEB2101", "UEB3101", "UEL0105", "UEL0201",
-            "UEL0106", "UEL0103",
-        ],
-    ),
-    (
-        "cybran",
-        &[
-            "URL0001", "URB0101", "URB1103", "URB1101", "URB2101", "URB3101", "URL0105", "URL0107",
-            "URL0106", "URL0103",
-        ],
-    ),
-    (
-        "aeon",
-        &[
-            "UAL0001", "UAB0101", "UAB1103", "UAB1101", "UAB2101", "UAB3101", "UAL0105", "UAL0201",
-            "UAL0106", "UAL0103",
-        ],
-    ),
-    (
-        "seraphim",
-        &[
-            "XSL0001", "XSB0101", "XSB1103", "XSB1101", "XSB2101", "XSB3101", "XSL0105", "XSL0201",
-            "XSL0101", "XSL0103",
-        ],
-    ),
-];
-
-struct ExtendedFactionDef {
-    air_fac: &'static str,
-    naval_fac: &'static str,
-    hydro: &'static str,
-    m_sto: &'static str,
-    e_sto: &'static str,
-    shield: &'static str,
-    aa: &'static str,
-    tac_msl: &'static str,
-    strat_msl: &'static str,
-    tmd: &'static str,
-    smd: &'static str,
-    exp: &'static str,
-    t2_fac: &'static str,
-    t3_fac: &'static str,
-    t2_air_fac: &'static str,
-    t3_air_fac: &'static str,
-    t2_nav_fac: &'static str,
-    t3_nav_fac: &'static str,
-    t2_mex: &'static str,
-    t3_mex: &'static str,
-    t2_pgen: &'static str,
-    t3_pgen: &'static str,
-    t3_shield: &'static str,
-    t2_aa: &'static str,
-    t2_eng: &'static str,
-    t3_eng: &'static str,
-    t2_land: &'static [&'static str],
-    t3_land: &'static [&'static str],
-    air: &'static [&'static str],
-    naval: &'static [&'static str],
-}
-
-const EXTENDED_FACTIONS: [ExtendedFactionDef; 4] = [
-    ExtendedFactionDef {
-        air_fac: "UEB0102",
-        naval_fac: "UEB0103",
-        hydro: "UEB1102",
-        m_sto: "UEB1106",
-        e_sto: "UEB1105",
-        shield: "UEB4202",
-        aa: "UEB2104",
-        tac_msl: "UEB2108",
-        strat_msl: "UEB2305",
-        tmd: "UEB4201",
-        smd: "UEB4302",
-        exp: "UEL0401",
-        t2_fac: "UEB0201",
-        t3_fac: "UEB0301",
-        t2_air_fac: "UEB0202",
-        t3_air_fac: "UEB0302",
-        t2_nav_fac: "UEB0203",
-        t3_nav_fac: "UEB0303",
-        t2_mex: "UEB1202",
-        t3_mex: "UEB1302",
-        t2_pgen: "UEB1201",
-        t3_pgen: "UEB1301",
-        t3_shield: "UEB4301",
-        t2_aa: "UEB2204",
-        t2_eng: "UEL0208",
-        t3_eng: "UEL0309",
-        t2_land: &["UEL0202"],
-        t3_land: &["UEL0303"],
-        air: &["UEA0102", "UEA0103", "UEA0203", "UEA0304"],
-        naval: &["UES0103", "UES0201", "UES0302"],
-    },
-    ExtendedFactionDef {
-        air_fac: "URB0102",
-        naval_fac: "URB0103",
-        hydro: "URB1102",
-        m_sto: "URB1106",
-        e_sto: "URB1105",
-        shield: "URB4202",
-        aa: "URB2104",
-        tac_msl: "URB2108",
-        strat_msl: "URB2305",
-        tmd: "URB4201",
-        smd: "URB4302",
-        exp: "URL0402",
-        t2_fac: "URB0201",
-        t3_fac: "URB0301",
-        t2_air_fac: "URB0202",
-        t3_air_fac: "URB0302",
-        t2_nav_fac: "URB0203",
-        t3_nav_fac: "URB0303",
-        t2_mex: "URB1202",
-        t3_mex: "URB1302",
-        t2_pgen: "URB1201",
-        t3_pgen: "URB1301",
-        t3_shield: "URB4204",
-        t2_aa: "URB2204",
-        t2_eng: "URL0208",
-        t3_eng: "URL0309",
-        t2_land: &["URL0202"],
-        t3_land: &["URL0303"],
-        air: &["URA0102", "URA0103", "URA0203", "URA0304"],
-        naval: &["URS0103", "URS0201", "URS0302"],
-    },
-    ExtendedFactionDef {
-        air_fac: "UAB0102",
-        naval_fac: "UAB0103",
-        hydro: "UAB1102",
-        m_sto: "UAB1106",
-        e_sto: "UAB1105",
-        shield: "UAB4202",
-        aa: "UAB2104",
-        tac_msl: "UAB2108",
-        strat_msl: "UAB2305",
-        tmd: "UAB4201",
-        smd: "UAB4302",
-        exp: "UAL0401",
-        t2_fac: "UAB0201",
-        t3_fac: "UAB0301",
-        t2_air_fac: "UAB0202",
-        t3_air_fac: "UAB0302",
-        t2_nav_fac: "UAB0203",
-        t3_nav_fac: "UAB0303",
-        t2_mex: "UAB1202",
-        t3_mex: "UAB1302",
-        t2_pgen: "UAB1201",
-        t3_pgen: "UAB1301",
-        t3_shield: "UAB4301",
-        t2_aa: "UAB2204",
-        t2_eng: "UAL0208",
-        t3_eng: "UAL0309",
-        t2_land: &["UAL0202"],
-        t3_land: &["UAL0303"],
-        air: &["UAA0102", "UAA0103", "UAA0203", "UAA0304"],
-        naval: &["UAS0103", "UAS0201", "UAS0302"],
-    },
-    ExtendedFactionDef {
-        air_fac: "XSB0102",
-        naval_fac: "XSB0103",
-        hydro: "XSB1102",
-        m_sto: "XSB1106",
-        e_sto: "XSB1105",
-        shield: "XSB4202",
-        aa: "XSB2104",
-        tac_msl: "XSB2108",
-        strat_msl: "XSB2305",
-        tmd: "XSB4201",
-        smd: "XSB4302",
-        exp: "XSL0401",
-        t2_fac: "XSB0201",
-        t3_fac: "XSB0301",
-        t2_air_fac: "XSB0202",
-        t3_air_fac: "XSB0302",
-        t2_nav_fac: "XSB0203",
-        t3_nav_fac: "XSB0303",
-        t2_mex: "XSB1202",
-        t3_mex: "XSB1302",
-        t2_pgen: "XSB1201",
-        t3_pgen: "XSB1301",
-        t3_shield: "XSB4301",
-        t2_aa: "XSB2204",
-        t2_eng: "XSL0208",
-        t3_eng: "XSL0309",
-        t2_land: &["XSL0202"],
-        t3_land: &["XSL0303"],
-        air: &["XSA0102", "XSA0103", "XSA0203", "XSA0304"],
-        naval: &["XSS0103", "XSS0201", "XSS0302"],
-    },
-];
-
-/// Phase 18 per-faction additions (same order as [`FACTION_TABLE`]):
-/// `(factory-producible units, engineer-buildable structures)`.
-/// T1/T2 air transports, the Cybran mobile stealth field and stealth field generators.
-const PHASE18_EXTRAS: [(&[&str], &[&str]); 4] = [
-    (&["UEA0107", "UEA0104"], &["UEB4203"]),
-    (&["URA0107", "URA0104", "URL0306"], &["URB4203"]),
-    (&["UAA0107", "UAA0104"], &["UAB4203"]),
-    (&["XSA0107", "XSA0104"], &["XSB4203"]),
-];
-
 #[derive(Debug, Clone, Default)]
 pub struct Catalog {
     pub types: BTreeMap<String, UnitType>,
@@ -1482,9 +2425,52 @@ pub struct Catalog {
     pub roster: Arc<roster::Roster>,
     /// Phase 24: enabled blueprint mods (recorded in replay / save / handshake headers).
     pub mods: Vec<mods::ModIdentity>,
+    /// Phase 89: `BuffBlueprint` definitions by name (from mods), for named buff references.
+    pub buffs: BTreeMap<String, Arc<BuffDef>>,
+    /// Phase 122: re-skinned unit id -> source FA unit id (meshes, icons, sounds).
+    pub art_source: BTreeMap<String, String>,
+    /// Phase 124: directories of the enabled mods / content packages, searched for the
+    /// `Display.ContentUnit` art of content units (presentation only).
+    pub content_dirs: Vec<std::path::PathBuf>,
+    /// FA adjacency buff table loaded from `gamedata/lua.scd` (`lua/sim/AdjacencyBuffs.lua`),
+    /// falling back to [`AdjacencyTable::fa_fallback`] when the install is absent.
+    pub adjacency: Arc<AdjacencyTable>,
 }
 
 impl Catalog {
+    /// Phase 89: a buff reference's definition (inline, or a `BuffBlueprint` by name).
+    pub fn resolve_buff(&self, r: &BuffRef) -> Option<Arc<BuffDef>> {
+        match r {
+            BuffRef::Inline(d) => Some(Arc::clone(d)),
+            BuffRef::Named(n) => self.buffs.get(n).cloned(),
+        }
+    }
+
+    /// Phase 89: reads the missile cost of enhancement launchers from their projectile
+    /// blueprints (`projectiles.scd`, `Economy`); launchers keep the FA defaults when the
+    /// projectile is missing.
+    fn fill_missile_costs(&mut self, game_dir: &Path) {
+        let scd_path = scd::gamedata_dir(game_dir).join("projectiles.scd");
+        let mut cache: BTreeMap<String, Option<Value>> = BTreeMap::new();
+        for t in self.types.values_mut() {
+            for (label, proj) in t.ext.missile_projectiles.clone() {
+                let econ = cache
+                    .entry(proj.to_ascii_lowercase())
+                    .or_insert_with(|| {
+                        let inner = proj.trim_start_matches('/');
+                        let (_, bytes) = scd::read_scd_file_ci(&scd_path, inner).ok()?;
+                        let (_, root) = blueprint::parse_any_blueprint(&String::from_utf8_lossy(&bytes)).ok()?;
+                        root.get("Economy").cloned()
+                    })
+                    .clone();
+                let Some(econ) = econ else { continue };
+                if let Some((_, m)) = t.ext.enh_missiles.iter_mut().find(|(_, m)| m.label == label) {
+                    m.set_economy(&econ);
+                }
+            }
+        }
+    }
+
     /// [`Faction::can_build`] plus Phase 18 extras.
     pub fn faction_can_build(&self, faction: usize, unit_type: &str) -> bool {
         self.factions.get(faction).is_some_and(|f| f.can_build(unit_type))
@@ -1509,18 +2495,59 @@ impl Catalog {
         self.extra_producible
             .get(faction)
             .map(|v| {
-                v.iter()
-                    .filter(|t| self.types.get(*t).is_some_and(|u| u.ext.transport.is_some()))
-                    .cloned()
-                    .collect()
+                v.iter().filter(|t| self.types.get(*t).is_some_and(|u| u.ext.transport.is_some())).cloned().collect()
             })
             .unwrap_or_default()
     }
 
     pub fn faction_index(&self, key: &str) -> Option<usize> {
-        self.factions
-            .iter()
-            .position(|f| f.key.eq_ignore_ascii_case(key))
+        self.factions.iter().position(|f| f.key.eq_ignore_ascii_case(key))
+    }
+
+    /// Phase 122: the blueprint id whose art (meshes, textures, icons, sounds) unit type
+    /// `id` uses — the source FA unit of a re-skinned unit, else `id` itself.
+    pub fn art_id<'a>(&'a self, id: &'a str) -> &'a str {
+        self.art_source.get(id).map(String::as_str).unwrap_or(id)
+    }
+
+    /// Phase 122: applies each faction's mechanic hooks to its own unit types (roster
+    /// faction). `Standard` rules (every FA faction) change nothing.
+    fn apply_mechanics(&mut self) {
+        use crate::faction::{ConstructionRule, EconomyRule, MovementRule};
+        let roster = Arc::clone(&self.roster);
+        for (fi, f) in self.factions.iter().enumerate() {
+            let m = f.mechanics();
+            if m.is_standard() {
+                continue;
+            }
+            let Some(ids) = roster.playable.get(fi) else {
+                continue;
+            };
+            for id in ids {
+                let Some(t) = self.types.get_mut(id) else {
+                    continue;
+                };
+                if let EconomyRule::Scaled { mass_pct, energy_pct } = m.economy {
+                    if t.mass_per_tick > 0 {
+                        t.mass_per_tick = t.mass_per_tick * i64::from(mass_pct) / 100;
+                    }
+                    if t.energy_per_tick > 0 {
+                        t.energy_per_tick = t.energy_per_tick * i64::from(energy_pct) / 100;
+                    }
+                }
+                if let ConstructionRule::Scaled { build_rate_pct } = m.construction
+                    && t.build_rate > 0
+                {
+                    t.build_rate = (t.build_rate * i64::from(build_rate_pct) / 100).max(1);
+                }
+                if let MovementRule::Scaled { speed_pct } = m.movement
+                    && t.domain != NavDomain::Air
+                    && t.speed_per_tick > 0
+                {
+                    t.speed_per_tick = (t.speed_per_tick * i64::from(speed_pct) / 100).max(1);
+                }
+            }
+        }
     }
 
     pub fn get(&self, id: &str) -> Option<&UnitType> {
@@ -1549,9 +2576,18 @@ impl Catalog {
     /// Phase 24: every playable unit type of faction index `faction`, ordered by
     /// `(tier, id)`.
     pub fn faction_roster(&self, faction: usize) -> Vec<&UnitType> {
-        let key = self.factions.get(faction).map(|f| f.key.as_str()).unwrap_or("");
-        let Some(ri) = roster::FACTION_CATS.iter().position(|(k, _)| *k == key) else {
+        let Some(f) = self.factions.get(faction) else {
             return Vec::new();
+        };
+        // Phase 122: the roster's playable sets follow the catalog's faction order (one per
+        // faction category); hand-made test factions fall back to the FA key table.
+        let ri = if !f.category.is_empty() {
+            faction
+        } else {
+            let Some(ri) = roster::FACTION_CATS.iter().position(|(k, _)| *k == f.key) else {
+                return Vec::new();
+            };
+            ri
         };
         let mut v: Vec<&UnitType> = self
             .roster
@@ -1572,11 +2608,8 @@ impl Catalog {
     /// `UEC1101`) from `units.scd` that are not part of the skirmish roster. No-op when all
     /// `ids` are already loaded.
     pub fn ensure_mission_types(&mut self, game_dir: &Path, ids: &[String]) -> Result<(), String> {
-        let missing: Vec<String> = ids
-            .iter()
-            .map(|s| s.to_ascii_uppercase())
-            .filter(|id| !self.types.contains_key(id))
-            .collect();
+        let missing: Vec<String> =
+            ids.iter().map(|s| s.to_ascii_uppercase()).filter(|id| !self.types.contains_key(id)).collect();
         if missing.is_empty() {
             return Ok(());
         }
@@ -1591,9 +2624,8 @@ impl Catalog {
             let root = blueprint::parse_blueprint(&String::from_utf8_lossy(&bytes))
                 .map_err(|e| format!("bad blueprint '{id}': {e}"))?;
             let info = roster::BpInfo::from_blueprint(&id, &root);
-            let role = roster::infer_role(&info).unwrap_or_else(|_| {
-                if info.has("STRUCTURE") { Role::MassStorage } else { Role::Mobile }
-            });
+            let role = roster::infer_role(&info)
+                .unwrap_or_else(|_| if info.has("STRUCTURE") { Role::MassStorage } else { Role::Mobile });
             self.types.insert(id.clone(), UnitType::from_blueprint(&id, role, &root));
         }
         Ok(())
@@ -1602,12 +2634,25 @@ impl Catalog {
     /// Phase 24: derives the data-driven roster from parsed blueprints and adds every
     /// playable type that the legacy tables did not load.
     fn extend_from_roster(&mut self, roots: &BTreeMap<String, Value>) {
+        // Phase 122: a blueprint's faction is the first catalog faction whose category it
+        // carries (the FA four in FA order, then mod factions).
+        let cats: Vec<String> = self.factions.iter().map(|f| f.category.to_ascii_uppercase()).collect();
         let infos: BTreeMap<String, roster::BpInfo> = roots
             .iter()
-            .map(|(id, r)| (id.clone(), roster::BpInfo::from_blueprint(id, r)))
+            .map(|(id, r)| (id.clone(), roster::BpInfo::from_blueprint(id, r).with_faction_cats(&cats)))
             .collect();
-        let fixed: BTreeMap<String, Role> = self.types.iter().map(|(id, t)| (id.to_ascii_uppercase(), t.role)).collect();
-        let r = roster::derive(&infos, &fixed);
+        let fixed: BTreeMap<String, Role> =
+            self.types.iter().map(|(id, t)| (id.to_ascii_uppercase(), t.role)).collect();
+        let mut r = roster::derive(&infos, &fixed);
+        // Factions sharing a category share its playable set.
+        r.playable.resize(r.playable.len().max(cats.len()), BTreeSet::new());
+        for (i, c) in cats.iter().enumerate() {
+            if let Some(first) = cats.iter().position(|x| x == c)
+                && first != i
+            {
+                r.playable[i] = r.playable[first].clone();
+            }
+        }
         for (id, e) in &r.entries {
             if e.status != roster::Status::Playable || self.types.contains_key(id) {
                 continue;
@@ -1615,16 +2660,7 @@ impl Catalog {
             let (Some(role), Some(root)) = (e.role, roots.get(id)) else {
                 continue;
             };
-            let mut t = UnitType::from_blueprint(id, role, root);
-            if role == Role::Generator {
-                // Mass fabricators trade energy for mass.
-                let upkeep = root
-                    .get("Economy")
-                    .and_then(|e| e.get_f64("MaintenanceConsumptionPerSecondEnergy"))
-                    .unwrap_or(0.0)
-                    .max(0.0);
-                t.energy_per_tick -= (upkeep * SCALE as f64).round() as i64 / TICK_HZ as i64;
-            }
+            let t = UnitType::from_blueprint(id, role, root);
             self.types.insert(id.clone(), t);
         }
         // Phase 32: mobile units with produce / build options become mobile factories /
@@ -1646,15 +2682,32 @@ impl Catalog {
                 self.types.insert(id.clone(), UnitType::from_blueprint(&id, role, root));
             }
         }
+        // Phase 124 / 126: mutation branches, planted / grove nodes and spawned drones.
+        let mut layer_ids: Vec<String> = Vec::new();
+        for t in self.types.values() {
+            let l = &t.ext.layer;
+            layer_ids.extend(l.mutation.iter().flat_map(|m| m.branches.iter().cloned()));
+            layer_ids.extend(l.plant_nodes.iter().map(|p| p.unit.clone()));
+            layer_ids.extend(l.death_grove.iter().map(|g| g.2.clone()).filter(|u| !u.is_empty()));
+            layer_ids.extend(l.field.drone_spawner.iter().map(|s| s.unit.clone()));
+            for e in &t.ext.enhancements {
+                layer_ids.extend(e.layer.field.drone_spawner.iter().map(|s| s.unit.clone()));
+            }
+        }
+        for id in layer_ids {
+            if !self.types.contains_key(&id)
+                && let (Some(root), Some(info)) = (roots.get(&id), infos.get(&id))
+            {
+                let role = roster::infer_role(info).unwrap_or(Role::Mobile);
+                self.types.insert(id.clone(), UnitType::from_blueprint(&id, role, root));
+            }
+        }
         // Phase 33: an orbital launch centre's satellite is its faction's `SATELLITE` unit.
-        let launchers: Vec<String> = self.types.values().filter(|t| t.role == Role::Orbital).map(|t| t.id.clone()).collect();
+        let launchers: Vec<String> =
+            self.types.values().filter(|t| t.role == Role::Orbital).map(|t| t.id.clone()).collect();
         for lid in launchers {
             let fac = infos.get(&lid.to_ascii_uppercase()).and_then(roster::BpInfo::faction);
-            let sat = infos
-                .values()
-                .filter(|b| b.has("SATELLITE") && b.faction() == fac)
-                .map(|b| b.id.clone())
-                .min();
+            let sat = infos.values().filter(|b| b.has("SATELLITE") && b.faction() == fac).map(|b| b.id.clone()).min();
             if let Some(sid) = sat
                 && let Some(root) = roots.get(&sid)
             {
@@ -1677,8 +2730,8 @@ impl Catalog {
         self.roster = Arc::new(r);
     }
 
-    /// Load every faction in [`FACTION_TABLE`] and extended Phase 12 units from `units.scd`,
-    /// apply the process-wide enabled mods ([`mods::active`]) and add the Phase 24
+    /// Load every faction of the Phase 122 registry (the FA factions from `data/factions`,
+    /// then mod factions) from `units.scd`, apply the process-wide enabled mods ([`mods::active`]) and add the Phase 24
     /// data-driven roster.
     pub fn load(game_dir: &Path) -> Result<Self, String> {
         let active = mods::active()?;
@@ -1702,17 +2755,46 @@ impl Catalog {
 
     /// [`Catalog::load`] with an explicit mod list (applied in order).
     pub fn load_with_mods(game_dir: &Path, mod_list: &[mods::Mod]) -> Result<Self, String> {
-        let mut roots = Self::read_blueprints(game_dir)?;
+        let roots = Self::read_blueprints(game_dir)?;
+        Self::from_roots_with_mods(game_dir, roots, mod_list)
+    }
+
+    /// Phase 122: applies `mod_list` (blueprints, then the mod factions' re-skins) to `roots`
+    /// and builds the catalog with the faction registry of those mods.
+    pub fn from_roots_with_mods(
+        game_dir: &Path,
+        mut roots: BTreeMap<String, Value>,
+        mod_list: &[mods::Mod],
+    ) -> Result<Self, String> {
         mods::apply(&mut roots, mod_list)?;
-        let mut cat = Self::from_roots(game_dir, &roots)?;
+        let defs = crate::faction::registry(mod_list)?;
+        let art = crate::faction::apply_reskins(&mut roots, &defs)?;
+        let mut cat = Self::from_roots_with_factions(game_dir, &roots, &defs, art)?;
         cat.mods = mod_list.iter().map(mods::Mod::identity).collect();
+        cat.content_dirs = mod_list.iter().filter_map(|m| m.dir.clone()).collect();
+        cat.buffs = mods::buff_blueprints(mod_list)?;
         Ok(cat)
     }
 
-    /// Builds the catalog from parsed (and possibly modded) blueprints.
+    /// Builds the catalog from parsed (and possibly modded) blueprints with the FA factions.
+    #[allow(dead_code)]
     pub fn from_roots(game_dir: &Path, roots: &BTreeMap<String, Value>) -> Result<Self, String> {
+        Self::from_roots_with_factions(game_dir, roots, crate::faction::builtin(), BTreeMap::new())
+    }
+
+    /// Phase 122: [`Catalog::from_roots`] for the faction definitions `defs` (wire-id order).
+    pub fn from_roots_with_factions(
+        game_dir: &Path,
+        roots: &BTreeMap<String, Value>,
+        defs: &[crate::faction::FactionDef],
+        art_source: BTreeMap<String, String>,
+    ) -> Result<Self, String> {
         let units_scd = scd::gamedata_dir(game_dir).join("units.scd");
-        let mut cat = Catalog::default();
+        let mut cat = Catalog {
+            art_source,
+            adjacency: Arc::new(AdjacencyTable::load_from_game_dir(game_dir)),
+            ..Catalog::default()
+        };
 
         let load_id = |types: &mut BTreeMap<String, UnitType>, id: &str, role: Role| -> Result<(), String> {
             if types.contains_key(id) {
@@ -1725,127 +2807,42 @@ impl Catalog {
             Ok(())
         };
 
-        for (fi, (key, ids)) in FACTION_TABLE.iter().enumerate() {
-            for (i, id) in ids.iter().enumerate() {
-                let role = match i {
-                    0 => Role::Commander,
-                    1 => Role::Factory,
-                    2 => Role::Extractor,
-                    3 => Role::Generator,
-                    4 => Role::PointDefense,
-                    5 => Role::Radar,
-                    6 => Role::Engineer,
-                    _ => Role::Mobile,
-                };
-                load_id(&mut cat.types, id, role)?;
-            }
-
-            let ext = &EXTENDED_FACTIONS[fi];
-            for (id, role) in [
-                (ext.air_fac, Role::AirFactory),
-                (ext.naval_fac, Role::NavalFactory),
-                (ext.hydro, Role::Hydro),
-                (ext.m_sto, Role::MassStorage),
-                (ext.e_sto, Role::EnergyStorage),
-                (ext.shield, Role::Shield),
-                (ext.aa, Role::AntiAir),
-                (ext.tac_msl, Role::MissileSilo),
-                (ext.strat_msl, Role::MissileSilo),
-                (ext.tmd, Role::MissileDefense),
-                (ext.smd, Role::MissileDefense),
-                (ext.exp, Role::Experimental),
-                (ext.t2_fac, Role::Factory),
-                (ext.t3_fac, Role::Factory),
-                (ext.t2_air_fac, Role::AirFactory),
-                (ext.t3_air_fac, Role::AirFactory),
-                (ext.t2_nav_fac, Role::NavalFactory),
-                (ext.t3_nav_fac, Role::NavalFactory),
-                (ext.t2_mex, Role::Extractor),
-                (ext.t3_mex, Role::Extractor),
-                (ext.t2_pgen, Role::Generator),
-                (ext.t3_pgen, Role::Generator),
-                (ext.t3_shield, Role::Shield),
-                (ext.t2_aa, Role::AntiAir),
-                (ext.t2_eng, Role::Engineer),
-                (ext.t3_eng, Role::Engineer),
-            ] {
-                let _ = load_id(&mut cat.types, id, role);
-            }
-            for &id in ext
-                .t2_land
-                .iter()
-                .chain(ext.t3_land.iter())
-                .chain(ext.air.iter())
-                .chain(ext.naval.iter())
-            {
-                let _ = load_id(&mut cat.types, id, Role::Mobile);
-            }
-
-            cat.factions.push(Faction {
-                key: (*key).to_string(),
-                commander: ids[0].to_string(),
-                factory: ids[1].to_string(),
-                extractor: ids[2].to_string(),
-                generator: ids[3].to_string(),
-                point_defense: ids[4].to_string(),
-                radar: ids[5].to_string(),
-                engineer: ids[6].to_string(),
-                land_units: ids[7..].iter().map(|s| (*s).to_string()).collect(),
-                air_factory: ext.air_fac.into(),
-                naval_factory: ext.naval_fac.into(),
-                hydro: ext.hydro.into(),
-                mass_storage: ext.m_sto.into(),
-                energy_storage: ext.e_sto.into(),
-                shield: ext.shield.into(),
-                anti_air: ext.aa.into(),
-                tac_missile: ext.tac_msl.into(),
-                strat_missile: ext.strat_msl.into(),
-                tac_defense: ext.tmd.into(),
-                strat_defense: ext.smd.into(),
-                experimental: ext.exp.into(),
-                t2_land_factory: ext.t2_fac.into(),
-                t3_land_factory: ext.t3_fac.into(),
-                t2_mex: ext.t2_mex.into(),
-                t3_mex: ext.t3_mex.into(),
-                t2_pgen: ext.t2_pgen.into(),
-                t3_pgen: ext.t3_pgen.into(),
-                t3_shield: ext.t3_shield.into(),
-                t2_engineer: ext.t2_eng.into(),
-                t3_engineer: ext.t3_eng.into(),
-                t2_land_units: ext.t2_land.iter().map(|s| (*s).to_string()).collect(),
-                t3_land_units: ext.t3_land.iter().map(|s| (*s).to_string()).collect(),
-                air_units: ext.air.iter().map(|s| (*s).to_string()).collect(),
-                naval_units: ext.naval.iter().map(|s| (*s).to_string()).collect(),
-            });
-
-            // Phase 18 extras (missing blueprints are skipped, never fatal).
-            let (prod, build) = PHASE18_EXTRAS[fi];
-            let mut p = Vec::new();
-            for &id in prod {
-                if load_id(&mut cat.types, id, Role::Mobile).is_ok() {
-                    p.push(id.to_string());
+        for def in defs {
+            let mut prod = Vec::new();
+            let mut build = Vec::new();
+            for (id, role, kind) in def.roster.load_plan() {
+                use crate::faction::LoadKind;
+                match kind {
+                    LoadKind::Required => load_id(&mut cat.types, id, role)
+                        .map_err(|e| format!("faction '{}' ({}): {e}", def.key, def.name))?,
+                    LoadKind::Optional => {
+                        let _ = load_id(&mut cat.types, id, role);
+                    }
+                    // Phase 18 extras (missing blueprints are skipped, never fatal).
+                    LoadKind::ExtraProducible => {
+                        if load_id(&mut cat.types, id, role).is_ok() {
+                            prod.push(id.to_string());
+                        }
+                    }
+                    LoadKind::ExtraBuildable => {
+                        if load_id(&mut cat.types, id, role).is_ok() {
+                            build.push(id.to_string());
+                        }
+                    }
                 }
             }
-            let mut b = Vec::new();
-            for &id in build {
-                if load_id(&mut cat.types, id, Role::Radar).is_ok() {
-                    b.push(id.to_string());
-                }
-            }
-            cat.extra_producible.push(p);
-            cat.extra_buildable.push(b);
+            cat.factions.push(Faction::from_def(def));
+            cat.extra_producible.push(prod);
+            cat.extra_buildable.push(build);
         }
         cat.extend_from_roster(roots);
 
         // Transport capacity comes from the mesh skeleton's attach points, like the engine.
-        let transport_ids: Vec<String> = cat
-            .types
-            .values()
-            .filter(|t| t.ext.transport.is_some())
-            .map(|t| t.id.clone())
-            .collect();
+        let transport_ids: Vec<String> =
+            cat.types.values().filter(|t| t.ext.transport.is_some()).map(|t| t.id.clone()).collect();
         for id in transport_ids {
-            let inner = format!("units/{id}/{id}_lod0.scm");
+            let art = cat.art_id(&id).to_string();
+            let inner = format!("units/{art}/{art}_lod0.scm");
             let Ok((_, bytes)) = scd::read_scd_file_ci(&units_scd, &inner) else {
                 continue;
             };
@@ -1861,38 +2858,113 @@ impl Catalog {
                 spec.large = l;
             }
         }
+        cat.fill_missile_costs(game_dir);
+        cat.apply_mechanics();
         Ok(cat)
+    }
+}
+
+/// Phase 59: movement intent resolved from a unit's front order for one tick.
+#[derive(Debug, Clone, Copy)]
+enum MoveIntent {
+    /// Standard travel waypoint (`Move`, `Patrol`, `AttackMove` cruise, ground `Build`/`Reclaim`).
+    Waypoint { goal: (i64, i64) },
+    /// Precise landing / hover approach (`Dock`, `Unload`, `Ferry`, pod `Repair`/`Assist`).
+    Land { goal: (i64, i64) },
+    /// Active combat engagement — drives winged bomber runs, fighter dogfighting, and gunship circling.
+    Engage { goal: (i64, i64), target_vel: (i64, i64), target_air: bool },
+}
+
+impl MoveIntent {
+    fn goal(self) -> (i64, i64) {
+        match self {
+            MoveIntent::Waypoint { goal } | MoveIntent::Land { goal } | MoveIntent::Engage { goal, .. } => goal,
+        }
+    }
+
+    fn set_goal(&mut self, new_goal: (i64, i64)) {
+        match self {
+            MoveIntent::Waypoint { goal } | MoveIntent::Land { goal } | MoveIntent::Engage { goal, .. } => {
+                *goal = new_goal
+            }
+        }
     }
 }
 
 /// Orders a unit can hold. The queue head is the active order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UnitOrder {
-    Move { x: i64, y: i64 },
-    AttackMove { x: i64, y: i64 },
+    Move {
+        x: i64,
+        y: i64,
+    },
+    AttackMove {
+        x: i64,
+        y: i64,
+    },
     Attack(UnitId),
-    Build { unit_type: String, x: i64, y: i64 },
-    Reclaim { x: i64, y: i64 },
+    Build {
+        unit_type: String,
+        x: i64,
+        y: i64,
+    },
+    Reclaim {
+        x: i64,
+        y: i64,
+    },
     Repair(UnitId),
     Assist(UnitId),
     Overcharge(UnitId),
     Upgrade(String),
-    LaunchMissile { x: i64, y: i64 },
-    Patrol { x: i64, y: i64 },
+    LaunchMissile {
+        x: i64,
+        y: i64,
+    },
+    Patrol {
+        x: i64,
+        y: i64,
+    },
     /// Phase 18: walk to and board this air transport.
     Board(UnitId),
     /// Phase 18: (transport) fly to `(x, y)` and drop all cargo.
-    Unload { x: i64, y: i64 },
+    Unload {
+        x: i64,
+        y: i64,
+    },
     /// Phase 18: (ACU/SCU) install the named blueprint enhancement in place.
     Enhance(String),
     /// Phase 30: (aircraft) fly to this air staging platform, dock, refuel and repair.
     Dock(UnitId),
     /// Phase 35: keep firing at a map position (FA ground fire).
-    AttackGround { x: i64, y: i64 },
+    AttackGround {
+        x: i64,
+        y: i64,
+    },
     /// Phase 35: follow and protect a friendly unit.
     Guard(UnitId),
     /// Phase 36: (air transport) shuttle idle land units from `from` to `to`, forever.
-    Ferry { from: (i64, i64), to: (i64, i64) },
+    Ferry {
+        from: (i64, i64),
+        to: (i64, i64),
+    },
+    /// Phase 89: charge the teleporter in place, then warp to `(x, y)`.
+    Teleport {
+        x: i64,
+        y: i64,
+    },
+    /// Phase 125: move into service range of a friendly Field Depot / Crawler and swap hardpoint.
+    SwapHardpoint {
+        option: u8,
+    },
+    /// Phase 125: carry reclaimed hold mass to drop-off `target` (or nearest drop-off).
+    DeliverHold {
+        target: UnitId,
+    },
+    /// Phase 126: move to `from_gate`, charge in-network, and warp to `to_gate`.
+    GateTransit {
+        from_gate: UnitId,
+        to_gate: UnitId,
+    },
 }
 
 /// Phase 35: automatic engagement rule of a unit (FA `RULEUCC_RetaliateToggle`).
@@ -1935,19 +3007,72 @@ impl FireState {
 /// Player / AI input. Applied at the start of the next tick in issue order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
-    Move { units: Vec<UnitId>, x: i64, y: i64, queue: bool },
-    AttackMove { units: Vec<UnitId>, x: i64, y: i64, queue: bool },
-    Attack { units: Vec<UnitId>, target: UnitId, queue: bool },
-    Stop { units: Vec<UnitId> },
-    Build { builder: UnitId, unit_type: String, x: i64, y: i64, queue: bool },
-    Produce { factory: UnitId, unit_type: String, count: u32 },
-    Rally { factory: UnitId, x: i64, y: i64 },
-    Reclaim { units: Vec<UnitId>, x: i64, y: i64, queue: bool },
-    Repair { units: Vec<UnitId>, target: UnitId, queue: bool },
-    Assist { units: Vec<UnitId>, target: UnitId, queue: bool },
-    Overcharge { unit: UnitId, target: UnitId },
-    Upgrade { unit: UnitId, target_type: String },
-    LaunchMissile { unit: UnitId, x: i64, y: i64 },
+    Move {
+        units: Vec<UnitId>,
+        x: i64,
+        y: i64,
+        queue: bool,
+    },
+    AttackMove {
+        units: Vec<UnitId>,
+        x: i64,
+        y: i64,
+        queue: bool,
+    },
+    Attack {
+        units: Vec<UnitId>,
+        target: UnitId,
+        queue: bool,
+    },
+    Stop {
+        units: Vec<UnitId>,
+    },
+    Build {
+        builder: UnitId,
+        unit_type: String,
+        x: i64,
+        y: i64,
+        queue: bool,
+    },
+    Produce {
+        factory: UnitId,
+        unit_type: String,
+        count: u32,
+    },
+    Rally {
+        factory: UnitId,
+        x: i64,
+        y: i64,
+    },
+    Reclaim {
+        units: Vec<UnitId>,
+        x: i64,
+        y: i64,
+        queue: bool,
+    },
+    Repair {
+        units: Vec<UnitId>,
+        target: UnitId,
+        queue: bool,
+    },
+    Assist {
+        units: Vec<UnitId>,
+        target: UnitId,
+        queue: bool,
+    },
+    Overcharge {
+        unit: UnitId,
+        target: UnitId,
+    },
+    Upgrade {
+        unit: UnitId,
+        target_type: String,
+    },
+    LaunchMissile {
+        unit: UnitId,
+        x: i64,
+        y: i64,
+    },
     FormationMove {
         units: Vec<UnitId>,
         x: i64,
@@ -1956,37 +3081,146 @@ pub enum Command {
         spacing: i64,
         queue: bool,
     },
-    Patrol { units: Vec<UnitId>, x: i64, y: i64, queue: bool },
-    ToggleShield { units: Vec<UnitId>, enabled: bool },
+    Patrol {
+        units: Vec<UnitId>,
+        x: i64,
+        y: i64,
+        queue: bool,
+    },
+    ToggleShield {
+        units: Vec<UnitId>,
+        enabled: bool,
+    },
     /// Phase 18: `units` board air transport `transport`.
-    Load { units: Vec<UnitId>, transport: UnitId, queue: bool },
+    Load {
+        units: Vec<UnitId>,
+        transport: UnitId,
+        queue: bool,
+    },
     /// Phase 30: aircraft dock at an own air staging platform.
-    Dock { units: Vec<UnitId>, staging: UnitId, queue: bool },
+    Dock {
+        units: Vec<UnitId>,
+        staging: UnitId,
+        queue: bool,
+    },
     /// Phase 30: toggle automatic return to air staging on low fuel.
-    SetAutoRefuel { units: Vec<UnitId>, enabled: bool },
+    SetAutoRefuel {
+        units: Vec<UnitId>,
+        enabled: bool,
+    },
     /// Phase 35: engagement rule.
-    SetFireState { units: Vec<UnitId>, state: FireState },
+    SetFireState {
+        units: Vec<UnitId>,
+        state: FireState,
+    },
     /// Phase 35: fire at a map position until given another order.
-    AttackGround { units: Vec<UnitId>, x: i64, y: i64, queue: bool },
+    AttackGround {
+        units: Vec<UnitId>,
+        x: i64,
+        y: i64,
+        queue: bool,
+    },
     /// Phase 35: follow and protect a friendly unit.
-    Guard { units: Vec<UnitId>, target: UnitId, queue: bool },
+    Guard {
+        units: Vec<UnitId>,
+        target: UnitId,
+        queue: bool,
+    },
     /// Phase 35: pause / resume construction and production.
-    SetBuildPaused { units: Vec<UnitId>, paused: bool },
+    SetBuildPaused {
+        units: Vec<UnitId>,
+        paused: bool,
+    },
     /// Phase 36: move the `index`-th queued Move / AttackMove / Patrol point of each unit.
-    MoveWaypoint { units: Vec<UnitId>, index: u32, x: i64, y: i64 },
+    MoveWaypoint {
+        units: Vec<UnitId>,
+        index: u32,
+        x: i64,
+        y: i64,
+    },
     /// Phase 36: set up a ferry route for air transports.
-    Ferry { transports: Vec<UnitId>, from: (i64, i64), to: (i64, i64), queue: bool },
+    Ferry {
+        transports: Vec<UnitId>,
+        from: (i64, i64),
+        to: (i64, i64),
+        queue: bool,
+    },
     /// Phase 53: map ping for allies (0 alert / 1 move / 2 attack); allied AIs react.
-    Ping { kind: u8, x: i64, y: i64 },
+    Ping {
+        kind: u8,
+        x: i64,
+        y: i64,
+    },
+    /// Phase 70: lend units to an allied army (co-op "give units"). Commanders, units being
+    /// carried and drones stay; cargo and a station's drones go with their carrier. Orders,
+    /// build jobs and factory queues are cleared; the receiver's unit cap is respected.
+    GiveUnits {
+        units: Vec<UnitId>,
+        to: ArmyId,
+    },
+    /// Phase 89: units with a teleporter (`RULEUCC_Teleport`) charge it and warp to `(x, y)`.
+    Teleport {
+        units: Vec<UnitId>,
+        x: i64,
+        y: i64,
+    },
+    /// Phase 124: fully charged units with a `Mutation` spec cocoon and turn into branch
+    /// `branch` (0 = A, 1 = B) of their blueprint, paying its `CostPct`.
+    Mutate {
+        units: Vec<UnitId>,
+        branch: u8,
+    },
+    /// Phase 125: deploy / anchor (`deployed = true`) or fold / unanchor (`deployed = false`)
+    /// mobile crawlers, deployable turrets, power trucks or radar masts.
+    Deploy {
+        units: Vec<UnitId>,
+        deployed: bool,
+    },
+    /// Phase 125: swap modular hardpoint of `units` to option index `option` at a Field Depot or Crawler.
+    SwapHardpoint {
+        units: Vec<UnitId>,
+        option: u8,
+    },
+    /// Phase 125: scrap own non-commander units on the spot, leaving a reclaimable wreck.
+    ScrapUnit {
+        units: Vec<UnitId>,
+    },
+    /// Phase 126: in-network Phase Gate transit from `from_gate` to `to_gate`.
+    GateTransit {
+        units: Vec<UnitId>,
+        from_gate: UnitId,
+        to_gate: UnitId,
+        queue: bool,
+    },
+    /// Phase 126: tether a network projector (Conduit) to a friendly node `target`.
+    TetherNode {
+        unit: UnitId,
+        target: UnitId,
+    },
     /// Phase 18: `transports` fly to `(x, y)` and drop their cargo.
-    Unload { transports: Vec<UnitId>, x: i64, y: i64, queue: bool },
+    Unload {
+        transports: Vec<UnitId>,
+        x: i64,
+        y: i64,
+        queue: bool,
+    },
     /// Phase 18: install ACU/SCU enhancement `name` (blueprint `Enhancements` key).
-    Enhance { unit: UnitId, name: String },
+    Enhance {
+        unit: UnitId,
+        name: String,
+    },
     /// Phase 18: factory repeat-build toggle (finished units are re-queued).
-    SetRepeat { factories: Vec<UnitId>, enabled: bool },
+    SetRepeat {
+        factories: Vec<UnitId>,
+        enabled: bool,
+    },
     /// Phase 23: remove up to `count` queued `unit_type` entries from the back of a factory
     /// queue; when fewer are queued, the in-progress job of that type is cancelled too.
-    CancelProduce { factory: UnitId, unit_type: String, count: u32 },
+    CancelProduce {
+        factory: UnitId,
+        unit_type: String,
+        count: u32,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2023,8 +3257,23 @@ pub struct WeaponState {
     pub emp: bool,
     pub kamikaze: bool,
     pub stun: Option<(u32, i64)>,
+    /// Phase 59: forward firing cone half-angle (mrad) for winged aircraft weapons; 0 = 360°.
+    pub forward_arc_mrad: i64,
+    /// Phase 89: fires at naval targets only.
+    pub naval_only: bool,
+    /// Phase 97: fires at submarines only.
+    pub sub_only: bool,
+    /// Phase 97: fire cycle and the index of the next fire event within it.
+    pub burst: Burst,
+    pub shot_idx: u16,
     /// Phase 29: current turret yaw (mrad, `atan2(dx, dz)` convention).
     pub yaw: i64,
+    /// FA `EnergyRequired` (milli-energy per shot; 0 = no energy charge).
+    pub energy_required: i64,
+    /// FA `EnergyDrainPerSecond` (milli-energy per tick).
+    pub energy_drain_per_tick: i64,
+    /// Remaining milli-energy to drain before the next shot can fire (0 = charged).
+    pub energy_debt: i64,
 }
 
 impl WeaponState {
@@ -2045,7 +3294,32 @@ impl WeaponState {
             emp: w.emp,
             kamikaze: w.kamikaze,
             stun: w.stun,
+            forward_arc_mrad: w.forward_arc_mrad,
+            naval_only: w.naval_only,
+            sub_only: w.sub_only,
+            burst: w.burst,
+            shot_idx: 0,
             yaw: 0,
+            energy_required: w.energy_required,
+            energy_drain_per_tick: w.energy_drain_per_tick,
+            // The first charge uses the blueprint value (FA starts it when the weapon goes idle
+            // on completion; later salvos use the adjacency-scaled `EnergyRequired`).
+            energy_debt: if w.energy_charge_first { w.energy_required } else { 0 },
+        }
+    }
+
+    /// Phase 97: fires the next event of the cycle: `(projectiles, cooldown until the next
+    /// event, next event index)`. Cooldown counts ticks between fire ticks (a weapon with
+    /// `reset = 10` fires every 10 ticks).
+    pub fn burst_next(&self) -> (i64, u32, u16) {
+        let b = self.burst;
+        let total = b.total_events();
+        let i = u32::from(self.shot_idx).min(total - 1);
+        let shots = i64::from(b.event_shots.max(1));
+        if i + 1 < total {
+            (shots, (b.offset(i + 1) - b.offset(i)).max(1), (i + 1) as u16)
+        } else {
+            (shots, self.reset.saturating_sub(b.offset(i)).max(1), 0)
         }
     }
 }
@@ -2066,6 +3340,8 @@ pub struct Unit {
     pub weapons: Vec<WeaponState>,
     pub speed: i64,
     pub radius: i64,
+    /// Phase 60: rectangular footprint/skirt half-extents `(hx, hz)` in milli-units.
+    pub half_extents: (i64, i64),
     pub max_range: i64,
     pub can_fire_aa: bool,
     pub can_fire_surface: bool,
@@ -2081,7 +3357,8 @@ pub struct Unit {
     pub hydro_point: Option<usize>,
     pub silo_missiles: u32,
     pub silo_progress: i64,
-    pub adjacency_bonus_pct: i64,
+    /// FA adjacency multipliers in PPM (`ADJ_PPM = 1_000_000` = neutral).
+    pub adj: AdjState,
     pub turret_yaw_mrad: i64,
     pub moving: bool,
     pub orders: VecDeque<UnitOrder>,
@@ -2098,6 +3375,8 @@ pub struct Unit {
     // ----- Phase 18 -----
     /// Air transport carrying this unit (removed from the spatial grid while set).
     pub carried_by: Option<UnitId>,
+    /// Phase 103: the army that gave this unit away (first donor; share until death).
+    pub given_by: Option<ArmyId>,
     /// Passengers of an air transport, in boarding order.
     pub cargo: Vec<UnitId>,
     /// Factory repeat-build: completed units are re-queued.
@@ -2115,7 +3394,7 @@ pub struct Unit {
     pub intercept_cd: u32,
     still_ticks: u32,
     /// Armies (bit = army id) whose omni sensors (or allies') reveal this cloaked unit.
-    omni_mask: u8,
+    omni_mask: u16,
     /// Phase 29: hit-box height (milli, blueprint `SizeY`) for line-of-fire tests.
     pub height: i64,
     /// Phase 29: ground displacement during the last tick (milli), used to lead targets.
@@ -2138,19 +3417,77 @@ pub struct Unit {
     pub build_paused: bool,
     /// Phase 54: cached type economy `[mass/tick, energy/tick, mass storage, energy
     /// storage]` (refreshed on upgrade) so per-tick passes avoid catalog lookups.
-    eco: [i64; 4],
+    pub(crate) eco: [i64; 4],
+    /// Cached non-shield structure maintenance `[mass/tick, energy/tick]` (refreshed on upgrade).
+    pub maint_eco: [i64; 2],
+    /// True when this structure could not pay its maintenance upkeep on the last tick.
+    pub maint_stalled: bool,
+    /// Phase 59: current forward speed (milli-units/tick, ramps up to `self.speed`).
+    pub cur_speed: i64,
+    /// Phase 59: current hull/flight heading (mrad, `atan2(dx, dy)` convention).
+    pub heading_mrad: i64,
+    /// Phase 59: whether `heading_mrad` has been initialized by movement.
+    heading_init: bool,
+    /// Phase 59: current aircraft bank/roll angle (mrad, derived from turn rate × `BankFactor`).
+    pub bank_mrad: i64,
+    /// Phase 59: remaining break-off ticks after an aircraft attack pass.
+    air_breakoff_ticks: u16,
+    /// Phase 59: cached blueprint motion/flight parameters (refreshed on upgrade).
+    pub motion: MotionSpec,
+    /// Phase 89: timed buffs (auras), in application order.
+    pub buffs: Vec<ActiveBuff>,
+    /// Phase 89: ticks charged towards the queued teleport.
+    pub teleport_progress: u32,
+    /// Phase 89: shield timing of the active shield (blueprint or enhancement).
+    pub shield_timing: ShieldTiming,
+    /// Phase 89: ticks until shield regeneration resumes after a hit.
+    pub shield_regen_wait: u32,
+    /// Phase 89: the running recharge refills the shield (collapse) rather than keeping its
+    /// health (energy stall).
+    pub shield_refill: bool,
+    /// Phase 98: formation this unit marches in (0 = none; see [`crate::formation`]).
+    pub formation: u32,
+    /// Phase 98: the end of the current path is the nearest reachable stand-in for an
+    /// unreachable `path_goal`.
+    path_snap: Option<(i64, i64)>,
+    /// Phase 98: (factory) units rolled off so far — spreads them around the rally point.
+    rolloff_n: u32,
+    /// Phase 99: script-set invulnerability (`SetCanTakeDamage(false)` / `SetCanBeKilled(false)`).
+    pub invulnerable: bool,
+    /// Phase 99: suppress wreckage on death (e.g. survival auto-reclaim override).
+    pub no_wreck: bool,
+    /// Phase 124: root / biomass / mutation state.
+    pub lay: UnitLayers,
+    /// Phase 125: salvage hold, deploy/anchor, hardpoint and scrapyard state.
+    pub salv: UnitSalvage,
 }
 
 impl Unit {
+    /// Phase 101b (mission traces): the unit that hit this one last.
+    pub fn last_hit_by_unit(&self) -> Option<UnitId> {
+        self.last_hit_by_unit
+    }
+
     #[allow(dead_code)]
     pub fn is_idle(&self) -> bool {
         self.orders.is_empty() && self.build.is_none() && self.production.is_empty()
     }
 
+    /// Phase 59: true for stationary structures (excludes mobile sonars which carry `Role::Radar`
+    /// for construction/intel grouping yet move across water).
+    pub fn is_immobile_structure(&self) -> bool {
+        self.role.is_structure() && self.speed == 0
+    }
+
     /// Whether army `army` may target this unit (not aboard a transport, and not cloaked
     /// unless revealed by `army`'s or its allies' omni sensors).
     pub fn targetable_by(&self, army: ArmyId) -> bool {
-        !self.untargetable && self.carried_by.is_none() && (!self.cloaked || (self.omni_mask >> (army & 7)) & 1 == 1)
+        !self.untargetable && self.carried_by.is_none() && (!self.cloaked || (self.omni_mask >> (army & 15)) & 1 == 1)
+    }
+
+    /// Phase 60: this unit's axis-aligned rectangular footprint/skirt box.
+    pub fn footprint_box(&self) -> RectBox {
+        RectBox::from_center(self.pos.x, self.pos.y, self.half_extents)
     }
 }
 
@@ -2171,6 +3508,8 @@ struct UnitSpatialSnap {
     x: i64,
     y: i64,
     radius: i64,
+    hx: i64,
+    hz: i64,
     speed: i64,
     is_struct: bool,
     /// Phase 28: wall sections are only auto-targeted when nothing else is in range.
@@ -2181,16 +3520,21 @@ struct UnitSpatialSnap {
     untargetable: bool,
     can_fire_aa: bool,
     can_fire_surface: bool,
+    /// Phase 97: every surface weapon is a torpedo (acquires naval targets only).
+    surface_naval_only: bool,
     max_range: i64,
     /// Phase 18: cloaked, and the armies whose omni reveals it.
     cloaked: bool,
-    omni_mask: u8,
+    omni_mask: u16,
+    /// Phase 98: moved last tick, and that tick's displacement (crowd yielding / sidestep).
+    moving: bool,
+    vel: (i64, i64),
 }
 
 impl UnitSpatialSnap {
     /// Phase 18: cloak blocks automatic target acquisition unless omni reveals it.
     fn hidden_from(&self, army: ArmyId) -> bool {
-        self.untargetable || (self.cloaked && (self.omni_mask >> (army & 7)) & 1 == 0)
+        self.untargetable || (self.cloaked && (self.omni_mask >> (army & 15)) & 1 == 0)
     }
 }
 
@@ -2222,6 +3566,10 @@ pub struct Projectile {
     /// Phase 33: EMP stun (ticks, radius) applied around the impact point.
     pub stun_ticks: u32,
     pub stun_radius: i64,
+    /// Phase 126: strategic EMP missile collapses enemy shields in `stun_radius` (Cascade Silo).
+    pub emp_shield_break: bool,
+    /// Phase 125: scrap wreck mass dropped on impact (0 = none; Junk Bomber / Dirty Bomb).
+    pub wreck_mass: i64,
 }
 
 /// Visual/audio telemetry emitted during simulation ticks (excluded from `state_hash()`).
@@ -2263,6 +3611,12 @@ pub enum SimEvent {
         pos: (i64, i64, i64),
         army: ArmyId,
     },
+    /// Phase 89: a unit warped from `from` to `to`.
+    Teleported {
+        from: (i64, i64, i64),
+        to: (i64, i64, i64),
+        army: ArmyId,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2284,6 +3638,12 @@ pub struct Army {
     pub units_lost: u32,
     pub kills: u32,
     pub damage_dealt: i64,
+    /// Phase 125 telemetry (not hashed): cumulative mass from passive income vs reclaim/salvage (milli).
+    pub mass_from_income: i64,
+    pub mass_from_reclaim: i64,
+    /// Phase 125 telemetry (not hashed): `[hardpoint swaps, deploys / anchors, scrapyard
+    /// rebuilds, hold-carriers lost with cargo]` completed by this army.
+    pub salvage_events: [u32; 4],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2349,21 +3709,25 @@ pub struct MapContext {
     pub markers: BTreeMap<String, (i64, i64)>,
     /// Phase 49: named rectangular areas `(x0, z0, x1, z1)` in milli-units from `_save.lua`.
     pub areas: BTreeMap<String, (i64, i64, i64, i64)>,
+    /// Phase 99: map-script metadata & file paths (`None` for synthetic test maps).
+    pub script_info: Option<scenario::MapScriptInfo>,
 }
 
 impl MapContext {
     /// Phase 49: looks up a named marker (exact, then ASCII case-insensitive).
     pub fn marker(&self, name: &str) -> Option<(i64, i64)> {
-        self.markers.get(name).copied().or_else(|| {
-            self.markers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, &v)| v)
-        })
+        self.markers
+            .get(name)
+            .copied()
+            .or_else(|| self.markers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, &v)| v))
     }
 
     /// Phase 49: looks up a named area rectangle `(x0, z0, x1, z1)` in milli-units.
     pub fn area(&self, name: &str) -> Option<(i64, i64, i64, i64)> {
-        self.areas.get(name).copied().or_else(|| {
-            self.areas.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, &v)| v)
-        })
+        self.areas
+            .get(name)
+            .copied()
+            .or_else(|| self.areas.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, &v)| v))
     }
     /// Phase 34: reclaimable props of `scmap`, values from the prop blueprints in `env.scd`
     /// (case-insensitive paths, cached per blueprint).
@@ -2380,10 +3744,15 @@ impl MapContext {
             let (mass, energy) = *values.entry(key.clone()).or_insert_with(|| {
                 scd::read_scd_file_ci(&env, &key)
                     .ok()
-                    .and_then(|(_, b)| blueprint::parse_any_blueprint(&String::from_utf8_lossy(&b)).ok().map(|(_, v)| v))
+                    .and_then(|(_, b)| {
+                        blueprint::parse_any_blueprint(&String::from_utf8_lossy(&b)).ok().map(|(_, v)| v)
+                    })
                     .and_then(|root| {
                         let e = root.get("Economy")?;
-                        Some((q(e.get_f64("ReclaimMassMax").unwrap_or(0.0).max(0.0)), q(e.get_f64("ReclaimEnergyMax").unwrap_or(0.0).max(0.0))))
+                        Some((
+                            q(e.get_f64("ReclaimMassMax").unwrap_or(0.0).max(0.0)),
+                            q(e.get_f64("ReclaimEnergyMax").unwrap_or(0.0).max(0.0)),
+                        ))
                     })
                     .unwrap_or((0, 0))
             });
@@ -2401,39 +3770,54 @@ impl MapContext {
 
     pub fn load(game_dir: &Path, map: &str) -> Result<Self, String> {
         let files = scenario::find_map(game_dir, map)?;
+        Self::load_files(game_dir, &files)
+    }
+
+    /// Phase 88: loads the map a lockstep handshake names — the folder the map sync found or
+    /// downloaded (`hs.map_dir`, matching `hs.map_hash`) when set, else by id.
+    pub fn load_for_handshake(game_dir: &Path, hs: &crate::net::Handshake) -> Result<Self, String> {
+        match &hs.map_dir {
+            Some(dir) => {
+                let files = scenario::map_files_from_dir(&hs.map_id, dir, game_dir, scenario::MapSource::Synced)?
+                    .ok_or_else(|| format!("map folder {} has no _scenario.lua", dir.display()))?;
+                Self::load_files(game_dir, &files)
+            }
+            // A rejoin / relay handshake carries no folder: look the hash up locally.
+            None => match hs.map_identity().and_then(|w| {
+                crate::map_pack::find_or_generate_local_map(game_dir, &crate::map_pack::synced_maps_dir(), &w)
+            }) {
+                Some(dir) => {
+                    let mut h = hs.clone();
+                    h.map_dir = Some(dir);
+                    Self::load_for_handshake(game_dir, &h)
+                }
+                None => Self::load(game_dir, &hs.map_id),
+            },
+        }
+    }
+
+    /// Phase 88: loads a discovered map.
+    pub fn load_files(game_dir: &Path, files: &scenario::MapFiles) -> Result<Self, String> {
         let meta = scenario::parse_scenario_file(&files.scenario_path, &files.id)?;
-        let save = files
-            .save_path
-            .as_deref()
-            .ok_or_else(|| format!("map '{}' has no _save.lua", files.id))?;
+        let save = files.save_path.as_deref().ok_or_else(|| format!("map '{}' has no _save.lua", files.id))?;
         let markers = scenario::parse_save_markers_file(save, &meta.armies)?;
-        let scmap_path = files
-            .scmap_path
-            .as_deref()
-            .ok_or_else(|| format!("map '{}' has no .scmap", files.id))?;
+        let scmap_path = files.scmap_path.as_deref().ok_or_else(|| format!("map '{}' has no .scmap", files.id))?;
         let scmap = ScMap::parse_file(scmap_path)?;
-        let (grid, naval_grid, amphib_grid) =
-            flowfield::build_domain_grids(&scmap, GRID_STEP, GRID_MAX_SLOPE_MILLI);
+        let (grid, naval_grid, amphib_grid) = flowfield::build_domain_grids(&scmap, GRID_STEP, GRID_MAX_SLOPE_MILLI);
         let q = |v: f32| (v as f64 * SCALE as f64).round() as i64;
         let starts = markers
             .start_spots
             .iter()
             .map(|m| (m.name.clone(), (q(m.position[0]), q(m.position[2]))))
             .collect::<Vec<_>>();
-        if starts.len() < 2 && !meta.scenario_type.eq_ignore_ascii_case("campaign") {
+        let is_campaign = meta.scenario_type.eq_ignore_ascii_case("campaign")
+            || meta.scenario_type.eq_ignore_ascii_case("campaign_coop");
+        if starts.len() < 2 && !is_campaign {
             return Err(format!("map '{}' has fewer than 2 start spots", files.id));
         }
         let mdata = scenario::parse_save_mission_data_file(save).unwrap_or_default();
-        let named_markers = mdata
-            .markers
-            .into_iter()
-            .map(|(k, p)| (k, (q(p[0]), q(p[2]))))
-            .collect();
-        let areas = mdata
-            .areas
-            .into_iter()
-            .map(|(k, r)| (k, (q(r[0]), q(r[1]), q(r[2]), q(r[3]))))
-            .collect();
+        let named_markers = mdata.markers.into_iter().map(|(k, p)| (k, (q(p[0]), q(p[2])))).collect();
+        let areas = mdata.areas.into_iter().map(|(k, r)| (k, (q(r[0]), q(r[1]), q(r[2]), q(r[3])))).collect();
         let water = scmap.water.has_water.then_some(scmap.water.elevation);
         let mass_points = markers
             .mass_points
@@ -2447,9 +3831,20 @@ impl MapContext {
             .filter(|m| water.is_none_or(|w| m.position[1] > w))
             .map(|m| (q(m.position[0]), q(m.position[2])))
             .collect();
-        let has_water = scmap.water.has_water && naval_grid.blocked_count() < (naval_grid.width * naval_grid.height) as usize;
+        let has_water =
+            scmap.water.has_water && naval_grid.blocked_count() < (naval_grid.width * naval_grid.height) as usize;
         let size = (q(scmap.map_width), q(scmap.map_height));
         let props = Self::load_props(game_dir, &scmap);
+        let script_info = Some(scenario::MapScriptInfo {
+            map_dir: files.dir.clone(),
+            game_dir: game_dir.to_path_buf(),
+            scenario_path: files.scenario_path.clone(),
+            save_path: files.save_path.clone(),
+            script_path: files.script_path.clone(),
+            scenario_type: meta.scenario_type.clone(),
+            extra_armies: meta.extra_armies.clone(),
+            adaptive_map: meta.adaptive_map,
+        });
         Ok(Self {
             map_id: files.id.clone(),
             map_name: meta.name.clone(),
@@ -2465,6 +3860,7 @@ impl MapContext {
             props,
             markers: named_markers,
             areas,
+            script_info,
         })
     }
 }
@@ -2490,10 +3886,23 @@ pub struct Skirmish {
     base_grid: Arc<PathGrid>,
     base_amphib: Arc<PathGrid>,
     base_naval: Arc<PathGrid>,
+    /// Phase 98: hover grid (water surface open) and its terrain-only base.
+    hover_grid: Arc<PathGrid>,
+    base_hover: Arc<PathGrid>,
+    /// Phase 98: region graphs of the four layer grids (indexed by [`NavLayer`]), built lazily
+    /// after every grid change.
+    hier: [Option<Arc<NavHierarchy>>; 4],
+    /// Phase 98: live formations by id, and the next id.
+    formations: BTreeMap<u32, Formation>,
+    next_formation: u32,
     /// Phase 28/29: live structures (walls and, since Phase 29, every structure) per
     /// land-grid cell (row-major, `base_grid` layout).
     wall_cells: Vec<u16>,
     walls_dirty: bool,
+    /// Set when any structure spawns, upgrades, dies, is reclaimed, moves, or changes army.
+    adjacency_dirty: bool,
+    /// Fast-path flag: true while any unit has a weapon with `energy_debt > 0`.
+    weapon_charge_active: bool,
     /// Phase 29: integer terrain heights (flat on synthetic maps).
     terrain: Arc<HeightField>,
     /// Phase 34: reclaimable map props still standing (key = index in the map's list).
@@ -2502,9 +3911,18 @@ pub struct Skirmish {
     props_gone: Vec<(u32, u32)>,
     /// Phase 48: running mission script (triggers evaluated after every tick's cleanup).
     mission: Option<Box<crate::mission::MissionRuntime>>,
+    /// Phase 67: mission playable area `(x0, z0, x1, z1)` (`None` = whole map; hashed when set).
+    playable: Option<(i64, i64, i64, i64)>,
+    /// Phase 67: true while the mission script applies its actions (not restricted by `playable`).
+    scripting: bool,
+    /// Phase 71: per-army economy of mission base managers `[mass/tick, energy/tick, mass cap,
+    /// energy cap, build rate %]` (empty unless a mission declares bases; hashed when set).
+    mission_eco: Vec<[i64; 5]>,
     /// Phase 53: recent map pings `(tick, army, kind, position)`, oldest first (≤ 32).
     pings: VecDeque<(u64, ArmyId, u8, (i64, i64))>,
     flow_cache: FlowFieldCache,
+    /// Phase 98: corridor flow fields of formations `(formation, layer)` (derived, unhashed).
+    group_fields: BTreeMap<(u32, NavLayer), Arc<flowfield::FlowField>>,
     spatial: Arc<SpatialGrid>,
     spatial_snap: Arc<Vec<UnitSpatialSnap>>,
     pool: Option<Arc<WorkerPool>>,
@@ -2520,6 +3938,10 @@ pub struct Skirmish {
     catalog: Catalog,
     shots_fired: u64,
     kills: u64,
+    /// Phase 80 stat (never hashed, not saved): naval units destroyed by enemy naval units
+    /// (ship-vs-ship kills) and naval units destroyed by anything.
+    naval_kills: u64,
+    naval_lost: u64,
     paths_solved: u64,
     commands_applied: u64,
     commands_rejected: u64,
@@ -2529,12 +3951,36 @@ pub struct Skirmish {
     result: Option<GameResult>,
     /// Phase 18 game options (victory condition, unit cap).
     options: GameOptions,
+    /// Phase 103: rules of the game mode (`None` = plain skirmish / victory-only mode).
+    mode: Option<Box<crate::game_mode::ModeRuntime>>,
+    /// Phase 99: sandboxed deterministic Lua map-script runtime (`None` on stock/unscripted maps).
+    map_script: Option<Box<crate::map_script::MapScriptRuntime>>,
+    /// Phase 99: optional pairwise diplomatic matrix (`ALLIANCE_*`), `None` outside scripted maps.
+    alliances: Option<[[u8; MAX_ARMIES]; MAX_ARMIES]>,
+    /// Phase 99: per-army build restrictions added by map scripts (`AddBuildRestriction`).
+    build_restrictions: BTreeMap<ArmyId, std::collections::BTreeSet<String>>,
+    /// Phase 99: bitmask of armies exempt from unit cap (`SetIgnoreArmyUnitCap`).
+    script_ignore_unit_cap: u16,
+    /// Phase 99: per-army unit cap overrides (`SetArmyUnitCap`).
+    script_army_caps: BTreeMap<ArmyId, u32>,
+    /// Phase 99: units that died during the current tick's `step_cleanup` (consumed by `map_script`).
+    script_unit_deaths: Vec<ScriptUnitDeath>,
+    /// Phase 124: faction layer grids (`None` until a layered unit / faction is in play).
+    layers: Option<Box<LayerState>>,
+    /// Phase 125: salvage / deploy / hardpoint pass active (false for FA & Bloom games).
+    salvage_active: bool,
 }
 
 /// Phase 38: rolling window of the observer APM readout (one minute).
 pub const APM_WINDOW_TICKS: u64 = 60 * TICK_HZ;
 
 /// Integer square root (floor) for non-negative `i128`.
+/// Phase 89: ACU Overcharge range — FA scripts re-range Overcharge with the primary gun's
+/// range enhancements (`ChangeMaxRadius` on both), so it is never below the gun.
+fn overcharge_range(u: &Unit) -> i64 {
+    u.weapons.first().map(|w| isqrt(w.range_sq)).unwrap_or(0).max(OVERCHARGE_RANGE)
+}
+
 pub fn isqrt(v: i128) -> i64 {
     if v <= 0 {
         return 0;
@@ -2553,6 +3999,9 @@ fn dist_sq(a: (i64, i64), b: (i64, i64)) -> i128 {
     combat::dist_sq(a.0, a.1, b.0, b.1)
 }
 
+/// A small-group A* job: the unit, its path request and the goal it routes to.
+type AstarJob = (UnitId, PathRequest, (i64, i64));
+
 #[allow(dead_code)]
 impl Skirmish {
     pub fn new(
@@ -2563,8 +4012,8 @@ impl Skirmish {
         setups: &[ArmySetup],
         seed: u64,
     ) -> Result<Self, String> {
-        if setups.len() < 2 || setups.len() > 8 {
-            return Err("a skirmish needs 2..=8 armies".into());
+        if setups.len() < 2 || setups.len() > MAX_ARMIES {
+            return Err(format!("a skirmish needs 2..={MAX_ARMIES} armies"));
         }
         let claims = vec![None; mass_points.len()];
         let spatial = Arc::new(SpatialGrid::new(size.0, size.1, SPATIAL_CELL_MILLI));
@@ -2582,18 +4031,38 @@ impl Skirmish {
             projectiles: BTreeMap::new(),
             wall_cells: vec![0; (grid_arc.width as usize) * (grid_arc.height as usize)],
             walls_dirty: false,
+            adjacency_dirty: false,
+            weapon_charge_active: false,
             grid: Arc::clone(&grid_arc),
             naval_grid: Arc::clone(&grid_arc),
             amphib_grid: Arc::clone(&grid_arc),
             base_grid: Arc::clone(&grid_arc),
             base_amphib: Arc::clone(&grid_arc),
+            hover_grid: Arc::clone(&grid_arc),
+            base_hover: Arc::clone(&grid_arc),
+            hier: [None, None, None, None],
+            formations: BTreeMap::new(),
+            next_formation: 1,
             base_naval: grid_arc,
             terrain: Arc::new(HeightField::flat()),
             props: BTreeMap::new(),
             props_gone: Vec::new(),
             mission: None,
+            mode: None,
+            map_script: None,
+            alliances: None,
+            build_restrictions: BTreeMap::new(),
+            script_ignore_unit_cap: 0,
+            script_army_caps: BTreeMap::new(),
+            script_unit_deaths: Vec::new(),
+            layers: None,
+            salvage_active: false,
+            playable: None,
+            scripting: false,
+            mission_eco: Vec::new(),
             pings: VecDeque::new(),
             flow_cache: FlowFieldCache::new(),
+            group_fields: BTreeMap::new(),
             spatial,
             spatial_snap: Arc::new(Vec::new()),
             pool: None,
@@ -2608,6 +4077,8 @@ impl Skirmish {
             catalog,
             shots_fired: 0,
             kills: 0,
+            naval_kills: 0,
+            naval_lost: 0,
             paths_solved: 0,
             commands_applied: 0,
             commands_rejected: 0,
@@ -2639,10 +4110,14 @@ impl Skirmish {
                 units_lost: 0,
                 kills: 0,
                 damage_dealt: 0,
+                mass_from_income: 0,
+                mass_from_reclaim: 0,
+                salvage_events: [0; 4],
             });
             w.spawn_unit(i as ArmyId, &faction.commander, s.start)
                 .ok_or_else(|| format!("commander {} missing from catalog", faction.commander))?;
         }
+        w.sync_adjacency();
         w.recompute_caps();
         for a in &mut w.armies {
             a.mass = a.mass_cap;
@@ -2653,51 +4128,35 @@ impl Skirmish {
     }
 
     /// Convenience: set up armies on `map` at the given start-spot indices.
-    pub fn on_map(
-        catalog: Catalog,
-        map: &MapContext,
-        armies: &[(usize, usize)],
-        seed: u64,
-    ) -> Result<Self, String> {
-        let setups = armies
-            .iter()
-            .enumerate()
-            .map(|(i, &(spot, faction))| {
-                let (name, start) = map
-                    .starts
-                    .get(spot)
-                    .cloned()
-                    .ok_or_else(|| format!("start spot {} out of range", spot + 1))?;
-                Ok(ArmySetup {
-                    name,
-                    faction,
-                    start,
-                    team: i as u8,
-                })
-            })
-            .collect::<Result<Vec<_>, String>>()?;
-        let mut w = Self::new(
-            catalog,
-            map.grid.clone(),
-            map.size,
-            map.mass_points.clone(),
-            &setups,
-            seed,
-        )?;
+    pub fn on_map(catalog: Catalog, map: &MapContext, armies: &[(usize, usize)], seed: u64) -> Result<Self, String> {
+        let setups = Self::on_map_setups(map, armies)?;
+        let mut w = Self::new(catalog, map.grid.clone(), map.size, map.mass_points.clone(), &setups, seed)?;
         w.attach_map(map);
         Ok(w)
     }
 
-    pub fn set_domain_grids(
-        &mut self,
-        naval_grid: PathGrid,
-        amphib_grid: PathGrid,
-        hydro_points: Vec<(i64, i64)>,
-    ) {
+    /// The army setups [`Skirmish::on_map`] uses: `(start spot, faction)` per army, team = index.
+    pub fn on_map_setups(map: &MapContext, armies: &[(usize, usize)]) -> Result<Vec<ArmySetup>, String> {
+        armies
+            .iter()
+            .enumerate()
+            .map(|(i, &(spot, faction))| {
+                let (name, start) =
+                    map.starts.get(spot).cloned().ok_or_else(|| format!("start spot {} out of range", spot + 1))?;
+                Ok(ArmySetup { name, faction, start, team: i as u8 })
+            })
+            .collect()
+    }
+
+    pub fn set_domain_grids(&mut self, naval_grid: PathGrid, amphib_grid: PathGrid, hydro_points: Vec<(i64, i64)>) {
         self.naval_grid = Arc::new(naval_grid);
         self.amphib_grid = Arc::new(amphib_grid);
         self.base_amphib = Arc::clone(&self.amphib_grid);
         self.base_naval = Arc::clone(&self.naval_grid);
+        self.hover_grid = Arc::clone(&self.amphib_grid);
+        self.base_hover = Arc::clone(&self.amphib_grid);
+        self.hier = [None, None, None, None];
+        self.group_fields.clear();
         self.hydro_claims = vec![None; hydro_points.len()];
         self.hydro_points = hydro_points;
         self.flow_cache.clear();
@@ -2707,6 +4166,153 @@ impl Skirmish {
             self.walls_dirty = true;
             self.sync_walls();
         }
+    }
+
+    /// Phase 98: sets the hover grid (defaults to the amphibious grid; maps derive it from
+    /// the `.scmap` in [`Self::attach_map`]).
+    pub fn set_hover_grid(&mut self, hover: PathGrid) {
+        self.base_hover = Arc::new(hover);
+        self.hover_grid = Arc::clone(&self.base_hover);
+        self.hier = [None, None, None, None];
+        self.group_fields.clear();
+        self.flow_cache.clear();
+        if self.wall_cells.iter().any(|&c| c > 0) {
+            self.wall_cells.iter_mut().for_each(|c| *c = 0);
+            self.walls_dirty = true;
+            self.sync_walls();
+        }
+    }
+
+    /// Phase 98: the grid of a pathing layer.
+    pub fn layer_grid(&self, layer: NavLayer) -> &Arc<PathGrid> {
+        match layer {
+            NavLayer::Land => &self.grid,
+            NavLayer::Naval => &self.naval_grid,
+            NavLayer::Amphibious => &self.amphib_grid,
+            NavLayer::Hover => &self.hover_grid,
+        }
+    }
+
+    /// Phase 98: the pathing layer of a unit (`None` for aircraft).
+    pub fn unit_layer(u: &Unit) -> Option<NavLayer> {
+        (u.domain != NavDomain::Air).then(|| NavLayer::of(u.domain, u.motion.motion_kind == MotionKind::Hover))
+    }
+
+    /// Phase 98: diagnostic text for `move-soak --verbose`: path state plus the unit's layer
+    /// grid around it (`#` blocked, `u` unit, `g` path goal).
+    pub fn path_debug(&self, id: UnitId) -> String {
+        let Some(u) = self.units.get(&id) else { return String::new() };
+        let mut out = format!(
+            "path={:?} path_goal={:?} path_snap={:?} cur_speed={} heading={}",
+            u.path, u.path_goal, u.path_snap, u.cur_speed, u.heading_mrad
+        );
+        if let Some(layer) = Self::unit_layer(u) {
+            let g = self.layer_grid(layer);
+            let (cx, cz) = g.world_to_cell(u.pos.x, u.pos.y);
+            let gc = u.path_goal.map(|p| g.world_to_cell(p.0, p.1));
+            if let Some(goal) = u.path_goal {
+                let fresh = NavHierarchy::build(g);
+                let cached = self.hier[layer.index()].as_ref().map(|h| **h == fresh);
+                let r = hpath::find_path(g, &fresh, &PathRequest { id: 0, start: (u.pos.x, u.pos.y), goal });
+                let pr = crate::pathfinding::find_path(g, &PathRequest { id: 0, start: (u.pos.x, u.pos.y), goal });
+                out.push_str(&format!(
+                    " | fresh hier == cached: {cached:?}; comp u={} g={}; hpath found={} {:?}; astar found={}",
+                    fresh.component_at((cx, cz)),
+                    gc.map_or(0, |c| fresh.component_at(c)),
+                    r.found,
+                    r.waypoints,
+                    pr.found
+                ));
+            }
+            let ff = gc.and_then(|c| self.flow_cache.peek(layer, c));
+            if let Some(f) = &ff {
+                let i = (cz * f.width + cx) as usize;
+                out.push_str(&format!(" field: cost={} dir={:?} goal_cell={:?}", f.cost[i], f.dir[i], f.goal_cell));
+            }
+            for dz in -4i64..=4 {
+                out.push_str("\n      ");
+                for dx in -4i64..=4 {
+                    let (x, z) = (cx as i64 + dx, cz as i64 + dz);
+                    let c = if x < 0 || z < 0 {
+                        ' '
+                    } else if (dx, dz) == (0, 0) {
+                        'u'
+                    } else if gc == Some((x as u32, z as u32)) {
+                        'g'
+                    } else if g.is_blocked(x as u32, z as u32) {
+                        '#'
+                    } else {
+                        '.'
+                    };
+                    out.push(c);
+                }
+            }
+        }
+        out
+    }
+
+    /// Phase 101b (mission tuning trace, read-only): one line per formation of `army` — size,
+    /// anchor / goal / remaining path, whether it arrived, and what its members are doing
+    /// (`w` = no target, `f` = firing at an attack-move target, `e` = closing in on one: target
+    /// type and position, distance).
+    pub fn formation_debug(&self, army: ArmyId) -> Vec<String> {
+        let mut out = Vec::new();
+        for (fid, f) in self.formations.iter().filter(|(_, f)| f.army == army) {
+            let mut waiting = 0;
+            let mut firing = 0;
+            let mut engaging: BTreeMap<String, (u32, i64)> = BTreeMap::new();
+            for m in &f.members {
+                let Some(u) = self.units.get(&m.id) else { continue };
+                let attack = matches!(u.orders.front(), Some(UnitOrder::AttackMove { .. }));
+                let found = (attack && u.max_range > 0)
+                    .then(|| {
+                        self.nearest_enemy_filtered(
+                            u.army,
+                            (u.pos.x, u.pos.y),
+                            u.max_range + ACQUIRE_BONUS,
+                            u.can_fire_aa,
+                            u.can_fire_surface,
+                        )
+                    })
+                    .flatten();
+                match found {
+                    Some(e) if self.in_weapon_range(u, e) && !self.shot_blocked(u, e) => firing += 1,
+                    Some(e) => {
+                        let t = &self.units[&e];
+                        let d = isqrt(dist_sq((u.pos.x, u.pos.y), (t.pos.x, t.pos.y))) / SCALE;
+                        let g = engaging
+                            .entry(format!("{}@{},{}", t.type_id, t.pos.x / SCALE, t.pos.y / SCALE))
+                            .or_default();
+                        g.0 += 1;
+                        g.1 = d;
+                    }
+                    None => waiting += 1,
+                }
+            }
+            let eng: Vec<String> = engaging.iter().map(|(k, (n, d))| format!("{k}x{n}(d{d})")).collect();
+            out.push(format!(
+                "F{fid} n{} {:?} anchor {},{} goal {},{} path {} done {} | w{waiting} f{firing} e[{}]",
+                f.members.len(),
+                f.layer,
+                f.anchor.0 / SCALE,
+                f.anchor.1 / SCALE,
+                f.anchor_goal.0 / SCALE,
+                f.anchor_goal.1 / SCALE,
+                f.path.len(),
+                f.done,
+                eng.join(" ")
+            ));
+        }
+        out
+    }
+
+    /// Phase 98: the region graph of a layer (built on first use after a grid change).
+    pub fn hierarchy(&mut self, layer: NavLayer) -> Arc<NavHierarchy> {
+        let i = layer.index();
+        if self.hier[i].is_none() {
+            self.hier[i] = Some(Arc::new(NavHierarchy::build(self.layer_grid(layer))));
+        }
+        Arc::clone(self.hier[i].as_ref().unwrap())
     }
 
     /// Phase 29: terrain heights used for line-of-fire and projectile collisions.
@@ -2722,6 +4328,10 @@ impl Skirmish {
     /// common tail of every map-based world construction).
     pub fn attach_map(&mut self, map: &MapContext) {
         self.set_domain_grids(map.naval_grid.clone(), map.amphib_grid.clone(), map.hydro_points.clone());
+        let hover = flowfield::build_hover_grid(&map.scmap, GRID_STEP, GRID_MAX_SLOPE_MILLI);
+        if hover.width == self.amphib_grid.width && hover.height == self.amphib_grid.height {
+            self.set_hover_grid(hover);
+        }
         self.set_terrain(HeightField::from_scmap(&map.scmap));
         self.set_props(map.props.clone());
     }
@@ -2733,11 +4343,358 @@ impl Skirmish {
 
     /// Phase 48: runs `mission` in this world from now on.
     pub fn set_mission(&mut self, mission: crate::mission::Mission) {
+        // Phase 67: the first phase's playable area applies from tick 0.
+        let area = mission.phases.first().and_then(|p| p.area.as_ref()).and_then(|a| a.rect());
+        self.set_playable_area(area);
         self.mission = Some(Box::new(crate::mission::MissionRuntime::new(mission)));
     }
 
     pub fn mission(&self) -> Option<&crate::mission::MissionRuntime> {
         self.mission.as_deref()
+    }
+
+    /// Phase 103: runs the game mode's rules in this world from now on.
+    pub fn set_mode(&mut self, mode: crate::game_mode::ModeRuntime) {
+        self.mode = Some(Box::new(mode));
+    }
+
+    /// Phase 103: the game mode's rules and state (`None` without a rules mode).
+    pub fn mode(&self) -> Option<&crate::game_mode::ModeRuntime> {
+        self.mode.as_deref()
+    }
+
+    /// Phase 103: the mode source (stored in replay headers / handshakes).
+    pub fn mode_source(&self) -> Option<String> {
+        self.mode.as_ref().map(|m| m.mode.source.clone())
+    }
+
+    /// Phase 103: whether `army` is driven by the mode or map script (no skirmish AI).
+    pub fn is_scripted_army(&self, army: ArmyId) -> bool {
+        self.mode.as_ref().is_some_and(|m| m.is_scripted(army))
+            || self.map_script.as_ref().is_some_and(|ms| ms.is_scripted_army(army))
+    }
+
+    /// Phase 99: attaches a map script runtime to this world.
+    pub fn set_map_script(&mut self, runtime: crate::map_script::MapScriptRuntime) {
+        self.map_script = Some(Box::new(runtime));
+    }
+
+    /// Phase 99: read-only access to the active map script runtime.
+    pub fn map_script(&self) -> Option<&crate::map_script::MapScriptRuntime> {
+        self.map_script.as_deref()
+    }
+
+    /// Phase 99: runs a closure with `scripting = true` so script spawns/orders bypass playable-area clamps.
+    pub fn with_scripting<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let prev = self.scripting;
+        self.scripting = true;
+        let r = f(self);
+        self.scripting = prev;
+        r
+    }
+
+    /// Phase 99: sets symmetric diplomatic relation (`ALLIANCE_ALLY`/`ENEMY`/`NEUTRAL`) between two armies.
+    pub fn set_alliance(&mut self, a: ArmyId, b: ArmyId, rel: u8) {
+        if a == b || (a as usize) >= self.armies.len() || (b as usize) >= self.armies.len() {
+            return;
+        }
+        let mat = self.alliances.get_or_insert([[ALLIANCE_DEFAULT; MAX_ARMIES]; MAX_ARMIES]);
+        mat[a as usize][b as usize] = rel;
+        mat[b as usize][a as usize] = rel;
+    }
+
+    /// Phase 99: sets one-way diplomatic relation (`SetAllianceOneWay`) from `a` toward `b`.
+    pub fn set_alliance_one_way(&mut self, a: ArmyId, b: ArmyId, rel: u8) {
+        if a == b || (a as usize) >= self.armies.len() || (b as usize) >= self.armies.len() {
+            return;
+        }
+        let mat = self.alliances.get_or_insert([[ALLIANCE_DEFAULT; MAX_ARMIES]; MAX_ARMIES]);
+        mat[a as usize][b as usize] = rel;
+    }
+
+    /// Phase 99: updates `options.victory` from a map script (e.g. `ScenarioInfo.Options.Victory = 'sandbox'`).
+    pub fn set_victory_condition(&mut self, victory: VictoryCondition) {
+        self.options.victory = victory;
+    }
+
+    /// Phase 99: sets or clears unit-cap exemption for `army` (`SetIgnoreArmyUnitCap`).
+    pub fn set_army_ignore_cap(&mut self, army: ArmyId, ignore: bool) {
+        if (army as usize) < MAX_ARMIES {
+            if ignore {
+                self.script_ignore_unit_cap |= 1u16 << army;
+            } else {
+                self.script_ignore_unit_cap &= !(1u16 << army);
+            }
+        }
+    }
+
+    /// Phase 99: sets a per-army unit cap override (`SetArmyUnitCap`).
+    pub fn set_army_unit_cap(&mut self, army: ArmyId, cap: u32) {
+        if (army as usize) < self.armies.len() {
+            self.script_army_caps.insert(army, cap);
+        }
+    }
+
+    /// Phase 99: restricts `army` from building `type_id` (`AddBuildRestriction`).
+    pub fn add_build_restriction(&mut self, army: ArmyId, type_id: String) {
+        if (army as usize) < self.armies.len() {
+            self.build_restrictions.entry(army).or_default().insert(type_id.to_ascii_uppercase());
+        }
+    }
+
+    /// Phase 99: lifts a build restriction (`RemoveBuildRestriction`).
+    pub fn remove_build_restriction(&mut self, army: ArmyId, type_id: &str) {
+        if let Some(set) = self.build_restrictions.get_mut(&army) {
+            set.remove(&type_id.to_ascii_uppercase());
+            if set.is_empty() {
+                self.build_restrictions.remove(&army);
+            }
+        }
+    }
+
+    /// Phase 99: whether `type_id` is build-restricted for `army`.
+    pub fn is_build_restricted(&self, army: ArmyId, type_id: &str) -> bool {
+        self.build_restrictions.get(&army).is_some_and(|set| set.contains(&type_id.to_ascii_uppercase()))
+    }
+
+    /// Phase 99: clears map mass & hydro points (when a script overrides `ScenarioUtils.CreateResources`).
+    pub fn clear_resources(&mut self) {
+        self.mass_points.clear();
+        self.mass_claims.clear();
+        self.hydro_points.clear();
+        self.hydro_claims.clear();
+    }
+
+    /// Phase 99: adds a dynamic mass or hydrocarbon resource deposit (`CreateResourceDeposit`).
+    pub fn add_resource_deposit(&mut self, is_hydro: bool, pos: (i64, i64)) {
+        let p = self.clamp_to_map(pos.0, pos.1);
+        if is_hydro {
+            self.hydro_points.push(p);
+            self.hydro_claims.push(None);
+        } else {
+            self.mass_points.push(p);
+            self.mass_claims.push(None);
+        }
+    }
+
+    /// Phase 99: spawns a unit for a map script with clamping & initial heading.
+    pub fn script_spawn_unit(
+        &mut self,
+        army: ArmyId,
+        type_id: &str,
+        pos: (i64, i64),
+        heading_mrad: i64,
+    ) -> Option<UnitId> {
+        if (army as usize) >= self.armies.len() {
+            return None;
+        }
+        let p = self.clamp_to_map(pos.0, pos.1);
+        // Resolve type_id case-insensitively against catalog.
+        let resolved = if self.catalog.get(type_id).is_some() {
+            type_id.to_string()
+        } else {
+            let up = type_id.to_ascii_uppercase();
+            if self.catalog.get(&up).is_some() {
+                up
+            } else {
+                self.catalog.types.values().find(|t| t.id.eq_ignore_ascii_case(type_id)).map(|t| t.id.clone())?
+            }
+        };
+        let id = self.spawn_unit(army, &resolved, p)?;
+        if let Some(u) = self.units.get_mut(&id) {
+            u.heading_mrad = combat::wrap_mrad(heading_mrad);
+            u.heading_init = true;
+        }
+        Some(id)
+    }
+
+    /// Phase 99: kills a unit (triggers cleanup, death weapon, wreck unless `no_wreck`, and `OnKilled`).
+    pub fn script_kill_unit(&mut self, id: UnitId, killer_army: Option<ArmyId>, killer_unit: Option<UnitId>) {
+        if let Some(u) = self.units.get_mut(&id)
+            && u.alive
+        {
+            u.invulnerable = false;
+            u.hp = 0;
+            if killer_army.is_some() {
+                u.last_hit_by = killer_army;
+            }
+            if killer_unit.is_some() {
+                u.last_hit_by_unit = killer_unit;
+            }
+        }
+    }
+
+    /// Phase 99: silently removes a unit without wreck or explosion (`unit:Destroy()`).
+    pub fn script_destroy_unit(&mut self, id: UnitId) {
+        if let Some(u) = self.units.remove(&id) {
+            if u.role.is_structure() {
+                self.walls_dirty = true;
+                self.adjacency_dirty = true;
+            }
+            for slot in &mut self.mass_claims {
+                if *slot == Some(id) {
+                    *slot = None;
+                }
+            }
+            for slot in &mut self.hydro_claims {
+                if *slot == Some(id) {
+                    *slot = None;
+                }
+            }
+        }
+    }
+
+    /// Phase 99: transfers a single unit to `new_army` (`ChangeUnitArmy` / `GiveUnitToArmy`).
+    pub fn script_transfer_unit(&mut self, id: UnitId, new_army: ArmyId) -> Option<UnitId> {
+        let from = self.unit(id)?.army;
+        if (new_army as usize) >= self.armies.len() || from == new_army {
+            return Some(id);
+        }
+        let mut is_struct = false;
+        if let Some(u) = self.units.get_mut(&id) {
+            is_struct = u.role.is_structure();
+            u.army = new_army;
+            u.orders.clear();
+            u.path.clear();
+            u.path_goal = None;
+            u.production.clear();
+            u.build = None;
+            u.formation = 0;
+        }
+        if is_struct {
+            self.adjacency_dirty = true;
+        }
+        Some(id)
+    }
+
+    /// Phase 99: installs an enhancement immediately on `id` (`unit:CreateEnhancement(name)`).
+    pub fn script_apply_enhancement(&mut self, id: UnitId, name: &str) -> bool {
+        let spec = self.units.get(&id).and_then(|u| {
+            let t = self.catalog.get(&u.type_id)?;
+            t.ext.enhancements.iter().find(|e| e.name.eq_ignore_ascii_case(name)).cloned()
+        });
+        let Some(spec) = spec else {
+            return false;
+        };
+        if let Some(u) = self.units.get_mut(&id) {
+            if spec.is_removal() {
+                u.enh.installed.retain(|(s, _)| *s != spec.slot);
+            } else {
+                u.enh.installed.retain(|(s, _)| *s != spec.slot);
+                u.enh.installed.push((spec.slot.clone(), spec.name.clone()));
+            }
+            u.enh.installed.sort();
+        }
+        self.refresh_abilities(id);
+        true
+    }
+
+    /// Phase 99: attaches/configures a shield on a unit (`unit:CreateShield(spec)`).
+    pub fn script_create_shield(&mut self, id: UnitId, max_hp: i64, radius: i64, regen_per_tick: i64, upkeep: i64) {
+        if let Some(u) = self.units.get_mut(&id) {
+            u.shield_max_hp = max_hp.max(1);
+            u.shield_hp = u.shield_max_hp;
+            u.shield_radius = radius.max(SCALE);
+            u.shield_regen = regen_per_tick.max(0);
+            u.shield_upkeep = upkeep.max(0);
+            u.shield_on = true;
+            u.shield_recharge_cd = 0;
+        }
+    }
+
+    /// Phase 99: direct mutable unit access for script unit-handle methods.
+    pub fn script_unit_mut(&mut self, id: UnitId) -> Option<&mut Unit> {
+        self.units.get_mut(&id).filter(|u| u.alive)
+    }
+
+    /// Phase 99: reads a unit's current per-tick `[mass, energy, mass_cap, energy_cap]` array.
+    pub fn script_unit_eco(&self, id: UnitId) -> Option<[i64; 4]> {
+        self.units.get(&id).map(|u| u.eco)
+    }
+
+    /// Phase 99: updates `u.eco` from `SetProductionPerSecondMass`/`Energy`.
+    pub fn script_set_unit_eco(&mut self, id: UnitId, idx: usize, val_per_tick: i64) {
+        if let Some(u) = self.units.get_mut(&id)
+            && idx < 4
+        {
+            u.eco[idx] = val_per_tick;
+        }
+    }
+
+    /// Phase 99: updates energy/mass consumption without erasing positive production when set to 0.
+    pub fn script_set_unit_consumption(&mut self, id: UnitId, idx: usize, cons_per_tick: i64) {
+        if let Some(u) = self.units.get_mut(&id)
+            && idx < 4
+        {
+            let c = cons_per_tick.abs();
+            if c == 0 {
+                if u.eco[idx] < 0 {
+                    u.eco[idx] = 0;
+                }
+            } else {
+                u.eco[idx] = -c;
+            }
+        }
+    }
+
+    /// Phase 99: direct mutable army access for script brain methods (`GiveResource`, `GiveStorage`, etc.).
+    pub fn script_army_mut(&mut self, army: ArmyId) -> Option<&mut Army> {
+        self.armies.get_mut(army as usize)
+    }
+
+    /// Phase 99: drains the list of units killed in the last `step_cleanup`.
+    pub fn take_script_unit_deaths(&mut self) -> Vec<ScriptUnitDeath> {
+        std::mem::take(&mut self.script_unit_deaths)
+    }
+
+    /// Phase 99: sets the match outcome from a map script (`OnVictory`/`OnDefeat`/`EndGame`).
+    pub fn set_script_result(&mut self, res: GameResult) {
+        if self.result.is_none() {
+            self.result = Some(res);
+        }
+    }
+
+    /// Phase 67: sets the mission playable area (`None` = whole map), clamped to the map.
+    pub fn set_playable_area(&mut self, r: Option<(i64, i64, i64, i64)>) {
+        self.playable = r.map(|(x0, z0, x1, z1)| {
+            let (x0, x1) = (x0.min(x1).clamp(0, self.size.0), x0.max(x1).clamp(0, self.size.0));
+            let (z0, z1) = (z0.min(z1).clamp(0, self.size.1), z0.max(z1).clamp(0, self.size.1));
+            (x0, z0, x1, z1)
+        });
+    }
+
+    /// Phase 71: sets the per-army base-manager economy (see [`crate::base_manager::economy`]).
+    pub fn set_mission_eco(&mut self, eco: Vec<[i64; 5]>) {
+        self.mission_eco = eco;
+    }
+
+    /// Phase 71: the per-army base-manager economy (empty outside base-manager missions).
+    #[allow(dead_code)]
+    pub fn mission_eco(&self) -> &[[i64; 5]] {
+        &self.mission_eco
+    }
+
+    /// Phase 67: the current playable area (`None` = whole map).
+    pub fn playable_area(&self) -> Option<(i64, i64, i64, i64)> {
+        self.playable
+    }
+
+    /// Phase 67: whether `(x, y)` lies inside the playable area (always true without one).
+    pub fn in_playable(&self, x: i64, y: i64) -> bool {
+        self.playable.is_none_or(|(x0, z0, x1, z1)| x >= x0 && x <= x1 && y >= z0 && y <= z1)
+    }
+
+    /// Order target clamp: the map, and (outside mission script actions) the playable area.
+    fn clamp_cmd(&self, x: i64, y: i64) -> (i64, i64) {
+        match self.playable {
+            Some((x0, z0, x1, z1)) if !self.scripting => (x.clamp(x0, x1), y.clamp(z0, z1)),
+            _ => self.clamp_to_map(x, y),
+        }
+    }
+
+    /// Phase 67: playable-area restriction applies to this command (player / AI orders only).
+    fn restricted(&self, x: i64, y: i64) -> bool {
+        !self.scripting && !self.in_playable(x, y)
     }
 
     /// Phase 48: the mission script text (stored in replay headers).
@@ -2746,8 +4703,59 @@ impl Skirmish {
     }
 
     /// Phase 49: removes an army's tick-0 commander (`no_acu` campaign armies).
+    /// Test helper: `id` dies in the next tick's cleanup.
+    #[cfg(test)]
+    pub(crate) fn kill_unit_for_test(&mut self, id: UnitId) {
+        if let Some(u) = self.units.get_mut(&id) {
+            u.hp = 0;
+        }
+    }
+
     pub fn remove_initial_commander(&mut self, army: ArmyId) {
         self.units.retain(|_, u| !(u.army == army && u.role == Role::Commander));
+    }
+
+    /// Phase 97 (balance-parity bench): holds `id` at `pos` — no orders or path, zero
+    /// velocity, facing `face` (when given), full fuel, no bomber break-off — so a
+    /// micro-scenario measures the weapon pipeline without the movement model. `refill`
+    /// also restores full health and shield (an indestructible DPS dummy). Never used by
+    /// normal play.
+    pub fn bench_hold(&mut self, id: UnitId, pos: (i64, i64), face: Option<(i64, i64)>, refill: bool) {
+        let fuel = self.units.get(&id).and_then(|u| self.catalog.get(&u.type_id)).map_or(0, |t| t.ext.fuel_ticks);
+        let Some(u) = self.units.get_mut(&id) else {
+            return;
+        };
+        u.pos = Vec2 { x: pos.0, y: pos.1 };
+        u.vel = (0, 0);
+        u.cur_speed = 0;
+        u.moving = false;
+        u.orders.clear();
+        u.path.clear();
+        u.path_goal = None;
+        u.air_breakoff_ticks = 0;
+        u.fuel = fuel;
+        if let Some(f) = face {
+            u.heading_mrad = combat::atan2_mrad(f.0 - pos.0, f.1 - pos.1);
+            u.heading_init = true;
+        }
+        if refill {
+            u.hp = u.max_hp;
+            u.shield_hp = u.shield_max_hp;
+        }
+    }
+
+    /// Phase 97 (balance-parity bench): direct mutable access to a unit (fire state, test
+    /// set-up). Never used by normal play.
+    pub fn bench_unit_mut(&mut self, id: UnitId) -> Option<&mut Unit> {
+        self.units.get_mut(&id)
+    }
+
+    /// Phase 97 (balance-parity bench): set an army's stored resources (milli). Never used in play.
+    pub fn bench_set_resources(&mut self, army: ArmyId, mass: i64, energy: i64) {
+        if let Some(a) = self.armies.get_mut(army as usize) {
+            a.mass = mass;
+            a.energy = energy;
+        }
     }
 
     /// Phase 49: sets `id`'s hit points to `pct`% (`1..=100`) of its max health.
@@ -2785,7 +4793,8 @@ impl Skirmish {
                         u.mass_point = Some(idx);
                     }
                 }
-            } else if role == Role::Hydro && !has_h
+            } else if role == Role::Hydro
+                && !has_h
                 && let Some((idx, hp)) = self
                     .hydro_points
                     .iter()
@@ -2802,6 +4811,8 @@ impl Skirmish {
             }
         }
         self.sync_walls();
+        self.adjacency_dirty = true;
+        self.sync_adjacency();
         self.recompute_caps();
         for a in &mut self.armies {
             a.mass = a.mass_cap;
@@ -2844,6 +4855,8 @@ impl Skirmish {
         if had_structure {
             self.walls_dirty = true;
             self.sync_walls();
+            self.adjacency_dirty = true;
+            self.sync_adjacency();
         }
     }
 
@@ -2910,23 +4923,23 @@ impl Skirmish {
         })
     }
 
-    /// Phase 28: grid cells covered by a square footprint of half-size `r` centred on `p`.
-    /// Walls block every cell they touch (so 1 m sections form solid lines); other
-    /// structures (Phase 29) block the cells whose centre lies inside their footprint, so
-    /// small structures and the 1 m gaps between buildings do not seal off whole cells.
-    fn footprint_cells(grid: &PathGrid, p: (i64, i64), r: i64, wall: bool) -> Vec<(u32, u32)> {
-        let r = r.max(1);
-        let (x0, z0) = grid.world_to_cell(p.0 - r, p.1 - r);
-        let (x1, z1) = grid.world_to_cell(p.0 + r - 1, p.1 + r - 1);
-        let half = grid.cell_size_milli / 2;
+    /// Phase 28 / Phase 60: path-grid cells covered by a rectangular footprint of half-size
+    /// `(hx, hz)` centred on `p`. Walls block every cell they touch (so 1 m sections form
+    /// solid lines); other structures block the cells whose centre lies inside their box.
+    fn footprint_cells(grid: &PathGrid, p: (i64, i64), half: (i64, i64), wall: bool) -> Vec<(u32, u32)> {
+        let hx = half.0.max(1);
+        let hz = half.1.max(1);
+        let (x0, z0) = grid.world_to_cell(p.0 - hx, p.1 - hz);
+        let (x1, z1) = grid.world_to_cell(p.0 + hx - 1, p.1 + hz - 1);
+        let half_cell = grid.cell_size_milli / 2;
         let cs = grid.cell_size_milli;
         let inside = |c: u32, lo: i64, hi: i64| {
-            let m = c as i64 * cs + half;
+            let m = c as i64 * cs + half_cell;
             m >= lo && m < hi
         };
         (z0..=z1)
             .flat_map(|z| (x0..=x1).map(move |x| (x, z)))
-            .filter(|&(x, z)| wall || (inside(x, p.0 - r, p.0 + r) && inside(z, p.1 - r, p.1 + r)))
+            .filter(|&(x, z)| wall || (inside(x, p.0 - hx, p.0 + hx) && inside(z, p.1 - hz, p.1 + hz)))
             .collect()
     }
 
@@ -2937,9 +4950,7 @@ impl Skirmish {
             return false;
         }
         let (cx, cz) = g.world_to_cell(p.0, p.1);
-        self.wall_cells
-            .get((cz as usize) * (g.width as usize) + cx as usize)
-            .is_some_and(|&c| c > 0)
+        self.wall_cells.get((cz as usize) * (g.width as usize) + cx as usize).is_some_and(|&c| c > 0)
     }
 
     /// Phase 28: number of grid cells currently blocked by walls.
@@ -2968,8 +4979,10 @@ impl Skirmish {
         self.walls_dirty = false;
         let mut cells = vec![0u16; self.wall_cells.len()];
         let w = self.base_grid.width as usize;
-        for u in self.units.values().filter(|u| u.alive && u.role.is_structure() && u.carried_by.is_none()) {
-            for (cx, cz) in Self::footprint_cells(&self.base_grid, (u.pos.x, u.pos.y), u.radius, u.role == Role::Wall) {
+        for u in self.units.values().filter(|u| u.alive && u.is_immobile_structure() && u.carried_by.is_none()) {
+            for (cx, cz) in
+                Self::footprint_cells(&self.base_grid, (u.pos.x, u.pos.y), u.half_extents, u.role == Role::Wall)
+            {
                 let c = &mut cells[(cz as usize) * w + cx as usize];
                 *c = c.saturating_add(1);
             }
@@ -2997,6 +5010,16 @@ impl Skirmish {
         } else {
             Arc::clone(&self.base_naval)
         };
+        self.hover_grid = if same_dims(&self.base_hover) {
+            Arc::new(Self::stamp_walls(&self.base_hover, &self.wall_cells))
+        } else {
+            Arc::clone(&self.base_hover)
+        };
+        self.hier = [None, None, None, None];
+        self.group_fields.clear();
+        for f in self.formations.values_mut() {
+            f.path_dirty = true;
+        }
         self.flow_cache.clear();
         let Some((bx0, bz0, bx1, bz1)) = bb else {
             return; // only unblocking: existing paths stay valid
@@ -3079,8 +5102,39 @@ impl Skirmish {
         if a == b {
             return true;
         }
+        if let Some(mat) = &self.alliances
+            && (a as usize) < MAX_ARMIES
+            && (b as usize) < MAX_ARMIES
+        {
+            match mat[a as usize][b as usize] {
+                ALLIANCE_ALLY => return true,
+                ALLIANCE_ENEMY | ALLIANCE_NEUTRAL => return false,
+                _ => {}
+            }
+        }
         match (self.army(a), self.army(b)) {
             (Some(aa), Some(bb)) => aa.team == bb.team,
+            _ => false,
+        }
+    }
+
+    /// Phase 99: whether `a` and `b` are hostile (honours `SetAlliance` neutral/enemy/ally).
+    pub fn are_enemies(&self, a: ArmyId, b: ArmyId) -> bool {
+        if a == b {
+            return false;
+        }
+        if let Some(mat) = &self.alliances
+            && (a as usize) < MAX_ARMIES
+            && (b as usize) < MAX_ARMIES
+        {
+            match mat[a as usize][b as usize] {
+                ALLIANCE_ENEMY => return true,
+                ALLIANCE_ALLY | ALLIANCE_NEUTRAL => return false,
+                _ => {}
+            }
+        }
+        match (self.army(a), self.army(b)) {
+            (Some(aa), Some(bb)) => aa.team != bb.team,
             _ => false,
         }
     }
@@ -3100,8 +5154,7 @@ impl Skirmish {
         self.armies.get(id as usize)
     }
     pub fn faction(&self, army: ArmyId) -> Option<&Faction> {
-        self.army(army)
-            .and_then(|a| self.catalog.factions.get(a.faction))
+        self.army(army).and_then(|a| self.catalog.factions.get(a.faction))
     }
     pub fn catalog(&self) -> &Catalog {
         &self.catalog
@@ -3149,11 +5202,20 @@ impl Skirmish {
     pub fn kills(&self) -> u64 {
         self.kills
     }
+    /// Phase 80: `(ship-vs-ship kills, naval units lost)` so far (statistics, not hashed).
+    pub fn naval_stats(&self) -> (u64, u64) {
+        (self.naval_kills, self.naval_lost)
+    }
     pub fn paths_solved(&self) -> u64 {
         self.paths_solved
     }
     pub fn commands_applied(&self) -> u64 {
         self.commands_applied
+    }
+    /// Phase 74 (render-only): number of unit slots (live and dead), a cheap change marker for
+    /// HUD caches keyed on the sim state.
+    pub fn unit_slots(&self) -> usize {
+        self.units.len()
     }
     pub fn commands_rejected(&self) -> u64 {
         self.commands_rejected
@@ -3189,8 +5251,7 @@ impl Skirmish {
         self.result
     }
     pub fn commander_of(&self, army: ArmyId) -> Option<&Unit> {
-        self.units()
-            .find(|u| u.army == army && u.role == Role::Commander)
+        self.units().find(|u| u.army == army && u.role == Role::Commander)
     }
 
     pub fn desync_summary(&self) -> String {
@@ -3198,14 +5259,7 @@ impl Skirmish {
         for a in &self.armies {
             let cnt = self.units().filter(|u| u.army == a.id).count();
             let hp_sum: i64 = self.units().filter(|u| u.army == a.id).map(|u| u.hp / SCALE).sum();
-            s.push_str(&format!(
-                " | A{}: u={} hp={} M={} E={}",
-                a.id,
-                cnt,
-                hp_sum,
-                a.mass / SCALE,
-                a.energy / SCALE
-            ));
+            s.push_str(&format!(" | A{}: u={} hp={} M={} E={}", a.id, cnt, hp_sum, a.mass / SCALE, a.energy / SCALE));
         }
         s
     }
@@ -3221,8 +5275,9 @@ impl Skirmish {
             .collect()
     }
 
-    /// Nearest live unit near `p` (within `u.radius + pick_radius`), optionally
-    /// restricted to `army_filter` or excluding `hostile_to` allies.
+    /// Nearest live unit near `p` (within `u.radius + pick_radius` for mobiles, or within
+    /// `pick_radius` of the rectangular footprint box for structures), optionally restricted
+    /// to `army_filter` or excluding `hostile_to` allies.
     pub fn unit_at(
         &self,
         p: (i64, i64),
@@ -3232,22 +5287,31 @@ impl Skirmish {
     ) -> Option<UnitId> {
         let mut best: Option<(i128, UnitId)> = None;
         let host_team = hostile_to.and_then(|a| self.army(a).map(|x| x.team));
-        self.spatial
-            .for_each_in_radius(p.0, p.1, pick_radius + 10 * SCALE, |idx| {
-                let u = &self.spatial_snap[idx as usize];
-                if army_filter.is_some_and(|a| u.army != a)
-                    || host_team.is_some_and(|t| u.team == t)
-                {
-                    return;
-                }
+        let pick_sq = (pick_radius as i128) * (pick_radius as i128);
+        self.spatial.for_each_in_radius(p.0, p.1, pick_radius + 12 * SCALE, |idx| {
+            let u = &self.spatial_snap[idx as usize];
+            if army_filter.is_some_and(|a| u.army != a)
+                || hostile_to.is_some_and(|ha| {
+                    !is_enemy_with_matrix(self.alliances.as_ref(), ha, host_team.unwrap_or(ha), u.army, u.team)
+                })
+            {
+                return;
+            }
+            let hit = if u.is_struct {
+                let dx = (p.0 - u.x).abs().saturating_sub(u.hx) as i128;
+                let dy = (p.1 - u.y).abs().saturating_sub(u.hz) as i128;
+                dx * dx + dy * dy <= pick_sq
+            } else {
                 let reach = (u.radius + pick_radius) as i128;
+                dist_sq((u.x, u.y), p) <= reach * reach
+            };
+            if hit {
                 let d2 = dist_sq((u.x, u.y), p);
-                if d2 <= reach * reach
-                    && best.is_none_or(|(bd, bid)| d2 < bd || (d2 == bd && u.id < bid))
-                {
+                if best.is_none_or(|(bd, bid)| d2 < bd || (d2 == bd && u.id < bid)) {
                     best = Some((d2, u.id));
                 }
-            });
+            }
+        });
         best.map(|(_, id)| id)
     }
 
@@ -3276,13 +5340,17 @@ impl Skirmish {
             return IntelVisibility::Hidden;
         }
         let tp = (target.pos.x, target.pos.y);
+        // Phase 126: live control fields (and Listening Arrays) detect stealthed / cloaked enemies.
+        if self.fields().is_some() && self.field_detects(viewer_army, tp) {
+            return IntelVisibility::Visible;
+        }
         let mut radar_hit = false;
         for u in self.units() {
             if !self.are_allies(viewer_army, u.army) || u.carried_by.is_some() {
                 continue;
             }
             let d2 = dist_sq((u.pos.x, u.pos.y), tp);
-            if u.omni_radius > 0 {
+            if u.omni_radius > 0 && !u.maint_stalled {
                 let omni = (u.omni_radius + target.radius) as i128;
                 if d2 <= omni * omni {
                     return IntelVisibility::Visible;
@@ -3292,18 +5360,14 @@ impl Skirmish {
             if d2 <= vis * vis && !target.cloaked {
                 return IntelVisibility::Visible;
             }
-            if u.radar_radius > 0 && !target.radar_stealth {
+            if u.radar_radius > 0 && !u.maint_stalled && !target.radar_stealth {
                 let rad = (u.radar_radius + target.radius) as i128;
                 if d2 <= rad * rad {
                     radar_hit = true;
                 }
             }
         }
-        if radar_hit {
-            IntelVisibility::RadarBlip
-        } else {
-            IntelVisibility::Hidden
-        }
+        if radar_hit { IntelVisibility::RadarBlip } else { IntelVisibility::Hidden }
     }
 
     /// Phase 18: false radar contacts created by enemy jammers, as seen by `viewer_army`.
@@ -3317,7 +5381,7 @@ impl Skirmish {
         let sensors: Vec<(i64, i64, i64, i64)> = self
             .units()
             .filter(|u| self.are_allies(viewer_army, u.army) && u.carried_by.is_none())
-            .map(|u| (u.pos.x, u.pos.y, u.vision_radius, u.radar_radius))
+            .map(|u| (u.pos.x, u.pos.y, u.vision_radius, if u.maint_stalled { 0 } else { u.radar_radius }))
             .collect();
         let epoch = self.tick / JAMMER_BLIP_PERIOD;
         for u in self.units() {
@@ -3383,11 +5447,7 @@ impl Skirmish {
 
     /// Phase 18: units counted against the unit cap (live units plus started constructions).
     pub fn army_unit_count(&self, army: ArmyId) -> u32 {
-        self.units
-            .values()
-            .filter(|u| u.alive && u.army == army)
-            .map(|u| 1 + u32::from(Self::job_spawns_unit(u)))
-            .sum()
+        self.units.values().filter(|u| u.alive && u.army == army).map(|u| 1 + u32::from(Self::job_spawns_unit(u))).sum()
     }
 
     /// Whether `u`'s current construction job will spawn a new unit (not an in-place
@@ -3396,9 +5456,13 @@ impl Skirmish {
         u.build.is_some() && !matches!(u.orders.front(), Some(UnitOrder::Upgrade(_) | UnitOrder::Enhance(_)))
     }
 
-    /// Phase 18: whether `army` is at its unit cap.
+    /// Phase 18: whether `army` is at its unit cap (honours Phase 99 `SetIgnoreArmyUnitCap` / `SetArmyUnitCap`).
     pub fn at_unit_cap(&self, army: ArmyId) -> bool {
-        self.options.unit_cap > 0 && self.army_unit_count(army) >= self.options.unit_cap
+        if (army as usize) < MAX_ARMIES && ((self.script_ignore_unit_cap >> army) & 1) != 0 {
+            return false;
+        }
+        let cap = self.script_army_caps.get(&army).copied().unwrap_or(self.options.unit_cap);
+        cap > 0 && self.army_unit_count(army) >= cap
     }
 
     /// Phase 18: enhancements unit `id` could start right now (blueprint order).
@@ -3409,22 +5473,14 @@ impl Skirmish {
         let Some(t) = self.catalog.get(&u.type_id) else {
             return Vec::new();
         };
-        t.ext
-            .enhancements
-            .iter()
-            .filter(|e| Self::enhancement_allowed(&u.enh, e))
-            .collect()
+        t.ext.enhancements.iter().filter(|e| Self::enhancement_allowed(&u.enh, e)).collect()
     }
 
     /// Slot rules: a slot holds one enhancement; a new one needs an empty slot (and no
     /// prerequisite) or must directly follow the prerequisite currently installed there.
     /// Removals need their prerequisite installed.
     fn enhancement_allowed(state: &EnhancementState, e: &EnhancementSpec) -> bool {
-        let cur = state
-            .installed
-            .iter()
-            .find(|(s, _)| *s == e.slot)
-            .map(|(_, n)| n.as_str());
+        let cur = state.installed.iter().find(|(s, _)| *s == e.slot).map(|(_, n)| n.as_str());
         if e.is_removal() {
             return e.prerequisite.as_deref().is_some_and(|p| cur == Some(p));
         }
@@ -3458,6 +5514,10 @@ impl Skirmish {
             return false;
         };
         if p.army != t.army || p.carried_by.is_some() || t.carried_by.is_some() || passenger == transport {
+            return false;
+        }
+        // Phase 125: deployed or transitioning deployables must fold before boarding.
+        if p.salv.deployed || p.salv.deploy_timer > 0 || p.salv.swap.is_some() {
             return false;
         }
         let Some(spec) = self.catalog.get(&t.type_id).and_then(|x| x.ext.transport.as_ref()) else {
@@ -3496,59 +5556,193 @@ impl Skirmish {
             .map(|(_, i, h)| (i, h))
     }
 
-    /// Whether a structure of `type_id` may be placed at `(x, y)`.
+    /// Terrain-only path grid used to test whether ground/water under a structure box is
+    /// buildable (never the structure-stamped grid, so buildings can stand flush even when
+    /// sharing a 4 m path cell).
+    fn site_terrain_grid(&self, t: &UnitType) -> &PathGrid {
+        if t.role == Role::NavalFactory || t.ext.water_only || (t.domain == NavDomain::Naval && !t.role.is_structure())
+        {
+            &self.base_naval
+        } else {
+            &self.base_grid
+        }
+    }
+
+    /// Standard keepout box around a mass deposit (matches FA's 2×2 extractor skirt).
+    const fn mass_point_box(m: (i64, i64)) -> RectBox {
+        RectBox::from_center(m.0, m.1, (SCALE, SCALE))
+    }
+
+    /// Standard keepout box around a hydrocarbon vent (matches FA's 6×6 hydro skirt).
+    const fn hydro_point_box(h: (i64, i64)) -> RectBox {
+        RectBox::from_center(h.0, h.1, (3 * SCALE, 3 * SCALE))
+    }
+
+    /// Active construction-site boxes (builders laying new structures, excluding in-place
+    /// upgrades and enhancements).
+    fn active_site_boxes(&self) -> impl Iterator<Item = RectBox> + '_ {
+        self.units().filter_map(|u| {
+            if !self.is_constructor(u) {
+                return None;
+            }
+            if matches!(u.orders.front(), Some(UnitOrder::Upgrade(_) | UnitOrder::Enhance(_))) {
+                return None;
+            }
+            let j = u.build.as_ref()?;
+            let half = self.catalog.get(&j.unit_type).map(UnitType::box_half).unwrap_or((SCALE / 2, SCALE / 2));
+            Some(RectBox::from_center(j.x, j.y, half))
+        })
+    }
+
+    /// Phase 60: whether a structure of `type_id` may be placed at `(x, y)` using exact
+    /// rectangular box-vs-box tests. Overlapping boxes are rejected; touching boxes are
+    /// accepted so buildings can stand flush against each other.
     pub fn site_is_free(&self, type_id: &str, x: i64, y: i64) -> bool {
         let Some(t) = self.catalog.get(type_id) else {
             return false;
         };
-        let r = t.radius;
-        if x - r < 0 || y - r < 0 || x + r > self.size.0 || y + r > self.size.1 {
+        let half = t.box_half();
+        let rect = RectBox::from_center(x, y, half);
+        if rect.x0 < 0 || rect.z0 < 0 || rect.x1 > self.size.0 || rect.z1 > self.size.1 {
             return false;
         }
-        let check_grid = if t.role == Role::NavalFactory || t.ext.water_only || (t.domain == NavDomain::Naval && !t.role.is_structure()) {
-            &self.naval_grid
-        } else {
-            &self.grid
-        };
-        let (cx, cy) = check_grid.world_to_cell(x, y);
-        if check_grid.is_blocked(cx, cy) {
-            return false;
-        }
-        // Phase 28: wall sections may sit flush against each other and other structures.
-        let is_wall = t.role == Role::Wall;
-        let margin_with = |other_wall: bool| if is_wall || other_wall { 0 } else { SCALE };
-        let overlaps_structure = self.units().any(|u| {
-            u.role.is_structure() && {
-                let lim = (u.radius + r + margin_with(u.role == Role::Wall)) as i128;
-                dist_sq((u.pos.x, u.pos.y), (x, y)) < lim * lim
-            }
-        });
-        let overlaps_site = self.units().any(|u| {
-            u.build.as_ref().is_some_and(|j| {
-                u.role.is_builder() && {
-                    let other_t = self.catalog.get(&j.unit_type);
-                    let other = other_t.map(|t| t.radius).unwrap_or(0);
-                    let lim = (other + r + margin_with(other_t.is_some_and(|t| t.role == Role::Wall))) as i128;
-                    dist_sq((j.x, j.y), (x, y)) < lim * lim
+        let check_grid = self.site_terrain_grid(t);
+        let nx = t.skirt_cells.0.max(1);
+        let nz = t.skirt_cells.1.max(1);
+        for iz in 0..nz {
+            let cz = rect.z0 + iz as i64 * SCALE + SCALE / 2;
+            for ix in 0..nx {
+                let cx = rect.x0 + ix as i64 * SCALE + SCALE / 2;
+                let (gx, gz) = check_grid.world_to_cell(cx, cz);
+                if check_grid.is_blocked(gx, gz) {
+                    return false;
                 }
-            })
-        });
-        if overlaps_structure || overlaps_site {
+            }
+        }
+        let overlaps_structure =
+            self.units().any(|u| u.role.is_structure() && u.carried_by.is_none() && rect.overlaps(&u.footprint_box()));
+        if overlaps_structure || self.active_site_boxes().any(|b| rect.overlaps(&b)) {
             return false;
+        }
+        if t.role != Role::Extractor && self.mass_points.iter().any(|&m| rect.overlaps(&Self::mass_point_box(m))) {
+            return false;
+        }
+        if t.role != Role::Hydro && self.hydro_points.iter().any(|&h| rect.overlaps(&Self::hydro_point_box(h))) {
+            return false;
+        }
+        true
+    }
+
+    /// Phase 60: per-cell buildability grid for placing `type_id` centred at `(x, y)`.
+    /// `grid.all_free()` is strictly equivalent to `self.site_is_free(type_id, x, y)`.
+    pub fn site_cell_grid(&self, type_id: &str, x: i64, y: i64) -> Option<SiteCellGrid> {
+        let t = self.catalog.get(type_id)?;
+        let half = t.box_half();
+        let rect = RectBox::from_center(x, y, half);
+        let nx = t.skirt_cells.0.max(1);
+        let nz = t.skirt_cells.1.max(1);
+        let check_grid = self.site_terrain_grid(t);
+
+        let mut blockers: Vec<RectBox> = Vec::new();
+        for u in self.units() {
+            if u.role.is_structure() && u.carried_by.is_none() {
+                let b = u.footprint_box();
+                if rect.overlaps(&b) {
+                    blockers.push(b);
+                }
+            }
+        }
+        for b in self.active_site_boxes() {
+            if rect.overlaps(&b) {
+                blockers.push(b);
+            }
         }
         if t.role != Role::Extractor {
-            let keep = (r + 2 * SCALE) as i128;
-            if self.mass_points.iter().any(|&m| dist_sq(m, (x, y)) < keep * keep) {
-                return false;
+            for &m in &self.mass_points {
+                let b = Self::mass_point_box(m);
+                if rect.overlaps(&b) {
+                    blockers.push(b);
+                }
             }
         }
         if t.role != Role::Hydro {
-            let keep = (r + 2 * SCALE) as i128;
-            if self.hydro_points.iter().any(|&h| dist_sq(h, (x, y)) < keep * keep) {
-                return false;
+            for &h in &self.hydro_points {
+                let b = Self::hydro_point_box(h);
+                if rect.overlaps(&b) {
+                    blockers.push(b);
+                }
             }
         }
-        true
+
+        let mut cells = Vec::with_capacity((nx * nz) as usize);
+        for iz in 0..nz {
+            let z0 = rect.z0 + iz as i64 * SCALE;
+            let z1 = z0 + SCALE;
+            let cz = z0 + SCALE / 2;
+            for ix in 0..nx {
+                let x0 = rect.x0 + ix as i64 * SCALE;
+                let x1 = x0 + SCALE;
+                let cx = x0 + SCALE / 2;
+                let cb = RectBox { x0, z0, x1, z1 };
+                let in_bounds = x0 >= 0 && z0 >= 0 && x1 <= self.size.0 && z1 <= self.size.1;
+                let terrain_ok = in_bounds && {
+                    let (gx, gz) = check_grid.world_to_cell(cx, cz);
+                    !check_grid.is_blocked(gx, gz)
+                };
+                let clear = terrain_ok && !blockers.iter().any(|b| cb.overlaps(b));
+                cells.push(clear);
+            }
+        }
+        Some(SiteCellGrid { rect, nx, nz, cells })
+    }
+
+    /// Phase 60: snaps a candidate build position `(x, y)` to FA's build grid (extractors to
+    /// nearest free mass point, hydros to nearest free hydro point, everything else to odd
+    /// cell centres / even cell corners, clamped inside the map).
+    pub fn snap_build_pos(&self, type_id: &str, x: i64, y: i64) -> (i64, i64) {
+        let Some(t) = self.catalog.get(type_id) else {
+            return self.clamp_to_map(x, y);
+        };
+        if t.role == Role::Extractor
+            && let Some((_, p)) = self.snap_extractor(x, y)
+        {
+            return p;
+        }
+        if t.role == Role::Hydro
+            && let Some((_, p)) = self.snap_hydro(x, y)
+        {
+            return p;
+        }
+        let (hx, hz) = t.box_half();
+        let cx = x.clamp(hx, (self.size.0 - hx).max(hx));
+        let cz = y.clamp(hz, (self.size.1 - hz).max(hz));
+        let (mut sx, mut sz) = t.snap_pos(cx, cz);
+        if sx - hx < 0 {
+            sx += SCALE;
+        } else if sx + hx > self.size.0 {
+            sx -= SCALE;
+        }
+        if sz - hz < 0 {
+            sz += SCALE;
+        } else if sz + hz > self.size.1 {
+            sz -= SCALE;
+        }
+        (sx, sz)
+    }
+
+    /// Phase 60: flush neighbour ring slots around live structure `anchor_id` for placing
+    /// `build_type`, paired with whether each slot passes `site_is_free`.
+    pub fn adjacency_ring_slots(&self, anchor_id: UnitId, build_type: &str) -> Vec<((i64, i64), bool)> {
+        let (Some(anchor), Some(bt)) = (self.unit(anchor_id), self.catalog.get(build_type)) else {
+            return Vec::new();
+        };
+        if !anchor.role.is_structure() || !bt.role.is_structure() {
+            return Vec::new();
+        }
+        ring_slots_around_box(anchor.footprint_box(), bt.box_half())
+            .into_iter()
+            .map(|p| (p, self.site_is_free(build_type, p.0, p.1)))
+            .collect()
     }
 
     /// Snap a requested extractor site to the nearest free mass point.
@@ -3570,10 +5764,7 @@ impl Skirmish {
 
     /// Applies an external command directly (used by replay / lockstep turn sync).
     pub fn apply_command_direct(&mut self, army: ArmyId, cmd: Command) -> bool {
-        let ok = self
-            .army(army)
-            .is_some_and(|a| !a.defeated)
-            && self.apply_command(army, cmd);
+        let ok = self.army(army).is_some_and(|a| !a.defeated) && self.apply_command(army, cmd);
         if ok {
             self.commands_applied += 1;
             self.apm_log.push_back((self.tick, army));
@@ -3604,10 +5795,7 @@ impl Skirmish {
         let mut v: Vec<UnitId> = ids
             .iter()
             .copied()
-            .filter(|id| {
-                self.unit(*id)
-                    .is_some_and(|u| u.army == army && u.speed > 0 && u.carried_by.is_none())
-            })
+            .filter(|id| self.unit(*id).is_some_and(|u| u.army == army && u.speed > 0 && u.carried_by.is_none()))
             .collect();
         v.sort_unstable();
         v.dedup();
@@ -3619,8 +5807,7 @@ impl Skirmish {
             .iter()
             .copied()
             .filter(|id| {
-                self.unit(*id)
-                    .is_some_and(|u| u.army == army && u.role.is_builder() && u.carried_by.is_none())
+                self.unit(*id).is_some_and(|u| u.army == army && u.role.is_builder() && u.carried_by.is_none())
             })
             .collect();
         v.sort_unstable();
@@ -3653,11 +5840,7 @@ impl Skirmish {
             a -= TWO_PI;
         }
         let (x, sin_sign, cos_sign) = if a >= 0 {
-            if a <= HALF_PI {
-                (a, 1i64, 1i64)
-            } else {
-                (PI - a, 1i64, -1i64)
-            }
+            if a <= HALF_PI { (a, 1i64, 1i64) } else { (PI - a, 1i64, -1i64) }
         } else if a >= -HALF_PI {
             (-a, -1i64, 1i64)
         } else {
@@ -3678,14 +5861,7 @@ impl Skirmish {
     }
 
     /// Rotated formation slot around `(x, y)` oriented by `facing_mrad`.
-    pub fn rotated_formation_slot(
-        i: usize,
-        n: usize,
-        x: i64,
-        y: i64,
-        facing_mrad: i64,
-        spacing: i64,
-    ) -> (i64, i64) {
+    pub fn rotated_formation_slot(i: usize, n: usize, x: i64, y: i64, facing_mrad: i64, spacing: i64) -> (i64, i64) {
         if n <= 1 {
             return (x, y);
         }
@@ -3703,16 +5879,175 @@ impl Skirmish {
         (x + rx, y + ry)
     }
 
+    /// Phase 98: the `k`-th rally slot around `centre`: the centre, then rings of 6, 12, 18, …
+    /// slots 3 m apart (cycling after 61 units).
+    pub fn rally_spread_slot(centre: (i64, i64), k: u32) -> (i64, i64) {
+        let mut k = (k % 61) as i64;
+        if k == 0 {
+            return centre;
+        }
+        let mut ring = 1i64;
+        while k > 6 * ring {
+            k -= 6 * ring;
+            ring += 1;
+        }
+        let angle = (k - 1) * combat::TWO_PI_MRAD / (6 * ring) + ring * 260;
+        let (c, sn) = Self::cos_sin_mrad(angle);
+        let r = ring * FORMATION_SPACING;
+        (centre.0 + c * r / SCALE, centre.1 + sn * r / SCALE)
+    }
+
+    /// Phase 98: formation rank of a unit — direct-fire units in front, long-ranged ones
+    /// (artillery, missiles) behind them, weaponless support at the back.
+    fn formation_rank(u: &Unit) -> u8 {
+        if u.weapons.is_empty() {
+            2
+        } else if u.max_range > 28 * SCALE {
+            1
+        } else {
+            0
+        }
+    }
+
+    /// Phase 98: `goal` if unit `id` can reach it on its layer, else the centre of the nearest
+    /// reachable cell (a land unit sent into the sea stops on the shore, a ship sent inland at
+    /// the coast, a hover unit to an unreachable plateau at its foot). Aircraft: unchanged.
+    fn reachable_goal(&mut self, id: UnitId, goal: (i64, i64)) -> (i64, i64) {
+        self.reachable_goal_avoiding(id, goal, &mut BTreeSet::new())
+    }
+
+    /// [`Self::reachable_goal`] that never hands out a stand-in cell twice (`taken` collects
+    /// the stand-ins of one command).
+    fn reachable_goal_avoiding(
+        &mut self,
+        id: UnitId,
+        goal: (i64, i64),
+        taken: &mut BTreeSet<(u32, u32)>,
+    ) -> (i64, i64) {
+        let Some((layer, pos)) = self.units.get(&id).and_then(|u| Self::unit_layer(u).map(|l| (l, (u.pos.x, u.pos.y))))
+        else {
+            return goal;
+        };
+        let hier = self.hierarchy(layer);
+        let grid = self.layer_grid(layer);
+        let Some(from) = hier.nearest_open(grid.world_to_cell(pos.0, pos.1), 3) else {
+            return goal;
+        };
+        let gcell = grid.world_to_cell(goal.0, goal.1);
+        match hier.nearest_reachable_avoiding(from, gcell, taken) {
+            Some(c) if c != gcell => {
+                taken.insert(c);
+                grid.cell_to_world(c.0, c.1)
+            }
+            _ => goal,
+        }
+    }
+
+    /// Phase 98: group `Move` / `AttackMove` / `FormationMove`. Air, naval and other surface
+    /// units each get a slot block around the destination (rows across the travel direction,
+    /// ranked by [`Self::formation_rank`]; `FormationMove` keeps its explicit line), slots are
+    /// made reachable, and non-queued groups of two or more surface units march as one
+    /// [`Formation`] at their slowest member's speed.
+    fn group_move(
+        &mut self,
+        army: ArmyId,
+        units: &[UnitId],
+        dest: (i64, i64),
+        attack: bool,
+        shape: Option<(i64, i64)>,
+        queue: bool,
+    ) -> bool {
+        let ids = self.owned_mobiles(army, units);
+        if ids.is_empty() {
+            return false;
+        }
+        let shaped: BTreeMap<UnitId, (i64, i64)> = match shape {
+            Some((facing, spacing)) => ids
+                .iter()
+                .enumerate()
+                .map(|(i, &id)| (id, Self::rotated_formation_slot(i, ids.len(), dest.0, dest.1, facing, spacing)))
+                .collect(),
+            None => BTreeMap::new(),
+        };
+        // 0 = surface (land / amphibious / hover), 1 = naval, 2 = air.
+        let mut classes: [Vec<UnitId>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+        for &id in &ids {
+            let k = match self.units[&id].domain {
+                NavDomain::Air => 2,
+                NavDomain::Naval => 1,
+                _ => 0,
+            };
+            classes[k].push(id);
+        }
+        for (k, members) in classes.iter().enumerate() {
+            if members.is_empty() {
+                continue;
+            }
+            let info: Vec<(UnitId, (i64, i64), u8)> = members
+                .iter()
+                .map(|id| {
+                    let u = &self.units[id];
+                    (u.id, (u.pos.x, u.pos.y), Self::formation_rank(u))
+                })
+                .collect();
+            let centre = formation::centroid(info.iter().map(|i| i.1));
+            let fwd = formation::unit_dir(centre, dest, (0, SCALE));
+            let max_r = members.iter().map(|id| self.units[id].radius).max().unwrap_or(0);
+            let spacing = shape.map_or((2 * max_r + SCALE).max(FORMATION_SPACING), |(_, sp)| sp.max(2 * SCALE));
+            let raw: Vec<(UnitId, (i64, i64))> = if shape.is_some() {
+                members.iter().map(|id| (*id, shaped[id])).collect()
+            } else {
+                formation::layout_slots(&info, dest, fwd, spacing)
+            };
+            let mut slots: Vec<formation::MemberStart> = Vec::with_capacity(raw.len());
+            let mut taken = BTreeSet::new();
+            for (id, (sx, sy)) in raw {
+                let p = self.clamp_cmd(sx, sy);
+                let p = self.reachable_goal_avoiding(id, p, &mut taken);
+                let order =
+                    if attack { UnitOrder::AttackMove { x: p.0, y: p.1 } } else { UnitOrder::Move { x: p.0, y: p.1 } };
+                self.push_order(id, order, queue);
+                let u = &self.units[&id];
+                slots.push((id, p, (u.pos.x, u.pos.y)));
+            }
+            if queue || k == 2 || slots.len() < 2 {
+                continue;
+            }
+            let layer = if k == 1 {
+                NavLayer::Naval
+            } else {
+                let layers: Vec<NavLayer> = members.iter().filter_map(|id| Self::unit_layer(&self.units[id])).collect();
+                if layers.contains(&NavLayer::Land) {
+                    NavLayer::Land
+                } else if layers.contains(&NavLayer::Amphibious) {
+                    NavLayer::Amphibious
+                } else {
+                    NavLayer::Hover
+                }
+            };
+            let speed = members.iter().map(|id| self.units[id].speed).min().unwrap_or(1);
+            let dest_c = formation::centroid(slots.iter().map(|s| s.1));
+            let mut f = Formation::new(army, layer, speed, spacing, &slots, dest_c, centre, fwd);
+            f.anchor = self.clamp_to_map(f.anchor.0, f.anchor.1);
+            f.trail[0].0 = f.anchor;
+            let fid = self.next_formation;
+            self.next_formation = self.next_formation.wrapping_add(1).max(1);
+            for &(id, ..) in &slots {
+                if let Some(u) = self.units.get_mut(&id) {
+                    u.formation = fid;
+                }
+            }
+            self.formations.insert(fid, f);
+        }
+        true
+    }
+
     fn clamp_to_map(&self, x: i64, y: i64) -> (i64, i64) {
         (x.clamp(0, self.size.0), y.clamp(0, self.size.1))
     }
 
     fn push_order(&mut self, id: UnitId, order: UnitOrder, queue: bool) {
-        let cancel_job = !queue
-            && self
-                .units
-                .get(&id)
-                .is_some_and(|u| u.role.is_builder() && u.build.is_some());
+        let cancel_job = !queue && self.units.get(&id).is_some_and(|u| u.role.is_builder() && u.build.is_some());
         if cancel_job {
             self.cancel_build(id);
         }
@@ -3721,6 +6056,11 @@ impl Skirmish {
                 u.orders.clear();
                 u.path.clear();
                 u.path_goal = None;
+                u.path_snap = None;
+                u.formation = 0;
+                u.air_breakoff_ticks = 0;
+                u.salv.ferry_target = None;
+                u.salv.swap = None;
             }
             u.orders.push_back(order);
         }
@@ -3740,6 +6080,84 @@ impl Skirmish {
         }
     }
 
+    /// Phase 70: transfers `ids` (owned by `from`) to the allied army `to`; returns how many
+    /// units changed hands (carried cargo and drones included).
+    fn give_units(&mut self, from: ArmyId, ids: &[UnitId], to: ArmyId) -> usize {
+        if to == from || !self.army(to).is_some_and(|a| !a.defeated) || !self.are_allies(from, to) {
+            return 0;
+        }
+        self.transfer_units(from, ids, to, false)
+    }
+
+    /// Moves `ids` (owned by `from`) to `to` with their cargo and drones. `on_defeat`
+    /// (Phase 103 share conditions): any army, no unit cap, and the units do not count as
+    /// given (share until death).
+    fn transfer_units(&mut self, from: ArmyId, ids: &[UnitId], to: ArmyId, on_defeat: bool) -> usize {
+        let mut ids: Vec<UnitId> = ids
+            .iter()
+            .copied()
+            .filter(|id| {
+                self.unit(*id).is_some_and(|u| {
+                    u.alive
+                        && u.army == from
+                        && u.role != Role::Commander
+                        && u.carried_by.is_none()
+                        && u.drone_of.is_none()
+                })
+            })
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        let mut moved = 0;
+        for id in ids {
+            if !on_defeat && self.at_unit_cap(to) {
+                break;
+            }
+            // The unit with everything it carries and its pod drones.
+            let mut group = vec![id];
+            let mut i = 0;
+            while i < group.len() {
+                let g = group[i];
+                let mut more: Vec<UnitId> = self.units.get(&g).map(|u| u.cargo.clone()).unwrap_or_default();
+                more.extend(self.pods_of(g));
+                more.sort_unstable();
+                for c in more {
+                    if !group.contains(&c) {
+                        group.push(c);
+                    }
+                }
+                i += 1;
+            }
+            let mut moved_struct = false;
+            for g in group {
+                self.cancel_build(g);
+                let Some(u) = self.units.get_mut(&g) else { continue };
+                if !u.alive || u.army != from {
+                    continue;
+                }
+                moved_struct |= u.role.is_structure();
+                u.army = to;
+                if !on_defeat && u.given_by.is_none() {
+                    u.given_by = Some(from);
+                }
+                if u.carried_by.is_none() {
+                    u.orders.clear();
+                    u.path.clear();
+                    u.path_goal = None;
+                }
+                u.production.clear();
+                u.repeat_queue = false;
+                u.rally = None;
+                u.last_shot = None;
+                moved += 1;
+            }
+            if moved_struct {
+                self.adjacency_dirty = true;
+            }
+        }
+        moved
+    }
+
     fn apply_commands(&mut self) {
         let pending = std::mem::take(&mut self.pending);
         for (army, cmd) in pending {
@@ -3749,58 +6167,26 @@ impl Skirmish {
 
     fn apply_command(&mut self, army: ArmyId, cmd: Command) -> bool {
         match cmd {
-            Command::Move { units, x, y, queue } => {
-                let ids = self.owned_mobiles(army, &units);
-                let n = ids.len();
-                for (i, id) in ids.iter().enumerate() {
-                    let (sx, sy) = Self::formation_slot(i, n, x, y);
-                    let (sx, sy) = self.clamp_to_map(sx, sy);
-                    self.push_order(*id, UnitOrder::Move { x: sx, y: sy }, queue);
-                }
-                n > 0
+            Command::Move { units, x, y, queue } => self.group_move(army, &units, (x, y), false, None, queue),
+            Command::FormationMove { units, x, y, facing_mrad, spacing, queue } => {
+                self.group_move(army, &units, (x, y), false, Some((facing_mrad, spacing)), queue)
             }
-            Command::FormationMove {
-                units,
-                x,
-                y,
-                facing_mrad,
-                spacing,
-                queue,
-            } => {
-                let ids = self.owned_mobiles(army, &units);
-                let n = ids.len();
-                for (i, id) in ids.iter().enumerate() {
-                    let (sx, sy) =
-                        Self::rotated_formation_slot(i, n, x, y, facing_mrad, spacing);
-                    let (sx, sy) = self.clamp_to_map(sx, sy);
-                    self.push_order(*id, UnitOrder::Move { x: sx, y: sy }, queue);
-                }
-                n > 0
-            }
-            Command::AttackMove { units, x, y, queue } => {
-                let ids = self.owned_mobiles(army, &units);
-                let n = ids.len();
-                for (i, id) in ids.iter().enumerate() {
-                    let (sx, sy) = Self::formation_slot(i, n, x, y);
-                    let (sx, sy) = self.clamp_to_map(sx, sy);
-                    self.push_order(*id, UnitOrder::AttackMove { x: sx, y: sy }, queue);
-                }
-                n > 0
-            }
+            Command::AttackMove { units, x, y, queue } => self.group_move(army, &units, (x, y), true, None, queue),
             Command::Patrol { units, x, y, queue } => {
                 let ids = self.owned_mobiles(army, &units);
                 let n = ids.len();
                 for (i, id) in ids.iter().enumerate() {
                     let (sx, sy) = Self::formation_slot(i, n, x, y);
-                    let (sx, sy) = self.clamp_to_map(sx, sy);
+                    let (sx, sy) = self.clamp_cmd(sx, sy);
+                    let (sx, sy) = self.reachable_goal(*id, (sx, sy));
                     self.push_order(*id, UnitOrder::Patrol { x: sx, y: sy }, queue);
                 }
                 n > 0
             }
             Command::Attack { units, target, queue } => {
-                let valid = self
-                    .unit(target)
-                    .is_some_and(|t| !self.are_allies(army, t.army) && t.targetable_by(army));
+                let valid = self.unit(target).is_some_and(|t| {
+                    !self.are_allies(army, t.army) && t.targetable_by(army) && !self.restricted(t.pos.x, t.pos.y)
+                });
                 if !valid {
                     return false;
                 }
@@ -3832,6 +6218,8 @@ impl Skirmish {
                             u.path.clear();
                             u.path_goal = None;
                             u.production.clear();
+                            u.salv.ferry_target = None;
+                            u.salv.swap = None;
                         }
                         any = true;
                     }
@@ -3853,12 +6241,16 @@ impl Skirmish {
                 {
                     return false;
                 }
+                if !self.scripting && self.is_build_restricted(army, &unit_type) {
+                    return false;
+                }
+                // Phase 122: the faction's construction rule hook (FA: every legal site).
+                if !self.catalog.factions.get(fi).is_none_or(|f| f.mechanics().construction.allows_site()) {
+                    return false;
+                }
                 // Phase 18: Commanders build up to their engineering-suite tech level.
                 if b.role == Role::Commander
-                    && self
-                        .catalog
-                        .get(&unit_type)
-                        .is_some_and(|t| t.tier > b.enh.engineering_tier.max(1))
+                    && self.catalog.get(&unit_type).is_some_and(|t| t.tier > b.enh.engineering_tier.max(1))
                 {
                     return false;
                 }
@@ -3879,6 +6271,16 @@ impl Skirmish {
                 } else {
                     self.clamp_to_map(x, y)
                 };
+                // Phase 67: build sites outside the mission's playable area are refused.
+                if self.restricted(x, y) {
+                    return false;
+                }
+                // Phase 124 / 126: root-network and control-field site gates.
+                if !self.root_site_ok(army, Some(builder), &unit_type, x, y, true)
+                    || !self.field_site_ok(army, Some(builder), &unit_type, x, y, true)
+                {
+                    return false;
+                }
                 self.push_order(builder, UnitOrder::Build { unit_type, x, y }, queue);
                 true
             }
@@ -3890,7 +6292,11 @@ impl Skirmish {
                         && (self.catalog.faction_can_produce(fi, &unit_type)
                             || self.catalog.builder_can_produce(&u.type_id, &unit_type))
                 });
-                if !ok || count == 0 || self.at_unit_cap(army) {
+                if !ok
+                    || count == 0
+                    || self.at_unit_cap(army)
+                    || (!self.scripting && self.is_build_restricted(army, &unit_type))
+                {
                     return false;
                 }
                 if let Some(u) = self.units.get_mut(&factory) {
@@ -3901,7 +6307,7 @@ impl Skirmish {
                 true
             }
             Command::Rally { factory, x, y } => {
-                let p = self.clamp_to_map(x, y);
+                let p = self.clamp_cmd(x, y);
                 let producer = self.unit(factory).is_some_and(|u| self.is_producer(u));
                 match self.units.get_mut(&factory) {
                     Some(u) if u.alive && u.army == army && producer => {
@@ -3912,18 +6318,32 @@ impl Skirmish {
                 }
             }
             Command::Reclaim { units, x, y, queue } => {
-                let p = self.clamp_to_map(x, y);
-                let ids = self.owned_builders(army, &units);
+                let p = self.clamp_cmd(x, y);
+                let mut ids: Vec<UnitId> = units
+                    .iter()
+                    .copied()
+                    .filter(|id| {
+                        self.unit(*id).is_some_and(|u| {
+                            u.army == army
+                                && u.carried_by.is_none()
+                                && (u.role.is_builder()
+                                    // Phase 125: salvage units with `RECLAIM` (e.g. the Raft) reclaim too;
+                                    // FA non-builders carrying the category are unaffected.
+                                    || self.catalog.get(&u.type_id).is_some_and(|t| {
+                                        !t.ext.salv.is_empty() && t.ext.categories.iter().any(|c| c == "RECLAIM")
+                                    }))
+                        })
+                    })
+                    .collect();
+                ids.sort_unstable();
+                ids.dedup();
                 for id in &ids {
                     self.push_order(*id, UnitOrder::Reclaim { x: p.0, y: p.1 }, queue);
                 }
                 !ids.is_empty()
             }
             Command::Repair { units, target, queue } => {
-                if !self
-                    .unit(target)
-                    .is_some_and(|t| self.are_allies(army, t.army) && t.carried_by.is_none())
-                {
+                if !self.unit(target).is_some_and(|t| self.are_allies(army, t.army) && t.carried_by.is_none()) {
                     return false;
                 }
                 let ids = self.owned_builders(army, &units);
@@ -3939,11 +6359,8 @@ impl Skirmish {
                 {
                     return false;
                 }
-                let ids: Vec<UnitId> = self
-                    .owned_builders(army, &units)
-                    .into_iter()
-                    .filter(|&id| id != target)
-                    .collect();
+                let ids: Vec<UnitId> =
+                    self.owned_builders(army, &units).into_iter().filter(|&id| id != target).collect();
                 for id in &ids {
                     self.push_order(*id, UnitOrder::Assist(target), queue);
                 }
@@ -3953,9 +6370,7 @@ impl Skirmish {
                 let ok_u = self
                     .unit(unit)
                     .is_some_and(|u| u.army == army && u.role == Role::Commander && u.carried_by.is_none());
-                let ok_t = self
-                    .unit(target)
-                    .is_some_and(|t| !self.are_allies(army, t.army) && t.targetable_by(army));
+                let ok_t = self.unit(target).is_some_and(|t| !self.are_allies(army, t.army) && t.targetable_by(army));
                 if !ok_u || !ok_t {
                     return false;
                 }
@@ -3969,10 +6384,7 @@ impl Skirmish {
                 if u.army != army || self.catalog.get(&target_type).is_none() || u.carried_by.is_some() {
                     return false;
                 }
-                let expected = self
-                    .catalog
-                    .get(&u.type_id)
-                    .and_then(|t| t.upgrades_to.as_ref());
+                let expected = self.catalog.get(&u.type_id).and_then(|t| t.upgrades_to.as_ref());
                 if expected.is_none_or(|e| !e.eq_ignore_ascii_case(&target_type)) {
                     return false;
                 }
@@ -3990,14 +6402,84 @@ impl Skirmish {
                 let Some(u) = self.unit(unit) else {
                     return false;
                 };
-                if u.army != army || u.role != Role::MissileSilo || u.silo_missiles == 0 {
+                if u.army != army || u.silo_missiles == 0 || u.carried_by.is_some() {
                     return false;
                 }
-                let p = self.clamp_to_map(x, y);
-                if let Some(u_mut) = self.units.get_mut(&unit) {
-                    u_mut.orders.push_back(UnitOrder::LaunchMissile { x: p.0, y: p.1 });
+                let p = self.clamp_cmd(x, y);
+                if u.role == Role::MissileSilo {
+                    if let Some(u_mut) = self.units.get_mut(&unit) {
+                        u_mut.orders.push_back(UnitOrder::LaunchMissile { x: p.0, y: p.1 });
+                    }
+                    return true;
                 }
+                // Phase 89: an enhancement launcher (ACU / SCU) fires at targets in its range.
+                let Some(m) = u.enh.missile.as_ref() else {
+                    return false;
+                };
+                if dist_sq((u.pos.x, u.pos.y), p) > (m.range as i128) * (m.range as i128) {
+                    return false;
+                }
+                self.push_order(unit, UnitOrder::LaunchMissile { x: p.0, y: p.1 }, false);
                 true
+            }
+            Command::Mutate { units, branch } => {
+                let mut ids = units;
+                ids.sort_unstable();
+                ids.dedup();
+                self.apply_mutate(army, &ids, branch)
+            }
+            Command::GateTransit { units, from_gate, to_gate, queue } => {
+                let mut ids = units;
+                ids.sort_unstable();
+                ids.dedup();
+                self.apply_gate_transit(army, &ids, from_gate, to_gate, queue)
+            }
+            Command::TetherNode { unit, target } => self.apply_tether_node(army, unit, target),
+            Command::Deploy { units, deployed } => {
+                let mut ids = units;
+                ids.sort_unstable();
+                ids.dedup();
+                self.apply_deploy(army, &ids, deployed)
+            }
+            Command::SwapHardpoint { units, option } => {
+                let mut ids = units;
+                ids.sort_unstable();
+                ids.dedup();
+                self.apply_swap_hardpoint(army, &ids, option)
+            }
+            Command::ScrapUnit { units } => {
+                let mut ids = units;
+                ids.sort_unstable();
+                ids.dedup();
+                self.apply_scrap_units(army, &ids)
+            }
+            Command::Teleport { units, x, y } => {
+                let p = self.clamp_cmd(x, y);
+                let mut ids = units;
+                ids.sort_unstable();
+                ids.dedup();
+                let mut any = false;
+                for id in ids {
+                    let Some(u) = self.unit(id) else {
+                        continue;
+                    };
+                    if u.army != army || u.carried_by.is_some() || !self.can_teleport(u) {
+                        continue;
+                    }
+                    if u.enh.layer.field.teleport_needs_field && !self.in_own_field(army, p) {
+                        continue;
+                    }
+                    if u.enh.layer.field.teleport_cooldown > 0 && u.lay.field.gate_cooldown > 0 {
+                        continue;
+                    }
+                    let max = self.catalog.get(&u.type_id).map(|t| t.ext.teleport.max_range).unwrap_or(0);
+                    if max > 0 && dist_sq((u.pos.x, u.pos.y), p) > (max as i128) * (max as i128) {
+                        continue;
+                    }
+                    self.push_order(id, UnitOrder::Teleport { x: p.0, y: p.1 }, false);
+                    any = true;
+                }
+                any
             }
             Command::ToggleShield { units, enabled } => {
                 let mut any = false;
@@ -4069,7 +6551,11 @@ impl Skirmish {
                 let mut ids: Vec<UnitId> = units
                     .iter()
                     .copied()
-                    .filter(|&id| self.unit(id).is_some_and(|u| u.army == army && u.domain == NavDomain::Air && u.speed > 0 && u.carried_by.is_none()))
+                    .filter(|&id| {
+                        self.unit(id).is_some_and(|u| {
+                            u.army == army && u.domain == NavDomain::Air && u.speed > 0 && u.carried_by.is_none()
+                        })
+                    })
                     .collect();
                 ids.sort_unstable();
                 ids.dedup();
@@ -4102,11 +6588,13 @@ impl Skirmish {
                 any
             }
             Command::AttackGround { units, x, y, queue } => {
-                let p = self.clamp_to_map(x, y);
+                let p = self.clamp_cmd(x, y);
                 let mut v: Vec<UnitId> = units
                     .iter()
                     .copied()
-                    .filter(|id| self.unit(*id).is_some_and(|u| u.army == army && u.can_fire_surface && u.carried_by.is_none()))
+                    .filter(|id| {
+                        self.unit(*id).is_some_and(|u| u.army == army && u.can_fire_surface && u.carried_by.is_none())
+                    })
                     .collect();
                 v.sort_unstable();
                 v.dedup();
@@ -4122,7 +6610,10 @@ impl Skirmish {
                 let mut v: Vec<UnitId> = units
                     .iter()
                     .copied()
-                    .filter(|&id| id != target && self.unit(id).is_some_and(|u| u.army == army && u.speed > 0 && u.carried_by.is_none()))
+                    .filter(|&id| {
+                        id != target
+                            && self.unit(id).is_some_and(|u| u.army == army && u.speed > 0 && u.carried_by.is_none())
+                    })
                     .collect();
                 v.sort_unstable();
                 v.dedup();
@@ -4135,15 +6626,16 @@ impl Skirmish {
                 if kind > 2 {
                     return false;
                 }
-                let p = self.clamp_to_map(x, y);
+                let p = self.clamp_cmd(x, y);
                 if self.pings.len() >= 32 {
                     self.pings.pop_front();
                 }
                 self.pings.push_back((self.tick, army, kind, p));
                 true
             }
+            Command::GiveUnits { units, to } => self.give_units(army, &units, to) > 0,
             Command::MoveWaypoint { units, index, x, y } => {
-                let p = self.clamp_to_map(x, y);
+                let p = self.clamp_cmd(x, y);
                 let mut any = false;
                 for id in units {
                     let Some(u) = self.units.get_mut(&id).filter(|u| u.army == army && u.alive) else { continue };
@@ -4163,13 +6655,15 @@ impl Skirmish {
                 any
             }
             Command::Ferry { transports, from, to, queue } => {
-                let (from, to) = (self.clamp_to_map(from.0, from.1), self.clamp_to_map(to.0, to.1));
+                let (from, to) = (self.clamp_cmd(from.0, from.1), self.clamp_cmd(to.0, to.1));
                 let mut v: Vec<UnitId> = transports
                     .iter()
                     .copied()
                     .filter(|id| {
                         self.unit(*id).is_some_and(|u| {
-                            u.army == army && u.carried_by.is_none() && self.catalog.get(&u.type_id).is_some_and(|t| t.ext.transport.is_some())
+                            u.army == army
+                                && u.carried_by.is_none()
+                                && self.catalog.get(&u.type_id).is_some_and(|t| t.ext.transport.is_some())
                         })
                     })
                     .collect();
@@ -4191,7 +6685,7 @@ impl Skirmish {
                 any
             }
             Command::Unload { transports, x, y, queue } => {
-                let p = self.clamp_to_map(x, y);
+                let p = self.clamp_cmd(x, y);
                 let mut ids = transports;
                 ids.sort_unstable();
                 ids.dedup();
@@ -4206,7 +6700,7 @@ impl Skirmish {
                 let n = ids.len();
                 for (i, id) in ids.iter().enumerate() {
                     let (sx, sy) = Self::formation_slot(i, n, p.0, p.1);
-                    let (sx, sy) = self.clamp_to_map(sx, sy);
+                    let (sx, sy) = self.clamp_cmd(sx, sy);
                     self.push_order(*id, UnitOrder::Unload { x: sx, y: sy }, queue);
                 }
                 n > 0
@@ -4295,18 +6789,27 @@ impl Skirmish {
         }
         let id = self.next_id;
         self.next_id += 1;
-        let weapons: Vec<WeaponState> = t
-            .weapons
-            .iter()
-            .map(WeaponState::from_type)
-            .collect();
+        let weapons: Vec<WeaponState> = t.weapons.iter().map(WeaponState::from_type).collect();
+        if weapons.iter().any(|w| w.energy_debt > 0) {
+            self.weapon_charge_active = true;
+        }
         let can_aa = weapons.iter().any(|w| w.anti_air);
         let can_surf = weapons.iter().any(|w| w.anti_surface);
         let shield_init = t.shield_max_hp;
         if t.role.is_structure() {
-            self.walls_dirty = true;
+            self.adjacency_dirty = true;
+            if t.speed_per_tick == 0 {
+                self.walls_dirty = true;
+            }
         }
         let spawn_pods = t.ext.pods.clone();
+        let start_deployed = t.ext.salv.deploy.as_ref().is_some_and(|d| d.start_deployed);
+        let init_radar = if t.ext.salv.deploy.as_ref().is_some_and(|d| d.mode == DeployMode::Radar && !start_deployed) {
+            0
+        } else {
+            t.radar_radius
+        };
+        let has_salv = !t.ext.salv.is_empty();
         self.units.insert(
             id,
             Unit {
@@ -4324,11 +6827,12 @@ impl Skirmish {
                 weapons,
                 speed: t.speed_per_tick,
                 radius: t.radius,
+                half_extents: t.box_half(),
                 max_range: t.max_range(),
                 can_fire_aa: can_aa,
                 can_fire_surface: can_surf,
                 vision_radius: t.vision_radius,
-                radar_radius: t.radar_radius,
+                radar_radius: init_radar,
                 shield_hp: shield_init,
                 shield_max_hp: t.shield_max_hp,
                 shield_radius: t.shield_radius,
@@ -4339,7 +6843,9 @@ impl Skirmish {
                 hydro_point: None,
                 silo_missiles: 0,
                 silo_progress: 0,
-                adjacency_bonus_pct: 0,
+                adj: AdjState::NEUTRAL,
+                maint_eco: [t.ext.maint_mass_per_tick, t.ext.maint_energy_per_tick],
+                maint_stalled: false,
                 turret_yaw_mrad: 0,
                 moving: false,
                 orders: VecDeque::new(),
@@ -4353,9 +6859,14 @@ impl Skirmish {
                 last_hit_by: None,
                 last_hit_by_unit: None,
                 carried_by: None,
+                given_by: None,
                 cargo: Vec::new(),
                 repeat_queue: false,
-                enh: EnhancementState::default(),
+                enh: EnhancementState {
+                    regen_per_tick: t.ext.regen_per_sec / TICK_HZ as i64,
+                    auras: t.ext.auras.clone(),
+                    ..EnhancementState::default()
+                },
                 radar_stealth: false,
                 cloaked: false,
                 omni_radius: t.ext.intel.omni_radius,
@@ -4364,6 +6875,9 @@ impl Skirmish {
                 shield_regen: t.shield_regen_per_tick,
                 intercept_cd: 0,
                 still_ticks: 0,
+                formation: 0,
+                path_snap: None,
+                rolloff_n: 0,
                 omni_mask: 0,
                 height: t.size[1].max(SCALE / 4),
                 vel: (0, 0),
@@ -4376,8 +6890,26 @@ impl Skirmish {
                 fire_state: FireState::FireAtWill,
                 build_paused: false,
                 eco: [t.mass_per_tick, t.energy_per_tick, t.storage_mass, t.storage_energy],
+                cur_speed: 0,
+                heading_mrad: 0,
+                heading_init: false,
+                bank_mrad: 0,
+                air_breakoff_ticks: 0,
+                motion: t.motion,
+                buffs: Vec::new(),
+                teleport_progress: 0,
+                shield_timing: t.ext.shield_timing,
+                shield_regen_wait: 0,
+                shield_refill: false,
+                invulnerable: false,
+                no_wreck: false,
+                lay: UnitLayers::default(),
+                salv: UnitSalvage { deployed: start_deployed, ..UnitSalvage::default() },
             },
         );
+        self.layers_note_spawn(army, !t.ext.layer.is_empty());
+        self.fields_note_spawn(army, !t.ext.layer.field.is_empty());
+        self.salvage_note_spawn(army, has_salv);
         // Phase 31: a finished engineering station comes with its pod drones.
         for pod in spawn_pods {
             self.spawn_pod(id, &pod);
@@ -4412,7 +6944,12 @@ impl Skirmish {
         let mut assist: Option<(i128, UnitId)> = None;
         let mut repair: Option<(i128, UnitId)> = None;
         for u in self.units.values() {
-            if !u.alive || u.id == sid || u.carried_by.is_some() || u.drone_of.is_some() || !self.are_allies(army, u.army) {
+            if !u.alive
+                || u.id == sid
+                || u.carried_by.is_some()
+                || u.drone_of.is_some()
+                || !self.are_allies(army, u.army)
+            {
                 continue;
             }
             if let Some(j) = &u.build {
@@ -4449,17 +6986,21 @@ impl Skirmish {
         }
         let retarget = self.tick.is_multiple_of(TICK_HZ);
         for &sid in &ids {
-            let Some(s) = self.units.get(&sid).filter(|s| s.alive && s.role == Role::EngStation && s.carried_by.is_none()) else {
+            let Some(s) =
+                self.units.get(&sid).filter(|s| s.alive && s.role == Role::EngStation && s.carried_by.is_none())
+            else {
                 continue;
             };
-            let (army, sp, upgrading) = (s.army, (s.pos.x, s.pos.y), matches!(s.orders.front(), Some(UnitOrder::Upgrade(_))));
+            let (army, sp, upgrading) =
+                (s.army, (s.pos.x, s.pos.y), matches!(s.orders.front(), Some(UnitOrder::Upgrade(_))));
             let Some(t) = self.catalog.get(&s.type_id) else { continue };
             let (pods_spec, radius, rate) = (t.ext.pods.clone(), t.build_range, t.build_rate.max(1));
             // Rebuild missing pods.
             let live = self.pods_of(sid);
             if !upgrading && live.len() < pods_spec.len() {
                 let pod_type = pods_spec[live.len()].clone();
-                let (work, cm, ce) = self.catalog.get(&pod_type).map_or((1, 0, 0), |p| (p.build_work, p.cost_mass, p.cost_energy));
+                let (work, cm, ce) =
+                    self.catalog.get(&pod_type).map_or((1, 0, 0), |p| (p.build_work, p.cost_mass, p.cost_energy));
                 let st = self.units.get_mut(&sid).unwrap();
                 st.pod_timer = st.pod_timer.saturating_add(1);
                 let a = &self.armies[army as usize];
@@ -4507,25 +7048,26 @@ impl Skirmish {
                 x: u.pos.x,
                 y: u.pos.y,
                 radius: u.radius,
+                hx: u.half_extents.0,
+                hz: u.half_extents.1,
                 speed: u.speed,
-                is_struct: u.role.is_structure(),
+                is_struct: u.is_immobile_structure() || u.salv.deployed || u.salv.deploy_timer > 0,
                 is_wall: u.role == Role::Wall,
                 height: u.height,
                 untargetable: u.untargetable,
                 can_fire_aa: u.can_fire_aa,
                 can_fire_surface: u.can_fire_surface,
-                max_range: u.max_range,
+                surface_naval_only: u.can_fire_surface
+                    && u.weapons.iter().filter(|w| w.anti_surface).all(|w| w.naval_only),
+                max_range: if self.deploy_blocks_fire(u) { 0 } else { u.max_range },
                 cloaked: u.cloaked,
                 omni_mask: u.omni_mask,
+                moving: u.moving,
+                vel: u.vel,
             });
         }
         let spatial = Arc::make_mut(&mut self.spatial);
-        spatial.rebuild_with_teams(
-            snaps
-                .iter()
-                .enumerate()
-                .map(|(i, s)| (i as u32, s.x, s.y, s.team)),
-        );
+        spatial.rebuild_with_teams(snaps.iter().enumerate().map(|(i, s)| (i as u32, s.x, s.y, s.team)));
         self.spatial_snap = Arc::new(snaps);
     }
 
@@ -4535,42 +7077,107 @@ impl Skirmish {
             caps[u.army as usize].0 += u.eco[2];
             caps[u.army as usize].1 += u.eco[3];
         }
+        for (a, eco) in self.mission_eco.iter().enumerate().take(self.armies.len()) {
+            caps[a].0 += eco[2];
+            caps[a].1 += eco[3];
+        }
         for (a, (m, e)) in self.armies.iter_mut().zip(caps) {
             a.mass_cap = m;
             a.energy_cap = e;
         }
     }
 
+    /// Recomputes FA structure adjacency multipliers whenever structure layout or ownership changed.
+    ///
+    /// Uses an O(S log S) 1-D sweep-line over completed alive structure skirt boxes (`RectBox::touches_edge`,
+    /// never diagonal corners or gaps), strictly deterministic in ascending `UnitId` order.
+    pub fn sync_adjacency(&mut self) {
+        if !self.adjacency_dirty {
+            return;
+        }
+        self.recompute_adjacency();
+    }
+
     fn recompute_adjacency(&mut self) {
-        let structs: Vec<(UnitId, ArmyId, Role, i64, i64, i64)> = self
+        let mut entries: Vec<(UnitId, ArmyId, RectBox)> = self
             .units
             .values()
-            .filter(|u| u.alive && u.role.is_structure())
-            .map(|u| (u.id, u.army, u.role, u.pos.x, u.pos.y, u.radius))
+            .filter(|u| u.alive && u.role.is_structure() && u.carried_by.is_none())
+            .map(|u| (u.id, u.army, u.footprint_box()))
             .collect();
-
-        for (id, army, role, x, y, r) in &structs {
-            let mut bonus = 0i64;
-            for (oid, oarmy, orole, ox, oy, orad) in &structs {
-                if oid == id || oarmy != army {
-                    continue;
+        if entries.is_empty() {
+            self.adjacency_dirty = false;
+            return;
+        }
+        // Sort by left edge x0 (tie-break by id) for a deterministic 1-D sweep-line.
+        entries.sort_unstable_by_key(|&(id, _, r)| (r.x0, id));
+        let mut neighbours: BTreeMap<UnitId, Vec<UnitId>> = BTreeMap::new();
+        for i in 0..entries.len() {
+            let (id_a, army_a, rect_a) = entries[i];
+            for &(id_b, army_b, rect_b) in &entries[i + 1..] {
+                if rect_b.x0 > rect_a.x1 {
+                    break;
                 }
-                let max_d = r + orad + 6 * SCALE;
-                if dist_sq((*x, *y), (*ox, *oy)) > (max_d as i128) * (max_d as i128) {
-                    continue;
+                if army_a == army_b && rect_a.touches_edge(&rect_b) {
+                    neighbours.entry(id_a).or_default().push(id_b);
+                    neighbours.entry(id_b).or_default().push(id_a);
                 }
-                match (role, orole) {
-                    (Role::Extractor, Role::MassStorage) => bonus += 12,
-                    (Role::Generator | Role::Hydro, Role::EnergyStorage) => bonus += 12,
-                    (Role::Factory | Role::AirFactory | Role::NavalFactory, Role::Generator | Role::Hydro) => {
-                        bonus += 10;
+            }
+        }
+        let has_fields = self.fields().is_some();
+        let struct_ids: Vec<UnitId> = self
+            .units
+            .values()
+            .filter(|u| u.alive && u.role.is_structure() && u.carried_by.is_none())
+            .map(|u| u.id)
+            .collect();
+        let mut rof_changed: Vec<UnitId> = Vec::new();
+        for id in struct_ids {
+            let (army, role, eco1, type_id, old_rof_ppm) = {
+                let u = &self.units[&id];
+                (u.army, u.role, u.eco[1], u.type_id.clone(), u.adj.effective_rof_ppm())
+            };
+            let mut new_adj = AdjState::NEUTRAL;
+            if let Some(mut nb_ids) = neighbours.remove(&id)
+                && let Some(ut) = self.catalog.get(&type_id)
+            {
+                nb_ids.sort_unstable();
+                let givers: Vec<&UnitType> = nb_ids
+                    .iter()
+                    .filter_map(|nid| self.units.get(nid).and_then(|o| self.catalog.get(&o.type_id)))
+                    .collect();
+                new_adj = self.catalog.adjacency.compute_state(ut, &givers);
+                // Phase 126: Lattice power generators (Cores) gain extra energy production next to live field nodes.
+                if has_fields
+                    && role == Role::Generator
+                    && eco1 > 0
+                    && let Some(rule) = self.field_rule(army)
+                    && rule.node_adj_energy_pct > 0
+                {
+                    let mut node_bonus_pct = 0i64;
+                    for &nid in &nb_ids {
+                        if let Some(o) = self.units.get(&nid)
+                            && o.role == Role::NetworkNode
+                            && self.catalog.get(&o.type_id).is_some_and(|ot| fields::field_radius_of(ot, o) > 0)
+                        {
+                            node_bonus_pct += rule.node_adj_energy_pct;
+                        }
                     }
-                    _ => {}
+                    if node_bonus_pct > 0 {
+                        new_adj.energy_prod_ppm += node_bonus_pct.min(50) * 10_000;
+                    }
                 }
             }
-            if let Some(u) = self.units.get_mut(id) {
-                u.adjacency_bonus_pct = bonus.min(50);
+            if let Some(u) = self.units.get_mut(&id) {
+                u.adj = new_adj;
+                if u.adj.effective_rof_ppm() != old_rof_ppm {
+                    rof_changed.push(id);
+                }
             }
+        }
+        self.adjacency_dirty = false;
+        for id in rof_changed {
+            self.refresh_abilities(id);
         }
     }
 
@@ -4583,41 +7190,143 @@ impl Skirmish {
         let _p = scope("sim.tick");
         self.tick += 1;
         let _ = self.next_rng();
-        { let _p = scope("sim.commands"); self.apply_commands(); }
+        {
+            let _p = scope("sim.commands");
+            self.apply_commands();
+        }
         for u in self.units.values_mut() {
             u.stunned = u.stunned.saturating_sub(1);
         }
-        if self.tick == 1 || self.tick % 10 == 0 {
+        // Phase 124: cocoons (inert without layered units).
+        self.step_cocoons();
+        if self.adjacency_dirty {
             let _p = scope("sim.adjacency");
-            self.recompute_adjacency();
+            self.sync_adjacency();
         }
-        { let _p = scope("sim.economy"); self.step_income(); self.step_shields(); self.step_enhancements(); self.step_silos(); }
-        { let _p = scope("sim.construction"); self.step_eng_stations(); self.step_construction(); self.sync_walls(); }
-        { let _p = scope("sim.spatial"); self.rebuild_spatial(); }
+        {
+            let _p = scope("sim.economy");
+            self.step_income();
+            self.step_shields();
+            self.step_enhancements();
+            self.step_abilities();
+            self.step_silos();
+            self.step_weapon_charge();
+        }
+        {
+            let _p = scope("sim.fields");
+            self.step_fields();
+            self.step_gates();
+        }
+        {
+            let _p = scope("sim.construction");
+            self.step_eng_stations();
+            self.step_construction();
+            self.sync_walls();
+        }
+        if self.adjacency_dirty {
+            let _p = scope("sim.adjacency");
+            self.sync_adjacency();
+        }
+        {
+            let _p = scope("sim.layers");
+            self.step_layers();
+            self.step_salvage();
+        }
+        {
+            let _p = scope("sim.spatial");
+            self.rebuild_spatial();
+        }
         // Phase 29: per-tick ground velocity (for target leading) = position delta over the
-        // movement, separation and transport passes.
-        for u in self.units.values_mut() {
-            u.vel = (u.pos.x, u.pos.y);
+        // movement, separation and transport passes. Phase 59: start positions are kept
+        // aside so `vel` still holds last tick's velocity while the flight model leads targets.
+        let start: Vec<(UnitId, (i64, i64))> = self.units.values().map(|u| (u.id, (u.pos.x, u.pos.y))).collect();
+        {
+            let _p = scope("sim.movement");
+            self.step_movement();
         }
-        { let _p = scope("sim.movement"); self.step_movement(); }
-        { let _p = scope("sim.separation"); self.step_separation(); }
-        { let _p = scope("sim.transport"); self.step_transport(); self.step_ferries(); self.step_staging(); }
-        for u in self.units.values_mut() {
-            u.vel = (u.pos.x - u.vel.0, u.pos.y - u.vel.1);
+        {
+            let _p = scope("sim.separation");
+            self.step_separation();
         }
-        { let _p = scope("sim.intel"); self.step_intel(); }
-        { let _p = scope("sim.spatial"); self.rebuild_spatial(); }
-        { let _p = scope("sim.weapons"); self.step_weapons(); }
-        { let _p = scope("sim.projectiles"); self.step_projectiles(); }
-        { let _p = scope("sim.cleanup"); self.step_cleanup(); }
+        {
+            let _p = scope("sim.transport");
+            self.step_transport();
+            self.step_ferries();
+            self.step_staging();
+        }
+        for (id, p) in start {
+            if let Some(u) = self.units.get_mut(&id) {
+                u.vel = (u.pos.x - p.0, u.pos.y - p.1);
+                if u.role.is_structure() && u.vel != (0, 0) {
+                    self.adjacency_dirty = true;
+                }
+            }
+        }
+        // Phase 126: drones that stepped outside a control field lose power immediately so they
+        // cannot fire a parting shot and stop cleanly within 1 tick.
+        self.refresh_drone_power();
+        {
+            let _p = scope("sim.intel");
+            self.step_intel();
+        }
+        {
+            let _p = scope("sim.spatial");
+            self.rebuild_spatial();
+        }
+        {
+            let _p = scope("sim.weapons");
+            self.step_weapons();
+        }
+        {
+            let _p = scope("sim.projectiles");
+            self.step_projectiles();
+        }
+        {
+            let _p = scope("sim.cleanup");
+            self.step_cleanup();
+        }
+        if self.adjacency_dirty {
+            let _p = scope("sim.adjacency");
+            self.sync_adjacency();
+        }
         if let Some(mut m) = self.mission.take() {
+            let _p = scope("sim.mission");
+            self.scripting = true;
             m.step(self);
+            self.scripting = false;
             if let Some(r) = m.outcome {
                 self.result = Some(r);
             }
             self.mission = Some(m);
         }
-        { let _p = scope("sim.spatial"); self.rebuild_spatial(); }
+        if self.result.is_none()
+            && let Some(mut md) = self.mode.take()
+        {
+            let _p = scope("sim.mode");
+            self.scripting = true;
+            md.step(self);
+            self.scripting = false;
+            if let Some(r) = md.outcome {
+                self.result = Some(r);
+            }
+            self.mode = Some(md);
+        }
+        if self.result.is_none()
+            && let Some(mut ms) = self.map_script.take()
+        {
+            let _p = scope("sim.map_script");
+            self.scripting = true;
+            ms.step(self);
+            self.scripting = false;
+            if let Some(r) = ms.outcome {
+                self.result = Some(r);
+            }
+            self.map_script = Some(ms);
+        }
+        {
+            let _p = scope("sim.spatial");
+            self.rebuild_spatial();
+        }
     }
 
     pub fn run(&mut self, n: u64) {
@@ -4630,38 +7339,98 @@ impl Skirmish {
     }
 
     fn step_income(&mut self) {
-        // Storage caps and income in one pass over the cached per-unit economy.
-        let mut caps = vec![(0i64, 0i64); self.armies.len()];
-        let mut income = vec![(0i64, 0i64); self.armies.len()];
+        // Storage caps, gross production and structure maintenance upkeep (ascending ID order).
+        let n_armies = self.armies.len();
+        let mut caps = vec![(0i64, 0i64); n_armies];
+        let mut income = vec![(0i64, 0i64); n_armies];
+        let mut maint_units: Vec<UnitId> = Vec::new();
         for u in self.units.values().filter(|u| u.alive) {
             let a = u.army as usize;
             caps[a].0 += u.eco[2];
             caps[a].1 += u.eco[3];
-            if u.eco[0] != 0 || u.eco[1] != 0 {
-                let mult = 100 + u.adjacency_bonus_pct;
-                income[a].0 += u.eco[0] * mult / 100;
-                income[a].1 += u.eco[1] * mult / 100;
+            let has_maint = u.maint_eco[0] > 0 || u.maint_eco[1] > 0 || u.eco[0] < 0 || u.eco[1] < 0;
+            if u.eco[1] > 0 && !self.deploy_blocks_power(u) {
+                income[a].1 += AdjState::scale_prod(u.eco[1], u.adj.energy_prod_ppm);
+            }
+            if u.eco[0] > 0 && !has_maint {
+                income[a].0 += AdjState::scale_prod(u.eco[0], u.adj.mass_prod_ppm);
+            }
+            if has_maint {
+                maint_units.push(u.id);
             }
             // Phase 18: Resource Allocation enhancements.
             income[a].0 += u.enh.mass_per_tick;
             income[a].1 += u.enh.energy_per_tick;
         }
-        for (a, (m, e)) in self.armies.iter_mut().zip(caps) {
-            a.mass_cap = m;
-            a.energy_cap = e;
+        // Phase 71: storage and income of the mission's base managers.
+        for (a, eco) in self.mission_eco.iter().enumerate().take(n_armies) {
+            caps[a].0 += eco[2];
+            caps[a].1 += eco[3];
+            income[a].0 += eco[0];
+            income[a].1 += eco[1];
         }
-        let mut overflow = vec![(0i64, 0i64); self.armies.len()];
+        // Credit gross energy and unconditional mass income before deducting maintenance upkeep,
+        // so full storage does not clip incoming energy before paying structure upkeep.
+        for (i, a) in self.armies.iter_mut().enumerate() {
+            a.mass_cap = caps[i].0;
+            a.energy_cap = caps[i].1;
+            a.mass += income[i].0;
+            a.energy += income[i].1;
+        }
+        // Non-shield structure maintenance (extractors, fabricators, radar, sonar, stealth, optics).
+        for id in maint_units {
+            let (army, role, eco0, eco1, maint_m, maint_e, adj) = {
+                let u = &self.units[&id];
+                (u.army, u.role, u.eco[0], u.eco[1], u.maint_eco[0], u.maint_eco[1], u.adj)
+            };
+            let need_m = AdjState::scale_maint(maint_m + (-eco0).max(0), adj.mass_maint_ppm);
+            let need_e = AdjState::scale_maint(maint_e + (-eco1).max(0), adj.energy_maint_ppm);
+            let a = &mut self.armies[army as usize];
+            if a.mass >= need_m && a.energy >= need_e {
+                a.mass -= need_m;
+                a.energy -= need_e;
+                // `income_*` stays net of the upkeep paid (as when fabricators carried a
+                // negative `energy_per_tick`): the AI, HUD, coach and missions read it so.
+                income[army as usize].0 -= need_m;
+                income[army as usize].1 -= need_e;
+                if let Some(u) = self.units.get_mut(&id) {
+                    u.maint_stalled = false;
+                }
+                if eco0 > 0 {
+                    let prod_m = AdjState::scale_prod(eco0, adj.mass_prod_ppm);
+                    income[army as usize].0 += prod_m;
+                    a.mass += prod_m;
+                }
+            } else {
+                if let Some(u) = self.units.get_mut(&id) {
+                    u.maint_stalled = true;
+                }
+                // FA extractors scale output proportionally during energy stall; fabricators and
+                // intel structures shut off until full upkeep can be paid.
+                if role == Role::Extractor && eco0 > 0 && need_e > 0 && a.mass >= need_m {
+                    a.mass -= need_m;
+                    let paid_e = a.energy.min(need_e).max(0);
+                    a.energy -= paid_e;
+                    let full_m = AdjState::scale_prod(eco0, adj.mass_prod_ppm);
+                    let prod_m = ((full_m as i128 * paid_e as i128) / need_e as i128) as i64;
+                    income[army as usize].0 += prod_m - need_m;
+                    income[army as usize].1 -= paid_e;
+                    a.mass += prod_m;
+                }
+            }
+        }
+        let mut overflow = vec![(0i64, 0i64); n_armies];
         for (i, (a, (m, e))) in self.armies.iter_mut().zip(income).enumerate() {
             a.income_mass = m;
             a.income_energy = e;
-            let (want_m, want_e) = (a.mass + m, a.energy + e);
-            a.mass = (a.mass + m).min(a.mass_cap.max(a.mass));
-            a.energy = (a.energy + e).min(a.energy_cap.max(a.energy));
-            a.mass = a.mass.min(a.mass_cap.max(0)).max(0);
-            a.energy = a.energy.min(a.energy_cap.max(0)).max(0);
+            a.mass_from_income += m.max(0);
+            let (want_m, want_e) = (a.mass, a.energy);
+            a.mass = want_m.clamp(0, a.mass_cap.max(0));
+            a.energy = want_e.clamp(0, a.energy_cap.max(0));
             overflow[i] = ((want_m - a.mass).clamp(0, m.max(0)), (want_e - a.energy).clamp(0, e.max(0)));
         }
         self.share_overflow(&overflow);
+        self.step_wells();
     }
 
     /// Phase 18 team economy: income that did not fit in a full storage flows to allied
@@ -4703,17 +7472,20 @@ impl Skirmish {
         }
     }
 
+    /// Shield upkeep, regeneration and recharge (Phase 89: FA `shield.lua` timing from the
+    /// blueprint). A shield collapsed by damage recharges for `ShieldRechargeTime` and comes
+    /// back full; an energy stall takes it down for `ShieldEnergyDrainRechargeTime` with its
+    /// health kept; regeneration waits `ShieldRegenStartTime` after each hit. Upkeep is paid
+    /// while recharging too, and a stall pauses the recharge.
     fn step_shields(&mut self) {
         let ids: Vec<UnitId> = self.units.values().filter(|u| u.shield_max_hp > 0).map(|u| u.id).collect();
         for id in ids {
-            let (army, max_sh, upkeep, regen, on, cur_sh, cd) = match self.units.get(&id) {
+            let (army, max_sh, upkeep, on, cd) = match self.units.get(&id) {
                 Some(u) if u.alive && u.shield_max_hp > 0 => (
                     u.army,
                     u.shield_max_hp,
-                    u.shield_upkeep,
-                    u.shield_regen,
+                    AdjState::scale_maint(u.shield_upkeep, u.adj.energy_maint_ppm),
                     u.shield_on,
-                    u.shield_hp,
                     u.shield_recharge_cd,
                 ),
                 _ => continue,
@@ -4721,29 +7493,35 @@ impl Skirmish {
             if !on {
                 continue;
             }
+            let a = &mut self.armies[army as usize];
+            let paid = upkeep <= 0 || a.energy >= upkeep;
+            if paid {
+                a.energy -= upkeep.max(0);
+            }
+            let Some(u) = self.units.get_mut(&id) else { continue };
             if cd > 0 {
-                if let Some(u) = self.units.get_mut(&id) {
+                if paid {
                     u.shield_recharge_cd -= 1;
                     if u.shield_recharge_cd == 0 {
-                        u.shield_hp = (max_sh / 5).max(1);
+                        if u.shield_refill {
+                            u.shield_hp = max_sh;
+                        }
+                        u.shield_hp = u.shield_hp.max(1);
+                        u.shield_refill = false;
                     }
                 }
                 continue;
             }
-            let a = &mut self.armies[army as usize];
-            if upkeep > 0 && a.energy < upkeep {
-                // Energy stall collapses shield
-                if let Some(u) = self.units.get_mut(&id) {
-                    u.shield_hp = 0;
-                    u.shield_recharge_cd = SHIELD_RECHARGE_DELAY;
-                }
+            if !paid {
+                // Energy stall: down until recharged, health kept.
+                u.shield_recharge_cd = u.shield_timing.drain_recharge_ticks.max(1);
+                u.shield_refill = false;
                 continue;
             }
-            a.energy -= upkeep;
-            if cur_sh < max_sh
-                && let Some(u) = self.units.get_mut(&id)
-            {
-                u.shield_hp = (u.shield_hp + regen).min(max_sh);
+            if u.shield_regen_wait > 0 {
+                u.shield_regen_wait -= 1;
+            } else if u.shield_hp < max_sh {
+                u.shield_hp = (u.shield_hp + u.shield_regen).min(max_sh);
             }
         }
     }
@@ -4751,7 +7529,7 @@ impl Skirmish {
     fn step_silos(&mut self) {
         let ids: Vec<UnitId> = self.units.keys().copied().collect();
         for id in ids {
-            let (army, missiles, progress, cm, ce, pos) = match self.units.get(&id) {
+            let (army, missiles, progress, cm, ce, pos, adj) = match self.units.get(&id) {
                 Some(u) if u.alive && u.role == Role::MissileSilo && u.silo_missiles < 4 => {
                     let t = self.catalog.get(&u.type_id);
                     (
@@ -4761,16 +7539,14 @@ impl Skirmish {
                         t.map(|x| x.missile_cost_mass).unwrap_or(250 * SCALE),
                         t.map(|x| x.missile_cost_energy).unwrap_or(5_000 * SCALE),
                         (u.pos.x, u.pos.y, u.altitude),
+                        u.adj,
                     )
                 }
                 // Phase 18: strategic missile defense builds its interceptor ammo.
                 Some(u)
                     if u.alive
                         && u.role == Role::MissileDefense
-                        && self
-                            .catalog
-                            .get(&u.type_id)
-                            .is_some_and(|t| t.ext.ammo_cap > u.silo_missiles) =>
+                        && self.catalog.get(&u.type_id).is_some_and(|t| t.ext.ammo_cap > u.silo_missiles) =>
                 {
                     (
                         u.army,
@@ -4779,13 +7555,14 @@ impl Skirmish {
                         ANTI_NUKE_COST_MASS,
                         ANTI_NUKE_COST_ENERGY,
                         (u.pos.x, u.pos.y, u.altitude),
+                        u.adj,
                     )
                 }
                 _ => continue,
             };
             let _ = missiles;
-            let step_m = (cm / 150).max(SCALE);
-            let step_e = (ce / 150).max(10 * SCALE);
+            let step_m = AdjState::scale_build_step((cm / 150).max(SCALE), adj.mass_build_ppm);
+            let step_e = AdjState::scale_build_step((ce / 150).max(10 * SCALE), adj.energy_build_ppm);
             let a = &mut self.armies[army as usize];
             if a.mass >= step_m && a.energy >= step_e {
                 a.mass -= step_m;
@@ -4804,8 +7581,36 @@ impl Skirmish {
         }
     }
 
+    /// Recharges energy-hungry weapons (`EnergyRequired` / `EnergyDrainPerSecond` in FA
+    /// `defaultweapons.lua` L132-164). Fast-paths out immediately when no weapon has debt.
+    fn step_weapon_charge(&mut self) {
+        if !self.weapon_charge_active {
+            return;
+        }
+        let mut any_left = false;
+        for u in self.units.values_mut() {
+            if !u.alive || u.carried_by.is_some() {
+                continue;
+            }
+            let a = &mut self.armies[u.army as usize];
+            for w in &mut u.weapons {
+                if w.energy_debt > 0 {
+                    let rate = if w.energy_drain_per_tick > 0 { w.energy_drain_per_tick } else { w.energy_debt };
+                    let pay = w.energy_debt.min(rate).min(a.energy.max(0));
+                    a.energy -= pay;
+                    w.energy_debt -= pay;
+                    if w.energy_debt > 0 {
+                        any_left = true;
+                    }
+                }
+            }
+        }
+        self.weapon_charge_active = any_left;
+    }
+
     fn new_job(
         &mut self,
+        army: ArmyId,
         builder_rate: i64,
         unit_type: &str,
         x: i64,
@@ -4813,34 +7618,38 @@ impl Skirmish {
         mp: Option<usize>,
     ) -> Option<BuildJob> {
         let t = self.catalog.get(unit_type)?;
-        let project = ConstructionProject::new(
-            self.next_project,
-            t.cost_mass,
-            t.cost_energy,
-            t.build_work,
-            builder_rate.max(1),
-        );
+        let cost_mass = self.wreck_discounted_mass(army, (x, y), t.cost_mass);
+        let project =
+            ConstructionProject::new(self.next_project, cost_mass, t.cost_energy, t.build_work, builder_rate.max(1));
         self.next_project += 1;
-        Some(BuildJob {
-            unit_type: unit_type.to_string(),
-            x,
-            y,
-            project,
-            mass_point: mp,
-        })
+        Some(BuildJob { unit_type: unit_type.to_string(), x, y, project, mass_point: mp })
     }
 
-    fn progress_job_with_rate(
+    fn progress_job_with_adj(
         armies: &mut [Army],
         army: ArmyId,
         job: &mut BuildJob,
-        effective_rate: i64,
+        own_rate: i64,
+        assist_rate: i64,
+        mass_ppm: i64,
+        energy_ppm: i64,
     ) -> bool {
+        let own = own_rate.max(0);
+        let assist = assist_rate.max(0);
+        let total = (own + assist).max(1);
+        let blend = |ppm: i64| -> i64 {
+            if ppm == ADJ_PPM || assist == 0 {
+                ppm
+            } else {
+                ((own as i128 * ppm as i128 + assist as i128 * ADJ_PPM as i128 + (total as i128) / 2) / total as i128)
+                    as i64
+            }
+        };
         let saved = job.project.build_rate;
-        job.project.build_rate = effective_rate.max(1);
+        job.project.build_rate = total;
         let a = &mut armies[army as usize];
         let mut stock = (a.mass, a.energy);
-        let done = job.project.step(&mut stock);
+        let done = job.project.step_scaled(&mut stock, blend(mass_ppm), blend(energy_ppm));
         a.mass = stock.0;
         a.energy = stock.1;
         job.project.build_rate = saved;
@@ -4855,12 +7664,16 @@ impl Skirmish {
             return;
         };
         let old_max = u.max_hp.max(1);
-        let new_hp = ((u.hp as i128 * new_t.max_hp as i128) / old_max as i128)
-            .max(1)
-            .min(new_t.max_hp as i128) as i64;
+        let new_hp = ((u.hp as i128 * new_t.max_hp as i128) / old_max as i128).max(1).min(new_t.max_hp as i128) as i64;
+        let was_immobile_struct = u.is_immobile_structure();
+        let was_struct = u.role.is_structure();
         u.type_id = new_t.id.clone();
         u.role = new_t.role;
         u.tier = new_t.tier;
+        u.domain = new_t.domain;
+        u.speed = new_t.speed_per_tick;
+        u.cur_speed = u.cur_speed.min(u.speed);
+        u.motion = new_t.motion;
         u.max_hp = new_t.max_hp;
         u.hp = new_hp;
         u.shield_max_hp = new_t.shield_max_hp;
@@ -4868,24 +7681,47 @@ impl Skirmish {
         u.shield_upkeep = new_t.shield_energy_upkeep;
         u.shield_regen = new_t.shield_regen_per_tick;
         u.shield_personal = false;
+        // Phase 89: the new blueprint's shield timing, regen and auras.
+        u.shield_timing = new_t.ext.shield_timing;
+        u.enh.regen_per_tick = new_t.ext.regen_per_sec / TICK_HZ as i64;
+        u.enh.auras = new_t.ext.auras.clone();
         u.omni_radius = new_t.ext.intel.omni_radius;
         if new_t.shield_max_hp > 0 {
             u.shield_on = true;
             u.shield_hp = new_t.shield_max_hp;
         }
         u.max_range = new_t.max_range();
+        u.radius = new_t.radius;
+        u.half_extents = new_t.box_half();
         u.height = new_t.size[1].max(SCALE / 4);
         u.eco = [new_t.mass_per_tick, new_t.energy_per_tick, new_t.storage_mass, new_t.storage_energy];
-        if new_t.role.is_structure() {
+        u.maint_eco = [new_t.ext.maint_mass_per_tick, new_t.ext.maint_energy_per_tick];
+        u.maint_stalled = false;
+        u.adj = AdjState::NEUTRAL;
+        if was_immobile_struct || (new_t.role.is_structure() && new_t.speed_per_tick == 0) {
             self.walls_dirty = true;
+        }
+        if was_struct || new_t.role.is_structure() {
+            self.adjacency_dirty = true;
         }
         u.vision_radius = new_t.vision_radius;
         u.radar_radius = new_t.radar_radius;
-        u.weapons = new_t
-            .weapons
-            .iter()
-            .map(WeaponState::from_type)
-            .collect();
+        // Phase 125: clamp carried hold to the upgraded type's capacity and keep valid hardpoints.
+        let new_hold_cap = new_t.ext.salv.hold_cap.max(u.enh.salv.hold_cap);
+        if u.salv.hold > new_hold_cap {
+            u.salv.hold = new_hold_cap;
+        }
+        if new_t.ext.salv.deploy.is_none() {
+            u.salv.deployed = false;
+            u.salv.deploy_timer = 0;
+            u.salv.deploy_target = false;
+        }
+        u.salv.hardpoint = 0;
+        u.salv.swap = None;
+        u.weapons = new_t.weapons.iter().map(WeaponState::from_type).collect();
+        if u.weapons.iter().any(|w| w.energy_debt > 0) {
+            self.weapon_charge_active = true;
+        }
         u.can_fire_aa = u.weapons.iter().any(|w| w.anti_air);
         u.can_fire_surface = u.weapons.iter().any(|w| w.anti_surface);
         let ev_pos = (u.pos.x, u.pos.y, u.altitude);
@@ -4924,6 +7760,201 @@ impl Skirmish {
         }
     }
 
+    /// Phase 89: teleport charging and warping, enhancement missile launchers building
+    /// their missiles, auras applying their buffs, and timed buffs wearing off. Ascending
+    /// unit ids; inert for units without these abilities.
+    fn step_abilities(&mut self) {
+        let tick = self.tick;
+        let mut teleporting = Vec::new();
+        let mut launchers = Vec::new();
+        let mut aura_units = Vec::new();
+        let mut expiring = Vec::new();
+        for u in self.units.values().filter(|u| u.alive) {
+            if matches!(u.orders.front(), Some(UnitOrder::Teleport { .. })) {
+                teleporting.push(u.id);
+            } else if u.teleport_progress > 0 {
+                expiring.push(u.id);
+            }
+            if u.enh.missile.as_ref().is_some_and(|m| u.silo_missiles < m.storage) {
+                launchers.push(u.id);
+            }
+            if u.enh.auras.iter().any(|a| tick.is_multiple_of(a.period_ticks.max(1) as u64)) {
+                aura_units.push(u.id);
+            }
+            if u.buffs.iter().any(|b| b.expires <= tick) {
+                expiring.push(u.id);
+            }
+        }
+
+        // Teleport: FA drains `energy` evenly over `ticks` (an energy stall pauses the
+        // charge), then warps the unit; it cannot move meanwhile.
+        for id in teleporting {
+            let Some(u) = self.units.get(&id) else { continue };
+            let Some(UnitOrder::Teleport { x, y }) = u.orders.front().cloned() else { continue };
+            let spec = self.catalog.get(&u.type_id).map(|t| t.ext.teleport).unwrap_or_default();
+            if !self.can_teleport(u)
+                || u.carried_by.is_some()
+                || (u.enh.layer.field.teleport_needs_field && !self.in_own_field(u.army, (x, y)))
+                || (u.enh.layer.field.teleport_cooldown > 0 && u.lay.field.gate_cooldown > 0)
+            {
+                let u = self.units.get_mut(&id).unwrap();
+                u.orders.pop_front();
+                u.teleport_progress = 0;
+                continue;
+            }
+            let (army, p, ticks, tp_cd, is_node) = (
+                u.army,
+                u.teleport_progress as i64,
+                spec.ticks.max(1) as i64,
+                u.enh.layer.field.teleport_cooldown,
+                self.catalog.get(&u.type_id).is_some_and(|t| fields::field_radius_of(t, u) > 0),
+            );
+            let cost = spec.energy * (p + 1) / ticks - spec.energy * p / ticks;
+            let a = &mut self.armies[army as usize];
+            if a.energy < cost {
+                continue;
+            }
+            a.energy -= cost;
+            let u = self.units.get_mut(&id).unwrap();
+            u.teleport_progress += 1;
+            if (u.teleport_progress as i64) < ticks {
+                continue;
+            }
+            let from = (u.pos.x, u.pos.y, u.altitude);
+            let dest = self.walkable_near(id, (x, y));
+            let u = self.units.get_mut(&id).unwrap();
+            u.orders.pop_front();
+            u.teleport_progress = 0;
+            u.pos = Vec2 { x: dest.0, y: dest.1 };
+            u.path.clear();
+            u.path_goal = None;
+            u.cur_speed = 0;
+            u.moving = false;
+            if tp_cd > 0 {
+                u.lay.field.gate_cooldown = tp_cd;
+            }
+            let to = (dest.0, dest.1, u.altitude);
+            if is_node {
+                self.fields_mark_dirty();
+            }
+            self.emit_event(SimEvent::Teleported { from, to, army });
+        }
+
+        // Enhancement launchers build missiles at the unit's build rate (FA silo build).
+        for id in launchers {
+            let Some(u) = self.units.get(&id) else { continue };
+            if u.stunned > 0 || u.build_paused || u.carried_by.is_some() {
+                continue;
+            }
+            let Some(m) = u.enh.missile.clone() else { continue };
+            let rate = self.unit_build_stats(u).map(|r| r.0).unwrap_or(0).max(1);
+            let (army, p) = (u.army, u.silo_progress.min(m.work));
+            let next = (p + rate).min(m.work);
+            let work = m.work.max(1);
+            let cm = m.cost_mass * next / work - m.cost_mass * p / work;
+            let ce = m.cost_energy * next / work - m.cost_energy * p / work;
+            let a = &mut self.armies[army as usize];
+            if a.mass < cm || a.energy < ce {
+                continue;
+            }
+            a.mass -= cm;
+            a.energy -= ce;
+            let u = self.units.get_mut(&id).unwrap();
+            if next >= m.work {
+                u.silo_missiles += 1;
+                u.silo_progress = 0;
+            } else {
+                u.silo_progress = next;
+            }
+        }
+
+        // Auras: own (or allied) units in range matching the category filter get the buffs.
+        let mut refresh: Vec<UnitId> = Vec::new();
+        for src in aura_units {
+            let Some(u) = self.units.get(&src) else { continue };
+            if u.carried_by.is_some() {
+                continue;
+            }
+            let (army, sp) = (u.army, (u.pos.x, u.pos.y));
+            let auras: Vec<AuraSpec> =
+                u.enh.auras.iter().filter(|a| tick.is_multiple_of(a.period_ticks.max(1) as u64)).cloned().collect();
+            for aura in auras {
+                let defs: Vec<Arc<BuffDef>> = aura.buffs.iter().filter_map(|r| self.catalog.resolve_buff(r)).collect();
+                let r2 = (aura.radius as i128) * (aura.radius as i128);
+                let targets: Vec<UnitId> =
+                    self.units
+                        .values()
+                        .filter(|t| {
+                            t.alive
+                                && t.carried_by.is_none()
+                                && (t.id != src || aura.include_self)
+                                && (t.army == army || (aura.allies && self.are_allies(army, t.army)))
+                                && dist_sq(sp, (t.pos.x, t.pos.y)) <= r2
+                                && (aura.categories.is_empty()
+                                    || self.catalog.get(&t.type_id).is_some_and(|ty| {
+                                        ty.ext.categories.iter().any(|c| aura.categories.contains(c))
+                                    }))
+                        })
+                        .map(|t| t.id)
+                        .collect();
+                for tid in targets {
+                    for d in &defs {
+                        if self.apply_buff(tid, d) {
+                            refresh.push(tid);
+                        }
+                    }
+                }
+            }
+        }
+        for id in expiring {
+            if let Some(u) = self.units.get_mut(&id) {
+                let before = u.buffs.len();
+                u.buffs.retain(|b| b.expires > tick);
+                if !matches!(u.orders.front(), Some(UnitOrder::Teleport { .. })) {
+                    u.teleport_progress = 0;
+                }
+                if u.buffs.len() != before {
+                    refresh.push(id);
+                }
+            }
+        }
+        refresh.sort_unstable();
+        refresh.dedup();
+        for id in refresh {
+            self.refresh_abilities(id);
+        }
+    }
+
+    /// Phase 89: puts timed buff `def` on unit `id` following its `Stacks` rule. Returns
+    /// whether the unit's stats need recomputing (a re-applied buff only extends its time).
+    fn apply_buff(&mut self, id: UnitId, def: &Arc<BuffDef>) -> bool {
+        let tick = self.tick;
+        let Some(u) = self.units.get_mut(&id) else {
+            return false;
+        };
+        let expires = if def.duration_ticks == 0 { u64::MAX } else { tick + def.duration_ticks as u64 };
+        let same_type = |b: &ActiveBuff| b.def.buff_type == def.buff_type;
+        match def.stacks {
+            BuffStacks::Ignore if u.buffs.iter().any(same_type) => false,
+            BuffStacks::Stack | BuffStacks::Ignore => {
+                u.buffs.push(ActiveBuff { def: Arc::clone(def), expires });
+                true
+            }
+            BuffStacks::Replace => {
+                let n_same = u.buffs.iter().filter(|b| same_type(b)).count();
+                if n_same == 1
+                    && let Some(b) = u.buffs.iter_mut().find(|b| b.def.name == def.name && same_type(b))
+                {
+                    b.expires = expires;
+                    return false;
+                }
+                u.buffs.retain(|b| !same_type(b));
+                u.buffs.push(ActiveBuff { def: Arc::clone(def), expires });
+                true
+            }
+        }
+    }
+
     /// Phase 18: finish enhancement `name` on unit `id` (install or remove), then refold
     /// every installed enhancement's effects into the unit.
     fn complete_enhancement(&mut self, id: UnitId, name: &str) {
@@ -4948,56 +7979,74 @@ impl Skirmish {
         u.enh.installed.sort();
         let ev = (u.pos.x, u.pos.y, u.altitude + 2 * SCALE);
         let army = u.army;
-        self.refresh_enhancement_effects(id);
+        let is_struct = u.role.is_structure();
+        self.refresh_abilities(id);
+        if is_struct {
+            self.adjacency_dirty = true;
+        }
         self.emit_event(SimEvent::UpgradeComplete { pos: ev, army });
     }
 
-    /// Recomputes enhancement-derived stats (build rate, tech level, HP bonus, regen,
-    /// production, upkeep, intel, primary-weapon mods, vision/omni, shields) from the
-    /// installed set. HP bonuses apply as deltas so veterancy bonuses survive.
-    fn refresh_enhancement_effects(&mut self, id: UnitId) {
-        let Some(t) = self.units.get(&id).and_then(|u| self.catalog.get(&u.type_id)).cloned() else {
+    /// Phase 89: whether unit `u` may teleport (blueprint `RULEUCC_Teleport` or an installed
+    /// teleporter enhancement).
+    pub fn can_teleport(&self, u: &Unit) -> bool {
+        u.enh.teleport || self.catalog.get(&u.type_id).is_some_and(|t| t.ext.teleport_cap)
+    }
+
+    /// Phase 89: recomputes every ability-derived stat of unit `id` from its blueprint, its
+    /// installed enhancements and its timed buffs: buffs (FA `BuffCalculate` over max health,
+    /// regen, build rate, vision / omni / radar, production, speed and per-weapon damage /
+    /// splash / range / rate of fire), enhancement weapons and missile launcher, shield,
+    /// intel, fields, teleport and auras. HP bonuses apply as deltas so veterancy survives.
+    fn refresh_abilities(&mut self, id: UnitId) {
+        let catalog = &self.catalog;
+        let Some(u) = self.units.get_mut(&id) else {
             return;
         };
-        let u = self.units.get_mut(&id).unwrap();
-        let specs: Vec<&EnhancementSpec> = u
-            .enh
-            .installed
-            .iter()
-            .filter_map(|(_, n)| t.ext.enhancement(n))
-            .collect();
+        let Some(t) = catalog.get(&u.type_id) else {
+            return;
+        };
+        let installed = |name: &str| u.enh.installed.iter().any(|(_, n)| n == name);
+        let specs: Vec<&EnhancementSpec> = u.enh.installed.iter().filter_map(|(_, n)| t.ext.enhancement(n)).collect();
+        let mut defs: Vec<Arc<BuffDef>> = Vec::new();
+        for r in specs.iter().flat_map(|s| s.buffs.iter()) {
+            if let Some(d) = catalog.resolve_buff(r) {
+                defs.push(d);
+            }
+        }
+        defs.extend(u.buffs.iter().map(|b| Arc::clone(&b.def)));
+        let mods: Vec<&BuffMod> = defs.iter().flat_map(|d| d.mods.iter()).collect();
+        let of = |a: BuffAffect| mods.iter().copied().filter(move |m| m.affect == a);
+
         let mut st = EnhancementState {
             installed: u.enh.installed.clone(),
             stalled: u.enh.stalled,
+            auras: t.ext.auras.clone(),
             ..EnhancementState::default()
         };
-        let (mut range, mut rof, mut dmg_add, mut dmg_radius) = (0i64, 0i64, 0i64, 0i64);
-        let mut vision = t.vision_radius;
-        let mut omni = t.ext.intel.omni_radius;
-        let mut shield: Option<&EnhancementSpec> = None;
-        let mut health_bonus = 0i64;
+        let build_rate = (buff_calc(t.build_rate * SCALE, of(BuffAffect::BuildRate)) + SCALE / 2).div_euclid(SCALE);
+        st.build_rate = if build_rate != t.build_rate { build_rate.max(0) } else { 0 };
         for s in &specs {
-            st.build_rate = st.build_rate.max(s.new_build_rate);
+            st.layer = st.layer.max(&s.layer);
+            st.salv = st.salv.max(s.salv);
             st.engineering_tier = st.engineering_tier.max(s.engineering_tier);
-            health_bonus += s.add_health;
-            st.regen_per_tick += s.regen_per_tick;
-            st.mass_per_tick += s.mass_per_tick;
-            st.energy_per_tick += s.energy_per_tick;
-            if s.shield_max_hp > 0 {
-                shield = Some(s);
-            } else {
-                st.upkeep_per_tick += s.upkeep_per_tick;
-            }
+            st.upkeep_per_tick += s.upkeep_per_tick;
             st.radar_stealth |= s.radar_stealth;
             st.cloak |= s.cloak;
             st.jammer_radius = st.jammer_radius.max(s.jammer_radius);
-            range = range.max(s.new_max_radius);
-            rof = rof.max(s.new_rate_of_fire_milli);
-            dmg_add += s.damage_add;
-            dmg_radius = dmg_radius.max(s.new_damage_radius);
-            vision = vision.max(s.vision_radius);
-            omni = omni.max(s.omni_radius);
+            st.stealth_field_radius = st.stealth_field_radius.max(s.stealth_field_radius);
+            st.cloak_field_radius = st.cloak_field_radius.max(s.cloak_field_radius);
+            st.teleport |= s.teleport;
+            st.auras.extend(s.auras.iter().cloned());
         }
+        st.missile = t.ext.enh_missiles.iter().find(|(e, _)| installed(e)).map(|(_, m)| m.clone());
+        if st.missile.as_ref().map(|m| &m.label) != u.enh.missile.as_ref().map(|m| &m.label) {
+            // FA empties the silo when the launcher changes (TML → Billy) or is removed.
+            u.silo_missiles = 0;
+            u.silo_progress = 0;
+        }
+
+        let health_bonus = buff_calc(t.max_hp, of(BuffAffect::MaxHealth)) - t.max_hp;
         let delta = health_bonus - u.enh.health_bonus;
         u.max_hp = (u.max_hp + delta).max(1);
         if delta > 0 {
@@ -5005,26 +8054,65 @@ impl Skirmish {
         }
         u.hp = u.hp.clamp(1, u.max_hp);
         st.health_bonus = health_bonus;
+        let regen_per_sec = if of(BuffAffect::RegenPercent).next().is_some() {
+            // FA `RegenPercent` replaces the regen rate with a share of max health.
+            buff_calc(u.max_hp, of(BuffAffect::RegenPercent))
+        } else {
+            buff_calc(t.ext.regen_per_sec, of(BuffAffect::Regen))
+        };
+        st.regen_per_tick = regen_per_sec.max(0) / TICK_HZ as i64;
+        let per_sec = |v: i64| v * TICK_HZ as i64;
+        st.mass_per_tick = (buff_calc(per_sec(t.mass_per_tick), of(BuffAffect::MassProduction))
+            - per_sec(t.mass_per_tick))
+            / TICK_HZ as i64;
+        st.energy_per_tick = (buff_calc(per_sec(t.energy_per_tick), of(BuffAffect::EnergyProduction))
+            - per_sec(t.energy_per_tick))
+            / TICK_HZ as i64;
+        u.vision_radius = buff_calc(t.vision_radius, of(BuffAffect::VisionRadius)).max(0);
+        u.omni_radius = buff_calc(t.ext.intel.omni_radius, of(BuffAffect::OmniRadius)).max(0);
+        let radar_folded = t
+            .ext
+            .salv
+            .deploy
+            .as_ref()
+            .is_some_and(|d| d.mode == DeployMode::Radar && (!u.salv.deployed || u.salv.deploy_timer > 0));
+        u.radar_radius = if radar_folded { 0 } else { buff_calc(t.radar_radius, of(BuffAffect::RadarRadius)).max(0) };
+        let move_mult = buff_calc(SCALE, of(BuffAffect::MoveMult)).max(0);
+        u.speed = t.speed_per_tick * move_mult / SCALE;
 
         let old_cd: Vec<u32> = u.weapons.iter().map(|w| w.cooldown).collect();
         let old_yaw: Vec<i64> = u.weapons.iter().map(|w| w.yaw).collect();
-        u.weapons = t
-            .weapons
-            .iter()
+        let old_debt: Vec<i64> = u.weapons.iter().map(|w| w.energy_debt).collect();
+        let adj_rof_ppm = u.adj.effective_rof_ppm();
+        // Phase 125: modular hardpoint loadout replaces the blueprint's base weapons.
+        let base_weapons: &[WeaponType] = t
+            .ext
+            .salv
+            .hardpoints
+            .as_ref()
+            .and_then(|hp| hp.options.get(u.salv.hardpoint as usize))
+            .map(|o| o.weapons.as_slice())
+            .unwrap_or(&t.weapons);
+        let enabled = base_weapons.iter().chain(t.ext.enh_weapons.iter().filter(|(e, _)| installed(e)).map(|(_, w)| w));
+        u.weapons = enabled
             .enumerate()
             .map(|(i, w)| {
-                let mut r = w.range;
-                let mut reset = w.reset;
-                let mut damage = w.damage;
-                let mut splash = w.splash_radius;
-                if i == 0 {
-                    r = r.max(range);
-                    if rof > 0 {
-                        reset = combat::cooldown_reset_ticks(TICK_HZ, rof);
-                    }
-                    damage = (damage + dmg_add).max(1);
-                    splash = splash.max(dmg_radius);
-                }
+                let on = |a: BuffAffect| mods.iter().copied().filter(move |m| m.affect == a && m.applies_to(&w.label));
+                let damage = buff_calc(w.damage, on(BuffAffect::Damage)).max(1);
+                let splash = buff_calc(w.splash_radius, on(BuffAffect::DamageRadius)).max(0);
+                let r = buff_calc(w.range, on(BuffAffect::MaxRadius)).max(0);
+                let rof_val = buff_calc(SCALE, on(BuffAffect::RateOfFire));
+                // Phase 97 + FA adjacency: rate-of-fire buffs scale the whole fire cycle
+                // (`RateOfFire` Mult < 1 = faster; never shorter than the cycle's salvo).
+                let combined_rof_ppm =
+                    ((rof_val as i128 * adj_rof_ppm as i128 + (SCALE as i128) / 2) / SCALE as i128) as i64;
+                let reset = if combined_rof_ppm != ADJ_PPM && combined_rof_ppm > 0 {
+                    ((i64::from(w.reset) * combined_rof_ppm + ADJ_PPM / 2) / ADJ_PPM)
+                        .max(i64::from(w.burst.last_offset()) + 1)
+                        .min(i64::from(u32::MAX)) as u32
+                } else {
+                    w.reset
+                };
                 WeaponState {
                     damage,
                     range_sq: (r as i128) * (r as i128),
@@ -5032,48 +8120,63 @@ impl Skirmish {
                     cooldown: old_cd.get(i).copied().unwrap_or(0).min(reset),
                     splash_radius: splash,
                     yaw: old_yaw.get(i).copied().unwrap_or(0),
+                    energy_debt: old_debt.get(i).copied().unwrap_or(0),
                     ..WeaponState::from_type(w)
                 }
             })
             .collect();
-        u.max_range = u.weapons.iter().map(|w| isqrt(w.range_sq)).max().unwrap_or(0);
+        // Torpedo-only units (subs) range with their torpedoes; others with their guns.
+        u.max_range = u
+            .weapons
+            .iter()
+            .filter(|w| !w.naval_only)
+            .map(|w| isqrt(w.range_sq))
+            .max()
+            .or_else(|| u.weapons.iter().map(|w| isqrt(w.range_sq)).max())
+            .unwrap_or(0);
         u.can_fire_aa = u.weapons.iter().any(|w| w.anti_air);
         u.can_fire_surface = u.weapons.iter().any(|w| w.anti_surface);
-        u.vision_radius = vision;
-        u.omni_radius = omni;
 
-        match shield {
+        match specs.iter().rev().find_map(|s| s.shield.as_ref()) {
             Some(s) => {
-                let fresh = u.shield_max_hp != s.shield_max_hp;
-                u.shield_max_hp = s.shield_max_hp;
-                u.shield_radius = s.shield_radius;
-                u.shield_regen = s.shield_regen_per_tick;
+                let fresh = u.shield_max_hp != s.max_hp;
+                u.shield_max_hp = s.max_hp;
+                u.shield_radius = s.radius;
+                u.shield_regen = s.regen_per_tick;
                 u.shield_upkeep = s.upkeep_per_tick;
-                u.shield_personal = s.personal_shield;
+                u.shield_personal = s.personal;
+                u.shield_timing = s.timing;
                 if fresh {
                     u.shield_on = true;
-                    u.shield_hp = s.shield_max_hp;
+                    u.shield_hp = s.max_hp;
                     u.shield_recharge_cd = 0;
+                    u.shield_regen_wait = 0;
                 }
             }
             None => {
-                u.shield_max_hp = t.shield_max_hp;
-                u.shield_radius = t.shield_radius;
+                if u.shield_max_hp != t.shield_max_hp || u.shield_radius != t.shield_radius {
+                    // An enhancement shield was removed: back to the blueprint's.
+                    u.shield_max_hp = t.shield_max_hp;
+                    u.shield_radius = t.shield_radius;
+                    u.shield_hp = u.shield_hp.min(t.shield_max_hp);
+                    u.shield_on = t.shield_max_hp > 0;
+                    u.shield_recharge_cd = 0;
+                }
                 u.shield_regen = t.shield_regen_per_tick;
                 u.shield_upkeep = t.shield_energy_upkeep;
                 u.shield_personal = false;
-                u.shield_hp = u.shield_hp.min(t.shield_max_hp);
-                u.shield_on = t.shield_max_hp > 0;
+                u.shield_timing = t.ext.shield_timing;
             }
         }
         u.enh = st;
+        self.fields_mark_dirty();
     }
 
     /// `(build_rate, build_range)` of a unit including Phase 18 enhancement overrides.
     fn unit_build_stats(&self, u: &Unit) -> Option<(i64, i64)> {
         self.catalog.get(&u.type_id).map(|t| {
             let rate = if u.enh.build_rate > 0 { u.enh.build_rate } else { t.build_rate };
-            (rate, t.build_range)
+            (rate, t.build_range.max(u.enh.layer.build_range))
         })
     }
 
@@ -5115,43 +8218,61 @@ impl Skirmish {
                     && u.production.is_empty()
                     && !matches!(
                         u.orders.front(),
-                        Some(UnitOrder::Build { .. } | UnitOrder::Repair(_) | UnitOrder::Assist(_) | UnitOrder::Reclaim { .. } | UnitOrder::Upgrade(_) | UnitOrder::Enhance(_))
+                        Some(
+                            UnitOrder::Build { .. }
+                                | UnitOrder::Repair(_)
+                                | UnitOrder::Assist(_)
+                                | UnitOrder::Reclaim { .. }
+                                | UnitOrder::Upgrade(_)
+                                | UnitOrder::Enhance(_)
+                                | UnitOrder::LaunchMissile { .. }
+                        )
                     )
             }) {
                 continue;
             }
-            let (alive, role, army, pos, radius, rate, head, adj, silocnt, type_id) =
-                match self.units.get(&id) {
-                    Some(u) => (
-                        u.alive && u.carried_by.is_none(),
-                        u.role,
-                        u.army,
-                        (u.pos.x, u.pos.y),
-                        u.radius,
-                        self.unit_build_stats(u),
-                        u.orders.front().cloned(),
-                        u.adjacency_bonus_pct,
-                        u.silo_missiles,
-                        u.type_id.clone(),
-                    ),
-                    None => continue,
-                };
-            if !alive || self.units[&id].stunned > 0 || self.units[&id].build_paused {
+            let (alive, role, army, pos, radius, rate, head, adj, silocnt, type_id) = match self.units.get(&id) {
+                Some(u) => (
+                    u.alive && u.carried_by.is_none(),
+                    u.role,
+                    u.army,
+                    (u.pos.x, u.pos.y),
+                    u.radius,
+                    self.unit_build_stats(u),
+                    u.orders.front().cloned(),
+                    u.adj,
+                    u.silo_missiles,
+                    u.type_id.clone(),
+                ),
+                None => continue,
+            };
+            if !alive
+                || self.units[&id].stunned > 0
+                || self.units[&id].build_paused
+                || self.units[&id].lay.field.unpowered
+            {
                 continue;
             }
 
-            // Missile launch execution for MissileSilo
-            if role == Role::MissileSilo
+            // Missile launch execution for MissileSilo (Phase 89: and enhancement launchers).
+            let launcher = self.units[&id].enh.missile.clone();
+            if (role == Role::MissileSilo || launcher.is_some())
                 && let Some(UnitOrder::LaunchMissile { x, y }) = head
             {
                 self.units.get_mut(&id).unwrap().orders.pop_front();
                 if silocnt > 0 {
                     self.units.get_mut(&id).unwrap().silo_missiles -= 1;
                     let ut = self.catalog.get(&type_id);
-                    let is_nuke = ut.is_some_and(|t| t.tier >= 3);
-                    let dmg = ut.map(|t| t.missile_damage).unwrap_or(6_000 * SCALE);
-                    let spl = ut.map(|t| t.missile_splash).unwrap_or(4 * SCALE);
-                    let missile_stun = ut.and_then(|t| t.missile_stun);
+                    let emp_break = ut.is_some_and(|t| t.ext.layer.field.emp_shield_break);
+                    let (is_nuke, dmg, spl, missile_stun) = match &launcher {
+                        Some(m) if role != Role::MissileSilo => (m.nuke, m.damage, m.splash, None),
+                        _ => (
+                            ut.is_some_and(|t| t.tier >= 3),
+                            ut.map(|t| t.missile_damage).unwrap_or(6_000 * SCALE),
+                            ut.map(|t| t.missile_splash).unwrap_or(4 * SCALE),
+                            ut.and_then(|t| t.missile_stun),
+                        ),
+                    };
                     self.spawn_projectile_full(
                         army,
                         Vec2 { x: pos.0, y: pos.1 },
@@ -5169,11 +8290,11 @@ impl Skirmish {
                     {
                         p.stun_ticks = ticks;
                         p.stun_radius = radius;
+                        if emp_break {
+                            p.emp_shield_break = true;
+                        }
                     }
-                    self.emit_event(SimEvent::MissileLaunched {
-                        pos: (pos.0, pos.1, 4 * SCALE),
-                        is_nuke,
-                    });
+                    self.emit_event(SimEvent::MissileLaunched { pos: (pos.0, pos.1, 4 * SCALE), is_nuke });
                 }
                 continue;
             }
@@ -5182,14 +8303,23 @@ impl Skirmish {
             if let Some(UnitOrder::Upgrade(target_type)) = head.as_ref()
                 && !role.is_builder()
             {
-                let upg_rate = rate.map(|r| r.0).unwrap_or(15).max(15)
-                    + assist_bonus.get(&id).copied().unwrap_or(0);
+                let own_upg_rate = rate.map(|r| r.0).unwrap_or(15).max(15);
+                let assist = assist_bonus.get(&id).copied().unwrap_or(0);
+                let upg_rate = own_upg_rate + assist;
                 if self.units[&id].build.is_none() {
-                    let job = self.new_job(upg_rate, target_type, pos.0, pos.1, None);
+                    let job = self.new_job(army, upg_rate, target_type, pos.0, pos.1, None);
                     self.units.get_mut(&id).unwrap().build = job;
                 }
                 if let Some(mut job) = self.units.get_mut(&id).unwrap().build.take() {
-                    if Self::progress_job_with_rate(&mut self.armies, army, &mut job, upg_rate) {
+                    if Self::progress_job_with_adj(
+                        &mut self.armies,
+                        army,
+                        &mut job,
+                        own_upg_rate,
+                        assist,
+                        adj.mass_build_ppm,
+                        adj.energy_build_ppm,
+                    ) {
                         let done_tid = job.unit_type.clone();
                         self.units.get_mut(&id).unwrap().orders.pop_front();
                         self.complete_upgrade(id, &done_tid);
@@ -5203,15 +8333,48 @@ impl Skirmish {
             let Some((build_rate, build_range)) = rate else {
                 continue;
             };
-            let assisted_rate = build_rate * (100 + adj) / 100 + assist_bonus.get(&id).copied().unwrap_or(0);
+            // FA adjacency (`EnergyActive` / `MassActive`) reduces resource cost, never build rate.
+            let mut own_rate = build_rate;
+            let mut eff_assist = assist_bonus.get(&id).copied().unwrap_or(0);
+            // Phase 71: build-rate bonus of a mission base manager's army.
+            if let Some(eco) = self.mission_eco.get(army as usize)
+                && eco[4] > 0
+            {
+                own_rate = own_rate * eco[4] / 100;
+                eff_assist = eff_assist * eco[4] / 100;
+            }
 
             let (mobile_factory, mobile_builder) =
                 self.catalog.get(&type_id).map_or((false, false), |t| (t.ext.mobile_factory, t.ext.mobile_builder));
+            // Phase 124: severed structures (and builders working outside the roots) work slower.
+            if self.layers.is_some() {
+                let site = match &head {
+                    Some(UnitOrder::Build { unit_type, x, y }) => Some((unit_type.as_str(), *x, *y)),
+                    _ => None,
+                };
+                let pct = self.root_rate_pct(&self.units[&id], site);
+                if pct != 100 {
+                    own_rate = (own_rate * pct / 100).max(1);
+                    if eff_assist > 0 {
+                        eff_assist = (eff_assist * pct / 100).max(1);
+                    }
+                }
+            }
+            // Phase 125: unanchored mobile crawler factories produce at their moving build rate.
+            if self.salvage_active {
+                let pct = self.crawler_build_rate_pct(&self.units[&id]);
+                if pct != 100 {
+                    own_rate = (own_rate * pct / 100).max(1);
+                    if eff_assist > 0 {
+                        eff_assist = (eff_assist * pct / 100).max(1);
+                    }
+                }
+            }
             if role.is_factory() || mobile_factory {
                 if self.units[&id].build.is_none() && !capped(&cap_counts, army) {
                     let next = self.units.get_mut(&id).unwrap().production.pop_front();
                     if let Some(tid) = next {
-                        let job = self.new_job(build_rate, &tid, pos.0, pos.1, None);
+                        let job = self.new_job(army, build_rate, &tid, pos.0, pos.1, None);
                         if job.is_some() && cap > 0 {
                             cap_counts[army as usize] += 1;
                         }
@@ -5222,8 +8385,17 @@ impl Skirmish {
                     Some(j) => j,
                     None => continue,
                 };
-                if Self::progress_job_with_rate(&mut self.armies, army, &mut job, assisted_rate) {
-                    let exit = (pos.0, (pos.1 + radius + 2 * SCALE).min(self.size.1));
+                if Self::progress_job_with_adj(
+                    &mut self.armies,
+                    army,
+                    &mut job,
+                    own_rate,
+                    eff_assist,
+                    adj.mass_build_ppm,
+                    adj.energy_build_ppm,
+                ) {
+                    let half_z = self.units[&id].half_extents.1.max(radius);
+                    let exit = (pos.0, (pos.1 + half_z + 2 * SCALE).min(self.size.1));
                     // Phase 18 repeat-build: the finished unit goes back to the queue's end.
                     if let Some(f) = self.units.get_mut(&id)
                         && f.repeat_queue
@@ -5237,26 +8409,46 @@ impl Skirmish {
                             nu.pos = Vec2 { x: free.0, y: free.1 };
                         }
                         self.armies[army as usize].units_built += 1;
-                        let rally = self.units[&id].rally;
+                        // Phase 98: roll-offs spread over a ring of slots around the rally
+                        // point (default: 8 m past the exit) so they never block the exit.
+                        let (rally, k) = {
+                            let f = self.units.get_mut(&id).unwrap();
+                            f.rolloff_n = f.rolloff_n.wrapping_add(1);
+                            (f.rally, f.rolloff_n - 1)
+                        };
+                        let centre = rally.unwrap_or((exit.0, (exit.1 + 8 * SCALE).min(self.size.1)));
+                        let spot = Self::rally_spread_slot(centre, k);
+                        let spot = self.clamp_to_map(spot.0, spot.1);
+                        let spot = self.walkable_near(nid, spot);
+                        let spot = self.reachable_goal(nid, spot);
                         let u = self.units.get_mut(&nid).unwrap();
-                        match rally {
-                            Some((rx, ry)) => u.orders.push_back(UnitOrder::Move { x: rx, y: ry }),
-                            None => u.orders.push_back(UnitOrder::Move {
-                                x: exit.0,
-                                y: (exit.1 + 4 * SCALE).min(self.size.1),
-                            }),
+                        if u.salv.deployed {
+                            // Phase 125: factory-produced deployables roll off folded so they
+                            // reach the rally point before unfolding.
+                            u.salv.deployed = false;
+                            if self
+                                .catalog
+                                .get(&u.type_id)
+                                .and_then(|t| t.ext.salv.deploy.as_ref())
+                                .is_some_and(|d| d.mode == salvage::DeployMode::Radar)
+                            {
+                                u.radar_radius = 0;
+                            }
                         }
+                        u.orders.push_back(UnitOrder::Move { x: spot.0, y: spot.1 });
                     }
                 } else {
-                    if self.tick % 4 == 0 {
-                        self.emit_event(SimEvent::BuildSpark {
-                            pos: (pos.0, pos.1, 2 * SCALE),
-                            army,
-                        });
+                    if self.tick.is_multiple_of(4) {
+                        self.emit_event(SimEvent::BuildSpark { pos: (pos.0, pos.1, 2 * SCALE), army });
                     }
                     self.units.get_mut(&id).unwrap().build = Some(job);
                 }
-            } else if role.is_builder() || role == Role::EngStation || mobile_builder {
+            } else if role.is_builder()
+                || role == Role::EngStation
+                || mobile_builder
+                || matches!(head, Some(UnitOrder::Enhance(_) | UnitOrder::Reclaim { .. }))
+            {
+                // Phase 89: any unit with blueprint `Enhancements` installs them in place.
                 match head {
                     Some(UnitOrder::Build { unit_type, x, y }) => {
                         let target_r = self.catalog.get(&unit_type).map(|t| t.radius).unwrap_or(0);
@@ -5266,6 +8458,19 @@ impl Skirmish {
                         }
                         if self.units[&id].build.is_none() && capped(&cap_counts, army) {
                             // Phase 18 unit cap: wait in place until a slot frees up.
+                            continue;
+                        }
+                        // Phase 124 / 126: roots / control field must cover the site.
+                        if self.units[&id].build.is_none()
+                            && self.layers.is_some()
+                            && (!self.root_site_ok(army, Some(id), &unit_type, x, y, false)
+                                || !self.field_site_ok(army, Some(id), &unit_type, x, y, false))
+                        {
+                            if !self.root_site_ok(army, Some(id), &unit_type, x, y, true)
+                                || !self.field_site_ok(army, Some(id), &unit_type, x, y, true)
+                            {
+                                self.units.get_mut(&id).unwrap().orders.pop_front();
+                            }
                             continue;
                         }
                         if self.units[&id].build.is_none() {
@@ -5308,16 +8513,22 @@ impl Skirmish {
                             if let Some(i) = hp {
                                 self.hydro_claims[i] = Some(id);
                             }
-                            let job = self.new_job(build_rate, &unit_type, x, y, mp);
+                            let job = self.new_job(army, build_rate, &unit_type, x, y, mp);
                             self.units.get_mut(&id).unwrap().build = job;
                         }
                         let Some(mut job) = self.units.get_mut(&id).unwrap().build.take() else {
                             continue;
                         };
-                        if Self::progress_job_with_rate(&mut self.armies, army, &mut job, assisted_rate)
-                        {
-                            if let Some(sid) = self.spawn_unit(army, &job.unit_type, (job.x, job.y))
-                            {
+                        if Self::progress_job_with_adj(
+                            &mut self.armies,
+                            army,
+                            &mut job,
+                            own_rate,
+                            eff_assist,
+                            adj.mass_build_ppm,
+                            adj.energy_build_ppm,
+                        ) {
+                            if let Some(sid) = self.spawn_unit(army, &job.unit_type, (job.x, job.y)) {
                                 self.armies[army as usize].units_built += 1;
                                 if let Some(i) = job.mass_point {
                                     self.mass_claims[i] = Some(sid);
@@ -5330,70 +8541,98 @@ impl Skirmish {
                             }
                             self.units.get_mut(&id).unwrap().orders.pop_front();
                         } else {
-                            if self.tick % 4 == 0 {
-                                self.emit_event(SimEvent::BuildSpark {
-                                    pos: (job.x, job.y, 2 * SCALE),
-                                    army,
-                                });
+                            if self.tick.is_multiple_of(4) {
+                                self.emit_event(SimEvent::BuildSpark { pos: (job.x, job.y, 2 * SCALE), army });
                             }
                             self.units.get_mut(&id).unwrap().build = Some(job);
                         }
                     }
                     Some(UnitOrder::Reclaim { x, y }) => {
                         let reach = build_range + 4 * SCALE;
+                        let base_gain = (build_rate.max(1) * 400).max(SCALE / 5);
+                        let gain = if self.salvage_active {
+                            let mult = self.unit_reclaim_mult_pct(&self.units[&id]);
+                            if mult != 100 { (base_gain * mult / 100).max(SCALE / 5) } else { base_gain }
+                        } else {
+                            base_gain
+                        };
                         match self.reclaim_target((x, y)) {
-                            Some((ReclaimKind::Wreck, wid, wpos)) if dist_sq(pos, wpos) <= (reach as i128) * (reach as i128) => {
-                                let gain = (build_rate.max(1) * 400).max(SCALE / 5);
-                                let w = self.wrecks.get_mut(&wid).unwrap();
-                                let harvested = w.mass_left.min(gain);
-                                w.mass_left -= harvested;
-                                let a = &mut self.armies[army as usize];
-                                a.mass = (a.mass + harvested).min(a.mass_cap.max(a.mass));
-                                if w.mass_left <= 0 {
-                                    self.wrecks.remove(&wid);
-                                }
-                            }
-                            Some((ReclaimKind::Unit, tid, tpos)) if tid != id && dist_sq(pos, tpos) <= (reach as i128) * (reach as i128) => {
-                                // Phase 34: a live unit drains back into its mass cost; fully
-                                // reclaimed units vanish (no wreck, no kill credit).
-                                let gain = (build_rate.max(1) * 400).max(SCALE / 5);
-                                let cost = self.units.get(&tid).and_then(|t| self.catalog.get(&t.type_id)).map_or(SCALE, |t| t.cost_mass.max(SCALE));
-                                let t = self.units.get_mut(&tid).unwrap();
-                                let hp_loss = ((t.max_hp as i128 * gain as i128) / cost as i128).max(1) as i64;
-                                let taken = hp_loss.min(t.hp);
-                                let value = ((cost as i128 * taken as i128) / t.max_hp.max(1) as i128) as i64;
-                                t.hp -= taken;
-                                let gone = t.hp <= 0;
-                                if gone {
-                                    t.alive = false;
-                                    t.hp = 0;
-                                }
-                                let structure = t.role.is_structure();
-                                let a = &mut self.armies[army as usize];
-                                a.mass = (a.mass + value).min(a.mass_cap.max(a.mass));
-                                if gone {
-                                    self.units.get_mut(&id).unwrap().orders.pop_front();
-                                    if structure {
-                                        self.walls_dirty = true;
+                            Some((ReclaimKind::Wreck, wid, wpos))
+                                if dist_sq(pos, wpos) <= (reach as i128) * (reach as i128) =>
+                            {
+                                let avail = self.wrecks[&wid].mass_left;
+                                let harvested = self.harvest_reclaim_mass(id, army, avail, gain);
+                                if harvested > 0 {
+                                    let w = self.wrecks.get_mut(&wid).unwrap();
+                                    w.mass_left -= harvested;
+                                    if w.mass_left <= 0 {
+                                        self.wrecks.remove(&wid);
                                     }
                                 }
                             }
-                            Some((ReclaimKind::Prop, pid, ppos)) if dist_sq(pos, ppos) <= (reach as i128) * (reach as i128) => {
+                            Some((ReclaimKind::Unit, tid, tpos))
+                                if tid != id && dist_sq(pos, tpos) <= (reach as i128) * (reach as i128) =>
+                            {
+                                // Phase 34: a live unit drains back into its mass cost; fully
+                                // reclaimed units vanish (no wreck, no kill credit).
+                                let hold_cap = self.unit_hold_cap(&self.units[&id]);
+                                let free_hold =
+                                    if hold_cap > 0 { (hold_cap - self.units[&id].salv.hold).max(0) } else { i64::MAX };
+                                if free_hold > 0 {
+                                    let cost = self
+                                        .units
+                                        .get(&tid)
+                                        .and_then(|t| self.catalog.get(&t.type_id))
+                                        .map_or(SCALE, |t| t.cost_mass.max(SCALE));
+                                    let t = self.units.get_mut(&tid).unwrap();
+                                    let eff_gain = gain.min(free_hold);
+                                    let hp_loss = ((t.max_hp as i128 * eff_gain as i128) / cost as i128).max(1) as i64;
+                                    let taken = hp_loss.min(t.hp);
+                                    let value = ((cost as i128 * taken as i128) / t.max_hp.max(1) as i128) as i64;
+                                    t.hp -= taken;
+                                    let gone = t.hp <= 0;
+                                    if gone {
+                                        t.alive = false;
+                                        t.hp = 0;
+                                    }
+                                    let structure = t.role.is_structure();
+                                    let _ = self.harvest_reclaim_mass(id, army, value, value);
+                                    if gone {
+                                        self.units.get_mut(&id).unwrap().orders.pop_front();
+                                        if structure {
+                                            self.walls_dirty = true;
+                                            self.adjacency_dirty = true;
+                                        }
+                                    }
+                                }
+                            }
+                            Some((ReclaimKind::Prop, pid, ppos))
+                                if dist_sq(pos, ppos) <= (reach as i128) * (reach as i128) =>
+                            {
                                 // Phase 34: props drain mass and energy at the wreck rate
                                 // (energy ten times faster, matching its lower value).
-                                let gain = (build_rate.max(1) * 400).max(SCALE / 5);
-                                let pr = self.props.get_mut(&pid).unwrap();
-                                let (dm, de) = (pr.mass.min(gain), pr.energy.min(gain * 10));
-                                pr.mass -= dm;
-                                pr.energy -= de;
-                                let done = pr.mass <= 0 && pr.energy <= 0;
-                                let src = pr.src_xz;
-                                let a = &mut self.armies[army as usize];
-                                a.mass = (a.mass + dm).min(a.mass_cap.max(a.mass));
-                                a.energy = (a.energy + de).min(a.energy_cap.max(a.energy));
-                                if done {
-                                    self.props.remove(&pid);
-                                    self.props_gone.push(src);
+                                let (avail_m, avail_e) = {
+                                    let pr = &self.props[&pid];
+                                    (pr.mass, pr.energy)
+                                };
+                                let dm = self.harvest_reclaim_mass(id, army, avail_m, gain);
+                                let hold_full = avail_m > 0 && dm == 0;
+                                let de = if hold_full { 0 } else { avail_e.min(gain * 10) };
+                                if dm > 0 || de > 0 {
+                                    let (done, src) = {
+                                        let pr = self.props.get_mut(&pid).unwrap();
+                                        pr.mass -= dm;
+                                        pr.energy -= de;
+                                        (pr.mass <= 0 && pr.energy <= 0, pr.src_xz)
+                                    };
+                                    if de > 0 {
+                                        let a = &mut self.armies[army as usize];
+                                        a.energy = (a.energy + de).min(a.energy_cap.max(a.energy));
+                                    }
+                                    if done {
+                                        self.props.remove(&pid);
+                                        self.props_gone.push(src);
+                                    }
                                 }
                             }
                             Some(_) => {}
@@ -5471,15 +8710,20 @@ impl Skirmish {
                         let Some(mut job) = self.units.get_mut(&id).unwrap().build.take() else {
                             continue;
                         };
-                        if Self::progress_job_with_rate(&mut self.armies, army, &mut job, assisted_rate) {
+                        if Self::progress_job_with_adj(
+                            &mut self.armies,
+                            army,
+                            &mut job,
+                            own_rate,
+                            eff_assist,
+                            adj.mass_build_ppm,
+                            adj.energy_build_ppm,
+                        ) {
                             self.units.get_mut(&id).unwrap().orders.pop_front();
                             self.complete_enhancement(id, &name);
                         } else {
-                            if self.tick % 4 == 0 {
-                                self.emit_event(SimEvent::BuildSpark {
-                                    pos: (pos.0, pos.1, 2 * SCALE),
-                                    army,
-                                });
+                            if self.tick.is_multiple_of(4) {
+                                self.emit_event(SimEvent::BuildSpark { pos: (pos.0, pos.1, 2 * SCALE), army });
                             }
                             self.units.get_mut(&id).unwrap().build = Some(job);
                         }
@@ -5504,17 +8748,107 @@ impl Skirmish {
         pos.y += ((dy as i128) * (speed as i128) / (d as i128)) as i64;
     }
 
-    fn advance_along_path(&mut self, id: UnitId, goal: (i64, i64)) -> bool {
+    /// Phase 59: arrival radius for winged aircraft waypoints (cannot stop on a dime).
+    fn winged_arrival_r(speed: i64) -> i64 {
+        (speed * 3).max(6 * SCALE)
+    }
+
+    fn reached_waypoint(u: &Unit, goal: (i64, i64)) -> bool {
+        if u.motion.winged {
+            let r = Self::winged_arrival_r(u.speed) as i128;
+            dist_sq((u.pos.x, u.pos.y), goal) <= r * r
+        } else {
+            (u.pos.x, u.pos.y) == goal
+        }
+    }
+
+    /// Phase 59: smooth integer roll/bank update from heading rate (mrad/tick) and `Air.BankFactor`.
+    fn update_air_bank(u: &mut Unit, delta_yaw: i64, max_bank: i64) {
+        let bf = u.motion.bank_factor_milli;
+        let target_bank = if bf <= 0 {
+            0
+        } else {
+            let rate_mrad_s = (delta_yaw as i128) * (TICK_HZ as i128);
+            let factor_milli = (320i128 * (bf.clamp(100, 6_000) as i128)) / 1_000;
+            ((rate_mrad_s * factor_milli) / 1_000).clamp(-(max_bank as i128), max_bank as i128) as i64
+        };
+        let err = target_bank - u.bank_mrad;
+        if err.abs() <= 1 {
+            u.bank_mrad = target_bank;
+        } else {
+            u.bank_mrad += err / 2;
+        }
+    }
+
+    /// Phase 98: unit `id` is within a step of `goal` but a friendly unit already stands on it:
+    /// close enough (two units can never share one point, they would jostle forever).
+    fn goal_taken(&self, id: UnitId, goal: (i64, i64)) -> bool {
+        let Some(u) = self.units.get(&id) else { return false };
+        let reach = u.radius + SCALE;
+        if dist_sq((u.pos.x, u.pos.y), goal) > (reach as i128) * (reach as i128) {
+            return false;
+        }
+        let mut taken = false;
+        self.spatial.for_each_in_radius(goal.0, goal.1, 2 * SCALE, |i| {
+            let o = &self.spatial_snap[i as usize];
+            if o.id != id
+                && o.army == u.army
+                && !o.is_struct
+                && o.domain == u.domain
+                && dist_sq((o.x, o.y), goal) <= (o.radius as i128) * (o.radius as i128)
+            {
+                taken = true;
+            }
+        });
+        taken
+    }
+
+    /// Phase 98: `to`, unless that steps from an open cell of `g` onto a blocked one: then the
+    /// x-only or z-only part of the step if that stays open, else `from`.
+    fn guard_step(g: &PathGrid, from: (i64, i64), to: (i64, i64)) -> (i64, i64) {
+        let open = |p: (i64, i64)| {
+            let c = g.world_to_cell(p.0, p.1);
+            !g.is_blocked(c.0, c.1)
+        };
+        if open(to) || !open(from) {
+            to
+        } else if open((to.0, from.1)) {
+            (to.0, from.1)
+        } else if open((from.0, to.1)) {
+            (from.0, to.1)
+        } else {
+            from
+        }
+    }
+
+    /// Moves unit `id` along its path towards `goal` at up to `cap` (Phase 98: formation
+    /// speed matching); true once it stands on `goal`.
+    fn advance_along_path(&mut self, id: UnitId, goal: (i64, i64), cap: i64) -> bool {
+        let grid = Self::unit_layer(&self.units[&id]).map(|l| Arc::clone(self.layer_grid(l)));
+        let outside_pct = if self.units[&id].lay.field.unpowered {
+            self.field_rule(self.units[&id].army).map(|r| r.outside_speed_pct).unwrap_or(50)
+        } else {
+            100
+        };
         let u = self.units.get_mut(&id).unwrap();
         u.moving = true;
         if (u.pos.x, u.pos.y) == goal {
             u.path.clear();
             u.path_goal = None;
             u.moving = false;
+            u.cur_speed = (u.cur_speed - u.motion.brake_per_tick.max(1)).max(0);
             return true;
         }
-        let speed = u.speed;
-        if speed <= 0 {
+        let mut max_speed = u.speed.min(cap);
+        // Phase 124: enemy biomass underfoot.
+        if u.lay.slow_pct > 0 {
+            max_speed = max_speed * (100 - u.lay.slow_pct) / 100;
+        }
+        // Phase 126: unpowered drone returning to a field moves at OutsideSpeedPct (50 %).
+        if outside_pct != 100 {
+            max_speed = (max_speed * outside_pct / 100).max(1);
+        }
+        if max_speed <= 0 {
             return false;
         }
         if let Some(back) = u.path.back_mut() {
@@ -5522,13 +8856,65 @@ impl Skirmish {
         } else {
             u.path.push_back(goal);
         }
-        let mut budget = speed;
+        // Drop any already-reached leading waypoints so heading aims at the next leg.
+        while u.path.len() > 1 && u.path.front() == Some(&(u.pos.x, u.pos.y)) {
+            u.path.pop_front();
+        }
+        let wp = *u.path.front().unwrap();
+        let dx = wp.0 - u.pos.x;
+        let dy = wp.1 - u.pos.y;
+        // Phase 59: blueprint turn rate + acceleration ramp-up for ground/hover/naval units.
+        let mut pivoting = false;
+        if dx != 0 || dy != 0 {
+            let desired = combat::atan2_mrad(dx, dy);
+            if !u.heading_init {
+                u.heading_mrad = desired;
+                u.heading_init = true;
+            } else {
+                let turn = u.motion.turn_rate_mrad.max(1);
+                let diff = combat::wrap_mrad(desired - u.heading_mrad);
+                u.heading_mrad = combat::wrap_mrad(u.heading_mrad + diff.clamp(-turn, turn));
+            }
+            let rem_diff = combat::wrap_mrad(desired - u.heading_mrad).abs();
+            // Within 20°: full speed; 20°..60°: corner smoothly; >60°: pivot toward waypoint.
+            let target_speed = if rem_diff > 1_047 {
+                0
+            } else if rem_diff <= 349 {
+                max_speed
+            } else {
+                let low = (max_speed / 3).max(1);
+                low + (max_speed - low) * (1_047 - rem_diff) / (1_047 - 349)
+            };
+            let accel = u.motion.accel_per_tick.max(1);
+            let brake = u.motion.brake_per_tick.max(1);
+            if u.cur_speed < target_speed {
+                u.cur_speed = (u.cur_speed + accel).min(target_speed);
+            } else {
+                u.cur_speed = (u.cur_speed - brake).max(target_speed);
+            }
+            // Turning on the spot: no travel along the path until within 60° (sub-step
+            // corrections to a waypoint closer than one full-speed step still apply).
+            let far = dist_sq((u.pos.x, u.pos.y), wp) > (max_speed as i128) * (max_speed as i128);
+            pivoting = rem_diff > 1_047 && far;
+        }
+        let mut budget = if pivoting { 0 } else { u.cur_speed.min(max_speed) };
         while budget > 0 {
             let Some(&wp) = u.path.front() else {
                 break;
             };
             let before = u.pos;
             Self::approach(&mut u.pos, wp, budget);
+            // Phase 98: never step from an open cell onto a blocked one (corner clipping of
+            // off-centre legs); slide along the edge on the free axis instead.
+            if let Some(g) = &grid {
+                let p = Self::guard_step(g, (before.x, before.y), (u.pos.x, u.pos.y));
+                if p != (u.pos.x, u.pos.y) {
+                    // The plan runs into a blocked cell (built over, or a stale leg): re-plan.
+                    u.path_goal = None;
+                    u.pos = Vec2 { x: p.0, y: p.1 };
+                    break;
+                }
+            }
             let moved = isqrt(dist_sq((before.x, before.y), (u.pos.x, u.pos.y)));
             budget -= moved.max(1);
             if (u.pos.x, u.pos.y) == wp {
@@ -5546,6 +8932,257 @@ impl Skirmish {
         }
     }
 
+    /// Phase 59: aircraft movement & flight model (winged passes/dogfights, gunship strafe
+    /// circles, and hover/VTOL cruise/landing).
+    fn advance_air(&mut self, id: UnitId, intent: MoveIntent) {
+        let (max_x, max_y) = self.size;
+        let outside_pct = if self.units[&id].lay.field.unpowered {
+            self.field_rule(self.units[&id].army).map(|r| r.outside_speed_pct).unwrap_or(50)
+        } else {
+            100
+        };
+        let u = self.units.get_mut(&id).unwrap();
+        let max_v = if outside_pct != 100 { (u.speed * outside_pct / 100).max(1) } else { u.speed };
+        if max_v <= 0 {
+            return;
+        }
+        u.moving = true;
+        let accel = u.motion.accel_per_tick.max(1);
+        let brake = u.motion.brake_per_tick.max(1);
+
+        // 1. Fixed-wing aircraft (`Air.Winged == true`): bombers make runs, fighters dogfight.
+        if u.motion.winged {
+            let min_v = u.motion.min_speed_per_tick.min(max_v).max(1);
+            match intent {
+                MoveIntent::Land { goal } => {
+                    u.air_breakoff_ticks = 0;
+                    let dx = goal.0 - u.pos.x;
+                    let dy = goal.1 - u.pos.y;
+                    let d = isqrt((dx as i128) * (dx as i128) + (dy as i128) * (dy as i128));
+                    let desired = combat::atan2_mrad(dx, dy);
+                    if !u.heading_init {
+                        u.heading_mrad = desired;
+                        u.heading_init = true;
+                    }
+                    let close = d <= 30 * SCALE;
+                    let omega =
+                        if close { (u.motion.turn_rate_mrad * 4).max(500) } else { u.motion.turn_rate_mrad.max(1) };
+                    let diff = combat::wrap_mrad(desired - u.heading_mrad);
+                    let delta_yaw = diff.clamp(-omega, omega);
+                    u.heading_mrad = combat::wrap_mrad(u.heading_mrad + delta_yaw);
+                    Self::update_air_bank(u, delta_yaw, 800);
+                    let target_v = if close { (max_v / 3).max(SCALE / 2).min(max_v) } else { max_v };
+                    if u.cur_speed < target_v {
+                        u.cur_speed = (u.cur_speed + accel).min(target_v);
+                    } else {
+                        u.cur_speed = (u.cur_speed - brake).max(target_v);
+                    }
+                    if close && d <= u.cur_speed {
+                        u.pos.x = goal.0;
+                        u.pos.y = goal.1;
+                    } else {
+                        let (cos_h, sin_h) = Self::cos_sin_mrad(u.heading_mrad);
+                        let sx = ((u.cur_speed as i128) * (sin_h as i128) / (SCALE as i128)) as i64;
+                        let sy = ((u.cur_speed as i128) * (cos_h as i128) / (SCALE as i128)) as i64;
+                        u.pos.x = (u.pos.x + sx).clamp(0, max_x);
+                        u.pos.y = (u.pos.y + sy).clamp(0, max_y);
+                    }
+                }
+                MoveIntent::Waypoint { goal } => {
+                    u.air_breakoff_ticks = 0;
+                    let dx = goal.0 - u.pos.x;
+                    let dy = goal.1 - u.pos.y;
+                    let d = isqrt((dx as i128) * (dx as i128) + (dy as i128) * (dy as i128));
+                    let desired = combat::atan2_mrad(dx, dy);
+                    if !u.heading_init {
+                        u.heading_mrad = desired;
+                        u.heading_init = true;
+                    }
+                    let omega = u.motion.turn_rate_mrad.max(1);
+                    let diff = combat::wrap_mrad(desired - u.heading_mrad);
+                    // Dubins anti-orbit check: if waypoint lies inside the minimum turning
+                    // circle, fly straight briefly to clear it instead of circling forever.
+                    let eff_v = u.cur_speed.max(min_v);
+                    let turn_r = (eff_v as i128) * 1_000 / (omega as i128);
+                    let (_, sin_d) = Self::cos_sin_mrad(diff.abs());
+                    let inside_circle = (d as i128) * (SCALE as i128) < 2 * turn_r * (sin_d as i128);
+                    let delta_yaw = if inside_circle && diff.abs() > 700 { 0 } else { diff.clamp(-omega, omega) };
+                    u.heading_mrad = combat::wrap_mrad(u.heading_mrad + delta_yaw);
+                    Self::update_air_bank(u, delta_yaw, 800);
+                    let target_v = if diff.abs() <= 500 || delta_yaw == 0 {
+                        max_v
+                    } else {
+                        min_v + (max_v - min_v) * (3_142 - diff.abs()).max(0) / 3_142
+                    };
+                    if u.cur_speed < target_v {
+                        u.cur_speed = (u.cur_speed + accel).min(target_v);
+                    } else {
+                        u.cur_speed = (u.cur_speed - brake).max(target_v);
+                    }
+                    let (cos_h, sin_h) = Self::cos_sin_mrad(u.heading_mrad);
+                    let sx = ((u.cur_speed as i128) * (sin_h as i128) / (SCALE as i128)) as i64;
+                    let sy = ((u.cur_speed as i128) * (cos_h as i128) / (SCALE as i128)) as i64;
+                    u.pos.x = (u.pos.x + sx).clamp(0, max_x);
+                    u.pos.y = (u.pos.y + sy).clamp(0, max_y);
+                    if Self::reached_waypoint(u, goal)
+                        && matches!(u.orders.front(), Some(UnitOrder::Move { .. } | UnitOrder::AttackMove { .. }))
+                    {
+                        u.orders.pop_front();
+                    }
+                }
+                MoveIntent::Engage { goal, target_vel, target_air } => {
+                    let is_bomber_run = u.motion.bomber && !target_air;
+                    let lead_ticks = if target_air { 4 } else { 2 };
+                    let tp = (
+                        (goal.0 + target_vel.0 * lead_ticks).clamp(0, max_x),
+                        (goal.1 + target_vel.1 * lead_ticks).clamp(0, max_y),
+                    );
+                    let tx = tp.0 - u.pos.x;
+                    let ty = tp.1 - u.pos.y;
+                    let d = isqrt((tx as i128) * (tx as i128) + (ty as i128) * (ty as i128));
+                    if !u.heading_init {
+                        u.heading_mrad = combat::atan2_mrad(tx, ty);
+                        u.heading_init = true;
+                    }
+                    let (cos_h, sin_h) = Self::cos_sin_mrad(u.heading_mrad);
+                    let ahead = (tx as i128) * (sin_h as i128) + (ty as i128) * (cos_h as i128);
+                    // Trigger break-off pass after dropping ordnance or overshooting target.
+                    if u.air_breakoff_ticks == 0 {
+                        let trigger =
+                            u.motion.break_off_trigger.max(if is_bomber_run { 18 * SCALE } else { 12 * SCALE });
+                        let break_dist =
+                            u.motion.break_off_dist.max(if is_bomber_run { 25 * SCALE } else { 8 * SCALE });
+                        let passed = ahead <= 0 || d <= u.cur_speed.max(3 * SCALE);
+                        let bomber_dropped =
+                            is_bomber_run && u.weapons.iter().any(|w| w.anti_surface && w.cooldown > 0);
+                        if d <= trigger && (passed || bomber_dropped) {
+                            let min_t = if is_bomber_run { 14 } else { 5 };
+                            let ticks = (break_dist / max_v.max(1)).clamp(min_t, 50) as u16;
+                            u.air_breakoff_ticks = ticks;
+                        }
+                    }
+                    // Cancel break-off early if flying straight into a map edge.
+                    let edge_margin = (25 * SCALE).min(max_x / 4).min(max_y / 4);
+                    let hitting_edge = (u.pos.x < edge_margin && sin_h < 0)
+                        || (u.pos.x > max_x - edge_margin && sin_h > 0)
+                        || (u.pos.y < edge_margin && cos_h < 0)
+                        || (u.pos.y > max_y - edge_margin && cos_h > 0);
+                    if hitting_edge {
+                        u.air_breakoff_ticks = 0;
+                    }
+                    let (delta_yaw, target_v) = if u.air_breakoff_ticks > 0 {
+                        u.air_breakoff_ticks -= 1;
+                        (0, max_v)
+                    } else {
+                        let desired = combat::atan2_mrad(tx, ty);
+                        let diff = combat::wrap_mrad(desired - u.heading_mrad);
+                        let omega = u.motion.combat_turn_mrad.max(u.motion.turn_rate_mrad).max(1);
+                        let dyaw = diff.clamp(-omega, omega);
+                        let tv = min_v + (max_v - min_v) * (3_142 - diff.abs()).max(0) / 3_142;
+                        (dyaw, tv)
+                    };
+                    u.heading_mrad = combat::wrap_mrad(u.heading_mrad + delta_yaw);
+                    Self::update_air_bank(u, delta_yaw, 800);
+                    if u.cur_speed < target_v {
+                        u.cur_speed = (u.cur_speed + accel).min(target_v);
+                    } else {
+                        u.cur_speed = (u.cur_speed - brake).max(target_v);
+                    }
+                    let (cos_n, sin_n) = Self::cos_sin_mrad(u.heading_mrad);
+                    let sx = ((u.cur_speed as i128) * (sin_n as i128) / (SCALE as i128)) as i64;
+                    let sy = ((u.cur_speed as i128) * (cos_n as i128) / (SCALE as i128)) as i64;
+                    u.pos.x = (u.pos.x + sx).clamp(0, max_x);
+                    u.pos.y = (u.pos.y + sy).clamp(0, max_y);
+                }
+            }
+            return;
+        }
+
+        // 2. Circling gunships in combat: strafe-circle around the target at weapon range.
+        if u.motion.circling_air
+            && let MoveIntent::Engage { goal, .. } = intent
+        {
+            u.air_breakoff_ticks = 0;
+            let rx = u.pos.x - goal.0;
+            let ry = u.pos.y - goal.1;
+            let d = isqrt((rx as i128) * (rx as i128) + (ry as i128) * (ry as i128));
+            if d <= u.max_range.max(12 * SCALE) {
+                let orbit_r = (u.max_range * 3 / 4).clamp(6 * SCALE, 18 * SCALE);
+                let (urx, ury) = if d > 0 {
+                    (
+                        ((rx as i128) * (SCALE as i128) / (d as i128)) as i64,
+                        ((ry as i128) * (SCALE as i128) / (d as i128)) as i64,
+                    )
+                } else {
+                    let (c, s) = Self::cos_sin_mrad(u.heading_mrad);
+                    (s, c)
+                };
+                let sign = if u.id & 1 == 0 { 1 } else { -1 };
+                let (utx, uty) = (-ury * sign, urx * sign);
+                let steer = (
+                    (goal.0
+                        + ((urx as i128 * orbit_r as i128 + utx as i128 * (orbit_r * 2 / 3) as i128) / SCALE as i128)
+                            as i64)
+                        .clamp(0, max_x),
+                    (goal.1
+                        + ((ury as i128 * orbit_r as i128 + uty as i128 * (orbit_r * 2 / 3) as i128) / SCALE as i128)
+                            as i64)
+                        .clamp(0, max_y),
+                );
+                let dx = steer.0 - u.pos.x;
+                let dy = steer.1 - u.pos.y;
+                let desired = combat::atan2_mrad(dx, dy);
+                if !u.heading_init {
+                    u.heading_mrad = desired;
+                    u.heading_init = true;
+                }
+                let omega = u.motion.turn_rate_mrad.max(1);
+                let delta_yaw = combat::wrap_mrad(desired - u.heading_mrad).clamp(-omega, omega);
+                u.heading_mrad = combat::wrap_mrad(u.heading_mrad + delta_yaw);
+                Self::update_air_bank(u, delta_yaw, 350);
+                let target_v = (max_v * 2 / 3).max(u.motion.min_speed_per_tick).min(max_v).max(1);
+                if u.cur_speed < target_v {
+                    u.cur_speed = (u.cur_speed + accel).min(target_v);
+                } else {
+                    u.cur_speed = (u.cur_speed - brake).max(target_v);
+                }
+                Self::approach(&mut u.pos, steer, u.cur_speed);
+                return;
+            }
+        }
+
+        // 3. Hover / VTOL aircraft (transports, CZAR, Novax, pod drones, gunship cruise):
+        // smooth acceleration & turn rate with exact point arrival.
+        u.air_breakoff_ticks = 0;
+        let goal = intent.goal();
+        let dx = goal.0 - u.pos.x;
+        let dy = goal.1 - u.pos.y;
+        if dx != 0 || dy != 0 {
+            let desired = combat::atan2_mrad(dx, dy);
+            if !u.heading_init {
+                u.heading_mrad = desired;
+                u.heading_init = true;
+            }
+            let omega = u.motion.turn_rate_mrad.max(1);
+            let delta_yaw = combat::wrap_mrad(desired - u.heading_mrad).clamp(-omega, omega);
+            u.heading_mrad = combat::wrap_mrad(u.heading_mrad + delta_yaw);
+            Self::update_air_bank(u, delta_yaw, 350);
+            let rem_diff = combat::wrap_mrad(desired - u.heading_mrad).abs();
+            let target_v = if rem_diff > 1_571 { (max_v / 2).max(1) } else { max_v };
+            if u.cur_speed < target_v {
+                u.cur_speed = (u.cur_speed + accel).min(target_v);
+            } else {
+                u.cur_speed = (u.cur_speed - brake).max(target_v);
+            }
+            Self::approach(&mut u.pos, goal, u.cur_speed);
+        }
+        if (u.pos.x, u.pos.y) == goal
+            && matches!(u.orders.front(), Some(UnitOrder::Move { .. } | UnitOrder::AttackMove { .. }))
+        {
+            u.orders.pop_front();
+        }
+    }
+
     /// Nearest live enemy of `army` to `p` within `radius`, filtered by air/surface weapon capability.
     fn nearest_enemy_filtered(
         &self,
@@ -5556,7 +9193,17 @@ impl Skirmish {
         can_surface: bool,
     ) -> Option<UnitId> {
         let team = self.armies.get(army as usize).map(|a| a.team).unwrap_or(army);
-        Self::nearest_enemy_in(&self.spatial, &self.spatial_snap, team, army, p, radius, can_aa, can_surface)
+        Self::nearest_enemy_in(
+            &self.spatial,
+            &self.spatial_snap,
+            team,
+            army,
+            p,
+            radius,
+            can_aa,
+            can_surface,
+            self.alliances.as_ref(),
+        )
     }
 
     /// Pure spatial-snapshot form of [`Self::nearest_enemy_filtered`] (usable from workers).
@@ -5570,36 +9217,41 @@ impl Skirmish {
         radius: i64,
         can_aa: bool,
         can_surface: bool,
+        alliances: Option<&[[u8; MAX_ARMIES]; MAX_ARMIES]>,
     ) -> Option<UnitId> {
         let lim = (radius as i128) * (radius as i128);
         let mut best_mobile: Option<(i128, UnitId)> = None;
         let mut best_struct: Option<(i128, UnitId)> = None;
         let mut best_wall: Option<(i128, UnitId)> = None;
-        spatial
-            .for_each_enemy_in_radius(p.0, p.1, radius + 6 * SCALE, team, |idx| {
-                let u = &snap[idx as usize];
-                if u.team == team || u.hidden_from(army) {
-                    return;
-                }
-                let is_air = u.domain == NavDomain::Air;
-                if (is_air && !can_aa) || (!is_air && !can_surface) {
-                    return;
-                }
-                let d = dist_sq(p, (u.x, u.y));
-                if d > lim {
-                    return;
-                }
-                let slot = if u.is_wall {
-                    &mut best_wall
-                } else if u.is_struct {
-                    &mut best_struct
-                } else {
-                    &mut best_mobile
-                };
-                if slot.is_none_or(|(bd, bid)| d < bd || (d == bd && u.id < bid)) {
-                    *slot = Some((d, u.id));
-                }
-            });
+        let mut consider = |idx: u32| {
+            let u = &snap[idx as usize];
+            if !is_enemy_with_matrix(alliances, army, team, u.army, u.team) || u.hidden_from(army) {
+                return;
+            }
+            let is_air = u.domain == NavDomain::Air;
+            if (is_air && !can_aa) || (!is_air && !can_surface) {
+                return;
+            }
+            let d = dist_sq(p, (u.x, u.y));
+            if d > lim {
+                return;
+            }
+            let slot = if u.is_wall {
+                &mut best_wall
+            } else if u.is_struct {
+                &mut best_struct
+            } else {
+                &mut best_mobile
+            };
+            if slot.is_none_or(|(bd, bid)| d < bd || (d == bd && u.id < bid)) {
+                *slot = Some((d, u.id));
+            }
+        };
+        if alliances.is_some() {
+            spatial.for_each_in_radius(p.0, p.1, radius + 6 * SCALE, consider);
+        } else {
+            spatial.for_each_enemy_in_radius(p.0, p.1, radius + 6 * SCALE, team, &mut consider);
+        }
         best_mobile.or(best_struct).or(best_wall).map(|(_, id)| id)
     }
 
@@ -5615,18 +9267,16 @@ impl Skirmish {
             .values()
             .filter(|u| u.alive && u.speed > 0 && u.carried_by.is_none() && u.max_range > 0)
             .filter(|u| {
-                u.orders
-                    .iter()
-                    .take(4)
-                    .any(|o| matches!(o, UnitOrder::AttackMove { .. } | UnitOrder::Patrol { .. }))
+                u.orders.iter().take(4).any(|o| matches!(o, UnitOrder::AttackMove { .. } | UnitOrder::Patrol { .. }))
             })
             .map(|u| {
                 let team = self.armies.get(u.army as usize).map(|a| a.team).unwrap_or(u.army);
                 (u.id, team, u.army, (u.pos.x, u.pos.y), u.max_range + ACQUIRE_BONUS, u.can_fire_aa, u.can_fire_surface)
             })
             .collect();
-        let solve = |sp: &SpatialGrid, sn: &[UnitSpatialSnap], r: &AcquireReq| {
-            Self::nearest_enemy_in(sp, sn, r.1, r.2, r.3, r.4, r.5, r.6)
+        let alliances = self.alliances;
+        let solve = move |sp: &SpatialGrid, sn: &[UnitSpatialSnap], r: &AcquireReq| {
+            Self::nearest_enemy_in(sp, sn, r.1, r.2, r.3, r.4, r.5, r.6, alliances.as_ref())
         };
         let results: Vec<Option<UnitId>> = match self.pool.as_ref() {
             Some(pool) if pool.threads() > 1 && reqs.len() >= 128 => {
@@ -5644,6 +9294,28 @@ impl Skirmish {
         self.nearest_enemy_filtered(army, p, radius, true, true)
     }
 
+    /// Phase 101b: the terrain soaks every direct shot `u` would fire at `target` (the same
+    /// muzzle → centre line the weapon fires along). Lobbed (splash) weapons, aircraft and air
+    /// targets are never blocked. An attack-moving unit keeps closing in instead of standing
+    /// in range forever firing into a cliff (amphibious units on the sea floor below an island
+    /// base held whole formations still for the rest of the game).
+    fn shot_blocked(&self, u: &Unit, target: UnitId) -> bool {
+        let Some(t) = self.unit(target) else { return false };
+        if u.domain == NavDomain::Air
+            || t.domain == NavDomain::Air
+            || u.weapons.iter().any(|w| w.anti_surface && w.splash_radius > 0)
+        {
+            return false;
+        }
+        let muzzle = (
+            u.pos.x,
+            u.pos.y,
+            self.terrain.height_at(u.pos.x, u.pos.y) + u.altitude + (u.height * 3 / 4).max(SCALE / 2),
+        );
+        let centre = (t.pos.x, t.pos.y, self.terrain.height_at(t.pos.x, t.pos.y) + t.altitude + t.height / 2);
+        self.terrain.segment_hit(muzzle, centre, LOF_CLEARANCE, SCALE, t.radius + SCALE).is_some()
+    }
+
     fn in_weapon_range(&self, u: &Unit, target: UnitId) -> bool {
         self.unit(target).is_some_and(|t| {
             if !t.targetable_by(u.army) {
@@ -5654,33 +9326,52 @@ impl Skirmish {
         })
     }
 
-    /// Determines a unit's desired movement `(goal, tolerance)` if it needs to move this tick.
+    /// Determines a unit's desired movement intent if it needs to move this tick.
     fn pop_completed_and_goal(
         &mut self,
         id: UnitId,
         pre_acquired: Option<&BTreeMap<UnitId, Option<UnitId>>>,
-    ) -> Option<((i64, i64), i64)> {
+    ) -> Option<MoveIntent> {
         for _ in 0..4 {
-            let Some(u) = self.units.get(&id) else {
-                return None;
-            };
-            if !u.alive || u.speed <= 0 || u.carried_by.is_some() || u.stunned > 0 {
+            if self.salvage_active {
+                self.salvage_auto_fold(id);
+            }
+            let u = self.units.get(&id)?;
+            if !u.alive || u.speed <= 0 || u.carried_by.is_some() || u.stunned > 0 || self.deploy_blocks_move(u) {
                 return None;
             }
-            let Some(head) = u.orders.front().cloned() else {
-                return None;
-            };
+            let head = u.orders.front().cloned()?;
             let army = u.army;
+            // Phase 126: unpowered drones outside a control field stop within 1 tick — only an
+            // explicit Move order whose destination is inside an own field is permitted (at 50 %).
+            if u.lay.field.unpowered {
+                return match head {
+                    UnitOrder::Move { x, y } if self.in_own_field(army, (x, y)) => {
+                        if Self::reached_waypoint(u, (x, y)) {
+                            self.units.get_mut(&id).unwrap().orders.pop_front();
+                            None
+                        } else if u.domain == NavDomain::Air {
+                            Some(MoveIntent::Land { goal: (x, y) })
+                        } else {
+                            Some(MoveIntent::Waypoint { goal: (x, y) })
+                        }
+                    }
+                    _ => None,
+                };
+            }
             let pos = (u.pos.x, u.pos.y);
             let can_aa = u.can_fire_aa;
             let can_surf = u.can_fire_surface;
+            let domain = u.domain;
+            let winged = u.motion.winged;
+            let circling = u.motion.circling_air;
             match head {
                 UnitOrder::Move { x, y } => {
-                    if pos == (x, y) {
+                    if Self::reached_waypoint(u, (x, y)) {
                         self.units.get_mut(&id).unwrap().orders.pop_front();
                         continue;
                     }
-                    return Some(((x, y), SCALE));
+                    return Some(MoveIntent::Waypoint { goal: (x, y) });
                 }
                 UnitOrder::AttackMove { x, y } | UnitOrder::Patrol { x, y } => {
                     let acquire = u.max_range + ACQUIRE_BONUS;
@@ -5694,13 +9385,31 @@ impl Skirmish {
                     if u.max_range > 0
                         && let Some(e) = found
                     {
-                        if self.in_weapon_range(&self.units[&id], e) && u.domain != NavDomain::Air {
+                        if self.in_weapon_range(&self.units[&id], e)
+                            && domain != NavDomain::Air
+                            && !self.shot_blocked(&self.units[&id], e)
+                        {
                             return None;
                         }
-                        let ep = self.unit(e).map(|t| (t.pos.x, t.pos.y)).unwrap();
-                        return Some((ep, 4 * SCALE));
+                        let t = self.unit(e).unwrap();
+                        // Phase 126: a field-bound drone does not chase out of its own field;
+                        // it holds (and fires once the target comes into range).
+                        if self.fields().is_some()
+                            && !self.in_own_field(army, (t.pos.x, t.pos.y))
+                            && self
+                                .catalog
+                                .get(&self.units[&id].type_id)
+                                .is_some_and(|ut| ut.ext.layer.field.needs_field)
+                        {
+                            return None;
+                        }
+                        return Some(MoveIntent::Engage {
+                            goal: (t.pos.x, t.pos.y),
+                            target_vel: t.vel,
+                            target_air: t.domain == NavDomain::Air,
+                        });
                     }
-                    if pos == (x, y) {
+                    if Self::reached_waypoint(&self.units[&id], (x, y)) {
                         if matches!(head, UnitOrder::Patrol { .. }) {
                             // Reverse patrol toward second queued patrol or start position
                             let u_mut = self.units.get_mut(&id).unwrap();
@@ -5718,68 +9427,112 @@ impl Skirmish {
                         self.units.get_mut(&id).unwrap().orders.pop_front();
                         continue;
                     }
-                    return Some(((x, y), SCALE));
+                    return Some(MoveIntent::Waypoint { goal: (x, y) });
                 }
                 UnitOrder::Attack(t) | UnitOrder::Overcharge(t) => {
-                    let Some(tp) = self.unit(t).filter(|x| x.targetable_by(army)).map(|t| (t.pos.x, t.pos.y)) else {
+                    let Some((tp, tvel, tair, trad)) = self
+                        .unit(t)
+                        .filter(|x| x.targetable_by(army))
+                        .map(|t| ((t.pos.x, t.pos.y), t.vel, t.domain == NavDomain::Air, t.radius))
+                    else {
                         self.units.get_mut(&id).unwrap().orders.pop_front();
                         continue;
                     };
                     let in_r = if matches!(head, UnitOrder::Overcharge(_)) {
-                        let reach = (OVERCHARGE_RANGE + self.unit(t).unwrap().radius) as i128;
+                        let reach = (overcharge_range(&self.units[&id]) + trad) as i128;
                         dist_sq(pos, tp) <= reach * reach
                     } else {
                         self.in_weapon_range(&self.units[&id], t)
                     };
-                    if in_r && self.units[&id].domain != NavDomain::Air {
+                    if in_r && domain != NavDomain::Air {
                         return None;
                     }
-                    return Some((tp, 4 * SCALE));
+                    return Some(MoveIntent::Engage { goal: tp, target_vel: tvel, target_air: tair });
                 }
                 UnitOrder::Build { unit_type, x, y } => {
                     let target_r = self.catalog.get(&unit_type).map(|t| t.radius).unwrap_or(0);
-                    let range = self
-                        .catalog
-                        .get(&u.type_id)
-                        .map(|t| t.build_range)
-                        .unwrap_or(0);
+                    let range = self.catalog.get(&u.type_id).map(|t| t.build_range).unwrap_or(0);
                     let reach = (range + target_r + u.radius) as i128;
                     if dist_sq(pos, (x, y)) <= reach * reach {
                         return None;
                     }
-                    return Some(((x, y), SCALE));
+                    return Some(if domain == NavDomain::Air {
+                        MoveIntent::Land { goal: (x, y) }
+                    } else {
+                        MoveIntent::Waypoint { goal: (x, y) }
+                    });
                 }
                 UnitOrder::Reclaim { x, y } => {
-                    let range = self
-                        .catalog
-                        .get(&u.type_id)
-                        .map(|t| t.build_range)
-                        .unwrap_or(0);
+                    let range = self.catalog.get(&u.type_id).map(|t| t.build_range).unwrap_or(0);
                     let reach = range + 4 * SCALE;
                     let target = self.reclaim_target((x, y)).map(|(_, _, p)| p).unwrap_or((x, y));
                     if dist_sq(pos, target) <= (reach as i128) * (reach as i128) {
                         return None;
                     }
-                    return Some((target, 2 * SCALE));
+                    return Some(if domain == NavDomain::Air {
+                        MoveIntent::Land { goal: target }
+                    } else {
+                        MoveIntent::Waypoint { goal: target }
+                    });
                 }
                 UnitOrder::Repair(tid) | UnitOrder::Assist(tid) => {
                     let Some(t) = self.unit(tid) else {
                         self.units.get_mut(&id).unwrap().orders.pop_front();
                         continue;
                     };
-                    let range = self
-                        .catalog
-                        .get(&u.type_id)
-                        .map(|ut| ut.build_range)
-                        .unwrap_or(0);
+                    let range = self.catalog.get(&u.type_id).map(|ut| ut.build_range).unwrap_or(0);
                     let reach = (range + t.radius + u.radius) as i128;
                     let tp = (t.pos.x, t.pos.y);
                     if dist_sq(pos, tp) <= reach * reach {
                         return None;
                     }
-                    return Some((tp, 3 * SCALE));
+                    return Some(if domain == NavDomain::Air {
+                        MoveIntent::Land { goal: tp }
+                    } else {
+                        MoveIntent::Waypoint { goal: tp }
+                    });
                 }
-                UnitOrder::Upgrade(_) | UnitOrder::LaunchMissile { .. } | UnitOrder::Enhance(_) => return None,
+                UnitOrder::Upgrade(_)
+                | UnitOrder::LaunchMissile { .. }
+                | UnitOrder::Enhance(_)
+                | UnitOrder::Teleport { .. } => return None,
+                UnitOrder::SwapHardpoint { .. } => {
+                    let Some((_, sp, sreach)) = self.nearest_service_point(army, pos) else {
+                        self.units.get_mut(&id).unwrap().orders.pop_front();
+                        continue;
+                    };
+                    let reach = (sreach + u.radius) as i128;
+                    if dist_sq(pos, sp) <= reach * reach {
+                        return None;
+                    }
+                    return Some(if domain == NavDomain::Air {
+                        MoveIntent::Land { goal: sp }
+                    } else {
+                        MoveIntent::Waypoint { goal: sp }
+                    });
+                }
+                UnitOrder::DeliverHold { target } => {
+                    let cap = self.unit_hold_cap(u);
+                    if u.salv.hold <= 0 || (cap > 0 && u.salv.hold * 2 < cap) {
+                        self.units.get_mut(&id).unwrap().orders.pop_front();
+                        continue;
+                    }
+                    let drop = self
+                        .unit(target)
+                        .filter(|t| t.alive && t.army == army && t.carried_by.is_none())
+                        .map(|t| (t.id, (t.pos.x, t.pos.y)))
+                        .or_else(|| self.nearest_drop_off(army, pos, true));
+                    let Some((_, dp)) = drop else {
+                        self.units.get_mut(&id).unwrap().orders.pop_front();
+                        continue;
+                    };
+                    let deliv_r = self.salvage_rule(army).map(|r| r.delivery_radius).unwrap_or(15 * SCALE);
+                    let reach = (deliv_r - 2 * SCALE).max(2 * SCALE) as i128;
+                    if dist_sq(pos, dp) <= reach * reach {
+                        return None;
+                    }
+                    return Some(MoveIntent::Waypoint { goal: dp });
+                }
                 UnitOrder::Board(tid) => {
                     if !self.can_board(id, tid) {
                         self.units.get_mut(&id).unwrap().orders.pop_front();
@@ -5791,27 +9544,27 @@ impl Skirmish {
                     if dist_sq(pos, tp) <= reach * reach {
                         return None;
                     }
-                    return Some((tp, 2 * SCALE));
+                    return Some(MoveIntent::Waypoint { goal: tp });
                 }
                 UnitOrder::Unload { x, y } => {
                     if pos == (x, y) {
                         return None;
                     }
-                    return Some(((x, y), SCALE));
+                    return Some(MoveIntent::Land { goal: (x, y) });
                 }
                 UnitOrder::Ferry { from, to } => {
                     let goal = if u.cargo.is_empty() { from } else { to };
                     if pos == goal {
                         return None;
                     }
-                    return Some((goal, SCALE));
+                    return Some(MoveIntent::Land { goal });
                 }
                 UnitOrder::AttackGround { x, y } => {
                     let reach = (u.max_range - SCALE).max(SCALE) as i128;
-                    if dist_sq(pos, (x, y)) <= reach * reach {
+                    if dist_sq(pos, (x, y)) <= reach * reach && !winged && !circling {
                         return None;
                     }
-                    return Some(((x, y), SCALE));
+                    return Some(MoveIntent::Engage { goal: (x, y), target_vel: (0, 0), target_air: false });
                 }
                 UnitOrder::Guard(gid) => {
                     let Some(g) = self.unit(gid).filter(|g| g.alive && self.are_allies(army, g.army)) else {
@@ -5821,20 +9574,29 @@ impl Skirmish {
                     let gp = (g.pos.x, g.pos.y);
                     // Engage threats near the guarded unit (unless holding fire), else follow.
                     if u.max_range > 0 && u.fire_state == FireState::FireAtWill {
-                        let threat = self.nearest_enemy_filtered(army, gp, u.max_range + ACQUIRE_BONUS, can_aa, can_surf);
+                        let threat =
+                            self.nearest_enemy_filtered(army, gp, u.max_range + ACQUIRE_BONUS, can_aa, can_surf);
                         if let Some(e) = threat {
-                            if self.in_weapon_range(&self.units[&id], e) && u.domain != NavDomain::Air {
+                            if self.in_weapon_range(&self.units[&id], e) && domain != NavDomain::Air {
                                 return None;
                             }
-                            let ep = self.unit(e).map(|t| (t.pos.x, t.pos.y)).unwrap();
-                            return Some((ep, SCALE));
+                            let t = self.unit(e).unwrap();
+                            return Some(MoveIntent::Engage {
+                                goal: (t.pos.x, t.pos.y),
+                                target_vel: t.vel,
+                                target_air: t.domain == NavDomain::Air,
+                            });
                         }
                     }
-                    let near = (g.radius + u.radius + 5 * SCALE) as i128;
+                    let near = if winged {
+                        (g.radius + u.radius + 18 * SCALE) as i128
+                    } else {
+                        (g.radius + u.radius + 5 * SCALE) as i128
+                    };
                     if dist_sq(pos, gp) <= near * near {
                         return None;
                     }
-                    return Some((gp, 3 * SCALE));
+                    return Some(MoveIntent::Waypoint { goal: gp });
                 }
                 UnitOrder::Dock(sid) => {
                     if !self.is_staging_of(sid, army) {
@@ -5843,10 +9605,37 @@ impl Skirmish {
                     }
                     let s = &self.units[&sid];
                     let sp = (s.pos.x, s.pos.y);
-                    if pos == sp {
+                    let reach = (s.radius + 3 * SCALE) as i128;
+                    let slots =
+                        self.catalog.get(&s.type_id).and_then(|t| t.ext.staging).map_or(0, |st| st.slots as usize);
+                    if pos == sp || (dist_sq(pos, sp) <= reach * reach && self.docked_at(sid).len() < slots) {
                         return None;
                     }
-                    return Some((sp, SCALE));
+                    return Some(MoveIntent::Land { goal: sp });
+                }
+                UnitOrder::GateTransit { from_gate, to_gate } => {
+                    let ok = from_gate != to_gate
+                        && self.unit(from_gate).is_some_and(|g| {
+                            g.army == army && self.catalog.get(&g.type_id).is_some_and(|t| t.ext.layer.field.phase_gate)
+                        })
+                        && self.unit(to_gate).is_some_and(|g| {
+                            g.army == army && self.catalog.get(&g.type_id).is_some_and(|t| t.ext.layer.field.phase_gate)
+                        });
+                    if !ok {
+                        self.units.get_mut(&id).unwrap().orders.pop_front();
+                        continue;
+                    }
+                    let g = &self.units[&from_gate];
+                    let gp = (g.pos.x, g.pos.y);
+                    let reach = (g.radius + u.radius + 4 * SCALE) as i128;
+                    if dist_sq(pos, gp) <= reach * reach {
+                        return None;
+                    }
+                    return Some(if domain == NavDomain::Air {
+                        MoveIntent::Land { goal: gp }
+                    } else {
+                        MoveIntent::Waypoint { goal: gp }
+                    });
                 }
             }
         }
@@ -5857,7 +9646,10 @@ impl Skirmish {
     /// one such as the Fatboy, Atlantis or CZAR) owned by `army`.
     fn is_staging_of(&self, sid: UnitId, army: ArmyId) -> bool {
         self.unit(sid).is_some_and(|s| {
-            s.alive && s.army == army && s.carried_by.is_none() && self.catalog.get(&s.type_id).is_some_and(|t| t.ext.staging.is_some())
+            s.alive
+                && s.army == army
+                && s.carried_by.is_none()
+                && self.catalog.get(&s.type_id).is_some_and(|t| t.ext.staging.is_some())
         })
     }
 
@@ -5875,7 +9667,11 @@ impl Skirmish {
     fn docked_at(&self, sid: UnitId) -> Vec<UnitId> {
         self.units
             .values()
-            .filter(|u| u.alive && u.carried_by == Some(sid) && matches!(u.orders.front(), Some(UnitOrder::Dock(s)) if *s == sid))
+            .filter(|u| {
+                u.alive
+                    && u.carried_by == Some(sid)
+                    && matches!(u.orders.front(), Some(UnitOrder::Dock(s)) if *s == sid)
+            })
             .map(|u| u.id)
             .collect()
     }
@@ -5913,11 +9709,17 @@ impl Skirmish {
                 None => continue,
             };
             let u = self.units.get_mut(&id).unwrap();
-            if fuel_ticks == 0 || !u.alive || u.carried_by.is_some() || u.domain != NavDomain::Air || u.drone_of.is_some() {
+            if fuel_ticks == 0
+                || !u.alive
+                || u.carried_by.is_some()
+                || u.domain != NavDomain::Air
+                || u.drone_of.is_some()
+            {
                 continue;
             }
             u.fuel = u.fuel.saturating_sub(1);
             u.speed = if u.fuel == 0 { base_speed / 2 } else { base_speed };
+            u.cur_speed = u.cur_speed.min(u.speed);
         }
         // 3. Auto-refuel.
         if self.tick.is_multiple_of(TICK_HZ) {
@@ -5925,7 +9727,12 @@ impl Skirmish {
                 .units
                 .values()
                 .filter(|s| s.alive && s.carried_by.is_none())
-                .filter_map(|s| self.catalog.get(&s.type_id).and_then(|t| t.ext.staging).map(|sp| (s.id, s.army, (s.pos.x, s.pos.y), sp)))
+                .filter_map(|s| {
+                    self.catalog
+                        .get(&s.type_id)
+                        .and_then(|t| t.ext.staging)
+                        .map(|sp| (s.id, s.army, (s.pos.x, s.pos.y), sp))
+                })
                 .collect();
             if !platforms.is_empty() {
                 let mut load: BTreeMap<UnitId, u32> = BTreeMap::new();
@@ -5937,7 +9744,10 @@ impl Skirmish {
                 for &id in &ids {
                     let Some(u) = self.units.get(&id).filter(|u| u.domain == NavDomain::Air) else { continue };
                     let fuel_ticks = self.catalog.get(&u.type_id).map_or(0, |t| t.ext.fuel_ticks);
-                    if !u.alive || !u.auto_refuel || fuel_ticks == 0 || u.carried_by.is_some()
+                    if !u.alive
+                        || !u.auto_refuel
+                        || fuel_ticks == 0
+                        || u.carried_by.is_some()
                         || matches!(u.orders.front(), Some(UnitOrder::Dock(_)))
                         || u.fuel as u64 * 5 > fuel_ticks as u64
                     {
@@ -5970,17 +9780,16 @@ impl Skirmish {
             if !u.alive {
                 continue;
             }
-            let Some((spos, sradius, spec)) = self
-                .units
-                .get(&sid)
-                .and_then(|s| self.catalog.get(&s.type_id).and_then(|t| t.ext.staging).map(|sp| ((s.pos.x, s.pos.y), s.radius, sp)))
-            else {
+            let Some((spos, sradius, spec)) = self.units.get(&sid).and_then(|s| {
+                self.catalog.get(&s.type_id).and_then(|t| t.ext.staging).map(|sp| ((s.pos.x, s.pos.y), s.radius, sp))
+            }) else {
                 continue;
             };
             let (army, docked) = (u.army, u.carried_by == Some(sid));
             if !docked {
                 let reach = (sradius + 3 * SCALE) as i128;
-                if dist_sq((u.pos.x, u.pos.y), spos) > reach * reach || self.docked_at(sid).len() >= spec.slots as usize {
+                if dist_sq((u.pos.x, u.pos.y), spos) > reach * reach || self.docked_at(sid).len() >= spec.slots as usize
+                {
                     continue;
                 }
                 let u = self.units.get_mut(&id).unwrap();
@@ -5989,6 +9798,9 @@ impl Skirmish {
                 u.path.clear();
                 u.path_goal = None;
                 u.moving = false;
+                u.cur_speed = 0;
+                u.bank_mrad = 0;
+                u.air_breakoff_ticks = 0;
                 continue;
             }
             self.units.get_mut(&id).unwrap().pos = Vec2 { x: spos.0, y: spos.1 };
@@ -6022,182 +9834,378 @@ impl Skirmish {
         }
     }
 
+    /// Phase 98: advances every formation one tick and returns the formation followers'
+    /// per-tick targets `(id → (target, speed cap))` (see [`crate::formation`]). Members that
+    /// left (new order, order finished, died, boarded) are dropped; empty formations dissolve.
+    fn step_formations(&mut self, intents: &[(UnitId, NavDomain, MoveIntent)]) -> BTreeMap<UnitId, ((i64, i64), i64)> {
+        let _p = crate::profiler::scope("move.formations");
+        let mut out = BTreeMap::new();
+        if self.formations.is_empty() {
+            return out;
+        }
+        let intent_of = |id: UnitId| -> Option<MoveIntent> {
+            intents.binary_search_by_key(&id, |g| g.0).ok().map(|i| intents[i].2)
+        };
+        let fids: Vec<u32> = self.formations.keys().copied().collect();
+        for fid in fids {
+            let mut f = self.formations.remove(&fid).unwrap();
+            let mut dropped = Vec::new();
+            f.members.retain(|m| {
+                let ok = self.units.get(&m.id).is_some_and(|u| {
+                    u.alive
+                        && u.formation == fid
+                        && u.carried_by.is_none()
+                        && matches!(u.orders.front(),
+                            Some(UnitOrder::Move { x, y } | UnitOrder::AttackMove { x, y }) if (*x, *y) == m.slot)
+                });
+                if !ok {
+                    dropped.push(m.id);
+                }
+                ok
+            });
+            for id in dropped {
+                if let Some(u) = self.units.get_mut(&id)
+                    && u.formation == fid
+                {
+                    u.formation = 0;
+                }
+            }
+            if f.members.is_empty() {
+                self.group_fields.retain(|(gid, _), _| *gid != fid);
+                continue;
+            }
+            let mut engaged = 0usize;
+            let mut following = Vec::with_capacity(f.members.len());
+            for (i, m) in f.members.iter().enumerate() {
+                match intent_of(m.id) {
+                    Some(MoveIntent::Waypoint { goal }) if goal == m.slot => following.push(i),
+                    _ => engaged += 1,
+                }
+            }
+            if f.path_dirty {
+                let hier = self.hierarchy(f.layer);
+                let grid = self.layer_grid(f.layer);
+                let res = hpath::find_path(
+                    grid,
+                    &hier,
+                    &PathRequest { id: fid as u64, start: f.anchor, goal: f.anchor_goal },
+                );
+                self.paths_solved += 1;
+                f.path = if res.found { res.waypoints.into_iter().collect() } else { VecDeque::new() };
+                f.path_dirty = false;
+                f.done = false;
+            }
+            if !f.done && engaged * 3 < f.members.len() {
+                f.advance_anchor(f.speed);
+            }
+            let grid = Arc::clone(self.layer_grid(f.layer));
+            let (max_x, max_y) = self.size;
+            // Once the anchor has arrived, members finish to their slots on their own
+            // (hierarchical A*, snapped if the slot was built over meanwhile).
+            let following = if f.done { Vec::new() } else { following };
+            for i in following {
+                let m = &f.members[i];
+                let u = &self.units[&m.id];
+                let pos = (u.pos.x, u.pos.y);
+                let (t, ahead) = f.member_target(m, pos, &grid);
+                let t = (t.0.clamp(0, max_x), t.1.clamp(0, max_y));
+                let d = isqrt(dist_sq(pos, t));
+                let cap = u.speed.min(f.speed + d / 10);
+                out.insert(m.id, (if ahead { pos } else { t }, cap));
+            }
+            self.formations.insert(fid, f);
+        }
+        out
+    }
+
+    /// Phase 98: next waypoint for a formation member that has no straight line to its slot
+    /// target: the group's hierarchical flow field towards the formation's goal — integrated
+    /// only over the coarse corridor of regions between the members and the goal — shared by
+    /// every member on that layer and cached for the formation's lifetime.
+    fn formation_detour(&mut self, fid: u32, layer: NavLayer, pos: (i64, i64)) -> Option<(i64, i64)> {
+        let key = (fid, layer);
+        if !self.group_fields.contains_key(&key) {
+            let f = self.formations.get(&fid)?;
+            let goal = f.anchor_goal;
+            let members: Vec<(i64, i64)> = f
+                .members
+                .iter()
+                .filter_map(|m| self.units.get(&m.id))
+                .filter(|u| Self::unit_layer(u) == Some(layer))
+                .map(|u| (u.pos.x, u.pos.y))
+                .collect();
+            let hier = self.hierarchy(layer);
+            let grid = Arc::clone(self.layer_grid(layer));
+            let gcell = hier.nearest_open(grid.world_to_cell(goal.0, goal.1), 2 * hpath::CLUSTER)?;
+            let region = hier.region_at(gcell)?;
+            let coarse = hpath::RegionField::compute(&hier, region);
+            let bound = members
+                .iter()
+                .filter_map(|p| hier.region_at(grid.world_to_cell(p.0, p.1)))
+                .map(|r| coarse.cost[r as usize])
+                .filter(|&c| c != u32::MAX)
+                .max()
+                .unwrap_or(0)
+                .saturating_add(20 * hpath::CLUSTER);
+            let mask = coarse.corridor_mask(&hier, bound);
+            let field = flowfield::FlowField::compute_masked(&grid, gcell, Some(&mask));
+            self.group_fields.insert(key, Arc::new(field));
+        }
+        let ff = &self.group_fields[&key];
+        let (cx, cz) = ff.world_to_cell(pos.0, pos.1);
+        if ff.cost[(cz * ff.width + cx) as usize] == u32::MAX {
+            return None;
+        }
+        Some(ff.next_waypoint(pos, ff.cell_to_world(ff.goal_cell.0, ff.goal_cell.1)))
+    }
+
     fn step_movement(&mut self) {
         let ids: Vec<UnitId> = self.units.keys().copied().collect();
         for u in self.units.values_mut() {
             u.moving = false;
         }
 
-        // Pass 1: Collect movement targets grouped by (domain, goal_cell) + small-group A* requests.
-        let mut active_goals: Vec<(UnitId, NavDomain, (i64, i64))> = Vec::with_capacity(ids.len());
-        let mut group_counts: BTreeMap<(NavDomain, u32, u32), usize> = BTreeMap::new();
-
+        // Pass 1: movement intents (ascending id).
+        let mut active_goals: Vec<(UnitId, NavDomain, MoveIntent)> = Vec::with_capacity(ids.len());
         let pre_acquired = self.prefetch_attack_move_targets();
         let _pg = crate::profiler::scope("move.goals");
-        for id in ids {
-            let Some((mut goal, _tol)) = self.pop_completed_and_goal(id, Some(&pre_acquired)) else {
+        for &id in &ids {
+            let Some(mut intent) = self.pop_completed_and_goal(id, Some(&pre_acquired)) else {
                 continue;
             };
             let domain = self.units[&id].domain;
             // Phase 28: a goal inside a wall (e.g. attacking a wall section) is reached from
             // the nearest open cell instead of walking straight through the wall line.
-            if domain != NavDomain::Air && self.is_wall_cell(goal) {
-                goal = self.walkable_near(id, goal);
-            }
             if domain != NavDomain::Air {
-                let gcell = self.domain_grid(domain).world_to_cell(goal.0, goal.1);
-                *group_counts.entry((domain, gcell.0, gcell.1)).or_insert(0) += 1;
+                let g = intent.goal();
+                if self.is_wall_cell(g) {
+                    intent.set_goal(self.walkable_near(id, g));
+                }
             }
-            active_goals.push((id, domain, goal));
+            active_goals.push((id, domain, intent));
         }
-
-        // Pass 2: Flow-field routing for large groups (>= 6 units sharing goal cell),
-        // parallel WorkerPool A* per domain for small groups (< 6), direct flight for Air.
         drop(_pg);
+
+        // Phase 98: formations move their anchors and hand out this tick's member targets.
+        let follow = self.step_formations(&active_goals);
+
+        // Pass 2: routing. Formation followers: straight to the moving slot when the grid
+        // line is clear, else the group's corridor flow field. Others: flow field for large
+        // groups (>= 6 units sharing a goal cell), hierarchical A* (batched per layer on the
+        // worker pool) for the rest, direct flight for aircraft.
         let _pf = crate::profiler::scope("move.route");
-        let mut astar_by_domain: [Vec<(UnitId, PathRequest, (i64, i64))>; 3] =
-            [Vec::new(), Vec::new(), Vec::new()];
+        let mut group_counts: BTreeMap<(NavLayer, u32, u32), usize> = BTreeMap::new();
+        for &(id, domain, intent) in &active_goals {
+            if domain == NavDomain::Air || follow.contains_key(&id) {
+                continue;
+            }
+            let Some(layer) = Self::unit_layer(&self.units[&id]) else { continue };
+            let g = intent.goal();
+            let gcell = self.layer_grid(layer).world_to_cell(g.0, g.1);
+            *group_counts.entry((layer, gcell.0, gcell.1)).or_insert(0) += 1;
+        }
+        let mut astar_by_layer: [Vec<AstarJob>; 4] = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
         let cur_tick = self.tick;
 
-        // Flow fields depend only on (domain grid, goal cell): compute this tick's missing
+        // Flow fields depend only on (layer grid, goal cell): compute this tick's missing
         // ones up front (in parallel when a pool is attached); the loop below then only hits.
         let wanted: Vec<flowfield::FlowRequest> = group_counts
             .iter()
             .filter(|&(_, &n)| n >= 6)
-            .map(|(&(domain, gx, gy), _)| {
-                let g = match domain {
-                    NavDomain::Land => Arc::clone(&self.grid),
-                    NavDomain::Naval => Arc::clone(&self.naval_grid),
-                    NavDomain::Amphibious | NavDomain::Air => Arc::clone(&self.amphib_grid),
-                };
-                (domain, g, (gx, gy))
-            })
+            .map(|(&(layer, gx, gy), _)| (layer, Arc::clone(self.layer_grid(layer)), (gx, gy)))
             .collect();
         if !wanted.is_empty() {
             self.flow_cache.prefetch(&wanted, cur_tick, self.pool.as_deref());
         }
 
-        for &(id, domain, goal) in &active_goals {
+        for &(id, domain, intent) in &active_goals {
             if domain == NavDomain::Air {
                 continue;
             }
-            let dgrid = self.domain_grid(domain);
-            let gcell = dgrid.world_to_cell(goal.0, goal.1);
-            let count = group_counts.get(&(domain, gcell.0, gcell.1)).copied().unwrap_or(0);
+            let Some(layer) = Self::unit_layer(&self.units[&id]) else { continue };
+            let pos = (self.units[&id].pos.x, self.units[&id].pos.y);
+            if let Some(&(target, _)) = follow.get(&id) {
+                let fid = self.units[&id].formation;
+                let mut path = VecDeque::with_capacity(2);
+                let g = Arc::clone(self.layer_grid(layer));
+                let cell = g.world_to_cell(pos.0, pos.1);
+                if g.is_blocked(cell.0, cell.1) {
+                    // Pushed or spawned onto a blocked cell: back to the nearest open one.
+                    if let Some(c) = self.hierarchy(layer).nearest_open(cell, 4) {
+                        path.push_back(g.cell_to_world(c.0, c.1));
+                    }
+                } else if !formation::line_clear(&g, pos, target)
+                    && let Some(wp) = self.formation_detour(fid, layer, pos)
+                {
+                    path.push_back(wp);
+                }
+                path.push_back(target);
+                let u = self.units.get_mut(&id).unwrap();
+                u.path = path;
+                u.path_goal = None;
+                u.path_snap = None;
+                continue;
+            }
+            let goal = intent.goal();
+            let grid = Arc::clone(self.layer_grid(layer));
+            let gcell = grid.world_to_cell(goal.0, goal.1);
+            let count = group_counts.get(&(layer, gcell.0, gcell.1)).copied().unwrap_or(0);
             if count >= 6 {
-                let grid_clone = match domain {
-                    NavDomain::Land => Arc::clone(&self.grid),
-                    NavDomain::Naval => Arc::clone(&self.naval_grid),
-                    NavDomain::Amphibious | NavDomain::Air => Arc::clone(&self.amphib_grid),
-                };
-                let ff = self.flow_cache.get_or_compute(domain, &grid_clone, goal, cur_tick);
-                let pos = (self.units[&id].pos.x, self.units[&id].pos.y);
-                let wp = ff.next_waypoint(pos, goal);
-                if let Some(u) = self.units.get_mut(&id) {
+                let ff = self.flow_cache.get_or_compute(layer, &grid, goal, cur_tick);
+                let (cx, cz) = ff.world_to_cell(pos.0, pos.1);
+                // Off the field (blocked cell, other island): fall back to hierarchical A*.
+                if ff.cost[(cz * ff.width + cx) as usize] != u32::MAX {
+                    let wp = ff.next_waypoint(pos, goal);
+                    let u = self.units.get_mut(&id).unwrap();
                     u.path.clear();
                     u.path.push_back(wp);
                     if wp != goal {
                         u.path.push_back(goal);
                     }
-                    u.path_goal = Some(goal);
+                    // Not an A* plan: when the group thins out below the flow-field size the
+                    // unit must re-plan instead of keeping this one-step path.
+                    u.path_goal = None;
+                    u.path_snap = None;
+                    continue;
                 }
-            } else {
-                let u = &self.units[&id];
-                let stale = u.path_goal.is_none_or(|g| dist_sq(g, goal) > (4 * SCALE as i128) * (4 * SCALE as i128));
-                if stale {
-                    let dom_idx = match domain {
-                        NavDomain::Land => 0,
-                        NavDomain::Naval => 1,
-                        NavDomain::Amphibious | NavDomain::Air => 2,
-                    };
-                    astar_by_domain[dom_idx].push((
-                        id,
-                        PathRequest {
-                            id: id as u64,
-                            start: (u.pos.x, u.pos.y),
-                            goal,
-                        },
-                        goal,
-                    ));
-                }
+            }
+            let u = &self.units[&id];
+            let stale = u.path_goal.is_none_or(|g| dist_sq(g, goal) > (4 * SCALE as i128) * (4 * SCALE as i128));
+            if stale {
+                astar_by_layer[layer.index()].push((id, PathRequest { id: id as u64, start: pos, goal }, goal));
             }
         }
 
-        for (dom_idx, batch) in astar_by_domain.into_iter().enumerate() {
+        for (li, batch) in astar_by_layer.into_iter().enumerate() {
             if batch.is_empty() {
                 continue;
             }
-            let dgrid = match dom_idx {
-                0 => &self.grid,
-                1 => &self.naval_grid,
-                _ => &self.amphib_grid,
-            };
+            let layer = NavLayer::ALL[li];
+            let hier = self.hierarchy(layer);
+            let dgrid = Arc::clone(self.layer_grid(layer));
             let reqs: Vec<PathRequest> = batch.iter().map(|(_, r, _)| r.clone()).collect();
             let results = if reqs.len() >= 4
                 && let Some(ref pool) = self.pool
                 && pool.threads() > 1
             {
-                pathfinding::solve_paths_batch_pool(dgrid, Arc::new(reqs), pool)
+                let (g, h) = (Arc::clone(&dgrid), Arc::clone(&hier));
+                pool.par_map_ordered_arc(
+                    Arc::new(reqs),
+                    Arc::new(move |_: usize, r: &PathRequest| hpath::find_path(&g, &h, r)),
+                )
             } else {
-                reqs.iter()
-                    .map(|req| pathfinding::find_path(dgrid, req))
-                    .collect()
+                reqs.iter().map(|req| hpath::find_path(&dgrid, &hier, req)).collect()
             };
             self.paths_solved += results.len() as u64;
             for ((uid, _, goal), res) in batch.into_iter().zip(results) {
-                let mut path: VecDeque<(i64, i64)> = if res.found {
-                    res.waypoints.into_iter().collect()
+                let (path, snap) = if res.found {
+                    let last = res.waypoints.last().copied().unwrap_or(goal);
+                    (res.waypoints.into_iter().collect(), (last != goal).then_some(last))
                 } else {
-                    VecDeque::new()
+                    (VecDeque::from([goal]), None)
                 };
-                path.pop_back();
-                path.push_back(goal);
                 if let Some(u) = self.units.get_mut(&uid) {
                     u.path = path;
                     u.path_goal = Some(goal);
+                    u.path_snap = snap;
                 }
             }
         }
 
-        // Pass 3: Advance every moving unit cleanly along its path in ascending UnitId order.
+        // Pass 3: Advance every moving unit cleanly along its path in ascending UnitId order;
+        // brake non-moving units and keep idle winged aircraft circling instead of hovering.
         drop(_pf);
         let _pa = crate::profiler::scope("move.advance");
-        for (id, domain, goal) in active_goals {
-            if domain == NavDomain::Air {
-                let u = self.units.get_mut(&id).unwrap();
-                u.moving = true;
-                Self::approach(&mut u.pos, goal, u.speed);
-                if (u.pos.x, u.pos.y) == goal
-                    && matches!(
-                        u.orders.front(),
-                        Some(UnitOrder::Move { .. } | UnitOrder::AttackMove { .. })
-                    )
+        let (max_x, max_y) = self.size;
+        let edge_margin = (35 * SCALE).min(max_x / 4).min(max_y / 4);
+        let mut active_idx = 0usize;
+        for id in ids {
+            if active_idx < active_goals.len() && active_goals[active_idx].0 == id {
+                let (_, domain, intent) = active_goals[active_idx];
+                active_idx += 1;
+                if domain == NavDomain::Air {
+                    self.advance_air(id, intent);
+                    continue;
+                }
+                let (goal, cap, may_finish) = match follow.get(&id) {
+                    // A follower finishes its order only on its exact slot.
+                    Some(&(t, cap)) => (t, cap, t == intent.goal()),
+                    None => {
+                        let u = &self.units[&id];
+                        let snapped = u.path_snap.filter(|_| u.path_goal == Some(intent.goal()));
+                        (snapped.unwrap_or(intent.goal()), u.speed, true)
+                    }
+                };
+                let arrived = self.advance_along_path(id, goal, cap) || (may_finish && self.goal_taken(id, goal));
+                if arrived
+                    && may_finish
+                    && let Some(u) = self.units.get_mut(&id)
+                    && matches!(u.orders.front(), Some(UnitOrder::Move { .. } | UnitOrder::AttackMove { .. }))
                 {
                     u.orders.pop_front();
+                    u.path_snap = None;
                 }
                 continue;
             }
-            if self.advance_along_path(id, goal)
-                && let Some(u) = self.units.get_mut(&id)
-                && matches!(
-                    u.orders.front(),
-                    Some(UnitOrder::Move { .. } | UnitOrder::AttackMove { .. })
-                )
-            {
-                u.orders.pop_front();
+            let Some(u) = self.units.get_mut(&id) else {
+                continue;
+            };
+            if !u.alive || u.carried_by.is_some() || u.stunned > 0 || u.speed <= 0 || u.lay.field.unpowered {
+                u.cur_speed = 0;
+                u.bank_mrad = 0;
+                u.air_breakoff_ticks = 0;
+                continue;
+            }
+            if u.domain == NavDomain::Air && u.motion.winged {
+                // Idle fixed-wing aircraft hold a gentle banking orbit instead of hovering.
+                let max_v = u.speed;
+                let min_v = u.motion.min_speed_per_tick.min(max_v);
+                let target_v = min_v.max(max_v / 2).min(max_v).max(1);
+                let accel = u.motion.accel_per_tick.max(1);
+                let brake = u.motion.brake_per_tick.max(1);
+                if u.cur_speed < target_v {
+                    u.cur_speed = (u.cur_speed + accel).min(target_v);
+                } else {
+                    u.cur_speed = (u.cur_speed - brake).max(target_v);
+                }
+                if !u.heading_init {
+                    u.heading_mrad = ((u.id as i64 * 1_103).rem_euclid(combat::TWO_PI_MRAD)) - combat::TWO_PI_MRAD / 2;
+                    u.heading_init = true;
+                }
+                let omega = u.motion.turn_rate_mrad.max(1);
+                let delta_yaw = if u.pos.x < edge_margin
+                    || u.pos.x > max_x - edge_margin
+                    || u.pos.y < edge_margin
+                    || u.pos.y > max_y - edge_margin
+                {
+                    let desired = combat::atan2_mrad(max_x / 2 - u.pos.x, max_y / 2 - u.pos.y);
+                    combat::wrap_mrad(desired - u.heading_mrad).clamp(-omega, omega)
+                } else {
+                    let sign = if u.id & 1 == 0 { 1 } else { -1 };
+                    sign * (omega / 2).max(1)
+                };
+                u.heading_mrad = combat::wrap_mrad(u.heading_mrad + delta_yaw);
+                Self::update_air_bank(u, delta_yaw, 800);
+                let (cos_h, sin_h) = Self::cos_sin_mrad(u.heading_mrad);
+                let sx = ((u.cur_speed as i128) * (sin_h as i128) / (SCALE as i128)) as i64;
+                let sy = ((u.cur_speed as i128) * (cos_h as i128) / (SCALE as i128)) as i64;
+                u.pos.x = (u.pos.x + sx).clamp(0, max_x);
+                u.pos.y = (u.pos.y + sy).clamp(0, max_y);
+                u.moving = true;
+                u.air_breakoff_ticks = 0;
+            } else {
+                let brake = u.motion.brake_per_tick.max(1);
+                u.cur_speed = (u.cur_speed - brake).max(0);
+                Self::update_air_bank(u, 0, 350);
+                u.air_breakoff_ticks = 0;
             }
         }
     }
 
     /// Deterministic parallel pairwise repulsion for crowded mobile units via `SpatialGrid`.
     fn step_separation(&mut self) {
-        let mobile_indices: Vec<usize> = self
-            .spatial_snap
-            .iter()
-            .enumerate()
-            .filter(|(_, u)| u.speed > 0 && !u.is_struct)
-            .map(|(i, _)| i)
-            .collect();
+        let mobile_indices: Vec<usize> =
+            self.spatial_snap.iter().enumerate().filter(|(_, u)| u.speed > 0 && !u.is_struct).map(|(i, _)| i).collect();
         if mobile_indices.is_empty() {
             return;
         }
@@ -6222,9 +10230,26 @@ impl Skirmish {
                         push_x += sign * (SCALE / 4);
                     } else {
                         let d = isqrt(d2).max(1);
-                        let push = (min_sep - d) / 4;
+                        let mut push = (min_sep - d) / 4;
+                        // Phase 98: a standing unit yields to a moving one (it steps aside
+                        // twice as far, the mover keeps half its share).
+                        if !u.moving && o.moving {
+                            push *= 2;
+                        } else if u.moving && !o.moving {
+                            push /= 2;
+                        }
                         push_x += ((dx as i128) * (push as i128) / (d as i128)) as i64;
                         push_y += ((dy as i128) * (push as i128) / (d as i128)) as i64;
+                        // Phase 98: head-on movers both sidestep to their right.
+                        let (uv, ov) = (u.vel, o.vel);
+                        let opposing = (uv.0 as i128) * (ov.0 as i128) + (uv.1 as i128) * (ov.1 as i128) < 0;
+                        let ahead = (uv.0 as i128) * (-dx as i128) + (uv.1 as i128) * (-dy as i128) > 0;
+                        if u.moving && o.moving && opposing && ahead {
+                            let vl = isqrt((uv.0 as i128) * (uv.0 as i128) + (uv.1 as i128) * (uv.1 as i128)).max(1);
+                            let side = push.max(SCALE / 20) / 2;
+                            push_x += ((-uv.1 as i128) * (side as i128) / (vl as i128)) as i64;
+                            push_y += ((uv.0 as i128) * (side as i128) / (vl as i128)) as i64;
+                        }
                     }
                 }
             });
@@ -6249,10 +10274,7 @@ impl Skirmish {
         } else {
             let snap = &self.spatial_snap;
             let grid = &self.spatial;
-            mobile_indices
-                .iter()
-                .map(|&idx| compute_delta(idx, snap, grid))
-                .collect()
+            mobile_indices.iter().map(|&idx| compute_delta(idx, snap, grid)).collect()
         };
 
         let (max_x, max_y) = self.size;
@@ -6262,9 +10284,30 @@ impl Skirmish {
             }
             let Some(u) = self.units.get(&id) else { continue };
             let np = ((u.pos.x + dx).clamp(0, max_x), (u.pos.y + dy).clamp(0, max_y));
-            // Phase 28: crowd pushes never shove ground units into a wall cell.
-            if u.domain != NavDomain::Air && self.is_wall_cell(np) && !self.is_wall_cell((u.pos.x, u.pos.y)) {
-                continue;
+            // Phase 28/98: crowd pushes never shove surface units into a wall or onto a cell
+            // their layer cannot path on (cliffs, water for land units, land for ships).
+            if let Some(layer) = Self::unit_layer(u) {
+                let g = self.layer_grid(layer);
+                let (nc, oc) = (g.world_to_cell(np.0, np.1), g.world_to_cell(u.pos.x, u.pos.y));
+                if nc != oc && g.is_blocked(nc.0, nc.1) && !g.is_blocked(oc.0, oc.1) {
+                    // Slide along the blocked edge on the free axis instead.
+                    let ax = g.world_to_cell(np.0, u.pos.y);
+                    let az = g.world_to_cell(u.pos.x, np.1);
+                    let p = if !g.is_blocked(ax.0, ax.1) {
+                        (np.0, u.pos.y)
+                    } else if !g.is_blocked(az.0, az.1) {
+                        (u.pos.x, np.1)
+                    } else {
+                        continue;
+                    };
+                    let u = self.units.get_mut(&id).unwrap();
+                    u.pos.x = p.0;
+                    u.pos.y = p.1;
+                    continue;
+                }
+                if self.is_wall_cell(np) && !self.is_wall_cell((u.pos.x, u.pos.y)) {
+                    continue;
+                }
             }
             let u = self.units.get_mut(&id).unwrap();
             u.pos.x = np.0;
@@ -6312,6 +10355,7 @@ impl Skirmish {
                 p.path.clear();
                 p.path_goal = None;
                 p.moving = false;
+                p.cur_speed = 0;
             }
             if let Some(t) = self.units.get_mut(&tid) {
                 t.cargo.push(pid);
@@ -6326,12 +10370,8 @@ impl Skirmish {
             .map(|u| u.id)
             .collect();
         for tid in transports {
-            let alive_cargo: Vec<UnitId> = self.units[&tid]
-                .cargo
-                .iter()
-                .copied()
-                .filter(|c| self.units.get(c).is_some_and(|u| u.alive))
-                .collect();
+            let alive_cargo: Vec<UnitId> =
+                self.units[&tid].cargo.iter().copied().filter(|c| self.units.get(c).is_some_and(|u| u.alive)).collect();
             let (tpos, talt, head) = {
                 let t = self.units.get_mut(&tid).unwrap();
                 t.cargo = alive_cargo.clone();
@@ -6361,10 +10401,7 @@ impl Skirmish {
                 t.cargo.clear();
                 t.orders.pop_front();
                 if n > 0 {
-                    self.emit_event(SimEvent::BuildSpark {
-                        pos: (x, y, SCALE),
-                        army: self.units[&tid].army,
-                    });
+                    self.emit_event(SimEvent::BuildSpark { pos: (x, y, SCALE), army: self.units[&tid].army });
                 }
             }
         }
@@ -6372,11 +10409,14 @@ impl Skirmish {
 
     /// Nearest unblocked cell centre (spiral search, 4 rings) for dropping unit `id` at `p`.
     fn walkable_near(&self, id: UnitId, p: (i64, i64)) -> (i64, i64) {
-        let domain = self.units.get(&id).map(|u| u.domain).unwrap_or(NavDomain::Land);
-        if domain == NavDomain::Air {
-            return p;
-        }
-        let grid = self.domain_grid(domain);
+        let layer = match self.units.get(&id) {
+            Some(u) => match Self::unit_layer(u) {
+                Some(l) => l,
+                None => return p,
+            },
+            None => NavLayer::Land,
+        };
+        let grid = self.layer_grid(layer);
         let (cx, cy) = grid.world_to_cell(p.0, p.1);
         if !grid.is_blocked(cx, cy) {
             return p;
@@ -6439,6 +10479,7 @@ impl Skirmish {
             }
             if let Some(i) = spec
                 && !i.gated
+                && !u.maint_stalled
             {
                 if i.stealth_field_radius > 0 {
                     fields.push((u.army, u.pos.x, u.pos.y, i.stealth_field_radius, false));
@@ -6447,8 +10488,38 @@ impl Skirmish {
                     fields.push((u.army, u.pos.x, u.pos.y, i.cloak_field_radius, true));
                 }
             }
-            if u.omni_radius > 0 {
+            // Phase 89: fields from enhancements (offline while their upkeep stalls).
+            if enh_on && u.enh.stealth_field_radius > 0 {
+                fields.push((u.army, u.pos.x, u.pos.y, u.enh.stealth_field_radius, false));
+            }
+            if enh_on && u.enh.cloak_field_radius > 0 {
+                fields.push((u.army, u.pos.x, u.pos.y, u.enh.cloak_field_radius, true));
+            }
+            if u.omni_radius > 0 && !u.maint_stalled {
                 omni.push((u.army, u.pos.x, u.pos.y, u.omni_radius));
+            }
+        }
+        // Phase 124: spore clouds stealth own and allied units against radar.
+        let spores = self.spore_clouds();
+        if !spores.is_empty() {
+            let allied: Vec<Vec<bool>> = (0..self.armies.len())
+                .map(|a| (0..self.armies.len()).map(|b| self.are_allies(a as ArmyId, b as ArmyId)).collect())
+                .collect();
+            for u in self.units.values_mut() {
+                if !u.alive || u.carried_by.is_some() {
+                    continue;
+                }
+                let p = (u.pos.x, u.pos.y);
+                if spores.iter().any(|&(army, x, y, r)| {
+                    allied
+                        .get(army as usize)
+                        .and_then(|row| row.get(u.army as usize))
+                        .copied()
+                        .unwrap_or(army == u.army)
+                        && dist_sq((x, y), p) <= (r as i128) * (r as i128)
+                }) {
+                    u.radar_stealth = true;
+                }
             }
         }
         if !fields.is_empty() {
@@ -6470,15 +10541,19 @@ impl Skirmish {
             return;
         }
         let teams: Vec<u8> = self.armies.iter().map(|a| a.team).collect();
-        let n_armies = teams.len().min(8);
-        for u in self.units.values_mut() {
-            if !u.alive || !u.cloaked {
-                continue;
-            }
-            let mut mask = 0u8;
+        let n_armies = teams.len().min(MAX_ARMIES);
+        let has_fields = self.fields().is_some();
+        let cloaked_ids: Vec<(UnitId, ArmyId, (i64, i64), i64)> = self
+            .units
+            .values()
+            .filter(|u| u.alive && u.cloaked)
+            .map(|u| (u.id, u.army, (u.pos.x, u.pos.y), u.radius))
+            .collect();
+        for (uid, uarmy, upos, urad) in cloaked_ids {
+            let mut mask = 0u16;
             for &(army, ox, oy, r) in &omni {
-                let reach = (r + u.radius) as i128;
-                if dist_sq((ox, oy), (u.pos.x, u.pos.y)) <= reach * reach {
+                let reach = (r + urad) as i128;
+                if dist_sq((ox, oy), upos) <= reach * reach {
                     let team = teams.get(army as usize).copied().unwrap_or(army);
                     for (a, &t) in teams.iter().enumerate().take(n_armies) {
                         if t == team {
@@ -6487,7 +10562,17 @@ impl Skirmish {
                     }
                 }
             }
-            u.omni_mask = mask;
+            // Phase 126: live control fields (and Listening Arrays) reveal cloaked enemies.
+            if has_fields {
+                for a in 0..n_armies {
+                    if !self.are_allies(a as ArmyId, uarmy) && self.field_detects(a as ArmyId, upos) {
+                        mask |= 1 << a;
+                    }
+                }
+            }
+            if let Some(u) = self.units.get_mut(&uid) {
+                u.omni_mask = mask;
+            }
         }
     }
 
@@ -6509,7 +10594,13 @@ impl Skirmish {
         self.next_projectile_id += 1;
         let d = isqrt(dist_sq((start.x, start.y), (target.x, target.y))).max(1);
         let spd = speed.max(SCALE / 2);
-        let max_ticks = if is_nuke { 400 } else if is_missile { 250 } else { 120 };
+        let max_ticks = if is_nuke {
+            400
+        } else if is_missile {
+            250
+        } else {
+            120
+        };
         let total_ticks = ((d + spd - 1) / spd).clamp(1, max_ticks) as u32;
         let arc_height = if is_overcharge {
             0
@@ -6545,6 +10636,8 @@ impl Skirmish {
                 target_z: 0,
                 stun_ticks: 0,
                 stun_radius: 0,
+                emp_shield_break: false,
+                wreck_mass: 0,
             },
         );
     }
@@ -6557,11 +10650,8 @@ impl Skirmish {
         attacker_unit: Option<UnitId>,
         shield_ids: &[UnitId],
     ) {
-        let Some((t_army, tx, ty, t_alt)) = self
-            .units
-            .get(&target_id)
-            .filter(|t| t.alive)
-            .map(|t| (t.army, t.pos.x, t.pos.y, t.altitude))
+        let Some((t_army, tx, ty, t_alt)) =
+            self.units.get(&target_id).filter(|t| t.alive).map(|t| (t.army, t.pos.x, t.pos.y, t.altitude))
         else {
             return;
         };
@@ -6577,11 +10667,11 @@ impl Skirmish {
                 s.alive
                     && s.shield_on
                     && s.shield_hp > 0
+                    && s.shield_recharge_cd == 0
                     && s.shield_radius > 0
                     && (!s.shield_personal || s.id == target_id)
                     && self.are_allies(s.army, t_army)
-                    && dist_sq((s.pos.x, s.pos.y), (tx, ty))
-                        <= (s.shield_radius as i128) * (s.shield_radius as i128)
+                    && dist_sq((s.pos.x, s.pos.y), (tx, ty)) <= (s.shield_radius as i128) * (s.shield_radius as i128)
             })
             .map(|s| s.id);
 
@@ -6591,10 +10681,13 @@ impl Skirmish {
         {
             let absorbed = sh.shield_hp.min(remaining);
             sh.shield_hp -= absorbed;
-            remaining -= absorbed;
+            // Phase 89: FA shields swallow the whole shot unless `PassOverkillDamage`.
+            remaining = if sh.shield_timing.pass_overkill { remaining - absorbed } else { 0 };
+            sh.shield_regen_wait = sh.shield_timing.regen_start_ticks;
             if sh.shield_hp <= 0 {
                 sh.shield_hp = 0;
-                sh.shield_recharge_cd = SHIELD_RECHARGE_DELAY;
+                sh.shield_recharge_cd = sh.shield_timing.recharge_ticks.max(1);
+                sh.shield_refill = true;
             }
             let sh_army = sh.army;
             let sh_pos = (tx, ty, t_alt + 2 * SCALE);
@@ -6602,29 +10695,47 @@ impl Skirmish {
             self.emit_event(SimEvent::ShieldHit { pos: sh_pos, army: sh_army });
         }
 
+        // Phase 126: Bastion Drone redirects a share of unshielded node damage onto itself.
+        if remaining > 0
+            && let Some((protector_id, redir)) = self.node_damage_redirect(target_id, remaining)
+        {
+            remaining -= redir;
+            if let Some(p) = self.units.get_mut(&protector_id) {
+                if !p.invulnerable {
+                    self.armies[attacker_army as usize].damage_dealt += redir;
+                    combat::apply_hit(&mut p.hp, redir);
+                }
+                p.last_hit_by = Some(attacker_army);
+                p.last_hit_by_unit = attacker_unit;
+            }
+        }
+
         if remaining > 0
             && let Some(t) = self.units.get_mut(&target_id)
         {
-            self.armies[attacker_army as usize].damage_dealt += remaining;
-            combat::apply_hit(&mut t.hp, remaining);
+            let hurt = !t.invulnerable;
+            if hurt {
+                self.armies[attacker_army as usize].damage_dealt += remaining;
+                combat::apply_hit(&mut t.hp, remaining);
+            }
             t.last_hit_by = Some(attacker_army);
             t.last_hit_by_unit = attacker_unit;
+            if hurt {
+                self.layers_on_damage(target_id, attacker_unit, remaining);
+            }
         }
     }
 
     /// Live units with a shield radius, ascending (see [`Self::apply_shield_and_damage`]).
     fn shield_candidates(&self) -> Vec<UnitId> {
-        self.units
-            .values()
-            .filter(|s| s.alive && s.shield_radius > 0)
-            .map(|s| s.id)
-            .collect()
+        self.units.values().filter(|s| s.alive && s.shield_radius > 0).map(|s| s.id).collect()
     }
 
     fn nearest_snap_target(
         idx: usize,
         snap: &[UnitSpatialSnap],
         grid: &SpatialGrid,
+        alliances: Option<&[[u8; MAX_ARMIES]; MAX_ARMIES]>,
     ) -> (UnitId, Option<UnitId>) {
         let u = &snap[idx];
         let lim_r = u.max_range + 8 * SCALE;
@@ -6633,13 +10744,16 @@ impl Skirmish {
         let mut best_mobile: Option<(i128, UnitId)> = None;
         let mut best_struct: Option<(i128, UnitId)> = None;
         let mut best_wall: Option<(i128, UnitId)> = None;
-        grid.for_each_enemy_in_radius(p.0, p.1, lim_r + 6 * SCALE, u.team, |oidx| {
+        let mut consider = |oidx: u32| {
             let o = &snap[oidx as usize];
-            if o.team == u.team || o.hidden_from(u.army) {
+            if !is_enemy_with_matrix(alliances, u.army, u.team, o.army, o.team) || o.hidden_from(u.army) {
                 return;
             }
             let o_air = o.domain == NavDomain::Air;
-            if (o_air && !u.can_fire_aa) || (!o_air && !u.can_fire_surface) {
+            if (o_air && !u.can_fire_aa)
+                || (!o_air && !u.can_fire_surface)
+                || (!o_air && u.surface_naval_only && o.domain != NavDomain::Naval)
+            {
                 return;
             }
             let reach = (u.max_range + o.radius) as i128;
@@ -6657,21 +10771,22 @@ impl Skirmish {
             if slot.is_none_or(|(bd, bid)| d < bd || (d == bd && o.id < bid)) {
                 *slot = Some((d, o.id));
             }
-        });
+        };
+        if alliances.is_some() {
+            grid.for_each_in_radius(p.0, p.1, lim_r + 6 * SCALE, consider);
+        } else {
+            grid.for_each_enemy_in_radius(p.0, p.1, lim_r + 6 * SCALE, u.team, &mut consider);
+        }
         (u.id, best_mobile.or(best_struct).or(best_wall).map(|(_, id)| id))
     }
 
     fn step_weapons(&mut self) {
         // Pass A (Phase 16): Parallel deterministic target acquisition across armed units.
         let _pa = crate::profiler::scope("weapons.acquire");
-        let armed_snaps: Vec<usize> = self
-            .spatial_snap
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| s.max_range > 0)
-            .map(|(i, _)| i)
-            .collect();
+        let armed_snaps: Vec<usize> =
+            self.spatial_snap.iter().enumerate().filter(|(_, s)| s.max_range > 0).map(|(i, _)| i).collect();
 
+        let alliances = self.alliances;
         let acquired: Vec<(UnitId, Option<UnitId>)> = if armed_snaps.len() >= 128
             && let Some(ref pool) = self.pool
             && pool.threads() > 1
@@ -6681,16 +10796,13 @@ impl Skirmish {
             pool.par_map_ordered_arc(
                 Arc::new(armed_snaps),
                 Arc::new(move |_: usize, &sidx: &usize| {
-                    Self::nearest_snap_target(sidx, &snap_arc, &grid_arc)
+                    Self::nearest_snap_target(sidx, &snap_arc, &grid_arc, alliances.as_ref())
                 }),
             )
         } else {
             let snap = &self.spatial_snap;
             let grid = &self.spatial;
-            armed_snaps
-                .iter()
-                .map(|&sidx| Self::nearest_snap_target(sidx, snap, grid))
-                .collect()
+            armed_snaps.iter().map(|&sidx| Self::nearest_snap_target(sidx, snap, grid, alliances.as_ref())).collect()
         };
 
         let mut target_map: BTreeMap<UnitId, UnitId> = BTreeMap::new();
@@ -6707,7 +10819,7 @@ impl Skirmish {
         let ids: Vec<UnitId> = self.units.keys().copied().collect();
         for id in ids {
             let (army, pos, alt, role, explicit, overcharge, has_guns) = match self.units.get(&id) {
-                Some(u) if u.alive && u.carried_by.is_none() && u.stunned == 0 => (
+                Some(u) if u.alive && u.carried_by.is_none() && u.stunned == 0 && !u.lay.field.unpowered => (
                     u.army,
                     (u.pos.x, u.pos.y),
                     u.altitude,
@@ -6731,10 +10843,8 @@ impl Skirmish {
             {
                 let tp = (t.pos.x, t.pos.y);
                 let t_alt = t.altitude;
-                let reach = (OVERCHARGE_RANGE + t.radius) as i128;
-                if dist_sq(pos, tp) <= reach * reach
-                    && self.armies[army as usize].energy >= OVERCHARGE_ENERGY_COST
-                {
+                let reach = (overcharge_range(&self.units[&id]) + t.radius) as i128;
+                if dist_sq(pos, tp) <= reach * reach && self.armies[army as usize].energy >= OVERCHARGE_ENERGY_COST {
                     self.armies[army as usize].energy -= OVERCHARGE_ENERGY_COST;
                     let tick = self.tick;
                     if let Some(me) = self.units.get_mut(&id) {
@@ -6754,6 +10864,19 @@ impl Skirmish {
                         false,
                         false,
                     );
+                    // Phase 126: Kernel Spike Overcharge stuns targets on impact.
+                    let oc_stun = self
+                        .units
+                        .get(&id)
+                        .and_then(|u| self.catalog.get(&u.type_id))
+                        .map(|t| t.ext.layer.field.overcharge_stun)
+                        .unwrap_or(0);
+                    if oc_stun > 0
+                        && let Some(p) = self.projectiles.get_mut(&(self.next_projectile_id - 1))
+                    {
+                        p.stun_ticks = oc_stun;
+                        p.stun_radius = OVERCHARGE_SPLASH;
+                    }
                     self.emit_event(SimEvent::WeaponFired {
                         from: (pos.0, pos.1, alt + 2 * SCALE),
                         to: (tp.0, tp.1, t_alt),
@@ -6765,7 +10888,7 @@ impl Skirmish {
                 }
             }
 
-            if !has_guns {
+            if !has_guns || self.deploy_blocks_fire(&self.units[&id]) {
                 continue;
             }
             // Phase 35: ground fire — shoot at the position (splash shells, direct shells into
@@ -6778,26 +10901,43 @@ impl Skirmish {
                 let u = &self.units[&id];
                 (u.fire_state, u.last_hit_by_unit)
             };
-            let target = explicit
-                .filter(|t| self.in_weapon_range(&self.units[&id], *t))
-                .or_else(|| match fire_state {
-                    FireState::FireAtWill => target_map.get(&id).copied().filter(|t| self.unit(*t).is_some()),
-                    FireState::ReturnFire => last_attacker.filter(|t| {
-                        self.unit(*t).is_some_and(|e| e.alive && e.targetable_by(army) && !self.are_allies(army, e.army))
-                            && self.in_weapon_range(&self.units[&id], *t)
-                    }),
-                    FireState::HoldFire => None,
-                });
-            let tinfo = target.and_then(|t| {
-                self.unit(t).map(|u| {
-                    (t, (u.pos.x, u.pos.y), u.radius, u.altitude, u.domain == NavDomain::Air, u.height, u.vel)
-                })
+            let target = explicit.filter(|t| self.in_weapon_range(&self.units[&id], *t)).or_else(|| match fire_state {
+                FireState::FireAtWill => target_map.get(&id).copied().filter(|t| self.unit(*t).is_some()),
+                FireState::ReturnFire => last_attacker.filter(|t| {
+                    self.unit(*t).is_some_and(|e| e.alive && e.targetable_by(army) && !self.are_allies(army, e.army))
+                        && self.in_weapon_range(&self.units[&id], *t)
+                }),
+                FireState::HoldFire => None,
             });
-            let my_height = self.units[&id].height;
+            let tinfo = target.and_then(|t| {
+                self.unit(t)
+                    .map(|u| (t, (u.pos.x, u.pos.y), u.radius, u.altitude, u.domain == NavDomain::Air, u.height, u.vel))
+            });
+            let t_naval = target.and_then(|t| self.unit(t)).is_some_and(|u| u.domain == NavDomain::Naval);
+            let t_sub = t_naval
+                && self.units[&id].weapons.iter().any(|w| w.sub_only)
+                && target
+                    .and_then(|t| self.unit(t))
+                    .and_then(|u| self.catalog.get(&u.type_id))
+                    .is_some_and(|ty| ty.ext.categories.iter().any(|c| c == "SUBMERSIBLE"));
+            let (my_height, my_heading, my_heading_init, my_breakoff, my_bomber, my_plain_move) = {
+                let me = &self.units[&id];
+                (
+                    me.height,
+                    me.heading_mrad,
+                    me.heading_init,
+                    me.air_breakoff_ticks,
+                    me.motion.bomber,
+                    matches!(me.orders.front(), Some(UnitOrder::Move { .. })),
+                )
+            };
+            let bomber_plain_move_hold = self.map_script.is_some() && my_bomber && my_plain_move;
             let n = self.units[&id].weapons.len();
             for wi in 0..n {
                 // Phase 29: turrets slew toward the current target (also while reloading)
                 // and only fire once within `FiringTolerance`.
+                // Phase 59: winged aircraft nose guns & bombs also require the target inside
+                // their forward firing arc (and bombers do not drop bombs while breaking off).
                 let mut aimed = true;
                 if let Some((_, tp, _, _, t_air, _, _)) = tinfo {
                     let me = self.units.get_mut(&id).unwrap();
@@ -6811,30 +10951,99 @@ impl Skirmish {
                         } else {
                             ws.yaw = desired;
                         }
+                        if ws.forward_arc_mrad > 0 && my_heading_init {
+                            let arc_err = combat::wrap_mrad(desired - my_heading).abs();
+                            if arc_err > ws.forward_arc_mrad {
+                                aimed = false;
+                            }
+                        }
+                        if (my_breakoff > 0 && my_bomber && !t_air) || (bomber_plain_move_hold && !t_air) {
+                            aimed = false;
+                        }
                     }
                 }
-                let w = self.units[&id].weapons[wi].clone();
+                let mut w = self.units[&id].weapons[wi].clone();
+                // Phase 97: a weapon with cooldown `reset` fires every `reset` ticks (the
+                // cooldown runs down and the weapon fires in the same tick).
                 if w.cooldown > 0 {
-                    self.units.get_mut(&id).unwrap().weapons[wi].cooldown -= 1;
+                    w.cooldown -= 1;
+                    self.units.get_mut(&id).unwrap().weapons[wi].cooldown = w.cooldown;
+                    if w.cooldown > 0 {
+                        continue;
+                    }
+                }
+                if w.energy_debt > 0 {
                     continue;
                 }
                 let Some((tid, tp, tr, t_alt, t_air, t_height, t_vel)) = tinfo else {
                     continue;
                 };
-                if (t_air && !w.anti_air) || (!t_air && !w.anti_surface) || !aimed {
+                if (t_air && !w.anti_air)
+                    || (!t_air && !w.anti_surface)
+                    || !aimed
+                    || (w.naval_only && !t_naval)
+                    || (w.sub_only && !t_sub)
+                {
                     continue;
                 }
                 let alive = self.units.get(&tid).is_some_and(|t| t.alive);
                 let reach = isqrt(w.range_sq) + tr;
                 let reach_sq = (reach as i128) * (reach as i128);
                 if combat::can_fire(0, alive, Some(reach_sq), dist_sq(pos, tp), Some(w.damage)) {
+                    if !self.try_pay_scrap_ammo(id) {
+                        continue;
+                    }
                     let tick = self.tick;
                     let yaw_mrad = w.yaw;
+                    // Phase 97: the next event of the fire cycle (salvo / rack timing); all
+                    // projectiles of one event land as one hit.
+                    let (shots, mut next_cd, next_idx) = w.burst_next();
+                    // Phase 126: over-capacity network slows drone fire rate (default 50 % => 2x cd).
+                    if self.units[&id].lay.field.overcap {
+                        let rof_pct = self.field_rule(army).map(|r| r.overcap_rof_pct).unwrap_or(50).max(1);
+                        next_cd = ((i64::from(next_cd) * 100 + rof_pct - 1) / rof_pct).max(1) as u32;
+                    }
+                    w.damage *= shots;
+                    // Phase 126: Prism Drone same-target beam damage ramp-up.
+                    let (beam_ramp, chain_arc) = self
+                        .catalog
+                        .get(&self.units[&id].type_id)
+                        .map(|t| (t.ext.layer.field.beam_ramp, t.ext.layer.field.chain_arc))
+                        .unwrap_or((None, None));
+                    if let Some((max_bonus_pct, ramp_ticks)) = beam_ramp {
+                        let me = self.units.get_mut(&id).unwrap();
+                        if me.lay.field.ramp_target == Some(tid) {
+                            let step = next_cd.min(u32::from(u16::MAX)) as u16;
+                            me.lay.field.ramp_ticks = me
+                                .lay
+                                .field
+                                .ramp_ticks
+                                .saturating_add(step)
+                                .min(ramp_ticks.min(u32::from(u16::MAX)) as u16);
+                        } else {
+                            me.lay.field.ramp_target = Some(tid);
+                            me.lay.field.ramp_ticks = 0;
+                        }
+                        let bonus = max_bonus_pct * i64::from(me.lay.field.ramp_ticks) / i64::from(ramp_ticks.max(1));
+                        w.damage = w.damage * (100 + bonus) / 100;
+                    }
+                    let debt = if next_idx == 0 && w.energy_required > 0 {
+                        AdjState::scale_weapon_energy(w.energy_required, self.units[&id].adj.energy_weapon_ppm)
+                    } else {
+                        0
+                    };
                     {
                         let me = self.units.get_mut(&id).unwrap();
-                        me.weapons[wi].cooldown = w.reset;
+                        me.weapons[wi].cooldown = next_cd;
+                        me.weapons[wi].shot_idx = next_idx;
+                        if debt > 0 {
+                            me.weapons[wi].energy_debt = debt;
+                        }
                         me.last_shot = Some((tid, tick));
                         me.turret_yaw_mrad = yaw_mrad;
+                    }
+                    if debt > 0 {
+                        self.weapon_charge_active = true;
                     }
                     self.shots_fired += 1;
                     self.emit_event(SimEvent::WeaponFired {
@@ -6846,22 +11055,36 @@ impl Skirmish {
                     });
                     let stun = w.stun.or_else(|| {
                         w.emp
-                            .then(|| self.catalog.get(&self.units[&id].type_id).and_then(|t| t.ext.stun).filter(|s| s.2).map(|s| (s.0, s.1)))
+                            .then(|| {
+                                self.catalog
+                                    .get(&self.units[&id].type_id)
+                                    .and_then(|t| t.ext.stun)
+                                    .filter(|s| s.2)
+                                    .map(|s| (s.0, s.1))
+                            })
                             .flatten()
                     });
                     if w.kamikaze {
                         // Phase 33: detonate in place — damage enemies around, then die.
-                        self.splash_damage(army, pos, w.splash_radius.max(SCALE), w.damage, Some(id), false, &shield_ids);
+                        self.splash_damage(
+                            army,
+                            pos,
+                            w.splash_radius.max(SCALE),
+                            w.damage,
+                            Some(id),
+                            false,
+                            &shield_ids,
+                        );
                         self.units.get_mut(&id).unwrap().hp = 0;
-                        self.emit_event(SimEvent::Explosion { pos: (pos.0, pos.1, SCALE / 2), radius: w.splash_radius.max(2 * SCALE), is_nuke: false });
+                        self.emit_event(SimEvent::Explosion {
+                            pos: (pos.0, pos.1, SCALE / 2),
+                            radius: w.splash_radius.max(2 * SCALE),
+                            is_nuke: false,
+                        });
                         break;
                     }
                     if w.splash_radius > 0 {
-                        let spd = if w.muzzle_velocity > 0 {
-                            w.muzzle_velocity
-                        } else {
-                            14 * SCALE / TICK_HZ as i64
-                        };
+                        let spd = if w.muzzle_velocity > 0 { w.muzzle_velocity } else { 14 * SCALE / TICK_HZ as i64 };
                         self.spawn_projectile_full(
                             army,
                             Vec2 { x: pos.0, y: pos.1 },
@@ -6881,14 +11104,26 @@ impl Skirmish {
                                 p.stun_ticks = ticks;
                                 p.stun_radius = radius;
                             }
+                            if self.salvage_active {
+                                p.wreck_mass = self
+                                    .catalog
+                                    .get(&self.units[&id].type_id)
+                                    .map(|t| t.ext.salv.wreck_bomb_mass)
+                                    .unwrap_or(0);
+                            }
                         }
                     } else if t_air {
                         // Anti-air stays hitscan (FA AA is homing / flak).
                         self.apply_shield_and_damage(tid, w.damage, army, Some(id), &shield_ids);
                     } else {
                         // Phase 29: surface direct fire from the muzzle to the target's centre.
-                        let muzzle = (pos.0, pos.1, self.terrain.height_at(pos.0, pos.1) + alt + (my_height * 3 / 4).max(SCALE / 2));
-                        let centre = |p: (i64, i64)| (p.0, p.1, self.terrain.height_at(p.0, p.1) + t_alt + t_height / 2);
+                        let muzzle = (
+                            pos.0,
+                            pos.1,
+                            self.terrain.height_at(pos.0, pos.1) + alt + (my_height * 3 / 4).max(SCALE / 2),
+                        );
+                        let centre =
+                            |p: (i64, i64)| (p.0, p.1, self.terrain.height_at(p.0, p.1) + t_alt + t_height / 2);
                         if w.beam {
                             // Instant beam: the terrain between muzzle and target soaks the shot.
                             let aim = centre(tp);
@@ -6898,6 +11133,43 @@ impl Skirmish {
                                     self.apply_shield_and_damage(tid, w.damage, army, Some(id), &shield_ids);
                                     if let Some((ticks, radius)) = stun {
                                         self.apply_stun(army, tp, radius, ticks);
+                                    }
+                                    // Phase 126: chain lightning / Conduit arc lattice bounces.
+                                    if let Some((extra_targets, chain_r, chain_stun)) = chain_arc {
+                                        if chain_stun > 0 {
+                                            self.apply_stun(army, tp, SCALE, chain_stun);
+                                        }
+                                        let cr2 = (chain_r as i128) * (chain_r as i128);
+                                        let mut hops: Vec<(i128, UnitId, (i64, i64))> = self
+                                            .units
+                                            .values()
+                                            .filter(|e| {
+                                                e.alive
+                                                    && e.id != tid
+                                                    && e.domain != NavDomain::Air
+                                                    && e.carried_by.is_none()
+                                                    && !self.are_allies(army, e.army)
+                                                    && e.targetable_by(army)
+                                            })
+                                            .filter_map(|e| {
+                                                let d2 = dist_sq(tp, (e.pos.x, e.pos.y));
+                                                (d2 <= cr2).then_some((d2, e.id, (e.pos.x, e.pos.y)))
+                                            })
+                                            .collect();
+                                        hops.sort_unstable_by_key(|&(d2, uid, _)| (d2, uid));
+                                        for &(_, hid, hpos) in hops.iter().take(extra_targets as usize) {
+                                            self.apply_shield_and_damage(hid, w.damage, army, Some(id), &shield_ids);
+                                            if chain_stun > 0 {
+                                                self.apply_stun(army, hpos, SCALE, chain_stun);
+                                            }
+                                            self.emit_event(SimEvent::WeaponFired {
+                                                from: (tp.0, tp.1, t_alt + SCALE / 2),
+                                                to: (hpos.0, hpos.1, SCALE / 2),
+                                                army,
+                                                heavy: false,
+                                                anti_air: false,
+                                            });
+                                        }
                                     }
                                 }
                             }
@@ -6927,27 +11199,46 @@ impl Skirmish {
 
     /// Phase 35: every ready weapon of `id` in range of ground point `g` fires at it.
     fn fire_at_ground(&mut self, id: UnitId, g: (i64, i64), shield_ids: &[UnitId]) {
-        let Some((army, pos, alt, height)) = self.units.get(&id).map(|u| (u.army, (u.pos.x, u.pos.y), u.altitude, u.height)) else {
+        let Some((army, pos, alt, height)) =
+            self.units.get(&id).map(|u| (u.army, (u.pos.x, u.pos.y), u.altitude, u.height))
+        else {
             return;
         };
         let _ = shield_ids;
         let n = self.units[&id].weapons.len();
         for wi in 0..n {
-            let w = self.units[&id].weapons[wi].clone();
+            let mut w = self.units[&id].weapons[wi].clone();
             if w.cooldown > 0 {
-                self.units.get_mut(&id).unwrap().weapons[wi].cooldown -= 1;
-                continue;
+                w.cooldown -= 1;
+                self.units.get_mut(&id).unwrap().weapons[wi].cooldown = w.cooldown;
+                if w.cooldown > 0 {
+                    continue;
+                }
             }
-            if !w.anti_surface || w.kamikaze || dist_sq(pos, g) > w.range_sq {
+            if w.energy_debt > 0 || !w.anti_surface || w.kamikaze || w.naval_only || dist_sq(pos, g) > w.range_sq {
                 continue;
             }
             let tick = self.tick;
+            let (shots, next_cd, next_idx) = w.burst_next();
+            w.damage *= shots;
+            let debt = if next_idx == 0 && w.energy_required > 0 {
+                AdjState::scale_weapon_energy(w.energy_required, self.units[&id].adj.energy_weapon_ppm)
+            } else {
+                0
+            };
             {
                 let me = self.units.get_mut(&id).unwrap();
-                me.weapons[wi].cooldown = w.reset;
+                me.weapons[wi].cooldown = next_cd;
+                me.weapons[wi].shot_idx = next_idx;
+                if debt > 0 {
+                    me.weapons[wi].energy_debt = debt;
+                }
                 me.weapons[wi].yaw = combat::atan2_mrad(g.0 - pos.0, g.1 - pos.1);
                 me.turret_yaw_mrad = me.weapons[wi].yaw;
                 me.last_shot = Some((0, tick));
+            }
+            if debt > 0 {
+                self.weapon_charge_active = true;
             }
             self.shots_fired += 1;
             let gz = self.terrain.height_at(g.0, g.1);
@@ -6960,10 +11251,29 @@ impl Skirmish {
             });
             if w.splash_radius > 0 {
                 let spd = if w.muzzle_velocity > 0 { w.muzzle_velocity } else { 14 * SCALE / TICK_HZ as i64 };
-                self.spawn_projectile_full(army, Vec2 { x: pos.0, y: pos.1 }, Vec2 { x: g.0, y: g.1 }, spd, w.damage, w.splash_radius, false, false, false, false);
+                self.spawn_projectile_full(
+                    army,
+                    Vec2 { x: pos.0, y: pos.1 },
+                    Vec2 { x: g.0, y: g.1 },
+                    spd,
+                    w.damage,
+                    w.splash_radius,
+                    false,
+                    false,
+                    false,
+                    false,
+                );
             } else if !w.beam {
-                let muzzle = (pos.0, pos.1, self.terrain.height_at(pos.0, pos.1) + alt + (height * 3 / 4).max(SCALE / 2));
-                self.spawn_direct_projectile(army, id, muzzle, (g.0, g.1, gz), w.muzzle_velocity.max(SCALE / 2), w.damage);
+                let muzzle =
+                    (pos.0, pos.1, self.terrain.height_at(pos.0, pos.1) + alt + (height * 3 / 4).max(SCALE / 2));
+                self.spawn_direct_projectile(
+                    army,
+                    id,
+                    muzzle,
+                    (g.0, g.1, gz),
+                    w.muzzle_velocity.max(SCALE / 2),
+                    w.damage,
+                );
             }
         }
     }
@@ -7009,6 +11319,8 @@ impl Skirmish {
                 target_z: target.2,
                 stun_ticks: 0,
                 stun_radius: 0,
+                emp_shield_break: false,
+                wreck_mass: 0,
             },
         );
     }
@@ -7042,12 +11354,16 @@ impl Skirmish {
         // (t, id) order and the first one still alive takes the hit.
         let mid = ((a.0 + b.0) / 2, (a.1 + b.1) / 2);
         let team = self.armies.get(p.army as usize).map(|a| a.team).unwrap_or(p.army);
+        let alliances = self.alliances;
         let terrain = &self.terrain;
         let snap = &self.spatial_snap;
         let mut hits: Vec<(i128, UnitId)> = Vec::new();
-        self.spatial.for_each_enemy_in_radius(mid.0, mid.1, seg / 2 + DIRECT_HIT_REACH, team, |idx| {
+        let mut visit_proj = |idx: u32| {
             let u = &snap[idx as usize];
-            if u.team == team || u.domain == NavDomain::Air || u.id == p.shooter {
+            if !is_enemy_with_matrix(alliances.as_ref(), p.army, team, u.army, u.team)
+                || u.domain == NavDomain::Air
+                || u.id == p.shooter
+            {
                 return;
             }
             let (px, py) = ((u.x - a.0) as i128, (u.y - a.1) as i128);
@@ -7063,11 +11379,15 @@ impl Skirmish {
                 return;
             }
             hits.push((t, u.id));
-        });
+        };
+        if alliances.is_some() {
+            self.spatial.for_each_in_radius(mid.0, mid.1, seg / 2 + DIRECT_HIT_REACH, visit_proj);
+        } else {
+            self.spatial.for_each_enemy_in_radius(mid.0, mid.1, seg / 2 + DIRECT_HIT_REACH, team, &mut visit_proj);
+        }
         hits.sort_unstable();
-        let best = hits
-            .into_iter()
-            .find(|&(_, id)| self.units.get(&id).is_some_and(|u| u.alive && u.carried_by.is_none()));
+        let best =
+            hits.into_iter().find(|&(_, id)| self.units.get(&id).is_some_and(|u| u.alive && u.carried_by.is_none()));
 
         match (best, ground) {
             (Some((tu, uid)), g) if g.is_none_or(|(tg, _)| tu <= tg) => {
@@ -7138,8 +11458,7 @@ impl Skirmish {
             let p = self.projectiles.get_mut(&pid).unwrap();
             p.ticks_lived += 1;
             let done = p.ticks_lived >= p.total_ticks
-                || dist_sq((p.pos.x, p.pos.y), (p.target.x, p.target.y))
-                    <= (p.speed as i128) * (p.speed as i128);
+                || dist_sq((p.pos.x, p.pos.y), (p.target.x, p.target.y)) <= (p.speed as i128) * (p.speed as i128);
             if done {
                 p.pos = p.target;
                 exploded.push(pid);
@@ -7185,9 +11504,7 @@ impl Skirmish {
                     d.silo_missiles = d.silo_missiles.saturating_sub(1);
                 }
             }
-            self.emit_event(SimEvent::MissileIntercepted {
-                pos: (px, py, 14 * SCALE),
-            });
+            self.emit_event(SimEvent::MissileIntercepted { pos: (px, py, 14 * SCALE) });
         }
 
         let mut cand = Vec::new();
@@ -7200,17 +11517,13 @@ impl Skirmish {
             });
             let r = p.splash_radius.max(SCALE);
             cand.clear();
-            self.spatial
-                .for_each_in_radius(p.target.x, p.target.y, r + 4 * SCALE, |idx| {
-                    cand.push(self.spatial_snap[idx as usize].id);
-                });
+            self.spatial.for_each_in_radius(p.target.x, p.target.y, r + 4 * SCALE, |idx| {
+                cand.push(self.spatial_snap[idx as usize].id);
+            });
             cand.sort_unstable();
             for &uid in &cand {
-                let Some((t_army, tx, ty, tr, t_alt)) = self
-                    .units
-                    .get(&uid)
-                    .filter(|t| t.alive)
-                    .map(|t| (t.army, t.pos.x, t.pos.y, t.radius, t.altitude))
+                let Some((t_army, tx, ty, tr, t_alt)) =
+                    self.units.get(&uid).filter(|t| t.alive).map(|t| (t.army, t.pos.x, t.pos.y, t.radius, t.altitude))
                 else {
                     continue;
                 };
@@ -7227,36 +11540,81 @@ impl Skirmish {
             }
             if p.stun_ticks > 0 {
                 self.apply_stun(p.army, (p.target.x, p.target.y), p.stun_radius, p.stun_ticks);
+                // Phase 126: Cascade Silo EMP missile shuts down enemy shields in stun radius.
+                if p.emp_shield_break {
+                    let lim = (p.stun_radius.max(SCALE) as i128).pow(2);
+                    let targets: Vec<UnitId> = self
+                        .units
+                        .values()
+                        .filter(|u| {
+                            u.alive
+                                && u.shield_max_hp > 0
+                                && !self.are_allies(p.army, u.army)
+                                && dist_sq((p.target.x, p.target.y), (u.pos.x, u.pos.y)) <= lim
+                        })
+                        .map(|u| u.id)
+                        .collect();
+                    for tid in targets {
+                        if let Some(u) = self.units.get_mut(&tid) {
+                            u.shield_hp = 0;
+                            u.shield_recharge_cd =
+                                u.shield_recharge_cd.max(u.shield_timing.recharge_ticks.max(p.stun_ticks));
+                            u.shield_refill = true;
+                        }
+                    }
+                }
+            }
+            if p.wreck_mass > 0 {
+                let wid = self.next_id;
+                self.next_id += 1;
+                self.wrecks.insert(
+                    wid,
+                    Wreck {
+                        id: wid,
+                        type_id: salvage::SCRAP_WRECK_TYPE.into(),
+                        pos: p.target,
+                        mass_left: p.wreck_mass,
+                    },
+                );
             }
         }
     }
 
     /// Phase 33: stuns every non-allied mobile surface unit within `radius` of `p` for
-    /// `ticks` (FA `Buffs.Stun`, `TargetAllow = 'MOBILE'`). Ascending id; never shortens.
+    /// `ticks` (FA `Buffs.Stun`, `TargetAllow = 'MOBILE'`). Phase 126: also disrupts enemy
+    /// static field nodes so EMP shuts down their control fields for the stun duration.
     fn apply_stun(&mut self, army: ArmyId, p: (i64, i64), radius: i64, ticks: u32) {
         if ticks == 0 {
             return;
         }
         let lim = (radius.max(SCALE) as i128).pow(2);
+        let has_fields = self.fields().is_some();
         let ids: Vec<UnitId> = self
             .units
             .values()
             .filter(|u| {
+                let mobile_ok = u.speed > 0 && !u.role.is_structure() && u.domain != NavDomain::Air;
+                let node_ok = has_fields
+                    && u.role.is_structure()
+                    && self.catalog.get(&u.type_id).is_some_and(|t| fields::field_radius_of(t, u) > 0);
                 u.alive
-                    && u.speed > 0
-                    && !u.role.is_structure()
-                    && u.domain != NavDomain::Air
+                    && (mobile_ok || node_ok)
                     && u.carried_by.is_none()
                     && !self.are_allies(army, u.army)
                     && dist_sq(p, (u.pos.x, u.pos.y)) <= lim
             })
             .map(|u| u.id)
             .collect();
+        let mut stunned_any = false;
         for id in ids {
             let u = self.units.get_mut(&id).unwrap();
             u.stunned = u.stunned.max(ticks);
             u.path.clear();
             u.path_goal = None;
+            stunned_any = true;
+        }
+        if stunned_any && has_fields {
+            self.fields_mark_dirty();
         }
     }
 
@@ -7283,7 +11641,7 @@ impl Skirmish {
                     && u.carried_by.is_none()
                     && !u.untargetable
                     && u.altitude <= 4 * SCALE
-                    && (friendly_fire || !self.are_allies(army, u.army))
+                    && (friendly_fire || self.are_enemies(army, u.army))
                     && dist_sq(p, (u.pos.x, u.pos.y)) <= ((radius + u.radius) as i128).pow(2)
             })
             .map(|u| u.id)
@@ -7338,6 +11696,7 @@ impl Skirmish {
                     p.path.clear();
                     p.path_goal = None;
                     p.moving = false;
+                    p.cur_speed = 0;
                     self.units.get_mut(&tid).unwrap().cargo.push(pid);
                 }
             } else if !cargo.is_empty() && tpos == to {
@@ -7384,14 +11743,23 @@ impl Skirmish {
         }
         let mut dead_commanders = Vec::new();
         let mut death_fx: Vec<DeathFx> = Vec::new();
+        // Phase 103: the enemy that last killed one of each army's units this tick (share to killer).
+        let mut killed_by: Vec<Option<ArmyId>> = vec![None; self.armies.len()];
         let ids: Vec<UnitId> = self.units.keys().copied().collect();
+        let track_script_deaths = self.map_script.is_some();
+        // Phase 124 / 126: layered deaths (biomass / grove / residual field failover).
+        let mut layer_deaths: Vec<(ArmyId, (i64, i64), String, i64)> = Vec::new();
+        let mut field_deaths: Vec<(ArmyId, (i64, i64), i64, u32)> = Vec::new();
+        let track_layers = self.layers.is_some();
+        let track_fields = self.fields().is_some();
         for id in &ids {
-            let (army, killer, killer_unit, role, pos, type_id, died) = {
+            let (army, killer, killer_unit, role, pos, type_id, died, naval, no_wreck) = {
                 let u = self.units.get_mut(id).unwrap();
                 if u.alive && u.hp <= 0 {
                     u.hp = 0;
                     u.alive = false;
                     self.kills += 1;
+                    let naval = u.domain == NavDomain::Naval;
                     (
                         u.army,
                         u.last_hit_by,
@@ -7400,11 +11768,46 @@ impl Skirmish {
                         u.pos,
                         u.type_id.clone(),
                         true,
+                        naval,
+                        u.no_wreck,
                     )
                 } else {
-                    (0, None, None, Role::Mobile, Vec2 { x: 0, y: 0 }, String::new(), false)
+                    (0, None, None, Role::Mobile, Vec2 { x: 0, y: 0 }, String::new(), false, false, false)
                 }
             };
+            if died && track_layers {
+                let bio = self.units.get(id).map(|u| u.lay.bio_r).unwrap_or(0);
+                if bio > 0 || self.catalog.get(&type_id).is_some_and(|t| !t.ext.layer.is_empty()) {
+                    layer_deaths.push((army, (pos.x, pos.y), type_id.clone(), bio));
+                }
+            }
+            if died
+                && track_fields
+                && let (Some(u), Some(t)) = (self.units.get(id), self.catalog.get(&type_id))
+            {
+                let fr = fields::field_radius_of(t, u);
+                if fr > 0 {
+                    field_deaths.push((army, (pos.x, pos.y), fr, u.enh.layer.field.residual_ticks));
+                }
+            }
+            if died && track_script_deaths {
+                self.script_unit_deaths.push(ScriptUnitDeath {
+                    id: *id,
+                    army,
+                    type_id: type_id.clone(),
+                    is_commander: role == Role::Commander,
+                    killer_unit,
+                });
+            }
+            if died && naval {
+                self.naval_lost += 1;
+                if killer_unit
+                    .and_then(|k| self.units.get(&k))
+                    .is_some_and(|k| k.domain == NavDomain::Naval && k.army != army)
+                {
+                    self.naval_kills += 1;
+                }
+            }
             if died {
                 if let Some(t) = self.catalog.get(&type_id) {
                     let stun = t.ext.stun.filter(|s| s.3).map(|s| (s.0, s.1));
@@ -7415,20 +11818,18 @@ impl Skirmish {
                 self.armies[army as usize].units_lost += 1;
                 if let Some(k) = killer {
                     self.armies[k as usize].kills += 1;
+                    if !self.are_allies(k, army) {
+                        killed_by[army as usize] = Some(k);
+                    }
                 }
                 if let Some(ku_id) = killer_unit
                     && let Some(ku) = self.units.get_mut(&ku_id)
                     && ku.alive
                 {
                     ku.vet_kills += 1;
-                    let thresholds = self
-                        .catalog
-                        .get(&ku.type_id)
-                        .map(|t| t.vet_thresholds)
-                        .unwrap_or([5, 10, 25, 50, 100]);
-                    while (ku.vet_level as usize) < 5
-                        && ku.vet_kills >= thresholds[ku.vet_level as usize]
-                    {
+                    let thresholds =
+                        self.catalog.get(&ku.type_id).map(|t| t.vet_thresholds).unwrap_or([5, 10, 25, 50, 100]);
+                    while (ku.vet_level as usize) < 5 && ku.vet_kills >= thresholds[ku.vet_level as usize] {
                         ku.vet_level += 1;
                         let boost = ku.max_hp / 10;
                         ku.max_hp += boost;
@@ -7436,17 +11837,30 @@ impl Skirmish {
                     }
                 }
                 if role == Role::Commander {
-                    self.emit_event(SimEvent::AcuDied {
-                        pos: (pos.x, pos.y, 2 * SCALE),
-                        army,
-                    });
+                    self.emit_event(SimEvent::AcuDied { pos: (pos.x, pos.y, 2 * SCALE), army });
                     if self.options.victory == VictoryCondition::Assassination {
                         dead_commanders.push(army);
                     }
                 } else if let Some(ut) = self.catalog.get(&type_id) {
                     let is_struct = ut.role.is_structure();
                     let ev_rad = (ut.radius * 2).max(2 * SCALE);
-                    let mass_left = (ut.cost_mass * 81) / 100;
+                    let mut pct = 81i64;
+                    let mut hold_drop = 0i64;
+                    if self.salvage_active {
+                        if let Some(k) = killer
+                            && let Some(r) = self.salvage_rule(k)
+                        {
+                            pct = pct.max(r.wreck_retention_pct);
+                        }
+                        if ut.ext.salv.wreck_pct > 0 {
+                            pct = pct.max(ut.ext.salv.wreck_pct);
+                        }
+                        hold_drop = self.units.get(id).map(|u| u.salv.hold).unwrap_or(0);
+                        if hold_drop > 0 {
+                            self.armies[army as usize].salvage_events[3] += 1;
+                        }
+                    }
+                    let mass_left = (ut.cost_mass * pct) / 100 + hold_drop;
                     if !is_struct {
                         self.emit_event(SimEvent::Explosion {
                             pos: (pos.x, pos.y, SCALE),
@@ -7454,20 +11868,14 @@ impl Skirmish {
                             is_nuke: false,
                         });
                     }
-                    if mass_left > 0 {
-                        self.wrecks.insert(
-                            *id,
-                            Wreck {
-                                id: *id,
-                                type_id,
-                                pos,
-                                mass_left,
-                            },
-                        );
+                    if mass_left > 0 && !no_wreck {
+                        self.wrecks.insert(*id, Wreck { id: *id, type_id, pos, mass_left });
                     }
                 }
             }
         }
+        self.layers_on_deaths(&layer_deaths);
+        self.fields_on_deaths(&field_deaths);
         // Phase 33: death weapons hit everything around the wreck (chain deaths resolve next
         // tick); on-death EMP stuns enemy mobiles.
         if !death_fx.is_empty() {
@@ -7475,7 +11883,11 @@ impl Skirmish {
             for (army, p, dmg, radius, stun) in death_fx {
                 if dmg > 0 {
                     self.splash_damage(army, p, radius, dmg, None, true, &shield_ids);
-                    self.emit_event(SimEvent::Explosion { pos: (p.0, p.1, SCALE), radius: radius.max(2 * SCALE), is_nuke: radius >= 15 * SCALE });
+                    self.emit_event(SimEvent::Explosion {
+                        pos: (p.0, p.1, SCALE),
+                        radius: radius.max(2 * SCALE),
+                        is_nuke: radius >= 15 * SCALE,
+                    });
                 }
                 if let Some((ticks, r)) = stun {
                     self.apply_stun(army, p, r, ticks);
@@ -7487,7 +11899,8 @@ impl Skirmish {
         if matches!(victory, VictoryCondition::Supremacy | VictoryCondition::Annihilation) {
             for ai in 0..self.armies.len() {
                 let army = ai as ArmyId;
-                if self.armies[ai].defeated {
+                // Phase 103: a mode's scripted army (survival waves) has no base to lose.
+                if self.armies[ai].defeated || self.is_scripted_army(army) {
                     continue;
                 }
                 let holds_on = self.units.values().any(|u| {
@@ -7501,13 +11914,59 @@ impl Skirmish {
                 }
             }
         }
+        let share = self.options.share;
+        if share != ShareCondition::Destroy {
+            dead_commanders.sort_unstable();
+            dead_commanders.dedup();
+        }
+        let dying = dead_commanders.clone();
         for army in dead_commanders {
+            // Phase 103 share conditions (the default destroys everything, as before).
+            match share {
+                ShareCondition::Destroy | ShareCondition::UntilDeath => {}
+                ShareCondition::FullShare | ShareCondition::ToKiller => {
+                    let to = if share == ShareCondition::FullShare {
+                        let team = self.armies[army as usize].team;
+                        let mut counts: BTreeMap<ArmyId, u32> = BTreeMap::new();
+                        for a in self
+                            .armies
+                            .iter()
+                            .filter(|a| a.id != army && a.team == team && !a.defeated && !dying.contains(&a.id))
+                        {
+                            counts.insert(a.id, 0);
+                        }
+                        for u in self.units.values().filter(|u| u.alive) {
+                            if let Some(c) = counts.get_mut(&u.army) {
+                                *c += 1;
+                            }
+                        }
+                        counts.iter().max_by_key(|(id, c)| (**c, std::cmp::Reverse(**id))).map(|(id, _)| *id)
+                    } else {
+                        killed_by[army as usize]
+                            .filter(|k| self.army(*k).is_some_and(|a| !a.defeated) && !dying.contains(k))
+                    };
+                    if let Some(to) = to {
+                        let ids: Vec<UnitId> =
+                            self.units.values().filter(|u| u.alive && u.army == army).map(|u| u.id).collect();
+                        self.transfer_units(army, &ids, to, true);
+                    }
+                }
+            }
             self.armies[army as usize].defeated = true;
             for u in self.units.values_mut() {
                 if u.army == army && u.alive {
                     u.alive = false;
                     u.hp = 0;
                     self.armies[army as usize].units_lost += 1;
+                }
+            }
+            if share == ShareCondition::UntilDeath {
+                for u in self.units.values_mut() {
+                    if u.given_by == Some(army) && u.alive {
+                        u.alive = false;
+                        u.hp = 0;
+                        self.armies[u.army as usize].units_lost += 1;
+                    }
                 }
             }
         }
@@ -7527,6 +11986,7 @@ impl Skirmish {
         }
         if self.units.values().any(|u| !u.alive && u.role.is_structure()) {
             self.walls_dirty = true;
+            self.adjacency_dirty = true;
         }
         self.units.retain(|_, u| u.alive);
         let live: Vec<UnitId> = self.units.keys().copied().collect();
@@ -7536,21 +11996,53 @@ impl Skirmish {
             }
         }
 
+        let has_map_script = self.map_script.is_some();
         let alive_armies: Vec<(ArmyId, u8)> = self
             .armies
             .iter()
-            .filter(|a| !a.defeated)
+            .filter(|a| !a.defeated && (!has_map_script || !self.is_scripted_army(a.id)))
             .map(|a| (a.id, a.team))
             .collect();
         let mut distinct_teams: Vec<u8> = alive_armies.iter().map(|&(_, t)| t).collect();
         distinct_teams.sort_unstable();
         distinct_teams.dedup();
-        self.result = match distinct_teams.len() {
-            _ if victory == VictoryCondition::Sandbox => None,
-            0 => Some(GameResult::Draw),
-            1 => Some(GameResult::Victory(alive_armies[0].0)),
-            _ => None,
-        };
+        if has_map_script {
+            let mut total_player_teams: Vec<u8> =
+                self.armies.iter().filter(|a| !self.is_scripted_army(a.id)).map(|a| a.team).collect();
+            total_player_teams.sort_unstable();
+            total_player_teams.dedup();
+            if total_player_teams.len() <= 1 {
+                // Single-team co-op / survival map: players win only via script EndGame/OnVictory;
+                // players lose immediately when all non-scripted player armies are defeated.
+                if alive_armies.is_empty() && victory != VictoryCondition::Sandbox {
+                    let p0 = self.armies.iter().find(|a| !self.is_scripted_army(a.id)).map(|a| a.id).unwrap_or(0);
+                    let enemy = self
+                        .armies
+                        .iter()
+                        .find(|a| self.is_scripted_army(a.id) && !a.defeated && self.are_enemies(p0, a.id))
+                        .or_else(|| self.armies.iter().find(|a| self.is_scripted_army(a.id) && !a.defeated))
+                        .map(|a| a.id);
+                    self.result = Some(match enemy {
+                        Some(e) => GameResult::Victory(e),
+                        None => GameResult::Draw,
+                    });
+                }
+            } else {
+                self.result = match distinct_teams.len() {
+                    _ if victory == VictoryCondition::Sandbox => None,
+                    0 => Some(GameResult::Draw),
+                    1 => Some(GameResult::Victory(alive_armies[0].0)),
+                    _ => None,
+                };
+            }
+        } else {
+            self.result = match distinct_teams.len() {
+                _ if victory == VictoryCondition::Sandbox => None,
+                0 => Some(GameResult::Draw),
+                1 => Some(GameResult::Victory(alive_armies[0].0)),
+                _ => None,
+            };
+        }
     }
 
     // ----- hashing -------------------------------------------------------------
@@ -7579,6 +12071,16 @@ impl Skirmish {
         if let Some(ms) = &self.mission {
             m(&mut h, &ms.digest().to_le_bytes());
         }
+        for eco in &self.mission_eco {
+            for v in eco {
+                m(&mut h, &v.to_le_bytes());
+            }
+        }
+        if let Some((x0, z0, x1, z1)) = self.playable {
+            for v in [x0, z0, x1, z1] {
+                m(&mut h, &v.to_le_bytes());
+            }
+        }
         for p in self.props.values() {
             m(&mut h, &p.mass.to_le_bytes());
             m(&mut h, &p.energy.to_le_bytes());
@@ -7606,6 +12108,12 @@ impl Skirmish {
             for v in [u.hp, u.pos.x, u.pos.y, u.altitude, u.shield_hp] {
                 m(&mut h, &v.to_le_bytes());
             }
+            // Phase 59: movement & flight state.
+            for v in [u.cur_speed, u.heading_mrad, u.bank_mrad] {
+                m(&mut h, &v.to_le_bytes());
+            }
+            m(&mut h, &[u8::from(u.heading_init)]);
+            m(&mut h, &u.air_breakoff_ticks.to_le_bytes());
             m(&mut h, &u.silo_missiles.to_le_bytes());
             m(&mut h, &u.fuel.to_le_bytes());
             m(&mut h, &[u8::from(u.auto_refuel)]);
@@ -7619,8 +12127,21 @@ impl Skirmish {
             if let Some(j) = &u.build {
                 m(&mut h, &j.project.progress.to_le_bytes());
             }
-            for w in &u.weapons {
+            for (wi, w) in u.weapons.iter().enumerate() {
                 m(&mut h, &w.cooldown.to_le_bytes());
+                if w.shot_idx > 0 {
+                    m(&mut h, &w.shot_idx.to_le_bytes());
+                }
+                if w.energy_debt > 0 {
+                    m(&mut h, b"ADJW");
+                    m(&mut h, &(wi as u32).to_le_bytes());
+                    m(&mut h, &w.energy_debt.to_le_bytes());
+                }
+            }
+            // Rules v26: FA adjacency state & maintenance stall flag.
+            u.adj.mix_hash(&mut |b| m(&mut h, b));
+            if u.maint_stalled {
+                m(&mut h, b"ADJS");
             }
             // Phase 18 state, mixed only when non-default so pre-Phase-18 hashes are kept.
             if u.carried_by.is_some()
@@ -7644,11 +12165,76 @@ impl Skirmish {
                     m(&mut h, &v.to_le_bytes());
                 }
             }
+            // Phase 89 ability state, mixed only when non-default (pre-Phase-89 hashes kept).
+            if !u.buffs.is_empty() || u.teleport_progress > 0 || u.enh.missile.is_some() {
+                m(&mut h, b"P89U");
+                for b in &u.buffs {
+                    m(&mut h, b.def.name.as_bytes());
+                    m(&mut h, &b.expires.to_le_bytes());
+                }
+                m(&mut h, &u.teleport_progress.to_le_bytes());
+                m(&mut h, &u.silo_progress.to_le_bytes());
+            }
+            if u.invulnerable || u.no_wreck {
+                m(&mut h, b"P99U");
+                m(&mut h, &[u8::from(u.invulnerable), u8::from(u.no_wreck)]);
+            }
+            // Phase 124 layer state, mixed only when non-default (FA games keep their hashes).
+            layers::mix_unit(&mut h, &u.lay);
+            // Phase 125 salvage state, mixed only when non-default (FA & Bloom hashes unchanged).
+            salvage::mix_unit(&mut h, &u.salv);
+        }
+        if let Some(l) = &self.layers {
+            l.mix_patches(&mut h);
+        }
+        // Phase 98: formation anchors (mixed only while formations exist).
+        if !self.formations.is_empty() {
+            m(&mut h, b"P98F");
+            for (fid, f) in &self.formations {
+                m(&mut h, &fid.to_le_bytes());
+                for v in [f.anchor.0, f.anchor.1, f.travelled, f.members.len() as i64, i64::from(f.done)] {
+                    m(&mut h, &v.to_le_bytes());
+                }
+            }
         }
         if self.options != GameOptions::default() {
             m(&mut h, b"P18O");
             m(&mut h, &[self.options.victory.code()]);
             m(&mut h, &self.options.unit_cap.to_le_bytes());
+            if self.options.share != ShareCondition::default() {
+                m(&mut h, b"P103S");
+                m(&mut h, &[self.options.share.code()]);
+            }
+        }
+        if let Some(md) = &self.mode {
+            m(&mut h, b"P103M");
+            m(&mut h, &md.digest().to_le_bytes());
+        }
+        if let Some(ms) = &self.map_script {
+            m(&mut h, b"P99S");
+            m(&mut h, &ms.digest().to_le_bytes());
+        }
+        if let Some(mat) = &self.alliances {
+            m(&mut h, b"P99A");
+            for row in mat {
+                m(&mut h, row);
+            }
+        }
+        if !self.build_restrictions.is_empty() || self.script_ignore_unit_cap != 0 || !self.script_army_caps.is_empty()
+        {
+            m(&mut h, b"P99R");
+            m(&mut h, &self.script_ignore_unit_cap.to_le_bytes());
+            for (&a, &c) in &self.script_army_caps {
+                m(&mut h, &[a]);
+                m(&mut h, &c.to_le_bytes());
+            }
+            for (&a, set) in &self.build_restrictions {
+                m(&mut h, &[a]);
+                for s in set {
+                    m(&mut h, s.as_bytes());
+                    m(&mut h, &[0]);
+                }
+            }
         }
         for (wid, w) in &self.wrecks {
             m(&mut h, &wid.to_le_bytes());
@@ -7683,21 +12269,20 @@ pub(crate) mod tests {
     use super::*;
 
     fn ty(id: &str, role: Role, hp: i64, speed: i64, dmg: i64, range: i64) -> UnitType {
+        let speed_per_tick = speed * SCALE / 10;
+        let domain = NavDomain::Land;
         UnitType {
             id: id.into(),
             name: id.into(),
             role,
             tier: 1,
-            domain: if role.is_structure() {
-                NavDomain::Land
-            } else {
-                NavDomain::Land
-            },
+            domain,
             strategic_icon: default_strategic_icon(role, 1).into(),
             upgrades_to: None,
             max_hp: hp * SCALE,
-            speed_per_tick: speed * SCALE / 10,
+            speed_per_tick,
             elevation: 0,
+            motion: MotionSpec::default_for(domain, speed_per_tick, false),
             weapons: if dmg > 0 {
                 vec![WeaponType {
                     label: "Gun".into(),
@@ -7717,6 +12302,14 @@ pub(crate) mod tests {
                     emp: false,
                     kamikaze: false,
                     stun: None,
+                    forward_arc_mrad: 0,
+                    rof_milli: 1000,
+                    naval_only: false,
+                    sub_only: false,
+                    burst: Burst::SINGLE,
+                    energy_required: 0,
+                    energy_drain_per_tick: 0,
+                    energy_charge_first: false,
                 }]
             } else {
                 vec![]
@@ -7747,8 +12340,20 @@ pub(crate) mod tests {
                 Role::Hydro => 10_000,
                 _ => 0,
             },
-            storage_mass: if role == Role::Commander { 650 * SCALE } else if role == Role::MassStorage { 500 * SCALE } else { 0 },
-            storage_energy: if role == Role::Commander { 4000 * SCALE } else if role == Role::EnergyStorage { 5000 * SCALE } else { 0 },
+            storage_mass: if role == Role::Commander {
+                650 * SCALE
+            } else if role == Role::MassStorage {
+                500 * SCALE
+            } else {
+                0
+            },
+            storage_energy: if role == Role::Commander {
+                4000 * SCALE
+            } else if role == Role::EnergyStorage {
+                5000 * SCALE
+            } else {
+                0
+            },
             vision_radius: 26 * SCALE,
             radar_radius: if role == Role::Radar { 115 * SCALE } else { 0 },
             shield_max_hp: if role == Role::Shield { 500 * SCALE } else { 0 },
@@ -7763,13 +12368,96 @@ pub(crate) mod tests {
             missile_range: if role == Role::MissileSilo { 200 * SCALE } else { 0 },
             missile_stun: None,
             intercept_radius: if role == Role::MissileDefense { 30 * SCALE } else { 0 },
-            radius: if role.is_structure() { 3 * SCALE } else { SCALE / 2 },
+            radius: match role {
+                Role::Wall | Role::PointDefense | Role::AntiAir => SCALE / 2,
+                Role::Extractor
+                | Role::Generator
+                | Role::MassStorage
+                | Role::EnergyStorage
+                | Role::Radar
+                | Role::EngStation => SCALE,
+                Role::MissileDefense => 3 * SCALE / 2,
+                Role::Hydro | Role::Shield | Role::MissileSilo | Role::AirStaging => 3 * SCALE,
+                Role::Factory | Role::AirFactory | Role::Orbital => 4 * SCALE,
+                Role::NavalFactory => 7 * SCALE,
+                _ => SCALE / 2,
+            },
             size: [SCALE; 3],
-            ext: UnitTypeExt {
-                transport_class: if matches!(role, Role::Mobile | Role::Engineer | Role::Commander) { 1 } else { 0 },
-                intercept_tactical: role == Role::MissileDefense,
-                intercept_reset: if role == Role::MissileDefense { 20 } else { 0 },
-                ..UnitTypeExt::default()
+            selection_size: [SCALE; 2],
+            footprint_cells: match role {
+                Role::Wall
+                | Role::PointDefense
+                | Role::AntiAir
+                | Role::Extractor
+                | Role::Generator
+                | Role::MassStorage
+                | Role::EnergyStorage
+                | Role::Radar
+                | Role::EngStation => (1, 1),
+                Role::MissileDefense => (2, 2),
+                Role::Hydro | Role::Shield | Role::MissileSilo | Role::AirStaging => (3, 3),
+                Role::Factory | Role::AirFactory | Role::Orbital => (5, 5),
+                Role::NavalFactory => (4, 10),
+                _ => (1, 1),
+            },
+            skirt_cells: match role {
+                Role::Wall | Role::PointDefense | Role::AntiAir => (1, 1),
+                Role::Extractor
+                | Role::Generator
+                | Role::MassStorage
+                | Role::EnergyStorage
+                | Role::Radar
+                | Role::EngStation => (2, 2),
+                Role::MissileDefense => (3, 3),
+                Role::Hydro | Role::Shield | Role::MissileSilo | Role::AirStaging => (6, 6),
+                Role::Factory | Role::AirFactory | Role::Orbital => (8, 8),
+                Role::NavalFactory => (12, 14),
+                _ => (1, 1),
+            },
+            ext: {
+                let mut cats = Vec::new();
+                if role.is_structure() {
+                    cats.push("STRUCTURE".to_string());
+                    let sc = match role {
+                        Role::Wall | Role::PointDefense | Role::AntiAir => "SIZE4",
+                        Role::Extractor
+                        | Role::Generator
+                        | Role::MassStorage
+                        | Role::EnergyStorage
+                        | Role::Radar
+                        | Role::EngStation => "SIZE4",
+                        Role::MissileDefense => "SIZE8",
+                        Role::Hydro | Role::Shield | Role::MissileSilo | Role::AirStaging => "SIZE12",
+                        Role::Factory | Role::AirFactory | Role::Orbital => "SIZE16",
+                        Role::NavalFactory => "SIZE20",
+                        _ => "SIZE4",
+                    };
+                    cats.push(sc.to_string());
+                    if matches!(role, Role::MissileSilo | Role::MissileDefense) {
+                        cats.push("SILO".to_string());
+                    }
+                }
+                let adjacency = match role {
+                    Role::Generator => Some("T1PowerGeneratorAdjacencyBuffs".into()),
+                    Role::Hydro => Some("HydrocarbonAdjacencyBuffs".into()),
+                    Role::Extractor => Some("T1MassExtractorAdjacencyBuffs".into()),
+                    Role::MassStorage => Some("T1MassStorageAdjacencyBuffs".into()),
+                    Role::EnergyStorage => Some("T1EnergyStorageAdjacencyBuffs".into()),
+                    _ => None,
+                };
+                UnitTypeExt {
+                    transport_class: if matches!(role, Role::Mobile | Role::Engineer | Role::Commander) {
+                        1
+                    } else {
+                        0
+                    },
+                    intercept_tactical: role == Role::MissileDefense,
+                    intercept_reset: if role == Role::MissileDefense { 20 } else { 0 },
+                    categories: cats,
+                    adjacency,
+                    has_buildable_category: role.is_factory() || role.is_builder() || role == Role::EngStation,
+                    ..UnitTypeExt::default()
+                }
             },
         }
     }
@@ -7802,6 +12490,7 @@ pub(crate) mod tests {
             let mut air = ty(air_id, Role::Mobile, 180, 12, 30, 22);
             air.domain = NavDomain::Air;
             air.elevation = 16 * SCALE;
+            air.motion = MotionSpec::default_for(NavDomain::Air, air.speed_per_tick, true);
             air.weapons[0].anti_air = true;
             c.types.insert(air_id.into(), air);
             c.types.insert(sh_id.into(), ty(sh_id, Role::Shield, 400, 0, 0, 0));
@@ -7844,6 +12533,7 @@ pub(crate) mod tests {
                 t3_land_units: vec![],
                 air_units: vec![air_id.into()],
                 naval_units: vec![],
+                ..Faction::default()
             });
         }
         c
@@ -7985,9 +12675,8 @@ pub(crate) mod tests {
 
         // A flow-field group (>= 6 movers) also respects a wall line built mid-route.
         let mut w = wall_world();
-        let group: Vec<UnitId> = (0..8)
-            .map(|i| w.spawn_unit(0, "RT", (90 * SCALE + i * 2 * SCALE, 120 * SCALE)).unwrap())
-            .collect();
+        let group: Vec<UnitId> =
+            (0..8).map(|i| w.spawn_unit(0, "RT", (90 * SCALE + i * 2 * SCALE, 120 * SCALE)).unwrap()).collect();
         w.issue(0, Command::Move { units: group.clone(), x: 170 * SCALE, y: 120 * SCALE, queue: false });
         w.run(5);
         for z in 60..180 {
@@ -8015,7 +12704,8 @@ pub(crate) mod tests {
         let _ = pd;
 
         // Annihilation: an army that only has walls left is defeated.
-        let mut w = wall_world().with_options(GameOptions { victory: VictoryCondition::Annihilation, ..GameOptions::default() });
+        let mut w = wall_world()
+            .with_options(GameOptions { victory: VictoryCondition::Annihilation, ..GameOptions::default() });
         w.spawn_unit(1, "RWALL", (200 * SCALE + SCALE / 2, 200 * SCALE + SCALE / 2)).unwrap();
         let blue_acu = w.commander_of(1).unwrap().id;
         w.units.get_mut(&blue_acu).unwrap().hp = 0;
@@ -8025,16 +12715,197 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn walls_place_flush_but_other_structures_keep_their_margin() {
+    fn structure_boxes_accept_touching_and_reject_overlapping() {
         let mut w = wall_world();
+        // 1×1 walls stand flush both before and after `step()` stamps path cells.
         w.spawn_unit(0, "RWALL", (100 * SCALE + SCALE / 2, 100 * SCALE + SCALE / 2)).unwrap();
+        w.step();
         assert!(w.site_is_free("RWALL", 101 * SCALE + SCALE / 2, 100 * SCALE + SCALE / 2), "adjacent wall section");
         assert!(!w.site_is_free("RWALL", 100 * SCALE + SCALE / 2, 100 * SCALE + SCALE / 2), "same spot");
-        // PD (3 m half-size) may touch a wall but not overlap it.
-        assert!(w.site_is_free("RPD", 104 * SCALE + SCALE / 2, 100 * SCALE + SCALE / 2));
-        assert!(!w.site_is_free("RPD", 103 * SCALE, 100 * SCALE + SCALE / 2));
-        w.spawn_unit(0, "RPD", (60 * SCALE, 60 * SCALE)).unwrap();
-        assert!(!w.site_is_free("RPD", 66 * SCALE + SCALE / 2, 60 * SCALE), "PDs keep the 1 m margin");
+        assert!(!w.site_is_free("RWALL", 101 * SCALE, 100 * SCALE + SCALE / 2), "overlapping by half a cell");
+
+        // 2×2 generators stand flush edge-to-edge and corner-to-corner, never overlapping.
+        w.spawn_unit(0, "RP", (60 * SCALE + SCALE / 2, 60 * SCALE + SCALE / 2)).unwrap();
+        w.step();
+        assert!(w.site_is_free("RP", 62 * SCALE + SCALE / 2, 60 * SCALE + SCALE / 2), "touching east edge");
+        assert!(w.site_is_free("RP", 58 * SCALE + SCALE / 2, 60 * SCALE + SCALE / 2), "touching west edge");
+        assert!(w.site_is_free("RP", 60 * SCALE + SCALE / 2, 62 * SCALE + SCALE / 2), "touching south edge");
+        assert!(w.site_is_free("RP", 62 * SCALE + SCALE / 2, 62 * SCALE + SCALE / 2), "touching corner");
+        assert!(!w.site_is_free("RP", 62 * SCALE + SCALE / 2 - 1, 60 * SCALE + SCALE / 2), "overlapping by 1 milli");
+        assert!(!w.site_is_free("RP", 61 * SCALE + SCALE / 2, 60 * SCALE + SCALE / 2), "overlapping by 1 cell");
+
+        // Non-square rectangular box (2×4): touching on X (2 m) vs Z (4 m).
+        let mut rect = ty("RRECT", Role::Radar, 100, 0, 0, 0);
+        rect.footprint_cells = (2, 4);
+        rect.skirt_cells = (2, 4);
+        rect.radius = 2 * SCALE;
+        w.catalog.types.insert("RRECT".into(), rect);
+        w.spawn_unit(0, "RRECT", (140 * SCALE, 140 * SCALE)).unwrap();
+        w.step();
+        assert!(w.site_is_free("RRECT", 142 * SCALE, 140 * SCALE), "touching along 2 m X span");
+        assert!(!w.site_is_free("RRECT", 141 * SCALE, 140 * SCALE), "overlapping along X");
+        assert!(w.site_is_free("RRECT", 140 * SCALE, 144 * SCALE), "touching along 4 m Z span");
+        assert!(!w.site_is_free("RRECT", 140 * SCALE, 143 * SCALE), "overlapping along Z");
+
+        // Per-cell site grid agrees with `site_is_free` and highlights only the overlapping cells.
+        let partial = w.site_cell_grid("RRECT", 141 * SCALE, 140 * SCALE).unwrap();
+        assert!(!partial.all_free());
+        assert_eq!(partial.nx, 2);
+        assert_eq!(partial.nz, 4);
+        // Left column (ix=0) overlaps `[139, 141]`, right column (ix=1) is `[141, 142]` (free!).
+        for iz in 0..4 {
+            assert!(!partial.cell_free(0, iz), "overlapping column blocked");
+            assert!(partial.cell_free(1, iz), "non-overlapping column free");
+        }
+        let flush = w.site_cell_grid("RRECT", 142 * SCALE, 140 * SCALE).unwrap();
+        assert!(flush.all_free());
+    }
+
+    #[test]
+    fn grid_snapping_odd_and_even_and_blueprint_skirts() {
+        // Odd footprint snaps to cell centres (.5), even to cell corners (.0).
+        assert_eq!(snap_grid_axis(0, 1), 500);
+        assert_eq!(snap_grid_axis(999, 1), 500);
+        assert_eq!(snap_grid_axis(1_000, 1), 1_500);
+        assert_eq!(snap_grid_axis(100_200, 3), 100_500);
+        assert_eq!(snap_grid_axis(100_500, 5), 100_500);
+
+        assert_eq!(snap_grid_axis(0, 2), 0);
+        assert_eq!(snap_grid_axis(499, 2), 0);
+        assert_eq!(snap_grid_axis(500, 2), 1_000);
+        assert_eq!(snap_grid_axis(100_400, 4), 100_000);
+        assert_eq!(snap_grid_axis(100_600, 6), 101_000);
+
+        // Blueprint parsing extracts Footprint.SizeX/Z and Physics.SkirtSizeX/Z faithfully.
+        let mex_bp = blueprint::parse_blueprint(
+            r#"UnitBlueprint {
+                SizeX = 0.75, SizeY = 1.4, SizeZ = 0.75,
+                Categories = { 'STRUCTURE', 'MASSEXTRACTION', 'TECH1', 'UEF' },
+                Physics = { SkirtOffsetX = -0.5, SkirtOffsetZ = -0.5, SkirtSizeX = 2, SkirtSizeZ = 2 },
+            }"#,
+        )
+        .unwrap();
+        let mex = UnitType::from_blueprint("UEB1103", Role::Extractor, &mex_bp);
+        assert_eq!(mex.footprint_cells, (1, 1));
+        assert_eq!(mex.skirt_cells, (2, 2));
+        assert_eq!(mex.snap_pos(581_300, 872_700), (581_500, 872_500));
+
+        let smd_bp = blueprint::parse_blueprint(
+            r#"UnitBlueprint {
+                SizeX = 1.75, SizeY = 1.75, SizeZ = 1.75,
+                Categories = { 'STRUCTURE', 'ANTIMISSILE', 'TECH3', 'UEF' },
+                Physics = { SkirtOffsetX = -0.5, SkirtOffsetZ = -0.5, SkirtSizeX = 3, SkirtSizeZ = 3 },
+            }"#,
+        )
+        .unwrap();
+        let smd = UnitType::from_blueprint("UEB4302", Role::MissileDefense, &smd_bp);
+        assert_eq!(smd.footprint_cells, (2, 2));
+        assert_eq!(smd.skirt_cells, (3, 3));
+        assert_eq!(smd.snap_pos(121_200, 99_800), (121_000, 100_000));
+
+        let fac_bp = blueprint::parse_blueprint(
+            r#"UnitBlueprint {
+                SizeX = 4.2, SizeY = 0.6, SizeZ = 4.4,
+                Footprint = { SizeX = 5, SizeZ = 5 },
+                Categories = { 'STRUCTURE', 'FACTORY', 'LAND', 'TECH1', 'UEF' },
+                Physics = { SkirtOffsetX = -1.5, SkirtOffsetZ = -1.5, SkirtSizeX = 8, SkirtSizeZ = 8 },
+            }"#,
+        )
+        .unwrap();
+        let fac = UnitType::from_blueprint("UEB0101", Role::Factory, &fac_bp);
+        assert_eq!(fac.footprint_cells, (5, 5));
+        assert_eq!(fac.skirt_cells, (8, 8));
+        assert_eq!(fac.box_half(), (4 * SCALE, 4 * SCALE));
+        assert_eq!(fac.snap_pos(89_100, 967_900), (89_500, 967_500));
+    }
+
+    #[test]
+    fn four_storages_fit_flush_around_mex_and_pinwheel_pgens_around_fabricator() {
+        let mut cat = test_catalog();
+        let ms = ty("RMS", Role::MassStorage, 300, 0, 0, 0);
+        let mut fab = ty("RFAB3", Role::Generator, 600, 0, 0, 0);
+        fab.tier = 3;
+        fab.mass_per_tick = 1200;
+        fab.energy_per_tick = 0;
+        fab.ext.maint_energy_per_tick = 350_000;
+        fab.ext.categories = vec!["STRUCTURE".into(), "SIZE12".into()];
+        fab.ext.adjacency = Some("T3MassFabricatorAdjacencyBuffs".into());
+        fab.footprint_cells = (3, 3);
+        fab.skirt_cells = (6, 6);
+        fab.radius = 3 * SCALE;
+        let mut pgen3 = ty("RP3", Role::Generator, 1000, 0, 0, 0);
+        pgen3.tier = 3;
+        pgen3.ext.categories = vec!["STRUCTURE".into(), "SIZE16".into()];
+        pgen3.ext.adjacency = Some("T3PowerGeneratorAdjacencyBuffs".into());
+        pgen3.footprint_cells = (5, 5);
+        pgen3.skirt_cells = (8, 8);
+        pgen3.radius = 4 * SCALE;
+        cat.types.insert("RMS".into(), ms);
+        cat.types.insert("RFAB3".into(), fab);
+        cat.types.insert("RP3".into(), pgen3);
+        cat.factions[0].mass_storage = "RMS".into();
+
+        let mex_pos = (100 * SCALE + SCALE / 2, 100 * SCALE + SCALE / 2);
+        let mut w = Skirmish::new(
+            cat,
+            PathGrid::new(64, 64, 4 * SCALE),
+            (256 * SCALE, 256 * SCALE),
+            vec![mex_pos],
+            &[
+                ArmySetup { name: "A".into(), faction: 0, start: (96 * SCALE, 100 * SCALE), team: 0 },
+                ArmySetup { name: "B".into(), faction: 1, start: (230 * SCALE, 230 * SCALE), team: 1 },
+            ],
+            17,
+        )
+        .unwrap();
+        let mex_id = w.spawn_unit(0, "RM", mex_pos).unwrap();
+        w.mass_claims[0] = Some(mex_id);
+        w.step();
+
+        let slots = w.adjacency_ring_slots(mex_id, "RMS");
+        assert_eq!(slots.len(), 4);
+        assert!(slots.iter().all(|&(_, ok)| ok), "all 4 flush storage slots are free: {slots:?}");
+        let mex_box = w.unit(mex_id).unwrap().footprint_box();
+        let ms_half = w.catalog.get("RMS").unwrap().box_half();
+        for &(p, _) in &slots {
+            let b = RectBox::from_center(p.0, p.1, ms_half);
+            assert!(!b.overlaps(&mex_box), "storage must not overlap mex");
+            assert!(b.touches_edge(&mex_box), "storage must stand flush against mex");
+        }
+
+        // Build all 4 storages on the ACU and verify they complete cleanly and boost the mex.
+        let acu = w.commander_of(0).unwrap().id;
+        w.armies[0].mass = 5_000 * SCALE;
+        w.armies[0].energy = 50_000 * SCALE;
+        for (i, &(p, _)) in slots.iter().enumerate() {
+            assert!(w.apply_command_direct(
+                0,
+                Command::Build { builder: acu, unit_type: "RMS".into(), x: p.0, y: p.1, queue: i > 0 }
+            ));
+        }
+        w.run(200);
+        let built_ms: Vec<&Unit> = w.units().filter(|u| u.role == Role::MassStorage).collect();
+        assert_eq!(built_ms.len(), 4, "all 4 flush storages completed");
+        assert_eq!(w.unit(mex_id).unwrap().adj.mass_prod_ppm, 1_500_000, "4 adjacent storages = +50% (4 x +12.5%)");
+
+        // T3 Mass Fabricator (6×6) ringed with T1 pgens (2×2 → 12 flush) & T3 pgens (8×8 → 4 pinwheel).
+        let fab_id = w.spawn_unit(0, "RFAB3", (160 * SCALE + SCALE / 2, 160 * SCALE + SCALE / 2)).unwrap();
+        w.step();
+        let t1_ring = w.adjacency_ring_slots(fab_id, "RP");
+        assert_eq!(t1_ring.len(), 12);
+        assert!(t1_ring.iter().all(|&(_, ok)| ok));
+        let t3_ring = w.adjacency_ring_slots(fab_id, "RP3");
+        assert_eq!(t3_ring.len(), 4);
+        assert!(t3_ring.iter().all(|&(_, ok)| ok));
+        let fab_box = w.unit(fab_id).unwrap().footprint_box();
+        let p3_half = w.catalog.get("RP3").unwrap().box_half();
+        for (i, &(pa, _)) in t3_ring.iter().enumerate() {
+            let ba = RectBox::from_center(pa.0, pa.1, p3_half);
+            assert!(ba.touches_edge(&fab_box) && !ba.overlaps(&fab_box));
+            for &(pb, _) in &t3_ring[i + 1..] {
+                assert!(!ba.overlaps(&RectBox::from_center(pb.0, pb.1, p3_half)), "pinwheel slots never overlap");
+            }
+        }
     }
 
     /// Phase 29 fixture: `wall_world` plus a static projectile gun `RGUN` (25 dmg, 26 m,
@@ -8218,7 +13089,8 @@ pub(crate) mod tests {
     fn staging_slots_are_limited_and_dead_platforms_release_aircraft() {
         let mut w = staging_world();
         let st = w.spawn_unit(0, "RSTAGE", (60 * SCALE, 60 * SCALE)).unwrap();
-        let fs: Vec<UnitId> = (0..3).map(|i| w.spawn_unit(0, "RAIR", (60 * SCALE + i * SCALE, 70 * SCALE)).unwrap()).collect();
+        let fs: Vec<UnitId> =
+            (0..3).map(|i| w.spawn_unit(0, "RAIR", (60 * SCALE + i * SCALE, 70 * SCALE)).unwrap()).collect();
         for &f in &fs {
             w.units.get_mut(&f).unwrap().hp = 10 * SCALE;
         }
@@ -8226,7 +13098,10 @@ pub(crate) mod tests {
         w.run(10);
         let docked = fs.iter().filter(|f| w.unit(**f).unwrap().carried_by == Some(st)).count();
         assert_eq!(docked, 2, "only two docking slots");
-        assert!(!w.apply_command_direct(1, Command::Dock { units: vec![], staging: st, queue: false }), "enemy cannot dock");
+        assert!(
+            !w.apply_command_direct(1, Command::Dock { units: vec![], staging: st, queue: false }),
+            "enemy cannot dock"
+        );
 
         w.units.get_mut(&st).unwrap().hp = 0;
         w.run(2);
@@ -8328,7 +13203,10 @@ pub(crate) mod tests {
         assert!(flew, "pod flew out to the damaged PD");
         assert_eq!(w.unit(hurt).unwrap().hp, w.unit(hurt).unwrap().max_hp, "pod repaired it");
         let p = w.unit(pod).unwrap();
-        assert!(dist_sq((p.pos.x, p.pos.y), (100 * SCALE, 100 * SCALE)) <= (2 * SCALE as i128).pow(2), "pod returned home");
+        assert!(
+            dist_sq((p.pos.x, p.pos.y), (100 * SCALE, 100 * SCALE)) <= (2 * SCALE as i128).pow(2),
+            "pod returned home"
+        );
 
         // A destroyed pod is rebuilt (paid), the upgrade adds a second one.
         w.units.get_mut(&pod).unwrap().hp = 0;
@@ -8357,7 +13235,14 @@ pub(crate) mod tests {
         fat.build_rate = 40;
         fat.radius = 3 * SCALE;
         fat.ext.mobile_factory = true;
-        fat.ext.staging = Some(StagingSpec { slots: 2, refuel_multiplier: 1, repair_permille: 0, repair_energy: 0, repair_mass: 0, scan_radius: 300 * SCALE });
+        fat.ext.staging = Some(StagingSpec {
+            slots: 2,
+            refuel_multiplier: 1,
+            repair_permille: 0,
+            repair_energy: 0,
+            repair_mass: 0,
+            scan_radius: 300 * SCALE,
+        });
         let mut mega = ty("RMEGA", Role::Experimental, 5_000, 2, 0, 0);
         mega.build_rate = 40;
         mega.build_range = SCALE;
@@ -8391,7 +13276,10 @@ pub(crate) mod tests {
         }
         let (tank, fat_pos) = made.expect("the moving factory produced a tank");
         assert!(fat_pos.x > 60 * SCALE, "it was moving");
-        assert!(dist_sq((tank.x, tank.y), (fat_pos.x, fat_pos.y)) <= (8 * SCALE as i128).pow(2), "tank rolls off next to it");
+        assert!(
+            dist_sq((tank.x, tank.y), (fat_pos.x, fat_pos.y)) <= (8 * SCALE as i128).pow(2),
+            "tank rolls off next to it"
+        );
 
         // Mobile air staging: a docked fighter rides along.
         let f = w.spawn_unit(0, "RAIR", (fat_pos.x, fat_pos.y + 5 * SCALE)).unwrap();
@@ -8408,7 +13296,10 @@ pub(crate) mod tests {
         let mut w = mobile_factory_world();
         let mega = w.spawn_unit(0, "RMEGA", (80 * SCALE, 80 * SCALE)).unwrap();
         assert!(w.is_constructor(w.unit(mega).unwrap()));
-        assert!(w.apply_command_direct(0, Command::Build { builder: mega, unit_type: "REGG".into(), x: 84 * SCALE, y: 80 * SCALE, queue: false }));
+        assert!(w.apply_command_direct(
+            0,
+            Command::Build { builder: mega, unit_type: "REGG".into(), x: 84 * SCALE, y: 80 * SCALE, queue: false }
+        ));
         w.run(40);
         assert!(w.units().all(|u| u.type_id != "REGG"), "the egg never lingers as a structure");
         let hatched: Vec<&Unit> = w.units().filter(|u| u.type_id == "RENG" && u.army == 0).collect();
@@ -8457,7 +13348,8 @@ pub(crate) mod tests {
         assert_eq!(dmg(&w, far), 0, "outside the radius");
 
         let mut w = wall_world();
-        let mut beetle = ty("RBEETLE", Role::Mobile, 100, 4, 400, 3);
+        // Tough enough to accelerate up to and reach the (1 m-box) PD through its fire.
+        let mut beetle = ty("RBEETLE", Role::Mobile, 1000, 4, 400, 3);
         beetle.weapons[0].kamikaze = true;
         beetle.weapons[0].splash_radius = 3 * SCALE;
         beetle.weapons[0].reset = 1;
@@ -8538,8 +13430,14 @@ pub(crate) mod tests {
         let army = a.armies()[0].id;
         let unit = a.units().find(|u| u.army == army && !u.role.is_structure()).map(|u| u.id).unwrap();
         for k in 0..30 {
-            a.apply_command_direct(army, Command::Move { units: vec![unit], x: (100 + k) * SCALE, y: 100 * SCALE, queue: false });
-            b.apply_command_direct(army, Command::Move { units: vec![unit], x: (100 + k) * SCALE, y: 100 * SCALE, queue: false });
+            a.apply_command_direct(
+                army,
+                Command::Move { units: vec![unit], x: (100 + k) * SCALE, y: 100 * SCALE, queue: false },
+            );
+            b.apply_command_direct(
+                army,
+                Command::Move { units: vec![unit], x: (100 + k) * SCALE, y: 100 * SCALE, queue: false },
+            );
             a.step();
             b.step();
         }
@@ -8572,7 +13470,10 @@ pub(crate) mod tests {
         assert!(w.is_wall_cell((100 * SCALE, 100 * SCALE)));
         w.armies[0].mass = 0;
         let mut control = w.clone();
-        w.issue(0, Command::Reclaim { units: vec![eng], x: 100 * SCALE + SCALE / 2, y: 100 * SCALE + SCALE / 2, queue: false });
+        w.issue(
+            0,
+            Command::Reclaim { units: vec![eng], x: 100 * SCALE + SCALE / 2, y: 100 * SCALE + SCALE / 2, queue: false },
+        );
         w.run(30);
         control.run(30);
         assert!(w.unit(wall).is_none(), "wall reclaimed away");
@@ -8620,7 +13521,10 @@ pub(crate) mod tests {
         w.run(40);
         assert!(w.shots_fired() >= 1, "ground fire shoots");
         assert!(w.unit(target).is_none_or(|u| u.hp < u.max_hp), "the shell lands on the unit at the point");
-        assert!(matches!(w.unit(arty).unwrap().orders.front(), Some(UnitOrder::AttackGround { .. })), "ground fire persists");
+        assert!(
+            matches!(w.unit(arty).unwrap().orders.front(), Some(UnitOrder::AttackGround { .. })),
+            "ground fire persists"
+        );
     }
 
     #[test]
@@ -8658,19 +13562,36 @@ pub(crate) mod tests {
         let mut tr = ty("RTRANS", Role::Mobile, 300, 10, 0, 0);
         tr.domain = NavDomain::Air;
         tr.elevation = 8 * SCALE;
-        tr.ext.transport = Some(TransportSpec { small: 6, medium: 2, large: 1, class2_size: 2, class3_size: 4, carries_commander: false });
+        tr.ext.transport = Some(TransportSpec {
+            small: 6,
+            medium: 2,
+            large: 1,
+            class2_size: 2,
+            class3_size: 4,
+            carries_commander: false,
+        });
         w.catalog.types.insert("RTRANS".into(), tr);
         let t = w.spawn_unit(0, "RTRANS", (40 * SCALE, 40 * SCALE)).unwrap();
-        let pax: Vec<UnitId> = (0..3).map(|i| w.spawn_unit(0, "RT", (60 * SCALE + i * 2 * SCALE, 60 * SCALE)).unwrap()).collect();
+        let pax: Vec<UnitId> =
+            (0..3).map(|i| w.spawn_unit(0, "RT", (60 * SCALE + i * 2 * SCALE, 60 * SCALE)).unwrap()).collect();
         let busy = w.spawn_unit(0, "RT", (61 * SCALE, 62 * SCALE)).unwrap();
         w.issue(0, Command::Move { units: vec![busy], x: 30 * SCALE, y: 200 * SCALE, queue: false });
-        w.issue(0, Command::Ferry { transports: vec![t], from: (60 * SCALE, 60 * SCALE), to: (180 * SCALE, 160 * SCALE), queue: false });
+        w.issue(
+            0,
+            Command::Ferry {
+                transports: vec![t],
+                from: (60 * SCALE, 60 * SCALE),
+                to: (180 * SCALE, 160 * SCALE),
+                queue: false,
+            },
+        );
         let mut delivered = false;
         for _ in 0..400 {
             w.step();
             if pax.iter().all(|p| {
                 let u = w.unit(*p).unwrap();
-                u.carried_by.is_none() && dist_sq((u.pos.x, u.pos.y), (180 * SCALE, 160 * SCALE)) <= (10 * SCALE as i128).pow(2)
+                u.carried_by.is_none()
+                    && dist_sq((u.pos.x, u.pos.y), (180 * SCALE, 160 * SCALE)) <= (10 * SCALE as i128).pow(2)
             }) {
                 delivered = true;
                 break;
@@ -8731,7 +13652,10 @@ pub(crate) mod tests {
         let enemy_acu = w.commander_of(1).unwrap().id;
         w.issue(0, Command::Move { units: vec![enemy_acu], x: 0, y: 0, queue: false });
         w.issue(0, Command::Build { builder: enemy_acu, unit_type: "RF".into(), x: 0, y: 0, queue: false });
-        w.issue(0, Command::Build { builder: w.commander_of(0).unwrap().id, unit_type: "BF".into(), x: 0, y: 0, queue: false });
+        w.issue(
+            0,
+            Command::Build { builder: w.commander_of(0).unwrap().id, unit_type: "BF".into(), x: 0, y: 0, queue: false },
+        );
         w.step();
         assert_eq!(w.commands_rejected(), 3);
         assert_eq!(w.commands_applied(), 0);
@@ -8759,14 +13683,16 @@ pub(crate) mod tests {
         let fac = w.units().find(|u| u.role == Role::Factory && u.army == 0).unwrap().id;
         w.issue(0, Command::Produce { factory: fac, unit_type: "RENG".into(), count: 1 });
         w.run(200);
-        let eng = w
-            .units()
-            .find(|u| u.role == Role::Engineer && u.army == 0)
-            .expect("engineer produced")
-            .id;
+        let eng = w.units().find(|u| u.role == Role::Engineer && u.army == 0).expect("engineer produced").id;
 
-        w.issue(0, Command::Build { builder: eng, unit_type: "RPD".into(), x: 76 * SCALE, y: 50 * SCALE, queue: false });
-        w.issue(0, Command::Build { builder: eng, unit_type: "RRAD".into(), x: 52 * SCALE, y: 62 * SCALE, queue: true });
+        w.issue(
+            0,
+            Command::Build { builder: eng, unit_type: "RPD".into(), x: 76 * SCALE, y: 50 * SCALE, queue: false },
+        );
+        w.issue(
+            0,
+            Command::Build { builder: eng, unit_type: "RRAD".into(), x: 52 * SCALE, y: 62 * SCALE, queue: true },
+        );
         w.run(500);
         assert!(w.units().any(|u| u.role == Role::PointDefense));
         assert!(w.units().any(|u| u.role == Role::Radar));
@@ -8774,10 +13700,7 @@ pub(crate) mod tests {
         let enemy_acu = w.commander_of(1).unwrap().id;
         w.units.get_mut(&enemy_acu).unwrap().pos = Vec2 { x: 120 * SCALE, y: 50 * SCALE };
         w.rebuild_spatial();
-        assert_eq!(
-            w.intel_visibility(0, w.unit(enemy_acu).unwrap()),
-            IntelVisibility::RadarBlip
-        );
+        assert_eq!(w.intel_visibility(0, w.unit(enemy_acu).unwrap()), IntelVisibility::RadarBlip);
 
         let tank = w.spawn_unit(1, "BT", (82 * SCALE, 50 * SCALE)).unwrap();
         w.run(120);
@@ -8824,8 +13747,12 @@ pub(crate) mod tests {
                 w.set_worker_pool(Some(Arc::new(WorkerPool::new(threads))));
             }
             for i in 0..32i64 {
-                let u0 = w.spawn_unit(0, "RT", (20 * SCALE + (i % 8) * 3 * SCALE, 20 * SCALE + (i / 8) * 3 * SCALE)).unwrap();
-                let u1 = w.spawn_unit(1, "BT", (220 * SCALE + (i % 8) * 3 * SCALE, 220 * SCALE + (i / 8) * 3 * SCALE)).unwrap();
+                let u0 = w
+                    .spawn_unit(0, "RT", (20 * SCALE + (i % 8) * 3 * SCALE, 20 * SCALE + (i / 8) * 3 * SCALE))
+                    .unwrap();
+                let u1 = w
+                    .spawn_unit(1, "BT", (220 * SCALE + (i % 8) * 3 * SCALE, 220 * SCALE + (i / 8) * 3 * SCALE))
+                    .unwrap();
                 w.issue(0, Command::AttackMove { units: vec![u0], x: 200 * SCALE, y: 200 * SCALE, queue: false });
                 w.issue(1, Command::AttackMove { units: vec![u1], x: 50 * SCALE, y: 50 * SCALE, queue: false });
             }
@@ -8833,5 +13760,511 @@ pub(crate) mod tests {
             w.hash_hex()
         };
         assert_eq!(run_with(1), run_with(4));
+    }
+
+    #[test]
+    fn all_aircraft_types_use_air_max_airspeed_not_physics_placeholder() {
+        let parse = |id: &str, role: Role, src: &str| {
+            let root = blueprint::parse_blueprint(src).unwrap();
+            UnitType::from_blueprint(id, role, &root)
+        };
+        let interceptor = parse(
+            "UEA0102",
+            Role::Mobile,
+            "UnitBlueprint { Categories = {'UEF','MOBILE','AIR','ANTIAIR','HIGHALTAIR'}, Physics = { MaxSpeed = 0.5, MotionType = 'RULEUMT_Air', Elevation = 18 }, Air = { MaxAirspeed = 15, MinAirspeed = 10, TurnSpeed = 1.5, CombatTurnSpeed = 1.5, BankFactor = 2, BreakOffDistance = 5, BreakOffTrigger = 15, Winged = true }, Weapon = { { Label = 'Rail', Damage = 50, MaxRadius = 25, RateOfFire = 1, Turreted = true, TurretYawRange = 55, FireTargetLayerCapsTable = { Air = 'Air' } } } }",
+        );
+        assert_eq!(interceptor.speed_per_tick, 1_500);
+        assert!(interceptor.motion.winged && !interceptor.motion.bomber);
+        assert_eq!(interceptor.motion.turn_rate_mrad, 150);
+        assert_eq!(interceptor.motion.bank_factor_milli, 2_000);
+        assert_eq!(interceptor.motion.min_speed_per_tick, 1_000);
+        assert!(interceptor.weapons[0].forward_arc_mrad > 900 && interceptor.weapons[0].forward_arc_mrad < 1_000);
+
+        let bomber = parse(
+            "UEA0103",
+            Role::Mobile,
+            "UnitBlueprint { Categories = {'UEF','MOBILE','AIR','BOMBER','HIGHALTAIR'}, Physics = { MaxSpeed = 0.5, MotionType = 'RULEUMT_Air', Elevation = 18 }, Air = { MaxAirspeed = 10, MinAirspeed = 10, TurnSpeed = 0.7, BankFactor = 3, BreakOffDistance = 30, BreakOffTrigger = 20, Winged = true }, Weapon = { { Label = 'Bomb', Damage = 50, DamageRadius = 3, MaxRadius = 40, RateOfFire = 0.5, NeedToComputeBombDrop = true, WeaponCategory = 'Bomb', Turreted = false } } }",
+        );
+        assert_eq!(bomber.speed_per_tick, 1_000);
+        assert!(bomber.motion.winged && bomber.motion.bomber);
+        assert_eq!(bomber.motion.turn_rate_mrad, 70);
+        assert_eq!(bomber.motion.break_off_dist, 30 * SCALE);
+
+        let gunship = parse(
+            "UEA0203",
+            Role::Mobile,
+            "UnitBlueprint { Categories = {'UEF','MOBILE','AIR','GROUNDATTACK'}, Physics = { MaxSpeed = 0.5, MotionType = 'RULEUMT_Air', Elevation = 10 }, Air = { MaxAirspeed = 12, MinAirspeed = 3, KMove = 0.8, KTurn = 0.8, BankFactor = 0.1 }, Weapon = { { Label = 'Turret01', Damage = 20, MaxRadius = 22, RateOfFire = 3 } } }",
+        );
+        assert_eq!(gunship.speed_per_tick, 1_200);
+        assert!(!gunship.motion.winged && gunship.motion.circling_air);
+
+        let scout = parse(
+            "UEA0101",
+            Role::Mobile,
+            "UnitBlueprint { Categories = {'UEF','MOBILE','AIR','SCOUT'}, Physics = { MaxSpeed = 10, MaxAcceleration = 10, MotionType = 'RULEUMT_Air', Elevation = 20 }, Air = { MaxAirspeed = 20, MinAirspeed = 17, TurnSpeed = 0.8, BankFactor = 2, Winged = true } }",
+        );
+        assert_eq!(scout.speed_per_tick, 2_000);
+        assert_eq!(scout.motion.accel_per_tick, 100);
+
+        let czar = parse(
+            "UAA0310",
+            Role::Experimental,
+            "UnitBlueprint { Categories = {'AEON','MOBILE','AIR','EXPERIMENTAL'}, Physics = { MaxSpeed = 1, MaxAcceleration = 1, TurnRate = 20, MotionType = 'RULEUMT_Air', Elevation = 25 }, Air = { MaxAirspeed = 8, MinAirspeed = 0, HoverOverAttack = true, BankFactor = 0 } }",
+        );
+        assert_eq!(czar.speed_per_tick, 800);
+        assert!(!czar.motion.winged && !czar.motion.circling_air);
+
+        let tank = parse(
+            "UEL0201",
+            Role::Mobile,
+            "UnitBlueprint { Categories = {'UEF','MOBILE','LAND'}, Physics = { MaxSpeed = 3.4, MaxAcceleration = 3.4, MaxBrake = 3.4, TurnRate = 90, MotionType = 'RULEUMT_Land' } }",
+        );
+        assert_eq!(tank.speed_per_tick, 340);
+        assert_eq!(tank.motion.accel_per_tick, 34);
+        assert_eq!(tank.motion.motion_kind, MotionKind::Land);
+
+        let mobile_sonar = parse(
+            "UAS0305",
+            Role::Radar,
+            "UnitBlueprint { Categories = {'AEON','MOBILE','SONAR','MOBILESONAR'}, Physics = { MaxSpeed = 4.5, MaxAcceleration = 4.5, TurnRate = 60, MotionType = 'RULEUMT_Water' } }",
+        );
+        assert_eq!(mobile_sonar.speed_per_tick, 450);
+        assert_eq!(mobile_sonar.domain, NavDomain::Naval);
+    }
+
+    #[test]
+    fn land_units_accelerate_from_rest_and_turn_at_blueprint_rate() {
+        let mut w = wall_world();
+        let slow_accel = UnitType::from_blueprint(
+            "RSLOW",
+            Role::Mobile,
+            &blueprint::parse_blueprint(
+                "UnitBlueprint { Categories = {'UEF','MOBILE','LAND'}, Defense = { MaxHealth = 200 }, Physics = { MaxSpeed = 4.0, MaxAcceleration = 2.0, MaxBrake = 2.0, TurnRate = 90, MotionType = 'RULEUMT_Land' } }",
+            )
+            .unwrap(),
+        );
+        w.catalog.types.insert("RSLOW".into(), slow_accel);
+        let u = w.spawn_unit(0, "RSLOW", (40 * SCALE, 120 * SCALE)).unwrap();
+        w.issue(0, Command::Move { units: vec![u], x: 200 * SCALE, y: 120 * SCALE, queue: false });
+        // Tick 1: speed starts ramping at 2.0 m/s² -> 20 milli/tick (well below 400 top speed).
+        w.step();
+        let s1 = w.unit(u).unwrap().cur_speed;
+        assert_eq!(s1, 20, "ramps up from rest at MaxAcceleration");
+        assert!(s1 < w.unit(u).unwrap().speed / 10);
+        // After 10 ticks: half speed (200); after 25 ticks: full speed (400).
+        w.run(9);
+        assert_eq!(w.unit(u).unwrap().cur_speed, 200);
+        w.run(15);
+        assert_eq!(w.unit(u).unwrap().cur_speed, 400);
+
+        // Reverse 180° west: takes multiple ticks to pivot at 90 deg/s (~157 mrad/tick) before accelerating.
+        let x_before = w.unit(u).unwrap().pos.x;
+        w.issue(0, Command::Move { units: vec![u], x: 20 * SCALE, y: 120 * SCALE, queue: false });
+        w.run(5);
+        let u_mid = w.unit(u).unwrap();
+        assert!(u_mid.pos.x >= x_before, "pivots before reversing west (x={} vs {x_before})", u_mid.pos.x);
+        assert!(u_mid.cur_speed < 400, "brakes while turning 180°");
+        w.run(40);
+        assert!(w.unit(u).unwrap().pos.x < x_before - 5 * SCALE, "finishes turning and drives west");
+    }
+
+    #[test]
+    fn bombers_make_passes_and_bank_instead_of_hovering() {
+        let mut w = wall_world();
+        let bomber = UnitType::from_blueprint(
+            "RBOMB",
+            Role::Mobile,
+            &blueprint::parse_blueprint(
+                "UnitBlueprint { Categories = {'UEF','MOBILE','AIR','BOMBER'}, Defense = { MaxHealth = 300 }, Physics = { MaxSpeed = 0.5, MotionType = 'RULEUMT_Air', Elevation = 18 }, Air = { MaxAirspeed = 10, MinAirspeed = 10, TurnSpeed = 0.7, CombatTurnSpeed = 0.7, BankFactor = 3, BreakOffDistance = 30, BreakOffTrigger = 20, Winged = true }, Weapon = { { Label = 'Bomb', Damage = 80, DamageRadius = 3, MaxRadius = 35, RateOfFire = 0.5, NeedToComputeBombDrop = true, WeaponCategory = 'Bomb', Turreted = false } } }",
+            )
+            .unwrap(),
+        );
+        w.catalog.types.insert("RBOMB".into(), bomber);
+        let target = w.spawn_unit(1, "RF", (140 * SCALE, 128 * SCALE)).unwrap();
+        let b = w.spawn_unit(0, "RBOMB", (60 * SCALE, 128 * SCALE)).unwrap();
+        w.issue(0, Command::Attack { units: vec![b], target, queue: false });
+
+        let mut saw_breakoff = false;
+        let mut max_bank = 0i64;
+        let mut hover_ticks = 0u32;
+        let mut streak = 0u32;
+        let mut min_air_speed = i64::MAX;
+        for t in 0..260 {
+            w.step();
+            let u = w.unit(b).unwrap();
+            if t >= 12 {
+                min_air_speed = min_air_speed.min(u.cur_speed);
+            }
+            if u.air_breakoff_ticks > 0 {
+                saw_breakoff = true;
+            }
+            max_bank = max_bank.max(u.bank_mrad.abs());
+            if dist_sq((u.pos.x, u.pos.y), (140 * SCALE, 128 * SCALE)) < (3 * SCALE as i128).pow(2) {
+                streak += 1;
+                hover_ticks = hover_ticks.max(streak);
+            } else {
+                streak = 0;
+            }
+        }
+        assert!(saw_breakoff, "bomber extended past target in a break-off pass");
+        assert!(max_bank > 250, "bomber banked into its turn (max_bank={max_bank} mrad)");
+        assert!(min_air_speed >= 900, "bomber kept flying instead of hovering (min={min_air_speed})");
+        assert!(
+            hover_ticks <= 6,
+            "bomber flew over rather than hovering (longest stay over target {hover_ticks} ticks)"
+        );
+        assert!(w.shots_fired() >= 2, "bomber completed multiple bombing runs (shots={})", w.shots_fired());
+        assert!(w.unit(target).unwrap().hp < w.unit(target).unwrap().max_hp, "target damaged");
+    }
+
+    #[test]
+    fn fighters_dogfight_in_curves_and_gunships_circle_targets() {
+        let mut w = wall_world();
+        let fighter = UnitType::from_blueprint(
+            "RFGT",
+            Role::Mobile,
+            &blueprint::parse_blueprint(
+                "UnitBlueprint { Categories = {'UEF','MOBILE','AIR','ANTIAIR'}, Defense = { MaxHealth = 500 }, Physics = { MaxSpeed = 0.5, MotionType = 'RULEUMT_Air', Elevation = 18 }, Air = { MaxAirspeed = 15, MinAirspeed = 10, TurnSpeed = 1.5, CombatTurnSpeed = 1.5, BankFactor = 2, BreakOffDistance = 5, BreakOffTrigger = 15, Winged = true }, Weapon = { { Label = 'Rail', Damage = 25, MaxRadius = 25, RateOfFire = 1, Turreted = true, TurretYawRange = 55, FireTargetLayerCapsTable = { Air = 'Air' } } } }",
+            )
+            .unwrap(),
+        );
+        let gunship = UnitType::from_blueprint(
+            "RGUNSHIP",
+            Role::Mobile,
+            &blueprint::parse_blueprint(
+                "UnitBlueprint { Categories = {'UEF','MOBILE','AIR','GROUNDATTACK'}, Defense = { MaxHealth = 600 }, Physics = { MaxSpeed = 0.5, MotionType = 'RULEUMT_Air', Elevation = 10 }, Air = { MaxAirspeed = 12, MinAirspeed = 3, KMove = 0.8, KTurn = 0.8, BankFactor = 0.1 }, Weapon = { { Label = 'Turret01', Damage = 15, MaxRadius = 22, RateOfFire = 2 } } }",
+            )
+            .unwrap(),
+        );
+        w.catalog.types.insert("RFGT".into(), fighter);
+        w.catalog.types.insert("RGUNSHIP".into(), gunship);
+
+        // Two interceptors head-to-head dogfight.
+        let f0 = w.spawn_unit(0, "RFGT", (70 * SCALE, 128 * SCALE)).unwrap();
+        let f1 = w.spawn_unit(1, "RFGT", (180 * SCALE, 128 * SCALE)).unwrap();
+        w.issue(0, Command::Attack { units: vec![f0], target: f1, queue: false });
+        w.issue(1, Command::Attack { units: vec![f1], target: f0, queue: false });
+        let mut max_bank = 0i64;
+        let mut slowed_in_turn = false;
+        let mut saw_dogfight_turn = false;
+        for t in 0..160 {
+            w.step();
+            if let Some(u) = w.unit(f0) {
+                max_bank = max_bank.max(u.bank_mrad.abs());
+                if t > 15 && u.cur_speed < u.speed {
+                    slowed_in_turn = true;
+                }
+                if t > 20 && u.heading_mrad.abs() > 2_000 {
+                    saw_dogfight_turn = true;
+                }
+            }
+        }
+        assert!(w.shots_fired() >= 2, "dogfighting fighters fired shots");
+        assert!(max_bank > 300, "fighters banked hard in dogfight (max_bank={max_bank})");
+        assert!(slowed_in_turn, "fighters slowed toward MinAirspeed during tight turns");
+        assert!(saw_dogfight_turn, "fighters turned back around after passing");
+
+        // Gunship strafe-circles a surface target instead of sitting on top of it.
+        let mut gw = wall_world();
+        gw.catalog.types.insert("RGUNSHIP".into(), w.catalog.get("RGUNSHIP").unwrap().clone());
+        let tgt = gw.spawn_unit(1, "RF", (128 * SCALE, 128 * SCALE)).unwrap();
+        let gs = gw.spawn_unit(0, "RGUNSHIP", (80 * SCALE, 128 * SCALE)).unwrap();
+        gw.issue(0, Command::Attack { units: vec![gs], target: tgt, queue: false });
+        let mut quadrants = 0u8;
+        let mut on_top_ticks = 0u32;
+        for _ in 0..180 {
+            gw.step();
+            let u = gw.unit(gs).unwrap();
+            let (dx, dy) = (u.pos.x - 128 * SCALE, u.pos.y - 128 * SCALE);
+            if dx * dx + dy * dy < (2 * SCALE) * (2 * SCALE) {
+                on_top_ticks += 1;
+            }
+            if dx >= 0 && dy >= 0 {
+                quadrants |= 1;
+            }
+            if dx < 0 && dy >= 0 {
+                quadrants |= 2;
+            }
+            if dx < 0 && dy < 0 {
+                quadrants |= 4;
+            }
+            if dx >= 0 && dy < 0 {
+                quadrants |= 8;
+            }
+        }
+        assert!(quadrants.count_ones() >= 3, "gunship orbited around target (quadrants={quadrants:#b})");
+        assert_eq!(on_top_ticks, 0, "gunship never parked dead on top of target");
+        assert!(gw.unit(tgt).is_none_or(|t| t.hp < t.max_hp), "gunship damaged target while circling");
+    }
+
+    #[test]
+    fn interceptor_crosses_map_in_fa_time() {
+        // Synthetic 1024x1024 map (always runs, even with FA_PATH=/nonexistent).
+        let mut cat = test_catalog();
+        let int = UnitType::from_blueprint(
+            "UEA0102",
+            Role::Mobile,
+            &blueprint::parse_blueprint(
+                "UnitBlueprint { Categories = {'UEF','MOBILE','AIR','ANTIAIR','HIGHALTAIR'}, Defense = { MaxHealth = 135 }, Physics = { MaxSpeed = 0.5, MotionType = 'RULEUMT_Air', Elevation = 18 }, Air = { MaxAirspeed = 15, MinAirspeed = 10, TurnSpeed = 1.5, BankFactor = 2, Winged = true } }",
+            )
+            .unwrap(),
+        );
+        cat.types.insert("UEA0102".into(), int);
+        let mut w = Skirmish::new(
+            cat,
+            PathGrid::new(256, 256, 4 * SCALE),
+            (1024 * SCALE, 1024 * SCALE),
+            vec![],
+            &[
+                ArmySetup { name: "A".into(), faction: 0, start: (64 * SCALE, 64 * SCALE), team: 0 },
+                ArmySetup { name: "B".into(), faction: 1, start: (960 * SCALE, 960 * SCALE), team: 1 },
+            ],
+            1,
+        )
+        .unwrap();
+        let f = w.spawn_unit(0, "UEA0102", (16 * SCALE, 512 * SCALE)).unwrap();
+        let goal = (1008 * SCALE, 512 * SCALE);
+        w.issue(0, Command::Move { units: vec![f], x: goal.0, y: goal.1, queue: false });
+        let mut arrived = None;
+        for t in 1..=2000u64 {
+            w.step();
+            if w.unit(f).unwrap().orders.is_empty() {
+                arrived = Some(t);
+                break;
+            }
+        }
+        let ticks = arrived.expect("synthetic interceptor crossed 1024x1024 map");
+        // Expected FA time: 992 m / 15 m/s = 66.13 s = 661 ticks (±10% -> 595..=727).
+        assert!((595..=727).contains(&ticks), "synthetic crossing took {ticks} ticks (expected 661 ± 10%)");
+
+        // If real FA game data is installed, also verify real SCMP_001 + UEA0102 + full speed audit.
+        let game_dir = crate::scd::default_game_dir();
+        if crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file()
+            && let (Ok(roots), Ok(real_cat), Ok(map)) =
+                (Catalog::read_blueprints(&game_dir), Catalog::load(&game_dir), MapContext::load(&game_dir, "SCMP_001"))
+        {
+            let audit = crate::roster::audit_speeds(&roots, &real_cat);
+            let bad: Vec<_> = audit.iter().filter(|r| r.mismatch).map(|r| r.id.as_str()).collect();
+            assert!(bad.is_empty(), "real FA speed audit mismatches: {bad:?}");
+            assert!(audit.len() >= 350, "audited full FA catalog ({})", audit.len());
+
+            let max_airspeed = real_cat.get("UEA0102").unwrap().speed_per_tick * TICK_HZ as i64 / SCALE;
+            assert_eq!(max_airspeed, 15, "UEA0102 uses Air.MaxAirspeed = 15");
+            let mut rw = Skirmish::on_map(real_cat, &map, &[(0, 0), (1, 1)], 1)
+                .unwrap()
+                .with_options(GameOptions { victory: VictoryCondition::Sandbox, ..Default::default() });
+            let y_mid = map.size.1 / 2;
+            let start_x = 16 * SCALE;
+            let end_x = map.size.0 - 16 * SCALE;
+            let rf = rw.spawn_unit(0, "UEA0102", (start_x, y_mid)).unwrap();
+            rw.issue(0, Command::Move { units: vec![rf], x: end_x, y: y_mid, queue: false });
+            let mut real_ticks = None;
+            for t in 1..=2000u64 {
+                rw.step();
+                if rw.unit(rf).unwrap().orders.is_empty() {
+                    real_ticks = Some(t);
+                    break;
+                }
+            }
+            let rt = real_ticks.expect("UEA0102 crossed SCMP_001");
+            let dist_m = (end_x - start_x) as f64 / SCALE as f64;
+            let fa_ticks = (dist_m / 15.0) * TICK_HZ as f64;
+            let lo = (fa_ticks * 0.90).floor() as u64;
+            let hi = (fa_ticks * 1.10).ceil() as u64;
+            assert!(
+                (lo..=hi).contains(&rt),
+                "UEA0102 crossed SCMP_001 ({dist_m} m) in {rt} ticks, expected {fa_ticks:.1} ± 10% ({lo}..={hi})"
+            );
+        }
+    }
+
+    /// Regression: the Seraphim ACU's `Missile` (Laanse TML: 6000 damage, MaxRadius 256,
+    /// `ManualFire`, switched on only by the `Missile` enhancement) used to be an
+    /// always-on auto weapon, so Seraphim ACUs sniped enemy ACUs from ~207 units at 0:13.
+    /// Same class: `EnabledByEnhancement` weapons (Cybran ACU `Torpedo`, SCU `NMissile`).
+    #[test]
+    fn manual_fire_and_enhancement_weapons_are_not_auto_weapons() {
+        let src = "UnitBlueprint { Categories = {'SERAPHIM','COMMAND','MOBILE','LAND'}, \
+            Defense = { MaxHealth = 11000 }, Physics = { MaxSpeed = 1.7, MotionType = 'RULEUMT_Amphibious' }, \
+            Enhancements = { Slots = { Back = {}, LCH = {}, RCH = {} }, \
+              Missile = { BuildCostEnergy = 30000, BuildCostMass = 1200, BuildTime = 600, Slot = 'Back' } }, \
+            Weapon = { \
+              { Label = 'ChronotronCannon', Damage = 100, MaxRadius = 22, RateOfFire = 1, MuzzleVelocity = 40, \
+                WeaponCategory = 'Direct Fire', FireTargetLayerCapsTable = { Land = 'Land|Water|Seabed' } }, \
+              { Label = 'OverCharge', Damage = 12000, DamageRadius = 2.5, MaxRadius = 22, RateOfFire = 0.3, \
+                ManualFire = true, WeaponCategory = 'Direct Fire' }, \
+              { Label = 'DeathWeapon', Damage = 0, DamageRadius = 0, FireOnDeath = true, MaxRadius = 1, \
+                NukeInnerRingDamage = 45000, NukeInnerRingRadius = 30, NukeOuterRingDamage = 5000, \
+                NukeOuterRingRadius = 40, RateOfFire = 1, WeaponCategory = 'Death' }, \
+              { Label = 'Missile', Damage = 6000, DamageRadius = 3, MaxRadius = 256, MinRadius = 5, \
+                ManualFire = true, MaxProjectileStorage = 1, MuzzleVelocity = 5, RateOfFire = 1, \
+                RangeCategory = 'UWRC_IndirectFire', WeaponCategory = 'Missile', \
+                FireTargetLayerCapsTable = { Land = 'Land|Water|Seabed' } }, \
+              { Label = 'Torpedo', Damage = 250, MaxRadius = 60, RateOfFire = 0.25, \
+                EnabledByEnhancement = 'NaniteTorpedoTube', WeaponCategory = 'Anti Navy', \
+                FireTargetLayerCapsTable = { Land = 'Seabed|Sub|Water' } } } }";
+        let root = blueprint::parse_blueprint(src).unwrap();
+        let acu = UnitType::from_blueprint("XSL0001", Role::Commander, &root);
+        let labels: Vec<&str> = acu.weapons.iter().map(|w| w.label.as_str()).collect();
+        assert_eq!(labels, ["ChronotronCannon"], "only the main gun auto-fires");
+        assert_eq!(acu.weapons[0].range, 22 * SCALE);
+        assert_eq!(acu.weapons[0].damage, 100 * SCALE);
+        assert_eq!(acu.missile_range, 0, "a commander is no missile silo");
+        assert_eq!((acu.ext.death_damage, acu.ext.death_radius), (45_000 * SCALE, 30 * SCALE));
+        assert!(acu.ext.enhancement("Missile").is_some(), "the enhancement itself is still listed");
+
+        // A missile silo's `ManualFire` launcher still feeds the silo missile stats.
+        let silo_src = "UnitBlueprint { Categories = {'SERAPHIM','STRUCTURE','SILO','TECH2'}, \
+            Weapon = { { Label = 'CruiseMissile', Damage = 6000, DamageRadius = 3, MaxRadius = 256, \
+              ManualFire = true, RateOfFire = 1, WeaponCategory = 'Missile' } } }";
+        let silo =
+            UnitType::from_blueprint("XSB2108", Role::MissileSilo, &blueprint::parse_blueprint(silo_src).unwrap());
+        assert!(silo.weapons.is_empty());
+        assert_eq!((silo.missile_damage, silo.missile_range), (6_000 * SCALE, 256 * SCALE));
+    }
+
+    /// Phase 144: every FA ACU's `DeathWeapon` ("Death Nuke") in the install reads
+    /// `NukeInnerRingDamage = 45000`, `NukeInnerRingRadius = 30` (outer ring 5000 / 40);
+    /// the loader must surface the inner ring as the death weapon. Skips without FA data.
+    #[test]
+    fn fa_acu_death_weapons_match_blueprints() {
+        let game_dir = crate::scd::default_game_dir();
+        if !crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file() {
+            return;
+        }
+        let Ok(cat) = Catalog::load(&game_dir) else {
+            return;
+        };
+        for id in ["UEL0001", "UAL0001", "URL0001", "XSL0001"] {
+            let t = cat.get(id).unwrap_or_else(|| panic!("{id} in catalog"));
+            println!(
+                "Phase144 ACU {id}: loaded death_damage={} death_radius={} (blueprint inner 45000/30, outer 5000/40)",
+                t.ext.death_damage / SCALE,
+                t.ext.death_radius / SCALE
+            );
+            assert_eq!(
+                (t.ext.death_damage, t.ext.death_radius),
+                (45_000 * SCALE, 30 * SCALE),
+                "{id} death weapon = FA Death Nuke inner ring"
+            );
+        }
+    }
+
+    /// Phase 144: a dead commander stamps the nuke scorch + crater (it leaves no wreck).
+    #[test]
+    fn commander_death_leaves_a_nuke_scorch_decal() {
+        let mut w = test_world(5);
+        let mut decals = crate::decals::DecalTracker::default();
+        decals.observe(&w);
+        let acu = w.commander_of(0).expect("army 0 commander").id;
+        w.units.get_mut(&acu).unwrap().hp = 0;
+        w.step();
+        decals.observe(&w);
+        assert!(
+            decals.marks[crate::decals::SCORCH].iter().any(|m| m.radius >= 25.0),
+            "large scorch after ACU death: {:?}",
+            decals.marks[crate::decals::SCORCH]
+        );
+        assert!(!decals.marks[crate::decals::CRATER].is_empty(), "crater after ACU death");
+    }
+
+    /// Regression (needs FA game data, skipped otherwise): on the SCMP_013 duel map no
+    /// commander dies in the first two minutes, for every faction pairing with Seraphim and
+    /// with the scripted AI playing, and every real ACU's auto weapons reach <= 22.
+    #[test]
+    fn fa_seraphim_acu_cannot_snipe_on_scmp_013() {
+        let game_dir = crate::scd::default_game_dir();
+        if !crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file() {
+            return;
+        }
+        let (Ok(cat), Ok(map)) = (Catalog::load(&game_dir), MapContext::load(&game_dir, "SCMP_013")) else {
+            return;
+        };
+        for id in ["UEL0001", "UAL0001", "URL0001", "XSL0001"] {
+            let t = cat.get(id).unwrap();
+            let max = t.weapons.iter().map(|w| w.range).max().unwrap_or(0);
+            assert_eq!(max, 22 * SCALE, "{id} auto-weapon range");
+        }
+        let sera = cat.faction_index("seraphim").unwrap();
+        for other in 0..cat.factions.len() {
+            let mut w = Skirmish::on_map(cat.clone(), &map, &[(0, sera), (1, other)], 7).unwrap();
+            let mut ais: Vec<crate::skirmish_ai::ScriptedAi> =
+                (0..2).map(|a| crate::skirmish_ai::ScriptedAi::new(a as ArmyId)).collect();
+            for _ in 0..120 * TICK_HZ {
+                for ai in &mut ais {
+                    for cmd in ai.decide(&w) {
+                        w.issue(ai.army, cmd);
+                    }
+                }
+                w.step();
+            }
+            assert!(w.result().is_none(), "seraphim vs faction {other}: {:?}", w.result());
+            for a in 0..2 {
+                assert!(w.commander_of(a).is_some(), "seraphim vs faction {other}: army {a} lost its ACU");
+            }
+        }
+    }
+
+    /// Phase 70: lend units to an ally (co-op "give units").
+    #[test]
+    fn give_units_transfers_to_allies_only_with_cargo_and_drops_orders() {
+        let setups = [
+            ArmySetup { name: "A".into(), faction: 0, start: (50 * SCALE, 50 * SCALE), team: 0 },
+            ArmySetup { name: "B".into(), faction: 0, start: (70 * SCALE, 50 * SCALE), team: 0 },
+            ArmySetup { name: "C".into(), faction: 1, start: (200 * SCALE, 200 * SCALE), team: 1 },
+        ];
+        let mut w = Skirmish::new(
+            test_catalog(),
+            PathGrid::new(64, 64, 4 * SCALE),
+            (256 * SCALE, 256 * SCALE),
+            vec![],
+            &setups,
+            3,
+        )
+        .unwrap();
+        let t1 = w.spawn_unit(0, "RT", (60 * SCALE, 60 * SCALE)).unwrap();
+        let t2 = w.spawn_unit(0, "RT", (62 * SCALE, 60 * SCALE)).unwrap();
+        let fac = w.spawn_unit(0, "RF", (40 * SCALE, 70 * SCALE)).unwrap();
+        let acu = w.commander_of(0).unwrap().id;
+        w.issue(0, Command::Move { units: vec![t1, t2], x: 120 * SCALE, y: 60 * SCALE, queue: false });
+        w.issue(0, Command::Produce { factory: fac, unit_type: "RT".into(), count: 3 });
+        w.step();
+        assert!(!w.unit(t1).unwrap().orders.is_empty());
+        // To the enemy, to itself or the commander: refused.
+        for (to, units) in [(2, vec![t1]), (0, vec![t1]), (1, vec![acu])] {
+            w.issue(0, Command::GiveUnits { units, to });
+        }
+        // Someone else's units cannot be given away.
+        w.issue(1, Command::GiveUnits { units: vec![t2], to: 1 });
+        w.step();
+        assert!(w.units().filter(|u| [t1, t2, acu].contains(&u.id)).all(|u| u.army == 0));
+        let before = w.commands_rejected;
+        w.issue(0, Command::GiveUnits { units: vec![t1, fac, t1], to: 1 });
+        w.step();
+        assert_eq!(w.commands_rejected, before);
+        let (u1, f) = (w.unit(t1).unwrap(), w.unit(fac).unwrap());
+        assert_eq!((u1.army, f.army), (1, 1));
+        assert!(u1.orders.is_empty() && f.production.is_empty(), "orders and queues are dropped");
+        assert_eq!(w.unit(t2).unwrap().army, 0);
+        // The receiver commands the lent unit; the giver no longer can.
+        w.issue(0, Command::Move { units: vec![t1], x: 10 * SCALE, y: 10 * SCALE, queue: false });
+        w.issue(1, Command::Move { units: vec![t1], x: 90 * SCALE, y: 90 * SCALE, queue: false });
+        w.step();
+        assert!(matches!(w.unit(t1).unwrap().orders.front(), Some(UnitOrder::Move { x, .. }) if *x == 90 * SCALE));
+        // Cargo goes with its carrier; the receiver's unit cap is respected.
+        let tr = w.spawn_unit(0, "RT", (64 * SCALE, 64 * SCALE)).unwrap();
+        let rider = w.spawn_unit(0, "RT", (64 * SCALE, 64 * SCALE)).unwrap();
+        w.units.get_mut(&tr).unwrap().cargo.push(rider);
+        w.units.get_mut(&rider).unwrap().carried_by = Some(tr);
+        w.issue(0, Command::GiveUnits { units: vec![rider], to: 1 });
+        w.step();
+        assert_eq!(w.unit(rider).unwrap().army, 0, "carried units go only with their carrier");
+        w.issue(0, Command::GiveUnits { units: vec![tr], to: 1 });
+        w.step();
+        assert_eq!((w.unit(tr).unwrap().army, w.unit(rider).unwrap().army), (1, 1));
+        w.set_options(GameOptions { unit_cap: w.army_unit_count(1), ..w.options() });
+        w.issue(0, Command::GiveUnits { units: vec![t2], to: 1 });
+        w.step();
+        assert_eq!(w.unit(t2).unwrap().army, 0, "receiver at its unit cap");
     }
 }

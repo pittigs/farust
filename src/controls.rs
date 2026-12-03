@@ -18,11 +18,19 @@
 use std::time::{Duration, Instant};
 
 use crate::camera::OrbitCamera;
-use crate::play::{PlaySession, append_beam, append_ring, sample_terrain_y};
+use crate::play::{
+    PlaySession, append_beam, append_box_outline, append_build_box_ghost, append_ring, sample_terrain_y,
+};
 use crate::scene::GpuVertex;
 use crate::scmap::ScMap;
 use crate::sim::{SCALE, TICK_HZ};
-use crate::skirmish::{ArmyId, Command, FORMATION_SPACING, IntelVisibility, Role, Skirmish, UnitId};
+use crate::skirmish::{
+    AdjLink, ArmyId, Command, FORMATION_SPACING, IntelVisibility, RectBox, Role, Skirmish, UnitId, UnitOrder,
+    is_adjacency_pair_in, preview_adjacency_links, snap_grid_axis, unit_adjacency_links,
+};
+
+/// One candidate build site and the adjacency links a structure placed there would make.
+pub type SiteAdjLinks = ((i64, i64), Vec<AdjLink>);
 
 /// Max seconds between two taps/clicks to count as a double-tap/double-click.
 pub const DOUBLE_TAP_SECS: f64 = 0.35;
@@ -50,9 +58,18 @@ impl ControlGroups {
             return;
         };
         set.clear();
-        for &id in ids {
-            if !set.contains(&id) {
-                set.push(id);
+        if ids.len() > 16 {
+            let mut seen = std::collections::HashSet::with_capacity(ids.len());
+            for &id in ids {
+                if seen.insert(id) {
+                    set.push(id);
+                }
+            }
+        } else {
+            for &id in ids {
+                if !set.contains(&id) {
+                    set.push(id);
+                }
             }
         }
         self.last_recall = None;
@@ -63,9 +80,18 @@ impl ControlGroups {
         let Some(set) = self.sets.get_mut(slot) else {
             return;
         };
-        for &id in ids {
-            if !set.contains(&id) {
-                set.push(id);
+        if set.len() + ids.len() > 16 {
+            let mut seen: std::collections::HashSet<UnitId> = set.iter().copied().collect();
+            for &id in ids {
+                if seen.insert(id) {
+                    set.push(id);
+                }
+            }
+        } else {
+            for &id in ids {
+                if !set.contains(&id) {
+                    set.push(id);
+                }
             }
         }
     }
@@ -141,6 +167,10 @@ pub struct UiState {
     pub area_drag: Option<((i64, i64), (i64, i64))>,
     /// Construction drag line (start, end) in world milli.
     pub build_drag: Option<((i64, i64), (i64, i64))>,
+    /// Phase 60: whether Shift was held during `build_drag` (enables shift-drag ring fill).
+    pub build_drag_shift: bool,
+    /// Phase 60: live Shift modifier state for drag/hover previews.
+    pub shift_held: bool,
     /// Phase 18: LMB clicks unload destination for selected air transports.
     pub unload_mode: bool,
     /// Phase 18: index into `available_enhancements_for_selected`.
@@ -177,6 +207,47 @@ pub struct UiState {
     pub mission_said: usize,
     pub mission_objectives: Vec<crate::mission::ObjectiveState>,
     pub mission_camera: Option<u64>,
+    /// Phase 67: timed camera key being followed `(index, start xz, start distance)`; keys
+    /// below `mission_track_done` are finished (or skipped with the NIS).
+    pub mission_track: Option<(usize, (f32, f32), f32)>,
+    pub mission_track_done: usize,
+    /// Phase 67: start tick of the NIS the player skipped (Esc / Space).
+    pub nis_skipped: Option<u64>,
+    /// Phase 67: mission phase changes already announced.
+    pub mission_phases: usize,
+    /// Phase 99: map-script announcements & unsupported/disabled notices already surfaced.
+    pub script_announced: usize,
+    pub script_warned_unsup: usize,
+    pub script_warned_disabled: bool,
+    // ----- Phase 100 interface parity -----
+    /// Live Ctrl modifier (selection-grid Ctrl+click).
+    pub ctrl_held: bool,
+    /// Mission dialogue: subtitles shown one line at a time, voiced by the audio side.
+    pub transmissions: crate::transmission::TransmissionQueue,
+    /// Real time of the last transmission update.
+    pub transmissions_at: Option<Instant>,
+    /// Cached `say` caption → voice cue map of the running mission (keyed by its address).
+    pub mission_voice_map: Option<(usize, std::sync::Arc<std::collections::HashMap<String, String>>)>,
+    /// UI sound requests for the audio side.
+    pub ui_sounds: Vec<crate::ui_parity::UiSound>,
+    /// Client-side enhancement queue.
+    pub enh_queue: crate::ui_parity::EnhQueue,
+    /// Tab-style sub-group cycle.
+    pub subgroup: Option<crate::ui_parity::SubgroupCycle>,
+    /// Open ping / marker wheel.
+    pub ping_wheel: Option<crate::ui_parity::PingWheel>,
+    /// Economy overlay (per-unit income / drain over own units).
+    pub econ_overlay: bool,
+    /// Phase 141: range / layer rings of every unit (`Ctrl+Shift+R`); off = selected only.
+    pub range_overlay: bool,
+    /// Phase 101: transmission log viewer open (scroll offset in lines from the newest).
+    pub transmission_log: Option<usize>,
+    /// Phase 142: enhancement panel is only shown once the player opens it
+    /// (`K` / the Enhance action), not on mere commander selection.
+    pub enh_open: bool,
+    /// Phase 142: statistics graphs in the score screen are opt-in during
+    /// normal play (post-game and spectate sessions always show them).
+    pub score_graphs: bool,
 }
 
 impl UiState {
@@ -201,6 +272,11 @@ impl UiState {
         let e = *self.epoch.get_or_insert_with(Instant::now);
         e.elapsed().as_secs_f64()
     }
+
+    /// Read-only view of the monotonic UI clock (returns `0.0` before first use).
+    pub fn peek_now_secs(&self) -> f64 {
+        self.epoch.map(|e| e.elapsed().as_secs_f64()).unwrap_or(0.0)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -217,13 +293,16 @@ fn round_i64(v: f64) -> i64 {
 /// short for one row, additional rows are stacked behind it (on the `back_hint` side, i.e. where
 /// the units come from). Returns `(slots, facing_dir)` where `facing_dir` is the unit normal the
 /// formation faces (perpendicular to the line). Returns `None` for degenerate input.
+/// Formation slots (world milli-units) plus the unit facing direction `(dx, dz)`.
+pub type FormationSlots = (Vec<(i64, i64)>, (f64, f64));
+
 pub fn line_formation_slots(
     a: (i64, i64),
     b: (i64, i64),
     n: usize,
     spacing: i64,
     back_hint: Option<(i64, i64)>,
-) -> Option<(Vec<(i64, i64)>, (f64, f64))> {
+) -> Option<FormationSlots> {
     if n == 0 {
         return None;
     }
@@ -267,7 +346,11 @@ pub fn line_formation_slots(
 
 /// Assigns `units` (id, position) to `slots` minimizing crossings along the line axis:
 /// both lists are sorted by their projection on `axis` (ties broken by id / index).
-pub fn assign_slots(units: &[(UnitId, (i64, i64))], slots: &[(i64, i64)], axis: (f64, f64)) -> Vec<(UnitId, (i64, i64))> {
+pub fn assign_slots(
+    units: &[(UnitId, (i64, i64))],
+    slots: &[(i64, i64)],
+    axis: (f64, f64),
+) -> Vec<(UnitId, (i64, i64))> {
     let proj = |p: (i64, i64)| p.0 as f64 * axis.0 + p.1 as f64 * axis.1;
     let mut us: Vec<_> = units.to_vec();
     us.sort_by(|x, y| proj(x.1).total_cmp(&proj(y.1)).then(x.0.cmp(&y.0)));
@@ -276,43 +359,36 @@ pub fn assign_slots(units: &[(UnitId, (i64, i64))], slots: &[(i64, i64)], axis: 
     us.into_iter().zip(ss).map(|(u, (_, s))| (u.0, s)).collect()
 }
 
-/// Construction sites along a drag line from `a` to `b` for a structure with footprint
-/// half-size `radius` (milli). Sites are spaced so neighbouring footprints never overlap the
-/// `site_is_free` margin (`2r + 1m`, plus a small slack).
-pub fn drag_line_sites(a: (i64, i64), b: (i64, i64), radius: i64) -> Vec<(i64, i64)> {
-    let step = (2 * radius.max(0) + SCALE + SCALE / 4) as f64;
-    let dx = (b.0 - a.0) as f64;
-    let dy = (b.1 - a.1) as f64;
-    let len = (dx * dx + dy * dy).sqrt();
-    if len < step * 0.5 {
-        return vec![a];
+/// Phase 60: construction sites along a drag line from `a` to `b`, snapped to FA's build
+/// grid (`fp_cells`: odd → cell centre, even → cell corner) and stepped flush box-to-box
+/// by `(skirt_cells.0, skirt_cells.1)` so neighbours stand flush with zero overlap.
+pub fn drag_box_sites(
+    a: (i64, i64),
+    b: (i64, i64),
+    fp_cells: (u32, u32),
+    skirt_cells: (u32, u32),
+    max_sites: usize,
+) -> Vec<(i64, i64)> {
+    if max_sites == 0 {
+        return Vec::new();
     }
-    let count = ((len / step).floor() as usize + 1).min(MAX_DRAG_LINE_SITES);
-    let (ux, uy) = (dx / len, dy / len);
-    (0..count)
-        .map(|i| {
-            let t = i as f64 * step;
-            (round_i64(a.0 as f64 + ux * t), round_i64(a.1 as f64 + uy * t))
-        })
-        .collect()
-}
-
-/// Phase 28: wall sections along a drag line from `a` to `b`. Sites snap to the wall's own
-/// footprint grid (`2 * radius`, normally the 1 m build grid) and step one footprint at a time
-/// along the dominant axis, so the result is a gap-free 8-connected chain without duplicates.
-pub fn drag_wall_sites(a: (i64, i64), b: (i64, i64), radius: i64) -> Vec<(i64, i64)> {
-    let cell = (2 * radius).max(1);
-    let snap = |v: i64| v.div_euclid(cell);
-    let (ax, ay) = (snap(a.0), snap(a.1));
-    let (bx, by) = (snap(b.0), snap(b.1));
-    let (dx, dy) = (bx - ax, by - ay);
-    let n = dx.abs().max(dy.abs()).min(MAX_DRAG_WALL_SITES as i64 - 1);
-    let span = dx.abs().max(dy.abs()).max(1);
-    let centre = |c: i64| c * cell + cell / 2;
-    let step = |d: i64, i: i64| (2 * d * i + span).div_euclid(2 * span);
-    (0..=n)
-        .map(|i| (centre(ax + step(dx, i)), centre(ay + step(dy, i))))
-        .collect()
+    let start = (snap_grid_axis(a.0, fp_cells.0), snap_grid_axis(a.1, fp_cells.1));
+    let end = (snap_grid_axis(b.0, fp_cells.0), snap_grid_axis(b.1, fp_cells.1));
+    let bw = (skirt_cells.0.max(1) as i64) * SCALE;
+    let bh = (skirt_cells.1.max(1) as i64) * SCALE;
+    let dx = end.0 - start.0;
+    let dz = end.1 - start.1;
+    let bx_steps = dx / bw;
+    let bz_steps = dz / bh;
+    let span = bx_steps.abs().max(bz_steps.abs());
+    if span == 0 {
+        return vec![start];
+    }
+    let n = span.min(max_sites as i64 - 1);
+    let step_axis = |d: i64, i: i64| -> i64 {
+        if d >= 0 { (2 * d * i + span) / (2 * span) } else { -((2 * (-d) * i + span) / (2 * span)) }
+    };
+    (0..=n).map(|i| (start.0 + step_axis(bx_steps, i) * bw, start.1 + step_axis(bz_steps, i) * bh)).collect()
 }
 
 /// Phase 36: build templates, hotbuild, waypoint dragging.
@@ -330,7 +406,8 @@ impl PlaySession {
             .filter(|id| self.world.unit(*id).is_some_and(|u| u.army == self.human_army))
             .collect();
         let n = self.templates_mut().len() + 1;
-        let Some(t) = crate::templates::BuildTemplate::from_structures(&self.world, &own, &format!("Template {n}")) else {
+        let Some(t) = crate::templates::BuildTemplate::from_structures(&self.world, &own, &format!("Template {n}"))
+        else {
             self.status_banner = "Template: select own structures first".to_string();
             return;
         };
@@ -373,7 +450,7 @@ impl PlaySession {
                 continue;
             }
             let Some(builder) = self.builder_for(&ty) else { continue };
-            self.world.issue(self.human_army, Command::Build { builder, unit_type: ty, x, y, queue: queue || k > 0 || placed > 0 });
+            self.issue_local(Command::Build { builder, unit_type: ty, x, y, queue: queue || k > 0 || placed > 0 });
             placed += 1;
         }
         self.status_banner = format!("{}: {placed}/{} structures queued", t.name, t.items.len());
@@ -396,7 +473,11 @@ impl PlaySession {
             .catalog()
             .build_options(&bt.to_ascii_uppercase())
             .iter()
-            .filter(|o| o.kind == crate::roster::BuildKind::Build && o.group == group && self.world.catalog().get(&o.id).is_some())
+            .filter(|o| {
+                o.kind == crate::roster::BuildKind::Build
+                    && o.group == group
+                    && self.world.catalog().get(&o.id).is_some()
+            })
             .map(|o| o.id.clone())
             .collect();
         if opts.is_empty() {
@@ -443,7 +524,7 @@ impl PlaySession {
             .copied()
             .filter(|id| self.world.unit(*id).is_some_and(|u| u.army == self.human_army))
             .collect();
-        self.world.issue(self.human_army, Command::MoveWaypoint { units, index, x: to.0, y: to.1 });
+        self.issue_local(Command::MoveWaypoint { units, index, x: to.0, y: to.1 });
         self.status_banner = format!("Waypoint {} moved", index + 1);
         true
     }
@@ -484,6 +565,76 @@ pub fn next_perspective(cur: Option<ArmyId>, armies: &[ArmyId]) -> Option<ArmyId
     }
 }
 
+/// Phase 143: minimum pick half-size in screen pixels. A click up to 12 px from a unit's
+/// rendered centre must still hit it at any zoom (FA keeps small units clickable).
+pub const MIN_PICK_HALF_PX: f32 = 14.0;
+
+/// Phase 143: rendered pick centre of a unit in world metres: interpolated XZ, terrain
+/// height plus sim altitude (aircraft are picked where they fly, not at their shadow),
+/// plus half the mesh height so the centre matches what is drawn.
+pub fn unit_pick_center(session: &PlaySession, scmap: &ScMap, u: &crate::skirmish::Unit) -> [f32; 3] {
+    let scale = SCALE as f32;
+    let interp = session.interp.borrow();
+    let v = interp.unit_visual(u);
+    let ty = sample_terrain_y(scmap, v.xz[0], v.xz[1]);
+    let half_h = session.world.catalog().get(&u.type_id).map(|t| (t.size[1] as f32 / scale) * 0.5).unwrap_or(0.5);
+    [v.xz[0], ty + v.altitude + half_h.max(0.2), v.xz[1]]
+}
+
+/// Phase 143: pick half-size (px) of a unit at `camera`: its blueprint selection box
+/// projected to pixels, floored at [`MIN_PICK_HALF_PX`], and at strategic zoom at least
+/// the full drawn strategic icon.
+pub fn unit_pick_half_px(
+    session: &PlaySession,
+    camera: &OrbitCamera,
+    scmap: &ScMap,
+    u: &crate::skirmish::Unit,
+    w: f32,
+    h: f32,
+) -> f32 {
+    let scale = SCALE as f32;
+    let c = unit_pick_center(session, scmap, u);
+    let Some((cx, cy)) = project_to_screen(camera, c, w, h) else {
+        return MIN_PICK_HALF_PX;
+    };
+    let half_world = session
+        .world
+        .catalog()
+        .get(&u.type_id)
+        .map(|t| (t.selection_size[0].max(t.selection_size[1]) as f32 / scale) * 0.5)
+        .unwrap_or_else(|| (u.radius as f32 / scale).max(0.25));
+    let mut best = MIN_PICK_HALF_PX;
+    for off in [[half_world, 0.0, 0.0], [0.0, 0.0, half_world]] {
+        if let Some((px, py)) = project_to_screen(camera, [c[0] + off[0], c[1], c[2] + off[2]], w, h) {
+            best = best.max((px - cx).hypot(py - cy));
+        }
+    }
+    if camera.distance >= crate::strategic_icons::FA_ICON_FADE_IN_ZOOM
+        && let Some(t) = session.world.catalog().get(&u.type_id)
+    {
+        let spec = crate::strategic_icons::parse_name(&t.strategic_icon)
+            .unwrap_or_else(|| crate::strategic_icons::classify(t, None));
+        let (iw, ih) = spec.drawn_size(session.selected.contains(&u.id));
+        best = best.max(iw.max(ih) * 0.5);
+    }
+    // Phase 149: with battlefield symbols on, the symbol above the model is
+    // clickable like the unit at close zoom too (same pick centre logic).
+    if crate::settings::battlefield_symbols()
+        && camera.distance < crate::strategic_icons::FA_ICON_FADE_IN_ZOOM
+        && let Some(t) = session.world.catalog().get(&u.type_id)
+    {
+        let scale = SCALE as f32;
+        let unit_h = (t.size[1] as f32 / scale).max(0.6);
+        let off = crate::strategic_icons::battlefield_anchor_offset(unit_h, camera.distance);
+        // Symbol centre sits `off - half_h` above the pick centre; a click on
+        // it must land within the enlarged half-size.
+        if let Some((sx, sy)) = project_to_screen(camera, [c[0], c[1] - unit_h * 0.5 + off, c[2]], w, h) {
+            best = best.max((sx - cx).hypot(sy - cy) + 12.0);
+        }
+    }
+    best
+}
+
 /// Projects a world point to pixel coordinates; `None` if behind the camera.
 pub fn project_to_screen(camera: &OrbitCamera, p: [f32; 3], width: f32, height: f32) -> Option<(f32, f32)> {
     let m = camera.view_proj_matrix();
@@ -497,107 +648,61 @@ pub fn project_to_screen(camera: &OrbitCamera, p: [f32; 3], width: f32, height: 
     Some(((nx + 1.0) * 0.5 * width, (1.0 - ny) * 0.5 * height))
 }
 
+/// Phase 143: screen-space pick (FA behaviour). Candidates are tested where they are
+/// drawn (aircraft at altitude, strategic icons at full drawn size), each with a
+/// [`MIN_PICK_HALF_PX`] floor. Among overlaps the nearest cursor distance wins, with
+/// mobile units before structures (structures before nothing else here; wrecks/props
+/// are resolved by callers only when no unit hits, so they can never steal a unit
+/// click). `army_filter` / `hostile_to` mirror `Skirmish::unit_at`.
+#[allow(clippy::too_many_arguments)] // pick context: session, camera, map, cursor, viewport, filters
+pub fn pick_unit_screen(
+    session: &PlaySession,
+    camera: &OrbitCamera,
+    scmap: &ScMap,
+    cursor_px: (f32, f32),
+    width: f32,
+    height: f32,
+    army_filter: Option<ArmyId>,
+    hostile_to: Option<ArmyId>,
+) -> Option<UnitId> {
+    let world = &session.world;
+    let mut best: Option<(u8, f32, UnitId)> = None;
+    for u in world.units() {
+        if !u.alive || u.carried_by.is_some() {
+            continue;
+        }
+        if army_filter.is_some_and(|a| u.army != a) {
+            continue;
+        }
+        if hostile_to.is_some_and(|ha| !world.are_enemies(ha, u.army)) {
+            continue;
+        }
+        let c = unit_pick_center(session, scmap, u);
+        let Some((sx, sy)) = project_to_screen(camera, c, width, height) else {
+            continue;
+        };
+        let d = (sx - cursor_px.0).hypot(sy - cursor_px.1);
+        let half = unit_pick_half_px(session, camera, scmap, u, width, height);
+        if d > half {
+            continue;
+        }
+        let prio: u8 = if u.role.is_structure() { 1 } else { 0 };
+        let better = match best {
+            None => true,
+            Some((bp, bd, bid)) => {
+                prio < bp || (prio == bp && (d < bd - 0.01 || ((d - bd).abs() <= 0.01 && u.id < bid)))
+            }
+        };
+        if better {
+            best = Some((prio, d, u.id));
+        }
+    }
+    best.map(|(_, _, id)| id)
+}
+
 // ---------------------------------------------------------------------------
 // Stats card
 // ---------------------------------------------------------------------------
-
-/// Sustained DPS of a unit (whole HP per second).
-pub fn unit_dps(u: &crate::skirmish::Unit) -> f64 {
-    u.weapons
-        .iter()
-        .map(|w| (w.damage as f64 / SCALE as f64) * TICK_HZ as f64 / w.reset.max(1) as f64)
-        .sum()
-}
-
-fn fmt_k(v: i64) -> String {
-    let whole = v / SCALE;
-    if whole.abs() >= 10_000 {
-        format!("{}K", whole / 1000)
-    } else {
-        whole.to_string()
-    }
-}
-
-/// Text lines for the hover / selection stats card (`header`, then details).
-pub fn unit_card_lines(world: &Skirmish, id: UnitId, selection_count: usize) -> Vec<String> {
-    let Some(u) = world.unit(id) else {
-        return Vec::new();
-    };
-    let ut = world.catalog().get(&u.type_id);
-    let fallback = ut.map(|t| t.name.trim()).unwrap_or("");
-    let role_name = crate::loc::unit_display_name(&u.type_id, fallback);
-    let name = match crate::loc::unit_proper_name(&u.type_id) {
-        Some(proper) if !proper.eq_ignore_ascii_case(&role_name) => format!("{proper} - {role_name}"),
-        _ => role_name,
-    };
-    let mut lines = Vec::new();
-    let head = if selection_count > 1 {
-        format!("{} ({}) X{}", name, u.type_id, selection_count)
-    } else {
-        format!("{} ({})", name, u.type_id)
-    };
-    lines.push(head.chars().take(40).collect());
-    let mut hp = format!("HP {}/{}", fmt_k(u.hp), fmt_k(u.max_hp));
-    if u.shield_max_hp > 0 {
-        let kind = if u.shield_personal { "PSHD" } else { "SHD" };
-        let off = if u.shield_on { "" } else { " OFF" };
-        hp.push_str(&format!("  {kind} {}/{}{off}", fmt_k(u.shield_hp), fmt_k(u.shield_max_hp)));
-    }
-    lines.push(hp);
-    if !u.weapons.is_empty() {
-        lines.push(format!("DPS {:.0}  RNG {}", unit_dps(u), u.max_range / SCALE));
-    }
-    lines.push(format!("KILLS {}  VET {}  ARMY {}", u.vet_kills, u.vet_level, u.army));
-    if let Some(t) = ut {
-        lines.push(format!("COST M{} E{}", fmt_k(t.cost_mass), fmt_k(t.cost_energy)));
-        let mut flags = Vec::new();
-        if u.radar_stealth {
-            flags.push("STEALTH".to_string());
-        }
-        if u.cloaked {
-            flags.push("CLOAK".to_string());
-        }
-        if u.omni_radius > 0 {
-            flags.push(format!("OMNI {}", u.omni_radius / SCALE));
-        }
-        if let Some(ref tr) = t.ext.transport {
-            flags.push(format!("CARGO {}/{}", u.cargo.len(), tr.slots()));
-        }
-        if !flags.is_empty() {
-            lines.push(flags.join(" "));
-        }
-    }
-    if !u.enh.installed.is_empty() {
-        let names: Vec<&str> = u.enh.installed.iter().map(|(_, n)| n.as_str()).collect();
-        let txt: String = format!("ENH {}", names.join(" ")).chars().take(40).collect();
-        lines.push(txt);
-    }
-    if let Some(crate::skirmish::UnitOrder::Enhance(en)) = u.orders.front() {
-        lines.push(format!("ENHANCING {en}").chars().take(40).collect());
-    }
-    if u.carried_by.is_some() {
-        lines.push("ABOARD TRANSPORT".to_string());
-    }
-    if let Some(job) = &u.build {
-        lines.push(format!("BUILD {} {}%", job.unit_type, job.progress_permille() / 10));
-    }
-    if !u.production.is_empty() {
-        let mut q: Vec<(String, usize)> = Vec::new();
-        for t in &u.production {
-            match q.last_mut() {
-                Some((last, c)) if last == t => *c += 1,
-                _ => q.push((t.clone(), 1)),
-            }
-        }
-        let s: Vec<String> = q.iter().take(3).map(|(t, c)| format!("{t}X{c}")).collect();
-        let more = if q.len() > 3 { " .." } else { "" };
-        let rpt = if u.repeat_queue { " [RPT]" } else { "" };
-        lines.push(format!("QUEUE {}{}{}", s.join(" "), more, rpt));
-    } else if u.repeat_queue {
-        lines.push("REPEAT QUEUE ON".to_string());
-    }
-    lines
-}
 
 // ---------------------------------------------------------------------------
 // PlaySession controller extensions
@@ -623,20 +728,25 @@ impl PlaySession {
     pub fn recall_control_group(&mut self, slot: usize, additive: bool, now: f64) -> bool {
         let world = &self.world;
         let army = self.human_army;
-        let (ids, double) = self
-            .ui
-            .groups
-            .recall(slot, |id| world.unit(id).is_some_and(|u| u.army == army), now);
+        let (ids, double) = self.ui.groups.recall(slot, |id| world.unit(id).is_some_and(|u| u.army == army), now);
         if ids.is_empty() {
             self.status_banner = format!("Group {slot} empty (Ctrl+{slot} to assign)");
             return false;
         }
         if !additive {
-            self.selected.clear();
-        }
-        for id in ids {
-            if !self.selected.contains(&id) {
-                self.selected.push(id);
+            self.selected = ids;
+        } else if self.selected.len() + ids.len() > 16 {
+            let mut seen: std::collections::HashSet<UnitId> = self.selected.iter().copied().collect();
+            for id in ids {
+                if seen.insert(id) {
+                    self.selected.push(id);
+                }
+            }
+        } else {
+            for id in ids {
+                if !self.selected.contains(&id) {
+                    self.selected.push(id);
+                }
             }
         }
         self.status_banner = format!("Group {slot} ({} units)", self.selected.len());
@@ -644,7 +754,15 @@ impl PlaySession {
     }
 
     /// Select all own, on-screen units sharing `unit`'s type.
-    pub fn select_same_type_visible(&mut self, unit: UnitId, camera: &OrbitCamera, scmap: &ScMap, width: f32, height: f32, additive: bool) {
+    pub fn select_same_type_visible(
+        &mut self,
+        unit: UnitId,
+        camera: &OrbitCamera,
+        scmap: &ScMap,
+        width: f32,
+        height: f32,
+        additive: bool,
+    ) {
         let Some(tid) = self.world.unit(unit).filter(|u| u.army == self.human_army).map(|u| u.type_id.clone()) else {
             return;
         };
@@ -663,50 +781,156 @@ impl PlaySession {
             .map(|u| u.id)
             .collect();
         if !additive {
-            self.selected.clear();
-        }
-        for id in hits {
-            if !self.selected.contains(&id) {
-                self.selected.push(id);
+            self.selected = hits;
+        } else if self.selected.len() + hits.len() > 16 {
+            let mut seen: std::collections::HashSet<UnitId> = self.selected.iter().copied().collect();
+            for id in hits {
+                if seen.insert(id) {
+                    self.selected.push(id);
+                }
+            }
+        } else {
+            for id in hits {
+                if !self.selected.contains(&id) {
+                    self.selected.push(id);
+                }
             }
         }
         self.status_banner = format!("Selected {} x {tid}", self.selected.len());
     }
 
-    /// Handles a plain LMB click (no active mode): double-click / Ctrl+click select-same-type,
-    /// otherwise ordinary pick.
+    /// Phase 143: select all own units sharing `unit`'s type on the whole map
+    /// (FA `Ctrl+Z` / Ctrl+double-click).
+    pub fn select_same_type_map(&mut self, unit: UnitId, additive: bool) {
+        let Some(tid) = self.world.unit(unit).filter(|u| u.army == self.human_army).map(|u| u.type_id.clone()) else {
+            return;
+        };
+        let hits: Vec<UnitId> =
+            self.world.units().filter(|u| u.army == self.human_army && u.type_id == tid).map(|u| u.id).collect();
+        self.merge_selection(hits, additive);
+        self.status_banner = format!("Selected {} x {tid} (map)", self.selected.len());
+    }
+
+    /// Phase 143: merge `hits` into the selection (`additive`) or replace it.
+    pub fn merge_selection(&mut self, hits: Vec<UnitId>, additive: bool) {
+        if !additive {
+            self.selected = hits;
+        } else if self.selected.len() + hits.len() > 16 {
+            let mut seen: std::collections::HashSet<UnitId> = self.selected.iter().copied().collect();
+            for id in hits {
+                if seen.insert(id) {
+                    self.selected.push(id);
+                }
+            }
+        } else {
+            for id in hits {
+                if !self.selected.contains(&id) {
+                    self.selected.push(id);
+                }
+            }
+        }
+    }
+
+    /// Phase 143: select every own idle engineer (FA `select_idle_engineer`, all).
+    pub fn select_idle_engineers(&mut self, additive: bool) {
+        let hits = self.idle_engineers();
+        self.merge_selection(hits, additive);
+        self.status_banner = format!("Selected {} idle engineers", self.selected.len());
+    }
+
+    /// Phase 143: select all own engineers (FA `Ctrl-B`).
+    pub fn select_engineers(&mut self, additive: bool) {
+        let hits: Vec<UnitId> = self
+            .world
+            .units()
+            .filter(|u| u.army == self.human_army && u.role == Role::Engineer && u.drone_of.is_none())
+            .map(|u| u.id)
+            .collect();
+        self.merge_selection(hits, additive);
+        self.status_banner = format!("Selected {} engineers", self.selected.len());
+    }
+
+    /// Phase 143: select all own units (FA `Ctrl-X`).
+    pub fn select_all_units(&mut self, additive: bool) {
+        let hits: Vec<UnitId> =
+            self.world.units().filter(|u| u.army == self.human_army && u.carried_by.is_none()).map(|u| u.id).collect();
+        self.merge_selection(hits, additive);
+        self.status_banner = format!("Selected {} units", self.selected.len());
+    }
+
+    /// Phase 143: select all own units of one domain class (FA `Ctrl-A/S/L`: air/naval/land).
+    pub fn select_class(&mut self, domain: crate::flowfield::NavDomain, additive: bool) {
+        let hits: Vec<UnitId> = self
+            .world
+            .units()
+            .filter(|u| u.army == self.human_army && u.domain == domain && u.carried_by.is_none())
+            .map(|u| u.id)
+            .collect();
+        self.merge_selection(hits, additive);
+        self.status_banner = format!("Selected {} units", self.selected.len());
+    }
+
+    /// Handles a plain LMB click (no active mode): screen-space pick (Phase 143);
+    /// double-click = same type on screen, Ctrl+double-click = same type on map,
+    /// Shift-click on a selected unit removes it (FA toggle).
+    #[allow(clippy::too_many_arguments)] // click context: point, modifiers, time, camera and viewport for the screen-space pick
     pub fn click_select(
         &mut self,
-        world_xz: (i64, i64),
+        cursor_px: (f32, f32),
         shift: bool,
         ctrl: bool,
-        pick_radius: i64,
         now: f64,
         camera: &OrbitCamera,
         scmap: &ScMap,
         width: f32,
         height: f32,
     ) {
-        let hit = self.world.unit_at(world_xz, pick_radius, Some(self.human_army), None);
+        let hit = pick_unit_screen(self, camera, scmap, cursor_px, width, height, Some(self.human_army), None);
         let double = match (hit, self.ui.last_click) {
             (Some(h), Some(c)) => c.unit == h && now - c.at <= DOUBLE_TAP_SECS && now >= c.at,
             _ => false,
         };
-        if let Some(h) = hit
-            && (ctrl || double)
-        {
-            self.select_same_type_visible(h, camera, scmap, width, height, shift);
-            self.ui.last_click = None;
-            return;
+        if let Some(h) = hit {
+            if ctrl && double {
+                self.select_same_type_map(h, shift);
+                self.ui.last_click = None;
+                return;
+            }
+            if ctrl || double {
+                self.select_same_type_visible(h, camera, scmap, width, height, shift);
+                // A first Ctrl+click still arms the double-click timer so a second
+                // Ctrl+click within it becomes Ctrl+double (same type on map).
+                self.ui.last_click = if ctrl && !double { Some(ClickRecord { unit: h, at: now }) } else { None };
+                return;
+            }
         }
         self.ui.last_click = hit.map(|unit| ClickRecord { unit, at: now });
-        self.select_at(world_xz, shift, pick_radius);
+        if shift {
+            if let Some(h) = hit {
+                if self.selected.contains(&h) {
+                    self.selected.retain(|&id| id != h);
+                } else {
+                    self.selected.push(h);
+                }
+            }
+        } else {
+            self.selected.clear();
+            if let Some(h) = hit {
+                self.selected.push(h);
+            }
+        }
     }
 
     pub fn idle_engineers(&self) -> Vec<UnitId> {
         self.world
             .units()
-            .filter(|u| u.army == self.human_army && u.role == Role::Engineer && u.drone_of.is_none() && u.orders.is_empty() && u.build.is_none())
+            .filter(|u| {
+                u.army == self.human_army
+                    && u.role == Role::Engineer
+                    && u.drone_of.is_none()
+                    && u.orders.is_empty()
+                    && u.build.is_none()
+            })
             .map(|u| u.id)
             .collect()
     }
@@ -743,12 +967,7 @@ impl PlaySession {
     }
 
     fn formation_spacing(&self, units: &[(UnitId, (i64, i64))]) -> i64 {
-        let max_r = units
-            .iter()
-            .filter_map(|(id, _)| self.world.unit(*id))
-            .map(|u| u.radius)
-            .max()
-            .unwrap_or(0);
+        let max_r = units.iter().filter_map(|(id, _)| self.world.unit(*id)).map(|u| u.radius).max().unwrap_or(0);
         (2 * max_r + SCALE).max(FORMATION_SPACING)
     }
 
@@ -758,10 +977,7 @@ impl PlaySession {
             return None;
         }
         let n = units.len() as i64;
-        let centroid = (
-            units.iter().map(|u| u.1.0).sum::<i64>() / n,
-            units.iter().map(|u| u.1.1).sum::<i64>() / n,
-        );
+        let centroid = (units.iter().map(|u| u.1.0).sum::<i64>() / n, units.iter().map(|u| u.1.1).sum::<i64>() / n);
         let spacing = self.formation_spacing(&units);
         let (slots, _facing) = line_formation_slots(a, b, units.len(), spacing, Some(centroid))?;
         let (dx, dy) = ((b.0 - a.0) as f64, (b.1 - a.1) as f64);
@@ -772,10 +988,8 @@ impl PlaySession {
     /// Updates the live formation preview while RMB-dragging.
     pub fn update_formation_drag(&mut self, a: (i64, i64), b: (i64, i64)) {
         self.ui.formation_drag = Some((a, b));
-        self.ui.formation_preview = self
-            .formation_assignments(a, b)
-            .map(|v| v.into_iter().map(|(_, p)| p).collect())
-            .unwrap_or_default();
+        self.ui.formation_preview =
+            self.formation_assignments(a, b).map(|v| v.into_iter().map(|(_, p)| p).collect()).unwrap_or_default();
     }
 
     /// Commits the formation: one ordinary `Move` per unit to its slot.
@@ -788,18 +1002,14 @@ impl PlaySession {
             return false;
         };
         let size = self.world.size();
-        for (id, (x, y)) in &assign {
-            self.world.issue(
-                self.human_army,
-                Command::Move {
-                    units: vec![*id],
-                    x: (*x).clamp(0, size.0),
-                    y: (*y).clamp(0, size.1),
-                    queue,
-                },
-            );
+        let clamped: Vec<(UnitId, (i64, i64))> =
+            assign.iter().map(|&(id, (x, y))| (id, (x.clamp(0, size.0), y.clamp(0, size.1)))).collect();
+        let now = self.ui.now_secs();
+        self.pending.record_formation_moves(&self.world, self.human_army, &clamped, queue, now);
+        for &(id, (x, y)) in &clamped {
+            self.world.issue(self.human_army, Command::Move { units: vec![id], x, y, queue });
         }
-        self.status_banner = format!("Formation move ({} units)", assign.len());
+        self.status_banner = format!("Formation move ({} units)", clamped.len());
         true
     }
 
@@ -810,7 +1020,9 @@ impl PlaySession {
             .selected
             .iter()
             .copied()
-            .filter(|id| self.world.unit(*id).is_some_and(|u| u.army == self.human_army && self.world.is_constructor(u)))
+            .filter(|id| {
+                self.world.unit(*id).is_some_and(|u| u.army == self.human_army && self.world.is_constructor(u))
+            })
             .collect();
         if builders.is_empty() {
             self.status_banner = "Area reclaim/repair needs engineers".to_string();
@@ -854,13 +1066,253 @@ impl PlaySession {
             } else {
                 Command::Repair { units: builders.clone(), target: *id, queue: q }
             };
-            self.world.issue(self.human_army, cmd);
+            self.issue_local(cmd);
         }
         self.status_banner = format!("Area reclaim/repair: {} targets", targets.len().min(32));
         true
     }
 
+    /// Phase 60: boxes of own builders' already-queued and pending `Build` orders, used on
+    /// the UI side so repeated ring clicks never double-queue the same slots.
+    fn queued_build_boxes(&self) -> Vec<RectBox> {
+        let mut boxes = Vec::new();
+        let cat = self.world.catalog();
+        for u in self.world.units() {
+            if u.army != self.human_army || !self.world.is_constructor(u) {
+                continue;
+            }
+            for o in &u.orders {
+                if let UnitOrder::Build { unit_type, x, y } = o
+                    && let Some(t) = cat.get(unit_type)
+                {
+                    boxes.push(RectBox::from_center(*x, *y, t.box_half()));
+                }
+            }
+        }
+        for (army, cmd) in self.world.pending_view() {
+            if *army == self.human_army
+                && let Command::Build { unit_type, x, y, .. } = cmd
+                && let Some(t) = cat.get(unit_type)
+            {
+                boxes.push(RectBox::from_center(*x, *y, t.box_half()));
+            }
+        }
+        boxes
+    }
+
+    /// Phase 60: own live structure currently under `world_xz` that forms an adjacency pair
+    /// with `btype` (e.g. hovering a mex while placing mass storage, or a fabricator while
+    /// placing power generators).
+    pub fn adjacency_hover_anchor(&self, world_xz: (i64, i64), btype: &str) -> Option<UnitId> {
+        let bt = self.world.catalog().get(btype)?;
+        if !bt.role.is_structure() {
+            return None;
+        }
+        let mut best: Option<(i128, UnitId)> = None;
+        for u in self.world.units() {
+            if u.army != self.human_army || !u.role.is_structure() || u.carried_by.is_some() {
+                continue;
+            }
+            if !u.footprint_box().contains_point(world_xz.0, world_xz.1) {
+                continue;
+            }
+            let Some(ut) = self.world.catalog().get(&u.type_id) else {
+                continue;
+            };
+            if !is_adjacency_pair_in(&self.world.catalog().adjacency, ut, bt) {
+                continue;
+            }
+            let dx = (u.pos.x - world_xz.0) as i128;
+            let dz = (u.pos.y - world_xz.1) as i128;
+            let d2 = dx * dx + dz * dz;
+            if best.is_none_or(|(bd, bid)| (d2, u.id) < (bd, bid)) {
+                best = Some((d2, u.id));
+            }
+        }
+        best.map(|(_, id)| id)
+    }
+
+    /// Phase 60: snaps a single cursor placement for `btype`. Extractors/hydros snap to
+    /// resource markers; structures near a free flush adjacency slot snap magnetically to it;
+    /// everything else snaps to FA's odd/even build grid.
+    pub fn snap_single_build_pos(&self, btype: &str, world_xz: (i64, i64)) -> (i64, i64) {
+        self.snap_single_build_pos_with(btype, world_xz, true)
+    }
+
+    /// [`Self::snap_single_build_pos`]; `flush = false` is the pre-Phase-145 behaviour (ring-slot
+    /// magnet + grid only), kept for the adjacency reproduction's before / after comparison.
+    pub fn snap_single_build_pos_with(&self, btype: &str, world_xz: (i64, i64), flush: bool) -> (i64, i64) {
+        let Some(bt) = self.world.catalog().get(btype) else {
+            return self.world.snap_build_pos(btype, world_xz.0, world_xz.1);
+        };
+        if matches!(bt.role, Role::Extractor | Role::Hydro) || !bt.role.is_structure() {
+            return self.world.snap_build_pos(btype, world_xz.0, world_xz.1);
+        }
+        let mag_sq = ((SCALE * 6 / 10) as i128).pow(2);
+        let mut best: Option<(i128, (i64, i64))> = None;
+        for u in self.world.units() {
+            if u.army != self.human_army || !u.role.is_structure() || u.carried_by.is_some() {
+                continue;
+            }
+            let Some(ut) = self.world.catalog().get(&u.type_id) else {
+                continue;
+            };
+            if !is_adjacency_pair_in(&self.world.catalog().adjacency, ut, bt) {
+                continue;
+            }
+            let reach = u.radius + bt.radius + 2 * SCALE;
+            let dx = (u.pos.x - world_xz.0).abs();
+            let dz = (u.pos.y - world_xz.1).abs();
+            if dx > reach || dz > reach {
+                continue;
+            }
+            for (slot, ok) in self.world.adjacency_ring_slots(u.id, btype) {
+                if !ok {
+                    continue;
+                }
+                let sdx = (slot.0 - world_xz.0) as i128;
+                let sdz = (slot.1 - world_xz.1) as i128;
+                let d2 = sdx * sdx + sdz * sdz;
+                if d2 <= mag_sq && best.is_none_or(|(bd, _)| d2 < bd) {
+                    best = Some((d2, slot));
+                }
+            }
+        }
+        if let Some((_, p)) = best {
+            return p;
+        }
+        // Phase 145: otherwise snap flush against any own structure this one would exchange an
+        // FA adjacency bonus with (factories included), so a placement aimed "next to" the
+        // building really touches it instead of leaving a one-cell gap.
+        let grid = self.world.snap_build_pos(btype, world_xz.0, world_xz.1);
+        if !flush {
+            return grid;
+        }
+        crate::adjacency_view::flush_snap(
+            &self.world,
+            self.human_army,
+            btype,
+            world_xz,
+            grid,
+            &self.queued_build_boxes(),
+        )
+        .unwrap_or(grid)
+    }
+
+    /// Phase 60: flush neighbour ring slots around `anchor_id` for `btype`, marking slots
+    /// already claimed by live structures, terrain, active jobs, or queued builds as blocked.
+    pub fn adjacency_ring_preview(&self, anchor_id: UnitId, btype: &str) -> Vec<((i64, i64), bool)> {
+        let Some(bt) = self.world.catalog().get(btype) else {
+            return Vec::new();
+        };
+        let half = bt.box_half();
+        let queued = self.queued_build_boxes();
+        self.world
+            .adjacency_ring_slots(anchor_id, btype)
+            .into_iter()
+            .map(|(p, ok)| {
+                let b = RectBox::from_center(p.0, p.1, half);
+                (p, ok && !queued.iter().any(|q| q.overlaps(&b)))
+            })
+            .collect()
+    }
+
+    /// Computes adjacency preview links and a localized summary for placing `btype` at `world_xz`
+    /// (covering single grid/magnetic placement as well as full ring hover preview).
+    pub fn build_adjacency_preview(&self, world_xz: (i64, i64), btype: &str) -> (Vec<SiteAdjLinks>, String) {
+        let Some(bt) = self.world.catalog().get(btype) else {
+            return (Vec::new(), String::new());
+        };
+        if !bt.role.is_structure() {
+            return (Vec::new(), String::new());
+        }
+        let sites: Vec<(i64, i64)> = if bt.role == Role::Extractor {
+            self.world.snap_extractor(world_xz.0, world_xz.1).map(|(_, p)| p).into_iter().collect()
+        } else if bt.role == Role::Hydro {
+            self.world.snap_hydro(world_xz.0, world_xz.1).map(|(_, p)| p).into_iter().collect()
+        } else if let Some(anchor_id) = self.adjacency_hover_anchor(world_xz, btype) {
+            self.adjacency_ring_preview(anchor_id, btype).into_iter().filter(|&(_, ok)| ok).map(|(p, _)| p).collect()
+        } else {
+            vec![self.snap_single_build_pos(btype, world_xz)]
+        };
+        let mut per_site: Vec<((i64, i64), Vec<AdjLink>)> = Vec::new();
+        let mut all_links: Vec<AdjLink> = Vec::new();
+        for pos in sites {
+            let links = preview_adjacency_links(&self.world, self.human_army, btype, pos);
+            if !links.is_empty() {
+                all_links.extend(links.iter().cloned());
+                per_site.push((pos, links));
+            }
+        }
+        let summary = crate::ui_parity::format_build_adj_preview(&all_links);
+        (per_site, summary)
+    }
+
+    /// Phase 60: queues all free adjacency ring slots around `anchor_id` in one gesture
+    /// (primary builder builds them in order; other selected builders assist).
+    pub fn queue_adjacency_ring(&mut self, anchor_id: UnitId, btype: &str, queue: bool) -> bool {
+        let slots = self.adjacency_ring_preview(anchor_id, btype);
+        if slots.is_empty() {
+            return false;
+        }
+        let mut builders: Vec<UnitId> = self
+            .selected
+            .iter()
+            .copied()
+            .filter(|id| {
+                self.world.unit(*id).is_some_and(|u| u.army == self.human_army && self.world.is_constructor(u))
+            })
+            .collect();
+        if builders.is_empty()
+            && let Some(acu) = self.world.commander_of(self.human_army)
+        {
+            builders.push(acu.id);
+        }
+        let Some(primary) = self.builder_for(btype).or_else(|| builders.first().copied()) else {
+            self.build_mode = None;
+            self.status_banner = "No builder alive".to_string();
+            return true;
+        };
+        builders.retain(|&b| b != primary);
+        builders.insert(0, primary);
+        let mut placed = 0usize;
+        for &(p, ok) in &slots {
+            if !ok {
+                continue;
+            }
+            self.world.issue(
+                self.human_army,
+                Command::Build {
+                    builder: primary,
+                    unit_type: btype.to_string(),
+                    x: p.0,
+                    y: p.1,
+                    queue: queue || placed > 0,
+                },
+            );
+            placed += 1;
+        }
+        if placed == 0 {
+            self.status_banner = format!("No free ring slots around #{anchor_id}");
+            return true;
+        }
+        if builders.len() > 1 {
+            self.world.issue(
+                self.human_army,
+                Command::Assist { units: builders[1..].to_vec(), target: primary, queue: true },
+            );
+        }
+        self.status_banner = format!("Ring build: {placed}/{} x {btype} around #{anchor_id}", slots.len());
+        if !queue {
+            self.build_mode = None;
+        }
+        true
+    }
+
     /// Valid sites for the current construction drag (empty if not applicable).
+    /// Phase 60: shift-dragging across (or starting a drag on) an adjacency anchor such as a
+    /// mex or fabricator fills its free neighbour ring slots; otherwise drags snap box-to-box
+    /// on FA's build grid.
     pub fn build_drag_sites(&self) -> Vec<((i64, i64), bool)> {
         let (Some(btype), Some((a, b))) = (&self.build_mode, self.ui.build_drag) else {
             return Vec::new();
@@ -871,15 +1323,58 @@ impl PlaySession {
         if matches!(t.role, Role::Extractor | Role::Hydro) {
             return Vec::new();
         }
-        let sites = if t.role == Role::Wall {
-            drag_wall_sites(a, b, t.radius)
-        } else {
-            drag_line_sites(a, b, t.radius)
-        };
-        sites
-            .into_iter()
-            .map(|p| (p, self.world.site_is_free(btype, p.0, p.1)))
-            .collect()
+        // Shift-drag across matching anchors (or any drag starting inside an anchor) rings them.
+        if self.ui.build_drag_shift || self.adjacency_hover_anchor(a, btype).is_some() {
+            let mut anchors: Vec<(i128, UnitId)> = self
+                .world
+                .units()
+                .filter(|u| {
+                    u.army == self.human_army
+                        && u.role.is_structure()
+                        && u.carried_by.is_none()
+                        && u.footprint_box().intersects_segment(a, b)
+                        && self
+                            .world
+                            .catalog()
+                            .get(&u.type_id)
+                            .is_some_and(|ut| is_adjacency_pair_in(&self.world.catalog().adjacency, ut, t))
+                })
+                .map(|u| {
+                    let dx = (u.pos.x - a.0) as i128;
+                    let dz = (u.pos.y - a.1) as i128;
+                    (dx * dx + dz * dz, u.id)
+                })
+                .collect();
+            if !anchors.is_empty() {
+                anchors.sort_unstable();
+                let half = t.box_half();
+                let queued = self.queued_build_boxes();
+                let mut placed_boxes: Vec<RectBox> = Vec::new();
+                let mut out: Vec<((i64, i64), bool)> = Vec::new();
+                for (_, aid) in anchors {
+                    for (p, free) in self.world.adjacency_ring_slots(aid, btype) {
+                        if out.len() >= MAX_DRAG_LINE_SITES {
+                            break;
+                        }
+                        if out.iter().any(|&(ep, _)| ep == p) {
+                            continue;
+                        }
+                        let bx = RectBox::from_center(p.0, p.1, half);
+                        let ok = free
+                            && !queued.iter().any(|q| q.overlaps(&bx))
+                            && !placed_boxes.iter().any(|pb| pb.overlaps(&bx));
+                        if ok {
+                            placed_boxes.push(bx);
+                        }
+                        out.push((p, ok));
+                    }
+                }
+                return out;
+            }
+        }
+        let max_sites = if t.role == Role::Wall { MAX_DRAG_WALL_SITES } else { MAX_DRAG_LINE_SITES };
+        let sites = drag_box_sites(a, b, t.footprint_cells, t.skirt_cells, max_sites);
+        sites.into_iter().map(|p| (p, self.world.site_is_free(btype, p.0, p.1))).collect()
     }
 
     /// Commits a construction drag: valid sites are queued on the primary builder; any other
@@ -887,6 +1382,7 @@ impl PlaySession {
     pub fn finish_build_drag(&mut self, queue: bool) -> bool {
         let sites = self.build_drag_sites();
         self.ui.build_drag = None;
+        self.ui.build_drag_shift = false;
         let Some(btype) = self.build_mode.clone() else {
             return false;
         };
@@ -897,7 +1393,9 @@ impl PlaySession {
             .selected
             .iter()
             .copied()
-            .filter(|id| self.world.unit(*id).is_some_and(|u| u.army == self.human_army && self.world.is_constructor(u)))
+            .filter(|id| {
+                self.world.unit(*id).is_some_and(|u| u.army == self.human_army && self.world.is_constructor(u))
+            })
             .collect();
         if builders.is_empty()
             && let Some(acu) = self.world.commander_of(self.human_army)
@@ -916,20 +1414,43 @@ impl PlaySession {
             if !ok {
                 continue;
             }
-            self.world.issue(
-                self.human_army,
-                Command::Build { builder: primary, unit_type: btype.clone(), x: p.0, y: p.1, queue: queue || placed > 0 },
-            );
+            self.issue_local(Command::Build {
+                builder: primary,
+                unit_type: btype.clone(),
+                x: p.0,
+                y: p.1,
+                queue: queue || placed > 0,
+            });
             placed += 1;
         }
         if placed > 0 && builders.len() > 1 {
-            self.world.issue(self.human_army, Command::Assist { units: builders[1..].to_vec(), target: primary, queue });
+            self.issue_local(Command::Assist { units: builders[1..].to_vec(), target: primary, queue });
         }
         self.status_banner = format!("Queued {placed}/{} x {btype}", sites.len());
         if !queue {
             self.build_mode = None;
         }
         true
+    }
+
+    /// Phase 67: a scripted `nis` cinematic is running (letterbox, input lock) and was not skipped.
+    pub fn nis_letterbox(&self) -> bool {
+        self.world
+            .mission()
+            .is_some_and(|rt| rt.nis_active(self.world.tick()) && self.ui.nis_skipped != rt.nis.map(|(start, _)| start))
+    }
+
+    /// Phase 67: skips the running NIS — its camera keys are marked finished and the camera
+    /// jumps to the last one. Returns that key's `(position, zoom)`.
+    pub fn skip_nis(&mut self) -> Option<((i64, i64), Option<i64>)> {
+        let rt = self.world.mission()?;
+        let (start, end) = rt.nis?;
+        self.ui.nis_skipped = Some(start);
+        let done = rt.camera_track.iter().take_while(|k| k.start < end).count();
+        self.ui.mission_track_done = self.ui.mission_track_done.max(done);
+        self.ui.mission_track = None;
+        let last = rt.camera_track[..done].last()?;
+        Some((last.at, last.zoom))
     }
 
     // ----- replay timeline -----------------------------------------------------
@@ -950,11 +1471,16 @@ impl PlaySession {
         let target = tick.min(fin);
         let cur = self.world.tick();
         let plan = seek_plan(cur, target);
-        if plan.restart && let Some(ref ui) = self.ui.replay {
+        if plan.restart
+            && let Some(ref ui) = self.ui.replay
+        {
             self.world = (*ui.origin).clone();
             if let Some((_, ref mut cursor)) = self.replay {
                 *cursor = 0;
             }
+            // Phase 72: the graphs restart with the re-simulation.
+            self.stats = crate::stats::ScoreSampler::default();
+            self.stats.prime(&self.world);
         }
         if let Some(ref mut ui) = self.ui.replay {
             ui.seek_target = Some(target);
@@ -974,12 +1500,15 @@ impl PlaySession {
         while *cursor < rep.commands.len() && rep.commands[*cursor].tick < t {
             *cursor += 1;
         }
+        let mut counts: Vec<(ArmyId, u32)> = Vec::new();
         while *cursor < rep.commands.len() && rep.commands[*cursor].tick == t {
             let rc = &rep.commands[*cursor];
             self.world.issue(rc.army, rc.command.clone());
+            crate::stats::count_action(&mut counts, rc.army);
             *cursor += 1;
         }
         self.world.step();
+        self.stats.observe(&self.world, &counts);
         true
     }
 
@@ -995,17 +1524,21 @@ impl PlaySession {
                 break;
             }
             n += 1;
-            if n % 16 == 0 && t0.elapsed() >= budget {
+            if n.is_multiple_of(16) && t0.elapsed() >= budget {
                 break;
             }
         }
-        if self.world.tick() >= target || self.world.result().is_some() || self.replay_progress().is_some_and(|(c, f)| c >= f) {
+        if self.world.tick() >= target
+            || self.world.result().is_some()
+            || self.replay_progress().is_some_and(|(c, f)| c >= f)
+        {
             if let Some(ref mut ui) = self.ui.replay {
                 ui.seek_target = None;
             }
             self.status_banner = format!("REPLAY @ {}", fmt_ticks(self.world.tick()));
         }
         let _ = self.world.drain_events();
+        self.interp.borrow_mut().reset();
         self.selected.retain(|id| self.world.unit(*id).is_some());
         true
     }
@@ -1023,11 +1556,7 @@ impl PlaySession {
     }
 
     pub fn replay_bookmarks(&self) -> &[crate::vault::Bookmark] {
-        self.ui
-            .replay
-            .as_ref()
-            .map(|r| r.bookmarks.as_slice())
-            .unwrap_or(&[])
+        self.ui.replay.as_ref().map(|r| r.bookmarks.as_slice()).unwrap_or(&[])
     }
 
     /// Jumps the replay timeline to bookmark `idx` and queues a camera focus on its location.
@@ -1040,13 +1569,19 @@ impl PlaySession {
             ui.active_bookmark = Some(idx);
             ui.camera_jump = Some(bm.pos);
         }
-        self.status_banner = format!(
-            "[{}] {} — {}",
-            bm.kind.tag(),
-            fmt_ticks(bm.tick),
-            bm.label
-        );
+        self.status_banner = format!("[{}] {} — {}", bm.kind.tag(), fmt_ticks(bm.tick), bm.label);
         true
+    }
+
+    /// Phase 105: seeks a replay to `tick`, focuses the camera on `pos` (when given) once
+    /// the seek arrives, and displays `label` on the status banner.
+    pub fn seek_and_focus(&mut self, tick: u64, pos: Option<(i64, i64)>, label: &str) {
+        self.request_seek_tick(tick);
+        if let Some(ref mut ui) = self.ui.replay {
+            ui.active_bookmark = None;
+            ui.camera_jump = pos;
+        }
+        self.status_banner = format!("{} - {label}", fmt_ticks(tick));
     }
 
     /// Jumps to the next (`forward = true`) or previous (`forward = false`) event bookmark.
@@ -1057,13 +1592,9 @@ impl PlaySession {
         }
         let cur = self.world.tick();
         let target_idx = if forward {
-            bms.iter()
-                .position(|b| b.tick > cur.saturating_add(5))
-                .unwrap_or(0)
+            bms.iter().position(|b| b.tick > cur.saturating_add(5)).unwrap_or(0)
         } else {
-            bms.iter()
-                .rposition(|b| b.tick < cur.saturating_sub(5))
-                .unwrap_or(bms.len() - 1)
+            bms.iter().rposition(|b| b.tick < cur.saturating_sub(5)).unwrap_or(bms.len() - 1)
         };
         self.jump_to_bookmark(target_idx)
     }
@@ -1113,11 +1644,7 @@ impl PlaySession {
         self.selected
             .iter()
             .copied()
-            .filter(|id| {
-                self.world
-                    .unit(*id)
-                    .is_some_and(|u| u.army == self.human_army && self.world.is_producer(u))
-            })
+            .filter(|id| self.world.unit(*id).is_some_and(|u| u.army == self.human_army && self.world.is_producer(u)))
             .collect()
     }
 
@@ -1125,11 +1652,7 @@ impl PlaySession {
         self.selected
             .iter()
             .copied()
-            .filter(|id| {
-                self.world
-                    .unit(*id)
-                    .is_some_and(|u| u.army == self.human_army && u.shield_max_hp > 0)
-            })
+            .filter(|id| self.world.unit(*id).is_some_and(|u| u.army == self.human_army && u.shield_max_hp > 0))
             .collect()
     }
 
@@ -1155,15 +1678,7 @@ impl PlaySession {
         }
         let transports = self.selected_transports();
         if !transports.is_empty() {
-            self.world.issue(
-                self.human_army,
-                Command::Unload {
-                    transports,
-                    x: world_xz.0,
-                    y: world_xz.1,
-                    queue,
-                },
-            );
+            self.issue_local(Command::Unload { transports, x: world_xz.0, y: world_xz.1, queue });
             self.status_banner = "Transport unload ordered".to_string();
         }
         if !queue {
@@ -1186,7 +1701,10 @@ impl PlaySession {
             .copied()
             .filter(|&id| {
                 self.world.unit(id).is_some_and(|u| {
-                    u.army == self.human_army && u.domain == crate::flowfield::NavDomain::Air && u.speed > 0 && u.carried_by.is_none()
+                    u.army == self.human_army
+                        && u.domain == crate::flowfield::NavDomain::Air
+                        && u.speed > 0
+                        && u.carried_by.is_none()
                 })
             })
             .collect();
@@ -1194,7 +1712,7 @@ impl PlaySession {
             return false;
         }
         let n = aircraft.len();
-        self.world.issue(self.human_army, Command::Dock { units: aircraft, staging, queue });
+        self.issue_local(Command::Dock { units: aircraft, staging, queue });
         self.status_banner = format!("Docking {n} aircraft at #{staging}");
         true
     }
@@ -1229,14 +1747,7 @@ impl PlaySession {
             return false;
         }
         let n = passengers.len();
-        self.world.issue(
-            self.human_army,
-            Command::Load {
-                units: passengers,
-                transport,
-                queue,
-            },
-        );
+        self.issue_local(Command::Load { units: passengers, transport, queue });
         self.status_banner = format!("Boarding {n} unit(s) onto #{transport}");
         true
     }
@@ -1255,19 +1766,11 @@ impl PlaySession {
             self.status_banner = "No factory selected or built".to_string();
             return;
         }
-        let any_on = factories
-            .iter()
-            .any(|id| self.world.unit(*id).is_some_and(|u| u.repeat_queue));
+        let any_on = factories.iter().any(|id| self.world.unit(*id).is_some_and(|u| u.repeat_queue));
         let enabled = !any_on;
-        self.world.issue(
-            self.human_army,
-            Command::SetRepeat { factories, enabled },
-        );
-        self.status_banner = if enabled {
-            "Factory repeat queue ON".to_string()
-        } else {
-            "Factory repeat queue OFF".to_string()
-        };
+        self.issue_local(Command::SetRepeat { factories, enabled });
+        self.status_banner =
+            if enabled { "Factory repeat queue ON".to_string() } else { "Factory repeat queue OFF".to_string() };
     }
 
     pub fn available_enhancements_for_selected(&self) -> Option<(UnitId, Vec<crate::skirmish::EnhancementSpec>)> {
@@ -1278,13 +1781,8 @@ impl PlaySession {
             if u.army != self.human_army {
                 continue;
             }
-            let avail: Vec<_> = self
-                .world
-                .available_enhancements(id)
-                .into_iter()
-                .filter(|e| !e.is_removal())
-                .cloned()
-                .collect();
+            let avail: Vec<_> =
+                self.world.available_enhancements(id).into_iter().filter(|e| !e.is_removal()).cloned().collect();
             if !avail.is_empty() {
                 return Some((id, avail));
             }
@@ -1320,15 +1818,45 @@ impl PlaySession {
             return;
         }
         let spec = &avail[self.ui.enhance_choice % avail.len()];
-        self.world.issue(
-            self.human_army,
-            Command::Enhance {
-                unit: id,
-                name: spec.name.clone(),
-            },
-        );
+        self.issue_local(Command::Enhance { unit: id, name: spec.name.clone() });
         let label = if spec.display.is_empty() { &spec.name } else { &spec.display };
         self.status_banner = format!("Starting enhancement: {label}");
+    }
+
+    /// Phase 70: lends the selection (commanders stay) to the co-op partner — the lowest
+    /// allied human peer of a lockstep match — or else the lowest allied army still alive.
+    pub fn trigger_give_to_ally(&mut self) {
+        if self.is_replay() || self.spectate {
+            return;
+        }
+        let me = self.human_army;
+        let humans = self.net.as_ref().map_or(0, |n| n.player_count());
+        let allies: Vec<ArmyId> = self
+            .world
+            .armies()
+            .iter()
+            .filter(|a| a.id != me && !a.defeated && self.world.are_allies(a.id, me))
+            .map(|a| a.id)
+            .collect();
+        let Some(to) = allies.iter().copied().find(|a| usize::from(*a) < humans).or(allies.first().copied()) else {
+            self.status_banner = "No ally to give units to".to_string();
+            return;
+        };
+        let units: Vec<UnitId> = self
+            .selected
+            .iter()
+            .copied()
+            .filter(|id| self.world.unit(*id).is_some_and(|u| u.army == me && u.role != Role::Commander))
+            .collect();
+        if units.is_empty() {
+            self.status_banner = "Select units to give (commanders stay)".to_string();
+            return;
+        }
+        let n = units.len();
+        self.issue_local(Command::GiveUnits { units, to });
+        self.selected.retain(|id| self.world.unit(*id).is_some_and(|u| u.role == Role::Commander));
+        let name = self.world.army(to).map(|a| a.name.clone()).unwrap_or_default();
+        self.status_banner = format!("Gave {n} unit(s) to {name} (army {to})");
     }
 
     pub fn trigger_toggle_shield(&mut self) {
@@ -1337,57 +1865,187 @@ impl PlaySession {
             self.status_banner = "No shielded units selected".to_string();
             return;
         }
-        let any_on = units
-            .iter()
-            .any(|id| self.world.unit(*id).is_some_and(|u| u.shield_on));
+        let any_on = units.iter().any(|id| self.world.unit(*id).is_some_and(|u| u.shield_on));
         let enabled = !any_on;
-        self.world
-            .issue(self.human_army, Command::ToggleShield { units, enabled });
-        self.status_banner = if enabled {
-            "Shields toggled ON".to_string()
-        } else {
-            "Shields toggled OFF".to_string()
-        };
+        self.issue_local(Command::ToggleShield { units, enabled });
+        self.status_banner = if enabled { "Shields toggled ON".to_string() } else { "Shields toggled OFF".to_string() };
     }
 
     /// Test/snapshot hook: select the human army's ACU + mobile units so selection overlays
     /// (range rings, stats card) are visible in offscreen snapshots.
     pub fn preselect_army_for_snapshot(&mut self) {
-        let mut ids: Vec<UnitId> = self
-            .world
-            .units()
-            .filter(|u| u.army == self.human_army && !u.role.is_structure())
-            .map(|u| u.id)
-            .collect();
+        let mut ids: Vec<UnitId> =
+            self.world.units().filter(|u| u.army == self.human_army && !u.role.is_structure()).map(|u| u.id).collect();
         ids.sort_by_key(|&id| (self.world.unit(id).map(|u| u.role != Role::Commander), id));
         ids.truncate(24);
         self.selected = ids;
     }
 
     pub fn update_hover_unit(&mut self, world_xz: Option<(i64, i64)>, pick_radius: i64) -> bool {
+        let viewer = self.fog_viewer();
         let new = world_xz.and_then(|p| self.world.unit_at(p, pick_radius, None, None)).filter(|&id| {
-            !self.fog_of_war
-                || self
-                    .world
-                    .unit(id)
-                    .is_some_and(|u| self.world.intel_visibility(self.human_army, u) == IntelVisibility::Visible)
+            viewer.is_none_or(|v| {
+                self.world.unit(id).is_some_and(|u| self.world.intel_visibility(v, u) == IntelVisibility::Visible)
+            })
         });
         let changed = new != self.ui.hover_unit;
         self.ui.hover_unit = new;
         changed
     }
 
-    /// Unit shown on the stats card: hovered unit, else the first selected unit.
-    pub fn card_unit(&self) -> Option<(UnitId, usize)> {
-        if let Some(h) = self.ui.hover_unit.filter(|&id| self.world.unit(id).is_some()) {
-            return Some((h, 1));
-        }
-        self.selected
-            .iter()
-            .copied()
-            .find(|&id| self.world.unit(id).is_some())
-            .map(|id| (id, self.selected.len()))
+    /// Phase 143: hover uses the exact screen-space pick a click would use, so the
+    /// highlighted unit is always the one a click would select (own-army filter of
+    /// `click_select` is the only difference for enemy hover: hover shows any army).
+    pub fn update_hover_screen(
+        &mut self,
+        camera: &OrbitCamera,
+        scmap: &ScMap,
+        cursor_px: Option<(f32, f32)>,
+        width: f32,
+        height: f32,
+    ) -> bool {
+        let viewer = self.fog_viewer();
+        let new = cursor_px.and_then(|px| pick_unit_screen(self, camera, scmap, px, width, height, None, None)).filter(
+            |&id| {
+                viewer.is_none_or(|v| {
+                    self.world.unit(id).is_some_and(|u| self.world.intel_visibility(v, u) == IntelVisibility::Visible)
+                })
+            },
+        );
+        let changed = new != self.ui.hover_unit;
+        self.ui.hover_unit = new;
+        changed
     }
+
+    /// Phase 143: right-click resolved against the unit actually under the cursor
+    /// (screen pick: attack / repair / assist, incl. aircraft at altitude). Returns
+    /// `true` when a unit target consumed the click; `false` lets the caller fall
+    /// back to the ground order (move / reclaim / rally) at `world_xz`.
+    pub fn issue_right_click_screen(
+        &mut self,
+        camera: &OrbitCamera,
+        scmap: &ScMap,
+        cursor_px: (f32, f32),
+        width: f32,
+        height: f32,
+        queue: bool,
+    ) -> bool {
+        if self.build_mode.is_some() || self.attack_move_mode || self.ui.unload_mode || self.ui.order_mode.is_some() {
+            self.build_mode = None;
+            self.clear_order_mode();
+            self.status_banner = "Cancelled active mode".to_string();
+            return true;
+        }
+        if self.selected.is_empty() {
+            return false;
+        }
+        let Some(target) = pick_unit_screen(self, camera, scmap, cursor_px, width, height, None, None) else {
+            return false;
+        };
+        let Some(tu) = self.world.unit(target).map(|u| (u.army, u.hp, u.max_hp, u.role)) else {
+            return false;
+        };
+        let mut mobiles = Vec::new();
+        let mut builders = Vec::new();
+        for &id in &self.selected.clone() {
+            let Some(u) = self.world.unit(id) else { continue };
+            if u.army != self.human_army {
+                continue;
+            }
+            if u.speed > 0 {
+                mobiles.push(id);
+            }
+            if u.role.is_builder() {
+                builders.push(id);
+            }
+        }
+        if self.world.are_enemies(self.human_army, tu.0) {
+            if mobiles.is_empty() {
+                return false;
+            }
+            self.issue_local(Command::Attack { units: mobiles, target, queue });
+            self.status_banner = format!("Attack target #{target}");
+            return true;
+        }
+        if tu.0 == self.human_army && !builders.is_empty() {
+            if tu.1 < tu.2 {
+                self.issue_local(Command::Repair { units: builders, target, queue });
+                self.status_banner = format!("Repairing #{target}");
+                return true;
+            }
+            if tu.3 == Role::Factory || tu.3.is_builder() {
+                self.issue_local(Command::Assist { units: builders, target, queue });
+                self.status_banner = format!("Assisting #{target}");
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Phase 143: left-click action with the order target resolved on screen (aircraft
+    /// at altitude, icons at strategic zoom); ground orders keep the terrain point.
+    #[allow(clippy::too_many_arguments)]
+    pub fn issue_left_click_action_screen(
+        &mut self,
+        cursor_px: (f32, f32),
+        world_xz: (i64, i64),
+        queue: bool,
+        pick_radius: i64,
+        camera: &OrbitCamera,
+        scmap: &ScMap,
+        width: f32,
+        height: f32,
+    ) -> bool {
+        if self.attack_move_mode {
+            let enemy = pick_unit_screen(self, camera, scmap, cursor_px, width, height, None, Some(self.human_army));
+            if let Some(target) = enemy {
+                let units: Vec<UnitId> = self
+                    .selected
+                    .iter()
+                    .copied()
+                    .filter(|id| self.world.unit(*id).is_some_and(|u| u.army == self.human_army && u.speed > 0))
+                    .collect();
+                if !units.is_empty() {
+                    self.issue_local(Command::Attack { units, target, queue });
+                    self.status_banner = format!("Attack target #{target}");
+                    if !queue {
+                        self.attack_move_mode = false;
+                    }
+                    return true;
+                }
+            }
+        }
+        self.issue_left_click_action(world_xz, queue, pick_radius)
+    }
+
+    /// Phase 143: what a right-click on the hovered target would do (cursor context).
+    pub fn hover_context(&self) -> HoverContext {
+        let Some(id) = self.ui.hover_unit else {
+            return HoverContext::None;
+        };
+        let Some(u) = self.world.unit(id) else {
+            return HoverContext::None;
+        };
+        if self.world.are_enemies(self.human_army, u.army) {
+            return HoverContext::Attack;
+        }
+        if u.army == self.human_army && u.hp < u.max_hp {
+            return HoverContext::Repair;
+        }
+        if u.army == self.human_army {
+            return HoverContext::Assist;
+        }
+        HoverContext::None
+    }
+}
+
+/// Phase 143: right-click context of the hovered unit (drives the OS cursor).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HoverContext {
+    None,
+    Attack,
+    Repair,
+    Assist,
 }
 
 pub fn fmt_ticks(t: u64) -> String {
@@ -1426,6 +2084,191 @@ fn terrain_ring(
     }
 }
 
+/// Phase 124: faction-layer feedback on the terrain — biomass (green) and spore clouds
+/// (teal, wide) of every visible source; root reach (ochre) of the player's own and allied
+/// sources while a builder is selected; the selected unit's mutation charge as a gold arc
+/// that closes at full charge, and a white ring around cocoons. Colour + width differ per
+/// layer so the overlay stays readable in colour-blind mode.
+/// One overlay ring: centre (world metres), radius, width factor, RGBA.
+pub type LayerRing = ((f32, f32), f32, f32, [f32; 4]);
+
+pub fn layer_overlay_rings(session: &PlaySession) -> Vec<LayerRing> {
+    let world = &session.world;
+    let mut out = Vec::new();
+    let has_layers = world.layers().is_some();
+    let has_salv = world.salvage_active();
+    if !has_layers && !has_salv {
+        return out;
+    }
+    let scale = SCALE as f32;
+    let me = session.human_army;
+    let interp = session.interp.borrow();
+    let builder_selected =
+        session.selected.iter().filter_map(|id| world.unit(*id)).any(|u| u.role.is_builder() && u.army == me);
+    let visible = |u: &crate::skirmish::Unit| {
+        world.are_allies(me, u.army) || world.intel_visibility(me, u) == crate::skirmish::IntelVisibility::Visible
+    };
+    // Phase 141: radius rings belong to the selection (or every unit behind the range overlay
+    // toggle); drawn for every unit at once they buried the zoomed-out view.
+    let ringed = |u: &crate::skirmish::Unit| session.ui.range_overlay || session.selected.contains(&u.id);
+    // The root network (where Bloom may build) shows while placing a structure.
+    let placing = (builder_selected && session.build_mode.is_some()) || session.ui.range_overlay;
+    if has_layers {
+        for u in world.units().filter(|u| u.alive && u.carried_by.is_none()) {
+            let c = interp.unit_visual_xz(u);
+            if u.lay.bio_r > 0 && visible(u) && ringed(u) {
+                out.push((c, u.lay.bio_r as f32 / scale, 1.0, [0.45, 0.85, 0.25, 0.30]));
+            }
+            if placing && u.lay.root_r > 0 && world.are_allies(me, u.army) {
+                out.push((c, u.lay.root_r as f32 / scale, 0.7, [0.85, 0.62, 0.30, 0.35]));
+            }
+            if let Some(t) = world.catalog().get(&u.type_id) {
+                let r = crate::skirmish::layers::spore_of(t, u);
+                if r > 0 && world.are_allies(me, u.army) && ringed(u) {
+                    out.push((c, r as f32 / scale, 1.6, [0.32, 0.88, 0.72, 0.22]));
+                }
+            }
+            // Severed own structures (roots lost): a red warning ring.
+            if u.army == me && u.role.is_structure() && world.is_severed(u) {
+                out.push((c, (u.radius as f32 / scale).max(1.0) * 1.4, 1.2, [1.0, 0.30, 0.22, 0.55]));
+            }
+            if u.lay.cocoon.is_some() && visible(u) {
+                out.push((c, (u.radius as f32 / scale).max(1.0) * 1.6, 1.4, [0.95, 0.95, 0.90, 0.55]));
+            }
+        }
+        if let Some(l) = world.layers().filter(|_| placing) {
+            for p in &l.patches {
+                if world.are_allies(me, p.army) {
+                    out.push((
+                        (p.pos.0 as f32 / scale, p.pos.1 as f32 / scale),
+                        p.r as f32 / scale,
+                        0.8,
+                        [0.45, 0.85, 0.25, 0.22],
+                    ));
+                }
+            }
+        }
+        for id in &session.selected {
+            let Some(u) = world.unit(*id) else { continue };
+            let charge = world.mutation_charge(u);
+            if charge > 0 {
+                let c = interp.unit_visual_xz(u);
+                let r = (u.radius as f32 / scale).max(1.0) * 1.3 + 0.2 * charge as f32 / 100.0;
+                let col = if world.can_mutate(u) { [1.0, 0.82, 0.25, 0.65] } else { [0.85, 0.70, 0.30, 0.35] };
+                out.push((c, r, 0.6 + charge as f32 / 100.0, col));
+            }
+        }
+    }
+    // Phase 125: salvage hold cargo feedback, Field Depot service rings, drop-off rings, scrapyard radii.
+    if has_salv {
+        let modular_selected =
+            session.selected.iter().filter_map(|id| world.unit(*id)).any(|u| {
+                u.army == me && world.catalog().get(&u.type_id).is_some_and(|t| t.ext.salv.hardpoints.is_some())
+            });
+        let carrier_selected = session
+            .selected
+            .iter()
+            .filter_map(|id| world.unit(*id))
+            .any(|u| u.army == me && world.unit_hold_cap(u) > 0);
+        let deliv_r = world.salvage_rule(me).map(|r| r.delivery_radius).unwrap_or(15 * SCALE) as f32 / scale;
+        for u in world.units().filter(|u| u.alive && u.carried_by.is_none()) {
+            let c = interp.unit_visual_xz(u);
+            let cap = world.unit_hold_cap(u);
+            // Loaded hold ring: visible to everyone for counter-play (sniping loaded haulers).
+            if cap > 0 && u.salv.hold > 0 && visible(u) {
+                let fill = (u.salv.hold as f32 / cap as f32).clamp(0.0, 1.0);
+                let col = if fill >= 0.6 { [1.0, 0.68, 0.16, 0.72] } else { [0.95, 0.72, 0.24, 0.40] };
+                out.push((c, (u.radius as f32 / scale).max(0.8) * 1.35, 0.7 + fill, col));
+            }
+            if let Some(t) = world.catalog().get(&u.type_id) {
+                let sv = &t.ext.salv;
+                if modular_selected && sv.service_radius > 0 && world.are_allies(me, u.army) {
+                    out.push((c, sv.service_radius as f32 / scale, 0.9, [0.95, 0.71, 0.24, 0.38]));
+                }
+                if carrier_selected && sv.drop_off && world.are_allies(me, u.army) {
+                    out.push((c, deliv_r, 0.8, [0.87, 0.42, 0.15, 0.32]));
+                }
+                if sv.auto_reclaim_radius > 0 && world.are_allies(me, u.army) && ringed(u) {
+                    out.push((c, sv.auto_reclaim_radius as f32 / scale, 1.1, [0.95, 0.56, 0.18, 0.28]));
+                }
+                if sv.prop_harvest_radius > 0 && world.are_allies(me, u.army) && session.selected.contains(&u.id) {
+                    out.push((c, sv.prop_harvest_radius as f32 / scale, 0.8, [0.90, 0.70, 0.28, 0.25]));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Phase 126: control-field feedback — own and allied field coverage (violet; orange when
+/// the node's network is over its drone supply), residual failover fields (dim, thin), the
+/// Conduit's tether corridors (violet lines, returned separately) and own drones standing
+/// outside every field (red ring: stopped, decaying). Width and hue differ from the Bloom
+/// rings so both read in colour-blind mode.
+/// Phase 126: one tether corridor line (world metres, end points).
+pub type FieldLine = ((f32, f32), (f32, f32));
+
+pub fn field_overlay(session: &PlaySession) -> (Vec<LayerRing>, Vec<FieldLine>) {
+    let world = &session.world;
+    let mut rings = Vec::new();
+    let mut lines = Vec::new();
+    let Some(fl) = world.fields() else { return (rings, lines) };
+    let scale = SCALE as f32;
+    let me = session.human_army;
+    let interp = session.interp.borrow();
+    let m = |p: (i64, i64)| (p.0 as f32 / scale, p.1 as f32 / scale);
+    // Phase 141: the network's coverage shows while field-bound units (drones) are selected,
+    // while placing a structure, or behind the range overlay toggle; never by default.
+    let coverage =
+        session.ui.range_overlay
+            || session.build_mode.is_some()
+            || session.selected.iter().filter_map(|id| world.unit(*id)).any(|u| {
+                u.army == me && world.catalog().get(&u.type_id).is_some_and(|t| t.ext.layer.field.needs_field)
+            });
+    for u in world.units().filter(|u| u.alive && u.carried_by.is_none() && world.are_allies(me, u.army)) {
+        let Some(t) = world.catalog().get(&u.type_id) else { continue };
+        let c = interp.unit_visual_xz(u);
+        let r = crate::skirmish::fields::field_radius_of(t, u);
+        if r > 0 && u.stunned == 0 && coverage {
+            let over = fl.grids.get(&u.army).is_some_and(|g| g.is_overcap(u.lay.field.net_id));
+            let col = if over { [1.0, 0.62, 0.20, 0.40] } else { [0.62, 0.48, 1.0, 0.32] };
+            rings.push((c, r as f32 / scale, 0.9, col));
+        }
+        if u.army == me && u.lay.field.unpowered && !u.role.is_structure() {
+            rings.push((c, (u.radius as f32 / scale).max(1.0) * 1.5, 1.3, [1.0, 0.25, 0.25, 0.65]));
+        }
+    }
+    for r in fl.residuals.iter().filter(|r| coverage && world.are_allies(me, r.army)) {
+        rings.push((m(r.pos), r.r as f32 / scale, 0.45, [0.62, 0.48, 1.0, 0.18]));
+    }
+    for t in fl.tethers.iter().filter(|t| world.are_allies(me, t.army)) {
+        let a = world.unit(t.from_unit).map_or_else(|| m(t.from_pos), |u| interp.unit_visual_xz(u));
+        let b = world.unit(t.to_unit).map_or_else(|| m(t.to_pos), |u| interp.unit_visual_xz(u));
+        lines.push((a, b));
+    }
+    (rings, lines)
+}
+
+fn append_layer_overlays(
+    session: &PlaySession,
+    scmap: &ScMap,
+    verts: &mut Vec<GpuVertex>,
+    indices: &mut Vec<u32>,
+    w: f32,
+) {
+    for (c, r, width, col) in layer_overlay_rings(session) {
+        terrain_ring(verts, indices, scmap, c, r, w * width, col);
+    }
+    let (rings, lines) = field_overlay(session);
+    for (c, r, width, col) in rings {
+        terrain_ring(verts, indices, scmap, c, r, w * width, col);
+    }
+    for (a, b) in lines {
+        let (ya, yb) = (sample_terrain_y(scmap, a.0, a.1) + 0.6, sample_terrain_y(scmap, b.0, b.1) + 0.6);
+        append_beam(verts, indices, [a.0, ya, a.1], [b.0, yb, b.1], w * 1.6, [0.62, 0.48, 1.0, 0.45]);
+    }
+}
+
 /// Appends all Phase 13 world overlays to the dynamic mesh.
 pub fn append_ui_overlays(
     session: &PlaySession,
@@ -1435,40 +2278,50 @@ pub fn append_ui_overlays(
     zoom_boost: f32,
 ) {
     let scale = SCALE as f32;
-    let w = 0.16 * zoom_boost.sqrt();
+    // Phase 142b: FA-like range rings — thin (≈1.5 px at play zoom via the
+    // zoom-boost world width), semi-transparent, one colour per ring type.
+    let w = 0.07 * zoom_boost.sqrt();
     let world = &session.world;
+    let interp = session.interp.borrow();
 
-    // Range rings (dedupe identical rings of the same type at the same spot isn't needed;
-    // cap the number of ringed units to keep big selections readable).
+    // Phase 142b: identical rings of the same unit type merge into one set
+    // (first unit of the type), however large the selection; still capped.
     let mut ringed = 0;
     let mut seen_types: Vec<&str> = Vec::new();
+    // Phase 141: the range overlay toggle adds the weapon range of every own unit.
+    if session.ui.range_overlay {
+        for u in world.units().filter(|u| u.alive && u.carried_by.is_none() && u.army == session.human_army) {
+            if u.max_range > 0 && !session.selected.contains(&u.id) {
+                let c = interp.unit_visual_xz(u);
+                terrain_ring(verts, indices, scmap, c, u.max_range as f32 / scale, w * 0.8, [1.0, 0.30, 0.22, 0.16]);
+            }
+        }
+    }
     for id in &session.selected {
         let Some(u) = world.unit(*id) else { continue };
-        if session.selected.len() > 12 {
-            // Large selections: one set of rings per unit type.
-            if seen_types.contains(&u.type_id.as_str()) {
-                continue;
-            }
-            seen_types.push(u.type_id.as_str());
+        if seen_types.contains(&u.type_id.as_str()) {
+            continue;
         }
+        seen_types.push(u.type_id.as_str());
         ringed += 1;
         if ringed > 16 {
             break;
         }
-        let c = (u.pos.x as f32 / scale, u.pos.y as f32 / scale);
+        let c = interp.unit_visual_xz(u);
         if u.max_range > 0 {
-            terrain_ring(verts, indices, scmap, c, u.max_range as f32 / scale, w, [1.0, 0.30, 0.22, 0.30]);
+            terrain_ring(verts, indices, scmap, c, u.max_range as f32 / scale, w, [1.0, 0.30, 0.22, 0.28]);
         }
         if u.vision_radius > 0 {
-            terrain_ring(verts, indices, scmap, c, u.vision_radius as f32 / scale, w * 0.8, [0.90, 0.92, 0.95, 0.25]);
+            terrain_ring(verts, indices, scmap, c, u.vision_radius as f32 / scale, w * 0.8, [0.55, 0.75, 1.0, 0.22]);
         }
         if u.radar_radius > 0 {
-            terrain_ring(verts, indices, scmap, c, u.radar_radius as f32 / scale, w, [0.30, 1.0, 0.55, 0.30]);
+            terrain_ring(verts, indices, scmap, c, u.radar_radius as f32 / scale, w, [0.30, 1.0, 0.55, 0.26]);
         }
         if u.shield_radius > 0 {
-            terrain_ring(verts, indices, scmap, c, u.shield_radius as f32 / scale, w * 1.3, [0.35, 0.65, 1.0, 0.35]);
+            terrain_ring(verts, indices, scmap, c, u.shield_radius as f32 / scale, w * 1.2, [0.35, 0.65, 1.0, 0.30]);
         }
     }
+    drop(interp);
 
     // Formation preview
     if let Some((a, b)) = session.ui.formation_drag {
@@ -1481,14 +2334,32 @@ pub fn append_ui_overlays(
             let x = sx as f32 / scale;
             let z = sy as f32 / scale;
             let y = sample_terrain_y(scmap, x, z) + 0.35;
-            append_ring(verts, indices, [x, y, z], 1.0 * zoom_boost.sqrt(), 0.3 * zoom_boost.sqrt(), [0.35, 1.0, 0.55, 0.30], 12);
+            append_ring(
+                verts,
+                indices,
+                [x, y, z],
+                1.0 * zoom_boost.sqrt(),
+                0.3 * zoom_boost.sqrt(),
+                [0.35, 1.0, 0.55, 0.30],
+                12,
+            );
         }
     }
+
+    append_layer_overlays(session, scmap, verts, indices, w);
 
     // Area command circle
     if let Some((c, e)) = session.ui.area_drag {
         let r = ((e.0 - c.0) as f32).hypot((e.1 - c.1) as f32) / scale;
-        terrain_ring(verts, indices, scmap, (c.0 as f32 / scale, c.1 as f32 / scale), r, w * 1.4, [0.25, 0.90, 0.78, 0.30]);
+        terrain_ring(
+            verts,
+            indices,
+            scmap,
+            (c.0 as f32 / scale, c.1 as f32 / scale),
+            r,
+            w * 1.4,
+            [0.25, 0.90, 0.78, 0.30],
+        );
     }
 
     // Phase 23 map pings: pulsing ring + beacon in the ping colour.
@@ -1499,25 +2370,117 @@ pub fn append_ui_overlays(
         let a = (1.0 - age).clamp(0.15, 1.0);
         let pulse = (age * 8.0).fract();
         let col = [rgb[0], rgb[1], rgb[2], 0.55 * a];
-        terrain_ring(verts, indices, scmap, (x, z), 2.0 + 7.0 * pulse * zoom_boost.sqrt(), w * 1.6, [rgb[0], rgb[1], rgb[2], 0.5 * a * (1.0 - pulse)]);
+        terrain_ring(
+            verts,
+            indices,
+            scmap,
+            (x, z),
+            2.0 + 7.0 * pulse * zoom_boost.sqrt(),
+            w * 1.6,
+            [rgb[0], rgb[1], rgb[2], 0.5 * a * (1.0 - pulse)],
+        );
         terrain_ring(verts, indices, scmap, (x, z), 1.6 * zoom_boost.sqrt(), w * 1.4, col);
         append_beam(verts, indices, [x, y + 0.3, z], [x, y + 14.0 * zoom_boost.sqrt(), z], w * 1.5, col);
     }
 
-    // Drag-line construction ghosts
-    if session.ui.build_drag.is_some() {
-        let radius = session
-            .build_mode
-            .as_ref()
-            .and_then(|b| world.catalog().get(b))
-            .map(|t| t.radius as f32 / scale)
-            .unwrap_or(2.0);
+    // Drag-line / shift-drag ring construction ghosts (Phase 60: per-cell boxes)
+    if let (Some(btype), Some((a, _))) = (&session.build_mode, session.ui.build_drag) {
+        let is_ring = session.ui.build_drag_shift || session.adjacency_hover_anchor(a, btype).is_some();
         for ((x, y), ok) in session.build_drag_sites() {
-            let gx = x as f32 / scale;
-            let gz = y as f32 / scale;
-            let gy = sample_terrain_y(scmap, gx, gz) + 0.25;
-            let col = if ok { [0.25, 0.95, 0.45, 0.35] } else { [0.98, 0.22, 0.22, 0.35] };
-            append_ring(verts, indices, [gx, gy, gz], radius, 0.5 * zoom_boost.sqrt(), col, 20);
+            if let Some(mut grid) = world.site_cell_grid(btype, x, y) {
+                if !ok && grid.all_free() {
+                    grid.cells.fill(false);
+                }
+                append_build_box_ghost(verts, indices, scmap, &grid, zoom_boost, is_ring);
+            }
+        }
+    }
+
+    append_adjacency_overlays(session, scmap, verts, indices, zoom_boost);
+}
+
+/// Draws the adjacency overlays: Phase 145's always-on FA-style link between every giver and
+/// receiver (emphasised on hover / selection), the links a build candidate would make, and
+/// outlines of the neighbours exchanging bonuses with the hovered / selected structures.
+fn append_adjacency_overlays(
+    session: &PlaySession,
+    scmap: &ScMap,
+    verts: &mut Vec<GpuVertex>,
+    indices: &mut Vec<u32>,
+    zoom_boost: f32,
+) {
+    let scale = SCALE as f32;
+    let world = &session.world;
+    let outline_w = (0.09 * zoom_boost.sqrt()).clamp(0.06, 0.30);
+    let col_in = [0.30, 0.94, 1.0, 0.55];
+    let col_out = [1.0, 0.84, 0.28, 0.55];
+    // Structures can move (crawlers, deployables): draw at the interpolated visual position
+    // like every other unit overlay; the footprint outline is shifted by the same offset.
+    let interp = session.interp.borrow();
+    let visual_box = |u: &crate::skirmish::Unit| {
+        let (vx, vz) = interp.unit_visual_xz(u);
+        let (dx, dz) = ((vx * scale).round() as i64 - u.pos.x, (vz * scale).round() as i64 - u.pos.y);
+        let b = u.footprint_box();
+        RectBox { x0: b.x0 + dx, x1: b.x1 + dx, z0: b.z0 + dz, z1: b.z1 + dz }
+    };
+
+    // Phase 145: FA's always-on link effect between every giver and receiver.
+    crate::adjacency_view::append_link_effects(session, scmap, verts, indices, zoom_boost);
+
+    if let (Some(btype), Some(hover), None) = (&session.build_mode, session.hover_world, session.ui.build_drag) {
+        let hx = ((hover[0] * scale).round() as i64, (hover[2] * scale).round() as i64);
+        let (per_site, _) = session.build_adjacency_preview(hx, btype);
+        // Candidate sites are build-grid positions, not units: hubs on the candidate box edge.
+        crate::adjacency_view::append_candidate_links(session, scmap, verts, indices, zoom_boost, btype, &per_site);
+        for (_, links) in &per_site {
+            for link in links {
+                if let Some(nb) = world.unit(link.neighbour_id) {
+                    let col = if link.incoming { col_in } else { col_out };
+                    append_box_outline(
+                        verts,
+                        indices,
+                        scmap,
+                        visual_box(nb),
+                        outline_w,
+                        0.32,
+                        [col[0], col[1], col[2], 0.38],
+                    );
+                }
+            }
+        }
+        return;
+    }
+
+    let mut subjects: Vec<UnitId> = Vec::new();
+    if let Some(hid) = session.ui.hover_unit
+        && world.unit(hid).is_some_and(|u| u.role.is_structure())
+    {
+        subjects.push(hid);
+    }
+    for &sid in &session.selected {
+        if subjects.len() >= 4 {
+            break;
+        }
+        if !subjects.contains(&sid) && world.unit(sid).is_some_and(|u| u.role.is_structure()) {
+            subjects.push(sid);
+        }
+    }
+    for id in subjects {
+        // The links themselves are drawn emphasised by `append_link_effects`; outline the
+        // neighbours (cyan = gives to this one, amber = receives from it).
+        for link in unit_adjacency_links(world, id) {
+            if let Some(nb) = world.unit(link.neighbour_id) {
+                let col = if link.incoming { col_in } else { col_out };
+                append_box_outline(
+                    verts,
+                    indices,
+                    scmap,
+                    visual_box(nb),
+                    outline_w,
+                    0.32,
+                    [col[0], col[1], col[2], 0.38],
+                );
+            }
         }
     }
 }
@@ -1556,7 +2519,8 @@ mod tests {
     fn line_formation_spreads_evenly_and_stacks_rows() {
         let s = 3 * SCALE;
         // 4 units along a 30m line: evenly spaced 10m apart, one row.
-        let (slots, facing) = line_formation_slots((0, 0), (30 * SCALE, 0), 4, s, Some((15 * SCALE, -20 * SCALE))).unwrap();
+        let (slots, facing) =
+            line_formation_slots((0, 0), (30 * SCALE, 0), 4, s, Some((15 * SCALE, -20 * SCALE))).unwrap();
         assert_eq!(slots, vec![(0, 0), (10_000, 0), (20_000, 0), (30_000, 0)]);
         // Units came from -y, so the formation faces +y.
         assert!(facing.1 > 0.99);
@@ -1584,43 +2548,150 @@ mod tests {
 
     #[test]
     fn drag_line_spacing_respects_footprints() {
-        let r = 2 * SCALE;
-        let sites = drag_line_sites((0, 0), (30 * SCALE, 0), r);
-        let step = 2 * r + SCALE + SCALE / 4; // 5.25m
-        assert_eq!(sites.len(), 6); // 0, 5.25, 10.5, 15.75, 21, 26.25
+        let sites = drag_box_sites((0, 0), (30 * SCALE, 0), (4, 4), (4, 4), MAX_DRAG_LINE_SITES);
+        let step = 4 * SCALE; // box-to-box flush
+        assert_eq!(sites.len(), 8); // 0, 4, 8, 12, 16, 20, 24, 28
         for w in sites.windows(2) {
             let d = w[1].0 - w[0].0;
-            assert!(d >= 2 * r + SCALE, "neighbours must not overlap site margin");
-            assert!((d - step).abs() <= 1);
+            assert_eq!(d, step, "neighbours snap flush box-to-box");
+            assert_eq!(w[0].1, 0);
         }
-        // Short drag → single site.
-        assert_eq!(drag_line_sites((100, 100), (200, 100), r), vec![(100, 100)]);
+        // Short drag → single snapped site.
+        assert_eq!(drag_box_sites((100, 100), (200, 100), (4, 4), (4, 4), MAX_DRAG_LINE_SITES), vec![(0, 0)]);
         // Capped length.
-        assert_eq!(drag_line_sites((0, 0), (10_000 * SCALE, 0), r).len(), MAX_DRAG_LINE_SITES);
-        // Diagonal keeps distance.
-        let d = drag_line_sites((0, 0), (20 * SCALE, 20 * SCALE), r);
-        let dist = (((d[1].0 - d[0].0) as f64).powi(2) + ((d[1].1 - d[0].1) as f64).powi(2)).sqrt();
-        assert!((dist - step as f64).abs() < 2.0);
+        assert_eq!(
+            drag_box_sites((0, 0), (10_000 * SCALE, 0), (4, 4), (4, 4), MAX_DRAG_LINE_SITES).len(),
+            MAX_DRAG_LINE_SITES
+        );
+        // Non-square box (odd X=1 / skirt 2, even Z=2 / skirt 4) snaps to (.5, .0) and steps by (2m, 4m).
+        let row_x = drag_box_sites((10_200, 20_300), (16_200, 20_300), (1, 2), (2, 4), MAX_DRAG_LINE_SITES);
+        assert_eq!(row_x, vec![(10_500, 20_000), (12_500, 20_000), (14_500, 20_000), (16_500, 20_000)]);
+        let row_z = drag_box_sites((10_200, 20_300), (10_200, 32_300), (1, 2), (2, 4), MAX_DRAG_LINE_SITES);
+        assert_eq!(row_z, vec![(10_500, 20_000), (10_500, 24_000), (10_500, 28_000), (10_500, 32_000)]);
+        // Diagonal never produces overlapping boxes.
+        let diag = drag_box_sites((0, 0), (20 * SCALE, 20 * SCALE), (1, 1), (2, 2), MAX_DRAG_LINE_SITES);
+        assert!(diag.len() >= 10);
+        for w in diag.windows(2) {
+            let ba = RectBox::from_center(w[0].0, w[0].1, (SCALE, SCALE));
+            let bb = RectBox::from_center(w[1].0, w[1].1, (SCALE, SCALE));
+            assert!(!ba.overlaps(&bb), "diagonal drag boxes must not overlap");
+        }
+    }
+
+    #[test]
+    fn ring_click_and_shift_drag_place_four_storages_flush_around_mex() {
+        use crate::pathfinding::PathGrid;
+        use crate::skirmish::{ArmySetup, Skirmish};
+
+        let mut cat = crate::skirmish::tests::test_catalog();
+        // Add a 2×2 mass storage and a 2×2 T1 mass fabricator to the red faction.
+        let mut ms = cat.get("RP").unwrap().clone();
+        ms.id = "RMS".into();
+        ms.role = Role::MassStorage;
+        ms.energy_per_tick = 0;
+        ms.storage_mass = 500 * SCALE;
+        ms.ext.adjacency = Some("T1MassStorageAdjacencyBuffs".into());
+        let mut fab = cat.get("RP").unwrap().clone();
+        fab.id = "RFAB".into();
+        fab.role = Role::Generator;
+        fab.mass_per_tick = 100;
+        fab.energy_per_tick = 0;
+        fab.ext.maint_energy_per_tick = 15_000;
+        fab.ext.adjacency = Some("T1MassFabricatorAdjacencyBuffs".into());
+        cat.types.insert("RMS".into(), ms);
+        cat.types.insert("RFAB".into(), fab);
+        cat.factions[0].mass_storage = "RMS".into();
+        cat.extra_buildable.resize(2, Vec::new());
+        cat.extra_buildable[0].push("RFAB".into());
+
+        let mex_pos = (100 * SCALE + SCALE / 2, 100 * SCALE + SCALE / 2);
+        let mex2_pos = (140 * SCALE + SCALE / 2, 100 * SCALE + SCALE / 2);
+        let mut w = Skirmish::new(
+            cat,
+            PathGrid::new(64, 64, 4 * SCALE),
+            (256 * SCALE, 256 * SCALE),
+            vec![mex_pos, mex2_pos],
+            &[
+                ArmySetup { name: "A".into(), faction: 0, start: (96 * SCALE, 100 * SCALE), team: 0 },
+                ArmySetup { name: "B".into(), faction: 1, start: (230 * SCALE, 230 * SCALE), team: 1 },
+            ],
+            21,
+        )
+        .unwrap();
+        let mex1 = w.spawn_unit(0, "RM", mex_pos).unwrap();
+        let mex2 = w.spawn_unit(0, "RM", mex2_pos).unwrap();
+        let fab1 = w.spawn_unit(0, "RFAB", (120 * SCALE + SCALE / 2, 140 * SCALE + SCALE / 2)).unwrap();
+        w.step();
+
+        let mut sess = PlaySession::new(w, 0, false, 1);
+        let _ = sess.world.drain_pending();
+
+        // Gesture 1: ONE ring click directly on Mex 1 with Mass Storage active → 4 flush storages queued.
+        sess.build_mode = Some("RMS".into());
+        assert_eq!(sess.adjacency_hover_anchor(mex_pos, "RMS"), Some(mex1));
+        assert!(sess.issue_left_click_action(mex_pos, false, 3 * SCALE));
+        let cmds = sess.world.drain_pending();
+        assert_eq!(cmds.len(), 4, "one click queues all 4 storages around the mex");
+        let mex1_box = sess.world.unit(mex1).unwrap().footprint_box();
+        for (i, (_, c)) in cmds.iter().enumerate() {
+            match c {
+                Command::Build { unit_type, x, y, queue, .. } => {
+                    assert_eq!(unit_type, "RMS");
+                    assert_eq!(*queue, i > 0);
+                    let sb = RectBox::from_center(*x, *y, (SCALE, SCALE));
+                    assert!(sb.touches_edge(&mex1_box) && !sb.overlaps(&mex1_box));
+                }
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        assert!(sess.build_mode.is_none(), "non-shift ring click exits build mode");
+
+        // Gesture 2: ONE shift-drag across Mex 2 with Mass Storage active → 4 flush storages queued.
+        sess.build_mode = Some("RMS".into());
+        sess.ui.build_drag = Some(((mex2_pos.0 - 4 * SCALE, mex2_pos.1), (mex2_pos.0 + 4 * SCALE, mex2_pos.1)));
+        sess.ui.build_drag_shift = true;
+        let drag_sites = sess.build_drag_sites();
+        assert_eq!(drag_sites.len(), 4);
+        assert!(drag_sites.iter().all(|&(_, ok)| ok));
+        let mex2_box = sess.world.unit(mex2).unwrap().footprint_box();
+        for &(p, _) in &drag_sites {
+            let sb = RectBox::from_center(p.0, p.1, (SCALE, SCALE));
+            assert!(sb.touches_edge(&mex2_box) && !sb.overlaps(&mex2_box), "flush around mex 2");
+        }
+        assert!(sess.finish_build_drag(true));
+        let cmds2 = sess.world.drain_pending();
+        assert_eq!(cmds2.len(), 4, "one shift-drag queues all 4 storages around mex 2");
+        assert!(sess.build_mode.is_some(), "shift ring drag keeps build mode active");
+
+        // Gesture 3: ONE ring click on the Mass Fabricator with Pgen active → 4 flush pgens queued.
+        sess.build_mode = Some("RP".into());
+        let fab_pos = (120 * SCALE + SCALE / 2, 140 * SCALE + SCALE / 2);
+        assert_eq!(sess.adjacency_hover_anchor(fab_pos, "RP"), Some(fab1));
+        assert!(sess.issue_left_click_action(fab_pos, false, 3 * SCALE));
+        let cmds3 = sess.world.drain_pending();
+        assert_eq!(cmds3.len(), 4, "one click queues 4 pgens around the fabricator");
     }
 
     #[test]
     fn wall_drag_sites_form_a_flush_chain() {
-        let r = SCALE / 2;
         // Straight 10 m line: 11 sections, 1 m apart, snapped to cell centres.
-        let line = drag_wall_sites((200, 300), (10 * SCALE + 200, 300), r);
+        let line = drag_box_sites((200, 300), (10 * SCALE + 200, 300), (1, 1), (1, 1), MAX_DRAG_WALL_SITES);
         assert_eq!(line.len(), 11);
         assert_eq!(line[0], (500, 500));
         assert!(line.windows(2).all(|p| p[1].0 - p[0].0 == SCALE && p[1].1 == p[0].1));
         // Shallow diagonal: every step moves one cell along x and at most one along z.
-        let diag = drag_wall_sites((0, 0), (-9 * SCALE, 4 * SCALE), r);
+        let diag = drag_box_sites((0, 0), (-9 * SCALE, 4 * SCALE), (1, 1), (1, 1), MAX_DRAG_WALL_SITES);
         assert_eq!(diag.len(), 10);
         assert_eq!(*diag.last().unwrap(), (-9 * SCALE + 500, 4 * SCALE + 500));
         for p in diag.windows(2) {
             assert_eq!(p[1].0 - p[0].0, -SCALE);
             assert!((0..=SCALE).contains(&(p[1].1 - p[0].1)));
         }
-        assert_eq!(drag_wall_sites((0, 0), (500 * SCALE, 0), r).len(), MAX_DRAG_WALL_SITES);
-        assert_eq!(drag_wall_sites((10, 10), (20, 20), r), vec![(500, 500)]);
+        assert_eq!(
+            drag_box_sites((0, 0), (500 * SCALE, 0), (1, 1), (1, 1), MAX_DRAG_WALL_SITES).len(),
+            MAX_DRAG_WALL_SITES
+        );
+        assert_eq!(drag_box_sites((10, 10), (20, 20), (1, 1), (1, 1), MAX_DRAG_WALL_SITES), vec![(500, 500)]);
     }
 
     #[test]
@@ -1669,6 +2740,9 @@ mod tests {
             sess.step_sim();
         }
         assert_eq!(sess.world.state_hash(), hashes[&300]);
+        // Phase 72: playback feeds the caster graphs (tick 0 + every 50 ticks) and APM.
+        assert!(sess.stats.series.iter().all(|s| s.len() == 7));
+        assert!(sess.stats.totals.iter().map(|t| t.actions).sum::<u64>() > 0);
         let pump = |s: &mut PlaySession| {
             while s.seeking() {
                 s.pump_replay_seek(Duration::from_secs(5));
@@ -1680,6 +2754,8 @@ mod tests {
         pump(&mut sess);
         assert_eq!(sess.world.tick(), 120);
         assert_eq!(sess.world.state_hash(), hashes[&120]);
+        // A seek back restarts the graphs with the re-simulation.
+        assert!(sess.stats.series.iter().all(|s| s.len() == 3 && s.last().unwrap().tick == 100));
         // Forward: fast-step.
         sess.request_seek_tick(350);
         pump(&mut sess);
@@ -1724,12 +2800,16 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(sites, vec![("RF".into(), 150 * SCALE, 150 * SCALE, false), ("RP".into(), 160 * SCALE, 150 * SCALE, true)]);
+        assert_eq!(
+            sites,
+            vec![("RF".into(), 150 * SCALE, 150 * SCALE, false), ("RP".into(), 160 * SCALE, 150 * SCALE, true)]
+        );
         assert!(s.ui.template_mode.is_none());
 
         // Waypoint drag: grabbing the second queued move retargets it.
         let tank = s.world.spawn_unit(0, "RT", (40 * SCALE, 40 * SCALE)).unwrap();
-        s.world.apply_command_direct(0, Command::Move { units: vec![tank], x: 60 * SCALE, y: 40 * SCALE, queue: false });
+        s.world
+            .apply_command_direct(0, Command::Move { units: vec![tank], x: 60 * SCALE, y: 40 * SCALE, queue: false });
         s.world.apply_command_direct(0, Command::Move { units: vec![tank], x: 80 * SCALE, y: 40 * SCALE, queue: true });
         s.selected = vec![tank];
         assert_eq!(s.waypoint_at((80 * SCALE + 500, 40 * SCALE), 2 * SCALE), Some(1));
@@ -1737,7 +2817,10 @@ mod tests {
         let (_, cmd) = s.world.drain_pending().pop().unwrap();
         assert_eq!(cmd, Command::MoveWaypoint { units: vec![tank], index: 1, x: 80 * SCALE, y: 70 * SCALE });
         s.world.apply_command_direct(0, cmd);
-        assert_eq!(s.world.unit(tank).unwrap().orders[1], crate::skirmish::UnitOrder::Move { x: 80 * SCALE, y: 70 * SCALE });
+        assert_eq!(
+            s.world.unit(tank).unwrap().orders[1],
+            crate::skirmish::UnitOrder::Move { x: 80 * SCALE, y: 70 * SCALE }
+        );
         assert!(!s.finish_waypoint_drag((10 * SCALE, 10 * SCALE), (0, 0), 2 * SCALE), "no waypoint there");
     }
 
@@ -1823,8 +2906,8 @@ mod tests {
         s.trigger_toggle_repeat();
         s.step_sim();
         assert!(s.world.unit(fac).unwrap().repeat_queue);
-        let lines = unit_card_lines(&s.world, fac, 1);
-        assert!(lines.iter().any(|l| l.contains("REPEAT")), "{lines:?}");
+        let view = crate::ui_parity::UnitView::of(&s.world, fac, 1, None).unwrap();
+        assert!(view.flags.iter().any(|l| l.contains("REPEAT")), "{view:?}");
 
         s.trigger_toggle_repeat();
         s.step_sim();
@@ -1884,5 +2967,77 @@ mod tests {
             s.pump_replay_seek(Duration::from_millis(50));
         }
         assert_eq!(s.world.tick(), 25);
+    }
+
+    /// Phase 70: Ctrl+Shift+G lends the selection (not the commander) to the co-op partner.
+    #[test]
+    fn give_to_ally_lends_the_selection_to_the_coop_partner() {
+        let map = crate::mission::test_map_context("TEST_MAP");
+        let src = crate::mission::source_with_coop(crate::mission::COOP_TEST_MISSION, 2, &[]);
+        let m = crate::mission::Mission::parse(&src).unwrap();
+        let w = crate::mission::build_world(&m, crate::skirmish::tests::test_catalog(), &map, 1).unwrap();
+        let mut s = PlaySession::new(w, 0, false, 1);
+        let _ = s.world.drain_pending();
+        s.trigger_give_to_ally();
+        assert!(s.status_banner.contains("Select units"), "{}", s.status_banner);
+        let acu = s.world.commander_of(0).unwrap().id;
+        let tank = s.world.units().find(|u| u.army == 0 && u.type_id == "RT").unwrap().id;
+        s.selected = vec![acu, tank];
+        s.trigger_give_to_ally();
+        let cmds = s.world.drain_pending();
+        assert_eq!(cmds, vec![(0, Command::GiveUnits { units: vec![tank], to: 1 })]);
+        assert_eq!(s.selected, vec![acu], "the lent unit leaves the selection");
+        assert!(s.status_banner.contains("Coop1"), "{}", s.status_banner);
+    }
+
+    #[test]
+    fn adjacency_hover_preview_and_data_driven_ring_pairs() {
+        use crate::pathfinding::PathGrid;
+        use crate::skirmish::{ArmySetup, Skirmish};
+
+        let mut cat = crate::skirmish::tests::test_catalog();
+        let mut ms = cat.get("RP").unwrap().clone();
+        ms.id = "RMS".into();
+        ms.role = Role::MassStorage;
+        ms.energy_per_tick = 0;
+        ms.storage_mass = 500 * SCALE;
+        ms.ext.adjacency = Some("T1MassStorageAdjacencyBuffs".into());
+        cat.types.insert("RMS".into(), ms);
+
+        let mut w = Skirmish::new(
+            cat,
+            PathGrid::new(64, 64, 4 * SCALE),
+            (256 * SCALE, 256 * SCALE),
+            vec![],
+            &[
+                ArmySetup { name: "A".into(), faction: 0, start: (20 * SCALE, 20 * SCALE), team: 0 },
+                ArmySetup { name: "B".into(), faction: 1, start: (230 * SCALE, 230 * SCALE), team: 1 },
+            ],
+            505,
+        )
+        .unwrap();
+        let fac_pos = (100 * SCALE + SCALE / 2, 100 * SCALE + SCALE / 2);
+        let fac = w.spawn_unit(0, "RF", fac_pos).unwrap();
+        let sh_pos = (140 * SCALE + SCALE / 2, 100 * SCALE + SCALE / 2);
+        let sh = w.spawn_unit(0, "RSH", sh_pos).unwrap();
+        let mex_pos = (180 * SCALE + SCALE / 2, 100 * SCALE + SCALE / 2);
+        let mex = w.spawn_unit(0, "RM", mex_pos).unwrap();
+        w.step();
+
+        let sess = PlaySession::new(w, 0, false, 1);
+        // Factories are NEVER click-ring anchors (avoids accidental ring clicks on factories).
+        assert_eq!(sess.adjacency_hover_anchor(fac_pos, "RP"), None, "factory is never a ring anchor");
+        // Shields ARE data-driven ring anchors for power generators (EnergyMaintenance bonus)!
+        assert_eq!(sess.adjacency_hover_anchor(sh_pos, "RP"), Some(sh), "shield is a ring anchor for pgen");
+        // Single placement of a pgen flush against the factory previews Gives E build discount!
+        let flush_fac = sess.world.adjacency_ring_slots(fac, "RP")[0].0;
+        let (links, summary) = sess.build_adjacency_preview(flush_fac, "RP");
+        assert_eq!(links.len(), 1);
+        assert!(summary.contains("-1.56%"), "single pgen next to SIZE16 factory previews -1.56% E build: {summary}");
+        // Ring hover of Mass Storage over Mex previews all 4 slots = +50% M output!
+        let (ring_links, ring_sum) = sess.build_adjacency_preview(mex_pos, "RMS");
+        assert_eq!(ring_links.len(), 4);
+        assert!(ring_sum.contains("+50%"), "ring preview over mex shows +50% M output: {ring_sum}");
+        let _ = mex;
     }
 }

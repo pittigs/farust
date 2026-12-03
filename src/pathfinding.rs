@@ -40,12 +40,7 @@ impl PathGrid {
         let w = width.max(1);
         let h = height.max(1);
         let cs = cell_size_milli.max(1);
-        Self {
-            width: w,
-            height: h,
-            cell_size_milli: cs,
-            blocked: vec![0; (w as usize) * (h as usize)],
-        }
+        Self { width: w, height: h, cell_size_milli: cs, blocked: vec![0; (w as usize) * (h as usize)] }
     }
 
     pub fn from_scmap(scmap: &ScMap, step: u32, max_slope_milli: i64, amphibious: bool) -> Self {
@@ -57,11 +52,8 @@ impl PathGrid {
         let mut grid = Self::new(width, height, cell_size_milli);
 
         let height_scale_micro = (scmap.height_scale as f64 * 1_000_000.0).round() as i64;
-        let water_milli = if scmap.water.has_water {
-            (scmap.water.elevation as f64 * 1000.0).round() as i64
-        } else {
-            i64::MIN
-        };
+        let water_milli =
+            if scmap.water.has_water { (scmap.water.elevation as f64 * 1000.0).round() as i64 } else { i64::MIN };
 
         let hm_stride = (scmap.heightmap_width + 1) as usize;
         let cell_height_milli = |cx: u32, cz: u32| -> i64 {
@@ -120,10 +112,7 @@ impl PathGrid {
 
     pub fn cell_to_world(&self, cx: u32, cz: u32) -> (i64, i64) {
         let half = self.cell_size_milli / 2;
-        (
-            (cx as i64) * self.cell_size_milli + half,
-            (cz as i64) * self.cell_size_milli + half,
-        )
+        ((cx as i64) * self.cell_size_milli + half, (cz as i64) * self.cell_size_milli + half)
     }
 }
 
@@ -160,6 +149,12 @@ fn octile_h(ax: u32, az: u32, bx: u32, bz: u32) -> u64 {
 }
 
 pub fn find_path(grid: &PathGrid, req: &PathRequest) -> PathResult {
+    find_path_masked(grid, req, None)
+}
+
+/// Phase 98: A* that only expands cells whose `mask` entry is true (row-major, `None` = all):
+/// the fine stage of hierarchical A* runs inside the coarse route's corridor.
+pub fn find_path_masked(grid: &PathGrid, req: &PathRequest, mask: Option<&[bool]>) -> PathResult {
     let _p = crate::profiler::scope("astar.find_path");
     let start_cell = grid.world_to_cell(req.start.0, req.start.1);
     let goal_cell = grid.world_to_cell(req.goal.0, req.goal.1);
@@ -176,13 +171,7 @@ pub fn find_path(grid: &PathGrid, req: &PathRequest) -> PathResult {
     }
 
     if grid.is_blocked(start_cell.0, start_cell.1) || grid.is_blocked(goal_cell.0, goal_cell.1) {
-        return PathResult {
-            request_id: req.id,
-            waypoints: Vec::new(),
-            cost: 0,
-            nodes_expanded: 0,
-            found: false,
-        };
+        return PathResult { request_id: req.id, waypoints: Vec::new(), cost: 0, nodes_expanded: 0, found: false };
     }
 
     let total_cells = (grid.width as usize) * (grid.height as usize);
@@ -254,21 +243,13 @@ pub fn find_path(grid: &PathGrid, req: &PathRequest) -> PathResult {
                 prev = curr_c;
             }
 
-            let mut waypoints: Vec<(i64, i64)> = pruned_cells
-                .iter()
-                .map(|&(cx, cz)| grid.cell_to_world(cx, cz))
-                .collect();
+            let mut waypoints: Vec<(i64, i64)> =
+                pruned_cells.iter().map(|&(cx, cz)| grid.cell_to_world(cx, cz)).collect();
             if let Some(last) = waypoints.last_mut() {
                 *last = req.goal;
             }
 
-            return PathResult {
-                request_id: req.id,
-                waypoints,
-                cost: curr.g_cost,
-                nodes_expanded,
-                found: true,
-            };
+            return PathResult { request_id: req.id, waypoints, cost: curr.g_cost, nodes_expanded, found: true };
         }
 
         let cx = (curr.cell_idx % grid.width) as i32;
@@ -286,16 +267,13 @@ pub fn find_path(grid: &PathGrid, req: &PathRequest) -> PathResult {
                 continue;
             }
             // Prevent corner cutting on diagonal moves
-            if dx != 0
-                && dz != 0
-                && (grid.is_blocked(cx as u32, nuz) || grid.is_blocked(nux, cz as u32))
-            {
+            if dx != 0 && dz != 0 && (grid.is_blocked(cx as u32, nuz) || grid.is_blocked(nux, cz as u32)) {
                 continue;
             }
 
             let n_idx = nuz * grid.width + nux;
             let n_usize = n_idx as usize;
-            if closed[n_usize] != 0 {
+            if closed[n_usize] != 0 || mask.is_some_and(|m| !m[n_usize]) {
                 continue;
             }
 
@@ -304,43 +282,28 @@ pub fn find_path(grid: &PathGrid, req: &PathRequest) -> PathResult {
                 g_scores[n_usize] = tentative_g;
                 parent[n_usize] = curr.cell_idx;
                 let h = octile_h(nux, nuz, goal_cell.0, goal_cell.1);
-                open.push(OpenNode {
-                    f_cost: tentative_g + h,
-                    g_cost: tentative_g,
-                    cell_idx: n_idx,
-                });
+                open.push(OpenNode { f_cost: tentative_g + h, g_cost: tentative_g, cell_idx: n_idx });
             }
         }
     }
 
-    PathResult {
-        request_id: req.id,
-        waypoints: Vec::new(),
-        cost: 0,
-        nodes_expanded,
-        found: false,
-    }
+    PathResult { request_id: req.id, waypoints: Vec::new(), cost: 0, nodes_expanded, found: false }
 }
 
-pub fn solve_paths_batch(
-    grid: &PathGrid,
-    requests: &[PathRequest],
-    threads: usize,
-) -> Vec<PathResult> {
+pub fn solve_paths_batch(grid: &PathGrid, requests: &[PathRequest], threads: usize) -> Vec<PathResult> {
     par_map_ordered(requests, threads, |_, req| find_path(grid, req))
 }
 
-/// Solves a batch of A* path requests on a persistent [`WorkerPool`].
+/// Solves a batch of A* path requests on a persistent [`WorkerPool`] (the sim uses the
+/// hierarchical solver since Phase 98; kept for benchmarks and tests).
+#[allow(dead_code)]
 pub fn solve_paths_batch_pool(
     grid: &Arc<PathGrid>,
     requests: Arc<Vec<PathRequest>>,
     pool: &WorkerPool,
 ) -> Vec<PathResult> {
     let g = Arc::clone(grid);
-    pool.par_map_ordered_arc(
-        requests,
-        Arc::new(move |_: usize, req: &PathRequest| find_path(&g, req)),
-    )
+    pool.par_map_ordered_arc(requests, Arc::new(move |_: usize, req: &PathRequest| find_path(&g, req)))
 }
 
 pub fn path_batch_hash(results: &[PathResult]) -> u64 {
@@ -372,11 +335,7 @@ mod tests {
     #[test]
     fn test_straight_path_and_pruning() {
         let grid = PathGrid::new(16, 16, 1000);
-        let req = PathRequest {
-            id: 1,
-            start: (500, 500),
-            goal: (10_500, 500),
-        };
+        let req = PathRequest { id: 1, start: (500, 500), goal: (10_500, 500) };
         let res = find_path(&grid, &req);
         assert!(res.found);
         assert_eq!(res.cost, 10 * CARDINAL_COST);
@@ -389,11 +348,7 @@ mod tests {
         for z in 0..8 {
             grid.set_blocked(5, z, true);
         }
-        let req = PathRequest {
-            id: 2,
-            start: (2500, 2500),
-            goal: (7500, 2500),
-        };
+        let req = PathRequest { id: 2, start: (2500, 2500), goal: (7500, 2500) };
         let res = find_path(&grid, &req);
         assert!(res.found);
         assert!(res.cost > 5 * CARDINAL_COST);
@@ -407,11 +362,7 @@ mod tests {
         for z in 0..8 {
             grid.set_blocked(4, z, true);
         }
-        let req = PathRequest {
-            id: 3,
-            start: (1500, 1500),
-            goal: (6500, 1500),
-        };
+        let req = PathRequest { id: 3, start: (1500, 1500), goal: (6500, 1500) };
         let res = find_path(&grid, &req);
         assert!(!res.found);
         assert!(res.waypoints.is_empty());

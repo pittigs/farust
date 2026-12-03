@@ -1,0 +1,15 @@
+# Phase 104 challenge: build order. Run headless: farust challenge solve first_wave
+mission "First Wave"
+map SCMP_013
+victory sandbox
+challenge first_wave build
+briefing "Field eight Mantis assault bots as fast as you can. Balance extractors, power and factories."
+score time
+medal bronze 6:00
+medal silver 3:45
+medal gold 2:40
+army 0 faction cybran human at ARMY_2
+army 1 faction uef ai none at ARMY_1
+objective bots primary "Field eight Mantis assault bots"
+when count 0 URL0107 >= 8 do objective bots complete; win 0
+when at 12:00 do objective bots fail; lose 0

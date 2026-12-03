@@ -13,13 +13,16 @@ use crate::dds_decode::{RgbaImage, decode_dds_rgba8, resize_rgba_bilinear};
 use crate::play::{PlaySession, UnitMeshCache};
 use crate::scenario;
 use crate::scmap::ScMap;
-use crate::skirmish::{ArmyId, ArmySetup, Catalog, MapContext, Skirmish};
+use crate::skirmish::{ArmyId, ArmySetup, Catalog, MapContext};
 use crate::ui_kit::{Align, Canvas, Frame, Rect, WState, body, bold, theme, title};
 
+/// The FA factions in lobby order (the persisted default-faction setting indexes these).
 pub const FACTIONS: [&str; 4] = crate::settings::FACTION_KEYS;
 const MAX_SLOTS: usize = 8;
 pub const ROW_H: f32 = 24.0;
 const SLOT_H: f32 = 30.0;
+/// Phase 102: height of the RANDOM MAP block under the map list.
+const RANDOM_H: f32 = 96.0;
 
 // ---------------------------------------------------------------------------
 // Pure lobby state
@@ -65,6 +68,51 @@ pub enum LobbyAction {
     SeedRandom,
     Start,
     Back,
+    /// Phase 102: random map seed / size / players / style, and GENERATE.
+    GenSeedDown,
+    GenSeedUp,
+    GenSeedRandom,
+    GenCycleSize,
+    GenCyclePlayers,
+    GenCycleStyle,
+    GenerateMap,
+}
+
+/// Phase 102: the skirmish lobby's random map settings.
+#[derive(Debug, Clone)]
+pub struct RandomMapCfg {
+    pub seed: u64,
+    pub size: u32,
+    pub players: u8,
+    pub style: crate::mapgen::Style,
+    /// Where GENERATE writes the map folder (`$XDG_DATA_HOME/farust/maps`).
+    pub out_dir: PathBuf,
+}
+
+impl Default for RandomMapCfg {
+    fn default() -> Self {
+        Self {
+            seed: 1,
+            size: 512,
+            players: 2,
+            style: crate::mapgen::Style::Land,
+            out_dir: crate::scenario::farust_maps_dir(),
+        }
+    }
+}
+
+impl RandomMapCfg {
+    pub fn spec(&self) -> Result<crate::mapgen::Spec, String> {
+        let mut s = crate::mapgen::Spec::new(self.seed, self.size, self.players)?;
+        s.style = self.style;
+        Ok(s)
+    }
+}
+
+fn time_seed() -> u64 {
+    let t =
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1);
+    (t ^ (t >> 29)).wrapping_mul(0x9E37_79B9_7F4A_7C15) % 1_000_000
 }
 
 /// Everything needed to start the match chosen in the lobby.
@@ -73,15 +121,29 @@ pub struct LobbyLaunch {
     pub map_id: String,
     pub seed: u64,
     /// `(start spot, faction key, team)` per active slot, in army order.
-    pub armies: Vec<(usize, &'static str, u8)>,
+    pub armies: Vec<(usize, String, u8)>,
     /// Army index controlled by the local human (`None` = spectate all-AI).
     pub human: Option<ArmyId>,
 }
 
 /// Installed skirmish maps (with `_save.lua`, `.scmap` and at least 2 armies).
 pub fn scan_maps(game_dir: &Path) -> Result<Vec<LobbyMap>, String> {
+    let maps = scan_maps_where(game_dir, |_| true)?;
+    if maps.is_empty() {
+        return Err(format!("no skirmish maps found under {}", game_dir.display()));
+    }
+    Ok(maps)
+}
+
+/// Phase 88: the non-stock skirmish maps (user folders, mods, synced) a lobby host offers for
+/// the map vote.
+pub fn pool_maps(game_dir: &Path) -> Vec<LobbyMap> {
+    scan_maps_where(game_dir, |f| f.source != scenario::MapSource::Stock).unwrap_or_default()
+}
+
+fn scan_maps_where(game_dir: &Path, keep: impl Fn(&scenario::MapFiles) -> bool) -> Result<Vec<LobbyMap>, String> {
     let mut maps = Vec::new();
-    for files in scenario::list_maps(game_dir)? {
+    for files in scenario::list_maps(game_dir)?.into_iter().filter(|f| keep(f)) {
         let Ok(meta) = scenario::parse_scenario_file(&files.scenario_path, &files.id) else {
             continue;
         };
@@ -92,15 +154,7 @@ pub fn scan_maps(game_dir: &Path) -> Result<Vec<LobbyMap>, String> {
         {
             continue;
         }
-        maps.push(LobbyMap {
-            id: files.id,
-            name: meta.name,
-            size: meta.size,
-            armies: meta.armies.len(),
-        });
-    }
-    if maps.is_empty() {
-        return Err(format!("no skirmish maps found under {}", game_dir.display()));
+        maps.push(LobbyMap { id: files.id, name: meta.name, size: meta.size, armies: meta.armies.len() });
     }
     Ok(maps)
 }
@@ -116,10 +170,15 @@ pub struct LobbyState {
     pub player_name: String,
     /// Faction given to the human slot when slots are created.
     pub default_faction: usize,
+    /// Phase 122: selectable `(key, name)` factions — the FA four in [`FACTIONS`] order, then
+    /// the enabled mods' factions. Slot faction indices point here.
+    pub factions: Vec<(String, String)>,
     /// Map list rows visible at the last layout (scroll clamping).
     pub visible_rows: usize,
     previews: HashMap<String, MapPreview>,
     game_dir: PathBuf,
+    /// Phase 102: random map generator settings.
+    pub random: RandomMapCfg,
 }
 
 impl LobbyState {
@@ -136,10 +195,7 @@ impl LobbyState {
         player_name: &str,
         default_faction: usize,
     ) -> Self {
-        let selected = maps
-            .iter()
-            .position(|m| m.id.eq_ignore_ascii_case(initial_map))
-            .unwrap_or(0);
+        let selected = maps.iter().position(|m| m.id.eq_ignore_ascii_case(initial_map)).unwrap_or(0);
         let mut s = Self {
             maps,
             selected: 0,
@@ -149,9 +205,11 @@ impl LobbyState {
             status: "Click slot fields to cycle - Enter starts - Esc goes back".into(),
             player_name: player_name.to_string(),
             default_faction: default_faction % FACTIONS.len(),
+            factions: crate::faction::active_lobby_entries(),
             visible_rows: 20,
             previews: HashMap::new(),
             game_dir: game_dir.to_path_buf(),
+            random: RandomMapCfg::default(),
         };
         if !s.maps.is_empty() {
             s.select_map(selected);
@@ -214,7 +272,7 @@ impl LobbyState {
                 self.slots[i].kind = next;
             }
             LobbyAction::CycleFaction(i) => {
-                self.slots[i].faction = (self.slots[i].faction + 1) % FACTIONS.len();
+                self.slots[i].faction = (self.slots[i].faction + 1) % self.factions.len().max(1);
             }
             LobbyAction::CycleTeam(i) => {
                 let n = self.slots.len() as u8;
@@ -222,12 +280,27 @@ impl LobbyState {
             }
             LobbyAction::SeedDown => self.seed = self.seed.wrapping_sub(1),
             LobbyAction::SeedUp => self.seed = self.seed.wrapping_add(1),
-            LobbyAction::SeedRandom => {
-                let t = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_nanos() as u64)
-                    .unwrap_or(1);
-                self.seed = (t ^ (t >> 29)).wrapping_mul(0x9E37_79B9_7F4A_7C15) % 1_000_000;
+            LobbyAction::SeedRandom => self.seed = time_seed(),
+            LobbyAction::GenSeedDown => self.random.seed = self.random.seed.wrapping_sub(1),
+            LobbyAction::GenSeedUp => self.random.seed = self.random.seed.wrapping_add(1),
+            LobbyAction::GenSeedRandom => self.random.seed = time_seed(),
+            LobbyAction::GenCycleSize => {
+                let i = crate::mapgen::SIZES.iter().position(|&s| s == self.random.size).unwrap_or(0);
+                self.random.size = crate::mapgen::SIZES[(i + 1) % crate::mapgen::SIZES.len()];
+            }
+            LobbyAction::GenCyclePlayers => {
+                let p = self.random.players + 1;
+                self.random.players = if p > crate::mapgen::MAX_PLAYERS { crate::mapgen::MIN_PLAYERS } else { p };
+            }
+            LobbyAction::GenCycleStyle => {
+                let all = crate::mapgen::Style::ALL;
+                let i = all.iter().position(|&s| s == self.random.style).unwrap_or(0);
+                self.random.style = all[(i + 1) % all.len()];
+            }
+            LobbyAction::GenerateMap => {
+                if let Err(e) = self.generate_random_map() {
+                    self.status = format!("Cannot generate: {e}");
+                }
             }
             LobbyAction::Start => match self.launch() {
                 Ok(l) => return Some(l),
@@ -236,6 +309,39 @@ impl LobbyState {
             LobbyAction::Back => {}
         }
         None
+    }
+
+    /// Phase 102: generates the random map of [`Self::random`] into its folder, lists and selects
+    /// it (two-team maps put the first half of the spots on team 1, the rest on team 2).
+    pub fn generate_random_map(&mut self) -> Result<(), String> {
+        let spec = self.random.spec()?;
+        let g = crate::mapgen::generate(&spec, crate::jobs::default_thread_count().min(8))?;
+        std::fs::create_dir_all(&self.random.out_dir)
+            .map_err(|e| format!("cannot create {}: {e}", self.random.out_dir.display()))?;
+        g.write_to(&self.random.out_dir)?;
+        let idx = match self.maps.iter().position(|m| m.id.eq_ignore_ascii_case(&g.id)) {
+            Some(i) => i,
+            None => {
+                self.maps.push(LobbyMap {
+                    id: g.id.clone(),
+                    name: spec.display_name(),
+                    size: (spec.size, spec.size),
+                    armies: spec.players as usize,
+                });
+                self.maps.len() - 1
+            }
+        };
+        self.previews.remove(&g.id);
+        self.select_map(idx);
+        if spec.teams == 2 {
+            let half = self.slots.len() / 2;
+            for (i, s) in self.slots.iter_mut().enumerate() {
+                s.team = u8::from(i >= half);
+            }
+        }
+        self.ensure_visible();
+        self.status = format!("Generated {} (hash #{:016x}) - peers regenerate it from the seed", g.id, g.hash);
+        Ok(())
     }
 
     pub fn launch(&self) -> Result<LobbyLaunch, String> {
@@ -248,7 +354,8 @@ impl LobbyState {
             if s.kind == SlotKind::Human {
                 human = Some(armies.len() as ArmyId);
             }
-            armies.push((spot, FACTIONS[s.faction], s.team));
+            let key = self.factions.get(s.faction).map(|(k, _)| k.clone()).unwrap_or_else(|| FACTIONS[0].into());
+            armies.push((spot, key, s.team));
         }
         if armies.len() < 2 {
             return Err("need at least 2 armies (human or AI)".into());
@@ -257,12 +364,7 @@ impl LobbyState {
         if armies.iter().all(|a| a.2 == first_team) {
             return Err("all armies are on one team".into());
         }
-        Ok(LobbyLaunch {
-            map_id: self.map().id.clone(),
-            seed: self.seed,
-            armies,
-            human,
-        })
+        Ok(LobbyLaunch { map_id: self.map().id.clone(), seed: self.seed, armies, human })
     }
 
     pub fn scroll_by(&mut self, delta: i32) {
@@ -289,10 +391,7 @@ impl LobbyState {
 
 /// Minimap (scmap preview DDS, heightmap fallback) plus normalized start spots.
 pub(crate) fn load_preview(game_dir: &Path, map_id: &str) -> MapPreview {
-    let mut out = MapPreview {
-        image: None,
-        starts: Vec::new(),
-    };
+    let mut out = MapPreview { image: None, starts: Vec::new() };
     let Ok(files) = scenario::find_map(game_dir, map_id) else {
         return out;
     };
@@ -303,27 +402,19 @@ pub(crate) fn load_preview(game_dir: &Path, map_id: &str) -> MapPreview {
         .ok()
         .or_else(|| heightmap_image(&scmap))
         .map(|img| resize_rgba_bilinear(&img, 256, 256));
-    if let (Ok(meta), Some(save)) = (
-        scenario::parse_scenario_file(&files.scenario_path, &files.id),
-        files.save_path.as_deref(),
-    ) && let Ok(markers) = scenario::parse_save_markers_file(save, &meta.armies)
+    if let (Ok(meta), Some(save)) =
+        (scenario::parse_scenario_file(&files.scenario_path, &files.id), files.save_path.as_deref())
+        && let Ok(markers) = scenario::parse_save_markers_file(save, &meta.armies)
     {
         let (mw, mh) = (scmap.map_width.max(1.0), scmap.map_height.max(1.0));
-        out.starts = markers
-            .start_spots
-            .iter()
-            .map(|m| (m.position[0] / mw, m.position[2] / mh))
-            .collect();
+        out.starts = markers.start_spots.iter().map(|m| (m.position[0] / mw, m.position[2] / mh)).collect();
     }
     out
 }
 
 fn heightmap_image(scmap: &ScMap) -> Option<RgbaImage> {
     let (w, h) = (scmap.heightmap_width.max(1), scmap.heightmap_height.max(1));
-    let (lo, hi) = scmap
-        .heightmap
-        .iter()
-        .fold((u16::MAX, 0u16), |(lo, hi), &v| (lo.min(v), hi.max(v)));
+    let (lo, hi) = scmap.heightmap.iter().fold((u16::MAX, 0u16), |(lo, hi), &v| (lo.min(v), hi.max(v)));
     if scmap.heightmap.len() < (w * h) as usize || hi <= lo {
         return None;
     }
@@ -333,11 +424,7 @@ fn heightmap_image(scmap: &ScMap) -> Option<RgbaImage> {
         let g = (40.0 + t * 200.0) as u8;
         pixels.extend_from_slice(&[g / 2, g, g / 3, 255]);
     }
-    Some(RgbaImage {
-        width: w,
-        height: h,
-        pixels,
-    })
+    Some(RgbaImage { width: w, height: h, pixels })
 }
 
 // ---------------------------------------------------------------------------
@@ -357,11 +444,20 @@ struct LobbyLayout {
     widgets: Vec<(Rect, LobbyAction)>,
 }
 
+/// Phase 90: below this info-block height the map details collapse into one line (the menu
+/// places its option cyclers at [`info_options_top`]).
+pub const INFO_FULL_H: f32 = 274.0;
+
+/// Top of the option cyclers inside an info block at `info_y` of height `info_h`.
+pub fn info_options_top(info_y: f32, info_h: f32) -> f32 {
+    if info_h >= INFO_FULL_H { info_y + 142.0 } else { info_y + 64.0 }
+}
+
 fn layout(state: &LobbyState, w: f32, h: f32) -> LobbyLayout {
     let f = Frame::new(w, h);
     let c = f.content;
     let list = Rect::new(c.x, c.y, (c.w * 0.32).clamp(300.0, 430.0), c.h);
-    let list_inner = Rect::new(list.x + 10.0, list.y + 62.0, list.w - 20.0, list.h - 72.0);
+    let list_inner = Rect::new(list.x + 10.0, list.y + 62.0, list.w - 20.0, list.h - 72.0 - RANDOM_H);
     let rows = ((list_inner.h / ROW_H).floor() as usize).max(3);
     let mut widgets = Vec::new();
     for r in 0..rows {
@@ -374,6 +470,18 @@ fn layout(state: &LobbyState, w: f32, h: f32) -> LobbyLayout {
             LobbyAction::SelectMap(idx),
         ));
     }
+    // Phase 102: RANDOM MAP block (seed row, size / players / style / generate row).
+    let gx = list_inner.x;
+    let gw = list_inner.w;
+    let ry = list.bottom() - RANDOM_H + 22.0;
+    widgets.push((Rect::new(gx + gw * 0.40, ry, gw * 0.12, 28.0), LobbyAction::GenSeedDown));
+    widgets.push((Rect::new(gx + gw * 0.53, ry, gw * 0.12, 28.0), LobbyAction::GenSeedUp));
+    widgets.push((Rect::new(gx + gw * 0.66, ry, gw * 0.34, 28.0), LobbyAction::GenSeedRandom));
+    let ry2 = ry + 34.0;
+    widgets.push((Rect::new(gx, ry2, gw * 0.22, 28.0), LobbyAction::GenCycleSize));
+    widgets.push((Rect::new(gx + gw * 0.23, ry2, gw * 0.15, 28.0), LobbyAction::GenCyclePlayers));
+    widgets.push((Rect::new(gx + gw * 0.39, ry2, gw * 0.26, 28.0), LobbyAction::GenCycleStyle));
+    widgets.push((Rect::new(gx + gw * 0.66, ry2, gw * 0.34, 28.0), LobbyAction::GenerateMap));
     let rx = list.right() + 20.0;
     let rw = c.right() - rx;
     let slots_h = 70.0 + state.slots.len() as f32 * SLOT_H;
@@ -434,12 +542,35 @@ pub fn draw(c: &mut Canvas, state: &LobbyState) {
         let sel = idx == state.selected;
         let hov = c.is_hover(*r);
         c.list_row(*r, sel, hov);
-        let col = if sel { theme::TEXT } else if hov { [0.78, 0.84, 0.88, 1.0] } else { theme::DIM };
+        let col = if sel {
+            theme::TEXT
+        } else if hov {
+            [0.78, 0.84, 0.88, 1.0]
+        } else {
+            theme::DIM
+        };
         let name = c.fonts.fit(body(15.0), &m.name, r.w - 120.0);
         c.text_in(Rect::new(r.x + 8.0, r.y, r.w, r.h), body(15.0), &name, col, Align::Left);
         c.text_in(Rect::new(r.right() - 96.0, r.y, 30.0, r.h), body(15.0), &m.armies.to_string(), col, Align::Center);
-        c.text_in(Rect::new(r.right() - 50.0, r.y, 44.0, r.h), body(15.0), &format!("{}km", m.size.0 * 5 / 256), col, Align::Right);
+        c.text_in(
+            Rect::new(r.right() - 50.0, r.y, 44.0, r.h),
+            body(15.0),
+            &format!("{}km", m.size.0 * 5 / 256),
+            col,
+            Align::Right,
+        );
     }
+    // Phase 102: random map block.
+    let gy = lay.list.bottom() - RANDOM_H;
+    c.rect(Rect::new(li.x, gy, li.w, 1.0), [0.2, 0.28, 0.34, 1.0]);
+    c.text(li.x + 2.0, gy + 2.0, bold(13.0), "RANDOM MAP", theme::GOLD);
+    c.text_in(
+        Rect::new(li.x + 2.0, gy + 22.0, li.w * 0.38, 28.0),
+        bold(14.0),
+        &format!("SEED {}", state.random.seed),
+        theme::TEXT,
+        Align::Left,
+    );
     if state.maps.len() > state.visible_rows {
         let track = Rect::new(lay.list.right() - 6.0, li.y, 3.0, li.h);
         c.rect(track, [0.15, 0.2, 0.24, 1.0]);
@@ -449,7 +580,12 @@ pub fn draw(c: &mut Canvas, state: &LobbyState) {
     }
 
     // Preview + start spots
-    let rp = Rect::new(lay.preview.x - 12.0, lay.preview.y - 12.0, lay.slots.right() - lay.preview.x + 12.0, lay.preview.h + 24.0);
+    let rp = Rect::new(
+        lay.preview.x - 12.0,
+        lay.preview.y - 12.0,
+        lay.slots.right() - lay.preview.x + 12.0,
+        lay.preview.h + 24.0,
+    );
     c.panel(rp);
     let p = lay.preview;
     c.rect(p.inset(-2.0), [0.2, 0.28, 0.34, 1.0]);
@@ -464,10 +600,16 @@ pub fn draw(c: &mut Canvas, state: &LobbyState) {
             let cy = p.y + sy.clamp(0.0, 1.0) * p.h;
             let slot = state.slots.get(i);
             let open = slot.is_none_or(|s| s.kind == SlotKind::Open);
-            let col = if open { [0.55, 0.55, 0.55, 0.9] } else { theme::SLOT_COLORS[i % 8] };
+            let col = if open { [0.55, 0.55, 0.55, 0.9] } else { theme::slot_color(i) };
             c.rect(Rect::new(cx - 9.0, cy - 9.0, 18.0, 18.0), [0.0, 0.0, 0.0, 0.85]);
             c.rect(Rect::new(cx - 7.0, cy - 7.0, 14.0, 14.0), col);
-            c.text_in(Rect::new(cx - 9.0, cy - 9.0, 18.0, 18.0), bold(12.0), &format!("{}", i + 1), [0.0, 0.0, 0.0, 1.0], Align::Center);
+            c.text_in(
+                Rect::new(cx - 9.0, cy - 9.0, 18.0, 18.0),
+                bold(12.0),
+                &format!("{}", i + 1),
+                [0.0, 0.0, 0.0, 1.0],
+                Align::Center,
+            );
         }
     }
     let m = state.map();
@@ -475,8 +617,17 @@ pub fn draw(c: &mut Canvas, state: &LobbyState) {
     let iy = lay.info.y;
     let name = c.fonts.fit(title(26.0), &m.name.to_uppercase(), lay.info.w);
     c.text(ix, iy, title(26.0), &name, theme::GOLD);
-    c.text(ix, iy + 40.0, body(15.0), &m.id, theme::DIM);
     let active = state.slots.iter().filter(|s| s.kind != SlotKind::Open).count();
+    if lay.info.h < INFO_FULL_H {
+        // Phase 90: short info block (720 logical px, 8 slots): one summary line, so the menu's
+        // AI / victory / unit-cap cyclers below it keep their room.
+        let line = format!("{}  -  {} km  -  {} spots  -  {active} in match", m.id, m.size.0 * 5 / 256, m.armies);
+        let line = c.fonts.fit(body(14.0), &line, lay.info.w);
+        c.text(ix, iy + 38.0, body(14.0), &line, theme::DIM);
+    }
+    if lay.info.h >= INFO_FULL_H {
+        c.text(ix, iy + 40.0, body(15.0), &m.id, theme::DIM);
+    }
     for (k, line) in [
         format!("Map size: {} km ({}x{})", m.size.0 * 5 / 256, m.size.0, m.size.1),
         format!("Start spots: {}", m.armies),
@@ -485,9 +636,17 @@ pub fn draw(c: &mut Canvas, state: &LobbyState) {
     .iter()
     .enumerate()
     {
-        c.text(ix, iy + 70.0 + k as f32 * 22.0, body(15.0), line, theme::TEXT);
+        if lay.info.h >= INFO_FULL_H {
+            c.text(ix, iy + 70.0 + k as f32 * 22.0, body(15.0), line, theme::TEXT);
+        }
     }
-    c.text_in(Rect::new(ix, lay.info.bottom() - 34.0, 110.0, 30.0), bold(14.0), &format!("SEED {}", state.seed), theme::TEXT, Align::Left);
+    c.text_in(
+        Rect::new(ix, lay.info.bottom() - 34.0, 110.0, 30.0),
+        bold(14.0),
+        &format!("SEED {}", state.seed),
+        theme::TEXT,
+        Align::Left,
+    );
 
     // Slots
     let inner = c.titled_panel(lay.slots, "PLAYERS");
@@ -499,8 +658,14 @@ pub fn draw(c: &mut Canvas, state: &LobbyState) {
     c.text(cols[2], hy, bold(13.0), "TEAM", theme::DIM);
     for i in 0..state.slots.len() {
         let y = lay.slots.y + 52.0 + i as f32 * SLOT_H;
-        c.rect(Rect::new(lay.slots.x + 16.0, y + 5.0, 16.0, 16.0), theme::SLOT_COLORS[i % 8]);
-        c.text_in(Rect::new(lay.slots.x + 38.0, y, 24.0, SLOT_H - 4.0), bold(15.0), &format!("{}", i + 1), theme::TEXT, Align::Left);
+        c.rect(Rect::new(lay.slots.x + 16.0, y + 5.0, 16.0, 16.0), theme::slot_color(i));
+        c.text_in(
+            Rect::new(lay.slots.x + 38.0, y, 24.0, SLOT_H - 4.0),
+            bold(15.0),
+            &format!("{}", i + 1),
+            theme::TEXT,
+            Align::Left,
+        );
     }
     for (r, a) in &lay.widgets {
         let hover = c.is_hover(*r);
@@ -527,20 +692,25 @@ pub fn draw(c: &mut Canvas, state: &LobbyState) {
             LobbyAction::SeedRandom => c.button(*r, "RANDOM", st),
             LobbyAction::Start => c.button(*r, "START GAME", WState { primary: true, ..st }),
             LobbyAction::Back => c.button(*r, "BACK", st),
+            LobbyAction::GenSeedDown => c.button(*r, "-", st),
+            LobbyAction::GenSeedUp => c.button(*r, "+", st),
+            LobbyAction::GenSeedRandom => c.button(*r, "RANDOM", st),
+            LobbyAction::GenCycleSize => c.cycler(*r, &format!("{}KM", state.random.size * 5 / 256), st),
+            LobbyAction::GenCyclePlayers => c.cycler(*r, &format!("{}P", state.random.players), st),
+            LobbyAction::GenCycleStyle => c.cycler(*r, state.random.style.code(), st),
+            LobbyAction::GenerateMap => c.button(*r, "GENERATE", WState { primary: true, ..st }),
             LobbyAction::SelectMap(_) => {}
         }
     }
     let err = state.status.starts_with("Cannot");
-    c.footer_status(&f, &state.status, if err { theme::BAD } else { theme::DIM });
+    c.footer_status(&f, &state.status, if err { theme::bad() } else { theme::DIM });
 }
 
+/// Display name of lobby faction index `i` (the FA four in [`FACTIONS`] order, then the
+/// enabled mods' factions; wraps).
 pub fn faction_label(i: usize) -> String {
-    match FACTIONS[i % FACTIONS.len()] {
-        "uef" => "UEF".into(),
-        "aeon" => "Aeon".into(),
-        "cybran" => "Cybran".into(),
-        _ => "Seraphim".into(),
-    }
+    let e = crate::faction::cached_lobby_entries();
+    e.get(i % e.len().max(1)).map(|(_, n)| n.clone()).unwrap_or_default()
 }
 
 // ---------------------------------------------------------------------------
@@ -548,39 +718,28 @@ pub fn faction_label(i: usize) -> String {
 // ---------------------------------------------------------------------------
 
 /// Builds the world, session and meshes for a lobby launch.
-pub fn build_match(game_dir: &Path, launch: &LobbyLaunch) -> Result<(PlaySession, MapContext, UnitMeshCache), String> {
+pub fn build_match(
+    game_dir: &Path,
+    launch: &LobbyLaunch,
+    options: crate::skirmish::GameOptions,
+    mode: Option<&crate::game_mode::GameMode>,
+) -> Result<(PlaySession, MapContext, UnitMeshCache), String> {
     let catalog = Catalog::load(game_dir)?;
     let meshes = UnitMeshCache::load(Some(game_dir), &catalog);
     let map = MapContext::load(game_dir, &launch.map_id)?;
     let setups = launch
         .armies
         .iter()
-        .map(|&(spot, key, team)| {
-            let (name, start) = map
-                .starts
-                .get(spot)
-                .cloned()
-                .ok_or_else(|| format!("start spot {} out of range", spot + 1))?;
-            let faction = catalog
-                .faction_index(key)
-                .ok_or_else(|| format!("unknown faction '{key}'"))?;
-            Ok(ArmySetup {
-                name,
-                faction,
-                start,
-                team,
-            })
+        .map(|(spot, key, team)| {
+            let (spot, team) = (*spot, *team);
+            let (name, start) =
+                map.starts.get(spot).cloned().ok_or_else(|| format!("start spot {} out of range", spot + 1))?;
+            let faction = catalog.faction_index(key).ok_or_else(|| format!("unknown faction '{key}'"))?;
+            Ok(ArmySetup { name, faction, start, team })
         })
         .collect::<Result<Vec<_>, String>>()?;
-    let mut world = Skirmish::new(
-        catalog,
-        map.grid.clone(),
-        map.size,
-        map.mass_points.clone(),
-        &setups,
-        launch.seed,
-    )?;
-    world.attach_map(&map);
+    // Phase 103: options and game mode (which may ally the armies and add a wave army).
+    let world = crate::game_mode::build_world(catalog, &map, setups, launch.seed, options, mode)?;
     let session = PlaySession::new(world, launch.human.unwrap_or(0), launch.human.is_none(), 1);
     Ok((session, map, meshes))
 }
@@ -639,7 +798,7 @@ mod tests {
         s.apply(LobbyAction::CycleFaction(2));
         let l = s.apply(LobbyAction::Start).expect("launch");
         assert_eq!(l.map_id, "B");
-        assert_eq!(l.armies, vec![(0, "uef", 0), (1, "aeon", 1), (2, "seraphim", 2)]);
+        assert_eq!(l.armies, vec![(0, "uef".into(), 0), (1, "aeon".into(), 1), (2, "seraphim".into(), 2)]);
         assert_eq!(l.human, Some(2));
         // All on one team is rejected.
         s.apply(LobbyAction::CycleTeam(0));
@@ -647,6 +806,32 @@ mod tests {
         s.apply(LobbyAction::CycleTeam(2));
         s.apply(LobbyAction::CycleTeam(2));
         assert!(s.launch().is_err());
+    }
+
+    #[test]
+    fn random_map_generates_lists_and_selects_it() {
+        let root = crate::map_pack::TempDir::new("lobby_gen");
+        let mut s = state();
+        s.random.out_dir = root.0.clone();
+        s.apply(LobbyAction::GenCycleSize); // 10 km -> 20 km
+        s.apply(LobbyAction::GenCycleSize); // -> 5 km
+        for _ in 0..2 {
+            s.apply(LobbyAction::GenCyclePlayers); // 2 -> 4
+        }
+        s.apply(LobbyAction::GenSeedUp);
+        s.apply(LobbyAction::GenerateMap);
+        assert!(!s.status.starts_with("Cannot"), "{}", s.status);
+        let id = "RMG1_S2_5KM_4P_LAND_W2_R1_T2";
+        assert_eq!(s.map().id, id);
+        assert!(root.0.join(id).join(format!("{id}.scmap")).is_file());
+        assert_eq!(s.slots.len(), 4);
+        assert_eq!(s.slots.iter().map(|x| x.team).collect::<Vec<_>>(), vec![0, 0, 1, 1]);
+        // Generating again keeps one entry.
+        let n = s.maps.len();
+        s.apply(LobbyAction::GenerateMap);
+        assert_eq!(s.maps.len(), n);
+        let ws = widgets(&s, 1280.0, 800.0);
+        assert!(ws.iter().any(|(_, a)| *a == LobbyAction::GenerateMap));
     }
 
     #[test]

@@ -1,0 +1,12 @@
+# Phase 103 built-in game mode: King of the Hill.
+# A team scores `hill_points` every second while only its land / naval units stand on the
+# hill (air, structures and walls do not count; two teams on it = contested, nobody scores).
+# First team to `hill_target` points wins; at `time_limit` the team with the most points wins
+# (a tie is a draw). Commanders can still be assassinated.
+mode koth "King of the Hill"
+describe "Hold the hill at the map centre with your army. Each second only your team holds it scores a point; first to 300 points (or most points after 25 minutes) wins."
+victory assassination
+hill center radius 40
+hill_points 1
+hill_target 300
+time_limit 25:00

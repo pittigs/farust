@@ -1,0 +1,30 @@
+# Phase 104 challenge: timed defence. Run headless: farust challenge solve last_light
+mission "Last Light"
+map SCMP_007
+victory sandbox
+challenge last_light defence
+briefing "An Aeon strike group is coming for your forward base. Hold for five minutes with the tanks you have."
+briefing "Medals count the units and structures you lose. Their artillery outranges you: hunt it down."
+score lost
+medal bronze 30
+medal silver 16
+medal gold 10
+army 0 faction seraphim human at ARMY_5
+army 1 faction aeon ai none at ARMY_6
+start 0 XSB0101 x1 at 90,300
+start 0 XSB1103 x1 at 78,276
+start 0 XSB1101 x1 at 84,300
+start 0 XSB1101 x1 at 84,304
+start 0 XSB1101 x1 at 84,308
+start 0 XSB1101 x1 at 90,310
+start 0 XSB1101 x1 at 94,310
+start 0 XSB1101 x1 at 98,310
+start 0 XSL0201 x8 at 115,285
+start 0 XSL0202 x1 at 110,290
+objective hold primary "Hold the base for five minutes"
+objective acu primary "The Commander must survive"
+when at 0:00 do say "Aeon forces on approach from the east."
+when every 0:50 from 0:30 until 4:00 do spawn 1 UAL0201 x4 at 240,285 attack 95,285; spawn 1 UAL0106 x3 at 240,280 attack 95,285
+when every 1:00 from 1:30 until 4:00 do spawn 1 UAL0103 x3 at 245,295 attack 95,290
+when at 5:00 do objective hold complete; objective acu complete; win 0
+when dead commander 0 do objective acu fail; objective hold fail; lose 0

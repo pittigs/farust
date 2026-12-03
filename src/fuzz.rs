@@ -10,7 +10,6 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
-use std::sync::Mutex;
 
 /// Parser families exercised by the fuzzer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -21,10 +20,25 @@ pub enum Kind {
     Dds,
     EffectBp,
     Loc,
+    /// Phase 95: XACT audio banks.
+    Xwb,
+    Xsb,
+    /// Phase 99: sandboxed Lua 5.0 map-script interpreter.
+    MapScript,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 6] = [Kind::Scm, Kind::Sca, Kind::ScMap, Kind::Dds, Kind::EffectBp, Kind::Loc];
+    pub const ALL: [Kind; 9] = [
+        Kind::Scm,
+        Kind::Sca,
+        Kind::ScMap,
+        Kind::Dds,
+        Kind::EffectBp,
+        Kind::Loc,
+        Kind::Xwb,
+        Kind::Xsb,
+        Kind::MapScript,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -34,6 +48,9 @@ impl Kind {
             Kind::Dds => "dds",
             Kind::EffectBp => "effectbp",
             Kind::Loc => "loc",
+            Kind::Xwb => "xwb",
+            Kind::Xsb => "xsb",
+            Kind::MapScript => "mapscript",
         }
     }
 }
@@ -77,13 +94,13 @@ impl Report {
 }
 
 /// Small deterministic xorshift64* generator.
-struct Rng(u64);
+pub(crate) struct Rng(u64);
 
 impl Rng {
-    fn new(seed: u64) -> Self {
+    pub(crate) fn new(seed: u64) -> Self {
         Self(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)
     }
-    fn next(&mut self) -> u64 {
+    pub(crate) fn next(&mut self) -> u64 {
         let mut x = self.0;
         x ^= x >> 12;
         x ^= x << 25;
@@ -91,13 +108,13 @@ impl Rng {
         self.0 = x;
         x.wrapping_mul(0x2545_F491_4F6C_DD1D)
     }
-    fn below(&mut self, n: usize) -> usize {
+    pub(crate) fn below(&mut self, n: usize) -> usize {
         if n == 0 { 0 } else { (self.next() % n as u64) as usize }
     }
 }
 
 /// Applies 1..=3 seeded mutations, returning a short description.
-fn mutate(rng: &mut Rng, data: &mut Vec<u8>) -> String {
+pub(crate) fn mutate(rng: &mut Rng, data: &mut Vec<u8>) -> String {
     let mut desc = Vec::new();
     let n = 1 + rng.below(3);
     for _ in 0..n {
@@ -184,7 +201,14 @@ pub fn exercise(kind: Kind, data: &[u8]) -> bool {
                 let rig = crate::sca::UnitRig::new(m.bones.clone(), [0.0; 3], 1.0);
                 let pose = rig.bind_pose();
                 let _ = rig.palette_from_pose(&pose, crate::sca::AimPose { yaw: 0.5, pitch: 0.2, recoil: 0.3 });
-                let _ = crate::sca::compute_scm_skin_matrices(&m, None, Some(("Turret", 0.4)), Some(("Barrel", 0.1)), [0.0; 3], 1.0);
+                let _ = crate::sca::compute_scm_skin_matrices(
+                    &m,
+                    None,
+                    Some(("Turret", 0.4)),
+                    Some(("Barrel", 0.1)),
+                    [0.0; 3],
+                    1.0,
+                );
                 true
             }
             Err(_) => false,
@@ -273,10 +297,89 @@ pub fn exercise(kind: Kind, data: &[u8]) -> bool {
             let _ = crate::loc::split_loc_tag(&decoded);
             ok_db || ok_tt
         }
+        Kind::Xwb => match crate::xact::WaveBank::parse(data.to_vec()) {
+            Ok(wb) => {
+                for i in 0..wb.entries.len().min(4) {
+                    let _ = wb.decode(i);
+                    let _ = wb.to_wav_bytes(i);
+                }
+                true
+            }
+            Err(_) => false,
+        },
+        Kind::Xsb => match crate::xact::SoundBank::parse(data) {
+            Ok(sb) => {
+                let _ = sb.cues.len() + sb.wavebank_names.len();
+                true
+            }
+            Err(_) => false,
+        },
+        Kind::MapScript => crate::map_script::fuzz_lua_script(data),
     }
 }
 
-static LAST_PANIC: Mutex<Option<String>> = Mutex::new(None);
+thread_local! {
+    /// Set while this thread exercises a parser in [`run`]: its panics are findings.
+    pub(crate) static FUZZING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Message of this thread's last caught panic.
+    pub(crate) static LAST_PANIC: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Phase 95: `message at file:line` of recent panics on threads that were not fuzzing (e.g. a
+/// server connection thread fed by a fuzz case), newest last, at most 64.
+pub(crate) static FOREIGN_PANICS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+fn panic_text(info: &std::panic::PanicHookInfo<'_>) -> String {
+    let loc = info.location().map(|l| format!(" at {}:{}", l.file(), l.line())).unwrap_or_default();
+    let msg = info
+        .payload()
+        .downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| info.payload().downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "panic".to_string());
+    format!("{msg}{loc}")
+}
+
+/// Installs (once per process) a panic hook that records panics of fuzzing threads and
+/// hands every other panic to the previous hook. Swapping the global hook per run instead
+/// raced with parallel tests: their panics went silent, and two overlapping runs could
+/// restore each other's hook and leave panics silenced for good.
+pub(crate) fn install_fuzz_panic_hook() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if !FUZZING.with(std::cell::Cell::get) {
+                if let Ok(mut v) = FOREIGN_PANICS.lock() {
+                    if v.len() >= 64 {
+                        v.remove(0);
+                    }
+                    v.push(panic_text(info));
+                }
+                return prev(info);
+            }
+            LAST_PANIC.with(|p| *p.borrow_mut() = Some(panic_text(info)));
+        }));
+    });
+}
+
+/// Largest legitimate single allocation for an input of `len` bytes: decoded images expand
+/// DXT1 8x (+ RGBA), so allow 64x the input plus a fixed 32 MiB floor.
+pub fn alloc_budget(len: usize) -> usize {
+    (32 << 20) + len.saturating_mul(64)
+}
+
+/// [`run`] check: re-runs the parser with the allocation guard armed and reports a single
+/// allocation above [`alloc_budget`].
+pub fn alloc_check(kind: Kind, data: &[u8]) -> Option<String> {
+    FUZZING.with(|f| f.set(true));
+    alloc_guard::arm();
+    let _ = catch_unwind(AssertUnwindSafe(|| exercise(kind, data)));
+    let peak = alloc_guard::disarm();
+    FUZZING.with(|f| f.set(false));
+    let _ = LAST_PANIC.with(|p| p.borrow_mut().take());
+    (peak > alloc_budget(data.len())).then(|| format!("allocation of {peak} bytes for {}-byte input", data.len()))
+}
 
 /// Runs `iters` mutation iterations over `seeds` (round-robin), starting at `seed`.
 /// `check` is invoked after every successful-or-failing run to enforce extra invariants
@@ -290,19 +393,7 @@ pub fn run(seeds: &[Seed], iters: u64, seed: u64, check: &mut dyn FnMut(Kind, &[
     if seeds.is_empty() {
         return report;
     }
-    let prev_hook = std::panic::take_hook();
-    std::panic::set_hook(Box::new(|info| {
-        let loc = info.location().map(|l| format!(" at {}:{}", l.file(), l.line())).unwrap_or_default();
-        let msg = info
-            .payload()
-            .downcast_ref::<&str>()
-            .map(|s| s.to_string())
-            .or_else(|| info.payload().downcast_ref::<String>().cloned())
-            .unwrap_or_else(|| "panic".to_string());
-        if let Ok(mut g) = LAST_PANIC.lock() {
-            *g = Some(format!("{msg}{loc}"));
-        }
-    }));
+    install_fuzz_panic_hook();
     let trace = std::env::var_os("FARUST_FUZZ_TRACE").is_some();
     let mut rng = Rng::new(seed);
     // Unmutated seeds first.
@@ -315,7 +406,9 @@ pub fn run(seeds: &[Seed], iters: u64, seed: u64, check: &mut dyn FnMut(Kind, &[
         if trace {
             eprintln!("fuzz {it}: {} [{}] {mutation}", s.kind.name(), s.label);
         }
+        FUZZING.with(|f| f.set(true));
         let res = catch_unwind(AssertUnwindSafe(|| exercise(s.kind, &data)));
+        FUZZING.with(|f| f.set(false));
         let st = &mut report.stats.iter_mut().find(|(k, _)| *k == s.kind).expect("kind").1;
         st.runs += 1;
         match res {
@@ -323,7 +416,7 @@ pub fn run(seeds: &[Seed], iters: u64, seed: u64, check: &mut dyn FnMut(Kind, &[
             Ok(false) => st.err += 1,
             Err(_) => {
                 st.panics += 1;
-                let message = LAST_PANIC.lock().ok().and_then(|mut g| g.take()).unwrap_or_default();
+                let message = LAST_PANIC.with(|p| p.borrow_mut().take()).unwrap_or_default();
                 if report.findings.len() < 64 {
                     report.findings.push(Finding {
                         kind: s.kind,
@@ -347,7 +440,6 @@ pub fn run(seeds: &[Seed], iters: u64, seed: u64, check: &mut dyn FnMut(Kind, &[
             });
         }
     }
-    std::panic::set_hook(prev_hook);
     report
 }
 
@@ -627,7 +719,53 @@ pub fn synthetic_seeds() -> Vec<Seed> {
     for (label, bytes) in synthetic_loc() {
         v.push(Seed { kind: Kind::Loc, label, bytes });
     }
+    v.push(Seed { kind: Kind::Xwb, label: "synthetic.xwb".into(), bytes: crate::xact::synthetic_xwb() });
+    v.push(Seed { kind: Kind::Xsb, label: "synthetic.xsb".into(), bytes: crate::xact::synthetic_xsb() });
+    for (label, bytes) in synthetic_map_scripts() {
+        v.push(Seed { kind: Kind::MapScript, label, bytes });
+    }
     v
+}
+
+/// Synthetic Lua 5.0-dialect map-script seeds for `Kind::MapScript`.
+pub fn synthetic_map_scripts() -> Vec<(String, Vec<u8>)> {
+    vec![
+        (
+            "synthetic_survival.lua".into(),
+            br#"# FA dialect comment
+local t = { a = 1, b = { 2, 3 } }
+local sum = 0
+for k, v in t.b do
+    if v != 2 then sum += v else continue end
+end
+local function fact(n)
+    if n <= 1 then return 1 end
+    return n * fact(n - 1)
+end
+return fact(5) + sum
+"#
+            .to_vec(),
+        ),
+        (
+            "synthetic_metatable.lua".into(),
+            br#"local mt = { __index = function(t, k) return k end }
+local obj = setmetatable({}, mt)
+local ok, err = pcall(function() error("boom") end)
+local s = string.format("%s=%d", tostring(obj.hello), ok and 1 or 0)
+return s
+"#
+            .to_vec(),
+        ),
+        (
+            "synthetic_abuse.lua".into(),
+            br#"local a = {}
+while true do
+    table.insert(a, "xxxxxxxxxxxxxxxx")
+end
+"#
+            .to_vec(),
+        ),
+    ]
 }
 
 /// A few small real files from the install (`units.scd` meshes/clips/textures and the
@@ -636,9 +774,17 @@ pub fn real_seeds(game_dir: &Path, max_per_kind: usize, include_maps: bool) -> V
     let mut out = Vec::new();
     let units = crate::scd::gamedata_dir(game_dir).join("units.scd");
     if units.is_file() {
-        let wanted = ["uel0201/uel0201_lod0.scm", "uel0201/uel0201_lod1.scm", "url0107/url0107_lod0.scm",
-            "uel0201/uel0201_lod1_albedo.dds", "url0107/url0107_lod1_albedo.dds", "uel0201/uel0201_lod1_specteam.dds",
-            "url0107/url0107_awalk01.sca", "url0106/url0106_awalk01.sca", "url0107/url0107_adeath01.sca"];
+        let wanted = [
+            "uel0201/uel0201_lod0.scm",
+            "uel0201/uel0201_lod1.scm",
+            "url0107/url0107_lod0.scm",
+            "uel0201/uel0201_lod1_albedo.dds",
+            "url0107/url0107_lod1_albedo.dds",
+            "uel0201/uel0201_lod1_specteam.dds",
+            "url0107/url0107_awalk01.sca",
+            "url0106/url0106_awalk01.sca",
+            "url0107/url0107_adeath01.sca",
+        ];
         if let Ok(files) = crate::scd::read_scd_matching(&units, |n| {
             let l = n.replace('\\', "/").to_ascii_lowercase();
             wanted.iter().any(|w| l.ends_with(w))
@@ -661,9 +807,7 @@ pub fn real_seeds(game_dir: &Path, max_per_kind: usize, include_maps: bool) -> V
             }
         }
     }
-    if include_maps
-        && let Ok(maps) = std::fs::read_dir(game_dir.join("maps"))
-    {
+    if include_maps && let Ok(maps) = std::fs::read_dir(game_dir.join("maps")) {
         let mut best: Option<(u64, std::path::PathBuf)> = None;
         for e in maps.flatten() {
             if let Ok(inner) = std::fs::read_dir(e.path()) {
@@ -700,6 +844,20 @@ pub fn real_seeds(game_dir: &Path, max_per_kind: usize, include_maps: bool) -> V
             }
         }
     }
+    // Phase 95: the smallest sound banks (the XSBs are a few KB; XWBs reach 250 MB).
+    if let Ok(dir) = std::fs::read_dir(game_dir.join("sounds")) {
+        let mut banks: Vec<(u64, std::path::PathBuf)> = dir
+            .flatten()
+            .filter_map(|e| Some((e.metadata().ok()?.len(), e.path())))
+            .filter(|(len, p)| *len <= 256 * 1024 && p.extension().is_some_and(|x| x.eq_ignore_ascii_case("xsb")))
+            .collect();
+        banks.sort();
+        for (_, p) in banks.into_iter().rev().take(max_per_kind) {
+            if let Ok(bytes) = std::fs::read(&p) {
+                out.push(Seed { kind: Kind::Xsb, label: p.display().to_string(), bytes });
+            }
+        }
+    }
     out
 }
 
@@ -722,12 +880,17 @@ pub fn format_report(r: &Report) -> String {
     s
 }
 
-#[cfg(test)]
 pub(crate) mod alloc_guard {
-    //! Test-only allocator that records the largest single allocation made by the current
-    //! thread while armed, so the fuzz test can flag allocations driven by corrupt counts.
+    //! Allocator that records the largest single allocation made by the current thread while
+    //! armed, so the fuzzers (`fuzz-parsers` tests, Phase 95 `fuzz-net`) can flag allocations
+    //! driven by corrupt counts. It is the process allocator in every build: unarmed, an
+    //! allocation costs one relaxed atomic load on top of the system allocator.
     use std::alloc::{GlobalAlloc, Layout, System};
     use std::cell::Cell;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// Threads currently armed (fast path: zero means nobody is measuring).
+    static ARMED_THREADS: AtomicUsize = AtomicUsize::new(0);
 
     thread_local! {
         static ARMED: Cell<bool> = const { Cell::new(false) };
@@ -738,6 +901,9 @@ pub(crate) mod alloc_guard {
 
     #[inline]
     fn note(size: usize) {
+        if ARMED_THREADS.load(Ordering::Relaxed) == 0 {
+            return;
+        }
         let _ = ARMED.try_with(|a| {
             if a.get() {
                 let _ = PEAK.try_with(|p| p.set(p.get().max(size)));
@@ -767,12 +933,16 @@ pub(crate) mod alloc_guard {
     static GLOBAL: Guard = Guard;
 
     pub fn arm() {
-        ARMED.with(|a| a.set(true));
         PEAK.with(|p| p.set(0));
+        if !ARMED.with(|a| a.replace(true)) {
+            ARMED_THREADS.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     pub fn disarm() -> usize {
-        ARMED.with(|a| a.set(false));
+        if ARMED.with(|a| a.replace(false)) {
+            ARMED_THREADS.fetch_sub(1, Ordering::Relaxed);
+        }
         PEAK.with(|p| p.get())
     }
 }
@@ -781,10 +951,18 @@ pub(crate) mod alloc_guard {
 mod tests {
     use super::*;
 
-    /// Largest legitimate single allocation for an input of `len` bytes: decoded images expand
-    /// DXT1 8x (+ RGBA), so allow 64x the input plus a fixed 32 MiB floor.
-    fn alloc_budget(len: usize) -> usize {
-        (32 << 20) + len.saturating_mul(64)
+    #[test]
+    fn panic_hook_records_panics_of_fuzzing_threads_only() {
+        install_fuzz_panic_hook();
+        FUZZING.with(|f| f.set(true));
+        let r = catch_unwind(|| panic!("boom {}", 7));
+        FUZZING.with(|f| f.set(false));
+        assert!(r.is_err());
+        let msg = LAST_PANIC.with(|p| p.borrow_mut().take()).expect("panic recorded");
+        assert!(msg.starts_with("boom 7 at ") && msg.contains("fuzz.rs"), "{msg}");
+        // Not fuzzing: an ordinary panic goes to the previous hook, not into the findings.
+        assert!(catch_unwind(|| panic!("ordinary")).is_err());
+        assert!(LAST_PANIC.with(|p| p.borrow().is_none()), "ordinary panics are not findings");
     }
 
     #[test]
@@ -807,12 +985,7 @@ mod tests {
         let iters = if have_real { 60_000 } else { 100_000 };
         // Re-run the parser with the allocation guard armed (outside `run`'s own call so the
         // panic counting stays independent of the allocator check).
-        let mut check = |kind: Kind, data: &[u8]| {
-            alloc_guard::arm();
-            let _ = catch_unwind(AssertUnwindSafe(|| exercise(kind, data)));
-            let peak = alloc_guard::disarm();
-            (peak > alloc_budget(data.len())).then(|| format!("allocation of {peak} bytes for {}-byte input", data.len()))
-        };
+        let mut check = alloc_check;
         let report = run(&seeds, iters, 0x5EED_F00D, &mut check);
         let text = format_report(&report);
         assert!(report.findings.is_empty(), "fuzz findings:\n{text}");

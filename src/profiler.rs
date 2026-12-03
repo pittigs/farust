@@ -15,6 +15,10 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
+/// Serializes tests that toggle / reset the process-global profiler.
+#[cfg(test)]
+pub static TEST_LOCK: Mutex<()> = Mutex::new(());
+
 /// Frames kept in the ring buffer (≈4 s at 60 fps).
 pub const RING_FRAMES: usize = 240;
 
@@ -42,6 +46,46 @@ thread_local! {
         depth: 0,
         events: Vec::with_capacity(64),
     });
+    /// Phase 91: artificial slowdown `(span name, percent)` for this thread (see
+    /// [`set_thread_slowdown`]).
+    static SLOWDOWN: RefCell<Option<(String, u32)>> = const { RefCell::new(None) };
+    /// This thread records nothing while set (see [`set_thread_muted`]).
+    static MUTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Mutes profiler recording on this thread while `muted` is set, returning the previous
+/// value. Recording is process-global (`ENABLED` plus a shared sink whose pending buffer
+/// grows by doubling), so a thread that must not be charged for shared-state growth —
+/// the fuzz harness measuring a decoder's own allocations — mutes itself instead of
+/// racing whoever happens to cross the sink's next growth boundary.
+pub fn set_thread_muted(muted: bool) -> bool {
+    MUTED.with(|m| m.replace(muted))
+}
+
+fn thread_muted() -> bool {
+    MUTED.with(std::cell::Cell::get)
+}
+
+/// Phase 91 perf-gate self-test: every span named `name` recorded on *this thread* busy-waits
+/// for an extra `percent` % of its own duration (so `sim.tick=25` makes each tick 25 %
+/// slower). Only active while recording is enabled; it adds wall time and never touches the
+/// simulation, so results stay bit-identical. Used by `farust sim-profile --inject-slowdown`
+/// to prove the CI regression gate fails; `None` clears it.
+pub fn set_thread_slowdown(spec: Option<(&str, u32)>) {
+    SLOWDOWN.with(|s| *s.borrow_mut() = spec.map(|(n, p)| (n.to_string(), p)));
+}
+
+fn injected_wait(name: &str, start: Instant) {
+    let extra = SLOWDOWN.with(|s| match &*s.borrow() {
+        Some((n, pct)) if n == name => Some(start.elapsed().mul_f64(f64::from(*pct) / 100.0)),
+        _ => None,
+    });
+    if let Some(extra) = extra {
+        let until = Instant::now() + extra;
+        while Instant::now() < until {
+            std::hint::spin_loop();
+        }
+    }
 }
 
 /// Aggregated per-name statistics.
@@ -105,6 +149,15 @@ pub fn overlay_visible() -> bool {
     OVERLAY.load(Ordering::Relaxed)
 }
 
+/// Phase 93: shows the overlay (and records) when the `perf_overlay` setting asks for it
+/// (`FARUST_PROFILE=overlay` too); called when a match window opens.
+pub fn apply_settings() {
+    if crate::settings::perf_overlay() && !OVERLAY.load(Ordering::Relaxed) {
+        OVERLAY.store(true, Ordering::Relaxed);
+        set_enabled(true);
+    }
+}
+
 /// Enables recording when `FARUST_PROFILE` is set (and the overlay when it equals `overlay`).
 pub fn init_from_env() {
     if let Some(v) = std::env::var_os("FARUST_PROFILE") {
@@ -124,14 +177,11 @@ pub struct Span {
 
 #[inline]
 pub fn scope(name: &'static str) -> Span {
-    if !enabled() {
+    if !enabled() || thread_muted() {
         return Span { start: None, name };
     }
     TL.with(|t| t.borrow_mut().depth += 1);
-    Span {
-        start: Some(Instant::now()),
-        name,
-    }
+    Span { start: Some(Instant::now()), name }
 }
 
 impl Drop for Span {
@@ -140,16 +190,12 @@ impl Drop for Span {
         let Some(start) = self.start else {
             return;
         };
+        injected_wait(self.name, start);
         let dur_ns = start.elapsed().as_nanos().min(u64::MAX as u128) as u64;
         let flush = TL.with(|t| {
             let mut t = t.borrow_mut();
             t.depth = t.depth.saturating_sub(1);
-            let ev = Event {
-                name: self.name,
-                dur_ns,
-                depth: t.depth,
-                thread: t.id,
-            };
+            let ev = Event { name: self.name, dur_ns, depth: t.depth, thread: t.id };
             t.events.push(ev);
             (t.depth == 0 || t.events.len() >= 4096).then(|| std::mem::take(&mut t.events))
         });
@@ -170,10 +216,7 @@ const MAX_PENDING: usize = 1 << 18;
 
 fn fold_into_totals(s: &mut Sink, events: &[Event]) {
     for (name, st) in fold(events) {
-        let t = s.totals.entry(name).or_insert_with(|| SpanStat {
-            depth: st.depth,
-            ..SpanStat::default()
-        });
+        let t = s.totals.entry(name).or_insert_with(|| SpanStat { depth: st.depth, ..SpanStat::default() });
         t.total_ms += st.total_ms;
         t.calls += st.calls;
         t.max_ms = t.max_ms.max(st.max_ms);
@@ -184,16 +227,11 @@ fn fold_into_totals(s: &mut Sink, events: &[Event]) {
 
 /// Records an externally measured duration (e.g. GPU timestamps) into the current frame.
 pub fn record_ms(name: &'static str, ms: f64) {
-    if !enabled() || !ms.is_finite() || ms < 0.0 {
+    if !enabled() || thread_muted() || !ms.is_finite() || ms < 0.0 {
         return;
     }
     let thread = TL.with(|t| t.borrow().id);
-    lock().pending.push(Event {
-        name,
-        dur_ns: (ms * 1e6) as u64,
-        depth: 0,
-        thread,
-    });
+    lock().pending.push(Event { name, dur_ns: (ms * 1e6) as u64, depth: 0, thread });
 }
 
 fn fold(events: &[Event]) -> Vec<(&'static str, SpanStat)> {
@@ -203,10 +241,7 @@ fn fold(events: &[Event]) -> Vec<(&'static str, SpanStat)> {
         let ms = e.dur_ns as f64 / 1e6;
         let s = map.entry(e.name).or_insert_with(|| {
             order.push(e.name);
-            SpanStat {
-                depth: e.depth,
-                ..SpanStat::default()
-            }
+            SpanStat { depth: e.depth, ..SpanStat::default() }
         });
         s.total_ms += ms;
         s.calls += 1;
@@ -224,18 +259,12 @@ pub fn end_frame(frame_ms: Option<f64>) {
     }
     let now = Instant::now();
     let mut s = lock();
-    let measured = s
-        .last_frame
-        .map(|t| now.duration_since(t).as_secs_f64() * 1000.0)
-        .unwrap_or(0.0);
+    let measured = s.last_frame.map(|t| now.duration_since(t).as_secs_f64() * 1000.0).unwrap_or(0.0);
     s.last_frame = Some(now);
     let events = std::mem::take(&mut s.pending);
     let spans = fold(&events);
     for (name, st) in &spans {
-        let t = s.totals.entry(name).or_insert_with(|| SpanStat {
-            depth: st.depth,
-            ..SpanStat::default()
-        });
+        let t = s.totals.entry(name).or_insert_with(|| SpanStat { depth: st.depth, ..SpanStat::default() });
         t.total_ms += st.total_ms;
         t.calls += st.calls;
         t.max_ms = t.max_ms.max(st.total_ms);
@@ -246,10 +275,7 @@ pub fn end_frame(frame_ms: Option<f64>) {
     if s.ring.len() == RING_FRAMES {
         s.ring.pop_front();
     }
-    s.ring.push_back(FrameRecord {
-        frame_ms: frame_ms.unwrap_or(measured) as f32,
-        spans,
-    });
+    s.ring.push_back(FrameRecord { frame_ms: frame_ms.unwrap_or(measured) as f32, spans });
 }
 
 /// Clears the ring buffer and the running totals.
@@ -283,10 +309,8 @@ pub fn top_spans(frames: usize, n: usize) -> Vec<(&'static str, f64, f64)> {
             e.1 = e.1.max(st.total_ms);
         }
     }
-    let mut v: Vec<(&'static str, f64, f64)> = acc
-        .into_iter()
-        .map(|(k, (sum, mx))| (k, sum / take.max(1) as f64, mx))
-        .collect();
+    let mut v: Vec<(&'static str, f64, f64)> =
+        acc.into_iter().map(|(k, (sum, mx))| (k, sum / take.max(1) as f64, mx)).collect();
     v.sort_by(|a, b| b.1.total_cmp(&a.1));
     v.truncate(n);
     v
@@ -297,10 +321,7 @@ pub fn top_spans(frames: usize, n: usize) -> Vec<(&'static str, f64, f64)> {
 pub fn report_table(per: Option<u64>) -> String {
     let (spans, frames) = totals();
     let frames = per.unwrap_or(frames).max(1) as f64;
-    let mut out = format!(
-        "{:<34} {:>10} {:>10} {:>10} {:>4}\n",
-        "span", "avg ms", "max ms", "calls/f", "thr"
-    );
+    let mut out = format!("{:<34} {:>10} {:>10} {:>10} {:>4}\n", "span", "avg ms", "max ms", "calls/f", "thr");
     for (name, st) in spans {
         out.push_str(&format!(
             "{:<34} {:>10.3} {:>10.3} {:>10.1} {:>4}\n",
@@ -395,7 +416,9 @@ mod tests {
 
     #[test]
     fn spans_fold_into_frames_and_totals() {
-        // Tests run in parallel; the global profiler is only exercised here.
+        // Tests run in parallel; the global profiler is only reset under this lock.
+        let _g = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let was_enabled = enabled();
         set_enabled(true);
         {
             let _a = scope("test_outer");
@@ -422,6 +445,27 @@ mod tests {
         assert!(frame_times().contains(&10.0));
         assert!(report_table(None).contains("test_outer"));
         assert_eq!(percentile(&[1.0, 2.0, 3.0, 4.0, 5.0], 50.0), 3.0);
+        // Restore the process-global switch: leaving it on makes every later test in
+        // this process record spans into the shared sink (and grow its pending buffer).
+        set_enabled(was_enabled);
+    }
+
+    #[test]
+    fn muted_thread_records_nothing() {
+        let _g = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let was_enabled = enabled();
+        set_enabled(true);
+        reset();
+        let was_muted = set_thread_muted(true);
+        {
+            let _s = scope("test_muted");
+        }
+        record_ms("test_muted", 1.0);
+        set_thread_muted(was_muted);
+        end_frame(Some(1.0));
+        let (tot, _) = totals();
+        assert!(!tot.iter().any(|(n, _)| *n == "test_muted"), "muted thread recorded: {tot:?}");
+        set_enabled(was_enabled);
     }
 
     #[test]

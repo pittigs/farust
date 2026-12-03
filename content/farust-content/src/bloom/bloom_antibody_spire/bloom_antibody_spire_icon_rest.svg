@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+  <!-- bloom_antibody_spire: Bloom structure frame, def glyph (kit). CC-BY-SA-4.0 -->
+  <path d="M6.5,20.5 L6.5,13.5 C6.5,4.5 25.5,4.5 25.5,13.5 L25.5,19.5 L21,18.8 L16,21.5 L11,18.8 Z" fill="#E8EEF5" stroke="#10141A" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M16,8.5 L19.5,10 L19.5,13.2 C19.5,15.4 18,16.8 16,17.5 C14,16.8 12.5,15.4 12.5,13.2 L12.5,10 Z" fill="#12161E"/>
+  <rect x="10.5" y="25.5" width="3" height="2" fill="#E8EEF5" stroke="#10141A" stroke-width="1"/><rect x="14.5" y="25.5" width="3" height="2" fill="#E8EEF5" stroke="#10141A" stroke-width="1"/><rect x="18.5" y="25.5" width="3" height="2" fill="#E8EEF5" stroke="#10141A" stroke-width="1"/>
+  
+</svg>

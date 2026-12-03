@@ -22,8 +22,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::replay::{REPLAY_MAGIC, Replay, read_str, read_u8, read_u32, read_u64, write_str};
 use crate::udp_transport::{
-    NetemConfig, ROLE_CLIENT, ROLE_HOST, UdpChannel, UdpMux, decode_rv_reg, encode_rv_ack,
-    next_punch_token,
+    NetemConfig, ROLE_CLIENT, ROLE_HOST, UdpChannel, UdpMux, decode_rv_reg, encode_rv_ack, next_punch_token,
 };
 
 pub const DEFAULT_ADDR: &str = "127.0.0.1:15050";
@@ -65,6 +64,41 @@ const MSG_REPLAY_UPLOAD: u8 = 19;
 const MSG_REPLAY_UPLOADED: u8 = 20;
 const MSG_REPLAY_DOWNLOAD: u8 = 21;
 const MSG_REPLAY_DATA: u8 = 22;
+// Phase 73 backward-compatible extensions (delayed broadcast relay, `rendezvous_broadcast.rs`):
+const MSG_BCAST_OPEN: u8 = 23;
+const MSG_BCAST_OPENED: u8 = 24;
+const MSG_BCAST_BUNDLE: u8 = 25;
+const MSG_BCAST_END: u8 = 26;
+const MSG_BCAST_WATCH: u8 = 27;
+const MSG_BCAST_INFO: u8 = 28;
+
+/// Phase 73 delayed broadcast relay (child module: reuses the private framing and messages).
+#[path = "rendezvous_broadcast.rs"]
+mod broadcast;
+#[cfg(test)]
+pub(crate) use broadcast::dead_broadcast_server;
+pub use broadcast::{BroadcastFeed, BroadcastUplink, FeedItem};
+
+/// Phase 83 ranked matchmaking queue and ratings (child module: same framing and messages).
+#[path = "rendezvous_match.rs"]
+mod matchmaking;
+#[cfg(test)]
+pub(crate) use matchmaking::{FactionStat, MatchResolution, test_server};
+pub use matchmaking::{
+    GameResult, HistoryEntry, MatchAssignment, MatchOutcome, MatchReport, MatchmakingConfig, NO_PUBLIC_PROFILE,
+    Profile, ProfileChoice, ProfileState, QueueMode, QueueSession, RatingEntry, export_profile, profile_from_bytes,
+    profile_to_bytes, query_profile, query_ratings, report_result_with_factions, set_profile, valid_name,
+};
+
+/// Phase 85 public lobby browser (child module: same framing, listings live in the rooms).
+#[path = "rendezvous_lobby.rs"]
+mod lobby_list;
+pub use lobby_list::{ListingHandle, query_lobbies};
+
+/// Phase 87 mod index (child module: same framing; hash-addressed mod bundles).
+#[path = "rendezvous_mods.rs"]
+mod mods_index;
+pub use mods_index::{ModStoreConfig, download_mod_bundle, mod_versions, publish_mod, search_mods};
 
 const CTRL_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
 const RELAY_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -79,10 +113,7 @@ fn mix64(mut x: u64) -> u64 {
 }
 
 fn next_entropy() -> u64 {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0);
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0);
     let seq = RNG_SEQ.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id() as u64;
     mix64(nanos ^ seq.wrapping_mul(0x517C_C1B7_2722_0A95) ^ (pid << 17))
@@ -111,12 +142,8 @@ pub fn generate_token() -> u64 {
 
 /// Validates and canonicalizes a typed invite code (`xxxx xxxx` / `XXXX-XXXX` → `XXXX-XXXX`).
 pub fn normalize_code(raw: &str) -> Option<String> {
-    let clean: Vec<u8> = raw
-        .trim()
-        .bytes()
-        .filter(|b| !b.is_ascii_whitespace() && *b != b'-')
-        .map(|b| b.to_ascii_uppercase())
-        .collect();
+    let clean: Vec<u8> =
+        raw.trim().bytes().filter(|b| !b.is_ascii_whitespace() && *b != b'-').map(|b| b.to_ascii_uppercase()).collect();
     if clean.len() != 8 || !clean.iter().all(|b| ALPHABET.contains(b)) {
         return None;
     }
@@ -242,6 +269,48 @@ enum RvMsg {
         code: String,
         data: Vec<u8>,
     },
+    /// Phase 73: the match's turn-stream holder opens a delayed broadcast (`handshake` is the
+    /// encoded lockstep handshake relay observers start from; opaque to the server).
+    BcastOpen {
+        delay_ms: u32,
+        label: String,
+        handshake: Vec<u8>,
+    },
+    BcastOpened {
+        code: String,
+        delay_ms: u32,
+    },
+    /// One confirmed turn bundle (encoded lockstep `TurnBundle`, opaque to the server):
+    /// uploaded once by the broadcaster, fanned out verbatim to every watcher.
+    BcastBundle {
+        turn: u64,
+        data: Vec<u8>,
+    },
+    /// The broadcast ended after `turns` bundles.
+    BcastEnd {
+        turns: u64,
+    },
+    BcastWatch {
+        code: String,
+    },
+    /// Reply to `BcastWatch`: `released` bundles are past the delay (sent at once as the
+    /// catch-up), `uploaded` exist on the server.
+    BcastInfo {
+        code: String,
+        delay_ms: u32,
+        released: u64,
+        uploaded: u64,
+        label: String,
+        handshake: Vec<u8>,
+    },
+    /// Phase 83: matchmaking queue, match setup, result reports and rating queries
+    /// (ids `MSG_QUEUE_JOIN..=MSG_RATINGS`, encoded by the child module); Phase 84 profiles
+    /// (`..=MSG_PROFILE_EXPORT_DATA`).
+    Mm(matchmaking::MmMsg),
+    /// Phase 85: lobby browser publish / query (ids `48..=52`, encoded by the child module).
+    Lobby(lobby_list::LbMsg),
+    /// Phase 87: mod index publish / search / versions / download (ids `53..=59`).
+    Mods(mods_index::MdMsg),
 }
 
 fn write_u16(out: &mut Vec<u8>, v: u16) {
@@ -257,7 +326,7 @@ fn read_u16(data: &[u8], pos: &mut usize) -> Result<u16, String> {
     Ok(v)
 }
 
-fn write_addr(out: &mut Vec<u8>, addr: SocketAddr) {
+pub(crate) fn write_addr(out: &mut Vec<u8>, addr: SocketAddr) {
     match addr {
         SocketAddr::V4(v4) => {
             out.push(4);
@@ -272,7 +341,7 @@ fn write_addr(out: &mut Vec<u8>, addr: SocketAddr) {
     }
 }
 
-fn read_addr(data: &[u8], pos: &mut usize) -> Result<SocketAddr, String> {
+pub(crate) fn read_addr(data: &[u8], pos: &mut usize) -> Result<SocketAddr, String> {
     let kind = read_u8(data, pos)?;
     match kind {
         4 => {
@@ -308,8 +377,11 @@ fn write_addrs(out: &mut Vec<u8>, addrs: &[SocketAddr]) {
 
 fn read_addrs(data: &[u8], pos: &mut usize) -> Result<Vec<SocketAddr>, String> {
     let n = read_u8(data, pos)? as usize;
-    let mut out = Vec::with_capacity(n.min(16));
-    for _ in 0..n.min(16) {
+    if n > 16 {
+        return Err(format!("address list of {n} entries (max 16)"));
+    }
+    let mut out = Vec::with_capacity(n);
+    for _ in 0..n {
         out.push(read_addr(data, pos)?);
     }
     Ok(out)
@@ -417,8 +489,57 @@ fn encode_msg(m: &RvMsg) -> Vec<u8> {
             out.extend_from_slice(&(data.len() as u32).to_le_bytes());
             out.extend_from_slice(data);
         }
+        RvMsg::BcastOpen { delay_ms, label, handshake } => {
+            out.push(MSG_BCAST_OPEN);
+            out.extend_from_slice(&delay_ms.to_le_bytes());
+            write_str(&mut out, label);
+            write_blob(&mut out, handshake);
+        }
+        RvMsg::BcastOpened { code, delay_ms } => {
+            out.push(MSG_BCAST_OPENED);
+            write_str(&mut out, code);
+            out.extend_from_slice(&delay_ms.to_le_bytes());
+        }
+        RvMsg::BcastBundle { turn, data } => {
+            out.push(MSG_BCAST_BUNDLE);
+            out.extend_from_slice(&turn.to_le_bytes());
+            write_blob(&mut out, data);
+        }
+        RvMsg::BcastEnd { turns } => {
+            out.push(MSG_BCAST_END);
+            out.extend_from_slice(&turns.to_le_bytes());
+        }
+        RvMsg::BcastWatch { code } => {
+            out.push(MSG_BCAST_WATCH);
+            write_str(&mut out, code);
+        }
+        RvMsg::BcastInfo { code, delay_ms, released, uploaded, label, handshake } => {
+            out.push(MSG_BCAST_INFO);
+            write_str(&mut out, code);
+            out.extend_from_slice(&delay_ms.to_le_bytes());
+            out.extend_from_slice(&released.to_le_bytes());
+            out.extend_from_slice(&uploaded.to_le_bytes());
+            write_str(&mut out, label);
+            write_blob(&mut out, handshake);
+        }
+        RvMsg::Mm(m) => matchmaking::encode(&mut out, m),
+        RvMsg::Lobby(m) => lobby_list::encode(&mut out, m),
+        RvMsg::Mods(m) => mods_index::encode(&mut out, m),
     }
     out
+}
+
+fn write_blob(out: &mut Vec<u8>, data: &[u8]) {
+    out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    out.extend_from_slice(data);
+}
+
+fn read_blob(data: &[u8], pos: &mut usize, what: &str) -> Result<Vec<u8>, String> {
+    let len = read_u32(data, pos)? as usize;
+    let end = pos.checked_add(len).filter(|&e| e <= data.len()).ok_or_else(|| format!("truncated {what}"))?;
+    let bytes = data[*pos..end].to_vec();
+    *pos = end;
+    Ok(bytes)
 }
 
 fn decode_msg(data: &[u8]) -> Result<RvMsg, String> {
@@ -440,16 +561,10 @@ fn decode_msg(data: &[u8]) -> Result<RvMsg, String> {
             host_name: read_str(data, &mut pos)?,
             map_id: read_str(data, &mut pos)?,
         },
-        MSG_REGISTERED => RvMsg::Registered {
-            code: read_str(data, &mut pos)?,
-            addrs: read_addrs(data, &mut pos)?,
-        },
+        MSG_REGISTERED => RvMsg::Registered { code: read_str(data, &mut pos)?, addrs: read_addrs(data, &mut pos)? },
         MSG_PING => RvMsg::Ping,
         MSG_PONG => RvMsg::Pong,
-        MSG_UNREGISTER => RvMsg::Unregister {
-            code: read_str(data, &mut pos)?,
-            token: read_u64(data, &mut pos)?,
-        },
+        MSG_UNREGISTER => RvMsg::Unregister { code: read_str(data, &mut pos)?, token: read_u64(data, &mut pos)? },
         MSG_LOOKUP => RvMsg::Lookup { code: read_str(data, &mut pos)? },
         MSG_FOUND => RvMsg::Found {
             code: read_str(data, &mut pos)?,
@@ -458,10 +573,9 @@ fn decode_msg(data: &[u8]) -> Result<RvMsg, String> {
             map_id: read_str(data, &mut pos)?,
         },
         MSG_CLIENT_RELAY => RvMsg::ClientRelay { code: read_str(data, &mut pos)? },
-        MSG_OPEN_TUNNEL => RvMsg::OpenTunnel {
-            tunnel_id: read_u64(data, &mut pos)?,
-            client_addr: read_addr(data, &mut pos)?,
-        },
+        MSG_OPEN_TUNNEL => {
+            RvMsg::OpenTunnel { tunnel_id: read_u64(data, &mut pos)?, client_addr: read_addr(data, &mut pos)? }
+        }
         MSG_HOST_TUNNEL => RvMsg::HostTunnel {
             code: read_str(data, &mut pos)?,
             token: read_u64(data, &mut pos)?,
@@ -481,13 +595,10 @@ fn decode_msg(data: &[u8]) -> Result<RvMsg, String> {
             punch_token: read_u64(data, &mut pos)?,
             client_udp_addrs: read_addrs(data, &mut pos)?,
         },
-        MSG_HOST_PUNCH => RvMsg::HostPunch {
-            punch_token: read_u64(data, &mut pos)?,
-            client_udp_addrs: read_addrs(data, &mut pos)?,
-        },
-        MSG_PUNCH_INFO => RvMsg::PunchInfo {
-            host_udp_addrs: read_addrs(data, &mut pos)?,
-        },
+        MSG_HOST_PUNCH => {
+            RvMsg::HostPunch { punch_token: read_u64(data, &mut pos)?, client_udp_addrs: read_addrs(data, &mut pos)? }
+        }
+        MSG_PUNCH_INFO => RvMsg::PunchInfo { host_udp_addrs: read_addrs(data, &mut pos)? },
         MSG_REPLAY_UPLOAD => {
             let len = read_u32(data, &mut pos)? as usize;
             let end = pos
@@ -503,9 +614,7 @@ fn decode_msg(data: &[u8]) -> Result<RvMsg, String> {
             size: read_u64(data, &mut pos)?,
             content_hash: read_u64(data, &mut pos)?,
         },
-        MSG_REPLAY_DOWNLOAD => RvMsg::ReplayDownload {
-            code: read_str(data, &mut pos)?,
-        },
+        MSG_REPLAY_DOWNLOAD => RvMsg::ReplayDownload { code: read_str(data, &mut pos)? },
         MSG_REPLAY_DATA => {
             let code = read_str(data, &mut pos)?;
             let len = read_u32(data, &mut pos)? as usize;
@@ -516,6 +625,34 @@ fn decode_msg(data: &[u8]) -> Result<RvMsg, String> {
             let bytes = data[pos..end].to_vec();
             pos = end;
             RvMsg::ReplayData { code, data: bytes }
+        }
+        MSG_BCAST_OPEN => RvMsg::BcastOpen {
+            delay_ms: read_u32(data, &mut pos)?,
+            label: read_str(data, &mut pos)?,
+            handshake: read_blob(data, &mut pos, "broadcast handshake")?,
+        },
+        MSG_BCAST_OPENED => RvMsg::BcastOpened { code: read_str(data, &mut pos)?, delay_ms: read_u32(data, &mut pos)? },
+        MSG_BCAST_BUNDLE => {
+            RvMsg::BcastBundle { turn: read_u64(data, &mut pos)?, data: read_blob(data, &mut pos, "broadcast bundle")? }
+        }
+        MSG_BCAST_END => RvMsg::BcastEnd { turns: read_u64(data, &mut pos)? },
+        MSG_BCAST_WATCH => RvMsg::BcastWatch { code: read_str(data, &mut pos)? },
+        MSG_BCAST_INFO => RvMsg::BcastInfo {
+            code: read_str(data, &mut pos)?,
+            delay_ms: read_u32(data, &mut pos)?,
+            released: read_u64(data, &mut pos)?,
+            uploaded: read_u64(data, &mut pos)?,
+            label: read_str(data, &mut pos)?,
+            handshake: read_blob(data, &mut pos, "broadcast handshake")?,
+        },
+        id @ matchmaking::MSG_QUEUE_JOIN..=matchmaking::MSG_PROFILE_EXPORT_DATA => {
+            RvMsg::Mm(matchmaking::decode(id, data, &mut pos)?)
+        }
+        id @ lobby_list::MSG_LOBBY_PUBLISH..=lobby_list::MSG_LOBBY_LIST => {
+            RvMsg::Lobby(lobby_list::decode(id, data, &mut pos)?)
+        }
+        id @ mods_index::MSG_MOD_PUBLISH..=mods_index::MSG_MOD_DATA => {
+            RvMsg::Mods(mods_index::decode(id, data, &mut pos)?)
         }
         other => return Err(format!("unknown rendezvous message {other}")),
     };
@@ -539,11 +676,36 @@ enum ReadFrameErr {
     Other(String),
 }
 
-fn rv_read_frame_checked(stream: &mut TcpStream) -> Result<Vec<u8>, ReadFrameErr> {
+/// `read_exact` for the long-lived control streams (Phase 64): a read timeout before any byte
+/// of the frame arrived is reported as `TimedOut` (the callers' idle signal — the io error's
+/// `Display` text, e.g. "Resource temporarily unavailable", names no kind), and a frame that
+/// already started is read to its end instead of being torn apart by the timeout.
+fn rv_read_exact(stream: &mut impl Read, buf: &mut [u8], frame_started: bool, what: &str) -> Result<(), String> {
+    let mut filled = 0;
+    let mut stalled_since: Option<Instant> = None;
+    while filled < buf.len() {
+        match stream.read(&mut buf[filled..]) {
+            Ok(0) => return Err(format!("net read {what}: connection closed")),
+            Ok(n) => filled += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
+                if !frame_started && filled == 0 {
+                    return Err(format!("net read {what}: TimedOut ({e})"));
+                }
+                // A started frame gets a few more seconds (short control-stream timeouts).
+                if stalled_since.get_or_insert_with(Instant::now).elapsed() >= RELAY_HANDSHAKE_TIMEOUT {
+                    return Err(format!("net read {what}: frame stalled ({e})"));
+                }
+            }
+            Err(e) => return Err(format!("net read {what}: {e}")),
+        }
+    }
+    Ok(())
+}
+
+fn rv_read_frame_checked(stream: &mut impl Read) -> Result<Vec<u8>, ReadFrameErr> {
     let mut len_buf = [0u8; 4];
-    stream
-        .read_exact(&mut len_buf)
-        .map_err(|e| ReadFrameErr::Other(format!("net read len: {e}")))?;
+    rv_read_exact(stream, &mut len_buf, false, "len").map_err(ReadFrameErr::Other)?;
     let len = u32::from_le_bytes(len_buf) as usize;
     if len == 0 {
         return Err(ReadFrameErr::Other("invalid empty rendezvous frame".into()));
@@ -551,11 +713,27 @@ fn rv_read_frame_checked(stream: &mut TcpStream) -> Result<Vec<u8>, ReadFrameErr
     if len > MAX_RV_FRAME_BYTES {
         return Err(ReadFrameErr::TooLarge(len));
     }
-    let mut buf = vec![0u8; len];
-    stream
-        .read_exact(&mut buf)
-        .map_err(|e| ReadFrameErr::Other(format!("net read payload: {e}")))?;
+    // Phase 95: grow the buffer as the payload arrives (an announced size costs nothing
+    // up front: a peer that announces 64 MiB and stalls holds at most one chunk).
+    let mut buf = Vec::with_capacity(len.min(RV_READ_CHUNK));
+    while buf.len() < len {
+        let have = buf.len();
+        let take = (len - have).min(RV_READ_CHUNK);
+        buf.resize(have + take, 0);
+        rv_read_exact(stream, &mut buf[have..], true, "payload").map_err(ReadFrameErr::Other)?;
+    }
     Ok(buf)
+}
+
+const RV_READ_CHUNK: usize = 64 * 1024;
+
+/// Phase 95: the frame reader over any byte source (fuzzing).
+fn rv_read_frame_from(stream: &mut impl Read) -> Result<Vec<u8>, String> {
+    match rv_read_frame_checked(stream) {
+        Ok(f) => Ok(f),
+        Err(ReadFrameErr::TooLarge(n)) => Err(format!("frame size {n} exceeds limit")),
+        Err(ReadFrameErr::Other(e)) => Err(e),
+    }
 }
 
 fn send_msg(stream: &mut TcpStream, m: &RvMsg) -> Result<(), String> {
@@ -565,18 +743,16 @@ fn send_msg(stream: &mut TcpStream, m: &RvMsg) -> Result<(), String> {
 fn recv_msg(stream: &mut TcpStream) -> Result<RvMsg, String> {
     match rv_read_frame_checked(stream) {
         Ok(raw) => decode_msg(&raw),
-        Err(ReadFrameErr::TooLarge(n)) => Err(format!(
-            "frame size {n} exceeds limit ({MAX_REPLAY_UPLOAD_BYTES} bytes)"
-        )),
+        Err(ReadFrameErr::TooLarge(n)) => {
+            Err(format!("frame size {n} exceeds limit ({MAX_REPLAY_UPLOAD_BYTES} bytes)"))
+        }
         Err(ReadFrameErr::Other(e)) => Err(e),
     }
 }
 
 fn connect_with_timeout(addr: &str, timeout: Duration) -> Result<(TcpStream, SocketAddr), String> {
-    let addrs: Vec<SocketAddr> = addr
-        .to_socket_addrs()
-        .map_err(|e| format!("cannot resolve rendezvous {addr}: {e}"))?
-        .collect();
+    let addrs: Vec<SocketAddr> =
+        addr.to_socket_addrs().map_err(|e| format!("cannot resolve rendezvous {addr}: {e}"))?.collect();
     let mut last = format!("no address for rendezvous {addr}");
     for sa in addrs {
         match TcpStream::connect_timeout(&sa, timeout) {
@@ -599,6 +775,8 @@ struct RoomEntry {
     udp_local_addrs: Vec<SocketAddr>,
     host_name: String,
     map_id: String,
+    /// Phase 85: the lobby's public browser listing (and when it was published).
+    listing: Option<(crate::lobby_ii::LobbyListing, Instant)>,
 }
 
 struct PendingTunnel {
@@ -684,11 +862,7 @@ impl ReplayStore {
             return Err("replay upload is empty".into());
         }
         if data.len() > self.cfg.max_replay_bytes {
-            return Err(format!(
-                "replay size {} exceeds maximum {} bytes",
-                data.len(),
-                self.cfg.max_replay_bytes
-            ));
+            return Err(format!("replay size {} exceeds maximum {} bytes", data.len(), self.cfg.max_replay_bytes));
         }
         if data.len() < REPLAY_MAGIC.len() || &data[0..REPLAY_MAGIC.len()] != REPLAY_MAGIC {
             return Err("invalid replay: missing FARPL1 magic".into());
@@ -716,8 +890,7 @@ impl ReplayStore {
             chosen = Some((code, path, false));
             break;
         }
-        let (code, path, already_present) =
-            chosen.ok_or_else(|| "unable to allocate replay share code".to_string())?;
+        let (code, path, already_present) = chosen.ok_or_else(|| "unable to allocate replay share code".to_string())?;
 
         if !already_present {
             let need = cur_total.saturating_add(data.len() as u64);
@@ -729,13 +902,10 @@ impl ReplayStore {
                     self.cfg.max_total_bytes
                 ));
             }
-            fs::create_dir_all(&self.cfg.dir)
-                .map_err(|e| format!("failed to create replay storage dir: {e}"))?;
+            fs::create_dir_all(&self.cfg.dir).map_err(|e| format!("failed to create replay storage dir: {e}"))?;
             let tmp = path.with_extension("tmp");
             // Extra belt-and-suspenders check: never write outside storage dir.
-            if tmp.parent() != Some(self.cfg.dir.as_path())
-                || path.parent() != Some(self.cfg.dir.as_path())
-            {
+            if tmp.parent() != Some(self.cfg.dir.as_path()) || path.parent() != Some(self.cfg.dir.as_path()) {
                 return Err("refusing to write outside replay storage directory".into());
             }
             fs::write(&tmp, data).map_err(|e| format!("failed to write replay temp file: {e}"))?;
@@ -743,16 +913,12 @@ impl ReplayStore {
             self.total_bytes = Some(need);
         }
 
-        Ok(UploadedReplay {
-            code,
-            size: data.len() as u64,
-            content_hash,
-        })
+        Ok(UploadedReplay { code, size: data.len() as u64, content_hash })
     }
 
     fn load(&self, raw_code: &str) -> Result<(String, Vec<u8>), String> {
-        let code = normalize_code(raw_code)
-            .ok_or_else(|| format!("invalid replay share code '{}'", raw_code.trim()))?;
+        let code =
+            normalize_code(raw_code).ok_or_else(|| format!("invalid replay share code '{}'", raw_code.trim()))?;
         let path = safe_replay_path(&self.cfg.dir, &code)?;
         if !path.is_file() {
             return Err(format!("replay code '{code}' not found"));
@@ -805,16 +971,25 @@ struct ServerState {
     client_udp: Mutex<HashMap<(String, u64), (SocketAddr, Instant)>>,
     replays: Mutex<ReplayStore>,
     next_tunnel: AtomicU64,
+    /// Phase 73: delayed broadcast relays by broadcast code.
+    broadcasts: broadcast::Broadcasts,
+    /// Phase 83: ranked queue, pending matches and the rating store.
+    matchmaker: matchmaking::Matchmaker,
+    /// Phase 87: the mod index (hash-addressed bundles).
+    mods: Mutex<mods_index::ModStore>,
 }
 
 impl ServerState {
-    fn new(replay_cfg: ReplayStoreConfig) -> Self {
+    fn new(replay_cfg: ReplayStoreConfig, mm_cfg: MatchmakingConfig, mod_cfg: ModStoreConfig) -> Self {
         Self {
             rooms: Mutex::new(HashMap::new()),
             tunnels: Mutex::new(HashMap::new()),
             client_udp: Mutex::new(HashMap::new()),
             replays: Mutex::new(ReplayStore::new(replay_cfg)),
             next_tunnel: AtomicU64::new(1),
+            broadcasts: broadcast::Broadcasts::default(),
+            matchmaker: matchmaking::Matchmaker::new(mm_cfg),
+            mods: Mutex::new(mods_index::ModStore::new(mod_cfg)),
         }
     }
 
@@ -839,6 +1014,9 @@ pub struct RendezvousServer {
     stop: Arc<AtomicBool>,
     accept_thread: Option<JoinHandle<()>>,
     udp_thread: Option<JoinHandle<()>>,
+    mm_thread: Option<JoinHandle<()>>,
+    #[cfg_attr(not(test), allow(dead_code))]
+    state: Arc<ServerState>,
 }
 
 impl RendezvousServer {
@@ -848,13 +1026,31 @@ impl RendezvousServer {
     }
 
     pub fn bind_with_replays(addr: &str, replay_cfg: ReplayStoreConfig) -> Result<Self, String> {
+        Self::bind_with_config(addr, replay_cfg, MatchmakingConfig::default())
+    }
+
+    /// Phase 83: [`Self::bind_with_replays`] with an explicit matchmaking configuration.
+    pub fn bind_with_config(
+        addr: &str,
+        replay_cfg: ReplayStoreConfig,
+        mm_cfg: MatchmakingConfig,
+    ) -> Result<Self, String> {
+        Self::bind_full(addr, replay_cfg, mm_cfg, ModStoreConfig::default())
+    }
+
+    /// Phase 87: [`Self::bind_with_config`] with an explicit mod index configuration.
+    pub fn bind_full(
+        addr: &str,
+        replay_cfg: ReplayStoreConfig,
+        mm_cfg: MatchmakingConfig,
+        mod_cfg: ModStoreConfig,
+    ) -> Result<Self, String> {
         let replay_dir = replay_cfg.dir.clone();
         let mut last_err = String::new();
         let (listener, udp_sock, local_addr) = {
             let mut bound = None;
             for _ in 0..5 {
-                let l = TcpListener::bind(addr)
-                    .map_err(|e| format!("cannot bind rendezvous server on {addr}: {e}"))?;
+                let l = TcpListener::bind(addr).map_err(|e| format!("cannot bind rendezvous server on {addr}: {e}"))?;
                 let la = l.local_addr().map_err(|e| format!("local_addr: {e}"))?;
                 match UdpSocket::bind(la) {
                     Ok(u) => {
@@ -875,13 +1071,9 @@ impl RendezvousServer {
                 None => return Err(last_err),
             }
         };
-        listener
-            .set_nonblocking(true)
-            .map_err(|e| format!("set_nonblocking: {e}"))?;
-        udp_sock
-            .set_read_timeout(Some(Duration::from_millis(50)))
-            .map_err(|e| format!("udp set_read_timeout: {e}"))?;
-        let state = Arc::new(ServerState::new(replay_cfg));
+        listener.set_nonblocking(true).map_err(|e| format!("set_nonblocking: {e}"))?;
+        udp_sock.set_read_timeout(Some(Duration::from_millis(50))).map_err(|e| format!("udp set_read_timeout: {e}"))?;
+        let state = Arc::new(ServerState::new(replay_cfg, mm_cfg, mod_cfg));
         let stop = Arc::new(AtomicBool::new(false));
         let (st, sp) = (state.clone(), stop.clone());
         let accept_thread = std::thread::spawn(move || {
@@ -904,7 +1096,15 @@ impl RendezvousServer {
                 }
             }
         });
-        let (ust, usp) = (state, stop.clone());
+        // Phase 83: matching, setup and report timeouts run on one ticker.
+        let (mst, msp) = (state.clone(), stop.clone());
+        let mm_thread = std::thread::spawn(move || {
+            while !msp.load(Ordering::Relaxed) {
+                mst.matchmaker.tick();
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        });
+        let (ust, usp) = (state.clone(), stop.clone());
         let udp_thread = std::thread::spawn(move || {
             let mut buf = [0u8; 512];
             while !usp.load(Ordering::Relaxed) {
@@ -944,6 +1144,8 @@ impl RendezvousServer {
             stop,
             accept_thread: Some(accept_thread),
             udp_thread: Some(udp_thread),
+            mm_thread: Some(mm_thread),
+            state,
         })
     }
 
@@ -965,9 +1167,7 @@ impl RendezvousServer {
     pub fn shutdown(&mut self) {
         if !self.stop.swap(true, Ordering::Relaxed) {
             let wake_ip = match self.local_addr.ip() {
-                ip if ip.is_unspecified() && self.local_addr.is_ipv4() => {
-                    IpAddr::V4(Ipv4Addr::LOCALHOST)
-                }
+                ip if ip.is_unspecified() && self.local_addr.is_ipv4() => IpAddr::V4(Ipv4Addr::LOCALHOST),
                 ip if ip.is_unspecified() => IpAddr::V6(std::net::Ipv6Addr::LOCALHOST),
                 ip => ip,
             };
@@ -981,6 +1181,9 @@ impl RendezvousServer {
             let _ = h.join();
         }
         if let Some(h) = self.udp_thread.take() {
+            let _ = h.join();
+        }
+        if let Some(h) = self.mm_thread.take() {
             let _ = h.join();
         }
     }
@@ -1046,7 +1249,7 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
             };
             let ctrl_writer = Arc::new(Mutex::new(writer_clone));
             {
-                let mut rooms = state.rooms.lock().unwrap();
+                let mut rooms = state.rooms.lock().unwrap_or_else(|p| p.into_inner());
                 if rooms.contains_key(&norm) {
                     let _ = send_msg(&mut stream, &RvMsg::Error(format!("code {norm} already in use")));
                     return;
@@ -1061,14 +1264,15 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
                         udp_local_addrs: Vec::new(),
                         host_name,
                         map_id,
+                        listing: None,
                     },
                 );
             }
-            if let Ok(mut w) = ctrl_writer.lock() {
-                if send_msg(&mut w, &RvMsg::Registered { code: norm.clone(), addrs }).is_err() {
-                    state.remove_room_if_token(&norm, token);
-                    return;
-                }
+            if let Ok(mut w) = ctrl_writer.lock()
+                && send_msg(&mut w, &RvMsg::Registered { code: norm.clone(), addrs }).is_err()
+            {
+                state.remove_room_if_token(&norm, token);
+                return;
             }
             // Control stream stays open until the host closes it or disconnects.
             let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
@@ -1119,7 +1323,7 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
                 let _ = send_msg(&mut stream, &RvMsg::Error(format!("invalid invite code '{code}'")));
                 return;
             };
-            let reply = match state.rooms.lock().unwrap().get(&norm) {
+            let reply = match state.rooms.lock().unwrap_or_else(|p| p.into_inner()).get(&norm) {
                 Some(r) => RvMsg::Found {
                     code: norm,
                     addrs: r.addrs.clone(),
@@ -1136,39 +1340,32 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
                 return;
             };
             let (token, ctrl_writer, host_addr) = {
-                let rooms = state.rooms.lock().unwrap();
+                let rooms = state.rooms.lock().unwrap_or_else(|p| p.into_inner());
                 let Some(r) = rooms.get(&norm) else {
                     drop(rooms);
-                    let _ = send_msg(
-                        &mut stream,
-                        &RvMsg::Error(format!("unknown or expired invite code '{norm}'")),
-                    );
+                    let _ = send_msg(&mut stream, &RvMsg::Error(format!("unknown or expired invite code '{norm}'")));
                     return;
                 };
-                (
-                    r.token,
-                    r.ctrl_writer.clone(),
-                    r.addrs.first().copied().unwrap_or(peer),
-                )
+                (r.token, r.ctrl_writer.clone(), r.addrs.first().copied().unwrap_or(peer))
             };
             let tunnel_id = state.next_tunnel.fetch_add(1, Ordering::Relaxed);
             let (tx, rx) = mpsc::sync_channel::<TcpStream>(1);
             state
                 .tunnels
                 .lock()
-                .unwrap()
+                .unwrap_or_else(|p| p.into_inner())
                 .insert((norm.clone(), tunnel_id), PendingTunnel { token, tx });
             let ask_res = ctrl_writer
                 .lock()
                 .map_err(|_| "host control poisoned".to_string())
                 .and_then(|mut w| send_msg(&mut w, &RvMsg::OpenTunnel { tunnel_id, client_addr: peer }));
             if ask_res.is_err() {
-                state.tunnels.lock().unwrap().remove(&(norm, tunnel_id));
+                state.tunnels.lock().unwrap_or_else(|p| p.into_inner()).remove(&(norm, tunnel_id));
                 let _ = send_msg(&mut stream, &RvMsg::Error("host control connection lost".into()));
                 return;
             }
             let Ok(mut host_stream) = rx.recv_timeout(RELAY_HANDSHAKE_TIMEOUT) else {
-                state.tunnels.lock().unwrap().remove(&(norm, tunnel_id));
+                state.tunnels.lock().unwrap_or_else(|p| p.into_inner()).remove(&(norm, tunnel_id));
                 let _ = send_msg(&mut stream, &RvMsg::Error("host did not respond to relay request".into()));
                 return;
             };
@@ -1196,7 +1393,7 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
                 return;
             };
             let tx = {
-                let mut tunnels = state.tunnels.lock().unwrap();
+                let mut tunnels = state.tunnels.lock().unwrap_or_else(|p| p.into_inner());
                 match tunnels.get(&(norm.clone(), tunnel_id)) {
                     Some(p) if p.token == token => tunnels.remove(&(norm, tunnel_id)).map(|p| p.tx),
                     _ => None,
@@ -1212,13 +1409,10 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
                 return;
             };
             let (ctrl_writer, host_targets) = {
-                let rooms = state.rooms.lock().unwrap();
+                let rooms = state.rooms.lock().unwrap_or_else(|p| p.into_inner());
                 let Some(r) = rooms.get(&norm) else {
                     drop(rooms);
-                    let _ = send_msg(
-                        &mut stream,
-                        &RvMsg::Error(format!("unknown or expired invite code '{norm}'")),
-                    );
+                    let _ = send_msg(&mut stream, &RvMsg::Error(format!("unknown or expired invite code '{norm}'")));
                     return;
                 };
                 let mut h_addrs: Vec<SocketAddr> = Vec::new();
@@ -1235,20 +1429,13 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
                 }
                 if h_addrs.is_empty() {
                     drop(rooms);
-                    let _ = send_msg(
-                        &mut stream,
-                        &RvMsg::Error("host does not support UDP hole punching".into()),
-                    );
+                    let _ = send_msg(&mut stream, &RvMsg::Error("host does not support UDP hole punching".into()));
                     return;
                 }
                 (r.ctrl_writer.clone(), h_addrs)
             };
-            let client_observed = state
-                .client_udp
-                .lock()
-                .ok()
-                .and_then(|mut m| m.remove(&(norm.clone(), punch_token)))
-                .map(|(sa, _)| sa);
+            let client_observed =
+                state.client_udp.lock().ok().and_then(|mut m| m.remove(&(norm.clone(), punch_token))).map(|(sa, _)| sa);
             let mut client_targets: Vec<SocketAddr> = Vec::new();
             if let Some(obs) = client_observed
                 && !obs.ip().is_unspecified()
@@ -1266,18 +1453,9 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
                 return;
             }
             // Trigger both peers simultaneously: host via control channel, client via reply.
-            let host_res = ctrl_writer
-                .lock()
-                .map_err(|_| "host control poisoned".to_string())
-                .and_then(|mut w| {
-                    send_msg(
-                        &mut w,
-                        &RvMsg::HostPunch {
-                            punch_token,
-                            client_udp_addrs: client_targets,
-                        },
-                    )
-                });
+            let host_res = ctrl_writer.lock().map_err(|_| "host control poisoned".to_string()).and_then(|mut w| {
+                send_msg(&mut w, &RvMsg::HostPunch { punch_token, client_udp_addrs: client_targets })
+            });
             if host_res.is_err() {
                 let _ = send_msg(&mut stream, &RvMsg::Error("host control connection lost".into()));
                 return;
@@ -1287,11 +1465,7 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
         RvMsg::ReplayUpload { data } => {
             let reply = match state.replays.lock() {
                 Ok(mut store) => match store.store(&data) {
-                    Ok(up) => RvMsg::ReplayUploaded {
-                        code: up.code,
-                        size: up.size,
-                        content_hash: up.content_hash,
-                    },
+                    Ok(up) => RvMsg::ReplayUploaded { code: up.code, size: up.size, content_hash: up.content_hash },
                     Err(e) => RvMsg::Error(e),
                 },
                 Err(_) => RvMsg::Error("replay store unavailable".into()),
@@ -1308,6 +1482,26 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
             };
             let _ = send_msg(&mut stream, &reply);
         }
+        RvMsg::BcastOpen { delay_ms, label, handshake } => {
+            broadcast::serve_upload(stream, &state.broadcasts, delay_ms, label, handshake);
+        }
+        RvMsg::BcastWatch { code } => broadcast::serve_watch(stream, &state.broadcasts, &code),
+        RvMsg::Mm(matchmaking::MmMsg::QueueJoin { mode, name, key, faction, profile }) => {
+            matchmaking::serve_queue(stream, &state.matchmaker, mode, name, key, faction, profile);
+        }
+        RvMsg::Mm(matchmaking::MmMsg::Report { match_id, ticket, report, factions }) => {
+            matchmaking::serve_report(stream, &state.matchmaker, match_id, ticket, report, factions);
+        }
+        RvMsg::Mm(
+            m @ (matchmaking::MmMsg::ProfileQuery { .. }
+            | matchmaking::MmMsg::ProfileSet { .. }
+            | matchmaking::MmMsg::ProfileExport { .. }),
+        ) => matchmaking::serve_profile(stream, &state.matchmaker, m),
+        RvMsg::Mm(matchmaking::MmMsg::RatingsQuery { mode, name, limit }) => {
+            matchmaking::serve_ratings(stream, &state.matchmaker, mode, &name, limit);
+        }
+        RvMsg::Lobby(m) => lobby_list::serve(stream, &state, m),
+        RvMsg::Mods(m) => mods_index::serve(stream, &state, m),
         _ => {
             let _ = send_msg(&mut stream, &RvMsg::Error("unexpected initial rendezvous message".into()));
         }
@@ -1364,6 +1558,31 @@ impl HostRegistration {
         Self::register_inner(
             rendezvous_addr,
             bound,
+            None,
+            host_name,
+            map_id,
+            connect_timeout,
+            Arc::from(on_tunnel),
+            None,
+        )
+    }
+
+    /// Phase 65: like [`Self::register`] but under a caller-chosen `code` (a migrated host
+    /// registers the code every survivor derives from the match's invite code).
+    pub fn register_with_code(
+        rendezvous_addr: &str,
+        bound: SocketAddr,
+        code: &str,
+        host_name: &str,
+        map_id: &str,
+        connect_timeout: Duration,
+        on_tunnel: Box<dyn Fn(TcpStream, SocketAddr) + Send + Sync + 'static>,
+    ) -> Result<Self, String> {
+        let code = normalize_code(code).ok_or_else(|| format!("invalid invite code '{code}'"))?;
+        Self::register_inner(
+            rendezvous_addr,
+            bound,
+            Some(&code),
             host_name,
             map_id,
             connect_timeout,
@@ -1388,6 +1607,7 @@ impl HostRegistration {
         Self::register_inner(
             rendezvous_addr,
             tcp_bound,
+            None,
             host_name,
             map_id,
             connect_timeout,
@@ -1400,6 +1620,7 @@ impl HostRegistration {
     fn register_inner(
         rendezvous_addr: &str,
         bound: SocketAddr,
+        fixed_code: Option<&str>,
         host_name: &str,
         map_id: &str,
         connect_timeout: Duration,
@@ -1411,7 +1632,7 @@ impl HostRegistration {
         let mut last_err = String::new();
 
         for _attempt in 0..3 {
-            let code = generate_code();
+            let code = fixed_code.map_or_else(generate_code, str::to_string);
             let (mut ctrl, rv_sa) = connect_with_timeout(rendezvous_addr, connect_timeout)?;
             let _ = ctrl.set_nodelay(true);
             let _ = ctrl.set_read_timeout(Some(Duration::from_secs(3)));
@@ -1448,11 +1669,7 @@ impl HostRegistration {
                                 let udp_local_addrs = discover_local_addrs(mux.local_addr());
                                 if send_msg(
                                     &mut ctrl,
-                                    &RvMsg::RegisterUdp {
-                                        code: assigned.clone(),
-                                        token,
-                                        udp_local_addrs,
-                                    },
+                                    &RvMsg::RegisterUdp { code: assigned.clone(), token, udp_local_addrs },
                                 )
                                 .is_ok()
                                 {
@@ -1464,9 +1681,7 @@ impl HostRegistration {
                         None => (None, None),
                     };
 
-                    let ctrl_writer = Arc::new(Mutex::new(
-                        ctrl.try_clone().map_err(|e| format!("ctrl clone: {e}"))?,
-                    ));
+                    let ctrl_writer = Arc::new(Mutex::new(ctrl.try_clone().map_err(|e| format!("ctrl clone: {e}"))?));
                     let stop = Arc::new(AtomicBool::new(false));
                     let _ = ctrl.set_read_timeout(Some(Duration::from_millis(400)));
 
@@ -1484,7 +1699,8 @@ impl HostRegistration {
                                             let _ = s.set_nodelay(true);
                                             let _ = s.set_read_timeout(Some(RELAY_HANDSHAKE_TIMEOUT));
                                             let _ = s.set_write_timeout(Some(Duration::from_secs(5)));
-                                            if send_msg(&mut s, &RvMsg::HostTunnel { code: t_code, token, tunnel_id }).is_ok()
+                                            if send_msg(&mut s, &RvMsg::HostTunnel { code: t_code, token, tunnel_id })
+                                                .is_ok()
                                                 && matches!(recv_msg(&mut s), Ok(RvMsg::TunnelGo))
                                             {
                                                 let _ = s.set_read_timeout(None);
@@ -1536,15 +1752,22 @@ impl HostRegistration {
         if let Some(mux) = self.udp_mux.take() {
             mux.clear_rendezvous_keepalive();
         }
-        if !self.stop.swap(true, Ordering::Relaxed) {
-            if let Ok(mut w) = self.ctrl_writer.lock() {
-                let _ = send_msg(&mut w, &RvMsg::Unregister { code: self.code.clone(), token: self.token });
-                let _ = w.shutdown(Shutdown::Both);
-            }
+        if !self.stop.swap(true, Ordering::Relaxed)
+            && let Ok(mut w) = self.ctrl_writer.lock()
+        {
+            let _ = send_msg(&mut w, &RvMsg::Unregister { code: self.code.clone(), token: self.token });
+            let _ = w.shutdown(Shutdown::Both);
         }
         if let Some(h) = self.thread.take() {
             let _ = h.join();
         }
+    }
+}
+
+impl HostRegistration {
+    /// Phase 85: credentials to publish this code's lobby listing from any thread.
+    pub fn listing_handle(&self) -> ListingHandle {
+        ListingHandle { rendezvous: self.rendezvous_addr, code: self.code.clone(), token: self.token }
     }
 }
 
@@ -1608,7 +1831,7 @@ pub fn connect_via_code_udp(
 ) -> Result<(RendezvousStream, ConnectVia), String> {
     let code = normalize_code(code_raw)
         .ok_or_else(|| format!("invalid invite code '{}' (expected 8 characters like XXXX-XXXX)", code_raw.trim()))?;
-    let env_relay = std::env::var("FARUST_FORCE_RELAY").is_ok_and(|v| v == "1");
+    let env_relay = crate::settings::force_relay();
     let env_no_punch = std::env::var("FARUST_FORCE_TCP_FALLBACK").is_ok_and(|v| v == "1");
     if !force_relay && !env_relay && !env_no_punch {
         match try_udp_hole_punch(rendezvous_addr, &code, netem, punch_timeout) {
@@ -1653,14 +1876,7 @@ fn try_udp_hole_punch(
         false,
     )?;
     let client_udp_addrs = discover_local_addrs(client_mux.local_addr());
-    send_msg(
-        &mut q,
-        &RvMsg::ClientPunch {
-            code: code.to_string(),
-            punch_token,
-            client_udp_addrs,
-        },
-    )?;
+    send_msg(&mut q, &RvMsg::ClientPunch { code: code.to_string(), punch_token, client_udp_addrs })?;
     let host_udp_addrs = match recv_msg(&mut q)? {
         RvMsg::PunchInfo { host_udp_addrs } => host_udp_addrs,
         RvMsg::Error(e) => return Err(e),
@@ -1695,7 +1911,7 @@ pub fn connect_via_code(
     };
     drop(q);
 
-    let env_relay = std::env::var("FARUST_FORCE_RELAY").is_ok_and(|v| v == "1");
+    let env_relay = crate::settings::force_relay();
     if !force_relay && !env_relay {
         for addr in &addrs {
             if let Ok(s) = TcpStream::connect_timeout(addr, direct_timeout) {
@@ -1728,11 +1944,7 @@ pub fn connect_via_code(
 
 /// Uploads a validated `.farust-replay` byte buffer to a rendezvous server and returns
 /// its short share code (`XXXX-XXXX`).
-pub fn upload_replay(
-    rendezvous_addr: &str,
-    data: &[u8],
-    timeout: Duration,
-) -> Result<UploadedReplay, String> {
+pub fn upload_replay(rendezvous_addr: &str, data: &[u8], timeout: Duration) -> Result<UploadedReplay, String> {
     if data.is_empty() {
         return Err("replay file is empty".into());
     }
@@ -1763,16 +1975,9 @@ pub fn upload_replay(
 
 /// Downloads a replay by share code from a rendezvous server and validates its size,
 /// `FARPL1` magic, and binary structure before returning.
-pub fn download_replay(
-    rendezvous_addr: &str,
-    code_raw: &str,
-    timeout: Duration,
-) -> Result<DownloadedReplay, String> {
+pub fn download_replay(rendezvous_addr: &str, code_raw: &str, timeout: Duration) -> Result<DownloadedReplay, String> {
     let code = normalize_code(code_raw).ok_or_else(|| {
-        format!(
-            "invalid replay share code '{}' (expected 8 characters like XXXX-XXXX)",
-            code_raw.trim()
-        )
+        format!("invalid replay share code '{}' (expected 8 characters like XXXX-XXXX)", code_raw.trim())
     })?;
     let (mut s, _) = connect_with_timeout(rendezvous_addr, timeout)?;
     let _ = s.set_nodelay(true);
@@ -1791,13 +1996,8 @@ pub fn download_replay(
             if data.len() < REPLAY_MAGIC.len() || &data[0..REPLAY_MAGIC.len()] != REPLAY_MAGIC {
                 return Err("downloaded payload is not a FARPL1 replay".into());
             }
-            let replay = Replay::from_bytes(&data)
-                .map_err(|e| format!("downloaded replay failed validation: {e}"))?;
-            Ok(DownloadedReplay {
-                code: resp_code,
-                bytes: data,
-                replay,
-            })
+            let replay = Replay::from_bytes(&data).map_err(|e| format!("downloaded replay failed validation: {e}"))?;
+            Ok(DownloadedReplay { code: resp_code, bytes: data, replay })
         }
         RvMsg::Error(e) => Err(e),
         other => Err(format!("unexpected download reply {other:?}")),
@@ -1823,8 +2023,7 @@ pub fn download_replay_into_vault(
         .collect();
     let map_part = if safe_map.is_empty() { "map" } else { &safe_map };
     let file_name = format!("shared_{clean_code}_{map_part}.{}", crate::savegame::REPLAY_EXT);
-    fs::create_dir_all(vault_dir)
-        .map_err(|e| format!("failed to create vault {}: {e}", vault_dir.display()))?;
+    fs::create_dir_all(vault_dir).map_err(|e| format!("failed to create vault {}: {e}", vault_dir.display()))?;
     let target = vault_dir.join(&file_name);
     if target.parent() != Some(vault_dir) {
         return Err("refusing to write downloaded replay outside vault dir".into());
@@ -1835,9 +2034,210 @@ pub fn download_replay_into_vault(
     Ok((target, dl))
 }
 
+// ---------------------------------------------------------------------------
+// Phase 95: fuzz targets (`farust fuzz-net`)
+// ---------------------------------------------------------------------------
+
+/// One valid message for every rendezvous id (1–59).
+fn fuzz_samples() -> Vec<RvMsg> {
+    let a4: SocketAddr = "10.0.0.2:15000".parse().expect("addr");
+    let a6: SocketAddr = "[2001:db8::7]:4000".parse().expect("addr");
+    let mut v = vec![
+        RvMsg::Register {
+            code: "ABCD-EFGH".into(),
+            token: 7,
+            listen_port: 15001,
+            local_addrs: vec![a4, a6],
+            host_name: "Ash".into(),
+            map_id: "SCMP_001".into(),
+        },
+        RvMsg::Registered { code: "ABCD-EFGH".into(), addrs: vec![a4] },
+        RvMsg::Ping,
+        RvMsg::Pong,
+        RvMsg::Unregister { code: "ABCD-EFGH".into(), token: 7 },
+        RvMsg::Lookup { code: "ABCD-EFGH".into() },
+        RvMsg::Found { code: "ABCD-EFGH".into(), addrs: vec![a6], host_name: "Ash".into(), map_id: "SCMP_009".into() },
+        RvMsg::ClientRelay { code: "ABCD-EFGH".into() },
+        RvMsg::OpenTunnel { tunnel_id: 99, client_addr: a4 },
+        RvMsg::HostTunnel { code: "ABCD-EFGH".into(), token: 7, tunnel_id: 99 },
+        RvMsg::TunnelGo,
+        RvMsg::RelayReady { host_addr: a6 },
+        RvMsg::Error("no such code".into()),
+        RvMsg::RegisterUdp { code: "ABCD-EFGH".into(), token: 7, udp_local_addrs: vec![a4] },
+        RvMsg::UdpRegistered,
+        RvMsg::ClientPunch { code: "ABCD-EFGH".into(), punch_token: 5, client_udp_addrs: vec![a4, a6] },
+        RvMsg::HostPunch { punch_token: 5, client_udp_addrs: vec![a6] },
+        RvMsg::PunchInfo { host_udp_addrs: vec![a4] },
+        RvMsg::ReplayUpload { data: b"FARPL1\0\0replay".to_vec() },
+        RvMsg::ReplayUploaded { code: "RPL-1234".into(), size: 14, content_hash: 0xdead },
+        RvMsg::ReplayDownload { code: "RPL-1234".into() },
+        RvMsg::ReplayData { code: "RPL-1234".into(), data: vec![1, 2, 3] },
+        RvMsg::BcastOpen { delay_ms: 120_000, label: "SCMP_001".into(), handshake: vec![1, 2, 3] },
+        RvMsg::BcastOpened { code: "ABCD-EFGH".into(), delay_ms: 5 },
+        RvMsg::BcastBundle { turn: 77, data: vec![3; 40] },
+        RvMsg::BcastEnd { turns: 900 },
+        RvMsg::BcastWatch { code: "ABCD-EFGH".into() },
+        RvMsg::BcastInfo {
+            code: "ABCD-EFGH".into(),
+            delay_ms: 1,
+            released: 2,
+            uploaded: 3,
+            label: String::new(),
+            handshake: vec![9],
+        },
+    ];
+    v.extend(matchmaking::fuzz_samples().into_iter().map(RvMsg::Mm));
+    v.extend(lobby_list::fuzz_samples().into_iter().map(RvMsg::Lobby));
+    v.extend(mods_index::fuzz_samples().into_iter().map(RvMsg::Mods));
+    v
+}
+
+/// Client streams: each sample message as one frame, and register / lookup sequences.
+fn session_seeds(msgs: &[Vec<u8>]) -> Vec<Vec<u8>> {
+    let frame = |m: &[u8]| {
+        let mut f = (m.len() as u32).to_le_bytes().to_vec();
+        f.extend_from_slice(m);
+        f
+    };
+    let mut out: Vec<Vec<u8>> = msgs.iter().map(|m| frame(m)).collect();
+    let mut reg = frame(&msgs[0]);
+    reg.extend(frame(&encode_msg(&RvMsg::Ping)));
+    reg.extend(frame(&encode_msg(&RvMsg::Unregister { code: "ABCD-EFGH".into(), token: 7 })));
+    out.push(reg);
+    out
+}
+
+struct FuzzServer {
+    srv: RendezvousServer,
+    addr: String,
+    dir: PathBuf,
+    cases: u64,
+}
+
+impl Drop for FuzzServer {
+    fn drop(&mut self) {
+        self.srv.shutdown();
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+thread_local! {
+    /// One live rendezvous server per fuzz thread (temp stores, removed with the thread).
+    static FUZZ_SERVER: std::cell::RefCell<Option<FuzzServer>> = const { std::cell::RefCell::new(None) };
+}
+
+fn rendezvous_panics_since(mark: usize) -> Option<String> {
+    let v = crate::fuzz::FOREIGN_PANICS.lock().ok()?;
+    v.iter().skip(mark).find(|p| p.contains("rendezvous")).cloned()
+}
+
+/// Phase 95 stateful protocol fuzzing: the case is the byte stream of one client
+/// connection to a live server (any number of frames). The server must neither panic in its
+/// connection thread nor stop answering (checked every 64 cases with a lookup).
+fn fuzz_server_session(d: &[u8]) -> crate::fuzz_net::Outcome {
+    use crate::fuzz_net::Outcome;
+    FUZZ_SERVER.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if slot.is_none() {
+            let dir = std::env::temp_dir().join(format!("farust_fuzz_rv_{}_{}", std::process::id(), generate_token()));
+            let replays = ReplayStoreConfig { dir: dir.join("replays"), ..ReplayStoreConfig::default() };
+            let mm = MatchmakingConfig {
+                ratings_dir: dir.join("ratings"),
+                setup_timeout: Duration::from_millis(500),
+                report_timeout: Duration::from_millis(500),
+                ..MatchmakingConfig::default()
+            };
+            let mods = ModStoreConfig { dir: dir.join("mods"), ..ModStoreConfig::default() };
+            let Ok(srv) = RendezvousServer::bind_full("127.0.0.1:0", replays, mm, mods) else {
+                return Outcome::Rejected;
+            };
+            let addr = srv.local_addr().to_string();
+            *slot = Some(FuzzServer { srv, addr, dir, cases: 0 });
+        }
+        let fs = slot.as_mut().expect("server");
+        let mark = crate::fuzz::FOREIGN_PANICS.lock().map(|v| v.len()).unwrap_or(0);
+        let Ok(mut s) = TcpStream::connect(&fs.addr) else { return Outcome::Rejected };
+        let _ = s.set_write_timeout(Some(Duration::from_millis(500)));
+        let _ = s.set_read_timeout(Some(Duration::from_millis(25)));
+        let _ = s.write_all(d);
+        let _ = s.shutdown(Shutdown::Write);
+        let mut buf = [0u8; 4096];
+        let mut got = 0usize;
+        let t0 = Instant::now();
+        while let Ok(n) = s.read(&mut buf) {
+            if n == 0 || t0.elapsed() > Duration::from_millis(100) {
+                break;
+            }
+            got += n;
+        }
+        drop(s);
+        if let Some(p) = rendezvous_panics_since(mark) {
+            panic!("rendezvous server thread panicked: {p}");
+        }
+        fs.cases += 1;
+        if fs.cases.is_multiple_of(64) {
+            let alive = TcpStream::connect(&fs.addr).map_err(|e| e.to_string()).and_then(|mut c| {
+                let _ = c.set_read_timeout(Some(Duration::from_secs(5)));
+                send_msg(&mut c, &RvMsg::Lookup { code: "ZZZZ-ZZZZ".into() })?;
+                recv_msg(&mut c)
+            });
+            assert!(alive.is_ok(), "rendezvous server stopped answering: {alive:?}");
+        }
+        if got > 0 { Outcome::Accepted } else { Outcome::Rejected }
+    })
+}
+
+/// Rendezvous messages of every id, the frame reader, cached player profiles, and live
+/// server sessions.
+pub(crate) fn fuzz_targets() -> Vec<crate::fuzz_net::Target> {
+    use crate::fuzz_net::{Outcome, Target};
+    let msgs: Vec<Vec<u8>> = fuzz_samples().iter().map(encode_msg).collect();
+    let mut frames = Vec::new();
+    for m in msgs.iter().take(6) {
+        let mut f = (m.len() as u32).to_le_bytes().to_vec();
+        f.extend_from_slice(m);
+        frames.push(f);
+    }
+    let profiles: Vec<Vec<u8>> = matchmaking::fuzz_samples()
+        .into_iter()
+        .filter_map(|m| match m {
+            matchmaking::MmMsg::Profile(p) => Some(profile_to_bytes(&p)),
+            _ => None,
+        })
+        .collect();
+    vec![
+        Target::new("rv.msg", msgs.clone(), |d| Outcome::encoded(decode_msg(d), encode_msg)),
+        Target::new("rv.frame", frames, |d| {
+            let mut r = d;
+            let mut n = 0;
+            while let Ok(f) = rv_read_frame_from(&mut r) {
+                n += 1;
+                if decode_msg(&f).is_err() {
+                    break;
+                }
+            }
+            if n > 0 { Outcome::Accepted } else { Outcome::Rejected }
+        }),
+        Target::new("rv.profile", profiles, |d| Outcome::encoded(profile_from_bytes(d), profile_to_bytes)),
+        Target::new("rv.server", session_seeds(&msgs), fuzz_server_session).seeds_may_be_rejected(),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Phase 95: the fuzz corpus holds every message id the protocol defines (1–59), so
+    /// `farust fuzz-net --decoder rv.msg` mutates real encodings of all of them.
+    #[test]
+    fn fuzz_corpus_covers_every_message_id() {
+        let ids: std::collections::BTreeSet<u8> = fuzz_samples().iter().map(|m| encode_msg(m)[2]).collect();
+        let want: std::collections::BTreeSet<u8> = (1..=mods_index::MSG_MOD_DATA).collect();
+        assert_eq!(ids, want);
+        for m in fuzz_samples() {
+            assert_eq!(decode_msg(&encode_msg(&m)).unwrap(), m);
+        }
+    }
     use crate::net::{lobby_read_frame, lobby_write_frame};
 
     #[test]
@@ -1891,8 +2291,7 @@ mod tests {
         assert_eq!(lobby_read_frame(&mut hs_direct).unwrap(), b"ping-direct");
 
         // 2. Forced-relay path splices frames cleanly in both directions through the server.
-        let (mut cs_relay, via_r) =
-            connect_via_code(&rv_addr, &code, true, Duration::from_millis(200)).unwrap();
+        let (mut cs_relay, via_r) = connect_via_code(&rv_addr, &code, true, Duration::from_millis(200)).unwrap();
         assert!(via_r.is_relayed());
         let (mut hs_relay, _) = tunnel_rx.recv_timeout(Duration::from_secs(2)).unwrap();
         lobby_write_frame(&mut cs_relay, b"ping-relay").unwrap();
@@ -1904,6 +2303,55 @@ mod tests {
         reg.close();
         let gone = connect_via_code(&rv_addr, &code, true, Duration::from_millis(200)).unwrap_err();
         assert!(gone.contains("unknown or expired"), "{gone}");
+    }
+
+    /// Phase 64: the host's control stream (400 ms read timeout) must survive idle periods for
+    /// the whole match — an idle timeout is reported as `TimedOut` and a frame split across
+    /// timeouts is read whole — so relay tunnels still reach the host long after registration.
+    #[test]
+    fn control_stream_idle_timeouts_keep_the_registration_alive() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut w = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        let (mut r, _) = l.accept().unwrap();
+        r.set_read_timeout(Some(Duration::from_millis(20))).unwrap();
+        let idle = recv_msg(&mut r).unwrap_err();
+        assert!(idle.contains("TimedOut"), "{idle}");
+        let mut frame = Vec::new();
+        let payload = encode_msg(&RvMsg::Lookup { code: "ABCD-2345".into() });
+        frame.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        frame.extend_from_slice(&payload);
+        w.write_all(&frame[..3]).unwrap();
+        let writer = std::thread::spawn(move || {
+            // Network delay mid-frame: the reader times out several times meanwhile.
+            std::thread::sleep(Duration::from_millis(100));
+            w.write_all(&frame[3..]).unwrap();
+            w
+        });
+        assert!(matches!(recv_msg(&mut r).unwrap(), RvMsg::Lookup { code } if code == "ABCD-2345"));
+        drop(writer.join().unwrap());
+        assert!(recv_msg(&mut r).unwrap_err().contains("connection closed"));
+
+        let rv = RendezvousServer::bind("127.0.0.1:0").unwrap();
+        let rv_addr = rv.local_addr().to_string();
+        let (tunnel_tx, tunnel_rx) = mpsc::channel();
+        let reg = HostRegistration::register(
+            &rv_addr,
+            "127.0.0.1:9".parse().unwrap(),
+            "IdleHost",
+            "SCMP_001",
+            Duration::from_secs(2),
+            Box::new(move |s, a| {
+                let _ = tunnel_tx.send((s, a));
+            }),
+        )
+        .unwrap();
+        // The condition under test: the control stream idles past its 400 ms read timeout.
+        std::thread::sleep(Duration::from_millis(1200));
+        let (mut cs, via) = connect_via_code(&rv_addr, &reg.code, true, Duration::from_millis(200)).unwrap();
+        assert!(via.is_relayed());
+        let (mut hs, _) = tunnel_rx.recv_timeout(Duration::from_secs(5)).expect("tunnel after an idle period");
+        lobby_write_frame(&mut cs, b"still-here").unwrap();
+        assert_eq!(lobby_read_frame(&mut hs).unwrap(), b"still-here");
     }
 
     #[test]
@@ -2058,13 +2506,9 @@ mod tests {
         assert_eq!(up1_dup.code, up1.code);
 
         // 2. Download by code into another vault validates and reproduces exact bytes.
-        let (saved_path, dl) = download_replay_into_vault(
-            &rv_addr,
-            &up1.code.to_ascii_lowercase(),
-            &vault_b,
-            Duration::from_secs(3),
-        )
-        .unwrap();
+        let (saved_path, dl) =
+            download_replay_into_vault(&rv_addr, &up1.code.to_ascii_lowercase(), &vault_b, Duration::from_secs(3))
+                .unwrap();
         assert!(saved_path.is_file());
         assert_eq!(dl.bytes, bytes1);
         assert_eq!(dl.replay, rep1);

@@ -1,15 +1,13 @@
 //! Scene builders turning Forged Alliance unit meshes/textures and `.scmap` terrains
 //! into GPU-ready vertex/index/texture buffers.
 
+use bytemuck::{Pod, Zeroable};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use bytemuck::{Pod, Zeroable};
 
 use crate::blueprint::{self, Value};
 use crate::camera::OrbitCamera;
-use crate::dds_decode::{
-    RgbaImage, SpecGlowMap, decode_dds_cubemap_rgba8, decode_dds_rgba8, resize_rgba_bilinear,
-};
+use crate::dds_decode::{RgbaImage, SpecGlowMap, decode_dds_cubemap_rgba8, decode_dds_rgba8, resize_rgba_bilinear};
 use crate::jobs;
 use crate::scd;
 use crate::scenario;
@@ -40,6 +38,9 @@ pub struct TerrainSplatData {
     pub normal_scales: [f32; 9],
     pub normal_active: [u32; 9],
     pub lighting: ScMapLighting,
+    /// Phase 146: FA technique family of the map's `TerrainShader` (see
+    /// [`crate::terrain_audit::technique_for`]).
+    pub technique: crate::terrain_audit::TerrainTechnique,
     pub map_size: [f32; 2],
     pub water_elevation: f32,
     pub water_deep: f32,
@@ -56,11 +57,115 @@ pub struct WaterGpuData {
     pub fresnel_bias: f32,
     pub fresnel_power: f32,
     pub surface_color: [f32; 3],
+    /// Phase 76 (Water II, `water_quality` low / high): everything the new water shader reads.
+    pub ext: WaterExtData,
+}
+
+/// Phase 76: the map's water parameters and textures beyond the pre-Phase-76 water shader:
+/// all `.scmap` water shader values, the four wave normal layers (with their crest alpha),
+/// the water cubemap, FA's foam texture and a per-texel water depth map.
+#[derive(Debug, Clone)]
+pub struct WaterExtData {
+    pub params: crate::scmap::ScMapWaterParams,
+    pub elevation: f32,
+    pub elevation_abyss: f32,
+    /// Water depth (`elevation - terrain`, metres, negative on land) per heightmap sample,
+    /// `depth_size.0 * depth_size.1` values, row-major, sample `i` at world `i * depth_step`.
+    pub depth: Vec<f32>,
+    pub depth_size: (u32, u32),
+    pub depth_step: [f32; 2],
+    /// Four wave normal layers (`RGB` = tangent normal, `A` = crest), same size.
+    pub waves: Vec<RgbaImage>,
+    pub water_cube: Option<[RgbaImage; 6]>,
+    /// `textures/engine/FoamTest001.dds` (shore foam / wakes), `None` when missing.
+    pub foam: Option<RgbaImage>,
+}
+
+/// Largest water depth map edge (in samples) kept for the Phase 76 shader.
+const WATER_DEPTH_MAX: u32 = 2049;
+
+/// Phase 76: depth map of `scmap` (see [`WaterExtData::depth`]), downsampled to at most
+/// [`WATER_DEPTH_MAX`] samples per edge.
+pub fn water_depth_map(scmap: &ScMap) -> (Vec<f32>, (u32, u32), [f32; 2]) {
+    let hw = scmap.heightmap_width.max(1);
+    let hh = scmap.heightmap_height.max(1);
+    let step = hw.max(hh).div_ceil(WATER_DEPTH_MAX - 1).max(1);
+    let (nx, nz) = (hw / step + 1, hh / step + 1);
+    let mw = if scmap.map_width > 0.0 { scmap.map_width } else { hw as f32 };
+    let mh = if scmap.map_height > 0.0 { scmap.map_height } else { hh as f32 };
+    let elev = scmap.water.elevation;
+    let mut depth = Vec::with_capacity((nx * nz) as usize);
+    for z in 0..nz {
+        for x in 0..nx {
+            let h = scmap.height_at((x * step).min(hw), (z * step).min(hh)).unwrap_or(elev);
+            depth.push(elev - h);
+        }
+    }
+    (depth, (nx, nz), [mw * step as f32 / hw as f32, mh * step as f32 / hh as f32])
+}
+
+/// Decodes the map's water layers, water cubemap and foam texture for [`WaterExtData`].
+fn load_water_ext(gamedata: &Path, scmap: &ScMap) -> WaterExtData {
+    let params = scmap.terrain_textures.as_ref().map(|t| t.water_params.clone()).unwrap_or_default();
+    let norm = |p: &str| p.trim().trim_start_matches('/').replace('\\', "/");
+    let archives = ["textures.scd", "env.scd"];
+    let flat = RgbaImage { width: 4, height: 4, pixels: [128u8, 128, 255, 0].repeat(16) };
+    let mut waves: Vec<RgbaImage> = (0..4)
+        .map(|i| {
+            let mut cands = Vec::new();
+            if let Some(p) = params.wave_textures.get(i).map(|p| norm(p)).filter(|p| !p.is_empty()) {
+                cands.push(p);
+            }
+            cands.push("textures/engine/waves.dds".to_string());
+            decode_first_dds(gamedata, &archives, &cands).unwrap_or_else(|| flat.clone())
+        })
+        .collect();
+    let (w0, h0) = (waves[0].width, waves[0].height);
+    for img in waves.iter_mut().skip(1) {
+        if img.width != w0 || img.height != h0 {
+            *img = resample_nearest(img, w0, h0);
+        }
+    }
+    let cube_path = norm(&params.water_cubemap);
+    let mut cube_cands = Vec::new();
+    if !cube_path.is_empty() {
+        cube_cands.push(cube_path);
+    }
+    cube_cands.push("textures/engine/watercubemap.dds".to_string());
+    let water_cube = find_asset_in_scds(gamedata, &archives, &cube_cands)
+        .and_then(|b| crate::dds_decode::decode_dds_cubemap_rgba8(&b).ok());
+    let foam = decode_first_dds(gamedata, &archives, &["textures/engine/foamtest001.dds".to_string()]);
+    let (depth, depth_size, depth_step) = water_depth_map(scmap);
+    WaterExtData {
+        params,
+        elevation: scmap.water.elevation,
+        elevation_abyss: scmap.water.elevation_abyss,
+        depth,
+        depth_size,
+        depth_step,
+        waves,
+        water_cube,
+        foam,
+    }
+}
+
+/// Nearest-neighbour resample (wave layers of mismatched size into one texture array).
+fn resample_nearest(img: &RgbaImage, w: u32, h: u32) -> RgbaImage {
+    let mut pixels = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        let sy = (y * img.height.max(1) / h.max(1)).min(img.height.saturating_sub(1));
+        for x in 0..w {
+            let sx = (x * img.width.max(1) / w.max(1)).min(img.width.saturating_sub(1));
+            let i = ((sy * img.width + sx) * 4) as usize;
+            pixels.extend_from_slice(img.pixels.get(i..i + 4).unwrap_or(&[128, 128, 255, 0]));
+        }
+    }
+    RgbaImage { width: w, height: h, pixels }
 }
 
 /// Instanced environment prop batch (pine trees, boulders, logs) parsed from `.scmap`,
 /// partitioned into an `8x8` world XZ grid with conservative world AABBs for frustum culling.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 #[allow(dead_code)]
 pub struct PropMeshBatch {
     pub label: String,
@@ -71,6 +176,22 @@ pub struct PropMeshBatch {
     pub instances: Vec<GpuUnitInstance>,
     pub bounds_min: [f32; 3],
     pub bounds_max: [f32; 3],
+    /// Phase 77: the blueprint's mesh id (shared by all chunks of one prop blueprint; empty =
+    /// the label), the LOD0 `LODCutoff` (`0` = never switched / hidden) and the coarser levels.
+    pub mesh_key: String,
+    pub lod0_cutoff: f32,
+    pub lods: std::sync::Arc<Vec<PropLodLevel>>,
+}
+
+/// Phase 77: one coarser LOD of a prop blueprint (`_lod1.scm`, `_lod2.scm` top-down impostor
+/// cards, ...); `cutoff` = this level's `LODCutoff` (`0` = never hidden).
+#[derive(Debug, Clone, Default)]
+pub struct PropLodLevel {
+    pub vertices: Vec<GpuVertex>,
+    pub indices: Vec<u32>,
+    pub albedo: Option<RgbaImage>,
+    pub alpha_cutout: bool,
+    pub cutoff: f32,
 }
 
 /// Terrain-draped decal geometry grouped by albedo texture path from `.scmap`.
@@ -83,31 +204,58 @@ pub struct DecalBatch {
     pub albedo: Option<RgbaImage>,
 }
 
-/// Packed `32x32` strategic icon texture atlas (`16` columns) with `:rest` and `:sel` UV rects.
+/// Phase 141: one atlas cell — uv rect and FA's native pixel size of the texture.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct IconRect {
+    pub uv: [f32; 4],
+    pub size: [f32; 2],
+}
+
+/// Where an atlas icon came from (for `farust icon-audit`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IconSource {
+    /// FA's own `_rest/_selected/_over/_selectedover.dds` from the install.
+    FaTexture,
+    /// Procedurally drawn in FA's symbol language (content factions, or no FA install).
+    Procedural,
+    /// Neither: name outside the symbol language and no texture (drawn as a generic symbol).
+    Generic,
+}
+
+/// Packed strategic icon atlas (`16` columns of `32x32` cells, each icon at its native size in
+/// the cell's top-left corner) with `:rest`, `:sel`, `:over` and `:selover` rects per icon.
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
 pub struct StrategicIconAtlas {
     pub image: RgbaImage,
-    pub uv_rects: BTreeMap<String, [f32; 4]>,
-    pub default_uv: [f32; 4],
+    pub rects: BTreeMap<String, IconRect>,
+    pub sources: BTreeMap<String, IconSource>,
+    pub default_rect: IconRect,
 }
 
 impl StrategicIconAtlas {
+    /// Rect of `name` in `state` (falls back to the rest state, then the default icon).
+    pub fn rect(&self, name: &str, state: crate::strategic_icons::IconState) -> IconRect {
+        let base = normalize_icon_base_name(name);
+        if let Some(&r) = self.rects.get(&format!("{base}:{}", state.key())) {
+            return r;
+        }
+        if let Some(&r) = self.rects.get(&format!("{base}:rest")) {
+            return r;
+        }
+        self.default_rect
+    }
+
+    /// Uv rect of `name` (rest or selected).
     #[allow(dead_code)]
     pub fn uv(&self, name: &str, selected: bool) -> [f32; 4] {
-        let base = normalize_icon_base_name(name);
-        let suffix = if selected { "sel" } else { "rest" };
-        let key = format!("{base}:{suffix}");
-        if let Some(&rect) = self.uv_rects.get(&key) {
-            return rect;
-        }
-        if selected {
-            let rest_key = format!("{base}:rest");
-            if let Some(&rect) = self.uv_rects.get(&rest_key) {
-                return rect;
-            }
-        }
-        self.default_uv
+        self.rect(name, crate::strategic_icons::IconState::of(selected, false)).uv
+    }
+
+    /// Uv rects of the count-label digits `0..=9`.
+    pub fn digit_uvs(&self) -> Option<[[f32; 4]; 10]> {
+        let v: Option<Vec<[f32; 4]>> = (0..10).map(|d| self.rects.get(&format!("digit:{d}")).map(|r| r.uv)).collect();
+        v.and_then(|v| v.try_into().ok())
     }
 }
 
@@ -122,46 +270,41 @@ pub struct FactionTheme {
     pub panel_bg: [f32; 4],
 }
 
-/// Returns the HUD color theme for `"uef"`, `"cybran"`, `"aeon"`, `"seraphim"`,
-/// falling back to a neutral steel theme for unrecognized faction keys.
+/// Returns the HUD color theme for `"uef"`, `"cybran"`, `"aeon"`, `"seraphim"` (Phase 122:
+/// the `Theme` of the built-in faction data), falling back to a neutral steel theme for
+/// unrecognized faction keys.
 #[allow(dead_code)]
 pub fn faction_theme(faction_key: &str) -> FactionTheme {
-    match faction_key.trim().to_ascii_lowercase().as_str() {
-        "uef" => FactionTheme {
-            name: "UEF",
-            primary: [0.18, 0.52, 0.94, 1.0],
-            border: [0.34, 0.66, 0.98, 0.95],
-            accent: [0.52, 0.88, 1.00, 1.0],
-            panel_bg: [0.05, 0.08, 0.14, 0.86],
+    match crate::faction::builtin_def(faction_key) {
+        Some(d) => faction_theme_of(d),
+        None => neutral_theme(),
+    }
+}
+
+/// Phase 122: the HUD theme of a faction definition (its base FA faction's theme, or the
+/// neutral one, when it declares none).
+#[allow(dead_code)]
+pub fn faction_theme_of(def: &'static crate::faction::FactionDef) -> FactionTheme {
+    match def.theme {
+        Some(t) => FactionTheme {
+            name: &def.name,
+            primary: t.primary,
+            border: t.border,
+            accent: t.accent,
+            panel_bg: t.panel_bg,
         },
-        "cybran" => FactionTheme {
-            name: "Cybran",
-            primary: [0.88, 0.20, 0.18, 1.0],
-            border: [0.95, 0.36, 0.28, 0.95],
-            accent: [1.00, 0.56, 0.24, 1.0],
-            panel_bg: [0.12, 0.05, 0.06, 0.86],
-        },
-        "aeon" => FactionTheme {
-            name: "Aeon",
-            primary: [0.18, 0.78, 0.44, 1.0],
-            border: [0.32, 0.90, 0.58, 0.95],
-            accent: [0.90, 0.86, 0.38, 1.0],
-            panel_bg: [0.05, 0.11, 0.08, 0.86],
-        },
-        "seraphim" => FactionTheme {
-            name: "Seraphim",
-            primary: [0.92, 0.74, 0.20, 1.0],
-            border: [0.98, 0.84, 0.36, 0.95],
-            accent: [0.45, 0.88, 0.96, 1.0],
-            panel_bg: [0.12, 0.09, 0.04, 0.86],
-        },
-        _ => FactionTheme {
-            name: "Neutral",
-            primary: [0.45, 0.56, 0.70, 1.0],
-            border: [0.58, 0.68, 0.82, 0.95],
-            accent: [0.82, 0.88, 0.96, 1.0],
-            panel_bg: [0.07, 0.09, 0.12, 0.86],
-        },
+        None if !def.base.is_empty() => FactionTheme { name: &def.name, ..faction_theme(&def.base) },
+        None => FactionTheme { name: &def.name, ..neutral_theme() },
+    }
+}
+
+fn neutral_theme() -> FactionTheme {
+    FactionTheme {
+        name: "Neutral",
+        primary: [0.45, 0.56, 0.70, 1.0],
+        border: [0.58, 0.68, 0.82, 0.95],
+        accent: [0.82, 0.88, 0.96, 1.0],
+        panel_bg: [0.07, 0.09, 0.12, 0.86],
     }
 }
 
@@ -191,7 +334,7 @@ pub fn load_unit_scene(game_dir: &Path, unit_id: &str, aspect: f32) -> Result<Lo
     load_unit_scene_posed(game_dir, unit_id, aspect, None, 0.0)
 }
 
-/// Per-weapon render metadata (Phase 17): aim/recoil bones and the projectile blueprint.
+/// Per-weapon render metadata (Phase 17 + Phase 61): aim/recoil/muzzle bones, weapon clips and projectile blueprint.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct WeaponDisplayInfo {
     pub label: String,
@@ -203,6 +346,8 @@ pub struct WeaponDisplayInfo {
     pub muzzle_bones: Vec<String>,
     /// `RackRecoilDistance` in raw mesh units along the rack bone's local Z (negative = backwards).
     pub recoil_distance: f32,
+    /// `RackRecoilReturnSpeed` (`0` when absent).
+    pub recoil_return_speed: f32,
     /// `TurretPitchRange` in degrees (`90` when absent).
     pub pitch_range_deg: f32,
     /// `TurretYawSpeed` / `TurretPitchSpeed` in degrees per second.
@@ -212,6 +357,13 @@ pub struct WeaponDisplayInfo {
     pub projectile_id: Option<String>,
     /// `DamageRadius > 0` (area weapons fire ballistic shells in the sim).
     pub splash: bool,
+    /// `WeaponUnpackAnimation` + rate (e.g. mobile artillery stabilizers, missile hatches).
+    pub unpack_anim: Option<String>,
+    pub unpack_rate: f32,
+    /// `AnimationFire` on the weapon entry (if specified by blueprint or mod).
+    pub fire_anim: Option<String>,
+    /// `AnimationReload` on the weapon entry (if specified).
+    pub reload_anim: Option<String>,
 }
 
 /// One `Display.AnimationDeath` entry: clip path and mid playback rate.
@@ -219,6 +371,43 @@ pub struct WeaponDisplayInfo {
 pub struct DeathAnimInfo {
     pub path: String,
     pub rate: f32,
+}
+
+/// Phase 77: one entry of a blueprint's `Display.Mesh.LODs` chain (unit or prop). Paths are
+/// archive-relative (lower-case not enforced); `None` = FA's naming convention applies.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct MeshLodSpec {
+    /// `MeshName` when it names an `.scm` file.
+    pub mesh: Option<String>,
+    /// `LODCutoff` (`0` when absent).
+    pub cutoff: f32,
+    pub albedo: Option<String>,
+    /// `NormalsName` (parsed for the coverage audit; the unit / prop shader has no normal maps).
+    pub normals: Option<String>,
+    pub specular: Option<String>,
+    pub shader: Option<String>,
+}
+
+/// Phase 77: parses `Display.Mesh.LODs` of a unit or prop blueprint. Relative texture / mesh
+/// names resolve against `bp_dir` (the blueprint's folder), absolute ones (`/units/...`) against
+/// the archive root.
+pub fn parse_mesh_lods(display: Option<&Value>, bp_dir: &str) -> Vec<MeshLodSpec> {
+    let Some(lods) = display.and_then(|d| d.get("Mesh")).and_then(|m| m.get("LODs")) else {
+        return Vec::new();
+    };
+    let path =
+        |l: &Value, key: &str| l.get_str(key).map(|n| resolve_bp_asset_path(bp_dir, n)).filter(|p| !p.is_empty());
+    lods.table_list()
+        .into_iter()
+        .map(|l| MeshLodSpec {
+            mesh: path(l, "MeshName").filter(|p| p.to_ascii_lowercase().ends_with(".scm")),
+            cutoff: l.get_f64("LODCutoff").filter(|v| v.is_finite() && *v > 0.0).unwrap_or(0.0) as f32,
+            albedo: path(l, "AlbedoName"),
+            normals: path(l, "NormalsName"),
+            specular: path(l, "SpecularName"),
+            shader: l.get_str("ShaderName").map(str::to_owned),
+        })
+        .collect()
 }
 
 /// Blueprint `Display` fields the in-game renderer needs for skeletal animation and LOD switching.
@@ -229,12 +418,53 @@ pub struct UnitDisplayInfo {
     pub walk_rate: f32,
     pub max_speed: f32,
     pub lod0_cutoff: f32,
+    /// Phase 77: the whole `Display.Mesh.LODs` chain (bare names are relative to the unit folder).
+    pub lods: Vec<MeshLodSpec>,
+    /// `Display.Mesh.IconFadeInZoom` (FA zoom units; `0` when absent).
+    pub icon_fade_in_zoom: f32,
     /// `Display.AnimationDeath[]` clips (played before the wreck appears).
     pub death_anims: Vec<DeathAnimInfo>,
-    /// Looping `Display.AnimationBuild` (factory arms while producing).
+    /// `Display.AnimationBuild` (factory build arms / engineer open).
     pub build_anim: Option<String>,
-    /// One-shot `Display.AnimationOpen` (held open while working, reversed when idle).
+    /// `Display.AnimationBuildRate` (`1.0` when absent).
+    pub build_rate: f32,
+    /// One-shot `Display.AnimationOpen` (held open while working/loading, reversed when idle).
     pub open_anim: Option<String>,
+    /// `Display.AnimationPermOpen` (Aeon transports, silos, mass fabs).
+    pub perm_open_anim: Option<String>,
+    /// `Display.AnimationUpgrade` (in-place structure upgrades).
+    pub upgrade_anim: Option<String>,
+    /// `Display.AnimationActivate` (continuous active economy/intel loop, e.g. Aeon mex pump).
+    pub activate_anim: Option<String>,
+    /// `Display.AnimationFinishBuildLand` (air factory launch platform / doors per produced unit).
+    pub finish_build_anim: Option<String>,
+    /// `Display.AnimationLand` (aircraft landing gear deployment).
+    pub land_anim: Option<String>,
+    /// `Display.AnimationTakeOff` (aircraft takeoff gear retraction).
+    pub takeoff_anim: Option<String>,
+    /// `Display.AnimationFire` (unit-level weapon firing clip).
+    pub fire_anim: Option<String>,
+    /// `Display.AnimationReload` (reload clip, e.g. mobile missile launcher).
+    pub reload_anim: Option<String>,
+    /// `Display.AnimationWater` (amphibious water-mode clip, e.g. engineer treads folding).
+    pub water_anim: Option<String>,
+    /// `Display.AnimationSurface` (submersible surfacing clip).
+    pub surface_anim: Option<String>,
+    /// `General.BuildBones.BuildEffectBones` (exact build beam origins).
+    pub build_effect_bones: Vec<String>,
+    /// `General.BuildBones.BuildAttachBone` (factory build pad bone).
+    pub build_attach_bone: Option<String>,
+    /// `Physics.MotionType` (`RULEUMT_Land`, `RULEUMT_Air`, `RULEUMT_Hover`, etc.).
+    pub motion_type: String,
+    /// `Display.MovementEffects.Land.Treads` present or `ScrollTreads = true`.
+    pub has_treads: bool,
+    /// `RULEUMT_Hover` or `Display.MovementEffects.Land.Hover` present.
+    pub has_hover_fx: bool,
+    /// Phase 139: `Physics.Elevation` (FA world units the mesh origin of a hover unit rides
+    /// above the surface; `0` when absent).
+    pub elevation: f32,
+    /// Phase 139: `Display.UniformScale` (FA's raw mesh to world scale, `1` when absent).
+    pub uniform_scale: f32,
     pub weapons: Vec<WeaponDisplayInfo>,
     /// `Defense.Shield.PersonalShield`.
     pub personal_shield: bool,
@@ -249,7 +479,7 @@ fn norm_asset_path(s: &str) -> Option<String> {
     (!p.is_empty()).then_some(p)
 }
 
-/// Extracts the weapon aim/recoil bones and projectile ids from `Weapon = { ... }`.
+/// Extracts the weapon aim/recoil/muzzle bones, animations and projectile ids from `Weapon = { ... }`.
 pub fn parse_weapon_display_info(bp: &Value) -> Vec<WeaponDisplayInfo> {
     let Some(list) = bp.get("Weapon") else {
         return Vec::new();
@@ -283,29 +513,33 @@ pub fn parse_weapon_display_info(bp: &Value) -> Vec<WeaponDisplayInfo> {
                 rack_bones,
                 muzzle_bones,
                 recoil_distance: f("RackRecoilDistance", 0.0),
+                recoil_return_speed: f("RackRecoilReturnSpeed", 0.0).abs(),
                 pitch_range_deg: f("TurretPitchRange", 90.0).abs(),
                 yaw_speed_deg: f("TurretYawSpeed", 90.0).abs(),
                 pitch_speed_deg: f("TurretPitchSpeed", 60.0).abs(),
                 projectile_id: s("ProjectileId").and_then(|p| norm_asset_path(&p)).map(|p| p.to_ascii_lowercase()),
                 splash: f("DamageRadius", 0.0) > 0.0,
+                unpack_anim: s("WeaponUnpackAnimation").and_then(|p| norm_asset_path(&p)),
+                unpack_rate: f("WeaponUnpackAnimationRate", 1.0).abs().clamp(0.1, 10.0),
+                fire_anim: s("AnimationFire").and_then(|p| norm_asset_path(&p)),
+                reload_anim: s("AnimationReload").and_then(|p| norm_asset_path(&p)),
             }
         })
         .collect()
 }
 
-/// Wires every weapon's yaw/pitch/rack bones (and `RackRecoilDistance`) into `rig`.
+/// Wires every weapon's yaw/pitch/rack/muzzle bones (and `RackRecoilDistance`) into `rig`.
 pub fn apply_weapon_bones(rig: &mut crate::sca::UnitRig, weapons: &[WeaponDisplayInfo], span_raw: f32) {
     let yaw: Vec<&str> = weapons.iter().filter_map(|w| w.yaw_bone.as_deref()).collect();
     let pitch: Vec<&str> = weapons.iter().filter_map(|w| w.pitch_bone.as_deref()).collect();
-    let recoil: Vec<(&str, f32)> = weapons
-        .iter()
-        .flat_map(|w| w.rack_bones.iter().map(move |b| (b.as_str(), w.recoil_distance)))
-        .collect();
-    rig.set_weapon_bones(&yaw, &pitch, &recoil, span_raw);
+    let recoil: Vec<(&str, f32)> =
+        weapons.iter().flat_map(|w| w.rack_bones.iter().map(move |b| (b.as_str(), w.recoil_distance))).collect();
+    let muzzles: Vec<&str> = weapons.iter().flat_map(|w| w.muzzle_bones.iter().map(String::as_str)).collect();
+    rig.set_weapon_bones_ex(&yaw, &pitch, &recoil, &muzzles, span_raw);
 }
 
-/// Extracts `Display.AnimationWalk/AnimationIdle/AnimationWalkRate`, `Physics.MaxSpeed` and
-/// the first `Display.Mesh.LODs[].LODCutoff` from a parsed unit blueprint.
+/// Extracts `Display.Animation*`, `General.BuildBones`, `Physics.MotionType`, `Physics.MaxSpeed`
+/// and the first `Display.Mesh.LODs[].LODCutoff` from a parsed unit blueprint.
 pub fn parse_unit_display_info(bp: &Value) -> UnitDisplayInfo {
     let display = bp.get("Display");
     let anim_str = |key: &str| display.and_then(|d| d.get_str(key)).and_then(norm_asset_path);
@@ -330,15 +564,36 @@ pub fn parse_unit_display_info(bp: &Value) -> UnitDisplayInfo {
         .and_then(|d| d.get("Shield"))
         .and_then(|s| s.get("PersonalShield"))
         .is_some_and(|v| matches!(v, Value::Bool(true)));
-    let walk_rate = display
-        .and_then(|d| d.get_f64("AnimationWalkRate"))
-        .filter(|v| v.is_finite() && *v > 0.0)
-        .unwrap_or(1.0) as f32;
-    let max_speed = bp
-        .get("Physics")
-        .and_then(|p| p.get_f64("MaxSpeed"))
-        .filter(|v| v.is_finite() && *v >= 0.0)
-        .unwrap_or(1.0) as f32;
+    let walk_rate =
+        display.and_then(|d| d.get_f64("AnimationWalkRate")).filter(|v| v.is_finite() && *v > 0.0).unwrap_or(1.0)
+            as f32;
+    let build_rate =
+        display.and_then(|d| d.get_f64("AnimationBuildRate")).filter(|v| v.is_finite() && *v > 0.0).unwrap_or(1.0)
+            as f32;
+    let physics = bp.get("Physics");
+    let max_speed =
+        physics.and_then(|p| p.get_f64("MaxSpeed")).filter(|v| v.is_finite() && *v >= 0.0).unwrap_or(1.0) as f32;
+    let motion_type = physics.and_then(|p| p.get_str("MotionType")).map(str::trim).unwrap_or("").to_string();
+    let move_land = display.and_then(|d| d.get("MovementEffects")).and_then(|m| m.get("Land"));
+    let has_treads = move_land.and_then(|l| l.get("Treads")).is_some();
+    let has_hover_fx = motion_type.eq_ignore_ascii_case("RULEUMT_Hover")
+        || move_land.and_then(|l| l.get("Hover")).is_some()
+        || move_land.and_then(|l| l.get("Effects")).is_some_and(|e| {
+            e.table_list().iter().any(|ef| {
+                ef.get_str("Type").is_some_and(|t| {
+                    let tl = t.to_ascii_lowercase();
+                    tl.contains("hover") || tl.contains("groundfx")
+                })
+            })
+        });
+    let build_bones = bp.get("General").and_then(|g| g.get("BuildBones"));
+    let build_effect_bones =
+        build_bones.and_then(|b| b.get("BuildEffectBones")).map(Value::string_list).unwrap_or_default();
+    let build_attach_bone = build_bones
+        .and_then(|b| b.get_str("BuildAttachBone"))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
     let lod0_cutoff = display
         .and_then(|d| d.get("Mesh"))
         .and_then(|m| m.get("LODs"))
@@ -346,7 +601,16 @@ pub fn parse_unit_display_info(bp: &Value) -> UnitDisplayInfo {
         .and_then(|l| l.get_f64("LODCutoff"))
         .filter(|v| v.is_finite() && *v > 0.0)
         .unwrap_or(150.0) as f32;
+    // Relative names stay bare here (the unit folder is joined by the loader).
+    let lods = parse_mesh_lods(display, "");
+    let icon_fade_in_zoom = display
+        .and_then(|d| d.get("Mesh"))
+        .and_then(|m| m.get_f64("IconFadeInZoom"))
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .unwrap_or(0.0) as f32;
     UnitDisplayInfo {
+        lods,
+        icon_fade_in_zoom,
         walk_anim: anim_str("AnimationWalk"),
         idle_anim: anim_str("AnimationIdle"),
         walk_rate,
@@ -354,7 +618,29 @@ pub fn parse_unit_display_info(bp: &Value) -> UnitDisplayInfo {
         lod0_cutoff,
         death_anims,
         build_anim: anim_str("AnimationBuild"),
+        build_rate,
         open_anim: anim_str("AnimationOpen"),
+        perm_open_anim: anim_str("AnimationPermOpen"),
+        upgrade_anim: anim_str("AnimationUpgrade"),
+        activate_anim: anim_str("AnimationActivate"),
+        finish_build_anim: anim_str("AnimationFinishBuildLand"),
+        land_anim: anim_str("AnimationLand"),
+        takeoff_anim: anim_str("AnimationTakeOff"),
+        fire_anim: anim_str("AnimationFire"),
+        reload_anim: anim_str("AnimationReload"),
+        water_anim: anim_str("AnimationWater"),
+        surface_anim: anim_str("AnimationSurface"),
+        build_effect_bones,
+        build_attach_bone,
+        motion_type,
+        has_treads,
+        has_hover_fx,
+        elevation: physics.and_then(|p| p.get_f64("Elevation")).filter(|v| v.is_finite() && *v >= 0.0).unwrap_or(0.0)
+            as f32,
+        uniform_scale: display
+            .and_then(|d| d.get_f64("UniformScale"))
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .unwrap_or(1.0) as f32,
         weapons: parse_weapon_display_info(bp),
         personal_shield,
         bank_factor: air_f("BankFactor").abs(),
@@ -376,11 +662,9 @@ pub fn parse_projectile_blueprint(text: &str) -> Result<Value, String> {
 }
 
 pub fn parse_projectile_display_info(bp: &Value) -> ProjectileDisplayInfo {
-    let uniform_scale = bp
-        .get("Display")
-        .and_then(|d| d.get_f64("UniformScale"))
-        .filter(|v| v.is_finite() && *v > 0.0)
-        .unwrap_or(1.0) as f32;
+    let uniform_scale =
+        bp.get("Display").and_then(|d| d.get_f64("UniformScale")).filter(|v| v.is_finite() && *v > 0.0).unwrap_or(1.0)
+            as f32;
     let missile = bp
         .get("Categories")
         .map(Value::string_list)
@@ -411,8 +695,8 @@ pub fn load_unit_scene_posed(
     let (actual_bp_path, bp_bytes) = match scd::read_scd_file_ci(&units_scd, &direct_bp) {
         Ok(found) => found,
         Err(_) => {
-            let entries = scd::list_scd(&units_scd)
-                .map_err(|e| format!("Failed to open {}: {e}", units_scd.display()))?;
+            let entries =
+                scd::list_scd(&units_scd).map_err(|e| format!("Failed to open {}: {e}", units_scd.display()))?;
             let suffix = format!("/{unit_id}_unit.bp");
             let root_name = format!("{unit_id}_unit.bp");
             let matched = entries
@@ -424,12 +708,7 @@ pub fn load_unit_scene_posed(
                     let norm = entry.name.replace('\\', "/");
                     ends_with_ci(&norm, &suffix) || norm.eq_ignore_ascii_case(&root_name)
                 })
-                .ok_or_else(|| {
-                    format!(
-                        "Unit blueprint '{unit_id}_unit.bp' not found in {}",
-                        units_scd.display()
-                    )
-                })?;
+                .ok_or_else(|| format!("Unit blueprint '{unit_id}_unit.bp' not found in {}", units_scd.display()))?;
             scd::read_scd_file_ci(&units_scd, &matched.name)
                 .map_err(|e| format!("Failed to read blueprint '{}': {e}", matched.name))?
         }
@@ -439,23 +718,11 @@ pub fn load_unit_scene_posed(
     let bp = blueprint::parse_blueprint(&bp_text)?;
 
     let display = bp.get("Display");
-    let raw_scale = display
-        .and_then(|d| d.get_f64("UniformScale"))
-        .unwrap_or(1.0) as f32;
-    let scale = if raw_scale.is_finite() && raw_scale > 0.0 {
-        raw_scale
-    } else {
-        1.0
-    };
+    let raw_scale = display.and_then(|d| d.get_f64("UniformScale")).unwrap_or(1.0) as f32;
+    let scale = if raw_scale.is_finite() && raw_scale > 0.0 { raw_scale } else { 1.0 };
 
-    let desc = bp
-        .get_str("Description")
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or("Unit");
-    let categories = bp
-        .get("Categories")
-        .map(Value::string_list)
-        .unwrap_or_default();
+    let desc = bp.get_str("Description").filter(|s| !s.trim().is_empty()).unwrap_or("Unit");
+    let categories = bp.get("Categories").map(Value::string_list).unwrap_or_default();
 
     let lod0 = display
         .and_then(|d| d.get("Mesh"))
@@ -478,22 +745,14 @@ pub fn load_unit_scene_posed(
         }
     }
     let default_scm = format!("{base}_lod0.scm");
-    if !scm_candidates
-        .iter()
-        .any(|c| c.eq_ignore_ascii_case(&default_scm))
-    {
+    if !scm_candidates.iter().any(|c| c.eq_ignore_ascii_case(&default_scm)) {
         scm_candidates.push(default_scm);
     }
 
     let mesh_archives = ["units.scd", "meshes.scd", "props.scd"];
-    let scm_bytes = find_asset_in_scds(&gamedata, &mesh_archives, &scm_candidates).ok_or_else(
-        || {
-            format!(
-                "Mesh not found for unit '{unit_id}' (tried {:?} in {:?})",
-                scm_candidates, mesh_archives
-            )
-        },
-    )?;
+    let scm_bytes = find_asset_in_scds(&gamedata, &mesh_archives, &scm_candidates).ok_or_else(|| {
+        format!("Mesh not found for unit '{unit_id}' (tried {:?} in {:?})", scm_candidates, mesh_archives)
+    })?;
     let mesh = ScmMesh::parse(&scm_bytes)?;
 
     let mut albedo_candidates = Vec::with_capacity(2);
@@ -504,21 +763,16 @@ pub fn load_unit_scene_posed(
         }
     }
     let default_albedo = format!("{base}_Albedo.dds");
-    if !albedo_candidates
-        .iter()
-        .any(|c| c.eq_ignore_ascii_case(&default_albedo))
-    {
+    if !albedo_candidates.iter().any(|c| c.eq_ignore_ascii_case(&default_albedo)) {
         albedo_candidates.push(default_albedo);
     }
 
     let tex_archives = ["units.scd", "textures.scd", "env.scd"];
-    let mut albedo = decode_first_dds(&gamedata, &tex_archives, &albedo_candidates).unwrap_or_else(
-        || RgbaImage {
-            width: 1,
-            height: 1,
-            pixels: vec![180, 185, 190, 64],
-        },
-    );
+    let mut albedo = decode_first_dds(&gamedata, &tex_archives, &albedo_candidates).unwrap_or_else(|| RgbaImage {
+        width: 1,
+        height: 1,
+        pixels: vec![180, 185, 190, 64],
+    });
 
     let mut spec_candidates = Vec::with_capacity(2);
     if let Some(name) = secondary_name {
@@ -528,10 +782,7 @@ pub fn load_unit_scene_posed(
         }
     }
     let default_spec = format!("{base}_SpecTeam.dds");
-    if !spec_candidates
-        .iter()
-        .any(|c| c.eq_ignore_ascii_case(&default_spec))
-    {
+    if !spec_candidates.iter().any(|c| c.eq_ignore_ascii_case(&default_spec)) {
         spec_candidates.push(default_spec);
     }
 
@@ -548,15 +799,14 @@ pub fn load_unit_scene_posed(
             .min(spec_img.pixels.len() / 4);
         for i in 0..pixel_count {
             let mask = (spec_img.pixels[i * 4 + 3] as f32 / 255.0) * 0.85;
-            for c in 0..3 {
+            for (c, &team) in team_rgb.iter().enumerate() {
                 let base_c = albedo.pixels[i * 4 + c] as f32;
-                let team_c = team_rgb[c] as f32;
+                let team_c = team as f32;
                 let blended = base_c + (team_c - base_c) * mask;
                 albedo.pixels[i * 4 + c] = blended.round().clamp(0.0, 255.0) as u8;
             }
             // FA SpecTeam.dds G channel = Phong specular intensity.
-            let spec_strength =
-                ((spec_img.pixels[i * 4 + 1] as u16 * 180 / 255) + 40).min(255) as u8;
+            let spec_strength = ((spec_img.pixels[i * 4 + 1] as u16 * 180 / 255) + 40).min(255) as u8;
             albedo.pixels[i * 4 + 3] = spec_strength;
         }
         spec_applied = true;
@@ -599,10 +849,8 @@ pub fn load_unit_scene_posed(
                 }
             }
             let mut rig = crate::sca::UnitRig::new(mesh.bones.clone(), [0.0; 3], scale);
-            let span_raw = mesh
-                .bounds
-                .map(|b| (b.max[0] - b.min[0]).abs().max((b.max[2] - b.min[2]).abs()))
-                .unwrap_or(1.0);
+            let span_raw =
+                mesh.bounds.map(|b| (b.max[0] - b.min[0]).abs().max((b.max[2] - b.min[2]).abs())).unwrap_or(1.0);
             apply_weapon_bones(&mut rig, &info.weapons, span_raw);
             let (clip, t, looping) = match clip_sel {
                 Some(c) => {
@@ -631,37 +879,19 @@ pub fn load_unit_scene_posed(
         .vertices
         .iter()
         .map(|v| {
-            let p = [
-                v.position[0] * scale,
-                v.position[1] * scale,
-                v.position[2] * scale,
-            ];
-            let (position, normal) = match pose
-                .as_ref()
-                .and_then(|pal| pal.get(usize::from(v.bone_indices[0])))
-            {
-                Some(m) => (
-                    crate::sca::skin_point(m, p),
-                    normalize_or_up(crate::sca::skin_dir(m, v.normal)),
-                ),
+            let p = [v.position[0] * scale, v.position[1] * scale, v.position[2] * scale];
+            let (position, normal) = match pose.as_ref().and_then(|pal| pal.get(usize::from(v.bone_indices[0]))) {
+                Some(m) => (crate::sca::skin_point(m, p), normalize_or_up(crate::sca::skin_dir(m, v.normal))),
                 None => (p, normalize_or_up(v.normal)),
             };
-            GpuVertex {
-                position,
-                normal,
-                uv: v.uv0,
-                color: [1.0, 1.0, 1.0, 1.0],
-            }
+            GpuVertex { position, normal, uv: v.uv0, color: [1.0, 1.0, 1.0, 1.0] }
         })
         .collect();
 
     let indices: Vec<u32> = mesh.indices.iter().map(|&idx| idx as u32).collect();
 
     let (bounds_min, bounds_max) = if let Some(b) = &mesh.bounds {
-        (
-            [b.min[0] * scale, b.min[1] * scale, b.min[2] * scale],
-            [b.max[0] * scale, b.max[1] * scale, b.max[2] * scale],
-        )
+        ([b.min[0] * scale, b.min[1] * scale, b.min[2] * scale], [b.max[0] * scale, b.max[1] * scale, b.max[2] * scale])
     } else if !vertices.is_empty() {
         let mut min = [f32::INFINITY; 3];
         let mut max = [f32::NEG_INFINITY; 3];
@@ -705,24 +935,12 @@ pub fn load_map_scene(game_dir: &Path, map_name: &str, aspect: f32) -> Result<Lo
         .as_deref()
         .and_then(|save_path| scenario::parse_save_markers_file(save_path, &meta.armies).ok());
 
-    let scmap_path = map_files
-        .scmap_path
-        .as_deref()
-        .ok_or_else(|| format!("Map '{}' has no .scmap file", map_files.id))?;
+    let scmap_path =
+        map_files.scmap_path.as_deref().ok_or_else(|| format!("Map '{}' has no .scmap file", map_files.id))?;
     let scmap = ScMap::parse_file(scmap_path)?;
 
-    let title = if meta.name.trim().is_empty() {
-        meta.id.clone()
-    } else {
-        format!("{} ({})", meta.name, meta.id)
-    };
-    Ok(build_map_scene_from_parts(
-        game_dir,
-        title,
-        &scmap,
-        markers.as_ref(),
-        aspect,
-    ))
+    let title = if meta.name.trim().is_empty() { meta.id.clone() } else { format!("{} ({})", meta.name, meta.id) };
+    Ok(build_map_scene_from_parts(game_dir, title, &scmap, markers.as_ref(), aspect))
 }
 
 /// Builds a [`LoadedScene`] from an already-parsed [`ScMap`] and optional [`scenario::SaveMarkers`].
@@ -739,27 +957,15 @@ pub fn build_map_scene_from_parts(
     let prop_batches = load_map_props(game_dir, scmap);
     let decal_batches = load_map_decals(game_dir, scmap);
 
-    let baked = if terrain_splat.is_some() {
-        None
-    } else {
-        bake_terrain_albedo(game_dir, scmap, 1024)
-    };
+    let baked = if terrain_splat.is_some() { None } else { bake_terrain_albedo(game_dir, scmap, 1024) };
     let textured = terrain_splat.is_some() || baked.is_some();
     let (vertices, indices, overlay_vertices, overlay_indices) =
         build_terrain_and_overlay_meshes_opts(scmap, markers, textured, water.is_none());
 
-    let albedo = baked.unwrap_or_else(|| RgbaImage {
-        width: 1,
-        height: 1,
-        pixels: vec![255, 255, 255, 255],
-    });
+    let albedo = baked.unwrap_or_else(|| RgbaImage { width: 1, height: 1, pixels: vec![255, 255, 255, 255] });
 
     let (_, _, avg_h) = scmap.height_stats();
-    let focus_y = if scmap.water.has_water {
-        scmap.water.elevation
-    } else {
-        avg_h
-    };
+    let focus_y = if scmap.water.has_water { scmap.water.elevation } else { avg_h };
     let initial_camera = OrbitCamera::for_map(scmap.map_width, scmap.map_height, focus_y, aspect);
     let fc = scmap.lighting.fog_color;
 
@@ -787,10 +993,7 @@ pub fn build_map_scene_from_parts(
 }
 
 #[allow(dead_code)]
-pub fn build_terrain_mesh(
-    scmap: &ScMap,
-    markers: Option<&scenario::SaveMarkers>,
-) -> (Vec<GpuVertex>, Vec<u32>) {
+pub fn build_terrain_mesh(scmap: &ScMap, markers: Option<&scenario::SaveMarkers>) -> (Vec<GpuVertex>, Vec<u32>) {
     let (mut verts, mut idx, ov_v, ov_i) = build_terrain_and_overlay_meshes(scmap, markers, false);
     let base = verts.len() as u32;
     verts.extend(ov_v);
@@ -822,30 +1025,17 @@ pub fn build_terrain_and_overlay_meshes_opts(
         return (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     }
 
-    let max_dim = hm_w.max(hm_h);
-    let step = (max_dim / 512).max(1);
+    let step = terrain_mesh_step(scmap);
     let cells_x = hm_w.div_ceil(step);
     let cells_z = hm_h.div_ceil(step);
     let nx = cells_x + 1;
     let nz = cells_z + 1;
 
-    let scale_x = if scmap.map_width > 0.0 {
-        scmap.map_width / hm_w as f32
-    } else {
-        1.0
-    };
-    let scale_z = if scmap.map_height > 0.0 {
-        scmap.map_height / hm_h as f32
-    } else {
-        1.0
-    };
+    let scale_x = if scmap.map_width > 0.0 { scmap.map_width / hm_w as f32 } else { 1.0 };
+    let scale_z = if scmap.map_height > 0.0 { scmap.map_height / hm_h as f32 } else { 1.0 };
 
     let (min_h, max_h, _) = scmap.height_stats();
-    let land_base = if scmap.water.has_water {
-        scmap.water.elevation
-    } else {
-        min_h
-    };
+    let land_base = if scmap.water.has_water { scmap.water.elevation } else { min_h };
     let deep_floor = if scmap.water.has_water {
         if scmap.water.elevation_abyss < scmap.water.elevation {
             scmap.water.elevation_abyss.min(min_h)
@@ -900,12 +1090,7 @@ pub fn build_terrain_and_overlay_meshes_opts(
                 )
             };
 
-            vertices.push(GpuVertex {
-                position: [wx, y, wz],
-                normal,
-                uv: [u_coord, v_coord],
-                color,
-            });
+            vertices.push(GpuVertex { position: [wx, y, wz], normal, uv: [u_coord, v_coord], color });
         }
     }
 
@@ -920,67 +1105,25 @@ pub fn build_terrain_and_overlay_meshes_opts(
     }
 
     if include_water_quad && scmap.water.has_water {
-        let w = if scmap.map_width > 0.0 {
-            scmap.map_width
-        } else {
-            hm_w as f32
-        };
-        let h = if scmap.map_height > 0.0 {
-            scmap.map_height
-        } else {
-            hm_h as f32
-        };
+        let w = if scmap.map_width > 0.0 { scmap.map_width } else { hm_w as f32 };
+        let h = if scmap.map_height > 0.0 { scmap.map_height } else { hm_h as f32 };
         let wy = scmap.water.elevation;
         let water_color = [0.09, 0.28, 0.46, 0.80];
         let base_idx = ov_vertices.len() as u32;
 
         ov_vertices.extend_from_slice(&[
-            GpuVertex {
-                position: [0.0, wy, 0.0],
-                normal: [0.0, 1.0, 0.0],
-                uv: [0.0, 0.0],
-                color: water_color,
-            },
-            GpuVertex {
-                position: [w, wy, 0.0],
-                normal: [0.0, 1.0, 0.0],
-                uv: [1.0, 0.0],
-                color: water_color,
-            },
-            GpuVertex {
-                position: [0.0, wy, h],
-                normal: [0.0, 1.0, 0.0],
-                uv: [0.0, 1.0],
-                color: water_color,
-            },
-            GpuVertex {
-                position: [w, wy, h],
-                normal: [0.0, 1.0, 0.0],
-                uv: [1.0, 1.0],
-                color: water_color,
-            },
+            GpuVertex { position: [0.0, wy, 0.0], normal: [0.0, 1.0, 0.0], uv: [0.0, 0.0], color: water_color },
+            GpuVertex { position: [w, wy, 0.0], normal: [0.0, 1.0, 0.0], uv: [1.0, 0.0], color: water_color },
+            GpuVertex { position: [0.0, wy, h], normal: [0.0, 1.0, 0.0], uv: [0.0, 1.0], color: water_color },
+            GpuVertex { position: [w, wy, h], normal: [0.0, 1.0, 0.0], uv: [1.0, 1.0], color: water_color },
         ]);
-        ov_indices.extend_from_slice(&[
-            base_idx,
-            base_idx + 2,
-            base_idx + 1,
-            base_idx + 1,
-            base_idx + 2,
-            base_idx + 3,
-        ]);
+        ov_indices.extend_from_slice(&[base_idx, base_idx + 2, base_idx + 1, base_idx + 1, base_idx + 2, base_idx + 3]);
     }
 
     if let Some(sm) = markers {
-        let map_span = scmap
-            .map_width
-            .max(scmap.map_height)
-            .max(hm_w.max(hm_h) as f32);
+        let map_span = scmap.map_width.max(scmap.map_height).max(hm_w.max(hm_h) as f32);
         let radius = (map_span * 0.008).clamp(2.0, 14.0);
-        let min_marker_y = if scmap.water.has_water {
-            scmap.water.elevation
-        } else {
-            0.0
-        };
+        let min_marker_y = if scmap.water.has_water { scmap.water.elevation } else { 0.0 };
 
         let spawn_color = [0.98, 0.80, 0.16, 0.55];
         for spot in &sm.start_spots {
@@ -1056,9 +1199,7 @@ fn sample_rgba_bilinear(img: &RgbaImage, u: f32, v: f32) -> [f32; 4] {
 pub fn bake_terrain_albedo(game_dir: &Path, scmap: &ScMap, out_size: u32) -> Option<RgbaImage> {
     let tt = scmap.terrain_textures.as_ref()?;
     let tm0 = decode_dds_rgba8(&tt.texturemap0_dds).ok()?;
-    let tm1 = (!tt.texturemap1_dds.is_empty())
-        .then(|| decode_dds_rgba8(&tt.texturemap1_dds).ok())
-        .flatten();
+    let tm1 = (!tt.texturemap1_dds.is_empty()).then(|| decode_dds_rgba8(&tt.texturemap1_dds).ok()).flatten();
 
     let gamedata = scd::gamedata_dir(game_dir);
     let raw_layers: Vec<Option<Vec<u8>>> = tt
@@ -1075,23 +1216,18 @@ pub fn bake_terrain_albedo(game_dir: &Path, scmap: &ScMap, out_size: u32) -> Opt
         .collect();
 
     let threads = jobs::default_thread_count();
-    let layers: Vec<Option<RgbaImage>> = jobs::par_map_ordered(&raw_layers, threads, |_, opt| {
-        opt.as_deref().and_then(|b| decode_dds_rgba8(b).ok())
-    });
+    let layers: Vec<Option<RgbaImage>> =
+        jobs::par_map_ordered(&raw_layers, threads, |_, opt| opt.as_deref().and_then(|b| decode_dds_rgba8(b).ok()));
 
-    if layers.first().and_then(|o| o.as_ref()).is_none() {
-        return None;
-    }
+    layers.first()?.as_ref()?;
 
     let size = out_size.max(64);
     let map_span = scmap.map_width.max(scmap.map_height).max(256.0);
+    // Phase 146: one tile spans `scale` world units, as in `effects/terrain.fx`
+    // (`position * TerrainScale * Tile` with the `.scmap` scale as the tile size).
     let tile_repeat = |idx: usize| -> f32 {
         let raw = tt.strata_albedo.get(idx).map(|s| s.scale).unwrap_or(4.0);
-        if raw.is_finite() && raw > 0.05 {
-            (map_span / (raw.max(1.5) * 3.0)).clamp(16.0, 96.0)
-        } else {
-            32.0
-        }
+        if raw.is_finite() && raw > 0.05 { (map_span / raw).clamp(1.0, 512.0) } else { 32.0 }
     };
     let repeats: Vec<f32> = (0..10).map(tile_repeat).collect();
     let row_indices: Vec<u32> = (0..size).collect();
@@ -1112,15 +1248,12 @@ pub fn bake_terrain_albedo(game_dir: &Path, scmap: &ScMap, out_size: u32) -> Opt
                 let s = sample_rgba_bilinear(base, u * repeats_ref[0], v * repeats_ref[0]);
                 rgb = [s[0], s[1], s[2]];
             }
+            // Phase 146: FA weights are `saturate(mask * 2 - 1)` (`effects/terrain.fx`).
             for ch in 0..4 {
                 if let Some(ref layer) = layers_ref[1 + ch] {
-                    let w = b0[ch];
+                    let w = crate::terrain_audit::fa_mask(b0[ch]);
                     if w > 0.002 {
-                        let s = sample_rgba_bilinear(
-                            layer,
-                            u * repeats_ref[1 + ch],
-                            v * repeats_ref[1 + ch],
-                        );
+                        let s = sample_rgba_bilinear(layer, u * repeats_ref[1 + ch], v * repeats_ref[1 + ch]);
                         for k in 0..3 {
                             rgb[k] = rgb[k] + (s[k] - rgb[k]) * w;
                         }
@@ -1129,13 +1262,9 @@ pub fn bake_terrain_albedo(game_dir: &Path, scmap: &ScMap, out_size: u32) -> Opt
             }
             for ch in 0..4 {
                 if let Some(ref layer) = layers_ref[5 + ch] {
-                    let w = b1[ch];
+                    let w = crate::terrain_audit::fa_mask(b1[ch]);
                     if w > 0.002 {
-                        let s = sample_rgba_bilinear(
-                            layer,
-                            u * repeats_ref[5 + ch],
-                            v * repeats_ref[5 + ch],
-                        );
+                        let s = sample_rgba_bilinear(layer, u * repeats_ref[5 + ch], v * repeats_ref[5 + ch]);
                         for k in 0..3 {
                             rgb[k] = rgb[k] + (s[k] - rgb[k]) * w;
                         }
@@ -1143,9 +1272,10 @@ pub fn bake_terrain_albedo(game_dir: &Path, scmap: &ScMap, out_size: u32) -> Opt
                 }
             }
             if let Some(ref mac) = layers_ref[9] {
-                let s = sample_rgba_bilinear(mac, u * 1.5, v * 1.5);
+                // FA's upper layer: `lerp(albedo.rgb, upper.rgb, upper.a)` at its own scale.
+                let s = sample_rgba_bilinear(mac, u * repeats_ref[9], v * repeats_ref[9]);
                 for k in 0..3 {
-                    rgb[k] = (rgb[k] * (0.78 + 0.44 * s[k])).clamp(0.0, 1.0);
+                    rgb[k] = rgb[k] + (s[k] - rgb[k]) * s[3];
                 }
             }
 
@@ -1161,11 +1291,7 @@ pub fn bake_terrain_albedo(game_dir: &Path, scmap: &ScMap, out_size: u32) -> Opt
     for row in rows {
         pixels.extend_from_slice(&row);
     }
-    Some(RgbaImage {
-        width: size,
-        height: size,
-        pixels,
-    })
+    Some(RgbaImage { width: size, height: size, pixels })
 }
 
 /// Loads `{unit_id}_Albedo.dds` + `{unit_id}_SpecTeam.dds` from `units.scd` and packs
@@ -1173,17 +1299,84 @@ pub fn bake_terrain_albedo(game_dir: &Path, scmap: &ScMap, out_size: u32) -> Opt
 #[allow(dead_code)]
 pub fn load_unit_albedo_and_team_mask(game_dir: &Path, unit_id: &str) -> Option<RgbaImage> {
     let gamedata = scd::gamedata_dir(game_dir);
-    let albedo_paths = [
-        format!("units/{unit_id}/{unit_id}_Albedo.dds"),
-        format!("units/{unit_id}/{unit_id}_albedo.dds"),
-    ];
+    let albedo_paths =
+        [format!("units/{unit_id}/{unit_id}_Albedo.dds"), format!("units/{unit_id}/{unit_id}_albedo.dds")];
     let albedo = decode_first_dds(&gamedata, &["units.scd", "textures.scd"], &albedo_paths)?;
-    let spec_paths = [
-        format!("units/{unit_id}/{unit_id}_SpecTeam.dds"),
-        format!("units/{unit_id}/{unit_id}_specteam.dds"),
-    ];
+    let spec_paths =
+        [format!("units/{unit_id}/{unit_id}_SpecTeam.dds"), format!("units/{unit_id}/{unit_id}_specteam.dds")];
     let spec = decode_first_dds(&gamedata, &["units.scd"], &spec_paths);
     Some(pack_albedo_team_mask(albedo, spec.as_ref()))
+}
+
+/// Phase 140: FA unit shader family of an art id. FA's own units name their `ShaderName` by
+/// faction (`Unit` UEF, `Insect` Cybran, `Aeon`, `Seraphim`), which follows the id's second
+/// letter (`uel0201`, `url0107`, `ual0201`, `xsl0201`); other art uses `Unit`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShaderFamily {
+    Unit,
+    Insect,
+    Aeon,
+    Seraphim,
+}
+
+pub fn shader_family(art_id: &str) -> ShaderFamily {
+    let b = art_id.as_bytes();
+    let fa_like = b.len() == 7
+        && matches!(b[0].to_ascii_lowercase(), b'u' | b'x' | b'd')
+        && b[3..].iter().all(u8::is_ascii_digit);
+    match (fa_like, b.get(1).map(u8::to_ascii_lowercase)) {
+        (true, Some(b'r')) => ShaderFamily::Insect,
+        (true, Some(b'a')) => ShaderFamily::Aeon,
+        (true, Some(b's')) => ShaderFamily::Seraphim,
+        _ => ShaderFamily::Unit,
+    }
+}
+
+/// Phase 140: FA's Seraphim shader (`UnitFalloffPS`, effects/mesh.fx) adds two terms on top of
+/// the lit albedo that farust's unit shader has no textures for: the falloff ramp
+/// (`falloff_seraphim_lookup.dds`, white where the surface faces the camera) weighted by the
+/// albedo alpha, and the `<seraphim>` environment cube (linear mean ≈ 0.1) weighted by
+/// `SpecTeam.r`. Both are baked into the albedo (linear light) so Seraphim units are not drawn
+/// as black silhouettes.
+pub const SERAPHIM_FALLOFF: f32 = 0.85;
+pub const SERAPHIM_ENV: f32 = 0.10;
+
+/// [`pack_albedo_team_mask`] for a unit's art, with the Seraphim terms baked in first.
+pub fn pack_unit_albedo(mut albedo: RgbaImage, spec: Option<&RgbaImage>, art_id: &str) -> RgbaImage {
+    if shader_family(art_id) == ShaderFamily::Seraphim {
+        bake_seraphim_falloff(&mut albedo, spec);
+    }
+    pack_albedo_team_mask(albedo, spec)
+}
+
+fn bake_seraphim_falloff(albedo: &mut RgbaImage, spec: Option<&RgbaImage>) {
+    let to_lin = |c: u8| {
+        let c = f32::from(c) / 255.0;
+        if c <= 0.040_45 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    };
+    let to_srgb8 = |c: f32| {
+        let c = c.clamp(0.0, 1.0);
+        let s = if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };
+        (s * 255.0).round() as u8
+    };
+    let n = (albedo.width as usize * albedo.height as usize).min(albedo.pixels.len() / 4);
+    for i in 0..n {
+        let refl = spec
+            .filter(|sp| sp.width > 0 && sp.height > 0)
+            .map(|sp| {
+                let x = i % albedo.width as usize;
+                let y = i / albedo.width as usize;
+                let sx = (x * sp.width as usize / albedo.width as usize).min(sp.width as usize - 1);
+                let sy = (y * sp.height as usize / albedo.height as usize).min(sp.height as usize - 1);
+                f32::from(sp.pixels[(sy * sp.width as usize + sx) * 4]) / 255.0
+            })
+            .unwrap_or(0.0);
+        let ramp = f32::from(albedo.pixels[i * 4 + 3]) / 255.0;
+        let add = SERAPHIM_FALLOFF * ramp + SERAPHIM_ENV * refl;
+        for k in 0..3 {
+            albedo.pixels[i * 4 + k] = to_srgb8(to_lin(albedo.pixels[i * 4 + k]) + add);
+        }
+    }
 }
 
 /// Packs `(albedo.rgb, spec_team.a)` into one RGBA8 image (nearest-resampled team mask).
@@ -1212,11 +1405,7 @@ pub fn pack_albedo_team_mask(mut albedo: RgbaImage, spec: Option<&RgbaImage>) ->
 fn normalize_tangent_normal_image(mut img: RgbaImage) -> RgbaImage {
     let px_count = img.pixels.len() / 4;
     if px_count == 0 {
-        return RgbaImage {
-            width: 4,
-            height: 4,
-            pixels: [128u8, 128, 255, 255].repeat(16),
-        };
+        return RgbaImage { width: 4, height: 4, pixels: [128u8, 128, 255, 255].repeat(16) };
     }
     let sample_step = (px_count / 64).max(1);
     let mut sum_b: u64 = 0;
@@ -1228,7 +1417,7 @@ fn normalize_tangent_normal_image(mut img: RgbaImage) -> RgbaImage {
     let avg_b = sum_b / samples.max(1);
     if avg_b < 80 {
         // FA DXT5/DXT3 normal map convention stores tangent X in Alpha and Y in Green.
-        for px in img.pixels.chunks_exact_mut(4) {
+        for px in img.pixels.as_chunks_mut::<4>().0 {
             let nx = (f32::from(px[3]) / 255.0) * 2.0 - 1.0;
             let ny = (f32::from(px[1]) / 255.0) * 2.0 - 1.0;
             let nz = (1.0 - nx * nx - ny * ny).max(0.0).sqrt();
@@ -1238,7 +1427,7 @@ fn normalize_tangent_normal_image(mut img: RgbaImage) -> RgbaImage {
             px[3] = 255;
         }
     } else {
-        for px in img.pixels.chunks_exact_mut(4) {
+        for px in img.pixels.as_chunks_mut::<4>().0 {
             px[3] = 255;
         }
     }
@@ -1253,11 +1442,7 @@ pub fn load_terrain_splat_data(game_dir: &Path, scmap: &ScMap) -> Option<Terrain
     let tm1 = (!tt.texturemap1_dds.is_empty())
         .then(|| decode_dds_rgba8(&tt.texturemap1_dds).ok())
         .flatten()
-        .unwrap_or_else(|| RgbaImage {
-            width: 1,
-            height: 1,
-            pixels: vec![0, 0, 0, 0],
-        });
+        .unwrap_or_else(|| RgbaImage { width: 1, height: 1, pixels: vec![0, 0, 0, 0] });
 
     let gamedata = scd::gamedata_dir(game_dir);
     let mut raw_paths = Vec::with_capacity(19);
@@ -1290,20 +1475,10 @@ pub fn load_terrain_splat_data(game_dir: &Path, scmap: &ScMap) -> Option<Terrain
         }
     });
 
-    if decoded[0].is_none() {
-        return None;
-    }
+    decoded[0].as_ref()?;
 
-    let neutral_albedo = RgbaImage {
-        width: 512,
-        height: 512,
-        pixels: [128u8, 128, 128, 255].repeat(512 * 512),
-    };
-    let neutral_normal = RgbaImage {
-        width: 256,
-        height: 256,
-        pixels: [128u8, 128, 255, 255].repeat(256 * 256),
-    };
+    let neutral_albedo = RgbaImage { width: 512, height: 512, pixels: [128u8, 128, 128, 255].repeat(512 * 512) };
+    let neutral_normal = RgbaImage { width: 256, height: 256, pixels: [128u8, 128, 255, 255].repeat(256 * 256) };
 
     let mut strata_albedo = Vec::with_capacity(10);
     let mut albedo_scales = [0.0_f32; 10];
@@ -1333,16 +1508,8 @@ pub fn load_terrain_splat_data(game_dir: &Path, scmap: &ScMap) -> Option<Terrain
         }
     }
 
-    let mw = if scmap.map_width > 0.0 {
-        scmap.map_width
-    } else {
-        scmap.heightmap_width.max(1) as f32
-    };
-    let mh = if scmap.map_height > 0.0 {
-        scmap.map_height
-    } else {
-        scmap.heightmap_height.max(1) as f32
-    };
+    let mw = if scmap.map_width > 0.0 { scmap.map_width } else { scmap.heightmap_width.max(1) as f32 };
+    let mh = if scmap.map_height > 0.0 { scmap.map_height } else { scmap.heightmap_height.max(1) as f32 };
 
     Some(TerrainSplatData {
         tm0,
@@ -1354,12 +1521,9 @@ pub fn load_terrain_splat_data(game_dir: &Path, scmap: &ScMap) -> Option<Terrain
         normal_scales,
         normal_active,
         lighting: scmap.lighting.clone(),
+        technique: crate::terrain_audit::technique_for(&scmap.terrain_shader),
         map_size: [mw, mh],
-        water_elevation: if scmap.water.has_water {
-            scmap.water.elevation
-        } else {
-            -1000.0
-        },
+        water_elevation: if scmap.water.has_water { scmap.water.elevation } else { -1000.0 },
         water_deep: scmap.water.elevation_deep,
         water_abyss: scmap.water.elevation_abyss,
     })
@@ -1370,16 +1534,8 @@ pub fn load_water_gpu_data(game_dir: &Path, scmap: &ScMap) -> Option<WaterGpuDat
     if !scmap.water.has_water || scmap.heightmap_width == 0 || scmap.heightmap_height == 0 {
         return None;
     }
-    let mw = if scmap.map_width > 0.0 {
-        scmap.map_width
-    } else {
-        scmap.heightmap_width as f32
-    };
-    let mh = if scmap.map_height > 0.0 {
-        scmap.map_height
-    } else {
-        scmap.heightmap_height as f32
-    };
+    let mw = if scmap.map_width > 0.0 { scmap.map_width } else { scmap.heightmap_width as f32 };
+    let mh = if scmap.map_height > 0.0 { scmap.map_height } else { scmap.heightmap_height as f32 };
     let grid_n = 128u32;
     let nx = grid_n + 1;
     let elev = scmap.water.elevation;
@@ -1389,15 +1545,11 @@ pub fn load_water_gpu_data(game_dir: &Path, scmap: &ScMap) -> Option<WaterGpuDat
     for iz in 0..nx {
         let v = iz as f32 / grid_n as f32;
         let wz = v * mh;
-        let hz = (v * scmap.heightmap_height as f32)
-            .round()
-            .clamp(0.0, scmap.heightmap_height as f32) as u32;
+        let hz = (v * scmap.heightmap_height as f32).round().clamp(0.0, scmap.heightmap_height as f32) as u32;
         for ix in 0..nx {
             let u = ix as f32 / grid_n as f32;
             let wx = u * mw;
-            let hx = (u * scmap.heightmap_width as f32)
-                .round()
-                .clamp(0.0, scmap.heightmap_width as f32) as u32;
+            let hx = (u * scmap.heightmap_width as f32).round().clamp(0.0, scmap.heightmap_width as f32) as u32;
             let h = scmap.height_at(hx, hz).unwrap_or(elev);
             let depth = (elev - h).max(0.0);
             depths.push(elev - h);
@@ -1416,14 +1568,8 @@ pub fn load_water_gpu_data(game_dir: &Path, scmap: &ScMap) -> Option<WaterGpuDat
             let c10 = c00 + 1;
             let c01 = c00 + nx as usize;
             let c11 = c01 + 1;
-            if depths[c00] > -2.0
-                || depths[c10] > -2.0
-                || depths[c01] > -2.0
-                || depths[c11] > -2.0
-            {
-                indices.extend_from_slice(&[
-                    c00 as u32, c01 as u32, c10 as u32, c10 as u32, c01 as u32, c11 as u32,
-                ]);
+            if depths[c00] > -2.0 || depths[c10] > -2.0 || depths[c01] > -2.0 || depths[c11] > -2.0 {
+                indices.extend_from_slice(&[c00 as u32, c01 as u32, c10 as u32, c10 as u32, c01 as u32, c11 as u32]);
             }
         }
     }
@@ -1436,11 +1582,7 @@ pub fn load_water_gpu_data(game_dir: &Path, scmap: &ScMap) -> Option<WaterGpuDat
         .unwrap_or_else(|| vec!["textures/engine/waves.dds".to_string()]);
     let waves_normal = decode_first_dds(&gamedata, &["textures.scd", "env.scd"], &wave_candidates)
         .map(normalize_tangent_normal_image)
-        .unwrap_or_else(|| RgbaImage {
-            width: 4,
-            height: 4,
-            pixels: [128u8, 128, 255, 255].repeat(16),
-        });
+        .unwrap_or_else(|| RgbaImage { width: 4, height: 4, pixels: [128u8, 128, 255, 255].repeat(16) });
 
     let ramp_candidates: Vec<String> = wp
         .map(|w| {
@@ -1450,13 +1592,11 @@ pub fn load_water_gpu_data(game_dir: &Path, scmap: &ScMap) -> Option<WaterGpuDat
             ]
         })
         .unwrap_or_else(|| vec!["textures/engine/waterramp_eg.dds".to_string()]);
-    let water_ramp = decode_first_dds(&gamedata, &["textures.scd", "env.scd"], &ramp_candidates)
-        .unwrap_or_else(|| RgbaImage {
+    let water_ramp =
+        decode_first_dds(&gamedata, &["textures.scd", "env.scd"], &ramp_candidates).unwrap_or_else(|| RgbaImage {
             width: 4,
             height: 1,
-            pixels: vec![
-                62, 132, 148, 255, 36, 98, 128, 255, 18, 62, 98, 255, 10, 36, 68, 255,
-            ],
+            pixels: vec![62, 132, 148, 255, 36, 98, 128, 255, 18, 62, 98, 255, 10, 36, 68, 255],
         });
 
     Some(WaterGpuData {
@@ -1467,6 +1607,7 @@ pub fn load_water_gpu_data(game_dir: &Path, scmap: &ScMap) -> Option<WaterGpuDat
         fresnel_bias: wp.map(|w| w.fresnel_bias).unwrap_or(0.06),
         fresnel_power: wp.map(|w| w.fresnel_power).unwrap_or(1.8),
         surface_color: wp.map(|w| w.surface_color).unwrap_or([0.06, 0.09, 0.12]),
+        ext: load_water_ext(&gamedata, scmap),
     })
 }
 
@@ -1496,11 +1637,7 @@ fn resolve_rel_vfs_path(base_dir: &str, raw: &str) -> String {
     let mut parts: Vec<String> = if norm.starts_with('/') {
         Vec::new()
     } else {
-        base_dir
-            .split('/')
-            .filter(|s| !s.is_empty())
-            .map(ToOwned::to_owned)
-            .collect()
+        base_dir.split('/').filter(|s| !s.is_empty()).map(ToOwned::to_owned).collect()
     };
     for seg in norm.trim_start_matches('/').split('/') {
         match seg {
@@ -1515,22 +1652,51 @@ fn resolve_rel_vfs_path(base_dir: &str, raw: &str) -> String {
 }
 
 #[allow(dead_code)]
+/// Heightmap samples between two vertices of the drawn terrain mesh (1 up to 512 samples per
+/// edge, 2 on 20 km maps, 4 on 40 km, 8 on 81 km).
+pub(crate) fn terrain_mesh_step(scmap: &ScMap) -> u32 {
+    (scmap.heightmap_width.max(scmap.heightmap_height) / 512).max(1)
+}
+
+/// Phase 139: height of the drawn terrain mesh ([`build_terrain_and_overlay_meshes_opts`]: its
+/// grid step and its `c10`-`c01` triangle diagonal) at world `(wx, wz)`, no water. Units, wrecks
+/// and props are placed on this surface so they touch the terrain the player sees; the bilinear
+/// heightmap ([`sample_scmap_height`]) differs by up to several units where the mesh is coarser.
+pub(crate) fn sample_terrain_mesh_height(scmap: &ScMap, wx: f32, wz: f32) -> f32 {
+    let (hw, hh) = (scmap.heightmap_width, scmap.heightmap_height);
+    if hw == 0 || hh == 0 {
+        return 0.0;
+    }
+    let step = terrain_mesh_step(scmap);
+    let sx = if scmap.map_width > 0.0 { scmap.map_width / hw as f32 } else { 1.0 };
+    let sz = if scmap.map_height > 0.0 { scmap.map_height / hh as f32 } else { 1.0 };
+    let gx = (wx / sx).clamp(0.0, hw as f32);
+    let gz = (wz / sz).clamp(0.0, hh as f32);
+    let cx = ((gx / step as f32).floor() as u32).min(hw.div_ceil(step) - 1);
+    let cz = ((gz / step as f32).floor() as u32).min(hh.div_ceil(step) - 1);
+    let (x0, z0) = ((cx * step).min(hw), (cz * step).min(hh));
+    let (x1, z1) = (((cx + 1) * step).min(hw), ((cz + 1) * step).min(hh));
+    let h = |x: u32, z: u32| scmap.height_at(x, z).unwrap_or(0.0);
+    let fx = if x1 > x0 { ((gx - x0 as f32) / (x1 - x0) as f32).clamp(0.0, 1.0) } else { 0.0 };
+    let fz = if z1 > z0 { ((gz - z0 as f32) / (z1 - z0) as f32).clamp(0.0, 1.0) } else { 0.0 };
+    // Cell triangles (c00, c01, c10) and (c10, c01, c11).
+    if fx + fz <= 1.0 {
+        let h00 = h(x0, z0);
+        h00 + (h(x1, z0) - h00) * fx + (h(x0, z1) - h00) * fz
+    } else {
+        let h11 = h(x1, z1);
+        h11 + (h(x0, z1) - h11) * (1.0 - fx) + (h(x1, z0) - h11) * (1.0 - fz)
+    }
+}
+
 pub(crate) fn sample_scmap_height(scmap: &ScMap, wx: f32, wz: f32) -> f32 {
     let hm_w = scmap.heightmap_width;
     let hm_h = scmap.heightmap_height;
     if hm_w == 0 || hm_h == 0 {
         return 0.0;
     }
-    let mw = if scmap.map_width > 0.0 {
-        scmap.map_width
-    } else {
-        hm_w as f32
-    };
-    let mh = if scmap.map_height > 0.0 {
-        scmap.map_height
-    } else {
-        hm_h as f32
-    };
+    let mw = if scmap.map_width > 0.0 { scmap.map_width } else { hm_w as f32 };
+    let mh = if scmap.map_height > 0.0 { scmap.map_height } else { hm_h as f32 };
     let gx = ((wx / mw) * hm_w as f32).clamp(0.0, hm_w as f32);
     let gz = ((wz / mh) * hm_h as f32).clamp(0.0, hm_h as f32);
     let x0 = (gx.floor() as u32).min(hm_w);
@@ -1557,16 +1723,8 @@ pub(crate) fn sample_scmap_normal(scmap: &ScMap, wx: f32, wz: f32) -> [f32; 3] {
     if hm_w == 0 || hm_h == 0 {
         return [0.0, 1.0, 0.0];
     }
-    let mw = if scmap.map_width > 0.0 {
-        scmap.map_width
-    } else {
-        hm_w as f32
-    };
-    let mh = if scmap.map_height > 0.0 {
-        scmap.map_height
-    } else {
-        hm_h as f32
-    };
+    let mw = if scmap.map_width > 0.0 { scmap.map_width } else { hm_w as f32 };
+    let mh = if scmap.map_height > 0.0 { scmap.map_height } else { hm_h as f32 };
     let eps_x = (mw / hm_w as f32).clamp(0.25, 2.0);
     let eps_z = (mh / hm_h as f32).clamp(0.25, 2.0);
 
@@ -1611,17 +1769,12 @@ pub fn load_map_decals(game_dir: &Path, scmap: &ScMap) -> Vec<DecalBatch> {
         if tex_norm.is_empty() {
             continue;
         }
-        let is_albedo = d.decal_type == 1
-            || ends_with_ci(&tex_norm, "_albedo.dds")
-            || !ends_with_ci(&tex_norm, "_normals.dds");
+        let is_albedo =
+            d.decal_type == 1 || ends_with_ci(&tex_norm, "_albedo.dds") || !ends_with_ci(&tex_norm, "_normals.dds");
         if !is_albedo {
             continue;
         }
-        grouped
-            .entry(tex_norm.to_ascii_lowercase())
-            .or_insert_with(|| (tex_norm, Vec::new()))
-            .1
-            .push(d);
+        grouped.entry(tex_norm.to_ascii_lowercase()).or_insert_with(|| (tex_norm, Vec::new())).1.push(d);
     }
 
     let mut groups: Vec<(String, Vec<&ScMapDecal>)> = grouped.into_values().collect();
@@ -1631,20 +1784,12 @@ pub fn load_map_decals(game_dir: &Path, scmap: &ScMap) -> Vec<DecalBatch> {
     let gamedata = scd::gamedata_dir(game_dir);
     let threads = jobs::default_thread_count();
     let built = jobs::par_map_ordered(&groups, threads, |_, (tex_path, decals)| -> Option<DecalBatch> {
-        let albedo = decode_first_dds(
-            &gamedata,
-            &["env.scd", "textures.scd"],
-            std::slice::from_ref(tex_path),
-        );
+        let albedo = decode_first_dds(&gamedata, &["env.scd", "textures.scd"], std::slice::from_ref(tex_path));
         let mut vertices = Vec::with_capacity(decals.len() * 9);
         let mut indices = Vec::with_capacity(decals.len() * 24);
 
         for d in decals {
-            let yaw = if d.rotation[1].is_finite() {
-                d.rotation[1]
-            } else {
-                0.0
-            };
+            let yaw = if d.rotation[1].is_finite() { d.rotation[1] } else { 0.0 };
             let (sy, cy) = yaw.sin_cos();
             let cx = d.position[0];
             let cz = d.position[2];
@@ -1686,12 +1831,7 @@ pub fn load_map_decals(game_dir: &Path, scmap: &ScMap) -> Vec<DecalBatch> {
         if vertices.is_empty() || indices.is_empty() {
             return None;
         }
-        Some(DecalBatch {
-            label: tex_path.clone(),
-            vertices,
-            indices,
-            albedo,
-        })
+        Some(DecalBatch { label: tex_path.clone(), vertices, indices, albedo })
     });
 
     built.into_iter().flatten().collect()
@@ -1704,11 +1844,7 @@ struct PropChunk<'a> {
     bounds_max: [f32; 3],
 }
 
-fn partition_prop_chunks<'a>(
-    refs: &[&'a ScMapProp],
-    map_width: f32,
-    map_height: f32,
-) -> Vec<PropChunk<'a>> {
+fn partition_prop_chunks<'a>(refs: &[&'a ScMapProp], map_width: f32, map_height: f32) -> Vec<PropChunk<'a>> {
     let mw = map_width.max(1.0);
     let mh = map_height.max(1.0);
     let mut buckets: [Vec<&'a ScMapProp>; 64] = std::array::from_fn(|_| Vec::new());
@@ -1762,23 +1898,11 @@ pub fn load_map_props(game_dir: &Path, scmap: &ScMap) -> Vec<PropMeshBatch> {
         if clean.is_empty() {
             continue;
         }
-        grouped
-            .entry(clean.to_ascii_lowercase())
-            .or_insert_with(|| (clean, Vec::new()))
-            .1
-            .push(p);
+        grouped.entry(clean.to_ascii_lowercase()).or_insert_with(|| (clean, Vec::new())).1.push(p);
     }
 
-    let mw = if scmap.map_width > 0.0 {
-        scmap.map_width
-    } else {
-        scmap.heightmap_width.max(1) as f32
-    };
-    let mh = if scmap.map_height > 0.0 {
-        scmap.map_height
-    } else {
-        scmap.heightmap_height.max(1) as f32
-    };
+    let mw = if scmap.map_width > 0.0 { scmap.map_width } else { scmap.heightmap_width.max(1) as f32 };
+    let mh = if scmap.map_height > 0.0 { scmap.map_height } else { scmap.heightmap_height.max(1) as f32 };
 
     let entries: Vec<(String, Vec<&ScMapProp>)> = grouped.into_values().collect();
     let gamedata = scd::gamedata_dir(game_dir);
@@ -1795,19 +1919,18 @@ pub fn load_map_props(game_dir: &Path, scmap: &ScMap) -> Vec<PropMeshBatch> {
         };
 
         let display = root.get("Display");
-        let uniform_scale = display
-            .and_then(|d| d.get_f64("UniformScale"))
-            .unwrap_or(1.0) as f32;
+        let uniform_scale = display.and_then(|d| d.get_f64("UniformScale")).unwrap_or(1.0) as f32;
         let lod0 = display
             .and_then(|d| d.get("Mesh"))
             .and_then(|m| m.get("LODs"))
             .and_then(|l| l.table_list().into_iter().next());
+        let lod0_tbl_cutoff =
+            lod0.and_then(|l| l.get_f64("LODCutoff")).filter(|v| v.is_finite() && *v > 0.0).unwrap_or(0.0) as f32;
 
         let bp_norm = actual_bp.replace('\\', "/");
         let bp_dir = bp_norm.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
-        let base_stem = strip_suffix_ci(&bp_norm, "_prop.bp")
-            .or_else(|| strip_suffix_ci(&bp_norm, ".bp"))
-            .unwrap_or(&bp_norm);
+        let base_stem =
+            strip_suffix_ci(&bp_norm, "_prop.bp").or_else(|| strip_suffix_ci(&bp_norm, ".bp")).unwrap_or(&bp_norm);
 
         let mut mesh_cands = Vec::new();
         if let Some(mname) = lod0.and_then(|l| l.get_str("MeshName")) {
@@ -1817,9 +1940,16 @@ pub fn load_map_props(game_dir: &Path, scmap: &ScMap) -> Vec<PropMeshBatch> {
             }
         }
         mesh_cands.push(format!("{base_stem}_lod0.scm"));
+        let lod1_fallback = mesh_cands.len();
         mesh_cands.push(format!("{base_stem}_lod1.scm"));
 
-        let Some(scm_bytes) = find_asset_in_scds(&gamedata, &["env.scd"], &mesh_cands) else {
+        // Which candidate LOD0 came from: the `_lod1.scm` fallback leaves no coarser levels.
+        let mut lod0_is_lod1 = false;
+        let Some(scm_bytes) = mesh_cands.iter().enumerate().find_map(|(i, c)| {
+            let b = find_asset_in_scds(&gamedata, &["env.scd"], std::slice::from_ref(c))?;
+            lod0_is_lod1 = i == lod1_fallback;
+            Some(b)
+        }) else {
             return Vec::new();
         };
         let Ok(mesh) = ScmMesh::parse(&scm_bytes) else {
@@ -1840,18 +1970,14 @@ pub fn load_map_props(game_dir: &Path, scmap: &ScMap) -> Vec<PropMeshBatch> {
         let albedo = decode_first_dds(&gamedata, &["env.scd", "textures.scd"], &alb_cands);
 
         let shader_name = lod0.and_then(|l| l.get_str("ShaderName")).unwrap_or("");
-        let alpha_cutout = shader_name.to_ascii_lowercase().contains("alpha")
-            || bp_norm.to_ascii_lowercase().contains("tree");
+        let alpha_cutout =
+            shader_name.to_ascii_lowercase().contains("alpha") || bp_norm.to_ascii_lowercase().contains("tree");
 
         let vertices: Vec<GpuVertex> = mesh
             .vertices
             .iter()
             .map(|v| GpuVertex {
-                position: [
-                    v.position[0] * uniform_scale,
-                    v.position[1] * uniform_scale,
-                    v.position[2] * uniform_scale,
-                ],
+                position: [v.position[0] * uniform_scale, v.position[1] * uniform_scale, v.position[2] * uniform_scale],
                 normal: normalize_or_up(v.normal),
                 uv: v.uv0,
                 color: [1.0, 1.0, 1.0, 0.2],
@@ -1862,6 +1988,52 @@ pub fn load_map_props(game_dir: &Path, scmap: &ScMap) -> Vec<PropMeshBatch> {
         let use_tex = if albedo.is_some() { 1.0 } else { 0.0 };
         let cut = if alpha_cutout { 1.0 } else { 0.0 };
 
+        // Phase 77: the blueprint's coarser LODs (FA trees: a lighter LOD1 and a top-down
+        // impostor card at LOD2/3), each with its own albedo when it names one.
+        let specs = parse_mesh_lods(display, bp_dir);
+        let mut lods = Vec::new();
+        if !lod0_is_lod1 {
+            for (level, spec) in specs.iter().enumerate().skip(1).take(crate::gpu_cull::MAX_LODS - 1) {
+                let mut cands = Vec::new();
+                cands.extend(spec.mesh.clone());
+                cands.push(format!("{base_stem}_lod{level}.scm"));
+                let Some(m) = find_asset_in_scds(&gamedata, &["env.scd"], &cands)
+                    .and_then(|b| ScmMesh::parse(&b).ok())
+                    .filter(|m| !m.vertices.is_empty() && !m.indices.is_empty())
+                else {
+                    break;
+                };
+                let mut acands = Vec::new();
+                acands.extend(spec.albedo.clone());
+                acands.push(format!("{base_stem}_lod{level}_albedo.dds"));
+                let lod_albedo =
+                    decode_first_dds(&gamedata, &["env.scd", "textures.scd"], &acands).or_else(|| albedo.clone());
+                let lod_cut = spec.shader.as_deref().is_some_and(|n| n.to_ascii_lowercase().contains("alpha"))
+                    || bp_norm.to_ascii_lowercase().contains("tree");
+                lods.push(PropLodLevel {
+                    vertices: m
+                        .vertices
+                        .iter()
+                        .map(|v| GpuVertex {
+                            position: [
+                                v.position[0] * uniform_scale,
+                                v.position[1] * uniform_scale,
+                                v.position[2] * uniform_scale,
+                            ],
+                            normal: normalize_or_up(v.normal),
+                            uv: v.uv0,
+                            color: [1.0, 1.0, 1.0, 0.2],
+                        })
+                        .collect(),
+                    indices: m.indices.iter().map(|&i| u32::from(i)).collect(),
+                    albedo: lod_albedo,
+                    alpha_cutout: lod_cut,
+                    cutoff: spec.cutoff,
+                });
+            }
+        }
+        let lods = std::sync::Arc::new(lods);
+
         partition_prop_chunks(refs, mw, mh)
             .into_iter()
             .map(|chunk| {
@@ -1869,8 +2041,12 @@ pub fn load_map_props(game_dir: &Path, scmap: &ScMap) -> Vec<PropMeshBatch> {
                     .refs
                     .iter()
                     .map(|p| {
+                        // Phase 139: a prop never hangs above the drawn terrain (props were
+                        // authored on FA's full-resolution terrain; the mesh can be coarser).
+                        let ground = sample_terrain_mesh_height(scmap, p.position[0], p.position[2]);
+                        let pos = [p.position[0], p.position[1].min(ground), p.position[2]];
                         GpuUnitInstance::from_basis(
-                            p.position,
+                            pos,
                             p.rot_x,
                             p.rot_y,
                             p.rot_z,
@@ -1889,6 +2065,9 @@ pub fn load_map_props(game_dir: &Path, scmap: &ScMap) -> Vec<PropMeshBatch> {
                     instances,
                     bounds_min: chunk.bounds_min,
                     bounds_max: chunk.bounds_max,
+                    mesh_key: bp_norm.clone(),
+                    lod0_cutoff: lod0_tbl_cutoff,
+                    lods: std::sync::Arc::clone(&lods),
                 }
             })
             .collect()
@@ -1929,109 +2108,34 @@ fn normalize_icon_base_name(raw: &str) -> String {
     let leaf = s.rsplit('/').next().unwrap_or(&s);
     let no_ext = strip_suffix_ci(leaf, ".dds").unwrap_or(leaf);
     let base = strip_suffix_ci(no_ext, "_rest")
+        .or_else(|| strip_suffix_ci(no_ext, "_selectedover"))
         .or_else(|| strip_suffix_ci(no_ext, "_selected"))
         .or_else(|| strip_suffix_ci(no_ext, "_over"))
         .unwrap_or(no_ext);
     base.to_ascii_lowercase()
 }
 
-#[allow(dead_code)]
-fn strategic_icon_sdf(name: &str, dx: f32, dy: f32) -> f32 {
-    let adx = dx.abs();
-    let ady = dy.abs();
-    if name.contains("commander") {
-        (adx + ady - 12.0).min(adx.max(ady) - 7.5)
-    } else if name.contains("experimental") {
-        (adx + ady - 13.0).min(adx.max(ady) - 9.0)
-    } else if name.contains("factory") {
-        adx.max(ady) - 10.5
-    } else if name.contains("fighter") || name.contains("bomber") || name.contains("gunship") {
-        let half_w = ((dy + 10.5) / 20.0) * 11.0;
-        (-dy - 10.5).max(dy - 9.5).max(adx - half_w)
-    } else if name.contains("ship") || name.contains("naval") {
-        let half_w = ((10.5 - dy) / 18.0) * 11.5;
-        (-dy - 7.5).max(dy - 9.5).max(adx - half_w)
-    } else if name.contains("engineer") {
-        (adx - 3.5).max(ady - 10.5).min((ady - 3.5).max(adx - 10.5))
-    } else if name.contains("artillery") || name.contains("missile") {
-        (adx * 1.45 + ady) - 11.5
-    } else if name.contains("structure")
-        || name.contains("shield")
-        || name.contains("intel")
-        || name.contains("mass")
-        || name.contains("energy")
-        || name.contains("antiair")
-    {
-        adx.max(ady).max((adx + ady) * 0.72) - 9.5
-    } else {
-        (adx + ady) - 10.5
+/// Phase 141: the procedural symbol for `name` (FA name, `farust_` name, or a generic land
+/// symbol for names outside the language) and whether the name parsed.
+fn procedural_strategic_icon(name: &str, state: crate::strategic_icons::IconState) -> (RgbaImage, bool) {
+    use crate::strategic_icons::{Glyph, IconSpec, Shape, parse_name, render};
+    match parse_name(name) {
+        Some(spec) => (render(spec, state), true),
+        None => (render(IconSpec { shape: Shape::Land, glyph: Glyph::Generic, tier: 0 }, state), false),
     }
 }
 
+/// Loads FA strategic icon DDS textures (`_rest`, `_selected`, `_over`, `_selectedover`) from
+/// `textures.scd` at their native pixel size (FA draws them 1:1) and packs them into a
+/// `16`-column atlas of `32x32` cells. `farust_*` names (content factions) and every name
+/// without an FA texture (no install) are drawn procedurally in FA's symbol language
+/// ([`crate::strategic_icons::render`]); nothing from FA is ever written to disk.
 #[allow(dead_code)]
-fn render_fallback_strategic_icon(name: &str, selected: bool) -> RgbaImage {
-    const CELL: usize = 32;
-    let mut pixels = vec![0u8; CELL * CELL * 4];
-    for y in 0..CELL {
-        let dy = y as f32 - 15.5;
-        for x in 0..CELL {
-            let dx = x as f32 - 15.5;
-            let adx = dx.abs();
-            let ady = dy.abs();
-            let sd = strategic_icon_sdf(name, dx, dy);
-            let mut inner_cut = false;
-            if sd <= -2.5 && name.contains("commander") {
-                inner_cut = adx <= 1.2 && ady <= 4.2 || ady <= 1.2 && adx <= 4.2;
-            } else if sd <= -2.5 && name.contains("factory") {
-                inner_cut = adx <= 5.0 && ady <= 1.5;
-            } else if sd <= -2.5 && name.contains("shield") {
-                inner_cut = adx + ady <= 4.0;
-            }
-
-            let rgba: [u8; 4] = if inner_cut {
-                if selected {
-                    [255, 224, 96, 255]
-                } else {
-                    [36, 44, 56, 255]
-                }
-            } else if sd <= -1.5 {
-                if selected {
-                    [255, 255, 255, 255]
-                } else {
-                    [232, 238, 245, 255]
-                }
-            } else if sd <= 0.5 {
-                if selected {
-                    [255, 224, 96, 255]
-                } else {
-                    [16, 20, 26, 255]
-                }
-            } else if selected && adx.max(ady) >= 12.0 && adx.max(ady) <= 14.5 && adx >= 8.0 && ady >= 8.0 {
-                [255, 232, 110, 255]
-            } else {
-                [0, 0, 0, 0]
-            };
-
-            let off = (y * CELL + x) * 4;
-            pixels[off..off + 4].copy_from_slice(&rgba);
-        }
-    }
-    RgbaImage {
-        width: CELL as u32,
-        height: CELL as u32,
-        pixels,
-    }
-}
-
-/// Loads FA strategic icon DDS textures (`_rest.dds` & `_selected.dds`) from `textures.scd`
-/// and packs them into a `16`-column `32x32` RGBA atlas with procedural fallback icons.
-#[allow(dead_code)]
-pub fn load_strategic_icon_atlas(
-    game_dir: Option<&Path>,
-    icon_names: &[String],
-) -> StrategicIconAtlas {
+pub fn load_strategic_icon_atlas(game_dir: Option<&Path>, icon_names: &[String]) -> StrategicIconAtlas {
+    use crate::strategic_icons::{IconState, PROCEDURAL_PREFIX};
     const CELL: u32 = 32;
     const COLS: u32 = 16;
+    const DIR: &str = "textures/ui/common/game/strategicicons/";
 
     let mut unique = BTreeSet::new();
     for &core in CORE_STRATEGIC_ICONS {
@@ -2050,8 +2154,7 @@ pub fn load_strategic_icon_atlas(
             scd::read_scd_matching(&textures_scd, |entry_name| {
                 let norm = entry_name.replace('\\', "/").to_ascii_lowercase();
                 let trimmed = norm.trim_start_matches('/');
-                trimmed.starts_with("textures/ui/common/game/strategicicons/")
-                    && trimmed.ends_with(".dds")
+                trimmed.starts_with(DIR) && trimmed.ends_with(".dds")
             })
             .ok()
         })
@@ -2063,68 +2166,80 @@ pub fn load_strategic_icon_atlas(
         })
         .unwrap_or_default();
 
-    let mut slots_meta = Vec::with_capacity(unique.len() * 2);
-    for name in unique {
-        let rest_path = format!("textures/ui/common/game/strategicicons/{name}_rest.dds");
-        let sel_path = format!("textures/ui/common/game/strategicicons/{name}_selected.dds");
-        slots_meta.push((name.clone(), false, format!("{name}:rest"), rest_path));
-        slots_meta.push((name.clone(), true, format!("{name}:sel"), sel_path));
+    let mut slots_meta: Vec<(String, IconState, String)> = Vec::with_capacity(unique.len() * 4);
+    for name in &unique {
+        for st in IconState::ALL {
+            slots_meta.push((name.clone(), st, format!("{name}:{}", st.key())));
+        }
     }
 
     let threads = jobs::default_thread_count();
-    let tiles: Vec<RgbaImage> = jobs::par_map_ordered(&slots_meta, threads, |_, (name, selected, _, rel_path)| {
-        if let Some(bytes) = dds_map.get(rel_path)
-            && let Ok(img) = decode_dds_rgba8(bytes)
-        {
-            return resize_rgba_bilinear(&img, CELL, CELL);
+    let decoded: Vec<(RgbaImage, IconSource)> = jobs::par_map_ordered(&slots_meta, threads, |_, (name, st, _)| {
+        if !name.starts_with(PROCEDURAL_PREFIX) {
+            let path = format!("{DIR}{name}_{}.dds", st.fa_suffix());
+            if let Some(bytes) = dds_map.get(&path)
+                && let Ok(img) = decode_dds_rgba8(bytes)
+                && img.width > 0
+                && img.height > 0
+            {
+                let img =
+                    if img.width > CELL || img.height > CELL { resize_rgba_bilinear(&img, CELL, CELL) } else { img };
+                return (img, IconSource::FaTexture);
+            }
         }
-        render_fallback_strategic_icon(name, *selected)
+        let (img, parsed) = procedural_strategic_icon(name, *st);
+        (img, if parsed { IconSource::Procedural } else { IconSource::Generic })
     });
+    let mut sources = BTreeMap::new();
+    let mut tiles: Vec<RgbaImage> = Vec::with_capacity(decoded.len() + 10);
+    for ((name, st, _), (img, src)) in slots_meta.iter().zip(decoded) {
+        if *st == IconState::Rest {
+            sources.insert(name.clone(), src);
+        }
+        tiles.push(img);
+    }
+    // Phase 77: digit glyphs for the count labels of de-cluttered icon stacks (`digit:0`..`digit:9`).
+    for d in 0..10u8 {
+        slots_meta.push((String::new(), IconState::Rest, format!("digit:{d}")));
+        tiles.push(crate::mesh_lod::digit_tile(d, CELL));
+    }
 
     let total_slots = slots_meta.len().max(1) as u32;
     let rows = total_slots.div_ceil(COLS);
     let atlas_w = COLS * CELL;
     let atlas_h = rows * CELL;
     let mut pixels = vec![0u8; (atlas_w as usize) * (atlas_h as usize) * 4];
-    let mut uv_rects = BTreeMap::new();
+    let mut rects = BTreeMap::new();
 
-    let pad_u = 0.5 / atlas_w as f32;
-    let pad_v = 0.5 / atlas_h as f32;
-
-    for (idx, ((_, _, key, _), tile)) in slots_meta.into_iter().zip(tiles.into_iter()).enumerate() {
+    for (idx, ((_, _, key), tile)) in slots_meta.into_iter().zip(tiles).enumerate() {
         let idx_u32 = idx as u32;
         let col = idx_u32 % COLS;
         let row = idx_u32 / COLS;
+        let (tw, th) = (tile.width.min(CELL), tile.height.min(CELL));
         let dst_x = (col * CELL) as usize;
         let dst_y = (row * CELL) as usize;
-        let row_bytes = CELL as usize * 4;
-        for y in 0..CELL as usize {
-            let src_off = y * row_bytes;
+        for y in 0..th as usize {
+            let src_off = y * tile.width as usize * 4;
             let dst_off = ((dst_y + y) * atlas_w as usize + dst_x) * 4;
-            pixels[dst_off..dst_off + row_bytes].copy_from_slice(&tile.pixels[src_off..src_off + row_bytes]);
+            pixels[dst_off..dst_off + tw as usize * 4]
+                .copy_from_slice(&tile.pixels[src_off..src_off + tw as usize * 4]);
         }
-        let u0 = (col * CELL) as f32 / atlas_w as f32 + pad_u;
-        let v0 = (row * CELL) as f32 / atlas_h as f32 + pad_v;
-        let u1 = ((col + 1) * CELL) as f32 / atlas_w as f32 - pad_u;
-        let v1 = ((row + 1) * CELL) as f32 / atlas_h as f32 - pad_v;
-        uv_rects.insert(key, [u0, v0, u1, v1]);
+        // Exact texel rect: icons are drawn pixel-aligned at whole-pixel scales with nearest
+        // sampling, so every screen pixel samples a texel centre inside the rect.
+        let u0 = (col * CELL) as f32 / atlas_w as f32;
+        let v0 = (row * CELL) as f32 / atlas_h as f32;
+        let u1 = (col * CELL + tw) as f32 / atlas_w as f32;
+        let v1 = (row * CELL + th) as f32 / atlas_h as f32;
+        rects.insert(key, IconRect { uv: [u0, v0, u1, v1], size: [tw as f32, th as f32] });
     }
 
-    let default_uv = uv_rects
+    let default_rect = rects
         .get("icon_land1_directfire:rest")
-        .or_else(|| uv_rects.values().next())
+        .or_else(|| rects.values().next())
         .copied()
-        .unwrap_or([0.0, 0.0, 1.0, 1.0]);
+        .unwrap_or(IconRect { uv: [0.0, 0.0, 1.0, 1.0], size: [16.0, 16.0] });
 
-    StrategicIconAtlas {
-        image: RgbaImage {
-            width: atlas_w,
-            height: atlas_h,
-            pixels,
-        },
-        uv_rects,
-        default_uv,
-    }
+    StrategicIconAtlas { image: RgbaImage { width: atlas_w, height: atlas_h, pixels }, rects, sources, default_rect }
 }
 
 /// Loads FA `64x64` HUD unit icons from `textures.scd` into a horizontal `(64*N)x64` atlas.
@@ -2159,11 +2274,7 @@ pub fn load_hud_icon_atlas(game_dir: &Path, unit_ids: &[&str]) -> Option<RgbaIma
     if !found_any {
         return None;
     }
-    Some(RgbaImage {
-        width: total_w as u32,
-        height: cell as u32,
-        pixels,
-    })
+    Some(RgbaImage { width: total_w as u32, height: cell as u32, pixels })
 }
 
 fn terrain_vertex_color(
@@ -2217,43 +2328,20 @@ fn append_pyramid(
         let b1 = corners[(side + 1) % 4];
         let e1 = [b0[0] - apex[0], b0[1] - apex[1], b0[2] - apex[2]];
         let e2 = [b1[0] - apex[0], b1[1] - apex[1], b1[2] - apex[2]];
-        let cross = [
-            e1[1] * e2[2] - e1[2] * e2[1],
-            e1[2] * e2[0] - e1[0] * e2[2],
-            e1[0] * e2[1] - e1[1] * e2[0],
-        ];
+        let cross = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
         let normal = normalize_or_up(cross);
         let idx = vertices.len() as u32;
         vertices.extend_from_slice(&[
-            GpuVertex {
-                position: apex,
-                normal,
-                uv: [0.5, 0.0],
-                color,
-            },
-            GpuVertex {
-                position: b0,
-                normal,
-                uv: [0.0, 1.0],
-                color,
-            },
-            GpuVertex {
-                position: b1,
-                normal,
-                uv: [1.0, 1.0],
-                color,
-            },
+            GpuVertex { position: apex, normal, uv: [0.5, 0.0], color },
+            GpuVertex { position: b0, normal, uv: [0.0, 1.0], color },
+            GpuVertex { position: b1, normal, uv: [1.0, 1.0], color },
         ]);
         indices.extend_from_slice(&[idx, idx + 1, idx + 2]);
     }
 }
 
 fn lerp3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
-    [
-        a[0] + (b[0] - a[0]) * t,
-        a[1] + (b[1] - a[1]) * t,
-        a[2] + (b[2] - a[2]) * t,
-    ]
+    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
 }
 
 fn normalize_or_up(v: [f32; 3]) -> [f32; 3] {
@@ -2308,14 +2396,8 @@ fn resolve_unit_clip(
     let units_scd = gamedata.join("units.scd");
     let wanted = sel.trim().to_ascii_lowercase();
     let path = match wanted.as_str() {
-        "walk" => info
-            .walk_anim
-            .clone()
-            .ok_or_else(|| format!("{unit_id} has no Display.AnimationWalk"))?,
-        "idle" => info
-            .idle_anim
-            .clone()
-            .ok_or_else(|| format!("{unit_id} has no Display.AnimationIdle"))?,
+        "walk" => info.walk_anim.clone().ok_or_else(|| format!("{unit_id} has no Display.AnimationWalk"))?,
+        "idle" => info.idle_anim.clone().ok_or_else(|| format!("{unit_id} has no Display.AnimationIdle"))?,
         "death" => info
             .death_anims
             .first()
@@ -2324,11 +2406,40 @@ fn resolve_unit_clip(
         "open" => info
             .open_anim
             .clone()
+            .or_else(|| info.perm_open_anim.clone())
             .ok_or_else(|| format!("{unit_id} has no Display.AnimationOpen"))?,
-        "build" => info
-            .build_anim
+        "build" => info.build_anim.clone().ok_or_else(|| format!("{unit_id} has no Display.AnimationBuild"))?,
+        "fire" => info
+            .fire_anim
             .clone()
-            .ok_or_else(|| format!("{unit_id} has no Display.AnimationBuild"))?,
+            .or_else(|| info.weapons.iter().find_map(|w| w.fire_anim.clone()))
+            .ok_or_else(|| format!("{unit_id} has no AnimationFire"))?,
+        "unpack" => info
+            .weapons
+            .iter()
+            .find_map(|w| w.unpack_anim.clone())
+            .ok_or_else(|| format!("{unit_id} has no WeaponUnpackAnimation"))?,
+        "reload" => info
+            .reload_anim
+            .clone()
+            .or_else(|| info.weapons.iter().find_map(|w| w.reload_anim.clone()))
+            .ok_or_else(|| format!("{unit_id} has no AnimationReload"))?,
+        "upgrade" => info.upgrade_anim.clone().ok_or_else(|| format!("{unit_id} has no Display.AnimationUpgrade"))?,
+        "activate" => {
+            info.activate_anim.clone().ok_or_else(|| format!("{unit_id} has no Display.AnimationActivate"))?
+        }
+        "finish" | "door" | "platform" => info
+            .finish_build_anim
+            .clone()
+            .or_else(|| info.open_anim.clone())
+            .ok_or_else(|| format!("{unit_id} has no factory door/platform clip"))?,
+        "land" => info.land_anim.clone().ok_or_else(|| format!("{unit_id} has no Display.AnimationLand"))?,
+        "takeoff" => info
+            .takeoff_anim
+            .clone()
+            .or_else(|| info.land_anim.clone())
+            .ok_or_else(|| format!("{unit_id} has no Display.AnimationTakeOff"))?,
+        "water" => info.water_anim.clone().ok_or_else(|| format!("{unit_id} has no Display.AnimationWater"))?,
         _ => {
             let dir = if bp_dir.is_empty() {
                 format!("units/{}", unit_id.to_ascii_lowercase())
@@ -2346,13 +2457,10 @@ fn resolve_unit_clip(
                 })
                 .collect();
             hits.sort();
-            hits.into_iter()
-                .next()
-                .ok_or_else(|| format!("no .sca matching '{sel}' under {dir}/"))?
+            hits.into_iter().next().ok_or_else(|| format!("no .sca matching '{sel}' under {dir}/"))?
         }
     };
-    let (found, bytes) = scd::read_scd_file_ci(&units_scd, &path)
-        .map_err(|e| format!("animation '{path}': {e}"))?;
+    let (found, bytes) = scd::read_scd_file_ci(&units_scd, &path).map_err(|e| format!("animation '{path}': {e}"))?;
     let anim = crate::sca::ScaAnimation::parse(&bytes).map_err(|e| format!("{found}: {e}"))?;
     Ok((found, anim))
 }
@@ -2385,11 +2493,7 @@ fn ends_with_ci(s: &str, suffix: &str) -> bool {
     strip_suffix_ci(s, suffix).is_some()
 }
 
-fn find_asset_in_scds(
-    gamedata: &Path,
-    archives: &[&str],
-    candidates: &[String],
-) -> Option<Vec<u8>> {
+fn find_asset_in_scds(gamedata: &Path, archives: &[&str], candidates: &[String]) -> Option<Vec<u8>> {
     for candidate in candidates {
         for archive in archives {
             let scd_path = gamedata.join(archive);
@@ -2413,11 +2517,7 @@ pub fn load_dynamic_decal_textures(game_dir: Option<&Path>) -> Vec<Option<RgbaIm
         .collect()
 }
 
-pub(crate) fn decode_first_dds(
-    gamedata: &Path,
-    archives: &[&str],
-    candidates: &[String],
-) -> Option<RgbaImage> {
+pub(crate) fn decode_first_dds(gamedata: &Path, archives: &[&str], candidates: &[String]) -> Option<RgbaImage> {
     for candidate in candidates {
         for archive in archives {
             let scd_path = gamedata.join(archive);
@@ -2527,10 +2627,7 @@ mod tests {
         let heights: [u16; 9] = [2, 5, 8, 3, 6, 12, 4, 10, 20];
         let raw = make_synthetic_scmap_bytes(2, 2, 1.0, &heights, true, 5.0);
 
-        let tmp_path = std::env::temp_dir().join(format!(
-            "farust_scene_test_{}_2x2.scmap",
-            std::process::id()
-        ));
+        let tmp_path = std::env::temp_dir().join(format!("farust_scene_test_{}_2x2.scmap", std::process::id()));
         std::fs::write(&tmp_path, &raw).expect("write temp scmap");
         let scmap_res = ScMap::parse_file(&tmp_path);
         let _ = std::fs::remove_file(&tmp_path);
@@ -2564,42 +2661,22 @@ mod tests {
         assert_eq!(indices.len(), indices_plain.len() + 24);
 
         for &idx in &indices {
-            assert!(
-                (idx as usize) < vertices.len(),
-                "index {idx} out of bounds for {} vertices",
-                vertices.len()
-            );
+            assert!((idx as usize) < vertices.len(), "index {idx} out of bounds for {} vertices", vertices.len());
         }
 
         for (i, v) in vertices.iter().enumerate() {
-            assert!(
-                v.normal[1] > 0.0,
-                "vertex {i} expected upward normal[1] > 0.0, got {:?}",
-                v.normal
-            );
-            let len = (v.normal[0] * v.normal[0]
-                + v.normal[1] * v.normal[1]
-                + v.normal[2] * v.normal[2])
-                .sqrt();
+            assert!(v.normal[1] > 0.0, "vertex {i} expected upward normal[1] > 0.0, got {:?}", v.normal);
+            let len = (v.normal[0] * v.normal[0] + v.normal[1] * v.normal[1] + v.normal[2] * v.normal[2]).sqrt();
             assert!((len - 1.0).abs() < 1e-4, "vertex {i} normal not unit length: {len}");
         }
 
-        let water_count = vertices
-            .iter()
-            .filter(|v| v.color == [0.09, 0.28, 0.46, 0.80])
-            .count();
+        let water_count = vertices.iter().filter(|v| v.color == [0.09, 0.28, 0.46, 0.80]).count();
         assert_eq!(water_count, 4, "expected 4 water surface vertices");
 
-        let spawn_count = vertices
-            .iter()
-            .filter(|v| v.color == [0.98, 0.80, 0.16, 0.55])
-            .count();
+        let spawn_count = vertices.iter().filter(|v| v.color == [0.98, 0.80, 0.16, 0.55]).count();
         assert_eq!(spawn_count, 12, "expected 12 gold spawn beacon vertices");
 
-        let mass_count = vertices
-            .iter()
-            .filter(|v| v.color == [0.22, 0.88, 0.38, 0.40])
-            .count();
+        let mass_count = vertices.iter().filter(|v| v.color == [0.22, 0.88, 0.38, 0.40]).count();
         assert_eq!(mass_count, 12, "expected 12 green mass marker vertices");
     }
 
@@ -2612,59 +2689,50 @@ mod tests {
         assert_eq!(pick_team_color(&[], "xsl0001"), [232, 182, 48]);
         assert_eq!(pick_team_color(&[], "uel0001"), [48, 112, 230]);
 
-        assert_eq!(
-            strip_suffix_ci("units/UAL0001/UAL0001_Unit.BP", "_unit.bp"),
-            Some("units/UAL0001/UAL0001")
-        );
+        assert_eq!(strip_suffix_ci("units/UAL0001/UAL0001_Unit.BP", "_unit.bp"), Some("units/UAL0001/UAL0001"));
         assert_eq!(
             resolve_bp_asset_path("units/UAL0001", "/units/UAL0001/UAL0001_lod0.scm"),
             "units/UAL0001/UAL0001_lod0.scm"
         );
-        assert_eq!(
-            resolve_bp_asset_path("units/UAL0001", "UAL0001_lod0.scm"),
-            "units/UAL0001/UAL0001_lod0.scm"
-        );
+        assert_eq!(resolve_bp_asset_path("units/UAL0001", "UAL0001_lod0.scm"), "units/UAL0001/UAL0001_lod0.scm");
     }
 
     #[test]
     fn strategic_icon_atlas_fallback_generation_and_uv_lookup() {
+        use crate::strategic_icons::IconState;
         let custom = vec![
             "icon_custom_cruiser".to_string(),
             "ICON_COMMANDER_GENERIC".to_string(),
+            "farust_ship2_antinavy".to_string(),
             "  ".to_string(),
         ];
         let atlas = load_strategic_icon_atlas(None, &custom);
 
         assert_eq!(atlas.image.width, 16 * 32);
-        assert!(atlas.image.height >= 32 && atlas.image.height % 32 == 0);
-        assert_eq!(
-            atlas.image.pixels.len(),
-            (atlas.image.width * atlas.image.height * 4) as usize
-        );
+        assert!(atlas.image.height >= 32 && atlas.image.height.is_multiple_of(32));
+        assert_eq!(atlas.image.pixels.len(), (atlas.image.width * atlas.image.height * 4) as usize);
 
         for &name in CORE_STRATEGIC_ICONS {
-            let rest_key = format!("{name}:rest");
-            let sel_key = format!("{name}:sel");
-            assert!(atlas.uv_rects.contains_key(&rest_key), "missing {rest_key}");
-            assert!(atlas.uv_rects.contains_key(&sel_key), "missing {sel_key}");
-            let r_uv = atlas.uv(name, false);
-            let s_uv = atlas.uv(name, true);
-            assert_ne!(r_uv, s_uv);
-            for uv in [r_uv, s_uv] {
+            assert_eq!(atlas.sources.get(name), Some(&IconSource::Procedural), "{name}");
+            let rest = atlas.rect(name, IconState::Rest);
+            let sel = atlas.rect(name, IconState::Selected);
+            let over = atlas.rect(name, IconState::Over);
+            assert_ne!(rest.uv, sel.uv);
+            assert_ne!(rest.uv, over.uv);
+            // FA's convention: the selected texture is 4 px larger (2 px rim).
+            assert_eq!(sel.size, [rest.size[0] + 4.0, rest.size[1] + 4.0], "{name}");
+            for uv in [rest.uv, sel.uv] {
                 assert!(uv[0] >= 0.0 && uv[0] < uv[2] && uv[2] <= 1.0);
                 assert!(uv[1] >= 0.0 && uv[1] < uv[3] && uv[3] <= 1.0);
             }
+            // Native pixel size: uv extent × atlas size.
+            assert!(((rest.uv[2] - rest.uv[0]) * atlas.image.width as f32 - rest.size[0]).abs() < 1e-3);
         }
-
-        assert!(atlas.uv_rects.contains_key("icon_custom_cruiser:rest"));
-        assert!(atlas.uv_rects.contains_key("icon_custom_cruiser:sel"));
-        assert_eq!(atlas.uv("unknown_unit_icon", false), atlas.default_uv);
-
-        let tile_rest = render_fallback_strategic_icon("icon_commander_generic", false);
-        let tile_sel = render_fallback_strategic_icon("icon_commander_generic", true);
-        assert_ne!(tile_rest.pixels, tile_sel.pixels);
-        assert_eq!(tile_rest.pixels[(15 * 32 + 15) * 4 + 3], 255);
-        assert_eq!(tile_rest.pixels[3], 0);
+        assert_eq!(atlas.sources.get("farust_ship2_antinavy"), Some(&IconSource::Procedural));
+        assert_eq!(atlas.sources.get("icon_custom_cruiser"), Some(&IconSource::Generic));
+        assert!(atlas.rects.contains_key("icon_custom_cruiser:selover"));
+        assert_eq!(atlas.rect("unknown_unit_icon", IconState::Rest), atlas.default_rect);
+        assert!(atlas.digit_uvs().is_some());
     }
 
     #[test]
@@ -2738,14 +2806,17 @@ mod tests {
             sky_cubemap_path: String::new(),
             cubemaps: Vec::new(),
             lighting: ScMapLighting::default(),
-            water: WaterInfo {
-                has_water: false,
-                elevation: 0.0,
-                elevation_deep: 0.0,
-                elevation_abyss: 0.0,
-            },
-            unknown1: 0, unknown2: 0, unknown3: 0, unknown4: 0, post_heightmap_byte: 0,
-            shader_raw: Vec::new(), background_raw: Vec::new(), sky_raw: Vec::new(), cubemaps_raw: Vec::new(), tail_bytes: Vec::new(),
+            water: WaterInfo { has_water: false, elevation: 0.0, elevation_deep: 0.0, elevation_abyss: 0.0 },
+            unknown1: 0,
+            unknown2: 0,
+            unknown3: 0,
+            unknown4: 0,
+            post_heightmap_byte: 0,
+            shader_raw: Vec::new(),
+            background_raw: Vec::new(),
+            sky_raw: Vec::new(),
+            cubemaps_raw: Vec::new(),
+            tail_bytes: Vec::new(),
             terrain_textures: Some(TerrainTextures {
                 strata_albedo: Vec::new(),
                 strata_normal: Vec::new(),
@@ -2776,10 +2847,7 @@ mod tests {
             for v in &batch.vertices {
                 let expected_y = sample_scmap_height(&scmap, v.position[0], v.position[2]) + 0.08;
                 assert!((v.position[1] - expected_y).abs() < 1e-4);
-                let nlen = (v.normal[0] * v.normal[0]
-                    + v.normal[1] * v.normal[1]
-                    + v.normal[2] * v.normal[2])
-                    .sqrt();
+                let nlen = (v.normal[0] * v.normal[0] + v.normal[1] * v.normal[1] + v.normal[2] * v.normal[2]).sqrt();
                 assert!((nlen - 1.0).abs() < 1e-4);
                 assert!(v.normal[1] > 0.8);
                 assert!(v.normal[0] < -0.1);
@@ -2970,5 +3038,66 @@ mod tests {
         .unwrap();
         let p = parse_projectile_display_info(&proj);
         assert!(p.missile && (p.uniform_scale - 0.15).abs() < 1e-6);
+    }
+
+    #[test]
+    fn parses_phase61_extended_anim_and_build_bone_fields() {
+        let bp = blueprint::parse_blueprint(
+            r#"UnitBlueprint {
+                Display = {
+                    AnimationBuild = '/units/ueb0101/ueb0101_abuild.sca',
+                    AnimationBuildRate = 4,
+                    AnimationFinishBuildLand = '/units/ueb0102/ueb0102_aplatform.sca',
+                    AnimationUpgrade = '/units/ueb0102/ueb0102_aupgrade.sca',
+                    AnimationActivate = '/units/uab1103/uab1103_apump.sca',
+                    AnimationLand = '/units/uea0104/uea0104_atakeoff01.sca',
+                    AnimationTakeOff = '/units/ura0104/ura0104_atakeoff.sca',
+                    AnimationPermOpen = '/units/uaa0104/uaa0104_aopen01.sca',
+                    AnimationFire = '/units/xeb2306/xeb2306_afire.sca',
+                    AnimationReload = '/units/xel0306/xel0306_aload.sca',
+                    AnimationWater = '/units/uel0105/uel0105_awheels.sca',
+                    MovementEffects = {
+                        Land = {
+                            Treads = { ScrollTreads = true },
+                            Effects = { { Type = 'SeraphimGroundFX02' } },
+                        },
+                    },
+                },
+                General = {
+                    BuildBones = {
+                        BuildAttachBone = 'Attachpoint',
+                        BuildEffectBones = { 'Muzzle01', 'Muzzle02' },
+                    },
+                },
+                Physics = { MotionType = 'RULEUMT_Land' },
+                Weapon = {
+                    {
+                        Label = 'HeavyGun',
+                        RackRecoilDistance = -4,
+                        RackRecoilReturnSpeed = 8,
+                        WeaponUnpackAnimation = '/units/uel0304/uel0304_aactivate.sca',
+                        WeaponUnpackAnimationRate = 2,
+                    },
+                },
+            }"#,
+        )
+        .unwrap();
+        let info = parse_unit_display_info(&bp);
+        assert_eq!(info.build_rate, 4.0);
+        assert_eq!(info.finish_build_anim.as_deref(), Some("units/ueb0102/ueb0102_aplatform.sca"));
+        assert_eq!(info.upgrade_anim.as_deref(), Some("units/ueb0102/ueb0102_aupgrade.sca"));
+        assert_eq!(info.activate_anim.as_deref(), Some("units/uab1103/uab1103_apump.sca"));
+        assert_eq!(info.land_anim.as_deref(), Some("units/uea0104/uea0104_atakeoff01.sca"));
+        assert_eq!(info.takeoff_anim.as_deref(), Some("units/ura0104/ura0104_atakeoff.sca"));
+        assert_eq!(info.perm_open_anim.as_deref(), Some("units/uaa0104/uaa0104_aopen01.sca"));
+        assert_eq!(info.fire_anim.as_deref(), Some("units/xeb2306/xeb2306_afire.sca"));
+        assert_eq!(info.reload_anim.as_deref(), Some("units/xel0306/xel0306_aload.sca"));
+        assert_eq!(info.water_anim.as_deref(), Some("units/uel0105/uel0105_awheels.sca"));
+        assert_eq!(info.build_attach_bone.as_deref(), Some("Attachpoint"));
+        assert_eq!(info.build_effect_bones, vec!["Muzzle01".to_string(), "Muzzle02".to_string()]);
+        assert!(info.has_treads && info.has_hover_fx);
+        assert_eq!(info.weapons[0].unpack_anim.as_deref(), Some("units/uel0304/uel0304_aactivate.sca"));
+        assert_eq!(info.weapons[0].unpack_rate, 2.0);
+        assert_eq!(info.weapons[0].recoil_return_speed, 8.0);
     }
 }
