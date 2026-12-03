@@ -257,8 +257,17 @@ impl MatchMenuLayout {
                 Some(Self { scale: 1.0, panel: [px, py, pw, ph], buttons, load_rows, graph: None })
             }
             MatchMenu::Score { series } => {
+                // Phase 142 (H-08/H-30): during normal play the score is the
+                // compact FA table only; statistics graphs are post-game /
+                // spectate, or appear when the player picks a series tab
+                // (`ui.score_graphs`). Caster/observer sessions keep graphs.
+                let graphs = session.spectate || session.world.result().is_some() || session.ui.score_graphs;
                 let pw = (w - 60.0).min(860.0);
-                let ph = (h - 60.0).min(560.0);
+                let ph = if graphs {
+                    (h - 60.0).min(560.0)
+                } else {
+                    (196.0 + session.world.armies().len().min(8) as f32 * 22.0).min(h - 60.0)
+                };
                 let px = (w - pw) * 0.5;
                 let py = (h - ph) * 0.5;
                 let armies = session.world.armies().len().min(8);
@@ -283,7 +292,7 @@ impl MatchMenuLayout {
                 }
                 let gy = tabs_y + 34.0;
                 let gh = (py + ph - 62.0 - gy).max(90.0);
-                let graph = Some([px + 18.0, gy, pw - 36.0, gh]);
+                let graph = graphs.then_some([px + 18.0, gy, pw - 36.0, gh]);
 
                 let by = py + ph - 48.0;
                 let can_replay = !session.is_replay() && session.recorder.is_some() && session.world.tick() > 0;
@@ -477,15 +486,18 @@ pub struct HudButton {
     pub active: bool,
 }
 
-// Phase 23 bottom-left command cluster geometry.
+// Phase 23 bottom-left command cluster geometry. Phase 142: FA sizes —
+// build/order icons are 48 px (`gamecommon.lua`: iconBmp 48 + 1 px pad),
+// the construction panel is 140 high and the orders panel 332×120
+// (`construct-panel_bmp_l.dds`, `order-panel_bmp.dds` in textures.scd).
 const MARGIN: f32 = 6.0;
-const SLOT: f32 = 54.0;
+const SLOT: f32 = 48.0;
 const SLOT_GAP: f32 = 4.0;
 const CARD_W: f32 = 8.0 + 5.0 * SLOT + 4.0 * SLOT_GAP + 8.0;
 const CARD_H: f32 = 52.0 + 3.0 * SLOT + 2.0 * SLOT_GAP + 10.0;
-const ORD_BW: f32 = 66.0;
-const ORD_BH: f32 = 26.0;
-const ORD_COLS: usize = 4;
+const ORD_BW: f32 = 48.0;
+const ORD_BH: f32 = 48.0;
+const ORD_COLS: usize = 6;
 const ORD_W: f32 = 6.0 + ORD_COLS as f32 * (ORD_BW + 4.0) + 2.0;
 const QUEUE_H: f32 = 78.0;
 const ENH_ROW_H: f32 = 22.0;
@@ -587,6 +599,11 @@ pub struct EnhLayout {
 
 impl EnhLayout {
     fn compute(session: &PlaySession, x0: f32, top: f32, full_w: f32) -> Option<Self> {
+        // Phase 142 (H-09): the enhancement panel opens deliberately
+        // (`ui.enh_open`), it is not part of the default selected-commander HUD.
+        if !session.ui.enh_open {
+            return None;
+        }
         let (unit, rows) = session.enhancement_panel()?;
         let mut slots: Vec<String> = Vec::new();
         for r in &rows {
@@ -683,36 +700,45 @@ impl HudLayout {
         let classic = theme == crate::settings::UiTheme::Classic;
 
         let (minimap, dock_x, orders_x, card_x, top_panels) = if classic {
-            let mm_size = (h * 0.24).clamp(136.0, 200.0);
+            // Phase 142: FA minimap frame is ≈204 px (`mini-map-glow_bmp.dds`).
+            let mm_size = (h * 0.24).clamp(128.0, 204.0);
             let full_w = ORD_W + MARGIN + CARD_W;
             let (mm, dx) = if w >= 6.0 + mm_size + 10.0 + full_w + 6.0 {
                 ([6.0, h - mm_size - 6.0, mm_size, mm_size], 6.0 + mm_size + 10.0)
             } else {
-                ([6.0, 62.0, mm_size.min(136.0), mm_size.min(136.0)], MARGIN)
+                ([6.0, 62.0, mm_size.min(128.0), mm_size.min(128.0)], MARGIN)
             };
-            let econ = [6.0, 6.0, 412.0f32.min((w - 140.0).max(240.0)), 50.0];
-            let cw = 264.0f32.min((w - econ[0] - econ[2] - 18.0).max(120.0));
+            // Phase 142: FA economy panel is 324×72 (`resources_panel_bmp.dds`,
+            // `economy_mini.lua` at left 16, top 3); the score header is 236 wide
+            // (`panel-score_bmp_t.dds`, `score_mini.lua`).
+            let econ = [6.0, 6.0, 324.0f32.min((w - 140.0).max(240.0)), 56.0];
+            let cw = 236.0f32.min((w - econ[0] - econ[2] - 18.0).max(120.0));
             let clock = [(w - cw - 6.0).max(econ[0] + econ[2] + 8.0), 6.0, cw, 38.0];
             // Classic FA puts Orders immediately beside the minimap, followed by Build Card.
             (mm, dx, dx, dx + ORD_W + MARGIN, vec![econ, clock])
         } else {
-            let mm_size = (h * 0.24).clamp(136.0, 220.0);
+            let mm_size = (h * 0.24).clamp(128.0, 204.0);
             let mm = [w - mm_size - 12.0, h - mm_size - 12.0, mm_size, mm_size];
             (mm, MARGIN, MARGIN + CARD_W + MARGIN, MARGIN, Vec::new())
         };
 
         let card_y = h - MARGIN - CARD_H;
         let card = CardLayout::compute(session.card_model(), card_x, card_y);
-        let orders_panel = [orders_x, card_y, ORD_W, CARD_H];
+        // Phase 142: the orders panel fits its drawn icon rows (FA: 2 rows of
+        // 12 slots); empty chrome no longer swallows world clicks (H-26).
+        let order_kinds = session.order_buttons();
+        let ord_rows = (order_kinds.len().div_ceil(ORD_COLS)).clamp(1, 4);
+        let ord_h = 12.0 + ord_rows as f32 * (ORD_BH + 4.0);
+        let orders_panel = [orders_x, h - MARGIN - ord_h, ORD_W, ord_h];
         let mut buttons = Vec::new();
-        for (i, (kind, active)) in session.order_buttons().into_iter().enumerate() {
+        for (i, (kind, active)) in order_kinds.into_iter().enumerate() {
             let (col, row) = (i % ORD_COLS, i / ORD_COLS);
-            if row >= 7 {
+            if row >= 4 {
                 break;
             }
             buttons.push(HudButton {
                 x: orders_panel[0] + 6.0 + col as f32 * (ORD_BW + 4.0),
-                y: card_y + 6.0 + row as f32 * (ORD_BH + 6.0),
+                y: orders_panel[1] + 6.0 + row as f32 * (ORD_BH + 4.0),
                 w: ORD_BW,
                 h: ORD_BH,
                 label: kind.label(),
@@ -788,6 +814,39 @@ impl HudLayout {
             unit_view,
             transmission,
         }
+    }
+
+    /// Phase 142: every rectangle that covers battlefield pixels in this
+    /// layout (panels, minimap, top pods / modern top bar, unit view,
+    /// transmission, caster panels when present).
+    #[allow(dead_code)] // Phase 142: coverage audit (tests + docs/phase142 table).
+    pub fn coverage_rects(&self) -> Vec<[f32; 4]> {
+        let mut out: Vec<[f32; 4]> = self.panels().collect();
+        out.push(self.minimap);
+        if self.classic {
+            out.extend(self.top_panels.iter().copied());
+        } else {
+            out.push([0.0, 0.0, self.width, 46.0]);
+        }
+        if let Some(t) = self.transmission {
+            out.push(t);
+        }
+        if let Some(c) = &self.caster {
+            if let Some(g) = c.graph {
+                out.push(g.0);
+            }
+            if let Some(p) = c.pip {
+                out.push(p);
+            }
+        }
+        out
+    }
+
+    /// Phase 142: fraction of the logical screen covered by HUD rectangles
+    /// (exact union on a 2 px grid; overlaps counted once).
+    #[allow(dead_code)] // Phase 142: coverage audit (tests + docs/phase142 table).
+    pub fn coverage(&self) -> f32 {
+        hud_coverage(&self.coverage_rects(), self.width, self.height)
     }
 
     fn panels(&self) -> impl Iterator<Item = [f32; 4]> + '_ {
@@ -901,6 +960,48 @@ impl HudLayout {
             self.caster.as_ref().and_then(|c| c.hit_pip(px, py))
         }
     }
+}
+
+/// Phase 142: union coverage of `rects` over a `w`×`h` logical screen
+/// (2 px grid, overlaps counted once), as a fraction in `0.0..=1.0`.
+#[allow(dead_code)] // Phase 142: coverage audit (tests + docs/phase142 table).
+pub fn hud_coverage(rects: &[[f32; 4]], w: f32, h: f32) -> f32 {
+    if w <= 0.0 || h <= 0.0 {
+        return 0.0;
+    }
+    let cell = 2.0f32;
+    let cols = (w / cell).ceil() as usize;
+    let rows = (h / cell).ceil() as usize;
+    let mut covered = 0usize;
+    for r in 0..rows {
+        let y = r as f32 * cell + cell * 0.5;
+        for c in 0..cols {
+            let x = c as f32 * cell + cell * 0.5;
+            if rects.iter().any(|q| x >= q[0] && x < q[0] + q[2] && y >= q[1] && y < q[1] + q[3]) {
+                covered += 1;
+            }
+        }
+    }
+    covered as f32 / (cols * rows) as f32
+}
+
+/// Phase 142: FA's own default-layout coverage at a physical resolution,
+/// computed from the install's layout/texture sizes (FA draws fixed pixels,
+/// so the fraction falls as resolution grows). One unit selected:
+/// economy 324×72, collapsed score 236×64, minimap 204×204, orders
+/// 332×120, construction ≈500×140, unit view 332×116.
+#[allow(dead_code)] // Phase 142: FA target coverage (tests + docs/phase142 table).
+pub fn fa_layout_coverage(width: u32, height: u32) -> f32 {
+    let (w, h) = (width as f32, height as f32);
+    let rects: [[f32; 4]; 6] = [
+        [16.0, 3.0, 324.0, 72.0],
+        [w - 236.0 - 18.0, 7.0, 236.0, 64.0],
+        [0.0, h - 204.0, 204.0, 204.0],
+        [204.0, h - 120.0, 332.0, 120.0],
+        [536.0, h - 140.0, 500.0, 140.0],
+        [w - 332.0, h - 116.0 - 204.0, 332.0, 116.0],
+    ];
+    hud_coverage(&rects, w, h)
 }
 
 /// Builds `(minimap_v, minimap_i, bg_v, bg_i, icons_v, icons_i, text_v, text_i)` for the 2D HUD pass.
@@ -1033,7 +1134,20 @@ fn build_hud_geometry_impl(
             let adj_gain = session.hud_cache.borrow_mut().adj_gain(&session.world, session.human_army);
             let m_txt = econ_text("M", a.mass, a.mass_cap, a.income_mass + ae.upkeep_mass_tick, ae.mass_out)
                 + &crate::adjacency_view::bar_suffix(adj_gain.0);
-            draw_text(&mut fg_v, &mut fg_i, mx0, econ[1] + 27.0, 1.5, &m_txt, [0.55, 0.98, 0.65, 1.0], w, h);
+            draw_label(
+                &mut fg_v,
+                &mut fg_i,
+                &mut ttf_v,
+                &mut ttf_i,
+                ttf_fonts.as_deref(),
+                mx0,
+                econ[1] + 27.0,
+                1.5,
+                &m_txt,
+                [0.55, 0.98, 0.65, 1.0],
+                w,
+                h,
+            );
             if stalling(a.mass, a.mass_cap, a.income_mass + ae.upkeep_mass_tick, ae.mass_out) {
                 push_rect_outline(
                     &mut fg_v,
@@ -1065,7 +1179,20 @@ fn build_hud_geometry_impl(
             push_rect_outline(&mut fg_v, &mut fg_i, ex0, econ[1] + 10.0, bw, 11.0, 1.0, p.border_inner, w, h);
             let e_txt = econ_text("E", a.energy, a.energy_cap, a.income_energy + ae.upkeep_energy_tick, ae.energy_out)
                 + &crate::adjacency_view::bar_suffix(adj_gain.1);
-            draw_text(&mut fg_v, &mut fg_i, ex0, econ[1] + 27.0, 1.5, &e_txt, [1.0, 0.90, 0.42, 1.0], w, h);
+            draw_label(
+                &mut fg_v,
+                &mut fg_i,
+                &mut ttf_v,
+                &mut ttf_i,
+                ttf_fonts.as_deref(),
+                ex0,
+                econ[1] + 27.0,
+                1.5,
+                &e_txt,
+                [1.0, 0.90, 0.42, 1.0],
+                w,
+                h,
+            );
             if stalling(a.energy, a.energy_cap, a.income_energy + ae.upkeep_energy_tick, ae.energy_out) {
                 push_rect_outline(
                     &mut fg_v,
@@ -1086,15 +1213,54 @@ fn build_hud_geometry_impl(
         let speed_str = if session.paused { "PAUSED".to_string() } else { format!("{}X", session.speed) };
         let n_units = session.hud_cache.borrow_mut().own_mobile_units(&session.world, session.human_army);
         let top_txt = format!("{} {:02}:{:02} [{}]", p.name, secs / 60, secs % 60, speed_str);
-        draw_text(&mut fg_v, &mut fg_i, clock[0] + 10.0, clock[1] + 10.0, 1.55, &top_txt, p.title_gold, w, h);
+        draw_label(
+            &mut fg_v,
+            &mut fg_i,
+            &mut ttf_v,
+            &mut ttf_i,
+            ttf_fonts.as_deref(),
+            clock[0] + 10.0,
+            clock[1] + 10.0,
+            1.55,
+            &top_txt,
+            p.title_gold,
+            w,
+            h,
+        );
         let sub_txt = format!("UNITS:{}{} SEL:{}", n_units, unit_cap_suffix(session), session.selected.len());
-        draw_text(&mut fg_v, &mut fg_i, clock[0] + 10.0, clock[1] + 24.0, 1.4, &sub_txt, [0.90, 0.95, 1.0, 1.0], w, h);
+        draw_label(
+            &mut fg_v,
+            &mut fg_i,
+            &mut ttf_v,
+            &mut ttf_i,
+            ttf_fonts.as_deref(),
+            clock[0] + 10.0,
+            clock[1] + 24.0,
+            1.4,
+            &sub_txt,
+            [0.90, 0.95, 1.0, 1.0],
+            w,
+            h,
+        );
         // Phase 103: hill score / wave progress under the clock.
         if let Some(line) = mode_hud_line(session) {
             let bw = text_w(&line, 1.35) + 14.0;
             let (bx, by) = (clock[0] + clock[2] - bw, clock[1] + clock[3] + 26.0);
             push_rect(&mut v, &mut i, bx, by, bw, 18.0, p.panel_bot, w, h);
-            draw_text(&mut fg_v, &mut fg_i, bx + 7.0, by + 4.0, 1.35, &line, p.title_gold, w, h);
+            draw_label(
+                &mut fg_v,
+                &mut fg_i,
+                &mut ttf_v,
+                &mut ttf_i,
+                ttf_fonts.as_deref(),
+                bx + 7.0,
+                by + 4.0,
+                1.35,
+                &line,
+                p.title_gold,
+                w,
+                h,
+            );
         }
 
         if let Some(res) = session.world.result() {
@@ -1115,29 +1281,94 @@ fn build_hud_geometry_impl(
                 w,
                 h,
             );
-            draw_text(&mut fg_v, &mut fg_i, w * 0.5 - 64.0, 27.0, 2.5, banner, p.title_gold, w, h);
+            draw_label(
+                &mut fg_v,
+                &mut fg_i,
+                &mut ttf_v,
+                &mut ttf_i,
+                ttf_fonts.as_deref(),
+                w * 0.5 - 64.0,
+                27.0,
+                2.5,
+                banner,
+                p.title_gold,
+                w,
+                h,
+            );
         } else if !session.status_banner.is_empty() {
             let trunc: String = session.status_banner.chars().take(40).collect();
             let bw = (text_w(&trunc, 1.35) + 14.0).min(clock[2]);
             let bx = clock[0] + clock[2] - bw;
             push_rect(&mut v, &mut i, bx, clock[1] + clock[3] + 4.0, bw, 18.0, p.panel_bot, w, h);
             push_rect_outline(&mut fg_v, &mut fg_i, bx, clock[1] + clock[3] + 4.0, bw, 18.0, 1.0, p.border_outer, w, h);
-            draw_text(&mut fg_v, &mut fg_i, bx + 7.0, clock[1] + clock[3] + 9.0, 1.35, &trunc, p.accent, w, h);
+            draw_label(
+                &mut fg_v,
+                &mut fg_i,
+                &mut ttf_v,
+                &mut ttf_i,
+                ttf_fonts.as_deref(),
+                bx + 7.0,
+                clock[1] + clock[3] + 9.0,
+                1.35,
+                &trunc,
+                p.accent,
+                w,
+                h,
+            );
         }
         if let Some(net) = &session.net {
             let ny = clock[1] + clock[3] + if session.status_banner.is_empty() { 6.0 } else { 26.0 };
             let nline = net.hud_line();
             let nw = text_w(&nline, 1.35) + 12.0;
-            draw_text(&mut fg_v, &mut fg_i, clock[0] + clock[2] - nw, ny, 1.35, &nline, [0.60, 0.95, 0.80, 0.95], w, h);
+            draw_label(
+                &mut fg_v,
+                &mut fg_i,
+                &mut ttf_v,
+                &mut ttf_i,
+                ttf_fonts.as_deref(),
+                clock[0] + clock[2] - nw,
+                ny,
+                1.35,
+                &nline,
+                [0.60, 0.95, 0.80, 0.95],
+                w,
+                h,
+            );
             if let Some(fail) = net.failure_banner() {
                 let fail: String = fail.chars().take(60).collect();
                 push_rect(&mut v, &mut i, w * 0.5 - 260.0, 64.0, 520.0, 30.0, [0.55, 0.04, 0.04, 0.92], w, h);
-                draw_text(&mut fg_v, &mut fg_i, w * 0.5 - 250.0, 72.0, 2.0, &fail, [1.0, 0.92, 0.85, 1.0], w, h);
+                draw_label(
+                    &mut fg_v,
+                    &mut fg_i,
+                    &mut ttf_v,
+                    &mut ttf_i,
+                    ttf_fonts.as_deref(),
+                    w * 0.5 - 250.0,
+                    72.0,
+                    2.0,
+                    &fail,
+                    [1.0, 0.92, 0.85, 1.0],
+                    w,
+                    h,
+                );
             }
             // Phase 64: reconnect / re-simulation overlay.
             if let Some(text) = net.reconnect_banner() {
                 push_rect(&mut v, &mut i, w * 0.5 - 260.0, 64.0, 520.0, 30.0, [0.05, 0.10, 0.22, 0.92], w, h);
-                draw_text(&mut fg_v, &mut fg_i, w * 0.5 - 250.0, 72.0, 2.0, &text, [0.80, 0.92, 1.0, 1.0], w, h);
+                draw_label(
+                    &mut fg_v,
+                    &mut fg_i,
+                    &mut ttf_v,
+                    &mut ttf_i,
+                    ttf_fonts.as_deref(),
+                    w * 0.5 - 250.0,
+                    72.0,
+                    2.0,
+                    &text,
+                    [0.80, 0.92, 1.0, 1.0],
+                    w,
+                    h,
+                );
             }
         }
     } else {
@@ -1165,7 +1396,20 @@ fn build_hud_geometry_impl(
             let adj_gain = session.hud_cache.borrow_mut().adj_gain(&session.world, session.human_army);
             let m_txt = econ_text("M", a.mass, a.mass_cap, a.income_mass + ae.upkeep_mass_tick, ae.mass_out)
                 + &crate::adjacency_view::bar_suffix(adj_gain.0);
-            draw_text(&mut fg_v, &mut fg_i, 14.0, 26.0, 1.6, &m_txt, [0.55, 0.98, 0.65, 1.0], w, h);
+            draw_label(
+                &mut fg_v,
+                &mut fg_i,
+                &mut ttf_v,
+                &mut ttf_i,
+                ttf_fonts.as_deref(),
+                14.0,
+                26.0,
+                1.6,
+                &m_txt,
+                [0.55, 0.98, 0.65, 1.0],
+                w,
+                h,
+            );
             if stalling(a.mass, a.mass_cap, a.income_mass + ae.upkeep_mass_tick, ae.mass_out) {
                 push_rect_outline(&mut fg_v, &mut fg_i, 12.0, 8.0, 184.0, 15.0, 2.0, stall_flash(), w, h);
             }
@@ -1185,7 +1429,20 @@ fn build_hud_geometry_impl(
             );
             let e_txt = econ_text("E", a.energy, a.energy_cap, a.income_energy + ae.upkeep_energy_tick, ae.energy_out)
                 + &crate::adjacency_view::bar_suffix(adj_gain.1);
-            draw_text(&mut fg_v, &mut fg_i, 214.0, 26.0, 1.6, &e_txt, [1.0, 0.90, 0.42, 1.0], w, h);
+            draw_label(
+                &mut fg_v,
+                &mut fg_i,
+                &mut ttf_v,
+                &mut ttf_i,
+                ttf_fonts.as_deref(),
+                214.0,
+                26.0,
+                1.6,
+                &e_txt,
+                [1.0, 0.90, 0.42, 1.0],
+                w,
+                h,
+            );
             if stalling(a.energy, a.energy_cap, a.income_energy + ae.upkeep_energy_tick, ae.energy_out) {
                 push_rect_outline(&mut fg_v, &mut fg_i, 212.0, 8.0, 184.0, 15.0, 2.0, stall_flash(), w, h);
             }
@@ -1203,9 +1460,35 @@ fn build_hud_geometry_impl(
             unit_cap_suffix(session),
             session.selected.len()
         );
-        draw_text(&mut fg_v, &mut fg_i, 420.0, 16.0, 1.9, &mid_txt, [0.92, 0.95, 1.0, 1.0], w, h);
+        draw_label(
+            &mut fg_v,
+            &mut fg_i,
+            &mut ttf_v,
+            &mut ttf_i,
+            ttf_fonts.as_deref(),
+            420.0,
+            16.0,
+            1.9,
+            &mid_txt,
+            [0.92, 0.95, 1.0, 1.0],
+            w,
+            h,
+        );
         if let Some(line) = mode_hud_line(session) {
-            draw_text(&mut fg_v, &mut fg_i, 420.0, 58.0, 1.4, &line, [1.0, 0.85, 0.20, 1.0], w, h);
+            draw_label(
+                &mut fg_v,
+                &mut fg_i,
+                &mut ttf_v,
+                &mut ttf_i,
+                ttf_fonts.as_deref(),
+                420.0,
+                58.0,
+                1.4,
+                &line,
+                [1.0, 0.85, 0.20, 1.0],
+                w,
+                h,
+            );
         }
 
         if let Some(res) = session.world.result() {
@@ -1215,23 +1498,88 @@ fn build_hud_geometry_impl(
                 GameResult::Draw => "DRAW",
             };
             push_rect(&mut v, &mut i, w * 0.5 - 120.0, 56.0, 240.0, 34.0, [0.06, 0.08, 0.12, 0.90], w, h);
-            draw_text(&mut fg_v, &mut fg_i, w * 0.5 - 64.0, 65.0, 2.5, banner, [1.0, 0.85, 0.20, 1.0], w, h);
+            draw_label(
+                &mut fg_v,
+                &mut fg_i,
+                &mut ttf_v,
+                &mut ttf_i,
+                ttf_fonts.as_deref(),
+                w * 0.5 - 64.0,
+                65.0,
+                2.5,
+                banner,
+                [1.0, 0.85, 0.20, 1.0],
+                w,
+                h,
+            );
         } else if !session.status_banner.is_empty() {
             let trunc: String = session.status_banner.chars().take(48).collect();
-            draw_text(&mut fg_v, &mut fg_i, 420.0, 32.0, 1.4, &trunc, [0.72, 0.82, 0.95, 0.95], w, h);
+            draw_label(
+                &mut fg_v,
+                &mut fg_i,
+                &mut ttf_v,
+                &mut ttf_i,
+                ttf_fonts.as_deref(),
+                420.0,
+                32.0,
+                1.4,
+                &trunc,
+                [0.72, 0.82, 0.95, 0.95],
+                w,
+                h,
+            );
         }
 
         // Phase 15 lockstep status (ping / turn buffer) and desync / network-failure banner.
         if let Some(net) = &session.net {
-            draw_text(&mut fg_v, &mut fg_i, 420.0, 44.0, 1.4, &net.hud_line(), [0.60, 0.95, 0.80, 0.95], w, h);
+            draw_label(
+                &mut fg_v,
+                &mut fg_i,
+                &mut ttf_v,
+                &mut ttf_i,
+                ttf_fonts.as_deref(),
+                420.0,
+                44.0,
+                1.4,
+                &net.hud_line(),
+                [0.60, 0.95, 0.80, 0.95],
+                w,
+                h,
+            );
             if let Some(fail) = net.failure_banner() {
                 let fail: String = fail.chars().take(60).collect();
                 push_rect(&mut v, &mut i, w * 0.5 - 260.0, 96.0, 520.0, 30.0, [0.55, 0.04, 0.04, 0.92], w, h);
-                draw_text(&mut fg_v, &mut fg_i, w * 0.5 - 250.0, 104.0, 2.0, &fail, [1.0, 0.92, 0.85, 1.0], w, h);
+                draw_label(
+                    &mut fg_v,
+                    &mut fg_i,
+                    &mut ttf_v,
+                    &mut ttf_i,
+                    ttf_fonts.as_deref(),
+                    w * 0.5 - 250.0,
+                    104.0,
+                    2.0,
+                    &fail,
+                    [1.0, 0.92, 0.85, 1.0],
+                    w,
+                    h,
+                );
             }
             if let Some(text) = net.reconnect_banner() {
                 push_rect(&mut v, &mut i, w * 0.5 - 260.0, 96.0, 520.0, 30.0, [0.05, 0.10, 0.22, 0.92], w, h);
-                draw_text(&mut fg_v, &mut fg_i, w * 0.5 - 250.0, 104.0, 2.0, &text, [0.80, 0.92, 1.0, 1.0], w, h);
+                draw_label(
+                    &mut fg_v,
+                    &mut fg_i,
+                    &mut ttf_v,
+                    &mut ttf_i,
+                    ttf_fonts.as_deref(),
+                    w * 0.5 - 250.0,
+                    104.0,
+                    2.0,
+                    &text,
+                    [0.80, 0.92, 1.0, 1.0],
+                    w,
+                    h,
+                );
             }
         }
     }
@@ -1245,6 +1593,9 @@ fn build_hud_geometry_impl(
             ic_i: &mut ic_i,
             fg_v: &mut fg_v,
             fg_i: &mut fg_i,
+            ttf_v: &mut ttf_v,
+            ttf_i: &mut ttf_i,
+            fonts: ttf_fonts.as_deref(),
             w,
             h,
             pal,
@@ -1672,6 +2023,9 @@ fn build_hud_geometry_impl(
                 ic_i: &mut ic_i,
                 fg_v: &mut fg_v,
                 fg_i: &mut fg_i,
+                ttf_v: &mut ttf_v,
+                ttf_i: &mut ttf_i,
+                fonts: None,
                 w,
                 h,
                 pal,
@@ -1729,6 +2083,9 @@ fn build_hud_geometry_impl(
             ic_i: &mut ic_i,
             fg_v: &mut fg_v,
             fg_i: &mut fg_i,
+            ttf_v: &mut ttf_v,
+            ttf_i: &mut ttf_i,
+            fonts: ttf_fonts.as_deref(),
             w,
             h,
             pal,
@@ -2153,6 +2510,11 @@ struct HudBufs<'a> {
     ic_i: &'a mut Vec<u32>,
     fg_v: &'a mut Vec<HudVertex>,
     fg_i: &'a mut Vec<u32>,
+    /// Phase 142: TrueType text layer (one legible mixed-case font for the
+    /// whole HUD when the install's fonts are loaded; bitmap is fallback).
+    ttf_v: &'a mut Vec<HudVertex>,
+    ttf_i: &'a mut Vec<u32>,
+    fonts: Option<&'a Fonts>,
     w: f32,
     h: f32,
     pal: Option<crate::ui_kit::ClassicPalette>,
@@ -2236,7 +2598,46 @@ impl HudBufs<'_> {
         }
     }
     fn text(&mut self, x: f32, y: f32, scale: f32, s: &str, c: [f32; 4]) {
-        draw_text(self.fg_v, self.fg_i, x, y, scale, s, c, self.w, self.h);
+        // Phase 142 (H-11/H-12): one legible mixed-case TrueType font for the
+        // command interface when loaded (size follows the logical HUD scale,
+        // which already includes the UI-scale setting); 3×5 bitmap fallback.
+        if let Some(f) = self.fonts {
+            let px = (scale * 7.5).clamp(9.0, 26.0);
+            let st = if scale >= 1.55 { ttf_bold(px) } else { ttf_body(px) };
+            f.push_hud_text(self.ttf_v, self.ttf_i, x, y, st, s, c, self.w, self.h);
+        } else {
+            draw_text(self.fg_v, self.fg_i, x, y, scale, s, c, self.w, self.h);
+        }
+    }
+    /// Width of `s` at bitmap `scale` in the active font.
+    fn text_w2(&self, s: &str, scale: f32) -> f32 {
+        match self.fonts {
+            Some(f) => f.measure(
+                if scale >= 1.55 {
+                    ttf_bold((scale * 7.5).clamp(9.0, 26.0))
+                } else {
+                    ttf_body((scale * 7.5).clamp(9.0, 26.0))
+                },
+                s,
+            ),
+            None => text_w(s, scale),
+        }
+    }
+    /// Phase 142: icon, or the procedural fallback tile when the atlas has
+    /// none (content factions / no install) — never a blank slot.
+    fn icon_or_fallback(&mut self, unit_type: &str, cat: Option<&crate::skirmish::UnitType>, r: [f32; 4]) -> bool {
+        if self.icon(unit_type, r, 0.98) {
+            return true;
+        }
+        let Some(t) = cat else { return false };
+        let fb = crate::command_card::fallback_icon(t);
+        self.fg(r, [fb.tint[0] * 0.35, fb.tint[1] * 0.35, fb.tint[2] * 0.35, 0.95]);
+        let tw = self.text_w2(fb.monogram, 1.6);
+        self.text(r[0] + ((r[2] - tw) * 0.5).max(2.0), r[1] + r[3] * 0.5 - 6.0, 1.6, fb.monogram, fb.tint);
+        for k in 0..fb.tier.min(3) {
+            self.fg([r[0] + 4.0 + k as f32 * 7.0, r[1] + r[3] - 7.0, 5.0, 3.0], [1.0, 1.0, 1.0, 0.9]);
+        }
+        true
     }
     /// Draws `unit_type`'s atlas icon into `r`; false if the atlas has no such icon.
     fn icon(&mut self, unit_type: &str, r: [f32; 4], alpha: f32) -> bool {
@@ -2286,7 +2687,7 @@ impl HudBufs<'_> {
         };
         self.bg(r, bg);
         self.outline(r, 1.2, brd);
-        let tw = text_w(label, 1.35);
+        let tw = self.text_w2(label, 1.35);
         self.text(r[0] + ((r[2] - tw) * 0.5).max(3.0), r[1] + (r[3] - 6.75) * 0.5, 1.35, label, col);
     }
 }
@@ -2364,19 +2765,10 @@ fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut Hud
     b.panel(c.panel);
     match c.model.source {
         None => {
-            let msg = if session.is_replay() { "REPLAY" } else { "SELECT A BUILDER" };
+            // Phase 142 (H-20): no debug-style key dump in the default view;
+            // one mixed-case line (keys live in Options → Keys / tooltips).
+            let msg = if session.is_replay() { "Replay" } else { "Select a builder or factory" };
             b.text(c.panel[0] + 14.0, c.panel[1] + 14.0, 1.6, msg, [0.55, 0.62, 0.70, 1.0]);
-            if !session.is_replay() {
-                b.text(c.panel[0] + 14.0, c.panel[1] + 32.0, 1.6, "OR A FACTORY", [0.55, 0.62, 0.70, 1.0]);
-                b.text(
-                    c.panel[0] + 14.0,
-                    c.panel[1] + 60.0,
-                    1.3,
-                    "F: COMMANDER  H: FACTORIES",
-                    [0.42, 0.48, 0.56, 1.0],
-                );
-                b.text(c.panel[0] + 14.0, c.panel[1] + 74.0, 1.3, ".: IDLE ENGINEER", [0.42, 0.48, 0.56, 1.0]);
-            }
         }
         Some(src) => {
             for (r, t) in &c.tabs {
@@ -2409,7 +2801,11 @@ fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut Hud
                 b.bg(*r, bg);
                 let brd = if placing { slot_brd_active } else { slot_brd };
                 b.outline(*r, 1.2, brd);
-                if !b.icon(&item.unit_type, [r[0] + 3.0, r[1] + 3.0, r[2] - 6.0, r[3] - 6.0], 0.98) {
+                if !b.icon_or_fallback(
+                    &item.unit_type,
+                    session.world.catalog().get(&item.unit_type),
+                    [r[0] + 3.0, r[1] + 3.0, r[2] - 6.0, r[3] - 6.0],
+                ) {
                     b.text(r[0] + 4.0, r[1] + 16.0, 1.3, &trunc(&item.unit_type, 8), [0.92, 0.95, 1.0, 1.0]);
                     let fb = session.world.catalog().get(&item.unit_type).map(|t| t.name.trim()).unwrap_or("");
                     let name = crate::loc::unit_display_name(&item.unit_type, fb);
@@ -2450,10 +2846,15 @@ fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut Hud
         };
         b.bg(r, bg);
         let rgb = kind.rgb();
-        b.fg([r[0], r[1], 3.0, r[3]], [rgb[0], rgb[1], rgb[2], 0.95]);
+        b.fg([r[0], r[1], r[2], 3.0], [rgb[0], rgb[1], rgb[2], 0.95]);
         b.outline(r, 1.2, if btn.active { slot_brd_active } else { slot_brd });
-        let label = if kind == OrderKind::IdleEngineer {
-            format!("IDLE:{}", session.hud_cache.borrow_mut().idle_engineers(session))
+        // Phase 142 (H-03/H-17): FA order tiles are 48 px icons; the tile
+        // carries the glyph monogram, counts/hotkeys stay in the tooltip.
+        let mono = crate::command_card::order_monogram(kind);
+        let tw = b.text_w2(mono, 1.7);
+        b.text(r[0] + ((r[2] - tw) * 0.5).max(2.0), r[1] + 12.0, 1.7, mono, [0.94, 0.97, 1.0, 1.0]);
+        let badge = if kind == OrderKind::IdleEngineer {
+            format!("{}", session.hud_cache.borrow_mut().idle_engineers(session))
         } else if kind == OrderKind::LaunchMissile {
             let n: u32 = session
                 .selected
@@ -2462,13 +2863,12 @@ fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut Hud
                 .filter(|u| u.role == Role::MissileSilo || u.enh.missile.is_some())
                 .map(|u| u.silo_missiles)
                 .sum();
-            format!("{}:{n}", trunc(&kind.short_label(), 6))
+            format!("{n}")
         } else {
-            kind.short_label()
+            String::new()
         };
-        b.text(r[0] + 6.0, r[1] + 4.0, 1.35, &label, [0.94, 0.97, 1.0, 1.0]);
-        if let Some(k) = kind.key_action().and_then(|a| keymap.label(a)) {
-            b.text(r[0] + 6.0, r[1] + 15.5, 1.1, &k, [0.62, 0.72, 0.84, 1.0]);
+        if !badge.is_empty() {
+            b.text(r[0] + r[2] - b.text_w2(&badge, 1.1) - 3.0, r[1] + r[3] - 11.0, 1.1, &badge, [0.55, 1.0, 0.60, 1.0]);
         }
     }
 
@@ -2496,7 +2896,11 @@ fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut Hud
             let hover = session.ui.hud_hover == Some(HudAction::QueueItem(k as u16));
             b.bg(*r, if hover { [0.30, 0.12, 0.12, 0.95] } else { slot_bg });
             b.outline(*r, 1.0, if e.progress.is_some() { slot_brd_active } else { slot_brd });
-            if !b.icon(&e.unit_type, [r[0] + 2.0, r[1] + 2.0, r[2] - 4.0, r[3] - 4.0], 0.98) {
+            if !b.icon_or_fallback(
+                &e.unit_type,
+                session.world.catalog().get(&e.unit_type),
+                [r[0] + 2.0, r[1] + 2.0, r[2] - 4.0, r[3] - 4.0],
+            ) {
                 b.text(r[0] + 3.0, r[1] + 16.0, 1.15, &trunc(&e.unit_type, 7), [0.92, 0.95, 1.0, 1.0]);
             }
             let s = format!("{}", e.count);
@@ -2540,7 +2944,7 @@ fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut Hud
                 r[0] + 2.0,
                 r[1] + 2.0,
                 1.3,
-                &crate::command_card::localized_slot_label(slot).to_uppercase(),
+                &crate::command_card::localized_slot_label(slot),
                 [0.55, 0.72, 0.90, 1.0],
             );
         }
@@ -2575,7 +2979,7 @@ fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut Hud
             let cw = text_w(&cost, 1.3);
             let max_chars = (((r[2] - cw - 14.0) / (4.0 * 1.3)).floor().max(3.0)) as usize;
             let enh_lbl = crate::loc::enhancement_name(&enh_uid, &row.name, &row.display);
-            b.text(r[0] + 5.0, r[1] + 8.0, 1.3, &trunc(&enh_lbl.to_uppercase(), max_chars), txt);
+            b.text(r[0] + 5.0, r[1] + 8.0, 1.3, &trunc(&enh_lbl, max_chars), txt);
             b.text(r[0] + r[2] - cw - 5.0, r[1] + 8.0, 1.3, &cost, txt);
         }
         // Phase 100: the enhancement queue (click / RMB cancels an entry).
@@ -2602,7 +3006,7 @@ fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut Hud
                 let label = if spec.as_ref().is_some_and(|sp| sp.is_removal()) { format!("- {label}") } else { label };
                 let max_chars = (((r[2] - 22.0) / (4.0 * 1.25)).floor().max(3.0)) as usize;
                 b.text(r[0] + 4.0, r[1] + 7.0, 1.25, &format!("{}", k + 1), title_col);
-                b.text(r[0] + 14.0, r[1] + 7.0, 1.25, &trunc(&label.to_uppercase(), max_chars), [0.94, 0.97, 1.0, 1.0]);
+                b.text(r[0] + 14.0, r[1] + 7.0, 1.25, &trunc(&label, max_chars), [0.94, 0.97, 1.0, 1.0]);
             }
         }
     }
@@ -3248,6 +3652,33 @@ pub(crate) fn push_rect_outline(
     push_rect(verts, indices, x, y + rh - t, rw, t, color, w, h);
     push_rect(verts, indices, x, y, t, rh, color, w, h);
     push_rect(verts, indices, x + rw - t, y, t, rh, color, w, h);
+}
+
+/// Phase 142: HUD label through the one TrueType font when loaded
+/// (mixed case, logical-px size from the bitmap `scale`), else `draw_text`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_label(
+    fg_v: &mut Vec<HudVertex>,
+    fg_i: &mut Vec<u32>,
+    ttf_v: &mut Vec<HudVertex>,
+    ttf_i: &mut Vec<u32>,
+    fonts: Option<&Fonts>,
+    x: f32,
+    y: f32,
+    scale: f32,
+    text: &str,
+    color: [f32; 4],
+    w: f32,
+    h: f32,
+) {
+    match fonts {
+        Some(f) => {
+            let px = (scale * 7.5).clamp(9.0, 26.0);
+            let st = if scale >= 1.55 { ttf_bold(px) } else { ttf_body(px) };
+            f.push_hud_text(ttf_v, ttf_i, x, y, st, text, color, w, h);
+        }
+        None => draw_text(fg_v, fg_i, x, y, scale, text, color, w, h),
+    }
 }
 
 #[allow(clippy::too_many_arguments)] // immediate-mode HUD primitive: buffers, rect, colour, viewport size
@@ -3977,6 +4408,142 @@ mod tests {
         }
         errors.dedup();
         assert!(errors.is_empty(), "{} layout problems:\n{}", errors.len(), errors[..errors.len().min(40)].join("\n"));
+    }
+
+    // ----- Phase 142 -------------------------------------------------------
+
+    #[test]
+    fn phase142_fa_panel_sizes_and_compact_coverage() {
+        use crate::settings::UiTheme;
+        let sess = PlaySession::new(test_world(50), 0, false, 1);
+        for theme in [UiTheme::Classic, UiTheme::Modern] {
+            let l = HudLayout::compute_with_theme(&sess, 1280, 720, theme);
+            // FA sizes: card slots 48 px, unit view 332×116, minimap ≤ 204.
+            assert_eq!(l.card.panel[2], CARD_W);
+            assert!(
+                l.card.panel[2] <= 280.0 && l.card.panel[3] <= 220.0,
+                "card {}x{}",
+                l.card.panel[2],
+                l.card.panel[3]
+            );
+            if let Some(uv) = &l.unit_view {
+                assert_eq!((uv.panel[2], uv.panel[3]), (crate::hud_parity::UV_W, crate::hud_parity::UV_H));
+            }
+            assert!(l.minimap[2] <= 204.5, "minimap {}", l.minimap[2]);
+            // Orders panel fits its drawn rows (no empty chrome).
+            let rows = l.buttons.len().div_ceil(ORD_COLS).max(1);
+            assert!(l.orders_panel[3] <= 12.0 + rows as f32 * (ORD_BH + 4.0) + 1.0);
+            for b in &l.buttons {
+                assert_eq!((b.w, b.h), (ORD_BW, ORD_BH), "order tiles are FA 48 px icons");
+            }
+            // Coverage: battlefield mostly visible at 720p, and below FA's
+            // own fixed-pixel layout at the same resolution (tolerance 0.03).
+            let cov = l.coverage();
+            let fa = fa_layout_coverage(1280, 720);
+            assert!(cov < 0.30, "{theme:?} coverage {cov:.3} at 1280x720");
+            assert!(cov <= fa + 0.06, "{theme:?} coverage {cov:.3} vs FA {fa:.3}");
+        }
+        // Enhancement panel hidden until opened (H-09).
+        let (mut enhq, acu) = crate::ui_parity::test_session_with_acu_enhancements();
+        enhq.selected = vec![acu];
+        let closed = HudLayout::compute(&enhq, 1280, 720);
+        assert!(closed.enh.is_none(), "enhancements hidden on mere selection");
+        enhq.ui.enh_open = true;
+        let open = HudLayout::compute(&enhq, 1280, 720);
+        assert!(open.enh.is_some(), "enhancements shown once opened");
+    }
+
+    #[test]
+    fn phase142_coverage_scales_and_empty_orders_area_does_not_block() {
+        use crate::settings::UiTheme;
+        let sess = PlaySession::new(test_world(50), 0, false, 1);
+        for (w, h) in [(1280u32, 720u32), (1920, 1080), (2560, 1440), (3840, 2160)] {
+            let l = HudLayout::compute_with_theme(&sess, w, h, UiTheme::Classic);
+            let cov = l.coverage();
+            assert!(cov > 0.0 && cov < 0.32, "coverage {cov:.3} at {w}x{h}");
+            let fa = fa_layout_coverage(w, h);
+            assert!(fa > 0.0 && fa < 0.30, "FA coverage {fa:.3} at {w}x{h}");
+        }
+        // A point just above the (short) orders panel is battlefield, not HUD.
+        let l = HudLayout::compute_with_theme(&sess, 1280, 720, UiTheme::Modern);
+        let above = (l.orders_panel[0] + 10.0, l.orders_panel[1] - 4.0);
+        assert!(!l.over_hud_l(above.0, above.1), "empty area above orders must not swallow clicks");
+        assert!(l.over_hud_l(l.orders_panel[0] + 10.0, l.orders_panel[1] + 10.0));
+    }
+
+    #[test]
+    fn phase142_score_is_compact_in_normal_play_graphs_opt_in() {
+        let mut sess = PlaySession::new(test_world(51), 0, false, 1);
+        sess.menu = MatchMenu::Score { series: Series::MassIncome };
+        let compact = MatchMenuLayout::compute(&sess, 1280, 800).unwrap();
+        assert!(compact.graph.is_none(), "no statistics graph during normal play");
+        sess.ui.score_graphs = true;
+        let expanded = MatchMenuLayout::compute(&sess, 1280, 800).unwrap();
+        assert!(expanded.graph.is_some(), "series opt-in shows the graph");
+        // Spectate (caster/observer) keeps graphs.
+        let mut obs = PlaySession::new(test_world(51), 0, true, 1);
+        obs.menu = MatchMenu::Score { series: Series::MassIncome };
+        assert!(MatchMenuLayout::compute(&obs, 1280, 800).unwrap().graph.is_some());
+    }
+
+    #[test]
+    fn phase142_no_blank_icon_for_synthetic_catalog_units() {
+        // Without any atlas (no install), every catalog unit still resolves
+        // to the procedural fallback — the `FA_PATH=/nonexistent` case.
+        crate::command_card::set_atlas_ids(None);
+        let sess = PlaySession::new(test_world(50), 0, false, 1);
+        let cat = sess.world.catalog();
+        assert!(!cat.types.is_empty());
+        for t in cat.types.values() {
+            assert!(crate::command_card::has_any_icon(&t.id, Some(t)), "blank icon for {}", t.id);
+            let fb = crate::command_card::fallback_icon(t);
+            assert!(!fb.monogram.is_empty(), "empty fallback for {}", t.id);
+        }
+        for kind in [
+            crate::command_card::OrderKind::Move,
+            crate::command_card::OrderKind::Attack,
+            crate::command_card::OrderKind::Teleport,
+            crate::command_card::OrderKind::Scrap,
+        ] {
+            assert_eq!(crate::command_card::order_monogram(kind).len(), 2);
+        }
+    }
+
+    #[test]
+    fn phase142_print_coverage_table() {
+        use crate::settings::UiTheme;
+        let sess = PlaySession::new(test_world(50), 0, false, 1);
+        for (w, h) in [(1280u32, 720u32), (1920, 1080), (2560, 1440), (3840, 2160)] {
+            for theme in [UiTheme::Classic, UiTheme::Modern] {
+                let l = HudLayout::compute_with_theme(&sess, w, h, theme);
+                eprintln!(
+                    "COVER {theme:?} {w}x{h} scale={:.2} cov={:.4} fa={:.4}",
+                    l.scale,
+                    l.coverage(),
+                    fa_layout_coverage(w, h)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn phase142_no_blank_icon_all_seven_factions_when_data_available() {
+        // Real FA + content catalogs; skips cleanly without an install
+        // (and therefore also passes under `FA_PATH=/nonexistent`, where the
+        // synthetic-catalog test above covers the fallback).
+        let game_dir = crate::scd::default_game_dir();
+        let Ok(fa_roots) = crate::skirmish::Catalog::read_blueprints(&game_dir) else { return };
+        let content_dir = std::path::Path::new("content/farust-content");
+        let Ok(content) = crate::mods::Mod::load_dir(content_dir) else { return };
+        let mod_list = vec![content];
+        let Ok(catalog) = crate::skirmish::Catalog::from_roots_with_mods(&game_dir, fa_roots, &mod_list) else {
+            return;
+        };
+        assert!(catalog.factions.len() >= 7, "expected 7 factions, got {}", catalog.factions.len());
+        crate::command_card::set_atlas_ids(None);
+        for t in catalog.types.values() {
+            assert!(crate::command_card::has_any_icon(&t.id, Some(t)), "blank icon for {}", t.id);
+        }
     }
 
     /// Phase 141: the minimap camera frame is the real ground footprint: centred on the

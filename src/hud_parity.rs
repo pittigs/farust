@@ -10,9 +10,10 @@ use crate::ui_kit::{ClassicPalette, Fonts, TextStyle, body, bold};
 use crate::ui_parity::{UnitView, WheelItem, fmt_rate};
 use crate::viewer::HudVertex;
 
-/// Unit-view panel size (logical px).
-pub const UV_W: f32 = 392.0;
-pub const UV_H: f32 = 156.0;
+/// Unit-view panel size (logical px). Phase 142: FA's unit-view panel
+/// (`build-over-back_bmp.dds` in textures.scd) is 332×116.
+pub const UV_W: f32 = 332.0;
+pub const UV_H: f32 = 116.0;
 /// Selection grid cell.
 pub const CELL: f32 = 44.0;
 pub const CELL_GAP: f32 = 4.0;
@@ -249,7 +250,18 @@ pub fn draw_unit_view(d: &mut Draw, session: &PlaySession, l: &UnitViewLayout) {
             let rgb = army_rgb(&session.world, v.army);
             d.outline(pr, 1.4, [rgb[0], rgb[1], rgb[2], 0.95]);
             if !d.icon(&v.type_id, [pr[0] + 3.0, pr[1] + 3.0, pr[2] - 6.0, pr[3] - 6.0], 0.98) {
-                d.fg([pr[0] + 10.0, pr[1] + 10.0, pr[2] - 20.0, pr[3] - 20.0], [rgb[0], rgb[1], rgb[2], 0.85]);
+                // Phase 142 (H-15): procedural portrait for units without an
+                // atlas icon (content factions / no install) — never blank.
+                if let Some(t) = session.world.catalog().get(&v.type_id) {
+                    let fb = crate::command_card::fallback_icon(t);
+                    d.fg(
+                        [pr[0] + 3.0, pr[1] + 3.0, pr[2] - 6.0, pr[3] - 6.0],
+                        [fb.tint[0] * 0.35, fb.tint[1] * 0.35, fb.tint[2] * 0.35, 0.95],
+                    );
+                    d.text(pr[0] + 14.0, pr[1] + 22.0, 16.0, true, fb.monogram, 40.0, fb.tint);
+                } else {
+                    d.fg([pr[0] + 10.0, pr[1] + 10.0, pr[2] - 20.0, pr[3] - 20.0], [rgb[0], rgb[1], rgb[2], 0.85]);
+                }
             }
             if v.tier > 0 {
                 d.text(pr[0] + 3.0, pr[1] + 2.0, 10.0, true, &format!("T{}", v.tier), 30.0, d.title_col());
@@ -383,8 +395,18 @@ pub fn draw_unit_view(d: &mut Draw, session: &PlaySession, l: &UnitViewLayout) {
                 };
                 d.bg(*r, bg);
                 if !d.icon(&g.type_id, [r[0] + 2.0, r[1] + 2.0, r[2] - 4.0, r[3] - 8.0], 0.95) {
-                    let short: String = g.type_id.chars().take(7).collect();
-                    d.text(r[0] + 3.0, r[1] + 4.0, 9.0, false, &short, r[2] - 6.0, white);
+                    // Phase 142: procedural fallback, never a blank cell.
+                    if let Some(t) = session.world.catalog().get(&g.type_id) {
+                        let fb = crate::command_card::fallback_icon(t);
+                        d.fg(
+                            [r[0] + 2.0, r[1] + 2.0, r[2] - 4.0, r[3] - 8.0],
+                            [fb.tint[0] * 0.35, fb.tint[1] * 0.35, fb.tint[2] * 0.35, 0.95],
+                        );
+                        d.text(r[0] + 8.0, r[1] + 10.0, 13.0, true, fb.monogram, r[2] - 10.0, fb.tint);
+                    } else {
+                        let short: String = g.type_id.chars().take(7).collect();
+                        d.text(r[0] + 3.0, r[1] + 4.0, 9.0, false, &short, r[2] - 6.0, white);
+                    }
                 }
                 d.fg([r[0] + 2.0, r[1] + r[3] - 5.0, (r[2] - 4.0) * g.hp_frac, 3.0], hp_rgb(g.hp_frac));
                 let cnt = g.units.len().to_string();

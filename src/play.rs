@@ -735,11 +735,10 @@ impl PlaySession {
             audio: Default::default(),
             hover_world: None,
             drag_box_world: None,
-            status_banner: if spectate {
-                "Spectator AI active (F1 take control, F2 FOW)".to_string()
-            } else {
-                "B:Fac M:Mex P:PGen D:PD N:Rad | G/T/Y/U:Build | F1:AI F2:FOW".to_string()
-            },
+            // Phase 142 (H-20): no debug-style key strip in the default view;
+            // the banner only carries transient match messages. Keys live in
+            // Options → Keys and in tooltips.
+            status_banner: if spectate { "Spectating — F1 to take control".to_string() } else { String::new() },
             replay: None,
             ui: crate::controls::UiState::default(),
             net: None,
@@ -1347,7 +1346,12 @@ impl PlaySession {
             }
             HudAction::UnloadTransport => self.trigger_unload_mode(),
             HudAction::ToggleRepeat => self.trigger_toggle_repeat(),
-            HudAction::EnhanceNext => self.trigger_enhance_selected(shift),
+            HudAction::EnhanceNext => {
+                // Phase 142 (H-09): the Enhance action opens the panel;
+                // cycling the choice only happens while it is open.
+                self.ui.enh_open = true;
+                self.trigger_enhance_selected(shift);
+            }
             HudAction::ToggleShield => self.trigger_toggle_shield(),
             HudAction::Order(kind) => self.trigger_order(kind),
             HudAction::CardItem(idx) => self.trigger_card_item(idx as usize, shift, false),
@@ -3468,6 +3472,9 @@ impl PlayApp {
                 self.load_save_file(&path);
             }
             hud::MatchMenuAction::SwitchScoreSeries(series) => {
+                // Phase 142: picking a series tab is the explicit opt-in that
+                // shows statistics graphs during normal play.
+                self.session.ui.score_graphs = true;
                 if let hud::MatchMenu::Score { series: s } = &mut self.session.menu {
                     *s = series;
                 }
