@@ -10,6 +10,21 @@ of every phase are in `docs/PLAN.md`.
 
 ### rules v26 — current (protocol v30, replay header v9, settings schema 14)
 
+- **Phase 144: explosions & effects II** (render / audio side only; rules stay v26,
+  `sim-run` hash unchanged). Explosions were single short puffs: the emitter spawner
+  clamped every particle to 3.2 s and size 38 (FA smoke lives 8.5–39 s, nuke rings end
+  at 76–90), burst counts to 5 (FA authors up to 65/s) and dropped every emitter after
+  the 4th. Now bursts keep up to 14 particles per emitter and 8 emitters, FA-authored
+  lifetimes up to 15 s and sizes to 96; the ACU / strategic-nuke sequence is rebuilt at
+  FA scale (white flash, 56-unit fireball, twin shockwaves to 88, mushroom cap still
+  smoking at 10 s+, ground dust, debris) next to FA's own `TNuke*` templates; every
+  death and impact flashes light on the terrain; large wrecks burn a scorch mark and a
+  dead commander stamps the 30-unit nuke scorch (it leaves no wreck); an ACU death
+  shakes the camera. The ACU death weapon was verified, not changed: all four FA ACUs
+  load `death_damage 45000 / death_radius 30`, exactly the blueprints' Death Nuke inner
+  ring (outer ring 5000/40 remains unmodelled). New: `farust effects strip
+  <UNIT_ID|impact:UNIT_ID|NUKE>` renders an 8-frame effect strip for review
+  (`docs/phase144/`, before/after).
 - **Phase 145: adjacency made visible** (UI / input only; rules, protocol and every golden
   unchanged). A scripted reproduction through the interactive session
   (`farust adjacency repro`) showed the rules 26 bonuses work in a real skirmish for all

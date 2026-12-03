@@ -805,16 +805,14 @@ mod tests {
         let mut max_off = 0.0f32;
         for _ in 0..90 {
             let _ = sc.step(&mut cam, 1.0 / 60.0, (512.0, 512.0), |_, _| 0.0);
-            let d = (cam.target[0] - sc.desired_target[0]).abs()
-                + (cam.target[2] - sc.desired_target[2]).abs();
+            let d = (cam.target[0] - sc.desired_target[0]).abs() + (cam.target[2] - sc.desired_target[2]).abs();
             max_off = max_off.max(d);
         }
         assert!(max_off > 0.5, "shake visibly offsets the camera ({max_off})");
         for _ in 0..240 {
             let _ = sc.step(&mut cam, 1.0 / 60.0, (512.0, 512.0), |_, _| 0.0);
         }
-        let settled = (cam.target[0] - sc.desired_target[0]).abs()
-            + (cam.target[2] - sc.desired_target[2]).abs();
+        let settled = (cam.target[0] - sc.desired_target[0]).abs() + (cam.target[2] - sc.desired_target[2]).abs();
         assert!(settled < 0.05, "camera settles back on the desired target ({settled})");
     }
 
