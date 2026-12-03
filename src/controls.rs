@@ -2263,12 +2263,14 @@ pub fn append_ui_overlays(
     zoom_boost: f32,
 ) {
     let scale = SCALE as f32;
-    let w = 0.16 * zoom_boost.sqrt();
+    // Phase 142b: FA-like range rings — thin (≈1.5 px at play zoom via the
+    // zoom-boost world width), semi-transparent, one colour per ring type.
+    let w = 0.07 * zoom_boost.sqrt();
     let world = &session.world;
     let interp = session.interp.borrow();
 
-    // Range rings (dedupe identical rings of the same type at the same spot isn't needed;
-    // cap the number of ringed units to keep big selections readable).
+    // Phase 142b: identical rings of the same unit type merge into one set
+    // (first unit of the type), however large the selection; still capped.
     let mut ringed = 0;
     let mut seen_types: Vec<&str> = Vec::new();
     // Phase 141: the range overlay toggle adds the weapon range of every own unit.
@@ -2276,35 +2278,32 @@ pub fn append_ui_overlays(
         for u in world.units().filter(|u| u.alive && u.carried_by.is_none() && u.army == session.human_army) {
             if u.max_range > 0 && !session.selected.contains(&u.id) {
                 let c = interp.unit_visual_xz(u);
-                terrain_ring(verts, indices, scmap, c, u.max_range as f32 / scale, w * 0.8, [1.0, 0.30, 0.22, 0.18]);
+                terrain_ring(verts, indices, scmap, c, u.max_range as f32 / scale, w * 0.8, [1.0, 0.30, 0.22, 0.16]);
             }
         }
     }
     for id in &session.selected {
         let Some(u) = world.unit(*id) else { continue };
-        if session.selected.len() > 12 {
-            // Large selections: one set of rings per unit type.
-            if seen_types.contains(&u.type_id.as_str()) {
-                continue;
-            }
-            seen_types.push(u.type_id.as_str());
+        if seen_types.contains(&u.type_id.as_str()) {
+            continue;
         }
+        seen_types.push(u.type_id.as_str());
         ringed += 1;
         if ringed > 16 {
             break;
         }
         let c = interp.unit_visual_xz(u);
         if u.max_range > 0 {
-            terrain_ring(verts, indices, scmap, c, u.max_range as f32 / scale, w, [1.0, 0.30, 0.22, 0.30]);
+            terrain_ring(verts, indices, scmap, c, u.max_range as f32 / scale, w, [1.0, 0.30, 0.22, 0.28]);
         }
         if u.vision_radius > 0 {
-            terrain_ring(verts, indices, scmap, c, u.vision_radius as f32 / scale, w * 0.8, [0.90, 0.92, 0.95, 0.25]);
+            terrain_ring(verts, indices, scmap, c, u.vision_radius as f32 / scale, w * 0.8, [0.55, 0.75, 1.0, 0.22]);
         }
         if u.radar_radius > 0 {
-            terrain_ring(verts, indices, scmap, c, u.radar_radius as f32 / scale, w, [0.30, 1.0, 0.55, 0.30]);
+            terrain_ring(verts, indices, scmap, c, u.radar_radius as f32 / scale, w, [0.30, 1.0, 0.55, 0.26]);
         }
         if u.shield_radius > 0 {
-            terrain_ring(verts, indices, scmap, c, u.shield_radius as f32 / scale, w * 1.3, [0.35, 0.65, 1.0, 0.35]);
+            terrain_ring(verts, indices, scmap, c, u.shield_radius as f32 / scale, w * 1.2, [0.35, 0.65, 1.0, 0.30]);
         }
     }
     drop(interp);

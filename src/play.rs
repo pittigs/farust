@@ -158,6 +158,11 @@ pub struct UnitMeshCache {
 }
 
 impl UnitMeshCache {
+    /// Phase 142b: normalized mesh of a unit type (HUD mesh icons).
+    pub fn mesh(&self, type_id: &str) -> Option<&NormalizedMesh> {
+        self.by_type.get(type_id)
+    }
+
     /// Phase 140: mean team-mask weight (`SpecTeam.a`) over `type_id`'s albedo.
     pub(crate) fn team_mask_coverage(&self, type_id: &str) -> Option<f32> {
         let a = self.by_type.get(type_id)?.albedo.as_ref()?;
@@ -1876,12 +1881,15 @@ pub(crate) fn build_skirmish_render_frame_ex(
             );
         }
 
+        // Phase 142b: FA health bars — small and thin, directly at the unit,
+        // green/yellow/red by health, only for damaged or selected units
+        // (Phase 140 screen-pixel floors still apply via `overlay_sizes`).
         if on_screen
             && u.carried_by.is_none()
             && !hide_overlays
-            && ((is_sel && draw_full_hp_sel_bars) || u.hp < u.max_hp || u.role == Role::Commander)
+            && ((is_sel && draw_full_hp_sel_bars) || u.hp < u.max_hp)
         {
-            let bar_y = wy + (radius_m * 1.25).max(2.4) + 1.2;
+            let bar_y = wy + (radius_m * 1.05).max(1.5) + 0.35;
             let (bar_w, bar_h) = (ov.bar_width, ov.bar_height);
             let frac = (u.hp as f32 / u.max_hp.max(1) as f32).clamp(0.0, 1.0);
             // Phase 90: colour-blind mode swaps green / yellow / red for blue / yellow / vermillion.
@@ -1894,7 +1902,7 @@ pub(crate) fn build_skirmish_render_frame_ex(
                 } else {
                     hp[2]
                 },
-                0.10,
+                0.92,
             );
             append_bar_billboard(
                 &mut out.verts,
@@ -1910,7 +1918,8 @@ pub(crate) fn build_skirmish_render_frame_ex(
 
         if let Some(ref job) = u.build {
             let prog = (job.progress_permille() as f32 / 1000.0).clamp(0.0, 1.0);
-            let bar_y = wy + (radius_m * 1.25).max(2.4) + 2.0;
+            // Phase 142b: build bar sits with the health bar at the unit.
+            let bar_y = wy + (radius_m * 1.05).max(1.5) + 1.1;
             let bar_w = ov.bar_width.max(2.4);
             append_bar_billboard(
                 &mut out.verts,
@@ -2195,7 +2204,8 @@ fn append_bar_billboard(
     let sf = s0 + width * fill_frac.clamp(0.0, 1.0);
     let n = [0.0, 1.0, 0.0];
 
-    let bg = [0.08, 0.08, 0.10, 0.0];
+    // Phase 142b: dark backing so the thin fill reads against any terrain.
+    let bg = [0.05, 0.06, 0.08, 0.55];
     let b = verts.len() as u32;
     verts.extend_from_slice(&[
         GpuVertex { position: at(s0, 0.0, 0.0), normal: n, uv: [0.5, 0.5], color: bg },
@@ -2678,29 +2688,55 @@ pub(crate) fn upload_hud_icons(
     queue: &wgpu::Queue,
     resources: &mut GpuSceneResources,
     session: &PlaySession,
+    meshes: &UnitMeshCache,
 ) {
     // Phase 23/37: grid atlas of every catalog unit icon, TrueType HUD font atlas, and FA localization tables.
-    let Some(dir) = game_dir else {
-        crate::command_card::set_atlas_ids(None);
-        hud::set_hud_fonts(None);
-        return;
-    };
-    crate::loc::init(dir);
-    let hud_fonts = std::sync::Arc::new(crate::ui_kit::Fonts::load(dir));
-    if hud_fonts.has_faces() {
-        resources.set_hud_font_texture(device, queue, &hud_fonts.atlas);
-        hud::set_hud_fonts(Some(hud_fonts));
+    if let Some(dir) = game_dir {
+        crate::loc::init(dir);
+        let hud_fonts = std::sync::Arc::new(crate::ui_kit::Fonts::load(dir));
+        if hud_fonts.has_faces() {
+            resources.set_hud_font_texture(device, queue, &hud_fonts.atlas);
+            hud::set_hud_fonts(Some(hud_fonts));
+        } else {
+            hud::set_hud_fonts(None);
+        }
     } else {
         hud::set_hud_fonts(None);
     }
-    let ids = crate::command_card::atlas_icon_ids(session.world.catalog());
-    match crate::command_card::load_icon_atlas(dir, &ids) {
-        Some((atlas, found_ids)) => {
-            resources.set_hud_icons_texture(device, queue, &atlas);
-            crate::command_card::set_atlas_ids(Some(found_ids));
+    // Phase 142b: FA build icons where the install has them; a distinct
+    // mesh-silhouette icon for every other unit (content factions, missing
+    // DDS, no install), plus FA order icons / original pictograms. The HUD
+    // is therefore complete with no install and no blank slot anywhere.
+    let cat = session.world.catalog();
+    let ids = crate::command_card::atlas_icon_ids(cat);
+    let base = game_dir.and_then(|dir| crate::command_card::load_icon_atlas(dir, &ids)).unwrap_or_else(|| {
+        (crate::dds_decode::RgbaImage { width: 1024, height: 64, pixels: vec![0u8; 1024 * 64 * 4] }, Vec::new())
+    });
+    let found: std::collections::HashSet<&str> = base.1.iter().map(String::as_str).collect();
+    let mut extra = crate::command_card::order_icons(game_dir);
+    for id in &ids {
+        if found.contains(id.as_str()) {
+            continue;
         }
-        None => crate::command_card::set_atlas_ids(None),
+        let Some(t) = cat.get(id) else { continue };
+        let Some(m) = meshes.mesh(id) else { continue };
+        let spec = crate::strategic_icons::classify(t, None);
+        extra.push((
+            id.clone(),
+            crate::command_card::mesh_icon(
+                &m.positions,
+                &m.indices,
+                [0.62, 0.68, 0.75, 1.0],
+                spec,
+                (t.size[0] as f32 / crate::sim::SCALE as f32, t.size[2] as f32 / crate::sim::SCALE as f32),
+                t.weapons.len().min(255) as u8,
+                crate::command_card::icon_variant(&t.id),
+            ),
+        ));
     }
+    let (atlas, all_ids) = crate::command_card::extend_atlas(base, extra);
+    resources.set_hud_icons_texture(device, queue, &atlas);
+    crate::command_card::set_atlas_ids(Some(all_ids));
 }
 
 // ---------------------------------------------------------------------------
@@ -2848,7 +2884,7 @@ pub fn render_skirmish_snapshot(
         resources.set_minimap_texture(&device, &queue, mm);
     }
     resources.set_dynamic_decal_textures(&device, &queue, &scene::load_dynamic_decal_textures(game_dir));
-    upload_hud_icons(game_dir, &device, &queue, &mut resources, session);
+    upload_hud_icons(game_dir, &device, &queue, &mut resources, session, meshes);
     let templates = upload_unit_templates(&device, &queue, &resources, meshes);
     upload_frame_resources(&device, &mut resources, &templates, session, map, meshes, &camera, width, height);
 
@@ -3294,7 +3330,7 @@ impl PlayApp {
             &queue,
             &scene::load_dynamic_decal_textures(self.game_dir.as_deref()),
         );
-        upload_hud_icons(self.game_dir.as_deref(), &device, &queue, &mut resources, &self.session);
+        upload_hud_icons(self.game_dir.as_deref(), &device, &queue, &mut resources, &self.session, &self.meshes);
         let templates = upload_unit_templates(&device, &queue, &resources, &self.meshes);
         upload_frame_resources(
             &device,

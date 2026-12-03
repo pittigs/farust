@@ -1982,6 +1982,9 @@ fn cmd_play(args: &[String]) -> Result<(), String> {
         .transpose()?
         .map(|a| a.clamp(0.0, 1.0));
     let snapshot_select = has_flag(args, "--snapshot-select");
+    // Phase 142b: snapshot as the human player (no forced spectate), so the
+    // default human HUD (compact score, no observer graph) is captured.
+    let snapshot_human = has_flag(args, "--snapshot-human");
     if has_flag(args, "--lobby") {
         return lobby::run_lobby(
             &game_dir,
@@ -2047,6 +2050,20 @@ fn cmd_play(args: &[String]) -> Result<(), String> {
     if let Some(out_path) = snapshot_out {
         if session.loading() {
             session.finish_load_blocking();
+        } else if snapshot_human {
+            for _ in 0..snapshot_ticks {
+                if session.world.result().is_some() {
+                    break;
+                }
+                session.step_sim();
+                render_prep::snapshot_warm_up(
+                    &session,
+                    &map.scmap,
+                    &meshes,
+                    width as f32 / height as f32,
+                    snapshot_ticks,
+                );
+            }
         } else {
             session.spectate = true;
             if !session.ais.iter().any(|ai| ai.army == session.human_army) {
@@ -2074,11 +2091,17 @@ fn cmd_play(args: &[String]) -> Result<(), String> {
             session.interp.borrow_mut().set_alpha(alpha);
         }
         if snapshot_select {
+            let human = session.human_army;
             session.selected = session
                 .world
                 .units()
-                .filter(|u| u.alive && u.carried_by.is_none() && (u.moving || !u.orders.is_empty()))
-                .take(24)
+                .filter(|u| {
+                    u.alive
+                        && u.carried_by.is_none()
+                        && (!snapshot_human || u.army == human)
+                        && (u.moving || !u.orders.is_empty() || snapshot_human)
+                })
+                .take(if snapshot_human { 8 } else { 24 })
                 .map(|u| u.id)
                 .collect();
         }
