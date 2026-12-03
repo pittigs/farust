@@ -676,6 +676,225 @@ pub(crate) fn pixel_scale(w: u32, h: u32) -> f32 {
     crate::settings::ui_scale_for(w, h).round().max(1.0)
 }
 
+// ---------------------------------------------------------------------------
+// Phase 149: large panel symbols, callsigns and battlefield symbols
+// ---------------------------------------------------------------------------
+
+/// Phase 149: 1–3 character callsign from a unit's display name (word initials,
+/// else the first letters of the name, else of the type id). Deterministic.
+pub(crate) fn callsign(name: &str, type_id: &str) -> String {
+    let words: Vec<String> = name
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(|w| w.to_ascii_uppercase())
+        .collect();
+    let mut s: String = if words.len() >= 2 {
+        words.iter().filter_map(|w| w.chars().next()).take(3).collect()
+    } else if let Some(w) = words.first() {
+        w.chars().take(3).collect()
+    } else {
+        type_id.chars().filter(|c| c.is_ascii_alphanumeric()).take(3).collect::<String>().to_ascii_uppercase()
+    };
+    if s.is_empty() {
+        s = "U".to_string();
+    }
+    s
+}
+
+/// Phase 149: secondary weapon mark (single letter) distinguishing units that
+/// share a symbol: `A` anti-air, `R` artillery/long-range, `N` naval/torpedo,
+/// `M` missile, `E` engineer/builder, `S` support/intel, `D` direct fire.
+pub(crate) fn weapon_mark(t: &UnitType) -> char {
+    if t.role.is_builder() || t.weapons.is_empty() && matches!(t.role, crate::skirmish::Role::Engineer) {
+        return 'E';
+    }
+    if t.weapons.iter().any(|w| w.kamikaze) {
+        return 'M';
+    }
+    if !t.weapons.is_empty() && t.weapons.iter().all(|w| w.anti_air && !w.anti_surface) {
+        return 'A';
+    }
+    if t.weapons.iter().any(|w| w.naval_only) {
+        return 'N';
+    }
+    if t.weapons.iter().any(|w| w.anti_surface && w.splash_radius > 0 && w.range >= 40 * crate::sim::SCALE) {
+        return 'R';
+    }
+    if t.weapons.iter().any(|w| w.anti_surface) {
+        return 'D';
+    }
+    if t.weapons.is_empty() {
+        return 'S';
+    }
+    'D'
+}
+
+/// Phase 149: assigns a unique callsign to every type in `types` within each
+/// (spec, base callsign) group by appending a distinguishing character taken
+/// from the type id (then a digit), so no two units sharing a symbol share a
+/// tile either. Returns `type_id -> callsign` (at most 3 chars + mark is drawn
+/// separately by the tile renderer).
+pub(crate) fn assign_callsigns(types: &[&UnitType]) -> std::collections::BTreeMap<String, String> {
+    let mut used: std::collections::HashSet<(IconSpec, String)> = std::collections::HashSet::new();
+    let mut out = std::collections::BTreeMap::new();
+    for t in types {
+        let spec = classify(t, None);
+        let base = callsign(&t.name, &t.id);
+        let mut cs = base.clone();
+        if used.contains(&(spec, cs.clone())) {
+            // Append characters from the id (skipping the shared prefix) until unique.
+            let suffix: Vec<char> =
+                t.id.chars().filter(|c| c.is_ascii_alphanumeric()).map(|c| c.to_ascii_uppercase()).collect();
+            let mut extra = String::new();
+            for c in suffix.iter().rev() {
+                extra.push(*c);
+                let cand = format!("{}{extra}", &base[..base.len().min(2)]);
+                if !used.contains(&(spec, cand.clone())) {
+                    cs = cand.chars().take(3).collect();
+                    break;
+                }
+            }
+            let mut n = 2u32;
+            while used.contains(&(spec, cs.clone())) {
+                cs = format!("{}{n}", &base[..base.len().min(2)]);
+                n += 1;
+            }
+        }
+        used.insert((spec, cs.clone()));
+        out.insert(t.id.clone(), cs);
+    }
+    out
+}
+
+/// Phase 149: normalised shape test (`u, v` in `0..=1` over the shape box),
+/// mirroring [`Shape::inside`] so a symbol can be rasterised directly at any
+/// pixel size instead of scaling the small strategic bitmap.
+fn inside_norm(shape: Shape, u: f32, v: f32) -> bool {
+    if !(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v) {
+        return false;
+    }
+    let dx = (u - 0.5).abs() * 2.0; // 0 at centre, 1 at the side edge
+    let dy = (v - 0.5).abs() * 2.0;
+    match shape {
+        Shape::Land => dx + dy <= 1.0,
+        Shape::Bot => dx <= 1.0 - dy * 0.85,
+        Shape::Fighter | Shape::Bomber => dx <= v + 0.05,
+        Shape::Gunship => dx <= 1.0 - v * 0.75,
+        Shape::Ship => dx * dx + (1.0 - v) * (1.0 - v) * 4.0 <= 1.05,
+        Shape::Sub => dx <= ((0.5 - v) * 2.0).clamp(0.0, 1.0) + 0.05,
+        Shape::Factory | Shape::Structure => true,
+        Shape::Commander => dx + dy <= 1.35,
+        Shape::Experimental => dx * dx + dy * dy <= 1.0,
+        Shape::Strategic => dx + dy <= 1.0,
+    }
+}
+
+/// Phase 149: draws `spec` directly at `size`×`size` pixels (panel tile size):
+/// army-coloured shape, black outline and glyph, white tech bars. `bg` fills
+/// the tile; the symbol occupies the upper ~72 % so the caller can stamp a
+/// callsign underneath. Crisp by construction (rasterised at `size`).
+pub(crate) fn render_large(spec: IconSpec, size: u32, army: [f32; 3], bg: [u8; 4]) -> RgbaImage {
+    let n = size.max(8) as i32;
+    let mut pixels = vec![0u8; (n * n * 4) as usize];
+    let set = |pixels: &mut Vec<u8>, x: i32, y: i32, c: [u8; 4]| {
+        if (0..n).contains(&x) && (0..n).contains(&y) {
+            let i = ((y * n + x) * 4) as usize;
+            pixels[i..i + 4].copy_from_slice(&c);
+        }
+    };
+    for i in 0..(n * n) as usize {
+        pixels[i * 4..i * 4 + 4].copy_from_slice(&bg);
+    }
+    let army8 = [(army[0] * 255.0) as u8, (army[1] * 255.0) as u8, (army[2] * 255.0) as u8, 255];
+    let ink: [u8; 4] = [8, 8, 10, 255];
+    // Symbol box: centred, upper part of the tile.
+    let sw = (n as f32 * 0.78) as i32;
+    let sh = (n as f32 * 0.62) as i32;
+    let ox = (n - sw) / 2;
+    let oy = (n as f32 * 0.06) as i32;
+    let inside = |x: i32, y: i32| {
+        (ox..ox + sw).contains(&x)
+            && (oy..oy + sh).contains(&y)
+            && inside_norm(spec.shape, (x - ox) as f32 / sw.max(1) as f32, (y - oy) as f32 / sh.max(1) as f32)
+    };
+    for y in 0..n {
+        for x in 0..n {
+            if inside(x, y) {
+                // Darker lower edge, like FA's bevel.
+                let c = if !inside(x, y + 1) { shade(army8, 0.72) } else { army8 };
+                set(&mut pixels, x, y, c);
+            } else if (-1..=1).any(|dy| (-1..=1).any(|dx| inside(x + dx, y + dy))) {
+                set(&mut pixels, x, y, ink);
+            }
+        }
+    }
+    // Glyph, drawn as blocks at this size.
+    let bm = spec.glyph.bitmap();
+    if !bm.is_empty() {
+        let gw = bm[0].len() as i32;
+        let gh = bm.len() as i32;
+        let cell = ((sw.min(sh) as f32 * 0.62) / gw.max(gh) as f32).max(1.0);
+        let (gx0, gy0) = (ox + (sw - (gw as f32 * cell) as i32) / 2, oy + (sh - (gh as f32 * cell) as i32) / 2);
+        for (r, row) in bm.iter().enumerate() {
+            for (c, ch) in row.bytes().enumerate() {
+                if ch == b'#' {
+                    let bx = gx0 + (c as f32 * cell) as i32;
+                    let by = gy0 + (r as f32 * cell) as i32;
+                    for yy in by..by + (cell.ceil() as i32).max(1) {
+                        for xx in bx..bx + (cell.ceil() as i32).max(1) {
+                            set(&mut pixels, xx, yy, ink);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Tech bars under the shape.
+    let bars = i32::from(spec.tier.min(3));
+    if bars > 0 {
+        let bw = (n as f32 * 0.09).max(2.0) as i32;
+        let bh = (n as f32 * 0.10).max(2.0) as i32;
+        let total = bars * (bw + 2) - 2;
+        let x0 = (n - total) / 2;
+        let y0 = oy + sh + 2;
+        for k in 0..bars {
+            for yy in y0..y0 + bh {
+                for xx in (x0 + k * (bw + 2))..(x0 + k * (bw + 2) + bw) {
+                    set(&mut pixels, xx, yy, [255, 255, 255, 255]);
+                }
+            }
+        }
+    }
+    RgbaImage { width: n as u32, height: n as u32, pixels }
+}
+
+fn shade(c: [u8; 4], f: f32) -> [u8; 4] {
+    [(c[0] as f32 * f) as u8, (c[1] as f32 * f) as u8, (c[2] as f32 * f) as u8, c[3]]
+}
+
+/// Phase 149 (option b): Y offset (world metres above the unit's drawn base)
+/// of the battlefield symbol. Above the model at close zoom, easing to the
+/// strategic icon's anchor (`+0.5`) by FA's fade-in zoom, so the one icon per
+/// unit never doubles or pops.
+pub(crate) fn battlefield_anchor_offset(unit_height_m: f32, dist: f32) -> f32 {
+    let close = unit_height_m.max(0.6) + 0.7;
+    let far = 0.5;
+    let t = ((dist - 70.0) / (FA_ICON_FADE_IN_ZOOM - 70.0)).clamp(0.0, 1.0);
+    let s = t * t * (3.0 - 2.0 * t);
+    close + (far - close) * s
+}
+
+/// Phase 149 (option b): alpha of the battlefield symbol at `dist` when the
+/// option is on: fully visible at close zoom and through the strategic
+/// fade-in (the strategic alpha takes over from there; callers take the max,
+/// so there is exactly one icon per unit at every zoom).
+pub(crate) fn battlefield_alpha(dist: f32) -> f32 {
+    // Visible from the closest zoom; the strategic fade (104..130) continues
+    // seamlessly because both drive the same icon.
+    let _ = dist;
+    0.95
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -779,6 +998,37 @@ mod tests {
             assert!(a >= prev && a - prev < 0.02, "step at {k}");
             prev = a;
         }
+    }
+
+    #[test]
+    fn phase149_large_symbol_is_drawn_at_tile_size() {
+        let spec = IconSpec { shape: Shape::Land, glyph: Glyph::Artillery, tier: 2 };
+        let img = render_large(spec, 64, [0.9, 0.25, 0.2], [24, 28, 36, 255]);
+        assert_eq!((img.width, img.height), (64, 64));
+        // Army-coloured fill present, black glyph/outline present, white bars present.
+        let px: Vec<&[u8]> = img.pixels.chunks(4).collect();
+        assert!(px.iter().any(|p| p[0] > 150 && p[1] < 110), "army fill");
+        assert!(px.iter().any(|p| p[0] < 20 && p[3] == 255), "ink");
+        assert!(px.iter().any(|p| p[0] == 255 && p[1] == 255), "tech bars");
+        let small = render_large(spec, 48, [0.9, 0.25, 0.2], [24, 28, 36, 255]);
+        assert_eq!((small.width, small.height), (48, 48));
+    }
+
+    #[test]
+    fn phase149_callsigns_distinguish_same_symbol_units() {
+        assert_eq!(callsign("Bloom Briar", "bloom_briar"), "BB");
+        assert_eq!(callsign("Briar", "bloom_briar"), "BRI");
+        // Battlefield anchor: above the model close, strategic anchor far, monotonic.
+        let close = battlefield_anchor_offset(3.0, 30.0);
+        let far = battlefield_anchor_offset(3.0, 200.0);
+        assert!(close > 3.0 && (far - 0.5).abs() < 1e-6, "{close} {far}");
+        let mut prev = f32::MAX;
+        for d in [30.0, 60.0, 90.0, 110.0, 130.0, 200.0] {
+            let o = battlefield_anchor_offset(3.0, d);
+            assert!(o <= prev + 1e-6, "anchor must not rise while zooming out");
+            prev = o;
+        }
+        assert_eq!(battlefield_alpha(30.0), battlefield_alpha(400.0));
     }
 
     #[test]

@@ -4682,6 +4682,52 @@ mod tests {
     }
 
     #[test]
+    fn phase149_content_symbol_tiles_are_pairwise_distinct() {
+        // Phase 149: no two units of a content faction share a symbol tile
+        // (symbol + callsign + weapon mark), with no mesh needed.
+        let game_dir = crate::scd::default_game_dir();
+        let Ok(fa_roots) = crate::skirmish::Catalog::read_blueprints(&game_dir) else { return };
+        let content_dir = std::path::Path::new("content/farust-content");
+        let Ok(content) = crate::mods::Mod::load_dir(content_dir) else { return };
+        let mod_list = vec![content];
+        let Ok(catalog) = crate::skirmish::Catalog::from_roots_with_mods(&game_dir, fa_roots, &mod_list) else {
+            return;
+        };
+        for prefix in ["bloom_", "lattice_", "rustborn_"] {
+            let types: Vec<&crate::skirmish::UnitType> =
+                catalog.types.values().filter(|t| t.id.to_lowercase().starts_with(prefix)).collect();
+            assert!(types.len() >= 10, "{prefix}: {} types", types.len());
+            let callsigns = crate::strategic_icons::assign_callsigns(&types);
+            let mut seen: std::collections::HashMap<Vec<u8>, String> = std::collections::HashMap::new();
+            for t in &types {
+                let cs = &callsigns[&t.id];
+                assert!((1..=3).contains(&cs.len()), "{prefix} {}: callsign {cs:?}", t.id);
+                let icon = crate::command_card::symbol_icon(
+                    t,
+                    [0.85, 0.30, 0.25],
+                    crate::command_card::faction_tile_bg(prefix.trim_end_matches('_')),
+                    cs,
+                );
+                if let Some(other) = seen.insert(icon.pixels.clone(), t.id.clone()) {
+                    panic!("{prefix} units {other} and {} share the same symbol tile", t.id);
+                }
+            }
+            // Same-symbol groups exist and are told apart by the callsign.
+            let mut by_spec: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+            for t in &types {
+                by_spec
+                    .entry(crate::strategic_icons::classify(t, None).stem())
+                    .or_default()
+                    .push(callsigns[&t.id].clone());
+            }
+            for (stem, css) in by_spec.iter().filter(|(_, v)| v.len() > 1) {
+                let uniq: std::collections::HashSet<&String> = css.iter().collect();
+                assert_eq!(uniq.len(), css.len(), "{prefix} {stem}: callsigns not unique: {css:?}");
+            }
+        }
+    }
+
+    #[test]
     fn phase142_no_blank_icon_all_seven_factions_when_data_available() {
         // Real FA + content catalogs; skips cleanly without an install
         // (and therefore also passes under `FA_PATH=/nonexistent`, where the

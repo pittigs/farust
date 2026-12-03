@@ -8,7 +8,7 @@ of every phase are in `docs/PLAN.md`.
 
 ## 0.1.0 (unreleased)
 
-### rules v26 — current (protocol v30, replay header v9, settings schema 15)
+### rules v26 — current (protocol v30, replay header v9, settings schema 16)
 
 - **Phase 150: sound in play** (audio/presentation only; no sim, replay or protocol
   change). `docs/AUDIO-ISSUES.md`: 76-row inventory of FA sound event classes with FA
@@ -39,6 +39,20 @@ of every phase are in `docs/PLAN.md`.
   "Anything wrong?" and lists the match's reports. `docs/PLAYTEST.md` is the
   export target.
 
+- **Phase 149: symbols in the panels** (UI only; settings schema 16): content
+  factions (Bloom/Lattice/Rustborn) now show the large Phase 141 NATO symbol
+  (shape/glyph/tech bars, rasterised at tile size) in the army colour on a
+  faction-tinted tile in the build menu, selection strip, factory queue and
+  unit portrait — with a callsign + weapon mark so no two units share a tile;
+  the pale mesh silhouettes are gone from those panels. Two new Options →
+  Interface toggles (both off by default, so FA's look stays the default):
+  "Symbols instead of unit pictures" (all seven factions) and "Unit symbols
+  on the battlefield" (one fixed-pixel symbol per unit at close zoom,
+  cross-fading into the strategic icon, fog-hidden, clickable). Health bars
+  were re-anchored at the unit's drawn base and capped at its projected
+  width (they previously floated a sim radius above large buildings).
+  `farust readability-audit --symbols` checks all 570 symbol tiles
+  (all above the Phase 140 gates); `docs/HUD-ISSUES.md` H-39…H-41.
 - **Phase 142 follow-up** (UI only): FA order icons in FA grid order
   (original pictograms without the install), distinct mesh-rendered
   build icons for every content unit, thin merged range rings, FA-style

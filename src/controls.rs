@@ -617,6 +617,21 @@ pub fn unit_pick_half_px(
         let (iw, ih) = spec.drawn_size(session.selected.contains(&u.id));
         best = best.max(iw.max(ih) * 0.5);
     }
+    // Phase 149: with battlefield symbols on, the symbol above the model is
+    // clickable like the unit at close zoom too (same pick centre logic).
+    if crate::settings::battlefield_symbols()
+        && camera.distance < crate::strategic_icons::FA_ICON_FADE_IN_ZOOM
+        && let Some(t) = session.world.catalog().get(&u.type_id)
+    {
+        let scale = SCALE as f32;
+        let unit_h = (t.size[1] as f32 / scale).max(0.6);
+        let off = crate::strategic_icons::battlefield_anchor_offset(unit_h, camera.distance);
+        // Symbol centre sits `off - half_h` above the pick centre; a click on
+        // it must land within the enlarged half-size.
+        if let Some((sx, sy)) = project_to_screen(camera, [c[0], c[1] - unit_h * 0.5 + off, c[2]], w, h) {
+            best = best.max((sx - cx).hypot(sy - cy) + 12.0);
+        }
+    }
     best
 }
 

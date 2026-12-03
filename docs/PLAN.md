@@ -6529,7 +6529,7 @@ and the online / release arc (106–121) stay behind this block.
 
 ### Arc AC — Look, sound and motion (149–153)
 
-### Phase 149 — Symbols in the panels (planned)
+### Phase 149 — Symbols in the panels (implemented; owner picks the two option defaults)
 - Owner request (2026-12-03): "why don't we use the NATO symbols". They are used in the
   strategic view since Phase 141 but not in the panels. For the three content factions the
   build menu, selection strip, queue and unit portrait show the large Phase 141 symbol
@@ -6543,6 +6543,52 @@ and the online / release arc (106–121) stay behind this block.
   wider than the unit (open point from Phase 142's second round).
 - Exit: no content unit without a readable symbol tile (contrast-checked like Phase 140);
   both options work in play and in snapshots; owner picks the defaults.
+
+**What changed (UI / render only; `RULES_VERSION` 26 / protocol 30 unchanged).**
+`strategic_icons::render_large` rasterises the Phase 141 symbol directly at the
+tile's pixel size (normalised shape test, glyph blocks, tech bars — not a scaled
+strategic bitmap); `command_card::symbol_icon` stamps a 1–3 character callsign
+(from the unit name, disambiguated per symbol group by `assign_callsigns`) and a
+weapon mark (A/R/N/M/E/S/D) on the faction-tinted tile, so no two units of a
+faction share a tile (pairwise test over Bloom/Lattice/Rustborn). The HUD atlas
+(`play::upload_hud_icons`) now packs symbol tiles for content factions — the
+`mesh_icon` silhouettes survive only as the no-install fallback for FA units —
+and, with the new option, for all seven factions. Settings schema 16 adds
+`panel_symbols` / `battlefield_symbols` (Options → Interface, both off by
+default, `FARUST_PANEL_SYMBOLS` / `FARUST_BATTLEFIELD_SYMBOLS`, all 11
+languages, migration fixture `v15_phase140.ini`). Battlefield symbols reuse the
+single Phase 141 icon per unit: at close zoom it sits above the model
+(`battlefield_anchor_offset` eases to the strategic `+0.5` anchor by zoom 130,
+alpha = max of the two fades — no doubling, no pop), stays fixed-pixel, is
+hidden under fog (`Hidden`/`RadarBlip` never reach the icon code) and is
+clickable (`controls::unit_pick_half_px` grows by the symbol's offset).
+
+**Health-bar root cause.** Phase 142b anchored the bar at
+`wy + (radius_m * 1.05).max(1.5) + 0.35` and sized it from `overlay_sizes`'
+`radius_m * 1.6` clamp — the sim radius, not the drawn footprint. A large
+structure's bar therefore floated a full radius above its base at up to 8 m
+wide, exactly what `after2_human_uef_1280x720.png` shows. `readability::bar_layout`
+now derives the bar from the Phase 139 footprint (`SizeX` × render scale at the
+drawn base): bottom edge `+0.22` m, width 92 % of the projected footprint
+capped at the projection (Phase 140's 18 px minimum kept), thin height from
+the pixel floor; the build bar stacks on the same anchor. Test
+`phase149_bars_stay_at_the_base_within_the_projected_footprint` measures bar
+vs projected rect for small/large/structure/aircraft footprints at distances
+40/130/400.
+
+**Measured.** `farust icon-audit --mod content/farust-content`: 570/570.
+`readability-audit --symbols`: 570 symbol tiles, every tile above the gates
+(symbol vs tile, tile vs panel, army A vs B ≥ ΔE00 10). Full
+`readability-audit`: 100 renders below a gate, all `mesh@100` (unchanged from
+Phase 146); with `--battlefield-symbols`, 100 of those 100 belong to a unit
+whose icon-layer row passes — the symbol the player sees at that zoom passes
+where the bare mesh does not. Snapshots in `docs/phase149/` (content panels
+before/after, option (a) UEF + Cybran, option (b) at 40/130/400 on geothermal
+Cybran and crystalline Seraphim, health bars before/after).
+
+**Open.** The owner picks the defaults of the two new options (both ship
+off, keeping FA's look) and confirms in play. Not verified interactively
+(scripted snapshots and audits only).
 
 ### Phase 150 — Sound in play (done; owner listening review open)
 - Nobody has listened to a match yet. Audit and fix what a player hears: unit

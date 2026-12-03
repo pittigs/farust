@@ -54,6 +54,18 @@ pub const ENV_VARS: &[EnvVar] = &[
     player("FARUST_GAMMA", "gamma", ("1.2", "1.20"), "0.8 .. 1.4"),
     player("FARUST_COLORBLIND", "colorblind", ("1", "true"), "colour-blind safe army palette"),
     player("FARUST_UNIT_OUTLINE", "unit_outline", ("1", "true"), "team-coloured rim on units (Phase 140)"),
+    player(
+        "FARUST_PANEL_SYMBOLS",
+        "panel_symbols",
+        ("1", "true"),
+        "symbol tiles instead of unit pictures in the panels (Phase 149)",
+    ),
+    player(
+        "FARUST_BATTLEFIELD_SYMBOLS",
+        "battlefield_symbols",
+        ("1", "true"),
+        "unit symbols on the battlefield at close zoom (Phase 149)",
+    ),
     player("FARUST_CARD_HOTKEYS", "card_hotkeys", ("1", "true"), "FA grid hotkeys on the command card"),
     player(
         "FARUST_RENDEZVOUS",

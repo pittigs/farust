@@ -181,7 +181,7 @@ fn print_usage() {
     eprintln!("  farust gamepad [--seconds N]                   (gamepad backend, bindings and live mapped input)");
     eprintln!("  farust colorblind-audit [--json]               (team / HUD colours under CVD simulation)");
     eprintln!(
-        "  farust readability-audit [GAME_DIR] [--json] [--map MAP] [--spots N] [--size WxH] [--distance D] [--factions a,b] [--snapshots DIR [--all-frames]] [--outline] [--survey]   (Phase 140: unit vs terrain / army A vs B contrast)"
+        "  farust readability-audit [GAME_DIR] [--json] [--map MAP] [--spots N] [--size WxH] [--distance D] [--factions a,b] [--snapshots DIR [--all-frames]] [--outline] [--survey] [--symbols] [--battlefield-symbols]   (Phase 140/149: unit vs terrain / army A vs B contrast; --symbols = CPU symbol-tile audit)"
     );
     eprintln!(
         "  farust terrain-audit [GAME_DIR] [--json] [--maps ID,..|all] [--snapshots DIR]   (Phase 146: lit terrain vs FA terrain.fx formula, per stock map)"
