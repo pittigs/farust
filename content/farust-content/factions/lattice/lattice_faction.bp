@@ -111,7 +111,11 @@ FactionBlueprint {
         OpeningAcu = { 'LandFactory', 'Mex', 'Mex', 'RootNode', 'Pgen', 'Pgen', 'Pgen', 'Mex', 'Mex', 'Pgen', 'LandFactory', 'Pgen' },
         OpeningFactory = { 'Engineer', 'Engineer', 'Scout', 'Engineer', 'Line', 'Engineer', 'Line' },
         -- Phase 127: this faction's AI profile knobs, and knobs it switches to on what it has seen.
-        Profile = { },
+        -- Up to 11 land matrices (hard AI default 8): more factories trade better against the
+        -- artillery-heavy openings and worse against slow ones (Phase 127 probes, 200 games each:
+        -- 5 / 8 / 10 / 11 / 12 matrices gave UEF 65 / 54.5 / 51.5 / 50 / 43 %, Cybran 31.5 /
+        -- 44.5 / 45 / 47.5 / 46 %).
+        Profile = { max_land_fac = 11 },
         React = { },
         Fields = { EcoNodeMinIncome = 0, EcoNodesPerMexPct = 50 },
         -- Phase 127: Node Pylons linked to T2+ Siphons (+10 % mass each, see Adjacency).
