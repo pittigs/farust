@@ -1657,7 +1657,7 @@ pub fn cmd_balance_parity(args: &[String]) -> Result<(), String> {
         })
         .map(|i| std::path::PathBuf::from(&args[i]))
         .unwrap_or_else(crate::scd::default_game_dir);
-    if args.iter().any(|a| a == "--cross-faction") {
+    if args.iter().any(|a| a == "--cross-faction" || a == "--arty-dps") {
         return crate::faction_ttk::cmd(args, &game_dir);
     }
     let opts = Options {

@@ -1125,6 +1125,21 @@ fn is_artillery(t: &UnitType) -> bool {
     !t.role.is_structure() && t.ext.categories.iter().any(|c| c == "INDIRECTFIRE") && t.can_fire_surface()
 }
 
+/// Phase 124 / 127: surface DPS per unit of mobile artillery as the counter-battery
+/// observation measures it (`None` for anything that is not mobile artillery).
+pub fn artillery_dps(t: &UnitType) -> Option<i32> {
+    if !is_artillery(t) {
+        return None;
+    }
+    let dps: i64 = t
+        .weapons
+        .iter()
+        .filter(|wp| wp.anti_surface)
+        .map(|wp| wp.damage * wp.burst.shots() * TICK_HZ as i64 / i64::from(wp.reset.max(1)) / SCALE)
+        .sum();
+    Some(dps.min(i64::from(i32::MAX)) as i32)
+}
+
 fn eco_value(w: &Skirmish, u: &Unit) -> i32 {
     let cost = w.catalog().get(&u.type_id).map(|t| t.cost_mass / SCALE).unwrap_or(0) as i32;
     match u.role {
@@ -1428,6 +1443,8 @@ struct Smart {
     enemy_def_seen: i32,
     /// Phase 124: highest per-unit DPS of enemy mobile artillery (`INDIRECTFIRE`) seen.
     enemy_arty_dps: i32,
+    /// Phase 127: enemy faction mechanics seen (`AiReact::FIELD | BIOMASS | SALVAGE` bits).
+    enemy_mechanics: u8,
     base_hit_tick: u64,
     base_hit_peak: i32,
     /// Phase 82: the adaptive controller (only for [`Difficulty::Adaptive`]).
@@ -1488,6 +1505,7 @@ impl Smart {
             enemy_air_seen: 0,
             enemy_def_seen: 0,
             enemy_arty_dps: 0,
+            enemy_mechanics: 0,
             base_hit_tick: 0,
             base_hit_peak: 0,
             adapt: (level == Difficulty::Adaptive).then(Box::default),
@@ -1629,11 +1647,7 @@ impl Smart {
             for (k, val) in &def.ai_profile {
                 let _ = p.set_knob(k, *val);
             }
-            for r in def.ai_react.iter().filter(|r| {
-                self.enemy_arty_dps >= r.min_enemy_arty_dps
-                    && self.enemy_arty_dps <= r.max_enemy_arty_dps
-                    && (self.enemy_arty_dps > 0 || r.min_enemy_arty_dps <= 0)
-            }) {
+            for r in def.ai_react.iter().filter(|r| r.holds(self.enemy_arty_dps, self.enemy_mechanics)) {
                 for (k, val) in &r.knobs {
                     let _ = p.set_knob(k, *val);
                 }
@@ -1916,14 +1930,23 @@ impl Smart {
         // Phase 124: strongest enemy artillery seen (factions with `Ai.CounterBattery`).
         if v.f.def.as_ref().is_some_and(|d| d.counter_battery.is_some() || !d.ai_react.is_empty()) {
             for c in v.contacts.iter().filter(|c| !c.structure && !c.air && !c.naval) {
-                if let Some(t) = w.unit(c.id).and_then(|u| w.catalog().get(&u.type_id)).filter(|t| is_artillery(t)) {
-                    let dps: i64 = t
-                        .weapons
-                        .iter()
-                        .filter(|wp| wp.anti_surface)
-                        .map(|wp| wp.damage * wp.burst.shots() * TICK_HZ as i64 / i64::from(wp.reset.max(1)) / SCALE)
-                        .sum();
-                    self.enemy_arty_dps = self.enemy_arty_dps.max(dps.min(i64::from(i32::MAX)) as i32);
+                if let Some(dps) = w.unit(c.id).and_then(|u| w.catalog().get(&u.type_id)).and_then(artillery_dps) {
+                    self.enemy_arty_dps = self.enemy_arty_dps.max(dps);
+                }
+            }
+            // Phase 127: which enemy faction mechanics are in play (`Ai.React.EnemyMechanic`).
+            for c in &v.contacts {
+                if let Some(t) = w.unit(c.id).and_then(|u| w.catalog().get(&u.type_id)) {
+                    let l = &t.ext.layer;
+                    if l.field.field_radius > 0 || l.field.needs_field {
+                        self.enemy_mechanics |= crate::faction::AiReact::FIELD;
+                    }
+                    if l.biomass_radius > 0 || l.root_reach > 0 {
+                        self.enemy_mechanics |= crate::faction::AiReact::BIOMASS;
+                    }
+                    if t.ext.salv.hold_cap > 0 {
+                        self.enemy_mechanics |= crate::faction::AiReact::SALVAGE;
+                    }
                 }
             }
         }
@@ -3190,6 +3213,27 @@ impl Smart {
                 }
             }
         }
+        // Phase 127: counter-composition units of the `Ai.React` rules that hold.
+        let react_build: Vec<(String, u32)> =
+            v.f.def
+                .as_ref()
+                .map(|d| {
+                    d.ai_react
+                        .iter()
+                        .filter(|r| r.holds(self.enemy_arty_dps, self.enemy_mechanics))
+                        .flat_map(|r| r.build.iter().cloned())
+                        .collect()
+                })
+                .unwrap_or_default();
+        for (id, _) in &react_build {
+            if let Some(t) = cat.get(id)
+                && t.tier <= fac.tier
+                && cat.builder_can_produce(&fac.type_id, id)
+                && !cands.iter().any(|(x, _)| *x == id)
+            {
+                cands.push((id, t));
+            }
+        }
         if cands.is_empty() {
             return None;
         }
@@ -3219,6 +3263,9 @@ impl Smart {
                 // Phase 124: counter-battery units only against an artillery-heavy enemy.
                 if let Some(c) = counter.filter(|c| c.units.contains(*id)) {
                     wgt = c.weight_for(self.enemy_arty_dps);
+                }
+                if let Some((_, rw)) = react_build.iter().rev().find(|(x, _)| x == *id) {
+                    wgt = *rw;
                 }
                 if k == Kind::Fast && raid_short {
                     wgt += 40;

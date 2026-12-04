@@ -274,6 +274,20 @@ pub fn cmd(args: &[String], game_dir: &std::path::Path) -> Result<(), String> {
             .map(|k| cat.faction_index(k).ok_or_else(|| format!("unknown faction '{k}' (enable its mod with --mod)")))
             .collect()
     };
+    if args.iter().any(|a| a == "--arty-dps") {
+        // Counter-battery reference: every faction's mobile artillery as the AI measures it.
+        for (fi, f) in cat.factions.iter().enumerate() {
+            let mut rows: Vec<(u8, i32, String)> = cat
+                .faction_roster(fi)
+                .into_iter()
+                .filter_map(|t| crate::skirmish_ai::artillery_dps(t).map(|d| (t.tier, d, t.id.to_ascii_lowercase())))
+                .collect();
+            rows.sort();
+            let list: Vec<String> = rows.iter().map(|(t, d, id)| format!("T{t} {id} {d}")).collect();
+            println!("{:<9} {}", f.key, list.join(" | "));
+        }
+        return Ok(());
+    }
     let tested = keys(flag("--cross-faction").unwrap_or_default())?;
     let vs = keys(flag("--vs").unwrap_or_else(|| "uef,cybran,aeon,seraphim".into()))?;
     let tiers: Vec<u8> = flag("--tiers")

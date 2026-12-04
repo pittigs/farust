@@ -161,8 +161,31 @@ pub struct AiReact {
     pub min_enemy_arty_dps: i32,
     /// ... and at most this (`i32::MAX` = no upper bound).
     pub max_enemy_arty_dps: i32,
+    /// Enemy faction mechanic that must have been seen (bit of [`AiReact::FIELD`] /
+    /// [`AiReact::BIOMASS`] / [`AiReact::SALVAGE`]; 0 = none needed).
+    pub enemy_mechanic: u8,
     /// AI profile knobs (`data/ai/*.profile` keys) and their values.
     pub knobs: Vec<(String, i64)>,
+    /// Counter-composition: land units (upper-case ids) the factories add with this weight
+    /// while the rule holds (the weight replaces the unit's regular one).
+    pub build: Vec<(String, u32)>,
+}
+
+impl AiReact {
+    /// Enemy units that need or project a control field (The Lattice).
+    pub const FIELD: u8 = 1;
+    /// Enemy units that spread biomass or root reach (Verdant Bloom).
+    pub const BIOMASS: u8 = 2;
+    /// Enemy units with a salvage hold (Rustborn).
+    pub const SALVAGE: u8 = 4;
+
+    /// Whether the rule holds for the strongest enemy artillery seen and the mechanics seen.
+    pub fn holds(&self, arty_dps: i32, mechanics_seen: u8) -> bool {
+        arty_dps >= self.min_enemy_arty_dps
+            && arty_dps <= self.max_enemy_arty_dps
+            && (arty_dps > 0 || self.min_enemy_arty_dps <= 0)
+            && mechanics_seen & self.enemy_mechanic == self.enemy_mechanic
+    }
 }
 
 /// Phase 127 AI table for control-field factions (see [`FactionDef::field_ai`]).
@@ -668,8 +691,10 @@ pub struct FactionDef {
     /// `data/ai/*.profile`, e.g. `attack_ratio`, `fac_t2_income`) this faction's AI plays with
     /// instead of the difficulty's values, and `Ai.React = { { EnemyArtilleryDps = { MIN, MAX },
     /// Profile = { .. } }, .. }` — knobs that apply on top while the strongest enemy mobile
-    /// artillery seen lies in `[MIN, MAX]` DPS per unit (the AI adapting to what it saw, never to
-    /// the enemy's faction key; later rules win). Empty for the FA factions.
+    /// artillery seen lies in `[MIN, MAX]` DPS per unit and (optionally) an enemy mechanic was seen
+    /// (`EnemyMechanic = 'Field' | 'Biomass' | 'Salvage'`); `Build = { Units = { .. }, Weight }`
+    /// adds counter-composition land units while it holds (the AI adapting to what it saw, never
+    /// to the enemy's faction key; later rules win). Empty for the FA factions.
     pub ai_profile: Vec<(String, i64)>,
     pub ai_react: Vec<AiReact>,
     /// Phase 127: `Ai.Fields = { EcoNodeMinIncome, EcoNodesPerMexPct }` — when a control-field
@@ -1210,11 +1235,43 @@ pub fn parse_def(path: &str, text: &str, source: FactionSource, builtin: &[Facti
                     }
                     _ => (0.0, f64::from(i32::MAX)),
                 };
-                let p = r.get("Profile").ok_or_else(|| err("Ai.React: rule without Profile".into()))?;
+                let enemy_mechanic = match r.get_str("EnemyMechanic").map(str::to_ascii_lowercase).as_deref() {
+                    None | Some("") => 0,
+                    Some("field") | Some("controlfield") => AiReact::FIELD,
+                    Some("biomass") | Some("rootnetwork") => AiReact::BIOMASS,
+                    Some("salvage") => AiReact::SALVAGE,
+                    Some(o) => {
+                        return Err(err(format!("Ai.React: unknown EnemyMechanic '{o}' (Field, Biomass, Salvage)")));
+                    }
+                };
+                let build = match r.get("Build") {
+                    Some(b) => {
+                        let w = b.get_f64("Weight").unwrap_or(40.0);
+                        if !(0.0..=1000.0).contains(&w) {
+                            return Err(err("Ai.React.Build.Weight must be 0..1000".into()));
+                        }
+                        b.get("Units")
+                            .map(Value::string_list)
+                            .unwrap_or_default()
+                            .iter()
+                            .map(|u| (up(u), w.round() as u32))
+                            .collect()
+                    }
+                    None => Vec::new(),
+                };
+                let knobs = match r.get("Profile") {
+                    Some(p) => knobs(p, "Ai.React.Profile")?,
+                    None => Vec::new(),
+                };
+                if knobs.is_empty() && build.is_empty() {
+                    return Err(err("Ai.React: rule without Profile or Build".into()));
+                }
                 Ok(AiReact {
                     min_enemy_arty_dps: lo.round() as i32,
                     max_enemy_arty_dps: hi.min(f64::from(i32::MAX)).round() as i32,
-                    knobs: knobs(p, "Ai.React.Profile")?,
+                    enemy_mechanic,
+                    knobs,
+                    build,
                 })
             })
             .collect::<Result<Vec<_>, String>>()?,
