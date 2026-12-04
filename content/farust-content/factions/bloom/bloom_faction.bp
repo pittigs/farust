@@ -95,7 +95,13 @@ FactionBlueprint {
         OpeningFactory = { 'Engineer', 'Engineer', 'Scout', 'Engineer', 'Line', 'Engineer', 'Line' },
         -- Phase 127: this faction's AI profile knobs, and knobs it switches to on what it has seen.
         Profile = { },
-        React = { },
+        -- Against an enemy fighting from control fields (clumped drones) or living on salvage
+        -- holds, Mortar Bloom / Boomer Pod trade best at equal mass (balance-parity
+        -- --cross-faction), so the nurseries add them.
+        React = {
+            { EnemyMechanic = 'Field', Build = { Units = { 'bloom_mortar_bloom', 'bloom_boomer_pod' }, Weight = 10 } },
+            { EnemyMechanic = 'Salvage', Build = { Units = { 'bloom_mortar_bloom', 'bloom_boomer_pod' }, Weight = 20 } },
+        },
         -- Phase 127: Root Nodes grafted onto Tap Roots (+10 % mass each, see Adjacency).
         AdjacencyFill = { { Giver = 'bloom_root_node', Receiver = 'Extractor', MinTier = 1, MaxPerReceiver = 3, MinIncome = 6 } },
         -- Counter-battery: Mortar Bloom / Boomer Pod are built only against enemy artillery,
