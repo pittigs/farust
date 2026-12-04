@@ -8,7 +8,22 @@ of every phase are in `docs/PLAN.md`.
 
 ## 0.1.0 (unreleased)
 
-### rules v26 — current (protocol v30, replay header v9, settings schema 15)
+### rules v27 — current (protocol v30, replay header v9, settings schema 15)
+
+- **Phase 127: cross-faction AI & balance** (sim change for games with a content faction;
+  FA-vs-FA games simulate exactly as rules 26, proven by per-game hashes). Content factions
+  declare their own structure adjacency sets in their faction files (`Adjacency`, FA
+  `AdjacencyBuffs.lua` semantics) and their AI fills them (`Ai.AdjacencyFill`: Root Nodes on
+  Tap Roots, Node Pylons on T2+ Siphons); Bloom Tap Roots / Rustborn Tappers are 2×2 like FA
+  extractors. New faction AI tables: `Ai.Profile` / `Ai.React` (AI knobs and
+  counter-composition reacting to observed enemy artillery and enemy mechanics — fields,
+  biomass, salvage holds — never to faction keys), `Ai.CounterBattery.Curve` (piecewise
+  counter-battery weight), `Ai.Fields`. Retuned content data (counter-battery curves, Lattice
+  mass-first opening). Tooling: `balance-parity --cross-faction` (equal-mass group fights,
+  "what kills what") and `--arty-dps`, `faction-balance --trace` / `--composition` (unit
+  mix, kill attribution, commander killers). Results and caveats in `docs/PLAN.md` Phase 127.
+
+### rules v26 (protocol v30, replay header v9, settings schema 15)
 
 - **Phase 142: in-game HUD II** (UI only; no sim, replay or protocol change).
   New issue list `docs/HUD-ISSUES.md` (35 rows against FA's layout Lua and

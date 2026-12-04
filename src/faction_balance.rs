@@ -171,7 +171,7 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
         let games = pairing_games(map_ctx.len(), &seed_list, fi, *oi);
         let t0 = Instant::now();
         let traced = play_traced(&games, &who, threads, max_ticks, trace, &make)?;
-        let out: Vec<Outcome> = traced.iter().map(|(o, _)| o.clone()).collect();
+        let out: Vec<Outcome> = traced.iter().map(|(o, _)| *o).collect();
         if trace > 0 {
             for (g, (o, log)) in games.iter().zip(&traced) {
                 println!(
@@ -490,15 +490,12 @@ pub fn composition_report(
         let mut kills: [BTreeMap<String, i64>; 2] = [BTreeMap::new(), BTreeMap::new()];
         let mut acu_k: [BTreeMap<String, u32>; 2] = [BTreeMap::new(), BTreeMap::new()];
         for (g, (built, won, _, adj, (mine, theirs), killed_by, acu_killer)) in games.iter().zip(&res) {
-            for side in 0..2 {
+            for (side, (killer, lost)) in acu_killer.iter().zip(killed_by.iter()).enumerate() {
                 let me = if (g.factions.0 == fi) == (side == 0) { 0 } else { 1 };
-                if let Some(k) = &acu_killer[side] {
+                if let Some(k) = killer {
                     *acu_k[me].entry(k.to_ascii_lowercase()).or_insert(0) += 1;
                 }
-            }
-            for side in 0..2 {
-                let me = if (g.factions.0 == fi) == (side == 0) { 0 } else { 1 };
-                for (k, m) in &killed_by[side] {
+                for (k, m) in lost {
                     *kills[me].entry(k.clone()).or_insert(0) += m;
                 }
             }
