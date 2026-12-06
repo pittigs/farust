@@ -5572,12 +5572,161 @@ games). Sim phases bump `RULES_VERSION`; FA-only matches keep their golden hashe
     build cards, no voices. The GPU match view with Lattice was not played interactively; the
     overlay / orders / tooltips are unit-tested through the session paths.
 
-### Phase 127 — Cross-faction AI & balance (planned)
-- AI build orders, threat evaluation and counter-composition for the new mechanics
-  (root reach, haul protection, field coverage), Phase 79 tuner run per faction,
-  Phase 97 harness extended with cross-faction TTK tables.
-- Exit: all 7×7 faction pairings within 42–58 % over 100 hard-AI games each; no faction's
-  win rate on any of the 10 ladder maps outside 35–65 %.
+### Phase 127 — Cross-faction AI & balance (partial: 15 / 15 content pairings in 42–58 % on the tuning seeds, 13 / 15 on held-out seeds 41–60 — Lattice vs Cybran 40.5 % and vs UEF 58.5 %; per-map band and Rustborn reclaim share not met)
+- Planned: AI build orders, threat evaluation and counter-composition for the new mechanics
+  (root reach, haul protection, field coverage), Phase 79 tuner run per faction, Phase 97
+  harness extended with cross-faction TTK tables. Exit: all 7×7 faction pairings within
+  42–58 % over 100 hard-AI games each; no faction's win rate on any of the 10 ladder maps
+  outside 35–65 %. Bar used here (owner brief): what is tunable — each content faction vs
+  each FA faction and each content-vs-content pairing in 42–58 % over 200 hard-AI games on the
+  tuning seeds **and** on held-out seeds, per-map 35–65 %, FA-vs-FA reported only (FA parity
+  is a hard requirement, so FA-vs-FA must stay bit-identical).
+- **Baseline** (rules 26 build 3b6b925, `faction-balance --mod content/farust-content`, seeds
+  1–20, 200 games per pairing): Bloom 53.5 / 33.0 / 36.0 / 42.0 %, Rustborn 52.5 / 45.5 /
+  46.0 / 41.5 %, Lattice 49.5 / 25.0 / 33.0 / 45.0 % vs UEF / Cybran / Aeon / Seraphim;
+  Bloom–Rustborn 45.0 %, Bloom–Lattice 57.0 %, Rustborn–Lattice 41.0 %.
+- **Faction framework hooks** (generic, data-driven; the FA faction files declare none, so FA
+  AI decisions are untouched; file format in `docs/FACTIONS.md`):
+  - `Adjacency = { <Set> = { { Receivers, Check, Affects }, .. } }` in a faction file: the
+    faction's own structure adjacency buff sets (FA `AdjacencyBuffs.lua` semantics), merged
+    into the catalog's table next to the FA sets (clashes are errors; FA sets never replaced).
+    Content declarations (values per touching giver, in each faction's spirit): Bloom — Root
+    Node "graft" +10 % mass / energy production to touching Tap Roots / Sun Spires and −2.5 %
+    mass / −5 % energy build cost to nurseries, Seed Vault / Sap Cistern +12.5 %, Sun Spires
+    −3 / −10 / −15 % nursery energy cost and −6.25 / −12.5 / −18.75 % upkeep, Tap Roots −2 /
+    −4 / −6 % nursery mass cost; Rustborn — Junk Yard +25 % to touching Tappers ("scrap
+    refining"), Fuel Tank +12.5 % to generators, Generator +5 % to Tappers and −6.25 % upkeep;
+    Lattice — Node Pylon / Hub / Nexus "link" +10 % to touching Siphons and −5 % matrix energy
+    cost (the Phase 126 Core-next-to-node bonus stays), Mass Vault / Capacitor +12.5 %, Cores
+    and Siphons like Bloom's spires / roots. Bloom Tap Roots and Rustborn Tappers became 2×2
+    like FA extractors (a 1×1 extractor on the mass point's 2×2 keep-out had no flush slot).
+  - `Ai.AdjacencyFill = { { Giver, Receiver, MinTier, MaxPerReceiver, MinIncome } }`: engineers
+    place the giver flush against own receivers. Bloom: 3 Root Nodes per Tap Root from 6 mass/s;
+    Lattice: 2 Node Pylons per T2+ Siphon from 12 mass/s; Rustborn none (a 400-mass Junk Yard
+    for +25 % of one 1.1 mass/s Tapper did not pay back and cost 6–12 points per pairing;
+    the generic mass-storage siting still puts Junk Yards next to T2 / T3 Tappers). Measured at
+    game end: Bloom 13.6 structures with adjacency (vs 1–6 before the fill), FA 2–5.
+  - `Ai.Profile = { <knob> = v }` (any `data/ai/*.profile` key) and `Ai.React = { {
+    EnemyArtilleryDps = { MIN, MAX }, EnemyMechanic = 'Field' | 'Biomass' | 'Salvage', Profile =
+    { .. }, Build = { Units, Weight } } }`: the content AI's own knobs and reactions to what it
+    observed (strongest enemy mobile artillery DPS; enemy units with a control field, biomass /
+    root reach, or a salvage hold) — never to the enemy faction key. `Build` is
+    counter-composition (land units added with that weight while the rule holds).
+  - `Ai.CounterBattery.Curve = { { Dps, Weight }, .. }`: piecewise-linear counter-battery weight.
+    FA mobile artillery as the observation sees it (`balance-parity --arty-dps`,
+    `docs/balance/phase127_arty_dps.txt`): T1 UEF 12, Seraphim 15, Cybran 39, Aeon 100; T2 58–60;
+    T3 67–75. Content T1 artillery: Lattice 25, Rustborn 34, Bloom 35.
+  - `Ai.Fields = { EcoNodeMinIncome, EcoNodesPerMexPct }` (control-field AI: when / how many
+    static nodes go over the extractors; defaults = Phase 126 behaviour, kept).
+- **Tooling** (Phase 97 harness extension): `farust balance-parity --cross-faction KEYS [--vs
+  KEYS] [--tiers ..] [--json]` — equal-mass group fights (1,000 / 3,000 / 8,000 mass per side
+  at T1 / T2 / T3) of every content land combat unit (+ counter-battery units) against every
+  unit of the same tier of each opponent on the Phase 97 bench: winner, seconds from first
+  damage, mass lost each side, per-unit and per-tier trade ratios ("what kills what, how fast,
+  at equal mass"; Lattice fights inside an untargetable Nexus field, Bloom off biomass).
+  Committed table: `docs/balance/phase127_ttk.json`. `faction-balance --trace TICKS` (per-game
+  economy / army / commander trace) and `--composition` (mobile mass built per tier and type,
+  kill attribution — which enemy unit types destroyed how much mobile mass — commander killers,
+  army value 30–60 s before the end, adjacency in use).
+- **What the measurements said and what changed** (probes: 100–200 games per pairing on seeds
+  1–10 / 1–20 with `faction-balance`; every change below has its probe numbers in the
+  faction files' comments or here):
+  - Bloom: equal-mass fights show the Mortar Bloom (counter-battery only) beating every FA T1
+    unit (trade 2.3–3.6) while Bloom's T2 / T3 lines trade 0.3–0.8. The counter-battery weight
+    is the steepest, monotonic lever: FullDps 170 → 40 moved Cybran 32 → 63 %, Aeon 46 → 61 %;
+    a weight of only 2–10 against Seraphim's 15-DPS artillery moved Seraphim 41 → 50–75 % while
+    UEF (12 DPS, never seen above 13 in T1 play) stayed bit-identical. Final curve `{ 14, 2 },
+    { 16, 2 }, { 39, 68 }, { 100, 62 }`, Root Node fill 3 per Tap Root, plus content reactions:
+    Mortar Bloom / Boomer Pod weight 5 against field enemies and 20 against salvage enemies
+    (equal-mass trade vs Lattice 2.8 / 1.4, vs Rustborn 1.8 / 3.1; without it Bloom–Rustborn sat
+    at 42 %; weight 10 against fields overshot to 63 %). No stat changes.
+  - Rustborn: stat probes towards the design economy (cost ×0.9–1.0, extractor yield 70–85 %)
+    lost 5–25 points against Cybran / Aeon without fixing the map spread; kept. Final
+    counter-battery curve `{ 14, 3 }, { 16, 3 }, { 39, 38 }, { 100, 58 }` (Phase 125's
+    `MinDps 25` could not see Seraphim at all), Slag Mortar weight 75 against field enemies
+    (equal-mass trade 2.7 vs Lattice drones; Rustborn–Lattice 33.5 → 47–49 %). AI knob probes
+    (`raids`, `attack_ratio`, `mex_upgrade_income`, `fac_t2_income`) changed nothing measurable.
+  - Lattice: traces showed it expanding at half Cybran's pace (2 vs 4 extractors at 2:00, 6 vs
+    14 at 8:00) — the commander opened with a node and power before mass; vs Cybran it out-traded
+    the enemy army (9.7k vs 7.1k mobile mass killed) yet lost 70 % — on economy and commander
+    kills. Mass-first opening (`LandFactory, Mex, Mex, RootNode, ...`): Cybran 26 → 40 %, Aeon
+    43 → 50 %. More land matrices (`Ai.Profile.max_land_fac`) moved the strong and the weak FA
+    opponents in opposite directions (5 / 8 / 10 / 11 / 12 matrices: UEF 65 / 54.5 / 51.5 / 50 /
+    43 %, Cybran 31.5 / 44.5 / 45 / 47.5 / 46 %) and 11 put every Lattice pairing inside the band
+    on all three seed sets (held-out 41–60: 46.5 / 43.0 / 50.0 / 53.0 %) — but with 10+ matrices
+    the drone army grows past the network's supply, jams at the rally point and stops attacking
+    (the synthetic hard Lattice vs easy Cybran match no longer ends in 150,000 ticks; gate
+    transit never happens), so it was **not** adopted; a supply cap on drone production did not
+    unjam it either. Tried and dropped (no effect beyond
+    ±3 points): counter-battery weight 40–200 against Cybran, Focus Drone range +12 / +15 m
+    (flips the equal-mass duel vs Cybran artillery but not the games), Kernel HP 12,000 / 14,000,
+    `Ai.Fields` gating, nine `Ai.React` knob sets against Cybran-range artillery, anti-air /
+    Prism / Arc Drone counter-composition, T1 HP +10 %.
+- **Exit — win rates** (hard AI both sides, 5 maps × 20 seeds × 2 sides = 200 games per pairing,
+  60 min cap, draws are non-wins; tuning seeds 1–20; seeds 21–40 fed two decisions (Bloom's
+  Aeon weight, Rustborn's Cybran weight); seeds 41–60 never fed a decision):
+
+  | Content faction vs | seeds 1–20 (tuning) | seeds 21–40 | seeds 41–60 (held-out) |
+  |---|---|---|---|
+  | Bloom vs UEF / Cybran / Aeon / Seraphim | 51.5 / 51.0 / 51.0 / 53.5 | 52.0 / 51.5 / 56.0 / 54.5 | 45.5 / 48.0 / 52.5 / 54.0 |
+  | Rustborn vs UEF / Cybran / Aeon / Seraphim | 49.0 / 54.5 / 53.5 / 50.5 | 50.5 / 52.0 / 54.0 / 55.0 | 52.0 / 53.0 / 57.0 / 52.0 |
+  | Lattice vs UEF / Cybran / Aeon / Seraphim | 54.5 / 44.5 / 46.5 / 50.0 | 58.0 / **39.0** / 42.5 / 50.0 | **58.5** / **40.5** / 42.0 / 51.5 |
+  | Bloom vs Rustborn / Lattice | 53.0 / 49.0 | 55.0 / 52.0 | 56.0 / 54.0 |
+  | Rustborn vs Lattice | 49.0 | 47.5 | 48.5 |
+
+  All 15 pairings are inside 42–58 % on the tuning seeds; on seeds 21–40 14 / 15 (Lattice vs
+  Cybran 39.0 %), on the held-out seeds 13 / 15 (Lattice vs Cybran 40.5 %, vs UEF 58.5 %).
+  Bloom and Rustborn are inside the band against every opponent on all three seed sets.
+  Lattice is the one faction still on the FA strength axis: every lever above that lifted
+  Cybran / Aeon lifted UEF as much, except the factory count, which stalled the AI. Draws:
+  Lattice 3–11 % of its games (60 min cap; Phase 126 had the same), others ≤ 4 %.
+
+  Per-game results with hashes: `docs/balance/phase127_*.json`.
+- **Per map** (35–65 % band): not met — every content pairing has 2–5 of its 5 maps outside the band on every seed set (Bloom vs Aeon is the best: 0 / 0 / 2). Causes: (1) **SCMP_023 Varga Pass**: the
+  hard AI stays at one extractor for most of the game there (FA-vs-FA too: e.g. UEF–Cybran
+  seeds 3–4, both sides at 1 extractor past 30:00); content factions escape the trap sooner
+  and win 85–100 %. Fixing the AI there changes FA-vs-FA, which this phase may not. (2)
+  **SCMP_013 Winter Duel** for Rustborn (90–100 %): the FA AI fields almost no early army there
+  (UEF 3.2k T1 mobile mass per game vs 14k on Canis River) and Rustborn's cheap T1 raiders kill
+  its commander (all 11 recorded commander kills by Clankers / Hoppers, 12 games); on SCMP_012 / 016 Rustborn
+  loses the army trades (17.8k vs 13.4k mass lost on 016) and wins 0–25 %. (3) Sampling: with
+  40 games per map the standard error is ~8 points, so even a perfectly even pairing leaves a
+  cell outside 35–65 % about 6 % of the time — across 75 cells per seed set about four cells
+  would be out by noise alone.
+- **Exit — Rustborn reclaim share** (`--reclaim-share 15`, seeds 1–20): **37.1 %** of credited
+  mass from reclaim (540 of 800 games still running at 15:00; 33.1 / 41.3 / 39.7 / 36.1 % vs
+  UEF / Cybran / Aeon / Seraphim). Not met (≥ 50 %). Lower than Phase 125's 42.7 % because the
+  Junk Yard adjacency raises extractor income. Reclaim rate 200 % (design) + 10 extra salvage
+  engineers only reached 39.2 %; Phase 125 showed lower extractor yield costs win rate faster
+  than it raises the share; the map pool's prop mass (3.9k–19k) caps prop reclaim.
+- **FA vs FA** (rules 27 ≡ rules 26; seeds 1–20, 200 games): UEF beats Cybran 8.0 %, Aeon 5.0 %, Seraphim 37.5 %; Cybran
+  beats Aeon 45.5 %, Seraphim 98.5 %; Aeon beats Seraphim 96.0 % (rules 25 order was Aeon ≫
+  Cybran ≫ Seraphim ≈ UEF; with adjacency / upkeep / weapon charging Cybran ≈ Aeon ≫ Seraphim >
+  UEF). Reported, not tuned.
+  Proof of no FA change: all 6 FA pairings × 5 maps × seeds 1–5 × 2 sides (300 games) give the
+  same winner, tick count and state hash on the rules-26 build (3b6b925) and this build, with
+  and without the content package; `sim-run --ticks 10000 --hash` = 35db8f2bd7a6faf2 on both.
+- Versions: `RULES_VERSION` 26 → 27 (legacy entry 26 = 3b6b925), `PROTOCOL_VERSION` stays 30
+  (no wire change: the new faction-file tables travel inside the mod hash). Content package
+  repacked (`farust asset pack`).
+- Leftovers / caveats:
+  - Lattice vs Cybran / Aeon (39–47 %) and vs UEF (54.5–58.5 %): see above; the open lever is
+    the drone-army jam (a large drone mass at the rally point stops advancing — reproduced in
+    `hard_ai_fields_the_conduit_gates_and_wells_with_the_income_for_it` and the synthetic
+    Lattice match once the AI keeps 10+ matrices), which belongs in a field-AI movement pass,
+    not in balance data.
+  - Per-map spread and the SCMP_023 hard-AI expansion trap (FA AI work, outside this phase's
+    FA-parity constraint); Rustborn's reclaim share (37 %).
+  - The cross-faction TTK bench measures off-biomass Bloom, in-field Lattice, default
+    hardpoints, no veterancy, land units only; Seraphim's T3 Siege Tank deals no health damage
+    to several targets there (shields are counted; looks like an out-ranged attack-move, not
+    investigated — the same happens against Aeon's Harbinger).
+  - Seeds 21–40 informed two weights (Bloom 100-DPS, Rustborn 39-DPS), so only seeds 41–60 are
+    fully held out. Timing curves, cheese suite and the 10-map ladder of the original exit were
+    not run (the five two-player FA maps only).
+  - Rules 27 games with content factions are not replay-compatible with rules 26 (legacy
+    archive entry 26 added); not verified by playing a rules-26 replay through the legacy
+    dispatcher in this phase.
 
 ### Phase 128 — Faction presentation (planned)
 - Faction select screen with lore blurbs, faction UI themes, announcer and unit voice
