@@ -5681,7 +5681,7 @@ games). Sim phases bump `RULES_VERSION`; FA-only matches keep their golden hashe
   Cybran / Aeon lifted UEF as much, except the factory count, which stalled the AI. Draws:
   Lattice 3–11 % of its games (60 min cap; Phase 126 had the same), others ≤ 4 %.
 
-  Per-game results with hashes: `docs/balance/phase127_*.json`.
+  Per-game results with hashes: `docs/balance/phase127_<faction>_{fa,cc}_seeds<S>.json` (FA-vs-FA: `phase127_{uef,cybran,aeon}_ff_seeds1-20.json`; the 300-game FA hash list identical on both builds: `phase127_fa_vs_fa_hashes_seeds1-5.txt`); each 800-game run takes ~10-20 min on 18 threads and reproduces bit for bit.
 - **Per map** (35–65 % band): not met — every content pairing has 2–5 of its 5 maps outside the band on every seed set (Bloom vs Aeon is the best: 0 / 0 / 2). Causes: (1) **SCMP_023 Varga Pass**: the
   hard AI stays at one extractor for most of the game there (FA-vs-FA too: e.g. UEF–Cybran
   seeds 3–4, both sides at 1 extractor past 30:00); content factions escape the trap sooner
