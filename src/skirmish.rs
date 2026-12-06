@@ -824,7 +824,11 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 ///      fire) on real edge contact, FA structure maintenance upkeep
 ///      (`MaintenanceConsumptionPerSecond*`, unpowered intel / fabricators shut off) and
 ///      `EnergyRequired` weapon charging. Changes every game.
-pub const RULES_VERSION: u32 = 26;
+/// 27 = Phase 127 cross-faction balance: content factions' own adjacency sets (faction file
+///      `Adjacency`), AI adjacency filling, AI profile knobs / reactions and counter-battery
+///      curves for content factions, retuned content data. FA-vs-FA games simulate identically
+///      to rules 26.
+pub const RULES_VERSION: u32 = 27;
 
 /// Phase 99: a unit death captured during `step_cleanup` for active map scripts.
 #[derive(Debug, Clone)]
@@ -2790,11 +2794,20 @@ impl Catalog {
         art_source: BTreeMap<String, String>,
     ) -> Result<Self, String> {
         let units_scd = scd::gamedata_dir(game_dir).join("units.scd");
-        let mut cat = Catalog {
-            art_source,
-            adjacency: Arc::new(AdjacencyTable::load_from_game_dir(game_dir)),
-            ..Catalog::default()
-        };
+        let mut adjacency = AdjacencyTable::load_from_game_dir(game_dir);
+        // Phase 127: content factions' own adjacency sets join the FA table (never replace it).
+        for def in defs {
+            for (set, buffs) in &def.adjacency {
+                if adjacency.sets.contains_key(set) {
+                    return Err(format!("faction '{}': adjacency set '{set}' is already defined", def.key));
+                }
+                adjacency.sets.insert(set.clone(), buffs.iter().map(|b| b.name.clone()).collect());
+                for b in buffs {
+                    adjacency.buffs.insert(b.name.clone(), b.clone());
+                }
+            }
+        }
+        let mut cat = Catalog { art_source, adjacency: Arc::new(adjacency), ..Catalog::default() };
 
         let load_id = |types: &mut BTreeMap<String, UnitType>, id: &str, role: Role| -> Result<(), String> {
             if types.contains_key(id) {

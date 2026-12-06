@@ -60,6 +60,14 @@ if os.environ.get("RUSTBORN_TUNE"):
 
 FAC = "RUSTBORN"
 
+# Phase 127: structure adjacency sets each giver declares (top-level `Adjacency`); the sets
+# themselves are defined in factions/rustborn/rustborn_faction.bp (`Adjacency = { .. }`).
+ADJACENCY = {
+    "rustborn_junk_yard": "RustbornJunkYard",
+    "rustborn_fuel_tank": "RustbornFuelTank",
+    "rustborn_generator": "RustbornGenerator",
+}
+
 
 def tiers_from(t):
     return [n for n in (1, 2, 3) if n >= t]
@@ -364,12 +372,14 @@ unit("rustborn_refinery_crawler", "Refinery Crawler", "T2 mobile refinery: mass 
                                                                    "StartDeployed": True})
 
 # --- Structures -------------------------------------------------------------------------------
+# Tappers are 2x2 like the FA extractors (Phase 127: the mass point's 2x2 keep-out otherwise
+# leaves no flush slot for adjacency givers).
 for t, (hp, mprod, m, e, bt) in {1: (600, 2, 36, 360, 60), 2: (1800, 6, 900, 5400, 900),
                                  3: (4600, 18, 4600, 31625, 2875)}.items():
     uid = "rustborn_tapper" if t == 1 else "rustborn_tapper_t%d" % t
     unit(uid, "Tapper" + ("" if t == 1 else " T%d" % t), "Mass extractor (tier %d): 70 %% of a standard yield — "
          "the clans live on reclaim." % t, "rustborn_tapper", tier=t, kind="structure", hp=hp, mass=m, energy=e,
-         bt=bt, cats=["MASSEXTRACTION", "MASSPRODUCTION"], fp=1, mass_prod=mprod * MEX_YIELD / 100.0,
+         bt=bt, cats=["MASSEXTRACTION", "MASSPRODUCTION"], fp=2, mass_prod=mprod * MEX_YIELD / 100.0,
          upgrades=None if t == 3 else "rustborn_tapper_t%d" % (t + 1), art_scale=[1.0, 1.25, 1.5][t - 1],
          build_tiers=(t == 1))
 unit("rustborn_generator", "Generator", "T1 diesel generator: 25 energy per second.", "rustborn_generator", tier=1,
@@ -581,6 +591,8 @@ def build(u):
         "Physics": phys,
         "Help": u["desc"],
     }
+    if u["id"] in ADJACENCY:
+        out["Adjacency"] = ADJACENCY[u["id"]]
     if footprint:
         out["Footprint"] = footprint
     for k in ("SizeX", "SizeY", "SizeZ", "Air", "Transport"):

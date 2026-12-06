@@ -681,6 +681,29 @@ Phase 126 additions (control fields, The Lattice):
 - `Ai.CounterBattery.RampFromMin = true`: the counter-battery weight ramps from (almost) 0 at
   `MinDps` to `Weight` at `FullDps` instead of `Weight × dps / FullDps` (default false, the
   Phase 124 formula), so weak artillery barely triggers it.
+- Phase 127 (cross-faction balance):
+  - `Adjacency = { <SetName> = { { Receivers = 'STRUCTURE ..', Check = 'MassProduction',
+    Affects = { MassProduction = 0.1 } }, .. }, .. }`: the faction's own structure adjacency buff
+    sets with FA `AdjacencyBuffs.lua` semantics (every buff stacks; the value is per touching
+    giver; `Receivers` is an FA category expression; `Check` is one of `EnergyBuild MassBuild
+    EnergyMaintenance MassMaintenance EnergyProduction MassProduction EnergyWeapon RateOfFire`;
+    an affect is a number = `Add` or `{ Add, Mult }`). A structure gives a set through its
+    blueprint's top-level `Adjacency = '<SetName>'`, exactly like FA structures; the sets join
+    the catalog's table next to the FA sets (a name already defined is an error, FA sets are
+    never replaced).
+  - `Ai.AdjacencyFill = { { Giver, Receiver = 'Extractor'|'Generator'|'Factory', MinTier,
+    MaxPerReceiver, MinIncome }, .. }`: the AI's engineers place `Giver` flush against own
+    receivers (highest tier first) until each touches `MaxPerReceiver` of them, once the army
+    earns `MinIncome` mass/s and is not mass-stalled.
+  - `Ai.Profile = { <knob> = value, .. }`: AI profile knobs (the keys of `data/ai/*.profile`)
+    this faction plays with instead of the difficulty's values; `Ai.React = { {
+    EnemyArtilleryDps = MIN | { MIN, MAX }, Profile = { .. } }, .. }`: knobs applied on top while
+    the strongest enemy mobile artillery seen lies in that range (an AI reaction to what it saw,
+    never to the enemy's faction key).
+  - `Ai.CounterBattery.Curve = { { Dps, Weight }, .. }` (ascending DPS): the counter-battery
+    weight as a piecewise-linear function of the strongest enemy artillery seen (0 below the
+    first point, the last weight above the last point); replaces `MinDps` / `FullDps` /
+    `Weight` when present.
 
 Roster slots: `Commander Factory Extractor Generator PointDefense Radar Engineer LandUnits`
 (required, directly or through `Base`), `AirFactory NavalFactory Hydro MassStorage EnergyStorage

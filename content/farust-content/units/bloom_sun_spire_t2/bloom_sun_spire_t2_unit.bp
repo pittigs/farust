@@ -37,6 +37,7 @@ UnitBlueprint {
         SkirtOffsetZ = 0,
     },
     Help = 'Power generator (tier 2).',
+    Adjacency = 'BloomSunSpire2',
     Footprint = {
         SizeX = 3,
         SizeZ = 3,

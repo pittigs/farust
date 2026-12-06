@@ -56,13 +56,57 @@ FactionBlueprint {
         Construction = { Kind = 'RootNetwork', GrowthPerSecond = 2, SeveredDelaySeconds = 10, SeveredBuildPct = 50 },
         Biomass = { RegenPermille = { 4, 2.8, 2, 1 }, IdleMultPct = 200, IdleSeconds = 5, EnemySlowPct = 15, HoverSlowPct = 5, GrowSeconds = 3, ShrinkSeconds = 2 },
     },
+    -- Phase 127: structure adjacency (FA `AdjacencyBuffs.lua` rules: every buff stacks, values per
+    -- touching giver; givers name their set with the blueprint key `Adjacency`). The root network
+    -- grafts into what it touches: Root Nodes feed extractors, spires and nurseries.
+    Adjacency = {
+        BloomRootGraft = {
+            { Receivers = 'STRUCTURE MASSEXTRACTION', Check = 'MassProduction', Affects = { MassProduction = 0.10 } },
+            { Receivers = 'STRUCTURE ENERGYPRODUCTION', Check = 'EnergyProduction', Affects = { EnergyProduction = 0.10 } },
+            { Receivers = 'STRUCTURE FACTORY', Check = 'MassBuild', Affects = { MassActive = -0.025, EnergyActive = -0.05 } },
+        },
+        BloomSeedVault = {
+            { Receivers = 'STRUCTURE MASSEXTRACTION', Check = 'MassProduction', Affects = { MassProduction = 0.125 } },
+        },
+        BloomSapCistern = {
+            { Receivers = 'STRUCTURE ENERGYPRODUCTION', Check = 'EnergyProduction', Affects = { EnergyProduction = 0.125 } },
+        },
+        BloomSunSpire1 = {
+            { Receivers = 'STRUCTURE FACTORY', Check = 'EnergyBuild', Affects = { EnergyActive = -0.03 } },
+            { Receivers = 'STRUCTURE', Check = 'EnergyMaintenance', Affects = { EnergyMaintenance = -0.0625 } },
+        },
+        BloomSunSpire2 = {
+            { Receivers = 'STRUCTURE FACTORY', Check = 'EnergyBuild', Affects = { EnergyActive = -0.10 } },
+            { Receivers = 'STRUCTURE', Check = 'EnergyMaintenance', Affects = { EnergyMaintenance = -0.125 } },
+        },
+        BloomSunSpire3 = {
+            { Receivers = 'STRUCTURE FACTORY', Check = 'EnergyBuild', Affects = { EnergyActive = -0.15 } },
+            { Receivers = 'STRUCTURE', Check = 'EnergyMaintenance', Affects = { EnergyMaintenance = -0.1875 } },
+        },
+        BloomTapRoot1 = { { Receivers = 'STRUCTURE FACTORY', Check = 'MassBuild', Affects = { MassActive = -0.02 } } },
+        BloomTapRoot2 = { { Receivers = 'STRUCTURE FACTORY', Check = 'MassBuild', Affects = { MassActive = -0.04 } } },
+        BloomTapRoot3 = { { Receivers = 'STRUCTURE FACTORY', Check = 'MassBuild', Affects = { MassActive = -0.06 } } },
+    },
     Theme = { Primary = '#6FA83A', Border = '#8CC453', Accent = '#52E0B8', PanelBg = { 0.05, 0.09, 0.05, 0.86 } },
     Voice = 'aeon',
     Effects = 'aeon',
     Ai = {
         OpeningAcu = { 'LandFactory', 'Mex', 'Mex', 'Pgen', 'Pgen', 'Mex', 'Mex', 'Pgen', 'RootNode', 'LandFactory', 'Pgen', 'Pgen' },
         OpeningFactory = { 'Engineer', 'Engineer', 'Scout', 'Engineer', 'Line', 'Engineer', 'Line' },
-        -- Counter-battery: Mortar Bloom / Boomer Pod are built only against an artillery-heavy enemy.
-        CounterBattery = { MinDps = 25, FullDps = 170, Weight = 120, Units = { 'bloom_mortar_bloom', 'bloom_boomer_pod' } },
+        -- Phase 127: this faction's AI profile knobs, and knobs it switches to on what it has seen.
+        Profile = { },
+        -- Against an enemy fighting from control fields (clumped drones) or living on salvage
+        -- holds, Mortar Bloom / Boomer Pod trade best at equal mass (balance-parity
+        -- --cross-faction), so the nurseries add them.
+        React = {
+            { EnemyMechanic = 'Field', Build = { Units = { 'bloom_mortar_bloom', 'bloom_boomer_pod' }, Weight = 5 } },
+            { EnemyMechanic = 'Salvage', Build = { Units = { 'bloom_mortar_bloom', 'bloom_boomer_pod' }, Weight = 20 } },
+        },
+        -- Phase 127: Root Nodes grafted onto Tap Roots (+10 % mass each, see Adjacency).
+        AdjacencyFill = { { Giver = 'bloom_root_node', Receiver = 'Extractor', MinTier = 1, MaxPerReceiver = 3, MinIncome = 6 } },
+        -- Counter-battery: Mortar Bloom / Boomer Pod are built only against enemy artillery,
+        -- weighted by the strongest seen (Phase 127 curve: a trickle against 14-16 DPS,
+        -- 68 at 39 DPS, 62 from 100 DPS).
+        CounterBattery = { Curve = { { 14, 2 }, { 16, 2 }, { 39, 68 }, { 100, 62 } }, Units = { 'bloom_mortar_bloom', 'bloom_boomer_pod' } },
     },
 }

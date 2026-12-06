@@ -37,6 +37,7 @@ UnitBlueprint {
         SkirtOffsetZ = 0,
     },
     Help = 'Mass storage structure (+500 mass capacity).',
+    Adjacency = 'LatticeMassVault',
     Footprint = {
         SizeX = 2,
         SizeZ = 2,
