@@ -1,7 +1,7 @@
 //! Phase 124: faction win-rate harness.
 //!
 //! `farust faction-balance [GAME_DIR] --faction KEY --vs uef,cybran,aeon,seraphim
-//! [--maps ..] [--seeds 1-20] [--ai hard] [--max-ticks N] [--threads N] [--json FILE]`
+//! [--maps ..] [--seeds 1-20] [--ai hard] [--max-ticks N] [--threads N] [--json FILE] [--trace TICKS]`
 //! plays the faction against every listed opponent with the same AI level on both sides,
 //! from both start positions on every map × seed (so each pairing gets
 //! `2 × maps × seeds` games), and reports the faction's win rate per pairing, per map and
@@ -20,7 +20,7 @@ use std::io::Write as _;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use crate::ai_tune::{Contestant, Game, Outcome, play_games};
+use crate::ai_tune::{Contestant, Game, Outcome, play_traced};
 use crate::jobs;
 use crate::skirmish::{Catalog, GameOptions, MapContext, Skirmish};
 use crate::skirmish_ai::Difficulty;
@@ -92,6 +92,8 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
     let mut json: Option<PathBuf> = None;
     let mut band = (45.0f64, 55.0f64);
     let mut reclaim_minutes: Option<u64> = None;
+    let mut trace = 0u64;
+    let mut composition = false;
     let mut i = 2;
     while i < args.len() {
         let a = args[i].as_str();
@@ -109,6 +111,8 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
                 let (lo, hi) = v.split_once('-').ok_or("--band expects LO-HI (percent)")?;
                 band = (lo.parse().map_err(|_| "invalid --band")?, hi.parse().map_err(|_| "invalid --band")?);
             }
+            "--composition" => composition = true,
+            "--trace" => trace = value(args, &mut i, a)?.parse().map_err(|_| "invalid --trace")?,
             "--reclaim-share" => {
                 reclaim_minutes = Some(value(args, &mut i, a)?.parse().map_err(|_| "invalid --reclaim-share")?)
             }
@@ -148,6 +152,9 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
         Ok(Skirmish::on_map(catalog.clone(), &map_ctx[g.map], &[(0, g.factions.0), (1, g.factions.1)], g.seed)?
             .with_options(options))
     };
+    if composition {
+        return composition_report(fi, &opps, &map_ctx, &seed_list, level, max_ticks, threads, &catalog, &make);
+    }
     if let Some(minutes) = reclaim_minutes {
         return reclaim_share(&faction, fi, &opps, &map_ctx, &seed_list, level, minutes, threads, json, &make);
     }
@@ -163,7 +170,22 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
     for (key, oi) in &opps {
         let games = pairing_games(map_ctx.len(), &seed_list, fi, *oi);
         let t0 = Instant::now();
-        let out = play_games(&games, &who, threads, max_ticks, &make)?;
+        let traced = play_traced(&games, &who, threads, max_ticks, trace, &make)?;
+        let out: Vec<Outcome> = traced.iter().map(|(o, _)| *o).collect();
+        if trace > 0 {
+            for (g, (o, log)) in games.iter().zip(&traced) {
+                println!(
+                    "  game {} seed {} {} vs {} -> winner {:?} at {}",
+                    map_ctx[g.map].map_id,
+                    g.seed,
+                    catalog.factions[g.factions.0].key,
+                    catalog.factions[g.factions.1].key,
+                    o.winner,
+                    o.ticks
+                );
+                print!("{log}");
+            }
+        }
         let mut total = PairTally::default();
         let mut per_map = vec![PairTally::default(); map_ctx.len()];
         let mut per_side = [PairTally::default(), PairTally::default()];
@@ -332,6 +354,210 @@ pub fn reclaim_share(
             rows.join(",")
         )
         .map_err(|e| format!("write {}: {e}", path.display()))?;
+    }
+    Ok(())
+}
+
+/// Phase 127 diagnostics (`--composition`): plays the pairing games and reports, per side, the
+/// mobile units each faction built (average per game, by type) and the mass it put into mobile
+/// units per tier, so counter-composition levers can be measured against what the opponent
+/// actually fields.
+#[allow(clippy::too_many_arguments)]
+pub fn composition_report(
+    fi: usize,
+    opps: &[(String, usize)],
+    map_ctx: &[MapContext],
+    seeds: &[u64],
+    level: Difficulty,
+    max_ticks: u64,
+    threads: usize,
+    catalog: &Catalog,
+    make: &crate::ai_tune::WorldFn<'_>,
+) -> Result<(), String> {
+    use std::collections::BTreeMap;
+    let who = Contestant::level(level);
+    for (key, oi) in opps {
+        let games = pairing_games(map_ctx.len(), seeds, fi, *oi);
+        type Built = [BTreeMap<String, u32>; 2];
+        let res = jobs::par_map_ordered(&games, threads, |_, g| {
+            let mut w = make(g)?;
+            let mut a0 = who.ai(0);
+            let mut a1 = who.ai(1);
+            let mut built: Built = [BTreeMap::new(), BTreeMap::new()];
+            let mut last = w.units().map(|u| u.id).max().unwrap_or(0);
+            let mut snap = [[0i64; 2]; 2];
+            // Kill attribution: target -> type of the last enemy unit seen shooting it; when a
+            // mobile unit dies its mass is credited to that shooter type (per losing side).
+            let mut shooter: BTreeMap<crate::skirmish::UnitId, String> = BTreeMap::new();
+            let mut alive_mob: BTreeMap<crate::skirmish::UnitId, (u8, i64)> = BTreeMap::new();
+            let mut killed_by: [BTreeMap<String, i64>; 2] = [BTreeMap::new(), BTreeMap::new()];
+            let mut acu_killer: [Option<String>; 2] = [None, None];
+            let acu_ids: Vec<(crate::skirmish::UnitId, u8)> = w
+                .units()
+                .filter(|u| u.role == crate::skirmish::Role::Commander && (u.army as usize) < 2)
+                .map(|u| (u.id, u.army))
+                .collect();
+            while w.tick() < max_ticks && w.result().is_none() {
+                a0.think(&mut w);
+                a1.think(&mut w);
+                w.step();
+                // Army value (mobile combat mass alive) of both sides 30-60 s before the end
+                // (a commander kill removes the loser's army).
+                if w.tick().is_multiple_of(300) {
+                    let mut army = [0i64; 2];
+                    for u in
+                        w.units().filter(|u| u.alive && u.speed > 0 && !u.weapons.is_empty() && (u.army as usize) < 2)
+                    {
+                        if u.role != crate::skirmish::Role::Commander {
+                            army[u.army as usize] +=
+                                w.catalog().get(&u.type_id).map(|t| t.cost_mass / crate::sim::SCALE).unwrap_or(0);
+                        }
+                    }
+                    snap = [snap[1], army];
+                }
+                if w.tick().is_multiple_of(10) {
+                    let now = w.tick();
+                    for u in w.units().filter(|u| u.alive) {
+                        if let Some((tid, t)) = u.last_shot
+                            && now.saturating_sub(t) <= 10
+                        {
+                            shooter.insert(tid, u.type_id.clone());
+                        }
+                    }
+                    let mut next = BTreeMap::new();
+                    for u in w.units().filter(|u| u.alive && u.speed > 0 && (u.army as usize) < 2) {
+                        let m = w.catalog().get(&u.type_id).map(|t| t.cost_mass / crate::sim::SCALE).unwrap_or(0);
+                        next.insert(u.id, (u.army, m));
+                    }
+                    for (id, (army, m)) in &alive_mob {
+                        if !next.contains_key(id)
+                            && let Some(k) = shooter.get(id)
+                        {
+                            *killed_by[*army as usize].entry(k.clone()).or_insert(0) += m;
+                            if acu_ids.iter().any(|(a, _)| a == id) {
+                                acu_killer[*army as usize] = Some(k.clone());
+                            }
+                        }
+                    }
+                    alive_mob = next;
+                    let mut hi = last;
+                    for u in w.units().filter(|u| u.id > last) {
+                        hi = hi.max(u.id);
+                        if u.speed > 0 && !u.weapons.is_empty() && (u.army as usize) < 2 {
+                            *built[u.army as usize].entry(u.type_id.clone()).or_insert(0) += 1;
+                        }
+                    }
+                    last = hi;
+                }
+            }
+            let side: u8 = if g.factions.0 == fi { 0 } else { 1 };
+            let won = match w.result() {
+                Some(crate::skirmish::GameResult::Victory(a)) => Some(a == side),
+                _ => None,
+            };
+            // Adjacency snapshot at the end: structures receiving a bonus, extractor bonus sum.
+            let mut adj = [(0u32, 0u32, 0i64); 2];
+            for u in w.units().filter(|u| u.alive && u.role.is_structure() && (u.army as usize) < 2) {
+                let a = &mut adj[u.army as usize];
+                a.0 += 1;
+                if !u.adj.is_neutral() {
+                    a.1 += 1;
+                }
+                if u.role == crate::skirmish::Role::Extractor {
+                    a.2 += u.adj.mass_prod_ppm - crate::skirmish::ADJ_PPM;
+                }
+            }
+            let army = snap[0];
+            let mine = army[side as usize];
+            let theirs = army[1 - side as usize];
+            // Last enemy type seen shooting a commander that died (between samples).
+            for (id, army) in &acu_ids {
+                if acu_killer[*army as usize].is_none()
+                    && w.unit(*id).is_none_or(|u| !u.alive)
+                    && let Some(k) = shooter.get(id)
+                {
+                    acu_killer[*army as usize] = Some(k.clone());
+                }
+            }
+            Ok::<_, String>((built, won, w.tick(), adj, (mine, theirs), killed_by, acu_killer))
+        })
+        .into_iter()
+        .collect::<Result<Vec<_>, String>>()?;
+        let mut per: [BTreeMap<String, u32>; 2] = [BTreeMap::new(), BTreeMap::new()];
+        let mut wins = 0;
+        let mut adj_sum = [(0u32, 0u32, 0i64); 2];
+        let (mut lost_ahead, mut lost_n, mut won_behind) = (0u32, 0u32, 0u32);
+        let mut kills: [BTreeMap<String, i64>; 2] = [BTreeMap::new(), BTreeMap::new()];
+        let mut acu_k: [BTreeMap<String, u32>; 2] = [BTreeMap::new(), BTreeMap::new()];
+        for (g, (built, won, _, adj, (mine, theirs), killed_by, acu_killer)) in games.iter().zip(&res) {
+            for (side, (killer, lost)) in acu_killer.iter().zip(killed_by.iter()).enumerate() {
+                let me = if (g.factions.0 == fi) == (side == 0) { 0 } else { 1 };
+                if let Some(k) = killer {
+                    *acu_k[me].entry(k.to_ascii_lowercase()).or_insert(0) += 1;
+                }
+                for (k, m) in lost {
+                    *kills[me].entry(k.clone()).or_insert(0) += m;
+                }
+            }
+            wins += u32::from(*won == Some(true));
+            if *won == Some(false) {
+                lost_n += 1;
+                lost_ahead += u32::from(*mine > *theirs);
+            }
+            if *won == Some(true) && *mine < *theirs {
+                won_behind += 1;
+            }
+            for side in 0..2 {
+                let me = if (g.factions.0 == fi) == (side == 0) { 0 } else { 1 };
+                adj_sum[me].0 += adj[side].0;
+                adj_sum[me].1 += adj[side].1;
+                adj_sum[me].2 += adj[side].2;
+                for (k, v) in &built[side] {
+                    *per[me].entry(k.clone()).or_insert(0) += v;
+                }
+            }
+        }
+        let n = games.len().max(1) as f64;
+        println!(
+            "composition: {} vs {key} ({} games, tested faction won {wins}; lost {lost_ahead} of {lost_n} losses with the bigger army alive, won {won_behind} with the smaller)",
+            catalog.factions[fi].key,
+            games.len()
+        );
+        for (side, label) in [(0usize, catalog.factions[fi].key.as_str()), (1, key.as_str())] {
+            let mut v: Vec<(&String, &u32)> = per[side].iter().collect();
+            v.sort_by_key(|(k, c)| (std::cmp::Reverse(**c), (*k).clone()));
+            let mut tier_mass = [0f64; 4];
+            for (k, c) in &per[side] {
+                if let Some(t) = catalog.get(k) {
+                    tier_mass[(t.tier.clamp(1, 4) - 1) as usize] +=
+                        *c as f64 * (t.cost_mass / crate::sim::SCALE) as f64 / n;
+                }
+            }
+            println!(
+                "  {label:<9} mobile mass per game T1 {:.0} T2 {:.0} T3 {:.0} T4 {:.0}",
+                tier_mass[0], tier_mass[1], tier_mass[2], tier_mass[3]
+            );
+            let top: Vec<String> =
+                v.iter().take(14).map(|(k, c)| format!("{}:{:.1}", k.to_ascii_lowercase(), **c as f64 / n)).collect();
+            println!("    {}", top.join(" "));
+            let mut kv: Vec<(&String, &i64)> = kills[side].iter().collect();
+            kv.sort_by_key(|(k, m)| (std::cmp::Reverse(**m), (*k).clone()));
+            let tot: i64 = kills[side].values().sum::<i64>().max(1);
+            let list: Vec<String> = kv
+                .iter()
+                .take(10)
+                .map(|(k, m)| format!("{}:{:.0}%", k.to_ascii_lowercase(), 100.0 * **m as f64 / tot as f64))
+                .collect();
+            println!("    mobile mass lost {:.0}/game, killed by: {}", tot as f64 / n, list.join(" "));
+            println!("    commander killed by: {:?}", acu_k[side]);
+            let a = adj_sum[side];
+            println!(
+                "    at the end: {:.1} structures, {:.1} with adjacency, extractor mass bonus {:+.1} extractor-equivalents",
+                a.0 as f64 / n,
+                a.1 as f64 / n,
+                a.2 as f64 / crate::skirmish::ADJ_PPM as f64 / n
+            );
+        }
     }
     Ok(())
 }
