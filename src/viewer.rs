@@ -2543,6 +2543,33 @@ pub(crate) struct PropDraw {
     /// Shadow cascade views `1..=n` and the reflection view index of the last cull.
     shadow_views: u32,
     refl_view: Option<u32>,
+    /// Phase 154: every prop's record as built; reclaimed props become dead slots in
+    /// `list.records` (same indices and chunks), see [`hide_reclaimed_records`].
+    all_records: Vec<crate::gpu_cull::CullRecord>,
+}
+
+/// The `.scmap` position bits a reclaimed prop is known by (`Skirmish::props_gone`).
+fn prop_key(inst: &GpuUnitInstance) -> (u32, u32) {
+    (inst.row0[3].to_bits(), inst.row2[3].to_bits())
+}
+
+/// Phase 154: `records[i]` = `all[i]`, or a dead slot when that prop is in `gone`. Returns
+/// whether anything changed. Replaces rebuilding every prop template, material and the
+/// culler from cloned batches (100–150 ms per reclaimed prop on SCMP_015).
+pub(crate) fn hide_reclaimed_records(
+    all: &[crate::gpu_cull::CullRecord],
+    records: &mut [crate::gpu_cull::CullRecord],
+    gone: &std::collections::HashSet<(u32, u32)>,
+) -> bool {
+    let mut changed = false;
+    for (r, a) in records.iter_mut().zip(all) {
+        let want = if gone.contains(&prop_key(&a.inst)) { crate::gpu_cull::DEAD_RECORD } else { *a };
+        if r.lod != want.lod {
+            *r = want;
+            changed = true;
+        }
+    }
+    changed
 }
 
 /// Material inputs of prop templates (shared by scene creation and live prop edits).
@@ -2566,7 +2593,19 @@ impl PropDraw {
             cpu_key: 0,
             shadow_views: 0,
             refl_view: None,
+            all_records: Vec::new(),
         }
+    }
+
+    /// Phase 154: hides the props in `gone` (and shows the others again: a replay seek back
+    /// restores them). Templates, chunks and the GPU culler stay; only the records change.
+    fn hide(&mut self, gone: &std::collections::HashSet<(u32, u32)>) -> bool {
+        let changed = hide_reclaimed_records(&self.all_records, &mut self.list.records, gone);
+        if changed {
+            self.gpu_uploaded = false;
+            self.cpu_key = 0;
+        }
+        changed
     }
 
     /// One template per (prop blueprint, LOD level) and one record per prop instance.
@@ -2668,6 +2707,7 @@ impl PropDraw {
             }
             out.chunks.push((start..out.list.records.len(), alo, ahi));
         }
+        out.all_records = out.list.records.clone();
         out
     }
 
@@ -5228,6 +5268,15 @@ impl GpuSceneResources {
             self.props.set_gpu(Some(device));
         }
         self.cull_props(queue, self.last_eye);
+    }
+
+    /// Phase 154: hides reclaimed props (`Skirmish::props_gone`) without rebuilding the
+    /// prop templates (see [`hide_reclaimed_records`]).
+    pub(crate) fn hide_reclaimed_props(&mut self, queue: &wgpu::Queue, gone: &[(u32, u32)]) {
+        let set: std::collections::HashSet<(u32, u32)> = gone.iter().copied().collect();
+        if self.props.hide(&set) {
+            self.cull_props(queue, self.last_eye);
+        }
     }
 
     /// Replace the per-frame dynamic geometry (reusing grow-only GPU buffers).

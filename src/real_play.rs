@@ -754,7 +754,6 @@ pub fn run_match(cfg: &RunConfig, gpu: &Gpu) -> Result<RunReport, String> {
     let mut camera = play::initial_army_camera(&session.world, &map.scmap, 0, aspect);
     let (scene, minimap) = play::build_terrain_loaded_scene(game_dir, &map, camera.clone());
     let clear_color = scene.clear_color;
-    let prop_cpu = scene.prop_batches.clone();
     stage("terrain scene", &mut stages);
     let msaa4_ok = viewer::hdr_msaa4_supported(&gpu.adapter);
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -1133,8 +1132,7 @@ pub fn run_match(cfg: &RunConfig, gpu: &Gpu) -> Result<RunReport, String> {
             let gone = session.world.props_gone();
             if gone.len() != props_hidden && props_filtered_at.elapsed().as_secs_f32() >= 1.0 {
                 let _p = profiler::scope("render.props_filter");
-                let batches = play::filter_reclaimed_props(&prop_cpu, gone);
-                resources.update_prop_batches(device, queue, &batches);
+                resources.hide_reclaimed_props(queue, gone);
                 props_hidden = gone.len();
                 props_filtered_at = Instant::now();
                 tags |= tag::PROPS;
@@ -1617,7 +1615,7 @@ impl RunReport {
         };
         w("summary.json", self.json() + "\n")?;
         w("stutters.jsonl", self.stutters.iter().map(|s| s.json() + "\n").collect())?;
-        let mut mem = String::from("wall_s,tick,units,rss_kb,gpu_bytes,gpu_objects_bytes,fds,threads\n");
+        let mut mem = String::from("wall_s,tick,units,rss_kb,gpu_bytes,gpu_objects,fds,threads\n");
         for m in &self.memory {
             mem.push_str(&format!(
                 "{:.1},{},{},{},{},{},{},{}\n",
@@ -1857,7 +1855,7 @@ pub fn cmd_play_soak(args: &[String]) -> Result<(), String> {
     let mut matches_log = open("matches.jsonl")?;
     let mut stutter_log = open("stutters.jsonl")?;
     let mut mem_log = open("memory.csv")?;
-    let _ = writeln!(mem_log, "soak_s,match,wall_s,tick,units,rss_kb,gpu_bytes,gpu_objects_bytes,fds,threads");
+    let _ = writeln!(mem_log, "soak_s,match,wall_s,tick,units,rss_kb,gpu_bytes,gpu_objects,fds,threads");
     let start = Instant::now();
     let deadline = start + total;
     let mut gpu = Gpu::new()?;

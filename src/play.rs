@@ -3152,7 +3152,6 @@ struct PlayGpuState {
     cursor_icon: winit::window::CursorIcon,
     /// Phase 34: every map prop batch as loaded, and how many reclaimed props the uploaded
     /// batches already hide (re-filtered at most once a second).
-    prop_cpu: Vec<crate::scene::PropMeshBatch>,
     props_hidden: usize,
     props_filtered_at: Instant,
 }
@@ -3173,22 +3172,6 @@ fn sync_hover_world(session: &mut PlaySession, st: &PlayGpuState, scmap: &ScMap)
     let changed = session.hover_world != new_hit;
     session.hover_world = new_hit;
     changed
-}
-
-/// Phase 34: `batches` without the props whose `.scmap` (x, z) position bits are in `gone`.
-pub(crate) fn filter_reclaimed_props(
-    batches: &[crate::scene::PropMeshBatch],
-    gone: &[(u32, u32)],
-) -> Vec<crate::scene::PropMeshBatch> {
-    let gone: std::collections::BTreeSet<(u32, u32)> = gone.iter().copied().collect();
-    batches
-        .iter()
-        .map(|b| {
-            let mut b = b.clone();
-            b.instances.retain(|i| !gone.contains(&(i.row0[3].to_bits(), i.row2[3].to_bits())));
-            b
-        })
-        .collect()
 }
 
 /// How the player asked to leave a running match (pause menu / end-of-game screen).
@@ -3432,7 +3415,6 @@ impl PlayApp {
         let (terrain_scene, minimap_img) =
             build_terrain_loaded_scene(self.game_dir.as_deref(), &self.map, camera.clone());
         let clear_color = terrain_scene.clear_color;
-        let prop_cpu = terrain_scene.prop_batches.clone();
 
         let msaa4_ok = viewer::hdr_msaa4_supported(&adapter);
         let mut resources =
@@ -3494,7 +3476,6 @@ impl PlayApp {
             dirty_dynamic: false,
             focused: true,
             cursor_icon: winit::window::CursorIcon::Default,
-            prop_cpu,
             props_hidden: 0,
             props_filtered_at: Instant::now(),
         })
@@ -5418,8 +5399,8 @@ impl ApplicationHandler for PlayApp {
                 // Phase 34: hide reclaimed trees / rocks (also restores them after a seek back).
                 let gone = self.session.world.props_gone();
                 if gone.len() != st.props_hidden && st.props_filtered_at.elapsed().as_secs_f32() >= 1.0 {
-                    let batches = filter_reclaimed_props(&st.prop_cpu, gone);
-                    st.resources.update_prop_batches(&st.device, &st.queue, &batches);
+                    // Phase 154: dead record slots instead of rebuilding every prop template.
+                    st.resources.hide_reclaimed_props(&st.queue, gone);
                     st.props_hidden = gone.len();
                     st.props_filtered_at = Instant::now();
                 }
@@ -5506,7 +5487,8 @@ impl ApplicationHandler for PlayApp {
 mod tests {
 
     #[test]
-    fn reclaimed_props_are_filtered_out_of_their_batches() {
+    fn reclaimed_props_become_dead_records_and_come_back() {
+        use crate::gpu_cull::{DEAD_BATCH, LodChain, make_record};
         let inst = |x: f32, z: f32| {
             crate::viewer::GpuUnitInstance::from_basis(
                 [x, 0.0, z],
@@ -5518,22 +5500,22 @@ mod tests {
                 [0.0; 4],
             )
         };
-        let batch = crate::scene::PropMeshBatch {
-            label: "t".into(),
-            vertices: vec![],
-            indices: vec![],
-            albedo: None,
-            alpha_cutout: false,
-            instances: vec![inst(10.5, 20.25), inst(30.0, 40.0)],
-            bounds_min: [0.0; 3],
-            bounds_max: [1.0; 3],
-            ..Default::default()
-        };
-        let out =
-            super::filter_reclaimed_props(std::slice::from_ref(&batch), &[(10.5f32.to_bits(), 20.25f32.to_bits())]);
-        assert_eq!(out[0].instances.len(), 1);
-        assert_eq!(out[0].instances[0].row0[3], 30.0);
-        assert_eq!(super::filter_reclaimed_props(&[batch], &[])[0].instances.len(), 2);
+        let chain = LodChain::new(&[(0, 100.0)]);
+        let all = vec![
+            make_record(inst(10.5, 20.25), [10.5, 0.0, 20.25], 1.0, chain),
+            make_record(inst(30.0, 40.0), [30.0, 0.0, 40.0], 1.0, chain),
+        ];
+        let mut live = all.clone();
+        let gone: std::collections::HashSet<(u32, u32)> = [(10.5f32.to_bits(), 20.25f32.to_bits())].into();
+        assert!(crate::viewer::hide_reclaimed_records(&all, &mut live, &gone));
+        assert_eq!(live[0].lod[0], DEAD_BATCH);
+        assert_eq!(live[1].inst.row0[3], 30.0);
+        assert_ne!(live[1].lod[0], DEAD_BATCH);
+        // Same set again: nothing to re-upload.
+        assert!(!crate::viewer::hide_reclaimed_records(&all, &mut live, &gone));
+        // A seek back to before the reclaim shows the prop again.
+        assert!(crate::viewer::hide_reclaimed_records(&all, &mut live, &Default::default()));
+        assert_eq!(live[0].lod, all[0].lod);
     }
 
     use super::*;
