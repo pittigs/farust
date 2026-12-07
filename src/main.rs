@@ -78,6 +78,7 @@ mod mesh_simplify;
 mod mission;
 mod mod_index;
 mod mods;
+mod motion_audit;
 mod net;
 mod net_lobby;
 mod pack_lint;
@@ -563,6 +564,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "readability-audit" => readability::cmd_readability_audit(args),
         "terrain-audit" => terrain_audit::cmd_terrain_audit(args),
         "ground-audit" => ground_audit::cmd_ground_audit(args),
+        "motion-audit" => motion_audit::cmd_motion_audit(args),
         "mods" => mods::cmd_mods(args),
         "mod" => mod_index::cmd_mod(args),
         "platform" => platform::cmd_platform(),

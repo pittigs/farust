@@ -4419,10 +4419,13 @@ mod tests {
         // Rules 26 (FA adjacency parity): both re-pinned deliberately — the test catalog's
         // structures carry FA adjacency sets and structures pay upkeep
         // (hard52 was 0x0a80_697c_58e9_cb92, hard 0x19fd_8586_e0d8_c8dd).
+        // Rules 27 (Phase 151 motion feel): both re-pinned deliberately — turn from the spawn
+        // facing, brake into stops and corners, turret rest, push cap
+        // (hard52 was 0x0018_99b2_5fdb_7ce0, hard 0x0bf8_1ce9_4dd4_e4a2).
         let w = play(4242, [Difficulty::Hard52, Difficulty::Normal], 3_000);
-        assert_eq!(w.state_hash(), 0x0018_99b2_5fdb_7ce0, "hard52 match on the test catalog: {:016x}", w.state_hash());
+        assert_eq!(w.state_hash(), 0xf950_2286_a3d8_983f, "hard52 match on the test catalog: {:016x}", w.state_hash());
         let w = play(4242, [Difficulty::Hard, Difficulty::Normal], 3_000);
-        assert_eq!(w.state_hash(), 0x0bf8_1ce9_4dd4_e4a2, "AI match on the test catalog: {:016x}", w.state_hash());
+        assert_eq!(w.state_hash(), 0x6458_c9db_9884_0f4c, "AI match on the test catalog: {:016x}", w.state_hash());
         let atan: Vec<i64> = [(1, 0), (0, 1), (-7, 3), (12345, -6789), (-1, -1)]
             .iter()
             .map(|&(y, x)| crate::combat::atan2_mrad(y, x))

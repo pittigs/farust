@@ -587,6 +587,10 @@ pub enum AnimMode {
     Walk,
 }
 
+/// Phase 151: scale on every walk stride (`f32` bits, `1.0` in play). `farust motion-audit`
+/// replays walkers at nearby scales to check the shipped stride plants the feet best.
+pub static WALK_STRIDE_SCALE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3f80_0000);
+
 /// Picks the clip for a unit: walk while moving (if present), idle otherwise (if present), else rest.
 pub fn select_anim_mode(moving: bool, has_walk: bool, has_idle: bool) -> AnimMode {
     if moving && has_walk {
@@ -805,6 +809,15 @@ pub struct UnitRig {
     pub idle: Option<AnimClip>,
     /// Clip-seconds advanced per real second while walking (`MaxSpeed / AnimationWalkRate`).
     pub walk_rate: f32,
+    /// Phase 151: ground distance per walk-clip second in template units (FA's
+    /// `AnimationWalkRate` converted from FA's mesh scale into this template's); `0` = unknown
+    /// (the clip then plays at the constant `walk_rate`).
+    pub walk_stride: f32,
+    /// Phase 151: the walk clip's own foot slip at `walk_stride` (`None`: not measured / the
+    /// clip plants no foot).
+    pub walk_clip_slip: Option<f32>,
+    /// Phase 151: bones the walk clip moves across the body (legs), sorted.
+    pub walk_foot_bones: Vec<u32>,
     /// Turret yaw/pitch, rack recoil, muzzle, build, transport and procedural bones.
     pub controls: RigBoneControls,
     /// `Display.AnimationDeath[]` clips.
@@ -845,6 +858,9 @@ impl UnitRig {
             walk: None,
             idle: None,
             walk_rate: 1.0,
+            walk_stride: 0.0,
+            walk_clip_slip: None,
+            walk_foot_bones: Vec::new(),
             controls: RigBoneControls::default(),
             death: Vec::new(),
             work: None,
@@ -1267,6 +1283,34 @@ impl UnitRig {
             })
             .collect();
         skin_from_local_mats_into(&self.bones, &locals, self.norm_offset, self.norm_scale, out);
+    }
+
+    /// Phase 151: advances the walk clock `walk_t` (clip seconds) by `dt` at `ground_speed`
+    /// (world units / s) for an instance drawn at `inst_scale`: FA plays the walk clip at
+    /// `speed / AnimationWalkRate`, so the feet keep pace with the ground at any speed.
+    pub fn advance_walk(&self, walk_t: f32, ground_speed: f32, inst_scale: f32, dt: f32) -> f32 {
+        let Some(c) = self.walk.as_ref() else {
+            return 0.0;
+        };
+        let mul = f32::from_bits(WALK_STRIDE_SCALE.load(std::sync::atomic::Ordering::Relaxed));
+        let stride = self.walk_stride * inst_scale * mul;
+        let rate = if stride > 1e-4 && ground_speed.is_finite() {
+            (ground_speed / stride).clamp(0.0, 8.0)
+        } else {
+            self.walk_rate
+        };
+        wrap_anim_time(walk_t + rate * dt.max(0.0), c.duration())
+    }
+
+    /// Phase 151: walk clip time from the speed-driven walk clock plus the per-unit `phase`.
+    pub fn walk_clip_time(&self, walk_t: f32, phase: f32) -> f32 {
+        match self.walk.as_ref() {
+            Some(c) => {
+                let d = c.duration();
+                wrap_anim_time(walk_t + phase.clamp(0.0, 1.0) * d, d)
+            }
+            None => 0.0,
+        }
     }
 
     /// Clip time for `mode` at render time `t_sec` with a per-unit `phase` in `[0, 1)`.

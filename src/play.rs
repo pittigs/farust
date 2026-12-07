@@ -5856,8 +5856,9 @@ mod tests {
             cam.target = [110.0, 25.0, 128.0];
             cam.distance = 120.0;
 
-            // Warm up to steady cruise speed so per-tick sim speed is constant.
-            for _ in 0..10 {
+            // Warm up to steady cruise speed so per-tick sim speed is constant (Phase 151: the
+            // tank first turns from its spawn facing to the east at its turn rate).
+            for _ in 0..30 {
                 sess.interp.borrow_mut().capture_before_step(&sess.world);
                 sess.world.step();
                 let _ = build_skirmish_render_frame(&sess, &scmap, &meshes, &cam);
@@ -5958,7 +5959,8 @@ mod tests {
         cam.distance = 80.0;
 
         let mut prev_sim_x = 0.0f32;
-        for _ in 0..8 {
+        // Phase 151: the tank first turns from its spawn facing, then accelerates.
+        for _ in 0..30 {
             prev_sim_x = sess.world.unit(tank).unwrap().pos.x as f32 / SCALE as f32;
             sess.interp.borrow_mut().capture_before_step(&sess.world);
             sess.world.step();

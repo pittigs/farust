@@ -6786,7 +6786,7 @@ off, keeping FA's look) and confirms in play. Not verified interactively
   fields (no sim change in this phase); idle unit ambience and error cue on every rejected
   order remain open in the inventory.
 
-### Phase 151 — Motion & animation feel (planned)
+### Phase 151 — Motion & animation feel (implemented; owner feel check awaiting owner; rules 28)
 - Follow-up to the smooth-movement fix: units still need FA's motion character.
   Acceleration, braking and turn rates from the blueprints shown without snapping; no
   sliding feet (walk cycle speed tied to ground speed); tracked units turning in place;
@@ -6799,6 +6799,121 @@ off, keeping FA's look) and confirms in play. Not verified interactively
   lag, from scripted move orders.
 - Exit: audit within tolerance for all seven factions; side-by-side clips of ten units
   against reference captures; owner confirms.
+
+**Status (2026-12-07): audit exit met per unit for all seven factions; two group-move
+formation-shape rows (Cybran, Bloom) still out, pre-existing; side-by-side clips not made;
+owner feel check: awaiting owner.** Rules bumped **27 → 28** for the sim items below (one
+bump, self-contained; Phase 127 took rules 27 first and its behaviour is unchanged; Phase 152
+bumps again for its own items — its list is unchanged). Protocol 31 and `sim-run --ticks
+10000 --hash` (`35db8f2bd7a6faf2`, the Phase 4 synthetic sim) are unchanged; the skirmish
+test-catalog AI hashes were re-pinned. Legacy table: rules 27 → `2c43cc6` (the
+`roadmap-28-57` tip this was merged with, the last rules-27 commit; re-point it if more
+rules-27 merges land before this one). The branch was first built on rules 26 (`29b5edc`)
+and merged with `roadmap-28-57` at `2c43cc6`.
+
+`farust motion-audit [GAME_DIR] [--json] [--faction F] [--unit ID] [--groups] [--all]`
+(`src/motion_audit.rs`; `FARUST_MOTION_TRACE` prints every frame). Every mobile roster unit
+drives a scripted course in its own 256 × 256 world (land, or sea with two islands for
+ships; sandbox victory so the match never freezes): a queued U (straight, 90°, 90°) from
+rest to rest, a fresh order straight back (180° from rest), then hold fire. An enemy
+structure inside the U makes armed units fire while the hull turns. Real frames are built
+with `build_skirmish_render_frame` at 30 fps with the camera on the unit and read through a
+render probe (`LivingBattlefield::motion_probe`): foot slide (the last frame's lowest
+foot-bone vertex, while it stays on the ground, against the body's travel; judged against
+the best of the same run at stride scales 0.7–1.4 ×, tolerance +0.08), heading jerk (largest
+frame-to-frame change of the drawn yaw rate / blueprint turn rate, ≤ 2.05: a turn-rate
+limited hull may reverse within a tick, a snap reads far above) and peak drawn yaw rate
+(≤ 1.10 × blueprint), speed overshoot (≤ 5 % over `MaxSpeed`) and braking along straight
+travel (≤ 1.25 × `MaxBrake`), turret lag (drawn barrel vs sim turret on every shot frame,
+≤ 3°) and turret back at rest after hold fire. A per-faction group move (up to nine T1–T2
+land units in a 3 × 3 block, 80 units) adds push overshoot, velocity reversals per member
+(jitter, ≤ 1) and formation shape drift (RMS of the members' offsets from the group centre
+between 25 % and 85 % of the move, ≤ 0.25 × the block's spread).
+
+Measured (`farust motion-audit --mod content/farust-content --all`; "before" = the same audit
+compiled into the base commit `29b5edc` with only the probe added):
+
+| faction | units | before: rows out / max jerk / max brake / max lag° / feet mean | after: rows out / max jerk / max turn / max brake / max lag° / feet mean (walkers) |
+|---|---|---|---|
+| UEF | 45 | 45 / 78.6 / 12.5 / 133.5 / 0.63 | 0 / 1.32 / 1.01 / 1.12 / 0.00 / 0.21 (6) |
+| Cybran | 46 | 46 / 36.5 / 12.5 / 110.2 / 0.85 | 0 / 1.32 / 1.00 / 1.12 / 0.00 / 0.49 (12) |
+| Aeon | 46 | 46 / 46.2 / 64.0 / 131.5 / 0.83 | 0 / 1.32 / 1.01 / 1.12 / 0.00 / 0.38 (6) |
+| Seraphim | 37 | 37 / 31.4 / 12.5 / 137.3 / 1.17 | 0 / 1.32 / 1.00 / 1.12 / 0.00 / 0.44 (7) |
+| Bloom | 35 | 35 / 30.2 / 18.9 / – / – | 0 / 1.01 / 1.00 / 1.11 / – / – |
+| Lattice | 36 | 14 / 20.1 / 9.9 / – / – | 0 / 1.00 / 1.00 / 1.12 / – / – |
+| Rustborn | 30 | 30 / 36.5 / 18.9 / – / – | 0 / 1.01 / 1.00 / 1.11 / – / – |
+
+Speed overshoot ≤ 0.2 % everywhere before and after (solo). Idle clips played at rest:
+7 → 0. Group move push overshoot / shape RMS (spread): UEF 11.1 % → 0.6 % / 1.02 (6.93),
+Cybran 11.1 % → 0.2 % / 1.92 (6.93, still over), Aeon 0 / 1.07 (5.37), Seraphim 0.2 % /
+0.62 (5.37), Bloom 13.2 % → 0.6 % / 1.97 (6.93, still over), Lattice (2 members) 0 / 0.10,
+Rustborn 9.6 % → 0.5 % / 1.70 (6.93); jitter ≤ 0.33 reversals per member before and after.
+Run time 60 s for all seven factions (≈ 4 000 render frames per unit).
+
+**Render-side (no sim effect).**
+- Walk cycle tied to ground speed: a per-unit walk clock advances at `ground speed /
+  stride` (FA's animator scales the walk clip with the unit's speed); on the spot it steps at
+  the rim speed of the turn. The stride is measured from each rig's own walk clip at load
+  (median backward speed of the planted foot-bone vertex: FA's `AnimationWalkRate` alone did
+  not plant the feet in farust's footprint-scaled meshes — best multipliers ranged 0.02–1 ×
+  across URL0106 / UEL0106 / UAL0106), with `AnimationWalkRate` converted by `UniformScale` as
+  fallback. Feet mean slide 0.63–1.17 → 0.21–0.49 for the FA factions; what remains is in the
+  authored clips (URL0106 0.17 = its clip's own 0.17).
+- Tracked units: track / wheel roll includes the pivot speed when turning on the spot.
+- Turrets: the barrel follows the sim turret at all times (world-space slew at
+  `TurretYawSpeed` plus the hull's turn, so a turning hull never drags it off target); the
+  drawn turret is the first turning weapon (it no longer jumps to whichever weapon fired
+  last). Structure turrets hold their last heading.
+- Idle clips only as FA plays them: `Display.AnimationIdle` only when the unit's script plays
+  it (FA's unit classes never do; stock FA: XRC1101), stray folder `*_aidle*.sca` never.
+- Aircraft banking / takeoff / landing, ship rocking / wake and hover bob were already in
+  (Phases 17, 59, 61, 139); the audit now covers their heading and speed traces.
+
+**Sim-side, each a case of FA data being ignored (rules 28).**
+1. First move: units snapped to the first order's direction; they now turn from their spawn
+   facing at `TurnRate` / `Air.TurnSpeed` (ground path, hover / VTOL, winged passes and
+   attacks).
+2. Arrival: units halted from full speed within one tick at a move's destination; they now
+   brake with `MaxBrake` (speed capped so they stop exactly on the point; queued moves within
+   60° pass through). Hover / VTOL aircraft brake into landing points and move ends too, and
+   a queued VTOL waypoint reached mid-tick carries the rest of the tick on.
+3. Sharp corners: units stopped dead to pivot at path corners > 60°; they brake into the
+   corner with `MaxBrake`, and while braking into an on-the-spot turn keep their momentum
+   along the hull heading.
+4. Turret rest: an idle mobile turret kept a stale world heading forever (acquisition slewed
+   from it and the barrel disagreed with the sim); it now returns to rest relative to the
+   hull at `TurretYawSpeed` 4 s after the unit's last shot (structures hold — FA
+   `weapon.lua` `SetResetPoseTime(9999999)` for STRUCTURE).
+5. Crowd pushes carried moving units up to 24 % past `MaxSpeed`; a push now never moves a
+   mover forward and moves it sideways by at most 0.3 × its speed.
+
+**Checks.** `cargo fmt --all --check` and `cargo clippy --all-targets -- -D warnings` clean;
+`cargo test`: 970 passed, 13 failed — the same 13 fail on the base commit `29b5edc`
+(debug-build overflows in `mapgen` / `install_check` / `rendezvous_lobby` and the
+`fuzz_net` `sim.commands` panics at `formation.rs:75` / slot layout, untouched here).
+Updated for rules 28: test-catalog AI hashes re-pinned (hard52 `0xf950_2286_a3d8_983f`, hard
+`0x6458_c9db_9884_0f4c`), the acceleration test checks the turn from the spawn facing, two
+tank render tests warm up through that turn, the docking test waits for the braked
+approach, and the `priority_targets` challenge solution swings wider (gold, 0 lost; 15 / 15
+challenge solutions gold). 1 thread == 8 threads: all challenge hashes identical.
+`sim-run --ticks 10000 --hash` `35db8f2bd7a6faf2`.
+
+**Open.**
+- Owner feel check: awaiting owner. Side-by-side clips of ten units against reference
+  captures: not made (no FA capture available headless).
+- Formation shape: Cybran and Bloom blocks still drift (RMS 1.92 / 1.97 of 6.93; before
+  1.78 / 1.86): back-row members (Cybran URL0111 / URL0205) trail their trail slot by up to
+  5 units over an 80-unit move although they are faster than the formation. Sim-side
+  (`formation.rs` catch-up); for Phase 152 to decide.
+- For Phase 152 (sim): hover / VTOL aircraft still move straight at their point while the
+  hull turns (sideways slide at queued corners; FA flies the turn); units stopping in
+  range of a build / reclaim / attack target still halt from speed in one tick.
+- Experimental walkers (UAL0401, URL0402, XRL0403, XSL0401) and XRL0305: the drawn foot
+  slides about as fast as the body at every stride scale (their clips move the body rather
+  than plant a foot in the audit's measure); render-only, needs a closer look with clips.
+- Multi-turret units show one turret aim (the first turning weapon); per-weapon turret
+  bones are not driven separately.
+- FA's engine reset time for mobile turrets is not in the Lua; farust keeps its 4 s hold.
 
 ### Phase 152 — Gameplay parity leftovers (planned; one rules bump)
 - Small known gaps against FA collected during 97, 144 and 145, done together so replays

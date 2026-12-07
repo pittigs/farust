@@ -8,8 +8,25 @@ of every phase are in `docs/PLAN.md`.
 
 ## 0.1.0 (unreleased)
 
-### rules v27 — current (protocol v31, replay header v9, settings schema 16)
+### rules v28 — current (protocol v31, replay header v9, settings schema 16)
 
+- **Phase 151: motion & animation feel** (rules bump; replays of rules 27 play in the
+  archived build `2c43cc6`). New `farust motion-audit [GAME_DIR] [--json] [--faction F]
+  [--unit ID] [--groups] [--all]`: every mobile unit of each faction drives a scripted
+  course in its own world (queued U, 180° from rest, hold fire) and real 30 fps render
+  frames are measured for foot slide, heading jerk / turn rate, speed overshoot / braking
+  and turret lag / rest, plus a per-faction group move (push overshoot, jitter, formation
+  shape). Rows out of tolerance 257 → 2 (the two remaining are group formation shape,
+  pre-existing). Render: walk clips run at the ground speed over a stride measured from
+  each rig's own clip (feet mean slide 0.63–1.17 → 0.21–0.49), tracks roll while pivoting,
+  the barrel follows the sim turret (lag up to 137° → 0°), idle clips only where FA's unit
+  script plays them. Sim (each a case of FA data ignored): no first-move heading snap,
+  `MaxBrake` braking into stops and > 60° corners (also hover / VTOL), momentum kept while
+  braking into a pivot, idle mobile turrets return to rest at `TurretYawSpeed`, crowd pushes
+  never carry a mover past `MaxSpeed`. The `priority_targets` challenge solution swings
+  wider (still gold, 0 lost). Owner feel check pending.
+
+### rules v27 (protocol v31, replay header v9, settings schema 16)
 
 - **Phase 153: water, sky, shadows and atmosphere** (render only; no sim, replay,
   protocol or settings change; awaiting the owner's look verdict). The visible sky is

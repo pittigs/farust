@@ -78,6 +78,9 @@ pub const GRID_STEP: u32 = 4;
 pub const GRID_MAX_SLOPE_MILLI: i64 = 3_600;
 /// Extra acquisition radius beyond weapon range for attack-move (milli).
 pub const ACQUIRE_BONUS: i64 = 10 * SCALE;
+/// Phase 151 (rules 28): ticks an idle mobile turret holds its aim after the unit's last shot
+/// before it returns to rest.
+pub const TURRET_REST_HOLD_TICKS: u64 = 40;
 /// Spacing between units in a formation (milli).
 pub const FORMATION_SPACING: i64 = 3 * SCALE;
 /// Snap radius for placing an extractor onto a mass marker or hydro onto hydro marker (milli).
@@ -828,7 +831,16 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 ///      `Adjacency`), AI adjacency filling, AI profile knobs / reactions and counter-battery
 ///      curves for content factions, retuned content data. FA-vs-FA games simulate identically
 ///      to rules 26.
-pub const RULES_VERSION: u32 = 27;
+/// 28 = Phase 151 motion feel, where FA's motion data was ignored: a unit turns from its spawn
+///      facing at its turn rate on its first move (it snapped), brakes into a move's
+///      destination and into corners sharper than 60° with `MaxBrake` (it halted from full
+///      speed in one tick), keeps its momentum along its hull heading while braking into an
+///      on-the-spot turn (hover / VTOL aircraft brake into their landing point or the end of
+///      a move too), and an idle mobile turret returns to rest at `TurretYawSpeed` 4 s
+///      after the last shot (it kept a stale world heading); crowd pushes never carry a moving
+///      unit past its `MaxSpeed` (no forward push, sideways at most 0.3 x its speed). Changes
+///      every game; Phase 152 bumps again for its own items.
+pub const RULES_VERSION: u32 = 28;
 
 /// Phase 99: a unit death captured during `step_cleanup` for active map scripts.
 #[derive(Debug, Clone)]
@@ -2902,6 +2914,17 @@ impl MoveIntent {
             }
         }
     }
+}
+
+/// Phase 151 (rules 28): what follows a path's goal for [`Skirmish::advance_along_path`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GoalExit {
+    /// The goal moves / is passed on the way (chases, formation trail slots): no stop.
+    Through,
+    /// The unit stops there.
+    Stop,
+    /// Another move continues to this point (stop only if the corner is sharper than 60°).
+    Then((i64, i64)),
 }
 
 /// Orders a unit can hold. The queue head is the active order.
@@ -8834,9 +8857,55 @@ impl Skirmish {
         }
     }
 
+    /// Phase 151 (rules 28): distance along `u`'s path to the next point it must stop at: the
+    /// final goal (`exit` = [`GoalExit::Stop`]) or a corner sharper than 60° (it pivots there),
+    /// looking at most `horizon` ahead.
+    fn stop_distance(u: &Unit, exit: GoalExit, horizon: i64) -> Option<i64> {
+        let mut from = (u.pos.x, u.pos.y);
+        let mut d: i64 = 0;
+        let n = u.path.len();
+        for (i, &wp) in u.path.iter().enumerate() {
+            d += isqrt(dist_sq(from, wp));
+            let next = if i + 1 < n {
+                Some(u.path[i + 1])
+            } else {
+                match exit {
+                    GoalExit::Stop => return Some(d),
+                    GoalExit::Through => return None,
+                    GoalExit::Then(p) => Some(p),
+                }
+            };
+            if let Some(nx) = next
+                && nx != wp
+                && wp != from
+            {
+                let a = combat::atan2_mrad(wp.0 - from.0, wp.1 - from.1);
+                let b = combat::atan2_mrad(nx.0 - wp.0, nx.1 - wp.1);
+                if combat::wrap_mrad(b - a).abs() > 1_047 {
+                    return Some(d);
+                }
+            }
+            if d > horizon {
+                return None;
+            }
+            from = wp;
+        }
+        None
+    }
+
+    /// Phase 151 (rules 28): highest speed (per tick) from which braking by `brake` per tick
+    /// stops within `dist` (moves `v, v - b, .., b`: `v (v + b) / 2b <= dist`).
+    fn braking_speed(dist: i64, brake: i64) -> i64 {
+        let b = brake.max(1) as i128;
+        let v = (isqrt(b * b + 8 * b * dist.max(0) as i128) as i128 - b) / 2;
+        (v as i64).max(dist.min(brake)).max(1)
+    }
+
     /// Moves unit `id` along its path towards `goal` at up to `cap` (Phase 98: formation
-    /// speed matching); true once it stands on `goal`.
-    fn advance_along_path(&mut self, id: UnitId, goal: (i64, i64), cap: i64) -> bool {
+    /// speed matching); true once it stands on `goal`. `exit` says what follows the goal
+    /// (Phase 151: the unit brakes into a stop with `MaxBrake`).
+    fn advance_along_path(&mut self, id: UnitId, goal: (i64, i64), cap: i64, exit: GoalExit) -> bool {
+        let (max_x, max_y) = self.size;
         let grid = Self::unit_layer(&self.units[&id]).map(|l| Arc::clone(self.layer_grid(l)));
         let outside_pct = if self.units[&id].lay.field.unpowered {
             self.field_rule(self.units[&id].army).map(|r| r.outside_speed_pct).unwrap_or(50)
@@ -8880,17 +8949,15 @@ impl Skirmish {
         let mut pivoting = false;
         if dx != 0 || dy != 0 {
             let desired = combat::atan2_mrad(dx, dy);
-            if !u.heading_init {
-                u.heading_mrad = desired;
-                u.heading_init = true;
-            } else {
-                let turn = u.motion.turn_rate_mrad.max(1);
-                let diff = combat::wrap_mrad(desired - u.heading_mrad);
-                u.heading_mrad = combat::wrap_mrad(u.heading_mrad + diff.clamp(-turn, turn));
-            }
+            // Phase 151 (rules 28): a fresh unit turns from its spawn facing at its turn rate
+            // (it used to snap to the first move's direction).
+            u.heading_init = true;
+            let turn = u.motion.turn_rate_mrad.max(1);
+            let diff = combat::wrap_mrad(desired - u.heading_mrad);
+            u.heading_mrad = combat::wrap_mrad(u.heading_mrad + diff.clamp(-turn, turn));
             let rem_diff = combat::wrap_mrad(desired - u.heading_mrad).abs();
             // Within 20°: full speed; 20°..60°: corner smoothly; >60°: pivot toward waypoint.
-            let target_speed = if rem_diff > 1_047 {
+            let mut target_speed = if rem_diff > 1_047 {
                 0
             } else if rem_diff <= 349 {
                 max_speed
@@ -8900,6 +8967,12 @@ impl Skirmish {
             };
             let accel = u.motion.accel_per_tick.max(1);
             let brake = u.motion.brake_per_tick.max(1);
+            // Phase 151 (rules 28): brake into the goal and into corners it must pivot at with
+            // `MaxBrake` instead of halting from full speed within one tick.
+            let horizon = max_speed * (max_speed + brake) / (2 * brake) + 2 * max_speed;
+            if let Some(sd) = Self::stop_distance(u, exit, horizon) {
+                target_speed = target_speed.min(Self::braking_speed(sd, brake));
+            }
             if u.cur_speed < target_speed {
                 u.cur_speed = (u.cur_speed + accel).min(target_speed);
             } else {
@@ -8911,6 +8984,21 @@ impl Skirmish {
             pivoting = rem_diff > 1_047 && far;
         }
         let mut budget = if pivoting { 0 } else { u.cur_speed.min(max_speed) };
+        // Phase 151 (rules 28): a unit turning on the spot keeps its momentum along its hull
+        // heading while it brakes, instead of stopping dead.
+        if pivoting && u.cur_speed > 0 {
+            let (c, s) = Self::cos_sin_mrad(u.heading_mrad);
+            let step = u.cur_speed.min(max_speed) as i128;
+            let to = (
+                (u.pos.x + (step * s as i128 / SCALE as i128) as i64).clamp(0, max_x),
+                (u.pos.y + (step * c as i128 / SCALE as i128) as i64).clamp(0, max_y),
+            );
+            let to = match &grid {
+                Some(g) => Self::guard_step(g, (u.pos.x, u.pos.y), to),
+                None => to,
+            };
+            u.pos = Vec2 { x: to.0, y: to.1 };
+        }
         while budget > 0 {
             let Some(&wp) = u.path.front() else {
                 break;
@@ -8973,10 +9061,8 @@ impl Skirmish {
                     let dy = goal.1 - u.pos.y;
                     let d = isqrt((dx as i128) * (dx as i128) + (dy as i128) * (dy as i128));
                     let desired = combat::atan2_mrad(dx, dy);
-                    if !u.heading_init {
-                        u.heading_mrad = desired;
-                        u.heading_init = true;
-                    }
+                    // Phase 151 (rules 28): turn from the spawn facing, never snap.
+                    u.heading_init = true;
                     let close = d <= 30 * SCALE;
                     let omega =
                         if close { (u.motion.turn_rate_mrad * 4).max(500) } else { u.motion.turn_rate_mrad.max(1) };
@@ -9007,10 +9093,7 @@ impl Skirmish {
                     let dy = goal.1 - u.pos.y;
                     let d = isqrt((dx as i128) * (dx as i128) + (dy as i128) * (dy as i128));
                     let desired = combat::atan2_mrad(dx, dy);
-                    if !u.heading_init {
-                        u.heading_mrad = desired;
-                        u.heading_init = true;
-                    }
+                    u.heading_init = true;
                     let omega = u.motion.turn_rate_mrad.max(1);
                     let diff = combat::wrap_mrad(desired - u.heading_mrad);
                     // Dubins anti-orbit check: if waypoint lies inside the minimum turning
@@ -9053,10 +9136,7 @@ impl Skirmish {
                     let tx = tp.0 - u.pos.x;
                     let ty = tp.1 - u.pos.y;
                     let d = isqrt((tx as i128) * (tx as i128) + (ty as i128) * (ty as i128));
-                    if !u.heading_init {
-                        u.heading_mrad = combat::atan2_mrad(tx, ty);
-                        u.heading_init = true;
-                    }
+                    u.heading_init = true;
                     let (cos_h, sin_h) = Self::cos_sin_mrad(u.heading_mrad);
                     let ahead = (tx as i128) * (sin_h as i128) + (ty as i128) * (cos_h as i128);
                     // Trigger break-off pass after dropping ordnance or overshooting target.
@@ -9145,10 +9225,7 @@ impl Skirmish {
                 let dx = steer.0 - u.pos.x;
                 let dy = steer.1 - u.pos.y;
                 let desired = combat::atan2_mrad(dx, dy);
-                if !u.heading_init {
-                    u.heading_mrad = desired;
-                    u.heading_init = true;
-                }
+                u.heading_init = true;
                 let omega = u.motion.turn_rate_mrad.max(1);
                 let delta_yaw = combat::wrap_mrad(desired - u.heading_mrad).clamp(-omega, omega);
                 u.heading_mrad = combat::wrap_mrad(u.heading_mrad + delta_yaw);
@@ -9172,22 +9249,41 @@ impl Skirmish {
         let dy = goal.1 - u.pos.y;
         if dx != 0 || dy != 0 {
             let desired = combat::atan2_mrad(dx, dy);
-            if !u.heading_init {
-                u.heading_mrad = desired;
-                u.heading_init = true;
-            }
+            u.heading_init = true;
             let omega = u.motion.turn_rate_mrad.max(1);
             let delta_yaw = combat::wrap_mrad(desired - u.heading_mrad).clamp(-omega, omega);
             u.heading_mrad = combat::wrap_mrad(u.heading_mrad + delta_yaw);
             Self::update_air_bank(u, delta_yaw, 350);
             let rem_diff = combat::wrap_mrad(desired - u.heading_mrad).abs();
-            let target_v = if rem_diff > 1_571 { (max_v / 2).max(1) } else { max_v };
+            let mut target_v = if rem_diff > 1_571 { (max_v / 2).max(1) } else { max_v };
+            // Phase 151 (rules 28): brake into a landing point or the end of a move with
+            // `MaxBrake` instead of halting from cruise speed in one tick.
+            let stops = matches!(intent, MoveIntent::Land { .. })
+                || (matches!(u.orders.front(), Some(UnitOrder::Move { .. } | UnitOrder::AttackMove { .. }))
+                    && !matches!(u.orders.get(1), Some(UnitOrder::Move { .. } | UnitOrder::AttackMove { .. })));
+            if stops {
+                let d = isqrt((dx as i128) * (dx as i128) + (dy as i128) * (dy as i128));
+                target_v = target_v.min(Self::braking_speed(d, brake));
+            }
             if u.cur_speed < target_v {
                 u.cur_speed = (u.cur_speed + accel).min(target_v);
             } else {
                 u.cur_speed = (u.cur_speed - brake).max(target_v);
             }
+            let before = u.pos;
             Self::approach(&mut u.pos, goal, u.cur_speed);
+            // Phase 151 (rules 28): reaching a queued move's point mid-tick carries the rest of
+            // the tick's travel on towards the next point (no one-tick speed dip at waypoints).
+            let moved = isqrt(dist_sq((before.x, before.y), goal));
+            if (u.pos.x, u.pos.y) == goal
+                && moved < u.cur_speed
+                && matches!(u.orders.front(), Some(UnitOrder::Move { .. } | UnitOrder::AttackMove { .. }))
+                && let Some(UnitOrder::Move { x, y } | UnitOrder::AttackMove { x, y }) = u.orders.get(1).cloned()
+            {
+                u.orders.pop_front();
+                Self::approach(&mut u.pos, (x, y), u.cur_speed - moved);
+                return;
+            }
         }
         if (u.pos.x, u.pos.y) == goal
             && matches!(u.orders.front(), Some(UnitOrder::Move { .. } | UnitOrder::AttackMove { .. }))
@@ -10149,7 +10245,25 @@ impl Skirmish {
                         (snapped.unwrap_or(intent.goal()), u.speed, true)
                     }
                 };
-                let arrived = self.advance_along_path(id, goal, cap) || (may_finish && self.goal_taken(id, goal));
+                // Phase 151 (rules 28): a unit stops at the destination of its own move order
+                // (braking with `MaxBrake`) unless another move continues within 60°.
+                let exit = {
+                    let u = &self.units[&id];
+                    match (u.orders.front(), u.orders.get(1)) {
+                        (Some(UnitOrder::Move { x, y } | UnitOrder::AttackMove { x, y }), next)
+                            if may_finish && (*x, *y) == intent.goal() =>
+                        {
+                            match next {
+                                Some(UnitOrder::Move { x, y } | UnitOrder::AttackMove { x, y }) => {
+                                    GoalExit::Then((*x, *y))
+                                }
+                                _ => GoalExit::Stop,
+                            }
+                        }
+                        _ => GoalExit::Through,
+                    }
+                };
+                let arrived = self.advance_along_path(id, goal, cap, exit) || (may_finish && self.goal_taken(id, goal));
                 if arrived
                     && may_finish
                     && let Some(u) = self.units.get_mut(&id)
@@ -10268,7 +10382,25 @@ impl Skirmish {
             });
             if push_x != 0 || push_y != 0 {
                 let cap = (u.speed / 2).max(SCALE / 10);
-                (u.id, push_x.clamp(-cap, cap), push_y.clamp(-cap, cap))
+                let (mut px, mut py) = (push_x.clamp(-cap, cap) as i128, push_y.clamp(-cap, cap) as i128);
+                // Phase 151 (rules 28): a push never carries a moving unit past its `MaxSpeed`:
+                // it may slow it or move it aside (at most 0.3 x its speed), never forward.
+                let (vx, vy) = (u.vel.0 as i128, u.vel.1 as i128);
+                let vl = isqrt(vx * vx + vy * vy) as i128;
+                if u.moving && vl > 0 {
+                    let along = (px * vx + py * vy) / vl;
+                    if along > 0 {
+                        px -= along * vx / vl;
+                        py -= along * vy / vl;
+                    }
+                    let side_cap = (u.speed * 3 / 10).max(1) as i128;
+                    let pl = isqrt(px * px + py * py) as i128;
+                    if pl > side_cap {
+                        px = px * side_cap / pl;
+                        py = py * side_cap / pl;
+                    }
+                }
+                (u.id, px as i64, py as i64)
             } else {
                 (u.id, 0, 0)
             }
@@ -10952,10 +11084,12 @@ impl Skirmish {
                 // Phase 59: winged aircraft nose guns & bombs also require the target inside
                 // their forward firing arc (and bombers do not drop bombs while breaking off).
                 let mut aimed = true;
+                let mut tracking = false;
                 if let Some((_, tp, _, _, t_air, _, _)) = tinfo {
                     let me = self.units.get_mut(&id).unwrap();
                     let ws = &mut me.weapons[wi];
                     if (t_air && ws.anti_air) || (!t_air && ws.anti_surface) {
+                        tracking = true;
                         let desired = combat::atan2_mrad(tp.0 - pos.0, tp.1 - pos.1);
                         if ws.turret_yaw_speed > 0 {
                             let diff = combat::wrap_mrad(desired - ws.yaw);
@@ -10973,6 +11107,24 @@ impl Skirmish {
                         if (my_breakoff > 0 && my_bomber && !t_air) || (bomber_plain_move_hold && !t_air) {
                             aimed = false;
                         }
+                    }
+                }
+                // Phase 151 (rules 28): a mobile unit's idle turret returns to rest (the hull
+                // heading) at its `TurretYawSpeed` once it has not fired for
+                // `TURRET_REST_HOLD_TICKS`, turning with the hull; structure turrets hold their
+                // last heading (FA `weapon.lua`: `SetResetPoseTime(9999999)` for STRUCTURE).
+                if !tracking && my_heading_init && !role.is_structure() {
+                    let tick = self.tick;
+                    let me = self.units.get_mut(&id).unwrap();
+                    if me.last_shot.is_none_or(|(_, t)| t + TURRET_REST_HOLD_TICKS <= tick) {
+                        let ws = &mut me.weapons[wi];
+                        let rel = combat::wrap_mrad(ws.yaw - my_heading);
+                        let step = if ws.turret_yaw_speed > 0 {
+                            rel.clamp(-ws.turret_yaw_speed, ws.turret_yaw_speed)
+                        } else {
+                            rel
+                        };
+                        ws.yaw = combat::wrap_mrad(my_heading + rel - step);
                     }
                 }
                 let mut w = self.units[&id].weapons[wi].clone();
@@ -13108,7 +13260,8 @@ pub(crate) mod tests {
             w.units.get_mut(&f).unwrap().hp = 10 * SCALE;
         }
         w.issue(0, Command::Dock { units: fs.clone(), staging: st, queue: false });
-        w.run(10);
+        // Phase 151: the aircraft turn from their spawn facing and brake into the pad.
+        w.run(40);
         let docked = fs.iter().filter(|f| w.unit(**f).unwrap().carried_by == Some(st)).count();
         assert_eq!(docked, 2, "only two docking slots");
         assert!(
@@ -13858,7 +14011,19 @@ pub(crate) mod tests {
         );
         w.catalog.types.insert("RSLOW".into(), slow_accel);
         let u = w.spawn_unit(0, "RSLOW", (40 * SCALE, 120 * SCALE)).unwrap();
+        // Phase 151 (rules 28): a fresh unit turns from its spawn facing (+Z) at 90°/s before it
+        // drives east: no snap to the order's direction.
         w.issue(0, Command::Move { units: vec![u], x: 200 * SCALE, y: 120 * SCALE, queue: false });
+        w.step();
+        let h1 = w.unit(u).unwrap().heading_mrad;
+        assert_eq!(h1, 157, "turns at TurnRate on the first move");
+        assert_eq!(w.unit(u).unwrap().cur_speed, 0, "pivots before driving off");
+        // Re-spawn one already facing east for the acceleration ramp.
+        w.units.get_mut(&u).unwrap().alive = false;
+        let u = w.spawn_unit(0, "RSLOW", (40 * SCALE, 130 * SCALE)).unwrap();
+        w.units.get_mut(&u).unwrap().heading_mrad = 1_571;
+        w.units.get_mut(&u).unwrap().heading_init = true;
+        w.issue(0, Command::Move { units: vec![u], x: 200 * SCALE, y: 130 * SCALE, queue: false });
         // Tick 1: speed starts ramping at 2.0 m/s² -> 20 milli/tick (well below 400 top speed).
         w.step();
         let s1 = w.unit(u).unwrap().cur_speed;
