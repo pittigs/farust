@@ -284,6 +284,11 @@ pub fn reset() {
     *s = Sink::default();
 }
 
+/// Phase 154: the last closed frame (stutter captures).
+pub fn last_frame() -> Option<FrameRecord> {
+    lock().ring.back().cloned()
+}
+
 /// Frame times in the ring buffer, oldest first.
 pub fn frame_times() -> Vec<f32> {
     lock().ring.iter().map(|f| f.frame_ms).collect()

@@ -91,6 +91,7 @@ mod profiles;
 mod ranked;
 mod rating;
 mod readability;
+mod real_play;
 mod render_prep;
 mod rendezvous;
 mod replay;
@@ -254,6 +255,12 @@ fn print_usage() {
     eprintln!("  farust sim-run --ticks N [--seed S] [--scenario NAME] [--dt SEC] [--hash] [--json]");
     eprintln!("  farust bench-multicore [GAME_DIR] [--threads N] [--limit N] [--json]");
     eprintln!("  farust bench-scale [MAP] [GAME_DIR] [--units N] [--ticks T] [--threads K] [--json]");
+    eprintln!(
+        "  farust play-perf [MAP] [GAME_DIR] [--scenario battle|ai] [--units N] [--armies N] [--minutes M|--seconds S] [--fps F] [--size WxH] [--speed N] [--window-events] [--no-orders] [--out DIR] [--json] [--check] [--max-frame-ms MS]"
+    );
+    eprintln!(
+        "  farust play-soak [MAP] [--hours H|--minutes M] [--maps M1,M2] [--match-minutes M] [--scenario battle|ai] [--units N] [--out DIR] [--max-drift PCT] [--check]"
+    );
     eprintln!("  farust move-soak [GAME_DIR] [--maps M1,M2] [--seeds S1,S2] [--max-ticks T] [--threads N] [--verbose]");
     eprintln!(
         "  farust choke-bench [--units N] [--choke CELLS] [--seed S] [--minutes M] [--threads N] [--attack-move] [--tanks-only] [--verbose] [--json]"
@@ -592,6 +599,8 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "latency-probe" => perf_cmds::cmd_latency_probe(args),
         "fuzz-parsers" => perf_cmds::cmd_fuzz_parsers(args),
         "soak" => soak::cmd_soak(args),
+        "play-perf" => real_play::cmd_play_perf(args),
+        "play-soak" => real_play::cmd_play_soak(args),
         "fuzz-net" => fuzz_net::cmd_fuzz_net(args),
         "sim-profile" => sim_profile::cmd_sim_profile(args),
         "choke-bench" => choke_bench::cmd_choke_bench(args),

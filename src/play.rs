@@ -1051,6 +1051,21 @@ impl PlaySession {
         }
     }
 
+    /// Phase 154: the window lost focus (alt-tab, a click into another window). Button and
+    /// key releases that happen elsewhere never reach us, so drags and held modifiers end
+    /// here instead of following the cursor once the player comes back.
+    pub(crate) fn release_input_on_focus_loss(&mut self) {
+        self.drag_box_world = None;
+        self.ui.lmb_down_world = None;
+        self.ui.build_drag = None;
+        self.ui.build_drag_shift = false;
+        self.ui.ctrl_held = false;
+        self.ui.shift_held = false;
+        if let Some(r) = self.ui.replay.as_mut() {
+            r.dragging = false;
+        }
+    }
+
     pub fn select_commander(&mut self) {
         self.selected.clear();
         if let Some(acu) = self.world.commander_of(self.human_army) {
@@ -3123,6 +3138,11 @@ struct PlayGpuState {
     rmb_dragged: bool,
     mmb_drag: bool,
     mmb_last_px: Option<(f64, f64)>,
+    /// Phase 154: hidden / minimised windows present nothing (the sim keeps running).
+    occluded: bool,
+    minimized: bool,
+    /// Phase 154: swapchain acquire failures other than outdated / lost / timeout.
+    surface_errors: u64,
     last_step: Instant,
     sim_clock: crate::interp::SimClock,
     net_pause_accum: f64,
@@ -3156,7 +3176,7 @@ fn sync_hover_world(session: &mut PlaySession, st: &PlayGpuState, scmap: &ScMap)
 }
 
 /// Phase 34: `batches` without the props whose `.scmap` (x, z) position bits are in `gone`.
-fn filter_reclaimed_props(
+pub(crate) fn filter_reclaimed_props(
     batches: &[crate::scene::PropMeshBatch],
     gone: &[(u32, u32)],
 ) -> Vec<crate::scene::PropMeshBatch> {
@@ -3465,6 +3485,9 @@ impl PlayApp {
             rmb_dragged: false,
             mmb_drag: false,
             mmb_last_px: None,
+            occluded: false,
+            minimized: false,
+            surface_errors: 0,
             last_step: Instant::now(),
             sim_clock: crate::interp::SimClock::new(),
             net_pause_accum: 0.0,
@@ -4533,6 +4556,26 @@ impl ApplicationHandler for PlayApp {
                 st.focused = f;
                 if !f {
                     st.smooth_cam.clear_keys();
+                    // Phase 154: mouse buttons released in another window never come back.
+                    st.lmb_down_px = None;
+                    st.rmb_down_px = None;
+                    st.rmb_last_px = None;
+                    st.rmb_dragged = false;
+                    st.mmb_drag = false;
+                    st.mmb_last_px = None;
+                    st.modifiers = ModifiersState::empty();
+                    self.session.release_input_on_focus_loss();
+                    st.dirty_dynamic = true;
+                    st.window.request_redraw();
+                }
+            }
+            WindowEvent::Occluded(o) => {
+                // Phase 154: fully hidden (X11, Windows, macOS): stop presenting; the sim keeps
+                // running in `about_to_wait`. Visible again: one fresh frame.
+                st.occluded = o;
+                if !o {
+                    st.dirty_dynamic = true;
+                    st.window.request_redraw();
                 }
             }
             WindowEvent::CursorLeft { .. } => {
@@ -4552,7 +4595,9 @@ impl ApplicationHandler for PlayApp {
                 st.window.request_redraw();
             }
             WindowEvent::Resized(new_size) => {
-                if new_size.width > 0 && new_size.height > 0 {
+                // Phase 154: minimised windows report 0×0; nothing is presented until restored.
+                st.minimized = new_size.width == 0 || new_size.height == 0;
+                if !st.minimized {
                     st.config.width = new_size.width;
                     st.config.height = new_size.height;
                     st.surface.configure(&st.device, &st.config);
@@ -5263,6 +5308,9 @@ impl ApplicationHandler for PlayApp {
                 self.run_key_action(action, shift);
             }
             WindowEvent::RedrawRequested => {
+                if st.occluded || st.minimized {
+                    return;
+                }
                 // Phase 94: battery frame cap (no-op on mains / cap off).
                 crate::low_end::pace_frame();
                 // Phase 23: OS cursor follows the targeting mode.
@@ -5405,9 +5453,23 @@ impl ApplicationHandler for PlayApp {
                     Ok(f) => f,
                     Err(wgpu::SurfaceError::Outdated | wgpu::SurfaceError::Lost) => {
                         st.surface.configure(&st.device, &st.config);
+                        // Phase 154: retry at once (a paused game asks for no other frame).
+                        st.dirty_dynamic = true;
+                        st.window.request_redraw();
                         return;
                     }
-                    Err(_) => return,
+                    Err(wgpu::SurfaceError::Timeout) => {
+                        st.window.request_redraw();
+                        return;
+                    }
+                    Err(e) => {
+                        st.surface_errors += 1;
+                        if st.surface_errors.is_power_of_two() {
+                            eprintln!("[render] swapchain image unavailable ({e}), {} times", st.surface_errors);
+                        }
+                        st.window.request_redraw();
+                        return;
+                    }
                 };
                 let resolve_view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
                 let mut encoder = st

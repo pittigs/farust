@@ -22,6 +22,7 @@ png = "0.17"
 # 0.13.0 bundles the Steamworks SDK headers and the libsteam_api redistributables.
 steamworks = { version = "=0.13.1", optional = true }
 pollster = "0.4"
-wgpu = "24"
+# Phase 154: `counters` = per-device GPU memory / object counts for `play-perf` / `play-soak`.
+wgpu = { version = "24", features = ["counters"] }
 winit = "0.30"
 zip = { version = "2", default-features = false, features = ["deflate"] }
