@@ -3602,6 +3602,8 @@ mod tests {
                 props: Vec::new(),
                 props_tail_range: None,
                 props_dirty: false,
+                skybox: None,
+                wave_generators: Vec::new(),
             }),
         }
     }

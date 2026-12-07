@@ -6811,7 +6811,7 @@ off, keeping FA's look) and confirms in play. Not verified interactively
 - Exit: `balance-parity` rows added and green; FA-vs-FA win rates re-measured and the
   change explained; content factions re-checked against Phase 127's band.
 
-### Phase 153 — Water, sky, shadows and atmosphere (planned)
+### Phase 153 — Water, sky, shadows and atmosphere (implemented; awaiting owner)
 - After terrain lighting (146): water with FA's wave normals, shore foam, depth colour and
   reflections; skybox and horizon per map; unit and prop shadows with contact; fog and
   bloom from the map; props (trees, rocks) lit like units, trees burning and falling;
@@ -6819,6 +6819,136 @@ off, keeping FA's look) and confirms in play. Not verified interactively
 - Quality presets keep the low-end path; frame budget from Phase 120.
 - Exit: side-by-side with reference shots for one map per tileset; frame budget held on the
   reference low-end and high-end configurations.
+
+**Status: awaiting owner** (look-and-feel verdict in play). Render only: no sim, replay,
+protocol or settings change; `RULES_VERSION` 27 / protocol 30 untouched.
+
+**What already existed (audited, kept).** FA water (`water2.fx` recipe, four wave-normal
+layers, depth tint from the water ramp, fresnel, sky-cube + planar reflection, sun glint,
+shore foam band, wakes: Phase 76); cascaded shadows for terrain, props and units (Phase
+75); the map's fog and `Bloom` (Phase 42 / 146); props drawn by the instanced unit shader,
+i.e. lit with FA's `ComputeLight` like units (Phase 140 / 146); shield domes (Phase 17),
+build beams and shield hits (Phase 40 / 78); tread marks, craters, scorches, footprints (Phase 41).
+
+**What was missing and is new.**
+1. *Sky dome and horizon per map* (`src/atmosphere.rs`). FA does not show the environment
+   cubemap as the sky (it only feeds reflections); it draws the `.scmap` `SkyBox` dome
+   (`effects/sky.fx`, `AtmospherePS` / `CirrusPS`). The parser used to skip that section;
+   `ScMapSkyBox` now reads it (position, horizon / zenith height and colour, scale,
+   subdivisions, albedo / glow, planets, cirrus colour / multiplier / texture and its four
+   layers) — all 60 stock maps parse to sane values. The sky shader intersects the view
+   ray with the dome sphere and colours it `lerp(HorizonColor, ZenithColor, 1 -
+   lookup(tv))` through the install's `horizonLookup.dds` ramp (analytic fallback within
+   0.009 of it), then lays the four cirrus layers (one cirrus-texture channel each,
+   `computeCirrusCoord` scrolling) in `CirrusColor` over it. Past the map edge the view
+   meets the dome below `HorizonHeight`: the map's horizon colour, not fog or a cube's
+   ground half. Departure from FA: cirrus fades out within ~25° of the horizon, where a
+   per-pixel sphere stretches it into streaks (FA's coarse 16 × 6 dome hides that).
+   Planets (albedo decals) are not drawn. Maps without a readable section keep the
+   cubemap sky.
+2. *Shoreline waves* (`src/shore_waves.rs`). The `.scmap` water section's wave
+   generators (several hundred to 34 468 per stock map, previously skipped) now parse
+   (`ScMapWaveGenerator`) and draw: each spawns a foam sprite every `period` ticks that
+   drifts by `velocity`, plays its `frame_count` × `strip_count` atlas and fades through
+   its ramp (`Turbulance02/03/04` + `WaveRampTest` on most maps, `wave05` 16 × 2 atlas on
+   SCMP_001). Stateless (every sprite is a hash of generator, cycle and render clock),
+   grid lookup around the camera target, nearest first, budget 3 000 (water low) / 12 000
+   (high) × the low-end effect scale, faded out between 260 and 460 m camera distance;
+   water `off` draws none. The world size of FA's `Scale` is undocumented: read as the
+   sprite's full width (FA particle `Size`); 4× larger piled into white clouds.
+   Estimate pending reference shots.
+3. *Trees falling and burning* (`src/tree_fx.rs`). FA's trees (`ScriptClass = 'Tree'`)
+   are knocked over by blasts, burn, and are crushed by big walkers. The sim has no prop
+   damage, so this is render-only: `TreeFx` observes splash shells landing, large wrecks,
+   commander deaths and experimentals walking (like the decal tracker) and fells the
+   trees around them away from the event (accelerating ~1.1 s fall, per-tree delay),
+   setting about 60 % of those in the inner zone on fire for 22 s (charring via the
+   instanced shader's wreck char, fire + smoke particles). The prop's static record is
+   hidden while a posed copy is drawn through the same templates in every view (main,
+   shadow cascades, reflection); the GPU cull records re-upload only when the felled set
+   changes. A felled tree keeps its reclaim value (the sim never knows it fell); a replay
+   seek back clears the state. `bench-render --fell-trees X,Z,R` shows it.
+4. *Contact shadows for the shadows-off path* (`src/contact_shadows.rs`). With
+   `shadow_quality = off` (the LOW preset) nothing grounded units or trees. A soft blob
+   (FA's `scorch_mark` footprint texture, decal pipeline) now sits under every visible
+   land unit (twice its drawn footprint, along its heading, leaning away from the map's
+   sun) and under the trees within 140 m of the camera target; capped at 3 000, faded with
+   the mesh → icon hand-over. With shadows on the cascades already give contact.
+5. `bench-render` now loads the dynamic-decal textures like play (treads, craters,
+   footprints and contact blobs were missing from bench frames).
+
+**Sim proof.** `tree_fx::tests::artillery_fells_and_burns_trees_without_touching_the_sim`
+runs an artillery battle twice, one run observed by the tree tracker every tick: trees
+fall and burn, and `state_hash()` is identical. Every new module reads `&Skirmish` only.
+`sim-run --ticks 10000 --hash`: `35db8f2bd7a6faf2` on base and head (unchanged).
+
+**Frame budget.** No Phase 120 render gate exists yet (Phase 120 is planned; only the
+Phase 91 sim `perf-gate` exists). Measured against the Phase 93/94 per-preset budgets
+(`graphics_bench::budget_ms`: ULTRA 11.1 ms, HIGH 16.7, MEDIUM 25, LOW 33.3, MIN —).
+`bench-render SCMP_009 --units 1000 --frames 150 --size 1920x1080 --profile P` (MIN with
+`--emulate igpu`, the low-end reference), base = `roadmap-28-57` b9757ae, head = this
+branch, run back to back, two rounds, RTX 5080:
+
+| preset (SCMP_009, 1000 units, 1920×1080) | budget p90 ms | GPU p50 base → head (r1 / r2) | frame p50 base → head (r1 / r2) | frame p95 head (r1 / r2) |
+|---|---|---|---|---|
+| min (`--emulate igpu`) | — | 0.56 → 0.44 / 0.50 → 0.56 | 9.68 → 13.99 / 9.71 → 10.01 | 25.83 / 22.63 |
+| low | 33.3 | 1.19 → 1.08 / 1.06 → 1.08 | 22.97 → 9.16 / 6.77 → 8.06 | 12.29 / 11.37 |
+| medium | 25.0 | 1.23 → 1.24 / 1.39 → 1.36 | 6.34 → 6.73 / 8.80 → 19.96 | 9.21 / 31.35 |
+| high | 16.7 | 2.23 → 2.30 / 2.37 → 2.26 | 8.00 → 9.12 / 8.99 → 8.81 | 13.04 / 11.78 |
+| ultra | 11.1 | 2.74 → 3.06 / 2.73 → 2.73 | 8.96 → 11.08 / 15.50 → 24.70 | 13.31 / 30.87 |
+| high-coast (coast, 60 m) | 16.7 | 1.62 → 1.65 / 1.63 → 1.65 | 9.13 → 11.95 / 7.17 → 7.35 | 18.28 / 11.50 |
+
+GPU time (timestamp queries) moves by −0.12 … +0.32 ms per preset — inside run-to-run
+spread — so the dome, cirrus and shore sprites cost about nothing on the GPU. The CPU /
+whole-frame columns are noisy on this host (load average ≈ 26 on 20 cores from other
+sessions' test runs during the measurement; e.g. base ULTRA round 2 15.5 ms vs 8.96 ms in
+round 1), so they show no reliable delta either way; LOW's head frames (shadows off, now
+with contact blobs) stayed at 8–9 ms p50, far inside its 33 ms budget. A clean re-run on an
+idle host (and the Phase 120 gate when it lands) should confirm the CPU side; the per-frame
+CPU work added is the shore-sprite emission (≤ 12 000 quads, nearest-first), the contact
+blobs (≤ 3 000, shadows off only) and the felled-tree list (only while trees move or burn).
+
+**Side-by-side.** The Phase 148 harness (`farust side-by-side`) and FA reference shots do
+not exist yet, so the exit's comparison with reference shots is open. Before / after
+renders (`bench-render`, shader clock pinned, 960 × 540) for one map per tileset —
+evergreen SCMP_009, desert SCMP_015, red barrens SCMP_017, tundra SCMP_022, lava
+SCMP_023, geothermal X1MP_006, crystalline X1MP_009, tropical X1MP_017 — at a low pitch
+(horizon), at 100 m (shadows / water high) and at 100 m with the LOW preset; files stay
+outside the repo, SHA-256 (first 12) below (tundra at 100 m: no sky, water or contact
+change in frame, hash identical).
+
+| render | before | after |
+|---|---|---|
+| crystalline_X1MP_009_horizon | `ad3ba70c972f` | `c176cd638bd4` |
+| crystalline_X1MP_009_low100 | `f403f1118320` | `c6c819f4396f` |
+| crystalline_X1MP_009_play100 | `2522a3a9541f` | `2bdf138b26b0` |
+| desert_SCMP_015_horizon | `d042a5771e41` | `9c026674a18c` |
+| desert_SCMP_015_low100 | `23449587c45e` | `74fb54316563` |
+| desert_SCMP_015_play100 | `1c669ae60026` | `e90d91ca3684` |
+| evergreen_SCMP_009_horizon | `5dc6eb82b81d` | `8dbe35b96399` |
+| evergreen_SCMP_009_low100 | `6836efb5e820` | `b01958093e25` |
+| evergreen_SCMP_009_play100 | `5001c1841d3a` | `e8e271d6d453` |
+| geothermal_X1MP_006_horizon | `24fc2c5068f7` | `0aa2355cf97e` |
+| geothermal_X1MP_006_low100 | `e7d94dc836bb` | `198bf9fb716e` |
+| geothermal_X1MP_006_play100 | `2d114341909b` | `43427a42e915` |
+| lava_SCMP_023_horizon | `5636de6d359e` | `4055a34fecfc` |
+| lava_SCMP_023_low100 | `dbf5a51b4cfa` | `58a751354167` |
+| lava_SCMP_023_play100 | `f6095ec44cb9` | `b7d4c6a8acf0` |
+| redbarrens_SCMP_017_horizon | `a40aad97dea2` | `4b75431985a6` |
+| redbarrens_SCMP_017_low100 | `e6994f0a4028` | `19801d26435a` |
+| redbarrens_SCMP_017_play100 | `205f7a1447c4` | `537d67bc0a32` |
+| tropical_X1MP_017_horizon | `ca7fb1fe699c` | `3f983ed300c5` |
+| tropical_X1MP_017_low100 | `75fe0b4414b1` | `467e1403ff5e` |
+| tropical_X1MP_017_play100 | `aa57bf973c61` | `1fd916d35d97` |
+| tundra_SCMP_022_horizon | `065705604398` | `e2733e506da1` |
+| tundra_SCMP_022_low100 | `40083fefd269` | `fe78df65e7e3` |
+| tundra_SCMP_022_play100 | `7e2e4f793ca4` | `7e2e4f793ca4` |
+
+**Open.** Owner verdict in play (sky colours, wave size / density, tree fall and fire
+look, contact blob strength). FA reference shots (Phase 148) to settle the wave `Scale`
+reading and cirrus near the horizon. Not done here: sky planets, the dome's cumulus
+clouds, burning trees that stay standing, prop damage in the sim (would be a rules bump),
+contact blobs for structures (they keep their Phase 41 footprints).
 
 ### Arc AD — Whole-game checks (154–158)
 

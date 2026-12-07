@@ -98,6 +98,7 @@ fn ground_scene(camera: &OrbitCamera) -> LoadedScene {
         terrain_splat: None,
         water: None,
         sky_cube: None,
+        sky_dome: None,
         prop_batches: vec![PropMeshBatch {
             label: "ground".into(),
             vertices: ground,
