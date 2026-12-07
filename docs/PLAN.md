@@ -7340,6 +7340,30 @@ replay exchange.
   then update `docs/UI-PARITY.md`, `docs/HUD-ISSUES.md` and the README screenshots.
 - Exit: no phase left in "awaiting sign-off"; the 1.x launch review (Phase 121) can start.
 
+### Phase 159 — Visual defects from the first live play (planned; UI / GUI team)
+Goal: fix what the owner saw in the first hands-on match that the audits did not catch.
+Source: F9 playtest notes and screenshots from the owner's play session (2026-12-07). Each
+item is checked against the matching FA reference shot (Phase 148) before it is called fixed.
+Not internet images: scale and look must come from the owner's own FA captures.
+- *Adjacency links too wide.* The links between structures (e.g. factory to its neighbours)
+  are drawn as thick bars; FA shows them as fine wires. `src/adjacency_view.rs`
+  (`CreateAdjacencyBeams` emitters). Exit: width and look match FA_REF shots of adjacency.
+- *Aeon beam material.* The Aeon energy beam does not carry the material into the metal
+  blob it hits; check the Aeon beam emitter / texture path. Exit: side-by-side with FA.
+- *Building ground pads.* Every structure shows a brick-like ground item around its base.
+  Check whether it is FA's pad decal or a wrong texture. Exit: matches the FA reference.
+- *Unit scale.* Engineers render larger than the ACU, while FA data has the ACU at
+  `UniformScale` 0.105 and the engineer at 0.075. The bug is in the mesh / bounds path, not
+  the blueprint value. Exit: measured bounds of ACU, engineer and the other T1 land units
+  match the FA ratios within 10 %.
+- *Shot effects visible through fog.* Beams from units the player cannot see are drawn.
+  Cull beam and projectile effects by the army's vision. Open point: whether the owner
+  also wants his own shot effects hidden (a separate option, not a bug).
+- *Aircraft fuel.* Present by design (Phase 30). Check the duration numbers against FA
+  and against how it feels in play; tune only if it is too short.
+- Exit for the phase: every item closed or explicitly waived by the owner; a side-by-side
+  set for the changed units and buildings; no sim change (render and UI only).
+
 ### Order of all remaining work (as of 2026-12-03)
 
 | Step | Phases | Why here |
