@@ -1,5 +1,6 @@
 //! Phase 41: dynamic terrain marks — craters under fresh wrecks, scorch marks where splash
-//! shells land, tank treads behind moving land units and footprints under structures.
+//! shells land and tank treads behind moving land units. (Phase 159 dropped the scorch-star
+//! "footprint" under structures: not FA's pad; its texture still serves the contact shadows.)
 //!
 //! Render-only: the tracker *observes* the world frame by frame (new wrecks, vanished
 //! projectiles, unit movement) and never feeds anything back into the sim. Each kind lives
@@ -175,23 +176,11 @@ impl DecalTracker {
         }
         self.tread_last.retain(|id, _| alive.contains(id) || w.unit(*id).is_some_and(|u| u.alive));
 
-        // Footprints under live structures (rebuilt; capped).
-        let foot: Vec<Mark> = w
-            .units()
-            .filter(|u| u.alive && u.role.is_structure() && u.role != crate::skirmish::Role::Wall)
-            .take(budget(FOOTPRINT))
-            .map(|u| Mark {
-                x: u.pos.x as f32 / s,
-                z: u.pos.y as f32 / s,
-                radius: (u.radius as f32 / s * 1.5).clamp(1.0, 14.0),
-                yaw: 0.0,
-                born: 0,
-            })
-            .collect();
-        if foot.len() != self.marks[FOOTPRINT].len() || foot.iter().zip(&self.marks[FOOTPRINT]).any(|(a, b)| a != b) {
-            self.marks[FOOTPRINT] = foot.into();
-            changed = true;
-        }
+        // Phase 159: no mark under live structures any more. The Phase 41 "footprint" drew FA's
+        // `_global/scorch_mark.dds` (a burnt-earth star) at 55 % under every structure; FA's
+        // own pad is the blueprint's `Display.Tarmacs` decal (12 textures: `Tar6x/8x/12x_*`,
+        // per terrain), which awaits the owner's base reference shots (R-24 … R-35). The kind
+        // and its texture stay: the Phase 153 contact shadows use them.
 
         // Expiry.
         for (q, &life) in self.marks.iter_mut().zip(LIFE_TICKS.iter()) {
@@ -280,6 +269,7 @@ mod tests {
         let tanks: Vec<UnitId> = (0..6).map(|i| w.spawn_unit(0, "RA", (60_000 + i * 3_000, 60_000)).unwrap()).collect();
         let foes: Vec<UnitId> = (0..6).map(|i| w.spawn_unit(1, "BT", (60_000 + i * 3_000, 110_000)).unwrap()).collect();
         let _ = foes;
+        w.spawn_unit(0, "RP", (40_000, 60_000)).unwrap();
         w.issue(0, crate::skirmish::Command::Move { units: tanks.clone(), x: 70_000, y: 85_000, queue: false });
         for _ in 0..600 {
             w.step();
@@ -288,6 +278,7 @@ mod tests {
         assert!(!t.marks[CRATER].is_empty(), "wrecks leave craters");
         assert!(!t.marks[SCORCH].is_empty(), "artillery shells leave scorch marks");
         assert!(t.total() <= BUDGET.iter().sum::<usize>());
+        assert!(t.marks[FOOTPRINT].is_empty(), "Phase 159: no scorch-star pad under structures");
         let rev = t.revision;
         t.observe(&w);
         assert_eq!(t.revision, rev, "observing the same tick twice changes nothing");

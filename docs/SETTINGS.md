@@ -88,6 +88,7 @@ row then shows *SET BY FARUST_…*). Everything else is env-only.
 | `FARUST_SNAPSHOT_HOVER` | snapshot hook: hover the first card entry |
 | `FARUST_SNAPSHOT_WHEEL` | snapshot hook: open the ping wheel and place a marker |
 | `FARUST_PLAYTEST_OUT` | playtest reproduction test: keep the report in this directory |
+| `FARUST_PLAYTHROUGH_PROFILE` | set by `farust playthrough` on its child run: the throw-away profile folder (Phase 156) |
 
 ### Rendezvous server process (env-only)
 

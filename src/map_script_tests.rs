@@ -487,6 +487,7 @@ end
         from_net: false,
         speed: 1,
         ai_events: Vec::new(),
+        ai_profiles: Vec::new(),
         label: "p99".into(),
         replay: back,
     };
@@ -502,6 +503,44 @@ end
     assert_eq!(sess.world.state_hash(), orig_hash, "savegame roundtrip hash mismatch on scripted map");
     assert_eq!(sess.world.map_script().unwrap().digest(), orig_digest);
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Phase 156 (found by `farust playthrough`): the menu always passes the lobby's mode; a
+/// victory-only mode must still run the map script, exactly as the replay header rebuilds it.
+#[test]
+fn victory_only_mode_keeps_the_map_script_like_its_replay() {
+    let dir = temp_dir("mode");
+    let script = r#"
+local ScenarioUtils = import('/lua/sim/ScenarioUtilities.lua')
+function OnPopulate()
+    ScenarioUtils.InitializeArmies()
+end
+function OnStart()
+    ForkThread(function()
+        WaitSeconds(1.0)
+        CreateUnitHPR('UEL0201', 'ARMY_1', 60, 0, 60, 0, 0, 0)
+    end)
+end
+"#;
+    let map = write_synthetic_scripted_map(&dir, "p156_mode", "", script);
+    let setups = vec![
+        ArmySetup { name: "ARMY_1".into(), faction: 0, start: (40 * SCALE, 40 * SCALE), team: 0 },
+        ArmySetup { name: "ARMY_2".into(), faction: 1, start: (200 * SCALE, 200 * SCALE), team: 1 },
+    ];
+    let modes = crate::game_mode::builtin_modes();
+    for id in ["assassination", "supremacy", "sandbox"] {
+        let mode = modes.iter().find(|m| m.id == id).unwrap();
+        let mut opts = GameOptions::default();
+        mode.apply_options(&mut opts);
+        let mut w = crate::game_mode::build_world(synth_catalog(), &map, setups.clone(), 99, opts, Some(mode)).unwrap();
+        assert!(w.map_script().is_some(), "{id}: the map script runs");
+        let header = ReplayRecorder::for_world(&map.map_id, &w).header().clone();
+        let mut back = header.build_world(synth_catalog(), &map, "test").unwrap();
+        w.run(40);
+        back.run(40);
+        assert_eq!(w.state_hash(), back.state_hash(), "{id}: the replay rebuilds the same world");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -1591,7 +1591,14 @@ pub fn append_fa_beam(
         out
     };
     let c0 = apply_tint(beam.bp.start_color);
-    let c1 = apply_tint(beam.bp.end_color);
+    // Phase 159: an alpha-blended beam whose `EndColor` is all zero fades out towards its end
+    // (FA: alpha 0 = transparent). The alpha floor above used to turn that end opaque black, so
+    // Aeon's material strands went dark before reaching the build.
+    let c1 = if !beam.bp.blend_mode.is_additive() && beam.bp.end_color == [0.0; 4] {
+        [c0[0], c0[1], c0[2], c0[3] * 0.25]
+    } else {
+        apply_tint(beam.bp.end_color)
+    };
 
     let v_rep = (seg_len * beam.bp.repeat_rate * 0.25).clamp(1.0, 16.0);
     let u_off = beam.bp.u_shift * time_sec * 4.0;
@@ -2005,5 +2012,16 @@ BeamBlueprint {
         assert_eq!((bv.len(), bi.len()), (4, 6));
         assert_eq!(bv[0].mode, 7.0);
         assert_eq!(bv[0].tex_layer, 4);
+
+        // Phase 159: an alpha-blended strand with an all-zero `EndColor` (Aeon's material) fades
+        // out in its own colour instead of ending in opaque black.
+        let mut strand = cbeam.clone();
+        strand.bp.blend_mode = crate::effects::BlendMode::Alpha;
+        strand.bp.start_color = [1.0, 1.0, 1.0, 0.0];
+        strand.bp.end_color = [0.0; 4];
+        let (mut sv, mut si) = (Vec::new(), Vec::new());
+        append_fa_beam(&mut sv, &mut si, [0.0, 1.0, 0.0], [10.0, 1.0, 0.0], &strand, 1.0, 0.5, [5.0, 20.0, 20.0], None);
+        assert_eq!(&sv[2].color[..3], &sv[0].color[..3], "end keeps the start colour");
+        assert!(sv[2].color[3] < sv[0].color[3] * 0.5, "end fades: {:?} -> {:?}", sv[0].color, sv[2].color);
     }
 }

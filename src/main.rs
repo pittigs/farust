@@ -326,6 +326,9 @@ fn print_usage() {
         "  farust ai-plans [GAME_DIR] [--list] [--games N] [--maps M1,M2] [--max-ticks N] [--threads K] [--json FILE]  (Phase 131: strategy-portfolio signatures + score vs hard; contestant forms plan/<name>, plan/<faction>/<name> also work in ai-tune/ai-report)"
     );
     eprintln!(
+        "  farust playthrough [GAME_DIR] [--only GROUP,..] [--threads K] [--json FILE] [--md FILE] [--keep-profile]  (Phase 156: every flow through the menu played to its end by a scripted player)"
+    );
+    eprintln!(
         "  farust play [MAP] [GAME_DIR] [--armies 1,2] [--factions uef,cybran] [--ai D] [--ai-plan NAME[,NAME]] [--victory V] [--unit-cap N] [--seed S] [--speed N] [--load FILE] [--spectate] [--lobby [--lobby-autostart]] [--fow] [--mute] [--no-record] [--record FILE] [--camera-dist F] [--size WxH] [--snapshot OUT.png] [--snapshot-ticks N] [--snapshot-alpha A] [--snapshot-select] [--latency-probe [--headless] [--synthetic] [--no-gpu]]"
     );
     eprintln!(
@@ -643,6 +646,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "skirmish" => cmd_skirmish(args),
         "play" => cmd_play(args),
         "playtest" => playtest::cmd_playtest(args),
+        "playthrough" => menu::cmd_playthrough(args),
         "side-by-side" => reference::cmd_side_by_side(args),
         "replay" => cmd_replay(args),
         "host" => cmd_host(args),
@@ -2159,7 +2163,7 @@ fn cmd_play(args: &[String]) -> Result<(), String> {
         let world = mission::build_world(&m, catalog, &map, seed)?;
         let human = m.human_army().unwrap_or(0) as skirmish::ArmyId;
         let mut sess = play::PlaySession::new(world, human, spectate, speed);
-        sess.ais = mission::ai_armies(&m, spectate.then_some("normal"))?;
+        sess.set_ais(mission::ai_armies(&m, spectate.then_some("normal"))?);
         (map, sess, meshes)
     } else {
         let meshes = play::UnitMeshCache::load(Some(&game_dir), &catalog);

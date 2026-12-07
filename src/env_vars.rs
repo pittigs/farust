@@ -152,6 +152,11 @@ pub const ENV_VARS: &[EnvVar] = &[
     env("FARUST_SNAPSHOT_HOVER", Class::Test, "snapshot hook: hover the first card entry"),
     env("FARUST_SNAPSHOT_WHEEL", Class::Test, "snapshot hook: open the ping wheel and place a marker"),
     env("FARUST_PLAYTEST_OUT", Class::Test, "playtest reproduction test: keep the report in this directory"),
+    env(
+        "FARUST_PLAYTHROUGH_PROFILE",
+        Class::Test,
+        "set by `farust playthrough` on its child run: the throw-away profile folder (Phase 156)",
+    ),
     // --- rendezvous server --------------------------------------------------------------
     env("FARUST_RENDEZVOUS_MODS_DIR", Class::Server, "server: hosted mod archives"),
     env("FARUST_RENDEZVOUS_REPLAY_DIR", Class::Server, "server: shared replay store"),

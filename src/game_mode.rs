@@ -1103,6 +1103,12 @@ pub fn build_world(
     options: GameOptions,
     mode: Option<&GameMode>,
 ) -> Result<Skirmish, String> {
+    // Phase 156: a victory-only mode (the lobby always has one selected) changes nothing but
+    // the victory option, so the map's own script runs as without a mode — like the replay /
+    // save header, which stores no mode for it and rebuilds the map-script world. Before, a
+    // menu skirmish on a scripted map (SCMP_013 / 016 / 019 / 023) ran without its script and
+    // its replay, save and Analysis desynced at the first checkpoint.
+    let mode = mode.filter(|m| m.has_rules());
     if let Some(m) = mode {
         m.prepare_setups(&mut setups, &catalog, map)?;
     } else if crate::map_script::map_has_custom_script(map) {

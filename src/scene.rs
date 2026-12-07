@@ -520,6 +520,9 @@ pub struct UnitDisplayInfo {
     pub elevation: f32,
     /// Phase 139: `Display.UniformScale` (FA's raw mesh to world scale, `1` when absent).
     pub uniform_scale: f32,
+    /// Phase 159: the blueprint names a valid `Display.UniformScale` (meshes are then drawn at
+    /// raw size × that scale, see [`crate::render_prep::unit_mesh_span`]).
+    pub has_uniform_scale: bool,
     pub weapons: Vec<WeaponDisplayInfo>,
     /// `Defense.Shield.PersonalShield`.
     pub personal_shield: bool,
@@ -591,6 +594,11 @@ pub fn apply_weapon_bones(rig: &mut crate::sca::UnitRig, weapons: &[WeaponDispla
         weapons.iter().flat_map(|w| w.rack_bones.iter().map(move |b| (b.as_str(), w.recoil_distance))).collect();
     let muzzles: Vec<&str> = weapons.iter().flat_map(|w| w.muzzle_bones.iter().map(String::as_str)).collect();
     rig.set_weapon_bones_ex(&yaw, &pitch, &recoil, &muzzles, span_raw);
+}
+
+/// Phase 159: a unit blueprint's `Display.UniformScale` (finite and positive), if any.
+pub fn bp_uniform_scale(bp: &Value) -> Option<f32> {
+    bp.get("Display").and_then(|d| d.get_f64("UniformScale")).filter(|v| v.is_finite() && *v > 0.0).map(|v| v as f32)
 }
 
 /// Extracts `Display.Animation*`, `General.BuildBones`, `Physics.MotionType`, `Physics.MaxSpeed`
@@ -692,10 +700,8 @@ pub fn parse_unit_display_info(bp: &Value) -> UnitDisplayInfo {
         has_hover_fx,
         elevation: physics.and_then(|p| p.get_f64("Elevation")).filter(|v| v.is_finite() && *v >= 0.0).unwrap_or(0.0)
             as f32,
-        uniform_scale: display
-            .and_then(|d| d.get_f64("UniformScale"))
-            .filter(|v| v.is_finite() && *v > 0.0)
-            .unwrap_or(1.0) as f32,
+        uniform_scale: bp_uniform_scale(bp).unwrap_or(1.0),
+        has_uniform_scale: bp_uniform_scale(bp).is_some(),
         weapons: parse_weapon_display_info(bp),
         personal_shield,
         bank_factor: air_f("BankFactor").abs(),
