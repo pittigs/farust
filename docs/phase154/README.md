@@ -2,7 +2,10 @@
 
 Tooling: `farust play-perf` (one match at human speed) and `farust play-soak` (matches back
 to back for hours). Source: `src/real_play.rs`. Render / UI and tooling only:
-`RULES_VERSION` 26 and `sim-run --ticks 10000 --hash` `35db8f2bd7a6faf2` unchanged.
+no `RULES_VERSION` change (26 when built, 28 after the roadmap merge with Phase 151);
+`sim-run --ticks 10000 --hash` `35db8f2bd7a6faf2` before and after the merge. Phase 153's
+felled trees and Phase 154's reclaimed props share the prop records: a reclaim leaves
+felled slots alone, and a felled tree that was reclaimed stays hidden when its pose ends.
 
 ## What the harness does
 
@@ -168,6 +171,15 @@ loss releases keys, the drag box and modifiers; after occlusion the next frame r
 normally; the 30 s suspend gap is clamped by the sim clock to 0.25 s, so the resume frame
 runs 3 sim steps at speed 1 (no catch-up burst).
 
+### After merging roadmap-28-57 (Phases 151, 153, 157)
+
+`farust play-perf SCMP_009 --units 1000 --seconds 60 --window-events`, the machine
+quieter (load average 10.7 → 7.0, 62 of 3453 frames contended): all frames p99 16.55 ms,
+max 23.2 ms, 1 % low 59.2 fps; 228 frames with ≥ 1000 units alive, max 16.55 ms; RSS
+3107 → 3111 MiB, GPU memory 2031 → 2038 MiB; every window check ok; 0 stutters, 0 GPU
+errors. One minute is not the exit (that needs `--units 2000 --minutes 3 --check
+--check-units 1000` on the reference machine).
+
 ## Soak
 
 `farust play-soak --maps SCMP_015,SCMP_031 --scenario ai --armies 4 --hours 8
@@ -187,6 +199,11 @@ frame-time measurement; the soak judges crashes, GPU errors and memory).
   uncontended 43 119 frames max 17.8 ms, 1 % low 60.1 fps, none over 33.3 ms. The same
   match setup on the pre-fix binary had p99 91.7 ms, max 3059 ms and 1587 frames over
   50 ms, the worst of them reclaimed props.
+- The run then stopped at 17:22:12, while match 1 was loading: the agent session that
+  started it was restarted, and systemd stopped that session's unit, killing every
+  process in its cgroup (`setsid` / `nohup` do not leave it). No panic, error or crash
+  report from farust. It was not restarted; the eight-hour run is still to do, from a
+  shell that outlives the session (e.g. `systemd-run --user --scope` or a terminal).
 
 ## Not measured / open
 

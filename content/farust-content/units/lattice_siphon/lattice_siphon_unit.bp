@@ -38,6 +38,7 @@ UnitBlueprint {
         SkirtOffsetZ = 0,
     },
     Help = 'T1 mass extractor (100% FA yield). Upgrades to tier 2.',
+    Adjacency = 'LatticeSiphon1',
     Footprint = {
         SizeX = 2,
         SizeZ = 2,

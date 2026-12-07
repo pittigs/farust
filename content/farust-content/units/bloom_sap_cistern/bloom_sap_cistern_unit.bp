@@ -37,6 +37,7 @@ UnitBlueprint {
         SkirtOffsetZ = 0,
     },
     Help = 'Energy storage.',
+    Adjacency = 'BloomSapCistern',
     Footprint = {
         SizeX = 2,
         SizeZ = 2,

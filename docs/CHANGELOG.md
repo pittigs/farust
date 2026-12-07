@@ -8,7 +8,7 @@ of every phase are in `docs/PLAN.md`.
 
 ## 0.1.0 (unreleased)
 
-### rules v26 — current (protocol v30, replay header v9, settings schema 16)
+### rules v28 — current (protocol v31, replay header v9, settings schema 16)
 
 - **Phase 154: real-play performance & stability** (render / UI and tooling only; no
   sim, replay or protocol change). New `farust play-perf [MAP] [--scenario battle|ai]
@@ -24,6 +24,53 @@ of every phase are in `docs/PLAN.md`.
   while the game runs on; the game no longer stops redrawing after a failed swapchain
   image while paused. Reclaiming a tree or rock no longer freezes the game for
   100–150 ms (the whole prop set was rebuilt each time).
+- **Phase 151: motion & animation feel** (rules bump; replays of rules 27 play in the
+  archived build `2c43cc6`). New `farust motion-audit [GAME_DIR] [--json] [--faction F]
+  [--unit ID] [--groups] [--all]`: every mobile unit of each faction drives a scripted
+  course in its own world (queued U, 180° from rest, hold fire) and real 30 fps render
+  frames are measured for foot slide, heading jerk / turn rate, speed overshoot / braking
+  and turret lag / rest, plus a per-faction group move (push overshoot, jitter, formation
+  shape). Rows out of tolerance 257 → 2 (the two remaining are group formation shape,
+  pre-existing). Render: walk clips run at the ground speed over a stride measured from
+  each rig's own clip (feet mean slide 0.63–1.17 → 0.21–0.49), tracks roll while pivoting,
+  the barrel follows the sim turret (lag up to 137° → 0°), idle clips only where FA's unit
+  script plays them. Sim (each a case of FA data ignored): no first-move heading snap,
+  `MaxBrake` braking into stops and > 60° corners (also hover / VTOL), momentum kept while
+  braking into a pivot, idle mobile turrets return to rest at `TurretYawSpeed`, crowd pushes
+  never carry a mover past `MaxSpeed`. The `priority_targets` challenge solution swings
+  wider (still gold, 0 lost). Owner feel check pending.
+
+### rules v27 (protocol v31, replay header v9, settings schema 16)
+
+- **Phase 153: water, sky, shadows and atmosphere** (render only; no sim, replay,
+  protocol or settings change; awaiting the owner's look verdict). The visible sky is
+  now the map's own FA sky dome (`.scmap` `SkyBox`: horizon → zenith colour through
+  FA's horizon ramp, four scrolling cirrus layers) instead of the reflection cubemap,
+  and the space past the map edge takes the map's horizon colour. Shorelines get FA's
+  wave generators: foam sprites rolling in from every generator in the `.scmap` (budget
+  per water quality, off with water off). Trees near landing shells, large wrecks,
+  commander deaths and walking experimentals fall away from the event and partly burn
+  (render-only; reclaim unchanged). With shadows off (LOW preset) soft contact shadows
+  ground land units and nearby trees. `bench-render --fell-trees X,Z,R`; bench frames
+  now include the dynamic decals.
+
+- **Phase 157 (headless half): two real machines** (protocol v31; no sim, rules or replay
+  change). The lockstep handshake carries the host's sim-data fingerprint — one hash per FA
+  archive the simulation reads (`units`, `lua`, `projectiles`, `loc_US`, `mohodata`,
+  `moholua`, `schook`, `mods`, `env`; zip central directory: names, CRC-32, sizes;
+  independent of mtimes) — and a client whose install differs refuses before tick 0 with
+  the files named ("env.scd differs from the host's") instead of desyncing; the host turns
+  the peer away and keeps the slot open. The menu lobby compares every joining player's
+  data, shows `GAME DATA DIFFERS: NAME (FILE)` and refuses START. `farust data-fingerprint
+  [GAME_DIR]` prints the hashes. `farust install-check --headless` checks the server data
+  set (sim archives + maps, ~3.5 GB) and lists the rest as not needed for a server;
+  headless `host` / `join` run that check first. `packaging/package.sh server` builds a
+  static `x86_64-unknown-linux-musl` server archive (any Linux, no window / audio).
+  `farust … | head` exits 0 without a crash report (closed-pipe print panics are a normal
+  exit). `scripts/two-machines.sh` runs host / join with one RESULT line per run, compares
+  hashes across machines, builds the server data set and rehearses tcp / udp / netem /
+  refuse / server-data / rejoin / observer as two local processes; runbook
+  `docs/TWO-MACHINES.md`.
 - **Phase 150: sound in play** (audio/presentation only; no sim, replay or protocol
   change). `docs/AUDIO-ISSUES.md`: 76-row inventory of FA sound event classes with FA
   triggers, cues, cool-downs and farust status (69 ok/fixed/placeholder, 5 open
@@ -89,6 +136,20 @@ of every phase are in `docs/PLAN.md`.
   camera against FA's formula: 61/61 within the documented ±0.09 mean-luminance
   tolerance (pre-change shader: 43/61 under the same audit). Snapshots:
   `docs/phase146/`.
+- **Phase 127: cross-faction AI & balance** (sim change for games with a content faction;
+  FA-vs-FA games simulate exactly as rules 26, proven by per-game hashes). Content factions
+  declare their own structure adjacency sets in their faction files (`Adjacency`, FA
+  `AdjacencyBuffs.lua` semantics) and their AI fills them (`Ai.AdjacencyFill`: Root Nodes on
+  Tap Roots, Node Pylons on T2+ Siphons); Bloom Tap Roots / Rustborn Tappers are 2×2 like FA
+  extractors. New faction AI tables: `Ai.Profile` / `Ai.React` (AI knobs and
+  counter-composition reacting to observed enemy artillery and enemy mechanics — fields,
+  biomass, salvage holds — never to faction keys), `Ai.CounterBattery.Curve` (piecewise
+  counter-battery weight), `Ai.Fields`. Retuned content data (counter-battery curves, Lattice
+  mass-first opening). Tooling: `balance-parity --cross-faction` (equal-mass group fights,
+  "what kills what") and `--arty-dps`, `faction-balance --trace` / `--composition` (unit
+  mix, kill attribution, commander killers). Results and caveats in `docs/PLAN.md` Phase 127.
+
+### rules v26 (protocol v30, replay header v9, settings schema 15)
 
 - **Phase 142: in-game HUD II** (UI only; no sim, replay or protocol change).
   New issue list `docs/HUD-ISSUES.md` (35 rows against FA's layout Lua and

@@ -212,9 +212,11 @@ impl Smart {
         }
         // 1b. Push the net over the economy: a static node beside the first own extractor no
         //     static field covers (towards the enemy), up to one node per two extractors.
+        let fai = f.def.as_ref().map(|d| d.field_ai).unwrap_or_default();
         if let Some(node) = resolve_type(w, &f.root_node).map(str::to_string)
             && builder_may_build(w, f, b, &node)
             && v.planned[Role::NetworkNode.code() as usize] == 0
+            && v.inc_m_s() >= fai.eco_node_min_income
         {
             let r = w.catalog().get(&node).map(|t| t.ext.layer.field.field_radius).unwrap_or(0);
             let statics = w
@@ -242,7 +244,7 @@ impl Smart {
                 (self.tm().surface_threat(p, 30 * U) <= v.p.mex_danger).then_some(toward(p, target, -(r / 3)))
             });
             if r > 0
-                && statics < 2 + v.mexes.len() / 2
+                && (statics as i64) < 2 + v.mexes.len() as i64 * fai.eco_nodes_per_mex_pct / 100
                 && let Some(m) = bare
                 && self.tm().surface_threat(m, 30 * U) <= v.p.mex_danger
                 && let Some(s) = self.find_site_in(v, &node, toward(m, target, r / 3), 2, false)

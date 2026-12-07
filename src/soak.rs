@@ -325,6 +325,7 @@ fn replay_seeks(catalog: &Catalog, map: &MapContext, replay: &Replay, seed: u64)
 fn net_match(catalog: &Catalog, map: &MapContext, seed: u64, ticks: u64, leave_at: u64) -> Result<u64, String> {
     let players = 4;
     let hs = Handshake {
+        sim_data: Vec::new(),
         map_id: map.map_id.clone(),
         seed,
         setups: four_v_four(map, seed as usize),

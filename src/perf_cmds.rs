@@ -451,6 +451,12 @@ fn bench_render(args: &[String], profile: Option<crate::first_run::GraphicsPrese
     let showcase: Vec<String> = crate::flag_str(args, "--showcase")
         .map(|s| s.split(',').map(|t| t.trim().to_ascii_uppercase()).filter(|t| !t.is_empty()).collect())
         .unwrap_or_default();
+    // Phase 153: `--fell-trees X,Z,R` knocks over (and partly sets on fire) the trees within
+    // R of (X, Z) three seconds before the measured frames (render check of `crate::tree_fx`).
+    let fell_trees = crate::flag_str(args, "--fell-trees").and_then(|s| {
+        let v: Vec<f32> = s.split(',').filter_map(|t| t.trim().parse().ok()).collect();
+        (v.len() == 3).then(|| (v[0], v[1], v[2]))
+    });
     let cam_target = crate::flag_str(args, "--camera-target").and_then(|s| {
         let (x, z) = s.split_once(',')?;
         Some((x.trim().parse::<f32>().ok()?, z.trim().parse::<f32>().ok()?))
@@ -589,6 +595,21 @@ fn bench_render(args: &[String], profile: Option<crate::first_run::GraphicsPrese
             resources.set_minimap_texture(&device, &queue, mm);
         }
         play::upload_hud_icons(Some(&game_dir), &device, &queue, &mut resources, &session, &meshes);
+        // Phase 153: the dynamic marks (treads, craters, footprints, contact shadows) as in play.
+        resources.set_dynamic_decal_textures(
+            &device,
+            &queue,
+            &crate::scene::load_dynamic_decal_textures(Some(&game_dir)),
+        );
+        if let Some((x, z, r)) = fell_trees {
+            let sites = resources.tree_sites();
+            let at = session.world.tick().saturating_sub(30);
+            let mut t = session.trees.borrow_mut();
+            t.blast(&sites, x, z, r, r * 0.6, at);
+            if !json {
+                println!("  fell-trees: {} trees within {r} m of {x},{z}", t.felled.len());
+            }
+        }
         let templates = play::upload_unit_templates(&device, &queue, &resources, &meshes);
 
         if let Some(steps) = sweep {
@@ -1037,7 +1058,7 @@ fn indent(s: &str, pre: &str) -> String {
 
 /// First positional (non-flag, non-flag-value) argument from `start` (the game dir).
 fn bench_positional_dir(args: &[String], start: usize) -> Option<PathBuf> {
-    const VALUED: [&str; 26] = [
+    const VALUED: [&str; 27] = [
         "--sim-every",
         "--profile",
         "--render-scale",
@@ -1049,6 +1070,7 @@ fn bench_positional_dir(args: &[String], start: usize) -> Option<PathBuf> {
         "--sweep-range",
         "--sweep-out",
         "--showcase",
+        "--fell-trees",
         "--shadows",
         "--water",
         "--naval",

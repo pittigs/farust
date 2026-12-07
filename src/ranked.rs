@@ -59,6 +59,7 @@ pub fn match_handshake(
         })
         .collect();
     Ok(Handshake {
+        sim_data: Vec::new(),
         map_id: a.map_id.clone(),
         seed: a.seed,
         setups,

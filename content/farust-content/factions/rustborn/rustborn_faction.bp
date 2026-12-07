@@ -67,14 +67,35 @@ FactionBlueprint {
             ScrapReturnPct = 60,
         },
     },
+    -- Phase 127: structure adjacency (FA `AdjacencyBuffs.lua` rules, values per touching giver).
+    -- The clans' few fixed structures are scrap refineries: a Junk Yard refines what touching
+    -- Tappers draw, generators power the drills.
+    Adjacency = {
+        RustbornJunkYard = {
+            { Receivers = 'STRUCTURE MASSEXTRACTION', Check = 'MassProduction', Affects = { MassProduction = 0.25 } },
+        },
+        RustbornFuelTank = {
+            { Receivers = 'STRUCTURE ENERGYPRODUCTION', Check = 'EnergyProduction', Affects = { EnergyProduction = 0.125 } },
+        },
+        RustbornGenerator = {
+            { Receivers = 'STRUCTURE MASSEXTRACTION', Check = 'MassProduction', Affects = { MassProduction = 0.05 } },
+            { Receivers = 'STRUCTURE', Check = 'EnergyMaintenance', Affects = { EnergyMaintenance = -0.0625 } },
+        },
+    },
     Theme = { Primary = '#DE6A26', Border = '#ED8E45', Accent = '#F2B63D', PanelBg = { 0.09, 0.07, 0.06, 0.88 } },
     Voice = 'cybran',
     Effects = 'uef',
     Ai = {
         OpeningAcu = { 'LandFactory', 'Mex', 'Mex', 'Pgen', 'Pgen', 'Mex', 'Mex', 'Pgen', 'LandFactory', 'Pgen', 'Pgen' },
         OpeningFactory = { 'Engineer', 'Engineer', 'Scout', 'Engineer', 'Line', 'Engineer', 'Line' },
+        -- Phase 127: this faction's AI profile knobs, and knobs it switches to on what it has seen.
+        Profile = { },
+        -- Against an enemy fighting from control fields, the Slag Mortar is the best equal-mass
+        -- answer to clumped drones (balance-parity --cross-faction: trade ratio 2.7).
+        React = { { EnemyMechanic = 'Field', Build = { Units = { 'rustborn_slag_mortar' }, Weight = 75 } } },
         -- Counter-battery: the Slag Mortar is built only when enemy artillery is observed.
-        CounterBattery = { MinDps = 25, FullDps = 60, Weight = 22, Units = { 'rustborn_slag_mortar' } },
+        -- (Phase 127 curve: a trickle against 14-16 DPS, 38 at 39 DPS, 58 from 100 DPS.)
+        CounterBattery = { Curve = { { 14, 3 }, { 16, 3 }, { 39, 38 }, { 100, 58 } }, Units = { 'rustborn_slag_mortar' } },
         -- Salvage play: share of engineers salvaging first, extra salvage engineers, haulers.
         Salvage = { ReclaimSharePct = 60, ExtraEngineers = 6, SalvagersPerHauler = 2, MaxHaulers = 8 },
     },
