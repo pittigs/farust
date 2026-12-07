@@ -6661,7 +6661,7 @@ off, keeping FA's look) and confirms in play. Not verified interactively
 - Exit: no frame above 50 ms in a 1000-unit match on the reference machine outside loading;
   eight-hour soak without crash, leak or GPU error.
 
-### Phase 155 — AI that plays like an opponent (planned)
+### Phase 155 — AI that plays like an opponent (done, awaiting owner)
 - The hard AI wins or loses by numbers; nobody has watched whether it plays sensibly.
   Review from recorded matches: build order timing against FA's AI, expansion, scouting,
   reaction to raids, use of T2 / T3 and experimentals (matches end in 19–24 minutes before
@@ -6669,6 +6669,104 @@ off, keeping FA's look) and confirms in play. Not verified interactively
 - Difficulty ladder that feels right to a human: easy loses to a beginner, hard beats an
   average player without cheating; the owner's own win rate per level as the measure.
 - Exit: scripted "sanity" checks for each behaviour on ten maps; owner plays each level.
+- **Owner judgement of "plays like an opponent" is pending: awaiting owner.** The owner
+  still has to play each level (easy / normal / hard / adaptive) and record a win rate per
+  level; everything below is the scripted half of the exit.
+- **Measurement first** — new `farust ai-report [GAME_DIR] [--maps ..] [--seeds 1-2]
+  [--matchups hard:hard,..] [--factions uef:uef] [--max-ticks N] [--threads N] [--json FILE]
+  [--quick]` (`src/ai_report.rs`): scripted AI-vs-AI and AI-vs-scripted-human-like
+  (`standin-weak` / `standin-strong`, Phase 82) matches with a readable behaviour report
+  (opening / expansion timing, scouting, raid reaction, T2 / T3 / experimental timing,
+  retreats, commander safety, adjacency / shields, counter-battery, difficulty ladder;
+  `PASS / WARN / FAIL` per behaviour, per-match table, `--json`). Decision counters in the
+  brain (`ScriptedAi::behaviour`, write-only, never read by the AI). Baseline on the rules-26
+  build exposed, in order of severity: hard never raided (`raids = 1` vs the two-unit raid
+  minimum — raids could never launch); on SCMP_023 (Varga Pass, one close extractor, the next
+  just outside the ACU's 60 m opening range) both hard armies sat at 1 extractor, 3 mass/s,
+  0 attacks for 15 minutes while every builder started its own generator / factory on that
+  income and the one extractor under construction never finished; T2 factory units built by
+  15:00 `SCMP_019` 0 / 1 per side (a pending generator, land factories not yet maxed, and no
+  factory ever idle at a think blocked every upgrade — the Phase 52 tech push the tuner
+  switched off); enemy artillery DPS was only ever tracked (let alone answered) by the three
+  content factions with an `Ai.CounterBattery` table; raids on outlying extractors drew no
+  reaction at all (base threat only watched 70 m around the start, and expansion sites were
+  judged by their own threat cell); a push parked at a cliff never re-targeted outside
+  campaign missions; the ACU charged intruders of any strength in skirmish (the Phase 101b
+  caution was campaign-only); shields were pure income thresholds; the one scout recycled
+  its opening route all game.
+- **Fixes** (AI only, two new profile knobs — `react` and `tech_afford`, on for `normal` and
+  the tuned `hard`, off for `easy`, `hard19`, `hard52`, both stand-ins and the adaptive floor,
+  which play bit-identically to rules 26; no Phase 127 balance data touched, reactions are
+  generic curves over what the AI has seen, never per-faction code): **(a)** new faction data
+  `Ai.React = { ArtyMinDps, ArtyFullDps, ArtyWeight }` (identical 25 / 170 / 90 in
+  `data/factions/*.bp`, generic default otherwise, docs/FACTIONS.md) — enemy mobile-artillery
+  DPS is tracked for every faction and `normal` / `hard` land production answers it with the
+  faction's regular artillery on that ramped curve, the Phase 124 counter-battery shape
+  generalised (`Ai.CounterBattery` units keep their own curve); shields likewise answer seen
+  artillery / air, not income alone. **(b) Expansion stall discipline**: while mass-stalled
+  with an extractor under construction and a small base, engineers assist that extractor
+  instead of starting another project (`mex_assist_target` — `assist_target` refuses all
+  assists in a stall), the second extractor jumps the energy queue (never ahead of the
+  Phase 80 first naval factory), the ACU assists too, and in the opening (first 4 min)
+  factories start nothing new (their drain runs ahead of the extractor builder's in the
+  sim's drain order — opening-only, or chronically stalling economies idle factories for
+  minutes, which the coach suite caught). **(c) Tech when the income affords it**
+  (`tech_afford`, from `fac_t3_income` with ≥ 3 land factories): a pending generator and
+  un-maxed factories no longer block upgrades, a busy factory can be reserved, and until a
+  T3 factory stands the frontier factory upgrades first (one T3 factory unlocks T3 engineers
+  and experimentals; thirteen T2 crawlers delayed the Scrap Leviathan by 9 000 ticks).
+  **(d) Raid reaction**: base threat also watches outlying extractors (visible contacts
+  only) — nearby raids get the guards, a real raid force (≥ 200 power) recalls the army;
+  expansion scoring adds a scaled neighbourhood-threat term (full weight gave the mid away).
+  **(e)** Single-unit raid groups can launch; pushes that stop closing re-target / regroup
+  in skirmish too, but contact at the front counts as progress; the ACU leaves an intruder
+  over twice its power to the army and falls back to it; finished scout routes are rebuilt
+  from stale (unseen) waypoints.
+- **Versions**: `RULES_VERSION` 26 → 27 (AI-only decision changes; the sim is untouched —
+  `sim-run --ticks 10000 --hash` stays `35db8f2bd7a6faf2`, the test-catalog golden hashes are
+  unchanged, and a rules-26 game without AI armies simulates bit-identically; bumped because
+  lockstep peers and savegame shadow-AI resume re-run the AI; legacy entry rules 26 =
+  29b5edc). Profile knob count 69 → 71, so the net handshake's AI profile digest changes
+  (protocol unchanged). One existing test recalibrated like its rules-26 precedent:
+  `phase103_exit_modes_on_fa_data` seed 5 → 4 (sweep seeds 1–8 in the test comment; the new
+  ignored `koth_seed_sweep` probe is kept for the next recalibration).
+- **Measured** (release binary, FA data, this machine): `farust ai-report --threads 8`
+  (10 maps × seed 1 × `hard:hard,easy:standin-weak,hard:standin-strong`, UEF mirror,
+  18 000 ticks): **8 pass, 3 warn, 0 fail** — opening (median first factory 0:31, ≥ 3 mex at
+  3:00 in 18/20), expansion 20/20, scouting 20/20, raid reaction 17/20 threatened sides,
+  T2 median 12:09 (never 0/20), T3 15:43 (17/20), experimentals from 28:16 (1/20 sides in
+  30 min games — the 19–24 min observation stands: most games end first), 114 pushes /
+  80 retreats / 32 stalls re-targeted, adjacency in 13/20, shields in 8/20. Warns, honestly:
+  commander safety (no ACU died in the hard-vs-hard sample — 83 fall-backs counted, so the
+  check has no deaths to judge), counter-battery (UEF's per-unit artillery DPS of 12 never
+  reaches the 25 trigger in a mirror; the same report with `--factions cybran:uef` on three
+  maps passes 9/9 with Cybran's 39 DPS seen and answered 3/3 — and Cybran won all three,
+  the rules-26 Cybran ≈ Aeon ≫ Seraphim > UEF imbalance Phase 127 owns), and the beginner
+  ladder (`easy` vs `standin-weak` 4-0-6: easy never loses outright in 30 min, the beginner
+  stand-in cannot finish it). Ladder proxy otherwise: `hard` vs `standin-strong` 5-1-4 PASS.
+  Varga Pass before → after (`farust skirmish SCMP_023 --ai hard,hard --factions uef,uef
+  --seed 1 --max-ticks 9000`, base build 29b5edc vs this): extractors 1 / 1 held and 3.0 /
+  3.0 mass/s, T2 units 0 / 0 → 13 / 14 held, 55 / 61 mass/s, T2 7 / 11. T2 units by 15:00 on
+  SCMP_019: 0 / 1 → 18 / 8 (SCMP_013, already maxing its factories: 15 / 14 → 18 / 14).
+  Cost, also measured: against the frozen `hard52`, the new hard scores less in AI-vs-AI —
+  `ai-tune eval hard hard52` on held-out maps (SCMP_003/004/006/007/010 × seeds 101–105 ×
+  both sides, 18 000 ticks) 56.0 % score / Elo +36, was 71.0 % / +154 on the same set before
+  (teching, raiding, defending expansions and not charging with the ACU are worth less
+  against another AI than the tuner's T1 mass; per-knob: `tech_afford` alone 65.0 %,
+  `react` alone 59.0 %). Still above hard52; re-tuning `hard` with the Phase 79 tuner over
+  the new knobs is follow-up work, not done here. Tests: `cargo test --release --locked`
+  990 passed / 0 failed (new: `react_ai_table_is_data_with_a_generic_default`,
+  `phase155_knobs_are_off_for_every_shipped_benchmark`,
+  `react_curve_answers_seen_artillery_with_artillery`, `behaviour_counters_count_the_decisions`,
+  `ai_report` suite incl. `phase155_hard_plays_varga_pass_and_winter_duel_on_fa_data`;
+  1 thread == N threads covered by the existing deterministic AI tests, untouched and green).
+- Not done: owner plays each level (the exit's real difficulty measure — the stand-in ladder
+  is a proxy and its easy rung warns); build-order *timings* against FA's own AI beyond the
+  first factory / 3:00 extractors (no FA AI replay timings in the repo to compare against —
+  the report's per-match table is the farust side of that comparison); experimentals in
+  typical-length games (income bar unchanged at 100 mass/s — lowering it is a strength
+  change for the tuner / Phase 127 to judge, not a behaviour bug); ACU enhancements,
+  transport use and TML/TMD play were not reviewed.
 
 ### Phase 156 — Campaign & skirmish playthrough (planned)
 - Hands-on pass over what is only suite-tested: the first-run flow, tutorial, three campaign

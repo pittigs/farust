@@ -9,6 +9,9 @@
 # switched on; their numeric knobs keep the defaults.
 # Phase 81: experimentals (exps, from exp_income 100 mass/s), strategic missiles (nukes,
 # from nuke_income 200) and anti-nukes (smd) switched on; heavy artillery (arty) stays off.
+# Phase 155: reactive opponent play (react: Ai.React counter-battery curve, expansion raid
+# defence, ACU caution, scout refresh, stall re-targeting, stall discipline) and teching
+# when the income affords it (tech_afford) switched on.
 # Keys marked with a trailing comment differ from the base profile.
 base = hard52
 think = 10
@@ -76,3 +79,5 @@ smd = 1  # hard52 0
 smd_tick = 21000
 arty = 0
 arty_income = 250
+react = 1  # hard52 0
+tech_afford = 1  # hard52 0

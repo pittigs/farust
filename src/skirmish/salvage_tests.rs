@@ -610,6 +610,57 @@ fn rustborn_orders_and_tooltips_go_through_the_command_card() {
     assert!(tip.contains("Deploy 4.0 s"), "{tip}");
 }
 
+/// Debug trace (not a test of record): the Leviathan test's setup, printing factory
+/// tiers and engineer counts. `cargo test leviathan_trace -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn leviathan_trace() {
+    let mut w = rb_world(81);
+    let acu = w.commander_of(0).unwrap().id;
+    w.script_set_unit_eco(acu, 0, 150 * U / TICK_HZ as i64);
+    w.script_set_unit_eco(acu, 1, 6_000 * U / TICK_HZ as i64);
+    w.script_set_unit_eco(acu, 2, 50_000 * U);
+    w.script_set_unit_eco(acu, 3, 500_000 * U);
+    let foe = w.commander_of(1).unwrap().id;
+    w.units.get_mut(&foe).unwrap().invulnerable = true;
+    let mut ais = [ScriptedAi::with_difficulty(0, Difficulty::Hard), ScriptedAi::with_difficulty(1, Difficulty::Easy)];
+    while w.tick() < 16_000 && w.result().is_none() {
+        for ai in &mut ais {
+            ai.think(&mut w);
+        }
+        w.step();
+        if w.tick().is_multiple_of(1_000) {
+            let facs: Vec<String> = w
+                .units()
+                .filter(|u| u.alive && u.army == 0 && u.role.is_factory())
+                .map(|u| {
+                    format!(
+                        "{}:T{}{}",
+                        u.id,
+                        u.tier,
+                        if u.build.is_some() || !u.production.is_empty() { "*" } else { "" }
+                    )
+                })
+                .collect();
+            let engs =
+                |t: u8| w.units().filter(|u| u.alive && u.army == 0 && u.role == Role::Engineer && u.tier >= t).count();
+            let a = &w.armies[0];
+            eprintln!(
+                "t{} inc {}/{} mass {} facs [{}] eng {} (T3 {}) units {} exp {}",
+                w.tick(),
+                a.income_mass / 100,
+                a.income_energy / 100,
+                a.mass / U,
+                facs.join(" "),
+                engs(1),
+                engs(3),
+                w.units().filter(|u| u.alive && u.army == 0).count(),
+                w.units().filter(|u| u.alive && u.army == 0 && u.tier >= 4).count()
+            );
+        }
+    }
+}
+
 /// Phase 125: with the income for it, the hard AI builds the Scrap Leviathan (Phase 81
 /// experimental planner); in the fighting it reclaims wrecks into its hold and rebuilds a unit.
 #[test]

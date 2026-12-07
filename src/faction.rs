@@ -88,6 +88,36 @@ pub struct CounterBattery {
     pub ramp_from_min: bool,
 }
 
+/// Phase 155 AI table: reactive composition (see [`FactionDef::react_ai`]). The default
+/// curve ([`ReactAi::DEFAULT`]) is what every faction without the table plays, so tuning a
+/// faction's reaction is data, not a code branch on its key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReactAi {
+    /// Enemy mobile-artillery DPS per unit that starts the counter-battery reaction.
+    pub arty_min_dps: i32,
+    /// Enemy mobile-artillery DPS per unit at which the reaction is at full weight.
+    pub arty_full_dps: i32,
+    /// Land-factory production weight of own artillery at `arty_full_dps` (ramped from
+    /// `arty_min_dps`, like `Ai.CounterBattery` with `RampFromMin`).
+    pub arty_weight: u32,
+}
+
+impl ReactAi {
+    /// Generic curve: the Phase 124 Bloom trigger (25 DPS ≈ one T1 mobile artillery)
+    /// ramping to full weight against T2/T3 artillery (170 DPS).
+    pub const DEFAULT: Self = Self { arty_min_dps: 25, arty_full_dps: 170, arty_weight: 90 };
+
+    /// Production weight against observed enemy artillery `dps` (0 below the trigger).
+    pub fn arty_weight_at(self, dps: i32) -> u32 {
+        if dps < self.arty_min_dps {
+            return 0;
+        }
+        let (lo, hi) = (i64::from(self.arty_min_dps), i64::from(self.arty_full_dps.max(self.arty_min_dps)));
+        let d = i64::from(dps.min(self.arty_full_dps.max(self.arty_min_dps)));
+        (i64::from(self.arty_weight) * (d - lo + 1) / (hi - lo + 1)) as u32
+    }
+}
+
 /// Phase 125 AI table: salvage economy play (see [`FactionDef::salvage_ai`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SalvageAi {
@@ -569,6 +599,11 @@ pub struct FactionDef {
     /// is not in the regular land lists) with `Weight × min(dps, FullDps) / FullDps`. `None`
     /// (FA factions) = Phase 52 weights only.
     pub counter_battery: Option<CounterBattery>,
+    /// Phase 155: `Ai.React = { ArtyMinDps, ArtyFullDps, ArtyWeight }` — how strongly the
+    /// AI's land production answers observed enemy mobile artillery with its own regular
+    /// artillery. `None` plays [`ReactAi::DEFAULT`]. Units named by `Ai.CounterBattery`
+    /// keep that table's curve instead.
+    pub react_ai: Option<ReactAi>,
     /// Phase 125: `Ai.Salvage = { ReclaimSharePct, ExtraEngineers, SalvagersPerHauler,
     /// MaxHaulers }` — how the AI plays a salvage economy (`Mechanics.Salvage`); `None` with a
     /// salvage rule uses the defaults (60 %, 3, 3, 8), and the table is ignored without one.
@@ -992,6 +1027,22 @@ pub fn parse_def(path: &str, text: &str, source: FactionSource, builtin: &[Facti
         }
         None => base.and_then(|b| b.counter_battery.clone()),
     };
+    let react_ai = match ai.and_then(|a| a.get("React")) {
+        Some(c) => {
+            let min_dps = c.get_f64("ArtyMinDps").unwrap_or(25.0);
+            let weight = c.get_f64("ArtyWeight").unwrap_or(90.0);
+            if !(0.0..=10_000.0).contains(&min_dps) || !(0.0..=1000.0).contains(&weight) {
+                return Err(err("Ai.React: ArtyMinDps 0..10000, ArtyWeight 0..1000".into()));
+            }
+            let full_dps = c.get_f64("ArtyFullDps").unwrap_or(min_dps).max(min_dps).max(1.0);
+            Some(ReactAi {
+                arty_min_dps: min_dps.round() as i32,
+                arty_full_dps: full_dps.round() as i32,
+                arty_weight: weight.round() as u32,
+            })
+        }
+        None => base.and_then(|b| b.react_ai),
+    };
     let salvage_ai = match ai.and_then(|a| a.get("Salvage")) {
         Some(c) => {
             let g = |k: &str, d: f64, hi: f64| -> Result<u32, String> {
@@ -1048,6 +1099,7 @@ pub fn parse_def(path: &str, text: &str, source: FactionSource, builtin: &[Facti
         opening_acu,
         opening_factory,
         counter_battery,
+        react_ai,
         salvage_ai,
         content_hash: h,
     })

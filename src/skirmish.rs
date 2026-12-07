@@ -824,7 +824,16 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 ///      fire) on real edge contact, FA structure maintenance upkeep
 ///      (`MaintenanceConsumptionPerSecond*`, unpowered intel / fabricators shut off) and
 ///      `EnergyRequired` weapon charging. Changes every game.
-pub const RULES_VERSION: u32 = 26;
+/// 27 = Phase 155 AI that plays like an opponent: AI-only decision changes (the sim
+///      itself is untouched — a rules-26 game without AI armies simulates bit-identically;
+///      bumped because lockstep peers and savegame shadow-AI resume re-run the AI).
+///      `normal` / `hard` gain reactive opponent play (`react`: `Ai.React` counter-battery
+///      curve, reactive shields, expansion raid defence, commander caution, refreshing
+///      scout routes, stall re-targeting, working single-unit raids, expansion stall
+///      discipline) and teching when the income affords it (`tech_afford`). The frozen
+///      benchmarks (`hard19`, `hard52`, the Phase 82 stand-ins, the adaptive floor) and
+///      `easy` play exactly as under rules 26.
+pub const RULES_VERSION: u32 = 27;
 
 /// Phase 99: a unit death captured during `step_cleanup` for active map scripts.
 #[derive(Debug, Clone)]

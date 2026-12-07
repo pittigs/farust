@@ -460,6 +460,40 @@ fn phase103_survival_overruns_an_idle_player() {
     verify_run(&mode, &r, &solo, &[], ShareCondition::Destroy, 6_000);
 }
 
+/// Debug probe (not a test of record): seed sweep for the FA exit below.
+/// `cargo test koth_seed_sweep -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn koth_seed_sweep() {
+    let game_dir = crate::scd::default_game_dir();
+    let cat = Catalog::load(&game_dir).unwrap();
+    let map = MapContext::load(&game_dir, "SCMP_013").unwrap();
+    for seed in 1..=8u64 {
+        for (id, armies) in [("koth", vec![(0usize, 0usize), (1, 1)]), ("survival", vec![(0, 0), (1, 2)])] {
+            let mode = builtin(id);
+            let mut options = GameOptions::default();
+            mode.apply_options(&mut options);
+            let s = Skirmish::on_map_setups(&map, &armies).unwrap();
+            let mut w = build_world(cat.clone(), &map, s, seed, options, Some(&mode)).unwrap();
+            let mut ais: Vec<ScriptedAi> =
+                (0..armies.len()).map(|a| ScriptedAi::with_difficulty(a as ArmyId, Difficulty::Hard)).collect();
+            while w.tick() < 16_000 && w.result().is_none() {
+                for a in &mut ais {
+                    a.think(&mut w);
+                }
+                w.step();
+            }
+            eprintln!(
+                "seed {seed} {id}: result {:?} mode {:?} at {} ({})",
+                w.result(),
+                w.mode().map(|m| m.outcome),
+                w.tick(),
+                w.mode().unwrap().status_line(&w)
+            );
+        }
+    }
+}
+
 /// Phase 103 exit with FA data (skipped without it): KOTH and survival on a real map.
 #[test]
 fn phase103_exit_modes_on_fa_data() {
@@ -480,7 +514,11 @@ fn phase103_exit_modes_on_fa_data() {
             // Seed 5 since rules 26 (FA adjacency + structure upkeep): seed 7's survival game now
             // falls on the last wave (wave army wins at tick 10 325; players won at 10 309 under
             // rules 25). Over seeds 1-7 hard-AI players survive 6 / 7 before and 5 / 7 after.
-            let mut w = build_world(cat.clone(), &map, s.clone(), 5, options, Some(&mode)).unwrap();
+            // Seed 4 since rules 27 (Phase 155 AI: working raids, afford-tech): seed 5's KOTH
+            // game now ends by commander kill at tick 8 199 with the hill at 271 / 300, before
+            // the hill can decide. Sweep (`koth_seed_sweep`, seeds 1-8): the hill decides on
+            // seeds 4 and 7 only; hard-AI players survive 6 / 8 (seeds 1-2 fall to the waves).
+            let mut w = build_world(cat.clone(), &map, s.clone(), 4, options, Some(&mode)).unwrap();
             if threads > 1 {
                 w.set_worker_pool(Some(Arc::new(WorkerPool::new(threads))));
             }

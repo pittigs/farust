@@ -8,7 +8,33 @@ of every phase are in `docs/PLAN.md`.
 
 ## 0.1.0 (unreleased)
 
-### rules v26 — current (protocol v30, replay header v9, settings schema 16)
+### rules v27 — current (protocol v30, replay header v9, settings schema 16)
+
+- **Phase 155: AI that plays like an opponent** (AI decisions only; the sim is untouched —
+  rules bumped because lockstep peers and savegame shadow-AI resume re-run the AI, and the
+  AI profile digest in the handshake changes with two new profile knobs; legacy entry rules
+  26 = 29b5edc). New `farust ai-report` behaviour tooling (scripted AI-vs-AI and
+  AI-vs-human-stand-in matches on ten maps with per-behaviour sanity verdicts; final run
+  8 pass / 3 warn / 0 fail, owner play check per level still awaiting owner). Measured
+  fixes for `normal` / `hard` (new knobs `react` + `tech_afford`; `easy`, `hard19`,
+  `hard52`, the Phase 82 stand-ins and the adaptive floor are unchanged): raids could
+  never launch for the tuned hard (single raider vs a two-unit minimum) and now do; the
+  Varga Pass (SCMP_023) opening trap — both hard armies stuck at one extractor and
+  3 mass/s for 15 minutes — is fixed by expansion stall discipline (assist the extractor
+  under construction, second extractor before generators, factories start nothing new
+  during an opening stall) and both sides now reach 13–14 extractors and T2 there; factory
+  tech no longer waits for maxed factories / a pending generator / an idle slot when the
+  income affords it, with the frontier factory teching first (T2 units by 15:00 on
+  SCMP_019: 0/1 → 18/8 per side); generic reactive composition via the new faction data
+  table `Ai.React` (counter-battery curve over observed enemy artillery for every faction,
+  shields answering seen artillery/air); guards and the army answer raids on outlying
+  extractors; stalled pushes re-target instead of parking at cliffs; the commander no
+  longer charges an intruder over twice its power in skirmish; scout routes refresh.
+  Honest cost: against the frozen `hard52` benchmark the new hard scores 56.0 % (was
+  71.0 %) on a 50-game held-out `ai-tune eval` sample — still ahead, and it beats the
+  good-player stand-in 5-1-4; re-tuning over the new knobs is follow-up work.
+
+### rules v26 (protocol v30, replay header v9, settings schema 16)
 
 - **Phase 150: sound in play** (audio/presentation only; no sim, replay or protocol
   change). `docs/AUDIO-ISSUES.md`: 76-row inventory of FA sound event classes with FA
