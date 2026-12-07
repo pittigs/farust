@@ -7229,12 +7229,45 @@ exits open.** Render / UI and tooling only: no `RULES_VERSION` change (26 when b
   change for the tuner / Phase 127 to judge, not a behaviour bug); ACU enhancements,
   transport use and TML/TMD play were not reviewed.
 
-### Phase 156 — Campaign & skirmish playthrough (planned)
+### Phase 156 — Campaign & skirmish playthrough (scripted half done 2026-12-07; owner session awaiting owner)
 - Hands-on pass over what is only suite-tested: the first-run flow, tutorial, three campaign
   operations per FA faction, skirmish setup options, game modes (103), challenges (104),
   save / load mid-mission, the analysis screen (105). Each with a scripted player path and
   an owner session through Phase 147's feedback tool.
 - Exit: every PLAYTEST row from these sessions closed or waived.
+
+**Status (2026-12-07, branch `t3/phase-156-playthrough`): scripted paths done, three defects
+fixed; owner session awaiting owner.** No `RULES_VERSION` change (29), `SAVE_VERSION` 1 → 2,
+`sim-run --ticks 10000 --hash` `35db8f2bd7a6faf2` unchanged. Details and the full table:
+`docs/phase156/README.md`.
+- `farust playthrough` (`src/menu/playthrough.rs`): every flow driven through the real menu
+  state machine into a real `PlaySession` and played to its end by a scripted player — the
+  first-run wizard to a skirmish, the tutorial, all six FA (UEF) operations in unlocking
+  order on easy / normal / hard with debrief and progress, a custom mission from the user
+  missions folder, all 15 challenges by their scripted solutions with the result screen,
+  a skirmish on each of the ten ladder maps with faction / AI level / unit cap / share /
+  seed varied, every game mode, a generated random map. Each match: save mid-match → load
+  like the in-game LOAD → hash, resumed AI roster and 2 minutes against the unloaded game
+  checked, then the loaded game is finished; stuck stretches (5 min without change),
+  soft-locks (mission at its limit, 10 min without mission progress), objective failures,
+  panics; skirmishes end on the Analysis screen of their own replay. Throw-away profile.
+- Fixed (found by the first run, 24 pass / 28 fail): (1) loading a mission save brought the
+  mission's scripted `ai none` armies to life as `normal` skirmish AIs (all campaign
+  operations, tutorial); (2) loading a skirmish save reset every AI to `normal` (lobby
+  level and mission `ai hard` lost) — saves v2 carry each AI's difficulty / personality,
+  `PlaySession::set_ais` records the real roster, v1 saves load (mission saves repaired
+  from their script); (3) menu skirmishes on scripted maps (SCMP_013 / 016 / 019 / 023)
+  skipped the map's `_script.lua` because the lobby always passes a (victory-only) mode,
+  so their replays, saves and the Analysis screen desynced at tick 300 — victory-only
+  modes no longer suppress the map script, matching the replay header.
+- Final run: 52 rows, 49 pass / 1 warn / 2 fail. Not flow defects: X1CA_005 Hard is lost by
+  the `hard` stand-in on the default seed (Fletcher's 45:00 timer; same hash in the headless
+  suite before the fixes, 3 / 5 seeds won), which leaves X1CA_006 Hard locked in the chain
+  (headless: won 51:03); the first-run skirmish vs `easy` on SCMP_001 reaches 60:00 without a
+  winner (warning).
+- Not done: the owner session with F9 reports (no PLAYTEST rows yet); campaign as Aeon /
+  Cybran (farust ships only the UEF campaign scripts); co-op hosting and network flows
+  (Phase 157).
 
 ### Phase 157 — Two real machines (headless half done 2026-12-07; cross-machine and Windows checks awaiting the owner)
 - Multiplayer has only run on one host. LAN and internet matches between two real

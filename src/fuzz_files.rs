@@ -65,6 +65,7 @@ fn sample_save(rng: &mut Rng) -> SaveGame {
         from_net: rng.below(2) == 0,
         speed: 1 + rng.below(8) as u32,
         ai_events: (0..rng.below(4)).map(|i| (i as u64 * 10, rng.below(armies) as u8, rng.below(2) == 0)).collect(),
+        ai_profiles: Vec::new(),
         label: gen_string(rng),
         replay,
     }
@@ -397,6 +398,7 @@ mod tests {
             from_net: false,
             speed: 1,
             ai_events: vec![(0, 1, true)],
+            ai_profiles: Vec::new(),
             label: "corrupt".into(),
         };
         let loaded = SaveGame::from_bytes(&save.to_bytes()).unwrap();

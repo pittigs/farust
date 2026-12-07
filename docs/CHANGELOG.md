@@ -10,6 +10,16 @@ of every phase are in `docs/PLAN.md`.
 
 ### rules v29 — current (protocol v31, replay header v9, settings schema 16)
 
+- **Phase 156: campaign & skirmish playthrough** (no rules change; save format v2, v1 saves
+  still load). New `farust playthrough`: every flow — first-run wizard, tutorial, the six
+  campaign operations on three difficulties, a custom mission, the 15 challenges, the ten
+  ladder maps with varied lobby options, every game mode, a random map — clicked through
+  the real menu and played to its end by a scripted player, with a mid-match save / load
+  checked against the unloaded game and the Analysis screen at the end. Fixes from it:
+  loading a campaign / tutorial save no longer turns the mission's scripted armies into
+  skirmish AIs; loading a skirmish save keeps the AI level (it reset to normal); menu
+  skirmishes on maps with their own script (SCMP_013 / 016 / 019 / 023) now run it, so their
+  replays, saves and Analysis no longer desync.
 - **Phase 155: AI that plays like an opponent** (AI decisions only; the sim is untouched —
   rules bumped because lockstep peers and savegame shadow-AI resume re-run the AI, and the
   AI profile digest in the handshake changes with two new profile knobs; legacy entry rules

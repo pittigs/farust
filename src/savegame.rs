@@ -4,9 +4,14 @@
 //!
 //! ```text
 //! .farust-save  = "FARSAV1\0" | u32 version | u8 human_army | u8 flags | u32 speed
-//!                 | u32 n_ai_events × (u64 tick, u8 army, u8 enabled) | str label
+//!                 | u32 n_ai_events × (u64 tick, u8 army, u8 enabled)
+//!                 | v2: u32 n_ai_profiles × (u8 army, str difficulty, str personality)
+//!                 | str label
 //!                 | u32 replay_len | FARPL1 replay (final_tick = save tick, final_hash = state hash)
 //! ```
+//!
+//! Phase 156: version 2 adds each AI's difficulty and personality (`ai_profiles`); version 1
+//! saves load with the mission's own AI roster for mission saves and `normal` otherwise.
 //!
 //! The embedded replay goes through the regular `replay.rs` codec, so every [`Command`]
 //! variant (including ones added later) round-trips. Loading rebuilds the tick-0 world from
@@ -28,10 +33,10 @@ use crate::replay::{
     CHECKPOINT_INTERVAL, REPLAY_MAGIC, Replay, ReplayRecorder, read_str, read_u8, read_u32, read_u64, write_str,
 };
 use crate::skirmish::{ArmyId, ArmySetup, Catalog, Command, MapContext, Skirmish};
-use crate::skirmish_ai::ScriptedAi;
+use crate::skirmish_ai::{Difficulty, Personality, ScriptedAi};
 
 pub const SAVE_MAGIC: &[u8; 8] = b"FARSAV1\0";
-pub const SAVE_VERSION: u32 = 1;
+pub const SAVE_VERSION: u32 = 2;
 pub const SAVE_EXT: &str = "farust-save";
 pub const REPLAY_EXT: &str = "farust-replay";
 pub const QUICKSAVE_FILE: &str = "quicksave.farust-save";
@@ -187,7 +192,28 @@ pub struct SaveGame {
     pub from_net: bool,
     pub speed: u32,
     pub ai_events: Vec<(u64, ArmyId, bool)>,
+    /// Phase 156: difficulty and personality of each AI army (save v2). Shadows and resumed
+    /// AIs are rebuilt with these; armies not listed play `normal` / `balanced`.
+    pub ai_profiles: Vec<AiProfile>,
     pub label: String,
+}
+
+/// Phase 156: one AI army's profile as saved.
+pub type AiProfile = (ArmyId, Difficulty, Personality);
+
+/// Phase 156: the profiles of `ais`, by army.
+pub fn ai_profiles(ais: &[ScriptedAi]) -> Vec<AiProfile> {
+    let mut v: Vec<AiProfile> = ais.iter().map(|a| (a.army, a.difficulty, a.personality())).collect();
+    v.sort_by_key(|p| p.0);
+    v
+}
+
+/// Phase 156: the AI for `army` with its saved profile (`normal` / `balanced` when unknown).
+fn profiled_ai(profiles: &[AiProfile], army: ArmyId) -> ScriptedAi {
+    match profiles.iter().find(|p| p.0 == army) {
+        Some(&(_, d, p)) => ScriptedAi::with_personality(army, d, p),
+        None => ScriptedAi::new(army),
+    }
 }
 
 impl SaveGame {
@@ -227,6 +253,12 @@ impl SaveGame {
             out.push(army);
             out.push(u8::from(on));
         }
+        out.extend_from_slice(&(self.ai_profiles.len() as u32).to_le_bytes());
+        for &(army, d, p) in &self.ai_profiles {
+            out.push(army);
+            write_str(&mut out, d.name());
+            write_str(&mut out, p.name());
+        }
         write_str(&mut out, &self.label);
         out.extend_from_slice(&(rep.len() as u32).to_le_bytes());
         out.extend_from_slice(&rep);
@@ -248,6 +280,7 @@ impl SaveGame {
                 from_net: false,
                 speed: 1,
                 ai_events,
+                ai_profiles: Vec::new(),
                 label,
             });
         }
@@ -256,7 +289,7 @@ impl SaveGame {
         }
         let mut pos = 8;
         let ver = read_u32(data, &mut pos)?;
-        if ver != SAVE_VERSION {
+        if !(1..=SAVE_VERSION).contains(&ver) {
             return Err(format!("unsupported save version {ver}"));
         }
         let human_army = read_u8(data, &mut pos)?;
@@ -272,6 +305,19 @@ impl SaveGame {
             let army = read_u8(data, &mut pos)?;
             let on = read_u8(data, &mut pos)? != 0;
             ai_events.push((tick, army, on));
+        }
+        let mut ai_profiles = Vec::new();
+        if ver >= 2 {
+            let n = read_u32(data, &mut pos)? as usize;
+            if n > 256 {
+                return Err(format!("save lists {n} AI profiles"));
+            }
+            for _ in 0..n {
+                let army = read_u8(data, &mut pos)?;
+                let d: Difficulty = read_str(data, &mut pos)?.parse()?;
+                let p = Personality::parse(&read_str(data, &mut pos)?)?;
+                ai_profiles.push((army, d, p));
+            }
         }
         let label = read_str(data, &mut pos)?;
         let len = read_u32(data, &mut pos)? as usize;
@@ -291,6 +337,7 @@ impl SaveGame {
             from_net: flags & FLAG_FROM_NET != 0,
             speed,
             ai_events,
+            ai_profiles,
             label,
         })
     }
@@ -309,9 +356,26 @@ impl SaveGame {
         Self::from_bytes(&bytes)
     }
 
+    /// Phase 156: a save without AI profiles (version 1, or a plain replay) of a mission: the
+    /// mission's scripted armies (`ai none`) never had an AI, and its AI armies play the
+    /// mission's difficulty and personality. Version 1 saves listed every non-human army as AI.
+    fn adopt_mission_roster(&mut self, src: &str) -> Result<(), String> {
+        let m = crate::mission::Mission::parse(src)?;
+        self.ai_profiles = ai_profiles(&crate::mission::ai_armies(&m, None)?);
+        let scripted: Vec<ArmyId> =
+            m.armies.iter().filter(|d| d.control == crate::mission::Control::None).map(|d| d.index as ArmyId).collect();
+        self.ai_events.retain(|e| !scripted.contains(&e.1));
+        Ok(())
+    }
+
     /// Builds the (still loading) session: tick-0 `origin` world + a [`LoadJob`] that
     /// re-simulates to the save tick. Pump it with [`PlaySession::pump_load`].
-    pub fn into_session(self, origin: Skirmish) -> Result<PlaySession, String> {
+    pub fn into_session(mut self, origin: Skirmish) -> Result<PlaySession, String> {
+        if self.ai_profiles.is_empty()
+            && let Some(src) = self.replay.header.mission.clone()
+        {
+            self.adopt_mission_roster(&src)?;
+        }
         if origin.tick() != 0 {
             return Err("load origin must be a tick-0 world".to_string());
         }
@@ -410,6 +474,8 @@ pub struct LoadJob {
     pub spectate: bool,
     pub from_net: bool,
     pub started: Instant,
+    /// Phase 156: the saved AI profiles (shadows and resumed AIs use them).
+    ai_profiles: Vec<AiProfile>,
 }
 
 /// Outcome of a finished load.
@@ -444,6 +510,7 @@ impl LoadJob {
             spectate: save.spectate,
             from_net: save.from_net,
             started: Instant::now(),
+            ai_profiles: save.ai_profiles.clone(),
         }
     }
 
@@ -455,7 +522,7 @@ impl LoadJob {
             self.ai_cursor += 1;
             if on {
                 if !self.shadows.iter().any(|a| a.army == army) {
-                    self.shadows.push(ScriptedAi::new(army));
+                    self.shadows.push(profiled_ai(&self.ai_profiles, army));
                     self.shadows.sort_by_key(|a| a.army);
                 }
             } else {
@@ -501,7 +568,7 @@ impl LoadJob {
             // Other humans of a networked match continue as fresh AI opponents.
             for a in world.armies() {
                 if a.id != self.human_army && !a.defeated && !ais.iter().any(|x| x.army == a.id) {
-                    ais.push(ScriptedAi::new(a.id));
+                    ais.push(profiled_ai(&self.ai_profiles, a.id));
                 }
             }
         }
@@ -592,6 +659,7 @@ impl PlaySession {
             from_net: rec.from_net,
             speed: self.speed,
             ai_events: rec.ai_events.clone(),
+            ai_profiles: ai_profiles(&self.ais),
             label: format!("{} {}", map_name.to_uppercase(), fmt_clock(self.world.tick())),
         })
     }
@@ -803,6 +871,91 @@ mod tests {
         assert!(!s.spectate);
         assert_eq!(s.ais.iter().map(|a| a.army).collect::<Vec<_>>(), vec![1]);
         assert_eq!(s.ais[0], orig.ais[1]);
+    }
+
+    /// Phase 156: the save carries each AI's difficulty and personality; the loaded match
+    /// resumes the same AIs (the lobby's `hard`, not `normal`) and plays on identically.
+    #[test]
+    fn save_load_keeps_ai_difficulty_and_personality() {
+        use crate::skirmish_ai::{Difficulty, Personality};
+        let mut orig = PlaySession::new(test_world(4243), 0, false, 1);
+        orig.set_ais(vec![ScriptedAi::with_personality(1, Difficulty::Hard, Personality::Rush)]);
+        run(&mut orig, 500);
+        let save = orig.build_save("TEST", "Test").unwrap();
+        assert_eq!(save.ai_profiles, vec![(1, Difficulty::Hard, Personality::Rush)]);
+        let decoded = SaveGame::from_bytes(&save.to_bytes()).unwrap();
+        assert_eq!(decoded.ai_profiles, save.ai_profiles);
+        let mut loaded = decoded.into_session(test_world(4243)).unwrap();
+        assert!(loaded.finish_load_blocking().unwrap().verified());
+        assert_eq!(loaded.ais, orig.ais, "same AI, same state");
+        run(&mut orig, 900);
+        run(&mut loaded, 900);
+        assert_eq!(loaded.world.state_hash(), orig.world.state_hash());
+    }
+
+    /// Phase 156: version 1 saves (no AI profiles) still load, AIs as `normal`.
+    #[test]
+    fn version_1_saves_still_load() {
+        let mut orig = PlaySession::new(test_world(4244), 0, false, 1);
+        run(&mut orig, 200);
+        let save = orig.build_save("TEST", "Test").unwrap();
+        let rep = save.replay.to_bytes();
+        let mut v1 = Vec::new();
+        v1.extend_from_slice(SAVE_MAGIC);
+        v1.extend_from_slice(&1u32.to_le_bytes());
+        v1.push(save.human_army);
+        v1.push(0);
+        v1.extend_from_slice(&1u32.to_le_bytes());
+        v1.extend_from_slice(&(save.ai_events.len() as u32).to_le_bytes());
+        for &(tick, army, on) in &save.ai_events {
+            v1.extend_from_slice(&tick.to_le_bytes());
+            v1.push(army);
+            v1.push(u8::from(on));
+        }
+        write_str(&mut v1, &save.label);
+        v1.extend_from_slice(&(rep.len() as u32).to_le_bytes());
+        v1.extend_from_slice(&rep);
+        let old = SaveGame::from_bytes(&v1).unwrap();
+        assert!(old.ai_profiles.is_empty());
+        assert_eq!(old.ai_events, save.ai_events);
+        let mut s = old.into_session(test_world(4244)).unwrap();
+        assert!(s.finish_load_blocking().unwrap().verified());
+        assert_eq!(s.ais, orig.ais);
+    }
+
+    /// Phase 156 (found by `farust playthrough`): a mission's scripted `ai none` army stays
+    /// scripted after loading — before, every non-human army came back as a `normal` AI — and
+    /// the mission's AI army keeps its difficulty. Version 1 mission saves are repaired.
+    #[test]
+    fn mission_saves_keep_scripted_armies_scripted() {
+        use crate::skirmish_ai::Difficulty;
+        let src = "mission \"Roster\"\nmap TEST_MAP\nvictory sandbox\n\
+                   army 0 faction red team 0 human at 40,40\n\
+                   army 1 faction blue team 1 ai none at 210,210 no_acu\n\
+                   army 2 faction blue team 1 ai hard at 210,40\n\
+                   start 1 BT x2 at 220,220\n";
+        let map = crate::mission::test_map_context("TEST_MAP");
+        let m = crate::mission::Mission::parse(src).unwrap();
+        let world = || crate::mission::build_world(&m, crate::skirmish::tests::test_catalog(), &map, 5).unwrap();
+        let mut orig = PlaySession::new(world(), 0, false, 1);
+        orig.set_ais(crate::mission::ai_armies(&m, None).unwrap());
+        run(&mut orig, 300);
+        let save = orig.build_save("TEST_MAP", "Test").unwrap();
+        assert_eq!(save.ai_profiles.iter().map(|p| (p.0, p.1)).collect::<Vec<_>>(), vec![(2, Difficulty::Hard)]);
+        let mut loaded = SaveGame::from_bytes(&save.to_bytes()).unwrap().into_session(world()).unwrap();
+        assert!(loaded.finish_load_blocking().unwrap().verified());
+        assert_eq!(loaded.ais, orig.ais);
+        run(&mut orig, 700);
+        run(&mut loaded, 700);
+        assert_eq!(loaded.world.state_hash(), orig.world.state_hash());
+
+        // A version 1 save of the same match listed armies 1 and 2 as `normal` AIs.
+        let mut old = save.clone();
+        old.ai_profiles.clear();
+        old.ai_events = vec![(0, 1, true), (0, 2, true)];
+        let mut repaired = old.into_session(world()).unwrap();
+        assert!(repaired.finish_load_blocking().unwrap().verified());
+        assert_eq!(super::ai_profiles(&repaired.ais), save.ai_profiles);
     }
 
     #[test]

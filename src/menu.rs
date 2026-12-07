@@ -10,8 +10,11 @@ mod mod_browser_screen;
 mod options_screen;
 mod patch_notes_screen;
 mod playtest_screen;
+mod playthrough;
 mod profile_screen;
 mod steam_screen;
+
+pub use playthrough::cmd_playthrough;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -4573,19 +4576,14 @@ fn build_skirmish_from_menu(
 ) -> Result<(PlaySession, MapContext, UnitMeshCache), String> {
     // Phase 103: the mode may ally the players and add its wave army before the world exists.
     let (mut session, map, meshes) = lobby::build_match(game_dir, launch, game_options, Some(mode))?;
-    session.ais = session
+    let ais = session
         .world
         .armies()
         .iter()
         .filter(|a| session.spectate || a.id != session.human_army)
         .map(|a| ScriptedAi::with_difficulty(a.id, ai_diff))
         .collect();
-    if let Some(ref mut rec) = session.recorder {
-        rec.ai_events.clear();
-        for ai in &session.ais {
-            rec.ai_event(0, ai.army, true);
-        }
-    }
+    session.set_ais(ais);
     Ok((session, map, meshes))
 }
 
@@ -4601,7 +4599,9 @@ fn build_mission_from_source(
     let world = crate::mission::build_world(&m, catalog, &map, crate::sim::DEFAULT_SEED)?;
     let human = m.human_army().unwrap_or(0) as crate::skirmish::ArmyId;
     let mut session = PlaySession::new(world, human, false, 1);
-    session.ais = crate::mission::ai_armies(&m, None)?;
+    // Phase 156: only the mission's AI armies (not its scripted `ai none` ones) are AIs, also
+    // for saves of this match.
+    session.set_ais(crate::mission::ai_armies(&m, None)?);
     Ok((session, map, meshes))
 }
 

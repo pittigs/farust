@@ -234,6 +234,7 @@ fn save_roundtrip(catalog: &Catalog, map: &MapContext, replay: &Replay, dir: &Pa
         from_net: false,
         speed: 1,
         ai_events: (0..8).map(|a| (0, a, true)).collect(),
+        ai_profiles: Vec::new(),
         label: format!("SOAK {}", replay.header.map_id),
     };
     let spath = dir.join("soak.farust-save");
