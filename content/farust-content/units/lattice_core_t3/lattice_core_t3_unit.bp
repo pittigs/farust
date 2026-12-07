@@ -37,6 +37,7 @@ UnitBlueprint {
         SkirtOffsetZ = 0,
     },
     Help = 'T3 energy generator (3000 E/s). Powers tier 3 Lattice Wells and Phase Gate logistics.',
+    Adjacency = 'LatticeCore3',
     Footprint = {
         SizeX = 4,
         SizeZ = 4,

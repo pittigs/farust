@@ -491,6 +491,11 @@ pub fn victim_of(b: Bucket, tier: u8) -> &'static str {
 
 /// A bench world: flat, open land and water everywhere, no commanders, sandbox rules.
 fn bench_world(cat: &Catalog) -> Result<Skirmish, String> {
+    bench_world_for(cat, 0, 1.min(cat.factions.len() - 1))
+}
+
+/// Phase 127: [`bench_world`] with army A of faction `fa` and army B of faction `fb`.
+pub fn bench_world_for(cat: &Catalog, fa: usize, fb: usize) -> Result<Skirmish, String> {
     let cell = 4 * SCALE;
     let n = (MAP * SCALE / cell) as u32;
     let mut w = Skirmish::new(
@@ -499,13 +504,8 @@ fn bench_world(cat: &Catalog) -> Result<Skirmish, String> {
         (MAP * SCALE, MAP * SCALE),
         Vec::new(),
         &[
-            ArmySetup { name: "A".into(), faction: 0, start: (20 * SCALE, 20 * SCALE), team: 0 },
-            ArmySetup {
-                name: "B".into(),
-                faction: 1.min(cat.factions.len() - 1),
-                start: (490 * SCALE, 490 * SCALE),
-                team: 1,
-            },
+            ArmySetup { name: "A".into(), faction: fa, start: (20 * SCALE, 20 * SCALE), team: 0 },
+            ArmySetup { name: "B".into(), faction: fb, start: (490 * SCALE, 490 * SCALE), team: 1 },
         ],
         97,
     )?
@@ -1648,9 +1648,18 @@ pub fn render_json(rep: &Report) -> String {
 pub fn cmd_balance_parity(args: &[String]) -> Result<(), String> {
     let flag = |f: &str| args.iter().position(|a| a == f).and_then(|i| args.get(i + 1)).cloned();
     let game_dir = (2..args.len())
-        .find(|&i| !args[i].starts_with("--") && !matches!(args[i - 1].as_str(), "--json" | "--units" | "--threads"))
+        .find(|&i| {
+            !args[i].starts_with("--")
+                && !matches!(
+                    args[i - 1].as_str(),
+                    "--json" | "--units" | "--threads" | "--cross-faction" | "--vs" | "--tiers" | "--mod"
+                )
+        })
         .map(|i| std::path::PathBuf::from(&args[i]))
         .unwrap_or_else(crate::scd::default_game_dir);
+    if args.iter().any(|a| a == "--cross-faction" || a == "--arty-dps") {
+        return crate::faction_ttk::cmd(args, &game_dir);
+    }
     let opts = Options {
         filter: flag("--units")
             .map(|f| f.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect())

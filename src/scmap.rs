@@ -159,6 +159,68 @@ pub struct ScMapDecal {
     pub near_cutoff_lod: f32,
 }
 
+/// Phase 153: one FA shoreline wave generator (the `.scmap` water section's `WaveGenerators`):
+/// sprites of `texture` spawned at `position` every `period` seconds (uniform between the two
+/// bounds), drifting by `velocity` per second while their scale and alpha follow `lifetime`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScMapWaveGenerator {
+    pub texture: String,
+    pub ramp: String,
+    pub position: [f32; 3],
+    pub rotation: f32,
+    pub velocity: [f32; 3],
+    pub lifetime: [f32; 2],
+    pub period: [f32; 2],
+    pub scale: [f32; 2],
+    pub frame_count: f32,
+    pub frame_rate: [f32; 2],
+    pub strip_count: f32,
+}
+
+/// Phase 153: one cirrus cloud layer of the sky dome.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScMapCirrusLayer {
+    pub frequency: [f32; 2],
+    pub speed: f32,
+    pub direction: [f32; 2],
+}
+
+/// Phase 153: FA's per-map sky dome (`SkyBox` section of a v60 `.scmap`): a dome around the
+/// map whose colour runs from `horizon_color` at `horizon_height` to `zenith_color` at
+/// `zenith_height`, with an albedo texture, planets and cirrus layers on top.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScMapSkyBox {
+    pub position: [f32; 3],
+    pub horizon_height: f32,
+    pub scale: f32,
+    pub sub_height: f32,
+    pub subdiv_axis: i32,
+    pub subdiv_height: i32,
+    pub zenith_height: f32,
+    pub horizon_color: [f32; 3],
+    pub zenith_color: [f32; 3],
+    pub decal_glow_multiplier: f32,
+    pub albedo: String,
+    pub glow: String,
+    pub planet_count: usize,
+    pub mid_rgb: [u8; 3],
+    pub cirrus_multiplier: f32,
+    pub cirrus_color: [f32; 3],
+    pub cirrus_texture: String,
+    pub cirrus_layers: Vec<ScMapCirrusLayer>,
+}
+
+impl ScMapSkyBox {
+    /// Whether the dome's colours are usable (finite, not all black): stock maps always are,
+    /// some hand-made maps leave the section zeroed.
+    pub fn colours_valid(&self) -> bool {
+        let ok = |c: &[f32; 3]| c.iter().all(|v| v.is_finite() && (0.0..=8.0).contains(v));
+        ok(&self.horizon_color)
+            && ok(&self.zenith_color)
+            && (self.horizon_color.iter().sum::<f32>() + self.zenith_color.iter().sum::<f32>()) > 0.01
+    }
+}
+
 /// Terrain strata descriptors, water params, embedded blend maps, decals, and props parsed from `.scmap`.
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
@@ -178,6 +240,10 @@ pub struct TerrainTextures {
     /// Set when `props` has been modified so [`ScMap::write`] re-serializes the
     /// prop slice instead of emitting `tail_bytes` verbatim.
     pub props_dirty: bool,
+    /// Phase 153: the map's sky dome (`None` when the section could not be read).
+    pub skybox: Option<ScMapSkyBox>,
+    /// Phase 153: the map's shoreline wave generators.
+    pub wave_generators: Vec<ScMapWaveGenerator>,
 }
 
 /// Parsed Supreme Commander `.scmap` map data (header, heightmap, environment paths, lighting, and water).
@@ -342,10 +408,27 @@ fn parse_terrain_textures(tail: &[u8], hm_w: u32, hm_h: u32) -> Option<TerrainTe
     if wave_gen_count > r.remaining() / 70 {
         return None;
     }
+    let mut wave_generators = Vec::with_capacity(wave_gen_count);
     for _ in 0..wave_gen_count {
-        let _ = r.read_cstr().ok()?;
-        let _ = r.read_cstr().ok()?;
-        r.skip(68).ok()?;
+        let texture = r.read_cstr().ok()?;
+        let ramp = r.read_cstr().ok()?;
+        let mut v = [0.0_f32; 17];
+        for slot in &mut v {
+            *slot = r.read_f32().ok()?;
+        }
+        wave_generators.push(ScMapWaveGenerator {
+            texture,
+            ramp,
+            position: [v[0], v[1], v[2]],
+            rotation: v[3],
+            velocity: [v[4], v[5], v[6]],
+            lifetime: [v[7], v[8]],
+            period: [v[9], v[10]],
+            scale: [v[11], v[12]],
+            frame_count: v[13],
+            frame_rate: [v[14], v[15]],
+            strip_count: v[16],
+        });
     }
     // Contour colors & padding
     r.skip(28).ok()?;
@@ -441,9 +524,9 @@ fn parse_terrain_textures(tail: &[u8], hm_w: u32, hm_h: u32) -> Option<TerrainTe
         Vec::new()
     };
 
-    let (props, props_tail_range) = match parse_props_tail(&mut r, hm_w, hm_h) {
-        Some((p, range)) => (p, Some(range)),
-        None => (Vec::new(), None),
+    let (props, props_tail_range, skybox) = match parse_props_tail(&mut r, hm_w, hm_h) {
+        Some((p, range, sky)) => (p, Some(range), sky),
+        None => (Vec::new(), None, None),
     };
 
     let defaults = ScMapWaterParams::default();
@@ -473,10 +556,73 @@ fn parse_terrain_textures(tail: &[u8], hm_w: u32, hm_h: u32) -> Option<TerrainTe
         props,
         props_tail_range,
         props_dirty: false,
+        skybox,
+        wave_generators,
     })
 }
 
-fn parse_props_tail(r: &mut Reader<'_>, hm_w: u32, hm_h: u32) -> Option<(Vec<ScMapProp>, (usize, usize))> {
+/// Reads `N` little-endian `f32`s.
+fn read_f32s<const N: usize>(r: &mut Reader<'_>) -> Option<[f32; N]> {
+    let mut out = [0.0_f32; N];
+    for v in &mut out {
+        *v = r.read_f32().ok()?;
+    }
+    Some(out)
+}
+
+/// Phase 153: the v60 `SkyBox` section (64 fixed bytes, albedo / glow paths, planets, the
+/// cirrus block, cirrus layers and a trailing float).
+fn parse_skybox(r: &mut Reader<'_>) -> Option<ScMapSkyBox> {
+    let head: [f32; 5] = read_f32s(r)?; // position, horizon height, scale
+    let sub_height = r.read_f32().ok()?;
+    let subdiv_axis = r.read_i32().ok()?;
+    let subdiv_height = r.read_i32().ok()?;
+    let zh: [f32; 8] = read_f32s(r)?; // zenith height, horizon colour, zenith colour, glow mult
+    let albedo = r.read_cstr().ok()?;
+    let glow = r.read_cstr().ok()?;
+    let planet_count = usize::try_from(r.read_u32().ok()?).ok()?;
+    if planet_count > r.remaining() / 40 {
+        return None;
+    }
+    r.skip(planet_count * 40).ok()?;
+    let mid: [u8; 3] = r.read_array().ok()?;
+    let cirrus: [f32; 4] = read_f32s(r)?; // multiplier, colour
+    let cirrus_texture = r.read_cstr().ok()?;
+    let cirrus_count = usize::try_from(r.read_u32().ok()?).ok()?;
+    if cirrus_count > r.remaining() / 20 {
+        return None;
+    }
+    let mut cirrus_layers = Vec::with_capacity(cirrus_count);
+    for _ in 0..cirrus_count {
+        let c: [f32; 5] = read_f32s(r)?;
+        cirrus_layers.push(ScMapCirrusLayer { frequency: [c[0], c[1]], speed: c[2], direction: [c[3], c[4]] });
+    }
+    r.skip(4).ok()?;
+    Some(ScMapSkyBox {
+        position: [head[0], head[1], head[2]],
+        horizon_height: head[3],
+        scale: head[4],
+        sub_height,
+        subdiv_axis,
+        subdiv_height,
+        zenith_height: zh[0],
+        horizon_color: [zh[1], zh[2], zh[3]],
+        zenith_color: [zh[4], zh[5], zh[6]],
+        decal_glow_multiplier: zh[7],
+        albedo,
+        glow,
+        planet_count,
+        mid_rgb: mid,
+        cirrus_multiplier: cirrus[0],
+        cirrus_color: [cirrus[1], cirrus[2], cirrus[3]],
+        cirrus_texture,
+        cirrus_layers,
+    })
+}
+
+type PropsTail = (Vec<ScMapProp>, (usize, usize), Option<ScMapSkyBox>);
+
+fn parse_props_tail(r: &mut Reader<'_>, hm_w: u32, hm_h: u32) -> Option<PropsTail> {
     // Unknown v60 u32 (usually 1) + watermap DDS length/payload
     r.skip(4).ok()?;
     let wmap_len = usize::try_from(r.read_u32().ok()?).ok()?;
@@ -488,18 +634,7 @@ fn parse_props_tail(r: &mut Reader<'_>, hm_w: u32, hm_h: u32) -> Option<(Vec<ScM
     r.skip(terrain_masks_len).ok()?;
 
     // SkyBox + Planets + Cirrus layers (v2.60)
-    r.skip(64).ok()?;
-    let _sky_albedo = r.read_cstr().ok()?;
-    let _sky_glow = r.read_cstr().ok()?;
-    let planet_count = usize::try_from(r.read_u32().ok()?).ok()?;
-    let planets_bytes = planet_count.checked_mul(40)?;
-    r.skip(planets_bytes).ok()?;
-    r.skip(19).ok()?;
-    let _cirrus_tex = r.read_cstr().ok()?;
-    let cirrus_count = usize::try_from(r.read_u32().ok()?).ok()?;
-    let cirrus_bytes = cirrus_count.checked_mul(20)?;
-    r.skip(cirrus_bytes).ok()?;
-    r.skip(4).ok()?;
+    let skybox = parse_skybox(r)?;
 
     let props_start = r.pos;
     let prop_count = usize::try_from(r.read_u32().ok()?).ok()?;
@@ -523,7 +658,7 @@ fn parse_props_tail(r: &mut Reader<'_>, hm_w: u32, hm_h: u32) -> Option<(Vec<ScM
         });
     }
     let props_end = r.pos;
-    Some((props, (props_start, props_end)))
+    Some((props, (props_start, props_end), Some(skybox)))
 }
 
 impl ScMap {
@@ -1404,5 +1539,49 @@ mod tests {
         assert!((map.lighting.lighting_multiplier - 0.0).abs() < 1e-6);
         assert!((map.lighting.sun_direction[0] - 0.25).abs() < 1e-6);
         assert!((map.lighting.fog_end - 5.5).abs() < 1e-6);
+    }
+}
+
+#[cfg(test)]
+mod phase153_tests {
+    use super::*;
+
+    /// Phase 153: the SkyBox and wave-generator sections of every stock map parse to sane
+    /// values (skipped without an install).
+    #[test]
+    fn stock_maps_have_sane_skybox_and_wave_generators() {
+        let maps = crate::scd::maps_dir(&crate::scd::default_game_dir());
+        let Ok(rd) = std::fs::read_dir(&maps) else {
+            eprintln!("skip: no FA maps at {}", maps.display());
+            return;
+        };
+        let mut dirs: Vec<_> = rd.flatten().map(|e| e.path()).collect();
+        dirs.sort();
+        let mut seen = 0;
+        for d in dirs {
+            let name = d.file_name().unwrap().to_string_lossy().to_string();
+            let f = d.join(format!("{name}.scmap"));
+            let Ok(map) = ScMap::parse_file(&f) else { continue };
+            let Some(tt) = map.terrain_textures.as_ref() else { continue };
+            let sky = tt.skybox.as_ref().unwrap_or_else(|| panic!("{name}: skybox"));
+            assert!(sky.colours_valid(), "{name}: sky colours {:?} / {:?}", sky.horizon_color, sky.zenith_color);
+            assert!(sky.scale.is_finite() && sky.scale > 0.0, "{name}: sky scale {}", sky.scale);
+            for w in &tt.wave_generators {
+                assert!(w.texture.to_ascii_lowercase().ends_with(".dds"), "{name}: wave texture {:?}", w.texture);
+                assert!(w.lifetime.iter().all(|v| v.is_finite() && *v >= 0.0 && *v < 1000.0), "{name}: {w:?}");
+                assert!(w.period.iter().all(|v| v.is_finite() && *v >= 0.0 && *v < 1000.0), "{name}: {w:?}");
+                assert!(w.position.iter().all(|v| v.is_finite()), "{name}: {w:?}");
+            }
+            // SCMP_009 (Seton's Clutch): values read from the install, pinned.
+            if name == "SCMP_009" {
+                assert_eq!(sky.horizon_height, -42.5);
+                assert_eq!(sky.zenith_color, [0.21999997, 0.40999997, 0.71999997]);
+                assert_eq!(sky.cirrus_texture, "/textures/environment/cirrus000.dds");
+                assert_eq!(sky.cirrus_layers.len(), 4);
+                assert_eq!(tt.wave_generators.len(), 6939);
+            }
+            seen += 1;
+        }
+        assert!(seen >= 40, "only {seen} stock maps parsed");
     }
 }

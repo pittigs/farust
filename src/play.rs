@@ -671,6 +671,8 @@ pub struct PlaySession {
     pub decals: std::cell::RefCell<crate::decals::DecalTracker>,
     /// Phase 76: render-only naval wake trails (sampled per sim tick from unit motion).
     pub wakes: std::cell::RefCell<crate::water::WakeTracker>,
+    /// Phase 153: render-only felled / burning trees (observed while preparing frames).
+    pub trees: std::cell::RefCell<crate::tree_fx::TreeFx>,
     /// Render-only inter-tick interpolation state (previous/current tick snapshots & sub-tick alpha).
     pub interp: std::cell::RefCell<crate::interp::RenderInterp>,
     /// Phase 62: client-side pending orders, animated markers, persistent build ghosts & acks.
@@ -759,6 +761,7 @@ impl PlaySession {
             auto_record: !crate::savegame::recording_disabled(),
             decals: Default::default(),
             wakes: Default::default(),
+            trees: Default::default(),
             interp: Default::default(),
             pending: Default::default(),
             latency_probe: Default::default(),
@@ -809,6 +812,7 @@ impl PlaySession {
             auto_record: false,
             decals: Default::default(),
             wakes: Default::default(),
+            trees: Default::default(),
             interp: Default::default(),
             pending: Default::default(),
             latency_probe: Default::default(),
@@ -2545,6 +2549,7 @@ pub(crate) fn build_terrain_loaded_scene(
     let terrain_splat = game_dir.and_then(|d| scene::load_terrain_splat_data(d, &map.scmap));
     let water = game_dir.and_then(|d| scene::load_water_gpu_data(d, &map.scmap));
     let sky_cube = game_dir.and_then(|d| scene::load_sky_cubemap(d, &map.scmap));
+    let sky_dome = crate::atmosphere::load_sky_dome(game_dir, &map.scmap);
     let prop_batches = game_dir.map(|d| scene::load_map_props(d, &map.scmap)).unwrap_or_default();
     let decal_batches = game_dir.map(|d| scene::load_map_decals(d, &map.scmap)).unwrap_or_default();
 
@@ -2577,6 +2582,7 @@ pub(crate) fn build_terrain_loaded_scene(
         terrain_splat,
         water,
         sky_cube,
+        sky_dome,
         prop_batches,
         decal_batches,
     };
@@ -2646,6 +2652,77 @@ pub(crate) fn upload_frame_resources(
             resources.dyn_decal_rev = t.revision;
         }
     }
+    {
+        // Phase 153: trees knocked over / set on fire by what the world shows (render only).
+        let _p = crate::profiler::scope("render.trees");
+        let sites = resources.tree_sites();
+        if !sites.is_empty() {
+            let mut t = session.trees.borrow_mut();
+            t.observe(&session.world, &sites);
+            let now = session.world.tick() as f32 + session.interp.borrow().alpha();
+            let anim = t.animating(now);
+            if t.revision != resources.trees_rev || anim || t.was_animating {
+                resources.set_felled_trees(device, &t.poses(now));
+                resources.trees_rev = t.revision;
+            }
+            t.was_animating = anim;
+            let fires = t.take_fires();
+            if !fires.is_empty() {
+                meshes.living.spawn_tree_fires(&fires);
+            }
+        }
+    }
+    // Phase 153: with shadows off, soft contact blobs ground land units and nearby trees.
+    {
+        let _p = crate::profiler::scope("render.contact_shadows");
+        let (fade, _) = crate::mesh_lod::icon_fade(crate::mesh_lod::lod_distance(camera));
+        if resources.shadow_quality().enabled() || fade <= 0.0 {
+            resources.set_contact_shadows(device, &[], &[]);
+        } else {
+            let world = &session.world;
+            let viewer = session.fog_viewer();
+            let s = SCALE as f32;
+            let units: Vec<crate::contact_shadows::Blob> = world
+                .units()
+                .filter(|u| {
+                    u.alive
+                        && u.carried_by.is_none()
+                        && !u.role.is_structure()
+                        && matches!(
+                            u.domain,
+                            crate::flowfield::NavDomain::Land | crate::flowfield::NavDomain::Amphibious
+                        )
+                        && viewer
+                            .is_none_or(|a| world.intel_visibility(a, u) == crate::skirmish::IntelVisibility::Visible)
+                })
+                .map(|u| {
+                    let (x, z) = session.unit_visual_xz(u);
+                    // The drawn footprint (blueprint SizeX / SizeZ at the 1.15 mobile render
+                    // scale), a little wider so the soft rim shows around the hull.
+                    let r = u.radius as f32 / s;
+                    let (sx, sy, sz) = world.catalog().get(&u.type_id).map_or((r, r, r), |t| {
+                        (t.size[0] as f32 / s * 0.5, t.size[1] as f32 / s, t.size[2] as f32 / s * 0.5)
+                    });
+                    // Twice the drawn half footprint (1.15 mobile render scale), so the soft
+                    // rim shows around the hull, leaning the way the map's sun casts.
+                    let k = 1.15 * 2.0;
+                    let (rx, rz) = ((sx.max(r * 0.8) * k).clamp(0.6, 16.0), (sz.max(r * 0.8) * k).clamp(0.6, 16.0));
+                    let o = crate::contact_shadows::sun_offset(map.scmap.lighting.sun_direction, sy * 1.15);
+                    let yaw = u.heading_mrad as f32 / 1000.0;
+                    let alpha = crate::contact_shadows::UNIT_ALPHA * fade;
+                    crate::contact_shadows::Blob { x: x + o[0], z: z + o[1], rx, rz, yaw, alpha }
+                })
+                .collect();
+            let blobs = crate::contact_shadows::with_trees(
+                units,
+                &resources.tree_sites(),
+                [camera.target[0], camera.target[2]],
+                map.scmap.lighting.sun_direction,
+            );
+            let (v, i) = crate::contact_shadows::geometry(&blobs, &map.scmap);
+            resources.set_contact_shadows(device, &v, &i);
+        }
+    }
     // Phase 77: every view applies the mesh → icon fade of this camera distance.
     let (mesh_fade, _) = crate::mesh_lod::icon_fade(crate::mesh_lod::lod_distance(camera));
     resources.set_unit_mesh_fade(mesh_fade);
@@ -2668,6 +2745,8 @@ pub(crate) fn upload_frame_resources(
             resources.wake_rev = w.revision;
             w.last_alpha_bits = alpha_bits;
         }
+        drop(w);
+        resources.update_shore_waves(device, camera);
     }
     {
         let _p = crate::profiler::scope("render.upload_units");

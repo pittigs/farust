@@ -74,12 +74,52 @@ FactionBlueprint {
             NodeAdjEnergyPct = 15,
         },
     },
+    -- Phase 127: structure adjacency (FA `AdjacencyBuffs.lua` rules, values per touching giver;
+    -- `ControlField.NodeAdjEnergyPct` above stays the Cores' node bonus). Field nodes link what
+    -- they touch into the network: Siphons draw more, Matrices print cheaper.
+    Adjacency = {
+        LatticeNodeLink = {
+            { Receivers = 'STRUCTURE MASSEXTRACTION', Check = 'MassProduction', Affects = { MassProduction = 0.10 } },
+            { Receivers = 'STRUCTURE FACTORY', Check = 'EnergyBuild', Affects = { EnergyActive = -0.05 } },
+        },
+        LatticeMassVault = {
+            { Receivers = 'STRUCTURE MASSEXTRACTION', Check = 'MassProduction', Affects = { MassProduction = 0.125 } },
+        },
+        LatticeCapacitor = {
+            { Receivers = 'STRUCTURE ENERGYPRODUCTION', Check = 'EnergyProduction', Affects = { EnergyProduction = 0.125 } },
+        },
+        LatticeCore1 = {
+            { Receivers = 'STRUCTURE FACTORY', Check = 'EnergyBuild', Affects = { EnergyActive = -0.03 } },
+            { Receivers = 'STRUCTURE', Check = 'EnergyMaintenance', Affects = { EnergyMaintenance = -0.0625 } },
+        },
+        LatticeCore2 = {
+            { Receivers = 'STRUCTURE FACTORY', Check = 'EnergyBuild', Affects = { EnergyActive = -0.10 } },
+            { Receivers = 'STRUCTURE', Check = 'EnergyMaintenance', Affects = { EnergyMaintenance = -0.125 } },
+        },
+        LatticeCore3 = {
+            { Receivers = 'STRUCTURE FACTORY', Check = 'EnergyBuild', Affects = { EnergyActive = -0.15 } },
+            { Receivers = 'STRUCTURE', Check = 'EnergyMaintenance', Affects = { EnergyMaintenance = -0.1875 } },
+        },
+        LatticeSiphon1 = { { Receivers = 'STRUCTURE FACTORY', Check = 'MassBuild', Affects = { MassActive = -0.02 } } },
+        LatticeSiphon2 = { { Receivers = 'STRUCTURE FACTORY', Check = 'MassBuild', Affects = { MassActive = -0.04 } } },
+        LatticeSiphon3 = { { Receivers = 'STRUCTURE FACTORY', Check = 'MassBuild', Affects = { MassActive = -0.06 } } },
+    },
     Theme = { Primary = '#D8E0EA', Border = '#9C7AFF', Accent = '#C2AEFF', PanelBg = { 0.06, 0.06, 0.10, 0.88 } },
     Voice = 'aeon',
     Effects = 'aeon',
     Ai = {
-        OpeningAcu = { 'LandFactory', 'RootNode', 'Pgen', 'Mex', 'Mex', 'Pgen', 'Pgen', 'Mex', 'Mex', 'Pgen', 'LandFactory', 'Pgen' },
+        OpeningAcu = { 'LandFactory', 'Mex', 'Mex', 'RootNode', 'Pgen', 'Pgen', 'Pgen', 'Mex', 'Mex', 'Pgen', 'LandFactory', 'Pgen' },
         OpeningFactory = { 'Engineer', 'Engineer', 'Scout', 'Engineer', 'Line', 'Engineer', 'Line' },
+        -- Phase 127: this faction's AI profile knobs, and knobs it switches to on what it has seen.
+        -- (Phase 127: up to 10-11 land matrices centred every FA pairing in probes - 5 / 8 / 10 / 11 / 12
+        -- matrices gave UEF 65 / 54.5 / 51.5 / 50 / 43 %, Cybran 31.5 / 44.5 / 45 / 47.5 / 46 % -
+        -- but the resulting drone mass jams at the rally point and never attacks in the synthetic
+        -- field tests, so the hard-AI default of 8 stays.)
+        Profile = { },
+        React = { },
+        Fields = { EcoNodeMinIncome = 0, EcoNodesPerMexPct = 50 },
+        -- Phase 127: Node Pylons linked to T2+ Siphons (+10 % mass each, see Adjacency).
+        AdjacencyFill = { { Giver = 'lattice_node_pylon', Receiver = 'Extractor', MinTier = 2, MaxPerReceiver = 2, MinIncome = 12 } },
         -- Counter-battery: Focus Drones / Lancets once enemy artillery of at least 13 DPS per unit
         -- has been seen, weighted from 0 at 13 DPS to full at 39 DPS (`RampFromMin`).
         CounterBattery = { MinDps = 13, FullDps = 39, Weight = 80, RampFromMin = true, Units = { 'lattice_focus_drone', 'lattice_lancet' } },

@@ -733,7 +733,7 @@ impl Solver for PriorityTargets {
             let (north, south): (Vec<UnitId>, Vec<UnitId>) =
                 ids.iter().partition(|i| w.unit(**i).is_some_and(|u| u.pos.y < 226 * U));
             return vec![
-                // Phase 151 (rules 27): the Strikers now turn from their spawn facing and brake
+                // Phase 151 (rules 28): the Strikers now turn from their spawn facing and brake
                 // into corners; a wider swing keeps them clear of the Hunter screen.
                 Command::Move { units: north.clone(), x: 370 * U, y: 172 * U, queue: false },
                 Command::Move { units: north, x: 340 * U, y: 200 * U, queue: true },

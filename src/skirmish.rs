@@ -78,7 +78,7 @@ pub const GRID_STEP: u32 = 4;
 pub const GRID_MAX_SLOPE_MILLI: i64 = 3_600;
 /// Extra acquisition radius beyond weapon range for attack-move (milli).
 pub const ACQUIRE_BONUS: i64 = 10 * SCALE;
-/// Phase 151 (rules 27): ticks an idle mobile turret holds its aim after the unit's last shot
+/// Phase 151 (rules 28): ticks an idle mobile turret holds its aim after the unit's last shot
 /// before it returns to rest.
 pub const TURRET_REST_HOLD_TICKS: u64 = 40;
 /// Spacing between units in a formation (milli).
@@ -827,7 +827,11 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 ///      fire) on real edge contact, FA structure maintenance upkeep
 ///      (`MaintenanceConsumptionPerSecond*`, unpowered intel / fabricators shut off) and
 ///      `EnergyRequired` weapon charging. Changes every game.
-/// 27 = Phase 151 motion feel, where FA's motion data was ignored: a unit turns from its spawn
+/// 27 = Phase 127 cross-faction balance: content factions' own adjacency sets (faction file
+///      `Adjacency`), AI adjacency filling, AI profile knobs / reactions and counter-battery
+///      curves for content factions, retuned content data. FA-vs-FA games simulate identically
+///      to rules 26.
+/// 28 = Phase 151 motion feel, where FA's motion data was ignored: a unit turns from its spawn
 ///      facing at its turn rate on its first move (it snapped), brakes into a move's
 ///      destination and into corners sharper than 60° with `MaxBrake` (it halted from full
 ///      speed in one tick), keeps its momentum along its hull heading while braking into an
@@ -835,9 +839,8 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 ///      a move too), and an idle mobile turret returns to rest at `TurretYawSpeed` 4 s
 ///      after the last shot (it kept a stale world heading); crowd pushes never carry a moving
 ///      unit past its `MaxSpeed` (no forward push, sideways at most 0.3 x its speed). Changes
-///      every game; Phase 152
-///      bumps again for its own items.
-pub const RULES_VERSION: u32 = 27;
+///      every game; Phase 152 bumps again for its own items.
+pub const RULES_VERSION: u32 = 28;
 
 /// Phase 99: a unit death captured during `step_cleanup` for active map scripts.
 #[derive(Debug, Clone)]
@@ -2803,11 +2806,20 @@ impl Catalog {
         art_source: BTreeMap<String, String>,
     ) -> Result<Self, String> {
         let units_scd = scd::gamedata_dir(game_dir).join("units.scd");
-        let mut cat = Catalog {
-            art_source,
-            adjacency: Arc::new(AdjacencyTable::load_from_game_dir(game_dir)),
-            ..Catalog::default()
-        };
+        let mut adjacency = AdjacencyTable::load_from_game_dir(game_dir);
+        // Phase 127: content factions' own adjacency sets join the FA table (never replace it).
+        for def in defs {
+            for (set, buffs) in &def.adjacency {
+                if adjacency.sets.contains_key(set) {
+                    return Err(format!("faction '{}': adjacency set '{set}' is already defined", def.key));
+                }
+                adjacency.sets.insert(set.clone(), buffs.iter().map(|b| b.name.clone()).collect());
+                for b in buffs {
+                    adjacency.buffs.insert(b.name.clone(), b.clone());
+                }
+            }
+        }
+        let mut cat = Catalog { art_source, adjacency: Arc::new(adjacency), ..Catalog::default() };
 
         let load_id = |types: &mut BTreeMap<String, UnitType>, id: &str, role: Role| -> Result<(), String> {
             if types.contains_key(id) {
@@ -2904,7 +2916,7 @@ impl MoveIntent {
     }
 }
 
-/// Phase 151 (rules 27): what follows a path's goal for [`Skirmish::advance_along_path`].
+/// Phase 151 (rules 28): what follows a path's goal for [`Skirmish::advance_along_path`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GoalExit {
     /// The goal moves / is passed on the way (chases, formation trail slots): no stop.
@@ -8845,7 +8857,7 @@ impl Skirmish {
         }
     }
 
-    /// Phase 151 (rules 27): distance along `u`'s path to the next point it must stop at: the
+    /// Phase 151 (rules 28): distance along `u`'s path to the next point it must stop at: the
     /// final goal (`exit` = [`GoalExit::Stop`]) or a corner sharper than 60° (it pivots there),
     /// looking at most `horizon` ahead.
     fn stop_distance(u: &Unit, exit: GoalExit, horizon: i64) -> Option<i64> {
@@ -8881,7 +8893,7 @@ impl Skirmish {
         None
     }
 
-    /// Phase 151 (rules 27): highest speed (per tick) from which braking by `brake` per tick
+    /// Phase 151 (rules 28): highest speed (per tick) from which braking by `brake` per tick
     /// stops within `dist` (moves `v, v - b, .., b`: `v (v + b) / 2b <= dist`).
     fn braking_speed(dist: i64, brake: i64) -> i64 {
         let b = brake.max(1) as i128;
@@ -8937,7 +8949,7 @@ impl Skirmish {
         let mut pivoting = false;
         if dx != 0 || dy != 0 {
             let desired = combat::atan2_mrad(dx, dy);
-            // Phase 151 (rules 27): a fresh unit turns from its spawn facing at its turn rate
+            // Phase 151 (rules 28): a fresh unit turns from its spawn facing at its turn rate
             // (it used to snap to the first move's direction).
             u.heading_init = true;
             let turn = u.motion.turn_rate_mrad.max(1);
@@ -8955,7 +8967,7 @@ impl Skirmish {
             };
             let accel = u.motion.accel_per_tick.max(1);
             let brake = u.motion.brake_per_tick.max(1);
-            // Phase 151 (rules 27): brake into the goal and into corners it must pivot at with
+            // Phase 151 (rules 28): brake into the goal and into corners it must pivot at with
             // `MaxBrake` instead of halting from full speed within one tick.
             let horizon = max_speed * (max_speed + brake) / (2 * brake) + 2 * max_speed;
             if let Some(sd) = Self::stop_distance(u, exit, horizon) {
@@ -8972,7 +8984,7 @@ impl Skirmish {
             pivoting = rem_diff > 1_047 && far;
         }
         let mut budget = if pivoting { 0 } else { u.cur_speed.min(max_speed) };
-        // Phase 151 (rules 27): a unit turning on the spot keeps its momentum along its hull
+        // Phase 151 (rules 28): a unit turning on the spot keeps its momentum along its hull
         // heading while it brakes, instead of stopping dead.
         if pivoting && u.cur_speed > 0 {
             let (c, s) = Self::cos_sin_mrad(u.heading_mrad);
@@ -9049,7 +9061,7 @@ impl Skirmish {
                     let dy = goal.1 - u.pos.y;
                     let d = isqrt((dx as i128) * (dx as i128) + (dy as i128) * (dy as i128));
                     let desired = combat::atan2_mrad(dx, dy);
-                    // Phase 151 (rules 27): turn from the spawn facing, never snap.
+                    // Phase 151 (rules 28): turn from the spawn facing, never snap.
                     u.heading_init = true;
                     let close = d <= 30 * SCALE;
                     let omega =
@@ -9244,7 +9256,7 @@ impl Skirmish {
             Self::update_air_bank(u, delta_yaw, 350);
             let rem_diff = combat::wrap_mrad(desired - u.heading_mrad).abs();
             let mut target_v = if rem_diff > 1_571 { (max_v / 2).max(1) } else { max_v };
-            // Phase 151 (rules 27): brake into a landing point or the end of a move with
+            // Phase 151 (rules 28): brake into a landing point or the end of a move with
             // `MaxBrake` instead of halting from cruise speed in one tick.
             let stops = matches!(intent, MoveIntent::Land { .. })
                 || (matches!(u.orders.front(), Some(UnitOrder::Move { .. } | UnitOrder::AttackMove { .. }))
@@ -9260,7 +9272,7 @@ impl Skirmish {
             }
             let before = u.pos;
             Self::approach(&mut u.pos, goal, u.cur_speed);
-            // Phase 151 (rules 27): reaching a queued move's point mid-tick carries the rest of
+            // Phase 151 (rules 28): reaching a queued move's point mid-tick carries the rest of
             // the tick's travel on towards the next point (no one-tick speed dip at waypoints).
             let moved = isqrt(dist_sq((before.x, before.y), goal));
             if (u.pos.x, u.pos.y) == goal
@@ -10233,7 +10245,7 @@ impl Skirmish {
                         (snapped.unwrap_or(intent.goal()), u.speed, true)
                     }
                 };
-                // Phase 151 (rules 27): a unit stops at the destination of its own move order
+                // Phase 151 (rules 28): a unit stops at the destination of its own move order
                 // (braking with `MaxBrake`) unless another move continues within 60°.
                 let exit = {
                     let u = &self.units[&id];
@@ -10371,7 +10383,7 @@ impl Skirmish {
             if push_x != 0 || push_y != 0 {
                 let cap = (u.speed / 2).max(SCALE / 10);
                 let (mut px, mut py) = (push_x.clamp(-cap, cap) as i128, push_y.clamp(-cap, cap) as i128);
-                // Phase 151 (rules 27): a push never carries a moving unit past its `MaxSpeed`:
+                // Phase 151 (rules 28): a push never carries a moving unit past its `MaxSpeed`:
                 // it may slow it or move it aside (at most 0.3 x its speed), never forward.
                 let (vx, vy) = (u.vel.0 as i128, u.vel.1 as i128);
                 let vl = isqrt(vx * vx + vy * vy) as i128;
@@ -11097,7 +11109,7 @@ impl Skirmish {
                         }
                     }
                 }
-                // Phase 151 (rules 27): a mobile unit's idle turret returns to rest (the hull
+                // Phase 151 (rules 28): a mobile unit's idle turret returns to rest (the hull
                 // heading) at its `TurretYawSpeed` once it has not fired for
                 // `TURRET_REST_HOLD_TICKS`, turning with the hull; structure turrets hold their
                 // last heading (FA `weapon.lua`: `SetResetPoseTime(9999999)` for STRUCTURE).
@@ -13999,7 +14011,7 @@ pub(crate) mod tests {
         );
         w.catalog.types.insert("RSLOW".into(), slow_accel);
         let u = w.spawn_unit(0, "RSLOW", (40 * SCALE, 120 * SCALE)).unwrap();
-        // Phase 151 (rules 27): a fresh unit turns from its spawn facing (+Z) at 90°/s before it
+        // Phase 151 (rules 28): a fresh unit turns from its spawn facing (+Z) at 90°/s before it
         // drives east: no snap to the order's direction.
         w.issue(0, Command::Move { units: vec![u], x: 200 * SCALE, y: 120 * SCALE, queue: false });
         w.step();

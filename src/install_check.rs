@@ -13,6 +13,40 @@ use crate::platform;
 pub const REQUIRED_ARCHIVES: [&str; 8] =
     ["units.scd", "lua.scd", "textures.scd", "env.scd", "effects.scd", "projectiles.scd", "meshes.scd", "props.scd"];
 
+/// Phase 157: what a game folder is checked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Profile {
+    /// Everything skirmish, campaign and tutorial read ([`REQUIRED_ARCHIVES`] + maps).
+    #[default]
+    Full,
+    /// A headless server (`farust host` / `join --headless-ticks`): only the archives the
+    /// simulation reads ([`crate::sim_data::SIM_ARCHIVES`]) + maps — about 3.5 GB instead of
+    /// 7.9 GB.
+    Server,
+}
+
+impl Profile {
+    fn archives(self) -> &'static [&'static str] {
+        match self {
+            Profile::Full => &REQUIRED_ARCHIVES,
+            Profile::Server => &crate::sim_data::SIM_ARCHIVES,
+        }
+    }
+}
+
+/// Phase 157: parts of a full install a headless server does not read.
+pub const NOT_NEEDED_FOR_SERVER: [&str; 9] = [
+    "gamedata/textures.scd",
+    "gamedata/effects.scd",
+    "gamedata/meshes.scd",
+    "gamedata/props.scd",
+    "gamedata/editor.scd",
+    "sounds/",
+    "movies/",
+    "fonts/",
+    "bin/",
+];
+
 /// Sub-folders of an install: picking one of them means "one level too deep".
 const INSTALL_SUBDIRS: [&str; 7] = ["gamedata", "bin", "maps", "fonts", "sounds", "movies", "directx"];
 
@@ -58,6 +92,8 @@ pub enum Warning {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diagnosis {
     pub path: PathBuf,
+    /// Phase 157: the profile the folder was checked against.
+    pub profile: Profile,
     pub problem: Option<Problem>,
     pub warnings: Vec<Warning>,
     /// A nearby folder that *is* an install (parent, Steam library entry, child folder).
@@ -91,6 +127,7 @@ impl Diagnosis {
     pub fn headline(&self, lang: &str) -> String {
         let t = |k: &str, fb: &str| tr_lang(lang, k, fb);
         match &self.problem {
+            None if self.profile == Profile::Server => t("ui.install.server_ok", "Server data set found"),
             None => t("ui.install.ok", "Forged Alliance found"),
             Some(Problem::Empty) => t("ui.install.empty", "No folder selected"),
             Some(Problem::NotFound) => t("ui.install.not_found", "Folder does not exist"),
@@ -114,6 +151,10 @@ impl Diagnosis {
     pub fn detail(&self, lang: &str) -> String {
         let t = |k: &str, fb: &str| tr_lang(lang, k, fb);
         match &self.problem {
+            None if self.profile == Profile::Server => t(
+                "ui.install.server_ok_detail",
+                "Everything a headless server reads is present (simulation archives and maps).",
+            ),
             None => t("ui.install.ok_detail", "All game data for skirmish, campaign and tutorial is present."),
             Some(Problem::Empty | Problem::NotFound) => t(
                 "ui.install.not_found_detail",
@@ -178,6 +219,36 @@ impl Diagnosis {
             .collect()
     }
 
+    /// Phase 157: the [`NOT_NEEDED_FOR_SERVER`] parts this folder lacks (server profile only).
+    pub fn not_needed(&self) -> Vec<String> {
+        if self.profile != Profile::Server {
+            return Vec::new();
+        }
+        NOT_NEEDED_FOR_SERVER
+            .iter()
+            .filter(|rel| {
+                let mut p = self.path.clone();
+                for part in rel.trim_end_matches('/').split('/') {
+                    match child_ci(&p, part) {
+                        Some(c) => p = c,
+                        None => return true,
+                    }
+                }
+                false
+            })
+            .map(|s| s.to_string())
+            .collect()
+    }
+
+    /// `Not needed for a server: ...` (server profile with absent parts only).
+    pub fn not_needed_line(&self, lang: &str) -> Option<String> {
+        let parts = self.not_needed();
+        (!parts.is_empty()).then(|| {
+            tr_lang(lang, "ui.install.server_not_needed", "Not needed for a server (absent): {m}")
+                .replace("{m}", &parts.join(", "))
+        })
+    }
+
     /// `Found it here: <path>` for [`Diagnosis::suggestion`].
     pub fn suggestion_line(&self, lang: &str) -> Option<String> {
         let p = self.suggestion.as_ref()?;
@@ -204,9 +275,15 @@ fn child_ci(dir: &Path, name: &str) -> Option<PathBuf> {
 /// Classifies `path` (see [`Problem`]). Reads directory listings and the zip central
 /// directories of the required archives (not their contents).
 pub fn diagnose(path: &Path) -> Diagnosis {
-    let mut d = Diagnosis { path: path.to_path_buf(), problem: None, warnings: Vec::new(), suggestion: None };
-    d.problem = classify(path, &mut Some(&mut d.suggestion));
-    if d.problem.is_none() {
+    diagnose_for(path, Profile::Full)
+}
+
+/// Phase 157: [`diagnose`] against `profile` (a server needs no textures, meshes, effects,
+/// sounds, movies or fonts, so it gets no warnings about them either).
+pub fn diagnose_for(path: &Path, profile: Profile) -> Diagnosis {
+    let mut d = Diagnosis { path: path.to_path_buf(), profile, problem: None, warnings: Vec::new(), suggestion: None };
+    d.problem = classify(path, &mut Some(&mut d.suggestion), profile);
+    if d.problem.is_none() && profile == Profile::Full {
         d.warnings = warnings(path);
     }
     d
@@ -214,12 +291,12 @@ pub fn diagnose(path: &Path) -> Diagnosis {
 
 /// A folder that passes every check (used for suggestions; does not search further).
 fn working_install(p: &Path) -> bool {
-    platform::is_fa_install(p) && classify(p, &mut None).is_none()
+    platform::is_fa_install(p) && classify(p, &mut None, Profile::Full).is_none()
 }
 
 /// `suggestion`: where to put a nearby working install (`None` = do not search, which keeps
 /// the suggestion search from recursing).
-fn classify(path: &Path, suggestion: &mut Option<&mut Option<PathBuf>>) -> Option<Problem> {
+fn classify(path: &Path, suggestion: &mut Option<&mut Option<PathBuf>>, profile: Profile) -> Option<Problem> {
     if path.as_os_str().is_empty() {
         return Some(Problem::Empty);
     }
@@ -249,7 +326,7 @@ fn classify(path: &Path, suggestion: &mut Option<&mut Option<PathBuf>>) -> Optio
     // Archives present? (case-insensitive names)
     let mut missing: Vec<String> = Vec::new();
     let mut archives: Vec<(String, PathBuf)> = Vec::new();
-    for name in REQUIRED_ARCHIVES {
+    for &name in profile.archives() {
         match child_ci(&gamedata, name).filter(|p| p.is_file()) {
             Some(p) => archives.push((name.to_string(), p)),
             None => missing.push(format!("gamedata/{name}")),
@@ -467,11 +544,20 @@ pub fn scan_installs() -> Vec<Found> {
 /// found on this machine plus the folder the game would use.
 pub fn cmd_install_check(args: &[String]) -> Result<(), String> {
     let json = args.iter().any(|a| a == "--json");
+    // Phase 157: `--headless` checks the server data set only.
+    let profile =
+        if args.iter().any(|a| a == "--headless" || a == "--server") { Profile::Server } else { Profile::Full };
+    let diagnose = |p: &Path| diagnose_for(p, profile);
     let dirs: Vec<PathBuf> = args.iter().skip(2).filter(|a| !a.starts_with("--")).map(PathBuf::from).collect();
     let lang = crate::settings::language();
     let list: Vec<(String, Diagnosis)> = if dirs.is_empty() {
-        let mut v: Vec<(String, Diagnosis)> =
-            scan_installs().into_iter().map(|f| (f.source.to_string(), f.diagnosis)).collect();
+        let mut v: Vec<(String, Diagnosis)> = scan_installs()
+            .into_iter()
+            .map(|f| {
+                let d = if profile == Profile::Full { f.diagnosis } else { diagnose(&f.diagnosis.path) };
+                (f.source.to_string(), d)
+            })
+            .collect();
         let game_dir = crate::scd::default_game_dir();
         if !v.iter().any(|(_, d)| d.path == game_dir) {
             v.insert(0, ("default".to_string(), diagnose(&game_dir)));
@@ -486,12 +572,14 @@ pub fn cmd_install_check(args: &[String]) -> Result<(), String> {
             .iter()
             .map(|(src, d)| {
                 format!(
-                    "{{\"source\":\"{}\",\"path\":\"{}\",\"status\":\"{}\",\"message\":\"{}\",\"detail\":\"{}\",\"suggestion\":{}}}",
+                    "{{\"source\":\"{}\",\"profile\":\"{}\",\"path\":\"{}\",\"status\":\"{}\",\"message\":\"{}\",\"detail\":\"{}\",\"not_needed\":[{}],\"suggestion\":{}}}",
                     esc(src),
+                    if d.profile == Profile::Server { "server" } else { "full" },
                     esc(&d.path.display().to_string()),
                     d.code(),
                     esc(&d.headline(&lang)),
                     esc(&d.detail(&lang)),
+                    d.not_needed().iter().map(|p| format!("\"{}\"", esc(p))).collect::<Vec<_>>().join(","),
                     d.suggestion.as_ref().map_or("null".to_string(), |p| format!("\"{}\"", esc(&p.display().to_string())))
                 )
             })
@@ -508,6 +596,9 @@ pub fn cmd_install_check(args: &[String]) -> Result<(), String> {
         println!("    {}", d.detail(&lang));
         for w in d.warning_lines(&lang) {
             println!("    warning: {w}");
+        }
+        if let Some(l) = d.not_needed_line(&lang) {
+            println!("    {l}");
         }
         if let Some(s) = d.suggestion_line(&lang) {
             println!("    {s}");
@@ -548,6 +639,10 @@ pub(crate) mod fixtures {
             zip_with(&gd.join(name), entries);
         }
         zip_with(&gd.join("loc_US.scd"), &["loc/us/strings_db.lua"]);
+        // Phase 157: the rest of the sim data set (server profile).
+        for name in ["mohodata.scd", "moholua.scd", "schook.scd", "mods.scd"] {
+            zip_with(&gd.join(name), &["lua/fixture.lua"]);
+        }
         std::fs::create_dir_all(dir.join("bin")).unwrap();
         std::fs::create_dir_all(dir.join("fonts")).unwrap();
         std::fs::write(dir.join("fonts").join("ARIAL.TTF"), b"not really a font").unwrap();
@@ -688,6 +783,51 @@ mod tests {
         assert_eq!(w.warning_lines("us").len(), 2);
     }
 
+    /// Phase 157: an install without textures / meshes / effects / props / sounds / movies /
+    /// fonts passes the server check (naming what it lacks as not needed) and fails the
+    /// normal check with exactly those archives.
+    #[test]
+    fn headless_server_data_set_passes_server_profile_only() {
+        let t = tmp("server");
+        let fa = fa_install(&t.0.join("server"));
+        for a in ["textures.scd", "meshes.scd", "effects.scd", "props.scd"] {
+            std::fs::remove_file(fa.join("gamedata").join(a)).unwrap();
+        }
+        for d in ["sounds", "fonts", "bin"] {
+            std::fs::remove_dir_all(fa.join(d)).unwrap();
+        }
+        let server = diagnose_for(&fa, Profile::Server);
+        assert!(server.ok(), "{:?}", server.problem);
+        assert_eq!(server.headline("us"), "Server data set found");
+        assert!(server.warnings.is_empty(), "{:?}", server.warnings);
+        let nn = server.not_needed();
+        for p in
+            ["gamedata/textures.scd", "gamedata/meshes.scd", "gamedata/effects.scd", "sounds/", "movies/", "fonts/"]
+        {
+            assert!(nn.iter().any(|x| x == p), "{p} not reported as not needed: {nn:?}");
+        }
+        assert!(server.not_needed_line("us").unwrap().starts_with("Not needed for a server"));
+        let full = diagnose(&fa);
+        assert_eq!(full.code(), "partial_install");
+        assert_eq!(
+            full.problem,
+            Some(Problem::PartialInstall(vec![
+                "gamedata/textures.scd".into(),
+                "gamedata/effects.scd".into(),
+                "gamedata/meshes.scd".into(),
+                "gamedata/props.scd".into(),
+            ]))
+        );
+        assert!(full.not_needed().is_empty());
+        // The server profile still needs every sim archive: env.scd (map props) is named.
+        std::fs::remove_file(fa.join("gamedata").join("env.scd")).unwrap();
+        let d = diagnose_for(&fa, Profile::Server);
+        assert_eq!(d.problem, Some(Problem::PartialInstall(vec!["gamedata/env.scd".into()])));
+        // A complete install passes both profiles.
+        let good = fa_install(&t.0.join("good"));
+        assert!(diagnose_for(&good, Profile::Server).ok() && diagnose(&good).ok());
+    }
+
     #[test]
     fn garbage_folders_never_panic() {
         let t = tmp("garbage");
@@ -720,7 +860,7 @@ mod tests {
         std::fs::create_dir_all(&fonts).unwrap();
         let real = std::fs::read(crate::scd::default_game_dir().join("fonts").join("ARIAL.TTF")).ok();
         let mut samples: Vec<Vec<u8>> =
-            vec![Vec::new(), vec![0; 12], (0..4096u32).map(|i| ((i * 2654435761u32) >> 13) as u8).collect()];
+            vec![Vec::new(), vec![0; 12], (0..4096u32).map(|i| (i.wrapping_mul(2654435761u32) >> 13) as u8).collect()];
         if let Some(r) = &real {
             for k in 1..24 {
                 samples.push(r[..r.len() * k / 24].to_vec());
