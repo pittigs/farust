@@ -6675,15 +6675,23 @@ exits open.** Render / UI and tooling only: `RULES_VERSION` 26 and
   errors, after-load RSS / GPU memory drift per map.
 - play.rs: focus loss releases drags and modifiers; occluded / minimised windows stop
   presenting; swapchain acquire retries instead of stalling redraws.
+- Fix from the measurements: a reclaimed prop rebuilt every prop template, material and
+  the GPU culler from cloned batches (100–150 ms per reclaim, uncontended); now reclaimed
+  props are dead cull records in place (reclaim frames 4.2 ms p50 / 10.3 ms max).
 - Measured on a shared machine (load average 21–69 on 20 cores, owner gaming): 1000-unit
-  battle on SCMP_009, 5 min: all frames p99 22.1 ms / max 91.5 ms (2 frames > 50 ms,
-  both waiting ≥ 35 ms for a core); uncontended frames (6634) max 26.5 ms, 1 % low
-  59.3 fps. Load to first frame 2.4–3.8 s (warm cache). No clean sustained-1000-unit
-  number: the units fall below 900 within ~7 s.
+  battle on SCMP_009, 5 min: all frames p99 25.1 ms / max 88.3 ms (3 frames > 50 ms,
+  all waiting for a core); uncontended frames (2913) max 17.9 ms, 1 % low 60.0 fps.
+  Load to first frame 2.4–5.5 s (warm cache, by machine load). No clean
+  sustained-1000-unit number: the units fall below 1000 within ~7 s.
+- 25-minute 4-AI match on SCMP_009 (before the props fix): uncontended frames max
+  53.8 ms, from sim pathing (`move.route` / `flowfield.compute`, 37–47 ms sim steps at
+  500–950 units). RSS 3.3 → 2.1 GB (peak 3.5), GPU memory 2009 → 2021 MiB, no fd / thread
+  growth.
 - Open: the 50 ms exit on an idle reference machine (`play-perf SCMP_009 --units 2000
-  --minutes 3 --check --check-units 1000`); the eight-hour soak result (see the README);
-  real-window alt-tab / monitor change / suspend; sim step on the frame thread (p99
-  10.4 ms every sixth frame at 1000 units).
+  --minutes 3 --check --check-units 1000`); sim pathing hitches on the frame thread
+  (bit-identical speed-up or sim off the frame thread); the eight-hour soak on `8b3f059`
+  started 2026-12-07 17:05 CET (`target/phase154-soak/run3/`), not finished at hand-off;
+  real-window alt-tab / monitor change / suspend.
 
 ### Phase 155 — AI that plays like an opponent (planned)
 - The hard AI wins or loses by numbers; nobody has watched whether it plays sensibly.

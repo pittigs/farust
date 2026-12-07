@@ -22,7 +22,8 @@ of every phase are in `docs/PLAN.md`.
   errors and memory drift. Window fixes: alt-tab in the middle of a drag no longer
   leaves the drag box or Shift / Ctrl stuck; hidden and minimised windows stop drawing
   while the game runs on; the game no longer stops redrawing after a failed swapchain
-  image while paused.
+  image while paused. Reclaiming a tree or rock no longer freezes the game for
+  100–150 ms (the whole prop set was rebuilt each time).
 - **Phase 150: sound in play** (audio/presentation only; no sim, replay or protocol
   change). `docs/AUDIO-ISSUES.md`: 76-row inventory of FA sound event classes with FA
   triggers, cues, cool-downs and farust status (69 ok/fixed/placeholder, 5 open
