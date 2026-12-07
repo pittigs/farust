@@ -11,6 +11,17 @@ of every phase are in `docs/PLAN.md`.
 ### rules v27 — current (protocol v30, replay header v9, settings schema 16)
 
 
+- **Phase 153: water, sky, shadows and atmosphere** (render only; no sim, replay,
+  protocol or settings change; awaiting the owner's look verdict). The visible sky is
+  now the map's own FA sky dome (`.scmap` `SkyBox`: horizon → zenith colour through
+  FA's horizon ramp, four scrolling cirrus layers) instead of the reflection cubemap,
+  and the space past the map edge takes the map's horizon colour. Shorelines get FA's
+  wave generators: foam sprites rolling in from every generator in the `.scmap` (budget
+  per water quality, off with water off). Trees near landing shells, large wrecks,
+  commander deaths and walking experimentals fall away from the event and partly burn
+  (render-only; reclaim unchanged). With shadows off (LOW preset) soft contact shadows
+  ground land units and nearby trees. `bench-render --fell-trees X,Z,R`; bench frames
+  now include the dynamic decals.
 - **Phase 150: sound in play** (audio/presentation only; no sim, replay or protocol
   change). `docs/AUDIO-ISSUES.md`: 76-row inventory of FA sound event classes with FA
   triggers, cues, cool-downs and farust status (69 ok/fixed/placeholder, 5 open

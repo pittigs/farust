@@ -3475,6 +3475,15 @@ impl LivingBattlefield {
         (mesh_key, shooter_type)
     }
 
+    /// Phase 153: fire and smoke from burning trees (`(point, strength 0..1)`, one call per
+    /// sim tick from [`crate::tree_fx::TreeFx::take_fires`]).
+    pub fn spawn_tree_fires(&self, fires: &[([f32; 3], f32)]) {
+        let mut f = self.frame.borrow_mut();
+        for &(p, k) in fires {
+            f.vfx.spawn_tree_fire(p, k);
+        }
+    }
+
     /// Phase 76: see `ribbon_wakes` (set by the renderer before each frame).
     pub fn set_ribbon_wakes(&self, on: bool) {
         self.ribbon_wakes.set(on);

@@ -651,7 +651,7 @@ pub(crate) fn mip_chain(img: &RgbaImage) -> Vec<RgbaImage> {
 
 /// Uploads equally sized RGBA8 `layers` with full mip chains (`D2Array` view for several
 /// layers unless `cube`).
-fn upload_layers_mipped(
+pub(crate) fn upload_layers_mipped(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     layers: &[RgbaImage],
@@ -774,6 +774,14 @@ pub(crate) struct WaterPipelines {
     pub inst_masked: wgpu::RenderPipeline,
     pub water: wgpu::RenderPipeline,
     pub wake: wgpu::RenderPipeline,
+    /// Phase 153: shoreline wave sprites ([`crate::shore_waves`]).
+    pub shore: wgpu::RenderPipeline,
+}
+
+/// Phase 153: the map's wave generators and their texture bind group.
+pub(crate) struct ShoreGpu {
+    pub waves: crate::shore_waves::ShoreWaves,
+    pub bg: wgpu::BindGroup,
 }
 
 /// Size-dependent targets: reflection colour + depth, refraction copy, water bind group.
@@ -796,6 +804,9 @@ pub(crate) struct WaterGpu {
     water_bgl: wgpu::BindGroupLayout,
     pub wake_bg: wgpu::BindGroup,
     wake_bgl: wgpu::BindGroupLayout,
+    shore_bgl: wgpu::BindGroupLayout,
+    /// Phase 153: `None` when the map has no (drawable) wave generators.
+    pub shore: Option<ShoreGpu>,
     waves_view: wgpu::TextureView,
     ramp_view: wgpu::TextureView,
     depth_view: wgpu::TextureView,
@@ -907,6 +918,40 @@ impl WaterGpu {
             label: Some("water_wake_bgl"),
             entries: &[uniform_entry(0), tex_entry(1, d2, true), sampler_entry(2)],
         });
+        let d2a = wgpu::TextureViewDimension::D2Array;
+        let shore_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("water_shore_bgl"),
+            entries: &[uniform_entry(0), tex_entry(1, d2a, true), tex_entry(2, d2a, true), sampler_entry(3)],
+        });
+        let shore = (!ext.shore.is_empty() && !ext.shore_tex.is_empty() && !ext.shore_ramps.is_empty()).then(|| {
+            let tex = upload_layers_mipped(
+                device,
+                queue,
+                &ext.shore_tex,
+                wgpu::TextureFormat::Rgba8UnormSrgb,
+                d2a,
+                "shore_tex",
+            );
+            let ramps = upload_layers_mipped(
+                device,
+                queue,
+                &ext.shore_ramps,
+                wgpu::TextureFormat::Rgba8Unorm,
+                d2a,
+                "shore_ramps",
+            );
+            let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("water_shore_bg"),
+                layout: &shore_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: shared.uniform_buf.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&tex) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&ramps) },
+                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(shared.sampler_clamp) },
+                ],
+            });
+            ShoreGpu { waves: ext.shore.clone(), bg }
+        });
 
         let waves_view = upload_layers_mipped(
             device,
@@ -957,7 +1002,7 @@ impl WaterGpu {
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(shared.sampler_repeat) },
             ],
         });
-        let pipes = Self::build_pipelines(ctx, &refl_bgl, &water_bgl, &wake_bgl);
+        let pipes = Self::build_pipelines(ctx, &refl_bgl, &water_bgl, &wake_bgl, &shore_bgl);
         let targets = Self::build_targets(
             device,
             shared,
@@ -977,6 +1022,8 @@ impl WaterGpu {
             water_bgl,
             wake_bg,
             wake_bgl,
+            shore_bgl,
+            shore,
             waves_view,
             ramp_view,
             depth_view,
@@ -991,7 +1038,7 @@ impl WaterGpu {
 
     /// Pipelines for a changed MSAA sample count or shadow mode (assign to [`Self::pipes`]).
     pub(crate) fn build_pipelines_for(ctx: &WaterBuildCtx<'_>, w: &Self) -> WaterPipelines {
-        Self::build_pipelines(ctx, &w.refl_bgl, &w.water_bgl, &w.wake_bgl)
+        Self::build_pipelines(ctx, &w.refl_bgl, &w.water_bgl, &w.wake_bgl, &w.shore_bgl)
     }
 
     /// Re-creates the size-dependent targets for a new frame size.
@@ -1089,6 +1136,7 @@ impl WaterGpu {
         refl_bgl: &wgpu::BindGroupLayout,
         water_bgl: &wgpu::BindGroupLayout,
         wake_bgl: &wgpu::BindGroupLayout,
+        shore_bgl: &wgpu::BindGroupLayout,
     ) -> WaterPipelines {
         let device = ctx.device;
         let vertex_layout = crate::viewer::gpu_vertex_layout();
@@ -1163,6 +1211,8 @@ impl WaterGpu {
         let inst_pl = layout("water_refl_inst_pl", &[ctx.mat_bgl, ctx.shadow_bgl, ctx.bone_bgl, refl_bgl]);
         let water_pl = layout("water2_pl", &[water_bgl, ctx.shadow_bgl]);
         let wake_pl = layout("water_wake_pl", &[wake_bgl]);
+        let shore_mod = module("water_shore_shader", crate::shore_waves::SHORE_WAVE_WGSL.to_string());
+        let shore_pl = layout("water_shore_pl", &[shore_bgl]);
         let vl = std::slice::from_ref(&vertex_layout);
         let vil = [vertex_layout.clone(), instance_layout];
         // The mirror flips the winding: front faces are clockwise in the reflection.
@@ -1185,6 +1235,7 @@ impl WaterGpu {
             inst_masked: pipeline("instanced_masked", ctx.inst_pl, ctx.inst_shader, &vil, masked, ccw, true, n),
             water: pipeline("water2", &water_pl, &water_mod, vl, replace, ccw, false, n),
             wake: pipeline("water_wakes", &wake_pl, &wake_mod, vl, wgpu::BlendState::ALPHA_BLENDING, ccw, false, n),
+            shore: pipeline("water_shore", &shore_pl, &shore_mod, vl, wgpu::BlendState::ALPHA_BLENDING, ccw, false, n),
         }
     }
 }
@@ -1344,6 +1395,9 @@ mod tests {
             waves: Vec::new(),
             water_cube: None,
             foam: None,
+            shore: Default::default(),
+            shore_tex: Vec::new(),
+            shore_ramps: Vec::new(),
         }
     }
 

@@ -6,6 +6,7 @@ mod ai_threat;
 mod ai_tune;
 mod asset_import;
 mod asset_view;
+mod atmosphere;
 mod audio_play;
 mod balance_parity;
 mod base_manager;
@@ -21,6 +22,7 @@ mod coach;
 mod colorblind;
 mod combat;
 mod command_card;
+mod contact_shadows;
 mod content_pack;
 mod controls;
 mod crash;
@@ -107,6 +109,7 @@ mod settings;
 mod settings_migrate;
 mod sha256;
 mod shadows;
+mod shore_waves;
 mod sim;
 mod sim_profile;
 mod skirmish;
@@ -122,6 +125,7 @@ mod templates;
 mod terrain;
 mod terrain_audit;
 mod transmission;
+mod tree_fx;
 mod ttf;
 mod udp_transport;
 mod ui_kit;
@@ -265,7 +269,7 @@ fn print_usage() {
     eprintln!("  farust perf-gate --base A.json.. --head B.json.. [--max-regression PCT] [--json]");
     eprintln!("  farust desync-bisect <DUMP_A> <DUMP_B> [GAME_DIR] [--json] [--out FILE] [--max-fields N] | --demo");
     eprintln!(
-        "  farust bench-render [MAP] [GAME_DIR] [--units N[,N..]] [--frames F] [--warmup-ticks T] [--size WxH] [--camera-dist D] [--camera-pitch RAD] [--camera-yaw RAD] [--no-sim] [--cull gpu|cpu] [--shadows off|low|high] [--water off|low|high] [--naval N] [--camera-target X,Z] [--snapshot OUT.png] [--json] [--showcase ID,..] [--sweep N --sweep-range D0,D1 --sweep-out DIR] [--effect-density D] [--particles gpu|cpu] [--sim-every N]"
+        "  farust bench-render [MAP] [GAME_DIR] [--units N[,N..]] [--frames F] [--warmup-ticks T] [--size WxH] [--camera-dist D] [--camera-pitch RAD] [--camera-yaw RAD] [--no-sim] [--cull gpu|cpu] [--shadows off|low|high] [--water off|low|high] [--naval N] [--camera-target X,Z] [--snapshot OUT.png] [--json] [--showcase ID,..] [--sweep N --sweep-range D0,D1 --sweep-out DIR] [--effect-density D] [--particles gpu|cpu] [--sim-every N] [--fell-trees X,Z,R]"
     );
     eprintln!("  farust env-vars   (every FARUST_* variable: class, settings key, description)");
     eprintln!(
