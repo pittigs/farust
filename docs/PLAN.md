@@ -7347,7 +7347,7 @@ item is checked against the matching FA reference shot (Phase 148) before it is 
 Not internet images: scale and look must come from the owner's own FA captures.
 - *Adjacency links too wide.* The links between structures (e.g. factory to its neighbours)
   are drawn as thick bars; FA shows them as fine wires. `src/adjacency_view.rs`
-  (`CreateAdjacencyBeams` emitters). Exit: width and look match FA_REF shots of adjacency.
+  (`CreateAdjacencyBeams` emitters). Exit: width and look match the Phase 148 FA reference shots of adjacency.
 - *Aeon beam material.* The Aeon energy beam does not carry the material into the metal
   blob it hits; check the Aeon beam emitter / texture path. Exit: side-by-side with FA.
 - *Building ground pads.* Every structure shows a brick-like ground item around its base.
