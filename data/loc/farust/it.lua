@@ -319,6 +319,9 @@ ui.install.vanilla_detail="Questo è il Supreme Commander originale. farust rich
 ui.install.warn_fonts="Nessuna cartella fonts: i menu usano il font integrato di farust."
 ui.install.warn_loc="Nessun testo di gioco (loc_*.scd): i nomi delle unità restano in inglese."
 ui.install.warn_sounds="Nessuna cartella sounds: il gioco sarà muto."
+ui.install.server_ok="Dati per server trovati"
+ui.install.server_ok_detail="È presente tutto ciò che legge un server senza finestra (archivi di simulazione e mappe)."
+ui.install.server_not_needed="Non necessario per un server (assente): {m}"
 ui.install.wrong="Nessun dato di Forged Alliance in questa cartella"
 ui.install.wrong_detail="Non ha una cartella gamedata. Scegli la cartella in cui è installato Forged Alliance."
 

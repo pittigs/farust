@@ -86,6 +86,43 @@ pub struct CounterBattery {
     /// Phase 126 (`RampFromMin = true`): the weight ramps from `MinDps` (≈ 0) to `FullDps`
     /// instead of from 0 DPS, so weak artillery barely triggers it (default false: Phase 124).
     pub ramp_from_min: bool,
+    /// Phase 127 (`Curve = { { Dps, Weight }, .. }`, ascending DPS): the weight as a piecewise
+    /// linear function of the strongest enemy artillery seen (0 below the first point, the last
+    /// point's weight above it). Replaces `MinDps` / `FullDps` / `Weight` when present, so
+    /// artillery of different strength can get weights that are not proportional to its DPS.
+    pub curve: Vec<(i32, u32)>,
+}
+
+impl CounterBattery {
+    /// Production weight of the counter-battery units against artillery of `dps` per unit.
+    pub fn weight_for(&self, dps: i32) -> u32 {
+        if !self.curve.is_empty() {
+            let Some(&(d0, _)) = self.curve.first() else { return 0 };
+            if dps < d0 {
+                return 0;
+            }
+            for pair in self.curve.windows(2) {
+                let ((da, wa), (db, wb)) = (pair[0], pair[1]);
+                if dps <= db {
+                    let span = i64::from((db - da).max(1));
+                    let t = i64::from((dps - da).max(0));
+                    return (i64::from(wa) + (i64::from(wb) - i64::from(wa)) * t / span).max(0) as u32;
+                }
+            }
+            return self.curve.last().map(|c| c.1).unwrap_or(0);
+        }
+        if dps <= 0 || dps < self.min_dps {
+            return 0;
+        }
+        let d = i64::from(dps.min(self.full_dps));
+        if self.ramp_from_min {
+            // Phase 126: from `MinDps` (just above 0) to `FullDps` (full weight).
+            let (lo, hi) = (i64::from(self.min_dps), i64::from(self.full_dps.max(self.min_dps)));
+            (i64::from(self.weight) * (d - lo + 1).max(0) / (hi - lo + 1)) as u32
+        } else {
+            (i64::from(self.weight) * d / i64::from(self.full_dps.max(1))) as u32
+        }
+    }
 }
 
 /// Phase 155 AI table: reactive composition (see [`FactionDef::react_ai`]). The default
@@ -129,6 +166,71 @@ pub struct SalvageAi {
     pub salvagers_per_hauler: u32,
     /// Most Haulers kept.
     pub max_haulers: u32,
+}
+
+/// Phase 127 AI table: adjacency filling (see [`FactionDef::adjacency_fill`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdjacencyFill {
+    /// Upper-case blueprint id of the giver structure the AI places.
+    pub giver: String,
+    /// Receiver role (`Extractor`, `Generator` or `Factory` = any factory).
+    pub receiver: Role,
+    /// Lowest receiver tech tier.
+    pub min_tier: u8,
+    /// Givers kept touching one receiver.
+    pub max_per_receiver: u32,
+    /// Mass income (per second) the army needs first.
+    pub min_income: i64,
+}
+
+/// Phase 127 AI table: profile knobs a content faction's AI plays with once an observation holds
+/// (see [`FactionDef::ai_react`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AiReact {
+    /// Strongest enemy mobile artillery seen (DPS per unit) at least this (0 = always).
+    pub min_enemy_arty_dps: i32,
+    /// ... and at most this (`i32::MAX` = no upper bound).
+    pub max_enemy_arty_dps: i32,
+    /// Enemy faction mechanic that must have been seen (bit of [`AiReact::FIELD`] /
+    /// [`AiReact::BIOMASS`] / [`AiReact::SALVAGE`]; 0 = none needed).
+    pub enemy_mechanic: u8,
+    /// AI profile knobs (`data/ai/*.profile` keys) and their values.
+    pub knobs: Vec<(String, i64)>,
+    /// Counter-composition: land units (upper-case ids) the factories add with this weight
+    /// while the rule holds (the weight replaces the unit's regular one).
+    pub build: Vec<(String, u32)>,
+}
+
+impl AiReact {
+    /// Enemy units that need or project a control field (The Lattice).
+    pub const FIELD: u8 = 1;
+    /// Enemy units that spread biomass or root reach (Verdant Bloom).
+    pub const BIOMASS: u8 = 2;
+    /// Enemy units with a salvage hold (Rustborn).
+    pub const SALVAGE: u8 = 4;
+
+    /// Whether the rule holds for the strongest enemy artillery seen and the mechanics seen.
+    pub fn holds(&self, arty_dps: i32, mechanics_seen: u8) -> bool {
+        arty_dps >= self.min_enemy_arty_dps
+            && arty_dps <= self.max_enemy_arty_dps
+            && (arty_dps > 0 || self.min_enemy_arty_dps <= 0)
+            && mechanics_seen & self.enemy_mechanic == self.enemy_mechanic
+    }
+}
+
+/// Phase 127 AI table for control-field factions (see [`FactionDef::field_ai`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FieldAi {
+    /// Mass income (per second) before engineers push static nodes over the extractors.
+    pub eco_node_min_income: i64,
+    /// Static nodes kept per extractor (percent; the Phase 126 rule is one per two + 2).
+    pub eco_nodes_per_mex_pct: i64,
+}
+
+impl Default for FieldAi {
+    fn default() -> Self {
+        Self { eco_node_min_income: 0, eco_nodes_per_mex_pct: 50 }
+    }
 }
 
 /// Phase 124 biomass rule (Verdant Bloom): ground layer spread by blueprint
@@ -599,7 +701,8 @@ pub struct FactionDef {
     /// is not in the regular land lists) with `Weight × min(dps, FullDps) / FullDps`. `None`
     /// (FA factions) = Phase 52 weights only.
     pub counter_battery: Option<CounterBattery>,
-    /// Phase 155: `Ai.React = { ArtyMinDps, ArtyFullDps, ArtyWeight }` — how strongly the
+    /// Phase 155: `Ai.ReactArty = { ArtyMinDps, ArtyFullDps, ArtyWeight }` (named apart
+    /// from Phase 127's `Ai.React` rule list, which landed on the roadmap first) — how strongly the
     /// AI's land production answers observed enemy mobile artillery with its own regular
     /// artillery. `None` plays [`ReactAi::DEFAULT`]. Units named by `Ai.CounterBattery`
     /// keep that table's curve instead.
@@ -608,6 +711,32 @@ pub struct FactionDef {
     /// MaxHaulers }` — how the AI plays a salvage economy (`Mechanics.Salvage`); `None` with a
     /// salvage rule uses the defaults (60 %, 3, 3, 8), and the table is ignored without one.
     pub salvage_ai: Option<SalvageAi>,
+    /// Phase 127: the faction's own structure adjacency buff sets, `Adjacency = { <SetName> =
+    /// { { Receivers = 'STRUCTURE ..', Check = 'MassProduction', Affects = { MassProduction =
+    /// 0.1 } }, .. } }` (FA `AdjacencyBuffs.lua` semantics: every buff stacks, `Add` per touching
+    /// giver). Its structures give them through the blueprint's top-level `Adjacency = '<SetName>'`
+    /// like FA structures; the sets join the catalog's adjacency table next to the FA sets (a name
+    /// clash with an FA set is an error). Empty for the FA factions.
+    pub adjacency: Vec<(String, Vec<crate::skirmish::adjacency::AdjBuffDef>)>,
+    /// Phase 127: `Ai.AdjacencyFill = { { Giver, Receiver, MinTier, MaxPerReceiver, MinIncome },
+    /// .. }` — the AI's engineers place `Giver` structures flush against own receivers of the
+    /// role (highest tier first) until each has `MaxPerReceiver` of them, once the army earns
+    /// `MinIncome` mass per second and is not stalling on mass. Empty for the FA factions.
+    pub adjacency_fill: Vec<AdjacencyFill>,
+    /// Phase 127: `Ai.Profile = { <knob> = value, .. }` — AI profile knobs (the keys of
+    /// `data/ai/*.profile`, e.g. `attack_ratio`, `fac_t2_income`) this faction's AI plays with
+    /// instead of the difficulty's values, and `Ai.React = { { EnemyArtilleryDps = { MIN, MAX },
+    /// Profile = { .. } }, .. }` — knobs that apply on top while the strongest enemy mobile
+    /// artillery seen lies in `[MIN, MAX]` DPS per unit and (optionally) an enemy mechanic was seen
+    /// (`EnemyMechanic = 'Field' | 'Biomass' | 'Salvage'`); `Build = { Units = { .. }, Weight }`
+    /// adds counter-composition land units while it holds (the AI adapting to what it saw, never
+    /// to the enemy's faction key; later rules win). Empty for the FA factions.
+    pub ai_profile: Vec<(String, i64)>,
+    pub ai_react: Vec<AiReact>,
+    /// Phase 127: `Ai.Fields = { EcoNodeMinIncome, EcoNodesPerMexPct }` — when a control-field
+    /// faction's engineers start pushing static nodes over its extractors, and how many (defaults
+    /// 0 / 50: the Phase 126 behaviour).
+    pub field_ai: FieldAi,
     /// FNV-1a of the definition's source (and its mod's content hash).
     pub content_hash: u64,
 }
@@ -1023,16 +1152,36 @@ pub fn parse_def(path: &str, text: &str, source: FactionSource, builtin: &[Facti
                 weight: weight.round() as u32,
                 units,
                 ramp_from_min: c.get_bool("RampFromMin").unwrap_or(false),
+                curve: {
+                    let mut pts = Vec::new();
+                    for p in c.get("Curve").map(Value::table_list).unwrap_or_default() {
+                        let v: Vec<f64> = match p {
+                            Value::Table { entries, .. } => entries
+                                .iter()
+                                .filter_map(|e| if let Value::Number(n) = e.value { Some(n) } else { None })
+                                .collect(),
+                            _ => Vec::new(),
+                        };
+                        if v.len() != 2 || v[0] < 0.0 || !(0.0..=1000.0).contains(&v[1]) {
+                            return Err(err("Ai.CounterBattery.Curve: { Dps, Weight } pairs, Weight 0..1000".into()));
+                        }
+                        pts.push((v[0].round() as i32, v[1].round() as u32));
+                    }
+                    if pts.windows(2).any(|w| w[1].0 <= w[0].0) {
+                        return Err(err("Ai.CounterBattery.Curve: DPS must ascend".into()));
+                    }
+                    pts
+                },
             })
         }
         None => base.and_then(|b| b.counter_battery.clone()),
     };
-    let react_ai = match ai.and_then(|a| a.get("React")) {
+    let react_ai = match ai.and_then(|a| a.get("ReactArty")) {
         Some(c) => {
             let min_dps = c.get_f64("ArtyMinDps").unwrap_or(25.0);
             let weight = c.get_f64("ArtyWeight").unwrap_or(90.0);
             if !(0.0..=10_000.0).contains(&min_dps) || !(0.0..=1000.0).contains(&weight) {
-                return Err(err("Ai.React: ArtyMinDps 0..10000, ArtyWeight 0..1000".into()));
+                return Err(err("Ai.ReactArty: ArtyMinDps 0..10000, ArtyWeight 0..1000".into()));
             }
             let full_dps = c.get_f64("ArtyFullDps").unwrap_or(min_dps).max(min_dps).max(1.0);
             Some(ReactAi {
@@ -1060,6 +1209,141 @@ pub fn parse_def(path: &str, text: &str, source: FactionSource, builtin: &[Facti
             })
         }
         None => base.and_then(|b| b.salvage_ai),
+    };
+    let adjacency = match root.get("Adjacency") {
+        Some(t) => parse_adjacency_sets(t).map_err(err)?,
+        None => Vec::new(),
+    };
+    let adjacency_fill = match ai.and_then(|a| a.get("AdjacencyFill")) {
+        Some(l) => l
+            .table_list()
+            .into_iter()
+            .map(|r| {
+                let receiver = match r.get_str("Receiver").unwrap_or("").to_ascii_lowercase().as_str() {
+                    "extractor" | "mex" => Role::Extractor,
+                    "generator" | "pgen" => Role::Generator,
+                    "factory" => Role::Factory,
+                    o => {
+                        return Err(err(format!(
+                            "Ai.AdjacencyFill: unknown Receiver '{o}' (Extractor, Generator, Factory)"
+                        )));
+                    }
+                };
+                let giver = up(r.get_str("Giver").unwrap_or(""));
+                if giver.is_empty() {
+                    return Err(err("Ai.AdjacencyFill: Giver missing".into()));
+                }
+                Ok(AdjacencyFill {
+                    giver,
+                    receiver,
+                    min_tier: r.get_f64("MinTier").unwrap_or(1.0).clamp(1.0, 4.0) as u8,
+                    max_per_receiver: r.get_f64("MaxPerReceiver").unwrap_or(4.0).clamp(0.0, 16.0) as u32,
+                    min_income: r.get_f64("MinIncome").unwrap_or(0.0).clamp(0.0, 100_000.0) as i64,
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+        None => Vec::new(),
+    };
+    let knobs = |t: &Value, what: &str| -> Result<Vec<(String, i64)>, String> {
+        let Value::Table { entries, .. } = t else {
+            return Err(err(format!("{what} must be a table")));
+        };
+        let probe = crate::skirmish_ai::Profile::of(crate::skirmish_ai::Difficulty::Normal);
+        let mut out = Vec::new();
+        for e in entries {
+            let k = e.key.as_deref().unwrap_or("");
+            if probe.knob(k).is_none() {
+                return Err(err(format!("{what}: unknown AI profile key '{k}'")));
+            }
+            let v = match &e.value {
+                Value::Bool(b) => i64::from(*b),
+                Value::Number(n) => n.round() as i64,
+                _ => return Err(err(format!("{what}.{k}: number or boolean"))),
+            };
+            out.push((k.to_string(), v));
+        }
+        Ok(out)
+    };
+    let ai_profile = match ai.and_then(|a| a.get("Profile")) {
+        Some(t) => knobs(t, "Ai.Profile")?,
+        None => Vec::new(),
+    };
+    let ai_react = match ai.and_then(|a| a.get("React")) {
+        Some(l) => l
+            .table_list()
+            .into_iter()
+            .map(|r| {
+                let (lo, hi) = match r.get("EnemyArtilleryDps") {
+                    Some(Value::Number(n)) => (*n, f64::from(i32::MAX)),
+                    Some(t @ Value::Table { .. }) => {
+                        let v: Vec<f64> = match t {
+                            Value::Table { entries, .. } => entries
+                                .iter()
+                                .filter_map(|e| if let Value::Number(n) = e.value { Some(n) } else { None })
+                                .collect(),
+                            _ => Vec::new(),
+                        };
+                        (v.first().copied().unwrap_or(0.0), v.get(1).copied().unwrap_or(f64::from(i32::MAX)))
+                    }
+                    _ => (0.0, f64::from(i32::MAX)),
+                };
+                let enemy_mechanic = match r.get_str("EnemyMechanic").map(str::to_ascii_lowercase).as_deref() {
+                    None | Some("") => 0,
+                    Some("field") | Some("controlfield") => AiReact::FIELD,
+                    Some("biomass") | Some("rootnetwork") => AiReact::BIOMASS,
+                    Some("salvage") => AiReact::SALVAGE,
+                    Some(o) => {
+                        return Err(err(format!("Ai.React: unknown EnemyMechanic '{o}' (Field, Biomass, Salvage)")));
+                    }
+                };
+                let build = match r.get("Build") {
+                    Some(b) => {
+                        let w = b.get_f64("Weight").unwrap_or(40.0);
+                        if !(0.0..=1000.0).contains(&w) {
+                            return Err(err("Ai.React.Build.Weight must be 0..1000".into()));
+                        }
+                        b.get("Units")
+                            .map(Value::string_list)
+                            .unwrap_or_default()
+                            .iter()
+                            .map(|u| (up(u), w.round() as u32))
+                            .collect()
+                    }
+                    None => Vec::new(),
+                };
+                let knobs = match r.get("Profile") {
+                    Some(p) => knobs(p, "Ai.React.Profile")?,
+                    None => Vec::new(),
+                };
+                if knobs.is_empty() && build.is_empty() {
+                    return Err(err("Ai.React: rule without Profile or Build".into()));
+                }
+                Ok(AiReact {
+                    min_enemy_arty_dps: lo.round() as i32,
+                    max_enemy_arty_dps: hi.min(f64::from(i32::MAX)).round() as i32,
+                    enemy_mechanic,
+                    knobs,
+                    build,
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?,
+        None => Vec::new(),
+    };
+    let field_ai = match ai.and_then(|a| a.get("Fields")) {
+        Some(t) => {
+            let d = FieldAi::default();
+            FieldAi {
+                eco_node_min_income: t
+                    .get_f64("EcoNodeMinIncome")
+                    .map(|v| v.clamp(0.0, 10_000.0) as i64)
+                    .unwrap_or(d.eco_node_min_income),
+                eco_nodes_per_mex_pct: t
+                    .get_f64("EcoNodesPerMexPct")
+                    .map(|v| v.clamp(0.0, 400.0) as i64)
+                    .unwrap_or(d.eco_nodes_per_mex_pct),
+            }
+        }
+        None => FieldAi::default(),
     };
     let opening_factory = match ai.and_then(|a| a.get("OpeningFactory")) {
         Some(l) => l.string_list().iter().map(|s| parse_factory_step(s)).collect::<Result<Vec<_>, _>>().map_err(err)?,
@@ -1101,8 +1385,78 @@ pub fn parse_def(path: &str, text: &str, source: FactionSource, builtin: &[Facti
         counter_battery,
         react_ai,
         salvage_ai,
+        adjacency,
+        adjacency_fill,
+        ai_profile,
+        ai_react,
+        field_ai,
         content_hash: h,
     })
+}
+
+/// Phase 127: `Adjacency = { <SetName> = { { Receivers, Check, Affects = { <Affect> = Add |
+/// { Add, Mult } } }, .. } }` of a faction file (see [`FactionDef::adjacency`]).
+fn parse_adjacency_sets(t: &Value) -> Result<Vec<(String, Vec<crate::skirmish::adjacency::AdjBuffDef>)>, String> {
+    use crate::skirmish::adjacency::{ADJ_PPM, AdjAffect, AdjBuffDef, AdjCheck, AdjMod, parse_category_expr};
+    let mut out = Vec::new();
+    for (set, list) in t.keyed_tables() {
+        if set.is_empty() || !set.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return Err(format!("Adjacency: set name '{set}' must be alphanumeric"));
+        }
+        let mut buffs = Vec::new();
+        for (i, b) in list.table_list().into_iter().enumerate() {
+            let name = format!("{set}.{}", i + 1);
+            let check_raw = b.get_str("Check").unwrap_or("");
+            let check = if check_raw.is_empty() {
+                AdjCheck::None
+            } else {
+                let full = if check_raw.ends_with("BuffCheck") {
+                    check_raw.to_string()
+                } else {
+                    format!("{check_raw}BuffCheck")
+                };
+                match AdjCheck::parse(&full) {
+                    AdjCheck::None => return Err(format!("Adjacency.{set}[{}]: unknown Check '{check_raw}'", i + 1)),
+                    c => c,
+                }
+            };
+            let mut mods = Vec::new();
+            let affects = b.get("Affects").ok_or_else(|| format!("Adjacency.{set}[{}]: no Affects", i + 1))?;
+            let Value::Table { entries, .. } = affects else {
+                return Err(format!("Adjacency.{set}[{}]: Affects must be a table", i + 1));
+            };
+            for e in entries {
+                let key = e.key.as_deref().unwrap_or("");
+                let affect = AdjAffect::parse(key)
+                    .ok_or_else(|| format!("Adjacency.{set}[{}]: unknown affect '{key}'", i + 1))?;
+                let (add, mult) = match &e.value {
+                    Value::Number(n) => (*n, 1.0),
+                    v @ Value::Table { .. } => (v.get_f64("Add").unwrap_or(0.0), v.get_f64("Mult").unwrap_or(1.0)),
+                    _ => return Err(format!("Adjacency.{set}[{}].{key}: number or {{ Add, Mult }}", i + 1)),
+                };
+                if !(-1.0..=1.0).contains(&add) || !(0.0..=4.0).contains(&mult) {
+                    return Err(format!("Adjacency.{set}[{}].{key}: Add -1..1, Mult 0..4", i + 1));
+                }
+                mods.push(AdjMod {
+                    affect,
+                    add_ppm: (add * ADJ_PPM as f64).round() as i64,
+                    mult_ppm: (mult * ADJ_PPM as f64).round() as i64,
+                    ceil_ppm: None,
+                    floor_ppm: None,
+                });
+            }
+            buffs.push(AdjBuffDef {
+                name: name.clone(),
+                buff_type: name,
+                stacks: crate::skirmish::BuffStacks::Stack,
+                categories: parse_category_expr(b.get_str("Receivers").unwrap_or("STRUCTURE")),
+                check,
+                mods,
+            });
+        }
+        out.push((set.to_string(), buffs));
+    }
+    Ok(out)
 }
 
 /// The id map of reskin `rules` over the ids the base roster knows (used before any

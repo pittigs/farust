@@ -1,0 +1,7 @@
+uef       T1 uel0103 12 | T2 uel0111 60 | T2 ues0202 170 | T3 uel0304 75 | T3 xel0306 183 | T3 ues0304 375 | T4 uel0401 4075
+cybran    T1 url0103 39 | T2 url0111 60 | T3 url0304 67 | T3 urs0304 600 | T4 url0401 1578
+aeon      T1 ual0103 100 | T2 ual0111 60 | T3 ual0304 71 | T3 uas0304 375
+seraphim  T1 xsl0103 15 | T2 xsl0111 58 | T3 xsl0304 70
+bloom     T1 bloom_mortar_bloom 35 | T2 bloom_boomer_pod 64 | T3 bloom_ironwood_mortar 114
+lattice   T1 lattice_focus_drone 25 | T3 lattice_pylon_lance 233
+rustborn  T1 rustborn_slag_mortar 34 | T2 rustborn_rail_tripod 32 | T3 rustborn_wreck_cannon 186

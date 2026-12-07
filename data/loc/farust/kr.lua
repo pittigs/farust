@@ -319,6 +319,9 @@ ui.install.vanilla_detail="원작 Supreme Commander입니다. farust에는 단�
 ui.install.warn_fonts="fonts 폴더 없음: 메뉴에 farust 내장 글꼴을 사용합니다."
 ui.install.warn_loc="게임 텍스트 없음 (loc_*.scd): 유닛 이름이 영어로 표시됩니다."
 ui.install.warn_sounds="sounds 폴더 없음: 게임에 소리가 나지 않습니다."
+ui.install.server_ok="서버 데이터 세트 발견"
+ui.install.server_ok_detail="창 없는 서버가 읽는 모든 것이 있습니다 (시뮬레이션 아카이브와 맵)."
+ui.install.server_not_needed="서버에는 필요 없음 (없음): {m}"
 ui.install.wrong="이 폴더에 Forged Alliance 데이터가 없습니다"
 ui.install.wrong_detail="gamedata 폴더가 없습니다. Forged Alliance가 설치된 폴더를 선택하세요."
 

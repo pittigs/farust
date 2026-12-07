@@ -541,6 +541,7 @@ end
         ArmySetup { name: "ARMY_2".into(), faction: 1, start: (200 * SCALE, 200 * SCALE), team: 0 },
     ];
     let mut hs = Handshake {
+        sim_data: Vec::new(),
         map_id: map.map_id.clone(),
         seed: 9001,
         setups: base_setups,

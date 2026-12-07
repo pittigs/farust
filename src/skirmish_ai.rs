@@ -395,7 +395,7 @@ pub struct Profile {
     pub busy_fac: usize,
     /// Phase 82: units each fixed wave grows by (`wave_units + wave_grow * waves`, at most 30).
     pub wave_grow: usize,
-    /// Phase 155 reactive opponent play: generic counter-battery composition (`Ai.React`
+    /// Phase 155 reactive opponent play: generic counter-battery composition (`Ai.ReactArty`
     /// curve over observed enemy artillery), shields answering artillery / air, guards and
     /// the army answering raids on outlying extractors, a commander that will not charge
     /// a superior intruder, scouting routes that refresh, pushes that re-target when they
@@ -1157,6 +1157,21 @@ fn is_artillery(t: &UnitType) -> bool {
     !t.role.is_structure() && t.ext.categories.iter().any(|c| c == "INDIRECTFIRE") && t.can_fire_surface()
 }
 
+/// Phase 124 / 127: surface DPS per unit of mobile artillery as the counter-battery
+/// observation measures it (`None` for anything that is not mobile artillery).
+pub fn artillery_dps(t: &UnitType) -> Option<i32> {
+    if !is_artillery(t) {
+        return None;
+    }
+    let dps: i64 = t
+        .weapons
+        .iter()
+        .filter(|wp| wp.anti_surface)
+        .map(|wp| wp.damage * wp.burst.shots() * TICK_HZ as i64 / i64::from(wp.reset.max(1)) / SCALE)
+        .sum();
+    Some(dps.min(i64::from(i32::MAX)) as i32)
+}
+
 fn eco_value(w: &Skirmish, u: &Unit) -> i32 {
     let cost = w.catalog().get(&u.type_id).map(|t| t.cost_mass / SCALE).unwrap_or(0) as i32;
     match u.role {
@@ -1301,7 +1316,7 @@ pub struct Behaviour {
     pub acu_retreats: u32,
     /// Pushes that stopped making progress and were re-targeted / regrouped.
     pub stalls: u32,
-    /// Strongest enemy mobile-artillery DPS seen (the `Ai.React` input).
+    /// Strongest enemy mobile-artillery DPS seen (the `Ai.ReactArty` input).
     pub enemy_arty_dps: i32,
 }
 
@@ -1485,6 +1500,8 @@ struct Smart {
     enemy_def_seen: i32,
     /// Phase 124: highest per-unit DPS of enemy mobile artillery (`INDIRECTFIRE`) seen.
     enemy_arty_dps: i32,
+    /// Phase 127: enemy faction mechanics seen (`AiReact::FIELD | BIOMASS | SALVAGE` bits).
+    enemy_mechanics: u8,
     base_hit_tick: u64,
     base_hit_peak: i32,
     /// Phase 82: the adaptive controller (only for [`Difficulty::Adaptive`]).
@@ -1547,6 +1564,7 @@ impl Smart {
             enemy_air_seen: 0,
             enemy_def_seen: 0,
             enemy_arty_dps: 0,
+            enemy_mechanics: 0,
             base_hit_tick: 0,
             base_hit_peak: 0,
             adapt: (level == Difficulty::Adaptive).then(Box::default),
@@ -1688,7 +1706,19 @@ impl Smart {
             self.initialize(w);
         }
         self.adapt(w);
-        let p = self.personality.apply(self.profile());
+        let mut p = self.personality.apply(self.profile());
+        // Phase 127: a content faction's own AI knobs (`Ai.Profile`) and its reactions to
+        // what it has seen (`Ai.React`); FA factions declare none.
+        if let Some(def) = f.def.as_ref() {
+            for (k, val) in &def.ai_profile {
+                let _ = p.set_knob(k, *val);
+            }
+            for r in def.ai_react.iter().filter(|r| r.holds(self.enemy_arty_dps, self.enemy_mechanics)) {
+                for (k, val) in &r.knobs {
+                    let _ = p.set_knob(k, *val);
+                }
+            }
+        }
         if (p.navy || p.air_ctl == 1) && self.sea.is_none() {
             self.sea = Some(navy::Sea::chart(w, self.army, self.tm()));
         }
@@ -1965,18 +1995,28 @@ impl Smart {
         self.enemy_air_seen = ai_threat::decay(self.enemy_air_seen, dt, 6_000).max(air_now);
         self.enemy_def_seen = ai_threat::decay(self.enemy_def_seen, dt, 6_000).max(def_now);
         // Phase 124: strongest enemy artillery seen (factions with `Ai.CounterBattery`).
-        // Phase 155: tracked for every faction — it is also the generic `Ai.React` input
-        // (and what `ai-report` prints); only the production answer is profile-gated.
+        // Phase 155: tracked for every faction — it is also the generic `Ai.ReactArty`
+        // input (and what `ai-report` prints); only the production answer is
+        // profile-gated. The mechanics bits below only feed Phase 127 `Ai.React` rules.
         {
             for c in v.contacts.iter().filter(|c| !c.structure && !c.air && !c.naval) {
-                if let Some(t) = w.unit(c.id).and_then(|u| w.catalog().get(&u.type_id)).filter(|t| is_artillery(t)) {
-                    let dps: i64 = t
-                        .weapons
-                        .iter()
-                        .filter(|wp| wp.anti_surface)
-                        .map(|wp| wp.damage * wp.burst.shots() * TICK_HZ as i64 / i64::from(wp.reset.max(1)) / SCALE)
-                        .sum();
-                    self.enemy_arty_dps = self.enemy_arty_dps.max(dps.min(i64::from(i32::MAX)) as i32);
+                if let Some(dps) = w.unit(c.id).and_then(|u| w.catalog().get(&u.type_id)).and_then(artillery_dps) {
+                    self.enemy_arty_dps = self.enemy_arty_dps.max(dps);
+                }
+            }
+            // Phase 127: which enemy faction mechanics are in play (`Ai.React.EnemyMechanic`).
+            for c in &v.contacts {
+                if let Some(t) = w.unit(c.id).and_then(|u| w.catalog().get(&u.type_id)) {
+                    let l = &t.ext.layer;
+                    if l.field.field_radius > 0 || l.field.needs_field {
+                        self.enemy_mechanics |= crate::faction::AiReact::FIELD;
+                    }
+                    if l.biomass_radius > 0 || l.root_reach > 0 {
+                        self.enemy_mechanics |= crate::faction::AiReact::BIOMASS;
+                    }
+                    if t.ext.salv.hold_cap > 0 {
+                        self.enemy_mechanics |= crate::faction::AiReact::SALVAGE;
+                    }
                 }
             }
         }
@@ -2144,7 +2184,10 @@ impl Smart {
         let lands = v.count(Role::Factory);
         want.land = ((1 + inc / p.fac_per_income.max(1)) as u32).clamp(1, p.max_land_fac as u32);
         if v.mass_float() && lands >= want.land {
-            want.land = (lands + 1).min(p.max_land_fac as u32);
+            // Phase 155: a persistent float buys up to two factories past the profile
+            // cap (the coach's own advice for mass overflow) instead of overflowing.
+            let cap = (p.max_land_fac as u32) + if p.react { 2 } else { 0 };
+            want.land = (lands + 1).min(cap);
         }
         if p.air && has(w, &f.air_factory) && lands >= 1 && (self.enemy_air_seen > 0 || inc >= p.air_income) {
             want.air = 1 + u32::from(p.micro && inc >= 45);
@@ -2216,13 +2259,18 @@ impl Smart {
                 want.mstor = (mex23 * 4).min(12);
             }
         }
+        // Phase 155: floating mass buys storage (raises the cap) even without an
+        // adjacency ring to complete — sitting at cap wastes the whole income.
+        if p.react && v.mass_float() && has(w, &f.mass_storage) {
+            want.mstor = want.mstor.max((v.count(Role::MassStorage) + 2).min(12));
+        }
         if p.turtle && inc >= 15 && has(w, &f.shield) {
             want.shield = 1 + u32::from(inc >= 35);
         } else if p.tech && inc >= 30 && has(w, &f.shield) {
             want.shield = 1 + u32::from(inc >= 60);
         }
         // Phase 155: shields also answer what was actually seen — enemy artillery worth
-        // countering (`Ai.React` trigger) or a real air force — instead of income alone.
+        // countering (`Ai.ReactArty` trigger) or a real air force — instead of income alone.
         if p.react && inc >= 20 && has(w, &f.shield) && (self.enemy_arty_dps >= 25 || self.enemy_air_seen > 300) {
             want.shield = want.shield.max(1 + u32::from(inc >= 50));
         }
@@ -2503,6 +2551,53 @@ impl Smart {
         }
     }
 
+    /// Phase 127: the faction's `Ai.AdjacencyFill` rules: a giver flush against the best own
+    /// receiver (highest tier, then nearest the builder) that has fewer than the rule's givers
+    /// touching it (built, under construction or planned). FA factions have no rules.
+    fn adjacency_fill(&self, v: &mut View, b: &Unit) -> Option<Work> {
+        let w = v.w;
+        let def = v.f.def.clone()?;
+        if def.adjacency_fill.is_empty() || v.mass_stall() {
+            return None;
+        }
+        let inc = v.inc_m_s();
+        let bp = pos(b);
+        for r in &def.adjacency_fill {
+            if inc < r.min_income || !has(w, &r.giver) || !builder_may_build(w, v.f, b, &r.giver) {
+                continue;
+            }
+            let is_receiver = |u: &Unit| {
+                u.army == self.army
+                    && u.alive
+                    && u.tier >= r.min_tier
+                    && if r.receiver == Role::Factory { u.role.is_factory() } else { u.role == r.receiver }
+            };
+            let mut recv: Vec<(std::cmp::Reverse<u8>, i128, UnitId)> = w
+                .units()
+                .filter(|u| is_receiver(u))
+                .map(|u| (std::cmp::Reverse(u.tier), d2(pos(u), bp), u.id))
+                .collect();
+            recv.sort_unstable();
+            for (_, _, rid) in recv.into_iter().take(8) {
+                let Some(rb) = w.unit(rid).map(|u| u.footprint_box()) else { continue };
+                let touching = w
+                    .units()
+                    .filter(|u| {
+                        u.army == self.army && u.alive && u.type_id == r.giver && u.footprint_box().touches_edge(&rb)
+                    })
+                    .count()
+                    + v.reserved.iter().filter(|x| x.touches_edge(&rb)).count();
+                if touching as u32 >= r.max_per_receiver {
+                    continue;
+                }
+                if let Some(slot) = self.find_adj_slot(v, &r.giver, &[rid], false) {
+                    return Some(Work::Build(vec![(r.giver.clone(), slot)]));
+                }
+            }
+        }
+        None
+    }
+
     fn pgen_anchor(&self, v: &View) -> (i64, i64) {
         let lands: Vec<&&Unit> = v.factories.iter().filter(|f| f.role != Role::NavalFactory).collect();
         if lands.is_empty() {
@@ -2703,8 +2798,11 @@ impl Smart {
             let mex_total = v.count(Role::Extractor);
             let mex_building = v.planned[Role::Extractor.code() as usize] > 0;
             // Mass stall only: on an energy stall the extractor finishing changes
-            // nothing — somebody still has to build the generators.
-            if !is_acu && mex_building && mex_total < 6 && v.mass_stall() {
+            // nothing — somebody still has to build the generators. Opening only,
+            // like the factory pause below: mid-game, freezing construction around
+            // every rebuilt extractor starves spending until storage overflows
+            // (coach-suite other-army findings on SCMP_007).
+            if !is_acu && v.tick < 2_400 && mex_building && mex_total < 6 && v.mass_stall() {
                 return None;
             }
             // Only the second extractor jumps the queue (the Varga geometry: one
@@ -2787,8 +2885,21 @@ impl Smart {
         {
             return Some(Work::Build(vec![(f.naval_factory.clone(), s)]));
         }
-        // 2. Mass.
-        if let Some(job) = self.mex_job(v, bp, is_acu) {
+        // 2. Mass. Phase 155: once the home ring stands, factories catch up with the
+        // income before expansion continues — on mex-rich maps (SCMP_007) the Mass
+        // section otherwise always finds another extractor, the army sits on one
+        // factory at 100+ mass/s and overflows at cap for minutes. Root / field
+        // factions keep their own economy order (their engineers owe nodes first).
+        let fac_short = v.p.react
+            && w.root_rule(self.army).is_none()
+            && !self.field_faction(w)
+            && v.count(Role::Factory) < v.want.land
+            && v.count(Role::Extractor) >= 6;
+        if !fac_short && let Some(job) = self.mex_job(v, bp, is_acu) {
+            return Some(job);
+        }
+        // Phase 127: content factions fill adjacency slots (`Ai.AdjacencyFill`; none for FA).
+        if !is_acu && let Some(job) = self.adjacency_fill(v, b) {
             return Some(job);
         }
         // 3. Structures by priority.
@@ -2835,7 +2946,9 @@ impl Smart {
                 continue;
             }
             let site = if role == Role::MassStorage {
-                self.find_adj_site(v, ty)
+                // Phase 155: float storage does not need the adjacency ring.
+                let adj = self.find_adj_site(v, ty);
+                if adj.is_none() && v.p.react && v.mass_float() { self.find_site(v, ty, anchor, ring) } else { adj }
             } else if role == Role::EnergyStorage {
                 self.find_adj_site(v, ty).or_else(|| self.find_site(v, ty, anchor, ring))
             } else {
@@ -3322,6 +3435,27 @@ impl Smart {
                 }
             }
         }
+        // Phase 127: counter-composition units of the `Ai.React` rules that hold.
+        let react_build: Vec<(String, u32)> =
+            v.f.def
+                .as_ref()
+                .map(|d| {
+                    d.ai_react
+                        .iter()
+                        .filter(|r| r.holds(self.enemy_arty_dps, self.enemy_mechanics))
+                        .flat_map(|r| r.build.iter().cloned())
+                        .collect()
+                })
+                .unwrap_or_default();
+        for (id, _) in &react_build {
+            if let Some(t) = cat.get(id)
+                && t.tier <= fac.tier
+                && cat.builder_can_produce(&fac.type_id, id)
+                && !cands.iter().any(|(x, _)| *x == id)
+            {
+                cands.push((id, t));
+            }
+        }
         if cands.is_empty() {
             return None;
         }
@@ -3334,7 +3468,6 @@ impl Smart {
         let raid_short = v.p.raids > 0 && raiders < v.p.raids && v.tick >= v.p.raid_start;
         let escort_aa_short = v.p.exps && self.enemy_air_seen > 0 && self.escort_aa(v) < 2 * self.strat.exps.len();
         let counter = v.f.def.as_ref().and_then(|d| d.counter_battery.as_ref());
-        let battery = counter.is_some_and(|c| self.enemy_arty_dps > 0 && self.enemy_arty_dps >= c.min_dps);
         let items: Vec<(String, u32)> = cands
             .iter()
             .map(|(id, t)| {
@@ -3351,24 +3484,20 @@ impl Smart {
                 }
                 // Phase 124: counter-battery units only against an artillery-heavy enemy.
                 if let Some(c) = counter.filter(|c| c.units.contains(*id)) {
-                    wgt = if battery {
-                        let dps = i64::from(self.enemy_arty_dps.min(c.full_dps));
-                        if c.ramp_from_min {
-                            // Phase 126: from `MinDps` (just above 0) to `FullDps` (full weight).
-                            let (lo, hi) = (i64::from(c.min_dps), i64::from(c.full_dps.max(c.min_dps)));
-                            (i64::from(c.weight) * (dps - lo + 1).max(0) / (hi - lo + 1)) as u32
-                        } else {
-                            (i64::from(c.weight) * dps / i64::from(c.full_dps.max(1))) as u32
-                        }
-                    } else {
-                        0
-                    };
+                    wgt = c.weight_for(self.enemy_arty_dps);
                 }
-                // Phase 155: every other faction answers observed enemy artillery with
-                // its regular artillery on the `Ai.React` curve (data, or the generic
-                // default) — the Phase 124 reaction, generalised instead of per-faction
-                // code. `Ai.CounterBattery` units keep their own curve above.
-                if v.p.react && k == Kind::Artillery && !counter.is_some_and(|c| c.units.contains(*id)) {
+                if let Some((_, rw)) = react_build.iter().rev().find(|(x, _)| x == *id) {
+                    wgt = *rw;
+                }
+                // Phase 155: a faction without an `Ai.CounterBattery` table answers
+                // observed enemy artillery with its regular artillery on the
+                // `Ai.ReactArty` curve (data, or the generic default) — the Phase 124
+                // reaction, generalised instead of per-faction code. Counter-battery
+                // factions keep exactly their Phase 127 tuning (their own curve above
+                // plus any `Ai.React` build weights); the generic curve must not
+                // stack on top of it.
+                if v.p.react && k == Kind::Artillery && counter.is_none() && !react_build.iter().any(|(x, _)| x == *id)
+                {
                     let curve = v.f.def.as_ref().and_then(|d| d.react_ai).unwrap_or(crate::faction::ReactAi::DEFAULT);
                     wgt += curve.arty_weight_at(self.enemy_arty_dps);
                 }
@@ -4615,10 +4744,13 @@ mod tests {
         // Rules 26 (FA adjacency parity): both re-pinned deliberately — the test catalog's
         // structures carry FA adjacency sets and structures pay upkeep
         // (hard52 was 0x0a80_697c_58e9_cb92, hard 0x19fd_8586_e0d8_c8dd).
+        // Rules 27 (Phase 151 motion feel): both re-pinned deliberately — turn from the spawn
+        // facing, brake into stops and corners, turret rest, push cap
+        // (hard52 was 0x0018_99b2_5fdb_7ce0, hard 0x0bf8_1ce9_4dd4_e4a2).
         let w = play(4242, [Difficulty::Hard52, Difficulty::Normal], 3_000);
-        assert_eq!(w.state_hash(), 0x0018_99b2_5fdb_7ce0, "hard52 match on the test catalog: {:016x}", w.state_hash());
+        assert_eq!(w.state_hash(), 0xf950_2286_a3d8_983f, "hard52 match on the test catalog: {:016x}", w.state_hash());
         let w = play(4242, [Difficulty::Hard, Difficulty::Normal], 3_000);
-        assert_eq!(w.state_hash(), 0x0bf8_1ce9_4dd4_e4a2, "AI match on the test catalog: {:016x}", w.state_hash());
+        assert_eq!(w.state_hash(), 0x6458_c9db_9884_0f4c, "AI match on the test catalog: {:016x}", w.state_hash());
         let atan: Vec<i64> = [(1, 0), (0, 1), (-7, 3), (12345, -6789), (-1, -1)]
             .iter()
             .map(|&(y, x)| crate::combat::atan2_mrad(y, x))
@@ -5008,7 +5140,7 @@ mod tests {
     }
 
     /// Phase 155: with strong enemy artillery seen, a reactive profile's land factories
-    /// answer with their own artillery (the `Ai.React` curve); with the knob off — or
+    /// answer with their own artillery (the `Ai.ReactArty` curve); with the knob off — or
     /// nothing worth countering seen — the mix is the old one.
     #[test]
     fn react_curve_answers_seen_artillery_with_artillery() {

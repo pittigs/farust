@@ -36,6 +36,7 @@ UnitBlueprint {
         SkirtOffsetZ = 0,
     },
     Help = 'Root source: reach 18 m, spreads 8 m of biomass. Cheap and fragile.',
+    Adjacency = 'BloomRootGraft',
     Footprint = {
         SizeX = 1,
         SizeZ = 1,

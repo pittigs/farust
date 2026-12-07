@@ -3,6 +3,12 @@
 #
 #   packaging/package.sh                         # host target
 #   packaging/package.sh x86_64-pc-windows-gnu   # cross target (needs its linker)
+#   packaging/package.sh server                  # Phase 157: static Linux server build
+#
+# `server` builds `x86_64-unknown-linux-musl`: one static binary that starts on any x86_64
+# Linux (no glibc version requirement) and runs headless only (host / join with
+# --headless-ticks, sim-run, install-check --headless); it cannot open a window or play
+# sound. Output: dist/farust-<version>-linux-x86_64-server.tar.gz.
 #
 # Output: dist/farust-<version>-<os>-<arch>.tar.gz (.zip for Windows), plus
 # dist/farust-<version>-x86_64.AppImage on Linux when `appimagetool` is on PATH.
@@ -11,6 +17,11 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 target="${1:-}"
+server=0
+if [[ "$target" == "server" ]]; then
+  server=1
+  target="x86_64-unknown-linux-musl"
+fi
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
 export FARUST_BUILD_ID="${FARUST_BUILD_ID:-$(git describe --tags --always --dirty 2>/dev/null || echo local)}"
 
@@ -18,6 +29,7 @@ if [[ -n "$target" ]]; then
   cargo build --release --locked --target "$target"
   bin_dir="target/$target/release"
   os_arch="$target"
+  [[ $server -eq 1 ]] && os_arch="linux-x86_64-server"
 else
   cargo build --release --locked
   bin_dir="target/release"
@@ -30,10 +42,11 @@ case "$os_arch" in *windows*) exe="farust.exe" ;; esac
 name="farust-$version-$os_arch"
 stage="dist/$name"
 rm -rf "$stage"
-mkdir -p "$stage/docs" "$stage/missions" "$stage/examples"
+mkdir -p "$stage/docs" "$stage/missions" "$stage/examples" "$stage/scripts"
 cp "$bin_dir/$exe" "$stage/"
 cp README.md "$stage/"
-cp docs/PLAN.md docs/RELEASE.md docs/CHANGELOG.md "$stage/docs/"
+cp docs/PLAN.md docs/RELEASE.md docs/CHANGELOG.md docs/TWO-MACHINES.md "$stage/docs/"
+cp scripts/two-machines.sh "$stage/scripts/"
 cp missions/*.farust-mission "$stage/missions/"
 cp -r examples/mods "$stage/examples/"
 [[ -f LICENSE ]] && cp LICENSE "$stage/"
@@ -43,6 +56,17 @@ It is found automatically (run `farust platform` to see where it looks); otherwi
 set FA_PATH to the install folder. The game files are only read, never modified.
 Start the main menu with `farust` (or `farust.exe`).
 TXT
+if [[ $server -eq 1 ]]; then
+  cat > "$stage/FIRST-RUN.txt" <<'TXT'
+FARust headless server build (static, any x86_64 Linux). It hosts or joins lockstep
+matches without a window: `farust host 0.0.0.0:15000 SCMP_019 GAME_DIR --headless-ticks 3000`
+or `farust join HOST:15000 GAME_DIR`. It needs only the server data set of a Forged
+Alliance install (about 3.5 GB: gamedata/{units,lua,projectiles,loc_US,mohodata,moholua,
+schook,mods,env}.scd and maps/); `farust install-check GAME_DIR --headless` checks it and
+`scripts/two-machines.sh server-data SRC DEST --copy` builds it from a full install.
+Runbook: docs/TWO-MACHINES.md.
+TXT
+fi
 
 case "$os_arch" in
   *windows*)
@@ -56,7 +80,7 @@ case "$os_arch" in
 esac
 
 # Optional AppImage (Linux x86_64 host builds).
-if [[ -z "$target" && "$(uname -s)" == "Linux" ]] && command -v appimagetool >/dev/null; then
+if [[ $server -eq 0 && -z "$target" && "$(uname -s)" == "Linux" ]] && command -v appimagetool >/dev/null; then
   appdir="dist/AppDir"
   rm -rf "$appdir"
   mkdir -p "$appdir/usr/bin" "$appdir/usr/share/applications" "$appdir/usr/share/metainfo"

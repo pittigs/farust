@@ -66,6 +66,6 @@ FactionBlueprint {
         OpeningFactory = { 'Engineer', 'Scout', 'Engineer', 'Engineer', 'Line', 'Line', 'Engineer' },
         -- Phase 155: reactive counter-battery curve (identical for every FA faction;
         -- per-faction tuning is Phase 127's, as data here).
-        React = { ArtyMinDps = 25, ArtyFullDps = 170, ArtyWeight = 90 },
+        ReactArty = { ArtyMinDps = 25, ArtyFullDps = 170, ArtyWeight = 90 },
     },
 }

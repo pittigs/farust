@@ -6,7 +6,7 @@
 //! `standin-strong` = a good player, Phase 82) matches and prints a readable behaviour
 //! report: opening / expansion timing, scouting, reaction to raids, T2 / T3 and
 //! experimental timing, retreat / regroup counts, commander safety, adjacency and shield
-//! use, the counter-battery reaction (`Ai.React`), and the difficulty ladder against the
+//! use, the counter-battery reaction (`Ai.ReactArty`), and the difficulty ladder against the
 //! stand-ins. Each behaviour gets a scripted sanity verdict (PASS / WARN / FAIL with the
 //! measured numbers), so a regression in *how* the AI plays is visible even when its win
 //! rate does not move.
@@ -453,7 +453,7 @@ pub fn evaluate(matches: &[MatchReport]) -> Vec<Check> {
                 pct_of(shield_ok, developed.len())
             ),
         });
-        // 9. Counter-battery reaction (Ai.React): facing real artillery -> own artillery.
+        // 9. Counter-battery reaction (Ai.ReactArty): facing real artillery -> own artillery.
         let (mut faced, mut answered) = (0usize, 0usize);
         for m in &hard_games {
             for side in 0..2 {
@@ -878,7 +878,14 @@ mod tests {
         let map_id = std::env::var("TRACE_MAP").unwrap_or_else(|_| "SCMP_023".into());
         let map = MapContext::load(&game_dir, &map_id).unwrap();
         let diff: Difficulty = std::env::var("TRACE_AI").unwrap_or_else(|_| "hard".into()).parse().unwrap();
-        let mut w = Skirmish::on_map(cat, &map, &[(0, 0), (1, 0)], 1).unwrap();
+        let facs: Vec<usize> = std::env::var("TRACE_FACTIONS")
+            .unwrap_or_else(|_| "uef,uef".into())
+            .split(',')
+            .map(|k| cat.faction_index(k.trim()).unwrap())
+            .collect();
+        let seed: u64 = std::env::var("TRACE_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
+        let until: u64 = std::env::var("TRACE_TICKS").ok().and_then(|s| s.parse().ok()).unwrap_or(2_400);
+        let mut w = Skirmish::on_map(cat, &map, &[(0, facs[0]), (1, facs[1 % facs.len()])], seed).unwrap();
         let start = w.army(0).unwrap().start;
         eprintln!("start0 {start:?}; mass points by distance (m):");
         let mut pts: Vec<(i64, usize, (i64, i64))> = w
@@ -896,20 +903,36 @@ mod tests {
         }
         let mut ais = [ScriptedAi::with_difficulty(0, diff), ScriptedAi::with_difficulty(1, diff)];
         let who: u8 = std::env::var("TRACE_ARMY").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
-        while w.tick() < 2_400 && w.result().is_none() {
+        while w.tick() < until && w.result().is_none() {
             for ai in &mut ais {
                 ai.think(&mut w);
             }
             w.step();
             if w.tick().is_multiple_of(300) {
                 let a = w.army(who).unwrap();
+                let fac_busy = w
+                    .units()
+                    .filter(|u| {
+                        u.alive
+                            && u.army == who
+                            && u.role.is_factory()
+                            && (u.build.is_some() || !u.production.is_empty())
+                    })
+                    .count();
+                let fac_all = w.units().filter(|u| u.alive && u.army == who && u.role.is_factory()).count();
+                let mex = w.units().filter(|u| u.alive && u.army == who && u.role == Role::Extractor).count();
                 eprintln!(
-                    "t{} mass {} (+{}/s) energy {} (+{}/s) ai: {}",
+                    "t{} mass {}/{} (+{}/s) energy {} (+{}/s) fac {}/{} mex {} units {} ai: {}",
                     w.tick(),
                     a.mass / SCALE,
+                    a.mass_cap / SCALE,
                     a.income_mass / 100,
                     a.energy / SCALE,
                     a.income_energy / 100,
+                    fac_busy,
+                    fac_all,
+                    mex,
+                    w.units().filter(|u| u.alive && u.army == who).count(),
                     ais[who as usize].army_status(&w)
                 );
                 for u in
@@ -945,7 +968,8 @@ mod tests {
         for (map_id, what) in [("SCMP_023", "Varga Pass"), ("SCMP_013", "Winter Duel")] {
             let Ok(map) = MapContext::load(&game_dir, map_id) else { return };
             let w = Skirmish::on_map(cat.clone(), &map, &[(0, 0), (1, 0)], 1).unwrap();
-            let r = play_report_game(w, &hard, &hard, 9_000);
+            // 20 min: on the merged tree Varga's second side techs at ~15:02.
+            let r = play_report_game(w, &hard, &hard, 12_000);
             for (i, s) in r.sides.iter().enumerate() {
                 assert!(
                     s.mex_peak >= 6 && s.income_end >= 10,

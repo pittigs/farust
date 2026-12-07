@@ -37,6 +37,7 @@ UnitBlueprint {
         SkirtOffsetZ = 0,
     },
     Help = 'T2 energy generator (650 E/s). High-output energy core for wells and gates.',
+    Adjacency = 'LatticeCore2',
     Footprint = {
         SizeX = 3,
         SizeZ = 3,

@@ -518,7 +518,11 @@ fn phase103_exit_modes_on_fa_data() {
             // game now ends by commander kill at tick 8 199 with the hill at 271 / 300, before
             // the hill can decide. Sweep (`koth_seed_sweep`, seeds 1-8): the hill decides on
             // seeds 4 and 7 only; hard-AI players survive 6 / 8 (seeds 1-2 fall to the waves).
-            let mut w = build_world(cat.clone(), &map, s.clone(), 4, options, Some(&mode)).unwrap();
+            // Seed 2 since rules 29 (Phase 155 merged over Phase 151 motion + factory
+            // catch-up): games got decisive earlier — re-sweep seeds 1-8: the hill decides
+            // only on seed 2 (commander kills at 5 485–9 799 elsewhere); players survive
+            // 5 / 8 (seeds 1, 4, 7 fall to the waves).
+            let mut w = build_world(cat.clone(), &map, s.clone(), 2, options, Some(&mode)).unwrap();
             if threads > 1 {
                 w.set_worker_pool(Some(Arc::new(WorkerPool::new(threads))));
             }

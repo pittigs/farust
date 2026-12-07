@@ -1220,6 +1220,49 @@ impl VfxSystem {
         }
     }
 
+    /// Phase 153: one tick of a burning tree: a flame lick (additive) and a smoke puff,
+    /// weaker as the fire dies down (`strength` 1 → 0).
+    pub fn spawn_tree_fire(&mut self, pos: [f32; 3], strength: f32) {
+        self.class = FxClass::Ambient;
+        let k = strength.clamp(0.0, 1.0);
+        if k <= 0.02 {
+            return;
+        }
+        let jx = self.rand_signed() * 0.6;
+        let jz = self.rand_signed() * 0.6;
+        let (r0, r1, r2, r3, r4) = (self.rand01(), self.rand01(), self.rand01(), self.rand01(), self.rand01());
+        self.push_particle(
+            Particle::from_two_colors(
+                [pos[0] + jx, pos[1], pos[2] + jz],
+                [jx * 0.3, 1.6 + r0 * 1.2, jz * 0.3],
+                0.0,
+                0.9 + 0.8 * k,
+                0.3,
+                [1.0, 0.62, 0.22, 0.85 * k],
+                [0.85, 0.22, 0.05, 0.0],
+                0.45 + r1 * 0.25,
+                0.0,
+            ),
+            false,
+        );
+        if r2 < 0.6 {
+            self.push_particle(
+                Particle::from_two_colors(
+                    [pos[0] + jx, pos[1] + 0.8, pos[2] + jz],
+                    [jx * 0.4 + 0.25, 1.1 + r3 * 0.8, jz * 0.4],
+                    0.15,
+                    1.0 + 0.6 * k,
+                    3.2 + 2.0 * k,
+                    [0.20, 0.18, 0.17, 0.42 * k + 0.12],
+                    [0.10, 0.10, 0.11, 0.0],
+                    2.2 + r4 * 1.4,
+                    1.0,
+                ),
+                false,
+            );
+        }
+    }
+
     /// Emits an electric shield impact shimmer.
     pub fn spawn_shield_hit(&mut self, pos: [f32; 3], team_rgb: [f32; 3]) {
         self.class = FxClass::Ambient;
