@@ -235,6 +235,58 @@ pub const SNAPSHOT_WARMUP_TICKS: u64 = 40;
 /// the mesh origin on `y = 0` like FA, which puts the model origin on the terrain: structure
 /// foundations below the origin stay underground and a mesh authored above its origin keeps
 /// its height (before, the lowest vertex sat on the ground and lifted every foundation).
+/// Phase 159: the vision and omni circles of an army's team, for culling shot effects in the fog
+/// the same way units are (`Skirmish::intel_visibility`: vision, or omni while powered).
+pub struct VisionCircles {
+    /// `(x, z, r²)` in world units.
+    circles: Vec<(f32, f32, f32)>,
+}
+
+impl VisionCircles {
+    pub fn of(world: &crate::skirmish::Skirmish, army: crate::skirmish::ArmyId) -> Self {
+        let s = crate::sim::SCALE as f32;
+        let circles = world
+            .units()
+            .filter(|u| u.alive && u.carried_by.is_none() && world.are_allies(army, u.army))
+            .map(|u| {
+                let omni = if u.maint_stalled { 0 } else { u.omni_radius };
+                let r = u.vision_radius.max(omni) as f32 / s;
+                (u.pos.x as f32 / s, u.pos.y as f32 / s, r * r)
+            })
+            .filter(|c| c.2 > 0.0)
+            .collect();
+        Self { circles }
+    }
+
+    /// `true` when world point `(x, z)` lies inside any circle.
+    pub fn sees(&self, x: f32, z: f32) -> bool {
+        self.circles.iter().any(|&(cx, cz, r2)| (x - cx) * (x - cx) + (z - cz) * (z - cz) <= r2)
+    }
+}
+
+/// Footprint fit used when a unit has no blueprint `UniformScale` (content art, procedural
+/// fallback meshes): the widest footprint side, at least 1.6 m.
+pub fn footprint_mesh_span(utype: &crate::skirmish::UnitType) -> f32 {
+    (utype.size[0].max(utype.size[2]) as f32 / crate::sim::SCALE as f32).max(1.6)
+}
+
+/// Phase 159: horizontal world span a unit mesh is normalised to. FA draws every mesh at its
+/// raw size × `Display.UniformScale`, so with a blueprint scale the span is exactly that (the
+/// engineer at 0.075 stays smaller than the ACU at 0.105). Before, every mesh was fitted to its
+/// footprint with a 1.6 m floor, which blew small units (engineers) up past the ACU. Without a
+/// blueprint scale the footprint fit is kept ([`footprint_mesh_span`]).
+pub fn unit_mesh_span(utype: &crate::skirmish::UnitType, raw_span: f32, uniform_scale: Option<f32>) -> f32 {
+    match uniform_scale {
+        Some(s) if s.is_finite() && s > 0.0 && raw_span.is_finite() && raw_span > 1e-3 => raw_span * s,
+        _ => footprint_mesh_span(utype),
+    }
+}
+
+/// Widest horizontal extent (X or Z) of raw mesh bounds.
+pub fn raw_mesh_span(min: [f32; 3], max: [f32; 3]) -> f32 {
+    (max[0] - min[0]).abs().max((max[2] - min[2]).abs())
+}
+
 pub fn normalization_for_bounds(min: [f32; 3], max: [f32; 3], target_span: f32) -> ([f32; 3], f32) {
     let cx = (min[0] + max[0]) * 0.5;
     let cz = (min[2] + max[2]) * 0.5;
@@ -1266,6 +1318,8 @@ struct BuilderFx {
     dst: [f32; 3],
     rgb: [f32; 3],
     faction: crate::effects::Faction,
+    /// A factory building (FA picks a separate Aeon beam set for factories).
+    factory: bool,
 }
 
 /// Strategic icon anchor: world position, atlas UV rect, tint, native size `[w, h]` in pixels.
@@ -1299,6 +1353,9 @@ struct LivingFrame {
     proj_shooter: U32Map<String>,
     /// `(last_pos, last_trail_tail, splash_r, frame_no)` per live projectile.
     prev_proj: U32Map<([f32; 3], [f32; 3], f32, u64)>,
+    /// Phase 159: live enemy projectiles outside the viewer's vision this frame (not drawn; no
+    /// impact burst when they vanish there).
+    proj_hidden: U32Map<()>,
     proj_draw: Vec<ProjDraw>,
     shields: Vec<GpuUnitInstance>,
     /// Immediate (this frame only) glow billboards `(pos, size, rgba)` and streaks `(a, b, width, rgba)`.
@@ -2363,6 +2420,7 @@ fn update_unit_vis<'a>(
     // 6. Construction, factory production, assist, repair & reclaim beams from `BuildEffectBones`.
     if vis && (fx.is_builder || fx.is_factory) {
         let mut beam_target: Option<([f32; 3], [f32; 3])> = None;
+        let mut aeon_base: Option<[f32; 3]> = None;
         let army_c = army_rgb_fast(u.army);
         if let Some(job) = &u.build {
             let prog = (job.progress_permille() as f32 / 1000.0).clamp(0.05, 0.98);
@@ -2386,6 +2444,9 @@ fn update_unit_vis<'a>(
             } else {
                 ground(job.x, job.y, 0.0)
             };
+            // Phase 159: FA aims every Aeon build beam at the unit being built (factories: at
+            // the build bone), where its mercury pool sits, not at a point sweeping the seam.
+            aeon_base = Some(base_dst);
             let ph = unit_anim_phase(u.id) * std::f32::consts::TAU;
             let sweep_r = target_r * target_rs * 0.38;
             let seam_y = base_dst[1] + prog * target_h * target_rs;
@@ -2408,6 +2469,11 @@ fn update_unit_vis<'a>(
                             } else {
                                 ground(job.x, job.y, prog * th * zb.powf(0.45))
                             };
+                            aeon_base = Some(if tgt.role.is_factory() && tgt.speed > 0 {
+                                ctx.ground_xz(tvis.xz[0], tvis.xz[1], 0.0)
+                            } else {
+                                ground(job.x, job.y, 0.0)
+                            });
                             beam_target = Some((dst, army_c));
                         }
                     }
@@ -2436,6 +2502,11 @@ fn update_unit_vis<'a>(
         }
         if let Some((dst, col)) = beam_target {
             let fac = crate::effects::Faction::from_unit_id(&u.type_id);
+            let dst = match aeon_base {
+                Some(base) if fac == crate::effects::Faction::Aeon => base,
+                _ => dst,
+            };
+            let factory = fx.is_factory && u.build.is_some() && !is_upgrading;
             let mut origins = Vec::new();
             if let Some(r) = rig
                 && !r.controls.build_effect_bones.is_empty()
@@ -2448,7 +2519,7 @@ fn update_unit_vis<'a>(
                 origins.push([pos[0], pos[1] + 0.7 * zb, pos[2]]);
             }
             for &src in &origins {
-                out.builders.push(BuilderFx { src, dst, rgb: col, faction: fac });
+                out.builders.push(BuilderFx { src, dst, rgb: col, faction: fac, factory });
             }
             out.origins.push((u.id, origins));
         }
@@ -3073,7 +3144,6 @@ impl LivingBattlefield {
             let tex_max = crate::low_end::RenderProfile::current().max_mesh_texture();
             let built: Vec<Option<UnitRenderAssets>> = par_map_ordered(&ids, threads, |i, id| {
                 let utype = catalog.types.get(id)?;
-                let target_span = (utype.size[0].max(utype.size[2]) as f32 / crate::sim::SCALE as f32).max(1.6);
                 // Same candidate order as `play::UnitMeshCache` so vertex bone indices line up.
                 let (used_lod0, scm) =
                     [("_lod0.scm", true), ("_lod1.scm", false)].into_iter().find_map(|(suf, is0)| {
@@ -3081,8 +3151,11 @@ impl LivingBattlefield {
                         (!m.vertices.is_empty() && !m.indices.is_empty() && m.bounds.is_some()).then_some((is0, m))
                     })?;
                 let b = scm.bounds?;
+                let span_raw = raw_mesh_span(b.min, b.max);
+                // Phase 159: FA scale (raw mesh × `UniformScale`), same as `play::UnitMeshCache`.
+                let bp_scale = infos[i].as_ref().and_then(|inf| inf.has_uniform_scale.then_some(inf.uniform_scale));
+                let target_span = unit_mesh_span(utype, span_raw, bp_scale);
                 let (norm_offset, norm_scale) = normalization_for_bounds(b.min, b.max, target_span);
-                let span_raw = (b.max[0] - b.min[0]).abs().max((b.max[2] - b.min[2]).abs());
                 // Above-ground height (the origin is the ground line).
                 let height = (b.max[1] * norm_scale).max(0.2);
                 let vertex_bones: Vec<f32> = scm.vertices.iter().map(|v| f32::from(v.bone_indices[0])).collect();
@@ -3726,6 +3799,7 @@ impl LivingBattlefield {
             f.wrecks_seen.clear();
             f.dead_poses.clear();
             f.prev_proj.clear();
+            f.proj_hidden.clear();
             f.proj_kind.clear();
             f.proj_shooter.clear();
             f.primed = false;
@@ -4290,8 +4364,21 @@ impl LivingBattlefield {
                 out.push(ProjOut { id: p.id, pos, dir, r, len, pscale, key, wfx, prev_trail_tail });
             })
         };
+        // Phase 159: enemy shots are drawn only inside the viewer team's vision / omni (FA hides
+        // projectile entities in the fog); own and allied shots always show.
+        let fog = viewer.map(|a| (a, VisionCircles::of(world, a)));
+        let proj_seen = |army: crate::skirmish::ArmyId, pos: [f32; 3]| match &fog {
+            Some((a, c)) => world.are_allies(*a, army) || c.sees(pos[0], pos[2]),
+            None => true,
+        };
         for (o, p) in proj_outs.into_iter().flatten().zip(&projs) {
             let ProjOut { id, pos, dir, r, len, pscale, key, wfx: proj_wfx, prev_trail_tail } = o;
+            if !proj_seen(p.army, pos) {
+                f.proj_hidden.insert(id, ());
+                f.prev_proj.insert(id, (pos, add_scaled(pos, dir, -len * 0.5), r, frame_no));
+                continue;
+            }
+            f.proj_hidden.remove(&id);
             let rgb = army_rgb_fast(p.army);
             let hot = [0.55 + rgb[0] * 0.45, 0.55 + rgb[1] * 0.45, 0.55 + rgb[2] * 0.45, 0.95];
             let glow = if p.is_nuke {
@@ -4399,7 +4486,9 @@ impl LivingBattlefield {
             for (id, pos, r) in vanished_proj {
                 f.prev_proj.remove(&id);
                 let shooter_tid = f.proj_shooter.remove(&id);
-                if f.primed {
+                // Phase 159: no impact burst for a shot that vanished in the fog.
+                let hidden = f.proj_hidden.remove(&id).is_some();
+                if f.primed && !hidden {
                     if r >= 18.0 {
                         if !self.effects.nuke.is_empty() {
                             f.vfx.spawn_emitters(
@@ -4456,6 +4545,9 @@ impl LivingBattlefield {
         if f.proj_shooter.len() > proj_count {
             f.proj_shooter.retain(|id, _| f.prev_proj.contains_key(id));
         }
+        if f.proj_hidden.len() > proj_count {
+            f.proj_hidden.retain(|id, _| f.prev_proj.contains_key(id));
+        }
 
         // Build beams (`BeamBlueprint`) and build sparks (`EmitterBlueprint`, ~24/s per active builder).
         let spark_n = if f.primed {
@@ -4467,13 +4559,17 @@ impl LivingBattlefield {
             6
         };
         for b in &builders {
-            if let Some(beam) = self.effects.build_beam_fx(b.faction) {
+            for beam in self.effects.build_beam_fx(b.faction, b.factory) {
+                // Phase 159: alpha-blended textured strands carry FA's material (Aeon's
+                // `debris_alpha_03` liquid metal) in its own colour; only the glow beams take
+                // the army / order tint.
+                let material = beam.has_texture && !beam.bp.blend_mode.is_additive();
                 f.beams.push(BeamDraw {
                     a: b.src,
                     b: b.dst,
                     beam: beam.clone(),
                     width_scale: zb.sqrt(),
-                    tint: Some(b.rgb),
+                    tint: (!material).then_some(b.rgb),
                 });
             }
             let bfx = self.effects.build_sparks_fx(b.faction);
@@ -5402,9 +5498,9 @@ pub fn compute_anim_coverage(game_dir: &Path) -> Result<AnimCoverageReport, Stri
         let (rig, fx) = match scm {
             Some(ref m) => {
                 let b = m.bounds.unwrap();
-                let target_span = (utype.size[0].max(utype.size[2]) as f32 / crate::sim::SCALE as f32).max(1.6);
-                let (off, sc) = normalization_for_bounds(b.min, b.max, target_span);
-                let span_raw = (b.max[0] - b.min[0]).abs().max((b.max[2] - b.min[2]).abs());
+                let span_raw = raw_mesh_span(b.min, b.max);
+                let bp_scale = infos[i].as_ref().and_then(|inf| inf.has_uniform_scale.then_some(inf.uniform_scale));
+                let (off, sc) = normalization_for_bounds(b.min, b.max, unit_mesh_span(utype, span_raw, bp_scale));
                 let (rig, fx, _) = build_unit_rig_and_fx(
                     utype,
                     m,
@@ -5965,6 +6061,50 @@ mod tests {
         assert_eq!(frame.instances[2].lod, 2);
         assert_eq!(frame.lod_counts, [1, 1, 1]);
         assert!((frame.instances[0].health_ratio - 0.8).abs() < 1e-6);
+    }
+
+    /// Phase 159: enemy shells outside the viewer team's vision are neither drawn nor burst on
+    /// impact; without fog (or for the shooting army) the same shells are drawn.
+    #[test]
+    fn phase159_enemy_shots_in_the_fog_are_not_drawn() {
+        let mut w = crate::skirmish::tests::test_world(5);
+        let scmap = crate::ground_audit::synthetic_scmap(0.0);
+        let target = w.spawn_unit(0, "RT", (60 * crate::sim::SCALE, 60 * crate::sim::SCALE)).unwrap();
+        // Test artillery: range 30 m; the target sees 26 m, so shells start in its fog.
+        for dx in [-1_500, 0, 1_500] {
+            w.spawn_unit(1, "BA", (60 * crate::sim::SCALE + dx, 89 * crate::sim::SCALE + 500)).unwrap();
+        }
+        let _ = target;
+        let (fog, clear, own) =
+            (LivingBattlefield::default(), LivingBattlefield::default(), LivingBattlefield::default());
+        let mut interp = crate::interp::RenderInterp::default();
+        let (mut hidden_seen, mut shown_seen) = (0, 0);
+        for _ in 0..400 {
+            interp.capture_before_step(&w);
+            w.step();
+            interp.sync_world(&w);
+            interp.set_alpha(1.0);
+            let alive: Vec<&crate::skirmish::Unit> = w.units().collect();
+            fog.begin_frame(&w, &alive, &interp, &scmap, Some(0), 1.0);
+            clear.begin_frame(&w, &alive, &interp, &scmap, None, 1.0);
+            own.begin_frame(&w, &alive, &interp, &scmap, Some(1), 1.0);
+            let vision = VisionCircles::of(&w, 0);
+            let (ff, cf, of) = (fog.frame.borrow(), clear.frame.borrow(), own.frame.borrow());
+            assert!(cf.proj_hidden.is_empty() && of.proj_hidden.is_empty(), "no fog / own shots: all drawn");
+            for (idx, p) in w.projectiles().enumerate().filter(|(_, p)| p.army == 1) {
+                let pv = interp.proj_visual_aligned(idx, p);
+                let hidden = ff.proj_hidden.contains_key(&p.id);
+                assert_eq!(hidden, !vision.sees(pv.xz[0], pv.xz[1]), "shell {} at {:?}", p.id, pv.xz);
+                if hidden {
+                    hidden_seen += 1;
+                } else {
+                    shown_seen += 1;
+                }
+            }
+            assert!(ff.glows.len() <= cf.glows.len());
+        }
+        assert!(hidden_seen > 0, "some shells flew through the fog");
+        assert!(shown_seen > 0, "some shells reached the target's vision");
     }
 
     #[test]

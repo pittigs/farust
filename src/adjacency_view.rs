@@ -187,6 +187,18 @@ impl LinkFaction {
         }
     }
 
+    /// FA beam `Thickness` (world units, full width) of the faction's link: the stock
+    /// `adjacency_<faction>_beam_01_emit.bp` values (UEF 0.015, Cybran 0.025, Aeon 0.05);
+    /// Seraphim draws no beam (node emitters only) and content factions borrow Cybran's.
+    pub const fn fallback_thickness(self) -> f32 {
+        match self {
+            Self::Uef => 0.015,
+            Self::Cybran | Self::Other => 0.025,
+            Self::Aeon => 0.05,
+            Self::Seraphim => 0.02,
+        }
+    }
+
     const fn index(self) -> usize {
         match self {
             Self::Uef => 0,
@@ -198,11 +210,12 @@ impl LinkFaction {
     }
 }
 
-/// Link hue per faction from the FA beam blueprint's `StartColor` in `effects.scd` under
-/// `game_dir`, normalised to full brightness (FA blends its beams additively over a texture at
-/// alpha 0.1–0.5; farust draws flat alpha-blended quads, so the brightness and alpha are ours).
-pub fn load_link_rgb(game_dir: &Path) -> [[f32; 3]; 5] {
-    let mut t = LinkFaction::ALL.map(LinkFaction::fallback_rgb);
+/// Link hue and wire thickness per faction from the FA beam blueprint (`StartColor`,
+/// `Thickness`) in `effects.scd` under `game_dir`. The hue is normalised to full brightness (FA
+/// blends its beams additively over a texture at alpha 0.1–0.5; farust draws flat alpha-blended
+/// quads, so the brightness and alpha are ours). Without an install: [`LinkFaction`] fallbacks.
+pub fn load_link_style(game_dir: &Path) -> [LinkStyle; 5] {
+    let mut t = LinkFaction::ALL.map(|f| LinkStyle { rgb: f.fallback_rgb(), thickness: f.fallback_thickness() });
     let effects = crate::scd::gamedata_dir(game_dir).join("effects.scd");
     if !effects.is_file() {
         return t;
@@ -220,22 +233,37 @@ pub fn load_link_rgb(game_dir: &Path) -> [[f32; 3]; 5] {
             let c = b.start_color;
             let m = c[0].max(c[1]).max(c[2]);
             if m > 0.0 {
-                t[f.index()] = [c[0] / m, c[1] / m, c[2] / m];
+                t[f.index()].rgb = [c[0] / m, c[1] / m, c[2] / m];
+            }
+            if b.thickness.is_finite() && b.thickness > 0.0 {
+                t[f.index()].thickness = b.thickness;
             }
         }
     }
     t
 }
 
-fn link_rgb_table() -> &'static [[f32; 3]; 5] {
-    static TABLE: OnceLock<[[f32; 3]; 5]> = OnceLock::new();
-    TABLE.get_or_init(|| load_link_rgb(&crate::scd::default_game_dir()))
+/// Phase 159: one faction's link look: hue and FA beam thickness (world units, full width).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LinkStyle {
+    pub rgb: [f32; 3],
+    pub thickness: f32,
+}
+
+fn link_style_table() -> &'static [LinkStyle; 5] {
+    static TABLE: OnceLock<[LinkStyle; 5]> = OnceLock::new();
+    TABLE.get_or_init(|| load_link_style(&crate::scd::default_game_dir()))
 }
 
 /// Link colour of a pair (receiver's faction, as in FA) with alpha `a`.
 pub fn link_color(receiver: &UnitType, a: f32) -> [f32; 4] {
-    let c = link_rgb_table()[LinkFaction::of(receiver).index()];
+    let c = link_style_table()[LinkFaction::of(receiver).index()].rgb;
     [c[0], c[1], c[2], a]
+}
+
+/// FA wire thickness of a pair's link (receiver's faction).
+pub fn link_thickness(receiver: &UnitType) -> f32 {
+    link_style_table()[LinkFaction::of(receiver).index()].thickness
 }
 
 /// FA's hub placement (`CreateAdjacencyBeams` L877–975, simplified): each hub sits on the
@@ -271,9 +299,18 @@ fn mesh_half(t: &UnitType) -> (i64, i64) {
     (t.size[0] / 2, t.size[2] / 2)
 }
 
-/// Draws one link: a beam between the two hubs just above the ground (where FA draws it, in the
-/// gap between the meshes), a brighter core strand, and a node at each hub — the receiver's node
-/// larger, so the direction of the bonus reads at a glance.
+/// Phase 159: half-width (world units) of a link's core wire: FA's beam `thickness` (full
+/// width), never thinner than ~1.5 px at the current zoom so the wire does not alias away, and at
+/// most 0.06 m — FA draws these as fine wires, not bars. `emphasis` widens hovered / selected links.
+pub fn link_half_width(thickness: f32, zoom_boost: f32, emphasis: f32) -> f32 {
+    let floor = 0.018 * zoom_boost.max(1.0).sqrt();
+    (thickness * 0.5).max(floor).min(0.06) * emphasis
+}
+
+/// Draws one link the way FA's `CreateAdjacencyBeams` does: a fine wire between the two hubs just
+/// above the ground (FA: hub height + 0.05, in the gap between the meshes) with a faint glow
+/// around it, and a small node at each hub — the receiver's node larger, so the direction of the
+/// bonus still reads at a glance. `thickness` is the faction's FA beam thickness ([`link_thickness`]).
 #[allow(clippy::too_many_arguments)] // mirrors the other overlay helpers' (verts, indices, scmap, ...) shape
 pub fn append_link(
     verts: &mut Vec<GpuVertex>,
@@ -282,40 +319,33 @@ pub fn append_link(
     giver_hub: (f32, f32),
     receiver_hub: (f32, f32),
     color: [f32; 4],
+    thickness: f32,
     zoom_boost: f32,
     emphasis: f32,
 ) {
-    let w = (0.10 * zoom_boost.sqrt()).clamp(0.08, 0.36) * emphasis;
-    let lift = 0.30;
+    let w = link_half_width(thickness, zoom_boost, emphasis);
+    let lift = 0.12;
     let p = |x: f32, z: f32| [x, sample_terrain_y(scmap, x, z) + lift, z];
     let (g, r) = (giver_hub, receiver_hub);
     let (dx, dz) = (r.0 - g.0, r.1 - g.1);
     let len = (dx * dx + dz * dz).sqrt();
-    // Subdivide per metre so the beam follows uneven ground.
+    // Subdivide per metre so the wire follows uneven ground.
     let n = (len.ceil() as usize).clamp(1, 16);
-    let halo = [color[0], color[1], color[2], color[3] * 0.35];
+    let glow = [color[0], color[1], color[2], color[3] * 0.22];
     let core = [color[0] * 0.6 + 0.4, color[1] * 0.6 + 0.4, color[2] * 0.6 + 0.4, color[3]];
     for k in 0..n {
         let (t0, t1) = (k as f32 / n as f32, (k + 1) as f32 / n as f32);
         let a = p(g.0 + dx * t0, g.1 + dz * t0);
         let b = p(g.0 + dx * t1, g.1 + dz * t1);
-        append_beam(verts, indices, a, b, w * 1.6, halo);
-        append_beam(verts, indices, [a[0], a[1] + 0.02, a[2]], [b[0], b[1] + 0.02, b[2]], w * 0.55, core);
+        append_beam(verts, indices, a, b, w * 2.5, glow);
+        append_beam(verts, indices, [a[0], a[1] + 0.01, a[2]], [b[0], b[1] + 0.01, b[2]], w, core);
     }
-    // Nodes: a flat bar plus a crossing one (reads as a node at every zoom); receiver 1.6× larger.
-    for (c, s) in [(g, 1.0f32), (r, 1.6f32)] {
-        let half = w * 2.6 * s;
-        let y = sample_terrain_y(scmap, c.0, c.1) + lift + 0.04;
-        let col = [color[0], color[1], color[2], color[3]];
-        append_beam(verts, indices, [c.0 - half, y, c.1], [c.0 + half, y, c.1], half, col);
-        append_beam(
-            verts,
-            indices,
-            [c.0, y + 0.01, c.1 - half * 0.7],
-            [c.0, y + 0.01, c.1 + half * 0.7],
-            half * 0.45,
-            core,
-        );
+    // Nodes: small crossing bars at each hub (FA's node meshes); the receiver's 1.5× larger.
+    for (c, s) in [(g, 1.0f32), (r, 1.5f32)] {
+        let half = (w * 3.0).max(0.07) * s;
+        let y = sample_terrain_y(scmap, c.0, c.1) + lift + 0.02;
+        append_beam(verts, indices, [c.0 - half, y, c.1], [c.0 + half, y, c.1], half * 0.35, core);
+        append_beam(verts, indices, [c.0, y + 0.01, c.1 - half], [c.0, y + 0.01, c.1 + half], half * 0.35, core);
     }
 }
 
@@ -380,7 +410,17 @@ pub fn append_link_effects(
         let focus =
             [p.giver, p.receiver].iter().any(|id| session.ui.hover_unit == Some(*id) || session.selected.contains(id));
         let (alpha, emphasis) = if focus { (0.95, 1.5) } else { (0.78, 1.0) };
-        append_link(verts, indices, scmap, milli_f(gh), milli_f(rh), link_color(rt, alpha), zoom_boost, emphasis);
+        append_link(
+            verts,
+            indices,
+            scmap,
+            milli_f(gh),
+            milli_f(rh),
+            link_color(rt, alpha),
+            link_thickness(rt),
+            zoom_boost,
+            emphasis,
+        );
     }
 }
 
@@ -406,7 +446,17 @@ pub fn append_candidate_links(
             };
             let receiver_t = if link.incoming { bt } else { world.catalog().get(&link.neighbour_type).unwrap_or(bt) };
             let (gh, rh) = if link.incoming { (oh, ch) } else { (ch, oh) };
-            append_link(verts, indices, scmap, milli_f(gh), milli_f(rh), link_color(receiver_t, 0.9), zoom_boost, 1.3);
+            append_link(
+                verts,
+                indices,
+                scmap,
+                milli_f(gh),
+                milli_f(rh),
+                link_color(receiver_t, 0.9),
+                link_thickness(receiver_t),
+                zoom_boost,
+                1.3,
+            );
         }
     }
 }

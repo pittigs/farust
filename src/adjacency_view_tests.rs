@@ -218,16 +218,42 @@ fn fa_factions_scripted_reproduction() {
     }
 }
 
-/// FA data: the link colours come from the install's beam blueprints.
+/// FA data: the link colours and wire thickness come from the install's beam blueprints.
 #[test]
 fn fa_link_colours_from_install() {
     let game_dir = crate::scd::default_game_dir();
     if !crate::scd::gamedata_dir(&game_dir).join("effects.scd").is_file() {
         return;
     }
-    let t = load_link_rgb(&game_dir);
+    let t = load_link_style(&game_dir);
     // adjacency_uef_beam_01: (0.2, 0.2, 1); cybran: (1, 0.2, 0.2); aeon: (0.2, 0.5, 0.8).
-    assert_eq!(t[0], [0.2, 0.2, 1.0]);
-    assert_eq!(t[1], [1.0, 0.2, 0.2]);
-    assert!((t[2][0] - 0.25).abs() < 1e-5 && (t[2][1] - 0.625).abs() < 1e-5 && (t[2][2] - 1.0).abs() < 1e-6);
+    assert_eq!(t[0].rgb, [0.2, 0.2, 1.0]);
+    assert_eq!(t[1].rgb, [1.0, 0.2, 0.2]);
+    let a = t[2].rgb;
+    assert!((a[0] - 0.25).abs() < 1e-5 && (a[1] - 0.625).abs() < 1e-5 && (a[2] - 1.0).abs() < 1e-6);
+    // Phase 159: `Thickness` 0.015 / 0.025 / 0.05 (the fallbacks are the same stock values).
+    for f in [LinkFaction::Uef, LinkFaction::Cybran, LinkFaction::Aeon] {
+        let i = LinkFaction::ALL.iter().position(|x| *x == f).unwrap();
+        assert!((t[i].thickness - f.fallback_thickness()).abs() < 1e-6, "{f:?}: {}", t[i].thickness);
+    }
+}
+
+/// Phase 159: links are fine wires (FA beam thickness 0.015–0.05 m), not the old 0.26–1.15 m
+/// bars: the core stays under 0.12 m wide at every zoom and emphasis, and the drawn geometry
+/// of a 4 m link spans no more than a node's width across the link.
+#[test]
+fn links_are_fine_wires() {
+    for f in LinkFaction::ALL {
+        for zb in [1.0, 2.0, 3.2] {
+            let w = link_half_width(f.fallback_thickness(), zb, 1.0);
+            assert!(w * 2.0 <= 0.12 && w > 0.0, "{f:?} zb {zb}: core {}", w * 2.0);
+            assert!(link_half_width(f.fallback_thickness(), zb, 1.5) * 2.0 <= 0.18);
+        }
+    }
+    let scmap = crate::ground_audit::synthetic_scmap(0.0);
+    let (mut v, mut i) = (Vec::new(), Vec::new());
+    append_link(&mut v, &mut i, &scmap, (100.0, 100.0), (104.0, 100.0), [0.2, 0.2, 1.0, 0.8], 0.015, 3.2, 1.5);
+    let zs: Vec<f32> = v.iter().map(|p| p.position[2]).collect();
+    let across = zs.iter().cloned().fold(f32::MIN, f32::max) - zs.iter().cloned().fold(f32::MAX, f32::min);
+    assert!(across <= 0.7, "link footprint across the wire: {across} m");
 }

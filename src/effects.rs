@@ -1508,7 +1508,11 @@ pub struct VfxTextureArray {
 pub struct EffectLibrary {
     pub by_unit: HashMap<String, UnitWeaponFx>,
     pub shield_hit: [Vec<CompiledEmitter>; 4],
-    pub build_beam: [Option<CompiledBeam>; 4],
+    /// Build beams of mobile builders (all of a faction's FA template, e.g. Aeon's glow beam
+    /// plus its two material strands from `AeonBuildBeams01`).
+    pub build_beams: [Vec<CompiledBeam>; 4],
+    /// Phase 159: factory build beams (Aeon: `AeonBuildBeams02`; the others share `build_beams`).
+    pub factory_build_beams: [Vec<CompiledBeam>; 4],
     pub build_sparks: [Vec<CompiledEmitter>; 4],
     pub explosion_small: Vec<CompiledEmitter>,
     pub explosion_med: Vec<CompiledEmitter>,
@@ -1530,8 +1534,14 @@ impl EffectLibrary {
         &self.shield_hit[faction as usize]
     }
 
-    pub fn build_beam_fx(&self, faction: Faction) -> Option<&CompiledBeam> {
-        self.build_beam[faction as usize].as_ref()
+    /// Build beams of a builder of `faction` (`factory`: a factory building, not an engineer).
+    pub fn build_beam_fx(&self, faction: Faction, factory: bool) -> &[CompiledBeam] {
+        let i = faction as usize;
+        if factory && !self.factory_build_beams[i].is_empty() {
+            &self.factory_build_beams[i]
+        } else {
+            &self.build_beams[i]
+        }
     }
 
     pub fn build_sparks_fx(&self, faction: Faction) -> &[CompiledEmitter] {
@@ -1772,24 +1782,19 @@ pub fn load_effect_library(game_dir: &Path, unit_ids: &[String]) -> EffectLibrar
         tpl_paths(&["CybranShieldHit01"]),
         tpl_paths(&["SeraphimShieldHit01"]),
     ];
-    let build_beam_paths: [Option<String>; 4] = [
-        valid_bps
-            .contains("effects/emitters/build_beam_01_emit.bp")
-            .then(|| "effects/emitters/build_beam_01_emit.bp".to_string()),
-        tpl_paths(&["AeonBuildBeams01", "AeonBuildBeams02"]).into_iter().next().or_else(|| {
-            valid_bps
-                .contains("effects/emitters/build_beam_01_emit.bp")
-                .then(|| "effects/emitters/build_beam_01_emit.bp".to_string())
-        }),
-        valid_bps
-            .contains("effects/emitters/build_beam_02_emit.bp")
-            .then(|| "effects/emitters/build_beam_02_emit.bp".to_string()),
-        tpl_paths(&["SeraphimBuildBeams01"]).into_iter().next().or_else(|| {
-            valid_bps
-                .contains("effects/emitters/build_beam_01_emit.bp")
-                .then(|| "effects/emitters/build_beam_01_emit.bp".to_string())
-        }),
+    // Phase 159: every beam of the faction's FA template (Aeon draws a glow beam plus two
+    // material strands; farust used to keep only the first, the faint glow).
+    let fallback_beam =
+        |p: &str| -> Vec<String> { if valid_bps.contains(p) { vec![p.to_string()] } else { Vec::new() } };
+    let or_fallback =
+        |v: Vec<String>| if v.is_empty() { fallback_beam("effects/emitters/build_beam_01_emit.bp") } else { v };
+    let build_beam_paths: [Vec<String>; 4] = [
+        fallback_beam("effects/emitters/build_beam_01_emit.bp"),
+        or_fallback(tpl_paths(&["AeonBuildBeams01"])),
+        fallback_beam("effects/emitters/build_beam_02_emit.bp"),
+        or_fallback(tpl_paths(&["SeraphimBuildBeams01"])),
     ];
+    let factory_beam_paths: [Vec<String>; 4] = [Vec::new(), tpl_paths(&["AeonBuildBeams02"]), Vec::new(), Vec::new()];
     let build_spark_paths: [Vec<String>; 4] = [
         tpl_paths(&["DefaultBuildUnit01", "CybranBuildSparks01"]),
         tpl_paths(&["DefaultBuildUnit01"]),
@@ -1827,7 +1832,7 @@ pub fn load_effect_library(game_dir: &Path, unit_ids: &[String]) -> EffectLibrar
             used_bps.insert(p.clone());
         }
     }
-    for p in build_beam_paths.iter().flatten() {
+    for p in build_beam_paths.iter().chain(&factory_beam_paths).flatten() {
         used_bps.insert(p.clone());
     }
 
@@ -1982,13 +1987,16 @@ pub fn load_effect_library(game_dir: &Path, unit_ids: &[String]) -> EffectLibrar
     }
 
     let shield_hit = std::array::from_fn(|i| compile_emitters(&shield_paths[i], 3));
-    let build_beam = std::array::from_fn(|i| build_beam_paths[i].as_deref().and_then(compile_beam));
+    let build_beams = std::array::from_fn(|i| build_beam_paths[i].iter().filter_map(|p| compile_beam(p)).collect());
+    let factory_build_beams =
+        std::array::from_fn(|i| factory_beam_paths[i].iter().filter_map(|p| compile_beam(p)).collect());
     let build_sparks = std::array::from_fn(|i| compile_emitters(&build_spark_paths[i], 2));
 
     EffectLibrary {
         by_unit,
         shield_hit,
-        build_beam,
+        build_beams,
+        factory_build_beams,
         build_sparks,
         explosion_small: compile_emitters(&exp_small_paths, 4),
         explosion_med: compile_emitters(&exp_med_paths, 4),
@@ -2724,5 +2732,29 @@ TDFGaussProj = Class(EmitterProjectile) {
         let c1 = ramp.sample(1.0);
         assert!(c0[0] > 0.9 && c0[3] > c_mid[3]);
         assert!(c1[3] <= 0.05);
+    }
+
+    /// Phase 159: Aeon builders draw all three FA beams of `AeonBuildBeams01` (glow + two
+    /// alpha-blended `debris_alpha_03` material strands), Aeon factories `AeonBuildBeams02`.
+    #[test]
+    fn aeon_build_beams_carry_the_material_strands() {
+        let game_dir = crate::scd::default_game_dir();
+        if !crate::scd::gamedata_dir(&game_dir).join("effects.scd").is_file() {
+            eprintln!("skipping aeon_build_beams_carry_the_material_strands: no FA install (set FA_PATH)");
+            return;
+        }
+        let lib = load_effect_library(&game_dir, &["UAL0105".to_string()]);
+        let eng = lib.build_beam_fx(Faction::Aeon, false);
+        let fac = lib.build_beam_fx(Faction::Aeon, true);
+        assert_eq!((eng.len(), fac.len()), (3, 3), "Aeon engineer / factory beams");
+        for set in [eng, fac] {
+            let strands = set.iter().filter(|b| b.has_texture && !b.bp.blend_mode.is_additive()).count();
+            assert_eq!(strands, 2, "material strands: {:?}", set.iter().map(|b| &b.bp.texture).collect::<Vec<_>>());
+            assert!(set.iter().any(|b| b.bp.texture.contains("debris_alpha_03")));
+        }
+        assert!((eng[0].bp.thickness - 0.25).abs() < 1e-6 && (fac[0].bp.thickness - 0.15).abs() < 1e-6);
+        // The other factions keep their single beam; factories share it.
+        assert_eq!(lib.build_beam_fx(Faction::Uef, false).len(), 1);
+        assert_eq!(lib.build_beam_fx(Faction::Uef, true).len(), 1);
     }
 }
