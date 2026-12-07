@@ -733,10 +733,12 @@ impl Solver for PriorityTargets {
             let (north, south): (Vec<UnitId>, Vec<UnitId>) =
                 ids.iter().partition(|i| w.unit(**i).is_some_and(|u| u.pos.y < 226 * U));
             return vec![
-                Command::Move { units: north.clone(), x: 360 * U, y: 180 * U, queue: false },
-                Command::Move { units: north, x: 330 * U, y: 200 * U, queue: true },
-                Command::Move { units: south.clone(), x: 360 * U, y: 272 * U, queue: false },
-                Command::Move { units: south, x: 330 * U, y: 252 * U, queue: true },
+                // Phase 151 (rules 27): the Strikers now turn from their spawn facing and brake
+                // into corners; a wider swing keeps them clear of the Hunter screen.
+                Command::Move { units: north.clone(), x: 370 * U, y: 172 * U, queue: false },
+                Command::Move { units: north, x: 340 * U, y: 200 * U, queue: true },
+                Command::Move { units: south.clone(), x: 370 * U, y: 280 * U, queue: false },
+                Command::Move { units: south, x: 340 * U, y: 252 * U, queue: true },
             ];
         }
         let medusas_left = hostile(w, me).any(|u| u.type_id == "URL0103");

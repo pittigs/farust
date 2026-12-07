@@ -728,6 +728,33 @@ impl MotionAnimKind {
     }
 }
 
+/// Phase 151: render-side motion state of one unit in one frame (see
+/// [`LivingBattlefield::motion_probe`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct MotionProbe {
+    /// Yaw the hull is drawn with (radians).
+    pub hull_yaw: f32,
+    /// Turret yaw relative to the hull (radians).
+    pub aim_yaw: f32,
+    /// World yaw of the sim turret while engaged.
+    pub aim_target: Option<f32>,
+    /// Playing the walk clip.
+    pub walking: bool,
+    /// The rig has an idle clip it plays at rest.
+    pub idle_clip: bool,
+    pub has_turret: bool,
+    /// Render turret slew speed (rad/s).
+    pub yaw_speed: f32,
+    /// Hull pitch / bank (radians) and hover / heave lift.
+    pub pitch: f32,
+    pub bank: f32,
+    pub lift: f32,
+    /// Walk clock (clip seconds).
+    pub walk_t: f32,
+    /// The walk clip's own slip at its stride (`None`: the clip plants no foot).
+    pub clip_slip: Option<f32>,
+}
+
 /// Per-type render behaviour derived from the blueprint (Phase 17 + Phase 61).
 #[derive(Debug, Clone)]
 struct UnitFxInfo {
@@ -879,6 +906,83 @@ impl PoseGround {
     }
 }
 
+/// Uniform scale of a unit instance (length of its first basis column).
+fn inst_scale(inst: &GpuUnitInstance) -> f32 {
+    (inst.row0[0] * inst.row0[0] + inst.row1[0] * inst.row1[0] + inst.row2[0] * inst.row2[0]).sqrt()
+}
+
+/// Phase 151: stride speed of a rig's walk clip (template units per clip second): how fast the
+/// planted foot (the lowest animated hull point, while it stays on the ground) moves backwards
+/// under the body over one cycle, plus the clip's own slip at that constant speed (how unevenly
+/// the authored foot moves: 0 = perfectly planted). `None` without a walk clip or without foot
+/// contact (hovering walkers).
+fn measure_walk_stride(
+    rig: &crate::sca::UnitRig,
+    ground: &PoseGround,
+    verts: &[(u32, [f32; 3])],
+    half_span: f32,
+) -> Option<(f32, f32, Vec<u32>)> {
+    let clip = rig.walk.as_ref()?;
+    let d = clip.duration();
+    if d <= 1e-3 || ground.points.is_empty() {
+        return None;
+    }
+    const N: usize = 96;
+    let dt = d / N as f32;
+    let tol = (0.03 * half_span).max(1e-3);
+    let palettes: Vec<Vec<[[f32; 4]; 4]>> =
+        (0..=N).map(|k| rig.palette(crate::sca::AnimMode::Walk, (k as f32 * dt).min(d - 1e-4), 0.0)).collect();
+    let skin = |pal: &[[[f32; 4]; 4]], (b, p): (u32, [f32; 3])| {
+        pal.get(b as usize).map_or(p, |m| crate::sca::skin_point(m, p))
+    };
+    // Feet: bones whose hull points the clip moves (some rigs carry a rigid point below them).
+    let mut feet: Vec<u32> = ground
+        .points
+        .iter()
+        .filter(|&&(b, p)| {
+            let p0 = skin(&palettes[0], (b, p));
+            palettes.iter().any(|pal| {
+                let q = skin(pal, (b, p));
+                (q[0] - p0[0]).abs() + (q[1] - p0[1]).abs() + (q[2] - p0[2]).abs() > tol
+            })
+        })
+        .map(|&(b, _)| b)
+        .collect();
+    feet.sort_unstable();
+    feet.dedup();
+    // Every mesh vertex on those bones (the drawn contact point, not just the hull extremes).
+    let pts: Vec<(u32, [f32; 3])> = verts.iter().copied().filter(|(b, _)| feet.binary_search(b).is_ok()).collect();
+    if pts.is_empty() {
+        return None;
+    }
+    let frames: Vec<Vec<[f32; 3]>> = palettes.iter().map(|pal| pts.iter().map(|&v| skin(pal, v)).collect()).collect();
+    let moving: Vec<usize> = (0..pts.len()).collect();
+    let mut steps = Vec::with_capacity(N);
+    let mut prev: Option<(usize, [f32; 3])> = None;
+    for posed in &frames {
+        let low = moving.iter().copied().min_by(|&a, &b| posed[a][1].total_cmp(&posed[b][1]))?;
+        if let Some((pi, pp)) = prev {
+            let now = posed[pi];
+            if now[1] - posed[low][1] <= tol {
+                steps.push((now[0] - pp[0]).hypot(now[2] - pp[2]));
+            }
+        }
+        prev = Some((low, posed[low]));
+    }
+    let dist: f32 = steps.iter().sum();
+    let time = steps.len() as f32 * dt;
+    if time < 0.25 * d || dist <= 1e-3 * half_span.max(1e-3) {
+        return None;
+    }
+    // The median contact step minimizes the summed slip |step - stride dt| (what the eye and
+    // `farust motion-audit` see), unlike the mean that a few fast frames pull up.
+    let mut sorted = steps.clone();
+    sorted.sort_by(f32::total_cmp);
+    let stride = (sorted[sorted.len() / 2] / dt).max(1e-4);
+    let slip = steps.iter().map(|s| (s - stride * dt).abs()).sum::<f32>() / (stride * time);
+    Some((stride, slip, feet))
+}
+
 /// Phase 139: pitch / roll `(rad)` of the drawn terrain under a footprint centred on `xz` with
 /// heading `yaw` and half extents `half = [right, forward]` (conventions of [`ypr_basis`]:
 /// nose-up pitch positive, positive roll lowers the local +X side).
@@ -1000,6 +1104,11 @@ struct UnitVis {
     pitch: f32,
     wheel_angle: f32,
     spinner_angle: f32,
+    // Phase 151: walk clip time (clip seconds), advanced with the ground speed (no foot slide),
+    // and the hull yaw the relative turret aim was last expressed against.
+    walk_t: f32,
+    aim_hull_yaw: f32,
+    drawn_yaw: f32,
     tips: Option<[[f32; 3]; 2]>,
     wake_accum: f32,
     // Air takeoff/landing, landing gear, staging pad & transport load/unload state.
@@ -1080,6 +1189,9 @@ impl Default for UnitVis {
             pitch: 0.0,
             wheel_angle: 0.0,
             spinner_angle: 0.0,
+            walk_t: 0.0,
+            aim_hull_yaw: 0.0,
+            drawn_yaw: 0.0,
             tips: None,
             wake_accum: 0.0,
             air_phase: AirFlightPhase::Airborne,
@@ -1211,6 +1323,8 @@ struct PoseJob {
     w: f32,
     t: f32,
     phase: f32,
+    /// Phase 151: walk clip time (clip seconds, speed-driven).
+    walk_t: f32,
     work_w: f32,
     work_t: f32,
     door_w: f32,
@@ -1275,21 +1389,16 @@ thread_local! {
 }
 
 fn sample_job_pose(rig: &crate::sca::UnitRig, j: &PoseJob, out: &mut [[[f32; 4]; 4]], sc: &mut PoseScratch) {
-    rig.sample_pose_into(
-        rig.clip_for(j.mode),
-        rig.clip_time(j.mode, j.t, j.phase),
-        true,
-        &mut sc.pose,
-        &mut sc.sampled,
-    );
+    let clip_t = |mode: crate::sca::AnimMode| {
+        if mode == crate::sca::AnimMode::Walk {
+            rig.walk_clip_time(j.walk_t, j.phase)
+        } else {
+            rig.clip_time(mode, j.t, j.phase)
+        }
+    };
+    rig.sample_pose_into(rig.clip_for(j.mode), clip_t(j.mode), true, &mut sc.pose, &mut sc.sampled);
     if j.blending {
-        rig.sample_pose_into(
-            rig.clip_for(j.prev_mode),
-            rig.clip_time(j.prev_mode, j.t, j.phase),
-            true,
-            &mut sc.layer,
-            &mut sc.sampled,
-        );
+        rig.sample_pose_into(rig.clip_for(j.prev_mode), clip_t(j.prev_mode), true, &mut sc.layer, &mut sc.sampled);
         crate::sca::blend_poses_into(&sc.layer, &sc.pose, j.w, &mut sc.tmp);
         std::mem::swap(&mut sc.pose, &mut sc.tmp);
     }
@@ -1929,7 +2038,10 @@ fn update_unit_vis<'a>(
         let (vp, vr) = vehicle_suspension(t, ph, speed, st.accel);
         st.pitch = vp;
         st.bank = vr;
-        st.wheel_angle = (st.wheel_angle + speed * dt * 1.8).rem_euclid(std::f32::consts::TAU);
+        // Phase 151: tracks keep rolling while the hull turns on the spot (track speed of a
+        // pivot = yaw rate x half the hull width), so a pivoting tank does not skid.
+        let pivot = st.yaw_rate.abs() * asset.map_or(1.0, |a| a.half_ext[0]) * render_scale;
+        st.wheel_angle = (st.wheel_angle + speed.max(pivot) * dt * 1.8).rem_euclid(std::f32::consts::TAU);
     }
 
     // Continuous radar/spinner/blade rotation for live structures and ships.
@@ -2089,6 +2201,13 @@ fn update_unit_vis<'a>(
             let pitch = crate::sca::aim_pitch(dist, tp[1] - pos[1], arc, -0.26, fx.max_pitch);
             st.aim_target = Some((uvis.turret_yaw, pitch));
         }
+    }
+    // Phase 151: units whose sim weapons turn at a `TurretYawSpeed` show the sim turret at all
+    // times (the sim slews it onto targets, returns a mobile turret to rest and holds a
+    // structure's), so the barrel points where the sim fires from the first shot on.
+    if u.weapons.iter().any(|w| w.turret_yaw_speed > 0) {
+        let pitch = st.aim_target.map_or(0.0, |a| a.1);
+        st.aim_target = Some((uvis.turret_yaw, pitch));
     }
     if matches!(
         u.orders.front(),
@@ -2527,6 +2646,29 @@ fn load_projectile_meshes(game_dir: &Path, ids: &BTreeSet<String>, threads: usiz
     .collect()
 }
 
+/// Phase 151: unit folders (`units/<id>`) whose `<id>_script.lua` plays
+/// `Display.AnimationIdle` (FA's unit classes never do; stock FA: XRC1101).
+fn unit_scripts_playing_idle(units_scd: &std::path::Path, unit_dirs: &BTreeSet<String>) -> BTreeSet<String> {
+    crate::scd::read_scd_matching(units_scd, |n| {
+        let ln = lc_norm(n);
+        ln.ends_with("_script.lua") && ln.rsplit_once('/').is_some_and(|(d, _)| unit_dirs.contains(&format!("{d}/")))
+    })
+    .unwrap_or_default()
+    .into_iter()
+    .filter(|(_, b)| script_plays_idle(&String::from_utf8_lossy(b)))
+    .filter_map(|(k, _)| lc_norm(&k).rsplit_once('/').map(|(d, _)| d.to_string()))
+    .collect()
+}
+
+/// Phase 151: an FA unit script that starts its blueprint idle clip
+/// (`PlayAnim(...Display.AnimationIdle...)`).
+fn script_plays_idle(src: &str) -> bool {
+    src.lines().any(|l| {
+        let l = l.split("--").next().unwrap_or("").split('#').next().unwrap_or("");
+        l.contains("PlayAnim") && l.contains("AnimationIdle")
+    })
+}
+
 /// Collects all `.sca` paths referenced by `info` into `out`.
 fn collect_display_anim_paths(info: &crate::scene::UnitDisplayInfo, out: &mut BTreeSet<String>) {
     for p in [
@@ -2571,6 +2713,7 @@ fn build_unit_rig_and_fx(
     info: Option<&crate::scene::UnitDisplayInfo>,
     anims: &BTreeMap<String, crate::sca::ScaAnimation>,
     folder_scas: &[String],
+    script_plays_idle: bool,
     proj_key: &dyn Fn(&Option<String>) -> Option<String>,
 ) -> (crate::sca::UnitRig, UnitFxInfo, f32) {
     use crate::flowfield::NavDomain;
@@ -2607,8 +2750,12 @@ fn build_unit_rig_and_fx(
     let lod_cutoff = match info {
         Some(inf) => {
             rig.walk = clip_opt(&inf.walk_anim);
-            rig.idle = clip_opt(&inf.idle_anim).or_else(|| folder_clip(&["_aidle"]));
+            // Phase 151: FA's unit classes never play `Display.AnimationIdle` (WalkingLandUnit
+            // keeps `IdleAnim = false`); only a unit script that plays it does (stock FA:
+            // XRC1101). Stray folder `*_aidle*.sca` clips are never played.
+            rig.idle = clip_opt(&inf.idle_anim).filter(|_| script_plays_idle);
             rig.walk_rate = (inf.max_speed / inf.walk_rate).clamp(0.2, 4.0);
+            rig.walk_stride = inf.walk_rate * norm_scale / inf.uniform_scale.max(1e-3);
             rig.death = inf
                 .death_anims
                 .iter()
@@ -2797,6 +2944,7 @@ impl LivingBattlefield {
                 unit_dirs.insert(format!("units/{l}/"));
                 wanted.insert(format!("units/{l}/{l}_unit.bp"));
                 wanted.insert(format!("units/{l}/{l}_lod0.scm"));
+                wanted.insert(format!("units/{l}/{l}_script.lua"));
                 for level in 1..crate::gpu_cull::MAX_LODS {
                     let (m, a, sp) = unit_lod_paths(id, level, None);
                     wanted.extend([m, a, sp]);
@@ -2806,6 +2954,15 @@ impl LivingBattlefield {
                 crate::scd::read_scd_matching(&units_scd, |n| wanted.contains(&lc_norm(n)))
                     .map(|v| v.into_iter().map(|(k, b)| (lc_norm(&k), b)).collect())
                     .unwrap_or_default();
+            // Phase 151: units whose script plays their blueprint idle clip.
+            let idle_scripts: BTreeSet<String> = ids
+                .iter()
+                .filter_map(|id| {
+                    let l = id.to_ascii_lowercase();
+                    let src = files.get(&format!("units/{l}/{l}_script.lua"))?;
+                    script_plays_idle(&String::from_utf8_lossy(src)).then(|| format!("units/{l}"))
+                })
+                .collect();
             let file = |id: &str, suffix: &str| {
                 let l = id.to_ascii_lowercase();
                 files.get(&format!("units/{l}/{l}{suffix}"))
@@ -2878,7 +3035,6 @@ impl LivingBattlefield {
                             "_aswim",
                             "_aconstruct",
                             "_aunfold",
-                            "_aidle",
                             "_aloop",
                         ]
                         .iter()
@@ -2941,6 +3097,7 @@ impl LivingBattlefield {
                     infos[i].as_ref(),
                     &anims,
                     fscas,
+                    idle_scripts.contains(&dir_key),
                     &proj_key,
                 );
                 let rig = (!scm.bones.is_empty()
@@ -3080,6 +3237,33 @@ impl LivingBattlefield {
                         )
                     })
                     .flatten();
+                // Phase 151: the walk cycle's own stride (the planted foot's speed under the body)
+                // so the speed-driven walk clock keeps the feet planted.
+                let mut rig = rig;
+                if let (Some(r), Some(g)) = (rig.as_mut(), ground.as_ref())
+                    && let Some((stride, slip, feet)) = measure_walk_stride(
+                        r,
+                        g,
+                        &scm.vertices
+                            .iter()
+                            .map(|v| {
+                                (
+                                    u32::from(v.bone_indices[0]),
+                                    [
+                                        (v.position[0] - norm_offset[0]) * norm_scale,
+                                        (v.position[1] - norm_offset[1]) * norm_scale,
+                                        (v.position[2] - norm_offset[2]) * norm_scale,
+                                    ],
+                                )
+                            })
+                            .collect::<Vec<_>>(),
+                        half_ext[0].max(half_ext[1]),
+                    )
+                {
+                    r.walk_stride = stride;
+                    r.walk_clip_slip = Some(slip);
+                    r.walk_foot_bones = feet;
+                }
                 let hover_elevation = match infos[i].as_ref() {
                     Some(inf) if fx.motion_kind == MotionAnimKind::HoverModel => {
                         inf.elevation * norm_scale / inf.uniform_scale
@@ -3218,6 +3402,34 @@ impl LivingBattlefield {
         let mut out = vec![[[0.0; 4]; 4]; f.palette.len()];
         f.palette.write(&self.assets, &mut out, self.render_pool());
         out
+    }
+
+    /// Phase 151: bones the walk clip of `type_id` moves across the body (its legs; `farust
+    /// motion-audit` looks for planted feet among their vertices).
+    pub(crate) fn walk_foot_bones(&self, type_id: &str) -> &[u32] {
+        self.asset(type_id).and_then(|a| a.rig.as_ref()).map_or(&[], |r| r.walk_foot_bones.as_slice())
+    }
+
+    /// Phase 151: this frame's render-side motion state of unit `id` (`farust motion-audit`).
+    pub(crate) fn motion_probe(&self, id: u32) -> Option<MotionProbe> {
+        let f = self.frame.borrow();
+        let st = f.units.get(&id)?;
+        let asset = st.asset_idx.and_then(|i| self.assets.get(i));
+        let rig = asset.and_then(|a| a.rig.as_ref());
+        Some(MotionProbe {
+            hull_yaw: st.drawn_yaw,
+            aim_yaw: st.aim_yaw,
+            aim_target: st.aim_target.map(|a| a.0),
+            walking: st.mode == Some(crate::sca::AnimMode::Walk),
+            idle_clip: rig.is_some_and(|r| r.idle.is_some()),
+            has_turret: rig.is_some_and(|r| r.has_turret()),
+            yaw_speed: asset.map_or(0.0, |a| a.fx.yaw_speed),
+            pitch: st.pitch,
+            bank: st.bank,
+            lift: st.extra_lift,
+            walk_t: st.walk_t,
+            clip_slip: rig.and_then(|r| r.walk_clip_slip),
+        })
     }
 
     #[cfg(test)]
@@ -4766,6 +4978,7 @@ fn skin_unit(
     }
     st.last_inst = Some(inst);
     st.last_inst_frame = frame_no;
+    st.drawn_yaw = yaw;
 
     let Some(asset_idx) = st.asset_idx else {
         return (inst, None);
@@ -4792,13 +5005,37 @@ fn skin_unit(
         st.mode = Some(mode);
     }
     let w = crate::sca::crossfade_weight(t - st.mode_since, ANIM_BLEND_SECS);
+    // Phase 151: the walk cycle advances with the ground speed (FA scales the walk animator
+    // with the unit's speed), so feet stay planted while accelerating, braking or held to a
+    // formation's speed; turning on the spot steps at the rim speed of the turn.
+    if rig.walk.is_some() && (mode == AnimMode::Walk || st.prev_mode == AnimMode::Walk) {
+        let rim = st.yaw_rate.abs() * asset.half_ext[0].max(asset.half_ext[1]) * inst_scale(&inst);
+        st.walk_t = rig.advance_walk(st.walk_t, st.speed().max(rim), inst_scale(&inst), dt);
+    }
 
-    // 3. Turret slew toward the held target (relative to the hull), recoil kick, procedural layers.
-    let (ty, tp) = st.aim_target.map(|(yw, p)| (crate::sca::wrap_angle_pi(yw - yaw), p)).unwrap_or((0.0, 0.0));
+    // 3. Turret aim. Engaged: the barrel slews in world space toward the sim turret yaw (which
+    // already turns at the blueprint `TurretYawSpeed`), so a turning hull never drags it off
+    // target. Idle: mobile turrets return to rest relative to the hull; structure turrets hold
+    // their last heading (FA `weapon.lua`: `SetResetPoseTime(9999999)` for STRUCTURE).
+    let hull_turn = crate::sca::wrap_angle_pi(yaw - st.aim_hull_yaw);
+    st.aim_hull_yaw = yaw;
     if st.aim_init {
-        st.aim_yaw = crate::sca::slew_angle(st.aim_yaw, ty, fx.yaw_speed * dt);
-        st.aim_pitch = approach(st.aim_pitch, tp, fx.pitch_speed * dt);
+        match st.aim_target {
+            Some((world_yaw, tp)) => {
+                // Slew in world space; a target resting on the hull turns with it.
+                let cur_world = st.aim_yaw + yaw - hull_turn;
+                let next = crate::sca::slew_angle(cur_world, world_yaw, fx.yaw_speed * dt + hull_turn.abs());
+                st.aim_yaw = crate::sca::wrap_angle_pi(next - yaw);
+                st.aim_pitch = approach(st.aim_pitch, tp, fx.pitch_speed * dt);
+            }
+            None if u.role.is_structure() => {}
+            None => {
+                st.aim_yaw = crate::sca::slew_angle(st.aim_yaw, 0.0, fx.yaw_speed * dt);
+                st.aim_pitch = approach(st.aim_pitch, 0.0, fx.pitch_speed * dt);
+            }
+        }
     } else {
+        let (ty, tp) = st.aim_target.map(|(yw, p)| (crate::sca::wrap_angle_pi(yw - yaw), p)).unwrap_or((0.0, 0.0));
         st.aim_yaw = ty;
         st.aim_pitch = tp;
         st.aim_init = true;
@@ -4871,6 +5108,7 @@ fn skin_unit(
         w,
         t,
         phase: unit_anim_phase(u.id),
+        walk_t: st.walk_t,
         work_w,
         work_t,
         door_w,
@@ -5115,7 +5353,6 @@ pub fn compute_anim_coverage(game_dir: &Path) -> Result<AnimCoverageReport, Stri
                     "_aswim",
                     "_aconstruct",
                     "_aunfold",
-                    "_aidle",
                     "_aloop",
                 ]
                 .iter()
@@ -5144,6 +5381,7 @@ pub fn compute_anim_coverage(game_dir: &Path) -> Result<AnimCoverageReport, Stri
     .collect();
 
     let no_proj = |_: &Option<String>| -> Option<String> { None };
+    let idle_scripts = unit_scripts_playing_idle(&units_scd, &unit_dirs);
     let units: Vec<UnitAnimAudit> = par_map_ordered(&playable_ids, threads, |i, (id, fac, tier)| {
         let utype = catalog.types.get(id)?;
         let scm = [("_lod0.scm", true), ("_lod1.scm", false)].into_iter().find_map(|(suf, _)| {
@@ -5158,8 +5396,18 @@ pub fn compute_anim_coverage(game_dir: &Path) -> Result<AnimCoverageReport, Stri
                 let target_span = (utype.size[0].max(utype.size[2]) as f32 / crate::sim::SCALE as f32).max(1.6);
                 let (off, sc) = normalization_for_bounds(b.min, b.max, target_span);
                 let span_raw = (b.max[0] - b.min[0]).abs().max((b.max[2] - b.min[2]).abs());
-                let (rig, fx, _) =
-                    build_unit_rig_and_fx(utype, m, off, sc, span_raw, infos[i].as_ref(), &anims, fscas, &no_proj);
+                let (rig, fx, _) = build_unit_rig_and_fx(
+                    utype,
+                    m,
+                    off,
+                    sc,
+                    span_raw,
+                    infos[i].as_ref(),
+                    &anims,
+                    fscas,
+                    idle_scripts.contains(&dir_key),
+                    &no_proj,
+                );
                 (Some(rig), fx)
             }
             None => (None, UnitFxInfo::default()),

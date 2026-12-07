@@ -281,7 +281,12 @@ impl ProjMotion {
 
 /// Active sim turret yaw in milliradians: prefers the per-tick slewing `WeaponState::yaw` over
 /// the shot-only `Unit::turret_yaw_mrad` so turrets track targets smoothly even between shots.
+/// Phase 151: the drawn turret is the first weapon with a turning turret (FA's primary
+/// `TurretBoneYaw`); it no longer jumps to whichever weapon fired last.
 fn sim_turret_yaw_mrad(u: &Unit) -> i64 {
+    if let Some(w) = u.weapons.iter().find(|w| w.turret_yaw_speed > 0) {
+        return w.yaw;
+    }
     match u.weapons.as_slice() {
         [] => u.turret_yaw_mrad,
         [w] => w.yaw,
