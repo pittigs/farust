@@ -91,6 +91,7 @@ mod profiles;
 mod ranked;
 mod rating;
 mod readability;
+mod reference;
 mod render_prep;
 mod rendezvous;
 mod replay;
@@ -312,6 +313,9 @@ fn print_usage() {
     );
     eprintln!(
         "  farust playtest <list [--open]|show ID|export [--out FILE]|close ID [--note TEXT]|reopen ID|open ID [--snapshot OUT.png] [--size WxH] [GAME_DIR]>   (Phase 147: in-match problem reports, F9 in a match)"
+    );
+    eprintln!(
+        "  farust side-by-side <SHOT_ID|list|all> [GAME_DIR] [--fa FILE] [--farust FILE] [--out FILE.png] [--report FILE] [--size WxH] [--json] [--no-render]   (Phase 148: FA reference shots vs farust, docs/REFERENCE-SHOTS.md)"
     );
     eprintln!("  farust replay upload <FILE> [--rendezvous HOST:PORT] [--vault DIR]");
     eprintln!("  farust replay download <CODE> [--rendezvous HOST:PORT] [--vault DIR] [--out FILE] [GAME_DIR]");
@@ -604,6 +608,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "skirmish" => cmd_skirmish(args),
         "play" => cmd_play(args),
         "playtest" => playtest::cmd_playtest(args),
+        "side-by-side" => reference::cmd_side_by_side(args),
         "replay" => cmd_replay(args),
         "host" => cmd_host(args),
         "join" => cmd_join(args, connect_lobby),

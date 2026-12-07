@@ -6513,7 +6513,7 @@ and the online / release arc (106–121) stay behind this block.
   live window; the note box, pause-while-typing and toast paths are code-verified and
   scripted-tested, not key-pressed live).
 
-### Phase 148 — FA reference set & side-by-side harness (planned)
+### Phase 148 — FA reference set & side-by-side harness (implemented; awaiting owner FA captures)
 - A guided capture list (`docs/REFERENCE-SHOTS.md`): about 60 named situations in the
   original game (each HUD panel, each zoom level, each faction's base at T1 / T2 / T3, an ACU
   death, ten weapon impacts, adjacency links, each terrain tileset, strategic view of a big
@@ -6526,6 +6526,28 @@ and the online / release arc (106–121) stay behind this block.
 - Every look-and-feel phase from here on cites reference shots in its exit.
 - Exit: the capture list is complete and the harness produces a comparison for every shot
   the owner has supplied; the first batch of differences is filed as PLAYTEST rows.
+- **Done (2026-12-07, branch `t3/phase-148-fa-reference-harness`):** the capture list is
+  complete — 60 ids (batch 1 R-01…R-15, batch 2 R-16…R-60), each with exact map, faction,
+  setup and zoom landmark; the same table lives in code as `reference::SHOTS` and a test
+  keeps doc and code in sync. `farust side-by-side <SHOT_ID|list|all> [GAME_DIR] [--fa FILE]
+  [--farust FILE] [--out FILE] [--report FILE] [--size WxH] [--json] [--no-render]` renders
+  the farust side headless at the shot's map/zoom (tick 0, start 1, shader clock pinned;
+  layout shots select the ACU), reads the FA PNG from `<user data dir>/farust/reference/`
+  (sequences `<ID>_000.png…`), writes the pair PNG + text/JSON report under
+  `reference/compare/` (outside the repo; reports carry only the FA file's SHA-256 and the
+  measured numbers: panel rectangles + icon slot + HUD coverage from `HudLayout`, mean /
+  p10 / p50 / p90 luminance, mean colour and dE2000, rescaled pixel difference with the
+  applied scale stated, sequence active frames / peak fraction / peak radius). A missing
+  FA capture is an "awaiting owner" report with exit 0; an unknown id or an unreadable
+  file named explicitly exits 1. Staged mid-match setups (queues, damage, adjacency links,
+  battles) are approximated by the tick-0 start view and the report says so. 13 tests in
+  `reference::tests` cover the id list and the comparison math on synthetic pixels (no game
+  data); `sim-run --ticks 10000 --hash` stays `35db8f2bd7a6faf2`, rules 26 / protocol 30
+  untouched.
+- **Awaiting owner:** capture the real FA shots (batch 1 first) into
+  `<user data dir>/farust/reference/`, run `farust side-by-side all`, and file the first
+  batch of differences as PLAYTEST rows — that closes the exit above. Until then every
+  shot reports "awaiting owner" (`side-by-side list`: 0 of 60 present).
 
 ### Arc AC — Look, sound and motion (149–153)
 
