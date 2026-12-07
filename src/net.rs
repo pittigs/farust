@@ -115,7 +115,13 @@ const ADAPTIVE_DOWN_HYSTERESIS: u8 = 2;
 /// v28 (Phase 124): `Command::Mutate` (command tag 32); sim rules v23 (faction layers).
 /// v29 (Phase 125): `Command::Deploy`, `SwapHardpoint`, `ScrapUnit` (tags 33–35); sim rules v24 (salvage economy).
 /// v30 (Phase 126): `Command::GateTransit` (tag 36) and `Command::TetherNode` (tag 37); sim rules v25.
-pub const PROTOCOL_VERSION: u32 = 30;
+/// v31 (Phase 157): the handshake ends with the host's sim-data fingerprint (one hash per FA
+/// archive the sim reads, [`crate::sim_data`]); a peer whose install differs answers the
+/// handshake with a refusal frame naming the files (instead of a sync request) and the host
+/// keeps the slot open. The lobby `Hello` is followed by the client's fingerprint
+/// (`ClientRequest::DataFingerprint`) and lobby peers carry the names of differing archives.
+/// Sim rules unchanged.
+pub const PROTOCOL_VERSION: u32 = 31;
 /// The host's army (star-topology relay); only it may change the game speed.
 pub const HOST_ARMY: ArmyId = 0;
 /// Sender id of host-generated control messages (`Dropped`).
@@ -145,6 +151,25 @@ const MSG_MOD_SYNC_ACK: u8 = 6;
 const MSG_REJOIN: u8 = 7;
 /// Phase 45: precedes the turn history sent to a rejoining peer (`[8, count u64]`).
 const MSG_HISTORY: u8 = 8;
+/// Phase 157: prefix of the host-side error when a peer refuses the handshake (see
+/// [`peer_refusal`]).
+const PEER_REFUSED: &str = "peer refused the match: ";
+
+/// Phase 157: the peer's reason when `err` is a handshake refusal (the host then keeps the
+/// slot open for another player instead of aborting).
+pub fn peer_refusal(err: &str) -> Option<&str> {
+    err.strip_prefix(PEER_REFUSED)
+}
+
+/// Phase 157: whether a client-side handshake error is final — the host's data, protocol or
+/// AI profiles differ from this install's — so connect-retry loops give up at once instead
+/// of knocking again until their timeout.
+pub fn handshake_refused(err: &str) -> bool {
+    err.contains(crate::sim_data::REFUSAL_HEAD)
+        || err.starts_with("lockstep protocol mismatch")
+        || err.starts_with("AI profile mismatch")
+}
+
 /// Phase 45: `--rejoin observer` request byte.
 pub const REJOIN_OBSERVER: ArmyId = 255;
 /// Most turn bundles a rejoining peer accepts as history (~10 h at 3-tick turns).
@@ -187,6 +212,10 @@ pub struct Handshake {
     /// Phase 103: game mode source with rules (KOTH / survival / mod modes); `setups` already
     /// include its wave army.
     pub game_mode: Option<String>,
+    /// Phase 157: the host's fingerprint of the FA archives the sim reads
+    /// ([`crate::sim_data`]); empty = not identified (no check). A peer whose install
+    /// differs refuses the match and names the files.
+    pub sim_data: Vec<crate::sim_data::ArchiveHash>,
 }
 
 impl Handshake {
@@ -201,6 +230,12 @@ impl Handshake {
         self.map_hash = crate::map_pack::hash_map_dir(&files.dir)?.hash;
         self.map_dir = Some(files.dir.clone());
         Ok(self)
+    }
+
+    /// Phase 157: identifies the host's FA data (one hash per sim archive of `game_dir`).
+    pub fn with_sim_data(mut self, game_dir: &Path) -> Self {
+        self.sim_data = crate::sim_data::fingerprint(game_dir);
+        self
     }
 
     /// Phase 88: the map identity (`None` when the host did not identify it).
@@ -432,6 +467,8 @@ pub(crate) fn encode_handshake(h: &Handshake) -> Vec<u8> {
         }
         None => out.push(0),
     }
+    // Protocol v31 (Phase 157): the host's sim-data fingerprint.
+    crate::sim_data::encode_wire(&mut out, &h.sim_data);
     out
 }
 
@@ -491,10 +528,12 @@ pub(crate) fn decode_handshake(data: &[u8]) -> Result<Handshake, String> {
         0 => None,
         _ => Some(read_str(data, &mut pos)?),
     };
+    let sim_data = crate::sim_data::decode_wire(data, &mut pos)?;
     if player_count < 2 || player_count > setups.len() {
         return Err(format!("handshake player_count {player_count} invalid for {} armies", setups.len()));
     }
     Ok(Handshake {
+        sim_data,
         factions,
         map_hash,
         map_dir: None,
@@ -607,6 +646,12 @@ fn host_send_handshake_and_sync(
     client_hs.mods = host_mods.iter().map(crate::mods::Mod::identity).collect();
     stream.write_frame(&encode_handshake(&client_hs))?;
     let req_raw = stream.read_frame().map_err(|e| format!("mod sync request read failed: {e}"))?;
+    // Phase 157: the peer refused the match (different FA data, AI profiles, protocol).
+    if req_raw.first() == Some(&MSG_MOD_SYNC_ACK)
+        && let Ok(Err(reason)) = decode_mod_sync_ack(&req_raw)
+    {
+        return Err(format!("{PEER_REFUSED}{reason}"));
+    }
     let (missing, want_map) = decode_mod_sync_req(&req_raw)?;
     if missing.is_empty() && !want_map {
         return Ok(());
@@ -639,6 +684,28 @@ fn host_send_handshake_and_sync(
     match decode_mod_sync_ack(&ack_raw)? {
         Ok(()) => Ok(()),
         Err(reason) => Err(format!("peer rejected mod sync: {reason}")),
+    }
+}
+
+/// Phase 157: [`host_send_handshake_and_sync`] that turns a refusing peer away: `Ok(false)`
+/// after logging the peer's reason and closing its connection, so the host keeps the slot
+/// open for the next player instead of aborting the match.
+fn host_handshake_or_turn_away(
+    stream: &mut PeerStream,
+    hs: &Handshake,
+    host_mods: &[crate::mods::Mod],
+    peer: SocketAddr,
+) -> Result<bool, String> {
+    match host_send_handshake_and_sync(stream, hs, host_mods) {
+        Ok(()) => Ok(true),
+        Err(e) => match peer_refusal(&e) {
+            Some(reason) => {
+                eprintln!("  player from {peer} turned away: {reason}");
+                stream.shutdown();
+                Ok(false)
+            }
+            None => Err(e),
+        },
     }
 }
 
@@ -706,7 +773,20 @@ fn client_finish_handshake_and_sync(
     search_mods_dir: bool,
     maps: &crate::map_pack::MapSyncCfg,
 ) -> Result<(Handshake, Vec<crate::mods::Mod>, usize), String> {
-    let mut hs = decode_handshake(first_frame)?;
+    let mut hs = match decode_handshake(first_frame) {
+        Ok(hs) => hs,
+        Err(e) => {
+            // Phase 157: tell the host why instead of just hanging up.
+            let _ = stream.write_frame(&encode_mod_sync_ack(false, &e));
+            return Err(e);
+        }
+    };
+    // Phase 157: same FA data as the host, or refuse with the names of the files that differ.
+    let local_data = if hs.sim_data.is_empty() { Vec::new() } else { crate::sim_data::fingerprint(&maps.game_dir) };
+    if let Some(msg) = crate::sim_data::refusal(&crate::sim_data::compare(&hs.sim_data, &local_data)) {
+        let _ = stream.write_frame(&encode_mod_sync_ack(false, &msg));
+        return Err(msg);
+    }
     let mut resolved: Vec<Option<crate::mods::Mod>> = vec![None; hs.mods.len()];
     let mut missing: Vec<u32> = Vec::new();
     for (i, want) in hs.mods.iter().enumerate() {
@@ -1337,7 +1417,8 @@ impl LockstepHost {
         let host_mods = crate::mods::active()?;
         mux.set_accepting(true);
         let mut clients = Vec::with_capacity(n - 1 + hs.observers);
-        for slot in 1..n + hs.observers {
+        let mut slot = 1;
+        while slot < n + hs.observers {
             let mut ch = mux.accept(None).map_err(|e| format!("udp accept slot {slot} failed: {e}"))?;
             let peer = ch.peer_addr();
             ch.set_read_timeout(Some(NET_TIMEOUT));
@@ -1345,9 +1426,12 @@ impl LockstepHost {
             let mut client_hs = hs.clone();
             client_hs.assigned_army = army;
             let mut ps = PeerStream::Udp(ch);
-            host_send_handshake_and_sync(&mut ps, &client_hs, &host_mods)?;
+            if !host_handshake_or_turn_away(&mut ps, &client_hs, &host_mods, peer)? {
+                continue;
+            }
             on_join(army, peer);
             clients.push((army, ps));
+            slot += 1;
         }
         mux.set_accepting(false);
         Ok(Self {
@@ -1477,7 +1561,8 @@ impl LockstepHost {
 
         let host_mods = crate::mods::active()?;
         let mut clients = Vec::with_capacity(n - 1 + hs.observers);
-        for slot in 1..n + hs.observers {
+        let mut slot = 1;
+        while slot < n + hs.observers {
             let (mut stream, peer, via) =
                 rx.recv().map_err(|_| format!("accept slot {slot} failed: listener closed"))?;
             if let PeerStream::Tcp(s) = &stream {
@@ -1488,9 +1573,12 @@ impl LockstepHost {
             let army = slot_army(slot, n);
             let mut client_hs = hs.clone();
             client_hs.assigned_army = army;
-            host_send_handshake_and_sync(&mut stream, &client_hs, &host_mods)?;
+            if !host_handshake_or_turn_away(&mut stream, &client_hs, &host_mods, peer)? {
+                continue;
+            }
             on_join(army, peer, via);
             clients.push((army, stream));
+            slot += 1;
         }
 
         // Phase 64: the code stays registered (and the sockets open) for rejoins.
@@ -1596,7 +1684,8 @@ impl LockstepHost {
             on_code(&code)?;
             let host_mods = crate::mods::active()?;
             let mut clients = Vec::with_capacity(n - 1 + hs.observers);
-            for slot in 1..n + hs.observers {
+            let mut slot = 1;
+            while slot < n + hs.observers {
                 let (stream, peer, relayed) = match deadline {
                     Some(d) => rx
                         .recv_timeout(d.saturating_duration_since(Instant::now()))
@@ -1610,9 +1699,12 @@ impl LockstepHost {
                 let mut client_hs = hs.clone();
                 client_hs.assigned_army = army;
                 let mut ps = PeerStream::Tcp(stream);
-                host_send_handshake_and_sync(&mut ps, &client_hs, &host_mods)?;
+                if !host_handshake_or_turn_away(&mut ps, &client_hs, &host_mods, peer)? {
+                    continue;
+                }
                 on_join(army, peer, relayed);
                 clients.push((army, ps));
+                slot += 1;
             }
             Ok(clients)
         };
@@ -1665,7 +1757,8 @@ impl LockstepHost {
             return Err(format!("{n} players need at least {n} armies, got {}", hs.setups.len()));
         }
         let mut clients = Vec::with_capacity(n - 1 + hs.observers);
-        for slot in 1..n + hs.observers {
+        let mut slot = 1;
+        while slot < n + hs.observers {
             let (stream, peer) = listener.accept().map_err(|e| format!("accept slot {slot} failed: {e}"))?;
             let _ = stream.set_nodelay(true);
             let _ = stream.set_read_timeout(Some(NET_TIMEOUT));
@@ -1674,9 +1767,12 @@ impl LockstepHost {
             let mut client_hs = hs.clone();
             client_hs.assigned_army = army;
             let mut ps = PeerStream::Tcp(stream);
-            host_send_handshake_and_sync(&mut ps, &client_hs, host_mods)?;
+            if !host_handshake_or_turn_away(&mut ps, &client_hs, host_mods, peer)? {
+                continue;
+            }
             on_join(army, peer);
             clients.push((army, ps));
+            slot += 1;
         }
         Ok(Self {
             clients,
@@ -1883,7 +1979,7 @@ impl LockstepClient {
             let left = timeout.saturating_sub(t0.elapsed()).max(Duration::from_millis(200));
             match Self::connect_udp(addr, netem.clone(), left) {
                 Ok(c) => return Ok(c),
-                Err(e) if t0.elapsed() >= timeout => return Err(e),
+                Err(e) if t0.elapsed() >= timeout || handshake_refused(&e) => return Err(e),
                 Err(_) => std::thread::sleep(Duration::from_millis(50)),
             }
         }
@@ -1909,12 +2005,12 @@ impl LockstepClient {
             ) {
                 Ok((crate::rendezvous::RendezvousStream::Udp(ch), via)) => match Self::from_udp(ch) {
                     Ok((c, hs)) => return Ok((c, hs, via)),
-                    Err(e) if t0.elapsed() >= timeout => return Err(e),
+                    Err(e) if t0.elapsed() >= timeout || handshake_refused(&e) => return Err(e),
                     Err(_) => std::thread::sleep(Duration::from_millis(80)),
                 },
                 Ok((crate::rendezvous::RendezvousStream::Tcp(s), via)) => match Self::from_stream(s) {
                     Ok((c, hs)) => return Ok((c, hs, via)),
-                    Err(e) if t0.elapsed() >= timeout => return Err(e),
+                    Err(e) if t0.elapsed() >= timeout || handshake_refused(&e) => return Err(e),
                     Err(_) => std::thread::sleep(Duration::from_millis(80)),
                 },
                 Err(e) if e.contains("invalid invite code") || t0.elapsed() >= timeout => {
@@ -1937,7 +2033,7 @@ impl LockstepClient {
             match crate::rendezvous::connect_via_code(rendezvous_addr, code, force_relay, Duration::from_millis(800)) {
                 Ok((stream, via)) => match Self::from_stream(stream) {
                     Ok((c, hs)) => return Ok((c, hs, via)),
-                    Err(e) if t0.elapsed() >= timeout => return Err(e),
+                    Err(e) if t0.elapsed() >= timeout || handshake_refused(&e) => return Err(e),
                     Err(_) => std::thread::sleep(Duration::from_millis(80)),
                 },
                 Err(e) if e.contains("invalid invite code") || t0.elapsed() >= timeout => {
@@ -1975,7 +2071,7 @@ impl LockstepClient {
         loop {
             match Self::connect(addr) {
                 Ok(c) => return Ok(c),
-                Err(e) if t0.elapsed() >= timeout => return Err(e),
+                Err(e) if t0.elapsed() >= timeout || handshake_refused(&e) => return Err(e),
                 Err(_) => std::thread::sleep(Duration::from_millis(50)),
             }
         }
@@ -3548,6 +3644,7 @@ pub fn coop_handshake(
         return Err("a co-op operation needs `coop 2..4` and the human army as army 0".into());
     }
     Ok(Handshake {
+        sim_data: Vec::new(),
         map_id: map.map_id.clone(),
         seed,
         setups: crate::mission::mission_setups(&m, catalog, map)?,
@@ -3582,6 +3679,7 @@ fn fuzz_handshake() -> Handshake {
         })
         .collect();
     Handshake {
+        sim_data: Vec::new(),
         map_id: "SCMP_001".into(),
         seed: 4242,
         setups,
@@ -3760,6 +3858,7 @@ pub(crate) mod tests {
 
     fn handshake(players: usize, armies: usize, seed: u64, ticks: u64) -> Handshake {
         Handshake {
+            sim_data: Vec::new(),
             observers: 0,
             join_turn: 0,
             map_id: "LOOP".into(),
@@ -3956,6 +4055,12 @@ pub(crate) mod tests {
     fn handshake_and_turn_codecs_round_trip() {
         let mut hs = handshake(3, 4, 99, 600);
         hs.assigned_army = 2;
+        assert_eq!(decode_handshake(&encode_handshake(&hs)).unwrap(), hs);
+        // Protocol v31 (Phase 157): the sim-data fingerprint travels with the handshake.
+        hs.sim_data = vec![
+            crate::sim_data::ArchiveHash { name: "units.scd".into(), hash: 0x1234_5678_9abc },
+            crate::sim_data::ArchiveHash { name: "mohodata.scd".into(), hash: 0 },
+        ];
         assert_eq!(decode_handshake(&encode_handshake(&hs)).unwrap(), hs);
         let pkt = TurnPacket {
             turn: 41,
@@ -5042,6 +5147,72 @@ pub(crate) mod tests {
         assert_eq!(hash_map_dir(&chs.map_dir.unwrap()).unwrap(), edited);
         let t = cfg.progress.as_ref().unwrap().lock().unwrap().clone().expect("transfer");
         assert_eq!(t.finished, Some(Ok(())));
+    }
+
+    /// Phase 157: a client whose FA data differs from the host's refuses the handshake and
+    /// names the files (instead of desyncing at tick 0); the host turns it away and keeps
+    /// the slot open, so a client with the same data still joins and the match starts.
+    #[test]
+    fn different_fa_data_is_refused_by_name_and_the_slot_stays_open() {
+        use crate::map_pack::{MapSyncCfg, TempDir};
+        use crate::sim_data::tests::sim_install;
+        let host_game = TempDir::new("simdata_host");
+        let good_game = TempDir::new("simdata_good");
+        let bad_game = TempDir::new("simdata_bad");
+        let cache = TempDir::new("simdata_cache");
+        sim_install(&host_game.0);
+        sim_install(&good_game.0);
+        sim_install(&bad_game.0);
+        crate::install_check::fixtures::zip_with(
+            &bad_game.0.join("gamedata").join("env.scd"),
+            &["env/fixture.lua", "env/props/extra_prop.bp"],
+        );
+        let cfg = |g: &Path| MapSyncCfg { game_dir: g.to_path_buf(), cache_dir: cache.0.join("maps"), progress: None };
+        let hs = handshake(2, 2, 88, 30).with_sim_data(&host_game.0);
+        assert_eq!(hs.sim_data.len(), crate::sim_data::SIM_ARCHIVES.len());
+        assert!(hs.sim_data.iter().all(|a| a.hash != 0));
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let hs_host = hs.clone();
+        let host_t = std::thread::spawn(move || {
+            let mut joined = Vec::new();
+            LockstepHost::accept_players_with_mods(listener, &hs_host, &[], &mut |a, _| joined.push(a))
+                .map(|h| (joined, h.clients.len()))
+        });
+        let err = LockstepClient::connect_with_sync(&addr, &[], &cache.0.join("mods"), &cfg(&bad_game.0))
+            .map(|_| ())
+            .unwrap_err();
+        assert!(err.contains("env.scd differs from the host's"), "{err}");
+        assert!(!err.contains("units.scd"), "only the altered archive is named: {err}");
+        let (_c, chs, _) =
+            LockstepClient::connect_with_sync(&addr, &[], &cache.0.join("mods"), &cfg(&good_game.0)).unwrap();
+        assert_eq!(chs.sim_data, hs.sim_data);
+        let (joined, clients) = host_t.join().unwrap().unwrap();
+        assert_eq!((joined, clients), (vec![1], 1), "the refused client took no slot");
+
+        // A refusal reaches the host as a named reason, not a broken stream.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let hs_host = hs.clone();
+        let host_t = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut ps = PeerStream::Tcp(stream);
+            host_send_handshake_and_sync(&mut ps, &hs_host, &[])
+        });
+        let _ = LockstepClient::connect_with_sync(&addr, &[], &cache.0.join("mods"), &cfg(&bad_game.0));
+        let host_err = host_t.join().unwrap().unwrap_err();
+        assert_eq!(peer_refusal(&host_err).map(|r| r.contains("env.scd differs")), Some(true), "{host_err}");
+        // An unidentified host (no fingerprint) checks nothing: the different install joins.
+        let mut plain = hs.clone();
+        plain.sim_data.clear();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let host_t = std::thread::spawn(move || {
+            LockstepHost::accept_players_with_mods(listener, &plain, &[], &mut |_, _| {}).map(|_| ())
+        });
+        LockstepClient::connect_with_sync(&addr, &[], &cache.0.join("mods"), &cfg(&bad_game.0)).unwrap();
+        host_t.join().unwrap().unwrap();
     }
 
     /// Phase 88: the CLI host path streams the map to a client without it; a host that sends a

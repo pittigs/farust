@@ -1484,6 +1484,7 @@ mod tests {
             })
             .collect();
         let hs = Handshake {
+            sim_data: Vec::new(),
             map_id: "LOOP".into(),
             seed: 8686,
             setups,

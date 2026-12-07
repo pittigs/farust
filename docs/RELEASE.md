@@ -20,6 +20,12 @@ same archive for the host (or a given `--target`).
 - [ ] CI green on all runners: Linux x86_64 + aarch64, Windows, macOS arm64 + x86_64
       (tests incl. `golden_hashes_pin_cross_platform_determinism`, sim golden
       `35db8f2bd7a6faf2`, parser fuzzers).
+- [ ] Server build (Phase 157): `packaging/package.sh server` →
+      `dist/farust-<version>-linux-x86_64-server.tar.gz`, a static
+      `x86_64-unknown-linux-musl` binary for servers and older Linux (headless only: no
+      window, no audio). Its `farust sim-run --ticks 10000 --hash` must equal the desktop
+      build's; it needs only the server data set (`farust install-check DIR --headless`).
+      Two-machine runbook: `docs/TWO-MACHINES.md`.
 - [ ] Cross-platform lockstep: host on Linux, join from Windows and macOS
       (`farust host 0.0.0.0:15000 SCMP_001 --players 3 --headless-ticks 6000`, then
       `farust join HOST:15000` on each): all peers print the same final hash.

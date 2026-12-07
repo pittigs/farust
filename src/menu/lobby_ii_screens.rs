@@ -87,6 +87,12 @@ pub(super) fn map_sync_text(
     if let Some(t) = transfer {
         return t.label();
     }
+    // Phase 157: different FA data blocks the start; name who and which files.
+    let other = st.peers_with_other_data();
+    if !other.is_empty() {
+        let who: Vec<String> = other.iter().map(|(n, f)| format!("{} ({})", n, f.join(", "))).collect();
+        return format!("GAME DATA DIFFERS: {}", who.join("; ")).to_uppercase();
+    }
     if st.map_hash == 0 {
         return String::new();
     }
@@ -212,7 +218,7 @@ impl MenuState {
         if !sync.is_empty() {
             let x = if line.is_empty() { l.ratings_at.0 } else { l.ratings_at.0 + split + 10.0 };
             let fit = c.fonts.fit(body(12.5), &sync, (l.ratings_at.0 + left_w - 28.0 - x).max(40.0));
-            let color = if sync.contains("FAILED") { theme::bad() } else { theme::good() };
+            let color = if sync.contains("FAILED") || sync.contains("DIFFERS") { theme::bad() } else { theme::good() };
             c.text(x, l.ratings_at.1, body(12.5), &fit, color);
         }
         if st.coop.is_none() {
@@ -946,6 +952,14 @@ mod tests {
             h.state.set_peer_map_state(10, false);
         }
         assert_eq!(st.map_sync_line(), "MAP SENT AT START TO BIRCH (1.5 MIB)");
+        // Phase 157: different FA data outranks the map line and names peer and files.
+        if let MpSession::Host(h) = &mut st.mp_session {
+            h.state.peers.iter_mut().find(|p| p.id == 10).unwrap().data_diff = vec!["env.scd".into()];
+        }
+        assert_eq!(st.map_sync_line(), "GAME DATA DIFFERS: BIRCH (ENV.SCD)");
+        if let MpSession::Host(h) = &mut st.mp_session {
+            h.state.peers.iter_mut().find(|p| p.id == 10).unwrap().data_diff.clear();
+        }
         let ids: Vec<String> = st.vote_maps().into_iter().map(|m| m.id).collect();
         assert_eq!(ids, vec!["SCMP_001", "PACK_88"]);
         let r = st.widgets(1280.0, 800.0).into_iter().find(|(_, a)| *a == Action::MpVoteMap).unwrap().0;

@@ -63,6 +63,8 @@ const CHAT_WINDOW: Duration = Duration::from_secs(5);
 pub const MAX_PASSWORD_LEN: usize = 32;
 /// Most mods a host offers for the vote.
 pub const MAX_MOD_POOL: usize = 16;
+/// Phase 157: most differing archives a lobby peer lists.
+const MAX_DATA_DIFF: usize = 16;
 /// Phase 88: most maps a host offers for the map vote beyond the peers' own lists.
 pub const MAX_MAP_POOL: usize = 64;
 const START_TIMEOUT: Duration = Duration::from_secs(10);
@@ -120,6 +122,9 @@ pub struct NetPeer {
     pub mod_votes: Vec<String>,
     /// Phase 88: whether this peer has the lobby map (reported by the peer).
     pub map_state: PeerMapState,
+    /// Phase 157: FA archives whose content differs from the host's (empty = same data or
+    /// not checked); the match cannot start while any peer lists one.
+    pub data_diff: Vec<String>,
 }
 
 /// Phase 88: a peer's copy of the lobby map.
@@ -153,6 +158,7 @@ impl NetPeer {
             map_vote: String::new(),
             mod_votes: Vec::new(),
             map_state: if id == HOST_ID { PeerMapState::Have } else { PeerMapState::Unknown },
+            data_diff: Vec::new(),
         }
     }
 }
@@ -191,6 +197,9 @@ pub struct NetLobbyState {
     /// Phase 103, host only (not on the wire): the source of a mode with rules (KOTH /
     /// survival), sent to every peer in the handshake.
     pub mode_source: Option<String>,
+    /// Phase 157, host only (not on the wire): the host's sim-data fingerprint (empty = not
+    /// identified: peers' data is not compared).
+    pub sim_data: Vec<crate::sim_data::ArchiveHash>,
 }
 
 /// Phase 70: what a co-op lobby plays — the host picks the operation and difficulty, the
@@ -238,6 +247,7 @@ impl NetLobbyState {
             mode_id: "assassination".into(),
             mode_name: "Assassination".into(),
             mode_source: None,
+            sim_data: Vec::new(),
         };
         s.resize_slots(spots);
         s.slots[0] = NetSlot { kind: NetSlotKind::Peer(HOST_ID), faction: host_faction % 4, team: 0 };
@@ -316,6 +326,21 @@ impl NetLobbyState {
         if let Some(p) = self.peers.iter_mut().find(|p| p.id == id) {
             p.map_state = if have { PeerMapState::Have } else { PeerMapState::Missing };
         }
+    }
+
+    /// Phase 157: compares a peer's reported sim-data fingerprint with the host's and
+    /// records the archives that differ (nothing when the host's data is not identified).
+    pub fn set_peer_data(&mut self, id: u8, fp: &[crate::sim_data::ArchiveHash]) -> Vec<crate::sim_data::DataDiff> {
+        let diffs = crate::sim_data::compare(&self.sim_data, fp);
+        if let Some(p) = self.peers.iter_mut().find(|p| p.id == id) {
+            p.data_diff = diffs.iter().map(|d| d.name().to_string()).collect();
+        }
+        diffs
+    }
+
+    /// Phase 157: `(peer name, differing archives)` of every peer whose FA data differs.
+    pub fn peers_with_other_data(&self) -> Vec<(String, Vec<String>)> {
+        self.peers.iter().filter(|p| !p.data_diff.is_empty()).map(|p| (p.name.clone(), p.data_diff.clone())).collect()
     }
 
     /// Phase 88: names of the peers that will receive the map at START.
@@ -475,6 +500,10 @@ impl NetLobbyState {
         if let Some(p) = self.peers.iter().find(|p| self.slot_of(p.id).is_none()) {
             return Err(format!("{} has no slot", p.name));
         }
+        // Phase 157: different FA data desyncs at tick 0; name the files instead.
+        if let Some((name, files)) = self.peers_with_other_data().into_iter().next() {
+            return Err(format!("{name}'s Forged Alliance data differs from the host's: {}", files.join(", ")));
+        }
         if self.coop.is_some() {
             // Phase 70: every seat is a player on the shared team.
             return Ok(());
@@ -571,6 +600,8 @@ impl NetLobbyState {
                 map_dir: self.map_dir.clone(),
                 options: self.options,
                 game_mode: self.mode_source.clone(),
+                // Phase 157: the start handshake re-checks every peer's FA data.
+                sim_data: self.sim_data.clone(),
             },
             peers,
         ))
@@ -592,6 +623,8 @@ pub enum ClientRequest {
     VoteMods(Vec<String>),
     /// Phase 88: whether this peer has the lobby map (id + content hash).
     MapStatus(bool),
+    /// Phase 157: this peer's sim-data fingerprint ([`crate::sim_data`]), sent after `Hello`.
+    DataFingerprint(Vec<crate::sim_data::ArchiveHash>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -661,6 +694,11 @@ pub(crate) fn encode_state(out: &mut Vec<u8>, s: &NetLobbyState) {
             PeerMapState::Have => 1,
             PeerMapState::Missing => 2,
         });
+        // Protocol v31 (Phase 157): archives whose content differs from the host's.
+        out.push(p.data_diff.len().min(MAX_DATA_DIFF) as u8);
+        for f in p.data_diff.iter().take(MAX_DATA_DIFF) {
+            write_str(out, f);
+        }
     }
     crate::mods::encode_identities(out, &s.mods);
     // Protocol v20 (Phase 70): co-op operation.
@@ -739,7 +777,12 @@ pub(crate) fn decode_state(d: &[u8], pos: &mut usize) -> Result<NetLobbyState, S
             2 => PeerMapState::Missing,
             k => return Err(format!("bad peer map state {k}")),
         };
-        peers.push(NetPeer { id, name, ready, silenced, rating, map_vote, mod_votes, map_state });
+        let nd = read_u8(d, pos)? as usize;
+        if nd > MAX_DATA_DIFF {
+            return Err(format!("peer lists {nd} differing archives"));
+        }
+        let data_diff = (0..nd).map(|_| read_str(d, pos)).collect::<Result<Vec<_>, _>>()?;
+        peers.push(NetPeer { id, name, ready, silenced, rating, map_vote, mod_votes, map_state, data_diff });
     }
     let mods = crate::mods::decode_identities(d, pos)?;
     let coop = match read_u8(d, pos)? {
@@ -782,6 +825,7 @@ pub(crate) fn decode_state(d: &[u8], pos: &mut usize) -> Result<NetLobbyState, S
         mode_id,
         mode_name,
         mode_source: None,
+        sim_data: Vec::new(),
         map_id,
         map_name,
         seed,
@@ -840,6 +884,10 @@ pub fn encode_lobby_msg(m: &LobbyMsg) -> Vec<u8> {
                     }
                 }
                 ClientRequest::MapStatus(have) => out.extend_from_slice(&[5, *have as u8]),
+                ClientRequest::DataFingerprint(fp) => {
+                    out.push(6);
+                    crate::sim_data::encode_wire(&mut out, fp);
+                }
             }
         }
         LobbyMsg::Chat(c) => {
@@ -892,6 +940,7 @@ pub fn decode_lobby_msg(d: &[u8]) -> Result<LobbyMsg, String> {
                 ClientRequest::VoteMods((0..n).map(|_| read_str(d, &mut pos)).collect::<Result<_, _>>()?)
             }
             5 => ClientRequest::MapStatus(read_u8(d, &mut pos)? != 0),
+            6 => ClientRequest::DataFingerprint(crate::sim_data::decode_wire(d, &mut pos)?),
             k => return Err(format!("bad lobby request kind {k}")),
         }),
         MSG_CHAT => LobbyMsg::Chat(ChatLine { from: read_str(d, &mut pos)?, text: read_str(d, &mut pos)? }),
@@ -1671,6 +1720,19 @@ impl NetLobbyHost {
                     self.state.set_peer_map_state(id, have);
                     self.broadcast_state();
                 }
+                ClientRequest::DataFingerprint(fp) => {
+                    let diffs = self.state.set_peer_data(id, &fp);
+                    if let Some(msg) = crate::sim_data::refusal(&diffs) {
+                        let who = self.state.peer(id).map(|p| p.name.clone()).unwrap_or_default();
+                        let files: Vec<&str> = diffs.iter().map(crate::sim_data::DataDiff::name).collect();
+                        self.system(format!(
+                            "{who}'s Forged Alliance data differs from the host's: {}",
+                            files.join(", ")
+                        ));
+                        self.tell(id, &msg);
+                    }
+                    self.broadcast_state();
+                }
                 ClientRequest::Ready(b) => {
                     self.state.set_ready(id, b);
                     self.broadcast_state();
@@ -2174,6 +2236,12 @@ fn run_client_stream(
             if let Err(e) = send(&mut stream, &hello) {
                 return fail(&tx, e);
             }
+            // Phase 157: the host compares this install's FA data with its own.
+            let game_dir = opts.map_sync.as_ref().map_or_else(crate::scd::default_game_dir, |m| m.game_dir.clone());
+            let fp = LobbyMsg::Request(ClientRequest::DataFingerprint(crate::sim_data::fingerprint(&game_dir)));
+            if let Err(e) = send(&mut stream, &fp) {
+                return fail(&tx, e);
+            }
             if !install(&stream) {
                 return fail(&tx, "socket clone failed".into());
             }
@@ -2322,7 +2390,13 @@ mod tests {
         assert_eq!(st.peer(7).unwrap().mod_votes, vec![sync_mod().uid.clone()]);
         st.peers[1].rating = Some(-12);
         st.peers[1].silenced = true;
+        // Phase 157: differing FA archives per peer.
+        st.peers[1].data_diff = vec!["env.scd".into(), "mohodata.scd".into()];
         let msgs = vec![
+            LobbyMsg::Request(ClientRequest::DataFingerprint(vec![crate::sim_data::ArchiveHash {
+                name: "units.scd".into(),
+                hash: 0xabcd,
+            }])),
             LobbyMsg::Welcome { version: PROTOCOL_VERSION, peer_id: 3, host_name: "Host".into() },
             LobbyMsg::Hello { version: 3, name: "Bob".into(), install: 0xfeed, password: "pw".into() },
             LobbyMsg::Request(ClientRequest::VoteMap("SCMP_007".into())),
@@ -2345,6 +2419,69 @@ mod tests {
             extra.push(1);
             assert!(decode_lobby_msg(&extra).is_err());
         }
+    }
+
+    /// Phase 157: every client reports its FA data after `Hello`; the host names a peer
+    /// whose archives differ (lobby state, chat, START refused) and starts once it matches.
+    #[test]
+    fn lobby_names_a_peer_with_different_fa_data_and_blocks_the_start() {
+        use crate::map_pack::{MapSyncCfg, TempDir};
+        use crate::sim_data::tests::sim_install;
+        let host_game = TempDir::new("lobby_data_host");
+        let kim_game = TempDir::new("lobby_data_kim");
+        let pat_game = TempDir::new("lobby_data_pat");
+        let caches = TempDir::new("lobby_data_caches");
+        for g in [&host_game, &kim_game, &pat_game] {
+            sim_install(&g.0);
+        }
+        crate::install_check::fixtures::zip_with(
+            &pat_game.0.join("gamedata").join("env.scd"),
+            &["env/fixture.lua", "env/props/extra.bp"],
+        );
+        let mut st = NetLobbyState::new("LOOP", "Loop", 4, 4242, 3, "Host", 0);
+        st.mods.clear();
+        st.sim_data = crate::sim_data::fingerprint(&host_game.0);
+        let mut host = NetLobbyHost::bind("127.0.0.1:0", st).unwrap();
+        let addr = host.local_addr.to_string();
+        let opts = |game: &TempDir, who: &str| ClientOptions {
+            mod_sync: Some(crate::net::LobbyModSync {
+                local: Vec::new(),
+                cache_dir: caches.0.join(who).join("mods"),
+                search_mods_dir: false,
+            }),
+            map_sync: Some(MapSyncCfg {
+                game_dir: game.0.clone(),
+                cache_dir: caches.0.join(who).join("maps"),
+                progress: None,
+            }),
+            ..ClientOptions::default()
+        };
+        let mut kim = NetLobbyClient::connect_with(&addr, "Kim", opts(&kim_game, "kim"));
+        let mut pat = NetLobbyClient::connect_with(&addr, "Pat", opts(&pat_game, "pat"));
+        pump(&mut host, &mut [&mut kim, &mut pat], |h, cs| {
+            h.state.peers.len() == 3
+                && h.state.peers_with_other_data() == vec![("Pat".to_string(), vec!["env.scd".to_string()])]
+                && cs.iter().all(|c| {
+                    c.state.as_ref().is_some_and(|s| s.peers.len() == 3 && !s.peers_with_other_data().is_empty())
+                })
+        });
+        kim.set_ready(true);
+        pat.set_ready(true);
+        pump(&mut host, &mut [&mut kim, &mut pat], |h, _| h.state.peers.iter().all(|p| p.ready || p.id == HOST_ID));
+        let err = host.state.start_check().unwrap_err();
+        assert!(err.contains("Pat") && err.contains("env.scd"), "{err}");
+        assert!(host.begin_start().is_err(), "START is refused while Pat's data differs");
+        let kim_id = kim.peer_id.unwrap();
+        assert!(host.state.peer(kim_id).unwrap().data_diff.is_empty(), "Kim has the host's data");
+        // Pat was told which file differs, and every lobby saw the host's line naming Pat.
+        pump(&mut host, &mut [&mut kim, &mut pat], |_, cs| {
+            cs[1].chat.iter().any(|l| l.text.contains("env.scd differs from the host's"))
+                && cs[0].chat.iter().any(|l| l.text.contains("Pat's Forged Alliance data differs"))
+        });
+        // Pat repairs the install and reports again: the start check passes.
+        let fixed = crate::sim_data::fingerprint(&kim_game.0);
+        pat.request(ClientRequest::DataFingerprint(fixed));
+        pump(&mut host, &mut [&mut kim, &mut pat], |h, _| h.state.start_check().is_ok());
     }
 
     #[test]

@@ -319,6 +319,9 @@ ui.install.vanilla_detail="Это оригинальный Supreme Commander. fa
 ui.install.warn_fonts="Нет папки fonts: меню используют встроенный шрифт farust."
 ui.install.warn_loc="Нет текстов игры (loc_*.scd): названия юнитов будут на английском."
 ui.install.warn_sounds="Нет папки sounds: игра будет без звука."
+ui.install.server_ok="Набор данных для сервера найден"
+ui.install.server_ok_detail="Всё, что читает сервер без окна, на месте (архивы симуляции и карты)."
+ui.install.server_not_needed="Серверу не нужно (отсутствует): {m}"
 ui.install.wrong="В этой папке нет данных Forged Alliance"
 ui.install.wrong_detail="В ней нет папки gamedata. Выберите папку, куда установлен Forged Alliance."
 
