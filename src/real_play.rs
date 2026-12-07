@@ -232,8 +232,7 @@ pub fn pacing_by_tag(frames: &[FrameSample]) -> Vec<(String, Pacing)> {
             out.push((name.to_string(), Pacing::of(&v)));
         }
     }
-    let quiet: Vec<f64> =
-        frames.iter().filter(|f| f.tags & !(tag::SIM) == 0 && f.tags & tag::SIM == 0).map(|f| f.interval_ms).collect();
+    let quiet: Vec<f64> = frames.iter().filter(|f| f.tags == 0).map(|f| f.interval_ms).collect();
     if !quiet.is_empty() {
         out.push(("quiet(no sim, no event)".to_string(), Pacing::of(&quiet)));
     }
@@ -413,6 +412,9 @@ pub struct RunConfig {
     /// Stop at this wall instant (soak deadline).
     pub deadline: Option<Instant>,
     pub keep_frames: bool,
+    /// Frames with at least this many units alive get their own pacing rows (the exit's
+    /// "1000-unit match").
+    pub big_units: u32,
     pub label: String,
     pub quiet: bool,
     /// The synthetic 512×512 map and catalog (no FA install; tests).
@@ -437,6 +439,7 @@ impl Default for RunConfig {
             sample_s: 5.0,
             deadline: None,
             keep_frames: true,
+            big_units: 1000,
             label: String::new(),
             quiet: false,
             synthetic: false,
@@ -569,6 +572,10 @@ pub struct RunReport {
     pub uncontended: Pacing,
     pub contended_frames: usize,
     pub contended_stutters: u64,
+    /// Pacing of the frames with at least `big_units` units alive (all / uncontended).
+    pub big_units: u32,
+    pub big: Pacing,
+    pub big_uncontended: Pacing,
 }
 
 /// The frame waited for a core: ≥ 2 ms on the main thread's run queue or ≥ 10 ms summed over
@@ -796,6 +803,8 @@ pub fn run_match(cfg: &RunConfig, gpu: &Gpu) -> Result<RunReport, String> {
     let mut calm_iv: Vec<f64> = Vec::new();
     let mut contended_frames = 0usize;
     let mut contended_stutters = 0u64;
+    let mut big_iv: Vec<f64> = Vec::new();
+    let mut big_calm_iv: Vec<f64> = Vec::new();
     let mut stutters: Vec<Stutter> = Vec::new();
     let mut stutter_count = 0u64;
     let mut recent: VecDeque<f64> = VecDeque::with_capacity(120);
@@ -829,9 +838,14 @@ pub fn run_match(cfg: &RunConfig, gpu: &Gpu) -> Result<RunReport, String> {
         prev_pos.insert(u.id, session.unit_visual_xz(u));
     }
 
-    let mut rq_prev = rq_wait_ns();
+    let mut rq_frame_start = rq_wait_ns();
     let load_start = load_avg();
     loop {
+        // Run-queue wait over the whole previous interval (work, bookkeeping and the pacing
+        // sleep: a late wake-up is time the frame waited for a core too).
+        let t_rq = Instant::now();
+        let rq_start = rq_wait_ns();
+        let rq_read_ms = t_rq.elapsed().as_secs_f64() * 1000.0;
         let start = Instant::now();
         if frame_idx == 0 {
             wall0 = start;
@@ -839,8 +853,10 @@ pub fn run_match(cfg: &RunConfig, gpu: &Gpu) -> Result<RunReport, String> {
         let wall_s = start.duration_since(wall0).as_secs_f64();
         // Close the previous frame: its interval ends here.
         if let (Some(ls), Some(mut f)) = (last_start, pending.take()) {
-            let iv = (start.duration_since(ls).as_secs_f64() * 1000.0 - last_overhead).max(f.work_ms);
+            let iv = (start.duration_since(ls).as_secs_f64() * 1000.0 - last_overhead - rq_read_ms).max(f.work_ms);
             f.interval_ms = iv;
+            f.rq_main_ms = rq_start.0.saturating_sub(rq_frame_start.0) as f64 / 1e6;
+            f.rq_all_ms = rq_start.1.saturating_sub(rq_frame_start.1) as f64 / 1e6;
             let med = median_f(&recent);
             if f.wall_s < cfg.warmup_s {
                 warm_iv.push(iv);
@@ -852,12 +868,29 @@ pub fn run_match(cfg: &RunConfig, gpu: &Gpu) -> Result<RunReport, String> {
                 } else {
                     calm_iv.push(iv);
                 }
+                if f.units >= cfg.big_units {
+                    big_iv.push(iv);
+                    if !busy {
+                        big_calm_iv.push(iv);
+                    }
+                }
                 if is_stutter(iv, med, target_ms.max(8.0), cfg.stutter_ms) {
                     stutter_count += 1;
                     if busy {
                         contended_stutters += 1;
                     }
-                    if stutters.len() < MAX_STUTTERS_KEPT {
+                    // Keep the worst `MAX_STUTTERS_KEPT`.
+                    let slot = if stutters.len() < MAX_STUTTERS_KEPT {
+                        Some(stutters.len())
+                    } else {
+                        stutters
+                            .iter()
+                            .enumerate()
+                            .min_by(|a, b| a.1.frame.interval_ms.total_cmp(&b.1.frame.interval_ms))
+                            .filter(|(_, m)| m.frame.interval_ms < iv)
+                            .map(|(i, _)| i)
+                    };
+                    if let Some(slot) = slot {
                         let spans = profiler::last_frame()
                             .map(|r| {
                                 let mut v: Vec<(&'static str, f64)> =
@@ -867,12 +900,12 @@ pub fn run_match(cfg: &RunConfig, gpu: &Gpu) -> Result<RunReport, String> {
                                 v
                             })
                             .unwrap_or_default();
-                        stutters.push(Stutter {
-                            frame: f.clone(),
-                            recent_median_ms: med,
-                            spans,
-                            label: cfg.label.clone(),
-                        });
+                        let s = Stutter { frame: f.clone(), recent_median_ms: med, spans, label: cfg.label.clone() };
+                        if slot == stutters.len() {
+                            stutters.push(s);
+                        } else {
+                            stutters[slot] = s;
+                        }
                     }
                 }
             }
@@ -885,6 +918,7 @@ pub fn run_match(cfg: &RunConfig, gpu: &Gpu) -> Result<RunReport, String> {
             }
         }
         last_start = Some(start);
+        rq_frame_start = rq_start;
         let tick = session.world.tick();
         let game_s = tick as f64 / crate::sim::TICK_HZ as f64;
         let over_time = game_s >= cfg.game_seconds || cfg.deadline.is_some_and(|d| start >= d);
@@ -1166,9 +1200,6 @@ pub fn run_match(cfg: &RunConfig, gpu: &Gpu) -> Result<RunReport, String> {
 
         // --- harness bookkeeping (excluded from the interval) ---
         let to = Instant::now();
-        let rq_now = rq_wait_ns();
-        let rq_main_ms = rq_now.0.saturating_sub(rq_prev.0) as f64 / 1e6;
-        let rq_all_ms = rq_now.1.saturating_sub(rq_prev.1) as f64 / 1e6;
         let fx_now = resources.particle_stats().spawned;
         let fx_spawned = fx_now.saturating_sub(last_fx);
         last_fx = fx_now;
@@ -1257,8 +1288,6 @@ pub fn run_match(cfg: &RunConfig, gpu: &Gpu) -> Result<RunReport, String> {
         }
         errors_shown = gpu_now;
         last_overhead = to.elapsed().as_secs_f64() * 1000.0;
-        // The wait counters restart here: sleeping in the pacing below is not run-queue time.
-        rq_prev = rq_wait_ns();
 
         pending = Some(FrameSample {
             index: frame_idx,
@@ -1278,8 +1307,9 @@ pub fn run_match(cfg: &RunConfig, gpu: &Gpu) -> Result<RunReport, String> {
             selected: session.selected.len() as u32,
             distance: camera.distance,
             tags,
-            rq_main_ms,
-            rq_all_ms,
+            // Filled in when the frame's interval closes.
+            rq_main_ms: 0.0,
+            rq_all_ms: 0.0,
         });
         if occluded {
             // Nothing is presented: this "frame" is not one the player sees.
@@ -1310,7 +1340,9 @@ pub fn run_match(cfg: &RunConfig, gpu: &Gpu) -> Result<RunReport, String> {
     }
     profiler::set_enabled(was_enabled);
     let wall_total = wall0.elapsed().as_secs_f64();
-    let by_tag = pacing_by_tag(&frames);
+    let in_match: Vec<FrameSample> = frames.iter().filter(|f| f.wall_s >= cfg.warmup_s).cloned().collect();
+    let by_tag = pacing_by_tag(&in_match);
+    drop(in_match);
     let errors = gpu.errors.lock().map(|v| v[errors_before.min(v.len())..].to_vec()).unwrap_or_default();
     let scenario = match cfg.scenario {
         Scenario::Ai { armies } => format!("ai {armies} armies (hard)"),
@@ -1346,6 +1378,9 @@ pub fn run_match(cfg: &RunConfig, gpu: &Gpu) -> Result<RunReport, String> {
         uncontended: Pacing::of(&calm_iv),
         contended_frames,
         contended_stutters,
+        big_units: cfg.big_units,
+        big: Pacing::of(&big_iv),
+        big_uncontended: Pacing::of(&big_calm_iv),
         frames,
     })
 }
@@ -1412,6 +1447,8 @@ impl RunReport {
         println!("    {:<24} {}", "loading (first 1 s)", self.warmup.line());
         println!("    {:<24} {}", "match", self.pacing.line());
         println!("    {:<24} {}", "match, uncontended", self.uncontended.line());
+        println!("    {:<24} {}", format!(">= {} units", self.big_units), self.big.line());
+        println!("    {:<24} {}", format!(">= {} units, uncontended", self.big_units), self.big_uncontended.line());
         for (name, p) in &self.by_tag {
             println!("    {:<24} {}", name, p.line());
         }
@@ -1529,7 +1566,7 @@ impl RunReport {
             _ => (0, 0, 0, 0, 0, 0),
         };
         format!(
-            "{{\"label\":\"{}\",\"map\":\"{}\",\"scenario\":\"{}\",\"adapter\":\"{}\",\"size\":[{},{}],\"settings\":\"{}\",\"load_to_first_frame_ms\":{:.1},\"first_frame_ms\":{:.1},\"load_stages\":[{}],\"game_s\":{:.1},\"wall_s\":{:.1},\"end_tick\":{},\"peak_units\":{},\"ended\":{},\"frames\":{},\"warmup\":{},\"pacing\":{},\"by_tag\":{{{}}},\"stutters\":{},\"rss_kb\":[{},{},{}],\"gpu_bytes\":[{},{},{}],\"after_load_rss_kb\":{},\"after_load_gpu_bytes\":{},\"window\":[{}],\"gpu_errors\":{},\"load_avg\":[{:.2},{:.2}],\"cores\":{},\"contended_frames\":{},\"contended_stutters\":{},\"uncontended\":{}}}",
+            "{{\"label\":\"{}\",\"map\":\"{}\",\"scenario\":\"{}\",\"adapter\":\"{}\",\"size\":[{},{}],\"settings\":\"{}\",\"load_to_first_frame_ms\":{:.1},\"first_frame_ms\":{:.1},\"load_stages\":[{}],\"game_s\":{:.1},\"wall_s\":{:.1},\"end_tick\":{},\"peak_units\":{},\"ended\":{},\"frames\":{},\"warmup\":{},\"pacing\":{},\"by_tag\":{{{}}},\"stutters\":{},\"rss_kb\":[{},{},{}],\"gpu_bytes\":[{},{},{}],\"after_load_rss_kb\":{},\"after_load_gpu_bytes\":{},\"window\":[{}],\"gpu_errors\":{},\"load_avg\":[{:.2},{:.2}],\"cores\":{},\"contended_frames\":{},\"contended_stutters\":{},\"uncontended\":{},\"big_units\":{},\"big\":{},\"big_uncontended\":{}}}",
             self.label.replace('"', "'"),
             self.map,
             self.scenario,
@@ -1565,7 +1602,10 @@ impl RunReport {
             self.load.2,
             self.contended_frames,
             self.contended_stutters,
-            self.uncontended.json()
+            self.uncontended.json(),
+            self.big_units,
+            self.big.json(),
+            self.big_uncontended.json()
         )
     }
 
@@ -1688,6 +1728,9 @@ fn parse_common(args: &[String]) -> Result<RunConfig, String> {
     if let Some(s) = flag_f64(args, "--sample-s")? {
         cfg.sample_s = s.max(0.5);
     }
+    if let Some(n) = flag(args, "--check-units") {
+        cfg.big_units = n.parse().map_err(|_| format!("--check-units needs a count, got {n}"))?;
+    }
     cfg.orders = !args.iter().any(|a| a == "--no-orders");
     cfg.window_events = args.iter().any(|a| a == "--window-events");
     Ok(cfg)
@@ -1695,7 +1738,8 @@ fn parse_common(args: &[String]) -> Result<RunConfig, String> {
 
 /// `farust play-perf [MAP] [GAME_DIR] [--scenario battle|ai] [--units N] [--armies N]
 /// [--minutes M | --seconds S] [--fps F] [--size WxH] [--speed N] [--seed S] [--stutter-ms MS]
-/// [--window-events] [--no-orders] [--out DIR] [--json] [--check] [--max-frame-ms MS]`
+/// [--window-events] [--no-orders] [--out DIR] [--json] [--check [--check-uncontended]]
+/// [--max-frame-ms MS] [--check-units N]`
 pub fn cmd_play_perf(args: &[String]) -> Result<(), String> {
     let mut cfg = parse_common(args)?;
     cfg.label = flag(args, "--label").unwrap_or("play-perf").to_string();
@@ -1718,10 +1762,23 @@ pub fn cmd_play_perf(args: &[String]) -> Result<(), String> {
         }
     }
     if check {
+        // `--check-uncontended` judges only the frames that did not wait for a core (a shared
+        // machine); the default judges every frame outside loading.
+        let calm = args.iter().any(|a| a == "--check-uncontended");
+        let (judged, what) =
+            if calm { (&report.uncontended, "uncontended frames") } else { (&report.pacing, "all frames") };
         let mut fails = Vec::new();
-        if report.pacing.max_ms > max_frame {
-            fails
-                .push(format!("a frame took {:.1} ms (limit {max_frame:.0} ms outside loading)", report.pacing.max_ms));
+        if judged.frames == 0 {
+            fails.push(format!("no {what} to judge"));
+        }
+        if judged.max_ms > max_frame {
+            fails.push(format!(
+                "a frame took {:.1} ms (limit {max_frame:.0} ms outside loading, {what})",
+                judged.max_ms
+            ));
+        }
+        if report.big.frames == 0 && matches!(cfg.scenario, Scenario::Battle { .. }) {
+            println!("  note: no frame had {} units alive", report.big_units);
         }
         if !report.gpu_errors.is_empty() {
             fails.push(format!("{} GPU errors", report.gpu_errors.len()));
@@ -1730,7 +1787,10 @@ pub fn cmd_play_perf(args: &[String]) -> Result<(), String> {
             fails.push(format!("window check failed: {}", w.name));
         }
         if fails.is_empty() {
-            println!("check: PASS (max frame {:.1} ms <= {max_frame:.0} ms, 0 GPU errors)", report.pacing.max_ms);
+            println!(
+                "check: PASS ({what}: max frame {:.1} ms <= {max_frame:.0} ms over {} frames, 0 GPU errors)",
+                judged.max_ms, judged.frames
+            );
         } else {
             return Err(format!("check FAILED: {}", fails.join("; ")));
         }

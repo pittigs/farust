@@ -256,7 +256,7 @@ fn print_usage() {
     eprintln!("  farust bench-multicore [GAME_DIR] [--threads N] [--limit N] [--json]");
     eprintln!("  farust bench-scale [MAP] [GAME_DIR] [--units N] [--ticks T] [--threads K] [--json]");
     eprintln!(
-        "  farust play-perf [MAP] [GAME_DIR] [--scenario battle|ai] [--units N] [--armies N] [--minutes M|--seconds S] [--fps F] [--size WxH] [--speed N] [--window-events] [--no-orders] [--out DIR] [--json] [--check] [--max-frame-ms MS]"
+        "  farust play-perf [MAP] [GAME_DIR] [--scenario battle|ai] [--units N] [--armies N] [--minutes M|--seconds S] [--fps F] [--size WxH] [--speed N] [--window-events] [--no-orders] [--out DIR] [--json] [--check [--check-uncontended]] [--max-frame-ms MS] [--check-units N]"
     );
     eprintln!(
         "  farust play-soak [MAP] [--hours H|--minutes M] [--maps M1,M2] [--match-minutes M] [--scenario battle|ai] [--units N] [--out DIR] [--max-drift PCT] [--check]"

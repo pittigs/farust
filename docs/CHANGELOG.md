@@ -10,6 +10,19 @@ of every phase are in `docs/PLAN.md`.
 
 ### rules v26 — current (protocol v30, replay header v9, settings schema 16)
 
+- **Phase 154: real-play performance & stability** (render / UI and tooling only; no
+  sim, replay or protocol change). New `farust play-perf [MAP] [--scenario battle|ai]
+  [--units N] [--minutes M] [--window-events] [--out DIR] [--check]`: plays a match at
+  human speed through the game's frame path, rendered offscreen with the real renderer,
+  with a scripted player (zoom, selection, orders, camera keys); reports frame pacing
+  (1 % / 0.1 % lows, per event tag, frames over 16.7 / 33.3 / 50 ms), stutters with the
+  frame's profiler spans, load time to first frame by stage, RSS and GPU memory over time,
+  and per-frame run-queue wait so a busy machine is told apart from the game. New
+  `farust play-soak --hours H`: matches back to back on one GPU device; crashes, GPU
+  errors and memory drift. Window fixes: alt-tab in the middle of a drag no longer
+  leaves the drag box or Shift / Ctrl stuck; hidden and minimised windows stop drawing
+  while the game runs on; the game no longer stops redrawing after a failed swapchain
+  image while paused.
 - **Phase 150: sound in play** (audio/presentation only; no sim, replay or protocol
   change). `docs/AUDIO-ISSUES.md`: 76-row inventory of FA sound event classes with FA
   triggers, cues, cool-downs and farust status (69 ok/fixed/placeholder, 5 open

@@ -6651,7 +6651,7 @@ off, keeping FA's look) and confirms in play. Not verified interactively
 
 ### Arc AD — Whole-game checks (154–158)
 
-### Phase 154 — Real-play performance & stability (planned)
+### Phase 154 — Real-play performance & stability (tooling done; exits not yet met on a reference machine)
 - Measure a full human-speed match, not benches: frame pacing (1 % lows, stutter on
   explosions, zoom and selection), load time to first frame, memory over an hour, GPU
   out-of-memory seen in snapshot runs (Phase 142), behaviour on window resize, alt-tab,
@@ -6660,6 +6660,30 @@ off, keeping FA's look) and confirms in play. Not verified interactively
   hours and reports stutters with the frame's profiler capture.
 - Exit: no frame above 50 ms in a 1000-unit match on the reference machine outside loading;
   eight-hour soak without crash, leak or GPU error.
+
+**Status (2026-12-07): harness, soak and window fixes on `t3/phase-154-real-play-perf`;
+exits open.** Render / UI and tooling only: `RULES_VERSION` 26 and
+`sim-run --ticks 10000 --hash` `35db8f2bd7a6faf2` unchanged. Details:
+`docs/phase154/README.md`.
+- `farust play-perf`: a match at human speed through the game's own frame path, rendered
+  offscreen at frame latency 1, scripted camera / selection / order input on game time,
+  per-frame tags and parts, 1 % / 0.1 % lows, stutters with the frame's profiler spans,
+  load time to first frame by stage, RSS and GPU memory (wgpu `counters`) over time,
+  run-queue wait per frame (contended vs uncontended frames), `--window-events`
+  (resize, DPI, focus loss, occlusion, suspend gap) and `--check`.
+- `farust play-soak`: matches back to back on one GPU device for hours; crashes, GPU
+  errors, after-load RSS / GPU memory drift per map.
+- play.rs: focus loss releases drags and modifiers; occluded / minimised windows stop
+  presenting; swapchain acquire retries instead of stalling redraws.
+- Measured on a shared machine (load average 21–69 on 20 cores, owner gaming): 1000-unit
+  battle on SCMP_009, 5 min: all frames p99 22.1 ms / max 91.5 ms (2 frames > 50 ms,
+  both waiting ≥ 35 ms for a core); uncontended frames (6634) max 26.5 ms, 1 % low
+  59.3 fps. Load to first frame 2.4–3.8 s (warm cache). No clean sustained-1000-unit
+  number: the units fall below 900 within ~7 s.
+- Open: the 50 ms exit on an idle reference machine (`play-perf SCMP_009 --units 2000
+  --minutes 3 --check --check-units 1000`); the eight-hour soak result (see the README);
+  real-window alt-tab / monitor change / suspend; sim step on the frame thread (p99
+  10.4 ms every sixth frame at 1000 units).
 
 ### Phase 155 — AI that plays like an opponent (planned)
 - The hard AI wins or loses by numbers; nobody has watched whether it plays sensibly.
