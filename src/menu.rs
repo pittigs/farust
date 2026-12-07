@@ -885,6 +885,11 @@ impl MenuState {
                 .map(|m| crate::net_lobby::PoolMap { id: m.id, name: m.name, armies: m.armies.min(255) as u8 })
                 .collect();
         }
+        // Phase 157: peers whose FA data differs from this install are named before START.
+        #[cfg(not(test))]
+        {
+            st.sim_data = crate::sim_data::fingerprint(&self.game_dir);
+        }
         let mut host = NetLobbyHost::bind(addr, st)?;
         self.mp_host_addr = host.local_addr.to_string();
         // Phase 85: password, persistent ban list, installed mods offered for the vote.

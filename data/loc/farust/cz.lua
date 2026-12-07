@@ -319,6 +319,9 @@ ui.install.vanilla_detail="Toto je původní Supreme Commander. farust potřebuj
 ui.install.warn_fonts="Chybí složka fonts: nabídky používají vestavěné písmo farust."
 ui.install.warn_loc="Chybí texty hry (loc_*.scd): názvy jednotek budou anglicky."
 ui.install.warn_sounds="Chybí složka sounds: hra bude bez zvuku."
+ui.install.server_ok="Nalezena data pro server"
+ui.install.server_ok_detail="Je k dispozici vše, co čte server bez okna (archivy simulace a mapy)."
+ui.install.server_not_needed="Pro server není potřeba (chybí): {m}"
 ui.install.wrong="V této složce nejsou data Forged Alliance"
 ui.install.wrong_detail="Nemá složku gamedata. Zvolte složku, kam je nainstalován Forged Alliance."
 

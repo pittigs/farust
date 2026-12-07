@@ -107,6 +107,7 @@ mod settings_migrate;
 mod sha256;
 mod shadows;
 mod sim;
+mod sim_data;
 mod sim_profile;
 mod skirmish;
 mod skirmish_ai;
@@ -188,7 +189,12 @@ fn print_usage() {
     );
     eprintln!("  farust version                                    (build, rules & protocol versions)");
     eprintln!("  farust platform                                   (OS dirs + Forged Alliance install discovery)");
-    eprintln!("  farust install-check [DIR...] [--json]            (diagnose game folders: what is missing / wrong)");
+    eprintln!(
+        "  farust install-check [DIR...] [--json] [--headless] (diagnose game folders: what is missing / wrong; --headless: server data set)"
+    );
+    eprintln!(
+        "  farust data-fingerprint [GAME_DIR]                (hash of each FA archive the sim reads; compare across machines)"
+    );
     eprintln!(
         "  farust first-run [GAME_DIR] [--snapshots DIR] [--size WxH] [--ticks N]  (drive the first-run wizard headless to a skirmish)"
     );
@@ -560,6 +566,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "coach" => coach::cmd_coach(args),
         "campaign" => menu::cmd_campaign(args),
         "install-check" => install_check::cmd_install_check(args),
+        "data-fingerprint" => sim_data::cmd_data_fingerprint(args),
         "first-run" => menu::cmd_first_run(args),
         "map-roundtrip" => map_author::cmd_map_roundtrip(args),
         "map-edit" => map_author::cmd_map_edit(args),
@@ -2661,6 +2668,9 @@ fn cmd_host(args: &[String]) -> Result<(), String> {
     }
     let interactive = has_flag(args, "--play");
     let human_ai = parse_human_ai(args)?;
+    if !interactive {
+        headless_install_check(&game_dir)?;
+    }
 
     if let Some(spec) = mission_arg {
         let source = coop_source(spec, args, players)?;
@@ -2669,7 +2679,8 @@ fn cmd_host(args: &[String]) -> Result<(), String> {
         m.ensure_catalog_types(&mut catalog, &game_dir)?;
         let map = skirmish::MapContext::load(&game_dir, &m.map)?;
         let hs = net::coop_handshake(&source, &catalog, &map, seed, if interactive { 0 } else { ticks })?
-            .with_map_files(&scenario::find_map(&game_dir, &m.map)?)?;
+            .with_map_files(&scenario::find_map(&game_dir, &m.map)?)?
+            .with_sim_data(&game_dir);
         println!(
             "Co-op operation \"{}\" ({}, difficulty {}): players are armies 0..{}",
             m.name,
@@ -2710,6 +2721,7 @@ fn cmd_host(args: &[String]) -> Result<(), String> {
         })
         .collect();
     let mut hs = net::Handshake {
+        sim_data: Vec::new(),
         map_id: map.map_id.clone(),
         seed,
         setups,
@@ -2733,9 +2745,22 @@ fn cmd_host(args: &[String]) -> Result<(), String> {
     let hs = hs
         .with_factions(&catalog)
         // Phase 88: clients without this exact map receive it during the handshake.
-        .with_map_files(&scenario::find_map(&game_dir, map_name)?)?;
+        .with_map_files(&scenario::find_map(&game_dir, map_name)?)?
+        // Phase 157: peers with different FA data refuse before tick 0 and name the files.
+        .with_sim_data(&game_dir);
     let opts = HostRun { use_code, use_udp, netem, netem_spec, rv_addr, addr, interactive, ticks, human_ai };
     host_handshake(args, opts, &game_dir, catalog, map, hs)
+}
+
+/// Phase 157: a headless peer needs only the server data set (`install-check --headless`);
+/// a folder that lacks part of it is named before any socket is opened.
+fn headless_install_check(game_dir: &Path) -> Result<(), String> {
+    let d = install_check::diagnose_for(game_dir, install_check::Profile::Server);
+    if d.ok() {
+        return Ok(());
+    }
+    let lang = settings::language();
+    Err(format!("{}: {}. {}", game_dir.display(), d.headline(&lang), d.detail(&lang)))
 }
 
 /// Phase 70: how `farust host` serves the match once the handshake is built.
@@ -2997,6 +3022,9 @@ fn cmd_join(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> 
     };
     let game_dir = pos.get(dir_idx).map(PathBuf::from).unwrap_or_else(scd::default_game_dir);
     let interactive = has_flag(args, "--play");
+    if !interactive {
+        headless_install_check(&game_dir)?;
+    }
     // Phase 88: the handshake looks for the host's map (by content hash) in this install.
     map_pack::set_game_dir(&game_dir);
 

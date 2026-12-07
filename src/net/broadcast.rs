@@ -283,6 +283,7 @@ mod tests {
             })
             .collect();
         Handshake {
+            sim_data: Vec::new(),
             map_id: "LOOP".into(),
             seed,
             setups,
