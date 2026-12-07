@@ -341,6 +341,37 @@ fn bad_faction_files_are_refused_with_a_reason() {
     assert!(e.contains("not an FA set"), "{e}");
 }
 
+/// Phase 155: `Ai.ReactArty` is data — the FA factions ship the identical curve, a mod
+/// faction can override or inherit it, bad values are refused, and the curve ramps.
+#[test]
+fn react_ai_table_is_data_with_a_generic_default() {
+    for key in ["uef", "cybran", "aeon", "seraphim"] {
+        assert_eq!(builtin_def(key).unwrap().react_ai, Some(ReactAi::DEFAULT), "{key}");
+    }
+    let reg = |text: &str| {
+        let m = crate::mods::Mod::from_memory("name = \"x\"", vec![("factions/x.bp".into(), text.into())], "x");
+        registry(&[m])
+    };
+    let custom = reg("FactionBlueprint { Key = 'x', Category = 'XFAC', Base = 'cybran', \
+         Ai = { ReactArty = { ArtyMinDps = 10, ArtyFullDps = 50, ArtyWeight = 33 } } }")
+    .unwrap();
+    assert_eq!(custom[4].react_ai, Some(ReactAi { arty_min_dps: 10, arty_full_dps: 50, arty_weight: 33 }));
+    // Without the table a mod faction inherits its Base's (here: the FA curve).
+    let inherit = reg("FactionBlueprint { Key = 'x', Category = 'XFAC', Base = 'cybran' }").unwrap();
+    assert_eq!(inherit[4].react_ai, Some(ReactAi::DEFAULT));
+    let e = reg("FactionBlueprint { Key = 'x', Category = 'X', Base = 'uef', \
+         Ai = { ReactArty = { ArtyMinDps = -1 } } }")
+    .unwrap_err();
+    assert!(e.contains("Ai.ReactArty"), "{e}");
+    // The curve: nothing below the trigger, full weight at FullDps, monotone between.
+    let c = ReactAi::DEFAULT;
+    assert_eq!(c.arty_weight_at(24), 0);
+    assert!(c.arty_weight_at(40) > 0 && c.arty_weight_at(40) < c.arty_weight);
+    assert_eq!(c.arty_weight_at(170), c.arty_weight);
+    assert_eq!(c.arty_weight_at(9_999), c.arty_weight);
+    assert!(c.arty_weight_at(60) < c.arty_weight_at(120));
+}
+
 #[test]
 fn reskin_clones_blueprints_under_the_new_category_and_ids() {
     let mut roots = synthetic_fa_roots();

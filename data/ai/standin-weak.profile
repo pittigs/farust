@@ -32,3 +32,7 @@ fac_t3_income = 60
 air = 0
 idle_delay = 200
 wave_grow = 1
+# Phase 155: frozen benchmark — explicitly without the reactive opponent play that the
+# `normal` base gained in that phase.
+react = 0
+tech_afford = 0

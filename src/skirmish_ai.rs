@@ -395,6 +395,20 @@ pub struct Profile {
     pub busy_fac: usize,
     /// Phase 82: units each fixed wave grows by (`wave_units + wave_grow * waves`, at most 30).
     pub wave_grow: usize,
+    /// Phase 155 reactive opponent play: generic counter-battery composition (`Ai.ReactArty`
+    /// curve over observed enemy artillery), shields answering artillery / air, guards and
+    /// the army answering raids on outlying extractors, a commander that will not charge
+    /// a superior intruder, scouting routes that refresh, pushes that re-target when they
+    /// stall, single-unit raid groups actually raiding, and stall discipline while an
+    /// extractor is under construction (assist it instead of starting another project).
+    /// Off in the frozen benchmarks (`hard19`, `hard52`, the Phase 82 stand-ins and the
+    /// adaptive floor) and in `easy`.
+    pub react: bool,
+    /// Phase 155: tech up when the income clearly affords it — a factory upgrade is no
+    /// longer blocked by a pending generator or by land factories not yet being maxed,
+    /// and a busy factory can be reserved for its upgrade (as `tech_push`) from
+    /// `fac_t3_income` mass/s. Off in the frozen benchmarks and in `easy`.
+    pub tech_afford: bool,
 }
 
 impl Profile {
@@ -469,6 +483,8 @@ impl Profile {
             mex_cap: 0,
             busy_fac: 0,
             wave_grow: 4,
+            react: true,
+            tech_afford: true,
         };
         match d {
             Difficulty::Easy => Self {
@@ -500,6 +516,8 @@ impl Profile {
                 tech: false,
                 air: false,
                 naval: false,
+                react: false,
+                tech_afford: false,
                 ..normal
             },
             // Phase 79: hard is data — the self-play tuned profile checked in as
@@ -546,6 +564,9 @@ impl Profile {
                 guards: 3,
                 mex_danger: 30,
                 mex_upgrade_income: 14,
+                // Phase 155: frozen benchmark — none of the reactive opponent play.
+                react: false,
+                tech_afford: false,
                 ..normal
             },
             Difficulty::Normal | Difficulty::Adaptive | Difficulty::Legacy => normal,
@@ -717,6 +738,8 @@ profile_knobs!(
     mex_cap,
     busy_fac,
     wave_grow,
+    react,
+    tech_afford,
 );
 
 impl Profile {
@@ -942,6 +965,15 @@ impl ScriptedAi {
                 s.strat.enemy_exps.iter().map(|(id, (q, _, t))| (*id, q.0 / U, q.1 / U, *t)).collect::<Vec<_>>()
             ),
             Brain::Legacy(_) => String::new(),
+        }
+    }
+
+    /// Phase 155 behaviour counters (decision counts, for `farust ai-report`; never read
+    /// by the AI itself, so they cannot change a game).
+    pub fn behaviour(&self) -> Behaviour {
+        match &self.brain {
+            Brain::Smart(s) => s.behaviour,
+            Brain::Legacy(_) => Behaviour::default(),
         }
     }
 
@@ -1267,6 +1299,27 @@ enum Task {
     Escort,
 }
 
+/// Phase 155: counts of opponent-like decisions, surfaced by `farust ai-report`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Behaviour {
+    /// Army pushes launched (`Gather` → `Attack`).
+    pub attacks: u32,
+    /// Base / expansion defences entered (`→ Defend`).
+    pub defends: u32,
+    /// Pushes broken off (`Attack` → `Retreat`).
+    pub retreats: u32,
+    /// Eco raids launched at a target.
+    pub raids: u32,
+    /// Scouts lost while scouting.
+    pub scouts_lost: u32,
+    /// Commander fall-backs ordered (hurt / outgunned / shelled).
+    pub acu_retreats: u32,
+    /// Pushes that stopped making progress and were re-targeted / regrouped.
+    pub stalls: u32,
+    /// Strongest enemy mobile-artillery DPS seen (the `Ai.ReactArty` input).
+    pub enemy_arty_dps: i32,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Phase {
     Gather,
@@ -1306,6 +1359,10 @@ struct BaseThreat {
     air_pos: Option<(i64, i64)>,
     ally_power: i64,
     ally_pos: Option<(i64, i64)>,
+    /// Phase 155: strongest raid seen at an outlying own extractor (outside the base
+    /// radius): surface power and the closest raider's position.
+    exp_power: i64,
+    exp_pos: Option<(i64, i64)>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -1469,6 +1526,8 @@ struct Smart {
     strat: strategic::Strategic,
     /// Phase 126: control-field faction state.
     fields: fields::FieldAi,
+    /// Phase 155: decision counters for `farust ai-report` (write-only).
+    behaviour: Behaviour,
 }
 
 impl Smart {
@@ -1520,6 +1579,7 @@ impl Smart {
             air: air::AirOps::default(),
             strat: strategic::Strategic::default(),
             fields: fields::FieldAi::default(),
+            behaviour: Behaviour::default(),
         }
     }
 
@@ -1551,6 +1611,12 @@ impl Smart {
 
     fn set_phase(&mut self, p: Phase, tick: u64) {
         if self.phase != p {
+            match p {
+                Phase::Attack => self.behaviour.attacks += 1,
+                Phase::Defend => self.behaviour.defends += 1,
+                Phase::Retreat => self.behaviour.retreats += 1,
+                Phase::Gather => {}
+            }
             self.phase = p;
             self.phase_tick = tick;
         }
@@ -1709,6 +1775,7 @@ impl Smart {
         let scout_died = self.tasks.iter().any(|(id, t)| *t == Task::Scout && !alive(id));
         if scout_died {
             self.scout_lost_tick = tick;
+            self.behaviour.scouts_lost += 1;
         }
         self.tasks.retain(|id, _| alive(id));
         self.last_cmd.retain(|id, _| alive(id));
@@ -1928,7 +1995,10 @@ impl Smart {
         self.enemy_air_seen = ai_threat::decay(self.enemy_air_seen, dt, 6_000).max(air_now);
         self.enemy_def_seen = ai_threat::decay(self.enemy_def_seen, dt, 6_000).max(def_now);
         // Phase 124: strongest enemy artillery seen (factions with `Ai.CounterBattery`).
-        if v.f.def.as_ref().is_some_and(|d| d.counter_battery.is_some() || !d.ai_react.is_empty()) {
+        // Phase 155: tracked for every faction — it is also the generic `Ai.ReactArty`
+        // input (and what `ai-report` prints); only the production answer is
+        // profile-gated. The mechanics bits below only feed Phase 127 `Ai.React` rules.
+        {
             for c in v.contacts.iter().filter(|c| !c.structure && !c.air && !c.naval) {
                 if let Some(dps) = w.unit(c.id).and_then(|u| w.catalog().get(&u.type_id)).and_then(artillery_dps) {
                     self.enemy_arty_dps = self.enemy_arty_dps.max(dps);
@@ -1951,6 +2021,7 @@ impl Smart {
             }
         }
         self.enemy_acu.retain(|a, (_, t)| tick < *t + 3_000 && w.army(*a).is_some_and(|x| !x.defeated));
+        self.behaviour.enemy_arty_dps = self.enemy_arty_dps;
     }
 
     fn base_threat(&mut self, v: &View) -> BaseThreat {
@@ -2000,6 +2071,35 @@ impl Smart {
                 if pw > bt.ally_power {
                     bt.ally_power = pw;
                     bt.ally_pos = near.map(|n| n.1);
+                }
+            }
+        }
+        // Phase 155: raids hit outlying extractors, not the base — watch those too
+        // (visible contacts only, like everything else here).
+        if v.p.react {
+            for mx in &v.mexes {
+                let mp = pos(mx);
+                if d2(mp, v.start) <= r2 {
+                    continue;
+                }
+                let mut pw: i64 = 0;
+                let mut near: Option<(i128, (i64, i64))> = None;
+                for c in &v.contacts {
+                    if c.air || c.power.surface <= 0 {
+                        continue;
+                    }
+                    let d = d2(c.pos, mp);
+                    if d > sq(40 * U) {
+                        continue;
+                    }
+                    pw += c.power.surface as i64;
+                    if near.is_none_or(|(bd, _)| d < bd) {
+                        near = Some((d, c.pos));
+                    }
+                }
+                if pw > bt.exp_power {
+                    bt.exp_power = pw;
+                    bt.exp_pos = near.map(|n| n.1);
                 }
             }
         }
@@ -2084,7 +2184,10 @@ impl Smart {
         let lands = v.count(Role::Factory);
         want.land = ((1 + inc / p.fac_per_income.max(1)) as u32).clamp(1, p.max_land_fac as u32);
         if v.mass_float() && lands >= want.land {
-            want.land = (lands + 1).min(p.max_land_fac as u32);
+            // Phase 155: a persistent float buys up to two factories past the profile
+            // cap (the coach's own advice for mass overflow) instead of overflowing.
+            let cap = (p.max_land_fac as u32) + if p.react { 2 } else { 0 };
+            want.land = (lands + 1).min(cap);
         }
         if p.air && has(w, &f.air_factory) && lands >= 1 && (self.enemy_air_seen > 0 || inc >= p.air_income) {
             want.air = 1 + u32::from(p.micro && inc >= 45);
@@ -2156,10 +2259,20 @@ impl Smart {
                 want.mstor = (mex23 * 4).min(12);
             }
         }
+        // Phase 155: floating mass buys storage (raises the cap) even without an
+        // adjacency ring to complete — sitting at cap wastes the whole income.
+        if p.react && v.mass_float() && has(w, &f.mass_storage) {
+            want.mstor = want.mstor.max((v.count(Role::MassStorage) + 2).min(12));
+        }
         if p.turtle && inc >= 15 && has(w, &f.shield) {
             want.shield = 1 + u32::from(inc >= 35);
         } else if p.tech && inc >= 30 && has(w, &f.shield) {
             want.shield = 1 + u32::from(inc >= 60);
+        }
+        // Phase 155: shields also answer what was actually seen — enemy artillery worth
+        // countering (`Ai.ReactArty` trigger) or a real air force — instead of income alone.
+        if p.react && inc >= 20 && has(w, &f.shield) && (self.enemy_arty_dps >= 25 || self.enemy_air_seen > 300) {
+            want.shield = want.shield.max(1 + u32::from(inc >= 50));
         }
         if p.micro && p.tech && inc >= 35 && has(w, &f.tac_missile) {
             want.tml = 1;
@@ -2528,11 +2641,17 @@ impl Smart {
             if self.amph.as_ref().is_some_and(|r| !r.near(m, 2)) {
                 continue;
             }
+            // Phase 155: a raider one threat cell away is still on top of the mex —
+            // expansion scoring adds a small neighbourhood-threat penalty on top of
+            // the own-cell term. The hard skip stays on the site's own cell, and the
+            // neighbourhood term is scaled down (it sums several cells): at full
+            // weight it outweighed distance and gave the mid-map away.
             let danger = tm.surface_threat(m, U);
             if danger > v.p.mex_danger {
                 continue;
             }
-            let mut score = dist(from, m) + dist(v.start, m) / 2 + danger * U;
+            let wide = if v.p.react { tm.surface_threat(m, 24 * U) } else { 0 };
+            let mut score = dist(from, m) + dist(v.start, m) / 2 + danger * U + wide * U / 8;
             if let Some(e) = enemy
                 && d2(m, e) < d2(m, v.start)
             {
@@ -2642,11 +2761,61 @@ impl Smart {
         Some((ty, site))
     }
 
+    /// The next extractor build (plus a queued neighbour for queued openings).
+    fn mex_job(&self, v: &mut View, bp: (i64, i64), is_acu: bool) -> Option<Work> {
+        let (w, f) = (v.w, v.f);
+        if !has(w, &f.extractor) {
+            return None;
+        }
+        let (i, m) = self.best_mex(v, bp, is_acu, None)?;
+        v.tgt_mass.insert(i);
+        let mut items = vec![(f.extractor.clone(), m)];
+        if v.p.queue_opening > 1
+            && !is_acu
+            && let Some((j, m2)) = self.best_mex(v, m, false, Some((m, 40 * U)))
+        {
+            v.tgt_mass.insert(j);
+            items.push((f.extractor.clone(), m2));
+        }
+        Some(Work::Build(items))
+    }
+
     /// Dynamic (post-opening) builder job.
     fn pick_job(&mut self, v: &mut View, b: &Unit, is_acu: bool) -> Option<Work> {
         let w = v.w;
         let f = v.f;
         let bp = pos(b);
+        // Phase 155 stall discipline (the Varga Pass trap: on a start with one close
+        // extractor, every builder started its own generator / factory on a 3 m/s
+        // income and the one extractor under construction never finished; measured in
+        // `ai-report` as mex 1/1, income 3 m/s at 15:00). While stalled with an
+        // extractor under construction and a small base, start nothing new — the
+        // caller falls back to assisting, which finishes the extractor. And the
+        // second extractor comes before energy: generators on a 3 m/s income only
+        // deepen the stall. Root / field factions keep their own early economy
+        // order below.
+        if v.p.react && w.root_rule(self.army).is_none() && !self.field_faction(w) {
+            let mex_total = v.count(Role::Extractor);
+            let mex_building = v.planned[Role::Extractor.code() as usize] > 0;
+            // Mass stall only: on an energy stall the extractor finishing changes
+            // nothing — somebody still has to build the generators. Opening only,
+            // like the factory pause below: mid-game, freezing construction around
+            // every rebuilt extractor starves spending until storage overflows
+            // (coach-suite other-army findings on SCMP_007).
+            if !is_acu && v.tick < 2_400 && mex_building && mex_total < 6 && v.mass_stall() {
+                return None;
+            }
+            // Only the second extractor jumps the queue (the Varga geometry: one
+            // close mex, the next just outside the commander's opening range), and
+            // never ahead of the Phase 80 first naval factory on a sea-lane map.
+            let navy_pending = v.p.navy && v.want.naval > 0 && v.count(Role::NavalFactory) == 0;
+            if mex_total < 2
+                && !navy_pending
+                && let Some(job) = self.mex_job(v, bp, is_acu)
+            {
+                return Some(job);
+            }
+        }
         // 1. Energy.
         if v.want.pgens > 0 {
             if has(w, &f.hydro)
@@ -2716,20 +2885,18 @@ impl Smart {
         {
             return Some(Work::Build(vec![(f.naval_factory.clone(), s)]));
         }
-        // 2. Mass.
-        if has(w, &f.extractor)
-            && let Some((i, m)) = self.best_mex(v, bp, is_acu, None)
-        {
-            v.tgt_mass.insert(i);
-            let mut items = vec![(f.extractor.clone(), m)];
-            if v.p.queue_opening > 1
-                && !is_acu
-                && let Some((j, m2)) = self.best_mex(v, m, false, Some((m, 40 * U)))
-            {
-                v.tgt_mass.insert(j);
-                items.push((f.extractor.clone(), m2));
-            }
-            return Some(Work::Build(items));
+        // 2. Mass. Phase 155: once the home ring stands, factories catch up with the
+        // income before expansion continues — on mex-rich maps (SCMP_007) the Mass
+        // section otherwise always finds another extractor, the army sits on one
+        // factory at 100+ mass/s and overflows at cap for minutes. Root / field
+        // factions keep their own economy order (their engineers owe nodes first).
+        let fac_short = v.p.react
+            && w.root_rule(self.army).is_none()
+            && !self.field_faction(w)
+            && v.count(Role::Factory) < v.want.land
+            && v.count(Role::Extractor) >= 6;
+        if !fac_short && let Some(job) = self.mex_job(v, bp, is_acu) {
+            return Some(job);
         }
         // Phase 127: content factions fill adjacency slots (`Ai.AdjacencyFill`; none for FA).
         if !is_acu && let Some(job) = self.adjacency_fill(v, b) {
@@ -2779,7 +2946,9 @@ impl Smart {
                 continue;
             }
             let site = if role == Role::MassStorage {
-                self.find_adj_site(v, ty)
+                // Phase 155: float storage does not need the adjacency ring.
+                let adj = self.find_adj_site(v, ty);
+                if adj.is_none() && v.p.react && v.mass_float() { self.find_site(v, ty, anchor, ring) } else { adj }
             } else if role == Role::EnergyStorage {
                 self.find_adj_site(v, ty).or_else(|| self.find_site(v, ty, anchor, ring))
             } else {
@@ -2938,6 +3107,23 @@ impl Smart {
 
     /// Something worth assisting near `from`: big builds, factory upgrades, busy factories.
     /// `near`: only work sites (a builder's job, a factory) within this circle (Phase 101b).
+    /// Phase 155 stall discipline: the nearest own builder currently building an
+    /// extractor, while stalled with a small base (`assist_target` refuses to assist
+    /// anything during a mass stall, which is exactly when the extractor needs help).
+    fn mex_assist_target(&self, v: &View, from: (i64, i64), exclude: UnitId) -> Option<UnitId> {
+        if !v.p.react || v.count(Role::Extractor) >= 6 {
+            return None;
+        }
+        v.engineers
+            .iter()
+            .chain(v.acu.iter())
+            .filter(|b| {
+                b.id != exclude && b.build.as_ref().is_some_and(|j| role_of(v.w, &j.unit_type) == Some(Role::Extractor))
+            })
+            .min_by_key(|b| (d2(from, pos(b)), b.id))
+            .map(|b| b.id)
+    }
+
     fn assist_target(&self, v: &View, from: (i64, i64), near: Option<((i64, i64), i64)>) -> Option<UnitId> {
         if v.mass_stall() {
             return None;
@@ -3000,6 +3186,7 @@ impl Smart {
                 let dest = centroid(&army).filter(|c| d2(*c, ap) > sq(40 * U)).unwrap_or(v.gather);
                 if d2(dest, ap) > sq(20 * U) {
                     if out.push(Command::Move { units: vec![acu.id], x: dest.0, y: dest.1, queue: false }) {
+                        self.behaviour.acu_retreats += 1;
                         self.mark(&[acu.id], tick);
                         self.acu_hp_seen = (acu.hp, tick);
                     }
@@ -3041,13 +3228,35 @@ impl Smart {
                 matches!(acu.orders.front(), Some(UnitOrder::Move { x, y }) if d2((*x, *y), v.start) < sq(10 * U));
             if danger > 0 && danger * 100 > ally * 70 && !heading_home {
                 if out.push(Command::Move { units: vec![acu.id], x: v.start.0, y: v.start.1, queue: false }) {
+                    self.behaviour.acu_retreats += 1;
+                    self.mark(&[acu.id], tick);
+                }
+                return;
+            }
+        }
+        // Phase 155 (skirmish, was campaign-only): an intruder far stronger than the
+        // commander is left to the army — charging it is how AIs suicide their ACU.
+        // Fall back to the army when away from it; when already there, keep building
+        // (below) but do not take the charge.
+        let acu_overmatched = p.react
+            && p.threat_targets
+            && !campaign(v.w)
+            && bt.pos.is_some_and(|ip| d2(ip, ap) <= sq(120 * U))
+            && bt.power > 2 * ai_threat::unit_power(acu).surface as i64;
+        if acu_overmatched && !self.recent(acu.id, tick, p.reorder) {
+            let army = self.task_units(v, Task::Army);
+            let dest = centroid(&army).filter(|c| d2(*c, ap) > sq(40 * U)).unwrap_or(v.gather);
+            if d2(dest, ap) > sq(20 * U) {
+                if out.push(Command::Move { units: vec![acu.id], x: dest.0, y: dest.1, queue: false }) {
+                    self.behaviour.acu_retreats += 1;
                     self.mark(&[acu.id], tick);
                 }
                 return;
             }
         }
         // Fight intruders close to the base.
-        if let Some(ip) = bt.pos
+        if !acu_overmatched
+            && let Some(ip) = bt.pos
             && d2(ip, v.start) <= sq(45 * U)
             && acu.build.is_none()
             && !self.recent(acu.id, tick, p.reorder)
@@ -3075,6 +3284,19 @@ impl Smart {
             if out.push(Command::Move { units: vec![acu.id], x: v.start.0, y: v.start.1, queue: false }) {
                 self.mark(&[acu.id], tick);
             }
+            return;
+        }
+        // Phase 155 stall discipline for the commander too: while stalled with an
+        // extractor under construction, assist it instead of starting the opening's
+        // next generator (see `pick_job`).
+        if p.react
+            && v.mass_stall()
+            && v.planned[Role::Extractor.code() as usize] > 0
+            && v.count(Role::Extractor) < 6
+            && let Some(t) = self.mex_assist_target(v, ap, acu.id)
+            && out.push(Command::Assist { units: vec![acu.id], target: t, queue: false })
+        {
+            self.mark(&[acu.id], tick);
             return;
         }
         // Opening build order, then dynamic eco.
@@ -3267,6 +3489,18 @@ impl Smart {
                 if let Some((_, rw)) = react_build.iter().rev().find(|(x, _)| x == *id) {
                     wgt = *rw;
                 }
+                // Phase 155: a faction without an `Ai.CounterBattery` table answers
+                // observed enemy artillery with its regular artillery on the
+                // `Ai.ReactArty` curve (data, or the generic default) — the Phase 124
+                // reaction, generalised instead of per-faction code. Counter-battery
+                // factions keep exactly their Phase 127 tuning (their own curve above
+                // plus any `Ai.React` build weights); the generic curve must not
+                // stack on top of it.
+                if v.p.react && k == Kind::Artillery && counter.is_none() && !react_build.iter().any(|(x, _)| x == *id)
+                {
+                    let curve = v.f.def.as_ref().and_then(|d| d.react_ai).unwrap_or(crate::faction::ReactAi::DEFAULT);
+                    wgt += curve.arty_weight_at(self.enemy_arty_dps);
+                }
                 if k == Kind::Fast && raid_short {
                     wgt += 40;
                 }
@@ -3338,13 +3572,38 @@ impl Smart {
         self.weighted(&items)
     }
 
+    /// Phase 155: whether a busy factory may be reserved for its upgrade now — the
+    /// Phase 52 `tech_push`, or (new) an income that clearly affords teching. Without
+    /// either, three gates below (a pending generator, land factories not yet maxed,
+    /// no factory ever idle at a think) kept the tuned hard at T1 for whole 15-minute
+    /// games even at 50+ mass/s (measured by `ai-report`).
+    fn tech_reserve(&self, v: &View) -> bool {
+        v.p.tech_push || self.tech_afford_now(v)
+    }
+
+    /// The Phase 155 half of [`Self::tech_reserve`] alone (the maxed-factories gate
+    /// below always applied to `tech_push` profiles, frozen benchmarks included).
+    /// At least three land factories must stand, so reserving one still leaves two
+    /// producing engineers and units — with a scripted/rich income from tick 0 the
+    /// income test alone reserved the second factory at once and starved the very
+    /// engineer production the tech-up was for (Rustborn crawlers: the Scrap
+    /// Leviathan fielded 9 000 ticks late).
+    fn tech_afford_now(&self, v: &View) -> bool {
+        v.p.tech_afford
+            && v.inc_m_s() >= v.p.fac_t3_income
+            && v.factories.iter().filter(|f| f.role == Role::Factory).count() >= 3
+    }
+
     fn pick_factory_upgrade(&self, v: &View) -> Option<(UnitId, String)> {
         let p = v.p;
         // Phase 101b: a water-locked campaign army has nothing to build at T1 (no amphibious
         // tier-1 units), so its land factories go to T2 / T3 without waiting for the income
         // thresholds — the normal AI otherwise sat on Op 1's landing zone with a dozen guards.
         let wl = self.water_locked(v);
-        if !p.fac_upgrade || v.factories.iter().any(|f| upgrading(f)) || (v.want.pgens > 0 && !p.tech_push && !wl) {
+        if !p.fac_upgrade
+            || v.factories.iter().any(|f| upgrading(f))
+            || (v.want.pgens > 0 && !self.tech_reserve(v) && !wl)
+        {
             return None;
         }
         let inc = v.inc_m_s();
@@ -3353,13 +3612,19 @@ impl Smart {
             return None;
         }
         let maxed = v.count(Role::Factory) >= v.want.land;
-        if !(maxed || v.mass_float() || wl) {
+        if !(maxed || v.mass_float() || wl || self.tech_afford_now(v)) {
             return None;
         }
+        // Phase 155: on the afford path alone (factories not maxed, no float), only
+        // the frontier factory techs — one factory pushes T1→T2→T3 while the rest
+        // keep producing. Upgrading every factory in turn (the catch-up order below)
+        // sinks the income that should build the T3 engineers and the experimental.
+        let frontier_only = !(maxed || v.mass_float() || wl);
+        let reserve = self.tech_reserve(v);
         let mut cands: Vec<&&Unit> = v
             .factories
             .iter()
-            .filter(|f| p.tech_push || (is_idle(f) && f.production.is_empty()))
+            .filter(|f| reserve || (is_idle(f) && f.production.is_empty()))
             .filter(|f| match (f.role, f.tier) {
                 (Role::Factory, 1) => inc >= p.fac_t2_income || wl,
                 (Role::Factory, 2) => inc >= p.fac_t3_income || (wl && inc >= p.fac_t2_income),
@@ -3370,7 +3635,20 @@ impl Smart {
                 _ => false,
             })
             .collect();
-        cands.sort_by_key(|f| (f.tier, f.role != Role::Factory, f.id));
+        if frontier_only {
+            let top = lands.iter().map(|f| f.tier).max().unwrap_or(1);
+            cands.retain(|f| f.role == Role::Factory && f.tier == top);
+        }
+        if self.tech_afford_now(v) && !lands.iter().any(|f| f.tier >= 3) {
+            // Frontier first until a T3 factory stands: the highest-tier factory
+            // techs again before the rest catch up (one T3 factory unlocks T3
+            // engineers and experimentals; thirteen T2 factories do not). After
+            // that the old catch-up order resumes — rushing every factory to T3
+            // sinks the army budget.
+            cands.sort_by_key(|f| (std::cmp::Reverse(f.tier), f.role != Role::Factory, f.id));
+        } else {
+            cands.sort_by_key(|f| (f.tier, f.role != Role::Factory, f.id));
+        }
         cands.into_iter().find_map(|f| upgrade_target(v.w, f).map(|t| (f.id, t)))
     }
 
@@ -3379,7 +3657,7 @@ impl Smart {
         let p = v.p;
         let op = ai_build::opening_for(v.f, p.sloppy_opening);
         let mut upgrade = self.pick_factory_upgrade(v);
-        if p.tech_push {
+        if self.tech_reserve(v) {
             // Keep one reserved factory until it has upgraded (or died).
             let still = self
                 .upgrade_reserve
@@ -3431,6 +3709,21 @@ impl Smart {
                     self.mark(&[fac.id], tick);
                     self.upgrade_reserve = None;
                 }
+                continue;
+            }
+            // Phase 155 stall discipline, production side: while mass-stalled with an
+            // extractor under construction in the opening, factories start nothing
+            // new — on Varga Pass their engineer production (earlier in the sim's
+            // drain order than the engineer building the extractor) starved that
+            // extractor for minutes even with three engineers assisting it. Opening
+            // only: in a chronically stalling mid-game economy this would idle
+            // factories for minutes (the coach suite's idle-factory calibration).
+            if p.react
+                && tick < 2_400
+                && v.mass_stall()
+                && v.planned[Role::Extractor.code() as usize] > 0
+                && v.count(Role::Extractor) < 6
+            {
                 continue;
             }
             let mut from_opening = false;
@@ -3590,7 +3883,11 @@ impl Smart {
                     }
                 }
                 None => {
-                    if idle && let Some(t) = self.assist_target(v, pos(e), None) {
+                    // Phase 155: during a stall, idle engineers finish the extractor
+                    // under construction instead of standing by (`mex_assist_target`).
+                    let target = if v.mass_stall() { self.mex_assist_target(v, pos(e), e.id) } else { None }
+                        .or_else(|| self.assist_target(v, pos(e), None));
+                    if idle && let Some(t) = target {
                         assist.entry(t).or_default().push(e.id);
                     }
                 }
@@ -3876,9 +4173,10 @@ impl Smart {
             }
         }
 
-        // Guards.
+        // Guards. Phase 155: with no base raid, nearby expansion raids get the guards.
         let guard_spot = self.forward(v, 10 * U);
-        if let Some(ip) = bt.pos {
+        let guard_target = bt.pos.or_else(|| bt.exp_pos.filter(|ep| d2(*ep, v.start) <= sq(180 * U)));
+        if let Some(ip) = guard_target {
             let ids: Vec<UnitId> =
                 guards.iter().filter(|u| self.needs(u, ip, 20 * U, tick, p.reorder)).map(|u| u.id).collect();
             self.push_group(out, ids, ip, 0, tick);
@@ -3903,6 +4201,10 @@ impl Smart {
             (self.phase != Phase::Attack || urgent).then_some(ip)
         } else if p.team_coord && bt.ally_power >= 100 && self.phase != Phase::Attack {
             bt.ally_pos.filter(|ap| d2(*ap, v.start) <= sq(450 * U))
+        } else if p.react && bt.exp_power >= 200 && self.phase != Phase::Attack {
+            // Phase 155: a real raid force on an outlying extractor pulls the army
+            // back (smaller raids are the guards' job, above).
+            bt.exp_pos
         } else {
             None
         };
@@ -4005,17 +4307,27 @@ impl Smart {
                 let enemies_left = v.contacts.iter().any(|k| !k.air && d2(k.pos, t) <= sq(35 * U));
                 // Phase 68: a push that gets no closer to its target for STALL_TICKS cannot reach
                 // it (cliffs, a base on a plateau); skip that spot for a while.
-                let closest = front.iter().map(|u| dist(pos(u), t)).min().filter(|_| campaign(v.w));
+                // Phase 155: same in skirmish for reactive profiles — a push parked at a
+                // cliff or lava shore (Varga Pass) otherwise never re-targets or regroups.
+                let closest = front.iter().map(|u| dist(pos(u), t)).min().filter(|_| campaign(v.w) || p.react);
                 let mut stalled = false;
                 if let Some(d) = closest {
-                    match self.progress {
-                        Some((pt, bd, _)) if pt == t && d + 10 * U >= bd => {}
-                        _ => self.progress = Some((t, d, tick)),
+                    // Fighting at the front is progress even when the centroid does
+                    // not advance — only a push with nobody to shoot at can be stuck.
+                    let in_contact = v.contacts.iter().any(|k| !k.air && d2(k.pos, c) <= sq(40 * U));
+                    if in_contact {
+                        self.progress = Some((t, d, tick));
+                    } else {
+                        match self.progress {
+                            Some((pt, bd, _)) if pt == t && d + 10 * U >= bd => {}
+                            _ => self.progress = Some((t, d, tick)),
+                        }
                     }
                     if let Some((_, _, since)) = self.progress
                         && tick > since + STALL_TICKS
                     {
                         stalled = true;
+                        self.behaviour.stalls += 1;
                         self.unreachable.push((t, tick + 2 * STALL_TICKS));
                         self.progress = None;
                     }
@@ -4132,8 +4444,11 @@ impl Smart {
             }
             self.raid_target = None;
         }
+        // Phase 155: the tuned hard keeps a single raider (`raids = 1`); the old
+        // two-unit minimum below could therefore never be met and it never raided.
+        let raid_min = if p.react { (p.raids / 2 + 1).min(p.raids).max(1) } else { (p.raids / 2 + 1).max(2) };
         let at_home = raiders.iter().filter(|u| d2(pos(u), v.gather) <= sq(60 * U)).count();
-        if at_home < (p.raids / 2 + 1).max(2) && at_home < raiders.len() {
+        if at_home < raid_min && at_home < raiders.len() {
             let ids: Vec<UnitId> = raiders
                 .iter()
                 .filter(|u| {
@@ -4144,7 +4459,7 @@ impl Smart {
             self.push_group(out, ids, v.gather, 1, tick);
             return;
         }
-        if raiders.len() < (p.raids / 2 + 1).max(2) {
+        if raiders.len() < raid_min {
             return;
         }
         let tm = self.tm();
@@ -4184,6 +4499,7 @@ impl Smart {
         });
         if let Some(t) = target {
             self.raid_cursor += 1;
+            self.behaviour.raids += 1;
             self.raid_target = Some(t);
             let ids: Vec<UnitId> = raiders.iter().map(|u| u.id).collect();
             self.push_group(out, ids, t, 0, tick);
@@ -4198,6 +4514,12 @@ impl Smart {
         if scouts.is_empty() {
             return;
         }
+        // Phase 155: a finished route is rebuilt from what is stale now, instead of
+        // cycling the opening's waypoints (long since claimed or watched) all game.
+        if v.p.react && !self.scout_route.is_empty() && self.scout_idx >= self.scout_route.len() {
+            self.scout_route.clear();
+            self.scout_idx = 0;
+        }
         if self.scout_route.is_empty() {
             let mut route: Vec<(i64, i64)> = Vec::new();
             if let Some((_, fs)) = v.focus {
@@ -4209,11 +4531,14 @@ impl Smart {
                 }
             }
             let anchor = v.focus.map(|f| f.1).unwrap_or(v.start);
+            let stale = |m: &(i64, i64)| !v.p.react || self.tm().visibility(*m) != VIS_SIGHT;
             let mut pts: Vec<(i64, i64)> =
                 v.w.mass_points()
                     .iter()
                     .copied()
-                    .filter(|&m| d2(m, v.start) > sq(120 * U) && self.land.as_ref().is_none_or(|r| r.near(m, 2)))
+                    .filter(|&m| {
+                        d2(m, v.start) > sq(120 * U) && self.land.as_ref().is_none_or(|r| r.near(m, 2)) && stale(&m)
+                    })
                     .collect();
             pts.sort_by_key(|&m| (d2(m, anchor), m));
             route.extend(pts.into_iter().step_by(3).take(12));
@@ -4761,7 +5086,7 @@ mod tests {
         assert!(Profile::parse_text("attack_ratio = lots").unwrap_err().contains("integer"));
         assert!(Profile::parse_text("attack_ratio 5").unwrap_err().contains("key = value"));
         assert!(Profile::parse_text("base = hard").is_err(), "the tuned profile cannot be its own base");
-        assert_eq!(Profile::KNOBS.len(), 69);
+        assert_eq!(Profile::KNOBS.len(), 71); // +2 in Phase 155 (react, tech_afford)
         assert_ne!(Profile::of(Difficulty::Easy).digest(), Profile::of(Difficulty::Normal).digest());
     }
 
@@ -4792,5 +5117,86 @@ mod tests {
             w2.step();
         }
         assert_eq!(w1.state_hash(), w2.state_hash());
+    }
+
+    #[test]
+    fn phase155_knobs_are_off_for_every_shipped_benchmark() {
+        for d in [
+            Difficulty::Easy,
+            Difficulty::Hard19,
+            Difficulty::Hard52,
+            Difficulty::StandinWeak,
+            Difficulty::StandinStrong,
+        ] {
+            let p = Profile::of(d);
+            assert!(!p.react && !p.tech_afford, "{d} must play exactly as under rules 26");
+        }
+        for d in [Difficulty::Normal, Difficulty::Hard] {
+            let p = Profile::of(d);
+            assert!(p.react && p.tech_afford, "{d} plays the Phase 155 opponent");
+        }
+        let floor = adaptive::floor();
+        assert!(!floor.react && !floor.tech_afford, "adaptive floor stays frozen");
+    }
+
+    /// Phase 155: with strong enemy artillery seen, a reactive profile's land factories
+    /// answer with their own artillery (the `Ai.ReactArty` curve); with the knob off — or
+    /// nothing worth countering seen — the mix is the old one.
+    #[test]
+    fn react_curve_answers_seen_artillery_with_artillery() {
+        let share = |react: bool, dps: i32| -> (usize, usize) {
+            let mut w = crate::skirmish::tests::test_world(7);
+            let fac = w.spawn_unit(0, "RF", (55 * U, 50 * U)).unwrap();
+            w.rebuild_spatial();
+            let mut p = Profile::of(Difficulty::Hard);
+            p.react = react;
+            let mut ai = ScriptedAi::with_profile(0, p);
+            let Brain::Smart(s) = &mut ai.brain else { panic!("smart brain") };
+            s.initialize(&w);
+            s.rng = 42;
+            s.enemy_arty_dps = dps;
+            let f = w.faction(0).expect("faction").clone();
+            let v = s.view(&w, &f, p);
+            let fac_u = v.factories.iter().find(|u| u.id == fac).copied().expect("factory in view");
+            let (mut arty, mut total) = (0usize, 0usize);
+            for _ in 0..300 {
+                if let Some(id) = s.land_choice(&v, fac_u) {
+                    total += 1;
+                    if id == "RA" {
+                        arty += 1;
+                    }
+                }
+            }
+            (arty, total)
+        };
+        let (on, total_on) = share(true, 200);
+        let (off, total_off) = share(false, 200);
+        let (unseen, _) = share(true, 0);
+        assert!(total_on > 250 && total_off > 250, "choices made: {total_on}/{total_off}");
+        assert!(on > off * 2, "reactive artillery share {on} vs knob-off {off} (of ~300)");
+        assert!(unseen <= off + 5, "no artillery seen, no reaction: {unseen} vs {off}");
+    }
+
+    /// Phase 155: the behaviour counters the report reads are wired to the decisions
+    /// (pushes are counted as they launch; the synthetic catalog has no INDIRECTFIRE
+    /// types, so no artillery DPS is ever seen there). Real-map raid counts are
+    /// covered by the FA-data test in `ai_report`.
+    #[test]
+    fn behaviour_counters_count_the_decisions() {
+        let mut w = crate::skirmish::tests::test_world(4242);
+        let mut ais =
+            [ScriptedAi::with_difficulty(0, Difficulty::Hard), ScriptedAi::with_difficulty(1, Difficulty::Normal)];
+        for _ in 0..9_000 {
+            for ai in &mut ais {
+                ai.think(&mut w);
+            }
+            w.step();
+            if w.result().is_some() {
+                break;
+            }
+        }
+        let b = ais[0].behaviour();
+        assert!(b.attacks >= 1, "hard launched a counted push: {b:?}");
+        assert_eq!(b.enemy_arty_dps, 0, "no INDIRECTFIRE types on the test catalog: {b:?}");
     }
 }

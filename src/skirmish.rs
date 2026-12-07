@@ -840,7 +840,16 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 ///      after the last shot (it kept a stale world heading); crowd pushes never carry a moving
 ///      unit past its `MaxSpeed` (no forward push, sideways at most 0.3 x its speed). Changes
 ///      every game; Phase 152 bumps again for its own items.
-pub const RULES_VERSION: u32 = 28;
+/// 29 = Phase 155 AI that plays like an opponent: AI-only decision changes (the sim
+///      itself is untouched — a rules-28 game without AI armies simulates bit-identically;
+///      bumped because lockstep peers and savegame shadow-AI resume re-run the AI).
+///      `normal` / `hard` gain reactive opponent play (`react`: `Ai.ReactArty`
+///      counter-battery curve, reactive shields, expansion raid defence, commander caution,
+///      refreshing scout routes, stall re-targeting, working single-unit raids, expansion
+///      stall discipline) and teching when the income affords it (`tech_afford`). The frozen
+///      benchmarks (`hard19`, `hard52`, the Phase 82 stand-ins, the adaptive floor) and
+///      `easy` play exactly as under rules 28.
+pub const RULES_VERSION: u32 = 29;
 
 /// Phase 99: a unit death captured during `step_cleanup` for active map scripts.
 #[derive(Debug, Clone)]

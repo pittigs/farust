@@ -2,6 +2,7 @@ mod achievements;
 mod adjacency_view;
 mod ai_build;
 mod ai_legacy;
+mod ai_report;
 mod ai_threat;
 mod ai_tune;
 mod asset_import;
@@ -319,6 +320,9 @@ fn print_usage() {
     );
     eprintln!("  farust ai-tune water [GAME_DIR] [--maps M1,M2]");
     eprintln!(
+        "  farust ai-report [GAME_DIR] [--maps M1,M2] [--seeds 1-2] [--matchups A:B,C:D] [--factions A:B] [--max-ticks N] [--threads K] [--json FILE] [--quick]  (Phase 155: opponent-behaviour sanity report)"
+    );
+    eprintln!(
         "  farust play [MAP] [GAME_DIR] [--armies 1,2] [--factions uef,cybran] [--ai D] [--victory V] [--unit-cap N] [--seed S] [--speed N] [--load FILE] [--spectate] [--lobby [--lobby-autostart]] [--fow] [--mute] [--no-record] [--record FILE] [--camera-dist F] [--size WxH] [--snapshot OUT.png] [--snapshot-ticks N] [--snapshot-alpha A] [--snapshot-select] [--latency-probe [--headless] [--synthetic] [--no-gpu]]"
     );
     eprintln!(
@@ -445,6 +449,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "balance-parity" => balance_parity::cmd_balance_parity(args),
         "adjacency" => adjacency_view::cmd(args),
         "ai-tune" => ai_tune::cmd(args, parse_game_options(args)?),
+        "ai-report" => ai_report::cmd(args, parse_game_options(args)?),
         "faction-balance" => faction_balance::cmd(args, parse_game_options(args)?),
         "inventory" => {
             let game_dir = positional_after(args, 2).unwrap_or_else(scd::default_game_dir);

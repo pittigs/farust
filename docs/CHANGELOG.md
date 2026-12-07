@@ -8,7 +8,35 @@ of every phase are in `docs/PLAN.md`.
 
 ## 0.1.0 (unreleased)
 
-### rules v28 — current (protocol v31, replay header v9, settings schema 16)
+### rules v29 — current (protocol v31, replay header v9, settings schema 16)
+
+- **Phase 155: AI that plays like an opponent** (AI decisions only; the sim is untouched —
+  rules bumped because lockstep peers and savegame shadow-AI resume re-run the AI, and the
+  AI profile digest in the handshake changes with two new profile knobs; legacy entry rules
+  28 = 1181935). New `farust ai-report` behaviour tooling (scripted AI-vs-AI and
+  AI-vs-human-stand-in matches on ten maps with per-behaviour sanity verdicts; final run
+  on the merged tree 9 pass / 2 warn / 0 fail, owner play check per level still awaiting owner). Measured
+  fixes for `normal` / `hard` (new knobs `react` + `tech_afford`; `easy`, `hard19`,
+  `hard52`, the Phase 82 stand-ins and the adaptive floor are unchanged): raids could
+  never launch for the tuned hard (single raider vs a two-unit minimum) and now do; the
+  Varga Pass (SCMP_023) opening trap — both hard armies stuck at one extractor and
+  3 mass/s for 15 minutes — is fixed by expansion stall discipline (assist the extractor
+  under construction, second extractor before generators, factories start nothing new
+  during an opening stall) and both sides now reach 13–14 extractors and T2 there; factory
+  tech no longer waits for maxed factories / a pending generator / an idle slot when the
+  income affords it, with the frontier factory teching first (T2 units by 15:00 on
+  SCMP_019: 0/1 → 18/8 per side); generic reactive composition via the new faction data
+  table `Ai.ReactArty` (counter-battery curve over observed enemy artillery for factions
+  without an `Ai.CounterBattery` table, shields answering seen artillery/air); guards and
+  the army answer raids on outlying extractors; stalled pushes re-target instead of parking
+  at cliffs; the commander no longer charges an intruder over twice its power in skirmish;
+  scout routes refresh. Against the frozen `hard52` benchmark the new hard scores 68.0 %
+  on a 50-game held-out `ai-tune eval` sample on the merged tree (71.0 % for the old hard
+  on the rules-26 sim — different sim, indicative only) and beats the good-player stand-in
+  8-0-2; a factory catch-up rule (factories before further expansion once the home ring
+  stands, storage/factories from a persistent float) came out of the merged coach suite.
+
+### rules v28 (protocol v31, replay header v9, settings schema 16)
 
 - **Phase 154: real-play performance & stability** (render / UI and tooling only; no
   sim, replay or protocol change). New `farust play-perf [MAP] [--scenario battle|ai]
