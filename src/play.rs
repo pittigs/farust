@@ -835,6 +835,19 @@ impl PlaySession {
         self.world.issue(self.human_army, cmd);
     }
 
+    /// Phase 156: replaces the session's AI armies at match start and records them as the
+    /// AIs from this tick (saves rebuild exactly these, with their difficulty / personality).
+    pub fn set_ais(&mut self, ais: Vec<ScriptedAi>) {
+        let tick = self.world.tick();
+        if let Some(rec) = self.recorder.as_mut() {
+            rec.ai_events.retain(|e| e.0 != tick);
+            for ai in &ais {
+                rec.ai_event(tick, ai.army, true);
+            }
+        }
+        self.ais = ais;
+    }
+
     pub fn toggle_spectate(&mut self) {
         if self.replay.is_some() {
             return;
