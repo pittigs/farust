@@ -33,6 +33,9 @@ pub enum Kind {
     Custom(Box<Profile>),
     /// Phase 82: `adaptive:key=value,...` with explicit controller settings.
     Adaptive(Box<crate::skirmish_ai::adaptive::Cfg>),
+    /// Phase 131: `plan/<name>` — the portfolio template for whichever faction the
+    /// side plays in a given game.
+    Plan(String),
 }
 
 impl Contestant {
@@ -44,8 +47,19 @@ impl Contestant {
         Self { name: name.to_string(), kind: Kind::Custom(Box::new(p)) }
     }
 
-    /// A difficulty name (`hard`, `hard52`, …) or the path of a profile file.
+    /// A difficulty name (`hard`, `hard52`, …), a Phase 131 portfolio plan
+    /// (`plan/<name>`, or `plan/<faction>/<name>` for that faction's exact template —
+    /// the form `ai-tune --start` optimises), or the path of a profile file.
     pub fn parse(spec: &str) -> Result<Self, String> {
+        if let Some(rest) = spec.strip_prefix("plan/") {
+            if let Some((faction, name)) = rest.split_once('/') {
+                let t = crate::skirmish_ai::strategy_template(faction, name)
+                    .ok_or_else(|| format!("unknown AI plan '{spec}'"))?;
+                return Ok(Self::custom(spec, t.profile));
+            }
+            let name = crate::skirmish_ai::parse_plan(rest)?;
+            return Ok(Self { name: spec.to_string(), kind: Kind::Plan(name) });
+        }
         if let Some(opts) = spec.strip_prefix("adaptive:") {
             let cfg = crate::skirmish_ai::adaptive::Cfg::parse(opts)?;
             return Ok(Self { name: spec.to_string(), kind: Kind::Adaptive(Box::new(cfg)) });
@@ -66,6 +80,10 @@ impl Contestant {
             Kind::Level(d) => Profile::of(*d),
             Kind::Custom(p) => **p,
             Kind::Adaptive(c) => c.profile_at(c.start),
+            // The tuner's starting point for a faction-free plan: its UEF template
+            // (tune `plan/<faction>/<name>` for a specific faction's template).
+            Kind::Plan(name) => crate::skirmish_ai::strategy_template("uef", name)
+                .map_or_else(|| Profile::of(Difficulty::Hard), |t| t.profile),
         }
     }
 
@@ -74,6 +92,9 @@ impl Contestant {
             Kind::Level(d) => ScriptedAi::with_difficulty(army, *d),
             Kind::Custom(p) => ScriptedAi::with_profile(army, **p),
             Kind::Adaptive(c) => ScriptedAi::with_adaptive(army, **c),
+            Kind::Plan(name) => ScriptedAi::with_difficulty(army, Difficulty::Hard)
+                .with_plan(name)
+                .unwrap_or_else(|_| ScriptedAi::with_difficulty(army, Difficulty::Hard)),
         }
     }
 }
@@ -1299,6 +1320,20 @@ mod tests {
 
     fn test_make(g: &Game) -> Result<Skirmish, String> {
         Ok(test_world(g.seed))
+    }
+
+    #[test]
+    fn plan_contestants_parse_and_carry_the_template_profile() {
+        // Phase 131: `plan/<name>` resolves per faction in game; `plan/<faction>/<name>`
+        // is that faction's exact template (the tuner's starting point).
+        let any = Contestant::parse("plan/rush").unwrap();
+        assert_eq!(any.name, "plan/rush");
+        assert_eq!(any.ai(0).plan_name(), Some("rush"));
+        let exact = Contestant::parse("plan/cybran/raid-heavy").unwrap();
+        let t = crate::skirmish_ai::strategy_template("cybran", "raid-heavy").unwrap();
+        assert_eq!(exact.profile(), t.profile);
+        assert!(Contestant::parse("plan/nope").is_err());
+        assert!(Contestant::parse("plan/uef/nope").is_err());
     }
 
     #[test]

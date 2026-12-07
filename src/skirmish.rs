@@ -849,7 +849,13 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 ///      stall discipline) and teching when the income affords it (`tech_afford`). The frozen
 ///      benchmarks (`hard19`, `hard52`, the Phase 82 stand-ins, the adaptive floor) and
 ///      `easy` play exactly as under rules 28.
-pub const RULES_VERSION: u32 = 29;
+/// 30 = Phase 131 strategy portfolio: AI-only decision changes (the sim itself is
+///      untouched — a rules-29 game without AI armies, or with AI armies that carry no
+///      forced plan, simulates bit-identically; bumped because lockstep peers and
+///      savegame shadow-AI resume re-run the AI, and a forced `--ai-plan` template now
+///      replaces the difficulty profile). The net handshake's AI profile digest also
+///      covers the portfolio (protocol unchanged).
+pub const RULES_VERSION: u32 = 30;
 
 /// Phase 99: a unit death captured during `step_cleanup` for active map scripts.
 #[derive(Debug, Clone)]

@@ -843,7 +843,129 @@ pub fn profiles_digest() -> u64 {
     .iter()
     .fold(0x5157_1a1e_u64, |h, d| splitmix(h ^ Profile::of(*d).digest()));
     // Phase 82: the adaptive floor anchor (the rest of its range is normal / hard).
-    splitmix(h ^ adaptive::floor().digest())
+    let h = splitmix(h ^ adaptive::floor().digest());
+    // Phase 131: the strategy portfolio is AI behaviour too, so it joins the handshake.
+    strategy_portfolio()
+        .iter()
+        .fold(h, |h, t| splitmix(h ^ t.profile.digest() ^ fnv_str(&t.faction) ^ fnv_str(&t.name)))
+}
+
+fn fnv_str(s: &str) -> u64 {
+    s.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3))
+}
+
+// ---------------------------------------------------------------------------
+// Phase 131: strategy portfolio
+// ---------------------------------------------------------------------------
+
+/// The portfolio data (`[<faction>:<plan>]` sections of profile knobs over tuned `hard`).
+pub const STRATEGIES: &str = include_str!("../data/ai/strategies.txt");
+
+/// The FA factions the portfolio covers (new factions follow in Phase 138).
+pub const FA_FACTIONS: [&str; 4] = ["uef", "cybran", "aeon", "seraphim"];
+
+/// One data-defined strategy template: a full [`Profile`] (tuned `hard` plus the
+/// template's knobs) for one faction, so the Phase 79 tuner can optimise it directly.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StrategyTemplate {
+    pub faction: String,
+    pub name: String,
+    pub profile: Profile,
+}
+
+/// Parses portfolio text: `#` comments, `[faction:plan]` sections, `knob = integer`
+/// lines applied over the tuned `hard` profile.
+pub fn parse_strategies(src: &str) -> Result<Vec<StrategyTemplate>, String> {
+    let base = Profile::of(Difficulty::Hard);
+    let mut out: Vec<StrategyTemplate> = Vec::new();
+    let mut cur: Option<StrategyTemplate> = None;
+    for (n, raw) in src.lines().enumerate() {
+        let line = raw.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(sec) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            let (faction, name) =
+                sec.split_once(':').ok_or_else(|| format!("line {}: section '[{sec}]' expects faction:plan", n + 1))?;
+            let (faction, name) = (faction.trim().to_ascii_lowercase(), name.trim().to_ascii_lowercase());
+            if out.iter().chain(cur.iter()).any(|t| t.faction == faction && t.name == name) {
+                return Err(format!("line {}: duplicate strategy '{faction}:{name}'", n + 1));
+            }
+            if let Some(t) = cur.take() {
+                out.push(t);
+            }
+            cur = Some(StrategyTemplate { faction, name, profile: base });
+            continue;
+        }
+        let t = cur.as_mut().ok_or_else(|| format!("line {}: knob outside a [faction:plan] section", n + 1))?;
+        let (k, v) = line.split_once('=').ok_or_else(|| format!("line {}: expected 'knob = value'", n + 1))?;
+        let val: i64 = match v.trim() {
+            "true" => 1,
+            "false" => 0,
+            s => s.parse().map_err(|_| format!("line {}: '{}' needs an integer, got '{s}'", n + 1, k.trim()))?,
+        };
+        t.profile.set_knob(k.trim(), val).map_err(|e| format!("line {}: {e}", n + 1))?;
+    }
+    if let Some(t) = cur.take() {
+        out.push(t);
+    }
+    Ok(out)
+}
+
+/// The embedded portfolio, parsed once.
+pub fn strategy_portfolio() -> &'static [StrategyTemplate] {
+    static P: std::sync::OnceLock<Vec<StrategyTemplate>> = std::sync::OnceLock::new();
+    P.get_or_init(|| parse_strategies(STRATEGIES).unwrap_or_else(|e| panic!("data/ai/strategies.txt: {e}")))
+}
+
+/// Plan names in the portfolio, in file order (the same for every FA faction).
+pub fn strategy_names() -> Vec<&'static str> {
+    let mut names: Vec<&'static str> = Vec::new();
+    for t in strategy_portfolio() {
+        if !names.contains(&t.name.as_str()) {
+            names.push(t.name.as_str());
+        }
+    }
+    names
+}
+
+/// The template for `faction` playing `name` (`None` for an unknown faction or plan;
+/// factions outside the portfolio keep their difficulty profile until Phase 138).
+pub fn strategy_template(faction: &str, name: &str) -> Option<&'static StrategyTemplate> {
+    let (faction, name) = (faction.to_ascii_lowercase(), name.trim().to_ascii_lowercase());
+    strategy_portfolio().iter().find(|t| t.faction == faction && t.name == name)
+}
+
+/// Validates a `--ai-plan` value: a portfolio plan name, or `auto` (see [`choose_strategy`]).
+pub fn parse_plan(s: &str) -> Result<String, String> {
+    let s = s.trim().to_ascii_lowercase();
+    if s == "auto" || strategy_names().contains(&s.as_str()) {
+        Ok(s)
+    } else {
+        Err(format!("unknown AI plan '{s}' (auto, {})", strategy_names().join(", ")))
+    }
+}
+
+/// Parses `rush` (every army) or a per-army list `rush,eco` (cycled to `armies`).
+pub fn parse_plan_list(s: &str, armies: usize) -> Result<Vec<String>, String> {
+    let list: Vec<String> = s.split(',').filter(|x| !x.trim().is_empty()).map(parse_plan).collect::<Result<_, _>>()?;
+    if list.is_empty() {
+        return Err("empty --ai-plan list".into());
+    }
+    Ok((0..armies).map(|i| list[i % list.len()].clone()).collect())
+}
+
+/// Phase 131 plan selection (the neutral chooser Phase 134's bandit replaces): a
+/// deterministic pick from `faction`'s portfolio, uniform over `seed`. Same faction and
+/// seed always choose the same plan, so a match stays reproducible from its setup.
+pub fn choose_strategy(faction: &str, seed: u64) -> Option<&'static StrategyTemplate> {
+    let faction = faction.to_ascii_lowercase();
+    let mine: Vec<&StrategyTemplate> = strategy_portfolio().iter().filter(|t| t.faction == faction).collect();
+    if mine.is_empty() {
+        return None;
+    }
+    let h = splitmix(seed ^ fnv_str(&faction) ^ 0x1315_7a9e_5eed_u64);
+    Some(mine[(h % mine.len() as u64) as usize])
 }
 
 // ---------------------------------------------------------------------------
@@ -903,6 +1025,30 @@ impl ScriptedAi {
             s.custom = Some(profile);
         }
         ai
+    }
+
+    /// Phase 131: force this AI to a strategy-portfolio plan (`--ai-plan NAME`, or `auto`
+    /// for the deterministic chooser). The template for the army's faction replaces the
+    /// difficulty profile from the first think; ignored by the legacy AI.
+    pub fn with_plan(mut self, plan: &str) -> Result<Self, String> {
+        let plan = parse_plan(plan)?;
+        if let Brain::Smart(s) = &mut self.brain {
+            s.plan = Some(plan);
+        }
+        Ok(self)
+    }
+
+    /// Phase 131: the plan in effect — the resolved template name once the AI has
+    /// thought, else the forced name (`auto` until resolved); `None` without a plan.
+    pub fn plan_name(&self) -> Option<&str> {
+        match &self.brain {
+            Brain::Smart(s) => match &s.plan_resolved {
+                Some((name, _)) if !name.is_empty() => Some(name.as_str()),
+                Some(_) => None,
+                None => s.plan.as_deref(),
+            },
+            Brain::Legacy(_) => None,
+        }
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
@@ -1517,6 +1663,10 @@ struct Smart {
     lent: BTreeMap<UnitId, u64>,
     /// Phase 79: explicit profile overriding the difficulty's (tuner candidates).
     custom: Option<Profile>,
+    /// Phase 131: forced strategy plan (a portfolio name or `auto`), and the template it
+    /// resolved to for this army's faction on the first think (name, profile).
+    plan: Option<String>,
+    plan_resolved: Option<(String, Profile)>,
     /// Phase 80: sea lanes (charted on the first think of a navy profile), fleet command and
     /// air / drop operations.
     sea: Option<navy::Sea>,
@@ -1574,6 +1724,8 @@ impl Smart {
             ping_seen: (0, 0),
             lent: BTreeMap::new(),
             custom: None,
+            plan: None,
+            plan_resolved: None,
             sea: None,
             fleet: navy::Fleet::default(),
             air: air::AirOps::default(),
@@ -1586,6 +1738,9 @@ impl Smart {
     fn profile(&self) -> Profile {
         if let Some(a) = &self.adapt {
             return a.profile;
+        }
+        if let Some((_, p)) = &self.plan_resolved {
+            return *p;
         }
         self.custom.unwrap_or_else(|| Profile::of(self.eff))
     }
@@ -1702,6 +1857,22 @@ impl Smart {
         let Some(f) = w.faction(self.army) else {
             return Vec::new();
         };
+        // Phase 131: resolve the forced plan for this faction once (`auto` uses the
+        // deterministic chooser on the match seed; a faction outside the portfolio
+        // resolves to no template and keeps its difficulty profile).
+        if self.plan_resolved.is_none()
+            && let Some(plan) = &self.plan
+        {
+            let t = if plan == "auto" {
+                choose_strategy(&f.key, w.seed() ^ (self.army as u64).wrapping_mul(0x9E37_79B9))
+            } else {
+                strategy_template(&f.key, plan)
+            };
+            self.plan_resolved = Some(t.map_or_else(
+                || (String::new(), self.custom.unwrap_or_else(|| Profile::of(self.eff))),
+                |t| (t.name.clone(), t.profile),
+            ));
+        }
         if !self.init {
             self.initialize(w);
         }
@@ -4985,6 +5156,50 @@ mod tests {
         );
         assert!(Personality::parse("sneaky").is_err());
         assert_eq!(ScriptedAi::with_personality(0, Difficulty::Hard, Personality::Air).personality(), Personality::Air);
+    }
+
+    #[test]
+    fn strategy_portfolio_covers_every_fa_faction_with_distinct_templates() {
+        let portfolio = strategy_portfolio();
+        let hard = Profile::of(Difficulty::Hard);
+        assert!(strategy_names().len() >= 8, "at least 8 plans: {:?}", strategy_names());
+        for f in FA_FACTIONS {
+            let mine: Vec<_> = portfolio.iter().filter(|t| t.faction == f).collect();
+            assert!(mine.len() >= 8, "{f} has {} templates", mine.len());
+            for name in strategy_names() {
+                let t = strategy_template(f, name).unwrap_or_else(|| panic!("{f}:{name} exists"));
+                assert_ne!(t.profile, hard, "{f}:{name} differs from tuned hard");
+            }
+        }
+        let mut digests: Vec<u64> = portfolio.iter().map(|t| t.profile.digest()).collect();
+        digests.sort_unstable();
+        digests.dedup();
+        assert_eq!(digests.len(), portfolio.len(), "every template profile is distinct");
+        // Spot-check the archetype signatures in knob space.
+        let rush = strategy_template("uef", "rush").unwrap().profile;
+        assert!(rush.min_attack_power < hard.min_attack_power && rush.fac_t2_income > hard.fac_t2_income);
+        let tech = strategy_template("seraphim", "tech-rush").unwrap().profile;
+        assert!(tech.fac_t2_income < hard.fac_t2_income && tech.tech_push);
+        let air = strategy_template("aeon", "air-first").unwrap().profile;
+        assert!(air.air_focus && air.air_income < hard.air_income);
+        let raid = strategy_template("cybran", "raid-heavy").unwrap().profile;
+        assert!(raid.raid_start < hard.raid_start && raid.raids > hard.raids);
+        // Forcing and parsing.
+        assert_eq!(parse_plan_list("rush,eco", 3).unwrap(), ["rush", "eco", "rush"]);
+        assert!(parse_plan("sneaky").is_err());
+        let ai = ScriptedAi::with_difficulty(0, Difficulty::Hard).with_plan("eco").unwrap();
+        assert_eq!(ai.plan_name(), Some("eco"));
+        assert!(ScriptedAi::with_difficulty(0, Difficulty::Hard).with_plan("nope").is_err());
+        assert!(parse_strategies("[uef:x]\nnope = 1\n").is_err(), "unknown knob rejected");
+        assert!(parse_strategies("think = 1\n").is_err(), "knob outside a section rejected");
+        // The chooser is deterministic, in-portfolio, and covers the portfolio.
+        for f in FA_FACTIONS {
+            assert_eq!(choose_strategy(f, 42).unwrap().name, choose_strategy(f, 42).unwrap().name);
+            let seen: std::collections::BTreeSet<&str> =
+                (0..512u64).map(|s| choose_strategy(f, s).unwrap().name.as_str()).collect();
+            assert_eq!(seen.len(), strategy_names().len(), "{f}: chooser reaches every plan");
+        }
+        assert!(choose_strategy("bloom", 1).is_none(), "new factions join in Phase 138");
     }
 
     #[test]

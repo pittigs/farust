@@ -775,6 +775,266 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+// Phase 131: strategy-portfolio measurement (`farust ai-plans`)
+// ---------------------------------------------------------------------------
+
+/// One template's measured signature and score against current `hard`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlanSignature {
+    pub faction: String,
+    pub plan: String,
+    pub games: usize,
+    pub wins: u32,
+    pub losses: u32,
+    pub draws: u32,
+    /// Wins + half the draws, in percent (the Phase 131 exit bar is 40 %).
+    pub score_pct: f64,
+    pub med_t2: Option<u64>,
+    pub med_t3: Option<u64>,
+    pub mex_at_3min: f64,
+    pub arty_share_pct: f64,
+    pub fast_share_pct: f64,
+    pub raids_per_game: f64,
+    pub attacks_per_game: f64,
+    /// Distinct from the `hard` sides of the same games (timings or composition).
+    pub distinct: bool,
+}
+
+fn share_pct(part: u32, whole: u32) -> f64 {
+    100.0 * part as f64 / whole.max(1) as f64
+}
+
+/// Signature of the plan sides in `games` (each entry pairs a match with the side the
+/// plan played; the other side is current `hard`).
+pub fn plan_signature(faction: &str, plan: &str, games: &[(MatchReport, usize)]) -> PlanSignature {
+    let (mut wins, mut losses, mut draws) = (0, 0, 0);
+    let (mut t2, mut t3, mut ht2) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut mex3, mut hmex3) = (0f64, 0f64);
+    let (mut mob, mut arty, mut fast, mut hmob, mut harty, mut hfast) = (0, 0, 0, 0, 0, 0);
+    let (mut raids, mut attacks, mut hraids, mut hattacks) = (0f64, 0f64, 0f64, 0f64);
+    for (m, side) in games {
+        let (s, h) = (&m.sides[*side], &m.sides[1 - side]);
+        match m.winner {
+            Some(w) if w as usize == *side => wins += 1,
+            Some(_) => losses += 1,
+            None => draws += 1,
+        }
+        t2.push(s.first_t2_factory);
+        t3.push(s.first_t3_factory);
+        ht2.push(h.first_t2_factory);
+        mex3 += s.mex_at_3min as f64;
+        hmex3 += h.mex_at_3min as f64;
+        mob += s.mobile_built;
+        arty += s.arty_built;
+        fast += s.fast_built;
+        hmob += h.mobile_built;
+        harty += h.arty_built;
+        hfast += h.fast_built;
+        raids += s.behaviour.raids as f64;
+        attacks += s.behaviour.attacks as f64;
+        hraids += h.behaviour.raids as f64;
+        hattacks += h.behaviour.attacks as f64;
+    }
+    let n = games.len().max(1) as f64;
+    let (med_t2, _) = median_never(&t2);
+    let (med_ht2, _) = median_never(&ht2);
+    let (arty_share, harty_share) = (share_pct(arty, mob), share_pct(harty, hmob));
+    let (fast_share, hfast_share) = (share_pct(fast, mob), share_pct(hfast, hmob));
+    let distinct = !games.is_empty()
+        && (med_t2.zip(med_ht2).is_some_and(|(a, b)| a.abs_diff(b) >= TICKS_PER_MIN)
+            || (arty_share - harty_share).abs() >= 8.0
+            || (fast_share - hfast_share).abs() >= 8.0
+            || (raids - hraids).abs() / n >= 1.5
+            || (attacks - hattacks).abs() / n >= 1.0
+            || (mex3 - hmex3).abs() / n >= 0.75);
+    PlanSignature {
+        faction: faction.into(),
+        plan: plan.into(),
+        games: games.len(),
+        wins,
+        losses,
+        draws,
+        score_pct: 100.0 * (wins as f64 + 0.5 * draws as f64) / n,
+        med_t2,
+        med_t3: median_never(&t3).0,
+        mex_at_3min: mex3 / n,
+        arty_share_pct: arty_share,
+        fast_share_pct: fast_share,
+        raids_per_game: raids / n,
+        attacks_per_game: attacks / n,
+        distinct,
+    }
+}
+
+/// `farust ai-plans ...` — the Phase 131 exit tool: `--list` prints the portfolio;
+/// otherwise every template plays `--games` faction-mirror games against current
+/// `hard` (sides swapped every other game) and its signature + score are printed.
+pub fn cmd_plans(args: &[String], options: GameOptions) -> Result<(), String> {
+    let mut game_dir: Option<PathBuf> = None;
+    let mut maps = DEFAULT_MAPS.to_string();
+    let mut games = 100usize;
+    let mut max_ticks = 18_000u64;
+    let mut threads = jobs::default_thread_count();
+    let mut json: Option<PathBuf> = None;
+    let mut list = false;
+    let mut only: Option<Vec<String>> = None;
+    let mut i = 2;
+    while i < args.len() {
+        let a = args[i].as_str();
+        match a {
+            "--maps" => maps = value(args, &mut i, a)?.into(),
+            "--games" => games = value(args, &mut i, a)?.parse::<usize>().map_err(|_| "invalid --games")?.max(1),
+            "--max-ticks" => max_ticks = value(args, &mut i, a)?.parse().map_err(|_| "invalid --max-ticks")?,
+            "--threads" => threads = value(args, &mut i, a)?.parse::<usize>().map_err(|_| "invalid --threads")?.max(1),
+            "--json" => json = Some(value(args, &mut i, a)?.into()),
+            "--plans" => {
+                only = Some(value(args, &mut i, a)?.split(',').map(|s| s.trim().to_ascii_lowercase()).collect())
+            }
+            "--list" => list = true,
+            "--mod" | "--victory" | "--unit-cap" | "--share" | "--mode" => i += 1,
+            f if f.starts_with("--") => return Err(format!("unknown flag '{f}' for ai-plans")),
+            p => {
+                if game_dir.is_some() {
+                    return Err(format!("unexpected argument '{p}'"));
+                }
+                game_dir = Some(PathBuf::from(p));
+            }
+        }
+        i += 1;
+    }
+    let portfolio = crate::skirmish_ai::strategy_portfolio();
+    let templates: Vec<&crate::skirmish_ai::StrategyTemplate> = portfolio
+        .iter()
+        .filter(|t| {
+            only.as_ref().is_none_or(|o| o.contains(&t.name) || o.contains(&format!("{}:{}", t.faction, t.name)))
+        })
+        .collect();
+    if templates.is_empty() {
+        return Err("ai-plans: no templates match --plans".into());
+    }
+    if list {
+        let hard = crate::skirmish_ai::Profile::of(crate::skirmish_ai::Difficulty::Hard);
+        println!("ai-plans: {} strategy templates (Phase 131 portfolio, knobs over tuned hard)", templates.len());
+        for f in crate::skirmish_ai::FA_FACTIONS {
+            println!("  {f}: {} templates", templates.iter().filter(|t| t.faction == f).count());
+        }
+        for t in &templates {
+            let diff: Vec<String> = crate::skirmish_ai::Profile::KNOBS
+                .iter()
+                .filter(|k| t.profile.knob(k) != hard.knob(k))
+                .map(|k| format!("{k}={}", t.profile.knob(k).unwrap_or(0)))
+                .collect();
+            println!("  {:<9} {:<15} {}", t.faction, t.name, diff.join(" "));
+        }
+        return Ok(());
+    }
+    let game_dir = game_dir.unwrap_or_else(crate::scd::default_game_dir);
+    let catalog = Catalog::load(&game_dir)?;
+    let mut map_ctx = Vec::new();
+    for id in maps.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        map_ctx.push(MapContext::load(&game_dir, id)?);
+    }
+    if map_ctx.is_empty() {
+        return Err("--maps lists no maps".into());
+    }
+    let hard = Contestant::parse("hard")?;
+    let plans: Vec<Contestant> =
+        templates.iter().map(|t| Contestant::parse(&format!("plan/{}", t.name))).collect::<Result<_, _>>()?;
+    let faction_idx: Vec<usize> = templates
+        .iter()
+        .map(|t| catalog.faction_index(&t.faction).ok_or_else(|| format!("unknown faction '{}'", t.faction)))
+        .collect::<Result<_, _>>()?;
+    // Specs: (template, game) — map and seed cycle, sides swap every other game.
+    let specs: Vec<(usize, usize)> = (0..templates.len()).flat_map(|t| (0..games).map(move |g| (t, g))).collect();
+    println!(
+        "ai-plans: {} templates x {games} games vs hard | maps {maps} | max {max_ticks} ticks | {threads} threads",
+        templates.len()
+    );
+    let t0 = Instant::now();
+    let reports: Vec<(usize, MatchReport, usize)> = jobs::par_map_ordered(&specs, threads, |_, &(t, g)| {
+        let map = g % map_ctx.len();
+        let seed = 1 + (g / map_ctx.len()) as u64;
+        let f = faction_idx[t];
+        let w = Skirmish::on_map(catalog.clone(), &map_ctx[map], &[(0, f), (1, f)], seed)?.with_options(options);
+        let (left, right, side) = if g % 2 == 0 { (&plans[t], &hard, 0usize) } else { (&hard, &plans[t], 1usize) };
+        let mut r = play_report_game(w, left, right, max_ticks);
+        r.map = map_ctx[map].map_id.clone();
+        Ok((t, r, side))
+    })
+    .into_iter()
+    .collect::<Result<_, String>>()?;
+    let mut sigs = Vec::new();
+    for (t, tpl) in templates.iter().enumerate() {
+        let mine: Vec<(MatchReport, usize)> =
+            reports.iter().filter(|(x, _, _)| *x == t).map(|(_, r, s)| (r.clone(), *s)).collect();
+        sigs.push(plan_signature(&tpl.faction, &tpl.name, &mine));
+    }
+    println!("ai-plans: strategy portfolio vs current hard (Phase 131; exit bar: score >= 40 %, distinct signature)");
+    let (mut pass, mut fail) = (0, 0);
+    for s in &sigs {
+        let ok = s.score_pct >= 40.0 && s.distinct;
+        if ok {
+            pass += 1;
+        } else {
+            fail += 1;
+        }
+        println!(
+            "  [{}] {:<9} {:<15} {} games {}-{}-{} score {:>5.1} % | T2 {} T3 {} mex@3 {:.1} | arty {:>4.0} % fast {:>4.0} % | raids/g {:.1} attacks/g {:.1}{}",
+            if ok { "PASS" } else { "FAIL" },
+            s.faction,
+            s.plan,
+            s.games,
+            s.wins,
+            s.losses,
+            s.draws,
+            s.score_pct,
+            mmss(s.med_t2.unwrap_or(0)),
+            mmss(s.med_t3.unwrap_or(0)),
+            s.mex_at_3min,
+            s.arty_share_pct,
+            s.fast_share_pct,
+            s.raids_per_game,
+            s.attacks_per_game,
+            if s.distinct { "" } else { " | signature NOT distinct from hard" },
+        );
+    }
+    println!("ai-plans: {pass} pass, {fail} fail of {} templates", sigs.len());
+    println!("ai-plans: {} games in {:.1}s", reports.len(), t0.elapsed().as_secs_f64());
+    if let Some(path) = json {
+        let rows: Vec<String> = sigs
+            .iter()
+            .map(|s| {
+                format!(
+                    "{{\"faction\":\"{}\",\"plan\":\"{}\",\"games\":{},\"wins\":{},\"losses\":{},\"draws\":{},\
+                     \"score_pct\":{:.1},\"med_t2\":{},\"med_t3\":{},\"mex_at_3min\":{:.2},\"arty_share_pct\":{:.1},\
+                     \"fast_share_pct\":{:.1},\"raids_per_game\":{:.2},\"attacks_per_game\":{:.2},\"distinct\":{}}}",
+                    s.faction,
+                    s.plan,
+                    s.games,
+                    s.wins,
+                    s.losses,
+                    s.draws,
+                    s.score_pct,
+                    s.med_t2.map_or("null".into(), |v| v.to_string()),
+                    s.med_t3.map_or("null".into(), |v| v.to_string()),
+                    s.mex_at_3min,
+                    s.arty_share_pct,
+                    s.fast_share_pct,
+                    s.raids_per_game,
+                    s.attacks_per_game,
+                    s.distinct,
+                )
+            })
+            .collect();
+        std::fs::write(&path, format!("{{\"plans\":[{}]}}\n", rows.join(",")))
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        println!("ai-plans: json written to {}", path.display());
+    }
+    let _ = std::io::stdout().flush();
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -804,6 +1064,47 @@ mod tests {
                 ..Behaviour::default()
             },
             ..SideReport::default()
+        }
+    }
+
+    #[test]
+    fn plan_signature_scores_from_the_plan_side_and_detects_distinctness() {
+        // Phase 131: the plan side techs a minute later and builds far more artillery
+        // than the hard side; a win and a draw score 75 %.
+        let mut plan_side = side();
+        plan_side.first_t2_factory += TICKS_PER_MIN;
+        plan_side.arty_built = 20;
+        plan_side.behaviour.raids = 6;
+        let win = MatchReport {
+            map: "TEST".into(),
+            seed: 1,
+            matchup: "plan/rush:hard".into(),
+            winner: Some(1),
+            ticks: 9_000,
+            hash: 1,
+            sides: [side(), plan_side],
+        };
+        let mut draw = win.clone();
+        draw.winner = None;
+        draw.sides = [plan_side, side()];
+        let sig = plan_signature("uef", "rush", &[(win, 1), (draw, 0)]);
+        assert_eq!((sig.wins, sig.losses, sig.draws), (1, 0, 1));
+        assert_eq!(sig.score_pct, 75.0);
+        assert!(sig.distinct, "later T2 + artillery share + raids differ from hard");
+        // Identical sides are, by construction, not a distinct signature.
+        let mirror = MatchReport { winner: Some(0), sides: [side(), side()], ..plan_signature_game() };
+        assert!(!plan_signature("uef", "rush", &[(mirror, 0)]).distinct);
+    }
+
+    fn plan_signature_game() -> MatchReport {
+        MatchReport {
+            map: "TEST".into(),
+            seed: 1,
+            matchup: "plan/rush:hard".into(),
+            winner: None,
+            ticks: 9_000,
+            hash: 1,
+            sides: [side(), side()],
         }
     }
 
