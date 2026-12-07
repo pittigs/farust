@@ -181,6 +181,12 @@ frame-time measurement; the soak judges crashes, GPU errors and memory).
 - The eight-hour run on the final code (`8b3f059`) started 2026-12-07 17:04:51 CET;
   results land in `target/phase154-soak/run3/` (`summary.json` at the end, `matches.jsonl`
   per match). Status at hand-off: see the PLAN entry.
+- Match 0 of that run (SCMP_015, ended at 984 game s): no crash, 0 GPU errors,
+  after-load RSS 3360 MiB, GPU memory 1879 MiB. Frames: all 58 039 p99 23.5 ms, max
+  331 ms (326 ms of it run-queue wait at nice 10, load average 38.6 at the start);
+  uncontended 43 119 frames max 17.8 ms, 1 % low 60.1 fps, none over 33.3 ms. The same
+  match setup on the pre-fix binary had p99 91.7 ms, max 3059 ms and 1587 frames over
+  50 ms, the worst of them reclaimed props.
 
 ## Not measured / open
 

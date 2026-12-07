@@ -6690,7 +6690,9 @@ exits open.** Render / UI and tooling only: `RULES_VERSION` 26 and
 - Open: the 50 ms exit on an idle reference machine (`play-perf SCMP_009 --units 2000
   --minutes 3 --check --check-units 1000`); sim pathing hitches on the frame thread
   (bit-identical speed-up or sim off the frame thread); the eight-hour soak on `8b3f059`
-  started 2026-12-07 17:05 CET (`target/phase154-soak/run3/`), not finished at hand-off;
+  started 2026-12-07 17:05 CET (`target/phase154-soak/run3/`), not finished at hand-off
+  (match 0: no crash, 0 GPU errors, uncontended frames max 17.8 ms; leak verdict needs
+  three matches per map);
   real-window alt-tab / monitor change / suspend.
 
 ### Phase 155 — AI that plays like an opponent (planned)
