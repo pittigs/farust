@@ -319,6 +319,9 @@ ui.install.vanilla_detail="這是原版 Supreme Commander。farust 需要 Forged
 ui.install.warn_fonts="沒有 fonts 資料夾：選單使用 farust 內建字型。"
 ui.install.warn_loc="沒有遊戲文字（loc_*.scd）：單位名稱將顯示為英文。"
 ui.install.warn_sounds="沒有 sounds 資料夾：遊戲將沒有聲音。"
+ui.install.server_ok="已找到伺服器資料集"
+ui.install.server_ok_detail="無視窗伺服器所需的全部內容均已就緒（模擬封存檔和地圖）。"
+ui.install.server_not_needed="伺服器不需要（缺少）：{m}"
 ui.install.wrong="此資料夾中沒有 Forged Alliance 資料"
 ui.install.wrong_detail="其中沒有 gamedata 資料夾。請選擇 Forged Alliance 的安裝資料夾。"
 

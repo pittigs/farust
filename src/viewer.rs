@@ -393,9 +393,24 @@ struct Uniforms {
     fog_params: vec4<f32>,
 };
 
+// Phase 153: FA's sky dome (`effects/sky.fx`, see `crate::atmosphere`).
+struct SkyDome {
+    horizon: vec4<f32>,
+    zenith: vec4<f32>,
+    dome: vec4<f32>,
+    bands: vec4<f32>,
+    cirrus_color: vec4<f32>,
+    cirrus_freq: array<vec4<f32>, 4>,
+    cirrus_dir: array<vec4<f32>, 4>,
+    lookup: array<vec4<f32>, 32>,
+};
+
 @group(0) @binding(0) var<uniform> u: Uniforms;
 @group(1) @binding(0) var t_sky: texture_cube<f32>;
 @group(1) @binding(1) var s_sky: sampler;
+@group(1) @binding(2) var<uniform> sd: SkyDome;
+@group(1) @binding(3) var t_cirrus: texture_2d<f32>;
+@group(1) @binding(4) var s_wrap: sampler;
 
 struct VsIn {
     @location(0) dir: vec3<f32>,
@@ -416,13 +431,55 @@ fn vs_main(in: VsIn) -> VsOut {
     return out;
 }
 
+fn horizon_lookup(tv: f32) -> f32 {
+    let x = clamp(tv, 0.0, 1.0) * 127.0;
+    let i = u32(floor(x));
+    let j = min(i + 1u, 127u);
+    let a = sd.lookup[i / 4u][i % 4u];
+    let b = sd.lookup[j / 4u][j % 4u];
+    return mix(a, b, x - floor(x));
+}
+
+// `computeCirrusCoord`: the dome point rotated into the layer's wind and scrolled along it.
+fn cirrus_coord(time: f32, p: vec2<f32>, k: u32) -> vec2<f32> {
+    let d = sd.cirrus_dir[k].xy;
+    let r = vec2<f32>(p.x * d.x + p.y * d.y, p.x * d.y - p.y * d.x);
+    return sd.cirrus_freq[k].xy * (r - time * sd.cirrus_freq[k].z * d);
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let d = normalize(in.dir);
-    let sky = textureSample(t_sky, s_sky, d).rgb;
-    let horizon = smoothstep(-0.04, 0.20, d.y);
-    let col = mix(u.fog_color.rgb, sky, horizon);
-    return vec4<f32>(col, 1.0);
+    if (sd.horizon.w < 0.5) {
+        let sky = textureSample(t_sky, s_sky, d).rgb;
+        let horizon = smoothstep(-0.04, 0.20, d.y);
+        let col = mix(u.fog_color.rgb, sky, horizon);
+        return vec4<f32>(col, 1.0);
+    }
+    // `AtmospherePS`: where the view ray meets the dome sphere, how far between horizon and
+    // zenith height that point lies, through the horizon lookup ramp.
+    let oc = u.eye_pos.xyz - sd.dome.xyz;
+    let b = dot(oc, d);
+    let c = dot(oc, oc) - sd.dome.w * sd.dome.w;
+    let t_hit = max(-b + sqrt(max(b * b - c, 0.0)), 0.0);
+    let hit = u.eye_pos.xyz + d * t_hit;
+    let tv = clamp((hit.y - sd.bands.x) / max(sd.bands.y - sd.bands.x, 1e-3), 0.0, 1.0);
+    let t = horizon_lookup(tv);
+    var col = mix(sd.horizon.rgb, sd.zenith.rgb, 1.0 - t);
+    // `CirrusPS`: four layers, one texture channel each, multiplied.
+    if (sd.zenith.w > 0.0) {
+        let time = u.eye_pos.w * sd.bands.z;
+        let c0 = textureSample(t_cirrus, s_wrap, cirrus_coord(time, hit.xz, 0u)).r;
+        let c1 = textureSample(t_cirrus, s_wrap, cirrus_coord(time, hit.xz, 1u)).g;
+        let c2 = textureSample(t_cirrus, s_wrap, cirrus_coord(time, hit.xz, 2u)).b;
+        let c3 = textureSample(t_cirrus, s_wrap, cirrus_coord(time, hit.xz, 3u)).a;
+        // Near the horizon the dome sphere stretches the layers into streaks (FA's coarse
+        // 16 x 6 dome hides that under per-vertex coordinates): fade them out there.
+        let a = clamp(sd.zenith.w * c0 * c1 * c2 * c3, 0.0, 1.0) * smoothstep(0.10, 0.45, d.y);
+        col = mix(col, sd.cirrus_color.rgb, a);
+    }
+    // FA's colours are display (gamma) values: back to linear like the terrain.
+    return vec4<f32>(pow(max(col, vec3<f32>(0.0)), vec3<f32>(2.2)), 1.0);
 }
 "#;
 
@@ -1848,6 +1905,11 @@ pub(crate) struct GpuSceneResources {
     /// Phase 76 wake ribbons and the tracker revision they were built from.
     wake_mesh: Option<DynamicMeshBuf>,
     pub wake_rev: u64,
+    /// Phase 153: this frame's shoreline wave sprites.
+    shore_mesh: Option<DynamicMeshBuf>,
+    /// Phase 153: contact-shadow blobs (shadows off only; [`crate::contact_shadows`]).
+    contact_mesh: Option<DynamicMeshBuf>,
+    shore_scratch: Vec<crate::shore_waves::WaveSprite>,
     /// Phase 76: reflection view of the last unit upload: GPU cull view index, or CPU batches.
     refl_cull_view: Option<u32>,
     refl_unit_batches: Option<Vec<UnitBatchGpu>>,
@@ -1859,6 +1921,8 @@ pub(crate) struct GpuSceneResources {
     dyn_decal_bgs: Vec<Option<wgpu::BindGroup>>,
     dyn_decal_geo: Vec<Option<(wgpu::Buffer, wgpu::Buffer, u32)>>,
     pub dyn_decal_rev: u64,
+    /// Phase 153: [`crate::tree_fx::TreeFx::revision`] of the uploaded felled trees.
+    pub trees_rev: u64,
     static_overlay: Option<(wgpu::Buffer, wgpu::Buffer, u32)>,
     /// Phase 77: props as LOD-chained cull records (GPU indirect or per-view CPU batches).
     props: PropDraw,
@@ -2543,6 +2607,60 @@ pub(crate) struct PropDraw {
     /// Shadow cascade views `1..=n` and the reflection view index of the last cull.
     shadow_views: u32,
     refl_view: Option<u32>,
+    /// Phase 153: the map's trees (for [`crate::tree_fx`]), their record index and LOD0
+    /// template per prop key, the records hidden while felled (with their LOD chain), and
+    /// this frame's posed felled trees (drawn uncull'd in every view).
+    pub(crate) tree_sites: std::sync::Arc<crate::tree_fx::TreeSites>,
+    tree_records: std::collections::HashMap<(u32, u32), (usize, String)>,
+    felled_hidden: std::collections::BTreeMap<usize, [u32; 4]>,
+    felled_bufs: Vec<UnitBatchGpu>,
+    felled_cut: Vec<bool>,
+    /// Phase 154: every prop's record as built; reclaimed props become dead slots in
+    /// `list.records` (same indices and chunks), see [`hide_reclaimed_records`].
+    all_records: Vec<crate::gpu_cull::CullRecord>,
+    /// Phase 154: the reclaimed props of the last [`PropDraw::hide`] (a felled tree that was
+    /// reclaimed meanwhile stays hidden when its felled pose ends).
+    gone: std::collections::HashSet<(u32, u32)>,
+}
+
+/// The `.scmap` position bits a reclaimed prop is known by (`Skirmish::props_gone`).
+fn prop_key(inst: &GpuUnitInstance) -> (u32, u32) {
+    (inst.row0[3].to_bits(), inst.row2[3].to_bits())
+}
+
+/// Phase 154: `records[i]` = `all[i]`, or a dead slot when that prop is in `gone`; slots
+/// for which `felled(i)` holds are left as they are (Phase 153 hides felled trees itself and
+/// restores them through [`restored_lod`]). Returns whether anything changed. Replaces
+/// rebuilding every prop template, material and the culler from cloned batches (100–150 ms
+/// per reclaimed prop on SCMP_015).
+pub(crate) fn hide_reclaimed_records(
+    all: &[crate::gpu_cull::CullRecord],
+    records: &mut [crate::gpu_cull::CullRecord],
+    gone: &std::collections::HashSet<(u32, u32)>,
+    felled: impl Fn(usize) -> bool,
+) -> bool {
+    let mut changed = false;
+    for (i, (r, a)) in records.iter_mut().zip(all).enumerate() {
+        if felled(i) {
+            continue;
+        }
+        let want = if gone.contains(&prop_key(&a.inst)) { crate::gpu_cull::DEAD_RECORD } else { *a };
+        if r.lod != want.lod {
+            *r = want;
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// Phase 153 + 154: the LOD chain a felled tree gets back when its felled pose ends: the
+/// saved one, unless the tree was reclaimed meanwhile (then it stays a dead slot).
+pub(crate) fn restored_lod(
+    saved: [u32; 4],
+    inst: &GpuUnitInstance,
+    gone: &std::collections::HashSet<(u32, u32)>,
+) -> [u32; 4] {
+    if gone.contains(&prop_key(inst)) { crate::gpu_cull::DEAD_RECORD.lod } else { saved }
 }
 
 /// Material inputs of prop templates (shared by scene creation and live prop edits).
@@ -2566,7 +2684,28 @@ impl PropDraw {
             cpu_key: 0,
             shadow_views: 0,
             refl_view: None,
+            tree_sites: Default::default(),
+            tree_records: Default::default(),
+            felled_hidden: Default::default(),
+            felled_bufs: Vec::new(),
+            felled_cut: Vec::new(),
+            all_records: Vec::new(),
+            gone: Default::default(),
         }
+    }
+
+    /// Phase 154: hides the props in `gone` (and shows the others again: a replay seek back
+    /// restores them). Templates, chunks and the GPU culler stay; only the records change.
+    fn hide(&mut self, gone: &std::collections::HashSet<(u32, u32)>) -> bool {
+        let felled = &self.felled_hidden;
+        let changed =
+            hide_reclaimed_records(&self.all_records, &mut self.list.records, gone, |i| felled.contains_key(&i));
+        self.gone.clone_from(gone);
+        if changed {
+            self.gpu_uploaded = false;
+            self.cpu_key = 0;
+        }
+        changed
     }
 
     /// One template per (prop blueprint, LOD level) and one record per prop instance.
@@ -2638,7 +2777,9 @@ impl PropDraw {
             }
             keyed.push((levels, pb));
         }
+        let mut tree_sites = Vec::new();
         for (levels, pb) in keyed {
+            let is_tree = crate::tree_fx::is_tree_prop(if pb.mesh_key.is_empty() { &pb.label } else { &pb.mesh_key });
             let lv: Vec<(u32, f32)> = levels.iter().map(|(k, c)| (out.list.batch(k), *c)).collect();
             let chain = LodChain::new(&lv);
             // Mesh-local bounds of LOD0 (coarser levels lie inside them).
@@ -2664,11 +2805,75 @@ impl PropDraw {
                     alo[k] = alo[k].min(wc[k] - pad);
                     ahi[k] = ahi[k].max(wc[k] + pad);
                 }
+                if is_tree {
+                    let key = (inst.row0[3].to_bits(), inst.row2[3].to_bits());
+                    out.tree_records.insert(key, (out.list.records.len(), levels[0].0.clone()));
+                    tree_sites.push(crate::tree_fx::TreeSite {
+                        x: inst.row0[3],
+                        y: inst.row1[3],
+                        z: inst.row2[3],
+                        key,
+                        height: (hi[1] * col(1)).max(0.5),
+                    });
+                }
                 out.list.records.push(crate::gpu_cull::make_record(*inst, wc, r, chain));
             }
             out.chunks.push((start..out.list.records.len(), alo, ahi));
         }
+        out.tree_sites = std::sync::Arc::new(crate::tree_fx::TreeSites::new(tree_sites));
+        out.all_records = out.list.records.clone();
         out
+    }
+
+    /// Phase 153: hides the static records of `poses`' trees (restoring trees no longer
+    /// listed) and uploads their posed copies. `poses`: (prop key, fall direction, tilt, char).
+    fn set_felled(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, poses: &[crate::tree_fx::TreePose]) {
+        let mut hidden = std::collections::BTreeSet::new();
+        let mut by_tpl: std::collections::BTreeMap<&str, Vec<GpuUnitInstance>> = Default::default();
+        for (key, dir, angle, char_amt) in poses {
+            let Some((idx, tpl)) = self.tree_records.get(key) else { continue };
+            let saved = self.felled_hidden.get(idx).copied();
+            let rec = &self.list.records[*idx];
+            let mut inst = rec.inst;
+            let rows = crate::tree_fx::fell_rows([inst.row0, inst.row1, inst.row2], *dir, *angle);
+            [inst.row0, inst.row1, inst.row2] = rows;
+            inst.flags[2] = inst.flags[2].max(*char_amt);
+            inst.fade = [0.0; 4];
+            by_tpl.entry(tpl.as_str()).or_default().push(inst);
+            hidden.insert(*idx);
+            if saved.is_none() {
+                self.felled_hidden.insert(*idx, rec.lod);
+            }
+        }
+        let mut changed = false;
+        for &idx in &hidden {
+            if self.list.records[idx].lod[0] != crate::gpu_cull::DEAD_BATCH {
+                self.list.records[idx].lod[0] = crate::gpu_cull::DEAD_BATCH;
+                changed = true;
+            }
+        }
+        let restore: Vec<usize> = self.felled_hidden.keys().filter(|i| !hidden.contains(i)).copied().collect();
+        for idx in restore {
+            if let Some(lod) = self.felled_hidden.remove(&idx) {
+                let r = &mut self.list.records[idx];
+                r.lod = restored_lod(lod, &r.inst, &self.gone);
+                changed = true;
+            }
+        }
+        if changed {
+            self.gpu_uploaded = false;
+            self.cpu_key = 0;
+        }
+        let mut batches = Vec::new();
+        let mut cut = Vec::new();
+        for (k, insts) in &by_tpl {
+            if let Some(t) = self.templates.get(*k).filter(|t| t.index_count > 0) {
+                batches.push((t, insts.as_slice()));
+                cut.push(t.alpha_cutout);
+            }
+        }
+        fill_unit_batches(device, queue, &mut self.felled_bufs, batches);
+        self.felled_cut = cut;
     }
 
     fn is_empty(&self) -> bool {
@@ -2758,6 +2963,29 @@ impl PropDraw {
         only_cutout: Option<bool>,
         st: &mut DrawStats,
     ) {
+        self.draw_culled(pass, v, mat_group, only_cutout, st);
+        // Phase 153: felled / burning trees, every view (a handful, never culled).
+        for ((vb, ib, idx_n, bg, inst_b, inst_n), &cut) in self.felled_bufs.iter().zip(&self.felled_cut) {
+            if only_cutout.is_some_and(|c| c != cut) {
+                continue;
+            }
+            pass.set_bind_group(mat_group, bg, &[]);
+            pass.set_vertex_buffer(0, vb.slice(..));
+            pass.set_vertex_buffer(1, inst_b.slice(..));
+            pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+            st.add(*idx_n, *inst_n);
+            pass.draw_indexed(0..*idx_n, 0, 0..*inst_n);
+        }
+    }
+
+    fn draw_culled(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        v: u32,
+        mat_group: u32,
+        only_cutout: Option<bool>,
+        st: &mut DrawStats,
+    ) {
         if let Some(g) = &self.gpu {
             if v >= g.views() {
                 return;
@@ -2788,6 +3016,9 @@ impl PropDraw {
 
     /// Any draw of the given alpha-test kind in view `v`.
     fn has_kind(&self, v: u32, cutout: bool) -> bool {
+        if self.felled_cut.contains(&cutout) {
+            return true;
+        }
         match &self.gpu {
             Some(g) => v < g.views() && g.draws.iter().any(|d| d.alpha_cutout == cutout),
             None => self.cpu.get(v as usize).is_some_and(|(_, f)| f.contains(&cutout)),
@@ -3755,6 +3986,33 @@ impl GpuSceneResources {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                // Phase 153: sky dome uniform, cirrus texture, wrapping sampler.
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        multisampled: false,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
             ],
         });
         let sky_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -3794,25 +4052,58 @@ impl GpuSceneResources {
             ],
             "sky_fallback",
         );
-        let sky_fallback_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("sky_fallback_bg"),
-            layout: &sky_bgl,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&fallback_sky_view) },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&sampler_clamp) },
-            ],
+        // Phase 153: the map's sky dome (FA `sky.fx`); off = the cubemap sky as before.
+        let dome_uniform =
+            scene.sky_dome.as_ref().map_or_else(crate::atmosphere::SkyDomeUniform::disabled, |d| d.uniform);
+        let sky_dome_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("sky_dome_uniform"),
+            contents: bytemuck::bytes_of(&dome_uniform),
+            usage: wgpu::BufferUsages::UNIFORM,
         });
-        let sky_bind_group = scene.sky_cube.as_ref().map(|faces| {
-            let sky_view = upload_cubemap(device, queue, faces, "sky_cubemap");
+        let sky_dome_off_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("sky_dome_off_uniform"),
+            contents: bytemuck::bytes_of(&crate::atmosphere::SkyDomeUniform::disabled()),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        let cirrus_view = match scene.sky_dome.as_ref().and_then(|d| d.cirrus.as_ref()) {
+            Some(img) => crate::water::upload_layers_mipped(
+                device,
+                queue,
+                std::slice::from_ref(img),
+                wgpu::TextureFormat::Rgba8Unorm,
+                wgpu::TextureViewDimension::D2,
+                "sky_cirrus",
+            ),
+            None => upload_texture_2d(
+                device,
+                queue,
+                &RgbaImage { width: 1, height: 1, pixels: vec![0, 0, 0, 0] },
+                wgpu::TextureFormat::Rgba8Unorm,
+                "sky_cirrus_none",
+            ),
+        };
+        let sky_bg_with = |label: &str, cube: &wgpu::TextureView, dome: &wgpu::Buffer| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("sky_cubemap_bg"),
+                label: Some(label),
                 layout: &sky_bgl,
                 entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&sky_view) },
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(cube) },
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&sampler_clamp) },
+                    wgpu::BindGroupEntry { binding: 2, resource: dome.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&cirrus_view) },
+                    wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&sampler_repeat) },
                 ],
             })
-        });
+        };
+        let sky_fallback_bg = sky_bg_with("sky_fallback_bg", &fallback_sky_view, &sky_dome_off_buf);
+        let sky_bind_group = match scene.sky_cube.as_ref() {
+            Some(faces) => {
+                let sky_view = upload_cubemap(device, queue, faces, "sky_cubemap");
+                Some(sky_bg_with("sky_cubemap_bg", &sky_view, &sky_dome_buf))
+            }
+            None if dome_uniform.enabled() => Some(sky_bg_with("sky_dome_bg", &fallback_sky_view, &sky_dome_buf)),
+            None => None,
+        };
 
         // Terrain splat pipeline
         let terrain_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -4498,6 +4789,9 @@ impl GpuSceneResources {
             water_visible: false,
             wake_mesh: None,
             wake_rev: u64::MAX,
+            shore_mesh: None,
+            contact_mesh: None,
+            shore_scratch: Vec::new(),
             refl_cull_view: None,
             refl_unit_batches: None,
             cull_shadow_views: 0,
@@ -4505,6 +4799,7 @@ impl GpuSceneResources {
             dyn_decal_bgs: Vec::new(),
             dyn_decal_geo: Vec::new(),
             dyn_decal_rev: u64::MAX,
+            trees_rev: u64::MAX,
             static_overlay,
             props,
             unit_mesh_fade: 1.0,
@@ -5227,7 +5522,18 @@ impl GpuSceneResources {
         if gpu {
             self.props.set_gpu(Some(device));
         }
+        // Phase 153: the rebuilt props stand again; the next frame re-poses the felled trees.
+        self.trees_rev = u64::MAX;
         self.cull_props(queue, self.last_eye);
+    }
+
+    /// Phase 154: hides reclaimed props (`Skirmish::props_gone`) without rebuilding the
+    /// prop templates (see [`hide_reclaimed_records`]).
+    pub(crate) fn hide_reclaimed_props(&mut self, queue: &wgpu::Queue, gone: &[(u32, u32)]) {
+        let set: std::collections::HashSet<(u32, u32)> = gone.iter().copied().collect();
+        if self.props.hide(&set) {
+            self.cull_props(queue, self.last_eye);
+        }
     }
 
     /// Replace the per-frame dynamic geometry (reusing grow-only GPU buffers).
@@ -5584,6 +5890,45 @@ impl GpuSceneResources {
                 queue.write_buffer(&w.refl_uniform_buf, 0, bytemuck::bytes_of(&ru));
             }
         }
+    }
+
+    /// Phase 153: emits this frame's shoreline wave sprites around the camera target (water
+    /// quality `low` / `high` only; budget per quality × the low-end effect scale).
+    pub(crate) fn update_shore_waves(&mut self, device: &wgpu::Device, camera: &OrbitCamera) {
+        let Some(shore) = self.water2.as_ref().and_then(|w| w.shore.as_ref()) else {
+            return;
+        };
+        let t = self.fixed_time.or_else(fixed_shader_time).unwrap_or_else(|| self.start_time.elapsed().as_secs_f32());
+        let budget = crate::shore_waves::BUDGET[usize::from(self.water_quality == WaterQuality::High)];
+        let cap = (budget as f32 * crate::low_end::fx_scale().min(1.0)) as usize;
+        let focus = [camera.target[0], camera.target[2]];
+        let ticks = f64::from(t) * crate::sim::TICK_HZ as f64;
+        shore.waves.emit(ticks, focus, camera.distance, cap, &mut self.shore_scratch);
+        let (v, i) = crate::shore_waves::geometry(&self.shore_scratch);
+        DynamicMeshBuf::upload(&mut self.shore_mesh, device, &self.queue, &v, &i, "shore_waves");
+    }
+
+    /// Phase 153: this frame's contact-shadow blobs (empty clears them).
+    pub(crate) fn set_contact_shadows(&mut self, device: &wgpu::Device, vertices: &[GpuVertex], indices: &[u32]) {
+        DynamicMeshBuf::upload(&mut self.contact_mesh, device, &self.queue, vertices, indices, "contact_shadows");
+    }
+
+    /// Phase 153: the map's trees ([`crate::tree_fx::TreeFx::observe`] input).
+    pub(crate) fn tree_sites(&self) -> std::sync::Arc<crate::tree_fx::TreeSites> {
+        std::sync::Arc::clone(&self.props.tree_sites)
+    }
+
+    /// Phase 153: poses the felled trees (see [`crate::tree_fx::TreeFx::poses`]).
+    pub(crate) fn set_felled_trees(&mut self, device: &wgpu::Device, poses: &[crate::tree_fx::TreePose]) {
+        let queue = self.queue.clone();
+        self.props.set_felled(device, &queue, poses);
+        self.cull_props(&queue, self.last_eye);
+    }
+
+    /// Phase 153: shoreline wave sprites drawn this frame (bench / tests).
+    #[allow(dead_code)]
+    pub(crate) fn shore_wave_count(&self) -> usize {
+        self.shore_mesh.as_ref().and_then(DynamicMeshBuf::active).map_or(0, |(_, _, n)| n as usize / 6)
     }
 
     /// Phase 76: this frame's wake ribbons (see [`crate::water::WakeTracker::geometry`]).
@@ -6092,6 +6437,22 @@ impl GpuSceneResources {
                 }
             }
         }
+        // Phase 153: contact shadows (shadows off only) under the dynamic marks, with the
+        // footprint kind's soft `scorch_mark` texture.
+        if let (Some((vb, ib, n)), Some(Some(bg))) = (
+            self.contact_mesh.as_ref().and_then(DynamicMeshBuf::active),
+            self.dyn_decal_bgs.get(crate::decals::FOOTPRINT),
+        ) {
+            rpass.set_pipeline(&self.scene_pipes.decal_pipeline);
+            if self.shadow_quality.enabled() {
+                rpass.set_bind_group(1, &self.shadow_bind_group, &[]);
+            }
+            rpass.set_bind_group(0, bg, &[]);
+            rpass.set_vertex_buffer(0, vb.slice(..));
+            rpass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+            st.add(n, 1);
+            rpass.draw_indexed(0..n, 0, 0..1);
+        }
         // Phase 41: dynamic marks (footprints, treads, craters, scorch) over the map decals.
         if self.dyn_decal_geo.iter().any(Option::is_some) {
             rpass.set_pipeline(&self.scene_pipes.decal_pipeline);
@@ -6195,6 +6556,17 @@ impl GpuSceneResources {
                 rpass.set_index_buffer(wib.slice(..), wgpu::IndexFormat::Uint32);
                 st.add(*wn, 1);
                 rpass.draw_indexed(0..*wn, 0, 0..1);
+            }
+            // Phase 153: shoreline waves on the water, under the wakes.
+            if let (Some(sg), Some((vb, ib, n))) =
+                (w.shore.as_ref(), self.shore_mesh.as_ref().and_then(DynamicMeshBuf::active))
+            {
+                rpass.set_pipeline(&w.pipes.shore);
+                rpass.set_bind_group(0, &sg.bg, &[]);
+                rpass.set_vertex_buffer(0, vb.slice(..));
+                rpass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                st.add(n, 1);
+                rpass.draw_indexed(0..n, 0, 0..1);
             }
             if let Some((vb, ib, n)) = self.wake_mesh.as_ref().and_then(DynamicMeshBuf::active) {
                 rpass.set_pipeline(&w.pipes.wake);
@@ -7327,6 +7699,7 @@ mod tests {
             terrain_splat: None,
             water: None,
             sky_cube: None,
+            sky_dome: None,
             prop_batches: vec![
                 prop(
                     "ground",
@@ -7390,6 +7763,9 @@ mod tests {
                 waves: vec![wave; 4],
                 water_cube: None,
                 foam: None,
+                shore: Default::default(),
+                shore_tex: Vec::new(),
+                shore_ramps: Vec::new(),
             },
         });
         (scene, camera)

@@ -76,6 +76,8 @@ pub const LEGACY_BUILDS: &[LegacyBuild] = &[
     lb(24, "3d6f8b1be59839213d3c8b07e213daffc3bf04a2", "Phase 125 Rustborn Salvage Fleets"),
     lb(25, "b42069522e4498d7cf6420353319e3b654e50c5f", "Phase 126 The Lattice + smooth movement"),
     lb(26, "3b6b925ee54648db2f1fe0bb6aca0b4e8ee1852e", "FA structure adjacency parity (rules 26)"),
+    lb(27, "2c43cc6ed1a3d4a92c02430d43ef3a9e77c2866c", "Phase 127 cross-faction balance + Phases 148, 153, 157"),
+    lb(28, "118193517a4f28a8db46fd6bed0820d021e818f9", "Phase 151 motion & animation feel (rules 28)"),
 ];
 
 /// How a replay of `rules` is played.

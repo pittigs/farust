@@ -705,6 +705,17 @@ Phase 126 additions (control fields, The Lattice):
     first point, the last weight above the last point); replaces `MinDps` / `FullDps` /
     `Weight` when present.
 
+Phase 155 additions (reactive AI composition):
+
+- `Ai.ReactArty = { ArtyMinDps, ArtyFullDps, ArtyWeight }` (named apart from Phase 127's
+  `Ai.React` rule list): once enemy mobile artillery with at least `ArtyMinDps` per unit has
+  been seen, land factories add production weight to the faction's *regular* artillery,
+  ramped from `ArtyMinDps` to `ArtyWeight` at `ArtyFullDps` (the `RampFromMin` shape).
+  Missing table = the generic curve (25 / 170 / 90), which is also what the four FA factions
+  ship identically in `data/factions/*.bp`. Factions with an `Ai.CounterBattery` table (the
+  content factions) and units weighted by an `Ai.React` rule are exempt — their Phase 127
+  tuning is unchanged. Only profiles with the `react` knob (`normal`, tuned `hard`) act on it.
+
 Roster slots: `Commander Factory Extractor Generator PointDefense Radar Engineer LandUnits`
 (required, directly or through `Base`), `AirFactory NavalFactory Hydro MassStorage EnergyStorage
 Shield AntiAir TacticalMissile StrategicMissile TacticalDefense StrategicDefense Experimental

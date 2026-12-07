@@ -64,5 +64,8 @@ FactionBlueprint {
     Ai = {
         OpeningAcu = { 'LandFactory', 'Pgen', 'Mex', 'Mex', 'Pgen', 'Mex', 'Mex', 'Pgen', 'LandFactory', 'Pgen', 'Pgen' },
         OpeningFactory = { 'Engineer', 'Engineer', 'Scout', 'Engineer', 'Engineer', 'Line' },
+        -- Phase 155: reactive counter-battery curve (identical for every FA faction;
+        -- per-faction tuning is Phase 127's, as data here).
+        ReactArty = { ArtyMinDps = 25, ArtyFullDps = 170, ArtyWeight = 90 },
     },
 }

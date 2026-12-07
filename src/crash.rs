@@ -30,24 +30,40 @@ pub fn build_id() -> String {
     format!("farust {} build {}", env!("CARGO_PKG_VERSION"), option_env!("FARUST_BUILD_ID").unwrap_or("local"))
 }
 
-/// Installs the crash-report panic hook (no-op with `FARUST_NO_CRASH_REPORT`).
+/// Phase 157: whether a panic message is `println!` failing on a closed pipe (`farust
+/// platform | head`): the reader went away, which is a normal end of the command.
+pub fn is_closed_pipe_panic(msg: &str) -> bool {
+    (msg.starts_with("failed printing to stdout") || msg.starts_with("failed printing to stderr"))
+        && (msg.contains("Broken pipe")
+            || msg.contains("os error 32)")
+            || msg.contains("os error 232)")
+            || msg.contains("pipe is being closed"))
+}
+
+fn panic_message(info: &std::panic::PanicHookInfo<'_>) -> String {
+    info.payload()
+        .downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| info.payload().downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "(non-string panic payload)".to_string())
+}
+
+/// Installs the crash-report panic hook. A print to a closed stdout / stderr pipe always
+/// exits quietly with status 0 (Phase 157); the report itself is skipped with
+/// `FARUST_NO_CRASH_REPORT`.
 pub fn install() {
-    if std::env::var_os("FARUST_NO_CRASH_REPORT").is_some() {
-        return;
-    }
+    let reports = std::env::var_os("FARUST_NO_CRASH_REPORT").is_none();
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        let msg = panic_message(info);
+        if is_closed_pipe_panic(&msg) {
+            std::process::exit(0);
+        }
         default_hook(info);
         // Phase 93: Options -> Interface -> Crash reports (read at panic time).
-        if !crate::settings::crash_reports() {
+        if !reports || !crate::settings::crash_reports() {
             return;
         }
-        let msg = info
-            .payload()
-            .downcast_ref::<&str>()
-            .map(|s| s.to_string())
-            .or_else(|| info.payload().downcast_ref::<String>().cloned())
-            .unwrap_or_else(|| "(non-string panic payload)".to_string());
         let location = info.location().map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()));
         let backtrace = std::backtrace::Backtrace::force_capture().to_string();
         let thread = std::thread::current().name().unwrap_or("unnamed").to_string();
@@ -122,6 +138,72 @@ pub fn cmd_crash_test() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closed_pipe_print_panics_are_recognised() {
+        assert!(is_closed_pipe_panic("failed printing to stdout: Broken pipe (os error 32)"));
+        assert!(is_closed_pipe_panic("failed printing to stderr: Broken pipe (os error 32)"));
+        assert!(is_closed_pipe_panic("failed printing to stdout: The pipe is being closed. (os error 232)"));
+        assert!(!is_closed_pipe_panic("failed printing to stdout: No space left on device (os error 28)"));
+        assert!(!is_closed_pipe_panic("Broken pipe while writing a replay"));
+        assert!(!is_closed_pipe_panic("farust crash-test: deliberate panic"));
+    }
+
+    /// `farust platform` with its stdout pipe already closed exits 0 and writes no crash
+    /// report (spawns the built binary when it exists next to the test executable).
+    #[test]
+    fn closed_stdout_exits_cleanly_without_a_crash_report() {
+        let Some(exe) = farust_binary() else {
+            return;
+        };
+        let data = std::env::temp_dir().join(format!("farust-epipe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        std::fs::create_dir_all(&data).unwrap();
+        // A pipe whose read end is closed before the child starts: its first print fails.
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let child = std::process::Command::new(&exe)
+            .arg("platform")
+            .env("XDG_DATA_HOME", &data)
+            .env("APPDATA", &data)
+            .env("FARUST_DATA_DIR", &data)
+            .env_remove("FARUST_NO_CRASH_REPORT")
+            .stdout(writer)
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "exit {:?}, stderr: {stderr}", out.status);
+        assert!(!stderr.contains("panicked") && !stderr.contains("crash report"), "{stderr}");
+        let crashes: Vec<_> = walk(&data).into_iter().filter(|p| p.ends_with("crash.txt")).collect();
+        assert!(crashes.is_empty(), "crash report written: {crashes:?}");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// `target/<profile>/farust` next to `target/<profile>/deps/<test exe>`.
+    fn farust_binary() -> Option<PathBuf> {
+        let me = std::env::current_exe().ok()?;
+        let dir = me.parent()?.parent()?;
+        let exe = dir.join(format!("farust{}", std::env::consts::EXE_SUFFIX));
+        exe.is_file().then_some(exe)
+    }
+
+    fn walk(dir: &Path) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        let mut stack = vec![dir.to_path_buf()];
+        while let Some(d) = stack.pop() {
+            for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else {
+                    out.push(p);
+                }
+            }
+        }
+        out
+    }
 
     #[test]
     fn report_has_identity_panic_site_and_recent_desync() {

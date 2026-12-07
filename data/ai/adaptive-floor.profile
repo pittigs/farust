@@ -35,3 +35,7 @@ wave_units = 6
 threat_targets = 0
 busy_fac = 1
 wave_grow = 2
+# Phase 155: frozen floor — explicitly without the reactive opponent play that the
+# `normal` base gained in that phase.
+react = 0
+tech_afford = 0

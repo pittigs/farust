@@ -8,9 +8,97 @@ of every phase are in `docs/PLAN.md`.
 
 ## 0.1.0 (unreleased)
 
-### rules v27 — current (protocol v30, replay header v9, settings schema 16)
+### rules v29 — current (protocol v31, replay header v9, settings schema 16)
 
+- **Phase 155: AI that plays like an opponent** (AI decisions only; the sim is untouched —
+  rules bumped because lockstep peers and savegame shadow-AI resume re-run the AI, and the
+  AI profile digest in the handshake changes with two new profile knobs; legacy entry rules
+  28 = 1181935). New `farust ai-report` behaviour tooling (scripted AI-vs-AI and
+  AI-vs-human-stand-in matches on ten maps with per-behaviour sanity verdicts; final run
+  on the merged tree 9 pass / 2 warn / 0 fail, owner play check per level still awaiting owner). Measured
+  fixes for `normal` / `hard` (new knobs `react` + `tech_afford`; `easy`, `hard19`,
+  `hard52`, the Phase 82 stand-ins and the adaptive floor are unchanged): raids could
+  never launch for the tuned hard (single raider vs a two-unit minimum) and now do; the
+  Varga Pass (SCMP_023) opening trap — both hard armies stuck at one extractor and
+  3 mass/s for 15 minutes — is fixed by expansion stall discipline (assist the extractor
+  under construction, second extractor before generators, factories start nothing new
+  during an opening stall) and both sides now reach 13–14 extractors and T2 there; factory
+  tech no longer waits for maxed factories / a pending generator / an idle slot when the
+  income affords it, with the frontier factory teching first (T2 units by 15:00 on
+  SCMP_019: 0/1 → 18/8 per side); generic reactive composition via the new faction data
+  table `Ai.ReactArty` (counter-battery curve over observed enemy artillery for factions
+  without an `Ai.CounterBattery` table, shields answering seen artillery/air); guards and
+  the army answer raids on outlying extractors; stalled pushes re-target instead of parking
+  at cliffs; the commander no longer charges an intruder over twice its power in skirmish;
+  scout routes refresh. Against the frozen `hard52` benchmark the new hard scores 68.0 %
+  on a 50-game held-out `ai-tune eval` sample on the merged tree (71.0 % for the old hard
+  on the rules-26 sim — different sim, indicative only) and beats the good-player stand-in
+  8-0-2; a factory catch-up rule (factories before further expansion once the home ring
+  stands, storage/factories from a persistent float) came out of the merged coach suite.
 
+### rules v28 (protocol v31, replay header v9, settings schema 16)
+
+- **Phase 154: real-play performance & stability** (render / UI and tooling only; no
+  sim, replay or protocol change). New `farust play-perf [MAP] [--scenario battle|ai]
+  [--units N] [--minutes M] [--window-events] [--out DIR] [--check]`: plays a match at
+  human speed through the game's frame path, rendered offscreen with the real renderer,
+  with a scripted player (zoom, selection, orders, camera keys); reports frame pacing
+  (1 % / 0.1 % lows, per event tag, frames over 16.7 / 33.3 / 50 ms), stutters with the
+  frame's profiler spans, load time to first frame by stage, RSS and GPU memory over time,
+  and per-frame run-queue wait so a busy machine is told apart from the game. New
+  `farust play-soak --hours H`: matches back to back on one GPU device; crashes, GPU
+  errors and memory drift. Window fixes: alt-tab in the middle of a drag no longer
+  leaves the drag box or Shift / Ctrl stuck; hidden and minimised windows stop drawing
+  while the game runs on; the game no longer stops redrawing after a failed swapchain
+  image while paused. Reclaiming a tree or rock no longer freezes the game for
+  100–150 ms (the whole prop set was rebuilt each time).
+- **Phase 151: motion & animation feel** (rules bump; replays of rules 27 play in the
+  archived build `2c43cc6`). New `farust motion-audit [GAME_DIR] [--json] [--faction F]
+  [--unit ID] [--groups] [--all]`: every mobile unit of each faction drives a scripted
+  course in its own world (queued U, 180° from rest, hold fire) and real 30 fps render
+  frames are measured for foot slide, heading jerk / turn rate, speed overshoot / braking
+  and turret lag / rest, plus a per-faction group move (push overshoot, jitter, formation
+  shape). Rows out of tolerance 257 → 2 (the two remaining are group formation shape,
+  pre-existing). Render: walk clips run at the ground speed over a stride measured from
+  each rig's own clip (feet mean slide 0.63–1.17 → 0.21–0.49), tracks roll while pivoting,
+  the barrel follows the sim turret (lag up to 137° → 0°), idle clips only where FA's unit
+  script plays them. Sim (each a case of FA data ignored): no first-move heading snap,
+  `MaxBrake` braking into stops and > 60° corners (also hover / VTOL), momentum kept while
+  braking into a pivot, idle mobile turrets return to rest at `TurretYawSpeed`, crowd pushes
+  never carry a mover past `MaxSpeed`. The `priority_targets` challenge solution swings
+  wider (still gold, 0 lost). Owner feel check pending.
+
+### rules v27 (protocol v31, replay header v9, settings schema 16)
+
+- **Phase 153: water, sky, shadows and atmosphere** (render only; no sim, replay,
+  protocol or settings change; awaiting the owner's look verdict). The visible sky is
+  now the map's own FA sky dome (`.scmap` `SkyBox`: horizon → zenith colour through
+  FA's horizon ramp, four scrolling cirrus layers) instead of the reflection cubemap,
+  and the space past the map edge takes the map's horizon colour. Shorelines get FA's
+  wave generators: foam sprites rolling in from every generator in the `.scmap` (budget
+  per water quality, off with water off). Trees near landing shells, large wrecks,
+  commander deaths and walking experimentals fall away from the event and partly burn
+  (render-only; reclaim unchanged). With shadows off (LOW preset) soft contact shadows
+  ground land units and nearby trees. `bench-render --fell-trees X,Z,R`; bench frames
+  now include the dynamic decals.
+
+- **Phase 157 (headless half): two real machines** (protocol v31; no sim, rules or replay
+  change). The lockstep handshake carries the host's sim-data fingerprint — one hash per FA
+  archive the simulation reads (`units`, `lua`, `projectiles`, `loc_US`, `mohodata`,
+  `moholua`, `schook`, `mods`, `env`; zip central directory: names, CRC-32, sizes;
+  independent of mtimes) — and a client whose install differs refuses before tick 0 with
+  the files named ("env.scd differs from the host's") instead of desyncing; the host turns
+  the peer away and keeps the slot open. The menu lobby compares every joining player's
+  data, shows `GAME DATA DIFFERS: NAME (FILE)` and refuses START. `farust data-fingerprint
+  [GAME_DIR]` prints the hashes. `farust install-check --headless` checks the server data
+  set (sim archives + maps, ~3.5 GB) and lists the rest as not needed for a server;
+  headless `host` / `join` run that check first. `packaging/package.sh server` builds a
+  static `x86_64-unknown-linux-musl` server archive (any Linux, no window / audio).
+  `farust … | head` exits 0 without a crash report (closed-pipe print panics are a normal
+  exit). `scripts/two-machines.sh` runs host / join with one RESULT line per run, compares
+  hashes across machines, builds the server data set and rehearses tcp / udp / netem /
+  refuse / server-data / rejoin / observer as two local processes; runbook
+  `docs/TWO-MACHINES.md`.
 - **Phase 150: sound in play** (audio/presentation only; no sim, replay or protocol
   change). `docs/AUDIO-ISSUES.md`: 76-row inventory of FA sound event classes with FA
   triggers, cues, cool-downs and farust status (69 ok/fixed/placeholder, 5 open

@@ -79,7 +79,15 @@ pub struct WaterExtData {
     pub water_cube: Option<[RgbaImage; 6]>,
     /// `textures/engine/FoamTest001.dds` (shore foam / wakes), `None` when missing.
     pub foam: Option<RgbaImage>,
+    /// Phase 153: the map's shoreline wave generators and their textures / ramps (layers of
+    /// [`SHORE_TEX_SIZE`]² and 256 × 4; empty when the textures are missing).
+    pub shore: crate::shore_waves::ShoreWaves,
+    pub shore_tex: Vec<RgbaImage>,
+    pub shore_ramps: Vec<RgbaImage>,
 }
+
+/// Phase 153: layer size of the shore-wave texture array.
+pub const SHORE_TEX_SIZE: u32 = 512;
 
 /// Largest water depth map edge (in samples) kept for the Phase 76 shader.
 const WATER_DEPTH_MAX: u32 = 2049;
@@ -136,6 +144,7 @@ fn load_water_ext(gamedata: &Path, scmap: &ScMap) -> WaterExtData {
         .and_then(|b| crate::dds_decode::decode_dds_cubemap_rgba8(&b).ok());
     let foam = decode_first_dds(gamedata, &archives, &["textures/engine/foamtest001.dds".to_string()]);
     let (depth, depth_size, depth_step) = water_depth_map(scmap);
+    let (shore, shore_tex, shore_ramps) = load_shore_waves(gamedata, scmap);
     WaterExtData {
         params,
         elevation: scmap.water.elevation,
@@ -146,7 +155,51 @@ fn load_water_ext(gamedata: &Path, scmap: &ScMap) -> WaterExtData {
         waves,
         water_cube,
         foam,
+        shore,
+        shore_tex,
+        shore_ramps,
     }
+}
+
+/// Phase 153: the map's wave generators with their textures and ramps decoded. Generators
+/// whose texture or ramp is missing from the install are dropped (no sprite without art).
+fn load_shore_waves(
+    gamedata: &Path,
+    scmap: &ScMap,
+) -> (crate::shore_waves::ShoreWaves, Vec<RgbaImage>, Vec<RgbaImage>) {
+    let none = || (crate::shore_waves::ShoreWaves::default(), Vec::new(), Vec::new());
+    let Some(gens) = scmap.terrain_textures.as_ref().map(|t| &t.wave_generators).filter(|g| !g.is_empty()) else {
+        return none();
+    };
+    let archives = ["env.scd", "textures.scd"];
+    let probe = crate::shore_waves::ShoreWaves::new(gens, [scmap.map_width, scmap.map_height], scmap.water.elevation);
+    let decode = |p: &String| decode_first_dds(gamedata, &archives, std::slice::from_ref(p));
+    let tex: Vec<Option<RgbaImage>> = probe.textures.iter().map(decode).collect();
+    let ramps: Vec<Option<RgbaImage>> = probe.ramps.iter().map(decode).collect();
+    let norm = |p: &str| p.trim().trim_start_matches('/').replace('\\', "/").to_ascii_lowercase();
+    let ok_tex = |p: &str| probe.textures.iter().position(|q| *q == norm(p)).is_some_and(|i| tex[i].is_some());
+    let ok_ramp = |p: &str| probe.ramps.iter().position(|q| *q == norm(p)).is_some_and(|i| ramps[i].is_some());
+    let kept: Vec<_> = gens.iter().filter(|g| ok_tex(&g.texture) && ok_ramp(&g.ramp)).cloned().collect();
+    if kept.is_empty() {
+        return none();
+    }
+    let mut shore =
+        crate::shore_waves::ShoreWaves::new(&kept, [scmap.map_width, scmap.map_height], scmap.water.elevation);
+    let mut layers = Vec::new();
+    for (i, p) in shore.textures.clone().iter().enumerate() {
+        let img = probe.textures.iter().position(|q| q == p).and_then(|j| tex[j].as_ref()).expect("kept texture");
+        shore.set_texture_size(i, img.width, img.height);
+        layers.push(crate::dds_decode::resize_rgba_bilinear(img, SHORE_TEX_SIZE, SHORE_TEX_SIZE));
+    }
+    let ramp_layers = shore
+        .ramps
+        .iter()
+        .map(|p| {
+            let img = probe.ramps.iter().position(|q| q == p).and_then(|j| ramps[j].as_ref()).expect("kept ramp");
+            crate::dds_decode::resize_rgba_bilinear(img, 256, 4)
+        })
+        .collect();
+    (shore, layers, ramp_layers)
 }
 
 /// Nearest-neighbour resample (wave layers of mismatched size into one texture array).
@@ -325,6 +378,8 @@ pub struct LoadedScene {
     pub terrain_splat: Option<TerrainSplatData>,
     pub water: Option<WaterGpuData>,
     pub sky_cube: Option<[RgbaImage; 6]>,
+    /// Phase 153: the map's sky dome (`None`: the cubemap is the visible sky).
+    pub sky_dome: Option<crate::atmosphere::SkyDomeData>,
     pub prop_batches: Vec<PropMeshBatch>,
     pub decal_batches: Vec<DecalBatch>,
 }
@@ -922,6 +977,7 @@ pub fn load_unit_scene_posed(
         terrain_splat: None,
         water: None,
         sky_cube: None,
+        sky_dome: None,
         prop_batches: Vec::new(),
         decal_batches: Vec::new(),
     })
@@ -954,6 +1010,7 @@ pub fn build_map_scene_from_parts(
     let terrain_splat = load_terrain_splat_data(game_dir, scmap);
     let water = load_water_gpu_data(game_dir, scmap);
     let sky_cube = load_sky_cubemap(game_dir, scmap);
+    let sky_dome = crate::atmosphere::load_sky_dome(Some(game_dir), scmap);
     let prop_batches = load_map_props(game_dir, scmap);
     let decal_batches = load_map_decals(game_dir, scmap);
 
@@ -987,6 +1044,7 @@ pub fn build_map_scene_from_parts(
         terrain_splat,
         water,
         sky_cube,
+        sky_dome,
         prop_batches,
         decal_batches,
     }
@@ -2828,6 +2886,8 @@ mod tests {
                 props: Vec::new(),
                 props_tail_range: None,
                 props_dirty: false,
+                skybox: None,
+                wave_generators: Vec::new(),
             }),
         };
 

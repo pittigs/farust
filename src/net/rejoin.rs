@@ -376,6 +376,13 @@ fn rejoin_handshake(target: &Reconnect, army: ArmyId) -> Result<(PeerStream, Han
     let hs = decode_handshake(&stream.read_frame().map_err(|e| format!("rejoin refused by host: {e}"))?)?;
     // A rejoining peer must already have the host's mods (it played this match before).
     crate::mods::check_match(&hs.mods, &crate::mods::active_identities(), "the host")?;
+    // Phase 157: a late observer (or a reinstalled player) with other FA data would desync.
+    if !hs.sim_data.is_empty() {
+        let local = crate::sim_data::fingerprint(&crate::map_pack::MapSyncCfg::user_default().game_dir);
+        if let Some(msg) = crate::sim_data::refusal(&crate::sim_data::compare(&hs.sim_data, &local)) {
+            return Err(msg);
+        }
+    }
     let raw = stream.read_frame()?;
     let mut pos = 0;
     if read_u8(&raw, &mut pos)? != MSG_HISTORY {
@@ -427,6 +434,7 @@ impl LockstepClient {
                 Err(e)
                     if t0.elapsed() >= timeout
                         || e.contains("mismatch")
+                        || crate::net::handshake_refused(&e)
                         || e.contains("invalid invite code")
                         || e.contains("unknown or expired") =>
                 {
@@ -708,6 +716,7 @@ mod tests {
             })
             .collect();
         Handshake {
+            sim_data: Vec::new(),
             map_id: "LOOP".into(),
             seed,
             setups,

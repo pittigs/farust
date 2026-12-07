@@ -671,6 +671,8 @@ pub struct PlaySession {
     pub decals: std::cell::RefCell<crate::decals::DecalTracker>,
     /// Phase 76: render-only naval wake trails (sampled per sim tick from unit motion).
     pub wakes: std::cell::RefCell<crate::water::WakeTracker>,
+    /// Phase 153: render-only felled / burning trees (observed while preparing frames).
+    pub trees: std::cell::RefCell<crate::tree_fx::TreeFx>,
     /// Render-only inter-tick interpolation state (previous/current tick snapshots & sub-tick alpha).
     pub interp: std::cell::RefCell<crate::interp::RenderInterp>,
     /// Phase 62: client-side pending orders, animated markers, persistent build ghosts & acks.
@@ -759,6 +761,7 @@ impl PlaySession {
             auto_record: !crate::savegame::recording_disabled(),
             decals: Default::default(),
             wakes: Default::default(),
+            trees: Default::default(),
             interp: Default::default(),
             pending: Default::default(),
             latency_probe: Default::default(),
@@ -809,6 +812,7 @@ impl PlaySession {
             auto_record: false,
             decals: Default::default(),
             wakes: Default::default(),
+            trees: Default::default(),
             interp: Default::default(),
             pending: Default::default(),
             latency_probe: Default::default(),
@@ -1048,6 +1052,21 @@ impl PlaySession {
                     self.selected.push(id);
                 }
             }
+        }
+    }
+
+    /// Phase 154: the window lost focus (alt-tab, a click into another window). Button and
+    /// key releases that happen elsewhere never reach us, so drags and held modifiers end
+    /// here instead of following the cursor once the player comes back.
+    pub(crate) fn release_input_on_focus_loss(&mut self) {
+        self.drag_box_world = None;
+        self.ui.lmb_down_world = None;
+        self.ui.build_drag = None;
+        self.ui.build_drag_shift = false;
+        self.ui.ctrl_held = false;
+        self.ui.shift_held = false;
+        if let Some(r) = self.ui.replay.as_mut() {
+            r.dragging = false;
         }
     }
 
@@ -2545,6 +2564,7 @@ pub(crate) fn build_terrain_loaded_scene(
     let terrain_splat = game_dir.and_then(|d| scene::load_terrain_splat_data(d, &map.scmap));
     let water = game_dir.and_then(|d| scene::load_water_gpu_data(d, &map.scmap));
     let sky_cube = game_dir.and_then(|d| scene::load_sky_cubemap(d, &map.scmap));
+    let sky_dome = crate::atmosphere::load_sky_dome(game_dir, &map.scmap);
     let prop_batches = game_dir.map(|d| scene::load_map_props(d, &map.scmap)).unwrap_or_default();
     let decal_batches = game_dir.map(|d| scene::load_map_decals(d, &map.scmap)).unwrap_or_default();
 
@@ -2577,6 +2597,7 @@ pub(crate) fn build_terrain_loaded_scene(
         terrain_splat,
         water,
         sky_cube,
+        sky_dome,
         prop_batches,
         decal_batches,
     };
@@ -2646,6 +2667,77 @@ pub(crate) fn upload_frame_resources(
             resources.dyn_decal_rev = t.revision;
         }
     }
+    {
+        // Phase 153: trees knocked over / set on fire by what the world shows (render only).
+        let _p = crate::profiler::scope("render.trees");
+        let sites = resources.tree_sites();
+        if !sites.is_empty() {
+            let mut t = session.trees.borrow_mut();
+            t.observe(&session.world, &sites);
+            let now = session.world.tick() as f32 + session.interp.borrow().alpha();
+            let anim = t.animating(now);
+            if t.revision != resources.trees_rev || anim || t.was_animating {
+                resources.set_felled_trees(device, &t.poses(now));
+                resources.trees_rev = t.revision;
+            }
+            t.was_animating = anim;
+            let fires = t.take_fires();
+            if !fires.is_empty() {
+                meshes.living.spawn_tree_fires(&fires);
+            }
+        }
+    }
+    // Phase 153: with shadows off, soft contact blobs ground land units and nearby trees.
+    {
+        let _p = crate::profiler::scope("render.contact_shadows");
+        let (fade, _) = crate::mesh_lod::icon_fade(crate::mesh_lod::lod_distance(camera));
+        if resources.shadow_quality().enabled() || fade <= 0.0 {
+            resources.set_contact_shadows(device, &[], &[]);
+        } else {
+            let world = &session.world;
+            let viewer = session.fog_viewer();
+            let s = SCALE as f32;
+            let units: Vec<crate::contact_shadows::Blob> = world
+                .units()
+                .filter(|u| {
+                    u.alive
+                        && u.carried_by.is_none()
+                        && !u.role.is_structure()
+                        && matches!(
+                            u.domain,
+                            crate::flowfield::NavDomain::Land | crate::flowfield::NavDomain::Amphibious
+                        )
+                        && viewer
+                            .is_none_or(|a| world.intel_visibility(a, u) == crate::skirmish::IntelVisibility::Visible)
+                })
+                .map(|u| {
+                    let (x, z) = session.unit_visual_xz(u);
+                    // The drawn footprint (blueprint SizeX / SizeZ at the 1.15 mobile render
+                    // scale), a little wider so the soft rim shows around the hull.
+                    let r = u.radius as f32 / s;
+                    let (sx, sy, sz) = world.catalog().get(&u.type_id).map_or((r, r, r), |t| {
+                        (t.size[0] as f32 / s * 0.5, t.size[1] as f32 / s, t.size[2] as f32 / s * 0.5)
+                    });
+                    // Twice the drawn half footprint (1.15 mobile render scale), so the soft
+                    // rim shows around the hull, leaning the way the map's sun casts.
+                    let k = 1.15 * 2.0;
+                    let (rx, rz) = ((sx.max(r * 0.8) * k).clamp(0.6, 16.0), (sz.max(r * 0.8) * k).clamp(0.6, 16.0));
+                    let o = crate::contact_shadows::sun_offset(map.scmap.lighting.sun_direction, sy * 1.15);
+                    let yaw = u.heading_mrad as f32 / 1000.0;
+                    let alpha = crate::contact_shadows::UNIT_ALPHA * fade;
+                    crate::contact_shadows::Blob { x: x + o[0], z: z + o[1], rx, rz, yaw, alpha }
+                })
+                .collect();
+            let blobs = crate::contact_shadows::with_trees(
+                units,
+                &resources.tree_sites(),
+                [camera.target[0], camera.target[2]],
+                map.scmap.lighting.sun_direction,
+            );
+            let (v, i) = crate::contact_shadows::geometry(&blobs, &map.scmap);
+            resources.set_contact_shadows(device, &v, &i);
+        }
+    }
     // Phase 77: every view applies the mesh → icon fade of this camera distance.
     let (mesh_fade, _) = crate::mesh_lod::icon_fade(crate::mesh_lod::lod_distance(camera));
     resources.set_unit_mesh_fade(mesh_fade);
@@ -2668,6 +2760,8 @@ pub(crate) fn upload_frame_resources(
             resources.wake_rev = w.revision;
             w.last_alpha_bits = alpha_bits;
         }
+        drop(w);
+        resources.update_shore_waves(device, camera);
     }
     {
         let _p = crate::profiler::scope("render.upload_units");
@@ -3123,6 +3217,11 @@ struct PlayGpuState {
     rmb_dragged: bool,
     mmb_drag: bool,
     mmb_last_px: Option<(f64, f64)>,
+    /// Phase 154: hidden / minimised windows present nothing (the sim keeps running).
+    occluded: bool,
+    minimized: bool,
+    /// Phase 154: swapchain acquire failures other than outdated / lost / timeout.
+    surface_errors: u64,
     last_step: Instant,
     sim_clock: crate::interp::SimClock,
     net_pause_accum: f64,
@@ -3132,7 +3231,6 @@ struct PlayGpuState {
     cursor_icon: winit::window::CursorIcon,
     /// Phase 34: every map prop batch as loaded, and how many reclaimed props the uploaded
     /// batches already hide (re-filtered at most once a second).
-    prop_cpu: Vec<crate::scene::PropMeshBatch>,
     props_hidden: usize,
     props_filtered_at: Instant,
 }
@@ -3153,22 +3251,6 @@ fn sync_hover_world(session: &mut PlaySession, st: &PlayGpuState, scmap: &ScMap)
     let changed = session.hover_world != new_hit;
     session.hover_world = new_hit;
     changed
-}
-
-/// Phase 34: `batches` without the props whose `.scmap` (x, z) position bits are in `gone`.
-fn filter_reclaimed_props(
-    batches: &[crate::scene::PropMeshBatch],
-    gone: &[(u32, u32)],
-) -> Vec<crate::scene::PropMeshBatch> {
-    let gone: std::collections::BTreeSet<(u32, u32)> = gone.iter().copied().collect();
-    batches
-        .iter()
-        .map(|b| {
-            let mut b = b.clone();
-            b.instances.retain(|i| !gone.contains(&(i.row0[3].to_bits(), i.row2[3].to_bits())));
-            b
-        })
-        .collect()
 }
 
 /// How the player asked to leave a running match (pause menu / end-of-game screen).
@@ -3412,7 +3494,6 @@ impl PlayApp {
         let (terrain_scene, minimap_img) =
             build_terrain_loaded_scene(self.game_dir.as_deref(), &self.map, camera.clone());
         let clear_color = terrain_scene.clear_color;
-        let prop_cpu = terrain_scene.prop_batches.clone();
 
         let msaa4_ok = viewer::hdr_msaa4_supported(&adapter);
         let mut resources =
@@ -3465,13 +3546,15 @@ impl PlayApp {
             rmb_dragged: false,
             mmb_drag: false,
             mmb_last_px: None,
+            occluded: false,
+            minimized: false,
+            surface_errors: 0,
             last_step: Instant::now(),
             sim_clock: crate::interp::SimClock::new(),
             net_pause_accum: 0.0,
             dirty_dynamic: false,
             focused: true,
             cursor_icon: winit::window::CursorIcon::Default,
-            prop_cpu,
             props_hidden: 0,
             props_filtered_at: Instant::now(),
         })
@@ -4533,6 +4616,26 @@ impl ApplicationHandler for PlayApp {
                 st.focused = f;
                 if !f {
                     st.smooth_cam.clear_keys();
+                    // Phase 154: mouse buttons released in another window never come back.
+                    st.lmb_down_px = None;
+                    st.rmb_down_px = None;
+                    st.rmb_last_px = None;
+                    st.rmb_dragged = false;
+                    st.mmb_drag = false;
+                    st.mmb_last_px = None;
+                    st.modifiers = ModifiersState::empty();
+                    self.session.release_input_on_focus_loss();
+                    st.dirty_dynamic = true;
+                    st.window.request_redraw();
+                }
+            }
+            WindowEvent::Occluded(o) => {
+                // Phase 154: fully hidden (X11, Windows, macOS): stop presenting; the sim keeps
+                // running in `about_to_wait`. Visible again: one fresh frame.
+                st.occluded = o;
+                if !o {
+                    st.dirty_dynamic = true;
+                    st.window.request_redraw();
                 }
             }
             WindowEvent::CursorLeft { .. } => {
@@ -4552,7 +4655,9 @@ impl ApplicationHandler for PlayApp {
                 st.window.request_redraw();
             }
             WindowEvent::Resized(new_size) => {
-                if new_size.width > 0 && new_size.height > 0 {
+                // Phase 154: minimised windows report 0×0; nothing is presented until restored.
+                st.minimized = new_size.width == 0 || new_size.height == 0;
+                if !st.minimized {
                     st.config.width = new_size.width;
                     st.config.height = new_size.height;
                     st.surface.configure(&st.device, &st.config);
@@ -5263,6 +5368,9 @@ impl ApplicationHandler for PlayApp {
                 self.run_key_action(action, shift);
             }
             WindowEvent::RedrawRequested => {
+                if st.occluded || st.minimized {
+                    return;
+                }
                 // Phase 94: battery frame cap (no-op on mains / cap off).
                 crate::low_end::pace_frame();
                 // Phase 23: OS cursor follows the targeting mode.
@@ -5370,8 +5478,8 @@ impl ApplicationHandler for PlayApp {
                 // Phase 34: hide reclaimed trees / rocks (also restores them after a seek back).
                 let gone = self.session.world.props_gone();
                 if gone.len() != st.props_hidden && st.props_filtered_at.elapsed().as_secs_f32() >= 1.0 {
-                    let batches = filter_reclaimed_props(&st.prop_cpu, gone);
-                    st.resources.update_prop_batches(&st.device, &st.queue, &batches);
+                    // Phase 154: dead record slots instead of rebuilding every prop template.
+                    st.resources.hide_reclaimed_props(&st.queue, gone);
                     st.props_hidden = gone.len();
                     st.props_filtered_at = Instant::now();
                 }
@@ -5405,9 +5513,23 @@ impl ApplicationHandler for PlayApp {
                     Ok(f) => f,
                     Err(wgpu::SurfaceError::Outdated | wgpu::SurfaceError::Lost) => {
                         st.surface.configure(&st.device, &st.config);
+                        // Phase 154: retry at once (a paused game asks for no other frame).
+                        st.dirty_dynamic = true;
+                        st.window.request_redraw();
                         return;
                     }
-                    Err(_) => return,
+                    Err(wgpu::SurfaceError::Timeout) => {
+                        st.window.request_redraw();
+                        return;
+                    }
+                    Err(e) => {
+                        st.surface_errors += 1;
+                        if st.surface_errors.is_power_of_two() {
+                            eprintln!("[render] swapchain image unavailable ({e}), {} times", st.surface_errors);
+                        }
+                        st.window.request_redraw();
+                        return;
+                    }
                 };
                 let resolve_view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
                 let mut encoder = st
@@ -5444,7 +5566,8 @@ impl ApplicationHandler for PlayApp {
 mod tests {
 
     #[test]
-    fn reclaimed_props_are_filtered_out_of_their_batches() {
+    fn reclaimed_props_become_dead_records_and_come_back() {
+        use crate::gpu_cull::{DEAD_BATCH, LodChain, make_record};
         let inst = |x: f32, z: f32| {
             crate::viewer::GpuUnitInstance::from_basis(
                 [x, 0.0, z],
@@ -5456,22 +5579,33 @@ mod tests {
                 [0.0; 4],
             )
         };
-        let batch = crate::scene::PropMeshBatch {
-            label: "t".into(),
-            vertices: vec![],
-            indices: vec![],
-            albedo: None,
-            alpha_cutout: false,
-            instances: vec![inst(10.5, 20.25), inst(30.0, 40.0)],
-            bounds_min: [0.0; 3],
-            bounds_max: [1.0; 3],
-            ..Default::default()
-        };
-        let out =
-            super::filter_reclaimed_props(std::slice::from_ref(&batch), &[(10.5f32.to_bits(), 20.25f32.to_bits())]);
-        assert_eq!(out[0].instances.len(), 1);
-        assert_eq!(out[0].instances[0].row0[3], 30.0);
-        assert_eq!(super::filter_reclaimed_props(&[batch], &[])[0].instances.len(), 2);
+        let chain = LodChain::new(&[(0, 100.0)]);
+        let all = vec![
+            make_record(inst(10.5, 20.25), [10.5, 0.0, 20.25], 1.0, chain),
+            make_record(inst(30.0, 40.0), [30.0, 0.0, 40.0], 1.0, chain),
+        ];
+        let mut live = all.clone();
+        let gone: std::collections::HashSet<(u32, u32)> = [(10.5f32.to_bits(), 20.25f32.to_bits())].into();
+        let none = |_: usize| false;
+        assert!(crate::viewer::hide_reclaimed_records(&all, &mut live, &gone, none));
+        assert_eq!(live[0].lod[0], DEAD_BATCH);
+        assert_eq!(live[1].inst.row0[3], 30.0);
+        assert_ne!(live[1].lod[0], DEAD_BATCH);
+        // Same set again: nothing to re-upload.
+        assert!(!crate::viewer::hide_reclaimed_records(&all, &mut live, &gone, none));
+        // A seek back to before the reclaim shows the prop again.
+        assert!(crate::viewer::hide_reclaimed_records(&all, &mut live, &Default::default(), none));
+        assert_eq!(live[0].lod, all[0].lod);
+
+        // Phase 153 felled tree in slot 1 (hidden by `set_felled`): a reclaim pass leaves it
+        // hidden, and once reclaimed it stays a dead slot when its felled pose ends.
+        live[1].lod[0] = DEAD_BATCH;
+        let felled = |i: usize| i == 1;
+        assert!(!crate::viewer::hide_reclaimed_records(&all, &mut live, &Default::default(), felled));
+        assert_eq!(live[1].lod[0], DEAD_BATCH);
+        let gone1: std::collections::HashSet<(u32, u32)> = [(30.0f32.to_bits(), 40.0f32.to_bits())].into();
+        assert_eq!(crate::viewer::restored_lod(all[1].lod, &all[1].inst, &gone1)[0], DEAD_BATCH);
+        assert_eq!(crate::viewer::restored_lod(all[1].lod, &all[1].inst, &gone), all[1].lod);
     }
 
     use super::*;
@@ -5777,8 +5911,9 @@ mod tests {
             cam.target = [110.0, 25.0, 128.0];
             cam.distance = 120.0;
 
-            // Warm up to steady cruise speed so per-tick sim speed is constant.
-            for _ in 0..10 {
+            // Warm up to steady cruise speed so per-tick sim speed is constant (Phase 151: the
+            // tank first turns from its spawn facing to the east at its turn rate).
+            for _ in 0..30 {
                 sess.interp.borrow_mut().capture_before_step(&sess.world);
                 sess.world.step();
                 let _ = build_skirmish_render_frame(&sess, &scmap, &meshes, &cam);
@@ -5879,7 +6014,8 @@ mod tests {
         cam.distance = 80.0;
 
         let mut prev_sim_x = 0.0f32;
-        for _ in 0..8 {
+        // Phase 151: the tank first turns from its spawn facing, then accelerates.
+        for _ in 0..30 {
             prev_sim_x = sess.world.unit(tank).unwrap().pos.x as f32 / SCALE as f32;
             sess.interp.borrow_mut().capture_before_step(&sess.world);
             sess.world.step();

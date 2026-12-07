@@ -2,10 +2,12 @@ mod achievements;
 mod adjacency_view;
 mod ai_build;
 mod ai_legacy;
+mod ai_report;
 mod ai_threat;
 mod ai_tune;
 mod asset_import;
 mod asset_view;
+mod atmosphere;
 mod audio_play;
 mod balance_parity;
 mod base_manager;
@@ -21,6 +23,7 @@ mod coach;
 mod colorblind;
 mod combat;
 mod command_card;
+mod contact_shadows;
 mod content_pack;
 mod controls;
 mod crash;
@@ -76,6 +79,7 @@ mod mesh_simplify;
 mod mission;
 mod mod_index;
 mod mods;
+mod motion_audit;
 mod net;
 mod net_lobby;
 mod pack_lint;
@@ -92,6 +96,8 @@ mod profiles;
 mod ranked;
 mod rating;
 mod readability;
+mod real_play;
+mod reference;
 mod render_prep;
 mod rendezvous;
 mod replay;
@@ -107,7 +113,9 @@ mod settings;
 mod settings_migrate;
 mod sha256;
 mod shadows;
+mod shore_waves;
 mod sim;
+mod sim_data;
 mod sim_profile;
 mod skirmish;
 mod skirmish_ai;
@@ -122,6 +130,7 @@ mod templates;
 mod terrain;
 mod terrain_audit;
 mod transmission;
+mod tree_fx;
 mod ttf;
 mod udp_transport;
 mod ui_kit;
@@ -189,7 +198,12 @@ fn print_usage() {
     );
     eprintln!("  farust version                                    (build, rules & protocol versions)");
     eprintln!("  farust platform                                   (OS dirs + Forged Alliance install discovery)");
-    eprintln!("  farust install-check [DIR...] [--json]            (diagnose game folders: what is missing / wrong)");
+    eprintln!(
+        "  farust install-check [DIR...] [--json] [--headless] (diagnose game folders: what is missing / wrong; --headless: server data set)"
+    );
+    eprintln!(
+        "  farust data-fingerprint [GAME_DIR]                (hash of each FA archive the sim reads; compare across machines)"
+    );
     eprintln!(
         "  farust first-run [GAME_DIR] [--snapshots DIR] [--size WxH] [--ticks N]  (drive the first-run wizard headless to a skirmish)"
     );
@@ -255,6 +269,12 @@ fn print_usage() {
     eprintln!("  farust sim-run --ticks N [--seed S] [--scenario NAME] [--dt SEC] [--hash] [--json]");
     eprintln!("  farust bench-multicore [GAME_DIR] [--threads N] [--limit N] [--json]");
     eprintln!("  farust bench-scale [MAP] [GAME_DIR] [--units N] [--ticks T] [--threads K] [--json]");
+    eprintln!(
+        "  farust play-perf [MAP] [GAME_DIR] [--scenario battle|ai] [--units N] [--armies N] [--minutes M|--seconds S] [--fps F] [--size WxH] [--speed N] [--window-events] [--no-orders] [--out DIR] [--json] [--check [--check-uncontended]] [--max-frame-ms MS] [--check-units N]"
+    );
+    eprintln!(
+        "  farust play-soak [MAP] [--hours H|--minutes M] [--maps M1,M2] [--match-minutes M] [--scenario battle|ai] [--units N] [--out DIR] [--max-drift PCT] [--check]"
+    );
     eprintln!("  farust move-soak [GAME_DIR] [--maps M1,M2] [--seeds S1,S2] [--max-ticks T] [--threads N] [--verbose]");
     eprintln!(
         "  farust choke-bench [--units N] [--choke CELLS] [--seed S] [--minutes M] [--threads N] [--attack-move] [--tanks-only] [--verbose] [--json]"
@@ -265,7 +285,7 @@ fn print_usage() {
     eprintln!("  farust perf-gate --base A.json.. --head B.json.. [--max-regression PCT] [--json]");
     eprintln!("  farust desync-bisect <DUMP_A> <DUMP_B> [GAME_DIR] [--json] [--out FILE] [--max-fields N] | --demo");
     eprintln!(
-        "  farust bench-render [MAP] [GAME_DIR] [--units N[,N..]] [--frames F] [--warmup-ticks T] [--size WxH] [--camera-dist D] [--camera-pitch RAD] [--camera-yaw RAD] [--no-sim] [--cull gpu|cpu] [--shadows off|low|high] [--water off|low|high] [--naval N] [--camera-target X,Z] [--snapshot OUT.png] [--json] [--showcase ID,..] [--sweep N --sweep-range D0,D1 --sweep-out DIR] [--effect-density D] [--particles gpu|cpu] [--sim-every N]"
+        "  farust bench-render [MAP] [GAME_DIR] [--units N[,N..]] [--frames F] [--warmup-ticks T] [--size WxH] [--camera-dist D] [--camera-pitch RAD] [--camera-yaw RAD] [--no-sim] [--cull gpu|cpu] [--shadows off|low|high] [--water off|low|high] [--naval N] [--camera-target X,Z] [--snapshot OUT.png] [--json] [--showcase ID,..] [--sweep N --sweep-range D0,D1 --sweep-out DIR] [--effect-density D] [--particles gpu|cpu] [--sim-every N] [--fell-trees X,Z,R]"
     );
     eprintln!("  farust env-vars   (every FARUST_* variable: class, settings key, description)");
     eprintln!(
@@ -300,6 +320,9 @@ fn print_usage() {
     );
     eprintln!("  farust ai-tune water [GAME_DIR] [--maps M1,M2]");
     eprintln!(
+        "  farust ai-report [GAME_DIR] [--maps M1,M2] [--seeds 1-2] [--matchups A:B,C:D] [--factions A:B] [--max-ticks N] [--threads K] [--json FILE] [--quick]  (Phase 155: opponent-behaviour sanity report)"
+    );
+    eprintln!(
         "  farust play [MAP] [GAME_DIR] [--armies 1,2] [--factions uef,cybran] [--ai D] [--victory V] [--unit-cap N] [--seed S] [--speed N] [--load FILE] [--spectate] [--lobby [--lobby-autostart]] [--fow] [--mute] [--no-record] [--record FILE] [--camera-dist F] [--size WxH] [--snapshot OUT.png] [--snapshot-ticks N] [--snapshot-alpha A] [--snapshot-select] [--latency-probe [--headless] [--synthetic] [--no-gpu]]"
     );
     eprintln!(
@@ -316,6 +339,9 @@ fn print_usage() {
     );
     eprintln!(
         "  farust playtest <list [--open]|show ID|export [--out FILE]|close ID [--note TEXT]|reopen ID|open ID [--snapshot OUT.png] [--size WxH] [GAME_DIR]>   (Phase 147: in-match problem reports, F9 in a match)"
+    );
+    eprintln!(
+        "  farust side-by-side <SHOT_ID|list|all> [GAME_DIR] [--fa FILE] [--farust FILE] [--out FILE.png] [--report FILE] [--size WxH] [--json] [--no-render]   (Phase 148: FA reference shots vs farust, docs/REFERENCE-SHOTS.md)"
     );
     eprintln!("  farust replay upload <FILE> [--rendezvous HOST:PORT] [--vault DIR]");
     eprintln!("  farust replay download <CODE> [--rendezvous HOST:PORT] [--vault DIR] [--out FILE] [GAME_DIR]");
@@ -423,6 +449,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "balance-parity" => balance_parity::cmd_balance_parity(args),
         "adjacency" => adjacency_view::cmd(args),
         "ai-tune" => ai_tune::cmd(args, parse_game_options(args)?),
+        "ai-report" => ai_report::cmd(args, parse_game_options(args)?),
         "faction-balance" => faction_balance::cmd(args, parse_game_options(args)?),
         "inventory" => {
             let game_dir = positional_after(args, 2).unwrap_or_else(scd::default_game_dir);
@@ -549,6 +576,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "readability-audit" => readability::cmd_readability_audit(args),
         "terrain-audit" => terrain_audit::cmd_terrain_audit(args),
         "ground-audit" => ground_audit::cmd_ground_audit(args),
+        "motion-audit" => motion_audit::cmd_motion_audit(args),
         "mods" => mods::cmd_mods(args),
         "mod" => mod_index::cmd_mod(args),
         "platform" => platform::cmd_platform(),
@@ -564,6 +592,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "coach" => coach::cmd_coach(args),
         "campaign" => menu::cmd_campaign(args),
         "install-check" => install_check::cmd_install_check(args),
+        "data-fingerprint" => sim_data::cmd_data_fingerprint(args),
         "first-run" => menu::cmd_first_run(args),
         "map-roundtrip" => map_author::cmd_map_roundtrip(args),
         "map-edit" => map_author::cmd_map_edit(args),
@@ -596,6 +625,8 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "latency-probe" => perf_cmds::cmd_latency_probe(args),
         "fuzz-parsers" => perf_cmds::cmd_fuzz_parsers(args),
         "soak" => soak::cmd_soak(args),
+        "play-perf" => real_play::cmd_play_perf(args),
+        "play-soak" => real_play::cmd_play_soak(args),
         "fuzz-net" => fuzz_net::cmd_fuzz_net(args),
         "sim-profile" => sim_profile::cmd_sim_profile(args),
         "choke-bench" => choke_bench::cmd_choke_bench(args),
@@ -608,6 +639,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "skirmish" => cmd_skirmish(args),
         "play" => cmd_play(args),
         "playtest" => playtest::cmd_playtest(args),
+        "side-by-side" => reference::cmd_side_by_side(args),
         "replay" => cmd_replay(args),
         "host" => cmd_host(args),
         "join" => cmd_join(args, connect_lobby),
@@ -2665,6 +2697,9 @@ fn cmd_host(args: &[String]) -> Result<(), String> {
     }
     let interactive = has_flag(args, "--play");
     let human_ai = parse_human_ai(args)?;
+    if !interactive {
+        headless_install_check(&game_dir)?;
+    }
 
     if let Some(spec) = mission_arg {
         let source = coop_source(spec, args, players)?;
@@ -2673,7 +2708,8 @@ fn cmd_host(args: &[String]) -> Result<(), String> {
         m.ensure_catalog_types(&mut catalog, &game_dir)?;
         let map = skirmish::MapContext::load(&game_dir, &m.map)?;
         let hs = net::coop_handshake(&source, &catalog, &map, seed, if interactive { 0 } else { ticks })?
-            .with_map_files(&scenario::find_map(&game_dir, &m.map)?)?;
+            .with_map_files(&scenario::find_map(&game_dir, &m.map)?)?
+            .with_sim_data(&game_dir);
         println!(
             "Co-op operation \"{}\" ({}, difficulty {}): players are armies 0..{}",
             m.name,
@@ -2714,6 +2750,7 @@ fn cmd_host(args: &[String]) -> Result<(), String> {
         })
         .collect();
     let mut hs = net::Handshake {
+        sim_data: Vec::new(),
         map_id: map.map_id.clone(),
         seed,
         setups,
@@ -2737,9 +2774,22 @@ fn cmd_host(args: &[String]) -> Result<(), String> {
     let hs = hs
         .with_factions(&catalog)
         // Phase 88: clients without this exact map receive it during the handshake.
-        .with_map_files(&scenario::find_map(&game_dir, map_name)?)?;
+        .with_map_files(&scenario::find_map(&game_dir, map_name)?)?
+        // Phase 157: peers with different FA data refuse before tick 0 and name the files.
+        .with_sim_data(&game_dir);
     let opts = HostRun { use_code, use_udp, netem, netem_spec, rv_addr, addr, interactive, ticks, human_ai };
     host_handshake(args, opts, &game_dir, catalog, map, hs)
+}
+
+/// Phase 157: a headless peer needs only the server data set (`install-check --headless`);
+/// a folder that lacks part of it is named before any socket is opened.
+fn headless_install_check(game_dir: &Path) -> Result<(), String> {
+    let d = install_check::diagnose_for(game_dir, install_check::Profile::Server);
+    if d.ok() {
+        return Ok(());
+    }
+    let lang = settings::language();
+    Err(format!("{}: {}. {}", game_dir.display(), d.headline(&lang), d.detail(&lang)))
 }
 
 /// Phase 70: how `farust host` serves the match once the handshake is built.
@@ -3001,6 +3051,9 @@ fn cmd_join(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> 
     };
     let game_dir = pos.get(dir_idx).map(PathBuf::from).unwrap_or_else(scd::default_game_dir);
     let interactive = has_flag(args, "--play");
+    if !interactive {
+        headless_install_check(&game_dir)?;
+    }
     // Phase 88: the handshake looks for the host's map (by content hash) in this install.
     map_pack::set_game_dir(&game_dir);
 
