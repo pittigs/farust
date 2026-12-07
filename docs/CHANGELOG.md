@@ -8,8 +8,25 @@ of every phase are in `docs/PLAN.md`.
 
 ## 0.1.0 (unreleased)
 
-### rules v26 — current (protocol v30, replay header v9, settings schema 16)
+### rules v26 — current (protocol v31, replay header v9, settings schema 16)
 
+- **Phase 157 (headless half): two real machines** (protocol v31; no sim, rules or replay
+  change). The lockstep handshake carries the host's sim-data fingerprint — one hash per FA
+  archive the simulation reads (`units`, `lua`, `projectiles`, `loc_US`, `mohodata`,
+  `moholua`, `schook`, `mods`, `env`; zip central directory: names, CRC-32, sizes;
+  independent of mtimes) — and a client whose install differs refuses before tick 0 with
+  the files named ("env.scd differs from the host's") instead of desyncing; the host turns
+  the peer away and keeps the slot open. The menu lobby compares every joining player's
+  data, shows `GAME DATA DIFFERS: NAME (FILE)` and refuses START. `farust data-fingerprint
+  [GAME_DIR]` prints the hashes. `farust install-check --headless` checks the server data
+  set (sim archives + maps, ~3.5 GB) and lists the rest as not needed for a server;
+  headless `host` / `join` run that check first. `packaging/package.sh server` builds a
+  static `x86_64-unknown-linux-musl` server archive (any Linux, no window / audio).
+  `farust … | head` exits 0 without a crash report (closed-pipe print panics are a normal
+  exit). `scripts/two-machines.sh` runs host / join with one RESULT line per run, compares
+  hashes across machines, builds the server data set and rehearses tcp / udp / netem /
+  refuse / server-data / rejoin / observer as two local processes; runbook
+  `docs/TWO-MACHINES.md`.
 - **Phase 150: sound in play** (audio/presentation only; no sim, replay or protocol
   change). `docs/AUDIO-ISSUES.md`: 76-row inventory of FA sound event classes with FA
   triggers, cues, cool-downs and farust status (69 ok/fixed/placeholder, 5 open

@@ -6677,7 +6677,7 @@ off, keeping FA's look) and confirms in play. Not verified interactively
   an owner session through Phase 147's feedback tool.
 - Exit: every PLAYTEST row from these sessions closed or waived.
 
-### Phase 157 — Two real machines (planned)
+### Phase 157 — Two real machines (headless half done 2026-12-07; cross-machine and Windows checks awaiting the owner)
 - Multiplayer has only run on one host. LAN and internet matches between two real
   computers: lobby, map and mod transfer, desync check, reconnect, host migration (65),
   spectators, a content-faction match, replay exchange between different OS builds.
@@ -6703,6 +6703,77 @@ phase:
   `EPIPE` on stdout as a normal exit.
 - Still open for the exit: a second operating system (Windows), real player input on both
   sides, reconnect, host migration, spectators, a content-faction match, replay exchange.
+
+**Fix list, headless half (done 2026-12-07, branch `t3/phase-157-two-machines`).
+`PROTOCOL_VERSION` 31; sim rules unchanged (v26), no replay change.**
+1. *Sim-data fingerprint in the handshake* (done). New `src/sim_data.rs`: one hash per
+   sim archive (`units`, `lua`, `projectiles`, `loc_US`, `mohodata`, `moholua`, `schook`,
+   `mods`, `env` `.scd`), taken over the zip central directory (normalized entry name,
+   CRC-32, uncompressed size; sorted), so it reads ~1 MB even for the 1.3 GB `env.scd`,
+   ignores mtimes, compression and entry order, and is cached per path by size + mtime
+   (non-zip files: byte hash). `Handshake::sim_data` (wire: after the game mode); `farust
+   host` (skirmish and co-op) and the menu lobby fill it. A client whose data differs
+   answers the handshake with a refusal frame — "Forged Alliance game data does not match
+   the host's: env.scd differs from the host's" — instead of a sync request; the host
+   prints `player from … turned away: …` and keeps the slot open (TCP, UDP and invite-code
+   accept loops); connect-retry loops treat the refusal (and protocol / AI-profile
+   mismatches) as final. The rejoin / late-observer handshake runs the same check. Lobby:
+   the client sends `ClientRequest::DataFingerprint` after `Hello`; the host records the
+   differing archive names per peer (`NetPeer::data_diff`, on the wire), tells that player,
+   posts "NAME's Forged Alliance data differs from the host's: env.scd" to the chat, the
+   room line shows `GAME DATA DIFFERS: NAME (ENV.SCD)` and `start_check` refuses START.
+   `farust data-fingerprint [GAME_DIR]` prints the hashes (5 ms on the real install).
+   Tests: two installs with one altered archive refuse and name only it (both
+   directions, missing archives named as such); identical ones start; the hash is stable
+   across runs and independent of mtime, entry order and path separators; corrupt
+   archives hash by bytes; handshake / lobby codecs round-trip; over TCP a refused client
+   takes no slot and the next matching client plays; the lobby blocks START naming Pat
+   and `env.scd`, then starts once Pat's data matches.
+2. *Headless data set* (done). `install_check::Profile::Server` / `farust install-check
+   [DIR] --headless`: requires the nine sim archives + `maps/`, gives no font / sound
+   warnings, lists absent `textures`, `effects`, `meshes`, `props`, `editor` `.scd`,
+   `sounds/`, `movies/`, `fonts/`, `bin/` as "not needed for a server" (JSON:
+   `profile`, `not_needed`); strings in all 11 languages. Headless `farust host` / `join`
+   (without `--play`) run this check before opening a socket. The real server data set
+   is 3.5 GB (`scripts/two-machines.sh server-data SRC DEST [--copy]` builds it). Test:
+   the fixture without textures / meshes / effects / props / sounds / fonts passes
+   `--headless` and fails the normal check with exactly those four archives.
+3. *Portable Linux build* (done). `packaging/package.sh server` builds
+   `x86_64-unknown-linux-musl` (static-pie, 32 MB, no glibc requirement) into
+   `farust-<version>-linux-x86_64-server.tar.gz` with a server `FIRST-RUN.txt`, the
+   runbook and the script; `docs/RELEASE.md` names it. `sim-run --ticks 10000 --hash`:
+   glibc `35db8f2bd7a6faf2`, musl `35db8f2bd7a6faf2`. Whether the windowed client can
+   target an older glibc was not measured (needs an older distro or container) — open.
+4. *`EPIPE` on stdout* (done). The panic hook recognises a print to a closed stdout /
+   stderr pipe and exits 0 without a crash report (independent of
+   `FARUST_NO_CRASH_REPORT`); SIGPIPE stays ignored so network writes still return
+   `EPIPE`. Test: spawns the built `farust platform` on a pipe whose read end is already
+   closed and checks exit 0, no panic text and no `crash.txt`.
+5. *Re-run with the mismatching data set* — on one machine (done): see below; across the
+   two machines of the first run — **awaiting the owner**.
+
+Also: `scripts/two-machines.sh` (`host` / `join` / `compare` / `server-data` / `local`)
+reduces each run to one `RESULT role= status= hash= ticks= log=` line (desyncs name the
+turn and dump folder), compares hashes across machines and plays each human slot with
+the hard AI by default (`HUMAN_AI`), so real orders cross the network; runbook
+`docs/TWO-MACHINES.md` (placeholders only, the ten-match exit table). Local rehearsal,
+2026-12-07, glibc host ↔ static musl client as two processes over loopback, all PASS:
+tcp SCMP_019 3000 ticks `b639a889ada1a9c6`; udp SCMP_012 3000 `6a12fd9eb7cf5dba`; netem
+(23 ms each way, jitter 4, 1 % loss, reorder 2) SCMP_016 2000 `777e5afedeefa011`;
+refuse (one replaced `mohodata.scd`): join refused naming it once, host turned it away
+and finished with a matching client `b402043c5189a620`; server-data client SCMP_019
+2000 `f8824040ec15bec5`; rejoin (client killed at turn 70, `--rejoin 1`) `d64a3c8715aba9fd`
+= the uninterrupted TCP run of the same match; late observer at turn 79
+`dc4c17411f70a2c7` on all three peers. `cargo test`: 980 passed, 12 failed — the same 12
+fail on the base commit (overflow panics in `mapgen.rs:985`, `rendezvous_lobby.rs:333`
+and the `sim.commands` fuzz findings; `damaged_fonts_fall_back_without_panicking`, the
+13th, was fixed here: its sample generator overflowed). clippy `-D warnings` and fmt clean.
+
+Awaiting the owner: the two-machine re-run of the five first-run matches and the
+mismatching data set (item 5), the musl server binary on the remote server, the
+ten-match exit on two operating systems (Windows), real input in the menu on both
+sides, host migration and spectators across machines, a content-faction match and the
+replay exchange.
 
 ### Phase 158 — Sign-off sweep (planned)
 - Re-open every phase since 139 marked "awaiting the owner's sign-off"; for each, the
