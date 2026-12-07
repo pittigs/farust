@@ -5759,12 +5759,50 @@ model only changes between matches and its snapshot is part of the match setup.
 
 ### Arc Z — Learning AI (131–138)
 
-### Phase 131 — Strategy portfolio (planned)
+### Phase 131 — Strategy portfolio (done, awaiting owner)
 - Turn the AI's plan into explicit, data-defined strategy templates per faction (rush, eco,
   air-first, naval, tech-rush, raid-heavy, turtle-breaker, …) with parameters the Phase 79
   tuner can optimise; the AI can be forced to a template (`--ai-plan NAME`).
 - Exit: ≥ 8 templates per FA faction, each with a distinct measured signature (timings,
   composition) and each ≥ 40 % vs current hard over 100 games.
+- **What changed (AI only; `RULES_VERSION` 29 → 30, legacy entry 29 = 3b1e570, protocol
+  unchanged).** The portfolio is data: `data/ai/strategies.txt` holds 32 templates
+  (8 plans — rush, eco, air-first, naval, tech-rush, raid-heavy, turtle-breaker, exp-push —
+  for each FA faction uef / cybran / aeon / seraphim) as `[faction:plan]` sections of
+  ordinary profile knobs applied over the tuned `hard` profile, parsed in
+  `src/skirmish_ai.rs` (`parse_strategies`, `strategy_portfolio`, `strategy_template`) and
+  embedded in the build; the handshake's `profiles_digest` now also covers the portfolio.
+  Per-faction tweaks are small (UEF guards/PD, Cybran earlier raids, Aeon air/energy,
+  Seraphim earlier tech) on top of each archetype, so every template inherits hard's macro
+  and differs in timings and composition. Bloom / Rustborn / Lattice have no templates yet
+  (Phase 138); a plan forced on them falls back to the difficulty profile.
+- **Selection and forcing.** `farust skirmish|play --ai-plan NAME[,NAME]` (per army,
+  cycled) forces a plan; `auto` uses the neutral deterministic chooser
+  (`choose_strategy`: uniform pick from the faction's portfolio by match seed — the
+  selection Phase 134's bandit will replace). The template for the army's faction replaces
+  the difficulty profile from the first think (`ScriptedAi::with_plan` / `plan_name`);
+  without `--ai-plan` every difficulty plays exactly as under rules 29. The Phase 79 tuner
+  takes templates as contestants: `plan/<name>` (resolves per faction in game) and
+  `plan/<faction>/<name>` (that faction's exact profile, e.g.
+  `farust ai-tune --start plan/cybran/raid-heavy`, `farust ai-tune eval plan/rush hard`);
+  the same forms work in `ai-report --matchups`.
+- **Tooling / exit measurement.** `farust ai-plans [--list]` (in `src/ai_report.rs`,
+  reusing the Phase 155 watcher) plays every template in faction-mirror games against
+  current `hard` with sides swapped and prints its score (wins + ½ draws) and measured
+  signature (median T2/T3, extractors at 3:00, artillery / fast-unit share of mobiles
+  built, raids and attacks per game), PASS at ≥ 40 % with a signature distinct from the
+  `hard` sides of the same games. Measured on this machine at a reduced sample
+  (`farust ai-plans --threads 8 --games 10`, 320 games): **30 pass, 2 fail of 32
+  templates** — every template's signature measured distinct from `hard`, scores
+  40–80 % except uef eco (30 %, 1-5-4) and aeon tech-rush (35 %, 2-5-3), both one
+  flipped game from the bar at n=10. The exit's full run
+  (`farust ai-plans --threads 8`, 100 games per template, ≈3200 games) is still
+  outstanding and is the number that closes the exit. Default play is unchanged:
+  `farust ai-report --threads 8` before/after is byte-identical apart from its timing
+  line (9 pass, 2 warn, 0 fail; all 30 game hashes equal), and
+  `sim-run --ticks 10000 --hash` stays `35db8f2bd7a6faf2` (1t == Nt untouched).
+- **Owner judgement of Nemesis plan play is pending: awaiting owner.** Phase 132+ (player
+  model, prediction, bandit) not started.
 
 ### Phase 132 — Player model from replays (planned)
 - Extract openings, composition curves, aggression, tech timings and weak spots from replays

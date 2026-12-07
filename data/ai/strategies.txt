@@ -1,0 +1,387 @@
+# farust AI strategy portfolio - Phase 131 (data, not code).
+# One section per template: [<faction>:<plan>] then `knob = value` lines with the
+# keys of data/ai/*.profile. Values are applied over the tuned `hard` profile, so a
+# template inherits hard's macro and only states what makes it a different strategy.
+# The Phase 79 tuner optimises a template via `farust ai-tune --start plan/<faction>/<plan>`
+# (or `ai-tune eval plan/<plan> hard`); `farust ai-plans` measures signature and score.
+# Generated from the archetype table in the Phase 131 change; edit values here directly.
+
+[uef:rush]
+attack_ratio = 85
+fac_per_income = 2
+fac_t2_income = 25
+fac_t3_income = 60
+guards = 2
+max_land_fac = 10
+mex_upgrade_income = 22
+min_attack_power = 350
+pd_income = 8
+raid_start = 1200
+tech_push = 0
+
+[uef:eco]
+attack_ratio = 115
+energy_margin = 115
+eng_max = 16
+eng_parallel = 3
+fac_per_income = 4
+guards = 7
+max_land_fac = 7
+mex_t3_income = 32
+mex_upgrade_income = 13
+min_attack_power = 1000
+pd_income = 8
+
+[uef:air-first]
+air_ctl = 2
+air_focus = 1
+air_income = 8
+attack_ratio = 110
+drops = 1
+fac_t2_income = 18
+guards = 6
+min_attack_power = 900
+pd_income = 8
+
+[uef:naval]
+air_ctl = 1
+attack_ratio = 115
+fleet_power = 450
+guards = 6
+max_naval_fac = 5
+naval_fac_income = 10
+naval_income = 5
+navy = 1
+pd_income = 8
+
+[uef:tech-rush]
+attack_ratio = 110
+exp_income = 85
+fac_t2_income = 14
+fac_t3_income = 34
+guards = 5
+mex_t3_income = 34
+min_attack_power = 900
+pd_income = 8
+tech_push = 1
+
+[uef:raid-heavy]
+attack_ratio = 100
+drop_size = 4
+drops = 1
+guards = 3
+mex_danger = 220
+min_attack_power = 700
+pd_income = 8
+raid_start = 900
+raids = 5
+
+[uef:turtle-breaker]
+arty = 1
+arty_income = 150
+attack_ratio = 120
+exp_income = 80
+guards = 5
+min_attack_power = 1300
+pd_income = 12
+retreat_ratio = 200
+
+[uef:exp-push]
+attack_ratio = 120
+exp_income = 65
+exp_max = 4
+exps = 1
+fac_t3_income = 26
+guards = 6
+min_attack_power = 1100
+nuke_income = 150
+nukes = 1
+pd_income = 8
+strat_eng = 14
+
+[cybran:rush]
+attack_ratio = 85
+fac_per_income = 2
+fac_t2_income = 25
+fac_t3_income = 60
+guards = 1
+hurt_pct = 20
+max_land_fac = 10
+mex_upgrade_income = 22
+min_attack_power = 350
+raid_start = 900
+tech_push = 0
+
+[cybran:eco]
+attack_ratio = 115
+energy_margin = 115
+eng_max = 16
+eng_parallel = 3
+fac_per_income = 4
+guards = 6
+hurt_pct = 20
+max_land_fac = 7
+mex_t3_income = 32
+mex_upgrade_income = 13
+min_attack_power = 1000
+raid_start = 2100
+
+[cybran:air-first]
+air_ctl = 2
+air_focus = 1
+air_income = 8
+attack_ratio = 110
+drops = 1
+fac_t2_income = 18
+hurt_pct = 20
+min_attack_power = 900
+raid_start = 2100
+
+[cybran:naval]
+air_ctl = 1
+attack_ratio = 115
+fleet_power = 450
+hurt_pct = 20
+max_naval_fac = 5
+naval_fac_income = 10
+naval_income = 5
+navy = 1
+raid_start = 2100
+
+[cybran:tech-rush]
+attack_ratio = 110
+exp_income = 85
+fac_t2_income = 14
+fac_t3_income = 34
+guards = 4
+hurt_pct = 20
+mex_t3_income = 34
+min_attack_power = 900
+raid_start = 2100
+tech_push = 1
+
+[cybran:raid-heavy]
+attack_ratio = 100
+drop_size = 4
+drops = 1
+guards = 2
+hurt_pct = 20
+mex_danger = 220
+min_attack_power = 700
+raid_start = 600
+raids = 5
+
+[cybran:turtle-breaker]
+arty = 1
+arty_income = 150
+attack_ratio = 120
+exp_income = 80
+guards = 4
+hurt_pct = 20
+min_attack_power = 1300
+pd_income = 14
+raid_start = 2100
+retreat_ratio = 200
+
+[cybran:exp-push]
+attack_ratio = 120
+exp_income = 65
+exp_max = 4
+exps = 1
+fac_t3_income = 26
+hurt_pct = 20
+min_attack_power = 1100
+nuke_income = 150
+nukes = 1
+raid_start = 2100
+strat_eng = 14
+
+[aeon:rush]
+air_income = 12
+attack_ratio = 85
+energy_margin = 115
+fac_per_income = 2
+fac_t2_income = 25
+fac_t3_income = 60
+guards = 1
+max_land_fac = 10
+mex_upgrade_income = 22
+min_attack_power = 350
+raid_start = 1200
+tech_push = 0
+
+[aeon:eco]
+air_income = 12
+attack_ratio = 115
+energy_margin = 120
+eng_max = 16
+eng_parallel = 3
+fac_per_income = 4
+guards = 6
+max_land_fac = 7
+mex_t3_income = 32
+mex_upgrade_income = 13
+min_attack_power = 1000
+
+[aeon:air-first]
+air_ctl = 2
+air_focus = 1
+air_income = 6
+attack_ratio = 110
+drops = 1
+energy_margin = 115
+fac_t2_income = 18
+min_attack_power = 900
+
+[aeon:naval]
+air_ctl = 1
+air_income = 12
+attack_ratio = 115
+energy_margin = 115
+fleet_power = 450
+max_naval_fac = 5
+naval_fac_income = 10
+naval_income = 5
+navy = 1
+
+[aeon:tech-rush]
+air_income = 12
+attack_ratio = 110
+energy_margin = 115
+exp_income = 85
+fac_t2_income = 14
+fac_t3_income = 34
+guards = 4
+mex_t3_income = 34
+min_attack_power = 900
+tech_push = 1
+
+[aeon:raid-heavy]
+air_income = 12
+attack_ratio = 100
+drop_size = 4
+drops = 1
+energy_margin = 115
+guards = 2
+mex_danger = 220
+min_attack_power = 700
+raid_start = 900
+raids = 5
+
+[aeon:turtle-breaker]
+air_income = 12
+arty = 1
+arty_income = 150
+attack_ratio = 120
+energy_margin = 115
+exp_income = 80
+guards = 4
+min_attack_power = 1300
+pd_income = 14
+retreat_ratio = 200
+
+[aeon:exp-push]
+air_income = 12
+attack_ratio = 120
+energy_margin = 115
+exp_income = 65
+exp_max = 4
+exps = 1
+fac_t3_income = 26
+min_attack_power = 1100
+nuke_income = 150
+nukes = 1
+strat_eng = 14
+
+[seraphim:rush]
+attack_ratio = 85
+exp_income = 90
+fac_per_income = 2
+fac_t2_income = 23
+fac_t3_income = 60
+guards = 1
+max_land_fac = 10
+mex_upgrade_income = 22
+min_attack_power = 350
+raid_start = 1200
+tech_push = 0
+
+[seraphim:eco]
+attack_ratio = 115
+energy_margin = 115
+eng_max = 16
+eng_parallel = 3
+exp_income = 90
+fac_per_income = 4
+fac_t2_income = 14
+guards = 6
+max_land_fac = 7
+mex_t3_income = 32
+mex_upgrade_income = 13
+min_attack_power = 1000
+
+[seraphim:air-first]
+air_ctl = 2
+air_focus = 1
+air_income = 8
+attack_ratio = 110
+drops = 1
+exp_income = 90
+fac_t2_income = 16
+min_attack_power = 900
+
+[seraphim:naval]
+air_ctl = 1
+attack_ratio = 115
+exp_income = 90
+fac_t2_income = 14
+fleet_power = 450
+max_naval_fac = 5
+naval_fac_income = 10
+naval_income = 5
+navy = 1
+
+[seraphim:tech-rush]
+attack_ratio = 110
+exp_income = 75
+fac_t2_income = 14
+fac_t3_income = 34
+guards = 4
+mex_t3_income = 34
+min_attack_power = 900
+tech_push = 1
+
+[seraphim:raid-heavy]
+attack_ratio = 100
+drop_size = 4
+drops = 1
+exp_income = 90
+fac_t2_income = 14
+guards = 2
+mex_danger = 220
+min_attack_power = 700
+raid_start = 900
+raids = 5
+
+[seraphim:turtle-breaker]
+arty = 1
+arty_income = 150
+attack_ratio = 120
+exp_income = 70
+fac_t2_income = 14
+guards = 4
+min_attack_power = 1300
+pd_income = 14
+retreat_ratio = 200
+
+[seraphim:exp-push]
+attack_ratio = 120
+exp_income = 55
+exp_max = 4
+exps = 1
+fac_t2_income = 14
+fac_t3_income = 26
+min_attack_power = 1100
+nuke_income = 150
+nukes = 1
+strat_eng = 14

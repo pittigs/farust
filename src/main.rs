@@ -300,7 +300,7 @@ fn print_usage() {
         "  farust soak [GAME_DIR] [--hours H | --minutes M] [--out DIR] [--sample-secs S] [--warmup-min M] [--window-min M] [--max-drift PCT] [--match-ticks N] [--net-ticks N] [--seed S] [--maps A,B]"
     );
     eprintln!(
-        "  farust skirmish [MAP] [GAME_DIR] [--armies 1,2] [--factions uef,cybran] [--ai D] [--mode M] [--victory V] [--unit-cap N] [--share S] [--seed S] [--max-ticks N] [--record FILE] [--quiet] [--json]"
+        "  farust skirmish [MAP] [GAME_DIR] [--armies 1,2] [--factions uef,cybran] [--ai D] [--ai-plan NAME[,NAME]] [--mode M] [--victory V] [--unit-cap N] [--share S] [--seed S] [--max-ticks N] [--record FILE] [--quiet] [--json]"
     );
     eprintln!(
         "  farust ai-arena [GAME_DIR] [--maps M1,M2] [--seeds N|S1,S2] [--matchups A:B,C:D] [--factions F0,F1] [--max-ticks N] [--victory V] [--unit-cap N] [--threads K] [--json [FILE]]"
@@ -323,7 +323,10 @@ fn print_usage() {
         "  farust ai-report [GAME_DIR] [--maps M1,M2] [--seeds 1-2] [--matchups A:B,C:D] [--factions A:B] [--max-ticks N] [--threads K] [--json FILE] [--quick]  (Phase 155: opponent-behaviour sanity report)"
     );
     eprintln!(
-        "  farust play [MAP] [GAME_DIR] [--armies 1,2] [--factions uef,cybran] [--ai D] [--victory V] [--unit-cap N] [--seed S] [--speed N] [--load FILE] [--spectate] [--lobby [--lobby-autostart]] [--fow] [--mute] [--no-record] [--record FILE] [--camera-dist F] [--size WxH] [--snapshot OUT.png] [--snapshot-ticks N] [--snapshot-alpha A] [--snapshot-select] [--latency-probe [--headless] [--synthetic] [--no-gpu]]"
+        "  farust ai-plans [GAME_DIR] [--list] [--games N] [--maps M1,M2] [--max-ticks N] [--threads K] [--json FILE]  (Phase 131: strategy-portfolio signatures + score vs hard; contestant forms plan/<name>, plan/<faction>/<name> also work in ai-tune/ai-report)"
+    );
+    eprintln!(
+        "  farust play [MAP] [GAME_DIR] [--armies 1,2] [--factions uef,cybran] [--ai D] [--ai-plan NAME[,NAME]] [--victory V] [--unit-cap N] [--seed S] [--speed N] [--load FILE] [--spectate] [--lobby [--lobby-autostart]] [--fow] [--mute] [--no-record] [--record FILE] [--camera-dist F] [--size WxH] [--snapshot OUT.png] [--snapshot-ticks N] [--snapshot-alpha A] [--snapshot-select] [--latency-probe [--headless] [--synthetic] [--no-gpu]]"
     );
     eprintln!(
         "  farust replay <verify|play> <FILE> [GAME_DIR] [--speed N] [--mute] [--size WxH] [--snapshot OUT.png] [--snapshot-ticks N] [--caster graphs,pip,follow[=ID|acu:A],pov=A,series=value|mass|energy|units]"
@@ -450,6 +453,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "adjacency" => adjacency_view::cmd(args),
         "ai-tune" => ai_tune::cmd(args, parse_game_options(args)?),
         "ai-report" => ai_report::cmd(args, parse_game_options(args)?),
+        "ai-plans" => ai_report::cmd_plans(args, parse_game_options(args)?),
         "faction-balance" => faction_balance::cmd(args, parse_game_options(args)?),
         "inventory" => {
             let game_dir = positional_after(args, 2).unwrap_or_else(scd::default_game_dir);
@@ -1691,6 +1695,7 @@ fn positional_after(args: &[String], start: usize) -> Option<PathBuf> {
             || a == "--rendezvous"
             || a == "--mission"
             || a == "--personality"
+            || a == "--ai-plan"
             || a == "--human-ai"
             || a == "--vault"
             || a == "--player"
@@ -1832,6 +1837,14 @@ fn parse_personalities(args: &[String], armies: usize) -> Result<Vec<skirmish_ai
     }
 }
 
+/// Phase 131: `--ai-plan rush,eco` (per army, cycled; absent = no forced plan).
+fn parse_ai_plans(args: &[String], armies: usize) -> Result<Option<Vec<String>>, String> {
+    match flag_str(args, "--ai-plan") {
+        Some(s) => Ok(Some(skirmish_ai::parse_plan_list(s, armies)?)),
+        None => Ok(None),
+    }
+}
+
 fn parse_ai_diffs(args: &[String], armies: usize) -> Result<Vec<skirmish_ai::Difficulty>, String> {
     match flag_str(args, "--ai") {
         Some(s) => skirmish_ai::parse_difficulty_list(s, armies),
@@ -1862,9 +1875,18 @@ fn cmd_skirmish(args: &[String]) -> Result<(), String> {
     let record_out = flag_str(args, "--record").map(PathBuf::from);
     let mut recorder = record_out.as_ref().map(|_| replay::ReplayRecorder::for_world(&map.map_id, &world));
     let pers = parse_personalities(args, setup.len())?;
+    let plans = parse_ai_plans(args, setup.len())?;
     let mut ais: Vec<skirmish_ai::ScriptedAi> = (0..setup.len())
         .map(|i| skirmish_ai::ScriptedAi::with_personality(i as skirmish::ArmyId, diffs[i], pers[i]))
         .collect();
+    if let Some(plans) = &plans {
+        for (ai, plan) in ais.iter_mut().zip(plans) {
+            *ai = std::mem::replace(ai, skirmish_ai::ScriptedAi::new(ai.army)).with_plan(plan)?;
+        }
+        if !quiet {
+            println!("ai-plan:  {}", plans.join(", "));
+        }
+    }
     let load_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
     if !quiet {
@@ -1970,6 +1992,10 @@ fn cmd_skirmish(args: &[String]) -> Result<(), String> {
         print_skirmish_status(&world);
     }
     println!("result:   {result} after {} ticks ({})", world.tick(), fmt_game_time(world.tick()));
+    if plans.is_some() {
+        let played: Vec<String> = ais.iter().map(|ai| ai.plan_name().unwrap_or("-").to_string()).collect();
+        println!("ai-plan:  played {}", played.join(", "));
+    }
     for a in world.armies() {
         println!(
             "  army {} {:<7} built={:<4} lost={:<4} kills={:<4} damage={}{}",
@@ -2142,6 +2168,7 @@ fn cmd_play(args: &[String]) -> Result<(), String> {
         let setup = parse_skirmish_setup(args, &catalog, map.starts.len())?;
         let diffs = parse_ai_diffs(args, setup.len())?;
         let pers = parse_personalities(args, setup.len())?;
+        let plans = parse_ai_plans(args, setup.len())?;
         let mode = parse_game_mode(args)?;
         let setups = skirmish::Skirmish::on_map_setups(&map, &setup)?;
         let world = game_mode::build_world(catalog, &map, setups, seed, options, mode.as_ref())?;
@@ -2150,6 +2177,11 @@ fn cmd_play(args: &[String]) -> Result<(), String> {
             let d = diffs.get(ai.army as usize).copied().unwrap_or_default();
             let pp = pers.get(ai.army as usize).copied().unwrap_or_default();
             *ai = skirmish_ai::ScriptedAi::with_personality(ai.army, d, pp);
+            if let Some(plans) = &plans
+                && let Some(plan) = plans.get(ai.army as usize)
+            {
+                *ai = std::mem::replace(ai, skirmish_ai::ScriptedAi::new(ai.army)).with_plan(plan)?;
+            }
         }
         (map, sess, meshes)
     };

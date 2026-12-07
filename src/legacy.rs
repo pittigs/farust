@@ -78,6 +78,11 @@ pub const LEGACY_BUILDS: &[LegacyBuild] = &[
     lb(26, "3b6b925ee54648db2f1fe0bb6aca0b4e8ee1852e", "FA structure adjacency parity (rules 26)"),
     lb(27, "2c43cc6ed1a3d4a92c02430d43ef3a9e77c2866c", "Phase 127 cross-faction balance + Phases 148, 153, 157"),
     lb(28, "118193517a4f28a8db46fd6bed0820d021e818f9", "Phase 151 motion & animation feel (rules 28)"),
+    lb(
+        29,
+        "3b1e570e278e7f521dae37aadbd59d7c7280f360",
+        "Phase 155 AI opponent play (rules 29, main tip before Phase 131)",
+    ),
 ];
 
 /// How a replay of `rules` is played.
