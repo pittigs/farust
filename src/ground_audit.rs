@@ -313,9 +313,9 @@ fn measure_wrecks(
             mass_left: 1,
         };
         let Some(wt) = meshes.living.wreck_pose(&w, scmap) else { continue };
-        let (pos, l, up, fw, s) = crate::play::wreck_placement(scmap, catalog, &w, &wt, 1.0);
-        let inst = crate::viewer::GpuUnitInstance::from_basis(pos, l, up, fw, [s; 3], [1.0; 4], [0.0; 4]);
         let mesh = meshes.mesh_for(id, t.role);
+        let (pos, l, up, fw, s) = crate::play::wreck_placement(scmap, catalog, &w, &wt, Some(mesh.half_ext), 1.0);
+        let inst = crate::viewer::GpuUnitInstance::from_basis(pos, l, up, fw, [s; 3], [1.0; 4], [0.0; 4]);
         if let Some(c) = measure_instance(scmap, &inst, &mesh.positions, &[], |_| 0.0) {
             out.insert(id.clone(), c);
         }
@@ -895,7 +895,7 @@ mod tests {
                 };
                 let wt = crate::render_prep::WreckTransform { dy: -0.16, yaw: Some(0.6), pitch: tilt.0, roll: tilt.1 };
                 for zb in [1.0, 2.5] {
-                    let (pos, l, up, fw, s) = crate::play::wreck_placement(&sm, &cat, &w, &wt, zb);
+                    let (pos, l, up, fw, s) = crate::play::wreck_placement(&sm, &cat, &w, &wt, None, zb);
                     let inst = crate::viewer::GpuUnitInstance::from_basis(pos, l, up, fw, [s; 3], [1.0; 4], [0.0; 4]);
                     let c = measure_instance(
                         &sm,
@@ -954,6 +954,92 @@ mod tests {
         }
         for r in rows.iter().filter(|r| r.class == ContactClass::Air) {
             assert!(r.flat.is_some_and(|c| c.gap > 2.0), "{} not flying: {:?}", r.id, r.flat);
+        }
+    }
+
+    /// Phase 159 exit: the drawn meshes of the ACU, the engineer and the other T1 land units keep
+    /// FA's size ratios (raw mesh × `Display.UniformScale`) within 10 %, per faction; before, every
+    /// mesh was fitted to its footprint (≥ 1.6 m) and engineers came out larger than the ACU.
+    /// Prints the measured table (`cargo test phase159 -- --nocapture`).
+    #[test]
+    fn phase159_unit_scale_matches_fa_ratios() {
+        let game_dir = crate::scd::default_game_dir();
+        let units_scd = crate::scd::gamedata_dir(&game_dir).join("units.scd");
+        if !units_scd.is_file() {
+            eprintln!("skipping phase159_unit_scale_matches_fa_ratios: no FA install (set FA_PATH)");
+            return;
+        }
+        let cat = Catalog::load_with_mods(&game_dir, &[]).unwrap();
+        let meshes = UnitMeshCache::load(Some(&game_dir), &cat);
+        let sets: [&[&str]; 4] = [
+            &["UEL0001", "UEL0105", "UEL0101", "UEL0106", "UEL0201", "UEL0103", "UEL0104"],
+            &["URL0001", "URL0105", "URL0101", "URL0106", "URL0107", "URL0103", "URL0104"],
+            &["UAL0001", "UAL0105", "UAL0101", "UAL0106", "UAL0201", "UAL0103", "UAL0104"],
+            &["XSL0001", "XSL0105", "XSL0101", "XSL0201", "XSL0103", "XSL0104"],
+        ];
+        // (horizontal span, height) of drawn vertices.
+        let drawn = |id: &str| -> (f32, f32) {
+            let t = cat.get(id).unwrap();
+            let m = meshes.mesh_for(id, t.role);
+            let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+            for p in &m.positions {
+                for k in 0..3 {
+                    lo[k] = lo[k].min(p[k]);
+                    hi[k] = hi[k].max(p[k]);
+                }
+            }
+            ((hi[0] - lo[0]).max(hi[2] - lo[2]), hi[1])
+        };
+        // FA: raw `.scm` span × `UniformScale` (and that scale); old: the footprint fit.
+        let fa = |id: &str| -> (f32, f32, f32) {
+            let l = id.to_ascii_lowercase();
+            let read = |suf: &str| crate::scd::read_scd_file_ci(&units_scd, &format!("units/{l}/{l}{suf}")).unwrap().1;
+            let scm = crate::scm::ScmMesh::parse(&read("_lod0.scm")).unwrap();
+            let bp = crate::blueprint::parse_blueprint(&String::from_utf8_lossy(&read("_unit.bp"))).unwrap();
+            let s = crate::scene::bp_uniform_scale(&bp).unwrap();
+            let b = scm.bounds.unwrap();
+            let old = crate::render_prep::footprint_mesh_span(cat.get(id).unwrap());
+            (crate::render_prep::raw_mesh_span(b.min, b.max) * s, s, old)
+        };
+        println!(
+            "{:<8} {:>6} {:>6} {:>6} {:>6} | {:>6} {:>6} | {:>6} {:>7}",
+            "unit", "scale", "span", "height", "FA", "ratio", "FA", "old", "old rat"
+        );
+        for set in sets {
+            let (acu_span, acu_h) = drawn(set[0]);
+            let (fa_acu, _, old_acu) = fa(set[0]);
+            for &id in set {
+                let (span, h) = drawn(id);
+                let (fa_span, scale, old) = fa(id);
+                let (ratio, fa_ratio) = (span / acu_span, fa_span / fa_acu);
+                println!(
+                    "{id:<8} {scale:>6.3} {span:>6.2} {h:>6.2} {fa_span:>6.2} | {ratio:>6.3} {fa_ratio:>6.3} | {old:>6.2} {:>7.3}",
+                    old / old_acu
+                );
+                assert!((ratio / fa_ratio - 1.0).abs() <= 0.10, "{id}: drawn ratio {ratio:.3} vs FA {fa_ratio:.3}");
+                assert!((span / fa_span - 1.0).abs() <= 0.10, "{id}: drawn span {span:.2} vs FA {fa_span:.2}");
+            }
+            let (eng_span, eng_h) = drawn(set[1]);
+            assert!(eng_span < acu_span && eng_h < acu_h, "{}: engineer drawn larger than the ACU", set[1]);
+        }
+        // For the record: structures (FA draws them at mesh × scale too; the skirt can be larger)
+        // next to FA's own `Physics.MeshExtentsX/Z` where a blueprint states them (UEL0105 0.65,
+        // UEL0201 0.95, UEB1101 1.0, UEB0101 5.45; drawn 0.72, 0.84, 0.82, 5.37).
+        let ids = sets.iter().flat_map(|s| s.iter().copied());
+        for id in ids.chain(["UEB1101", "UEB0101", "URB1103", "URB1106", "UAB1101", "UAB1105", "XSB1101", "XSB1106"]) {
+            let (span, h) = drawn(id);
+            let (fa_span, scale, old) = fa(id);
+            let t = cat.get(id).unwrap();
+            let l = id.to_ascii_lowercase();
+            let bp = crate::scd::read_scd_file_ci(&units_scd, &format!("units/{l}/{l}_unit.bp")).unwrap().1;
+            let bp = crate::blueprint::parse_blueprint(&String::from_utf8_lossy(&bp)).unwrap();
+            let ext = |k: &str| bp.get("Physics").and_then(|p| p.get_f64(k)).map(|v| v as f32);
+            let extents = ext("MeshExtentsX").zip(ext("MeshExtentsZ")).map(|(x, z)| x.max(z));
+            // Hand-authored body boxes (barrels stick out), so printed for the record only.
+            let skirt = t.skirt_cells.0.max(t.skirt_cells.1);
+            println!(
+                "{id:<8} {scale:>6.3} {span:>6.2} {h:>6.2} {fa_span:>6.2} | skirt {skirt} m | old {old:>6.2} | extents {extents:?}"
+            );
         }
     }
 }

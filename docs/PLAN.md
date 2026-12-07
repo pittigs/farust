@@ -7340,7 +7340,7 @@ replay exchange.
   then update `docs/UI-PARITY.md`, `docs/HUD-ISSUES.md` and the README screenshots.
 - Exit: no phase left in "awaiting sign-off"; the 1.x launch review (Phase 121) can start.
 
-### Phase 159 — Visual defects from the first live play (planned; UI / GUI team)
+### Phase 159 — Visual defects from the first live play (in progress 2026-12-07: unit scale and fog cull fixed, links / Aeon beam / pads awaiting owner; UI / GUI team)
 Goal: fix what the owner saw in the first hands-on match that the audits did not catch.
 Source: F9 playtest notes and screenshots from the owner's play session (2026-12-07). Each
 item is checked against the matching FA reference shot (Phase 148) before it is called fixed.
@@ -7363,6 +7363,55 @@ Not internet images: scale and look must come from the owner's own FA captures.
   and against how it feels in play; tune only if it is too short.
 - Exit for the phase: every item closed or explicitly waived by the owner; a side-by-side
   set for the changed units and buildings; no sim change (render and UI only).
+- **Status 2026-12-07** (branch `t3/phase-159-visual-defects`; render only, `sim-run --ticks
+  10000 --hash` still `35db8f2bd7a6faf2`, RULES_VERSION 29). No Phase 148 FA shot is captured
+  yet (`<user data dir>/farust/reference/` is empty), so every visual sign-off below waits for
+  the owner; the fixes themselves follow FA's data files, not guesses.
+  - *Unit scale — fixed.* Cause: both mesh paths (`play::UnitMeshCache`, `LivingBattlefield`)
+    fitted every mesh to `max(SizeX, SizeZ)` with a 1.6 m floor, so the ACU (SizeX 1) and every
+    T1 land unit were all drawn 1.6 m wide and compact meshes (engineers) came out taller than
+    the ACU. Now `render_prep::unit_mesh_span`: raw `.scm` span × `Display.UniformScale` (FA's
+    own draw size), footprint fit only without a blueprint scale (content art). Measured drawn
+    span ratio to the ACU (FA ratio identical, test `phase159_unit_scale_matches_fa_ratios`):
+    engineer UEF 0.344, Cybran 0.366, Aeon 0.425, Seraphim 0.365 (before: 1.000 for all);
+    T1 tank UEL0201 0.398, URL0107 0.615, UAL0201 0.794, XSL0201 0.622. Cross-check against
+    FA's `Physics.MeshExtents`: UEB0101 5.45 vs drawn 5.37, UEB1101 1.0 vs 0.82, UEL0105 0.65
+    vs 0.72. Structures shrink inside their skirt accordingly (T1 pgen about 1 m in a 2 m
+    skirt, as in FA). Remaining difference: mobile units keep the ×1.15 render boost over
+    structures. Wrecks now tilt and settle on the drawn mesh extent (Phase 139
+    roster audit still green).
+  - *Shot effects visible through fog — fixed.* Weapon beams, build beams and muzzle / impact
+    effects were already gated on the shooter being visible; projectiles were not. Enemy
+    projectiles (mesh, glow, streak, trail) now draw only inside the viewer team's vision or omni
+    circles, and a shell that vanishes in the fog makes no impact burst (test
+    `phase159_enemy_shots_in_the_fog_are_not_drawn`). Own and allied shots always show. Open:
+    whether the owner also wants own shot effects hidden (a separate option, not a bug).
+  - *Adjacency links — fixed to FA data, sign-off awaiting owner (R-08).* Links are now fine
+    wires at the faction beam's `Thickness` (UEF 0.015, Cybran 0.025, Aeon 0.05 m, read from
+    `adjacency_<faction>_beam_01_emit.bp`), floored at about 1.5 px and capped at 0.12 m wide,
+    0.12 m above ground, with small node crosses; before: 0.26–1.15 m bars and up to 3 m
+    square nodes. Before / after pairs (farust only; links, unit and structure scale, no
+    footprint star) in `docs/phase159/`, from `farust adjacency snapshot`.
+  - *Aeon beam material — data path fixed, sign-off awaiting owner (no Aeon build shot in the
+    R-list yet; one should be added).* farust drew only the first beam of `AeonBuildBeams01`
+    (the faint `beam_white_02` glow), army-tinted, at a point sweeping the build seam. Now all
+    three beams (glow + two alpha-blended `debris_alpha_03` material strands; factories
+    `AeonBuildBeams02`), the strands untinted and fading out instead of ending opaque black,
+    all aimed at the base of the unit being built as FA's `CreateAeon*BuildingEffects` do. Not
+    drawn yet: FA's mercury pool (`AeonBuildEffect01` mesh, `AeonBuildPuddle` shader); needs
+    the reference first.
+  - *Building ground pads — cause found, wrong pad removed, FA pad awaiting owner (R-24 …
+    R-35).* The item under every structure was the Phase 41 "footprint": FA's
+    `_global/scorch_mark.dds` burnt-earth star at 55 % alpha, not FA's pad. It is no longer
+    drawn (the texture stays for the Phase 153 contact shadows). FA's pad is the blueprint's
+    `Display.Tarmacs` decal (12 textures `Tar6x/8x/12x_[faction_]01` on 226 units, terrain
+    variants via `tarmacs.lua`, random 0/90/180/270° orientation); implement it against the
+    base shots.
+  - *Aircraft fuel — checked, unchanged.* Durations are FA's `Physics.FuelUseTime` 1:1 (T1
+    interceptors 300 s, T1 bombers / T2 gunships 400 s, T1 scout 500 s, T3 1000–1500 s, T2
+    transport 800 s), recharge `FuelRechargeRate` × the platform's `RefuelingMultiplier`;
+    auto-return at 20 % or less, half speed when empty. Not clearly wrong; how it feels in
+    play is the owner's call.
 
 ### Order of all remaining work (as of 2026-12-03)
 

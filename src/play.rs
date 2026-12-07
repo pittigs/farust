@@ -147,6 +147,18 @@ pub struct NormalizedMesh {
     pub indices: Vec<u32>,
     pub albedo: Option<RgbaImage>,
     pub spec_glow: Option<SpecGlowMap>,
+    /// Phase 159: half the drawn template's X / Z extent (wrecks tilt and settle on it).
+    pub half_ext: [f32; 2],
+}
+
+/// Half the X / Z extent of template `positions`.
+fn half_extent(positions: &[[f32; 3]]) -> [f32; 2] {
+    let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
+    for p in positions {
+        lo = [lo[0].min(p[0]), lo[1].min(p[2])];
+        hi = [hi[0].max(p[0]), hi[1].max(p[2])];
+    }
+    if positions.is_empty() { [0.5, 0.5] } else { [(hi[0] - lo[0]) * 0.5, (hi[1] - lo[1]) * 0.5] }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -180,7 +192,7 @@ impl UnitMeshCache {
             .types
             .iter()
             .map(|(id, utype)| {
-                let target_span = (utype.size[0].max(utype.size[2]) as f32 / SCALE as f32).max(1.6);
+                let target_span = crate::render_prep::footprint_mesh_span(utype);
                 (id.clone(), utype.role, target_span, catalog.art_id(id).to_ascii_lowercase())
             })
             .collect();
@@ -194,7 +206,7 @@ impl UnitMeshCache {
                 let norm_key = |n: &str| n.replace('\\', "/").trim_start_matches('/').to_ascii_lowercase();
                 let mut wanted = std::collections::HashSet::with_capacity(entries.len() * 4);
                 for (_, _, _, l) in &entries {
-                    for suf in ["_lod0.scm", "_lod1.scm", "_albedo.dds", "_specteam.dds"] {
+                    for suf in ["_lod0.scm", "_lod1.scm", "_albedo.dds", "_specteam.dds", "_unit.bp"] {
                         wanted.insert(format!("units/{l}/{l}{suf}"));
                     }
                 }
@@ -224,11 +236,23 @@ impl UnitMeshCache {
                 // Phase 94: low-end mode decodes unit textures from a smaller mip level.
                 let tex_max = crate::low_end::RenderProfile::current().max_mesh_texture();
                 crate::jobs::par_map_ordered(&entries, threads, |_, (id, role, target_span, l)| {
+                    // Phase 159: FA's mesh scale (`Display.UniformScale`), as in `LivingBattlefield`.
+                    let bp_scale = files
+                        .get(&format!("units/{l}/{l}_unit.bp"))
+                        .and_then(|b| crate::blueprint::parse_blueprint(&String::from_utf8_lossy(b)).ok())
+                        .and_then(|bp| scene::bp_uniform_scale(&bp));
                     let mut loaded = None;
                     for suf in ["_lod0.scm", "_lod1.scm"] {
                         if let Some(bytes) = files.get(&format!("units/{l}/{l}{suf}"))
                             && let Ok(scm) = ScmMesh::parse(bytes)
-                            && let Some(mut norm) = normalize_scm(&scm, *target_span)
+                            && let Some(span) = scm.bounds.map(|b| {
+                                let raw = crate::render_prep::raw_mesh_span(b.min, b.max);
+                                match catalog.types.get(id) {
+                                    Some(t) => crate::render_prep::unit_mesh_span(t, raw, bp_scale),
+                                    None => *target_span,
+                                }
+                            })
+                            && let Some(mut norm) = normalize_scm(&scm, span)
                         {
                             let spec = files
                                 .get(&format!("units/{l}/{l}_specteam.dds"))
@@ -366,7 +390,15 @@ fn normalize_scm(scm: &ScmMesh, target_span: f32) -> Option<NormalizedMesh> {
         uvs.push(v.uv0);
     }
     let indices = scm.indices.iter().map(|&i| u32::from(i)).collect();
-    Some(NormalizedMesh { positions, normals, uvs, indices, albedo: None, spec_glow: None })
+    Some(NormalizedMesh {
+        half_ext: half_extent(&positions),
+        positions,
+        normals,
+        uvs,
+        indices,
+        albedo: None,
+        spec_glow: None,
+    })
 }
 
 fn procedural_role_mesh(role: Role, span: f32) -> NormalizedMesh {
@@ -585,7 +617,15 @@ fn procedural_role_mesh(role: Role, span: f32) -> NormalizedMesh {
             );
         }
     }
-    NormalizedMesh { positions, normals, uvs, indices, albedo: None, spec_glow: None }
+    NormalizedMesh {
+        half_ext: half_extent(&positions),
+        positions,
+        normals,
+        uvs,
+        indices,
+        albedo: None,
+        spec_glow: None,
+    }
 }
 
 fn append_local_box(
@@ -1561,6 +1601,7 @@ pub(crate) fn wreck_placement(
     catalog: &Catalog,
     w: &crate::skirmish::Wreck,
     wt: &crate::render_prep::WreckTransform,
+    mesh_half: Option<[f32; 2]>,
     zoom_boost: f32,
 ) -> ([f32; 3], [f32; 3], [f32; 3], [f32; 3], f32) {
     let scale = SCALE as f32;
@@ -1569,7 +1610,10 @@ pub(crate) fn wreck_placement(
     let yaw =
         wt.yaw.unwrap_or_else(|| ((w.id.wrapping_mul(2654435761) & 1023) as f32 / 1024.0) * std::f32::consts::TAU);
     let render_scale = zoom_boost * 1.10;
-    let half = catalog.get(&w.type_id).map_or(0.8, |t| (t.size[0].max(t.size[2]) as f32 / scale).max(1.6) * 0.5)
+    // Phase 159: tilt and settle on the drawn mesh (FA scale), not the old footprint fit.
+    let half = mesh_half
+        .map(|h| h[0].max(h[1]))
+        .unwrap_or_else(|| catalog.get(&w.type_id).map_or(0.8, |t| crate::render_prep::footprint_mesh_span(t) * 0.5))
         * render_scale;
     let (tp, tr) = crate::render_prep::ground_tilt(scmap, [wx, wz], yaw, [half, half]);
     let (l, up, fw) = crate::render_prep::ypr_basis(yaw, wt.pitch + tp, wt.roll + tr);
@@ -1723,7 +1767,8 @@ pub(crate) fn build_skirmish_render_frame_ex(
             } else {
                 let use_tex = if tex_lookup.mesh_for(&w.type_id, Role::Mobile).albedo.is_some() { 1.0 } else { 0.0 };
                 // Phase 141: meshes keep their true size when zoomed out (no zoom boost).
-                let (pos, l, up, fw, render_scale) = wreck_placement(scmap, world.catalog(), w, &wt, 1.0);
+                let half = tex_lookup.mesh_for(&w.type_id, Role::Mobile).half_ext;
+                let (pos, l, up, fw, render_scale) = wreck_placement(scmap, world.catalog(), w, &wt, Some(half), 1.0);
                 let mut intern = |k: &str| match out.keys.iter().position(|x| x == k) {
                     Some(b) => b as u32,
                     None => {
