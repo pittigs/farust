@@ -7484,6 +7484,38 @@ Not internet images: scale and look must come from the owner's own FA captures.
     auto-return at 20 % or less, half speed when empty. Not clearly wrong; how it feels in
     play is the owner's call.
 
+### Phase 162 — Adjacency links as FA cables (render only; done 2026-12-08, look awaiting owner)
+
+Owner report after Phase 159: the links still did not look like FA in play. Causes found:
+(1) at play zoom (camera 90–220 m) the 0.036 m floor is 0.2–0.4 px, so the wires aliased away;
+(2) the overlay pass is opaque and lit (`BlendState::REPLACE`, vertex alpha = specular), so the
+"glow" quads were solid and alpha whitened them to pastel; (3) farust drew one straight line,
+FA draws a routed polyline with node pegs. Now (`src/adjacency_view.rs`, no sim change):
+
+- *Route = FA's node layout* (`EffectUtilities.lua` `CreateAdjacencyBeams`, midpoint setup):
+  UEF a trace with a 2 × 0.1225 m square step at the middle; Cybran (and content factions)
+  hubs shifted 0.2–0.35 × the node distance with nodes 0.35 m … 0.48 × length in, a skewed
+  crossing; Aeon 3 nodes / Seraphim 1 (under 2.5 m) or 3 bowed 0.27 / 0.39 / 0.27 × 0.35 ×
+  length, drawn as a smooth curve through FA's nodes. FA's per-link random rolls come from a
+  hash of the hub positions (stable per frame and run). `link_route`, `cable_stations`.
+- *Cable:* 0.16 m above ground at its posts, each span sagging 0.03 m per m (max 0.05 m),
+  sampled every ≤ 0.25 m to follow the ground. Glow in the additive VFX pass
+  (`LinkDraw` → `LivingBattlefield::set_link_fx`, procedural glow mode — a bright-centre,
+  soft-edge profile like FA's beam textures; Aeon's texture is alpha-only and would draw black
+  through the textured additive mode) in FA's normalised `StartColor` hue, kept low so the
+  hue does not burn to white; a thin dark opaque sheath under it for contrast on bright ground.
+- *Nodes:* a solid peg at every bend (radius from the install's node mesh bounds: UEF 0.044,
+  Cybran 0.087, Aeon 0.042, Seraphim 0.102 m) and a terminal at each hub, the receiver's
+  1.35× larger; each with a glow point.
+- *Width:* FA's beam `Thickness` / 2 (cap 0.06 m), floored at 1.3 px at the camera target
+  (`LinkView::px_m`, 1080 px reference) instead of a fixed 0.018 m. The always-on links fade
+  out with the meshes at strategic zoom; the placement-ghost links stay.
+- Tests: `links_are_fine_wires` (now pixel-aware), `link_routes_follow_fa_node_layouts`,
+  `cable_sags_between_posts_and_passes_through_nodes`, `drawn_link_geometry`,
+  `fa_node_sizes_from_install`. `farust adjacency snapshot` gained `--distance M`; before /
+  after images (HEAD binary vs. this phase, same scenes) in `docs/phase162/`. Not done: FA's
+  scrolling beam texture (`VShift`) and the Seraphim node particle emitters.
+
 ### Order of all remaining work (as of 2026-12-03)
 
 | Step | Phases | Why here |
