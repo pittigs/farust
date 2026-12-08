@@ -4772,6 +4772,14 @@ impl LivingBattlefield {
                 let rgb = crate::play::army_rgb(world, u.army);
                 let height = self.asset(&job.unit_type).map(|a| a.height).unwrap_or(2.0);
                 let tex = if has_texture(&job.unit_type) { 1.0 } else { 0.0 };
+                // Faction of the build-up look (viewer.rs): encoded as `-1 - family` in `extra.z`,
+                // which the vet-glow rim (`extra.z > 0`) ignores; 0 UEF, 1 Cybran, 2 Aeon, 3 Seraphim.
+                let fam_code = match crate::scene::shader_family(&job.unit_type) {
+                    crate::scene::ShaderFamily::Unit => 0.0,
+                    crate::scene::ShaderFamily::Insect => 1.0,
+                    crate::scene::ShaderFamily::Aeon => 2.0,
+                    crate::scene::ShaderFamily::Seraphim => 3.0,
+                };
                 batches.push_always(
                     &job.unit_type,
                     GpuUnitInstance::from_pos_yaw_scale(
@@ -4787,7 +4795,7 @@ impl LivingBattlefield {
                             crate::play::TEAM_MASK_STRENGTH,
                         ],
                     )
-                    .with_extra([0.0, height, 0.0, prog])
+                    .with_extra([0.0, height, -1.0 - fam_code, prog])
                     .icon_faded(),
                 );
             }

@@ -929,16 +929,45 @@ fn fs_main(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0)
         lit = lit + vec3<f32>(1.0, 0.84, 0.28) * (rim * in.extra.z * 0.75);
     }
     if (in.extra.w > 0.01 && in.extra.w < 0.99) {
-        // Construction build-up: geometry above `progress * height` (template units) is cut away,
-        // a bright scan seam rides the cut and the built part keeps a cyan nano-lattice tint.
+        // Construction build-up: geometry above `progress * height` (template units) is cut away.
+        // Each faction builds its own way (`extra.z` = -1 - family, set by render_prep):
+        //   UEF (0)      cyan scan seam over a crisp cut and a fine nano-lattice,
+        //   Cybran (1)   hot red seam, the cut edge jitters and the built part reads as scanlines,
+        //   Aeon (2)     amber liquid: a dithered, dissolving edge with a gold glow ahead of it,
+        //   Seraphim (3) white-gold radiance with a slow pulse climbing the hull.
         let h = max(in.extra.y, 0.25);
-        let cut = in.extra.w * h;
+        let p = in.extra.w;
+        let fam = select(0.0, -in.extra.z - 1.0, in.extra.z < -0.5);
+        let wn = fract(sin(dot(in.world_pos.xz, vec2<f32>(12.9898, 78.233))) * 43758.5453);
+        var cut = p * h;
+        if (fam > 0.5 && fam < 1.5) {
+            cut = cut + (wn - 0.5) * 0.10 * h;
+        }
+        if (fam > 1.5 && fam < 2.5) {
+            cut = cut + (wn - 0.5) * 0.16 * h;
+        }
         if (in.local_y > cut) {
             discard;
         }
-        let seam = 1.0 - smoothstep(0.0, 0.06 * h, cut - in.local_y);
-        let lattice = 0.5 + 0.5 * sin(in.local_y * 40.0 / h);
-        lit = mix(lit, vec3<f32>(0.25, 0.85, 1.0), 0.30 + 0.10 * lattice) + vec3<f32>(0.55, 0.95, 1.0) * seam * 1.4;
+        let edge = cut - in.local_y;
+        if (fam > 1.5 && fam < 2.5) {
+            let glow = (1.0 - smoothstep(0.0, 0.22 * h, edge)) * step(0.0, edge);
+            let body = smoothstep(0.0, 0.05 * h, edge);
+            lit = mix(lit, vec3<f32>(0.80, 0.55, 0.14), 0.35 * body) + vec3<f32>(1.0, 0.80, 0.35) * glow * 1.5;
+        } else if (fam > 0.5 && fam < 1.5) {
+            let seam = 1.0 - smoothstep(0.0, 0.04 * h, edge);
+            let lines = step(0.5, fract(in.local_y * 22.0 / h));
+            lit = mix(lit, vec3<f32>(0.85, 0.12, 0.06), 0.25 + 0.20 * lines) + vec3<f32>(1.0, 0.45, 0.15) * seam * 1.7;
+        } else if (fam > 2.5) {
+            let seam = 1.0 - smoothstep(0.0, 0.05 * h, edge);
+            let pulse = 0.5 + 0.5 * sin(u.eye_pos.w * 3.0 - in.local_y * 9.0 / h);
+            let sheen = (0.12 + 0.10 * pulse) * (1.0 - smoothstep(0.0, 0.4 * h, edge));
+            lit = mix(lit, vec3<f32>(1.0, 0.96, 0.82), 0.22) + vec3<f32>(1.0, 0.95, 0.75) * (seam * 1.9 + sheen);
+        } else {
+            let seam = 1.0 - smoothstep(0.0, 0.06 * h, edge);
+            let lattice = 0.5 + 0.5 * sin(in.local_y * 40.0 / h);
+            lit = mix(lit, vec3<f32>(0.25, 0.85, 1.0), 0.30 + 0.10 * lattice) + vec3<f32>(0.55, 0.95, 1.0) * seam * 1.4;
+        }
     }
 
     let dist = length(u.eye_pos.xyz - in.world_pos);
@@ -7623,7 +7652,8 @@ mod tests {
         };
         let (t, i, d) = shadow_variant_sources(false);
         assert_eq!(fnv(&t), 0x891d_5b04_0099_d9d7, "terrain shader (shadows off) changed");
-        assert_eq!(fnv(&i), 0x03e6_f71d_03de_8a7f, "instanced shader (shadows off) changed");
+        // Phase 159 re-pinned the instanced shader: per-faction construction build-up.
+        assert_eq!(fnv(&i), 0xd932_e5eb_33e8_7773, "instanced shader (shadows off) changed");
         assert_eq!(fnv(&d), 0xfdb4_4c49_6823_6615, "decal shader (shadows off) changed");
         let (t_on, i_on, d_on) = shadow_variant_sources(true);
         for src in [&t_on, &i_on, &d_on] {

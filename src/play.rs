@@ -2131,6 +2131,7 @@ pub(crate) fn build_skirmish_render_frame_ex(
     //    or flush neighbour ring slots when hovering a compatible mex/fabricator/pgen)
     drop(_pfi);
     let _ov = crate::profiler::scope("render.ui_overlays");
+    append_build_grid_for_session(session, scmap, &mut verts, &mut indices, zoom_boost);
     append_build_placement_ghost(session, scmap, &mut verts, &mut indices, zoom_boost);
 
     // 6. Box selection rectangle
@@ -2367,6 +2368,62 @@ pub(crate) fn append_beam(
 /// Phase 60: the build placement ghost under the cursor (`hover_world`): a grid-snapped
 /// per-cell green/red box, or the flush neighbour ring slots when hovering a compatible
 /// anchor (mex, fabricator, pgen). Rebuilt every frame from the live cursor.
+/// Phase 160: while a structure is being placed, a 1 m build grid around the cursor and the
+/// footprint of every structure of the player's army nearby, so new placements line up on whole
+/// metres with the base that is already there. Render only; the grid is drawn from the same
+/// cell rule the placement uses (`SCALE` sim units per metre).
+pub(crate) fn append_build_grid(
+    verts: &mut Vec<GpuVertex>,
+    indices: &mut Vec<u32>,
+    scmap: &ScMap,
+    world: &crate::skirmish::Skirmish,
+    army: crate::skirmish::ArmyId,
+    hover: [f32; 3],
+    zoom_boost: f32,
+) {
+    const R: i64 = 14;
+    let scale = SCALE;
+    let cx = hover[0].round() as i64;
+    let cz = hover[2].round() as i64;
+    let w = (0.03 * zoom_boost.sqrt()).clamp(0.025, 0.09);
+    let col = [0.55, 0.85, 1.0, 0.20];
+    let pt = |x: f32, z: f32| [x, sample_terrain_y(scmap, x, z) + 0.10, z];
+    for i in -R..=R {
+        for k in -R..R {
+            // Vertical grid line at x = cx + i, one metre segment.
+            let (x, za, zb) = ((cx + i) as f32, (cz + k) as f32, (cz + k + 1) as f32);
+            append_beam(verts, indices, pt(x, za), pt(x, zb), w, col);
+            // Horizontal grid line at z = cz + i, one metre segment.
+            let (z, xa, xb) = ((cz + i) as f32, (cx + k) as f32, (cx + k + 1) as f32);
+            append_beam(verts, indices, pt(xa, z), pt(xb, z), w, col);
+        }
+    }
+
+    // Footprints of the army's structures inside the grid, so edges can be aligned to them.
+    let lo = ((cx - R) * scale, (cz - R) * scale);
+    let hi = ((cx + R) * scale, (cz + R) * scale);
+    for id in world.units_in_rect(army, lo, hi) {
+        let Some(u) = world.unit(id) else { continue };
+        if !u.alive || !u.role.is_structure() {
+            continue;
+        }
+        append_box_outline(verts, indices, scmap, u.footprint_box(), 0.05, 0.12, [0.35, 1.0, 0.62, 0.55]);
+    }
+}
+
+/// Phase 160: the build grid, drawn only while a structure is being placed with a cursor.
+pub(crate) fn append_build_grid_for_session(
+    session: &PlaySession,
+    scmap: &ScMap,
+    verts: &mut Vec<GpuVertex>,
+    indices: &mut Vec<u32>,
+    zoom_boost: f32,
+) {
+    if let (Some(_), Some(hover), None) = (&session.build_mode, session.hover_world, session.ui.build_drag) {
+        append_build_grid(verts, indices, scmap, &session.world, session.human_army, hover, zoom_boost);
+    }
+}
+
 pub(crate) fn append_build_placement_ghost(
     session: &PlaySession,
     scmap: &ScMap,
