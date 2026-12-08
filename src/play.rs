@@ -2154,7 +2154,10 @@ pub(crate) fn build_skirmish_render_frame_ex(
     }
 
     // 7. Phase 13 overlays: range rings, formation preview, area circle, drag-line ghosts
-    crate::controls::append_ui_overlays(session, scmap, &mut verts, &mut indices, zoom_boost);
+    // Phase 162: the adjacency cables' glow goes to the additive VFX pass.
+    let mut links = crate::adjacency_view::LinkDraw::of(camera);
+    crate::controls::append_ui_overlays(session, scmap, &mut verts, &mut indices, zoom_boost, &mut links);
+    meshes.living.set_link_fx(links.fx_verts, links.fx_indices);
 
     // 8. Phase 62 overlays: queued-order paths (sim + pending), persistent build ghosts, order markers
     crate::pending_orders::append_pending_overlays(session, scmap, &mut verts, &mut indices, zoom_boost);
@@ -6141,7 +6144,10 @@ mod tests {
 
         // 4. Range/vision/shield rings (`controls::append_ui_overlays`) center on mid_x.
         let (mut rv, mut ri) = (Vec::new(), Vec::new());
-        crate::controls::append_ui_overlays(&sess, &scmap, &mut rv, &mut ri, 1.0);
+        let view = crate::adjacency_view::LinkView { px_m: 0.1, fade: 1.0 };
+        let mut links =
+            crate::adjacency_view::LinkDraw::new(view, [0.0, 100.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]);
+        crate::controls::append_ui_overlays(&sess, &scmap, &mut rv, &mut ri, 1.0, &mut links);
         let range_xs: Vec<f32> =
             rv.iter().filter(|v| v.color[0] > 0.9 && v.color[1] < 0.4).map(|v| v.position[0]).collect();
         assert!(!range_xs.is_empty(), "weapon range ring must exist");

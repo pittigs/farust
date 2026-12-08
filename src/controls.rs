@@ -2276,6 +2276,7 @@ pub fn append_ui_overlays(
     verts: &mut Vec<GpuVertex>,
     indices: &mut Vec<u32>,
     zoom_boost: f32,
+    links: &mut crate::adjacency_view::LinkDraw,
 ) {
     let scale = SCALE as f32;
     // Phase 142b: FA-like range rings — thin (≈1.5 px at play zoom via the
@@ -2396,7 +2397,7 @@ pub fn append_ui_overlays(
         }
     }
 
-    append_adjacency_overlays(session, scmap, verts, indices, zoom_boost);
+    append_adjacency_overlays(session, scmap, verts, indices, zoom_boost, links);
 }
 
 /// Draws the adjacency overlays: Phase 145's always-on FA-style link between every giver and
@@ -2408,6 +2409,7 @@ fn append_adjacency_overlays(
     verts: &mut Vec<GpuVertex>,
     indices: &mut Vec<u32>,
     zoom_boost: f32,
+    links: &mut crate::adjacency_view::LinkDraw,
 ) {
     let scale = SCALE as f32;
     let world = &session.world;
@@ -2425,13 +2427,13 @@ fn append_adjacency_overlays(
     };
 
     // Phase 145: FA's always-on link effect between every giver and receiver.
-    crate::adjacency_view::append_link_effects(session, scmap, verts, indices, zoom_boost);
+    crate::adjacency_view::append_link_effects(session, scmap, verts, indices, links);
 
     if let (Some(btype), Some(hover), None) = (&session.build_mode, session.hover_world, session.ui.build_drag) {
         let hx = ((hover[0] * scale).round() as i64, (hover[2] * scale).round() as i64);
         let (per_site, _) = session.build_adjacency_preview(hx, btype);
         // Candidate sites are build-grid positions, not units: hubs on the candidate box edge.
-        crate::adjacency_view::append_candidate_links(session, scmap, verts, indices, zoom_boost, btype, &per_site);
+        crate::adjacency_view::append_candidate_links(session, scmap, verts, indices, links, btype, &per_site);
         for (_, links) in &per_site {
             for link in links {
                 if let Some(nb) = world.unit(link.neighbour_id) {

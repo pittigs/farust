@@ -23,12 +23,13 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use crate::play::{PlaySession, append_beam, sample_terrain_y};
+use crate::play::{PlaySession, sample_terrain_y};
 use crate::scene::GpuVertex;
 use crate::scmap::ScMap;
 use crate::sim::{SCALE, TICK_HZ};
 use crate::skirmish::adjacency::{AdjPair, AdjPairEffect, adjacency_pairs, exchanges_adjacency};
 use crate::skirmish::{AdjAffect, AdjLink, AdjState, ArmyId, RectBox, Role, Skirmish, Unit, UnitId, UnitType};
+use crate::vfx::VfxVertex;
 
 // ---------------------------------------------------------------------------
 // Flush snapping (input side)
@@ -199,6 +200,28 @@ impl LinkFaction {
         }
     }
 
+    /// Phase 162: FA node mesh of this faction (`CreateAdjacencyBeams` `nodeMesh`, the small
+    /// peg standing at every bend of the link); content factions borrow Cybran's.
+    pub const fn fa_node_mesh(self) -> &'static str {
+        match self {
+            Self::Uef => "effects/Entities/UEFAdjacencyNode/UEFAdjacencyNode_lod0.scm",
+            Self::Cybran | Self::Other => "effects/Entities/CybranAdjacencyNode/CybranAdjacencyNode_lod0.scm",
+            Self::Aeon => "effects/Entities/AeonAdjacencyNode/AeonAdjacencyNode_lod0.scm",
+            Self::Seraphim => "effects/Entities/SeraphimAdjacencyNode/SeraphimAdjacencyNode_lod0.scm",
+        }
+    }
+
+    /// Phase 162: horizontal half-size (m) of the FA node mesh — the stock `_lod0.scm` bounds
+    /// (UEF ±0.044, Cybran −0.087..0.077, Aeon ±0.042, Seraphim ±0.102).
+    pub const fn fallback_node_half(self) -> f32 {
+        match self {
+            Self::Uef => 0.044,
+            Self::Cybran | Self::Other => 0.087,
+            Self::Aeon => 0.042,
+            Self::Seraphim => 0.102,
+        }
+    }
+
     const fn index(self) -> usize {
         match self {
             Self::Uef => 0,
@@ -210,17 +233,31 @@ impl LinkFaction {
     }
 }
 
-/// Link hue and wire thickness per faction from the FA beam blueprint (`StartColor`,
-/// `Thickness`) in `effects.scd` under `game_dir`. The hue is normalised to full brightness (FA
-/// blends its beams additively over a texture at alpha 0.1–0.5; farust draws flat alpha-blended
-/// quads, so the brightness and alpha are ours). Without an install: [`LinkFaction`] fallbacks.
+/// Link hue, wire thickness and node size per faction from the install: the FA beam blueprint
+/// (`StartColor`, `Thickness`) and node mesh bounds in `effects.scd` under `game_dir`. The hue is
+/// normalised to full brightness (FA blends its beams additively over a texture at alpha
+/// 0.1–0.5; farust draws its own procedural glow, so the brightness and alpha are ours). Without
+/// an install: [`LinkFaction`] fallbacks.
 pub fn load_link_style(game_dir: &Path) -> [LinkStyle; 5] {
-    let mut t = LinkFaction::ALL.map(|f| LinkStyle { rgb: f.fallback_rgb(), thickness: f.fallback_thickness() });
+    let mut t = LinkFaction::ALL.map(|f| LinkStyle {
+        rgb: f.fallback_rgb(),
+        thickness: f.fallback_thickness(),
+        node_half: f.fallback_node_half(),
+    });
     let effects = crate::scd::gamedata_dir(game_dir).join("effects.scd");
     if !effects.is_file() {
         return t;
     }
     for f in LinkFaction::ALL {
+        if let Ok((_, bytes)) = crate::scd::read_scd_file_ci(&effects, f.fa_node_mesh())
+            && let Ok(mesh) = crate::scm::ScmMesh::parse(&bytes)
+            && let Some(b) = mesh.bounds
+        {
+            let h = [b.min[0], b.max[0], b.min[2], b.max[2]].iter().fold(0.0f32, |a, v| a.max(v.abs()));
+            if h.is_finite() && h > 0.0 {
+                t[f.index()].node_half = h;
+            }
+        }
         let Some(path) = f.fa_beam() else {
             continue;
         };
@@ -243,11 +280,13 @@ pub fn load_link_style(game_dir: &Path) -> [LinkStyle; 5] {
     t
 }
 
-/// Phase 159: one faction's link look: hue and FA beam thickness (world units, full width).
+/// One faction's link look: hue, FA beam thickness (world units, full width; Phase 159) and the
+/// FA node mesh's horizontal half-size (Phase 162).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LinkStyle {
     pub rgb: [f32; 3],
     pub thickness: f32,
+    pub node_half: f32,
 }
 
 fn link_style_table() -> &'static [LinkStyle; 5] {
@@ -255,15 +294,19 @@ fn link_style_table() -> &'static [LinkStyle; 5] {
     TABLE.get_or_init(|| load_link_style(&crate::scd::default_game_dir()))
 }
 
-/// Link colour of a pair (receiver's faction, as in FA) with alpha `a`.
-pub fn link_color(receiver: &UnitType, a: f32) -> [f32; 4] {
-    let c = link_style_table()[LinkFaction::of(receiver).index()].rgb;
-    [c[0], c[1], c[2], a]
+/// Phase 162: everything [`append_link`] needs to know about one pair's look — the receiver's
+/// faction (as in FA, it picks the route and node family), its style and the link's alpha.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LinkLook {
+    pub faction: LinkFaction,
+    pub style: LinkStyle,
+    pub alpha: f32,
 }
 
-/// FA wire thickness of a pair's link (receiver's faction).
-pub fn link_thickness(receiver: &UnitType) -> f32 {
-    link_style_table()[LinkFaction::of(receiver).index()].thickness
+/// Look of a pair's link (receiver's faction, as in FA) at alpha `alpha`.
+pub fn link_look(receiver: &UnitType, alpha: f32) -> LinkLook {
+    let faction = LinkFaction::of(receiver);
+    LinkLook { faction, style: link_style_table()[faction.index()], alpha }
 }
 
 /// FA's hub placement (`CreateAdjacencyBeams` L877–975, simplified): each hub sits on the
@@ -299,53 +342,450 @@ fn mesh_half(t: &UnitType) -> (i64, i64) {
     (t.size[0] / 2, t.size[2] / 2)
 }
 
-/// Phase 159: half-width (world units) of a link's core wire: FA's beam `thickness` (full
-/// width), never thinner than ~1.5 px at the current zoom so the wire does not alias away, and at
-/// most 0.06 m — FA draws these as fine wires, not bars. `emphasis` widens hovered / selected links.
-pub fn link_half_width(thickness: f32, zoom_boost: f32, emphasis: f32) -> f32 {
-    let floor = 0.018 * zoom_boost.max(1.0).sqrt();
-    (thickness * 0.5).max(floor).min(0.06) * emphasis
+/// Phase 162: the screen scale the links are drawn at, built once per frame from the camera.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LinkView {
+    /// World metres per screen pixel at the camera target, for a [`LinkView::REF_VIEWPORT_H`]
+    /// pixel-high viewport.
+    pub px_m: f32,
+    /// 1 while unit meshes are drawn, falling to 0 as they dither out into strategic icons —
+    /// FA's link beams and node meshes are effects at the buildings' scale and are not seen
+    /// at strategic zoom either.
+    pub fade: f32,
 }
 
-/// Draws one link the way FA's `CreateAdjacencyBeams` does: a fine wire between the two hubs just
-/// above the ground (FA: hub height + 0.05, in the gap between the meshes) with a faint glow
-/// around it, and a small node at each hub — the receiver's node larger, so the direction of the
-/// bonus still reads at a glance. `thickness` is the faction's FA beam thickness ([`link_thickness`]).
+impl LinkView {
+    /// Viewport height the pixel floor is sized for.
+    pub const REF_VIEWPORT_H: f32 = 1080.0;
+
+    pub fn of(camera: &crate::camera::OrbitCamera) -> Self {
+        let px_m = 2.0 * camera.distance * (camera.fov_y_radians * 0.5).tan() / Self::REF_VIEWPORT_H;
+        let (fade, _) = crate::mesh_lod::icon_fade(crate::mesh_lod::lod_distance(camera));
+        Self { px_m: px_m.max(1e-4), fade }
+    }
+}
+
+/// Phase 162: one frame's link drawing: the camera scale and the cables' additive glow, which
+/// goes to the VFX pass (`LivingBattlefield::set_link_fx`) — the overlay pass the solid parts
+/// use is opaque and lit, so a glow there turns into a pastel bar.
+#[derive(Debug, Clone)]
+pub struct LinkDraw {
+    pub view: LinkView,
+    /// Camera eye and view-space right / up (world), for camera-facing glow geometry.
+    pub eye: [f32; 3],
+    pub right: [f32; 3],
+    pub up: [f32; 3],
+    pub fx_verts: Vec<VfxVertex>,
+    pub fx_indices: Vec<u32>,
+}
+
+impl LinkDraw {
+    pub fn of(camera: &crate::camera::OrbitCamera) -> Self {
+        let v = camera.view_matrix();
+        Self::new(LinkView::of(camera), camera.eye_position(), [v[0][0], v[1][0], v[2][0]], [v[0][1], v[1][1], v[2][1]])
+    }
+
+    pub fn new(view: LinkView, eye: [f32; 3], right: [f32; 3], up: [f32; 3]) -> Self {
+        Self { view, eye, right, up, fx_verts: Vec::new(), fx_indices: Vec::new() }
+    }
+}
+
+/// Smallest core half-width on screen (pixels): the cable stays a ~2.6 px line at every zoom.
+pub const LINK_MIN_HALF_PX: f32 = 1.3;
+/// Largest core half-width taken from FA's beam thickness (m): fine wires, never bars.
+pub const LINK_MAX_HALF_M: f32 = 0.06;
+/// Additive glow half-width as a multiple of the core half-width: FA's beam textures fall off
+/// smoothly from a bright centre to nothing at their edges; this soft halo does the same.
+pub const LINK_HALO: f32 = 3.0;
+/// Height (m) of the cable above the ground at its hubs and nodes: FA hangs its beams
+/// 0.05 m above the surface between node pegs that stand ~0.045 m proud; farust lifts them a
+/// little higher so the coarse terrain mesh never swallows the sag.
+pub const LINK_POST_LIFT: f32 = 0.16;
+/// Sag (m) of a span per metre of span length, and the largest sag of any span.
+pub const LINK_SAG_PER_M: f32 = 0.03;
+pub const LINK_MAX_SAG: f32 = 0.05;
+/// FA's UEF jog: a 0.35 m direction × (0, 0.35, 0) → 0.1225 m to each side of the hub line.
+pub const UEF_JOG: f32 = 0.1225;
+
+/// Phase 162: half-width (m) of a link's core: FA's beam `thickness` (full width; capped at
+/// [`LINK_MAX_HALF_M`]) but never under [`LINK_MIN_HALF_PX`] screen pixels — at FA's default
+/// zoom a 0.015 m beam is a fifth of a pixel, and it is FA's additive texture glow that keeps it
+/// visible there. `emphasis` widens hovered / selected links.
+pub fn link_half_width(thickness: f32, view: LinkView, emphasis: f32) -> f32 {
+    (thickness * 0.5).min(LINK_MAX_HALF_M).max(LINK_MIN_HALF_PX * view.px_m) * emphasis
+}
+
+/// Stable per-link variation: FA rolls `util.GetRandom*` once per link; farust hashes the hub
+/// positions (to the millimetre) so a link keeps its shape frame to frame and across runs.
+pub fn link_seed(giver: (f32, f32), receiver: (f32, f32)) -> u64 {
+    let q = |v: f32| (v * 1000.0).round() as i64 as u64;
+    let mut h = 0x9E37_79B9_7F4A_7C15u64;
+    for v in [q(giver.0), q(giver.1), q(receiver.0), q(receiver.1)] {
+        h = splitmix(h ^ v);
+    }
+    h
+}
+
+fn splitmix(x: u64) -> u64 {
+    let mut z = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+/// Uniform `[0, 1)` draw number `k` of `seed`.
+fn seed_unit(seed: u64, k: u64) -> f32 {
+    (splitmix(seed ^ k.wrapping_mul(0xD6E8_FEB8_6659_FD93)) >> 40) as f32 / (1u64 << 24) as f32
+}
+
+/// Phase 162: FA's link route between two hubs (`CreateAdjacencyBeams`, "Setup our midpoint
+/// positions" for centre-aligned buildings — farust's hubs always face each other across the
+/// shared edge): the XZ points of the hub → node(s) → hub polyline, giver end first. `seed`
+/// ([`link_seed`]) stands in for FA's per-link random rolls.
+///
+/// - UEF: both hubs shifted [`UEF_JOG`] to one side, two nodes at the midpoint on either side —
+///   a straight trace with a square step across the middle.
+/// - Cybran (and content factions): hubs shifted 0.2–0.35 × the node distance sideways, nodes
+///   0.35 m .. 0.48 × length in from each hub on opposite sides — a trace with a skewed crossing.
+/// - Aeon (3 nodes) / Seraphim (1 node under 2.5 m, else 3): nodes at quarter points bowed
+///   sideways by 0.27 / 0.39 / 0.27 × 0.35 × length — an arc.
+pub fn link_route(faction: LinkFaction, giver: (f32, f32), receiver: (f32, f32), seed: u64) -> Vec<(f32, f32)> {
+    let (dx, dz) = (receiver.0 - giver.0, receiver.1 - giver.1);
+    let dist = (dx * dx + dz * dz).sqrt();
+    if dist < 0.05 {
+        return vec![giver, receiver];
+    }
+    let (ux, uz) = (dx / dist, dz / dist);
+    let side = if seed & 1 == 0 { 1.0 } else { -1.0 };
+    let (nx, nz) = (-uz * side, ux * side);
+    let at = |p: (f32, f32), along: f32, across: f32| (p.0 + ux * along + nx * across, p.1 + uz * along + nz * across);
+    match faction {
+        LinkFaction::Uef => {
+            // Short links keep the step inside the link (FA's fixed 0.245 m step would dwarf them).
+            let off = UEF_JOG.min(dist * 0.25);
+            let mid = (giver.0 + dx * 0.5, giver.1 + dz * 0.5);
+            vec![at(giver, 0.0, -off), at(mid, 0.0, -off), at(mid, 0.0, off), at(receiver, 0.0, off)]
+        }
+        LinkFaction::Cybran | LinkFaction::Other => {
+            let max_along = dist * 0.48;
+            let along = (0.35 + (max_along - 0.35).max(0.0) * seed_unit(seed, 1)).min(max_along);
+            let off = along * (0.2 + 0.15 * seed_unit(seed, 2));
+            vec![at(giver, 0.0, -off), at(giver, along, -off), at(receiver, -along, off), at(receiver, 0.0, off)]
+        }
+        LinkFaction::Aeon | LinkFaction::Seraphim => {
+            let n = if faction == LinkFaction::Seraphim && dist < 2.5 { 1 } else { 3 };
+            let seg = 1.0 / (n + 1) as f32;
+            let mut off_mul = 0.15f32;
+            let mut pts = vec![giver];
+            for i in 1..=n {
+                let t = i as f32 * seg;
+                off_mul += if t <= 0.5 { 0.12 } else { -0.12 };
+                pts.push(at(giver, dist * t, off_mul * 0.35 * dist));
+            }
+            pts.push(receiver);
+            pts
+        }
+    }
+}
+
+/// Phase 162: the cable's stations along `route`: `[x, sag, z]` with `sag` the drop (m) below
+/// [`LINK_POST_LIFT`]. Every span between two route points hangs in a parabola (deepest at
+/// mid-span, [`LINK_SAG_PER_M`] per metre, at most [`LINK_MAX_SAG`]) and is sampled every
+/// ~0.25 m so the cable follows the ground. `smooth` draws the spans as a Catmull-Rom curve
+/// through the route points (Aeon / Seraphim arcs) instead of straight traces.
+pub fn cable_stations(route: &[(f32, f32)], smooth: bool) -> Vec<[f32; 3]> {
+    let mut out = Vec::new();
+    let n = route.len();
+    if n < 2 {
+        return out;
+    }
+    let pt = |i: isize| route[i.clamp(0, n as isize - 1) as usize];
+    for i in 0..n - 1 {
+        let (a, b) = (route[i], route[i + 1]);
+        let len = ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt();
+        let sag = (LINK_SAG_PER_M * len).min(LINK_MAX_SAG);
+        let m = ((len / 0.25).ceil() as usize).clamp(1, 24);
+        let last = if i + 2 == n { m } else { m - 1 };
+        for k in 0..=last {
+            let t = k as f32 / m as f32;
+            let (x, z) = if smooth {
+                let (p0, p3) = (pt(i as isize - 1), pt(i as isize + 2));
+                let cr = |v0: f32, v1: f32, v2: f32, v3: f32| {
+                    0.5 * (2.0 * v1
+                        + (v2 - v0) * t
+                        + (2.0 * v0 - 5.0 * v1 + 4.0 * v2 - v3) * t * t
+                        + (3.0 * v1 - v0 - 3.0 * v2 + v3) * t * t * t)
+                };
+                (cr(p0.0, a.0, b.0, p3.0), cr(p0.1, a.1, b.1, p3.1))
+            } else {
+                (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t)
+            };
+            out.push([x, sag * 4.0 * t * (1.0 - t), z]);
+        }
+    }
+    out
+}
+
+/// Drops consecutive stations closer than 0.1 mm (zero-length steps break the ribbon sides).
+fn dedup_stations(pts: &[[f32; 3]]) -> Vec<[f32; 3]> {
+    let mut out: Vec<[f32; 3]> = Vec::with_capacity(pts.len());
+    for p in pts {
+        if out.last().is_none_or(|q| {
+            let d = [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
+            (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() > 1e-4
+        }) {
+            out.push(*p);
+        }
+    }
+    out
+}
+
+/// Unit direction of `a → b` (zero for a zero-length step).
+fn unit3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    if l < 1e-6 { [0.0; 3] } else { [d[0] / l, d[1] / l, d[2] / l] }
+}
+
+/// Mitred side vector at every station: `side(tangent)` gives the (unit) side for a tangent;
+/// the result is scaled by 1 / cos(half the bend) (at most 2×) so a strip keeps its width
+/// across each segment and meets itself cleanly at the bends.
+fn mitred_sides(pts: &[[f32; 3]], side: impl Fn([f32; 3], [f32; 3]) -> [f32; 3]) -> Vec<[f32; 3]> {
+    let n = pts.len();
+    (0..n)
+        .map(|i| {
+            let d_in = if i > 0 { unit3(pts[i - 1], pts[i]) } else { unit3(pts[0], pts[1]) };
+            let d_out = if i + 1 < n { unit3(pts[i], pts[i + 1]) } else { d_in };
+            let t = [d_in[0] + d_out[0], d_in[1] + d_out[1], d_in[2] + d_out[2]];
+            let tl = (t[0] * t[0] + t[1] * t[1] + t[2] * t[2]).sqrt();
+            let t = if tl < 1e-4 { d_out } else { [t[0] / tl, t[1] / tl, t[2] / tl] };
+            let s = side(t, pts[i]);
+            let so = side(d_out, pts[i]);
+            let cos = (s[0] * so[0] + s[1] * so[1] + s[2] * so[2]).max(0.5);
+            [s[0] / cos, s[1] / cos, s[2] / cos]
+        })
+        .collect()
+}
+
+/// The cable's solid sheath: a flat strip of half-width `half` along `pts` in the opaque
+/// overlay pass (dark, no specular), under the glow so the cable reads on bright ground too.
+fn append_sheath(verts: &mut Vec<GpuVertex>, indices: &mut Vec<u32>, pts: &[[f32; 3]], half: f32, color: [f32; 4]) {
+    let pts = dedup_stations(pts);
+    if pts.len() < 2 {
+        return;
+    }
+    let sides = mitred_sides(&pts, |t, _| {
+        let l = (t[0] * t[0] + t[2] * t[2]).sqrt().max(1e-6);
+        [-t[2] / l, 0.0, t[0] / l]
+    });
+    let n = [0.0, 1.0, 0.0];
+    let base = verts.len() as u32;
+    for (p, s) in pts.iter().zip(&sides) {
+        for k in [-half, half] {
+            verts.push(GpuVertex {
+                position: [p[0] + s[0] * k, p[1], p[2] + s[2] * k],
+                normal: n,
+                uv: [0.5, 0.5],
+                color,
+            });
+        }
+    }
+    for i in 0..pts.len() as u32 - 1 {
+        let (a, b) = (base + i * 2, base + i * 2 + 2);
+        indices.extend_from_slice(&[a, a + 1, b + 1, a, b + 1, b]);
+    }
+}
+
+/// The cable's additive glow: one camera-facing strip along `pts`, half-width `half`, drawn
+/// with the VFX pass's procedural glow (mode 0; `uv.y` = 0.5 makes its mask the cross-section
+/// falloff `(1 − |2u − 1|)^1.5` — bright centre, soft edges, like FA's beam textures).
+fn append_glow_strip(draw: &mut LinkDraw, pts: &[[f32; 3]], half: f32, color: [f32; 4]) {
+    let pts = dedup_stations(pts);
+    if pts.len() < 2 {
+        return;
+    }
+    let eye = draw.eye;
+    let sides = mitred_sides(&pts, |t, p| {
+        let v = [eye[0] - p[0], eye[1] - p[1], eye[2] - p[2]];
+        let s = [t[1] * v[2] - t[2] * v[1], t[2] * v[0] - t[0] * v[2], t[0] * v[1] - t[1] * v[0]];
+        let l = (s[0] * s[0] + s[1] * s[1] + s[2] * s[2]).sqrt();
+        if l < 1e-6 { [-t[2], 0.0, t[0]] } else { [s[0] / l, s[1] / l, s[2] / l] }
+    });
+    let base = draw.fx_verts.len() as u32;
+    for (p, s) in pts.iter().zip(&sides) {
+        for (k, u) in [(-half, 0.0), (half, 1.0)] {
+            draw.fx_verts.push(VfxVertex {
+                position: [p[0] + s[0] * k, p[1] + s[1] * k, p[2] + s[2] * k],
+                uv: [u, 0.5],
+                color,
+                mode: 0.0,
+                tex_layer: 0,
+            });
+        }
+    }
+    for i in 0..pts.len() as u32 - 1 {
+        let (a, b) = (base + i * 2, base + i * 2 + 2);
+        draw.fx_indices.extend_from_slice(&[a, a + 1, b + 1, a, b + 1, b]);
+    }
+}
+
+/// A camera-facing additive glow point (VFX mode 0, radial falloff) of radius `r` at `c`.
+fn append_glow_point(draw: &mut LinkDraw, c: [f32; 3], r: f32, color: [f32; 4]) {
+    let (rt, up) = (draw.right, draw.up);
+    let base = draw.fx_verts.len() as u32;
+    for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+        draw.fx_verts.push(VfxVertex {
+            position: std::array::from_fn(|i| c[i] + (rt[i] * sx + up[i] * sy) * r),
+            uv: [(sx + 1.0) * 0.5, (sy + 1.0) * 0.5],
+            color,
+            mode: 0.0,
+            tex_layer: 0,
+        });
+    }
+    draw.fx_indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+}
+
+/// A flat opaque disc at `c`: `centre` colour in the middle, then one ring per
+/// `(radius, colour)` (colours interpolate between rings) — FA's node pegs and the hub
+/// terminals seen from above.
+fn append_disc(
+    verts: &mut Vec<GpuVertex>,
+    indices: &mut Vec<u32>,
+    c: [f32; 3],
+    centre: [f32; 4],
+    rings: &[(f32, [f32; 4])],
+) {
+    const SEGS: u32 = 12;
+    let n = [0.0, 1.0, 0.0];
+    let base = verts.len() as u32;
+    verts.push(GpuVertex { position: c, normal: n, uv: [0.5, 0.5], color: centre });
+    for &(r, color) in rings {
+        for k in 0..SEGS {
+            let a = k as f32 / SEGS as f32 * std::f32::consts::TAU;
+            verts.push(GpuVertex {
+                position: [c[0] + r * a.cos(), c[1], c[2] + r * a.sin()],
+                normal: n,
+                uv: [0.5, 0.5],
+                color,
+            });
+        }
+    }
+    let ring = |r: u32, k: u32| base + 1 + r * SEGS + k % SEGS;
+    for k in 0..SEGS {
+        indices.extend_from_slice(&[base, ring(0, k + 1), ring(0, k)]);
+    }
+    for r in 0..rings.len().saturating_sub(1) as u32 {
+        for k in 0..SEGS {
+            let (a, b, c2, d) = (ring(r, k), ring(r, k + 1), ring(r + 1, k + 1), ring(r + 1, k));
+            indices.extend_from_slice(&[a, b, c2, a, c2, d]);
+        }
+    }
+}
+
+/// Phase 162: one link's geometry before it is drawn: the route, the cable stations in world
+/// space, and the widths at this zoom. Pure (terrain via `ground`), so tests can inspect it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LinkGeom {
+    /// FA route (XZ): giver hub, nodes, receiver hub.
+    pub route: Vec<(f32, f32)>,
+    /// Cable centre line (world), giver end first.
+    pub cable: Vec<[f32; 3]>,
+    /// Core half-width ([`link_half_width`]), glow half-width, node and terminal radii (m).
+    pub core: f32,
+    pub glow: f32,
+    pub node_r: f32,
+    pub giver_r: f32,
+    pub receiver_r: f32,
+}
+
+/// Lays out one link: `ground(x, z)` is the terrain height.
+pub fn link_geom(
+    giver_hub: (f32, f32),
+    receiver_hub: (f32, f32),
+    look: &LinkLook,
+    view: LinkView,
+    emphasis: f32,
+    ground: impl Fn(f32, f32) -> f32,
+) -> LinkGeom {
+    let core = link_half_width(look.style.thickness, view, emphasis);
+    let route = link_route(look.faction, giver_hub, receiver_hub, link_seed(giver_hub, receiver_hub));
+    let smooth = matches!(look.faction, LinkFaction::Aeon | LinkFaction::Seraphim);
+    let cable = cable_stations(&route, smooth)
+        .iter()
+        .map(|s| [s[0], ground(s[0], s[2]) + LINK_POST_LIFT - s[1], s[2]])
+        .collect();
+    let terminal = (look.style.node_half * 1.1).max(core * 2.2);
+    LinkGeom {
+        route,
+        cable,
+        core,
+        glow: core * LINK_HALO,
+        node_r: (look.style.node_half * 0.8).max(core * 1.7),
+        giver_r: terminal,
+        receiver_r: terminal * 1.35,
+    }
+}
+
+/// Phase 162: draws one link the way FA's `CreateAdjacencyBeams` lays it out — the faction's
+/// route ([`link_route`]) from the giver's hub to the receiver's, a node peg at every bend, the
+/// cable hanging slightly between them — as a clean faction-coloured glowing cable:
+///
+/// - opaque (overlay pass): a thin dark sheath along the cable, a solid peg at every node and a
+///   terminal at each hub — the receiver's larger, so the bonus direction still reads;
+/// - additive (`draw`, VFX pass): a soft glow strip in FA's beam hue with a whiter hot core
+///   along the cable, and a glow point on every node and terminal.
+///
+/// Widths come from FA's beam thickness with a screen-pixel floor ([`link_half_width`]).
 #[allow(clippy::too_many_arguments)] // mirrors the other overlay helpers' (verts, indices, scmap, ...) shape
 pub fn append_link(
     verts: &mut Vec<GpuVertex>,
     indices: &mut Vec<u32>,
+    draw: &mut LinkDraw,
     scmap: &ScMap,
     giver_hub: (f32, f32),
     receiver_hub: (f32, f32),
-    color: [f32; 4],
-    thickness: f32,
-    zoom_boost: f32,
+    look: LinkLook,
+    view: LinkView,
     emphasis: f32,
 ) {
-    let w = link_half_width(thickness, zoom_boost, emphasis);
-    let lift = 0.12;
-    let p = |x: f32, z: f32| [x, sample_terrain_y(scmap, x, z) + lift, z];
-    let (g, r) = (giver_hub, receiver_hub);
-    let (dx, dz) = (r.0 - g.0, r.1 - g.1);
-    let len = (dx * dx + dz * dz).sqrt();
-    // Subdivide per metre so the wire follows uneven ground.
-    let n = (len.ceil() as usize).clamp(1, 16);
-    let glow = [color[0], color[1], color[2], color[3] * 0.22];
-    let core = [color[0] * 0.6 + 0.4, color[1] * 0.6 + 0.4, color[2] * 0.6 + 0.4, color[3]];
-    for k in 0..n {
-        let (t0, t1) = (k as f32 / n as f32, (k + 1) as f32 / n as f32);
-        let a = p(g.0 + dx * t0, g.1 + dz * t0);
-        let b = p(g.0 + dx * t1, g.1 + dz * t1);
-        append_beam(verts, indices, a, b, w * 2.5, glow);
-        append_beam(verts, indices, [a[0], a[1] + 0.01, a[2]], [b[0], b[1] + 0.01, b[2]], w, core);
+    let a = look.alpha * view.fade.clamp(0.0, 1.0);
+    if a <= 0.01 {
+        return;
     }
-    // Nodes: small crossing bars at each hub (FA's node meshes); the receiver's 1.5× larger.
-    for (c, s) in [(g, 1.0f32), (r, 1.5f32)] {
-        let half = (w * 3.0).max(0.07) * s;
-        let y = sample_terrain_y(scmap, c.0, c.1) + lift + 0.02;
-        append_beam(verts, indices, [c.0 - half, y, c.1], [c.0 + half, y, c.1], half * 0.35, core);
-        append_beam(verts, indices, [c.0, y + 0.01, c.1 - half], [c.0, y + 0.01, c.1 + half], half * 0.35, core);
+    let ground = |x: f32, z: f32| sample_terrain_y(scmap, x, z);
+    let g = link_geom(giver_hub, receiver_hub, &look, view, emphasis, ground);
+    let rgb = look.style.rgb;
+    let tint = |k: f32, gain: f32, alpha: f32| {
+        let c = |v: f32| (v + (1.0 - v) * k) * gain;
+        [c(rgb[0]), c(rgb[1]), c(rgb[2]), alpha]
+    };
+    let node_y = |x: f32, z: f32| ground(x, z) + LINK_POST_LIFT;
+    // Opaque parts fade by vanishing (the overlay pass has no blending).
+    if view.fade >= 0.35 {
+        // Alpha 0 = no specular on the dark sheath; a little on the pegs.
+        append_sheath(verts, indices, &g.cable, g.core, tint(0.0, 0.16, 0.0));
+        let (face, rim) = (tint(0.2, 0.95, 0.25), tint(0.0, 0.22, 0.1));
+        for &(x, z) in &g.route[1..g.route.len() - 1] {
+            let c = [x, node_y(x, z) + 0.008, z];
+            append_disc(verts, indices, c, face, &[(g.node_r * 0.55, face), (g.node_r, rim)]);
+        }
+        let ends = [(g.route[0], g.giver_r), (g.route[g.route.len() - 1], g.receiver_r)];
+        for ((x, z), r) in ends {
+            let c = [x, node_y(x, z) + 0.012, z];
+            append_disc(verts, indices, c, face, &[(r * 0.45, face), (r * 0.7, rim), (r, rim)]);
+        }
+    }
+    // Additive glow, lifted a hair over the sheath.
+    let lifted: Vec<[f32; 3]> = g.cable.iter().map(|p| [p[0], p[1] + 0.02, p[2]]).collect();
+    // Additive light saturates: a hue at full strength clips its main channel and then climbs
+    // to white. Kept low, the sum stays FA's hue — a bright core over a soft halo.
+    append_glow_strip(draw, &lifted, g.glow, tint(0.0, 1.0, a * 0.55));
+    append_glow_strip(draw, &lifted, g.core * 1.2, tint(0.1, 1.0, a * 0.45));
+    for &(x, z) in &g.route[1..g.route.len() - 1] {
+        append_glow_point(draw, [x, node_y(x, z) + 0.03, z], g.node_r * 1.6, tint(0.15, 1.0, a * 0.35));
+    }
+    for ((x, z), r) in [(g.route[0], g.giver_r), (g.route[g.route.len() - 1], g.receiver_r)] {
+        append_glow_point(draw, [x, node_y(x, z) + 0.035, z], r * 1.4, tint(0.15, 1.0, a * 0.4));
     }
 }
 
@@ -383,7 +823,7 @@ pub fn append_link_effects(
     scmap: &ScMap,
     verts: &mut Vec<GpuVertex>,
     indices: &mut Vec<u32>,
-    zoom_boost: f32,
+    draw: &mut LinkDraw,
 ) {
     let world = &session.world;
     let see_all = session.spectate || session.is_replay();
@@ -409,18 +849,9 @@ pub fn append_link_effects(
         drawn.insert(key);
         let focus =
             [p.giver, p.receiver].iter().any(|id| session.ui.hover_unit == Some(*id) || session.selected.contains(id));
-        let (alpha, emphasis) = if focus { (0.95, 1.5) } else { (0.78, 1.0) };
-        append_link(
-            verts,
-            indices,
-            scmap,
-            milli_f(gh),
-            milli_f(rh),
-            link_color(rt, alpha),
-            link_thickness(rt),
-            zoom_boost,
-            emphasis,
-        );
+        let (alpha, emphasis) = if focus { (0.95, 1.5) } else { (0.8, 1.0) };
+        let view = draw.view;
+        append_link(verts, indices, draw, scmap, milli_f(gh), milli_f(rh), link_look(rt, alpha), view, emphasis);
     }
 }
 
@@ -431,7 +862,7 @@ pub fn append_candidate_links(
     scmap: &ScMap,
     verts: &mut Vec<GpuVertex>,
     indices: &mut Vec<u32>,
-    zoom_boost: f32,
+    draw: &mut LinkDraw,
     btype: &str,
     per_site: &[((i64, i64), Vec<AdjLink>)],
 ) {
@@ -446,17 +877,9 @@ pub fn append_candidate_links(
             };
             let receiver_t = if link.incoming { bt } else { world.catalog().get(&link.neighbour_type).unwrap_or(bt) };
             let (gh, rh) = if link.incoming { (oh, ch) } else { (ch, oh) };
-            append_link(
-                verts,
-                indices,
-                scmap,
-                milli_f(gh),
-                milli_f(rh),
-                link_color(receiver_t, 0.9),
-                link_thickness(receiver_t),
-                zoom_boost,
-                1.3,
-            );
+            // A placement hint: stays visible at strategic zoom, where the always-on links fade.
+            let hint = LinkView { fade: 1.0, ..draw.view };
+            append_link(verts, indices, draw, scmap, milli_f(gh), milli_f(rh), link_look(receiver_t, 0.9), hint, 1.3);
         }
     }
 }
@@ -1004,7 +1427,8 @@ fn game_dir_arg(args: &[String]) -> PathBuf {
 }
 
 /// `farust adjacency repro [GAME_DIR] [--map M] [--factions uef,cybran,..]` and
-/// `farust adjacency snapshot [GAME_DIR] [--out DIR] [--map M] [--size WxH]`.
+/// `farust adjacency snapshot [GAME_DIR] [--out DIR] [--map M] [--size WxH] [--distance M]`
+/// (`--distance`: camera distance of the pair scenes, e.g. 120 for a play-zoom view).
 pub fn cmd(args: &[String]) -> Result<(), String> {
     let sub = args.get(2).map(String::as_str).unwrap_or("");
     let game_dir = game_dir_arg(args);
@@ -1026,10 +1450,11 @@ pub fn cmd(args: &[String]) -> Result<(), String> {
             let size = flag(args, "--size")
                 .and_then(|s| s.split_once('x'))
                 .and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)));
-            snapshots(&game_dir, map_id, &out, size.unwrap_or((480, 300)))
+            let distance = flag(args, "--distance").and_then(|d| d.parse::<f32>().ok());
+            snapshots(&game_dir, map_id, &out, size.unwrap_or((480, 300)), distance)
         }
         _ => Err(
-            "usage: farust adjacency repro|snapshot [GAME_DIR] [--map M] [--factions F,..] [--out DIR] [--size WxH]"
+            "usage: farust adjacency repro|snapshot [GAME_DIR] [--map M] [--factions F,..] [--out DIR] [--size WxH] [--distance M]"
                 .into(),
         ),
     }
@@ -1084,7 +1509,7 @@ const SCENES: &[PairScene] = &[
     },
 ];
 
-fn snapshots(game_dir: &Path, map_id: &str, out: &Path, size: (u32, u32)) -> Result<(), String> {
+fn snapshots(game_dir: &Path, map_id: &str, out: &Path, size: (u32, u32), distance: Option<f32>) -> Result<(), String> {
     std::fs::create_dir_all(out).map_err(|e| format!("cannot create {}: {e}", out.display()))?;
     let cat = crate::skirmish::Catalog::load(game_dir)?;
     let map = crate::skirmish::MapContext::load(game_dir, map_id)?;
@@ -1133,8 +1558,9 @@ fn snapshots(game_dir: &Path, map_id: &str, out: &Path, size: (u32, u32)) -> Res
         let mid = if placed > 0 { ((rpos.0 + giver_sum.0 / n) / 2, (rpos.1 + giver_sum.1 / n) / 2) } else { rpos };
         let (cx, cz) = (mid.0 as f32 / SCALE as f32, mid.1 as f32 / SCALE as f32);
         cam.target = [cx, sample_terrain_y(&map.scmap, cx, cz), cz];
-        cam.distance = (8.0 + 0.9 * span).max(14.0);
-        cam.min_distance = cam.min_distance.min(10.0);
+        cam.distance = distance.unwrap_or((8.0 + 0.9 * span).max(14.0));
+        cam.min_distance = cam.min_distance.min(10.0).min(cam.distance);
+        cam.max_distance = cam.max_distance.max(cam.distance);
         let path = out.join(sc.file);
         crate::play::render_skirmish_snapshot(Some(game_dir), &s, &map, &meshes, size.0, size.1, &path, Some(cam))?;
         println!("{} ({gt} x{placed} -> {rt}): {}", path.display(), unit_view_lines(&s.world, rid).join(" | "));

@@ -1365,6 +1365,9 @@ struct LivingFrame {
     beams: Vec<BeamDraw>,
     /// Immediate FA `TrailEmitterBlueprint` projectile ribbons `(tail, head, trail, width_scale)`.
     trails: Vec<TrailDraw>,
+    /// Phase 162: this frame's adjacency cable glow (`adjacency_view::LinkDraw`), built with the
+    /// overlays and drawn additive after the other VFX.
+    link_fx: (Vec<crate::vfx::VfxVertex>, Vec<u32>),
 }
 
 /// An FA `TrailEmitterBlueprint` ribbon `(tail, head, trail, width_scale)` (trail shared).
@@ -3778,6 +3781,12 @@ impl LivingBattlefield {
     /// turns read-only sim state changes (shots, deaths, impacts, shield hits, construction,
     /// motion) into particles and per-unit render history.
     /// `alive` = `world.units()` collected once for the frame (ascending id).
+    /// Phase 162: hands this frame's adjacency cable glow to the VFX pass (call after
+    /// [`Self::begin_frame`], which clears it).
+    pub(crate) fn set_link_fx(&self, verts: Vec<crate::vfx::VfxVertex>, indices: Vec<u32>) {
+        self.frame.borrow_mut().link_fx = (verts, indices);
+    }
+
     pub fn begin_frame(
         &self,
         world: &crate::skirmish::Skirmish,
@@ -3826,6 +3835,8 @@ impl LivingBattlefield {
         f.streaks.clear();
         f.beams.clear();
         f.trails.clear();
+        f.link_fx.0.clear();
+        f.link_fx.1.clear();
         // Phase 94: the low-end budget governor thins requests and shrinks the class budgets.
         let fx_scale = crate::low_end::fx_scale();
         f.vfx.set_density(crate::vfx::effect_density() * fx_scale);
@@ -4949,8 +4960,11 @@ impl LivingBattlefield {
         }
         let outs: Vec<(Vec<crate::vfx::VfxVertex>, Vec<u32>)> =
             outs.into_iter().map(|m| m.into_inner().unwrap_or_else(|e| e.into_inner())).collect();
-        let segs: Vec<(&[crate::vfx::VfxVertex], &[u32])> =
-            outs.iter().map(|(v, i)| (v.as_slice(), i.as_slice())).collect();
+        let segs: Vec<(&[crate::vfx::VfxVertex], &[u32])> = outs
+            .iter()
+            .chain((!f.link_fx.0.is_empty()).then_some(&f.link_fx))
+            .map(|(v, i)| (v.as_slice(), i.as_slice()))
+            .collect();
         resources.set_vfx_segments(device, &segs, Some(self.render_pool()));
         resources.set_shield_instances(device, &f.shields);
 
