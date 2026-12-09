@@ -1,5 +1,15 @@
 //! Phase 20 front-end shell: Main Menu, Skirmish, Multiplayer (Host/Join/Lobby), Replays,
 //! and Options on a single `winit` event loop that hands over cleanly to `play::PlayApp`.
+//!
+//! Structure: `MenuState` holds every screen's state and is pure data + layout, so tests
+//! drive it headless (layout fits every resolution and UI scale, click paths, snapshots via
+//! `farust menu --screen NAME --snapshot OUT.png`). Screens are `ScreenId`s; the bigger ones
+//! live in `menu/` (campaign, challenges, first-run wizard, lobby II, mod browser, options,
+//! profile, analysis, faction select, patch notes, Steam, playtest) and draw with the shared
+//! widgets of [`crate::ui_kit`]. Starting a match builds the session (skirmish, campaign
+//! operation, challenge, replay, network lobby) and hands the window to [`crate::play`];
+//! leaving the match returns here. `menu/playthrough.rs` is the scripted player behind
+//! `farust playthrough`.
 
 mod analysis_screen;
 mod campaign_screens;

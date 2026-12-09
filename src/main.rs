@@ -1,3 +1,19 @@
+//! FARust: a Rust engine for *Supreme Commander: Forged Alliance* that runs on the player's
+//! own game data (GPL-3.0-or-later). One binary crate; this file is its entry point.
+//!
+//! - `mod` declarations for every module (the code map is `docs/ARCHITECTURE.md`).
+//! - `main()` installs the crash reporter ([`crash`]), strips the global flags
+//!   (`--mod DIR|NAME`, Steam's `+connect_lobby CODE`) and dispatches the first argument to
+//!   one `cmd_*` function per subcommand (`play`, `skirmish`, `sim-run`, `host`, `join`,
+//!   `menu`, `replay`, …); no subcommand (or only a game folder) opens the menu
+//!   ([`menu`]). `farust help` prints the full usage text kept in this file.
+//! - The small `cmd_*` functions that live here parse their flags with the shared helpers
+//!   (`flag_str`, `flag_usize`, `has_flag`, `parse_game_options`) and call into the modules;
+//!   bigger commands live next to their code (`perf_cmds`, `soak`, `ai_tune`, …).
+//!
+//! The game folder comes from an explicit `GAME_DIR` argument, else
+//! [`scd::default_game_dir`] (`FA_PATH`, the saved wizard folder, install discovery).
+
 mod achievements;
 mod adjacency_view;
 mod ai_build;
@@ -49,6 +65,7 @@ mod fuzz_sim;
 mod game_mode;
 mod gamepad;
 mod gltf;
+mod golden;
 mod gpu_ctx;
 mod gpu_cull;
 mod gpu_particles;
@@ -1596,7 +1613,7 @@ fn cmd_bench_multicore(args: &[String]) -> Result<(), String> {
     // 4. Single-threaded deterministic sim gate (must remain identical to Phase 4 golden hash)
     let (_, sim_report) = sim::run_selftest(10_000, sim::DEFAULT_SEED);
     let sim_hash_hex = format!("{:016x}", sim_report.hash);
-    let expected_golden: u64 = 0x35db8f2bd7a6faf2;
+    let expected_golden: u64 = golden::pinned("sim.selftest_10k");
     if sim_report.hash != expected_golden {
         return Err(format!("sim hash drifted: got {sim_hash_hex}, expected {expected_golden:016x}"));
     }
@@ -1643,7 +1660,7 @@ fn cmd_bench_multicore(args: &[String]) -> Result<(), String> {
         frame_nt.digest_fnv1a
     );
     println!(
-        "sim_10k_hash:   {sim_hash_hex} (matches Phase 4 golden 35db8f2bd7a6faf2, alive={}, shots={}, kills={})",
+        "sim_10k_hash:   {sim_hash_hex} (matches Phase 4 golden {expected_golden:016x}, alive={}, shots={}, kills={})",
         sim_report.units_alive, sim_report.shots_fired, sim_report.kills
     );
     Ok(())
