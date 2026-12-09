@@ -66,15 +66,15 @@ when dead commander 0 do lose 0
 #[test]
 fn builtin_challenges_parse_with_distinct_ids_categories_and_factions() {
     let all = builtin();
-    assert_eq!(all.len(), 15);
+    assert_eq!(all.len(), 18);
     let ids: std::collections::BTreeSet<&str> = all.iter().map(|c| c.id()).collect();
-    assert_eq!(ids.len(), 15, "ids are unique");
+    assert_eq!(ids.len(), 18, "ids are unique");
     let cats: std::collections::BTreeSet<&str> = all.iter().map(|c| c.category()).collect();
-    for c in ["defence", "eco", "build", "micro", "air", "reclaim", "naval", "experimental"] {
+    for c in ["defence", "eco", "build", "micro", "air", "reclaim", "naval", "experimental", "tutorial"] {
         assert!(cats.contains(c), "category {c} covered");
     }
     let factions: std::collections::BTreeSet<&str> = all.iter().map(|c| c.faction()).collect();
-    assert_eq!(factions.len(), 4, "all four FA factions: {factions:?}");
+    assert_eq!(factions.len(), 7, "all four FA + three original factions: {factions:?}");
     for c in &all {
         assert!(!c.summary().is_empty() && !c.title().is_empty(), "{}", c.id());
         assert!(crate::challenge_solutions::solver(c.id()).is_some(), "{} has a solution", c.id());
@@ -505,4 +505,45 @@ fn phase104_exit_every_solution_reaches_gold() {
     assert_eq!(live, re);
     let p = ach::progress(&defs, &live.facts());
     assert!(p.iter().find(|x| x.id == "challenge_gold_all").unwrap().unlocked());
+}
+
+/// Phase 128 exit: each of the three original factions has its own playable tutorial challenge
+/// that completes headless to Gold under its scripted solver, verifies identically from replay
+/// on 1 and 4 threads, and fails when idle.
+#[test]
+fn phase128_faction_tutorial_challenges_complete_and_verify() {
+    let game_dir = crate::scd::default_game_dir();
+    if !crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file() {
+        eprintln!("skipping phase128_faction_tutorial_challenges_complete_and_verify: no FA install");
+        return;
+    }
+    for (id, faction) in
+        [("bloom_roots", "bloom"), ("rustborn_salvage", "rustborn"), ("lattice_network", "lattice")]
+    {
+        let ch = find(id).unwrap_or_else(|| panic!("missing tutorial challenge '{id}'"));
+        assert_eq!(ch.category(), "tutorial");
+        assert_eq!(ch.faction(), faction);
+        assert!(ch.needs_content_pack());
+        let (catalog, map) = load_data(&ch, &game_dir).unwrap();
+        let r = run(&ch, catalog.clone(), &map, &Player::Solution, 1, MAX_CHALLENGE_TICKS, &mut |_| {}).unwrap();
+        assert!(r.won, "{id}: scripted solver did not win (tick {})", r.world.tick());
+        assert_eq!(
+            r.medal,
+            Some(MedalTier::Gold),
+            "{id}: expected Gold, got {:?} with score {}",
+            r.medal,
+            format_score(ch.metric(), r.score)
+        );
+        let rep = Replay::from_bytes(&r.replay.to_bytes()).unwrap();
+        let (_, won, s, m) = verify_replay(&rep, catalog.clone(), &map).unwrap();
+        assert_eq!((won, s, m), (true, r.score, Some(MedalTier::Gold)), "{id}: replay verification");
+        let r4 = run(&ch, catalog.clone(), &map, &Player::Solution, 4, MAX_CHALLENGE_TICKS, &mut |_| {}).unwrap();
+        assert_eq!(
+            (r4.world.tick(), r4.world.state_hash()),
+            (r.world.tick(), r.world.state_hash()),
+            "{id}: 4-thread determinism"
+        );
+        let idle = run(&ch, catalog, &map, &Player::Idle, 1, 600, &mut |_| {}).unwrap();
+        assert!(!idle.won && idle.medal.is_none(), "{id}: idle player must not win");
+    }
 }

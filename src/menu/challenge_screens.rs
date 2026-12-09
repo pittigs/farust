@@ -56,10 +56,18 @@ fn tr(key: &str, fallback: &str) -> String {
     crate::loc::tr(key, fallback)
 }
 
-/// Display name of an FA faction key.
+/// Display name of an FA or original content faction key.
 fn faction_name(key: &str) -> String {
     let e = crate::faction::cached_lobby_entries();
-    e.iter().find(|(k, _)| k == key).map(|(_, n)| n.clone()).unwrap_or_else(|| key.to_uppercase())
+    if let Some((_, n)) = e.iter().find(|(k, _)| k == key) {
+        return n.clone();
+    }
+    match key.trim().to_ascii_lowercase().as_str() {
+        "bloom" => "Verdant Bloom".to_string(),
+        "rustborn" => "Rustborn".to_string(),
+        "lattice" => "The Lattice".to_string(),
+        _ => key.to_uppercase(),
+    }
 }
 
 fn tier_name(t: MedalTier) -> String {

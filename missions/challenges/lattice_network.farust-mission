@@ -1,0 +1,17 @@
+# Phase 128 tutorial challenge: The Lattice. Run headless: farust challenge solve lattice_network
+mission "Active Grid"
+map SCMP_013
+victory sandbox
+challenge lattice_network tutorial
+briefing "The Lattice powers its factories and drones through overlapping control fields projected by The Kernel, Node Pylons, and mobile Walker Nodes."
+briefing "Build 3 Node Pylons, 4 Cores, and a Land Matrix inside your field, then deploy 1 Walker Node and 6 Prism Drones."
+score time
+medal bronze 7:00
+medal silver 5:00
+medal gold 3:45
+army 0 faction lattice human at ARMY_2
+army 1 faction uef ai none at ARMY_1
+objective grid primary "Build 3 Node Pylons, 4 Cores, 1 Land Matrix, 1 Walker Node, and 6 Prism Drones"
+when count 0 LATTICE_NODE_PYLON >= 3 and count 0 LATTICE_CORE >= 4 and count 0 LATTICE_LAND_MATRIX >= 1 and count 0 LATTICE_WALKER_NODE >= 1 and count 0 LATTICE_PRISM_DRONE >= 6 do objective grid complete; win 0
+when dead commander 0 do objective grid fail; lose 0
+when at 12:00 do objective grid fail; lose 0

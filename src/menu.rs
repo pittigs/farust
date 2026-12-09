@@ -4690,12 +4690,21 @@ fn build_skirmish_from_menu(
     Ok((session, map, meshes))
 }
 
+fn mission_needs_content_pack(m: &crate::mission::Mission) -> bool {
+    m.armies.iter().any(|a| !matches!(a.faction.as_str(), "uef" | "aeon" | "cybran" | "seraphim"))
+}
+
 fn build_mission_from_source(
     game_dir: &Path,
     source: &str,
 ) -> Result<(PlaySession, MapContext, UnitMeshCache), String> {
     let m = crate::mission::Mission::parse(source)?;
-    let mut catalog = Catalog::load(game_dir)?;
+    let mut catalog = if mission_needs_content_pack(&m) {
+        let mods = crate::faction::mods_with_content(None);
+        Catalog::load_with_mods(game_dir, &mods)?
+    } else {
+        Catalog::load(game_dir)?
+    };
     m.ensure_catalog_types(&mut catalog, game_dir)?;
     let map = MapContext::load(game_dir, &m.map)?;
     let meshes = UnitMeshCache::load(Some(game_dir), &catalog);
@@ -4735,7 +4744,19 @@ fn build_replay_from_menu(
     bookmarks: Vec<Bookmark>,
     jump_bm: Option<usize>,
 ) -> Result<(PlaySession, MapContext, UnitMeshCache), String> {
-    let mut catalog = Catalog::load(game_dir)?;
+    let needs_content = !rep.header.mods.is_empty()
+        || rep
+            .header
+            .mission
+            .as_deref()
+            .and_then(|s| crate::mission::Mission::parse(s).ok())
+            .is_some_and(|m| mission_needs_content_pack(&m));
+    let mut catalog = if needs_content {
+        let mods = crate::faction::mods_with_content(None);
+        Catalog::load_with_mods(game_dir, &mods)?
+    } else {
+        Catalog::load(game_dir)?
+    };
     if let Some(src) = &rep.header.mission {
         crate::mission::ensure_mission_types_src(src, &mut catalog, game_dir)?;
     }
@@ -5885,11 +5906,11 @@ mod tests {
         assert_eq!(main[k + 1].1, Action::Go(ScreenId::Multiplayer));
         assert!(main.iter().all(|(r, _)| r.bottom() <= 720.0));
         st.navigate(ScreenId::Challenges);
-        assert_eq!(st.challenges.list.len(), 15);
+        assert_eq!(st.challenges.list.len(), 18);
         let ws = st.challenge_widgets(1280.0, 720.0);
         assert_eq!(
             ws.iter().filter(|(_, a)| matches!(a, Action::ChallengeSelect(_))).count(),
-            15,
+            18,
             "every row fits 720"
         );
         let row = ws.iter().find(|(_, a)| *a == Action::ChallengeSelect(6)).unwrap().0;
@@ -6049,6 +6070,14 @@ mod tests {
         // Selecting Verdant Bloom for Skirmish assigns it to the human lobby slot and opens Skirmish.
         let bloom_idx = st.factions.factions.iter().position(|f| f.key == "bloom").unwrap();
         st.faction_click(Action::FactionSelect(bloom_idx));
+        // Clicking PLAY TUTORIAL launches that faction's Phase 104 tutorial challenge directly.
+        let ws = st.faction_widgets(1280.0, 720.0);
+        let tut = ws.iter().find(|(_, a)| *a == Action::FactionPlayTutorial).unwrap().0;
+        let ev = st.click(1280.0, 720.0, tut.center().0, tut.center().1);
+        assert!(
+            matches!(ev, MenuEvent::StartChallenge(ref src) if src.contains("challenge bloom_roots tutorial")),
+            "PLAY TUTORIAL should launch bloom_roots challenge"
+        );
         let ws = st.faction_widgets(1280.0, 720.0);
         let choose = ws.iter().find(|(_, a)| *a == Action::FactionChooseForSkirmish).unwrap().0;
         st.click(1280.0, 720.0, choose.center().0, choose.center().1);

@@ -252,9 +252,10 @@ impl ReplayRecorder {
         self.header.perspective = perspective;
     }
 
-    /// Phase 103: a recorder for `world` at tick 0 — its armies, options, mission and mode.
+    /// Phase 103: a recorder for `world` at tick 0 — its armies, mods, options, mission and mode.
     pub fn for_world(map_id: &str, world: &Skirmish) -> Self {
         let mut rec = Self::new(map_id, world.seed(), crate::savegame::setups_of(world));
+        rec.header.mods = world.catalog().mods.clone();
         rec.set_options(world.options());
         rec.set_mission(world.mission_source());
         rec.set_mode(world.mode_source());

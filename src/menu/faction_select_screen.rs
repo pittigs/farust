@@ -343,7 +343,7 @@ impl MenuState {
                         let mods = crate::faction::mods_with_content(None);
                         if !mods.is_empty() {
                             crate::mods::set_active_mods(mods);
-                            crate::faction::refresh_lobby_entries();
+                            let _ = crate::faction::active_lobby_entries();
                         }
                     }
                 }
