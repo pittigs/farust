@@ -137,6 +137,7 @@ impl Broadcaster {
     }
 
     /// The shared upload counters.
+    #[cfg(test)]
     pub fn stats(&self) -> Arc<BroadcastStats> {
         self.stats.clone()
     }
@@ -296,8 +297,14 @@ impl<T: TurnTransport> Broadcasting<T> {
         &self.inner
     }
 
+    #[cfg(test)]
     pub fn inner_mut(&mut self) -> &mut T {
         &mut self.inner
+    }
+
+    /// The wrapped transport (the broadcaster is dropped: it drains and ends on its own).
+    pub fn into_inner(self) -> T {
+        self.inner
     }
 
     /// The wrapped transport and the broadcaster.

@@ -2038,7 +2038,7 @@ fn build_hud_geometry_impl(
 
     let _hs = crate::profiler::scope("hud.observer");
     // 6a. Phase 38 observer/caster panel: per-army economy, army size/value and APM.
-    if session.spectate && !session.menu.is_open() {
+    if session.spectate && session.caster.panel && !session.menu.is_open() {
         let mut cache = session.hud_cache.borrow_mut();
         let rows = cache.observer_rows(&session.world);
         if let Some(ref fonts) = ttf_fonts {

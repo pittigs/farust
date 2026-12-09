@@ -15,6 +15,7 @@ mod playtest_screen;
 mod playthrough;
 mod profile_screen;
 mod steam_screen;
+mod watch_live_screen;
 
 pub use playthrough::cmd_playthrough;
 
@@ -189,6 +190,8 @@ pub enum ScreenId {
     Factions,
     /// Phase 106: friends, presence, party and game invites (rendezvous social session).
     Friends,
+    /// Phase 107: live broadcasts on the rendezvous (MULTIPLAYER -> WATCH LIVE).
+    WatchLive,
 }
 
 impl FromStr for ScreenId {
@@ -224,12 +227,16 @@ impl FromStr for ScreenId {
             "playtest" | "reports" => Ok(ScreenId::Playtest),
             "factions" | "faction" | "faction-select" => Ok(ScreenId::Factions),
             "friends" | "party" => Ok(ScreenId::Friends),
+            "watch-live" | "watch" | "live" | "broadcasts" => Ok(ScreenId::WatchLive),
             other => Err(format!(
-                "unknown menu screen '{other}' (main, skirmish, factions, multiplayer, mp-lobby, replays, mods, options, keys, campaign, briefing, debrief, profile, lobbies, mod-browser, first-run, first-run-browse, first-run-hardware, first-run-language, first-run-start, patch-notes, steam, challenges, challenge-result, achievements, analysis, playtest, friends)"
+                "unknown menu screen '{other}' (main, skirmish, factions, multiplayer, mp-lobby, replays, mods, options, keys, campaign, briefing, debrief, profile, lobbies, mod-browser, first-run, first-run-browse, first-run-hardware, first-run-language, first-run-start, patch-notes, steam, challenges, challenge-result, achievements, analysis, playtest, friends, watch-live)"
             )),
         }
     }
 }
+
+/// Phase 107: minimum broadcast delays a hub host can pick (seconds; 0 = server default).
+const BROADCAST_MIN_DELAYS: [u64; 6] = [0, 30, 60, 120, 300, 600];
 
 #[derive(Debug, Clone, Default)]
 pub struct MenuOptions {
@@ -363,6 +370,8 @@ pub(crate) enum FocusField {
     ModSearch,
     /// Phase 106: name typed into ADD FRIEND.
     FriendName,
+    /// Phase 107: broadcast code typed on WATCH LIVE.
+    WatchCode,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -506,6 +515,11 @@ enum Action {
     KeysScroll(i32),
     /// Phase 106: FRIENDS page clicks.
     Friends(friends_screen::FriendAct),
+    /// Phase 107: WATCH LIVE page clicks.
+    Watch(watch_live_screen::WatchAct),
+    /// Phase 107: hub host panel: broadcast the hosted match / its minimum broadcast delay.
+    ToggleMpBroadcast,
+    CycleMpBroadcastMinDelay,
     // Phase 84 profile page
     ProfileRefresh,
     ProfileMode,
@@ -584,6 +598,12 @@ struct MenuState {
     profile: profile_screen::ProfilePage,
     /// Phase 106: friends / party session (stays signed in across screens).
     friends: friends_screen::FriendsPage,
+    /// Phase 107: WATCH LIVE list and the feed being opened.
+    watch: watch_live_screen::WatchLivePage,
+    /// Phase 107: hosting from the hub broadcasts the match (listed, handoff on migration).
+    mp_broadcast: bool,
+    /// Phase 107: index into [`BROADCAST_MIN_DELAYS`] (the hosted match's minimum delay).
+    mp_broadcast_min: usize,
     /// Phase 85: lobby password typed on the hub / browser.
     mp_password: String,
     /// Phase 85: client-side chat mute list (persisted).
@@ -686,6 +706,9 @@ impl MenuState {
             campaign_view: None,
             profile: profile_screen::ProfilePage::new(&settings.player_name),
             friends: friends_screen::FriendsPage::new(),
+            watch: watch_live_screen::WatchLivePage::new(),
+            mp_broadcast: false,
+            mp_broadcast_min: 2,
             mp_password: String::new(),
             mutes: if cfg!(test) {
                 crate::lobby_ii::MuteList::in_memory()
@@ -769,6 +792,18 @@ impl MenuState {
                 st.navigate(ScreenId::Options);
                 if let Some(t) = opts.options_tab {
                     st.options.tab = t;
+                }
+            }
+            ScreenId::WatchLive => {
+                st.navigate(ScreenId::WatchLive);
+                // A snapshot has no event loop: wait for the list (bounded by its timeouts).
+                let t0 = Instant::now();
+                while st.snapshot_mode && st.watch.busy() && t0.elapsed() < Duration::from_secs(15) {
+                    st.poll_watch();
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                if st.snapshot_mode && !st.watch.rows.is_empty() {
+                    st.watch_click(watch_live_screen::WatchAct::Row(0));
                 }
             }
             ScreenId::ModBrowser => {
@@ -1280,6 +1315,7 @@ impl MenuState {
                 );
             }
             ScreenId::Friends => self.friends_entered(),
+            ScreenId::WatchLive => self.watch_entered(),
             ScreenId::Profile => {
                 if self.profile.name.trim().is_empty() {
                     self.profile.name = self.settings.player_name.clone();
@@ -1418,6 +1454,7 @@ impl MenuState {
             ScreenId::Debrief => self.draw_debrief(c),
             ScreenId::Profile => self.draw_profile(c),
             ScreenId::Friends => self.draw_friends(c),
+            ScreenId::WatchLive => self.draw_watch(c),
             ScreenId::LobbyBrowser => self.draw_browser(c),
             ScreenId::ModBrowser => self.draw_mod_browser(c),
             ScreenId::FirstRun(_) => self.draw_first_run(c),
@@ -1447,6 +1484,7 @@ impl MenuState {
             ScreenId::Debrief => self.debrief_widgets(w, h),
             ScreenId::Profile => self.profile_widgets(w, h),
             ScreenId::Friends => self.friends_widgets(w, h),
+            ScreenId::WatchLive => self.watch_widgets(w, h),
             ScreenId::LobbyBrowser => self.browser_widgets(w, h),
             ScreenId::ModBrowser => self.mod_browser_widgets(w, h),
             ScreenId::FirstRun(_) => self.first_run_widgets(w, h),
@@ -1769,6 +1807,9 @@ impl MenuState {
             (Rect::new(left_x + 24.0, top + 56.0, col_w - 48.0, 32.0), Action::Focus(FocusField::MpHostAddr)),
             (Rect::new(left_x + 204.0, top + 98.0, (col_w - 228.0).max(96.0), 26.0), Action::ToggleMpUseCode),
             (Rect::new(left_x + 24.0, top + 154.0, col_w - 48.0, 32.0), Action::Focus(FocusField::MpRendezvous)),
+            // Phase 107: broadcast the hosted match; its minimum broadcast delay (anti-ghosting).
+            (Rect::new(left_x + 150.0, top + 204.0, 80.0, 26.0), Action::ToggleMpBroadcast),
+            (Rect::new(left_x + 236.0, top + 204.0, col_w - 260.0, 26.0), Action::CycleMpBroadcastMinDelay),
             (Rect::new(left_x + 24.0, py + ph - 58.0, col_w - 48.0, 40.0), Action::HostLobby),
             (Rect::new(right_x + 24.0, top + 56.0, col_w - 48.0, 34.0), Action::Focus(FocusField::MpJoinAddr)),
             // Phase 85: lobby password (host sets / join presents) and the lobby browser.
@@ -1778,6 +1819,8 @@ impl MenuState {
             (f.footer_button(0, false, 160.0), Action::BackToMain),
             // Phase 106: friends, party and code-less game invites.
             (f.footer_button(0, true, 220.0), Action::Go(ScreenId::Friends)),
+            // Phase 107: live broadcasts.
+            (f.footer_button(1, true, 220.0), Action::Go(ScreenId::WatchLive)),
         ]
         .into_iter()
         // Phase 86: STEAM only in steam builds with Steam running.
@@ -1807,6 +1850,7 @@ impl MenuState {
         c.text(lin.x + 12.0, lin.y + 34.0, bold(13.0), "BIND ADDRESS (IP:PORT)", theme::DIM);
         c.text(lin.x + 12.0, lin.y + 102.0, bold(13.0), "INVITE CODE RELAY", theme::DIM);
         c.text(lin.x + 12.0, lin.y + 132.0, bold(13.0), "RENDEZVOUS SERVER (HOST:PORT)", theme::DIM);
+        c.text(lin.x + 12.0, lin.y + 208.0, bold(13.0), &crate::loc::tr("ui.mp.broadcast", "BROADCAST"), theme::DIM);
 
         let right_r = Rect::new(right_x, py, col_w, ph);
         let rin = c.titled_panel(right_r, "JOIN GAME");
@@ -1847,6 +1891,16 @@ impl MenuState {
                     c.text_field(r, &self.mp_host_addr, self.focus == FocusField::MpHostAddr, "0.0.0.0:15000", st);
                 }
                 Action::ToggleMpUseCode => c.checkbox(r, self.mp_use_code, st),
+                Action::ToggleMpBroadcast => c.checkbox(r, self.mp_broadcast, st),
+                Action::CycleMpBroadcastMinDelay => {
+                    let secs = BROADCAST_MIN_DELAYS[self.mp_broadcast_min];
+                    let label = if secs == 0 {
+                        crate::loc::tr("ui.mp.min_delay_off", "MIN DELAY: SERVER DEFAULT")
+                    } else {
+                        crate::loc::tr("ui.mp.min_delay", "MIN DELAY: {secs} S").replace("{secs}", &secs.to_string())
+                    };
+                    c.button(r, &label, st)
+                }
                 Action::Focus(FocusField::MpRendezvous) => {
                     c.text_field(
                         r,
@@ -1883,6 +1937,7 @@ impl MenuState {
                     c.button(r, &label, st)
                 }
                 Action::BackToMain => c.button(r, "BACK", st),
+                Action::Go(ScreenId::WatchLive) => c.button(r, &crate::loc::tr("ui.mp.watch_live", "WATCH LIVE"), st),
                 _ => {}
             }
         }
@@ -2905,6 +2960,11 @@ impl MenuState {
         match act {
             Action::Go(s) => self.navigate(s),
             Action::Friends(a) => self.friends_click(a),
+            Action::Watch(a) => self.watch_click(a),
+            Action::ToggleMpBroadcast => self.mp_broadcast = !self.mp_broadcast,
+            Action::CycleMpBroadcastMinDelay => {
+                self.mp_broadcast_min = (self.mp_broadcast_min + 1) % BROADCAST_MIN_DELAYS.len();
+            }
             Action::ProfileRefresh | Action::ProfileMode | Action::ProfileOpt | Action::ProfileExport => {
                 self.profile_click(act)
             }
@@ -3737,6 +3797,7 @@ impl MenuState {
             FocusField::BrowserMap => Some(&mut self.browser.filter.map),
             FocusField::ModSearch => Some(&mut self.mod_browser.query.text),
             FocusField::FriendName => Some(&mut self.friends.add_name),
+            FocusField::WatchCode => Some(&mut self.watch.code),
             FocusField::None => None,
         }
     }
@@ -4145,7 +4206,13 @@ impl ShellApp {
                 },
                 None => None,
             };
-            match start_net_host_match(&self.state.game_dir, launch, coop.as_ref(), &self.state.settings) {
+            let secs = BROADCAST_MIN_DELAYS[self.state.mp_broadcast_min];
+            let bcast = HostBroadcast {
+                rendezvous: settings::effective_rendezvous(Some(&self.state.settings)),
+                broadcast: self.state.mp_broadcast,
+                min_delay: (secs > 0).then(|| std::time::Duration::from_secs(secs)),
+            };
+            match start_net_host_match(&self.state.game_dir, launch, coop.as_ref(), &self.state.settings, bcast) {
                 Ok((sess, map, meshes)) => {
                     self.enter_match(event_loop, sess, map, meshes);
                     if let Some(l) = coop {
@@ -4216,6 +4283,18 @@ impl ApplicationHandler for ShellApp {
         let steam_dirty = self.state.poll_steam(matches!(self.active, ActiveMode::Match(_)));
         let profile_dirty = self.state.poll_profile();
         let friends_dirty = self.state.poll_friends(self.state.menu_presence());
+        // Phase 107: WATCH LIVE list / feed; a connected feed opens the match window.
+        let watch_dirty = self.state.poll_watch();
+        if let Some((obs, hs, preset)) = self.state.watch.take_ready() {
+            match watch_live_screen::start_watch_match(&self.state.game_dir, obs, hs, &preset, &self.state.settings) {
+                Ok((sess, map, meshes)) => {
+                    self.enter_match(event_loop, sess, map, meshes);
+                    self.match_presence = crate::rendezvous::Presence::Watching;
+                    return;
+                }
+                Err(e) => self.state.set_status(format!("Watch error: {e}"), true),
+            }
+        }
         let browser_dirty = self.state.poll_browser();
         let mod_browser_dirty = self.state.poll_mod_browser();
         let (first_run_dirty, ev) = self.state.poll_first_run();
@@ -4233,6 +4312,7 @@ impl ApplicationHandler for ShellApp {
                 || steam_dirty
                 || profile_dirty
                 || friends_dirty
+                || watch_dirty
                 || browser_dirty
                 || mod_browser_dirty
                 || first_run_dirty
@@ -4403,6 +4483,9 @@ impl ApplicationHandler for ShellApp {
                             } else if self.state.focus == FocusField::FriendName {
                                 self.state.focus = FocusField::None;
                                 self.state.friends_click(friends_screen::FriendAct::Add);
+                            } else if self.state.focus == FocusField::WatchCode {
+                                self.state.focus = FocusField::None;
+                                self.state.watch_click(watch_live_screen::WatchAct::WatchCode);
                             } else if self.state.focus == FocusField::BrowserMap {
                                 self.state.focus = FocusField::None;
                                 self.state.browser_click(Action::BrowserRefresh);
@@ -4465,7 +4548,7 @@ impl ApplicationHandler for ShellApp {
                                     self.state.navigate(ScreenId::Multiplayer);
                                 }
                                 ScreenId::Keys => self.state.navigate(ScreenId::Options),
-                                ScreenId::LobbyBrowser | ScreenId::Friends => {
+                                ScreenId::LobbyBrowser | ScreenId::Friends | ScreenId::WatchLive => {
                                     self.state.navigate(ScreenId::Multiplayer)
                                 }
                                 ScreenId::ModBrowser => self.state.navigate(ScreenId::Mods),
@@ -4910,12 +4993,22 @@ fn build_replay_from_menu(
     Ok((session, map, meshes))
 }
 
+/// Phase 107: what the hub's host panel asked for: broadcast the match, minimum delay.
+struct HostBroadcast {
+    rendezvous: String,
+    broadcast: bool,
+    min_delay: Option<std::time::Duration>,
+}
+
 fn start_net_host_match(
     game_dir: &Path,
-    launch: crate::net_lobby::NetHostLaunch,
+    mut launch: crate::net_lobby::NetHostLaunch,
     coop: Option<&crate::campaign::Launch>,
     settings: &Settings,
+    bcast: HostBroadcast,
 ) -> Result<(PlaySession, MapContext, UnitMeshCache), String> {
+    // Phase 107: the minimum delay is registered before the handshake leaves the host.
+    launch.broadcast_policy = bcast.min_delay.map(|d| (bcast.rendezvous.clone(), d));
     // Phase 85: the lobby's voted mods are the match's mods (the catalog loads the active set).
     let voted: Vec<crate::mods::ModIdentity> = launch.mods.iter().map(crate::mods::Mod::identity).collect();
     if voted != crate::mods::active_identities() {
@@ -4938,7 +5031,21 @@ fn start_net_host_match(
     let world = world_from_handshake(catalog, &map, &hs)?;
     let mut session = PlaySession::new(world, 0, false, 1);
     session.muted = settings.master_volume == 0;
-    NetHandle::start(&session.world, &hs, Box::new(host))?.attach(&mut session);
+    let transport: Box<dyn crate::net::TurnTransport> = if bcast.broadcast {
+        match crate::net::Broadcaster::start(&bcast.rendezvous, &hs, crate::net::DEFAULT_BROADCAST_DELAY) {
+            Ok(up) => {
+                session.status_banner = format!("Broadcasting: code {} ({} s delay)", up.code(), up.delay().as_secs());
+                Box::new(crate::net::Broadcasting::new(host, up))
+            }
+            Err(e) => {
+                session.status_banner = format!("Broadcast failed: {e}");
+                Box::new(host)
+            }
+        }
+    } else {
+        Box::new(host)
+    };
+    NetHandle::start(&session.world, &hs, transport)?.attach(&mut session);
     Ok((session, map, meshes))
 }
 
@@ -4957,7 +5064,12 @@ fn start_net_client_match(
     let mut session = PlaySession::new(world, hs.assigned_army, false, 1);
     session.muted = settings.master_volume == 0;
     // Phase 65: survive the loss of the host (lowest remaining player takes over).
-    let client = crate::net::MigratingClient::new(client, &hs, crate::net::MigrationConfig::default());
+    // Phase 107: as the new host, continue the lost host's broadcast.
+    let cfg = crate::net::MigrationConfig {
+        broadcast_handoff: Some(settings::effective_rendezvous(Some(settings))),
+        ..crate::net::MigrationConfig::default()
+    };
+    let client = crate::net::MigratingClient::new(client, &hs, cfg);
     NetHandle::start(&session.world, &hs, Box::new(client))?.attach(&mut session);
     Ok((session, map, meshes))
 }
@@ -5089,6 +5201,7 @@ mod tests {
             ScreenId::Analysis,
             ScreenId::Factions,
             ScreenId::Friends,
+            ScreenId::WatchLive,
         ] {
             st.screen = screen;
             let mut c = Canvas::new(1280.0, 800.0, &st.fonts, &st.images, Some((200.0, 200.0)));
@@ -5592,6 +5705,7 @@ mod tests {
             ScreenId::Analysis,
             ScreenId::Factions,
             ScreenId::Friends,
+            ScreenId::WatchLive,
             ScreenId::FirstRun(FirstRunStep::Install),
             ScreenId::FirstRun(FirstRunStep::Browse),
             ScreenId::FirstRun(FirstRunStep::Hardware),

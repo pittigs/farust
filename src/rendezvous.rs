@@ -77,10 +77,11 @@ const MSG_BCAST_INFO: u8 = 28;
 mod broadcast;
 #[cfg(test)]
 pub(crate) use broadcast::dead_broadcast_server;
+#[cfg(test)]
+pub use broadcast::match_fingerprint;
 pub use broadcast::{
-    BCAST_VERSION, BroadcastConfig, BroadcastFeed, BroadcastListing, BroadcastOpenOpts, BroadcastState,
-    BroadcastUplink, FeedItem, HANDOFF_BUSY, HANDOFF_NONE, HANDOFF_WINDOW, MAX_HANDOFF_TAIL, bundle_hash,
-    list_broadcasts, match_fingerprint, set_broadcast_policy,
+    BroadcastConfig, BroadcastFeed, BroadcastListing, BroadcastOpenOpts, BroadcastState, BroadcastUplink, FeedItem,
+    HANDOFF_NONE, HANDOFF_WINDOW, MAX_HANDOFF_TAIL, bundle_hash, list_broadcasts, set_broadcast_policy,
 };
 
 /// Phase 83 ranked matchmaking queue and ratings (child module: same framing and messages).

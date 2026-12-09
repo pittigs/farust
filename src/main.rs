@@ -372,16 +372,17 @@ fn print_usage() {
         "  farust clip link <REPLAY> --from T --to T [--camera SPEC] [--fps N] [--title TEXT] [--vault DIR] [--upload [--rendezvous HOST:PORT]] | clip list [--vault DIR] [--replay FILE|CODE]"
     );
     eprintln!(
-        "  farust host [<ADDR:PORT>] [MAP] [GAME_DIR] [--code] [--rendezvous ADDR] [--udp] [--netem SPEC] [--players N] [--armies 1,2] [--factions uef,cybran] [--seed S] [--mode M] [--victory V] [--unit-cap N] [--share S] [--observers K] [--rejoin-grace SECS] [--broadcast [--broadcast-delay SECS]] [--play] [--mute] [--size WxH] [--headless-ticks N]"
+        "  farust host [<ADDR:PORT>] [MAP] [GAME_DIR] [--code] [--rendezvous ADDR] [--udp] [--netem SPEC] [--players N] [--armies 1,2] [--factions uef,cybran] [--seed S] [--mode M] [--victory V] [--unit-cap N] [--share S] [--observers K] [--rejoin-grace SECS] [--broadcast [--broadcast-delay SECS] [--broadcast-unlisted]] [--broadcast-min-delay SECS] [--play] [--mute] [--size WxH] [--headless-ticks N]"
     );
     eprintln!(
-        "  farust join <ADDR:PORT | CODE> [GAME_DIR] [--code CODE] [--rendezvous ADDR] [--udp] [--netem SPEC] [--relay] [--rejoin ARMY|observer] [--no-migrate] [--migrate-port P] [--play] [--mute] [--size WxH] [--headless-ticks N]"
+        "  farust join <ADDR:PORT | CODE> [GAME_DIR] [--code CODE] [--rendezvous ADDR] [--udp] [--netem SPEC] [--relay] [--rejoin ARMY|observer] [--no-migrate] [--migrate-port P] [--broadcast [--broadcast-delay SECS] [--broadcast-unlisted]] [--no-broadcast-handoff] [--play] [--mute] [--size WxH] [--headless-ticks N]"
     );
     eprintln!(
-        "  farust watch <BROADCAST_CODE> [GAME_DIR] [--rendezvous ADDR] [--play] [--mute] [--size WxH] [--headless-ticks N]"
+        "  farust watch <BROADCAST_CODE> [GAME_DIR] [--rendezvous ADDR] [--play] [--caster-preset NAME] [--mute] [--size WxH] [--headless-ticks N]"
     );
+    eprintln!("  farust broadcasts [--rendezvous ADDR]   (Phase 107: live broadcasts listed on the rendezvous)");
     eprintln!(
-        "  farust rendezvous [BIND_ADDR] [--replay-dir DIR] [--max-replay-mb N] [--max-storage-mb N] [--ratings-dir DIR] [--match-ticks N] [--maps-1v1 A,B] [--maps-2v2 A,B] [--mods-dir DIR] [--max-mods-mb N]"
+        "  farust rendezvous [BIND_ADDR] [--replay-dir DIR] [--max-replay-mb N] [--max-storage-mb N] [--ratings-dir DIR] [--match-ticks N] [--maps-1v1 A,B] [--maps-2v2 A,B] [--mods-dir DIR] [--max-mods-mb N] [--min-broadcast-delay SECS] [--handoff-window SECS]"
     );
     eprintln!(
         "  farust mod publish DIR [--name NAME] | search [TEXT] [--sort name|newest|downloads] [--page N] | info UID | install UID[@REQ] [--enable] [--mods-dir DIR]   [--rendezvous ADDR]"
@@ -683,6 +684,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "host" => cmd_host(args),
         "join" => cmd_join(args, connect_lobby),
         "watch" => cmd_watch(args),
+        "broadcasts" => cmd_broadcasts(args),
         "queue" => ranked::cmd_queue(args),
         "ratings" => ranked::cmd_ratings(args),
         "profile" => profiles::cmd_profile(args),
@@ -2717,6 +2719,15 @@ fn cmd_rendezvous(args: &[String]) -> Result<(), String> {
     let ratings_dir = mm.ratings_dir.clone();
     let mods_dir = mods_cfg.dir.clone();
     let srv = rendezvous::RendezvousServer::bind_full(bind_addr, cfg, mm, mods_cfg)?;
+    // Phase 107: server-wide minimum broadcast delay and handoff window.
+    let mut bcfg = rendezvous::BroadcastConfig::default();
+    if let Some(d) = secs_flag(args, "--min-broadcast-delay")? {
+        bcfg.min_delay = d;
+    }
+    if let Some(d) = secs_flag(args, "--handoff-window")? {
+        bcfg.handoff_window = d;
+    }
+    srv.set_broadcast_config(bcfg);
     println!(
         "FARust rendezvous (UDP hole-punch + TCP relay + replay sharing + ranked queue + mod index) listening on {} (TCP+UDP) | replays={} | ratings={} | mods={}",
         srv.local_addr(),
@@ -2752,6 +2763,7 @@ fn cmd_host(args: &[String]) -> Result<(), String> {
                 | "--observers"
                 | "--rejoin-grace"
                 | "--broadcast-delay"
+                | "--broadcast-min-delay"
                 | "--armies"
                 | "--factions"
                 | "--size"
@@ -2958,6 +2970,9 @@ fn host_handshake(
         hs.seed,
         players - 1
     );
+    // Phase 107: the lobby's minimum broadcast delay binds every broadcast of this match on
+    // the rendezvous; registered before any player receives the handshake.
+    register_broadcast_policy(args, &rv_addr, &hs)?;
     let (mut host, bound) = if use_code && use_udp {
         let (h, b, _code) =
             net::LockstepHost::bind_players_udp_with_code(addr, &rv_addr, &hs, netem, |army, peer, via| {
@@ -3029,22 +3044,40 @@ fn host_handshake(
     res
 }
 
-/// Phase 73: `--broadcast [--broadcast-delay SECS]` opens a delayed relay-observer stream
-/// of the match on the rendezvous (default delay 120 s).
-fn start_broadcast(args: &[String], rv_addr: &str, hs: &net::Handshake) -> Result<Option<net::Broadcaster>, String> {
-    if !has_flag(args, "--broadcast") {
-        return Ok(None);
-    }
-    let delay = flag_str(args, "--broadcast-delay")
+fn secs_flag(args: &[String], flag: &str) -> Result<Option<std::time::Duration>, String> {
+    flag_str(args, flag)
         .map(|s| {
             s.parse::<f64>()
                 .ok()
                 .filter(|d| d.is_finite() && *d >= 0.0)
-                .ok_or(format!("invalid --broadcast-delay '{s}'"))
+                .map(std::time::Duration::from_secs_f64)
+                .ok_or(format!("invalid {flag} '{s}'"))
         })
-        .transpose()?
-        .map_or(net::DEFAULT_BROADCAST_DELAY, std::time::Duration::from_secs_f64);
-    let up = net::Broadcaster::start(rv_addr, hs, delay)?;
+        .transpose()
+}
+
+/// Phase 107: `--broadcast-min-delay SECS` registers the match's minimum broadcast delay on
+/// the rendezvous (anti-ghosting; enforced by the relay for any peer's broadcast).
+fn register_broadcast_policy(args: &[String], rv_addr: &str, hs: &net::Handshake) -> Result<(), String> {
+    let Some(min) = secs_flag(args, "--broadcast-min-delay")? else { return Ok(()) };
+    let h = net::broadcast_handshake(hs);
+    match rendezvous::set_broadcast_policy(rv_addr, &net::encode_handshake(&h), min) {
+        Ok(now) => println!("Broadcasts of this match are delayed at least {:.0}s (via {rv_addr})", now.as_secs_f64()),
+        Err(e) => eprintln!("warning: broadcast delay policy not registered: {e}"),
+    }
+    Ok(())
+}
+
+/// Phase 73: `--broadcast [--broadcast-delay SECS]` opens a delayed relay-observer stream
+/// of the match on the rendezvous (default delay 120 s). Phase 107: any peer may broadcast;
+/// listed unless `--broadcast-unlisted`; the relay may raise the delay to the minimum.
+fn start_broadcast(args: &[String], rv_addr: &str, hs: &net::Handshake) -> Result<Option<net::Broadcaster>, String> {
+    if !has_flag(args, "--broadcast") {
+        return Ok(None);
+    }
+    let delay = secs_flag(args, "--broadcast-delay")?.unwrap_or(net::DEFAULT_BROADCAST_DELAY);
+    let opts = rendezvous::BroadcastOpenOpts { listed: !has_flag(args, "--broadcast-unlisted"), handoff: true };
+    let up = net::Broadcaster::start_with(rv_addr, hs, delay, opts)?;
     println!(
         "Broadcasting via {rv_addr} with a {:.0}s delay: farust watch {} --rendezvous {rv_addr}",
         up.delay().as_secs_f64(),
@@ -3053,9 +3086,46 @@ fn start_broadcast(args: &[String], rv_addr: &str, hs: &net::Handshake) -> Resul
     Ok(Some(up))
 }
 
+/// Phase 107: `farust broadcasts [--rendezvous ADDR]` — the rendezvous' live-broadcast list.
+fn cmd_broadcasts(args: &[String]) -> Result<(), String> {
+    let rv_addr =
+        flag_str(args, "--rendezvous").map(str::to_string).unwrap_or_else(|| settings::effective_rendezvous(None));
+    let rows = rendezvous::list_broadcasts(&rv_addr, 200)?;
+    if rows.is_empty() {
+        println!("No listed broadcasts on {rv_addr}");
+        return Ok(());
+    }
+    println!(
+        "{:<10} {:<8} {:>6} {:>9} {:>8} {:>8}  MATCH",
+        "CODE", "STATE", "DELAY", "WATCH AT", "LIVE AT", "WATCHERS"
+    );
+    let mmss = |turns: u64| {
+        let s = turns * net::TURN_TICKS / sim::TICK_HZ;
+        format!("{}:{:02}", s / 60, s % 60)
+    };
+    for r in &rows {
+        let state = match r.handoffs {
+            0 => r.state.label().to_string(),
+            n => format!("{}+{n}", r.state.label()),
+        };
+        println!(
+            "{:<10} {:<8} {:>5}s {:>9} {:>8} {:>8}  {}",
+            r.code,
+            state,
+            r.delay_ms / 1000,
+            mmss(r.released),
+            mmss(r.uploaded),
+            r.watchers,
+            r.label
+        );
+    }
+    println!("Watch one: farust watch CODE --rendezvous {rv_addr}   (STATE+N: the upload was handed over N times)");
+    Ok(())
+}
+
 /// Phase 73: `farust watch CODE` — a relay observer of a delayed broadcast.
 fn cmd_watch(args: &[String]) -> Result<(), String> {
-    let usage = "usage: farust watch <BROADCAST_CODE> [GAME_DIR] [--rendezvous ADDR] [--play] [--mute] [--size WxH] [--headless-ticks N]";
+    let usage = "usage: farust watch <BROADCAST_CODE> [GAME_DIR] [--rendezvous ADDR] [--play] [--caster-preset NAME] [--mute] [--size WxH] [--headless-ticks N]";
     let code = args.get(2).filter(|a| !a.starts_with("--")).ok_or(usage)?;
     let game_dir = positional_after(args, 3).unwrap_or_else(scd::default_game_dir);
     let rv_addr =
@@ -3082,6 +3152,10 @@ fn cmd_watch(args: &[String]) -> Result<(), String> {
         session.ais.clear();
         session.fog_of_war = false;
         session.muted = has_flag(args, "--mute");
+        // Phase 107: start with a caster overlay preset (Alt+P cycles them while watching).
+        if let Some(p) = flag_str(args, "--caster-preset") {
+            session.apply_caster_preset(p)?;
+        }
         let handle = if hs.join_turn > 0 {
             net::NetHandle::start_rejoined(&session.world, &hs, Box::new(obs))?
         } else {
@@ -3134,6 +3208,7 @@ fn cmd_join(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> 
                 | "--rejoin"
                 | "--migrate-port"
                 | "--human-ai"
+                | "--broadcast-delay"
         ) {
             i += 2;
             continue;
@@ -3226,11 +3301,18 @@ fn cmd_join(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> 
         port: migrate_port,
         rendezvous: rendezvous::looks_like_code(&target).then(|| (rv_addr.clone(), target.clone())),
         force_relay,
+        // Phase 107: as the new host, continue the lost host's broadcast on this rendezvous.
+        broadcast_handoff: (!has_flag(args, "--no-broadcast-handoff")).then(|| rv_addr.clone()),
         ..net::MigrationConfig::default()
     };
     // Phase 64: a broken link to the host is first re-established automatically; Phase 65:
     // if the host stays unreachable, the lowest remaining player takes over the relay.
     let client = net::MigratingClient::new(net::RejoiningClient::new(client, reconnect), &hs, migrate);
+    // Phase 107: any peer may broadcast the match (not only the host).
+    if has_flag(args, "--broadcast") && (rejoin.is_some() || net::is_observer(hs.assigned_army)) {
+        return Err("--broadcast needs a player seat from turn 0 (not --rejoin / observers)".into());
+    }
+    let broadcast = start_broadcast(args, &rv_addr, &hs)?;
     println!(
         "Joined {target} as {} {} of {} players ({} armies) on {} seed {}",
         if net::is_observer(hs.assigned_army) { "observer" } else { "army" },
@@ -3272,16 +3354,38 @@ fn cmd_join(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> 
         if has_flag(args, "--latency-probe") {
             session.latency_probe.set_enabled(true);
         }
+        let transport: Box<dyn net::TurnTransport> = match broadcast {
+            Some(up) => Box::new(net::Broadcasting::new(client, up)),
+            None => Box::new(client),
+        };
         let handle = if hs.join_turn > 0 {
-            net::NetHandle::start_rejoined(&session.world, &hs, Box::new(client))?
+            net::NetHandle::start_rejoined(&session.world, &hs, transport)?
         } else {
-            net::NetHandle::start(&session.world, &hs, Box::new(client))?
+            net::NetHandle::start(&session.world, &hs, transport)?
         };
         handle.attach(&mut session);
         return play::run_play_window(Some(&game_dir), session, map, meshes, width, height);
     }
-    let mut client = client;
-    let res = run_headless_peer("client", &mut client, world, &hs, ticks, parse_human_ai(args)?);
+    let human_ai = parse_human_ai(args)?;
+    let (res, mut client) = match broadcast {
+        Some(up) => {
+            let mut t = net::Broadcasting::new(client, up);
+            let res = run_headless_peer("client", &mut t, world, &hs, ticks, human_ai);
+            if !t.broadcaster().finish(std::time::Duration::from_secs(30)) {
+                eprintln!("broadcast: not every bundle reached the rendezvous");
+            }
+            (res, t.into_inner())
+        }
+        None => {
+            let mut client = client;
+            (run_headless_peer("client", &mut client, world, &hs, ticks, human_ai), client)
+        }
+    };
+    // Phase 107: a broadcast this peer took over as the new host ends cleanly too.
+    if let Some(code) = client.broadcast_code() {
+        let ok = client.finish_broadcast(std::time::Duration::from_secs(30)) == Some(true);
+        println!("broadcast handoff: continued broadcast {code}{}", if ok { "" } else { " (incomplete)" });
+    }
     for m in client.migrations() {
         println!(
             "host migration: turn {} army {} -> army {}{}",

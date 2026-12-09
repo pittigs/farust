@@ -4152,6 +4152,14 @@ impl PlayApp {
                 self.session.toggle_follow();
                 ui_changed = true;
             }
+            KA::CasterPreset => {
+                self.session.cycle_caster_preset();
+                ui_changed = true;
+            }
+            KA::CasterPresetSave => {
+                self.session.save_caster_preset();
+                ui_changed = true;
+            }
             KA::CasterFollowNext => {
                 self.session.follow_next_commander();
                 ui_changed = true;

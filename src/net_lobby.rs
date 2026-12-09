@@ -1016,6 +1016,9 @@ pub struct NetHostLaunch {
     peers: Vec<(u8, TcpStream)>,
     /// Phase 64: the lobby listener + invite code, kept open for rejoins during the match.
     sources: crate::net::RejoinSources,
+    /// Phase 107: `(rendezvous, minimum delay)` registered for the match's broadcasts before
+    /// any peer receives the handshake.
+    pub broadcast_policy: Option<(String, std::time::Duration)>,
 }
 
 impl std::fmt::Debug for NetHostLaunch {
@@ -1061,6 +1064,13 @@ impl NetHostLaunch {
         hs: Handshake,
         armies: Vec<(u8, ArmyId)>,
     ) -> Result<(Handshake, LockstepHost), String> {
+        if let Some((rv, min)) = &self.broadcast_policy {
+            let h = crate::net::encode_handshake(&crate::net::broadcast_handshake(&hs));
+            match crate::rendezvous::set_broadcast_policy(rv, &h, *min) {
+                Ok(now) => eprintln!("broadcasts of this match are delayed at least {} s", now.as_secs()),
+                Err(e) => eprintln!("warning: broadcast delay policy not registered: {e}"),
+            }
+        }
         let mut streams = Vec::new();
         let mut peers = self.peers;
         for (id, army) in armies {
@@ -1794,7 +1804,7 @@ impl NetLobbyHost {
             let _ = tx.send(None);
         }
         let mods = std::mem::take(&mut self.launch_mods);
-        NetHostLaunch { state: self.state.clone(), mods, peers, sources }
+        NetHostLaunch { state: self.state.clone(), mods, peers, sources, broadcast_policy: None }
     }
 
     /// Closes the lobby, telling every peer why.

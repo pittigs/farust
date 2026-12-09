@@ -645,11 +645,6 @@ impl MigratingClient {
         self.broadcast.as_ref().map(Broadcaster::code)
     }
 
-    /// Phase 107: the upload counters of the broadcast this peer took over.
-    pub fn broadcast_stats(&self) -> Option<Arc<super::BroadcastStats>> {
-        self.broadcast.as_ref().map(Broadcaster::stats)
-    }
-
     /// Phase 107: ends a broadcast this peer took over (uploads the rest + the end marker);
     /// `None` when it took over none. A headless peer calls this before exiting.
     pub fn finish_broadcast(&mut self, timeout: Duration) -> Option<bool> {
