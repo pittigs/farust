@@ -35,11 +35,11 @@ pub(super) fn wrap(
     lines
 }
 
-fn state_label(s: ObjectiveState) -> (&'static str, [f32; 4]) {
+fn state_label(s: ObjectiveState) -> (String, [f32; 4]) {
     match s {
-        ObjectiveState::Complete => ("COMPLETE", theme::good()),
-        ObjectiveState::Failed => ("FAILED", theme::bad()),
-        ObjectiveState::Active => ("INCOMPLETE", theme::DIM),
+        ObjectiveState::Complete => (crate::loc::tr("ui.camp.complete", "COMPLETE"), theme::good()),
+        ObjectiveState::Failed => (crate::loc::tr("ui.camp.failed", "FAILED"), theme::bad()),
+        ObjectiveState::Active => (crate::loc::tr("ui.camp.incomplete", "INCOMPLETE"), theme::DIM),
     }
 }
 
@@ -120,8 +120,10 @@ impl MenuState {
         match self.campaign.finish(report) {
             Ok(d) => {
                 let msg = match &d.saved {
-                    Ok(p) => format!("Progress saved to {}", p.display()),
-                    Err(e) => format!("Progress not saved: {e}"),
+                    Ok(p) => crate::loc::tr("ui.camp.progress_saved", "Progress saved to {p}")
+                        .replace("{p}", &p.display().to_string()),
+                    Err(e) => crate::loc::tr("ui.camp.progress_failed", "Progress not saved: {e}")
+                        .replace("{e}", &e.to_string()),
                 };
                 let err = d.saved.is_err() && self.campaign.path.is_some();
                 self.screen = ScreenId::Debrief;
@@ -137,13 +139,17 @@ impl MenuState {
                 Ok(()) => {
                     self.campaign_view = None;
                     let t = self.campaign.op().map(|o| o.title().to_string()).unwrap_or_default();
-                    self.set_status(format!("Selected {t}"), false);
+                    self.set_status(crate::loc::tr("ui.camp.selected", "Selected {t}").replace("{t}", &t), false);
                 }
                 Err(e) => self.set_status(e, true),
             },
             Action::CampaignDifficulty => {
                 self.campaign.cycle_difficulty();
-                self.set_status(format!("Difficulty: {}", self.campaign.difficulty().label()), false);
+                self.set_status(
+                    crate::loc::tr("ui.camp.difficulty_set", "Difficulty: {d}")
+                        .replace("{d}", self.campaign.difficulty().label()),
+                    false,
+                );
             }
             Action::CampaignBriefing => self.navigate(ScreenId::Briefing),
             Action::CampaignStart => match self.campaign.launch() {
@@ -152,7 +158,10 @@ impl MenuState {
             },
             Action::CampaignHostCoop => {
                 if let Err(e) = self.start_coop_lobby() {
-                    self.set_status(format!("Co-op lobby failed: {e}"), true);
+                    self.set_status(
+                        crate::loc::tr("ui.camp.coop_failed", "Co-op lobby failed: {e}").replace("{e}", &e.to_string()),
+                        true,
+                    );
                 }
             }
             Action::CampaignBack => match self.screen {
@@ -215,11 +224,19 @@ impl MenuState {
             .filter(|&i| self.campaign.ops[i].custom.is_none() && self.campaign.op_progress(i).completed.is_some())
             .count();
         let custom = self.campaign.ops.len() - campaign_ops;
-        let extra = if custom > 0 { format!(" · {custom} custom mission(s)") } else { String::new() };
-        c.chrome(&f, "CAMPAIGN", &format!("Forged Alliance · {done}/{campaign_ops} operations complete{extra}"));
+        let extra = if custom > 0 {
+            crate::loc::tr("ui.camp.custom_suffix", " · {n} custom mission(s)").replace("{n}", &custom.to_string())
+        } else {
+            String::new()
+        };
+        let subtitle = crate::loc::tr("ui.camp.subtitle", "{done}/{total} operations complete{extra}")
+            .replace("{done}", &done.to_string())
+            .replace("{total}", &campaign_ops.to_string())
+            .replace("{extra}", &extra);
+        c.chrome(&f, &crate::loc::tr("ui.camp.title", "CAMPAIGN"), &format!("Forged Alliance · {subtitle}"));
         let cnt = f.content;
         let lw = (cnt.w * 0.42).clamp(320.0, 520.0);
-        c.titled_panel(Rect::new(cnt.x, cnt.y, lw, cnt.h), "OPERATIONS");
+        c.titled_panel(Rect::new(cnt.x, cnt.y, lw, cnt.h), &crate::loc::tr("ui.camp.operations", "OPERATIONS"));
         for (i, r) in self.campaign_rows(cnt).into_iter().enumerate() {
             let op = &self.campaign.ops[i];
             let pr = self.campaign.op_progress(i);
@@ -228,20 +245,22 @@ impl MenuState {
             let col = if unlocked { theme::TEXT } else { theme::FAINT };
             c.text(r.x + 12.0, r.y + 8.0, bold(16.0), &format!("{}. {}", i + 1, op.title()), col);
             let (status, scol) = if !unlocked {
-                ("LOCKED - complete the previous operation".to_string(), theme::FAINT)
+                (crate::loc::tr("ui.camp.locked", "LOCKED - complete the previous operation"), theme::FAINT)
             } else if let Some(d) = pr.completed {
                 (
-                    format!(
-                        "Completed on {} · best {}",
-                        d.label(),
-                        pr.best_ticks.map(campaign::fmt_ticks).unwrap_or_default()
-                    ),
+                    crate::loc::tr("ui.camp.completed_on", "Completed on {d} · best {t}")
+                        .replace("{d}", d.label())
+                        .replace("{t}", &pr.best_ticks.map(campaign::fmt_ticks).unwrap_or_default()),
                     theme::good(),
                 )
             } else if pr.attempts > 0 {
-                (format!("{} attempt(s) · not yet completed", pr.attempts), theme::GOLD)
+                (
+                    crate::loc::tr("ui.camp.attempts_not_done", "{n} attempt(s) · not yet completed")
+                        .replace("{n}", &pr.attempts.to_string()),
+                    theme::GOLD,
+                )
             } else {
-                ("Not attempted".to_string(), theme::DIM)
+                (crate::loc::tr("ui.camp.not_attempted", "Not attempted"), theme::DIM)
             };
             // Phase 88: custom missions show where they come from and their map.
             let what = match &op.custom {
@@ -257,7 +276,7 @@ impl MenuState {
         }
 
         let d = self.campaign_detail(cnt);
-        let inner = c.titled_panel(d, "OPERATION");
+        let inner = c.titled_panel(d, &crate::loc::tr("ui.camp.operation", "OPERATION"));
         if let Some(op) = self.campaign.op() {
             let pr = self.campaign.op_progress(self.campaign.selected);
             c.text(inner.x, inner.y + 4.0, title(28.0), &c.fonts.fit(title(28.0), op.title(), inner.w), theme::GOLD);
@@ -265,12 +284,10 @@ impl MenuState {
                 inner.x,
                 inner.y + 46.0,
                 body(14.0),
-                &format!(
-                    "Map {} · {} phase(s) · {} objective(s)",
-                    op.mission.map,
-                    op.mission.phases.len(),
-                    op.mission.objectives.len()
-                ),
+                &crate::loc::tr("ui.camp.map_info", "Map {m} · {p} phase(s) · {o} objective(s)")
+                    .replace("{m}", &op.mission.map)
+                    .replace("{p}", &op.mission.phases.len().to_string())
+                    .replace("{o}", &op.mission.objectives.len().to_string()),
                 theme::DIM,
             );
             for (r, act) in self.campaign_widgets(c.w, c.h) {
@@ -278,7 +295,7 @@ impl MenuState {
                     c.text_in(
                         Rect::new(d.x + 14.0, r.y, 120.0, r.h),
                         bold(13.0),
-                        "DIFFICULTY",
+                        &crate::loc::tr("ui.camp.difficulty", "DIFFICULTY"),
                         theme::DIM,
                         Align::Left,
                     );
@@ -288,18 +305,27 @@ impl MenuState {
             }
             let mut y = d.y + 176.0;
             for (k, v) in [
-                ("Attempts", pr.attempts.to_string()),
-                ("Victories", pr.victories.to_string()),
-                ("Completed", pr.completed.map(|d| d.label().to_string()).unwrap_or_else(|| "-".into())),
-                ("Best time", pr.best_ticks.map(campaign::fmt_ticks).unwrap_or_else(|| "-".into())),
-                ("Last result", pr.last_result.map(|r| r.key().to_string()).unwrap_or_else(|| "-".into())),
+                (crate::loc::tr("ui.camp.attempts", "Attempts"), pr.attempts.to_string()),
+                (crate::loc::tr("ui.camp.victories", "Victories"), pr.victories.to_string()),
+                (
+                    crate::loc::tr("ui.camp.completed", "Completed"),
+                    pr.completed.map(|d| d.label().to_string()).unwrap_or_else(|| "-".into()),
+                ),
+                (
+                    crate::loc::tr("ui.camp.best_time", "Best time"),
+                    pr.best_ticks.map(campaign::fmt_ticks).unwrap_or_else(|| "-".into()),
+                ),
+                (
+                    crate::loc::tr("ui.camp.last_result", "Last result"),
+                    pr.last_result.map(|r| r.key().to_string()).unwrap_or_else(|| "-".into()),
+                ),
             ] {
-                c.text(inner.x, y, bold(14.0), k, theme::DIM);
+                c.text(inner.x, y, bold(14.0), &k, theme::DIM);
                 c.text(inner.x + 140.0, y, body(15.0), &v, theme::TEXT);
                 y += 26.0;
             }
             // Phase 101: medals with what earns them.
-            c.text(inner.x, y + 4.0, bold(14.0), "Medals", theme::DIM);
+            c.text(inner.x, y + 4.0, bold(14.0), &crate::loc::tr("ui.camp.medals", "Medals"), theme::DIM);
             let earned = pr.medals();
             for slot in campaign::medal_slots(pr.completed.unwrap_or(pr.difficulty)) {
                 let have = earned.contains(&slot);
@@ -320,13 +346,17 @@ impl MenuState {
         for (r, act) in self.campaign_widgets(c.w, c.h) {
             let st = WState { hover: c.is_hover(r), primary: act == Action::CampaignBriefing, ..Default::default() };
             match act {
-                Action::CampaignBack => c.button(r, "BACK", st),
-                Action::CampaignBriefing => c.button(r, "BRIEFING", st),
+                Action::CampaignBack => c.button(r, &crate::loc::tr("ui.back", "BACK"), st),
+                Action::CampaignBriefing => c.button(r, &crate::loc::tr("ui.camp.briefing_btn", "BRIEFING"), st),
                 _ => {}
             }
         }
         let path = self.campaign.path.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "memory".into());
-        let status = if self.status.is_empty() { format!("Progress: {path}") } else { self.status.clone() };
+        let status = if self.status.is_empty() {
+            crate::loc::tr("ui.camp.progress", "Progress: {p}").replace("{p}", &path)
+        } else {
+            self.status.clone()
+        };
         c.footer_status(&f, &status, if self.status_err { theme::bad() } else { theme::DIM });
     }
 
@@ -356,21 +386,34 @@ impl MenuState {
     pub(super) fn draw_briefing(&self, c: &mut Canvas) {
         let (f, map, obj, tx) = self.briefing_layout(c.w, c.h);
         let Some(op) = self.campaign.op() else {
-            c.chrome(&f, "BRIEFING", "");
+            c.chrome(&f, &crate::loc::tr("ui.camp.briefing", "BRIEFING"), "");
             return;
         };
         let diff = self.campaign.difficulty();
-        c.chrome(&f, "BRIEFING", &format!("{} · {} · {}", op.title(), op.mission.map, diff.label()));
+        c.chrome(
+            &f,
+            &crate::loc::tr("ui.camp.briefing", "BRIEFING"),
+            &format!("{} · {} · {}", op.title(), op.mission.map, diff.label()),
+        );
         let empty = BriefingView::default();
         let view = self.campaign_view.as_ref().filter(|(id, _)| id == &op.id).map(|(_, v)| v).unwrap_or(&empty);
 
         // Map preview with the opening playable area and objective markers.
-        c.titled_panel(Rect::new(map.x - 12.0, map.y - 40.0, map.w + 24.0, map.h + 52.0), "AREA OF OPERATIONS");
+        c.titled_panel(
+            Rect::new(map.x - 12.0, map.y - 40.0, map.w + 24.0, map.h + 52.0),
+            &crate::loc::tr("ui.camp.area", "AREA OF OPERATIONS"),
+        );
         c.rect(map.inset(-2.0), [0.2, 0.28, 0.34, 1.0]);
         let key = lobby::preview_image_name(&op.mission.map);
         if !c.image(&key, map, [1.0; 4]) {
             c.rect(map, [0.06, 0.08, 0.07, 1.0]);
-            c.text_in(map, bold(16.0), "NO MAP PREVIEW", theme::DIM, Align::Center);
+            c.text_in(
+                map,
+                bold(16.0),
+                &crate::loc::tr("ui.camp.no_preview", "NO MAP PREVIEW"),
+                theme::DIM,
+                Align::Center,
+            );
         }
         let to_px = |u: f32, v: f32| (map.x + u * map.w, map.y + v * map.h);
         if let Some([ax, ay, aw, ah]) = view.area {
@@ -389,7 +432,13 @@ impl MenuState {
             let br = Rect::new(x0, y0, (rw * map.w).max(6.0), (rh * map.h).max(6.0));
             c.rect(br, [0.85, 0.15, 0.12, 0.22]);
             c.outline(br, 1.5, [1.0, 0.30, 0.25, 0.95]);
-            c.text(br.x + 2.0, br.y - 14.0, bold(10.0), "ENEMY BASE", [1.0, 0.45, 0.40, 1.0]);
+            c.text(
+                br.x + 2.0,
+                br.y - 14.0,
+                bold(10.0),
+                &crate::loc::tr("ui.camp.enemy_base", "ENEMY BASE"),
+                [1.0, 0.45, 0.40, 1.0],
+            );
         }
         if let Some((sx, sy)) = view.start {
             let (px, py) = to_px(sx, sy);
@@ -412,17 +461,21 @@ impl MenuState {
         }
 
         // Objectives known at the start.
-        let inner = c.titled_panel(obj, "OBJECTIVES");
+        let inner = c.titled_panel(obj, &crate::loc::tr("ui.camp.objectives", "OBJECTIVES"));
         let mut y = inner.y + 2.0;
         for (n, text, primary, marked) in &view.objectives {
             if y + 22.0 > inner.bottom() {
                 break;
             }
-            let tag = if *primary { "PRIMARY" } else { "SECONDARY" };
+            let tag = if *primary {
+                crate::loc::tr("ui.camp.primary", "PRIMARY")
+            } else {
+                crate::loc::tr("ui.camp.secondary", "SECONDARY")
+            };
             let col = if *primary { theme::GOLD } else { theme::TEXT };
             let num = if *marked { format!("{n}.") } else { "-".to_string() };
             c.text(inner.x, y, bold(14.0), &num, col);
-            c.text(inner.x + 26.0, y, bold(12.0), tag, theme::DIM);
+            c.text(inner.x + 26.0, y, bold(12.0), &tag, theme::DIM);
             c.text(inner.x + 112.0, y, body(14.0), &c.fonts.fit(body(14.0), text, inner.w - 112.0), col);
             y += 24.0;
         }
@@ -437,7 +490,8 @@ impl MenuState {
                 inner.x,
                 y + 4.0,
                 body(13.0),
-                &format!("+ {} further objective(s) classified until later phases", view.classified),
+                &crate::loc::tr("ui.camp.classified", "+ {n} further objective(s) classified until later phases")
+                    .replace("{n}", &view.classified.to_string()),
                 theme::FAINT,
             );
             y += 24.0;
@@ -452,9 +506,10 @@ impl MenuState {
                     earned.contains(&slot) || matches!(slot, Medal::Service(d) if pr.completed.is_some_and(|c| c >= d));
                 draw_medal(c, x, y + 4.0, 22.0, slot, have);
                 let label = match slot {
-                    Medal::Swift => {
-                        op.mission.par.map_or("Swift".to_string(), |p| format!("Swift {}", campaign::fmt_ticks(p)))
-                    }
+                    Medal::Swift => op.mission.par.map_or_else(
+                        || crate::loc::tr("ui.camp.swift", "Swift"),
+                        |p| crate::loc::tr("ui.camp.swift_time", "Swift {t}").replace("{t}", &campaign::fmt_ticks(p)),
+                    ),
                     m => m.name().to_string(),
                 };
                 c.text(x + 28.0, y + 10.0, body(12.0), &label, if have { theme::TEXT } else { theme::DIM });
@@ -463,7 +518,7 @@ impl MenuState {
         }
 
         // Voice-line captions.
-        let inner = c.titled_panel(tx, "TRANSMISSIONS");
+        let inner = c.titled_panel(tx, &crate::loc::tr("ui.camp.transmissions", "TRANSMISSIONS"));
         let mut y = inner.y + 2.0;
         'lines: for b in &op.mission.briefing {
             for line in wrap(c.fonts, body(14.0), &b.text, inner.w, 4) {
@@ -474,7 +529,13 @@ impl MenuState {
                 y += 19.0;
             }
             if let Some(v) = &b.voice {
-                c.text(inner.x, y, body(11.0), &format!("voice {v}"), theme::FAINT);
+                c.text(
+                    inner.x,
+                    y,
+                    body(11.0),
+                    &crate::loc::tr("ui.camp.voice", "voice {v}").replace("{v}", v),
+                    theme::FAINT,
+                );
                 y += 15.0;
             }
             y += 8.0;
@@ -483,11 +544,11 @@ impl MenuState {
         for (r, act) in self.briefing_widgets(c.w, c.h) {
             let st = WState { hover: c.is_hover(r), primary: act == Action::CampaignStart, ..Default::default() };
             let label = match act {
-                Action::CampaignStart => "START OPERATION",
-                Action::CampaignHostCoop => "HOST CO-OP",
-                _ => "BACK",
+                Action::CampaignStart => crate::loc::tr("ui.camp.start", "START OPERATION"),
+                Action::CampaignHostCoop => crate::loc::tr("ui.camp.host_coop", "HOST CO-OP"),
+                _ => crate::loc::tr("ui.back", "BACK"),
             };
-            c.button(r, label, st);
+            c.button(r, &label, st);
         }
         c.footer_status(&f, &self.status, if self.status_err { theme::bad() } else { theme::DIM });
     }
@@ -503,27 +564,35 @@ impl MenuState {
         let f = Frame::new(c.w, c.h);
         let cnt = f.content;
         let Some(d) = self.campaign.debrief.as_ref().filter(|_| self.campaign.stage == Stage::Debrief) else {
-            c.chrome(&f, "DEBRIEF", "");
-            c.text_in(cnt, bold(18.0), "No operation has been played yet", theme::DIM, Align::Center);
+            c.chrome(&f, &crate::loc::tr("ui.camp.debrief", "DEBRIEF"), "");
+            c.text_in(
+                cnt,
+                bold(18.0),
+                &crate::loc::tr("ui.camp.no_op", "No operation has been played yet"),
+                theme::DIM,
+                Align::Center,
+            );
             for (r, _) in self.debrief_widgets(c.w, c.h) {
-                c.button(r, "CONTINUE", WState { hover: c.is_hover(r), primary: true, ..Default::default() });
+                c.button(
+                    r,
+                    &crate::loc::tr("ui.camp.continue", "CONTINUE"),
+                    WState { hover: c.is_hover(r), primary: true, ..Default::default() },
+                );
             }
             return;
         };
         let rep = &d.report;
-        c.chrome(&f, "DEBRIEF", &format!("{} · {}", d.op_title, d.op_id));
+        c.chrome(&f, &crate::loc::tr("ui.camp.debrief", "DEBRIEF"), &format!("{} · {}", d.op_title, d.op_id));
         let col = match rep.outcome {
             Outcome::Victory => theme::good(),
             Outcome::Defeat => theme::bad(),
             Outcome::Aborted => theme::GOLD,
         };
         c.text_in(Rect::new(cnt.x, cnt.y, cnt.w, 50.0), title(40.0), rep.outcome.title(), col, Align::Center);
-        let sub = format!(
-            "Time {} · Difficulty {} · Phase reached: {}",
-            rep.time_label(),
-            rep.difficulty.label(),
-            rep.phase.clone().unwrap_or_else(|| "-".into())
-        );
+        let sub = crate::loc::tr("ui.camp.time_info", "Time {t} · Difficulty {d} · Phase reached: {p}")
+            .replace("{t}", &rep.time_label())
+            .replace("{d}", rep.difficulty.label())
+            .replace("{p}", &rep.phase.clone().unwrap_or_else(|| "-".into()));
         c.text_in(
             Rect::new(cnt.x, cnt.y + 52.0, cnt.w, 24.0),
             body(15.0),
@@ -541,49 +610,65 @@ impl MenuState {
         let top = ty + 10.0;
         let lw = (cnt.w * 0.55).max(300.0);
         let op = Rect::new(cnt.x, top, lw, (cnt.bottom() - top).max(120.0));
-        let inner = c.titled_panel(op, "OBJECTIVES");
+        let inner = c.titled_panel(op, &crate::loc::tr("ui.camp.objectives", "OBJECTIVES"));
         let mut y = inner.y + 2.0;
         for o in &rep.objectives {
             if y + 22.0 > inner.bottom() {
                 break;
             }
             let (lbl, scol) = state_label(o.state);
-            c.text(inner.x, y, bold(12.0), if o.primary { "PRIMARY" } else { "SECONDARY" }, theme::DIM);
+            c.text(
+                inner.x,
+                y,
+                bold(12.0),
+                &if o.primary {
+                    crate::loc::tr("ui.camp.primary", "PRIMARY")
+                } else {
+                    crate::loc::tr("ui.camp.secondary", "SECONDARY")
+                },
+                theme::DIM,
+            );
             c.text(inner.x + 88.0, y, body(14.0), &c.fonts.fit(body(14.0), &o.text, inner.w - 190.0), theme::TEXT);
-            c.text_in(Rect::new(inner.right() - 100.0, y, 100.0, 18.0), bold(13.0), lbl, scol, Align::Right);
+            c.text_in(Rect::new(inner.right() - 100.0, y, 100.0, 18.0), bold(13.0), &lbl, scol, Align::Right);
             y += 24.0;
         }
         let sp = Rect::new(op.right() + 16.0, top, (cnt.right() - op.right() - 16.0).max(200.0), op.h);
-        let inner = c.titled_panel(sp, "STATISTICS");
+        let inner = c.titled_panel(sp, &crate::loc::tr("ui.camp.statistics", "STATISTICS"));
         let s = &rep.stats;
         let mut y = inner.y + 2.0;
         for (k, v) in [
-            ("Units built", s.built.to_string()),
-            ("Units lost", s.lost.to_string()),
-            ("Kills", s.kills.to_string()),
-            ("Enemy losses", s.enemy_lost.to_string()),
-            ("Damage dealt", s.damage.to_string()),
-            ("Mass collected", s.mass_collected.to_string()),
-            ("Energy collected", s.energy_collected.to_string()),
+            (crate::loc::tr("ui.camp.units_built", "Units built"), s.built.to_string()),
+            (crate::loc::tr("ui.camp.units_lost", "Units lost"), s.lost.to_string()),
+            (crate::loc::tr("ui.camp.kills", "Kills"), s.kills.to_string()),
+            (crate::loc::tr("ui.camp.enemy_losses", "Enemy losses"), s.enemy_lost.to_string()),
+            (crate::loc::tr("ui.camp.damage", "Damage dealt"), s.damage.to_string()),
+            (crate::loc::tr("ui.camp.mass", "Mass collected"), s.mass_collected.to_string()),
+            (crate::loc::tr("ui.camp.energy", "Energy collected"), s.energy_collected.to_string()),
         ] {
             if y + 22.0 > inner.bottom() {
                 break;
             }
-            c.text(inner.x, y, bold(14.0), k, theme::DIM);
+            c.text(inner.x, y, bold(14.0), &k, theme::DIM);
             c.text_in(Rect::new(inner.x, y - 2.0, inner.w, 22.0), body(15.0), &v, theme::TEXT, Align::Right);
             y += 26.0;
         }
         if d.first_completion && y + 40.0 < inner.bottom() {
-            c.text(inner.x, y + 12.0, bold(14.0), "Operation completed for the first time", theme::good());
+            c.text(
+                inner.x,
+                y + 12.0,
+                bold(14.0),
+                &crate::loc::tr("ui.camp.first_completion", "Operation completed for the first time"),
+                theme::good(),
+            );
             y += 30.0;
         }
         // Phase 101: medals this attempt earned (NEW = first time on this operation).
         let medals = rep.medals();
         if y + 60.0 < inner.bottom() {
-            c.text(inner.x, y + 10.0, bold(14.0), "MEDALS", theme::DIM);
+            c.text(inner.x, y + 10.0, bold(14.0), &crate::loc::tr("ui.camp.medals_caps", "MEDALS"), theme::DIM);
             y += 30.0;
             if medals.is_empty() {
-                c.text(inner.x, y, body(13.0), "None this time", theme::FAINT);
+                c.text(inner.x, y, body(13.0), &crate::loc::tr("ui.camp.none", "None this time"), theme::FAINT);
             }
             for m in medals {
                 if y + 30.0 > inner.bottom() {
@@ -592,13 +677,23 @@ impl MenuState {
                 draw_medal(c, inner.x, y - 4.0, 24.0, m, true);
                 c.text(inner.x + 34.0, y, body(14.0), m.name(), theme::TEXT);
                 if d.new_medals.contains(&m) {
-                    c.text_in(Rect::new(inner.x, y, inner.w, 18.0), bold(13.0), "NEW", theme::GOLD, Align::Right);
+                    c.text_in(
+                        Rect::new(inner.x, y, inner.w, 18.0),
+                        bold(13.0),
+                        &crate::loc::tr("ui.camp.new", "NEW"),
+                        theme::GOLD,
+                        Align::Right,
+                    );
                 }
                 y += 30.0;
             }
         }
         for (r, _) in self.debrief_widgets(c.w, c.h) {
-            c.button(r, "CONTINUE", WState { hover: c.is_hover(r), primary: true, ..Default::default() });
+            c.button(
+                r,
+                &crate::loc::tr("ui.camp.continue", "CONTINUE"),
+                WState { hover: c.is_hover(r), primary: true, ..Default::default() },
+            );
         }
         c.footer_status(&f, &self.status, if self.status_err { theme::bad() } else { theme::DIM });
     }
