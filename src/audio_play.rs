@@ -105,6 +105,7 @@ enum Fac {
 impl Fac {
     const ALL: [Fac; 4] = [Fac::Uef, Fac::Cybran, Fac::Aeon, Fac::Seraphim];
 
+    #[cfg(test)]
     fn from_key(key: &str) -> Self {
         let k = key.to_ascii_lowercase();
         if k.contains("cyb") {
@@ -196,9 +197,104 @@ impl Fac {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum VoiceBank {
+    Fa(Fac),
+    /// Phase 128: original content faction voice/announcer/music/SFX set (`bloom`, `rustborn`,
+    /// `lattice`, ...). Never reuses FA audio cues.
+    Original(String),
+}
+
+impl VoiceBank {
+    fn from_key(key: &str) -> Self {
+        let k = key.trim().to_ascii_lowercase();
+        match k.as_str() {
+            "uef" => VoiceBank::Fa(Fac::Uef),
+            "cybran" => VoiceBank::Fa(Fac::Cybran),
+            "aeon" => VoiceBank::Fa(Fac::Aeon),
+            "seraphim" => VoiceBank::Fa(Fac::Seraphim),
+            "" => VoiceBank::Fa(Fac::Uef),
+            _ => VoiceBank::Original(k),
+        }
+    }
+
+    fn weapon_fallback(&self, heavy: bool, anti_air: bool) -> String {
+        match self {
+            VoiceBank::Fa(f) => f.weapon(heavy, anti_air).to_string(),
+            VoiceBank::Original(k) => {
+                let kind = if anti_air {
+                    "aa"
+                } else if heavy {
+                    "heavy"
+                } else {
+                    "light"
+                };
+                format!("{k}_weapon_{kind}")
+            }
+        }
+    }
+
+    fn nuke_impact(&self) -> String {
+        match self {
+            VoiceBank::Fa(f) => f.nuke_impact().to_string(),
+            VoiceBank::Original(k) => format!("{k}_nuke_impact"),
+        }
+    }
+
+    fn destroy(&self, structure: bool, tier: u8) -> String {
+        match self {
+            VoiceBank::Fa(f) => f.destroy(structure, tier).to_string(),
+            VoiceBank::Original(k) => {
+                let size = if structure {
+                    "struct"
+                } else if tier >= 4 {
+                    "huge"
+                } else if tier >= 2 {
+                    "med"
+                } else {
+                    "small"
+                };
+                format!("{k}_destroy_{size}")
+            }
+        }
+    }
+
+    fn gate_in(&self) -> String {
+        match self {
+            VoiceBank::Fa(f) => f.gate_in().to_string(),
+            VoiceBank::Original(k) => format!("{k}_gate_in"),
+        }
+    }
+
+    fn announcer_cues(&self, ev: AnnouncerEvent, fa_cues: &[&str]) -> Vec<String> {
+        match self {
+            VoiceBank::Fa(_) => fa_cues.iter().map(|s| (*s).to_string()).collect(),
+            VoiceBank::Original(k) => vec![format!("{k}_announcer_{}", ev.slug())],
+        }
+    }
+
+    fn original_key(&self) -> Option<&str> {
+        match self {
+            VoiceBank::Original(k) => Some(k.as_str()),
+            VoiceBank::Fa(_) => None,
+        }
+    }
+}
+
+/// Phase 128: selection categories used by original faction voice packs (`<fac>_select_<cat>.wav`).
+pub const SELECT_CATEGORIES: &[&str] =
+    &["commander", "factory", "resource", "gun", "radar", "structure", "vehicle", "bot", "tank", "air", "naval"];
+
+/// Phase 128: order acknowledgement voice keys used by original faction voice packs
+/// (`<fac>_ack_<kind>.wav`).
+pub const ACK_KINDS: &[&str] = &["move", "attack", "build", "stop", "ability"];
+
+/// Phase 128: original music stinger keys shipped per new faction (`<fac>_music_<kind>.wav`).
+pub const MUSIC_STINGERS: &[&str] = &["select", "peace", "battle", "victory", "defeat"];
+
 /// FA selection-voice category (`<Faction>_Select_<Category>` cues in Interface /
 /// SeraphimSelect SoundBanks).
-fn select_category(role: Role, domain: NavDomain, tier: u8) -> &'static str {
+pub(crate) fn select_category(role: Role, domain: NavDomain, tier: u8) -> &'static str {
     match role {
         Role::Commander => "Commander",
         Role::Factory | Role::AirFactory | Role::NavalFactory => "Factory",
@@ -255,32 +351,82 @@ fn feedback_ui_cue(kind: crate::pending_orders::OrderFeedbackKind) -> &'static s
 
 /// Resolves unit-specific acknowledgement cue candidates for a locally issued order
 /// (tried in priority order: per-unit move/construct/stop cue, then faction category voice).
+/// Phase 128: original factions (`bloom`, `rustborn`, `lattice`, …) resolve strictly to
+/// their own original WAV voice/SFX cues and never fall back to FA cues.
 pub fn unit_ack_cues(
     kind: crate::pending_orders::OrderFeedbackKind,
     faction_key: &str,
     unit: &crate::pending_orders::AckUnitInfo,
 ) -> Vec<String> {
+    unit_ack_cues_with_art(kind, faction_key, unit, None)
+}
+
+/// Like [`unit_ack_cues`] with an optional content art unit id (e.g. `bloom_tap_root` for
+/// `bloom_tap_root_t2`).
+pub fn unit_ack_cues_with_art(
+    kind: crate::pending_orders::OrderFeedbackKind,
+    faction_key: &str,
+    unit: &crate::pending_orders::AckUnitInfo,
+    art_id: Option<&str>,
+) -> Vec<String> {
     use crate::pending_orders::OrderFeedbackKind as K;
-    let upper = unit.type_id.to_ascii_uppercase();
-    let fac = Fac::from_key(faction_key);
     let cat = select_category(unit.role, unit.domain, unit.tier);
-    let sel_cat = format!("{}_Select_{cat}", fac.select_name());
-    let sel_fb = format!("{}_Select_Vehicle", fac.select_name());
-    match kind {
-        K::Move | K::AttackMove | K::Patrol | K::Guard | K::Load | K::Unload | K::Dock | K::Ferry | K::MoveWaypoint => {
-            vec![format!("{upper}_Move_Start"), sel_cat, sel_fb]
+    match VoiceBank::from_key(faction_key) {
+        VoiceBank::Original(fac) => {
+            let art = art_id.unwrap_or(&unit.type_id).to_ascii_lowercase();
+            let cat_lo = cat.to_ascii_lowercase();
+            let sel_cat = format!("{fac}_select_{cat_lo}");
+            let sel_fb = format!("{fac}_select_vehicle");
+            match kind {
+                K::Move
+                | K::AttackMove
+                | K::Patrol
+                | K::Guard
+                | K::Load
+                | K::Unload
+                | K::Dock
+                | K::Ferry
+                | K::MoveWaypoint => vec![format!("{fac}_ack_move"), format!("{art}_move"), sel_cat, sel_fb],
+                K::Attack | K::AttackGround | K::Overcharge | K::LaunchMissile => {
+                    vec![format!("{fac}_ack_attack"), format!("{art}_select"), sel_cat, sel_fb]
+                }
+                K::Build | K::Reclaim | K::Repair | K::Assist => {
+                    vec![format!("{fac}_ack_build"), format!("{art}_build"), sel_cat, sel_fb]
+                }
+                K::Stop => vec![format!("{fac}_ack_stop"), sel_cat, sel_fb],
+                K::Rally | K::Upgrade | K::Enhance | K::Produce | K::CancelProduce => {
+                    vec![format!("{fac}_ack_ability"), format!("{art}_select"), sel_cat, sel_fb]
+                }
+                K::Toggle | K::Ping => Vec::new(),
+            }
         }
-        K::Attack | K::AttackGround | K::Overcharge | K::LaunchMissile => {
-            vec![format!("{upper}_Move_Start"), sel_cat, sel_fb]
+        VoiceBank::Fa(fac) => {
+            let upper = unit.type_id.to_ascii_uppercase();
+            let sel_cat = format!("{}_Select_{cat}", fac.select_name());
+            let sel_fb = format!("{}_Select_Vehicle", fac.select_name());
+            match kind {
+                K::Move
+                | K::AttackMove
+                | K::Patrol
+                | K::Guard
+                | K::Load
+                | K::Unload
+                | K::Dock
+                | K::Ferry
+                | K::MoveWaypoint => vec![format!("{upper}_Move_Start"), sel_cat, sel_fb],
+                K::Attack | K::AttackGround | K::Overcharge | K::LaunchMissile => {
+                    vec![format!("{upper}_Move_Start"), sel_cat, sel_fb]
+                }
+                K::Build | K::Reclaim | K::Repair | K::Assist => {
+                    vec![format!("{upper}_Construct_Start"), sel_cat, sel_fb]
+                }
+                K::Stop => vec![format!("{upper}_Move_Stop"), UI_ORDER_STOP.to_string()],
+                K::Rally | K::Upgrade | K::Enhance | K::Produce | K::CancelProduce => {
+                    vec![sel_cat, sel_fb]
+                }
+                K::Toggle | K::Ping => Vec::new(),
+            }
         }
-        K::Build | K::Reclaim | K::Repair | K::Assist => {
-            vec![format!("{upper}_Construct_Start"), sel_cat, sel_fb]
-        }
-        K::Stop => vec![format!("{upper}_Move_Stop"), UI_ORDER_STOP.to_string()],
-        K::Rally | K::Upgrade | K::Enhance | K::Produce | K::CancelProduce => {
-            vec![sel_cat, sel_fb]
-        }
-        K::Toggle | K::Ping => Vec::new(),
     }
 }
 
@@ -1380,6 +1526,9 @@ pub struct GameAudio {
     music_dir: MusicDirector,
     music: Option<u64>,
     music_retry: u32,
+    /// Phase 128: when the focus army uses an original faction voice set, music & game-end
+    /// stingers stream from `<fac>_music_{peace,battle,victory,defeat}` instead of FA tracks.
+    focus_music_faction: Option<String>,
     ambience: MapAmbience,
     ambient_primary: Option<u64>,
     ambient_detail: Option<u64>,
@@ -1416,15 +1565,17 @@ pub struct GameAudio {
 }
 
 impl GameAudio {
-    /// Realtime audio for an interactive window; `None` when no FA `sounds/` exist.
+    /// Realtime audio for an interactive window; `None` when neither FA `sounds/` nor original
+    /// content audio exists.
     pub fn new(game_dir: Option<&Path>, muted: bool) -> Option<Self> {
-        let dir = game_dir?;
-        if !dir.join("sounds").is_dir() {
+        let has_fa = game_dir.is_some_and(|d| d.join("sounds").is_dir());
+        let has_content = crate::faction::default_content_dir().is_some();
+        if !has_fa && !has_content {
             return None;
         }
-        let ga = Self::with_engine(AudioEngine::new(Some(dir), muted))?;
+        let ga = Self::with_engine(AudioEngine::new(game_dir.filter(|_| has_fa), muted))?;
         println!(
-            "audio:    {} FA cues indexed{} | F3 mute, F4/F5 volume",
+            "audio:    {} cues indexed{} | F3 mute, F4/F5 volume",
             ga.engine.cue_count(),
             if muted { " (muted)" } else { "" }
         );
@@ -1458,6 +1609,7 @@ impl GameAudio {
             music_dir: MusicDirector::new(),
             music: None,
             music_retry: 0,
+            focus_music_faction: None,
             ambience: MapAmbience::default(),
             ambient_primary: None,
             ambient_detail: None,
@@ -1570,20 +1722,35 @@ impl GameAudio {
         }
     }
 
-    /// Per-unit-type weapon cue (first `<TYPE>_*` cue in a `*Weapon*` SoundBank).
-    fn weapon_cue_for(&mut self, type_id: &str) -> Option<String> {
+    /// Per-unit-type weapon cue: `<content_art>_fire` for original content units, else
+    /// first `<TYPE>_*` cue in a `*Weapon*` SoundBank for FA units.
+    fn weapon_cue_for(&mut self, type_id: &str, art_id: Option<&str>) -> Option<String> {
         let key = format!("w:{type_id}");
         if let Some(n) = self.dyn_names.get(&key) {
             return n.clone();
         }
-        let prefix = format!("{}_", type_id.to_ascii_uppercase());
-        let found = self.engine.with_library_ref(|lib| lib.find_prefixed(&prefix, "weapon", WEAPON_EXCLUDE)).flatten();
+        let art = art_id.unwrap_or(type_id).to_ascii_lowercase();
+        let found = self
+            .engine
+            .with_library_ref(|lib| {
+                let fire = format!("{art}_fire");
+                if lib.is_original_content_cue(&fire) {
+                    return Some(fire);
+                }
+                let prefix = format!("{}_", type_id.to_ascii_uppercase());
+                lib.find_prefixed(&prefix, "weapon", WEAPON_EXCLUDE)
+            })
+            .flatten();
         self.dyn_names.insert(key, found.clone());
         found
     }
 
-    fn faction(world: &Skirmish, army: ArmyId) -> Fac {
-        world.faction(army).map(|f| Fac::from_key(f.voice_key())).unwrap_or(Fac::Uef)
+    fn voice_bank(world: &Skirmish, army: ArmyId) -> VoiceBank {
+        world.faction(army).map(|f| VoiceBank::from_key(f.voice_key())).unwrap_or(VoiceBank::Fa(Fac::Uef))
+    }
+
+    fn content_unit_key(world: &Skirmish, type_id: &str) -> String {
+        world.catalog().get(type_id).and_then(|t| t.ext.content_art.as_deref()).unwrap_or(type_id).to_ascii_lowercase()
     }
 
     /// Adopts the current world state without playing anything (headless fast-forward / seek).
@@ -1675,18 +1842,18 @@ impl GameAudio {
         }
         if let Some((kind, army, unit)) = unit_ack {
             self.trace_event = "order-ack".to_string();
-            let fkey = s.world.faction(army).map(|f| f.key.as_str()).unwrap_or("uef");
-            let cues = unit_ack_cues(kind, fkey, &unit);
+            let vkey = s.world.faction(army).map(|f| f.voice_key()).unwrap_or("uef");
+            let art = s.world.catalog().get(&unit.type_id).and_then(|t| t.ext.content_art.as_deref());
+            let cues = unit_ack_cues_with_art(kind, vkey, &unit, art);
             if !cues.is_empty() {
                 self.play_first(&cues, SPEC_ORDER_ACK, None, 1.0);
             }
         }
         if load_onto_full {
-            self.announcer.enqueue(
-                AnnouncerEvent::TransportFull,
-                AnnouncerEvent::TransportFull.default_cues().iter().copied(),
-                self.audio_clock,
-            );
+            let bank = Self::voice_bank(&s.world, Self::focus_army(s));
+            let cands =
+                bank.announcer_cues(AnnouncerEvent::TransportFull, AnnouncerEvent::TransportFull.default_cues());
+            self.announcer.enqueue(AnnouncerEvent::TransportFull, cands, self.audio_clock);
         }
         played_any
     }
@@ -1742,13 +1909,23 @@ impl GameAudio {
             if let Some((_, u)) = best.filter(|_| self.audio_clock - self.last_select_voice_at >= 0.30) {
                 self.last_select_voice_at = self.audio_clock;
                 self.trace_event = "selection".to_string();
-                let fac = Self::faction(&s.world, u.army);
+                let bank = Self::voice_bank(&s.world, u.army);
                 let cat = select_category(u.role, u.domain, u.tier);
-                let names = [
-                    format!("{}_Select_{cat}", fac.select_name()),
-                    format!("{}_Select_Vehicle", fac.select_name()),
-                    UI_TOGGLE.to_string(),
-                ];
+                let names: Vec<String> = match bank {
+                    VoiceBank::Original(fac) => {
+                        let art = Self::content_unit_key(&s.world, &u.type_id);
+                        vec![
+                            format!("{art}_select"),
+                            format!("{fac}_select_{}", cat.to_ascii_lowercase()),
+                            format!("{fac}_select_vehicle"),
+                        ]
+                    }
+                    VoiceBank::Fa(fac) => vec![
+                        format!("{}_Select_{cat}", fac.select_name()),
+                        format!("{}_Select_Vehicle", fac.select_name()),
+                        UI_TOGGLE.to_string(),
+                    ],
+                };
                 self.play_first(&names, SPEC_SELECT, None, 1.0);
             }
             self.selection = s.selected.clone();
@@ -1785,11 +1962,10 @@ impl GameAudio {
                 self.play(cue, SPEC_UI, None, 1.0);
             }
             if load_onto_full {
-                self.announcer.enqueue(
-                    AnnouncerEvent::TransportFull,
-                    AnnouncerEvent::TransportFull.default_cues().iter().copied(),
-                    self.audio_clock,
-                );
+                let bank = Self::voice_bank(&s.world, Self::focus_army(s));
+                let cands =
+                    bank.announcer_cues(AnnouncerEvent::TransportFull, AnnouncerEvent::TransportFull.default_cues());
+                self.announcer.enqueue(AnnouncerEvent::TransportFull, cands, self.audio_clock);
             }
         }
         self.pending_seen = pending.len();
@@ -1820,6 +1996,12 @@ impl GameAudio {
         }
         self.audio_clock += f64::from(real_dt);
         let focus = Self::focus_army(s);
+        let focus_bank = Self::voice_bank(&s.world, focus);
+        let next_music_fac = focus_bank.original_key().map(str::to_string);
+        if self.focus_music_faction != next_music_fac {
+            self.focus_music_faction = next_music_fac;
+            self.music_retry = 0;
+        }
         let ground = cam.target[1];
         let cam_xz = [cam.target[0], cam.target[2]];
         let scale = SCALE as f32;
@@ -1927,29 +2109,48 @@ impl GameAudio {
         }
         self.trace_event = "construction-start".to_string();
         for (type_id, army, role, p) in starts {
-            let fac = Self::faction(&s.world, army);
-            let own = format!("{}_Construct_Start", type_id.to_ascii_uppercase());
-            if role.is_factory() {
-                let names = [own, format!("{}B0101_Construct_Start", fac.prefix())];
-                self.play_first(&names, SPEC_CONSTRUCT, Some(p), 1.0);
-            } else if role.is_builder() {
-                let [a, b] = fac.builder_fallbacks();
-                self.play_first(&[own, a, b], SPEC_CONSTRUCT, Some(p), 1.0);
+            let bank = Self::voice_bank(&s.world, army);
+            match bank {
+                VoiceBank::Original(fac) => {
+                    let art = Self::content_unit_key(&s.world, &type_id);
+                    let names = [format!("{art}_build"), format!("{fac}_construct_start")];
+                    self.play_first(&names, SPEC_CONSTRUCT, Some(p), 1.0);
+                }
+                VoiceBank::Fa(fac) => {
+                    let own = format!("{}_Construct_Start", type_id.to_ascii_uppercase());
+                    if role.is_factory() {
+                        let names = [own, format!("{}B0101_Construct_Start", fac.prefix())];
+                        self.play_first(&names, SPEC_CONSTRUCT, Some(p), 1.0);
+                    } else if role.is_builder() {
+                        let [a, b] = fac.builder_fallbacks();
+                        self.play_first(&[own, a, b], SPEC_CONSTRUCT, Some(p), 1.0);
+                    }
+                }
             }
         }
         self.trace_event = "unit-complete".to_string();
         for (type_id, army, role, p) in births {
-            let fac = Self::faction(&s.world, army);
+            let bank = Self::voice_bank(&s.world, army);
             let upper = type_id.to_ascii_uppercase();
             if !primed {
                 // Initial commanders warp in; also seed initial economy state cleanly.
-                let names = [format!("{upper}_Gate_In"), fac.gate_in().to_string()];
+                let names = match &bank {
+                    VoiceBank::Original(_) => vec![bank.gate_in()],
+                    VoiceBank::Fa(_) => vec![format!("{upper}_Gate_In"), bank.gate_in()],
+                };
                 self.play_first(&names, SPEC_GATE_IN, Some(p), 1.0);
             } else if role.is_structure() {
-                let names = [format!("{upper}_Activate"), format!("{}B0101_Activate", fac.prefix())];
+                let names = match &bank {
+                    VoiceBank::Original(fac) => vec![format!("{fac}_activate")],
+                    VoiceBank::Fa(fac) => vec![format!("{upper}_Activate"), format!("{}B0101_Activate", fac.prefix())],
+                };
                 self.play_first(&names, SPEC_ACTIVATE, Some(p), 1.0);
             } else {
-                self.play(&format!("{upper}_Move_Start"), SPEC_ROLLOUT, Some(p), 1.0);
+                let cue = match &bank {
+                    VoiceBank::Original(_) => format!("{}_move", Self::content_unit_key(&s.world, &type_id)),
+                    VoiceBank::Fa(_) => format!("{upper}_Move_Start"),
+                };
+                self.play(&cue, SPEC_ROLLOUT, Some(p), 1.0);
             }
         }
         let mut lost_structure_role: Option<Role> = None;
@@ -1958,9 +2159,8 @@ impl GameAudio {
             if d.role == Role::Commander {
                 continue; // SimEvent::AcuDied plays the nuke-scale blast.
             }
-            let fac = Self::faction(&s.world, d.army);
-            let cue = fac.destroy(d.role.is_structure(), d.tier);
-            self.play(cue, SPEC_DEATH, Some(d.pos), 1.0);
+            let cue = Self::voice_bank(&s.world, d.army).destroy(d.role.is_structure(), d.tier);
+            self.play(&cue, SPEC_DEATH, Some(d.pos), 1.0);
             let death_weight = match d.tier {
                 4.. => 2.2,
                 3 => 0.9,
@@ -2011,11 +2211,14 @@ impl GameAudio {
             if let Some(id) = self.music.take() {
                 self.engine.fade_out(id, 1.5);
             }
-            let cue = if won { "UI_END_Game_Victory" } else { "UI_END_Game_Fail" };
-            if self.engine.play_stream(cue, 0, Bus::Music, 1.0, false, 0.3).is_some() {
-                *self.played.entry(cue.to_string()).or_insert(0) += 1;
+            let cue: String = match &self.focus_music_faction {
+                Some(fac) => format!("{fac}_music_{}", if won { "victory" } else { "defeat" }),
+                None => (if won { "UI_END_Game_Victory" } else { "UI_END_Game_Fail" }).to_string(),
+            };
+            if self.engine.play_stream(&cue, 0, Bus::Music, 1.0, false, 0.3).is_some() {
+                *self.played.entry(cue.clone()).or_insert(0) += 1;
                 self.trace_event = "game-end".to_string();
-                self.record_trace(cue, Bus::Music, None, 1.0);
+                self.record_trace(&cue, Bus::Music, None, 1.0);
             }
         }
         self.update_music_and_ambience(dt, real_dt, cam);
@@ -2039,6 +2242,7 @@ impl GameAudio {
         intercepted_any: bool,
     ) {
         let now = self.audio_clock;
+        let bank = Self::voice_bank(world, focus);
 
         // 1. Strategic missile launch / inbound / intercepted
         let mut live_nukes: HashMap<u32, bool> = HashMap::new();
@@ -2048,44 +2252,43 @@ impl GameAudio {
             }
             let prev_inbound = self.enemy_nukes.get(&p.id).copied();
             if prev_inbound.is_none() {
-                self.announcer.enqueue(
+                let c = bank.announcer_cues(
                     AnnouncerEvent::StrategicLaunchDetected,
-                    AnnouncerEvent::StrategicLaunchDetected.default_cues().iter().copied(),
-                    now,
+                    AnnouncerEvent::StrategicLaunchDetected.default_cues(),
                 );
+                self.announcer.enqueue(AnnouncerEvent::StrategicLaunchDetected, c, now);
             }
             let halfway = p.ticks_lived * 2 >= p.total_ticks.max(1);
             if halfway && prev_inbound == Some(false) {
-                self.announcer.enqueue(
-                    AnnouncerEvent::EnemyNukeInbound,
-                    AnnouncerEvent::EnemyNukeInbound.default_cues().iter().copied(),
-                    now,
-                );
+                let c = bank
+                    .announcer_cues(AnnouncerEvent::EnemyNukeInbound, AnnouncerEvent::EnemyNukeInbound.default_cues());
+                self.announcer.enqueue(AnnouncerEvent::EnemyNukeInbound, c, now);
             }
             live_nukes.insert(p.id, prev_inbound.unwrap_or(false) || halfway);
         }
         if intercepted_any && self.enemy_nukes.keys().any(|id| !live_nukes.contains_key(id)) {
-            self.announcer.enqueue(
+            let c = bank.announcer_cues(
                 AnnouncerEvent::StrategicMissileDestroyed,
-                AnnouncerEvent::StrategicMissileDestroyed.default_cues().iter().copied(),
-                now,
+                AnnouncerEvent::StrategicMissileDestroyed.default_cues(),
             );
+            self.announcer.enqueue(AnnouncerEvent::StrategicMissileDestroyed, c, now);
         }
         self.enemy_nukes = live_nukes;
 
         // 2. Commander under attack
         if commander_hit {
-            self.announcer.enqueue(
+            let c = bank.announcer_cues(
                 AnnouncerEvent::CommanderUnderAttack,
-                AnnouncerEvent::CommanderUnderAttack.default_cues().iter().copied(),
-                now,
+                AnnouncerEvent::CommanderUnderAttack.default_cues(),
             );
+            self.announcer.enqueue(AnnouncerEvent::CommanderUnderAttack, c, now);
         }
 
         // 3. Enemy experimental detected (vision / radar / allied shared intel)
         if let Some(exp_type) = sighted_exp {
             let specific = experimental_sighted_cue(exp_type);
-            self.announcer.enqueue(AnnouncerEvent::ExperimentalDetected, [specific, "XGG_HQ_GD1_04179"], now);
+            let c = bank.announcer_cues(AnnouncerEvent::ExperimentalDetected, &[specific, "XGG_HQ_GD1_04179"]);
+            self.announcer.enqueue(AnnouncerEvent::ExperimentalDetected, c, now);
         }
 
         // 4. Base under attack (contextual domain / tech / compass callout)
@@ -2099,40 +2302,33 @@ impl GameAudio {
             let (dom, tier, ax, ay) =
                 near_enemy.map(|u| (u.domain, u.tier, u.pos.x, u.pos.y)).unwrap_or((NavDomain::Land, 1, bx, by));
             let cues = base_under_attack_cues(dom, tier, ax - base_origin.0, ay - base_origin.1);
-            self.announcer.enqueue(AnnouncerEvent::BaseUnderAttack, cues, now);
+            let c = bank.announcer_cues(AnnouncerEvent::BaseUnderAttack, &cues);
+            self.announcer.enqueue(AnnouncerEvent::BaseUnderAttack, c, now);
         }
 
         // 5. Key base structure lost
         if let Some(role) = lost_structure_role
             && let Some(cue) = structure_lost_cue(role)
         {
-            self.announcer.enqueue(AnnouncerEvent::StructureLost, [cue, "XGG_HQ_GD1_04214"], now);
+            let c = bank.announcer_cues(AnnouncerEvent::StructureLost, &[cue, "XGG_HQ_GD1_04214"]);
+            self.announcer.enqueue(AnnouncerEvent::StructureLost, c, now);
         }
 
         // 6. Shield collapsed
         if shield_collapsed {
-            self.announcer.enqueue(
-                AnnouncerEvent::ShieldDown,
-                AnnouncerEvent::ShieldDown.default_cues().iter().copied(),
-                now,
-            );
+            let c = bank.announcer_cues(AnnouncerEvent::ShieldDown, AnnouncerEvent::ShieldDown.default_cues());
+            self.announcer.enqueue(AnnouncerEvent::ShieldDown, c, now);
         }
 
         // 7. Transport full & unit cap reached
         if transport_became_full {
-            self.announcer.enqueue(
-                AnnouncerEvent::TransportFull,
-                AnnouncerEvent::TransportFull.default_cues().iter().copied(),
-                now,
-            );
+            let c = bank.announcer_cues(AnnouncerEvent::TransportFull, AnnouncerEvent::TransportFull.default_cues());
+            self.announcer.enqueue(AnnouncerEvent::TransportFull, c, now);
         }
         let at_cap = world.at_unit_cap(focus);
         if at_cap && !self.at_cap_prev {
-            self.announcer.enqueue(
-                AnnouncerEvent::UnitCapReached,
-                AnnouncerEvent::UnitCapReached.default_cues().iter().copied(),
-                now,
-            );
+            let c = bank.announcer_cues(AnnouncerEvent::UnitCapReached, AnnouncerEvent::UnitCapReached.default_cues());
+            self.announcer.enqueue(AnnouncerEvent::UnitCapReached, c, now);
         }
         self.at_cap_prev = at_cap;
 
@@ -2150,7 +2346,8 @@ impl GameAudio {
                 a.energy_cap,
                 a.income_energy,
             ) {
-                self.announcer.enqueue(ev, ev.default_cues().iter().copied(), now);
+                let c = bank.announcer_cues(ev, ev.default_cues());
+                self.announcer.enqueue(ev, c, now);
             }
         }
     }
@@ -2291,9 +2488,17 @@ impl GameAudio {
                     continue;
                 }
                 let upper = u.type_id.to_ascii_uppercase();
-                let cue = match kind {
-                    LoopKind::Construct => {
-                        let fac = Self::faction(world, u.army);
+                let bank = Self::voice_bank(world, u.army);
+                let cue = match (kind, bank) {
+                    (LoopKind::Construct, VoiceBank::Original(fac)) => {
+                        let art = Self::content_unit_key(world, &u.type_id);
+                        self.loop_cue(format!("cl:{upper}"), &[format!("{art}_build"), format!("{fac}_construct_loop")])
+                    }
+                    (LoopKind::Move, VoiceBank::Original(_)) => {
+                        let art = Self::content_unit_key(world, &u.type_id);
+                        self.loop_cue(format!("ml:{upper}"), &[format!("{art}_move")])
+                    }
+                    (LoopKind::Construct, VoiceBank::Fa(fac)) => {
                         let fallback = if u.role.is_factory() {
                             format!("{}B0101_Construct_Loop", fac.prefix())
                         } else {
@@ -2301,7 +2506,9 @@ impl GameAudio {
                         };
                         self.loop_cue(format!("cl:{upper}"), &[format!("{upper}_Construct_Loop"), fallback])
                     }
-                    LoopKind::Move => self.loop_cue(format!("ml:{upper}"), &[format!("{upper}_Move_Loop")]),
+                    (LoopKind::Move, VoiceBank::Fa(_)) => {
+                        self.loop_cue(format!("ml:{upper}"), &[format!("{upper}_Move_Loop")])
+                    }
                 };
                 if let Some(cue) = cue {
                     wants.push(LoopWant { unit: u.id, kind, cue, pos: p, score: -d });
@@ -2347,12 +2554,15 @@ impl GameAudio {
                     .filter(|(x, y, a, _)| a == army && (x - from.0).abs() <= near && (y - from.1).abs() <= near)
                     .min_by_key(|(x, y, _, _)| (x - from.0).abs() + (y - from.1).abs())
                     .map(|(_, _, _, t)| t.clone());
-                let own = shooter.and_then(|t| self.weapon_cue_for(&t));
-                let fallback = Self::faction(world, *army).weapon(*heavy, *anti_air);
+                let own = shooter.and_then(|t| {
+                    let art = world.catalog().get(&t).and_then(|u| u.ext.content_art.as_deref());
+                    self.weapon_cue_for(&t, art)
+                });
+                let fallback = Self::voice_bank(world, *army).weapon_fallback(*heavy, *anti_air);
                 let wpos = to_world(from.0, from.1, from.2);
                 match own {
-                    Some(n) => self.play_first(&[n.as_str(), fallback], SPEC_WEAPON, Some(wpos), 1.0),
-                    None => self.play_first(&[fallback], SPEC_WEAPON, Some(wpos), 1.0),
+                    Some(n) => self.play_first(&[n.as_str(), fallback.as_str()], SPEC_WEAPON, Some(wpos), 1.0),
+                    None => self.play_first(&[fallback.as_str()], SPEC_WEAPON, Some(wpos), 1.0),
                 }
                 self.music_dir.add_spatial_combat(
                     if *heavy { 0.11 } else { 0.05 },
@@ -2385,8 +2595,8 @@ impl GameAudio {
                 }
             }
             SimEvent::AcuDied { pos, army } => {
-                let cue = Self::faction(world, *army).nuke_impact();
-                self.play(cue, SPEC_NUKE, Some(to_world(pos.0, pos.1, pos.2)), 1.6);
+                let cue = Self::voice_bank(world, *army).nuke_impact();
+                self.play(&cue, SPEC_NUKE, Some(to_world(pos.0, pos.1, pos.2)), 1.6);
                 self.music_dir.add_combat(8.0);
             }
             SimEvent::ShieldHit { pos, army } => {
@@ -2440,11 +2650,22 @@ impl GameAudio {
                         self.engine.fade_out(id, tr.fade_out_secs);
                     }
                     let vol = self.music_dir.target_volume(announcer_speaking);
-                    self.music = self.engine.play_stream(tr.cue, tr.variant, Bus::Music, vol, false, tr.fade_in_secs);
+                    let cue_name: String = match &self.focus_music_faction {
+                        Some(fac) => format!(
+                            "{fac}_music_{}",
+                            match tr.mode {
+                                MusicMode::Peace => "peace",
+                                MusicMode::Battle => "battle",
+                            }
+                        ),
+                        None => tr.cue.to_string(),
+                    };
+                    self.music =
+                        self.engine.play_stream(&cue_name, tr.variant, Bus::Music, vol, false, tr.fade_in_secs);
                     if self.music.is_some() {
-                        *self.played.entry(tr.cue.to_string()).or_insert(0) += 1;
+                        *self.played.entry(cue_name.clone()).or_insert(0) += 1;
                         self.trace_event = "music".to_string();
-                        self.record_trace(tr.cue, Bus::Music, None, vol);
+                        self.record_trace(&cue_name, Bus::Music, None, vol);
                     } else {
                         self.music_retry = 300;
                     }
@@ -2614,12 +2835,14 @@ pub struct MenuAudio {
 }
 
 impl MenuAudio {
-    /// Realtime menu audio; `None` without FA sound banks.
+    /// Realtime menu audio; `None` when neither FA sound banks nor original content audio exist.
     pub fn new(game_dir: &Path) -> Option<Self> {
-        if !game_dir.join("sounds").is_dir() {
+        let has_fa = game_dir.join("sounds").is_dir();
+        let has_content = crate::faction::default_content_dir().is_some();
+        if !has_fa && !has_content {
             return None;
         }
-        Self::with_engine(AudioEngine::new(Some(game_dir), false))
+        Self::with_engine(AudioEngine::new(has_fa.then_some(game_dir), false))
     }
 
     /// Offline (no device) menu audio for tests.
@@ -2677,6 +2900,28 @@ impl MenuAudio {
             TriggerOutcome::Played(v) => {
                 *self.played.entry(name.to_string()).or_insert(0) += 1;
                 self.voice = Some((name.to_string(), v));
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Phase 128: plays the original faction music stinger (`<key>_music_select`) when a new
+    /// faction is previewed on the Faction Select screen.
+    pub fn play_faction_stinger(&mut self, faction_key: &str) -> bool {
+        let key = faction_key.trim().to_ascii_lowercase();
+        if matches!(key.as_str(), "uef" | "cybran" | "aeon" | "seraphim") {
+            return false;
+        }
+        let cue = format!("{key}_music_select");
+        if let Some((_, v)) = self.voice.take() {
+            self.engine.fade_out(v, 0.20);
+        }
+        let Some(id) = self.resolve(&cue, SPEC_DIALOGUE) else { return false };
+        match self.engine.trigger(id, None, 0.9) {
+            TriggerOutcome::Played(v) => {
+                *self.played.entry(cue.clone()).or_insert(0) += 1;
+                self.voice = Some((cue, v));
                 true
             }
             _ => false,
@@ -3207,7 +3452,8 @@ pub fn print_cue_mapping(game_dir: &Path, catalog: Option<&Catalog>, all: bool) 
         ids.dedup();
         let mut own = 0;
         for id in &ids {
-            match ga.weapon_cue_for(id) {
+            let art = cat.get(id).and_then(|t| t.ext.content_art.as_deref());
+            match ga.weapon_cue_for(id, art) {
                 Some(n) => {
                     own += 1;
                     println!("  weapon {id:<10} -> {n}");
@@ -3672,6 +3918,7 @@ when at 0:00 do say "HQ briefing" voice X01_HQ_M01_02881; say "Fletcher reply" v
             music_dir: MusicDirector::new(),
             music: None,
             music_retry: 0,
+            focus_music_faction: None,
             ambience: MapAmbience::default(),
             ambient_primary: None,
             ambient_detail: None,
@@ -3871,5 +4118,90 @@ when at 0:00 do say "HQ briefing" voice X01_HQ_M01_02881; say "Fletcher reply" v
         let ack = sess.pending.acks_since(0).next().unwrap();
         assert_eq!(ack.kind, OrderFeedbackKind::Move);
         assert!(ack.lead_unit.is_some());
+    }
+
+    /// Phase 128: original faction audio packs (Bloom, Rustborn, Lattice) load via CueLibrary,
+    /// decode and stream cleanly, and route voices/announcer/music/SFX exclusively to original
+    /// WAV cues (zero FA audio reused).
+    #[test]
+    fn phase128_original_faction_audio_loads_decodes_and_never_reuses_fa() {
+        use crate::pending_orders::{AckUnitInfo, OrderFeedbackKind};
+        let content_dir = crate::faction::default_content_dir().expect("farust-content dir present");
+        let mut lib = CueLibrary::empty();
+        lib.scan_content_dir(&content_dir);
+        for fac in ["bloom", "rustborn", "lattice"] {
+            let bank = VoiceBank::from_key(fac);
+            assert_eq!(bank.original_key(), Some(fac));
+            // Every one of the 16 announcer events resolves to an original WAV cue.
+            for ev in AnnouncerEvent::ALL {
+                let cands = bank.announcer_cues(ev, ev.default_cues());
+                assert_eq!(cands.len(), 1);
+                let cue = &cands[0];
+                assert!(cue.starts_with(&format!("{fac}_announcer_")), "{cue}");
+                assert!(lib.is_original_content_cue(cue), "{fac}: missing announcer cue {cue}");
+                let clips = lib.clips(cue);
+                assert!(!clips.is_empty() && clips[0].frames() > 0, "{cue} failed to decode");
+            }
+            // All 11 category voices and 5 order acknowledgements resolve and decode.
+            for cat in SELECT_CATEGORIES {
+                let cue = format!("{fac}_select_{cat}");
+                assert!(lib.is_original_content_cue(&cue), "missing {cue}");
+                assert!(!lib.clips(&cue).is_empty(), "{cue} failed to decode");
+            }
+            for kind in ACK_KINDS {
+                let cue = format!("{fac}_ack_{kind}");
+                assert!(lib.is_original_content_cue(&cue), "missing {cue}");
+                assert!(!lib.clips(&cue).is_empty(), "{cue} failed to decode");
+            }
+            // All 5 music stingers stream cleanly from disk via PcmStream::open_wav.
+            for stinger in MUSIC_STINGERS {
+                let cue = format!("{fac}_music_{stinger}");
+                assert!(lib.is_original_content_cue(&cue), "missing {cue}");
+                assert!(lib.stream(&cue, 0).is_some(), "{cue} failed to open stream");
+            }
+            // Fallback weapon / destroy / nuke / construct / activate / gate-in cues.
+            for cue in [
+                bank.weapon_fallback(false, false),
+                bank.weapon_fallback(true, false),
+                bank.weapon_fallback(false, true),
+                bank.destroy(false, 1),
+                bank.destroy(false, 2),
+                bank.destroy(false, 4),
+                bank.destroy(true, 1),
+                bank.nuke_impact(),
+                bank.gate_in(),
+                format!("{fac}_construct_start"),
+                format!("{fac}_construct_loop"),
+                format!("{fac}_activate"),
+            ] {
+                assert!(lib.is_original_content_cue(&cue), "missing {cue}");
+                assert!(!lib.clips(&cue).is_empty(), "{cue} failed to decode");
+            }
+            // Order acknowledgement candidates never reference FA cues.
+            let sample =
+                AckUnitInfo { type_id: format!("{fac}_sample"), role: Role::Mobile, domain: NavDomain::Land, tier: 1 };
+            for kind in [
+                OrderFeedbackKind::Move,
+                OrderFeedbackKind::Attack,
+                OrderFeedbackKind::Build,
+                OrderFeedbackKind::Stop,
+                OrderFeedbackKind::Upgrade,
+            ] {
+                let cands = unit_ack_cues(kind, fac, &sample);
+                assert!(!cands.is_empty());
+                for c in &cands {
+                    assert!(c.starts_with(&format!("{fac}_")), "non-original ack candidate {c} for {fac}");
+                }
+            }
+        }
+        assert_eq!(lib.decode_failures, 0);
+
+        // MenuAudio plays faction selection stingers using content audio alone (no FA install needed).
+        let mut menu = MenuAudio::with_engine(AudioEngine::with_library(lib, false, false)).unwrap();
+        for fac in ["bloom", "rustborn", "lattice"] {
+            assert!(menu.play_faction_stinger(fac), "{fac} select stinger did not play");
+            assert_eq!(menu.played.get(&format!("{fac}_music_select")), Some(&1));
+        }
+        assert!(!menu.play_faction_stinger("uef"), "FA factions do not play original stingers");
     }
 }

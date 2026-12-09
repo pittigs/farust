@@ -673,9 +673,16 @@ impl LocDb {
         }
     }
 
-    /// Loads every installed `loc_<LANG>.scd` (plus loose `loc/<LANG>/`, `$XDG_DATA_HOME/farust/loc/<LANG>/`,
-    /// `lua.scd` help tables, and blueprint enhancement metadata) from `game_dir`. Never panics.
+    /// Loads every installed `loc_<LANG>.scd` (plus loose `loc/<LANG>/`, active mods + bundled
+    /// original content packs, `$XDG_DATA_HOME/farust/loc/<LANG>/`, `lua.scd` help tables, and
+    /// blueprint enhancement metadata) from `game_dir`. Never panics.
     pub fn load(game_dir: &Path) -> Self {
+        let mods = crate::faction::mods_with_content(None);
+        Self::load_with_mods(game_dir, &mods)
+    }
+
+    /// Loads localization tables from `game_dir` plus loose `<mod>/loc/<LANG>/*.lua` from `mods`.
+    pub fn load_with_mods(game_dir: &Path, mods: &[crate::mods::Mod]) -> Self {
         let active = crate::settings::language();
         let mut db = Self {
             active_lang: active,
@@ -720,12 +727,15 @@ impl LocDb {
             }
         }
 
-        // 2. Loose loc/<LANG>/*.lua in game_dir and $XDG_DATA_HOME/farust/loc/<LANG>/*.lua
+        // 2. Loose loc/<LANG>/*.lua in game_dir, mods/content packs, and $XDG_DATA_HOME/farust/loc/<LANG>/*.lua
         let mut loose_roots = vec![game_dir.join("loc")];
-        // Phase 124: content packages / mods ship their own unit strings (`<mod>/loc/<LANG>/`).
-        for m in crate::mods::active().unwrap_or_default() {
+        // Phase 124/128: content packages / mods ship their own unit strings (`<mod>/loc/<LANG>/`).
+        for m in mods {
             if let Some(d) = &m.dir {
-                loose_roots.push(d.join("loc"));
+                let loc_dir = d.join("loc");
+                if !loose_roots.contains(&loc_dir) {
+                    loose_roots.push(loc_dir);
+                }
             }
         }
         if let Some(dd) = crate::settings::data_dir() {
@@ -760,7 +770,7 @@ impl LocDb {
                     }
                 }
                 if added > 0 {
-                    sources.insert(code, LangSource::Dir(dir));
+                    sources.entry(code).or_insert(LangSource::Dir(dir));
                 }
             }
         }
@@ -936,7 +946,14 @@ impl LocDb {
         self.lookup_lang(lang, &key).filter(|s| !s.trim().is_empty())
     }
 
-    /// Localized unit description / rollover help text from `unitdescription.lua`.
+    /// Localized unit help text (`<id>_help` from content packages/mods), else `fallback`.
+    pub fn unit_help_lang(&self, lang: &str, unit_id: &str, fallback: &str) -> String {
+        let key = format!("{}_help", unit_id.to_ascii_lowercase());
+        self.lookup_lang(lang, &key).filter(|s| !s.trim().is_empty()).unwrap_or_else(|| fallback.to_string())
+    }
+
+    /// Localized unit description / rollover help text from `unitdescription.lua` (or `<id>_help`
+    /// for original content-faction units).
     pub fn unit_description_lang(&self, lang: &str, unit_id: &str) -> Option<String> {
         let id = unit_id.to_ascii_lowercase();
         let code = normalize_lang(lang);
@@ -963,6 +980,16 @@ impl LocDb {
             } else if !raw.trim().is_empty() {
                 return Some(raw.trim().to_string());
             }
+        }
+        let help_key = format!("{id}_help");
+        if let Some(v) = self
+            .tables
+            .get(&code)
+            .and_then(|t| t.get(&help_key))
+            .or_else(|| self.tables.get("us").and_then(|t| t.get(&help_key)))
+            .filter(|s| !s.trim().is_empty())
+        {
+            return Some(v.trim().to_string());
         }
         builtin_unit_desc(&code, &id).map(str::to_string)
     }
@@ -1145,10 +1172,7 @@ pub fn unit_proper_name(unit_id: &str) -> Option<String> {
 /// Phase 124: help text of a content unit (`<id>_help` in the loaded tables, e.g. a content
 /// package's `loc/<LANG>/*.lua`), else `fallback` (the blueprint's `Help`).
 pub fn unit_help(unit_id: &str, fallback: &str) -> String {
-    let key = format!("{}_help", unit_id.to_ascii_lowercase());
-    with_db(|db, lang| db.lookup_lang(lang, &key))
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| fallback.to_string())
+    with_db(|db, lang| db.unit_help_lang(lang, unit_id, fallback))
 }
 
 pub fn unit_description(unit_id: &str) -> Option<String> {
@@ -2003,6 +2027,40 @@ mod tests {
             }
         }
         assert!(used > 50, "found only {used} tr() keys");
+    }
+
+    #[test]
+    fn phase128_content_faction_units_have_complete_loc_strings() {
+        let Some(pack_dir) = crate::faction::default_content_dir() else {
+            return;
+        };
+        let mods = crate::faction::mods_with_content(Some(&pack_dir));
+        let db = LocDb::load_with_mods(Path::new("/nonexistent"), &mods);
+        let units_dir = pack_dir.join("units");
+        let mut checked = 0usize;
+        for entry in std::fs::read_dir(&units_dir).unwrap().flatten() {
+            let p = entry.path();
+            if !p.is_dir() {
+                continue;
+            }
+            let Some(uid) = p.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let bp = p.join(format!("{uid}_unit.bp"));
+            if !bp.is_file() {
+                continue;
+            }
+            let proper = db.unit_proper_name_lang("us", uid);
+            assert!(proper.as_deref().is_some_and(|s| !s.trim().is_empty()), "{uid}: missing <id>_name");
+            let desc = db.unit_display_name_lang("us", uid, "");
+            assert!(!desc.trim().is_empty() && !desc.eq_ignore_ascii_case(uid), "{uid}: missing <id>_desc");
+            let help = db.unit_help_lang("us", uid, "");
+            assert!(!help.trim().is_empty(), "{uid}: missing <id>_help");
+            let ud = db.unit_description_lang("us", uid);
+            assert_eq!(ud.as_deref(), Some(help.trim()), "{uid}: unit_description_lang should resolve <id>_help");
+            checked += 1;
+        }
+        assert_eq!(checked, 194, "expected 66 Bloom + 57 Rustborn + 71 Lattice = 194 units");
     }
 }
 

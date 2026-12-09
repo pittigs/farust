@@ -4,6 +4,7 @@
 mod analysis_screen;
 mod campaign_screens;
 mod challenge_screens;
+mod faction_select_screen;
 mod first_run_screens;
 mod lobby_ii_screens;
 mod mod_browser_screen;
@@ -14,6 +15,7 @@ mod playthrough;
 mod profile_screen;
 mod steam_screen;
 
+pub(crate) use faction_select_screen::tutorial_challenge_id;
 pub use playthrough::cmd_playthrough;
 
 use std::collections::BTreeMap;
@@ -183,6 +185,8 @@ pub enum ScreenId {
     Analysis,
     /// Phase 147: playtest reports filed in matches (F9).
     Playtest,
+    /// Phase 128: faction select screen with lore blurbs, UI themes and per-faction tutorials.
+    Factions,
 }
 
 impl FromStr for ScreenId {
@@ -216,8 +220,9 @@ impl FromStr for ScreenId {
             "achievements" => Ok(ScreenId::Achievements),
             "analysis" | "coach" => Ok(ScreenId::Analysis),
             "playtest" | "reports" => Ok(ScreenId::Playtest),
+            "factions" | "faction" | "faction-select" => Ok(ScreenId::Factions),
             other => Err(format!(
-                "unknown menu screen '{other}' (main, skirmish, multiplayer, mp-lobby, replays, mods, options, keys, campaign, briefing, debrief, profile, lobbies, mod-browser, first-run, first-run-browse, first-run-hardware, first-run-language, first-run-start, patch-notes, steam, challenges, challenge-result, achievements, analysis, playtest)"
+                "unknown menu screen '{other}' (main, skirmish, factions, multiplayer, mp-lobby, replays, mods, options, keys, campaign, briefing, debrief, profile, lobbies, mod-browser, first-run, first-run-browse, first-run-hardware, first-run-language, first-run-start, patch-notes, steam, challenges, challenge-result, achievements, analysis, playtest)"
             )),
         }
     }
@@ -375,6 +380,12 @@ enum Action {
     ChallengeWatch,
     ChallengeRetry,
     ChallengeBack,
+    /// Phase 128: faction select screen (open from Main/Skirmish, row select, pick, tutorial, back).
+    OpenFactions(ScreenId),
+    FactionSelect(usize),
+    FactionChooseForSkirmish,
+    FactionPlayTutorial,
+    FactionBack,
     // Skirmish extras
     Skirmish(LobbyAction),
     CycleAiDiff,
@@ -585,6 +596,8 @@ struct MenuState {
     /// Phase 147: cached playtest reports (refreshed on navigation).
     playtest_reports: Vec<crate::playtest::Report>,
     playtest_selected: usize,
+    /// Phase 128: faction select screen state.
+    factions: faction_select_screen::FactionSelectPage,
 }
 
 impl MenuState {
@@ -679,6 +692,7 @@ impl MenuState {
             analysis: analysis_screen::AnalysisPage::default(),
             playtest_reports: crate::playtest::list_reports(&crate::playtest::playtest_dir()),
             playtest_selected: 0,
+            factions: faction_select_screen::FactionSelectPage::new(),
         };
         // Phase 96: opt-in update check on a background thread (never blocks startup).
         if opts.snapshot.is_none() {
@@ -686,6 +700,7 @@ impl MenuState {
         }
         match st.screen {
             ScreenId::Playtest => st.navigate(st.screen),
+            ScreenId::Factions => st.navigate(st.screen),
             ScreenId::Challenges | ScreenId::Achievements | ScreenId::ChallengeResult => st.navigate(st.screen),
             ScreenId::Analysis => {
                 if let Some(ref rp) = opts.replay {
@@ -1314,6 +1329,17 @@ impl MenuState {
             ScreenId::Main => {
                 self.playtest_reports = crate::playtest::list_reports(&crate::playtest::playtest_dir());
             }
+            ScreenId::Factions => {
+                self.factions.reload();
+                if let Some(def) = self.factions.current() {
+                    let msg = if def.tagline.is_empty() {
+                        def.name.clone()
+                    } else {
+                        format!("{} — {}", def.name, def.tagline)
+                    };
+                    self.set_status(msg, false);
+                }
+            }
             ScreenId::ChallengeResult => self.challenges.reload(),
             ScreenId::Multiplayer => {
                 self.mp_join_addr = self.settings.last_host.clone();
@@ -1344,6 +1370,14 @@ impl MenuState {
         } else {
             (env_theme.unwrap_or(self.settings.ui_theme), self.settings.default_faction)
         };
+        if self.screen == ScreenId::Factions
+            && let Some(def) = self.factions.current()
+        {
+            if !def.is_builtin() && def.theme.is_some() {
+                return Some(ClassicPalette::for_faction_def(def));
+            }
+            return (theme_mode == UiTheme::Classic).then(|| ClassicPalette::for_faction_def(def));
+        }
         if theme_mode == UiTheme::Classic {
             Some(ClassicPalette::for_faction_key(FACTION_KEYS[faction_idx % FACTION_KEYS.len()]))
         } else {
@@ -1376,6 +1410,7 @@ impl MenuState {
             ScreenId::Achievements => self.draw_achievements(c),
             ScreenId::Analysis => self.draw_analysis(c),
             ScreenId::Playtest => self.draw_playtest(c),
+            ScreenId::Factions => self.draw_factions(c),
         }
     }
 
@@ -1403,6 +1438,7 @@ impl MenuState {
             ScreenId::Achievements => self.achievement_widgets(w, h),
             ScreenId::Analysis => self.analysis_widgets(w, h),
             ScreenId::Playtest => self.playtest_widgets(w, h),
+            ScreenId::Factions => self.faction_widgets(w, h),
         }
     }
 
@@ -1413,6 +1449,22 @@ impl MenuState {
         let bx = (w * 0.08).max(48.0);
         let by0 = (h * 0.30).max(185.0);
         Rect::new(bx, (by0 + MAIN_ENTRIES as f32 * MAIN_PITCH + 38.0).min(h - 26.0), 280.0, 24.0)
+    }
+
+    /// Phase 128: FACTIONS button inside the right-hand Commander Profile card on Main.
+    fn main_factions_btn_rect(w: f32, h: f32) -> Option<Rect> {
+        let bx = (w * 0.08).max(48.0);
+        let by0 = (h * 0.30).max(185.0);
+        let nav_y = by0 - 18.0;
+        let nav_h = MAIN_ENTRIES as f32 * MAIN_PITCH - 6.0 + 36.0;
+        let rx = (w - 430.0).max(bx + 340.0);
+        if rx + 380.0 <= w - 24.0 && nav_y + nav_h <= h - 10.0 {
+            let y = nav_y + nav_h - 108.0;
+            if y >= nav_y + 255.0 {
+                return Some(Rect::new(rx + 12.0, y, 380.0 - 24.0, 38.0));
+            }
+        }
+        None
     }
 
     fn main_widgets(&self, w: f32, h: f32) -> Vec<(Rect, Action)> {
@@ -1445,6 +1497,9 @@ impl MenuState {
         out.push((self.patch_notes_link_rect(w, h), Action::Go(ScreenId::PatchNotes)));
         if let Some(r) = self.update_notice_rect(w) {
             out.push((r, Action::Go(ScreenId::PatchNotes)));
+        }
+        if let Some(r) = Self::main_factions_btn_rect(w, h) {
+            out.push((r, Action::OpenFactions(ScreenId::Main)));
         }
         out
     }
@@ -1522,6 +1577,9 @@ impl MenuState {
                 );
                 y += 30.0;
             }
+            if let Some(r) = Self::main_factions_btn_rect(w, h) {
+                c.button(r, &tr("ui.factions", "FACTIONS"), WState { hover: c.is_hover(r), ..Default::default() });
+            }
             c.text(
                 inner.x,
                 inner.bottom() - 44.0,
@@ -1536,12 +1594,16 @@ impl MenuState {
     // ---- Skirmish (Lobby + AI Difficulty / Victory / Unit Cap) ---------------
 
     fn skirmish_widgets(&self, w: f32, h: f32) -> Vec<(Rect, Action)> {
+        let f = Frame::new(w, h);
         let Some(ref lob) = self.lobby else {
-            let f = Frame::new(w, h);
-            return vec![(f.footer_button(0, false, 160.0), Action::BackToMain)];
+            return vec![
+                (f.footer_button(0, false, 160.0), Action::BackToMain),
+                (f.footer_button(1, false, 160.0), Action::OpenFactions(ScreenId::Skirmish)),
+            ];
         };
         let mut out: Vec<(Rect, Action)> =
             lobby::widgets(lob, w, h).into_iter().map(|(r, a)| (r, Action::Skirmish(a))).collect();
+        out.push((f.footer_button(1, false, 160.0), Action::OpenFactions(ScreenId::Skirmish)));
         // Extra cyclers placed neatly in the info block above the seed bar
         let c = Frame::new(w, h).content;
         let list_w = (c.w * 0.32).clamp(300.0, 430.0);
@@ -1605,12 +1667,22 @@ impl MenuState {
                 "BACK",
                 WState { hover: c.is_hover(f.footer_button(0, false, 160.0)), ..Default::default() },
             );
+            let fb = f.footer_button(1, false, 160.0);
+            c.button(
+                fb,
+                &crate::loc::tr("ui.factions", "FACTIONS"),
+                WState { hover: c.is_hover(fb), ..Default::default() },
+            );
             return;
         };
         lobby::draw(c, lob);
         for (r, act) in self.skirmish_widgets(c.w, c.h) {
             let st = WState { hover: c.is_hover(r), ..Default::default() };
             match act {
+                Action::OpenFactions(_) => {
+                    let lbl = crate::loc::tr("ui.factions", "FACTIONS");
+                    c.button(r, &lbl, st);
+                }
                 Action::CycleAiDiff => {
                     c.text_in(Rect::new(r.x - 106.0, r.y, 100.0, r.h), bold(13.0), "AI LEVEL", theme::DIM, Align::Left);
                     c.cycler(r, self.ai_difficulty.name(), st);
@@ -2836,6 +2908,24 @@ impl MenuState {
             | Action::ChallengeWatch
             | Action::ChallengeRetry
             | Action::ChallengeBack => return self.challenge_click(act),
+            Action::OpenFactions(ret) => {
+                self.factions.return_to = ret;
+                self.factions.reload();
+                if ret == ScreenId::Skirmish
+                    && let Some(ref lob) = self.lobby
+                    && let Some(slot) = lob.slots.iter().find(|s| s.kind == crate::lobby::SlotKind::Human)
+                    && let Some((key, _)) = lob.factions.get(slot.faction)
+                {
+                    self.factions.select_by_key(key);
+                } else {
+                    self.factions.select_by_key(FACTION_KEYS[self.settings.default_faction % FACTION_KEYS.len()]);
+                }
+                self.navigate(ScreenId::Factions);
+            }
+            Action::FactionSelect(_)
+            | Action::FactionChooseForSkirmish
+            | Action::FactionPlayTutorial
+            | Action::FactionBack => return self.faction_click(act),
             Action::PlaytestSelect(_)
             | Action::PlaytestOpen(_)
             | Action::PlaytestToggleClosed(_)
@@ -3590,6 +3680,8 @@ enum MenuEvent {
     StartTutorial,
     /// Phase 92: the wizard switched the game folder (fonts / art changed: rebuild the atlas).
     GameDirChanged,
+    /// Phase 128: preview a faction's original select music stinger on the Faction Select screen.
+    PlayFactionStinger(String),
 }
 
 // ---------------------------------------------------------------------------
@@ -3770,6 +3862,11 @@ impl ShellApp {
                 if let ActiveMode::Menu(Some(ref mut gpu)) = self.active {
                     gpu.reload_fonts(&self.state.fonts);
                     gpu.window.request_redraw();
+                }
+            }
+            MenuEvent::PlayFactionStinger(key) => {
+                if let Some(a) = self.menu_audio() {
+                    a.play_faction_stinger(&key);
                 }
             }
             MenuEvent::SettingsChanged => {
@@ -4241,9 +4338,20 @@ impl ApplicationHandler for ShellApp {
                                 ScreenId::LobbyBrowser => self.state.navigate(ScreenId::Multiplayer),
                                 ScreenId::ModBrowser => self.state.navigate(ScreenId::Mods),
                                 ScreenId::Briefing | ScreenId::Debrief => self.state.navigate(ScreenId::Campaign),
+                                ScreenId::Factions => self.state.navigate(self.state.factions.return_to),
                                 ScreenId::FirstRun(_) => self.state.first_run_back(),
                                 _ => self.state.navigate(ScreenId::Main),
                             }
+                            redraw = true;
+                        }
+                        PhysicalKey::Code(KeyCode::ArrowUp) if self.state.screen == ScreenId::Factions => {
+                            let ev = self.state.faction_select_relative(-1);
+                            self.handle_menu_event(event_loop, ev);
+                            redraw = true;
+                        }
+                        PhysicalKey::Code(KeyCode::ArrowDown) if self.state.screen == ScreenId::Factions => {
+                            let ev = self.state.faction_select_relative(1);
+                            self.handle_menu_event(event_loop, ev);
                             redraw = true;
                         }
                         PhysicalKey::Code(KeyCode::ArrowUp) if self.state.screen == ScreenId::Skirmish => {
@@ -4587,12 +4695,21 @@ fn build_skirmish_from_menu(
     Ok((session, map, meshes))
 }
 
+fn mission_needs_content_pack(m: &crate::mission::Mission) -> bool {
+    m.armies.iter().any(|a| !matches!(a.faction.as_str(), "uef" | "aeon" | "cybran" | "seraphim"))
+}
+
 fn build_mission_from_source(
     game_dir: &Path,
     source: &str,
 ) -> Result<(PlaySession, MapContext, UnitMeshCache), String> {
     let m = crate::mission::Mission::parse(source)?;
-    let mut catalog = Catalog::load(game_dir)?;
+    let mut catalog = if mission_needs_content_pack(&m) {
+        let mods = crate::faction::mods_with_content(None);
+        Catalog::load_with_mods(game_dir, &mods)?
+    } else {
+        Catalog::load(game_dir)?
+    };
     m.ensure_catalog_types(&mut catalog, game_dir)?;
     let map = MapContext::load(game_dir, &m.map)?;
     let meshes = UnitMeshCache::load(Some(game_dir), &catalog);
@@ -4632,7 +4749,19 @@ fn build_replay_from_menu(
     bookmarks: Vec<Bookmark>,
     jump_bm: Option<usize>,
 ) -> Result<(PlaySession, MapContext, UnitMeshCache), String> {
-    let mut catalog = Catalog::load(game_dir)?;
+    let needs_content = !rep.header.mods.is_empty()
+        || rep
+            .header
+            .mission
+            .as_deref()
+            .and_then(|s| crate::mission::Mission::parse(s).ok())
+            .is_some_and(|m| mission_needs_content_pack(&m));
+    let mut catalog = if needs_content {
+        let mods = crate::faction::mods_with_content(None);
+        Catalog::load_with_mods(game_dir, &mods)?
+    } else {
+        Catalog::load(game_dir)?
+    };
     if let Some(src) = &rep.header.mission {
         crate::mission::ensure_mission_types_src(src, &mut catalog, game_dir)?;
     }
@@ -4768,6 +4897,8 @@ mod tests {
         assert_eq!(ScreenId::from_str("first-run-start").unwrap(), ScreenId::FirstRun(FirstRunStep::Start));
         assert_eq!(ScreenId::from_str("analysis").unwrap(), ScreenId::Analysis);
         assert_eq!(ScreenId::from_str("coach").unwrap(), ScreenId::Analysis);
+        assert_eq!(ScreenId::from_str("factions").unwrap(), ScreenId::Factions);
+        assert_eq!(ScreenId::from_str("faction-select").unwrap(), ScreenId::Factions);
         assert!(ScreenId::from_str("bogus").is_err());
     }
 
@@ -4824,6 +4955,7 @@ mod tests {
             ScreenId::ChallengeResult,
             ScreenId::Achievements,
             ScreenId::Analysis,
+            ScreenId::Factions,
         ] {
             st.screen = screen;
             let mut c = Canvas::new(1280.0, 800.0, &st.fonts, &st.images, Some((200.0, 200.0)));
@@ -5325,6 +5457,7 @@ mod tests {
             ScreenId::ChallengeResult,
             ScreenId::Achievements,
             ScreenId::Analysis,
+            ScreenId::Factions,
             ScreenId::FirstRun(FirstRunStep::Install),
             ScreenId::FirstRun(FirstRunStep::Browse),
             ScreenId::FirstRun(FirstRunStep::Hardware),
@@ -5778,11 +5911,11 @@ mod tests {
         assert_eq!(main[k + 1].1, Action::Go(ScreenId::Multiplayer));
         assert!(main.iter().all(|(r, _)| r.bottom() <= 720.0));
         st.navigate(ScreenId::Challenges);
-        assert_eq!(st.challenges.list.len(), 15);
+        assert_eq!(st.challenges.list.len(), 18);
         let ws = st.challenge_widgets(1280.0, 720.0);
         assert_eq!(
             ws.iter().filter(|(_, a)| matches!(a, Action::ChallengeSelect(_))).count(),
-            15,
+            18,
             "every row fits 720"
         );
         let row = ws.iter().find(|(_, a)| *a == Action::ChallengeSelect(6)).unwrap().0;
@@ -5891,5 +6024,81 @@ mod tests {
         let back = ws.iter().find(|(_, a)| *a == Action::AnalysisBack).unwrap().0;
         st.click(1280.0, 720.0, back.center().0, back.center().1);
         assert_eq!(st.screen, ScreenId::Replays);
+    }
+
+    #[test]
+    fn phase128_faction_select_screen_shows_lore_themes_and_selects_skirmish() {
+        let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
+        st.lobby = Some(LobbyState::with_maps(
+            Path::new("/nonexistent"),
+            vec![LobbyMap { id: "SCMP_001".into(), name: "Burial Mounds".into(), size: (256, 256), armies: 2 }],
+            "SCMP_001",
+            7,
+            "Commander",
+            0,
+        ));
+        // Reachable from Main and from Skirmish.
+        let main_ws = st.main_widgets(1280.0, 720.0);
+        let open_btn = main_ws.iter().find(|(_, a)| *a == Action::OpenFactions(ScreenId::Main)).unwrap().0;
+        st.click(1280.0, 720.0, open_btn.center().0, open_btn.center().1);
+        assert_eq!(st.screen, ScreenId::Factions);
+        assert_eq!(st.factions.return_to, ScreenId::Main);
+        assert!(st.factions.factions.len() >= 7, "expected 4 FA + 3 original factions");
+
+        // Every faction renders cleanly; original factions activate their custom palette while
+        // FA factions fall back to Modern FA (`None`) when Modern theme is selected.
+        st.settings.ui_theme = UiTheme::Modern;
+        for i in 0..st.factions.factions.len() {
+            let ws = st.faction_widgets(1280.0, 720.0);
+            let row = ws.iter().find(|(_, a)| *a == Action::FactionSelect(i)).unwrap().0;
+            let ev = st.click(1280.0, 720.0, row.center().0, row.center().1);
+            let def = st.factions.current().unwrap();
+            assert!(!def.lore_text().is_empty(), "{} missing lore", def.key);
+            assert!(matches!(ev, MenuEvent::PlayFactionStinger(ref k) if k == &def.key));
+            let pal = st.preview_classic_palette();
+            if def.is_builtin() {
+                assert!(pal.is_none(), "FA faction {} should fall back to FA Modern look", def.key);
+            } else {
+                assert!(pal.is_some(), "original faction {} should activate custom UI theme", def.key);
+                assert!(
+                    st.faction_widgets(1280.0, 720.0).iter().any(|(_, a)| *a == Action::FactionPlayTutorial),
+                    "original faction {} should offer PLAY TUTORIAL",
+                    def.key
+                );
+            }
+            let mut c = Canvas::new(1280.0, 720.0, &st.fonts, &st.images, None);
+            st.draw(&mut c);
+            let idx: usize = c.batches.iter().map(|b| b.idx.len()).sum();
+            assert!(idx > 400, "Factions screen drew too few indices for {}", def.key);
+        }
+
+        // Selecting Verdant Bloom for Skirmish assigns it to the human lobby slot and opens Skirmish.
+        let bloom_idx = st.factions.factions.iter().position(|f| f.key == "bloom").unwrap();
+        st.faction_click(Action::FactionSelect(bloom_idx));
+        // Clicking PLAY TUTORIAL launches that faction's Phase 104 tutorial challenge directly.
+        let ws = st.faction_widgets(1280.0, 720.0);
+        let tut = ws.iter().find(|(_, a)| *a == Action::FactionPlayTutorial).unwrap().0;
+        let ev = st.click(1280.0, 720.0, tut.center().0, tut.center().1);
+        assert!(
+            matches!(ev, MenuEvent::StartChallenge(ref src) if src.contains("challenge bloom_roots tutorial")),
+            "PLAY TUTORIAL should launch bloom_roots challenge"
+        );
+        let ws = st.faction_widgets(1280.0, 720.0);
+        let choose = ws.iter().find(|(_, a)| *a == Action::FactionChooseForSkirmish).unwrap().0;
+        st.click(1280.0, 720.0, choose.center().0, choose.center().1);
+        assert_eq!(st.screen, ScreenId::Skirmish);
+        let lob = st.lobby.as_ref().unwrap();
+        assert_eq!(lob.factions[lob.slots[0].faction].0, "bloom");
+
+        // Opening Factions from Skirmish returns to Skirmish on BACK.
+        let sws = st.skirmish_widgets(1280.0, 720.0);
+        let sk_fac = sws.iter().find(|(_, a)| *a == Action::OpenFactions(ScreenId::Skirmish)).unwrap().0;
+        st.click(1280.0, 720.0, sk_fac.center().0, sk_fac.center().1);
+        assert_eq!(st.screen, ScreenId::Factions);
+        assert_eq!(st.factions.current().unwrap().key, "bloom");
+        let fws = st.faction_widgets(1280.0, 720.0);
+        let back = fws.iter().find(|(_, a)| *a == Action::FactionBack).unwrap().0;
+        st.click(1280.0, 720.0, back.center().0, back.center().1);
+        assert_eq!(st.screen, ScreenId::Skirmish);
     }
 }

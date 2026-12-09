@@ -1,0 +1,17 @@
+# Phase 128 tutorial challenge: Verdant Bloom. Run headless: farust challenge solve bloom_roots
+mission "Living Roots"
+map SCMP_007
+victory sandbox
+challenge bloom_roots tutorial
+briefing "Verdant Bloom structures grow inside a living root network. The Gardener and Seedlings carry mobile root tips that can plant Root Nodes and Tap Roots anywhere."
+briefing "Plant 3 Root Nodes to spread your network, grow 3 Tap Roots and a Land Nursery, and raise 6 Thornbacks."
+score time
+medal bronze 6:00
+medal silver 4:00
+medal gold 2:45
+army 0 faction bloom human at ARMY_1
+army 1 faction uef ai none at ARMY_2
+objective roots primary "Plant 3 Root Nodes, 3 Tap Roots, 1 Land Nursery, and field 6 Thornbacks"
+when count 0 BLOOM_ROOT_NODE >= 3 and count 0 BLOOM_TAP_ROOT >= 3 and count 0 BLOOM_LAND_NURSERY >= 1 and count 0 BLOOM_THORNBACK >= 6 do objective roots complete; win 0
+when dead commander 0 do objective roots fail; lose 0
+when at 12:00 do objective roots fail; lose 0

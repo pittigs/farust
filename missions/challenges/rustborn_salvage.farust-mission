@@ -1,0 +1,19 @@
+# Phase 128 tutorial challenge: Rustborn Salvage Fleets. Run headless: farust challenge solve rustborn_salvage
+mission "Scrap Harvest"
+map SCMP_036
+victory sandbox
+challenge rustborn_salvage tutorial
+briefing "Rustborn Salvage Fleets run on reclaimed scrap and mobile crawlers. Pickers fill salvage holds from rock fields while Haulers ferry mass to your Foreman, crawlers, and Field Depots."
+briefing "Raise a Field Depot, harvest scrap on the plateau, and assemble 2 Haulers, 4 Clankers, and 2 deployable Tripods from your Land Crawler."
+score time
+medal bronze 5:00
+medal silver 3:15
+medal gold 2:00
+army 0 faction rustborn team 0 human at 128,128
+army 1 faction uef team 1 ai none at 222,80 no_acu
+start 0 RUSTBORN_PICKER x2 at 125,132
+start 0 RUSTBORN_LAND_CRAWLER_T1 x1 at 134,128
+objective salvage primary "Build 1 Field Depot and field 2 Haulers, 4 Clankers, and 2 Tripods"
+when count 0 RUSTBORN_FIELD_DEPOT >= 1 and count 0 RUSTBORN_HAULER >= 2 and count 0 RUSTBORN_CLANKER >= 4 and count 0 RUSTBORN_TRIPOD >= 2 do objective salvage complete; win 0
+when dead commander 0 do objective salvage fail; lose 0
+when at 12:00 do objective salvage fail; lose 0

@@ -5728,12 +5728,82 @@ games). Sim phases bump `RULES_VERSION`; FA-only matches keep their golden hashe
     archive entry 26 added); not verified by playing a rules-26 replay through the legacy
     dispatcher in this phase.
 
-### Phase 128 — Faction presentation (in progress 2026-12-09)
+### Phase 128 — Faction presentation (done; owner look/listen review open)
 - Faction select screen with lore blurbs, faction UI themes, announcer and unit voice
   sets (original recordings or licensed TTS), music stingers, per-faction tutorial
   challenge (Phase 104), loc strings for every new unit.
 - Exit: each new faction has 100 % voice/icon/tooltip coverage in `anim --coverage`-style
   audits and its own playable tutorial challenge.
+- **Done:**
+  - **Faction lore & UI themes** (`src/faction.rs`, `src/ui_kit.rs`, `src/hud.rs`,
+    `src/scene.rs`, `data/factions/*.bp`, `content/farust-content/factions/*/*_faction.bp`):
+    added `Tagline`, `Lore`, and `Playstyle` to all seven faction blueprints (4 FA +
+    3 original), aligned original faction `Theme` palettes to `docs/ART_STYLE.md`
+    (`bloom` `#7AB82E`/`#98D44A`/`#E2C044`/`#11160DE0`, `rustborn`
+    `#DE6A26`/`#ED8E45`/`#F2B63D`/`#161210E0`, `lattice`
+    `#8464FF`/`#A68CFF`/`#ECE8FF`/`#0D0C18E0`), and applied custom panel tints in the
+    Modern HUD and Faction Select screen for original factions while keeping the four FA
+    factions on the stock FA look.
+  - **Faction Select screen** (`src/menu/faction_select_screen.rs`, `src/menu.rs`,
+    `src/lobby.rs`): reachable from Main (Commander Profile card) and Skirmish lobby
+    footer (`farust menu --screen factions`), displaying lore blurbs, playstyle notes,
+    signature Commander/Experimental units, 4-swatch UI palette chips, live per-faction UI
+    theme preview, `SELECT FOR SKIRMISH` (auto-enabling `farust-content` for original
+    factions), direct `PLAY TUTORIAL` launch for the three original factions, and
+    select-stinger audio preview. Passes the menu layout sweep across 1280×720…4K × all
+    UI scales (`menu_layout_fits_every_resolution_and_ui_scale`) and renders cleanly via
+    `farust menu --screen factions --snapshot`.
+  - **Original faction audio — zero FA reuse**
+    (`content/farust-content/src/audio/author_faction_audio.py`, `src/xact.rs`,
+    `src/audio_play.rs`, `content/farust-content/CREDITS.toml`, `docs/AUDIO-ISSUES.md`):
+    synthesized 147 deterministic original 48 kHz 16-bit PCM mono WAV cues (49 per faction:
+    all 16 `AnnouncerEvent::ALL`, 11 `SELECT_CATEGORIES`, 5 `ACK_KINDS`, 5 `MUSIC_STINGERS`,
+    8 weapon/destroy/nuke SFX, 4 construct/activate/gate-in cues) alongside the 150
+    per-unit `<art>_select.wav` cues (297 original CC-BY-SA-4.0 WAVs total, packed and
+    hash-verified via `farust asset pack` / `check`: 2,350 files, content sha256
+    `72def4c58a924882`). `CueLibrary::scan_content_dir` + `PcmStream::open_wav` index and
+    stream content WAVs; `VoiceBank::Original` routes all content-faction selection,
+    order-ack, announcer, weapon/destroy/construct SFX, and adaptive/end-game music
+    strictly to original cues without ever falling back to FA banks.
+  - **Localization & tooltips** (`src/loc.rs`, `content/farust-content/loc/us/*_units.lua`,
+    `data/loc/farust/*.lua`): emitted complete `<id>_name`, `<id>_desc`, and `<id>_help`
+    for all 194 new-faction units (66 Bloom + 57 Rustborn + 71 Lattice = 582 strings);
+    added `LocDb::load_with_mods`, `<id>_help` fallback in `unit_description_lang`, and
+    9 UI keys across all 11 `data/loc/farust/*.lua` tables (`loc-coverage --min 95`:
+    100.0 % US, 96.7 % in all 10 other FA languages).
+  - **Per-faction tutorial challenges (Phase 104)**
+    (`missions/challenges/bloom_roots.farust-mission`,
+    `missions/challenges/rustborn_salvage.farust-mission`,
+    `missions/challenges/lattice_network.farust-mission`, `src/challenge.rs`,
+    `src/challenge_solutions.rs`, `src/replay.rs`): added `"tutorial"` category,
+    content-pack loading in `challenge::load_data` and menu match/replay builders, fixed
+    `ReplayRecorder::for_world` to record `world.catalog().mods`, and added three playable
+    tutorial challenges — `bloom_roots` ("Living Roots", 2:25 Gold, `0ca560a00fcdedfc`),
+    `rustborn_salvage` ("Scrap Harvest", 1:40 Gold, `42c88839a9b96dad`), and
+    `lattice_network` ("Active Grid", 3:29 Gold, `390186d15d86e220`). `farust challenge
+    suite --threads 4`: 18 of 18 solutions reach Gold with 1t == 4t verified replays.
+  - **Presentation coverage audit** (`src/presentation_audit.rs`, `farust presentation
+    --coverage [GAME_DIR] [--content DIR] [--faction F] [--missing] [--units] [--json]`):
+    `anim --coverage`-style audit reporting 100 % voice, 100 % icon (atlas +
+    `_rest/_sel.png`), 100 % tooltip/loc (`_name/_desc/_help`), 16/16 announcer, 16/16
+    voice_set, 5/5 music stingers, lore, theme, original-voice-only check, and playable
+    tutorial challenge for `bloom` (66/66), `lattice` (71/71), and `rustborn` (57/57);
+    `icon-audit` 570/570 (100.0 %).
+  - **Sim parity**: zero sim/rules changes (`RULES_VERSION` unchanged; `farust sim-run
+    --ticks 10000 --hash` unchanged at `35db8f2bd7a6faf2`).
+- **Open (awaiting owner look/listen review):**
+  - Visual review in live play: the owner has not yet checked the Faction Select screen,
+    per-faction Modern HUD panel tints, or the three tutorial challenges interactively
+    (verified headlessly via layout sweep, Vulkan snapshot, and solver/replay runs).
+  - Audio listening review: because no redistributable local TTS voice engine was
+    installed on the build host, announcer and unit voice sets are currently original
+    procedurally synthesized formant/chime/telemetry motifs (CC-BY-SA-4.0, zero FA audio
+    reused). The owner should listen to them in play and decide whether to keep the
+    non-verbal faction voice signatures or later swap in original spoken recordings /
+    licensed TTS WAVs under `content/farust-content/factions/<fac>/audio/`.
+  - Non-English translations of the 194 new-faction unit strings
+    (`content/farust-content/loc/<LANG>/*_units.lua` beyond `us`) remain future work
+    (currently fall back to English `us`).
 
 ### Arc Y — Faction stories (129–130)
 

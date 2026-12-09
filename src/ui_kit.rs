@@ -139,31 +139,92 @@ pub struct ClassicPalette {
 }
 
 impl ClassicPalette {
-    /// Phase 122: palette of a catalog faction — its FA base palette, recoloured with the
-    /// definition's `Theme` for mod factions (FA factions keep their hand-tuned palettes).
-    pub fn for_faction(f: &crate::skirmish::Faction) -> Self {
-        let mut p = Self::for_faction_key(f.theme_key());
-        if let Some(d) = f.def.as_deref()
-            && !d.is_builtin()
-            && let Some(t) = d.theme
-        {
-            let shade = |c: [f32; 4], k: f32, a: f32| [c[0] * k, c[1] * k, c[2] * k, a];
-            p.border_outer = t.border;
-            p.border_inner = shade(t.border, 0.55, 0.85);
-            p.bracket = t.primary;
-            p.accent = t.accent;
-            p.panel_top = [t.panel_bg[0] * 1.4, t.panel_bg[1] * 1.4, t.panel_bg[2] * 1.4, 0.94];
-            p.panel_bot = [t.panel_bg[0] * 0.6, t.panel_bg[1] * 0.6, t.panel_bg[2] * 0.6, 0.95];
-            p.header_bg = shade(t.primary, 0.3, 0.96);
-            p.btn = shade(t.primary, 0.2, 0.96);
-            p.btn_hover = shade(t.primary, 0.32, 0.98);
-            p.btn_active = shade(t.primary, 0.5, 0.98);
+    /// Phase 128: derives a full UI palette from a faction `Theme` definition (used by non-FA
+    /// factions; FA factions keep their hand-tuned palettes below).
+    pub fn from_theme(name: &'static str, t: crate::faction::Theme) -> Self {
+        let shade = |c: [f32; 4], k: f32, a: f32| [(c[0] * k).min(1.0), (c[1] * k).min(1.0), (c[2] * k).min(1.0), a];
+        Self {
+            name,
+            panel_top: shade(t.panel_bg, 1.45, t.panel_bg[3].max(0.90)),
+            panel_bot: [t.panel_bg[0], t.panel_bg[1], t.panel_bg[2], t.panel_bg[3].max(0.86)],
+            header_bg: shade(t.primary, 0.30, 0.96),
+            border_outer: t.border,
+            border_inner: shade(t.border, 0.55, 0.85),
+            bracket: t.primary,
+            btn: shade(t.primary, 0.20, 0.96),
+            btn_hover: shade(t.primary, 0.32, 0.98),
+            btn_active: shade(t.primary, 0.50, 0.98),
+            accent: t.accent,
+            title_gold: t.accent,
         }
-        p
+    }
+
+    /// Phase 128: palette of a faction definition — hand-tuned FA palette for the four FA
+    /// built-ins, custom `Theme`-tinted palette for original / mod factions.
+    pub fn for_faction_def(d: &crate::faction::FactionDef) -> Self {
+        if d.is_builtin() {
+            return Self::for_faction_key(&d.key);
+        }
+        if let Some(t) = d.theme {
+            let tag = match d.key.as_str() {
+                "bloom" => "BLOOM",
+                "rustborn" => "RUSTBORN",
+                "lattice" => "LATTICE",
+                _ => "CUSTOM",
+            };
+            return Self::from_theme(tag, t);
+        }
+        Self::for_faction_key(if d.base.is_empty() { &d.key } else { &d.base })
+    }
+
+    /// Phase 122 / 128: palette of a catalog faction — FA factions keep their hand-tuned
+    /// palettes; original / mod factions use their `Theme` colours and panel tint.
+    pub fn for_faction(f: &crate::skirmish::Faction) -> Self {
+        if let Some(d) = f.def.as_deref() {
+            return Self::for_faction_def(d);
+        }
+        Self::for_faction_key(f.theme_key())
+    }
+
+    /// Phase 128: returns `Some(palette)` ONLY for non-FA factions that declare a custom `Theme`
+    /// (`None` for the four FA factions, which fall back to the stock FA Modern look).
+    pub fn custom_tint_for_faction(f: &crate::skirmish::Faction) -> Option<Self> {
+        let d = f.def.as_deref()?;
+        if d.is_builtin() || d.theme.is_none() {
+            return None;
+        }
+        Some(Self::for_faction_def(d))
     }
 
     pub fn for_faction_key(key: &str) -> Self {
         match key.trim().to_ascii_lowercase().as_str() {
+            "bloom" => Self::from_theme(
+                "BLOOM",
+                crate::faction::Theme {
+                    primary: [0x7A as f32 / 255.0, 0xB8 as f32 / 255.0, 0x2E as f32 / 255.0, 1.0],
+                    border: [0x98 as f32 / 255.0, 0xD4 as f32 / 255.0, 0x4A as f32 / 255.0, 1.0],
+                    accent: [0xE2 as f32 / 255.0, 0xC0 as f32 / 255.0, 0x44 as f32 / 255.0, 1.0],
+                    panel_bg: [0x11 as f32 / 255.0, 0x16 as f32 / 255.0, 0x0D as f32 / 255.0, 0xE0 as f32 / 255.0],
+                },
+            ),
+            "rustborn" => Self::from_theme(
+                "RUSTBORN",
+                crate::faction::Theme {
+                    primary: [0xDE as f32 / 255.0, 0x6A as f32 / 255.0, 0x26 as f32 / 255.0, 1.0],
+                    border: [0xED as f32 / 255.0, 0x8E as f32 / 255.0, 0x45 as f32 / 255.0, 1.0],
+                    accent: [0xF2 as f32 / 255.0, 0xB6 as f32 / 255.0, 0x3D as f32 / 255.0, 1.0],
+                    panel_bg: [0x16 as f32 / 255.0, 0x12 as f32 / 255.0, 0x10 as f32 / 255.0, 0xE0 as f32 / 255.0],
+                },
+            ),
+            "lattice" => Self::from_theme(
+                "LATTICE",
+                crate::faction::Theme {
+                    primary: [0x84 as f32 / 255.0, 0x64 as f32 / 255.0, 0xFF as f32 / 255.0, 1.0],
+                    border: [0xA6 as f32 / 255.0, 0x8C as f32 / 255.0, 0xFF as f32 / 255.0, 1.0],
+                    accent: [0xEC as f32 / 255.0, 0xE8 as f32 / 255.0, 0xFF as f32 / 255.0, 1.0],
+                    panel_bg: [0x0D as f32 / 255.0, 0x0C as f32 / 255.0, 0x18 as f32 / 255.0, 0xE0 as f32 / 255.0],
+                },
+            ),
             "aeon" => Self {
                 name: "AEON",
                 panel_top: [0.05, 0.15, 0.10, 0.94],

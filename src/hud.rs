@@ -680,6 +680,12 @@ fn faction_palette(session: &PlaySession) -> crate::ui_kit::ClassicPalette {
     }
 }
 
+/// Phase 128: returns a custom panel-tint palette for original / mod factions in Modern HUD
+/// mode (`None` for the four FA factions so they keep the exact stock FA Modern look).
+fn custom_faction_palette(session: &PlaySession) -> Option<crate::ui_kit::ClassicPalette> {
+    session.world.faction(session.human_army).and_then(crate::ui_kit::ClassicPalette::custom_tint_for_faction)
+}
+
 impl HudLayout {
     pub fn compute(session: &PlaySession, width: u32, height: u32) -> Self {
         Self::compute_with_theme(session, width, height, crate::settings::ui_theme())
@@ -1097,7 +1103,9 @@ fn build_hud_geometry_impl(
     }
 
     let pal = layout.classic.then(|| faction_palette(session));
-    let (brd_default, hdr_bg_default, title_gold, panel_bg_default) = match pal {
+    // Phase 128: custom factions tint Modern HUD panels with their theme; FA factions keep FA look.
+    let tint = pal.or_else(|| custom_faction_palette(session));
+    let (brd_default, hdr_bg_default, title_gold, panel_bg_default) = match tint {
         Some(p) => (p.border_outer, p.header_bg, p.title_gold, p.panel_bot),
         None => ([0.30, 0.44, 0.64, 0.95], [0.10, 0.18, 0.25, 0.96], [0.96, 0.84, 0.45, 1.0], [0.05, 0.07, 0.11, 0.88]),
     };
@@ -1376,8 +1384,10 @@ fn build_hud_geometry_impl(
             }
         }
     } else {
-        push_rect(&mut v, &mut i, 0.0, 0.0, w, 46.0, [0.06, 0.08, 0.12, 0.84], w, h);
-        push_rect(&mut v, &mut i, 0.0, 46.0, w, 2.0, [0.22, 0.45, 0.72, 0.85], w, h);
+        let top_bg = tint.map_or([0.06, 0.08, 0.12, 0.84], |p| p.panel_bot);
+        let top_rule = tint.map_or([0.22, 0.45, 0.72, 0.85], |p| p.border_outer);
+        push_rect(&mut v, &mut i, 0.0, 0.0, w, 46.0, top_bg, w, h);
+        push_rect(&mut v, &mut i, 0.0, 46.0, w, 2.0, top_rule, w, h);
 
         if let Some(a) = session.world.army(session.human_army) {
             let m_fill = (a.mass as f32 / a.mass_cap.max(1) as f32).clamp(0.0, 1.0);
@@ -1602,7 +1612,8 @@ fn build_hud_geometry_impl(
             fonts: ttf_fonts.as_deref(),
             w,
             h,
-            pal,
+            pal: tint,
+            classic: layout.classic,
         };
         draw_command_interface(session, &layout, &mut hb);
     }
@@ -1622,7 +1633,7 @@ fn build_hud_geometry_impl(
             w,
             h,
             fonts: ttf_fonts.as_deref(),
-            pal,
+            pal: tint,
         };
         if session.ui.econ_overlay && !session.menu.is_open() {
             crate::hud_parity::draw_econ_overlay(
@@ -1762,18 +1773,7 @@ fn build_hud_geometry_impl(
         push_rect_outline(&mut fg_v, &mut fg_i, mx, my, mw, mh, 1.0, p.border_inner, w, h);
         push_brackets(&mut fg_v, &mut fg_i, [mx - 4.0, my - 19.0, mw + 8.0, mh + 23.0], 14.0, 2.2, p.bracket, w, h);
     } else {
-        push_rect_outline(
-            &mut fg_v,
-            &mut fg_i,
-            mx - 2.0,
-            my - 2.0,
-            mw + 4.0,
-            mh + 4.0,
-            2.0,
-            [0.30, 0.44, 0.64, 0.95],
-            w,
-            h,
-        );
+        push_rect_outline(&mut fg_v, &mut fg_i, mx - 2.0, my - 2.0, mw + 4.0, mh + 4.0, 2.0, brd_default, w, h);
     }
     let map_w = (map.size.0 as f32 / SCALE as f32).max(1.0);
     let map_h = (map.size.1 as f32 / SCALE as f32).max(1.0);
@@ -2042,7 +2042,7 @@ fn build_hud_geometry_impl(
         let mut cache = session.hud_cache.borrow_mut();
         let rows = cache.observer_rows(&session.world);
         if let Some(ref fonts) = ttf_fonts {
-            draw_observer_panel_ttf(fonts, &mut ttf_v, &mut ttf_i, rows, pal, w, h);
+            draw_observer_panel_ttf(fonts, &mut ttf_v, &mut ttf_i, rows, tint, w, h);
         } else {
             let mut hb = HudBufs {
                 v: &mut v,
@@ -2056,7 +2056,8 @@ fn build_hud_geometry_impl(
                 fonts: None,
                 w,
                 h,
-                pal,
+                pal: tint,
+                classic: layout.classic,
             };
             draw_observer_panel(&mut hb, rows);
         }
@@ -2065,7 +2066,7 @@ fn build_hud_geometry_impl(
     drop(_hs);
     // 6a'. Phase 72 caster tools: live graphs, PiP overview minimap, follow-camera label.
     if let Some(cl) = &layout.caster {
-        let brd = pal.map(|p| p.border_outer);
+        let brd = tint.map(|p| p.border_outer);
         let mut c = crate::caster::Canvas { v: &mut fg_v, i: &mut fg_i, w, h };
         crate::caster::draw_graph_panel(&mut c, session, cl, brd);
         if let Some(r) = cl.pip {
@@ -2094,7 +2095,7 @@ fn build_hud_geometry_impl(
             w,
             h,
             fonts: ttf_fonts.as_deref(),
-            pal,
+            pal: tint,
         };
         crate::hud_parity::draw_ping_wheel(&mut d, session);
     }
@@ -2116,14 +2117,15 @@ fn build_hud_geometry_impl(
             fonts: ttf_fonts.as_deref(),
             w,
             h,
-            pal,
+            pal: tint,
+            classic: layout.classic,
         };
         if let Some(hit) = layout.hit_test_button_l(cur.0, cur.1) {
             let lines = hud_tooltip(session, &layout, hit);
             // Cluster elements show their tooltip above the whole cluster.
             let anchor = if rect_hit(layout.cluster, cur.0, cur.1) { (cur.0, layout.cluster[1]) } else { cur };
             if let Some(ref fonts) = ttf_fonts {
-                draw_tooltip_ttf(fonts, &mut ttf_v, &mut ttf_i, anchor, &lines, pal, w, h);
+                draw_tooltip_ttf(fonts, &mut ttf_v, &mut ttf_i, anchor, &lines, tint, w, h);
             } else {
                 draw_tooltip(&mut hb, anchor, &lines);
             }
@@ -2630,6 +2632,7 @@ struct HudBufs<'a> {
     w: f32,
     h: f32,
     pal: Option<crate::ui_kit::ClassicPalette>,
+    classic: bool,
 }
 
 #[allow(clippy::too_many_arguments)] // immediate-mode HUD primitive: buffers, rect, colour, viewport size
@@ -2703,7 +2706,13 @@ impl HudBufs<'_> {
     }
     fn panel(&mut self, r: [f32; 4]) {
         if let Some(p) = self.pal {
-            push_classic_chrome(self.v, self.i, self.fg_v, self.fg_i, r, &p, 4.0, self.w, self.h);
+            if self.classic {
+                push_classic_chrome(self.v, self.i, self.fg_v, self.fg_i, r, &p, 4.0, self.w, self.h);
+            } else {
+                // Phase 128: Modern HUD panel tint for original / mod factions.
+                self.bg(r, p.panel_bot);
+                self.outline(r, 1.5, p.border_outer);
+            }
         } else {
             self.bg(r, [0.04, 0.06, 0.10, 0.86]);
             self.outline(r, 1.2, [0.30, 0.44, 0.64, 0.95]);

@@ -324,13 +324,36 @@ pub struct FactionTheme {
 }
 
 /// Returns the HUD color theme for `"uef"`, `"cybran"`, `"aeon"`, `"seraphim"` (Phase 122:
-/// the `Theme` of the built-in faction data), falling back to a neutral steel theme for
-/// unrecognized faction keys.
+/// the `Theme` of the built-in faction data) and the Phase 128 original factions (`"bloom"`,
+/// `"rustborn"`, `"lattice"`), falling back to a neutral steel theme for unrecognized keys.
 #[allow(dead_code)]
 pub fn faction_theme(faction_key: &str) -> FactionTheme {
-    match crate::faction::builtin_def(faction_key) {
-        Some(d) => faction_theme_of(d),
-        None => neutral_theme(),
+    if let Some(d) = crate::faction::builtin_def(faction_key) {
+        return faction_theme_of(d);
+    }
+    match faction_key.trim().to_ascii_lowercase().as_str() {
+        "bloom" => FactionTheme {
+            name: "Verdant Bloom",
+            primary: [0x7A as f32 / 255.0, 0xB8 as f32 / 255.0, 0x2E as f32 / 255.0, 1.0],
+            border: [0x98 as f32 / 255.0, 0xD4 as f32 / 255.0, 0x4A as f32 / 255.0, 1.0],
+            accent: [0xE2 as f32 / 255.0, 0xC0 as f32 / 255.0, 0x44 as f32 / 255.0, 1.0],
+            panel_bg: [0x11 as f32 / 255.0, 0x16 as f32 / 255.0, 0x0D as f32 / 255.0, 0xE0 as f32 / 255.0],
+        },
+        "rustborn" => FactionTheme {
+            name: "Rustborn Salvage Fleets",
+            primary: [0xDE as f32 / 255.0, 0x6A as f32 / 255.0, 0x26 as f32 / 255.0, 1.0],
+            border: [0xED as f32 / 255.0, 0x8E as f32 / 255.0, 0x45 as f32 / 255.0, 1.0],
+            accent: [0xF2 as f32 / 255.0, 0xB6 as f32 / 255.0, 0x3D as f32 / 255.0, 1.0],
+            panel_bg: [0x16 as f32 / 255.0, 0x12 as f32 / 255.0, 0x10 as f32 / 255.0, 0xE0 as f32 / 255.0],
+        },
+        "lattice" => FactionTheme {
+            name: "The Lattice",
+            primary: [0x84 as f32 / 255.0, 0x64 as f32 / 255.0, 0xFF as f32 / 255.0, 1.0],
+            border: [0xA6 as f32 / 255.0, 0x8C as f32 / 255.0, 0xFF as f32 / 255.0, 1.0],
+            accent: [0xEC as f32 / 255.0, 0xE8 as f32 / 255.0, 0xFF as f32 / 255.0, 1.0],
+            panel_bg: [0x0D as f32 / 255.0, 0x0C as f32 / 255.0, 0x18 as f32 / 255.0, 0xE0 as f32 / 255.0],
+        },
+        _ => neutral_theme(),
     }
 }
 

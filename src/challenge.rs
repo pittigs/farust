@@ -28,7 +28,8 @@ use crate::sim::{SCALE, TICK_HZ};
 use crate::skirmish::{ArmyId, Catalog, Command, GameResult, MapContext, Role, Skirmish};
 
 /// Challenge categories (`challenge ID CATEGORY`).
-pub const CATEGORIES: &[&str] = &["defence", "eco", "build", "micro", "air", "reclaim", "naval", "experimental"];
+pub const CATEGORIES: &[&str] =
+    &["defence", "eco", "build", "micro", "air", "reclaim", "naval", "experimental", "tutorial"];
 
 /// Headless tick limit of a challenge run (every built-in challenge ends on its own earlier).
 pub const MAX_CHALLENGE_TICKS: u64 = 30 * 60 * TICK_HZ;
@@ -50,6 +51,9 @@ const BUILTIN: &[(&str, &str)] = &[
     ("broadside", include_str!("../missions/challenges/broadside.farust-mission")),
     ("spider_walk", include_str!("../missions/challenges/spider_walk.farust-mission")),
     ("colossus", include_str!("../missions/challenges/colossus.farust-mission")),
+    ("bloom_roots", include_str!("../missions/challenges/bloom_roots.farust-mission")),
+    ("rustborn_salvage", include_str!("../missions/challenges/rustborn_salvage.farust-mission")),
+    ("lattice_network", include_str!("../missions/challenges/lattice_network.farust-mission")),
 ];
 
 /// One challenge: its parsed mission (with a [`ChallengeDecl`]).
@@ -97,6 +101,12 @@ impl Challenge {
     /// The human army's faction key.
     pub fn faction(&self) -> &str {
         self.mission.armies.iter().find(|a| a.index == usize::from(self.human())).map_or("", |a| a.faction.as_str())
+    }
+
+    /// True when any army in this challenge uses a non-FA faction (e.g. `bloom`, `rustborn`,
+    /// `lattice`) and therefore needs the bundled original content pack loaded.
+    pub fn needs_content_pack(&self) -> bool {
+        self.mission.armies.iter().any(|a| !matches!(a.faction.as_str(), "uef" | "aeon" | "cybran" | "seraphim"))
     }
 
     /// The challenge's task (its briefing lines).
@@ -240,9 +250,15 @@ pub struct Run {
     pub medal: Option<MedalTier>,
 }
 
-/// Loads the FA catalog (plus the mission's extra blueprints) and the challenge's map.
+/// Loads the FA catalog (plus the bundled original content pack when a challenge uses a
+/// non-FA faction, and the mission's extra blueprints) and the challenge's map.
 pub fn load_data(ch: &Challenge, game_dir: &Path) -> Result<(Catalog, MapContext), String> {
-    let mut catalog = Catalog::load(game_dir)?;
+    let mut catalog = if ch.needs_content_pack() {
+        let mods = crate::faction::mods_with_content(None);
+        Catalog::load_with_mods(game_dir, &mods)?
+    } else {
+        Catalog::load(game_dir)?
+    };
     ch.mission.ensure_catalog_types(&mut catalog, game_dir)?;
     let map = MapContext::load(game_dir, &ch.mission.map)?;
     Ok((catalog, map))
