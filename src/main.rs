@@ -193,6 +193,10 @@ fn print_usage() {
     eprintln!(
         "  farust loc-coverage [GAME_DIR] [--json] [--min PCT] [--missing LANG] (UI string coverage per FA language)"
     );
+    eprintln!(
+        "  farust loc-lint [--strict] [--max N]                (Phase 115: hard-coded UI strings in menu/render code)"
+    );
+    eprintln!("  farust loc-export [--template] [--lang CODE]        (Phase 115: translation template / missing keys)");
     eprintln!("  farust gamepad [--seconds N]                   (gamepad backend, bindings and live mapped input)");
     eprintln!("  farust colorblind-audit [--json]               (team / HUD colours under CVD simulation)");
     eprintln!(
@@ -586,6 +590,8 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "factions" => faction::cmd_factions(args),
         "loc" => loc::cmd_loc(args),
         "loc-coverage" => loc::cmd_loc_coverage(args),
+        "loc-lint" => loc::cmd_loc_lint(args),
+        "loc-export" => loc::cmd_loc_export(args),
         "gamepad" => gamepad::cmd_gamepad(args),
         "colorblind-audit" => colorblind::cmd_colorblind_audit(args),
         "readability-audit" => readability::cmd_readability_audit(args),
