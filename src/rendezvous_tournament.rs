@@ -1267,6 +1267,224 @@ pub fn tournament_status(rendezvous_addr: &str, name: &str, key: u64, tourney: u
     view_from_bytes(&blob)
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pathfinding::PathGrid;
+    use crate::sim::SCALE;
+    use crate::net::Handshake;
+    use crate::skirmish::Skirmish;
+    use crate::skirmish::tests::test_catalog;
+    use crate::tournament_cmd::{run_headless_loop, spectate_tourney_match};
+
+    fn key(name: &str) -> u64 {
+        crate::ranked::tests::test_key(name)
+    }
+
+    fn starts() -> Vec<(String, (i64, i64))> {
+        [(45, 45), (205, 205), (205, 45), (45, 205)]
+            .iter()
+            .enumerate()
+            .map(|(i, &(x, y))| (format!("ARMY_{}", i + 1), (x * SCALE, y * SCALE)))
+            .collect()
+    }
+
+    fn world(hs: &Handshake) -> Result<Skirmish, String> {
+        let grid = PathGrid::new(64, 64, 4 * SCALE);
+        let mass = hs.setups.iter().map(|s| (s.start.0 - 5 * SCALE, s.start.1 - 5 * SCALE)).collect();
+        Skirmish::new(test_catalog(), grid, (256 * SCALE, 256 * SCALE), mass, &hs.setups, hs.seed)
+    }
+
+    fn cup_cfg() -> TourneyConfig {
+        TourneyConfig {
+            name: "TestCup".into(),
+            format: Format::SingleElim,
+            max_players: 8,
+            map_pool: vec!["SCMP_001".into()],
+            faction_rule: FactionRule::Any,
+            game_mode: "assassination".into(),
+            tick_limit: 240,
+            checkin_secs: 600,
+            seed: 7,
+        }
+    }
+
+    fn setup_started(rv: &str, names: &[&str]) -> u64 {
+        let org = names[0];
+        let v = tournament_create(rv, org, key(org), cup_cfg()).unwrap();
+        for n in &names[1..] {
+            tourney_call(rv, n, key(n), TourneyReq::Join(v.id)).unwrap();
+        }
+        tourney_call(rv, org, key(org), TourneyReq::OpenCheckIn(v.id)).unwrap();
+        for n in names {
+            tourney_call(rv, n, key(n), TourneyReq::CheckIn(v.id)).unwrap();
+        }
+        let v = crate::rendezvous::view_from_bytes(
+            &tourney_call(rv, org, key(org), TourneyReq::Start { tourney: v.id, force: false }).unwrap().1,
+        )
+        .unwrap();
+        assert_eq!(v.phase, Phase::Running);
+        v.id
+    }
+
+    #[test]
+    fn view_codec_round_trips() {
+        let (srv, dir) = test_server("tourn_codec", |_| {});
+        let rv = srv.local_addr().to_string();
+        let id = setup_started(&rv, &["Ann", "Bob", "Cid", "Dee"]);
+        let v = tournament_status(&rv, "Ann", key("Ann"), id).unwrap();
+        let back = view_from_bytes(&view_to_bytes(&v)).unwrap();
+        assert_eq!(v, back);
+        // Another player's view carries only their own ticket.
+        let vb = tournament_status(&rv, "Bob", key("Bob"), id).unwrap();
+        assert!(vb.my_tickets.iter().all(|(m, _)| vb.match_by_id(*m).unwrap().involves("Bob")));
+        // Anonymous listing hides lobby codes and tickets.
+        let anon = tournament_list(&rv).unwrap();
+        assert_eq!(anon.len(), 1);
+        assert!(anon[0].my_tickets.is_empty());
+        drop(srv);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mismatched_versions_are_refused_cleanly() {
+        let (srv, dir) = test_server("tourn_ver", |_| {});
+        let rv = srv.local_addr().to_string();
+        let (mut s, _) = connect_with_timeout(&rv, Duration::from_secs(4)).unwrap();
+        let body = HelloBody { name: "Ann".into(), key: 1 }.encode();
+        send_msg(&mut s, &RvMsg::Tourney(ToMsg::Hello { version: TOURNAMENT_VERSION + 1, body })).unwrap();
+        match recv_msg(&mut s).unwrap() {
+            RvMsg::Tourney(ToMsg::Refused { server_version, reason }) => {
+                assert_eq!(server_version, TOURNAMENT_VERSION);
+                assert!(reason.contains("older"), "{reason}");
+            }
+            other => panic!("expected refusal, got {other:?}"),
+        }
+        drop(srv);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn disputed_reports_flag_and_reset_and_state_persists() {
+        let (srv, dir) = test_server("tourn_disp", |_| {});
+        let rv = srv.local_addr().to_string();
+        let id = setup_started(&rv, &["Ann", "Bob", "Cid", "Dee"]);
+        let va = tournament_status(&rv, "Ann", key("Ann"), id).unwrap();
+        let m0 = va.matches.iter().find(|m| m.involves("Ann") && m.status == MatchStatus::Ready).unwrap().clone();
+        let opp = m0.opponent("Ann").unwrap().to_string();
+        let ticket_a = va.my_tickets.iter().find(|(m, _)| *m == m0.id).unwrap().1;
+        let (o1, _) = tournament_report(&rv, "Ann", key("Ann"), id, m0.id, ticket_a, Some("Ann"), 0x1111, 240).unwrap();
+        assert_eq!(o1, ReportOutcome::Pending);
+        let vo = tournament_status(&rv, &opp, key(&opp), id).unwrap();
+        let ticket_o = vo.my_tickets.iter().find(|(m, _)| *m == m0.id).unwrap().1;
+        let (o2, v2) = tournament_report(&rv, &opp, key(&opp), id, m0.id, ticket_o, Some("Ann"), 0x2222, 240).unwrap();
+        assert_eq!(o2, ReportOutcome::Disputed, "different final hashes must dispute");
+        assert_eq!(v2.match_by_id(m0.id).unwrap().status, MatchStatus::Disputed);
+        // A third report is refused while disputed; the organizer resets, then the
+        // agreeing pair confirms.
+        assert!(tournament_report(&rv, "Ann", key("Ann"), id, m0.id, ticket_a, Some("Ann"), 0x1111, 240).is_err());
+        tourney_call(&rv, "Ann", key("Ann"), TourneyReq::ResetMatch { tourney: id, match_id: m0.id }).unwrap();
+        let (o3, _) = tournament_report(&rv, "Ann", key("Ann"), id, m0.id, ticket_a, Some("Ann"), 0x1111, 240).unwrap();
+        assert_eq!(o3, ReportOutcome::Pending);
+        let (o4, v4) = tournament_report(&rv, &opp, key(&opp), id, m0.id, ticket_o, Some("Ann"), 0x1111, 240).unwrap();
+        assert_eq!(o4, ReportOutcome::Confirmed);
+        assert_eq!(v4.match_by_id(m0.id).unwrap().final_hash, Some(0x1111));
+        drop(srv);
+        // Restart on the same ratings dir: the confirmed match survives.
+        let mm = MatchmakingConfig { ratings_dir: dir.clone(), ..MatchmakingConfig::default() };
+        let replays = ReplayStoreConfig { dir: dir.join("replays"), ..ReplayStoreConfig::default() };
+        let mods = ModStoreConfig { dir: dir.join("mods"), ..ModStoreConfig::default() };
+        let srv2 = RendezvousServer::bind_full("127.0.0.1:0", replays, mm, mods).unwrap();
+        let rv2 = srv2.local_addr().to_string();
+        let v = tournament_status(&rv2, "Ann", key("Ann"), id).unwrap();
+        assert_eq!(v.match_by_id(m0.id).unwrap().status, MatchStatus::Confirmed);
+        assert_eq!(v.match_by_id(m0.id).unwrap().final_hash, Some(0x1111));
+        drop(srv2);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Phase 108 exit: an 8-player single-elimination bracket of headless AI clients
+    /// on localhost against a local rendezvous runs to a champion; every result is
+    /// confirmed by matching final hashes from both players, and the final is
+    /// spectated by an attached caster whose hash agrees too.
+    #[test]
+    fn eight_player_headless_bracket_runs_to_a_champion() {
+        let t0 = std::time::Instant::now();
+        let (srv, dir) = test_server("tourn_exit", |c| {
+            c.match_ticks = 240;
+        });
+        let rv = srv.local_addr().to_string();
+        let names: Vec<String> = (1..=8).map(|i| format!("P{i}")).collect();
+        let id = setup_started(&rv, &names.iter().map(String::as_str).collect::<Vec<_>>());
+        // Casting: attach a caster to the final (match 6) before it becomes ready.
+        tourney_call(&rv, "P1", key("P1"), TourneyReq::AttachCaster { tourney: id, match_id: 6, caster: "CasterCam".into() }).unwrap();
+
+        let caster = {
+            let rv = rv.clone();
+            std::thread::spawn(move || {
+                // Wait for the final to be ready, then spectate it as an observer.
+                let deadline = std::time::Instant::now() + Duration::from_secs(240);
+                loop {
+                    let v = tournament_status(&rv, "CasterCam", key("CasterCam"), id).unwrap();
+                    if let Some(m) = v.match_by_id(6)
+                        && m.status == MatchStatus::Ready
+                    {
+                        return spectate_tourney_match(&rv, "CasterCam", key("CasterCam"), &v, 6, &world, Duration::from_secs(120))
+                            .unwrap();
+                    }
+                    assert!(std::time::Instant::now() < deadline, "final never became ready");
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+            })
+        };
+        let players: Vec<_> = names
+            .iter()
+            .map(|n| {
+                let (rv, name) = (rv.clone(), n.clone());
+                std::thread::spawn(move || {
+                    run_headless_loop(
+                        &rv,
+                        &name,
+                        key(&name),
+                        id,
+                        None,
+                        Duration::from_secs(240),
+                        "127.0.0.1:0",
+                        &world,
+                        &|_| Ok(starts()),
+                        2,
+                    )
+                })
+            })
+            .collect();
+        let mut finals = Vec::new();
+        for p in players {
+            finals.push(p.join().unwrap().unwrap());
+        }
+        let caster_hash = caster.join().unwrap();
+        let elapsed = t0.elapsed();
+        let v = &finals[0];
+        assert_eq!(v.phase, Phase::Finished, "{}", v.describe().join("\n"));
+        let champion = v.champion.clone().expect("a champion");
+        assert!(names.contains(&champion), "{champion}");
+        assert!(finals.iter().all(|f| f.champion.as_ref() == Some(&champion)), "every client sees the same champion");
+        assert_eq!(v.matches.len(), 7);
+        for m in &v.matches {
+            assert_eq!(m.status, MatchStatus::Confirmed, "match {} not confirmed", m.id);
+            assert!(m.final_hash.is_some(), "match {} has no final hash", m.id);
+            assert_eq!(m.reports.len(), 2, "match {} needs both reports", m.id);
+            assert_eq!(m.reports[0].final_hash, m.reports[1].final_hash, "match {} hashes disagree", m.id);
+            assert_eq!(m.reports[0].winner, m.reports[1].winner, "match {} winners disagree", m.id);
+        }
+        let fin = v.match_by_id(6).unwrap();
+        assert_eq!(fin.caster.as_deref(), Some("CasterCam"), "the final keeps its caster");
+        assert_eq!(caster_hash, fin.final_hash.unwrap(), "the caster ends on the confirmed hash");
+        println!("phase108 exit: 8-player bracket champion {champion} in {elapsed:.1?}");
+        drop(srv);
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
 /// Reports one match result; returns the outcome and the updated view.
 pub fn tournament_report(
     rendezvous_addr: &str,
