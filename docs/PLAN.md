@@ -4818,7 +4818,7 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
 
 ### Arc V — Sustain (116–121)
 
-### Phase 116 — Modding SDK & docs site (planned)
+### Phase 116 — Modding SDK & docs site (in progress 2026-12-09)
 - Generated reference for the mission DSL, blueprint extensions and mod manifest; an
   example-mods repo; a static docs site built in CI.
 - Exit: a new modder follows the guide to publish an ability mod (Phase 89) without
