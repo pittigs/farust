@@ -681,7 +681,12 @@ pub fn draw(c: &mut Canvas, state: &LobbyState) {
             }
             LobbyAction::CycleFaction(i) => {
                 let s = state.slots[i];
-                c.cycler(*r, &faction_label(s.faction), WState { disabled: s.kind == SlotKind::Open, ..st });
+                let lbl = state
+                    .factions
+                    .get(s.faction)
+                    .map(|(_, n)| n.clone())
+                    .unwrap_or_else(|| faction_label(s.faction));
+                c.cycler(*r, &lbl, WState { disabled: s.kind == SlotKind::Open, ..st });
             }
             LobbyAction::CycleTeam(i) => {
                 let s = state.slots[i];
@@ -724,7 +729,13 @@ pub fn build_match(
     options: crate::skirmish::GameOptions,
     mode: Option<&crate::game_mode::GameMode>,
 ) -> Result<(PlaySession, MapContext, UnitMeshCache), String> {
-    let catalog = Catalog::load(game_dir)?;
+    let mut catalog = Catalog::load(game_dir)?;
+    if launch.armies.iter().any(|(_, key, _)| catalog.faction_index(key).is_none()) {
+        let mods = crate::faction::mods_with_content(None);
+        if !mods.is_empty() {
+            catalog = Catalog::load_with_mods(game_dir, &mods)?;
+        }
+    }
     let meshes = UnitMeshCache::load(Some(game_dir), &catalog);
     let map = MapContext::load(game_dir, &launch.map_id)?;
     let setups = launch
