@@ -318,13 +318,15 @@ pub fn cmd_queue(args: &[String]) -> Result<(), String> {
         ProfileChoice::Keep => {}
     }
     println!("Queued for {} as {name} on {} ({} waiting, window +/-{})", mode.label(), o.rv, st.queued, st.window);
-    play_queued(&o, q).map(|_| ())
+    play_queued(&o, q, &|| {}).map(|_| ())
 }
 
-/// Waits for the match on `q`, plays it headless, reports and prints the verdict.
+/// Waits for the match on `q` (`on_matched` runs once it is assigned), plays it headless,
+/// reports and prints the verdict.
 pub fn play_queued(
     o: &QueueOpts,
     mut q: QueueSession,
+    on_matched: &dyn Fn(),
 ) -> Result<(MatchAssignment, crate::rendezvous::MatchResolution), String> {
     let mut last = std::time::Instant::now();
     let a = q.wait_matched(o.timeout, &mut |s| {
@@ -333,6 +335,7 @@ pub fn play_queued(
             println!("  waiting {}s: {} in queue, window +/-{}", s.waited_ms / 1000, s.queued, s.window);
         }
     })?;
+    on_matched();
     let team = |t: u8| a.seats.iter().filter(|s| s.team == t).map(|s| s.rating).collect::<Vec<_>>();
     let me = a.me().ok_or("the assignment has no seat for this player")?;
     println!(

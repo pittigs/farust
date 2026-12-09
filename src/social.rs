@@ -195,8 +195,9 @@ pub fn cmd_party(args: &[String]) -> Result<(), String> {
     let c = connect(args, false, Presence::Menu)?;
     let invite_timeout = Duration::from_secs(crate::flag_usize(args, "--invite-timeout").unwrap_or(300) as u64);
     let (q, _) = join_party_queue(&c, &role, mode, client_key()?, o.faction, invite_timeout)?;
-    let _ = c.set_presence(Presence::Playing);
-    let res = play_queued(&o, q);
+    let res = play_queued(&o, q, &|| {
+        let _ = c.send(crate::rendezvous::SocialReq::SetPresence(Presence::Playing));
+    });
     let _ = c.set_presence(Presence::Menu);
     let (a, _) = res?;
     let me = a.me().ok_or("no seat")?;
