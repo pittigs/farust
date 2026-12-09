@@ -382,7 +382,8 @@ enum Action {
     Quit,
     /// Phase 39: launch the built-in tutorial mission.
     StartTutorial,
-    /// Phase 67 campaign shell: operation row, difficulty, briefing, start, back.
+    /// Phase 67/129 campaign shell: track tab, operation row, difficulty, briefing, start, back.
+    CampaignTrack(crate::campaign::CampaignTrack),
     CampaignSelect(usize),
     CampaignDifficulty,
     CampaignBriefing,
@@ -588,6 +589,8 @@ struct MenuState {
     map_count: usize,
     /// Phase 67: campaign shell state machine + progress file.
     campaign: crate::campaign::CampaignFlow,
+    /// Phase 129: active campaign track tab on the Campaign screen.
+    campaign_track: crate::campaign::CampaignTrack,
     /// Phase 67: briefing map markers for `(operation id, view)`.
     campaign_view: Option<(String, crate::campaign::BriefingView)>,
     /// Phase 84: profile page (fetched from the rendezvous on a worker thread).
@@ -689,10 +692,11 @@ impl MenuState {
             status_err: false,
             map_count,
             campaign: crate::campaign::CampaignFlow::new(
-                // Phase 88: mods' and the user's missions follow the campaign.
-                if cfg!(test) { crate::campaign::builtin_operations() } else { crate::campaign::all_operations() },
+                // Phase 88/129: Forged Alliance + Frontier Rift campaigns (+ custom missions outside tests).
+                if cfg!(test) { crate::campaign::all_builtin_operations() } else { crate::campaign::all_operations() },
                 if cfg!(test) { None } else { Some(crate::campaign::default_progress_path()) },
             ),
+            campaign_track: crate::campaign::CampaignTrack::ForgedAlliance,
             campaign_view: None,
             profile: profile_screen::ProfilePage::new(&settings.player_name),
             friends: friends_screen::FriendsPage::new(),
@@ -3077,7 +3081,8 @@ impl MenuState {
             | Action::SteamJoin
             | Action::SteamInviteDialog
             | Action::SteamInvite(_) => self.steam_click(act),
-            Action::CampaignSelect(_)
+            Action::CampaignTrack(_)
+            | Action::CampaignSelect(_)
             | Action::CampaignDifficulty
             | Action::CampaignBriefing
             | Action::CampaignStart
@@ -4727,6 +4732,10 @@ pub fn cmd_campaign(args: &[String]) -> Result<(), String> {
         .iter()
         .position(|o| o.id.eq_ignore_ascii_case(&want))
         .ok_or_else(|| format!("unknown operation '{want}'"))?;
+    let target_track = st.campaign.ops[idx].track;
+    if st.campaign.ops[idx].custom.is_none() && target_track != st.campaign_track {
+        click_where(&mut st, size, "campaign track tab", |a| *a == Action::CampaignTrack(target_track))?;
+    }
     click_where(&mut st, size, "operation row", |a| *a == Action::CampaignSelect(idx))?;
     if st.campaign.selected != idx {
         return Err(st.status.clone());
@@ -4967,22 +4976,12 @@ fn build_skirmish_from_menu(
     Ok((session, map, meshes))
 }
 
-fn mission_needs_content_pack(m: &crate::mission::Mission) -> bool {
-    m.armies.iter().any(|a| !matches!(a.faction.as_str(), "uef" | "aeon" | "cybran" | "seraphim"))
-}
-
 fn build_mission_from_source(
     game_dir: &Path,
     source: &str,
 ) -> Result<(PlaySession, MapContext, UnitMeshCache), String> {
     let m = crate::mission::Mission::parse(source)?;
-    let mut catalog = if mission_needs_content_pack(&m) {
-        let mods = crate::faction::mods_with_content(None);
-        Catalog::load_with_mods(game_dir, &mods)?
-    } else {
-        Catalog::load(game_dir)?
-    };
-    m.ensure_catalog_types(&mut catalog, game_dir)?;
+    let catalog = m.load_catalog(game_dir)?;
     let map = MapContext::load(game_dir, &m.map)?;
     let meshes = UnitMeshCache::load(Some(game_dir), &catalog);
     let world = crate::mission::build_world(&m, catalog, &map, crate::sim::DEFAULT_SEED)?;
@@ -5027,7 +5026,7 @@ fn build_replay_from_menu(
             .mission
             .as_deref()
             .and_then(|s| crate::mission::Mission::parse(s).ok())
-            .is_some_and(|m| mission_needs_content_pack(&m));
+            .is_some_and(|m| m.needs_content_pack());
     let mut catalog = if needs_content {
         let mods = crate::faction::mods_with_content(None);
         Catalog::load_with_mods(game_dir, &mods)?
@@ -5061,12 +5060,14 @@ fn start_net_host_match(
     if voted != crate::mods::active_identities() {
         crate::mods::set_active_mods(launch.mods.clone());
     }
-    let mut catalog = Catalog::load(game_dir)?;
+    let catalog = match coop {
+        Some(l) => crate::mission::Mission::parse(&l.source)?.load_catalog(game_dir)?,
+        None => Catalog::load(game_dir)?,
+    };
     let map = MapContext::load(game_dir, &launch.state.map_id)?;
     let (hs, mut host) = match coop {
         // Phase 70: the operation's own armies and script; the seats are armies 0..players.
         Some(l) => {
-            crate::mission::ensure_mission_types_src(&l.source, &mut catalog, game_dir)?;
             let seed = launch.state.seed;
             launch.into_coop_transport(crate::net::coop_handshake(&l.source, &catalog, &map, seed, 0)?)?
         }
@@ -5088,9 +5089,7 @@ fn start_net_client_match(
     client: crate::net::RejoiningClient,
     settings: &Settings,
 ) -> Result<(PlaySession, MapContext, UnitMeshCache), String> {
-    let mut catalog = Catalog::load(game_dir)?;
-    // Phase 70: a co-op operation brings its script; load its campaign blueprints first.
-    crate::net::ensure_handshake_types(&mut catalog, game_dir, &hs)?;
+    let catalog = crate::net::load_handshake_catalog(game_dir, &hs)?;
     let map = MapContext::load_for_handshake(game_dir, &hs)?;
     let meshes = UnitMeshCache::load(Some(game_dir), &catalog);
     let world = world_from_handshake(catalog, &map, &hs)?;
@@ -5486,6 +5485,16 @@ mod tests {
         click(&mut st, Action::CampaignBack);
         assert_eq!((st.screen, st.campaign.stage), (ScreenId::Campaign, crate::campaign::Stage::Select));
         assert_eq!(st.campaign.op_progress(0).victories, 1);
+        // Phase 129: switching to the Frontier Rift tab exposes FC_001 unlocked immediately.
+        click(&mut st, Action::CampaignTrack(crate::campaign::CampaignTrack::FrontierRift));
+        assert_eq!(st.campaign.op().unwrap().id, "FC_001");
+        let mut c = Canvas::new(size.0, size.1, &st.fonts, &st.images, None);
+        st.draw(&mut c);
+        click(&mut st, Action::CampaignBriefing);
+        let MenuEvent::StartCampaign(fc_launch) = click(&mut st, Action::CampaignStart) else {
+            panic!("START OPERATION launches FC_001: {}", st.status);
+        };
+        assert_eq!(fc_launch.op_id, "FC_001");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

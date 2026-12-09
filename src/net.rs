@@ -3626,6 +3626,23 @@ pub fn ensure_handshake_types(
     }
 }
 
+/// Phase 129: loads the catalog for a network handshake (including `farust-content` when the
+/// handshake names non-FA factions, active content mods, or a content-faction co-op mission) and
+/// ensures any mission/map-script blueprints are present.
+pub fn load_handshake_catalog(game_dir: &std::path::Path, hs: &Handshake) -> Result<crate::skirmish::Catalog, String> {
+    let needs_content = !hs.factions.is_empty()
+        || !hs.mods.is_empty()
+        || handshake_mission(hs)?.is_some_and(|m| m.needs_content_pack());
+    let mut catalog = if needs_content {
+        let mods = crate::faction::mods_with_content(None);
+        crate::skirmish::Catalog::load_with_mods(game_dir, &mods)?
+    } else {
+        crate::skirmish::Catalog::load(game_dir)?
+    };
+    ensure_handshake_types(&mut catalog, game_dir, hs)?;
+    Ok(catalog)
+}
+
 /// Phase 70: the host handshake of a co-op operation: `source` (with its `coop N` line) on
 /// `map`, the peers being the mission's co-op group (armies `0..players`), every other
 /// mission army simulated on all peers by the script (and its own AI when declared `ai D`).
@@ -3643,11 +3660,13 @@ pub fn coop_handshake(
     if m.players < 2 || m.coop_group.first() != Some(&0) {
         return Err("a co-op operation needs `coop 2..4` and the human army as army 0".into());
     }
+    let setups = crate::mission::mission_setups(&m, catalog, map)?;
+    let factions = crate::faction::catalog_wire_entries(catalog, setups.iter().map(|s| s.faction));
     Ok(Handshake {
         sim_data: Vec::new(),
         map_id: map.map_id.clone(),
         seed,
-        setups: crate::mission::mission_setups(&m, catalog, map)?,
+        setups,
         player_count: m.players,
         turn_ticks: TURN_TICKS,
         input_delay: DEFAULT_INPUT_DELAY,
@@ -3657,7 +3676,7 @@ pub fn coop_handshake(
         join_turn: 0,
         mods: catalog.mods.clone(),
         mission: Some(source.to_string()),
-        factions: Vec::new(),
+        factions,
         map_hash: 0,
         map_dir: None,
         options: crate::skirmish::GameOptions::default(),
