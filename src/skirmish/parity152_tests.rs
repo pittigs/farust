@@ -138,3 +138,96 @@ fn overcharge_impacts_and_missile_launches_carry_type_and_army() {
     }
     assert_eq!(launches, vec![(1, s, false)]);
 }
+
+fn world_with(c: Catalog) -> Skirmish {
+    let mut w = Skirmish::new(
+        c,
+        PathGrid::new(64, 64, 4 * SCALE),
+        (256 * SCALE, 256 * SCALE),
+        Vec::new(),
+        &[
+            ArmySetup { name: "A".into(), faction: 0, start: (10 * SCALE, 10 * SCALE), team: 0 },
+            ArmySetup { name: "B".into(), faction: 1, start: (246 * SCALE, 246 * SCALE), team: 1 },
+        ],
+        11,
+    )
+    .unwrap();
+    w.set_options(GameOptions { victory: VictoryCondition::Sandbox, ..GameOptions::default() });
+    w
+}
+
+/// Item 1: the ACU `DeathWeapon` (`UEL0001_unit.bp`: `NukeInnerRingDamage = 45000`,
+/// `NukeInnerRingRadius = 30`, `NukeOuterRingDamage = 5000`, `NukeOuterRingRadius = 40`,
+/// both `TotalTime = 0`, `DamageType = 'Deathnuke'`) deals both rings — FA's nuke
+/// controller runs `InnerRingDamage` and `OuterRingDamage` as two `DamageArea` calls, so
+/// they stack inside 30 — and `armordefinition.lua` scales `Deathnuke` to 0.05 against
+/// `Commander` and 0.01 against `Structure` armour.
+#[test]
+fn acu_death_nuke_deals_both_rings_scaled_by_armour() {
+    let mut c = test_catalog();
+    let acu = c.types.get_mut("RC").unwrap();
+    acu.ext.death_damage = 45_000 * SCALE;
+    acu.ext.death_radius = 30 * SCALE;
+    acu.ext.death_outer = (5_000 * SCALE, 40 * SCALE);
+    acu.ext.death_kind = DamageKind::Deathnuke;
+    acu.ext.armor = ArmorClass::Commander;
+    let mut big = ty("BIG", Role::Mobile, 100_000, 0, 0, 0);
+    big.radius = SCALE / 2;
+    c.types.insert("BIG".into(), big.clone());
+    let mut cmd = big.clone();
+    cmd.id = "BIGC".into();
+    cmd.ext.armor = ArmorClass::Commander;
+    c.types.insert("BIGC".into(), cmd);
+    let mut st = ty("BIGS", Role::PointDefense, 100_000, 0, 0, 0);
+    st.radius = SCALE / 2;
+    st.ext.armor = ArmorClass::Structure;
+    c.types.insert("BIGS".into(), st);
+    let mut w = world_with(c);
+    let o = (120 * SCALE, 120 * SCALE);
+    let acu = w.spawn_unit(0, "RC", o).unwrap();
+    let at = |dx: i64| (o.0 + dx, o.1);
+    let inner = w.spawn_unit(1, "BIG", at(29 * SCALE)).unwrap();
+    let ring = w.spawn_unit(1, "BIG", at(-35 * SCALE)).unwrap();
+    let outside = w.spawn_unit(1, "BIG", (o.0, o.1 + 41 * SCALE)).unwrap();
+    let friend = w.spawn_unit(0, "BIG", (o.0, o.1 - 20 * SCALE)).unwrap();
+    let enemy_cmd = w.spawn_unit(1, "BIGC", (o.0 + 18 * SCALE, o.1 + 18 * SCALE)).unwrap();
+    let structure = w.spawn_unit(1, "BIGS", (o.0 - 18 * SCALE, o.1 - 18 * SCALE)).unwrap();
+    let full = 100_000 * SCALE;
+    w.kill_unit_for_test(acu);
+    w.step();
+    let lost = |w: &Skirmish, id: UnitId| (full - w.unit(id).unwrap().hp) / SCALE;
+    assert_eq!(lost(&w, inner), 50_000, "inside 30: inner 45000 + outer 5000");
+    assert_eq!(lost(&w, ring), 5_000, "30-40: outer ring only");
+    assert_eq!(lost(&w, outside), 0, "beyond 40: nothing");
+    assert_eq!(lost(&w, friend), 50_000, "DamageFriendly: own units too");
+    assert_eq!(lost(&w, enemy_cmd), 2_500, "Commander armour: Deathnuke x 0.05");
+    assert_eq!(lost(&w, structure), 500, "Structure armour: Deathnuke x 0.01");
+}
+
+/// Item 1: the loader keeps the outer ring, the damage type and `Defense.ArmorType`, and a
+/// strategic launcher's outer ring (`UEB2305_unit.bp` `NukeMissiles`: 70000 / 30, 500 / 40).
+#[test]
+fn loader_reads_outer_rings_damage_type_and_armour() {
+    let acu_src = "UnitBlueprint { Categories = {'UEF','COMMAND','MOBILE','LAND'}, \
+        Defense = { ArmorType = 'Commander', MaxHealth = 11000 }, Physics = { MaxSpeed = 1.7 }, \
+        Weapon = { { Label = 'DeathWeapon', Damage = 0, DamageRadius = 0, DamageType = 'Deathnuke', \
+          FireOnDeath = true, MaxRadius = 1, NukeInnerRingDamage = 45000, NukeInnerRingRadius = 30, \
+          NukeOuterRingDamage = 5000, NukeOuterRingRadius = 40, WeaponCategory = 'Death' } } }";
+    let acu =
+        UnitType::from_blueprint("UEL0001", Role::Commander, &crate::blueprint::parse_blueprint(acu_src).unwrap());
+    assert_eq!((acu.ext.death_damage, acu.ext.death_radius), (45_000 * SCALE, 30 * SCALE));
+    assert_eq!(acu.ext.death_outer, (5_000 * SCALE, 40 * SCALE));
+    assert_eq!(acu.ext.death_kind, DamageKind::Deathnuke);
+    assert_eq!(acu.ext.armor, ArmorClass::Commander);
+    let silo_src = "UnitBlueprint { Categories = {'UEF','STRUCTURE','STRATEGIC','TECH3','SILO'}, \
+        Defense = { ArmorType = 'Structure', MaxHealth = 5000 }, \
+        Weapon = { { Label = 'NukeMissiles', Damage = 0, ManualFire = true, MaxRadius = 20000, \
+          NukeInnerRingDamage = 70000, NukeInnerRingRadius = 30, NukeOuterRingDamage = 500, \
+          NukeOuterRingRadius = 40, RateOfFire = 1, WeaponCategory = 'Missile' } } }";
+    let silo =
+        UnitType::from_blueprint("UEB2305", Role::MissileSilo, &crate::blueprint::parse_blueprint(silo_src).unwrap());
+    assert_eq!((silo.missile_damage, silo.missile_splash), (70_000 * SCALE, 30 * SCALE));
+    assert_eq!(silo.ext.missile_outer, (500 * SCALE, 40 * SCALE));
+    assert_eq!(silo.ext.armor, ArmorClass::Structure);
+    assert_eq!(silo.ext.death_outer, (0, 0));
+}

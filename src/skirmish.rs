@@ -367,6 +367,16 @@ pub struct UnitTypeExt {
     /// damage and radius dealt to every unit around the wreck ("Volatile").
     pub death_damage: i64,
     pub death_radius: i64,
+    /// Phase 152: the death weapon's outer ring `(NukeOuterRingDamage, NukeOuterRingRadius)`,
+    /// dealt on top of the inner ring (FA's nuke controllers run both `DamageArea` calls,
+    /// e.g. `UEFNukeEffectController01_script.lua` `InnerRingDamage` / `OuterRingDamage`).
+    pub death_outer: (i64, i64),
+    /// Phase 152: the death weapon's `DamageType` (ACUs: `Deathnuke`).
+    pub death_kind: DamageKind,
+    /// Phase 152: a strategic missile's outer ring `(NukeOuterRingDamage, NukeOuterRingRadius)`.
+    pub missile_outer: (i64, i64),
+    /// Phase 152: `Defense.ArmorType` (FA `lua/armordefinition.lua`).
+    pub armor: ArmorClass,
     /// Phase 33: `Buffs.Stun` — (ticks, radius, on EMP impact, on death).
     pub stun: Option<(u32, i64, bool, bool)>,
     /// Phase 33: `UNTARGETABLE` category (orbital satellites).
@@ -760,7 +770,16 @@ fn weapon_stun(w: &Value) -> Option<(u32, i64)> {
 
 /// Phase 33: a death effect to resolve after cleanup: (army, position, death damage, death
 /// radius, on-death stun).
-type DeathFx = (ArmyId, (i64, i64), i64, i64, Option<(u32, i64)>);
+/// Phase 152: plus the outer ring `(damage, radius)` and the damage type.
+struct DeathFx {
+    army: ArmyId,
+    pos: (i64, i64),
+    damage: i64,
+    radius: i64,
+    outer: (i64, i64),
+    kind: DamageKind,
+    stun: Option<(u32, i64)>,
+}
 
 /// Phase 29: spatial reach (beyond half a shell's per-tick segment) searched for units the
 /// shell passes through; hit boxes wider than this are only hit near their centre line.
@@ -1978,9 +1997,22 @@ impl UnitTypeExt {
                 if d > 0.0 && r > 0.0 && q(d) > out.death_damage {
                     out.death_damage = q(d);
                     out.death_radius = q(r);
+                    // Phase 152: the outer ring and the damage type come with it.
+                    let od = w.get_f64("NukeOuterRingDamage").unwrap_or(0.0).max(0.0);
+                    let or = w.get_f64("NukeOuterRingRadius").unwrap_or(0.0).max(0.0);
+                    out.death_outer = if od > 0.0 && or > 0.0 { (q(od), q(or)) } else { (0, 0) };
+                    out.death_kind = DamageKind::from_fa(w.get_str("DamageType").unwrap_or("Normal"));
                 }
+            } else if let (Some(od), Some(or)) = (w.get_f64("NukeOuterRingDamage"), w.get_f64("NukeOuterRingRadius"))
+                && od > 0.0
+                && or > 0.0
+            {
+                // Phase 152: strategic missiles carry the outer ring too (UEB2305 `NukeMissiles`:
+                // 500 to radius 40 on top of 70000 to radius 30).
+                out.missile_outer = (q(od), q(or));
             }
         }
+        out.armor = ArmorClass::from_fa(root.get("Defense").and_then(|d| d.get_str("ArmorType")).unwrap_or("Normal"));
         if let Some(st) = root.get("Buffs").and_then(|b| b.get("Stun"))
             && st.get_str("BuffType") == Some("STUN")
         {
@@ -3625,6 +3657,8 @@ pub struct Projectile {
     pub wreck_mass: i64,
     /// Phase 152: FA `DamageType` of the shell (armour multiplier, impact cue).
     pub kind: DamageKind,
+    /// Phase 152: a strategic missile's outer ring `(damage, radius)` (0 = none).
+    pub outer: (i64, i64),
 }
 
 /// Phase 152: FA `DamageType` of a hit — the keys of `lua/armordefinition.lua`
@@ -8397,6 +8431,11 @@ impl Skirmish {
                     self.units.get_mut(&id).unwrap().silo_missiles -= 1;
                     let ut = self.catalog.get(&type_id);
                     let emp_break = ut.is_some_and(|t| t.ext.layer.field.emp_shield_break);
+                    let outer = if launcher.is_none() || role == Role::MissileSilo {
+                        ut.map(|t| t.ext.missile_outer).unwrap_or_default()
+                    } else {
+                        (0, 0)
+                    };
                     let (is_nuke, dmg, spl, missile_stun) = match &launcher {
                         Some(m) if role != Role::MissileSilo => (m.nuke, m.damage, m.splash, None),
                         _ => (
@@ -8418,6 +8457,11 @@ impl Skirmish {
                         is_nuke,
                         false,
                     );
+                    if outer.0 > 0
+                        && let Some(p) = self.projectiles.get_mut(&(self.next_projectile_id - 1))
+                    {
+                        p.outer = outer;
+                    }
                     if let Some((ticks, radius)) = missile_stun
                         && let Some(p) = self.projectiles.get_mut(&(self.next_projectile_id - 1))
                     {
@@ -10886,6 +10930,7 @@ impl Skirmish {
                 emp_shield_break: false,
                 wreck_mass: 0,
                 kind: if is_overcharge { DamageKind::Overcharge } else { DamageKind::Normal },
+                outer: (0, 0),
             },
         );
     }
@@ -10896,6 +10941,28 @@ impl Skirmish {
         damage: i64,
         attacker_army: ArmyId,
         attacker_unit: Option<UnitId>,
+        shield_ids: &[UnitId],
+    ) {
+        self.apply_shield_and_damage_kind(
+            target_id,
+            damage,
+            attacker_army,
+            attacker_unit,
+            DamageKind::Normal,
+            shield_ids,
+        );
+    }
+
+    /// Phase 152: a hit of FA damage type `kind`. Shields take it in full (they carry no
+    /// armour); what reaches the unit is scaled by its `Defense.ArmorType`
+    /// ([`ArmorClass::multiplier_ppm`], FA `lua/armordefinition.lua`).
+    fn apply_shield_and_damage_kind(
+        &mut self,
+        target_id: UnitId,
+        damage: i64,
+        attacker_army: ArmyId,
+        attacker_unit: Option<UnitId>,
+        kind: DamageKind,
         shield_ids: &[UnitId],
     ) {
         let Some((t_army, tx, ty, t_alt)) =
@@ -10941,6 +11008,17 @@ impl Skirmish {
             let sh_pos = (tx, ty, t_alt + 2 * SCALE);
             self.armies[attacker_army as usize].damage_dealt += absorbed;
             self.emit_event(SimEvent::ShieldHit { pos: sh_pos, army: sh_army });
+        }
+
+        // Phase 152: armour scales what gets past the shield (FA `armordefinition.lua`).
+        if remaining > 0 && kind != DamageKind::Normal {
+            let armor = self
+                .units
+                .get(&target_id)
+                .and_then(|t| self.catalog.get(&t.type_id))
+                .map(|t| t.ext.armor)
+                .unwrap_or_default();
+            remaining = ((remaining as i128 * armor.multiplier_ppm(kind) as i128) / 1_000_000) as i64;
         }
 
         // Phase 126: Bastion Drone redirects a share of unshielded node damage onto itself.
@@ -11628,6 +11706,7 @@ impl Skirmish {
                 emp_shield_break: false,
                 wreck_mass: 0,
                 kind: DamageKind::Normal,
+                outer: (0, 0),
             },
         );
     }
@@ -11828,7 +11907,7 @@ impl Skirmish {
             });
             let r = p.splash_radius.max(SCALE);
             cand.clear();
-            self.spatial.for_each_in_radius(p.target.x, p.target.y, r + 4 * SCALE, |idx| {
+            self.spatial.for_each_in_radius(p.target.x, p.target.y, r.max(p.outer.1) + 4 * SCALE, |idx| {
                 cand.push(self.spatial_snap[idx as usize].id);
             });
             cand.sort_unstable();
@@ -11845,8 +11924,14 @@ impl Skirmish {
                     continue;
                 }
                 let reach = (r + tr) as i128;
-                if dist_sq((p.target.x, p.target.y), (tx, ty)) <= reach * reach {
-                    self.apply_shield_and_damage(uid, p.damage, p.army, None, &shield_ids);
+                let d2 = dist_sq((p.target.x, p.target.y), (tx, ty));
+                if d2 <= reach * reach {
+                    self.apply_shield_and_damage_kind(uid, p.damage, p.army, None, p.kind, &shield_ids);
+                }
+                // Phase 152: the outer ring lands on top (FA nuke controllers: two `DamageArea`s).
+                let outer_reach = (p.outer.1 + tr) as i128;
+                if p.outer.0 > 0 && d2 <= outer_reach * outer_reach {
+                    self.apply_shield_and_damage_kind(uid, p.outer.0, p.army, None, p.kind, &shield_ids);
                 }
             }
             if p.stun_ticks > 0 {
@@ -11932,6 +12017,7 @@ impl Skirmish {
     /// Phase 33: area damage at `p` (`radius` + target hit box) to surface units — enemies of
     /// `army` only, or everyone when `friendly_fire` (death explosions). Ascending id.
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)]
     fn splash_damage(
         &mut self,
         army: ArmyId,
@@ -11940,6 +12026,22 @@ impl Skirmish {
         damage: i64,
         attacker: Option<UnitId>,
         friendly_fire: bool,
+        shield_ids: &[UnitId],
+    ) {
+        self.splash_damage_kind(army, p, radius, damage, attacker, friendly_fire, DamageKind::Normal, shield_ids);
+    }
+
+    /// [`Self::splash_damage`] with an FA damage type (armour scales it).
+    #[allow(clippy::too_many_arguments)]
+    fn splash_damage_kind(
+        &mut self,
+        army: ArmyId,
+        p: (i64, i64),
+        radius: i64,
+        damage: i64,
+        attacker: Option<UnitId>,
+        friendly_fire: bool,
+        kind: DamageKind,
         shield_ids: &[UnitId],
     ) {
         let hits: Vec<UnitId> = self
@@ -11958,7 +12060,7 @@ impl Skirmish {
             .map(|u| u.id)
             .collect();
         for uid in hits {
-            self.apply_shield_and_damage(uid, damage, army, attacker, shield_ids);
+            self.apply_shield_and_damage_kind(uid, damage, army, attacker, kind, shield_ids);
         }
     }
 
@@ -12123,7 +12225,15 @@ impl Skirmish {
                 if let Some(t) = self.catalog.get(&type_id) {
                     let stun = t.ext.stun.filter(|s| s.3).map(|s| (s.0, s.1));
                     if t.ext.death_damage > 0 || stun.is_some() {
-                        death_fx.push((army, (pos.x, pos.y), t.ext.death_damage, t.ext.death_radius, stun));
+                        death_fx.push(DeathFx {
+                            army,
+                            pos: (pos.x, pos.y),
+                            damage: t.ext.death_damage,
+                            radius: t.ext.death_radius,
+                            outer: t.ext.death_outer,
+                            kind: t.ext.death_kind,
+                            stun,
+                        });
                     }
                 }
                 self.armies[army as usize].units_lost += 1;
@@ -12201,16 +12311,22 @@ impl Skirmish {
         // tick); on-death EMP stuns enemy mobiles.
         if !death_fx.is_empty() {
             let shield_ids = self.shield_candidates();
-            for (army, p, dmg, radius, stun) in death_fx {
+            for DeathFx { army, pos: p, damage: dmg, radius, outer, kind, stun } in death_fx {
                 if dmg > 0 {
-                    self.splash_damage(army, p, radius, dmg, None, true, &shield_ids);
+                    // Phase 152: inner ring, then the outer ring over both (FA runs two
+                    // `DamageArea` calls, so they stack inside the inner radius).
+                    self.splash_damage_kind(army, p, radius, dmg, None, true, kind, &shield_ids);
+                    if outer.0 > 0 && outer.1 > 0 {
+                        self.splash_damage_kind(army, p, outer.1, outer.0, None, true, kind, &shield_ids);
+                    }
                     let layer = if self.is_water_at(p) { ImpactLayer::Water } else { ImpactLayer::Land };
+                    let reach = radius.max(outer.1);
                     self.emit_event(SimEvent::Explosion {
                         pos: (p.0, p.1, SCALE),
-                        radius: radius.max(2 * SCALE),
-                        is_nuke: radius >= 15 * SCALE,
+                        radius: reach.max(2 * SCALE),
+                        is_nuke: reach >= 15 * SCALE,
                         army,
-                        kind: DamageKind::Normal,
+                        kind,
                         layer,
                     });
                 }
@@ -14485,6 +14601,16 @@ pub(crate) mod tests {
                 (45_000 * SCALE, 30 * SCALE),
                 "{id} death weapon = FA Death Nuke inner ring"
             );
+            // Phase 152: the outer ring, `DamageType = 'Deathnuke'` and `ArmorType = 'Commander'`.
+            assert_eq!(t.ext.death_outer, (5_000 * SCALE, 40 * SCALE), "{id} outer ring");
+            assert_eq!(t.ext.death_kind, DamageKind::Deathnuke, "{id} damage type");
+            assert_eq!(t.ext.armor, ArmorClass::Commander, "{id} armour");
+        }
+        // Phase 152: strategic launchers carry the 500 / 40 outer ring (`NukeMissiles`).
+        for id in ["UEB2305", "URB2305", "UAB2305", "XSB2305"] {
+            let t = cat.get(id).unwrap_or_else(|| panic!("{id} in catalog"));
+            assert_eq!(t.ext.missile_outer, (500 * SCALE, 40 * SCALE), "{id} missile outer ring");
+            assert_eq!(t.ext.armor, ArmorClass::Structure, "{id} armour");
         }
     }
 

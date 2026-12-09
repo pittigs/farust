@@ -762,7 +762,7 @@ impl Metric {
         Some((e - self.reference) / self.reference)
     }
 
-    fn new(name: &str, reference: f64, engine: Option<f64>, slack: f64, causes: &[Cause]) -> Self {
+    pub(crate) fn new(name: &str, reference: f64, engine: Option<f64>, slack: f64, causes: &[Cause]) -> Self {
         let mut m = Self { name: name.into(), reference, engine, verdict: Verdict::NotMeasured, reason: String::new() };
         let Some(e) = engine else {
             m.reason = "engine measurement failed".into();
@@ -903,6 +903,8 @@ pub struct Report {
     pub units: Vec<UnitReport>,
     pub duels: Vec<Duel>,
     pub adjacency: Vec<AdjParityRow>,
+    /// Phase 152: gameplay parity rows ([`crate::gameplay_parity`]).
+    pub gameplay: Vec<AdjParityRow>,
 }
 
 impl Report {
@@ -1055,7 +1057,13 @@ pub fn measure_unit(cat: &Catalog, refs: &BTreeMap<String, RefUnit>, r: &RefUnit
 pub fn run(game_dir: &Path, opts: &Options) -> Result<Report, String> {
     let roots = read_roots(game_dir)?;
     let cat = Catalog::from_roots_with_mods(game_dir, roots.clone(), &[])?;
-    run_on(&roots, &cat, opts)
+    let mut rep = run_on(&roots, &cat, opts)?;
+    if opts.filter.is_empty() {
+        // Phase 152: the armour reference comes from the install's `lua.scd`.
+        let armor = crate::gameplay_parity::read_armor_table(game_dir);
+        rep.gameplay = crate::gameplay_parity::measure_gameplay_parity(&roots, &cat, &armor);
+    }
+    Ok(rep)
 }
 
 /// Runs the harness on parsed blueprints and a catalog built from them.
@@ -1112,7 +1120,12 @@ pub fn run_on(roots: &BTreeMap<String, Value>, cat: &Catalog, opts: &Options) ->
     if opts.filter.is_empty() {
         adjacency = measure_adjacency_parity(roots, cat);
     }
-    Ok(Report { units, duels, adjacency })
+    let mut gameplay = Vec::new();
+    if opts.filter.is_empty() {
+        gameplay =
+            crate::gameplay_parity::measure_gameplay_parity(roots, cat, &crate::gameplay_parity::fa_armor_fallback());
+    }
+    Ok(Report { units, duels, adjacency, gameplay })
 }
 
 /// Measures FA structure adjacency parity across all 8 FA affect types (build cost E/M,
@@ -1521,6 +1534,20 @@ pub fn render_text(rep: &Report) -> String {
             );
         }
     }
+    if !rep.gameplay.is_empty() {
+        let _ = writeln!(s, "\ngameplay parity ({} checks; Phase 152, ref from .bp + lua.scd):", rep.gameplay.len());
+        for a in &rep.gameplay {
+            let _ = writeln!(
+                s,
+                "  {:<44} ref {:>9.2}  engine {:>9}  {:>7}  {}",
+                a.label,
+                a.metric.reference,
+                fmt_opt(a.metric.engine),
+                fmt_dev(&a.metric),
+                a.metric.verdict.label()
+            );
+        }
+    }
     let (p, n) = rep.exit_counts();
     let count = |f: &dyn Fn(&Metric) -> bool| -> usize {
         rep.units
@@ -1639,6 +1666,13 @@ pub fn render_json(rep: &Report) -> String {
         }
         let _ = write!(s, "{{\"label\":{},\"metric\":{}}}", json_str(&a.label), json_metric(&a.metric));
     }
+    s.push_str("],\"gameplay\":[");
+    for (i, a) in rep.gameplay.iter().enumerate() {
+        if i > 0 {
+            s.push(',');
+        }
+        let _ = write!(s, "{{\"label\":{},\"metric\":{}}}", json_str(&a.label), json_metric(&a.metric));
+    }
     let (p, n) = rep.exit_counts();
     let _ = write!(s, "],\"exit\":{{\"passing\":{p},\"population\":{n},\"share\":{:.4}}}}}", rep.exit_share());
     s
@@ -1659,6 +1693,22 @@ pub fn cmd_balance_parity(args: &[String]) -> Result<(), String> {
         .unwrap_or_else(crate::scd::default_game_dir);
     if args.iter().any(|a| a == "--cross-faction" || a == "--arty-dps") {
         return crate::faction_ttk::cmd(args, &game_dir);
+    }
+    if args.iter().any(|a| a == "--gameplay") {
+        // Phase 152: only the gameplay parity rows.
+        let roots = read_roots(&game_dir)?;
+        let cat = Catalog::from_roots_with_mods(&game_dir, roots.clone(), &[])?;
+        let armor = crate::gameplay_parity::read_armor_table(&game_dir);
+        let rep = Report {
+            gameplay: crate::gameplay_parity::measure_gameplay_parity(&roots, &cat, &armor),
+            ..Report::default()
+        };
+        print!("{}", render_text(&rep));
+        return if rep.gameplay.iter().all(|r| r.metric.verdict == Verdict::Within) {
+            Ok(())
+        } else {
+            Err("gameplay parity rows out of tolerance".into())
+        };
     }
     let opts = Options {
         filter: flag("--units")
