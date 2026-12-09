@@ -1,0 +1,91 @@
+# Phase 119: the heavy suites, kept off the per-push CI (ci.yml) so it stays under 15 min.
+# Runs nightly on the default branch and on demand (Actions -> Nightly -> Run workflow, any
+# branch).
+#
+#   synthetic  GitHub-hosted, no game data: perf-gate self-test, long parser / network
+#              fuzzing, the choke-point crowd bench, desync-bisect demo.
+#   fa-data    the suites that need a Forged Alliance install (balance harnesses, soaks,
+#              map-generator exit, FA-data tests, legacy-build exit). FA files cannot be put
+#              on hosted runners, so this job needs a self-hosted runner with the labels
+#              `self-hosted, farust-fa` and the repository variables FARUST_FA_RUNNER=true and
+#              FARUST_FA_PATH=<install folder>. Without them the job is skipped.
+name: Nightly
+
+on:
+  schedule:
+    - cron: '23 2 * * *'
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  synthetic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      FA_PATH: /nonexistent
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --release --locked
+      - name: Perf-gate self-test (identical builds pass, injected 25 % sim.tick slowdown fails)
+        run: scripts/perf-gate.sh --self-test
+      - name: Parser fuzzers, long run (synthetic corpus)
+        run: target/release/farust fuzz-parsers --no-real --iters 500000
+      - name: Network / file decoder fuzzing, long run
+        run: target/release/farust fuzz-net --cases 1000000
+      - name: Choke-point crowd bench (synthetic map, 1t == Nt hash)
+        run: target/release/farust choke-bench --threads 4
+      - name: Desync bisector demo
+        run: target/release/farust desync-bisect --demo
+      - name: Sim profile (ticks/s, per-system ms/tick)
+        run: target/release/farust sim-profile --out sim-profile.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nightly-synthetic
+          path: |
+            sim-profile.json
+            target/perf-gate/**/*.json
+          if-no-files-found: ignore
+
+  fa-data:
+    if: vars.FARUST_FA_RUNNER == 'true'
+    runs-on: [self-hosted, farust-fa]
+    timeout-minutes: 360
+    env:
+      FA_PATH: ${{ vars.FARUST_FA_PATH }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The legacy exit builds an old commit from history.
+          fetch-depth: 0
+      - name: Tests with FA data (the FA-only tests run instead of skipping)
+        run: cargo test --release --locked
+      - name: Legacy replay exit (archived rules-14 build plays its replay to the recorded hash)
+        run: cargo test --release --locked legacy_exit -- --ignored --nocapture
+      - name: Build
+        run: cargo build --release --locked
+      - name: Balance parity harness (Phase 97)
+        run: target/release/farust balance-parity --quick --json balance-parity.json
+      - name: Faction win-rate harness, small band (Phase 124)
+        run: target/release/farust faction-balance --faction uef --vs cybran,aeon,seraphim --seeds 1-4 --json faction-balance.json
+      - name: Map generator exit, small (Phase 102)
+        run: target/release/farust mapgen-check --seeds 1-10 --sizes 5,10 --json mapgen-check.json
+      - name: Movement soak (Phase 98)
+        run: target/release/farust move-soak --maps SCMP_009 --seeds 1,2
+      - name: Stability soak, 30 min (Phase 95)
+        run: target/release/farust soak --hours 0.5 --out soak-out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nightly-fa-data
+          path: |
+            balance-parity.json
+            faction-balance.json
+            mapgen-check.json
+            soak-out/**
+          if-no-files-found: ignore
