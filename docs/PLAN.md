@@ -4776,11 +4776,65 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
   fixed settings, results from confirmed final hashes, casting integration.
 - Exit: an 8-player headless bracket runs to a champion with every result confirmed.
 
-### Phase 109 — Clips & video export (in progress 2026-12-09)
+### Phase 109 — Clips & video export (done 2026-12-09)
 - Deterministic replay rendering to video (offline, fixed frame rate, audio mix),
   highlight detection (big fights, experimental deaths), shareable clip links in the vault.
 - Exit: a 60 s clip renders bit-identically twice to the same frames; the highlight
   finder hits ≥ 4 of 5 hand-marked fights in a test replay.
+- **What changed (render/tooling only; no sim change, `RULES_VERSION` unchanged,
+  `sim-run --ticks 10000 --hash` still `35db8f2bd7a6faf2`).** New `src/clip.rs` + `src/clip/`:
+  - `farust clip <REPLAY|farust://clip/...> --from T --to T [--fps 30] [--size WxH]
+    [--camera follow-fight|fixed[:x,z,dist,yaw,pitch]|orbit[:...]|follow:ID|follow:acu:A|script:t,x,z,dist,yaw,pitch;...]
+    [--no-hud] [--caster-graphs] [--mux FILE] --out DIR|FILE.mp4|.mkv|.webm` (`clip::render`):
+    headless wgpu render into an offscreen sRGB target, sim stepped by game time
+    (`from + i/fps`, interp alpha from the fractional tick), checkpoints verified while stepping,
+    per-frame SHA-256 + `manifest.json`, `frame_%06d.png` sequence and a 48 kHz stereo S16
+    `audio.wav` pulled from the offline mixer in exact per-frame sample slices. A video file
+    target (or `--mux`) shells out to a system `ffmpeg` only if one is on `PATH` (libx264/aac,
+    VP9/Opus for `.webm`); no encoder crates were added.
+  - `farust highlights <REPLAY> [--top N] [--window SECS] [--min-mass M] [--links] [--json]`
+    (`clip::highlights`): re-simulates (verified) and logs combat deaths (unit-set diff, the
+    assassination defeat wipe excluded), then 15 s sliding windows clustered within 95 m,
+    scored by mass destroyed; ACU deaths and experimental deaths get fixed score bonuses and a
+    guaranteed candidate; greedy suppression over claimed deaths, fights expanded across ≤ 8 s
+    gaps (≤ 45 s), pre/post roll added. Integer maths and canonical ordering: identical
+    output at 1 and 4 threads (tested).
+  - Clip links (`clip::link`): `farust://clip/<XXXX-XXXX|h:contenthash>?from=&to=&cam=&fps=&title=`
+    = replay id + time range + camera script, so anyone can re-render it. Saved per vault in
+    `clips.farust-clips` (vault index format untouched); resolved from the local vault, a
+    `shared_<code>_*` download, or the rendezvous replay store. `farust clip link|list`; the
+    replay vault screen has a CLIP button (bookmark-centred, else first 60 s) and the download
+    field also accepts a clip link, which downloads the replay if needed and opens it at the
+    clip start.
+- **Determinism (what had to be pinned).** HUD animation clock (`ui_parity::set_fixed_ui_clock`)
+  and shader time are pinned to game time per frame; the render uses the CPU culling and CPU
+  particle paths (`GpuSceneResources::enable_deterministic_mode`: the GPU culler compacts
+  instances with `atomicAdd`, so instance — and transparent blend — order is not guaranteed
+  between runs); render history and the particle pool start fresh per clip (fixed-seed
+  xorshift); `GameAudio` tracks units in a `BTreeMap` (was `HashMap`, whose per-process
+  random iteration order changed voice start order across processes). The budget governor
+  (`low_end::fx_scale`) never runs in the clip path; replays carry no chat, so the
+  `Instant`-based chat fade cannot appear. Not measured: whether the GPU culling path
+  actually diverges on this machine — it is simply not used for clips.
+- **Exit — measured.** 60 s FA clip (`farust skirmish SCMP_009 --ai hard --seed 109
+  --max-ticks 9000 --record`, `clip --from 13:20 --to 14:20`, 1280×720 @ 30 fps,
+  follow-fight, RTX 5080 / Vulkan), run twice in separate processes (`--threads 4` and
+  `--threads 1`): 1800/1800 frame hashes equal (all 1800 distinct), aggregate
+  `1714e1c1…c448d`, WAV byte-identical (FA audio mix, peak 0.97), PNGs identical; ~126 s per
+  run. In-process twice-render test on the synthetic fixture (`offline_clip_renders_
+  bit_identically_twice_synthetic`, skips without a GPU). Highlights: test fixture = a
+  mission-scripted SYN_VALLEY replay with five separated fights (T1 clash, T1 clash, T2
+  clash, an experimental killed by 26 tanks, a 26-tank ACU assassination) plus two 1v1
+  noise skirmishes; the five fights are marked from the replay's own re-simulation (first /
+  last unit disappearance within 45 m of each zone, independent of the highlight code); the
+  finder hits **5/5** (time overlap and focus within 40 m), ACU death ranked #1, experimental
+  #2, noise not reported.
+- **Open.** Frame bit-identity is per machine/driver and per local graphics settings
+  (effect density, shadow/water quality, UI theme are read from settings) — a link
+  re-renders the same moment elsewhere, not the same pixels; audio is CPU-mixed. The
+  highlight hit rate is measured on the synthetic fixture only; on the FA AI game above it
+  reports six big fights (13:20, 8:16, 14:05, 10:42, 9:29, 10:12) that were not hand-checked.
+  Rendering runs at ~0.5× real time at 720p (PNG encoding on 4 worker threads).
 
 ### Phase 110 — Moderation & safety (planned)
 - Report flow, chat filters (opt-in), rate limits, per-account blocks, admin tools on

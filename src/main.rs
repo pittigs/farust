@@ -19,6 +19,7 @@ mod challenge;
 mod challenge_solutions;
 mod chat;
 mod choke_bench;
+mod clip;
 mod coach;
 mod colorblind;
 mod combat;
@@ -361,6 +362,15 @@ fn print_usage() {
     eprintln!("  farust replay upload <FILE> [--rendezvous HOST:PORT] [--vault DIR]");
     eprintln!("  farust replay download <CODE> [--rendezvous HOST:PORT] [--vault DIR] [--out FILE] [GAME_DIR]");
     eprintln!(
+        "  farust highlights <REPLAY> [GAME_DIR] [--top N] [--window SECS] [--min-mass M] [--threads N] [--links] [--vault DIR] [--json]   (Phase 109: ranked battle / experimental / ACU highlights)"
+    );
+    eprintln!(
+        "  farust clip <REPLAY|CLIP_LINK> [GAME_DIR] --from T --to T [--fps 30] [--size WxH] [--camera follow-fight|fixed|orbit|follow:ID|follow:acu:A|script:...] [--no-hud] [--caster-graphs] [--keep-frames] [--mux FILE] [--threads N] [--vault DIR] [--rendezvous HOST:PORT] --out DIR|FILE   (Phase 109: deterministic offline clip & WAV/video export)"
+    );
+    eprintln!(
+        "  farust clip link <REPLAY> --from T --to T [--camera SPEC] [--fps N] [--title TEXT] [--vault DIR] [--upload [--rendezvous HOST:PORT]] | clip list [--vault DIR] [--replay FILE|CODE]"
+    );
+    eprintln!(
         "  farust host [<ADDR:PORT>] [MAP] [GAME_DIR] [--code] [--rendezvous ADDR] [--udp] [--netem SPEC] [--players N] [--armies 1,2] [--factions uef,cybran] [--seed S] [--mode M] [--victory V] [--unit-cap N] [--share S] [--observers K] [--rejoin-grace SECS] [--broadcast [--broadcast-delay SECS]] [--play] [--mute] [--size WxH] [--headless-ticks N]"
     );
     eprintln!(
@@ -607,6 +617,8 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "challenge" | "challenges" => challenge::cmd_challenge(args),
         "achievements" | "achievement" => achievements::cmd_achievements(args),
         "coach" => coach::cmd_coach(args),
+        "highlights" => clip::cmd_highlights(args),
+        "clip" => clip::cmd_clip(args),
         "nemesis" => nemesis::cmd_nemesis(args),
         "campaign" => menu::cmd_campaign(args),
         "install-check" => install_check::cmd_install_check(args),
