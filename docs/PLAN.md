@@ -4933,10 +4933,35 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
   Linux, Wayland/X11 matrix, HiDPI and multi-monitor checks.
 - Exit: the Phase 63 exit plus an ARM64 Linux client in the same match.
 
-### Phase 115 — Localization of farust strings (in progress 2026-12-09)
+### Phase 115 — Localization of farust strings (done 2026-12-09: catalogue at 100 % in 11 languages, loc-lint clean)
 - All engine-owned strings (menus, campaign shell, errors) in translatable files, with
   community translation workflow and RTL-safe text layout checks.
 - Exit: the menu and HUD in 3 non-English languages with 100 % engine-string coverage.
+- **Done (2026-12-09):** catalogue grew 629 → 947 keys (`ui.camp.*`, `ui.faction.*`, `ui.menu.*`,
+  `ui.lobby2.*`, `ui.mod.*`, `ui.prof.*`, `ui.steam.*`, `playtest.*`, `hud.*`,
+  `ui.opt.mouse*`, plus the 21 US-only content order/tooltip keys); main menu,
+  multiplayer hub/lobby, replay vault, mod manager, campaign shell,
+  Faction Select, profile, steam, lobby browser/room, mod browser, playtest,
+  patch-notes, options mouse legend and the HUD repeat/queue labels fully
+  key-substituted (no restructuring). Lint also covers `src/menu.rs` itself and
+  skips only `mod tests` blocks.
+  `farust loc-coverage --min 100`: 947/947 = 100.0 % in all 11 languages without an
+  FA table (de/fr/es carefully translated for the new keys; the rest machine-style,
+  `-- status: machine-translated`). `farust loc-lint --strict --max 0` is clean
+  (0 findings; test-module dummy labels skipped).
+  `farust loc-export [--template] [--lang CODE]` for community translators;
+  `docs/TRANSLATING.md` (add-a-language, key/placeholder/plural rules, testing).
+  Pseudo-localization (`FARUST_LANG=pseudo`: accented, +30 % via
+  `loc::pseudo_localize`, placeholders intact) and pseudo-RTL (`FARUST_LANG=rtl`,
+  `loc::rtl_localize`, `loc::is_rtl`, `loc::mirror_x`); unit tests assert pseudo
+  length/accents, RTL mirror stays inside the canvas, and word-wrap never overflows.
+  Snapshots `menu [--screen campaign|factions|profile|lobbies|multiplayer|
+  replays|mods] --snapshot` in de/fr/es/pseudo plus in-match HUD
+  (`play SCMP_001 --snapshot`) in de/fr/es render without overflow (checked by eye). Sim unchanged:
+  `sim-run --ticks 10000 --hash` = `35db8f2bd7a6faf2`.
+- **Open:** native-speaker review of the machine-translated tables outstanding;
+  real RTL language table (ar/he) not shipped, only the pseudo-RTL test language;
+  CJK glyph coverage stays font-limited (cn/tw/kr 28.1 % renderable).
 
 ### Arc V — Sustain (116–121)
 

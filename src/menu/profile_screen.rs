@@ -49,7 +49,10 @@ impl ProfilePage {
     pub(super) fn new(name: &str) -> Self {
         Self {
             name: name.to_string(),
-            view: ProfileView::Empty("Press REFRESH to load the profile from the rendezvous".into()),
+            view: ProfileView::Empty(crate::loc::tr(
+                "ui.prof.press_refresh",
+                "Press REFRESH to load the profile from the rendezvous",
+            )),
             mode: QueueMode::OneVsOne,
             confirm_opt_out: false,
             use_cache: !cfg!(test),
@@ -163,8 +166,11 @@ impl ProfilePage {
                     self.mode = profiles::default_mode(p);
                 }
                 let msg = match cached {
-                    Some(_) => "Rendezvous unreachable - showing the cached profile".to_string(),
-                    None => "Rendezvous unreachable - no cached profile".to_string(),
+                    Some(_) => crate::loc::tr(
+                        "ui.prof.unreachable_cached",
+                        "Rendezvous unreachable - showing the cached profile",
+                    ),
+                    None => crate::loc::tr("ui.prof.unreachable_none", "Rendezvous unreachable - no cached profile"),
                 };
                 eprintln!("profile: {e}");
                 self.view = ProfileView::Offline { err: e, cached };
@@ -351,18 +357,37 @@ impl MenuState {
         let f = Frame::new(c.w, c.h);
         let page = &self.profile;
         let rv = settings::effective_rendezvous(Some(&self.settings));
-        c.chrome(&f, "PROFILE", &format!("Opt-in ranked profile on {rv} - name only, no personal data"));
+        c.chrome(
+            &f,
+            &crate::loc::tr("ui.prof.title", "PROFILE"),
+            &crate::loc::tr("ui.prof.subtitle", "Opt-in ranked profile on {r} - name only, no personal data")
+                .replace("{r}", &rv),
+        );
         let l = profile_layout(c.w, c.h, page);
         let hover = |c: &Canvas, r: Rect| WState { hover: c.is_hover(r), ..Default::default() };
 
         let st = hover(c, l.name_field);
-        c.text_field(l.name_field, &page.name, self.focus == FocusField::ProfileName, "ranked name", st);
+        c.text_field(
+            l.name_field,
+            &page.name,
+            self.focus == FocusField::ProfileName,
+            &crate::loc::tr("ui.prof.name_hint", "ranked name"),
+            st,
+        );
         let st = hover(c, l.refresh);
-        c.button(l.refresh, if page.busy() { "LOADING..." } else { "REFRESH" }, WState { primary: true, ..st });
+        c.button(
+            l.refresh,
+            &if page.busy() {
+                crate::loc::tr("ui.lobby2.loading", "LOADING...")
+            } else {
+                crate::loc::tr("ui.lobby2.refresh", "REFRESH")
+            },
+            WState { primary: true, ..st },
+        );
 
         let p = page.shown();
         // Ratings card.
-        let inner = c.titled_panel(l.ratings, "CURRENT RATINGS");
+        let inner = c.titled_panel(l.ratings, &crate::loc::tr("ui.prof.ratings", "CURRENT RATINGS"));
         let mut y = inner.y + 2.0;
         for mode in [QueueMode::OneVsOne, QueueMode::TwoVsTwo] {
             let r = p.and_then(|p| p.rating_of(mode));
@@ -378,20 +403,26 @@ impl MenuState {
                     e.losses,
                     e.draws
                 ),
-                None => "unrated".into(),
+                None => crate::loc::tr("ui.prof.unrated", "unrated"),
             };
             let v = self.fonts.fit(body(15.0), &v, inner.w - 50.0);
             c.text(inner.x + 50.0, y, body(15.0), &v, theme::TEXT);
             y += 28.0;
         }
         let state_line = match &page.view {
-            ProfileView::Online(p) => format!("Public since {} UTC", crate::vault::format_utc_datetime(p.since)),
+            ProfileView::Online(p) => crate::loc::tr("ui.prof.public_since", "Public since {t} UTC")
+                .replace("{t}", &crate::vault::format_utc_datetime(p.since)),
             ProfileView::Offline { cached: Some((_, age)), .. } => {
-                format!("OFFLINE - cached copy, {} min old", age / 60)
+                crate::loc::tr("ui.prof.offline_cached", "OFFLINE - cached copy, {n} min old")
+                    .replace("{n}", &(age / 60).to_string())
             }
-            ProfileView::Offline { cached: None, .. } => "OFFLINE - no cached copy".into(),
-            ProfileView::NotPublic(_) => "Not opted in - OPT IN to start recording".into(),
-            ProfileView::Loading => "Loading...".into(),
+            ProfileView::Offline { cached: None, .. } => {
+                crate::loc::tr("ui.prof.offline_none", "OFFLINE - no cached copy")
+            }
+            ProfileView::NotPublic(_) => {
+                crate::loc::tr("ui.prof.not_opted", "Not opted in - OPT IN to start recording")
+            }
+            ProfileView::Loading => crate::loc::tr("ui.prof.loading", "Loading..."),
             ProfileView::Empty(_) => String::new(),
         };
         let col = if matches!(page.view, ProfileView::Offline { .. }) { theme::bad() } else { theme::DIM };
@@ -399,10 +430,13 @@ impl MenuState {
         c.text(inner.x, inner.bottom() - 20.0, body(13.0), &state_line, col);
 
         // Faction stats.
-        let inner = c.titled_panel(l.factions, &format!("FACTIONS ({})", page.mode.label()));
-        c.text(inner.x, inner.y + 2.0, bold(13.0), "FACTION", theme::DIM);
-        c.text(inner.x + 120.0, inner.y + 2.0, bold(13.0), "GAMES", theme::DIM);
-        c.text(inner.x + 190.0, inner.y + 2.0, bold(13.0), "W-L-D", theme::DIM);
+        let inner = c.titled_panel(
+            l.factions,
+            &crate::loc::tr("ui.prof.factions_mode", "FACTIONS ({m})").replace("{m}", page.mode.label()),
+        );
+        c.text(inner.x, inner.y + 2.0, bold(13.0), &crate::loc::tr("ui.prof.faction", "FACTION"), theme::DIM);
+        c.text(inner.x + 120.0, inner.y + 2.0, bold(13.0), &crate::loc::tr("ui.prof.games", "GAMES"), theme::DIM);
+        c.text(inner.x + 190.0, inner.y + 2.0, bold(13.0), &crate::loc::tr("ui.prof.wld", "W-L-D"), theme::DIM);
         if let Some(p) = p {
             let stats = p.factions.iter().filter(|s| s.mode == page.mode);
             for (r, s) in l.faction_rows.iter().zip(stats) {
@@ -418,18 +452,29 @@ impl MenuState {
                 c.text_in(Rect::new(r.x + 180.0, r.y, r.w - 180.0, r.h), body(15.0), &wl, theme::TEXT, Align::Left);
             }
             if l.faction_rows.is_empty() {
-                c.text(inner.x, inner.y + 34.0, body(14.0), "No rated games in this mode yet", theme::DIM);
+                c.text(
+                    inner.x,
+                    inner.y + 34.0,
+                    body(14.0),
+                    &crate::loc::tr("ui.prof.no_rated", "No rated games in this mode yet"),
+                    theme::DIM,
+                );
             }
         }
 
         // Rating graph.
-        let inner = c.titled_panel(l.graph, &format!("RATING ({})", page.mode.label()));
+        let inner = c.titled_panel(
+            l.graph,
+            &crate::loc::tr("ui.prof.rating_mode", "RATING ({m})").replace("{m}", page.mode.label()),
+        );
         if l.points.is_empty() {
             let msg = match &page.view {
                 ProfileView::Empty(m) | ProfileView::NotPublic(m) => m.clone(),
-                ProfileView::Offline { err, cached: None } => format!("Rendezvous unreachable ({err})"),
-                ProfileView::Loading => "Loading...".into(),
-                _ => "No rated games in this mode yet".into(),
+                ProfileView::Offline { err, cached: None } => {
+                    crate::loc::tr("ui.prof.unreachable", "Rendezvous unreachable ({e})").replace("{e}", err)
+                }
+                ProfileView::Loading => crate::loc::tr("ui.prof.loading", "Loading..."),
+                _ => crate::loc::tr("ui.prof.no_rated", "No rated games in this mode yet"),
             };
             let msg = self.fonts.fit(body(15.0), &msg, inner.w - 8.0);
             c.text_in(inner, body(15.0), &msg, theme::DIM, Align::Center);
@@ -468,12 +513,29 @@ impl MenuState {
         let hist: Vec<_> = p.map(|p| p.history_of(page.mode).collect()).unwrap_or_default();
         let stored =
             p.and_then(|p| p.stored.iter().find(|(m, _)| *m == page.mode).map(|s| s.1)).unwrap_or(hist.len() as u32);
-        let inner = c.titled_panel(l.history, &format!("HISTORY ({}, {} stored)", page.mode.label(), stored));
-        let cols = [("DATE (UTC)", 0.0), ("RES", 150.0), ("MAP", 196.0), ("FACTION", 300.0), ("OPPONENTS", 390.0)];
+        let inner = c.titled_panel(
+            l.history,
+            &crate::loc::tr("ui.prof.history", "HISTORY ({m}, {n} stored)")
+                .replace("{m}", page.mode.label())
+                .replace("{n}", &stored.to_string()),
+        );
+        let cols = [
+            (crate::loc::tr("ui.prof.date", "DATE (UTC)"), 0.0),
+            (crate::loc::tr("ui.prof.res", "RES"), 150.0),
+            (crate::loc::tr("ui.prof.map", "MAP"), 196.0),
+            (crate::loc::tr("ui.prof.faction", "FACTION"), 300.0),
+            (crate::loc::tr("ui.prof.opponents", "OPPONENTS"), 390.0),
+        ];
         for (t, x) in cols {
-            c.text(inner.x + x, inner.y + 2.0, bold(13.0), t, theme::DIM);
+            c.text(inner.x + x, inner.y + 2.0, bold(13.0), &t, theme::DIM);
         }
-        c.text_in(Rect::new(inner.x, inner.y, inner.w, 18.0), bold(13.0), "RATING", theme::DIM, Align::Right);
+        c.text_in(
+            Rect::new(inner.x, inner.y, inner.w, 18.0),
+            bold(13.0),
+            &crate::loc::tr("ui.prof.rating", "RATING"),
+            theme::DIM,
+            Align::Right,
+        );
         for (i, (r, h)) in l.history_rows.iter().zip(hist.iter().rev()).enumerate() {
             c.list_row(*r, false, c.is_hover(*r) || i == 0);
             let cell = |x: f32, w: f32| Rect::new(r.x + x, r.y, w, r.h);
@@ -509,19 +571,21 @@ impl MenuState {
 
         // Footer.
         let st = hover(c, l.back);
-        c.button(l.back, "BACK", st);
+        c.button(l.back, &crate::loc::tr("ui.back", "BACK"), st);
         let st = hover(c, l.mode);
         c.cycler(l.mode, page.mode.label(), st);
         let opt_label = match self.profile_opt_choice() {
-            ProfileChoice::OptOut if page.confirm_opt_out => "CONFIRM OPT-OUT",
-            ProfileChoice::OptOut => "OPT OUT",
-            ProfileChoice::Keep => "RETRY",
-            ProfileChoice::OptIn => "OPT IN",
+            ProfileChoice::OptOut if page.confirm_opt_out => {
+                crate::loc::tr("ui.prof.confirm_optout", "CONFIRM OPT-OUT")
+            }
+            ProfileChoice::OptOut => crate::loc::tr("ui.prof.optout", "OPT OUT"),
+            ProfileChoice::Keep => crate::loc::tr("ui.prof.retry", "RETRY"),
+            ProfileChoice::OptIn => crate::loc::tr("ui.prof.optin", "OPT IN"),
         };
         let st = hover(c, l.opt);
-        c.button(l.opt, opt_label, st);
+        c.button(l.opt, &opt_label, st);
         let st = hover(c, l.export);
-        c.button(l.export, "EXPORT", st);
+        c.button(l.export, &crate::loc::tr("ui.prof.export", "EXPORT"), st);
         c.footer_status(&f, &self.status, if self.status_err { theme::bad() } else { theme::DIM });
     }
 }

@@ -987,19 +987,19 @@ impl MenuState {
         let x = l.ctrl_x - l.label_w - 16.0;
         let y0 = l.top + l.step * n as f32 + 14.0;
         if y0 + 20.0 < l.panel.bottom() - 8.0 {
-            c.text(x, y0, bold(14.0), "MOUSE", theme::GOLD);
+            c.text(x, y0, bold(14.0), &crate::loc::tr("ui.opt.mouse", "MOUSE"), theme::GOLD);
         }
         let binds = [
-            "LMB / Box : Select units   Dbl-click : Select same type",
-            "RMB / Drag : Order / Formation   Ctrl+RMB drag : Area",
-            "Card: LMB queue/place, Shift x5, RMB remove one",
-            "Alt+LMB : Alert ping   Alt+Shift+LMB : Attack ping",
-            "Alt+RMB : Move ping   Edge of screen : Scroll",
+            crate::loc::tr("ui.opt.mouse1", "LMB / Box : Select units   Dbl-click : Select same type"),
+            crate::loc::tr("ui.opt.mouse2", "RMB / Drag : Order / Formation   Ctrl+RMB drag : Area"),
+            crate::loc::tr("ui.opt.mouse3", "Card: LMB queue/place, Shift x5, RMB remove one"),
+            crate::loc::tr("ui.opt.mouse4", "Alt+LMB : Alert ping   Alt+Shift+LMB : Attack ping"),
+            crate::loc::tr("ui.opt.mouse5", "Alt+RMB : Move ping   Edge of screen : Scroll"),
         ];
         for (i, line) in binds.iter().enumerate() {
             let y = y0 + 24.0 + i as f32 * 22.0;
             if y + 20.0 < l.panel.bottom() - 8.0 {
-                c.text(x, y, body(13.0), line, theme::TEXT);
+                c.text(x, y, body(13.0), line.as_str(), theme::TEXT);
             }
         }
     }

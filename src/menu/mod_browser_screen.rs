@@ -56,7 +56,7 @@ impl ModBrowserPage {
             query: ModQuery { per_page: PER_PAGE, ..ModQuery::default() },
             page: ModPage::default(),
             selected: None,
-            note: "Press REFRESH to list mods on the rendezvous".into(),
+            note: crate::loc::tr("ui.mod.press_refresh", "Press REFRESH to list mods on the rendezvous"),
             mods_dir,
             local: Vec::new(),
             installing: None,
@@ -343,17 +343,20 @@ impl MenuState {
         let page = &self.mod_browser;
         c.chrome(
             &f,
-            "MOD BROWSER",
-            &format!("Mods published on {} - dependencies installed automatically", self.mod_browser_rv()),
+            &crate::loc::tr("ui.mod.title", "MOD BROWSER"),
+            &crate::loc::tr("ui.mod.subtitle", "Mods published on {r} - dependencies installed automatically")
+                .replace("{r}", &self.mod_browser_rv()),
         );
         let l = mod_browser_layout(c.w, c.h, page);
-        let list_in = c.titled_panel(l.list, "PUBLISHED MODS");
-        let det = c.titled_panel(l.details, "DETAILS");
+        let list_in = c.titled_panel(l.list, &crate::loc::tr("ui.mod.published", "PUBLISHED MODS"));
+        let det = c.titled_panel(l.details, &crate::loc::tr("ui.mod.details", "DETAILS"));
         c.text(
             l.page_label.0,
             l.page_label.1,
             body(13.0),
-            &format!("page {}/{}", page.query.page + 1, page.pages()),
+            &crate::loc::tr("ui.mod.page", "page {a}/{b}")
+                .replace("{a}", &(page.query.page + 1).to_string())
+                .replace("{b}", &page.pages().to_string()),
             theme::DIM,
         );
         for (i, r) in l.rows.iter().enumerate() {
@@ -365,7 +368,7 @@ impl MenuState {
             let state = page.state_of(e);
             let (tag, col) = match &state {
                 LocalState::NotInstalled => (String::new(), theme::DIM),
-                LocalState::Installed => ("INSTALLED".to_string(), theme::good()),
+                LocalState::Installed => (crate::loc::tr("ui.mod.installed", "INSTALLED"), theme::good()),
                 LocalState::Update(v) => (format!("UPDATE {v} -> {}", e.version), theme::GOLD),
                 LocalState::Local(v) => (format!("LOCAL v{v}"), theme::DIM),
             };
@@ -403,70 +406,104 @@ impl MenuState {
             c.text(det.x, y, bold(16.0), &fit, theme::GOLD);
             y += 26.0;
             let state = match page.state_of(e) {
-                LocalState::NotInstalled => "not installed".to_string(),
-                LocalState::Installed => "installed".to_string(),
-                LocalState::Update(v) => format!("v{v} installed - update available"),
-                LocalState::Local(v) => format!("local folder v{v} (not from the index)"),
+                LocalState::NotInstalled => crate::loc::tr("ui.mod.not_installed", "not installed"),
+                LocalState::Installed => crate::loc::tr("ui.mod.installed_lower", "installed"),
+                LocalState::Update(v) => {
+                    crate::loc::tr("ui.mod.update_avail", "v{v} installed - update available").replace("{v}", &v)
+                }
+                LocalState::Local(v) => {
+                    crate::loc::tr("ui.mod.local_folder", "local folder v{v} (not from the index)").replace("{v}", &v)
+                }
             };
             let dash = |v: &[String]| if v.is_empty() { "-".to_string() } else { v.join(", ") };
             let rows = [
-                ("Status", state),
-                ("UID", e.uid.clone()),
-                ("Author", if e.author.is_empty() { "-".into() } else { e.author.clone() }),
-                ("Publisher", e.publisher.clone()),
-                ("Depends on", dash(&e.dependencies)),
-                ("Conflicts", dash(&e.conflicts)),
-                ("Size", format!("{} file(s), {} KiB", e.files, e.size.div_ceil(1024))),
-                ("Downloads", e.downloads.to_string()),
-                ("SHA-256", e.sha_hex()[..24].to_string() + "..."),
+                (crate::loc::tr("ui.mod.status", "Status"), state),
+                ("UID".to_string(), e.uid.clone()),
+                (
+                    crate::loc::tr("ui.mod.author", "Author"),
+                    if e.author.is_empty() { "-".into() } else { e.author.clone() },
+                ),
+                (crate::loc::tr("ui.mod.publisher", "Publisher"), e.publisher.clone()),
+                (crate::loc::tr("ui.mod.depends", "Depends on"), dash(&e.dependencies)),
+                (crate::loc::tr("ui.mod.conflicts", "Conflicts"), dash(&e.conflicts)),
+                (
+                    crate::loc::tr("ui.mod.size", "Size"),
+                    crate::loc::tr("ui.mod.size_val", "{f} file(s), {k} KiB")
+                        .replace("{f}", &e.files.to_string())
+                        .replace("{k}", &e.size.div_ceil(1024).to_string()),
+                ),
+                (crate::loc::tr("ui.mod.downloads", "Downloads"), e.downloads.to_string()),
+                ("SHA-256".to_string(), e.sha_hex()[..24].to_string() + "..."),
             ];
             for (k, v) in rows {
                 if y + 20.0 > det.bottom() - 40.0 {
                     break;
                 }
-                c.text(det.x, y, bold(13.0), k, theme::DIM);
+                c.text(det.x, y, bold(13.0), &k, theme::DIM);
                 let fit = c.fonts.fit(body(13.0), &v, (det.w - 104.0).max(40.0));
                 c.text(det.x + 104.0, y, body(13.0), &fit, theme::TEXT);
                 y += 21.0;
             }
             if !e.description.is_empty() && y + 40.0 < det.bottom() {
                 y += 6.0;
-                c.text(det.x, y, bold(13.0), "DESCRIPTION", theme::DIM);
+                c.text(det.x, y, bold(13.0), &crate::loc::tr("ui.mod.description", "DESCRIPTION"), theme::DIM);
                 let fit = c.fonts.fit(body(13.0), &e.description, det.w);
                 c.text(det.x, y + 19.0, body(13.0), &fit, theme::TEXT);
             }
         } else {
-            c.text(det.x, det.y + 8.0, body(13.5), "Select a mod to see its versions and dependencies.", theme::DIM);
+            c.text(
+                det.x,
+                det.y + 8.0,
+                body(13.5),
+                &crate::loc::tr("ui.mod.select_hint", "Select a mod to see its versions and dependencies."),
+                theme::DIM,
+            );
         }
         for (r, act) in self.mod_browser_widgets(c.w, c.h) {
             let st = WState { hover: c.is_hover(r), ..Default::default() };
             match act {
-                Action::Focus(FocusField::ModSearch) => {
-                    c.text_field(r, &page.query.text, self.focus == FocusField::ModSearch, "Search mods (Enter)", st)
+                Action::Focus(FocusField::ModSearch) => c.text_field(
+                    r,
+                    &page.query.text,
+                    self.focus == FocusField::ModSearch,
+                    &crate::loc::tr("ui.mod.search", "Search mods (Enter)"),
+                    st,
+                ),
+                Action::ModBrowserSort => {
+                    c.cycler(r, &crate::loc::tr("ui.mod.sort", "Sort: {s}").replace("{s}", page.query.sort.label()), st)
                 }
-                Action::ModBrowserSort => c.cycler(r, &format!("Sort: {}", page.query.sort.label()), st),
                 Action::ModBrowserRefresh => {
                     let busy = page.search_rx.is_some();
-                    c.button(r, if busy { "LOADING..." } else { "REFRESH" }, WState { disabled: busy, ..st })
+                    c.button(
+                        r,
+                        &if busy {
+                            crate::loc::tr("ui.lobby2.loading", "LOADING...")
+                        } else {
+                            crate::loc::tr("ui.lobby2.refresh", "REFRESH")
+                        },
+                        WState { disabled: busy, ..st },
+                    )
                 }
                 Action::ModBrowserPage(d) => {
                     let ok = if d < 0 { page.query.page > 0 } else { (page.query.page as u32 + 1) < page.pages() };
                     c.button(r, if d < 0 { "<" } else { ">" }, WState { disabled: !ok, ..st })
                 }
-                Action::Go(_) => c.button(r, "BACK", st),
+                Action::Go(_) => c.button(r, &crate::loc::tr("ui.back", "BACK"), st),
                 Action::ModBrowserInstall => {
                     let sel = page.selected.and_then(|i| page.page.entries.get(i));
                     let (label, ok) = match (sel, &page.installing) {
-                        (_, Some(_)) => ("INSTALLING...", false),
-                        (None, None) => ("INSTALL", false),
+                        (_, Some(_)) => (crate::loc::tr("ui.mod.installing", "INSTALLING..."), false),
+                        (None, None) => (crate::loc::tr("ui.mod.install", "INSTALL"), false),
                         (Some(e), None) => match page.state_of(e) {
-                            LocalState::NotInstalled => ("INSTALL & ENABLE", true),
-                            LocalState::Update(_) => ("UPDATE & ENABLE", true),
-                            LocalState::Installed => ("INSTALLED", false),
-                            LocalState::Local(_) => ("LOCAL COPY", false),
+                            LocalState::NotInstalled => {
+                                (crate::loc::tr("ui.mod.install_enable", "INSTALL & ENABLE"), true)
+                            }
+                            LocalState::Update(_) => (crate::loc::tr("ui.mod.update_enable", "UPDATE & ENABLE"), true),
+                            LocalState::Installed => (crate::loc::tr("ui.mod.installed", "INSTALLED"), false),
+                            LocalState::Local(_) => (crate::loc::tr("ui.mod.local_copy", "LOCAL COPY"), false),
                         },
                     };
-                    c.button(r, label, WState { primary: ok, disabled: !ok, ..st })
+                    c.button(r, &label, WState { primary: ok, disabled: !ok, ..st })
                 }
                 _ => {}
             }

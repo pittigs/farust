@@ -108,13 +108,21 @@ impl MenuState {
     pub(super) fn draw_playtest(&self, c: &mut Canvas) {
         let f = Frame::new(c.w, c.h);
         let open = self.playtest_reports.iter().filter(|r| r.is_open()).count();
-        let subtitle = format!("{} reports, {open} open", self.playtest_reports.len());
+        let subtitle = crate::loc::tr("playtest.subtitle", "{n} reports, {o} open")
+            .replace("{n}", &self.playtest_reports.len().to_string())
+            .replace("{o}", &open.to_string());
         c.chrome(&f, &crate::loc::tr("ui.playtest", "PLAYTEST REPORTS"), &subtitle);
         let cnt = f.content;
         let list_w = (cnt.w * 0.45).clamp(350.0, 560.0);
-        c.titled_panel(Rect::new(cnt.x, cnt.y, list_w, cnt.h), "REPORTS");
+        c.titled_panel(Rect::new(cnt.x, cnt.y, list_w, cnt.h), &crate::loc::tr("playtest.reports", "REPORTS"));
         if self.playtest_reports.is_empty() {
-            c.text(cnt.x + 16.0, cnt.y + 92.0, body(15.0), "No playtest reports yet.", theme::DIM);
+            c.text(
+                cnt.x + 16.0,
+                cnt.y + 92.0,
+                body(15.0),
+                &crate::loc::tr("playtest.none", "No playtest reports yet."),
+                theme::DIM,
+            );
             c.text(
                 cnt.x + 16.0,
                 cnt.y + 118.0,
@@ -133,7 +141,11 @@ impl MenuState {
                 r.map_id,
                 r.created,
                 r.tick,
-                if r.is_open() { "open" } else { "closed" }
+                if r.is_open() {
+                    crate::loc::tr("playtest.open", "open")
+                } else {
+                    crate::loc::tr("playtest.closed", "closed")
+                }
             );
             c.button(rect, &label, st);
             let note: String = r.note.chars().take(48).collect();
@@ -142,7 +154,7 @@ impl MenuState {
         // Detail panel: thumbnail (the saved shot), note and metadata.
         let rx = cnt.x + list_w + 14.0;
         let rw = (cnt.right() - rx).max(260.0);
-        let det = c.titled_panel(Rect::new(rx, cnt.y, rw, cnt.h), "REPORT");
+        let det = c.titled_panel(Rect::new(rx, cnt.y, rw, cnt.h), &crate::loc::tr("playtest.report", "REPORT"));
         if let Some(r) = self.playtest_reports.get(self.playtest_selected) {
             let thumb_w = rw.min(320.0);
             let thumb_h = thumb_w * 9.0 / 16.0;

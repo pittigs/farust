@@ -497,13 +497,13 @@ impl MenuState {
             }
             None => format!("Friends on {rv} - opt-in, names only (your ranked name: {})", self.settings.player_name),
         };
-        c.chrome(&f, "FRIENDS & PARTY", &sub);
+        c.chrome(&f, &crate::loc::tr("ui.menu.friends_party", "FRIENDS & PARTY"), &sub);
         let l = self.friends_layout_now(c.w, c.h);
         let hover = |c: &Canvas, r: Rect| WState { hover: c.is_hover(r), ..Default::default() };
         let st = hover(c, l.add_field);
         c.text_field(l.add_field, &page.add_name, self.focus == FocusField::FriendName, "friend's name", st);
         let st = WState { disabled: !page.online(), ..hover(c, l.add) };
-        c.button(l.add, "ADD FRIEND", st);
+        c.button(l.add, &crate::loc::tr("ui.friends.add", "ADD FRIEND"), st);
         let connect = if page.online() {
             "SIGN OUT"
         } else if page.busy() {
@@ -555,9 +555,15 @@ impl MenuState {
             .collect();
         draw_rows(c, &l.friend_rows, &friend_labels);
 
-        let inner = c.titled_panel(l.requests, "FRIEND REQUESTS");
+        let inner = c.titled_panel(l.requests, &crate::loc::tr("ui.friends.requests", "FRIEND REQUESTS"));
         if s.incoming.is_empty() && s.outgoing.is_empty() {
-            c.text(inner.x, inner.y + 4.0, body(14.0), "No open requests", theme::DIM);
+            c.text(
+                inner.x,
+                inner.y + 4.0,
+                body(14.0),
+                &crate::loc::tr("ui.friends.no_requests", "No open requests"),
+                theme::DIM,
+            );
         }
         let req_labels: Vec<_> = s
             .incoming
@@ -599,7 +605,7 @@ impl MenuState {
             .collect();
         draw_rows(c, &l.party_rows, &party_labels);
 
-        let inner = c.titled_panel(l.invites, "GAME INVITES");
+        let inner = c.titled_panel(l.invites, &crate::loc::tr("ui.friends.game_invites", "GAME INVITES"));
         if s.game_invites.is_empty() {
             let msg = if self.hosted_code().is_some() {
                 "Your lobby is open: INVITE a friend from the list"
@@ -616,10 +622,15 @@ impl MenuState {
         draw_rows(c, &l.invite_rows, &inv_labels);
 
         let st = hover(c, l.back);
-        c.button(l.back, "BACK", st);
+        c.button(l.back, &crate::loc::tr("ui.back", "BACK"), st);
         if page.online() {
             let st = hover(c, l.opt_out);
-            c.button(l.opt_out, if page.confirm_opt_out { "CONFIRM OPT-OUT" } else { "OPT OUT" }, st);
+            let opt_out = if page.confirm_opt_out {
+                crate::loc::tr("ui.friends.confirm_opt_out", "CONFIRM OPT-OUT")
+            } else {
+                crate::loc::tr("ui.friends.opt_out", "OPT OUT")
+            };
+            c.button(l.opt_out, &opt_out, st);
         }
         c.footer_status(&f, &self.status, if self.status_err { theme::bad() } else { theme::DIM });
     }
