@@ -3599,7 +3599,7 @@ impl MenuState {
                 (bm.tick.saturating_add(6 * crate::sim::TICK_HZ) * tick_ms).min(max_ms).max(from.saturating_add(1000));
             (from, to, Some(bm.label.clone()))
         } else {
-            (0, max_ms.min(60_000).max(1000), Some(e.map_id.clone()))
+            (0, max_ms.clamp(1000, 60_000), Some(e.map_id.clone()))
         };
         let link = crate::clip::link::ClipLink {
             replay: crate::clip::link::replay_ref_for_entry(e),
@@ -3650,7 +3650,7 @@ impl MenuState {
                             return MenuEvent::StartReplayAt {
                                 replay: Box::new(rep),
                                 bookmarks,
-                                tick: link.from_tick(),
+                                tick: link.start_tick(),
                                 pos: link.camera.focus_hint_milli(),
                                 label,
                             };

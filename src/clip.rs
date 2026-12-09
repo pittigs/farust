@@ -439,8 +439,8 @@ fn cmd_clip_list(args: &[String]) -> Result<(), String> {
             "  {:>2}. {}  [{:.1}s..{:.1}s, {:.1}s]  {}",
             i + 1,
             c.to_uri(),
-            c.from_secs(),
-            c.to_secs(),
+            c.start_secs(),
+            c.end_secs(),
             c.duration_secs(),
             title
         );

@@ -87,15 +87,15 @@ impl ClipLink {
         t.len() >= CLIP_URI_PREFIX.len() && t[..CLIP_URI_PREFIX.len()].eq_ignore_ascii_case(CLIP_URI_PREFIX)
     }
 
-    pub fn from_secs(&self) -> f64 {
+    pub fn start_secs(&self) -> f64 {
         self.from_ms as f64 / 1000.0
     }
 
-    pub fn to_secs(&self) -> f64 {
+    pub fn end_secs(&self) -> f64 {
         self.to_ms as f64 / 1000.0
     }
 
-    pub fn from_tick(&self) -> u64 {
+    pub fn start_tick(&self) -> u64 {
         (self.from_ms * TICK_HZ) / 1000
     }
 
