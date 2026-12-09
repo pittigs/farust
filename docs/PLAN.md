@@ -4853,7 +4853,8 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
   `docs/COMMANDS.md`), a docs index `docs/README.md`, `//!` headers for `main.rs`, `scd.rs`,
   `dds.rs`, `scmap.rs`, `scenario.rs` and expanded ones for `skirmish.rs`, `render_prep.rs`,
   `menu.rs`, `scene.rs` (header-only edits); broken intra-doc links in touched code fixed
-  (`cargo doc --no-deps`: 18 → 10 warnings, the rest listed as good-first-issue 2).
+  (`cargo doc --no-deps`: 18 → 11 warnings, all pre-existing in non-header lines of files other
+  branches edit; listed as good-first-issue 2).
 - `docs/GOOD-FIRST-ISSUES.md` (12 scoped tasks) and `docs/good-first-issue-labels.yml`
   (19 labels, label-sync format). Prepared only: no issues or labels were created.
 - Golden pins in one file, `tests/golden-hashes.txt` (`rules = 30`, `sim.selftest_10k`, the

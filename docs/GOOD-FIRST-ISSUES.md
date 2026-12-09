@@ -27,7 +27,7 @@ middle-ellipsized (`/home/…/Forged Alliance`) and the test passes with the lon
 
 `labels: good first issue, area:docs, kind:chore`
 
-`cargo doc --no-deps` warns about ~10 unresolved links (e.g. `src/viewer.rs` →
+`cargo doc --no-deps` warns about 11 unresolved links (e.g. `src/viewer.rs` →
 `shadow_uniform_params`, `src/roster.rs` → `crate::skirmish::FACTION_TABLE`,
 `src/pack_lint.rs` → `lint_mission`, `src/low_end.rs` → `limit_rgba`, `src/play.rs` →
 `LivingBattlefield::load`, `src/audio_play.rs` → `PendingAck`, and three in the lobby /
