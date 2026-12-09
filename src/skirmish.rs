@@ -937,7 +937,15 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 ///      savegame shadow-AI resume re-run the AI, and a forced `--ai-plan` template now
 ///      replaces the difficulty profile). The net handshake's AI profile digest also
 ///      covers the portfolio (protocol unchanged).
-pub const RULES_VERSION: u32 = 30;
+/// 31 = Phase 152 gameplay parity leftovers: the ACU death nuke's outer ring (both rings
+///      stack) and strategic missiles' outer ring; FA armour types (`armordefinition.lua`:
+///      `Overcharge` / `Deathnuke` scaled against `Commander` / `Structure`); manual
+///      Overcharge from the blueprint with the 3.3 s pause and the 5000 E drain after the
+///      shot; proportional stalls (every consumer gets the same `GetResourceConsumed()`
+///      fraction, intel off for `ReactivateTime`, shields drop after two starved ticks and
+///      recharge at the fraction); ground units coast to a halt with `MaxBrake`. Changes
+///      every game.
+pub const RULES_VERSION: u32 = 31;
 
 /// Phase 99: a unit death captured during `step_cleanup` for active map scripts.
 #[derive(Debug, Clone)]

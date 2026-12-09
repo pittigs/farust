@@ -314,7 +314,9 @@ pub fn fa_suite_cases() -> Vec<SuiteCase> {
             seed: 10507,
             max_ticks: 5400,
             target_army: 0,
-            injections: vec![idle(2700)],
+            // Phase 152 (rules 31): this game now ends at 06:06, so the idle injection moved
+            // from 04:30 to 03:00.
+            injections: vec![idle(1800)],
         },
         // 8..14: Mass overflow 1 min
         SuiteCase {

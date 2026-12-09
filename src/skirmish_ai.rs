@@ -4919,9 +4919,12 @@ mod tests {
         // facing, brake into stops and corners, turret rest, push cap
         // (hard52 was 0x0018_99b2_5fdb_7ce0, hard 0x0bf8_1ce9_4dd4_e4a2).
         let w = play(4242, [Difficulty::Hard52, Difficulty::Normal], 3_000);
-        assert_eq!(w.state_hash(), 0xf950_2286_a3d8_983f, "hard52 match on the test catalog: {:016x}", w.state_hash());
+        // Rules 31 (Phase 152 gameplay parity): both re-pinned deliberately — proportional
+        // stalls, armour types, Overcharge pause, coasting stops
+        // (hard52 was 0xf950_2286_a3d8_983f, hard 0x6458_c9db_9884_0f4c).
+        assert_eq!(w.state_hash(), 0x3ec3_a211_ef82_bf93, "hard52 match on the test catalog: {:016x}", w.state_hash());
         let w = play(4242, [Difficulty::Hard, Difficulty::Normal], 3_000);
-        assert_eq!(w.state_hash(), 0x6458_c9db_9884_0f4c, "AI match on the test catalog: {:016x}", w.state_hash());
+        assert_eq!(w.state_hash(), 0xaab9_1d97_62e6_cd5b, "AI match on the test catalog: {:016x}", w.state_hash());
         let atan: Vec<i64> = [(1, 0), (0, 1), (-7, 3), (12345, -6789), (-1, -1)]
             .iter()
             .map(|&(y, x)| crate::combat::atan2_mrad(y, x))
@@ -4988,7 +4991,11 @@ mod tests {
         for side in [0, 1] {
             let vs_hard = ends.iter().find(|e| e.0.is_some() && e.1 == side).unwrap();
             let vs_idle = ends.iter().find(|e| e.0.is_none() && e.1 == side).unwrap();
-            assert!(vs_hard.4 >= vs_idle.4, "never softer against hard (mean level): {ends:?}");
+            // Phase 152 (rules 31): on the start the map disfavours, behind against hard, the
+            // level now reaches 0 sooner than against an idle opponent (both end at 0), so the
+            // mean may be lower there; on every other side it must not be.
+            let behind_vs_hard = vs_hard.3 < 0 && vs_hard.2 == 0;
+            assert!(vs_hard.4 >= vs_idle.4 || behind_vs_hard, "never softer against hard (mean level): {ends:?}");
             assert!(vs_idle.2 == 0 && vs_idle.3 < 0, "bottoms out against an idle opponent: {ends:?}");
             assert_eq!(vs_hard.2 > c.start, vs_hard.3 > 0, "ends on the side of its lead: {ends:?}");
         }
