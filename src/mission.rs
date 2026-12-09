@@ -1637,6 +1637,25 @@ impl Mission {
         catalog.ensure_mission_types(game_dir, &self.referenced_types())
     }
 
+    /// Phase 128/129: true when any army uses a non-FA faction (e.g. `bloom`, `rustborn`,
+    /// `lattice`) and therefore needs the bundled `farust-content` package loaded.
+    pub fn needs_content_pack(&self) -> bool {
+        self.armies.iter().any(|a| !matches!(a.faction.as_str(), "uef" | "aeon" | "cybran" | "seraphim"))
+    }
+
+    /// Loads the catalog for this mission (including `farust-content` when any army uses a
+    /// non-FA faction, plus any mission-only blueprints).
+    pub fn load_catalog(&self, game_dir: &Path) -> Result<Catalog, String> {
+        let mut catalog = if self.needs_content_pack() {
+            let mods = crate::faction::mods_with_content(None);
+            Catalog::load_with_mods(game_dir, &mods)?
+        } else {
+            Catalog::load(game_dir)?
+        };
+        self.ensure_catalog_types(&mut catalog, game_dir)?;
+        Ok(catalog)
+    }
+
     /// Resolves every named marker and area against `map` into concrete integer coordinates.
     pub fn resolve(&self, map: &MapContext) -> Result<Self, String> {
         fn resolve_cond(c: &Cond, map: &MapContext) -> Result<Cond, String> {
@@ -1860,8 +1879,7 @@ pub fn run_headless(
     out: &mut dyn FnMut(String),
 ) -> Result<HeadlessRun, String> {
     let m = Mission::parse(source)?;
-    let mut catalog = Catalog::load(game_dir)?;
-    m.ensure_catalog_types(&mut catalog, game_dir)?;
+    let catalog = m.load_catalog(game_dir)?;
     let map = MapContext::load(game_dir, &m.map)?;
     run_headless_on(m, catalog, &map, o, out)
 }
@@ -1877,12 +1895,7 @@ pub fn run_headless_on(
 ) -> Result<HeadlessRun, String> {
     let mut w = build_world(&m, catalog, map, o.seed)?;
     let mut ais: Vec<crate::skirmish_ai::ScriptedAi> = ai_armies(&m, o.human_ai)?;
-    let mut rec = o.record.then(|| {
-        let mut r = crate::replay::ReplayRecorder::new(&map.map_id, o.seed, crate::savegame::setups_of(&w));
-        r.set_options(w.options());
-        r.set_mission(w.mission_source());
-        r
-    });
+    let mut rec = o.record.then(|| crate::replay::ReplayRecorder::for_world(&map.map_id, &w));
     out(format!(
         "mission:  {} on {} ({} trigger(s), {} objective(s))",
         m.name,

@@ -1272,7 +1272,7 @@ fn cmd_audio_ext(args: &[String]) -> Result<(), String> {
                 .unwrap_or_else(scd::default_game_dir);
             let (session, scmap) = if let Some(mfile) = flag_str(args, "--mission") {
                 let m = mission::load_file(Path::new(mfile))?;
-                let catalog = skirmish::Catalog::load(&game_dir)?;
+                let catalog = m.load_catalog(&game_dir)?;
                 let map = skirmish::MapContext::load(&game_dir, &m.map)?;
                 let world = mission::build_world(&m, catalog, &map, seed)?;
                 let scmap = map.scmap.clone();
@@ -2151,10 +2151,22 @@ fn cmd_play(args: &[String]) -> Result<(), String> {
         );
     }
 
-    let mut catalog = skirmish::Catalog::load(&game_dir)?;
-
     let (map, mut session, meshes) = if let Some(ref save_path) = load_file {
         let save = savegame::SaveGame::read(save_path)?;
+        let needs_content = !save.replay.header.mods.is_empty()
+            || save
+                .replay
+                .header
+                .mission
+                .as_deref()
+                .and_then(|s| mission::Mission::parse(s).ok())
+                .is_some_and(|m| m.needs_content_pack());
+        let mut catalog = if needs_content {
+            let mods = faction::mods_with_content(None);
+            skirmish::Catalog::load_with_mods(&game_dir, &mods)?
+        } else {
+            skirmish::Catalog::load(&game_dir)?
+        };
         if let Some(src) = &save.replay.header.mission {
             mission::ensure_mission_types_src(src, &mut catalog, &game_dir)?;
         }
@@ -2165,9 +2177,9 @@ fn cmd_play(args: &[String]) -> Result<(), String> {
         let sess = save.into_session(origin)?;
         (map, sess, meshes)
     } else if let Some(mpath) = flag_str(args, "--mission") {
-        // Phase 48/49: play a scripted mission.
+        // Phase 48/49/129: play a scripted mission (auto-loading farust-content when needed).
         let m = mission::load_file(std::path::Path::new(&mpath))?;
-        m.ensure_catalog_types(&mut catalog, &game_dir)?;
+        let catalog = m.load_catalog(&game_dir)?;
         let meshes = play::UnitMeshCache::load(Some(&game_dir), &catalog);
         let map = skirmish::MapContext::load(&game_dir, &m.map)?;
         let world = mission::build_world(&m, catalog, &map, seed)?;
@@ -2176,6 +2188,7 @@ fn cmd_play(args: &[String]) -> Result<(), String> {
         sess.set_ais(mission::ai_armies(&m, spectate.then_some("normal"))?);
         (map, sess, meshes)
     } else {
+        let catalog = skirmish::Catalog::load(&game_dir)?;
         let meshes = play::UnitMeshCache::load(Some(&game_dir), &catalog);
         let options = parse_game_options(args)?;
         let map = skirmish::MapContext::load(&game_dir, map_name)?;
@@ -2334,7 +2347,19 @@ fn cmd_replay(args: &[String]) -> Result<(), String> {
     if let Some(why) = legacy::refusal(&replay_path, rep.header.rules) {
         return Err(why);
     }
-    let mut catalog = skirmish::Catalog::load(&game_dir)?;
+    let needs_content = !rep.header.mods.is_empty()
+        || rep
+            .header
+            .mission
+            .as_deref()
+            .and_then(|s| mission::Mission::parse(s).ok())
+            .is_some_and(|m| m.needs_content_pack());
+    let mut catalog = if needs_content {
+        let mods = faction::mods_with_content(None);
+        skirmish::Catalog::load_with_mods(&game_dir, &mods)?
+    } else {
+        skirmish::Catalog::load(&game_dir)?
+    };
     if let Some(src) = &rep.header.mission {
         mission::ensure_mission_types_src(src, &mut catalog, &game_dir)?;
     }
@@ -2749,9 +2774,8 @@ fn cmd_host(args: &[String]) -> Result<(), String> {
 
     if let Some(spec) = mission_arg {
         let source = coop_source(spec, args, players)?;
-        let mut catalog = skirmish::Catalog::load(&game_dir)?;
         let m = mission::Mission::parse(&source)?;
-        m.ensure_catalog_types(&mut catalog, &game_dir)?;
+        let catalog = m.load_catalog(&game_dir)?;
         let map = skirmish::MapContext::load(&game_dir, &m.map)?;
         let hs = net::coop_handshake(&source, &catalog, &map, seed, if interactive { 0 } else { ticks })?
             .with_map_files(&scenario::find_map(&game_dir, &m.map)?)?
@@ -3011,8 +3035,7 @@ fn cmd_watch(args: &[String]) -> Result<(), String> {
         hs.join_turn,
         obs.uploaded()
     );
-    let mut catalog = skirmish::Catalog::load(&game_dir)?;
-    net::ensure_handshake_types(&mut catalog, &game_dir, &hs)?;
+    let catalog = net::load_handshake_catalog(&game_dir, &hs)?;
     let map = skirmish::MapContext::load_for_handshake(&game_dir, &hs)?;
     let meshes = has_flag(args, "--play").then(|| play::UnitMeshCache::load(Some(&game_dir), &catalog));
     let mut world = net::world_from_handshake(catalog, &map, &hs)?;
@@ -3190,9 +3213,7 @@ fn cmd_join(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> 
     } else {
         flag_usize(args, "--headless-ticks").unwrap_or(1800) as u64
     };
-    let mut catalog = skirmish::Catalog::load(&game_dir)?;
-    // Phase 70: a co-op operation brings its script; load its campaign blueprints first.
-    net::ensure_handshake_types(&mut catalog, &game_dir, &hs)?;
+    let catalog = net::load_handshake_catalog(&game_dir, &hs)?;
     if let Some(m) = net::handshake_mission(&hs)? {
         println!("Co-op operation \"{}\" ({}, difficulty {})", m.name, m.map, m.difficulty.label());
     }

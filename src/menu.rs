@@ -4695,22 +4695,12 @@ fn build_skirmish_from_menu(
     Ok((session, map, meshes))
 }
 
-fn mission_needs_content_pack(m: &crate::mission::Mission) -> bool {
-    m.armies.iter().any(|a| !matches!(a.faction.as_str(), "uef" | "aeon" | "cybran" | "seraphim"))
-}
-
 fn build_mission_from_source(
     game_dir: &Path,
     source: &str,
 ) -> Result<(PlaySession, MapContext, UnitMeshCache), String> {
     let m = crate::mission::Mission::parse(source)?;
-    let mut catalog = if mission_needs_content_pack(&m) {
-        let mods = crate::faction::mods_with_content(None);
-        Catalog::load_with_mods(game_dir, &mods)?
-    } else {
-        Catalog::load(game_dir)?
-    };
-    m.ensure_catalog_types(&mut catalog, game_dir)?;
+    let catalog = m.load_catalog(game_dir)?;
     let map = MapContext::load(game_dir, &m.map)?;
     let meshes = UnitMeshCache::load(Some(game_dir), &catalog);
     let world = crate::mission::build_world(&m, catalog, &map, crate::sim::DEFAULT_SEED)?;
@@ -4755,7 +4745,7 @@ fn build_replay_from_menu(
             .mission
             .as_deref()
             .and_then(|s| crate::mission::Mission::parse(s).ok())
-            .is_some_and(|m| mission_needs_content_pack(&m));
+            .is_some_and(|m| m.needs_content_pack());
     let mut catalog = if needs_content {
         let mods = crate::faction::mods_with_content(None);
         Catalog::load_with_mods(game_dir, &mods)?
@@ -4789,12 +4779,14 @@ fn start_net_host_match(
     if voted != crate::mods::active_identities() {
         crate::mods::set_active_mods(launch.mods.clone());
     }
-    let mut catalog = Catalog::load(game_dir)?;
+    let catalog = match coop {
+        Some(l) => crate::mission::Mission::parse(&l.source)?.load_catalog(game_dir)?,
+        None => Catalog::load(game_dir)?,
+    };
     let map = MapContext::load(game_dir, &launch.state.map_id)?;
     let (hs, mut host) = match coop {
         // Phase 70: the operation's own armies and script; the seats are armies 0..players.
         Some(l) => {
-            crate::mission::ensure_mission_types_src(&l.source, &mut catalog, game_dir)?;
             let seed = launch.state.seed;
             launch.into_coop_transport(crate::net::coop_handshake(&l.source, &catalog, &map, seed, 0)?)?
         }
@@ -4816,9 +4808,7 @@ fn start_net_client_match(
     client: crate::net::RejoiningClient,
     settings: &Settings,
 ) -> Result<(PlaySession, MapContext, UnitMeshCache), String> {
-    let mut catalog = Catalog::load(game_dir)?;
-    // Phase 70: a co-op operation brings its script; load its campaign blueprints first.
-    crate::net::ensure_handshake_types(&mut catalog, game_dir, &hs)?;
+    let catalog = crate::net::load_handshake_catalog(game_dir, &hs)?;
     let map = MapContext::load_for_handshake(game_dir, &hs)?;
     let meshes = UnitMeshCache::load(Some(game_dir), &catalog);
     let world = world_from_handshake(catalog, &map, &hs)?;
