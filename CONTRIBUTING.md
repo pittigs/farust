@@ -19,13 +19,15 @@ You need:
   codecs). On Linux, *running* the game window needs the usual desktop libraries (X11 or
   Wayland, Vulkan or GL drivers), which any desktop already has; the tests need none of
   them.
-- Disk and memory: a release build uses about 3 GB under `target/` and ~2 GB of RAM per
-  compile job. On a shared or small machine, cap the jobs (`-j 4`, or
-  `export CARGO_BUILD_JOBS=4`).
+- Disk and memory: the release build plus the test build take about 1 GB under `target/`
+  (more once you run clippy for other targets), and each compile job can use up to ~2 GB
+  of RAM. On a small or shared machine, cap the jobs at about your RAM in GB divided by 2
+  (`export CARGO_BUILD_JOBS=4`, or `-j 4` per command).
 
 ```sh
 git clone https://github.com/pittigs/farust.git
 cd farust
+git switch roadmap-28-57          # the development line; `main` only receives merges from it
 cargo build --release --locked
 ```
 
@@ -53,6 +55,9 @@ exist:
 FA_PATH=/nonexistent cargo test --release --locked
 ```
 
+Test output is captured, so you will not see the `skipping ...` lines in a passing run;
+add `-- --nocapture` to see them.
+
 If you *do* have the game installed and leave `FA_PATH` unset, the FA-data tests run too
 (slower, and some need specific maps). Both must pass before a change that touches loading
 or gameplay data is merged.
@@ -65,16 +70,20 @@ Windows (PowerShell): `$env:FA_PATH="C:\nonexistent"; cargo test --release --loc
 | --- | --- |
 | Build | `cargo build --release --locked` |
 | Default test run (what CI runs) | `FA_PATH=/nonexistent cargo test --release --locked` |
-| One test / one module | `cargo test --release --locked -- skirmish::tests::` (any substring of the test path) |
-| Ignored long runs (exits, soaks) | `cargo test --release --locked -- --ignored <name>` (see the test's doc comment) |
+| One test / one module | `FA_PATH=/nonexistent cargo test --release --locked -- skirmish::tests::` (any substring of the test path) |
+| Ignored debug traces / exits | `cargo test --release --locked -- --ignored --nocapture <name>` (most need FA data; see the test's doc comment) |
 | Format | `cargo fmt --all` (CI: `cargo fmt --all --check`) |
 | Lint | `cargo clippy --release --all-targets --locked -- -D warnings` |
 | Sim golden from the CLI | `cargo run --release --locked -- sim-run --ticks 10000 --hash` → must print the `sim.selftest_10k` value of `tests/golden-hashes.txt` |
 | Parser fuzzers | `cargo run --release --locked -- fuzz-parsers --no-real --iters 20000` |
 | Perf gate (sim ticks/s vs. base) | `scripts/perf-gate.sh` |
 
-A clean run of the default test command on a 4-core machine takes a few minutes after the
-build; first builds take a few minutes more. Formatting uses the repository's
+The first build takes a few minutes. `cargo test --release` then compiles the crate once
+more in test mode (another ~2 minutes) before running ~1080 tests, which takes about 2
+minutes on a desktop and a little longer on 4 cores. A handful of long "exit" tests print
+`has been running for over 60 seconds`; that is expected, not a hang. The run ends with
+`test result: ok. … passed; 0 failed; 5 ignored` (the ignored ones are debug traces and an
+exit that needs game data). Formatting uses the repository's
 `rustfmt.toml` (120 columns) — run `cargo fmt` rather than formatting by hand.
 
 The CI jobs and what each runs are described in
@@ -151,8 +160,8 @@ touched. If it moves, look twice.
 
 ## 6. Commits, branches and pull requests
 
-- Branch from the development line `roadmap-28-57`; name the branch after the work, e.g.
-  `t3/phase-119-contributor-experience` or `fix/short-description`.
+- Branch from the development line `roadmap-28-57` (not `main`); name the branch after the
+  work, e.g. `fix/short-description` or `feature/short-description`.
 - Commit in logical steps. Messages start with the phase or area:
   `Phase 119: golden-hash re-baseline helper`, `PLAN: Phase 119 done`, `Fix: ...`.
   Say *why* in the body when it is not obvious, and name any hash, `RULES_VERSION` or

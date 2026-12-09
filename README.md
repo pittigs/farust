@@ -78,7 +78,8 @@ cargo build --release --locked
 ./target/release/farust                  # menu (first run: setup wizard)
 ```
 
-`cargo run --release -- <command>` works the same as `./target/release/farust <command>`.
+`cargo run --release --locked -- <command>` works the same as `./target/release/farust <command>`.
+Contributors: see [CONTRIBUTING.md](CONTRIBUTING.md) (development happens on the `roadmap-28-57` branch).
 Packaged builds (archives, AppImage, Flatpak manifest) come from `packaging/package.sh` and
 the release workflow; see [docs/RELEASE.md](docs/RELEASE.md).
 
