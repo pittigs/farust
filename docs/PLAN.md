@@ -5804,12 +5804,43 @@ model only changes between matches and its snapshot is part of the match setup.
 - **Owner judgement of Nemesis plan play is pending: awaiting owner.** Phase 132+ (player
   model, prediction, bandit) not started.
 
-### Phase 132 — Player model from replays (in progress 2026-12-09)
+### Phase 132 — Player model from replays (done 2026-12-09)
 - Extract openings, composition curves, aggression, tech timings and weak spots from replays
   into a per-profile model (`<data>/nemesis/`, opt-in, deletable, local only);
   `farust nemesis rebuild|show|forget`. Deterministic: same replays → bit-identical model.
 - Exit: model rebuilt twice from 50 replays is identical; the model's opening cluster for a
   scripted stand-in matches its scripted opening in ≥ 95 % of games.
+- **What changed (no sim change; `RULES_VERSION` stays 30).** New `src/nemesis.rs`:
+  `extract_game_facts` re-simulates each replay through `Replay::resimulate` (checkpoints
+  and final hash verified, current-rules only, reusing the Phase 105 pattern) with a
+  read-only observer for one army — first 16 build steps, tech milestones, 2-minute
+  composition buckets (land/air/naval/defence value shares), first-attack tick/size and
+  army-in-enemy-half share, attack-order counts from the command stream, and loss
+  accounting (home/field, per time band, worst 15 s window, extractor/engineer losses,
+  extractors lost with no defence nearby, first-AA timing). `build_model` aggregates
+  per-game facts sorted by replay digest into medians (integer only, permille shares,
+  `BTreeMap` accumulation) and clusters the first-6 build-order role sequences with
+  deterministic k-medoids (Levenshtein distance, farthest-point init, ≤ 4 clusters).
+  The canonical `FARNEM1` text model under `<data>/nemesis/<profile>.txt` round-trips
+  through `PlayerModel::from_bytes`. Opt-in: `rebuild` refuses without `--opt-in` (or a
+  prior consent marker `<profile>.consent`); `forget` deletes model + consent; the CLI
+  profile selector works like `farust profile` (positional name, else the configured
+  player name), and an army is picked by unique name match, else the replay perspective
+  (`--army N` overrides). Nothing is uploaded; the model only changes between matches.
+- **Exit measurement (synthetic catalog/maps, no FA install needed).**
+  `phase132_exit_50_standin_replays_byte_identical_and_openings_match`: 50 headless games
+  (1800 ticks each) against the hard AI, the scripted stand-in cycling 3 fixed openings
+  (land-first / eco-first / defence-first, 17/17/16 games). Rebuilt twice from the same
+  50 replays with full re-extraction: extracted facts equal and model bytes identical.
+  Opening cluster matched the scripted opening in **50/50 games (100 %, bar ≥ 95 %)**;
+  the model holds exactly the 3 scripted clusters. Runtime ≈ 31 s in debug on this
+  machine. Unit tests also cover cluster determinism under input shuffle, model
+  order-independence + serialization round-trip, and save/load/forget in a temp dir;
+  CLI smoke-tested (`show` with no model, opt-in refusal, rebuild with no replays,
+  `forget`). Honest limits: extraction is single-threaded and re-simulates every
+  replay, composition/defence classification is role/domain-based, and the
+  undefended-extractor check is sampled at the tick after the loss; Phase 133
+  (prediction) will consume `assign_opening` and the aggregated model.
 
 ### Phase 133 — Prediction (planned)
 - In-match predictor: next tech timing, next attack target/time, composition shift; Bayesian
