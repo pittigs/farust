@@ -119,8 +119,10 @@ pub fn cmd_friends(args: &[String]) -> Result<(), String> {
                     return Err(e);
                 }
                 let s = c.state();
-                if s.is_some() && s != last {
-                    describe(s.as_ref().expect("state")).iter().for_each(|l| println!("{l}"));
+                if let Some(cur) = &s
+                    && s != last
+                {
+                    describe(cur).iter().for_each(|l| println!("{l}"));
                     last = s;
                 }
                 std::thread::sleep(Duration::from_millis(200));

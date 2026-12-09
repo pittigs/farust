@@ -83,11 +83,12 @@ pub use broadcast::{BroadcastFeed, BroadcastUplink, FeedItem};
 #[path = "rendezvous_match.rs"]
 mod matchmaking;
 #[cfg(test)]
-pub(crate) use matchmaking::{FactionStat, MatchResolution, test_server};
+pub(crate) use matchmaking::{FactionStat, test_server};
 pub use matchmaking::{
-    GameResult, HistoryEntry, MatchAssignment, MatchOutcome, MatchReport, MatchmakingConfig, NO_PUBLIC_PROFILE,
-    Profile, ProfileChoice, ProfileState, QueueMode, QueueSession, RatingEntry, export_profile, profile_from_bytes,
-    profile_to_bytes, query_profile, query_ratings, report_result_with_factions, set_profile, valid_name,
+    GameResult, HistoryEntry, MatchAssignment, MatchOutcome, MatchReport, MatchResolution, MatchmakingConfig,
+    NO_PUBLIC_PROFILE, Profile, ProfileChoice, ProfileState, QueueMode, QueueSession, RatingEntry, export_profile,
+    profile_from_bytes, profile_to_bytes, query_profile, query_ratings, report_result_with_factions, set_profile,
+    valid_name,
 };
 
 /// Phase 85 public lobby browser (child module: same framing, listings live in the rooms).
@@ -104,7 +105,9 @@ pub use mods_index::{ModStoreConfig, download_mod_bundle, mod_versions, publish_
 /// ratings).
 #[path = "rendezvous_social.rs"]
 mod social;
-pub use social::{NOT_OPTED_IN, Presence, SocialClient, SocialReq, SocialState};
+#[cfg(test)]
+pub(crate) use social::{Friend, GameInvite, PartyInfo};
+pub use social::{MAX_PARTY, NOT_OPTED_IN, Presence, SocialClient, SocialReq, SocialState};
 
 const CTRL_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
 const RELAY_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);

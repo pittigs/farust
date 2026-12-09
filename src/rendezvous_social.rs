@@ -159,6 +159,7 @@ impl SocialState {
     pub fn friend(&self, name: &str) -> Option<&Friend> {
         self.friends.iter().find(|f| f.name.eq_ignore_ascii_case(name))
     }
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn is_friend(&self, name: &str) -> bool {
         self.friend(name).is_some()
     }
@@ -1399,6 +1400,7 @@ impl SocialClient {
     pub fn party_accept(&self, leader: &str) -> Result<(), String> {
         self.request(SocialReq::PartyAccept(leader.to_string()))
     }
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn party_leave(&self) -> Result<(), String> {
         self.request(SocialReq::PartyLeave)
     }
