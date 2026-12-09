@@ -623,13 +623,18 @@ pub struct CueDef {
 
 #[cfg(test)]
 const MEM_BANK: &str = "<memory>";
+const WAV_BANK: &str = "<wav>";
 
-/// Index of all cues in a `sounds/` directory with on-demand wave decoding & caching.
+/// Index of all cues in a `sounds/` directory (and Phase 128 content-package WAV folders)
+/// with on-demand wave decoding & caching.
 pub struct CueLibrary {
     cues: BTreeMap<String, CueDef>,
     bank_files: HashMap<String, PathBuf>,
     banks: HashMap<String, Option<Arc<WaveBank>>>,
     clips: HashMap<(String, u16), Option<Arc<PcmClip>>>,
+    /// Phase 128: lowercase cue key -> WAV path from original content packages / mods.
+    wav_files: HashMap<String, PathBuf>,
+    wav_clips: HashMap<String, Option<Arc<PcmClip>>>,
     pub decode_failures: usize,
 }
 
@@ -675,8 +680,78 @@ impl CueLibrary {
             bank_files: HashMap::new(),
             banks: HashMap::new(),
             clips: HashMap::new(),
+            wav_files: HashMap::new(),
+            wav_clips: HashMap::new(),
             decode_failures: 0,
         }
+    }
+
+    /// Phase 128: scans an original content package / mod directory for shipped WAV files under
+    /// `factions/<faction>/audio/<folder>/*.wav` (and `audio/<folder>/*.wav`), indexing each
+    /// file stem as a cue whose `soundbank` is `"content:<faction>:<folder>"`.
+    pub fn scan_content_dir(&mut self, pack_dir: &Path) {
+        let factions_dir = pack_dir.join("factions");
+        if let Ok(rd) = fs::read_dir(&factions_dir) {
+            let mut fdirs: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+            fdirs.sort();
+            for fdir in fdirs {
+                let Some(fac) = fdir.file_name().and_then(|s| s.to_str()) else {
+                    continue;
+                };
+                let fac = fac.to_ascii_lowercase();
+                let audio_dir = fdir.join("audio");
+                if !audio_dir.is_dir() {
+                    continue;
+                }
+                for p in collect_sound_paths(&audio_dir) {
+                    if !p.extension().is_some_and(|x| x.eq_ignore_ascii_case("wav")) {
+                        continue;
+                    }
+                    let Some(stem) = p.file_stem().and_then(|s| s.to_str()).map(str::to_string) else {
+                        continue;
+                    };
+                    let folder = p
+                        .parent()
+                        .and_then(|d| d.file_name())
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("audio")
+                        .to_ascii_lowercase();
+                    let key = stem.to_ascii_lowercase();
+                    let soundbank = format!("content:{fac}:{folder}");
+                    self.wav_files.insert(key.clone(), p);
+                    self.cues.insert(
+                        key,
+                        CueDef {
+                            name: stem,
+                            soundbank,
+                            waves: vec![(WAV_BANK.to_string(), 0)],
+                            tracks: Vec::new(),
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    /// Phase 128: indexes original WAV cues from all active mods plus the bundled
+    /// `farust-content` package when present on disk.
+    pub fn scan_active_content(&mut self) {
+        let mut seen: Vec<PathBuf> = Vec::new();
+        for m in crate::faction::mods_with_content(None) {
+            if let Some(d) = m.dir {
+                let canon = fs::canonicalize(&d).unwrap_or(d);
+                if !seen.contains(&canon) {
+                    self.scan_content_dir(&canon);
+                    seen.push(canon);
+                }
+            }
+        }
+    }
+
+    /// Phase 128: true when `name` resolves to an original content-package WAV cue (never an
+    /// FA `.xsb`/`.xwb` bank).
+    pub fn is_original_content_cue(&self, name: &str) -> bool {
+        self.cue(name).is_some_and(|c| c.soundbank.starts_with("content:"))
     }
 
     /// Parses every `.xsb` in `sounds_dir` recursively (incl. `Voice/<lang>/`) and records
@@ -757,8 +832,25 @@ impl CueLibrary {
         Some((bank, path))
     }
 
+    fn decode_wav_cue(&mut self, key: &str) -> Option<Arc<PcmClip>> {
+        if let Some(cached) = self.wav_clips.get(key) {
+            return cached.clone();
+        }
+        let path = self.wav_files.get(key)?.clone();
+        let decoded = fs::read(&path).ok().and_then(|b| crate::asset_import::decode_wav(&b).ok()).map(Arc::new);
+        if decoded.is_none() {
+            self.decode_failures += 1;
+        }
+        self.wav_clips.insert(key.to_string(), decoded.clone());
+        decoded
+    }
+
     /// Decodes (and caches) every distinct wave of cue `name` (or direct `"Bank#Index"`).
     pub fn clips(&mut self, name: &str) -> Vec<Arc<PcmClip>> {
+        let key = name.to_ascii_lowercase();
+        if self.wav_files.contains_key(&key) {
+            return self.decode_wav_cue(&key).into_iter().collect();
+        }
         if let Some(def) = self.cue(name).cloned() {
             return self.decode_waves(&def.waves);
         }
@@ -771,6 +863,13 @@ impl CueLibrary {
     /// Phase 24: decoded clips per layer of cue `name` (layers without any decodable wave
     /// are dropped). A plain cue or `"Bank#Index"` wave ref yields one layer.
     pub fn layer_clips(&mut self, name: &str) -> Vec<Vec<Arc<PcmClip>>> {
+        let key = name.to_ascii_lowercase();
+        if self.wav_files.contains_key(&key) {
+            return match self.decode_wav_cue(&key) {
+                Some(c) => vec![vec![c]],
+                None => Vec::new(),
+            };
+        }
         if let Some(def) = self.cue(name).cloned() {
             let tracks = if def.tracks.is_empty() { vec![def.waves.clone()] } else { def.tracks.clone() };
             return tracks.iter().map(|t| self.decode_waves(t)).filter(|c| !c.is_empty()).collect();
@@ -812,6 +911,10 @@ impl CueLibrary {
 
     /// Opens wave `variant % n` of cue `name` (or `"Bank#Index"`) as a disk stream (16-bit PCM only).
     pub fn stream(&mut self, name: &str, variant: usize) -> Option<PcmStream> {
+        let key = name.to_ascii_lowercase();
+        if let Some(path) = self.wav_files.get(&key).cloned() {
+            return PcmStream::open_wav(&path);
+        }
         let (wb, idx) = if let Some(def) = self.cue(name).cloned() {
             if def.waves.is_empty() {
                 return None;
@@ -898,6 +1001,52 @@ impl PcmStream {
             buf_start: 0,
             buf_frames: 0,
         })
+    }
+
+    /// Phase 128: opens a 16-bit PCM RIFF/WAVE file as a disk stream (original music stingers).
+    pub fn open_wav(path: &Path) -> Option<Self> {
+        let mut file = File::open(path).ok()?;
+        let mut hdr = [0u8; 12];
+        file.read_exact(&mut hdr).ok()?;
+        if &hdr[0..4] != b"RIFF" || &hdr[8..12] != b"WAVE" {
+            return None;
+        }
+        let mut channels = 0u16;
+        let mut sample_rate = 0u32;
+        let mut bits = 0u16;
+        let mut fmt_tag = 0u16;
+        let mut pos = 12u64;
+        let mut chunk_hdr = [0u8; 8];
+        while file.read_exact(&mut chunk_hdr).is_ok() {
+            let id = &chunk_hdr[0..4];
+            let sz = u32::from_le_bytes([chunk_hdr[4], chunk_hdr[5], chunk_hdr[6], chunk_hdr[7]]) as u64;
+            let body_pos = pos + 8;
+            if id == b"fmt " && sz >= 16 {
+                let mut fbuf = [0u8; 16];
+                file.read_exact(&mut fbuf).ok()?;
+                fmt_tag = u16::from_le_bytes([fbuf[0], fbuf[1]]);
+                channels = u16::from_le_bytes([fbuf[2], fbuf[3]]);
+                sample_rate = u32::from_le_bytes([fbuf[4], fbuf[5], fbuf[6], fbuf[7]]);
+                bits = u16::from_le_bytes([fbuf[14], fbuf[15]]);
+            } else if id == b"data" && fmt_tag == 1 && bits == 16 && channels >= 1 && sample_rate > 0 {
+                let ch = channels.max(1);
+                return Some(Self {
+                    file,
+                    data_offset: body_pos,
+                    total_frames: (sz as usize) / (2 * usize::from(ch)),
+                    channels: ch,
+                    sample_rate,
+                    buf: Vec::new(),
+                    buf_start: 0,
+                    buf_frames: 0,
+                });
+            }
+            pos = body_pos + sz + (sz & 1);
+            if file.seek(SeekFrom::Start(pos)).is_err() {
+                break;
+            }
+        }
+        None
     }
 
     fn refill(&mut self, idx: usize) -> bool {
@@ -1547,15 +1696,18 @@ impl std::fmt::Debug for AudioEngine {
 }
 
 impl AudioEngine {
-    /// Realtime engine over `game_dir/sounds`; spawns the output worker unless `muted`.
+    /// Realtime engine over `game_dir/sounds` plus active content-package WAV audio; spawns
+    /// the output worker unless `muted`.
     pub fn new(game_dir: Option<&Path>, muted: bool) -> Self {
-        let lib = game_dir.map(|d| CueLibrary::scan(&d.join("sounds"))).unwrap_or_else(CueLibrary::empty);
+        let mut lib = game_dir.map(|d| CueLibrary::scan(&d.join("sounds"))).unwrap_or_else(CueLibrary::empty);
+        lib.scan_active_content();
         Self::with_library(lib, muted, true)
     }
 
     /// Offline engine (no device; pull samples with [`AudioEngine::render`]).
     pub fn offline(game_dir: Option<&Path>) -> Self {
-        let lib = game_dir.map(|d| CueLibrary::scan(&d.join("sounds"))).unwrap_or_else(CueLibrary::empty);
+        let mut lib = game_dir.map(|d| CueLibrary::scan(&d.join("sounds"))).unwrap_or_else(CueLibrary::empty);
+        lib.scan_active_content();
         Self::with_library(lib, false, false)
     }
 
