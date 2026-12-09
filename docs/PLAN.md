@@ -4832,14 +4832,14 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
   caps (Phase 110); invites are not persisted across a server restart; no notifications
   outside the FRIENDS page except the hub button's count.
 
-### Phase 107 — Broadcast browser & casting II (planned)
+### Phase 107 — Broadcast browser & casting II (in progress 2026-12-09)
 - List of live broadcasts on the rendezvous, watch from the menu, host-migration
   handoff of the broadcast upload, broadcast from any peer, minimum delay policy
   (73 leftovers); caster overlay presets.
 - Exit: after a host migration the broadcast continues and 20 watchers keep matching
   hashes; menu lists and opens a running broadcast.
 
-### Phase 108 — Tournaments (planned)
+### Phase 108 — Tournaments (in progress 2026-12-09)
 - Brackets (single/double elimination, Swiss), check-in, auto-created lobbies with
   fixed settings, results from confirmed final hashes, casting integration.
 - Exit: an 8-player headless bracket runs to a champion with every result confirmed.
@@ -4904,7 +4904,7 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
   reports six big fights (13:20, 8:16, 14:05, 10:42, 9:29, 10:12) that were not hand-checked.
   Rendering runs at ~0.5× real time at 720p (PNG encoding on 4 worker threads).
 
-### Phase 110 — Moderation & safety (planned)
+### Phase 110 — Moderation & safety (in progress 2026-12-09)
 - Report flow, chat filters (opt-in), rate limits, per-account blocks, admin tools on
   the rendezvous, a written code of conduct and privacy notice.
 - Exit: abuse scenarios (chat spam, lobby flood, fake results) are each stopped by a
