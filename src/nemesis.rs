@@ -1407,6 +1407,7 @@ pub fn cmd_nemesis(args: &[String]) -> Result<(), String> {
     }
 }
 
+pub mod bandit;
 pub mod predict;
 
 #[cfg(test)]
