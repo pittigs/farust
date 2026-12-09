@@ -393,7 +393,7 @@ pub fn placeholder_icon(shape: Shape, tier: u8) -> RgbaImage {
                 (6..=12).contains(&d)
             }
             Shape::Factory => (cx.abs() == 4 || cy.abs() == 4) && cx.abs() <= 4 && cy.abs() <= 4,
-            Shape::Extractor => cy >= -3 && cy <= 3 && cx.abs() <= (3 - cy) / 2 + 1,
+            Shape::Extractor => (-3..=3).contains(&cy) && cx.abs() <= (3 - cy) / 2 + 1,
             Shape::Generator => (cx - cy).abs() <= 1 && cx.abs() <= 4,
             Shape::Turret => cx.abs() <= 1 && cy.abs() <= 5,
             Shape::Radar => {
@@ -756,6 +756,7 @@ pub fn template_blueprint(key: &str, u: &TemplateUnit) -> String {
     s.push_str("UnitBlueprint {\n");
     let _ = writeln!(s, "    BlueprintId = '{id}',");
     let _ = writeln!(s, "    Description = '{}',", u.name);
+    #[allow(clippy::type_complexity)]
     let (cats, hp, regen, armor, cost, build_time, vision, size, extra): (
         String,
         u32,
@@ -987,6 +988,11 @@ pub fn template_blueprint(key: &str, u: &TemplateUnit) -> String {
     s
 }
 
+const SCAFFOLD_TAGLINE: &str = "A new faction — replace this one-line pitch";
+const SCAFFOLD_DESCRIPTION: &str = "One sentence shown in lobbies and tooltips.";
+const SCAFFOLD_LORE: &str = "Two or three sentences of original lore for the Faction Select screen.";
+const SCAFFOLD_PLAYSTYLE: [&str; 3] = ["What the faction is good at", "What it is weak at", "Its signature trick"];
+
 /// The faction definition file (`factions/<key>/<key>_faction.bp`).
 pub fn template_faction_file(o: &NewFaction) -> String {
     let k = &o.key;
@@ -1001,13 +1007,13 @@ pub fn template_faction_file(o: &NewFaction) -> String {
 FactionBlueprint {{
     Key = '{k}',                     -- stable id: lobby, --factions, handshake, unit id prefix
     Name = '{name}',
-    Tagline = 'A new faction — replace this one-line pitch',
-    Description = 'One sentence shown in lobbies and tooltips.',
-    Lore = 'Two or three sentences of original lore for the Faction Select screen.',
+    Tagline = '{SCAFFOLD_TAGLINE}',
+    Description = '{SCAFFOLD_DESCRIPTION}',
+    Lore = '{SCAFFOLD_LORE}',
     Playstyle = {{
-        'What the faction is good at',
-        'What it is weak at',
-        'Its signature trick',
+        '{p0}',
+        '{p1}',
+        '{p2}',
     }},
     Category = '{cat}',              -- blueprint category that marks this faction's units
     LobbyOrder = 20,                 -- after the FA four (0-3) and the bundled factions (10-12)
@@ -1049,6 +1055,9 @@ FactionBlueprint {{
 }}
 "#,
         name = o.name,
+        p0 = SCAFFOLD_PLAYSTYLE[0],
+        p1 = SCAFFOLD_PLAYSTYLE[1],
+        p2 = SCAFFOLD_PLAYSTYLE[2],
         cmd = id("commander"),
         fac = id("factory"),
         mex = id("extractor"),
@@ -1089,7 +1098,7 @@ pub fn template_tutorial(o: &NewFaction) -> String {
     format!(
         r#"# {name} tutorial challenge (Phase 104 / 128 format, scaffolded by `farust faction new`).
 # Check:  farust --mod DIR mission-lint DIR/missions/{k}_tutorial.farust-mission --run 9000 --human-ai hard
-# Play:   farust --mod DIR challenge run {k}_tutorial --human-ai hard
+# Medal:  farust --mod DIR challenge run {k}_tutorial --human-ai hard --profile modtest
 mission "{name}: First Steps"
 map SCMP_007
 victory sandbox
@@ -1268,10 +1277,16 @@ pub fn check_mod(
     let m = crate::mods::Mod::load_dir(dir)?;
     r.note(format!("mod '{}' (uid {}, version {}), {} blueprint file(s)", m.name, m.uid, m.version, m.files.len()));
     let mods = vec![m.clone()];
-    let defs: Vec<crate::faction::FactionDef> = crate::faction::registry(&mods)?
-        .into_iter()
-        .filter(|d| matches!(&d.source, crate::faction::FactionSource::Mod { uid, .. } if *uid == m.uid))
-        .collect();
+    let defs: Vec<crate::faction::FactionDef> = match crate::faction::registry(&mods) {
+        Ok(defs) => defs
+            .into_iter()
+            .filter(|d| matches!(&d.source, crate::faction::FactionSource::Mod { uid, .. } if *uid == m.uid))
+            .collect(),
+        Err(e) => {
+            r.err(format!("faction file: {e}"));
+            return Ok(r);
+        }
+    };
     if defs.is_empty() {
         r.err("no FactionBlueprint under factions/ (expected factions/<key>/<key>_faction.bp)");
         return Ok(r);
@@ -1281,7 +1296,41 @@ pub fn check_mod(
         None => Catalog::read_blueprints(game_dir)
             .map_err(|e| format!("{e} (faction check needs the FA game data: pass GAME_DIR or set FA_PATH)"))?,
     };
-    let catalog = Catalog::from_roots_with_mods(game_dir, roots, &mods)?;
+    // Roster slots that name no blueprint (a unit removed or renamed without updating the faction
+    // file) would otherwise surface as "cannot read units/<ID>/..." from the FA data.
+    let mod_ids: Vec<String> = m.blueprints()?.into_iter().map(|(id, _)| id).collect();
+    let mut dangling = false;
+    for d in &defs {
+        for (id, role, _) in d.roster.load_plan() {
+            if !mod_ids.iter().any(|m| m == id) && !roots.contains_key(id) {
+                dangling = true;
+                r.err(format!(
+                    "{}: the roster ({role:?} slot) names '{}', but there is no blueprint units/{l}/{l}_unit.bp with that BlueprintId (unit removed or renamed? update Roster in the faction file)",
+                    d.key,
+                    id,
+                    l = id.to_ascii_lowercase()
+                ));
+            }
+        }
+        for rule in &d.ai_react {
+            for (u, _) in &rule.build {
+                if !mod_ids.contains(u) && !roots.contains_key(u) {
+                    dangling = true;
+                    r.err(format!("{}: Ai.React names '{u}', which is not a blueprint of this mod", d.key));
+                }
+            }
+        }
+    }
+    if dangling {
+        return Ok(r);
+    }
+    let catalog = match Catalog::from_roots_with_mods(game_dir, roots, &mods) {
+        Ok(c) => c,
+        Err(e) => {
+            r.err(format!("catalog: {e}"));
+            return Ok(r);
+        }
+    };
     let loc = crate::loc::LocDb::load_with_mods(game_dir, &mods);
     let challenges = crate::challenge::mod_challenges_in(&mods);
     for d in &defs {
@@ -1303,6 +1352,16 @@ pub fn check_mod(
         // Presentation data on the definition.
         if d.tagline.trim().is_empty() || d.lore_text().trim().is_empty() || d.playstyle.is_empty() {
             r.warn(format!("{key}: Tagline / Lore / Playstyle missing (Faction Select screen)"));
+        }
+        let scaffold_text = [SCAFFOLD_TAGLINE, SCAFFOLD_DESCRIPTION, SCAFFOLD_LORE];
+        if scaffold_text.contains(&d.tagline.as_str())
+            || scaffold_text.contains(&d.description.as_str())
+            || scaffold_text.contains(&d.lore.as_str())
+            || d.playstyle.iter().any(|p| SCAFFOLD_PLAYSTYLE.contains(&p.as_str()))
+        {
+            r.warn(format!(
+                "{key}: Tagline / Description / Lore / Playstyle still hold the scaffold's placeholder text"
+            ));
         }
         if d.theme.is_none() {
             r.warn(format!("{key}: no Theme (the HUD falls back to the UEF palette)"));
@@ -1425,6 +1484,22 @@ pub fn check_mod(
             }
         }
         r.note(format!("{key}: art {art_ok}/{} units, loc {loc_ok}/{} units", roster.len(), roster.len()));
+        // Art shipped for ids no unit uses (left over after removing or renaming a unit).
+        let used: Vec<String> =
+            catalog.types.values().filter_map(|t| t.ext.content_art.as_deref().map(str::to_ascii_lowercase)).collect();
+        if let Ok(rd) = std::fs::read_dir(dir.join("factions").join(key).join("units")) {
+            let mut orphans: Vec<String> = rd
+                .flatten()
+                .filter_map(|e| e.path().file_stem().map(|s| s.to_string_lossy().to_ascii_lowercase()))
+                .filter(|art| !used.contains(art))
+                .collect();
+            orphans.sort();
+            for art in orphans {
+                r.warn(format!(
+                    "{key}: art '{art}' is shipped but no unit's Display.ContentUnit uses it (left over? delete factions/{key}/*/{art}_* and factions/{key}/audio/*/{art}_*)"
+                ));
+            }
+        }
         // Tutorial challenge.
         match challenges.iter().find(|c| c.category() == "tutorial" && c.faction() == key) {
             None => r.warn(format!("{key}: no tutorial challenge (missions/*.farust-mission with `challenge ID tutorial` and a human army of faction {key})")),
@@ -1515,7 +1590,11 @@ pub fn cmd_faction(args: &[String]) -> Result<(), String> {
                 println!("error: {e}");
             }
             println!("faction check: {} error(s), {} warning(s)", r.errors.len(), r.warnings.len());
-            if r.errors.is_empty() { Ok(()) } else { Err(format!("{} error(s)", r.errors.len())) }
+            if !r.errors.is_empty() {
+                // The report says everything; skip the global usage text an Err would print.
+                std::process::exit(1);
+            }
+            Ok(())
         }
         _ => Err(USAGE.into()),
     }
@@ -1547,8 +1626,9 @@ pub fn cmd_placeholder(args: &[String]) -> Result<(), String> {
         println!("wrote {}", p.display());
     }
     println!(
-        "next: farust asset import {} --package DIR --id {target} --class {} --name \"...\"",
+        "next: farust asset import {} --package DIR --id {target} --faction {} --class {} --name \"...\"",
         out.display(),
+        target.split('_').next().unwrap_or(target),
         shape.class().label()
     );
     Ok(())

@@ -1939,6 +1939,8 @@ fn cmd_skirmish(args: &[String]) -> Result<(), String> {
     // Phase 24: units built per army and tech level (sampled every 10 ticks).
     let mut tier_built: Vec<[u32; 4]> = vec![[0; 4]; world.armies().len()];
     let mut top_built: BTreeMap<String, u32> = BTreeMap::new();
+    // Phase 130: `--built` lists every unit type each army built (read-only sampling).
+    let mut type_built: Vec<BTreeMap<String, u32>> = vec![BTreeMap::new(); world.armies().len()];
     let mut last_seen: skirmish::UnitId = world.units().map(|u| u.id).max().unwrap_or(0);
     while world.tick() < max_ticks && world.result().is_none() {
         let tick = world.tick();
@@ -1950,6 +1952,7 @@ fn cmd_skirmish(args: &[String]) -> Result<(), String> {
                 if u.tier >= 3 {
                     *top_built.entry(u.type_id.clone()).or_insert(0) += 1;
                 }
+                *type_built[u.army as usize].entry(u.type_id.clone()).or_insert(0) += 1;
             }
             last_seen = hi;
         }
@@ -2062,6 +2065,12 @@ fn cmd_skirmish(args: &[String]) -> Result<(), String> {
     if !top_built.is_empty() {
         let list: Vec<String> = top_built.iter().map(|(k, v)| format!("{k}x{v}")).collect();
         println!("  T3/T4 types: {}", list.join(" "));
+    }
+    if has_flag(args, "--built") {
+        for (i, m) in type_built.iter().enumerate() {
+            let list: Vec<String> = m.iter().map(|(k, v)| format!("{k}x{v}")).collect();
+            println!("  army {i} built: {}", list.join(" "));
+        }
     }
     println!(
         "totals:   built={built} shots={} kills={} paths={} commands={} (rejected {})",

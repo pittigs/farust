@@ -272,6 +272,33 @@ Slots `LCH`, `RCH`, `Back`; `Prerequisite = 'OtherEnhancement'` chains them. Eff
 `NewBuildRate`, `NewHealth`, `NewRegenRate`, `NewMaxRadius`, `NewRateOfFire`,
 `NewVisionRadius`, `BuildableCategoryAdds`.
 
+### 4.6 Adding, removing and renaming units
+
+A unit consists of these files (id `ember_raider` as the example):
+
+| File(s) | Made by |
+|---|---|
+| `units/ember_raider/ember_raider_unit.bp` | you (copy the closest scaffold blueprint, change `BlueprintId`, `Description`, `General.UnitName`, `Display.ContentUnit`, stats) |
+| `src/ember/ember_raider/*` | `farust asset placeholder` or your art tool (§7) |
+| `factions/ember/units/ember_raider.bp`, `factions/ember/{meshes,anims,textures,icons}/ember_raider_*`, `factions/ember/audio/*/ember_raider_*.wav` | `farust asset import` (§7) |
+| three lines in `loc/us/ember_units.lua` (`ember_raider_name/_desc/_help`) | you (§9) |
+| references: a roster slot (`LandUnits`, ...), AI tables (`React`, `CounterBattery`, `AdjacencyFill`), mission `count` conditions | you |
+
+**Add:** write the gameplay blueprint, make and import the art, add the loc lines, put the id
+in a roster slot (or make it buildable, §4.3), `farust asset pack`, `farust faction check`.
+**Remove:** delete every file in the table (`rm -r units/ember_raider src/ember/ember_raider
+factions/ember/*/ember_raider* factions/ember/audio/*/ember_raider_*`), drop its loc lines and
+every reference, then `asset pack`. `faction check` reports roster / AI references to a missing
+blueprint and art that no unit uses any more. **Rename** = add under the new id + remove the old.
+
+**Which name shows where:** in game the unit's proper name is the loc string `<id>_name` and its
+short description `<id>_desc` (build cards, tooltips), the tooltip body `<id>_help`. The
+blueprint's `General.UnitName` / `Description` / `Help` are only fallbacks when a loc string is
+missing. The importer's `--name` labels the art blueprint (seen in `asset view`), not the unit
+in game — you do not need to re-import art to rename a unit.
+
+Category `SCOUT` is not needed: the AI's scout is simply the fastest `LandUnits` unit.
+
 ## 5. Lore, theme and the Faction Select screen
 
 `Tagline`, `Lore`, `Playstyle` and `Theme` in the faction file are what the Faction Select
@@ -299,11 +326,37 @@ Ai = {
   warns).
 - `OpeningFactory` — the first factory's queue: `Engineer`, `Scout` (the fastest `LandUnits`
   unit), `Line` (a land unit by the AI's composition logic).
-- `Profile` — AI profile knobs this faction plays with instead of the difficulty's values.
-  Keys are those of `data/ai/hard.profile`, e.g. `attack_ratio` (army power ratio before it
-  attacks, %), `retreat_ratio`, `min_attack_power`, `eng_base` / `eng_max` (engineer counts),
-  `max_land_fac`, `fac_per_income`, `raids` (0/1), `guards`, `mex_upgrade_income`,
-  `fac_t2_income` / `fac_t3_income` (mass income before teching), `air` / `naval` / `tech` (0/1).
+- `Profile` — AI profile knobs this faction plays with instead of the difficulty's values (an
+  unknown key is an error). The useful ones, with the `hard` AI's value:
+
+  | Knob | hard | Meaning |
+  |---|---|---|
+  | `attack_ratio` | 110 | attack when own army power × 100 ≥ estimated defence × this |
+  | `retreat_ratio` | 180 | retreat when local enemy × 100 > local own × this (0 = never) |
+  | `min_attack_power` | 900 | smallest army that attacks |
+  | `wave_units` | 0 | fixed attack wave size (0 = power based) |
+  | `eng_base` / `eng_max` | 4 / 14 | engineers kept early / at most |
+  | `eng_parallel` | 3 | engineers produced in parallel |
+  | `max_land_fac` | 8 | land factories at most |
+  | `fac_per_income` | 3 | mass income (/s) per extra land factory |
+  | `energy_margin` | 110 | % of the energy drain that income must cover |
+  | `max_pgen_batch` | 4 | generators started at once |
+  | `raids` | 1 | raid groups kept (0 = none) |
+  | `raid_start` | 2400 | tick from which raids form (10 ticks = 1 s) |
+  | `guards` | 5 | units guarding the base |
+  | `mex_danger` | 180 | highest known threat tolerated at an expansion |
+  | `mex_range` | 100000 | furthest expansion from the start |
+  | `pd_income` | 10 | mass income (/s) before the first point defence |
+  | `hurt_pct` | 25 | units below this % HP retreat (micro) |
+  | `micro`, `overcharge`, `scouting`, `smart_comp`, `threat_targets` | 1 | behaviours on (1) / off (0) |
+  | `tech`, `air`, `naval`, `exps`, `nukes`, `smd` | 1 | use those parts of the roster when they exist (0 = never) |
+  | `fac_t2_income` / `fac_t3_income` | 15 / 35 | mass income before factory tech upgrades |
+  | `mex_upgrade_income` | 14 | mass income before extractor upgrades |
+  | `air_income` | 14 | mass income before the first air factory |
+  | `exp_income` | 100 | mass income before experimentals |
+
+  Missing slots are skipped (a faction without an air factory never builds air, whatever `air`
+  says).
 - `React` — rules applied while the AI has *seen* something (never keyed on the enemy faction):
   `EnemyArtilleryDps = { MIN, MAX }` (strongest enemy mobile artillery DPS per unit seen) and/or
   `EnemyMechanic = 'Field' | 'Biomass' | 'Salvage'`; effects `Profile = { knob = value }`
@@ -313,7 +366,8 @@ Ai = {
 - `AdjacencyFill = { { Giver = 'ember_storage', Receiver = 'Extractor', MinTier = 1,
   MaxPerReceiver = 2, MinIncome = 6 } }` — engineers place adjacency givers next to receivers.
 
-Tuning: §11 (`faction-balance`).
+**Did the tables take effect?** `skirmish ... --built` (§11) prints every unit type each army
+built: openings, `React` units and raiders show up there. Tuning: §11 (`faction-balance`).
 
 ## 7. Art through the pipeline
 
@@ -338,7 +392,9 @@ The importer writes `factions/ember/{meshes,anims,textures,icons,audio,units}/em
 prints a report plus warnings (`--strict` turns warnings into a failure). The gameplay
 blueprint points at it with `Display = { ContentUnit = 'ember_tank' }` — that is the only link.
 Classes (`--class`) set the budgets and size band: `swarm t1 t2 t3 acu experimental
-projectile` (factories use `acu`). Asset `--faction` must be the faction key.
+projectile`. The scaffold uses `acu` for the commander and the factory, `t1` for everything
+else; `asset placeholder` prints the class (and the full import command) for its shape.
+Asset `--faction` must be the faction key.
 
 **Placeholder art** (what `faction new` uses; replace any time):
 
@@ -427,7 +483,10 @@ farust --mod mods/ember mission-lint mods/ember/missions/ember_tutorial.farust-m
 farust --mod mods/ember challenge run ember_tutorial --human-ai hard --profile modtest   # medal (saved to profile 'modtest')
 ```
 
-Make sure the hard AI wins it (`Victory(0)`): then a player can too.
+Make sure the hard AI wins it (`Victory(0)`): then a player can too. `challenge run` records
+the medal in the progress file of `--profile NAME` (`<data>/challenges/NAME.ini`, `<data>` is
+the `data:` line of `farust platform`); use a test profile name so your real profile stays
+clean. `mission-lint --run` writes nothing.
 
 ## 10. Validation
 
@@ -457,12 +516,17 @@ ticks = 1 s, default cap 60 min). It prints both armies, a status line every 2 m
 gives the same hash: matches are deterministic.
 
 What to look for: your army's `mex`, `fac` and `units` grow; `built by tier` shows the units
-you expect; the match ends with a victory. A stall (no units, no factories) means the AI cannot
-build something — run `faction check`.
+you expect (`--built` lists every unit type per army, e.g. `EMBER_TANKx40 EMBER_FLAKx6`); the
+match ends with a victory. A stall (no units, no factories) means the AI cannot build
+something — run `faction check`. (The `damage=` figure of the summary counts every hit's full
+damage including overkill, so it can be far larger than the HP actually destroyed.)
 
 Balance: `farust --mod DIR faction-balance --faction KEY --vs uef,cybran,aeon,seraphim --seeds
 1-10 [--maps SCMP_012,SCMP_013] [--json out.json]` plays both start positions on several maps
-and seeds and prints win rates per pairing / map; `farust --mod DIR balance-parity
+and seeds and prints win rates per pairing / map. It flags a pairing `OUT OF BAND` when the
+win rate is outside the target band, 45–55 % by default (`--band 40-60` to change it); a
+handful of games is only a smoke test — the bundled factions are balanced on 200 games per
+pairing (`--seeds 1-20` on the five default maps). `farust --mod DIR balance-parity
 --cross-faction KEY` runs equal-mass unit duels (what kills what, how fast). Change stats or
 AI tables, re-run.
 
@@ -506,6 +570,10 @@ and the faction table in the handshake check it.
 | the AI builds no army | `LandUnits` empty or not producible by `Factory`; check `built by tier` in the skirmish summary |
 | a unit renders as a grey block | no `Display.ContentUnit` (or art not imported) |
 | tutorial "map … is not installed" | `map` must be an FA map id present in your install (`farust maps`) |
+| "cannot read units/<ID>/<ID>_unit.bp: not found in …/units.scd" (from `skirmish` etc.) | a roster slot names a unit that has no blueprint (removed / renamed / typo); `faction check` names the slot (§4.6) |
+| "unknown AI opening step" / "unknown AI profile key" | a typo in the `Ai` table (§6 lists the steps and knobs) |
+| `faction check`: "art '…' is shipped but no unit … uses it" | leftovers of a removed or renamed unit (§4.6) |
+| `faction check`: "still hold the scaffold's placeholder text" | write your own Tagline / Description / Lore / Playstyle (§3) |
 
 ## 14. Limits (current engine)
 
