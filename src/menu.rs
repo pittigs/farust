@@ -5019,6 +5019,7 @@ mod tests {
             mode: None,
             session: Default::default(),
             perspective: None,
+            nemesis: Vec::new(),
         };
     }
 

@@ -137,6 +137,7 @@ fn record_standin_game(seed: u64, opening_idx: usize) -> Replay {
         mode: None,
         session: SessionKind::Skirmish,
         perspective: Some(0),
+        nemesis: Vec::new(),
     };
     let mut rec = ReplayRecorder::new(&map.map_id, seed, setups);
     rec.set_session(SessionKind::Skirmish, Some(0));
@@ -269,6 +270,7 @@ fn record_habit_game_pred(
         mode: None,
         session: SessionKind::Skirmish,
         perspective: Some(0),
+        nemesis: Vec::new(),
     };
     let mut rec = ReplayRecorder::new(&map.map_id, seed, setups);
     rec.set_session(SessionKind::Skirmish, Some(0));
@@ -563,6 +565,180 @@ fn phase133_exit_heldout_beats_population_baseline() {
     );
     assert!(pt2 <= bt2 * 0.8, "T2 timing: personal {pt2:.3} must beat population {bt2:.3} by >= 20%");
     assert!(ptg <= btg * 0.8, "attack target: personal {ptg:.3} must beat population {btg:.3} by >= 20%");
+}
+
+// TEMP PROBE 134 (removed before commit): stand-in v2 tuning.
+#[derive(Clone, Copy)]
+struct StandinCfg {
+    wave: usize,
+    factories: usize,
+    t2_tick: Option<u64>,
+    mex_extra: usize,
+}
+
+fn probe2_game(seed: u64, cfg: StandinCfg, opp: &'static str) -> Option<u8> {
+    let cat = crate::skirmish::tests::test_catalog();
+    let map = synthetic_map("SYN_VALLEY");
+    let setups = vec![
+        ArmySetup { name: "StandIn".into(), faction: 0, start: map.starts[0].1, team: 0 },
+        ArmySetup { name: "Opponent".into(), faction: 1, start: map.starts[1].1, team: 1 },
+    ];
+    let header = crate::replay::ReplayHeader {
+        map_id: map.map_id.clone(),
+        seed,
+        setups: setups.clone(),
+        options: GameOptions::default(),
+        mods: vec![],
+        rules: crate::skirmish::RULES_VERSION,
+        mission: None,
+        build: crate::crash::build_id(),
+        mode: None,
+        session: SessionKind::Skirmish,
+        perspective: Some(0),
+        nemesis: Vec::new(),
+    };
+    let mut world = header.build_world(cat, &map, "probe2").unwrap();
+    let mut opponent = match opp {
+        "hard" => ScriptedAi::with_difficulty(1, Difficulty::Hard),
+        "easy" => ScriptedAi::with_difficulty(1, Difficulty::Easy),
+        "normal" => ScriptedAi::with_difficulty(1, Difficulty::Normal),
+        name => {
+            let t = crate::skirmish_ai::strategy_template("uef", name).unwrap();
+            ScriptedAi::with_profile(1, t.profile)
+        }
+    };
+    let acu = world.commander_of(0).unwrap().id;
+    let start = map.starts[0].1;
+    let enemy_start = map.starts[1].1;
+    let mut mass_points: Vec<(i64, i64)> = map.mass_points.clone();
+    mass_points.sort_by_key(|p| (p.0 - start.0).pow(2) + (p.1 - start.1).pow(2));
+    let offsets = [(40, 0), (-40, 0), (0, 40), (0, -40), (40, 28), (-40, -28), (28, 40), (-28, -40)];
+    // Fixed opening: RP RF RM RP RM RPD (extractor sites resolved to mass points).
+    let opening: [&str; 6] = ["RP", "RF", "RM", "RP", "RM", "RPD"];
+    let mut issued = false;
+    let mut expanded = false;
+    let mut upgraded = false;
+    while world.tick() < 18000 && world.result().is_none() {
+        let tick = world.tick();
+        if !issued {
+            issued = true;
+            let mut mass_i = 0usize;
+            let mut off_i = 0usize;
+            for (i, ty) in opening.iter().enumerate() {
+                let (x, y) = if *ty == "RM" {
+                    let p = mass_points[mass_i % mass_points.len()];
+                    mass_i += 1;
+                    p
+                } else {
+                    let o = offsets[off_i % offsets.len()];
+                    off_i += 1;
+                    (start.0 + o.0 * SCALE, start.1 + o.1 * SCALE)
+                };
+                world.issue(0, Command::Build { builder: acu, unit_type: ty.to_string(), x, y, queue: i > 0 });
+            }
+        }
+        // Fixed macro: once the ACU drains its opening queue, queue factory 2,
+        // extra extractors on the nearest free mass points, a generator, radar.
+        if !expanded
+            && tick > 30
+            && world.commander_of(0).is_some_and(|a| a.orders.is_empty() && a.build.is_none())
+        {
+            expanded = true;
+            let mut off_i = 2usize;
+            let mut queue: Vec<(String, (i64, i64))> = Vec::new();
+            if cfg.factories >= 2 {
+                let o = offsets[off_i % offsets.len()];
+                off_i += 1;
+                queue.push(("RF".into(), (start.0 + o.0 * SCALE, start.1 + o.1 * SCALE)));
+            }
+            for p in mass_points.iter().skip(2).take(cfg.mex_extra) {
+                queue.push(("RM".into(), *p));
+            }
+            let o = offsets[off_i % offsets.len()];
+            queue.push(("RP".into(), (start.0 + o.0 * SCALE, start.1 + o.1 * SCALE)));
+            let o2 = offsets[(off_i + 1) % offsets.len()];
+            queue.push(("RRAD".into(), (start.0 + o2.0 * SCALE, start.1 + o2.1 * SCALE)));
+            for (ty, (x, y)) in queue {
+                world.issue(0, Command::Build { builder: acu, unit_type: ty, x, y, queue: true });
+            }
+        }
+        if let Some(t2t) = cfg.t2_tick
+            && !upgraded
+            && tick >= t2t
+        {
+            let factory = world
+                .units()
+                .find(|u| u.alive && u.army == 0 && u.type_id == "RF" && u.orders.is_empty() && u.build.is_none() && u.production.is_empty())
+                .map(|u| u.id);
+            if let Some(f) = factory {
+                world.issue(0, Command::Upgrade { unit: f, target_type: "RF2".into() });
+                upgraded = true;
+            }
+        }
+        let opening_done = world.units().filter(|u| u.alive && u.army == 0 && u.role.is_structure()).count() >= 6;
+        if opening_done && tick > 0 && tick.is_multiple_of(30) {
+            let t2_ready = world.units().any(|u| u.alive && u.army == 0 && u.type_id == "RF2");
+            for fid in world
+                .units()
+                .filter(|u| u.alive && u.army == 0 && u.role.is_factory() && u.production.len() < 4)
+                .map(|u| u.id)
+                .collect::<Vec<_>>()
+            {
+                let ty = if t2_ready { "RT2" } else { "RT" };
+                world.issue(0, Command::Produce { factory: fid, unit_type: ty.into(), count: 4 });
+            }
+            let tanks: Vec<UnitId> = world
+                .units()
+                .filter(|u| u.alive && u.army == 0 && (u.type_id == "RT" || u.type_id == "RT2") && u.orders.is_empty())
+                .map(|u| u.id)
+                .collect();
+            if tanks.len() >= cfg.wave {
+                world.issue(0, Command::AttackMove { units: tanks, x: enemy_start.0, y: enemy_start.1, queue: false });
+            }
+        }
+        for cmd in opponent.decide(&world) {
+            world.issue(1, cmd);
+        }
+        world.step();
+    }
+    match world.result() {
+        Some(crate::skirmish::GameResult::Victory(a)) => Some(a),
+        _ => None,
+    }
+}
+
+fn probe2_run(cfgs: &[(StandinCfg, &'static str, &'static str)], seeds: u64) {
+    for (cfg, opp, label) in cfgs {
+        let mut jobs: Vec<u64> = (0..seeds).map(|i| 13450 + i).collect();
+        let (mut wins, mut draws) = (0usize, 0usize);
+        while !jobs.is_empty() {
+            let chunk: Vec<u64> = jobs.drain(..jobs.len().min(5)).collect();
+            let mut hs = Vec::new();
+            for seed in chunk {
+                let (c, o) = (*cfg, *opp);
+                hs.push(std::thread::spawn(move || probe2_game(seed, c, o)));
+            }
+            for hd in hs {
+                match hd.join().unwrap() {
+                    Some(1) => wins += 1,
+                    None => draws += 1,
+                    _ => {}
+                }
+            }
+        }
+        eprintln!("probe2 {label} opp={opp}: opp wins {wins}/{seeds} draws {draws}");
+    }
+}
+
+#[test]
+fn probe134_matrix() {
+    let base = StandinCfg { wave: 6, factories: 2, t2_tick: None, mex_extra: 2 };
+    let cfgs: Vec<(StandinCfg, &'static str, &'static str)> =
+        ["hard", "normal", "easy", "rush", "eco", "tech-rush", "raid-heavy", "turtle-breaker", "air-first", "exp-push", "naval"]
+            .iter()
+            .map(|o| (base, *o, "w6-f2-m2"))
+            .collect();
+    probe2_run(&cfgs, 10);
 }
 
 #[test]
