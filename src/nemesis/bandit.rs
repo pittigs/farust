@@ -313,14 +313,15 @@ mod bandit_tests {
         let p2 = st.pick(ctx, &plans(), 1234);
         assert_eq!(p1, p2, "same state+seed, same pick");
         let mut wins = 0;
-        for seed in 0..40u64 {
+        for seed in 0..400u64 {
             if st.pick(ctx, &plans(), seed).unwrap().0 == "raid-heavy" {
                 wins += 1;
             }
         }
         // Six untouched arms still draw uniform thetas, so the 9-1 arm cannot
-        // win nearly every draw yet — but it must beat its 1/8 prior share.
-        assert!(wins >= 12, "exploits the 9-1 arm in {wins}/40 picks (prior would be ~5)");
+        // win nearly every draw yet (theory ~38%) — but it must beat its 1/8
+        // prior share (~50/400) by a wide margin.
+        assert!(wins >= 100, "exploits the 9-1 arm in {wins}/400 picks (prior would be ~50)");
         // An untouched context keeps the prior: every plan gets picked.
         let seen: std::collections::BTreeSet<String> =
             (0..200u64).map(|s| st.pick("c9:t0:a9", &plans(), s).unwrap().0).collect();
