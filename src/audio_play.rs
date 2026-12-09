@@ -4126,9 +4126,6 @@ when at 0:00 do say "HQ briefing" voice X01_HQ_M01_02881; say "Fletcher reply" v
         assert!(ack.lead_unit.is_some());
     }
 
-    /// Phase 128: original faction audio packs (Bloom, Rustborn, Lattice) load via CueLibrary,
-    /// decode and stream cleanly, and route voices/announcer/music/SFX exclusively to original
-    /// WAV cues (zero FA audio reused).
     /// Phase 129: every Frontier Rift faction-campaign operation voices all its briefings,
     /// transmissions, and debriefs strictly through Phase 128 original WAV cues (zero FA audio).
     #[test]
@@ -4162,6 +4159,9 @@ when at 0:00 do say "HQ briefing" voice X01_HQ_M01_02881; say "Fletcher reply" v
         }
     }
 
+    /// Phase 128: original faction audio packs (Bloom, Rustborn, Lattice) load via CueLibrary,
+    /// decode and stream cleanly, and route voices/announcer/music/SFX exclusively to original
+    /// WAV cues (zero FA audio reused).
     #[test]
     fn phase128_original_faction_audio_loads_decodes_and_never_reuses_fa() {
         use crate::pending_orders::{AckUnitInfo, OrderFeedbackKind};

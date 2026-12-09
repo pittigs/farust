@@ -171,7 +171,7 @@ when difficulty easy and at 1:15 do say "[Rootkeeper Sola]: Sending Thornback va
 when difficulty hard and at 3:00 do say "[Canopy Watch]: Heavy Rustborn salvage column inbound from the northeast ridge!" voice bloom_announcer_base_under_attack; spawn 1 RUSTBORN_CLANKER x3 at 305,105 attack ARMY_1
 when count 1 structures in area 295,60,375,145 == 0 do objective m1_camp complete; defeat 1; say "[Rootkeeper Sola]: The forward camp is broken — wait! Geometric control fields just lit up across the southern basin. Expanding sector perimeter!" voice bloom_activate; phase m2
 # Deadline on hard so passive / easy commanders cannot stall indefinitely
-when difficulty hard and at 18:00 and objective m1_camp active do objective m1_camp fail; say "[Foreman Krag]: Too slow, Gardener. Our main fleet just rolled over the ridge!" voice rustborn_announcer_base_under_attack; lose 0
+when difficulty hard and at 13:00 and objective m1_camp active do objective m1_camp fail; say "[Foreman Krag]: Too slow, Gardener. Our main fleet just rolled over the ridge!" voice rustborn_announcer_base_under_attack; lose 0
 when at 35:00 and objective m1_camp active do objective m1_camp fail; say "[Rootkeeper Sola]: The Rustborn secured the northern basin — we are cut off!" voice bloom_announcer_structure_lost; lose 0
 
 # --- Secondary Objectives (any phase) ---
@@ -183,13 +183,16 @@ when count 4 RUSTBORN_REFINERY_CRAWLER == 0 do objective m2_refinery complete; s
 during m2
 when at 0:00 do nis 0:06; camera ARMY_4 zoom 110 over 0:03; camera ARMY_2 zoom 115 over 0:03; say "[Kernel-09]: Uncatalogued biological infrastructure detected. Projecting reconnaissance mesh across southern quadrant." voice lattice_kernel_select; say "[Rootkeeper Sola]: A Lattice relay has gated into the southwest while Clan Ironwake fortifies the southeast. Collapse the Lattice relay first!" voice bloom_gardener_select
 when at 0:10 do say "[Rootkeeper Sola]: Mature Carapace tanks are emerging from the northern rootbed to bolster your push." voice bloom_ack_move; reinforce 0 BLOOM_CARAPACE x3 at 134.5,124.5 move 165,165 in 0:25
+# Hard: the relay gates in extra spike towers and a Hub Crawler escort.
+when difficulty hard and at 0:00 do spawn 3 LATTICE_SPIKE_TOWER_T2 x1 at 176,398; spawn 3 LATTICE_SPIKE_TOWER_T2 x1 at 190,404; spawn 3 LATTICE_HUB_CRAWLER x1 at 178,410; spawn 3 LATTICE_LANCET x4 at 180,404
 when count 3 structures in area 145,385,215,455 == 0 do objective m2_relay complete; defeat 3; say "[Kernel-09]: Reconnaissance relay offline. Telemetry archived. Disengaging local node." voice lattice_activate; say "[Rootkeeper Sola]: The Lattice grid is dark. Now march on Clan Ironwake and defeat their Foreman!" voice bloom_ack_ability; phase m3
 when difficulty hard and at 26:00 and objective m2_relay active do objective m2_relay fail; say "[Kernel-09]: Mesh saturation complete. Biological sector quarantined." voice lattice_announcer_base_under_attack; lose 0
 
 # --- Phase m3: Heart of the Basin ---
 during m3
-when at 0:00 do nis 0:04; camera ARMY_2 zoom 100 over 0:02; camera hold 0:02; say "[Foreman Krag]: You broke my outpost and chased off the machine-heads? Come take the scrapyard yourself!" voice rustborn_activate; spawn 4 RUSTBORN_BRAWLER x3 at 355,372 attack player
-when difficulty hard and at 0:30 do say "[Canopy Watch]: Clan Ironwake is deploying armoured Golems from their main convoy!" voice bloom_announcer_experimental_detected; spawn 4 RUSTBORN_JUNK_GOLEM x3 at 352,375 attack player
+when at 0:00 do nis 0:04; camera ARMY_2 zoom 100 over 0:02; camera hold 0:02; say "[Foreman Krag]: You broke my outpost and chased off the machine-heads? Come take the scrapyard yourself!" voice rustborn_activate; spawn 4 RUSTBORN_BRAWLER x3 at 355,372 attack ARMY_1
+when difficulty hard and at 0:00 do spawn 4 RUSTBORN_RAIL_TRIPOD x1 at 358,392; spawn 4 RUSTBORN_RAIL_TRIPOD x1 at 382,368
+when difficulty hard and at 0:30 do say "[Canopy Watch]: Clan Ironwake is deploying armoured Golems from their main convoy!" voice bloom_announcer_experimental_detected; spawn 4 RUSTBORN_JUNK_GOLEM x3 at 352,375 attack ARMY_1
 when dead commander 4 do objective m3_foreman complete; defeat 4; say "[Rootkeeper Sola]: The Foreman's rig has fallen! Veridia's roots hold firm." voice bloom_gardener_select
 
 # --- Win / Loss ---

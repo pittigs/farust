@@ -150,7 +150,8 @@ during m2
 base lat_north army 2 area 420,140,495,215 engineers LATTICE_ASSEMBLER x2 income 22 rebuild 0:25 build 185% guard north_guard
 base lat_north waves north_push every 1:40 from 0:40 attack player
 base lat_citadel army 3 area 415,295,490,365 engineers LATTICE_ASSEMBLER x2 income 26 rebuild 0:25 build 195% guard citadel_guard
-base lat_citadel waves citadel_push every 1:45 from 0:55 attack player
+base lat_citadel waves citadel_push every 1:45 from 0:55 attack player difficulty hard
+base lat_citadel waves citadel_push every 2:10 from 1:30 attack 330,240 difficulty <= normal
 base lat_citadel waves citadel_hard every 2:05 from 1:25 attack player difficulty hard
 during all
 
@@ -183,8 +184,8 @@ when difficulty hard and at 26:00 and objective m2_relay active do objective m2_
 
 # --- Phase m3: Core Collapse ---
 during m3
-when at 0:00 do nis 0:04; camera ARMY_2 zoom 100 over 0:02; camera hold 0:02; say "[Kernel-09]: Relay node lost. Routing all reserve Lancets and Hub Crawlers to intercept." voice lattice_announcer_commander_under_attack; spawn 3 LATTICE_HUB_CRAWLER x1 at 426,320 attack player; spawn 3 LATTICE_LANCET x3 at 424,318 attack player
-when difficulty hard and at 0:30 do say "[Salvage Dispatch]: Watch the southern ridge — another Lattice escort wave is forming up!" voice rustborn_announcer_experimental_detected; spawn 3 LATTICE_WALKER_NODE x1 at 424,328 attack player; spawn 3 LATTICE_ARC_DRONE x3 at 422,326 attack player
+when at 0:00 do nis 0:04; camera ARMY_2 zoom 100 over 0:02; camera hold 0:02; say "[Kernel-09]: Relay node lost. Routing all reserve Lancets and Hub Crawlers to intercept." voice lattice_announcer_commander_under_attack; spawn 3 LATTICE_HUB_CRAWLER x1 at 426,320 attack 420,240; spawn 3 LATTICE_LANCET x3 at 424,318 attack 420,240
+when difficulty hard and at 0:30 do say "[Salvage Dispatch]: Watch the southern ridge — another Lattice escort wave is forming up!" voice rustborn_announcer_experimental_detected; spawn 3 LATTICE_WALKER_NODE x1 at 424,328 attack ARMY_1; spawn 3 LATTICE_ARC_DRONE x3 at 422,326 attack ARMY_1
 when dead commander 3 do objective m3_kernel complete; defeat 3; say "[Salvage Dispatch]: Direct hit on the Kernel! The whole grid just went dark — Cinder Reach is ours!" voice rustborn_foreman_select
 
 # --- Win / Loss ---

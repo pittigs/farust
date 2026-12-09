@@ -179,15 +179,22 @@ when count 4 structures in area 235,235,280,275 == 0 do objective m1_spine compl
 during m2
 when at 0:00 do nis 0:06; camera ARMY_3 zoom 110 over 0:03; camera ARMY_2 zoom 115 over 0:03; say "[Rootkeeper Sola]: The Quantum Spine will not be cages and cold arithmetic, Lattice. Our Elder Groves claim Vespera!" voice bloom_gardener_select; say "[Relay Consensus]: Purge the southeastern Elder Grove first to break their biomass flank, then engage the Elder Gardener in the northeast." voice lattice_kernel_select
 when at 0:10 do say "[Relay Consensus]: Reinforcing with a mobile Hub Crawler and Lancet detachment at your perimeter." voice lattice_hub_crawler_select; reinforce 0 LATTICE_HUB_CRAWLER x1 at 123.5,375.5 move 170,350 in 0:25; reinforce 0 LATTICE_LANCET x3 at 128,372 move 170,350 in 0:25
+when at 0:20 do say "[Relay Consensus]: Two relay nexi have phased in towards the Elder Grove. Advance the drones along the field." voice lattice_node_pylon_ambient; spawn 0 LATTICE_NODE_NEXUS x1 at 215,372; spawn 0 LATTICE_NODE_NEXUS x1 at 292,368
 when count 2 structures in area 350,350,430,425 == 0 do objective m2_elder complete; defeat 2; say "[Relay Consensus]: Southeastern Elder Grove purged. Thermal spike detected in the northeast — a Wandering Grove experimental is entering the basin!" voice lattice_announcer_experimental_detected; phase m3
 when difficulty hard and at 26:00 and objective m2_elder active do objective m2_elder fail; say "[Rootkeeper Sola]: Our biomass now blankets the entire plateau. The machine network is choked out." voice bloom_announcer_base_under_attack; lose 0
 
 # --- Phase m3: The Quantum Spine ---
 during m3
-when at 0:00 do nis 0:05; camera 360,165 zoom 105 over 0:02; camera 256,256 zoom 115 over 0:03; say "[Rootkeeper Sola]: Awaken the Wandering Grove! Plant the living forest across the Quantum Spine!" voice bloom_wandering_grove_select; spawn 3 BLOOM_WANDERING_GROVE x1 at 360,165 attack 256,256
-when at 0:15 do say "[Relay Consensus]: Experimental biological walker confirmed. Intercept it if possible, and eliminate the Elder Gardener at the northeast citadel!" voice lattice_ack_attack
+when at 0:00 do nis 0:05; camera 360,165 zoom 105 over 0:02; camera 256,256 zoom 115 over 0:03; say "[Rootkeeper Sola]: Wake the Wandering Grove! Let the living forest walk the Quantum Spine!" voice bloom_wandering_grove_select
+# The Wandering Grove walks at once on hard; on easy / normal it needs six minutes to uproot.
+when difficulty hard and at 0:00 do spawn 3 BLOOM_WANDERING_GROVE x1 at 360,165 attack 256,256
+when difficulty <= normal and at 6:00 do say "[Relay Consensus]: The Wandering Grove has uprooted. It is walking onto the Spine." voice lattice_announcer_experimental_detected; spawn 3 BLOOM_WANDERING_GROVE x1 at 360,165 attack 256,256
+# Forward relay nexi carry the player's control field across the basin to the citadel.
+when at 0:08 do say "[Relay Consensus]: Three relay nexi have phased in along the Spine. Your drones can follow the field all the way to the citadel." voice lattice_node_pylon_ambient; spawn 0 LATTICE_NODE_NEXUS x1 at 205,300; spawn 0 LATTICE_NODE_NEXUS x1 at 268,238; spawn 0 LATTICE_NODE_NEXUS x1 at 318,184
+when at 0:15 do say "[Relay Consensus]: Experimental biological walker confirmed. Intercept it if you can, and eliminate the Elder Gardener at the northeast citadel!" voice lattice_ack_attack
 when difficulty hard and at 0:30 do say "[Relay Consensus]: Heavy Bloom Carapace escort emerging to screen the Wandering Grove." voice lattice_announcer_base_under_attack; spawn 3 BLOOM_CARAPACE x3 at 358,162 attack 256,256
-when at 0:05 and count 3 BLOOM_WANDERING_GROVE == 0 do objective m3_grove complete; say "[Relay Consensus]: The Wandering Grove has fallen. Pressing final assault on the Elder Gardener." voice lattice_ack_ability
+when difficulty hard and at 0:05 and count 3 BLOOM_WANDERING_GROVE == 0 do objective m3_grove complete; say "[Relay Consensus]: The Wandering Grove has fallen. Pressing final assault on the Elder Gardener." voice lattice_ack_ability
+when difficulty <= normal and at 6:05 and count 3 BLOOM_WANDERING_GROVE == 0 do objective m3_grove complete; say "[Relay Consensus]: The Wandering Grove has fallen. Pressing final assault on the Elder Gardener." voice lattice_ack_ability
 when dead commander 3 do objective m3_gardener complete; defeat 3; say "[Relay Consensus]: Elder Gardener offline. Quantum Spine synchronized — Convergence Protocol complete." voice lattice_kernel_select
 
 # --- Win / Loss ---

@@ -176,7 +176,9 @@ fn print_usage() {
     eprintln!(
         "  farust nemesis rebuild|show|forget [PROFILE] [--opt-in] [--replays DIR] [--game-dir DIR] [--army N] [REPLAY...]  (Phase 132: local opt-in player model from replays)"
     );
-    eprintln!("  farust mission --suite campaign [GAME_DIR] [--seeds S,S,...] [--human-ai DIFF] [--difficulty D]");
+    eprintln!(
+        "  farust mission --suite campaign|factions|all [GAME_DIR] [--seeds S,S,...] [--human-ai DIFF] [--difficulty D]"
+    );
     eprintln!("  farust inventory [GAME_DIR]");
     eprintln!("  farust list <FILE.scd> [--limit N]");
     eprintln!("  farust cat <FILE.scd> <INNER_PATH>");

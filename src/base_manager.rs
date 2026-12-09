@@ -318,57 +318,6 @@ pub struct EscortWave {
 /// At most this many active field-escort waves are tracked per base.
 const MAX_ESCORT_WAVES: usize = 8;
 
-/// Phase 129: reusable campaign base-manager templates (engineers, home guard and attack waves)
-/// for the original content factions (`bloom`, `rustborn`, `lattice`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FactionBaseTemplates {
-    pub faction: &'static str,
-    pub t1_engineer: &'static str,
-    pub t2_engineer: &'static str,
-    pub guard_t1: Vec<(&'static str, u32)>,
-    pub guard_t2: Vec<(&'static str, u32)>,
-    pub raid_t1: Vec<(&'static str, u32)>,
-    pub assault_t2: Vec<(&'static str, u32)>,
-    pub air_t2: Vec<(&'static str, u32)>,
-}
-
-/// Standard base-manager templates for the three Phase 124–126 content factions.
-pub fn faction_templates(faction: &str) -> Option<FactionBaseTemplates> {
-    match faction.to_ascii_lowercase().as_str() {
-        "bloom" => Some(FactionBaseTemplates {
-            faction: "bloom",
-            t1_engineer: "BLOOM_SEEDLING",
-            t2_engineer: "BLOOM_GRAFTER",
-            guard_t1: vec![("BLOOM_THORNBACK", 3), ("BLOOM_SPITTER", 2)],
-            guard_t2: vec![("BLOOM_CARAPACE", 3), ("BLOOM_LANCER_BEETLE", 2)],
-            raid_t1: vec![("BLOOM_THORNBACK", 3), ("BLOOM_SPITTER", 3)],
-            assault_t2: vec![("BLOOM_CARAPACE", 3), ("BLOOM_LANCER_BEETLE", 2), ("BLOOM_STRANGLER_VINE", 1)],
-            air_t2: vec![("BLOOM_STINGER_SWARM", 3), ("BLOOM_GLIDER", 2)],
-        }),
-        "rustborn" => Some(FactionBaseTemplates {
-            faction: "rustborn",
-            t1_engineer: "RUSTBORN_PICKER",
-            t2_engineer: "RUSTBORN_TINKER",
-            guard_t1: vec![("RUSTBORN_CLANKER", 3), ("RUSTBORN_HOPPER", 2)],
-            guard_t2: vec![("RUSTBORN_BRAWLER", 3), ("RUSTBORN_JUNK_GOLEM", 2)],
-            raid_t1: vec![("RUSTBORN_CLANKER", 3), ("RUSTBORN_HOPPER", 3)],
-            assault_t2: vec![("RUSTBORN_BRAWLER", 3), ("RUSTBORN_JUNK_GOLEM", 2)],
-            air_t2: vec![("RUSTBORN_ROTOR", 3), ("RUSTBORN_JUNK_BOMBER", 2)],
-        }),
-        "lattice" => Some(FactionBaseTemplates {
-            faction: "lattice",
-            t1_engineer: "LATTICE_SEED",
-            t2_engineer: "LATTICE_ASSEMBLER",
-            guard_t1: vec![("LATTICE_PRISM_DRONE", 4), ("LATTICE_SPARK", 2)],
-            guard_t2: vec![("LATTICE_LANCET", 3), ("LATTICE_BASTION_DRONE", 2)],
-            raid_t1: vec![("LATTICE_WALKER_NODE", 1), ("LATTICE_PRISM_DRONE", 4), ("LATTICE_SPARK", 2)],
-            assault_t2: vec![("LATTICE_HUB_CRAWLER", 1), ("LATTICE_LANCET", 3), ("LATTICE_ARC_DRONE", 2)],
-            air_t2: vec![("LATTICE_SKY_NODE", 1), ("LATTICE_HALO", 3)],
-        }),
-        _ => None,
-    }
-}
-
 /// Deterministic per-base state (cloned and hashed with the mission runtime).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BaseRuntime {
@@ -1335,26 +1284,6 @@ mod tests {
         let map = test_map_context("TEST_MAP");
         let m = Mission::parse(src).expect("mission parses");
         build_world(&m, content_catalog(), &map, 17).expect("world builds")
-    }
-
-    #[test]
-    fn faction_base_templates_reference_valid_content_units() {
-        let cat = content_catalog();
-        for key in ["bloom", "rustborn", "lattice"] {
-            let tpl = faction_templates(key).unwrap_or_else(|| panic!("missing templates for {key}"));
-            assert_eq!(tpl.faction, key);
-            for id in [tpl.t1_engineer, tpl.t2_engineer] {
-                assert!(cat.get(id).is_some(), "{key}: missing engineer {id}");
-            }
-            for list in [&tpl.guard_t1, &tpl.guard_t2, &tpl.raid_t1, &tpl.assault_t2, &tpl.air_t2] {
-                assert!(!list.is_empty(), "{key}: empty template");
-                for (id, count) in list {
-                    assert!(cat.get(id).is_some(), "{key}: missing unit {id}");
-                    assert!(*count > 0);
-                }
-            }
-        }
-        assert!(faction_templates("uef").is_none());
     }
 
     #[test]
