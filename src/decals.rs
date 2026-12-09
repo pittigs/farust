@@ -19,19 +19,96 @@ pub const SCORCH: usize = 0;
 pub const CRATER: usize = 1;
 pub const TREAD: usize = 2;
 pub const FOOTPRINT: usize = 3;
-pub const KINDS: usize = 4;
+/// Phase 159 tarmacs: one decal kind per FA tarmac texture (`TARMAC_PATHS`), from `TARMAC_BASE`.
+pub const TARMAC_BASE: usize = 4;
+/// FA's base tarmac albedos (`env.scd`, one per size × faction; the terrain-variant files are
+/// not used). Which one a structure gets comes from `data/tarmacs.txt`.
+pub const TARMAC_PATHS: [&str; 12] = [
+    "env/Common/decals/Tarmacs/Tar6x_01_albedo.dds",
+    "env/Common/decals/Tarmacs/Tar6x_aeon_01_albedo.dds",
+    "env/Common/decals/Tarmacs/Tar6x_cybran_01_albedo.dds",
+    "env/Common/decals/Tarmacs/Tar6x_seraphim_01_albedo.dds",
+    "env/Common/decals/Tarmacs/Tar8x_01_albedo.dds",
+    "env/Common/decals/Tarmacs/Tar8x_aeon_01_albedo.dds",
+    "env/Common/decals/Tarmacs/Tar8x_cybran_01_albedo.dds",
+    "env/Common/decals/Tarmacs/Tar8x_seraphim_01_albedo.dds",
+    "env/Common/decals/Tarmacs/Tar12x_01_albedo.dds",
+    "env/Common/decals/Tarmacs/Tar12x_aeon_01_albedo.dds",
+    "env/Common/decals/Tarmacs/Tar12x_cybran_01_albedo.dds",
+    "env/Common/decals/Tarmacs/Tar12x_seraphim_01_albedo.dds",
+];
+pub const KINDS: usize = TARMAC_BASE + TARMAC_PATHS.len();
 
 /// Max live marks per kind.
-pub const BUDGET: [usize; KINDS] = [256, 128, 384, 512];
-/// Lifetime per kind in sim ticks (0 = while the source exists).
-pub const LIFE_TICKS: [u64; KINDS] = [1_800, 3_000, 150, 0];
+pub const BUDGET: [usize; KINDS] = {
+    let mut b = [96usize; KINDS];
+    b[SCORCH] = 256;
+    b[CRATER] = 128;
+    b[TREAD] = 384;
+    b[FOOTPRINT] = 512;
+    b
+};
+/// Lifetime per kind in sim ticks (0 = while the source exists; tarmacs stay).
+pub const LIFE_TICKS: [u64; KINDS] = {
+    let mut l = [0u64; KINDS];
+    l[SCORCH] = 1_800;
+    l[CRATER] = 3_000;
+    l[TREAD] = 150;
+    l
+};
 /// FA textures per kind (case-insensitive inside `env.scd` / `textures.scd`).
-pub const TEXTURES: [&str; KINDS] = [
-    "env/Common/decals/Scorch_001_albedo.dds",
-    "env/Common/decals/crater01_albedo.dds",
-    "textures/tilesets/_global/tank_treads.dds",
-    "textures/tilesets/_global/scorch_mark.dds",
-];
+pub const TEXTURES: [&str; KINDS] = {
+    let mut t = [""; KINDS];
+    t[SCORCH] = "env/Common/decals/Scorch_001_albedo.dds";
+    t[CRATER] = "env/Common/decals/crater01_albedo.dds";
+    t[TREAD] = "textures/tilesets/_global/tank_treads.dds";
+    t[FOOTPRINT] = "textures/tilesets/_global/scorch_mark.dds";
+    let mut i = 0;
+    while i < TARMAC_PATHS.len() {
+        t[TARMAC_BASE + i] = TARMAC_PATHS[i];
+        i += 1;
+    }
+    t
+};
+
+/// Phase 159: FA's `Display.Tarmacs` per unit, generated from the blueprints
+/// (`data/tarmacs.txt`: `UNIT TEXTURE LENGTH WIDTH ORIENTATIONS`, first entry per unit).
+const TARMAC_TABLE: &str = include_str!("../data/tarmacs.txt");
+
+/// One structure's tarmac: decal kind, half size (map units) and FA's orientations (radians).
+#[derive(Debug, Clone, PartialEq)]
+pub struct TarmacSpec {
+    pub kind: usize,
+    pub half: f32,
+    pub yaws: Vec<f32>,
+}
+
+/// The tarmac of a structure type id (case-insensitive), `None` for units without one.
+pub fn tarmac_spec(unit_type: &str) -> Option<&'static TarmacSpec> {
+    static TABLE: std::sync::OnceLock<BTreeMap<String, TarmacSpec>> = std::sync::OnceLock::new();
+    TABLE
+        .get_or_init(|| {
+            let mut m = BTreeMap::new();
+            for line in TARMAC_TABLE.lines() {
+                let f: Vec<&str> = line.split_whitespace().collect();
+                let (id, name, len, oris) = match f.as_slice() {
+                    [id, name, len, _width, oris] => (*id, *name, *len, *oris),
+                    _ => continue,
+                };
+                let path = format!("env/Common/decals/Tarmacs/{name}_albedo.dds");
+                let Some(i) = TARMAC_PATHS.iter().position(|p| *p == path) else { continue };
+                let (Ok(len), false) = (len.parse::<f32>(), m.contains_key(id)) else { continue };
+                let yaws =
+                    oris.split(',').filter_map(|d| d.parse::<f32>().ok()).map(f32::to_radians).collect::<Vec<f32>>();
+                if yaws.is_empty() {
+                    continue;
+                }
+                m.insert(id.to_ascii_uppercase(), TarmacSpec { kind: i, half: len * 0.5, yaws });
+            }
+            m
+        })
+        .get(&unit_type.to_ascii_uppercase())
+}
 /// Distance (map units) a land unit travels between two tread marks.
 const TREAD_SPACING: f32 = 2.5;
 
@@ -60,6 +137,8 @@ pub struct DecalTracker {
     /// Splash shells in flight: id → (target x, z, splash radius).
     shells: BTreeMap<u32, (f32, f32, f32)>,
     tread_last: BTreeMap<UnitId, (f32, f32)>,
+    /// Phase 159: structures that already have their tarmac mark.
+    tarmac_seen: BTreeSet<UnitId>,
     /// Bumped whenever the visible decal set changes (adds / expiry / fade step).
     pub revision: u64,
 }
@@ -110,6 +189,22 @@ impl DecalTracker {
                 }
                 changed = true;
             }
+        }
+
+        // Phase 159: FA's tarmac under every finished structure, once per structure, oriented
+        // by its id among FA's orientations. Kept after the structure dies (FA fades it).
+        for u in w.units() {
+            if !u.alive || u.build.is_some() || self.tarmac_seen.contains(&u.id) {
+                continue;
+            }
+            let Some(spec) = tarmac_spec(&u.type_id) else {
+                continue;
+            };
+            self.tarmac_seen.insert(u.id);
+            let yaw = spec.yaws[u.id as usize % spec.yaws.len()];
+            let (x, z) = (u.pos.x as f32 / s, u.pos.y as f32 / s);
+            self.push(TARMAC_BASE + spec.kind, Mark { x, z, radius: spec.half, yaw, born: tick });
+            changed = true;
         }
 
         // Phase 144: a commander leaves no wreck in the sim, so without this its death
@@ -208,6 +303,7 @@ impl DecalTracker {
         let mut idx = Vec::with_capacity(marks.len() * 24);
         for m in marks {
             let alpha = match LIFE_TICKS[kind] {
+                0 if kind >= TARMAC_BASE => 0.92,
                 0 => 0.55,
                 life => {
                     let age = self.last_tick.saturating_sub(m.born) as f32 / life as f32;
@@ -251,6 +347,27 @@ impl DecalTracker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn phase159_tarmac_table_maps_every_entry_to_a_base_texture() {
+        // Every data row resolves to one of the 12 base albedos (3 sizes × 4 faction looks),
+        // and each of the 12 is used by at least one structure.
+        let rows = TARMAC_TABLE.lines().filter(|l| !l.trim().is_empty()).count();
+        let mut kinds = BTreeSet::new();
+        for line in TARMAC_TABLE.lines() {
+            let id = line.split_whitespace().next().unwrap_or_default();
+            let spec = tarmac_spec(id).expect("every table row is a usable tarmac");
+            assert!(spec.kind < TARMAC_PATHS.len());
+            assert!(spec.half > 0.0 && !spec.yaws.is_empty());
+            kinds.insert(spec.kind);
+        }
+        assert!(rows >= 200, "tarmac table too small: {rows}");
+        assert_eq!(kinds.len(), TARMAC_PATHS.len(), "every base texture is used");
+        assert_eq!(KINDS, 16);
+        assert_eq!(TEXTURES[TARMAC_BASE], TARMAC_PATHS[0]);
+        assert!(tarmac_spec("ueb0101").is_some(), "UEF factory has a tarmac");
+        assert!(tarmac_spec("UEL0001").is_none(), "units have none");
+    }
 
     #[test]
     fn rings_respect_budgets_and_marks_expire() {

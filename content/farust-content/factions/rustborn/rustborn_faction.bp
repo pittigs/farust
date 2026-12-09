@@ -5,7 +5,15 @@
 FactionBlueprint {
     Key = 'rustborn',
     Name = 'Rustborn Salvage Fleets',
+    Tagline = 'Nomadic Scavenger Clans — Crawlers, Salvage & Hardpoints',
     Description = 'Nomadic scavenger clans: mobile crawler factories, reclaim-first hauler economy, swappable weapon hardpoints and deployable turrets.',
+    Lore = 'Clans who learned to thrive on what wars leave behind. Their bases roll across the front on multi-bogie Crawler factories, their armoured hulls are welded from salvaged bulkheads, and every clash is a harvest. Where other armies abandon wreck fields, Rustborn Pickers and Haulers strip them clean to forge the next wave.',
+    Playstyle = {
+        'Mobile Crawler factories build at full rate when anchored or 50% on the move',
+        'Salvage economy: lower extractor yield offset by fast reclaim into holds and Haulers',
+        'Modular weapon hardpoints swap at Field Depots, Crawlers or The Foreman',
+        'Deployable Tripod turrets fold to relocate; Scrap Leviathan rebuilds wrecks into units',
+    },
     Category = 'RUSTBORN',
     LobbyOrder = 20,
     Roster = {
@@ -82,8 +90,8 @@ FactionBlueprint {
             { Receivers = 'STRUCTURE', Check = 'EnergyMaintenance', Affects = { EnergyMaintenance = -0.0625 } },
         },
     },
-    Theme = { Primary = '#DE6A26', Border = '#ED8E45', Accent = '#F2B63D', PanelBg = { 0.09, 0.07, 0.06, 0.88 } },
-    Voice = 'cybran',
+    Theme = { Primary = '#DE6A26', Border = '#ED8E45', Accent = '#F2B63D', PanelBg = '#161210E0' },
+    Voice = 'rustborn',
     Effects = 'uef',
     Ai = {
         OpeningAcu = { 'LandFactory', 'Mex', 'Mex', 'Pgen', 'Pgen', 'Mex', 'Mex', 'Pgen', 'LandFactory', 'Pgen', 'Pgen' },

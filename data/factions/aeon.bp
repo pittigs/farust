@@ -4,6 +4,14 @@
 FactionBlueprint {
     Key = 'aeon',
     Name = 'Aeon',
+    Tagline = 'Aeon Illuminate — Precision, Hovercraft & High Energy',
+    Description = 'Specialized hover units, long-range plasma beams, powerful personal shields and devastating single-purpose experimentals.',
+    Lore = 'Guided by the Way, the Aeon Illuminate fields sleek, hovering machines engineered for a single tactical purpose each. Their commanders combine pinpoint long-range fire, amphibious hover manoeuvres and towering Colossus walkers to dismantle unfocused opponents.',
+    Playstyle = {
+        'Hover tanks and artillery that cross water without slowing down',
+        'High-precision direct-fire units and long-range sniper bots',
+        'Galactic Colossus assault bot and the CZAR flying fortress',
+    },
     Category = 'AEON',
     WireId = 2,
     LobbyOrder = 1,

@@ -1,0 +1,21 @@
+# Sporeling Bloomhost tutorial challenge.
+# Check:  farust --mod DIR mission-lint DIR/missions/sporeling_tutorial.farust-mission --run 9000 --human-ai hard
+# Play:   farust --mod DIR challenge run sporeling_tutorial --human-ai hard --profile NAME
+mission "Sporeling Bloomhost: The First Bloom"
+map SCMP_007
+victory sandbox
+challenge sporeling_tutorial tutorial
+briefing "Seed-mother, the soil here is rich. Root into the mass, open a Spawning Pit, and grow your first brood."
+briefing "Build 2 Root Taps and a Spawning Pit, then hatch 3 Carapace Crawlers and 2 Skitter Swarmers."
+score time
+medal bronze 10:00
+medal silver 8:00
+medal gold 6:00
+army 0 faction sporeling human at ARMY_1
+army 1 faction uef ai none at ARMY_2
+objective roots primary "Build 2 Root Taps and 1 Spawning Pit"
+objective brood primary "Hatch 3 Carapace Crawlers and 2 Skitter Swarmers"
+when count 0 SPORELING_EXTRACTOR >= 2 and count 0 SPORELING_FACTORY >= 1 do objective roots complete
+when count 0 SPORELING_EXTRACTOR >= 2 and count 0 SPORELING_FACTORY >= 1 and count 0 SPORELING_TANK >= 3 and count 0 SPORELING_SKITTER >= 2 do objective brood complete; win 0
+when dead commander 0 do objective roots fail; objective brood fail; lose 0
+when at 15:00 do objective brood fail; lose 0

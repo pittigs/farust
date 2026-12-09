@@ -28,7 +28,8 @@ use crate::sim::{SCALE, TICK_HZ};
 use crate::skirmish::{ArmyId, Catalog, Command, GameResult, MapContext, Role, Skirmish};
 
 /// Challenge categories (`challenge ID CATEGORY`).
-pub const CATEGORIES: &[&str] = &["defence", "eco", "build", "micro", "air", "reclaim", "naval", "experimental"];
+pub const CATEGORIES: &[&str] =
+    &["defence", "eco", "build", "micro", "air", "reclaim", "naval", "experimental", "tutorial"];
 
 /// Headless tick limit of a challenge run (every built-in challenge ends on its own earlier).
 pub const MAX_CHALLENGE_TICKS: u64 = 30 * 60 * TICK_HZ;
@@ -50,6 +51,9 @@ const BUILTIN: &[(&str, &str)] = &[
     ("broadside", include_str!("../missions/challenges/broadside.farust-mission")),
     ("spider_walk", include_str!("../missions/challenges/spider_walk.farust-mission")),
     ("colossus", include_str!("../missions/challenges/colossus.farust-mission")),
+    ("bloom_roots", include_str!("../missions/challenges/bloom_roots.farust-mission")),
+    ("rustborn_salvage", include_str!("../missions/challenges/rustborn_salvage.farust-mission")),
+    ("lattice_network", include_str!("../missions/challenges/lattice_network.farust-mission")),
 ];
 
 /// One challenge: its parsed mission (with a [`ChallengeDecl`]).
@@ -97,6 +101,12 @@ impl Challenge {
     /// The human army's faction key.
     pub fn faction(&self) -> &str {
         self.mission.armies.iter().find(|a| a.index == usize::from(self.human())).map_or("", |a| a.faction.as_str())
+    }
+
+    /// True when any army in this challenge uses a non-FA faction (e.g. `bloom`, `rustborn`,
+    /// `lattice`) and therefore needs the bundled original content pack loaded.
+    pub fn needs_content_pack(&self) -> bool {
+        self.mission.armies.iter().any(|a| !matches!(a.faction.as_str(), "uef" | "aeon" | "cybran" | "seraphim"))
     }
 
     /// The challenge's task (its briefing lines).
@@ -166,9 +176,50 @@ pub fn builtin() -> Vec<Challenge> {
         .collect()
 }
 
-/// A built-in challenge by id.
+/// A challenge by id: built in first, then the active mods' `missions/` folders (Phase 130).
 pub fn find(id: &str) -> Option<Challenge> {
-    BUILTIN.iter().find(|(stem, _)| *stem == id).and_then(|(_, src)| Challenge::from_source(src).ok())
+    BUILTIN
+        .iter()
+        .find(|(stem, _)| *stem == id)
+        .and_then(|(_, src)| Challenge::from_source(src).ok())
+        .or_else(|| mod_challenges().into_iter().find(|c| c.id() == id))
+}
+
+/// Phase 130: challenges shipped by `mods` — every `missions/*.farust-mission` of a mod folder
+/// that parses as a challenge (`challenge ID CATEGORY` line), in mod order, then file name order.
+/// Ids that clash with a built-in challenge are skipped.
+pub fn mod_challenges_in(mods: &[crate::mods::Mod]) -> Vec<Challenge> {
+    let mut out: Vec<Challenge> = Vec::new();
+    for m in mods {
+        let Some(dir) = &m.dir else { continue };
+        let Ok(rd) = std::fs::read_dir(dir.join("missions")) else { continue };
+        let mut files: Vec<PathBuf> = rd
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("farust-mission")))
+            .collect();
+        files.sort();
+        for f in files {
+            let Ok(src) = std::fs::read_to_string(&f) else { continue };
+            let Ok(c) = Challenge::from_source(&src) else { continue };
+            if BUILTIN.iter().any(|(stem, _)| *stem == c.id()) || out.iter().any(|o| o.id() == c.id()) {
+                continue;
+            }
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// [`mod_challenges_in`] of the active mods.
+pub fn mod_challenges() -> Vec<Challenge> {
+    mod_challenges_in(&crate::mods::active().unwrap_or_default())
+}
+
+/// Phase 130: the tutorial challenge of a mod faction in `mods` (category `tutorial`, human
+/// army of faction `key`).
+pub fn mod_tutorial_for(key: &str, mods: &[crate::mods::Mod]) -> Option<Challenge> {
+    mod_challenges_in(mods).into_iter().find(|c| c.category() == "tutorial" && c.faction().eq_ignore_ascii_case(key))
 }
 
 /// Whether `world`'s result is a win for `human` (or an ally).
@@ -240,9 +291,15 @@ pub struct Run {
     pub medal: Option<MedalTier>,
 }
 
-/// Loads the FA catalog (plus the mission's extra blueprints) and the challenge's map.
+/// Loads the FA catalog (plus the bundled original content pack when a challenge uses a
+/// non-FA faction, and the mission's extra blueprints) and the challenge's map.
 pub fn load_data(ch: &Challenge, game_dir: &Path) -> Result<(Catalog, MapContext), String> {
-    let mut catalog = Catalog::load(game_dir)?;
+    let mut catalog = if ch.needs_content_pack() {
+        let mods = crate::faction::mods_with_content(None);
+        Catalog::load_with_mods(game_dir, &mods)?
+    } else {
+        Catalog::load(game_dir)?
+    };
     ch.mission.ensure_catalog_types(&mut catalog, game_dir)?;
     let map = MapContext::load(game_dir, &ch.mission.map)?;
     Ok((catalog, map))
@@ -631,8 +688,9 @@ pub fn cmd_challenge(args: &[String]) -> Result<(), String> {
     match sub {
         "list" => {
             let prog = Progress::load(&progress_path(&profile));
-            println!("challenges ({} built in; profile '{profile}'):", BUILTIN.len());
-            for ch in builtin() {
+            let mods = mod_challenges();
+            println!("challenges ({} built in, {} from mods; profile '{profile}'):", BUILTIN.len(), mods.len());
+            for ch in builtin().into_iter().chain(mods) {
                 let best = prog.best(ch.id()).cloned().unwrap_or_default();
                 println!(
                     "  {:<18} {:<12} {:<9} {:<6} bronze {:<12} silver {:<12} gold {:<12} best {:<6} {}",

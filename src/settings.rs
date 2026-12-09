@@ -649,6 +649,9 @@ pub fn validate_language(v: &str) -> Result<String, String> {
         return Err(format!("'{t}' is not a valid language code (e.g. us, de, fr)"));
     }
     let norm = crate::loc::normalize_lang(t);
+    if norm == "pseudo" || norm == "rtl" {
+        return Ok(norm);
+    }
     if !(2..=4).contains(&norm.len()) || !norm.bytes().all(|b| b.is_ascii_alphabetic()) {
         return Err(format!("'{t}' is not a valid language code"));
     }

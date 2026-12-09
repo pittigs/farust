@@ -4,6 +4,14 @@
 FactionBlueprint {
     Key = 'seraphim',
     Name = 'Seraphim',
+    Tagline = 'The Seraphim — High-Impact Assault & Regenerative Tech',
+    Description = 'Extradimensional invaders fielding high-alpha weapons, amphibious assault bots, heavy shields and devastating experimentals.',
+    Lore = 'Emerging through quantum rifts to avenge the slaughter of their homeworld, the Seraphim wield weapons of unmatched burst power. Every tier pairs rugged amphibious hulls with high-damage ordnance, culminating in the Ythotha assault bot and the Ahwassa strategic bomber.',
+    Playstyle = {
+        'High-alpha burst damage on tanks, bombers and tactical missiles',
+        'Durable hover and amphibious frontline units with strong regen upgrades',
+        'Devastating Ythotha walker, Ahwassa stealth bomber and Yolona Oss',
+    },
     Category = 'SERAPHIM',
     WireId = 3,
     LobbyOrder = 3,

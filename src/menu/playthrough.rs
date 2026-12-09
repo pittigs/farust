@@ -745,6 +745,10 @@ fn campaign_op(ctx: &Ctx, st: &mut MenuState, idx: usize, d: MissionDifficulty, 
         row.problem(Verdict::Blocked, "locked: the previous operation was not completed");
         return Ok(());
     }
+    let track = st.campaign.ops[idx].track;
+    if st.campaign.ops[idx].custom.is_none() && track != st.campaign_track {
+        click_where(st, SIZE, "campaign track tab", |a| *a == Action::CampaignTrack(track))?;
+    }
     click_where(st, SIZE, "operation row", |a| *a == Action::CampaignSelect(idx))?;
     if st.campaign.selected != idx {
         return Err(format!("selecting the operation failed: {}", st.status));

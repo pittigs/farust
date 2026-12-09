@@ -83,11 +83,12 @@ pub use broadcast::{BroadcastFeed, BroadcastUplink, FeedItem};
 #[path = "rendezvous_match.rs"]
 mod matchmaking;
 #[cfg(test)]
-pub(crate) use matchmaking::{FactionStat, MatchResolution, test_server};
+pub(crate) use matchmaking::{FactionStat, test_server};
 pub use matchmaking::{
-    GameResult, HistoryEntry, MatchAssignment, MatchOutcome, MatchReport, MatchmakingConfig, NO_PUBLIC_PROFILE,
-    Profile, ProfileChoice, ProfileState, QueueMode, QueueSession, RatingEntry, export_profile, profile_from_bytes,
-    profile_to_bytes, query_profile, query_ratings, report_result_with_factions, set_profile, valid_name,
+    GameResult, HistoryEntry, MatchAssignment, MatchOutcome, MatchReport, MatchResolution, MatchmakingConfig,
+    NO_PUBLIC_PROFILE, Profile, ProfileChoice, ProfileState, QueueMode, QueueSession, RatingEntry, export_profile,
+    profile_from_bytes, profile_to_bytes, query_profile, query_ratings, report_result_with_factions, set_profile,
+    valid_name,
 };
 
 /// Phase 85 public lobby browser (child module: same framing, listings live in the rooms).
@@ -99,6 +100,24 @@ pub use lobby_list::{ListingHandle, query_lobbies};
 #[path = "rendezvous_mods.rs"]
 mod mods_index;
 pub use mods_index::{ModStoreConfig, download_mod_bundle, mod_versions, publish_mod, search_mods};
+
+/// Phase 106 friends, parties and presence (child module: same framing, store next to the
+/// ratings).
+#[path = "rendezvous_social.rs"]
+mod social;
+#[cfg(test)]
+pub(crate) use social::{Friend, GameInvite, PartyInfo};
+pub use social::{MAX_PARTY, NOT_OPTED_IN, Presence, SocialClient, SocialReq, SocialState};
+
+/// Phase 108 tournaments (child module: same framing, store next to the ratings).
+#[path = "rendezvous_tournament.rs"]
+mod tournament_srv;
+#[allow(unused_imports)]
+pub use tournament_srv::TOURNAMENT_VERSION;
+pub use tournament_srv::{
+    TourneyReq, tournament_create, tournament_list, tournament_list_as, tournament_report, tournament_status,
+    tourney_call, view_from_bytes,
+};
 
 const CTRL_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
 const RELAY_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -311,6 +330,10 @@ enum RvMsg {
     Lobby(lobby_list::LbMsg),
     /// Phase 87: mod index publish / search / versions / download (ids `53..=59`).
     Mods(mods_index::MdMsg),
+    /// Phase 106: friends / party / presence session and party queue joins (ids `60..=66`).
+    Social(social::SoMsg),
+    /// Phase 108: tournaments (ids `80..=89`).
+    Tourney(tournament_srv::ToMsg),
 }
 
 fn write_u16(out: &mut Vec<u8>, v: u16) {
@@ -525,6 +548,8 @@ fn encode_msg(m: &RvMsg) -> Vec<u8> {
         RvMsg::Mm(m) => matchmaking::encode(&mut out, m),
         RvMsg::Lobby(m) => lobby_list::encode(&mut out, m),
         RvMsg::Mods(m) => mods_index::encode(&mut out, m),
+        RvMsg::Social(m) => social::encode(&mut out, m),
+        RvMsg::Tourney(m) => tournament_srv::encode(&mut out, m),
     }
     out
 }
@@ -654,6 +679,10 @@ fn decode_msg(data: &[u8]) -> Result<RvMsg, String> {
         id @ mods_index::MSG_MOD_PUBLISH..=mods_index::MSG_MOD_DATA => {
             RvMsg::Mods(mods_index::decode(id, data, &mut pos)?)
         }
+        id @ social::MSG_SOCIAL_HELLO..=social::MSG_PARTY_QUEUE_JOIN => {
+            RvMsg::Social(social::decode(id, data, &mut pos)?)
+        }
+        id @ tournament_srv::MSG_TOURN_HELLO..=86 => RvMsg::Tourney(tournament_srv::decode(id, data, &mut pos)?),
         other => return Err(format!("unknown rendezvous message {other}")),
     };
     if pos != data.len() {
@@ -977,11 +1006,19 @@ struct ServerState {
     matchmaker: matchmaking::Matchmaker,
     /// Phase 87: the mod index (hash-addressed bundles).
     mods: Mutex<mods_index::ModStore>,
+    /// Phase 106: friends, parties and presence (store next to the ratings).
+    social: social::Social,
+    /// Phase 108: tournaments (store next to the ratings).
+    tournaments: tournament_srv::Tournaments,
 }
 
 impl ServerState {
     fn new(replay_cfg: ReplayStoreConfig, mm_cfg: MatchmakingConfig, mod_cfg: ModStoreConfig) -> Self {
+        let social = social::Social::new(mm_cfg.ratings_dir.clone());
+        let tournaments = tournament_srv::Tournaments::new(mm_cfg.ratings_dir.clone());
         Self {
+            social,
+            tournaments,
             rooms: Mutex::new(HashMap::new()),
             tunnels: Mutex::new(HashMap::new()),
             client_udp: Mutex::new(HashMap::new()),
@@ -1487,7 +1524,7 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
         }
         RvMsg::BcastWatch { code } => broadcast::serve_watch(stream, &state.broadcasts, &code),
         RvMsg::Mm(matchmaking::MmMsg::QueueJoin { mode, name, key, faction, profile }) => {
-            matchmaking::serve_queue(stream, &state.matchmaker, mode, name, key, faction, profile);
+            matchmaking::serve_queue(stream, &state.matchmaker, mode, name, key, faction, profile, None);
         }
         RvMsg::Mm(matchmaking::MmMsg::Report { match_id, ticket, report, factions }) => {
             matchmaking::serve_report(stream, &state.matchmaker, match_id, ticket, report, factions);
@@ -1502,6 +1539,8 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
         }
         RvMsg::Lobby(m) => lobby_list::serve(stream, &state, m),
         RvMsg::Mods(m) => mods_index::serve(stream, &state, m),
+        RvMsg::Social(m) => social::serve(stream, &state, m),
+        RvMsg::Tourney(m) => tournament_srv::serve(stream, &state, m),
         _ => {
             let _ = send_msg(&mut stream, &RvMsg::Error("unexpected initial rendezvous message".into()));
         }
@@ -2038,7 +2077,7 @@ pub fn download_replay_into_vault(
 // Phase 95: fuzz targets (`farust fuzz-net`)
 // ---------------------------------------------------------------------------
 
-/// One valid message for every rendezvous id (1–59).
+/// One valid message for every rendezvous id (1–66).
 fn fuzz_samples() -> Vec<RvMsg> {
     let a4: SocketAddr = "10.0.0.2:15000".parse().expect("addr");
     let a6: SocketAddr = "[2001:db8::7]:4000".parse().expect("addr");
@@ -2089,6 +2128,8 @@ fn fuzz_samples() -> Vec<RvMsg> {
     v.extend(matchmaking::fuzz_samples().into_iter().map(RvMsg::Mm));
     v.extend(lobby_list::fuzz_samples().into_iter().map(RvMsg::Lobby));
     v.extend(mods_index::fuzz_samples().into_iter().map(RvMsg::Mods));
+    v.extend(social::fuzz_samples().into_iter().map(RvMsg::Social));
+    v.extend(tournament_srv::fuzz_samples().into_iter().map(RvMsg::Tourney));
     v
 }
 
@@ -2227,12 +2268,14 @@ pub(crate) fn fuzz_targets() -> Vec<crate::fuzz_net::Target> {
 mod tests {
     use super::*;
 
-    /// Phase 95: the fuzz corpus holds every message id the protocol defines (1–59), so
+    /// Phase 95: the fuzz corpus holds every message id the protocol defines (1–66 and
+    /// Phase 108's 80–86; 67–79 and 87–99 are reserved), so
     /// `farust fuzz-net --decoder rv.msg` mutates real encodings of all of them.
     #[test]
     fn fuzz_corpus_covers_every_message_id() {
         let ids: std::collections::BTreeSet<u8> = fuzz_samples().iter().map(|m| encode_msg(m)[2]).collect();
-        let want: std::collections::BTreeSet<u8> = (1..=mods_index::MSG_MOD_DATA).collect();
+        let mut want: std::collections::BTreeSet<u8> = (1..=social::MSG_PARTY_QUEUE_JOIN).collect();
+        want.extend(80..=86);
         assert_eq!(ids, want);
         for m in fuzz_samples() {
             assert_eq!(decode_msg(&encode_msg(&m)).unwrap(), m);

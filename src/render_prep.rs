@@ -1,4 +1,14 @@
 //! Phase 5 parallel render-frame preparation from a read-only simulation snapshot.
+//!
+//! The bridge from the simulation to the GPU. Each frame, [`prepare_render_frame_pool`]
+//! takes a snapshot of the world (units, wrecks, projectiles; never a mutable borrow) and
+//! builds a [`PreparedFrame`]: one [`RenderInstance`] per visible mesh with its LOD, team
+//! colour, animation phase and interpolated transform, plus overlays (selection, range rings,
+//! fog-of-war mask, vision circles, effects, strategic icons). Work is split across the job
+//! pool and must give the same result on 1 and N threads (the frame carries an FNV-1a
+//! digest that `bench-multicore` compares). Small pure helpers for unit motion
+//! presentation (banking, air pitch, take-off / landing curves, ballistic arcs) live here
+//! too. Nothing in this module can change the sim hash.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{BuildHasherDefault, Hasher};
@@ -1365,6 +1375,9 @@ struct LivingFrame {
     beams: Vec<BeamDraw>,
     /// Immediate FA `TrailEmitterBlueprint` projectile ribbons `(tail, head, trail, width_scale)`.
     trails: Vec<TrailDraw>,
+    /// Phase 162: this frame's adjacency cable glow (`adjacency_view::LinkDraw`), built with the
+    /// overlays and drawn additive after the other VFX.
+    link_fx: (Vec<crate::vfx::VfxVertex>, Vec<u32>),
 }
 
 /// An FA `TrailEmitterBlueprint` ribbon `(tail, head, trail, width_scale)` (trail shared).
@@ -2773,6 +2786,94 @@ fn collect_display_anim_paths(info: &crate::scene::UnitDisplayInfo, out: &mut BT
     }
 }
 
+/// Phase 161: what kind of unit a work / door / upgrade clip is chosen for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct WorkClipHost {
+    /// FA `FactoryUnit` subclass (land, air and naval factories, structure roles).
+    structure_factory: bool,
+    /// Mobile factory (`TMobileFactoryUnit`, the Fatboy).
+    mobile_factory: bool,
+    /// Engineer, commander or engineering station.
+    builder: bool,
+    /// Air transport (opens its bay once).
+    transport: bool,
+    /// Any structure.
+    structure: bool,
+}
+
+/// Phase 161: the work, door and upgrade clips (normalised `.sca` paths, best first) a unit
+/// plays, read from its blueprint as FA's Lua unit classes play them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct WorkClipChoice {
+    /// Clips for building / working, with `true` = loop while building, `false` = play once and
+    /// reverse when done.
+    work: Vec<(String, bool)>,
+    /// Clips played after each produced unit (factory doors / launch platform).
+    door: Vec<String>,
+    /// Clips scrubbed by upgrade progress.
+    upgrade: Vec<String>,
+}
+
+/// Phase 161: chooses the work / door / upgrade clips the way FA's Lua plays them.
+///
+/// - Structure factories (`FactoryUnit`) loop `Display.AnimationBuild` while building: only the
+///   Cybran land and air factory classes (`CLandFactoryUnit` / `CAirFactoryUnit.StartBuildFx`)
+///   do that, and only Cybran land and air factory blueprints have the key. UEF, Aeon and
+///   Seraphim factories play no skeletal clip while building: FA shows the build only through
+///   effects (UEF beams, Aeon pool, Seraphim spinner); UEF air and naval arms are script sliders
+///   with no `.sca`. Apart from death clips, their folders hold only the upgrade clip (`ueb0101_aupgrade.sca`,
+///   `uab0101_aopen.sca`, `xsb0101_aupgrade.sca`), so they get no work clip on purpose: any of
+///   those would show the next tier while the factory builds a tank.
+/// - Stand-in: Cybran naval factories (`CSeaFactoryUnit`) slide `Right_Arm*` in their unit
+///   scripts (`MovingArmsThread`) and do not name a clip, but their folders ship an unreferenced
+///   `*_abuild.sca` that moves the same arm bones. It is the nearest FA clip to the scripted
+///   motion, so a factory without `AnimationBuild` loops its folder `*_abuild*.sca`.
+/// - Megalith eggs (`CConstructionEggUnit`, run here as structure factories) play
+///   `AnimationOpen` once to release their unit; a structure factory with no build clip plays
+///   `AnimationOpen` once. No stock `FactoryUnit` blueprint has that key, so only eggs use it.
+/// - Mobile factories (`TMobileFactoryUnit`, the Fatboy) play `AnimationBuild` once forward
+///   when they start building and back when they stop, as do engineers and commanders
+///   (`ConstructionUnit.BuildingOpenAnim`). Builders without the key fall back to a folder
+///   `*_aconstruct*.sca`, then `AnimationOpen` (Cybran engineering stations).
+/// - Doors: `FactoryUnit.FinishBuildThread` plays only `Display.AnimationFinishBuildLand`. No
+///   folder fallback: the `*_aopen.sca` in factory folders is the upgrade clip (Aeon and Cybran
+///   `AnimationUpgrade`) or unused (`urb0301_aopen.sca`), and FA never plays it per unit.
+/// - Upgrade: `StructureUnit.UpgradingState` scrubs only `Display.AnimationUpgrade`.
+fn choose_work_clips(
+    info: &crate::scene::UnitDisplayInfo,
+    folder_scas: &[String],
+    host: WorkClipHost,
+) -> WorkClipChoice {
+    let bp = |p: &Option<String>| p.as_deref().map(lc_norm);
+    let folder = |needle: &str| {
+        folder_scas.iter().find(|p| p.rsplit('/').next().unwrap_or(p).contains(needle)).map(|p| lc_norm(p))
+    };
+    let build = bp(&info.build_anim);
+    let open = bp(&info.open_anim);
+
+    let work: Vec<(String, bool)> = if host.transport {
+        build.into_iter().map(|c| (c, false)).collect()
+    } else if host.structure_factory {
+        match build.or_else(|| folder("_abuild")) {
+            Some(c) => vec![(c, true)],
+            None => open.into_iter().map(|c| (c, false)).collect(),
+        }
+    } else if host.mobile_factory || host.builder {
+        [build, folder("_aconstruct"), open].into_iter().flatten().map(|c| (c, false)).collect()
+    } else if host.structure {
+        open.into_iter().map(|c| (c, false)).collect()
+    } else {
+        Vec::new()
+    };
+    let door = if host.structure_factory || host.mobile_factory {
+        bp(&info.finish_build_anim).into_iter().collect()
+    } else {
+        Vec::new()
+    };
+    let upgrade = bp(&info.upgrade_anim).into_iter().collect();
+    WorkClipChoice { work, door, upgrade }
+}
+
 /// Shared Phase 61 rig + FX builder used by both [`LivingBattlefield::load`] and `farust anim --coverage`.
 #[allow(clippy::too_many_arguments)]
 fn build_unit_rig_and_fx(
@@ -2833,36 +2934,22 @@ fn build_unit_rig_and_fx(
                 .filter_map(|d| Some(crate::sca::OneShotClip { clip: clip_path(&d.path)?, rate: d.rate }))
                 .collect();
 
-            // Work clip: factories loop `AnimationBuild` (or folder `*_abuild*.sca`); engineers open/close.
-            let build_clip = clip_opt(&inf.build_anim).or_else(|| {
-                is_factory
-                    .then(|| folder_clip(&["_abuild"]))
-                    .flatten()
-                    .or_else(|| is_builder.then(|| folder_clip(&["_aconstruct"])).flatten())
-            });
-            let open_clip = clip_opt(&inf.open_anim);
-            rig.work = if is_transport {
-                build_clip.map(|c| (c, false))
-            } else if let Some(bc) = build_clip {
-                // Factories loop build arms; engineers open once and reverse when done.
-                Some((bc, is_factory))
-            } else if is_factory || is_builder || utype.role.is_structure() {
-                open_clip.clone().map(|c| (c, false))
-            } else {
-                None
+            // Work, door & upgrade clips, chosen from the blueprint as FA plays them (Phase 161,
+            // see `choose_work_clips`); the first candidate whose bones resolve wins.
+            let host = WorkClipHost {
+                structure_factory: utype.role.is_factory() && !utype.ext.mobile_factory,
+                mobile_factory: utype.ext.mobile_factory,
+                builder: is_builder,
+                transport: is_transport,
+                structure: utype.role.is_structure(),
             };
-
-            // Per-produced-unit factory doors / launch platform clip.
+            let choice = choose_work_clips(inf, folder_scas, host);
+            rig.work = choice.work.iter().find_map(|(p, looping)| Some((clip_path(p)?, *looping)));
             if is_factory {
-                rig.door = clip_opt(&inf.finish_build_anim)
-                    .or_else(|| folder_clip(&["_aplatform"]))
-                    .or_else(|| open_clip.clone())
-                    .or_else(|| folder_clip(&["_aopen"]));
+                rig.door = choice.door.iter().find_map(|p| clip_path(p));
             }
-
-            // Structure upgrade & continuous active loop (extractors, radars, power).
-            rig.upgrade = clip_opt(&inf.upgrade_anim)
-                .or_else(|| utype.role.is_structure().then(|| folder_clip(&["_aupgrade"])).flatten());
+            rig.upgrade = choice.upgrade.iter().find_map(|p| clip_path(p));
+            let open_clip = clip_opt(&inf.open_anim);
             rig.activate = clip_opt(&inf.activate_anim).or_else(|| {
                 (utype.role.is_structure() && !is_factory)
                     .then(|| folder_clip(&["_apump", "_aactivate", "_aloop"]))
@@ -3778,6 +3865,12 @@ impl LivingBattlefield {
     /// turns read-only sim state changes (shots, deaths, impacts, shield hits, construction,
     /// motion) into particles and per-unit render history.
     /// `alive` = `world.units()` collected once for the frame (ascending id).
+    /// Phase 162: hands this frame's adjacency cable glow to the VFX pass (call after
+    /// [`Self::begin_frame`], which clears it).
+    pub(crate) fn set_link_fx(&self, verts: Vec<crate::vfx::VfxVertex>, indices: Vec<u32>) {
+        self.frame.borrow_mut().link_fx = (verts, indices);
+    }
+
     pub fn begin_frame(
         &self,
         world: &crate::skirmish::Skirmish,
@@ -3826,6 +3919,8 @@ impl LivingBattlefield {
         f.streaks.clear();
         f.beams.clear();
         f.trails.clear();
+        f.link_fx.0.clear();
+        f.link_fx.1.clear();
         // Phase 94: the low-end budget governor thins requests and shrinks the class budgets.
         let fx_scale = crate::low_end::fx_scale();
         f.vfx.set_density(crate::vfx::effect_density() * fx_scale);
@@ -4772,6 +4867,14 @@ impl LivingBattlefield {
                 let rgb = crate::play::army_rgb(world, u.army);
                 let height = self.asset(&job.unit_type).map(|a| a.height).unwrap_or(2.0);
                 let tex = if has_texture(&job.unit_type) { 1.0 } else { 0.0 };
+                // Faction of the build-up look (viewer.rs): encoded as `-1 - family` in `extra.z`,
+                // which the vet-glow rim (`extra.z > 0`) ignores; 0 UEF, 1 Cybran, 2 Aeon, 3 Seraphim.
+                let fam_code = match crate::scene::shader_family(&job.unit_type) {
+                    crate::scene::ShaderFamily::Unit => 0.0,
+                    crate::scene::ShaderFamily::Insect => 1.0,
+                    crate::scene::ShaderFamily::Aeon => 2.0,
+                    crate::scene::ShaderFamily::Seraphim => 3.0,
+                };
                 batches.push_always(
                     &job.unit_type,
                     GpuUnitInstance::from_pos_yaw_scale(
@@ -4787,7 +4890,7 @@ impl LivingBattlefield {
                             crate::play::TEAM_MASK_STRENGTH,
                         ],
                     )
-                    .with_extra([0.0, height, 0.0, prog])
+                    .with_extra([0.0, height, -1.0 - fam_code, prog])
                     .icon_faded(),
                 );
             }
@@ -4949,8 +5052,11 @@ impl LivingBattlefield {
         }
         let outs: Vec<(Vec<crate::vfx::VfxVertex>, Vec<u32>)> =
             outs.into_iter().map(|m| m.into_inner().unwrap_or_else(|e| e.into_inner())).collect();
-        let segs: Vec<(&[crate::vfx::VfxVertex], &[u32])> =
-            outs.iter().map(|(v, i)| (v.as_slice(), i.as_slice())).collect();
+        let segs: Vec<(&[crate::vfx::VfxVertex], &[u32])> = outs
+            .iter()
+            .chain((!f.link_fx.0.is_empty()).then_some(&f.link_fx))
+            .map(|(v, i)| (v.as_slice(), i.as_slice()))
+            .collect();
         resources.set_vfx_segments(device, &segs, Some(self.render_pool()));
         resources.set_shield_instances(device, &f.shields);
 
@@ -6251,5 +6357,126 @@ mod tests {
         );
         let w = transform_inst_point(&inst, [0.0, 1.0, 2.0]);
         assert!((w[0] - 12.0).abs() < 1e-4 && (w[1] - 6.0).abs() < 1e-4 && (w[2] - 20.0).abs() < 1e-4);
+    }
+
+    /// Phase 161: the work / door / upgrade clip a factory gets, as `(work, door, upgrade)`.
+    fn factory_clips(display: &str, folder: &[&str]) -> (Option<(String, bool)>, Option<String>, Option<String>) {
+        let bp = crate::blueprint::parse_blueprint(&format!("UnitBlueprint {{ Display = {{ {display} }}, }}")).unwrap();
+        let info = crate::scene::parse_unit_display_info(&bp);
+        let folder: Vec<String> = folder.iter().map(|s| s.to_string()).collect();
+        let host = WorkClipHost { structure_factory: true, structure: true, ..WorkClipHost::default() };
+        let c = choose_work_clips(&info, &folder, host);
+        (c.work.into_iter().next(), c.door.into_iter().next(), c.upgrade.into_iter().next())
+    }
+
+    /// The T1 land factory of each faction, with its stock FA `Display` keys and `.sca` folder.
+    const T1_LAND_FACTORIES: [(&str, &str, &[&str]); 4] = [
+        (
+            "ueb0101",
+            "AnimationUpgrade = '/units/ueb0101/ueb0101_aupgrade.sca',",
+            &["units/ueb0101/ueb0101_aupgrade.sca"],
+        ),
+        ("uab0101", "AnimationUpgrade = '/units/uab0101/uab0101_aopen.sca',", &["units/uab0101/uab0101_aopen.sca"]),
+        (
+            "urb0101",
+            "AnimationBuild = '/units/urb0101/urb0101_abuild.sca', AnimationUpgrade = '/units/urb0101/urb0101_aopen.sca',",
+            &["units/urb0101/urb0101_abuild.sca", "units/urb0101/urb0101_aopen.sca"],
+        ),
+        (
+            "xsb0101",
+            "AnimationUpgrade = '/units/xsb0101/xsb0101_aupgrade.sca',",
+            &["units/xsb0101/xsb0101_adeath.sca", "units/xsb0101/xsb0101_aupgrade.sca"],
+        ),
+    ];
+
+    /// The pinned `(work, door, upgrade)` clip of each T1 land factory.
+    fn t1_expected(id: &str) -> (Option<(String, bool)>, Option<String>, Option<String>) {
+        let s = |p: &str| p.to_string();
+        match id {
+            // UEF: beams only while building; the upgrade riser plays only during the upgrade.
+            "ueb0101" => (None, None, Some(s("units/ueb0101/ueb0101_aupgrade.sca"))),
+            // Aeon: build pool effects only; `uab0101_aopen.sca` is the upgrade clip, never a door.
+            "uab0101" => (None, None, Some(s("units/uab0101/uab0101_aopen.sca"))),
+            // Cybran: loops its build arms; `urb0101_aopen.sca` is the upgrade clip, never a door.
+            "urb0101" => {
+                (Some((s("units/urb0101/urb0101_abuild.sca"), true)), None, Some(s("units/urb0101/urb0101_aopen.sca")))
+            }
+            // Seraphim: build effects only (the pod spinner is script-driven).
+            "xsb0101" => (None, None, Some(s("units/xsb0101/xsb0101_aupgrade.sca"))),
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn phase161_t1_land_factory_clips_follow_fa_blueprints() {
+        for (id, display, folder) in T1_LAND_FACTORIES {
+            assert_eq!(factory_clips(display, folder), t1_expected(id), "{id}");
+        }
+
+        // Cybran naval: no `AnimationBuild` (FA slides the arms in script); the folder
+        // `*_abuild.sca` moving the same arm bones is the deliberate stand-in.
+        let urb0103 = factory_clips(
+            "AnimationUpgrade = '/units/urb0103/urb0103_aupgrade.sca',",
+            &["units/urb0103/urb0103_abuild.sca", "units/urb0103/urb0103_aupgrade.sca"],
+        );
+        assert_eq!(urb0103.0, Some(("units/urb0103/urb0103_abuild.sca".to_string(), true)));
+        // UEF air: the launch platform plays per produced unit; no folder `_aopen` fallback.
+        let ueb0102 = factory_clips(
+            "AnimationUpgrade = '/units/ueb0102/ueb0102_aupgrade.sca', \
+             AnimationFinishBuildLand = '/units/ueb0102/ueb0102_aplatform.sca',",
+            &["units/ueb0102/ueb0102_aplatform.sca", "units/ueb0102/ueb0102_aupgrade.sca"],
+        );
+        assert_eq!(
+            ueb0102,
+            (
+                None,
+                Some("units/ueb0102/ueb0102_aplatform.sca".to_string()),
+                Some("units/ueb0102/ueb0102_aupgrade.sca".to_string())
+            )
+        );
+        // Cybran T3 land: the unused `urb0301_aopen.sca` is not played as a door.
+        let urb0301 = factory_clips(
+            "AnimationBuild = '/units/urb0301/urb0301_abuild.sca',",
+            &["units/urb0301/urb0301_abuild.sca", "units/urb0301/urb0301_aopen.sca"],
+        );
+        assert_eq!(urb0301.1, None);
+        // Megalith egg: opens once (FA `CConstructionEggUnit` plays `AnimationOpen`).
+        let xrl0002 =
+            factory_clips("AnimationOpen = '/units/xrl0002/xrl0002_aopen.sca',", &["units/xrl0002/xrl0002_aopen.sca"]);
+        assert_eq!(xrl0002, (Some(("units/xrl0002/xrl0002_aopen.sca".to_string(), false)), None, None));
+
+        // Fatboy (`TMobileFactoryUnit`) opens its `AnimationBuild` once instead of looping it.
+        let bp = crate::blueprint::parse_blueprint(
+            "UnitBlueprint { Display = { AnimationBuild = '/units/uel0401/uel0401_aactivate.sca', }, }",
+        )
+        .unwrap();
+        let info = crate::scene::parse_unit_display_info(&bp);
+        let fatboy = choose_work_clips(&info, &[], WorkClipHost { mobile_factory: true, ..WorkClipHost::default() });
+        assert_eq!(fatboy.work, vec![("units/uel0401/uel0401_aactivate.sca".to_string(), false)]);
+    }
+
+    /// Phase 161: the same pins against the installed FA data (skipped without a game install).
+    #[test]
+    fn phase161_t1_land_factory_clips_from_installed_fa_data() {
+        let units_scd = crate::scd::gamedata_dir(&crate::scd::default_game_dir()).join("units.scd");
+        if !units_scd.is_file() {
+            eprintln!("skipping: no FA units.scd at {}", units_scd.display());
+            return;
+        }
+        for (id, _, _) in T1_LAND_FACTORIES {
+            let dir = format!("units/{id}/");
+            let files = crate::scd::read_scd_matching(&units_scd, |n| lc_norm(n).starts_with(&dir)).unwrap();
+            let bp_text = files
+                .iter()
+                .find(|(n, _)| lc_norm(n) == format!("{dir}{id}_unit.bp"))
+                .map(|(_, b)| String::from_utf8_lossy(b).into_owned())
+                .unwrap_or_else(|| panic!("{id}: no blueprint"));
+            let info = crate::scene::parse_unit_display_info(&crate::blueprint::parse_blueprint(&bp_text).unwrap());
+            let folder: Vec<String> = files.iter().map(|(n, _)| lc_norm(n)).filter(|n| n.ends_with(".sca")).collect();
+            let host = WorkClipHost { structure_factory: true, structure: true, ..WorkClipHost::default() };
+            let c = choose_work_clips(&info, &folder, host);
+            let got = (c.work.into_iter().next(), c.door.into_iter().next(), c.upgrade.into_iter().next());
+            assert_eq!(got, t1_expected(id), "{id}");
+        }
     }
 }
