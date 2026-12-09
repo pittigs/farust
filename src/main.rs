@@ -80,6 +80,7 @@ mod mission;
 mod mod_index;
 mod mods;
 mod motion_audit;
+mod nemesis;
 mod net;
 mod net_lobby;
 mod pack_lint;
@@ -171,6 +172,9 @@ fn print_usage() {
         "  farust coach <REPLAY> [GAME_DIR] [--player N] [--threads N] [--no-reference] [--thresholds FILE] [--json]"
     );
     eprintln!("  farust coach suite [GAME_DIR] [--threads N] [--synthetic] [--json]");
+    eprintln!(
+        "  farust nemesis rebuild|show|forget [PROFILE] [--opt-in] [--replays DIR] [--game-dir DIR] [--army N] [REPLAY...]  (Phase 132: local opt-in player model from replays)"
+    );
     eprintln!("  farust mission --suite campaign [GAME_DIR] [--seeds S,S,...] [--human-ai DIFF] [--difficulty D]");
     eprintln!("  farust inventory [GAME_DIR]");
     eprintln!("  farust list <FILE.scd> [--limit N]");
@@ -597,6 +601,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "challenge" | "challenges" => challenge::cmd_challenge(args),
         "achievements" | "achievement" => achievements::cmd_achievements(args),
         "coach" => coach::cmd_coach(args),
+        "nemesis" => nemesis::cmd_nemesis(args),
         "campaign" => menu::cmd_campaign(args),
         "install-check" => install_check::cmd_install_check(args),
         "data-fingerprint" => sim_data::cmd_data_fingerprint(args),
