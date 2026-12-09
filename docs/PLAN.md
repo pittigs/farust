@@ -5958,7 +5958,7 @@ model only changes between matches and its snapshot is part of the match setup.
   other-players model (not a league-wide average); predicted threat uses the model's median
   first-attack size, and counter-planning from predictions is Phase 134.
 
-### Phase 134 — Counter planning (planned)
+### Phase 134 — Counter planning (in progress 2026-12-09)
 - Contextual bandit (Thompson sampling) picks the strategy template vs this human before the
   match; the AI pre-positions counters to predictions and probes recorded weak spots;
   re-plans when scouting contradicts the prediction. Model snapshot + plan + seed go into the
