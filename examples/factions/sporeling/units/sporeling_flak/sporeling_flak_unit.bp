@@ -1,0 +1,37 @@
+-- Flak Walker gameplay blueprint (scaffolded by `farust faction new`, Phase 130).
+-- Edit freely: stats, weapons, categories. Art lives in factions/sporeling/units/sporeling_flak.bp.
+UnitBlueprint {
+    BlueprintId = 'sporeling_flak',
+    Description = 'Puffball Lofter',
+    Categories = { 'SELECTABLE', 'SPORELING', 'TECH1', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'LAND', 'ANTIAIR', 'BUILTBYTIER1FACTORY', 'BUILTBYTIER2FACTORY', 'BUILTBYTIER3FACTORY' },
+    Defense = { MaxHealth = 240, Health = 240, RegenRate = 0, ArmorType = 'Normal' },
+    Display = { ContentUnit = 'sporeling_flak', UniformScale = 1 },
+    Economy = {
+        BuildCostMass = 55,
+        BuildCostEnergy = 275,
+        BuildTime = 275,
+    },
+    General = { UnitName = 'Puffball Lofter', TechLevel = 'RULEUTL_Basic' },
+    Intel = { VisionRadius = 20 },
+    Physics = { MotionType = 'RULEUMT_Land', MaxSpeed = 3.2, MaxAcceleration = 3.2, TurnRate = 90 },
+    Help = 'Puffball Lofter: bursts clouds of caustic spores into the sky. Escorts broods against aircraft.',
+    SizeX = 0.7, SizeY = 0.6, SizeZ = 1,
+    Transport = { TransportClass = 1 },
+    Weapon = {
+        {
+            Label = 'SporeBurst',
+            Damage = 12,
+            DamageRadius = 2.5,
+            DamageType = 'Normal',
+            RateOfFire = 2,
+            MaxRadius = 30,
+            MuzzleVelocity = 40,
+            FireTargetLayerCapsTable = { Land = 'Air', Water = 'Air' },
+            RangeCategory = 'UWRC_AntiAir',
+            WeaponCategory = 'Anti Air',
+            TurretBoneYaw = 'body',
+            TurretYawSpeed = 120,
+        },
+    },
+    Veteran = { Level1 = 3, Level2 = 6, Level3 = 9, Level4 = 12, Level5 = 15 },
+}

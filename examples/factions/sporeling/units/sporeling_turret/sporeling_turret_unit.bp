@@ -1,0 +1,36 @@
+-- Sentry Turret gameplay blueprint (scaffolded by `farust faction new`, Phase 130).
+-- Edit freely: stats, weapons, categories. Art lives in factions/sporeling/units/sporeling_turret.bp.
+UnitBlueprint {
+    BlueprintId = 'sporeling_turret',
+    Description = 'Thorn Spire',
+    Categories = { 'SELECTABLE', 'SPORELING', 'TECH1', 'VISIBLETORECON', 'RECLAIMABLE', 'STRUCTURE', 'SORTECONOMY', 'LAND', 'DIRECTFIRE', 'BUILTBYTIER1ENGINEER', 'BUILTBYTIER2ENGINEER', 'BUILTBYTIER3ENGINEER', 'BUILTBYCOMMANDER', 'BUILTBYTIER2COMMANDER', 'BUILTBYTIER3COMMANDER' },
+    Defense = { MaxHealth = 1300, Health = 1300, RegenRate = 4, ArmorType = 'Structure' },
+    Display = { ContentUnit = 'sporeling_turret', UniformScale = 1 },
+    Economy = {
+        BuildCostMass = 160,
+        BuildCostEnergy = 800,
+        BuildTime = 250,
+    },
+    General = { UnitName = 'Thorn Spire', TechLevel = 'RULEUTL_Basic' },
+    Intel = { VisionRadius = 24 },
+    Physics = { MotionType = 'RULEUMT_None', MaxSpeed = 0, SkirtSizeX = 1, SkirtSizeZ = 1, SkirtOffsetX = 0, SkirtOffsetZ = 0 },
+    Footprint = { SizeX = 1, SizeZ = 1 },
+    Help = 'Thorn Spire: hurls barbed thorns at anything that wanders near the roots.',
+    SizeX = 1, SizeY = 0.8, SizeZ = 1,
+    Weapon = {
+        {
+            Label = 'SentryGun',
+            Damage = 20,
+            DamageRadius = 0,
+            DamageType = 'Normal',
+            RateOfFire = 1.2,
+            MaxRadius = 26,
+            MuzzleVelocity = 40,
+            FireTargetLayerCapsTable = { Land = 'Land|Water|Seabed', Water = 'Land|Water|Seabed' },
+            RangeCategory = 'UWRC_DirectFire',
+            WeaponCategory = 'Direct Fire',
+            TurretBoneYaw = 'body',
+            TurretYawSpeed = 120,
+        },
+    },
+}

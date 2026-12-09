@@ -15,7 +15,6 @@ mod playthrough;
 mod profile_screen;
 mod steam_screen;
 
-pub(crate) use faction_select_screen::tutorial_challenge_id;
 pub use playthrough::cmd_playthrough;
 
 use std::collections::BTreeMap;

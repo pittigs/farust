@@ -5813,11 +5813,91 @@ games). Sim phases bump `RULES_VERSION`; FA-only matches keep their golden hashe
   original storyline), co-op capable, with AI base managers for the new factions.
 - Exit: every op won by hard AI 5/5 seeds and lost by easy AI on hard; co-op playable.
 
-### Phase 130 — Faction modding kit (in progress 2026-12-09)
+### Phase 130 — Faction modding kit (done; one dry run, friction fixed but not re-run)
 - Documentation and a template so the community can ship a whole faction as a mod:
   framework (122) + pipeline (123) + AI tables (127) + presentation (128).
 - Exit: a fresh agent following only the docs ships a small 10-unit faction mod that
   plays a full AI match.
+- **Guide** `docs/modding/faction-kit.md`: prerequisites, quick start, mod layout, the faction
+  file (slots, mechanic hooks, adjacency, theme / lore), unit blueprints (fields the engine
+  reads, categories, build trees through `BuildableCategory` / `BUILTBY*`, weapons incl.
+  artillery / AA, enhancements, adding / removing / renaming a unit, which name shows where),
+  AI tables (opening steps, the useful `Profile` knobs with the hard values, `React`,
+  `CounterBattery`, `AdjacencyFill`), art through the pipeline (placeholders and the condensed
+  Blender conventions), the original voice / announcer / music cue set, loc, the tutorial
+  challenge, validation, headless AI matches and balance tools, packaging (pack / check /
+  bundle / install, credits, licence), troubleshooting and current limits.
+- **Tooling** (`src/faction_kit.rs`; no sim code touched):
+  - `farust faction new KEY --out DIR [--name --color --author --no-art]` scaffolds a complete
+    10-unit faction (commander, engineer, land factory, extractor, generator, point defence,
+    radar, tank, artillery, mobile AA; all T1): faction file with roster / mechanics / theme /
+    voice / AI tables (opening, `Profile`, a `React` rule), gameplay blueprints with a derived
+    build tree and three commander enhancements, `loc/us`, a tutorial challenge, placeholder
+    art for every unit imported through the real `asset import`, an original synthesised voice
+    set (16 announcer, 11 select, 5 ack, 5 music, 12 SFX cues), `package.toml` / CC-BY-SA
+    licence / `CREDITS.toml`, packed. Deterministic (two scaffolds have the same manifest).
+  - `farust asset placeholder ID --out SRC --shape S` (11 shapes) writes `.glb` (box parts on a
+    `root`/`body` rig, `idle` + `move` clips, team plate on top), albedo/team + RME PNGs, a
+    32×32 icon (role glyph, tier pips) and select / fire WAVs that import with zero warnings;
+    `farust asset placeholder-voice KEY --package DIR` writes the faction cue set.
+  - `farust faction check DIR [GAME_DIR]`: faction file, roster slots naming missing blueprints
+    (named per slot, instead of the FA `units.scd` read error), build tree reaches every roster
+    unit, commander / engineer / factory essentials, AI opening steps vs slots, AI tables naming
+    real units, art per unit (`load_content_unit`), orphan art, loc `_name/_desc/_help`, lore /
+    theme / original voice, unedited scaffold text, the tutorial linted against map + catalog,
+    package hashes / licence / credits.
+  - Mod challenges: `missions/*.farust-mission` of enabled mods are challenges
+    (`challenge list / run`), a mod faction's tutorial is its `tutorial`-category challenge
+    (Faction Select PLAY TUTORIAL, cached 2 s); `presentation --coverage` and `icon-audit` give
+    mod factions their own rows (were fixed to the seven built-in factions);
+    `skirmish --built` lists every unit type each army built (to see AI tables take effect).
+- **Dry run** (one fresh general-purpose agent, prompt = the docs path + the goal, told not to
+  read `src/`, `content/`, `examples/`, `data/` or `missions/`): it built `sporeling`
+  ("Sporeling Bloomhost", 10 units; the scaffold's mortar replaced by its own Skitter Swarmer
+  raider with own blueprint, placeholder art and loc; own names, stats, lore, theme, AI
+  opening / `Profile` / `React`, two-objective tutorial) and got 0 errors / 0 warnings from
+  `faction check`, 100 % in `presentation --coverage`, `mission-lint --run` Victory(0), gold
+  in `challenge run --human-ai hard`, `asset check` / `bundle` / install OK; hard-vs-hard
+  matches to a victory: beat UEF on SCMP_007 (16:27), lost to Cybran on SCMP_012 (10:23) and
+  to Aeon on SCMP_013 (12:08), same hash on re-runs. It never got stuck. Friction it reported
+  and what changed: removing a unit gave `cannot read units/SPORELING_ARTILLERY/..: not found in
+  …/units.scd` plus the global usage dump → `faction check` now names the roster slot / AI rule
+  and prints no usage; no recipe for removing / replacing a unit → guide §4.6; leftover art of a
+  removed unit shipped silently → orphan-art warning; `asset placeholder`'s hint lacked
+  `--faction` → added; scaffold lore text passed unflagged → warning; `Profile` keys only
+  referenced a repo file → table in §6; no way to see the AI tables act → `skirmish --built`;
+  unclear which name field wins, `SCOUT` category, class of the commander placeholder,
+  `OUT OF BAND`, where `--profile` progress is written → documented; troubleshooting rows
+  added; `docs/FACTIONS.md` links the guide. Not changed: `mission-lint` does not notice an objective on an unbuildable unit
+  (`faction check` catches the build tree); `farust factions` prints mechanics as a Rust debug
+  struct; the `damage=` summary figure counts overkill (UEF showed 2–5 M "damage" against
+  the template factions, documented, not investigated). The fixes were not re-validated by a
+  second fresh agent (the first run did not fail).
+- **Example** `examples/factions/sporeling/` — the dry-run mod as the agent left it, except the
+  lore line no longer names an FA faction (re-packed); `.gitattributes` keeps its bytes free of
+  EOL conversion (hash list).
+- **Tests** (`src/faction_kit_tests.rs`): every placeholder shape imports with zero warnings and
+  its icon validates; placeholders / voice set deterministic and complete (48 kHz, peak <
+  −1 dBFS); the scaffold passes `faction check` + package check, is byte-deterministic, and a
+  broken build tree / removed unit / orphan art / hash change are reported; mod tutorials are
+  found and the presentation audit gives the mod faction 100 %; the scaffold's hard AI beats
+  easy synthetic Cybran (Victory(0) at tick 9 255); **exit test**
+  `phase130_exit_example_faction_mod_plays_a_headless_ai_match`: the committed example passes
+  `faction check`, has 10 playable units and plays hard AI vs easy synthetic Cybran to
+  Victory(0) at tick 24 193 (#ac26af116ae3e3c9), 1 thread == 4 threads; with FA data
+  `phase130_example_faction_mod_plays_hard_ai_on_fa_data`: hard vs hard UEF on SCMP_007,
+  Victory(0) at tick 8 403 (#1cd3dbbf0fb99164).
+- Versions: `RULES_VERSION` / `PROTOCOL_VERSION` unchanged; `sim-run --ticks 10000 --hash` =
+  35db8f2bd7a6faf2. Test filters `faction_kit` (7), `challenge` (16), `faction` (42), `menu`
+  (43), `presentation`, `icon`, `loc`, `mods`, `content_pack`, `asset` pass (release); the full
+  suite was not run. `cargo clippy --all-targets` clean on touched files (one pre-existing
+  warning in `adjacency_view_tests.rs`).
+- Open: balance of community factions is the modder's job (`faction-balance`); the template's
+  T1-only stats beat the FA hard AI on some maps (2 / 2 vs UEF on SCMP_013) — a template, not a
+  tuned faction. In-match content units stay static LOD0 meshes with the engine's role icons
+  (Phase 124 leftovers); mod faction names / lore are not translated; `Effects` is one of the
+  four FA styles; new sim mechanics still need engine code. The owner has not looked at the
+  scaffold's placeholder art or listened to its synthesised cues in a live game.
 
 ## Roadmap — Phases 131–138: Nemesis, the learning AI (planned)
 

@@ -1,0 +1,17 @@
+# Per-file attribution (docs/art/PIPELINE.md §6). `farust asset check` fails when a shipped
+# file is not matched by an [[asset]] paths glob. Replace the placeholder entry as real art lands.
+
+[package]
+name = "sporeling"
+licence = "CC-BY-SA-4.0"
+attribution = "Dry Run Modder"
+
+[[asset]]
+paths = ["factions/sporeling/**", "units/**", "loc/**", "missions/**"]
+title = "Sporeling Bloomhost: gameplay data and placeholder art, voice and music"
+authors = ["Dry Run Modder"]
+licence = "CC-BY-SA-4.0"
+year = 2026
+original = true
+ai_assisted = false
+notes = "Scaffolded by `farust faction new` (Phase 130): procedural placeholder meshes, textures, icons and synthesised sounds."

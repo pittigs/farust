@@ -6,12 +6,32 @@ use super::*;
 use crate::faction::FactionDef;
 
 /// Tutorial challenge id for an original content faction (`None` for stock FA factions).
-pub(crate) fn tutorial_challenge_id(faction_key: &str) -> Option<&'static str> {
-    match faction_key.trim().to_ascii_lowercase().as_str() {
-        "bloom" => Some("bloom_roots"),
-        "rustborn" => Some("rustborn_salvage"),
-        "lattice" => Some("lattice_network"),
-        _ => None,
+pub(crate) fn tutorial_challenge_id(faction_key: &str) -> Option<String> {
+    let key = faction_key.trim().to_ascii_lowercase();
+    match key.as_str() {
+        "bloom" => Some("bloom_roots".to_string()),
+        "rustborn" => Some("rustborn_salvage".to_string()),
+        "lattice" => Some("lattice_network".to_string()),
+        "uef" | "cybran" | "aeon" | "seraphim" => None,
+        // Phase 130: a mod faction's own tutorial challenge (`missions/*.farust-mission`),
+        // looked up at most every two seconds (this runs per frame for the action buttons).
+        _ => {
+            use std::sync::Mutex;
+            use std::time::{Duration, Instant};
+            type Cache = Option<(Instant, std::collections::BTreeMap<String, Option<String>>)>;
+            static CACHE: Mutex<Cache> = Mutex::new(None);
+            let mut g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+            if g.as_ref().is_none_or(|(t, _)| t.elapsed() > Duration::from_secs(2)) {
+                *g = Some((Instant::now(), Default::default()));
+            }
+            let (_, map) = g.as_mut().expect("cache set above");
+            map.entry(key.clone())
+                .or_insert_with(|| {
+                    crate::challenge::mod_tutorial_for(&key, &crate::mods::active().unwrap_or_default())
+                        .map(|c| c.id().to_string())
+                })
+                .clone()
+        }
     }
 }
 
@@ -363,7 +383,7 @@ impl MenuState {
                     return MenuEvent::None;
                 };
                 if let Some(cid) = tutorial_challenge_id(&def.key) {
-                    if let Some(ch) = crate::challenge::find(cid) {
+                    if let Some(ch) = crate::challenge::find(&cid) {
                         if let Some(idx) = self.challenges.list.iter().position(|c| c.id() == cid) {
                             self.challenges.selected = idx;
                         }
