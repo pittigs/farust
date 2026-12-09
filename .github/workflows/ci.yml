@@ -4,7 +4,7 @@
 # nightly.yml instead.
 #
 # Layout (each box is a parallel job; target wall time <= 15 min, see docs/PLAN.md Phase 119):
-#   build (5 OS)  --nextest archive-->  test shards (ubuntu / arm / windows: 3, macOS: 2)
+#   build (5 OS)  --nextest archive-->  test shards (3 each; macos-latest: 2)
 #   fmt           clippy x5 (host, --features steam, windows-gnu, macOS arm64, macOS x86_64)
 #   cli + perf gate (CLI sim golden, parser fuzzers, ticks/s vs base)
 #   ci-ok         (one status that is green only when every job above passed)
@@ -72,11 +72,13 @@ jobs:
           - { os: windows-latest, shard: 1, shards: 3 }
           - { os: windows-latest, shard: 2, shards: 3 }
           - { os: windows-latest, shard: 3, shards: 3 }
-          # macOS runners have a lower concurrency limit: two shards each.
+          # macOS runners have a concurrency limit of 5: the fast arm64 runner takes two
+          # shards, the slow Intel runner three.
           - { os: macos-latest, shard: 1, shards: 2 }
           - { os: macos-latest, shard: 2, shards: 2 }
-          - { os: macos-15-intel, shard: 1, shards: 2 }
-          - { os: macos-15-intel, shard: 2, shards: 2 }
+          - { os: macos-15-intel, shard: 1, shards: 3 }
+          - { os: macos-15-intel, shard: 2, shards: 3 }
+          - { os: macos-15-intel, shard: 3, shards: 3 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:

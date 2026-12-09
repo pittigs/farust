@@ -86,13 +86,15 @@ minutes on a desktop and a little longer on 4 cores. A handful of long "exit" te
 exit that needs game data). Formatting uses the repository's
 `rustfmt.toml` (120 columns) — run `cargo fmt` rather than formatting by hand.
 
-The CI jobs and what each runs are described in
-[.github/workflows/ci.yml](.github/workflows/ci.yml): a sharded Linux test run, a full test
-run on Windows, macOS (arm64 + x86_64) and Linux aarch64, lint (fmt, clippy for the host,
-`--features steam` and the Windows / macOS targets), the CLI golden + fuzzers, and the perf
-gate. Long suites (balance harnesses, soaks, the ignored exits) run in the nightly
-workflow ([.github/workflows/nightly.yml](.github/workflows/nightly.yml)), never on every
-push.
+CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) builds the test binary once per
+platform (Linux x86_64 and aarch64, Windows, macOS arm64 and x86_64) and runs it in parallel
+shards with [cargo-nextest](https://nexte.st) (`--partition count:K/N`; `cargo install
+cargo-nextest --locked` if you want the same locally). Alongside: `cargo fmt --check`,
+clippy for the host, `--features steam` and the Windows / macOS targets, the CLI sim golden
+and parser fuzzers, and the perf gate. One `ci-ok` job sums it all up. Long suites (perf-gate
+self-test, long fuzzing, benches, and the FA-data harnesses on an optional self-hosted
+runner) run in [.github/workflows/nightly.yml](.github/workflows/nightly.yml), never on
+every push.
 
 ## 4. Determinism rules
 

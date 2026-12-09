@@ -4836,11 +4836,84 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
 - Exit: a sample balance patch goes from data change → harness → tuner check →
   release notes automatically.
 
-### Phase 119 — Contributor experience (in progress 2026-12-09)
+### Phase 119 — Contributor experience (done locally 2026-12-09; CI wall time is an estimate until a push runs it)
 - `CONTRIBUTING.md`, architecture overview, good-first-issue labels, faster CI
   (cache, split test shards), golden-hash re-baseline helper.
 - Exit: CI wall time ≤ 15 min; a fresh checkout builds and passes tests by following
   the guide only.
+
+**Done.**
+- Docs: `CONTRIBUTING.md` (setup, FA data and the synthetic-data fallback
+  `FA_PATH=/nonexistent`, build / test / lint commands, determinism rules, the rules-change
+  procedure: `RULES_VERSION` + legacy entry + golden re-baseline, commits / PRs);
+  `docs/ARCHITECTURE.md` (deterministic boundary, tick flow, one section per subsystem:
+  sim, AI layers incl. Nemesis, missions / modes / scripts, content pipeline, net / replays,
+  render pass order, UI / audio, tooling); owner add-on: the README rewritten as a landing
+  page (its "Step N" notes moved verbatim to `docs/HISTORY.md`, usage examples regrouped in
+  `docs/COMMANDS.md`), a docs index `docs/README.md`, `//!` headers for `main.rs`, `scd.rs`,
+  `dds.rs`, `scmap.rs`, `scenario.rs` and expanded ones for `skirmish.rs`, `render_prep.rs`,
+  `menu.rs`, `scene.rs` (header-only edits); broken intra-doc links in touched code fixed
+  (`cargo doc --no-deps`: 18 → 10 warnings, the rest listed as good-first-issue 2).
+- `docs/GOOD-FIRST-ISSUES.md` (12 scoped tasks) and `docs/good-first-issue-labels.yml`
+  (19 labels, label-sync format). Prepared only: no issues or labels were created.
+- Golden pins in one file, `tests/golden-hashes.txt` (`rules = 30`, `sim.selftest_10k`, the
+  two test-catalog AI matches, the three shadows-off shader fingerprints), read by
+  `src/golden.rs`; `scripts/golden-rebaseline.sh [--dry-run|--check]` re-records every pin
+  (`FARUST_GOLDEN_OUT` record mode), prints old → new and rewrites the file. Verified: no-op
+  run; a tampered `ai.*` pin with rules 30 → REFUSED (exit 1, file untouched); a tampered
+  `shader.*` pin → re-pinned with a history line; `RULES_VERSION` 31 without `lb(30, …)` →
+  REFUSED; with it → rules line updated and `golden::tests` green (all reverted).
+  `golden::tests` fails until the file records the current `RULES_VERSION` — the next rules
+  bump must run the script once even if no hash moves.
+- CI (`.github/workflows/ci.yml`): per platform one build job archives the test binary
+  (cargo-nextest) and 2–3 shard jobs run it (`--partition count:K/3`, macos-latest 2); the
+  per-OS jobs no longer compile the crate twice (the CLI sim golden — now read from
+  `tests/golden-hashes.txt` — and the parser fuzzers moved into the perf-gate job, which
+  builds the release binary anyway); fmt and the five clippy variants are parallel jobs;
+  `ci-ok` aggregates; superseded PR runs are cancelled. `.config/nextest.toml` (slow-test
+  timeout 10 min). `nightly.yml`: perf-gate self-test (moved off the per-push path), long
+  parser / network fuzzing, choke bench, desync-bisect demo, sim profile; the FA-data suites
+  (FA tests, legacy exit, balance-parity, faction-balance — report-only —, mapgen-check,
+  move-soak, 30-min soak) on an optional self-hosted runner gated by repository variables.
+  Every nightly command was started locally to check its flags.
+- Fixes found on the way: `audio_play` dialogue test failed without FA data since Phase 128
+  (content WAV packs make the offline engine exist) — gated on `is_fa_install`; clippy
+  `manual_is_multiple_of` in `adjacency_view_tests.rs` (Rust 1.99).
+
+**Measured** (this machine: Core Ultra 7 265K, shared with other sessions at load 25–70, so
+numbers are on the high side; `-j4` / 4 test threads to mimic a 4-vCPU runner):
+farust crate test build 104 s (deps cached); release binary 203 s (load 53); clippy host
+50 s, `--features steam` 59 s, windows-gnu 40 s, aarch64-apple 45 s; nextest shards
+47 / 47 / 58 s (3 shards, 4 threads; all 1078 tests pass under nextest's process-per-test,
+CI env `FA_PATH=/nonexistent`); 2 shards at 3 threads 126 / 152 s (load 51–64); perf gate:
+base build 83 s + rounds < 30 s; sim-run + fuzz-parsers < 1 s. Whole suite on 4 libtest
+threads: 96 s wall, 378 s CPU, longest test 35 s.
+
+**CI wall-time estimate — not measured on GitHub (nothing was pushed).** Assumed runner
+slowdown vs. this machine: ×2 Linux (x86_64, arm64), ×2.5–3 Windows and macOS Intel,
+×1.3 + 3 cores for macOS arm64; ~1–1.5 min per job for checkout, toolchain, cache restore,
+nextest install and artifacts. Critical path ≈ build (~5–8 min) + slowest shard (~3–4 min)
+on Windows / macOS Intel ≈ **10–13 min**, with the perf-gate job (~10 min) and clippy jobs
+(~4 min) alongside; before this phase the same estimate gives ~16–18 min (each per-OS job
+compiled the crate twice and ran the whole suite on 4 threads; lint ran five clippy passes
+in a row; the perf-gate self-test ran on every push). A cold cache adds a few minutes to
+every job. First real CI run will confirm or correct this.
+
+**Fresh checkout (exit).** `git clone` of this branch into a scratch folder; a fresh agent
+given only README.md + CONTRIBUTING.md (with `CARGO_BUILD_JOBS=8`, the shared-machine cap
+the guide names) ran `cargo build --release --locked` (2 m 36 s, exit 0) and
+`FA_PATH=/nonexistent cargo test --release --locked` (exit 0: `1078 passed; 0 failed;
+5 ignored`, 242 s incl. the test-mode compile) with no workaround. Its ten snags (captured
+skip messages, 60 s slow-test notices, overstated `target/` size, no branch to switch to
+after cloning, an internal example branch name, no rule for `-j`, missing `FA_PATH` /
+`--locked` in a few commands) were fixed in the guide.
+
+**Open.** The CI wall time needs a real run (push) to replace the estimate; the nightly
+FA-data job needs a self-hosted runner and the `FARUST_FA_RUNNER` / `FARUST_FA_PATH`
+repository variables; the labels and good-first issues still have to be created on the
+tracker by the owner; Windows and macOS were not exercised locally (the PowerShell line in
+CONTRIBUTING is untested; macOS / Windows clippy is clean via cross-target checks).
+No sim change: `sim-run --ticks 10000 --hash` = `35db8f2bd7a6faf2`, every golden unchanged.
 
 ### Phase 120 — Performance budget gates II (planned)
 - Frame-time and memory budgets per scene in CI (render + sim + load time), regression
