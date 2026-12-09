@@ -283,6 +283,9 @@ pub struct Settings {
     /// Phase 149: small army-coloured symbol above each unit at close zoom
     /// (default off, `FARUST_BATTLEFIELD_SYMBOLS`).
     pub battlefield_symbols: bool,
+    /// Phase 110: mask words from the local list in chat (opt-in, default off;
+    /// see [`crate::chat_filter`]).
+    pub chat_filter: bool,
     /// Phase 93: lines this version does not understand (from a newer farust, a removed key or
     /// a key binding for an action that no longer exists), kept verbatim and written back.
     pub unknown: Vec<(String, String)>,
@@ -427,6 +430,7 @@ impl Default for Settings {
             unit_outline: false,
             panel_symbols: false,
             battlefield_symbols: false,
+            chat_filter: false,
             unknown: Vec::new(),
         }
     }
@@ -508,7 +512,7 @@ pub fn parse_battery_cap(v: &str) -> Result<u16, String> {
 
 /// Every key written to / understood in `settings.ini`, in file order (followed by one
 /// `key.<action>` line per bindable action, see [`crate::keymap`]).
-pub const KEYS: [&str; 51] = [
+pub const KEYS: [&str; 52] = [
     "resolution",
     "fullscreen",
     "vsync",
@@ -560,6 +564,7 @@ pub const KEYS: [&str; 51] = [
     "unit_outline",
     "panel_symbols",
     "battlefield_symbols",
+    "chat_filter",
 ];
 
 fn parse_bool(v: &str) -> Result<bool, String> {
@@ -765,6 +770,7 @@ impl Settings {
             "unit_outline" => self.unit_outline = parse_bool(v)?,
             "panel_symbols" => self.panel_symbols = parse_bool(v)?,
             "battlefield_symbols" => self.battlefield_symbols = parse_bool(v)?,
+            "chat_filter" => self.chat_filter = parse_bool(v)?,
             other => {
                 if let Some(id) = other.strip_prefix("key.") {
                     self.keys.set_from_setting(id, v)?
@@ -833,6 +839,7 @@ impl Settings {
             "unit_outline" => b(self.unit_outline),
             "panel_symbols" => b(self.panel_symbols),
             "battlefield_symbols" => b(self.battlefield_symbols),
+            "chat_filter" => b(self.chat_filter),
             other => {
                 if let Some(id) = other.strip_prefix("pad.") {
                     return self.pad.get_setting(id);
@@ -1532,6 +1539,11 @@ pub fn colorblind() -> bool {
     access_flags() & 2 != 0
 }
 
+/// Phase 110: the opt-in chat word filter (`chat_filter`; read when chat is shown, not per frame).
+pub fn chat_filter() -> bool {
+    effective().chat_filter
+}
+
 /// Phase 140: team-coloured unit rim (`unit_outline`, `FARUST_UNIT_OUTLINE`).
 pub fn unit_outline() -> bool {
     access_flags() & 16 != 0
@@ -1652,6 +1664,7 @@ mod tests {
             unit_outline: true,
             panel_symbols: true,
             battlefield_symbols: true,
+            chat_filter: true,
             unknown: vec![("hud_glow".into(), "on".into())],
         };
         let text = s.to_ini();
