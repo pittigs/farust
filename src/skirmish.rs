@@ -47,6 +47,8 @@ mod layer_tests;
 pub mod layers;
 #[cfg(test)]
 mod movement_tests;
+#[cfg(test)]
+mod parity152_tests;
 pub mod salvage;
 #[cfg(test)]
 mod salvage_tests;
@@ -3621,6 +3623,78 @@ pub struct Projectile {
     pub emp_shield_break: bool,
     /// Phase 125: scrap wreck mass dropped on impact (0 = none; Junk Bomber / Dirty Bomb).
     pub wreck_mass: i64,
+    /// Phase 152: FA `DamageType` of the shell (armour multiplier, impact cue).
+    pub kind: DamageKind,
+}
+
+/// Phase 152: FA `DamageType` of a hit — the keys of `lua/armordefinition.lua`
+/// (`Normal`, `Overcharge`, `Deathnuke`, `EMP`). Armour scales it in
+/// [`Skirmish::apply_shield_and_damage_kind`] ([`ArmorClass::multiplier_ppm`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DamageKind {
+    #[default]
+    Normal,
+    Overcharge,
+    Deathnuke,
+    Emp,
+}
+
+impl DamageKind {
+    /// Blueprint `DamageType` string (unknown types deal plain damage).
+    pub fn from_fa(s: &str) -> Self {
+        match s {
+            "Overcharge" => DamageKind::Overcharge,
+            "Deathnuke" => DamageKind::Deathnuke,
+            "EMP" => DamageKind::Emp,
+            _ => DamageKind::Normal,
+        }
+    }
+}
+
+/// Phase 152: blueprint `Defense.ArmorType` (FA `lua/armordefinition.lua`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ArmorClass {
+    #[default]
+    Normal,
+    Commander,
+    Structure,
+    Experimental,
+}
+
+impl ArmorClass {
+    pub fn from_fa(s: &str) -> Self {
+        match s {
+            "Commander" => ArmorClass::Commander,
+            "Structure" => ArmorClass::Structure,
+            "Experimental" => ArmorClass::Experimental,
+            _ => ArmorClass::Normal,
+        }
+    }
+
+    /// Damage multiplier (parts per million) of `kind` against this armour, straight from
+    /// FA `lua/armordefinition.lua`: `Commander` — `Overcharge 0.033333`, `Deathnuke 0.05`;
+    /// `Structure` — `Overcharge 0.066666`, `Deathnuke 0.01`; every type an armour does not
+    /// list deals full damage (`Experimental` only lists `ExperimentalFootfall 0.0`, which
+    /// farust does not simulate).
+    pub fn multiplier_ppm(self, kind: DamageKind) -> i64 {
+        match (self, kind) {
+            (ArmorClass::Commander, DamageKind::Overcharge) => 33_333,
+            (ArmorClass::Commander, DamageKind::Deathnuke) => 50_000,
+            (ArmorClass::Structure, DamageKind::Overcharge) => 66_666,
+            (ArmorClass::Structure, DamageKind::Deathnuke) => 10_000,
+            _ => 1_000_000,
+        }
+    }
+}
+
+/// Phase 152: surface an impact landed on (FA impact layers; presentation only).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ImpactLayer {
+    #[default]
+    Land,
+    Water,
+    Air,
+    Shield,
 }
 
 /// Visual/audio telemetry emitted during simulation ticks (excluded from `state_hash()`).
@@ -3634,10 +3708,15 @@ pub enum SimEvent {
         heavy: bool,
         anti_air: bool,
     },
+    /// Phase 152: `army` that dealt it, FA `DamageType` and the surface it landed on (the
+    /// presentation picks per-type / per-layer impact cues from them).
     Explosion {
         pos: (i64, i64, i64),
         radius: i64,
         is_nuke: bool,
+        army: ArmyId,
+        kind: DamageKind,
+        layer: ImpactLayer,
     },
     AcuDied {
         pos: (i64, i64, i64),
@@ -3651,9 +3730,12 @@ pub enum SimEvent {
         pos: (i64, i64, i64),
         army: ArmyId,
     },
+    /// Phase 152: `army` and the launching unit (per-faction launch cues).
     MissileLaunched {
         pos: (i64, i64, i64),
         is_nuke: bool,
+        army: ArmyId,
+        source: UnitId,
     },
     MissileIntercepted {
         pos: (i64, i64, i64),
@@ -8345,7 +8427,12 @@ impl Skirmish {
                             p.emp_shield_break = true;
                         }
                     }
-                    self.emit_event(SimEvent::MissileLaunched { pos: (pos.0, pos.1, 4 * SCALE), is_nuke });
+                    self.emit_event(SimEvent::MissileLaunched {
+                        pos: (pos.0, pos.1, 4 * SCALE),
+                        is_nuke,
+                        army,
+                        source: id,
+                    });
                 }
                 continue;
             }
@@ -10798,6 +10885,7 @@ impl Skirmish {
                 stun_radius: 0,
                 emp_shield_break: false,
                 wreck_mass: 0,
+                kind: if is_overcharge { DamageKind::Overcharge } else { DamageKind::Normal },
             },
         );
     }
@@ -10889,6 +10977,40 @@ impl Skirmish {
     /// Live units with a shield radius, ascending (see [`Self::apply_shield_and_damage`]).
     fn shield_candidates(&self) -> Vec<UnitId> {
         self.units.values().filter(|s| s.alive && s.shield_radius > 0).map(|s| s.id).collect()
+    }
+
+    /// Phase 152: whether `p` lies on open water (the naval grid is open there; maps without
+    /// water share the land grid and never report water).
+    pub fn is_water_at(&self, p: (i64, i64)) -> bool {
+        if Arc::ptr_eq(&self.naval_grid, &self.grid) {
+            return false;
+        }
+        let (cx, cz) = self.naval_grid.world_to_cell(p.0, p.1);
+        !self.naval_grid.is_blocked(cx, cz)
+    }
+
+    /// Phase 152: surface an impact of `army` at `p` landed on: air for anti-air shells, a
+    /// raised shield of another army covering the point, open water, else land.
+    fn impact_layer(&self, army: ArmyId, p: (i64, i64), air: bool, shield_ids: &[UnitId]) -> ImpactLayer {
+        if air {
+            return ImpactLayer::Air;
+        }
+        let shielded = shield_ids.iter().filter_map(|id| self.units.get(id)).any(|s| {
+            s.alive
+                && s.shield_on
+                && s.shield_hp > 0
+                && s.shield_recharge_cd == 0
+                && !s.shield_personal
+                && !self.are_allies(s.army, army)
+                && dist_sq((s.pos.x, s.pos.y), p) <= (s.shield_radius as i128).pow(2)
+        });
+        if shielded {
+            ImpactLayer::Shield
+        } else if self.is_water_at(p) {
+            ImpactLayer::Water
+        } else {
+            ImpactLayer::Land
+        }
     }
 
     fn nearest_snap_target(
@@ -11256,10 +11378,14 @@ impl Skirmish {
                             &shield_ids,
                         );
                         self.units.get_mut(&id).unwrap().hp = 0;
+                        let layer = self.impact_layer(army, pos, false, &shield_ids);
                         self.emit_event(SimEvent::Explosion {
                             pos: (pos.0, pos.1, SCALE / 2),
                             radius: w.splash_radius.max(2 * SCALE),
                             is_nuke: false,
+                            army,
+                            kind: if w.emp { DamageKind::Emp } else { DamageKind::Normal },
+                            layer,
                         });
                         break;
                     }
@@ -11501,6 +11627,7 @@ impl Skirmish {
                 stun_radius: 0,
                 emp_shield_break: false,
                 wreck_mass: 0,
+                kind: DamageKind::Normal,
             },
         );
     }
@@ -11690,10 +11817,14 @@ impl Skirmish {
         let mut cand = Vec::new();
         for pid in exploded {
             let Some(p) = self.projectiles.remove(&pid) else { continue };
+            let layer = self.impact_layer(p.army, (p.target.x, p.target.y), p.target_air, &shield_ids);
             self.emit_event(SimEvent::Explosion {
                 pos: (p.target.x, p.target.y, SCALE / 2),
                 radius: p.splash_radius.max(2 * SCALE),
                 is_nuke: p.is_nuke,
+                army: p.army,
+                kind: if p.kind == DamageKind::Normal && p.stun_ticks > 0 { DamageKind::Emp } else { p.kind },
+                layer,
             });
             let r = p.splash_radius.max(SCALE);
             cand.clear();
@@ -12042,10 +12173,20 @@ impl Skirmish {
                     }
                     let mass_left = (ut.cost_mass * pct) / 100 + hold_drop;
                     if !is_struct {
+                        let layer = if self.units.get(id).is_some_and(|u| u.altitude > 4 * SCALE) {
+                            ImpactLayer::Air
+                        } else if self.is_water_at((pos.x, pos.y)) {
+                            ImpactLayer::Water
+                        } else {
+                            ImpactLayer::Land
+                        };
                         self.emit_event(SimEvent::Explosion {
                             pos: (pos.x, pos.y, SCALE),
                             radius: ev_rad,
                             is_nuke: false,
+                            army,
+                            kind: DamageKind::Normal,
+                            layer,
                         });
                     }
                     if mass_left > 0 && !no_wreck {
@@ -12063,10 +12204,14 @@ impl Skirmish {
             for (army, p, dmg, radius, stun) in death_fx {
                 if dmg > 0 {
                     self.splash_damage(army, p, radius, dmg, None, true, &shield_ids);
+                    let layer = if self.is_water_at(p) { ImpactLayer::Water } else { ImpactLayer::Land };
                     self.emit_event(SimEvent::Explosion {
                         pos: (p.0, p.1, SCALE),
                         radius: radius.max(2 * SCALE),
                         is_nuke: radius >= 15 * SCALE,
+                        army,
+                        kind: DamageKind::Normal,
+                        layer,
                     });
                 }
                 if let Some((ticks, r)) = stun {
@@ -12448,7 +12593,7 @@ impl Skirmish {
 pub(crate) mod tests {
     use super::*;
 
-    fn ty(id: &str, role: Role, hp: i64, speed: i64, dmg: i64, range: i64) -> UnitType {
+    pub(crate) fn ty(id: &str, role: Role, hp: i64, speed: i64, dmg: i64, range: i64) -> UnitType {
         let speed_per_tick = speed * SCALE / 10;
         let domain = NavDomain::Land;
         UnitType {

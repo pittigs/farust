@@ -24,7 +24,9 @@ use crate::flowfield::NavDomain;
 use crate::play::{self, PlaySession};
 use crate::scmap::ScMap;
 use crate::sim::{SCALE, TICK_HZ};
-use crate::skirmish::{ArmyId, Catalog, Command, GameResult, IntelVisibility, Role, SimEvent, Skirmish, UnitId};
+use crate::skirmish::{
+    ArmyId, Catalog, Command, DamageKind, GameResult, ImpactLayer, IntelVisibility, Role, SimEvent, Skirmish, UnitId,
+};
 use crate::xact::{
     self, AudioEngine, Bus, CueId, CueLibrary, CueSpec, Listener, OUTPUT_SAMPLE_RATE, TriggerOutcome, WaveBank,
 };
@@ -124,6 +126,66 @@ impl Fac {
             Fac::Cybran => "UR",
             Fac::Aeon => "UA",
             Fac::Seraphim => "XS",
+        }
+    }
+
+    /// Phase 152: small land impact (`Impacts` bank).
+    fn impact_land(self) -> &'static str {
+        match self {
+            Fac::Uef => "Impact_Land_Gen_UEF",
+            Fac::Cybran => "Impact_Land_Gen_CYBRAN",
+            Fac::Aeon => "Impact_Land_Gen_AEON",
+            Fac::Seraphim => "X_Impact_Land_Gen_Seraphim",
+        }
+    }
+
+    /// Phase 152: water splash (`Impacts` bank; Seraphim has none of its own).
+    fn impact_water(self) -> &'static str {
+        match self {
+            Fac::Uef | Fac::Seraphim => "Impact_Water_Splash_UEF",
+            Fac::Cybran => "Impact_Water_Splash_CYBRAN",
+            Fac::Aeon => "Impact_Water_Splash_AEON",
+        }
+    }
+
+    /// Phase 152: medium explosive impact (Overcharge hits).
+    fn impact_medium(self) -> &'static str {
+        match self {
+            Fac::Uef => "UEF_Expl_Med_Impact",
+            Fac::Cybran => "CYB_Expl_Med_Impact",
+            Fac::Aeon => "AEON_Expl_Med_Impact",
+            Fac::Seraphim => "XSL_Artillery_Impact",
+        }
+    }
+
+    /// Phase 152: naval explosion (`Impacts` bank).
+    fn naval_explosion(self, big: bool) -> &'static str {
+        match (self, big) {
+            (Fac::Uef | Fac::Seraphim, false) => "UEF_Expl_Sml_Naval",
+            (Fac::Uef | Fac::Seraphim, true) => "UEF_Expl_Lrg_Naval",
+            (Fac::Cybran, false) => "CYB_Expl_Sml_Naval",
+            (Fac::Cybran, true) => "CYB_Expl_Lrg_Naval",
+            (Fac::Aeon, false) => "AEON_Expl_Sml_Naval",
+            (Fac::Aeon, true) => "AEON_Expl_Lrg_Naval",
+        }
+    }
+
+    /// Phase 152: tactical silo launch cue (FA T2 silo `Audio.Fire`).
+    fn tactical_launch(self) -> &'static str {
+        match self {
+            Fac::Uef => "UEB2108_Missile_Cruise",
+            Fac::Cybran => "URB2108_Missile_Cruise",
+            Fac::Aeon => "UAB2108_Missile_Serpent2",
+            Fac::Seraphim => "XSB2108_Laanse_Missile",
+        }
+    }
+
+    /// Phase 152: strategic launcher cue (FA T3 silo `Audio.Fire`; UEB2305 uses URB2305's).
+    fn nuke_launch(self) -> &'static str {
+        match self {
+            Fac::Uef | Fac::Cybran => "URB2305_Missile_Cruise",
+            Fac::Aeon => "UAB2305_Missile_Quantum",
+            Fac::Seraphim => "XSB2305_Strategic_Missile",
         }
     }
 
@@ -2361,21 +2423,43 @@ impl GameAudio {
                     world.are_allies(focus, *army),
                 );
             }
-            SimEvent::Explosion { pos, radius, is_nuke } => {
+            SimEvent::Explosion { pos, radius, is_nuke, army, kind, layer } => {
                 self.trace_event = "impact".to_string();
                 let wpos = to_world(pos.0, pos.1, pos.2);
                 let p = Some(wpos);
+                let fac = Self::faction(world, *army);
                 if *is_nuke {
                     self.play("UEF_Nuke_Impact", SPEC_NUKE, p, 1.0);
                     self.music_dir.add_combat(6.0);
                 } else if *radius <= 5 * SCALE / 2 {
-                    // Phase 150: air-layer impacts try an air cue before the land fallback.
-                    if pos.2 > 8 * SCALE {
-                        self.play_first(&["Impact_Air_Gen", "Impact_Land_Gen_UEF"], SPEC_IMPACT, p, 1.0);
-                    } else {
-                        self.play("Impact_Land_Gen_UEF", SPEC_IMPACT, p, 1.0);
+                    // Phase 152: the sim reports the impact layer, the dealing army and the FA
+                    // damage type (Phase 150 guessed the air layer from the height).
+                    match layer {
+                        // `ShieldHit` already plays the shield impact.
+                        ImpactLayer::Shield => {}
+                        ImpactLayer::Air => {
+                            self.play_first(&["Impact_Air_Gen", fac.impact_land()], SPEC_IMPACT, p, 1.0)
+                        }
+                        ImpactLayer::Water => {
+                            self.play_first(&[fac.impact_water(), "Impact_Water_Splash_UEF"], SPEC_IMPACT, p, 1.0)
+                        }
+                        ImpactLayer::Land if *kind == DamageKind::Overcharge => {
+                            self.play_first(&[fac.impact_medium(), fac.impact_land()], SPEC_IMPACT, p, 1.0)
+                        }
+                        ImpactLayer::Land => {
+                            self.play_first(&[fac.impact_land(), "Impact_Land_Gen_UEF"], SPEC_IMPACT, p, 1.0)
+                        }
                     }
                     self.music_dir.add_spatial_combat(0.06, [wpos[0], wpos[2]], cam_xz, false);
+                } else if *layer == ImpactLayer::Water {
+                    let big = *radius >= 6 * SCALE;
+                    self.play_first(
+                        &[fac.naval_explosion(big), if big { "Explosion_Large_01" } else { "Explosion_Medium" }],
+                        if big { SPEC_EXPLOSION_LARGE } else { SPEC_EXPLOSION },
+                        p,
+                        1.0,
+                    );
+                    self.music_dir.add_spatial_combat(if big { 0.50 } else { 0.20 }, [wpos[0], wpos[2]], cam_xz, false);
                 } else if *radius < 6 * SCALE {
                     self.play("Explosion_Medium", SPEC_EXPLOSION, p, 1.0);
                     self.music_dir.add_spatial_combat(0.20, [wpos[0], wpos[2]], cam_xz, false);
@@ -2394,10 +2478,17 @@ impl GameAudio {
                 self.play("Impact_Land_Gen_AEON", SPEC_SHIELD, Some(wpos), 1.0);
                 self.music_dir.add_spatial_combat(0.06, [wpos[0], wpos[2]], cam_xz, world.are_allies(focus, *army));
             }
-            SimEvent::MissileLaunched { pos, is_nuke } => {
+            SimEvent::MissileLaunched { pos, is_nuke, army, .. } => {
                 let wpos = to_world(pos.0, pos.1, pos.2);
-                let cue = if *is_nuke { "UEB2305_Nuke_Fire" } else { "UEB2108_Missile_Cruise" };
-                self.play(cue, SPEC_MISSILE, Some(wpos), 1.0);
+                // Phase 152: the launching army picks its faction's silo cue (FA blueprints'
+                // `Audio.Fire`: UEB2108 / URB2108 / UAB2108 / XSB2108, UEB2305 … XSB2305).
+                let fac = Self::faction(world, *army);
+                let (own, fallback) = if *is_nuke {
+                    (fac.nuke_launch(), "UEB2305_Nuke_Fire")
+                } else {
+                    (fac.tactical_launch(), "UEB2108_Missile_Cruise")
+                };
+                self.play_first(&[own, fallback], SPEC_MISSILE, Some(wpos), 1.0);
                 if *is_nuke {
                     self.music_dir.add_combat(5.0);
                 } else {
