@@ -464,6 +464,8 @@ enum Action {
     RefreshReplays,
     ClearReplaySearch,
     ShareReplay,
+    /// Phase 109: create & save a shareable `farust://clip/...` link in the replay vault.
+    CreateClipLink,
     DownloadReplay,
     // Phase 147 playtest reports
     PlaytestSelect(usize),
@@ -538,6 +540,7 @@ struct MenuState {
     modes: Vec<crate::game_mode::GameMode>,
     vault_dir: PathBuf,
     vault_index: VaultIndex,
+    vault_clips: crate::clip::link::ClipStore,
     replays: Vec<ReplayItem>,
     replay_search: String,
     replay_download_code: String,
@@ -640,6 +643,7 @@ impl MenuState {
             modes: crate::game_mode::all_modes().0,
             vault_dir,
             vault_index: VaultIndex::default(),
+            vault_clips: crate::clip::link::ClipStore::default(),
             replays: Vec::new(),
             replay_search: String::new(),
             replay_download_code: String::new(),
@@ -983,6 +987,7 @@ impl MenuState {
     fn refresh_replays(&mut self, full_index: bool) {
         let game_opt = self.game_dir.is_dir().then_some(self.game_dir.as_path());
         self.vault_index = VaultIndex::load_or_empty(&self.vault_dir);
+        self.vault_clips = crate::clip::link::ClipStore::load_or_empty(&self.vault_dir);
         let _ = self.vault_index.sync(
             &self.vault_dir,
             game_opt,
@@ -2289,14 +2294,17 @@ impl MenuState {
             }
         }
 
-        // Share / Download-by-code controls along bottom of right details panel.
-        let share_btn_w = if has_sel { 112.0 } else { 0.0 };
-        let dl_btn_w = 112.0;
-        let gap = 8.0;
+        // Share / Clip / Download-by-code controls along bottom of right details panel.
+        let share_btn_w = if has_sel { 86.0 } else { 0.0 };
+        let clip_btn_w = if has_sel { 72.0 } else { 0.0 };
+        let dl_btn_w = 104.0;
+        let gap = 6.0;
         let mut sx = det_x;
         if has_sel {
             out.push((Rect::new(sx, share_bar_y, share_btn_w, 30.0), Action::ShareReplay));
             sx += share_btn_w + gap;
+            out.push((Rect::new(sx, share_bar_y, clip_btn_w, 30.0), Action::CreateClipLink));
+            sx += clip_btn_w + gap;
         }
         let code_w = (det_x + det_w - sx - dl_btn_w - gap).max(90.0);
         out.push((Rect::new(sx, share_bar_y, code_w, 30.0), Action::Focus(FocusField::ReplayDownloadCode)));
@@ -2398,9 +2406,14 @@ impl MenuState {
                 c.text_in(val_r, body(13.0), &fit, col, Align::Left);
                 my += 20.0;
             }
+            let saved_clips = self.vault_clips.for_entry(e).len();
             if let Some(ref code) = e.share_code {
                 c.text(mx, my, bold(13.0), "Share", theme::DIM);
-                c.text(mx + 74.0, my, bold(13.0), code, theme::GOLD);
+                let label = if saved_clips > 0 { format!("{code} · {saved_clips} clip(s)") } else { code.clone() };
+                c.text(mx + 74.0, my, bold(13.0), &label, theme::GOLD);
+            } else if saved_clips > 0 {
+                c.text(mx, my, bold(13.0), "Clips", theme::DIM);
+                c.text(mx + 74.0, my, bold(13.0), &format!("{saved_clips} saved"), theme::GOLD);
             }
 
             // Armies section below thumbnail.
@@ -2532,12 +2545,13 @@ impl MenuState {
                     }
                 }
                 Action::ShareReplay => c.button(r, "SHARE", st),
+                Action::CreateClipLink => c.button(r, "CLIP", st),
                 Action::Focus(FocusField::ReplayDownloadCode) => {
                     c.text_field(
                         r,
                         &self.replay_download_code,
                         self.focus == FocusField::ReplayDownloadCode,
-                        "Download code (XXXX-XXXX)",
+                        "Code (XXXX-XXXX) or farust://clip/...",
                         st,
                     );
                 }
@@ -3268,7 +3282,8 @@ impl MenuState {
                     }
                 }
             }
-            Action::DownloadReplay => self.download_replay_by_code(),
+            Action::CreateClipLink => self.create_clip_link_for_selected(),
+            Action::DownloadReplay => return self.download_replay_by_code(),
             Action::SelectMod(idx) => {
                 if idx < self.mods_items.len() {
                     self.mods_selected = idx;
@@ -3571,17 +3586,87 @@ impl MenuState {
         }
     }
 
-    fn download_replay_by_code(&mut self) {
+    fn create_clip_link_for_selected(&mut self) {
+        let Some(it) = self.replays.get(self.replay_selected).cloned() else {
+            return;
+        };
+        let e = &it.entry;
+        let tick_ms = 1000 / crate::sim::TICK_HZ;
+        let max_ms = e.duration_ticks.max(10) * tick_ms;
+        let (from_ms, to_ms, title) = if let Some(bm) = e.bookmarks.first() {
+            let from = bm.tick.saturating_sub(8 * crate::sim::TICK_HZ) * tick_ms;
+            let to =
+                (bm.tick.saturating_add(6 * crate::sim::TICK_HZ) * tick_ms).min(max_ms).max(from.saturating_add(1000));
+            (from, to, Some(bm.label.clone()))
+        } else {
+            (0, max_ms.min(60_000).max(1000), Some(e.map_id.clone()))
+        };
+        let link = crate::clip::link::ClipLink {
+            replay: crate::clip::link::replay_ref_for_entry(e),
+            from_ms,
+            to_ms,
+            camera: crate::clip::camera_script::CameraScript::default(),
+            fps: Some(30),
+            title,
+        };
+        let uri = link.to_uri();
+        self.vault_clips.add(link);
+        let _ = self.vault_clips.save(&self.vault_dir);
+        let copied = copy_to_clipboard(&uri);
+        let note = if copied { " (copied)" } else { "" };
+        self.set_status(format!("Clip link{note}: {uri}"), false);
+    }
+
+    fn download_replay_by_code(&mut self) -> MenuEvent {
         let code = self.replay_download_code.trim().to_string();
         if code.is_empty() {
-            self.set_status("Enter a share code (XXXX-XXXX) to download", true);
-            return;
+            self.set_status("Enter a share code (XXXX-XXXX) or farust://clip/... link", true);
+            return MenuEvent::None;
         }
         let rv = if !self.mp_rendezvous.trim().is_empty() {
             self.mp_rendezvous.trim().to_string()
         } else {
             settings::effective_rendezvous(Some(&self.settings))
         };
+        if crate::clip::link::ClipLink::is_clip_uri(&code) {
+            let link = match crate::clip::link::ClipLink::parse(&code) {
+                Ok(l) => l,
+                Err(e) => {
+                    self.set_status(format!("Invalid clip link: {e}"), true);
+                    return MenuEvent::None;
+                }
+            };
+            match link.resolve_replay(&self.vault_dir, Some(&rv), Duration::from_secs(10)) {
+                Ok(path) => {
+                    self.replay_download_code.clear();
+                    self.vault_clips.add(link.clone());
+                    let _ = self.vault_clips.save(&self.vault_dir);
+                    self.refresh_replays(true);
+                    match Replay::load(&path) {
+                        Ok(rep) => {
+                            let bookmarks = vault::VaultIndex::bookmarks_for_path(&self.vault_dir, &path);
+                            let label =
+                                link.title.clone().unwrap_or_else(|| format!("Clip {}", link.replay.format_id()));
+                            return MenuEvent::StartReplayAt {
+                                replay: Box::new(rep),
+                                bookmarks,
+                                tick: link.from_tick(),
+                                pos: link.camera.focus_hint_milli(),
+                                label,
+                            };
+                        }
+                        Err(e) => {
+                            self.set_status(format!("Cannot open clip replay: {e}"), true);
+                            return MenuEvent::None;
+                        }
+                    }
+                }
+                Err(e) => {
+                    self.set_status(format!("Clip open failed: {e}"), true);
+                    return MenuEvent::None;
+                }
+            }
+        }
         match crate::rendezvous::download_replay_into_vault(&rv, &code, &self.vault_dir, Duration::from_secs(10)) {
             Ok((saved, dl)) => {
                 self.replay_download_code.clear();
@@ -3605,6 +3690,7 @@ impl MenuState {
             }
             Err(e) => self.set_status(format!("Download failed: {e}"), true),
         }
+        MenuEvent::None
     }
 
     fn active_field_mut(&mut self) -> Option<&mut String> {
@@ -4270,8 +4356,9 @@ impl ApplicationHandler for ShellApp {
                             if self.state.focus == FocusField::MpChat {
                                 self.state.submit_mp_chat();
                             } else if self.state.focus == FocusField::ReplayDownloadCode {
-                                self.state.download_replay_by_code();
+                                let ev = self.state.download_replay_by_code();
                                 self.state.focus = FocusField::None;
+                                self.handle_menu_event(event_loop, ev);
                             } else if self.state.focus == FocusField::ProfileName {
                                 self.state.focus = FocusField::None;
                                 self.state.profile_click(Action::ProfileRefresh);
@@ -4301,8 +4388,10 @@ impl ApplicationHandler for ShellApp {
                             if let Some(t) = &event.text {
                                 let is_search = self.state.focus == FocusField::ReplaySearch;
                                 // Phase 93: folder fields take long, non-ASCII paths.
-                                let is_path =
-                                    matches!(self.state.focus, FocusField::OptMapsDir | FocusField::OptModsDir);
+                                let is_path = matches!(
+                                    self.state.focus,
+                                    FocusField::OptMapsDir | FocusField::OptModsDir | FocusField::ReplayDownloadCode
+                                );
                                 if let Some(f) = self.state.active_field_mut() {
                                     for ch in t.chars() {
                                         let ok = if is_path {
