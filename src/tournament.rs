@@ -1385,6 +1385,8 @@ mod tests {
         let mut t = Tournament::new(1, cfg(Format::DoubleElim, 8), "Org".into());
         for n in ["A", "B", "C", "D", "E"] {
             t.join(n).unwrap();
+        }
+        for n in ["A", "B", "C", "D", "E"] {
             t.checkin(n).unwrap();
         }
         assert!(t.start(false).unwrap_err().contains("power-of-two"));
@@ -1412,7 +1414,8 @@ mod tests {
         );
         // Slot A wins every round-1 game.
         for id in 0..4u32 {
-            play(&mut t, id, &t.match_by_id(id).unwrap().a.clone().unwrap(), 50 + id as u64);
+            let w = t.match_by_id(id).unwrap().a.clone().unwrap();
+            play(&mut t, id, &w, 50 + id as u64);
         }
         // Round 2: winners {P1,P3,P5,P7} meet winners, losers meet losers, no rematches.
         let r2: Vec<(String, String)> = t
