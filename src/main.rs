@@ -308,7 +308,7 @@ fn print_usage() {
         "  farust soak [GAME_DIR] [--hours H | --minutes M] [--out DIR] [--sample-secs S] [--warmup-min M] [--window-min M] [--max-drift PCT] [--match-ticks N] [--net-ticks N] [--seed S] [--maps A,B]"
     );
     eprintln!(
-        "  farust skirmish [MAP] [GAME_DIR] [--armies 1,2] [--factions uef,cybran] [--ai D] [--ai-plan NAME[,NAME]] [--mode M] [--victory V] [--unit-cap N] [--share S] [--seed S] [--max-ticks N] [--record FILE] [--quiet] [--json]"
+        "  farust skirmish [MAP] [GAME_DIR] [--armies 1,2] [--factions uef,cybran] [--ai D] [--ai-plan NAME[,NAME]] [--nemesis PROFILE] [--mode M] [--victory V] [--unit-cap N] [--share S] [--seed S] [--max-ticks N] [--record FILE] [--quiet] [--json]"
     );
     eprintln!(
         "  farust ai-arena [GAME_DIR] [--maps M1,M2] [--seeds N|S1,S2] [--matchups A:B,C:D] [--factions F0,F1] [--max-ticks N] [--victory V] [--unit-cap N] [--threads K] [--json [FILE]]"
@@ -1710,6 +1710,7 @@ fn positional_after(args: &[String], start: usize) -> Option<PathBuf> {
             || a == "--mission"
             || a == "--personality"
             || a == "--ai-plan"
+            || a == "--nemesis"
             || a == "--human-ai"
             || a == "--vault"
             || a == "--player"
@@ -1859,6 +1860,20 @@ fn parse_ai_plans(args: &[String], armies: usize) -> Result<Option<Vec<String>>,
     }
 }
 
+/// Phase 133: `--nemesis PROFILE` loads that profile's Nemesis player model
+/// (built by `farust nemesis rebuild`) as the AIs' prediction prior.
+fn parse_nemesis_model(args: &[String]) -> Result<Option<nemesis::PlayerModel>, String> {
+    match flag_str(args, "--nemesis") {
+        Some(profile) => {
+            let model = nemesis::load_model_in(&nemesis::nemesis_dir(), profile)?.ok_or_else(|| {
+                format!("no nemesis model for {profile} (build one with: farust nemesis rebuild {profile} --opt-in)")
+            })?;
+            Ok(Some(model))
+        }
+        None => Ok(None),
+    }
+}
+
 fn parse_ai_diffs(args: &[String], armies: usize) -> Result<Vec<skirmish_ai::Difficulty>, String> {
     match flag_str(args, "--ai") {
         Some(s) => skirmish_ai::parse_difficulty_list(s, armies),
@@ -1899,6 +1914,14 @@ fn cmd_skirmish(args: &[String]) -> Result<(), String> {
         }
         if !quiet {
             println!("ai-plan:  {}", plans.join(", "));
+        }
+    }
+    if let Some(model) = parse_nemesis_model(args)? {
+        for ai in ais.iter_mut() {
+            *ai = std::mem::replace(ai, skirmish_ai::ScriptedAi::new(ai.army)).with_predictor(model.clone());
+        }
+        if !quiet {
+            println!("nemesis:  predictor prior from model for {} ({} games)", model.profile, model.games);
         }
     }
     let load_ms = t0.elapsed().as_secs_f64() * 1000.0;
@@ -2195,6 +2218,11 @@ fn cmd_play(args: &[String]) -> Result<(), String> {
                 && let Some(plan) = plans.get(ai.army as usize)
             {
                 *ai = std::mem::replace(ai, skirmish_ai::ScriptedAi::new(ai.army)).with_plan(plan)?;
+            }
+        }
+        if let Some(model) = parse_nemesis_model(args)? {
+            for ai in &mut sess.ais {
+                *ai = std::mem::replace(ai, skirmish_ai::ScriptedAi::new(ai.army)).with_predictor(model.clone());
             }
         }
         (map, sess, meshes)
