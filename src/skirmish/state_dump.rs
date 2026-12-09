@@ -249,6 +249,8 @@ fn walk_unit(w: &mut Walker, u: &Unit) {
         w.put(f(&format!("buffs[{i}]")), format!("{} until {}", b.def.name, b.expires));
     }
     w.put(f("intercept_cd"), u.intercept_cd);
+    w.put(f("oc_pause"), u.oc_pause);
+    w.put(f("oc_debt"), u.oc_debt);
     w.put(f("vet_kills"), u.vet_kills);
     w.put(f("vet_level"), u.vet_level);
     w.put(f("hydro_point"), opt(u.hydro_point));

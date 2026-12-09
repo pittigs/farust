@@ -13,7 +13,9 @@ use crate::balance_parity::{AdjParityRow, Metric, bench_world_for};
 use crate::blueprint::Value;
 use crate::pathfinding::PathGrid;
 use crate::sim::SCALE;
-use crate::skirmish::{ADJ_PPM, AdjAffect, ArmySetup, Catalog, GameOptions, Skirmish, UnitId, VictoryCondition};
+use crate::skirmish::{
+    ADJ_PPM, AdjAffect, ArmySetup, Catalog, Command, GameOptions, Skirmish, UnitId, VictoryCondition,
+};
 
 /// FA `lua/armordefinition.lua`: armour name → `(damage type, multiplier)`.
 pub type ArmorTable = BTreeMap<String, Vec<(String, f64)>>;
@@ -96,6 +98,7 @@ fn dummy_type(cat: &mut Catalog, base: &str, id: &str) -> Option<()> {
     t.shield_radius = 0;
     t.ext.death_damage = 0;
     t.ext.death_outer = (0, 0);
+    t.ext.regen_per_sec = 0;
     cat.types.insert(id.into(), t);
     Some(())
 }
@@ -114,6 +117,7 @@ pub fn measure_gameplay_parity(
     let mut rows = Vec::new();
     death_nuke_rows(roots, cat, armor, &mut rows);
     adjacency_army_rows(cat, &mut rows);
+    overcharge_rows(roots, cat, armor, &mut rows);
     rows
 }
 
@@ -218,6 +222,80 @@ fn adjacency_army_rows(cat: &Catalog, rows: &mut Vec<AdjParityRow>) {
     }
     w.step();
     push(rows, &format!("{fac} + 4x own {pgen} E-build mult"), reference, mult(&w), 0.0);
+}
+
+/// Item 7: manual Overcharge (`UEL0001_unit.bp` `OverCharge` weapon): damage against
+/// plain, commander and structure armour, the pause after a shot (1 / `RateOfFire`), the
+/// energy drained per shot (`EnergyRequired`) and its rate (`EnergyDrainPerSecond`).
+fn overcharge_rows(roots: &BTreeMap<String, Value>, cat: &Catalog, armor: &ArmorTable, rows: &mut Vec<AdjParityRow>) {
+    let (acu, plain, cmd, structure) = ("UEL0001", "UEL0201", "UAL0001", "UEB1101");
+    if [acu, plain, cmd, structure].iter().any(|id| cat.get(id).is_none()) {
+        return;
+    }
+    let Some(oc) = bp_weapon(roots, acu, "OverCharge") else { return };
+    let f = |k: &str| oc.get_f64(k).unwrap_or(0.0);
+    let (damage, energy, drain, rof) = (f("Damage"), f("EnergyRequired"), f("EnergyDrainPerSecond"), f("RateOfFire"));
+    let kind = oc.get_str("DamageType").unwrap_or("Normal").to_string();
+    let mut c = cat.clone();
+    for (base, id) in [(plain, "P152_PLAIN"), (cmd, "P152_CMD"), (structure, "P152_STRUCT")] {
+        if dummy_type(&mut c, base, id).is_none() {
+            return;
+        }
+    }
+    // Only Overcharge hits the dummies: the ACU's own gun is taken off.
+    if let Some(t) = c.types.get_mut(acu) {
+        t.weapons.clear();
+    }
+    let Ok(mut w) = bench_world_for(&c, 0, 1.min(c.factions.len() - 1)) else { return };
+    let o = (256 * SCALE, 256 * SCALE);
+    let Some(a) = w.spawn_unit(0, acu, o) else { return };
+    let d = 20 * SCALE;
+    let victims: Vec<Option<UnitId>> =
+        [("P152_PLAIN", (o.0 + d, o.1)), ("P152_CMD", (o.0, o.1 + d)), ("P152_STRUCT", (o.0 - d, o.1 - d / 2))]
+            .iter()
+            .map(|(id, p)| w.spawn_unit(1, id, *p))
+            .collect();
+    for v in victims.iter().flatten() {
+        w.bench_hold(*v, w.unit(*v).map(|u| (u.pos.x, u.pos.y)).unwrap_or(o), None, false);
+    }
+    let mut pause = None;
+    let mut debt = None;
+    let mut drain_rate = None;
+    for (k, v) in victims.iter().enumerate() {
+        let Some(v) = *v else { continue };
+        w.bench_set_resources(0, 100_000 * SCALE, 100_000 * SCALE);
+        if !w.apply_command_direct(0, Command::Overcharge { unit: a, target: v }) {
+            return;
+        }
+        for _ in 0..200 {
+            let (before, debt0) = w.unit(a).map(|u| (u.oc_pause, u.oc_debt)).unwrap_or((0, 0));
+            w.step();
+            let u = w.unit(a);
+            if k == 0 && pause.is_none() && u.is_some_and(|u| u.oc_pause > before) {
+                pause = u.map(|u| u.oc_pause as f64 / 10.0);
+                debt = u.map(|u| u.oc_debt as f64 / SCALE as f64);
+            } else if k == 0 && pause.is_some() && drain_rate.is_none() {
+                drain_rate = u.map(|u| (debt0 - u.oc_debt) as f64 / SCALE as f64 * 10.0);
+            }
+            if u.is_some_and(|u| {
+                u.oc_pause == 0
+                    && u.oc_debt == 0
+                    && !matches!(u.orders.front(), Some(crate::skirmish::UnitOrder::Overcharge(_)))
+            }) {
+                break;
+            }
+        }
+        w.run(30);
+    }
+    let m = |w: &Skirmish, id: Option<UnitId>| id.and_then(|id| hp_lost(w, id));
+    push(rows, &format!("{acu} Overcharge vs {plain}"), damage, m(&w, victims[0]), 1.0);
+    let mc = armor_mult(armor, &armor_of(roots, cmd), &kind);
+    push(rows, &format!("{acu} Overcharge vs {cmd} (x{mc})"), damage * mc, m(&w, victims[1]), 1.0);
+    let ms = armor_mult(armor, &armor_of(roots, structure), &kind);
+    push(rows, &format!("{acu} Overcharge vs {structure} (x{ms})"), damage * ms, m(&w, victims[2]), 1.0);
+    push(rows, &format!("{acu} Overcharge pause (s)"), (10.0 / rof).round() / 10.0, pause, 0.0);
+    push(rows, &format!("{acu} Overcharge energy per shot"), energy, debt, 0.0);
+    push(rows, &format!("{acu} Overcharge drain (E/s)"), drain, drain_rate, 0.0);
 }
 
 #[cfg(test)]

@@ -95,6 +95,61 @@ pub const OVERCHARGE_DAMAGE: i64 = 12_000 * SCALE;
 pub const OVERCHARGE_SPLASH: i64 = 2_500;
 /// ACU Overcharge range.
 pub const OVERCHARGE_RANGE: i64 = 22 * SCALE;
+
+/// Phase 152: an `OverCharge` weapon from the blueprint (all four FA ACUs: `Damage = 12000`,
+/// `DamageRadius = 2.5`, `DamageType = 'Overcharge'`, `EnergyRequired = 5000`,
+/// `EnergyDrainPerSecond = 5000`, `EnergyChargeForFirstShot = false`, `MaxRadius = 22`,
+/// `MuzzleVelocity = 25`, `RateOfFire = 0.3`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OverchargeSpec {
+    pub damage: i64,
+    pub splash: i64,
+    pub range: i64,
+    /// Milli-units per tick.
+    pub speed: i64,
+    /// `EnergyRequired`, drained *after* each shot (`defaultweapons.lua` `StartEconomyDrain`
+    /// runs from `RackSalvoFiringState` once the shot is out; the first shot is free of
+    /// charge time because `EnergyChargeForFirstShot = false`).
+    pub energy: i64,
+    /// `EnergyDrainPerSecond` per tick; the next shot waits until the drain is paid
+    /// (`RackSalvoFireReadyState` `WaitFor(self.EconDrain)`).
+    pub drain_per_tick: i64,
+    /// `1 / RateOfFire` in ticks: `UEL0001_script.lua` `PauseOvercharge` keeps Overcharge
+    /// paused that long after every shot.
+    pub pause_ticks: u32,
+}
+
+impl OverchargeSpec {
+    pub const FA_ACU: OverchargeSpec = OverchargeSpec {
+        damage: OVERCHARGE_DAMAGE,
+        splash: OVERCHARGE_SPLASH,
+        range: OVERCHARGE_RANGE,
+        speed: 25 * SCALE / TICK_HZ as i64,
+        energy: OVERCHARGE_ENERGY_COST,
+        drain_per_tick: OVERCHARGE_ENERGY_COST / TICK_HZ as i64,
+        pause_ticks: 33,
+    };
+
+    fn from_weapon(w: &Value) -> Self {
+        let q = |v: f64| (v * SCALE as f64).round() as i64;
+        let d = Self::FA_ACU;
+        let rof = w.get_f64("RateOfFire").filter(|r| *r > 0.0).unwrap_or(0.3);
+        let energy = w.get_f64("EnergyRequired").map(q).unwrap_or(d.energy).max(0);
+        OverchargeSpec {
+            damage: w.get_f64("Damage").map(q).unwrap_or(d.damage),
+            splash: w.get_f64("DamageRadius").map(q).unwrap_or(d.splash),
+            range: w.get_f64("MaxRadius").map(q).unwrap_or(d.range),
+            speed: w.get_f64("MuzzleVelocity").map(|v| q(v) / TICK_HZ as i64).unwrap_or(d.speed).max(1),
+            energy,
+            drain_per_tick: w
+                .get_f64("EnergyDrainPerSecond")
+                .map(|v| q(v) / TICK_HZ as i64)
+                .unwrap_or(d.drain_per_tick)
+                .max(1),
+            pause_ticks: (TICK_HZ as f64 / rof).round().max(1.0) as u32,
+        }
+    }
+}
 /// Phase 18: Forged Alliance default per-army unit cap.
 pub const DEFAULT_UNIT_CAP: u32 = 1000;
 /// Phase 18: anti-nuke interceptor cost (projectile blueprint `TIMMissileIntercerptor01`).
@@ -377,6 +432,9 @@ pub struct UnitTypeExt {
     pub missile_outer: (i64, i64),
     /// Phase 152: `Defense.ArmorType` (FA `lua/armordefinition.lua`).
     pub armor: ArmorClass,
+    /// Phase 152: the blueprint's `OverCharge` weapon (`None`: commanders use
+    /// [`OverchargeSpec::FA_ACU`]).
+    pub overcharge: Option<OverchargeSpec>,
     /// Phase 33: `Buffs.Stun` — (ticks, radius, on EMP impact, on death).
     pub stun: Option<(u32, i64, bool, bool)>,
     /// Phase 33: `UNTARGETABLE` category (orbital satellites).
@@ -2012,6 +2070,10 @@ impl UnitTypeExt {
                 out.missile_outer = (q(od), q(or));
             }
         }
+        out.overcharge = raw_weapons
+            .iter()
+            .find(|w| w.get_str("Label") == Some("OverCharge") && !weapon_enhancement_gated(w))
+            .map(|w| OverchargeSpec::from_weapon(w));
         out.armor = ArmorClass::from_fa(root.get("Defense").and_then(|d| d.get_str("ArmorType")).unwrap_or("Normal"));
         if let Some(st) = root.get("Buffs").and_then(|b| b.get("Stun"))
             && st.get_str("BuffType") == Some("STUN")
@@ -3477,6 +3539,10 @@ pub struct Unit {
     pub shield_regen: i64,
     /// Missile defense: ticks until the next interception.
     pub intercept_cd: u32,
+    /// Phase 152: ticks Overcharge stays paused after a shot (FA `PauseOvercharge`).
+    pub oc_pause: u32,
+    /// Phase 152: Overcharge energy still to drain before the next shot (FA `EconDrain`).
+    pub oc_debt: i64,
     still_ticks: u32,
     /// Armies (bit = army id) whose omni sensors (or allies') reveal this cloaked unit.
     omni_mask: u16,
@@ -7041,6 +7107,8 @@ impl Skirmish {
                 shield_upkeep: t.shield_energy_upkeep,
                 shield_regen: t.shield_regen_per_tick,
                 intercept_cd: 0,
+                oc_pause: 0,
+                oc_debt: 0,
                 still_ticks: 0,
                 formation: 0,
                 path_snap: None,
@@ -7760,6 +7828,23 @@ impl Skirmish {
                 continue;
             }
             let a = &mut self.armies[u.army as usize];
+            // Phase 152: Overcharge pause and its post-shot drain (`EnergyDrainPerSecond`).
+            if u.oc_pause > 0 {
+                u.oc_pause -= 1;
+                any_left = true;
+            }
+            if u.oc_debt > 0 {
+                let rate = self
+                    .catalog
+                    .get(&u.type_id)
+                    .and_then(|t| t.ext.overcharge)
+                    .unwrap_or(OverchargeSpec::FA_ACU)
+                    .drain_per_tick;
+                let pay = u.oc_debt.min(rate).min(a.energy.max(0));
+                a.energy -= pay;
+                u.oc_debt -= pay;
+                any_left = true;
+            }
             for w in &mut u.weapons {
                 if w.energy_debt > 0 {
                     let rate = if w.energy_drain_per_tick > 0 { w.energy_drain_per_tick } else { w.energy_debt };
@@ -11197,28 +11282,47 @@ impl Skirmish {
                 _ => continue,
             };
 
-            if role == Role::Commander
+            let oc_spec = (role == Role::Commander)
+                .then(|| {
+                    self.units
+                        .get(&id)
+                        .and_then(|u| self.catalog.get(&u.type_id))
+                        .and_then(|t| t.ext.overcharge)
+                        .unwrap_or(OverchargeSpec::FA_ACU)
+                })
+                .or_else(|| {
+                    self.units.get(&id).and_then(|u| self.catalog.get(&u.type_id)).and_then(|t| t.ext.overcharge)
+                });
+            if let Some(oc) = oc_spec
                 && let Some(tid) = overcharge
                 && let Some(t) = self.unit(tid).filter(|t| t.targetable_by(army))
             {
                 let tp = (t.pos.x, t.pos.y);
                 let t_alt = t.altitude;
-                let reach = (overcharge_range(&self.units[&id]) + t.radius) as i128;
-                if dist_sq(pos, tp) <= reach * reach && self.armies[army as usize].energy >= OVERCHARGE_ENERGY_COST {
-                    self.armies[army as usize].energy -= OVERCHARGE_ENERGY_COST;
+                let me = &self.units[&id];
+                let reach = (overcharge_range(me).max(oc.range) + t.radius) as i128;
+                // Phase 152: FA's Overcharge waits out `PauseOvercharge` (1 / RateOfFire) and the
+                // previous shot's energy drain, and is only offered while storage holds more
+                // than `EnergyRequired` (`lua/ui/game/orders.lua` L651); the energy is then
+                // drained after the shot (see [`OverchargeSpec`]).
+                let ready = me.oc_pause == 0 && me.oc_debt == 0;
+                if ready && dist_sq(pos, tp) <= reach * reach && self.armies[army as usize].energy > oc.energy {
                     let tick = self.tick;
                     if let Some(me) = self.units.get_mut(&id) {
                         me.last_shot = Some((tid, tick));
                         me.orders.pop_front();
+                        me.oc_pause = oc.pause_ticks;
+                        me.oc_debt = oc.energy;
                     }
+                    self.weapon_charge_active = true;
                     self.shots_fired += 1;
                     self.spawn_projectile_full(
                         army,
                         Vec2 { x: pos.0, y: pos.1 },
                         Vec2 { x: tp.0, y: tp.1 },
-                        25 * SCALE / TICK_HZ as i64,
-                        OVERCHARGE_DAMAGE,
-                        OVERCHARGE_SPLASH,
+                        oc.speed,
+                        oc.damage,
+                        oc.splash,
                         true,
                         false,
                         false,
@@ -11235,7 +11339,7 @@ impl Skirmish {
                         && let Some(p) = self.projectiles.get_mut(&(self.next_projectile_id - 1))
                     {
                         p.stun_ticks = oc_stun;
-                        p.stun_radius = OVERCHARGE_SPLASH;
+                        p.stun_radius = oc.splash;
                     }
                     self.emit_event(SimEvent::WeaponFired {
                         from: (pos.0, pos.1, alt + 2 * SCALE),
@@ -12604,6 +12708,11 @@ impl Skirmish {
                 }
                 for v in [u.max_hp, u.enh.build_rate, u.intercept_cd as i64] {
                     m(&mut h, &v.to_le_bytes());
+                }
+                if u.oc_pause > 0 || u.oc_debt > 0 {
+                    m(&mut h, b"P152OC");
+                    m(&mut h, &u.oc_pause.to_le_bytes());
+                    m(&mut h, &u.oc_debt.to_le_bytes());
                 }
             }
             // Phase 89 ability state, mixed only when non-default (pre-Phase-89 hashes kept).
@@ -14605,6 +14714,7 @@ pub(crate) mod tests {
             assert_eq!(t.ext.death_outer, (5_000 * SCALE, 40 * SCALE), "{id} outer ring");
             assert_eq!(t.ext.death_kind, DamageKind::Deathnuke, "{id} damage type");
             assert_eq!(t.ext.armor, ArmorClass::Commander, "{id} armour");
+            assert_eq!(t.ext.overcharge, Some(OverchargeSpec::FA_ACU), "{id} OverCharge weapon");
         }
         // Phase 152: strategic launchers carry the 500 / 40 outer ring (`NukeMissiles`).
         for id in ["UEB2305", "URB2305", "UAB2305", "XSB2305"] {

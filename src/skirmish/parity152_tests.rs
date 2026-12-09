@@ -231,3 +231,68 @@ fn loader_reads_outer_rings_damage_type_and_armour() {
     assert_eq!(silo.ext.armor, ArmorClass::Structure);
     assert_eq!(silo.ext.death_outer, (0, 0));
 }
+
+/// Item 7: manual Overcharge as FA's ACU scripts run it (`UEL0001_unit.bp` `OverCharge`:
+/// `Damage = 12000`, `DamageType = 'Overcharge'`, `EnergyRequired = 5000`,
+/// `EnergyDrainPerSecond = 5000`, `EnergyChargeForFirstShot = false`, `RateOfFire = 0.3`):
+/// the shot needs more than 5000 stored (`lua/ui/game/orders.lua` L651), the 5000 drain
+/// after it at 500 per tick (`defaultweapons.lua` `StartEconomyDrain`), Overcharge stays
+/// paused 1 / 0.3 s = 33 ticks (`UEL0001_script.lua` `PauseOvercharge`), and armour scales
+/// the hit (`armordefinition.lua`: Commander 0.033333, Structure 0.066666).
+#[test]
+fn overcharge_pauses_drains_after_the_shot_and_is_scaled_by_armour() {
+    let mut c = test_catalog();
+    for (id, role, armor) in [
+        ("OCN", Role::Mobile, ArmorClass::Normal),
+        ("OCC", Role::Mobile, ArmorClass::Commander),
+        ("OCS", Role::PointDefense, ArmorClass::Structure),
+    ] {
+        let mut t = ty(id, role, 100_000, 0, 0, 0);
+        t.radius = SCALE / 2;
+        t.ext.armor = armor;
+        c.types.insert(id.into(), t);
+    }
+    c.types.get_mut("RC").unwrap().storage_energy = 100_000 * SCALE;
+    let mut w = world_with(c);
+    let acu = w.spawn_unit(0, "RC", (100 * SCALE, 100 * SCALE)).unwrap();
+    // Out of the ACU's own gun (20) but inside Overcharge range (22).
+    let n = w.spawn_unit(1, "OCN", (121 * SCALE, 100 * SCALE)).unwrap();
+    let cm = w.spawn_unit(1, "OCC", (100 * SCALE, 121 * SCALE)).unwrap();
+    let st = w.spawn_unit(1, "OCS", (79 * SCALE, 100 * SCALE)).unwrap();
+    // Below `EnergyRequired` stored (after this tick's income): no shot.
+    w.bench_set_resources(0, 10_000 * SCALE, 4_900 * SCALE);
+    w.rebuild_spatial();
+    w.issue(0, Command::Overcharge { unit: acu, target: n });
+    w.step();
+    assert!(w.armies()[0].energy <= 5_000 * SCALE);
+    assert_eq!(w.unit(acu).unwrap().oc_debt, 0, "not more than 5000 stored: no shot");
+    w.armies[0].energy = 30_000 * SCALE;
+    w.step();
+    let u = w.unit(acu).unwrap();
+    assert_eq!((u.oc_debt, u.oc_pause), (5_000 * SCALE, 33), "fired; drain and pause start");
+    let e0 = w.armies()[0].energy;
+    w.step();
+    let paid = e0 - w.armies()[0].energy + w.armies()[0].income_energy;
+    assert_eq!(paid, 500 * SCALE, "drains EnergyDrainPerSecond / 10 per tick");
+    // A second order waits out the pause, then fires.
+    w.issue(0, Command::Overcharge { unit: acu, target: cm });
+    let mut fired_at = None;
+    let mut prev = w.unit(acu).unwrap().oc_pause;
+    for k in 0..60 {
+        w.step();
+        let p = w.unit(acu).unwrap().oc_pause;
+        if p > prev {
+            fired_at = Some(k);
+            break;
+        }
+        prev = p;
+    }
+    assert_eq!(fired_at, Some(31), "second shot right after the 33-tick pause");
+    w.run(40);
+    w.issue(0, Command::Overcharge { unit: acu, target: st });
+    w.run(40);
+    let lost = |w: &Skirmish, id: UnitId| (100_000 * SCALE - w.unit(id).unwrap().hp) / SCALE;
+    assert_eq!(lost(&w, n), 12_000, "Normal armour: full 12000");
+    assert_eq!(lost(&w, cm), 399, "Commander armour: 12000 x 0.033333");
+    assert_eq!(lost(&w, st), 799, "Structure armour: 12000 x 0.066666");
+}
