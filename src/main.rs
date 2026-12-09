@@ -47,6 +47,7 @@ mod fuzz_sim;
 mod game_mode;
 mod gamepad;
 mod gltf;
+mod golden;
 mod gpu_ctx;
 mod gpu_cull;
 mod gpu_particles;
@@ -1567,7 +1568,7 @@ fn cmd_bench_multicore(args: &[String]) -> Result<(), String> {
     // 4. Single-threaded deterministic sim gate (must remain identical to Phase 4 golden hash)
     let (_, sim_report) = sim::run_selftest(10_000, sim::DEFAULT_SEED);
     let sim_hash_hex = format!("{:016x}", sim_report.hash);
-    let expected_golden: u64 = 0x35db8f2bd7a6faf2;
+    let expected_golden: u64 = golden::pinned("sim.selftest_10k");
     if sim_report.hash != expected_golden {
         return Err(format!("sim hash drifted: got {sim_hash_hex}, expected {expected_golden:016x}"));
     }
@@ -1614,7 +1615,7 @@ fn cmd_bench_multicore(args: &[String]) -> Result<(), String> {
         frame_nt.digest_fnv1a
     );
     println!(
-        "sim_10k_hash:   {sim_hash_hex} (matches Phase 4 golden 35db8f2bd7a6faf2, alive={}, shots={}, kills={})",
+        "sim_10k_hash:   {sim_hash_hex} (matches Phase 4 golden {expected_golden:016x}, alive={}, shots={}, kills={})",
         sim_report.units_alive, sim_report.shots_fired, sim_report.kills
     );
     Ok(())

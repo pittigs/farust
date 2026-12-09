@@ -7651,10 +7651,10 @@ mod tests {
             src.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3))
         };
         let (t, i, d) = shadow_variant_sources(false);
-        assert_eq!(fnv(&t), 0x891d_5b04_0099_d9d7, "terrain shader (shadows off) changed");
-        // Phase 159 re-pinned the instanced shader: per-faction construction build-up.
-        assert_eq!(fnv(&i), 0xd932_e5eb_33e8_7773, "instanced shader (shadows off) changed");
-        assert_eq!(fnv(&d), 0xfdb4_4c49_6823_6615, "decal shader (shadows off) changed");
+        // Pins (and their history) live in tests/golden-hashes.txt.
+        crate::golden::check("shader.terrain_shadows_off", fnv(&t));
+        crate::golden::check("shader.instanced_shadows_off", fnv(&i));
+        crate::golden::check("shader.decal_shadows_off", fnv(&d));
         let (t_on, i_on, d_on) = shadow_variant_sources(true);
         for src in [&t_on, &i_on, &d_on] {
             assert!(src.contains("fn sample_shadow_csm(") && src.contains("var<uniform> csm: Csm;"));
