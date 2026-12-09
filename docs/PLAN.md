@@ -4759,7 +4759,7 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
 
 ### Arc T — Community (106–110)
 
-### Phase 106 — Friends, parties & presence (planned)
+### Phase 106 — Friends, parties & presence (in progress 2026-12-09)
 - Rendezvous friends list (names only, opt-in), party queue for 2v2, presence
   (in menu / in lobby / watching), invites without codes.
 - Exit: 3 clients befriend, form a party, queue as a pair and are matched together.
@@ -4776,7 +4776,7 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
   fixed settings, results from confirmed final hashes, casting integration.
 - Exit: an 8-player headless bracket runs to a champion with every result confirmed.
 
-### Phase 109 — Clips & video export (planned)
+### Phase 109 — Clips & video export (in progress 2026-12-09)
 - Deterministic replay rendering to video (offline, fixed frame rate, audio mix),
   highlight detection (big fights, experimental deaths), shareable clip links in the vault.
 - Exit: a 60 s clip renders bit-identically twice to the same frames; the highlight
@@ -4811,7 +4811,7 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
   Linux, Wayland/X11 matrix, HiDPI and multi-monitor checks.
 - Exit: the Phase 63 exit plus an ARM64 Linux client in the same match.
 
-### Phase 115 — Localization of farust strings (planned)
+### Phase 115 — Localization of farust strings (in progress 2026-12-09)
 - All engine-owned strings (menus, campaign shell, errors) in translatable files, with
   community translation workflow and RTL-safe text layout checks.
 - Exit: the menu and HUD in 3 non-English languages with 100 % engine-string coverage.
@@ -4836,7 +4836,7 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
 - Exit: a sample balance patch goes from data change → harness → tuner check →
   release notes automatically.
 
-### Phase 119 — Contributor experience (planned)
+### Phase 119 — Contributor experience (in progress 2026-12-09)
 - `CONTRIBUTING.md`, architecture overview, good-first-issue labels, faster CI
   (cache, split test shards), golden-hash re-baseline helper.
 - Exit: CI wall time ≤ 15 min; a fresh checkout builds and passes tests by following
