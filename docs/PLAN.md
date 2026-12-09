@@ -5728,7 +5728,7 @@ games). Sim phases bump `RULES_VERSION`; FA-only matches keep their golden hashe
     archive entry 26 added); not verified by playing a rules-26 replay through the legacy
     dispatcher in this phase.
 
-### Phase 128 — Faction presentation (planned)
+### Phase 128 — Faction presentation (in progress 2026-12-09)
 - Faction select screen with lore blurbs, faction UI themes, announcer and unit voice
   sets (original recordings or licensed TTS), music stingers, per-faction tutorial
   challenge (Phase 104), loc strings for every new unit.
@@ -5804,7 +5804,7 @@ model only changes between matches and its snapshot is part of the match setup.
 - **Owner judgement of Nemesis plan play is pending: awaiting owner.** Phase 132+ (player
   model, prediction, bandit) not started.
 
-### Phase 132 — Player model from replays (planned)
+### Phase 132 — Player model from replays (in progress 2026-12-09)
 - Extract openings, composition curves, aggression, tech timings and weak spots from replays
   into a per-profile model (`<data>/nemesis/`, opt-in, deletable, local only);
   `farust nemesis rebuild|show|forget`. Deterministic: same replays → bit-identical model.
@@ -6953,7 +6953,7 @@ challenge solutions gold). 1 thread == 8 threads: all challenge hashes identical
   bones are not driven separately.
 - FA's engine reset time for mobile turrets is not in the Lua; farust keeps its 4 s hold.
 
-### Phase 152 — Gameplay parity leftovers (planned; one rules bump)
+### Phase 152 — Gameplay parity leftovers (in progress 2026-12-09; one rules bump)
 - Small known gaps against FA collected during 97, 144 and 145, done together so replays
   break once: the ACU death nuke's outer ring (5000 damage to radius 40); energy and mass
   stall scaling everything proportionally instead of all-or-nothing upkeep; adjacency
