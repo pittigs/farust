@@ -3958,8 +3958,12 @@ when at 0:00 do say "HQ briefing" voice X01_HQ_M01_02881; say "Fletcher reply" v
         assert!(q.current.as_ref().unwrap().unvoiced, "unresolvable offline cues fall back to reading time");
         assert_eq!(w.state_hash(), hash_before, "dialogue playback never mutates sim state");
 
+        // Since Phase 128 the offline engine also indexes the shipped content WAV packs, so it
+        // exists without an FA install; the voiced half needs FA's mission voice banks.
         let gd = crate::scd::default_game_dir();
-        if let Some(mut real_ga) = GameAudio::offline(&gd) {
+        if crate::platform::is_fa_install(&gd)
+            && let Some(mut real_ga) = GameAudio::offline(&gd)
+        {
             assert_eq!(real_ga.pump_transmission(&mut q_real), Some(true));
             assert_eq!(real_ga.played.get("X01_HQ_M01_02881"), Some(&1));
             assert!(real_ga.played.contains_key("UI_Comm_UEF_In"), "{:?}", real_ga.played);
