@@ -94,8 +94,14 @@ fn scaffolded_mod_passes_faction_check_and_package_check() {
     assert!(scaffold(&dir, &opts("ember")).unwrap_err().contains("not empty"));
     let r = check_mod(&dir, Path::new("/nonexistent"), Some(crate::faction::tests::synthetic_fa_roots())).unwrap();
     assert!(r.errors.is_empty(), "{:?}", r.errors);
-    // The synthetic catalog has no maps: the tutorial's map is the only thing not checked.
-    assert!(r.warnings.iter().all(|w| w.contains("map checks skipped")), "{:?}", r.warnings);
+    // The synthetic catalog has no maps: the tutorial's map is the only thing not checked; the
+    // scaffold's lore placeholders are flagged until the modder replaces them.
+    assert!(
+        r.warnings.iter().all(|w| w.contains("map checks skipped") || w.contains("scaffold's placeholder text")),
+        "{:?}",
+        r.warnings
+    );
+    assert!(r.warnings.iter().any(|w| w.contains("scaffold's placeholder text")), "{:?}", r.warnings);
     assert!(r.notes.iter().any(|n| n.contains("10 playable unit(s)")), "{:?}", r.notes);
     assert!(r.notes.iter().any(|n| n.contains("art 10/10 units, loc 10/10 units")), "{:?}", r.notes);
     assert!(r.notes.iter().any(|n| n.contains("tutorial challenge 'ember_tutorial'")), "{:?}", r.notes);
@@ -106,6 +112,28 @@ fn scaffolded_mod_passes_faction_check_and_package_check() {
     let r = check_mod(&dir, Path::new("/nonexistent"), Some(crate::faction::tests::synthetic_fa_roots())).unwrap();
     assert!(r.errors.iter().any(|e| e.contains("cannot produce land unit EMBER_TANK")), "{:?}", r.errors);
     assert!(r.errors.iter().any(|e| e.contains("package:")), "edited file fails the hash check: {:?}", r.errors);
+
+    // Removing a unit without updating the roster names the slot, not the FA data files; the
+    // removed unit's art left behind is flagged as an orphan once the roster is fixed.
+    std::fs::remove_dir_all(dir.join("units/ember_artillery")).unwrap();
+    let r = check_mod(&dir, Path::new("/nonexistent"), Some(crate::faction::tests::synthetic_fa_roots())).unwrap();
+    assert!(
+        r.errors.iter().any(|e| e.contains("names 'EMBER_ARTILLERY'") && e.contains("update Roster")),
+        "{:?}",
+        r.errors
+    );
+    assert!(r.errors.iter().any(|e| e.contains("Ai.React names 'EMBER_ARTILLERY'")), "{:?}", r.errors);
+    let ff = dir.join("factions/ember/ember_faction.bp");
+    let text = std::fs::read_to_string(&ff).unwrap();
+    let text = text
+        .replace("{ 'ember_tank', 'ember_artillery', 'ember_flak' }", "{ 'ember_tank', 'ember_flak' }")
+        .replace("Units = { 'ember_artillery' }", "Units = { 'ember_tank' }");
+    std::fs::write(&ff, text).unwrap();
+    std::fs::write(&fac, std::fs::read_to_string(dir2.join("units/ember_factory/ember_factory_unit.bp")).unwrap())
+        .unwrap();
+    let r = check_mod(&dir, Path::new("/nonexistent"), Some(crate::faction::tests::synthetic_fa_roots())).unwrap();
+    assert!(r.errors.iter().all(|e| e.contains("package:")), "{:?}", r.errors);
+    assert!(r.warnings.iter().any(|w| w.contains("art 'ember_artillery' is shipped but no unit")), "{:?}", r.warnings);
 }
 
 #[test]

@@ -1,0 +1,20 @@
+-- Radar Mast gameplay blueprint (scaffolded by `farust faction new`, Phase 130).
+-- Edit freely: stats, weapons, categories. Art lives in factions/sporeling/units/sporeling_radar.bp.
+UnitBlueprint {
+    BlueprintId = 'sporeling_radar',
+    Description = 'Spore Listener',
+    Categories = { 'SELECTABLE', 'SPORELING', 'TECH1', 'VISIBLETORECON', 'RECLAIMABLE', 'STRUCTURE', 'SORTECONOMY', 'LAND', 'RADAR', 'INTELLIGENCE', 'BUILTBYTIER1ENGINEER', 'BUILTBYTIER2ENGINEER', 'BUILTBYTIER3ENGINEER', 'BUILTBYCOMMANDER', 'BUILTBYTIER2COMMANDER', 'BUILTBYTIER3COMMANDER' },
+    Defense = { MaxHealth = 300, Health = 300, RegenRate = 0, ArmorType = 'Structure' },
+    Display = { ContentUnit = 'sporeling_radar', UniformScale = 1 },
+    Economy = {
+        BuildCostMass = 40,
+        BuildCostEnergy = 400,
+        BuildTime = 80,
+    },
+    General = { UnitName = 'Spore Listener', TechLevel = 'RULEUTL_Basic' },
+    Intel = { VisionRadius = 20, RadarRadius = 115 },
+    Physics = { MotionType = 'RULEUMT_None', MaxSpeed = 0, SkirtSizeX = 1, SkirtSizeZ = 1, SkirtOffsetX = 0, SkirtOffsetZ = 0 },
+    Footprint = { SizeX = 1, SizeZ = 1 },
+    Help = 'Spore Listener: feels footsteps through the mycelium across a wide radius.',
+    SizeX = 1, SizeY = 0.8, SizeZ = 1,
+}

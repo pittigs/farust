@@ -9,3 +9,5 @@
 # Phase 123: the farust-content package lists the SHA-256 of every shipped file, so its bytes
 # must never be rewritten by EOL conversion on any platform.
 content/farust-content/** -text
+# Phase 130: example faction mods are content packages with the same SHA-256 lists.
+examples/factions/** -text

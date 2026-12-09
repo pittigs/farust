@@ -1,0 +1,24 @@
+-- Engineer gameplay blueprint (scaffolded by `farust faction new`, Phase 130).
+-- Edit freely: stats, weapons, categories. Art lives in factions/sporeling/units/sporeling_engineer.bp.
+UnitBlueprint {
+    BlueprintId = 'sporeling_engineer',
+    Description = 'Tendril Weaver',
+    Categories = { 'SELECTABLE', 'SPORELING', 'TECH1', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'LAND', 'ENGINEER', 'CONSTRUCTION', 'REPAIR', 'RECLAIM', 'PATROLHELPER', 'BUILTBYTIER1FACTORY', 'BUILTBYTIER2FACTORY', 'BUILTBYTIER3FACTORY' },
+    Defense = { MaxHealth = 150, Health = 150, RegenRate = 0, ArmorType = 'Normal' },
+    Display = { ContentUnit = 'sporeling_engineer', UniformScale = 1 },
+    Economy = {
+        BuildCostMass = 52,
+        BuildCostEnergy = 260,
+        BuildTime = 260,
+        BuildRate = 5.5,
+        BuildableCategory = { 'BUILTBYTIER1ENGINEER SPORELING' },
+        MaxBuildDistance = 6,
+    },
+    General = { UnitName = 'Tendril Weaver', TechLevel = 'RULEUTL_Basic' },
+    Intel = { VisionRadius = 20 },
+    Physics = { MotionType = 'RULEUMT_Amphibious', MaxSpeed = 1.9, MaxAcceleration = 1.9, TurnRate = 120 },
+    Help = 'Tendril Weaver: knits structures from spore-silk, mends allies and digests wreckage.',
+    SizeX = 0.6, SizeY = 0.6, SizeZ = 0.7,
+    Transport = { TransportClass = 1 },
+    Veteran = { Level1 = 3, Level2 = 6, Level3 = 9, Level4 = 12, Level5 = 15 },
+}

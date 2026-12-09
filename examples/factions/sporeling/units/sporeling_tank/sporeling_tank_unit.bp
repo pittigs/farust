@@ -1,0 +1,37 @@
+-- Line Tank gameplay blueprint (scaffolded by `farust faction new`, Phase 130).
+-- Edit freely: stats, weapons, categories. Art lives in factions/sporeling/units/sporeling_tank.bp.
+UnitBlueprint {
+    BlueprintId = 'sporeling_tank',
+    Description = 'Carapace Crawler',
+    Categories = { 'SELECTABLE', 'SPORELING', 'TECH1', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'LAND', 'DIRECTFIRE', 'BUILTBYTIER1FACTORY', 'BUILTBYTIER2FACTORY', 'BUILTBYTIER3FACTORY' },
+    Defense = { MaxHealth = 380, Health = 380, RegenRate = 0, ArmorType = 'Normal' },
+    Display = { ContentUnit = 'sporeling_tank', UniformScale = 1 },
+    Economy = {
+        BuildCostMass = 56,
+        BuildCostEnergy = 270,
+        BuildTime = 280,
+    },
+    General = { UnitName = 'Carapace Crawler', TechLevel = 'RULEUTL_Basic' },
+    Intel = { VisionRadius = 20 },
+    Physics = { MotionType = 'RULEUMT_Land', MaxSpeed = 3.2, MaxAcceleration = 3, TurnRate = 90 },
+    Help = 'Carapace Crawler: armoured chitin beetle with an acid spitter. The core of every brood.',
+    SizeX = 0.7, SizeY = 0.6, SizeZ = 1,
+    Transport = { TransportClass = 1 },
+    Weapon = {
+        {
+            Label = 'AcidSpitter',
+            Damage = 28,
+            DamageRadius = 0,
+            DamageType = 'Normal',
+            RateOfFire = 0.9,
+            MaxRadius = 18,
+            MuzzleVelocity = 28,
+            FireTargetLayerCapsTable = { Land = 'Land|Water|Seabed', Water = 'Land|Water|Seabed' },
+            RangeCategory = 'UWRC_DirectFire',
+            WeaponCategory = 'Direct Fire',
+            TurretBoneYaw = 'body',
+            TurretYawSpeed = 120,
+        },
+    },
+    Veteran = { Level1 = 3, Level2 = 6, Level3 = 9, Level4 = 12, Level5 = 15 },
+}
