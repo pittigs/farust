@@ -4759,10 +4759,78 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
 
 ### Arc T — Community (106–110)
 
-### Phase 106 — Friends, parties & presence (in progress 2026-12-09)
+### Phase 106 — Friends, parties & presence (done)
 - Rendezvous friends list (names only, opt-in), party queue for 2v2, presence
   (in menu / in lobby / watching), invites without codes.
 - Exit: 3 clients befriend, form a party, queue as a pair and are matched together.
+- Server: `src/rendezvous_social.rs` (child of the rendezvous, same port), new ids `60..=66`
+  after Phase 87's (`1..=59` unchanged): social hello / welcome / refused, request / done,
+  state push, party queue join. A client holds one **social session** under its ranked name,
+  authenticated by the Phase 83 per-install key (same name binding as the ladder). Friends are
+  **opt-in**: only a name whose owner opted in can receive requests; requests to unknown and
+  to not-opted-in names get the same answer. Friendship is mutual (request + accept); caps
+  200 friends, 50 open requests. **Presence** (menu / lobby / queue / playing / watching /
+  appear offline) is set by the client and pushed to friends only. **Parties** (≤ 2, in
+  memory): the leader invites an online friend, who accepts; the leader queues the party
+  (`PartyQueue(2v2)`, 1v1 refused), every member's client then opens its own queue stream
+  with `PartyQueueJoin`. The matcher treats a party as one unit (mean μ, complete only when
+  all members queued, never mixed with an incomplete party) and the 2v2 split always keeps
+  it on one team; a member leaving the party or the queue cancels the party's streams.
+  **Game invites without codes**: a lobby host invites a friend by name, the server attaches
+  the host's registered invite code (refused if no room is registered under it), the
+  friend's client joins with it. Invites expire after 10 min.
+- **Versioning**: the hello carries `SOCIAL_VERSION` (1) ahead of a length-prefixed body, so
+  any server can read it and answer a mismatch with `SocialRefused { server_version, reason }`
+  (frozen encoding) — "friends protocol mismatch: client vN, rendezvous vM (… is older; update
+  it)". A pre-106 rendezvous answers id 60 with `unknown rendezvous message`, which the client
+  reports as "this rendezvous does not support friends & parties". Frame `VERSION` byte 1,
+  lockstep `PROTOCOL_VERSION` 31 and `RULES_VERSION` unchanged (no lockstep / lobby / sim
+  change; `sim-run --ticks 10000 --hash` = `35db8f2bd7a6faf2`).
+- Storage (`social.farust-social`, `FARSO1`, next to the ratings): `o NAME` (opt-in), `f A B`
+  (friendship), `r FROM TO` (pending request) — nothing else; presence, parties and invites
+  are memory-only. Opt-out deletes every line naming the player. Every stored field of the
+  rendezvous (this phase and 47/83/84/87) is listed in `docs/RENDEZVOUS-DATA.md` for the
+  Phase 110 privacy notice.
+- CLI: `farust friends <list|opt-in|opt-out|add NAME|remove NAME|invite NAME --code CODE|online>
+  --name NAME [--rendezvous ADDR] [--presence P] [--for SECS]`; `farust party --name NAME
+  (--invite FRIEND | --join LEADER) [GAME_DIR] [--mode 2v2] …` forms the party, queues it and
+  plays the match headless like `farust queue` (shared `ranked::QueueOpts` / `play_queued`).
+- Menu: MULTIPLAYER → **FRIENDS & PARTY** (`farust menu --screen friends`,
+  `src/menu/friends_screen.rs`): sign in / OPT IN (worker thread), add friend, friends with
+  presence (PARTY / INVITE-to-my-lobby / REMOVE), requests (ACCEPT / DECLINE / CANCEL), party
+  (members, LEAVE, JOIN / DECLINE invites), game invites (JOIN connects to the friend's lobby
+  by its code, never shown; DISMISS), OPT OUT with confirm. While signed in the menu keeps the
+  presence current on every screen: lobby while a lobby session exists, playing / watching
+  while a match / replay window runs.
+- Exit met. `three_friends_party_up_and_are_matched_on_one_2v2_team` (loopback, Phase 83
+  harness, synthetic world): Ash, Birch, Cedar befriend each other (each sees the other two,
+  presence travels), Ash + Birch form a party and queue 2v2, Cedar + Dune queue solo; ratings
+  are seeded so the plain balance would split the party (Ash 1900, Birch 1800, Cedar 1300,
+  Dune 1200) — the match puts Ash + Birch on one team, all four play over lockstep to one hash
+  and get one rated verdict; the party survives, unqueued.
+  `an_incomplete_party_is_not_matched_and_a_leaver_cancels_it` (one member + three solos stay
+  unmatched; joining before the leader queued / as a non-member refused; leaving cancels the
+  stream), `friends_are_opt_in_mutual_key_bound_and_deleted_on_opt_out` (wrong key refused,
+  same answer for unknown / not-opted-in names, presence incl. offline on disconnect, restart
+  persistence, opt-out leaves only the other player's line),
+  `mismatched_social_versions_are_refused_cleanly` (newer / older client, bad body, fake
+  pre-106 server), `parties_and_game_invites_follow_the_rules`, codec / store round trips,
+  fuzz corpus now covers ids 1–66; menu `friends_page_befriends_parties_and_follows_a_game_invite`
+  (opt-in flow, ACCEPT, presence, JOIN party, JOIN game invite → MpLobby with the code, friend
+  sees "in lobby", sign-out → offline) and `friends_page_lays_out_rows_and_buttons` (4 sizes);
+  Friends added to the all-screens draw / hit tests. 1086/1086 release tests pass.
+- Real binary (local `farust rendezvous --match-ticks 600`, FA data): three `farust friends
+  opt-in` / `add` → `farust friends list` shows both friends; `farust party --invite Birch` +
+  `farust party --join Ash` + two `farust queue 2v2` → SCMP_017, Ash (army 0) and Birch
+  (army 2) on team 0, all four on `2bf6a3a04a3b0580`, rated; Cedar's `friends list` showed
+  the party as "in queue" before the match. The store held exactly `o`×3 and `f`×3 lines.
+- Leftovers: the menu cannot queue a party (no ranked play from the menu yet — Phase 83/84
+  leftover; the party panel points to `farust party`); the menu signs in only when the
+  FRIENDS page is opened (no auto sign-in at start); one session per name (a second sign-in
+  replaces the first); parties are 2v2 only (≤ 2, no 3v3+ queues exist); presence has no
+  detail (map / match); no blocking, rate limits or abuse handling on requests beyond the
+  caps (Phase 110); invites are not persisted across a server restart; no notifications
+  outside the FRIENDS page except the hub button's count.
 
 ### Phase 107 — Broadcast browser & casting II (planned)
 - List of live broadcasts on the rendezvous, watch from the menu, host-migration
