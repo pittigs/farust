@@ -1,4 +1,14 @@
 //! Phase 5 parallel render-frame preparation from a read-only simulation snapshot.
+//!
+//! The bridge from the simulation to the GPU. Each frame, [`prepare_render_frame_pool`]
+//! takes a snapshot of the world (units, wrecks, projectiles; never a mutable borrow) and
+//! builds a [`PreparedFrame`]: one [`RenderInstance`] per visible mesh with its LOD, team
+//! colour, animation phase and interpolated transform, plus overlays (selection, range rings,
+//! fog-of-war mask, vision circles, effects, strategic icons). Work is split across the job
+//! pool and must give the same result on 1 and N threads (the frame carries an FNV-1a
+//! digest that `bench-multicore` compares). Small pure helpers for unit motion
+//! presentation (banking, air pitch, take-off / landing curves, ballistic arcs) live here
+//! too. Nothing in this module can change the sim hash.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{BuildHasherDefault, Hasher};

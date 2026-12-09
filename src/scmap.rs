@@ -1,3 +1,19 @@
+//! Supreme Commander `.scmap` map files (versions up to 2.60): parser, writer and editing.
+//!
+//! [`ScMap`] holds everything the game needs from a map besides its Lua files: the 16-bit
+//! heightmap, terrain strata and their texture paths ([`TerrainStratum`],
+//! [`TerrainTextures`]), lighting and fog ([`ScMapLighting`]), water and wave generators
+//! ([`ScMapWaterParams`], [`ScMapWaveGenerator`]), sky ([`ScMapSkyBox`], cirrus layers),
+//! decals and props, plus the preview image (the raw tail is kept, so writing is exact). The
+//! writer reproduces a parsed map byte for byte (`farust map-roundtrip --all`), which the map
+//! editor, `map-edit` and the random map generator rely on; heightmap brushes
+//! ([`BrushMode`]) edit it in world space.
+//!
+//! The sim reads only the heightmap and water level from here (through
+//! [`crate::skirmish::MapContext`] and [`crate::terrain`]); everything else feeds the
+//! renderer ([`crate::scene`], [`crate::viewer`]). Marker positions (start spots, mass,
+//! hydrocarbons) come from the map's `_save.lua` ([`crate::scenario`]).
+
 use std::fs;
 use std::path::Path;
 

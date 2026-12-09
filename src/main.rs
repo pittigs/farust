@@ -1,3 +1,19 @@
+//! FARust: a Rust engine for *Supreme Commander: Forged Alliance* that runs on the player's
+//! own game data (GPL-3.0-or-later). One binary crate; this file is its entry point.
+//!
+//! - `mod` declarations for every module (the code map is `docs/ARCHITECTURE.md`).
+//! - `main()` installs the crash reporter ([`crash`]), strips the global flags
+//!   (`--mod DIR|NAME`, Steam's `+connect_lobby CODE`) and dispatches the first argument to
+//!   one `cmd_*` function per subcommand (`play`, `skirmish`, `sim-run`, `host`, `join`,
+//!   `menu`, `replay`, …); no subcommand (or only a game folder) opens the menu
+//!   ([`menu`]). `farust help` prints the full usage text kept in this file.
+//! - The small `cmd_*` functions that live here parse their flags with the shared helpers
+//!   (`flag_str`, `flag_usize`, `has_flag`, `parse_game_options`) and call into the modules;
+//!   bigger commands live next to their code (`perf_cmds`, `soak`, `ai_tune`, …).
+//!
+//! The game folder comes from an explicit `GAME_DIR` argument, else
+//! [`scd::default_game_dir`] (`FA_PATH`, the saved wizard folder, install discovery).
+
 mod achievements;
 mod adjacency_view;
 mod ai_build;

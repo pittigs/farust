@@ -2,12 +2,12 @@
 //!
 //! Every hash a test pins for determinism (the Phase 4 synthetic sim, the test-catalog AI
 //! matches) or for "this must not change by accident" (the shadows-off shader sources) is a
-//! `key = hex` line of that file, read here at compile time. Tests compare through [`check`];
+//! `key = hex` line of that file, read here at compile time. Tests compare through `check`;
 //! the file's `rules = N` line records the [`RULES_VERSION`](crate::skirmish::RULES_VERSION)
 //! the pins were taken under.
 //!
 //! Re-baselining is `scripts/golden-rebaseline.sh`: it runs the pinning tests with
-//! `FARUST_GOLDEN_OUT=<dir>` set (then [`check`] records the computed value instead of
+//! `FARUST_GOLDEN_OUT=<dir>` set (then `check` records the computed value instead of
 //! asserting), prints old → new per key and rewrites the file. It refuses when a rules-gated
 //! pin (`sim.*`, `ai.*`) changed but `RULES_VERSION` was not bumped past the file's `rules`;
 //! render pins (`shader.*`) are not rules-gated.
@@ -15,7 +15,7 @@
 /// `tests/golden-hashes.txt`, embedded.
 pub const FILE: &str = include_str!("../tests/golden-hashes.txt");
 
-/// Environment variable that switches [`check`] to record mode (the rebaseline script).
+/// Environment variable that switches `check` to record mode (the rebaseline script).
 #[cfg(test)]
 pub const OUT_ENV: &str = "FARUST_GOLDEN_OUT";
 

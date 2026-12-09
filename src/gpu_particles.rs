@@ -21,7 +21,7 @@
 //! re-encoding a frame is safe.
 //!
 //! Needs `DownlevelFlags::COMPUTE_SHADERS | INDIRECT_EXECUTION`, 5 storage buffers and 256-wide
-//! workgroups ([`ParticleSupport`]); otherwise, or with `FARUST_PARTICLES=cpu` /
+//! workgroups (`supported`); otherwise, or with `FARUST_PARTICLES=cpu` /
 //! `bench-render --particles cpu`, the CPU fallback integrates and builds the quads.
 
 use bytemuck::{Pod, Zeroable};

@@ -7,7 +7,7 @@
 //! `horizonLookup` ramp, and `CirrusPS` lays four cirrus layers (one channel of the cirrus
 //! texture each, multiplied) in `CirrusColor` on top. This module turns the parsed section
 //! into the sky shader's uniform ([`SkyDomeUniform`]) and mirrors the shader on the CPU
-//! ([`dome_colour`]) for tests. Render only; the sim never sees any of it.
+//! (`dome_colour`) for tests. Render only; the sim never sees any of it.
 //!
 //! Where the dome reaches below the horizon height (looking past the map edge) the lookup
 //! clamps to the horizon colour, so the space around the map is the map's own horizon colour
