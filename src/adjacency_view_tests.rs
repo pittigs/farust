@@ -405,7 +405,9 @@ fn drawn_link_geometry() {
     let mut draw = test_draw(view);
     append_link(&mut v, &mut i, &mut draw, &scmap, (100.0, 100.0), (103.0, 100.0), look, view, 1.0);
     assert!(i.len() % 3 == 0 && i.iter().all(|&k| (k as usize) < v.len()));
-    assert!(draw.fx_indices.len() % 3 == 0 && draw.fx_indices.iter().all(|&k| (k as usize) < draw.fx_verts.len()));
+    assert!(
+        draw.fx_indices.len().is_multiple_of(3) && draw.fx_indices.iter().all(|&k| (k as usize) < draw.fx_verts.len())
+    );
     assert!(v.iter().all(|p| p.position.iter().all(|c| c.is_finite())));
     // Glow: procedural additive (mode 0) in the UEF beam's hue (blue dominant).
     assert!(draw.fx_verts.iter().all(|p| p.mode == 0.0 && p.color[2] >= p.color[0] && p.color[3] > 0.0));

@@ -31,6 +31,7 @@ fn entries() -> impl Iterator<Item = (&'static str, &'static str)> {
 }
 
 /// The `RULES_VERSION` the pins were taken under.
+#[cfg(test)]
 pub fn rules() -> u32 {
     entries().find(|(k, _)| *k == "rules").and_then(|(_, v)| v.parse().ok()).expect("golden-hashes.txt: `rules = N`")
 }
