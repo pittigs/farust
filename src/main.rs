@@ -122,6 +122,7 @@ mod sim_profile;
 mod skirmish;
 mod skirmish_ai;
 mod soak;
+mod social;
 mod spatial;
 mod stats;
 #[cfg(feature = "steam")]
@@ -380,6 +381,12 @@ fn print_usage() {
     eprintln!("  farust ratings [1v1|2v2] [--name NAME] [--top N] [--rendezvous ADDR]");
     eprintln!("  farust profile [NAME] [--rendezvous ADDR] [--history N] [--export FILE|-] [--opt-in|--opt-out]");
     eprintln!("  farust lobby-bans [list | unban NAME | ban NAME]");
+    eprintln!(
+        "  farust friends <list|opt-in|opt-out|add NAME|remove NAME|invite NAME --code CODE|online> --name NAME [--rendezvous ADDR] [--presence P] [--for SECS]"
+    );
+    eprintln!(
+        "  farust party --name NAME (--invite FRIEND | --join LEADER) [GAME_DIR] [--mode 2v2] [--rendezvous ADDR] [--faction F] [--human-ai DIFF] [--queue-timeout SECS] [--invite-timeout SECS]"
+    );
     eprintln!(
         "  farust lobbies [--rendezvous ADDR] [--map M] [--mode 3v3|ffa|..] [--free N] [--rating MIN-MAX] [--mods any|no|yes|NAME] [--password any|no|yes] [--host NAME]"
     );
@@ -666,6 +673,8 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "ratings" => ranked::cmd_ratings(args),
         "profile" => profiles::cmd_profile(args),
         "lobbies" => lobby_ii::cmd_lobbies(args),
+        "friends" => social::cmd_friends(args),
+        "party" => social::cmd_party(args),
         "lobby-bans" => lobby_ii::cmd_lobby_bans(args),
         cmd => Err(format!("unknown command: {cmd}")),
     }

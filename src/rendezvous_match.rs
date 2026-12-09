@@ -98,13 +98,13 @@ impl QueueMode {
             Self::TwoVsTwo => 4,
         }
     }
-    fn byte(self) -> u8 {
+    pub(super) fn byte(self) -> u8 {
         match self {
             Self::OneVsOne => 1,
             Self::TwoVsTwo => 2,
         }
     }
-    fn from_byte(b: u8) -> Result<Self, String> {
+    pub(super) fn from_byte(b: u8) -> Result<Self, String> {
         match b {
             1 => Ok(Self::OneVsOne),
             2 => Ok(Self::TwoVsTwo),
@@ -885,6 +885,50 @@ struct Queued {
     rating: Rating,
     since: Instant,
     tx: mpsc::Sender<RvMsg>,
+    /// Phase 106: queued as a member of this party (matched only with all members, on one team).
+    party: Option<PartyTag>,
+}
+
+/// Phase 106: a party queue join (`id` from the social registry, `size` members).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct PartyTag {
+    pub(super) id: u64,
+    pub(super) size: usize,
+}
+
+/// Phase 106: what the matcher pairs: a solo player, or a party whose members are all queued.
+struct Unit {
+    /// Queue indices (queue order).
+    idxs: Vec<usize>,
+    /// Mean `mu` in points.
+    mu: i64,
+    /// When the unit became complete (its last member queued).
+    since: Instant,
+}
+
+/// The matchable units of `mode` in queue order (incomplete parties are skipped).
+fn units(queue: &[Queued], mode: QueueMode) -> Vec<Unit> {
+    let mut out: Vec<Unit> = Vec::new();
+    let mut parties: BTreeMap<u64, usize> = BTreeMap::new();
+    for (i, q) in queue.iter().enumerate().filter(|(_, q)| q.mode == mode) {
+        match q.party {
+            None => out.push(Unit { idxs: vec![i], mu: q.rating.mu_points(), since: q.since }),
+            Some(p) => match parties.get(&p.id) {
+                Some(&u) => out[u].idxs.push(i),
+                None => {
+                    parties.insert(p.id, out.len());
+                    out.push(Unit { idxs: vec![i], mu: 0, since: q.since });
+                }
+            },
+        }
+    }
+    for &u in parties.values() {
+        let unit = &mut out[u];
+        unit.mu = unit.idxs.iter().map(|&i| queue[i].rating.mu_points()).sum::<i64>() / unit.idxs.len() as i64;
+        unit.since = unit.idxs.iter().map(|&i| queue[i].since).max().expect("member");
+    }
+    out.retain(|u| queue[u.idxs[0]].party.is_none_or(|p| u.idxs.len() == p.size));
+    out
 }
 
 struct Seat {
@@ -958,6 +1002,7 @@ impl Matchmaker {
         self.store().claim(name, key)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn enqueue(
         &self,
         mode: QueueMode,
@@ -966,9 +1011,15 @@ impl Matchmaker {
         faction: u8,
         profile: ProfileChoice,
         tx: mpsc::Sender<RvMsg>,
+        party: Option<PartyTag>,
     ) -> Result<u64, String> {
         if !valid_name(name) {
             return Err(format!("invalid name '{name}' (1-{MAX_NAME_LEN} letters, digits, '_', '-', '.')"));
+        }
+        if let Some(p) = party
+            && (p.size == 0 || p.size > mode.players() / 2)
+        {
+            return Err(format!("a party of {} cannot queue {}", p.size, mode.label()));
         }
         let mut inner = self.lock();
         let lower = name.to_ascii_lowercase();
@@ -992,8 +1043,29 @@ impl Matchmaker {
         };
         inner.next_conn += 1;
         let conn = inner.next_conn;
-        inner.queue.push(Queued { conn, mode, name: name.to_string(), faction, rating, since: Instant::now(), tx });
+        inner.queue.push(Queued {
+            conn,
+            mode,
+            name: name.to_string(),
+            faction,
+            rating,
+            since: Instant::now(),
+            tx,
+            party,
+        });
         Ok(conn)
+    }
+
+    /// Phase 106: drops every queued member of `party` (the party changed or left the queue).
+    pub(super) fn cancel_party(&self, party: u64, reason: &str) {
+        let mut inner = self.lock();
+        inner.queue.retain(|q| {
+            let hit = q.party.is_some_and(|p| p.id == party);
+            if hit {
+                let _ = q.tx.send(RvMsg::Error(reason.to_string()));
+            }
+            !hit
+        });
     }
 
     fn status(&self, conn: u64) -> Option<QueueStatus> {
@@ -1008,32 +1080,42 @@ impl Matchmaker {
     }
 
     /// Pairs waiting players (oldest first, closest `mu` within the window) into matches.
+    /// Phase 106: a queued party is one unit (its mean `mu`, complete once every member
+    /// queued); a solo player is a unit of one. The anchor unit takes the closest units that
+    /// still fit.
     fn try_match(&self, inner: &mut MmInner, now: Instant) {
         for mode in [QueueMode::OneVsOne, QueueMode::TwoVsTwo] {
             let n = mode.players();
             loop {
-                let idx: Vec<usize> = (0..inner.queue.len()).filter(|&i| inner.queue[i].mode == mode).collect();
-                if idx.len() < n {
+                let units = units(&inner.queue, mode);
+                if units.iter().map(|u| u.idxs.len()).sum::<usize>() < n {
                     break;
                 }
                 let mut chosen: Option<Vec<usize>> = None;
-                for &a in &idx {
-                    let qa = &inner.queue[a];
-                    let wa = self.cfg.window(now.duration_since(qa.since));
-                    let mut cands: Vec<(i64, Instant, usize)> = idx
+                for (ai, a) in units.iter().enumerate() {
+                    let wa = self.cfg.window(now.duration_since(a.since));
+                    let mut cands: Vec<(i64, Instant, usize, usize)> = units
                         .iter()
-                        .filter(|&&b| b != a)
-                        .filter_map(|&b| {
-                            let qb = &inner.queue[b];
-                            let diff = (qa.rating.mu_points() - qb.rating.mu_points()).abs();
-                            let wb = self.cfg.window(now.duration_since(qb.since));
-                            (diff <= wa.max(wb)).then_some((diff, qb.since, b))
+                        .enumerate()
+                        .filter(|&(bi, _)| bi != ai)
+                        .filter_map(|(bi, b)| {
+                            let diff = (a.mu - b.mu).abs();
+                            let wb = self.cfg.window(now.duration_since(b.since));
+                            (diff <= wa.max(wb)).then_some((diff, b.since, b.idxs[0], bi))
                         })
                         .collect();
-                    if cands.len() + 1 >= n {
-                        cands.sort();
-                        let mut group = vec![a];
-                        group.extend(cands.iter().take(n - 1).map(|c| c.2));
+                    cands.sort();
+                    let mut group = a.idxs.clone();
+                    for c in &cands {
+                        if group.len() == n {
+                            break;
+                        }
+                        let u = &units[c.3];
+                        if group.len() + u.idxs.len() <= n {
+                            group.extend(&u.idxs);
+                        }
+                    }
+                    if group.len() == n {
                         chosen = Some(group);
                         break;
                     }
@@ -1051,12 +1133,24 @@ impl Matchmaker {
     }
 
     fn create_match(&self, inner: &mut MmInner, mode: QueueMode, players: Vec<Queued>, now: Instant) {
-        // Team split: 1v1 = anchor vs opponent; 2v2 = the split with the smallest mu gap.
+        // Team split: 1v1 = anchor vs opponent; 2v2 = the split with the smallest mu gap that
+        // keeps every party on one team (Phase 106).
         let (team_a, team_b): (Vec<Queued>, Vec<Queued>) = if players.len() == 4 {
             let mu: Vec<i64> = players.iter().map(|p| p.rating.mu).collect();
+            let party: Vec<Option<u64>> = players.iter().map(|p| p.party.map(|t| t.id)).collect();
+            let keeps = |s: &[usize; 2]| {
+                (0..4).all(|i| {
+                    (0..4).all(|j| party[i].is_none() || party[i] != party[j] || s.contains(&i) == s.contains(&j))
+                })
+            };
             let splits = [[0usize, 1], [0, 2], [0, 3]];
             let total: i64 = mu.iter().sum();
-            let best = splits.iter().min_by_key(|s| (2 * (mu[s[0]] + mu[s[1]]) - total).abs()).copied().unwrap();
+            let best = splits
+                .iter()
+                .filter(|s| keeps(s))
+                .min_by_key(|s| (2 * (mu[s[0]] + mu[s[1]]) - total).abs())
+                .copied()
+                .unwrap_or(splits[0]);
             let (mut a, mut b) = (Vec::new(), Vec::new());
             for (i, p) in players.into_iter().enumerate() {
                 if best.contains(&i) { a.push(p) } else { b.push(p) }
@@ -1461,6 +1555,7 @@ impl Matchmaker {
 
 /// Serves one queue stream (first message `QueueJoin`) until the client leaves or the stream
 /// closes.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn serve_queue(
     mut stream: TcpStream,
     mm: &Matchmaker,
@@ -1469,9 +1564,10 @@ pub(super) fn serve_queue(
     key: u64,
     faction: u8,
     profile: ProfileChoice,
+    party: Option<PartyTag>,
 ) {
     let (tx, rx) = mpsc::channel::<RvMsg>();
-    let conn = match mm.enqueue(mode, &name, key, faction, profile, tx) {
+    let conn = match mm.enqueue(mode, &name, key, faction, profile, tx, party) {
         Ok(c) => c,
         Err(e) => {
             let _ = send_msg(&mut stream, &RvMsg::Error(e));
@@ -1622,6 +1718,31 @@ impl QueueSession {
         faction: Option<u8>,
         profile: ProfileChoice,
     ) -> Result<(Self, QueueStatus), String> {
+        let msg = MmMsg::QueueJoin { mode, name: name.to_string(), key, faction: faction.unwrap_or(u8::MAX), profile };
+        Self::open(rendezvous_addr, name, RvMsg::Mm(msg))
+    }
+
+    /// Phase 106: joins the `mode` queue as a member of `party` (the leader queued it; every
+    /// member joins with its own stream and is matched on one team with the others).
+    pub fn join_party(
+        rendezvous_addr: &str,
+        mode: QueueMode,
+        name: &str,
+        key: u64,
+        faction: Option<u8>,
+        party: u64,
+    ) -> Result<(Self, QueueStatus), String> {
+        let msg = super::social::SoMsg::PartyQueueJoin {
+            mode,
+            name: name.to_string(),
+            key,
+            faction: faction.unwrap_or(u8::MAX),
+            party,
+        };
+        Self::open(rendezvous_addr, name, RvMsg::Social(msg))
+    }
+
+    fn open(rendezvous_addr: &str, name: &str, join: RvMsg) -> Result<(Self, QueueStatus), String> {
         if !valid_name(name) {
             return Err(format!("invalid name '{name}' (1-{MAX_NAME_LEN} letters, digits, '_', '-', '.')"));
         }
@@ -1629,8 +1750,7 @@ impl QueueSession {
         let _ = stream.set_nodelay(true);
         let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
         let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
-        let msg = MmMsg::QueueJoin { mode, name: name.to_string(), key, faction: faction.unwrap_or(u8::MAX), profile };
-        send_msg(&mut stream, &RvMsg::Mm(msg))?;
+        send_msg(&mut stream, &join)?;
         let st = wait_for(&mut stream, Duration::from_secs(5), "the queue confirmation", |m| match m {
             RvMsg::Mm(MmMsg::QueueStatus(s)) => Ok(Some(s)),
             other => Err(format!("unexpected queue reply {other:?}")),
@@ -1891,6 +2011,29 @@ pub(crate) fn test_server(tag: &str, cfg: impl FnOnce(&mut MatchmakingConfig)) -
     let replays = ReplayStoreConfig { dir: dir.join("replays"), ..ReplayStoreConfig::default() };
     let mods = super::ModStoreConfig { dir: dir.join("mods"), ..super::ModStoreConfig::default() };
     (RendezvousServer::bind_full("127.0.0.1:0", replays, mm, mods).unwrap(), dir)
+}
+
+#[cfg(test)]
+impl RendezvousServer {
+    /// Phase 106 tests: gives `name` a 2v2/1v1 rating of `mu` points (sigma 100).
+    pub(crate) fn seed_rating(&self, mode: QueueMode, name: &str, mu: i64) {
+        let mut store = self.state.matchmaker.store();
+        store.load().unwrap();
+        let s = Stored {
+            name: name.into(),
+            rating: Rating { mu: mu * 1000, sigma: 100_000 },
+            games: 10,
+            wins: 5,
+            losses: 5,
+            draws: 0,
+        };
+        store.ratings.insert((mode, name.to_ascii_lowercase()), s);
+    }
+
+    /// Players waiting in the `mode` queue.
+    pub(crate) fn queued(&self, mode: QueueMode) -> usize {
+        self.state.matchmaker.lock().queue.iter().filter(|q| q.mode == mode).count()
+    }
 }
 
 #[cfg(test)]
