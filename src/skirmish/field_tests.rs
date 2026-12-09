@@ -860,6 +860,9 @@ fn lattice_save_load_reaches_identical_hash() {
         let (ga, gb, _) = gate_line(&mut w, (150 * U, 250 * U), (330 * U, 250 * U));
         let d = spawn(&mut w, 0, DRONE, (150 * U, 262 * U));
         let c = spawn(&mut w, 0, CONDUIT, (120 * U, 420 * U));
+        // Phase 152: enough power for the gates — under FA's proportional stall the
+        // army's other upkeep would otherwise take every bit of its 2.5 E/tick.
+        spawn(&mut w, 0, "LATTICE_CORE_T3", (60 * U, 120 * U));
         (w, ga, gb, d, c)
     };
     let (w, ga, gb, d, c) = setup();

@@ -367,6 +367,10 @@ fn trace_line(w: &Skirmish, ais: [&ScriptedAi; 2], strat: &[Strat; 2]) -> String
         let inc = w.army(a as u8).map(|x| x.income_mass / 100).unwrap_or(0);
         let acu = w.commander_of(a as u8).map(|u| u.hp * 100 / u.max_hp.max(1)).unwrap_or(0);
         let (ei, ecap) = w.army(a as u8).map(|x| (x.income_energy / 100, x.energy_cap / 1000)).unwrap_or((0, 0));
+        // Phase 152: the army's stall efficiency (mass / energy, %).
+        let (effm, effe) =
+            w.army(a as u8).map(|x| (x.eff_mass_ppm / 10_000, x.eff_energy_ppm / 10_000)).unwrap_or((0, 0));
+        s.push_str(&format!(" eff {effm:>3}/{effe:>3}%"));
         let st = &strat[a];
         s.push_str(&format!(
             " | a{a} acu {acu:>3} inc {inc:>3} mex {mex:>2} e {ei:>5}/{ecap:>5} land {land:>3} sea {sea:>2} air {air:>2} nfac {nfac} tr {tr} ops {ops:?} \

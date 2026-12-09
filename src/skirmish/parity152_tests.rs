@@ -296,3 +296,118 @@ fn overcharge_pauses_drains_after_the_shot_and_is_scaled_by_armour() {
     assert_eq!(lost(&w, cm), 399, "Commander armour: 12000 x 0.033333");
     assert_eq!(lost(&w, st), 799, "Structure armour: 12000 x 0.066666");
 }
+
+/// Item 2 world: no commanders (no income), storage on every test structure, so the test
+/// sets exactly what is stored each tick.
+fn stall_world(mut c: Catalog) -> Skirmish {
+    for t in c.types.values_mut() {
+        t.storage_mass = 100_000 * SCALE;
+        t.storage_energy = 100_000 * SCALE;
+    }
+    let mut w = world_with(c);
+    w.remove_initial_commander(0);
+    w.remove_initial_commander(1);
+    w
+}
+
+fn set_stock(w: &mut Skirmish, mass: i64, energy: i64) {
+    w.armies[0].mass = mass;
+    w.armies[0].energy = energy;
+}
+
+/// Item 2: in a stall every consumer gets the same fraction of its request — FA's economy
+/// pays `GetResourceConsumed()` to all of them — instead of the lowest unit id taking
+/// everything. Two factories each asking 25 energy per tick with 25 stored progress at the
+/// same half rate.
+#[test]
+fn construction_in_a_stall_is_shared_proportionally() {
+    let mut w = stall_world(test_catalog());
+    let f1 = w.spawn_unit(0, "RF", (60 * SCALE, 60 * SCALE)).unwrap();
+    let f2 = w.spawn_unit(0, "RF", (100 * SCALE, 60 * SCALE)).unwrap();
+    for f in [f1, f2] {
+        assert!(w.apply_command_direct(0, Command::Produce { factory: f, unit_type: "RT".into(), count: 1 }));
+    }
+    let progress = |w: &Skirmish, f: UnitId| w.unit(f).unwrap().build.as_ref().map_or(0, |j| j.project.progress);
+    // RT: 250 energy over 200 work at rate 20 = 25 energy per tick each.
+    for _ in 0..3 {
+        set_stock(&mut w, 10_000 * SCALE, 25 * SCALE);
+        w.step();
+    }
+    let (p1, p2) = (progress(&w, f1), progress(&w, f2));
+    set_stock(&mut w, 10_000 * SCALE, 25 * SCALE);
+    w.step();
+    assert_eq!(w.armies()[0].eff_energy_ppm, 500_000, "25 stored for 50 requested");
+    assert_eq!((progress(&w, f1) - p1, progress(&w, f2) - p2), (10, 10), "both at half the rate 20");
+}
+
+/// Item 2: upkeep is paid at the efficiency fraction. An extractor's output scales with it
+/// (FA scales production of a unit with active maintenance by the fraction it got); a radar
+/// keeps drawing but its intel switches off for `Intel.ReactivateTime` (`Unit.lua`
+/// `IntelWatchThread`, default 10 s), then comes back.
+#[test]
+fn upkeep_scales_extractor_output_and_switches_intel_off_for_reactivate_time() {
+    let mut c = test_catalog();
+    c.types.get_mut("RM").unwrap().ext.maint_energy_per_tick = 10 * SCALE;
+    let rad = c.types.get_mut("RRAD").unwrap();
+    rad.ext.maint_energy_per_tick = 10 * SCALE;
+    rad.ext.intel.reactivate_ticks = 50;
+    let mut w = stall_world(c);
+    let m = w.spawn_unit(0, "RM", (60 * SCALE, 60 * SCALE)).unwrap();
+    let r = w.spawn_unit(0, "RRAD", (90 * SCALE, 60 * SCALE)).unwrap();
+    // Warm-up with plenty, then 10 stored for 20 requested: half.
+    set_stock(&mut w, 0, 1_000 * SCALE);
+    w.step();
+    let mut starved_at = None;
+    for _ in 0..6 {
+        set_stock(&mut w, 0, 10 * SCALE);
+        w.step();
+        assert_eq!(w.armies()[0].mass, 100, "extractor gives half of its 200 milli per tick");
+        if starved_at.is_none() && w.unit(r).unwrap().maint_stalled {
+            starved_at = Some(w.tick());
+        }
+    }
+    let t0 = starved_at.expect("radar intel switched off within one 0.5 s check");
+    assert!(!w.unit(m).unwrap().maint_stalled || w.armies()[0].eff_energy_ppm < EFF_FULL);
+    // Plenty again: the radar still waits out its reactivate time, drawing all along.
+    let mut back = None;
+    for _ in 0..80 {
+        set_stock(&mut w, 0, 1_000 * SCALE);
+        w.step();
+        assert_eq!(1_000 * SCALE - w.armies()[0].energy, 20 * SCALE, "both keep drawing their upkeep");
+        if back.is_none() && !w.unit(r).unwrap().maint_stalled {
+            back = Some(w.tick());
+        }
+    }
+    assert_eq!(back.map(|b| b - t0), Some(50), "intel back after ReactivateTime");
+}
+
+/// Item 2: a shield (`shield.lua` `OnState`) drops when its fraction is below 1 with nothing
+/// stored on two ticks running, and `ChargingUp` advances by the fraction per tick, so at
+/// half efficiency the energy-drain recharge takes twice as long.
+#[test]
+fn shield_drops_after_two_starved_ticks_and_recharges_at_the_fraction() {
+    let mut c = test_catalog();
+    let sh = c.types.get_mut("RSH").unwrap();
+    sh.ext.shield_timing.drain_recharge_ticks = 20;
+    let mut w = stall_world(c);
+    let s = w.spawn_unit(0, "RSH", (60 * SCALE, 60 * SCALE)).unwrap();
+    set_stock(&mut w, 0, 1_000 * SCALE);
+    w.step();
+    assert_eq!(w.unit(s).unwrap().shield_recharge_cd, 0);
+    set_stock(&mut w, 0, 0);
+    w.step();
+    assert_eq!(w.unit(s).unwrap().shield_recharge_cd, 0, "one starved tick: still up");
+    set_stock(&mut w, 0, 0);
+    w.step();
+    assert_eq!(w.unit(s).unwrap().shield_recharge_cd, 20, "second starved tick: down");
+    // Upkeep 10 per tick, 5 stored each tick: half efficiency, 40 ticks to recharge.
+    let mut up = None;
+    for k in 1..=60 {
+        set_stock(&mut w, 0, 5 * SCALE);
+        w.step();
+        if up.is_none() && w.unit(s).unwrap().shield_recharge_cd == 0 {
+            up = Some(k);
+        }
+    }
+    assert!(up.is_some_and(|k| (40..=42).contains(&k)), "recharge at half rate: {up:?}");
+}

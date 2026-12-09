@@ -118,6 +118,7 @@ pub fn measure_gameplay_parity(
     death_nuke_rows(roots, cat, armor, &mut rows);
     adjacency_army_rows(cat, &mut rows);
     overcharge_rows(roots, cat, armor, &mut rows);
+    stall_rows(roots, cat, &mut rows);
     rows
 }
 
@@ -296,6 +297,153 @@ fn overcharge_rows(roots: &BTreeMap<String, Value>, cat: &Catalog, armor: &Armor
     push(rows, &format!("{acu} Overcharge pause (s)"), (10.0 / rof).round() / 10.0, pause, 0.0);
     push(rows, &format!("{acu} Overcharge energy per shot"), energy, debt, 0.0);
     push(rows, &format!("{acu} Overcharge drain (E/s)"), drain, drain_rate, 0.0);
+}
+
+/// A world without commanders or income, where every unit stores plenty, so a bench sets
+/// exactly what army 0 has stored each tick.
+fn stall_world(cat: &Catalog) -> Option<Skirmish> {
+    let mut c = cat.clone();
+    for t in c.types.values_mut() {
+        t.storage_mass = t.storage_mass.max(100_000 * SCALE);
+        t.storage_energy = t.storage_energy.max(100_000 * SCALE);
+    }
+    let mut w = Skirmish::new(
+        c,
+        PathGrid::new(128, 128, 4 * SCALE),
+        (512 * SCALE, 512 * SCALE),
+        Vec::new(),
+        &[
+            ArmySetup { name: "A".into(), faction: 0, start: (20 * SCALE, 20 * SCALE), team: 0 },
+            ArmySetup { name: "B".into(), faction: 0, start: (490 * SCALE, 490 * SCALE), team: 1 },
+        ],
+        152,
+    )
+    .ok()?;
+    w.set_options(GameOptions { victory: VictoryCondition::Sandbox, ..GameOptions::default() });
+    w.remove_initial_commander(0);
+    w.remove_initial_commander(1);
+    Some(w)
+}
+
+/// Item 2: stalls as FA's economy runs them — one `GetResourceConsumed()` fraction for every
+/// consumer. Two T1 land factories with half the energy they ask for both build at half
+/// speed; a T1 extractor (`UEB1103`: 2 mass/s for 2 energy/s upkeep) at half energy gives
+/// half its mass; a T1 radar (`UEB3101` `Intel.ReactivateTime = 10`) stays dark 10 s after a
+/// shortfall; a T2 shield (`UEB4202`) drops after two starved ticks and its
+/// `ShieldEnergyDrainRechargeTime` (5 s) doubles at half efficiency.
+fn stall_rows(roots: &BTreeMap<String, Value>, cat: &Catalog, rows: &mut Vec<AdjParityRow>) {
+    let (fac, unit, mex, radar, shield) = ("UEB0101", "UEL0105", "UEB1103", "UEB3101", "UEB4202");
+    if [fac, unit, mex, radar, shield].iter().any(|id| cat.get(id).is_none()) {
+        return;
+    }
+    let econ = |id: &str, k: &str| roots.get(id).and_then(|r| r.get("Economy")).and_then(|e| e.get_f64(k));
+    let set = |w: &mut Skirmish, m: i64, e: i64| w.bench_set_resources(0, m, e);
+    // 1. Two factories sharing a 50 % energy stall.
+    if let Some(mut w) = stall_world(cat) {
+        let f1 = w.spawn_unit(0, fac, (200 * SCALE, 200 * SCALE));
+        let f2 = w.spawn_unit(0, fac, (260 * SCALE, 200 * SCALE));
+        if let (Some(f1), Some(f2)) = (f1, f2) {
+            for f in [f1, f2] {
+                w.apply_command_direct(0, Command::Produce { factory: f, unit_type: unit.into(), count: 1 });
+            }
+            let prog =
+                |w: &Skirmish, f: UnitId| w.unit(f).and_then(|u| u.build.as_ref()).map_or(0, |j| j.project.progress);
+            let per_tick = |w: &Skirmish, f: UnitId| {
+                w.unit(f).and_then(|u| u.build.as_ref()).map_or(0, |j| j.project.cost_per_step().1)
+            };
+            set(&mut w, 1_000_000 * SCALE, 1_000_000 * SCALE);
+            w.step();
+            let need = per_tick(&w, f1) + per_tick(&w, f2);
+            let rate = w.unit(f1).and_then(|u| u.build.as_ref()).map_or(1, |j| j.project.build_rate).max(1) as f64;
+            for _ in 0..3 {
+                set(&mut w, 1_000_000 * SCALE, need / 2);
+                w.step();
+            }
+            let (p1, p2) = (prog(&w, f1), prog(&w, f2));
+            for _ in 0..10 {
+                set(&mut w, 1_000_000 * SCALE, need / 2);
+                w.step();
+            }
+            let share = |d: i64| Some(d as f64 / (10.0 * rate));
+            push(rows, &format!("{fac} #1 build speed at 50% E (x)"), 0.5, share(prog(&w, f1) - p1), 0.01);
+            push(rows, &format!("{fac} #2 build speed at 50% E (x)"), 0.5, share(prog(&w, f2) - p2), 0.01);
+        }
+    }
+    // 2. Extractor output at half its upkeep.
+    if let (Some(mut w), Some(prod), Some(upkeep)) =
+        (stall_world(cat), econ(mex, "ProductionPerSecondMass"), econ(mex, "MaintenanceConsumptionPerSecondEnergy"))
+        && w.spawn_unit(0, mex, (200 * SCALE, 200 * SCALE)).is_some()
+    {
+        set(&mut w, 0, 1_000 * SCALE);
+        w.step();
+        let half = (upkeep * SCALE as f64 / 20.0) as i64;
+        for _ in 0..3 {
+            set(&mut w, 0, half);
+            w.step();
+        }
+        let m0 = w.armies()[0].mass;
+        set(&mut w, m0, half);
+        w.step();
+        let got = (w.armies()[0].mass - m0) as f64 / SCALE as f64 * 10.0;
+        push(rows, &format!("{mex} mass/s at 50% E upkeep"), prod * 0.5, Some(got), 0.01);
+    }
+    // 3. Radar dark for `Intel.ReactivateTime` after one shortfall.
+    let react = roots.get(radar).and_then(|r| r.get("Intel")).and_then(|i| i.get_f64("ReactivateTime")).unwrap_or(10.0);
+    if let Some(mut w) = stall_world(cat)
+        && let Some(r) = w.spawn_unit(0, radar, (200 * SCALE, 200 * SCALE))
+    {
+        set(&mut w, 0, 1_000 * SCALE);
+        w.step();
+        let mut off_at = None;
+        let mut on_at = None;
+        for _ in 0..400 {
+            let starve = off_at.is_none();
+            set(&mut w, 0, if starve { 0 } else { 1_000 * SCALE });
+            w.step();
+            let stalled = w.unit(r).is_some_and(|u| u.maint_stalled);
+            if off_at.is_none() && stalled {
+                off_at = Some(w.tick());
+            } else if off_at.is_some() && on_at.is_none() && !stalled {
+                on_at = Some(w.tick());
+            }
+        }
+        let dark = off_at.zip(on_at).map(|(a, b)| (b - a) as f64 / 10.0);
+        push(rows, &format!("{radar} intel dark after a stall (s)"), react, dark, 0.0);
+    }
+    // 4. Shield: down after two starved ticks; energy-drain recharge at half efficiency.
+    let drain_t = roots
+        .get(shield)
+        .and_then(|r| r.get("Defense"))
+        .and_then(|d| d.get("Shield"))
+        .and_then(|s| s.get_f64("ShieldEnergyDrainRechargeTime"))
+        .unwrap_or(5.0);
+    let upkeep = econ(shield, "MaintenanceConsumptionPerSecondEnergy").unwrap_or(0.0);
+    if let Some(mut w) = stall_world(cat)
+        && let Some(s) = w.spawn_unit(0, shield, (200 * SCALE, 200 * SCALE))
+    {
+        set(&mut w, 0, 1_000 * SCALE);
+        w.run(2);
+        let mut down = None;
+        for k in 1..=5 {
+            set(&mut w, 0, 0);
+            w.step();
+            if down.is_none() && w.unit(s).is_some_and(|u| u.shield_recharge_cd > 0) {
+                down = Some(k as f64);
+            }
+        }
+        push(rows, &format!("{shield} down after starved ticks"), 2.0, down, 0.0);
+        let half = (upkeep * SCALE as f64 / 20.0) as i64;
+        let mut up = None;
+        for k in 1..=400 {
+            set(&mut w, 0, half);
+            w.step();
+            if up.is_none() && w.unit(s).is_some_and(|u| u.shield_recharge_cd == 0) {
+                up = Some(k as f64 / 10.0);
+                break;
+            }
+        }
+        push(rows, &format!("{shield} drain recharge at 50% E (s)"), 2.0 * drain_t, up, 0.2);
+    }
 }
 
 #[cfg(test)]

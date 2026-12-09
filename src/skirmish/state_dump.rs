@@ -251,6 +251,9 @@ fn walk_unit(w: &mut Walker, u: &Unit) {
     w.put(f("intercept_cd"), u.intercept_cd);
     w.put(f("oc_pause"), u.oc_pause);
     w.put(f("oc_debt"), u.oc_debt);
+    w.put(f("intel_off"), u.intel_off);
+    w.put(f("shield_low"), u.shield_low);
+    w.put(f("econ_frac"), u.econ_frac);
     w.put(f("vet_kills"), u.vet_kills);
     w.put(f("vet_level"), u.vet_level);
     w.put(f("hydro_point"), opt(u.hydro_point));
@@ -295,6 +298,7 @@ fn walk_unit(w: &mut Walker, u: &Unit) {
         Some(b) => {
             w.put(f("build"), format!("{} at ({}, {})", b.unit_type, b.x, b.y));
             w.put(f("build.progress"), b.project.progress);
+            w.put(f("build.progress_frac"), b.project.progress_frac);
             w.put(f("build.work_total"), b.project.work_total);
             w.put(f("build.mass_point"), opt(b.mass_point));
         }
@@ -360,6 +364,8 @@ impl Skirmish {
             w.put(format!("{p}.units_lost"), a.units_lost);
             w.put(format!("{p}.kills"), a.kills);
             w.put(format!("{p}.damage_dealt"), a.damage_dealt);
+            w.put(format!("{p}.eff_ppm"), format!("{} {}", a.eff_mass_ppm, a.eff_energy_ppm));
+            w.put(format!("{p}.req"), format!("{} {}", a.req_mass, a.req_energy));
         }
         for (i, c) in self.mass_claims.iter().enumerate() {
             w.put(format!("mass_claims[{i}]"), opt(*c));

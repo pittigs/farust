@@ -397,11 +397,18 @@ fn storage_boosts_extractor_pgen_hydro_and_fabricator_output() {
     w.step();
     assert_eq!(w.unit(fab).unwrap().adj.mass_prod_ppm, 1_166_668);
     assert_eq!(w.army(0).unwrap().income_mass, 100 + 1400);
-    // Drain all stored energy: ACU makes only 2000/tick < 350_000/tick => fabricator stalls!
+    // Drain all stored energy: ACU makes only 2000/tick < 350_000/tick => fabricator stalls.
+    // Phase 152: FA pays it the army's fraction (2000 / 350_000) and scales its output by it.
     w.bench_set_resources(0, 0, 0);
     w.step();
     assert!(w.unit(fab).unwrap().maint_stalled, "fabricator stalls on energy shortage");
-    assert_eq!(w.army(0).unwrap().income_mass, 100, "stalled fabricator produces 0 mass");
+    let frac = 2_000 * 1_000_000 / 350_000;
+    let expect = 100 + 1400 * frac / 1_000_000;
+    assert!(
+        (w.army(0).unwrap().income_mass - expect).abs() <= 1,
+        "stalled fabricator produces in proportion: {} vs {expect}",
+        w.army(0).unwrap().income_mass
+    );
 }
 
 #[test]
@@ -437,7 +444,8 @@ fn upkeep_reduction_on_shield_radar_stealth_silo_and_stall_shutoff() {
     let enemy = w.spawn_unit(1, "BT", (c.0 + 60 * SCALE, c.1)).unwrap();
     w.bench_unit_mut(rad).unwrap().maint_eco[1] = 10_000;
     w.bench_set_resources(0, 0, 0);
-    w.step();
+    // Phase 152: FA checks the intel fraction every 0.5 s (`IntelWatchThread`).
+    w.run(5);
     assert!(w.unit(rad).unwrap().maint_stalled);
     assert_eq!(w.intel_visibility(0, w.unit(enemy).unwrap()), IntelVisibility::Hidden, "unpowered radar goes dark");
 
@@ -454,7 +462,7 @@ fn upkeep_reduction_on_shield_radar_stealth_silo_and_stall_shutoff() {
     let st = w.spawn_unit(0, "RSTEALTH", c).unwrap();
     let ally_tank = w.spawn_unit(0, "RT", (c.0 + 5 * SCALE, c.1)).unwrap();
     w.bench_set_resources(0, 0, 0);
-    w.step();
+    w.run(5);
     assert!(w.unit(st).unwrap().maint_stalled);
     assert!(!w.unit(ally_tank).unwrap().radar_stealth, "unpowered stealth field goes offline");
 
