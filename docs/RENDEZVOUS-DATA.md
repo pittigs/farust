@@ -36,6 +36,28 @@ Opt-out (`farust friends opt-out`, menu OPT OUT) deletes every `o`/`f`/`r` line 
 player at once and drops their parties and invites. It does not touch the ranked name binding,
 ratings or profile (those have their own opt-out / are public ladder data).
 
+## Tournaments (Phase 108)
+
+On disk: `tournaments.farust-tournaments` (`FARTO1` text) in the ratings directory
+(same `--ratings-dir` as above). One tournament is a group of lines, all keyed by the
+tournament id:
+
+| Line | Fields | Why | Kept until |
+| --- | --- | --- | --- |
+| `t ID ORGANIZER PHASE CHAMPION SWISSROUND OPENED CLOSES` | tournament id, organizer display name, phase (`reg`/`checkin`/`run`/`done`), champion name or `-`, current Swiss round, check-in open/close unix seconds | the tournament's lifecycle | server start (no expiry; finished tournaments stay listed) |
+| `c ID NAME KIND ROUNDS MAXPLAYERS TICKLIMIT CHECKINSECS SEED FACTIONRULE GAMEMODE MAPPOOL` | fixed settings of every match (map pool is comma-joined map ids) | matches cannot change their setup | with the `t` line |
+| `p ID SEED CHECKED ACTIVE NAME` | one entrant: seed (entry order), checked-in flag, active flag, display name | bracket seeding, check-in and no-show removal | with the `t` line |
+| `m ID MATCH BRACKET ROUND STATUS A B WINNER HASH TICK DRAW FORFEIT CASTER MAP SEED LOBBY TICKETA TICKETB` | one match: bracket letter (`W`/`L`/`G`/`S`), status (`pend`/`ready`/`conf`/`disp`/`walk`), both player names or `-`, winner or `-`, agreed final state hash (hex) and tick, draw flag, forfeited player or `-`, caster name or `-`, fixed map and seed, the auto-created lobby's invite code or `-`, and each player's secret report ticket | bracket state; a result counts only when both players reported the same winner and hash (a disagreement is stored as status `disp`) | with the `t` line |
+| `r ID MATCH REPORTER WINNER HASH TICK` | one player's result report (winner name or `-` for a Swiss draw, final hash, final tick) | proof of the two-sided hash confirmation | with the `t` line |
+| `n ID MATCHIDX WINNERNEXT LOSERNEXT` | feeder wiring of the bracket (`idx.a`/`idx.b`/`-`) | rebuilding the exact bracket after a restart | with the `t` line |
+| `h ID A B` / `y ID NAME` | Swiss pairing history (pairs that already met) and Swiss byes | deterministic Swiss pairing without rematches | with the `t` line |
+
+Who can see what: anyone may list tournaments and brackets; a match's lobby code and
+report tickets are only handed to that match's two players, its attached caster and
+the organizer (everyone else sees `-`). The report tickets are the only secret: they
+prove a report comes from a player of the match, on top of the name/key binding of
+the ranked ladder. No timestamps beyond the check-in window, no chat, no IP addresses.
+
 ## Ranked ladder (Phase 83)
 
 `ratings.farust-ratings` (`FARRT1`): `k NAME KEYHASH` (name binding: a hash of the
