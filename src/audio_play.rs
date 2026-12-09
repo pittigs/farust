@@ -206,7 +206,6 @@ enum VoiceBank {
 }
 
 impl VoiceBank {
-    #[cfg(test)]
     fn from_key(key: &str) -> Self {
         let k = key.trim().to_ascii_lowercase();
         match k.as_str() {

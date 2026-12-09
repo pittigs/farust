@@ -635,6 +635,18 @@ def render(uid, bp):
     return head + body + "}\n"
 
 
+def role_desc(u):
+    """Short class / role description (`<id>_desc`) paired with proper `<id>_name` and `<id>_help`."""
+    lead = u["desc"].split(":", 1)[0].split(".", 1)[0].split(";", 1)[0].strip()
+    for a, b in (("(tier 1)", "T1"), ("(tier 2)", "T2"), ("(tier 3)", "T3")):
+        lead = lead.replace(a, b)
+    if "(" in lead:
+        lead = lead.split("(", 1)[0].strip()
+    if "," in lead and len(lead) > 28:
+        lead = lead.split(",", 1)[0].strip()
+    return lead[:1].upper() + lead[1:] if lead else u["name"]
+
+
 def main():
     ids = set()
     for u in UNITS:
@@ -655,6 +667,7 @@ def main():
         keep.add(os.path.abspath(path))
         with open(path, "w", newline="\n") as f:
             f.write(render(u["id"], build(u)))
+    # Unit strings (FA strings_db format): `<id>_name`, `<id>_desc` (role/class), `<id>_help` (tooltip).
     loc_dir = os.path.join(PKG, "loc", "us")
     os.makedirs(loc_dir, exist_ok=True)
     esc = lambda t: t.replace("\\", "\\\\").replace('"', '\\"')
@@ -662,7 +675,8 @@ def main():
              "src/rustborn/gameplay/gen_rustborn_units.py.",
              "-- Translations: loc/<LANG>/rustborn_units.lua with the same keys."]
     for u in UNITS:
-        lines.append('%s_desc="%s"' % (u["id"], esc(u["name"])))
+        lines.append('%s_name="%s"' % (u["id"], esc(u["name"])))
+        lines.append('%s_desc="%s"' % (u["id"], esc(role_desc(u))))
         lines.append('%s_help="%s"' % (u["id"], esc(u["desc"])))
     with open(os.path.join(loc_dir, "rustborn_units.lua"), "w", newline="\n") as f:
         f.write("\n".join(lines) + "\n")
