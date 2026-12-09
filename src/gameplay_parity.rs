@@ -11,8 +11,9 @@ use std::path::Path;
 
 use crate::balance_parity::{AdjParityRow, Metric, bench_world_for};
 use crate::blueprint::Value;
+use crate::pathfinding::PathGrid;
 use crate::sim::SCALE;
-use crate::skirmish::{Catalog, Skirmish, UnitId};
+use crate::skirmish::{ADJ_PPM, AdjAffect, ArmySetup, Catalog, GameOptions, Skirmish, UnitId, VictoryCondition};
 
 /// FA `lua/armordefinition.lua`: armour name → `(damage type, multiplier)`.
 pub type ArmorTable = BTreeMap<String, Vec<(String, f64)>>;
@@ -112,6 +113,7 @@ pub fn measure_gameplay_parity(
 ) -> Vec<AdjParityRow> {
     let mut rows = Vec::new();
     death_nuke_rows(roots, cat, armor, &mut rows);
+    adjacency_army_rows(cat, &mut rows);
     rows
 }
 
@@ -164,6 +166,58 @@ fn death_nuke_rows(roots: &BTreeMap<String, Value>, cat: &Catalog, armor: &Armor
     push(rows, &format!("{acu} death nuke vs {cmd} (x{mc})"), both * mc, m(&w, v_cmd), 1.0);
     let ms = armor_mult(armor, &armor_of(roots, structure), &kind);
     push(rows, &format!("{acu} death nuke vs {structure} (x{ms})"), both * ms, m(&w, v_st), 1.0);
+}
+
+/// Item 3: adjacency only between structures of the same army (the engine's
+/// `OnAdjacentTo` callback; FAF `StructureUnit.lua`). Four flush T1 generators of an
+/// *allied* army leave a T1 land factory's build energy at x1.0; four own ones give the
+/// `T1PowerGeneratorAdjacencyBuffs` value.
+fn adjacency_army_rows(cat: &Catalog, rows: &mut Vec<AdjParityRow>) {
+    let (fac, pgen) = ("UEB0101", "UEB1101");
+    if cat.get(fac).is_none() || cat.get(pgen).is_none() {
+        return;
+    }
+    let cell = 4 * SCALE;
+    let Ok(mut w) = Skirmish::new(
+        cat.clone(),
+        PathGrid::new(128, 128, cell),
+        (512 * SCALE, 512 * SCALE),
+        Vec::new(),
+        &[
+            ArmySetup { name: "A".into(), faction: 0, start: (20 * SCALE, 20 * SCALE), team: 0 },
+            ArmySetup { name: "Ally".into(), faction: 0, start: (20 * SCALE, 490 * SCALE), team: 0 },
+            ArmySetup { name: "B".into(), faction: 0, start: (490 * SCALE, 490 * SCALE), team: 1 },
+        ],
+        152,
+    ) else {
+        return;
+    };
+    w.set_options(GameOptions { victory: VictoryCondition::Sandbox, ..GameOptions::default() });
+    let Some(center) = cat.get(fac).map(|t| t.snap_pos(256 * SCALE, 256 * SCALE)) else { return };
+    let Some(fid) = w.spawn_unit(0, fac, center) else { return };
+    let slots: Vec<(i64, i64)> =
+        w.adjacency_ring_slots(fid, pgen).into_iter().filter(|&(_, ok)| ok).map(|(p, _)| p).collect();
+    if slots.len() < 12 {
+        return;
+    }
+    let mult = |w: &Skirmish| w.unit(fid).map(|u| u.adj.get(AdjAffect::EnergyActive) as f64 / ADJ_PPM as f64);
+    for p in &slots[0..4] {
+        w.spawn_unit(1, pgen, *p);
+    }
+    w.step();
+    push(rows, &format!("{fac} + 4x allied {pgen} E-build mult"), 1.0, mult(&w), 0.0);
+    for p in &slots[4..8] {
+        w.spawn_unit(2, pgen, *p);
+    }
+    w.step();
+    push(rows, &format!("{fac} + 4x enemy {pgen} E-build mult"), 1.0, mult(&w), 0.0);
+    let (Some(rt), Some(gt)) = (cat.get(fac), cat.get(pgen)) else { return };
+    let reference = cat.adjacency.compute_state(rt, &[gt; 4]).get(AdjAffect::EnergyActive) as f64 / ADJ_PPM as f64;
+    for p in &slots[8..12] {
+        w.spawn_unit(0, pgen, *p);
+    }
+    w.step();
+    push(rows, &format!("{fac} + 4x own {pgen} E-build mult"), reference, mult(&w), 0.0);
 }
 
 #[cfg(test)]

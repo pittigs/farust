@@ -748,3 +748,46 @@ fn fa_live_blueprints_adjacency_smoke() {
     w.step();
     assert_eq!(w.unit(fac).unwrap().adj.energy_build_ppm, 937_500, "UEB0101 + 4x UEB1101 = -6.25%");
 }
+
+/// Phase 152 item 3: adjacency across armies as FA does it. FA's Lua
+/// (`lua/defaultunits.lua` `StructureUnit:OnAdjacentTo` L357–369) has no army test; the
+/// callback comes from the engine, which only reports neighbours of the same army (FAF
+/// `lua/sim/units/StructureUnit.lua`: "Called by the engine when a structure in the same
+/// army is finished building for each adjacent unit"; FAF issue #5981: "Adjacency doesn't
+/// work between structures in different armies"). So a flush storage of an *allied* army
+/// (same team) gives nothing, an enemy's neither, an own one +12.5 % (SIZE4 extractor).
+#[test]
+fn adjacency_only_between_structures_of_the_same_army() {
+    let mut w = Skirmish::new(
+        make_adj_catalog(),
+        PathGrid::new(64, 64, 4 * SCALE),
+        (256 * SCALE, 256 * SCALE),
+        vec![(120 * SCALE + SCALE / 2, 120 * SCALE + SCALE / 2)],
+        &[
+            ArmySetup { name: "A".into(), faction: 0, start: (20 * SCALE, 20 * SCALE), team: 0 },
+            ArmySetup { name: "Ally".into(), faction: 0, start: (20 * SCALE, 230 * SCALE), team: 0 },
+            ArmySetup { name: "B".into(), faction: 1, start: (230 * SCALE, 230 * SCALE), team: 1 },
+        ],
+        62,
+    )
+    .unwrap();
+    let c = (120 * SCALE + SCALE / 2, 120 * SCALE + SCALE / 2);
+    let mex = w.spawn_unit(0, "RM", c).unwrap();
+    let slots: Vec<(i64, i64)> =
+        w.adjacency_ring_slots(mex, "RMS").into_iter().filter(|&(_, ok)| ok).map(|(p, _)| p).collect();
+    assert!(w.are_allies(0, 1) && !w.are_allies(0, 2));
+    let ally = w.spawn_unit(1, "RMS", slots[0]).unwrap();
+    w.step();
+    assert_eq!(w.unit(mex).unwrap().adj, AdjState::NEUTRAL, "allied storage: no bonus");
+    assert!(
+        crate::skirmish::adjacency::adjacency_pairs(&w).iter().all(|p| p.giver != ally && p.receiver != ally),
+        "no link drawn to an allied neighbour"
+    );
+    let enemy = w.spawn_unit(2, "RMS", slots[1]).unwrap();
+    w.step();
+    assert_eq!(w.unit(mex).unwrap().adj, AdjState::NEUTRAL, "enemy storage: no bonus");
+    let own = w.spawn_unit(0, "RMS", slots[2]).unwrap();
+    w.step();
+    assert_eq!(w.unit(mex).unwrap().adj.mass_prod_ppm, 1_125_000, "own storage: +12.5 %");
+    let _ = (enemy, own);
+}
