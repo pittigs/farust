@@ -1508,7 +1508,7 @@ pub struct GameAudio {
     engine: AudioEngine,
     cues: HashMap<String, Option<CueId>>,
     dyn_names: HashMap<String, Option<String>>,
-    units: HashMap<UnitId, Tracked>,
+    units: BTreeMap<UnitId, Tracked>,
     stamp: u32,
     primed: bool,
     /// Phase 93: settings generation whose volumes the mixer holds (`0` = none yet).
@@ -1584,7 +1584,22 @@ impl GameAudio {
 
     /// Offline (no device) audio for headless rendering.
     pub fn offline(game_dir: &Path) -> Option<Self> {
-        Self::with_engine(AudioEngine::offline(Some(game_dir)))
+        Self::offline_opt(Some(game_dir))
+    }
+
+    /// Phase 109: offline audio for an optional FA install (still loads active content-pack audio).
+    pub fn offline_opt(game_dir: Option<&Path>) -> Option<Self> {
+        Self::with_engine(AudioEngine::offline(game_dir))
+    }
+
+    /// Phase 109: pulls `frames` stereo PCM samples from the offline mixer.
+    pub fn render_pcm(&self, frames: usize) -> Vec<f32> {
+        self.engine.render(frames)
+    }
+
+    /// Phase 109: updates the 3D listener between sim ticks (e.g. smooth camera motion).
+    pub fn set_listener_from_camera(&self, cam: &OrbitCamera) {
+        self.engine.set_listener(Listener { view_proj: cam.view_proj_matrix(), eye: cam.eye_position() });
     }
 
     fn with_engine(engine: AudioEngine) -> Option<Self> {
@@ -1595,7 +1610,7 @@ impl GameAudio {
             engine,
             cues: HashMap::new(),
             dyn_names: HashMap::new(),
-            units: HashMap::new(),
+            units: BTreeMap::new(),
             stamp: 0,
             primed: false,
             volumes_gen: 0,
@@ -3904,7 +3919,7 @@ when at 0:00 do say "HQ briefing" voice X01_HQ_M01_02881; say "Fletcher reply" v
             engine,
             cues: HashMap::new(),
             dyn_names: HashMap::new(),
-            units: HashMap::new(),
+            units: BTreeMap::new(),
             stamp: 0,
             primed: false,
             volumes_gen: 0,

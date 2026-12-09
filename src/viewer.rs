@@ -4900,6 +4900,15 @@ impl GpuSceneResources {
         )
     }
 
+    /// Phase 109: configures deterministic offline rendering — disables the GPU unit/prop
+    /// culling path (its compute pass compacts instances with `atomicAdd`, so instance order
+    /// and thus blend order of overlapping transparent draws can differ between runs) and the
+    /// compute particle pool, using the CPU culling / particle fallbacks instead.
+    pub(crate) fn enable_deterministic_mode(&mut self, device: &wgpu::Device) {
+        self.set_gpu_particles(device, false);
+        self.set_gpu_culling(device, false);
+    }
+
     /// Phase 78: switches between the compute particle pool (`on`, caller checked support) and
     /// the CPU fallback. Returns whether the pool is on.
     pub(crate) fn set_gpu_particles(&mut self, device: &wgpu::Device, on: bool) -> bool {

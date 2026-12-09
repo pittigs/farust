@@ -311,8 +311,28 @@ pub fn army_econ(world: &Skirmish, army: crate::skirmish::ArmyId) -> UnitEcon {
     t
 }
 
-/// Seconds since the first call (HUD animations such as the stall flash).
+static FIXED_UI_CLOCK_BITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(u32::MAX);
+
+/// Phase 109: pins [`ui_clock_secs`] to deterministic game time during offline clip rendering
+/// (`None` restores the live wall clock).
+pub fn set_fixed_ui_clock(secs: Option<f32>) {
+    let bits = match secs {
+        Some(t) if t.is_finite() => {
+            let b = t.to_bits();
+            if b == u32::MAX { (t + f32::EPSILON).to_bits() } else { b }
+        }
+        _ => u32::MAX,
+    };
+    FIXED_UI_CLOCK_BITS.store(bits, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Seconds since the first call (HUD animations such as the stall flash), or the pinned game
+/// clock when [`set_fixed_ui_clock`] is active.
 pub fn ui_clock_secs() -> f32 {
+    let bits = FIXED_UI_CLOCK_BITS.load(std::sync::atomic::Ordering::Relaxed);
+    if bits != u32::MAX {
+        return f32::from_bits(bits);
+    }
     static T0: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     T0.get_or_init(std::time::Instant::now).elapsed().as_secs_f32()
 }
