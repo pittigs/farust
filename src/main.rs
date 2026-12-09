@@ -174,7 +174,7 @@ fn print_usage() {
     );
     eprintln!("  farust coach suite [GAME_DIR] [--threads N] [--synthetic] [--json]");
     eprintln!(
-        "  farust nemesis rebuild|show|forget [PROFILE] [--opt-in] [--replays DIR] [--game-dir DIR] [--army N] [REPLAY...]  (Phase 132: local opt-in player model from replays)"
+        "  farust nemesis rebuild|show|forget|plan|result [PROFILE] [--opt-in] [--replays DIR] [--game-dir DIR] [--army N] [REPLAY...]  (Phases 132-134: local opt-in player model, bandit plan pick + between-match learning)"
     );
     eprintln!("  farust mission --suite campaign [GAME_DIR] [--seeds S,S,...] [--human-ai DIFF] [--difficulty D]");
     eprintln!("  farust inventory [GAME_DIR]");
@@ -1874,6 +1874,46 @@ fn parse_nemesis_model(args: &[String]) -> Result<Option<nemesis::PlayerModel>, 
     }
 }
 
+/// Phase 134: per-army Nemesis setups for `--nemesis PROFILE`: the bandit
+/// (state next to the player model, read-only here — it only learns between
+/// matches) picks each AI army's strategy template under the model's context.
+/// Returns `(army, model, plan, pick seed, context)` per AI army.
+fn nemesis_setups(
+    args: &[String],
+    world: &skirmish::Skirmish,
+) -> Result<Option<Vec<(skirmish::ArmyId, nemesis::PlayerModel, String, u64, String)>>, String> {
+    let Some(model) = parse_nemesis_model(args)? else { return Ok(None) };
+    let dir = nemesis::nemesis_dir();
+    let state = nemesis::bandit::load_bandit_in(&dir, &model.profile)?;
+    let context = nemesis::bandit::context_key(&model);
+    let plans: Vec<String> = skirmish_ai::strategy_names().iter().map(|s| s.to_string()).collect();
+    let mut out = Vec::new();
+    for a in world.armies() {
+        let seed = state.pick_seed(&context, world.seed() ^ (a.id as u64).wrapping_mul(0x9E37_79B9));
+        let (plan, _) = state
+            .pick(&context, &plans, seed)
+            .ok_or_else(|| "nemesis bandit has no plans to pick from".to_string())?;
+        out.push((a.id, model.clone(), plan, seed, context.clone()));
+    }
+    Ok(Some(out))
+}
+
+/// Phase 134: replay-header entries for Nemesis setups (see [`nemesis_setups`]).
+fn nemesis_entries(
+    setups: &[(skirmish::ArmyId, nemesis::PlayerModel, String, u64, String)],
+) -> Vec<replay::NemesisEntry> {
+    setups
+        .iter()
+        .map(|(army, model, plan, seed, context)| replay::NemesisEntry {
+            army: *army,
+            plan: plan.clone(),
+            seed: *seed,
+            context: context.clone(),
+            model: model.to_bytes(),
+        })
+        .collect()
+}
+
 fn parse_ai_diffs(args: &[String], armies: usize) -> Result<Vec<skirmish_ai::Difficulty>, String> {
     match flag_str(args, "--ai") {
         Some(s) => skirmish_ai::parse_difficulty_list(s, armies),
@@ -1916,12 +1956,21 @@ fn cmd_skirmish(args: &[String]) -> Result<(), String> {
             println!("ai-plan:  {}", plans.join(", "));
         }
     }
-    if let Some(model) = parse_nemesis_model(args)? {
-        for ai in ais.iter_mut() {
-            *ai = std::mem::replace(ai, skirmish_ai::ScriptedAi::new(ai.army)).with_predictor(model.clone());
+    if let Some(setups) = nemesis_setups(args, &world)? {
+        if let Some(ref mut rec) = recorder {
+            rec.set_nemesis(nemesis_entries(&setups));
         }
-        if !quiet {
-            println!("nemesis:  predictor prior from model for {} ({} games)", model.profile, model.games);
+        for (army, model, plan, seed, context) in &setups {
+            if let Some(ai) = ais.iter_mut().find(|a| a.army == *army) {
+                *ai = std::mem::replace(ai, skirmish_ai::ScriptedAi::new(ai.army))
+                    .with_nemesis(model.clone(), Some(plan.clone()), *seed)?;
+            }
+            if !quiet {
+                println!(
+                    "nemesis:  army {army} plan {plan} (model {} games, context {context}, seed {seed:016x})",
+                    model.games
+                );
+            }
         }
     }
     let load_ms = t0.elapsed().as_secs_f64() * 1000.0;
@@ -2220,9 +2269,15 @@ fn cmd_play(args: &[String]) -> Result<(), String> {
                 *ai = std::mem::replace(ai, skirmish_ai::ScriptedAi::new(ai.army)).with_plan(plan)?;
             }
         }
-        if let Some(model) = parse_nemesis_model(args)? {
-            for ai in &mut sess.ais {
-                *ai = std::mem::replace(ai, skirmish_ai::ScriptedAi::new(ai.army)).with_predictor(model.clone());
+        if let Some(setups) = nemesis_setups(args, &sess.world)? {
+            if let Some(rec) = sess.recorder.as_mut() {
+                rec.nemesis = nemesis_entries(&setups);
+            }
+            for (army, model, plan, seed, _) in &setups {
+                if let Some(ai) = sess.ais.iter_mut().find(|a| a.army == *army) {
+                    *ai = std::mem::replace(ai, skirmish_ai::ScriptedAi::new(ai.army))
+                        .with_nemesis(model.clone(), Some(plan.clone()), *seed)?;
+                }
             }
         }
         (map, sess, meshes)

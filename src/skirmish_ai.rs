@@ -1049,6 +1049,48 @@ impl ScriptedAi {
         self
     }
 
+    /// Phase 134 (Nemesis): a full Nemesis setup — the bandit-chosen `plan`
+    /// (a portfolio name; for factions outside the portfolio the generic
+    /// archetype profile of that name plays), the prediction prior `model`,
+    /// and the bandit `seed` the pick was drawn with (all three are recorded
+    /// in the replay header). Counter-planning and re-planning only run for
+    /// AIs built this way (or with [`Self::with_predictor`]).
+    pub fn with_nemesis(
+        mut self,
+        model: crate::nemesis::PlayerModel,
+        plan: Option<String>,
+        seed: u64,
+    ) -> Result<Self, String> {
+        if let Some(p) = &plan {
+            parse_plan(p)?;
+        }
+        if let Brain::Smart(s) = &mut self.brain {
+            s.predictor = Some(crate::nemesis::predict::Predictor::new(model));
+            s.plan = plan;
+            s.plan_archetype = true;
+            s.nemesis_seed = seed;
+        }
+        Ok(self)
+    }
+
+    /// Phase 134: how often scouting contradicted the prior enough to re-plan.
+    #[allow(dead_code)]
+    pub fn nemesis_replans(&self) -> u32 {
+        match &self.brain {
+            Brain::Smart(s) => s.replans,
+            Brain::Legacy(_) => 0,
+        }
+    }
+
+    /// Phase 134: the bandit seed this AI's plan was picked with (0 if none).
+    #[allow(dead_code)]
+    pub fn nemesis_seed(&self) -> u64 {
+        match &self.brain {
+            Brain::Smart(s) => s.nemesis_seed,
+            Brain::Legacy(_) => 0,
+        }
+    }
+
     /// Phase 133: the latest in-match prediction, if a predictor is attached
     /// and the AI has thought at least once.
     #[allow(dead_code)]
@@ -1695,6 +1737,14 @@ struct Smart {
     /// `ScriptedAi::with_predictor`; every other difficulty is untouched.
     predictor: Option<crate::nemesis::predict::Predictor>,
     prediction: Option<crate::nemesis::predict::Prediction>,
+    /// Phase 134 (Nemesis): the bandit seed this match's plan was picked with,
+    /// whether the plan may fall back to the generic archetype profile for
+    /// factions outside the Phase 131 portfolio, the posterior the match
+    /// started from (for contradiction re-planning) and the re-plan count.
+    nemesis_seed: u64,
+    plan_archetype: bool,
+    pred_initial_weights: Vec<i64>,
+    replans: u32,
     /// Phase 133: enemy unit ids already folded into the scouted opening, and
     /// the opening tokens in first-seen order (from `VIS_SIGHT` contacts only).
     pred_seen: std::collections::BTreeSet<UnitId>,
@@ -1760,6 +1810,10 @@ impl Smart {
             plan_resolved: None,
             predictor: None,
             prediction: None,
+            nemesis_seed: 0,
+            plan_archetype: false,
+            pred_initial_weights: Vec::new(),
+            replans: 0,
             pred_seen: std::collections::BTreeSet::new(),
             pred_opening: Vec::new(),
             sea: None,
@@ -1902,7 +1956,11 @@ impl Smart {
             let t = if plan == "auto" {
                 choose_strategy(&f.key, w.seed() ^ (self.army as u64).wrapping_mul(0x9E37_79B9))
             } else {
+                // Phase 134: a Nemesis (bandit) plan on a faction outside the
+                // portfolio plays the generic archetype profile of that name;
+                // a plain forced plan there still falls back (Phase 131).
                 strategy_template(&f.key, plan)
+                    .or_else(|| self.plan_archetype.then(|| strategy_template("uef", plan)).flatten())
             };
             self.plan_resolved = Some(t.map_or_else(
                 || (String::new(), self.custom.unwrap_or_else(|| Profile::of(self.eff))),
@@ -2233,6 +2291,25 @@ impl Smart {
         self.behaviour.enemy_arty_dps = self.enemy_arty_dps;
     }
 
+    /// Phase 134 (Nemesis only): the prediction is confident enough to
+    /// pre-position counters against (`class` attack at >= 400 permille).
+    fn predicted_attack_confident(&self, class: u8) -> bool {
+        self.prediction
+            .as_ref()
+            .is_some_and(|p| p.attack_target_class == class && p.attack_target_permille >= 400)
+    }
+
+    /// Phase 134 (Nemesis only): raids start this early — the model's recorded
+    /// weak spot (extractors lost undefended) halves the raid delay, the
+    /// no-AA weak spot keeps air strikes coming (handled in task assignment).
+    fn nemesis_raid_start(&self, p: Profile) -> u64 {
+        let weak = self.predictor.as_ref().is_some_and(|pr| {
+            let m = pr.model();
+            m.undefended_extractor_lost > 0 || m.extractor_lost_count >= 4
+        });
+        if weak { p.raid_start / 2 } else { p.raid_start }
+    }
+
     /// Phase 133: map a predicted attack-target class back to this map.
     fn predicted_target_pos(&self, v: &View) -> Option<(i64, i64)> {
         let pred = self.prediction.as_ref()?;
@@ -2294,6 +2371,35 @@ impl Smart {
         // Feed the predicted threat into the threat map (never over a cell we
         // can currently see: direct vision outranks the prior).
         let Some(pred) = self.prediction.clone() else { return };
+        // Phase 134: re-plan when scouting contradicts the prior — the
+        // opening-cluster posterior moved >= 350 permille (total variation)
+        // and its favourite cluster flipped. The new plan counters the new
+        // prediction; at most twice a match, deterministically.
+        if self.pred_initial_weights.is_empty() {
+            self.pred_initial_weights = pred.cluster_weights.clone();
+        } else if self.replans < 2 && !pred.cluster_weights.is_empty() {
+            let initial_best = self
+                .pred_initial_weights
+                .iter()
+                .enumerate()
+                .max_by(|a, b| a.1.cmp(b.1).then_with(|| b.0.cmp(&a.0)))
+                .map(|(i, _)| i);
+            let shift: i64 =
+                self.pred_initial_weights.iter().zip(&pred.cluster_weights).map(|(a, b)| (a - b).abs()).sum::<i64>()
+                    / 2;
+            let best_now = self.predictor.as_ref().and_then(|p| p.best_cluster());
+            if shift >= 350 && best_now.is_some() && best_now != initial_best {
+                let name = crate::nemesis::bandit::counter_plan_for(&pred);
+                let t = strategy_template(&v.f.key, name)
+                    .or_else(|| self.plan_archetype.then(|| strategy_template("uef", name)).flatten());
+                if let Some(t) = t {
+                    self.plan_resolved = Some((name.to_string(), t.profile));
+                    self.plan = Some(name.to_string());
+                    self.replans += 1;
+                    self.pred_initial_weights = pred.cluster_weights.clone();
+                }
+            }
+        }
         if pred.attack_target_permille < 400 || pred.scout_urgency < 200 {
             return;
         }
@@ -2582,6 +2688,21 @@ impl Smart {
         want.eng = (p.eng_base + free.div_ceil(3) + (inc / 10) as usize).clamp(p.eng_base, p.eng_max);
         // Phase 125: salvage factions keep extra engineers for salvage work.
         want.eng += Self::salvage_extra_engineers(v);
+        // Phase 134 (Nemesis only): pre-position counters to the prediction
+        // before anything is scouted — AA (and an air factory for screens)
+        // ahead of a predicted air shift, an extra point defence ahead of a
+        // predicted attack on the base. AIs without a predictor are untouched.
+        if let Some(pred) = &self.prediction {
+            if pred.next_comp[1] >= 200 && has(w, &f.anti_air) && inc >= 3 {
+                want.aa = want.aa.max(1 + (pred.next_comp[1] / 250) as u32).min(5);
+            }
+            if pred.next_comp[1] >= 300 && p.air && has(w, &f.air_factory) && lands >= 1 && inc >= 6 {
+                want.air = want.air.max(1);
+            }
+            if self.predicted_attack_confident(crate::nemesis::ATTACK_TARGET_BASE) && has(w, &f.point_defense) {
+                want.pd = (want.pd + 1).min(8);
+            }
+        }
         v.want = want;
     }
 
@@ -2593,7 +2714,20 @@ impl Smart {
             n[slot(*t)] += 1;
         }
         let attacked = self.base_hit_tick > 0 && v.tick < self.base_hit_tick + 1_200;
-        let guard_target = if p.guards == 0 { 0 } else { p.guards + if attacked { 2 } else { 0 } };
+        // Phase 134 (Nemesis only): two extra guards pre-positioned against a
+        // confidently predicted attack on the base / an expansion.
+        let pred_guards = if self.predicted_attack_confident(crate::nemesis::ATTACK_TARGET_BASE)
+            || self.predicted_attack_confident(crate::nemesis::ATTACK_TARGET_EXPANSION)
+        {
+            2
+        } else {
+            0
+        };
+        let guard_target = if p.guards == 0 && pred_guards == 0 {
+            0
+        } else {
+            p.guards + pred_guards + if attacked { 2 } else { 0 }
+        };
         let naval_types = &v.f.naval_units;
         for u in &v.combat {
             if self.tasks.contains_key(&u.id) {
@@ -2627,7 +2761,7 @@ impl Smart {
                 && v.tick >= self.scout_lost_tick + if p.micro { 900 } else { 1_800 }
             {
                 Task::Scout
-            } else if p.raids > 0 && fast_land && n[slot(Task::Raid)] < p.raids && v.tick >= p.raid_start {
+            } else if p.raids > 0 && fast_land && n[slot(Task::Raid)] < p.raids && v.tick >= self.nemesis_raid_start(p) {
                 Task::Raid
             } else if n[slot(Task::Guard)] < guard_target {
                 Task::Guard
@@ -3187,7 +3321,16 @@ impl Smart {
             return Some(job);
         }
         // 3. Structures by priority.
-        let pd_anchor = self.forward(v, 22 * U);
+        // Phase 134 (Nemesis only): site the point defence on the predicted
+        // attack target — at the threatened expansion, or close around the
+        // base for a predicted base attack — instead of the generic forward.
+        let pd_anchor = if self.predicted_attack_confident(crate::nemesis::ATTACK_TARGET_EXPANSION) {
+            self.predicted_target_pos(v).unwrap_or_else(|| self.forward(v, 22 * U))
+        } else if self.predicted_attack_confident(crate::nemesis::ATTACK_TARGET_BASE) {
+            self.forward(v, 10 * U)
+        } else {
+            self.forward(v, 22 * U)
+        };
         let pg_anchor = self.pgen_anchor(v);
         let staging_ty = staging_type(w, f).unwrap_or_default();
         let wants: [WantRow; 12] = [
@@ -3749,7 +3892,7 @@ impl Smart {
         }
         let top = cands.iter().map(|(_, t)| t.tier).max().unwrap_or(1);
         let raiders = self.tasks.values().filter(|t| **t == Task::Raid).count();
-        let raid_short = v.p.raids > 0 && raiders < v.p.raids && v.tick >= v.p.raid_start;
+        let raid_short = v.p.raids > 0 && raiders < v.p.raids && v.tick >= self.nemesis_raid_start(v.p);
         let escort_aa_short = v.p.exps && self.enemy_air_seen > 0 && self.escort_aa(v) < 2 * self.strat.exps.len();
         let counter = v.f.def.as_ref().and_then(|d| d.counter_battery.as_ref());
         let items: Vec<(String, u32)> = cands

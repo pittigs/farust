@@ -78,6 +78,25 @@ impl BanditRng {
     }
 }
 
+/// Phase 134: the counter-plan for a (possibly re-planned) prediction — the
+/// deterministic table the AI re-plans with when scouting contradicts its
+/// prior. Air/naval-heavy predictions are met on their own domain, a base
+/// attack with the defence/artillery template, an expansion attack with
+/// raids, and an open-field attack with a rush.
+pub fn counter_plan_for(pred: &crate::nemesis::predict::Prediction) -> &'static str {
+    if pred.next_comp[1] >= 300 {
+        "air-first"
+    } else if pred.next_comp[2] >= 300 {
+        "naval"
+    } else if pred.attack_target_class == super::ATTACK_TARGET_EXPANSION {
+        "raid-heavy"
+    } else if pred.attack_target_class == super::ATTACK_TARGET_BASE {
+        "turtle-breaker"
+    } else {
+        "rush"
+    }
+}
+
 /// The bandit context key for a player model: dominant opening cluster,
 /// dominant first-attack target, and the first-attack timing bin. Coarse on
 /// purpose — a profile sees few games, so contexts must repeat.

@@ -1237,7 +1237,8 @@ pub fn load_model_in(dir: &Path, profile: &str) -> Result<Option<PlayerModel>, S
     PlayerModel::from_bytes(&data).map(Some)
 }
 
-/// Deletes model + opt-in consent for `profile`. Returns true if anything existed.
+/// Deletes model + opt-in consent + bandit state for `profile`.
+/// Returns true if anything existed.
 pub fn forget_in(dir: &Path, profile: &str) -> bool {
     let mut existed = false;
     for p in [model_path_in(dir, profile), consent_path_in(dir, profile)] {
@@ -1246,7 +1247,7 @@ pub fn forget_in(dir: &Path, profile: &str) -> bool {
             let _ = std::fs::remove_file(p);
         }
     }
-    existed
+    existed || bandit::forget_bandit_in(dir, profile)
 }
 
 /// Which army of `rep` belongs to `profile`: a unique army named like the
@@ -1276,7 +1277,9 @@ pub fn select_army(rep: &Replay, profile: &str, army_override: Option<ArmyId>) -
 pub fn cmd_nemesis(args: &[String]) -> Result<(), String> {
     const USAGE: &str = "usage: farust nemesis rebuild [PROFILE] [--opt-in] [--replays DIR] [--game-dir DIR] [--army N] [REPLAY...]\n\
          \x20      farust nemesis show [PROFILE]\n\
-         \x20      farust nemesis forget [PROFILE]";
+         \x20      farust nemesis forget [PROFILE]\n\
+         \x20      farust nemesis plan [PROFILE] [--seed N]  (Phase 134: the bandit's pick vs this human)\n\
+         \x20      farust nemesis result [PROFILE] PLAN win|loss|draw [--context KEY]  (Phase 134: between-match learning)";
     let sub = args.get(2).map(String::as_str).ok_or(USAGE)?;
     let flag = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).cloned();
     let has = |k: &str| args.iter().any(|a| a == k);
@@ -1299,9 +1302,60 @@ pub fn cmd_nemesis(args: &[String]) -> Result<(), String> {
     }
     let dir = nemesis_dir();
     match sub {
+        "plan" => {
+            // Phase 134: what the bandit would play against this human next.
+            let model = load_model_in(&dir, &profile)?;
+            let context = match &model {
+                Some(m) => bandit::context_key(m),
+                None => "cx:tx:ax".to_string(),
+            };
+            let state = bandit::load_bandit_in(&dir, &profile)?;
+            let plans: Vec<String> = crate::skirmish_ai::strategy_names().iter().map(|s| s.to_string()).collect();
+            let match_seed: u64 = flag("--seed").and_then(|s| s.parse().ok()).unwrap_or(0);
+            let seed = state.pick_seed(&context, match_seed);
+            let (plan, _) = state.pick(&context, &plans, seed).ok_or("nemesis bandit has no plans to pick from")?;
+            println!(
+                "nemesis plan vs {profile}: {plan} (context {context}, seed {seed:016x}, {} games in this context)",
+                state.context_games(&context)
+            );
+            Ok(())
+        }
+        "result" => {
+            // Phase 134: the between-match bandit update (never inside a match).
+            let plan = positional.get(1).cloned().ok_or(USAGE)?;
+            crate::skirmish_ai::parse_plan(&plan)?;
+            let outcome = match positional.get(2).map(String::as_str) {
+                Some("win") => bandit::Outcome::Win,
+                Some("loss") => bandit::Outcome::Loss,
+                Some("draw") => bandit::Outcome::Draw,
+                _ => return Err(USAGE.into()),
+            };
+            let context = match flag("--context") {
+                Some(c) => c,
+                None => match load_model_in(&dir, &profile)? {
+                    Some(m) => bandit::context_key(&m),
+                    None => return Err(format!("no nemesis model for {profile} to derive a context from; pass --context KEY\n{USAGE}")),
+                },
+            };
+            let mut state = bandit::load_bandit_in(&dir, &profile)?;
+            state.record(&context, &plan, outcome);
+            let path = bandit::save_bandit_in(&dir, &state)?;
+            let s = state.stats(&context, &plan);
+            println!(
+                "nemesis: recorded {plan} {:?} vs {profile} [{context}] (now {}W/{}L/{}D) -> {}",
+                outcome,
+                s.wins,
+                s.losses,
+                s.draws,
+                path.display()
+            );
+            Ok(())
+        }
         "show" => match load_model_in(&dir, &profile)? {
             Some(m) => {
                 print!("{}", m.format_text());
+                let state = bandit::load_bandit_in(&dir, &profile)?;
+                print!("{}", state.format_text());
                 Ok(())
             }
             None => {
