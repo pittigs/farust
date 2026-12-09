@@ -4,6 +4,14 @@
 FactionBlueprint {
     Key = 'cybran',
     Name = 'Cybran',
+    Tagline = 'Cybran Nation — Stealth, Mobility & Amphibious Raids',
+    Description = 'Cybernetic guerrillas combining radar stealth, amphibious walkers, rapid raids and experimental microwave warfare.',
+    Lore = "Forged by Dr. Brackman and the liberated Symbionts, the Cybran Nation refuses to trade blows on an enemy's terms. Its amphibious bots, mobile stealth generators and spider-legged experimentals strike weak points across land and sea before vanishing back under radar cover.",
+    Playstyle = {
+        'Mobile radar stealth and amphibious assault bots across mixed terrain',
+        'Fast, aggressive raiders and flexible multi-role cruisers and gunships',
+        'Iconic Monkeylord experimental laser spider and rapid-fire Scathis',
+    },
     Category = 'CYBRAN',
     WireId = 1,
     LobbyOrder = 2,

@@ -4,6 +4,14 @@
 FactionBlueprint {
     Key = 'uef',
     Name = 'UEF',
+    Tagline = 'United Earth Federation — Heavy Armour & Firepower',
+    Description = 'Disciplined combined-arms doctrine built around heavy shields, durable battle tanks, naval gunnery and overwhelming artillery.',
+    Lore = 'Born from the remnants of the old Earth Empire, the United Earth Federation wages war through industrial scale and fortified front lines. Its commanders anchor every sector with heavy shields, overlapping point defences and relentless ballistic barrages before rolling forward with armoured columns.',
+    Playstyle = {
+        'Durable T1-T3 land armies backed by overlapping static shields',
+        'Mobile Factory Fatboy and long-range strategic artillery (Mavor)',
+        'Strong naval gunlines, tactical missiles and straightforward logistics',
+    },
     Category = 'UEF',
     WireId = 0,
     LobbyOrder = 0,
