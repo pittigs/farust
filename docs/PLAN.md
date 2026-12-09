@@ -5842,7 +5842,7 @@ model only changes between matches and its snapshot is part of the match setup.
   undefended-extractor check is sampled at the tick after the loss; Phase 133
   (prediction) will consume `assign_opening` and the aggregated model.
 
-### Phase 133 — Prediction (planned)
+### Phase 133 — Prediction (in progress 2026-12-09)
 - In-match predictor: next tech timing, next attack target/time, composition shift; Bayesian
   update from scouting; feeds the AI's threat map and scouting schedule.
 - Exit: on held-out replays the predictor beats a "population average" baseline by ≥ 20 %
