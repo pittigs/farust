@@ -36,6 +36,7 @@ mod effects;
 mod env_vars;
 mod faction;
 mod faction_balance;
+mod faction_kit;
 mod faction_ttk;
 mod first_run;
 mod flowfield;
@@ -584,6 +585,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "maps" => cmd_maps(args),
         "roster" => roster::cmd_roster(args),
         "factions" => faction::cmd_factions(args),
+        "faction" => faction_kit::cmd_faction(args),
         "loc" => loc::cmd_loc(args),
         "loc-coverage" => loc::cmd_loc_coverage(args),
         "gamepad" => gamepad::cmd_gamepad(args),
