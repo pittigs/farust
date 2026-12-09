@@ -2129,6 +2129,7 @@ fn fuzz_samples() -> Vec<RvMsg> {
     v.extend(lobby_list::fuzz_samples().into_iter().map(RvMsg::Lobby));
     v.extend(mods_index::fuzz_samples().into_iter().map(RvMsg::Mods));
     v.extend(social::fuzz_samples().into_iter().map(RvMsg::Social));
+    v.extend(tournament_srv::fuzz_samples().into_iter().map(RvMsg::Tourney));
     v
 }
 
@@ -2267,12 +2268,14 @@ pub(crate) fn fuzz_targets() -> Vec<crate::fuzz_net::Target> {
 mod tests {
     use super::*;
 
-    /// Phase 95: the fuzz corpus holds every message id the protocol defines (1–66), so
+    /// Phase 95: the fuzz corpus holds every message id the protocol defines (1–66 and
+    /// Phase 108's 80–86; 67–79 and 87–99 are reserved), so
     /// `farust fuzz-net --decoder rv.msg` mutates real encodings of all of them.
     #[test]
     fn fuzz_corpus_covers_every_message_id() {
         let ids: std::collections::BTreeSet<u8> = fuzz_samples().iter().map(|m| encode_msg(m)[2]).collect();
-        let want: std::collections::BTreeSet<u8> = (1..=social::MSG_PARTY_QUEUE_JOIN).collect();
+        let mut want: std::collections::BTreeSet<u8> = (1..=social::MSG_PARTY_QUEUE_JOIN).collect();
+        want.extend(80..=86);
         assert_eq!(ids, want);
         for m in fuzz_samples() {
             assert_eq!(decode_msg(&encode_msg(&m)).unwrap(), m);

@@ -1267,6 +1267,43 @@ pub fn tournament_status(rendezvous_addr: &str, name: &str, key: u64, tourney: u
     view_from_bytes(&blob)
 }
 
+/// Phase 95: one valid message per tournament id (80–86; 87–89 reserved).
+pub(super) fn fuzz_samples() -> Vec<ToMsg> {
+    let cfg = TourneyConfig {
+        name: "FuzzCup".into(),
+        format: Format::Swiss(3),
+        max_players: 8,
+        map_pool: vec!["SCMP_001".into()],
+        faction_rule: FactionRule::NoMirror,
+        game_mode: "assassination".into(),
+        tick_limit: 600,
+        checkin_secs: 60,
+        seed: 5,
+    };
+    let view = TournamentView {
+        id: 9,
+        cfg: cfg.clone(),
+        phase: Phase::Running,
+        organizer: "Ann".into(),
+        entrants: vec![Entrant { name: "Ann".into(), seed: 1, checked_in: true, active: true }],
+        matches: Vec::new(),
+        champion: None,
+        checkin_closes: 0,
+        my_tickets: vec![(3, 77)],
+    };
+    vec![
+        ToMsg::Hello { version: TOURNAMENT_VERSION, body: HelloBody { name: "Ann".into(), key: 7 }.encode() },
+        ToMsg::Welcome { version: TOURNAMENT_VERSION },
+        ToMsg::Refused { server_version: TOURNAMENT_VERSION, reason: "mismatch".into() },
+        ToMsg::Request { seq: 1, req: TourneyReq::Create(cfg) },
+        ToMsg::Request { seq: 2, req: TourneyReq::List },
+        ToMsg::Request { seq: 3, req: TourneyReq::Start { tourney: 9, force: true } },
+        ToMsg::Done { seq: 1, error: String::new(), tourney: 9, blob: view_to_bytes(&view) },
+        ToMsg::Report { tourney: 9, match_id: 3, ticket: 77, winner: Some("Ann".into()), final_hash: 0xdead, final_tick: 600 },
+        ToMsg::ReportResult { outcome: 1, error: String::new(), blob: view_to_bytes(&view) },
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
