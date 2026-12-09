@@ -638,3 +638,13 @@ ui.faction.origin_fa="FORGED ALLIANCE"
 ui.faction.origin_original="FACTION ORIGINALE"
 ui.faction.theme_palette="PALETTE UI"
 chal.cat.tutorial="tutoriel"
+
+-- Phase 108 tournaments.
+ui.tournaments="TOURNOIS"
+ui.tournaments.list="TOURNOIS"
+ui.tournaments.bracket="TABLEAU"
+ui.tournaments.refresh="ACTUALISER"
+ui.tournaments.none="Aucun tournoi sur ce rendez-vous"
+ui.tournaments.loading="Chargement des tournois..."
+ui.tournaments.failed="Échec de la demande de tournoi"
+ui.tournaments.hint="Tournois sur"

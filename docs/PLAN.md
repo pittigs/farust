@@ -4839,10 +4839,51 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
 - Exit: after a host migration the broadcast continues and 20 watchers keep matching
   hashes; menu lists and opens a running broadcast.
 
-### Phase 108 — Tournaments (in progress 2026-12-09)
+### Phase 108 — Tournaments (done 2026-12-09)
 - Brackets (single/double elimination, Swiss), check-in, auto-created lobbies with
   fixed settings, results from confirmed final hashes, casting integration.
 - Exit: an 8-player headless bracket runs to a champion with every result confirmed.
+- **What changed (no sim change: `RULES_VERSION` unchanged, `sim-run --ticks 10000
+  --hash` stays `35db8f2bd7a6faf2`).** Bracket engine `src/tournament.rs`: single
+  elimination with standard seeding and byes, double elimination (winners/losers
+  brackets, grand final with bracket reset; power-of-two fields of ≥ 4 only) and
+  Swiss with documented deterministic pairing (score 3/1/0, Buchholz, then seed;
+  greedy no-rematch pairing, byes to the lowest player without an earlier bye).
+  Check-in window with no-show removal (unchecked entrants drop at start; past the
+  deadline the rendezvous auto-starts on the next request), organizer forfeits for
+  match no-shows, and disputed results (both players must report the same winner
+  and the same final state hash, otherwise the match is flagged `DISPUTED` and
+  advances nobody until the organizer resets it).
+- Rendezvous (`src/rendezvous_tournament.rs`, ids `80..=86`, `87..=89` reserved):
+  version-gated hello like Phase 106 (`TOURNAMENT_VERSION` 1, frozen refusal); the
+  organizer creates the tournament under their ranked name/key, players join and
+  check in, and every ready match is an auto-created lobby with the tournament's
+  fixed settings (map pool rotation, faction rule `any|mirror|nomirror`, game
+  mode, tick limit, per-match seed). The first-listed player hosts a normal
+  invite-code lockstep lobby and registers its code; the opponent and an attached
+  caster (live observer slot, Phase 38) join with it. Each player gets a secret
+  per-match report ticket. State persists in `tournaments.farust-tournaments`
+  (`FARTO1`) next to the ratings — every stored field is listed in
+  `docs/RENDEZVOUS-DATA.md`.
+- CLI `farust tournament create|join|checkin|status|list|open-checkin|start|sweep|
+  forfeit|reset|caster|run-headless`; menu: MULTIPLAYER → TOURNAMENTS
+  (`farust menu --screen tournaments`) lists tournaments and shows the selected
+  bracket (read-only; playing is the CLI's job). New menu strings go through
+  `loc::tr` (`ui.tournaments.*` in `data/loc/farust/*.lua`).
+- **Exit — measured.** `eight_player_headless_bracket_runs_to_a_champion`: 8 headless
+  AI clients on localhost against a local rendezvous play a single-elimination
+  bracket (synthetic catalog, 240-tick matches) to champion P1 in ~4 s; all 7
+  matches confirmed by two agreeing final hashes, and the final's attached caster
+  spectates as an observer and ends on the confirmed hash. Unit tests cover
+  single/double elimination (incl. bracket reset), Swiss pairing/tiebreaks/byes,
+  byes and no-shows, disputes, casting fields, the wire codec, version refusal and
+  restart persistence (13 tournament tests).
+- **Open.** The menu page is read-only (no join/check-in/play from the menu); a
+  caster must connect after the opponent so it lands in the observer slot (the
+  headless caster waits 2 s; real lobbies assign slots explicitly); disputed
+  matches need an organizer reset rather than a re-report window; tournaments
+  never expire from the store; no entry fees, team tournaments or seeding by
+  rating (seeds are entry order).
 
 ### Phase 109 — Clips & video export (done 2026-12-09)
 - Deterministic replay rendering to video (offline, fixed frame rate, audio mix),

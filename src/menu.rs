@@ -15,6 +15,7 @@ mod playtest_screen;
 mod playthrough;
 mod profile_screen;
 mod steam_screen;
+mod tournament_screen;
 
 pub use playthrough::cmd_playthrough;
 
@@ -189,6 +190,8 @@ pub enum ScreenId {
     Factions,
     /// Phase 106: friends, presence, party and game invites (rendezvous social session).
     Friends,
+    /// Phase 108: tournaments and brackets on the rendezvous.
+    Tournaments,
 }
 
 impl FromStr for ScreenId {
@@ -224,8 +227,9 @@ impl FromStr for ScreenId {
             "playtest" | "reports" => Ok(ScreenId::Playtest),
             "factions" | "faction" | "faction-select" => Ok(ScreenId::Factions),
             "friends" | "party" => Ok(ScreenId::Friends),
+            "tournaments" | "tournament" => Ok(ScreenId::Tournaments),
             other => Err(format!(
-                "unknown menu screen '{other}' (main, skirmish, factions, multiplayer, mp-lobby, replays, mods, options, keys, campaign, briefing, debrief, profile, lobbies, mod-browser, first-run, first-run-browse, first-run-hardware, first-run-language, first-run-start, patch-notes, steam, challenges, challenge-result, achievements, analysis, playtest, friends)"
+                "unknown menu screen '{other}' (main, skirmish, factions, multiplayer, mp-lobby, replays, mods, options, keys, campaign, briefing, debrief, profile, lobbies, mod-browser, first-run, first-run-browse, first-run-hardware, first-run-language, first-run-start, patch-notes, steam, challenges, challenge-result, achievements, analysis, playtest, friends, tournaments)"
             )),
         }
     }
@@ -506,6 +510,8 @@ enum Action {
     KeysScroll(i32),
     /// Phase 106: FRIENDS page clicks.
     Friends(friends_screen::FriendAct),
+    /// Phase 108: TOURNAMENTS page clicks.
+    Tournaments(tournament_screen::TournAct),
     // Phase 84 profile page
     ProfileRefresh,
     ProfileMode,
@@ -584,6 +590,8 @@ struct MenuState {
     profile: profile_screen::ProfilePage,
     /// Phase 106: friends / party session (stays signed in across screens).
     friends: friends_screen::FriendsPage,
+    /// Phase 108: tournaments listing (fetched from the rendezvous on a worker thread).
+    tournaments: tournament_screen::TournamentsPage,
     /// Phase 85: lobby password typed on the hub / browser.
     mp_password: String,
     /// Phase 85: client-side chat mute list (persisted).
@@ -686,6 +694,7 @@ impl MenuState {
             campaign_view: None,
             profile: profile_screen::ProfilePage::new(&settings.player_name),
             friends: friends_screen::FriendsPage::new(),
+            tournaments: tournament_screen::TournamentsPage::new(),
             mp_password: String::new(),
             mutes: if cfg!(test) {
                 crate::lobby_ii::MuteList::in_memory()
@@ -1280,6 +1289,14 @@ impl MenuState {
                 );
             }
             ScreenId::Friends => self.friends_entered(),
+            ScreenId::Tournaments => {
+                self.set_status(crate::loc::tr("ui.tournaments.loading", "Loading tournaments..."), false);
+                #[cfg(not(test))]
+                if !self.tournaments.busy() {
+                    let rv = settings::effective_rendezvous(Some(&self.settings));
+                    self.tournaments.start_fetch(&rv);
+                }
+            }
             ScreenId::Profile => {
                 if self.profile.name.trim().is_empty() {
                     self.profile.name = self.settings.player_name.clone();
@@ -1418,6 +1435,7 @@ impl MenuState {
             ScreenId::Debrief => self.draw_debrief(c),
             ScreenId::Profile => self.draw_profile(c),
             ScreenId::Friends => self.draw_friends(c),
+            ScreenId::Tournaments => self.draw_tournaments(c),
             ScreenId::LobbyBrowser => self.draw_browser(c),
             ScreenId::ModBrowser => self.draw_mod_browser(c),
             ScreenId::FirstRun(_) => self.draw_first_run(c),
@@ -1447,6 +1465,7 @@ impl MenuState {
             ScreenId::Debrief => self.debrief_widgets(w, h),
             ScreenId::Profile => self.profile_widgets(w, h),
             ScreenId::Friends => self.friends_widgets(w, h),
+            ScreenId::Tournaments => self.tournaments_widgets(w, h),
             ScreenId::LobbyBrowser => self.browser_widgets(w, h),
             ScreenId::ModBrowser => self.mod_browser_widgets(w, h),
             ScreenId::FirstRun(_) => self.first_run_widgets(w, h),
@@ -1778,6 +1797,8 @@ impl MenuState {
             (f.footer_button(0, false, 160.0), Action::BackToMain),
             // Phase 106: friends, party and code-less game invites.
             (f.footer_button(0, true, 220.0), Action::Go(ScreenId::Friends)),
+            // Phase 108: tournaments and brackets.
+            (f.footer_button(1, true, 220.0), Action::Go(ScreenId::Tournaments)),
         ]
         .into_iter()
         // Phase 86: STEAM only in steam builds with Steam running.
@@ -1872,6 +1893,9 @@ impl MenuState {
                     c.text_field(r, &shown, self.focus == FocusField::MpPassword, "no password", st);
                 }
                 Action::Go(ScreenId::LobbyBrowser) => c.button(r, "BROWSE PUBLIC LOBBIES", st),
+                Action::Go(ScreenId::Tournaments) => {
+                    c.button(r, &crate::loc::tr("ui.tournaments", "TOURNAMENTS"), st)
+                }
                 Action::Go(ScreenId::Steam) => c.button(r, "STEAM", WState { primary: true, ..st }),
                 Action::Go(ScreenId::Friends) => {
                     let n = self
@@ -2905,6 +2929,7 @@ impl MenuState {
         match act {
             Action::Go(s) => self.navigate(s),
             Action::Friends(a) => self.friends_click(a),
+            Action::Tournaments(a) => self.tournaments_click(a),
             Action::ProfileRefresh | Action::ProfileMode | Action::ProfileOpt | Action::ProfileExport => {
                 self.profile_click(act)
             }
@@ -4215,6 +4240,7 @@ impl ApplicationHandler for ShellApp {
         // `poll_mp` may just have entered a match (session handed over): keep the Steam lobby.
         let steam_dirty = self.state.poll_steam(matches!(self.active, ActiveMode::Match(_)));
         let profile_dirty = self.state.poll_profile();
+        let tournaments_dirty = self.state.poll_tournaments();
         let friends_dirty = self.state.poll_friends(self.state.menu_presence());
         let browser_dirty = self.state.poll_browser();
         let mod_browser_dirty = self.state.poll_mod_browser();
@@ -4232,6 +4258,7 @@ impl ApplicationHandler for ShellApp {
             if mp_dirty
                 || steam_dirty
                 || profile_dirty
+                || tournaments_dirty
                 || friends_dirty
                 || browser_dirty
                 || mod_browser_dirty

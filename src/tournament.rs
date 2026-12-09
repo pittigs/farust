@@ -54,13 +54,6 @@ impl Format {
             Self::Swiss(r) => format!("swiss ({r} rounds)"),
         }
     }
-    pub fn tag(self) -> String {
-        match self {
-            Self::SingleElim => "single".into(),
-            Self::DoubleElim => "double".into(),
-            Self::Swiss(r) => format!("swiss:{r}"),
-        }
-    }
     pub fn byte(self) -> (u8, u8) {
         match self {
             Self::SingleElim => (1, 0),
@@ -103,13 +96,6 @@ impl FactionRule {
             Self::Any => "any faction",
             Self::Mirror => "mirrored factions",
             Self::NoMirror => "different factions",
-        }
-    }
-    pub fn tag(self) -> &'static str {
-        match self {
-            Self::Any => "any",
-            Self::Mirror => "mirror",
-            Self::NoMirror => "nomirror",
         }
     }
     pub fn byte(self) -> u8 {
@@ -1099,7 +1085,7 @@ impl Tournament {
         for m in &self.matches {
             let a = m.a.as_deref().unwrap_or("TBD");
             let b = m.b.as_deref().unwrap_or("TBD");
-            let mut line = format!("  {} #{}: {} vs {} — {}", m.bracket, m.id, a, b, m.status.label());
+            let mut line = format!("  {}: {} vs {} — {}", m.label(), a, b, m.status.label());
             if let Some(w) = &m.winner {
                 line += &format!(" (winner: {w})");
             }
