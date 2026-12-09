@@ -77,7 +77,11 @@ const MSG_BCAST_INFO: u8 = 28;
 mod broadcast;
 #[cfg(test)]
 pub(crate) use broadcast::dead_broadcast_server;
-pub use broadcast::{BroadcastFeed, BroadcastUplink, FeedItem};
+pub use broadcast::{
+    BCAST_VERSION, BroadcastConfig, BroadcastFeed, BroadcastListing, BroadcastOpenOpts, BroadcastState,
+    BroadcastUplink, FeedItem, HANDOFF_BUSY, HANDOFF_NONE, HANDOFF_WINDOW, MAX_HANDOFF_TAIL, bundle_hash,
+    list_broadcasts, set_broadcast_policy,
+};
 
 /// Phase 83 ranked matchmaking queue and ratings (child module: same framing and messages).
 #[path = "rendezvous_match.rs"]
@@ -322,6 +326,8 @@ enum RvMsg {
     Mods(mods_index::MdMsg),
     /// Phase 106: friends / party / presence session and party queue joins (ids `60..=66`).
     Social(social::SoMsg),
+    /// Phase 107: broadcast list, v2 open, upload handoff and delay policy (ids `70..=77`).
+    Bc(broadcast::BcMsg),
 }
 
 fn write_u16(out: &mut Vec<u8>, v: u16) {
@@ -537,6 +543,7 @@ fn encode_msg(m: &RvMsg) -> Vec<u8> {
         RvMsg::Lobby(m) => lobby_list::encode(&mut out, m),
         RvMsg::Mods(m) => mods_index::encode(&mut out, m),
         RvMsg::Social(m) => social::encode(&mut out, m),
+        RvMsg::Bc(m) => broadcast::encode(&mut out, m),
     }
     out
 }
@@ -669,6 +676,7 @@ fn decode_msg(data: &[u8]) -> Result<RvMsg, String> {
         id @ social::MSG_SOCIAL_HELLO..=social::MSG_PARTY_QUEUE_JOIN => {
             RvMsg::Social(social::decode(id, data, &mut pos)?)
         }
+        id @ broadcast::MSG_BC_OPEN..=broadcast::MSG_BC_POLICY_SET => RvMsg::Bc(broadcast::decode(id, data, &mut pos)?),
         other => return Err(format!("unknown rendezvous message {other}")),
     };
     if pos != data.len() {
@@ -1034,7 +1042,6 @@ pub struct RendezvousServer {
     accept_thread: Option<JoinHandle<()>>,
     udp_thread: Option<JoinHandle<()>>,
     mm_thread: Option<JoinHandle<()>>,
-    #[cfg_attr(not(test), allow(dead_code))]
     state: Arc<ServerState>,
 }
 
@@ -1174,6 +1181,11 @@ impl RendezvousServer {
 
     pub fn replay_dir(&self) -> &Path {
         &self.replay_dir
+    }
+
+    /// Phase 107: server-wide broadcast minimum delay and handoff window.
+    pub fn set_broadcast_config(&self, cfg: BroadcastConfig) {
+        self.state.broadcasts.configure(cfg);
     }
 
     /// Blocks forever until [`Self::shutdown`] (used by `farust rendezvous`).
@@ -1522,6 +1534,7 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
         RvMsg::Lobby(m) => lobby_list::serve(stream, &state, m),
         RvMsg::Mods(m) => mods_index::serve(stream, &state, m),
         RvMsg::Social(m) => social::serve(stream, &state, m),
+        RvMsg::Bc(m) => broadcast::serve(stream, &state.broadcasts, m),
         _ => {
             let _ = send_msg(&mut stream, &RvMsg::Error("unexpected initial rendezvous message".into()));
         }
@@ -2110,6 +2123,7 @@ fn fuzz_samples() -> Vec<RvMsg> {
     v.extend(lobby_list::fuzz_samples().into_iter().map(RvMsg::Lobby));
     v.extend(mods_index::fuzz_samples().into_iter().map(RvMsg::Mods));
     v.extend(social::fuzz_samples().into_iter().map(RvMsg::Social));
+    v.extend(broadcast::fuzz_samples().into_iter().map(RvMsg::Bc));
     v
 }
 
@@ -2248,12 +2262,14 @@ pub(crate) fn fuzz_targets() -> Vec<crate::fuzz_net::Target> {
 mod tests {
     use super::*;
 
-    /// Phase 95: the fuzz corpus holds every message id the protocol defines (1–66), so
+    /// Phase 95: the fuzz corpus holds every message id the protocol defines (1–66, Phase 107's
+    /// 70–77), so
     /// `farust fuzz-net --decoder rv.msg` mutates real encodings of all of them.
     #[test]
     fn fuzz_corpus_covers_every_message_id() {
         let ids: std::collections::BTreeSet<u8> = fuzz_samples().iter().map(|m| encode_msg(m)[2]).collect();
-        let want: std::collections::BTreeSet<u8> = (1..=social::MSG_PARTY_QUEUE_JOIN).collect();
+        let want: std::collections::BTreeSet<u8> =
+            (1..=social::MSG_PARTY_QUEUE_JOIN).chain(broadcast::MSG_BC_OPEN..=broadcast::MSG_BC_POLICY_SET).collect();
         assert_eq!(ids, want);
         for m in fuzz_samples() {
             assert_eq!(decode_msg(&encode_msg(&m)).unwrap(), m);

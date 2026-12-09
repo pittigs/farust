@@ -55,7 +55,10 @@ use crate::udp_transport::{NetemConfig, NetemStats, ROLE_HOST, UdpChannel, UdpMu
 
 mod broadcast;
 mod rejoin;
-pub use broadcast::{Broadcaster, Broadcasting, DEFAULT_BROADCAST_DELAY, RelayObserver, run_watch_headless};
+pub use broadcast::{
+    BroadcastStats, Broadcaster, Broadcasting, DEFAULT_BROADCAST_DELAY, RELAY_OBSERVER_ARMY, RelayObserver,
+    broadcast_handshake, run_watch_headless,
+};
 pub(crate) use rejoin::ConnRoute;
 pub use rejoin::{LinkStatus, Reconnect, RejoinSources, RejoiningClient};
 /// Phase 65 host migration (child module so it can reuse the private framing and codecs).

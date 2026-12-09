@@ -15,7 +15,7 @@
 //! turn bundles inside new, backward-compatible rendezvous messages.
 
 use super::*;
-use crate::rendezvous::{BroadcastFeed, BroadcastUplink, FeedItem};
+use crate::rendezvous::{BroadcastFeed, BroadcastOpenOpts, BroadcastUplink, FeedItem, HANDOFF_NONE, bundle_hash};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 /// Army id of relay observers (≥ [`OBSERVER_ARMY_BASE`], above every live observer id).
@@ -33,82 +33,109 @@ pub struct BroadcastStats {
     pub queued: AtomicU64,
     pub uploaded: AtomicU64,
     pub failed: AtomicBool,
+    /// Phase 107: broadcast code and server delay (set once the upload is open / resumed).
+    pub opened: Mutex<Option<(String, Duration)>>,
+    /// Phase 107: the rendezvous predates Phase 107 (unlisted, no handoff).
+    pub legacy: AtomicBool,
+}
+
+/// Where the uploader thread gets its upload stream.
+enum UplinkSource {
+    Ready(BroadcastUplink),
+    /// Phase 107: take over an orphaned broadcast with this peer's newest encoded bundles
+    /// (oldest first), retrying while the old upload is not yet known lost.
+    Resume {
+        rendezvous: String,
+        tail: Vec<(u64, Vec<u8>)>,
+        deadline: Instant,
+    },
 }
 
 /// The broadcaster's uploader (one thread, one TCP stream to the rendezvous).
 pub struct Broadcaster {
     tx: Option<Sender<TurnBundle>>,
-    code: String,
-    delay: Duration,
     stats: Arc<BroadcastStats>,
     done: Option<Receiver<()>>,
 }
 
 impl Broadcaster {
-    /// Opens a broadcast of the match described by `hs` on `rendezvous_addr`; watchers
-    /// start from `hs` (as [`RELAY_OBSERVER_ARMY`], turn 0). Must start before turn 0.
+    /// Opens a listed, handoff-capable broadcast of the match described by `hs` on
+    /// `rendezvous_addr`; watchers start from `hs` (as [`RELAY_OBSERVER_ARMY`], turn 0). Must
+    /// start before turn 0.
     pub fn start(rendezvous_addr: &str, hs: &Handshake, delay: Duration) -> Result<Self, String> {
-        let mut h = hs.clone();
-        h.assigned_army = RELAY_OBSERVER_ARMY;
-        h.join_turn = 0;
-        h.observers = 0;
+        Self::start_with(rendezvous_addr, hs, delay, BroadcastOpenOpts::default())
+    }
+
+    /// [`Self::start`] with explicit Phase 107 options.
+    pub fn start_with(
+        rendezvous_addr: &str,
+        hs: &Handshake,
+        delay: Duration,
+        opts: BroadcastOpenOpts,
+    ) -> Result<Self, String> {
+        let h = broadcast_handshake(hs);
         let label = format!("{} ({} players)", h.map_id, h.player_count);
-        let mut up =
-            BroadcastUplink::open(rendezvous_addr, &encode_handshake(&h), delay, &label, Duration::from_secs(5))?;
-        let (code, delay) = (up.code.clone(), up.delay);
+        let up = BroadcastUplink::open_v2(
+            rendezvous_addr,
+            &encode_handshake(&h),
+            delay,
+            &label,
+            opts,
+            Duration::from_secs(5),
+        )?;
+        if up.legacy {
+            eprintln!(
+                "broadcast: the rendezvous predates Phase 107 (broadcast not listed, no handoff on host migration)"
+            );
+        }
+        Ok(Self::spawn(UplinkSource::Ready(up)))
+    }
+
+    /// Phase 107: continues the orphaned broadcast of this match after a host migration.
+    /// `tail` = this peer's newest encoded bundles, oldest first; the handoff is retried in
+    /// the background until `window` passes (bundles pushed meanwhile are queued).
+    pub fn resume(rendezvous_addr: &str, tail: Vec<(u64, Vec<u8>)>, window: Duration) -> Self {
+        Self::spawn(UplinkSource::Resume {
+            rendezvous: rendezvous_addr.to_string(),
+            tail,
+            deadline: Instant::now() + window,
+        })
+    }
+
+    fn spawn(src: UplinkSource) -> Self {
         let stats = Arc::new(BroadcastStats::default());
+        if let UplinkSource::Ready(up) = &src {
+            stats.legacy.store(up.legacy, Ordering::Relaxed);
+            if let Ok(mut o) = stats.opened.lock() {
+                *o = Some((up.code.clone(), up.delay));
+            }
+        }
         let (tx, rx) = mpsc::channel::<TurnBundle>();
         let (done_tx, done_rx) = mpsc::channel();
         let st = stats.clone();
         std::thread::spawn(move || {
-            let mut next = 0u64;
-            loop {
-                match rx.recv_timeout(Duration::from_secs(5)) {
-                    Ok(b) => {
-                        if st.failed.load(Ordering::Relaxed) {
-                            continue;
-                        }
-                        if b.turn != next {
-                            eprintln!("broadcast: turn {} out of order (want {next}); broadcast stopped", b.turn);
-                            st.failed.store(true, Ordering::Relaxed);
-                            continue;
-                        }
-                        if let Err(e) = up.send_bundle(b.turn, &encode_turn_bundle(&b)) {
-                            eprintln!("broadcast: upload failed at turn {next} ({e}); the match continues unbroadcast");
-                            st.failed.store(true, Ordering::Relaxed);
-                            continue;
-                        }
-                        next += 1;
-                        st.uploaded.store(next, Ordering::Relaxed);
-                    }
-                    Err(mpsc::RecvTimeoutError::Timeout) => {
-                        if !st.failed.load(Ordering::Relaxed) && up.keepalive().is_err() {
-                            st.failed.store(true, Ordering::Relaxed);
-                        }
-                    }
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                }
-            }
-            if !st.failed.load(Ordering::Relaxed) {
-                let _ = up.end(next);
+            if let Some((up, next)) = open_source(src, &st) {
+                upload_loop(up, next, &rx, &st);
+            } else {
+                st.failed.store(true, Ordering::Relaxed);
             }
             let _ = done_tx.send(());
         });
-        Ok(Self { tx: Some(tx), code, delay, stats, done: Some(done_rx) })
+        Self { tx: Some(tx), stats, done: Some(done_rx) }
     }
 
-    /// Broadcast code watchers use.
-    pub fn code(&self) -> &str {
-        &self.code
+    /// Broadcast code watchers use (empty until a handoff succeeded).
+    pub fn code(&self) -> String {
+        self.stats.opened.lock().ok().and_then(|o| o.as_ref().map(|(c, _)| c.clone())).unwrap_or_default()
     }
 
     /// Delay the rendezvous applies.
     pub fn delay(&self) -> Duration {
-        self.delay
+        self.stats.opened.lock().ok().and_then(|o| o.as_ref().map(|(_, d)| *d)).unwrap_or_default()
     }
 
-    #[cfg(test)]
-    fn stats(&self) -> Arc<BroadcastStats> {
+    /// The shared upload counters.
+    pub fn stats(&self) -> Arc<BroadcastStats> {
         self.stats.clone()
     }
 
@@ -137,6 +164,108 @@ impl Broadcaster {
         self.tx.take();
         self.done.take().is_some_and(|d| d.recv_timeout(timeout).is_ok()) && !self.stats.failed.load(Ordering::Relaxed)
     }
+
+    /// Drops the upload without the end marker, as a crashed broadcaster would (tests: the
+    /// rendezvous then waits for a handoff).
+    #[cfg(test)]
+    pub(crate) fn abandon(mut self) {
+        self.stats.failed.store(true, Ordering::Relaxed);
+        self.tx.take();
+        if let Some(d) = self.done.take() {
+            let _ = d.recv_timeout(Duration::from_secs(10));
+        }
+    }
+}
+
+/// The handshake relay observers start from: [`RELAY_OBSERVER_ARMY`], turn 0, no observers
+/// (identical whichever peer of the match broadcasts it).
+pub fn broadcast_handshake(hs: &Handshake) -> Handshake {
+    let mut h = hs.clone();
+    h.assigned_army = RELAY_OBSERVER_ARMY;
+    h.join_turn = 0;
+    h.observers = 0;
+    h
+}
+
+/// Opens (or, for a handoff, resumes and back-fills) the upload; returns it with the next
+/// turn to upload.
+fn open_source(src: UplinkSource, st: &BroadcastStats) -> Option<(BroadcastUplink, u64)> {
+    match src {
+        UplinkSource::Ready(up) => Some((up, 0)),
+        UplinkSource::Resume { rendezvous, tail, deadline } => {
+            let hashes: Vec<(u64, u64)> = tail.iter().map(|(t, d)| (*t, bundle_hash(d))).collect();
+            let mut up = loop {
+                match BroadcastUplink::resume(&rendezvous, &hashes, Duration::from_secs(5)) {
+                    Ok(up) => break up,
+                    Err(e) if e.starts_with(HANDOFF_NONE) || e.contains("predates Phase 107") => {
+                        // Nothing to continue (no broadcast, another peer broadcasts, old server).
+                        eprintln!("broadcast handoff: {e}");
+                        return None;
+                    }
+                    Err(e) if Instant::now() >= deadline => {
+                        eprintln!("broadcast handoff gave up: {e}");
+                        return None;
+                    }
+                    Err(_) => std::thread::sleep(Duration::from_millis(250)),
+                }
+            };
+            let first = up.next_turn;
+            let mut next = first;
+            for (t, data) in tail.iter().filter(|(t, _)| *t >= first) {
+                if *t != next || up.send_bundle(*t, data).is_err() {
+                    eprintln!("broadcast handoff: back-fill failed at turn {t}");
+                    return None;
+                }
+                next += 1;
+            }
+            eprintln!(
+                "broadcast handoff: this peer continues broadcast {} from turn {} (back-filled {} bundles)",
+                up.code,
+                up.next_turn,
+                next - up.next_turn
+            );
+            if let Ok(mut o) = st.opened.lock() {
+                *o = Some((up.code.clone(), up.delay));
+            }
+            Some((up, next))
+        }
+    }
+}
+
+fn upload_loop(mut up: BroadcastUplink, mut next: u64, rx: &Receiver<TurnBundle>, st: &BroadcastStats) {
+    st.uploaded.store(st.queued.load(Ordering::Relaxed).min(next), Ordering::Relaxed);
+    let mut sent = 0u64;
+    loop {
+        match rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(b) => {
+                sent += 1;
+                if st.failed.load(Ordering::Relaxed) || b.turn < next {
+                    continue;
+                }
+                if b.turn != next {
+                    eprintln!("broadcast: turn {} out of order (want {next}); broadcast stopped", b.turn);
+                    st.failed.store(true, Ordering::Relaxed);
+                    continue;
+                }
+                if let Err(e) = up.send_bundle(b.turn, &encode_turn_bundle(&b)) {
+                    eprintln!("broadcast: upload failed at turn {next} ({e}); the match continues unbroadcast");
+                    st.failed.store(true, Ordering::Relaxed);
+                    continue;
+                }
+                next += 1;
+                st.uploaded.store(sent, Ordering::Relaxed);
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if !st.failed.load(Ordering::Relaxed) && up.keepalive().is_err() {
+                    st.failed.store(true, Ordering::Relaxed);
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    if !st.failed.load(Ordering::Relaxed) {
+        let _ = up.end(next);
+    }
 }
 
 impl Drop for Broadcaster {
@@ -159,6 +288,16 @@ impl<T: TurnTransport> Broadcasting<T> {
 
     pub fn inner(&self) -> &T {
         &self.inner
+    }
+
+    pub fn inner_mut(&mut self) -> &mut T {
+        &mut self.inner
+    }
+
+    /// The wrapped transport and the broadcaster.
+    #[cfg(test)]
+    pub(crate) fn into_parts(self) -> (T, Broadcaster) {
+        (self.inner, self.up)
     }
 
     pub fn broadcaster(&mut self) -> &mut Broadcaster {
@@ -265,7 +404,7 @@ pub fn run_watch_headless(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::pathfinding::PathGrid;
     use crate::sim::SCALE;
@@ -326,7 +465,7 @@ mod tests {
     }
 
     /// A feed read to its end beforehand (an observer that buffered the broadcast).
-    struct Recorded(VecDeque<TurnBundle>);
+    pub(crate) struct Recorded(pub(crate) VecDeque<TurnBundle>);
 
     impl TurnTransport for Recorded {
         fn exchange(&mut self, pkt: TurnPacket) -> Result<TurnBundle, String> {

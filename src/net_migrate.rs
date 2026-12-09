@@ -38,7 +38,7 @@
 //! directory and ends; a Phase 45 rejoiner still re-simulating its history is not yet a
 //! member and is refused by the new host.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -47,7 +47,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use super::{
-    LinkStatus, LockstepClient, MAX_FRAME_BYTES, NET_TIMEOUT, NetControl, PROTOCOL_VERSION, PeerStream,
+    Broadcaster, LinkStatus, LockstepClient, MAX_FRAME_BYTES, NET_TIMEOUT, NetControl, PROTOCOL_VERSION, PeerStream,
     RejoiningClient, SYSTEM_SENDER, TurnBundle, TurnPacket, TurnTransport, canonicalize_bundle, decode_turn,
     decode_turn_bundle, encode_turn, encode_turn_bundle, is_observer, read_frame, write_frame,
 };
@@ -68,6 +68,9 @@ const MSG_MIGRATE_CLOSED: u8 = 12;
 /// too and finish gathering ([`MigrationConfig::follow_timeout`]) before giving up on it —
 /// giving up earlier splits the match in two.
 pub const DEFAULT_MIGRATE_WAIT: Duration = Duration::from_secs(20);
+/// Phase 107: newest encoded bundles a player keeps for a broadcast handoff (the old host's
+/// upload may lag behind the match; the new host back-fills from these).
+pub const HANDOFF_RING: usize = crate::rendezvous::MAX_HANDOFF_TAIL;
 /// Same alphabet as the rendezvous invite codes (no 0/O/1/I).
 const CODE_ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
@@ -88,6 +91,10 @@ pub struct MigrationConfig {
     /// How long a Phase 64 [`RejoiningClient`] retries the same host before the survivors
     /// migrate (default [`REJOIN_WINDOW_UNDER_MIGRATION`]).
     pub rejoin_window: Duration,
+    /// Phase 107: rendezvous on which this peer, once it becomes the host, takes over the
+    /// match's orphaned broadcast upload (`None` = no handoff; players keep their newest
+    /// [`HANDOFF_RING`] bundles for it).
+    pub broadcast_handoff: Option<String>,
 }
 
 impl MigrationConfig {
@@ -112,6 +119,7 @@ impl Default for MigrationConfig {
             force_relay: false,
             wait: DEFAULT_MIGRATE_WAIT,
             rejoin_window: REJOIN_WINDOW_UNDER_MIGRATION,
+            broadcast_handoff: None,
         }
     }
 }
@@ -542,6 +550,12 @@ pub struct MigratingClient {
     cfg: MigrationConfig,
     map_id: String,
     migrations: Vec<Migration>,
+    /// Phase 107: newest encoded bundles (for a broadcast handoff), oldest first.
+    ring: VecDeque<(u64, Vec<u8>)>,
+    /// Phase 107: this peer just became the host; take over the broadcast after this bundle.
+    resume_broadcast: bool,
+    /// Phase 107: the broadcast upload this peer took over as the new host.
+    broadcast: Option<Broadcaster>,
     /// Test hook forwarded to the relay if this peer becomes the host.
     #[cfg(test)]
     pub(super) kill_relay_at: Option<(u64, Vec<ArmyId>)>,
@@ -596,6 +610,9 @@ impl MigratingClient {
             cfg,
             map_id: hs.map_id.clone(),
             migrations: Vec::new(),
+            ring: VecDeque::new(),
+            resume_broadcast: false,
+            broadcast: None,
             #[cfg(test)]
             kill_relay_at: None,
             #[cfg(test)]
@@ -622,9 +639,33 @@ impl MigratingClient {
         }
     }
 
+    /// Phase 107: the broadcast this peer took over as the new host (its code; empty until
+    /// the rendezvous accepted the handoff).
+    pub fn broadcast_code(&self) -> Option<String> {
+        self.broadcast.as_ref().map(Broadcaster::code)
+    }
+
+    /// Phase 107: the upload counters of the broadcast this peer took over.
+    pub fn broadcast_stats(&self) -> Option<Arc<super::BroadcastStats>> {
+        self.broadcast.as_ref().map(Broadcaster::stats)
+    }
+
+    /// Phase 107: ends a broadcast this peer took over (uploads the rest + the end marker);
+    /// `None` when it took over none. A headless peer calls this before exiting.
+    pub fn finish_broadcast(&mut self, timeout: Duration) -> Option<bool> {
+        self.broadcast.as_mut().map(|b| b.finish(timeout))
+    }
+
     fn observe(&mut self, b: &TurnBundle) {
         self.next_turn = b.turn + 1;
-        self.last_bundle = Some(encode_turn_bundle(b));
+        let encoded = encode_turn_bundle(b);
+        if self.cfg.broadcast_handoff.is_some() && !is_observer(self.local_army) {
+            if self.ring.len() >= HANDOFF_RING {
+                self.ring.pop_front();
+            }
+            self.ring.push_back((b.turn, encoded.clone()));
+        }
+        self.last_bundle = Some(encoded);
         self.members = b.hashes.iter().map(|(a, _)| *a).collect();
         for (from, c) in &b.controls {
             if let NetControl::MigrateAddr(addr) = c
@@ -876,6 +917,7 @@ impl MigratingClient {
         };
         self.link = Link::Host(relay);
         self.host_army = local;
+        self.resume_broadcast = self.cfg.broadcast_handoff.is_some();
         self.migrations.push(Migration { resume_turn: resume, old_host: old, new_host: local, caught_up });
         Ok(bundle)
     }
@@ -947,6 +989,16 @@ impl TurnTransport for MigratingClient {
         };
         self.observe(&bundle);
         self.turn_away_late_hellos();
+        if std::mem::take(&mut self.resume_broadcast) {
+            // Phase 107: continue the lost host's broadcast (off the turn path; the ring holds
+            // this bundle, later ones are pushed).
+            if let Some(rv) = &self.cfg.broadcast_handoff {
+                let tail = self.ring.iter().cloned().collect();
+                self.broadcast = Some(Broadcaster::resume(rv, tail, crate::rendezvous::HANDOFF_WINDOW));
+            }
+        } else if let Some(up) = &self.broadcast {
+            up.push(&bundle);
+        }
         Ok(bundle)
     }
 }
@@ -1364,6 +1416,138 @@ mod tests {
                 assert_ne!(other[1].1.as_ref().unwrap(), &hash, "drops {drops:?} must change the hash");
             }
         }
+    }
+
+    /// Phase 107 exit check (loopback): a 3-player TCP match is broadcast by its host through
+    /// a rendezvous to 20 relay observers (15 from turn 0 — 2 simulating live, the rest
+    /// buffering the feed — and 5 joining after the handoff). The host dies mid-match without
+    /// ending its upload; the survivors migrate to army 1, which takes over the orphaned
+    /// broadcast (proof: the hash of the newest stored bundle, which no watcher was sent) and
+    /// back-fills what the old host never uploaded. Every watcher verifies every bundle's
+    /// player hashes and ends on the survivors' hash at the tick limit; the listing shows the
+    /// broadcast live, then handed off once.
+    #[test]
+    fn broadcast_continues_after_host_migration_and_twenty_watchers_match() {
+        use super::super::{Broadcaster, Broadcasting, RELAY_OBSERVER_ARMY, RelayObserver, run_watch_headless};
+        use crate::rendezvous::{BroadcastState, list_broadcasts};
+        let ticks = 2400;
+        let kill_at = 600;
+        let hs = handshake(3, 3, 10707, ticks);
+        let limit = ticks.div_ceil(TURN_TICKS) * TURN_TICKS;
+        let rv = RendezvousServer::bind("127.0.0.1:0").unwrap();
+        let rv_addr = rv.local_addr().to_string();
+
+        let (target_tx, target_rx) = mpsc::channel::<String>();
+        let (code_tx, code_rx) = mpsc::channel::<String>();
+        let (hs_host, rv_h) = (hs.clone(), rv_addr.clone());
+        let host = std::thread::spawn(move || {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            target_tx.send(l.local_addr().unwrap().to_string()).unwrap();
+            let up = Broadcaster::start(&rv_h, &hs_host, Duration::ZERO).unwrap();
+            code_tx.send(up.code()).unwrap();
+            let h = LockstepHost::accept_players(l, &hs_host, &mut |_, _| {}).unwrap();
+            let mut t = Broadcasting::new(h, up);
+            let mut w = hs_world(&hs_host);
+            let mut core = LockstepCore::from_handshake(&w, &hs_host);
+            let r = run_headless_with(&mut t, &mut core, &mut w, hs_host.tick_limit, &mut |_, w| w.tick() < kill_at);
+            // The host process dies: players and the upload lose it at once, no end marker.
+            let (inner, up) = t.into_parts();
+            drop(inner);
+            up.abandon();
+            (r, w.tick())
+        });
+        let target = target_rx.recv_timeout(Duration::from_secs(60)).unwrap();
+        let code = code_rx.recv_timeout(Duration::from_secs(60)).unwrap();
+        let clients: Vec<_> = (1..hs.player_count)
+            .map(|_| {
+                let (target, rv) = (target.clone(), rv_addr.clone());
+                std::thread::spawn(move || {
+                    let (c, hs) = LockstepClient::connect_retry(&target, Duration::from_secs(10)).unwrap();
+                    let cfg = MigrationConfig {
+                        wait: Duration::from_secs(30),
+                        broadcast_handoff: Some(rv),
+                        ..MigrationConfig::default()
+                    };
+                    let mut t = MigratingClient::new(c, &hs, cfg);
+                    let mut w = hs_world(&hs);
+                    let mut core = LockstepCore::from_handshake(&w, &hs);
+                    let result = run_headless(&mut t, &mut core, &mut w, hs.tick_limit);
+                    let took_over = t.broadcast_code();
+                    let finished = t.finish_broadcast(Duration::from_secs(30));
+                    (hs.assigned_army, result, w.tick(), t.migrations().to_vec(), took_over, finished)
+                })
+            })
+            .collect();
+
+        let spawn_watcher = |live: bool| {
+            let (rv_addr, code) = (rv_addr.clone(), code.clone());
+            std::thread::spawn(move || {
+                let (mut obs, ohs) = RelayObserver::watch(&rv_addr, &code).unwrap();
+                let mut w = hs_world(&ohs);
+                let mut core = LockstepCore::from_handshake(&w, &ohs);
+                assert_eq!(core.local_army, RELAY_OBSERVER_ARMY);
+                let r = if live {
+                    run_watch_headless(&mut obs, &mut core, &mut w, ohs.tick_limit).unwrap()
+                } else {
+                    let mut all = std::collections::VecDeque::new();
+                    while let Some(b) = obs.next_bundle().unwrap() {
+                        all.push_back(b);
+                    }
+                    let mut rec = super::super::broadcast::tests::Recorded(all);
+                    run_watch_headless(&mut rec, &mut core, &mut w, ohs.tick_limit).unwrap()
+                };
+                (r, ohs.join_turn)
+            })
+        };
+        let mut watchers: Vec<_> = (0..15).map(|i| spawn_watcher(i < 2)).collect();
+        let listed = list_broadcasts(&rv_addr, 50).unwrap();
+        let row = listed.iter().find(|l| l.code == code).expect("the broadcast is listed");
+        assert_eq!(row.label, "LOOP (3 players)");
+
+        // Five more join once the upload was handed to the new host.
+        let t0 = Instant::now();
+        let mut seen_handoff_state = false;
+        loop {
+            let rows = list_broadcasts(&rv_addr, 50).unwrap();
+            let row = rows.iter().find(|l| l.code == code).expect("still listed");
+            seen_handoff_state |= row.state == BroadcastState::Handoff;
+            if row.handoffs == 1 && row.state == BroadcastState::Live {
+                break;
+            }
+            assert!(t0.elapsed() < Duration::from_secs(180), "the broadcast was never handed off: {row:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        watchers.extend((0..5).map(|_| spawn_watcher(false)));
+
+        let (host_result, host_tick) = host.join().unwrap();
+        assert!(host_result.is_ok() && host_tick < limit, "the host died mid-match at tick {host_tick}");
+        let survivors: Vec<_> = clients.into_iter().map(|c| c.join().unwrap()).collect();
+        let hash = *survivors[0].1.as_ref().unwrap();
+        for (army, result, tick, migrations, took_over, finished) in &survivors {
+            assert_eq!((result.as_ref().unwrap(), *tick), (&hash, limit), "army {army}");
+            assert_eq!(migrations.len(), 1);
+            assert_eq!((migrations[0].old_host, migrations[0].new_host), (0, 1));
+            if *army == 1 {
+                assert_eq!(took_over.as_deref(), Some(code.as_str()), "army 1 continues the broadcast");
+                assert_eq!(*finished, Some(true), "army 1 ended the broadcast cleanly");
+            } else {
+                assert_eq!((took_over, finished), (&None, &None));
+            }
+        }
+        let results: Vec<_> = watchers.into_iter().map(|w| w.join().unwrap()).collect();
+        assert_eq!(results.len(), 20);
+        for (i, (r, _)) in results.iter().enumerate() {
+            assert_eq!((r.hash, r.tick), (hash, limit), "relay observer {i} after the handoff");
+        }
+        let resume = survivors[0].3[0].resume_turn;
+        assert!(results[15..].iter().all(|(_, j)| *j >= resume), "late watchers caught up past the handoff");
+        let rows = list_broadcasts(&rv_addr, 50).unwrap();
+        let row = rows.iter().find(|l| l.code == code).unwrap();
+        assert_eq!((row.state, row.handoffs), (BroadcastState::Ended, 1));
+        assert!(row.uploaded >= limit / TURN_TICKS, "the whole match was uploaded: {row:?}");
+        eprintln!(
+            "phase 107 handoff: resume turn {resume}, handoff state observed {seen_handoff_state}, 20 watchers on {hash:016x}"
+        );
     }
 
     /// Phase 65 exit check: kill the host of a 4-player (+1 AI slot, +1 observer) TCP match
