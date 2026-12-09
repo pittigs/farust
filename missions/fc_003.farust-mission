@@ -1,0 +1,196 @@
+# Frontier Rift Mini-Campaign — Operation 3: Convergence Protocol (FC_003)
+# Playable faction: The Lattice (lattice) on SCMP_022 (Arctic Refuge, 512x512).
+# Original FARust storyline & Phase 128 original audio cues (zero FA campaign reuse).
+#
+# Headless:  farust mission missions/fc_003.farust-mission --human-ai hard [--difficulty hard] [--coop 2]
+# Campaign:  farust campaign --op FC_003 --human-ai hard
+# Lint:      farust mission-lint missions/fc_003.farust-mission
+
+mission "Operation: Convergence Protocol"
+map SCMP_022
+victory sandbox
+par 26:00
+
+# --- Briefing & debrief (original text + Phase 128 original audio cues) ---
+briefing "[Relay Consensus]: Long-range quantum telemetry has converged on Vespera-IX, where a dormant Pre-War Quantum Spine crowns the central glacial plateau." voice lattice_music_select
+briefing "[Relay Consensus]: Both rival frontier powers have arrived simultaneously — Rustborn salvage crawlers are advancing from the northwest, while the Verdant Bloom is anchoring an Elder Grove across the eastern ice."
+briefing "[Relay Consensus]: Kernel-09, extend your control fields across the basin. Clear the Rustborn vanguard first, purge the southeastern Elder Grove, and neutralize the Elder Gardener before her experimental Grove seals the Spine."
+debrief victory "[Relay Consensus]: Both frontier rivals are neutralized and the Quantum Spine is synchronized with the Lattice network. Convergence protocol complete." voice lattice_music_victory
+debrief defeat "[Rootkeeper Sola]: Even on glacial stone, the roots prevail. Your silent machines belong to the frost now." voice lattice_music_defeat
+
+# --- Phases ---
+phase m1 "Establish the Perimeter" area 0,0,295,512
+phase m2 "Bioroot Containment" area full
+phase m3 "The Quantum Spine" area full
+
+# --- Armies ---
+# Player (Team 0): The Lattice Kernel in the southwest basin
+army 0 faction lattice team 0 human at ARMY_1
+coop_start 136,376
+
+# Hostiles (Team 1): Rustborn Vanguard, Spine Detachment, Bloom Elder Grove & Elder Gardener Citadel
+army 1 faction rustborn team 1 ai none at ARMY_4 no_acu
+army 2 faction bloom team 1 ai none at ARMY_3 no_acu
+army 3 faction bloom team 1 ai none at ARMY_2
+army 4 faction rustborn team 1 ai none at 256,256 no_acu
+
+# --- Objectives ---
+objective m1_vanguard primary   "Destroy the Rustborn vanguard yard in the northwest" area 95,80,175,155
+objective m1_spine    secondary "Clear the Rustborn detachment on the central Quantum Spine" area 235,235,280,275
+during m2
+objective m2_elder    primary   "Purge the Verdant Bloom Elder Grove in the southeast" area 350,350,430,425
+during m3
+objective m3_gardener primary   "Defeat the Elder Gardener at the northeast citadel" at ARMY_2
+objective m3_grove    secondary "Destroy the Wandering Grove experimental advancing on the Spine" at 256,256
+during all
+
+# --- Player Starting Node Cluster (Army 0, southwest ARMY_1) ---
+start 0 LATTICE_NODE_PYLON x1 at 123.5,375.5
+start 0 LATTICE_NODE_PYLON x1 at 136,368
+start 0 LATTICE_SIPHON x1 at 124.5,357.5
+start 0 LATTICE_SIPHON x1 at 143.5,367.5
+start 0 LATTICE_SIPHON x1 at 126.5,401.5
+start 0 LATTICE_SIPHON x1 at 99.5,374.5
+start 0 LATTICE_CORE x1 at 112,380
+start 0 LATTICE_CORE x1 at 112,386
+start 0 LATTICE_CORE x1 at 118,388
+start 0 LATTICE_CORE x1 at 118,366
+start 0 LATTICE_CORE x1 at 112,366
+start 0 LATTICE_LAND_MATRIX x1 at 134,376
+start 0 LATTICE_SPIKE_TOWER x1 at 142,356
+start 0 LATTICE_SPIKE_TOWER x1 at 150,374
+start 0 LATTICE_SEED x2 at 128,370
+start 0 LATTICE_WALKER_NODE x1 at 140,362
+start 0 LATTICE_PRISM_DRONE x5 at 142,362
+
+# --- Act 1: Rustborn Vanguard Yard (Army 1, northwest ARMY_4) ---
+start 1 RUSTBORN_LAND_CRAWLER_T1 x1 at 130,120
+start 1 RUSTBORN_LAND_CRAWLER_T1 x1 at 144,120
+start 1 RUSTBORN_FIELD_DEPOT x1 at 135,108
+start 1 RUSTBORN_TAPPER x1 at 136.5,89.5
+start 1 RUSTBORN_TAPPER x1 at 109.5,126.5
+start 1 RUSTBORN_TAPPER x1 at 143.5,133.5
+start 1 RUSTBORN_TAPPER x1 at 153.5,114.5
+start 1 RUSTBORN_GENERATOR x1 at 124,104
+start 1 RUSTBORN_GENERATOR x1 at 130,100
+start 1 RUSTBORN_GENERATOR x1 at 144,102
+start 1 RUSTBORN_GENERATOR x1 at 150,108
+start 1 RUSTBORN_TRIPOD x1 at 126,136
+start 1 RUSTBORN_TRIPOD x1 at 140,140
+start 1 RUSTBORN_TRIPOD x1 at 154,130
+start 1 RUSTBORN_FLAK_TRIPOD x1 at 122,118
+start 1 RUSTBORN_FLAK_TRIPOD x1 at 152,116
+start 1 RUSTBORN_PICKER x2 at 136,116
+start 1 RUSTBORN_CLANKER x3 at 134,132
+start 1 RUSTBORN_HOPPER x2 at 144,130
+# Central Quantum Spine Rustborn detachment (Army 4, independent secondary objective)
+start 4 RUSTBORN_TAPPER x1 at 249.5,251.5
+start 4 RUSTBORN_TAPPER x1 at 264.5,251.5
+start 4 RUSTBORN_TRIPOD x1 at 256,246
+start 4 RUSTBORN_TRIPOD x1 at 256,264
+start 4 RUSTBORN_CLANKER x2 at 256,256
+
+# --- Act 2: Verdant Bloom Elder Grove (Army 2, southeast ARMY_3) ---
+start 2 BLOOM_ROOT_NODE x1 at 385.5,384.5
+start 2 BLOOM_ROOT_NODE x1 at 370,378
+start 2 BLOOM_ROOT_NODE x1 at 382,366
+start 2 BLOOM_LAND_NURSERY_T2 x1 at 376,386
+start 2 BLOOM_LAND_NURSERY x1 at 392,374
+start 2 BLOOM_TAP_ROOT_T2 x1 at 377.5,364.5
+start 2 BLOOM_TAP_ROOT_T2 x1 at 384.5,408.5
+start 2 BLOOM_TAP_ROOT_T2 x1 at 411.5,381.5
+start 2 BLOOM_SUN_SPIRE_T2 x1 at 396,392
+start 2 BLOOM_SUN_SPIRE_T2 x1 at 402,384
+start 2 BLOOM_CANOPY x1 at 380,376
+start 2 BLOOM_HYDRA_BLOOM x1 at 364,380
+start 2 BLOOM_HYDRA_BLOOM x1 at 374,362
+start 2 BLOOM_SPORE_TURRET_T2 x1 at 368,392
+start 2 BLOOM_SPORE_TURRET_T2 x1 at 394,364
+start 2 BLOOM_GRAFTER x2 at 384,380
+start 2 BLOOM_CARAPACE x3 at 368,374
+start 2 BLOOM_LANCER_BEETLE x2 at 376,368
+
+# --- Act 2/3: Elder Gardener's Spine Citadel (Army 3, northeast ARMY_2) ---
+start 3 BLOOM_ROOT_NODE x1 at 386.5,134.5
+start 3 BLOOM_ROOT_NODE x1 at 372,134
+start 3 BLOOM_ROOT_NODE x1 at 384,150
+start 3 BLOOM_LAND_NURSERY_T2 x1 at 376,126
+start 3 BLOOM_LAND_NURSERY_T2 x1 at 394,126
+start 3 BLOOM_TAP_ROOT_T2 x1 at 366.5,142.5
+start 3 BLOOM_TAP_ROOT_T2 x1 at 385.5,152.5
+start 3 BLOOM_TAP_ROOT_T2 x1 at 410.5,135.5
+start 3 BLOOM_SUN_SPIRE_T2 x1 at 398,144
+start 3 BLOOM_SUN_SPIRE_T2 x1 at 404,132
+start 3 BLOOM_SUN_SPIRE_T2 x1 at 392,114
+start 3 BLOOM_CANOPY x1 at 382,136
+start 3 BLOOM_HYDRA_BLOOM x1 at 366,136
+start 3 BLOOM_HYDRA_BLOOM x1 at 378,154
+start 3 BLOOM_SPORE_TURRET_T2 x1 at 370,122
+start 3 BLOOM_SPORE_TURRET_T2 x1 at 398,120
+start 3 BLOOM_GRAFTER x2 at 384,130
+start 3 BLOOM_CARAPACE x3 at 368,140
+start 3 BLOOM_LANCER_BEETLE x2 at 376,144
+
+# ==============================================================================
+# Base Managers (Phase 129: Rustborn Vanguard & Dual Bloom Root-First Groves)
+# ==============================================================================
+wave van_guard     RUSTBORN_CLANKER x3 RUSTBORN_HOPPER x2
+wave van_raid      RUSTBORN_CLANKER x3 RUSTBORN_HOPPER x2
+wave van_hard      RUSTBORN_CLANKER x4 RUSTBORN_HOPPER x2
+wave elder_guard   BLOOM_CARAPACE x3 BLOOM_LANCER_BEETLE x2
+wave elder_push    BLOOM_CARAPACE x3 BLOOM_LANCER_BEETLE x2
+wave citadel_guard BLOOM_CARAPACE x3 BLOOM_LANCER_BEETLE x2
+wave citadel_push  BLOOM_CARAPACE x3 BLOOM_LANCER_BEETLE x2 BLOOM_THORNBACK x2
+wave citadel_hard  BLOOM_CARAPACE x3 BLOOM_SPITTER x4
+
+during m1
+base rust_vanguard army 1 area 95,80,175,155 engineers RUSTBORN_PICKER x2 income 18 rebuild 0:25 build 185% guard van_guard
+base rust_vanguard waves van_raid every 1:25 from 1:10 attack player
+base rust_vanguard waves van_hard every 1:50 from 2:00 attack ARMY_1 difficulty hard
+
+during m2
+base bloom_elder army 2 area 350,350,430,425 engineers BLOOM_GRAFTER x2 income 24 rebuild 0:25 build 190% guard elder_guard
+base bloom_elder waves elder_push every 1:40 from 0:40 attack player
+base bloom_citadel army 3 area 350,95,430,175 engineers BLOOM_GRAFTER x2 income 26 rebuild 0:25 build 195% guard citadel_guard
+base bloom_citadel waves citadel_push every 1:45 from 0:55 attack player
+base bloom_citadel waves citadel_hard every 2:05 from 1:25 attack player difficulty hard
+during all
+
+# ==============================================================================
+# Mission Triggers
+# ==============================================================================
+
+# --- Phase m1: Establish the Perimeter ---
+during m1
+when at 0:00 do camera ARMY_1 zoom 85; nis 0:06; camera ARMY_4 zoom 110 over 0:03; camera ARMY_1 zoom 85 over 0:03; say "[Relay Consensus]: Field matrix calibrated. Rustborn salvage crawlers hold the northwest ridge — clear their yard before advancing on the Spine." voice lattice_gate_in
+when at 0:16 do say "[Foreman Krag]: Lattice drones on the ice! Drop the tripods and crack their walker nodes!" voice rustborn_foreman_select
+when at 0:36 do say "[Relay Consensus]: A Rustborn detachment has occupied the central Quantum Spine plateau. Clear it to secure the four central mass veins." voice lattice_node_pylon_select
+when difficulty easy and at 1:15 do say "[Relay Consensus]: Dispatching additional Walker Node and Prism Drone cadre to your perimeter." voice lattice_prism_drone_select; reinforce 0 LATTICE_WALKER_NODE x1 at 116,382 move 142,360 in 0:20; reinforce 0 LATTICE_PRISM_DRONE x4 at 118,384 move 142,360 in 0:20
+when difficulty hard and at 3:00 do say "[Relay Consensus]: Warning — Rustborn assault column moving south along the western pass." voice lattice_announcer_base_under_attack; spawn 1 RUSTBORN_CLANKER x4 at 134,158 attack ARMY_1
+when count 1 structures in area 95,80,175,155 == 0 do objective m1_vanguard complete; defeat 1; say "[Relay Consensus]: Northwest yard neutralized. Expanding full sector field — Verdant Bloom Elder Groves detected across the eastern half!" voice lattice_activate; phase m2
+when difficulty hard and at 18:00 and objective m1_vanguard active do objective m1_vanguard fail; say "[Foreman Krag]: That field just collapsed. Salvage teams, haul everything that glows!" voice rustborn_announcer_base_under_attack; lose 0
+when at 35:00 and objective m1_vanguard active do objective m1_vanguard fail; say "[Relay Consensus]: Western approach lost — network synchronization aborted." voice lattice_announcer_structure_lost; lose 0
+
+# --- Secondary Objectives (m1) ---
+during all
+when count 4 structures in area 235,235,280,275 == 0 do objective m1_spine complete; defeat 4; say "[Relay Consensus]: Central Quantum Spine cleared. High-yield mass deposits ready for Siphon deployment." voice lattice_ack_build
+
+# --- Phase m2: Bioroot Containment ---
+during m2
+when at 0:00 do nis 0:06; camera ARMY_3 zoom 110 over 0:03; camera ARMY_2 zoom 115 over 0:03; say "[Rootkeeper Sola]: The Quantum Spine will not be cages and cold arithmetic, Lattice. Our Elder Groves claim Vespera!" voice bloom_gardener_select; say "[Relay Consensus]: Purge the southeastern Elder Grove first to break their biomass flank, then engage the Elder Gardener in the northeast." voice lattice_kernel_select
+when at 0:10 do say "[Relay Consensus]: Reinforcing with a mobile Hub Crawler and Lancet detachment at your perimeter." voice lattice_hub_crawler_select; reinforce 0 LATTICE_HUB_CRAWLER x1 at 123.5,375.5 move 170,350 in 0:25; reinforce 0 LATTICE_LANCET x3 at 128,372 move 170,350 in 0:25
+when count 2 structures in area 350,350,430,425 == 0 do objective m2_elder complete; defeat 2; say "[Relay Consensus]: Southeastern Elder Grove purged. Thermal spike detected in the northeast — a Wandering Grove experimental is entering the basin!" voice lattice_announcer_experimental_detected; phase m3
+when difficulty hard and at 26:00 and objective m2_elder active do objective m2_elder fail; say "[Rootkeeper Sola]: Our biomass now blankets the entire plateau. The machine network is choked out." voice bloom_announcer_base_under_attack; lose 0
+
+# --- Phase m3: The Quantum Spine ---
+during m3
+when at 0:00 do nis 0:05; camera 360,165 zoom 105 over 0:02; camera 256,256 zoom 115 over 0:03; say "[Rootkeeper Sola]: Awaken the Wandering Grove! Plant the living forest across the Quantum Spine!" voice bloom_wandering_grove_select; spawn 3 BLOOM_WANDERING_GROVE x1 at 360,165 attack 256,256
+when at 0:15 do say "[Relay Consensus]: Experimental biological walker confirmed. Intercept it if possible, and eliminate the Elder Gardener at the northeast citadel!" voice lattice_ack_attack
+when difficulty hard and at 0:30 do say "[Relay Consensus]: Heavy Bloom Carapace escort emerging to screen the Wandering Grove." voice lattice_announcer_base_under_attack; spawn 3 BLOOM_CARAPACE x3 at 358,162 attack 256,256
+when at 0:05 and count 3 BLOOM_WANDERING_GROVE == 0 do objective m3_grove complete; say "[Relay Consensus]: The Wandering Grove has fallen. Pressing final assault on the Elder Gardener." voice lattice_ack_ability
+when dead commander 3 do objective m3_gardener complete; defeat 3; say "[Relay Consensus]: Elder Gardener offline. Quantum Spine synchronized — Convergence Protocol complete." voice lattice_kernel_select
+
+# --- Win / Loss ---
+during all
+when dead commander 0 do lose 0
+when all primary complete do win 0

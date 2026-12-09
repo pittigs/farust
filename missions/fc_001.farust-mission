@@ -1,0 +1,198 @@
+# Frontier Rift Mini-Campaign — Operation 1: Deep Roots (FC_001)
+# Playable faction: Verdant Bloom (bloom) on SCMP_007 (Open Palms, 512x512).
+# Original FARust storyline & Phase 128 original audio cues (zero FA campaign reuse).
+#
+# Headless:  farust mission missions/fc_001.farust-mission --human-ai hard [--difficulty hard] [--coop 2]
+# Campaign:  farust campaign --op FC_001 --human-ai hard
+# Lint:      farust mission-lint missions/fc_001.farust-mission
+
+mission "Operation: Deep Roots"
+map SCMP_007
+victory sandbox
+par 24:00
+
+# --- Briefing & debrief (original text + Phase 128 original audio cues) ---
+briefing "[Rootkeeper Sola]: The outer quantum gates have ruptured across the Veridia basin, and scavenger clans from the Rustborn Fleets are already tearing into our northern valleys." voice bloom_music_select
+briefing "[Rootkeeper Sola]: Your Gardener ACU is anchored in the northwest grove with a living root network already established. Grow your biomass, hold the ridge, and clear the Rustborn forward scrap camp to the northeast."
+briefing "[Rootkeeper Sola]: Sensor mycelia also detect an unregistered Lattice signal probing the southern basin. Break the Rustborn vanguard first, then uproot every hostile foothold before the basin is stripped bare."
+debrief victory "[Rootkeeper Sola]: The iron crawlers are silent and the foreign relays are severed. Our roots run deeper than their steel, Gardener — Veridia endures." voice bloom_music_victory
+debrief defeat "[Foreman Krag]: That grove is ours now. Strip every hull and tap every ridge — the clan eats well tonight." voice bloom_music_defeat
+
+# --- Phases ---
+phase m1 "Frontier Incursion" area 0,0,512,290
+phase m2 "The Uninvited Grid" area full
+phase m3 "Heart of the Basin" area full
+
+# --- Armies ---
+# Player (Team 0): Verdant Bloom Gardener in the northwest grove
+army 0 faction bloom team 0 human at ARMY_1
+coop_start 146,126
+
+# Hostiles (Team 1): Rustborn Salvage Fleets & Lattice Recon Relay
+army 1 faction rustborn team 1 ai none at ARMY_3 no_acu
+army 2 faction rustborn team 1 ai none at ARMY_6 no_acu
+army 3 faction lattice team 1 ai none at ARMY_4 no_acu
+army 4 faction rustborn team 1 ai none at ARMY_2
+
+# --- Objectives ---
+objective m1_camp     primary   "Destroy the Rustborn forward scrap camp in the northeast" area 295,60,375,145
+objective m1_salvage  secondary "Clear the Rustborn eastern salvage depot" area 390,200,450,255
+during m2
+objective m2_relay    primary   "Shut down the Lattice reconnaissance relay in the southwest" area 145,385,215,455
+objective m2_refinery secondary "Destroy the Ironwake Refinery Crawler in the southeast" at 376,400
+during m3
+objective m3_foreman  primary   "Defeat the Rustborn Clan Foreman in the southeast" at ARMY_2
+during all
+
+# --- Player Starting Grove (Army 0, northwest ARMY_1) ---
+start 0 BLOOM_ROOT_NODE x1 at 134.5,124.5
+start 0 BLOOM_ROOT_NODE x1 at 146,134
+start 0 BLOOM_TAP_ROOT x1 at 130.5,120.5
+start 0 BLOOM_TAP_ROOT x1 at 141.5,120.5
+start 0 BLOOM_TAP_ROOT x1 at 127.5,130.5
+start 0 BLOOM_TAP_ROOT x1 at 138.5,130.5
+start 0 BLOOM_SUN_SPIRE x1 at 122,120
+start 0 BLOOM_SUN_SPIRE x1 at 122,126
+start 0 BLOOM_SUN_SPIRE x1 at 122,132
+start 0 BLOOM_SUN_SPIRE x1 at 146,118
+start 0 BLOOM_LAND_NURSERY x1 at 142,136
+start 0 BLOOM_BRIAR x1 at 154,128
+start 0 BLOOM_BRIAR x1 at 148,144
+start 0 BLOOM_SEEDLING x2 at 138,138
+start 0 BLOOM_THORNBACK x4 at 150,136
+
+# --- Act 1: Rustborn Forward Scrap Camp (Army 1, northeast ARMY_3) ---
+start 1 RUSTBORN_LAND_CRAWLER_T1 x1 at 324,98
+start 1 RUSTBORN_LAND_CRAWLER_T1 x1 at 338,104
+start 1 RUSTBORN_FIELD_DEPOT x1 at 326,88
+start 1 RUSTBORN_TAPPER x1 at 320.5,91.5
+start 1 RUSTBORN_TAPPER x1 at 330.5,99.5
+start 1 RUSTBORN_TAPPER x1 at 331.5,82.5
+start 1 RUSTBORN_TAPPER x1 at 337.5,92.5
+start 1 RUSTBORN_GENERATOR x1 at 318,104
+start 1 RUSTBORN_GENERATOR x1 at 324,108
+start 1 RUSTBORN_GENERATOR x1 at 342,96
+start 1 RUSTBORN_GENERATOR x1 at 342,102
+start 1 RUSTBORN_TRIPOD x1 at 310,96
+start 1 RUSTBORN_TRIPOD x1 at 314,108
+start 1 RUSTBORN_TRIPOD x1 at 326,115
+start 1 RUSTBORN_FLAK_TRIPOD x1 at 334,86
+start 1 RUSTBORN_FLAK_TRIPOD x1 at 318,86
+start 1 RUSTBORN_PICKER x2 at 328,94
+start 1 RUSTBORN_CLANKER x3 at 316,102
+start 1 RUSTBORN_HOPPER x2 at 320,112
+
+# Rustborn Eastern Salvage Depot (Army 2, secondary at ARMY_6)
+start 2 RUSTBORN_JUNK_YARD x1 at 416.5,226.5
+start 2 RUSTBORN_TAPPER x1 at 408.5,229.5
+start 2 RUSTBORN_TAPPER x1 at 415.5,218.5
+start 2 RUSTBORN_TAPPER x1 at 423.5,232.5
+start 2 RUSTBORN_GENERATOR x1 at 422,222
+start 2 RUSTBORN_GENERATOR x1 at 410,236
+start 2 RUSTBORN_TRIPOD x1 at 404,224
+start 2 RUSTBORN_TRIPOD x1 at 412,240
+start 2 RUSTBORN_CLANKER x2 at 408,232
+
+# --- Act 2: Lattice Reconnaissance Relay (Army 3, southwest ARMY_4) ---
+start 3 LATTICE_NODE_PYLON x1 at 177.5,419.5
+start 3 LATTICE_NODE_PYLON x1 at 168,408
+start 3 LATTICE_LAND_MATRIX x1 at 172,414
+start 3 LATTICE_LAND_MATRIX x1 at 184,414
+start 3 LATTICE_SIPHON x1 at 170.5,419.5
+start 3 LATTICE_SIPHON x1 at 187.5,420.5
+start 3 LATTICE_SIPHON x1 at 177.5,412.5
+start 3 LATTICE_CORE x1 at 166,424
+start 3 LATTICE_CORE x1 at 172,428
+start 3 LATTICE_CORE x1 at 182,428
+start 3 LATTICE_CORE x1 at 188,424
+start 3 LATTICE_SPIKE_TOWER x1 at 168,402
+start 3 LATTICE_SPIKE_TOWER x1 at 182,402
+start 3 LATTICE_SPIKE_TOWER x1 at 194,412
+start 3 LATTICE_FLAK_SPIRE x1 at 164,416
+start 3 LATTICE_FLAK_SPIRE x1 at 192,420
+start 3 LATTICE_SEED x2 at 178,424
+start 3 LATTICE_WALKER_NODE x1 at 176,406
+start 3 LATTICE_PRISM_DRONE x4 at 174,404
+
+# --- Act 2/3: Rustborn Clan Ironwake Main Convoy & Foreman (Army 4, southeast ARMY_2) ---
+start 4 RUSTBORN_LAND_CRAWLER_T2 x1 at 370,382
+start 4 RUSTBORN_LAND_CRAWLER_T1 x1 at 386,382
+start 4 RUSTBORN_REFINERY_CRAWLER x1 at 376,400
+start 4 RUSTBORN_FIELD_DEPOT x1 at 366,392
+start 4 RUSTBORN_TAPPER_T2 x1 at 381.5,395.5
+start 4 RUSTBORN_TAPPER_T2 x1 at 373.5,385.5
+start 4 RUSTBORN_TAPPER_T2 x1 at 370.5,395.5
+start 4 RUSTBORN_REACTOR_TRUCK_T2 x1 at 386,396
+start 4 RUSTBORN_REACTOR_TRUCK_T2 x1 at 392,390
+start 4 RUSTBORN_TRIPOD x1 at 358,384
+start 4 RUSTBORN_TRIPOD x1 at 364,374
+start 4 RUSTBORN_RAIL_TRIPOD x1 at 378,372
+start 4 RUSTBORN_FLAK_TRIPOD_T2 x1 at 368,404
+start 4 RUSTBORN_FLAK_TRIPOD_T2 x1 at 388,376
+start 4 RUSTBORN_TINKER x2 at 374,390
+start 4 RUSTBORN_BRAWLER x3 at 364,382
+start 4 RUSTBORN_JUNK_GOLEM x2 at 372,378
+
+# ==============================================================================
+# Base Managers (Phase 129: Rustborn Crawlers/Tripods & Lattice Node Escorts)
+# ==============================================================================
+wave camp_guard RUSTBORN_CLANKER x3 RUSTBORN_HOPPER x2
+wave camp_raid  RUSTBORN_CLANKER x3 RUSTBORN_HOPPER x2
+wave camp_hard  RUSTBORN_CLANKER x3 RUSTBORN_HOPPER x3
+wave lat_guard  LATTICE_PRISM_DRONE x4 LATTICE_SPARK x2
+wave lat_push   LATTICE_WALKER_NODE x1 LATTICE_PRISM_DRONE x4 LATTICE_SPARK x2
+wave main_guard RUSTBORN_BRAWLER x3 RUSTBORN_JUNK_GOLEM x2
+wave main_push  RUSTBORN_BRAWLER x3 RUSTBORN_JUNK_GOLEM x2
+wave main_hard  RUSTBORN_BRAWLER x3 RUSTBORN_CLANKER x3
+
+during m1
+base rust_camp army 1 area 295,60,375,145 engineers RUSTBORN_PICKER x2 income 18 rebuild 0:25 build 180% guard camp_guard
+base rust_camp waves camp_raid every 1:25 from 1:10 attack player
+base rust_camp waves camp_hard every 1:50 from 2:00 attack ARMY_1 difficulty hard
+
+during m2
+base lat_relay army 3 area 145,385,215,455 engineers LATTICE_SEED x2 income 20 rebuild 0:25 build 180% guard lat_guard
+base lat_relay waves lat_push every 1:35 from 0:35 attack player
+base rust_main army 4 area 340,355,420,430 engineers RUSTBORN_TINKER x2 income 26 rebuild 0:25 build 190% guard main_guard
+base rust_main waves main_push every 1:45 from 0:50 attack player
+base rust_main waves main_hard every 2:05 from 1:20 attack player difficulty hard
+during all
+
+# ==============================================================================
+# Mission Triggers
+# ==============================================================================
+
+# --- Phase m1: Frontier Incursion ---
+during m1
+when at 0:00 do camera ARMY_1 zoom 85; nis 0:06; camera ARMY_3 zoom 110 over 0:03; camera ARMY_1 zoom 85 over 0:03; say "[Rootkeeper Sola]: Root network online, Gardener. Rustborn crawlers have dug in to the northeast — clear their forward scrap camp." voice bloom_gate_in
+when at 0:15 do say "[Foreman Krag]: Look at those walking shrubs! Fire up the crawlers and mulch that valley!" voice rustborn_foreman_select
+when at 0:35 do say "[Canopy Watch]: Secondary scan confirms a Rustborn salvage yard on the eastern flank. Clear it to cut their haulers' intake." voice bloom_root_node_select
+when difficulty easy and at 1:15 do say "[Rootkeeper Sola]: Sending Thornback vanguard shoots from the inner grove to reinforce your flank." voice bloom_thornback_select; reinforce 0 BLOOM_THORNBACK x4 at 120,145 move 152,136 in 0:20
+when difficulty hard and at 3:00 do say "[Canopy Watch]: Heavy Rustborn salvage column inbound from the northeast ridge!" voice bloom_announcer_base_under_attack; spawn 1 RUSTBORN_CLANKER x3 at 305,105 attack ARMY_1
+when count 1 structures in area 295,60,375,145 == 0 do objective m1_camp complete; defeat 1; say "[Rootkeeper Sola]: The forward camp is broken — wait! Geometric control fields just lit up across the southern basin. Expanding sector perimeter!" voice bloom_activate; phase m2
+# Deadline on hard so passive / easy commanders cannot stall indefinitely
+when difficulty hard and at 18:00 and objective m1_camp active do objective m1_camp fail; say "[Foreman Krag]: Too slow, Gardener. Our main fleet just rolled over the ridge!" voice rustborn_announcer_base_under_attack; lose 0
+when at 35:00 and objective m1_camp active do objective m1_camp fail; say "[Rootkeeper Sola]: The Rustborn secured the northern basin — we are cut off!" voice bloom_announcer_structure_lost; lose 0
+
+# --- Secondary Objectives (any phase) ---
+during all
+when count 2 structures in area 390,200,450,255 == 0 do objective m1_salvage complete; defeat 2; say "[Canopy Watch]: Eastern salvage depot neutralized. Our seedlings can spread safely along the ridge." voice bloom_ack_build
+when count 4 RUSTBORN_REFINERY_CRAWLER == 0 do objective m2_refinery complete; say "[Rootkeeper Sola]: Ironwake's mobile refinery is down — their salvage chain is fractured." voice bloom_ack_attack
+
+# --- Phase m2: The Uninvited Grid ---
+during m2
+when at 0:00 do nis 0:06; camera ARMY_4 zoom 110 over 0:03; camera ARMY_2 zoom 115 over 0:03; say "[Kernel-09]: Uncatalogued biological infrastructure detected. Projecting reconnaissance mesh across southern quadrant." voice lattice_kernel_select; say "[Rootkeeper Sola]: A Lattice relay has gated into the southwest while Clan Ironwake fortifies the southeast. Collapse the Lattice relay first!" voice bloom_gardener_select
+when at 0:10 do say "[Rootkeeper Sola]: Mature Carapace tanks are emerging from the northern rootbed to bolster your push." voice bloom_ack_move; reinforce 0 BLOOM_CARAPACE x3 at 134.5,124.5 move 165,165 in 0:25
+when count 3 structures in area 145,385,215,455 == 0 do objective m2_relay complete; defeat 3; say "[Kernel-09]: Reconnaissance relay offline. Telemetry archived. Disengaging local node." voice lattice_activate; say "[Rootkeeper Sola]: The Lattice grid is dark. Now march on Clan Ironwake and defeat their Foreman!" voice bloom_ack_ability; phase m3
+when difficulty hard and at 26:00 and objective m2_relay active do objective m2_relay fail; say "[Kernel-09]: Mesh saturation complete. Biological sector quarantined." voice lattice_announcer_base_under_attack; lose 0
+
+# --- Phase m3: Heart of the Basin ---
+during m3
+when at 0:00 do nis 0:04; camera ARMY_2 zoom 100 over 0:02; camera hold 0:02; say "[Foreman Krag]: You broke my outpost and chased off the machine-heads? Come take the scrapyard yourself!" voice rustborn_activate; spawn 4 RUSTBORN_BRAWLER x3 at 355,372 attack player
+when difficulty hard and at 0:30 do say "[Canopy Watch]: Clan Ironwake is deploying armoured Golems from their main convoy!" voice bloom_announcer_experimental_detected; spawn 4 RUSTBORN_JUNK_GOLEM x3 at 352,375 attack player
+when dead commander 4 do objective m3_foreman complete; defeat 4; say "[Rootkeeper Sola]: The Foreman's rig has fallen! Veridia's roots hold firm." voice bloom_gardener_select
+
+# --- Win / Loss ---
+during all
+when dead commander 0 do lose 0
+when all primary complete do win 0

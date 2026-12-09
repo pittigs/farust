@@ -2885,7 +2885,7 @@ fn parse_human_ai(args: &[String]) -> Result<Option<skirmish_ai::ScriptedAi>, St
 /// Phase 70: the co-op mission source for `--mission OP_ID|FILE` with `--difficulty` and
 /// `--partner-faction` applied (`coop PLAYERS` appended).
 fn coop_source(spec: &str, args: &[String], players: usize) -> Result<String, String> {
-    let base = match campaign::builtin_operations().into_iter().find(|o| o.id.eq_ignore_ascii_case(spec)) {
+    let base = match campaign::all_builtin_operations().into_iter().find(|o| o.id.eq_ignore_ascii_case(spec)) {
         Some(op) => op.source,
         None => mission::load_file(Path::new(spec))?.source,
     };

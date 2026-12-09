@@ -366,7 +366,8 @@ enum Action {
     Quit,
     /// Phase 39: launch the built-in tutorial mission.
     StartTutorial,
-    /// Phase 67 campaign shell: operation row, difficulty, briefing, start, back.
+    /// Phase 67/129 campaign shell: track tab, operation row, difficulty, briefing, start, back.
+    CampaignTrack(crate::campaign::CampaignTrack),
     CampaignSelect(usize),
     CampaignDifficulty,
     CampaignBriefing,
@@ -567,6 +568,8 @@ struct MenuState {
     map_count: usize,
     /// Phase 67: campaign shell state machine + progress file.
     campaign: crate::campaign::CampaignFlow,
+    /// Phase 129: active campaign track tab on the Campaign screen.
+    campaign_track: crate::campaign::CampaignTrack,
     /// Phase 67: briefing map markers for `(operation id, view)`.
     campaign_view: Option<(String, crate::campaign::BriefingView)>,
     /// Phase 84: profile page (fetched from the rendezvous on a worker thread).
@@ -665,10 +668,11 @@ impl MenuState {
             status_err: false,
             map_count,
             campaign: crate::campaign::CampaignFlow::new(
-                // Phase 88: mods' and the user's missions follow the campaign.
-                if cfg!(test) { crate::campaign::builtin_operations() } else { crate::campaign::all_operations() },
+                // Phase 88/129: Forged Alliance + Frontier Rift campaigns (+ custom missions outside tests).
+                if cfg!(test) { crate::campaign::all_builtin_operations() } else { crate::campaign::all_operations() },
                 if cfg!(test) { None } else { Some(crate::campaign::default_progress_path()) },
             ),
+            campaign_track: crate::campaign::CampaignTrack::ForgedAlliance,
             campaign_view: None,
             profile: profile_screen::ProfilePage::new(&settings.player_name),
             mp_password: String::new(),
@@ -2897,7 +2901,8 @@ impl MenuState {
             | Action::SteamJoin
             | Action::SteamInviteDialog
             | Action::SteamInvite(_) => self.steam_click(act),
-            Action::CampaignSelect(_)
+            Action::CampaignTrack(_)
+            | Action::CampaignSelect(_)
             | Action::CampaignDifficulty
             | Action::CampaignBriefing
             | Action::CampaignStart
@@ -4455,6 +4460,10 @@ pub fn cmd_campaign(args: &[String]) -> Result<(), String> {
         .iter()
         .position(|o| o.id.eq_ignore_ascii_case(&want))
         .ok_or_else(|| format!("unknown operation '{want}'"))?;
+    let target_track = st.campaign.ops[idx].track;
+    if st.campaign.ops[idx].custom.is_none() && target_track != st.campaign_track {
+        click_where(&mut st, size, "campaign track tab", |a| *a == Action::CampaignTrack(target_track))?;
+    }
     click_where(&mut st, size, "operation row", |a| *a == Action::CampaignSelect(idx))?;
     if st.campaign.selected != idx {
         return Err(st.status.clone());
@@ -5203,6 +5212,16 @@ mod tests {
         click(&mut st, Action::CampaignBack);
         assert_eq!((st.screen, st.campaign.stage), (ScreenId::Campaign, crate::campaign::Stage::Select));
         assert_eq!(st.campaign.op_progress(0).victories, 1);
+        // Phase 129: switching to the Frontier Rift tab exposes FC_001 unlocked immediately.
+        click(&mut st, Action::CampaignTrack(crate::campaign::CampaignTrack::FrontierRift));
+        assert_eq!(st.campaign.op().unwrap().id, "FC_001");
+        let mut c = Canvas::new(size.0, size.1, &st.fonts, &st.images, None);
+        st.draw(&mut c);
+        click(&mut st, Action::CampaignBriefing);
+        let MenuEvent::StartCampaign(fc_launch) = click(&mut st, Action::CampaignStart) else {
+            panic!("START OPERATION launches FC_001: {}", st.status);
+        };
+        assert_eq!(fc_launch.op_id, "FC_001");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

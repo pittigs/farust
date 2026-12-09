@@ -40,13 +40,40 @@ use crate::mission::{Mission, MissionDifficulty, ObjectiveState};
 use crate::sim::TICK_HZ;
 use crate::skirmish::{ArmyId, GameResult, Skirmish};
 
+/// Phase 129: campaign track — each track has its own sequential unlock chain so the original
+/// Frontier Rift mini-campaign is immediately playable alongside Forged Alliance.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CampaignTrack {
+    #[default]
+    ForgedAlliance,
+    FrontierRift,
+}
+
+impl CampaignTrack {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ForgedAlliance => "Forged Alliance",
+            Self::FrontierRift => "Frontier Rift",
+        }
+    }
+
+    pub fn tab_label(self) -> &'static str {
+        match self {
+            Self::ForgedAlliance => "FORGED ALLIANCE",
+            Self::FrontierRift => "FRONTIER RIFT",
+        }
+    }
+}
+
 /// One campaign operation (a mission script plus its parsed form).
 #[derive(Debug, Clone)]
 pub struct Operation {
-    /// Progress key (the map id, e.g. `X1CA_001`).
+    /// Progress key (the map id for FA operations, e.g. `X1CA_001`, or `FC_001` for Frontier Rift).
     pub id: String,
     pub source: String,
     pub mission: Mission,
+    /// Phase 129: which built-in campaign track this operation belongs to.
+    pub track: CampaignTrack,
     /// Phase 88: where a custom mission comes from (mod name or `user`); `None` = campaign.
     /// Custom missions follow the campaign in the list and are always unlocked.
     pub custom: Option<String>,
@@ -55,7 +82,19 @@ pub struct Operation {
 impl Operation {
     pub fn from_source(source: &str) -> Result<Self, String> {
         let mission = Mission::parse(source)?;
-        Ok(Self { id: mission.map.clone(), source: source.to_string(), mission, custom: None })
+        Ok(Self {
+            id: mission.map.clone(),
+            source: source.to_string(),
+            mission,
+            track: CampaignTrack::ForgedAlliance,
+            custom: None,
+        })
+    }
+
+    /// Phase 129: a campaign operation with an explicit id and campaign track.
+    pub fn with_id(id: &str, source: &str, track: CampaignTrack) -> Result<Self, String> {
+        let mission = Mission::parse(source)?;
+        Ok(Self { id: id.to_string(), source: source.to_string(), mission, track, custom: None })
     }
 
     /// Phase 88: a mission shipped by a mod / the user missions folder (progress key
@@ -70,6 +109,7 @@ impl Operation {
             id: format!("MOD_{}_{}", clean(&entry.origin), clean(&stem)),
             source: entry.source.clone(),
             mission,
+            track: CampaignTrack::ForgedAlliance,
             custom: Some(entry.origin.clone()),
         })
     }
@@ -77,11 +117,18 @@ impl Operation {
     pub fn title(&self) -> &str {
         &self.mission.name
     }
+
+    /// Playable human army's faction key (e.g. `uef`, `bloom`, `rustborn`, `lattice`).
+    pub fn player_faction(&self) -> &str {
+        let h = self.mission.human_army().unwrap_or(0);
+        self.mission.armies.iter().find(|a| a.index == h).map_or("", |a| a.faction.as_str())
+    }
 }
 
-/// Phase 88: the built-in operations followed by the enabled mods' and the user's missions.
+/// Phase 88/129: all built-in campaign operations (Forged Alliance + Frontier Rift) followed by
+/// the enabled mods' and the user's missions.
 pub fn all_operations() -> Vec<Operation> {
-    let mut ops = builtin_operations();
+    let mut ops = all_builtin_operations();
     let (entries, errors) = crate::map_pack::custom_missions();
     for e in errors {
         eprintln!("warning: skipping mission {e}");
@@ -90,13 +137,30 @@ pub fn all_operations() -> Vec<Operation> {
     ops
 }
 
-/// The built-in operations, in campaign order.
+/// The Forged Alliance built-in operations, in campaign order.
 pub fn builtin_operations() -> Vec<Operation> {
     use crate::mission::{CAMPAIGN, CAMPAIGN_OP2, CAMPAIGN_OP3, CAMPAIGN_OP4, CAMPAIGN_OP5, CAMPAIGN_OP6};
     [CAMPAIGN, CAMPAIGN_OP2, CAMPAIGN_OP3, CAMPAIGN_OP4, CAMPAIGN_OP5, CAMPAIGN_OP6]
         .into_iter()
         .map(|src| Operation::from_source(src).expect("built-in operation parses"))
         .collect()
+}
+
+/// Phase 129: the original three-operation Frontier Rift faction mini-campaign (Verdant Bloom,
+/// Rustborn Salvage Fleets, The Lattice).
+pub fn faction_campaign_operations() -> Vec<Operation> {
+    use crate::mission::{FACTION_OP1, FACTION_OP2, FACTION_OP3};
+    [("FC_001", FACTION_OP1), ("FC_002", FACTION_OP2), ("FC_003", FACTION_OP3)]
+        .into_iter()
+        .map(|(id, src)| Operation::with_id(id, src, CampaignTrack::FrontierRift).expect("faction operation parses"))
+        .collect()
+}
+
+/// Phase 129: every built-in campaign operation across all tracks.
+pub fn all_builtin_operations() -> Vec<Operation> {
+    let mut ops = builtin_operations();
+    ops.extend(faction_campaign_operations());
+    ops
 }
 
 // ---------------------------------------------------------------------------
@@ -657,20 +721,50 @@ impl CampaignFlow {
         self.selected = self.first_open();
     }
 
-    /// The first unlocked, not yet completed operation (else the last unlocked).
-    fn first_open(&self) -> usize {
+    /// The first unlocked, not yet completed operation in `track` (else its last unlocked).
+    pub fn first_open_in(&self, track: CampaignTrack) -> Option<usize> {
         (0..self.ops.len())
             .find(|&i| {
                 self.ops[i].custom.is_none()
+                    && self.ops[i].track == track
                     && self.unlocked(i)
                     && self.progress.op(&self.ops[i].id).completed.is_none()
             })
-            .unwrap_or_else(|| (0..self.ops.len()).rev().find(|&i| self.unlocked(i)).unwrap_or(0))
+            .or_else(|| {
+                (0..self.ops.len())
+                    .rev()
+                    .find(|&i| self.ops[i].custom.is_none() && self.ops[i].track == track && self.unlocked(i))
+            })
+    }
+
+    /// The first unlocked, not yet completed operation in the current track (else overall).
+    fn first_open(&self) -> usize {
+        let track = self.ops.get(self.selected).map(|o| o.track).unwrap_or(CampaignTrack::ForgedAlliance);
+        self.first_open_in(track).unwrap_or_else(|| {
+            (0..self.ops.len())
+                .find(|&i| {
+                    self.ops[i].custom.is_none()
+                        && self.unlocked(i)
+                        && self.progress.op(&self.ops[i].id).completed.is_none()
+                })
+                .unwrap_or_else(|| (0..self.ops.len()).rev().find(|&i| self.unlocked(i)).unwrap_or(0))
+        })
     }
 
     pub fn unlocked(&self, i: usize) -> bool {
-        i < self.ops.len()
-            && (i == 0 || self.ops[i].custom.is_some() || self.progress.op(&self.ops[i - 1].id).completed.is_some())
+        let Some(op) = self.ops.get(i) else {
+            return false;
+        };
+        if op.custom.is_some() {
+            return true;
+        }
+        // First operation in its track is unlocked from the start; later ones in the same track
+        // unlock when the immediately preceding operation in that track is completed.
+        let prev = (0..i).rev().find(|&j| self.ops[j].custom.is_none() && self.ops[j].track == op.track);
+        match prev {
+            None => true,
+            Some(p) => self.progress.op(&self.ops[p].id).completed.is_some(),
+        }
     }
 
     pub fn op(&self) -> Option<&Operation> {
@@ -989,6 +1083,37 @@ mod tests {
             flow.progress.ops.entry(id).or_default().completed = Some(MissionDifficulty::Normal);
             assert!((0..6).all(|j| flow.unlocked(j) == (j <= i + 1)), "after completing op {}", i + 1);
         }
+    }
+
+    /// Phase 129: the Frontier Rift mini-campaign has three operations (one playable per original
+    /// faction) with its own unlock chain independent of Forged Alliance completion.
+    #[test]
+    fn phase129_faction_mini_campaign_tracks_and_unlocks_independently() {
+        let all = all_builtin_operations();
+        assert_eq!(all.len(), 9);
+        let fops = faction_campaign_operations();
+        let ids: Vec<&str> = fops.iter().map(|o| o.id.as_str()).collect();
+        let facs: Vec<&str> = fops.iter().map(|o| o.player_faction()).collect();
+        assert_eq!(ids, ["FC_001", "FC_002", "FC_003"]);
+        assert_eq!(facs, ["bloom", "rustborn", "lattice"]);
+        for op in &fops {
+            assert_eq!(op.track, CampaignTrack::FrontierRift);
+            assert!(op.mission.needs_content_pack());
+            assert!(!op.mission.briefing.is_empty() && op.mission.briefing.iter().any(|b| b.voice.is_some()));
+            assert!(op.mission.debrief_win.is_some() && op.mission.debrief_lose.is_some());
+            assert!(op.mission.phases.len() >= 3);
+            assert!(!op.mission.bases.is_empty(), "{}: needs base managers", op.id);
+        }
+        let mut flow = CampaignFlow::new(all, None);
+        // Both X1CA_001 (index 0) and FC_001 (index 6) are unlocked from the start; later ops stay locked.
+        assert!(flow.unlocked(0) && !flow.unlocked(1));
+        assert!(flow.unlocked(6) && !flow.unlocked(7) && !flow.unlocked(8));
+        assert_eq!(flow.first_open_in(CampaignTrack::FrontierRift), Some(6));
+        flow.progress.ops.entry("FC_001".into()).or_default().completed = Some(MissionDifficulty::Normal);
+        assert!(flow.unlocked(7) && !flow.unlocked(8));
+        assert_eq!(flow.first_open_in(CampaignTrack::FrontierRift), Some(7));
+        flow.progress.ops.entry("FC_002".into()).or_default().completed = Some(MissionDifficulty::Hard);
+        assert!(flow.unlocked(8));
     }
 
     #[test]

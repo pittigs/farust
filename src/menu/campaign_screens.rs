@@ -82,6 +82,19 @@ fn difficulty_color(d: MissionDifficulty) -> [f32; 4] {
     }
 }
 
+fn faction_display_name(key: &str) -> &str {
+    match key {
+        "bloom" => "Verdant Bloom",
+        "rustborn" => "Rustborn Salvage Fleets",
+        "lattice" => "The Lattice",
+        "uef" => "UEF",
+        "aeon" => "Aeon",
+        "cybran" => "Cybran",
+        "seraphim" => "Seraphim",
+        other => other,
+    }
+}
+
 impl MenuState {
     /// Loads the briefing map preview and objective markers for the selected operation.
     pub(super) fn ensure_briefing_view(&mut self) {
@@ -133,6 +146,16 @@ impl MenuState {
 
     pub(super) fn campaign_click(&mut self, act: Action) -> MenuEvent {
         match act {
+            Action::CampaignTrack(track) => {
+                if self.campaign.stage == Stage::Select {
+                    self.campaign_track = track;
+                    self.campaign_view = None;
+                    if let Some(i) = self.campaign.first_open_in(track) {
+                        let _ = self.campaign.select(i);
+                    }
+                    self.set_status(format!("Campaign: {}", track.label()), false);
+                }
+            }
             Action::CampaignSelect(i) => match self.campaign.select(i) {
                 Ok(()) => {
                     self.campaign_view = None;
@@ -166,20 +189,44 @@ impl MenuState {
 
     // ---- Operation select ------------------------------------------------------
 
-    fn campaign_rows(&self, c: Rect) -> Vec<Rect> {
-        // Phase 69: six operations — rows shrink (down to 56 px) before any is cut off.
-        let n = self.campaign.ops.len().max(1) as f32;
-        let pitch = ((c.h - 50.0) / n).clamp(56.0, 70.0);
-        (0..self.campaign.ops.len())
-            .map(|i| {
-                Rect::new(
-                    c.x + 12.0,
-                    c.y + 42.0 + i as f32 * pitch,
-                    (c.w * 0.42).clamp(320.0, 520.0) - 24.0,
-                    pitch - 6.0,
-                )
+    fn campaign_track_tabs(&self, c: Rect) -> [(Rect, campaign::CampaignTrack); 2] {
+        let lw = (c.w * 0.42).clamp(320.0, 520.0);
+        let gap = 6.0;
+        let tw = (lw - 24.0 - gap) * 0.5;
+        [
+            (Rect::new(c.x + 12.0, c.y + 38.0, tw, 28.0), campaign::CampaignTrack::ForgedAlliance),
+            (Rect::new(c.x + 12.0 + tw + gap, c.y + 38.0, tw, 28.0), campaign::CampaignTrack::FrontierRift),
+        ]
+    }
+
+    fn visible_campaign_indices(&self) -> Vec<usize> {
+        self.campaign
+            .ops
+            .iter()
+            .enumerate()
+            .filter(|(_, o)| {
+                if o.custom.is_some() {
+                    self.campaign_track == campaign::CampaignTrack::ForgedAlliance
+                } else {
+                    o.track == self.campaign_track
+                }
             })
-            .take_while(|r| r.bottom() <= c.bottom() - 8.0)
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    fn campaign_rows(&self, c: Rect) -> Vec<(usize, Rect)> {
+        let indices = self.visible_campaign_indices();
+        // Phase 69/129: up to six operations per track — rows shrink cleanly before any is cut off.
+        let n = indices.len().max(1) as f32;
+        let top = c.y + 74.0;
+        let pitch = ((c.bottom() - top - 8.0) / n).clamp(54.0, 70.0);
+        let rw = (c.w * 0.42).clamp(320.0, 520.0) - 24.0;
+        indices
+            .into_iter()
+            .enumerate()
+            .map(|(slot, op_idx)| (op_idx, Rect::new(c.x + 12.0, top + slot as f32 * pitch, rw, pitch - 6.0)))
+            .take_while(|(_, r)| r.bottom() <= c.bottom() - 8.0)
             .collect()
     }
 
@@ -190,12 +237,9 @@ impl MenuState {
 
     pub(super) fn campaign_widgets(&self, w: f32, h: f32) -> Vec<(Rect, Action)> {
         let f = Frame::new(w, h);
-        let mut out: Vec<(Rect, Action)> = self
-            .campaign_rows(f.content)
-            .into_iter()
-            .enumerate()
-            .map(|(i, r)| (r, Action::CampaignSelect(i)))
-            .collect();
+        let mut out: Vec<(Rect, Action)> =
+            self.campaign_track_tabs(f.content).into_iter().map(|(r, t)| (r, Action::CampaignTrack(t))).collect();
+        out.extend(self.campaign_rows(f.content).into_iter().map(|(i, r)| (r, Action::CampaignSelect(i))));
         let d = self.campaign_detail(f.content);
         out.push((
             Rect::new(d.x + 140.0, d.y + 128.0, (d.w - 160.0).clamp(120.0, 260.0), 28.0),
@@ -210,23 +254,36 @@ impl MenuState {
 
     pub(super) fn draw_campaign(&self, c: &mut Canvas) {
         let f = Frame::new(c.w, c.h);
-        let campaign_ops = self.campaign.ops.iter().filter(|o| o.custom.is_none()).count();
+        let track = self.campaign_track;
+        let campaign_ops = self.campaign.ops.iter().filter(|o| o.custom.is_none() && o.track == track).count();
         let done = (0..self.campaign.ops.len())
-            .filter(|&i| self.campaign.ops[i].custom.is_none() && self.campaign.op_progress(i).completed.is_some())
+            .filter(|&i| {
+                self.campaign.ops[i].custom.is_none()
+                    && self.campaign.ops[i].track == track
+                    && self.campaign.op_progress(i).completed.is_some()
+            })
             .count();
-        let custom = self.campaign.ops.len() - campaign_ops;
+        let custom = if track == campaign::CampaignTrack::ForgedAlliance {
+            self.campaign.ops.iter().filter(|o| o.custom.is_some()).count()
+        } else {
+            0
+        };
         let extra = if custom > 0 { format!(" · {custom} custom mission(s)") } else { String::new() };
-        c.chrome(&f, "CAMPAIGN", &format!("Forged Alliance · {done}/{campaign_ops} operations complete{extra}"));
+        c.chrome(&f, "CAMPAIGN", &format!("{} · {done}/{campaign_ops} operations complete{extra}", track.label()));
         let cnt = f.content;
         let lw = (cnt.w * 0.42).clamp(320.0, 520.0);
         c.titled_panel(Rect::new(cnt.x, cnt.y, lw, cnt.h), "OPERATIONS");
-        for (i, r) in self.campaign_rows(cnt).into_iter().enumerate() {
+        for (r, t) in self.campaign_track_tabs(cnt) {
+            let st = WState { hover: c.is_hover(r), primary: t == self.campaign_track, ..Default::default() };
+            c.button(r, t.tab_label(), st);
+        }
+        for (slot, (i, r)) in self.campaign_rows(cnt).into_iter().enumerate() {
             let op = &self.campaign.ops[i];
             let pr = self.campaign.op_progress(i);
             let unlocked = self.campaign.unlocked(i);
             c.list_row(r, i == self.campaign.selected, c.is_hover(r));
             let col = if unlocked { theme::TEXT } else { theme::FAINT };
-            c.text(r.x + 12.0, r.y + 8.0, bold(16.0), &format!("{}. {}", i + 1, op.title()), col);
+            c.text(r.x + 12.0, r.y + 8.0, bold(16.0), &format!("{}. {}", slot + 1, op.title()), col);
             let (status, scol) = if !unlocked {
                 ("LOCKED - complete the previous operation".to_string(), theme::FAINT)
             } else if let Some(d) = pr.completed {
@@ -243,12 +300,15 @@ impl MenuState {
             } else {
                 ("Not attempted".to_string(), theme::DIM)
             };
-            // Phase 88: custom missions show where they come from and their map.
+            // Phase 88/129: show custom origin or faction tag alongside the operation id.
             let what = match &op.custom {
                 Some(origin) => format!("{} · {}", origin.to_uppercase(), op.mission.map),
+                None if op.track == campaign::CampaignTrack::FrontierRift => {
+                    format!("{} · {}", op.id, faction_display_name(op.player_faction()))
+                }
                 None => op.id.clone(),
             };
-            c.text(r.x + 12.0, r.y + 36.0, body(13.0), &format!("{what} · {status}"), scol);
+            c.text(r.x + 12.0, r.y + 32.0, body(13.0), &format!("{what} · {status}"), scol);
             // Phase 101: medal slots on the right of the row.
             if op.custom.is_none() && unlocked {
                 let ms = 18.0;
@@ -261,12 +321,17 @@ impl MenuState {
         if let Some(op) = self.campaign.op() {
             let pr = self.campaign.op_progress(self.campaign.selected);
             c.text(inner.x, inner.y + 4.0, title(28.0), &c.fonts.fit(title(28.0), op.title(), inner.w), theme::GOLD);
+            let fac_suffix = if op.track == campaign::CampaignTrack::FrontierRift {
+                format!(" · {}", faction_display_name(op.player_faction()))
+            } else {
+                String::new()
+            };
             c.text(
                 inner.x,
                 inner.y + 46.0,
                 body(14.0),
                 &format!(
-                    "Map {} · {} phase(s) · {} objective(s)",
+                    "Map {} · {} phase(s) · {} objective(s){fac_suffix}",
                     op.mission.map,
                     op.mission.phases.len(),
                     op.mission.objectives.len()

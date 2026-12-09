@@ -1,0 +1,193 @@
+# Frontier Rift Mini-Campaign — Operation 2: Iron Harvest (FC_002)
+# Playable faction: Rustborn Salvage Fleets (rustborn) on SCMP_015 (Fields of Isis, 512x512).
+# Original FARust storyline & Phase 128 original audio cues (zero FA campaign reuse).
+#
+# Headless:  farust mission missions/fc_002.farust-mission --human-ai hard [--difficulty hard] [--coop 2]
+# Campaign:  farust campaign --op FC_002 --human-ai hard
+# Lint:      farust mission-lint missions/fc_002.farust-mission
+
+mission "Operation: Iron Harvest"
+map SCMP_015
+victory sandbox
+par 25:00
+
+# --- Briefing & debrief (original text + Phase 128 original audio cues) ---
+briefing "[Salvage Dispatch]: After withdrawing from Veridia, Clan Ironwake has staked a claim on the Cinder Reach scrap canyons — richest wreck basin in the rim." voice rustborn_music_select
+briefing "[Salvage Dispatch]: Problem is, we aren't alone. A Verdant Bloom reclamation grove has rooted along the southern canyon mouth, and The Lattice is locking down the entire eastern mesa with control-field towers."
+briefing "[Salvage Dispatch]: Roll out your Land Crawlers, clear the Bloom vanguard in the southwest to fuel your salvage holds, then crack the Lattice relay and dismantle their Kernel in the east."
+debrief victory "[Salvage Dispatch]: The Lattice core is scrap and the Bloom roots are ash. Cinder Reach belongs to the fleets — load the Haulers and set course for Vespera!" voice rustborn_music_victory
+debrief defeat "[Kernel-09]: Scavenger presence terminated. Salvage rigs reclaimed into network substrate." voice rustborn_music_defeat
+
+# --- Phases ---
+phase m1 "Claim the Scrapfield" area 0,0,285,512
+phase m2 "Sever the Grid" area full
+phase m3 "Core Collapse" area full
+
+# --- Armies ---
+# Player (Team 0): Rustborn Foreman in the northwest canyon
+army 0 faction rustborn team 0 human at ARMY_1
+coop_start 70,174
+
+# Hostiles (Team 1): Verdant Bloom Forward Grove, Valley Outpost & The Lattice Eastern Grid
+army 1 faction bloom team 1 ai none at ARMY_3 no_acu
+army 2 faction lattice team 1 ai none at ARMY_4 no_acu
+army 3 faction lattice team 1 ai none at ARMY_2
+army 4 faction bloom team 1 ai none at 194.5,286.5 no_acu
+
+# --- Objectives ---
+objective m1_grove  primary   "Uproot the Verdant Bloom forward grove in the southwest" area 30,290,115,365
+objective m1_ridge  secondary "Clear the Bloom spore ridge outpost in the central valley" area 175,265,215,305
+during m2
+objective m2_relay  primary   "Collapse the Lattice northeast relay cluster" area 420,140,495,215
+objective m2_wells  secondary "Destroy the Lattice Wells powering the southern citadel" at 449,336
+during m3
+objective m3_kernel primary   "Destroy the Lattice Kernel overseeing Cinder Reach" at ARMY_2
+during all
+
+# --- Player Starting Convoy (Army 0, northwest ARMY_1) ---
+start 0 RUSTBORN_TAPPER x1 at 50.5,168.5
+start 0 RUSTBORN_TAPPER x1 at 60.5,162.5
+start 0 RUSTBORN_TAPPER x1 at 64.5,177.5
+start 0 RUSTBORN_TAPPER x1 at 57.5,184.5
+start 0 RUSTBORN_GENERATOR x1 at 46,176
+start 0 RUSTBORN_GENERATOR x1 at 46,182
+start 0 RUSTBORN_GENERATOR x1 at 50,188
+start 0 RUSTBORN_GENERATOR x1 at 68,160
+start 0 RUSTBORN_LAND_CRAWLER_T1 x1 at 70,170
+start 0 RUSTBORN_FIELD_DEPOT x1 at 66,186
+start 0 RUSTBORN_TRIPOD x1 at 76,182
+start 0 RUSTBORN_TRIPOD x1 at 76,162
+start 0 RUSTBORN_PICKER x2 at 64,172
+start 0 RUSTBORN_HAULER x1 at 68,176
+start 0 RUSTBORN_CLANKER x4 at 78,172
+
+# --- Act 1: Verdant Bloom Forward Grove (Army 1, southwest ARMY_3) ---
+start 1 BLOOM_ROOT_NODE x1 at 61.5,325.5
+start 1 BLOOM_ROOT_NODE x1 at 72,312
+start 1 BLOOM_LAND_NURSERY x1 at 58,318
+start 1 BLOOM_LAND_NURSERY x1 at 74,326
+start 1 BLOOM_TAP_ROOT x1 at 62.5,314.5
+start 1 BLOOM_TAP_ROOT x1 at 55.5,319.5
+start 1 BLOOM_TAP_ROOT x1 at 73.5,330.5
+start 1 BLOOM_TAP_ROOT x1 at 61.5,336.5
+start 1 BLOOM_SUN_SPIRE x1 at 48,326
+start 1 BLOOM_SUN_SPIRE x1 at 48,334
+start 1 BLOOM_SUN_SPIRE x1 at 54,340
+start 1 BLOOM_SUN_SPIRE x1 at 68,342
+start 1 BLOOM_BRIAR x1 at 68,306
+start 1 BLOOM_BRIAR x1 at 80,316
+start 1 BLOOM_BRIAR x1 at 52,306
+start 1 BLOOM_SPORE_TURRET x1 at 54,312
+start 1 BLOOM_SPORE_TURRET x1 at 78,334
+start 1 BLOOM_SEEDLING x2 at 66,322
+start 1 BLOOM_THORNBACK x3 at 66,308
+start 1 BLOOM_SPITTER x2 at 74,310
+# Central valley spore ridge outpost (Army 4, independent secondary objective)
+start 4 BLOOM_ROOT_NODE x1 at 194,280
+start 4 BLOOM_TAP_ROOT x1 at 194.5,286.5
+start 4 BLOOM_BRIAR x1 at 188,282
+start 4 BLOOM_BRIAR x1 at 200,282
+
+# --- Act 2: Lattice Northeast Relay Cluster (Army 2, ARMY_4) ---
+start 2 LATTICE_NODE_PYLON x1 at 458.5,174.5
+start 2 LATTICE_NODE_PYLON x1 at 442,174
+start 2 LATTICE_NODE_HUB x1 at 454,180
+start 2 LATTICE_LAND_MATRIX_T2 x1 at 450,168
+start 2 LATTICE_LAND_MATRIX x1 at 466,170
+start 2 LATTICE_SIPHON_T2 x1 at 446.5,169.5
+start 2 LATTICE_SIPHON_T2 x1 at 458.5,163.5
+start 2 LATTICE_SIPHON_T2 x1 at 464.5,180.5
+start 2 LATTICE_CORE_T2 x1 at 468,186
+start 2 LATTICE_CORE_T2 x1 at 474,174
+start 2 LATTICE_SPIKE_TOWER x1 at 436,166
+start 2 LATTICE_SPIKE_TOWER x1 at 436,182
+start 2 LATTICE_SPIKE_TOWER x1 at 448,190
+start 2 LATTICE_FLAK_SPIRE x1 at 444,162
+start 2 LATTICE_FLAK_SPIRE x1 at 464,190
+start 2 LATTICE_ASSEMBLER x2 at 456,176
+start 2 LATTICE_WALKER_NODE x1 at 440,174
+start 2 LATTICE_LANCET x2 at 438,172
+start 2 LATTICE_PRISM_DRONE x3 at 438,178
+
+# --- Act 2/3: Lattice Core Citadel & Kernel (Army 3, southeast ARMY_2) ---
+start 3 LATTICE_NODE_HUB x1 at 449.5,328.5
+start 3 LATTICE_NODE_HUB x1 at 434,322
+start 3 LATTICE_LAND_MATRIX_T2 x1 at 442,320
+start 3 LATTICE_LAND_MATRIX_T2 x1 at 458,320
+start 3 LATTICE_WELL x1 at 442,336
+start 3 LATTICE_WELL x1 at 456,336
+start 3 LATTICE_CORE_T2 x1 at 464,330
+start 3 LATTICE_CORE_T2 x1 at 464,340
+start 3 LATTICE_CORE_T2 x1 at 454,344
+start 3 LATTICE_FIREWALL_PYLON x1 at 446,326
+start 3 LATTICE_SPIKE_TOWER_T2 x1 at 430,318
+start 3 LATTICE_SPIKE_TOWER_T2 x1 at 430,334
+start 3 LATTICE_FLAK_SPIRE_T2 x1 at 442,312
+start 3 LATTICE_FLAK_SPIRE_T2 x1 at 460,312
+start 3 LATTICE_ASSEMBLER x2 at 450,332
+start 3 LATTICE_HUB_CRAWLER x1 at 434,326
+start 3 LATTICE_LANCET x3 at 432,324
+start 3 LATTICE_BASTION_DRONE x2 at 432,330
+
+# ==============================================================================
+# Base Managers (Phase 129: Bloom Root-First Grove & Lattice Escort Grids)
+# ==============================================================================
+wave grove_guard   BLOOM_THORNBACK x3 BLOOM_SPITTER x2
+wave grove_raid    BLOOM_THORNBACK x3 BLOOM_SPITTER x2
+wave grove_hard    BLOOM_THORNBACK x4 BLOOM_SPITTER x2
+wave north_guard   LATTICE_LANCET x2 LATTICE_PRISM_DRONE x3
+wave north_push    LATTICE_WALKER_NODE x1 LATTICE_LANCET x2 LATTICE_PRISM_DRONE x3
+wave citadel_guard LATTICE_LANCET x3 LATTICE_BASTION_DRONE x2
+wave citadel_push  LATTICE_HUB_CRAWLER x1 LATTICE_LANCET x3 LATTICE_ARC_DRONE x2
+wave citadel_hard  LATTICE_WALKER_NODE x1 LATTICE_PRISM_DRONE x4 LATTICE_SPARK x3
+
+during m1
+base bloom_grove army 1 area 30,290,115,365 engineers BLOOM_SEEDLING x2 income 18 rebuild 0:25 build 180% guard grove_guard
+base bloom_grove waves grove_raid every 1:25 from 1:10 attack player
+base bloom_grove waves grove_hard every 1:50 from 2:00 attack ARMY_1 difficulty hard
+
+during m2
+base lat_north army 2 area 420,140,495,215 engineers LATTICE_ASSEMBLER x2 income 22 rebuild 0:25 build 185% guard north_guard
+base lat_north waves north_push every 1:40 from 0:40 attack player
+base lat_citadel army 3 area 415,295,490,365 engineers LATTICE_ASSEMBLER x2 income 26 rebuild 0:25 build 195% guard citadel_guard
+base lat_citadel waves citadel_push every 1:45 from 0:55 attack player
+base lat_citadel waves citadel_hard every 2:05 from 1:25 attack player difficulty hard
+during all
+
+# ==============================================================================
+# Mission Triggers
+# ==============================================================================
+
+# --- Phase m1: Claim the Scrapfield ---
+during m1
+when at 0:00 do camera ARMY_1 zoom 85; nis 0:06; camera ARMY_3 zoom 110 over 0:03; camera ARMY_1 zoom 85 over 0:03; say "[Salvage Dispatch]: Crawlers anchored and Pickers rolling, Foreman. Uproot that Bloom grove in the southwest and harvest everything left standing." voice rustborn_gate_in
+when at 0:16 do say "[Rootkeeper Sola]: You will not turn Cinder Reach into another dead slag heap, scavenger." voice bloom_gardener_select
+when at 0:36 do say "[Salvage Dispatch]: Bloom scouts planted a spore ridge in the central valley. Wipe it out if you want clean salvage lanes." voice rustborn_picker_select
+when difficulty easy and at 1:15 do say "[Salvage Dispatch]: Clan drop-crawlers just delivered spare Clankers to your staging yard." voice rustborn_clanker_select; reinforce 0 RUSTBORN_CLANKER x4 at 44,172 move 78,172 in 0:20
+when difficulty hard and at 3:00 do say "[Salvage Dispatch]: Heads up — Bloom Thornbacks surging north out of the canyon!" voice rustborn_announcer_base_under_attack; spawn 1 BLOOM_THORNBACK x4 at 64,295 attack ARMY_1
+when count 1 structures in area 30,290,115,365 == 0 do objective m1_grove complete; defeat 1; say "[Salvage Dispatch]: Southwest grove is cleared! Eastern canyon gates are opening — and Lattice control fields are lighting up the whole plateau!" voice rustborn_activate; phase m2
+when difficulty hard and at 18:00 and objective m1_grove active do objective m1_grove fail; say "[Rootkeeper Sola]: The biomass has sealed the canyon mouth. Your fleet goes no further." voice bloom_announcer_base_under_attack; lose 0
+when at 35:00 and objective m1_grove active do objective m1_grove fail; say "[Salvage Dispatch]: We lost the salvage window — Bloom reinforcements cut off our crawlers!" voice rustborn_announcer_structure_lost; lose 0
+
+# --- Secondary Objectives (any phase) ---
+during all
+when count 4 structures in area 175,265,215,305 == 0 do objective m1_ridge complete; defeat 4; say "[Salvage Dispatch]: Central valley ridge is clear. Haulers have free run across the basin." voice rustborn_ack_build
+when count 3 LATTICE_WELL == 0 do objective m2_wells complete; say "[Salvage Dispatch]: Both Lattice Wells are slag — their energy-to-mass conversion just flatlined!" voice rustborn_ack_attack
+
+# --- Phase m2: Sever the Grid ---
+during m2
+when at 0:00 do nis 0:06; camera ARMY_4 zoom 110 over 0:03; camera ARMY_2 zoom 115 over 0:03; say "[Kernel-09]: Salvage fleet intrusion confirmed. Mobile nodes advancing to maintain drone cohesion." voice lattice_walker_node_select; say "[Salvage Dispatch]: Hit the northeast relay cluster first to crack their field net, then punch south for the Kernel!" voice rustborn_land_crawler_t1_select
+when at 0:10 do say "[Salvage Dispatch]: Fresh Brawlers rolling in from the canyon convoy to spearhead the east push." voice rustborn_ack_move; reinforce 0 RUSTBORN_BRAWLER x3 at 58.5,172.5 move 110,175 in 0:25
+when count 2 structures in area 420,140,495,215 == 0 do objective m2_relay complete; defeat 2; say "[Salvage Dispatch]: Northeast relay collapsed! The Lattice citadel is exposed — move in and scrap that Kernel!" voice rustborn_ack_ability; phase m3
+when difficulty hard and at 26:00 and objective m2_relay active do objective m2_relay fail; say "[Kernel-09]: Eastern relay fortified beyond breach threshold. Sector locked." voice lattice_announcer_base_under_attack; lose 0
+
+# --- Phase m3: Core Collapse ---
+during m3
+when at 0:00 do nis 0:04; camera ARMY_2 zoom 100 over 0:02; camera hold 0:02; say "[Kernel-09]: Relay node lost. Routing all reserve Lancets and Hub Crawlers to intercept." voice lattice_announcer_commander_under_attack; spawn 3 LATTICE_HUB_CRAWLER x1 at 426,320 attack player; spawn 3 LATTICE_LANCET x3 at 424,318 attack player
+when difficulty hard and at 0:30 do say "[Salvage Dispatch]: Watch the southern ridge — another Lattice escort wave is forming up!" voice rustborn_announcer_experimental_detected; spawn 3 LATTICE_WALKER_NODE x1 at 424,328 attack player; spawn 3 LATTICE_ARC_DRONE x3 at 422,326 attack player
+when dead commander 3 do objective m3_kernel complete; defeat 3; say "[Salvage Dispatch]: Direct hit on the Kernel! The whole grid just went dark — Cinder Reach is ours!" voice rustborn_foreman_select
+
+# --- Win / Loss ---
+during all
+when dead commander 0 do lose 0
+when all primary complete do win 0
