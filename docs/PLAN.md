@@ -5842,11 +5842,51 @@ model only changes between matches and its snapshot is part of the match setup.
   undefended-extractor check is sampled at the tick after the loss; Phase 133
   (prediction) will consume `assign_opening` and the aggregated model.
 
-### Phase 133 — Prediction (in progress 2026-12-09)
+### Phase 133 — Prediction (done 2026-12-09)
 - In-match predictor: next tech timing, next attack target/time, composition shift; Bayesian
   update from scouting; feeds the AI's threat map and scouting schedule.
 - Exit: on held-out replays the predictor beats a "population average" baseline by ≥ 20 %
   (log-loss) on T2 timing and first-attack target.
+- **What changed (AI only; `RULES_VERSION` stays 30, no replay-format change).** The player
+  model (`src/nemesis.rs`) now also stores prediction histograms — global and per opening
+  cluster over 10 tick bins (last bin = never) for T2/T3/first-attack timing plus first-attack
+  target counts (base/expansion/field, classified from the first attack command's destination,
+  else the attacking force's centroid) — as new `pred`/`cpred` lines in the same `FARNEM1`
+  file (older files parse with empty histograms). Extraction also records in-place tier
+  upgrades (a factory upgrading to T2 keeps its unit id), which Phase 132's first-sight
+  detection missed. New `src/nemesis/predict.rs`: a `Predictor` holding the model snapshot as
+  its prior and a permille posterior over opening clusters, updated only from fog-honest
+  `ScoutObservation`s (scouted opening tokens in first-seen order, first T2/T3 sightings,
+  scouted composition counts) with integer 4/1/2 token likelihoods and Laplace-smoothed
+  cluster mixtures shrunk 10 % toward the global histogram. It predicts T2/T3 and attack-time
+  distributions, the attack-target class, the next 2-minute composition bucket and its shift,
+  medians, and a scouting-urgency permille. All maths is integer permille, no floats or
+  hash-map order, so identical scouting gives bit-identical predictions.
+- **AI wiring (opt-in only).** `ScriptedAi::with_predictor(model)` (CLI:
+  `farust skirmish|play --nemesis PROFILE`) attaches the predictor to a Smart AI; it is fed
+  each think only from that AI's `VIS_SIGHT` contacts, stamps predicted threat into the
+  `ThreatMap` where the threatened cell is not under direct vision, and re-aims the scout
+  route at the predicted target (or the enemy base for a predicted base attack) when urgency
+  ≥ 300 permille, scouting earlier near predicted timings/targets. AIs without a predictor —
+  every existing difficulty, plan and replay — are bit-identical to before:
+  `sim-run --ticks 10000 --hash` stays `35db8f2bd7a6faf2`. The model snapshot is match setup
+  (like a forced plan); recording/replay verification is unchanged because replays store
+  commands, not AI decisions (putting the snapshot into the replay header stays Phase 134).
+- **Exit measurement (synthetic catalog/maps, no FA install needed).**
+  `phase133_exit_heldout_beats_population_baseline`: 3 scripted players with player-specific
+  habits (distinct openings, T2 delays, and first-attack targets: base / mid expansion /
+  open field), 12 train + 6 held-out headless games each (54 games, 5 at a time ≈ a quarter
+  of this machine's cores, ~60 s in debug). The personalised predictor (trained on the
+  player's own train games, updated from the held-out game's scouted opening) vs a population
+  baseline (same predictor fed the other players' pooled model): **T2 timing log-loss 0.519
+  vs 3.162 (83.6 % better, n=18); first-attack target 0.142 vs 2.781 (94.9 % better, n=18)** —
+  both well past the ≥ 20 % bar. Unit tests cover the Bayesian shift to the scouted opening's
+  cluster, permille normalisation and determinism; `predictor_ai_predicts_in_match_and_stays_deterministic`
+  plays full games with a predictor AI (identical final hash and prediction across two runs,
+  none without a predictor). Honest limits: in synthetic games T3/experimentals never occur,
+  so T3 prediction is only unit-tested via fake facts; the population baseline is the pooled
+  other-players model (not a league-wide average); predicted threat uses the model's median
+  first-attack size, and counter-planning from predictions is Phase 134.
 
 ### Phase 134 — Counter planning (planned)
 - Contextual bandit (Thompson sampling) picks the strategy template vs this human before the
