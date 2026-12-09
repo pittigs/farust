@@ -132,6 +132,8 @@ mod steam_client;
 mod steam_net;
 mod strategic_icons;
 mod templates;
+mod tournament;
+mod tournament_cmd;
 mod terrain;
 mod terrain_audit;
 mod transmission;
@@ -397,6 +399,9 @@ fn print_usage() {
     );
     eprintln!(
         "  farust party --name NAME (--invite FRIEND | --join LEADER) [GAME_DIR] [--mode 2v2] [--rendezvous ADDR] [--faction F] [--human-ai DIFF] [--queue-timeout SECS] [--invite-timeout SECS]"
+    );
+    eprintln!(
+        "  farust tournament <create|join|checkin|status|list|open-checkin|start|run-headless> --name NAME [--tournament ID|NAME] [--rendezvous ADDR]"
     );
     eprintln!(
         "  farust lobbies [--rendezvous ADDR] [--map M] [--mode 3v3|ffa|..] [--free N] [--rating MIN-MAX] [--mods any|no|yes|NAME] [--password any|no|yes] [--host NAME]"
@@ -689,6 +694,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "lobbies" => lobby_ii::cmd_lobbies(args),
         "friends" => social::cmd_friends(args),
         "party" => social::cmd_party(args),
+        "tournament" => tournament_cmd::cmd_tournament(args),
         "lobby-bans" => lobby_ii::cmd_lobby_bans(args),
         cmd => Err(format!("unknown command: {cmd}")),
     }

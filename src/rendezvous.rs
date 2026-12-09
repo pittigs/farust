@@ -109,6 +109,16 @@ mod social;
 pub(crate) use social::{Friend, GameInvite, PartyInfo};
 pub use social::{MAX_PARTY, NOT_OPTED_IN, Presence, SocialClient, SocialReq, SocialState};
 
+/// Phase 108 tournaments (child module: same framing, store next to the ratings).
+#[path = "rendezvous_tournament.rs"]
+mod tournament_srv;
+pub use tournament_srv::{
+    TourneyReq, tournament_create, tournament_list, tournament_list_as, tournament_report, tournament_status,
+    tourney_call, view_from_bytes,
+};
+#[allow(unused_imports)]
+pub use tournament_srv::TOURNAMENT_VERSION;
+
 const CTRL_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
 const RELAY_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -322,6 +332,8 @@ enum RvMsg {
     Mods(mods_index::MdMsg),
     /// Phase 106: friends / party / presence session and party queue joins (ids `60..=66`).
     Social(social::SoMsg),
+    /// Phase 108: tournaments (ids `80..=89`).
+    Tourney(tournament_srv::ToMsg),
 }
 
 fn write_u16(out: &mut Vec<u8>, v: u16) {
@@ -537,6 +549,7 @@ fn encode_msg(m: &RvMsg) -> Vec<u8> {
         RvMsg::Lobby(m) => lobby_list::encode(&mut out, m),
         RvMsg::Mods(m) => mods_index::encode(&mut out, m),
         RvMsg::Social(m) => social::encode(&mut out, m),
+        RvMsg::Tourney(m) => tournament_srv::encode(&mut out, m),
     }
     out
 }
@@ -669,6 +682,7 @@ fn decode_msg(data: &[u8]) -> Result<RvMsg, String> {
         id @ social::MSG_SOCIAL_HELLO..=social::MSG_PARTY_QUEUE_JOIN => {
             RvMsg::Social(social::decode(id, data, &mut pos)?)
         }
+        id @ tournament_srv::MSG_TOURN_HELLO..=86 => RvMsg::Tourney(tournament_srv::decode(id, data, &mut pos)?),
         other => return Err(format!("unknown rendezvous message {other}")),
     };
     if pos != data.len() {
@@ -994,13 +1008,17 @@ struct ServerState {
     mods: Mutex<mods_index::ModStore>,
     /// Phase 106: friends, parties and presence (store next to the ratings).
     social: social::Social,
+    /// Phase 108: tournaments (store next to the ratings).
+    tournaments: tournament_srv::Tournaments,
 }
 
 impl ServerState {
     fn new(replay_cfg: ReplayStoreConfig, mm_cfg: MatchmakingConfig, mod_cfg: ModStoreConfig) -> Self {
         let social = social::Social::new(mm_cfg.ratings_dir.clone());
+        let tournaments = tournament_srv::Tournaments::new(mm_cfg.ratings_dir.clone());
         Self {
             social,
+            tournaments,
             rooms: Mutex::new(HashMap::new()),
             tunnels: Mutex::new(HashMap::new()),
             client_udp: Mutex::new(HashMap::new()),
@@ -1522,6 +1540,7 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
         RvMsg::Lobby(m) => lobby_list::serve(stream, &state, m),
         RvMsg::Mods(m) => mods_index::serve(stream, &state, m),
         RvMsg::Social(m) => social::serve(stream, &state, m),
+        RvMsg::Tourney(m) => tournament_srv::serve(stream, &state, m),
         _ => {
             let _ = send_msg(&mut stream, &RvMsg::Error("unexpected initial rendezvous message".into()));
         }
