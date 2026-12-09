@@ -481,4 +481,30 @@ mod tests {
         assert_eq!(armor_mult(&t, "Default", "Overcharge"), 1.0);
         assert_eq!(armor_mult(&fa_armor_fallback(), "Structure", "Deathnuke"), 0.01);
     }
+
+    /// Phase 152 exit: every gameplay row green on the install (skipped without FA data);
+    /// the armour table read from `lua.scd` equals the documented fallback.
+    #[test]
+    fn phase152_gameplay_rows_on_fa_data() {
+        let game_dir = crate::scd::default_game_dir();
+        if !crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file() {
+            return;
+        }
+        let roots = crate::balance_parity::read_roots(&game_dir).unwrap();
+        let cat = Catalog::from_roots_with_mods(&game_dir, roots.clone(), &[]).unwrap();
+        let armor = read_armor_table(&game_dir);
+        assert_eq!(armor, fa_armor_fallback(), "install armordefinition.lua");
+        let rows = measure_gameplay_parity(&roots, &cat, &armor);
+        assert_eq!(rows.len(), 21);
+        for r in &rows {
+            assert_eq!(
+                r.metric.verdict,
+                crate::balance_parity::Verdict::Within,
+                "{}: ref {} engine {:?}",
+                r.label,
+                r.metric.reference,
+                r.metric.engine
+            );
+        }
+    }
 }
