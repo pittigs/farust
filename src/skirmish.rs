@@ -5201,6 +5201,11 @@ impl Skirmish {
     pub fn armies(&self) -> &[Army] {
         &self.armies
     }
+    /// Phase 116: tooling access (the `mod sandbox` refills its test army's storage). Never
+    /// called by the sim, AI or netcode.
+    pub fn armies_mut(&mut self) -> &mut [Army] {
+        &mut self.armies
+    }
     pub fn army(&self, id: ArmyId) -> Option<&Army> {
         self.armies.get(id as usize)
     }
