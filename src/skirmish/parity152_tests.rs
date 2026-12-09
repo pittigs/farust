@@ -411,3 +411,29 @@ fn shield_drops_after_two_starved_ticks_and_recharges_at_the_fraction() {
     }
     assert!(up.is_some_and(|k| (40..=42).contains(&k)), "recharge at half rate: {up:?}");
 }
+
+/// Item 5 (Phase 139 leftover, render-only): every content-faction land hover unit declares
+/// `Physics.Elevation` inside FA's land-hover range (stock FA: `XSL0103` 0.11 … `UAL0105` /
+/// `UAL0208` / `XSL0105` 0.5; T1–T2 tanks 0.125–0.25), so it rides above the ground like FA
+/// hovers instead of sitting on it. The sim only reads `Elevation` for aircraft.
+#[test]
+fn content_hover_units_declare_fa_like_elevation() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("content/farust-content/units");
+    let mut checked = 0;
+    for e in std::fs::read_dir(&dir).unwrap().flatten() {
+        let Ok(rd) = std::fs::read_dir(e.path()) else { continue };
+        for f in rd.flatten().filter(|f| f.path().to_string_lossy().ends_with("_unit.bp")) {
+            let src = std::fs::read_to_string(f.path()).unwrap();
+            let root = crate::blueprint::parse_blueprint(&src).unwrap();
+            let phys = root.get("Physics");
+            let land = root.get("Categories").is_some_and(|c| c.string_list().iter().any(|x| x == "LAND"));
+            if !land || phys.and_then(|p| p.get_str("MotionType")) != Some("RULEUMT_Hover") {
+                continue;
+            }
+            let el = phys.and_then(|p| p.get_f64("Elevation")).unwrap_or(0.0);
+            assert!((0.11..=0.5).contains(&el), "{:?}: Elevation {el}", f.path());
+            checked += 1;
+        }
+    }
+    assert_eq!(checked, 14, "Lattice drones and the Rustborn Hopper");
+}
