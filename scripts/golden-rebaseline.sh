@@ -123,11 +123,13 @@ for k in ${changed[@]+"${changed[@]}"}; do
   sedi "s/^$k *= *[0-9a-f]+ *$/$k = $new/" "$tmp"
   hist="${hist:+$hist, }$k was $old"
 done
+label="rules $rules_pinned -> $rules_now"
+[ "$rules_now" -eq "$rules_pinned" ] && label="render re-pin, rules $rules_now"
 if [ -n "$hist" ]; then
-  echo "# rules $rules_now ($(date -u +%Y-%m-%d), $(git rev-parse --short HEAD)): $hist" >>"$tmp"
+  echo "# $label ($(date -u +%Y-%m-%d), on $(git rev-parse --short HEAD)): $hist" >>"$tmp"
 fi
 cat "$tmp" >"$file"
 rm -f "$tmp"
 echo "wrote $file:"
 git --no-pager diff --stat -- "$file" || true
-echo "Say why in the commit message and in the RULES_VERSION doc comment; mention the re-pin in docs/PLAN.md."
+echo "Say why in the commit message (and, for a rules bump, in the RULES_VERSION doc comment); note the re-pin in docs/PLAN.md."
