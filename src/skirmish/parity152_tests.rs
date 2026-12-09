@@ -437,3 +437,33 @@ fn content_hover_units_declare_fa_like_elevation() {
     }
     assert_eq!(checked, 14, "Lattice drones and the Rustborn Hopper");
 }
+
+/// Item 8 (Phase 151 leftover): a ground unit that stops — here told to `Stop` at full
+/// speed; the same path runs when it reaches the range of its build / reclaim / attack
+/// target — brakes with its blueprint `MaxBrake` and coasts along its heading instead of
+/// halting from full speed within one tick.
+#[test]
+fn stopping_ground_units_coast_to_a_halt_with_max_brake() {
+    let mut w = world_with(test_catalog());
+    let t = w.spawn_unit(0, "RT", (40 * SCALE, 100 * SCALE)).unwrap();
+    w.issue(0, Command::Move { units: vec![t], x: 220 * SCALE, y: 100 * SCALE, queue: false });
+    w.run(60);
+    let (x0, v0, brake) = {
+        let u = w.unit(t).unwrap();
+        (u.pos.x, u.cur_speed, u.motion.brake_per_tick.max(1))
+    };
+    assert!(v0 > brake, "at speed: {v0}");
+    w.issue(0, Command::Stop { units: vec![t] });
+    let mut speeds = Vec::new();
+    for _ in 0..40 {
+        w.step();
+        speeds.push(w.unit(t).unwrap().cur_speed);
+    }
+    assert_eq!(speeds[0], v0 - brake, "one MaxBrake step per tick");
+    assert!(speeds.windows(2).all(|p| p[1] <= p[0]) && *speeds.last().unwrap() == 0);
+    // Distance covered while braking: the sum of the braked speeds.
+    let coast: i64 = speeds.iter().sum();
+    let moved = w.unit(t).unwrap().pos.x - x0;
+    assert!((moved - coast).abs() <= SCALE / 10, "coasted {moved} (expected {coast})");
+    assert!(moved > 0);
+}

@@ -10618,6 +10618,14 @@ impl Skirmish {
                 }
                 continue;
             }
+            // Phase 152: a ground unit that stops (in range of its build / reclaim / attack
+            // target, or idle) coasts to a halt with `MaxBrake` along its hull heading.
+            let coast_grid = self
+                .units
+                .get(&id)
+                .filter(|u| u.cur_speed > 0 && u.domain != NavDomain::Air && u.heading_init)
+                .and_then(Self::unit_layer)
+                .map(|l| Arc::clone(self.layer_grid(l)));
             let Some(u) = self.units.get_mut(&id) else {
                 continue;
             };
@@ -10667,6 +10675,21 @@ impl Skirmish {
             } else {
                 let brake = u.motion.brake_per_tick.max(1);
                 u.cur_speed = (u.cur_speed - brake).max(0);
+                if let Some(g) = coast_grid
+                    && u.cur_speed > 0
+                {
+                    let (c, sn) = Self::cos_sin_mrad(u.heading_mrad);
+                    let step = u.cur_speed as i128;
+                    let to = (
+                        (u.pos.x + (step * sn as i128 / SCALE as i128) as i64).clamp(0, max_x),
+                        (u.pos.y + (step * c as i128 / SCALE as i128) as i64).clamp(0, max_y),
+                    );
+                    let to = Self::guard_step(&g, (u.pos.x, u.pos.y), to);
+                    if to == (u.pos.x, u.pos.y) {
+                        u.cur_speed = 0;
+                    }
+                    u.pos = Vec2 { x: to.0, y: to.1 };
+                }
                 Self::update_air_bank(u, 0, 350);
                 u.air_breakoff_ticks = 0;
             }

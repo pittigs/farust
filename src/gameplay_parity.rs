@@ -119,6 +119,7 @@ pub fn measure_gameplay_parity(
     adjacency_army_rows(cat, &mut rows);
     overcharge_rows(roots, cat, armor, &mut rows);
     stall_rows(roots, cat, &mut rows);
+    braking_rows(roots, cat, &mut rows);
     rows
 }
 
@@ -444,6 +445,27 @@ fn stall_rows(roots: &BTreeMap<String, Value>, cat: &Catalog, rows: &mut Vec<Adj
         }
         push(rows, &format!("{shield} drain recharge at 50% E (s)"), 2.0 * drain_t, up, 0.2);
     }
+}
+
+/// Item 8: a land unit at top speed told to stop covers `MaxSpeed² / (2 · MaxBrake)`
+/// (`UEL0201_unit.bp` `Physics`) before it halts; one 0.1 s tick of slack for the discrete
+/// integration.
+fn braking_rows(roots: &BTreeMap<String, Value>, cat: &Catalog, rows: &mut Vec<AdjParityRow>) {
+    let id = "UEL0201";
+    if cat.get(id).is_none() {
+        return;
+    }
+    let phys = |k: &str| roots.get(id).and_then(|r| r.get("Physics")).and_then(|p| p.get_f64(k));
+    let (Some(v), Some(b)) = (phys("MaxSpeed"), phys("MaxBrake")) else { return };
+    let Ok(mut w) = bench_world_for(cat, 0, 1.min(cat.factions.len() - 1)) else { return };
+    let Some(u) = w.spawn_unit(0, id, (60 * SCALE, 256 * SCALE)) else { return };
+    w.apply_command_direct(0, Command::Move { units: vec![u], x: 460 * SCALE, y: 256 * SCALE, queue: false });
+    w.run(150);
+    let x0 = w.unit(u).map(|x| x.pos.x);
+    w.apply_command_direct(0, Command::Stop { units: vec![u] });
+    w.run(100);
+    let moved = x0.zip(w.unit(u).map(|x| x.pos.x)).map(|(a, b)| (b - a) as f64 / SCALE as f64);
+    push(rows, &format!("{id} braking distance from top speed (m)"), v * v / (2.0 * b), moved, v * 0.1);
 }
 
 #[cfg(test)]
