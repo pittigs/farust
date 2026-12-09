@@ -5807,13 +5807,13 @@ games). Sim phases bump `RULES_VERSION`; FA-only matches keep their golden hashe
 
 ### Arc Y — Faction stories (129–130)
 
-### Phase 129 — Faction mini-campaign (planned)
+### Phase 129 — Faction mini-campaign (in progress 2026-12-09)
 - Three-operation campaign per new faction on the mission engine (or one combined
   campaign where the new factions enter the Infinite-War-style setting through an
   original storyline), co-op capable, with AI base managers for the new factions.
 - Exit: every op won by hard AI 5/5 seeds and lost by easy AI on hard; co-op playable.
 
-### Phase 130 — Faction modding kit (planned)
+### Phase 130 — Faction modding kit (in progress 2026-12-09)
 - Documentation and a template so the community can ship a whole faction as a mod:
   framework (122) + pipeline (123) + AI tables (127) + presentation (128).
 - Exit: a fresh agent following only the docs ships a small 10-unit faction mod that
