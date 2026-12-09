@@ -586,6 +586,9 @@ Shipped in the `farust-content` package: faction file `factions/lattice/lattice_
 
 ### Faction definition files (Phase 122)
 
+Step-by-step guide for shipping a faction as a mod (scaffold, art, AI, voice, tutorial,
+validation, packaging): [`docs/modding/faction-kit.md`](modding/faction-kit.md) (Phase 130).
+
 A faction is data (`src/faction.rs`). The four FA factions are built-in definitions in
 `data/factions/{uef,cybran,aeon,seraphim}.bp`; a mod adds factions with `factions/*.bp` files
 (only `FactionBlueprint` files there are read). The registry is the FA four with fixed wire ids
