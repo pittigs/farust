@@ -80,7 +80,7 @@ pub(crate) use broadcast::dead_broadcast_server;
 pub use broadcast::{
     BCAST_VERSION, BroadcastConfig, BroadcastFeed, BroadcastListing, BroadcastOpenOpts, BroadcastState,
     BroadcastUplink, FeedItem, HANDOFF_BUSY, HANDOFF_NONE, HANDOFF_WINDOW, MAX_HANDOFF_TAIL, bundle_hash,
-    list_broadcasts, set_broadcast_policy,
+    list_broadcasts, match_fingerprint, set_broadcast_policy,
 };
 
 /// Phase 83 ranked matchmaking queue and ratings (child module: same framing and messages).

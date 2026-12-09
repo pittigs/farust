@@ -1418,6 +1418,70 @@ mod tests {
         }
     }
 
+    /// Phase 107: any peer can broadcast. A client broadcasting its own transport keeps its
+    /// upload through a host migration (no handoff needed); the new host's handoff finds only
+    /// that live broadcast and leaves it alone; the watcher ends on the survivors' hash.
+    #[test]
+    fn a_client_broadcast_survives_host_migration() {
+        use super::super::{Broadcaster, Broadcasting, RelayObserver, run_watch_headless};
+        let ticks = 1500;
+        let hs = handshake(3, 3, 10708, ticks);
+        let limit = ticks.div_ceil(TURN_TICKS) * TURN_TICKS;
+        let rv = RendezvousServer::bind("127.0.0.1:0").unwrap();
+        let rv_addr = rv.local_addr().to_string();
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let target = l.local_addr().unwrap().to_string();
+        let hs_host = hs.clone();
+        let host = std::thread::spawn(move || {
+            let mut t = LockstepHost::accept_players(l, &hs_host, &mut |_, _| {}).unwrap();
+            let mut w = hs_world(&hs_host);
+            let mut core = LockstepCore::from_handshake(&w, &hs_host);
+            let _ = run_headless_with(&mut t, &mut core, &mut w, hs_host.tick_limit, &mut |_, w| w.tick() < 450);
+        });
+        let (code_tx, code_rx) = mpsc::channel::<String>();
+        let clients: Vec<_> = (1..hs.player_count)
+            .map(|_| {
+                let (target, rv, code_tx) = (target.clone(), rv_addr.clone(), code_tx.clone());
+                std::thread::spawn(move || {
+                    let (c, hs) = LockstepClient::connect_retry(&target, Duration::from_secs(10)).unwrap();
+                    let cfg = MigrationConfig { broadcast_handoff: Some(rv.clone()), ..MigrationConfig::default() };
+                    let t = MigratingClient::new(c, &hs, cfg);
+                    let mut w = hs_world(&hs);
+                    let mut core = LockstepCore::from_handshake(&w, &hs);
+                    if hs.assigned_army == 2 {
+                        let up = Broadcaster::start(&rv, &hs, Duration::ZERO).unwrap();
+                        code_tx.send(up.code()).unwrap();
+                        let mut t = Broadcasting::new(t, up);
+                        let r = run_headless(&mut t, &mut core, &mut w, hs.tick_limit);
+                        let ended = t.broadcaster().finish(Duration::from_secs(20));
+                        (hs.assigned_army, r, w.tick(), ended, t.inner_mut().finish_broadcast(Duration::from_secs(5)))
+                    } else {
+                        let mut t = t;
+                        let r = run_headless(&mut t, &mut core, &mut w, hs.tick_limit);
+                        let took = t.finish_broadcast(Duration::from_secs(5));
+                        (hs.assigned_army, r, w.tick(), true, took)
+                    }
+                })
+            })
+            .collect();
+        let code = code_rx.recv_timeout(Duration::from_secs(30)).unwrap();
+        let (mut obs, ohs) = RelayObserver::watch(&rv_addr, &code).unwrap();
+        let mut w = hs_world(&ohs);
+        let mut core = LockstepCore::from_handshake(&w, &ohs);
+        let watched = run_watch_headless(&mut obs, &mut core, &mut w, ohs.tick_limit).unwrap();
+        host.join().unwrap();
+        let peers: Vec<_> = clients.into_iter().map(|c| c.join().unwrap()).collect();
+        let hash = *peers[0].1.as_ref().unwrap();
+        for (army, r, tick, ended, took) in &peers {
+            assert_eq!((r.as_ref().unwrap(), *tick, *ended), (&hash, limit, true), "army {army}");
+            // Army 1 hosts after the migration; its handoff found no orphan (the only
+            // broadcast of the match is army 2's live one) and stopped at finish.
+            let want = if *army == 1 { Some(false) } else { None };
+            assert_eq!(*took, want, "army {army}");
+        }
+        assert_eq!((watched.hash, watched.tick), (hash, limit));
+    }
+
     /// Phase 107 exit check (loopback): a 3-player TCP match is broadcast by its host through
     /// a rendezvous to 20 relay observers (15 from turn 0 — 2 simulating live, the rest
     /// buffering the feed — and 5 joining after the handoff). The host dies mid-match without

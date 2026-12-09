@@ -1253,4 +1253,198 @@ mod tests {
         assert_eq!(w.next_item().unwrap(), FeedItem::Bundle { turn: 1, data: b"b".to_vec() });
         assert_eq!(w.next_item().unwrap(), FeedItem::End { turns: 2 });
     }
+
+    fn opts(listed: bool, handoff: bool) -> BroadcastOpenOpts {
+        BroadcastOpenOpts { listed, handoff }
+    }
+
+    const T: Duration = Duration::from_secs(5);
+
+    #[test]
+    fn phase107_messages_roundtrip() {
+        for m in fuzz_samples() {
+            roundtrip(RvMsg::Bc(m));
+        }
+        let l = decode_list(&fuzz_samples()[3].body).unwrap();
+        assert_eq!((l.len(), l[0].state, l[0].handoffs), (1, BroadcastState::Handoff, 1));
+        assert_eq!(decode_tail(&encode_tail(&[(1, 2), (3, 4)])).unwrap(), vec![(1, 2), (3, 4)]);
+        assert!(decode_tail(&((MAX_HANDOFF_TAIL as u32 + 1).to_le_bytes())).is_err());
+        let o = OpenBody { delay_ms: 9, label: "x".into(), handshake: vec![7], flags: 2 };
+        assert_eq!(OpenBody::decode(&o.encode()).unwrap(), o);
+        let mut long = o.encode();
+        long.push(0);
+        assert!(OpenBody::decode(&long).is_err());
+    }
+
+    /// The list shows listed broadcasts only (live / handoff first, newest first; ended last),
+    /// with their delay, progress and watcher count; Phase 73 opens stay unlisted.
+    #[test]
+    fn live_list_shows_only_listed_broadcasts() {
+        let rv = server();
+        let addr = rv.local_addr().to_string();
+        let mut a =
+            BroadcastUplink::open_v2(&addr, b"A", Duration::ZERO, "MAP_A (2 players)", opts(true, true), T).unwrap();
+        let mut b =
+            BroadcastUplink::open_v2(&addr, b"B", Duration::from_secs(60), "MAP_B", opts(true, false), T).unwrap();
+        let _hidden = BroadcastUplink::open_v2(&addr, b"C", Duration::ZERO, "hidden", opts(false, true), T).unwrap();
+        let _v1 = BroadcastUplink::open(&addr, b"D", Duration::ZERO, "phase 73", T).unwrap();
+        assert!(!a.legacy && a.next_turn == 0);
+        for t in 0..3 {
+            a.send_bundle(t, &[t as u8; 4]).unwrap();
+        }
+        b.send_bundle(0, b"x").unwrap();
+        let _w = BroadcastFeed::watch(&addr, &a.code, T).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        let rows = list_broadcasts(&addr, 50).unwrap();
+        let codes: Vec<&str> = rows.iter().map(|r| r.code.as_str()).collect();
+        assert_eq!(codes, vec![b.code.as_str(), a.code.as_str()], "newest first, listed only");
+        let ra = &rows[1];
+        assert_eq!((ra.label.as_str(), ra.delay_ms, ra.uploaded, ra.watchers), ("MAP_A (2 players)", 0, 3, 1));
+        // The newest bundle of a handoff broadcast is held back.
+        assert_eq!((ra.released, ra.state, ra.handoffs), (2, BroadcastState::Live, 0));
+        assert_eq!((rows[0].released, rows[0].delay_ms), (0, 60_000));
+        let b_code = b.code.clone();
+        b.end(1).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        let rows = list_broadcasts(&addr, 50).unwrap();
+        assert_eq!(rows.last().map(|r| (r.code.as_str(), r.state)), Some((b_code.as_str(), BroadcastState::Ended)));
+        assert_eq!(list_broadcasts(&addr, 1).unwrap().len(), 1, "limit");
+    }
+
+    /// Anti-ghosting: the relay raises every broadcast to the server minimum and to the match
+    /// policy the lobby host registered first (any peer's broadcast of that match, any open
+    /// message); later registrations cannot change it.
+    #[test]
+    fn minimum_delay_policy_is_enforced_by_the_relay() {
+        let rv = server();
+        let addr = rv.local_addr().to_string();
+        rv.set_broadcast_config(BroadcastConfig { min_delay: Duration::from_secs(2), ..Default::default() });
+        let up = BroadcastUplink::open_v2(&addr, b"other", Duration::ZERO, "", opts(true, true), T).unwrap();
+        assert_eq!(up.delay, Duration::from_secs(2), "server minimum");
+        let set = set_broadcast_policy(&addr, b"match", Duration::from_secs(90)).unwrap();
+        assert_eq!(set, Duration::from_secs(90));
+        assert_eq!(
+            set_broadcast_policy(&addr, b"match", Duration::ZERO).unwrap(),
+            Duration::from_secs(90),
+            "first wins"
+        );
+        for up in [
+            BroadcastUplink::open_v2(&addr, b"match", Duration::from_secs(5), "", opts(true, true), T).unwrap(),
+            BroadcastUplink::open_v2(&addr, b"match", Duration::ZERO, "", opts(false, false), T).unwrap(),
+            BroadcastUplink::open(&addr, b"match", Duration::ZERO, "phase 73 client", T).unwrap(),
+        ] {
+            assert_eq!(up.delay, Duration::from_secs(90));
+        }
+        let longer = BroadcastUplink::open_v2(&addr, b"match", Duration::from_secs(300), "", opts(true, true), T);
+        assert_eq!(longer.unwrap().delay, Duration::from_secs(300), "a longer delay stays");
+        let capped = set_broadcast_policy(&addr, b"match2", Duration::from_secs(3600)).unwrap();
+        assert_eq!(capped, MAX_BROADCAST_DELAY);
+    }
+
+    /// Handoff: only a peer holding the newest stored bundle (never sent to a watcher) can
+    /// take over, only once the old upload is lost; the new upload continues the same code
+    /// and watchers see one unbroken stream.
+    #[test]
+    fn handoff_needs_the_newest_unreleased_bundle() {
+        let rv = server();
+        let addr = rv.local_addr().to_string();
+        let bundle = |t: u64| format!("bundle {t}").into_bytes();
+        let mut up = BroadcastUplink::open_v2(&addr, b"hs", Duration::ZERO, "L", opts(true, true), T).unwrap();
+        let code = up.code.clone();
+        let mut w = BroadcastFeed::watch(&addr, &code, T).unwrap();
+        for t in 0..6 {
+            up.send_bundle(t, &bundle(t)).unwrap();
+        }
+        let known: Vec<(u64, u64)> = (0..5).map(|t| (t, bundle_hash(&bundle(t)))).collect();
+        for t in 0..5 {
+            assert_eq!(w.next_item().unwrap(), FeedItem::Bundle { turn: t, data: bundle(t) });
+        }
+        let full: Vec<(u64, u64)> = (0..6).map(|t| (t, bundle_hash(&bundle(t)))).collect();
+        let busy = BroadcastUplink::resume(&addr, &full, T).err().unwrap();
+        assert!(busy.starts_with(HANDOFF_BUSY), "{busy}");
+        drop(up); // lost without an end marker
+        std::thread::sleep(Duration::from_millis(100));
+        let rows = list_broadcasts(&addr, 5).unwrap();
+        assert_eq!(rows[0].state, BroadcastState::Handoff);
+        // What a watcher was sent is no proof.
+        let none = BroadcastUplink::resume(&addr, &known, T).err().unwrap();
+        assert!(none.starts_with(HANDOFF_NONE), "{none}");
+        // A peer that is two bundles ahead (the old upload lagged) back-fills them.
+        let mut tail = full.clone();
+        tail.push((6, bundle_hash(&bundle(6))));
+        let mut up2 = BroadcastUplink::resume(&addr, &tail, T).unwrap();
+        assert_eq!((up2.code.as_str(), up2.next_turn, up2.delay), (code.as_str(), 6, Duration::ZERO));
+        assert!(BroadcastUplink::resume(&addr, &tail, T).err().unwrap().starts_with(HANDOFF_BUSY));
+        for t in 6..9 {
+            up2.send_bundle(t, &bundle(t)).unwrap();
+        }
+        up2.end(9).unwrap();
+        for t in 5..9 {
+            assert_eq!(w.next_item().unwrap(), FeedItem::Bundle { turn: t, data: bundle(t) });
+        }
+        assert_eq!(w.next_item().unwrap(), FeedItem::End { turns: 9 });
+        let rows = list_broadcasts(&addr, 5).unwrap();
+        assert_eq!((rows[0].state, rows[0].handoffs, rows[0].uploaded), (BroadcastState::Ended, 1, 9));
+    }
+
+    /// An orphan nobody takes over ends after the handoff window (the held-back bundle is
+    /// released then); a broadcast without handoff ends at once (Phase 73 behaviour).
+    #[test]
+    fn orphaned_broadcast_ends_after_the_handoff_window() {
+        let rv = server();
+        let addr = rv.local_addr().to_string();
+        let window = Duration::from_millis(400);
+        rv.set_broadcast_config(BroadcastConfig { handoff_window: window, ..Default::default() });
+        let mut up = BroadcastUplink::open_v2(&addr, b"hs", Duration::ZERO, "", opts(true, true), T).unwrap();
+        let mut w = BroadcastFeed::watch(&addr, &up.code, T).unwrap();
+        up.send_bundle(0, b"a").unwrap();
+        up.send_bundle(1, b"b").unwrap();
+        assert_eq!(w.next_item().unwrap(), FeedItem::Bundle { turn: 0, data: b"a".to_vec() });
+        let lost = Instant::now();
+        drop(up);
+        assert_eq!(w.next_item().unwrap(), FeedItem::Bundle { turn: 1, data: b"b".to_vec() });
+        assert_eq!(w.next_item().unwrap(), FeedItem::End { turns: 2 });
+        assert!(lost.elapsed() + Duration::from_millis(20) >= window, "ended before the window");
+        let tail = [(1, bundle_hash(b"b"))];
+        assert!(BroadcastUplink::resume(&addr, &tail, T).err().unwrap().starts_with(HANDOFF_NONE), "too late");
+    }
+
+    /// Version gate: a mismatched body version gets the frozen refusal; against a pre-107
+    /// server the list / policy / handoff say so and the open falls back to the Phase 73 one.
+    #[test]
+    fn phase107_versions_are_gated_and_old_servers_fall_back() {
+        let rv = server();
+        let addr = rv.local_addr().to_string();
+        let mut s = TcpStream::connect(&addr).unwrap();
+        let _ = s.set_read_timeout(Some(T));
+        let m = BcMsg { id: MSG_BC_LIST_QUERY, version: BCAST_VERSION + 1, body: 5u32.to_le_bytes().to_vec() };
+        send_msg(&mut s, &RvMsg::Bc(m)).unwrap();
+        let e = phase107_reply(&addr, "lists", recv_msg(&mut s)).err().unwrap();
+        assert!(e.contains("broadcast protocol mismatch: client v2, rendezvous v1 (this rendezvous is older)"), "{e}");
+
+        // A fake pre-107 rendezvous: unknown ids 70+, Phase 73 open still served.
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let old = l.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            for s in l.incoming() {
+                let Ok(mut s) = s else { return };
+                let raw = rv_read_frame_from(&mut s).unwrap();
+                let reply = if raw[2] >= MSG_BC_OPEN {
+                    RvMsg::Error(format!("unknown rendezvous message {}", raw[2]))
+                } else {
+                    RvMsg::BcastOpened { code: "ABCD-EFGH".into(), delay_ms: 7 }
+                };
+                send_msg(&mut s, &reply).unwrap();
+            }
+        });
+        for e in [
+            list_broadcasts(&old, 5).err().unwrap(),
+            set_broadcast_policy(&old, b"hs", Duration::ZERO).err().unwrap(),
+            BroadcastUplink::resume(&old, &[(0, 1)], T).err().unwrap(),
+        ] {
+            assert!(e.contains("does not support") && e.contains("predates Phase 107"), "{e}");
+        }
+        let up = BroadcastUplink::open_v2(&old, b"hs", Duration::ZERO, "", opts(true, true), T).unwrap();
+        assert!(up.legacy && up.code == "ABCD-EFGH" && up.delay == Duration::from_millis(7));
+    }
 }

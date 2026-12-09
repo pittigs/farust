@@ -37,6 +37,8 @@ pub struct BroadcastStats {
     pub opened: Mutex<Option<(String, Duration)>>,
     /// Phase 107: the rendezvous predates Phase 107 (unlisted, no handoff).
     pub legacy: AtomicBool,
+    /// Phase 107: [`Broadcaster::finish`] was called (a pending handoff stops retrying).
+    finishing: AtomicBool,
 }
 
 /// Where the uploader thread gets its upload stream.
@@ -161,6 +163,7 @@ impl Broadcaster {
     /// Ends the broadcast: uploads what is queued and the end marker, waiting up to `timeout`
     /// (a headless host calls this before exiting so watchers see the whole match).
     pub fn finish(&mut self, timeout: Duration) -> bool {
+        self.stats.finishing.store(true, Ordering::Relaxed);
         self.tx.take();
         self.done.take().is_some_and(|d| d.recv_timeout(timeout).is_ok()) && !self.stats.failed.load(Ordering::Relaxed)
     }
@@ -202,11 +205,13 @@ fn open_source(src: UplinkSource, st: &BroadcastStats) -> Option<(BroadcastUplin
                         eprintln!("broadcast handoff: {e}");
                         return None;
                     }
-                    Err(e) if Instant::now() >= deadline => {
+                    Err(e) if Instant::now() >= deadline || st.finishing.load(Ordering::Relaxed) => {
                         eprintln!("broadcast handoff gave up: {e}");
                         return None;
                     }
-                    Err(_) => std::thread::sleep(Duration::from_millis(250)),
+                    // Busy (the old upload is not yet known lost, or another peer's broadcast
+                    // of this match is live) or the rendezvous is unreachable: retry.
+                    Err(_) => std::thread::sleep(Duration::from_millis(500)),
                 }
             };
             let first = up.next_turn;
@@ -271,6 +276,7 @@ fn upload_loop(mut up: BroadcastUplink, mut next: u64, rx: &Receiver<TurnBundle>
 impl Drop for Broadcaster {
     fn drop(&mut self) {
         // Detached: the uploader drains and ends the broadcast on its own.
+        self.stats.finishing.store(true, Ordering::Relaxed);
         self.tx.take();
     }
 }
@@ -634,6 +640,24 @@ pub(super) mod tests {
         let err = run(bad).unwrap_err();
         assert!(err.contains("LOCKSTEP DESYNC at turn 100"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Phase 107: every peer's broadcast handshake of one match maps to one policy
+    /// fingerprint (host and clients differ only in fields the normalization resets); another
+    /// seed is another match.
+    #[test]
+    fn every_peer_of_a_match_shares_one_policy_fingerprint() {
+        use crate::rendezvous::match_fingerprint;
+        let hs = handshake(7, 600);
+        let fp = |h: &Handshake| match_fingerprint(&encode_handshake(&broadcast_handshake(h)));
+        let mut client = hs.clone();
+        client.assigned_army = 1;
+        let mut rejoiner = hs.clone();
+        (rejoiner.assigned_army, rejoiner.join_turn, rejoiner.observers) = (3, 400, 2);
+        assert_eq!(fp(&hs), fp(&client));
+        assert_eq!(fp(&hs), fp(&rejoiner));
+        assert_ne!(fp(&hs), fp(&handshake(8, 600)));
+        assert_eq!(encode_handshake(&broadcast_handshake(&client)), encode_handshake(&broadcast_handshake(&hs)));
     }
 
     /// A broadcast whose rendezvous dies mid-match stops; the players finish undisturbed.
