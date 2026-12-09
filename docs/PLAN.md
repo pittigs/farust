@@ -5807,11 +5807,74 @@ games). Sim phases bump `RULES_VERSION`; FA-only matches keep their golden hashe
 
 ### Arc Y — Faction stories (129–130)
 
-### Phase 129 — Faction mini-campaign (in progress 2026-12-09)
+### Phase 129 — Faction mini-campaign (done, headless exit met; owner play check open)
 - Three-operation campaign per new faction on the mission engine (or one combined
   campaign where the new factions enter the Infinite-War-style setting through an
   original storyline), co-op capable, with AI base managers for the new factions.
 - Exit: every op won by hard AI 5/5 seeds and lost by easy AI on hard; co-op playable.
+- **Done (combined option): the "Frontier Rift" mini-campaign**, three original operations
+  where the three content factions meet on the frontier; each faction is the player in one op
+  and the enemy in the other two. Original story text only (no FA campaign names, text, voice
+  or video; a grep of the three scripts for FA campaign names / `X0*_` / `X1CA_` cues is empty).
+  - `FC_001` "Operation: Deep Roots" (`missions/fc_001.farust-mission`, SCMP_007): Verdant
+    Bloom vs a Rustborn scrap camp, a Lattice recon relay and Clan Ironwake's Foreman.
+    `FC_002` "Operation: Iron Harvest" (SCMP_015): Rustborn vs a Bloom grove, a Lattice relay
+    cluster and the Kernel's citadel. `FC_003` "Operation: Convergence Protocol" (SCMP_022):
+    Lattice vs a Rustborn yard, a Bloom Elder Grove and the Elder Gardener with a Wandering
+    Grove experimental. Each: 3 phases, 3 primaries + 2 secondaries with map markers,
+    briefing / transmissions / debriefs voiced only with Phase 128 original WAV cues
+    (`transmission::faction_campaign_voice_report`, `audio voices` lists them), hard-only
+    spawns and deadlines, easy-only reinforcements, losable (commander, deadlines).
+  - Campaign shell (`src/campaign.rs`, `src/menu/campaign_screens.rs`): `CampaignTrack`
+    (Forged Alliance | Frontier Rift) with a tab switcher on the Campaign screen; each track
+    has its own unlock chain (FC_001 is open from the start), progress keys `FC_00N`;
+    `farust campaign --op FC_001` drives the menu flow headless (briefing → play → debrief →
+    progress saved). `farust mission --suite campaign|factions|all [--ops ID,ID]`.
+  - Content pack auto-loading (`Mission::needs_content_pack` / `load_catalog`,
+    `net::load_handshake_catalog`): headless missions, `play --mission`, saves, replays,
+    `mission-lint`, menu co-op host/join and CLI host/join/watch load `farust-content`
+    whenever a mission army (or a handshake faction / mod) needs it; co-op handshakes carry
+    the content factions' wire entries.
+  - Base managers for the content factions (`src/base_manager.rs`, all gated on the army's
+    mechanic rule so FA bases never reach them; escort state is hashed only when present):
+    Bloom rebuilds root sources first and mutates charged units at home; Rustborn re-anchors
+    folded deployables and idle engineers reclaim wrecks in the base; Lattice rebuilds static
+    nodes first, launches drone waves as node-escorted waves leashed to live fields and walks
+    unpowered drones back in. Unit tests on a synthetic map (root/pylon-first rebuild, crawler
+    re-anchor + tripod rebuild, escorted powered wave crossing the map, determinism across
+    runs and clones).
+  - Tuning notes: the hard Lattice *player* AI cannot project its field across a 512 map
+    (mobile nodes stay home, drones stall at the field edge — an AI limit, not touched here
+    since AI changes are rules changes); FC_003 therefore phases in forward relay nexi (m2
+    towards the Elder Grove, m3 along the Spine). On easy/normal the Wandering Grove walks
+    after 6:00 (at once on hard); FC_002's m3 reserve intercepts at the relay and its
+    normal-difficulty citadel waves meet the push mid-field instead of sniping the commander;
+    FC_001 got hard-only relay towers / rail tripods and a 13:00 hard m1 deadline.
+- **Exit met** (seeds 64087, 1, 7, 99, 1234; release build, `--threads 5`):
+
+  | run | FC_001 Bloom | FC_002 Rustborn | FC_003 Lattice |
+  |---|---|---|---|
+  | hard AI, normal (`--human-ai hard`) | 5/5 wins, 16:24–17:46 | 5/5, 22:42–29:03 | 5/5, 17:38–51:33 |
+  | easy AI on hard | 0/5 (lost 13:00–33:27) | 0/5 (16:18–22:17) | 0/5 (18:00–56:59) |
+  | co-op 2 × hard AI (`--coop 2`, seeds 64087/1/7) | 3/3, 18:27–18:47 | 3/3, 24:45–30:45 | 3/3, 17:47–23:53 |
+  | info: hard AI on hard | 2/5 | 1/5 | 5/5 |
+
+  All wins complete every primary. Easy-on-hard losses: 13/15 commander killed, 2/15 the
+  hard-only m1 deadline (FC_001 seed 7 at 13:00, FC_003 seed 99 at 18:00). Networked co-op:
+  `farust host 127.0.0.1:P --mission FC_002 --human-ai hard` + `farust join … --human-ai
+  hard` (TCP loopback, headless) → Victory at 38:34 on both peers, hash `bab8d057a2e8140a`
+  on both. `mission-lint` 0 errors / 0 warnings on all three.
+- Tests: `phase129_*` (track/unlock, parse/walk/unit references, original-cue-only audio),
+  base-manager unit tests, menu campaign flow incl. the Frontier Rift tab; the three
+  `#[ignore]` exit tests `phase129_fc_00{1,2,3}_headless_exit` (hard 5/5, easy-on-hard 0/5,
+  co-op win; need FA data) pass in release (127 s). Full debug suite: the only failures are
+  the same 12 as on the branch point (debug-mode overflow panics in untouched
+  `mapgen` / `fuzz_net` / `rendezvous_lobby` code). No sim / rules change: `RULES_VERSION`
+  unchanged, `sim-run --ticks 10000 --hash` `35db8f2bd7a6faf2`.
+- **Open (owner):** play check of the three ops in the real client (pacing, readability of
+  the forward-relay help in FC_003, briefing map markers, the Frontier Rift tab); the voices
+  are the Phase 128 non-verbal synthesized cues, so transmissions are text + motif until
+  spoken recordings exist; translations of the op text; human co-op over a real network.
 
 ### Phase 130 — Faction modding kit (in progress 2026-12-09)
 - Documentation and a template so the community can ship a whole faction as a mod:
