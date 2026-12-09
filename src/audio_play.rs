@@ -222,7 +222,13 @@ impl VoiceBank {
         match self {
             VoiceBank::Fa(f) => f.weapon(heavy, anti_air).to_string(),
             VoiceBank::Original(k) => {
-                let kind = if anti_air { "aa" } else if heavy { "heavy" } else { "light" };
+                let kind = if anti_air {
+                    "aa"
+                } else if heavy {
+                    "heavy"
+                } else {
+                    "light"
+                };
                 format!("{k}_weapon_{kind}")
             }
         }
@@ -276,19 +282,8 @@ impl VoiceBank {
 }
 
 /// Phase 128: selection categories used by original faction voice packs (`<fac>_select_<cat>.wav`).
-pub const SELECT_CATEGORIES: &[&str] = &[
-    "commander",
-    "factory",
-    "resource",
-    "gun",
-    "radar",
-    "structure",
-    "vehicle",
-    "bot",
-    "tank",
-    "air",
-    "naval",
-];
+pub const SELECT_CATEGORIES: &[&str] =
+    &["commander", "factory", "resource", "gun", "radar", "structure", "vehicle", "bot", "tank", "air", "naval"];
 
 /// Phase 128: order acknowledgement voice keys used by original faction voice packs
 /// (`<fac>_ack_<kind>.wav`).
@@ -1755,12 +1750,7 @@ impl GameAudio {
     }
 
     fn content_unit_key(world: &Skirmish, type_id: &str) -> String {
-        world
-            .catalog()
-            .get(type_id)
-            .and_then(|t| t.ext.content_art.as_deref())
-            .unwrap_or(type_id)
-            .to_ascii_lowercase()
+        world.catalog().get(type_id).and_then(|t| t.ext.content_art.as_deref()).unwrap_or(type_id).to_ascii_lowercase()
     }
 
     /// Adopts the current world state without playing anything (headless fast-forward / seek).
@@ -1861,7 +1851,8 @@ impl GameAudio {
         }
         if load_onto_full {
             let bank = Self::voice_bank(&s.world, Self::focus_army(s));
-            let cands = bank.announcer_cues(AnnouncerEvent::TransportFull, AnnouncerEvent::TransportFull.default_cues());
+            let cands =
+                bank.announcer_cues(AnnouncerEvent::TransportFull, AnnouncerEvent::TransportFull.default_cues());
             self.announcer.enqueue(AnnouncerEvent::TransportFull, cands, self.audio_clock);
         }
         played_any
@@ -2269,8 +2260,8 @@ impl GameAudio {
             }
             let halfway = p.ticks_lived * 2 >= p.total_ticks.max(1);
             if halfway && prev_inbound == Some(false) {
-                let c =
-                    bank.announcer_cues(AnnouncerEvent::EnemyNukeInbound, AnnouncerEvent::EnemyNukeInbound.default_cues());
+                let c = bank
+                    .announcer_cues(AnnouncerEvent::EnemyNukeInbound, AnnouncerEvent::EnemyNukeInbound.default_cues());
                 self.announcer.enqueue(AnnouncerEvent::EnemyNukeInbound, c, now);
             }
             live_nukes.insert(p.id, prev_inbound.unwrap_or(false) || halfway);
@@ -2286,8 +2277,10 @@ impl GameAudio {
 
         // 2. Commander under attack
         if commander_hit {
-            let c = bank
-                .announcer_cues(AnnouncerEvent::CommanderUnderAttack, AnnouncerEvent::CommanderUnderAttack.default_cues());
+            let c = bank.announcer_cues(
+                AnnouncerEvent::CommanderUnderAttack,
+                AnnouncerEvent::CommanderUnderAttack.default_cues(),
+            );
             self.announcer.enqueue(AnnouncerEvent::CommanderUnderAttack, c, now);
         }
 
@@ -4185,12 +4178,8 @@ when at 0:00 do say "HQ briefing" voice X01_HQ_M01_02881; say "Fletcher reply" v
                 assert!(!lib.clips(&cue).is_empty(), "{cue} failed to decode");
             }
             // Order acknowledgement candidates never reference FA cues.
-            let sample = AckUnitInfo {
-                type_id: format!("{fac}_sample"),
-                role: Role::Mobile,
-                domain: NavDomain::Land,
-                tier: 1,
-            };
+            let sample =
+                AckUnitInfo { type_id: format!("{fac}_sample"), role: Role::Mobile, domain: NavDomain::Land, tier: 1 };
             for kind in [
                 OrderFeedbackKind::Move,
                 OrderFeedbackKind::Attack,

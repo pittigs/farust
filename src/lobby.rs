@@ -681,11 +681,8 @@ pub fn draw(c: &mut Canvas, state: &LobbyState) {
             }
             LobbyAction::CycleFaction(i) => {
                 let s = state.slots[i];
-                let lbl = state
-                    .factions
-                    .get(s.faction)
-                    .map(|(_, n)| n.clone())
-                    .unwrap_or_else(|| faction_label(s.faction));
+                let lbl =
+                    state.factions.get(s.faction).map(|(_, n)| n.clone()).unwrap_or_else(|| faction_label(s.faction));
                 c.cycler(*r, &lbl, WState { disabled: s.kind == SlotKind::Open, ..st });
             }
             LobbyAction::CycleTeam(i) => {

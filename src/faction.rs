@@ -1148,9 +1148,9 @@ pub fn parse_def(path: &str, text: &str, source: FactionSource, builtin: &[Facti
     let voice_key = |k: Option<&str>| -> Result<Option<String>, String> {
         match k.map(|s| s.trim().to_ascii_lowercase()) {
             Some(k) if ["uef", "cybran", "aeon", "seraphim"].contains(&k.as_str()) || k == key => Ok(Some(k)),
-            Some(k) => {
-                Err(err(format!("Voice '{k}' is not an FA set (uef, cybran, aeon, seraphim) or this faction's key '{key}'")))
-            }
+            Some(k) => Err(err(format!(
+                "Voice '{k}' is not an FA set (uef, cybran, aeon, seraphim) or this faction's key '{key}'"
+            ))),
             None => Ok(None),
         }
     };

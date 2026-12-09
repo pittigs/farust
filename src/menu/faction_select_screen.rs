@@ -125,12 +125,8 @@ impl MenuState {
 
     pub(super) fn faction_widgets(&self, w: f32, h: f32) -> Vec<(Rect, Action)> {
         let f = Frame::new(w, h);
-        let mut out: Vec<(Rect, Action)> = self
-            .faction_rows(f.content)
-            .into_iter()
-            .enumerate()
-            .map(|(i, r)| (r, Action::FactionSelect(i)))
-            .collect();
+        let mut out: Vec<(Rect, Action)> =
+            self.faction_rows(f.content).into_iter().enumerate().map(|(i, r)| (r, Action::FactionSelect(i))).collect();
         let (choose, tutorial) = self.faction_action_rects(f.content);
         out.push((choose, Action::FactionChooseForSkirmish));
         if let Some(tr_rect) = tutorial {
@@ -144,16 +140,12 @@ impl MenuState {
         let f = Frame::new(c.w, c.h);
         let lang = self.preview_lang();
         let page = &self.factions;
-        let subtitle = page
-            .current()
-            .map(|def| {
-                if def.tagline.is_empty() {
-                    def.name.clone()
-                } else {
-                    format!("{} — {}", def.name, def.tagline)
-                }
-            })
-            .unwrap_or_else(|| "Select a faction".to_string());
+        let subtitle =
+            page.current()
+                .map(|def| {
+                    if def.tagline.is_empty() { def.name.clone() } else { format!("{} — {}", def.name, def.tagline) }
+                })
+                .unwrap_or_else(|| "Select a faction".to_string());
         c.chrome(&f, &tr_lang(&lang, "ui.factions", "FACTIONS"), &subtitle);
 
         let cnt = f.content;
@@ -185,7 +177,9 @@ impl MenuState {
         let limit_y = choose_rect.y - 10.0;
         let mut y = inner.y + 2.0;
 
-        let pal_accent = if !def.is_builtin() && let Some(t) = def.theme {
+        let pal_accent = if !def.is_builtin()
+            && let Some(t) = def.theme
+        {
             [t.accent[0], t.accent[1], t.accent[2], 1.0]
         } else {
             theme::ACCENT

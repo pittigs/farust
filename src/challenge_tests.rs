@@ -517,9 +517,7 @@ fn phase128_faction_tutorial_challenges_complete_and_verify() {
         eprintln!("skipping phase128_faction_tutorial_challenges_complete_and_verify: no FA install");
         return;
     }
-    for (id, faction) in
-        [("bloom_roots", "bloom"), ("rustborn_salvage", "rustborn"), ("lattice_network", "lattice")]
-    {
+    for (id, faction) in [("bloom_roots", "bloom"), ("rustborn_salvage", "rustborn"), ("lattice_network", "lattice")] {
         let ch = find(id).unwrap_or_else(|| panic!("missing tutorial challenge '{id}'"));
         assert_eq!(ch.category(), "tutorial");
         assert_eq!(ch.faction(), faction);

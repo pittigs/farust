@@ -881,7 +881,9 @@ impl Solver for RustbornSalvage {
             return out;
         }
         let drop_pos = mine(w, me)
-            .find(|u| matches!(u.type_id.as_str(), "RUSTBORN_FIELD_DEPOT" | "RUSTBORN_LAND_CRAWLER_T1" | "RUSTBORN_FOREMAN"))
+            .find(|u| {
+                matches!(u.type_id.as_str(), "RUSTBORN_FIELD_DEPOT" | "RUSTBORN_LAND_CRAWLER_T1" | "RUSTBORN_FOREMAN")
+            })
             .map(pos)
             .unwrap_or_else(|| at(128, 128));
         let mut taken: Vec<(i64, i64)> = Vec::new();

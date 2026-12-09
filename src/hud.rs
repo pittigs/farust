@@ -1773,18 +1773,7 @@ fn build_hud_geometry_impl(
         push_rect_outline(&mut fg_v, &mut fg_i, mx, my, mw, mh, 1.0, p.border_inner, w, h);
         push_brackets(&mut fg_v, &mut fg_i, [mx - 4.0, my - 19.0, mw + 8.0, mh + 23.0], 14.0, 2.2, p.bracket, w, h);
     } else {
-        push_rect_outline(
-            &mut fg_v,
-            &mut fg_i,
-            mx - 2.0,
-            my - 2.0,
-            mw + 4.0,
-            mh + 4.0,
-            2.0,
-            brd_default,
-            w,
-            h,
-        );
+        push_rect_outline(&mut fg_v, &mut fg_i, mx - 2.0, my - 2.0, mw + 4.0, mh + 4.0, 2.0, brd_default, w, h);
     }
     let map_w = (map.size.0 as f32 / SCALE as f32).max(1.0);
     let map_h = (map.size.1 as f32 / SCALE as f32).max(1.0);

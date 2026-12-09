@@ -631,16 +631,18 @@ pub fn cmd_presentation(args: &[String]) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    fn load_content_only_fixture() -> Option<(
-        Catalog,
-        BTreeMap<String, crate::blueprint::Value>,
-        StrategicIconAtlas,
-        BTreeMap<String, String>,
-        CueLibrary,
-        LocDb,
-        Vec<FactionDef>,
-        PathBuf,
-    )> {
+    struct ContentFixture {
+        catalog: Catalog,
+        roots: BTreeMap<String, crate::blueprint::Value>,
+        atlas: StrategicIconAtlas,
+        icon_names: BTreeMap<String, String>,
+        lib: CueLibrary,
+        loc: LocDb,
+        defs: Vec<FactionDef>,
+        content_dir: PathBuf,
+    }
+
+    fn load_content_only_fixture() -> Option<ContentFixture> {
         let content_dir = crate::faction::default_content_dir()?;
         let content = crate::mods::Mod::load_dir(&content_dir).ok()?;
         let mods = vec![content];
@@ -659,12 +661,13 @@ mod tests {
         lib.scan_content_dir(&content_dir);
         let loc = LocDb::load_with_mods(Path::new("/nonexistent"), &mods);
         let defs = crate::faction::presentation_registry();
-        Some((catalog, roots, atlas, icon_names, lib, loc, defs, content_dir))
+        Some(ContentFixture { catalog, roots, atlas, icon_names, lib, loc, defs, content_dir })
     }
 
     #[test]
     fn phase128_presentation_audit_100_percent_and_catches_regressions() {
-        let Some((catalog, roots, atlas, icon_names, mut lib, loc, defs, content_dir)) = load_content_only_fixture()
+        let Some(ContentFixture { catalog, roots, atlas, icon_names, mut lib, loc, defs, content_dir }) =
+            load_content_only_fixture()
         else {
             return;
         };
