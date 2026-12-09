@@ -34,6 +34,45 @@ pub const MAX_CLUSTERS: usize = 4;
 /// Model file format magic / version.
 pub const MODEL_MAGIC: &str = "FARNEM1";
 
+/// Phase 133: prediction outcome bins. Bin `i < EDGES.len()` is
+/// `tick < EDGES[i]` (and `>= EDGES[i-1]`); the last bin is "never".
+pub const PRED_BIN_EDGES: [u64; 8] = [900, 1500, 2100, 2700, 3300, 4200, 5400, 7200];
+/// Number of prediction bins (one per edge plus the "never" bin).
+pub const PRED_BINS: usize = 9 + 1;
+
+/// First-attack target classes (Phase 133).
+pub const ATTACK_TARGET_NONE: u8 = 0;
+pub const ATTACK_TARGET_BASE: u8 = 1;
+pub const ATTACK_TARGET_EXPANSION: u8 = 2;
+pub const ATTACK_TARGET_FIELD: u8 = 3;
+
+/// Prediction bin of a tick (`None` = never happens).
+pub fn pred_bin(tick: Option<u64>) -> usize {
+    match tick {
+        None => PRED_BINS - 1,
+        Some(t) => PRED_BIN_EDGES.iter().position(|&e| t < e).unwrap_or(PRED_BINS - 2),
+    }
+}
+
+/// Classifies where a first attack is headed: near a defender start is a base
+/// attack, near a mass point an expansion attack, anywhere else a field attack.
+pub fn classify_attack_target(pos: (i64, i64), defender_starts: &[(i64, i64)], mass_points: &[(i64, i64)]) -> u8 {
+    let d2 = |a: (i64, i64), b: (i64, i64)| -> i128 {
+        let dx = (a.0 - b.0) as i128;
+        let dy = (a.1 - b.1) as i128;
+        dx * dx + dy * dy
+    };
+    let base_r = (60 * SCALE) as i128 * (60 * SCALE) as i128;
+    if defender_starts.iter().any(|s| d2(pos, *s) <= base_r) {
+        return ATTACK_TARGET_BASE;
+    }
+    let mex_r = (30 * SCALE) as i128 * (30 * SCALE) as i128;
+    if mass_points.iter().any(|m| d2(pos, *m) <= mex_r) {
+        return ATTACK_TARGET_EXPANSION;
+    }
+    ATTACK_TARGET_FIELD
+}
+
 const SAMPLE_EVERY: u64 = 10;
 const LOSS_WINDOW_TICKS: u64 = 150; // 15 s
 const HOME_RADIUS: i64 = 60 * SCALE;
@@ -62,6 +101,11 @@ pub struct GameFacts {
     pub first_attack_tick: Option<u64>,
     /// Army value (whole mass) in the enemy half at the first attack.
     pub first_attack_size: i64,
+    /// Phase 133: where the first attack is headed (an `ATTACK_TARGET_*` class).
+    pub first_attack_target: u8,
+    /// Phase 133: first-attack destination (command target, else the centroid
+    /// of the attacking force when it first crossed into the enemy half).
+    pub first_attack_pos: Option<(i64, i64)>,
     pub first_attack_cmd_tick: Option<u64>,
     pub attack_commands: u32,
     pub enemy_half_value_sum: i64,
@@ -87,7 +131,7 @@ pub struct GameFacts {
     pub loss_by_band: [i64; 4],
 }
 
-fn role_token(role: Role) -> &'static str {
+pub(crate) fn role_token(role: Role) -> &'static str {
     match role {
         Role::Commander => "commander",
         Role::Factory => "factory",
@@ -134,6 +178,7 @@ fn composition_class(u: &crate::skirmish::Unit) -> Option<usize> {
 struct PrevUnit {
     army: ArmyId,
     role: Role,
+    tier: u8,
     cost_mass: i64,
     pos: (i64, i64),
 }
@@ -148,6 +193,7 @@ struct Observer {
     role_counts: BTreeMap<String, u64>,
     first_attack_tick: Option<u64>,
     first_attack_size: i64,
+    first_attack_pos: Option<(i64, i64)>,
     enemy_half_value_sum: i64,
     army_value_sum: i64,
     first_t2: Option<u64>,
@@ -180,6 +226,7 @@ impl Observer {
             role_counts: BTreeMap::new(),
             first_attack_tick: None,
             first_attack_size: 0,
+            first_attack_pos: None,
             enemy_half_value_sum: 0,
             army_value_sum: 0,
             first_t2: None,
@@ -207,6 +254,21 @@ impl Observer {
         let own_start = world.armies().get(usize::from(me)).map_or((0, 0), |a| a.start);
         let enemy_starts: Vec<(i64, i64)> =
             world.armies().iter().filter(|a| a.id != me && world.are_enemies(me, a.id)).map(|a| a.start).collect();
+
+        // Tech milestones from in-place upgrades (same unit id, higher tier).
+        if tick > 0 {
+            for u in world.units().filter(|u| u.alive && u.army == me && u.role != Role::Commander) {
+                let prev_tier = self.prev.get(&u.id).map_or(0, |p| p.tier);
+                if prev_tier < u.tier {
+                    if u.tier >= 2 && self.first_t2.is_none() {
+                        self.first_t2 = Some(tick);
+                    }
+                    if u.tier >= 3 && self.first_t3.is_none() {
+                        self.first_t3 = Some(tick);
+                    }
+                }
+            }
+        }
 
         // New units: build order + tech milestones.
         for u in world.units().filter(|u| u.alive && u.army == me) {
@@ -292,6 +354,7 @@ impl Observer {
             let bucket = ((tick / BUCKET_TICKS) as usize).min(MAX_BUCKETS - 1);
             let mut army_value: i64 = 0;
             let mut enemy_half_value: i64 = 0;
+            let (mut eh_x, mut eh_y, mut eh_n) = (0i64, 0i64, 0i64);
             for u in world.units().filter(|u| u.alive && u.army == me) {
                 let cost = world.catalog().get(&u.type_id).map_or(0, |t| (t.cost_mass / SCALE).max(0));
                 if let Some(class) = composition_class(u) {
@@ -305,6 +368,9 @@ impl Observer {
                         enemy_starts.iter().any(|s| (u.pos.x - s.0).pow(2) + (u.pos.y - s.1).pow(2) < d_own);
                     if in_enemy_half {
                         enemy_half_value += cost;
+                        eh_x += u.pos.x;
+                        eh_y += u.pos.y;
+                        eh_n += 1;
                     }
                 }
             }
@@ -314,6 +380,9 @@ impl Observer {
             if enemy_half_value > 0 && self.first_attack_tick.is_none() {
                 self.first_attack_tick = Some(tick);
                 self.first_attack_size = enemy_half_value;
+                if eh_n > 0 {
+                    self.first_attack_pos = Some((eh_x / eh_n, eh_y / eh_n));
+                }
             }
         }
 
@@ -326,6 +395,7 @@ impl Observer {
                     PrevUnit {
                         army: u.army,
                         role: u.role,
+                        tier: u.tier,
                         cost_mass: world.catalog().get(&u.type_id).map_or(0, |t| t.cost_mass),
                         pos: (u.pos.x, u.pos.y),
                     },
@@ -344,10 +414,18 @@ pub fn extract_game_facts(rep: &Replay, catalog: Catalog, map: &MapContext, army
     rep.header.check_rules("this replay")?;
     let mut attack_commands = 0u32;
     let mut first_attack_cmd_tick: Option<u64> = None;
+    let mut first_attack_cmd_pos: Option<(i64, i64)> = None;
     for c in rep.commands.iter().filter(|c| c.army == army && c.tick < rep.final_tick) {
         if matches!(c.command, Command::AttackMove { .. } | Command::Attack { .. } | Command::AttackGround { .. }) {
             attack_commands += 1;
+            let is_first = first_attack_cmd_tick.is_none_or(|t| c.tick < t);
             first_attack_cmd_tick = Some(first_attack_cmd_tick.map_or(c.tick, |t| t.min(c.tick)));
+            if is_first {
+                first_attack_cmd_pos = match &c.command {
+                    Command::AttackMove { x, y, .. } | Command::AttackGround { x, y, .. } => Some((*x, *y)),
+                    _ => None,
+                };
+            }
         }
     }
     let mut obs = Observer::new(army);
@@ -375,6 +453,19 @@ pub fn extract_game_facts(rep: &Replay, catalog: Catalog, map: &MapContext, army
         role_counts: obs.role_counts,
         first_attack_tick: obs.first_attack_tick,
         first_attack_size: obs.first_attack_size,
+        first_attack_target: {
+            let pos = first_attack_cmd_pos.or(obs.first_attack_pos);
+            let my_team = rep.header.setups[usize::from(army)].team;
+            let defender_starts: Vec<(i64, i64)> =
+                rep.header.setups.iter().filter(|s| s.team != my_team).map(|s| s.start).collect();
+            match pos {
+                Some(p) if obs.first_attack_tick.is_some() || first_attack_cmd_tick.is_some() => {
+                    classify_attack_target(p, &defender_starts, &map.mass_points)
+                }
+                _ => ATTACK_TARGET_NONE,
+            }
+        },
+        first_attack_pos: first_attack_cmd_pos.or(obs.first_attack_pos),
         first_attack_cmd_tick,
         attack_commands,
         enemy_half_value_sum: obs.enemy_half_value_sum,
@@ -555,6 +646,30 @@ pub struct TechStats {
     pub games: u32,
 }
 
+/// Phase 133: per-opening-cluster prediction histograms (aligned with
+/// [`PlayerModel::clusters`] by index).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClusterPredStats {
+    pub games: u32,
+    pub t2_hist: [u32; PRED_BINS],
+    pub t3_hist: [u32; PRED_BINS],
+    pub attack_time_hist: [u32; PRED_BINS],
+    /// Counts over [base, expansion, field].
+    pub attack_target_counts: [u32; 3],
+}
+
+impl Default for ClusterPredStats {
+    fn default() -> Self {
+        Self {
+            games: 0,
+            t2_hist: [0; PRED_BINS],
+            t3_hist: [0; PRED_BINS],
+            attack_time_hist: [0; PRED_BINS],
+            attack_target_counts: [0; 3],
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlayerModel {
     pub profile: String,
@@ -585,6 +700,14 @@ pub struct PlayerModel {
     pub engineer_lost_mass: i64,
     pub engineer_lost_count: u32,
     pub loss_by_band_avg: [i64; 4],
+    /// Phase 133: global prediction histograms over [`PRED_BINS`].
+    pub t2_hist: [u32; PRED_BINS],
+    pub t3_hist: [u32; PRED_BINS],
+    pub attack_time_hist: [u32; PRED_BINS],
+    /// Phase 133: first-attack target counts over [base, expansion, field].
+    pub attack_target_counts: [u32; 3],
+    /// Phase 133: per-cluster prediction histograms, aligned with `clusters`.
+    pub cluster_stats: Vec<ClusterPredStats>,
 }
 
 fn median_sorted(sorted: &[u64]) -> Option<u64> {
@@ -665,6 +788,31 @@ pub fn build_model(profile: &str, facts: &[GameFacts]) -> PlayerModel {
     let enemy_sum: i64 = fs.iter().map(|f| f.enemy_half_value_sum).sum();
     let army_sum: i64 = fs.iter().map(|f| f.army_value_sum).sum();
 
+    // Phase 133: prediction histograms, global and per opening cluster.
+    let mut t2_hist = [0u32; PRED_BINS];
+    let mut t3_hist = [0u32; PRED_BINS];
+    let mut attack_time_hist = [0u32; PRED_BINS];
+    let mut attack_target_counts = [0u32; 3];
+    let mut cluster_stats: Vec<ClusterPredStats> = vec![ClusterPredStats::default(); clusters.len()];
+    for f in &fs {
+        t2_hist[pred_bin(f.first_t2_tick)] += 1;
+        t3_hist[pred_bin(f.first_t3_tick)] += 1;
+        attack_time_hist[pred_bin(f.first_attack_tick)] += 1;
+        if (ATTACK_TARGET_BASE..=ATTACK_TARGET_FIELD).contains(&f.first_attack_target) {
+            attack_target_counts[(f.first_attack_target - 1) as usize] += 1;
+        }
+        if let Some(ci) = assign_opening(&f.opening, &clusters) {
+            let s = &mut cluster_stats[ci];
+            s.games += 1;
+            s.t2_hist[pred_bin(f.first_t2_tick)] += 1;
+            s.t3_hist[pred_bin(f.first_t3_tick)] += 1;
+            s.attack_time_hist[pred_bin(f.first_attack_tick)] += 1;
+            if (ATTACK_TARGET_BASE..=ATTACK_TARGET_FIELD).contains(&f.first_attack_target) {
+                s.attack_target_counts[(f.first_attack_target - 1) as usize] += 1;
+            }
+        }
+    }
+
     PlayerModel {
         profile: profile.to_string(),
         games,
@@ -698,6 +846,11 @@ pub fn build_model(profile: &str, facts: &[GameFacts]) -> PlayerModel {
             }
             out
         },
+        t2_hist,
+        t3_hist,
+        attack_time_hist,
+        attack_target_counts,
+        cluster_stats,
     }
 }
 
@@ -759,6 +912,29 @@ impl PlayerModel {
             opt_tick(self.first_aa_median_tick),
             self.no_aa_games
         ));
+        let csv = |h: &[u32; PRED_BINS]| h.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+        o.push_str(&format!(
+            "pred t2={} t3={} attack={} targets={},{},{}\n",
+            csv(&self.t2_hist),
+            csv(&self.t3_hist),
+            csv(&self.attack_time_hist),
+            self.attack_target_counts[0],
+            self.attack_target_counts[1],
+            self.attack_target_counts[2]
+        ));
+        for (i, s) in self.cluster_stats.iter().enumerate() {
+            o.push_str(&format!(
+                "cpred {} games={} t2={} t3={} attack={} targets={},{},{}\n",
+                i,
+                s.games,
+                csv(&s.t2_hist),
+                csv(&s.t3_hist),
+                csv(&s.attack_time_hist),
+                s.attack_target_counts[0],
+                s.attack_target_counts[1],
+                s.attack_target_counts[2]
+            ));
+        }
         o.push_str(&format!(
             "weak total={} home={} field={} worst_window={} extractor_mass={} extractor_count={} undefended={} engineer_mass={} engineer_count={} band={},{},{},{}\n",
             self.avg_total_lost_mass,
@@ -812,6 +988,11 @@ impl PlayerModel {
             engineer_lost_mass: 0,
             engineer_lost_count: 0,
             loss_by_band_avg: [0; 4],
+            t2_hist: [0; PRED_BINS],
+            t3_hist: [0; PRED_BINS],
+            attack_time_hist: [0; PRED_BINS],
+            attack_target_counts: [0; 3],
+            cluster_stats: Vec::new(),
         };
         let kv = |s: &str, key: &str| -> Option<String> {
             s.split_whitespace().find_map(|p| p.strip_prefix(&format!("{key}=")).map(str::to_string))
@@ -875,6 +1056,53 @@ impl PlayerModel {
                 Some("first_aa") => {
                     m.first_aa_median_tick = kv(line, "median").and_then(|s| parse_opt_tick(&s));
                     m.no_aa_games = kv(line, "no_aa_games").and_then(|s| s.parse().ok()).unwrap_or(0);
+                }
+                Some("pred") => {
+                    let parse_hist = |key: &str| -> [u32; PRED_BINS] {
+                        let mut h = [0u32; PRED_BINS];
+                        if let Some(s) = kv(line, key) {
+                            for (i, v) in s.split(',').filter_map(|x| x.parse().ok()).take(PRED_BINS).enumerate() {
+                                h[i] = v;
+                            }
+                        }
+                        h
+                    };
+                    m.t2_hist = parse_hist("t2");
+                    m.t3_hist = parse_hist("t3");
+                    m.attack_time_hist = parse_hist("attack");
+                    if let Some(s) = kv(line, "targets") {
+                        for (i, v) in s.split(',').filter_map(|x| x.parse().ok()).take(3).enumerate() {
+                            m.attack_target_counts[i] = v;
+                        }
+                    }
+                }
+                Some("cpred") => {
+                    let idx: usize = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+                    let parse_hist = |key: &str| -> [u32; PRED_BINS] {
+                        let mut h = [0u32; PRED_BINS];
+                        if let Some(s) = kv(line, key) {
+                            for (i, v) in s.split(',').filter_map(|x| x.parse().ok()).take(PRED_BINS).enumerate() {
+                                h[i] = v;
+                            }
+                        }
+                        h
+                    };
+                    let mut s = ClusterPredStats {
+                        games: kv(line, "games").and_then(|x| x.parse().ok()).unwrap_or(0),
+                        t2_hist: parse_hist("t2"),
+                        t3_hist: parse_hist("t3"),
+                        attack_time_hist: parse_hist("attack"),
+                        attack_target_counts: [0; 3],
+                    };
+                    if let Some(t) = kv(line, "targets") {
+                        for (i, v) in t.split(',').filter_map(|x| x.parse().ok()).take(3).enumerate() {
+                            s.attack_target_counts[i] = v;
+                        }
+                    }
+                    if m.cluster_stats.len() <= idx {
+                        m.cluster_stats.resize(idx + 1, ClusterPredStats::default());
+                    }
+                    m.cluster_stats[idx] = s;
                 }
                 Some("weak") => {
                     m.avg_total_lost_mass = kv(line, "total").and_then(|s| s.parse().ok()).unwrap_or(0);
@@ -1178,6 +1406,8 @@ pub fn cmd_nemesis(args: &[String]) -> Result<(), String> {
         _ => Err(USAGE.into()),
     }
 }
+
+pub mod predict;
 
 #[cfg(test)]
 mod tests;
