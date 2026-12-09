@@ -6,6 +6,8 @@
 # Phase 86: the lint job also clippies `--features steam` (Steamworks, off by default).
 # Phase 91: perf gate - the head's sim ticks/s (synthetic battle, `farust sim-profile`) must
 # stay within 10 % of the base commit's, both built and measured in the same job.
+# Phase 116: the modding docs site (mdBook over docs/modding, incl. the generated reference;
+# its freshness is a `cargo test` check) is built and uploaded; any mdBook warning fails it.
 name: CI
 
 on:
@@ -90,3 +92,25 @@ jobs:
           name: sim-profiles
           path: target/perf-gate/**/*.json
           if-no-files-found: ignore
+
+  docs:
+    name: modding docs site (mdBook)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install mdBook
+        uses: taiki-e/install-action@v2
+        with:
+          tool: mdbook@0.5.4
+      - name: Build docs/modding (warnings are errors)
+        shell: bash
+        run: |
+          mdbook build docs/modding 2>&1 | tee mdbook.log
+          if grep -q 'WARN' mdbook.log; then echo "mdBook reported warnings"; exit 1; fi
+          test -f target/modding-book/index.html
+      - name: Upload the site
+        uses: actions/upload-artifact@v4
+        with:
+          name: modding-book
+          path: target/modding-book
