@@ -1038,6 +1038,27 @@ impl ScriptedAi {
         Ok(self)
     }
 
+    /// Phase 133 (Nemesis): attach a player-model snapshot as this AI's
+    /// in-match prediction prior. Only AIs built this way predict (and scout
+    /// or weight threats by the prediction); every other AI is bit-identical
+    /// to before. The snapshot is match setup, like a forced plan.
+    pub fn with_predictor(mut self, model: crate::nemesis::PlayerModel) -> Self {
+        if let Brain::Smart(s) = &mut self.brain {
+            s.predictor = Some(crate::nemesis::predict::Predictor::new(model));
+        }
+        self
+    }
+
+    /// Phase 133: the latest in-match prediction, if a predictor is attached
+    /// and the AI has thought at least once.
+    #[allow(dead_code)]
+    pub fn prediction(&self) -> Option<&crate::nemesis::predict::Prediction> {
+        match &self.brain {
+            Brain::Smart(s) => s.prediction.as_ref(),
+            Brain::Legacy(_) => None,
+        }
+    }
+
     /// Phase 131: the plan in effect — the resolved template name once the AI has
     /// thought, else the forced name (`auto` until resolved); `None` without a plan.
     pub fn plan_name(&self) -> Option<&str> {
@@ -1495,6 +1516,8 @@ struct Contact {
     /// Phase 80: a ship / a submarine.
     naval: bool,
     sub: bool,
+    /// Phase 133: blueprint tier of the seen unit (fog-honest: it was seen).
+    tier: u8,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -1667,6 +1690,15 @@ struct Smart {
     /// resolved to for this army's faction on the first think (name, profile).
     plan: Option<String>,
     plan_resolved: Option<(String, Profile)>,
+    /// Phase 133 (Nemesis): in-match predictor over the scouted opponent, and
+    /// its latest prediction. `None` unless a player model was attached with
+    /// `ScriptedAi::with_predictor`; every other difficulty is untouched.
+    predictor: Option<crate::nemesis::predict::Predictor>,
+    prediction: Option<crate::nemesis::predict::Prediction>,
+    /// Phase 133: enemy unit ids already folded into the scouted opening, and
+    /// the opening tokens in first-seen order (from `VIS_SIGHT` contacts only).
+    pred_seen: std::collections::BTreeSet<UnitId>,
+    pred_opening: Vec<String>,
     /// Phase 80: sea lanes (charted on the first think of a navy profile), fleet command and
     /// air / drop operations.
     sea: Option<navy::Sea>,
@@ -1726,6 +1758,10 @@ impl Smart {
             custom: None,
             plan: None,
             plan_resolved: None,
+            predictor: None,
+            prediction: None,
+            pred_seen: std::collections::BTreeSet::new(),
+            pred_opening: Vec::new(),
             sea: None,
             fleet: navy::Fleet::default(),
             air: air::AirOps::default(),
@@ -1902,6 +1938,7 @@ impl Smart {
             _ => true,
         };
         self.update_intel(&mut v);
+        self.update_predictor(&v);
         if Self::strat_on(&p) {
             self.strat_intel(&v);
         }
@@ -2145,6 +2182,7 @@ impl Smart {
                         eco: eco_value(w, u),
                         naval: u.domain == NavDomain::Naval,
                         sub: u.domain == NavDomain::Naval && w.catalog().get(&u.type_id).is_some_and(navy::is_sub),
+                        tier: u.tier,
                     };
                     tm.add_enemy(p, c.power, c.air, c.structure, c.eco);
                     if c.air {
@@ -2193,6 +2231,81 @@ impl Smart {
         }
         self.enemy_acu.retain(|a, (_, t)| tick < *t + 3_000 && w.army(*a).is_some_and(|x| !x.defeated));
         self.behaviour.enemy_arty_dps = self.enemy_arty_dps;
+    }
+
+    /// Phase 133: map a predicted attack-target class back to this map.
+    fn predicted_target_pos(&self, v: &View) -> Option<(i64, i64)> {
+        let pred = self.prediction.as_ref()?;
+        match pred.attack_target_class {
+            crate::nemesis::ATTACK_TARGET_BASE => Some(v.start),
+            crate::nemesis::ATTACK_TARGET_EXPANSION => {
+                let mut best: Option<(i128, (i64, i64))> = None;
+                for m in &v.mexes {
+                    let p = pos(m);
+                    let d = d2(p, v.start);
+                    if best.is_none_or(|(bd, _)| d > bd) {
+                        best = Some((d, p));
+                    }
+                }
+                best.map(|b| b.1).or(Some(v.gather))
+            }
+            _ => Some(v.gather),
+        }
+    }
+
+    /// Phase 133 (Nemesis only): fold the scouted contacts into the predictor
+    /// (fog-honest: `v.contacts` holds only `VIS_SIGHT` units), refresh the
+    /// prediction, and stamp the predicted threat into the threat map where
+    /// the cell is not currently under direct vision.
+    fn update_predictor(&mut self, v: &View) {
+        if self.predictor.is_none() {
+            return;
+        }
+        for c in &v.contacts {
+            if c.structure && self.pred_seen.insert(c.id) && self.pred_opening.len() < crate::nemesis::OPENING_LEN {
+                self.pred_opening.push(crate::nemesis::role_token(c.role).to_string());
+            }
+        }
+        let mut comp_counts = [0i64; 4];
+        for c in &v.contacts {
+            let class = if matches!(c.role, Role::PointDefense | Role::AntiAir | Role::Shield | Role::MissileDefense) {
+                3
+            } else if c.structure {
+                continue;
+            } else if c.air {
+                1
+            } else if c.naval {
+                2
+            } else {
+                0
+            };
+            comp_counts[class] += 1;
+        }
+        let obs = crate::nemesis::predict::ScoutObservation {
+            tick: v.tick,
+            opening: self.pred_opening.clone(),
+            seen_t2: v.contacts.iter().any(|c| c.tier >= 2),
+            seen_t3: v.contacts.iter().any(|c| c.tier >= 3),
+            comp_counts,
+        };
+        let predictor = self.predictor.as_mut().expect("checked above");
+        predictor.observe(&obs);
+        self.prediction = Some(predictor.predict(v.tick));
+        // Feed the predicted threat into the threat map (never over a cell we
+        // can currently see: direct vision outranks the prior).
+        let Some(pred) = self.prediction.clone() else { return };
+        if pred.attack_target_permille < 400 || pred.scout_urgency < 200 {
+            return;
+        }
+        let Some(tp) = self.predicted_target_pos(v) else { return };
+        let size = self.predictor.as_ref().map_or(0, |p| p.model().first_attack_median_size);
+        if let Some(tm) = self.threat.as_mut()
+            && tm.visibility(tp) != VIS_SIGHT
+        {
+            let idx = tm.index(tp);
+            let power = (size / 8).clamp(40, 400) as i32;
+            tm.mobile[idx] = tm.mobile[idx].max(power);
+        }
     }
 
     fn base_threat(&mut self, v: &View) -> BaseThreat {
@@ -4691,8 +4804,33 @@ impl Smart {
             self.scout_route.clear();
             self.scout_idx = 0;
         }
+        // Phase 133 (Nemesis only): near a predicted attack/T2 window, re-aim
+        // the route at the predicted target first (scout earlier there).
+        let pred_pos = if self.prediction.as_ref().is_some_and(|p| p.scout_urgency >= 300) {
+            // A base attack is staged at the enemy base; other targets are
+            // scouted at the threatened place itself.
+            if self.prediction.as_ref().is_some_and(|p| p.attack_target_class == crate::nemesis::ATTACK_TARGET_BASE) {
+                v.focus.map(|f| f.1).or_else(|| self.predicted_target_pos(v))
+            } else {
+                self.predicted_target_pos(v)
+            }
+        } else {
+            None
+        };
+        if let Some(pp) = pred_pos
+            && !self.scout_route.is_empty()
+            && !self.scout_route.contains(&pp)
+        {
+            self.scout_route.clear();
+            self.scout_idx = 0;
+        }
         if self.scout_route.is_empty() {
             let mut route: Vec<(i64, i64)> = Vec::new();
+            if let Some(pp) = pred_pos
+                && !route.contains(&pp)
+            {
+                route.push(pp);
+            }
             if let Some((_, fs)) = v.focus {
                 route.push(fs);
             }
