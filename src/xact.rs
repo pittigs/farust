@@ -721,12 +721,7 @@ impl CueLibrary {
                     self.wav_files.insert(key.clone(), p);
                     self.cues.insert(
                         key,
-                        CueDef {
-                            name: stem,
-                            soundbank,
-                            waves: vec![(WAV_BANK.to_string(), 0)],
-                            tracks: Vec::new(),
-                        },
+                        CueDef { name: stem, soundbank, waves: vec![(WAV_BANK.to_string(), 0)], tracks: Vec::new() },
                     );
                 }
             }
@@ -804,7 +799,6 @@ impl CueLibrary {
     }
 
     /// True if `name` exists and references at least one wave.
-    #[cfg(test)]
     pub fn has(&self, name: &str) -> bool {
         self.cue(name).is_some_and(|c| !c.waves.is_empty())
     }
@@ -1047,6 +1041,11 @@ impl PcmStream {
             }
         }
         None
+    }
+
+    /// True if the stream has at least one readable audio frame.
+    pub fn has_frames(&mut self) -> bool {
+        self.total_frames > 0 && self.frame(0).is_some()
     }
 
     fn refill(&mut self, idx: usize) -> bool {

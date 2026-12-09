@@ -15,6 +15,7 @@ mod playthrough;
 mod profile_screen;
 mod steam_screen;
 
+pub(crate) use faction_select_screen::tutorial_challenge_id;
 pub use playthrough::cmd_playthrough;
 
 use std::collections::BTreeMap;
@@ -1667,7 +1668,11 @@ impl MenuState {
                 WState { hover: c.is_hover(f.footer_button(0, false, 160.0)), ..Default::default() },
             );
             let fb = f.footer_button(1, false, 160.0);
-            c.button(fb, &crate::loc::tr("ui.factions", "FACTIONS"), WState { hover: c.is_hover(fb), ..Default::default() });
+            c.button(
+                fb,
+                &crate::loc::tr("ui.factions", "FACTIONS"),
+                WState { hover: c.is_hover(fb), ..Default::default() },
+            );
             return;
         };
         lobby::draw(c, lob);

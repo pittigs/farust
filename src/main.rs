@@ -91,6 +91,7 @@ mod pick_tests;
 mod platform;
 mod play;
 mod playtest;
+mod presentation_audit;
 mod profiler;
 mod profiles;
 mod ranked;
@@ -242,6 +243,9 @@ fn print_usage() {
     eprintln!("  farust lod --coverage [GAME_DIR] [--map MAP]   (Phase 77 unit / prop LOD chain audit)");
     eprintln!(
         "  farust icon-audit [GAME_DIR] [--content DIR] [--json] [--all] [--mismatches]   (Phase 141 strategic icon per unit, 7 factions)"
+    );
+    eprintln!(
+        "  farust presentation --coverage [GAME_DIR] [--content DIR] [--faction F] [--missing] [--json]   (Phase 128 voice / icon / tooltip / tutorial coverage per faction)"
     );
     eprintln!(
         "  farust asset import SRC.glb|SRC_DIR --package DIR [--id ID] [--faction F] [--class C] [--name N] [--dry-run] [--strict]"
@@ -619,6 +623,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "anim" => cmd_anim(args),
         "lod" => mesh_lod::cmd_lod(args),
         "icon-audit" => icon_audit::cmd_icon_audit(args),
+        "presentation" | "presentation-audit" => presentation_audit::cmd_presentation(args),
         "asset" | "content" => content_pack::cmd_asset(args),
         "audio" => cmd_audio(args),
         "view-unit" => cmd_view_unit(args),
