@@ -461,11 +461,20 @@ pub enum ProgressKind {
 }
 
 impl ProgressKind {
+    #[allow(dead_code)]
     pub fn label(self) -> &'static str {
         match self {
             Self::Build => "BUILDING",
             Self::Upgrade => "UPGRADING",
             Self::Enhance => "ENHANCING",
+        }
+    }
+
+    pub fn localized_label(self) -> String {
+        match self {
+            Self::Build => crate::loc::tr("hud.prog.building", "BUILDING"),
+            Self::Upgrade => crate::loc::tr("hud.prog.upgrading", "UPGRADING"),
+            Self::Enhance => crate::loc::tr("hud.prog.enhancing", "ENHANCING"),
         }
     }
 }
@@ -700,7 +709,7 @@ impl UnitView {
         }
     }
 
-    /// Stat line texts (`DPS 120 / AA 40  RNG 26  SPD 3.2`), plain ASCII.
+    /// Stat line texts (`DPS 120 / AA 40  RNG 26  SPD 3.2`), localized labels.
     pub fn stat_line(&self) -> String {
         let mut parts = Vec::new();
         if self.dps_surface > 0.0 {
@@ -710,10 +719,10 @@ impl UnitView {
             parts.push(format!("AA {:.0}", self.dps_air));
         }
         if self.range > 0.0 {
-            parts.push(format!("RNG {:.0}", self.range));
+            parts.push(format!("{} {:.0}", crate::loc::tr("hud.uv.rng", "RNG"), self.range));
         }
         if self.speed > 0.0 {
-            parts.push(format!("SPD {:.1}", self.speed));
+            parts.push(format!("{} {:.1}", crate::loc::tr("hud.uv.spd", "SPD"), self.speed));
         }
         parts.join("  ")
     }
@@ -1064,12 +1073,22 @@ impl WheelItem {
     /// Clockwise from the top.
     pub const ALL: [WheelItem; 4] = [WheelItem::Alert, WheelItem::Move, WheelItem::Attack, WheelItem::Marker];
 
+    #[allow(dead_code)]
     pub fn label(self) -> &'static str {
         match self {
             Self::Alert => "ALERT",
             Self::Move => "MOVE",
             Self::Attack => "ATTACK",
             Self::Marker => "MARKER",
+        }
+    }
+
+    pub fn localized_label(self) -> String {
+        match self {
+            Self::Alert => crate::loc::tr("hud.ping.alert", "ALERT"),
+            Self::Move => crate::loc::tr("hud.ping.move", "MOVE"),
+            Self::Attack => crate::loc::tr("hud.ping.attack", "ATTACK"),
+            Self::Marker => crate::loc::tr("hud.ping.marker", "MARKER"),
         }
     }
 

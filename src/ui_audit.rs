@@ -861,11 +861,8 @@ fn hud_base_fixture() -> (crate::skirmish::MapContext, crate::play::PlaySession,
             build_work: 600,
             ..Default::default()
         };
-        rc.ext.enhancements = vec![
-            mk_enh("XenoRig", "LCH", None),
-            mk_enh("OpticPod", "Back", None),
-            mk_enh("PulseCore", "RCH", None),
-        ];
+        rc.ext.enhancements =
+            vec![mk_enh("XenoRig", "LCH", None), mk_enh("OpticPod", "Back", None), mk_enh("PulseCore", "RCH", None)];
     }
     let map = crate::coach::suite::synthetic_map("SYN_VALLEY");
     let setups = [
@@ -950,8 +947,13 @@ fn build_hud_scenario(base: &crate::play::PlaySession, scenario: HudScenario) ->
     match scenario {
         HudScenario::Match => {}
         HudScenario::StallAlerts => {
-            // Script a genuine mass stall (same path as phase172 stall test): ACU builds a
-            // factory, mass storage drained to 0, step 1 tick -> efficiency % + STALL tag + MassStall alert.
+            // Script a genuine mass stall: ACU builds a factory (8 M/s) while the existing
+            // factory upgrades to T2 (10 M/s) -> 18 M/s demand > 14 M/s income; drain mass
+            // storage to 0 and step 1 tick -> efficiency % + STALL tag + MassStall alert.
+            let fac_id = s.world.units().find(|u| u.alive && u.army == 0 && u.role == Role::Factory).map(|u| u.id);
+            if let Some(fid) = fac_id {
+                s.world.issue(0, Command::Upgrade { unit: fid, target_type: "RF2".into() });
+            }
             if let Some(acu) = s.world.commander_of(0).map(|u| (u.id, u.pos)) {
                 let fac = s.world.faction(0).map(|f| f.factory.clone()).unwrap_or_else(|| "RF".into());
                 s.world.issue(
@@ -980,9 +982,7 @@ fn build_hud_scenario(base: &crate::play::PlaySession, scenario: HudScenario) ->
         }
         HudScenario::MultiSelect => {
             let base_pos = s.world.commander_of(0).map(|u| (u.pos.x, u.pos.y)).unwrap_or((50 * SCALE, 50 * SCALE));
-            for (i, t) in ["RT", "RENG", "RA", "RT2", "RF2", "RRAD", "RPD", "RM", "RP", "RT", "RENG"]
-                .iter()
-                .enumerate()
+            for (i, t) in ["RT", "RENG", "RA", "RT2", "RF2", "RRAD", "RPD", "RM", "RP", "RT", "RENG"].iter().enumerate()
             {
                 let _ = s.world.spawn_unit(
                     0,
@@ -1272,15 +1272,8 @@ fn hud_audit_states(
             configure_hud_viewport(&mut sess, scenario, pw, ph, theme);
             for (li, lang) in langs.iter().enumerate() {
                 crate::loc::set_thread_language(Some(lang));
-                let (geo, layout, match_menu, log) = crate::hud::build_hud_geometry_audited(
-                    &sess,
-                    &map,
-                    &cam,
-                    pw,
-                    ph,
-                    theme,
-                    hud_fonts.clone(),
-                );
+                let (geo, layout, match_menu, log) =
+                    crate::hud::build_hud_geometry_audited(&sess, &map, &cam, pw, ph, theme, hud_fonts.clone());
                 let widgets = hud_widgets(&layout, match_menu.as_ref());
                 let batches = hud_geometry_to_batches(geo, fonts.white_uv());
                 each(DrawSnapshot {
@@ -1645,5 +1638,82 @@ mod tests {
         cmd_snapshot_archive(&args).unwrap();
         assert!(!png_is_lossless(&out.join("review.png")).unwrap(), "archive copy is 216-colour indexed");
         assert!(png_is_lossless(&review).unwrap(), "the review file itself is untouched");
+    }
+
+    #[test]
+    fn hud_audit_covers_modern_and_classic_states_deterministically_without_fa_data() {
+        let out = crate::map_pack::TempDir::new("ui_audit_hud");
+        let opts = AuditOptions {
+            screens: vec!["hud".into()],
+            langs: vec!["de".into(), "ru".into()],
+            sizes: vec![(1280, 720), (1920, 1080)],
+            pseudo: true,
+            out: Some(out.0.clone()),
+            png_limit: 4,
+        };
+        let rep1 = run_audit(Path::new("/nonexistent"), &opts).unwrap();
+        let rep2 = run_audit(Path::new("/nonexistent"), &AuditOptions { out: None, png_limit: 0, ..opts }).unwrap();
+        assert_eq!(rep1.fonts, "fallback");
+        assert_eq!(rep1.states.len(), 18, "9 scenarios x 2 themes: {:?}", rep1.states);
+        assert!(rep1.states.iter().any(|s| s == "HUD/Modern/Match"));
+        assert!(rep1.states.iter().any(|s| s == "HUD/Classic/Match"));
+        assert!(rep1.states.iter().any(|s| s == "HUD/Modern/StallAlerts"));
+        assert!(rep1.states.iter().any(|s| s == "HUD/Modern/MultiSelect"));
+        assert!(rep1.states.iter().any(|s| s == "HUD/Modern/FactoryTooltip"));
+        assert!(rep1.states.iter().any(|s| s == "HUD/Modern/Enhancements"));
+        assert!(rep1.states.iter().any(|s| s == "HUD/Modern/Overlays"));
+        assert!(rep1.states.iter().any(|s| s == "HUD/Modern/TransmissionLog"));
+        assert!(rep1.states.iter().any(|s| s == "HUD/Modern/Pause"));
+        assert!(rep1.states.iter().any(|s| s == "HUD/Modern/Score"));
+        assert_eq!(rep1.drawn, 18 * 2 * 4, "18 states x 2 sizes x (us ref + de + ru + pseudo)");
+        assert_eq!(rep1.baseline_json(), rep2.baseline_json(), "HUD audit must be deterministic across runs");
+        let counts = rep1.counts();
+        assert_eq!(counts["clipped"], 0, "HUD cheap clipping fixes held: {:?}", rep1.findings);
+        assert_eq!(counts["overlap"], 0, "HUD F9/chat and enh-queue overlaps fixed: {:?}", rep1.findings);
+        assert_eq!(counts["pseudo_overflow"], 0, "HUD pseudo-locale fits: {:?}", rep1.findings);
+        // Only the raw keymap pill (A-SPC -> U-03 / Phase 174) remains untranslated in HUD states.
+        for f in rep1.findings.iter().filter(|f| f.kind == "untranslated") {
+            assert_eq!(f.text, "A-SPC", "unexpected untranslated HUD string: {f:?}");
+        }
+        let pngs: Vec<&String> = rep1.findings.iter().filter_map(|f| f.png.as_ref()).collect();
+        assert_eq!(pngs.len(), 4);
+        for p in &pngs {
+            assert!(png_is_lossless(&out.0.join(p)).unwrap(), "{p}");
+        }
+    }
+
+    #[test]
+    fn hud_recording_hook_captures_every_major_surface_on_fallback_and_truetype() {
+        let (map, base, cam) = hud_base_fixture();
+        // Check fallback path across key scenarios (stall, alerts, tooltip, overlays, log, pause, score).
+        let check_with_fonts = |fonts: Option<std::sync::Arc<Fonts>>| {
+            crate::loc::set_thread_language(Some("us"));
+            let has_text = |scenario: HudScenario, theme: crate::settings::UiTheme, needle: &str| {
+                let mut s = build_hud_scenario(&base, scenario);
+                configure_hud_viewport(&mut s, scenario, 1280, 720, theme);
+                let (_, _, _, log) =
+                    crate::hud::build_hud_geometry_audited(&s, &map, &cam, 1280, 720, theme, fonts.clone());
+                log.texts.iter().any(|t| t.text.contains(needle))
+            };
+            assert!(has_text(HudScenario::Match, crate::settings::UiTheme::Classic, "TACTICAL"));
+            assert!(has_text(HudScenario::StallAlerts, crate::settings::UiTheme::Modern, "STALL"));
+            assert!(has_text(HudScenario::StallAlerts, crate::settings::UiTheme::Modern, "Base under attack"));
+            assert!(has_text(HudScenario::MultiSelect, crate::settings::UiTheme::Modern, "SELECTION"));
+            assert!(has_text(HudScenario::FactoryTooltip, crate::settings::UiTheme::Modern, "LMB: Queue"));
+            assert!(has_text(HudScenario::FactoryTooltip, crate::settings::UiTheme::Classic, "Click to toggle"));
+            assert!(has_text(HudScenario::Enhancements, crate::settings::UiTheme::Modern, "ENHANCEMENTS"));
+            assert!(has_text(HudScenario::Overlays, crate::settings::UiTheme::Modern, "REPORT>"));
+            assert!(has_text(HudScenario::Overlays, crate::settings::UiTheme::Modern, "ALERT"));
+            assert!(has_text(HudScenario::TransmissionLog, crate::settings::UiTheme::Modern, "TRANSMISSION LOG"));
+            assert!(has_text(HudScenario::Pause, crate::settings::UiTheme::Modern, "MATCH PAUSED"));
+            assert!(has_text(HudScenario::Score, crate::settings::UiTheme::Modern, "VICTORY - SCORE & STATS"));
+            crate::loc::set_thread_language(None);
+        };
+        check_with_fonts(None);
+        // When a local FA install is present, verify the TrueType HUD path too.
+        let ttf = std::sync::Arc::new(Fonts::load(&crate::scd::default_game_dir()));
+        if ttf.has_faces() {
+            check_with_fonts(Some(ttf));
+        }
     }
 }

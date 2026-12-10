@@ -296,22 +296,36 @@ impl MatchMenuLayout {
                 let is_net = session.net.is_some();
                 let is_replay = session.is_replay();
                 let items = [
-                    ("RESUME MATCH", MatchMenuAction::Resume, false, false),
-                    ("SAVE QUICKSAVE (F6)", MatchMenuAction::QuickSave, false, is_replay || session.loading()),
-                    ("LOAD SAVE GAME", MatchMenuAction::OpenLoadList, false, is_net || is_replay || session.loading()),
-                    ("MATCH SCORE & GRAPHS", MatchMenuAction::OpenScore, false, false),
-                    ("QUIT TO MAIN MENU", MatchMenuAction::QuitToMenu, false, false),
-                    ("QUIT TO DESKTOP", MatchMenuAction::QuitGame, false, false),
+                    (crate::loc::tr("hud.pause.resume", "RESUME MATCH"), MatchMenuAction::Resume, false, false),
+                    (
+                        crate::loc::tr("hud.pause.quicksave", "SAVE QUICKSAVE (F6)"),
+                        MatchMenuAction::QuickSave,
+                        false,
+                        is_replay || session.loading(),
+                    ),
+                    (
+                        crate::loc::tr("hud.pause.load", "LOAD SAVE GAME"),
+                        MatchMenuAction::OpenLoadList,
+                        false,
+                        is_net || is_replay || session.loading(),
+                    ),
+                    (
+                        crate::loc::tr("hud.pause.score", "MATCH SCORE & GRAPHS"),
+                        MatchMenuAction::OpenScore,
+                        false,
+                        false,
+                    ),
+                    (
+                        crate::loc::tr("hud.pause.quit_menu", "QUIT TO MAIN MENU"),
+                        MatchMenuAction::QuitToMenu,
+                        false,
+                        false,
+                    ),
+                    (crate::loc::tr("ui.quit_desktop", "QUIT TO DESKTOP"), MatchMenuAction::QuitGame, false, false),
                 ];
                 let mut buttons = Vec::with_capacity(items.len());
                 for (label, action, active, disabled) in items {
-                    buttons.push(MatchMenuButton {
-                        rect: [bx, by, bw, bh],
-                        label: label.to_string(),
-                        action,
-                        active,
-                        disabled,
-                    });
+                    buttons.push(MatchMenuButton { rect: [bx, by, bw, bh], label, action, active, disabled });
                     by += bh + gap;
                 }
                 Some(Self { scale: 1.0, panel: [px, py, pw, ph], buttons, load_rows: Vec::new(), graph: None })
@@ -331,15 +345,16 @@ impl MatchMenuLayout {
                 let by = py + ph - 52.0;
                 let mut buttons = vec![MatchMenuButton {
                     rect: [px + 18.0, by, 140.0, 34.0],
-                    label: "BACK".to_string(),
+                    label: crate::loc::tr("ui.back", "BACK"),
                     action: MatchMenuAction::Resume,
                     active: false,
                     disabled: false,
                 }];
+                let load_sel = crate::loc::tr("hud.load.selected", "LOAD SELECTED");
                 if let Some(sel) = entries.get(*selected) {
                     buttons.push(MatchMenuButton {
                         rect: [px + pw - 198.0, by, 180.0, 34.0],
-                        label: "LOAD SELECTED".to_string(),
+                        label: load_sel,
                         action: MatchMenuAction::LoadSelected(sel.path.clone()),
                         active: true,
                         disabled: false,
@@ -347,7 +362,7 @@ impl MatchMenuLayout {
                 } else {
                     buttons.push(MatchMenuButton {
                         rect: [px + pw - 198.0, by, 180.0, 34.0],
-                        label: "LOAD SELECTED".to_string(),
+                        label: load_sel,
                         action: MatchMenuAction::SelectLoad(0),
                         active: false,
                         disabled: true,
@@ -376,14 +391,14 @@ impl MatchMenuLayout {
                 let tab_w = ((pw - 36.0 - 3.0 * 8.0) / 4.0).max(90.0);
                 for (k, s) in Series::ALL.into_iter().enumerate() {
                     let lbl = match s {
-                        Series::MassIncome => "MASS /S",
-                        Series::EnergyIncome => "ENERGY /S",
-                        Series::ArmyValue => "ARMY VALUE",
-                        Series::UnitCount => "UNIT COUNT",
+                        Series::MassIncome => crate::loc::tr("hud.score.tab_mass", "MASS /S"),
+                        Series::EnergyIncome => crate::loc::tr("hud.score.tab_energy", "ENERGY /S"),
+                        Series::ArmyValue => crate::loc::tr("hud.score.tab_value", "ARMY VALUE"),
+                        Series::UnitCount => crate::loc::tr("hud.score.tab_units", "UNIT COUNT"),
                     };
                     buttons.push(MatchMenuButton {
                         rect: [px + 18.0 + k as f32 * (tab_w + 8.0), tabs_y, tab_w, 26.0],
-                        label: lbl.to_string(),
+                        label: lbl,
                         action: MatchMenuAction::SwitchScoreSeries(s),
                         active: *series == s,
                         disabled: false,
@@ -397,20 +412,24 @@ impl MatchMenuLayout {
                 let can_replay = !session.is_replay() && session.recorder.is_some() && session.world.tick() > 0;
                 let can_analyze = session.world.tick() > 0 && (session.recorder.is_some() || session.replay.is_some());
                 let bw = ((pw - 36.0 - 4.0 * 8.0) / 5.0).max(90.0);
-                let analysis_label = crate::loc::tr("coach.btn", "ANALYSIS");
                 for (k, (label, action, active, disabled)) in [
-                    ("CONTINUE", MatchMenuAction::ContinueWatching, false, false),
-                    ("WATCH REPLAY", MatchMenuAction::WatchReplay, false, !can_replay),
-                    (analysis_label.as_str(), MatchMenuAction::OpenAnalysis, false, !can_analyze),
-                    ("QUIT TO MENU", MatchMenuAction::QuitToMenu, true, false),
-                    ("QUIT GAME", MatchMenuAction::QuitGame, false, false),
+                    (crate::loc::tr("hud.score.continue", "CONTINUE"), MatchMenuAction::ContinueWatching, false, false),
+                    (
+                        crate::loc::tr("ui.watch_replay", "WATCH REPLAY"),
+                        MatchMenuAction::WatchReplay,
+                        false,
+                        !can_replay,
+                    ),
+                    (crate::loc::tr("coach.btn", "ANALYSIS"), MatchMenuAction::OpenAnalysis, false, !can_analyze),
+                    (crate::loc::tr("hud.score.quit_menu", "QUIT TO MENU"), MatchMenuAction::QuitToMenu, true, false),
+                    (crate::loc::tr("hud.score.quit_game", "QUIT GAME"), MatchMenuAction::QuitGame, false, false),
                 ]
                 .into_iter()
                 .enumerate()
                 {
                     buttons.push(MatchMenuButton {
                         rect: [px + 18.0 + k as f32 * (bw + 8.0), by, bw, 32.0],
-                        label: label.to_string(),
+                        label,
                         action,
                         active,
                         disabled,
@@ -731,12 +750,12 @@ impl EnhLayout {
             }
         }
         let chip_w = 118.0;
-        let max_chips = (((full_w - 16.0 - 70.0) + 4.0) / (chip_w + 4.0)).floor().max(1.0) as usize;
+        let max_chips = (((full_w - 16.0 - 102.0) + 4.0) / (chip_w + 4.0)).floor().max(1.0) as usize;
         let queue = queued
             .into_iter()
             .take(max_chips)
             .enumerate()
-            .map(|(k, n)| ([x0 + 78.0 + k as f32 * (chip_w + 4.0), panel[1] + 24.0, chip_w, 20.0], k, n))
+            .map(|(k, n)| ([x0 + 110.0 + k as f32 * (chip_w + 4.0), panel[1] + 24.0, chip_w, 20.0], k, n))
             .collect();
         Some(Self { panel, unit, headers, rows: out, queue })
     }
@@ -1350,9 +1369,11 @@ fn build_hud_geometry_impl(
         if let Some(res) = session.world.result() {
             let banner = match res {
                 // Phase 103: team wins (KOTH, survival) are a victory for every teammate.
-                GameResult::Victory(a) if session.world.are_allies(a, session.human_army) => "VICTORY!",
-                GameResult::Victory(_) => "DEFEAT",
-                GameResult::Draw => "DRAW",
+                GameResult::Victory(a) if session.world.are_allies(a, session.human_army) => {
+                    crate::loc::tr("hud.result.victory", "VICTORY!")
+                }
+                GameResult::Victory(_) => crate::loc::tr("hud.result.defeat", "DEFEAT"),
+                GameResult::Draw => crate::loc::tr("hud.result.draw", "DRAW"),
             };
             let br = [w * 0.5 - 120.0, 12.0, 240.0, 36.0];
             if let Some(p) = pal {
@@ -1361,6 +1382,7 @@ fn build_hud_geometry_impl(
                 push_rect(&mut v, &mut i, br[0], br[1], br[2], br[3], panel_bg_default, w, h);
                 push_rect_outline(&mut fg_v, &mut fg_i, br[0], br[1], br[2], br[3], 1.4, brd_default, w, h);
             }
+            hud_audit_set_bounds(Some(Rect::new(br[0] + 8.0, br[1], br[2] - 16.0, br[3])));
             draw_label(
                 &mut fg_v,
                 &mut fg_i,
@@ -1370,7 +1392,7 @@ fn build_hud_geometry_impl(
                 w * 0.5 - 64.0,
                 23.0,
                 2.5,
-                banner,
+                &banner,
                 title_gold,
                 w,
                 h,
@@ -1645,7 +1667,8 @@ fn build_hud_geometry_impl(
         push_rect(&mut v, &mut i, hdr[0], hdr[1], hdr[2], hdr[3], p.header_bg, w, h);
         push_rect_outline(&mut fg_v, &mut fg_i, hdr[0], hdr[1], hdr[2], hdr[3], 1.5, p.border_outer, w, h);
         hud_audit_set_bounds(Some(Rect::new(hdr[0] + 6.0, hdr[1], (hdr[2] - 12.0).max(4.0), hdr[3])));
-        draw_text(&mut fg_v, &mut fg_i, hdr[0] + 6.0, hdr[1] + 5.0, 1.35, "TACTICAL", p.title_gold, w, h);
+        let tactical = crate::loc::tr("hud.minimap.tactical", "TACTICAL");
+        draw_text(&mut fg_v, &mut fg_i, hdr[0] + 6.0, hdr[1] + 5.0, 1.35, &tactical, p.title_gold, w, h);
         push_rect_outline(&mut fg_v, &mut fg_i, mx - 3.0, my - 2.0, mw + 6.0, mh + 5.0, 2.2, p.border_outer, w, h);
         push_rect_outline(&mut fg_v, &mut fg_i, mx, my, mw, mh, 1.0, p.border_inner, w, h);
         push_brackets(&mut fg_v, &mut fg_i, [mx - 4.0, my - 19.0, mw + 8.0, mh + 23.0], 14.0, 2.2, p.bracket, w, h);
@@ -1904,20 +1927,24 @@ fn build_hud_geometry_impl(
         }
         cy_chat = top_y - 4.0;
     }
-    let _ = cy_chat;
     if let Some(ref inp) = session.chat.input {
         let iy = chat_base_y - 24.0;
         push_rect(&mut fg_v, &mut fg_i, 12.0, iy, 490.0, 22.0, [0.04, 0.08, 0.14, 0.92], w, h);
         push_rect_outline(&mut fg_v, &mut fg_i, 12.0, iy, 490.0, 22.0, 1.2, [0.40, 0.82, 0.96, 0.95], w, h);
-        let prefix = if inp.allies { "ALLIES> " } else { "ALL> " };
-        let shown: String = format!("{prefix}{}_", inp.text).chars().take(74).collect();
+        let prefix = if inp.allies {
+            crate::loc::tr("hud.chat.allies", "ALLIES>")
+        } else {
+            crate::loc::tr("hud.chat.all", "ALL>")
+        };
+        let shown: String = format!("{prefix} {}_", inp.text).chars().take(74).collect();
         let col = if inp.allies { [0.45, 0.95, 0.65, 1.0] } else { [0.95, 0.97, 1.0, 1.0] };
         hud_audit_set_bounds(Some(Rect::new(18.0, iy, 478.0, 22.0)));
         draw_text(&mut fg_v, &mut fg_i, 18.0, iy + 6.0, 1.5, &shown, col, w, h);
     }
     // Phase 147: playtest note box (one line; Enter files the report, Esc cancels).
+    // Positioned above any visible chat log so it never overlaps live chat lines.
     if let Some(ref note) = session.playtest.note {
-        let iy = chat_base_y - 52.0;
+        let iy = (cy_chat - 24.0).min(chat_base_y - 52.0).max(86.0);
         push_rect(&mut fg_v, &mut fg_i, 12.0, iy, 560.0, 22.0, [0.10, 0.07, 0.03, 0.94], w, h);
         push_rect_outline(&mut fg_v, &mut fg_i, 12.0, iy, 560.0, 22.0, 1.2, [0.98, 0.80, 0.30, 0.95], w, h);
         let prompt = crate::loc::tr("playtest.prompt", "REPORT>");
@@ -2079,19 +2106,21 @@ fn build_hud_geometry_impl(
         let title_str = match &session.menu {
             MatchMenu::Pause => {
                 if session.net.is_some() {
-                    "MATCH PAUSED (NETWORK)"
+                    crate::loc::tr("hud.pause.title_net", "MATCH PAUSED (NETWORK)")
                 } else {
-                    "MATCH PAUSED"
+                    crate::loc::tr("hud.pause.title", "MATCH PAUSED")
                 }
             }
-            MatchMenu::LoadList { .. } => "LOAD SAVE GAME",
+            MatchMenu::LoadList { .. } => crate::loc::tr("hud.pause.load", "LOAD SAVE GAME"),
             MatchMenu::Score { .. } => match session.world.result() {
-                Some(GameResult::Victory(a)) if a == session.human_army => "VICTORY - SCORE & STATS",
-                Some(GameResult::Victory(_)) => "DEFEAT - SCORE & STATS",
-                Some(GameResult::Draw) => "DRAW - SCORE & STATS",
-                None => "MATCH STATISTICS",
+                Some(GameResult::Victory(a)) if a == session.human_army => {
+                    crate::loc::tr("hud.score.victory", "VICTORY - SCORE & STATS")
+                }
+                Some(GameResult::Victory(_)) => crate::loc::tr("hud.score.defeat", "DEFEAT - SCORE & STATS"),
+                Some(GameResult::Draw) => crate::loc::tr("hud.score.draw", "DRAW - SCORE & STATS"),
+                None => crate::loc::tr("hud.score.title", "MATCH STATISTICS"),
             },
-            MatchMenu::None => "",
+            MatchMenu::None => String::new(),
         };
         hud_audit_set_bounds(Some(Rect::new(px + 16.0, py, (pw - 32.0).max(4.0), 34.0)));
         draw_label(
@@ -2103,7 +2132,7 @@ fn build_hud_geometry_impl(
             px + 16.0,
             py + 12.0,
             2.0,
-            title_str,
+            &title_str,
             title_gold,
             w,
             h,
@@ -2111,17 +2140,9 @@ fn build_hud_geometry_impl(
 
         if let MatchMenu::LoadList { entries, selected } = &session.menu {
             if entries.is_empty() {
-                draw_text(
-                    &mut fg_v,
-                    &mut fg_i,
-                    px + 22.0,
-                    py + 72.0,
-                    1.6,
-                    "NO SAVE FILES FOUND (PRESS F6 TO QUICKSAVE)",
-                    [0.68, 0.74, 0.80, 1.0],
-                    w,
-                    h,
-                );
+                let empty_msg = crate::loc::tr("hud.load.empty", "NO SAVE FILES FOUND (PRESS F6 TO QUICKSAVE)");
+                hud_audit_set_bounds(Some(Rect::new(px + 22.0, py + 72.0, (pw - 44.0).max(4.0), 20.0)));
+                draw_text(&mut fg_v, &mut fg_i, px + 22.0, py + 72.0, 1.6, &empty_msg, [0.68, 0.74, 0.80, 1.0], w, h);
             } else {
                 for (r, idx) in &ml.load_rows {
                     let e = &entries[*idx];
@@ -2156,7 +2177,14 @@ fn build_hud_geometry_impl(
             let ty = py + 48.0;
             let hdr = format!(
                 "{:<10} {:>5} {:>5} {:>5} {:>7} {:>7} {:>7} {:>4}",
-                "ARMY", "BUILT", "LOST", "KILLS", "DAMAGE", "MASS+", "ENGY+", "APM"
+                crate::loc::tr("hud.score.col_army", "ARMY"),
+                crate::loc::tr("hud.score.col_built", "BUILT"),
+                crate::loc::tr("hud.score.col_lost", "LOST"),
+                crate::loc::tr("hud.score.col_kills", "KILLS"),
+                crate::loc::tr("hud.score.col_damage", "DAMAGE"),
+                crate::loc::tr("hud.score.col_mass", "MASS+"),
+                crate::loc::tr("hud.score.col_energy", "ENGY+"),
+                "APM"
             );
             hud_audit_set_bounds(Some(Rect::new(px + 18.0, ty, (pw - 36.0).max(4.0), 20.0)));
             draw_label(
@@ -2209,13 +2237,15 @@ fn build_hud_geometry_impl(
                 let inner_h = (gh - 36.0).max(20.0);
                 let max_val = session.stats.max_of(*series).max(1.0);
                 let max_tick = session.stats.last_sample_tick().max(1);
+                let peak_lbl = crate::loc::tr("hud.score.peak", "PEAK");
+                hud_audit_set_bounds(Some(Rect::new(gx + 10.0, gy + 7.0, (gw - 20.0).max(4.0), 16.0)));
                 draw_text(
                     &mut fg_v,
                     &mut fg_i,
                     gx + 10.0,
                     gy + 7.0,
                     1.4,
-                    &format!("{} (PEAK {:.0})", series.title(), max_val),
+                    &format!("{} ({peak_lbl} {:.0})", series.localized_title(), max_val),
                     [0.85, 0.90, 0.96, 1.0],
                     w,
                     h,
@@ -2283,7 +2313,9 @@ fn build_hud_geometry_impl(
             hud_audit_set_bounds(Some(Rect::new(px + 18.0, py + ph - 66.0, (pw - 36.0).max(4.0), 16.0)));
             draw_text(&mut fg_v, &mut fg_i, px + 18.0, py + ph - 66.0, 1.4, &prompt, [1.0, 0.88, 0.45, 1.0], w, h);
             for (i, id) in session.playtest.match_reports.iter().take(3).enumerate() {
-                let line = format!("Report {}: {}", i + 1, id);
+                let line = crate::loc::tr("hud.score.report", "Report {n}: {id}")
+                    .replace("{n}", &(i + 1).to_string())
+                    .replace("{id}", id);
                 draw_text(
                     &mut fg_v,
                     &mut fg_i,
@@ -2669,7 +2701,15 @@ impl HudBufs<'_> {
                 let tw = f.push_hud_text(self.ttf_v, self.ttf_i, x, y, st, &fit, c, self.w, self.h);
                 let lh = f.line_height(st);
                 let truncated_from = (fit != s).then(|| s.to_string());
-                hud_audit_text(&fit, Rect::new(x, y, tw, lh), Some(Rect::new(x, y, mw, lh)), px, strong, c, truncated_from);
+                hud_audit_text(
+                    &fit,
+                    Rect::new(x, y, tw, lh),
+                    Some(Rect::new(x, y, mw, lh)),
+                    px,
+                    strong,
+                    c,
+                    truncated_from,
+                );
             }
             None => {
                 let sc = (px / 8.5).clamp(1.05, 2.2);
@@ -2715,7 +2755,7 @@ impl HudBufs<'_> {
         }
         let Some(t) = cat else { return false };
         let fb = crate::command_card::fallback_icon(t);
-        self.fg(r, [fb.tint[0] * 0.35, fb.tint[1] * 0.35, fb.tint[2] * 0.35, 0.95]);
+        self.fg(r, [fb.tint[0] * 0.08, fb.tint[1] * 0.08, fb.tint[2] * 0.08, 0.96]);
         let tw = self.text_w2(fb.monogram, 1.6);
         self.text(r[0] + ((r[2] - tw) * 0.5).max(2.0), r[1] + r[3] * 0.5 - 6.0, 1.6, fb.monogram, fb.tint);
         for k in 0..fb.tier.min(3) {
@@ -2980,9 +3020,13 @@ fn draw_top_right_pod(session: &PlaySession, layout: &HudLayout, b: &mut HudBufs
     let clock_col = [0.18, 0.88, 1.0, 1.0];
     b.draw_px(clock_x, py + 6.5, 13.5, true, &view.clock_text, 54.0, clock_col);
     let clock_w = b.measure_px(&view.clock_text, 13.5, true).min(52.0);
+    let speed_x = clock_x + clock_w + 4.0;
+    let right_icons = 6.0 + if session.spectate { 0.0 } else { 17.0 } + 21.0;
+    let units_w = b.measure_px(&view.units_text, 12.5, true).min(78.0);
+    let speed_max_w = (px + pw - right_icons - units_w - speed_x - 4.0).clamp(44.0, 96.0);
     let speed_tag = format!("[{}]", view.speed_text);
     let speed_col = if view.paused { [1.0, 0.78, 0.20, 1.0] } else { [0.76, 0.84, 0.92, 0.95] };
-    b.draw_px(clock_x + clock_w + 4.0, py + 8.0, 10.5, true, &speed_tag, 60.0, speed_col);
+    b.draw_px(speed_x, py + 8.0, 10.5, true, &speed_tag, speed_max_w, speed_col);
 
     // Right side of header: crisp collapse button (when player), tank icon, unit count/cap.
     let mut rx = px + pw - 6.0;
@@ -3140,26 +3184,33 @@ fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut Hud
         None => {
             // Phase 142 (H-20): no debug-style key dump in the default view;
             // one mixed-case line (keys live in Options → Keys / tooltips).
-            let msg = if session.is_replay() { "Replay" } else { "Select a builder or factory" };
-            b.text(c.panel[0] + 14.0, c.panel[1] + 14.0, 1.6, msg, [0.55, 0.62, 0.70, 1.0]);
+            let msg = if session.is_replay() {
+                crate::loc::tr("hud.card.replay", "Replay")
+            } else {
+                crate::loc::tr("hud.card.select_builder", "Select a builder or factory")
+            };
+            b.text(c.panel[0] + 14.0, c.panel[1] + 14.0, 1.6, &msg, [0.55, 0.62, 0.70, 1.0]);
         }
         Some(src) => {
             for (r, t) in &c.tabs {
                 let n = c.model.tab_counts[(*t - 1) as usize];
-                let label = format!("{}:{n}", crate::command_card::tab_label(*t));
+                let label = crate::command_card::tab_count_label(*t, n);
                 b.button(*r, &label, *t == c.model.tab, n > 0);
             }
             if let Some(r) = c.page {
-                b.button(r, &format!("PG {}/{}", c.model.page + 1, c.model.pages), false, true);
+                let pg = crate::loc::tr("hud.card.page", "PG {a}/{b}")
+                    .replace("{a}", &(c.model.page + 1).to_string())
+                    .replace("{b}", &c.model.pages.to_string());
+                b.button(r, &pg, false, true);
             }
             for (r, g) in &c.groups {
                 let (label, active) = if *g == 255 {
-                    ("ALL", c.model.group.is_none())
+                    (crate::loc::tr("hud.card.all", "ALL"), c.model.group.is_none())
                 } else {
                     let grp = c.model.groups[*g as usize];
-                    (grp.label(), c.model.group == Some(grp))
+                    (grp.localized_label(), c.model.group == Some(grp))
                 };
-                b.button(*r, label, active, true);
+                b.button(*r, &label, active, true);
             }
             for (k, (r, item)) in c.slots.iter().zip(c.model.page_items()).enumerate() {
                 let placing = session.build_mode.as_deref() == Some(item.unit_type.as_str());
@@ -3258,9 +3309,10 @@ fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut Hud
         let title = match session.queue_panel_unit().and_then(|id| session.world.unit(id)) {
             Some(u) => {
                 let fb = session.world.catalog().get(&u.type_id).map(|t| t.name.trim()).unwrap_or(&u.type_id);
-                format!("QUEUE  {}", trunc(&crate::loc::unit_display_name(&u.type_id, fb), 28))
+                let ql = crate::loc::tr("hud.queue", "QUEUE");
+                format!("{ql}  {}", trunc(&crate::loc::unit_display_name(&u.type_id, fb), 28))
             }
-            None => "UPGRADE".to_string(),
+            None => crate::loc::tr("hud.upgrade", "UPGRADE"),
         };
         b.text(q.panel[0] + 8.0, q.panel[1] + 7.0, 1.5, &title, title_col);
         if q.entries.is_empty() && session.queue_panel_unit().is_some() {
@@ -3302,14 +3354,16 @@ fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut Hud
         }
         if let Some((r, target)) = &q.upgrade {
             let tier = session.world.catalog().get(target).map(|t| t.tier).unwrap_or(0);
-            b.button(*r, &format!("UPGRADE > T{tier}"), session.ui.hud_hover == Some(HudAction::Upgrade), true);
+            let lbl = crate::loc::tr("hud.upgrade_to", "UPGRADE > T{t}").replace("{t}", &tier.to_string());
+            b.button(*r, &lbl, session.ui.hud_hover == Some(HudAction::Upgrade), true);
         }
         if let Some((_, p)) = &q.upgrading {
             let r = [q.panel[0] + q.panel[2] - 136.0, q.panel[1] + 48.0, 128.0, 22.0];
             b.bg(r, slot_bg);
             b.bg([r[0], r[1], r[2] * *p as f32 / 1000.0, r[3]], [0.20, 0.55, 0.30, 0.95]);
             b.outline(r, 1.0, slot_brd_active);
-            b.text(r[0] + 5.0, r[1] + 8.0, 1.3, &format!("UPGRADING {}%", p / 10), [1.0, 1.0, 1.0, 1.0]);
+            let lbl = crate::loc::tr("hud.upgrading", "UPGRADING {p}%").replace("{p}", &(p / 10).to_string());
+            b.text(r[0] + 5.0, r[1] + 8.0, 1.3, &lbl, [1.0, 1.0, 1.0, 1.0]);
         }
     }
 
@@ -3323,7 +3377,8 @@ fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut Hud
             .get(&enh_uid)
             .map(|t| crate::loc::unit_display_name(&t.id, &t.name))
             .unwrap_or_default();
-        b.text(e.panel[0] + 8.0, e.panel[1] + 7.0, 1.5, &format!("ENHANCEMENTS  {}", trunc(&name, 30)), title_col);
+        let enh_hdr = crate::loc::tr("hud.enhancements", "ENHANCEMENTS");
+        b.text(e.panel[0] + 8.0, e.panel[1] + 7.0, 1.5, &format!("{enh_hdr}  {}", trunc(&name, 30)), title_col);
         for (r, slot) in &e.headers {
             b.text(
                 r[0] + 2.0,
@@ -3369,13 +3424,8 @@ fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut Hud
         }
         // Phase 100: the enhancement queue (click / RMB cancels an entry).
         if !e.queue.is_empty() {
-            b.text(
-                e.panel[0] + 8.0,
-                e.queue[0].0[1] + 7.0,
-                1.3,
-                &crate::loc::tr("hud.queue", "QUEUE"),
-                [0.55, 0.72, 0.90, 1.0],
-            );
+            let ql = crate::loc::tr("hud.queue", "QUEUE");
+            b.draw_px(e.panel[0] + 8.0, e.queue[0].0[1] + 5.0, 10.0, false, &ql, 96.0, [0.55, 0.72, 0.90, 1.0]);
             let unit = session.world.unit(e.unit);
             let spec_of = |n: &str| session.world.catalog().get(&enh_uid).and_then(|t| t.ext.enhancement(n)).cloned();
             for (r, k, name) in &e.queue {

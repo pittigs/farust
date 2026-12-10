@@ -75,6 +75,15 @@ impl Series {
         }
     }
 
+    pub fn localized_title(self) -> String {
+        match self {
+            Series::MassIncome => crate::loc::tr("hud.score.graph_mass", "MASS INCOME /S"),
+            Series::EnergyIncome => crate::loc::tr("hud.score.graph_energy", "ENERGY INCOME /S"),
+            Series::ArmyValue => crate::loc::tr("hud.score.graph_value", "ARMY VALUE (MASS)"),
+            Series::UnitCount => crate::loc::tr("hud.score.tab_units", "UNIT COUNT"),
+        }
+    }
+
     pub fn value(self, s: &ScoreSample) -> f32 {
         match self {
             Series::MassIncome => s.mass_income,

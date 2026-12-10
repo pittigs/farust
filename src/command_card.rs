@@ -55,6 +55,23 @@ impl CardGroup {
         }
     }
 
+    pub fn localized_label(self) -> String {
+        let key = match self {
+            CardGroup::Factories => "hud.group.fac",
+            CardGroup::Economy => "hud.group.eco",
+            CardGroup::Defense => "hud.group.def",
+            CardGroup::Intel => "hud.group.int",
+            CardGroup::Shields => "hud.group.shd",
+            CardGroup::Missiles => "hud.group.msl",
+            CardGroup::Experimental => "hud.group.exp",
+            CardGroup::Engineers => "hud.group.eng",
+            CardGroup::Land => "hud.group.land",
+            CardGroup::Air => "hud.group.air",
+            CardGroup::Naval => "hud.group.naval",
+        };
+        crate::loc::tr(key, self.label())
+    }
+
     pub fn tooltip(self) -> (String, String) {
         let (key, fb_t, fb_d) = match self {
             CardGroup::Factories => ("factories", "Factories", "Filter production factories."),
@@ -335,6 +352,15 @@ pub fn tab_label(tab: u8) -> &'static str {
         2 => "T2",
         3 => "T3",
         _ => "EXP",
+    }
+}
+
+pub fn tab_count_label(tab: u8, count: usize) -> String {
+    match tab {
+        1 => format!("T1:{count}"),
+        2 => format!("T2:{count}"),
+        3 => format!("T3:{count}"),
+        _ => crate::loc::tr("hud.tab.exp", "EXP:{n}").replace("{n}", &count.to_string()),
     }
 }
 

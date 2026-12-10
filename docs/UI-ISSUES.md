@@ -2,12 +2,14 @@
 
 Method: `farust ui-audit` draws every menu state (39 states: every `ScreenId`, every
 Options tab, skirmish with 2 and 8 slots and a start error, the multiplayer lobby, the five
-first-run steps, the F9 note box) at 1280×720 and 1920×1080 in all 11 languages plus a
-pseudo-locale (+40 % length), on a recording canvas. It checks untranslated text, text
+first-run steps, the F9 note box) and 18 in-match HUD states (`HUD/{Modern,Classic}/` ×
+Match, StallAlerts, MultiSelect, FactoryTooltip, Enhancements, Overlays, TransmissionLog,
+Pause, Score — 57 states total) at 1280×720 and 1920×1080 in all 11 languages plus a
+pseudo-locale (+40 % length), on a recording canvas / HUD draw-call recorder. It checks untranslated text, text
 clipped or shortened in its box, overlapping text and widgets, contrast below 4.5 : 1
 (3 : 1 for large text), click targets under 24 logical px, pseudo-locale overflow and
 keyboard reachability (focus-chain walk). Fixed fixtures (24 maps, 20 replays, 12 mods, two
-playtest reports, a fixed patch-notes text) keep the counts the same on every machine.
+playtest reports, a fixed patch-notes text, and a synthetic 2-army match) keep the counts the same on every machine.
 
 Evidence PNGs (one finding each, box outlined in magenta, 1280×720) are in
 `docs/phase168/findings/`. A full run writes `target/ui-audit/report.json` and up to 300
@@ -25,18 +27,18 @@ but not gated (it grows with every content phase; see U-25).
 
 | kind | count | | kind | count |
 |---|---|---|---|---|
-| untranslated | 2284 | | small_target | 205 |
-| clipped | 1114 | | overlap | 163 |
-| contrast | 352 | | unreachable | 3 |
-| pseudo_overflow | 265 | | untranslated_content (not gated) | 2910 |
+| untranslated | 2310 | | small_target | 494 |
+| clipped | 1198 | | overlap | 163 |
+| contrast | 563 | | unreachable | 3 |
+| pseudo_overflow | 281 | | untranslated_content (not gated) | 2934 |
 
-With the FA TrueType fonts (local install) the same run gives clipped 416, overlap 72,
-pseudo_overflow 87, contrast 354, untranslated 2280 (the 3×5 fallback font is wider);
-small_target and unreachable do not depend on the font. Phase 176 exit: untranslated, clipped and
-unreachable at 0.
+Counts include the 18 in-match `HUD/*` states added under U-28 (which add +212 contrast,
++276 small_target, +40 untranslated [`A-SPC` keycap], and 0 clipped / overlap /
+pseudo_overflow / unreachable in both fallback and TrueType fonts; Phase 176 exit:
+untranslated, clipped and unreachable at 0).
 
-Untranslated by language (gated): de 429, fr 419, es 432, it 384, pl 378, cz 384,
-ru / cn / tw / kr 692 each.
+Untranslated by language (gated): de 429, fr 425, es 440, it 392, pl 384, cz 390,
+ru / cn / tw / kr 696 each.
 
 ## Issues
 
@@ -69,10 +71,13 @@ ru / cn / tw / kr 692 each.
 | U-25 | Achievements, Challenges, Briefing, Campaign, Patch notes, Factions, Analysis | Content text (achievement and challenge descriptions, briefings, faction lore, changelog, analysis tips) is English in every language: 2910 strings | `findings/U-25_content_en.png` | ui-audit `untranslated_content` (not gated) | S3 | open → 176 (owner: translate per language or waive content as English-only) |
 | U-26 | all (cn, tw, kr) | The fonts (FA `ARIAL.TTF` atlas and the 3×5 fallback) have no CJK glyphs: every Chinese and Korean label draws as `???`, so cn / tw / kr menus are unusable | `findings/U-26_kr_main_question_marks.png` (FA fonts, `FARUST_LANG=kr`) | Phase 168 walkthrough (the audit measures widths, not glyph coverage) | S1 | open → 170 (CJK font fallback with IME preedit) |
 | U-27 | Steam | Developer text shown to players: `this build has no Steam support (cargo build --features steam)` | ui-audit report (Steam) | Phase 168 walkthrough | S3 | open → 169 |
-| U-28 | in-match overlays | The HUD, pause and score overlays are drawn by `hud.rs` builders, not by `ui_kit::Canvas`, so `ui-audit` does not see them yet | n/a | Phase 168 scope | S2 | open → 172 (draw the HUD text through the recorder, then add `hud/*` audit states) |
+| U-28 | in-match overlays | The HUD, pause and score overlays are drawn by `hud.rs` builders, not by `ui_kit::Canvas`, so `ui-audit` does not see them yet | `target/ui-audit/report.json` (`HUD/*`) | Phase 168 scope | S2 | fixed (Phase 172 follow-up: thread-local draw recorder on HUD TrueType + 3×5 fallback paths; 18 deterministic `HUD/{Modern,Classic}/*` states audited across 11 languages + pseudo at 1280×720 and 1920×1080; fixed 77 hard-coded HUD strings + 3 incomplete HUD keys in all 11 languages, F9/chat overlap, German enhancement-queue overlap, `+N` selection badge clip, `[PAUSED]` pseudo-overflow, Italian unit-view slot clip and linear-RGB fallback-tile contrast; `docs/ui-audit/baseline.json` rewritten for the 18 new HUD states: +212 contrast, +276 small_target, +34 net untranslated, 0 clipped/overlap/pseudo_overflow/unreachable; remaining HUD issues filed as U-32–U-34) |
 | U-29 | all | `loc-lint` covered only `src/menu/` + three files and missed `src/lobby.rs` (`SELECT MAP`, `START GAME`, the hint line), `hud_parity.rs`, `playtest_screen.rs`, `friends_screen.rs` | `docs/phase168/before/skirmish_de_1280x720.png` vs `after/` | `farust loc-lint` | S2 | fixed (Phase 168: scans every text-drawing file, 0 findings in 27 files) |
 | U-30 | all | Review snapshots were archived as 216-colour PNGs, so text regressions could not be judged (H-35) | `docs/phase145/*.png` | HUD-ISSUES H-35 | S3 | fixed (Phase 168: lossless RGBA; `farust snapshot-archive` for archive copies) |
 | U-31 | Analysis, Options/Controls | Re-pinned at the 2026-12-10 merge of Phases 152 / 172 / 173 / 177 onto 168: Phase 152's coach data adds Analysis text (+68 clipped, +14 pseudo overflow, +7 small targets) and Phase 173's six FAF toggles add Options/Controls rows (+16 clipped, +6 small targets, +2 pseudo overflow). The baseline was raised once for this merge only | `target/ui-audit/report.json` | ui-audit | S2 | open → 170 (Analysis wrapping text, Options rows on the new widgets) |
+| U-32 | HUD (Command card, Queue, Enhancements) | Clickable command-cluster controls are under 24 logical px tall (`CardTab` 46×20, `CardGroup` 49–56×20, `QueueRepeat` / `QueueUpgrade` 128×22, `EnhRow` ×22, `EnhQueue` 118×20; 276 findings across `HUD/*`) | `target/ui-audit/report.json` (`HUD/*`) | ui-audit `small_target` | S2 | open → 172 follow-up / 176 (raise command-cluster tabs, chips, queue and enhancement rows to ≥ 24 logical px within the Phase 142 coverage budget) |
+| U-33 | HUD (Economy, Unit view, Command card, Modals) | Low text contrast on HUD bars, stall row, active buttons, disabled tabs and modal headers (212 findings across `HUD/*`): white text on bright green HP/build bars (`1.4–1.7 : 1`), red stall numbers/tag on the flashing red stall glow (`2.7–3.4 : 1`), active buttons on bright blue (`2.0–2.5 : 1` in Modern/Classic), gold titles on blue headers (`3.6–4.2 : 1`), disabled card tabs (`4.1 : 1`) | `target/ui-audit/report.json` (`HUD/*`) | ui-audit `contrast` | S2 | open → 172 follow-up / 176 (dark text or backing pill on HP/build bars, brighter/white text or darker red glow on stall rows, darken active-button and header fills to ≥ 4.5 : 1) |
+| U-34 | HUD (Alert feed) | Jump-to-alert keycap pill (`A-SPC` for `Alt+Space`) shows an English key abbreviation in every non-English language (40 findings across `HUD/*/StallAlerts`, same root cause as U-03) | `target/ui-audit/report.json` (`HUD/*/StallAlerts`) | ui-audit `untranslated` | S3 | open → 172 follow-up / 176 (localised key caps via Phase 174 / U-03) |
 
 ## Owner menu walkthrough (about 15 minutes)
 
