@@ -1780,6 +1780,8 @@ pub(crate) fn build_skirmish_render_frame_ex(
     let interp = session.interp.borrow();
     {
         let _p = crate::profiler::scope("render.begin_frame");
+        let vh = VIEWPORT_H.load(std::sync::atomic::Ordering::Relaxed) as f32;
+        meshes.living.set_camera_view(camera, vh);
         meshes.living.begin_frame(world, &alive, &interp, scmap, fow_viewer, zoom_boost);
     }
     let frame_time = meshes.living.frame_time();
@@ -1788,12 +1790,8 @@ pub(crate) fn build_skirmish_render_frame_ex(
     let frustum = viewer::Frustum::from_view_proj(&camera.view_proj_matrix());
 
     let mut army_colors = [[0.7, 0.7, 0.7, 0.85]; 8];
-    let mut army_is_cybran = [false; 8];
     for idx in 0..8usize {
-        let a = idx as ArmyId;
-        army_colors[idx] = army_color(world, a);
-        army_is_cybran[idx] =
-            world.army(a).and_then(|ar| world.catalog().factions.get(ar.faction)).is_some_and(|f| f.key == "cybran");
+        army_colors[idx] = army_color(world, idx as ArmyId);
     }
     let sel_lookup: Option<std::collections::HashSet<UnitId>> =
         (selected_set.len() > 8).then(|| selected_set.iter().copied().collect());
@@ -1939,7 +1937,6 @@ pub(crate) fn build_skirmish_render_frame_ex(
     // Bars face the camera sideways (they used to lie in the world x axis).
     let bar_right = [camera.yaw.cos(), 0.0, -camera.yaw.sin()];
     let mask_units = AUDIT_MASK_UNITS.load(std::sync::atomic::Ordering::Relaxed);
-    let tick = world.tick();
     let prof_bars = crate::profiler::enabled();
     let battlefield = crate::settings::battlefield_symbols();
     let bar_ctx = crate::readability::BarLayoutCtx::new(camera, viewport_h);
@@ -2230,21 +2227,9 @@ pub(crate) fn build_skirmish_render_frame_ex(
             }
         }
 
-        if let Some((tid, shot_tick)) = u.last_shot
-            && tick.saturating_sub(shot_tick) <= 2
-            && !view.has_weapon_beam(&u.type_id)
-            && let Some(t) = world.unit(tid)
-        {
-            let tvis = view.unit_visual_by_id(t);
-            let (tx, tz) = (tvis.xz[0], tvis.xz[1]);
-            let ty = sample_terrain_y(scmap, tx, tz)
-                + 1.2
-                + crate::render_prep::LivingBattlefield::unit_lift_visual(t, tvis, frame_time);
-            let is_cybran = army_is_cybran.get(usize::from(u.army)).copied().unwrap_or(false);
-            let tracer_col = if is_cybran { [1.0, 0.28, 0.22, 0.95] } else { [0.45, 0.88, 1.0, 0.95] };
-            let muzzle = slot.muzzle_pos().unwrap_or([wx, wy + 1.3 * render_scale, wz]);
-            append_beam(&mut out.verts, &mut out.indices, muzzle, [tx, ty, tz], 0.28 * zoom_boost.sqrt(), tracer_col);
-        }
+        // Phase 181: weapons no longer emit legacy full-range `append_beam` slabs on `u.last_shot`;
+        // projectiles, beam weapons, and hitscan AA tracers all render through `LivingBattlefield`'s
+        // VFX pass (`render_prep.rs`) with authentic FA lengths, curves, and lifetime bounds.
     };
     let chunks = meshes.living.par_unit_pass(&alive, &interp, &mut batches.records[unit_rec_base..], unit_body);
     drop(units_span);

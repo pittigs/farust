@@ -676,6 +676,93 @@ fn dot3(a: [f32; 3], b: [f32; 3]) -> f32 {
 }
 
 #[inline]
+fn dist3(a: [f32; 3], b: [f32; 3]) -> f32 {
+    let d = sub3(b, a);
+    dot3(d, d).sqrt()
+}
+
+fn polyline_len(pts: &[[f32; 3]]) -> f32 {
+    let mut sum = 0.0f32;
+    for w in pts.windows(2) {
+        sum += dist3(w[0], w[1]);
+    }
+    sum
+}
+
+/// Phase 181: samples up to 5 world-space ribbon stations from `cur_pos` (head) backwards along
+/// the projectile's true trajectory (curved along parabolic / missile arcs, straight along 3D
+/// direct-fire lines) and trims the tail so total polyline length is strictly `<= trail_len`.
+#[allow(clippy::too_many_arguments)]
+fn sample_trail_curve(
+    p: &crate::skirmish::Projectile,
+    scmap: &crate::scmap::ScMap,
+    cur_pos: [f32; 3],
+    dir: [f32; 3],
+    cur_t: f32,
+    total_path_len: f32,
+    trail_len: f32,
+    scale: f32,
+) -> ([[f32; 3]; 5], u8) {
+    let mut pts = [[0.0f32; 3]; 5];
+    if trail_len < 0.04 {
+        return (pts, 0);
+    }
+    pts[0] = cur_pos;
+    if p.direct || p.arc_height == 0 || cur_t <= 1e-4 {
+        pts[1] = add_scaled(cur_pos, dir, -trail_len * 0.35);
+        pts[2] = add_scaled(cur_pos, dir, -trail_len * 0.70);
+        pts[3] = add_scaled(cur_pos, dir, -trail_len);
+        return (pts, 4);
+    }
+    let kind = ArcKind::of(p);
+    let arc_h = p.arc_height as f32 / scale;
+    let sx = p.start.x as f32 / scale;
+    let sz = p.start.y as f32 / scale;
+    let dx = (p.target.x - p.start.x) as f32 / scale;
+    let dz = (p.target.y - p.start.y) as f32 / scale;
+    let dt_span = (trail_len / total_path_len.max(0.5)).min(cur_t).min(0.40);
+    if dt_span <= 1e-4 {
+        pts[1] = add_scaled(cur_pos, dir, -trail_len * 0.5);
+        pts[2] = add_scaled(cur_pos, dir, -trail_len);
+        return (pts, 3);
+    }
+    let mut count = 1usize;
+    let mut acc = 0.0f32;
+    for k in 1..5usize {
+        let tk = (cur_t - dt_span * (k as f32 / 4.0)).max(0.0);
+        let x = sx + dx * tk;
+        let z = sz + dz * tk;
+        let (h, _) = arc_profile(kind, tk);
+        let gy = crate::play::sample_terrain_y(scmap, x, z);
+        let q = [x, gy + 1.2 + h * arc_h, z];
+        let seg = dist3(pts[count - 1], q);
+        if seg < 1e-4 {
+            continue;
+        }
+        if acc + seg >= trail_len {
+            let rem = (trail_len - acc).max(0.0);
+            let frac = rem / seg;
+            let prev = pts[count - 1];
+            pts[count] = [
+                prev[0] + (q[0] - prev[0]) * frac,
+                prev[1] + (q[1] - prev[1]) * frac,
+                prev[2] + (q[2] - prev[2]) * frac,
+            ];
+            count += 1;
+            break;
+        }
+        acc += seg;
+        pts[count] = q;
+        count += 1;
+    }
+    if count < 2 {
+        pts[1] = add_scaled(cur_pos, dir, -trail_len);
+        count = 2;
+    }
+    (pts, count as u8)
+}
+
+#[inline]
 fn add_scaled(a: [f32; 3], d: [f32; 3], s: f32) -> [f32; 3] {
     [a[0] + d[0] * s, a[1] + d[1] * s, a[2] + d[2] * s]
 }
@@ -754,8 +841,146 @@ struct ProjMesh {
     vertices: Vec<crate::scene::GpuVertex>,
     indices: Vec<u32>,
     albedo: Option<crate::dds_decode::RgbaImage>,
+    /// Phase 181: linear `(specular, glow)` map from `*_SpecTeam.dds` so shells & warheads glow.
+    spec_glow: Option<crate::dds_decode::SpecGlowMap>,
     /// World-space length along Z at instance scale 1.
     length: f32,
+}
+
+/// Phase 181: faction-specific projectile & beam visual palette used when an FA `PolyTrail` /
+/// `BeamBlueprint` is absent (`FA_PATH=/nonexistent`, procedural fallbacks, and original content
+/// factions: Verdant Bloom, The Lattice, Rustborn Salvage Fleets).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ProjectileStyle {
+    pub head: [f32; 4],
+    pub tail: [f32; 4],
+    pub glow: [f32; 4],
+    pub beam: [f32; 4],
+    pub muzzle: [f32; 4],
+    pub arty_head: [f32; 4],
+    pub arty_tail: [f32; 4],
+    pub exhaust: [f32; 4],
+    pub aa_head: [f32; 4],
+    pub aa_tail: [f32; 4],
+}
+
+/// Phase 181: selects the authentic projectile & beam color palette for FA and content factions.
+pub(crate) fn projectile_style(type_id: &str, army_rgb: [f32; 3]) -> ProjectileStyle {
+    let lower = type_id.to_ascii_lowercase();
+    if lower.starts_with("bloom_") {
+        return ProjectileStyle {
+            head: [0.90, 1.00, 0.56, 0.98],
+            tail: [0.40, 0.88, 0.16, 0.88],
+            glow: [0.62, 0.98, 0.28, 0.95],
+            beam: [0.56, 0.96, 0.24, 0.95],
+            muzzle: [0.78, 1.00, 0.42, 0.95],
+            arty_head: [0.92, 0.98, 0.36, 0.98],
+            arty_tail: [0.36, 0.78, 0.14, 0.85],
+            exhaust: [0.74, 0.95, 0.28, 0.95],
+            aa_head: [0.92, 1.00, 0.52, 0.98],
+            aa_tail: [0.46, 0.92, 0.22, 0.88],
+        };
+    }
+    if lower.starts_with("lattice_") {
+        return ProjectileStyle {
+            head: [0.95, 0.91, 1.00, 0.98],
+            tail: [0.54, 0.38, 1.00, 0.90],
+            glow: [0.68, 0.52, 1.00, 0.95],
+            beam: [0.62, 0.46, 1.00, 0.96],
+            muzzle: [0.82, 0.72, 1.00, 0.95],
+            arty_head: [0.96, 0.84, 1.00, 0.98],
+            arty_tail: [0.64, 0.30, 0.98, 0.88],
+            exhaust: [0.76, 0.58, 1.00, 0.95],
+            aa_head: [0.88, 0.94, 1.00, 0.98],
+            aa_tail: [0.48, 0.56, 1.00, 0.90],
+        };
+    }
+    if lower.starts_with("rustborn_") {
+        return ProjectileStyle {
+            head: [1.00, 0.92, 0.62, 0.98],
+            tail: [0.94, 0.42, 0.10, 0.88],
+            glow: [1.00, 0.58, 0.18, 0.95],
+            beam: [1.00, 0.56, 0.16, 0.95],
+            muzzle: [1.00, 0.78, 0.34, 0.95],
+            arty_head: [1.00, 0.82, 0.38, 0.98],
+            arty_tail: [0.88, 0.32, 0.08, 0.86],
+            exhaust: [1.00, 0.52, 0.14, 0.95],
+            aa_head: [1.00, 0.88, 0.52, 0.98],
+            aa_tail: [0.94, 0.46, 0.12, 0.88],
+        };
+    }
+    let bytes = type_id.as_bytes();
+    let fac_char = if bytes.len() >= 3 && matches!(bytes[0] | 0x20, b'u' | b'x' | b'd') { bytes[1] | 0x20 } else { 0 };
+    match fac_char {
+        b'e' => ProjectileStyle {
+            // UEF: hot golden-amber kinetic rounds & plasma tracers, cool blue beam fallback.
+            head: [1.00, 0.96, 0.80, 0.98],
+            tail: [1.00, 0.64, 0.18, 0.88],
+            glow: [1.00, 0.82, 0.36, 0.95],
+            beam: [0.42, 0.82, 1.00, 0.95],
+            muzzle: [1.00, 0.88, 0.52, 0.95],
+            arty_head: [1.00, 0.90, 0.54, 0.98],
+            arty_tail: [0.96, 0.48, 0.14, 0.85],
+            exhaust: [1.00, 0.72, 0.24, 0.95],
+            aa_head: [1.00, 0.94, 0.68, 0.98],
+            aa_tail: [0.95, 0.68, 0.26, 0.88],
+        },
+        b'r' => ProjectileStyle {
+            // Cybran: hot pink-white core into crimson-red laser bolts & microwave beams.
+            head: [1.00, 0.84, 0.78, 0.98],
+            tail: [1.00, 0.18, 0.12, 0.92],
+            glow: [1.00, 0.28, 0.18, 0.95],
+            beam: [1.00, 0.16, 0.12, 0.96],
+            muzzle: [1.00, 0.42, 0.26, 0.95],
+            arty_head: [1.00, 0.68, 0.36, 0.98],
+            arty_tail: [0.96, 0.22, 0.10, 0.88],
+            exhaust: [1.00, 0.40, 0.16, 0.95],
+            aa_head: [1.00, 0.76, 0.72, 0.98],
+            aa_tail: [1.00, 0.22, 0.18, 0.90],
+        },
+        b'a' => ProjectileStyle {
+            // Aeon: luminous jade-white core & emerald-turquoise plasma / Phason beams.
+            head: [0.84, 1.00, 0.90, 0.98],
+            tail: [0.18, 0.96, 0.48, 0.92],
+            glow: [0.30, 1.00, 0.58, 0.95],
+            beam: [0.22, 1.00, 0.52, 0.96],
+            muzzle: [0.48, 1.00, 0.70, 0.95],
+            arty_head: [0.76, 1.00, 0.92, 0.98],
+            arty_tail: [0.20, 0.88, 0.68, 0.88],
+            exhaust: [0.34, 1.00, 0.64, 0.95],
+            aa_head: [0.82, 1.00, 0.94, 0.98],
+            aa_tail: [0.26, 0.96, 0.72, 0.90],
+        },
+        b's' => ProjectileStyle {
+            // Seraphim: incandescent solar cream-white core into radiant golden-amber plasma.
+            head: [1.00, 0.98, 0.82, 0.98],
+            tail: [1.00, 0.76, 0.16, 0.92],
+            glow: [1.00, 0.86, 0.30, 0.95],
+            beam: [1.00, 0.84, 0.24, 0.96],
+            muzzle: [1.00, 0.92, 0.48, 0.95],
+            arty_head: [1.00, 0.95, 0.66, 0.98],
+            arty_tail: [1.00, 0.68, 0.14, 0.88],
+            exhaust: [1.00, 0.82, 0.26, 0.95],
+            aa_head: [1.00, 0.96, 0.74, 0.98],
+            aa_tail: [1.00, 0.80, 0.22, 0.90],
+        },
+        _ => {
+            let hot = [0.60 + army_rgb[0] * 0.40, 0.60 + army_rgb[1] * 0.40, 0.60 + army_rgb[2] * 0.40, 0.98];
+            let body = [0.25 + army_rgb[0] * 0.75, 0.25 + army_rgb[1] * 0.75, 0.25 + army_rgb[2] * 0.75, 0.88];
+            ProjectileStyle {
+                head: hot,
+                tail: body,
+                glow: hot,
+                beam: body,
+                muzzle: [1.0, 0.88, 0.56, 0.95],
+                arty_head: [1.0, 0.88, 0.52, 0.98],
+                arty_tail: [0.95, 0.48, 0.16, 0.85],
+                exhaust: [1.0, 0.72, 0.28, 0.95],
+                aa_head: hot,
+                aa_tail: body,
+            }
+        }
+    }
 }
 
 /// Movement / flight animation family of a roster unit (used both at runtime and in `anim --coverage`).
@@ -1311,6 +1536,40 @@ struct ProjDraw {
     pos: [f32; 3],
     dir: [f32; 3],
     scale: f32,
+    tint: [f32; 3],
+}
+
+/// Phase 181: camera metrics used for Phase 140 projectile / trail / beam pixel floors.
+#[derive(Clone, Copy, Debug)]
+struct ViewMetrics {
+    eye: [f32; 3],
+    fov_tan_over_h: f32,
+    viewport_h: f32,
+    active: bool,
+}
+
+impl Default for ViewMetrics {
+    fn default() -> Self {
+        Self { eye: [0.0, 120.0, 0.0], fov_tan_over_h: 0.0004, viewport_h: 1080.0, active: false }
+    }
+}
+
+impl ViewMetrics {
+    #[inline]
+    fn world_per_px(&self, pos: [f32; 3]) -> f32 {
+        if !self.active {
+            return 0.08;
+        }
+        let d = ((pos[0] - self.eye[0]).powi(2) + (pos[1] - self.eye[1]).powi(2) + (pos[2] - self.eye[2]).powi(2))
+            .sqrt()
+            .max(0.1);
+        (2.0 * d * self.fov_tan_over_h).max(0.004)
+    }
+
+    #[inline]
+    fn px_to_world(&self, pos: [f32; 3], min_px_at_1080: f32) -> f32 {
+        crate::readability::px_floor(min_px_at_1080, self.viewport_h) * self.world_per_px(pos)
+    }
 }
 
 /// One immediate FA `BeamBlueprint` ribbon to draw this frame.
@@ -1319,7 +1578,79 @@ struct BeamDraw {
     b: [f32; 3],
     beam: crate::effects::CompiledBeam,
     width_scale: f32,
+    min_px: f32,
+    fade_end: bool,
     tint: Option<[f32; 3]>,
+    /// Phase 181: regression-audit upper bound in world meters (`beam.bp.length` or weapon range).
+    max_len_m: f32,
+    /// True for builder / construction beams (not weapon / projectile beams).
+    is_build: bool,
+}
+
+/// Phase 181: one procedural tapered tracer / laser bolt / fallback weapon beam ribbon.
+struct RibbonDraw {
+    pts: [[f32; 3]; 5],
+    count: u8,
+    width: f32,
+    min_px: f32,
+    max_w: f32,
+    head_color: [f32; 4],
+    tail_color: [f32; 4],
+    additive: bool,
+    taper_tail: bool,
+    /// Upper bound in world meters for regression testing.
+    max_len_m: f32,
+    is_weapon_beam: bool,
+}
+
+/// Phase 181: immediate glow billboard with Phase 140 screen-pixel floor.
+type GlowDraw = ([f32; 3], f32, f32, f32, [f32; 4]);
+
+/// Phase 181: per-projectile state tracked across frames for trails & real hit-point impacts.
+#[derive(Clone, Copy, Debug)]
+struct PrevProj {
+    last_pos: [f32; 3],
+    last_dir: [f32; 3],
+    target_pos: [f32; 3],
+    speed_per_tick: f32,
+    direct: bool,
+    t_frac: f32,
+    last_trail_tail: [f32; 3],
+    r: f32,
+    frame_no: u64,
+}
+
+/// Phase 181: short-lived render-only visual shot for hitscan AA weapons (`t_air`, no sim projectile).
+#[derive(Clone, Debug)]
+struct VisualShot {
+    shooter_type: String,
+    army: crate::skirmish::ArmyId,
+    start: [f32; 3],
+    target: [f32; 3],
+    age: f32,
+    flight_secs: f32,
+    speed_mps: f32,
+    is_sam: bool,
+    last_smoke_pos: [f32; 3],
+}
+
+/// Spawn request emitted by a worker during `update_unit_vis` for a hitscan AA shot.
+struct VisualShotSpawn {
+    shooter_type: String,
+    army: crate::skirmish::ArmyId,
+    start: [f32; 3],
+    target: [f32; 3],
+    speed_mps: f32,
+    is_sam: bool,
+}
+
+/// Phase 181: read-only geometry audit record for projectile/trail/beam length & persistence tests.
+#[allow(dead_code)]
+#[derive(Debug, Clone)]
+pub struct ProjectileBoundRecord {
+    pub kind: &'static str,
+    pub drawn_len: f32,
+    pub max_allowed_len: f32,
 }
 
 /// Active builder beam/spark emission record for one frame.
@@ -1334,8 +1665,6 @@ struct BuilderFx {
 
 /// Strategic icon anchor: world position, atlas UV rect, tint, native size `[w, h]` in pixels.
 pub(crate) type IconAnchor = ([f32; 3], [f32; 4], [f32; 4], [f32; 2]);
-/// Tracer streak: tail, head, width, rgba.
-type Streak = ([f32; 3], [f32; 3], f32, [f32; 4]);
 /// Active shield bubble: owner, center, radius, army, rgb.
 type ShieldSphere = (u32, [f32; 3], f32, crate::skirmish::ArmyId, [f32; 3]);
 
@@ -1361,27 +1690,39 @@ struct LivingFrame {
     builder_origins: U32Map<Vec<[f32; 3]>>,
     proj_kind: U32Map<Option<Arc<str>>>,
     proj_shooter: U32Map<String>,
-    /// `(last_pos, last_trail_tail, splash_r, frame_no)` per live projectile.
-    prev_proj: U32Map<([f32; 3], [f32; 3], f32, u64)>,
+    /// Phase 181: remembered shooter muzzle pos per freshly fired projectile so direct shots
+    /// visually emerge right from the gun barrel tip.
+    proj_muzzle: U32Map<[f32; 3]>,
+    prev_proj: U32Map<PrevProj>,
     /// Phase 159: live enemy projectiles outside the viewer's vision this frame (not drawn; no
     /// impact burst when they vanish there).
     proj_hidden: U32Map<()>,
+    /// Phase 181: short-lived render-only visual AA shots (hitscan AA in sim).
+    visual_shots: Vec<VisualShot>,
     proj_draw: Vec<ProjDraw>,
     shields: Vec<GpuUnitInstance>,
-    /// Immediate (this frame only) glow billboards `(pos, size, rgba)` and streaks `(a, b, width, rgba)`.
-    glows: Vec<([f32; 3], f32, [f32; 4])>,
-    streaks: Vec<Streak>,
+    /// Immediate (this frame only) glow billboards `(pos, base_size, min_px, max_size, rgba)`.
+    glows: Vec<GlowDraw>,
+    /// Immediate procedural tapered ribbons (tracers, laser bolts, fallback beams).
+    streaks: Vec<RibbonDraw>,
     /// Immediate FA `BeamBlueprint` ribbons drawn through `vfx_pipeline`.
     beams: Vec<BeamDraw>,
-    /// Immediate FA `TrailEmitterBlueprint` projectile ribbons `(tail, head, trail, width_scale)`.
+    /// Immediate FA `TrailEmitterBlueprint` projectile ribbons (straight or curved along arcs).
     trails: Vec<TrailDraw>,
     /// Phase 162: this frame's adjacency cable glow (`adjacency_view::LinkDraw`), built with the
     /// overlays and drawn additive after the other VFX.
     link_fx: (Vec<crate::vfx::VfxVertex>, Vec<u32>),
 }
 
-/// An FA `TrailEmitterBlueprint` ribbon `(tail, head, trail, width_scale)` (trail shared).
-type TrailDraw = ([f32; 3], [f32; 3], Arc<crate::effects::CompiledTrail>, f32);
+/// Phase 181: an FA `TrailEmitterBlueprint` multi-station ribbon (`pts[0]` = head .. `pts[count-1]` = tail).
+struct TrailDraw {
+    pts: [[f32; 3]; 5],
+    count: u8,
+    trail: Arc<crate::effects::CompiledTrail>,
+    min_px: f32,
+    max_w: f32,
+    max_len_m: f32,
+}
 
 /// Everything needed to sample one unit's bone palette off the render thread.
 #[derive(Debug, Clone)]
@@ -1783,6 +2124,9 @@ impl VfxOp<'_> {
 struct UnitPassOut<'a> {
     vfx: Vec<VfxOp<'a>>,
     beams: Vec<BeamDraw>,
+    ribbons: Vec<RibbonDraw>,
+    glows: Vec<GlowDraw>,
+    aa_shots: Vec<VisualShotSpawn>,
     shots: Vec<([f32; 3], [f32; 3])>,
     builders: Vec<BuilderFx>,
     origins: Vec<(u32, Vec<[f32; 3]>)>,
@@ -2214,27 +2558,8 @@ fn update_unit_vis<'a>(
     if let Some((tid, shot_tick)) = u.last_shot {
         let seen = if primed { st.shot_seen } else { None };
         let fresh = is_new_shot(shot_tick, seen, tick);
-        if let Some(tgt) = world.unit(tid) {
-            let tvis = interp.unit_visual(tgt);
-            let tgt_alt = if tgt.domain == NavDomain::Air && tvis.altitude > 0.0 { tvis.altitude } else { 0.0 };
-            let tp = ctx.ground_xz(tvis.xz[0], tvis.xz[1], 0.8 * zb + tgt_alt);
-            if shot_tick + TURRET_HOLD_TICKS >= tick {
-                engaging = true;
-                let dist = ((tp[0] - pos[0]).powi(2) + (tp[2] - pos[2]).powi(2)).sqrt();
-                let arc = if fx.indirect && tgt.domain != NavDomain::Air { (dist / 4.0).min(18.0) } else { 0.0 };
-                let pitch = crate::sca::aim_pitch(dist, tp[1] - pos[1], arc, -0.26, fx.max_pitch);
-                st.aim_target = Some((uvis.turret_yaw, pitch));
-            }
-            let dir = [tp[0] - pos[0], tp[1] - pos[1], tp[2] - pos[2]];
-            let len = (dir[0] * dir[0] + dir[2] * dir[2]).sqrt().max(1e-3);
-            if fresh {
-                st.shot_seq = st.shot_seq.wrapping_add(1);
-                st.shot_at = t;
-                st.fire_anim_at = t;
-                st.reload_anim_at = t + 0.15;
-            }
-            // Exact world-space muzzle bone position (cycling multi-barrel muzzles per shot).
-            let muzzle = if let Some(r) = rig
+        let compute_muzzle = |st: &UnitVis, dir_xz: [f32; 3], len_xz: f32| -> [f32; 3] {
+            if let Some(r) = rig
                 && !r.controls.muzzle_bones.is_empty()
             {
                 let bi = r.controls.muzzle_bones[st.shot_seq as usize % r.controls.muzzle_bones.len()];
@@ -2245,39 +2570,177 @@ fn update_unit_vis<'a>(
                 };
                 transform_inst_point(&hull_inst, r.bone_norm_pos(bi, cur_aim))
             } else {
-                let off = (radius * zb * 0.9).min(len * 0.5);
-                [pos[0] + dir[0] / len * off, pos[1] + 0.4 * zb, pos[2] + dir[2] / len * off]
-            };
+                let off = (radius * zb * 0.9).min(len_xz * 0.5);
+                [pos[0] + dir_xz[0] / len_xz * off, pos[1] + 0.4 * zb, pos[2] + dir_xz[2] / len_xz * off]
+            }
+        };
+        if let Some(tgt) = world.unit(tid) {
+            let tvis = interp.unit_visual(tgt);
+            let tgt_alt = if tgt.domain == NavDomain::Air && tvis.altitude > 0.0 { tvis.altitude } else { 0.0 };
+            let tp = ctx.ground_xz(tvis.xz[0], tvis.xz[1], 0.8 * zb + tgt_alt);
+            let dist_xz = ((tp[0] - pos[0]).powi(2) + (tp[2] - pos[2]).powi(2)).sqrt();
+            if shot_tick + TURRET_HOLD_TICKS >= tick {
+                engaging = true;
+                let arc = if fx.indirect && tgt.domain != NavDomain::Air { (dist_xz / 4.0).min(18.0) } else { 0.0 };
+                let pitch = crate::sca::aim_pitch(dist_xz, tp[1] - pos[1], arc, -0.26, fx.max_pitch);
+                st.aim_target = Some((uvis.turret_yaw, pitch));
+            }
+            let dir = [tp[0] - pos[0], tp[1] - pos[1], tp[2] - pos[2]];
+            let len = (dir[0] * dir[0] + dir[2] * dir[2]).sqrt().max(1e-3);
+            if fresh {
+                st.shot_seq = st.shot_seq.wrapping_add(1);
+                st.shot_at = t;
+                st.fire_anim_at = t;
+                st.reload_anim_at = t + 0.15;
+            }
+            let muzzle = compute_muzzle(st, dir, len);
             st.last_muzzle_pos = Some(muzzle);
 
             let wfx = effects.unit_weapon_fx(&u.type_id);
+            let style = projectile_style(&u.type_id, army_rgb_fast(u.army));
+            let is_beam_weapon = u.weapons.iter().any(|w| w.beam) || wfx.is_some_and(|w| w.beam.is_some());
+            let max_beam_range = (u.max_range + tgt.radius) as f32 / scale + 3.0;
+            // Clip continuous weapon beams against covering enemy shields so they impact the dome.
+            let beam_end = if is_beam_weapon {
+                ctx.shields
+                    .iter()
+                    .filter(|s| !world.are_allies(s.3, u.army))
+                    .filter_map(|s| segment_sphere_entry(muzzle, tp, s.1, s.2))
+                    .min_by(|a, b| {
+                        let da = sub3(*a, muzzle);
+                        let db = sub3(*b, muzzle);
+                        dot3(da, da).total_cmp(&dot3(db, db))
+                    })
+                    .unwrap_or(tp)
+            } else {
+                tp
+            };
+            let bd = sub3(beam_end, muzzle);
+            let beam_len = dot3(bd, bd).sqrt();
+            // Phase 181: beam weapons draw strictly while actively firing, shooter & target alive,
+            // and target within weapon range (never sticking past beam end or warping across map).
             if vis
+                && is_beam_weapon
                 && tick.saturating_sub(shot_tick) <= 2
-                && let Some(beam) = wfx.and_then(|w| w.beam.as_ref())
+                && tgt.alive
+                && tgt.carried_by.is_none()
+                && beam_len > 0.05
+                && beam_len <= max_beam_range
             {
-                out.beams.push(BeamDraw { a: muzzle, b: tp, beam: beam.clone(), width_scale: zb.sqrt(), tint: None });
+                if let Some(w) = wfx
+                    && let Some(ref beam) = w.beam
+                {
+                    out.beams.push(BeamDraw {
+                        a: muzzle,
+                        b: beam_end,
+                        beam: beam.clone(),
+                        width_scale: 1.0,
+                        min_px: 3.0,
+                        fade_end: false,
+                        tint: None,
+                        max_len_m: max_beam_range,
+                        is_build: false,
+                    });
+                    for extra in &w.extra_beams {
+                        out.beams.push(BeamDraw {
+                            a: muzzle,
+                            b: beam_end,
+                            beam: extra.clone(),
+                            width_scale: 1.0,
+                            min_px: 2.0,
+                            fade_end: false,
+                            tint: None,
+                            max_len_m: max_beam_range,
+                            is_build: false,
+                        });
+                    }
+                } else {
+                    // Procedural / content-faction beam (e.g. Lattice Prism Drone, Conduit, or FA_PATH=/nonexistent).
+                    let pts = [muzzle, beam_end, [0.0; 3], [0.0; 3], [0.0; 3]];
+                    let base_w = if u.max_hp >= 10_000 { 0.85 } else { 0.34 };
+                    out.ribbons.push(RibbonDraw {
+                        pts,
+                        count: 2,
+                        width: base_w,
+                        min_px: 2.8,
+                        max_w: 2.6,
+                        head_color: style.beam,
+                        tail_color: style.beam,
+                        additive: true,
+                        taper_tail: false,
+                        max_len_m: max_beam_range,
+                        is_weapon_beam: true,
+                    });
+                }
+                out.glows.push((muzzle, 0.75, 4.0, 2.2, style.muzzle));
+                out.glows.push((beam_end, 0.95, 5.0, 2.8, style.beam));
             }
             if fresh {
-                out.shots.push((muzzle, tp));
+                out.shots.push((muzzle, beam_end));
                 if vis {
+                    // Muzzle flash ALWAYS spawns at the real muzzle bone.
                     if let Some(w) = wfx
                         && !w.muzzle.is_empty()
                     {
-                        out.vfx.push(VfxOp::Emitters(&w.muzzle, muzzle, dir, 0.85 * zb));
+                        out.vfx.push(VfxOp::Emitters(&w.muzzle, muzzle, dir, 0.85));
                     } else {
-                        out.vfx.push(VfxOp::MuzzleFlash(muzzle, dir, 0.9 * zb));
+                        out.vfx.push(VfxOp::MuzzleFlash(muzzle, dir, 0.85));
                     }
-                    if !covering_shield(tp, u.army) {
+                    out.glows.push((muzzle, 0.9, 4.5, 2.4, style.muzzle));
+
+                    // Phase 181: distinguish instant beams, hitscan AA, and travelling projectiles.
+                    // Travelling projectile weapons spawn their impact when the shell arrives/hits,
+                    // NOT prematurely at firing time!
+                    let aa_hitscan_w = (tgt.domain == NavDomain::Air && !is_beam_weapon)
+                        .then(|| u.weapons.iter().find(|w| w.anti_air && w.splash_radius == 0 && !w.beam))
+                        .flatten();
+                    if let Some(aw) = aa_hitscan_w {
+                        let spd_mps =
+                            ((aw.muzzle_velocity as f32 / scale) * crate::sim::TICK_HZ as f32).clamp(32.0, 95.0);
+                        let is_sam = fx.missile_proj.is_some()
+                            || u.type_id.to_ascii_lowercase().contains("2304")
+                            || u.type_id.to_ascii_lowercase().contains("missile");
+                        out.aa_shots.push(VisualShotSpawn {
+                            shooter_type: u.type_id.clone(),
+                            army: u.army,
+                            start: muzzle,
+                            target: tp,
+                            speed_mps: spd_mps,
+                            is_sam,
+                        });
+                    } else if is_beam_weapon && !covering_shield(tp, u.army) {
                         if let Some(w) = wfx
                             && !w.impact.is_empty()
                         {
                             let back = [-dir[0], -dir[1], -dir[2]];
-                            out.vfx.push(VfxOp::Emitters(&w.impact, tp, back, 0.85 * zb));
+                            out.vfx.push(VfxOp::Emitters(&w.impact, beam_end, back, 0.80));
                         } else {
-                            out.vfx.push(VfxOp::Explosion(tp, 0.9 * zb));
+                            out.vfx.push(VfxOp::Explosion(beam_end, 0.75));
                         }
                     }
                 }
+            }
+        } else if fresh && tid == 0 {
+            // AttackGround shot: still kick recoil & emit muzzle flash at the gun barrel.
+            st.shot_seq = st.shot_seq.wrapping_add(1);
+            st.shot_at = t;
+            st.fire_anim_at = t;
+            st.reload_anim_at = t + 0.15;
+            let yaw = uvis.turret_yaw;
+            let dir = [yaw.sin(), 0.25, yaw.cos()];
+            let muzzle = compute_muzzle(st, dir, 1.0);
+            st.last_muzzle_pos = Some(muzzle);
+            if vis {
+                let wfx = effects.unit_weapon_fx(&u.type_id);
+                let style = projectile_style(&u.type_id, army_rgb_fast(u.army));
+                if let Some(w) = wfx
+                    && !w.muzzle.is_empty()
+                {
+                    out.vfx.push(VfxOp::Emitters(&w.muzzle, muzzle, dir, 0.85));
+                } else {
+                    out.vfx.push(VfxOp::MuzzleFlash(muzzle, dir, 0.85));
+                }
+                out.glows.push((muzzle, 0.9, 4.5, 2.4, style.muzzle));
             }
         }
         st.shot_seen = Some(shot_tick);
@@ -2642,6 +3105,8 @@ pub struct LivingBattlefield {
     /// Phase 76: the water path draws wake ribbons, so ships only throw bow spray particles
     /// (the stern puff trail of the pre-Phase-76 water is left out).
     ribbon_wakes: std::cell::Cell<bool>,
+    /// Phase 181: camera metrics for Phase 140 projectile / trail / beam pixel floors.
+    view_metrics: std::cell::Cell<ViewMetrics>,
 }
 
 impl Clone for LivingBattlefield {
@@ -2656,6 +3121,7 @@ impl Clone for LivingBattlefield {
             frame: std::cell::RefCell::new(LivingFrame::default()),
             pose_pool: self.pose_pool.clone(),
             ribbon_wakes: std::cell::Cell::new(self.ribbon_wakes.get()),
+            view_metrics: std::cell::Cell::new(self.view_metrics.get()),
         }
     }
 }
@@ -2699,35 +3165,136 @@ fn projectile_dir_and_name(id: &str) -> Option<(String, String)> {
     Some((format!("{dir}/"), name.to_string()))
 }
 
-/// Builds projectile mesh templates for every `ProjectileId` that ships a `_lod0.scm`.
+/// Builds projectile mesh templates for every `ProjectileId` that ships a `_lod0.scm` directly
+/// or via `Display.MeshBlueprint` (resolving across `projectiles.scd` and `meshes.scd`, and
+/// loading `*_SpecTeam.dds` so shells & warheads carry their FA emissive glow).
 fn load_projectile_meshes(game_dir: &Path, ids: &BTreeSet<String>, threads: usize) -> BTreeMap<String, ProjMesh> {
-    let mut wanted = BTreeSet::new();
+    let mut bp_wanted = BTreeSet::new();
     for id in ids {
         if let Some((dir, name)) = projectile_dir_and_name(id) {
-            for suffix in ["_proj.bp", "_lod0.scm", "_albedo.dds"] {
-                wanted.insert(format!("{dir}{name}{suffix}"));
-            }
+            bp_wanted.insert(format!("{dir}{name}_proj.bp"));
         }
     }
-    if wanted.is_empty() {
+    if bp_wanted.is_empty() {
         return BTreeMap::new();
     }
-    let scd_path = crate::scd::gamedata_dir(game_dir).join("projectiles.scd");
-    let files: BTreeMap<String, Vec<u8>> = crate::scd::read_scd_matching(&scd_path, |n| wanted.contains(&lc_norm(n)))
-        .map(|v| v.into_iter().map(|(k, b)| (lc_norm(&k), b)).collect())
-        .unwrap_or_default();
-    let list: Vec<String> = ids.iter().cloned().collect();
-    par_map_ordered(&list, threads, |_, id| {
-        let (dir, name) = projectile_dir_and_name(id)?;
-        let scm = ScmMesh::parse(files.get(&format!("{dir}{name}_lod0.scm"))?).ok()?;
+    let gamedata = crate::scd::gamedata_dir(game_dir);
+    let proj_scd = gamedata.join("projectiles.scd");
+    let meshes_scd = gamedata.join("meshes.scd");
+
+    // Pass 1: read all `*_proj.bp` to discover `UniformScale` and `Display.MeshBlueprint` stems.
+    let bp_files: BTreeMap<String, Vec<u8>> =
+        crate::scd::read_scd_matching(&proj_scd, |n| bp_wanted.contains(&lc_norm(n)))
+            .map(|v| v.into_iter().map(|(k, b)| (lc_norm(&k), b)).collect())
+            .unwrap_or_default();
+
+    struct ProjSpec {
+        name: String,
+        scale: f32,
+        direct_stem: String,
+        mbp_stem: Option<String>,
+        mbp_path: Option<String>,
+    }
+    let mut specs = Vec::with_capacity(ids.len());
+    let mut asset_wanted = BTreeSet::new();
+    let mut mesh_bp_wanted = BTreeSet::new();
+    for id in ids {
+        let Some((dir, name)) = projectile_dir_and_name(id) else {
+            continue;
+        };
+        let direct_stem = format!("{dir}{name}");
+        let info = bp_files
+            .get(&format!("{direct_stem}_proj.bp"))
+            .and_then(|b| crate::scene::parse_projectile_blueprint(&String::from_utf8_lossy(b)).ok())
+            .map(|bp| crate::scene::parse_projectile_display_info(&bp));
+        let scale = info.as_ref().map(|i| i.uniform_scale).unwrap_or(0.1);
+        let mbp_path = info.as_ref().and_then(|i| i.mesh_blueprint.clone());
+        let mbp_stem = mbp_path.as_deref().and_then(|p| p.strip_suffix("_mesh.bp")).map(str::to_string);
+        for suffix in ["_lod0.scm", "_albedo.dds", "_specteam.dds"] {
+            asset_wanted.insert(format!("{direct_stem}{suffix}"));
+            if let Some(ref ms) = mbp_stem {
+                asset_wanted.insert(format!("{ms}{suffix}"));
+            }
+        }
+        if let Some(ref mp) = mbp_path {
+            mesh_bp_wanted.insert(mp.clone());
+        }
+        specs.push(ProjSpec { name, scale, direct_stem, mbp_stem, mbp_path });
+    }
+
+    // Pass 2: read matching meshes/textures (+ explicit `_mesh.bp`) from `projectiles.scd` and
+    // fallback `meshes.scd`.
+    let mut files: BTreeMap<String, Vec<u8>> = crate::scd::read_scd_matching(&proj_scd, |n| {
+        let ln = lc_norm(n);
+        asset_wanted.contains(&ln) || mesh_bp_wanted.contains(&ln)
+    })
+    .map(|v| v.into_iter().map(|(k, b)| (lc_norm(&k), b)).collect())
+    .unwrap_or_default();
+
+    // Parse any explicit `_mesh.bp` to gather referenced mesh/albedo/spec paths.
+    type MeshBpPaths = (Option<String>, Option<String>, Option<String>);
+    let mut explicit_paths: BTreeMap<String, MeshBpPaths> = BTreeMap::new();
+    for mp in &mesh_bp_wanted {
+        if let Some(bytes) = files.get(mp)
+            && let Ok(bp) = crate::blueprint::parse_blueprint(&String::from_utf8_lossy(bytes).replacen(
+                "MeshBlueprint",
+                "UnitBlueprint",
+                1,
+            ))
+            && let Some(lod0) = bp.get("LODs").and_then(|l| l.table_list().into_iter().next())
+        {
+            let m = lod0.get_str("MeshName").map(lc_norm);
+            let a = lod0.get_str("AlbedoName").map(lc_norm);
+            let s = lod0.get_str("SpecularName").map(lc_norm);
+            for p in [&m, &a, &s].into_iter().flatten() {
+                asset_wanted.insert(p.clone());
+            }
+            explicit_paths.insert(mp.clone(), (m, a, s));
+        }
+    }
+    let missing_assets: BTreeSet<String> = asset_wanted.iter().filter(|p| !files.contains_key(*p)).cloned().collect();
+    if !missing_assets.is_empty()
+        && meshes_scd.is_file()
+        && let Ok(found) = crate::scd::read_scd_matching(&meshes_scd, |n| missing_assets.contains(&lc_norm(n)))
+    {
+        for (k, b) in found {
+            files.entry(lc_norm(&k)).or_insert(b);
+        }
+    }
+    let missing_proj_assets: BTreeSet<String> =
+        asset_wanted.iter().filter(|p| !files.contains_key(*p)).cloned().collect();
+    if !missing_proj_assets.is_empty()
+        && let Ok(found) = crate::scd::read_scd_matching(&proj_scd, |n| missing_proj_assets.contains(&lc_norm(n)))
+    {
+        for (k, b) in found {
+            files.entry(lc_norm(&k)).or_insert(b);
+        }
+    }
+
+    par_map_ordered(&specs, threads, |_, sp| {
+        let (scm_key, alb_key, spec_key) = if let Some(ref mp) = sp.mbp_path
+            && let Some((m, a, s)) = explicit_paths.get(mp)
+            && m.as_deref().is_some_and(|k| files.contains_key(k))
+        {
+            (m.clone()?, a.clone(), s.clone())
+        } else if files.contains_key(&format!("{}_lod0.scm", sp.direct_stem)) {
+            (
+                format!("{}_lod0.scm", sp.direct_stem),
+                Some(format!("{}_albedo.dds", sp.direct_stem)),
+                Some(format!("{}_specteam.dds", sp.direct_stem)),
+            )
+        } else if let Some(ref ms) = sp.mbp_stem
+            && files.contains_key(&format!("{ms}_lod0.scm"))
+        {
+            (format!("{ms}_lod0.scm"), Some(format!("{ms}_albedo.dds")), Some(format!("{ms}_specteam.dds")))
+        } else {
+            return None;
+        };
+        let scm = ScmMesh::parse(files.get(&scm_key)?).ok()?;
         if scm.vertices.is_empty() || scm.indices.is_empty() {
             return None;
         }
-        let info = files
-            .get(&format!("{dir}{name}_proj.bp"))
-            .and_then(|b| crate::scene::parse_projectile_blueprint(&String::from_utf8_lossy(b)).ok())
-            .map(|bp| crate::scene::parse_projectile_display_info(&bp));
-        let s = info.as_ref().map(|i| i.uniform_scale).unwrap_or(0.1);
+        let s = sp.scale;
         let b = scm.bounds?;
         let vertices: Vec<crate::scene::GpuVertex> = scm
             .vertices
@@ -2739,17 +3306,22 @@ fn load_projectile_meshes(game_dir: &Path, ids: &BTreeSet<String>, threads: usiz
                 color: [1.0, 1.0, 1.0, 0.0],
             })
             .collect();
-        let albedo = files
-            .get(&format!("{dir}{name}_albedo.dds"))
+        let spec_tex =
+            spec_key.as_deref().and_then(|k| files.get(k)).and_then(|b| crate::dds_decode::decode_dds_rgba8(b).ok());
+        let spec_glow = spec_tex.as_ref().map(crate::dds_decode::SpecGlowMap::from_spec_team);
+        let albedo = alb_key
+            .as_deref()
+            .and_then(|k| files.get(k))
             .and_then(|b| crate::dds_decode::decode_dds_rgba8(b).ok())
-            .map(|a| crate::scene::pack_albedo_team_mask(a, None));
+            .map(|a| crate::scene::pack_albedo_team_mask(a, spec_tex.as_ref()));
         let mesh = ProjMesh {
             vertices,
             indices: scm.indices.iter().map(|&i| u32::from(i)).collect(),
             albedo,
+            spec_glow,
             length: ((b.max[2] - b.min[2]).abs() * s).max(1e-3),
         };
-        Some((format!("{PROJ_PREFIX}{name}"), mesh))
+        Some((format!("{PROJ_PREFIX}{}", sp.name), mesh))
     })
     .into_iter()
     .flatten()
@@ -3492,6 +4064,7 @@ impl LivingBattlefield {
             frame: std::cell::RefCell::new(LivingFrame::default()),
             pose_pool: std::sync::OnceLock::new(),
             ribbon_wakes: std::cell::Cell::new(false),
+            view_metrics: std::cell::Cell::new(ViewMetrics::default()),
         }
     }
 
@@ -3536,8 +4109,15 @@ impl LivingBattlefield {
             }
         }
         for (key, m) in self.proj_meshes.iter() {
-            let tpl =
-                resources.create_mesh_template(device, queue, &m.vertices, &m.indices, m.albedo.as_ref(), None, key);
+            let tpl = resources.create_mesh_template(
+                device,
+                queue,
+                &m.vertices,
+                &m.indices,
+                m.albedo.as_ref(),
+                m.spec_glow.as_ref(),
+                key,
+            );
             templates.insert(key.clone(), tpl);
         }
     }
@@ -3624,6 +4204,7 @@ impl LivingBattlefield {
     }
 
     /// Render height above terrain using a pre-fetched frame time and interpolated visual transform.
+    #[allow(dead_code)]
     pub fn unit_lift_visual(u: &crate::skirmish::Unit, vis: crate::interp::UnitVisual, time: f32) -> f32 {
         unit_lift_visual_at(u, vis, time)
     }
@@ -3717,6 +4298,7 @@ impl UnitPassView<'_> {
     }
 
     /// Interpolated visual transform for an arbitrary target unit `u` (O(log N)).
+    #[allow(dead_code)]
     #[inline]
     pub(crate) fn unit_visual_by_id(&self, u: &crate::skirmish::Unit) -> crate::interp::UnitVisual {
         self.interp.unit_visual(u)
@@ -3726,6 +4308,7 @@ impl UnitPassView<'_> {
         self.effects.is_loaded()
     }
 
+    #[allow(dead_code)]
     pub(crate) fn has_weapon_beam(&self, type_id: &str) -> bool {
         self.effects.unit_weapon_fx(type_id).is_some_and(|w| w.beam.is_some())
     }
@@ -3772,7 +4355,8 @@ impl UnitSlot<'_> {
         pose_override_of(Some(self.st), u, vis, frame_time)
     }
 
-    /// Last computed world-space muzzle position (fallback weapon tracers).
+    /// Last computed world-space muzzle position.
+    #[allow(dead_code)]
     pub(crate) fn muzzle_pos(&self) -> Option<[f32; 3]> {
         self.st.last_muzzle_pos
     }
@@ -3887,6 +4471,62 @@ impl LivingBattlefield {
         self.ribbon_wakes.set(on);
     }
 
+    /// Phase 181: stores the current camera & viewport height so projectiles, poly-trails, and
+    /// beams apply Phase 140 screen-pixel floors at every zoom level.
+    pub fn set_camera_view(&self, camera: &OrbitCamera, viewport_h: f32) {
+        let vh = viewport_h.max(1.0);
+        self.view_metrics.set(ViewMetrics {
+            eye: camera.eye_position(),
+            fov_tan_over_h: (camera.fov_y_radians * 0.5).tan() / vh,
+            viewport_h: vh,
+            active: true,
+        });
+    }
+
+    /// Phase 181: read-only audit of every non-builder projectile trail, procedural streak/beam,
+    /// and weapon/projectile FA beam emitted in the current frame, for length & persistence tests.
+    #[allow(dead_code)]
+    pub fn audit_projectile_bounds(&self) -> Vec<ProjectileBoundRecord> {
+        let f = self.frame.borrow();
+        let mut out = Vec::with_capacity(f.trails.len() + f.streaks.len() + f.beams.len());
+        for t in &f.trails {
+            let n = usize::from(t.count).min(t.pts.len());
+            out.push(ProjectileBoundRecord {
+                kind: "poly_trail",
+                drawn_len: polyline_len(&t.pts[..n]),
+                max_allowed_len: t.max_len_m,
+            });
+        }
+        for s in &f.streaks {
+            let n = usize::from(s.count).min(s.pts.len());
+            out.push(ProjectileBoundRecord {
+                kind: if s.is_weapon_beam { "proc_weapon_beam" } else { "proc_tracer" },
+                drawn_len: polyline_len(&s.pts[..n]),
+                max_allowed_len: s.max_len_m,
+            });
+        }
+        for b in &f.beams {
+            if b.is_build {
+                continue;
+            }
+            out.push(ProjectileBoundRecord {
+                kind: if b.fade_end { "proj_beam" } else { "fa_weapon_beam" },
+                drawn_len: dist3(b.a, b.b),
+                max_allowed_len: b.max_len_m,
+            });
+        }
+        out
+    }
+
+    /// Phase 181: count of live visual projectile meshes + trails + tracers + non-build beams in
+    /// the current frame (used by regression tests to verify zero persistence after death/impact).
+    #[allow(dead_code)]
+    pub fn active_projectile_fx_count(&self) -> usize {
+        let f = self.frame.borrow();
+        let non_build_beams = f.beams.iter().filter(|b| !b.is_build).count();
+        f.proj_draw.len() + f.trails.len() + f.streaks.len() + non_build_beams + f.visual_shots.len()
+    }
+
     /// Starts a render frame: advances the render clock, clears the bone palette / icon list and
     /// turns read-only sim state changes (shots, deaths, impacts, shield hits, construction,
     /// motion) into particles and per-unit render history.
@@ -3921,6 +4561,8 @@ impl LivingBattlefield {
             f.proj_hidden.clear();
             f.proj_kind.clear();
             f.proj_shooter.clear();
+            f.proj_muzzle.clear();
+            f.visual_shots.clear();
             f.primed = false;
             f.last_time = None;
         }
@@ -4093,12 +4735,16 @@ impl LivingBattlefield {
         let mut vanished_fx: Vec<(u32, FxUnit)> = Vec::new();
         let mut builders: Vec<BuilderFx> = Vec::new();
         let mut shots: Vec<([f32; 3], [f32; 3])> = Vec::new();
+        let mut aa_spawns: Vec<VisualShotSpawn> = Vec::new();
         let mut factory_door_pokes: Vec<u32> = Vec::new();
         for (_, _, o) in outs {
             for op in o.vfx {
                 op.apply(&mut f.vfx);
             }
             f.beams.extend(o.beams);
+            f.streaks.extend(o.ribbons);
+            f.glows.extend(o.glows);
+            aa_spawns.extend(o.aa_shots);
             shots.extend(o.shots);
             builders.extend(o.builders);
             for (id, origins) in o.origins {
@@ -4427,10 +5073,11 @@ impl LivingBattlefield {
 
         drop(_sec);
         let _sec = crate::profiler::scope("render.begin.proj");
-        // Projectiles: arcs, meshes/glows, continuous missile smoke, impacts when they vanish.
-        // Phase 74: fresh projectiles get their mesh key / shooter serially (rare), then the
-        // per-projectile geometry and lookups run in parallel chunks; the outputs are applied
-        // in projectile order (particles use a seeded RNG, so the spawn order is kept).
+        // Projectiles: true 3D direct-fire trajectories, curved artillery/missile arcs,
+        // blueprint-scale meshes + glow, layered FA poly-trails & BeamName bolts/exhausts,
+        // speed-tied procedural tracers, hitscan AA visual shots, and real hit-point impacts.
+        let vm = self.view_metrics.get();
+        let shutter_secs = if f.primed && dt > 0.0 { dt.clamp(0.025, 0.08) } else { 0.05 };
         let projs: Vec<&crate::skirmish::Projectile> = world.projectiles().collect();
         let proj_count = projs.len();
         for p in &projs {
@@ -4440,49 +5087,135 @@ impl LivingBattlefield {
                 if let Some(tid) = shooter_tid {
                     f.proj_shooter.insert(p.id, tid);
                 }
+                if p.shooter != 0
+                    && let Some(mp) = f.units.get(&p.shooter).and_then(|s| s.last_muzzle_pos)
+                {
+                    let sx = p.start.x as f32 / scale;
+                    let sz = p.start.y as f32 / scale;
+                    if (mp[0] - sx).hypot(mp[2] - sz) <= 6.0 {
+                        f.proj_muzzle.insert(p.id, mp);
+                    }
+                }
             }
         }
         struct ProjOut<'e> {
             id: u32,
             pos: [f32; 3],
             dir: [f32; 3],
+            target_pos: [f32; 3],
+            dist_travelled: f32,
+            total_path_len: f32,
+            speed_mps: f32,
+            speed_per_tick: f32,
+            t_frac: f32,
             r: f32,
             len: f32,
             pscale: f32,
-            /// Borrowed from `proj_kind` (cloning a shared `Arc` on every worker would contend).
             key: Option<&'e Arc<str>>,
+            shooter_tid: Option<&'e str>,
             wfx: Option<&'e crate::effects::UnitWeaponFx>,
             prev_trail_tail: Option<[f32; 3]>,
         }
-        let (proj_kind, proj_shooter) = (&f.proj_kind, &f.proj_shooter);
+        let (proj_kind, proj_shooter, proj_muzzle) = (&f.proj_kind, &f.proj_shooter, &f.proj_muzzle);
         let proj_outs: Vec<Vec<ProjOut<'_>>> = {
             let prev_proj = &f.prev_proj;
             let (effects, proj_meshes): (&crate::effects::EffectLibrary, &BTreeMap<String, ProjMesh>) =
                 (&self.effects, &self.proj_meshes);
             par_chunks(self.render_pool(), &projs, PROJ_CHUNK_MIN, |out: &mut Vec<ProjOut<'_>>, idx, p| {
-                let kind = ArcKind::of(p);
                 let pvis = interp.proj_visual_aligned(idx, p);
-                let (h, dh) = arc_profile(kind, pvis.t_frac);
+                let sx = p.start.x as f32 / scale;
+                let sz = p.start.y as f32 / scale;
+                let tx = p.target.x as f32 / scale;
+                let tz = p.target.y as f32 / scale;
+                let hd = [tx - sx, tz - sz];
+                let hdist = (hd[0] * hd[0] + hd[1] * hd[1]).sqrt();
                 let arc_h = p.arc_height as f32 / scale;
-                let gy = crate::play::sample_terrain_y(scmap, pvis.xz[0], pvis.xz[1]);
-                let pos = [pvis.xz[0], gy + 1.2 + h * arc_h, pvis.xz[1]];
-                let hd = [(p.target.x - p.start.x) as f32 / scale, (p.target.y - p.start.y) as f32 / scale];
-                let dir = normalize3([hd[0], dh * arc_h, hd[1]]);
-                let r = if p.is_nuke { 18.0 } else { (p.splash_radius as f32 / scale).max(0.8) * zb };
-                let key = proj_kind.get(&p.id).and_then(Option::as_ref);
-                let wfx = proj_shooter.get(&p.id).and_then(|tid| effects.unit_weapon_fx(tid));
-                let mesh_len = key.and_then(|k| proj_meshes.get(&**k)).map(|m| m.length);
-                let min_len = if p.is_nuke {
-                    5.0
-                } else if p.is_missile {
-                    2.2
+                let (pos, dir, start_pos, target_pos, total_path_len) = if p.direct {
+                    let has_3d_z = p.start_z != 0 || p.target_z != 0 || p.z != 0;
+                    let sy = if has_3d_z {
+                        p.start_z as f32 / scale
+                    } else {
+                        crate::play::sample_terrain_y(scmap, sx, sz) + 1.2
+                    };
+                    let ty = if has_3d_z {
+                        p.target_z as f32 / scale
+                    } else {
+                        crate::play::sample_terrain_y(scmap, tx, tz) + 1.2
+                    };
+                    let cy = if has_3d_z {
+                        pvis.y
+                    } else {
+                        crate::play::sample_terrain_y(scmap, pvis.xz[0], pvis.xz[1]) + 1.2
+                    };
+                    let mut raw_pos = [pvis.xz[0], cy, pvis.xz[1]];
+                    let mut sp = [sx, sy, sz];
+                    // Smoothly blend out of the real muzzle bone over the first 25% of flight so
+                    // direct-fire bolts leave the gun barrel tip without popping.
+                    if let Some(&mp) = proj_muzzle.get(&p.id) {
+                        sp = mp;
+                        let blend = (1.0 - pvis.t_frac * 4.0).clamp(0.0, 1.0);
+                        if blend > 0.0 {
+                            let off = sub3(mp, [sx, sy, sz]);
+                            raw_pos = add_scaled(raw_pos, off, blend);
+                        }
+                    }
+                    let tp = [tx, ty, tz];
+                    let seg = sub3(tp, [sx, sy, sz]);
+                    let tot = dot3(seg, seg).sqrt().max(0.1);
+                    (raw_pos, normalize3(seg), sp, tp, tot)
                 } else {
-                    1.0
+                    let kind = ArcKind::of(p);
+                    let (h, dh) = arc_profile(kind, pvis.t_frac);
+                    let gy = crate::play::sample_terrain_y(scmap, pvis.xz[0], pvis.xz[1]);
+                    let cur_pos = [pvis.xz[0], gy + 1.2 + h * arc_h, pvis.xz[1]];
+                    let sy = crate::play::sample_terrain_y(scmap, sx, sz) + 1.2;
+                    let ty = crate::play::sample_terrain_y(scmap, tx, tz) + 0.35;
+                    let dir = normalize3([hd[0], dh * arc_h, hd[1]]);
+                    let tot = (hdist * hdist + (arc_h * 1.6).powi(2)).sqrt().max(0.1);
+                    (cur_pos, dir, [sx, sy, sz], [tx, ty, tz], tot)
                 };
-                let pscale = zb * mesh_len.map(|l| (min_len / l).max(1.0)).unwrap_or(1.0);
-                let len = mesh_len.map(|l| l * pscale).unwrap_or(min_len * zb);
-                let prev_trail_tail = prev_proj.get(&p.id).map(|(_, pt, _, _)| *pt);
-                out.push(ProjOut { id: p.id, pos, dir, r, len, pscale, key, wfx, prev_trail_tail });
+                let dist_travelled = dist3(start_pos, pos);
+                let speed_per_tick = (p.speed as f32 / scale).max(0.2);
+                let speed_mps = speed_per_tick * crate::sim::TICK_HZ as f32;
+                let r = if p.is_nuke { 18.0 } else { (p.splash_radius as f32 / scale).max(0.8) };
+                let key = proj_kind.get(&p.id).and_then(Option::as_ref);
+                let shooter_tid = proj_shooter.get(&p.id).map(String::as_str);
+                let wfx = shooter_tid.and_then(|tid| effects.unit_weapon_fx(tid));
+                let mesh_len = key.and_then(|k| proj_meshes.get(&**k)).map(|m| m.length);
+                // Phase 181: draw projectile meshes at exact blueprint scale (`UniformScale`),
+                // lifting ONLY at zoom-out to meet the Phase 140 screen-pixel floor.
+                let (min_px, max_len_m, max_mul) = if p.is_nuke {
+                    (10.0, 14.0, 2.5)
+                } else if p.is_missile {
+                    (6.5, 5.0, 2.8)
+                } else {
+                    (4.0, 2.2, 2.6)
+                };
+                let px_len_m = vm.px_to_world(pos, min_px).min(max_len_m);
+                let pscale = match mesh_len {
+                    Some(l) => (px_len_m / l).clamp(1.0, (max_len_m / l).min(max_mul).max(1.0)),
+                    None => 1.0,
+                };
+                let len = mesh_len.map(|l| l * pscale).unwrap_or_else(|| px_len_m.clamp(0.4, max_len_m));
+                let prev_trail_tail = prev_proj.get(&p.id).map(|pp| pp.last_trail_tail);
+                out.push(ProjOut {
+                    id: p.id,
+                    pos,
+                    dir,
+                    target_pos,
+                    dist_travelled,
+                    total_path_len,
+                    speed_mps,
+                    speed_per_tick,
+                    t_frac: pvis.t_frac,
+                    r,
+                    len,
+                    pscale,
+                    key,
+                    shooter_tid,
+                    wfx,
+                    prev_trail_tail,
+                });
             })
         };
         // Phase 159: enemy shots are drawn only inside the viewer team's vision / omni (FA hides
@@ -4493,43 +5226,152 @@ impl LivingBattlefield {
             None => true,
         };
         for (o, p) in proj_outs.into_iter().flatten().zip(&projs) {
-            let ProjOut { id, pos, dir, r, len, pscale, key, wfx: proj_wfx, prev_trail_tail } = o;
+            let ProjOut {
+                id,
+                pos,
+                dir,
+                target_pos,
+                dist_travelled,
+                total_path_len,
+                speed_mps,
+                speed_per_tick,
+                t_frac,
+                r,
+                len,
+                pscale,
+                key,
+                shooter_tid,
+                wfx: proj_wfx,
+                prev_trail_tail,
+            } = o;
+            let tail = add_scaled(pos, dir, -len * 0.5);
             if !proj_seen(p.army, pos) {
                 f.proj_hidden.insert(id, ());
-                f.prev_proj.insert(id, (pos, add_scaled(pos, dir, -len * 0.5), r, frame_no));
+                f.prev_proj.insert(
+                    id,
+                    PrevProj {
+                        last_pos: pos,
+                        last_dir: dir,
+                        target_pos,
+                        speed_per_tick,
+                        direct: p.direct,
+                        t_frac,
+                        last_trail_tail: tail,
+                        r,
+                        frame_no,
+                    },
+                );
                 continue;
             }
             f.proj_hidden.remove(&id);
             let rgb = army_rgb_fast(p.army);
-            let hot = [0.55 + rgb[0] * 0.45, 0.55 + rgb[1] * 0.45, 0.55 + rgb[2] * 0.45, 0.95];
-            let glow = if p.is_nuke {
-                3.2
-            } else if p.is_missile {
-                1.5
-            } else {
-                0.9
-            };
-            let tail = add_scaled(pos, dir, -len * 0.5);
+            let style = projectile_style(shooter_tid.unwrap_or(""), rgb);
             let mut next_trail_tail = prev_trail_tail.unwrap_or(tail);
+            let trail_scale = proj_wfx.map_or(1.0, |w| w.trail_scale);
+
             if p.is_overcharge {
-                f.glows.push((pos, 2.4 * zb, [0.45, 0.95, 1.0, 0.95]));
-                f.streaks.push((add_scaled(pos, dir, -4.0 * zb), pos, 0.9 * zb, [0.35, 0.85, 1.0, 0.85]));
+                let max_oc_len = 5.5f32;
+                let tlen = (speed_mps * shutter_secs * 1.4).clamp(1.6, max_oc_len).min(dist_travelled);
+                f.glows.push((pos, 1.35, 7.5, 4.0, [0.45, 0.96, 1.0, 0.98]));
+                if tlen >= 0.08 {
+                    let (pts, count) = sample_trail_curve(p, scmap, pos, dir, t_frac, total_path_len, tlen, scale);
+                    if count >= 2 {
+                        f.streaks.push(RibbonDraw {
+                            pts,
+                            count,
+                            width: 0.72,
+                            min_px: 4.5,
+                            max_w: 2.2,
+                            head_color: [0.80, 1.0, 1.0, 0.98],
+                            tail_color: [0.22, 0.78, 1.0, 0.85],
+                            additive: true,
+                            taper_tail: true,
+                            max_len_m: max_oc_len,
+                            is_weapon_beam: false,
+                        });
+                    }
+                }
                 next_trail_tail = tail;
             } else if p.is_missile || p.is_nuke {
-                f.glows.push((tail, glow * zb, [1.0, 0.78, 0.40, 0.95]));
+                // Missile / nuke thruster core glow + FA exhaust beam + poly-trails + continuous smoke.
+                let (glow_base, glow_px, glow_max) = if p.is_nuke { (2.6, 10.0, 7.5) } else { (0.85, 5.5, 2.8) };
+                f.glows.push((tail, glow_base, glow_px, glow_max, style.exhaust));
+
+                // Attached FA missile exhaust flame (`BeamName`, negative `Length` in FA).
+                if let Some(pbeam) = proj_wfx.and_then(|w| w.proj_beam.as_ref()).filter(|b| b.bp.length <= 30.0) {
+                    let blen = pbeam.bp.length.min(dist_travelled + 0.35);
+                    if blen >= 0.05 {
+                        f.beams.push(BeamDraw {
+                            a: tail,
+                            b: add_scaled(tail, dir, -blen),
+                            beam: (**pbeam).clone(),
+                            width_scale: 1.0,
+                            min_px: 2.2,
+                            fade_end: true,
+                            tint: None,
+                            max_len_m: pbeam.bp.length,
+                            is_build: false,
+                        });
+                    }
+                } else {
+                    // Fallback / content-faction rocket thruster plume.
+                    let max_ex: f32 = if p.is_nuke { 4.2 } else { 1.6 };
+                    let ex_len = (if p.is_nuke { 3.5f32 } else { 1.15f32 }).min(dist_travelled + 0.25).min(max_ex);
+                    if ex_len >= 0.06 {
+                        let (pts, count) =
+                            sample_trail_curve(p, scmap, tail, dir, t_frac, total_path_len, ex_len, scale);
+                        if count >= 2 {
+                            f.streaks.push(RibbonDraw {
+                                pts,
+                                count,
+                                width: if p.is_nuke { 0.9 } else { 0.28 },
+                                min_px: if p.is_nuke { 4.5 } else { 2.4 },
+                                max_w: if p.is_nuke { 2.4 } else { 1.1 },
+                                head_color: [1.0, 0.96, 0.78, 0.98],
+                                tail_color: style.exhaust,
+                                additive: true,
+                                taper_tail: true,
+                                max_len_m: max_ex,
+                                is_weapon_beam: false,
+                            });
+                        }
+                    }
+                }
+
+                // Layered FA poly-trails on missiles (e.g. Aeon serpentine / Seraphim Laanse).
+                if let Some(w) = proj_wfx {
+                    for poly in &w.poly_trails {
+                        let tlen = poly.bp.trail_length.min(dist_travelled);
+                        if tlen < 0.06 {
+                            continue;
+                        }
+                        let (pts, count) = sample_trail_curve(p, scmap, tail, dir, t_frac, total_path_len, tlen, scale);
+                        if count >= 2 {
+                            f.trails.push(TrailDraw {
+                                pts,
+                                count,
+                                trail: Arc::clone(poly),
+                                min_px: if poly.bp.blend_mode.is_additive() { 2.0 } else { 1.6 },
+                                max_w: (poly.bp.size * 3.5).clamp(0.65, 2.4),
+                                max_len_m: poly.bp.trail_length,
+                            });
+                        }
+                    }
+                }
+
+                // Continuous missile smoke emitters along the flight path.
                 let fa_trails = proj_wfx.map(|w| w.trail_emitters.as_slice()).unwrap_or(&[]);
-                let spacing = 0.9 * zb.sqrt();
+                let spacing = if p.is_nuke { 1.4 } else { 0.85 };
                 match prev_trail_tail {
                     Some(a) if f.primed => {
-                        let d = sub3(tail, a);
-                        if (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() >= spacing {
+                        if dist3(a, tail) >= spacing {
                             for q in points_along(a, tail, spacing, 16) {
                                 if !fa_trails.is_empty() {
                                     f.vfx.spawn_emitter(
                                         &fa_trails[0],
                                         q,
                                         [-dir[0], -dir[1], -dir[2]],
-                                        0.7 * zb.sqrt(),
+                                        0.75 * trail_scale,
                                         None,
                                         crate::vfx::FxClass::Trail,
                                     );
@@ -4541,14 +5383,15 @@ impl LivingBattlefield {
                         }
                     }
                     _ => {
-                        for i in 0..6 {
-                            let q = add_scaled(tail, dir, -(i as f32) * 0.8 * zb);
+                        let seed_n = ((dist_travelled / spacing).floor() as usize).clamp(1, 5);
+                        for i in 0..seed_n {
+                            let q = add_scaled(tail, dir, -(i as f32) * spacing);
                             if !fa_trails.is_empty() {
                                 f.vfx.spawn_emitter(
                                     &fa_trails[0],
                                     q,
                                     [-dir[0], -dir[1], -dir[2]],
-                                    0.7 * zb.sqrt(),
+                                    0.75 * trail_scale,
                                     None,
                                     crate::vfx::FxClass::Trail,
                                 );
@@ -4560,22 +5403,106 @@ impl LivingBattlefield {
                     }
                 }
             } else {
-                f.glows.push((pos, if key.is_some() { 0.7 } else { 1.1 } * zb, hot));
-                if let Some(poly) = proj_wfx.and_then(|w| w.poly_trail.as_ref()) {
-                    let tlen = (poly.bp.trail_length * 0.45 * zb).clamp(1.8 * zb, 9.0 * zb);
-                    f.trails.push((add_scaled(pos, dir, -tlen), pos, Arc::clone(poly), zb.sqrt()));
-                } else {
-                    f.streaks.push((add_scaled(pos, dir, -2.6 * zb), pos, 0.45 * zb, [hot[0], hot[1], hot[2], 0.7]));
+                // Direct-fire shells, laser/plasma bolts, and arcing artillery shells.
+                let is_arty = !p.direct && p.arc_height > 0;
+                let mut drew_fa_ribbon = false;
+
+                // 1. All layered FA `PolyTrails` (e.g. UEF Gauss bolt+wake, Cybran red laser+smoke,
+                //    Seraphim spectra outer+inner), strictly <= blueprint `TrailLength` & `dist_travelled`.
+                if let Some(w) = proj_wfx {
+                    for poly in &w.poly_trails {
+                        let tlen = poly.bp.trail_length.min(dist_travelled);
+                        if tlen < 0.05 {
+                            continue;
+                        }
+                        let (pts, count) = sample_trail_curve(p, scmap, pos, dir, t_frac, total_path_len, tlen, scale);
+                        if count >= 2 {
+                            let is_add = poly.bp.blend_mode.is_additive();
+                            f.trails.push(TrailDraw {
+                                pts,
+                                count,
+                                trail: Arc::clone(poly),
+                                min_px: if is_add { 2.4 } else { 1.6 },
+                                max_w: (poly.bp.size * 3.6).clamp(0.60, 2.2),
+                                max_len_m: poly.bp.trail_length,
+                            });
+                            drew_fa_ribbon = true;
+                        }
+                    }
+                    // 2. Attached FA `BeamName` bolt (`SingleBeamProjectile`: tank/ship shells, lasers).
+                    if let Some(pbeam) = w.proj_beam.as_ref().filter(|b| b.bp.length <= 30.0) {
+                        let blen = pbeam.bp.length.min(dist_travelled);
+                        if blen >= 0.05 {
+                            f.beams.push(BeamDraw {
+                                a: pos,
+                                b: add_scaled(pos, dir, -blen),
+                                beam: (**pbeam).clone(),
+                                width_scale: 1.0,
+                                min_px: 2.4,
+                                fade_end: true,
+                                tint: None,
+                                max_len_m: pbeam.bp.length,
+                                is_build: false,
+                            });
+                            drew_fa_ribbon = true;
+                        }
+                    }
                 }
+
+                // 3. Speed- & frame-time-tied procedural tapered tracer when no FA poly-trail /
+                //    proj-beam exists (content factions, `FA_PATH=/nonexistent`, or mortar-only emitters).
+                if !drew_fa_ribbon {
+                    let (max_len, min_len, base_w, h_col, t_col) = if is_arty {
+                        (3.0f32, 0.75f32, 0.28f32, style.arty_head, style.arty_tail)
+                    } else {
+                        (4.2f32, 0.85f32, 0.24f32, style.head, style.tail)
+                    };
+                    let tlen = (speed_mps * shutter_secs).clamp(min_len, max_len).min(dist_travelled);
+                    if tlen >= 0.06 {
+                        let (pts, count) = sample_trail_curve(p, scmap, pos, dir, t_frac, total_path_len, tlen, scale);
+                        if count >= 2 {
+                            f.streaks.push(RibbonDraw {
+                                pts,
+                                count,
+                                width: base_w,
+                                min_px: if is_arty { 2.8 } else { 2.6 },
+                                max_w: 1.4,
+                                head_color: h_col,
+                                tail_color: t_col,
+                                additive: true,
+                                taper_tail: true,
+                                max_len_m: max_len,
+                                is_weapon_beam: false,
+                            });
+                        }
+                    }
+                }
+
+                // 4. Crisp luminous projectile head glow (colored by the FA poly-trail ramp or
+                //    faction palette; Phase 140 pixel floor keeps shells readable at play zoom!).
+                let glow_col = proj_wfx
+                    .and_then(|w| w.poly_trails.iter().find(|t| t.bp.blend_mode.is_additive()))
+                    .map(|t| {
+                        let c = t.ramp.sample(0.15);
+                        [c[0].max(0.25), c[1].max(0.25), c[2].max(0.25), c[3].max(0.75)]
+                    })
+                    .unwrap_or(if is_arty { style.arty_head } else { style.glow });
+                let (glow_base, glow_px, glow_max) = if is_arty {
+                    (0.65, 5.0, 2.2)
+                } else if key.is_some() {
+                    (0.45, 4.0, 1.6)
+                } else {
+                    (0.55, 4.5, 1.9)
+                };
+                f.glows.push((pos, glow_base, glow_px, glow_max, glow_col));
+
+                // 5. Continuous FA `FxTrails` emitter particles (mortar smoke, plasma sparks, etc.).
                 if let Some(w) = proj_wfx
                     && !w.trail_emitters.is_empty()
                 {
-                    let spacing = 1.5 * zb.sqrt();
+                    let spacing = if is_arty { 1.1 } else { 1.4 };
                     let emit = match prev_trail_tail {
-                        Some(a) if f.primed => {
-                            let d = sub3(tail, a);
-                            (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() >= spacing
-                        }
+                        Some(a) if f.primed => dist3(a, tail) >= spacing,
                         _ => (tick + u64::from(id)).is_multiple_of(2),
                     };
                     if emit {
@@ -4583,48 +5510,90 @@ impl LivingBattlefield {
                             &w.trail_emitters[0],
                             tail,
                             [-dir[0], -dir[1], -dir[2]],
-                            0.5 * zb.sqrt(),
+                            0.55 * trail_scale,
                             None,
                             crate::vfx::FxClass::Trail,
                         );
                         next_trail_tail = tail;
                     }
+                } else if is_arty {
+                    // Procedural / content-faction artillery smoke trail puff along the arc.
+                    let spacing = 1.6;
+                    let emit = match prev_trail_tail {
+                        Some(a) if f.primed => dist3(a, tail) >= spacing,
+                        _ => (tick + u64::from(id)).is_multiple_of(2),
+                    };
+                    if emit {
+                        f.vfx.spawn_missile_trail(tail);
+                        next_trail_tail = tail;
+                    }
                 }
             }
-            f.prev_proj.insert(id, (pos, next_trail_tail, r, frame_no));
+            f.prev_proj.insert(
+                id,
+                PrevProj {
+                    last_pos: pos,
+                    last_dir: dir,
+                    target_pos,
+                    speed_per_tick,
+                    direct: p.direct,
+                    t_frac,
+                    last_trail_tail: next_trail_tail,
+                    r,
+                    frame_no,
+                },
+            );
             if key.is_some() {
-                f.proj_draw.push(ProjDraw { key: key.cloned(), pos, dir, scale: pscale });
+                f.proj_draw.push(ProjDraw { key: key.cloned(), pos, dir, scale: pscale, tint: rgb });
             }
         }
+        // Vanished projectiles: spawn impact at the REAL hit point!
         if f.prev_proj.len() > proj_count {
-            let mut vanished_proj: Vec<(u32, [f32; 3], f32)> = f
-                .prev_proj
-                .iter()
-                .filter(|(_, (_, _, _, sf))| *sf != frame_no)
-                .map(|(&id, &(pos, _, r, _))| (id, pos, r))
-                .collect();
-            vanished_proj.sort_unstable_by_key(|(id, _, _)| *id);
-            for (id, pos, r) in vanished_proj {
+            let mut vanished_proj: Vec<(u32, PrevProj)> =
+                f.prev_proj.iter().filter(|(_, pp)| pp.frame_no != frame_no).map(|(&id, &pp)| (id, pp)).collect();
+            vanished_proj.sort_unstable_by_key(|(id, _)| *id);
+            for (id, pp) in vanished_proj {
                 f.prev_proj.remove(&id);
+                f.proj_muzzle.remove(&id);
                 let shooter_tid = f.proj_shooter.remove(&id);
                 // Phase 159: no impact burst for a shot that vanished in the fog.
                 let hidden = f.proj_hidden.remove(&id).is_some();
                 if f.primed && !hidden {
+                    // Phase 181: compute real impact point instead of lagging half a tick behind.
+                    let hit_pos = if !pp.direct {
+                        let d_tgt = (pp.last_pos[0] - pp.target_pos[0]).hypot(pp.last_pos[2] - pp.target_pos[2]);
+                        if pp.t_frac >= 0.80 || d_tgt <= pp.speed_per_tick * 1.6 {
+                            pp.target_pos
+                        } else {
+                            // Intercepted mid-air by TMD / SMD: burst at interception point.
+                            pp.last_pos
+                        }
+                    } else {
+                        let d_tgt = dist3(pp.last_pos, pp.target_pos);
+                        let step = (pp.speed_per_tick * 0.5).min(d_tgt);
+                        let mut cand = add_scaled(pp.last_pos, pp.last_dir, step);
+                        let gy = crate::play::sample_terrain_y(scmap, cand[0], cand[2]) + 0.25;
+                        if cand[1] < gy {
+                            cand[1] = gy;
+                        }
+                        cand
+                    };
+                    let r = pp.r;
                     if r >= 18.0 {
                         if !self.effects.nuke.is_empty() {
                             f.vfx.spawn_emitters(
                                 &self.effects.nuke,
-                                pos,
+                                hit_pos,
                                 [0.0, 1.0, 0.0],
                                 2.5,
                                 None,
                                 crate::vfx::FxClass::Burst,
                             );
                         }
-                        f.vfx.spawn_acu_nuke(pos);
+                        f.vfx.spawn_acu_nuke(hit_pos);
                     } else if shields.iter().any(|s| {
-                        let dx = pos[0] - s.1[0];
-                        let dz = pos[2] - s.1[2];
+                        let dx = hit_pos[0] - s.1[0];
+                        let dz = hit_pos[2] - s.1[2];
                         dx * dx + dz * dz <= s.2 * s.2
                     }) {
                         // Absorbed by a dome: the ripple/flash comes from the shield HP diff.
@@ -4636,7 +5605,7 @@ impl LivingBattlefield {
                     {
                         f.vfx.spawn_emitters(
                             imp,
-                            pos,
+                            hit_pos,
                             [0.0, 1.0, 0.0],
                             (r * 0.65).clamp(0.6, 3.5),
                             None,
@@ -4647,14 +5616,14 @@ impl LivingBattlefield {
                         if !exp_fx.is_empty() {
                             f.vfx.spawn_emitters(
                                 exp_fx,
-                                pos,
+                                hit_pos,
                                 [0.0, 1.0, 0.0],
                                 (r * 0.55).clamp(0.6, 3.5),
                                 None,
                                 crate::vfx::FxClass::Burst,
                             );
                         } else {
-                            f.vfx.spawn_explosion(pos, r);
+                            f.vfx.spawn_explosion(hit_pos, r);
                         }
                     }
                 }
@@ -4666,9 +5635,136 @@ impl LivingBattlefield {
         if f.proj_shooter.len() > proj_count {
             f.proj_shooter.retain(|id, _| f.prev_proj.contains_key(id));
         }
+        if f.proj_muzzle.len() > proj_count {
+            f.proj_muzzle.retain(|id, _| f.prev_proj.contains_key(id));
+        }
         if f.proj_hidden.len() > proj_count {
             f.proj_hidden.retain(|id, _| f.prev_proj.contains_key(id));
         }
+
+        // Phase 181: render-only visual AA shots for hitscan anti-air weapons (bounded by blueprint
+        // trail length & flight time; vanish immediately on arrival with an AA flak/impact burst).
+        for sp in aa_spawns {
+            let d = dist3(sp.start, sp.target);
+            if d < 0.25 {
+                continue;
+            }
+            let flight_secs = (d / sp.speed_mps.max(25.0)).clamp(0.06, 0.9);
+            if f.visual_shots.len() >= 256 {
+                f.visual_shots.remove(0);
+            }
+            f.visual_shots.push(VisualShot {
+                shooter_type: sp.shooter_type,
+                army: sp.army,
+                start: sp.start,
+                target: sp.target,
+                age: 0.0,
+                flight_secs,
+                speed_mps: sp.speed_mps,
+                is_sam: sp.is_sam,
+                last_smoke_pos: sp.start,
+            });
+        }
+        let mut kept_shots = Vec::with_capacity(f.visual_shots.len());
+        for mut vs in std::mem::take(&mut f.visual_shots) {
+            if f.primed {
+                vs.age += dt;
+            } else {
+                vs.age = vs.flight_secs * 0.35;
+            }
+            if vs.age >= vs.flight_secs {
+                if f.primed && proj_seen(vs.army, vs.target) {
+                    if let Some(imp) = self
+                        .effects
+                        .unit_weapon_fx(&vs.shooter_type)
+                        .filter(|w| !w.impact.is_empty())
+                        .map(|w| w.impact.as_slice())
+                    {
+                        f.vfx.spawn_emitters(imp, vs.target, [0.0, 1.0, 0.0], 0.75, None, crate::vfx::FxClass::Burst);
+                    } else {
+                        f.vfx.spawn_explosion(vs.target, 0.85);
+                    }
+                }
+                continue;
+            }
+            let frac = (vs.age / vs.flight_secs).clamp(0.0, 1.0);
+            let cur = [
+                vs.start[0] + (vs.target[0] - vs.start[0]) * frac,
+                vs.start[1] + (vs.target[1] - vs.start[1]) * frac,
+                vs.start[2] + (vs.target[2] - vs.start[2]) * frac,
+            ];
+            let dir = normalize3(sub3(vs.target, vs.start));
+            let dist_tr = dist3(vs.start, cur);
+            if proj_seen(vs.army, cur) {
+                let wfx = self.effects.unit_weapon_fx(&vs.shooter_type);
+                let style = projectile_style(&vs.shooter_type, army_rgb_fast(vs.army));
+                let mut drew_fa = false;
+                if let Some(w) = wfx {
+                    for poly in &w.poly_trails {
+                        let tlen = poly.bp.trail_length.min(dist_tr);
+                        if tlen < 0.05 {
+                            continue;
+                        }
+                        let tail = add_scaled(cur, dir, -tlen);
+                        let mid = add_scaled(cur, dir, -tlen * 0.5);
+                        f.trails.push(TrailDraw {
+                            pts: [cur, mid, tail, [0.0; 3], [0.0; 3]],
+                            count: 3,
+                            trail: Arc::clone(poly),
+                            min_px: 2.2,
+                            max_w: (poly.bp.size * 3.5).clamp(0.55, 1.8),
+                            max_len_m: poly.bp.trail_length,
+                        });
+                        drew_fa = true;
+                    }
+                    if let Some(pbeam) = w.proj_beam.as_ref().filter(|b| b.bp.length <= 30.0) {
+                        let blen = pbeam.bp.length.min(dist_tr);
+                        if blen >= 0.05 {
+                            f.beams.push(BeamDraw {
+                                a: cur,
+                                b: add_scaled(cur, dir, -blen),
+                                beam: (**pbeam).clone(),
+                                width_scale: 1.0,
+                                min_px: 2.2,
+                                fade_end: true,
+                                tint: None,
+                                max_len_m: pbeam.bp.length,
+                                is_build: false,
+                            });
+                            drew_fa = true;
+                        }
+                    }
+                }
+                if !drew_fa {
+                    let max_aa_len = 3.8f32;
+                    let tlen = (vs.speed_mps * shutter_secs).clamp(0.8, max_aa_len).min(dist_tr);
+                    if tlen >= 0.06 {
+                        let tail = add_scaled(cur, dir, -tlen);
+                        let mid = add_scaled(cur, dir, -tlen * 0.5);
+                        f.streaks.push(RibbonDraw {
+                            pts: [cur, mid, tail, [0.0; 3], [0.0; 3]],
+                            count: 3,
+                            width: if vs.is_sam { 0.26 } else { 0.20 },
+                            min_px: 2.4,
+                            max_w: 1.2,
+                            head_color: style.aa_head,
+                            tail_color: style.aa_tail,
+                            additive: true,
+                            taper_tail: true,
+                            max_len_m: max_aa_len,
+                            is_weapon_beam: false,
+                        });
+                    }
+                }
+                f.glows.push((cur, 0.45, 3.8, 1.5, style.aa_head));
+                if vs.is_sam && dist3(vs.last_smoke_pos, cur) >= 1.1 {
+                    f.vfx.spawn_missile_trail(cur);
+                    vs.last_smoke_pos = cur;
+                }
+            }
+            kept_shots.push(vs);
+        }
+        f.visual_shots = kept_shots;
 
         // Build beams (`BeamBlueprint`) and build sparks (`EmitterBlueprint`, ~24/s per active builder).
         let spark_n = if f.primed {
@@ -4690,7 +5786,11 @@ impl LivingBattlefield {
                     b: b.dst,
                     beam: beam.clone(),
                     width_scale: zb.sqrt(),
+                    min_px: 1.6,
+                    fade_end: false,
                     tint: (!material).then_some(b.rgb),
+                    max_len_m: 32.0,
+                    is_build: true,
                 });
             }
             let bfx = self.effects.build_sparks_fx(b.faction);
@@ -4942,7 +6042,15 @@ impl LivingBattlefield {
             };
             batches.push_always_in(
                 b,
-                GpuUnitInstance::from_basis(p.pos, l, up, fw, [p.scale; 3], [0.9, 0.9, 0.9, 0.6], [1.0, 0.0, 0.0, 0.0]),
+                GpuUnitInstance::from_basis(
+                    p.pos,
+                    l,
+                    up,
+                    fw,
+                    [p.scale; 3],
+                    [p.tint[0], p.tint[1], p.tint[2], 0.75],
+                    [1.0, 0.0, 0.0, 0.5],
+                ),
             );
         }
     }
@@ -5035,6 +6143,12 @@ impl LivingBattlefield {
         split(f.trails.len(), VfxPiece::Trails);
         type VfxOut = std::sync::Mutex<(Vec<crate::vfx::VfxVertex>, Vec<u32>)>;
         let outs: Vec<VfxOut> = pieces.iter().map(|_| VfxOut::default()).collect();
+        let vm = ViewMetrics {
+            eye,
+            fov_tan_over_h: (camera.fov_y_radians * 0.5).tan() / height.max(1) as f32,
+            viewport_h: height.max(1) as f32,
+            active: true,
+        };
         {
             let (vfx, streaks, glows, beams, trails, time) =
                 (&f.vfx, &f.streaks, &f.glows, &f.beams, &f.trails, f.time);
@@ -5044,24 +6158,45 @@ impl LivingBattlefield {
                 match pieces[k] {
                     VfxPiece::Particles(a, b) => vfx.build_billboards_into(a..b, right, up, Some(&planes), vv, vi),
                     VfxPiece::Streaks(a, b) => {
-                        for &(sa, sb, w, c) in &streaks[a..b] {
-                            crate::vfx::append_streak(vv, vi, sa, sb, w, c, eye);
+                        for rd in &streaks[a..b] {
+                            let n = usize::from(rd.count).min(rd.pts.len());
+                            if n < 2 {
+                                continue;
+                            }
+                            let min_w = vm.px_to_world(rd.pts[0], rd.min_px);
+                            let w = rd.width.max(min_w).min(rd.max_w);
+                            crate::vfx::append_tapered_ribbon(
+                                vv,
+                                vi,
+                                &rd.pts[..n],
+                                w,
+                                rd.head_color,
+                                rd.tail_color,
+                                rd.additive,
+                                rd.taper_tail,
+                                eye,
+                            );
                         }
                     }
                     VfxPiece::Glows(a, b) => {
-                        for &(p, sz, c) in &glows[a..b] {
+                        for &(p, base_sz, min_px, max_sz, c) in &glows[a..b] {
+                            let sz = base_sz.max(vm.px_to_world(p, min_px)).min(max_sz);
                             crate::vfx::append_glow(vv, vi, p, sz, c, right, up);
                         }
                     }
                     VfxPiece::Beams(a, b) => {
                         for bd in &beams[a..b] {
-                            crate::vfx::append_fa_beam(
+                            let mid = [(bd.a[0] + bd.b[0]) * 0.5, (bd.a[1] + bd.b[1]) * 0.5, (bd.a[2] + bd.b[2]) * 0.5];
+                            let min_w = vm.px_to_world(mid, bd.min_px);
+                            crate::vfx::append_fa_beam_ex(
                                 vv,
                                 vi,
                                 bd.a,
                                 bd.b,
                                 &bd.beam,
                                 bd.width_scale,
+                                min_w,
+                                bd.fade_end,
                                 time,
                                 eye,
                                 bd.tint,
@@ -5069,8 +6204,22 @@ impl LivingBattlefield {
                         }
                     }
                     VfxPiece::Trails(a, b) => {
-                        for (tail, head, trail, wscale) in &trails[a..b] {
-                            crate::vfx::append_fa_trail(vv, vi, *tail, *head, trail, *wscale, time, eye);
+                        for td in &trails[a..b] {
+                            let n = usize::from(td.count).min(td.pts.len());
+                            if n < 2 {
+                                continue;
+                            }
+                            let min_w = vm.px_to_world(td.pts[0], td.min_px);
+                            crate::vfx::append_fa_trail_ribbon(
+                                vv,
+                                vi,
+                                &td.pts[..n],
+                                &td.trail,
+                                min_w,
+                                td.max_w,
+                                time,
+                                eye,
+                            );
                         }
                     }
                 }
@@ -6504,5 +7653,225 @@ mod tests {
             let got = (c.work.into_iter().next(), c.door.into_iter().next(), c.upgrade.into_iter().next());
             assert_eq!(got, t1_expected(id), "{id}");
         }
+    }
+
+    /// Phase 181 regression: no projectile trail, procedural tracer, projectile beam, visual AA shot,
+    /// or weapon beam may draw longer than its blueprint length (or weapon range), and none may
+    /// persist once its projectile has landed or its beam weapon has stopped firing.
+    #[test]
+    fn phase181_projectiles_trails_and_beams_respect_length_bounds_and_never_persist() {
+        use crate::sim::SCALE;
+        use crate::skirmish::{ArmySetup, Command, Skirmish};
+
+        // 1. Direct-fire, artillery, hitscan AA, and beam engagement using the synthetic test
+        //    catalog (works with `FA_PATH=/nonexistent`).
+        let mut cat = crate::skirmish::tests::test_catalog();
+        let mut beam_t = cat.get("RT").expect("RT").clone();
+        beam_t.id = "RBEAM".into();
+        for w in &mut beam_t.weapons {
+            w.beam = true;
+            w.splash_radius = 0;
+            w.range = 24 * SCALE;
+            w.reset = 10;
+        }
+        cat.types.insert(beam_t.id.clone(), beam_t);
+
+        let mut w = Skirmish::new(
+            cat,
+            crate::pathfinding::PathGrid::new(32, 32, 4 * SCALE),
+            (256 * SCALE, 256 * SCALE),
+            vec![],
+            &[
+                ArmySetup { name: "ARMY_1".into(), faction: 0, start: (60 * SCALE, 60 * SCALE), team: 0 },
+                ArmySetup { name: "ARMY_2".into(), faction: 1, start: (120 * SCALE, 60 * SCALE), team: 1 },
+            ],
+            18101,
+        )
+        .expect("skirmish");
+        let tank = w.spawn_unit(0, "RT", (60 * SCALE, 60 * SCALE)).unwrap();
+        let arty = w.spawn_unit(0, "RA", (56 * SCALE, 64 * SCALE)).unwrap();
+        let beam_u = w.spawn_unit(0, "RBEAM", (64 * SCALE, 56 * SCALE)).unwrap();
+        let aa_u = w.spawn_unit(0, "RAIR", (60 * SCALE, 66 * SCALE)).unwrap();
+        let target = w.spawn_unit(1, "BP", (74 * SCALE, 60 * SCALE)).unwrap();
+        let air_target = w.spawn_unit(1, "BAIR", (74 * SCALE, 66 * SCALE)).unwrap();
+        // Give targets high HP so they survive multiple volleys, then kill them to verify cleanup.
+        for tid in [target, air_target] {
+            if let Some(u) = w.bench_unit_mut(tid) {
+                u.max_hp = 50_000 * SCALE;
+                u.hp = 50_000 * SCALE;
+            }
+        }
+        w.issue(0, Command::Attack { units: vec![tank, arty, beam_u], target, queue: false });
+        w.issue(0, Command::Attack { units: vec![aa_u], target: air_target, queue: false });
+
+        let scmap = crate::ground_audit::synthetic_scmap(0.0);
+        let living = LivingBattlefield::default();
+        let mut interp = crate::interp::RenderInterp::default();
+
+        let mut saw_projectile_fx = false;
+        let mut saw_weapon_beam = false;
+        for _ in 0..35 {
+            interp.capture_before_step(&w);
+            w.step();
+            interp.sync_world(&w);
+            for alpha in [0.25f32, 0.75] {
+                interp.set_alpha(alpha);
+                let alive: Vec<&crate::skirmish::Unit> = w.units().collect();
+                living.begin_frame(&w, &alive, &interp, &scmap, None, 1.0);
+                for rec in living.audit_projectile_bounds() {
+                    assert!(
+                        rec.drawn_len <= rec.max_allowed_len + 1e-2,
+                        "Phase 181 length violation ({}): drawn={:.3}m > max={:.3}m",
+                        rec.kind,
+                        rec.drawn_len,
+                        rec.max_allowed_len
+                    );
+                    if rec.kind == "proc_weapon_beam" || rec.kind == "fa_weapon_beam" {
+                        saw_weapon_beam = true;
+                    } else {
+                        saw_projectile_fx = true;
+                    }
+                }
+            }
+        }
+        assert!(saw_projectile_fx, "expected live projectile tracers/trails during combat");
+        assert!(saw_weapon_beam, "expected live weapon beam while beam unit fired");
+
+        // 2. Kill the targets and stop all attackers, then advance until every airborne projectile
+        //    has resolved; verify ZERO trails, tracers, meshes, visual AA shots, or beams persist.
+        w.issue(0, Command::Stop { units: vec![tank, arty, beam_u, aa_u] });
+        for tid in [target, air_target] {
+            if let Some(u) = w.bench_unit_mut(tid) {
+                u.hp = 0;
+            }
+        }
+        for _ in 0..80 {
+            interp.capture_before_step(&w);
+            w.step();
+            interp.sync_world(&w);
+            interp.set_alpha(1.0);
+            let alive: Vec<&crate::skirmish::Unit> = w.units().collect();
+            living.begin_frame(&w, &alive, &interp, &scmap, None, 1.0);
+            for rec in living.audit_projectile_bounds() {
+                assert!(
+                    rec.drawn_len <= rec.max_allowed_len + 1e-2,
+                    "Phase 181 length violation during wind-down ({}): drawn={:.3}m > max={:.3}m",
+                    rec.kind,
+                    rec.drawn_len,
+                    rec.max_allowed_len
+                );
+            }
+            if w.projectiles().next().is_none() && living.active_projectile_fx_count() == 0 {
+                break;
+            }
+        }
+        assert_eq!(w.projectiles().count(), 0, "all projectiles should have resolved");
+        assert_eq!(
+            living.active_projectile_fx_count(),
+            0,
+            "no projectile mesh, trail, tracer, visual AA shot, or weapon beam may persist after combat ended"
+        );
+    }
+
+    /// Phase 181 regression: with an FA install, poly-trail lengths are bounded by `TrailBp::trail_length`
+    /// even when zoomed far out (`zoom_boost = 3.2`).
+    #[test]
+    fn phase181_fa_poly_trails_never_exceed_blueprint_length_at_far_zoom() {
+        let game_dir = crate::scd::default_game_dir();
+        if !crate::scd::gamedata_dir(&game_dir).join("effects.scd").is_file() {
+            return;
+        }
+        let lib = crate::effects::load_effect_library(
+            &game_dir,
+            &[
+                "UEL0201".into(),
+                "URL0107".into(),
+                "UAL0201".into(),
+                "XSL0201".into(),
+                "UEL0111".into(),
+                "URL0103".into(),
+            ],
+        );
+        // Verify our Phase 181 parser fixes resolved layered PolyTrails & BeamName on real FA units.
+        assert!(
+            lib.unit_weapon_fx("UEL0201").is_some_and(|w| w.poly_trails.len() >= 2),
+            "UEL0201 (Striker) should load both Gauss poly-trails"
+        );
+        assert!(
+            lib.unit_weapon_fx("URL0107").is_some_and(|w| w.poly_trails.len() >= 2),
+            "URL0107 (Mantis) should load both heavy-laser poly-trails"
+        );
+        assert!(
+            lib.unit_weapon_fx("XSL0201").is_some_and(|w| !w.poly_trails.is_empty()),
+            "XSL0201 (Thaam) should resolve Class(import(...).SOhCannon) poly-trails"
+        );
+        assert!(
+            lib.unit_weapon_fx("UEL0111").is_some_and(|w| w.proj_beam.is_some()),
+            "UEL0111 (Flapjack) should load missile exhaust BeamName"
+        );
+
+        let scmap = crate::ground_audit::synthetic_scmap(0.0);
+        let mut p = crate::skirmish::Projectile {
+            id: 1,
+            army: 0,
+            start: crate::sim::Vec2 { x: 20 * crate::sim::SCALE, y: 20 * crate::sim::SCALE },
+            pos: crate::sim::Vec2 { x: 35 * crate::sim::SCALE, y: 20 * crate::sim::SCALE },
+            target: crate::sim::Vec2 { x: 60 * crate::sim::SCALE, y: 20 * crate::sim::SCALE },
+            speed: 3 * crate::sim::SCALE,
+            damage: 100 * crate::sim::SCALE,
+            splash_radius: 0,
+            arc_height: 8 * crate::sim::SCALE,
+            ticks_lived: 5,
+            total_ticks: 13,
+            is_overcharge: false,
+            is_missile: false,
+            is_nuke: false,
+            target_air: false,
+            direct: false,
+            shooter: 0,
+            z: 21 * crate::sim::SCALE,
+            start_z: 21 * crate::sim::SCALE,
+            target_z: 21 * crate::sim::SCALE,
+            stun_ticks: 0,
+            stun_radius: 0,
+            emp_shield_break: false,
+            wreck_mass: 0,
+            kind: crate::skirmish::DamageKind::Normal,
+            outer: (0, 0),
+        };
+        for uid in ["UEL0201", "URL0107", "XSL0201"] {
+            for poly in &lib.unit_weapon_fx(uid).unwrap().poly_trails {
+                let (pts, count) = sample_trail_curve(
+                    &p,
+                    &scmap,
+                    [35.0, 26.0, 20.0],
+                    [1.0, 0.0, 0.0],
+                    5.0 / 13.0,
+                    45.0,
+                    poly.bp.trail_length,
+                    crate::sim::SCALE as f32,
+                );
+                let drawn = polyline_len(&pts[..usize::from(count)]);
+                assert!(
+                    drawn <= poly.bp.trail_length + 1e-3,
+                    "{uid} trail {} drew {drawn:.3}m > blueprint {:.3}m",
+                    poly.bp.id,
+                    poly.bp.trail_length
+                );
+            }
+        }
+        p.direct = true;
+        p.arc_height = 0;
+        let (pts, count) = sample_trail_curve(
+            &p,
+            &scmap,
+            [35.0, 21.0, 20.0],
+            [1.0, 0.0, 0.0],
+            0.35,
+            40.0,
+            4.5,
+            crate::sim::SCALE as f32,
+        );
+        assert!((polyline_len(&pts[..usize::from(count)]) - 4.5).abs() < 1e-3);
     }
 }

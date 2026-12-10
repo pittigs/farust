@@ -180,7 +180,8 @@ pub struct VfxVertex {
     /// `0.0` = procedural additive glow, `1.0` = procedural alpha smoke puff,
     /// `2.0` = procedural expanding shockwave ring, `3.0` = procedural water foam wake,
     /// `4.0` = FA textured alpha billboard, `5.0` = FA textured additive billboard,
-    /// `6.0` = FA textured beam/trail alpha (repeat UV), `7.0` = FA textured beam/trail additive (repeat UV).
+    /// `6.0` = FA textured beam/trail alpha (repeat UV), `7.0` = FA textured beam/trail additive (repeat UV),
+    /// `8.0` = procedural additive soft-core tracer/beam ribbon, `9.0` = procedural alpha soft ribbon.
     pub mode: f32,
     /// Layer index into the GPU VFX `texture_2d_array` (`0` for procedural / fallback sprite).
     pub tex_layer: u32,
@@ -1520,6 +1521,7 @@ pub fn append_glow(
 
 /// Appends a view-aligned glowing streak quad from `a` to `b` (`width` across), e.g. a shell
 /// tracer. The radial glow mask in UV space stretches into an elongated ellipse along the quad.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn append_streak(
     verts: &mut Vec<VfxVertex>,
     indices: &mut Vec<u32>,
@@ -1553,6 +1555,7 @@ pub fn append_streak(
 }
 
 /// Appends a view-aligned FA `BeamBlueprint` textured ribbon from `a` to `b`, scrolling UVs with `time_sec`.
+#[cfg_attr(not(test), allow(dead_code))]
 #[allow(clippy::too_many_arguments)]
 pub fn append_fa_beam(
     verts: &mut Vec<VfxVertex>,
@@ -1561,6 +1564,25 @@ pub fn append_fa_beam(
     b: [f32; 3],
     beam: &CompiledBeam,
     width_scale: f32,
+    time_sec: f32,
+    eye: [f32; 3],
+    tint: Option<[f32; 3]>,
+) {
+    append_fa_beam_ex(verts, indices, a, b, beam, width_scale, 0.0, false, time_sec, eye, tint);
+}
+
+/// Phase 181: FA `BeamBlueprint` ribbon with Phase 140 pixel-floor width (`min_width_m`) and
+/// optional tail fade (`fade_end`, used for attached projectile bolts & missile exhaust flames).
+#[allow(clippy::too_many_arguments)]
+pub fn append_fa_beam_ex(
+    verts: &mut Vec<VfxVertex>,
+    indices: &mut Vec<u32>,
+    a: [f32; 3],
+    b: [f32; 3],
+    beam: &CompiledBeam,
+    width_scale: f32,
+    min_width_m: f32,
+    fade_end: bool,
     time_sec: f32,
     eye: [f32; 3],
     tint: Option<[f32; 3]>,
@@ -1577,9 +1599,10 @@ pub fn append_fa_beam(
     if sl < 1e-6 {
         return;
     }
-    let width = (beam.bp.thickness * 6.0 * width_scale).clamp(0.18, 3.0);
+    let width = (beam.bp.thickness * 4.8 * width_scale).max(min_width_m).clamp(0.10, 4.0);
     let hw = width * 0.5 / sl;
     s = [s[0] * hw, s[1] * hw, s[2] * hw];
+    let s_end = if fade_end { [s[0] * 0.35, s[1] * 0.35, s[2] * 0.35] } else { s };
 
     let apply_tint = |c: [f32; 4]| -> [f32; 4] {
         let mut out = [c[0], c[1], c[2], c[3].max(0.55)];
@@ -1594,38 +1617,49 @@ pub fn append_fa_beam(
     // Phase 159: an alpha-blended beam whose `EndColor` is all zero fades out towards its end
     // (FA: alpha 0 = transparent). The alpha floor above used to turn that end opaque black, so
     // Aeon's material strands went dark before reaching the build.
-    let c1 = if !beam.bp.blend_mode.is_additive() && beam.bp.end_color == [0.0; 4] {
+    let mut c1 = if !beam.bp.blend_mode.is_additive() && beam.bp.end_color == [0.0; 4] {
         [c0[0], c0[1], c0[2], c0[3] * 0.25]
     } else {
         apply_tint(beam.bp.end_color)
     };
+    if fade_end {
+        c1[3] = 0.0;
+    }
 
     let v_rep = (seg_len * beam.bp.repeat_rate * 0.25).clamp(1.0, 16.0);
     let u_off = beam.bp.u_shift * time_sec * 4.0;
     let v_off = beam.bp.v_shift * time_sec * 4.0;
-    let mode = if beam.has_texture { if beam.bp.blend_mode.is_additive() { 7.0 } else { 6.0 } } else { 0.0 };
+    let mode = if beam.has_texture {
+        if beam.bp.blend_mode.is_additive() { 7.0 } else { 6.0 }
+    } else if beam.bp.blend_mode.is_additive() {
+        8.0
+    } else {
+        9.0
+    };
     let tex_layer = if beam.has_texture { beam.tex_layer } else { 0 };
+    let v0 = if beam.has_texture { v_off } else { 0.85 };
+    let v1 = if beam.has_texture { v_rep + v_off } else { if fade_end { 0.0 } else { 0.85 } };
 
     let base = verts.len() as u32;
     verts.extend_from_slice(&[
-        VfxVertex { position: [a[0] - s[0], a[1] - s[1], a[2] - s[2]], uv: [u_off, v_off], color: c0, mode, tex_layer },
+        VfxVertex { position: [a[0] - s[0], a[1] - s[1], a[2] - s[2]], uv: [u_off, v0], color: c0, mode, tex_layer },
         VfxVertex {
             position: [a[0] + s[0], a[1] + s[1], a[2] + s[2]],
-            uv: [1.0 + u_off, v_off],
+            uv: [1.0 + u_off, v0],
             color: c0,
             mode,
             tex_layer,
         },
         VfxVertex {
-            position: [b[0] + s[0], b[1] + s[1], b[2] + s[2]],
-            uv: [1.0 + u_off, v_rep + v_off],
+            position: [b[0] + s_end[0], b[1] + s_end[1], b[2] + s_end[2]],
+            uv: [1.0 + u_off, v1],
             color: c1,
             mode,
             tex_layer,
         },
         VfxVertex {
-            position: [b[0] - s[0], b[1] - s[1], b[2] - s[2]],
-            uv: [u_off, v_rep + v_off],
+            position: [b[0] - s_end[0], b[1] - s_end[1], b[2] - s_end[2]],
+            uv: [u_off, v1],
             color: c1,
             mode,
             tex_layer,
@@ -1634,7 +1668,204 @@ pub fn append_fa_beam(
     indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
 }
 
+/// Phase 181: builds a camera-aligned multi-station ribbon along `pts` (`pts[0]` = head at the
+/// projectile, `pts[n-1]` = tail behind it) using an FA `TrailEmitterBlueprint`'s width,
+/// 4-stop color ramp, scrolling UV texture, and smooth zero-alpha tail taper.
+#[allow(clippy::too_many_arguments)]
+pub fn append_fa_trail_ribbon(
+    verts: &mut Vec<VfxVertex>,
+    indices: &mut Vec<u32>,
+    pts: &[[f32; 3]],
+    trail: &CompiledTrail,
+    min_width_m: f32,
+    max_width_m: f32,
+    time_sec: f32,
+    eye: [f32; 3],
+) {
+    if pts.len() < 2 {
+        return;
+    }
+    let n = pts.len();
+    let mut cum_len = [0.0f32; 8];
+    let n = n.min(cum_len.len());
+    let mut total_len = 0.0f32;
+    for i in 1..n {
+        let d = [pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1], pts[i][2] - pts[i - 1][2]];
+        total_len += (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        cum_len[i] = total_len;
+    }
+    if total_len < 1e-4 {
+        return;
+    }
+    // FA trail textures concentrate brightness inside the middle ~35% of U, so the quad width
+    // scales gently from `trail.bp.size` and holds the Phase 140 screen-pixel floor.
+    let base_w = (trail.bp.size * 2.8).max(min_width_m).clamp(0.08, max_width_m.max(0.08));
+    let v_rep = (total_len * trail.bp.texture_repeat_rate * 0.25).clamp(0.5, 12.0);
+    let u_off = trail.bp.u_shift * time_sec * 3.0;
+    let v_off = trail.bp.v_shift * time_sec * 3.0;
+    let additive = trail.bp.blend_mode.is_additive();
+    let mode = if trail.has_texture {
+        if additive { 7.0 } else { 6.0 }
+    } else if additive {
+        8.0
+    } else {
+        9.0
+    };
+    let tex_layer = if trail.has_texture { trail.tex_layer } else { 0 };
+
+    let mut side_vecs = [[0.0f32; 3]; 8];
+    let mut valid = false;
+    for i in 0..n {
+        let p = pts[i];
+        let dir = if i == 0 {
+            [pts[0][0] - pts[1][0], pts[0][1] - pts[1][1], pts[0][2] - pts[1][2]]
+        } else if i + 1 == n {
+            [pts[i - 1][0] - pts[i][0], pts[i - 1][1] - pts[i][1], pts[i - 1][2] - pts[i][2]]
+        } else {
+            [pts[i - 1][0] - pts[i + 1][0], pts[i - 1][1] - pts[i + 1][1], pts[i - 1][2] - pts[i + 1][2]]
+        };
+        let v = [eye[0] - p[0], eye[1] - p[1], eye[2] - p[2]];
+        let s = [dir[1] * v[2] - dir[2] * v[1], dir[2] * v[0] - dir[0] * v[2], dir[0] * v[1] - dir[1] * v[0]];
+        let sl = (s[0] * s[0] + s[1] * s[1] + s[2] * s[2]).sqrt();
+        if sl > 1e-6 {
+            let t = cum_len[i] / total_len;
+            let hw = base_w * (1.0 - 0.62 * t) * 0.5 / sl;
+            side_vecs[i] = [s[0] * hw, s[1] * hw, s[2] * hw];
+            valid = true;
+        }
+    }
+    if !valid {
+        return;
+    }
+
+    let base = verts.len() as u32;
+    for i in 0..n {
+        let p = pts[i];
+        let s = side_vecs[i];
+        let t = cum_len[i] / total_len; // 0 = head, 1 = tail
+        let mut col = trail.ramp.sample(t);
+        // Smooth lengthwise fade to zero at the tail (no hard rectangular end).
+        let fade = (1.0 - t).powf(0.85);
+        col[3] *= fade;
+        if additive {
+            col[0] *= 0.25 + 0.75 * fade;
+            col[1] *= 0.25 + 0.75 * fade;
+            col[2] *= 0.25 + 0.75 * fade;
+        }
+        let v_coord = if trail.has_texture { v_off + (1.0 - t) * v_rep } else { 1.0 - t };
+        verts.push(VfxVertex {
+            position: [p[0] - s[0], p[1] - s[1], p[2] - s[2]],
+            uv: [u_off, v_coord],
+            color: col,
+            mode,
+            tex_layer,
+        });
+        verts.push(VfxVertex {
+            position: [p[0] + s[0], p[1] + s[1], p[2] + s[2]],
+            uv: [1.0 + u_off, v_coord],
+            color: col,
+            mode,
+            tex_layer,
+        });
+    }
+    for i in 0..(n - 1) as u32 {
+        let a = base + i * 2;
+        let b = a + 2;
+        indices.extend_from_slice(&[a, a + 1, b + 1, a, b + 1, b]);
+    }
+}
+
+/// Phase 181: procedural soft-core tapered ribbon along `pts` (`pts[0]` = head, `pts[n-1]` = tail),
+/// used for content-faction projectiles, `FA_PATH=/nonexistent` tracers, laser bolts, and weapon
+/// beams without a loaded DDS texture. Never produces a hard uniform line.
+#[allow(clippy::too_many_arguments)]
+pub fn append_tapered_ribbon(
+    verts: &mut Vec<VfxVertex>,
+    indices: &mut Vec<u32>,
+    pts: &[[f32; 3]],
+    width: f32,
+    head_color: [f32; 4],
+    tail_color: [f32; 4],
+    additive: bool,
+    taper_tail: bool,
+    eye: [f32; 3],
+) {
+    if pts.len() < 2 {
+        return;
+    }
+    let n = pts.len().min(8);
+    let mut cum_len = [0.0f32; 8];
+    let mut total_len = 0.0f32;
+    for i in 1..n {
+        let d = [pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1], pts[i][2] - pts[i - 1][2]];
+        total_len += (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        cum_len[i] = total_len;
+    }
+    if total_len < 1e-4 {
+        return;
+    }
+    let mode = if additive { 8.0 } else { 9.0 };
+    let mut side_vecs = [[0.0f32; 3]; 8];
+    let mut valid = false;
+    for i in 0..n {
+        let p = pts[i];
+        let dir = if i == 0 {
+            [pts[0][0] - pts[1][0], pts[0][1] - pts[1][1], pts[0][2] - pts[1][2]]
+        } else if i + 1 == n {
+            [pts[i - 1][0] - pts[i][0], pts[i - 1][1] - pts[i][1], pts[i - 1][2] - pts[i][2]]
+        } else {
+            [pts[i - 1][0] - pts[i + 1][0], pts[i - 1][1] - pts[i + 1][1], pts[i - 1][2] - pts[i + 1][2]]
+        };
+        let v = [eye[0] - p[0], eye[1] - p[1], eye[2] - p[2]];
+        let s = [dir[1] * v[2] - dir[2] * v[1], dir[2] * v[0] - dir[0] * v[2], dir[0] * v[1] - dir[1] * v[0]];
+        let sl = (s[0] * s[0] + s[1] * s[1] + s[2] * s[2]).sqrt();
+        if sl > 1e-6 {
+            let t = cum_len[i] / total_len;
+            let w_fac = if taper_tail { 1.0 - 0.72 * t } else { 1.0 };
+            let hw = width * w_fac * 0.5 / sl;
+            side_vecs[i] = [s[0] * hw, s[1] * hw, s[2] * hw];
+            valid = true;
+        }
+    }
+    if !valid {
+        return;
+    }
+    let base = verts.len() as u32;
+    for i in 0..n {
+        let p = pts[i];
+        let s = side_vecs[i];
+        let t = cum_len[i] / total_len;
+        let col = [
+            head_color[0] + (tail_color[0] - head_color[0]) * t,
+            head_color[1] + (tail_color[1] - head_color[1]) * t,
+            head_color[2] + (tail_color[2] - head_color[2]) * t,
+            (head_color[3] + (tail_color[3] - head_color[3]) * t) * if taper_tail { 1.0 - t } else { 1.0 },
+        ];
+        let v_coord = if taper_tail { 1.0 - t } else { 0.5 };
+        verts.push(VfxVertex {
+            position: [p[0] - s[0], p[1] - s[1], p[2] - s[2]],
+            uv: [0.0, v_coord],
+            color: col,
+            mode,
+            tex_layer: 0,
+        });
+        verts.push(VfxVertex {
+            position: [p[0] + s[0], p[1] + s[1], p[2] + s[2]],
+            uv: [1.0, v_coord],
+            color: col,
+            mode,
+            tex_layer: 0,
+        });
+    }
+    for i in 0..(n - 1) as u32 {
+        let a = base + i * 2;
+        let b = a + 2;
+        indices.extend_from_slice(&[a, a + 1, b + 1, a, b + 1, b]);
+    }
+}
+
 /// Appends a view-aligned FA `TrailEmitterBlueprint` ribbon from `tail` to `head`.
+#[allow(dead_code)]
 #[allow(clippy::too_many_arguments)]
 pub fn append_fa_trail(
     verts: &mut Vec<VfxVertex>,
@@ -1646,62 +1877,8 @@ pub fn append_fa_trail(
     time_sec: f32,
     eye: [f32; 3],
 ) {
-    let d = [head[0] - tail[0], head[1] - tail[1], head[2] - tail[2]];
-    let seg_len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-    if seg_len < 1e-4 {
-        return;
-    }
-    let mid = [(tail[0] + head[0]) * 0.5, (tail[1] + head[1]) * 0.5, (tail[2] + head[2]) * 0.5];
-    let v = [eye[0] - mid[0], eye[1] - mid[1], eye[2] - mid[2]];
-    let mut s = [d[1] * v[2] - d[2] * v[1], d[2] * v[0] - d[0] * v[2], d[0] * v[1] - d[1] * v[0]];
-    let sl = (s[0] * s[0] + s[1] * s[1] + s[2] * s[2]).sqrt();
-    if sl < 1e-6 {
-        return;
-    }
-    let width = (trail.bp.size * 2.5 * width_scale).clamp(0.16, 2.5);
-    let hw = width * 0.5 / sl;
-    s = [s[0] * hw, s[1] * hw, s[2] * hw];
-
-    let c_head = trail.ramp.sample(0.15);
-    let c_tail = trail.ramp.sample(0.95);
-    let v_rep = (seg_len * trail.bp.texture_repeat_rate * 0.25).clamp(1.0, 12.0);
-    let u_off = trail.bp.u_shift * time_sec * 3.0;
-    let v_off = trail.bp.v_shift * time_sec * 3.0;
-    let mode = if trail.has_texture { if trail.bp.blend_mode.is_additive() { 7.0 } else { 6.0 } } else { 0.0 };
-    let tex_layer = if trail.has_texture { trail.tex_layer } else { 0 };
-
-    let base = verts.len() as u32;
-    verts.extend_from_slice(&[
-        VfxVertex {
-            position: [tail[0] - s[0], tail[1] - s[1], tail[2] - s[2]],
-            uv: [u_off, v_off],
-            color: c_tail,
-            mode,
-            tex_layer,
-        },
-        VfxVertex {
-            position: [tail[0] + s[0], tail[1] + s[1], tail[2] + s[2]],
-            uv: [1.0 + u_off, v_off],
-            color: c_tail,
-            mode,
-            tex_layer,
-        },
-        VfxVertex {
-            position: [head[0] + s[0], head[1] + s[1], head[2] + s[2]],
-            uv: [1.0 + u_off, v_rep + v_off],
-            color: c_head,
-            mode,
-            tex_layer,
-        },
-        VfxVertex {
-            position: [head[0] - s[0], head[1] - s[1], head[2] - s[2]],
-            uv: [u_off, v_rep + v_off],
-            color: c_head,
-            mode,
-            tex_layer,
-        },
-    ]);
-    indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    let min_w = (0.16 * width_scale).clamp(0.10, 1.2);
+    append_fa_trail_ribbon(verts, indices, &[head, tail], trail, min_w, 2.5, time_sec, eye);
 }
 
 #[cfg(test)]

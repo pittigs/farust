@@ -740,10 +740,12 @@ pub fn parse_unit_display_info(bp: &Value) -> UnitDisplayInfo {
     }
 }
 
-/// Render-side projectile mesh info from a `*_proj.bp` (`Display.UniformScale`, `MISSILE` category).
+/// Render-side projectile mesh info from a `*_proj.bp` (`Display.UniformScale`,
+/// `Display.MeshBlueprint`, `MISSILE` category).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProjectileDisplayInfo {
     pub uniform_scale: f32,
+    pub mesh_blueprint: Option<String>,
     pub missile: bool,
 }
 
@@ -753,16 +755,20 @@ pub fn parse_projectile_blueprint(text: &str) -> Result<Value, String> {
 }
 
 pub fn parse_projectile_display_info(bp: &Value) -> ProjectileDisplayInfo {
+    let display = bp.get("Display");
     let uniform_scale =
-        bp.get("Display").and_then(|d| d.get_f64("UniformScale")).filter(|v| v.is_finite() && *v > 0.0).unwrap_or(1.0)
-            as f32;
+        display.and_then(|d| d.get_f64("UniformScale")).filter(|v| v.is_finite() && *v > 0.0).unwrap_or(1.0) as f32;
+    let mesh_blueprint = display
+        .and_then(|d| d.get_str("MeshBlueprint"))
+        .map(|s| s.trim().replace('\\', "/").trim_start_matches('/').to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
     let missile = bp
         .get("Categories")
         .map(Value::string_list)
         .unwrap_or_default()
         .iter()
         .any(|c| c.eq_ignore_ascii_case("MISSILE"));
-    ProjectileDisplayInfo { uniform_scale, missile }
+    ProjectileDisplayInfo { uniform_scale, mesh_blueprint, missile }
 }
 
 /// Like [`load_unit_scene`] but CPU-poses the mesh with a skeletal clip: `anim` is `walk`, `idle`,
