@@ -1,0 +1,21 @@
+# farust content package manifest (Phase 123).
+# [package] is edited by hand; [files] is rewritten by `farust asset pack`.
+
+[package]
+name = "Frontier Ops"
+uid = "farust-example-frontier-ops"
+version = "1.0.0"
+licence = "CC-BY-SA-4.0"
+attribution = "farust examples"
+description = "Frontier Pass (a 5 km two-player map) and the Frontier Hold defence mission."
+engine = "*"
+
+[files]
+"CREDITS.toml" = "f491b77f50214b8eef84d40bb6fe4bb41667f542738ef749436a54e4f15cce3b"
+"LICENSE-CC-BY-SA-4.0.txt" = "28a9529c7d0bb4dc51f4bf5c116a3d16ef247a052f7591466768ddf563fd1cf5"
+"maps/FRONTIER_PASS/FRONTIER_PASS.scmap" = "6acd97cb37991d8d6ecfa6ab47b4180c0573f02eb7b52be8f189483bacc481cb"
+"maps/FRONTIER_PASS/FRONTIER_PASS_save.lua" = "ea9c49cabf34660efb73fbb6f50e2df2be7b8f9ab6c2c8c7afcdd57e706db2f0"
+"maps/FRONTIER_PASS/FRONTIER_PASS_scenario.lua" = "5c8d2d1439e80c0896c5aff6b4128c97117ef8778ab446ca5facd945c629463e"
+"maps/FRONTIER_PASS/FRONTIER_PASS_script.lua" = "c9ec5197ed582becac6681ce0ac9cb267c4738c42498fe91317586064aa62e75"
+"missions/frontier_hold.farust-mission" = "1e138f0302f2901096854864f5a319007ac4c2e87ae800264fd26071c208d06a"
+"mod_info.lua" = "fe5fd1c5139253ca05bb0932a8272b89379ece4f7c854ba8cd8c91acefaa8f62"

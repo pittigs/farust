@@ -431,6 +431,15 @@ pub enum ScoreMetric {
 }
 
 impl ScoreMetric {
+    pub const ALL: [ScoreMetric; 6] = [
+        ScoreMetric::Time,
+        ScoreMetric::Lost,
+        ScoreMetric::Kills,
+        ScoreMetric::Health,
+        ScoreMetric::Structures,
+        ScoreMetric::Mass,
+    ];
+
     pub fn key(self) -> &'static str {
         match self {
             ScoreMetric::Time => "time",
@@ -497,13 +506,13 @@ pub const CAMPAIGN_OP5: &str = include_str!("../missions/x1ca_005.farust-mission
 /// Phase 69: Operation 6 (`X1CA_006` — Operation: Overlord).
 pub const CAMPAIGN_OP6: &str = include_str!("../missions/x1ca_006.farust-mission");
 
-/// Phase 129: Frontier Rift Mini-Campaign Operation 1 (`FC_001` — Verdant Bloom).
+/// Phase 129: Convergence Mini-Campaign Operation 1 (`FC_001` — Verdant Bloom).
 pub const FACTION_OP1: &str = include_str!("../missions/fc_001.farust-mission");
 
-/// Phase 129: Frontier Rift Mini-Campaign Operation 2 (`FC_002` — Rustborn Salvage Fleets).
+/// Phase 129: Convergence Mini-Campaign Operation 2 (`FC_002` — Rustborn Salvage Fleets).
 pub const FACTION_OP2: &str = include_str!("../missions/fc_002.farust-mission");
 
-/// Phase 129: Frontier Rift Mini-Campaign Operation 3 (`FC_003` — The Lattice).
+/// Phase 129: Convergence Mini-Campaign Operation 3 (`FC_003` — The Lattice).
 pub const FACTION_OP3: &str = include_str!("../missions/fc_003.farust-mission");
 
 /// Phase 68: default headless tick limit of `farust mission` / `farust campaign` (2 h of game
@@ -2307,7 +2316,7 @@ pub fn run_campaign_suite(
     threads: Option<usize>,
     only: &[String],
 ) -> Result<Vec<SuiteRun>, String> {
-    // Phase 101/129: `--ops ID,ID` restricts the suite (can select from FA or Frontier Rift ops).
+    // Phase 101/129: `--ops ID,ID` restricts the suite (can select from FA or Convergence ops).
     let pool =
         if only.is_empty() { crate::campaign::builtin_operations() } else { crate::campaign::all_builtin_operations() };
     let ops: Vec<_> =
@@ -3751,7 +3760,7 @@ when dead commander 0 and no units 2 do lose 0
         }
     }
 
-    /// Phase 129: static walk of all three Frontier Rift operations (every phase reachable,
+    /// Phase 129: static walk of all three Convergence operations (every phase reachable,
     /// every primary completable, losable, every referenced unit present in farust-content).
     #[test]
     fn phase129_faction_operations_parse_walk_and_reference_valid_units() {

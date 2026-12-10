@@ -4,7 +4,8 @@ Every command and flag: `farust help`. Examples below use `farust`; from a sourc
 use `cargo run --release -- …` or `./target/release/farust …`. Commands that read game data
 take an optional `GAME_DIR` and otherwise use the folder from `FA_PATH` / the setup wizard
 (see the [README](../README.md#getting-the-game-data-in)). The global flag
-`--mod DIR|NAME` (repeatable) enables a mod for any command, e.g. the content factions:
+`--mod DIR|NAME` (repeatable) enables a mod for every command that loads units, maps or modes
+(`unit` / `units` read only the FA archive), e.g. the content factions:
 `farust --mod content/farust-content play SCMP_009 --factions uef,bloom`.
 
 ## Playing
@@ -65,11 +66,17 @@ Two real machines: [TWO-MACHINES.md](TWO-MACHINES.md). Steam lobbies (optional b
 
 ## Mods, maps and content
 
+Making mods: the [modding guide](modding/README.md) (commands for modders:
+[modding/reference/cli.md](modding/reference/cli.md)).
+
 ```sh
 farust mods                                               # installed mods
 farust mods enable examples/mods/heavy_strikers
 farust mods conflicts
 farust mod search TEXT --rendezvous HOST:15050            # mod index; mod install UID --enable
+farust mod check my_mod                                   # static checks of a mod folder
+farust mod sandbox my_mod UNIT --enhance A,B --vs URL0107x4   # headless ability test match
+farust modding-ref --check                                # generated modding reference up to date?
 farust maps                                               # stock + user maps
 farust mapgen --seed 42 --size 10 --players 4 --style lakes
 farust map-editor SCMP_001 --out MY_MAP                   # interactive map editor

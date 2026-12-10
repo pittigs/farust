@@ -1,6 +1,6 @@
 # Changelog
 
-farust has not published a tagged release yet; everything below ships as **0.1.0**. The
+Frontier Rift (built on the farust engine) has not published a tagged release yet; everything below ships as **0.1.0**. The
 history is grouped by **sim rules version** — the number replays and saves record. A replay
 recorded under older rules plays in the archived build of its rules version
 (`farust legacy play FILE`, or WATCH / VERIFY (LEGACY BUILD) on the Replays screen). Details
@@ -10,6 +10,17 @@ of every phase are in `docs/PLAN.md`.
 
 ### rules v29 — current (protocol v31, replay header v9, settings schema 16)
 
+- **Phase 166: the Frontier Rift logo** (no rules change). The main menu shows the emblem
+  next to the title; every game window uses it as its icon, and Linux windows carry the app
+  id `eu.frontierrift.FrontierRift` (Wayland app_id / X11 WM_CLASS) so the desktop matches
+  them to the installed launcher; `farust.exe` has the icon and version details; the
+  AppImage and Flatpak install the emblem in all icon sizes. New download: Windows on ARM
+  (`frontier-rift-<version>-windows-aarch64.zip`).
+- **Phase 165: the game is now called Frontier Rift** (no rules change). Window titles,
+  the main-menu title (with the tagline "Real-time strategy"), the desktop / AppStream /
+  Flatpak packaging (app id `eu.frontierrift.FrontierRift`) and the download names carry
+  the new name; the command is still `farust`. The original three-operation mini-campaign
+  is renamed **Convergence** (campaign progress carries over).
 - **Phase 156: campaign & skirmish playthrough** (no rules change; save format v2, v1 saves
   still load). New `farust playthrough`: every flow — first-run wizard, tutorial, the six
   campaign operations on three difficulties, a custom mission, the 15 challenges, the ten

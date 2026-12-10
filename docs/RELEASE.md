@@ -1,4 +1,6 @@
-# FARust 1.0 release checklist
+# Frontier Rift 1.0 release checklist
+
+Frontier Rift is the game; farust is its engine, binary and repository name.
 
 The release pipeline is `.github/workflows/release.yml` (tag `v*` → tests on every
 platform → archives → draft GitHub release). Locally, `packaging/package.sh` builds the
@@ -8,16 +10,18 @@ same archive for the host (or a given `--target`).
 
 - [x] **License.** GPL-3.0-or-later (`LICENSE`, `license` in `Cargo.toml`,
       `<project_license>` in the metainfo); packaging ships `LICENSE`.
-- [ ] **App id / names.** `org.farust.Farust` is a placeholder id used by the desktop
-      file, AppStream metadata and Flatpak manifest; change it if you own a domain or
-      GitHub org, and add a `<url type="homepage">` to the metainfo (AppStream warns without one).
+- [x] **App id / names.** Phase 165: the game is **Frontier Rift** (the engine and binary stay
+      `farust`); the app id `eu.frontierrift.FrontierRift` (domain `frontierrift.eu`) is used
+      by the desktop file, AppStream metadata (with a homepage `<url>`) and Flatpak manifest.
+      Player downloads are `frontier-rift-<version>-<os>-<arch>` and
+      `Frontier_Rift-<version>-<arch>.AppImage`.
 - [x] **Remote + CI.** `roadmap-28-57` is pushed to `github.com/pittigs/farust`; CI (`ci.yml`) runs on push.
 - [ ] **Steam (Phase 46)** stays out of 1.0 until a Steam App ID exists.
 
 ## Before tagging
 
 - [ ] `Cargo.toml` `version = "1.0.0"`; update the `<release>` entry in the metainfo.
-- [ ] CI green on all runners: Linux x86_64 + aarch64, Windows, macOS arm64 + x86_64
+- [ ] CI green on all runners: Linux x86_64 + aarch64, Windows x86_64 + aarch64 (Windows on ARM), macOS arm64 + x86_64
       (tests incl. `golden_hashes_pin_cross_platform_determinism`, sim golden
       `35db8f2bd7a6faf2`, parser fuzzers).
 - [ ] Server build (Phase 157): `packaging/package.sh server` →
@@ -50,7 +54,7 @@ same archive for the host (or a given `--target`).
 ## Tag and publish
 
 ```sh
-git tag -a v1.0.0 -m "FARust 1.0.0"
+git tag -a v1.0.0 -m "Frontier Rift 1.0.0"
 git push origin v1.0.0          # release.yml builds, tests and drafts the release
 ```
 

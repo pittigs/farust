@@ -4246,7 +4246,7 @@ when at 0:00 do say "HQ briefing" voice X01_HQ_M01_02881; say "Fletcher reply" v
         assert!(ack.lead_unit.is_some());
     }
 
-    /// Phase 129: every Frontier Rift faction-campaign operation voices all its briefings,
+    /// Phase 129: every Convergence faction-campaign operation voices all its briefings,
     /// transmissions, and debriefs strictly through Phase 128 original WAV cues (zero FA audio).
     #[test]
     fn phase129_faction_campaign_plays_only_original_audio_cues() {

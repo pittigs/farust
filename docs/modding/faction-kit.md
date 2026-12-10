@@ -16,10 +16,10 @@ A faction mod uses four engine systems:
 The fastest route is to scaffold a working 10-unit faction and then change it (§1). The rest
 of this guide explains each file so you can make the faction your own.
 
-Reference documents (all optional reading): [`docs/FACTIONS.md`](../FACTIONS.md) "Faction
+Reference documents (all optional reading): [`docs/FACTIONS.md`](https://github.com/pittigs/farust/blob/main/docs/FACTIONS.md) "Faction
 definition files" lists every faction-file key including the advanced mechanics of the three
-bundled factions; [`docs/art/PIPELINE.md`](../art/PIPELINE.md) is the full art pipeline;
-[`docs/ART_STYLE.md`](../ART_STYLE.md) the art rules.
+bundled factions; [`docs/art/PIPELINE.md`](https://github.com/pittigs/farust/blob/main/docs/art/PIPELINE.md) is the full art pipeline;
+[`docs/ART_STYLE.md`](https://github.com/pittigs/farust/blob/main/docs/ART_STYLE.md) the art rules.
 
 ---
 
@@ -432,8 +432,8 @@ banks). Cue = file stem, anywhere under `factions/<key>/audio/<folder>/` (48 kHz
 | `announcer/` | `<key>_announcer_<event>.wav` for the 16 events `strategic_launch_detected enemy_nuke_inbound commander_under_attack experimental_detected strategic_missile_destroyed base_under_attack structure_lost shield_down energy_storage_empty mass_storage_empty energy_storage_low mass_storage_low unit_cap_reached transport_full mass_storage_full energy_storage_full` |
 | `voice/` | `<key>_select_<cat>.wav` for `commander factory resource gun radar structure vehicle bot tank air naval`; `<key>_ack_<kind>.wav` for `move attack build stop ability`; per unit `<id>_select.wav` (from import) |
 | `music/` | `<key>_music_<kind>.wav` for `select peace battle victory defeat` |
-| `weapons/` | `<key>_weapon_light|heavy|aa.wav`, `<key>_destroy_small|med|huge|struct.wav`, `<key>_nuke_impact.wav`; per unit `<id>_fire.wav` |
-| `movement/` | `<key>_construct_start|loop.wav`, `<key>_activate.wav`, `<key>_gate_in.wav`; per unit `<id>_move.wav` |
+| `weapons/` | `<key>_weapon_<w>.wav` for `light heavy aa`, `<key>_destroy_<size>.wav` for `small med huge struct`, `<key>_nuke_impact.wav`; per unit `<id>_fire.wav` |
+| `movement/` | `<key>_construct_start.wav`, `<key>_construct_loop.wav`, `<key>_activate.wav`, `<key>_gate_in.wav`; per unit `<id>_move.wav` |
 
 `farust asset placeholder-voice ember --package mods/ember` writes the whole faction set as
 short synthesised motifs. Replace files one by one with recordings under the same names.
@@ -570,7 +570,7 @@ and the faction table in the handshake check it.
 | the AI builds no army | `LandUnits` empty or not producible by `Factory`; check `built by tier` in the skirmish summary |
 | a unit renders as a grey block | no `Display.ContentUnit` (or art not imported) |
 | tutorial "map … is not installed" | `map` must be an FA map id present in your install (`farust maps`) |
-| "cannot read units/<ID>/<ID>_unit.bp: not found in …/units.scd" (from `skirmish` etc.) | a roster slot names a unit that has no blueprint (removed / renamed / typo); `faction check` names the slot (§4.6) |
+| "cannot read `units/<ID>/<ID>_unit.bp`: not found in …/units.scd" (from `skirmish` etc.) | a roster slot names a unit that has no blueprint (removed / renamed / typo); `faction check` names the slot (§4.6) |
 | "unknown AI opening step" / "unknown AI profile key" | a typo in the `Ai` table (§6 lists the steps and knobs) |
 | `faction check`: "art '…' is shipped but no unit … uses it" | leftovers of a removed or renamed unit (§4.6) |
 | `faction check`: "still hold the scaffold's placeholder text" | write your own Tagline / Description / Lore / Playstyle (§3) |

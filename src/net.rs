@@ -55,7 +55,11 @@ use crate::udp_transport::{NetemConfig, NetemStats, ROLE_HOST, UdpChannel, UdpMu
 
 mod broadcast;
 mod rejoin;
-pub use broadcast::{Broadcaster, Broadcasting, DEFAULT_BROADCAST_DELAY, RelayObserver, run_watch_headless};
+#[cfg(test)]
+pub use broadcast::RELAY_OBSERVER_ARMY;
+pub use broadcast::{
+    Broadcaster, Broadcasting, DEFAULT_BROADCAST_DELAY, RelayObserver, broadcast_handshake, run_watch_headless,
+};
 pub(crate) use rejoin::ConnRoute;
 pub use rejoin::{LinkStatus, Reconnect, RejoinSources, RejoiningClient};
 /// Phase 65 host migration (child module so it can reuse the private framing and codecs).
@@ -932,7 +936,7 @@ fn decode_turn(data: &[u8]) -> Result<TurnPacket, String> {
     Ok(TurnPacket { turn, hash, commands, controls })
 }
 
-fn encode_turn_bundle(b: &TurnBundle) -> Vec<u8> {
+pub(crate) fn encode_turn_bundle(b: &TurnBundle) -> Vec<u8> {
     let mut out = Vec::with_capacity(128);
     out.push(MSG_TURN_BUNDLE);
     out.extend_from_slice(&b.turn.to_le_bytes());
@@ -3926,6 +3930,11 @@ pub(crate) mod tests {
         let grid = PathGrid::new(64, 64, 4 * SCALE);
         let mass = setups.iter().map(|s| (s.start.0 - 5 * SCALE, s.start.1 - 5 * SCALE)).collect();
         Skirmish::new(test_catalog(), grid, (256 * SCALE, 256 * SCALE), mass, setups, seed).unwrap()
+    }
+
+    /// Phase 107: a synthetic handshake for other modules' tests.
+    pub(crate) fn handshake_for_test(players: usize, armies: usize, seed: u64, ticks: u64) -> Handshake {
+        handshake(players, armies, seed, ticks)
     }
 
     fn handshake(players: usize, armies: usize, seed: u64, ticks: u64) -> Handshake {
