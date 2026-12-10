@@ -477,6 +477,7 @@ fn audit_fixture(st: &mut MenuState, game_dir: &Path, lang: &str) {
     st.focus = FocusField::None;
     st.menu_report = Default::default();
     st.kit = Default::default();
+    st.motion = Default::default();
     // Phase 169: no Continue sources, stack or battle render from this machine.
     st.nav = Default::default();
 }
@@ -643,6 +644,8 @@ pub fn audit_states(
     each: &mut dyn FnMut(AuditState),
 ) -> Result<usize, String> {
     let opts = MenuOptions { snapshot: Some(PathBuf::from("ui-audit")), ..MenuOptions::default() };
+    // Phase 175b: audits/snapshots never animate (deterministic PNGs).
+    let prev_audit = crate::menu_motion::set_audit(true);
     let mut st = MenuState::new(game_dir, &opts)?;
     let data = fixture_data();
     let mut drawn = 0usize;
@@ -700,10 +703,193 @@ pub fn audit_states(
     }
     st.close_mp_session();
     crate::loc::set_thread_language(None);
+    crate::menu_motion::set_audit(prev_audit);
     if !cfg!(test) {
         settings::set_active(None);
     }
     Ok(drawn)
+}
+
+// ---------------------------------------------------------------------------
+// Phase 175b: `menu-profile` — per-state draw cost and input-latency probe
+// ---------------------------------------------------------------------------
+
+/// One menu state's draw cost (median / p95 over the measured frames).
+pub struct MenuStateCost {
+    pub id: String,
+    pub median_ms: f64,
+    pub p95_ms: f64,
+}
+
+/// One menu input of the latency probe: input handling plus the next frame.
+pub struct MenuLatencyRow {
+    pub name: &'static str,
+    pub input_ms: f64,
+    pub frame_ms: f64,
+    pub total_ms: f64,
+    /// The frame right after the input differs from the frame before it.
+    pub feedback: bool,
+}
+
+impl MenuLatencyRow {
+    pub fn pass(&self) -> bool {
+        self.feedback && self.total_ms < 50.0
+    }
+}
+
+fn profile_state() -> Result<MenuState, String> {
+    let opts = MenuOptions { snapshot: Some(PathBuf::from("menu-profile")), ..MenuOptions::default() };
+    let mut st = MenuState::new(Path::new("/nonexistent"), &opts)?;
+    audit_fixture(&mut st, Path::new("/nonexistent"), "us");
+    crate::loc::set_thread_language(None);
+    Ok(st)
+}
+
+/// Draws `st` once at physical `pw`x`ph`; returns (geometry hash, draw ms).
+fn profile_frame(st: &MenuState, pw: u32, ph: u32) -> (u64, f64) {
+    use std::hash::{Hash, Hasher};
+    let scale = settings::ui_scale_for(pw, ph);
+    let mut c = Canvas::new_scaled(pw as f32, ph as f32, scale, &st.fonts, &st.images, None);
+    let t0 = std::time::Instant::now();
+    st.draw(&mut c);
+    let ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for b in &c.batches {
+        b.verts.len().hash(&mut hasher);
+        for v in &b.verts {
+            for x in v.pos.iter().chain(&v.uv).chain(&v.color) {
+                x.to_bits().hash(&mut hasher);
+            }
+        }
+    }
+    (hasher.finish(), ms)
+}
+
+/// Times every menu state (the `ui-audit` state list) at `pw`x`ph`, `frames` draws each.
+pub fn run_menu_profile(pw: u32, ph: u32, frames: usize) -> Result<Vec<MenuStateCost>, String> {
+    let prev_audit = crate::menu_motion::set_audit(true);
+    let result = (|| {
+        let mut st = profile_state()?;
+        let frames = frames.max(3);
+        let mut out = Vec::new();
+        for (id, setup) in audit_setups() {
+            audit_fixture(&mut st, Path::new("/nonexistent"), "us");
+            crate::loc::set_thread_language(None);
+            setup(&mut st);
+            for _ in 0..3 {
+                profile_frame(&st, pw, ph);
+            }
+            let mut samples: Vec<f64> = (0..frames).map(|_| profile_frame(&st, pw, ph).1).collect();
+            samples.sort_by(|a, b| a.total_cmp(b));
+            let median_ms = samples[samples.len() / 2];
+            let p95_ms = samples[((samples.len() as f64 * 0.95) as usize).min(samples.len() - 1)];
+            out.push(MenuStateCost { id, median_ms, p95_ms });
+        }
+        st.close_mp_session();
+        Ok(out)
+    })();
+    crate::menu_motion::set_audit(prev_audit);
+    if !cfg!(test) {
+        settings::set_active(None);
+    }
+    result
+}
+
+/// Phase 175b latency probe (Phase 143 shape): hub open, dropdown open, text-field
+/// typing, scroll-list scroll, modal open and tab switch — each must show its feedback
+/// in the very next frame, under 50 ms.
+pub fn run_menu_latency_probe(pw: u32, ph: u32) -> Result<Vec<MenuLatencyRow>, String> {
+    let prev_audit = crate::menu_motion::set_audit(true);
+    let result = (|| {
+        let mut st = profile_state()?;
+        let scale = settings::ui_scale_for(pw, ph);
+        let (w, h) = (pw as f32 / scale, ph as f32 / scale);
+        for _ in 0..3 {
+            profile_frame(&st, pw, ph);
+        }
+        let mut rows: Vec<MenuLatencyRow> = Vec::new();
+        let mut measure = |st: &mut MenuState, name: &'static str, act: &mut dyn FnMut(&mut MenuState) -> bool| {
+            let (before, _) = profile_frame(st, pw, ph);
+            let t0 = std::time::Instant::now();
+            let handled = act(st);
+            let input_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            let (after, frame_ms) = profile_frame(st, pw, ph);
+            rows.push(MenuLatencyRow {
+                name,
+                input_ms,
+                frame_ms,
+                total_ms: input_ms + frame_ms,
+                feedback: handled && after != before,
+            });
+        };
+        // Main-menu hub open (click PLAY).
+        st.screen = ScreenId::Main;
+        st.nav.hub = None;
+        measure(&mut st, "hub_open", &mut |s| {
+            let Some((r, _)) =
+                s.widgets(w, h).into_iter().find(|(_, a)| *a == Action::Shell(shell::ShellAct::Hub(shell::Hub::Play)))
+            else {
+                return false;
+            };
+            let (x, y) = r.center();
+            s.click(w, h, x, y);
+            s.nav.hub == Some(shell::Hub::Play)
+        });
+        // Dropdown open (first Options field with a dropdown source).
+        st.screen = ScreenId::Options;
+        measure(&mut st, "dropdown_open", &mut |s| {
+            let Some((r, a)) = s.widgets(w, h).into_iter().find(|(_, a)| s.dropdown_source(*a).is_some()) else {
+                return false;
+            };
+            s.open_dropdown(a, r) && s.kit.dropdown.is_some()
+        });
+        st.kit.dropdown = None;
+        // Text-field typing (Multiplayer join address).
+        st.screen = ScreenId::Multiplayer;
+        measure(&mut st, "text_typing", &mut |s| {
+            let Some((r, a)) = s.widgets(w, h).into_iter().find(|(_, a)| matches!(a, Action::Focus(_))) else {
+                return false;
+            };
+            s.activate(h, r, a, r.center().0);
+            let before = s.active_field_mut().map(|t| t.len()).unwrap_or(0);
+            s.edit_input(crate::ui_kit::EditInput::Insert("x".to_string()))
+                && s.active_field_mut().map(|t| t.len()).unwrap_or(0) > before
+        });
+        // Scroll-list scroll (Replays, keyboard page/down through the real list path).
+        st.screen = ScreenId::Replays;
+        measure(&mut st, "list_scroll", &mut |s| {
+            let before = (s.replay_selected, s.replay_scroll);
+            s.list_key(w, h, crate::ui_kit::ListKey::PageDown) && (s.replay_selected, s.replay_scroll) != before
+        });
+        // Modal open (first widget that asks for confirmation).
+        st.screen = ScreenId::Options;
+        measure(&mut st, "modal_open", &mut |s| {
+            let Some((r, a)) = s.widgets(w, h).into_iter().find(|(_, a)| s.confirmation(*a).is_some()) else {
+                return false;
+            };
+            s.activate(h, r, a, r.center().0);
+            s.kit.dialog.is_some()
+        });
+        st.kit.dialog = None;
+        st.kit.confirmed = false;
+        // Tab switch (Options tab other than the current one).
+        measure(&mut st, "tab_switch", &mut |s| {
+            let cur = s.options.tab;
+            let Some((r, a)) = s.widgets(w, h).into_iter().find(|(_, a)| matches!(a, Action::OptTab(t) if *t != cur))
+            else {
+                return false;
+            };
+            s.activate(h, r, a, r.center().0);
+            s.options.tab != cur
+        });
+        st.close_mp_session();
+        Ok(rows)
+    })();
+    crate::menu_motion::set_audit(prev_audit);
+    if !cfg!(test) {
+        settings::set_active(None);
+    }
+    result
 }
 
 #[cfg(test)]

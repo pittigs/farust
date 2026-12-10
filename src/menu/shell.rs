@@ -807,6 +807,8 @@ impl MenuState {
                 c.text_in(Rect::new(r.right() - 22.0, r.y, 14.0, r.h), bold(20.0), "›", col, Align::Right);
             }
         }
+        // Phase 175b: the hub panel slides/fades in (settled on first sight / in audits).
+        let hub_mark = c.batch_mark();
         if let Some(hub) = self.nav.hub {
             let inner = c.titled_panel(l.hub_box, &hub.label(&lang));
             let _ = inner;
@@ -849,6 +851,16 @@ impl MenuState {
                     theme::DIM,
                     Align::Left,
                 );
+            }
+        }
+        {
+            let animate = crate::menu_motion::enabled() && !self.snapshot_mode;
+            let now = crate::menu_motion::now();
+            let mut m = self.motion.borrow_mut();
+            let vis = m.hub_vis(self.nav.hub.is_some(), now, animate);
+            if self.nav.hub.is_some() && vis < 1.0 {
+                let dy = crate::menu_motion::MenuMotion::slide_offset(vis);
+                crate::menu_motion::transform_since(&mut c.batches, &hub_mark, c.h, dy, vis);
             }
         }
         // The new-version notice under the title.
