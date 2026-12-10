@@ -107,7 +107,7 @@ farust install-check                                      # diagnose game folder
 farust detect-preset                                      # "Detect best settings" benchmark
 farust env-vars                                           # every FARUST_* variable (docs/SETTINGS.md)
 farust version                                            # build, sim rules, protocol versions
-farust playtest list                                      # reports filed with F9 in a match
+farust playtest list                                      # reports filed with F9 (match or menus)
 ```
 
 ## Development and verification
@@ -124,6 +124,9 @@ farust balance-parity --quick ; farust faction-balance --faction uef --vs cybran
 farust ai-report --quick ; farust ai-tune eval hard hard52 --maps SCMP_003 --seeds 101-110
 farust mapgen-check --seeds 1-10 --sizes 5,10 ; farust soak --minutes 30
 farust playthrough                                        # every menu flow, scripted
+farust loc-lint --strict --max 0                          # hard-coded UI strings in text-drawing files
+farust ui-audit --baseline docs/ui-audit/baseline.json    # menu audit (docs/UI-ISSUES.md); --screens/--lang/--size
+farust snapshot-archive SHOT.png... --out DIR             # 216-colour archive copies (review shots stay lossless)
 farust bench-render SCMP_001 --units 4096,8192 --frames 30 --no-sim
 ```
 

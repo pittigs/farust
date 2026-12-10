@@ -8522,35 +8522,73 @@ Order: 168 first, because its tools and issue list decide the scope of the rest.
 
 ### Arc AE — Front-end and interaction (168–176)
 
-### Phase 168 — UI audit tooling and issue list (planned)
-- *Lint that covers everything.* `loc-lint` scans every `.rs` file that draws text (any call
-  to `Canvas::text*`, `button`, `titled_panel` or `label`, found by the scan, not by a fixed
-  file list). The first run fixes the lobby strings above. Exit: lint finds the
-  `src/lobby.rs` strings before the fix and 0 after it. A test plants a hard-coded label in a
-  new file and the lint fails.
-- *Rendered-text audit.* `farust ui-audit [--screens all] [--lang de,en,ru,zh] [--size …]`
-  draws every `ScreenId` (and every Options tab, lobby state and match overlay) through
-  the snapshot path. The canvas records every text draw call (string, rect, font size,
-  colour, background) and checks for:
-  untranslated strings (text equal to the English source in a non-English locale, with
-  an allow list for proper names and units), text clipped or overflowing its box,
-  overlapping widgets, contrast below 4.5 : 1 (3 : 1 for large text), clickable targets
-  under 24 logical px, and pseudo-locale (+40 % length) overflow. Output: a JSON report plus
-  one PNG per finding with the box outlined.
-- *Reachability.* Every interactive widget on every screen can be reached and activated
-  by keyboard focus alone (Tab / arrows / Enter / Esc), checked by walking the focus chain.
-  This is also the base for the controller (111).
-- *Lossless snapshots.* Close H-35: review snapshots are saved as lossless PNG, and the
-  216-colour reduction applies only to the archived copies.
-- *Issue list.* `docs/UI-ISSUES.md` (the same format as HUD-ISSUES), filled from the audit
-  report, this section's walkthrough findings and an owner menu walkthrough (about 15
-  minutes: start the game, set up a 2v2 skirmish, change three options, watch a replay,
-  quit; F9 works in menus too — see below). Each row is assigned to 169–176 or waived.
-- *F9 in menus.* The Phase 147 report key also works in the front end (screen id, focused
-  widget, cursor and screenshot; no replay).
-- Exit: `ui-audit` runs in CI on the snapshot path. The baseline report is committed, and
-  later phases may only lower its counts. UI-ISSUES lists every finding with an owner
-  phase.
+### Phase 168 — UI audit tooling and issue list (done 2026-12-10; the owner menu walkthrough is open)
+
+The tools and the issue list that scope Phases 169–176. UI / input only: `RULES_VERSION`
+and `PROTOCOL_VERSION` unchanged, `sim-run --ticks 10000 --hash` still `35db8f2bd7a6faf2`.
+
+- **Lint that covers everything.** `loc-lint` no longer reads a fixed file list: it walks
+  `src/` and lints every file that draws text (a `Canvas` file calling `text`, `text_in`,
+  `button`, `chrome`, `titled_panel`, `footer_status`, `cycler`, `label`, `labeled_row`,
+  `loading_overlay` or `text_field`; multi-line calls, `tr(` / `tr_lang(` anywhere in the
+  call, test modules skipped). On the base commit it finds the `src/lobby.rs` strings
+  (`SELECT MAP`, `START GAME`, the hint line, column headers, error lines) plus strings in
+  `hud_parity.rs`, `playtest_screen.rs`, `friends_screen.rs`, `hud.rs` and two menu text
+  fields; all are fixed with 59 new keys in all 11 languages. Now **0 findings in 27 files**;
+  CI runs `loc-lint --strict --max 0`. The lobby error colour no longer depends on the
+  English text (`status_err`). Tests: the old lobby source is flagged, a planted label in a
+  new file under `src/menu/` is found, the new keys exist in every language.
+- **Rendered-text audit.** `farust ui-audit [GAME_DIR] [--screens all|ID,..] [--lang
+  all|us,de,en,zh,..] [--size WxH,..] [--out DIR] [--no-png] [--png-limit N] [--no-pseudo]
+  [--baseline FILE] [--write-baseline FILE]`. `ui_kit::Canvas` gets an optional `DrawLog`
+  (every text draw with string, rect, box, size, colour, the background under it, and what a
+  fit shortened; fills and modal layers). 39 menu states (every `ScreenId`, the seven Options
+  tabs, skirmish with 2 / 8 slots and a start error, the multiplayer lobby, five first-run
+  steps, the F9 note box) on fixed fixtures (24 maps, 20 replays, 12 mods, two reports, fixed
+  patch notes, fixed per-user folders) are drawn at 1280×720 and 1920×1080 in 11 languages
+  plus pseudo-locale. Checks: untranslated (vs the English draw of the same state; allow list
+  for names, units, data, file names), clipped / shortened, overlapping text and widgets per
+  modal layer, contrast (WCAG in linear light; 4.5 : 1, 3 : 1 for ≥ 18 px bold / 24 px),
+  targets < 24 logical px, pseudo overflow, keyboard reachability. Output `report.json` plus
+  one PNG per finding (CPU rasteriser of the same batches, magenta box). English content text
+  (changelog, briefings, challenges, achievements, lore) is its own kind,
+  `untranslated_content`, reported but not gated. 936 draws in ~3 s without FA data, ~20 s
+  with the FA TrueType fonts.
+- **Baseline and CI.** `docs/ui-audit/baseline.json` (fallback font, as CI): untranslated
+  2284, clipped 1114, contrast 352, pseudo_overflow 265, small_target 205, overlap 163,
+  unreachable 3 (+ 2910 untranslated_content). The `cli-perf` job runs it against the
+  baseline (any count above fails: "fix them, never raise the baseline"), uploads the report
+  and up to 200 PNGs. Identical counts on this machine and with an empty `HOME`.
+- **Reachability / focus model.** `ui_kit::Focus<A>` (current action, `apply(widgets,
+  FocusMove)`), `focus_order` (reading order) and `focus_step` (Tab / Shift+Tab wrap,
+  arrows by geometry), `Canvas::focus_ring`. Documented in the `ui_kit` module docs for
+  Phase 170. The menu uses it: Tab / Shift+Tab / arrows / Enter / Space / Esc on every screen;
+  Tab leaves a text field; Left / Right step Options sliders; Up / Down move the skirmish map
+  selection. The audit walks the chain on every state: every widget on all 39 states is
+  reached; three lists need the mouse wheel (U-20). Scripted test: main menu → skirmish →
+  start by keyboard only.
+- **Lossless snapshots.** H-35 closed: review snapshots (`--snapshot`, audit PNGs, F9 shots)
+  are RGBA; `farust snapshot-archive` makes the 216-colour archive copies.
+- **F9 in menus.** The Phase 147 report key works in the front end: a note box, then a
+  report with screen id (`Options/Graphics`, `FirstRun/Language`, …), focused widget,
+  hovered widget, cursor, window and screenshot, session `menu`, no replay (`playtest open`
+  says so; the Playtest screen lists them).
+- **Issue list.** `docs/UI-ISSUES.md`: 30 rows (28 open with an owner phase: 169 ×5,
+  170 ×13, 171 ×6, 172 ×1, 174 ×2, 176 ×1 content decision; 2 fixed), evidence PNGs in
+  `docs/phase168/findings/`. Two S1: Replays / Mods lists not keyboard-scrollable, and
+  cn / tw / kr text draws as `???` (no CJK glyphs in either font).
+- **Snapshots** `docs/phase168/{before,after}/`: skirmish, English + German, 1280×720 and
+  1920×1080 lossless, 2560×1440 as archive copies. Before: the German skirmish screen shows
+  `SELECT MAP`, `START GAME`, the English hint and headers; after: all German.
+- Checks: `cargo test --release` 1191 passed / 0 failed / 8 ignored, with and without FA
+  data (16 new); `cargo clippy --all-targets -- -D warnings` and `cargo fmt --check` clean;
+  `loc-lint` 0; `ui-audit` at the baseline.
+- **Open.** (1) Owner menu walkthrough, about 15 minutes, with F9 (checklist in
+  `docs/UI-ISSUES.md`; `docs/PLAY-SESSION.md` lives on the unmerged `t3/plan-next-steps`
+  branch, so the checklist moves there when that merges). (2) In-match overlays are drawn
+  by `hud.rs` builders, not `Canvas`, so they are not audited yet (U-28 → 172).
+  (3) Glyph coverage is not checked by the audit (U-26 found by eye). (4) Owner decides per
+  language whether content text is translated or waived (U-25 → 176).
 
 ### Phase 169 — Front-end shell and navigation (planned)
 - *Main menu by intent.* Four hubs instead of 12 buttons: **Play** (Continue, Campaign,

@@ -25,6 +25,9 @@ pub(super) struct UpdatePage {
     pub(super) scroll: usize,
     /// Phase 96 legacy replay worker (verify / watch through an archived build).
     legacy_rx: Option<mpsc::Receiver<Result<String, String>>>,
+    /// Text shown instead of the bundled changelog (`farust ui-audit` uses a fixed fixture so
+    /// its baseline does not move with every CHANGELOG entry).
+    pub(super) changelog: Option<&'static str>,
 }
 
 impl UpdatePage {
@@ -201,7 +204,7 @@ impl MenuState {
             let tag = if o.newer { "NEW RELEASE" } else { "LATEST RELEASE" };
             md.push_str(&format!("# {tag}: {title}\n\n{}\n\n{}\n\n", o.latest.link(), o.latest.body));
         }
-        md.push_str(CHANGELOG);
+        md.push_str(self.update.changelog.unwrap_or(CHANGELOG));
         let fonts = c.fonts;
         let mut wrap_fn = |s: &str, bullet: bool| {
             let w = if bullet { width - 30.0 } else { width };

@@ -6,7 +6,7 @@
 # Layout (each box is a parallel job; target wall time <= 15 min, see docs/PLAN.md Phase 119):
 #   build (6 OS)  --nextest archive-->  test shards (3 each; macos-latest: 2)
 #   fmt           clippy x5 (host, --features steam, windows-gnu, macOS arm64, macOS x86_64)
-#   cli + perf gate (CLI sim golden, parser fuzzers, ticks/s vs base)
+#   cli + perf gate (CLI sim golden, parser fuzzers, loc-lint + ui-audit baseline, ticks/s vs base)
 #   docs          (Phase 116: mdBook site over docs/modding; any mdBook warning fails it)
 #   msi (2 OS)    (Phase 167: Windows x64 + arm64 zip and MSI, silent install/upgrade/uninstall)
 #   ci-ok         (one status that is green only when every job above passed)
@@ -162,6 +162,21 @@ jobs:
           test -n "$want" && test "$hash" = "$want"
       - name: Parser fuzzers (synthetic corpus)
         run: target/release/farust fuzz-parsers --no-real --iters 20000
+      # Phase 168: no hard-coded UI string in any text-drawing file, and the menu audit
+      # (untranslated / clipped / overlap / contrast / small targets / pseudo-locale overflow /
+      # keyboard reachability, 39 states x 2 sizes x 11 languages, fallback font) never above
+      # the committed baseline. Lower it with --write-baseline when a phase fixes findings.
+      - name: loc-lint (0 hard-coded UI strings)
+        run: target/release/farust loc-lint --strict --max 0
+      - name: UI audit against docs/ui-audit/baseline.json
+        run: target/release/farust ui-audit --baseline docs/ui-audit/baseline.json --out target/ui-audit --png-limit 200
+      - name: Upload the UI audit report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-audit
+          path: target/ui-audit
+          if-no-files-found: ignore
       # The gate's self-test (same build passes, injected slowdown fails) runs nightly.
       - name: Ticks/s regression gate against the base commit
         env:

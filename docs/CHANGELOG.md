@@ -10,6 +10,13 @@ of every phase are in `docs/PLAN.md`.
 
 ### rules v29 — current (protocol v31, replay header v9, settings schema 16)
 
+- **Phase 168: menu keyboard navigation and UI audit** (no rules change). Every menu screen
+  works with the keyboard alone: Tab / Shift+Tab and the arrow keys move a gold focus ring,
+  Enter or Space activates, Esc clears it. F9 now files a playtest report from the menus
+  too (screen, focused widget and a screenshot). The skirmish lobby, playtest, friends and
+  transmission-log screens are fully translated. For developers: `farust ui-audit` checks
+  every menu screen in all languages (CI keeps the counts from rising) and the issue list is
+  in `docs/UI-ISSUES.md`.
 - **Phase 167: Windows installer** (no rules change). Windows downloads are now an MSI
   installer for x64 and Windows on ARM (`frontier-rift-<version>-windows-<x64|arm64>.msi`):
   installs into Program Files, adds a Start menu entry and an optional desktop shortcut,

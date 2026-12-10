@@ -7,6 +7,9 @@
 //!   batched per texture in painter's order.
 //! - [`UiRenderer`]: one textured-quad pipeline drawing a canvas to any view; used by the
 //!   window ([`WindowGpu`]) and offscreen PNG snapshots ([`render_png`]).
+//! - Phase 168: [`DrawLog`] (an auditing canvas records every text draw call and fill; see
+//!   `farust ui-audit`) and the keyboard focus model ([`Focus`], [`focus_step`],
+//!   [`Canvas::focus_ring`]).
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -322,6 +325,9 @@ pub struct Fonts {
     /// bits). Faces are picked for `px * raster`, so scaled-up UI text samples a larger
     /// baked face instead of magnifying a small one; metrics stay in logical pixels.
     raster: std::sync::atomic::AtomicU32,
+    /// Phase 168: while an auditing canvas draws, [`Fonts::fit`] notes `shortened -> full`
+    /// for every string it truncated, so the audit can report clipped text.
+    fit_log: std::sync::Mutex<Option<HashMap<String, String>>>,
 }
 
 impl Fonts {
@@ -332,6 +338,7 @@ impl Fonts {
             faces: Vec::new(),
             white_uv: [0.5, 0.5],
             raster: std::sync::atomic::AtomicU32::new(1.0f32.to_bits()),
+            fit_log: std::sync::Mutex::new(None),
         }
     }
 
@@ -370,6 +377,7 @@ impl Fonts {
             faces: specs.iter().map(|(k, _, _)| *k).zip(faces).collect(),
             white_uv,
             raster: std::sync::atomic::AtomicU32::new(1.0f32.to_bits()),
+            fit_log: std::sync::Mutex::new(None),
         }
     }
 
@@ -483,7 +491,29 @@ impl Fonts {
             }
         }
         out.push_str("...");
+        if let Ok(mut g) = self.fit_log.lock()
+            && let Some(log) = g.as_mut()
+        {
+            log.insert(out.clone(), s.to_string());
+        }
         out
+    }
+
+    /// Phase 168: starts (`true`) or stops noting truncations (see `fit_log`).
+    pub fn set_fit_log(&self, on: bool) {
+        if let Ok(mut g) = self.fit_log.lock() {
+            *g = on.then(HashMap::new);
+        }
+    }
+
+    /// Phase 168: the full string `shown` was truncated from, while the fit log is on.
+    pub fn fitted_from(&self, shown: &str) -> Option<String> {
+        self.fit_log.lock().ok()?.as_ref()?.get(shown).cloned()
+    }
+
+    /// Whether the TrueType faces are loaded (`false`: the 3x5 HUD glyph fallback).
+    pub fn is_fallback(&self) -> bool {
+        self.faces.is_empty()
     }
 }
 
@@ -577,6 +607,194 @@ pub struct Canvas<'a> {
     pub hover: Option<(f32, f32)>,
     pub classic: Option<ClassicPalette>,
     pub batches: Vec<Batch>,
+    /// Phase 168: `Some` on an auditing canvas: every text draw call and fill is recorded.
+    pub log: Option<Box<DrawLog>>,
+    /// Box handed to the text being drawn by [`Canvas::text_in`] (audit only).
+    pending_bounds: Option<Rect>,
+}
+
+// ---------------------------------------------------------------------------
+// Phase 168: draw-call recorder (`farust ui-audit`)
+// ---------------------------------------------------------------------------
+
+/// One text draw call on an auditing canvas (logical pixels).
+#[derive(Debug, Clone, PartialEq)]
+pub struct TextRec {
+    pub text: String,
+    /// Ink box: pen position, measured advance and line height.
+    pub rect: Rect,
+    /// The box the caller laid the text into ([`Canvas::text_in`] and every widget), if any.
+    pub bounds: Option<Rect>,
+    pub px: f32,
+    pub bold: bool,
+    /// Text colour as drawn (linear, like the shader).
+    pub color: [f32; 4],
+    /// Opaque colour under the text centre: every fill drawn before it, composited over
+    /// [`CLEAR`].
+    pub background: [f32; 4],
+    /// The full string when [`Fonts::fit`] shortened it with "...".
+    pub truncated_from: Option<String>,
+}
+
+/// One filled area (rect, gradient, image) with its mean colour.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FillRec {
+    pub rect: Rect,
+    pub color: [f32; 4],
+}
+
+/// Everything an auditing canvas drew, in painter's order.
+#[derive(Debug, Clone, Default)]
+pub struct DrawLog {
+    pub texts: Vec<TextRec>,
+    pub fills: Vec<FillRec>,
+    /// Text indices where a modal layer starts (a dimming fill over the whole canvas).
+    pub layers: Vec<usize>,
+}
+
+impl DrawLog {
+    /// Opaque colour at `(x, y)` from the fills recorded so far, over [`CLEAR`].
+    pub fn background_at(&self, x: f32, y: f32) -> [f32; 4] {
+        let mut c = [CLEAR[0] as f32, CLEAR[1] as f32, CLEAR[2] as f32, 1.0];
+        for f in self.fills.iter().filter(|f| f.rect.contains(x, y)) {
+            let a = f.color[3].clamp(0.0, 1.0);
+            for i in 0..3 {
+                c[i] = f.color[i] * a + c[i] * (1.0 - a);
+            }
+        }
+        c
+    }
+}
+
+/// WCAG relative luminance of a linear colour (the UI shader blends in linear space).
+pub fn luminance(c: [f32; 4]) -> f32 {
+    0.2126 * c[0].clamp(0.0, 1.0) + 0.7152 * c[1].clamp(0.0, 1.0) + 0.0722 * c[2].clamp(0.0, 1.0)
+}
+
+/// WCAG contrast ratio of `fg` (alpha-composited) over the opaque `bg`.
+pub fn contrast_ratio(fg: [f32; 4], bg: [f32; 4]) -> f32 {
+    let a = fg[3].clamp(0.0, 1.0);
+    let over = [fg[0] * a + bg[0] * (1.0 - a), fg[1] * a + bg[1] * (1.0 - a), fg[2] * a + bg[2] * (1.0 - a), 1.0];
+    let (l1, l2) = (luminance(over), luminance(bg));
+    (l1.max(l2) + 0.05) / (l1.min(l2) + 0.05)
+}
+
+// ---------------------------------------------------------------------------
+// Phase 168: keyboard focus model
+// ---------------------------------------------------------------------------
+//
+// A screen's interactive widgets are its `(Rect, A)` list (the same list hit-testing uses);
+// focus is the *action* of the focused widget, not an index, so it survives a relayout.
+//
+// - Tab / Shift+Tab: [`FocusMove::Next`] / [`FocusMove::Prev`] in reading order (rows top
+//   to bottom, left to right inside a row), wrapping.
+// - Arrow keys: [`FocusMove::Up`] / `Down` / `Left` / `Right` to the nearest widget in that
+//   direction (no wrap; stays put at an edge).
+// - Enter / Space: the screen activates the focused widget exactly like a click on it.
+// - Esc: the screen's back action (unchanged).
+//
+// Screens keep a [`Focus<A>`] and draw [`Canvas::focus_ring`] around the focused rect.
+// The controller (Phase 111) maps the d-pad and A / B onto the same moves.
+
+/// A focus move (key press).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FocusMove {
+    Next,
+    Prev,
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+/// Keyboard focus on a screen: the focused widget's action, if any.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Focus<A> {
+    pub current: Option<A>,
+}
+
+impl<A> Default for Focus<A> {
+    fn default() -> Self {
+        Self { current: None }
+    }
+}
+
+impl<A: Copy + PartialEq> Focus<A> {
+    /// The focused widget in `widgets` (`None` when nothing is focused or it is gone).
+    pub fn get(&self, widgets: &[(Rect, A)]) -> Option<(Rect, A)> {
+        let cur = self.current?;
+        widgets.iter().find(|(_, a)| *a == cur).copied()
+    }
+
+    /// Applies a move; returns the newly focused widget.
+    pub fn apply(&mut self, widgets: &[(Rect, A)], mv: FocusMove) -> Option<(Rect, A)> {
+        self.current = focus_step(widgets, self.current, mv);
+        self.get(widgets)
+    }
+
+    pub fn clear(&mut self) {
+        self.current = None;
+    }
+}
+
+/// Indices of `widgets` in reading order (rows of 8 logical px, then x); duplicate actions
+/// (one action drawn as two rects) keep their first rect only.
+pub fn focus_order<A: PartialEq>(widgets: &[(Rect, A)]) -> Vec<usize> {
+    let mut idx: Vec<usize> =
+        (0..widgets.len()).filter(|&i| !widgets[..i].iter().any(|(_, a)| *a == widgets[i].1)).collect();
+    idx.sort_by(|&a, &b| {
+        let (ra, rb) = (widgets[a].0, widgets[b].0);
+        let (ya, yb) = ((ra.y / 8.0).floor(), (rb.y / 8.0).floor());
+        ya.total_cmp(&yb).then(ra.x.total_cmp(&rb.x))
+    });
+    idx
+}
+
+/// The action focused after `mv` from `current` (see the module notes above).
+pub fn focus_step<A: Copy + PartialEq>(widgets: &[(Rect, A)], current: Option<A>, mv: FocusMove) -> Option<A> {
+    let order = focus_order(widgets);
+    if order.is_empty() {
+        return None;
+    }
+    let pos = current.and_then(|c| order.iter().position(|&i| widgets[i].1 == c));
+    let n = order.len();
+    match (mv, pos) {
+        (FocusMove::Next, None) => Some(widgets[order[0]].1),
+        (FocusMove::Prev, None) => Some(widgets[order[n - 1]].1),
+        (FocusMove::Next, Some(p)) => Some(widgets[order[(p + 1) % n]].1),
+        (FocusMove::Prev, Some(p)) => Some(widgets[order[(p + n - 1) % n]].1),
+        // Arrows with nothing focused start at the first widget.
+        (_, None) => Some(widgets[order[0]].1),
+        (dir, Some(p)) => {
+            let from = widgets[order[p]].0;
+            let (fx, fy) = from.center();
+            let mut best: Option<(f32, usize)> = None;
+            for &i in &order {
+                if i == order[p] {
+                    continue;
+                }
+                let r = widgets[i].0;
+                let (cx, cy) = r.center();
+                // Primary distance must point the right way past the current rect's edge
+                // (half-way overlap allowed); the cross-axis offset costs double.
+                let (primary, cross) = match dir {
+                    FocusMove::Up if r.bottom() <= from.y + from.h * 0.5 => (fy - cy, (cx - fx).abs()),
+                    FocusMove::Down if r.y >= from.bottom() - from.h * 0.5 => (cy - fy, (cx - fx).abs()),
+                    FocusMove::Left if r.right() <= from.x + from.w * 0.5 => (fx - cx, (cy - fy).abs()),
+                    FocusMove::Right if r.x >= from.right() - from.w * 0.5 => (cx - fx, (cy - fy).abs()),
+                    _ => continue,
+                };
+                if primary <= 0.0 {
+                    continue;
+                }
+                let score = primary + 2.0 * cross;
+                if best.is_none_or(|(b, _)| score < b) {
+                    best = Some((score, i));
+                }
+            }
+            Some(best.map_or(widgets[order[p]].1, |(_, i)| widgets[i].1))
+        }
+    }
 }
 
 impl<'a> Canvas<'a> {
@@ -587,7 +805,7 @@ impl<'a> Canvas<'a> {
             None
         };
         fonts.set_raster_scale(1.0);
-        Self { w, h, scale: 1.0, fonts, images, hover, classic, batches: Vec::new() }
+        Self { w, h, scale: 1.0, fonts, images, hover, classic, batches: Vec::new(), log: None, pending_bounds: None }
     }
 
     /// Phase 90: a canvas for a `phys_w`×`phys_h` target drawn at UI `scale`: the logical
@@ -610,6 +828,35 @@ impl<'a> Canvas<'a> {
     /// Rounds a logical coordinate to the physical pixel grid.
     fn snap(&self, v: f32) -> f32 {
         (v * self.scale).round() / self.scale
+    }
+
+    /// Phase 168: turns this canvas into an auditing one (see [`DrawLog`]).
+    pub fn start_log(&mut self) {
+        self.log = Some(Box::default());
+        self.fonts.set_fit_log(true);
+    }
+
+    /// Phase 168: ends recording and returns the log.
+    pub fn take_log(&mut self) -> DrawLog {
+        self.fonts.set_fit_log(false);
+        self.log.take().map(|b| *b).unwrap_or_default()
+    }
+
+    fn log_fill(&mut self, r: Rect, color: [f32; 4]) {
+        let full = r.w * r.h >= self.w * self.h * 0.95 && color[3] >= 0.4;
+        if let Some(log) = self.log.as_mut() {
+            log.fills.push(FillRec { rect: r, color });
+            if full && !log.texts.is_empty() && log.layers.last() != Some(&log.texts.len()) {
+                log.layers.push(log.texts.len());
+            }
+        }
+    }
+
+    /// Phase 168: the keyboard focus indicator around `r` (drawn on top of the widget).
+    pub fn focus_ring(&mut self, r: Rect) {
+        let col = self.classic.map_or(theme::GOLD, |p| p.title_gold);
+        self.outline(r.inset(-3.0), 2.0, col);
+        self.outline(r.inset(-5.0), 1.0, [0.0, 0.0, 0.0, 0.8]);
     }
 
     pub fn set_classic(&mut self, pal: Option<ClassicPalette>) {
@@ -652,16 +899,19 @@ impl<'a> Canvas<'a> {
     }
 
     pub fn rect(&mut self, r: Rect, color: [f32; 4]) {
+        self.log_fill(r, color);
         let uv = self.white_uv();
         self.quad4(Tex::Atlas, r, uv, [color; 4]);
     }
 
     pub fn gradient_v(&mut self, r: Rect, top: [f32; 4], bottom: [f32; 4]) {
+        self.log_fill(r, mix4(top, bottom));
         let uv = self.white_uv();
         self.quad4(Tex::Atlas, r, uv, [top, top, bottom, bottom]);
     }
 
     pub fn gradient_h(&mut self, r: Rect, left: [f32; 4], right: [f32; 4]) {
+        self.log_fill(r, mix4(left, right));
         let uv = self.white_uv();
         self.quad4(Tex::Atlas, r, uv, [left, right, right, left]);
     }
@@ -731,6 +981,12 @@ impl<'a> Canvas<'a> {
         if !self.images.contains(name) {
             return false;
         }
+        if self.log.is_some()
+            && let Some(img) = self.images.get(name)
+        {
+            let m = image_mean(img);
+            self.log_fill(r, [m[0] * color[0], m[1] * color[1], m[2] * color[2], m[3] * color[3]]);
+        }
         self.quad4(Tex::Image(name.to_string()), r, uv, [color; 4]);
         true
     }
@@ -757,6 +1013,25 @@ impl<'a> Canvas<'a> {
 
     /// Draws `s` with its top-left at `(x, y)`; returns the advance width.
     pub fn text(&mut self, x: f32, y: f32, st: TextStyle, s: &str, color: [f32; 4]) -> f32 {
+        let bounds = self.pending_bounds.take();
+        if self.log.is_some() && !s.trim().is_empty() {
+            let rect = Rect::new(x, y, self.measure(st, s), self.fonts.line_height(st));
+            let truncated_from = self.fonts.fitted_from(s);
+            if let Some(log) = self.log.as_mut() {
+                let (cx, cy) = rect.center();
+                let background = log.background_at(cx, cy);
+                log.texts.push(TextRec {
+                    text: s.to_string(),
+                    rect,
+                    bounds,
+                    px: st.px,
+                    bold: st.font != FontKind::Body,
+                    color,
+                    background,
+                    truncated_from,
+                });
+            }
+        }
         let fonts = self.fonts;
         if let Some(face) = fonts.face(st.font, st.px) {
             let k = st.px / face.px;
@@ -796,6 +1071,7 @@ impl<'a> Canvas<'a> {
             Align::Center => r.x + (r.w - tw) * 0.5,
             Align::Right => r.right() - tw,
         };
+        self.pending_bounds = Some(r);
         self.text(x, r.y + (r.h - lh) * 0.5, st, s, color);
     }
 
@@ -947,11 +1223,11 @@ impl<'a> Canvas<'a> {
         if on {
             self.rect(b.inset(4.0), acc);
         }
-        let label = if on { "ON" } else { "OFF" };
+        let label = if on { crate::loc::tr("ui.on", "ON") } else { crate::loc::tr("ui.off", "OFF") };
         self.text_in(
             Rect::new(b.right() + 10.0, r.y, 60.0, r.h),
             body(15.0),
-            label,
+            &label,
             if on { theme::TEXT } else { theme::DIM },
             Align::Left,
         );
@@ -1643,7 +1919,45 @@ impl UiRenderer {
 
 pub const CLEAR: [f64; 3] = [0.008, 0.011, 0.016];
 
-/// Renders a canvas offscreen and writes it as PNG; returns the adapter description.
+fn mix4(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5, (a[2] + b[2]) * 0.5, (a[3] + b[3]) * 0.5]
+}
+
+/// Mean colour of an sRGB image in linear units (sampled on a coarse grid).
+fn image_mean(img: &RgbaImage) -> [f32; 4] {
+    let (w, h) = (img.width as usize, img.height as usize);
+    if w == 0 || h == 0 || img.pixels.len() < w * h * 4 {
+        return [0.0; 4];
+    }
+    let step = ((w * h) / 4096).max(1);
+    let (mut acc, mut n) = ([0.0f32; 4], 0.0f32);
+    for i in (0..w * h).step_by(step) {
+        let p = &img.pixels[i * 4..i * 4 + 4];
+        for c in 0..3 {
+            acc[c] += srgb_to_linear(p[c]);
+        }
+        acc[3] += f32::from(p[3]) / 255.0;
+        n += 1.0;
+    }
+    acc.map(|v| v / n)
+}
+
+/// sRGB byte to linear (the UI textures are sampled as `Rgba8UnormSrgb`).
+pub fn srgb_to_linear(v: u8) -> f32 {
+    let c = f32::from(v) / 255.0;
+    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+}
+
+/// Linear to an sRGB byte (the render target is `Rgba8UnormSrgb`).
+pub fn linear_to_srgb(v: f32) -> u8 {
+    let c = v.clamp(0.0, 1.0);
+    let s = if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };
+    (s * 255.0).round() as u8
+}
+
+/// Renders a canvas offscreen and writes it as a lossless RGBA PNG (Phase 168, H-35: review
+/// snapshots are never colour-reduced; see `farust snapshot-archive` for archive copies);
+/// returns the adapter description.
 pub fn render_png(
     width: u32,
     height: u32,
@@ -1652,6 +1966,20 @@ pub fn render_png(
     images: &ImageStore,
     build: impl FnOnce(&mut Canvas),
 ) -> Result<String, String> {
+    let (img, adapter) = render_rgba(width, height, fonts, images, build)?;
+    save_png(&img, out)?;
+    Ok(adapter)
+}
+
+/// Renders a canvas offscreen into an RGBA image (Phase 168: also the menu F9 screenshot);
+/// returns it with the adapter description.
+pub fn render_rgba(
+    width: u32,
+    height: u32,
+    fonts: &Fonts,
+    images: &ImageStore,
+    build: impl FnOnce(&mut Canvas),
+) -> Result<(RgbaImage, String), String> {
     let instance = crate::gpu_ctx::instance();
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance,
@@ -1727,8 +2055,7 @@ pub fn render_png(
     }
     drop(mapped);
     buf.unmap();
-    save_png(&RgbaImage { width, height, pixels }, out)?;
-    Ok(format!("{} ({:?})", info.name, info.backend))
+    Ok((RgbaImage { width, height, pixels }, format!("{} ({:?})", info.name, info.backend)))
 }
 
 pub fn save_png(img: &RgbaImage, out: &Path) -> Result<(), String> {
@@ -1930,5 +2257,74 @@ pub mod layout_check {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod phase168_tests {
+    use super::*;
+
+    fn grid() -> Vec<(Rect, u8)> {
+        // Two rows of two buttons, listed out of reading order, plus a duplicate action.
+        vec![
+            (Rect::new(200.0, 100.0, 80.0, 30.0), 2),
+            (Rect::new(10.0, 100.0, 80.0, 30.0), 1),
+            (Rect::new(10.0, 200.0, 80.0, 30.0), 3),
+            (Rect::new(200.0, 200.0, 80.0, 30.0), 4),
+            (Rect::new(200.0, 203.0, 80.0, 30.0), 4),
+        ]
+    }
+
+    #[test]
+    fn tab_walks_reading_order_and_wraps() {
+        let w = grid();
+        let mut f = Focus::default();
+        let mut seen = Vec::new();
+        for _ in 0..5 {
+            seen.push(f.apply(&w, FocusMove::Next).unwrap().1);
+        }
+        assert_eq!(seen, vec![1, 2, 3, 4, 1]);
+        assert_eq!(f.apply(&w, FocusMove::Prev).unwrap().1, 4);
+        f.clear();
+        assert_eq!(f.apply(&w, FocusMove::Prev).unwrap().1, 4);
+        assert_eq!(focus_step::<u8>(&[], None, FocusMove::Next), None);
+    }
+
+    #[test]
+    fn arrows_move_to_the_nearest_widget_and_stop_at_edges() {
+        let w = grid();
+        assert_eq!(focus_step(&w, Some(1), FocusMove::Right), Some(2));
+        assert_eq!(focus_step(&w, Some(1), FocusMove::Down), Some(3));
+        assert_eq!(focus_step(&w, Some(4), FocusMove::Up), Some(2));
+        assert_eq!(focus_step(&w, Some(4), FocusMove::Left), Some(3));
+        assert_eq!(focus_step(&w, Some(1), FocusMove::Up), Some(1), "edge: stays");
+        assert_eq!(focus_step(&w, None, FocusMove::Down), Some(1), "arrows start at the first widget");
+        // A focused action that vanished (relayout) restarts the chain.
+        assert_eq!(focus_step(&w, Some(9), FocusMove::Next), Some(1));
+    }
+
+    #[test]
+    fn auditing_canvas_records_text_boxes_backgrounds_and_truncation() {
+        let fonts = Fonts::fallback();
+        let images = ImageStore::default();
+        let mut c = Canvas::new(400.0, 200.0, &fonts, &images, None);
+        c.start_log();
+        c.rect(Rect::new(0.0, 0.0, 400.0, 200.0), [0.0, 0.0, 0.0, 1.0]);
+        c.button(Rect::new(10.0, 10.0, 60.0, 30.0), "A VERY LONG BUTTON LABEL", WState::default());
+        c.text(10.0, 100.0, body(14.0), "plain", [1.0; 4]);
+        c.focus_ring(Rect::new(10.0, 10.0, 60.0, 30.0));
+        let log = c.take_log();
+        let button = &log.texts[0];
+        assert!(button.text.ends_with("..."), "{}", button.text);
+        assert_eq!(button.truncated_from.as_deref(), Some("A VERY LONG BUTTON LABEL"));
+        assert_eq!(button.bounds, Some(Rect::new(10.0, 10.0, 60.0, 30.0)));
+        let plain = &log.texts[1];
+        assert_eq!((plain.text.as_str(), plain.bounds, plain.truncated_from.clone()), ("plain", None, None));
+        assert_eq!(plain.background, [0.0, 0.0, 0.0, 1.0]);
+        assert!(contrast_ratio(plain.color, plain.background) > 20.0);
+        assert!(contrast_ratio([0.02, 0.02, 0.02, 1.0], [0.0, 0.0, 0.0, 1.0]) < 2.0);
+        // Logging off: nothing recorded, no fit notes.
+        assert!(c.log.is_none() && fonts.fitted_from(&button.text).is_none());
+        assert_eq!(linear_to_srgb(srgb_to_linear(200)), 200);
     }
 }

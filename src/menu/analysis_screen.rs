@@ -918,7 +918,6 @@ pub(super) fn analyze_replay_sync(game_dir: &Path, path: &Path) -> Result<(Repla
 }
 
 /// Fixture report for menu layout & classic-theme tests (no FA install required).
-#[cfg(test)]
 pub(super) fn analysis_screen_fixture() -> (Replay, CoachReport) {
     use crate::coach::suite::{
         IDLE_FACTORY_DURATION_TICKS, InjectionSpec, MASS_OVERFLOW_DURATION_TICKS, MistakeKind, record_game,
