@@ -9597,3 +9597,31 @@ costs right now.
   and DE in `docs/phase180/`; strings in 11 languages; UI only (rules, protocol and the
   `sim-run` hash unchanged; if a number is not observable without a sim change, record
   it as split out).
+
+
+### Phase 181 — Projectiles that look right (claimed 2026-12-10)
+Owner report from play (2026-12-10): bullets look badly off. A frame from a fresh AI-vs-AI
+fight (`docs/phase181/before_scmp016_uef_cybran_1100s.png`, replay
+`docs/phase181/fight_scmp016_uef_cybran.farust-replay`, rules 31, from 11:00, camera
+`follow-fight`) shows two things: (1) long, thin, straight cyan-white lines that cross half
+the map and stay in place across frames 0.25 s apart, which FA never shows; (2) at play zoom
+the shells themselves hardly read. FA's look comes from the projectile blueprint's
+`Display.Mesh` (with its own scale and glow), the projectile script's `FxTrails` /
+`PolyTrail` emitters with their own width, length, texture and lifetime, and the beam blueprints
+of beam weapons. farust reads these (`src/effects.rs`, coverage 404 / 404 weapons), so the
+fault is in how they are drawn.
+- First find what the long lines are (a projectile streak, a beam whose end point is not
+  updated, a poly-trail whose first point stays at the muzzle, an order or adjacency line,
+  or something else) and fix the cause.
+- Then compare each projectile class against FA's data and fix the drawing: the mesh at the
+  blueprint scale with its glow, the poly-trail with the blueprint's width, length, texture,
+  fade and colour (no hard, uniform lines), emitter trails, tracer length tied to speed and
+  frame time, artillery arcs, missile smoke, laser bolts and beam weapons, the muzzle flash at
+  the muzzle, and the impact at the real hit point. Make sure it looks right at every zoom,
+  with the Phase 140 pixel floors, and is interpolated (it already is: `src/interp.rs`).
+- One close-up frame strip per faction for direct-fire, artillery, missiles, AA and beams
+  (`farust effects strip projectile:<UNIT_ID>` if needed), plus the same replay frame
+  before / after in `docs/phase181/`. Content factions get the same pass in their own style.
+- Exit: render only (rules, protocol and the `sim-run` hash unchanged); no projectile or trail
+  draws longer than its blueprint length; the Phase 154 / 175 performance gates hold in a
+  200-unit battle; owner look check.
