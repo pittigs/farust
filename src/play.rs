@@ -734,6 +734,8 @@ pub struct PlaySession {
     pub challenge_result: Option<crate::challenge::MatchResult>,
     /// Phase 104: achievement unlock toasts.
     pub toasts: Vec<crate::achievements::Toast>,
+    /// Phase 170: last notice taken from the shared toast queue (`ui_kit::toasts`).
+    pub toast_seen: u64,
     /// Phase 147: playtest note box + reports filed in this match.
     pub playtest: crate::playtest::PlaytestState,
     /// Phase 172: top-bar interactive state (economy rate/stored toggles, score pod collapse, jump).
@@ -776,6 +778,7 @@ impl PlaySession {
             challenge,
             challenge_result: None,
             toasts: Vec::new(),
+            toast_seen: 0,
             playtest: Default::default(),
             top_bar: Default::default(),
             alerts,
@@ -832,6 +835,7 @@ impl PlaySession {
             challenge,
             challenge_result: None,
             toasts: Vec::new(),
+            toast_seen: 0,
             playtest: Default::default(),
             top_bar: Default::default(),
             alerts: Default::default(),
@@ -4653,6 +4657,16 @@ impl ApplicationHandler for PlayApp {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         // Phase 147: background playtest writers finish into toasts.
         self.poll_playtest_jobs();
+        // Phase 170: notices posted to the shared toast queue show on the match HUD too.
+        if let Ok(q) = crate::ui_kit::toasts().lock() {
+            for t in q.since(&mut self.session.toast_seen) {
+                self.session.toasts.push(crate::achievements::Toast {
+                    name: t.text,
+                    description: String::new(),
+                    born: Instant::now(),
+                });
+            }
+        }
         // Phase 100: queued enhancements go out when the unit is free.
         self.session.pump_enh_queue();
         if let Some(st) = self.state.as_ref() {

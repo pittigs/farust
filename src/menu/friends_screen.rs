@@ -501,10 +501,11 @@ impl MenuState {
         let l = self.friends_layout_now(c.w, c.h);
         let hover = |c: &Canvas, r: Rect| WState { hover: c.is_hover(r), ..Default::default() };
         let st = hover(c, l.add_field);
-        c.text_field(
+        self.field(
+            c,
             l.add_field,
             &page.add_name,
-            self.focus == FocusField::FriendName,
+            FocusField::FriendName,
             &crate::loc::tr("ui.friends.name_placeholder", "friend's name"),
             st,
         );

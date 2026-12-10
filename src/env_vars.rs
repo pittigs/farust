@@ -126,6 +126,11 @@ pub const ENV_VARS: &[EnvVar] = &[
         Class::Dev,
         "folder of the bundled farust-content package (default: next to the executable, ../share/farust, the app bundle's Resources, ./content)",
     ),
+    env(
+        "FARUST_NO_SYSTEM_FONTS",
+        Class::Dev,
+        "do not look for an installed CJK font; draw CJK text with the bundled subset only (Phase 170)",
+    ),
     env("FARUST_CPU_PARTICLES", Class::Dev, "slot budget of the CPU particle fallback"),
     env("FARUST_CULL", Class::Dev, "=cpu forces CPU frustum culling"),
     env("FARUST_STRICT_PERF", Class::Dev, "enforce the latency-probe frame budget in debug builds"),

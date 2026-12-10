@@ -186,7 +186,8 @@ impl MenuState {
                 tr(&format!("chal.cat.{}", ch.category()), ch.category()),
                 faction_name(ch.faction())
             );
-            c.text_in(Rect::new(r.x, r.y, r.w - 8.0, r.h), body(12.0), &tag, theme::DIM, Align::Right);
+            // Phase 170 (U-17): secondary text on a button row in TEXT (DIM is 3.4 : 1 there).
+            c.text_in(Rect::new(r.x, r.y, r.w - 8.0, r.h), body(12.0), &tag, theme::TEXT, Align::Right);
         }
         // Detail panel.
         let d = self.challenge_detail(cnt);

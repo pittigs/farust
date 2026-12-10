@@ -267,10 +267,10 @@ fn compute_layout(w: f32, h: f32, page: &AnalysisPage) -> AnalysisLayout {
     let series_tabs: Vec<(Rect, CoachSeries)> = CoachSeries::ALL
         .into_iter()
         .enumerate()
-        .map(|(i, s)| (Rect::new(inner_x + i as f32 * (st_w + st_gap), st_y, st_w, 22.0), s))
+        .map(|(i, s)| (Rect::new(inner_x + i as f32 * (st_w + st_gap), st_y, st_w, 24.0), s))
         .collect();
 
-    let plot_y = st_y + 28.0;
+    let plot_y = st_y + 30.0;
     let plot_h = (eco_panel.bottom() - 34.0 - plot_y).max(60.0);
     let plot = Rect::new(inner_x + 48.0, plot_y, (inner_w - 58.0).max(80.0), plot_h);
 
@@ -294,8 +294,8 @@ fn compute_layout(w: f32, h: f32, page: &AnalysisPage) -> AnalysisLayout {
             AnalysisTab::Summary => 0,
         };
         let row_y0 = dt_y + 32.0;
-        let row_h = 22.0;
-        let pitch = 25.0;
+        let row_h = 24.0;
+        let pitch = 26.0;
         let max_rows = ((detail_panel.bottom() - 10.0 - row_y0) / pitch).floor().max(0.0) as usize;
         let start = page.detail_scroll.min(count.saturating_sub(1));
         for (slot, idx) in (start..count).take(max_rows).enumerate() {
@@ -312,8 +312,9 @@ fn compute_layout(w: f32, h: f32, page: &AnalysisPage) -> AnalysisLayout {
     if let Some(p) = page.current_player() {
         let total = p.findings.len();
         let list_y0 = findings_panel.y + 62.0;
-        let row_h = 54.0;
-        let pitch = 60.0;
+        // Phase 170 (U-12): rows hold the wrapped detail (2 lines) and tip (2 lines).
+        let row_h = 96.0;
+        let pitch = 102.0;
         let list_bottom = findings_panel.bottom() - 34.0;
         let max_rows = ((list_bottom - list_y0) / pitch).floor().max(0.0) as usize;
         let start = page.finding_scroll.min(total.saturating_sub(1));
@@ -324,8 +325,8 @@ fn compute_layout(w: f32, h: f32, page: &AnalysisPage) -> AnalysisLayout {
         if total > max_rows && max_rows > 0 {
             let sy = findings_panel.bottom() - 28.0;
             let sw = 84.0;
-            scroll_prev = Some(Rect::new(right_x + 12.0, sy, sw, 22.0));
-            scroll_next = Some(Rect::new(right_x + right_w - 12.0 - sw, sy, sw, 22.0));
+            scroll_prev = Some(Rect::new(right_x + 12.0, sy - 2.0, sw, 24.0));
+            scroll_next = Some(Rect::new(right_x + right_w - 12.0 - sw, sy - 2.0, sw, 24.0));
         }
     }
 
@@ -561,8 +562,7 @@ impl MenuState {
         let _ = c.titled_panel(l.eco_panel, &tr("coach.eco_curves", "ECONOMY VS REFERENCE"));
         for (r, s) in &l.series_tabs {
             let active = *s == page.series;
-            let lbl = c.fonts.fit(bold(11.0), &s.label(), r.w - 6.0);
-            c.button(*r, &lbl, WState { hover: c.is_hover(*r), active, ..Default::default() });
+            c.button(*r, &s.label(), WState { hover: c.is_hover(*r), active, ..Default::default() });
         }
         draw_eco_chart(c, report, player, page.series, l.plot, l.eco_panel);
 
@@ -570,8 +570,7 @@ impl MenuState {
         let _ = c.titled_panel(l.detail_panel, &page.tab.label());
         for (r, t) in &l.detail_tabs {
             let active = *t == page.tab;
-            let lbl = c.fonts.fit(bold(12.0), &t.label(), r.w - 8.0);
-            c.button(*r, &lbl, WState { hover: c.is_hover(*r), active, ..Default::default() });
+            c.button(*r, &t.label(), WState { hover: c.is_hover(*r), active, ..Default::default() });
         }
         draw_detail_content(c, player, page.tab, l.detail_panel, &l.detail_rows);
 
@@ -588,8 +587,8 @@ impl MenuState {
                 ("r", &s.eco_vs_ref_pct.to_string()),
             ],
         );
-        let kpi = c.fonts.fit(body(12.0), &kpi, inner.w);
-        c.text(inner.x, inner.y + 2.0, body(12.0), &kpi, theme::DIM);
+        let (ks, kpi) = c.fonts.fit_shrink(body(12.0), &kpi, inner.w, 10.0);
+        c.text(inner.x, inner.y + 2.0, ks, &kpi, theme::DIM);
 
         if player.findings.is_empty() {
             c.text_in(
@@ -851,14 +850,11 @@ fn draw_detail_content(c: &mut Canvas, player: &PlayerReport, tab: AnalysisTab, 
                     ],
                 ),
             ];
+            // Phase 170 (U-12): wrapped, not shortened.
             let mut y = panel.y + 68.0;
             for line in &lines {
-                if y + 18.0 > panel.bottom() - 8.0 {
-                    break;
-                }
-                let fitted = c.fonts.fit(body(13.0), line, panel.w - 28.0);
-                c.text(panel.x + 14.0, y, body(13.0), &fitted, theme::TEXT);
-                y += 22.0;
+                let r = Rect::new(panel.x + 14.0, y, panel.w - 28.0, (panel.bottom() - 8.0 - y).max(0.0));
+                y += c.text_wrapped(r, body(13.0), line, theme::TEXT) + 4.0;
             }
         }
     }
@@ -896,14 +892,15 @@ fn draw_finding_row(c: &mut Canvas, r: Rect, f: &Finding, is_top: bool) {
     c.text_in(Rect::new(r.x, r.y + 2.0, r.w - 8.0, 18.0), bold(12.0), &time, theme::ACCENT, Align::Right);
 
     let title_w = (r.w - bw - 115.0).max(40.0);
-    let title_txt = c.fonts.fit(bold(13.0), &f.title(), title_w);
-    c.text(r.x + 16.0 + bw, r.y + 4.0, bold(13.0), &title_txt, theme::TEXT);
+    let (ts, title_txt) = c.fonts.fit_shrink(bold(13.0), &f.title(), title_w, 10.0);
+    c.text(r.x + 16.0 + bw, r.y + 4.0, ts, &title_txt, theme::TEXT);
 
-    let detail = c.fonts.fit(body(12.0), &f.detail(), r.w - 18.0);
-    c.text(r.x + 10.0, r.y + 21.0, body(12.0), &detail, theme::TEXT);
-
-    let tip = c.fonts.fit(body(11.0), &f.tip(), r.w - 18.0);
-    c.text(r.x + 10.0, r.y + 37.0, body(11.0), &tip, theme::DIM);
+    // Phase 170 (U-12): detail and tip wrap inside the row.
+    let body_r = Rect::new(r.x + 10.0, r.y + 22.0, r.w - 18.0, 40.0);
+    let used = c.text_wrapped(body_r, body(12.0), &f.detail(), theme::TEXT);
+    let tip_y = r.y + 24.0 + used;
+    let tip_r = Rect::new(r.x + 10.0, tip_y, r.w - 18.0, (r.bottom() - 2.0 - tip_y).max(0.0));
+    c.text_wrapped(tip_r, body(11.0), &f.tip(), theme::DIM);
 }
 
 /// Helper used by `farust menu --screen analysis --replay FILE --snapshot OUT.png` and tests.

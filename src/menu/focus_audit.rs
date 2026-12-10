@@ -49,6 +49,20 @@ impl MenuState {
     /// Handles a focus key at logical size `w`×`h`. `None`: not a focus key in this state
     /// (the screen's own key handling applies).
     pub(super) fn focus_key(&mut self, w: f32, h: f32, key: FocusKey) -> Option<MenuEvent> {
+        // Phase 170: an open dropdown takes the focus keys (focus trap).
+        if self.kit.dropdown.is_some() {
+            match key {
+                FocusKey::Move(FocusMove::Up | FocusMove::Prev) => {
+                    self.list_key(w, h, ListKey::Up);
+                }
+                FocusKey::Move(FocusMove::Down | FocusMove::Next) => {
+                    self.list_key(w, h, ListKey::Down);
+                }
+                FocusKey::Move(_) => {}
+                FocusKey::Activate => return Some(self.dropdown_pick(h, None)),
+            }
+            return Some(MenuEvent::None);
+        }
         let ws = self.widgets(w, h);
         match key {
             FocusKey::Move(mv @ (FocusMove::Next | FocusMove::Prev)) => {
@@ -58,9 +72,18 @@ impl MenuState {
                 Some(MenuEvent::None)
             }
             FocusKey::Move(mv) => {
-                let (_, act) = self.kb_focus.get(&ws)?;
+                let (rect, act) = self.kb_focus.get(&ws)?;
                 let horizontal = matches!(mv, FocusMove::Left | FocusMove::Right);
                 let dir = if matches!(mv, FocusMove::Left | FocusMove::Up) { -1 } else { 1 };
+                // Phase 170: Left / Right step a dropdown field's value.
+                if horizontal && self.dropdown_step(h, rect, act, dir) {
+                    return Some(MenuEvent::None);
+                }
+                // Phase 170: Up / Down move through a focused list (and scroll it).
+                if !horizontal && Self::is_list_row(act) {
+                    self.list_key(w, h, if dir < 0 { ListKey::Up } else { ListKey::Down });
+                    return Some(MenuEvent::None);
+                }
                 // Sliders take Left / Right as value steps.
                 if horizontal
                     && let Action::Opt(row) = act
@@ -133,15 +156,23 @@ impl MenuState {
     }
 
     /// Lists whose entries below the view only the mouse wheel reaches (no scroll widget, no
-    /// arrow-key scrolling).
+    /// arrow-key scrolling). Phase 170: the replay, mod and playtest-report lists page with
+    /// the keyboard ([`MenuState::list_key`]), so a list counts only while it lacks that.
     fn wheel_only_entries(&self, ws: &[(Rect, Action)]) -> Vec<String> {
         let shown = |f: fn(&Action) -> bool| ws.iter().filter(|(_, a)| f(a)).count();
         let mut out = Vec::new();
+        let keyboard = |a: Action| Self::is_list_row(a);
         let lists: [(&str, usize, usize); 3] = [
             ("replays", self.replays.len(), shown(|a| matches!(a, Action::SelectReplay(_)))),
             ("mods", self.mods_items.len(), shown(|a| matches!(a, Action::SelectMod(_)))),
             ("playtest reports", self.playtest_reports.len(), shown(|a| matches!(a, Action::PlaytestSelect(_)))),
         ];
+        let row_of = |name: &str| match name {
+            "replays" => Action::SelectReplay(0),
+            "mods" => Action::SelectMod(0),
+            _ => Action::PlaytestSelect(0),
+        };
+        let lists: Vec<(&str, usize, usize)> = lists.into_iter().filter(|(n, _, _)| !keyboard(row_of(n))).collect();
         let screen_has = |name: &str| match name {
             "replays" => self.screen == ScreenId::Replays,
             "mods" => self.screen == ScreenId::Mods,
@@ -439,6 +470,14 @@ fn audit_fixture(st: &mut MenuState, game_dir: &Path, lang: &str) {
     st.kb_focus = Focus::default();
     st.focus = FocusField::None;
     st.menu_report = Default::default();
+    st.kit = Default::default();
+}
+
+/// The audit fixture in English (unit tests of other menu modules).
+#[cfg(test)]
+pub(super) fn fixture_for_tests(st: &mut MenuState) {
+    audit_fixture(st, Path::new("/nonexistent"), "us");
+    crate::loc::set_thread_language(None);
 }
 
 /// One audited state: id and how to put the menu into it.
@@ -731,9 +770,9 @@ mod tests {
             assert!(walk.unreachable.is_empty(), "{id}: Tab misses {:?}", walk.unreachable);
             assert_eq!(walk.reached, walk.widgets, "{id}");
         }
-        // Known keyboard gaps the issue list tracks (UI-ISSUES, Phase 170 scrolling lists).
+        // Phase 170 (U-20): every list scrolls with the keyboard.
         let hidden: Vec<&String> = walks.iter().flat_map(|(_, w, _)| &w.hidden).collect();
-        assert!(hidden.iter().any(|h| h.starts_with("replays:")), "{hidden:?}");
+        assert!(hidden.is_empty(), "{hidden:?}");
     }
 
     #[test]

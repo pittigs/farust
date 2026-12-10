@@ -44,11 +44,26 @@ pub struct Font {
 
 impl Font {
     pub fn parse(data: Vec<u8>) -> Result<Self, String> {
+        Self::parse_index(data, 0)
+    }
+
+    /// Phase 170: parses font `index` of a TrueType collection (`.ttc`, `ttcf` header; table
+    /// offsets are from the file start) or the single font of a `.ttf` (`index` ignored).
+    pub fn parse_index(data: Vec<u8>, index: usize) -> Result<Self, String> {
         let bad = || "truncated TrueType file".to_string();
-        let num_tables = u16_at(&data, 4).ok_or_else(bad)? as usize;
+        let base = if data.get(0..4) == Some(b"ttcf") {
+            let n = u32_at(&data, 8).ok_or_else(bad)? as usize;
+            if index >= n {
+                return Err(format!("font collection has {n} fonts, no index {index}"));
+            }
+            u32_at(&data, 12 + 4 * index).ok_or_else(bad)? as usize
+        } else {
+            0
+        };
+        let num_tables = u16_at(&data, base + 4).ok_or_else(bad)? as usize;
         let table = |tag: &[u8; 4]| -> Option<usize> {
             (0..num_tables).find_map(|i| {
-                let rec = 12 + i * 16;
+                let rec = base + 12 + i * 16;
                 (data.get(rec..rec + 4)? == tag).then(|| u32_at(&data, rec + 8).map(|o| o as usize))?
             })
         };
@@ -581,6 +596,13 @@ pub struct AtlasFace {
 }
 
 impl AtlasFace {
+    /// Phase 170: whether the face baked `c` (else [`AtlasFace::glyph`] returns `?`).
+    pub fn has(&self, c: char) -> bool {
+        let i = c as u32;
+        (FIRST_CHAR as u32..=LAST_CHAR as u32).contains(&i)
+            || self.extra.binary_search_by_key(&c, |(ch, _)| *ch).is_ok()
+    }
+
     pub fn glyph(&self, c: char) -> &AtlasGlyph {
         let i = c as u32;
         if (FIRST_CHAR as u32..=LAST_CHAR as u32).contains(&i) {

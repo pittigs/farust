@@ -165,13 +165,6 @@ impl UiTheme {
         }
     }
 
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Modern => "Modern",
-            Self::Classic => "Classic (FA)",
-        }
-    }
-
     pub fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "modern" => Some(Self::Modern),
@@ -237,6 +230,8 @@ pub struct Settings {
     /// Phase 92: the first-run wizard was completed or skipped. A profile written before
     /// Phase 92 (an existing file without the key) counts as set up.
     pub first_run_done: bool,
+    /// Phase 170: sort column / direction of the menu tables (`replays=1:desc;mods=0:asc`).
+    pub table_sort: String,
     /// Phase 93 audio buses (percent, `0..=100`; 100 = the stock mix): announcer / unit
     /// voices, ambience beds and interface sounds.
     pub voice_volume: u8,
@@ -418,6 +413,7 @@ impl Default for Settings {
             pad: crate::gamepad::PadMap::default(),
             game_dir: String::new(),
             first_run_done: false,
+            table_sort: String::new(),
             voice_volume: 100,
             ambient_volume: 100,
             ui_volume: 100,
@@ -527,7 +523,7 @@ pub fn parse_battery_cap(v: &str) -> Result<u16, String> {
 
 /// Every key written to / understood in `settings.ini`, in file order (followed by one
 /// `key.<action>` line per bindable action, see [`crate::keymap`]).
-pub const KEYS: [&str; 58] = [
+pub const KEYS: [&str; 59] = [
     "resolution",
     "fullscreen",
     "vsync",
@@ -586,6 +582,7 @@ pub const KEYS: [&str; 58] = [
     "faf_area_orders",
     "faf_copy_paste",
     "faf_order_feedback",
+    "table_sort",
 ];
 
 fn parse_bool(v: &str) -> Result<bool, String> {
@@ -769,6 +766,7 @@ impl Settings {
             "pad_invert_y" => self.pad_invert_y = parse_bool(v)?,
             "game_dir" => self.game_dir = validate_game_dir(v)?,
             "first_run_done" => self.first_run_done = parse_bool(v)?,
+            "table_sort" => self.table_sort = v.trim().chars().filter(|c| !c.is_control()).take(256).collect(),
             "voice_volume" => self.voice_volume = parse_percent(v)?,
             "ambient_volume" => self.ambient_volume = parse_percent(v)?,
             "ui_volume" => self.ui_volume = parse_percent(v)?,
@@ -848,6 +846,7 @@ impl Settings {
             "pad_invert_y" => b(self.pad_invert_y),
             "game_dir" => self.game_dir.clone(),
             "first_run_done" => b(self.first_run_done),
+            "table_sort" => self.table_sort.clone(),
             "voice_volume" => self.voice_volume.to_string(),
             "ambient_volume" => self.ambient_volume.to_string(),
             "ui_volume" => self.ui_volume.to_string(),
@@ -1699,6 +1698,7 @@ mod tests {
             },
             game_dir: "/games/Supreme Commander Forged Alliance".into(),
             first_run_done: true,
+            table_sort: "replays=2:asc".into(),
             voice_volume: 55,
             ambient_volume: 0,
             ui_volume: 80,

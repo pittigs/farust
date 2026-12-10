@@ -8792,23 +8792,93 @@ and `PROTOCOL_VERSION` unchanged, `sim-run --ticks 10000 --hash` still `35db8f2b
   and come back to it with Esc alone. `ui-audit` shows no regression. The owner picks the
   backdrop and confirms the hub layout.
 
-### Phase 170 — Widget kit II (planned)
-- In `src/ui_kit.rs`: **dropdown / combo** (opens a list in place, type to jump, wheel),
-  **scroll list** (wheel, drag, scrollbar, keyboard paging, keeps the selected row in view),
-  **sortable table** (click a header to sort; sort is persisted per screen), **text field**
-  (caret, selection, clipboard, undo, word jump, IME preedit for CJK, placeholder,
-  validation message), **search field** (filters a list as you type), **slider** with
-  numeric entry, **toggle**, **tabs**, **modal dialog** (confirm / cancel, focus trap),
-  **toast** (one queue for menus and matches), and **tooltip** (delay 400 ms, follows the
-  widget, not the cursor, shows the hotkey).
-- Migrate every screen. `< value >` cycling is only kept where there are ≤ 3 values
-  (for example on / off / auto). Lobby slot fields, AI level, game options, the Options
-  screens and the key list use dropdowns or sliders.
-- Every widget takes logical pixels and the UI scale (Phase 90), is theme-aware
-  (classic / modern, faction themes from Phase 128) and works with the focus chain.
-- Exit: widget unit tests (keyboard, mouse, wheel, clipboard, IME preedit, RTL), and every
-  screen migrated with no `< >` field left over 3 values (counted by `ui-audit`). Text entry
-  in Russian, Chinese and Arabic is shown in snapshots.
+### Phase 170 — Widget kit II (implemented 2026-12-10; awaiting the owner's menu check)
+
+The widget kit the remaining UI phases build on, and the 14 UI-ISSUES rows assigned to it
+(13 + U-31). UI / input only: `RULES_VERSION` 31 and `PROTOCOL_VERSION` 31 unchanged,
+`sim-run --ticks 10000 --hash` still `35db8f2bd7a6faf2`, `golden-rebaseline.sh --check`
+0 of 6 pins changed.
+
+- **CJK and other scripts (U-26, S1).** `ui_kit::glyphs`: per-character font fallback.
+  Every character the primary font (FA `ARIAL.TTF` atlas or the 3×5 font) lacks is drawn
+  from a bundled subset, rasterised on first use into one 1024² cache texture
+  (`Tex::Glyphs`, re-uploaded when its generation changes; 15 quantised raster sizes).
+  Bundled in `assets/fonts/` (SIL OFL 1.1, GPL-compatible; licences and the generator
+  `scripts/fonts/make_ui_fallback_fonts.py` next to them): Noto Sans (Latin-1, Latin
+  Extended-A / B, Greek, Cyrillic; 67 KB: the 3×5 font lacks Polish and Czech letters),
+  Noto Sans CJK SC (every character of `data/loc/farust/*.lua` plus CJK punctuation,
+  fullwidth forms and Hangul jamo; 2362 characters, 431 KB, CFF converted to quadratic
+  `glyf` since `src/ttf.rs` reads TrueType only) and Noto Sans Arabic (letters and
+  Presentation Forms-B; 32 KB). The game window also tries an installed TrueType CJK font
+  first (Microsoft YaHei / Malgun Gothic / WenQuanYi / Droid Sans Fallback; `ttf.rs` now
+  reads `.ttc` collections) for IME input outside the subset; `FARUST_NO_SYSTEM_FONTS`
+  turns that off; the audit and tests use the bundled subsets only. Arabic: shaping to
+  Presentation Forms-B (joining types, lam-alef ligatures) and a simplified bidi
+  (`ui_kit::bidi`: runs, neutrals, mirrored brackets, caret positions). A test fails when a
+  loc string holds a character no bundled font has.
+- **Widgets** (`src/ui_kit/widgets.rs`, logical px × UI scale, classic / modern aware, in
+  the focus chain): `TextEdit` (caret, click to place, Shift selection, Ctrl word jumps,
+  Home / End, Ctrl+A / C / X / V, undo / redo, IME preedit with its cursor, character filter
+  and length, placeholder, validation message under the field; system clipboard through
+  wl-copy / xclip / xsel, clip / PowerShell, pbcopy, in-memory in tests), search field,
+  `Dropdown` (opens in place, ten rows then scrolls, type to jump, wheel, arrows / Page /
+  Home / End, Enter or click picks, Esc or a click outside closes; the open list is the
+  screen's widget list, so focus stays in it), `ScrollList` (wheel, keyboard paging,
+  keeps the selection in view, scrollbar with thumb drag and track paging), sortable table
+  header (`SortSpec`, persisted as `table_sort` in `settings.ini`), slider with a numeric
+  entry box, toggle, tabs (each as wide as its label, equal shares when they do not fit),
+  modal `Dialog` (focus trap, Esc = cancel), one toast queue (`ui_kit::toasts()`; menus draw
+  it bottom right, a match takes new toasts into the HUD's toast stack), tooltip (400 ms,
+  anchored under the widget, shows the hotkey), wrapped text block, `fit_shrink` (shrink to
+  75 % / 10 px before shortening; buttons, tabs, cyclers, headers use it).
+- **Menus migrated.** Every `< >` field with more than three values is a dropdown: AI
+  level, mode, unit cap, share, broadcast delay, map vote, lobby-browser mode / rating,
+  random-map players / style, faction (skirmish slots, MP host / client), team when there
+  are more than three; Options preset, resolution, render scale, battery cap, UI scale,
+  language, default faction. Left / Right on a focused dropdown steps the value without
+  opening it. Skirmish lobby: widget swaps only (layout for Phase 171). Options: switches,
+  sliders take a typed number (digits on a focused slider; Enter / Tab commit, Esc
+  cancels), rows 24–34 px (U-19, U-31), translated values for shadows / water / AA / theme
+  (U-01), tag fill lighter. Replays: search field, MAP / DATE / LENGTH header sorting the
+  list (persisted), scrollbar; Mods: switch per row (U-13), scrollbar; both lists scroll by
+  keyboard (U-20). Every menu text field is a `TextEdit`; host addresses are validated as
+  you type. DEFAULTS and deleting a playtest report ask in a dialog. Analysis: findings
+  wrap in 96 px rows, the summary wraps, 24 px targets (U-12, U-31). Header titles share
+  the header with the subtitle and shrink (U-10); playtest detail labels get a measured
+  column (U-22); theme tokens `BTN_PRIMARY` / `ROW_SEL` darker, tab labels in TEXT, locked
+  campaign rows / medal pips / challenge tags readable (U-15, U-16, U-17). Toasts: copied to
+  clipboard, settings saved, save errors. `farust menu --snapshot … --type TEXT
+  [--preedit TEXT]` types into the screen's first text field.
+- **Audit.** Two new kinds: `missing_glyph` (a character no font draws) and
+  `cycler_over_3` (a `< >` field with more than three values); both 0. Baseline
+  (fallback font, as CI) rewritten: untranslated 2276 → 2183, clipped 1198 → 248, contrast
+  351 → 78, pseudo_overflow 281 → 42, small_target 218 → 120 (all left are the skirmish map
+  rows, U-18 → 171), overlap 163 → 94, unreachable 3 → 0, untranslated_content 2934 → 2914.
+  With the FA TrueType fonts: clipped 130, contrast 71, pseudo_overflow 10, overlap 66,
+  untranslated 2178, missing_glyph 0.
+- **Snapshots** `docs/phase170/`: Options / Skirmish / Replays / Mods in English and German,
+  text entry in Chinese (with IME composition), Russian and Arabic, 1280×720 and 1920×1080.
+- 28 new strings in all 11 languages; `loc-lint --strict` 0.
+- Checks: `cargo test --release` 1245 passed / 0 failed / 9 ignored (21 new: text edit
+  keyboard / clipboard / undo / IME, scroll list, dropdown, sort spec, toasts / tooltip /
+  dialog, tabs, bidi shaping and caret, glyph cache, TTC, font coverage, menu dropdowns by
+  mouse and keyboard, list paging and scrollbar, replay sort persistence, text fields in
+  any script, dialog focus trap, slider entry). With `FA_PATH=/nonexistent` 1244 passed,
+  1 failed: `clip::tests::offline_clip_renders_bit_identically_twice_synthetic`, which
+  fails the same way on the base commit 8003d51 in the full parallel run (passes alone).
+  `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check` clean; `ui-audit` at the
+  new baseline.
+- **Open.** (1) Owner menu check: type Chinese / Korean with an IME into a text field, open
+  a few dropdowns by mouse and keyboard. (2) In-match HUD text is drawn by `hud.rs` (TTF
+  atlas / 3×5), not `ui_kit`, so CJK in the match HUD still shows `?` (only toasts route
+  through the shared queue); the parallel HUD-audit child (U-28) will now see it as
+  `missing_glyph` once HUD text is recorded. (3) One SC glyph set serves tw / kr (a few
+  Traditional forms differ); system fonts with CFF outlines (Noto CJK `.ttc`) are skipped.
+  (4) Keys screen still uses its capture rows (Phase 174 redesigns it). (5) The full bidi
+  algorithm (nested embeddings) is not implemented; menu strings have no Arabic
+  translation. (6) Skirmish map rows are 22 px and the lobby hint still says "click slot
+  fields to cycle" (Phase 171). (7) The clip test above is flaky under `FA_PATH=/nonexistent`
+  in the full suite (pre-existing).
 
 ### Phase 171 — Skirmish and lobby setup II (planned)
 - *Map browser.* A thumbnail grid or list (toggle), search, filters (players, size,
@@ -8901,13 +8971,20 @@ strings localized in all 11 languages (`data/loc/farust/*.lua`).
   (0 clipped / 0 overlap / 0 pseudo_overflow on all `HUD/*` states). Rewrote
   `docs/ui-audit/baseline.json` for the 18 added states; closed U-28 and filed remaining HUD
   findings as U-32 (small targets), U-33 (bar/button/header contrast) and U-34 (`A-SPC` keycap).
+- **Phase 172 follow-up (2026-12-10, `t3/hud-audit-fixes`):** closed U-32–U-34. Command-cluster
+  hit areas are now ≥ 24 logical px inside the existing Phase 142 panels; HUD contrast reaches
+  4.5 : 1 (dark pill on HP/build bars, darker stall glow, darkened active/header fills, disabled
+  text exempt via the HUD recorder's `disabled` flag); the alert keycap uses the shared
+  `keymap::chord_display` with loc keys in all 11 languages. `docs/ui-audit/baseline.json` lowered
+  (contrast 563 → 351, small_target 494 → 218, untranslated 2310 → 2264; all `HUD/*` at 0).
+  Before / after snapshots in `docs/phase172/followup/` (EN + DE, 1920×1080, `--snapshot-human`).
 - **Open:**
   - Owner hands-on play check: "can you read your economy at a glance", confirm alert feed
     readability and jump-to feel (`Alt+Space`), and verify health / shield bars in live play.
   - Adding the short Phase 172 playtest item to `docs/PLAY-SESSION.md` once that file is
     created.
-  - Remaining HUD audit polish tracked in `docs/UI-ISSUES.md`: U-32 (command-cluster small
-    targets), U-33 (bar / stall-row / active-button / header contrast), U-34 (alert keycap localisation).
+  - HUD audit polish U-32–U-34 is fixed (see the follow-up note above); remaining menu-side
+    audit rows stay with their owning phases in `docs/UI-ISSUES.md`.
 
 ### Phase 173 — Interaction depth II (implemented; awaiting the owner's sign-off)
 Starting point: formation drag, area reclaim / repair (`Ctrl+RMB`), drag lines, templates,
