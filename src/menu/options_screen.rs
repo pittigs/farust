@@ -603,6 +603,18 @@ impl MenuState {
         }
     }
 
+    /// Phase 168: keyboard step on a focused slider row (`dir` -1 / +1, a twentieth of the
+    /// range, at least the row's step). `false` for other rows.
+    pub(super) fn options_slider_step(&mut self, row: OptRow, dir: i32) -> bool {
+        let RowKind::Slider(lo, hi, step) = row.kind() else { return false };
+        let big = ((hi - lo) / 20).max(step).max(1);
+        let big = big.div_ceil(step) * step;
+        let v = i32::from(self.slider_value(row)) + dir * i32::from(big);
+        self.set_slider_value(row, v.clamp(i32::from(lo), i32::from(hi)) as u16);
+        self.option_changed(row);
+        true
+    }
+
     /// Slider value at pointer `px` over the row widget `r` (snapped to the row's step).
     fn slider_at(row: OptRow, r: Rect, px: f32) -> Option<u16> {
         let RowKind::Slider(lo, hi, step) = row.kind() else { return None };
@@ -850,7 +862,7 @@ impl MenuState {
         let tr = |k: &str, fb: &str| crate::loc::tr_lang(&lang, k, fb);
         let f = Frame::new(c.w, c.h);
         let path_lbl =
-            settings::settings_path().map(|p| p.display().to_string()).unwrap_or_else(|| "settings.ini".to_string());
+            self.settings_file.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "settings.ini".to_string());
         c.chrome(&f, &tr("ui.options", "OPTIONS"), &path_lbl);
         let l = OptLayout::new(c.w, c.h);
         let tab = self.options.tab;

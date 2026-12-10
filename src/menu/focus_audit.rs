@@ -1,0 +1,773 @@
+//! Phase 168: keyboard focus in the menus, the F9 playtest note box in the front end, and the
+//! menu states `farust ui-audit` draws.
+//!
+//! Keyboard focus (see the focus model notes in `ui_kit`): Tab / Shift+Tab walk every widget
+//! of [`MenuState::widgets`] in reading order, arrows move to the nearest widget in that
+//! direction once something is focused, Enter / Space activate the focused widget exactly
+//! like a click ([`MenuState::activate`]), Esc keeps each screen's back action. Without a
+//! focused widget the arrow keys and Enter keep their old per-screen meaning (map list,
+//! faction list, start game). Tab inside a text field leaves the field.
+
+use super::*;
+use crate::ui_kit::{DrawLog, Focus, FocusMove, focus_step};
+
+/// A focus key press.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum FocusKey {
+    Move(FocusMove),
+    Activate,
+}
+
+/// Maps a key to a focus key (`None` for every other key).
+pub(super) fn focus_key_for(code: KeyCode, shift: bool) -> Option<FocusKey> {
+    Some(match code {
+        KeyCode::Tab if shift => FocusKey::Move(FocusMove::Prev),
+        KeyCode::Tab => FocusKey::Move(FocusMove::Next),
+        KeyCode::ArrowUp => FocusKey::Move(FocusMove::Up),
+        KeyCode::ArrowDown => FocusKey::Move(FocusMove::Down),
+        KeyCode::ArrowLeft => FocusKey::Move(FocusMove::Left),
+        KeyCode::ArrowRight => FocusKey::Move(FocusMove::Right),
+        KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space => FocusKey::Activate,
+        _ => return None,
+    })
+}
+
+/// Result of walking one screen's focus chain with Tab.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FocusWalk {
+    /// Distinct interactive widgets on the screen.
+    pub widgets: usize,
+    /// Widgets the Tab chain reached (on screen).
+    pub reached: usize,
+    /// Widgets Tab never reached, or reached off the canvas (`action debug name`, rect).
+    pub unreachable: Vec<(String, Rect)>,
+    /// List entries only the mouse wheel can scroll into view (`list: n hidden`).
+    pub hidden: Vec<String>,
+}
+
+impl MenuState {
+    /// Handles a focus key at logical size `w`×`h`. `None`: not a focus key in this state
+    /// (the screen's own key handling applies).
+    pub(super) fn focus_key(&mut self, w: f32, h: f32, key: FocusKey) -> Option<MenuEvent> {
+        let ws = self.widgets(w, h);
+        match key {
+            FocusKey::Move(mv @ (FocusMove::Next | FocusMove::Prev)) => {
+                // Tab leaves a text field (no focus trap).
+                self.focus = FocusField::None;
+                self.kb_focus.apply(&ws, mv);
+                Some(MenuEvent::None)
+            }
+            FocusKey::Move(mv) => {
+                let (_, act) = self.kb_focus.get(&ws)?;
+                let horizontal = matches!(mv, FocusMove::Left | FocusMove::Right);
+                let dir = if matches!(mv, FocusMove::Left | FocusMove::Up) { -1 } else { 1 };
+                // Sliders take Left / Right as value steps.
+                if horizontal
+                    && let Action::Opt(row) = act
+                    && self.options_slider_step(row, dir)
+                {
+                    return Some(MenuEvent::None);
+                }
+                // The skirmish map list scrolls with the arrows (entries below the view).
+                if !horizontal
+                    && let Action::Skirmish(LobbyAction::SelectMap(_)) = act
+                    && let Some(lob) = self.lobby.as_mut()
+                {
+                    lob.visible_rows = lobby::visible_rows(lob, w, h);
+                    lob.select_relative(i64::from(dir));
+                    lob.ensure_visible();
+                    let sel = lob.selected;
+                    self.ensure_lobby_preview_image();
+                    self.kb_focus.current = Some(Action::Skirmish(LobbyAction::SelectMap(sel)));
+                    return Some(MenuEvent::None);
+                }
+                self.kb_focus.apply(&ws, mv);
+                Some(MenuEvent::None)
+            }
+            FocusKey::Activate => {
+                let (r, act) = self.kb_focus.get(&ws)?;
+                let before = self.screen;
+                let ev = self.activate(h, r, act, r.center().0);
+                if self.screen != before {
+                    // A keyboard user lands on the new screen's first widget.
+                    self.kb_focus.current = focus_step(&self.widgets(w, h), None, FocusMove::Next);
+                }
+                Some(ev)
+            }
+        }
+    }
+
+    /// Walks the focus chain of the current screen: Tab from nothing, once around.
+    pub fn focus_walk(&mut self, w: f32, h: f32) -> FocusWalk {
+        let ws = self.widgets(w, h);
+        let saved = (self.kb_focus, self.focus);
+        self.kb_focus = Focus::default();
+        let mut seen: Vec<Action> = Vec::new();
+        for _ in 0..=ws.len() {
+            self.focus_key(w, h, FocusKey::Move(FocusMove::Next));
+            if let Some((_, a)) = self.kb_focus.get(&ws)
+                && !seen.contains(&a)
+            {
+                seen.push(a);
+            }
+        }
+        (self.kb_focus, self.focus) = saved;
+        let mut distinct: Vec<(Rect, Action)> = Vec::new();
+        for (r, a) in &ws {
+            if !distinct.iter().any(|(_, b)| b == a) {
+                distinct.push((*r, *a));
+            }
+        }
+        let on_canvas = |r: &Rect| r.x >= -0.5 && r.y >= -0.5 && r.right() <= w + 0.5 && r.bottom() <= h + 0.5;
+        let unreachable: Vec<(String, Rect)> = distinct
+            .iter()
+            .filter(|(r, a)| !seen.contains(a) || !on_canvas(r))
+            .map(|(r, a)| (format!("{a:?}"), *r))
+            .collect();
+        FocusWalk {
+            widgets: distinct.len(),
+            reached: distinct.len() - unreachable.len(),
+            unreachable,
+            hidden: self.wheel_only_entries(&ws),
+        }
+    }
+
+    /// Lists whose entries below the view only the mouse wheel reaches (no scroll widget, no
+    /// arrow-key scrolling).
+    fn wheel_only_entries(&self, ws: &[(Rect, Action)]) -> Vec<String> {
+        let shown = |f: fn(&Action) -> bool| ws.iter().filter(|(_, a)| f(a)).count();
+        let mut out = Vec::new();
+        let lists: [(&str, usize, usize); 3] = [
+            ("replays", self.replays.len(), shown(|a| matches!(a, Action::SelectReplay(_)))),
+            ("mods", self.mods_items.len(), shown(|a| matches!(a, Action::SelectMod(_)))),
+            ("playtest reports", self.playtest_reports.len(), shown(|a| matches!(a, Action::PlaytestSelect(_)))),
+        ];
+        let screen_has = |name: &str| match name {
+            "replays" => self.screen == ScreenId::Replays,
+            "mods" => self.screen == ScreenId::Mods,
+            _ => self.screen == ScreenId::Playtest,
+        };
+        for (name, total, visible) in lists {
+            if screen_has(name) && total > visible {
+                out.push(format!("{name}: {} of {total} entries need the mouse wheel", total - visible));
+            }
+        }
+        out
+    }
+
+    // ---- F9 in the menus -------------------------------------------------------------
+
+    /// Screen id for reports and the audit (`Options/Graphics`, `FirstRun/Language`, ...).
+    pub(super) fn screen_key(&self) -> String {
+        match self.screen {
+            ScreenId::Options => format!("Options/{:?}", self.options.tab),
+            other => format!("{other:?}").replace('(', "/").replace(')', ""),
+        }
+    }
+
+    /// Draws the F9 note box while it is open.
+    pub(super) fn draw_menu_report(&self, c: &mut Canvas) {
+        let Some(note) = self.menu_report.note.as_ref() else {
+            return;
+        };
+        c.rect(Rect::new(0.0, 0.0, c.w, c.h), [0.0, 0.0, 0.0, 0.55]);
+        let pw = (c.w - 80.0).min(720.0);
+        let r = Rect::new((c.w - pw) * 0.5, c.h * 0.5 - 90.0, pw, 180.0);
+        let inner = c.titled_panel(r, &crate::loc::tr("playtest.menu_title", "PLAYTEST REPORT"));
+        let hint = crate::loc::tr(
+            "playtest.menu_hint",
+            "Type what looks wrong. Enter saves it with a screenshot of this screen, Esc cancels.",
+        );
+        let hint = c.fonts.fit(body(14.0), &hint, inner.w);
+        c.text(inner.x, inner.y + 4.0, body(14.0), &hint, theme::DIM);
+        let field = Rect::new(inner.x, inner.y + 40.0, inner.w, 36.0);
+        c.text_field(field, note, true, "", WState::default());
+        let where_ = crate::loc::tr("playtest.menu_where", "Screen: {s}").replace("{s}", &self.screen_key());
+        c.text(inner.x, field.bottom() + 14.0, body(13.0), &where_, theme::FAINT);
+    }
+
+    /// What a menu report records about the current state (`cursor` in logical px).
+    pub(super) fn menu_capture_input(
+        &self,
+        w: f32,
+        h: f32,
+        note: String,
+        cursor: Option<(f32, f32)>,
+        window: (u32, u32),
+    ) -> crate::playtest::MenuCaptureInput {
+        let ws = self.widgets(w, h);
+        let hovered =
+            cursor.and_then(|(x, y)| ws.iter().rev().find(|(r, _)| r.contains(x, y))).map(|(_, a)| format!("{a:?}"));
+        crate::playtest::MenuCaptureInput {
+            note,
+            screen: self.screen_key(),
+            focused_widget: self.kb_focus.get(&ws).map(|(_, a)| format!("{a:?}")),
+            hovered_widget: hovered,
+            cursor,
+            window,
+        }
+    }
+
+    /// Saves a menu report (`png`: the screenshot) under `base` and refreshes the list.
+    pub(super) fn save_menu_report(
+        &mut self,
+        base: &Path,
+        input: &crate::playtest::MenuCaptureInput,
+        png: &[u8],
+    ) -> Result<crate::playtest::Report, String> {
+        let report = crate::playtest::build_menu_report(input);
+        let (saved, _) = crate::playtest::save_report(base, report, None, png)?;
+        self.playtest_reports = crate::playtest::list_reports(base);
+        Ok(saved)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// `farust ui-audit`: the menu states it draws
+// ---------------------------------------------------------------------------
+
+/// One drawn state handed to the audit callback.
+pub struct AuditState<'a> {
+    /// State id (`Skirmish`, `Skirmish/8 slots`, `Options/Audio`, ...).
+    pub id: String,
+    pub lang: String,
+    /// Physical size and UI scale; `log` and `widgets` are in logical px (`phys / scale`).
+    pub size: (u32, u32),
+    pub scale: f32,
+    pub log: DrawLog,
+    pub batches: Vec<crate::ui_kit::Batch>,
+    /// Interactive widgets (`action debug name`, rect).
+    pub widgets: Vec<(String, Rect)>,
+    /// The focus walk (computed once per state and size, in the first language).
+    pub walk: Option<FocusWalk>,
+    pub fonts: &'a Fonts,
+    pub images: &'a ImageStore,
+    /// Fixture data shown verbatim (map, player, mod names): never "untranslated".
+    pub data: &'a [String],
+}
+
+/// Fixed patch notes for the audit (the bundled changelog grows every phase).
+const FIXTURE_CHANGELOG: &str = "# Changelog\n\n## Unreleased\n\n### Added\n\n- A longer bullet that wraps over two lines at the default window width so the audit sees wrapping, lists and headings of the real format.\n- `farust ui-audit` with a committed baseline.\n\n### Fixed\n\n- Short bullet.\n\n## 0.9.0\n\nPlain paragraph with **bold** text and a [link](https://frontierrift.eu).\n";
+
+const FIXTURE_MAPS: [(&str, &str, u32, usize); 24] = [
+    ("AUD_01", "Frontier Ridge", 256, 2),
+    ("AUD_02", "Twin Rivers", 512, 4),
+    ("AUD_03", "Glacier Pass", 512, 2),
+    ("AUD_04", "Basalt Coast", 1024, 6),
+    ("AUD_05", "Copper Mesa", 256, 2),
+    ("AUD_06", "Ashen Plateau", 1024, 8),
+    ("AUD_07", "Saltmarsh", 512, 4),
+    ("AUD_08", "Hollow Crown", 512, 4),
+    ("AUD_09", "Ironwood Vale", 1024, 4),
+    ("AUD_10", "Shattered Shelf", 2048, 8),
+    ("AUD_11", "Dune Sea", 1024, 6),
+    ("AUD_12", "Cinder Isles", 512, 2),
+    ("AUD_13", "Long Valley Crossing With A Very Long Name", 1024, 4),
+    ("AUD_14", "Quarry Nine", 256, 2),
+    ("AUD_15", "Pale Lagoon", 512, 4),
+    ("AUD_16", "Northern Reach", 1024, 8),
+    ("AUD_17", "Tidal Gate", 512, 2),
+    ("AUD_18", "Red Canyon", 1024, 4),
+    ("AUD_19", "Frost Hollow", 512, 2),
+    ("AUD_20", "Sunken Delta", 2048, 8),
+    ("AUD_21", "Granite Steps", 256, 2),
+    ("AUD_22", "Mirror Lakes", 1024, 6),
+    ("AUD_23", "Emberfall", 512, 4),
+    ("AUD_24", "Outer Rim", 1024, 8),
+];
+
+fn fixture_vault_entry(i: usize) -> VaultEntry {
+    let (id, name, size, _) = FIXTURE_MAPS[i % FIXTURE_MAPS.len()];
+    VaultEntry {
+        file_name: format!("match-{:03}.farust-replay", i + 1),
+        file_size: 2048 + i as u64,
+        mtime_secs: 1_760_000_000 + i as u64 * 3600,
+        mtime_nanos: 0,
+        content_hash: 0x1234_5678 + i as u64,
+        map_id: id.into(),
+        map_name: name.into(),
+        date_ymd: format!("2026-10-{:02}", 1 + i % 28),
+        duration_ticks: 1800 + i as u64 * 60,
+        seed: 42 + i as u64,
+        victory: crate::skirmish::VictoryCondition::Assassination,
+        unit_cap: 500,
+        rules: crate::skirmish::RULES_VERSION,
+        armies: vec![
+            vault::VaultArmy { name: "Alpha".into(), faction: 0, team: 0, start: (0, 0) },
+            vault::VaultArmy { name: "Beta".into(), faction: 2, team: 1, start: (i64::from(size), i64::from(size)) },
+        ],
+        winner: Some(vault::VaultWinner::Army { id: 0, name: "Alpha".into(), faction: 0, team: 0 }),
+        mods: vec![],
+        mission_name: None,
+        commands: 42,
+        checkpoints: 6,
+        final_hash: 0x1234,
+        bookmarks: vec![],
+        sim_indexed: true,
+        thumb_file: None,
+        share_code: Some("ABCD-2345".into()),
+    }
+}
+
+/// Fixture data the audit must not call untranslated (names shown verbatim).
+fn fixture_data() -> Vec<String> {
+    let mut v: Vec<String> = FIXTURE_MAPS.iter().flat_map(|(id, n, _, _)| [id.to_string(), n.to_string()]).collect();
+    v.extend(
+        [
+            "Commander",
+            "Alpha",
+            "Beta",
+            "Heavy Tanks",
+            "heavy-tanks",
+            "Audit Tester",
+            "ABCD-2345",
+            "match-",
+            "farust://",
+            "Frontier Rift",
+            "UEF",
+            "Cybran",
+            "Aeon",
+            "Seraphim",
+        ]
+        .map(str::to_string),
+    );
+    v
+}
+
+/// Puts deterministic fixture data into a fresh menu state (no network, no user files).
+fn audit_fixture(st: &mut MenuState, game_dir: &Path, lang: &str) {
+    crate::loc::set_thread_language(Some(lang));
+    let defaults = Settings { player_name: "Commander".into(), language: lang.to_string(), ..Settings::default() };
+    // The window reads the process-wide settings (theme, UI scale); unit tests leave them to
+    // the tests that own them.
+    if !cfg!(test) {
+        settings::set_active(Some(defaults.clone()));
+    }
+    st.settings = defaults.clone();
+    st.draft = defaults;
+    st.status = String::new();
+    st.status_err = false;
+    let maps: Vec<LobbyMap> = FIXTURE_MAPS
+        .iter()
+        .map(|(id, name, size, armies)| LobbyMap {
+            id: (*id).into(),
+            name: (*name).into(),
+            size: (*size, *size),
+            armies: *armies,
+        })
+        .collect();
+    st.map_count = maps.len();
+    st.lobby = Some(LobbyState::with_maps(game_dir, maps, "AUD_02", 42, "Commander", 0));
+    st.vault_index = VaultIndex::default();
+    st.replays.clear();
+    for i in 0..20 {
+        let entry = fixture_vault_entry(i);
+        st.vault_index.entries.push(entry.clone());
+        st.replays.push(ReplayItem {
+            path: PathBuf::from(format!("/nonexistent/{}", entry.file_name)),
+            thumb_key: format!("rthumb:{:016x}", entry.content_hash),
+            entry,
+        });
+    }
+    st.mods_items.clear();
+    for i in 0..12 {
+        let uid = format!("heavy-tanks-{i:03}");
+        st.mods_items.push(ModListItem {
+            spec: uid.clone(),
+            loaded: Some(crate::mods::Mod::from_memory(
+                &format!(
+                    "name = 'Heavy Tanks {i}'\nuid = '{uid}'\nversion = 1\nauthor = 'Audit Tester'\ndescription = 'Heavy Tanks: armour +20 %'\n"
+                ),
+                vec![],
+                "heavy",
+            )),
+            error: None,
+            dir: Some(PathBuf::from(format!("/nonexistent/{uid}"))),
+            blueprint_ids: vec!["UEL0201".into()],
+            enabled: i % 3 == 0,
+        });
+    }
+    st.recompute_mod_conflicts();
+    st.playtest_reports = vec![
+        crate::playtest::Report {
+            id: "20261210-120000-1".into(),
+            map_id: "AUD_02".into(),
+            map_name: "Twin Rivers".into(),
+            tick: 1200,
+            session: "skirmish".into(),
+            note: "Heavy Tanks clip into the ridge".into(),
+            created: "2026-12-10T12:00:00Z".into(),
+            ..crate::playtest::build_menu_report(&crate::playtest::MenuCaptureInput {
+                note: String::new(),
+                screen: String::new(),
+                focused_widget: None,
+                hovered_widget: None,
+                cursor: None,
+                window: (1280, 720),
+            })
+        },
+        crate::playtest::build_menu_report(&crate::playtest::MenuCaptureInput {
+            note: "Commander: skirmish start button hard to find".into(),
+            screen: "Skirmish".into(),
+            focused_widget: Some("Skirmish(Start)".into()),
+            hovered_widget: None,
+            cursor: Some((640.0, 360.0)),
+            window: (1280, 720),
+        }),
+    ];
+    st.playtest_reports[1].id = "20261210-120500-1".into();
+    st.playtest_reports[1].created = "2026-12-10T12:05:00Z".into();
+    // Per-user state the window loads at start-up: fixed values, so CI and a developer
+    // machine audit the same screens.
+    st.settings_file = None;
+    st.campaign = crate::campaign::CampaignFlow::new(crate::campaign::all_builtin_operations(), None);
+    st.challenges = challenge_screens::ChallengePage::new("Commander", false);
+    st.profile = profile_screen::ProfilePage::new("Commander");
+    st.browser = lobby_ii_screens::BrowserPage::new();
+    st.mod_browser = mod_browser_screen::ModBrowserPage::new(PathBuf::from("/nonexistent/mods"));
+    st.friends = friends_screen::FriendsPage::new();
+    st.watch = watch_live_screen::WatchLivePage::new();
+    st.tournaments = tournament_screen::TournamentsPage::new();
+    st.mp_rendezvous = "127.0.0.1:15050".into();
+    st.mp_join_addr = String::new();
+    st.mp_password.clear();
+    st.mp_chat_input.clear();
+    st.replay_search.clear();
+    st.first_run = first_run_screens::FirstRunState::new(game_dir);
+    st.first_run.languages = crate::loc::available_languages();
+    st.first_run.language = lang.to_string();
+    st.kb_focus = Focus::default();
+    st.focus = FocusField::None;
+    st.menu_report = Default::default();
+}
+
+/// One audited state: id and how to put the menu into it.
+type Setup = Box<dyn Fn(&mut MenuState)>;
+
+fn screen(s: ScreenId) -> Setup {
+    Box::new(move |st: &mut MenuState| st.screen = s)
+}
+
+fn audit_setups() -> Vec<(String, Setup)> {
+    let mut v: Vec<(String, Setup)> = vec![
+        ("Main".into(), screen(ScreenId::Main)),
+        ("Skirmish".into(), screen(ScreenId::Skirmish)),
+        (
+            "Skirmish/8 slots".into(),
+            Box::new(|st: &mut MenuState| {
+                st.screen = ScreenId::Skirmish;
+                if let Some(lob) = st.lobby.as_mut()
+                    && let Some(i) = lob.maps.iter().position(|m| m.armies == 8)
+                {
+                    lob.select_map(i);
+                    lob.ensure_visible();
+                }
+            }),
+        ),
+        (
+            "Skirmish/start error".into(),
+            Box::new(|st: &mut MenuState| {
+                st.screen = ScreenId::Skirmish;
+                if let Some(lob) = st.lobby.as_mut() {
+                    for s in lob.slots.iter_mut() {
+                        s.team = 0;
+                    }
+                    lob.apply(LobbyAction::Start);
+                }
+            }),
+        ),
+        ("Multiplayer".into(), screen(ScreenId::Multiplayer)),
+        (
+            "MpLobby".into(),
+            Box::new(|st: &mut MenuState| {
+                if matches!(st.mp_session, MpSession::None) {
+                    let _ = st.start_host_lobby("127.0.0.1:0");
+                }
+                st.screen = ScreenId::MpLobby;
+            }),
+        ),
+        ("Replays".into(), screen(ScreenId::Replays)),
+        ("Mods".into(), screen(ScreenId::Mods)),
+    ];
+    for tab in options_screen::OptTab::ALL {
+        v.push((
+            format!("Options/{tab:?}"),
+            Box::new(move |st: &mut MenuState| {
+                st.screen = ScreenId::Options;
+                st.options.tab = tab;
+            }),
+        ));
+    }
+    let more: Vec<(&str, Setup)> = vec![
+        ("Keys", screen(ScreenId::Keys)),
+        ("Campaign", screen(ScreenId::Campaign)),
+        (
+            "Briefing",
+            Box::new(|st: &mut MenuState| {
+                let _ = st.campaign.select(0);
+                st.navigate(ScreenId::Briefing);
+            }),
+        ),
+        ("Debrief", screen(ScreenId::Debrief)),
+        ("Profile", screen(ScreenId::Profile)),
+        ("LobbyBrowser", screen(ScreenId::LobbyBrowser)),
+        ("ModBrowser", screen(ScreenId::ModBrowser)),
+        ("FirstRun/Install", screen(ScreenId::FirstRun(FirstRunStep::Install))),
+        ("FirstRun/Browse", screen(ScreenId::FirstRun(FirstRunStep::Browse))),
+        ("FirstRun/Hardware", screen(ScreenId::FirstRun(FirstRunStep::Hardware))),
+        ("FirstRun/Language", screen(ScreenId::FirstRun(FirstRunStep::Language))),
+        ("FirstRun/Start", screen(ScreenId::FirstRun(FirstRunStep::Start))),
+        (
+            "PatchNotes",
+            Box::new(|st: &mut MenuState| {
+                st.update.changelog = Some(FIXTURE_CHANGELOG);
+                st.screen = ScreenId::PatchNotes;
+            }),
+        ),
+        ("Steam", screen(ScreenId::Steam)),
+        (
+            "Challenges",
+            Box::new(|st: &mut MenuState| {
+                st.challenges.reload();
+                st.screen = ScreenId::Challenges;
+            }),
+        ),
+        ("ChallengeResult", screen(ScreenId::ChallengeResult)),
+        (
+            "Achievements",
+            Box::new(|st: &mut MenuState| {
+                st.challenges.reload();
+                st.screen = ScreenId::Achievements;
+            }),
+        ),
+        (
+            "Analysis",
+            Box::new(|st: &mut MenuState| {
+                if st.analysis.report().is_none() {
+                    let (rep, report) = analysis_screen::analysis_screen_fixture();
+                    st.analysis.set_ready(Some(rep), Vec::new(), report, Some(0));
+                }
+                st.screen = ScreenId::Analysis;
+            }),
+        ),
+        ("Playtest", screen(ScreenId::Playtest)),
+        (
+            "Factions",
+            Box::new(|st: &mut MenuState| {
+                st.factions.reload();
+                st.screen = ScreenId::Factions;
+            }),
+        ),
+        ("Friends", screen(ScreenId::Friends)),
+        ("WatchLive", screen(ScreenId::WatchLive)),
+        ("Tournaments", screen(ScreenId::Tournaments)),
+        (
+            "Main/F9 report",
+            Box::new(|st: &mut MenuState| {
+                st.screen = ScreenId::Main;
+                st.menu_report.open();
+                st.menu_report.type_text("Commander: the backdrop flickers");
+            }),
+        ),
+    ];
+    v.extend(more.into_iter().map(|(id, f)| (id.to_string(), f)));
+    v
+}
+
+/// Draws every menu state (filtered by `only`: state ids or their prefixes, case-insensitive)
+/// in every language of `langs` at every size of `sizes`, handing each to `each`.
+pub fn audit_states(
+    game_dir: &Path,
+    only: &[String],
+    langs: &[String],
+    sizes: &[(u32, u32)],
+    each: &mut dyn FnMut(AuditState),
+) -> Result<usize, String> {
+    let opts = MenuOptions { snapshot: Some(PathBuf::from("ui-audit")), ..MenuOptions::default() };
+    let mut st = MenuState::new(game_dir, &opts)?;
+    let data = fixture_data();
+    let mut drawn = 0usize;
+    let wanted = |id: &str| {
+        only.is_empty()
+            || only
+                .iter()
+                .any(|o| o.eq_ignore_ascii_case("all") || id.to_ascii_lowercase().starts_with(&o.to_ascii_lowercase()))
+    };
+    for (id, setup) in audit_setups() {
+        if !wanted(&id) {
+            continue;
+        }
+        for &(pw, ph) in sizes {
+            let scale = settings::ui_scale_for(pw, ph);
+            for (li, lang) in langs.iter().enumerate() {
+                // Every state starts from the same fixture (some setups mutate it).
+                audit_fixture(&mut st, game_dir, lang);
+                setup(&mut st);
+                let mut c = Canvas::new_scaled(pw as f32, ph as f32, scale, &st.fonts, &st.images, None);
+                c.start_log();
+                st.draw(&mut c);
+                let log = c.take_log();
+                let (lw, lh) = (c.w, c.h);
+                let batches = std::mem::take(&mut c.batches);
+                drop(c);
+                let widgets: Vec<(String, Rect)> =
+                    st.widgets(lw, lh).into_iter().map(|(r, a)| (format!("{a:?}"), r)).collect();
+                let walk = (li == 0).then(|| st.focus_walk(lw, lh));
+                each(AuditState {
+                    id: id.clone(),
+                    lang: lang.clone(),
+                    size: (pw, ph),
+                    scale,
+                    log,
+                    batches,
+                    widgets,
+                    walk,
+                    fonts: &st.fonts,
+                    images: &st.images,
+                    data: &data,
+                });
+                drawn += 1;
+            }
+        }
+    }
+    st.close_mp_session();
+    crate::loc::set_thread_language(None);
+    if !cfg!(test) {
+        settings::set_active(None);
+    }
+    Ok(drawn)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const W: f32 = 1280.0;
+    const H: f32 = 720.0;
+
+    fn menu() -> MenuState {
+        let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
+        audit_fixture(&mut st, Path::new("/nonexistent"), "us");
+        crate::loc::set_thread_language(None);
+        st
+    }
+
+    /// Presses Tab until `want` is focused (at most once around the chain).
+    fn tab_to(st: &mut MenuState, want: Action) {
+        for _ in 0..=st.widgets(W, H).len() {
+            st.focus_key(W, H, FocusKey::Move(FocusMove::Next));
+            if st.kb_focus.current == Some(want) {
+                return;
+            }
+        }
+        panic!("Tab never reached {want:?} on {:?}", st.screen);
+    }
+
+    #[test]
+    fn keyboard_only_player_path_main_to_skirmish_start() {
+        let mut st = menu();
+        st.screen = ScreenId::Main;
+        assert_eq!(focus_key_for(KeyCode::Tab, true), Some(FocusKey::Move(FocusMove::Prev)));
+        assert_eq!(focus_key_for(KeyCode::KeyA, false), None);
+        // Arrows / Enter without a focused widget keep the screen's own meaning.
+        assert!(st.focus_key(W, H, FocusKey::Activate).is_none());
+        assert!(st.focus_key(W, H, FocusKey::Move(FocusMove::Down)).is_none());
+        tab_to(&mut st, Action::Go(ScreenId::Skirmish));
+        let ev = st.focus_key(W, H, FocusKey::Activate).unwrap();
+        assert!(matches!(ev, MenuEvent::None));
+        assert_eq!(st.screen, ScreenId::Skirmish);
+        assert!(st.kb_focus.get(&st.widgets(W, H)).is_some(), "the new screen starts focused");
+        // The map list scrolls with the arrow keys once a map row is focused.
+        tab_to(&mut st, Action::Skirmish(LobbyAction::SelectMap(1)));
+        for _ in 0..30 {
+            st.focus_key(W, H, FocusKey::Move(FocusMove::Down));
+        }
+        let lob = st.lobby.as_ref().unwrap();
+        assert_eq!(lob.selected, lob.maps.len() - 1, "Down reaches the last map below the view");
+        assert!(st.kb_focus.get(&st.widgets(W, H)).is_some(), "focus follows the scrolled row");
+        tab_to(&mut st, Action::Skirmish(LobbyAction::Start));
+        let ev = st.focus_key(W, H, FocusKey::Activate).unwrap();
+        assert!(matches!(ev, MenuEvent::StartSkirmish(_)), "Enter on START GAME starts the match");
+    }
+
+    #[test]
+    fn tab_leaves_a_text_field_and_sliders_take_arrows() {
+        let mut st = menu();
+        st.screen = ScreenId::Multiplayer;
+        let field = st.widgets(W, H).into_iter().find(|(_, a)| matches!(a, Action::Focus(_))).unwrap().1;
+        tab_to(&mut st, field);
+        st.focus_key(W, H, FocusKey::Activate);
+        assert_ne!(st.focus, FocusField::None, "Enter on a text field starts typing");
+        st.focus_key(W, H, FocusKey::Move(FocusMove::Next));
+        assert_eq!(st.focus, FocusField::None, "Tab leaves the field (no focus trap)");
+        assert_ne!(st.kb_focus.current, Some(field));
+
+        st.screen = ScreenId::Options;
+        st.options.tab = options_screen::OptTab::ALL
+            .into_iter()
+            .find(|t| t.rows().contains(&options_screen::OptRow::Master))
+            .unwrap();
+        tab_to(&mut st, Action::Opt(options_screen::OptRow::Master));
+        let before = st.draft.master_volume;
+        st.focus_key(W, H, FocusKey::Move(FocusMove::Left));
+        assert!(st.draft.master_volume < before, "Left lowers the slider");
+        assert_eq!(st.kb_focus.current, Some(Action::Opt(options_screen::OptRow::Master)), "focus stays on the slider");
+        st.focus_key(W, H, FocusKey::Move(FocusMove::Right));
+        assert_eq!(st.draft.master_volume, before);
+    }
+
+    #[test]
+    fn every_menu_state_reaches_every_widget_by_keyboard() {
+        let mut walks = Vec::new();
+        let n = audit_states(Path::new("/nonexistent"), &[], &["us".to_string()], &[(1280, 720)], &mut |s| {
+            walks.push((s.id.clone(), s.walk.clone().unwrap(), s.log.texts.len()));
+        })
+        .unwrap();
+        assert!(n >= 35, "only {n} states");
+        assert_eq!(crate::loc::thread_language(), None, "the audit restores the thread language");
+        for (id, walk, texts) in &walks {
+            assert!(walk.widgets > 0, "{id}: no widgets");
+            assert!(*texts > 0, "{id}: no text drawn");
+            assert!(walk.unreachable.is_empty(), "{id}: Tab misses {:?}", walk.unreachable);
+            assert_eq!(walk.reached, walk.widgets, "{id}");
+        }
+        // Known keyboard gaps the issue list tracks (UI-ISSUES, Phase 170 scrolling lists).
+        let hidden: Vec<&String> = walks.iter().flat_map(|(_, w, _)| &w.hidden).collect();
+        assert!(hidden.iter().any(|h| h.starts_with("replays:")), "{hidden:?}");
+    }
+
+    #[test]
+    fn f9_menu_report_records_screen_focus_and_shot_without_replay() {
+        let base = crate::map_pack::TempDir::new("menu_f9");
+        let mut st = menu();
+        st.screen = ScreenId::Skirmish;
+        tab_to(&mut st, Action::Skirmish(LobbyAction::Start));
+        st.menu_report.open();
+        st.menu_report.type_text("start button hidden");
+        let note = st.menu_report.submit().unwrap();
+        let input = st.menu_capture_input(W, H, note, Some((640.0, 700.0)), (1280, 720));
+        let png = crate::playtest::encode_png(4, 4, &[90u8; 64]).unwrap();
+        let saved = st.save_menu_report(&base.0, &input, &png).unwrap();
+        let dir = base.0.join(&saved.id);
+        assert!(dir.join(crate::playtest::SHOT_FILE).is_file());
+        assert!(!dir.join(crate::playtest::REPLAY_FILE).exists(), "menu reports have no replay");
+        let back = crate::playtest::read_report(&dir.join(crate::playtest::REPORT_FILE)).unwrap();
+        assert_eq!(back, saved);
+        assert_eq!(back.session, crate::playtest::MENU_SESSION);
+        assert_eq!(back.screen.as_deref(), Some("Skirmish"));
+        assert_eq!(back.focused_widget.as_deref(), Some("Skirmish(Start)"));
+        assert_eq!(back.note, "start button hidden");
+        assert_eq!(back.cursor, Some((640.0, 700.0)));
+        assert!(!back.has_replay());
+        let err = crate::playtest::reproduce(&dir, Path::new("/nonexistent")).unwrap_err();
+        assert!(err.contains("menus"), "{err}");
+        assert_eq!(st.playtest_reports.len(), 1);
+        // The report list shows it and refuses to "open at moment" (no replay).
+        st.screen = ScreenId::Playtest;
+        let ev = st.playtest_click(Action::PlaytestOpen(0));
+        assert!(matches!(ev, MenuEvent::None));
+        assert!(st.status.contains("Skirmish"), "{}", st.status);
+        let md = crate::playtest::export_markdown(&st.playtest_reports);
+        assert!(md.contains("menu: Skirmish"), "{md}");
+    }
+}

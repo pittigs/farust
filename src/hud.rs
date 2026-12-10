@@ -3116,7 +3116,7 @@ fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut Hud
                 q.panel[0] + 10.0,
                 q.panel[1] + 40.0,
                 1.35,
-                "EMPTY - CLICK A UNIT ON THE CARD",
+                &crate::loc::tr("ui.hud.queue_empty", "EMPTY - CLICK A UNIT ON THE CARD"),
                 [0.50, 0.58, 0.66, 1.0],
             );
         }

@@ -16,6 +16,7 @@ mod campaign_screens;
 mod challenge_screens;
 mod faction_select_screen;
 mod first_run_screens;
+mod focus_audit;
 mod friends_screen;
 mod lobby_ii_screens;
 mod mod_browser_screen;
@@ -58,6 +59,9 @@ use crate::ui_kit::{
 };
 use crate::vault::{self, Bookmark, VaultEntry, VaultIndex, VaultQuery};
 pub use first_run_screens::FirstRunStep;
+#[cfg(test)]
+pub use focus_audit::FocusWalk;
+pub use focus_audit::{AuditState, audit_states};
 
 const UNIT_CAPS: [u32; 6] = [250, 500, 1000, 1500, 2000, 0];
 
@@ -662,6 +666,10 @@ struct MenuState {
     playtest_selected: usize,
     /// Phase 128: faction select screen state.
     factions: faction_select_screen::FactionSelectPage,
+    /// Phase 168: keyboard focus ring over [`MenuState::widgets`] (Tab / arrows / Enter).
+    kb_focus: crate::ui_kit::Focus<Action>,
+    /// Phase 168: F9 playtest note box in the menus (`Some` while it is open).
+    menu_report: crate::playtest::PlaytestState,
 }
 
 impl MenuState {
@@ -764,6 +772,8 @@ impl MenuState {
             playtest_reports: crate::playtest::list_reports(&crate::playtest::playtest_dir()),
             playtest_selected: 0,
             factions: faction_select_screen::FactionSelectPage::new(),
+            kb_focus: Default::default(),
+            menu_report: Default::default(),
         };
         // Phase 96: opt-in update check on a background thread (never blocks startup).
         if opts.snapshot.is_none() {
@@ -1445,6 +1455,9 @@ impl MenuState {
     }
 
     fn preview_lang(&self) -> String {
+        if let Some(code) = crate::loc::thread_language() {
+            return code;
+        }
         if let Ok(v) = std::env::var("FARUST_LANG")
             && let Ok(code) = settings::validate_language(&v)
         {
@@ -1509,6 +1522,11 @@ impl MenuState {
             ScreenId::Playtest => self.draw_playtest(c),
             ScreenId::Factions => self.draw_factions(c),
         }
+        // Phase 168: keyboard focus ring and the F9 note box on top of every screen.
+        if let Some((r, _)) = self.kb_focus.get(&self.widgets(c.w, c.h)) {
+            c.focus_ring(r);
+        }
+        self.draw_menu_report(c);
     }
 
     fn widgets(&self, w: f32, h: f32) -> Vec<(Rect, Action)> {
@@ -2031,7 +2049,13 @@ impl MenuState {
                 }
                 Action::Focus(FocusField::MpPassword) => {
                     let shown = "*".repeat(self.mp_password.chars().count());
-                    c.text_field(r, &shown, self.focus == FocusField::MpPassword, "no password", st);
+                    c.text_field(
+                        r,
+                        &shown,
+                        self.focus == FocusField::MpPassword,
+                        &crate::loc::tr("ui.menu.no_password", "no password"),
+                        st,
+                    );
                 }
                 Action::Go(ScreenId::LobbyBrowser) => {
                     c.button(r, &crate::loc::tr("ui.menu.browse", "BROWSE PUBLIC LOBBIES"), st)
@@ -2404,7 +2428,13 @@ impl MenuState {
                     );
                 }
                 Action::Focus(FocusField::MpChat) => {
-                    c.text_field(r, &self.mp_chat_input, self.focus == FocusField::MpChat, "Type chat & Enter...", st);
+                    c.text_field(
+                        r,
+                        &self.mp_chat_input,
+                        self.focus == FocusField::MpChat,
+                        &crate::loc::tr("ui.menu.chat_hint", "Type chat & Enter..."),
+                        st,
+                    );
                 }
                 Action::MpSendChat => c.button(r, &crate::loc::tr("ui.menu.send", "SEND"), st),
                 other => {
@@ -3128,10 +3158,19 @@ impl MenuState {
 
     fn click(&mut self, w: f32, h: f32, px: f32, py: f32) -> MenuEvent {
         let ws = self.widgets(w, h);
+        // Phase 168: the mouse hides the keyboard focus ring.
+        self.kb_focus.clear();
         let Some((rect, act)) = ws.iter().rev().find(|(r, _)| r.contains(px, py)).cloned() else {
             self.focus = FocusField::None;
             return MenuEvent::None;
         };
+        self.activate(h, rect, act, px)
+    }
+
+    /// Phase 168: what a click on widget `(rect, act)` at `px` does (window height `h` in
+    /// logical px); the keyboard focus model activates the focused widget through the same
+    /// path (`px` = its centre).
+    fn activate(&mut self, h: f32, rect: Rect, act: Action, px: f32) -> MenuEvent {
         if !matches!(act, Action::Focus(_)) {
             self.focus = FocusField::None;
         }
@@ -4672,6 +4711,50 @@ impl ApplicationHandler for ShellApp {
                 }
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                // Phase 168: F9 files a playtest report from the menus too (note box first).
+                if self.state.menu_report.typing() {
+                    match event.physical_key {
+                        PhysicalKey::Code(KeyCode::Escape) => self.state.menu_report.cancel(),
+                        PhysicalKey::Code(KeyCode::Enter | KeyCode::NumpadEnter) => {
+                            if let Some(note) = self.state.menu_report.submit() {
+                                let (pwu, phu) = (pw as u32, ph as u32);
+                                let cursor = self.hover;
+                                let input = self.state.menu_capture_input(w, h, note, cursor, (pwu, phu));
+                                let st = &self.state;
+                                let shot = crate::ui_kit::render_rgba(pwu, phu, &st.fonts, &st.images, |c| st.draw(c))
+                                    .and_then(|(img, _)| {
+                                        crate::playtest::encode_png(img.width, img.height, &img.pixels)
+                                    });
+                                let res = shot.and_then(|png| {
+                                    self.state.save_menu_report(&crate::playtest::playtest_dir(), &input, &png)
+                                });
+                                match res {
+                                    Ok(r) => self.state.set_status(
+                                        format!("{} {}", crate::loc::tr("playtest.saved", "REPORT SAVED"), r.id),
+                                        false,
+                                    ),
+                                    Err(e) => self.state.set_status(
+                                        format!("{}: {e}", crate::loc::tr("playtest.failed", "REPORT FAILED")),
+                                        true,
+                                    ),
+                                }
+                            }
+                        }
+                        PhysicalKey::Code(KeyCode::Backspace) => self.state.menu_report.backspace(),
+                        _ => {
+                            if let Some(t) = &event.text {
+                                self.state.menu_report.type_text(t);
+                            }
+                        }
+                    }
+                    gpu.window.request_redraw();
+                    return;
+                }
+                if event.physical_key == PhysicalKey::Code(KeyCode::F9) && self.state.keys_capture.is_none() {
+                    self.state.menu_report.open();
+                    gpu.window.request_redraw();
+                    return;
+                }
                 if self.state.screen == ScreenId::Keys
                     && let PhysicalKey::Code(code) = event.physical_key
                     && self.state.capture_key(code, self.modifiers)
@@ -4681,6 +4764,14 @@ impl ApplicationHandler for ShellApp {
                 }
                 if self.state.focus != FocusField::None {
                     match event.physical_key {
+                        // Phase 168: Tab leaves the text field for the next widget.
+                        PhysicalKey::Code(KeyCode::Tab) => {
+                            let fk = focus_audit::focus_key_for(KeyCode::Tab, self.modifiers.shift_key());
+                            if let Some(fk) = fk {
+                                self.state.focus_key(w, h, fk);
+                            }
+                            redraw = true;
+                        }
                         PhysicalKey::Code(KeyCode::Escape) => {
                             self.state.focus = FocusField::None;
                             redraw = true;
@@ -4750,9 +4841,17 @@ impl ApplicationHandler for ShellApp {
                             }
                         }
                     }
+                } else if let PhysicalKey::Code(code) = event.physical_key
+                    && let Some(fk) = focus_audit::focus_key_for(code, self.modifiers.shift_key())
+                    && let Some(ev) = self.state.focus_key(w, h, fk)
+                {
+                    // Phase 168: keyboard focus (Tab / arrows / Enter on the focused widget).
+                    self.handle_menu_event(event_loop, ev);
+                    redraw = true;
                 } else {
                     match event.physical_key {
                         PhysicalKey::Code(KeyCode::Escape) => {
+                            self.state.kb_focus.clear();
                             match self.state.screen {
                                 ScreenId::Main => {
                                     event_loop.exit();

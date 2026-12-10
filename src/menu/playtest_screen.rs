@@ -56,6 +56,14 @@ impl MenuState {
                 let Some(r) = self.playtest_reports.get(i).cloned() else {
                     return MenuEvent::None;
                 };
+                if !r.has_replay() {
+                    // Phase 168: F9 in the menus saves a screenshot and the screen, no replay.
+                    let msg =
+                        crate::loc::tr("playtest.menu_report", "Filed in the menus ({s}): screenshot only, no replay")
+                            .replace("{s}", r.screen.as_deref().unwrap_or("-"));
+                    self.set_status(msg, false);
+                    return MenuEvent::None;
+                }
                 let dir = base.join(&r.id);
                 match Replay::load(&dir.join(crate::playtest::REPLAY_FILE)) {
                     Ok(rep) => {
@@ -70,7 +78,10 @@ impl MenuState {
                         }
                     }
                     Err(e) => {
-                        self.set_status(format!("Cannot open report: {e}"), true);
+                        self.set_status(
+                            crate::loc::tr("playtest.cannot_open", "Cannot open report: {e}").replace("{e}", &e),
+                            true,
+                        );
                         MenuEvent::None
                     }
                 }
@@ -80,7 +91,17 @@ impl MenuState {
                     match crate::playtest::set_status(&base, &r.id, r.is_open(), "") {
                         Ok(updated) => {
                             self.playtest_reports[i] = updated;
-                            self.set_status(format!("{} is now {}", r.id, self.playtest_reports[i].status), false);
+                            let now = if self.playtest_reports[i].is_open() {
+                                crate::loc::tr("playtest.open", "open")
+                            } else {
+                                crate::loc::tr("playtest.closed", "closed")
+                            };
+                            self.set_status(
+                                crate::loc::tr("playtest.now", "{id} is now {s}")
+                                    .replace("{id}", &r.id)
+                                    .replace("{s}", &now),
+                                false,
+                            );
                         }
                         Err(e) => self.set_status(e, true),
                     }
@@ -94,7 +115,10 @@ impl MenuState {
                             self.playtest_reports.remove(i);
                             self.playtest_selected =
                                 self.playtest_selected.min(self.playtest_reports.len().saturating_sub(1));
-                            self.set_status(format!("Deleted {}", r.id), false);
+                            self.set_status(
+                                crate::loc::tr("playtest.deleted", "Deleted {id}").replace("{id}", &r.id),
+                                false,
+                            );
                         }
                         Err(e) => self.set_status(e, true),
                     }
@@ -136,11 +160,16 @@ impl MenuState {
         for (i, r) in self.playtest_reports.iter().take(max_rows).enumerate() {
             let rect = Rect::new(cnt.x + 8.0, cnt.y + 48.0 + i as f32 * row_h, list_w - 16.0, row_h - 6.0);
             let st = WState { hover: c.is_hover(rect), primary: i == self.playtest_selected, ..Default::default() };
+            let place = if r.has_replay() {
+                crate::loc::tr("playtest.row_match", "{map} tick {t}")
+                    .replace("{map}", &r.map_id)
+                    .replace("{t}", &r.tick.to_string())
+            } else {
+                crate::loc::tr("playtest.row_menu", "Menu: {s}").replace("{s}", r.screen.as_deref().unwrap_or("-"))
+            };
             let label = format!(
-                "{}  {} tick {}  [{}]",
-                r.map_id,
+                "{place}  {}  [{}]",
                 r.created,
-                r.tick,
                 if r.is_open() {
                     crate::loc::tr("playtest.open", "open")
                 } else {
@@ -166,31 +195,49 @@ impl MenuState {
             }
             c.outline(thumb_r, 1.5, theme::BORDER);
             let mut my = thumb_r.bottom() + 14.0;
-            for (k, v) in [
-                ("Note", r.note.clone()),
-                ("Map", format!("{} ({})", r.map_name, r.map_id)),
-                ("Tick", format!("{}  hash {}", r.tick, r.sim_hash)),
-                ("Date", r.created.clone()),
-                ("Status", r.status.clone()),
-                ("Seed", r.seed.to_string()),
-                ("Selection", format!("{} unit(s)", r.selection.len())),
-            ] {
-                c.text(det.x, my, bold(13.0), k, theme::DIM);
+            let tr = crate::loc::tr;
+            let status = if r.is_open() { tr("playtest.open", "open") } else { tr("playtest.closed", "closed") };
+            let mut rows = vec![(tr("playtest.f_note", "Note"), r.note.clone())];
+            if r.has_replay() {
+                rows.extend([
+                    (tr("playtest.f_map", "Map"), format!("{} ({})", r.map_name, r.map_id)),
+                    (tr("playtest.f_tick", "Tick"), format!("{}  hash {}", r.tick, r.sim_hash)),
+                ]);
+            } else {
+                rows.extend([
+                    (tr("playtest.f_screen", "Screen"), r.screen.clone().unwrap_or_default()),
+                    (tr("playtest.f_focus", "Focus"), r.focused_widget.clone().unwrap_or_else(|| "-".into())),
+                ]);
+            }
+            rows.extend([
+                (tr("playtest.f_date", "Date"), r.created.clone()),
+                (tr("playtest.f_status", "Status"), status),
+            ]);
+            if r.has_replay() {
+                rows.extend([
+                    (tr("playtest.f_seed", "Seed"), r.seed.to_string()),
+                    (
+                        tr("playtest.f_selection", "Selection"),
+                        tr("playtest.units", "{n} unit(s)").replace("{n}", &r.selection.len().to_string()),
+                    ),
+                ]);
+            }
+            for (k, v) in rows {
+                c.text(det.x, my, bold(13.0), &k, theme::DIM);
                 let val_r = Rect::new(det.x + 84.0, my - 1.0, (rw - 84.0).max(60.0), 19.0);
                 c.text_in(val_r, body(13.0), &c.fonts.fit(body(13.0), &v, val_r.w), theme::TEXT, Align::Left);
                 my += 22.0;
             }
             let by = cnt.bottom() - 46.0;
-            let sel = self.playtest_selected;
-            let toggle_label = if r.is_open() { "MARK CLOSED" } else { "REOPEN" };
-            for (rect, label, action) in [
-                (Rect::new(rx, by, 170.0, 34.0), "OPEN AT MOMENT", Action::PlaytestOpen(sel)),
-                (Rect::new(rx + 178.0, by, 170.0, 34.0), toggle_label, Action::PlaytestToggleClosed(sel)),
-                (Rect::new(rx + 356.0, by, 130.0, 34.0), "DELETE", Action::PlaytestDelete(sel)),
+            let toggle_label =
+                if r.is_open() { tr("playtest.mark_closed", "MARK CLOSED") } else { tr("playtest.reopen", "REOPEN") };
+            for (rect, label, disabled) in [
+                (Rect::new(rx, by, 170.0, 34.0), tr("playtest.open_at", "OPEN AT MOMENT"), !r.has_replay()),
+                (Rect::new(rx + 178.0, by, 170.0, 34.0), toggle_label, false),
+                (Rect::new(rx + 356.0, by, 130.0, 34.0), tr("playtest.delete", "DELETE"), false),
             ] {
-                let st = WState { hover: c.is_hover(rect), ..Default::default() };
-                let _ = action;
-                c.button(rect, label, st);
+                let st = WState { hover: c.is_hover(rect), disabled, ..Default::default() };
+                c.button(rect, &label, st);
             }
         }
     }

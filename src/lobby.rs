@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::dds_decode::{RgbaImage, decode_dds_rgba8, resize_rgba_bilinear};
+use crate::loc::tr;
 use crate::play::{PlaySession, UnitMeshCache};
 use crate::scenario;
 use crate::scmap::ScMap;
@@ -166,6 +167,9 @@ pub struct LobbyState {
     pub slots: Vec<Slot>,
     pub seed: u64,
     pub status: String,
+    /// Phase 168: `status` is an error (drawn red); replaces the old `starts_with("Cannot")`
+    /// check, which broke once the status line was translated.
+    pub status_err: bool,
     /// Shown on the human slot.
     pub player_name: String,
     /// Faction given to the human slot when slots are created.
@@ -202,7 +206,8 @@ impl LobbyState {
             scroll: 0,
             slots: Vec::new(),
             seed,
-            status: "Click slot fields to cycle - Enter starts - Esc goes back".into(),
+            status: tr("ui.lobby.hint", "Click slot fields to cycle - Enter starts - Esc goes back"),
+            status_err: false,
             player_name: player_name.to_string(),
             default_faction: default_faction % FACTIONS.len(),
             factions: crate::faction::active_lobby_entries(),
@@ -299,12 +304,16 @@ impl LobbyState {
             }
             LobbyAction::GenerateMap => {
                 if let Err(e) = self.generate_random_map() {
-                    self.status = format!("Cannot generate: {e}");
+                    self.status = tr("ui.lobby.cannot_generate", "Cannot generate: {e}").replace("{e}", &e);
+                    self.status_err = true;
                 }
             }
             LobbyAction::Start => match self.launch() {
                 Ok(l) => return Some(l),
-                Err(e) => self.status = format!("Cannot start: {e}"),
+                Err(e) => {
+                    self.status = tr("ui.lobby.cannot_start", "Cannot start: {e}").replace("{e}", &e);
+                    self.status_err = true;
+                }
             },
             LobbyAction::Back => {}
         }
@@ -340,7 +349,10 @@ impl LobbyState {
             }
         }
         self.ensure_visible();
-        self.status = format!("Generated {} (hash #{:016x}) - peers regenerate it from the seed", g.id, g.hash);
+        self.status = tr("ui.lobby.generated", "Generated {id} (hash #{hash}) - peers regenerate it from the seed")
+            .replace("{id}", &g.id)
+            .replace("{hash}", &format!("{:016x}", g.hash));
+        self.status_err = false;
         Ok(())
     }
 
@@ -358,11 +370,11 @@ impl LobbyState {
             armies.push((spot, key, s.team));
         }
         if armies.len() < 2 {
-            return Err("need at least 2 armies (human or AI)".into());
+            return Err(tr("ui.lobby.err_two_armies", "need at least 2 armies (human or AI)"));
         }
         let first_team = armies[0].2;
         if armies.iter().all(|a| a.2 == first_team) {
-            return Err("all armies are on one team".into());
+            return Err(tr("ui.lobby.err_one_team", "all armies are on one team"));
         }
         Ok(LobbyLaunch { map_id: self.map().id.clone(), seed: self.seed, armies, human })
     }
@@ -526,14 +538,18 @@ pub fn draw(c: &mut Canvas, state: &LobbyState) {
     let (w, h) = (c.w, c.h);
     let lay = layout(state, w, h);
     let f = Frame::new(w, h);
-    c.chrome(&f, "SKIRMISH", &format!("{} maps installed", state.maps.len()));
+    c.chrome(
+        &f,
+        &tr("ui.skirmish", "SKIRMISH"),
+        &tr("ui.lobby.maps_installed", "{n} maps installed").replace("{n}", &state.maps.len().to_string()),
+    );
 
     // Map list
-    c.titled_panel(lay.list, "SELECT MAP");
+    c.titled_panel(lay.list, &tr("ui.lobby.select_map", "SELECT MAP"));
     let li = lay.list_inner;
-    c.text(li.x + 6.0, li.y - 22.0, bold(13.0), "NAME", theme::DIM);
-    c.text(li.right() - 96.0, li.y - 22.0, bold(13.0), "SPOTS", theme::DIM);
-    c.text(li.right() - 40.0, li.y - 22.0, bold(13.0), "SIZE", theme::DIM);
+    c.text(li.x + 6.0, li.y - 22.0, bold(13.0), &tr("ui.lobby.col_name", "NAME"), theme::DIM);
+    c.text(li.right() - 96.0, li.y - 22.0, bold(13.0), &tr("ui.lobby.col_spots", "SPOTS"), theme::DIM);
+    c.text(li.right() - 40.0, li.y - 22.0, bold(13.0), &tr("ui.lobby.col_size", "SIZE"), theme::DIM);
     for (r, a) in &lay.widgets {
         let LobbyAction::SelectMap(idx) = *a else {
             continue;
@@ -563,11 +579,11 @@ pub fn draw(c: &mut Canvas, state: &LobbyState) {
     // Phase 102: random map block.
     let gy = lay.list.bottom() - RANDOM_H;
     c.rect(Rect::new(li.x, gy, li.w, 1.0), [0.2, 0.28, 0.34, 1.0]);
-    c.text(li.x + 2.0, gy + 2.0, bold(13.0), "RANDOM MAP", theme::GOLD);
+    c.text(li.x + 2.0, gy + 2.0, bold(13.0), &tr("ui.lobby.random_map", "RANDOM MAP"), theme::GOLD);
     c.text_in(
         Rect::new(li.x + 2.0, gy + 22.0, li.w * 0.38, 28.0),
         bold(14.0),
-        &format!("SEED {}", state.random.seed),
+        &tr("ui.lobby.seed", "SEED {n}").replace("{n}", &state.random.seed.to_string()),
         theme::TEXT,
         Align::Left,
     );
@@ -592,7 +608,7 @@ pub fn draw(c: &mut Canvas, state: &LobbyState) {
     let img = preview_image_name(&state.map().id);
     if !c.image(&img, p, [1.0; 4]) {
         c.rect(p, [0.06, 0.08, 0.07, 1.0]);
-        c.text_in(p, bold(16.0), "NO PREVIEW", theme::DIM, Align::Center);
+        c.text_in(p, bold(16.0), &tr("ui.lobby.no_preview", "NO PREVIEW"), theme::DIM, Align::Center);
     }
     if let Some(pv) = state.preview() {
         for (i, &(sx, sy)) in pv.starts.iter().enumerate() {
@@ -621,7 +637,11 @@ pub fn draw(c: &mut Canvas, state: &LobbyState) {
     if lay.info.h < INFO_FULL_H {
         // Phase 90: short info block (720 logical px, 8 slots): one summary line, so the menu's
         // AI / victory / unit-cap cyclers below it keep their room.
-        let line = format!("{}  -  {} km  -  {} spots  -  {active} in match", m.id, m.size.0 * 5 / 256, m.armies);
+        let line = tr("ui.lobby.summary", "{id}  -  {km} km  -  {spots} spots  -  {active} in match")
+            .replace("{id}", &m.id)
+            .replace("{km}", &(m.size.0 * 5 / 256).to_string())
+            .replace("{spots}", &m.armies.to_string())
+            .replace("{active}", &active.to_string());
         let line = c.fonts.fit(body(14.0), &line, lay.info.w);
         c.text(ix, iy + 38.0, body(14.0), &line, theme::DIM);
     }
@@ -629,9 +649,12 @@ pub fn draw(c: &mut Canvas, state: &LobbyState) {
         c.text(ix, iy + 40.0, body(15.0), &m.id, theme::DIM);
     }
     for (k, line) in [
-        format!("Map size: {} km ({}x{})", m.size.0 * 5 / 256, m.size.0, m.size.1),
-        format!("Start spots: {}", m.armies),
-        format!("Armies in match: {active}"),
+        tr("ui.lobby.map_size", "Map size: {km} km ({w}x{h})")
+            .replace("{km}", &(m.size.0 * 5 / 256).to_string())
+            .replace("{w}", &m.size.0.to_string())
+            .replace("{h}", &m.size.1.to_string()),
+        tr("ui.lobby.start_spots", "Start spots: {n}").replace("{n}", &m.armies.to_string()),
+        tr("ui.lobby.armies_in_match", "Armies in match: {n}").replace("{n}", &active.to_string()),
     ]
     .iter()
     .enumerate()
@@ -643,19 +666,19 @@ pub fn draw(c: &mut Canvas, state: &LobbyState) {
     c.text_in(
         Rect::new(ix, lay.info.bottom() - 34.0, 110.0, 30.0),
         bold(14.0),
-        &format!("SEED {}", state.seed),
+        &tr("ui.lobby.seed", "SEED {n}").replace("{n}", &state.seed.to_string()),
         theme::TEXT,
         Align::Left,
     );
 
     // Slots
-    let inner = c.titled_panel(lay.slots, "PLAYERS");
+    let inner = c.titled_panel(lay.slots, &tr("ui.lobby.players", "PLAYERS"));
     let cols = slot_columns(lay.slots);
     let hy = inner.y - 2.0;
-    c.text(lay.slots.x + 16.0, hy, bold(13.0), "SPOT", theme::DIM);
-    c.text(cols[0], hy, bold(13.0), "PLAYER", theme::DIM);
-    c.text(cols[1], hy, bold(13.0), "FACTION", theme::DIM);
-    c.text(cols[2], hy, bold(13.0), "TEAM", theme::DIM);
+    c.text(lay.slots.x + 16.0, hy, bold(13.0), &tr("ui.lobby.col_spot", "SPOT"), theme::DIM);
+    c.text(cols[0], hy, bold(13.0), &tr("ui.lobby.col_player", "PLAYER"), theme::DIM);
+    c.text(cols[1], hy, bold(13.0), &tr("ui.lobby.col_faction", "FACTION"), theme::DIM);
+    c.text(cols[2], hy, bold(13.0), &tr("ui.lobby.col_team", "TEAM"), theme::DIM);
     for i in 0..state.slots.len() {
         let y = lay.slots.y + 52.0 + i as f32 * SLOT_H;
         c.rect(Rect::new(lay.slots.x + 16.0, y + 5.0, 16.0, 16.0), theme::slot_color(i));
@@ -674,8 +697,8 @@ pub fn draw(c: &mut Canvas, state: &LobbyState) {
             LobbyAction::CycleKind(i) => {
                 let label = match state.slots[i].kind {
                     SlotKind::Human => state.player_name.clone(),
-                    SlotKind::Ai => "AI: Scripted".to_string(),
-                    SlotKind::Open => "Open".to_string(),
+                    SlotKind::Ai => tr("ui.lobby.ai_scripted", "AI: Scripted"),
+                    SlotKind::Open => tr("ui.lobby.open", "Open"),
                 };
                 c.cycler(*r, &label, WState { disabled: state.slots[i].kind == SlotKind::Open, ..st });
             }
@@ -687,25 +710,29 @@ pub fn draw(c: &mut Canvas, state: &LobbyState) {
             }
             LobbyAction::CycleTeam(i) => {
                 let s = state.slots[i];
-                c.cycler(*r, &format!("Team {}", s.team + 1), WState { disabled: s.kind == SlotKind::Open, ..st });
+                let team = tr("ui.lobby.team", "Team {n}").replace("{n}", &(s.team + 1).to_string());
+                c.cycler(*r, &team, WState { disabled: s.kind == SlotKind::Open, ..st });
             }
             LobbyAction::SeedDown => c.button(*r, "-", st),
             LobbyAction::SeedUp => c.button(*r, "+", st),
-            LobbyAction::SeedRandom => c.button(*r, "RANDOM", st),
-            LobbyAction::Start => c.button(*r, "START GAME", WState { primary: true, ..st }),
-            LobbyAction::Back => c.button(*r, "BACK", st),
+            LobbyAction::SeedRandom => c.button(*r, &tr("ui.lobby.random", "RANDOM"), st),
+            LobbyAction::Start => {
+                c.button(*r, &tr("ui.lobby.start_game", "START GAME"), WState { primary: true, ..st })
+            }
+            LobbyAction::Back => c.button(*r, &tr("ui.back", "BACK"), st),
             LobbyAction::GenSeedDown => c.button(*r, "-", st),
             LobbyAction::GenSeedUp => c.button(*r, "+", st),
-            LobbyAction::GenSeedRandom => c.button(*r, "RANDOM", st),
+            LobbyAction::GenSeedRandom => c.button(*r, &tr("ui.lobby.random", "RANDOM"), st),
             LobbyAction::GenCycleSize => c.cycler(*r, &format!("{}KM", state.random.size * 5 / 256), st),
             LobbyAction::GenCyclePlayers => c.cycler(*r, &format!("{}P", state.random.players), st),
             LobbyAction::GenCycleStyle => c.cycler(*r, state.random.style.code(), st),
-            LobbyAction::GenerateMap => c.button(*r, "GENERATE", WState { primary: true, ..st }),
+            LobbyAction::GenerateMap => {
+                c.button(*r, &tr("ui.lobby.generate", "GENERATE"), WState { primary: true, ..st })
+            }
             LobbyAction::SelectMap(_) => {}
         }
     }
-    let err = state.status.starts_with("Cannot");
-    c.footer_status(&f, &state.status, if err { theme::bad() } else { theme::DIM });
+    c.footer_status(&f, &state.status, if state.status_err { theme::bad() } else { theme::DIM });
 }
 
 /// Display name of lobby faction index `i` (the FA four in [`FACTIONS`] order, then the
@@ -828,7 +855,7 @@ mod tests {
         }
         s.apply(LobbyAction::GenSeedUp);
         s.apply(LobbyAction::GenerateMap);
-        assert!(!s.status.starts_with("Cannot"), "{}", s.status);
+        assert!(!s.status_err, "{}", s.status);
         let id = "RMG1_S2_5KM_4P_LAND_W2_R1_T2";
         assert_eq!(s.map().id, id);
         assert!(root.0.join(id).join(format!("{id}.scmap")).is_file());

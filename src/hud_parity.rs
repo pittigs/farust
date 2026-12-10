@@ -476,13 +476,23 @@ pub fn draw_transmission_log(d: &mut Draw, session: &PlaySession) {
     d.fg(r, [0.03, 0.05, 0.08, 1.0]);
     d.outline(r, 1.4, d.title_col());
     let title = d.title_col();
-    d.text(r[0] + 12.0, r[1] + 8.0, 14.0, true, "TRANSMISSION LOG", r[2] - 24.0, title);
+    d.text(
+        r[0] + 12.0,
+        r[1] + 8.0,
+        14.0,
+        true,
+        &crate::loc::tr("ui.hud.transmission_log", "TRANSMISSION LOG"),
+        r[2] - 24.0,
+        title,
+    );
     let lines = session.ui.transmissions.history();
-    let hint = format!("{} line(s) · wheel scrolls · Alt+L / Esc closes", lines.len());
+    let hint = crate::loc::tr("ui.hud.transmission_hint", "{n} line(s) · wheel scrolls · Alt+L / Esc closes")
+        .replace("{n}", &lines.len().to_string());
     let hw = d.measure(&hint, 10.5, false);
     d.text(r[0] + r[2] - hw - 12.0, r[1] + 10.0, 10.5, false, &hint, r[2] * 0.6, [0.62, 0.68, 0.76, 1.0]);
     if lines.is_empty() {
-        d.text(r[0] + 12.0, r[1] + 40.0, 12.0, false, "No transmissions yet.", r[2] - 24.0, [0.7, 0.74, 0.8, 1.0]);
+        let none = crate::loc::tr("ui.hud.no_transmissions", "No transmissions yet.");
+        d.text(r[0] + 12.0, r[1] + 40.0, 12.0, false, &none, r[2] - 24.0, [0.7, 0.74, 0.8, 1.0]);
         return;
     }
     let (x, tw) = (r[0] + 12.0, r[2] - 24.0);

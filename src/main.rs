@@ -165,6 +165,7 @@ mod transmission;
 mod tree_fx;
 mod ttf;
 mod udp_transport;
+mod ui_audit;
 mod ui_kit;
 mod ui_parity;
 mod update_check;
@@ -209,7 +210,10 @@ pub const USAGE: &[&str] = &[
     "  farust factions [GAME_DIR] [--mod DIR|NAME] (Phase 122 faction registry: FA factions + mod factions, roster sizes)",
     "  farust loc [--check | <KEY> | --unit <ID>] [--lang CODE] [GAME_DIR] (localization tables)",
     "  farust loc-coverage [GAME_DIR] [--json] [--min PCT] [--missing LANG] (UI string coverage per FA language)",
-    "  farust loc-lint [--strict] [--max N]                (Phase 115: hard-coded UI strings in menu/render code)",
+    "  farust loc-lint [--strict] [--max N]                (Phase 115/168: hard-coded UI strings in every text-drawing source)",
+    "  farust ui-audit [GAME_DIR] [--screens all|ID,..] [--lang all|us,de,..] [--size WxH,..] [--out DIR] [--no-png] [--png-limit N] [--no-pseudo] [--baseline FILE] [--write-baseline FILE] [--json]",
+    "                                                      (Phase 168: rendered-text audit of every menu state: untranslated, clipped, overlap, contrast, small targets, pseudo overflow, keyboard reachability)",
+    "  farust snapshot-archive IN.png|DIR.. --out DIR      (Phase 168: 216-colour archive copies; review snapshots stay lossless)",
     "  farust loc-export [--template] [--lang CODE]        (Phase 115: translation template / missing keys)",
     "  farust gamepad [--seconds N]                   (gamepad backend, bindings and live mapped input)",
     "  farust colorblind-audit [--json]               (team / HUD colours under CVD simulation)",
@@ -526,6 +530,8 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "loc" => loc::cmd_loc(args),
         "loc-coverage" => loc::cmd_loc_coverage(args),
         "loc-lint" => loc::cmd_loc_lint(args),
+        "ui-audit" => ui_audit::cmd_ui_audit(args),
+        "snapshot-archive" => ui_audit::cmd_snapshot_archive(args),
         "loc-export" => loc::cmd_loc_export(args),
         "gamepad" => gamepad::cmd_gamepad(args),
         "colorblind-audit" => colorblind::cmd_colorblind_audit(args),

@@ -501,7 +501,13 @@ impl MenuState {
         let l = self.friends_layout_now(c.w, c.h);
         let hover = |c: &Canvas, r: Rect| WState { hover: c.is_hover(r), ..Default::default() };
         let st = hover(c, l.add_field);
-        c.text_field(l.add_field, &page.add_name, self.focus == FocusField::FriendName, "friend's name", st);
+        c.text_field(
+            l.add_field,
+            &page.add_name,
+            self.focus == FocusField::FriendName,
+            &crate::loc::tr("ui.friends.name_placeholder", "friend's name"),
+            st,
+        );
         let st = WState { disabled: !page.online(), ..hover(c, l.add) };
         c.button(l.add, &crate::loc::tr("ui.friends.add", "ADD FRIEND"), st);
         let connect = if page.online() {
@@ -588,7 +594,10 @@ impl MenuState {
                 inner.x,
                 inner.y + 4.0,
                 body(14.0),
-                "Invite an online friend with PARTY (2v2 queue: farust party)",
+                &crate::loc::tr(
+                    "ui.friends.party_hint",
+                    "Invite an online friend with PARTY (2v2 queue: farust party)",
+                ),
                 theme::DIM,
             );
         }

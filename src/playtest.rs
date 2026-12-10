@@ -101,12 +101,97 @@ pub struct Report {
     /// Relevant settings (`language`, `resolution`, ...) as key/value pairs.
     pub settings: Vec<(String, String)>,
     pub os: String,
+    /// Phase 168: front-end report (F9 in the menus): the screen id (`Skirmish`,
+    /// `Options/Graphics`, ...). `None` for match reports.
+    pub screen: Option<String>,
+    /// Phase 168: the keyboard-focused widget (debug name of its action), if any.
+    pub focused_widget: Option<String>,
 }
+
+/// Phase 168: `session` of a report filed in the menus (no match, no replay).
+pub const MENU_SESSION: &str = "menu";
 
 impl Report {
     pub fn is_open(&self) -> bool {
         self.status != "closed"
     }
+
+    /// Phase 168: menu reports carry a screenshot and the screen state, but no replay.
+    pub fn has_replay(&self) -> bool {
+        self.session != MENU_SESSION
+    }
+}
+
+/// Phase 168: what the menu hands to [`build_menu_report`].
+#[derive(Debug, Clone)]
+pub struct MenuCaptureInput {
+    pub note: String,
+    pub screen: String,
+    pub focused_widget: Option<String>,
+    pub hovered_widget: Option<String>,
+    pub cursor: Option<(f32, f32)>,
+    pub window: (u32, u32),
+}
+
+/// Phase 168: a front-end report: screen id, focused widget, cursor and the relevant
+/// settings; no tick, no sim hash and no replay.
+pub fn build_menu_report(input: &MenuCaptureInput) -> Report {
+    Report {
+        id: String::new(),
+        created: crate::savegame::utc_stamp(),
+        note: input.note.clone(),
+        status: "open".to_string(),
+        close_note: String::new(),
+        tick: 0,
+        sim_hash: String::new(),
+        map_id: String::new(),
+        map_name: String::new(),
+        seed: 0,
+        session: MENU_SESSION.to_string(),
+        mode: None,
+        rules_version: crate::skirmish::RULES_VERSION,
+        protocol_version: crate::net::PROTOCOL_VERSION,
+        build: crate::crash::build_id(),
+        human_army: 0,
+        spectate: false,
+        speed: 1,
+        fog_of_war: false,
+        armies: Vec::new(),
+        camera: CameraState { target: [0.0; 3], yaw: 0.0, pitch: 0.9, distance: 220.0 },
+        selection: Vec::new(),
+        hovered_unit: None,
+        hovered_unit_type: None,
+        hovered_panel: input.hovered_widget.clone(),
+        cursor: input.cursor,
+        window: input.window,
+        ui_scale: crate::settings::ui_scale_for(input.window.0.max(1), input.window.1.max(1)),
+        settings: report_settings(),
+        os: format!("{} / {}", std::env::consts::OS, std::env::consts::ARCH),
+        screen: Some(input.screen.clone()),
+        focused_widget: input.focused_widget.clone(),
+    }
+}
+
+/// The settings every report records.
+fn report_settings() -> Vec<(String, String)> {
+    let s = crate::settings::effective();
+    vec![
+        ("language".to_string(), s.language.clone()),
+        ("resolution".to_string(), format!("{}x{}", s.resolution.0, s.resolution.1)),
+        ("fullscreen".to_string(), s.fullscreen.to_string()),
+        ("vsync".to_string(), s.vsync.to_string()),
+        ("ui_scale".to_string(), s.ui_scale.key()),
+        ("ui_theme".to_string(), format!("{:?}", s.ui_theme)),
+        ("shadows".to_string(), format!("{:?}", s.shadow_quality)),
+        ("water".to_string(), format!("{:?}", s.water_quality)),
+        ("bloom".to_string(), s.bloom.to_string()),
+        ("aa".to_string(), format!("{:?}", s.aa)),
+        ("gamma_x100".to_string(), s.gamma_x100.to_string()),
+        ("master_volume".to_string(), s.master_volume.to_string()),
+        ("record_replays".to_string(), s.record_replays.to_string()),
+        ("effect_density".to_string(), s.effect_density.to_string()),
+        ("low_end".to_string(), s.low_end.to_string()),
+    ]
 }
 
 /// What the live loop hands to [`build_report`] besides the session.
@@ -130,24 +215,7 @@ pub fn build_report(session: &PlaySession, map_id: &str, input: &CaptureInput) -
     }
     let replay = session.match_replay(map_id).ok_or_else(|| "this session is not recorded".to_string())?;
     let world = &session.world;
-    let s = crate::settings::effective();
-    let settings = vec![
-        ("language".to_string(), s.language.clone()),
-        ("resolution".to_string(), format!("{}x{}", s.resolution.0, s.resolution.1)),
-        ("fullscreen".to_string(), s.fullscreen.to_string()),
-        ("vsync".to_string(), s.vsync.to_string()),
-        ("ui_scale".to_string(), s.ui_scale.key()),
-        ("ui_theme".to_string(), format!("{:?}", s.ui_theme)),
-        ("shadows".to_string(), format!("{:?}", s.shadow_quality)),
-        ("water".to_string(), format!("{:?}", s.water_quality)),
-        ("bloom".to_string(), s.bloom.to_string()),
-        ("aa".to_string(), format!("{:?}", s.aa)),
-        ("gamma_x100".to_string(), s.gamma_x100.to_string()),
-        ("master_volume".to_string(), s.master_volume.to_string()),
-        ("record_replays".to_string(), s.record_replays.to_string()),
-        ("effect_density".to_string(), s.effect_density.to_string()),
-        ("low_end".to_string(), s.low_end.to_string()),
-    ];
+    let settings = report_settings();
     let hovered_unit = session.ui.hover_unit;
     let report = Report {
         id: String::new(),
@@ -189,6 +257,8 @@ pub fn build_report(session: &PlaySession, map_id: &str, input: &CaptureInput) -
         ui_scale: crate::settings::ui_scale_for(input.window.0.max(1), input.window.1.max(1)),
         settings,
         os: format!("{} / {}", std::env::consts::OS, std::env::consts::ARCH),
+        screen: None,
+        focused_widget: None,
     };
     Ok((report, replay))
 }
@@ -219,9 +289,14 @@ fn next_id(base: &Path) -> String {
     }
 }
 
-/// Writes one report folder (all file IO; call off the render thread).
-/// Returns the report with its assigned `id` and the folder path.
-pub fn save_report(base: &Path, mut report: Report, replay: &Replay, png: &[u8]) -> Result<(Report, PathBuf), String> {
+/// Writes one report folder (all file IO; call off the render thread). `replay` is `None`
+/// for a menu report (Phase 168). Returns the report with its assigned `id` and the folder.
+pub fn save_report(
+    base: &Path,
+    mut report: Report,
+    replay: Option<&Replay>,
+    png: &[u8],
+) -> Result<(Report, PathBuf), String> {
     std::fs::create_dir_all(base).map_err(|e| format!("cannot create {}: {e}", base.display()))?;
     if report.id.is_empty() {
         report.id = next_id(base);
@@ -229,7 +304,9 @@ pub fn save_report(base: &Path, mut report: Report, replay: &Replay, png: &[u8])
     let dir = base.join(&report.id);
     let write = |dir: &Path| -> Result<(), String> {
         std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-        replay.save(&dir.join(REPLAY_FILE))?;
+        if let Some(replay) = replay {
+            replay.save(&dir.join(REPLAY_FILE))?;
+        }
         std::fs::write(dir.join(SHOT_FILE), png).map_err(|e| format!("cannot write shot: {e}"))?;
         std::fs::write(dir.join(REPORT_FILE), report.to_json()).map_err(|e| format!("cannot write report: {e}"))?;
         Ok(())
@@ -250,7 +327,7 @@ pub fn spawn_save(
     replay: Replay,
     png: Vec<u8>,
 ) -> std::thread::JoinHandle<Result<Report, String>> {
-    std::thread::spawn(move || save_report(&base, report, &replay, &png).map(|(r, _)| r))
+    std::thread::spawn(move || save_report(&base, report, Some(&replay), &png).map(|(r, _)| r))
 }
 
 /// All reports under `base`, newest first.
@@ -337,7 +414,7 @@ pub fn delete_report(base: &Path, id: &str) -> Result<Report, String> {
 pub const EXPORT_HEADER: &str = "# Playtest reports\n\
 \n\
 While you play, press F9 whenever something looks wrong and type one line about it, then keep playing.\n\
-Each report saves the picture you saw, the exact moment in the match and a replay, so the problem can be opened again later with `farust playtest open ID`.\n\
+Each report saves the picture you saw, the exact moment in the match and a replay, so the problem can be opened again later with `farust playtest open ID`. F9 works in the menus too: those reports keep the picture and the screen, without a replay.\n\
 Work through the open rows below, and close a report with `farust playtest close ID` once it is fixed.\n";
 
 fn md_escape(s: &str) -> String {
@@ -354,7 +431,11 @@ pub fn export_markdown(reports: &[Report]) -> String {
             "| {} | {} | {} | {} | {} | {}/{} | {} |\n",
             r.id,
             r.created,
-            md_escape(&r.map_id),
+            md_escape(&if r.has_replay() {
+                r.map_id.clone()
+            } else {
+                format!("menu: {}", r.screen.as_deref().unwrap_or("-"))
+            }),
             r.tick,
             md_escape(&r.note),
             r.id,
@@ -411,7 +492,7 @@ impl Report {
         let settings: Vec<String> = self.settings.iter().map(|(k, v)| format!("{{{}:{}}}", js(k), js(v))).collect();
         let selection: Vec<String> = self.selection.iter().map(|i| i.to_string()).collect();
         format!(
-            "{{\n\"id\":{},\"created\":{},\"note\":{},\"status\":{},\"close_note\":{},\"tick\":{},\"sim_hash\":{},\"map_id\":{},\"map_name\":{},\"seed\":{},\"session\":{},\"mode\":{},\"rules_version\":{},\"protocol_version\":{},\"build\":{},\"human_army\":{},\"spectate\":{},\"speed\":{},\"fog_of_war\":{},\"armies\":[{}],\"camera\":{{\"target\":[{},{},{}],\"yaw\":{},\"pitch\":{},\"distance\":{}}},\"selection\":[{}],\"hovered_unit\":{},\"hovered_unit_type\":{},\"hovered_panel\":{},\"cursor\":{},\"window\":[{},{}],\"ui_scale\":{},\"settings\":[{}],\"os\":{},\"shot\":\"shot.png\",\"replay\":\"replay.farust-replay\"\n}}\n",
+            "{{\n\"id\":{},\"created\":{},\"note\":{},\"status\":{},\"close_note\":{},\"tick\":{},\"sim_hash\":{},\"map_id\":{},\"map_name\":{},\"seed\":{},\"session\":{},\"mode\":{},\"rules_version\":{},\"protocol_version\":{},\"build\":{},\"human_army\":{},\"spectate\":{},\"speed\":{},\"fog_of_war\":{},\"armies\":[{}],\"camera\":{{\"target\":[{},{},{}],\"yaw\":{},\"pitch\":{},\"distance\":{}}},\"selection\":[{}],\"hovered_unit\":{},\"hovered_unit_type\":{},\"hovered_panel\":{},\"cursor\":{},\"window\":[{},{}],\"ui_scale\":{},\"settings\":[{}],\"os\":{},\"screen\":{},\"focused_widget\":{},\"shot\":\"shot.png\",\"replay\":{}\n}}\n",
             js(&self.id),
             js(&self.created),
             js(&self.note),
@@ -448,6 +529,9 @@ impl Report {
             fnum(self.ui_scale),
             settings.join(","),
             js(&self.os),
+            self.screen.as_deref().map(js).unwrap_or_else(|| "null".to_string()),
+            self.focused_widget.as_deref().map(js).unwrap_or_else(|| "null".to_string()),
+            if self.has_replay() { js(REPLAY_FILE) } else { "null".to_string() },
         )
     }
 
@@ -545,6 +629,8 @@ impl Report {
             ui_scale: obj("ui_scale").as_f64().unwrap_or(1.0) as f32,
             settings,
             os: s("os"),
+            screen: so("screen"),
+            focused_widget: so("focused_widget"),
         })
     }
 }
@@ -854,6 +940,13 @@ pub struct Reproduced {
 /// codec) and restores selection / fog on a fresh session.
 pub fn reproduce(dir: &Path, game_dir: &Path) -> Result<Reproduced, String> {
     let report = read_report(&dir.join(REPORT_FILE))?;
+    if !report.has_replay() {
+        return Err(format!(
+            "{} was filed in the menus ({}): it has a screenshot ({SHOT_FILE}) but no replay to reopen",
+            report.id,
+            report.screen.as_deref().unwrap_or("?")
+        ));
+    }
     let replay = Replay::load(&dir.join(REPLAY_FILE))?;
     if replay.final_tick != report.tick {
         return Err(format!(
@@ -960,12 +1053,16 @@ fn flag_val<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
 }
 
 fn one_line(r: &Report) -> String {
+    let place = if r.has_replay() {
+        format!("{}  tick {}", r.map_id, r.tick)
+    } else {
+        format!("menu {}", r.screen.as_deref().unwrap_or("-"))
+    };
     format!(
-        "{}  {}  {}  tick {}  [{}]  {}",
+        "{}  {}  {}  [{}]  {}",
         r.id,
         r.created,
-        r.map_id,
-        r.tick,
+        place,
         if r.is_open() { "open" } else { "closed" },
         r.note.chars().take(72).collect::<String>()
     )
@@ -1030,7 +1127,15 @@ pub fn cmd_playtest(args: &[String]) -> Result<(), String> {
             println!("os:       {}", r.os);
             println!("folder:   {}", dir.display());
             println!("shot:     {}", dir.join(SHOT_FILE).display());
-            println!("replay:   {}", dir.join(REPLAY_FILE).display());
+            if r.has_replay() {
+                println!("replay:   {}", dir.join(REPLAY_FILE).display());
+            } else {
+                println!(
+                    "screen:   {} (filed in the menus; focused {})",
+                    r.screen.as_deref().unwrap_or("-"),
+                    r.focused_widget.as_deref().unwrap_or("-")
+                );
+            }
             Ok(())
         }
         "export" => {
@@ -1152,7 +1257,7 @@ mod tests {
             map_name: "Test Map".to_string(),
         };
         let (report, replay) = build_report(session, "TESTMAP", &input).unwrap();
-        save_report(base, report, &replay, &dummy_png()).unwrap().0
+        save_report(base, report, Some(&replay), &dummy_png()).unwrap().0
     }
 
     #[test]
@@ -1188,6 +1293,8 @@ mod tests {
             ui_scale: 1.25,
             settings: vec![("language".into(), "de".into())],
             os: "linux / x86_64".into(),
+            screen: None,
+            focused_widget: None,
         };
         let back = Report::from_json(&r.to_json()).unwrap();
         assert_eq!(back, r);
@@ -1341,7 +1448,7 @@ mod tests {
             return;
         }
         let png = std::fs::read(&shot_path).unwrap();
-        let (report, dir) = save_report(&base, report, &replay, &png).unwrap();
+        let (report, dir) = save_report(&base, report, Some(&replay), &png).unwrap();
         if keep.is_some() {
             eprintln!("playtest reproduction report kept at {}", dir.display());
         }

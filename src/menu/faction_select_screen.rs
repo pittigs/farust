@@ -400,6 +400,7 @@ impl MenuState {
                     }
                     lob.status =
                         crate::loc::tr("ui.faction.selected", "Faction selected: {n}").replace("{n}", &def.name);
+                    lob.status_err = false;
                 }
                 self.navigate(ScreenId::Skirmish);
                 self.set_status(
