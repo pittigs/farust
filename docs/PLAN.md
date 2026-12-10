@@ -6649,12 +6649,82 @@ model only changes between matches and its snapshot is part of the match setup.
 - Exit: in a 20-unit skirmish micro test vs a kiting stand-in, Nemesis's trade efficiency
   improves ≥ 25 % after learning, without regressions vs non-kiting stand-ins.
 
-### Phase 137 — Nemesis difficulty & UI (in progress 2026-12-10; claimed by the "UI Team Continuation Planning" session, branch t3/phase-137-nemesis-ui)
+### Phase 137 — Nemesis difficulty & UI (implemented 2026-12-10; co-op consent left out on purpose, the owner's play check is open)
 - "Nemesis" difficulty with a strength slider, profile picker, "What Nemesis learned about
   you" post-game screen (predictions, hits/misses, exploited weak spot, link to replay times),
   privacy controls (view/export/delete model), co-op consent.
 - Exit: UI run shows the learned screen after 3 games; deleting the model resets behaviour to
   the base portfolio (hash-checked).
+- **What changed (AI setup and menus only; `RULES_VERSION`, protocol and replay format
+  unchanged, golden pins untouched).**
+  - *The level.* `Difficulty::Nemesis` is the sixth menu level (`Difficulty::ALL`, appended
+    last so stored level indices keep their meaning): the global AI level dropdown and
+    every per-slot AI dropdown of the skirmish lobby offer it, `--ai nemesis` parses.
+    New `src/nemesis/session.rs` sets a Nemesis army up before the match
+    (`menu_setups`, `equip`): with the player's consent and a stored model it gets the
+    model snapshot as prediction prior and the bandit's plan, exactly like
+    `--nemesis PROFILE` (the CLI now calls the same `pick_setups`), and the snapshot goes
+    into the replay header; without consent or without a model it plays the **base
+    portfolio** (the neutral `auto` plan chooser on the `hard` profile, no model).
+  - *Strength slider.* `ScriptedAi::with_strength(permille)`: below 100 % every profile
+    the AI plays (plan template, re-plan, or the difficulty profile) is interpolated toward
+    `normal` knob by knob with the adaptive AI's `lerp`. 100 % is bit-identical to the
+    plain setup. Stored with the profile pick in `<data>/nemesis/prefs.txt` (not in
+    `settings.ini`, so no settings schema step and everything Nemesis keeps is in one
+    directory).
+  - *After the match.* A match against the level hands its replay to the menu
+    (`PlaySession::nemesis_handoff`), which on a worker thread extracts the game's facts,
+    records the bandit result of the plan played, rebuilds the model from the newest 30
+    replays plus this game (`learn_from_game`), and opens the new **NEMESIS** screen
+    (`src/menu/nemesis_screen.rs`, PLAY hub › NEMESIS, `--screen nemesis`).
+  - *"What Nemesis learned about you".* Per game: the result, the plan and its record
+    against this player, four predictions against what the player did (opening, Tech 2
+    time, first attack time, first attack target) as RIGHT / WRONG / OPEN with the replay
+    time of the event, the weak spot Nemesis played against (the same rule the AI's raid
+    timing uses), this game's undefended extractor losses and worst 15 s with its replay
+    time, and how many games the model holds. WATCH THE REPLAY opens the newest replay.
+  - *Privacy controls.* Learning on / off (the consent marker; off keeps stored data but
+    no match uses it), profile picker (the player's own profile plus every stored model),
+    VIEW DATA (the model and bandit record as text), EXPORT
+    (`<data>/exports/nemesis-<profile>.txt`), DELETE behind a confirmation dialog.
+  - *Fix found on the way.* `forget_in` (`farust nemesis forget`, Phase 132/134) skipped
+    the bandit file whenever a model existed (`existed || forget_bandit`), so the plan
+    record survived a delete. Both are removed now; the exit test covers it.
+  - 90 new strings in all 11 language tables.
+- **Checks.** `fmt`, clippy clean, `loc-lint --strict` 0, `ui-audit` against the baseline
+  with fallback fonts: no count above it (the two new states `Nemesis` and
+  `Nemesis/Report` add no findings), modding reference regenerated (`nemesis` is a valid
+  AI level name), CJK font subset regenerated.
+- **Exit measurement (synthetic catalog/maps, no FA install needed).**
+  `phase137_exit_learns_over_three_games_and_delete_resets_to_the_base_portfolio`: the
+  fixed-opening stand-in plays the menu's Nemesis level. Without consent nothing is
+  stored. With consent the model grows 1, 2, 3 games; the third report has all four
+  prediction rows and scores the opening RIGHT; from game four `menu_setups` commits to a
+  bandit plan and its result is recorded. After DELETE nothing is stored and the same seed
+  replays the pre-learning base-portfolio game to the same final tick and hash.
+  `learned_screen_after_three_games_then_delete` drives the screen itself: consent
+  toggle, three games, the report on screen, VIEW DATA, DELETE through its dialog.
+  Also: strength 100 % equals the plain setup and 40 % plays a different, deterministic
+  game; the prefs round-trip; `Nemesis` is outside the shared-lobby levels.
+- **Not done / honest limits.**
+  - *Co-op consent is not implemented.* Shared lobbies (multiplayer, co-op) simply do not
+    offer the level (`Difficulty::SHARED`), so no model or prediction ever leaves the
+    machine and no second player's consent is needed. Nemesis in co-op needs the consent
+    carried in the lobby protocol (a protocol bump) and is left for a later phase.
+  - The "link to replay times" is the time printed on each row plus one button that opens
+    the replay from its start; it does not seek to the row's tick.
+  - A save loaded from a Nemesis match resumes the AI as the base level without the model
+    (saves store only difficulty and personality per AI).
+  - The menu rebuild re-simulates up to 30 replays after every Nemesis match on a worker
+    thread; there is no cache of extracted facts yet.
+  - The slider's effect on win rate is not measured; only that it changes play and is
+    deterministic.
+  - Found, not fixed (not caused by this phase; fails the same way on the base commit
+    30cabb6): `fuzz_net::tests::every_decoder_survives_a_ci_sized_fuzz_run` reports 42
+    `sim.commands` panics, integer overflows at `src/formation.rs:75` / `:95` and
+    `src/skirmish.rs:6171` / `:6220`. The rest of the suite passes.
+  - Not seen in a running game by anyone yet: the screens are checked through the draw
+    log and widget tests only. **Owner play check pending.**
 
 ### Phase 138 — Nemesis for the new factions (planned; after 127)
 - Strategy portfolios, predictors and counters for Bloom, Rustborn and Lattice mechanics

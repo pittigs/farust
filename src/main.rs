@@ -1868,45 +1868,14 @@ fn parse_nemesis_model(args: &[String]) -> Result<Option<nemesis::PlayerModel>, 
     }
 }
 
-/// Phase 134: one army's Nemesis setup: `(army, model, plan, pick seed, context)`.
-type NemesisSetup = (skirmish::ArmyId, nemesis::PlayerModel, String, u64, String);
-
 /// Phase 134: per-army Nemesis setups for `--nemesis PROFILE`: the bandit
 /// (state next to the player model, read-only here — it only learns between
 /// matches) picks each AI army's strategy template under the model's context.
-/// Returns `(army, model, plan, pick seed, context)` per AI army.
-fn nemesis_setups(args: &[String], world: &skirmish::Skirmish) -> Result<Option<Vec<NemesisSetup>>, String> {
+fn nemesis_setups(args: &[String], world: &skirmish::Skirmish) -> Result<Option<Vec<nemesis::session::Setup>>, String> {
     let Some(model) = parse_nemesis_model(args)? else { return Ok(None) };
-    let dir = nemesis::nemesis_dir();
-    let state = nemesis::bandit::load_bandit_in(&dir, &model.profile)?;
-    let context = nemesis::bandit::context_key(&model);
-    let plans: Vec<String> = skirmish_ai::strategy_names().iter().map(|s| s.to_string()).collect();
-    let mut out = Vec::new();
-    for a in world.armies() {
-        let seed = state.pick_seed(&context, world.seed() ^ (a.id as u64).wrapping_mul(0x9E37_79B9));
-        let (plan, _) =
-            state.pick(&context, &plans, seed).ok_or_else(|| "nemesis bandit has no plans to pick from".to_string())?;
-        // Phase 134: no counter-plan commitment on a < 3-game model (the
-        // same evidence gate as the in-match hard counters); empty plan in
-        // the setup means the AI plays its difficulty profile, predictor on.
-        let plan = if model.games >= 3 { plan } else { String::new() };
-        out.push((a.id, model.clone(), plan, seed, context.clone()));
-    }
-    Ok(Some(out))
-}
-
-/// Phase 134: replay-header entries for Nemesis setups (see [`nemesis_setups`]).
-fn nemesis_entries(setups: &[NemesisSetup]) -> Vec<replay::NemesisEntry> {
-    setups
-        .iter()
-        .map(|(army, model, plan, seed, context)| replay::NemesisEntry {
-            army: *army,
-            plan: plan.clone(),
-            seed: *seed,
-            context: context.clone(),
-            model: model.to_bytes(),
-        })
-        .collect()
+    let state = nemesis::bandit::load_bandit_in(&nemesis::nemesis_dir(), &model.profile)?;
+    let armies: Vec<skirmish::ArmyId> = world.armies().iter().map(|a| a.id).collect();
+    nemesis::session::pick_setups(&model, &state, &armies, world.seed()).map(Some)
 }
 
 fn parse_ai_diffs(args: &[String], armies: usize) -> Result<Vec<skirmish_ai::Difficulty>, String> {
@@ -1953,9 +1922,9 @@ fn cmd_skirmish(args: &[String]) -> Result<(), String> {
     }
     if let Some(setups) = nemesis_setups(args, &world)? {
         if let Some(ref mut rec) = recorder {
-            rec.set_nemesis(nemesis_entries(&setups));
+            rec.set_nemesis(nemesis::session::entries(&setups));
         }
-        for (army, model, plan, seed, context) in &setups {
+        for nemesis::session::Setup { army, model, plan, seed, context } in &setups {
             if let Some(ai) = ais.iter_mut().find(|a| a.army == *army) {
                 *ai = std::mem::replace(ai, skirmish_ai::ScriptedAi::new(ai.army)).with_nemesis(
                     model.clone(),
@@ -2298,9 +2267,9 @@ fn cmd_play(args: &[String]) -> Result<(), String> {
         }
         if let Some(setups) = nemesis_setups(args, &sess.world)? {
             if let Some(rec) = sess.recorder.as_mut() {
-                rec.nemesis = nemesis_entries(&setups);
+                rec.nemesis = nemesis::session::entries(&setups);
             }
-            for (army, model, plan, seed, _) in &setups {
+            for nemesis::session::Setup { army, model, plan, seed, .. } in &setups {
                 if let Some(ai) = sess.ais.iter_mut().find(|a| a.army == *army) {
                     *ai = std::mem::replace(ai, skirmish_ai::ScriptedAi::new(ai.army)).with_nemesis(
                         model.clone(),

@@ -10,6 +10,14 @@ of every phase are in `docs/PLAN.md`.
 
 ### rules v29 — current (protocol v31, replay header v9, settings schema 16)
 
+- **Phase 137: Nemesis difficulty and UI** (no rules or protocol change). The learning AI
+  is now a menu level: pick **Nemesis** for an AI in the skirmish lobby. The new NEMESIS
+  screen (PLAY hub) turns learning on or off (opt-in, stored only on this computer), sets
+  its strength with a slider, picks the profile it plays against, and after every game
+  against it shows what it expected of you against what you did, the plan it chose and
+  the weak spot it played against. VIEW DATA, EXPORT and DELETE cover everything it
+  stores. Online and co-op lobbies do not offer the level. Fixed: `farust nemesis forget`
+  left the plan record on disk when a model existed.
 - **Phase 180: building economy readout** (no rules or protocol change). The unit view
   now shows mass and energy as separate produced and consumed rates per second, live,
   with upkeep, build / upgrade / enhancement drain and the adjacency base plus bonus;

@@ -86,11 +86,25 @@ pub enum Difficulty {
     /// good player, as profile data ([`STANDIN_WEAK`], [`STANDIN_STRONG`]).
     StandinWeak,
     StandinStrong,
+    /// Phase 137: the learning AI as a menu level. Without a player model it plays the
+    /// base strategy portfolio on the `hard` profile; the menu attaches the local, opt-in
+    /// model (prediction, bandit plan, counters) through [`crate::nemesis::session`].
+    Nemesis,
 }
 
 impl Difficulty {
-    pub const ALL: [Difficulty; 5] =
-        [Difficulty::Easy, Difficulty::Normal, Difficulty::Hard, Difficulty::Adaptive, Difficulty::Legacy];
+    /// The levels the menus offer. `Nemesis` is last so stored `ALL` indices stay valid.
+    pub const ALL: [Difficulty; 6] = [
+        Difficulty::Easy,
+        Difficulty::Normal,
+        Difficulty::Hard,
+        Difficulty::Adaptive,
+        Difficulty::Legacy,
+        Difficulty::Nemesis,
+    ];
+    /// Phase 137: the levels a shared (multiplayer / co-op) lobby offers: `ALL` without
+    /// `Nemesis`, whose player model is local and never leaves this machine.
+    pub const SHARED: usize = 5;
 
     pub fn name(self) -> &'static str {
         match self {
@@ -103,6 +117,7 @@ impl Difficulty {
             Difficulty::Hard52 => "hard52",
             Difficulty::StandinWeak => "standin-weak",
             Difficulty::StandinStrong => "standin-strong",
+            Difficulty::Nemesis => "nemesis",
         }
     }
 
@@ -120,6 +135,7 @@ impl Difficulty {
             Difficulty::Hard52 => "the hand-written Phase 52 hard AI, kept as a benchmark",
             Difficulty::StandinWeak => "human stand-in: a beginner (slow, idle factories, small waves)",
             Difficulty::StandinStrong => "human stand-in: a good player (hard macro at human APM)",
+            Difficulty::Nemesis => "learns how you play from your replays (opt-in, local) and counters it",
         }
     }
 }
@@ -143,7 +159,8 @@ impl FromStr for Difficulty {
             "normal" | "medium" => Ok(Difficulty::Normal),
             "hard" => Ok(Difficulty::Hard),
             "adaptive" | "auto" => Ok(Difficulty::Adaptive),
-            other => Err(format!("unknown AI difficulty '{other}' (easy, normal, hard, adaptive, legacy)")),
+            "nemesis" => Ok(Difficulty::Nemesis),
+            other => Err(format!("unknown AI difficulty '{other}' (easy, normal, hard, adaptive, nemesis, legacy)")),
         }
     }
 }
@@ -522,7 +539,7 @@ impl Profile {
             },
             // Phase 79: hard is data — the self-play tuned profile checked in as
             // `data/ai/hard.profile` (over hard52).
-            Difficulty::Hard => *tuned_hard(),
+            Difficulty::Hard | Difficulty::Nemesis => *tuned_hard(),
             Difficulty::StandinWeak => *embedded(0),
             Difficulty::StandinStrong => *embedded(1),
             // Phase 52: hard keeps hard19's economy / APM but fights like a committed
@@ -1072,6 +1089,22 @@ impl ScriptedAi {
             s.nemesis_seed = seed;
         }
         Ok(self)
+    }
+
+    /// Phase 137: the Nemesis strength slider, `permille` 0..=1000. At 1000 nothing
+    /// changes; below it the plan template (or, without a plan, the difficulty profile)
+    /// is interpolated toward `normal` knob by knob, like the adaptive AI's levels.
+    /// Ignored by the legacy AI.
+    pub fn with_strength(mut self, permille: i64) -> Self {
+        if let Brain::Smart(s) = &mut self.brain {
+            let permille = permille.clamp(0, 1_000);
+            s.strength = (permille < 1_000).then_some(permille);
+            if s.strength.is_some() {
+                let base = s.custom.unwrap_or_else(|| Profile::of(s.eff));
+                s.custom = Some(s.at_strength(base));
+            }
+        }
+        self
     }
 
     /// Phase 134: how often scouting contradicted the prior enough to re-plan.
@@ -1744,6 +1777,9 @@ struct Smart {
     /// started from (for contradiction re-planning) and the re-plan count.
     nemesis_seed: u64,
     plan_archetype: bool,
+    /// Phase 137: the Nemesis strength slider in permille (`None` / 1000 = full). Below
+    /// full, every profile this AI plays is pulled toward `normal` by that share.
+    strength: Option<i64>,
     pred_initial_weights: Vec<i64>,
     replans: u32,
     /// Phase 133: enemy unit ids already folded into the scouted opening, and
@@ -1813,6 +1849,7 @@ impl Smart {
             prediction: None,
             nemesis_seed: 0,
             plan_archetype: false,
+            strength: None,
             pred_initial_weights: Vec::new(),
             replans: 0,
             pred_seen: std::collections::BTreeSet::new(),
@@ -1823,6 +1860,14 @@ impl Smart {
             strat: strategic::Strategic::default(),
             fields: fields::FieldAi::default(),
             behaviour: Behaviour::default(),
+        }
+    }
+
+    /// Phase 137: `p` at this AI's Nemesis strength (`normal` at 0, `p` itself at full).
+    fn at_strength(&self, p: Profile) -> Profile {
+        match self.strength {
+            Some(s) if s < 1_000 => adaptive::lerp(&Profile::of(Difficulty::Normal), &p, s),
+            _ => p,
         }
     }
 
@@ -1965,7 +2010,7 @@ impl Smart {
             };
             self.plan_resolved = Some(t.map_or_else(
                 || (String::new(), self.custom.unwrap_or_else(|| Profile::of(self.eff))),
-                |t| (t.name.clone(), t.profile),
+                |t| (t.name.clone(), self.at_strength(t.profile)),
             ));
         }
         if !self.init {
@@ -2403,7 +2448,7 @@ impl Smart {
                 let t = strategy_template(&v.f.key, name)
                     .or_else(|| self.plan_archetype.then(|| strategy_template("uef", name)).flatten());
                 if let Some(t) = t {
-                    self.plan_resolved = Some((name.to_string(), t.profile));
+                    self.plan_resolved = Some((name.to_string(), self.at_strength(t.profile)));
                     self.plan = Some(name.to_string());
                     self.replans += 1;
                     self.pred_initial_weights = pred.cluster_weights.clone();

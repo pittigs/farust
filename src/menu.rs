@@ -22,6 +22,7 @@ mod friends_screen;
 mod keys_screen;
 mod lobby_ii_screens;
 mod mod_browser_screen;
+mod nemesis_screen;
 mod options_screen;
 mod pad_menu;
 mod patch_notes_screen;
@@ -218,6 +219,8 @@ pub enum ScreenId {
     WatchLive,
     /// Phase 108: tournaments and brackets on the rendezvous.
     Tournaments,
+    /// Phase 137: the learning AI's settings, privacy controls and post-game report.
+    Nemesis,
 }
 
 impl FromStr for ScreenId {
@@ -255,8 +258,9 @@ impl FromStr for ScreenId {
             "friends" | "party" => Ok(ScreenId::Friends),
             "watch-live" | "watch" | "live" | "broadcasts" => Ok(ScreenId::WatchLive),
             "tournaments" | "tournament" => Ok(ScreenId::Tournaments),
+            "nemesis" => Ok(ScreenId::Nemesis),
             other => Err(format!(
-                "unknown menu screen '{other}' (main, skirmish, factions, multiplayer, mp-lobby, replays, mods, options, keys, campaign, briefing, debrief, profile, lobbies, mod-browser, first-run, first-run-browse, first-run-hardware, first-run-language, first-run-start, patch-notes, steam, challenges, challenge-result, achievements, analysis, playtest, friends, tournaments, watch-live)"
+                "unknown menu screen '{other}' (main, skirmish, factions, multiplayer, mp-lobby, replays, mods, options, keys, campaign, briefing, debrief, profile, lobbies, mod-browser, first-run, first-run-browse, first-run-hardware, first-run-language, first-run-start, patch-notes, steam, challenges, challenge-result, achievements, analysis, playtest, friends, tournaments, watch-live, nemesis)"
             )),
         }
     }
@@ -539,6 +543,8 @@ enum Action {
     SteamJoin,
     SteamInviteDialog,
     SteamInvite(usize),
+    /// Phase 137: the NEMESIS screen's widgets.
+    Nemesis(nemesis_screen::NemAct),
     // Phase 96 patch notes / update notice
     PatchNotesScroll(i32),
     OpenReleasePage,
@@ -726,6 +732,8 @@ struct MenuState {
     challenges: challenge_screens::ChallengePage,
     /// Phase 105: post-game AI coach analysis screen.
     analysis: analysis_screen::AnalysisPage,
+    /// Phase 137: NEMESIS screen (learning settings, privacy, post-game report).
+    nemesis: nemesis_screen::NemesisPage,
     /// Phase 147: cached playtest reports (refreshed on navigation).
     playtest_reports: Vec<crate::playtest::Report>,
     playtest_selected: usize,
@@ -870,6 +878,7 @@ impl MenuState {
             steam: steam_screen::SteamUi::default(),
             challenges: challenge_screens::ChallengePage::new(&settings.player_name, !cfg!(test)),
             analysis: analysis_screen::AnalysisPage::default(),
+            nemesis: nemesis_screen::NemesisPage::default(),
             playtest_reports: crate::playtest::list_reports(&crate::playtest::playtest_dir()),
             playtest_selected: 0,
             factions: faction_select_screen::FactionSelectPage::new(),
@@ -885,7 +894,7 @@ impl MenuState {
             st.update.start(settings::update_check());
         }
         match st.screen {
-            ScreenId::Playtest => st.navigate(st.screen),
+            ScreenId::Playtest | ScreenId::Nemesis => st.navigate(st.screen),
             ScreenId::Factions => st.navigate(st.screen),
             ScreenId::Challenges | ScreenId::Achievements | ScreenId::ChallengeResult => st.navigate(st.screen),
             ScreenId::Analysis => {
@@ -1423,6 +1432,7 @@ impl MenuState {
                 }
                 self.set_status("Click a binding and press a key (Shift+click adds an alternative)", false);
             }
+            ScreenId::Nemesis => self.open_nemesis(),
             ScreenId::Replays => {
                 #[cfg(not(test))]
                 self.refresh_replays(true);
@@ -1648,6 +1658,7 @@ impl MenuState {
             ScreenId::ModBrowser => self.draw_mod_browser(c),
             ScreenId::FirstRun(_) => self.draw_first_run(c),
             ScreenId::PatchNotes => self.draw_patch_notes(c),
+            ScreenId::Nemesis => self.draw_nemesis(c),
             ScreenId::Steam => self.draw_steam(c),
             ScreenId::Challenges => self.draw_challenges(c),
             ScreenId::ChallengeResult => self.draw_challenge_result(c),
@@ -1742,6 +1753,7 @@ impl MenuState {
             ScreenId::ModBrowser => self.mod_browser_widgets(w, h),
             ScreenId::FirstRun(_) => self.first_run_widgets(w, h),
             ScreenId::PatchNotes => self.patch_notes_widgets(w, h),
+            ScreenId::Nemesis => self.nemesis_widgets(w, h),
             ScreenId::Steam => self.steam_widgets(w, h),
             ScreenId::Challenges => self.challenge_widgets(w, h),
             ScreenId::ChallengeResult => self.challenge_result_widgets(w, h),
@@ -3382,6 +3394,7 @@ impl MenuState {
             | Action::ModBrowserSelect(_)
             | Action::ModBrowserInstall => self.mod_browser_click(act),
             Action::PatchNotesScroll(_) | Action::OpenReleasePage => self.patch_notes_click(act),
+            Action::Nemesis(a) => self.nemesis_click(a, rect, px),
             Action::SteamTogglePublic
             | Action::SteamHost
             | Action::SteamRefresh
@@ -4284,6 +4297,23 @@ impl ShellApp {
             let unlocked = s.toasts.iter().map(|t| t.name.clone()).collect();
             self.state.finish_challenge(s.challenge_result.clone(), unlocked);
         }
+        // Phase 137: a match against the Nemesis level is studied between matches.
+        let nemesis_handoff = match self.active {
+            ActiveMode::Match(ref play) if exit != PlayExit::Quit => play.nemesis_handoff(),
+            _ => None,
+        };
+        let studied = nemesis_handoff.is_some();
+        if let Some((rep, human, outcome)) = nemesis_handoff {
+            let name = self.state.settings.player_name.clone();
+            self.state.nemesis.refresh(&name);
+            self.state.nemesis.start_learn(
+                self.state.game_dir.clone(),
+                savegame::data_dir("replays"),
+                rep,
+                human,
+                outcome,
+            );
+        }
         let analysis_handoff = if exit == PlayExit::ToAnalysis
             && let ActiveMode::Match(ref mut play) = self.active
         {
@@ -4294,7 +4324,8 @@ impl ShellApp {
         match exit {
             PlayExit::ToMenu => {
                 self.state.close_mp_session();
-                self.state.navigate(self.state.screen);
+                // Phase 137: after a game against Nemesis the menu opens on its report.
+                self.state.navigate(if studied { ScreenId::Nemesis } else { self.state.screen });
                 if let Err(e) = self.open_menu_window(event_loop) {
                     self.init_err = Some(e);
                     event_loop.exit();
@@ -4651,6 +4682,8 @@ impl ApplicationHandler for ShellApp {
         let update_dirty = self.state.poll_update();
         // Phase 105: post-game analysis worker.
         let analysis_dirty = self.state.poll_analysis();
+        // Phase 137: Nemesis between-match learning worker.
+        let nemesis_dirty = self.state.poll_nemesis();
         // Phase 169: the engine-rendered battle backdrop, the screen fade-in.
         let backdrop_dirty = self.state.poll_battle_backdrop();
         // Phase 111: the gamepad drives the focus chain.
@@ -4691,6 +4724,7 @@ impl ApplicationHandler for ShellApp {
                 || bench_dirty
                 || update_dirty
                 || analysis_dirty
+                || nemesis_dirty
                 || backdrop_dirty
                 || pad_dirty
                 || fading
@@ -4715,7 +4749,8 @@ impl ApplicationHandler for ShellApp {
                 && !self.state.browser.busy()
                 && !self.state.mod_browser.busy()
                 && !self.state.update.busy()
-                && !self.state.analysis.busy();
+                && !self.state.analysis.busy()
+                && !self.state.nemesis.busy();
             let wait_ms = if fading {
                 8
             } else if self.pad.connected() {
@@ -4832,6 +4867,10 @@ impl ApplicationHandler for ShellApp {
                         }
                         ScreenId::PatchNotes => {
                             self.state.patch_notes_wheel(d);
+                            redraw = true;
+                        }
+                        ScreenId::Nemesis => {
+                            self.state.nemesis_wheel(d);
                             redraw = true;
                         }
                         ScreenId::Replays => {
@@ -5454,12 +5493,36 @@ fn build_skirmish_from_menu(
 ) -> Result<(PlaySession, MapContext, UnitMeshCache), String> {
     // Phase 103: the mode may ally the players and add its wave army before the world exists.
     let (mut session, map, meshes) = lobby::build_match(game_dir, launch, game_options, Some(mode))?;
-    let ais = session
+    let levels: Vec<(crate::skirmish::ArmyId, Difficulty)> = session
         .world
         .armies()
         .iter()
         .filter(|a| session.spectate || a.id != session.human_army)
-        .map(|a| ScriptedAi::with_difficulty(a.id, launch.ai_for(a.id as usize, ai_diff)))
+        .map(|a| (a.id, launch.ai_for(a.id as usize, ai_diff)))
+        .collect();
+    // Phase 137: Nemesis armies get the local player model (opt-in) and the bandit's plan,
+    // or the base portfolio without one; the snapshot goes into the replay header.
+    let nem_armies: Vec<crate::skirmish::ArmyId> =
+        levels.iter().filter(|l| l.1 == Difficulty::Nemesis).map(|l| l.0).collect();
+    let (nem_setups, strength) = if nem_armies.is_empty() {
+        (Vec::new(), 100)
+    } else {
+        let dir = crate::nemesis::nemesis_dir();
+        let prefs = crate::nemesis::session::Prefs::load(&dir);
+        let profile = prefs.profile_for(&crate::settings::input_settings().player_name);
+        (crate::nemesis::session::menu_setups(&dir, &profile, &nem_armies, session.world.seed()), prefs.strength)
+    };
+    if let Some(rec) = session.recorder.as_mut() {
+        rec.nemesis = crate::nemesis::session::entries(&nem_setups);
+    }
+    let ais = levels
+        .iter()
+        .map(|&(army, d)| match d {
+            Difficulty::Nemesis => {
+                crate::nemesis::session::equip(army, nem_setups.iter().find(|s| s.army == army), strength)
+            }
+            d => ScriptedAi::with_difficulty(army, d),
+        })
         .collect();
     session.set_ais(ais);
     Ok((session, map, meshes))

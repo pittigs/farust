@@ -72,7 +72,7 @@ Separate with `;`.
 ## Values
 
 - `VICTORY`: `assassination`, `supremacy`, `annihilation`, `sandbox`
-- AI `DIFFICULTY`: `easy`, `normal`, `hard`, `adaptive`, `legacy`
+- AI `DIFFICULTY`: `easy`, `normal`, `hard`, `adaptive`, `legacy`, `nemesis`
 - `personality`: `balanced`, `rush`, `turtle`, `air`, `tech`
 - mission `difficulty`: `easy`, `normal`, `hard`
 - challenge `CATEGORY`: `defence`, `eco`, `build`, `micro`, `air`, `reclaim`, `naval`, `experimental`, `tutorial`

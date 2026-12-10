@@ -128,6 +128,13 @@ impl Hub {
                     "Learn the controls in a guided mission",
                     Action::StartTutorial,
                 ),
+                (
+                    "ui.nem.title",
+                    "NEMESIS",
+                    "ui.hub.hint.nemesis",
+                    "The AI that learns how you play: settings, privacy, what it learned",
+                    Action::Go(S::Nemesis),
+                ),
             ],
             Hub::Online => &[
                 (
@@ -234,7 +241,9 @@ impl Hub {
 pub fn hub_of(s: ScreenId) -> Option<Hub> {
     use ScreenId as S;
     Some(match s {
-        S::Campaign | S::Briefing | S::Debrief | S::Skirmish | S::Challenges | S::ChallengeResult => Hub::Play,
+        S::Campaign | S::Briefing | S::Debrief | S::Skirmish | S::Challenges | S::ChallengeResult | S::Nemesis => {
+            Hub::Play
+        }
         S::Multiplayer | S::MpLobby | S::LobbyBrowser | S::Friends | S::WatchLive | S::Tournaments | S::Steam => {
             Hub::Online
         }
@@ -693,7 +702,7 @@ impl MenuState {
     }
 
     /// Index of the newest replay in the vault list.
-    fn last_replay_index(&self) -> Option<usize> {
+    pub(super) fn last_replay_index(&self) -> Option<usize> {
         (0..self.replays.len()).max_by_key(|&i| {
             let e = &self.replays[i].entry;
             (e.mtime_secs, e.mtime_nanos)
@@ -1181,6 +1190,7 @@ pub(super) mod tests {
         match s {
             S::Main => (vec![], none),
             S::Skirmish => (vec![hub(Hub::Play), go(S::Skirmish)], none),
+            S::Nemesis => (vec![hub(Hub::Play), go(S::Nemesis)], none),
             S::Campaign => (vec![hub(Hub::Play), go(S::Campaign)], none),
             S::Briefing => (vec![hub(Hub::Play), go(S::Campaign), Action::CampaignBriefing], none),
             S::Debrief => (vec![go(S::Debrief)], after_operation),
@@ -1246,6 +1256,7 @@ pub(super) mod tests {
             S::Friends,
             S::WatchLive,
             S::Tournaments,
+            S::Nemesis,
         ];
         v.extend(
             [

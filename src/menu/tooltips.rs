@@ -56,6 +56,7 @@ fn go_tip(s: ScreenId) -> Tip {
         S::Friends => ("tt.go.friends", "Friends, parties and game invites"),
         S::WatchLive => ("tt.go.watch_live", "Watch matches that are being played right now"),
         S::Tournaments => ("tt.go.tournaments", "Tournament brackets and results"),
+        S::Nemesis => ("tt.go.nemesis", "The learning AI: turn it on, set its strength, see or delete what it knows"),
         _ => ("tt.go", "Open this screen"),
     }
 }
@@ -245,6 +246,21 @@ impl MenuState {
             | Action::AnalysisScroll(_)
             | Action::FrBrowser(DirBrowserAction::Scroll(_)) => plain(SCROLL),
             Action::OpenReleasePage => plain(("tt.release_page", "Open the release page in your browser")),
+            Action::Nemesis(a) => {
+                use nemesis_screen::NemAct as N;
+                plain(match a {
+                    N::Consent => ("tt.nem.consent", "Let Nemesis study your games against it. Stays on this computer"),
+                    N::StrengthStep(_) | N::StrengthSet => (
+                        "tt.nem.strength",
+                        "How hard Nemesis plays its plan: 100 % is full strength, 0 % is normal level",
+                    ),
+                    N::Profile => ("tt.nem.profile", "Whose stored model Nemesis plays against"),
+                    N::View => ("tt.nem.view", "Show everything stored for this profile, or go back to the report"),
+                    N::Export => ("tt.nem.export", "Write the stored data to a text file"),
+                    N::Delete => ("tt.nem.delete", "Delete everything Nemesis stored for this profile (asks first)"),
+                    N::Scroll(_) => SCROLL,
+                })
+            }
             Action::VerifyReplay => plain(("tt.verify", "Re-simulate the replay and check it matches")),
             Action::AnalyzeReplay => plain(("tt.analyze", "Open the analysis of this replay")),
             Action::WatchReplayBookmark(_) => plain(("tt.bookmark", "Watch from this bookmark")),
