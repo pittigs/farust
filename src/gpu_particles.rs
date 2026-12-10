@@ -288,19 +288,19 @@ fn ramp_sample(p: Particle, t: f32) -> vec4<f32> {
     return a + (b - a) * frac;
 }
 
-fn half_size(p: Particle) -> f32 {
+// crate::vfx::billboard_visible (live particles only). Takes the fields, not the `Particle`
+// struct: Qualcomm's Vulkan driver (Adreno X1-85, 31.0.76.0) reads wrong `age` / `lifetime` /
+// `size` from a struct passed by value here, so dead particles counted as visible
+// (Phase 177 laptop re-test; the scan itself was correct).
+fn visible(pos: vec3<f32>, age: f32, lifetime: f32, size: vec4<f32>) -> bool {
+    if (!(age < lifetime)) { return false; }
     var t = 1.0;
-    if (p.lifetime > 1e-5) { t = clamp(p.age / p.lifetime, 0.0, 1.0); }
-    return 0.5 * (p.size.x + (p.size.y - p.size.x) * t);
-}
-
-// crate::vfx::billboard_visible (live particles only)
-fn visible(p: Particle) -> bool {
-    if (!(p.age < p.lifetime)) { return false; }
-    let r = abs(half_size(p)) * 1.4143 + 0.05;
+    if (lifetime > 1e-5) { t = clamp(age / lifetime, 0.0, 1.0); }
+    let half = 0.5 * (size.x + (size.y - size.x) * t);
+    let r = abs(half) * 1.4143 + 0.05;
     for (var k = 0u; k < 6u; k = k + 1u) {
         let pl = P.planes[k];
-        if (dot(pl.xyz, p.pos) + pl.w < -r) { return false; }
+        if (dot(pl.xyz, pos) + pl.w < -r) { return false; }
     }
     return true;
 }
@@ -372,8 +372,8 @@ fn cs_integrate(@builtin(global_invocation_id) gid: vec3<u32>) {
 // workgroup atomics. Every barrier sits in uniform control flow (the callers invoke
 // `block_scan` unconditionally from every invocation), and nothing depends on the subgroup
 // size. The earlier shape (barriers inside a uniform-bound `for`, `atomicAdd` on a workgroup
-// counter) was valid WGSL too, but Qualcomm's Vulkan driver (Adreno X1-85, 31.0.76.0)
-// dropped the second pass of the looped scan; see `self_test` and docs/PLAN.md Phase 177.
+// counter) was valid WGSL too. The Adreno Vulkan miscount first blamed on it was in fact
+// `visible()` reading a by-value struct wrongly (see there and docs/PLAN.md Phase 177).
 var<workgroup> sh: array<u32, 256>;
 
 fn scan_step(li: u32, off: u32) {
@@ -407,7 +407,8 @@ fn cs_count(
 ) {
     var vis = 0u;
     if (gid.x < P.slots) {
-        if (visible(parts[gid.x])) { vis = 1u; }
+        let q = parts[gid.x];
+        if (visible(q.pos, q.age, q.lifetime, q.size)) { vis = 1u; }
     }
     let total = block_scan(li, vis);
     if (li == 255u) { scratch[4u + wid.x] = total; }
@@ -450,7 +451,7 @@ fn cs_write(
     var p: Particle;
     if (i < P.slots) {
         p = parts[i];
-        if (visible(p)) { vis = 1u; }
+        if (visible(p.pos, p.age, p.lifetime, p.size)) { vis = 1u; }
     }
     let incl = block_scan(li, vis);
     if (vis == 1u) {

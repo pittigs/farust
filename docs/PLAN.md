@@ -9026,7 +9026,18 @@ UI in 137 uses the 170 widget kit, so 137 waits for 170).
 - `.scm`/`.sca`/`.scmap` are binary and partly undocumented; REA/Ghidra are
   fallback tools only if header parsing stalls.
 
-### Phase 177 — Windows hardening from the first Windows-on-ARM run (done on Linux 2026-12-10; Windows re-run pending)
+### Phase 177 — Windows hardening from the first Windows-on-ARM run (done 2026-12-10; MSI install on the laptop pending)
+- **Laptop re-test (8e35018, Snapdragon X Elite / Adreno X1-85):** DX12 1202/0, self-test passed,
+  network tests 20/20 under load, no files in user folders, German install accepted (loc not compared),
+  zip/MSI carry the three content factions, `frontier-rift.exe` opens without a console. Golden skirmish
+  SCMP_001 seed 64087 on rules 31: `6bcd1a8201923f9b`.
+- **Vulkan root cause corrected:** the scan rewrite did not fix Adreno Vulkan (still 26/18 quads; the
+  self-test fell back to CPU particles as designed). The laptop agent traced it to `visible()` receiving
+  the `Particle` struct by value: the driver read wrong `age`/`lifetime`/`size` there, so dead particles
+  were counted. `visible()` now takes the fields; with that change all 5 particle tests pass on Vulkan
+  and DX12 on the laptop (checked there in a scratch copy). The "dropped second scan pass" diagnosis
+  below is superseded.
+- Open: the elevated MSI smoke test on the laptop (UAC prompt not accepted twice).
 - Source: the first native run on the owner's Snapdragon X Elite laptop (Adreno X1-85, driver
   31.0.76.0, Windows 11 ARM64, German FA install). Sim hash matched (`35db8f2bd7a6faf2`);
   skirmish, menu and map work. No rules or protocol bump: `sim-run --ticks 10000 --hash` is
