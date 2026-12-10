@@ -758,7 +758,7 @@ mod tests {
                     id: format!("M{i}"),
                     name: format!("Map {i}"),
                     size: (512, 512),
-                    armies: 8,
+                    armies: 8, meta: Default::default(),
                 })
                 .collect(),
             "M0",

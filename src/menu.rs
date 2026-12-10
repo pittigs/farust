@@ -953,7 +953,7 @@ impl MenuState {
 
     fn available_maps(&self) -> Vec<LobbyMap> {
         self.lobby.as_ref().map(|l| l.maps.clone()).unwrap_or_else(|| {
-            vec![LobbyMap { id: "SCMP_001".into(), name: "Burial Mounds".into(), size: (256, 256), armies: 2 }]
+            vec![LobbyMap { id: "SCMP_001".into(), name: "Burial Mounds".into(), size: (256, 256), armies: 2, meta: Default::default() }]
         })
     }
 
@@ -5748,7 +5748,7 @@ mod tests {
         });
         st.lobby = Some(LobbyState::with_maps(
             Path::new("/nonexistent"),
-            vec![LobbyMap { id: "SCMP_001".into(), name: "Burial Mounds".into(), size: (256, 256), armies: 2 }],
+            vec![LobbyMap { id: "SCMP_001".into(), name: "Burial Mounds".into(), size: (256, 256), armies: 2, meta: Default::default() }],
             "SCMP_001",
             42,
             "Tester",
@@ -5829,7 +5829,7 @@ mod tests {
         st.navigate(ScreenId::Skirmish);
         st.lobby = Some(LobbyState::with_maps(
             Path::new("/nonexistent"),
-            vec![LobbyMap { id: "A".into(), name: "Alpha".into(), size: (256, 256), armies: 2 }],
+            vec![LobbyMap { id: "A".into(), name: "Alpha".into(), size: (256, 256), armies: 2, meta: Default::default() }],
             "A",
             1,
             "You",
@@ -5917,7 +5917,7 @@ mod tests {
         st.draft.ui_theme = UiTheme::Classic;
         st.lobby = Some(LobbyState::with_maps(
             Path::new("/nonexistent"),
-            vec![LobbyMap { id: "SCMP_001".into(), name: "Burial Mounds".into(), size: (256, 256), armies: 2 }],
+            vec![LobbyMap { id: "SCMP_001".into(), name: "Burial Mounds".into(), size: (256, 256), armies: 2, meta: Default::default() }],
             "SCMP_001",
             42,
             "Tester",
@@ -6339,7 +6339,7 @@ mod tests {
                 id: format!("M{i}"),
                 name: format!("Map {i}"),
                 size: (512, 512),
-                armies: 8,
+                armies: 8, meta: Default::default(),
             })
             .collect();
         let mut lob = LobbyState::with_maps(Path::new("/nonexistent"), maps, "M0", 7, "Tester", 0);
@@ -6890,7 +6890,7 @@ mod tests {
         let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
         st.lobby = Some(LobbyState::with_maps(
             Path::new("/nonexistent"),
-            vec![LobbyMap { id: "SCMP_001".into(), name: "Burial Mounds".into(), size: (256, 256), armies: 2 }],
+            vec![LobbyMap { id: "SCMP_001".into(), name: "Burial Mounds".into(), size: (256, 256), armies: 2, meta: Default::default() }],
             "SCMP_001",
             7,
             "Commander",

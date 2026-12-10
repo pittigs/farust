@@ -20,7 +20,7 @@ use crate::ui_kit::{Align, Canvas, Frame, Rect, WState, body, bold, theme, title
 /// The FA factions in lobby order (the persisted default-faction setting indexes these).
 pub const FACTIONS: [&str; 4] = crate::settings::FACTION_KEYS;
 const MAX_SLOTS: usize = 8;
-pub const ROW_H: f32 = 24.0;
+pub const ROW_H: f32 = 28.0;
 const SLOT_H: f32 = 30.0;
 /// Phase 102: height of the RANDOM MAP block under the map list.
 const RANDOM_H: f32 = 96.0;
@@ -29,12 +29,47 @@ const RANDOM_H: f32 = 96.0;
 // Pure lobby state
 // ---------------------------------------------------------------------------
 
+/// Phase 171: land/water class of a map (from its `.scmap` water level vs terrain).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Terrain {
+    #[default]
+    Land,
+    Water,
+    Mixed,
+}
+
+/// Phase 171: extra map-browser metadata (kept in one sub-struct so fixtures stay short).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MapMeta {
+    pub description: String,
+    /// `stock`, `fa-user`, `farust`, `env`, `mod`, `synced` or `generated`.
+    pub source: String,
+    pub mass: usize,
+    pub hydro: usize,
+    pub terrain: Terrain,
+    /// Unix seconds the map was last played (0 = never; from settings recents).
+    pub last_played: u64,
+}
+
 #[derive(Debug, Clone)]
 pub struct LobbyMap {
     pub id: String,
     pub name: String,
     pub size: (u32, u32),
     pub armies: usize,
+    pub meta: MapMeta,
+}
+
+impl LobbyMap {
+    pub fn stub(id: &str, name: &str, size: (u32, u32), armies: usize) -> Self {
+        Self { id: id.into(), name: name.into(), size, armies, meta: MapMeta::default() }
+    }
+    pub fn km(&self) -> u32 {
+        self.size.0 * 5 / 256
+    }
+    pub fn is_generated(&self) -> bool {
+        self.meta.source == "generated" || crate::mapgen::Spec::from_map_id(&self.id).is_some()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,6 +77,8 @@ pub enum SlotKind {
     Human,
     Ai,
     Open,
+    /// Phase 171: spot exists on the map but is closed (not in the match).
+    Closed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +86,82 @@ pub struct Slot {
     pub kind: SlotKind,
     pub faction: usize,
     pub team: u8,
+    /// Phase 171: index into `Difficulty::ALL` for AI slots (per-slot AI level).
+    pub ai: u8,
+    /// Phase 171: army colour index 0..8, unique among active slots.
+    pub color: u8,
+}
+
+/// Phase 171: team presets shared by skirmish, MP lobby and tournament setup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TeamPreset {
+    OneVsOne,
+    TwoVsTwo,
+    ThreeVsThree,
+    FourVsFour,
+    Ffa,
+    MeAiVsAi,
+}
+
+impl TeamPreset {
+    pub const ALL: [TeamPreset; 6] =
+        [Self::OneVsOne, Self::TwoVsTwo, Self::ThreeVsThree, Self::FourVsFour, Self::Ffa, Self::MeAiVsAi];
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::OneVsOne => "1v1",
+            Self::TwoVsTwo => "2v2",
+            Self::ThreeVsThree => "3v3",
+            Self::FourVsFour => "4v4",
+            Self::Ffa => "ffa",
+            Self::MeAiVsAi => "meai",
+        }
+    }
+    /// Team per active-slot position for `n` active slots (`None` = preset does not fit).
+    pub fn teams(self, n: usize) -> Option<Vec<u8>> {
+        match self {
+            Self::Ffa => Some((0..n).map(|i| i as u8).collect()),
+            Self::MeAiVsAi if n >= 3 => Some((0..n).map(|i| u8::from(i >= 2)).collect()),
+            Self::OneVsOne if n == 2 => Some(vec![0, 1]),
+            Self::TwoVsTwo if n == 4 => Some(vec![0, 0, 1, 1]),
+            Self::ThreeVsThree if n == 6 => Some(vec![0, 0, 0, 1, 1, 1]),
+            Self::FourVsFour if n == 8 => Some(vec![0, 0, 0, 0, 1, 1, 1, 1]),
+            _ => None,
+        }
+    }
+}
+
+/// Phase 171: first colour not used by another slot.
+pub fn next_free_color(slots: &[Slot], except: usize, cur: u8) -> u8 {
+    for step in 1..=8u8 {
+        let c = (cur + step) % 8;
+        if slots.iter().enumerate().all(|(i, s)| i == except || s.color != c || s.kind == SlotKind::Open || s.kind == SlotKind::Closed) {
+            return c;
+        }
+    }
+    cur
+}
+
+/// Phase 171: deterministic faction randomisation (seeded, no sim RNG).
+pub fn random_factions(n_slots: usize, n_factions: usize, seed: u64) -> Vec<usize> {
+    let mut x = seed ^ 0x1715_eed;
+    (0..n_slots)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x % n_factions.max(1) as u64) as usize
+        })
+        .collect()
+}
+
+/// Phase 171: map-browser sort orders.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MapSort {
+    #[default]
+    Name,
+    Size,
+    Players,
+    Recent,
 }
 
 #[derive(Debug, Clone)]
@@ -64,6 +177,24 @@ pub enum LobbyAction {
     CycleKind(usize),
     CycleFaction(usize),
     CycleTeam(usize),
+    /// Phase 171: per-slot AI level, colour, close/open, drag, presets.
+    CycleAi(usize),
+    CycleColor(usize),
+    ToggleClosed(usize),
+    MoveSlot(usize, usize),
+    ApplyPreset(TeamPreset),
+    RandomizeFactions,
+    /// Phase 171: map browser.
+    ToggleGrid,
+    ToggleFavourite,
+    CycleFilterPlayers,
+    CycleFilterSize,
+    CycleFilterTerrain,
+    CycleFilterSource,
+    ToggleFavOnly,
+    CycleSort,
+    FocusSearch,
+    GenerateCard,
     SeedDown,
     SeedUp,
     SeedRandom,
@@ -123,8 +254,84 @@ pub struct LobbyLaunch {
     pub seed: u64,
     /// `(start spot, faction key, team)` per active slot, in army order.
     pub armies: Vec<(usize, String, u8)>,
+    /// Phase 171: `Difficulty::ALL` index per army in `armies` (human entry ignored).
+    /// Empty = caller falls back to its global level. This is how per-slot AI reaches
+    /// `ScriptedAi::with_difficulty` without touching sim rules.
+    pub ai_levels: Vec<u8>,
     /// Army index controlled by the local human (`None` = spectate all-AI).
     pub human: Option<ArmyId>,
+}
+
+impl LobbyLaunch {
+    /// Difficulty of army `i` (fallback when `ai_levels` is short).
+    pub fn ai_for(&self, army: usize, fallback: crate::skirmish_ai::Difficulty) -> crate::skirmish_ai::Difficulty {
+        self.ai_levels
+            .get(army)
+            .map(|i| crate::skirmish_ai::Difficulty::ALL[(*i as usize) % crate::skirmish_ai::Difficulty::ALL.len()])
+            .unwrap_or(fallback)
+    }
+}
+
+/// Phase 171: a named/saved setup (map + slots + seed) stored in settings.
+/// Settings API: `Settings.last_skirmish` holds the last setup and
+/// `Settings.skirmish_presets` holds `name=encoded;...`; both use this encoding:
+/// `v1|map|seed|spot:kind:faction:team:ai:color,...` (kind h/a/o/c).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedSetup {
+    pub map_id: String,
+    pub seed: u64,
+    pub slots: Vec<Slot>,
+}
+
+impl SavedSetup {
+    pub fn encode(&self) -> String {
+        let slots: Vec<String> = self
+            .slots
+            .iter()
+            .map(|s| {
+                let k = match s.kind {
+                    SlotKind::Human => "h",
+                    SlotKind::Ai => "a",
+                    SlotKind::Open => "o",
+                    SlotKind::Closed => "c",
+                };
+                format!("{k}:{}:{}:{}:{}", s.faction, s.team, s.ai, s.color)
+            })
+            .collect();
+        format!("v1|{}|{}|{}", self.map_id.replace('|', ""), self.seed, slots.join(","))
+    }
+    pub fn decode(text: &str) -> Option<Self> {
+        let mut p = text.trim().split('|');
+        if p.next()? != "v1" {
+            return None;
+        }
+        let map_id = p.next()?.to_string();
+        let seed: u64 = p.next()?.parse().ok()?;
+        let raw = p.next().unwrap_or("");
+        let mut slots = Vec::new();
+        if !raw.is_empty() {
+            for part in raw.split(',') {
+                let f: Vec<&str> = part.split(':').collect();
+                if f.len() != 5 {
+                    return None;
+                }
+                let kind = match f[0] {
+                    "h" => SlotKind::Human,
+                    "a" => SlotKind::Ai,
+                    "c" => SlotKind::Closed,
+                    _ => SlotKind::Open,
+                };
+                slots.push(Slot {
+                    kind,
+                    faction: f[1].parse().ok()?,
+                    team: f[2].parse().ok()?,
+                    ai: f[3].parse().ok()?,
+                    color: f[4].parse().ok()?,
+                });
+            }
+        }
+        Some(Self { map_id, seed, slots })
+    }
 }
 
 /// Installed skirmish maps (with `_save.lua`, `.scmap` and at least 2 armies).
@@ -155,7 +362,31 @@ fn scan_maps_where(game_dir: &Path, keep: impl Fn(&scenario::MapFiles) -> bool) 
         {
             continue;
         }
-        maps.push(LobbyMap { id: files.id, name: meta.name, size: meta.size, armies: meta.armies.len() });
+        let (mass, hydro) = files
+            .save_path
+            .as_deref()
+            .and_then(|p| scenario::parse_save_markers_file(p, &meta.armies).ok())
+            .map(|m| (m.mass_points.len(), m.hydro_points.len()))
+            .unwrap_or((0, 0));
+        let terrain = if hydro > 0 && mass > 0 {
+            Terrain::Mixed
+        } else if hydro > 0 {
+            Terrain::Water
+        } else {
+            Terrain::Land
+        };
+        let source = if crate::mapgen::Spec::from_map_id(&files.id).is_some() {
+            "generated".to_string()
+        } else {
+            files.source.label().to_string()
+        };
+        maps.push(LobbyMap {
+            id: files.id,
+            name: meta.name,
+            size: meta.size,
+            armies: meta.armies.len(),
+            meta: MapMeta { description: meta.description.clone(), source, mass, hydro, terrain, last_played: 0 },
+        });
     }
     Ok(maps)
 }
@@ -179,6 +410,18 @@ pub struct LobbyState {
     pub factions: Vec<(String, String)>,
     /// Map list rows visible at the last layout (scroll clamping).
     pub visible_rows: usize,
+    /// Phase 171: map browser state.
+    pub search: String,
+    pub grid_view: bool,
+    /// Filter indices: players 0=any,1=2,2=4,3=6,4=8; size 0=any,1=small,2=med,3=large;
+    /// terrain 0=any,1=land,2=water,3=mixed; source 0=any,1=stock,2=mod/user,3=generated.
+    pub filter_players: u8,
+    pub filter_size: u8,
+    pub filter_terrain: u8,
+    pub filter_source: u8,
+    pub fav_only: bool,
+    pub sort: MapSort,
+    pub favourites: std::collections::HashSet<String>,
     previews: HashMap<String, MapPreview>,
     game_dir: PathBuf,
     /// Phase 102: random map generator settings.
@@ -206,12 +449,21 @@ impl LobbyState {
             scroll: 0,
             slots: Vec::new(),
             seed,
-            status: tr("ui.lobby.hint", "Click slot fields to cycle - Enter starts - Esc goes back"),
+            status: tr("ui.lobby.hint2", "Pick a map, set slots and teams - Enter starts - Esc goes back"),
             status_err: false,
             player_name: player_name.to_string(),
             default_faction: default_faction % FACTIONS.len(),
             factions: crate::faction::active_lobby_entries(),
             visible_rows: 20,
+            search: String::new(),
+            grid_view: false,
+            filter_players: 0,
+            filter_size: 0,
+            filter_terrain: 0,
+            filter_source: 0,
+            fav_only: false,
+            sort: MapSort::Name,
+            favourites: Default::default(),
             previews: HashMap::new(),
             game_dir: game_dir.to_path_buf(),
             random: RandomMapCfg::default(),
@@ -224,8 +476,7 @@ impl LobbyState {
     }
 
     pub fn map(&self) -> &LobbyMap {
-        &self.maps[self.selected]
-    }
+        &self.maps[self.selected] }
 
     /// Selects a map and resizes the slot table to its start spots (keeps existing slots).
     pub fn select_map(&mut self, idx: usize) {
@@ -241,6 +492,8 @@ impl LobbyState {
                 },
                 faction: if i == 0 { self.default_faction } else { i % FACTIONS.len() },
                 team: i as u8,
+                ai: 1, // Normal
+                color: i as u8 % 8,
             });
         }
         self.slots.truncate(n);
@@ -263,7 +516,7 @@ impl LobbyState {
             }
             LobbyAction::CycleKind(i) => {
                 let next = match self.slots[i].kind {
-                    SlotKind::Open => SlotKind::Ai,
+                    SlotKind::Open | SlotKind::Closed => SlotKind::Ai,
                     SlotKind::Ai => SlotKind::Human,
                     SlotKind::Human => SlotKind::Open,
                 };
@@ -283,6 +536,71 @@ impl LobbyState {
                 let n = self.slots.len() as u8;
                 self.slots[i].team = (self.slots[i].team + 1) % n.max(2);
             }
+            LobbyAction::CycleAi(i) => {
+                if i < self.slots.len() {
+                    self.slots[i].ai = (self.slots[i].ai + 1) % crate::skirmish_ai::Difficulty::ALL.len() as u8;
+                }
+            }
+            LobbyAction::CycleColor(i) => {
+                if i < self.slots.len() {
+                    let c = next_free_color(&self.slots, i, self.slots[i].color);
+                    self.slots[i].color = c;
+                }
+            }
+            LobbyAction::ToggleClosed(i) => {
+                if i < self.slots.len() {
+                    self.slots[i].kind = match self.slots[i].kind {
+                        SlotKind::Closed => SlotKind::Open,
+                        SlotKind::Human => SlotKind::Human,
+                        _ => SlotKind::Closed,
+                    };
+                }
+            }
+            LobbyAction::MoveSlot(from, to) => self.move_slot(from, to),
+            LobbyAction::ApplyPreset(p) => {
+                let active: Vec<usize> =
+                    (0..self.slots.len()).filter(|&i| !matches!(self.slots[i].kind, SlotKind::Open | SlotKind::Closed)).collect();
+                if let Some(teams) = p.teams(active.len()) {
+                    for (pos, &i) in active.iter().enumerate() {
+                        self.slots[i].team = teams[pos];
+                    }
+                    // Presets seat the needed AIs: MeAiVsAi needs slot1 AI ally.
+                    if p == TeamPreset::MeAiVsAi {
+                        for &i in active.iter().skip(1) {
+                            if self.slots[i].kind == SlotKind::Open {
+                                self.slots[i].kind = SlotKind::Ai;
+                            }
+                        }
+                    }
+                }
+            }
+            LobbyAction::RandomizeFactions => {
+                let f = random_factions(self.slots.len(), self.factions.len().max(1), self.seed ^ (self.selected as u64));
+                for (i, s) in self.slots.iter_mut().enumerate() {
+                    s.faction = f[i];
+                }
+            }
+            LobbyAction::ToggleGrid => self.grid_view = !self.grid_view,
+            LobbyAction::ToggleFavourite => {
+                let id = self.map().id.clone();
+                if !self.favourites.insert(id.clone()) {
+                    self.favourites.remove(&id);
+                }
+            }
+            LobbyAction::CycleFilterPlayers => self.filter_players = (self.filter_players + 1) % 5,
+            LobbyAction::CycleFilterSize => self.filter_size = (self.filter_size + 1) % 4,
+            LobbyAction::CycleFilterTerrain => self.filter_terrain = (self.filter_terrain + 1) % 4,
+            LobbyAction::CycleFilterSource => self.filter_source = (self.filter_source + 1) % 4,
+            LobbyAction::ToggleFavOnly => self.fav_only = !self.fav_only,
+            LobbyAction::CycleSort => {
+                self.sort = match self.sort {
+                    MapSort::Name => MapSort::Size,
+                    MapSort::Size => MapSort::Players,
+                    MapSort::Players => MapSort::Recent,
+                    MapSort::Recent => MapSort::Name,
+                }
+            }
+            LobbyAction::FocusSearch | LobbyAction::GenerateCard => {}
             LobbyAction::SeedDown => self.seed = self.seed.wrapping_sub(1),
             LobbyAction::SeedUp => self.seed = self.seed.wrapping_add(1),
             LobbyAction::SeedRandom => self.seed = time_seed(),
@@ -335,8 +653,7 @@ impl LobbyState {
                     id: g.id.clone(),
                     name: spec.display_name(),
                     size: (spec.size, spec.size),
-                    armies: spec.players as usize,
-                });
+                    armies: spec.players as usize, meta: Default::default() });
                 self.maps.len() - 1
             }
         };
@@ -356,11 +673,80 @@ impl LobbyState {
         Ok(())
     }
 
+    /// Phase 171: drag a player between slots (swaps the two slots' occupants).
+    pub fn move_slot(&mut self, from: usize, to: usize) {
+        if from < self.slots.len() && to < self.slots.len() && from != to {
+            self.slots.swap(from, to);
+        }
+    }
+
+    /// Phase 171: maps passing search + filters, in sort order (indices into `maps`).
+    pub fn visible_maps(&self) -> Vec<usize> {
+        let q = self.search.trim().to_ascii_lowercase();
+        let mut out: Vec<usize> = (0..self.maps.len())
+            .filter(|&i| {
+                let m = &self.maps[i];
+                if !q.is_empty() && !m.name.to_ascii_lowercase().contains(&q) && !m.id.to_ascii_lowercase().contains(&q) {
+                    return false;
+                }
+                if self.fav_only && !self.favourites.contains(&m.id) {
+                    return false;
+                }
+                if self.filter_players > 0 && m.armies != [2, 4, 6, 8][(self.filter_players - 1) as usize] {
+                    return false;
+                }
+                let km = m.km();
+                if (self.filter_size == 1 && km > 10) || (self.filter_size == 2 && !(10..=20).contains(&km)) || (self.filter_size == 3 && km <= 20) {
+                    return false;
+                }
+                if self.filter_terrain > 0 {
+                    let want = [Terrain::Land, Terrain::Water, Terrain::Mixed][(self.filter_terrain - 1) as usize];
+                    if m.meta.terrain != want {
+                        return false;
+                    }
+                }
+                match self.filter_source {
+                    1 if m.meta.source != "stock" => return false,
+                    2 if m.meta.source == "stock" || m.is_generated() => return false,
+                    3 if !m.is_generated() => return false,
+                    _ => {}
+                }
+                true
+            })
+            .collect();
+        match self.sort {
+            MapSort::Name => out.sort_by(|&a, &b| self.maps[a].name.cmp(&self.maps[b].name)),
+            MapSort::Size => out.sort_by_key(|&a| self.maps[a].size),
+            MapSort::Players => out.sort_by_key(|&a| self.maps[a].armies),
+            MapSort::Recent => out.sort_by_key(|&a| std::cmp::Reverse(self.maps[a].meta.last_played)),
+        }
+        out
+    }
+
+    /// Phase 171: current setup for settings (`last_skirmish` / presets / Rematch).
+    pub fn saved_setup(&self) -> SavedSetup {
+        SavedSetup { map_id: self.map().id.clone(), seed: self.seed, slots: self.slots.clone() }
+    }
+
+    /// Phase 171: restore a saved setup (map selected if present, slots resized to it).
+    pub fn apply_saved(&mut self, s: &SavedSetup) {
+        if let Some(i) = self.maps.iter().position(|m| m.id.eq_ignore_ascii_case(&s.map_id)) {
+            self.select_map(i);
+        }
+        self.seed = s.seed;
+        for (i, slot) in s.slots.iter().enumerate() {
+            if i < self.slots.len() {
+                self.slots[i] = *slot;
+            }
+        }
+    }
+
     pub fn launch(&self) -> Result<LobbyLaunch, String> {
         let mut armies = Vec::new();
+        let mut ai_levels = Vec::new();
         let mut human = None;
         for (spot, s) in self.slots.iter().enumerate() {
-            if s.kind == SlotKind::Open {
+            if matches!(s.kind, SlotKind::Open | SlotKind::Closed) {
                 continue;
             }
             if s.kind == SlotKind::Human {
@@ -368,6 +754,7 @@ impl LobbyState {
             }
             let key = self.factions.get(s.faction).map(|(k, _)| k.clone()).unwrap_or_else(|| FACTIONS[0].into());
             armies.push((spot, key, s.team));
+            ai_levels.push(s.ai);
         }
         if armies.len() < 2 {
             return Err(tr("ui.lobby.err_two_armies", "need at least 2 armies (human or AI)"));
@@ -376,7 +763,7 @@ impl LobbyState {
         if armies.iter().all(|a| a.2 == first_team) {
             return Err(tr("ui.lobby.err_one_team", "all armies are on one team"));
         }
-        Ok(LobbyLaunch { map_id: self.map().id.clone(), seed: self.seed, armies, human })
+        Ok(LobbyLaunch { map_id: self.map().id.clone(), seed: self.seed, armies, ai_levels, human })
     }
 
     pub fn scroll_by(&mut self, delta: i32) {
@@ -472,15 +859,31 @@ fn layout(state: &LobbyState, w: f32, h: f32) -> LobbyLayout {
     let list_inner = Rect::new(list.x + 10.0, list.y + 62.0, list.w - 20.0, list.h - 72.0 - RANDOM_H);
     let rows = ((list_inner.h / ROW_H).floor() as usize).max(3);
     let mut widgets = Vec::new();
-    for r in 0..rows {
-        let idx = state.scroll + r;
-        if idx >= state.maps.len() {
-            break;
+    // Phase 171: browser toolbar (search, grid toggle, filters, sort, favourites).
+    let tw = list_inner.w / 4.0;
+    widgets.push((Rect::new(list_inner.x, list.y + 30.0, list_inner.w * 0.52, 26.0), LobbyAction::FocusSearch));
+    widgets.push((Rect::new(list_inner.x + list_inner.w * 0.54, list.y + 30.0, list_inner.w * 0.22, 26.0), LobbyAction::ToggleGrid));
+    widgets.push((Rect::new(list_inner.x + list_inner.w * 0.78, list.y + 30.0, list_inner.w * 0.22, 26.0), LobbyAction::ToggleFavourite));
+    for (k, a) in [LobbyAction::CycleFilterPlayers, LobbyAction::CycleFilterSize, LobbyAction::CycleFilterTerrain, LobbyAction::CycleFilterSource].iter().enumerate() {
+        widgets.push((Rect::new(list_inner.x + k as f32 * tw, list_inner.y - 4.0, tw - 4.0, 24.0), *a));
+    }
+    let vis = state.visible_maps();
+    if state.grid_view {
+        let cols = 3usize;
+        let cw = list_inner.w / cols as f32;
+        for (r, &idx) in vis.iter().skip(state.scroll).take(rows * cols).enumerate() {
+            let (cx, cy) = ((r % cols) as f32, (r / cols) as f32);
+            widgets.push((Rect::new(list_inner.x + cx * cw, list_inner.y + 22.0 + cy * 64.0, cw - 4.0, 60.0), LobbyAction::SelectMap(idx)));
         }
-        widgets.push((
-            Rect::new(list_inner.x, list_inner.y + r as f32 * ROW_H, list_inner.w, ROW_H - 2.0),
-            LobbyAction::SelectMap(idx),
-        ));
+        widgets.push((Rect::new(list_inner.x, list_inner.bottom() - 28.0, list_inner.w, 26.0), LobbyAction::GenerateCard));
+    } else {
+        for r in 0..rows {
+            let Some(&idx) = vis.get(state.scroll + r) else { break };
+            widgets.push((
+                Rect::new(list_inner.x, list_inner.y + 22.0 + r as f32 * ROW_H, list_inner.w, ROW_H - 2.0),
+                LobbyAction::SelectMap(idx),
+            ));
+        }
     }
     // Phase 102: RANDOM MAP block (seed row, size / players / style / generate row).
     let gx = list_inner.x;
@@ -504,10 +907,20 @@ fn layout(state: &LobbyState, w: f32, h: f32) -> LobbyLayout {
     let cols = slot_columns(slots);
     for i in 0..state.slots.len() {
         let y = slots.y + 52.0 + i as f32 * SLOT_H;
-        widgets.push((Rect::new(cols[0], y, cols[1] - cols[0] - 10.0, SLOT_H - 4.0), LobbyAction::CycleKind(i)));
-        widgets.push((Rect::new(cols[1], y, cols[2] - cols[1] - 10.0, SLOT_H - 4.0), LobbyAction::CycleFaction(i)));
-        widgets.push((Rect::new(cols[2], y, cols[3] - cols[2], SLOT_H - 4.0), LobbyAction::CycleTeam(i)));
+        widgets.push((Rect::new(cols[0], y, cols[1] - cols[0] - 6.0, SLOT_H - 4.0), LobbyAction::CycleKind(i)));
+        widgets.push((Rect::new(cols[1], y, cols[2] - cols[1] - 6.0, SLOT_H - 4.0), LobbyAction::CycleFaction(i)));
+        widgets.push((Rect::new(cols[2], y, cols[3] - cols[2] - 6.0, SLOT_H - 4.0), LobbyAction::CycleTeam(i)));
+        widgets.push((Rect::new(cols[3], y, cols[4] - cols[3] - 6.0, SLOT_H - 4.0), LobbyAction::CycleAi(i)));
+        widgets.push((Rect::new(cols[4], y, cols[5] - cols[4] - 6.0, SLOT_H - 4.0), LobbyAction::CycleColor(i)));
+        widgets.push((Rect::new(cols[5], y, cols[6] - cols[5], SLOT_H - 4.0), LobbyAction::ToggleClosed(i)));
     }
+    // Phase 171: preset / randomize row above the slots.
+    let py = slots.y + 26.0;
+    let pw = (slots.w - 28.0) / 7.0;
+    for (k, p) in TeamPreset::ALL.iter().enumerate() {
+        widgets.push((Rect::new(slots.x + 14.0 + k as f32 * pw, py, pw - 4.0, 24.0), LobbyAction::ApplyPreset(*p)));
+    }
+    widgets.push((Rect::new(slots.x + 14.0 + 6.0 * pw, py, pw - 4.0, 24.0), LobbyAction::RandomizeFactions));
     let sy = info.bottom() - 34.0;
     widgets.push((Rect::new(info.x + 120.0, sy, 34.0, 30.0), LobbyAction::SeedDown));
     widgets.push((Rect::new(info.x + 158.0, sy, 34.0, 30.0), LobbyAction::SeedUp));
@@ -518,10 +931,10 @@ fn layout(state: &LobbyState, w: f32, h: f32) -> LobbyLayout {
 }
 
 /// Column x positions: player, faction, team, end.
-fn slot_columns(slots: Rect) -> [f32; 4] {
+fn slot_columns(slots: Rect) -> [f32; 7] {
     let x0 = slots.x + 70.0;
     let w = slots.right() - 14.0 - x0;
-    [x0, x0 + w * 0.42, x0 + w * 0.74, x0 + w]
+    [x0, x0 + w * 0.30, x0 + w * 0.52, x0 + w * 0.64, x0 + w * 0.78, x0 + w * 0.90, x0 + w]
 }
 
 /// Visible map-list rows for a window size (keeps scrolling consistent with drawing).
@@ -648,7 +1061,7 @@ pub fn draw(c: &mut Canvas, state: &LobbyState) {
             let cy = p.y + sy.clamp(0.0, 1.0) * p.h;
             let slot = state.slots.get(i);
             let open = slot.is_none_or(|s| s.kind == SlotKind::Open);
-            let col = if open { [0.55, 0.55, 0.55, 0.9] } else { theme::slot_color(i) };
+            let col = if open { [0.55, 0.55, 0.55, 0.9] } else { theme::slot_color(slot.map_or(i as u8 % 8, |s| s.color) as usize) };
             c.rect(Rect::new(cx - 9.0, cy - 9.0, 18.0, 18.0), [0.0, 0.0, 0.0, 0.85]);
             c.rect(Rect::new(cx - 7.0, cy - 7.0, 14.0, 14.0), col);
             c.text_in(
@@ -687,6 +1100,8 @@ pub fn draw(c: &mut Canvas, state: &LobbyState) {
             .replace("{h}", &m.size.1.to_string()),
         tr("ui.lobby.start_spots", "Start spots: {n}").replace("{n}", &m.armies.to_string()),
         tr("ui.lobby.armies_in_match", "Armies in match: {n}").replace("{n}", &active.to_string()),
+        tr("ui.lobby.markers", "Mass: {m}  Hydro: {h}").replace("{m}", &m.meta.mass.to_string()).replace("{h}", &m.meta.hydro.to_string()),
+        if m.meta.description.is_empty() { m.meta.source.clone() } else { m.meta.description.clone() },
     ]
     .iter()
     .enumerate()
@@ -711,9 +1126,12 @@ pub fn draw(c: &mut Canvas, state: &LobbyState) {
     c.text(cols[0], hy, bold(13.0), &tr("ui.lobby.col_player", "PLAYER"), theme::DIM);
     c.text(cols[1], hy, bold(13.0), &tr("ui.lobby.col_faction", "FACTION"), theme::DIM);
     c.text(cols[2], hy, bold(13.0), &tr("ui.lobby.col_team", "TEAM"), theme::DIM);
+    c.text(cols[3], hy, bold(13.0), &tr("ui.lobby.col_ai", "AI LEVEL"), theme::DIM);
+    c.text(cols[4], hy, bold(13.0), &tr("ui.lobby.col_color", "COLOUR"), theme::DIM);
+    c.text(cols[5], hy, bold(13.0), &tr("ui.lobby.col_open", "OPEN"), theme::DIM);
     for i in 0..state.slots.len() {
         let y = lay.slots.y + 52.0 + i as f32 * SLOT_H;
-        c.rect(Rect::new(lay.slots.x + 16.0, y + 5.0, 16.0, 16.0), theme::slot_color(i));
+        c.rect(Rect::new(lay.slots.x + 16.0, y + 5.0, 16.0, 16.0), theme::slot_color(state.slots[i].color as usize));
         c.text_in(
             Rect::new(lay.slots.x + 38.0, y, 24.0, SLOT_H - 4.0),
             bold(15.0),
@@ -731,8 +1149,9 @@ pub fn draw(c: &mut Canvas, state: &LobbyState) {
                     SlotKind::Human => state.player_name.clone(),
                     SlotKind::Ai => tr("ui.lobby.ai_scripted", "AI: Scripted"),
                     SlotKind::Open => tr("ui.lobby.open", "Open"),
+                    SlotKind::Closed => tr("ui.lobby.closed", "Closed"),
                 };
-                c.cycler(*r, &label, 3, WState { disabled: state.slots[i].kind == SlotKind::Open, ..st });
+                c.cycler(*r, &label, 3, WState { disabled: matches!(state.slots[i].kind, SlotKind::Open | SlotKind::Closed), ..st });
             }
             LobbyAction::CycleFaction(i) => {
                 let s = state.slots[i];
@@ -750,6 +1169,31 @@ pub fn draw(c: &mut Canvas, state: &LobbyState) {
                     c.cycler(*r, &team, team_count(state), st);
                 }
             }
+            LobbyAction::CycleAi(i) => {
+                let s = state.slots[i];
+                let d = crate::skirmish_ai::Difficulty::ALL[(s.ai as usize) % crate::skirmish_ai::Difficulty::ALL.len()];
+                c.dropdown(*r, d.name(), false, WState { disabled: s.kind != SlotKind::Ai, ..st });
+            }
+            LobbyAction::CycleColor(i) => {
+                c.button(*r, &tr("ui.lobby.colour_n", "Colour {n}").replace("{n}", &(state.slots[i].color + 1).to_string()), st)
+            }
+            LobbyAction::ToggleClosed(i) => {
+                let closed = state.slots[i].kind == SlotKind::Closed;
+                c.button(*r, &if closed { tr("ui.lobby.open_slot", "OPEN") } else { tr("ui.lobby.close_slot", "CLOSE") }, WState { active: closed, ..st })
+            }
+            LobbyAction::MoveSlot(_, _) => {}
+            LobbyAction::ApplyPreset(p) => c.button(*r, p.key(), st),
+            LobbyAction::RandomizeFactions => c.button(*r, &tr("ui.lobby.random_factions", "RANDOM FACTIONS"), st),
+            LobbyAction::ToggleGrid => c.button(*r, &if state.grid_view { tr("ui.lobby.list_view", "LIST") } else { tr("ui.lobby.grid_view", "GRID") }, WState { active: state.grid_view, ..st }),
+            LobbyAction::ToggleFavourite => c.button(*r, &tr("ui.lobby.favourite", "FAVOURITE"), WState { active: state.favourites.contains(&state.map().id), ..st }),
+            LobbyAction::ToggleFavOnly => c.button(*r, &tr("ui.lobby.favourites", "FAVOURITES"), WState { active: state.fav_only, ..st }),
+            LobbyAction::CycleSort => c.button(*r, &tr("ui.lobby.sort", "SORT"), st),
+            LobbyAction::FocusSearch => c.button(*r, &if state.search.is_empty() { tr("ui.lobby.search_maps", "Search maps...") } else { state.search.clone() }, st),
+            LobbyAction::GenerateCard => c.button(*r, &tr("ui.lobby.generate_card", "Generate..."), WState { primary: true, ..st }),
+            LobbyAction::CycleFilterPlayers => c.button(*r, &tr("ui.lobby.filter_players", "Players"), st),
+            LobbyAction::CycleFilterSize => c.button(*r, &tr("ui.lobby.filter_size", "Size"), st),
+            LobbyAction::CycleFilterTerrain => c.button(*r, &tr("ui.lobby.filter_terrain", "Land/Water"), st),
+            LobbyAction::CycleFilterSource => c.button(*r, &tr("ui.lobby.filter_source", "Source"), st),
             LobbyAction::SeedDown => c.button(*r, "-", st),
             LobbyAction::SeedUp => c.button(*r, "+", st),
             LobbyAction::SeedRandom => c.button(*r, &tr("ui.lobby.random", "RANDOM"), st),
@@ -848,8 +1292,8 @@ mod tests {
 
     pub(crate) fn state() -> LobbyState {
         let maps = vec![
-            LobbyMap { id: "A".into(), name: "Alpha".into(), size: (256, 256), armies: 2 },
-            LobbyMap { id: "B".into(), name: "Beta".into(), size: (512, 512), armies: 4 },
+            LobbyMap { id: "A".into(), name: "Alpha".into(), size: (256, 256), armies: 2, meta: Default::default() },
+            LobbyMap { id: "B".into(), name: "Beta".into(), size: (512, 512), armies: 4, meta: Default::default() },
         ];
         let mut s = LobbyState::with_maps(Path::new("/nonexistent"), maps, "A", 7, "Tester", 0);
         s.previews.insert("A".into(), MapPreview { image: None, starts: vec![] });
@@ -910,7 +1354,7 @@ mod tests {
 
     #[test]
     fn default_faction_applies_to_the_human_slot() {
-        let maps = vec![LobbyMap { id: "A".into(), name: "Alpha".into(), size: (256, 256), armies: 2 }];
+        let maps = vec![LobbyMap { id: "A".into(), name: "Alpha".into(), size: (256, 256), armies: 2, meta: Default::default() }];
         let s = LobbyState::with_maps(Path::new("/nonexistent"), maps, "A", 1, "Me", 2);
         assert_eq!(FACTIONS[s.slots[0].faction], "cybran");
         assert_eq!(s.slots[0].kind, SlotKind::Human);

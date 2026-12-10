@@ -384,8 +384,7 @@ fn audit_fixture(st: &mut MenuState, game_dir: &Path, lang: &str) {
             id: (*id).into(),
             name: (*name).into(),
             size: (*size, *size),
-            armies: *armies,
-        })
+            armies: *armies, meta: Default::default() })
         .collect();
     st.map_count = maps.len();
     st.lobby = Some(LobbyState::with_maps(game_dir, maps, "AUD_02", 42, "Commander", 0));
