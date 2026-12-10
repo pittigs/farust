@@ -299,8 +299,10 @@ mod tests {
         let mid = t.update(200.0, 10.0 + MOTION_SECS * 0.5, true);
         assert!(mid > 150.0 && mid < 200.0, "ease-out is past half way at half time: {mid}");
         assert!(t.moving(10.0 + MOTION_SECS * 0.5));
-        assert_eq!(t.update(200.0, 10.0 + MOTION_SECS, true), 200.0, "done after 150 ms");
-        assert!(!t.moving(10.0 + MOTION_SECS));
+        // (1 ms past the end: `10.0 + 0.15` rounds to just under 150 ms in f32.)
+        let end = 10.0 + MOTION_SECS + 0.001;
+        assert_eq!(t.update(200.0, end, true), 200.0, "done after 150 ms");
+        assert!(!t.moving(end));
         // Retargeting mid-flight continues from the shown value (no jump).
         let mut t = Tween::default();
         t.update(0.0, 0.0, true);

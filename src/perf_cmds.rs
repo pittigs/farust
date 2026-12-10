@@ -1940,7 +1940,7 @@ pub struct HudProfileReport {
     pub hud_build_mean_ms: f64,
     pub hud_dynamic_p50_ms: f64,
     pub hud_dynamic_p95_ms: f64,
-    pub hud_cached_p50_ms: f64,
+    pub hud_inter_tick_p50_ms: f64,
     pub bars_p50_ms: f64,
     pub bars_p95_ms: f64,
     pub total_hud_p50_ms: f64,
@@ -2049,7 +2049,10 @@ pub fn run_hud_profile(cfg: &HudProfileConfig) -> Result<HudProfileReport, Strin
         session.ui.econ_overlay = cfg.econ_overlay;
         let meshes = UnitMeshCache::load(None, session.world.catalog());
 
-        // Optional TrueType fonts when a game dir is supplied.
+        // Optional TrueType fonts and string tables when a game dir is supplied (as in a match).
+        if let Some(d) = cfg.fonts_dir.as_deref() {
+            crate::loc::init(d);
+        }
         let prev_fonts =
             crate::hud::set_hud_fonts_scoped(cfg.fonts_dir.as_deref().map(|d| Arc::new(crate::ui_kit::Fonts::load(d))));
         let ttf_fonts = prev_fonts.1;
@@ -2094,7 +2097,7 @@ pub fn run_hud_profile(cfg: &HudProfileConfig) -> Result<HudProfileReport, Strin
         profiler::set_thread_slowdown(cfg.slowdown.as_ref().map(|(n, p)| (n.as_str(), *p)));
         let mut hud_all = Vec::with_capacity(frames);
         let mut hud_dyn = Vec::with_capacity(frames);
-        let mut hud_cached = Vec::with_capacity(frames);
+        let mut hud_inter_tick = Vec::with_capacity(frames);
         let mut bars_all = Vec::with_capacity(frames);
         let mut total_all = Vec::with_capacity(frames);
         let mut total_dyn = Vec::with_capacity(frames);
@@ -2133,7 +2136,7 @@ pub fn run_hud_profile(cfg: &HudProfileConfig) -> Result<HudProfileReport, Strin
                 hud_dyn.push(hud_ms);
                 total_dyn.push(hud_ms + bars_ms);
             } else {
-                hud_cached.push(hud_ms);
+                hud_inter_tick.push(hud_ms);
             }
         }
         profiler::set_thread_slowdown(None);
@@ -2155,7 +2158,7 @@ pub fn run_hud_profile(cfg: &HudProfileConfig) -> Result<HudProfileReport, Strin
         let hud_build_mean_ms = mean(&hud_all) * cf;
         let hud_dynamic_p50_ms = profiler::percentile(&hud_dyn, 50.0) * cf;
         let hud_dynamic_p95_ms = profiler::percentile(&hud_dyn, 95.0) * cf;
-        let hud_cached_p50_ms = profiler::percentile(&hud_cached, 50.0) * cf;
+        let hud_inter_tick_p50_ms = profiler::percentile(&hud_inter_tick, 50.0) * cf;
         let bars_p50_ms = profiler::percentile(&bars_all, 50.0) * cf;
         let bars_p95_ms = profiler::percentile(&bars_all, 95.0) * cf;
         let total_hud_p50_ms = profiler::percentile(&total_all, 50.0) * cf;
@@ -2181,7 +2184,7 @@ pub fn run_hud_profile(cfg: &HudProfileConfig) -> Result<HudProfileReport, Strin
             hud_build_mean_ms,
             hud_dynamic_p50_ms,
             hud_dynamic_p95_ms,
-            hud_cached_p50_ms,
+            hud_inter_tick_p50_ms,
             bars_p50_ms,
             bars_p95_ms,
             total_hud_p50_ms,
@@ -2439,7 +2442,7 @@ pub fn cmd_hud_profile(args: &[String]) -> Result<(), String> {
             })
             .collect();
         format!(
-            "{{\"format\":\"farust-hud-profile-1\",\"width\":{},\"height\":{},\"selected_units\":{},\"total_units\":{},\"frames\":{},\"sim_every\":{},\"ttf_fonts\":{},\"low_end\":{},\"cpu_factor\":{:.2},\"hud_build_p50_ms\":{:.4},\"hud_build_p95_ms\":{:.4},\"hud_build_mean_ms\":{:.4},\"hud_dynamic_p50_ms\":{:.4},\"hud_dynamic_p95_ms\":{:.4},\"hud_cached_p50_ms\":{:.4},\"bars_p50_ms\":{:.4},\"bars_p95_ms\":{:.4},\"total_hud_p50_ms\":{:.4},\"total_hud_p95_ms\":{:.4},\"total_hud_dynamic_p50_ms\":{:.4},\"ref_sim_step_ms\":{:.4},\"hud_to_sim_ratio\":{:.4},\"hud_dynamic_to_sim_ratio\":{:.4},\"budget_ms\":{:.2},\"pass\":{},\"spans\":[{}],\"latency_budget_ms\":{:.0},\"latency_pass\":{},\"latency\":[{}]}}",
+            "{{\"format\":\"farust-hud-profile-1\",\"width\":{},\"height\":{},\"selected_units\":{},\"total_units\":{},\"frames\":{},\"sim_every\":{},\"ttf_fonts\":{},\"low_end\":{},\"cpu_factor\":{:.2},\"hud_build_p50_ms\":{:.4},\"hud_build_p95_ms\":{:.4},\"hud_build_mean_ms\":{:.4},\"hud_dynamic_p50_ms\":{:.4},\"hud_dynamic_p95_ms\":{:.4},\"hud_inter_tick_p50_ms\":{:.4},\"bars_p50_ms\":{:.4},\"bars_p95_ms\":{:.4},\"total_hud_p50_ms\":{:.4},\"total_hud_p95_ms\":{:.4},\"total_hud_dynamic_p50_ms\":{:.4},\"ref_sim_step_ms\":{:.4},\"hud_to_sim_ratio\":{:.4},\"hud_dynamic_to_sim_ratio\":{:.4},\"budget_ms\":{:.2},\"pass\":{},\"spans\":[{}],\"latency_budget_ms\":{:.0},\"latency_pass\":{},\"latency\":[{}]}}",
             rep.width,
             rep.height,
             rep.selected_units,
@@ -2454,7 +2457,7 @@ pub fn cmd_hud_profile(args: &[String]) -> Result<(), String> {
             rep.hud_build_mean_ms,
             rep.hud_dynamic_p50_ms,
             rep.hud_dynamic_p95_ms,
-            rep.hud_cached_p50_ms,
+            rep.hud_inter_tick_p50_ms,
             rep.bars_p50_ms,
             rep.bars_p95_ms,
             rep.total_hud_p50_ms,
@@ -2484,13 +2487,13 @@ pub fn cmd_hud_profile(args: &[String]) -> Result<(), String> {
             if (rep.cpu_factor - 1.0).abs() > 1e-3 { format!(" (cpu x{:.2})", rep.cpu_factor) } else { String::new() }
         );
         s.push_str(&format!(
-            "  hud.build:        p50={:.3} ms  p95={:.3} ms  mean={:.3} ms  (tick/dynamic p50={:.3} ms p95={:.3} ms | inter-tick p50={:.3} ms)\n",
+            "  hud.build:        p50={:.3} ms  p95={:.3} ms  mean={:.3} ms  (tick/dynamic p50={:.3} ms p95={:.3} ms{})\n",
             rep.hud_build_p50_ms,
             rep.hud_build_p95_ms,
             rep.hud_build_mean_ms,
             rep.hud_dynamic_p50_ms,
             rep.hud_dynamic_p95_ms,
-            rep.hud_cached_p50_ms,
+            if rep.sim_every > 1 { format!(" | inter-tick p50={:.3} ms", rep.hud_inter_tick_p50_ms) } else { String::new() },
         ));
         s.push_str(&format!("  readability bars: p50={:.3} ms  p95={:.3} ms\n", rep.bars_p50_ms, rep.bars_p95_ms));
         s.push_str(&format!(
@@ -2561,6 +2564,21 @@ pub fn cmd_hud_profile(args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Phase 175a: `hud-profile` measures the HUD build, the readability bars and the
+    /// reference sim step, with per-span scopes, and applies the low-end budget.
+    #[test]
+    fn hud_profile_reports_spans_and_budgets() {
+        let cfg = HudProfileConfig { selected_units: 32, frames: 12, ..Default::default() };
+        let rep = run_hud_profile(&cfg).expect("hud-profile");
+        assert_eq!(rep.budget_ms, 1.0);
+        assert!(rep.selected_units >= 16 && rep.ref_sim_step_ms > 0.0 && rep.hud_build_p50_ms > 0.0);
+        for span in ["hud.build", "hud.layout", "hud.top_bar", "hud.command_cluster", "hud.readability_bars"] {
+            assert!(rep.spans.iter().any(|(n, ..)| n == span), "missing span {span}: {:?}", rep.spans);
+        }
+        let low = HudProfileConfig { low_end: true, emulate: crate::low_end::IgpuModel::parse("igpu"), ..cfg };
+        assert_eq!(run_hud_profile(&low).expect("low-end").budget_ms, 2.0);
+    }
 
     /// Phase 175a: every Phase 172 / 173 HUD input shows its feedback in the very next frame
     /// (no sim tick), under 50 ms in optimised builds.
