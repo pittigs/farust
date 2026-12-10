@@ -1616,3 +1616,16 @@ ui.opt.menu_backdrop="메뉴 배경"
 -- Phase 169 (U-02 / U-04 / U-07 / U-27): shell strings translated.
 ui.menu.self_host="직접 릴레이 운영: farust rendezvous 0.0.0.0:15050"
 tt.analyze_last="지난 경기 분석 열기"
+
+-- Phase 180: building economy readout.
+hud.e180.of="중"
+hud.e180.base="기본"
+hud.e180.well="격자 우물"
+hud.e180.offline="오프라인"
+hud.e180.field_out="제어장 밖"
+hud.e180.field_overcap="네트워크 과부하"
+hud.e180.severed="뿌리와 단절"
+hud.e180.biomass="바이오매스"
+hud.e180.mutating="변이 중"
+hud.e180.salvage_hold="회수 화물"
+hud.e180.rebuilding="재건 중"

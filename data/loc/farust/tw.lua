@@ -1616,3 +1616,16 @@ ui.opt.menu_backdrop="選單背景"
 -- Phase 169 (U-02 / U-04 / U-07 / U-27): shell strings translated.
 ui.menu.self_host="自建中繼：farust rendezvous 0.0.0.0:15050"
 tt.analyze_last="開啟上一場比賽的分析"
+
+-- Phase 180: building economy readout.
+hud.e180.of="的"
+hud.e180.base="基礎"
+hud.e180.well="晶格井"
+hud.e180.offline="離線"
+hud.e180.field_out="控制場外"
+hud.e180.field_overcap="網絡過載"
+hud.e180.severed="脫離根系"
+hud.e180.biomass="生物質"
+hud.e180.mutating="變異中"
+hud.e180.salvage_hold="回收倉"
+hud.e180.rebuilding="重建中"

@@ -1616,3 +1616,16 @@ ui.opt.menu_backdrop="Фон меню"
 -- Phase 169 (U-02 / U-04 / U-07 / U-27): shell strings translated.
 ui.menu.self_host="Свой сервер: farust rendezvous 0.0.0.0:15050"
 tt.analyze_last="Открыть анализ последнего матча"
+
+-- Phase 180: building economy readout.
+hud.e180.of="из"
+hud.e180.base="база"
+hud.e180.well="Колодец Решётки"
+hud.e180.offline="отключено"
+hud.e180.field_out="Вне поля контроля"
+hud.e180.field_overcap="Сеть перегружена"
+hud.e180.severed="Отрезан от корней"
+hud.e180.biomass="Биомасса"
+hud.e180.mutating="Мутация"
+hud.e180.salvage_hold="Трофейный груз"
+hud.e180.rebuilding="Восстановление"

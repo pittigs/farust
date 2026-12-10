@@ -1615,3 +1615,16 @@ ui.opt.menu_backdrop="Fond du menu"
 -- Phase 169 (U-02 / U-04 / U-07 / U-27): shell strings translated.
 ui.menu.self_host="Relais personnel : farust rendezvous 0.0.0.0:15050"
 tt.analyze_last="Ouvrir l'analyse de votre dernière partie"
+
+-- Phase 180: building economy readout.
+hud.e180.of="sur"
+hud.e180.base="base"
+hud.e180.well="Puits Lattice"
+hud.e180.offline="hors ligne"
+hud.e180.field_out="Hors du champ de contrôle"
+hud.e180.field_overcap="Réseau au-delà de la capacité"
+hud.e180.severed="Coupé des racines"
+hud.e180.biomass="Biomasse"
+hud.e180.mutating="Mutation"
+hud.e180.salvage_hold="Soute de récupération"
+hud.e180.rebuilding="Reconstruction"

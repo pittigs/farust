@@ -1616,3 +1616,16 @@ ui.opt.menu_backdrop="Tło menu"
 -- Phase 169 (U-02 / U-04 / U-07 / U-27): shell strings translated.
 ui.menu.self_host="Własny przekaźnik: farust rendezvous 0.0.0.0:15050"
 tt.analyze_last="Otwórz analizę ostatniego meczu"
+
+-- Phase 180: building economy readout.
+hud.e180.of="z"
+hud.e180.base="baza"
+hud.e180.well="Studnia Lattice"
+hud.e180.offline="offline"
+hud.e180.field_out="Poza polem kontroli"
+hud.e180.field_overcap="Sieć ponad pojemnością"
+hud.e180.severed="Odcięty od korzeni"
+hud.e180.biomass="Biomasa"
+hud.e180.mutating="Mutuje"
+hud.e180.salvage_hold="Ładunek odzysku"
+hud.e180.rebuilding="Odbudowa"

@@ -1480,3 +1480,16 @@ ui.opt.menu_backdrop="Menü-Hintergrund"
 -- Phase 169 (U-02 / U-04 / U-07 / U-27): shell strings translated.
 ui.menu.self_host="Eigenes Relay: farust rendezvous 0.0.0.0:15050"
 tt.analyze_last="Analyse deines letzten Spiels öffnen"
+
+-- Phase 180: building economy readout.
+hud.e180.of="von"
+hud.e180.base="Basis"
+hud.e180.well="Lattice-Brunnen"
+hud.e180.offline="offline"
+hud.e180.field_out="Außerhalb des Kontrollfelds"
+hud.e180.field_overcap="Netzwerk über Kapazität"
+hud.e180.severed="Von Wurzeln getrennt"
+hud.e180.biomass="Biomasse"
+hud.e180.mutating="Mutiert"
+hud.e180.salvage_hold="Bergungsfracht"
+hud.e180.rebuilding="Wiederaufbau"

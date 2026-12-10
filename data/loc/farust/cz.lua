@@ -1616,3 +1616,16 @@ ui.opt.menu_backdrop="Pozadí nabídky"
 -- Phase 169 (U-02 / U-04 / U-07 / U-27): shell strings translated.
 ui.menu.self_host="Vlastní relé: farust rendezvous 0.0.0.0:15050"
 tt.analyze_last="Otevřít analýzu poslední hry"
+
+-- Phase 180: building economy readout.
+hud.e180.of="z"
+hud.e180.base="základ"
+hud.e180.well="Studna Lattice"
+hud.e180.offline="offline"
+hud.e180.field_out="Mimo kontrolní pole"
+hud.e180.field_overcap="Síť nad kapacitou"
+hud.e180.severed="Odříznut od kořenů"
+hud.e180.biomass="Biomasa"
+hud.e180.mutating="Mutuje"
+hud.e180.salvage_hold="Náklad záchrany"
+hud.e180.rebuilding="Obnova"
