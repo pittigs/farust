@@ -177,10 +177,94 @@ pub struct BarLayout {
     pub projected_px: f32,
 }
 
+/// Phase 175a: frame-invariant camera/viewport terms hoisted out of the per-unit
+/// readability-bar and selection-ring loops (matches [`bar_layout`] and [`overlay_sizes`]
+/// bit-for-bit without per-unit `tan`/`cos`/`RwLock` work).
+#[derive(Debug, Clone, Copy)]
+pub struct BarLayoutCtx {
+    eye: [f32; 3],
+    two_tan_half_fov: f32,
+    viewport_h: f32,
+    min_w_px: f32,
+    fa_cap_px: f32,
+    min_h_px: f32,
+    frame_px: f32,
+    min_ring_r_px: f32,
+    min_ring_w_px: f32,
+    flat: f32,
+    upright: f32,
+}
+
+impl BarLayoutCtx {
+    pub fn new(camera: &crate::camera::OrbitCamera, viewport_h: f32) -> Self {
+        let vh = viewport_h.max(1.0);
+        let min_w_px = px_floor(MIN_BAR_W_PX, viewport_h);
+        let fa_cap_px =
+            px_floor(crate::hud_alerts::active_unit_bar_w().max(FA_MAX_BAR_W_PX * 0.5), viewport_h).max(min_w_px);
+        Self {
+            eye: camera.eye_position(),
+            two_tan_half_fov: 2.0 * (camera.fov_y_radians * 0.5).tan(),
+            viewport_h: vh,
+            min_w_px,
+            fa_cap_px,
+            min_h_px: px_floor(MIN_BAR_H_PX, viewport_h),
+            frame_px: px_floor(1.1, viewport_h),
+            min_ring_r_px: px_floor(MIN_RING_RADIUS_PX, viewport_h),
+            min_ring_w_px: px_floor(MIN_RING_PX, viewport_h),
+            flat: camera.pitch.sin().abs().max(0.2),
+            upright: camera.pitch.cos().abs().max(0.2),
+        }
+    }
+
+    #[inline]
+    pub fn world_per_px(&self, pos: [f32; 3]) -> f32 {
+        let dx = pos[0] - self.eye[0];
+        let dy = pos[1] - self.eye[1];
+        let dz = pos[2] - self.eye[2];
+        let d = (dx * dx + dy * dy + dz * dz).sqrt().max(0.1);
+        d * self.two_tan_half_fov / self.viewport_h
+    }
+
+    #[inline]
+    pub fn bar_layout(&self, pos: [f32; 3], footprint_w_m: f32) -> BarLayout {
+        let wpp = self.world_per_px(pos);
+        let projected_px = (footprint_w_m.max(0.1) / wpp.max(1e-6)).max(0.0);
+        let width_px = (projected_px * 0.92).clamp(self.min_w_px, self.fa_cap_px).min(projected_px.max(self.min_w_px));
+        let height = (self.min_h_px * wpp / self.upright).max(0.06);
+        let frame_w = (self.frame_px * wpp).max(0.025);
+        let frame_h = (self.frame_px * wpp / self.upright).max(0.025);
+        let shield_height = (height * 0.72).max(0.045);
+        let stack_gap = (frame_h * 2.0 + 0.04).max(0.08);
+        BarLayout {
+            width: width_px * wpp,
+            height,
+            frame_w,
+            frame_h,
+            shield_height,
+            stack_gap,
+            y_offset: 0.22,
+            width_px,
+            projected_px,
+        }
+    }
+
+    #[inline]
+    pub fn overlay_sizes(&self, pos: [f32; 3], radius_m: f32, zoom_boost: f32) -> OverlaySizes {
+        let wpp = self.world_per_px(pos);
+        let zb = zoom_boost.max(1.0).sqrt();
+        let ring_radius = (radius_m.max(1.2) + 0.55 * zb).max(self.min_ring_r_px * wpp);
+        let ring_width = (0.35 * zb).max(self.min_ring_w_px * wpp / self.flat).min(ring_radius * 0.5);
+        let bar_width = (radius_m * 1.6).clamp(2.2, 8.0).max(self.min_w_px * wpp);
+        let bar_height = (0.45 * zb).max(self.min_h_px * wpp / self.upright);
+        OverlaySizes { ring_radius, ring_width, bar_width, bar_height }
+    }
+}
+
 /// Phase 149/172 bar layout from the Phase 139 render footprint and FA's
 /// `unit-over/health-bars-back-1_bmp.dds` (76×8): `footprint_w_m` is the
 /// unit's drawn width (blueprint `SizeX` × render scale), `pos` its drawn
 /// base. Width stays within both the projected footprint and FA's 76 px cap.
+#[cfg(test)] // the render loop uses [`BarLayoutCtx`]; this stays the tested reference
 pub fn bar_layout(
     camera: &crate::camera::OrbitCamera,
     pos: [f32; 3],
@@ -218,6 +302,7 @@ pub fn bar_layout(
 /// [`MIN_RING_PX`] wide (the flat ring is foreshortened by the camera pitch), the ring at least
 /// [`MIN_RING_RADIUS_PX`] in radius and the bar at least [`MIN_BAR_W_PX`] × [`MIN_BAR_H_PX`]
 /// (the upright bar is foreshortened by the pitch's cosine; it faces the camera sideways).
+#[cfg(test)] // the render loop uses [`BarLayoutCtx`]; this stays the tested reference
 pub fn overlay_sizes(
     camera: &crate::camera::OrbitCamera,
     pos: [f32; 3],
@@ -1651,6 +1736,37 @@ mod tests {
         cam.pitch = 0.95;
         let ov = overlay_sizes(&cam, cam.target, 1080.0, 2.0, 1.0);
         assert_eq!((ov.ring_radius, ov.bar_width), (2.0 + 0.55, 3.2));
+    }
+
+    /// Phase 175a: the hoisted per-frame context is bit-identical to the per-unit reference
+    /// functions (same vertices, so the 3D bars and rings stay pixel-identical).
+    #[test]
+    fn phase175_bar_layout_ctx_matches_reference_bit_for_bit() {
+        for (dist, pitch, yaw) in [(30.0f32, 0.95f32, 0.0f32), (85.0, 0.9, 0.5), (260.0, 1.2, 2.0), (900.0, 0.4, -1.0)]
+        {
+            for h in [720.0f32, 1080.0, 1440.0, 2160.0] {
+                let mut cam = crate::camera::OrbitCamera::for_map(512.0, 512.0, 20.0, 16.0 / 9.0);
+                cam.distance = dist;
+                cam.pitch = pitch;
+                cam.yaw = yaw;
+                let ctx = BarLayoutCtx::new(&cam, h);
+                for (dx, dz) in [(0.0f32, 0.0f32), (37.5, -12.25), (-140.0, 90.0)] {
+                    let pos = [cam.target[0] + dx, cam.target[1] + 1.5, cam.target[2] + dz];
+                    for foot in [0.3f32, 1.0, 4.5, 18.0] {
+                        let (a, b) = (bar_layout(&cam, pos, h, foot), ctx.bar_layout(pos, foot));
+                        let bits = |l: BarLayout| {
+                            [l.width, l.height, l.frame_w, l.frame_h, l.shield_height, l.stack_gap, l.width_px]
+                                .map(f32::to_bits)
+                        };
+                        assert_eq!(bits(a), bits(b), "bar dist={dist} h={h} foot={foot}");
+                        for zb in [1.0f32, 2.5] {
+                            let (a, b) = (overlay_sizes(&cam, pos, h, foot, zb), ctx.overlay_sizes(pos, foot, zb));
+                            assert_eq!(a, b, "ring dist={dist} h={h} r={foot} zb={zb}");
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

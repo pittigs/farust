@@ -22,7 +22,7 @@ pub const CELL_GAP: f32 = 4.0;
 #[derive(Debug, Clone, PartialEq)]
 pub enum UnitViewMode {
     Detail(Box<UnitView>),
-    Grid,
+    Grid(Vec<crate::ui_parity::SelGroup>),
 }
 
 /// Unit-view panel geometry.
@@ -69,7 +69,8 @@ impl UnitViewLayout {
                 ([rect[0] + 8.0 + c * (CELL + CELL_GAP), rect[1] + 28.0 + r * (CELL + CELL_GAP), CELL, CELL], i)
             })
             .collect();
-        Some(Self { panel: rect, mode: UnitViewMode::Grid, cells, more: groups.len() - shown })
+        let more = groups.len() - shown;
+        Some(Self { panel: rect, mode: UnitViewMode::Grid(groups), cells, more })
     }
 
     pub fn hit(&self, x: f32, y: f32) -> Option<HudAction> {
@@ -166,7 +167,7 @@ impl Draw<'_> {
     /// Width of `s` at `px` (TrueType when available, else the 3×5 font).
     pub fn measure(&self, s: &str, px: f32, strong: bool) -> f32 {
         match self.fonts {
-            Some(f) => f.measure(Self::style(px, strong), s),
+            Some(f) => crate::hud::cached_measure_ttf(f, Self::style(px, strong), s),
             None => s.chars().count() as f32 * 4.0 * bitmap_scale(px),
         }
     }
@@ -178,40 +179,35 @@ impl Draw<'_> {
         match self.fonts {
             Some(f) => {
                 let st = Self::style(px, strong);
-                let fit = f.fit(st, s, mw);
-                let tw = f.push_hud_text(self.ttf_v, self.ttf_i, x, y, st, &fit, c, self.w, self.h);
-                let lh = f.line_height(st);
-                let truncated_from = (fit != s).then(|| s.to_string());
-                crate::hud::hud_audit_text(
-                    &fit,
-                    crate::ui_kit::Rect::new(x, y, tw, lh),
-                    Some(crate::ui_kit::Rect::new(x, y, mw, lh)),
-                    px,
-                    strong,
-                    c,
-                    truncated_from,
+                crate::hud::draw_cached_fitted_ttf(
+                    f, self.ttf_v, self.ttf_i, x, y, st, s, mw, c, self.w, self.h, strong,
                 );
             }
             None => {
                 let sc = bitmap_scale(px);
                 let max_chars = (max_w / (4.0 * sc)).floor().max(1.0) as usize;
-                let upper = s.to_uppercase();
-                let truncated = upper.chars().count() > max_chars;
-                let t: String = upper.chars().take(max_chars).collect();
                 let ty = y + (px - 5.0 * sc) * 0.3;
-                crate::hud::draw_text_raw(self.fg_v, self.fg_i, x, ty, sc, &t, c, self.w, self.h);
-                let tw = t.chars().count() as f32 * 4.0 * sc;
-                let lh = 5.0 * sc;
-                let rec_text = if truncated { t.as_str() } else { s };
-                crate::hud::hud_audit_text(
-                    rec_text,
-                    crate::ui_kit::Rect::new(x, ty, tw, lh),
-                    Some(crate::ui_kit::Rect::new(x, ty, mw, lh)),
-                    px,
-                    strong,
-                    c,
-                    truncated.then(|| s.to_string()),
-                );
+                if crate::hud::hud_audit_active() {
+                    let upper = s.to_uppercase();
+                    let truncated = upper.chars().count() > max_chars;
+                    let t: String = upper.chars().take(max_chars).collect();
+                    crate::hud::draw_text_raw(self.fg_v, self.fg_i, x, ty, sc, &t, c, self.w, self.h);
+                    let tw = t.chars().count() as f32 * 4.0 * sc;
+                    let lh = 5.0 * sc;
+                    let rec_text = if truncated { t.as_str() } else { s };
+                    crate::hud::hud_audit_text(
+                        rec_text,
+                        crate::ui_kit::Rect::new(x, ty, tw, lh),
+                        Some(crate::ui_kit::Rect::new(x, ty, mw, lh)),
+                        px,
+                        strong,
+                        c,
+                        truncated.then(|| s.to_string()),
+                    );
+                } else {
+                    let chars = s.chars().flat_map(char::to_uppercase).take(max_chars);
+                    crate::hud::draw_text_chars(self.fg_v, self.fg_i, x, ty, sc, chars, c, self.w, self.h);
+                }
             }
         }
     }
@@ -408,8 +404,7 @@ pub fn draw_unit_view(d: &mut Draw, session: &PlaySession, l: &UnitViewLayout) {
                 }
             }
         }
-        UnitViewMode::Grid => {
-            let groups = session.selection_grid_groups();
+        UnitViewMode::Grid(groups) => {
             let active = session.active_subgroup();
             let total: usize = groups.iter().map(|g| g.units.len()).sum();
             let head = crate::loc::tr("hud.sel.header", "SELECTION  {n} UNITS  {t} TYPES")
@@ -620,20 +615,29 @@ pub fn draw_econ_overlay(
         if x < 0.0 || y < 0.0 || x > d.w || y > d.h || skip(x, y) {
             continue;
         }
-        let mut parts: Vec<(String, [f32; 4])> = Vec::new();
         let pal = crate::colorblind::hud_palette();
+        let mut parts: [Option<(String, [f32; 4], f32)>; 2] = [None, None];
+        let mut n_parts = 0usize;
         if e.mass_in != 0.0 || e.mass_out != 0.0 {
-            parts.push((fmt_rate(e.mass_net()), crate::colorblind::rgba(pal.mass, 1.0)));
+            let t = fmt_rate(e.mass_net());
+            let tw = d.measure(&t, 10.0, true);
+            parts[n_parts] = Some((t, crate::colorblind::rgba(pal.mass, 1.0), tw));
+            n_parts += 1;
         }
         if e.energy_in != 0.0 || e.energy_out != 0.0 {
-            parts.push((fmt_rate(e.energy_net()), crate::colorblind::rgba(pal.energy, 1.0)));
+            let t = fmt_rate(e.energy_net());
+            let tw = d.measure(&t, 10.0, true);
+            parts[n_parts] = Some((t, crate::colorblind::rgba(pal.energy, 1.0), tw));
+            n_parts += 1;
         }
-        let widths: Vec<f32> = parts.iter().map(|(t, _)| d.measure(t, 10.0, true)).collect();
-        let total = widths.iter().sum::<f32>() + 4.0 * parts.len() as f32 + 2.0;
+        let mut total = 4.0 * n_parts as f32 + 2.0;
+        for p in parts.iter().take(n_parts).flatten() {
+            total += p.2;
+        }
         let bx = x - total * 0.5;
         d.fg([bx, y - 14.0, total, 13.0], [0.0, 0.0, 0.0, 0.55]);
         let mut cx = bx + 3.0;
-        for ((t, c), tw) in parts.iter().zip(widths) {
+        for (t, c, tw) in parts.iter().take(n_parts).flatten() {
             d.text(cx, y - 14.0, 10.0, true, t, tw + 2.0, *c);
             cx += tw + 4.0;
         }

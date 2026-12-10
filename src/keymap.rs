@@ -806,7 +806,26 @@ impl KeyMap {
 /// Key map of the active settings (or `settings.ini` for the plain CLI, see
 /// [`crate::settings::input_settings`]).
 pub fn active() -> KeyMap {
-    crate::settings::input_settings().keys
+    (*active_arc()).clone()
+}
+
+/// Phase 175a: shared cached key map, rebuilt only when [`crate::settings::generation`] moves.
+/// Avoids cloning `Settings` + 100 `Vec<KeyChord>`s on every HUD frame.
+pub fn active_arc() -> std::sync::Arc<KeyMap> {
+    use std::sync::{Arc, RwLock};
+    static CACHE: RwLock<Option<(u64, Arc<KeyMap>)>> = RwLock::new(None);
+    let cur_gen = crate::settings::generation();
+    if let Ok(g) = CACHE.read()
+        && let Some((cached_gen, ref km)) = *g
+        && cached_gen == cur_gen
+    {
+        return Arc::clone(km);
+    }
+    let km = Arc::new(crate::settings::input_settings().keys);
+    if let Ok(mut g) = CACHE.write() {
+        *g = Some((cur_gen, Arc::clone(&km)));
+    }
+    km
 }
 
 #[cfg(test)]

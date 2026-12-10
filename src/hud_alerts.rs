@@ -123,6 +123,9 @@ fn parse_lua_set_number(text: &str, needle: &str) -> Option<f32> {
 }
 
 static FA_TOP_BAR_METRICS: RwLock<FaTopBarMetrics> = RwLock::new(FaTopBarMetrics::FA_DEFAULT);
+/// Lock-free copy of `FA_TOP_BAR_METRICS.unit_bar_w` (`f32` bits) for the per-unit readability bar hot path.
+static UNIT_BAR_W_BITS: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(FaTopBarMetrics::FA_DEFAULT.unit_bar_w.to_bits());
 
 /// Publishes FA top-bar layout dimensions read from `game_dir` (safe when `None`
 /// or missing install: resets to [`FaTopBarMetrics::FA_DEFAULT`]).
@@ -131,11 +134,18 @@ pub fn load_fa_top_bar_metrics(game_dir: Option<&Path>) -> FaTopBarMetrics {
     if let Ok(mut g) = FA_TOP_BAR_METRICS.write() {
         *g = m;
     }
+    UNIT_BAR_W_BITS.store(m.unit_bar_w.to_bits(), std::sync::atomic::Ordering::Relaxed);
     m
 }
 
 pub fn active_fa_metrics() -> FaTopBarMetrics {
     FA_TOP_BAR_METRICS.read().map(|g| *g).unwrap_or(FaTopBarMetrics::FA_DEFAULT)
+}
+
+/// Lock-free `unit_bar_w` accessor for the per-unit readability bar loop in `play.rs`.
+#[inline]
+pub fn active_unit_bar_w() -> f32 {
+    f32::from_bits(UNIT_BAR_W_BITS.load(std::sync::atomic::Ordering::Relaxed))
 }
 
 // ---------------------------------------------------------------------------
@@ -335,13 +345,15 @@ pub struct EconPanelView {
 
 impl EconPanelView {
     pub fn compute(session: &PlaySession) -> Option<Self> {
+        let _p = crate::profiler::scope("hud.econ_view");
         let a = session.world.army(session.human_army)?;
-        let ae = session.hud_cache.borrow_mut().army_econ(&session.world, session.human_army);
-        let adj = session.hud_cache.borrow_mut().adj_gain(&session.world, session.human_army);
-        let any_energy_maint_stalled = session
-            .world
-            .units()
-            .any(|u| u.alive && u.army == session.human_army && (u.maint_stalled || u.enh.stalled));
+        let (ae, adj, any_energy_maint_stalled) = {
+            let mut cache = session.hud_cache.borrow_mut();
+            let ae = cache.army_econ(&session.world, session.human_army);
+            let adj = cache.adj_gain(&session.world, session.human_army);
+            let stalled = cache.any_energy_maint_stalled(&session.world, session.human_army);
+            (ae, adj, stalled)
+        };
         let tick = session.world.tick();
         Some(Self {
             mass: EconResourceView::compute(
@@ -768,6 +780,7 @@ impl AlertFeed {
 
     /// Observes the world after one simulation step and records/merges any new alerts.
     pub fn observe(&mut self, world: &Skirmish, human_army: ArmyId, spectate: bool) {
+        let _p = crate::profiler::scope("hud.alerts_observe");
         let tick = world.tick();
         if !self.primed {
             self.prime(world, human_army);

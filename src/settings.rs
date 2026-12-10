@@ -1564,10 +1564,28 @@ pub fn input_settings() -> Settings {
     }
 }
 
+/// Phase 175a: lock-free cached HUD display flags, tagged with the [`generation`] they were
+/// read at (`gen << 8 | flags`; bit 0 = known, bit 1 = Classic theme, bit 2 = card_hotkeys),
+/// so a [`set_active`] racing a reader can never leave stale flags behind.
+static HUD_SETTINGS_CACHE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn hud_settings_flags() -> u8 {
+    use std::sync::atomic::Ordering::Relaxed;
+    let cur_gen = generation();
+    let c = HUD_SETTINGS_CACHE.load(Relaxed);
+    if c & 1 != 0 && c >> 8 == cur_gen {
+        return c as u8;
+    }
+    let s = effective();
+    let f = 1 | u8::from(s.ui_theme == UiTheme::Classic) << 1 | u8::from(s.card_hotkeys) << 2;
+    HUD_SETTINGS_CACHE.store(cur_gen << 8 | u64::from(f), Relaxed);
+    f
+}
+
 /// Whether the command card grid hotkeys are enabled (`card_hotkeys`, or
 /// `FARUST_CARD_HOTKEYS=1`).
 pub fn card_hotkeys_enabled() -> bool {
-    effective().card_hotkeys
+    hud_settings_flags() & 4 != 0
 }
 
 /// Phase 39: colour-blind safe army colours (`FARUST_COLORBLIND=1` overrides).
@@ -1637,12 +1655,24 @@ pub fn subtitles() -> bool {
 
 /// Active UI visual theme (`FARUST_UI_THEME` env var overrides `settings.ini`, default `Modern`).
 pub fn ui_theme() -> UiTheme {
-    effective().ui_theme
+    if hud_settings_flags() & 2 != 0 { UiTheme::Classic } else { UiTheme::Modern }
 }
 
 /// Active localization language (`FARUST_LANG` env var overrides `settings.ini`, default `"us"`).
 pub fn language() -> String {
-    effective().language
+    static CACHE: RwLock<Option<(u64, String)>> = RwLock::new(None);
+    let cur_gen = generation();
+    if let Ok(g) = CACHE.read()
+        && let Some((cached_gen, ref lang)) = *g
+        && cached_gen == cur_gen
+    {
+        return lang.clone();
+    }
+    let lang = effective().language;
+    if let Ok(mut g) = CACHE.write() {
+        *g = Some((cur_gen, lang.clone()));
+    }
+    lang
 }
 
 /// Active rendezvous server address (`FARUST_RENDEZVOUS` env var overrides `settings.ini`).
