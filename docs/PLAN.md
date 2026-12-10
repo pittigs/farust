@@ -8478,6 +8478,234 @@ as the portable alternative. No sim change: `sim-run --ticks 10000 --hash` is st
     `package.sh`, `package.ps1` (the MSI then picks it up automatically) and the Flatpak /
     AppImage. That is a change to every package, so it is left out of this phase.
 
+## Roadmap — Phases 168–176: UI and interaction III (planned 2026-12-10)
+
+Goal: the menus and the in-match interface should read as one finished Frontier Rift product
+in every language, at every resolution, with mouse, keyboard and gamepad. Phases 90, 100, 142,
+143 and 149 brought the **match HUD** to FA parity (UI-PARITY: 58 / 63 done, 5 waived;
+HUD-ISSUES: 1 open). What is left lives elsewhere, as a menu walkthrough on 2026-12-10
+(`farust menu --snapshot`, German locale, 2560×1440) and the Phase 142 snapshots show:
+
+- *Mixed languages.* The skirmish screen shows `SKIRMISH`, `SELECT MAP`, `PLAYERS`,
+  `START GAME`, `BACK` and "Click slot fields to cycle …" in English next to German labels.
+  Cause: `farust loc-lint` reports 0 findings, but it only scans `src/menu/`, `hud.rs`,
+  `ui_kit.rs` and `menu.rs`. `src/lobby.rs` (`"SELECT MAP"` at line 532, `"START GAME"` at
+  line 695, the status line at line 205) is never checked, and other UI files may not be either.
+- *Widgets from the prototype.* Every setting in the lobby (`< value >`) is a click-to-cycle
+  field, including 8 slots × 3 fields and the AI level. There are no dropdowns, scrollbars,
+  search box or sortable lists. A 60-map list is one long column without thumbnails.
+- *Shell.* The main menu is a flat list of 10 buttons plus 2 small ones (patch notes, playtest
+  reports). About 30 `ScreenId`s are reached from many places, each with its own back
+  behaviour. The right-hand "commander profile" panel shows setup data (resolution, installed
+  maps, audio volume) instead of something useful to the player. The backdrop still shows
+  the original game's three faction banners under the Frontier Rift name (Phase 165 renamed
+  the text, not the scene).
+- *In-match top bar.* `M 650/650 +1.0 -0.0` and `01:30 [1X] UNITS:1/1000 SEL:1`
+  (`src/hud.rs:1242`, `:1469`) are debug-style text lines, not FA's economy panel. Health
+  bars over selected units are wide, flat white bars.
+- *Verification.* No owner playtest report has been filed yet (`playtest/` is empty). Phases
+  139–153 each wait on an owner check. Agents judged snapshots that are 216-colour reductions
+  (H-35).
+
+Rules for the whole block: UI / input only. `RULES_VERSION`, `PROTOCOL_VERSION` and
+`sim-run --ticks 10000 --hash` (`35db8f2bd7a6faf2`) stay unchanged. The one exception is 173,
+where any item that needs a new sim command is split out and listed separately. Every phase
+ends with (a) a scripted player-path test (headless input → expected screen / command), (b)
+before / after snapshots in `docs/phase<N>/` at 1280×720, 1920×1080 and 2560×1440 in
+English and German, and (c) an owner check that is short and listed in
+`docs/PLAY-SESSION.md`. Strings go through `loc` in all 11 languages from the first commit.
+
+Order: 168 first, because its tools and issue list decide the scope of the rest. Then
+169 + 170 together (the shell uses the new widgets), then 171, 172 + 173 in parallel
+(different files: `lobby*.rs` vs `hud.rs` / `controls.rs`), then 174 and 175, then 111
+(controller, already planned), and 176 last.
+
+### Arc AE — Front-end and interaction (168–176)
+
+### Phase 168 — UI audit tooling and issue list (planned)
+- *Lint that covers everything.* `loc-lint` scans every `.rs` file that draws text (any call
+  to `Canvas::text*`, `button`, `titled_panel` or `label`, found by the scan, not by a fixed
+  file list). The first run fixes the lobby strings above. Exit: lint finds the
+  `src/lobby.rs` strings before the fix and 0 after it. A test plants a hard-coded label in a
+  new file and the lint fails.
+- *Rendered-text audit.* `farust ui-audit [--screens all] [--lang de,en,ru,zh] [--size …]`
+  draws every `ScreenId` (and every Options tab, lobby state and match overlay) through
+  the snapshot path. The canvas records every text draw call (string, rect, font size,
+  colour, background) and checks for:
+  untranslated strings (text equal to the English source in a non-English locale, with
+  an allow list for proper names and units), text clipped or overflowing its box,
+  overlapping widgets, contrast below 4.5 : 1 (3 : 1 for large text), clickable targets
+  under 24 logical px, and pseudo-locale (+40 % length) overflow. Output: a JSON report plus
+  one PNG per finding with the box outlined.
+- *Reachability.* Every interactive widget on every screen can be reached and activated
+  by keyboard focus alone (Tab / arrows / Enter / Esc), checked by walking the focus chain.
+  This is also the base for the controller (111).
+- *Lossless snapshots.* Close H-35: review snapshots are saved as lossless PNG, and the
+  216-colour reduction applies only to the archived copies.
+- *Issue list.* `docs/UI-ISSUES.md` (the same format as HUD-ISSUES), filled from the audit
+  report, this section's walkthrough findings and an owner menu walkthrough (about 15
+  minutes: start the game, set up a 2v2 skirmish, change three options, watch a replay,
+  quit; F9 works in menus too — see below). Each row is assigned to 169–176 or waived.
+- *F9 in menus.* The Phase 147 report key also works in the front end (screen id, focused
+  widget, cursor and screenshot; no replay).
+- Exit: `ui-audit` runs in CI on the snapshot path. The baseline report is committed, and
+  later phases may only lower its counts. UI-ISSUES lists every finding with an owner
+  phase.
+
+### Phase 169 — Front-end shell and navigation (planned)
+- *Main menu by intent.* Four hubs instead of 12 buttons: **Play** (Continue, Campaign,
+  Skirmish, Challenges, Tutorial), **Online** (Quick match, Lobbies, Friends, Watch live,
+  Tournaments), **Library** (Replays, Maps, Mods, Patch notes, Playtest reports),
+  **Commander** (Profile, Achievements, Factions), plus Options and Quit. *Continue* resumes
+  the last campaign operation, the last quicksave or "rematch with the last setup", whichever
+  is newest. No screen is removed, and the CLI `--screen` names keep working.
+- *One navigation model.* A screen stack with a breadcrumb title (`Play › Skirmish`).
+  Esc / Back / B always pops one level. Unsaved changes ask first. The same rules apply to
+  every screen (today each screen handles Back on its own). Screen changes use a short
+  transition (≤ 150 ms; off when reduced motion is on).
+- *Useful side panel.* The right-hand panel shows things to act on: news / patch summary,
+  open challenges, friends online, the last match result with "watch replay" and
+  "analysis". Resolution, map count and volume move to Options → About.
+- *Own backdrop.* Check where the menu scene comes from. If it is the original game's
+  front-end art, replace it with a Frontier Rift scene: the logo (Phase 166), the seven
+  factions' emblems from the content pipeline (Phase 123), and a slow camera over a battle
+  replay rendered by the engine, with a still image on low-end. The owner picks from 2–3
+  mock-ups first.
+- *Menu sound and focus.* Hover / click / back sounds exist (Phase 150) and are checked on
+  every hub. A visible focus ring is shown when keyboard or pad is in use.
+- Exit: scripted paths reach every former screen in at most 3 activations from the main menu
+  and come back to it with Esc alone. `ui-audit` shows no regression. The owner picks the
+  backdrop and confirms the hub layout.
+
+### Phase 170 — Widget kit II (planned)
+- In `src/ui_kit.rs`: **dropdown / combo** (opens a list in place, type to jump, wheel),
+  **scroll list** (wheel, drag, scrollbar, keyboard paging, keeps the selected row in view),
+  **sortable table** (click a header to sort; sort is persisted per screen), **text field**
+  (caret, selection, clipboard, undo, word jump, IME preedit for CJK, placeholder,
+  validation message), **search field** (filters a list as you type), **slider** with
+  numeric entry, **toggle**, **tabs**, **modal dialog** (confirm / cancel, focus trap),
+  **toast** (one queue for menus and matches), and **tooltip** (delay 400 ms, follows the
+  widget, not the cursor, shows the hotkey).
+- Migrate every screen. `< value >` cycling is only kept where there are ≤ 3 values
+  (for example on / off / auto). Lobby slot fields, AI level, game options, the Options
+  screens and the key list use dropdowns or sliders.
+- Every widget takes logical pixels and the UI scale (Phase 90), is theme-aware
+  (classic / modern, faction themes from Phase 128) and works with the focus chain.
+- Exit: widget unit tests (keyboard, mouse, wheel, clipboard, IME preedit, RTL), and every
+  screen migrated with no `< >` field left over 3 values (counted by `ui-audit`). Text entry
+  in Russian, Chinese and Arabic is shown in snapshots.
+
+### Phase 171 — Skirmish and lobby setup II (planned)
+- *Map browser.* A thumbnail grid or list (toggle), search, filters (players, size,
+  land / water, stock / mod / generated, favourites) and sort (name, size, players, recently
+  played). The preview shows start spots, mass / hydro markers, the author and a
+  description. The random map generator (Phase 102) becomes a "Generate…" card in the same
+  grid.
+- *Slots.* AI level **per slot** (today one global level), colour picker without
+  duplicates, team presets (1v1, 2v2, 3v3, 4v4, FFA, "me + AI vs AI"), drag a player
+  between slots, "randomize factions", and close / open slot. Hovering a game option
+  (mode, share, unit cap, …) shows what it does.
+- *Saved setups.* "Rematch" and named presets (map + slots + options) are stored in
+  settings. The last setup is restored when the screen opens.
+- *One component.* The skirmish lobby, multiplayer lobby (Phase 85) and tournament match
+  setup share the same slot / option widgets. Multiplayer adds ready state and host
+  controls only.
+- Exit: scripted path "2v2 with my ally on team 1, two AIs on different levels on a
+  filtered 4-player map, start" in ≤ 12 inputs, and the match starts with exactly that
+  setup (checked through the match's `ScenarioInfo`). The same path runs in the
+  multiplayer lobby headless (two clients).
+
+### Phase 172 — In-match HUD III: top bar and readability (planned)
+- *Economy panel as in FA.* Replace the two text lines with FA's economy panel
+  (`lua/ui/game/economy.lua` layout from the install, as in Phase 142): storage bars with
+  stored / max, income and expense as separate numbers, net rate coloured, efficiency
+  percentage when stalling, overflow / waste warning, and a click to toggle rate vs stored.
+  Clock, game speed, unit count / cap and score go into the FA top-right pod. The
+  `SEL:` counter is removed (the selection grid shows it).
+- *Health and status bars.* Bars over units follow FA's size and colour (thin, army-coloured
+  frame, green → yellow → red, shield bar above, only for selected / damaged / hovered as
+  Phase 142 decided). Measured against the Phase 148 reference shots, or against FA's
+  `unitbars` textures if no shots exist yet.
+- *Notification feed.* One alert feed (base under attack, ACU damaged, unit lost,
+  experimental spotted, stall, idle factories / engineers, objective updated) with an icon,
+  minimap flash and **jump-to** (key: FA's `Space`-style "go to last alert"; bound to
+  `Alt+Space` if `Space` is already taken). Repeated alerts are merged.
+- *Idle indicators.* A small idle-engineer and idle-factory counter next to the economy
+  panel. Clicking it selects them (keys from Phase 143 stay). This answers waived rows 50 /
+  51 in a smaller form; those rows stay waived unless the owner wants the full avatar column.
+- Exit: `hud_coverage` stays within the Phase 142 tolerance. A scripted stall shows the
+  efficiency number and warning within one frame. A scripted attack on a far base produces
+  one alert, and jump-to centres the camera on it. Owner check: "can you read your economy at
+  a glance".
+
+### Phase 173 — Interaction depth II (planned)
+Starting point: formation drag, area reclaim / repair (`Ctrl+RMB`), drag lines, templates,
+ping wheel, selection grid and FA hotkeys exist (UI-PARITY, Phase 143). This phase closes the
+rest of Phase 143's open items and adds the quality-of-life features FA players expect today.
+Each FAF-era addition has an Options toggle and defaults to FA behaviour unless the owner
+decides otherwise.
+- *Command queue editing.* Drag an existing waypoint to move it, Shift+right-click a waypoint
+  to delete it, and see the whole queue while Shift is held (FA shows it only for the
+  selection). Factory queue: drag to reorder, Shift / Ctrl modifiers for 5 / 50.
+- *Factory groups.* `Ctrl+Shift+digit` factory-group recall (open in Phase 143).
+- *Reclaim hover.* A hover cursor over wrecks and props when no order mode is active, with
+  the mass / energy value in the tooltip (open in Phase 143). Optional reclaim value labels
+  over wreck fields while `Alt` is held.
+- *Smart selection.* An option for box select to drop engineers and the ACU when combat units
+  are also in the box (FAF behaviour), plus `Alt+box` to keep everything.
+- *Area attack and area move.* `Ctrl+RMB` drag in attack / move mode spreads the orders over
+  the area (expanded client-side into ordinary commands, so no sim change).
+- *Copy and paste of build queues and templates* between factories and engineers.
+- *Order feedback.* Each order type has its own marker colour and shape, a click ripple, and
+  a short sound per order type from Phase 150's set. A refused order (out of range, cannot
+  reach, cannot afford) shows a reason at the cursor.
+- Any item that turns out to need a new sim command is split into its own rules bump, the
+  same way as 152, and listed with the reason. The waived diplomacy / production-toggle rows
+  (UI-PARITY 5, 6, 62) are candidates for that bump.
+- Exit: one scripted input test per item. The `sim-run` hash is unchanged unless the bump is
+  done. Owner check: one full skirmish using queue editing and area orders.
+
+### Phase 174 — Help and learning in place (planned)
+- *Hotkey overlay.* `F1` (rebindable) shows the current bindings grouped by context
+  (camera, selection, orders, build, groups, UI), generated from `keymap`, so it never goes
+  stale. Searchable.
+- *Keys screen II.* Search, filter by context, "show conflicts", reset per section, and an
+  FA / FAF preset next to the Frontier Rift defaults (Phase 143 lists the differences).
+- *Contextual hints.* The first time a player meets a mechanic (adjacency, overflow, stall,
+  enhancement, transport, shield), a short hint appears that can be turned off. Hints are
+  stored in the profile and can be reset in Options.
+- *Tooltips.* Every widget in menus and HUD has a tooltip with its hotkey (`ui-audit`
+  checks this: no interactive widget without a tooltip id).
+- The tutorial (Phase 92) teaches the new interactions from 172–173.
+- Exit: the overlay lists 100 % of `keymap::Action`s. Hint triggers are tested with a
+  scripted first match. `ui-audit` shows 0 widgets without a tooltip.
+
+### Phase 175 — Motion, feedback and UI performance (planned)
+- *Juice with a budget.* Hover / press states, panel open / close slides, number tickers on
+  the economy panel and button press animation are all ≤ 150 ms and turned off by reduced
+  motion (Phase 90).
+- *UI frame cost.* Measure the CPU cost of HUD + menu drawing (`profiler` scope). Budget:
+  ≤ 1.0 ms HUD at 1080p with 200 units selected, ≤ 2.0 ms on the low-end profile (Phase
+  94). Text layout is cached per string and size, and draw lists are only rebuilt when
+  something changed.
+- *Input latency.* Re-run the Phase 143 probe for menus (click → visible state) and for
+  the new HUD parts: under 50 ms.
+- Exit: budgets met in `farust perf` and enforced by a perf gate (Phase 120 style).
+
+### Phase 111 — Controller and handheld (already planned; runs here)
+Uses the focus chain (168 / 169) and the widget kit (170), so the menus need no
+pad-specific code. The match keeps the Phase 90 mapping plus the radial build menu.
+
+### Phase 176 — UI sign-off (planned)
+- Owner plays two sessions with the `docs/PLAY-SESSION.md` checklist (menus in two languages,
+  one campaign op, one 2v2 skirmish, one replay, the options walkthrough) and files
+  reports with F9.
+- Every row in UI-ISSUES and HUD-ISSUES is closed or waived by the owner. The `ui-audit`
+  baseline is at zero for untranslated, clipped and unreachable items.
+- Snapshot regression suite: every screen × 3 sizes × 2 languages is compared with the
+  approved set in CI (pixel tolerance as in Phase 147).
+- Exit: the owner signs off on menus and HUD as "finished product" for 1.0.
+
 ### Order of all remaining work (as of 2026-12-03)
 
 | Step | Phases | Why here |
@@ -8490,6 +8718,10 @@ as the portable alternative. No sim change: `sim-run --ticks 10000 --hash` is st
 | 5 | 158 sign-off sweep | closes the hands-on block |
 | 6 | 129–130 faction stories, 131–138 Nemesis AI | new content on a game that feels right |
 | 7 | 106–121 online, distribution, launch review | release work last |
+
+Added 2026-12-10: **168–176 UI and interaction III** (with 111 controller inside it) runs
+before step 7, in parallel with step 6 where files allow (UI / input files only; Nemesis
+UI in 137 uses the 170 widget kit, so 137 waits for 170).
 
 ## Risks / non-goals
 
