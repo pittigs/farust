@@ -2347,8 +2347,8 @@ impl MenuState {
                     let sx = cnt.x + 48.0;
                     let sw = mw - 36.0;
                     let who = match slot.kind {
-                        NetSlotKind::Open => "Open".to_string(),
-                        NetSlotKind::Closed => "Closed".to_string(),
+                        NetSlotKind::Open => crate::loc::tr("ui.mp.open_slot", "Open"),
+                        NetSlotKind::Closed => crate::loc::tr("ui.mp.closed_slot", "Closed"),
                         NetSlotKind::Ai => "AI: Scripted".to_string(),
                         NetSlotKind::Peer(pid) => {
                             let p = st.peer(pid);
@@ -2385,7 +2385,8 @@ impl MenuState {
             }
             let mut py = cnt.y + 42.0;
             for p in &st.peers {
-                let tag = if p.ready { "READY" } else { "WAIT" };
+                let tag =
+                    if p.ready { crate::loc::tr("ui.mp.ready", "READY") } else { crate::loc::tr("ui.mp.wait", "WAIT") };
                 let col = if p.ready { theme::good() } else { theme::GOLD };
                 let relay_tag = match &self.mp_session {
                     MpSession::Host(h) if p.id != HOST_ID => {
@@ -2414,9 +2415,9 @@ impl MenuState {
                     theme::TEXT,
                 );
                 c.text_in(
-                    Rect::new(right_x + right_w - 64.0, py - 2.0, 52.0, 20.0),
+                    Rect::new(right_x + right_w - 92.0, py - 2.0, 80.0, 20.0),
                     bold(12.0),
-                    tag,
+                    &tag,
                     col,
                     Align::Right,
                 );

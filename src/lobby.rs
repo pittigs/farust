@@ -1164,8 +1164,9 @@ pub fn draw(c: &mut Canvas, state: &LobbyState) {
             .replace("{km}", &(m.size.0 * 5 / 256).to_string())
             .replace("{w}", &m.size.0.to_string())
             .replace("{h}", &m.size.1.to_string()),
-        tr("ui.lobby.start_spots", "Start spots: {n}").replace("{n}", &m.armies.to_string()),
-        tr("ui.lobby.armies_in_match", "Armies in match: {n}").replace("{n}", &active.to_string()),
+        tr("ui.lobby.spots_active", "Start spots: {n} - in match: {a}")
+            .replace("{n}", &m.armies.to_string())
+            .replace("{a}", &active.to_string()),
         tr("ui.lobby.markers", "Mass: {m}  Hydro: {h}")
             .replace("{m}", &m.meta.mass.to_string())
             .replace("{h}", &m.meta.hydro.to_string()),
@@ -1175,7 +1176,9 @@ pub fn draw(c: &mut Canvas, state: &LobbyState) {
     .enumerate()
     {
         if lay.info.h >= INFO_FULL_H {
-            c.text(ix, iy + 70.0 + k as f32 * 22.0, body(15.0), line, theme::TEXT);
+            // Phase 171: five compact lines end above the option cyclers (info_options_top).
+            let line = c.fonts.fit(body(14.0), line, lay.info.w);
+            c.text(ix, iy + 66.0 + k as f32 * 19.0, body(14.0), &line, theme::TEXT);
         }
     }
     c.text_in(

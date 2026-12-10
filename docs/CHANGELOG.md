@@ -10,6 +10,18 @@ of every phase are in `docs/PLAN.md`.
 
 ### rules v29 — current (protocol v31, replay header v9, settings schema 16)
 
+- **Phase 171: skirmish and lobby setup II** (no rules or protocol change). The skirmish
+  map list is now a browser: switch between list and thumbnail grid, search by name,
+  filter by players / size / land-water / stock-mod-generated / favourites, and sort by
+  name, size, players or recently played; rows are taller, long names shrink instead of
+  being cut off, and the preview shows mass and hydro counts with the map description.
+  Every AI slot has its own difficulty (the start hands each AI its level), colours no
+  longer repeat, team presets (1v1 to 4v4, free-for-all, me+AI vs AI) set the teams in
+  one click, players can be swapped between slots, factions can be randomised and slots
+  closed. The setup is remembered: reopening skirmish restores the last one (the same
+  record a future Rematch / Continue uses), favourites and recently-played maps are
+  kept, and the multiplayer lobby shares the same per-slot AI, colour and team-preset
+  controls. The unit-cap label no longer runs into its field.
 - **Phase 170: menu widgets II** (no rules or protocol change). Chinese and Korean menus no
   longer show `???`: the game ships small Noto Sans subsets (Latin, CJK and Arabic, SIL OFL)
   and draws every character its main font lacks from them, and text fields take input

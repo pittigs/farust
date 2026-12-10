@@ -1,8 +1,8 @@
 {
 "version":1,
 "config":"fonts=fallback langs=us,de,fr,it,es,ru,pl,cz,cn,tw,kr sizes=1280x720,1920x1080",
-"counts":{"clipped":225,"contrast":78,"cycler_over_3":0,"missing_glyph":0,"overlap":78,"pseudo_overflow":42,"small_target":0,"unreachable":0,"untranslated":2171,"untranslated_content":2914},
-"total":5508,
+"counts":{"clipped":225,"contrast":78,"cycler_over_3":0,"missing_glyph":0,"overlap":78,"pseudo_overflow":42,"small_target":0,"unreachable":0,"untranslated":2157,"untranslated_content":2914},
+"total":5494,
 "by_state":{
   "Achievements":{"clipped":11,"pseudo_overflow":8,"untranslated_content":1420},
   "Analysis":{"clipped":13,"contrast":12,"pseudo_overflow":5,"untranslated_content":84},
@@ -20,7 +20,7 @@
   "Main/F9 report":{"clipped":4,"contrast":2,"pseudo_overflow":4,"untranslated":84},
   "ModBrowser":{"contrast":4,"pseudo_overflow":1,"untranslated":88},
   "Mods":{"clipped":11,"overlap":2,"pseudo_overflow":2,"untranslated":260},
-  "MpLobby":{"clipped":8,"overlap":2,"untranslated":272},
+  "MpLobby":{"clipped":8,"overlap":2,"untranslated":258},
   "Multiplayer":{"clipped":2,"pseudo_overflow":1,"untranslated":140},
   "Options/Accessibility":{"untranslated":12},
   "Options/Controls":{"untranslated":40},
