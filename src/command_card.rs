@@ -1008,8 +1008,7 @@ pub const MAX_ICONS: usize = 512;
 
 #[derive(Debug, Clone, Default)]
 struct AtlasIds {
-    ids: Vec<String>,
-    rows: usize,
+    uv_map: std::collections::HashMap<String, [f32; 4]>,
 }
 
 static ATLAS: RwLock<Option<AtlasIds>> = RwLock::new(None);
@@ -1079,7 +1078,21 @@ pub fn set_atlas_ids(ids: Option<Vec<String>>) {
     if let Ok(mut g) = ATLAS.write() {
         *g = ids.map(|ids| {
             let rows = ids.len().div_ceil(ICON_COLS).max(1);
-            AtlasIds { ids, rows }
+            let cols_f = ICON_COLS as f32;
+            let rows_f = rows as f32;
+            let inset = 0.5 / ICON_CELL as f32;
+            let mut uv_map = std::collections::HashMap::with_capacity(ids.len());
+            for (slot, id) in ids.into_iter().enumerate() {
+                let (cx, cy) = ((slot % ICON_COLS) as f32, (slot / ICON_COLS) as f32);
+                let uv = [
+                    (cx + inset) / cols_f,
+                    (cy + inset) / rows_f,
+                    (cx + 1.0 - inset) / cols_f,
+                    (cy + 1.0 - inset) / rows_f,
+                ];
+                uv_map.entry(id.to_ascii_lowercase()).or_insert(uv);
+            }
+            AtlasIds { uv_map }
         });
     }
 }
@@ -1374,8 +1387,33 @@ pub fn icon_variant(type_id: &str) -> u32 {
 }
 
 /// Atlas id of an order icon (`order:move`, …) in the bound HUD atlas.
-pub fn order_icon_id(kind: OrderKind) -> String {
-    format!("order:{}", order_fa(kind).0)
+pub fn order_icon_id_str(kind: OrderKind) -> &'static str {
+    match kind {
+        OrderKind::Move => "order:move",
+        OrderKind::Attack | OrderKind::AttackGround => "order:attack",
+        OrderKind::Patrol => "order:patrol",
+        OrderKind::Stop | OrderKind::Pause => "order:stop",
+        OrderKind::Assist => "order:area-assist",
+        OrderKind::Guard => "order:guard",
+        OrderKind::FireState => "order:stand-ground",
+        OrderKind::Overcharge => "order:overcharge",
+        OrderKind::ToggleShield => "order:shield",
+        OrderKind::Unload => "order:unload",
+        OrderKind::Load => "order:load",
+        OrderKind::LaunchMissile => "order:launch-nuke",
+        OrderKind::Teleport | OrderKind::Gate => "order:teleport",
+        OrderKind::Ferry => "order:ferry",
+        OrderKind::Reclaim | OrderKind::Scrap => "order:reclaim",
+        OrderKind::Deploy => "order:deploy",
+        OrderKind::Repair | OrderKind::IdleEngineer => "order:repair",
+        OrderKind::ToggleRepeat | OrderKind::PauseBuild | OrderKind::Ai => "order:production",
+        OrderKind::Fog | OrderKind::Tether => "order:intel",
+        OrderKind::MutateA
+        | OrderKind::MutateB
+        | OrderKind::Hardpoint0
+        | OrderKind::Hardpoint1
+        | OrderKind::Hardpoint2 => "order:activate-weapon",
+    }
 }
 
 // --- Phase 142b original pictograms (no-install fallback for order icons) ---
@@ -1975,15 +2013,20 @@ pub fn extend_atlas(base: (RgbaImage, Vec<String>), extra: Vec<(String, RgbaImag
     (RgbaImage { width: tw as u32, height: th as u32, pixels }, ids)
 }
 
-/// UV rect `[u0, v0, u1, v1]` of `unit_type` in the bound atlas.
+/// UV rect `[u0, v0, u1, v1]` of `unit_type` in the bound atlas (`O(1)`, zero-alloc for ASCII).
 pub fn icon_uv(unit_type: &str) -> Option<[f32; 4]> {
     let g = ATLAS.read().ok()?;
     let a = g.as_ref()?;
-    let slot = a.ids.iter().position(|i| i.eq_ignore_ascii_case(unit_type))?;
-    let (cx, cy) = ((slot % ICON_COLS) as f32, (slot / ICON_COLS) as f32);
-    let (cols, rows) = (ICON_COLS as f32, a.rows as f32);
-    let inset = 0.5 / ICON_CELL as f32;
-    Some([(cx + inset) / cols, (cy + inset) / rows, (cx + 1.0 - inset) / cols, (cy + 1.0 - inset) / rows])
+    if unit_type.len() <= 64 && unit_type.is_ascii() {
+        let mut buf = [0u8; 64];
+        for (dst, &b) in buf.iter_mut().zip(unit_type.as_bytes()) {
+            *dst = b.to_ascii_lowercase();
+        }
+        let key = std::str::from_utf8(&buf[..unit_type.len()]).ok()?;
+        a.uv_map.get(key).copied()
+    } else {
+        a.uv_map.get(&unit_type.to_ascii_lowercase()).copied()
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -3169,6 +3212,48 @@ mod tests {
 
     fn ids(v: &[CardItem]) -> Vec<&str> {
         v.iter().map(|i| i.unit_type.as_str()).collect()
+    }
+
+    /// Phase 175a: the allocation-free order icon id stays in step with [`order_fa`].
+    #[test]
+    fn order_icon_id_str_matches_order_fa() {
+        use OrderKind::*;
+        for k in [
+            Move,
+            Attack,
+            Patrol,
+            Stop,
+            Assist,
+            Guard,
+            Repair,
+            Reclaim,
+            Load,
+            Unload,
+            Overcharge,
+            LaunchMissile,
+            ToggleShield,
+            ToggleRepeat,
+            Pause,
+            Fog,
+            Ai,
+            IdleEngineer,
+            AttackGround,
+            FireState,
+            PauseBuild,
+            Ferry,
+            Teleport,
+            MutateA,
+            MutateB,
+            Gate,
+            Tether,
+            Deploy,
+            Hardpoint0,
+            Hardpoint1,
+            Hardpoint2,
+            Scrap,
+        ] {
+            assert_eq!(order_icon_id_str(k), format!("order:{}", order_fa(k).0), "{k:?}");
+        }
     }
 
     #[test]

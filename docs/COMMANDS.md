@@ -115,6 +115,7 @@ farust playtest list                                      # reports filed with F
 ```sh
 farust sim-run --ticks 10000 --hash                       # Phase 4 golden (tests/golden-hashes.txt)
 farust sim-profile                                        # ticks/s and per-system ms/tick
+farust hud-profile --gate --max-ratio 0.5                 # HUD CPU vs budget + HUD input latency (Phase 175a)
 scripts/perf-gate.sh                                      # ticks/s gate vs. the base commit
 scripts/golden-rebaseline.sh --dry-run                    # golden pins (CONTRIBUTING.md §5)
 farust fuzz-parsers --no-real --iters 20000 ; farust fuzz-net --cases 100k

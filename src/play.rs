@@ -723,6 +723,8 @@ pub struct PlaySession {
     pub caster: crate::caster::CasterState,
     /// Phase 74: sim-derived HUD pieces (observer rows, minimap dots), rebuilt per sim change.
     pub hud_cache: std::cell::RefCell<hud::HudCache>,
+    /// Phase 175a: HUD number tickers and panel slides (client-side, render-only).
+    pub hud_motion: std::cell::RefCell<crate::hud_motion::HudMotion>,
     /// Phase 104: live achievement tracker of the human army (`None` for spectators, replays,
     /// loaded saves and mid-game joins — those games are evaluated from their replay).
     pub achievements: Option<crate::achievements::Tracker>,
@@ -818,6 +820,7 @@ impl PlaySession {
             latency_probe: Default::default(),
             caster: Default::default(),
             hud_cache: Default::default(),
+            hud_motion: Default::default(),
         }
     }
 
@@ -872,6 +875,7 @@ impl PlaySession {
             latency_probe: Default::default(),
             caster: Default::default(),
             hud_cache: Default::default(),
+            hud_motion: Default::default(),
         }
     }
 
@@ -1671,6 +1675,11 @@ pub(crate) fn unit_team_tint(rgb: [f32; 3]) -> [f32; 4] {
 /// set by [`upload_frame_resources`].
 pub(crate) static VIEWPORT_H: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1080);
 
+/// Sets the viewport height read by [`build_skirmish_render_frame`] when running headless benchmarks.
+pub(crate) fn set_viewport_h_for_bench(height: u32) {
+    VIEWPORT_H.store(height.max(1), std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Phase 140: `farust readability-audit` draws unit meshes untextured magenta to find their
 /// exact pixels.
 pub(crate) static AUDIT_MASK_UNITS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -1925,6 +1934,35 @@ pub(crate) fn build_skirmish_render_frame_ex(
     let bar_right = [camera.yaw.cos(), 0.0, -camera.yaw.sin()];
     let mask_units = AUDIT_MASK_UNITS.load(std::sync::atomic::Ordering::Relaxed);
     let tick = world.tick();
+    let prof_bars = crate::profiler::enabled();
+    let battlefield = crate::settings::battlefield_symbols();
+    let bar_ctx = crate::readability::BarLayoutCtx::new(camera, viewport_h);
+    let to_lin_bar =
+        |c: [f32; 3]| [c[0].clamp(0.0, 1.0).powf(2.2), c[1].clamp(0.0, 1.0).powf(2.2), c[2].clamp(0.0, 1.0).powf(2.2)];
+    let hp_pal = crate::colorblind::hud_palette().hp;
+    let hp_cols_lin: [[f32; 4]; 3] = hp_pal.map(|c| {
+        let l = to_lin_bar(c);
+        [l[0], l[1], l[2], 0.0]
+    });
+    let shield_on_col = {
+        let l = to_lin_bar([0.22, 0.72, 0.98]);
+        [l[0], l[1], l[2], 0.0]
+    };
+    let shield_off_col = {
+        let l = to_lin_bar([0.36, 0.42, 0.50]);
+        [l[0], l[1], l[2], 0.0]
+    };
+    let build_bar_col = {
+        let l = to_lin_bar([0.18, 0.76, 0.92]);
+        [l[0], l[1], l[2], 0.0]
+    };
+    let army_frames: Vec<[f32; 4]> = army_colors
+        .iter()
+        .map(|c| {
+            let l = to_lin_bar([c[0], c[1], c[2]]);
+            [l[0] * 0.85, l[1] * 0.85, l[2] * 0.85, 0.0]
+        })
+        .collect();
 
     let units_span = crate::profiler::scope("render.units");
     // One fixed record slot per live unit (dead when drawn as icon / blip / not at all), so the
@@ -1987,7 +2025,6 @@ pub(crate) fn build_skirmish_render_frame_ex(
         // cross-fades into the Phase 141 icon with no doubling and no pop.
         // Hidden under fog: `Hidden` returned above, `RadarBlip` returns
         // before this point, so neither draws a symbol.
-        let battlefield = crate::settings::battlefield_symbols();
         if (icons_on || battlefield) && u.carried_by.is_none() {
             let state = crate::strategic_icons::IconState::of(is_sel, hover_unit == Some(u.id));
             let dist = crate::mesh_lod::lod_distance(camera);
@@ -2049,10 +2086,10 @@ pub(crate) fn build_skirmish_render_frame_ex(
         }
 
         let radius_m = (u.radius as f32 / scale) * render_scale;
-        // Phase 140: ring / bar sizes with screen-pixel floors.
-        let ov = crate::readability::overlay_sizes(camera, [wx, wy, wz], viewport_h, radius_m, zoom_boost);
 
         if is_sel && on_screen && u.carried_by.is_none() && !hide_overlays {
+            // Phase 140: ring / bar sizes with screen-pixel floors.
+            let ov = bar_ctx.overlay_sizes([wx, wy, wz], radius_m, zoom_boost);
             append_ring(
                 &mut out.verts,
                 &mut out.indices,
@@ -2068,126 +2105,121 @@ pub(crate) fn build_skirmish_render_frame_ex(
         // frame, green -> yellow -> red fill (zero specular so sunlight never
         // washes bars to flat white), shield bar stacked directly above health,
         // visible only for selected, damaged, or hovered units.
-        let foot_w = world
-            .catalog()
-            .get(&u.type_id)
-            .map(|t| (t.size[0] as f32 / scale) * render_scale)
-            .unwrap_or_else(|| radius_m * 2.0);
-        let bar = crate::readability::bar_layout(camera, [wx, wy, wz], viewport_h, foot_w);
-        let is_hover = hover_unit == Some(u.id);
-        let shield_damaged = u.shield_max_hp > 0 && u.shield_on && u.shield_hp < u.shield_max_hp;
-        let show_hp = on_screen
-            && u.carried_by.is_none()
-            && !hide_overlays
-            && ((is_sel && draw_full_hp_sel_bars) || is_hover || u.hp < u.max_hp || shield_damaged);
-        // Phase 172: linear-light sRGB conversion so 3D health/shield/build bars stay
-        // rich and saturated under HDR lighting instead of washing out to pastel white.
-        let to_lin = |c: [f32; 3]| {
-            [c[0].clamp(0.0, 1.0).powf(2.2), c[1].clamp(0.0, 1.0).powf(2.2), c[2].clamp(0.0, 1.0).powf(2.2)]
-        };
-        let army_lin = to_lin([color[0], color[1], color[2]]);
-        let army_frame = [army_lin[0] * 0.85, army_lin[1] * 0.85, army_lin[2] * 0.85, 0.0];
-        let mut stack_y = wy + bar.y_offset;
-        if show_hp {
-            let (bar_w, bar_h) = (bar.width, bar.height);
-            let frac = (u.hp as f32 / u.max_hp.max(1) as f32).clamp(0.0, 1.0);
-            // Phase 90: colour-blind mode swaps green / yellow / red for blue / yellow / vermillion.
-            // Phase 172: linear-light colour + alpha = 0.0 (zero specular) keeps crisp FA hues.
-            let hp = crate::colorblind::hud_palette().hp;
-            let rgb = to_lin(if frac > 0.55 {
-                hp[0]
-            } else if frac >= 0.25 {
-                hp[1]
-            } else {
-                hp[2]
-            });
-            let hp_col = [rgb[0], rgb[1], rgb[2], 0.0];
-            append_bar_billboard(
-                &mut out.verts,
-                &mut out.indices,
-                [wx, stack_y, wz],
-                bar_w,
-                bar_h,
-                bar.frame_w,
-                bar.frame_h,
-                frac,
-                hp_col,
-                army_frame,
-                bar_right,
-            );
-            stack_y += bar_h + bar.stack_gap;
+        let can_draw_bars = on_screen && u.carried_by.is_none() && !hide_overlays;
+        if can_draw_bars {
+            let is_hover = hover_unit == Some(u.id);
+            let shield_damaged = u.shield_max_hp > 0 && u.shield_on && u.shield_hp < u.shield_max_hp;
+            let show_hp = (is_sel && draw_full_hp_sel_bars) || is_hover || u.hp < u.max_hp || shield_damaged;
+            if show_hp || u.build.is_some() {
+                let t_bar = prof_bars.then(std::time::Instant::now);
+                let foot_w = world
+                    .catalog()
+                    .get(&u.type_id)
+                    .map(|t| (t.size[0] as f32 / scale) * render_scale)
+                    .unwrap_or_else(|| radius_m * 2.0);
+                let bar = bar_ctx.bar_layout([wx, wy, wz], foot_w);
+                let army_frame = army_frames.get(usize::from(u.army)).copied().unwrap_or_else(|| {
+                    let l = to_lin_bar([color[0], color[1], color[2]]);
+                    [l[0] * 0.85, l[1] * 0.85, l[2] * 0.85, 0.0]
+                });
+                let mut stack_y = wy + bar.y_offset;
+                if show_hp {
+                    let (bar_w, bar_h) = (bar.width, bar.height);
+                    let frac = (u.hp as f32 / u.max_hp.max(1) as f32).clamp(0.0, 1.0);
+                    let hp_col = if frac > 0.55 {
+                        hp_cols_lin[0]
+                    } else if frac >= 0.25 {
+                        hp_cols_lin[1]
+                    } else {
+                        hp_cols_lin[2]
+                    };
+                    append_bar_billboard(
+                        &mut out.verts,
+                        &mut out.indices,
+                        [wx, stack_y, wz],
+                        bar_w,
+                        bar_h,
+                        bar.frame_w,
+                        bar.frame_h,
+                        frac,
+                        hp_col,
+                        army_frame,
+                        bar_right,
+                    );
+                    stack_y += bar_h + bar.stack_gap;
 
-            if u.shield_max_hp > 0 {
-                let s_frac = (u.shield_hp as f32 / u.shield_max_hp.max(1) as f32).clamp(0.0, 1.0);
-                let s_rgb =
-                    to_lin(if u.shield_on && u.shield_hp > 0 { [0.22, 0.72, 0.98] } else { [0.36, 0.42, 0.50] });
-                let s_col = [s_rgb[0], s_rgb[1], s_rgb[2], 0.0];
-                append_bar_billboard(
-                    &mut out.verts,
-                    &mut out.indices,
-                    [wx, stack_y, wz],
-                    bar_w,
-                    bar.shield_height,
-                    bar.frame_w,
-                    bar.frame_h,
-                    s_frac,
-                    s_col,
-                    army_frame,
-                    bar_right,
-                );
-                stack_y += bar.shield_height + bar.stack_gap;
+                    if u.shield_max_hp > 0 {
+                        let s_frac = (u.shield_hp as f32 / u.shield_max_hp.max(1) as f32).clamp(0.0, 1.0);
+                        let s_col = if u.shield_on && u.shield_hp > 0 { shield_on_col } else { shield_off_col };
+                        append_bar_billboard(
+                            &mut out.verts,
+                            &mut out.indices,
+                            [wx, stack_y, wz],
+                            bar_w,
+                            bar.shield_height,
+                            bar.frame_w,
+                            bar.frame_h,
+                            s_frac,
+                            s_col,
+                            army_frame,
+                            bar_right,
+                        );
+                        stack_y += bar.shield_height + bar.stack_gap;
+                    }
+                }
+                if let Some(ref job) = u.build {
+                    let prog = (job.progress_permille() as f32 / 1000.0).clamp(0.0, 1.0);
+                    // Phase 149 / 172: build bar follows the health/shield stack above the base anchor.
+                    let bar_y = if show_hp { stack_y } else { wy + bar.y_offset + bar.height + bar.stack_gap };
+                    append_bar_billboard(
+                        &mut out.verts,
+                        &mut out.indices,
+                        [wx, bar_y, wz],
+                        bar.width,
+                        bar.height,
+                        bar.frame_w,
+                        bar.frame_h,
+                        prog,
+                        build_bar_col,
+                        army_frame,
+                        bar_right,
+                    );
+                }
+                if let Some(t0) = t_bar {
+                    out.bar_ns += t0.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+                }
             }
         }
-
-        if let Some(ref job) = u.build {
-            if on_screen && u.carried_by.is_none() && !hide_overlays {
-                let prog = (job.progress_permille() as f32 / 1000.0).clamp(0.0, 1.0);
-                // Phase 149 / 172: build bar follows the health/shield stack above the base anchor.
-                let bar_y = if show_hp { stack_y } else { wy + bar.y_offset + bar.height + bar.stack_gap };
-                let bar_w = bar.width;
-                let b_rgb = to_lin([0.18, 0.76, 0.92]);
-                append_bar_billboard(
+        if let Some(ref job) = u.build
+            && (u.role.is_builder() || u.role.is_factory())
+            && !view.has_effect_library()
+        {
+            let (bx, bz) = if u.role.is_factory() && u.speed > 0 {
+                (wx, wz)
+            } else {
+                (job.x as f32 / scale, job.y as f32 / scale)
+            };
+            let by = sample_terrain_y(scmap, bx, bz) + 1.2;
+            let origins = view.builder_beam_origins(u.id);
+            if origins.is_empty() {
+                append_beam(
                     &mut out.verts,
                     &mut out.indices,
-                    [wx, bar_y, wz],
-                    bar_w,
-                    bar.height,
-                    bar.frame_w,
-                    bar.frame_h,
-                    prog,
-                    [b_rgb[0], b_rgb[1], b_rgb[2], 0.0],
-                    army_frame,
-                    bar_right,
+                    [wx, wy + 1.6 * render_scale, wz],
+                    [bx, by, bz],
+                    0.22 * zoom_boost.sqrt(),
+                    [1.0, 0.85, 0.25, 0.80],
                 );
-            }
-            if (u.role.is_builder() || u.role.is_factory()) && !view.has_effect_library() {
-                let (bx, bz) = if u.role.is_factory() && u.speed > 0 {
-                    (wx, wz)
-                } else {
-                    (job.x as f32 / scale, job.y as f32 / scale)
-                };
-                let by = sample_terrain_y(scmap, bx, bz) + 1.2;
-                let origins = view.builder_beam_origins(u.id);
-                if origins.is_empty() {
+            } else {
+                for &orig in origins {
                     append_beam(
                         &mut out.verts,
                         &mut out.indices,
-                        [wx, wy + 1.6 * render_scale, wz],
+                        orig,
                         [bx, by, bz],
                         0.22 * zoom_boost.sqrt(),
                         [1.0, 0.85, 0.25, 0.80],
                     );
-                } else {
-                    for &orig in origins {
-                        append_beam(
-                            &mut out.verts,
-                            &mut out.indices,
-                            orig,
-                            [bx, by, bz],
-                            0.22 * zoom_boost.sqrt(),
-                            [1.0, 0.85, 0.25, 0.80],
-                        );
-                    }
                 }
             }
         }
@@ -2220,6 +2252,7 @@ pub(crate) fn build_skirmish_render_frame_ex(
     let mut poses = Vec::with_capacity(chunks.len());
     let mut icons = Vec::new();
     let mut builders = Vec::new();
+    let mut total_bar_ns = 0u64;
     for (start, n, c) in chunks {
         let r0 = unit_rec_base + start;
         batches.remap_range(r0..r0 + n, &c.keys);
@@ -2227,6 +2260,10 @@ pub(crate) fn build_skirmish_render_frame_ex(
         poses.push(c.poses);
         icons.extend(c.icons);
         builders.extend(c.builders);
+        total_bar_ns += c.bar_ns;
+    }
+    if prof_bars {
+        crate::profiler::record_ms("hud.readability_bars", total_bar_ns as f64 / 1e6);
     }
     meshes.living.push_icons(icons);
     drop(merge_span);
@@ -2328,6 +2365,8 @@ struct UnitChunk {
     icons: Vec<crate::render_prep::IconAnchor>,
     /// Indices (into the frame's live units) of units with a build job (construction ghosts).
     builders: Vec<usize>,
+    /// Phase 175a: accumulated CPU time spent building unit readability bars in this chunk (ns).
+    bar_ns: u64,
 }
 
 impl UnitChunk {

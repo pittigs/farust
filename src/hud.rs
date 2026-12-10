@@ -32,6 +32,317 @@ struct HudAuditRecorder {
 thread_local! {
     static HUD_AUDIT: RefCell<Option<HudAuditRecorder>> = const { RefCell::new(None) };
     static THREAD_HUD_FONTS: RefCell<Option<Option<Arc<Fonts>>>> = const { RefCell::new(None) };
+    static HUD_TEXT_CACHE: RefCell<HudTextCache> = RefCell::new(HudTextCache::default());
+}
+
+/// Fast check: true only while `farust ui-audit` is recording HUD draw calls on this thread.
+#[inline]
+pub(crate) fn hud_audit_active() -> bool {
+    HUD_AUDIT.with(|c| c.borrow().is_some())
+}
+
+// ---------------------------------------------------------------------------
+// Phase 175a: HUD text measurement, fitting, and glyph-layout cache
+// ---------------------------------------------------------------------------
+
+const TEXT_CACHE_CAP: usize = 2048;
+
+struct WidthEntry {
+    font_ptr: usize,
+    raster_bits: u32,
+    px_bits: u32,
+    font_kind: u8,
+    text: String,
+    width: f32,
+}
+
+struct FitEntry {
+    font_ptr: usize,
+    raster_bits: u32,
+    px_bits: u32,
+    font_kind: u8,
+    max_w_bits: u32,
+    text: String,
+    fitted: String,
+}
+
+/// The exact quads [`Fonts::push_hud_text`] emitted for `text` at `(x, y)` on a
+/// `screen_w`×`screen_h` target (position + uv per vertex; colour is applied on replay), so a
+/// replayed string is bit-identical to a freshly laid out one.
+struct GlyphLayoutEntry {
+    font_ptr: usize,
+    raster_bits: u32,
+    px_bits: u32,
+    font_kind: u8,
+    pos_bits: [u32; 4],
+    text: String,
+    advance: f32,
+    line_height: f32,
+    quads: Vec<[([f32; 2], [f32; 2]); 4]>,
+}
+
+#[derive(Default)]
+struct HudTextCache {
+    /// The TrueType fonts the cached widths / glyph quads were built with. Held strongly so
+    /// the `font_ptr` keys below can never alias a later `Fonts` at the same address.
+    fonts: Option<Arc<Fonts>>,
+    widths: std::collections::HashMap<u64, WidthEntry>,
+    fits: std::collections::HashMap<u64, FitEntry>,
+    glyphs: std::collections::HashMap<u64, GlyphLayoutEntry>,
+    scratch_v: Vec<HudVertex>,
+    scratch_i: Vec<u32>,
+}
+
+#[inline]
+fn fnv_u64(mut h: u64, v: u64) -> u64 {
+    for b in v.to_le_bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+#[inline]
+fn fnv_bytes(mut h: u64, bytes: &[u8]) -> u64 {
+    for &b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+#[inline]
+fn font_kind_id(k: crate::ui_kit::FontKind) -> u8 {
+    match k {
+        crate::ui_kit::FontKind::Body => 0,
+        crate::ui_kit::FontKind::Bold => 1,
+        crate::ui_kit::FontKind::Title => 2,
+    }
+}
+
+/// Binds the HUD text cache to this frame's TrueType fonts, dropping every cached entry when
+/// they changed (new game folder, `hud-profile --fonts`, tests).
+fn bind_text_cache_fonts(fonts: Option<&Arc<Fonts>>) {
+    HUD_TEXT_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        let same = match (&cache.fonts, fonts) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            cache.widths.clear();
+            cache.fits.clear();
+            cache.glyphs.clear();
+            cache.fonts = fonts.cloned();
+        }
+    });
+}
+
+/// Cached `Fonts::measure(st, s)` keyed by `(font, raster_scale, style, text)`.
+pub(crate) fn cached_measure_ttf(fonts: &Fonts, st: crate::ui_kit::TextStyle, s: &str) -> f32 {
+    if s.is_empty() {
+        return 0.0;
+    }
+    let font_ptr = fonts as *const Fonts as usize;
+    let raster_bits = fonts.raster_scale().to_bits();
+    let px_bits = st.px.to_bits();
+    let font_kind = font_kind_id(st.font);
+    let mut h = 0xcbf29ce484222325u64;
+    h = fnv_u64(h, font_ptr as u64);
+    h = fnv_u64(h, (u64::from(raster_bits) << 32) | u64::from(px_bits));
+    h = fnv_u64(h, u64::from(font_kind));
+    h = fnv_bytes(h, s.as_bytes());
+    HUD_TEXT_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        if let Some(e) = cache.widths.get(&h)
+            && e.font_ptr == font_ptr
+            && e.raster_bits == raster_bits
+            && e.px_bits == px_bits
+            && e.font_kind == font_kind
+            && e.text == s
+        {
+            return e.width;
+        }
+        let width = fonts.measure(st, s);
+        if cache.widths.len() >= TEXT_CACHE_CAP {
+            cache.widths.clear();
+        }
+        cache.widths.insert(h, WidthEntry { font_ptr, raster_bits, px_bits, font_kind, text: s.to_string(), width });
+        width
+    })
+}
+
+/// Emits TrueType text quads through the thread-local `(font, size, position, text)` layout
+/// cache. Returns `(advance_width, line_height)`. Static HUD text sits at the same position
+/// every frame, so it replays stored vertices instead of re-shaping glyph by glyph.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_cached_ttf(
+    fonts: &Fonts,
+    verts: &mut Vec<HudVertex>,
+    idx: &mut Vec<u32>,
+    x: f32,
+    y: f32,
+    st: crate::ui_kit::TextStyle,
+    s: &str,
+    color: [f32; 4],
+    screen_w: f32,
+    screen_h: f32,
+) -> (f32, f32) {
+    if s.is_empty() {
+        return (0.0, fonts.line_height(st));
+    }
+    let font_ptr = fonts as *const Fonts as usize;
+    let raster_bits = fonts.raster_scale().to_bits();
+    let px_bits = st.px.to_bits();
+    let font_kind = font_kind_id(st.font);
+    let pos_bits = [x.to_bits(), y.to_bits(), screen_w.to_bits(), screen_h.to_bits()];
+    let mut h = 0xcbf29ce484222325u64;
+    h = fnv_u64(h, font_ptr as u64);
+    h = fnv_u64(h, (u64::from(raster_bits) << 32) | u64::from(px_bits));
+    h = fnv_u64(h, (u64::from(pos_bits[0]) << 32) | u64::from(pos_bits[1]));
+    h = fnv_u64(h, (u64::from(pos_bits[2]) << 32) | u64::from(pos_bits[3]));
+    h = fnv_u64(h, u64::from(font_kind));
+    h = fnv_bytes(h, s.as_bytes());
+
+    HUD_TEXT_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        let hit = cache.glyphs.get(&h).is_some_and(|e| {
+            e.font_ptr == font_ptr
+                && e.raster_bits == raster_bits
+                && e.px_bits == px_bits
+                && e.font_kind == font_kind
+                && e.pos_bits == pos_bits
+                && e.text == s
+        });
+        if !hit {
+            let c = &mut *cache;
+            c.scratch_v.clear();
+            c.scratch_i.clear();
+            let advance =
+                fonts.push_hud_text(&mut c.scratch_v, &mut c.scratch_i, x, y, st, s, color, screen_w, screen_h);
+            let line_height = fonts.line_height(st);
+            let quads = c.scratch_v.as_chunks::<4>().0.iter().map(|q| q.map(|v| (v.pos, v.uv))).collect();
+            if c.glyphs.len() >= TEXT_CACHE_CAP {
+                c.glyphs.clear();
+            }
+            c.glyphs.insert(
+                h,
+                GlyphLayoutEntry {
+                    font_ptr,
+                    raster_bits,
+                    px_bits,
+                    font_kind,
+                    pos_bits,
+                    text: s.to_string(),
+                    advance,
+                    line_height,
+                    quads,
+                },
+            );
+        }
+        let e = &cache.glyphs[&h];
+        verts.reserve(e.quads.len() * 4);
+        idx.reserve(e.quads.len() * 6);
+        for q in &e.quads {
+            let vbase = verts.len() as u32;
+            verts.extend(q.iter().map(|&(pos, uv)| HudVertex { pos, uv, color }));
+            idx.extend_from_slice(&[vbase, vbase + 1, vbase + 2, vbase, vbase + 2, vbase + 3]);
+        }
+        (e.advance, e.line_height)
+    })
+}
+
+/// Fits `s` into `max_w` (cached) and emits its cached TrueType glyph quads, recording audit
+/// data only when `hud_audit_active()` is true.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_cached_fitted_ttf(
+    fonts: &Fonts,
+    verts: &mut Vec<HudVertex>,
+    idx: &mut Vec<u32>,
+    x: f32,
+    y: f32,
+    st: crate::ui_kit::TextStyle,
+    s: &str,
+    max_w: f32,
+    color: [f32; 4],
+    screen_w: f32,
+    screen_h: f32,
+    audit_bold: bool,
+) {
+    let font_ptr = fonts as *const Fonts as usize;
+    let raster_bits = fonts.raster_scale().to_bits();
+    let px_bits = st.px.to_bits();
+    let font_kind = font_kind_id(st.font);
+    let max_w_bits = max_w.to_bits();
+    let mut h = 0xcbf29ce484222325u64;
+    h = fnv_u64(h, font_ptr as u64);
+    h = fnv_u64(h, (u64::from(raster_bits) << 32) | u64::from(px_bits));
+    h = fnv_u64(h, (u64::from(max_w_bits) << 8) | u64::from(font_kind));
+    h = fnv_bytes(h, s.as_bytes());
+
+    let auditing = hud_audit_active();
+    // Fast path: if full string already fits in cached width, skip fit table completely!
+    let full_w = cached_measure_ttf(fonts, st, s);
+    if full_w <= max_w {
+        let (tw, lh) = draw_cached_ttf(fonts, verts, idx, x, y, st, s, color, screen_w, screen_h);
+        if auditing {
+            hud_audit_text(
+                s,
+                Rect::new(x, y, tw, lh),
+                Some(Rect::new(x, y, max_w, lh)),
+                st.px,
+                audit_bold,
+                color,
+                None,
+            );
+        }
+        return;
+    }
+
+    let fitted = HUD_TEXT_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        if let Some(e) = cache.fits.get(&h)
+            && e.font_ptr == font_ptr
+            && e.raster_bits == raster_bits
+            && e.px_bits == px_bits
+            && e.font_kind == font_kind
+            && e.max_w_bits == max_w_bits
+            && e.text == s
+        {
+            return e.fitted.clone();
+        }
+        let fit = fonts.fit(st, s, max_w);
+        if cache.fits.len() >= TEXT_CACHE_CAP {
+            cache.fits.clear();
+        }
+        cache.fits.insert(
+            h,
+            FitEntry {
+                font_ptr,
+                raster_bits,
+                px_bits,
+                font_kind,
+                max_w_bits,
+                text: s.to_string(),
+                fitted: fit.clone(),
+            },
+        );
+        fit
+    });
+    let (tw, lh) = draw_cached_ttf(fonts, verts, idx, x, y, st, &fitted, color, screen_w, screen_h);
+    if auditing {
+        let truncated_from = (fitted != s).then(|| s.to_string());
+        hud_audit_text(
+            &fitted,
+            Rect::new(x, y, tw, lh),
+            Some(Rect::new(x, y, max_w, lh)),
+            st.px,
+            audit_bold,
+            color,
+            truncated_from,
+        );
+    }
 }
 
 /// Records an area fill into the active thread-local HUD audit log (if auditing).
@@ -124,6 +435,22 @@ pub fn set_hud_fonts(fonts: Option<Arc<Fonts>>) {
     if let Ok(mut g) = HUD_FONTS.write() {
         *g = fonts;
     }
+}
+
+/// Thread-local font override guard (used by `hud-profile` and tests without disturbing other threads).
+pub(crate) struct ScopedHudFonts(Option<Option<Arc<Fonts>>>);
+
+impl Drop for ScopedHudFonts {
+    fn drop(&mut self) {
+        let prev = self.0.take();
+        THREAD_HUD_FONTS.with(|f| *f.borrow_mut() = prev);
+    }
+}
+
+pub(crate) fn set_hud_fonts_scoped(fonts: Option<Arc<Fonts>>) -> (ScopedHudFonts, bool) {
+    let has = fonts.as_ref().is_some_and(|f| f.has_faces());
+    let prev = THREAD_HUD_FONTS.with(|f| f.borrow_mut().replace(fonts));
+    (ScopedHudFonts(prev), has)
 }
 
 fn active_fonts() -> Option<Arc<Fonts>> {
@@ -843,6 +1170,7 @@ impl HudLayout {
         theme: crate::settings::UiTheme,
         scale: f32,
     ) -> Self {
+        let _p_layout = crate::profiler::scope("hud.layout");
         let w = (width as f32 / scale).max(480.0);
         let h = (height as f32 / scale).max(360.0);
         let classic = theme == crate::settings::UiTheme::Classic;
@@ -1315,24 +1643,27 @@ fn build_hud_geometry_impl(
     theme: crate::settings::UiTheme,
     split_dots: bool,
 ) -> HudGeometry {
+    let _p_hud = crate::profiler::scope("hud.build");
+    let ttf_fonts = active_fonts();
+    bind_text_cache_fonts(ttf_fonts.as_ref());
+    let scale = crate::settings::ui_scale_for(width, height);
     let mut dots: Vec<(u32, Arc<DotMesh>)> = Vec::new();
-    let layout = HudLayout::compute_with_theme(session, width, height, theme);
+    let layout = HudLayout::compute_scaled(session, width, height, theme, scale);
     let w = layout.width;
     let h = layout.height;
     // Phase 90: everything below is drawn in logical pixels; the cursor follows suit.
     let cursor_l = session.ui.cursor_px.map(|(x, y)| layout.to_logical(x, y));
 
-    let mut mm_v = Vec::new();
-    let mut mm_i = Vec::new();
-    let mut v = Vec::with_capacity(2048);
-    let mut i = Vec::with_capacity(3072);
-    let mut ic_v = Vec::with_capacity(64);
-    let mut ic_i = Vec::with_capacity(96);
-    let mut fg_v = Vec::with_capacity(4096);
-    let mut fg_i = Vec::with_capacity(6144);
-    let mut ttf_v: Vec<HudVertex> = Vec::with_capacity(1024);
-    let mut ttf_i: Vec<u32> = Vec::with_capacity(1536);
-    let ttf_fonts = active_fonts();
+    let mut mm_v = Vec::with_capacity(8);
+    let mut mm_i = Vec::with_capacity(12);
+    let mut v = Vec::with_capacity(512);
+    let mut i = Vec::with_capacity(768);
+    let mut ic_v = Vec::with_capacity(128);
+    let mut ic_i = Vec::with_capacity(192);
+    let mut fg_v = Vec::with_capacity(1024);
+    let mut fg_i = Vec::with_capacity(1536);
+    let mut ttf_v: Vec<HudVertex> = Vec::with_capacity(if ttf_fonts.is_some() { 1024 } else { 0 });
+    let mut ttf_i: Vec<u32> = Vec::with_capacity(if ttf_fonts.is_some() { 1536 } else { 0 });
     if let Some(f) = &ttf_fonts {
         f.set_raster_scale(layout.scale);
     }
@@ -1359,6 +1690,7 @@ fn build_hud_geometry_impl(
     // 2. Phase 172: FA-style Economy Panel (top-left), Idle Counters, Top-Right Pod
     //    (clock / speed / unit cap / score), and Unified Alert Feed.
     {
+        let _p_top = crate::profiler::scope("hud.top_bar");
         let mut hb = HudBufs {
             v: &mut v,
             i: &mut i,
@@ -1516,6 +1848,7 @@ fn build_hud_geometry_impl(
 
     // 3. Phase 23 command cluster (card, orders, queue, enhancements)
     {
+        let _p_cmd = crate::profiler::scope("hud.command_cluster");
         let mut hb = HudBufs {
             v: &mut v,
             i: &mut i,
@@ -1537,6 +1870,7 @@ fn build_hud_geometry_impl(
     // 3b. Phase 100 unit view (hovered / selected unit details or the selection grid) and
     // the transmission window; the economy overlay sits under every panel.
     {
+        let _p_par = crate::profiler::scope("hud.parity");
         let mut d = crate::hud_parity::Draw {
             v: &mut v,
             i: &mut i,
@@ -2056,6 +2390,7 @@ fn build_hud_geometry_impl(
         && session.ui.ping_wheel.is_none()
         && let Some(cur) = cursor_l
     {
+        let _p_tt = crate::profiler::scope("hud.tooltip");
         let mut hb = HudBufs {
             v: &mut v,
             i: &mut i,
@@ -2112,8 +2447,16 @@ fn build_hud_geometry_impl(
     }
 
     // 7. Phase 21 Modal Menus (Pause, Load Save List, End-of-game Score Screen & Graphs)
-    if let Some(ml) = MatchMenuLayout::compute(session, width, height) {
-        push_rect(&mut fg_v, &mut fg_i, 0.0, 0.0, w, h, [0.0, 0.0, 0.0, 0.52], w, h);
+    // Phase 175a: the menu slides down while its backdrop fades in (and back out on close).
+    let menu_layout = MatchMenuLayout::compute(session, width, height);
+    let menu_open = menu_layout.is_some();
+    let menu_slide = session.hud_motion.borrow_mut().slide(crate::hud_motion::Panel::MatchMenu, menu_open);
+    if menu_open || menu_slide.vis > 0.0 {
+        push_rect(&mut fg_v, &mut fg_i, 0.0, 0.0, w, h, [0.0, 0.0, 0.0, 0.52 * menu_slide.vis], w, h);
+    }
+    let menu_mark: crate::hud_motion::Mark =
+        [(v.len(), i.len()), (ic_v.len(), ic_i.len()), (fg_v.len(), fg_i.len()), (ttf_v.len(), ttf_i.len())];
+    if let Some(ml) = menu_layout {
         let [px, py, pw, ph] = ml.panel;
         push_rect(&mut fg_v, &mut fg_i, px, py, pw, ph, panel_bg_default, w, h);
         push_rect(&mut fg_v, &mut fg_i, px + 1.0, py + 1.0, pw - 2.0, 34.0, darken(hdr_bg_default, 0.55), w, h);
@@ -2351,6 +2694,20 @@ fn build_hud_geometry_impl(
             }
         }
     }
+
+    finish_panel_slide(
+        session,
+        crate::hud_motion::Panel::MatchMenu,
+        menu_slide,
+        menu_open,
+        &menu_mark,
+        &mut crate::hud_motion::Layers {
+            v: [&mut v, &mut ic_v, &mut fg_v, &mut ttf_v],
+            i: [&mut i, &mut ic_i, &mut fg_i, &mut ttf_i],
+            w,
+            h,
+        },
+    );
 
     // 6c. Phase 101 transmission log: drawn last, on top of every panel (their text under it is
     // dropped, its opaque backdrop covers the rest).
@@ -2601,6 +2958,42 @@ struct HudBufs<'a> {
     classic: bool,
 }
 
+impl HudBufs<'_> {
+    /// Phase 175a: the four vertex layers, for panel slides.
+    fn layers(&mut self) -> crate::hud_motion::Layers<'_> {
+        crate::hud_motion::Layers {
+            v: [&mut *self.v, &mut *self.ic_v, &mut *self.fg_v, &mut *self.ttf_v],
+            i: [&mut *self.i, &mut *self.ic_i, &mut *self.fg_i, &mut *self.ttf_i],
+            w: self.w,
+            h: self.h,
+        }
+    }
+}
+
+/// Phase 175a: finishes a sliding panel drawn since `mark`: an open panel is captured (for its
+/// close) and offset / faded while it opens; a closed one replays its last open frame.
+fn finish_panel_slide(
+    session: &PlaySession,
+    panel: crate::hud_motion::Panel,
+    slide: crate::hud_motion::Slide,
+    open: bool,
+    mark: &crate::hud_motion::Mark,
+    layers: &mut crate::hud_motion::Layers,
+) {
+    let mut motion = session.hud_motion.borrow_mut();
+    let dy = slide.offset_px(panel.dir());
+    if open {
+        if crate::hud_motion::enabled() {
+            layers.capture_since(mark, motion.ghost_mut(panel));
+        }
+        if !slide.settled() {
+            layers.transform_since(mark, dy, slide.vis);
+        }
+    } else if slide.vis > 0.0 {
+        layers.replay(motion.ghost_mut(panel), dy, slide.vis);
+    }
+}
+
 #[allow(clippy::too_many_arguments)] // immediate-mode HUD primitive: buffers, rect, colour, viewport size
 fn push_brackets(
     verts: &mut Vec<HudVertex>,
@@ -2695,8 +3088,10 @@ impl HudBufs<'_> {
         if let Some(f) = self.fonts {
             let px = (scale * 7.5).clamp(9.0, 26.0);
             let st = if scale >= 1.55 { ttf_bold(px) } else { ttf_body(px) };
-            let tw = f.push_hud_text(self.ttf_v, self.ttf_i, x, y, st, s, c, self.w, self.h);
-            hud_audit_text(s, Rect::new(x, y, tw, f.line_height(st)), None, px, scale >= 1.55, c, None);
+            let (tw, lh) = draw_cached_ttf(f, self.ttf_v, self.ttf_i, x, y, st, s, c, self.w, self.h);
+            if hud_audit_active() {
+                hud_audit_text(s, Rect::new(x, y, tw, lh), None, px, scale >= 1.55, c, None);
+            }
         } else {
             draw_text(self.fg_v, self.fg_i, x, y, scale, s, c, self.w, self.h);
         }
@@ -2704,7 +3099,8 @@ impl HudBufs<'_> {
     /// Width of `s` at bitmap `scale` in the active font.
     fn text_w2(&self, s: &str, scale: f32) -> f32 {
         match self.fonts {
-            Some(f) => f.measure(
+            Some(f) => cached_measure_ttf(
+                f,
                 if scale >= 1.55 {
                     ttf_bold((scale * 7.5).clamp(9.0, 26.0))
                 } else {
@@ -2722,38 +3118,31 @@ impl HudBufs<'_> {
         match self.fonts {
             Some(f) => {
                 let st = if strong { ttf_bold(px) } else { ttf_body(px) };
-                let fit = f.fit(st, s, mw);
-                let tw = f.push_hud_text(self.ttf_v, self.ttf_i, x, y, st, &fit, c, self.w, self.h);
-                let lh = f.line_height(st);
-                let truncated_from = (fit != s).then(|| s.to_string());
-                hud_audit_text(
-                    &fit,
-                    Rect::new(x, y, tw, lh),
-                    Some(Rect::new(x, y, mw, lh)),
-                    px,
-                    strong,
-                    c,
-                    truncated_from,
-                );
+                draw_cached_fitted_ttf(f, self.ttf_v, self.ttf_i, x, y, st, s, mw, c, self.w, self.h, strong);
             }
             None => {
                 let sc = (px / 8.5).clamp(1.05, 2.2);
                 let max_chars = (max_w / (4.0 * sc)).floor().max(1.0) as usize;
-                let upper = s.to_uppercase();
-                let truncated = upper.chars().count() > max_chars;
-                let t: String = upper.chars().take(max_chars).collect();
                 let ty = y + (px - 5.0 * sc) * 0.3;
-                draw_text_raw(self.fg_v, self.fg_i, x, ty, sc, &t, c, self.w, self.h);
-                let rec_text = if truncated { t.as_str() } else { s };
-                hud_audit_text(
-                    rec_text,
-                    Rect::new(x, ty, text_w(&t, sc), 5.0 * sc),
-                    Some(Rect::new(x, ty, mw, 5.0 * sc)),
-                    px,
-                    strong,
-                    c,
-                    truncated.then(|| s.to_string()),
-                );
+                if hud_audit_active() {
+                    let upper = s.to_uppercase();
+                    let truncated = upper.chars().count() > max_chars;
+                    let t: String = upper.chars().take(max_chars).collect();
+                    draw_text_raw(self.fg_v, self.fg_i, x, ty, sc, &t, c, self.w, self.h);
+                    let rec_text = if truncated { t.as_str() } else { s };
+                    hud_audit_text(
+                        rec_text,
+                        Rect::new(x, ty, text_w(&t, sc), 5.0 * sc),
+                        Some(Rect::new(x, ty, mw, 5.0 * sc)),
+                        px,
+                        strong,
+                        c,
+                        truncated.then(|| s.to_string()),
+                    );
+                } else {
+                    let chars = s.chars().flat_map(char::to_uppercase).take(max_chars);
+                    draw_text_chars(self.fg_v, self.fg_i, x, ty, sc, chars, c, self.w, self.h);
+                }
             }
         }
     }
@@ -2767,7 +3156,7 @@ impl HudBufs<'_> {
         match self.fonts {
             Some(f) => {
                 let st = if strong { ttf_bold(px) } else { ttf_body(px) };
-                f.measure(st, s)
+                cached_measure_ttf(f, st, s)
             }
             None => text_w(s, (px / 8.5).clamp(1.05, 2.2)),
         }
@@ -2856,9 +3245,11 @@ fn draw_economy_panel(session: &PlaySession, layout: &HudLayout, b: &mut HudBufs
     b.panel(econ);
     // Subtle dark inner backing so rate numbers keep crisp contrast over bright water/snow.
     b.bg([econ[0] + 2.0, econ[1] + 2.0, (econ[2] - 4.0).max(0.0), (econ[3] - 4.0).max(0.0)], [0.02, 0.035, 0.06, 0.42]);
-    let Some(view) = crate::hud_alerts::EconPanelView::compute(session) else {
+    let Some(mut view) = crate::hud_alerts::EconPanelView::compute(session) else {
         return;
     };
+    // Phase 175a: the numbers roll to their new values (≤ 150 ms; off under reduced motion).
+    session.hud_motion.borrow_mut().tick_econ(session.human_army, &mut view);
     let metrics = crate::hud_alerts::active_fa_metrics();
     let div_y = econ[1] + econ[3] * 0.5;
     let sep_col = b.pal.map_or([0.24, 0.36, 0.52, 0.45], |p| p.border_inner);
@@ -3025,10 +3416,13 @@ fn draw_top_right_pod(session: &PlaySession, layout: &HudLayout, b: &mut HudBufs
     let Some(&pod) = layout.top_panels.get(1) else {
         return;
     };
+    // Phase 175a: expanding / collapsing rolls the pod's height (≤ 150 ms; hit tests use the
+    // final layout). Rows show once the rolling backdrop covers them.
+    let pod = [pod[0], pod[1], pod[2], session.hud_motion.borrow_mut().score_pod_height(pod[3])];
     b.panel(pod);
     b.bg([pod[0] + 2.0, pod[1] + 2.0, (pod[2] - 4.0).max(0.0), (pod[3] - 4.0).max(0.0)], [0.02, 0.035, 0.06, 0.42]);
     let view = crate::hud_alerts::ScorePodView::compute(session);
-    let [px, py, pw, _ph] = pod;
+    let [px, py, pw, _] = pod;
     let hover_hdr = session.ui.hud_hover == Some(HudAction::ToggleScorePod);
     if hover_hdr {
         b.bg([px + 2.0, py + 2.0, pw - 4.0, 25.0], [1.0, 1.0, 1.0, 0.06]);
@@ -3071,7 +3465,8 @@ fn draw_top_right_pod(session: &PlaySession, layout: &HudLayout, b: &mut HudBufs
     let unit_col = if view.near_cap { [1.0, 0.28, 0.22, 1.0] } else { [1.0, 0.66, 0.16, 1.0] };
     b.draw_px_right(rx, py + 7.0, 12.5, true, &view.units_text, 78.0, unit_col);
 
-    if view.collapsed {
+    let ph = pod[3];
+    if view.collapsed || ph < 29.0 {
         return;
     }
     let sep_col = b.pal.map_or([0.24, 0.36, 0.52, 0.50], |p| p.border_inner);
@@ -3079,6 +3474,9 @@ fn draw_top_right_pod(session: &PlaySession, layout: &HudLayout, b: &mut HudBufs
 
     for (k, army) in view.armies.iter().take(4).enumerate() {
         let ry = py + 31.0 + k as f32 * 15.0;
+        if ry + 13.0 > py + ph {
+            break;
+        }
         let alpha = if army.defeated { 0.45 } else { 1.0 };
         b.fg([px + 8.0, ry + 2.5, 8.0, 9.0], [army.rgb[0], army.rgb[1], army.rgb[2], alpha]);
         let name_col = if army.defeated {
@@ -3106,7 +3504,7 @@ fn draw_alert_feed(session: &PlaySession, layout: &HudLayout, b: &mut HudBufs) {
         return;
     }
     let visible = session.alerts.visible(session.world.tick());
-    let keymap = crate::keymap::active();
+    let keymap = crate::keymap::active_arc();
     let jump_lbl = keymap.display_label(crate::keymap::Action::JumpLastAlert).unwrap_or_default();
     let first_spatial = visible.iter().position(|e| e.world_pos.is_some());
 
@@ -3186,7 +3584,7 @@ fn fmt_cost(v: i64) -> String {
 
 /// Phase 23 bottom command cluster: command card, orders, queue / upgrade, enhancements.
 fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut HudBufs) {
-    let keymap = crate::keymap::active();
+    let keymap = crate::keymap::active_arc();
     let card_keys = crate::settings::card_hotkeys_enabled();
     let (slot_bg, slot_hover, slot_active, slot_brd, slot_brd_active, title_col) = match b.pal {
         Some(p) => (p.btn, p.btn_hover, darken(p.btn_active, 0.35), p.border_outer, p.bracket, p.title_gold),
@@ -3201,6 +3599,7 @@ fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut Hud
     };
 
     // --- Command card -------------------------------------------------------
+    let _p_card = crate::profiler::scope("hud.cmd.card");
     let c = &layout.card;
     b.panel(c.panel);
     match c.model.source {
@@ -3276,7 +3675,9 @@ fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut Hud
         }
     }
 
+    drop(_p_card);
     // --- Orders panel -------------------------------------------------------
+    let _p_orders = crate::profiler::scope("hud.cmd.orders");
     b.panel(layout.orders_panel);
     for btn in &layout.buttons {
         let r = [btn.x, btn.y, btn.w, btn.h];
@@ -3299,7 +3700,7 @@ fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut Hud
         // (`orders/<stem>_btn_up.dds`), original pictograms without it;
         // name + hotkey live in the tooltip, never letter monograms.
         if !b.icon(
-            &crate::command_card::order_icon_id(kind),
+            crate::command_card::order_icon_id_str(kind),
             [r[0] + 2.0, r[1] + 2.0, r[2] - 4.0, r[3] - 4.0],
             if btn.active { 1.0 } else { 0.92 },
         ) {
@@ -3326,7 +3727,9 @@ fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut Hud
         }
     }
 
+    drop(_p_orders);
     // --- Factory queue / upgrade -------------------------------------------
+    let _p_queue = crate::profiler::scope("hud.cmd.queue");
     if let Some(q) = &layout.queue {
         b.panel(q.panel);
         let title = match session.queue_panel_unit().and_then(|id| session.world.unit(id)) {
@@ -3390,7 +3793,12 @@ fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut Hud
         }
     }
 
+    drop(_p_queue);
     // --- Enhancements -------------------------------------------------------
+    let _p_enh = crate::profiler::scope("hud.cmd.enh");
+    let enh_open = layout.enh.is_some();
+    let enh_slide = session.hud_motion.borrow_mut().slide(crate::hud_motion::Panel::Enhancements, enh_open);
+    let enh_mark = b.layers().mark();
     if let Some(e) = &layout.enh {
         b.panel(e.panel);
         let enh_uid = session.world.unit(e.unit).map(|u| u.type_id.clone()).unwrap_or_default();
@@ -3474,12 +3882,20 @@ fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut Hud
             }
         }
     }
+    finish_panel_slide(
+        session,
+        crate::hud_motion::Panel::Enhancements,
+        enh_slide,
+        enh_open,
+        &enh_mark,
+        &mut b.layers(),
+    );
 }
 
 /// Tooltip lines for the HUD element `hit` (localized via [`crate::loc`]).
 pub fn hud_tooltip(session: &PlaySession, layout: &HudLayout, hit: HudAction) -> Vec<String> {
     let cat = session.world.catalog();
-    let keymap = crate::keymap::active();
+    let keymap = crate::keymap::active_arc();
     match hit {
         HudAction::CardItem(i) => {
             let Some(item) = layout.card.model.page_items().get(i as usize) else {
@@ -3774,7 +4190,7 @@ fn draw_tooltip_ttf(
     let max_line_w = lines
         .iter()
         .enumerate()
-        .map(|(k, l)| fonts.measure(if k == 0 { title_st } else { body_st }, l))
+        .map(|(k, l)| cached_measure_ttf(fonts, if k == 0 { title_st } else { body_st }, l))
         .fold(0.0f32, f32::max);
     let tw = (max_line_w + 22.0).clamp(150.0, (w - 16.0).min(420.0));
     let th = lines.len() as f32 * lh + 14.0;
@@ -3811,20 +4227,9 @@ fn draw_tooltip_ttf(
         } else {
             (body_st, [0.90, 0.94, 0.98, 1.0])
         };
-        let fit = fonts.fit(st, l, tw - 18.0);
         let tx = x + 10.0;
         let ty = y + 6.0 + k as f32 * lh;
-        let tw_line = fonts.push_hud_text(verts, idx, tx, ty, st, &fit, col, w, h);
-        let line_h = fonts.line_height(st);
-        hud_audit_text(
-            &fit,
-            Rect::new(tx, ty, tw_line, line_h),
-            Some(Rect::new(tx, ty, (tw - 18.0).max(4.0), line_h)),
-            st.px,
-            k == 0,
-            col,
-            (fit != *l).then(|| l.clone()),
-        );
+        draw_cached_fitted_ttf(fonts, verts, idx, tx, ty, st, l, (tw - 18.0).max(4.0), col, w, h, k == 0);
     }
 }
 
@@ -3928,6 +4333,8 @@ pub struct HudCache {
     own_total_units: Option<(WorldStamp, crate::skirmish::ArmyId, usize)>,
     /// Phase 100: the army's summed per-unit income / drain (economy bar).
     army_econ: Option<(WorldStamp, crate::skirmish::ArmyId, crate::ui_parity::UnitEcon)>,
+    /// Phase 175a: cached energy-maintenance stall flag for `EconPanelView::compute`.
+    any_energy_maint_stalled: Option<(WorldStamp, crate::skirmish::ArmyId, bool)>,
     idle_engineers: Option<(WorldStamp, crate::skirmish::ArmyId, usize)>,
     idle_factories: Option<(WorldStamp, crate::skirmish::ArmyId, usize)>,
     /// Phase 145: every live adjacency giver → receiver pair (the always-on link effect).
@@ -4017,6 +4424,23 @@ impl HudCache {
         }
     }
 
+    /// Phase 175a: cached energy-maintenance stall flag for `army`.
+    pub(crate) fn any_energy_maint_stalled(
+        &mut self,
+        world: &crate::skirmish::Skirmish,
+        army: crate::skirmish::ArmyId,
+    ) -> bool {
+        let stamp = WorldStamp::of(world);
+        match self.any_energy_maint_stalled {
+            Some((s, a, v)) if s == stamp && a == army => v,
+            _ => {
+                let v = world.units().any(|u| u.alive && u.army == army && (u.maint_stalled || u.enh.stalled));
+                self.any_energy_maint_stalled = Some((stamp, army, v));
+                v
+            }
+        }
+    }
+
     /// Phase 145: the adjacency pair list, rebuilt when the world stamp moves.
     pub(crate) fn adjacency_pairs(&mut self, world: &crate::skirmish::Skirmish) -> crate::adjacency_view::PairList {
         let stamp = WorldStamp::of(world);
@@ -4098,20 +4522,29 @@ fn draw_observer_panel_ttf(
                 style: crate::ui_kit::TextStyle,
                 s: &str,
                 col: [f32; 4]| {
-        let cx = if c == 0 { x0 } else { x0 + OBSERVER_COL_X[c] - fonts.measure(style, s) };
-        let fit = if c == 0 { fonts.fit(style, s, OBSERVER_COL_X[1] - 52.0) } else { s.to_string() };
-        let tw_c = fonts.push_hud_text(verts, idx, cx, ty, style, &fit, col, w, h);
-        let lh_c = fonts.line_height(style);
-        let bounds = (c == 0).then(|| Rect::new(cx, ty, (OBSERVER_COL_X[1] - 52.0).max(4.0), lh_c));
-        hud_audit_text(
-            &fit,
-            Rect::new(cx, ty, tw_c, lh_c),
-            bounds,
-            style.px,
-            style.font != crate::ui_kit::FontKind::Body,
-            col,
-            (fit != s).then(|| s.to_string()),
-        );
+        let bold = style.font != crate::ui_kit::FontKind::Body;
+        if c == 0 {
+            draw_cached_fitted_ttf(
+                fonts,
+                verts,
+                idx,
+                x0,
+                ty,
+                style,
+                s,
+                (OBSERVER_COL_X[1] - 52.0).max(4.0),
+                col,
+                w,
+                h,
+                bold,
+            );
+        } else {
+            let cx = x0 + OBSERVER_COL_X[c] - cached_measure_ttf(fonts, style, s);
+            let (tw_c, lh_c) = draw_cached_ttf(fonts, verts, idx, cx, ty, style, s, col, w, h);
+            if hud_audit_active() {
+                hud_audit_text(s, Rect::new(cx, ty, tw_c, lh_c), None, style.px, bold, col, None);
+            }
+        }
     };
     for (c, title) in OBSERVER_COLS.iter().enumerate() {
         cell(verts, idx, c, y + 6.0, hdr, title, hdr_col);
@@ -4289,8 +4722,10 @@ pub(crate) fn draw_label(
         Some(f) => {
             let px = (scale * 7.5).clamp(9.0, 26.0);
             let st = if scale >= 1.55 { ttf_bold(px) } else { ttf_body(px) };
-            let tw = f.push_hud_text(ttf_v, ttf_i, x, y, st, text, color, w, h);
-            hud_audit_text(text, Rect::new(x, y, tw, f.line_height(st)), None, px, scale >= 1.55, color, None);
+            let (tw, lh) = draw_cached_ttf(f, ttf_v, ttf_i, x, y, st, text, color, w, h);
+            if hud_audit_active() {
+                hud_audit_text(text, Rect::new(x, y, tw, lh), None, px, scale >= 1.55, color, None);
+            }
         }
         None => draw_text(fg_v, fg_i, x, y, scale, text, color, w, h),
     }
@@ -4308,8 +4743,10 @@ pub(crate) fn draw_text(
     w: f32,
     h: f32,
 ) {
-    let px = (scale * 7.5).clamp(9.0, 26.0);
-    hud_audit_text(text, Rect::new(x, y, text_w(text, scale), 5.0 * scale), None, px, scale >= 1.55, color, None);
+    if hud_audit_active() {
+        let px = (scale * 7.5).clamp(9.0, 26.0);
+        hud_audit_text(text, Rect::new(x, y, text_w(text, scale), 5.0 * scale), None, px, scale >= 1.55, color, None);
+    }
     draw_text_raw(verts, indices, x, y, scale, text, color, w, h);
 }
 
@@ -4325,8 +4762,25 @@ pub(crate) fn draw_text_raw(
     w: f32,
     h: f32,
 ) {
+    draw_text_chars(verts, indices, x, y, scale, text.chars(), color, w, h);
+}
+
+/// Phase 175a: [`draw_text_raw`] over a char iterator, so callers can upper-case and
+/// truncate without building intermediate `String`s (identical quads).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_text_chars(
+    verts: &mut Vec<HudVertex>,
+    indices: &mut Vec<u32>,
+    x: f32,
+    y: f32,
+    scale: f32,
+    text: impl Iterator<Item = char>,
+    color: [f32; 4],
+    w: f32,
+    h: f32,
+) {
     let mut cx = x;
-    for ch in text.chars() {
+    for ch in text {
         let g = glyph_3x5_char(ch);
         for (row, &bits) in g.iter().enumerate() {
             for col in 0..3usize {
@@ -4536,6 +4990,115 @@ mod tests {
         assert_eq!(ic_v.len() * 6, ic_i.len() * 4);
         assert!(!fg_v.is_empty() && !fg_i.is_empty());
         assert!(fg_v.iter().all(|vx| vx.pos.iter().all(|c| c.is_finite())));
+    }
+
+    /// Phase 175a: the enhancement panel and the pause menu slide in / out within 150 ms,
+    /// end bit-identical to the settled HUD, and snap instantly under reduced motion.
+    #[test]
+    fn phase175_panels_slide_within_150ms_and_snap_under_reduced_motion() {
+        use crate::hud_motion::{MOTION_SECS, SLIDE_PX, force_for_thread, set_clock_for_thread};
+        type Flat = Vec<[u32; 8]>;
+        let flat = |g: &HudGeometry| -> Flat {
+            [&g.bg_v, &g.ic_v, &g.fg_v, &g.ttf_v]
+                .iter()
+                .flat_map(|l| l.iter())
+                .map(|v| {
+                    [v.pos[0], v.pos[1], v.uv[0], v.uv[1], v.color[0], v.color[1], v.color[2], v.color[3]]
+                        .map(f32::to_bits)
+                })
+                .collect()
+        };
+        let map = dummy_map();
+        let cam = OrbitCamera::for_map(256.0, 256.0, 10.0, 1.6);
+        let theme = crate::settings::UiTheme::Modern;
+        let (mut s, acu) = crate::ui_parity::test_session_with_acu_enhancements();
+        s.selected = vec![acu];
+        let geo = |s: &PlaySession| flat(&build_hud_geometry_split(s, &map, &cam, 1280, 800, theme));
+
+        type Toggle = fn(&mut PlaySession, bool);
+        let toggles: [(&str, Toggle); 2] = [
+            ("enhancements", |s, on| s.ui.enh_open = on),
+            ("pause menu", |s, on| s.menu = if on { MatchMenu::Pause } else { MatchMenu::None }),
+        ];
+        for (name, set) in toggles {
+            // Settled references (motion off).
+            force_for_thread(Some(false));
+            set(&mut s, true);
+            let open = geo(&s);
+            set(&mut s, false);
+            let closed = geo(&s);
+            assert!(open.len() > closed.len(), "{name}: opening adds geometry");
+
+            // Reduced motion: opening and closing are instant.
+            set(&mut s, true);
+            assert_eq!(geo(&s), open, "{name}: reduced motion opens instantly");
+            set(&mut s, false);
+            assert_eq!(geo(&s), closed, "{name}: reduced motion closes instantly");
+
+            // Motion on: half-way through the open slide the panel is offset and faded ...
+            force_for_thread(Some(true));
+            set_clock_for_thread(Some(10.0));
+            assert_eq!(geo(&s), closed);
+            set(&mut s, true);
+            geo(&s);
+            set_clock_for_thread(Some(10.0 + MOTION_SECS * 0.5));
+            let mid = geo(&s);
+            assert_eq!(mid.len(), open.len(), "{name}: same geometry while sliding");
+            let moved = mid.iter().zip(&open).filter(|(a, b)| a != b).count();
+            assert!(moved > 0, "{name}: panel moves while opening");
+            let dy_ndc = |a: &[u32; 8], b: &[u32; 8]| f32::from_bits(a[1]) - f32::from_bits(b[1]);
+            let max_dy = mid.iter().zip(&open).map(|(a, b)| dy_ndc(a, b).abs()).fold(0.0f32, f32::max);
+            assert!(max_dy > 0.0 && max_dy <= 2.0 * SLIDE_PX / 800.0 + 1e-6, "{name}: slide ≤ {SLIDE_PX} px: {max_dy}");
+            // ... and after 150 ms it is bit-identical to the settled panel.
+            set_clock_for_thread(Some(10.0 + MOTION_SECS));
+            assert_eq!(geo(&s), open, "{name}: settled after 150 ms");
+
+            // Closing replays the last open frame while it slides out, then it is gone.
+            set_clock_for_thread(Some(20.0));
+            set(&mut s, false);
+            let closing = geo(&s);
+            // (The pause menu hides other HUD parts, so compare against the closed HUD.)
+            assert!(closing.len() > closed.len(), "{name}: the closing panel is still drawn");
+            set_clock_for_thread(Some(20.0 + MOTION_SECS));
+            assert_eq!(geo(&s), closed, "{name}: gone after 150 ms");
+        }
+        force_for_thread(None);
+        set_clock_for_thread(None);
+    }
+
+    /// Phase 175a: economy numbers roll to new values within 150 ms (and snap when reduced).
+    #[test]
+    fn phase175_economy_tickers_roll_within_150ms() {
+        use crate::hud_motion::{MOTION_SECS, force_for_thread, set_clock_for_thread};
+        let sess = PlaySession::new(test_world(53), 0, false, 1);
+        let view = |stored: i64| {
+            let mut v = crate::hud_alerts::EconPanelView::compute(&sess).expect("army");
+            v.mass.stored = stored;
+            v
+        };
+        let mut m = crate::hud_motion::HudMotion::default();
+        force_for_thread(Some(true));
+        set_clock_for_thread(Some(5.0));
+        let mut v = view(100);
+        m.tick_econ(0, &mut v);
+        assert_eq!(v.mass.stored, 100, "first sight is exact");
+        let mut v = view(600);
+        m.tick_econ(0, &mut v);
+        assert_eq!(v.mass.stored, 100, "starts from the shown value");
+        set_clock_for_thread(Some(5.0 + MOTION_SECS * 0.5));
+        let mut v = view(600);
+        m.tick_econ(0, &mut v);
+        assert!(v.mass.stored > 350 && v.mass.stored < 600, "rolling: {}", v.mass.stored);
+        set_clock_for_thread(Some(5.0 + MOTION_SECS));
+        let mut v = view(600);
+        m.tick_econ(0, &mut v);
+        assert_eq!(v.mass.stored, 600, "exact after 150 ms");
+        force_for_thread(Some(false));
+        let mut v = view(42);
+        m.tick_econ(0, &mut v);
+        assert_eq!(v.mass.stored, 42, "reduced motion: no ticker");
+        force_for_thread(None);
+        set_clock_for_thread(None);
     }
 
     #[test]

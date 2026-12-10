@@ -9064,7 +9064,7 @@ items above if a rules bump is wanted.
 - Exit: the overlay lists 100 % of `keymap::Action`s. Hint triggers are tested with a
   scripted first match. `ui-audit` shows 0 widgets without a tooltip.
 
-### Phase 175 — Motion, feedback and UI performance (planned)
+### Phase 175 — Motion, feedback and UI performance (in-match half done 2026-12-10 as 175a; menu half open)
 - *Juice with a budget.* Hover / press states, panel open / close slides, number tickers on
   the economy panel and button press animation are all ≤ 150 ms and turned off by reduced
   motion (Phase 90).
@@ -9075,6 +9075,60 @@ items above if a rules bump is wanted.
 - *Input latency.* Re-run the Phase 143 probe for menus (click → visible state) and for
   the new HUD parts: under 50 ms.
 - Exit: budgets met in `farust perf` and enforced by a perf gate (Phase 120 style).
+
+**175a — in-match half (done 2026-12-10, branch `t3/phase-175a-hud-perf`).**
+- `farust hud-profile [--units N] [--size WxH] [--sim-every N] [--fonts GAME_DIR] [--profile min]
+  [--emulate igpu] [--econ-overlay] [--json|--out F] [--gate --max-ratio R|--max-ms MS]`: headless
+  HUD + readability-bar CPU benchmark on a deterministic 200-selected-unit scene (ACU, engineers,
+  factories with queues, structures, tanks, enemy cluster, three alerts), `profiler` spans
+  `hud.build`, `hud.layout`, `hud.top_bar`, `hud.command_cluster` / `hud.cmd.*`, `hud.parity`,
+  `hud.minimap_units`, `hud.readability_bars`, `hud.econ_view`, `hud.alerts_observe`, ... and a
+  reference sim step timed on the same thread.
+- Measured (1920×1080, 200 selected, a sim tick before every frame = worst case, p50 of 300
+  frames, one pinned core, median of 5 interleaved runs; base = `f8eb506`):
+
+  | case | base HUD | 175a HUD | 175a HUD + bars | budget |
+  |---|---|---|---|---|
+  | no install (CI path, 3×5 font) | 0.584 ms | 0.116 ms | 0.186 ms | 1.0 ms |
+  | install fonts + string tables | 0.114 ms | 0.099 ms | 0.110 ms | 1.0 ms |
+  | low-end `min` + Iris Xe ×1.6, no install | 0.937 ms | 0.185 ms | 0.255 ms | 2.0 ms |
+  | low-end `min` + Iris Xe ×1.6, install | 0.183 ms | 0.161 ms | 0.179 ms | 2.0 ms |
+  | install, economy overlay on | 0.122 ms | 0.112 ms | 0.124 ms | 1.0 ms |
+
+  Base had no readability-bar scope (bars ≈ 0.01–0.07 ms after). The budget was already met
+  with an install; the outlier was the no-install path: every unit name lookup without a loaded
+  string table rebuilt `LocDb::empty` (the language list) — ~0.37 ms of the 0.58 ms.
+- Changes: one shared empty `LocDb`; `tr` takes the database lock once and allocates nothing for
+  canonical languages / lower-case keys; HUD TrueType text caches widths, fits and the exact glyph
+  quads per (font, size, position, text) (bound to the `Arc<Fonts>`, cleared when fonts change);
+  bitmap text upper-cases lazily (no `String` per label); readability bars hoist the camera terms
+  (`BarLayoutCtx`, bit-identical to `bar_layout` / `overlay_sizes`, tested) and precompute linear
+  colours; O(1) icon-atlas UV lookup; generation-tagged cached HUD settings flags / language / key
+  map; single-pass selection-grid grouping. Output is pixel-identical: `play --snapshot` (human,
+  selection, spectator, classic, 720p, us, no install) and 400 `ui-audit` PNGs diffed against
+  base (only a pre-existing flickering terrain pixel and a random lobby port differ).
+- Not done: caching whole HUD draw lists behind a hash of the session state. A draft did it;
+  its key missed inputs (econ-overlay labels follow interpolated unit positions, wall-clock
+  pulses), and the frame it cannot help — the one after a sim tick — is already 5–9× under
+  budget. The sim-derived parts stay cached per `WorldStamp` (Phase 74).
+- Juice (`src/hud_motion.rs`, ≤ 150 ms ease-out): economy-panel tickers (stored, fill, income,
+  expense, net), score-pod roll on expand / collapse, enhancement-panel and in-match menu slides
+  (14 px + fade; a closing panel replays its last open frame; hit tests use the final layout).
+  Off under reduced motion, while `ui-audit` records and on first sight (single-frame snapshots
+  unchanged). Reduced motion is `FARUST_REDUCED_MOTION=1` for now: every `settings.ini` key needs
+  an Options row (`src/menu/options_screen.rs`), so the `reduced_motion` key and its
+  Accessibility row land with the menu half.
+- Input latency (Phase 143 probe, `run_hud_latency_probe`, part of `hud-profile`): economy row
+  click and back, idle-engineer counter, alert card click, jump-to-last-alert key (camera glide as
+  in `PlayApp`), queue copy / paste — each shows its feedback in the very next frame without a sim
+  tick, 0.11–0.28 ms input + frame (budget < 50 ms).
+- Gate: CI `cli-perf` runs `hud-profile --gate --max-ratio 0.5` — HUD + bars over the reference
+  sim step on the same thread (absolute ms swing too much across shared runners); local 0.16–0.19×,
+  base ≈ 0.8×; also fails when a HUD input shows no feedback or exceeds 50 ms. Nightly self-test:
+  an injected 300 % `hud.build` slowdown must fail (it reads 0.72×).
+- Open (menu half, 175b): menu hover / press / open-close animations, menu draw cost and menu
+  click → visible latency in `src/ui_kit.rs` / `src/menu*`; the `reduced_motion` settings key +
+  Options row (then `FARUST_REDUCED_MOTION` becomes a player variable in `src/env_vars.rs`).
 
 ### Phase 111 — Controller and handheld (already planned; runs here)
 Uses the focus chain (168 / 169) and the widget kit (170), so the menus need no

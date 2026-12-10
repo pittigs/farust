@@ -78,6 +78,7 @@ mod hpath;
 mod http_fetch;
 mod hud;
 mod hud_alerts;
+mod hud_motion;
 mod hud_parity;
 mod icon_audit;
 mod install_check;
@@ -263,6 +264,7 @@ pub const USAGE: &[&str] = &[
     "  farust move-soak [GAME_DIR] [--maps M1,M2] [--seeds S1,S2] [--max-ticks T] [--threads N] [--verbose]",
     "  farust choke-bench [--units N] [--choke CELLS] [--seed S] [--minutes M] [--threads N] [--attack-move] [--tanks-only] [--verbose] [--json]",
     "  farust sim-profile [--units N] [--ticks T] [--runs R] [--seed S] [--json] [--out FILE] [--inject-slowdown SPAN=PCT]",
+    "  farust hud-profile [--units N] [--frames F] [--size WxH] [--theme modern|classic] [--profile min|stock] [--emulate igpu|680m] [--fonts GAME_DIR] [--sim-every N] [--econ-overlay] [--json] [--out FILE] [--gate] [--max-ratio R] [--max-ms MS] [--inject-slowdown SPAN=PCT]",
     "  farust perf-gate --base A.json.. --head B.json.. [--max-regression PCT] [--json]",
     "  farust desync-bisect <DUMP_A> <DUMP_B> [GAME_DIR] [--json] [--out FILE] [--max-fields N] | --demo",
     "  farust bench-render [MAP] [GAME_DIR] [--units N[,N..]] [--frames F] [--warmup-ticks T] [--size WxH] [--camera-dist D] [--camera-pitch RAD] [--camera-yaw RAD] [--no-sim] [--cull gpu|cpu] [--shadows off|low|high] [--water off|low|high] [--naval N] [--camera-target X,Z] [--snapshot OUT.png] [--json] [--showcase ID,..] [--sweep N --sweep-range D0,D1 --sweep-out DIR] [--effect-density D] [--particles gpu|cpu] [--sim-every N] [--fell-trees X,Z,R]",
@@ -596,6 +598,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "play-soak" => real_play::cmd_play_soak(args),
         "fuzz-net" => fuzz_net::cmd_fuzz_net(args),
         "sim-profile" => sim_profile::cmd_sim_profile(args),
+        "hud-profile" => perf_cmds::cmd_hud_profile(args),
         "choke-bench" => choke_bench::cmd_choke_bench(args),
         "move-soak" => choke_bench::cmd_move_soak(args),
         "perf-gate" => sim_profile::cmd_perf_gate(args),

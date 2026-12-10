@@ -1184,16 +1184,24 @@ pub fn thread_language() -> Option<String> {
     THREAD_LANG.with(|t| t.borrow().clone())
 }
 
+fn env_lang_override() -> Option<&'static str> {
+    static ENV: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    ENV.get_or_init(|| std::env::var("FARUST_LANG").ok().and_then(|v| crate::settings::validate_language(&v).ok()))
+        .as_deref()
+}
+
+fn is_canonical_lang(s: &str) -> bool {
+    matches!(s, "us" | "de" | "fr" | "es" | "it" | "ru" | "pl" | "cz" | "cn" | "tw" | "kr" | "pseudo" | "rtl")
+}
+
 /// Current effective language code (thread override > `FARUST_LANG` env override > active
 /// `LocDb` > `settings::language()`).
 pub fn active_language() -> String {
     if let Some(code) = thread_language() {
         return code;
     }
-    if let Ok(v) = std::env::var("FARUST_LANG")
-        && let Ok(code) = crate::settings::validate_language(&v)
-    {
-        return code;
+    if let Some(code) = env_lang_override() {
+        return code.to_string();
     }
     if let Ok(g) = ACTIVE.read()
         && let Some(db) = g.as_ref()
@@ -1222,8 +1230,11 @@ fn with_db<R>(f: impl FnOnce(&LocDb, &str) -> R) -> R {
     {
         return f(db, &lang);
     }
-    let fallback = LocDb::empty(&lang);
-    f(&fallback, &lang)
+    // Phase 175a: one shared empty database instead of rebuilding the language list on every
+    // call (the no-install HUD resolves unit names hundreds of times a frame). The `*_lang`
+    // lookups only read `lang` and the (empty) tables, never `active_lang` / `languages`.
+    static EMPTY: std::sync::OnceLock<LocDb> = std::sync::OnceLock::new();
+    f(EMPTY.get_or_init(|| LocDb::empty("us")), &lang)
 }
 
 /// Looks up a localization key in the active language.
@@ -1240,29 +1251,58 @@ pub fn resolve(raw: &str) -> String {
 
 /// Translates a FARust UI key (`ui.*`, `hud.*`, `tt.*`, ...) in `lang`, falling back to `fallback`.
 pub fn tr_lang(lang: &str, key: &str, fallback: &str) -> String {
-    let code = normalize_lang(lang);
-    if let Ok(g) = ACTIVE.read()
-        && let Some(db) = g.as_ref()
-        && let Some(v) = db.lookup_lang(&code, key)
-    {
+    let g = ACTIVE.read().ok();
+    tr_in(g.as_ref().and_then(|g| g.as_ref()), lang, key, fallback)
+}
+
+/// Phase 175a: [`tr_lang`] against an already-locked database (no allocation for canonical
+/// language codes and lower-case keys; the HUD calls this hundreds of times a frame).
+fn tr_in(db: Option<&LocDb>, lang: &str, key: &str, fallback: &str) -> String {
+    let norm_buf;
+    let code: &str = if is_canonical_lang(lang) {
+        lang
+    } else {
+        norm_buf = normalize_lang(lang);
+        norm_buf.as_str()
+    };
+    if let Some(v) = db.and_then(|db| db.lookup_lang(code, key)) {
         return v;
     }
+    let key_buf;
+    let key_lower: &str = if key.bytes().any(|b| b.is_ascii_uppercase()) {
+        key_buf = key.to_ascii_lowercase();
+        key_buf.as_str()
+    } else {
+        key
+    };
     if code == "pseudo" || code == "rtl" {
         let us = farust_table("us")
-            .and_then(|tb| tb.entries.get(&key.to_ascii_lowercase()).cloned())
+            .and_then(|tb| tb.entries.get(key_lower).cloned())
             .unwrap_or_else(|| fallback.to_string());
         return if code == "rtl" { rtl_localize(&us) } else { pseudo_localize(&us) };
     }
-    if let Some(v) = builtin_lookup(&code, &key.to_ascii_lowercase()) {
+    if let Some(v) = builtin_lookup(code, key_lower) {
         return v.to_string();
     }
     fallback.to_string()
 }
 
-/// Translates a FARust UI key in the active language, falling back to `fallback`.
+/// Translates a FARust UI key in the active language, falling back to `fallback`
+/// (same precedence as [`active_language`], but takes the database lock only once).
 pub fn tr(key: &str, fallback: &str) -> String {
-    let lang = active_language();
-    tr_lang(&lang, key, fallback)
+    if let Some(code) = thread_language() {
+        return tr_lang(&code, key, fallback);
+    }
+    if let Some(code) = env_lang_override() {
+        return tr_lang(code, key, fallback);
+    }
+    {
+        let g = ACTIVE.read().ok();
+        if let Some(db) = g.as_ref().and_then(|g| g.as_ref()) {
+            return tr_in(Some(db), &db.active_lang, key, fallback);
+        }
+    }
+    tr_lang(&crate::settings::language(), key, fallback)
 }
 
 pub fn unit_display_name(unit_id: &str, fallback_desc: &str) -> String {
