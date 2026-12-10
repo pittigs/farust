@@ -89,6 +89,7 @@ row then shows *SET BY FARUST_…*). Everything else is env-only.
 | `FARUST_SNAPSHOT_WHEEL` | snapshot hook: open the ping wheel and place a marker |
 | `FARUST_PLAYTEST_OUT` | playtest reproduction test: keep the report in this directory |
 | `FARUST_PLAYTHROUGH_PROFILE` | set by `farust playthrough` on its child run: the throw-away profile folder (Phase 156) |
+| `FARUST_GOLDEN_OUT` | golden-hash tests record their values in this directory instead of asserting (scripts/golden-rebaseline.sh) |
 
 ### Rendezvous server process (env-only)
 

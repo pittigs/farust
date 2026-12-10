@@ -5,7 +5,15 @@
 FactionBlueprint {
     Key = 'bloom',
     Name = 'Verdant Bloom',
+    Tagline = 'Grown Bio-Engineered Colonists — Roots, Biomass & Mutation',
     Description = 'Bio-engineered colonists: structures grow from a root network, extractors spread healing biomass, units mutate in the field.',
+    Lore = 'Colonists cut off from standard fabricators stopped building machines and started growing them. Their bases are armoured forests anchored by a living root network; their tanks are fluted carapace shells piloted from symbiotic seed-glass cockpits. Slow to spread across new ground, once rooted on their biomass they are extraordinarily hard to dig out.',
+    Playstyle = {
+        'Root network: plant Root Nodes to extend where structures can grow',
+        'Biomass mats regenerate Bloom forces and slow enemy ground units',
+        'Field mutation: combat-charged tanks evolve into offensive or defensive branches',
+        'Spore clouds conceal friendly forces from enemy radar; weak static defence',
+    },
     Category = 'BLOOM',
     LobbyOrder = 10,
     Roster = {
@@ -87,8 +95,8 @@ FactionBlueprint {
         BloomTapRoot2 = { { Receivers = 'STRUCTURE FACTORY', Check = 'MassBuild', Affects = { MassActive = -0.04 } } },
         BloomTapRoot3 = { { Receivers = 'STRUCTURE FACTORY', Check = 'MassBuild', Affects = { MassActive = -0.06 } } },
     },
-    Theme = { Primary = '#6FA83A', Border = '#8CC453', Accent = '#52E0B8', PanelBg = { 0.05, 0.09, 0.05, 0.86 } },
-    Voice = 'aeon',
+    Theme = { Primary = '#7AB82E', Border = '#98D44A', Accent = '#E2C044', PanelBg = '#11160DE0' },
+    Voice = 'bloom',
     Effects = 'aeon',
     Ai = {
         OpeningAcu = { 'LandFactory', 'Mex', 'Mex', 'Pgen', 'Pgen', 'Mex', 'Mex', 'Pgen', 'RootNode', 'LandFactory', 'Pgen', 'Pgen' },

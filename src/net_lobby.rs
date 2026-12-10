@@ -2484,6 +2484,40 @@ mod tests {
         pump(&mut host, &mut [&mut kim, &mut pat], |h, _| h.state.start_check().is_ok());
     }
 
+    /// Phase 110 abuse scenario: a client floods the lobby chat. The host relays at most
+    /// `CHAT_BURST` lines per window, tells the spammer to slow down, and other peers' chat
+    /// still goes through.
+    #[test]
+    fn lobby_chat_spam_is_throttled_by_the_host() {
+        let st = NetLobbyState::new("LOOP", "Loop", 4, 110, 3, "Host", 0);
+        let mut host = NetLobbyHost::bind("127.0.0.1:0", st).unwrap();
+        let addr = host.local_addr.to_string();
+        let mut spam = NetLobbyClient::connect(&addr, "Spam");
+        let mut calm = NetLobbyClient::connect(&addr, "Calm");
+        pump(&mut host, &mut [&mut spam, &mut calm], |h, cs| {
+            h.state.peers.len() == 3 && cs.iter().all(|c| c.state.as_ref().is_some_and(|s| s.peers.len() == 3))
+        });
+        for i in 0..30 {
+            spam.send_chat(&format!("buy gold {i}"));
+        }
+        calm.send_chat("gl hf");
+        let from = |c: &NetLobbyClient, who: &str| c.chat.iter().filter(|l| l.from == who).count();
+        pump(&mut host, &mut [&mut spam, &mut calm], |_, cs| {
+            from(cs[1], "Calm") == 1 && cs[0].chat.iter().any(|l| l.text.contains("Slow down"))
+        });
+        // Give any stragglers time to arrive: still only the burst got through.
+        let t0 = Instant::now();
+        while t0.elapsed() < Duration::from_millis(300) {
+            let _ = host.poll();
+            let _ = spam.poll();
+            let _ = calm.poll();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(from(&calm, "Spam"), CHAT_BURST, "{:?}", calm.chat);
+        assert_eq!(host.chat.iter().filter(|l| l.from == "Spam").count(), CHAT_BURST);
+        assert_eq!(from(&calm, "Calm"), 1);
+    }
+
     #[test]
     fn slot_rules_and_handshake_ordering() {
         let mut s = NetLobbyState::new("M", "Map", 4, 5, 3, "Host", 0);

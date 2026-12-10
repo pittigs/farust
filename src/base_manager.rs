@@ -305,6 +305,19 @@ pub struct PendingWave {
     pub target: WaveTarget,
 }
 
+/// Phase 129: a launched control-field wave (The Lattice) where mobile nodes escort field-bound
+/// drones towards `target` so the drones remain powered all the way to the front.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EscortWave {
+    pub nodes: Vec<UnitId>,
+    pub drones: Vec<UnitId>,
+    pub others: Vec<UnitId>,
+    pub target: WaveTarget,
+}
+
+/// At most this many active field-escort waves are tracked per base.
+const MAX_ESCORT_WAVES: usize = 8;
+
 /// Deterministic per-base state (cloned and hashed with the mission runtime).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BaseRuntime {
@@ -315,6 +328,8 @@ pub struct BaseRuntime {
     pub engineers: Vec<UnitId>,
     pub pool: Vec<UnitId>,
     pub pending: Vec<PendingWave>,
+    /// Phase 129: launched control-field escort waves (empty for non-field factions).
+    pub escort_waves: Vec<EscortWave>,
     next_due: Vec<u64>,
     rotation: Vec<usize>,
     factory_rr: usize,
@@ -354,6 +369,18 @@ impl BaseRuntime {
         mix(&(self.factory_rr as u32).to_le_bytes());
         mix(&self.waves_launched.to_le_bytes());
         mix(&self.rebuilt.to_le_bytes());
+        // Phase 129: only hashed when present so existing FA mission hashes are unchanged.
+        if !self.escort_waves.is_empty() {
+            mix(&(self.escort_waves.len() as u32).to_le_bytes());
+            for ew in &self.escort_waves {
+                for v in [&ew.nodes, &ew.drones, &ew.others] {
+                    mix(&(v.len() as u32).to_le_bytes());
+                    for id in v {
+                        mix(&id.to_le_bytes());
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -372,6 +399,248 @@ fn center(r: (i64, i64, i64, i64)) -> (i64, i64) {
 fn dist2(a: (i64, i64), b: (i64, i64)) -> i128 {
     let (dx, dz) = ((a.0 - b.0) as i128, (a.1 - b.1) as i128);
     dx * dx + dz * dz
+}
+
+fn isqrt_i128(n: i128) -> i64 {
+    if n <= 0 {
+        return 0;
+    }
+    let mut x = (n as f64).sqrt() as i128;
+    while (x + 1) * (x + 1) <= n {
+        x += 1;
+    }
+    while x * x > n {
+        x -= 1;
+    }
+    x as i64
+}
+
+fn toward(a: (i64, i64), b: (i64, i64), step: i64) -> (i64, i64) {
+    let d = isqrt_i128(dist2(a, b));
+    if d <= step || d == 0 {
+        return b;
+    }
+    let dx = (b.0 - a.0) as i128;
+    let dz = (b.1 - a.1) as i128;
+    (a.0 + (dx * step as i128 / d as i128) as i64, a.1 + (dz * step as i128 / d as i128) as i64)
+}
+
+fn centroid_of(w: &Skirmish, ids: &[UnitId]) -> Option<(i64, i64)> {
+    let (mut sx, mut sz, mut n) = (0i128, 0i128, 0i128);
+    for id in ids {
+        if let Some(u) = w.unit(*id).filter(|u| u.alive) {
+            sx += u.pos.x as i128;
+            sz += u.pos.y as i128;
+            n += 1;
+        }
+    }
+    (n > 0).then(|| ((sx / n) as i64, (sz / n) as i64))
+}
+
+/// Phase 129: true when `u` is a mobile Lattice drone that requires a live control field.
+fn is_field_drone(w: &Skirmish, u: &crate::skirmish::Unit) -> bool {
+    !u.role.is_structure() && w.catalog().get(&u.type_id).is_some_and(|t| t.ext.layer.field.needs_field)
+}
+
+/// Phase 129: field radius of a mobile Lattice node (excluding commanders, engineers and
+/// experimentals), or 0 for non-nodes.
+fn mobile_node_radius(w: &Skirmish, u: &crate::skirmish::Unit) -> i64 {
+    if u.role.is_structure() || matches!(u.role, Role::Commander | Role::Engineer | Role::Experimental) {
+        return 0;
+    }
+    w.catalog().get(&u.type_id).map(|t| crate::skirmish::fields::field_radius_of(t, u)).unwrap_or(0)
+}
+
+/// Phase 129: all live, unstunned field sources of `army` (structures + mobile nodes, excluding
+/// engineers' tiny builder fields).
+fn live_field_sources(w: &Skirmish, army: ArmyId) -> Vec<((i64, i64), i64)> {
+    w.units()
+        .filter(|u| u.alive && u.army == army && u.carried_by.is_none() && u.stunned == 0 && u.role != Role::Engineer)
+        .filter_map(|u| {
+            let r = w.catalog().get(&u.type_id).map(|t| crate::skirmish::fields::field_radius_of(t, u)).unwrap_or(0);
+            (r > 0).then_some(((u.pos.x, u.pos.y), r))
+        })
+        .collect()
+}
+
+/// Phase 129: clamps `goal` to stay inside one of `srcs` (up to 80 % of its radius) so drones do
+/// not step out of their control field and decay.
+fn leash_to_fields(srcs: &[((i64, i64), i64)], goal: (i64, i64)) -> (i64, i64) {
+    if srcs.is_empty() {
+        return goal;
+    }
+    if srcs.iter().any(|&(p, r)| {
+        let rr = (r * 85 / 100) as i128;
+        dist2(p, goal) <= rr * rr
+    }) {
+        return goal;
+    }
+    srcs.iter().map(|&(p, r)| toward(p, goal, r * 80 / 100)).min_by_key(|q| (dist2(*q, goal), q.0, q.1)).unwrap_or(goal)
+}
+
+/// Phase 129: nearest enemy to `from` within `max_dist` (matching `air_ok`).
+fn nearest_enemy_within(
+    w: &Skirmish,
+    army: ArmyId,
+    from: (i64, i64),
+    max_dist: i64,
+    air_ok: bool,
+) -> Option<(i64, i64)> {
+    let lim = (max_dist as i128) * (max_dist as i128);
+    let enemy = |a: ArmyId| a != army && !w.are_allies(a, army) && w.army(a).is_some_and(|x| !x.defeated);
+    w.units()
+        .filter(|u| {
+            u.alive
+                && u.carried_by.is_none()
+                && !u.untargetable
+                && enemy(u.army)
+                && w.in_playable(u.pos.x, u.pos.y)
+                && (air_ok || u.domain != crate::flowfield::NavDomain::Air)
+                && dist2(from, (u.pos.x, u.pos.y)) <= lim
+        })
+        .min_by_key(|u| (dist2(from, (u.pos.x, u.pos.y)), u.id))
+        .map(|u| (u.pos.x, u.pos.y))
+}
+
+/// Phase 129: steps all active Lattice escort waves of a base — mobile nodes advance ahead of
+/// their drone centroid towards the wave target, powered drones attack-move inside the leashed
+/// field, and unpowered drones walk back into the nearest live own field.
+fn step_lattice_escorts(s: &mut BaseRuntime, w: &mut Skirmish, army: ArmyId, home: (i64, i64)) {
+    if s.escort_waves.is_empty() {
+        return;
+    }
+    let all_srcs = live_field_sources(w, army);
+    let mut keep = Vec::with_capacity(s.escort_waves.len());
+    for mut ew in std::mem::take(&mut s.escort_waves) {
+        ew.nodes.retain(|id| alive_mobile(w, army, *id));
+        ew.drones.retain(|id| alive_mobile(w, army, *id));
+        ew.others.retain(|id| alive_mobile(w, army, *id));
+        if ew.drones.is_empty() && ew.others.is_empty() {
+            // Drones are gone: pull surviving escort nodes back home.
+            if !ew.nodes.is_empty() {
+                w.apply_command_direct(army, Command::Move { units: ew.nodes, x: home.0, y: home.1, queue: false });
+            }
+            continue;
+        }
+        let wave_anchor = centroid_of(w, &ew.drones).or_else(|| centroid_of(w, &ew.nodes)).unwrap_or(home);
+        let goal = match &ew.target {
+            WaveTarget::Place(Place::Pos(p)) => Some(*p),
+            WaveTarget::Place(Place::Marker(_)) => Some(home),
+            WaveTarget::Player => nearest_enemy(w, army, wave_anchor),
+        };
+        let Some(goal) = goal else {
+            keep.push(ew);
+            continue;
+        };
+
+        // 1. Move mobile nodes with the drone pack towards the front.
+        let mut wave_srcs: Vec<((i64, i64), i64)> = Vec::new();
+        if !ew.nodes.is_empty() {
+            let mut r_sum = 0i64;
+            let mut air_wave = false;
+            for &nid in &ew.nodes {
+                if let Some(u) = w.unit(nid) {
+                    let r = mobile_node_radius(w, u);
+                    r_sum += r;
+                    if u.stunned == 0 && r > 0 {
+                        wave_srcs.push(((u.pos.x, u.pos.y), r));
+                    }
+                    if u.domain == crate::flowfield::NavDomain::Air {
+                        air_wave = true;
+                    }
+                }
+            }
+            let r_avg = (r_sum / ew.nodes.len() as i64).max(20 * SCALE);
+            let unpowered_drones: Vec<UnitId> =
+                ew.drones.iter().copied().filter(|id| w.unit(*id).is_some_and(|u| u.lay.field.unpowered)).collect();
+            let focus_center = if !unpowered_drones.is_empty() {
+                centroid_of(w, &unpowered_drones).unwrap_or(wave_anchor)
+            } else {
+                wave_anchor
+            };
+            let steer = nearest_enemy_within(w, army, focus_center, 60 * SCALE, air_wave).unwrap_or(goal);
+            let node_goal = toward(focus_center, steer, r_avg * 45 / 100);
+            for &nid in &ew.nodes {
+                let stale = w.unit(nid).is_some_and(|u| match u.orders.front() {
+                    Some(UnitOrder::Move { x, y }) => dist2((*x, *y), node_goal) > (6 * SCALE as i128).pow(2),
+                    _ => dist2((u.pos.x, u.pos.y), node_goal) > (5 * SCALE as i128).pow(2),
+                });
+                if stale {
+                    w.apply_command_direct(
+                        army,
+                        Command::Move { units: vec![nid], x: node_goal.0, y: node_goal.1, queue: false },
+                    );
+                }
+            }
+        }
+
+        // 2. Recall unpowered drones into the nearest own field; attack-move powered drones within
+        //    the leashed field envelope.
+        let active_srcs: &[((i64, i64), i64)] = if wave_srcs.is_empty() { &all_srcs } else { &wave_srcs };
+        let leash_pt = leash_to_fields(active_srcs, goal);
+        let mut to_attack = Vec::new();
+        for &did in &ew.drones {
+            let Some(u) = w.unit(did) else { continue };
+            if u.lay.field.unpowered {
+                let heading_in =
+                    matches!(u.orders.front(), Some(UnitOrder::Move { x, y }) if w.in_own_field(army, (*x, *y)));
+                if !heading_in
+                    && let Some(&(sp, sr)) = all_srcs
+                        .iter()
+                        .min_by_key(|&&(sp, sr)| (dist2(sp, (u.pos.x, u.pos.y)) - (sr as i128).pow(2), sp.0, sp.1))
+                {
+                    let back = toward(sp, (u.pos.x, u.pos.y), sr / 2);
+                    if w.in_own_field(army, back) {
+                        w.apply_command_direct(
+                            army,
+                            Command::Move { units: vec![did], x: back.0, y: back.1, queue: false },
+                        );
+                    }
+                }
+            } else {
+                let stale = match u.orders.front() {
+                    Some(UnitOrder::AttackMove { x, y }) => dist2((*x, *y), leash_pt) > (8 * SCALE as i128).pow(2),
+                    None => dist2((u.pos.x, u.pos.y), leash_pt) > (8 * SCALE as i128).pow(2),
+                    _ => false,
+                };
+                if stale {
+                    to_attack.push(did);
+                }
+            }
+        }
+        if !to_attack.is_empty() {
+            w.apply_command_direct(
+                army,
+                Command::AttackMove { units: to_attack, x: leash_pt.0, y: leash_pt.1, queue: false },
+            );
+        }
+        // 3. Non-drone wave members (e.g. scouts) attack-move directly to the goal.
+        let idle_others: Vec<UnitId> = ew.others.iter().copied().filter(|id| idle(w, *id)).collect();
+        if !idle_others.is_empty() {
+            w.apply_command_direct(
+                army,
+                Command::AttackMove { units: idle_others, x: goal.0, y: goal.1, queue: false },
+            );
+        }
+        keep.push(ew);
+    }
+    s.escort_waves = keep;
+}
+
+/// Phase 129: site rebuild priority for layered factions (0 = root/field infrastructure rebuilt
+/// first so dependent structures can be placed; 1 = regular structures). For FA / Rustborn every
+/// site returns 0 so the original declaration order is preserved verbatim.
+fn site_rebuild_priority(w: &Skirmish, army: ArmyId, site: &Site) -> u8 {
+    let base_ty = site.chain.first().map(String::as_str).unwrap_or(&site.unit_type);
+    if w.root_rule(army).is_some() {
+        let is_root = w.catalog().get(base_ty).is_some_and(|t| t.ext.layer.root_reach > 0 || t.ext.layer.root_seed);
+        return if is_root { 0 } else { 1 };
+    }
+    if w.field_rule(army).is_some() {
+        let is_node = w.catalog().get(base_ty).is_some_and(|t| t.ext.layer.field.field_radius > 0);
+        return if is_node { 0 } else { 1 };
+    }
+    0
 }
 
 /// The upgrade chain `[base, ..., target]` an engineer of `faction` can start (shortest first;
@@ -596,7 +865,18 @@ fn think(
         .map(|t| t.units.iter().map(|(ty, n)| (ty.clone(), scaled_count(*n, wave_pct))).collect())
         .unwrap_or_default();
     let garrison_of = |s: &BaseRuntime, w: &Skirmish, ty: &str| {
-        s.garrison.iter().filter(|id| w.unit(**id).is_some_and(|u| u.type_id.eq_ignore_ascii_case(ty))).count()
+        s.garrison
+            .iter()
+            .filter(|id| {
+                w.unit(**id).is_some_and(|u| {
+                    u.type_id.eq_ignore_ascii_case(ty)
+                        || w.catalog()
+                            .get(ty)
+                            .and_then(|t| t.ext.layer.mutation.as_ref())
+                            .is_some_and(|m| m.branches.iter().any(|b| b.eq_ignore_ascii_case(&u.type_id)))
+                })
+            })
+            .count()
     };
     // Phase 101: only types this base builds (its wave / guard templates, its engineers) join the
     // pool; anything else that appears idle in the base (a scripted experimental guard) is left
@@ -656,10 +936,65 @@ fn think(
         }
     }
 
+    // 2b. Phase 129 faction-specific base upkeep (strictly gated on each mechanic rule, so FA
+    //     missions never execute any of these branches).
+    let has_salvage = w.salvage_rule(army).is_some();
+    let has_field = w.field_rule(army).is_some();
+    let has_biomass = w.biomass_rule(army).is_some();
+    if has_salvage {
+        // Rustborn: anchor / unfold any folded deployable structures inside the base (Crawlers,
+        // Tripods, Flak/Rail Tripods, Reactor Trucks, Refinery Crawlers, Radar Masts).
+        let to_deploy: Vec<UnitId> = w
+            .units()
+            .filter(|u| {
+                u.alive
+                    && u.army == army
+                    && u.role.is_structure()
+                    && u.carried_by.is_none()
+                    && u.orders.is_empty()
+                    && w.is_deployable(u)
+                    && !u.salv.deployed
+                    && u.salv.deploy_timer == 0
+                    && inside(r, GUARD_MARGIN, (u.pos.x, u.pos.y))
+            })
+            .map(|u| u.id)
+            .collect();
+        if !to_deploy.is_empty() {
+            w.apply_command_direct(army, Command::Deploy { units: to_deploy, deployed: true });
+        }
+    }
+    if has_biomass && s.defending.is_none() {
+        // Verdant Bloom: mutate fully-charged combat units at home (defensive branch when hurt,
+        // offensive branch when healthy).
+        let mut to_mutate: Vec<(UnitId, u8)> = Vec::new();
+        for &id in s.garrison.iter().chain(&s.pool) {
+            if let Some(u) = w.unit(id)
+                && w.can_mutate(u)
+            {
+                let branch = if u.hp * 100 < u.max_hp.max(1) * 65 { 1 } else { 0 };
+                to_mutate.push((id, branch));
+            }
+        }
+        for (id, branch) in to_mutate {
+            w.apply_command_direct(army, Command::Mutate { units: vec![id], branch });
+        }
+    }
+    if has_field {
+        // The Lattice: keep launched mobile-node escort waves moving and leashed even if the home
+        // base is busy fighting off intruders.
+        step_lattice_escorts(s, w, army, home);
+    }
+
     // 3. Maintained layout: detect losses, rebuild, finish upgrade chains.
+    //    Phase 129: Bloom root sources and Lattice static nodes are rebuilt before structures
+    //    that depend on their root / control-field coverage.
     let rebuild_delay = d.rebuild * rebuild_pct as u64 / 100;
     let mut busy: BTreeSet<UnitId> = BTreeSet::new();
-    for si in 0..s.sites.len() {
+    let mut site_order: Vec<usize> = (0..s.sites.len()).collect();
+    if w.root_rule(army).is_some() || has_field {
+        site_order.sort_by_key(|&si| (site_rebuild_priority(w, army, &s.sites[si]), si));
+    }
+    for si in site_order {
         let site = &s.sites[si];
         let snap = (SITE_SNAP as i128) * (SITE_SNAP as i128);
         let present = w
@@ -749,6 +1084,15 @@ fn think(
             w.apply_command_direct(army, Command::Repair { units: idle_engs, target: t, queue: false });
         } else if let Some(f) = busy_factory {
             w.apply_command_direct(army, Command::Assist { units: idle_engs, target: f, queue: false });
+        } else if has_salvage
+            && let Some(wr) = w
+                .wrecks()
+                .filter(|wr| wr.mass_left > 0 && inside(r, GUARD_MARGIN, (wr.pos.x, wr.pos.y)))
+                .min_by_key(|wr| (dist2(home, (wr.pos.x, wr.pos.y)), wr.id))
+        {
+            // Phase 129: idle Rustborn base engineers reclaim wrecks around the base.
+            let p = (wr.pos.x, wr.pos.y);
+            w.apply_command_direct(army, Command::Reclaim { units: idle_engs, x: p.0, y: p.1, queue: false });
         }
     }
 
@@ -799,7 +1143,44 @@ fn think(
     match threat {
         Some(p) => {
             if !defenders.is_empty() && (s.defending.is_none() || tick >= s.last_defend + 5 * TICK_HZ) {
-                w.apply_command_direct(army, Command::AttackMove { units: defenders, x: p.0, y: p.1, queue: false });
+                if has_field {
+                    // Lattice base defence: mobile nodes shift towards the intruder while
+                    // field-bound drones stay leashed inside live own fields.
+                    let srcs = live_field_sources(w, army);
+                    let mut nodes = Vec::new();
+                    let mut drones = Vec::new();
+                    let mut plain = Vec::new();
+                    for id in defenders {
+                        match w.unit(id) {
+                            Some(u) if mobile_node_radius(w, u) > 0 => nodes.push(id),
+                            Some(u) if is_field_drone(w, u) => drones.push(id),
+                            Some(_) => plain.push(id),
+                            None => {}
+                        }
+                    }
+                    if !nodes.is_empty() {
+                        let ng = toward(home, p, 24 * SCALE);
+                        w.apply_command_direct(army, Command::Move { units: nodes, x: ng.0, y: ng.1, queue: false });
+                    }
+                    if !drones.is_empty() {
+                        let lp = leash_to_fields(&srcs, p);
+                        w.apply_command_direct(
+                            army,
+                            Command::AttackMove { units: drones, x: lp.0, y: lp.1, queue: false },
+                        );
+                    }
+                    if !plain.is_empty() {
+                        w.apply_command_direct(
+                            army,
+                            Command::AttackMove { units: plain, x: p.0, y: p.1, queue: false },
+                        );
+                    }
+                } else {
+                    w.apply_command_direct(
+                        army,
+                        Command::AttackMove { units: defenders, x: p.0, y: p.1, queue: false },
+                    );
+                }
                 s.last_defend = tick;
             }
             s.defending = Some(p);
@@ -815,6 +1196,25 @@ fn think(
             }
         }
         None => {}
+    }
+    if has_field {
+        // Recall any unpowered garrison / pool drones back inside the base's live control field.
+        let srcs = live_field_sources(w, army);
+        for &id in s.garrison.iter().chain(&s.pool) {
+            if let Some(u) = w.unit(id)
+                && u.lay.field.unpowered
+                && is_field_drone(w, u)
+                && !matches!(u.orders.front(), Some(UnitOrder::Move { x, y }) if w.in_own_field(army, (*x, *y)))
+                && let Some(&(sp, sr)) = srcs
+                    .iter()
+                    .min_by_key(|&&(sp, sr)| (dist2(sp, (u.pos.x, u.pos.y)) - (sr as i128).pow(2), sp.0, sp.1))
+            {
+                let back = toward(sp, (u.pos.x, u.pos.y), sr / 2);
+                if w.in_own_field(army, back) {
+                    w.apply_command_direct(army, Command::Move { units: vec![id], x: back.0, y: back.1, queue: false });
+                }
+            }
+        }
     }
 
     // 6. Launch the oldest wave once complete (or when its time is up).
@@ -838,5 +1238,248 @@ fn think(
     let units = std::mem::take(&mut s.pool);
     s.units_sent += units.len() as u32;
     s.waves_launched += 1;
-    w.apply_command_direct(army, Command::AttackMove { units, x: goal.0, y: goal.1, queue: false });
+    if has_field {
+        let mut nodes = Vec::new();
+        let mut drones = Vec::new();
+        let mut others = Vec::new();
+        for id in units {
+            match w.unit(id) {
+                Some(u) if mobile_node_radius(w, u) > 0 => nodes.push(id),
+                Some(u) if is_field_drone(w, u) => drones.push(id),
+                Some(_) => others.push(id),
+                None => {}
+            }
+        }
+        if !drones.is_empty() || !nodes.is_empty() {
+            if s.escort_waves.len() >= MAX_ESCORT_WAVES {
+                s.escort_waves.remove(0);
+            }
+            s.escort_waves.push(EscortWave { nodes, drones, others, target: front.target });
+            step_lattice_escorts(s, w, army, home);
+        } else if !others.is_empty() {
+            w.apply_command_direct(army, Command::AttackMove { units: others, x: goal.0, y: goal.1, queue: false });
+        }
+    } else {
+        w.apply_command_direct(army, Command::AttackMove { units, x: goal.0, y: goal.1, queue: false });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mission::{Mission, build_world, test_map_context};
+
+    fn content_catalog() -> crate::skirmish::Catalog {
+        let content_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("content/farust-content");
+        let m = crate::mods::Mod::load_dir(&content_dir).expect("content package loads");
+        crate::skirmish::Catalog::from_roots_with_mods(
+            std::path::Path::new("/nonexistent"),
+            crate::faction::tests::synthetic_fa_roots(),
+            &[m],
+        )
+        .expect("synthetic catalog with content factions")
+    }
+
+    fn content_world(src: &str) -> Skirmish {
+        let map = test_map_context("TEST_MAP");
+        let m = Mission::parse(src).expect("mission parses");
+        build_world(&m, content_catalog(), &map, 17).expect("world builds")
+    }
+
+    #[test]
+    fn bloom_base_manager_rebuilds_root_node_before_nursery_and_launches_waves() {
+        let src = r#"
+mission "Bloom Base"
+map TEST_MAP
+victory sandbox
+army 0 faction uef team 0 human at 40,40
+army 1 faction bloom team 1 ai none at 200,200 no_acu
+start 1 BLOOM_SUN_SPIRE x1 at 196,204
+start 1 BLOOM_LAND_NURSERY x1 at 208,200
+start 1 BLOOM_ROOT_NODE x1 at 200,200
+start 1 BLOOM_SEEDLING x2 at 202,208
+wave bloom_raid BLOOM_THORNBACK x2
+base grove army 1 area 180,180,235,235 engineers BLOOM_SEEDLING x2 income 30,300 rebuild 0:02 build 300%
+base grove waves bloom_raid every 0:15 from 0:02 attack 60,60
+"#;
+        let run = || {
+            let mut w = content_world(src);
+            // Let initial roots grow and base activate (stop off a 1 Hz biomass tick so
+            // `kill_unit_for_test` zero-HP cleanup runs before biomass regeneration).
+            w.run(121);
+            assert!(w.mission().unwrap().bases[0].active_since.is_some());
+            assert_eq!(w.mission().unwrap().bases[0].sites.len(), 3);
+            // Wipe all three structures so the Sun Spire and Nursery cannot be placed until the
+            // Root Node is replanted and regrows roots.
+            let struct_ids: Vec<UnitId> =
+                w.units().filter(|u| u.alive && u.army == 1 && u.role.is_structure()).map(|u| u.id).collect();
+            for id in struct_ids {
+                w.kill_unit_for_test(id);
+            }
+            w.run(5);
+            assert!(w.units().all(|u| !(u.alive && u.army == 1 && u.role.is_structure())));
+
+            let mut root_first = false;
+            let mut all_rebuilt = false;
+            for _ in 0..450 {
+                w.run(10);
+                let has_root = w.units().any(|u| u.alive && u.army == 1 && u.type_id == "BLOOM_ROOT_NODE");
+                let has_fac = w.units().any(|u| u.alive && u.army == 1 && u.type_id == "BLOOM_LAND_NURSERY");
+                let has_spire = w.units().any(|u| u.alive && u.army == 1 && u.type_id == "BLOOM_SUN_SPIRE");
+                if has_root && !has_fac && !has_spire {
+                    root_first = true;
+                }
+                if has_root && has_fac && has_spire {
+                    all_rebuilt = true;
+                    break;
+                }
+            }
+            assert!(root_first, "Bloom base rebuilds its Root Node first");
+            assert!(all_rebuilt, "Bloom base rebuilt Root Node, Land Nursery and Sun Spire");
+            let mut launched = false;
+            for _ in 0..200 {
+                w.run(10);
+                if w.mission().unwrap().bases[0].waves_launched >= 1 {
+                    launched = true;
+                    break;
+                }
+            }
+            assert!(launched, "rebuilt Bloom nursery launched an attack wave");
+            (w.tick(), w.state_hash())
+        };
+        let a = run();
+        assert_eq!(run(), a, "Bloom base manager is deterministic");
+    }
+
+    #[test]
+    fn rustborn_base_manager_anchors_crawlers_rebuilds_tripods_and_reclaims_wrecks() {
+        let src = r#"
+mission "Rustborn Base"
+map TEST_MAP
+victory sandbox
+army 0 faction uef team 0 human at 40,40
+army 1 faction rustborn team 1 ai none at 200,200 no_acu
+start 1 RUSTBORN_LAND_CRAWLER_T1 x1 at 206,200
+start 1 RUSTBORN_TRIPOD x1 at 196,204
+start 1 RUSTBORN_PICKER x2 at 200,208
+wave scrap_raid RUSTBORN_CLANKER x2
+base yard army 1 area 180,180,235,235 engineers RUSTBORN_PICKER x2 income 30,300 rebuild 0:02 build 300%
+base yard waves scrap_raid every 0:15 from 0:02 attack 60,60
+"#;
+        let mut w = content_world(src);
+        w.run(20);
+        // Unanchor the Crawler and destroy the Tripod.
+        let crawler = w.units().find(|u| u.alive && u.army == 1 && u.type_id == "RUSTBORN_LAND_CRAWLER_T1").unwrap().id;
+        let tripod = w.units().find(|u| u.alive && u.army == 1 && u.type_id == "RUSTBORN_TRIPOD").unwrap().id;
+        assert!(w.apply_command_direct(1, Command::Deploy { units: vec![crawler], deployed: false }));
+        w.kill_unit_for_test(tripod);
+        // Wait for the fold to finish, then verify the base manager re-anchors the Crawler,
+        // rebuilds & unfolds the Tripod, and launches a Clanker wave.
+        w.run(40);
+        let mut anchored = false;
+        let mut rebuilt_tripod = false;
+        let mut launched = false;
+        for _ in 0..350 {
+            w.run(10);
+            if w.unit(crawler).is_some_and(|u| u.salv.deployed) {
+                anchored = true;
+            }
+            if w.units().any(|u| u.alive && u.army == 1 && u.type_id == "RUSTBORN_TRIPOD" && u.salv.deployed) {
+                rebuilt_tripod = true;
+            }
+            if w.mission().unwrap().bases[0].waves_launched >= 1 {
+                launched = true;
+            }
+            if anchored && rebuilt_tripod && launched {
+                break;
+            }
+        }
+        assert!(anchored, "Rustborn base manager re-anchored its Land Crawler");
+        assert!(rebuilt_tripod, "Rustborn base manager rebuilt and deployed its Tripod");
+        assert!(launched, "Rustborn base manager launched a Clanker wave");
+    }
+
+    #[test]
+    fn lattice_base_manager_rebuilds_pylons_first_and_escorts_drone_waves() {
+        let src = r#"
+mission "Lattice Base"
+map TEST_MAP
+victory sandbox
+army 0 faction uef team 0 human at 40,40
+army 1 faction lattice team 1 ai none at 200,200 no_acu
+start 1 LATTICE_LAND_MATRIX x1 at 208,200
+start 1 LATTICE_SPIKE_TOWER x1 at 196,204
+start 1 LATTICE_NODE_PYLON x1 at 200,200
+start 1 LATTICE_SEED x2 at 202,210
+wave lat_push LATTICE_WALKER_NODE x1 LATTICE_PRISM_DRONE x3
+base relay army 1 area 180,180,235,235 engineers LATTICE_SEED x2 income 35,450 rebuild 0:02 build 300%
+base relay waves lat_push every 0:20 from 0:02 attack 60,60
+"#;
+        let run = || {
+            let mut w = content_world(src);
+            w.run(20);
+            assert_eq!(w.mission().unwrap().bases[0].sites.len(), 3);
+            // Destroy all structures: Matrix & Spike Tower need a live field so Node Pylon must
+            // come back first.
+            let struct_ids: Vec<UnitId> =
+                w.units().filter(|u| u.alive && u.army == 1 && u.role.is_structure()).map(|u| u.id).collect();
+            for id in struct_ids {
+                w.kill_unit_for_test(id);
+            }
+            w.run(10);
+
+            let mut pylon_first = false;
+            let mut all_rebuilt = false;
+            for _ in 0..400 {
+                w.run(10);
+                let has_pylon = w.units().any(|u| u.alive && u.army == 1 && u.type_id == "LATTICE_NODE_PYLON");
+                let has_fac = w.units().any(|u| u.alive && u.army == 1 && u.type_id == "LATTICE_LAND_MATRIX");
+                let has_pd = w.units().any(|u| u.alive && u.army == 1 && u.type_id == "LATTICE_SPIKE_TOWER");
+                if has_pylon && !has_fac && !has_pd {
+                    pylon_first = true;
+                }
+                if has_pylon && has_fac && has_pd {
+                    all_rebuilt = true;
+                    break;
+                }
+            }
+            assert!(pylon_first, "Lattice base rebuilds its Node Pylon first");
+            assert!(all_rebuilt, "Lattice base rebuilt Pylon, Land Matrix and Spike Tower");
+
+            // Wait for a wave to launch and verify the Walker Node escorts the Prism Drones
+            // well past the home field (x < 150) while keeping drones powered.
+            let mut advanced_powered = false;
+            for _ in 0..600 {
+                w.run(10);
+                let b = &w.mission().unwrap().bases[0];
+                if !b.escort_waves.is_empty() {
+                    let node_far = w
+                        .units()
+                        .any(|u| u.alive && u.army == 1 && u.type_id == "LATTICE_WALKER_NODE" && u.pos.x < 150 * SCALE);
+                    let drone_far_powered = w.units().any(|u| {
+                        u.alive
+                            && u.army == 1
+                            && u.type_id == "LATTICE_PRISM_DRONE"
+                            && u.pos.x < 150 * SCALE
+                            && !u.lay.field.unpowered
+                    });
+                    if node_far && drone_far_powered {
+                        advanced_powered = true;
+                        break;
+                    }
+                }
+            }
+            assert!(advanced_powered, "Lattice Walker Node escorted powered Prism Drones across the map");
+            (w.tick(), w.state_hash())
+        };
+        let a = run();
+        assert_eq!(run(), a, "Lattice base manager is deterministic");
+        // Verify clone determinism while an escort wave is active.
+        let mut w = content_world(src);
+        w.run(400);
+        let mut c = w.clone();
+        w.run(250);
+        c.run(250);
+        assert_eq!(w.state_hash(), c.state_hash(), "Lattice escort waves are clone-deterministic");
+    }
 }

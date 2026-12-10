@@ -33,8 +33,8 @@ pub(super) struct RoomLayout {
     pub balance: Option<Rect>,
     pub apply: Option<Rect>,
     pub public: Option<Rect>,
-    /// Per listed peer (not this player): `(peer id, local mute, host silence)`.
-    pub peer_buttons: Vec<(u8, Rect, Option<Rect>)>,
+    /// Per listed peer (not this player): `(peer id, local mute, host silence, report)`.
+    pub peer_buttons: Vec<(u8, Rect, Option<Rect>, Rect)>,
 }
 
 pub(super) fn room_layout(w: f32, h: f32, st: &NetLobbyState, is_host: bool, me: Option<u8>) -> RoomLayout {
@@ -72,7 +72,9 @@ pub(super) fn room_layout(w: f32, h: f32, st: &NetLobbyState, is_host: bool, me:
         let py = c.y + 42.0 + k as f32 * 22.0;
         let mute = Rect::new(right_x + right_w - 120.0, py - 2.0, 52.0, 18.0);
         let silence = (is_host && p.id != HOST_ID).then(|| Rect::new(right_x + right_w - 176.0, py - 2.0, 52.0, 18.0));
-        peer_buttons.push((p.id, mute, silence));
+        // Phase 110: report (opens a `/report NAME` line in the chat input).
+        let report = Rect::new(right_x + right_w - 232.0, py - 2.0, 52.0, 18.0);
+        peer_buttons.push((p.id, mute, silence, report));
     }
     RoomLayout { ratings_at: (c.x + 14.0, y0), map_vote, mod_rows, mods_hidden, balance, apply, public, peer_buttons }
 }
@@ -192,8 +194,9 @@ impl MenuState {
                 out.push((r, a));
             }
         }
-        for (id, mute, silence) in l.peer_buttons {
+        for (id, mute, silence, report) in l.peer_buttons {
             out.push((mute, Action::MpMutePeer(id)));
+            out.push((report, Action::MpReportPeer(id)));
             if let Some(s) = silence {
                 out.push((s, Action::MpHostSilence(id)));
             }
@@ -222,10 +225,19 @@ impl MenuState {
             c.text(x, l.ratings_at.1, body(12.5), &fit, color);
         }
         if st.coop.is_none() {
-            c.text(l.ratings_at.0, l.map_vote.y + 5.0, bold(12.5), "MAP VOTE", theme::DIM);
+            c.text(
+                l.ratings_at.0,
+                l.map_vote.y + 5.0,
+                bold(12.5),
+                &crate::loc::tr("ui.lobby2.map_vote", "MAP VOTE"),
+                theme::DIM,
+            );
             let tally = match st.map_vote_winner() {
-                Some((m, n)) => format!("leading: {m} ({n}/{})", st.peers.len()),
-                None => "no votes yet".into(),
+                Some((m, n)) => crate::loc::tr("ui.lobby2.leading", "leading: {m} ({n}/{t})")
+                    .replace("{m}", &m)
+                    .replace("{n}", &n.to_string())
+                    .replace("{t}", &st.peers.len().to_string()),
+                None => crate::loc::tr("ui.lobby2.no_votes", "no votes yet"),
             };
             let tx = l.map_vote.right() + 10.0;
             let fit = c.fonts.fit(body(12.5), &tally, (l.ratings_at.0 + left_w - 28.0 - tx).max(40.0));
@@ -273,23 +285,54 @@ impl MenuState {
             }
             Action::MpVoteMod(i) => {
                 let yes = ls.mod_pool.get(i).is_some_and(|m| mine.is_some_and(|p| p.mod_votes.contains(&m.uid)));
-                c.button(r, if yes { "YES" } else { "NO" }, WState { active: yes, ..st });
+                c.button(
+                    r,
+                    &if yes { crate::loc::tr("ui.lobby2.yes", "YES") } else { crate::loc::tr("ui.lobby2.no", "NO") },
+                    WState { active: yes, ..st },
+                );
             }
-            Action::MpBalance => c.button(r, "BALANCE TEAMS", st),
-            Action::MpApplyVotes => c.button(r, "APPLY VOTES", WState { primary: true, ..st }),
+            Action::MpBalance => c.button(r, &crate::loc::tr("ui.lobby2.balance", "BALANCE TEAMS"), st),
+            Action::MpApplyVotes => {
+                c.button(r, &crate::loc::tr("ui.lobby2.apply_votes", "APPLY VOTES"), WState { primary: true, ..st })
+            }
             Action::MpTogglePublic => {
                 let public = matches!(&self.mp_session, MpSession::Host(h) if h.is_public());
-                c.button(r, if public { "LISTED" } else { "UNLISTED" }, WState { active: public, ..st });
+                c.button(
+                    r,
+                    &if public {
+                        crate::loc::tr("ui.lobby2.listed", "LISTED")
+                    } else {
+                        crate::loc::tr("ui.lobby2.unlisted", "UNLISTED")
+                    },
+                    WState { active: public, ..st },
+                );
             }
             Action::MpMutePeer(id) => {
                 let muted = ls.peer(id).is_some_and(|p| self.mutes.is_muted(&p.name));
-                c.button(r, if muted { "UNMUTE" } else { "MUTE" }, WState { active: muted, ..st });
+                c.button(
+                    r,
+                    &if muted {
+                        crate::loc::tr("ui.lobby2.unmute", "UNMUTE")
+                    } else {
+                        crate::loc::tr("ui.lobby2.mute", "MUTE")
+                    },
+                    WState { active: muted, ..st },
+                );
             }
             Action::MpHostSilence(id) => {
                 let s = ls.peer(id).is_some_and(|p| p.silenced);
-                c.button(r, if s { "VOICE" } else { "HUSH" }, WState { active: s, ..st });
+                c.button(
+                    r,
+                    &if s {
+                        crate::loc::tr("ui.lobby2.voice", "VOICE")
+                    } else {
+                        crate::loc::tr("ui.lobby2.hush", "HUSH")
+                    },
+                    WState { active: s, ..st },
+                );
             }
-            Action::MpHostBan(_) => c.button(r, "BAN", st),
+            Action::MpHostBan(_) => c.button(r, &crate::loc::tr("ui.lobby2.ban", "BAN"), st),
+            Action::MpReportPeer(_) => c.button(r, &crate::loc::tr("ui.lobby.report", "REPORT"), st),
             _ => return false,
         }
         true
@@ -393,6 +436,19 @@ impl MenuState {
                     Err(e) => self.set_status(e, true),
                 }
             }
+            Action::MpReportPeer(id) => {
+                let Some(name) = self.room().and_then(|(st, _, _)| st.peer(id)).map(|p| p.name.clone()) else {
+                    return;
+                };
+                // Phase 110: the chat input becomes the report form (category + note, Enter).
+                self.mp_chat_input = format!("/report {name} ");
+                self.focus = FocusField::MpChat;
+                let hint = crate::loc::tr(
+                    "ui.lobby.report_hint",
+                    "Report {name}: add a category (harassment, cheating, offensive-name, spam, griefing, other) and a note, then Enter. /block {name} hides their chat and stops their invites.",
+                );
+                self.set_status(hint.replace("{name}", &name), false);
+            }
             Action::MpHostSilence(id) => {
                 if let MpSession::Host(h) = &mut self.mp_session {
                     let on = !h.state.peer(id).is_some_and(|p| p.silenced);
@@ -449,7 +505,7 @@ impl BrowserPage {
             rating_idx: 0,
             list: Vec::new(),
             selected: None,
-            note: "Press REFRESH to list public lobbies".into(),
+            note: crate::loc::tr("ui.lobby2.press_refresh", "Press REFRESH to list public lobbies"),
             refetch: false,
             rx: None,
         }
@@ -672,7 +728,12 @@ impl MenuState {
     pub(super) fn draw_browser(&self, c: &mut Canvas) {
         let f = Frame::new(c.w, c.h);
         let rv = settings::effective_rendezvous(Some(&self.settings));
-        c.chrome(&f, "LOBBY BROWSER", &format!("Public lobbies on {rv} - filtered on the server"));
+        c.chrome(
+            &f,
+            &crate::loc::tr("ui.lobby2.browser", "LOBBY BROWSER"),
+            &crate::loc::tr("ui.lobby2.browser_sub", "Public lobbies on {r} - filtered on the server")
+                .replace("{r}", &rv),
+        );
         let page = &self.browser;
         let l = browser_layout(c.w, c.h, page);
         let cnt = f.content;
@@ -712,38 +773,72 @@ impl MenuState {
         for (r, act) in self.browser_widgets(c.w, c.h) {
             let st = WState { hover: c.is_hover(r), ..Default::default() };
             match act {
-                Action::Focus(FocusField::BrowserMap) => {
-                    c.text_field(r, &page.filter.map, self.focus == FocusField::BrowserMap, "Map filter (Enter)", st)
-                }
+                Action::Focus(FocusField::BrowserMap) => c.text_field(
+                    r,
+                    &page.filter.map,
+                    self.focus == FocusField::BrowserMap,
+                    &crate::loc::tr("ui.lobby2.map_filter", "Map filter (Enter)"),
+                    st,
+                ),
                 Action::Focus(FocusField::MpPassword) => {
                     let shown = "*".repeat(self.mp_password.chars().count());
-                    c.text_field(r, &shown, self.focus == FocusField::MpPassword, "Lobby password", st)
+                    c.text_field(
+                        r,
+                        &shown,
+                        self.focus == FocusField::MpPassword,
+                        &crate::loc::tr("ui.lobby2.password_hint", "Lobby password"),
+                        st,
+                    )
                 }
                 Action::BrowserMode => {
-                    let m = if page.filter.mode.is_empty() { "any" } else { &page.filter.mode };
-                    c.cycler(r, &format!("Mode: {m}"), st)
+                    let any = crate::loc::tr("ui.lobby2.any", "any");
+                    let m = if page.filter.mode.is_empty() { any.as_str() } else { &page.filter.mode };
+                    c.cycler(r, &crate::loc::tr("ui.lobby2.mode", "Mode: {m}").replace("{m}", m), st)
                 }
-                Action::BrowserFree => c.cycler(r, &format!("Free: {}+", page.filter.min_free), st),
+                Action::BrowserFree => c.cycler(
+                    r,
+                    &crate::loc::tr("ui.lobby2.free", "Free: {n}+").replace("{n}", &page.filter.min_free.to_string()),
+                    st,
+                ),
                 Action::BrowserRating => {
                     let lbl = match RATING_PRESETS[page.rating_idx] {
-                        (None, None) => "Rating: any".to_string(),
-                        (None, Some(hi)) => format!("Rating: <{hi}"),
-                        (Some(lo), None) => format!("Rating: {lo}+"),
-                        (Some(lo), Some(hi)) => format!("Rating: {lo}-{hi}"),
+                        (None, None) => crate::loc::tr("ui.lobby2.rating_any", "Rating: any"),
+                        (None, Some(hi)) => {
+                            crate::loc::tr("ui.lobby2.rating_lt", "Rating: <{n}").replace("{n}", &hi.to_string())
+                        }
+                        (Some(lo), None) => {
+                            crate::loc::tr("ui.lobby2.rating_plus", "Rating: {n}+").replace("{n}", &lo.to_string())
+                        }
+                        (Some(lo), Some(hi)) => crate::loc::tr("ui.lobby2.rating_range", "Rating: {a}-{b}")
+                            .replace("{a}", &lo.to_string())
+                            .replace("{b}", &hi.to_string()),
                     };
                     c.cycler(r, &lbl, st)
                 }
-                Action::BrowserMods => c.cycler(r, &want_label("Mods", page.filter.mods), st),
-                Action::BrowserPassword => c.cycler(r, &want_label("Password", page.filter.password), st),
-                Action::BrowserRefresh => c.button(
+                Action::BrowserMods => {
+                    c.cycler(r, &want_label(&crate::loc::tr("ui.lobby2.mods_label", "Mods"), page.filter.mods), st)
+                }
+                Action::BrowserPassword => c.cycler(
                     r,
-                    if page.busy() { "LOADING..." } else { "REFRESH" },
-                    WState { disabled: page.busy(), ..st },
+                    &want_label(&crate::loc::tr("ui.lobby2.password_label", "Password"), page.filter.password),
+                    st,
                 ),
-                Action::Go(_) => c.button(r, "BACK", st),
+                Action::BrowserRefresh => {
+                    let label = if page.busy() {
+                        crate::loc::tr("ui.lobby2.loading", "LOADING...")
+                    } else {
+                        crate::loc::tr("ui.lobby2.refresh", "REFRESH")
+                    };
+                    c.button(r, &label, WState { disabled: page.busy(), ..st })
+                }
+                Action::Go(_) => c.button(r, &crate::loc::tr("ui.back", "BACK"), st),
                 Action::BrowserJoin => {
                     let ok = page.selected.is_some_and(|i| page.list.get(i).is_some_and(|l| l.free > 0));
-                    c.button(r, "JOIN LOBBY", WState { primary: ok, disabled: !ok, ..st })
+                    c.button(
+                        r,
+                        &crate::loc::tr("ui.lobby2.join", "JOIN LOBBY"),
+                        WState { primary: ok, disabled: !ok, ..st },
+                    )
                 }
                 _ => {}
             }
@@ -878,6 +973,8 @@ mod tests {
             );
             assert!(ws.iter().any(|(_, a)| *a == Action::MpHostBan(10)));
             assert!(!ws.iter().any(|(_, a)| *a == Action::MpMutePeer(HOST_ID)), "no mute button for yourself");
+            assert!(ws.iter().any(|(_, a)| *a == Action::MpReportPeer(10)), "{w}x{h}: report button");
+            assert!(!ws.iter().any(|(_, a)| *a == Action::MpReportPeer(HOST_ID)), "no report button for yourself");
             for (r, _) in &ws {
                 assert!(r.right() <= w + 0.5 && r.bottom() <= h + 0.5, "{w}x{h} offscreen {r:?}");
                 assert!(hit_test(&ws, r.center().0, r.center().1).is_some());
@@ -914,6 +1011,12 @@ mod tests {
         assert!(st.mutes.is_muted("Birch"));
         click(&mut st, Action::MpMutePeer(10));
         assert!(!st.mutes.is_muted("Birch"));
+        // Phase 110: REPORT opens the report line in the chat input.
+        click(&mut st, Action::MpReportPeer(10));
+        assert_eq!(st.mp_chat_input, "/report Birch ");
+        assert_eq!(st.focus, FocusField::MpChat);
+        assert!(st.status.contains("harassment"), "{}", st.status);
+        st.mp_chat_input.clear();
         // Listing needs an invite code (none in tests).
         click(&mut st, Action::MpTogglePublic);
         assert!(st.status_err && st.status.contains("invite code"), "{}", st.status);

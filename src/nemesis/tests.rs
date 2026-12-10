@@ -1,0 +1,602 @@
+use super::*;
+use crate::coach::suite::{synthetic_catalog, synthetic_map};
+use crate::replay::{ReplayRecorder, SessionKind};
+use crate::sim::SCALE;
+use crate::skirmish::{ArmySetup, Command, GameOptions};
+use crate::skirmish_ai::{Difficulty, ScriptedAi};
+
+fn fake_facts(digest: &str, opening: &[&str]) -> GameFacts {
+    GameFacts {
+        digest: digest.to_string(),
+        faction_key: "red".to_string(),
+        map_id: "SYN_VALLEY".to_string(),
+        duration_ticks: 3600,
+        opening: opening.iter().map(|s| s.to_string()).collect(),
+        opening_types: vec![],
+        bucket_values: vec![[100, 0, 0, 10]; MAX_BUCKETS],
+        bucket_samples: vec![10; MAX_BUCKETS],
+        role_counts: BTreeMap::from([("mobile".to_string(), 42u64)]),
+        first_attack_tick: Some(900),
+        first_attack_size: 500,
+        first_attack_target: ATTACK_TARGET_BASE,
+        first_attack_pos: Some((0, 0)),
+        first_attack_cmd_tick: Some(850),
+        attack_commands: 7,
+        enemy_half_value_sum: 1000,
+        army_value_sum: 4000,
+        first_t2_tick: Some(2400),
+        first_t3_tick: None,
+        first_experimental_tick: None,
+        first_air_factory_tick: None,
+        first_naval_factory_tick: None,
+        first_aa_tick: None,
+        total_lost_mass: 1200,
+        home_lost_mass: 300,
+        field_lost_mass: 900,
+        extractor_lost_mass: 72,
+        extractor_lost_count: 2,
+        undefended_extractor_lost: 1,
+        engineer_lost_mass: 52,
+        engineer_lost_count: 1,
+        worst_window_mass: 400,
+        worst_window_tick: 1500,
+        loss_by_band: [100, 400, 700, 0],
+    }
+}
+
+#[test]
+fn clustering_is_deterministic_under_input_shuffle() {
+    let a: Vec<String> = ["factory", "extractor", "generator"].iter().map(|s| s.to_string()).collect();
+    let b: Vec<String> = ["extractor", "extractor", "generator"].iter().map(|s| s.to_string()).collect();
+    let c: Vec<String> = ["point_defense", "radar", "factory"].iter().map(|s| s.to_string()).collect();
+    let base = vec![(a.clone(), 10u32), (b.clone(), 9u32), (c.clone(), 8u32)];
+    let shuffled = vec![(c.clone(), 8u32), (a.clone(), 10u32), (b.clone(), 9u32)];
+    let c1 = cluster_openings(&base);
+    let c2 = cluster_openings(&shuffled);
+    assert_eq!(c1, c2);
+    assert_eq!(c1.len(), 3, "three distinct openings stay three clusters: {c1:?}");
+    assert_eq!(opening_distance(&a, &a), 0);
+    assert!(opening_distance(&a, &b) < opening_distance(&a, &c));
+}
+
+#[test]
+fn model_serialization_roundtrips_and_is_order_independent() {
+    let facts: Vec<GameFacts> = (0..12)
+        .map(|i| {
+            let op: &[&str] = if i % 2 == 0 {
+                &["factory", "extractor", "generator", "factory", "extractor", "point_defense"]
+            } else {
+                &["extractor", "extractor", "generator", "extractor", "factory", "radar"]
+            };
+            fake_facts(&format!("digest{i:02}"), op)
+        })
+        .collect();
+    let m1 = build_model("Tester", &facts);
+    let mut reversed = facts.clone();
+    reversed.reverse();
+    let m2 = build_model("Tester", &reversed);
+    assert_eq!(m1.to_bytes(), m2.to_bytes(), "fact order must not change the model");
+    let back = PlayerModel::from_bytes(&m1.to_bytes()).unwrap();
+    assert_eq!(back, m1);
+    assert_eq!(m1.games, 12);
+    assert_eq!(m1.clusters.len(), 2);
+    assert_eq!(m1.digests, (0..12).map(|i| format!("digest{i:02}")).collect::<Vec<_>>());
+}
+
+#[test]
+fn storage_save_load_forget_in_temp_dir() {
+    let dir = std::env::temp_dir().join(format!("farust-nemesis-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let facts = vec![fake_facts("d1", &["factory", "extractor"])];
+    let model = build_model("Tester", &facts);
+    let path = save_model_in(&dir, &model).unwrap();
+    assert!(path.is_file());
+    std::fs::write(consent_path_in(&dir, "Tester"), "opt-in\n").unwrap();
+    let loaded = load_model_in(&dir, "Tester").unwrap().expect("model loads");
+    assert_eq!(loaded, model);
+    assert!(forget_in(&dir, "Tester"), "forget reports an existing model");
+    assert!(load_model_in(&dir, "Tester").unwrap().is_none());
+    assert!(!forget_in(&dir, "Tester"), "second forget finds nothing");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---------------------------------------------------------------------------
+// Exit tests: scripted stand-ins with fixed openings
+// ---------------------------------------------------------------------------
+
+/// The three scripted openings (red-faction type ids) the stand-in plays.
+const STANDIN_OPENINGS: [&[&str]; 3] = [
+    &["RF", "RM", "RP", "RF", "RM", "RPD"],
+    &["RM", "RM", "RP", "RM", "RF", "RRAD"],
+    &["RPD", "RRAD", "RF", "RM", "RP", "RF"],
+];
+const STANDIN_TOKENS: [&[&str]; 3] = [
+    &["factory", "extractor", "generator", "factory", "extractor", "point_defense"],
+    &["extractor", "extractor", "generator", "extractor", "factory", "radar"],
+    &["point_defense", "radar", "factory", "extractor", "generator", "factory"],
+];
+
+/// Plays one headless game: army 0 is the scripted stand-in (fixed opening,
+/// then tank production + attack moves), army 1 is the hard AI.
+fn record_standin_game(seed: u64, opening_idx: usize) -> Replay {
+    let cat = synthetic_catalog();
+    let map = synthetic_map("SYN_VALLEY");
+    let setups = vec![
+        ArmySetup { name: "StandIn".into(), faction: 0, start: map.starts[0].1, team: 0 },
+        ArmySetup { name: "Opponent".into(), faction: 1, start: map.starts[1].1, team: 1 },
+    ];
+    let header = crate::replay::ReplayHeader {
+        map_id: map.map_id.clone(),
+        seed,
+        setups: setups.clone(),
+        options: GameOptions::default(),
+        mods: vec![],
+        rules: crate::skirmish::RULES_VERSION,
+        mission: None,
+        build: crate::crash::build_id(),
+        mode: None,
+        session: SessionKind::Skirmish,
+        perspective: Some(0),
+    };
+    let mut rec = ReplayRecorder::new(&map.map_id, seed, setups);
+    rec.set_session(SessionKind::Skirmish, Some(0));
+    let mut world = header.build_world(cat, &map, "nemesis stand-in").unwrap();
+    let mut opponent = ScriptedAi::with_difficulty(1, Difficulty::Hard);
+    let acu = world.commander_of(0).unwrap().id;
+    let start = map.starts[0].1;
+    let enemy_start = map.starts[1].1;
+    // Extractors go to the nearest mass points, everything else around base.
+    let mut mass_points: Vec<(i64, i64)> = map.mass_points.clone();
+    mass_points.sort_by_key(|p| (p.0 - start.0).pow(2) + (p.1 - start.1).pow(2));
+    let offsets = [(40, 0), (-40, 0), (0, 40), (0, -40), (40, 28), (-40, -28)];
+    let mut issued = false;
+    let max_ticks = 1800;
+    while world.tick() < max_ticks && world.result().is_none() {
+        let tick = world.tick();
+        if !issued {
+            issued = true;
+            let mut mass_i = 0usize;
+            let mut off_i = 0usize;
+            for (i, ty) in STANDIN_OPENINGS[opening_idx].iter().enumerate() {
+                let (x, y) = if *ty == "RM" {
+                    let p = mass_points[mass_i % mass_points.len()];
+                    mass_i += 1;
+                    p
+                } else {
+                    let o = offsets[off_i % offsets.len()];
+                    off_i += 1;
+                    (start.0 + o.0 * SCALE, start.1 + o.1 * SCALE)
+                };
+                let cmd = Command::Build { builder: acu, unit_type: ty.to_string(), x, y, queue: i > 0 };
+                rec.record(tick, 0, &cmd);
+                world.issue(0, cmd);
+            }
+        }
+        let opening_done = world.units().filter(|u| u.alive && u.army == 0 && u.role.is_structure()).count() >= 6;
+        if opening_done && tick > 0 && tick.is_multiple_of(30) {
+            for fid in world
+                .units()
+                .filter(|u| u.alive && u.army == 0 && u.role.is_factory() && u.production.len() < 4)
+                .map(|u| u.id)
+                .collect::<Vec<_>>()
+            {
+                let cmd = Command::Produce { factory: fid, unit_type: "RT".into(), count: 4 };
+                rec.record(tick, 0, &cmd);
+                world.issue(0, cmd);
+            }
+            let tanks: Vec<UnitId> = world
+                .units()
+                .filter(|u| u.alive && u.army == 0 && u.type_id == "RT" && u.orders.is_empty())
+                .map(|u| u.id)
+                .collect();
+            if tanks.len() >= 4 {
+                let cmd = Command::AttackMove { units: tanks, x: enemy_start.0, y: enemy_start.1, queue: false };
+                rec.record(tick, 0, &cmd);
+                world.issue(0, cmd);
+            }
+        }
+        for cmd in opponent.decide(&world) {
+            rec.record(tick, 1, &cmd);
+            world.issue(1, cmd);
+        }
+        world.step();
+        rec.maybe_checkpoint(world.tick(), world.state_hash());
+    }
+    let mut rep = rec.finish(world.tick(), world.state_hash());
+    rep.header = header;
+    rep
+}
+
+// ---------------------------------------------------------------------------
+// Phase 133 exit: scripted players with player-specific habits
+// ---------------------------------------------------------------------------
+
+/// One scripted player's habits: which Phase 132 opening it plays, how long
+/// after its build queue drains it upgrades its land factory to T2, where
+/// its first attack goes, and how large a wave it waits for.
+#[derive(Clone, Copy)]
+struct Habit {
+    opening: usize,
+    t2_at_tick: u64,
+    attack: (i64, i64),
+    wave: usize,
+}
+
+/// Habit openings (red-faction type ids). Every one starts with a generator
+/// and puts its factory second or last-but-cheap, so the synthetic economy's
+/// starting stockpile can fund it; the token sequences stay distinct.
+const HABIT_OPENINGS: [&[&str]; 3] = [
+    &["RP", "RP", "RP", "RF", "RP", "RM"],
+    &["RP", "RP", "RP", "RM", "RP", "RF"],
+    &["RP", "RP", "RF", "RP", "RPD", "RM"],
+];
+
+const HABITS: [Habit; 3] = [
+    // Rusher: land-first, T2 as soon as possible, straight at the enemy base.
+    Habit { opening: 0, t2_at_tick: 0, attack: (206 * SCALE, 206 * SCALE), wave: 8 },
+    // Eco: extractor-first, late T2, first attack on the mid expansion.
+    Habit { opening: 1, t2_at_tick: 2600, attack: (144 * SCALE, 144 * SCALE), wave: 6 },
+    // Raider: defence-first, mid-late T2, first attack into open field.
+    Habit { opening: 2, t2_at_tick: 600, attack: (100 * SCALE, 180 * SCALE), wave: 5 },
+];
+
+/// Plays one headless game for scripted player `habit` (army 0) vs the easy
+/// AI, optionally with a Nemesis predictor attached to the opponent.
+fn record_habit_game(seed: u64, habit: Habit) -> Replay {
+    record_habit_game_pred(seed, habit, None).0
+}
+
+fn record_habit_game_pred(
+    seed: u64,
+    habit: Habit,
+    model: Option<PlayerModel>,
+) -> (Replay, Option<predict::Prediction>) {
+    let cat = synthetic_catalog();
+    let map = synthetic_map("SYN_VALLEY");
+    let setups = vec![
+        ArmySetup { name: "StandIn".into(), faction: 0, start: map.starts[0].1, team: 0 },
+        ArmySetup { name: "Opponent".into(), faction: 1, start: map.starts[1].1, team: 1 },
+    ];
+    let header = crate::replay::ReplayHeader {
+        map_id: map.map_id.clone(),
+        seed,
+        setups: setups.clone(),
+        options: GameOptions::default(),
+        mods: vec![],
+        rules: crate::skirmish::RULES_VERSION,
+        mission: None,
+        build: crate::crash::build_id(),
+        mode: None,
+        session: SessionKind::Skirmish,
+        perspective: Some(0),
+    };
+    let mut rec = ReplayRecorder::new(&map.map_id, seed, setups);
+    rec.set_session(SessionKind::Skirmish, Some(0));
+    let mut world = header.build_world(cat, &map, "nemesis habit stand-in").unwrap();
+    let mut opponent = ScriptedAi::with_difficulty(1, Difficulty::Easy);
+    if let Some(m) = model {
+        opponent = opponent.with_predictor(m);
+    }
+    let acu = world.commander_of(0).unwrap().id;
+    let start = map.starts[0].1;
+    let mut mass_points: Vec<(i64, i64)> = map.mass_points.clone();
+    mass_points.sort_by_key(|p| (p.0 - start.0).pow(2) + (p.1 - start.1).pow(2));
+    let offsets = [(40, 0), (-40, 0), (0, 40), (0, -40), (40, 28), (-40, -28)];
+    let mut issued = false;
+    let mut upgraded = false;
+    let mut acu_idle_tick: Option<u64> = None;
+    let max_ticks = 7200;
+    while world.tick() < max_ticks && world.result().is_none() {
+        let tick = world.tick();
+        if !issued {
+            issued = true;
+            let mut mass_i = 0usize;
+            let mut off_i = 0usize;
+            for (i, ty) in HABIT_OPENINGS[habit.opening].iter().enumerate() {
+                let (x, y) = if *ty == "RM" {
+                    let p = mass_points[mass_i % mass_points.len()];
+                    mass_i += 1;
+                    p
+                } else {
+                    let o = offsets[off_i % offsets.len()];
+                    off_i += 1;
+                    (start.0 + o.0 * SCALE, start.1 + o.1 * SCALE)
+                };
+                let cmd = Command::Build { builder: acu, unit_type: ty.to_string(), x, y, queue: i > 0 };
+                rec.record(tick, 0, &cmd);
+                world.issue(0, cmd);
+            }
+            // A point defence so the opponent does not kill the factory
+            // mid-upgrade in these long habit games.
+            let cmd = Command::Build {
+                builder: acu,
+                unit_type: "RPD".into(),
+                x: start.0 - 40 * SCALE,
+                y: start.1 - 28 * SCALE,
+                queue: true,
+            };
+            rec.record(tick, 0, &cmd);
+            world.issue(0, cmd);
+        }
+        let opening_done = world.units().filter(|u| u.alive && u.army == 0 && u.role.is_structure()).count() >= 6;
+        let tanks_now = world.units().filter(|u| u.alive && u.army == 0 && u.type_id == "RT").count();
+        // The T2 upgrade only progresses once the ACU stops eating the
+        // stockpile, so habits delay from the tick the build queue drains.
+        if acu_idle_tick.is_none()
+            && issued
+            && tick > 30
+            && world.commander_of(0).is_some_and(|a| a.orders.is_empty() && a.build.is_none())
+        {
+            acu_idle_tick = Some(tick);
+        }
+        let upgrade_due = !upgraded
+            && opening_done
+            && acu_idle_tick.is_some_and(|t| tick >= t + habit.t2_at_tick)
+            && (tanks_now >= habit.wave || acu_idle_tick.is_some_and(|t| tick >= t + habit.t2_at_tick + 900));
+        if upgrade_due {
+            let factory = world
+                .units()
+                .find(|u| {
+                    u.alive
+                        && u.army == 0
+                        && u.type_id == "RF"
+                        && u.orders.is_empty()
+                        && u.build.is_none()
+                        && u.production.is_empty()
+                })
+                .map(|u| u.id);
+            if let Some(f) = factory {
+                let cmd = Command::Upgrade { unit: f, target_type: "RF2".into() };
+                rec.record(tick, 0, &cmd);
+                world.issue(0, cmd);
+                upgraded = true;
+            }
+        }
+        let opening_done = world.units().filter(|u| u.alive && u.army == 0 && u.role.is_structure()).count() >= 6;
+        let upgrading = world
+            .units()
+            .any(|u| u.army == 0 && matches!(u.orders.front(), Some(crate::skirmish::UnitOrder::Upgrade(_))));
+        if opening_done && tick > 0 && tick.is_multiple_of(30) {
+            if !upgrading && !upgrade_due {
+                for fid in world
+                    .units()
+                    .filter(|u| u.alive && u.army == 0 && u.role.is_factory() && u.production.len() < 4)
+                    .map(|u| u.id)
+                    .collect::<Vec<_>>()
+                {
+                    let cmd = Command::Produce { factory: fid, unit_type: "RT".into(), count: 4 };
+                    rec.record(tick, 0, &cmd);
+                    world.issue(0, cmd);
+                }
+            }
+            let tanks: Vec<UnitId> = world
+                .units()
+                .filter(|u| u.alive && u.army == 0 && u.type_id == "RT" && u.orders.is_empty())
+                .map(|u| u.id)
+                .collect();
+            if tanks.len() >= habit.wave {
+                let cmd = Command::AttackMove { units: tanks, x: habit.attack.0, y: habit.attack.1, queue: false };
+                rec.record(tick, 0, &cmd);
+                world.issue(0, cmd);
+            }
+        }
+        for cmd in opponent.decide(&world) {
+            rec.record(tick, 1, &cmd);
+            world.issue(1, cmd);
+        }
+        world.step();
+        rec.maybe_checkpoint(world.tick(), world.state_hash());
+    }
+    let mut rep = rec.finish(world.tick(), world.state_hash());
+    rep.header = header;
+    (rep, opponent.prediction().cloned())
+}
+
+#[test]
+fn predictor_ai_predicts_in_match_and_stays_deterministic() {
+    // Prior model whose clusters are the three habit openings (fake facts).
+    let mut facts = Vec::new();
+    for (i, h) in HABIT_OPENINGS.iter().enumerate() {
+        let tokens: Vec<&str> = h
+            .iter()
+            .map(|t| match *t {
+                "RF" => "factory",
+                "RM" => "extractor",
+                "RP" => "generator",
+                "RPD" => "point_defense",
+                _ => "radar",
+            })
+            .collect();
+        for j in 0..6 {
+            facts.push(fake_facts2(
+                &format!("h{i}-{j}"),
+                &tokens,
+                Some([3900, 6400, 4400][i]),
+                [ATTACK_TARGET_BASE, ATTACK_TARGET_EXPANSION, ATTACK_TARGET_FIELD][i],
+            ));
+        }
+    }
+    let model = build_model("StandIn", &facts);
+    let (rep1, pred1) = record_habit_game_pred(13900, HABITS[0], Some(model.clone()));
+    let (rep2, pred2) = record_habit_game_pred(13900, HABITS[0], Some(model));
+    assert_eq!(rep1.final_hash, rep2.final_hash, "predictor games must stay deterministic");
+    let pred = pred1.expect("predictor AI must have a prediction after thinking");
+    assert_eq!(pred, pred2.unwrap(), "same scouting, same prediction");
+    assert_eq!(pred.cluster_weights.iter().sum::<i64>(), 1000);
+    assert_eq!(pred.t2.iter().sum::<i64>(), 1000);
+    assert!((1..=3).contains(&pred.attack_target_class));
+    // Without a predictor the same AI has no prediction (other paths untouched).
+    let (_, none_pred) = record_habit_game_pred(13900, HABITS[0], None);
+    assert!(none_pred.is_none());
+}
+
+fn fake_facts2(digest: &str, opening: &[&str], t2: Option<u64>, target: u8) -> GameFacts {
+    let mut f = fake_facts(digest, opening);
+    f.first_t2_tick = t2;
+    f.first_attack_target = target;
+    f
+}
+
+#[test]
+fn predictor_bayesian_update_shifts_to_the_scouted_opening() {
+    let early: &[&str] = &["generator", "generator", "generator", "factory", "generator", "extractor"];
+    let late: &[&str] = &["generator", "generator", "generator", "extractor", "generator", "factory"];
+    let mut facts = Vec::new();
+    for i in 0..8 {
+        facts.push(fake_facts2(&format!("early{i}"), early, Some(2400), ATTACK_TARGET_BASE));
+        facts.push(fake_facts2(&format!("late{i}"), late, Some(6300), ATTACK_TARGET_EXPANSION));
+    }
+    let model = build_model("P", &facts);
+    assert_eq!(model.clusters.len(), 2, "two openings, two clusters: {}", model.format_text());
+    let mut pred = predict::Predictor::new(model.clone());
+    let prior = pred.predict(600);
+    pred.observe(&predict::ScoutObservation {
+        tick: 600,
+        opening: late.iter().map(|s| s.to_string()).collect(),
+        seen_t2: false,
+        seen_t3: false,
+        comp_counts: [0; 4],
+    });
+    let post = pred.predict(600);
+    let late_cluster =
+        assign_opening(&late.iter().map(|s| s.to_string()).collect::<Vec<_>>(), &model.clusters).unwrap();
+    assert_eq!(pred.best_cluster(), Some(late_cluster), "posterior must pick the scouted opening's cluster");
+    assert!(post.cluster_weights[late_cluster] > prior.cluster_weights[late_cluster]);
+    // The late cluster's T2 bin (6300 -> bin 7) gains over the prior.
+    assert!(
+        post.t2[pred_bin(Some(6300))] > prior.t2[pred_bin(Some(6300))],
+        "post {:?} vs prior {:?}",
+        post.t2,
+        prior.t2
+    );
+    assert_eq!(post.attack_target_class, ATTACK_TARGET_EXPANSION);
+    for dist in [&post.t2, &post.t3, &post.attack_time] {
+        assert_eq!(dist.iter().sum::<i64>(), 1000, "permille distribution sums to 1000: {dist:?}");
+    }
+    assert_eq!(post.attack_target.iter().sum::<i64>(), 1000);
+    // Determinism: a fresh predictor fed the same observation agrees exactly.
+    let mut pred2 = predict::Predictor::new(model);
+    pred2.observe(&predict::ScoutObservation {
+        tick: 600,
+        opening: late.iter().map(|s| s.to_string()).collect(),
+        seen_t2: false,
+        seen_t3: false,
+        comp_counts: [0; 4],
+    });
+    assert_eq!(pred2.predict(600), post);
+}
+
+#[test]
+fn phase133_exit_heldout_beats_population_baseline() {
+    // Train/held-out replay sets, headless: 3 scripted players with distinct
+    // habits, 12 train + 6 held-out games each. Games run 5-at-a-time
+    // (about a quarter of this machine's cores).
+    const TRAIN: u64 = 12;
+    const HELDOUT: u64 = 6;
+    let jobs: Vec<(usize, bool, u64)> = (0..3usize)
+        .flat_map(|p| {
+            (0..TRAIN)
+                .map(move |i| (p, true, 13300 + (p as u64) * 1000 + i))
+                .chain((0..HELDOUT).map(move |i| (p, false, 13800 + (p as u64) * 1000 + i)))
+        })
+        .collect();
+    let mut results: Vec<Vec<(usize, bool, GameFacts)>> = Vec::new();
+    for chunk in jobs.chunks(5) {
+        let mut handles = Vec::new();
+        for &(p, is_train, seed) in chunk {
+            handles.push(std::thread::spawn(move || {
+                let rep = record_habit_game(seed, HABITS[p]);
+                let f = extract_game_facts(&rep, synthetic_catalog(), &synthetic_map("SYN_VALLEY"), 0)
+                    .expect("habit replay extracts");
+                (p, is_train, f)
+            }));
+        }
+        let mut done: Vec<(usize, bool, GameFacts)> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        results.push(std::mem::take(&mut done));
+    }
+    let all: Vec<(usize, bool, GameFacts)> = results.into_iter().flatten().collect();
+    let train_of = |p: usize| -> Vec<GameFacts> {
+        all.iter().filter(|(q, t, _)| *q == p && *t).map(|(_, _, f)| f.clone()).collect()
+    };
+    let held_of = |p: usize| -> Vec<GameFacts> {
+        all.iter().filter(|(q, t, _)| *q == p && !*t).map(|(_, _, f)| f.clone()).collect()
+    };
+    let logloss =
+        |probs: &[i64], outcome: usize| -> f64 { -(predict::scored_permille(probs, outcome) as f64 / 1000.0).ln() };
+    let (mut pt2, mut bt2, mut ptg, mut btg) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    let (mut n_t2, mut n_tg) = (0usize, 0usize);
+    for p in 0..3usize {
+        let personal_model = build_model(&format!("Player{p}"), &train_of(p));
+        let pooled: Vec<GameFacts> = (0..3usize).filter(|&q| q != p).flat_map(&train_of).collect();
+        let pop_model = build_model("population", &pooled);
+        for f in held_of(p) {
+            let obs = predict::ScoutObservation {
+                tick: 600,
+                opening: f.opening.clone(),
+                seen_t2: false,
+                seen_t3: false,
+                comp_counts: [0; 4],
+            };
+            let mut personal = predict::Predictor::new(personal_model.clone());
+            personal.observe(&obs);
+            let pp = personal.predict(600);
+            let mut pop = predict::Predictor::new(pop_model.clone());
+            pop.observe(&obs);
+            let bp = pop.predict(600);
+            pt2 += logloss(&pp.t2, pred_bin(f.first_t2_tick));
+            bt2 += logloss(&bp.t2, pred_bin(f.first_t2_tick));
+            n_t2 += 1;
+            if (ATTACK_TARGET_BASE..=ATTACK_TARGET_FIELD).contains(&f.first_attack_target) {
+                ptg += logloss(&pp.attack_target, (f.first_attack_target - 1) as usize);
+                btg += logloss(&bp.attack_target, (f.first_attack_target - 1) as usize);
+                n_tg += 1;
+            }
+        }
+    }
+    assert!(n_t2 >= 18 && n_tg >= 15, "held-out coverage: t2 {n_t2}, target {n_tg}");
+    let (pt2, bt2, ptg, btg) = (pt2 / n_t2 as f64, bt2 / n_t2 as f64, ptg / n_tg as f64, btg / n_tg as f64);
+    eprintln!(
+        "phase133 exit: T2 log-loss personal {pt2:.3} vs population {bt2:.3} ({:.1}% better, n={n_t2}); \
+         first-attack target {ptg:.3} vs {btg:.3} ({:.1}% better, n={n_tg})",
+        (bt2 - pt2) / bt2 * 100.0,
+        (btg - ptg) / btg * 100.0
+    );
+    assert!(pt2 <= bt2 * 0.8, "T2 timing: personal {pt2:.3} must beat population {bt2:.3} by >= 20%");
+    assert!(ptg <= btg * 0.8, "attack target: personal {ptg:.3} must beat population {btg:.3} by >= 20%");
+}
+
+#[test]
+fn phase132_exit_50_standin_replays_byte_identical_and_openings_match() {
+    let cat = synthetic_catalog();
+    let map = synthetic_map("SYN_VALLEY");
+    let mut replays = Vec::new();
+    let mut expected: Vec<Vec<String>> = Vec::new();
+    for i in 0..50u64 {
+        let opening_idx = (i % 3) as usize;
+        replays.push(record_standin_game(13200 + i, opening_idx));
+        expected.push(STANDIN_TOKENS[opening_idx].iter().map(|s| s.to_string()).collect());
+    }
+    // Rebuild twice from the same 50 replays (full re-extraction each time).
+    let facts1: Vec<GameFacts> = replays.iter().map(|r| extract_game_facts(r, cat.clone(), &map, 0).unwrap()).collect();
+    let facts2: Vec<GameFacts> = replays.iter().map(|r| extract_game_facts(r, cat.clone(), &map, 0).unwrap()).collect();
+    assert_eq!(facts1, facts2, "extraction itself must be deterministic");
+    let model1 = build_model("StandIn", &facts1);
+    let model2 = build_model("StandIn", &facts2);
+    assert_eq!(model1.to_bytes(), model2.to_bytes(), "model rebuilt twice from 50 replays must be byte-identical");
+    assert_eq!(model1.games, 50);
+
+    // The model's opening cluster for each game must match its scripted opening.
+    let mut matched = 0usize;
+    for (facts, want) in facts1.iter().zip(&expected) {
+        let idx = assign_opening(&facts.opening, &model1.clusters).expect("clusters exist");
+        if model1.clusters[idx].medoid == *want {
+            matched += 1;
+        }
+    }
+    eprintln!("phase132 exit: opening cluster matched {matched}/50 games; clusters={:?}", model1.clusters);
+    assert!(
+        matched * 100 >= 50 * 95,
+        "opening cluster matched scripted opening in {matched}/50 games (< 95%)\nmodel: {}",
+        model1.format_text()
+    );
+}

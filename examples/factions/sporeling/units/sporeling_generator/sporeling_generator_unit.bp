@@ -1,0 +1,21 @@
+-- Generator gameplay blueprint (scaffolded by `farust faction new`, Phase 130).
+-- Edit freely: stats, weapons, categories. Art lives in factions/sporeling/units/sporeling_generator.bp.
+UnitBlueprint {
+    BlueprintId = 'sporeling_generator',
+    Description = 'Photosynth Pod',
+    Categories = { 'SELECTABLE', 'SPORELING', 'TECH1', 'VISIBLETORECON', 'RECLAIMABLE', 'STRUCTURE', 'SORTECONOMY', 'LAND', 'ENERGYPRODUCTION', 'BUILTBYTIER1ENGINEER', 'BUILTBYTIER2ENGINEER', 'BUILTBYTIER3ENGINEER', 'BUILTBYCOMMANDER', 'BUILTBYTIER2COMMANDER', 'BUILTBYTIER3COMMANDER' },
+    Defense = { MaxHealth = 600, Health = 600, RegenRate = 0, ArmorType = 'Structure' },
+    Display = { ContentUnit = 'sporeling_generator', UniformScale = 1 },
+    Economy = {
+        BuildCostMass = 75,
+        BuildCostEnergy = 750,
+        BuildTime = 125,
+        ProductionPerSecondEnergy = 20,
+    },
+    General = { UnitName = 'Photosynth Pod', TechLevel = 'RULEUTL_Basic' },
+    Intel = { VisionRadius = 20 },
+    Physics = { MotionType = 'RULEUMT_None', MaxSpeed = 0, SkirtSizeX = 2, SkirtSizeZ = 2, SkirtOffsetX = 0, SkirtOffsetZ = 0 },
+    Footprint = { SizeX = 2, SizeZ = 2 },
+    Help = 'Photosynth Pod: drinks starlight for a steady energy trickle.',
+    SizeX = 2, SizeY = 1.6, SizeZ = 2,
+}

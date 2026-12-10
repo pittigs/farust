@@ -1,3 +1,13 @@
+//! Forged Alliance `.scd` archives (plain zip files) and the game folder layout.
+//!
+//! Everything FARust reads from the install goes through here: listing an archive
+//! ([`list_scd`]), reading one entry exactly or case-insensitively ([`read_scd_file`],
+//! [`read_scd_file_ci`]) or every entry matching a filter ([`read_scd_matching`]). Entry sizes
+//! are capped ([`MAX_ARCHIVE_ENTRY_BYTES`], [`read_entry_bounded`]) and never trusted from the
+//! header, so a damaged or hostile archive fails with an error instead of exhausting memory.
+//! [`default_game_dir`] resolves the install folder (see [`crate::platform`]). The zip crate
+//! is built with `deflate` only — FA archives are deflate or stored.
+
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};

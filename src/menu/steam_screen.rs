@@ -375,40 +375,89 @@ impl MenuState {
     pub(super) fn draw_steam(&self, c: &mut Canvas) {
         let f = Frame::new(c.w, c.h);
         let Some(api) = self.steam_api() else {
-            let why = steam_net::init_note().unwrap_or(if steam_net::compiled_in() {
-                "Steam is not running"
-            } else {
-                "this build has no Steam support (cargo build --features steam)"
+            let why_owned = steam_net::init_note().map(str::to_string).unwrap_or_else(|| {
+                if steam_net::compiled_in() {
+                    crate::loc::tr("ui.steam.not_running", "Steam is not running")
+                } else {
+                    crate::loc::tr(
+                        "ui.steam.no_support",
+                        "this build has no Steam support (cargo build --features steam)",
+                    )
+                }
             });
-            c.chrome(&f, "STEAM", why);
+            let why: &str = &why_owned;
+            c.chrome(&f, &crate::loc::tr("ui.steam.title", "STEAM"), why);
             for (r, act) in self.steam_widgets(c.w, c.h) {
                 if act == Action::Go(ScreenId::Multiplayer) {
-                    c.button(r, "BACK", WState { hover: c.is_hover(r), ..Default::default() });
+                    c.button(
+                        r,
+                        &crate::loc::tr("ui.back", "BACK"),
+                        WState { hover: c.is_hover(r), ..Default::default() },
+                    );
                 }
             }
             c.footer_status(&f, &self.status, if self.status_err { theme::bad() } else { theme::DIM });
             return;
         };
         let user = api.user();
-        c.chrome(&f, "STEAM", &format!("Lobbies, invites and the Steam Datagram Relay - App ID {}", user.app_id));
+        c.chrome(
+            &f,
+            &crate::loc::tr("ui.steam.title", "STEAM"),
+            &crate::loc::tr("ui.steam.subtitle", "Lobbies, invites and the Steam Datagram Relay - App ID {a}")
+                .replace("{a}", &user.app_id.to_string()),
+        );
         let rows = self.steam.rows();
         let l = steam_layout(c.w, c.h, rows.len());
-        let lin = c.titled_panel(l.left, "HOST");
-        c.text(lin.x + 12.0, lin.y + 4.0, body(15.0), &format!("Signed in as {}", user.name), theme::TEXT);
+        let lin = c.titled_panel(l.left, &crate::loc::tr("ui.steam.host", "HOST"));
+        c.text(
+            lin.x + 12.0,
+            lin.y + 4.0,
+            body(15.0),
+            &crate::loc::tr("ui.steam.signed_in", "Signed in as {n}").replace("{n}", &user.name),
+            theme::TEXT,
+        );
         let note = if user.app_id == steam_net::DEFAULT_APP_ID {
-            "Test App ID 480: Steam shows you as 'Spacewar'"
+            crate::loc::tr("ui.steam.test_app", "Test App ID 480: Steam shows you as 'Spacewar'")
         } else {
-            "Own App ID"
+            crate::loc::tr("ui.steam.own_app", "Own App ID")
         };
-        c.text(lin.x + 12.0, lin.y + 30.0, body(13.0), note, theme::DIM);
-        c.text(lin.x + 12.0, lin.y + 54.0, body(13.0), "Friends need farust running with Steam.", theme::DIM);
-        c.text(l.public.x - 178.0, l.public.y + 5.0, bold(13.0), "PUBLIC LOBBY", theme::DIM);
+        c.text(lin.x + 12.0, lin.y + 30.0, body(13.0), &note, theme::DIM);
+        c.text(
+            lin.x + 12.0,
+            lin.y + 54.0,
+            body(13.0),
+            &crate::loc::tr("ui.steam.friends_need", "Friends need farust running with Steam."),
+            theme::DIM,
+        );
+        c.text(
+            l.public.x - 178.0,
+            l.public.y + 5.0,
+            bold(13.0),
+            &crate::loc::tr("ui.steam.public", "PUBLIC LOBBY"),
+            theme::DIM,
+        );
         if self.steam.lobby.is_some() && !matches!(self.mp_session, MpSession::None) {
-            let who = if self.steam.hosting { "Hosting" } else { "In" };
-            c.text(lin.x + 12.0, l.invite_dialog.y - 26.0, bold(13.0), &format!("{who} a Steam lobby"), theme::ACCENT);
+            let who = if self.steam.hosting {
+                crate::loc::tr("ui.steam.hosting", "Hosting")
+            } else {
+                crate::loc::tr("ui.steam.in_word", "In")
+            };
+            c.text(
+                lin.x + 12.0,
+                l.invite_dialog.y - 26.0,
+                bold(13.0),
+                &crate::loc::tr("ui.steam.in_lobby", "{w} a Steam lobby").replace("{w}", &who),
+                theme::ACCENT,
+            );
         }
-        let rin = c.titled_panel(l.right, "FRIENDS & LOBBIES");
-        c.text(rin.x + 12.0, rin.y + 4.0, body(13.0), "Friends' lobbies first, then public farust lobbies", theme::DIM);
+        let rin = c.titled_panel(l.right, &crate::loc::tr("ui.steam.friends", "FRIENDS & LOBBIES"));
+        c.text(
+            rin.x + 12.0,
+            rin.y + 4.0,
+            body(13.0),
+            &crate::loc::tr("ui.steam.friends_hint", "Friends' lobbies first, then public farust lobbies"),
+            theme::DIM,
+        );
         for (i, (r, row)) in l.rows.iter().zip(&rows).enumerate() {
             let sel = self.steam.selected == Some(i);
             if sel || c.is_hover(*r) {
@@ -424,19 +473,35 @@ impl MenuState {
             c.text(r.x + 8.0, r.y + 6.0, body(14.0), &text, color);
         }
         if rows.is_empty() {
-            c.text(rin.x + 12.0, rin.y + 60.0, body(14.0), "Nothing yet - REFRESH asks Steam", theme::DIM);
+            c.text(
+                rin.x + 12.0,
+                rin.y + 60.0,
+                body(14.0),
+                &crate::loc::tr("ui.steam.nothing", "Nothing yet - REFRESH asks Steam"),
+                theme::DIM,
+            );
         }
         for (r, act) in self.steam_widgets(c.w, c.h) {
             let st = WState { hover: c.is_hover(r), ..Default::default() };
             match act {
                 Action::SteamTogglePublic => c.checkbox(r, self.steam.public, st),
-                Action::SteamHost => c.button(r, "HOST STEAM LOBBY", WState { primary: true, ..st }),
-                Action::SteamRefresh => c.button(r, "REFRESH", st),
-                Action::SteamInviteDialog => c.button(r, "STEAM INVITE DIALOG", st),
-                Action::Go(ScreenId::MpLobby) => c.button(r, "RETURN TO LOBBY", st),
-                Action::SteamInvite(_) => c.button(r, "INVITE", WState { primary: true, ..st }),
-                Action::SteamJoin => c.button(r, "JOIN", WState { primary: true, ..st }),
-                Action::Go(ScreenId::Multiplayer) => c.button(r, "BACK", st),
+                Action::SteamHost => c.button(
+                    r,
+                    &crate::loc::tr("ui.steam.host_lobby", "HOST STEAM LOBBY"),
+                    WState { primary: true, ..st },
+                ),
+                Action::SteamRefresh => c.button(r, &crate::loc::tr("ui.lobby2.refresh", "REFRESH"), st),
+                Action::SteamInviteDialog => {
+                    c.button(r, &crate::loc::tr("ui.steam.invite_dialog", "STEAM INVITE DIALOG"), st)
+                }
+                Action::Go(ScreenId::MpLobby) => c.button(r, &crate::loc::tr("ui.steam.return", "RETURN TO LOBBY"), st),
+                Action::SteamInvite(_) => {
+                    c.button(r, &crate::loc::tr("ui.steam.invite", "INVITE"), WState { primary: true, ..st })
+                }
+                Action::SteamJoin => {
+                    c.button(r, &crate::loc::tr("ui.steam.join", "JOIN"), WState { primary: true, ..st })
+                }
+                Action::Go(ScreenId::Multiplayer) => c.button(r, &crate::loc::tr("ui.back", "BACK"), st),
                 _ => {}
             }
         }

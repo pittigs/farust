@@ -29,7 +29,7 @@ const FACTIONS: [(&str, &str); 7] = [
 #[derive(Debug, Clone)]
 pub(crate) struct AuditRow {
     pub id: String,
-    pub faction: &'static str,
+    pub faction: String,
     pub icon: String,
     pub source: IconSource,
     pub content: bool,
@@ -47,11 +47,23 @@ pub(crate) struct Audit {
     pub mismatches: Vec<String>,
 }
 
-fn faction_of(id: &str, cats: &BTreeSet<String>) -> Option<&'static str> {
-    FACTIONS.iter().find(|(_, c)| cats.contains(*c)).map(|(k, _)| *k).or_else(|| {
-        let p = id.split('_').next()?.to_ascii_lowercase();
-        FACTIONS.iter().find(|(k, _)| *k == p).map(|(k, _)| *k)
-    })
+fn faction_of(id: &str, cats: &BTreeSet<String>, catalog: &crate::skirmish::Catalog) -> Option<String> {
+    FACTIONS
+        .iter()
+        .find(|(_, c)| cats.contains(*c))
+        .map(|(k, _)| k.to_string())
+        .or_else(|| {
+            let p = id.split('_').next()?.to_ascii_lowercase();
+            FACTIONS.iter().find(|(k, _)| *k == p).map(|(k, _)| k.to_string())
+        })
+        // Phase 130: mod factions, by their blueprint category.
+        .or_else(|| {
+            catalog
+                .factions
+                .iter()
+                .find(|f| !f.category.is_empty() && cats.contains(&f.category))
+                .map(|f| f.key.clone())
+        })
 }
 
 /// Audits `catalog` (with the blueprint `roots` it was built from, mods applied) against the
@@ -69,7 +81,7 @@ pub(crate) fn audit(
     for (id, t) in &catalog.types {
         let cats =
             roots.get(&id.to_ascii_uppercase()).map(crate::strategic_icons::blueprint_categories).unwrap_or_default();
-        let Some(faction) = faction_of(id, &cats) else { continue };
+        let Some(faction) = faction_of(id, &cats, catalog) else { continue };
         let icon = names.get(id).cloned().unwrap_or_else(|| t.strategic_icon.to_ascii_lowercase());
         let content = needs_classified_icon(t);
         let source = atlas.sources.get(&icon).copied().unwrap_or(IconSource::Generic);
@@ -172,7 +184,7 @@ pub fn cmd_icon_audit(args: &[String]) -> Result<(), String> {
 
     let mut per: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
     for r in &rows {
-        let e = per.entry(r.faction).or_default();
+        let e = per.entry(r.faction.as_str()).or_default();
         e.0 += 1;
         e.1 += usize::from(r.proper);
     }
@@ -186,7 +198,7 @@ pub fn cmd_icon_audit(args: &[String]) -> Result<(), String> {
             o.push_str(&format!(
                 "    {{\"id\": {}, \"faction\": {}, \"icon\": {}, \"source\": {}, \"content\": {}, \"domain\": {}, \"rest\": [{}, {}], \"selected\": [{}, {}], \"over\": [{}, {}], \"proper\": {}}}{}\n",
                 json_str(&r.id),
-                json_str(r.faction),
+                json_str(&r.faction),
                 json_str(&r.icon),
                 json_str(source_label(r.source)),
                 r.content,

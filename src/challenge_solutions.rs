@@ -359,6 +359,9 @@ pub fn solver(id: &str) -> Option<Box<dyn Solver>> {
         "broadside" => Box::new(Broadside::default()),
         "spider_walk" => Box::new(Fighters::new(&["UAB2301", "UAB2101"], Some(at(370, 385)), false)),
         "colossus" => Box::new(Colossus::default()),
+        "bloom_roots" => Box::new(PlanSolver::new(bloom_roots_plan())),
+        "rustborn_salvage" => Box::new(RustbornSalvage::default()),
+        "lattice_network" => Box::new(PlanSolver::new(lattice_network_plan())),
         _ => return None,
     };
     Some(s)
@@ -830,4 +833,118 @@ impl Solver for Broadside {
         de.think(w, me, &ds, &mut out);
         out
     }
+}
+
+/// `bloom_roots` (Verdant Bloom tutorial, Open Palms ARMY_1 at 134,124):
+/// plant 3 Root Nodes, 3 Tap Roots, a Sun Spire, and a Land Nursery inside the root network,
+/// then grow 6 Thornbacks.
+fn bloom_roots_plan() -> Vec<Step> {
+    let tap = || build("BLOOM_TAP_ROOT", mex_near(134, 124, 60));
+    let sun = || build("BLOOM_SUN_SPIRE", Site::Near(at(134, 120)));
+    vec![
+        tap(),
+        tap(),
+        build("BLOOM_ROOT_NODE", Site::Near(at(134, 118))),
+        build("BLOOM_LAND_NURSERY", Site::Near(at(134, 124))),
+        sun(),
+        tap(),
+        Step::Produce { factory: "BLOOM_LAND_NURSERY".into(), unit: "BLOOM_SEEDLING".into(), n: 1 },
+        Step::Produce { factory: "BLOOM_LAND_NURSERY".into(), unit: "BLOOM_THORNBACK".into(), n: 6 },
+        build("BLOOM_ROOT_NODE", Site::Near(at(142, 124))),
+        build("BLOOM_ROOT_NODE", Site::Near(at(126, 124))),
+        sun(),
+    ]
+}
+
+/// `rustborn_salvage` (Rustborn Salvage Fleets tutorial, Blasted Rock plateau at 128,128):
+/// Pickers reclaim the nearby rock fields into salvage holds, Foreman builds Tappers, Generators,
+/// and a Field Depot, while the anchored Land Crawler T1 produces Haulers, Clankers, and Tripods.
+#[derive(Default)]
+struct RustbornSalvage {
+    plan: Option<BuildPlan>,
+    queued: bool,
+}
+
+impl Solver for RustbornSalvage {
+    fn think(&mut self, w: &Skirmish, me: ArmyId) -> Vec<Command> {
+        let mut out = Vec::new();
+        let plan = self.plan.get_or_insert_with(|| {
+            let tap = || build_by("RUSTBORN_FOREMAN", "RUSTBORN_TAPPER", mex_near(128, 128, 50));
+            let pgen = || build_by("RUSTBORN_FOREMAN", "RUSTBORN_GENERATOR", Site::Near(at(124, 124)));
+            let mut p = BuildPlan::new(vec![
+                tap(),
+                tap(),
+                pgen(),
+                build_by("RUSTBORN_FOREMAN", "RUSTBORN_FIELD_DEPOT", Site::Near(at(128, 122))),
+                pgen(),
+                tap(),
+            ]);
+            p.assist = false;
+            p
+        });
+        plan.think(w, me, &mut out);
+        if !self.queued
+            && let Some(crawler) = mine(w, me).find(|u| u.type_id == "RUSTBORN_LAND_CRAWLER_T1")
+        {
+            self.queued = true;
+            out.push(Command::Produce { factory: crawler.id, unit_type: "RUSTBORN_HAULER".into(), count: 2 });
+            out.push(Command::Produce { factory: crawler.id, unit_type: "RUSTBORN_CLANKER".into(), count: 4 });
+            out.push(Command::Produce { factory: crawler.id, unit_type: "RUSTBORN_TRIPOD".into(), count: 2 });
+        }
+        if !w.tick().is_multiple_of(5) {
+            return out;
+        }
+        let drop_pos = mine(w, me)
+            .find(|u| {
+                matches!(u.type_id.as_str(), "RUSTBORN_FIELD_DEPOT" | "RUSTBORN_LAND_CRAWLER_T1" | "RUSTBORN_FOREMAN")
+            })
+            .map(pos)
+            .unwrap_or_else(|| at(128, 128));
+        let mut taken: Vec<(i64, i64)> = Vec::new();
+        for e in mine(w, me).filter(|u| u.role == Role::Engineer) {
+            if let Some(crate::skirmish::UnitOrder::Reclaim { x, y }) = e.orders.front() {
+                taken.push((*x, *y));
+            }
+        }
+        for e in mine(w, me).filter(|u| u.role == Role::Engineer && u.orders.is_empty() && u.build.is_none()) {
+            let cap = w.unit_hold_cap(e);
+            if cap > 0 && e.salv.hold >= cap * 8 / 10 && d2(pos(e), drop_pos) > (6 * U as i128).pow(2) {
+                out.push(Command::Move { units: vec![e.id], x: drop_pos.0, y: drop_pos.1, queue: false });
+                continue;
+            }
+            let best = w
+                .props()
+                .filter(|p| p.mass > 0 && !taken.iter().any(|t| d2(*t, p.pos) < (2 * U as i128).pow(2)))
+                .min_by_key(|p| (d2(p.pos, pos(e)) / (p.mass as i128).max(1), p.pos));
+            if let Some(p) = best {
+                taken.push(p.pos);
+                out.push(Command::Reclaim { units: vec![e.id], x: p.pos.0, y: p.pos.1, queue: false });
+            }
+        }
+        out
+    }
+}
+
+/// `lattice_network` (The Lattice tutorial, Winter Duel ARMY_2 at 24,130):
+/// build Siphons, Cores, 3 Node Pylons, and a Land Matrix inside the control field,
+/// then produce 1 Walker Node and 6 Prism Drones.
+fn lattice_network_plan() -> Vec<Step> {
+    let siphon = || build("LATTICE_SIPHON", mex_near(24, 130, 60));
+    let core = || build("LATTICE_CORE", Site::Near(at(28, 124)));
+    vec![
+        siphon(),
+        siphon(),
+        core(),
+        core(),
+        build("LATTICE_NODE_PYLON", Site::Near(at(32, 130))),
+        build("LATTICE_LAND_MATRIX", Site::Near(at(30, 128))),
+        Step::Produce { factory: "LATTICE_LAND_MATRIX".into(), unit: "LATTICE_SEED".into(), n: 1 },
+        Step::Produce { factory: "LATTICE_LAND_MATRIX".into(), unit: "LATTICE_WALKER_NODE".into(), n: 1 },
+        Step::Produce { factory: "LATTICE_LAND_MATRIX".into(), unit: "LATTICE_PRISM_DRONE".into(), n: 6 },
+        siphon(),
+        core(),
+        core(),
+        build("LATTICE_NODE_PYLON", Site::Near(at(38, 124))),
+        build("LATTICE_NODE_PYLON", Site::Near(at(38, 136))),
+    ]
 }

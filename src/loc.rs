@@ -93,6 +93,8 @@ pub fn normalize_lang(raw: &str) -> String {
         "tw" | "zh_tw" | "zh-tw" => "tw".to_string(),
         "kr" | "ko" | "ko_kr" => "kr".to_string(),
         "jp" | "ja" | "ja_jp" => "jp".to_string(),
+        "pseudo" | "pseudo-loc" | "pseudoloc" => "pseudo".to_string(),
+        "rtl" | "pseudo-rtl" | "pseudortl" => "rtl".to_string(),
         other => other.split(['_', '-']).next().unwrap_or(other).to_string(),
     }
 }
@@ -112,8 +114,78 @@ pub fn language_display_name(code: &str) -> String {
         "tw" => "繁體中文 (TW)".to_string(),
         "kr" => "한국어 (KR)".to_string(),
         "jp" => "日本語 (JP)".to_string(),
+        "pseudo" => "Pseudo (test)".to_string(),
+        "rtl" => "Pseudo-RTL (test)".to_string(),
         other => other.to_ascii_uppercase(),
     }
+}
+
+/// Phase 115: true for RTL languages (real codes + the `rtl` pseudo-RTL test language).
+#[allow(dead_code)] // layout API for RTL screens; exercised by phase115 tests
+pub fn is_rtl(lang: &str) -> bool {
+    matches!(normalize_lang(lang).as_str(), "rtl" | "ar" | "he" | "fa" | "ur")
+}
+
+/// Phase 115: mirrors an x-interval inside `canvas_w` for RTL layout (`[x, x+w] -> [W-x-w, W-x]`).
+#[allow(dead_code)] // layout API for RTL screens; exercised by phase115 tests
+pub fn mirror_x(x: f32, w: f32, canvas_w: f32) -> f32 {
+    canvas_w - x - w
+}
+
+fn accent_char(c: char) -> char {
+    match c {
+        'a' => 'á',
+        'e' => 'é',
+        'i' => 'í',
+        'o' => 'ó',
+        'u' => 'ú',
+        'y' => 'ý',
+        'A' => 'Á',
+        'E' => 'É',
+        'I' => 'Í',
+        'O' => 'Ó',
+        'U' => 'Ú',
+        'c' => 'ç',
+        'n' => 'ñ',
+        _ => c,
+    }
+}
+
+/// Phase 115 pseudo-localization: accents vowels and lengthens by ~30 % so truncation shows.
+/// `{placeholders}` are kept verbatim.
+pub fn pseudo_localize(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + s.len() / 3 + 4);
+    let mut chars = 0usize;
+    let mut i = 0usize;
+    let b = s.as_bytes();
+    while i < b.len() {
+        if b[i] == b'{'
+            && let Some(end) = s[i..].find('}')
+        {
+            out.push_str(&s[i..i + end + 1]);
+            i += end + 1;
+            continue;
+        }
+        let ch = s[i..].chars().next().unwrap_or(' ');
+        out.push(accent_char(ch));
+        chars += 1;
+        i += ch.len_utf8();
+    }
+    let extra = (chars as f32 * 0.30).ceil() as usize;
+    if extra > 0 && chars > 0 {
+        for _ in 0..extra {
+            out.push('~');
+        }
+    }
+    out
+}
+
+/// Phase 115 pseudo-RTL: pseudo-localized with word order reversed (placeholders stay intact).
+pub fn rtl_localize(s: &str) -> String {
+    let pseudo = pseudo_localize(s);
+    let mut words: Vec<&str> = pseudo.split(' ').collect();
+    words.reverse();
+    words.join(" ")
 }
 
 // ---------------------------------------------------------------------------
@@ -673,9 +745,16 @@ impl LocDb {
         }
     }
 
-    /// Loads every installed `loc_<LANG>.scd` (plus loose `loc/<LANG>/`, `$XDG_DATA_HOME/farust/loc/<LANG>/`,
-    /// `lua.scd` help tables, and blueprint enhancement metadata) from `game_dir`. Never panics.
+    /// Loads every installed `loc_<LANG>.scd` (plus loose `loc/<LANG>/`, active mods + bundled
+    /// original content packs, `$XDG_DATA_HOME/farust/loc/<LANG>/`, `lua.scd` help tables, and
+    /// blueprint enhancement metadata) from `game_dir`. Never panics.
     pub fn load(game_dir: &Path) -> Self {
+        let mods = crate::faction::mods_with_content(None);
+        Self::load_with_mods(game_dir, &mods)
+    }
+
+    /// Loads localization tables from `game_dir` plus loose `<mod>/loc/<LANG>/*.lua` from `mods`.
+    pub fn load_with_mods(game_dir: &Path, mods: &[crate::mods::Mod]) -> Self {
         let active = crate::settings::language();
         let mut db = Self {
             active_lang: active,
@@ -720,12 +799,15 @@ impl LocDb {
             }
         }
 
-        // 2. Loose loc/<LANG>/*.lua in game_dir and $XDG_DATA_HOME/farust/loc/<LANG>/*.lua
+        // 2. Loose loc/<LANG>/*.lua in game_dir, mods/content packs, and $XDG_DATA_HOME/farust/loc/<LANG>/*.lua
         let mut loose_roots = vec![game_dir.join("loc")];
-        // Phase 124: content packages / mods ship their own unit strings (`<mod>/loc/<LANG>/`).
-        for m in crate::mods::active().unwrap_or_default() {
+        // Phase 124/128: content packages / mods ship their own unit strings (`<mod>/loc/<LANG>/`).
+        for m in mods {
             if let Some(d) = &m.dir {
-                loose_roots.push(d.join("loc"));
+                let loc_dir = d.join("loc");
+                if !loose_roots.contains(&loc_dir) {
+                    loose_roots.push(loc_dir);
+                }
             }
         }
         if let Some(dd) = crate::settings::data_dir() {
@@ -760,7 +842,7 @@ impl LocDb {
                     }
                 }
                 if added > 0 {
-                    sources.insert(code, LangSource::Dir(dir));
+                    sources.entry(code).or_insert(LangSource::Dir(dir));
                 }
             }
         }
@@ -839,6 +921,12 @@ impl LocDb {
         // 1. Loaded FA string table for `lang`
         if let Some(v) = self.tables.get(&code).and_then(|t| t.get(&k)) {
             return Some(v.clone());
+        }
+        // Phase 115: pseudo / pseudo-RTL derive from the US master at lookup time.
+        if (code == "pseudo" || code == "rtl")
+            && let Some(us) = farust_table("us").and_then(|tb| tb.entries.get(&k))
+        {
+            return Some(if code == "rtl" { rtl_localize(us) } else { pseudo_localize(us) });
         }
         // 2. Built-in FARust dictionary for `lang`
         if let Some(v) = builtin_lookup(&code, &k) {
@@ -936,7 +1024,14 @@ impl LocDb {
         self.lookup_lang(lang, &key).filter(|s| !s.trim().is_empty())
     }
 
-    /// Localized unit description / rollover help text from `unitdescription.lua`.
+    /// Localized unit help text (`<id>_help` from content packages/mods), else `fallback`.
+    pub fn unit_help_lang(&self, lang: &str, unit_id: &str, fallback: &str) -> String {
+        let key = format!("{}_help", unit_id.to_ascii_lowercase());
+        self.lookup_lang(lang, &key).filter(|s| !s.trim().is_empty()).unwrap_or_else(|| fallback.to_string())
+    }
+
+    /// Localized unit description / rollover help text from `unitdescription.lua` (or `<id>_help`
+    /// for original content-faction units).
     pub fn unit_description_lang(&self, lang: &str, unit_id: &str) -> Option<String> {
         let id = unit_id.to_ascii_lowercase();
         let code = normalize_lang(lang);
@@ -963,6 +1058,16 @@ impl LocDb {
             } else if !raw.trim().is_empty() {
                 return Some(raw.trim().to_string());
             }
+        }
+        let help_key = format!("{id}_help");
+        if let Some(v) = self
+            .tables
+            .get(&code)
+            .and_then(|t| t.get(&help_key))
+            .or_else(|| self.tables.get("us").and_then(|t| t.get(&help_key)))
+            .filter(|s| !s.trim().is_empty())
+        {
+            return Some(v.trim().to_string());
         }
         builtin_unit_desc(&code, &id).map(str::to_string)
     }
@@ -1122,6 +1227,12 @@ pub fn tr_lang(lang: &str, key: &str, fallback: &str) -> String {
     {
         return v;
     }
+    if code == "pseudo" || code == "rtl" {
+        let us = farust_table("us")
+            .and_then(|tb| tb.entries.get(&key.to_ascii_lowercase()).cloned())
+            .unwrap_or_else(|| fallback.to_string());
+        return if code == "rtl" { rtl_localize(&us) } else { pseudo_localize(&us) };
+    }
     if let Some(v) = builtin_lookup(&code, &key.to_ascii_lowercase()) {
         return v.to_string();
     }
@@ -1145,10 +1256,7 @@ pub fn unit_proper_name(unit_id: &str) -> Option<String> {
 /// Phase 124: help text of a content unit (`<id>_help` in the loaded tables, e.g. a content
 /// package's `loc/<LANG>/*.lua`), else `fallback` (the blueprint's `Help`).
 pub fn unit_help(unit_id: &str, fallback: &str) -> String {
-    let key = format!("{}_help", unit_id.to_ascii_lowercase());
-    with_db(|db, lang| db.lookup_lang(lang, &key))
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| fallback.to_string())
+    with_db(|db, lang| db.unit_help_lang(lang, unit_id, fallback))
 }
 
 pub fn unit_description(unit_id: &str) -> Option<String> {
@@ -2004,6 +2112,40 @@ mod tests {
         }
         assert!(used > 50, "found only {used} tr() keys");
     }
+
+    #[test]
+    fn phase128_content_faction_units_have_complete_loc_strings() {
+        let Some(pack_dir) = crate::faction::default_content_dir() else {
+            return;
+        };
+        let mods = crate::faction::mods_with_content(Some(&pack_dir));
+        let db = LocDb::load_with_mods(Path::new("/nonexistent"), &mods);
+        let units_dir = pack_dir.join("units");
+        let mut checked = 0usize;
+        for entry in std::fs::read_dir(&units_dir).unwrap().flatten() {
+            let p = entry.path();
+            if !p.is_dir() {
+                continue;
+            }
+            let Some(uid) = p.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let bp = p.join(format!("{uid}_unit.bp"));
+            if !bp.is_file() {
+                continue;
+            }
+            let proper = db.unit_proper_name_lang("us", uid);
+            assert!(proper.as_deref().is_some_and(|s| !s.trim().is_empty()), "{uid}: missing <id>_name");
+            let desc = db.unit_display_name_lang("us", uid, "");
+            assert!(!desc.trim().is_empty() && !desc.eq_ignore_ascii_case(uid), "{uid}: missing <id>_desc");
+            let help = db.unit_help_lang("us", uid, "");
+            assert!(!help.trim().is_empty(), "{uid}: missing <id>_help");
+            let ud = db.unit_description_lang("us", uid);
+            assert_eq!(ud.as_deref(), Some(help.trim()), "{uid}: unit_description_lang should resolve <id>_help");
+            checked += 1;
+        }
+        assert_eq!(checked, 194, "expected 66 Bloom + 57 Rustborn + 71 Lattice = 194 units");
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2210,4 +2352,203 @@ pub fn cmd_loc_coverage(args: &[String]) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Phase 115: `farust loc-lint`, `farust loc-export`, pseudo / RTL checks
+// ---------------------------------------------------------------------------
+
+/// One hard-coded UI string found by [`lint_hardcoded`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LintFinding {
+    pub file: String,
+    pub line: usize,
+    pub text: String,
+}
+
+const LINT_ALLOW: &[&str] = &["-", "·", "FA", "LZ", "NEW", "OK", "ID", "T1", "T2", "T3", "T4", "1", "2", "-"];
+
+/// Scans menu/render sources for string literals handed straight to text/button/chrome
+/// calls without going through `tr`/`tr_lang`. Heuristic but stable: a line counts when it
+/// contains a draw call and a quoted literal with a letter, and no `tr(`/`tr_lang(` on the line.
+pub fn lint_hardcoded(root: &Path) -> Vec<LintFinding> {
+    let mut out = Vec::new();
+    let mut files: Vec<PathBuf> = Vec::new();
+    let mut stack = vec![root.join("src/menu")];
+    while let Some(d) = stack.pop() {
+        if let Ok(rd) = std::fs::read_dir(&d) {
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    files.push(p);
+                }
+            }
+        }
+    }
+    for extra in ["src/hud.rs", "src/ui_kit.rs", "src/menu.rs"] {
+        let p = root.join(extra);
+        if p.is_file() {
+            files.push(p);
+        }
+    }
+    files.sort();
+    let draw_markers = [".text(", ".text_in(", ".button(", ".chrome(", "titled_panel(", "footer_status(", "c.cycler("];
+    for f in files {
+        let Ok(text) = std::fs::read_to_string(&f) else { continue };
+        // Skip `mod tests` blocks (dummy labels like "HI"/"OK" are not UI copy); a bare
+        // `#[cfg(test)]` helper earlier in the file must not hide the rest of the file.
+        let mut in_tests = false;
+        let mut test_depth = 0i32;
+        for (idx, line) in text.lines().enumerate() {
+            if in_tests {
+                test_depth += line.matches('{').count() as i32 - line.matches('}').count() as i32;
+                if test_depth <= 0 {
+                    in_tests = false;
+                }
+                continue;
+            }
+            if line.contains("mod tests") {
+                in_tests = true;
+                test_depth = line.matches('{').count() as i32 - line.matches('}').count() as i32;
+                if test_depth <= 0 {
+                    test_depth = 1;
+                }
+                continue;
+            }
+            if line.contains("tr(") || line.contains("tr_lang(") || line.trim_start().starts_with("//") {
+                continue;
+            }
+            if !draw_markers.iter().any(|m| line.contains(m)) {
+                continue;
+            }
+            // First quoted literal on the line.
+            let Some(q) = line.find('"') else { continue };
+            let rest = &line[q + 1..];
+            let Some(end) = rest.find('"') else { continue };
+            let lit = &rest[..end];
+            if lit.len() < 2 || !lit.chars().any(|c| c.is_alphabetic()) || LINT_ALLOW.contains(&lit) {
+                continue;
+            }
+            // Format strings and key-like / path-like literals are not UI copy.
+            if lit.contains('{') || lit.contains('/') || lit.contains('.') && !lit.contains(' ') && lit.len() < 24 {
+                continue;
+            }
+            out.push(LintFinding {
+                file: f.strip_prefix(root).unwrap_or(&f).display().to_string(),
+                line: idx + 1,
+                text: lit.to_string(),
+            });
+        }
+    }
+    out
+}
+
+/// `farust loc-lint [--strict] [--max N]`.
+pub fn cmd_loc_lint(args: &[String]) -> Result<(), String> {
+    let strict = args.iter().any(|a| a == "--strict");
+    let max: usize = args.windows(2).find(|w| w[0] == "--max").and_then(|w| w[1].parse().ok()).unwrap_or(0);
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let findings = lint_hardcoded(&root);
+    for f in &findings {
+        println!("{}:{}: {:?}", f.file, f.line, f.text);
+    }
+    println!("loc-lint: {} hard-coded UI string(s) in menu/render code (allow --max {max})", findings.len());
+    if strict && findings.len() > max {
+        return Err(format!("loc-lint: {} findings exceed --max {max}", findings.len()));
+    }
+    Ok(())
+}
+
+/// `farust loc-export [--template] [--lang CODE]`.
+pub fn cmd_loc_export(args: &[String]) -> Result<(), String> {
+    let template = args.iter().any(|a| a == "--template");
+    let lang =
+        args.windows(2).find(|w| w[0] == "--lang").map(|w| normalize_lang(&w[1])).unwrap_or_else(|| "xx".to_string());
+    let us = farust_table("us").ok_or("us table missing")?;
+    let mut keys: Vec<&String> = us.entries.keys().collect();
+    keys.sort();
+    if template {
+        println!(
+            "-- farust UI strings: template for language '{lang}'. Translate the values, keep keys and {{placeholders}}."
+        );
+        println!("-- status: machine-translated");
+        for k in keys {
+            println!("{k}=\"\"");
+        }
+        return Ok(());
+    }
+    // Effective coverage: the language's farust table plus the built-in dictionary (German).
+    let have: std::collections::HashSet<String> =
+        farust_catalogue().into_iter().filter(|k| builtin_lookup(&lang, k).is_some()).map(str::to_string).collect();
+    println!(
+        "-- missing keys for '{lang}' ({} of {})",
+        keys.iter().filter(|k| !have.contains(k.as_str())).count(),
+        keys.len()
+    );
+    for k in keys {
+        if !have.contains(k.as_str()) {
+            println!("{k}=\"{}\"", us.entries[k].replace('\\', "\\\\").replace('"', "\\\""));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod phase115_tests {
+    use super::*;
+
+    #[test]
+    fn pseudo_lengthens_accents_and_keeps_placeholders() {
+        let src = "Selected {n} for Skirmish";
+        let out = pseudo_localize(src);
+        assert!(out.contains("{n}"), "{out}");
+        assert!(out.chars().count() as f32 >= src.chars().count() as f32 * 1.25, "{out}");
+        assert!(out.contains('é') || out.contains('á') || out.contains('í'), "{out}");
+        assert_eq!(tr_lang("pseudo", "ui.camp.title", "CAMPAIGN"), pseudo_localize("CAMPAIGN"));
+        assert!(tr_lang("pseudo", "ui.camp.title", "CAMPAIGN").chars().count() > "CAMPAIGN".len());
+    }
+
+    #[test]
+    fn rtl_reverses_word_order_and_mirrors_inside_canvas() {
+        assert!(is_rtl("rtl") && is_rtl("ar") && !is_rtl("de"));
+        let out = rtl_localize("START OPERATION NOW");
+        assert!(out.split(' ').next().unwrap().contains("N"), "{out}");
+        assert!(out.contains("ST"), "{out}");
+        for (x, w, cw) in [(0.0f32, 200.0f32, 1280.0f32), (100.0, 300.0, 1920.0), (12.0, 24.0, 800.0)] {
+            let mx = mirror_x(x, w, cw);
+            assert!(mx >= 0.0 && mx + w <= cw + 0.01, "mirror {mx}+{w} vs {cw}");
+            assert!((mirror_x(mx, w, cw) - x).abs() < 0.01);
+        }
+        // Pseudo / RTL strings still wrap without exceeding the char budget (no overflow by construction).
+        for lang_text in [
+            pseudo_localize("Operation completed for the first time"),
+            rtl_localize("Operation completed for the first time"),
+        ] {
+            let lines = word_wrap(&lang_text, 20);
+            assert!(lines.iter().all(|l| l.chars().count() <= 20), "{lines:?}");
+        }
+    }
+
+    #[test]
+    fn campaign_and_faction_screens_have_no_hardcoded_ui_strings() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let findings = lint_hardcoded(root);
+        assert!(findings.is_empty(), "hard-coded strings remain: {findings:?}");
+    }
+
+    #[test]
+    fn de_fr_es_campaign_translations_are_real_and_cover_new_keys() {
+        for code in ["de", "fr", "es"] {
+            for key in ["ui.camp.title", "ui.camp.start", "ui.camp.objectives", "ui.faction.selected_skirmish"] {
+                let v = tr_lang(code, key, "MISSING");
+                assert_ne!(v, "MISSING", "{code} {key}");
+                assert_ne!(v, farust_table("us").unwrap().entries[key], "{code} {key} still English: {v}");
+            }
+        }
+        assert_eq!(tr_lang("de", "ui.camp.title", ""), "KAMPAGNE");
+        assert_eq!(tr_lang("fr", "ui.camp.title", ""), "CAMPAGNE");
+        assert_eq!(tr_lang("es", "ui.camp.title", ""), "CAMPAÑA");
+    }
 }

@@ -590,3 +590,41 @@ fn phase122_exit_fifth_faction_plays_ai_vs_ai_fa_data() {
     assert_eq!((r1, t1, h1), (r4, t4, h4), "1 thread vs 4 threads");
     eprintln!("FA vanguard vs cybran on SCMP_013: {r1:?} at tick {t1}, hash {h1:016x}");
 }
+
+/// Phase 128: every FA and original content faction has lore/tagline/playstyle, original
+/// factions declare their own voice sets (no FA reuse), and custom UI themes apply only to
+/// non-FA factions (FA factions fall back to the FA look).
+#[test]
+fn phase128_faction_lore_themes_and_original_voices() {
+    let reg = presentation_registry();
+    assert!(reg.len() >= 7, "expected 4 FA + 3 original factions, got {}", reg.len());
+    for d in &reg {
+        assert!(!d.lore_text().is_empty(), "{}: missing lore", d.key);
+        assert!(!d.tagline.is_empty(), "{}: missing tagline", d.key);
+        assert!(!d.playstyle.is_empty(), "{}: missing playstyle", d.key);
+        assert!(d.theme.is_some(), "{}: missing theme", d.key);
+        let f = crate::skirmish::Faction::from_def(d);
+        if d.is_builtin() {
+            assert!(!d.has_original_voice(), "{}: FA voice", d.key);
+            assert!(
+                crate::ui_kit::ClassicPalette::custom_tint_for_faction(&f).is_none(),
+                "{}: FA falls back to FA Modern look",
+                d.key
+            );
+        } else {
+            assert!(d.has_original_voice(), "{}: original faction must not reuse FA voice", d.key);
+            assert_eq!(d.voice, d.key, "{}: Voice should match key", d.key);
+            let tint = crate::ui_kit::ClassicPalette::custom_tint_for_faction(&f)
+                .unwrap_or_else(|| panic!("{}: missing custom UI theme tint", d.key));
+            assert_eq!(tint.border_outer, d.theme.unwrap().border);
+            assert_eq!(tint.accent, d.theme.unwrap().accent);
+        }
+    }
+    // Distinct border/accent colours across the three original factions.
+    let bloom = crate::ui_kit::ClassicPalette::for_faction_key("bloom");
+    let rustborn = crate::ui_kit::ClassicPalette::for_faction_key("rustborn");
+    let lattice = crate::ui_kit::ClassicPalette::for_faction_key("lattice");
+    assert_ne!(bloom.border_outer, rustborn.border_outer);
+    assert_ne!(bloom.border_outer, lattice.border_outer);
+    assert_ne!(rustborn.border_outer, lattice.border_outer);
+}

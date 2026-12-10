@@ -5,7 +5,15 @@
 FactionBlueprint {
     Key = 'lattice',
     Name = 'The Lattice',
+    Tagline = 'Distributed Machine Intelligence — Control Fields, Nodes & Gates',
     Description = 'Distributed machine intelligence: precious nodes project control fields that power cheap drone swarms, Phase Gates warp forces across the net, and Lattice Wells fuse energy into mass.',
+    Lore = 'A distributed machine mind that spread across frontier colonies as an interconnected network. The Lattice fields no individual soldiers: a handful of precious, lightly armed Nodes think and project control fields, while swarms of cheap faceted drones execute every command inside the net. Guard your Nodes, for losing a link can collapse an entire front.',
+    Playstyle = {
+        'Control fields: drones only fight inside live Node fields and decay outside them',
+        'Drone supply: each Node adds supply capacity; over-capacity networks halve fire rate',
+        'Phase Gates warp T1-T3 armies instantaneously between connected network gates',
+        'Energy-rich economy: Lattice Wells convert surplus energy into mass inside the primary net',
+    },
     Category = 'LATTICE',
     LobbyOrder = 12,
     Roster = {
@@ -104,8 +112,8 @@ FactionBlueprint {
         LatticeSiphon2 = { { Receivers = 'STRUCTURE FACTORY', Check = 'MassBuild', Affects = { MassActive = -0.04 } } },
         LatticeSiphon3 = { { Receivers = 'STRUCTURE FACTORY', Check = 'MassBuild', Affects = { MassActive = -0.06 } } },
     },
-    Theme = { Primary = '#D8E0EA', Border = '#9C7AFF', Accent = '#C2AEFF', PanelBg = { 0.06, 0.06, 0.10, 0.88 } },
-    Voice = 'aeon',
+    Theme = { Primary = '#8464FF', Border = '#A68CFF', Accent = '#ECE8FF', PanelBg = '#0D0C18E0' },
+    Voice = 'lattice',
     Effects = 'aeon',
     Ai = {
         OpeningAcu = { 'LandFactory', 'Mex', 'Mex', 'RootNode', 'Pgen', 'Pgen', 'Pgen', 'Mex', 'Mex', 'Pgen', 'LandFactory', 'Pgen' },

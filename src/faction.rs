@@ -675,6 +675,12 @@ pub struct FactionDef {
     pub key: String,
     pub name: String,
     pub description: String,
+    /// Phase 128: short subtitle shown under the faction name on the Faction Select screen.
+    pub tagline: String,
+    /// Phase 128: multi-sentence lore blurb shown on the Faction Select screen.
+    pub lore: String,
+    /// Phase 128: concise playstyle / signature-mechanic bullets for the Faction Select screen.
+    pub playstyle: Vec<String>,
     pub category: String,
     /// Index into the catalog's faction list (replay / handshake faction id).
     pub wire_id: u32,
@@ -744,6 +750,17 @@ pub struct FactionDef {
 impl FactionDef {
     pub fn is_builtin(&self) -> bool {
         self.source == FactionSource::BuiltIn
+    }
+
+    /// Phase 128: true when the faction ships its own original voice & music set rather than
+    /// referencing one of the four FA voice banks.
+    pub fn has_original_voice(&self) -> bool {
+        !matches!(self.voice.as_str(), "uef" | "cybran" | "aeon" | "seraphim")
+    }
+
+    /// Phase 128: best lore text available for the Faction Select screen.
+    pub fn lore_text(&self) -> &str {
+        if !self.lore.is_empty() { &self.lore } else { &self.description }
     }
 }
 
@@ -1128,8 +1145,17 @@ pub fn parse_def(path: &str, text: &str, source: FactionSource, builtin: &[Facti
             None => Ok(None),
         }
     };
+    let voice_key = |k: Option<&str>| -> Result<Option<String>, String> {
+        match k.map(|s| s.trim().to_ascii_lowercase()) {
+            Some(k) if ["uef", "cybran", "aeon", "seraphim"].contains(&k.as_str()) || k == key => Ok(Some(k)),
+            Some(k) => Err(err(format!(
+                "Voice '{k}' is not an FA set (uef, cybran, aeon, seraphim) or this faction's key '{key}'"
+            ))),
+            None => Ok(None),
+        }
+    };
     let presentation_base = base_key.clone().unwrap_or_else(|| key.clone());
-    let voice = fa_key(root.get_str("Voice"), "Voice")?.unwrap_or_else(|| presentation_base.clone());
+    let voice = voice_key(root.get_str("Voice"))?.unwrap_or_else(|| presentation_base.clone());
     let effects = fa_key(root.get_str("Effects"), "Effects")?.unwrap_or_else(|| presentation_base.clone());
     let ai = root.get("Ai");
     let opening_acu = match ai.and_then(|a| a.get("OpeningAcu")) {
@@ -1367,6 +1393,9 @@ pub fn parse_def(path: &str, text: &str, source: FactionSource, builtin: &[Facti
         key,
         name,
         description: root.get_str("Description").unwrap_or_default().to_string(),
+        tagline: root.get_str("Tagline").unwrap_or_default().to_string(),
+        lore: root.get_str("Lore").unwrap_or_default().to_string(),
+        playstyle: root.get("Playstyle").map(Value::string_list).unwrap_or_default(),
         category,
         wire_id: root.get_f64("WireId").map(|v| v as u32).unwrap_or(u32::MAX),
         lobby_order: root.get_f64("LobbyOrder").map(|v| v as i32).unwrap_or(1000),
@@ -1560,6 +1589,39 @@ fn source_label(s: &FactionSource) -> String {
 /// Registry of the process-wide enabled mods (FA only when they cannot be loaded).
 pub fn active_registry() -> Vec<FactionDef> {
     crate::mods::active().ok().and_then(|m| registry(&m).ok()).unwrap_or_else(|| builtin().to_vec())
+}
+
+/// Phase 128: default path to the bundled `farust-content` original-factions package, if present.
+pub fn default_content_dir() -> Option<std::path::PathBuf> {
+    let cwd = std::path::Path::new("content/farust-content");
+    if cwd.join("mod_info.lua").is_file() {
+        return Some(cwd.to_path_buf());
+    }
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("content/farust-content");
+    if manifest.join("mod_info.lua").is_file() {
+        return Some(manifest);
+    }
+    None
+}
+
+/// Phase 128: active mods plus the bundled `farust-content` package if not already enabled.
+pub fn mods_with_content(extra_content: Option<&std::path::Path>) -> Vec<Mod> {
+    let mut mods = crate::mods::active().unwrap_or_default();
+    let dir = extra_content.map(std::path::Path::to_path_buf).or_else(default_content_dir);
+    if let Some(d) = dir
+        && let Ok(content) = Mod::load_dir(&d)
+        && !mods.iter().any(|m| m.uid == content.uid)
+    {
+        mods.push(content);
+    }
+    mods
+}
+
+/// Phase 128: faction registry for presentation screens (Faction Select, audits): includes
+/// the four FA factions, any active mod factions, and the bundled `farust-content` factions.
+pub fn presentation_registry() -> Vec<FactionDef> {
+    let mods = mods_with_content(None);
+    registry(&mods).unwrap_or_else(|_| active_registry())
 }
 
 /// `(key, display name)` of every selectable faction for lobbies: the FA factions in lobby

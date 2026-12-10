@@ -1,0 +1,42 @@
+-- Sporeling Bloomhost — faction definition (started from `farust faction new`).
+FactionBlueprint {
+    Key = 'sporeling',
+    Name = 'Sporeling Bloomhost',
+    Tagline = 'Root deep, spread fast, swarm the gaps.',
+    Description = 'A fungal hive-intelligence that grows its war machines from living chitin and spore-silk.',
+    Lore = 'When a quantum gate collapsed over Tau Ceti IV, a dormant mycelial network drank the spilled quantum energy and woke. It calls itself the Bloomhost, and it grows commanders the way a forest grows trees. Every world it touches becomes a garden, and every garden becomes a fortress.',
+    Playstyle = {
+        'Cheap, fast raiders that punish undefended extractors',
+        'Fragile carapaces: loses straight-up slugging matches',
+        'Skitter swarms flank and overrun enemy artillery lines',
+    },
+    Category = 'SPORELING',
+    LobbyOrder = 21,
+    Roster = {
+        Commander = 'sporeling_commander',
+        Factory = 'sporeling_factory',
+        Extractor = 'sporeling_extractor',
+        Generator = 'sporeling_generator',
+        PointDefense = 'sporeling_turret',
+        Radar = 'sporeling_radar',
+        Engineer = 'sporeling_engineer',
+        LandUnits = { 'sporeling_tank', 'sporeling_skitter', 'sporeling_flak' },
+    },
+    Mechanics = {
+        Economy = 'Standard',
+        Construction = { Kind = 'Scaled', BuildRatePct = 105 },
+        Movement = { Kind = 'Scaled', SpeedPct = 105 },
+    },
+    Theme = { Primary = '#6FA83C', Border = '#A3D16B', Accent = '#E2C95B', PanelBg = '#10180CE0' },
+    Voice = 'sporeling',
+    Effects = 'aeon',
+    Ai = {
+        OpeningAcu = { 'LandFactory', 'Mex', 'Mex', 'Pgen', 'Mex', 'Pgen', 'Mex', 'LandFactory', 'Pgen', 'Pgen', 'Radar' },
+        OpeningFactory = { 'Engineer', 'Scout', 'Engineer', 'Scout', 'Engineer', 'Line', 'Line', 'Engineer', 'Line' },
+        Profile = { attack_ratio = 110, raids = 1 },
+        React = {
+            -- Enemy fields mobile artillery: send skitter swarms to run it down.
+            { EnemyArtilleryDps = { 25, 1000 }, Build = { Units = { 'sporeling_skitter' }, Weight = 12 } },
+        },
+    },
+}
