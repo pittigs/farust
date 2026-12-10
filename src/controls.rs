@@ -248,6 +248,11 @@ pub struct UiState {
     /// Phase 142: statistics graphs in the score screen are opt-in during
     /// normal play (post-game and spectate sessions always show them).
     pub score_graphs: bool,
+    // ----- Phase 173 -----
+    pub factory_groups: crate::interaction173::FactoryGroups,
+    pub queue_clipboard: Option<crate::interaction173::QueueClipboard>,
+    pub alt_held: bool,
+    pub last_refusal: Option<String>,
 }
 
 impl UiState {
