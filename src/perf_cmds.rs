@@ -2204,6 +2204,159 @@ pub fn run_hud_profile(cfg: &HudProfileConfig) -> Result<HudProfileReport, Strin
     }
 }
 
+/// Phase 175a: one HUD input of the latency probe: input handling, the next frame (3D prep +
+/// HUD build) and whether that frame shows the feedback.
+#[derive(Debug, Clone)]
+pub struct HudLatencyRow {
+    pub name: &'static str,
+    pub input_ms: f64,
+    pub frame_ms: f64,
+    pub total_ms: f64,
+    /// The frame right after the input differs from the frame before it (no sim tick between).
+    pub feedback: bool,
+}
+
+/// Phase 175a: feedback budget of a HUD input (Phase 143: under 50 ms, within one frame).
+pub const HUD_LATENCY_BUDGET_MS: f64 = 50.0;
+
+impl HudLatencyRow {
+    pub fn pass(&self) -> bool {
+        self.feedback && self.total_ms < HUD_LATENCY_BUDGET_MS
+    }
+}
+
+/// Phase 175a: the Phase 143 input-latency probe for the Phase 172 / 173 HUD parts, on the
+/// `hud-profile` scene: economy-row click (rate / stored), idle-engineer counter click, alert
+/// card click and the jump-to-last-alert key (camera glide as `PlayApp` does it), queue
+/// copy and paste. Each input is followed by exactly one frame, without a sim tick.
+pub fn run_hud_latency_probe(
+    width: u32,
+    height: u32,
+    theme: crate::settings::UiTheme,
+) -> Result<Vec<HudLatencyRow>, String> {
+    use crate::camera::SmoothCamera;
+    use std::hash::{Hash, Hasher};
+
+    let (map, mut session, mut cam) = build_hud_profile_scene(200)?;
+    cam.set_aspect(width, height);
+    let meshes = UnitMeshCache::load(None, session.world.catalog());
+    let bounds = (map.scmap.map_width, map.scmap.map_height);
+    let mut smooth = SmoothCamera::new(&cam);
+
+    // One rendered frame: 3D frame prep + HUD build; returns its geometry hash and cost.
+    let frame = |session: &PlaySession, cam: &OrbitCamera| -> (u64, f64) {
+        let t0 = Instant::now();
+        let _rf = play::build_skirmish_render_frame(session, &map.scmap, &meshes, cam);
+        let g = crate::hud::build_hud_geometry_split(session, &map, cam, width, height, theme);
+        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for layer in [&g.mm_v, &g.bg_v, &g.ic_v, &g.fg_v, &g.ttf_v] {
+            layer.len().hash(&mut h);
+            for v in layer.iter() {
+                for c in v.pos.iter().chain(&v.uv).chain(&v.color) {
+                    c.to_bits().hash(&mut h);
+                }
+            }
+        }
+        (h.finish(), ms)
+    };
+    // A left click at a HUD rect's inner point, through the real hit test.
+    let click = |session: &mut PlaySession, r: Option<[f32; 4]>| -> bool {
+        let Some(r) = r else { return false };
+        let l = crate::hud::HudLayout::compute_with_theme(session, width, height, theme);
+        let hit = l.hit_test_button((r[0] + r[2].min(20.0)) * l.scale, (r[1] + r[3].min(20.0) * 0.5) * l.scale);
+        match hit {
+            Some(a) => {
+                session.trigger_hud_action(a, false);
+                true
+            }
+            None => false,
+        }
+    };
+    // `PlayApp`: a pending / key alert jump glides the camera and draws the next frame.
+    let glide = |session: &mut PlaySession, cam: &mut OrbitCamera, smooth: &mut SmoothCamera, pos: (i64, i64)| {
+        session.top_bar.pending_camera_jump = None;
+        let wx = (pos.0 as f32 / SCALE as f32).clamp(0.0, bounds.0);
+        let wz = (pos.1 as f32 / SCALE as f32).clamp(0.0, bounds.1);
+        let wy = play::sample_terrain_y(&map.scmap, wx, wz);
+        smooth.glide_to(cam, [wx, wy, wz], None, None, bounds);
+        smooth.step(cam, 1.0 / 60.0, bounds, |x, z| play::sample_terrain_y(&map.scmap, x, z));
+    };
+
+    for _ in 0..3 {
+        frame(&session, &cam);
+    }
+    let mut rows = Vec::new();
+    let mut measure =
+        |name: &'static str,
+         session: &mut PlaySession,
+         cam: &mut OrbitCamera,
+         smooth: &mut SmoothCamera,
+         act: &mut dyn FnMut(&mut PlaySession, &mut OrbitCamera, &mut SmoothCamera) -> bool| {
+            let (before, _) = frame(session, cam);
+            let tick = session.world.tick();
+            let t0 = Instant::now();
+            let handled = act(session, cam, smooth);
+            let input_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            let (after, frame_ms) = frame(session, cam);
+            let total_ms = input_ms + frame_ms;
+            let feedback = handled && after != before && session.world.tick() == tick;
+            rows.push(HudLatencyRow { name, input_ms, frame_ms, total_ms, feedback });
+        };
+
+    let layout = |s: &PlaySession| crate::hud::HudLayout::compute_with_theme(s, width, height, theme);
+    // Phase 172 economy panel: click the Mass row (rate <-> stored), then back.
+    let econ = layout(&session).econ_rows;
+    measure("econ_toggle", &mut session, &mut cam, &mut smooth, &mut |s, _, _| click(s, Some(econ[0])));
+    measure("econ_toggle_back", &mut session, &mut cam, &mut smooth, &mut |s, _, _| click(s, Some(econ[0])));
+    // Phase 172 idle-engineer counter: selects the idle engineers.
+    let idle = layout(&session).idle_eng;
+    measure("idle_engineers", &mut session, &mut cam, &mut smooth, &mut |s, _, _| click(s, idle));
+    // Phase 172 alert card click (queues the camera jump) and the jump-to-last-alert key.
+    // Look away first (not timed) so each jump has somewhere to go.
+    let look_away = |cam: &mut OrbitCamera, smooth: &mut SmoothCamera| {
+        cam.target = [bounds.0 * 0.8, cam.target[1], bounds.1 * 0.8];
+        *smooth = SmoothCamera::new(cam);
+    };
+    let alert = layout(&session).alerts.first().map(|a| a.0);
+    look_away(&mut cam, &mut smooth);
+    measure("alert_click", &mut session, &mut cam, &mut smooth, &mut |s, c, sm| {
+        click(s, alert)
+            && s.top_bar.pending_camera_jump.is_some_and(|p| {
+                glide(s, c, sm, p);
+                true
+            })
+    });
+    look_away(&mut cam, &mut smooth);
+    measure("alert_jump_key", &mut session, &mut cam, &mut smooth, &mut |s, c, sm| {
+        s.alerts.last_jump_target().is_some_and(|p| {
+            glide(s, c, sm, p);
+            true
+        })
+    });
+    // Phase 173 queue copy (a producing factory) and paste (onto an idle one).
+    let own_factories: Vec<&crate::skirmish::Unit> =
+        session.world.units().filter(|u| u.alive && u.army == 0 && session.world.is_producer(u)).collect();
+    let producing = own_factories.iter().find(|u| u.build.is_some() || !u.production.is_empty()).map(|u| u.id);
+    let idle_fac = own_factories.iter().find(|u| u.build.is_none() && u.production.is_empty()).map(|u| u.id);
+    if let Some(f) = producing {
+        session.selected = vec![f];
+    }
+    measure("queue_copy", &mut session, &mut cam, &mut smooth, &mut |s, _, _| {
+        s.copy_queue();
+        s.ui.queue_clipboard.is_some()
+    });
+    if let Some(f) = idle_fac {
+        session.selected = vec![f];
+    }
+    measure("queue_paste", &mut session, &mut cam, &mut smooth, &mut |s, _, _| {
+        s.status_banner.clear();
+        s.paste_queue();
+        !s.status_banner.is_empty()
+    });
+    Ok(rows)
+}
+
 /// `farust hud-profile [--units N] [--frames F] [--size WxH] [--theme modern|classic]
 /// [--profile min|stock] [--emulate igpu|680m] [--fonts GAME_DIR] [--sim-every N]
 /// [--econ-overlay] [--json] [--out FILE] [--gate] [--max-ratio R] [--max-ms MS]
@@ -2262,9 +2415,11 @@ pub fn cmd_hud_profile(args: &[String]) -> Result<(), String> {
         .transpose()?;
 
     let rep = run_hud_profile(&cfg)?;
+    let latency = run_hud_latency_probe(cfg.width, cfg.height, cfg.theme)?;
+    let latency_pass = latency.iter().all(HudLatencyRow::pass);
     let pass_ms = max_ms.map_or(rep.total_hud_dynamic_p50_ms <= rep.budget_ms, |m| rep.total_hud_dynamic_p50_ms <= m);
     let pass_ratio = max_ratio.is_none_or(|r| rep.hud_dynamic_to_sim_ratio <= r);
-    let gate_pass = pass_ms && pass_ratio;
+    let gate_pass = pass_ms && pass_ratio && latency_pass;
 
     let text = if json || out_file.is_some() {
         let spans_json: Vec<String> = rep
@@ -2274,8 +2429,17 @@ pub fn cmd_hud_profile(args: &[String]) -> Result<(), String> {
                 format!("{{\"name\":\"{n}\",\"avg_ms\":{avg:.4},\"max_ms\":{mx:.4},\"calls_per_frame\":{c:.2}}}")
             })
             .collect();
+        let latency_json: Vec<String> = latency
+            .iter()
+            .map(|r| {
+                format!(
+                    "{{\"name\":\"{}\",\"input_ms\":{:.4},\"frame_ms\":{:.4},\"total_ms\":{:.4},\"feedback\":{}}}",
+                    r.name, r.input_ms, r.frame_ms, r.total_ms, r.feedback
+                )
+            })
+            .collect();
         format!(
-            "{{\"format\":\"farust-hud-profile-1\",\"width\":{},\"height\":{},\"selected_units\":{},\"total_units\":{},\"frames\":{},\"sim_every\":{},\"ttf_fonts\":{},\"low_end\":{},\"cpu_factor\":{:.2},\"hud_build_p50_ms\":{:.4},\"hud_build_p95_ms\":{:.4},\"hud_build_mean_ms\":{:.4},\"hud_dynamic_p50_ms\":{:.4},\"hud_dynamic_p95_ms\":{:.4},\"hud_cached_p50_ms\":{:.4},\"bars_p50_ms\":{:.4},\"bars_p95_ms\":{:.4},\"total_hud_p50_ms\":{:.4},\"total_hud_p95_ms\":{:.4},\"total_hud_dynamic_p50_ms\":{:.4},\"ref_sim_step_ms\":{:.4},\"hud_to_sim_ratio\":{:.4},\"hud_dynamic_to_sim_ratio\":{:.4},\"budget_ms\":{:.2},\"pass\":{},\"spans\":[{}]}}",
+            "{{\"format\":\"farust-hud-profile-1\",\"width\":{},\"height\":{},\"selected_units\":{},\"total_units\":{},\"frames\":{},\"sim_every\":{},\"ttf_fonts\":{},\"low_end\":{},\"cpu_factor\":{:.2},\"hud_build_p50_ms\":{:.4},\"hud_build_p95_ms\":{:.4},\"hud_build_mean_ms\":{:.4},\"hud_dynamic_p50_ms\":{:.4},\"hud_dynamic_p95_ms\":{:.4},\"hud_cached_p50_ms\":{:.4},\"bars_p50_ms\":{:.4},\"bars_p95_ms\":{:.4},\"total_hud_p50_ms\":{:.4},\"total_hud_p95_ms\":{:.4},\"total_hud_dynamic_p50_ms\":{:.4},\"ref_sim_step_ms\":{:.4},\"hud_to_sim_ratio\":{:.4},\"hud_dynamic_to_sim_ratio\":{:.4},\"budget_ms\":{:.2},\"pass\":{},\"spans\":[{}],\"latency_budget_ms\":{:.0},\"latency_pass\":{},\"latency\":[{}]}}",
             rep.width,
             rep.height,
             rep.selected_units,
@@ -2301,7 +2465,10 @@ pub fn cmd_hud_profile(args: &[String]) -> Result<(), String> {
             rep.hud_dynamic_to_sim_ratio,
             rep.budget_ms,
             gate_pass,
-            spans_json.join(",")
+            spans_json.join(","),
+            HUD_LATENCY_BUDGET_MS,
+            latency_pass,
+            latency_json.join(",")
         )
     } else {
         let mut s = format!(
@@ -2338,6 +2505,17 @@ pub fn cmd_hud_profile(args: &[String]) -> Result<(), String> {
         for (n, avg, mx, c) in &rep.spans {
             s.push_str(&format!("  {n:<26} {avg:>10.4} {mx:>10.4} {c:>9.2}\n"));
         }
+        s.push_str(&format!("  HUD input -> feedback in the next frame (budget < {HUD_LATENCY_BUDGET_MS:.0} ms):\n"));
+        for r in &latency {
+            s.push_str(&format!(
+                "    {:<18} input {:>7.3} ms  frame {:>7.3} ms  total {:>7.3} ms  feedback {}\n",
+                r.name,
+                r.input_ms,
+                r.frame_ms,
+                r.total_ms,
+                if r.feedback { "yes" } else { "NO" }
+            ));
+        }
         s
     };
 
@@ -2348,6 +2526,12 @@ pub fn cmd_hud_profile(args: &[String]) -> Result<(), String> {
     }
 
     if gate_on {
+        if let Some(r) = latency.iter().find(|r| !r.pass()) {
+            return Err(format!(
+                "hud-profile gate failed: HUD input '{}' feedback={} in {:.3} ms (budget < {HUD_LATENCY_BUDGET_MS:.0} ms)",
+                r.name, r.feedback, r.total_ms
+            ));
+        }
         if let Some(r) = max_ratio
             && rep.hud_dynamic_to_sim_ratio > r
         {
@@ -2377,6 +2561,32 @@ pub fn cmd_hud_profile(args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Phase 175a: every Phase 172 / 173 HUD input shows its feedback in the very next frame
+    /// (no sim tick), under 50 ms in optimised builds.
+    #[test]
+    fn hud_inputs_show_feedback_in_the_next_frame() {
+        let rows = run_hud_latency_probe(1920, 1080, crate::settings::UiTheme::Modern).expect("probe");
+        let names: Vec<&str> = rows.iter().map(|r| r.name).collect();
+        assert_eq!(
+            names,
+            [
+                "econ_toggle",
+                "econ_toggle_back",
+                "idle_engineers",
+                "alert_click",
+                "alert_jump_key",
+                "queue_copy",
+                "queue_paste"
+            ]
+        );
+        for r in &rows {
+            assert!(r.feedback, "{}: no visible feedback in the next frame", r.name);
+            if !cfg!(debug_assertions) {
+                assert!(r.pass(), "{}: {:.2} ms (budget {HUD_LATENCY_BUDGET_MS} ms)", r.name, r.total_ms);
+            }
+        }
+    }
 
     #[test]
     fn latency_probe_passes_one_frame_at_60fps_with_2000_selected_units_headless() {

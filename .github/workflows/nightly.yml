@@ -33,6 +33,14 @@ jobs:
         run: cargo build --release --locked
       - name: Perf-gate self-test (identical builds pass, injected 25 % sim.tick slowdown fails)
         run: scripts/perf-gate.sh --self-test
+      - name: HUD gate self-test (same gate passes, injected 300 % hud.build slowdown fails)
+        run: |
+          gate="target/release/farust hud-profile --units 200 --size 1920x1080 --frames 300 --sim-every 1 --gate --max-ratio 0.5"
+          $gate > /dev/null
+          if $gate --inject-slowdown hud.build=300 > /dev/null; then
+            echo "HUD gate self-test FAILED: a 4x HUD slowdown passed" >&2
+            exit 1
+          fi
       - name: Parser fuzzers, long run (synthetic corpus)
         run: target/release/farust fuzz-parsers --no-real --iters 500000
       - name: Network / file decoder fuzzing, long run

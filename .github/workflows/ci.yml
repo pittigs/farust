@@ -183,6 +183,19 @@ jobs:
           # PR: the target branch (merge-base taken by the script); push: the previous tip.
           PERF_GATE_BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
         run: scripts/perf-gate.sh
+      # Phase 175a: HUD + readability-bar CPU cost (budget 1.0 ms at 1080p with 200 units
+      # selected, 2.0 ms low-end). Absolute milliseconds swing too much across shared runners,
+      # so the gate divides the HUD frame (worst case: a sim tick before every frame) by a
+      # reference sim step timed on the same thread. Local ratio ~0.18x (0.13 ms / 0.71 ms);
+      # before Phase 175a ~0.8x. 0.5x leaves 2.7x headroom for runner noise and still catches a
+      # return to the old cost. Every Phase 172 / 173 HUD input must also show its feedback in
+      # the next frame, under 50 ms. The self-test (4x HUD slowdown fails) runs nightly.
+      - name: HUD frame-cost and input-latency gate
+        run: |
+          mkdir -p target/perf-gate
+          FA_PATH=/nonexistent target/release/farust hud-profile --units 200 --size 1920x1080 --frames 300 \
+            --sim-every 1 --gate --max-ratio 0.5 --out target/perf-gate/hud-profile.json
+          cat target/perf-gate/hud-profile.json
       - name: Upload sim profiles
         if: always()
         uses: actions/upload-artifact@v4
