@@ -576,13 +576,14 @@ use crate::replay::NemesisEntry;
 
 /// The Phase 134 fixed-opening stand-in: a scripted "human" that always plays
 /// the same opening (RP RF RM RP RM RPD) and the same macro (second factory,
-/// two expansion extractors, generator, radar, three extra point defences;
-/// endless T1 tank waves at the enemy base — seven for the first wave,
-/// then six — with a forward point defence in its opening). Tuned
-/// (stand-in script only — the AI is never tuned for it) so plain `hard`
-/// sits near 50 % against it: measured 5/15 in the control and 9/18 over
-/// the identical hard-profile opening games of the Nemesis runs, halves
-/// flat (see the exit test).
+/// generator, radar, extra point defences; endless T1 tank waves at the enemy
+/// base — seven for the first wave, then six — with a forward point defence in
+/// its opening). Tuned (stand-in script only — the AI is never tuned for it) so
+/// plain `hard` sits near 50 % against it, halves flat (see the exit test).
+/// Phase 152 (rules 31, FA's proportional stall): the rules-30 macro (two
+/// expansion extractors, six extra point defences) beat `hard` 14 of 15; re-tuned
+/// with `standin134_sweep` to no expansion extractors and three extra point
+/// defences: `hard` 7/15 (first 7: 2, last 8: 5), Nemesis 9/18 early → 17/18 late.
 #[derive(Clone, Copy)]
 struct Standin134 {
     wave: usize,
@@ -614,8 +615,8 @@ fn play134_game(
         nemesis,
         Standin134 {
             wave: 6,
-            mex_extra: 2,
-            extra_pd: 6,
+            mex_extra: 0,
+            extra_pd: 3,
             fac3_at: u64::MAX,
             mex3_at: u64::MAX,
             arty_every: 0,
@@ -624,6 +625,61 @@ fn play134_game(
             map: "SYN_VALLEY",
         },
     )
+}
+
+/// Re-tuning aid for the Phase 134 stand-in (`cargo test --release standin134_sweep --
+/// --ignored --nocapture`, configs from `FARUST_SWEEP134` as `wave,mex,pd,opening_pd` lines
+/// separated by `;`): plain `hard` wins against each config over the control seeds.
+#[test]
+#[ignore]
+fn standin134_sweep() {
+    let spec = std::env::var("FARUST_SWEEP134").unwrap_or_else(|_| "6,2,6,1".into());
+    let cfgs: Vec<Standin134> = spec
+        .split(';')
+        .filter_map(|c| {
+            let v: Vec<u64> = c.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+            (v.len() == 4).then(|| Standin134 {
+                wave: v[0] as usize,
+                mex_extra: v[1] as usize,
+                extra_pd: v[2] as usize,
+                fac3_at: u64::MAX,
+                mex3_at: u64::MAX,
+                arty_every: 0,
+                wave_mode: 0,
+                opening_pd: v[3] != 0,
+                map: "SYN_VALLEY",
+            })
+        })
+        .collect();
+    let hs: Vec<_> = cfgs
+        .into_iter()
+        .map(|cfg| {
+            std::thread::spawn(move || {
+                let r: Vec<_> = (0..15u64)
+                    .map(|g| {
+                        let (rep, w) = play134_cfg(
+                            41_000 + g * 17,
+                            ScriptedAi::with_difficulty(1, Difficulty::Hard),
+                            Vec::new(),
+                            cfg,
+                        );
+                        (w, rep.final_tick)
+                    })
+                    .collect();
+                (cfg, r)
+            })
+        })
+        .collect();
+    for h in hs {
+        let (c, r) = h.join().unwrap();
+        let wins = r.iter().filter(|(w, _)| *w == Some(1)).count();
+        let first7 = r.iter().take(7).filter(|(w, _)| *w == Some(1)).count();
+        let mean = r.iter().map(|(_, t)| *t).sum::<u64>() / r.len() as u64;
+        eprintln!(
+            "sweep134 wave {} mex {} pd {} opd {}: hard {wins}/15 (first7 {first7}) mean ticks {mean}",
+            c.wave, c.mex_extra, c.extra_pd, c.opening_pd
+        );
+    }
 }
 
 fn play134_cfg(
