@@ -8731,3 +8731,12 @@ UI in 137 uses the 170 widget kit, so 137 waits for 170).
   are parsed directly; gameplay scripts are reimplemented.
 - `.scm`/`.sca`/`.scmap` are binary and partly undocumented; REA/Ghidra are
   fallback tools only if header parsing stalls.
+
+### Phase 177 — Windows hardening from the first Windows-on-ARM run (in progress 2026-12-10)
+- Source: the first native run on the owner's Snapdragon X Elite laptop (Adreno X1-85, Windows 11
+  ARM64, German FA install). Sim hash matched (`35db8f2bd7a6faf2`); skirmish, menu and map work.
+- To fix: GPU particle count/compaction wrong on Qualcomm Vulkan (prefer DX12 / self-test with CPU
+  fallback); `loc_US.scd` in the MP data fingerprint and headless required set blocks non-English
+  installs; flaky broadcast/migration tests on Windows (and a possible `broadcast_code()` race);
+  tests writing into real user folders; content factions missing from every package; console
+  window opening next to the game from the Start menu.
