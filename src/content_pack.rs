@@ -30,7 +30,7 @@ pub const CREDITS: &str = "CREDITS.toml";
 /// Licences a package may declare (SPDX ids; ART_STYLE / PIPELINE §6).
 pub const ALLOWED_LICENCES: [&str; 2] = ["CC0-1.0", "CC-BY-SA-4.0"];
 /// Licences an individual asset or source may use (CC-BY content may be relicensed into BY-SA).
-const ALLOWED_SOURCE_LICENCES: [&str; 5] = ["CC0-1.0", "CC-BY-4.0", "CC-BY-SA-4.0", "OFL-1.1", "CC-BY-3.0"];
+pub const ALLOWED_SOURCE_LICENCES: [&str; 5] = ["CC0-1.0", "CC-BY-4.0", "CC-BY-SA-4.0", "OFL-1.1", "CC-BY-3.0"];
 const BUNDLE_MAGIC: &[u8; 8] = b"FARCP1\0\0";
 const MAX_BUNDLE_BYTES: usize = 512 * 1024 * 1024;
 const MAX_FILES: usize = 65_536;

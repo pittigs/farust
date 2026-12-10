@@ -5087,11 +5087,78 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
 
 ### Arc V — Sustain (116–121)
 
-### Phase 116 — Modding SDK & docs site (in progress 2026-12-09)
+### Phase 116 — Modding SDK & docs site (done 2026-12-10; one dry run, passed first time, snags fixed but not re-run)
 - Generated reference for the mission DSL, blueprint extensions and mod manifest; an
   example-mods repo; a static docs site built in CI.
 - Exit: a new modder follows the guide to publish an ability mod (Phase 89) without
   reading engine code (dry-run by a fresh agent following only the docs).
+- **Generated reference** (`src/modding_ref.rs`, `farust modding-ref [--write|--check]` →
+  `docs/modding/reference/`): mission DSL (20 statements, 14 conditions, 12 actions, value lists
+  from the engine's enums), game-mode files (13 statements, wave tokens, built-in ids), mod
+  folder layout / `mod_info.lua` / `package.toml` / `CREDITS.toml`, farust blueprint extensions
+  (merge keys, `Display.ContentUnit`, Phase 89 ability keys, the Phase 124–126 faction-layer
+  blocks) plus every FA key the engine reads, abilities (BuffBlueprint, one row per
+  `BuffAffect`, auras, enhancements, unit / weapon ability keys), modder CLI (usage lines from
+  `--help`, which is now the `USAGE` table in `main.rs`). Cannot drift: the committed pages must
+  equal the render; parser match arms scanned from `mission.rs` / `game_mode.rs` / `mods.rs` must
+  equal the documented keywords; every example line goes through the real parser; every
+  blueprint key read in `skirmish.rs`, `abilities.rs`, `layers.rs`, `salvage.rs`, `fields.rs`,
+  `mods.rs`, `blueprint.rs` must be documented and every documented key must still be read;
+  `package.toml` / credits keys against `content_pack.rs`.
+- **Modder tools** (`src/mod_sdk.rs`, no sim code): `farust mod check DIR` (manifest, each file
+  parsed on its own, undefined / unknown buffs and affects with did-you-mean, unknown
+  enhancement / aura / buff keys, weapon-label filters and aura durations for inline **and
+  named** buffs, dangling `EnabledByEnhancement` / `Prerequisite`, auras the engine drops,
+  roster status on FA data); `farust mod sandbox DIR UNIT` (headless test match on a flat map:
+  installs enhancements, escorts, attack-moving enemies, teleport, missile launch; prints hp,
+  shield, regen, speed, vision, upkeep, per-weapon damage / range / rate / fire count, buffs,
+  cloak / stealth). `Skirmish::armies_mut` for the sandbox's resource refill (tooling only).
+  `skirmish` prints a `mod:` line per loaded mod; errors no longer dump the whole `--help`
+  (only an unknown command does).
+- **Fix found on the way**: a `BuffBlueprint` file starting with a comment line was parsed as a
+  unit and the whole mod failed to load (`mods::is_buff_file` now skips comment lines like
+  `faction::is_faction_file`).
+- **Examples** (`examples/mods/`): `rally_banner` (new UEF T1 unit: aura, two named buffs,
+  enhancement beam, shield dome, jump drive), `frontier_modes` (Blitz Hill KOTH + Scrap Siege
+  survival; content package), `frontier_ops` (original map FRONTIER_PASS from `mapgen` + the
+  Frontier Hold mission / challenge; content package). Tests (synthetic data): ability mod checks
+  clean and its abilities work in the sandbox, same hash twice; mode mod lists, lints, and both
+  modes play hard-AI matches to their win condition; mission pack's map lints and loads from the
+  mod, the mission plays to Victory(0) at 6:00. With FA data: frontier_hold gold in `challenge
+  run`, blitz_hill / scrap_siege decided in `skirmish --mode` on SCMP_007.
+- **Docs site**: `docs/modding/` is an mdBook (`book.toml`, `SUMMARY.md`): introduction, getting
+  started, ability mods (walkthrough verified by building the page's own example), game modes,
+  missions and map packs, faction kit, publishing (mod index with a local rehearsal rendezvous;
+  content packages for mods with modes / missions / maps), generated reference; links to
+  docs/README.md, COMMANDS, SETTINGS, TRANSLATING, CONTRIBUTING, ARCHITECTURE instead of
+  repeating them. CI `docs` job (mdBook 0.5.4, any warning fails it, site uploaded as an
+  artifact; part of `ci-ok`); built locally with 0 warnings.
+- **Dry run** (one fresh general-purpose agent; prompt = the docs path + goal; `src/`,
+  `examples/`, `content/`, `data/`, `missions/` and existing mods forbidden): built "Static
+  Warden" (Cybran T1 walker: aura, two named buffs, Tesla beam enhancement, cloak + radar
+  stealth, missile launcher), `mod check` clean on the first try, abilities proven in `mod
+  sandbox` (incl. a with/without-cloak comparison, 6 missiles fired), ran a skirmish and the
+  guide's mission, published to a local rendezvous, installed it back and re-ran it (same hash).
+  It never got stuck and never needed engine code. Snags it reported, all fixed: `mod check`
+  missed duration / weapon-label problems in **named** buffs and mis-indexed inline ones; a
+  misleading "no FA data" note when errors stopped the catalog step; every error dumped the
+  full `--help`; the local publish rehearsal wrote publisher names into the user's real data
+  folder (docs now pass `--ratings-dir` / `--replay-dir`; the stray lines were removed);
+  "`--mod` works on any command" was wrong for `unit` / `units`; the sandbox had no fire counts,
+  vision or upkeep and printed an install line after the status line of the same tick; beam
+  hit count, cloak semantics, cost-only enhancements, `ProjectileId`, `FARUST_MM_KEY` format,
+  the 16-digit sha prefix, the `.farust-index` marker and installs outside the mods folder were
+  undocumented; skirmish did not show that a mod was loaded. The fixes were not re-validated by
+  a second fresh agent (the first run did not fail).
+- Versions: no sim change — `sim-run --ticks 10000 --hash` = 35db8f2bd7a6faf2; `RULES_VERSION` /
+  `PROTOCOL_VERSION` unchanged. Full suite after merging roadmap-28-57 (edbefcc): 1154 passed,
+  8 ignored. Clippy clean on touched code (warnings remain in upstream `tournament*.rs`).
+- Open: `mod publish` bundles and lobby mod sync carry `mod_info.lua` + `.bp` files only, so mode /
+  mission / map mods ship as content packages (`asset bundle` / `asset install`), not through the
+  mod index; the skirmish AI never builds new mod units (only its faction tables), so a full-match
+  test of a new unit's abilities is the sandbox, a merge override of an AI-built unit, or a
+  mission `start` line; `unit` / `units` do not see mod units; the sandbox runs with unlimited
+  resources (upkeep shown, not enforced); the CI `docs` job has not run on GitHub yet.
 
 ### Phase 117 — Opt-in telemetry & perf dashboards (planned)
 - Strictly opt-in, anonymous perf/crash summaries (frame-time percentiles, GPU model,

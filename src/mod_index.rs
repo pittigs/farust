@@ -1079,8 +1079,14 @@ pub fn print_entry(e: &ModIndexEntry) {
 
 /// `farust mod <publish DIR | search [TEXT] | info UID | install UID[@REQ]>`.
 pub fn cmd_mod(args: &[String]) -> Result<(), String> {
-    let usage = "usage: farust mod publish DIR [--name NAME] | search [TEXT] [--sort name|newest|downloads] [--page N] | info UID | install UID[@REQ] [--enable] [--mods-dir DIR]  (all: [--rendezvous ADDR])";
+    let usage = "usage: farust mod check DIR | sandbox DIR UNIT .. | publish DIR [--name NAME] | search [TEXT] [--sort name|newest|downloads] [--page N] | info UID | install UID[@REQ] [--enable] [--mods-dir DIR]  (all: [--rendezvous ADDR])";
     let sub = args.get(2).map(String::as_str).ok_or(usage)?;
+    // Phase 116: local modder tools (no rendezvous).
+    match sub {
+        "check" => return crate::mod_sdk::cmd_check(args),
+        "sandbox" => return crate::mod_sdk::cmd_sandbox(args),
+        _ => {}
+    }
     let rv = rendezvous_arg(args);
     let positional = args.get(3).filter(|a| !a.starts_with("--")).cloned();
     match sub {

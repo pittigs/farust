@@ -7,6 +7,7 @@
 #   build (5 OS)  --nextest archive-->  test shards (3 each; macos-latest: 2)
 #   fmt           clippy x5 (host, --features steam, windows-gnu, macOS arm64, macOS x86_64)
 #   cli + perf gate (CLI sim golden, parser fuzzers, ticks/s vs base)
+#   docs          (Phase 116: mdBook site over docs/modding; any mdBook warning fails it)
 #   ci-ok         (one status that is green only when every job above passed)
 #
 # History: Phase 58 clippy denies warnings; Phase 86 adds the steam-feature clippy; Phase 91
@@ -170,10 +171,32 @@ jobs:
           path: target/perf-gate/**/*.json
           if-no-files-found: ignore
 
+  docs:
+    name: modding docs site (mdBook)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install mdBook
+        uses: taiki-e/install-action@v2
+        with:
+          tool: mdbook@0.5.4
+      - name: Build docs/modding (warnings are errors)
+        shell: bash
+        run: |
+          mdbook build docs/modding 2>&1 | tee mdbook.log
+          if grep -q 'WARN' mdbook.log; then echo "mdBook reported warnings"; exit 1; fi
+          test -f target/modding-book/index.html
+      - name: Upload the site
+        uses: actions/upload-artifact@v4
+        with:
+          name: modding-book
+          path: target/modding-book
+
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [build, test, fmt, clippy, cli-perf]
+    needs: [build, test, fmt, clippy, cli-perf, docs]
     runs-on: ubuntu-latest
     steps:
       - name: Every job passed

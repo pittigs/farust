@@ -98,6 +98,8 @@ mod mesh_lod;
 mod mesh_simplify;
 mod mission;
 mod mod_index;
+mod mod_sdk;
+mod modding_ref;
 mod moderation;
 mod mods;
 mod motion_audit;
@@ -172,291 +174,157 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+/// Every line of `farust --help` (Phase 116: also the source of the generated CLI reference,
+/// `docs/modding/reference/cli.md`).
+pub const USAGE: &[&str] = &[
+    "farust - Forged Alliance Rust tooling",
+    "",
+    "usage:",
+    "  farust [GAME_DIR]                              (launch graphical front-end menu)",
+    "  farust menu [GAME_DIR] [--screen NAME] [--tab OPTIONS_TAB] [--replay FILE] [--map MAP] [--seed S] [--size WxH] [--snapshot OUT.png]",
+    "  farust campaign [GAME_DIR] [--op ID] [--difficulty D] [--human-ai DIFF] [--progress FILE] [--snapshots DIR]",
+    "                                                 (drive CAMPAIGN -> briefing -> play -> debrief headless)",
+    "  farust mission FILE [GAME_DIR] [--seed S] [--human-ai DIFF] [--difficulty D] [--trace MIN] [--record OUT]",
+    "  farust challenge list|show ID|run ID|solve ID|suite|verify REPLAY|probe MAP X,Z R",
+    "  farust achievements list|recompute REPLAY...|record REPLAY...|ids [--army N] [--threads N] [--compare]",
+    "  farust coach <REPLAY> [GAME_DIR] [--player N] [--threads N] [--no-reference] [--thresholds FILE] [--json]",
+    "  farust coach suite [GAME_DIR] [--threads N] [--synthetic] [--json]",
+    "  farust nemesis rebuild|show|forget [PROFILE] [--opt-in] [--replays DIR] [--game-dir DIR] [--army N] [REPLAY...]  (Phase 132: local opt-in player model from replays)",
+    "  farust mission --suite campaign|factions|all [GAME_DIR] [--seeds S,S,...] [--human-ai DIFF] [--difficulty D]",
+    "  farust inventory [GAME_DIR]",
+    "  farust list <FILE.scd> [--limit N]",
+    "  farust cat <FILE.scd> <INNER_PATH>",
+    "  farust units [FILE.scd] [--limit N] [--search TEXT]",
+    "  farust unit <ID> [FILE.scd]",
+    "  farust maps [GAME_DIR] [--limit N] [--check]      (stock + user maps, with source)",
+    "  farust roster [GAME_DIR] [--faction F] [--speeds|--abilities|--verify [MAP]] [--json] (data-driven unit roster & audits)",
+    "  farust factions [GAME_DIR] [--mod DIR|NAME] (Phase 122 faction registry: FA factions + mod factions, roster sizes)",
+    "  farust loc [--check | <KEY> | --unit <ID>] [--lang CODE] [GAME_DIR] (localization tables)",
+    "  farust loc-coverage [GAME_DIR] [--json] [--min PCT] [--missing LANG] (UI string coverage per FA language)",
+    "  farust loc-lint [--strict] [--max N]                (Phase 115: hard-coded UI strings in menu/render code)",
+    "  farust loc-export [--template] [--lang CODE]        (Phase 115: translation template / missing keys)",
+    "  farust gamepad [--seconds N]                   (gamepad backend, bindings and live mapped input)",
+    "  farust colorblind-audit [--json]               (team / HUD colours under CVD simulation)",
+    "  farust readability-audit [GAME_DIR] [--json] [--map MAP] [--spots N] [--size WxH] [--distance D] [--factions a,b] [--snapshots DIR [--all-frames]] [--outline] [--survey] [--symbols] [--battlefield-symbols]   (Phase 140/149: unit vs terrain / army A vs B contrast; --symbols = CPU symbol-tile audit)",
+    "  farust terrain-audit [GAME_DIR] [--json] [--maps ID,..|all] [--snapshots DIR]   (Phase 146: lit terrain vs FA terrain.fx formula, per stock map)",
+    "  farust version                                    (build, rules & protocol versions)",
+    "  farust platform                                   (OS dirs + Forged Alliance install discovery)",
+    "  farust install-check [DIR...] [--json] [--headless] (diagnose game folders: what is missing / wrong; --headless: server data set)",
+    "  farust data-fingerprint [GAME_DIR]                (hash of each FA archive the sim reads; compare across machines)",
+    "  farust first-run [GAME_DIR] [--snapshots DIR] [--size WxH] [--ticks N]  (drive the first-run wizard headless to a skirmish)",
+    "  farust mods [enable <SPEC> | disable <SPEC> | conflicts] (installed & persisted blueprint mods)",
+    "  farust faction new KEY --out DIR [--name \"Display Name\"] [--color #RRGGBB] [--author NAME] [--no-art] | faction check DIR [GAME_DIR]   (Phase 130: faction modding kit)",
+    "  global: --mod <DIR|NAME> (repeatable) enables a blueprint mod for any subcommand",
+    "  farust map <NAME> [GAME_DIR] [--preview-png OUT.png]",
+    "  farust map-roundtrip [--all | <MAP>] [GAME_DIR]   (.scmap v2.60 byte-exact round-trip check)",
+    "  farust map-lint <MAP_DIR | MAP_ID> [GAME_DIR]     (Phase 88: map pack validation)",
+    "  farust mapgen --seed S --size 5|10|20 --players 2-8 [--style land|lakes|islands|mountains] [--water 0-3] [--resources 0-2] [--teams 0|2] [--out DIR] | --id RMG1_..  (Phase 102)",
+    "  farust mapgen-check [GAME_DIR] [--seeds 1-100] [--sizes 5,10,20] [--threads N] [--max-ticks T] [--out DIR] [--no-ai] [--no-desync-check] [--tolerance PCT] [--json FILE]  (Phase 102 exit harness)",
+    "  farust modes | farust mode-lint <FILE.farust-mode|ID> [GAME_DIR] [--map ID]   (Phase 103: game modes)",
+    "  farust mapscript fetch|check|report|suite ...   (Phase 99: community map Lua scripts)",
+    "  farust mission-lint <FILE> [GAME_DIR] [--map DIR|ID] [--run TICKS] [--human-ai D] [--trace MIN]   (Phase 88: mission validation, unreachable objectives)",
+    "  farust map-edit <SRC_MAP> <NEW_ID> [GAME_DIR] [--name TITLE] [--raise X,Z,R,H] [--lower X,Z,R,H] [--smooth X,Z,R,S] [--add-mass X,Z] [--del-mass X,Z,R] [--add-hydro X,Z] [--move-start N,X,Z] [--add-prop BP,X,Z[,S]] [--del-prop X,Z,R]",
+    "  farust map-editor <MAP> [GAME_DIR] [--out NEW_ID] [--size WxH] [--snapshot OUT.png]",
+    "  farust meshes [FILE.scd] [--limit N] [--check]",
+    "  farust mesh <PATH> [FILE.scd]",
+    "  farust textures [FILE.scd] [--limit N] [--check]",
+    "  farust dds <PATH> [FILE.scd] [--png OUT.png]",
+    "  farust effects [GAME_DIR] [--check] [--coverage] | effects strip <UNIT_ID|impact:UNIT_ID|NUKE> [--out FILE.png]  (FA blueprints, coverage, Phase 144 frame strips)",
+    "  farust anim <list|UNIT_ID|--coverage|--snapshots DIR> [GAME_DIR] [--limit N] [--check] [--faction F] [--missing] [--json]",
+    "  farust lod --coverage [GAME_DIR] [--map MAP]   (Phase 77 unit / prop LOD chain audit)",
+    "  farust icon-audit [GAME_DIR] [--content DIR] [--json] [--all] [--mismatches]   (Phase 141 strategic icon per unit, 7 factions)",
+    "  farust presentation --coverage [GAME_DIR] [--content DIR] [--faction F] [--missing] [--json]   (Phase 128 voice / icon / tooltip / tutorial coverage per faction)",
+    "  farust asset import SRC.glb|SRC_DIR --package DIR [--id ID] [--faction F] [--class C] [--name N] [--dry-run] [--strict]",
+    "                                                 (Phase 123: glTF/PNG/KTX2/WAV/OGG -> engine files + blueprint)",
+    "  farust asset pack DIR | check DIR | bundle DIR --out FILE.farc   (farust-content package hashes, licence, credits)",
+    "  farust asset install DIR|FILE.farc [--sha256 HEX] [--mods-dir DIR] [--enable]   (hash-verified install)",
+    "  farust asset view DIR UNIT_ID [--distance D] [--anim CLIP] [--anim-time T] [--armies '#RRGGBB,..'] [--telephoto] --snapshot OUT.png",
+    "  farust audio <list|info|export> [TARGET] [GAME_DIR] [--check] [--all] [--out DIR]",
+    "  farust audio <coverage|cues> [GAME_DIR] | audio play-cue <CUE> [GAME_DIR] [--mute] | audio render-mix <OUT.wav> [MAP] [GAME_DIR] [--from TICK] [--ticks N] [--seed S] [--factions a,b] | audio trace <REPLAY|--mission FILE|--skirmish MAP> [--ticks N] [--json] | audio mix-check [MAP] [--ticks N] [--out WAV]",
+    "  farust view-unit <ID> [GAME_DIR] [--size WxH] [--snapshot OUT.png] [--anim walk|idle|NAME] [--anim-time SECS]",
+    "  farust view-map <NAME> [GAME_DIR] [--size WxH] [--snapshot OUT.png]",
+    "  farust sim-run --ticks N [--seed S] [--scenario NAME] [--dt SEC] [--hash] [--json]",
+    "  farust bench-multicore [GAME_DIR] [--threads N] [--limit N] [--json]",
+    "  farust bench-scale [MAP] [GAME_DIR] [--units N] [--ticks T] [--threads K] [--json]",
+    "  farust play-perf [MAP] [GAME_DIR] [--scenario battle|ai] [--units N] [--armies N] [--minutes M|--seconds S] [--fps F] [--size WxH] [--speed N] [--window-events] [--no-orders] [--out DIR] [--json] [--check [--check-uncontended]] [--max-frame-ms MS] [--check-units N]",
+    "  farust play-soak [MAP] [--hours H|--minutes M] [--maps M1,M2] [--match-minutes M] [--scenario battle|ai] [--units N] [--out DIR] [--max-drift PCT] [--check]",
+    "  farust move-soak [GAME_DIR] [--maps M1,M2] [--seeds S1,S2] [--max-ticks T] [--threads N] [--verbose]",
+    "  farust choke-bench [--units N] [--choke CELLS] [--seed S] [--minutes M] [--threads N] [--attack-move] [--tanks-only] [--verbose] [--json]",
+    "  farust sim-profile [--units N] [--ticks T] [--runs R] [--seed S] [--json] [--out FILE] [--inject-slowdown SPAN=PCT]",
+    "  farust perf-gate --base A.json.. --head B.json.. [--max-regression PCT] [--json]",
+    "  farust desync-bisect <DUMP_A> <DUMP_B> [GAME_DIR] [--json] [--out FILE] [--max-fields N] | --demo",
+    "  farust bench-render [MAP] [GAME_DIR] [--units N[,N..]] [--frames F] [--warmup-ticks T] [--size WxH] [--camera-dist D] [--camera-pitch RAD] [--camera-yaw RAD] [--no-sim] [--cull gpu|cpu] [--shadows off|low|high] [--water off|low|high] [--naval N] [--camera-target X,Z] [--snapshot OUT.png] [--json] [--showcase ID,..] [--sweep N --sweep-range D0,D1 --sweep-out DIR] [--effect-density D] [--particles gpu|cpu] [--sim-every N] [--fell-trees X,Z,R]",
+    "  farust env-vars   (every FARUST_* variable: class, settings key, description)",
+    "  farust detect-preset [GAME_DIR] [--size WxH] [--seconds S]   (Options \"Detect best settings\" benchmark)",
+    "  farust latency-probe [MAP] [GAME_DIR] [--units N] [--frames F] [--synthetic] [--no-gpu] [--size WxH] [--json]",
+    "  farust fuzz-parsers [GAME_DIR] [--iters N] [--seed S] [--no-real]",
+    "  farust fuzz-net [--decoder NAME[,NAME..]|all] [--cases N|10M] [--seed S] [--threads T] [--list]",
+    "  farust soak [GAME_DIR] [--hours H | --minutes M] [--out DIR] [--sample-secs S] [--warmup-min M] [--window-min M] [--max-drift PCT] [--match-ticks N] [--net-ticks N] [--seed S] [--maps A,B]",
+    "  farust skirmish [MAP] [GAME_DIR] [--armies 1,2] [--factions uef,cybran] [--ai D] [--ai-plan NAME[,NAME]] [--nemesis PROFILE] [--mode M] [--victory V] [--unit-cap N] [--share S] [--seed S] [--max-ticks N] [--record FILE] [--quiet] [--json]",
+    "  farust ai-arena [GAME_DIR] [--maps M1,M2] [--seeds N|S1,S2] [--matchups A:B,C:D] [--factions F0,F1] [--max-ticks N] [--victory V] [--unit-cap N] [--threads K] [--json [FILE]]",
+    "  farust balance-parity [GAME_DIR] [--units FILTER] [--json FILE] [--threads N] [--quick]",
+    "  farust balance-parity [GAME_DIR] --cross-faction KEYS [--vs KEYS] [--tiers 1,2,3] [--threads N] [--json FILE]   (Phase 127: equal-mass cross-faction fights)",
+    "  farust adjacency repro|snapshot [GAME_DIR] [--map M] [--factions F,..] [--out DIR] [--size WxH] [--distance M]   (Phase 145: scripted adjacency reproduction / link snapshots)",
+    "  farust ai-tune [GAME_DIR] [--maps M1,M2] [--seeds 1-4] [--factions A:B,C:D] [--pool hard52,hard19] [--start DIFF|FILE] [--iters N] [--minutes M] [--rng S] [--max-ticks N] [--threads K] [--knobs K1,K2] [--out FILE] [--log FILE]",
+    "  farust ai-tune eval A B [GAME_DIR] [--maps M1,M2] [--seeds 101-120] [--factions A:B,..] [--max-ticks N] [--threads K] [--json FILE] [--trace TICKS]",
+    "  farust ai-tune water [GAME_DIR] [--maps M1,M2]",
+    "  farust ai-report [GAME_DIR] [--maps M1,M2] [--seeds 1-2] [--matchups A:B,C:D] [--factions A:B] [--max-ticks N] [--threads K] [--json FILE] [--quick]  (Phase 155: opponent-behaviour sanity report)",
+    "  farust ai-plans [GAME_DIR] [--list] [--games N] [--maps M1,M2] [--max-ticks N] [--threads K] [--json FILE]  (Phase 131: strategy-portfolio signatures + score vs hard; contestant forms plan/<name>, plan/<faction>/<name> also work in ai-tune/ai-report)",
+    "  farust playthrough [GAME_DIR] [--only GROUP,..] [--threads K] [--json FILE] [--md FILE] [--keep-profile]  (Phase 156: every flow through the menu played to its end by a scripted player)",
+    "  farust play [MAP] [GAME_DIR] [--armies 1,2] [--factions uef,cybran] [--ai D] [--ai-plan NAME[,NAME]] [--victory V] [--unit-cap N] [--seed S] [--speed N] [--load FILE] [--spectate] [--lobby [--lobby-autostart]] [--fow] [--mute] [--no-record] [--record FILE] [--camera-dist F] [--size WxH] [--snapshot OUT.png] [--snapshot-ticks N] [--snapshot-alpha A] [--snapshot-select] [--latency-probe [--headless] [--synthetic] [--no-gpu]]",
+    "  farust replay <verify|play> <FILE> [GAME_DIR] [--speed N] [--mute] [--size WxH] [--snapshot OUT.png] [--snapshot-ticks N] [--caster graphs,pip,follow[=ID|acu:A],pov=A,series=value|mass|energy|units]",
+    "  farust legacy <list | which FILE | fetch RULES | verify FILE [GAME_DIR] | play FILE [GAME_DIR] | clean [RULES]> [--build-from-source] [--repo DIR] [--commit SHA] [--jobs N]   (Phase 96: replays of older sim rules via archived builds)",
+    "  farust update-check [--force] [--url URL]     (Phase 96: is a newer release published? one GET to GitHub)",
+    "  farust replay index [GAME_DIR] [--vault DIR] [--search TEXT] [--map M] [--player P] [--faction F] [--winner W] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--no-sim] [--rebuild] [--json]",
+    "  farust playtest <list [--open]|show ID|export [--out FILE]|close ID [--note TEXT]|reopen ID|open ID [--snapshot OUT.png] [--size WxH] [GAME_DIR]>   (Phase 147: in-match problem reports, F9 in a match)",
+    "  farust side-by-side <SHOT_ID|list|all> [GAME_DIR] [--fa FILE] [--farust FILE] [--out FILE.png] [--report FILE] [--size WxH] [--json] [--no-render]   (Phase 148: FA reference shots vs farust, docs/REFERENCE-SHOTS.md)",
+    "  farust replay upload <FILE> [--rendezvous HOST:PORT] [--vault DIR]",
+    "  farust replay download <CODE> [--rendezvous HOST:PORT] [--vault DIR] [--out FILE] [GAME_DIR]",
+    "  farust highlights <REPLAY> [GAME_DIR] [--top N] [--window SECS] [--min-mass M] [--threads N] [--links] [--vault DIR] [--json]   (Phase 109: ranked battle / experimental / ACU highlights)",
+    "  farust clip <REPLAY|CLIP_LINK> [GAME_DIR] --from T --to T [--fps 30] [--size WxH] [--camera follow-fight|fixed|orbit|follow:ID|follow:acu:A|script:...] [--no-hud] [--caster-graphs] [--keep-frames] [--mux FILE] [--threads N] [--vault DIR] [--rendezvous HOST:PORT] --out DIR|FILE   (Phase 109: deterministic offline clip & WAV/video export)",
+    "  farust clip link <REPLAY> --from T --to T [--camera SPEC] [--fps N] [--title TEXT] [--vault DIR] [--upload [--rendezvous HOST:PORT]] | clip list [--vault DIR] [--replay FILE|CODE]",
+    "  farust host [<ADDR:PORT>] [MAP] [GAME_DIR] [--code] [--rendezvous ADDR] [--udp] [--netem SPEC] [--players N] [--armies 1,2] [--factions uef,cybran] [--seed S] [--mode M] [--victory V] [--unit-cap N] [--share S] [--observers K] [--rejoin-grace SECS] [--broadcast [--broadcast-delay SECS]] [--play] [--mute] [--size WxH] [--headless-ticks N]",
+    "  farust join <ADDR:PORT | CODE> [GAME_DIR] [--code CODE] [--rendezvous ADDR] [--udp] [--netem SPEC] [--relay] [--rejoin ARMY|observer] [--no-migrate] [--migrate-port P] [--play] [--mute] [--size WxH] [--headless-ticks N]",
+    "  farust watch <BROADCAST_CODE> [GAME_DIR] [--rendezvous ADDR] [--play] [--mute] [--size WxH] [--headless-ticks N]",
+    "  farust rendezvous [BIND_ADDR] [--replay-dir DIR] [--max-replay-mb N] [--max-storage-mb N] [--ratings-dir DIR] [--match-ticks N] [--maps-1v1 A,B] [--maps-2v2 A,B] [--mods-dir DIR] [--max-mods-mb N]",
+    "  farust mod publish DIR [--name NAME] | search [TEXT] [--sort name|newest|downloads] [--page N] | info UID | install UID[@REQ] [--enable] [--mods-dir DIR]   [--rendezvous ADDR]",
+    "  farust mod check DIR [GAME_DIR]   (Phase 116: static checks of a blueprint / ability mod)",
+    "  farust mod sandbox DIR UNIT [GAME_DIR] [--enhance A,B] [--with TYPE[xN],..] [--vs TYPE[xN],..] [--distance D] [--seconds S] [--every S] [--teleport X,Z] [--launch] [--seed S]   (Phase 116: headless ability test match)",
+    "  farust modding-ref [--write | --check] [--out DIR]   (Phase 116: generated modding reference, docs/modding/reference)",
+    "  farust queue <1v1|2v2> --name NAME [GAME_DIR] [--rendezvous ADDR] [--faction F|random] [--human-ai DIFF] [--queue-timeout SECS] [--profile on|off]",
+    "  farust ratings [1v1|2v2] [--name NAME] [--top N] [--rendezvous ADDR]",
+    "  farust profile [NAME] [--rendezvous ADDR] [--history N] [--export FILE|-] [--opt-in|--opt-out]",
+    "  farust lobby-bans [list | unban NAME | ban NAME]",
+    "  farust friends <list|opt-in|opt-out|add NAME|remove NAME|invite NAME --code CODE|online> --name NAME [--rendezvous ADDR] [--presence P] [--for SECS]",
+    "  farust report NAME --category harassment|cheating|offensive-name|spam|griefing|other --name ME [--context lobby|game|post-game|friends|other] [--match ID] [--replay CODE] [--chat LINE]... [--chat-file FILE] [--note TEXT] [--rendezvous ADDR]",
+    "  farust block|unblock NAME --name ME [--rendezvous ADDR]   farust blocks --name ME",
+    "  farust rendezvous admin <reports [--all] | resolve ID [--note T] | ban NAME [--for 30m|2h|7d|perm] [--reason T] | unban NAME | bans | remove-lobby CODE | clear-name NAME | audit [--last N]> [--rendezvous ADDR] [--ratings-dir DIR | --token-file FILE]",
+    "  farust party --name NAME (--invite FRIEND | --join LEADER) [GAME_DIR] [--mode 2v2] [--rendezvous ADDR] [--faction F] [--human-ai DIFF] [--queue-timeout SECS] [--invite-timeout SECS]",
+    "  farust tournament <create|join|checkin|status|list|open-checkin|start|run-headless> --name NAME [--tournament ID|NAME] [--rendezvous ADDR]",
+    "  farust lobbies [--rendezvous ADDR] [--map M] [--mode 3v3|ffa|..] [--free N] [--rating MIN-MAX] [--mods any|no|yes|NAME] [--password any|no|yes] [--host NAME]",
+    "  farust steam-status | steam-smoke [--public] [--seconds N]   (Phase 86; builds with --features steam)",
+    "  global: +connect_lobby <CODE|ADDR:PORT|STEAM_LOBBY_ID> (Steam-compatible lobby auto-join arg)",
+    "",
+    "env:",
+    "  FA_PATH             override for the game install dir",
+    "  FARUST_VAULT_DIR    override replay vault directory",
+    "  FARUST_RENDEZVOUS   override rendezvous server host:port (default 127.0.0.1:15050)",
+    "  FARUST_FORCE_RELAY  =1 forces client relay fallback through rendezvous server",
+    "  FARUST_UI_THEME     modern | classic (old-school FA console layout + faction skins)",
+    "  FARUST_LANG         localization language code override (e.g. us, de, fr)",
+    "  FARUST_UI_SCALE     auto | 75..200 (overrides settings.ini ui_scale)",
+    "  FARUST_PROFILE      enable the scoped profiler (=overlay also shows the F12 overlay)",
+    "  FARUST_PROFILE_EXIT print the profiler span table on exit",
+    "  FARUST_SHADOWS      off | low | high (overrides settings.ini shadow_quality)",
+    "  FARUST_WATER        off | low | high (overrides settings.ini water_quality)",
+    "  FARUST_FIXED_TIME   pin the shader clock (seconds) for byte-comparable snapshots",
+    "  (all FARUST_* variables: `farust env-vars` or docs/SETTINGS.md)",
+];
+
 fn print_usage() {
-    eprintln!("farust - Forged Alliance Rust tooling");
-    eprintln!();
-    eprintln!("usage:");
-    eprintln!("  farust [GAME_DIR]                              (launch graphical front-end menu)");
-    eprintln!(
-        "  farust menu [GAME_DIR] [--screen NAME] [--tab OPTIONS_TAB] [--replay FILE] [--map MAP] [--seed S] [--size WxH] [--snapshot OUT.png]"
-    );
-    eprintln!(
-        "  farust campaign [GAME_DIR] [--op ID] [--difficulty D] [--human-ai DIFF] [--progress FILE] [--snapshots DIR]"
-    );
-    eprintln!(
-        "                                                 (drive CAMPAIGN -> briefing -> play -> debrief headless)"
-    );
-    eprintln!(
-        "  farust mission FILE [GAME_DIR] [--seed S] [--human-ai DIFF] [--difficulty D] [--trace MIN] [--record OUT]"
-    );
-    eprintln!("  farust challenge list|show ID|run ID|solve ID|suite|verify REPLAY|probe MAP X,Z R");
-    eprintln!(
-        "  farust achievements list|recompute REPLAY...|record REPLAY...|ids [--army N] [--threads N] [--compare]"
-    );
-    eprintln!(
-        "  farust coach <REPLAY> [GAME_DIR] [--player N] [--threads N] [--no-reference] [--thresholds FILE] [--json]"
-    );
-    eprintln!("  farust coach suite [GAME_DIR] [--threads N] [--synthetic] [--json]");
-    eprintln!(
-        "  farust nemesis rebuild|show|forget [PROFILE] [--opt-in] [--replays DIR] [--game-dir DIR] [--army N] [REPLAY...]  (Phase 132: local opt-in player model from replays)"
-    );
-    eprintln!(
-        "  farust mission --suite campaign|factions|all [GAME_DIR] [--seeds S,S,...] [--human-ai DIFF] [--difficulty D]"
-    );
-    eprintln!("  farust inventory [GAME_DIR]");
-    eprintln!("  farust list <FILE.scd> [--limit N]");
-    eprintln!("  farust cat <FILE.scd> <INNER_PATH>");
-    eprintln!("  farust units [FILE.scd] [--limit N] [--search TEXT]");
-    eprintln!("  farust unit <ID> [FILE.scd]");
-    eprintln!("  farust maps [GAME_DIR] [--limit N] [--check]      (stock + user maps, with source)");
-    eprintln!(
-        "  farust roster [GAME_DIR] [--faction F] [--speeds|--abilities|--verify [MAP]] [--json] (data-driven unit roster & audits)"
-    );
-    eprintln!(
-        "  farust factions [GAME_DIR] [--mod DIR|NAME] (Phase 122 faction registry: FA factions + mod factions, roster sizes)"
-    );
-    eprintln!("  farust loc [--check | <KEY> | --unit <ID>] [--lang CODE] [GAME_DIR] (localization tables)");
-    eprintln!(
-        "  farust loc-coverage [GAME_DIR] [--json] [--min PCT] [--missing LANG] (UI string coverage per FA language)"
-    );
-    eprintln!(
-        "  farust loc-lint [--strict] [--max N]                (Phase 115: hard-coded UI strings in menu/render code)"
-    );
-    eprintln!("  farust loc-export [--template] [--lang CODE]        (Phase 115: translation template / missing keys)");
-    eprintln!("  farust gamepad [--seconds N]                   (gamepad backend, bindings and live mapped input)");
-    eprintln!("  farust colorblind-audit [--json]               (team / HUD colours under CVD simulation)");
-    eprintln!(
-        "  farust readability-audit [GAME_DIR] [--json] [--map MAP] [--spots N] [--size WxH] [--distance D] [--factions a,b] [--snapshots DIR [--all-frames]] [--outline] [--survey] [--symbols] [--battlefield-symbols]   (Phase 140/149: unit vs terrain / army A vs B contrast; --symbols = CPU symbol-tile audit)"
-    );
-    eprintln!(
-        "  farust terrain-audit [GAME_DIR] [--json] [--maps ID,..|all] [--snapshots DIR]   (Phase 146: lit terrain vs FA terrain.fx formula, per stock map)"
-    );
-    eprintln!("  farust version                                    (build, rules & protocol versions)");
-    eprintln!("  farust platform                                   (OS dirs + Forged Alliance install discovery)");
-    eprintln!(
-        "  farust install-check [DIR...] [--json] [--headless] (diagnose game folders: what is missing / wrong; --headless: server data set)"
-    );
-    eprintln!(
-        "  farust data-fingerprint [GAME_DIR]                (hash of each FA archive the sim reads; compare across machines)"
-    );
-    eprintln!(
-        "  farust first-run [GAME_DIR] [--snapshots DIR] [--size WxH] [--ticks N]  (drive the first-run wizard headless to a skirmish)"
-    );
-    eprintln!("  farust mods [enable <SPEC> | disable <SPEC> | conflicts] (installed & persisted blueprint mods)");
-    eprintln!("  global: --mod <DIR|NAME> (repeatable) enables a blueprint mod for any subcommand");
-    eprintln!("  farust map <NAME> [GAME_DIR] [--preview-png OUT.png]");
-    eprintln!("  farust map-roundtrip [--all | <MAP>] [GAME_DIR]   (.scmap v2.60 byte-exact round-trip check)");
-    eprintln!("  farust map-lint <MAP_DIR | MAP_ID> [GAME_DIR]     (Phase 88: map pack validation)");
-    eprintln!(
-        "  farust mapgen --seed S --size 5|10|20 --players 2-8 [--style land|lakes|islands|mountains] [--water 0-3] [--resources 0-2] [--teams 0|2] [--out DIR] | --id RMG1_..  (Phase 102)"
-    );
-    eprintln!(
-        "  farust mapgen-check [GAME_DIR] [--seeds 1-100] [--sizes 5,10,20] [--threads N] [--max-ticks T] [--out DIR] [--no-ai] [--no-desync-check] [--tolerance PCT] [--json FILE]  (Phase 102 exit harness)"
-    );
-    eprintln!(
-        "  farust modes | farust mode-lint <FILE.farust-mode|ID> [GAME_DIR] [--map ID]   (Phase 103: game modes)"
-    );
-    eprintln!("  farust mapscript fetch|check|report|suite ...   (Phase 99: community map Lua scripts)");
-    eprintln!(
-        "  farust mission-lint <FILE> [GAME_DIR] [--map DIR|ID] [--run TICKS] [--human-ai D] [--trace MIN]   (Phase 88: mission validation, unreachable objectives)"
-    );
-    eprintln!(
-        "  farust map-edit <SRC_MAP> <NEW_ID> [GAME_DIR] [--name TITLE] [--raise X,Z,R,H] [--lower X,Z,R,H] [--smooth X,Z,R,S] [--add-mass X,Z] [--del-mass X,Z,R] [--add-hydro X,Z] [--move-start N,X,Z] [--add-prop BP,X,Z[,S]] [--del-prop X,Z,R]"
-    );
-    eprintln!("  farust map-editor <MAP> [GAME_DIR] [--out NEW_ID] [--size WxH] [--snapshot OUT.png]");
-    eprintln!("  farust meshes [FILE.scd] [--limit N] [--check]");
-    eprintln!("  farust mesh <PATH> [FILE.scd]");
-    eprintln!("  farust textures [FILE.scd] [--limit N] [--check]");
-    eprintln!("  farust dds <PATH> [FILE.scd] [--png OUT.png]");
-    eprintln!(
-        "  farust effects [GAME_DIR] [--check] [--coverage] | effects strip <UNIT_ID|impact:UNIT_ID|NUKE> [--out FILE.png]  (FA blueprints, coverage, Phase 144 frame strips)"
-    );
-    eprintln!(
-        "  farust anim <list|UNIT_ID|--coverage|--snapshots DIR> [GAME_DIR] [--limit N] [--check] [--faction F] [--missing] [--json]"
-    );
-    eprintln!("  farust lod --coverage [GAME_DIR] [--map MAP]   (Phase 77 unit / prop LOD chain audit)");
-    eprintln!(
-        "  farust icon-audit [GAME_DIR] [--content DIR] [--json] [--all] [--mismatches]   (Phase 141 strategic icon per unit, 7 factions)"
-    );
-    eprintln!(
-        "  farust presentation --coverage [GAME_DIR] [--content DIR] [--faction F] [--missing] [--json]   (Phase 128 voice / icon / tooltip / tutorial coverage per faction)"
-    );
-    eprintln!(
-        "  farust asset import SRC.glb|SRC_DIR --package DIR [--id ID] [--faction F] [--class C] [--name N] [--dry-run] [--strict]"
-    );
-    eprintln!(
-        "                                                 (Phase 123: glTF/PNG/KTX2/WAV/OGG -> engine files + blueprint)"
-    );
-    eprintln!(
-        "  farust asset pack DIR | check DIR | bundle DIR --out FILE.farc   (farust-content package hashes, licence, credits)"
-    );
-    eprintln!(
-        "  farust asset install DIR|FILE.farc [--sha256 HEX] [--mods-dir DIR] [--enable]   (hash-verified install)"
-    );
-    eprintln!(
-        "  farust asset view DIR UNIT_ID [--distance D] [--anim CLIP] [--anim-time T] [--armies '#RRGGBB,..'] [--telephoto] --snapshot OUT.png"
-    );
-    eprintln!("  farust audio <list|info|export> [TARGET] [GAME_DIR] [--check] [--all] [--out DIR]");
-    eprintln!(
-        "  farust audio <coverage|cues> [GAME_DIR] | audio play-cue <CUE> [GAME_DIR] [--mute] | audio render-mix <OUT.wav> [MAP] [GAME_DIR] [--from TICK] [--ticks N] [--seed S] [--factions a,b] | audio trace <REPLAY|--mission FILE|--skirmish MAP> [--ticks N] [--json] | audio mix-check [MAP] [--ticks N] [--out WAV]"
-    );
-    eprintln!(
-        "  farust view-unit <ID> [GAME_DIR] [--size WxH] [--snapshot OUT.png] [--anim walk|idle|NAME] [--anim-time SECS]"
-    );
-    eprintln!("  farust view-map <NAME> [GAME_DIR] [--size WxH] [--snapshot OUT.png]");
-    eprintln!("  farust sim-run --ticks N [--seed S] [--scenario NAME] [--dt SEC] [--hash] [--json]");
-    eprintln!("  farust bench-multicore [GAME_DIR] [--threads N] [--limit N] [--json]");
-    eprintln!("  farust bench-scale [MAP] [GAME_DIR] [--units N] [--ticks T] [--threads K] [--json]");
-    eprintln!(
-        "  farust play-perf [MAP] [GAME_DIR] [--scenario battle|ai] [--units N] [--armies N] [--minutes M|--seconds S] [--fps F] [--size WxH] [--speed N] [--window-events] [--no-orders] [--out DIR] [--json] [--check [--check-uncontended]] [--max-frame-ms MS] [--check-units N]"
-    );
-    eprintln!(
-        "  farust play-soak [MAP] [--hours H|--minutes M] [--maps M1,M2] [--match-minutes M] [--scenario battle|ai] [--units N] [--out DIR] [--max-drift PCT] [--check]"
-    );
-    eprintln!("  farust move-soak [GAME_DIR] [--maps M1,M2] [--seeds S1,S2] [--max-ticks T] [--threads N] [--verbose]");
-    eprintln!(
-        "  farust choke-bench [--units N] [--choke CELLS] [--seed S] [--minutes M] [--threads N] [--attack-move] [--tanks-only] [--verbose] [--json]"
-    );
-    eprintln!(
-        "  farust sim-profile [--units N] [--ticks T] [--runs R] [--seed S] [--json] [--out FILE] [--inject-slowdown SPAN=PCT]"
-    );
-    eprintln!("  farust perf-gate --base A.json.. --head B.json.. [--max-regression PCT] [--json]");
-    eprintln!("  farust desync-bisect <DUMP_A> <DUMP_B> [GAME_DIR] [--json] [--out FILE] [--max-fields N] | --demo");
-    eprintln!(
-        "  farust bench-render [MAP] [GAME_DIR] [--units N[,N..]] [--frames F] [--warmup-ticks T] [--size WxH] [--camera-dist D] [--camera-pitch RAD] [--camera-yaw RAD] [--no-sim] [--cull gpu|cpu] [--shadows off|low|high] [--water off|low|high] [--naval N] [--camera-target X,Z] [--snapshot OUT.png] [--json] [--showcase ID,..] [--sweep N --sweep-range D0,D1 --sweep-out DIR] [--effect-density D] [--particles gpu|cpu] [--sim-every N] [--fell-trees X,Z,R]"
-    );
-    eprintln!("  farust env-vars   (every FARUST_* variable: class, settings key, description)");
-    eprintln!(
-        "  farust detect-preset [GAME_DIR] [--size WxH] [--seconds S]   (Options \"Detect best settings\" benchmark)"
-    );
-    eprintln!(
-        "  farust latency-probe [MAP] [GAME_DIR] [--units N] [--frames F] [--synthetic] [--no-gpu] [--size WxH] [--json]"
-    );
-    eprintln!("  farust fuzz-parsers [GAME_DIR] [--iters N] [--seed S] [--no-real]");
-    eprintln!("  farust fuzz-net [--decoder NAME[,NAME..]|all] [--cases N|10M] [--seed S] [--threads T] [--list]");
-    eprintln!(
-        "  farust soak [GAME_DIR] [--hours H | --minutes M] [--out DIR] [--sample-secs S] [--warmup-min M] [--window-min M] [--max-drift PCT] [--match-ticks N] [--net-ticks N] [--seed S] [--maps A,B]"
-    );
-    eprintln!(
-        "  farust skirmish [MAP] [GAME_DIR] [--armies 1,2] [--factions uef,cybran] [--ai D] [--ai-plan NAME[,NAME]] [--nemesis PROFILE] [--mode M] [--victory V] [--unit-cap N] [--share S] [--seed S] [--max-ticks N] [--record FILE] [--quiet] [--json]"
-    );
-    eprintln!(
-        "  farust ai-arena [GAME_DIR] [--maps M1,M2] [--seeds N|S1,S2] [--matchups A:B,C:D] [--factions F0,F1] [--max-ticks N] [--victory V] [--unit-cap N] [--threads K] [--json [FILE]]"
-    );
-    eprintln!("  farust balance-parity [GAME_DIR] [--units FILTER] [--json FILE] [--threads N] [--quick]");
-    eprintln!(
-        "  farust balance-parity [GAME_DIR] --cross-faction KEYS [--vs KEYS] [--tiers 1,2,3] [--threads N] [--json FILE]   (Phase 127: equal-mass cross-faction fights)"
-    );
-    eprintln!(
-        "  farust adjacency repro|snapshot [GAME_DIR] [--map M] [--factions F,..] [--out DIR] [--size WxH] [--distance M]   (Phase 145: scripted adjacency reproduction / link snapshots)"
-    );
-    eprintln!(
-        "  farust ai-tune [GAME_DIR] [--maps M1,M2] [--seeds 1-4] [--factions A:B,C:D] [--pool hard52,hard19] [--start DIFF|FILE] [--iters N] [--minutes M] [--rng S] [--max-ticks N] [--threads K] [--knobs K1,K2] [--out FILE] [--log FILE]"
-    );
-    eprintln!(
-        "  farust ai-tune eval A B [GAME_DIR] [--maps M1,M2] [--seeds 101-120] [--factions A:B,..] [--max-ticks N] [--threads K] [--json FILE] [--trace TICKS]"
-    );
-    eprintln!("  farust ai-tune water [GAME_DIR] [--maps M1,M2]");
-    eprintln!(
-        "  farust ai-report [GAME_DIR] [--maps M1,M2] [--seeds 1-2] [--matchups A:B,C:D] [--factions A:B] [--max-ticks N] [--threads K] [--json FILE] [--quick]  (Phase 155: opponent-behaviour sanity report)"
-    );
-    eprintln!(
-        "  farust ai-plans [GAME_DIR] [--list] [--games N] [--maps M1,M2] [--max-ticks N] [--threads K] [--json FILE]  (Phase 131: strategy-portfolio signatures + score vs hard; contestant forms plan/<name>, plan/<faction>/<name> also work in ai-tune/ai-report)"
-    );
-    eprintln!(
-        "  farust playthrough [GAME_DIR] [--only GROUP,..] [--threads K] [--json FILE] [--md FILE] [--keep-profile]  (Phase 156: every flow through the menu played to its end by a scripted player)"
-    );
-    eprintln!(
-        "  farust play [MAP] [GAME_DIR] [--armies 1,2] [--factions uef,cybran] [--ai D] [--ai-plan NAME[,NAME]] [--victory V] [--unit-cap N] [--seed S] [--speed N] [--load FILE] [--spectate] [--lobby [--lobby-autostart]] [--fow] [--mute] [--no-record] [--record FILE] [--camera-dist F] [--size WxH] [--snapshot OUT.png] [--snapshot-ticks N] [--snapshot-alpha A] [--snapshot-select] [--latency-probe [--headless] [--synthetic] [--no-gpu]]"
-    );
-    eprintln!(
-        "  farust replay <verify|play> <FILE> [GAME_DIR] [--speed N] [--mute] [--size WxH] [--snapshot OUT.png] [--snapshot-ticks N] [--caster graphs,pip,follow[=ID|acu:A],pov=A,series=value|mass|energy|units]"
-    );
-    eprintln!(
-        "  farust legacy <list | which FILE | fetch RULES | verify FILE [GAME_DIR] | play FILE [GAME_DIR] | clean [RULES]> [--build-from-source] [--repo DIR] [--commit SHA] [--jobs N]   (Phase 96: replays of older sim rules via archived builds)"
-    );
-    eprintln!(
-        "  farust update-check [--force] [--url URL]     (Phase 96: is a newer release published? one GET to GitHub)"
-    );
-    eprintln!(
-        "  farust replay index [GAME_DIR] [--vault DIR] [--search TEXT] [--map M] [--player P] [--faction F] [--winner W] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--no-sim] [--rebuild] [--json]"
-    );
-    eprintln!(
-        "  farust playtest <list [--open]|show ID|export [--out FILE]|close ID [--note TEXT]|reopen ID|open ID [--snapshot OUT.png] [--size WxH] [GAME_DIR]>   (Phase 147: in-match problem reports, F9 in a match)"
-    );
-    eprintln!(
-        "  farust side-by-side <SHOT_ID|list|all> [GAME_DIR] [--fa FILE] [--farust FILE] [--out FILE.png] [--report FILE] [--size WxH] [--json] [--no-render]   (Phase 148: FA reference shots vs farust, docs/REFERENCE-SHOTS.md)"
-    );
-    eprintln!("  farust replay upload <FILE> [--rendezvous HOST:PORT] [--vault DIR]");
-    eprintln!("  farust replay download <CODE> [--rendezvous HOST:PORT] [--vault DIR] [--out FILE] [GAME_DIR]");
-    eprintln!(
-        "  farust highlights <REPLAY> [GAME_DIR] [--top N] [--window SECS] [--min-mass M] [--threads N] [--links] [--vault DIR] [--json]   (Phase 109: ranked battle / experimental / ACU highlights)"
-    );
-    eprintln!(
-        "  farust clip <REPLAY|CLIP_LINK> [GAME_DIR] --from T --to T [--fps 30] [--size WxH] [--camera follow-fight|fixed|orbit|follow:ID|follow:acu:A|script:...] [--no-hud] [--caster-graphs] [--keep-frames] [--mux FILE] [--threads N] [--vault DIR] [--rendezvous HOST:PORT] --out DIR|FILE   (Phase 109: deterministic offline clip & WAV/video export)"
-    );
-    eprintln!(
-        "  farust clip link <REPLAY> --from T --to T [--camera SPEC] [--fps N] [--title TEXT] [--vault DIR] [--upload [--rendezvous HOST:PORT]] | clip list [--vault DIR] [--replay FILE|CODE]"
-    );
-    eprintln!(
-        "  farust host [<ADDR:PORT>] [MAP] [GAME_DIR] [--code] [--rendezvous ADDR] [--udp] [--netem SPEC] [--players N] [--armies 1,2] [--factions uef,cybran] [--seed S] [--mode M] [--victory V] [--unit-cap N] [--share S] [--observers K] [--rejoin-grace SECS] [--broadcast [--broadcast-delay SECS]] [--play] [--mute] [--size WxH] [--headless-ticks N]"
-    );
-    eprintln!(
-        "  farust join <ADDR:PORT | CODE> [GAME_DIR] [--code CODE] [--rendezvous ADDR] [--udp] [--netem SPEC] [--relay] [--rejoin ARMY|observer] [--no-migrate] [--migrate-port P] [--play] [--mute] [--size WxH] [--headless-ticks N]"
-    );
-    eprintln!(
-        "  farust watch <BROADCAST_CODE> [GAME_DIR] [--rendezvous ADDR] [--play] [--mute] [--size WxH] [--headless-ticks N]"
-    );
-    eprintln!(
-        "  farust rendezvous [BIND_ADDR] [--replay-dir DIR] [--max-replay-mb N] [--max-storage-mb N] [--ratings-dir DIR] [--match-ticks N] [--maps-1v1 A,B] [--maps-2v2 A,B] [--mods-dir DIR] [--max-mods-mb N]"
-    );
-    eprintln!(
-        "  farust mod publish DIR [--name NAME] | search [TEXT] [--sort name|newest|downloads] [--page N] | info UID | install UID[@REQ] [--enable] [--mods-dir DIR]   [--rendezvous ADDR]"
-    );
-    eprintln!(
-        "  farust queue <1v1|2v2> --name NAME [GAME_DIR] [--rendezvous ADDR] [--faction F|random] [--human-ai DIFF] [--queue-timeout SECS] [--profile on|off]"
-    );
-    eprintln!("  farust ratings [1v1|2v2] [--name NAME] [--top N] [--rendezvous ADDR]");
-    eprintln!("  farust profile [NAME] [--rendezvous ADDR] [--history N] [--export FILE|-] [--opt-in|--opt-out]");
-    eprintln!("  farust lobby-bans [list | unban NAME | ban NAME]");
-    eprintln!(
-        "  farust friends <list|opt-in|opt-out|add NAME|remove NAME|invite NAME --code CODE|online> --name NAME [--rendezvous ADDR] [--presence P] [--for SECS]"
-    );
-    eprintln!(
-        "  farust report NAME --category harassment|cheating|offensive-name|spam|griefing|other --name ME [--context lobby|game|post-game|friends|other] [--match ID] [--replay CODE] [--chat LINE]... [--chat-file FILE] [--note TEXT] [--rendezvous ADDR]"
-    );
-    eprintln!("  farust block|unblock NAME --name ME [--rendezvous ADDR]   farust blocks --name ME");
-    eprintln!(
-        "  farust rendezvous admin <reports [--all] | resolve ID [--note T] | ban NAME [--for 30m|2h|7d|perm] [--reason T] | unban NAME | bans | remove-lobby CODE | clear-name NAME | audit [--last N]> [--rendezvous ADDR] [--ratings-dir DIR | --token-file FILE]"
-    );
-    eprintln!(
-        "  farust party --name NAME (--invite FRIEND | --join LEADER) [GAME_DIR] [--mode 2v2] [--rendezvous ADDR] [--faction F] [--human-ai DIFF] [--queue-timeout SECS] [--invite-timeout SECS]"
-    );
-    eprintln!(
-        "  farust tournament <create|join|checkin|status|list|open-checkin|start|run-headless> --name NAME [--tournament ID|NAME] [--rendezvous ADDR]"
-    );
-    eprintln!(
-        "  farust lobbies [--rendezvous ADDR] [--map M] [--mode 3v3|ffa|..] [--free N] [--rating MIN-MAX] [--mods any|no|yes|NAME] [--password any|no|yes] [--host NAME]"
-    );
-    eprintln!(
-        "  farust steam-status | steam-smoke [--public] [--seconds N]   (Phase 86; builds with --features steam)"
-    );
-    eprintln!("  global: +connect_lobby <CODE|ADDR:PORT|STEAM_LOBBY_ID> (Steam-compatible lobby auto-join arg)");
-    eprintln!();
-    eprintln!("env:");
-    eprintln!("  FA_PATH             override for the game install dir");
-    eprintln!("  FARUST_VAULT_DIR    override replay vault directory");
-    eprintln!("  FARUST_RENDEZVOUS   override rendezvous server host:port (default 127.0.0.1:15050)");
-    eprintln!("  FARUST_FORCE_RELAY  =1 forces client relay fallback through rendezvous server");
-    eprintln!("  FARUST_UI_THEME     modern | classic (old-school FA console layout + faction skins)");
-    eprintln!("  FARUST_LANG         localization language code override (e.g. us, de, fr)");
-    eprintln!("  FARUST_UI_SCALE     auto | 75..200 (overrides settings.ini ui_scale)");
-    eprintln!("  FARUST_PROFILE      enable the scoped profiler (=overlay also shows the F12 overlay)");
-    eprintln!("  FARUST_PROFILE_EXIT print the profiler span table on exit");
-    eprintln!("  FARUST_SHADOWS      off | low | high (overrides settings.ini shadow_quality)");
-    eprintln!("  FARUST_WATER        off | low | high (overrides settings.ini water_quality)");
-    eprintln!("  FARUST_FIXED_TIME   pin the shader clock (seconds) for byte-comparable snapshots");
-    eprintln!("  (all FARUST_* variables: `farust env-vars` or docs/SETTINGS.md)");
+    for l in USAGE {
+        eprintln!("{l}");
+    }
 }
 
 fn main() {
@@ -497,7 +365,13 @@ fn main() {
     }
     if let Err(e) = result {
         eprintln!("error: {e}");
-        print_usage();
+        // Phase 116: the whole command list only for an unknown command; any other error
+        // (which names its own usage where it is a usage error) gets a one-line hint.
+        if e.starts_with("unknown command") {
+            print_usage();
+        } else {
+            eprintln!("(`farust --help` lists every command)");
+        }
         std::process::exit(1);
     }
 }
@@ -652,6 +526,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "motion-audit" => motion_audit::cmd_motion_audit(args),
         "mods" => mods::cmd_mods(args),
         "mod" => mod_index::cmd_mod(args),
+        "modding-ref" => modding_ref::cmd_modding_ref(args),
         "platform" => platform::cmd_platform(),
         "version" | "--version" | "-V" => {
             println!("{}", crash::version_line());
@@ -1991,6 +1866,12 @@ fn cmd_skirmish(args: &[String]) -> Result<(), String> {
     }
     let load_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
+    // Phase 116: say which mods are loaded (also with --quiet), so `--mod DIR` visibly took effect.
+    if !has_flag(args, "--json") {
+        for m in &world.catalog().mods {
+            println!("mod:      {m}");
+        }
+    }
     if !quiet {
         println!(
             "map:      {} ({}) {}x{} | {} land mass points | grid {}x{} blocked={}",

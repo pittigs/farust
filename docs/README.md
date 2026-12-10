@@ -18,8 +18,14 @@ for. Start at the [project README](../README.md).
 - [ART_STYLE.md](ART_STYLE.md) — art, animation, VFX, UI and audio direction for the original factions.
 - [art/PIPELINE.md](art/PIPELINE.md) — how original art gets from Blender into a `farust-content` package.
 - [../content/farust-content/README.md](../content/farust-content/README.md) — the shipped content package and the `farust asset` commands.
-- [../examples/mods/](../examples/mods/) — example blueprint mod (`heavy_strikers`).
-- `modding/` — the modding guide and SDK reference (being written in Phase 116; built as a docs site).
+- [modding/README.md](modding/README.md) — **the modding guide and SDK**: getting started, ability
+  mods, game modes, missions and map packs, the [faction kit](modding/faction-kit.md), publishing,
+  and the generated [reference](modding/reference/mission-dsl.md) (mission DSL, mode files, mod
+  manifest, blueprint extensions, abilities, modder CLI). Built as a site with
+  `mdbook build docs/modding`.
+- [../examples/mods/](../examples/mods/) — example mods: `rally_banner` (abilities), `frontier_modes`
+  (game modes), `frontier_ops` (map + mission), `heavy_strikers` (blueprint override);
+  [../examples/factions/sporeling/](../examples/factions/sporeling/) — an example faction mod.
 
 ## Contributors
 

@@ -1,0 +1,18 @@
+# farust content package manifest (Phase 123).
+# [package] is edited by hand; [files] is rewritten by `farust asset pack`.
+
+[package]
+name = "Frontier Modes"
+uid = "farust-example-frontier-modes"
+version = "1.0.0"
+licence = "CC-BY-SA-4.0"
+attribution = "farust examples"
+description = "Blitz Hill (a fast king of the hill) and Scrap Siege (short co-op survival)."
+engine = "*"
+
+[files]
+"CREDITS.toml" = "a00eab7091dffa908cc761ecd40fd8da1dd33a6154b2f7ea76921fff1effc9de"
+"LICENSE-CC-BY-SA-4.0.txt" = "28a9529c7d0bb4dc51f4bf5c116a3d16ef247a052f7591466768ddf563fd1cf5"
+"mod_info.lua" = "c0242566b6828f958c0213658cf16dfe33376152939f108af0673a51dda08a27"
+"modes/blitz_hill.farust-mode" = "0e14952977685a1a6fff059eb6f2b565a0f0d7d150e4f6a74200a9cec2e4120a"
+"modes/scrap_siege.farust-mode" = "906706541c3c68820c8fad0a3216f2582d267a4b3eac0ce3c072a2f10faff878"

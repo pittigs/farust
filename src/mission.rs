@@ -431,6 +431,15 @@ pub enum ScoreMetric {
 }
 
 impl ScoreMetric {
+    pub const ALL: [ScoreMetric; 6] = [
+        ScoreMetric::Time,
+        ScoreMetric::Lost,
+        ScoreMetric::Kills,
+        ScoreMetric::Health,
+        ScoreMetric::Structures,
+        ScoreMetric::Mass,
+    ];
+
     pub fn key(self) -> &'static str {
         match self {
             ScoreMetric::Time => "time",
