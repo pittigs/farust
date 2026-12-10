@@ -2745,6 +2745,7 @@ mod tests {
             s.cycle_kind(3); // slot 4 -> AI
             s.cycle_ai(3); // slot 4 AI: Normal -> Hard
             s.apply_team_preset(crate::lobby::TeamPreset::TwoVsTwo);
+            for slot in s.slots.iter_mut() { slot.faction = 0; } // test catalog: keep to registry faction 0
             Vec::new()
         });
         pump(&mut host, &mut [&mut a, &mut b], |h, cs| {
@@ -2758,6 +2759,7 @@ mod tests {
             assert_eq!(c.state.as_ref().unwrap().handshake_ai_levels(), host_levels);
         }
         let (hs, _) = host.state.build_handshake(&starts(4)).unwrap();
+        assert!(hs.setups.iter().all(|s| s.faction < 2), "factions: {:?}", hs.setups.iter().map(|s| s.faction).collect::<Vec<_>>());
         assert_eq!(hs.setups.iter().map(|s| s.team).collect::<Vec<_>>(), vec![0, 0, 1, 1]);
         // The levels reach the lockstep core's shared AIs (no sim-rules change).
         let w = crate::net::world_from_handshake(
