@@ -277,7 +277,7 @@ impl EconResourceView {
     pub fn net_color(&self) -> [f32; 4] {
         let p = crate::colorblind::hud_palette();
         if self.stalling {
-            crate::colorblind::rgba(p.bad, 1.0)
+            [1.0, 0.90, 0.86, 1.0]
         } else if self.net_s < -0.05 {
             [1.0, 0.86, 0.22, 1.0]
         } else {
@@ -302,7 +302,7 @@ impl EconResourceView {
     pub fn secondary_tag(&self) -> Option<(String, [f32; 4])> {
         if self.stalling {
             let stall = crate::loc::tr("hud.econ.stall", "STALL");
-            return Some((format!("{stall} {}", fmt_signed_rate(self.net_s)), [1.0, 0.36, 0.28, 1.0]));
+            return Some((format!("{stall} {}", fmt_signed_rate(self.net_s)), [1.0, 0.90, 0.86, 1.0]));
         }
         if self.overflowing {
             let ovf = crate::loc::tr("hud.econ.overflow", "FULL");

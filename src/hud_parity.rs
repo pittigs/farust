@@ -241,6 +241,8 @@ impl Draw<'_> {
         self.fg([r[0], r[1], r[2] * frac.clamp(0.0, 1.0), r[3]], fill);
         self.outline(r, 1.0, [0.0, 0.0, 0.0, 0.6]);
         if !label.is_empty() {
+            let tw = self.measure(label, 10.5, false).min((r[2] - 8.0).max(4.0));
+            self.fg([r[0] + 2.0, r[1] + 1.0, tw + 6.0, (r[3] - 2.0).max(4.0)], [0.02, 0.03, 0.04, 0.88]);
             self.text(r[0] + 4.0, r[1] + (r[3] - 11.0) * 0.5, 10.5, false, label, r[2] - 8.0, [1.0, 1.0, 1.0, 1.0]);
         }
     }
