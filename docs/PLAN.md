@@ -6444,13 +6444,55 @@ model only changes between matches and its snapshot is part of the match setup.
   other-players model (not a league-wide average); predicted threat uses the model's median
   first-attack size, and counter-planning from predictions is Phase 134.
 
-### Phase 134 — Counter planning (in progress 2026-12-09)
+### Phase 134 — Counter planning (in progress 2026-12-10; exit not met yet — see below)
 - Contextual bandit (Thompson sampling) picks the strategy template vs this human before the
   match; the AI pre-positions counters to predictions and probes recorded weak spots;
   re-plans when scouting contradicts the prediction. Model snapshot + plan + seed go into the
   replay header.
 - Exit: vs a fixed-opening stand-in, Nemesis climbs from ≤ 50 % to ≥ 80 % within 15 games while
   hard AI stays flat; every game replays to its final hash.
+- **What changed (AI + replay format only; `RULES_VERSION` stays 30, golden pins untouched,
+  `sim-run --ticks 10000 --hash` stays `35db8f2bd7a6faf2`).** New `src/nemesis/bandit.rs`:
+  a contextual Thompson bandit over the 8 portfolio plan names. Posteriors are integer
+  Beta(1+wins, 1+losses) (draws count half each), sampled bit-exactly as the order statistic
+  of permille uniforms from a seeded SplitMix64, with the player model as context
+  (dominant opening cluster / first-attack target / timing bin, `context_key`). State is the
+  canonical text file `<data>/nemesis/<profile>.bandit.txt` next to the model, updated only
+  between matches (`farust nemesis plan|result|show|forget`; the pick itself never writes);
+  `forget` deletes it with the model. In-match (Smart brain, Nemesis AIs only):
+  pre-positioned counters from the Phase 133 prediction (extra point defence sited on the
+  predicted target + 2 guards when a base/expansion attack is ≥ 400 permille, AA and an air
+  factory ahead of a predicted air shift, raids starting at half delay against the recorded
+  undefended-extractor weak spot, and the army held at the predicted target through the
+  predicted attack window), and re-planning when scouting moves the opening-cluster
+  posterior ≥ 350 permille and flips its favourite (at most twice, to the deterministic
+  `counter_plan_for` template). Factions outside the portfolio play the plan's generic
+  archetype profile via `ScriptedAi::with_nemesis`. Replay header v10
+  (`REPLAY_VERSION_V9` kept, pre-v10 files read as "no Nemesis") stores per army the full
+  model snapshot blob, bandit plan, pick seed and context (`ReplayRecorder::set_nemesis`,
+  also plumbed through `MatchRecorder`), so a Nemesis game replays to its final hash without
+  the local `<data>/nemesis/` files. Every non-Nemesis difficulty/plan/replay is bit-identical
+  (the golden AI pins did not move).
+- **Exit measurement (synthetic catalog/maps, no FA install needed).** The exit test
+  (`phase134_exit_nemesis_climbs_and_every_game_replays`) plays a scripted fixed-opening
+  stand-in (same 6-build opening and macro every game; tuned stand-in-side only so plain
+  `hard` sits near 50 %) in 6 independent cold-start 15-game runs (model and bandit both
+  start empty and learn between games from the finished replays) plus a 15-game hard
+  control on the same seeds, ~5 workers. Measured: hard 6/15 (40 %, halves 3/7 and 3/8 —
+  flat, near 50 % ✓); Nemesis 23/30 (77 %) in games 1–5 and 22/30 (73 %) in games 11–15;
+  all 105 games `replay verify` to their final hash and one game per run re-played live
+  from the header snapshot alone lands on the same hash ✓. **The climb clause is not met:**
+  Nemesis is already at ~75 % in its first five games instead of starting ≤ 50 %, and the
+  late window (73 %) does not reach 80 %. Fixed-plan probes on the same stand-in (8 seeds
+  each) show why: the portfolio plus counters beats this stand-in before the bandit has
+  anything to learn, and every stronger stand-in
+  variant tried (fifth extractor, third factory, larger/later/artillery-mixed waves) flips
+  to crushing *all* plans including hard (0–25 %; on the final stand-in the informed
+  fixed-plan rates are eco 8/8, tech-rush 7/8, raid-heavy 2/8, rush 1/8), so no synthetic stand-in was found where
+  uninformed Nemesis sits ≤ 50 % while informed Nemesis reaches ≥ 80 %. What is still open:
+  a stand-in (or the real-FA arena, where air/naval plans actually differ and the raid/scout
+  fast-unit gate applies) with that separation, then re-measuring the same loop; the bandit,
+  counters, re-planning and replay plumbing above are done and tested independently.
 
 ### Phase 135 — Robustness vs adaptive humans (planned)
 - Anti-overfit: exploration floor, decay of old data, detection of "the human changed style",
