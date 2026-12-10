@@ -8890,11 +8890,24 @@ strings localized in all 11 languages (`data/loc/farust/*.lua`).
   far-base attack alert + camera jump-to, idle counters, coverage, and 4-resolution ×
   6-scale × 2-theme overlap checks); `cargo clippy --all-targets -- -D warnings` and
   `cargo fmt --check` clean; `sim-run --ticks 10000 --hash` = `35db8f2bd7a6faf2`.
+- **U-28 HUD audit follow-up (2026-12-10, `t3/ui-audit-hud`):** added a thread-local draw-call
+  recorder on both HUD TrueType and 3×5 fallback paths (`src/hud.rs`, `src/hud_parity.rs`) and
+  18 deterministic in-match `HUD/{Modern,Classic}/*` states (Match, StallAlerts, MultiSelect,
+  FactoryTooltip, Enhancements, Overlays, TransmissionLog, Pause, Score) to `farust ui-audit`
+  at 1280×720 and 1920×1080 across all 11 languages + pseudo-locale (`FA_PATH=/nonexistent`
+  clean). Fixed 77 hard-coded HUD strings + 3 incomplete HUD keys in all 11 languages, F9/chat
+  overlap, German enhancement-queue overlap, `+N` selection badge clipping, `[PAUSED]`
+  pseudo-overflow, Italian unit-view slot clipping and linear-RGB fallback-tile contrast
+  (0 clipped / 0 overlap / 0 pseudo_overflow on all `HUD/*` states). Rewrote
+  `docs/ui-audit/baseline.json` for the 18 added states; closed U-28 and filed remaining HUD
+  findings as U-32 (small targets), U-33 (bar/button/header contrast) and U-34 (`A-SPC` keycap).
 - **Open:**
   - Owner hands-on play check: "can you read your economy at a glance", confirm alert feed
     readability and jump-to feel (`Alt+Space`), and verify health / shield bars in live play.
   - Adding the short Phase 172 playtest item to `docs/PLAY-SESSION.md` once that file is
     created.
+  - Remaining HUD audit polish tracked in `docs/UI-ISSUES.md`: U-32 (command-cluster small
+    targets), U-33 (bar / stall-row / active-button / header contrast), U-34 (alert keycap localisation).
 
 ### Phase 173 — Interaction depth II (implemented; awaiting the owner's sign-off)
 Starting point: formation drag, area reclaim / repair (`Ctrl+RMB`), drag lines, templates,

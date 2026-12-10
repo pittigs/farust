@@ -3,7 +3,7 @@
 //! window, the economy overlay, the ping / marker wheel and map markers. The models live in
 //! [`crate::ui_parity`]; everything is in logical HUD pixels like the rest of `hud.rs`.
 
-use crate::hud::{HudAction, draw_text, push_line, push_rect, push_rect_outline};
+use crate::hud::{HudAction, push_line, push_rect, push_rect_outline};
 use crate::play::{PlaySession, army_rgb};
 use crate::sim::SCALE;
 use crate::ui_kit::{ClassicPalette, Fonts, TextStyle, body, bold};
@@ -174,17 +174,44 @@ impl Draw<'_> {
     /// Text at `(x, y)` (top-left) fitted into `max_w`.
     #[allow(clippy::too_many_arguments)] // immediate-mode text: position, size, weight, string, width, colour
     pub fn text(&mut self, x: f32, y: f32, px: f32, strong: bool, s: &str, max_w: f32, c: [f32; 4]) {
+        let mw = max_w.max(4.0);
         match self.fonts {
             Some(f) => {
                 let st = Self::style(px, strong);
-                let fit = f.fit(st, s, max_w);
-                f.push_hud_text(self.ttf_v, self.ttf_i, x, y, st, &fit, c, self.w, self.h);
+                let fit = f.fit(st, s, mw);
+                let tw = f.push_hud_text(self.ttf_v, self.ttf_i, x, y, st, &fit, c, self.w, self.h);
+                let lh = f.line_height(st);
+                let truncated_from = (fit != s).then(|| s.to_string());
+                crate::hud::hud_audit_text(
+                    &fit,
+                    crate::ui_kit::Rect::new(x, y, tw, lh),
+                    Some(crate::ui_kit::Rect::new(x, y, mw, lh)),
+                    px,
+                    strong,
+                    c,
+                    truncated_from,
+                );
             }
             None => {
                 let sc = bitmap_scale(px);
                 let max_chars = (max_w / (4.0 * sc)).floor().max(1.0) as usize;
-                let t: String = s.to_uppercase().chars().take(max_chars).collect();
-                draw_text(self.fg_v, self.fg_i, x, y + (px - 5.0 * sc) * 0.3, sc, &t, c, self.w, self.h);
+                let upper = s.to_uppercase();
+                let truncated = upper.chars().count() > max_chars;
+                let t: String = upper.chars().take(max_chars).collect();
+                let ty = y + (px - 5.0 * sc) * 0.3;
+                crate::hud::draw_text_raw(self.fg_v, self.fg_i, x, ty, sc, &t, c, self.w, self.h);
+                let tw = t.chars().count() as f32 * 4.0 * sc;
+                let lh = 5.0 * sc;
+                let rec_text = if truncated { t.as_str() } else { s };
+                crate::hud::hud_audit_text(
+                    rec_text,
+                    crate::ui_kit::Rect::new(x, ty, tw, lh),
+                    Some(crate::ui_kit::Rect::new(x, ty, mw, lh)),
+                    px,
+                    strong,
+                    c,
+                    truncated.then(|| s.to_string()),
+                );
             }
         }
     }
@@ -260,7 +287,7 @@ pub fn draw_unit_view(d: &mut Draw, session: &PlaySession, l: &UnitViewLayout) {
                     let fb = crate::command_card::fallback_icon(t);
                     d.fg(
                         [pr[0] + 3.0, pr[1] + 3.0, pr[2] - 6.0, pr[3] - 6.0],
-                        [fb.tint[0] * 0.35, fb.tint[1] * 0.35, fb.tint[2] * 0.35, 0.95],
+                        [fb.tint[0] * 0.08, fb.tint[1] * 0.08, fb.tint[2] * 0.08, 0.96],
                     );
                     d.text(pr[0] + 14.0, pr[1] + 22.0, 16.0, true, fb.monogram, 40.0, fb.tint);
                 } else {
@@ -278,10 +305,11 @@ pub fn draw_unit_view(d: &mut Draw, session: &PlaySession, l: &UnitViewLayout) {
                 d.fg(r, if on { [1.0, 0.82, 0.25, 1.0] } else { [0.16, 0.18, 0.22, 0.95] });
             }
             d.bar([pr[0], star_y + 10.0, pr[2], 5.0], v.vet_frac(), [1.0, 0.74, 0.20, 0.9], "");
-            let kills = match v.vet_next {
-                Some(n) => format!("KILLS {}/{n}", v.kills),
-                None => format!("KILLS {}", v.kills),
+            let kills_val = match v.vet_next {
+                Some(n) => format!("{}/{n}", v.kills),
+                None => format!("{}", v.kills),
             };
+            let kills = crate::loc::tr("hud.uv.kills", "KILLS {v}").replace("{v}", &kills_val);
             d.text(pr[0], star_y + 18.0, 10.0, false, &kills, 72.0, faint);
 
             // Right column.
@@ -305,19 +333,23 @@ pub fn draw_unit_view(d: &mut Draw, session: &PlaySession, l: &UnitViewLayout) {
             d.bar([cx, y, cw, 12.0], frac, hp_rgb(frac), &format!("HP {} / {}", fmt_k(v.hp), fmt_k(v.max_hp)));
             y += 14.0;
             if let Some((s, m, on)) = v.shield {
-                let lbl = format!("SHIELD {} / {}{}", fmt_k(s), fmt_k(m), if on { "" } else { "  OFF" });
+                let sh_lbl = crate::loc::tr("hud.uv.shield", "SHIELD");
+                let off_suffix = if on { String::new() } else { format!("  {}", crate::loc::tr("hud.uv.off", "OFF")) };
+                let lbl = format!("{sh_lbl} {} / {}{off_suffix}", fmt_k(s), fmt_k(m));
                 d.bar([cx, y, cw, 10.0], s as f32 / m.max(1) as f32, [0.35, 0.62, 1.0, 0.92], &lbl);
                 y += 12.0;
             }
             if let Some((f, m)) = v.fuel {
                 let fr = f as f32 / m.max(1) as f32;
-                d.bar([cx, y, cw, 10.0], fr, [0.85, 0.65, 0.25, 0.92], &format!("FUEL {:.0}%", fr * 100.0));
+                let fuel_lbl = crate::loc::tr("hud.uv.fuel", "FUEL");
+                d.bar([cx, y, cw, 10.0], fr, [0.85, 0.65, 0.25, 0.92], &format!("{fuel_lbl} {:.0}%", fr * 100.0));
                 y += 12.0;
             }
             if let Some((h, cap)) = v.hold {
                 let fr = h as f32 / cap.max(1) as f32;
                 let col = if fr >= 0.6 { [0.98, 0.62, 0.18, 0.95] } else { [0.84, 0.56, 0.20, 0.92] };
-                d.bar([cx, y, cw, 10.0], fr, col, &format!("HOLD {} / {}", fmt_k(h), fmt_k(cap)));
+                let hold_lbl = crate::loc::tr("hud.uv.hold", "HOLD");
+                d.bar([cx, y, cw, 10.0], fr, col, &format!("{hold_lbl} {} / {}", fmt_k(h), fmt_k(cap)));
                 y += 12.0;
             }
             let stats = v.stat_line();
@@ -327,7 +359,8 @@ pub fn draw_unit_view(d: &mut Draw, session: &PlaySession, l: &UnitViewLayout) {
             }
             let mut eco = v.econ_line();
             if let Some(m) = v.missiles {
-                eco = if eco.is_empty() { format!("MISSILES {m}") } else { format!("{eco}  MISSILES {m}") };
+                let msl_lbl = crate::loc::tr("hud.uv.missiles", "MISSILES");
+                eco = if eco.is_empty() { format!("{msl_lbl} {m}") } else { format!("{eco}  {msl_lbl} {m}") };
             }
             if !v.flags.is_empty() {
                 let f = v.flags.join(" ");
@@ -350,7 +383,7 @@ pub fn draw_unit_view(d: &mut Draw, session: &PlaySession, l: &UnitViewLayout) {
                 }
             }
             if let Some((kind, target, p)) = &v.progress {
-                let lbl = format!("{} {}  {}%", kind.label(), target, p / 10);
+                let lbl = format!("{} {}  {}%", kind.localized_label(), target, p / 10);
                 d.bar([cx, y, cw, 11.0], *p as f32 / 1000.0, [0.30, 0.70, 0.40, 0.92], &lbl);
                 y += 13.0;
             }
@@ -369,7 +402,7 @@ pub fn draw_unit_view(d: &mut Draw, session: &PlaySession, l: &UnitViewLayout) {
                     if !s.queued.is_empty() {
                         t = format!("{t} +{}", s.queued.len());
                     }
-                    d.text(r[0] + 3.0, r[1] + 1.5, 9.5, false, &t, r[2] - 6.0, white);
+                    d.text(r[0] + 2.0, r[1] + 1.5, 9.5, false, &t, r[2] - 4.0, white);
                 }
             }
         }
@@ -377,12 +410,14 @@ pub fn draw_unit_view(d: &mut Draw, session: &PlaySession, l: &UnitViewLayout) {
             let groups = session.selection_grid_groups();
             let active = session.active_subgroup();
             let total: usize = groups.iter().map(|g| g.units.len()).sum();
-            let head = format!("SELECTION  {total} UNITS  {} TYPES", groups.len());
+            let head = crate::loc::tr("hud.sel.header", "SELECTION  {n} UNITS  {t} TYPES")
+                .replace("{n}", &total.to_string())
+                .replace("{t}", &groups.len().to_string());
             d.text(x0 + 8.0, y0 + 7.0, 12.5, true, &head, pw - 16.0, d.title_col());
-            let hint = "CLICK: ONLY  SHIFT: REMOVE  CTRL: ONE  CTRL+TAB: CYCLE";
-            let hw = d.measure(hint, 9.0, false);
+            let hint = crate::loc::tr("hud.sel.hint", "CLICK: ONLY  SHIFT: REMOVE  CTRL: ONE  CTRL+TAB: CYCLE");
+            let hw = d.measure(&hint, 9.0, false);
             if hw < pw * 0.5 {
-                d.text(x0 + pw - hw - 8.0, y0 + 9.0, 9.0, false, hint, pw * 0.5, faint);
+                d.text(x0 + pw - hw - 8.0, y0 + 9.0, 9.0, false, &hint, pw * 0.5, faint);
             }
             let hover = session.ui.hud_hover;
             for (r, gi) in &l.cells {
@@ -404,7 +439,7 @@ pub fn draw_unit_view(d: &mut Draw, session: &PlaySession, l: &UnitViewLayout) {
                         let fb = crate::command_card::fallback_icon(t);
                         d.fg(
                             [r[0] + 2.0, r[1] + 2.0, r[2] - 4.0, r[3] - 8.0],
-                            [fb.tint[0] * 0.35, fb.tint[1] * 0.35, fb.tint[2] * 0.35, 0.95],
+                            [fb.tint[0] * 0.08, fb.tint[1] * 0.08, fb.tint[2] * 0.08, 0.96],
                         );
                         d.text(r[0] + 8.0, r[1] + 10.0, 13.0, true, fb.monogram, r[2] - 10.0, fb.tint);
                     } else {
@@ -428,7 +463,7 @@ pub fn draw_unit_view(d: &mut Draw, session: &PlaySession, l: &UnitViewLayout) {
                 && let Some((r, _)) = l.cells.last()
             {
                 d.fg([r[0], r[1], r[2], 12.0], [0.0, 0.0, 0.0, 0.7]);
-                d.text(r[0] + 2.0, r[1], 9.5, true, &format!("+{} MORE", l.more), r[2] - 4.0, d.title_col());
+                d.text(r[0] + 2.0, r[1], 9.5, true, &format!("+{}", l.more), r[2] - 4.0, d.title_col());
             }
         }
     }
@@ -448,7 +483,11 @@ pub fn draw_transmission(d: &mut Draw, session: &PlaySession, r: [f32; 4]) {
     d.text(pr[0] + (pr[2] - iw) * 0.5, pr[1] + 10.0, 26.0, true, &initial, pr[2], [rgb[0], rgb[1], rgb[2], 1.0]);
     let tx = pr[0] + pr[2] + 10.0;
     let tw = r[0] + r[2] - tx - 10.0;
-    let speaker = if t.speaker.is_empty() { "TRANSMISSION".to_string() } else { t.speaker.to_uppercase() };
+    let speaker = if t.speaker.is_empty() {
+        crate::loc::tr("hud.transmission.default", "TRANSMISSION")
+    } else {
+        t.speaker.to_uppercase()
+    };
     d.text(tx, r[1] + 6.0, 12.5, true, &speaker, tw, [rgb[0], rgb[1], rgb[2], 1.0]);
     // Up to three wrapped lines of text.
     let lines = wrap(d, &t.text, 11.5, tw, 3);
@@ -507,7 +546,11 @@ pub fn draw_transmission_log(d: &mut Draw, session: &PlaySession) {
         let secs = t.tick / crate::sim::TICK_HZ;
         let clock = format!("{:02}:{:02}", secs / 60, secs % 60);
         d.text(x, y, 11.0, true, &clock, 60.0, [0.62, 0.68, 0.76, 1.0]);
-        let speaker = if t.speaker.is_empty() { "TRANSMISSION".to_string() } else { t.speaker.to_uppercase() };
+        let speaker = if t.speaker.is_empty() {
+            crate::loc::tr("hud.transmission.default", "TRANSMISSION")
+        } else {
+            t.speaker.to_uppercase()
+        };
         d.text(x + 70.0, y, 12.0, true, &speaker, tw - 70.0, [rgb[0], rgb[1], rgb[2], 1.0]);
         for (k, l) in body_lines.iter().enumerate() {
             d.text(x + 70.0, y + 16.0 + k as f32 * 13.5, 11.5, false, l, tw - 70.0, [0.92, 0.94, 0.98, 1.0]);
@@ -635,17 +678,17 @@ pub fn draw_ping_wheel(d: &mut Draw, session: &PlaySession) {
             );
         }
         let (lx, ly) = w.label_pos(*item);
-        let lbl = item.label();
-        let lw = d.measure(lbl, 11.0, true);
+        let lbl = item.localized_label();
+        let lw = d.measure(&lbl, 11.0, true);
         if hot {
-            d.fg([lx - lw * 0.5 - 4.0, ly - 8.0, lw + 8.0, 16.0], [rgb[0] * 0.35, rgb[1] * 0.35, rgb[2] * 0.35, 0.9]);
+            d.fg([lx - lw * 0.5 - 4.0, ly - 8.0, lw + 8.0, 16.0], [rgb[0] * 0.08, rgb[1] * 0.08, rgb[2] * 0.08, 0.95]);
         }
-        d.text(lx - lw * 0.5, ly - 6.5, 11.0, true, lbl, lw + 2.0, [rgb[0], rgb[1], rgb[2], 1.0]);
+        d.text(lx - lw * 0.5, ly - 6.5, 11.0, true, &lbl, lw + 2.0, [rgb[0], rgb[1], rgb[2], 1.0]);
     }
     d.fg([cx - 3.0, cy - 3.0, 6.0, 6.0], [1.0, 1.0, 1.0, 0.9]);
-    let hint = "CLICK: SEND   RMB / ESC: CANCEL";
-    let hw = d.measure(hint, 9.5, false);
-    d.text(cx - hw * 0.5, cy + r1 + 10.0, 9.5, false, hint, hw + 2.0, [0.8, 0.84, 0.9, 0.95]);
+    let hint = crate::loc::tr("hud.ping.hint", "CLICK: SEND   RMB / ESC: CANCEL");
+    let hw = d.measure(&hint, 9.5, false);
+    d.text(cx - hw * 0.5, cy + r1 + 10.0, 9.5, false, &hint, hw + 2.0, [0.8, 0.84, 0.9, 0.95]);
 }
 
 /// Map markers on the minimap (diamonds in the marker colour, owner-coloured core).

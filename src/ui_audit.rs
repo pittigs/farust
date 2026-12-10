@@ -351,18 +351,26 @@ fn contains(o: Rect, i: Rect) -> bool {
 }
 
 /// Clipped / overflowing text of one drawn state.
-fn clip_findings(st: &crate::menu::AuditState, kind: &'static str, only_localized: bool) -> Vec<Finding> {
-    let (w, h) = (st.size.0 as f32 / st.scale, st.size.1 as f32 / st.scale);
+fn clip_findings(
+    id: &str,
+    lang: &str,
+    size: (u32, u32),
+    scale: f32,
+    log: &crate::ui_kit::DrawLog,
+    kind: &'static str,
+    only_localized: bool,
+) -> Vec<Finding> {
+    let (w, h) = (size.0 as f32 / scale, size.1 as f32 / scale);
     let mut out = Vec::new();
-    for t in &st.log.texts {
+    for t in &log.texts {
         if only_localized && !t.text.contains('~') && t.truncated_from.as_deref().is_none_or(|f| !f.contains('~')) {
             continue;
         }
         let mk = |detail: String, rect: Rect| Finding {
             kind,
-            state: st.id.clone(),
-            lang: st.lang.clone(),
-            size: st.size,
+            state: id.to_string(),
+            lang: lang.to_string(),
+            size,
             text: t.truncated_from.clone().unwrap_or_else(|| t.text.clone()),
             rect,
             detail,
@@ -381,34 +389,89 @@ fn clip_findings(st: &crate::menu::AuditState, kind: &'static str, only_localize
     out
 }
 
+/// Shared draw input for menu states (`AuditState`) and in-match HUD states.
+struct DrawSnapshot<'a> {
+    id: String,
+    lang: String,
+    size: (u32, u32),
+    scale: f32,
+    log: crate::ui_kit::DrawLog,
+    batches: Vec<Batch>,
+    widgets: Vec<(String, Rect)>,
+    check_layout: bool,
+    unreachable: Vec<(String, Rect)>,
+    hidden: Vec<String>,
+    fonts: &'a Fonts,
+    images: &'a ImageStore,
+    data: &'a [String],
+}
+
 /// Runs every check on one drawn state. `english`: the texts the same state and size shows
 /// in English (for `untranslated`).
+#[allow(dead_code)]
 pub fn check_state(
     st: &crate::menu::AuditState,
     english: &HashSet<String>,
     same: &HashSet<String>,
     names: &HashSet<String>,
 ) -> Vec<Finding> {
-    let lang = crate::loc::normalize_lang(&st.lang);
+    let (check_layout, unreachable, hidden) = match &st.walk {
+        Some(w) => (true, w.unreachable.as_slice(), w.hidden.as_slice()),
+        None => (false, &[][..], &[][..]),
+    };
+    check_draw(
+        &st.id,
+        &st.lang,
+        st.size,
+        st.scale,
+        &st.log,
+        &st.widgets,
+        check_layout,
+        unreachable,
+        hidden,
+        st.data,
+        english,
+        same,
+        names,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_draw(
+    id: &str,
+    raw_lang: &str,
+    size: (u32, u32),
+    scale: f32,
+    log: &crate::ui_kit::DrawLog,
+    widgets: &[(String, Rect)],
+    check_layout: bool,
+    unreachable: &[(String, Rect)],
+    hidden: &[String],
+    data: &[String],
+    english: &HashSet<String>,
+    same: &HashSet<String>,
+    names: &HashSet<String>,
+) -> Vec<Finding> {
+    let lang = crate::loc::normalize_lang(raw_lang);
     let mut out = Vec::new();
     let f = |kind: &'static str, text: &str, rect: Rect, detail: String| Finding {
         kind,
-        state: st.id.clone(),
-        lang: st.lang.clone(),
-        size: st.size,
+        state: id.to_string(),
+        lang: raw_lang.to_string(),
+        size,
         text: text.to_string(),
         rect,
         detail,
         png: None,
     };
     if lang == "pseudo" {
-        out.extend(clip_findings(st, "pseudo_overflow", true));
+        out.extend(clip_findings(id, raw_lang, size, scale, log, "pseudo_overflow", true));
         return out;
     }
     // Untranslated.
     if lang != "us" {
         let mut seen = HashSet::new();
-        for t in &st.log.texts {
+        for t in &log.texts {
             let txt = t.truncated_from.as_deref().unwrap_or(&t.text).trim();
             let file_name = !txt.contains(' ')
                 && txt.rsplit_once('.').is_some_and(|(stem, ext)| {
@@ -418,7 +481,7 @@ pub fn check_state(
             if content_letters(txt) < 3
                 || path_like
                 || !english.contains(txt)
-                || is_data(txt, st.data)
+                || is_data(txt, data)
                 || names.contains(txt)
                 || kept_on_purpose(txt, same)
                 || !seen.insert(txt.to_string())
@@ -426,7 +489,7 @@ pub fn check_state(
                 continue;
             }
             let content =
-                CONTENT_STATES.iter().any(|c| st.id.split('/').next() == Some(*c)) && !catalogue_values().contains(txt);
+                CONTENT_STATES.iter().any(|c| id.split('/').next() == Some(*c)) && !catalogue_values().contains(txt);
             if content {
                 out.push(f("untranslated_content", txt, t.rect, "content text in English".to_string()));
             } else {
@@ -434,11 +497,11 @@ pub fn check_state(
             }
         }
     }
-    out.extend(clip_findings(st, "clipped", false));
+    out.extend(clip_findings(id, raw_lang, size, scale, log, "clipped", false));
     // Overlapping text runs (a drop shadow - same text a pixel or two away - is not one;
     // text under a modal dim layer does not collide with the modal's text).
-    let texts = &st.log.texts;
-    let layer = |i: usize| st.log.layers.iter().filter(|&&b| b <= i).count();
+    let texts = &log.texts;
+    let layer = |i: usize| log.layers.iter().filter(|&&b| b <= i).count();
     for (i, a) in texts.iter().enumerate() {
         for (j, b) in texts.iter().enumerate().skip(i + 1) {
             if layer(i) != layer(j) {
@@ -462,9 +525,9 @@ pub fn check_state(
         }
     }
     // Layout checks once per state and size (they do not depend on the language).
-    if let Some(walk) = &st.walk {
-        for (i, (na, a)) in st.widgets.iter().enumerate() {
-            for (nb, b) in &st.widgets[i + 1..] {
+    if check_layout {
+        for (i, (na, a)) in widgets.iter().enumerate() {
+            for (nb, b) in &widgets[i + 1..] {
                 let (ix, iy) = inter(*a, *b);
                 if ix > 1.0 && iy > 1.0 && !contains(*a, *b) && !contains(*b, *a) && na != nb {
                     out.push(f("overlap", &format!("{na} | {nb}"), *a, "interactive widgets overlap".to_string()));
@@ -474,10 +537,10 @@ pub fn check_state(
                 out.push(f("small_target", na, *a, format!("{:.0}x{:.0} logical px (< {MIN_TARGET:.0})", a.w, a.h)));
             }
         }
-        for (name, r) in &walk.unreachable {
+        for (name, r) in unreachable {
             out.push(f("unreachable", name, *r, "Tab never focuses it on screen".to_string()));
         }
-        for h in &walk.hidden {
+        for h in hidden {
             out.push(f("unreachable", h, Rect::default(), "keyboard cannot scroll the list".to_string()));
         }
         for t in texts {
@@ -609,7 +672,7 @@ fn file_safe(s: &str) -> String {
     s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect()
 }
 
-/// Runs the audit over the menu states.
+/// Runs the audit over the menu states and in-match HUD states.
 pub fn run_audit(game_dir: &Path, opts: &AuditOptions) -> Result<AuditReport, String> {
     let mut langs: Vec<String> = Vec::new();
     for l in &opts.langs {
@@ -636,7 +699,7 @@ pub fn run_audit(game_dir: &Path, opts: &AuditOptions) -> Result<AuditReport, St
         std::fs::create_dir_all(d).map_err(|e| format!("cannot create {}: {e}", d.display()))?;
     }
     let mut err: Option<String> = None;
-    let drawn = crate::menu::audit_states(game_dir, &opts.screens, &draw_langs, &opts.sizes, &mut |st| {
+    let mut process = |st: DrawSnapshot<'_>| {
         if report.fonts.is_empty() {
             report.fonts = if st.fonts.is_fallback() { "fallback" } else { "truetype" }.to_string();
         }
@@ -655,12 +718,25 @@ pub fn run_audit(game_dir: &Path, opts: &AuditOptions) -> Result<AuditReport, St
             );
         }
         let reported = st.lang == "pseudo" || langs.contains(&st.lang);
-        if !reported && st.walk.is_none() {
+        if !reported && !st.check_layout {
             return;
         }
         let empty = HashSet::new();
-        let mut found =
-            check_state(&st, english.get(&key).unwrap_or(&empty), same_by_lang.get(&st.lang).unwrap_or(&empty), &names);
+        let mut found = check_draw(
+            &st.id,
+            &st.lang,
+            st.size,
+            st.scale,
+            &st.log,
+            &st.widgets,
+            st.check_layout,
+            &st.unreachable,
+            &st.hidden,
+            st.data,
+            english.get(&key).unwrap_or(&empty),
+            same_by_lang.get(&st.lang).unwrap_or(&empty),
+            &names,
+        );
         if !reported {
             // English only drawn as the reference: keep its layout checks.
             found.retain(|f| {
@@ -702,15 +778,528 @@ pub fn run_audit(game_dir: &Path, opts: &AuditOptions) -> Result<AuditReport, St
             }
         }
         report.findings.extend(found);
+    };
+    let menu_drawn = crate::menu::audit_states(game_dir, &opts.screens, &draw_langs, &opts.sizes, &mut |st| {
+        let (check_layout, unreachable, hidden) = match st.walk {
+            Some(w) => (true, w.unreachable, w.hidden),
+            None => (false, Vec::new(), Vec::new()),
+        };
+        process(DrawSnapshot {
+            id: st.id,
+            lang: st.lang,
+            size: st.size,
+            scale: st.scale,
+            log: st.log,
+            batches: st.batches,
+            widgets: st.widgets,
+            check_layout,
+            unreachable,
+            hidden,
+            fonts: st.fonts,
+            images: st.images,
+            data: st.data,
+        });
     })?;
+    let hud_drawn = hud_audit_states(game_dir, &opts.screens, &draw_langs, &opts.sizes, &mut process)?;
     if let Some(e) = err {
         return Err(e);
     }
-    report.drawn = drawn;
+    report.drawn = menu_drawn + hud_drawn;
     if report.fonts.is_empty() {
         report.fonts = "none".into();
     }
     Ok(report)
+}
+
+// ---------------------------------------------------------------------------
+// Phase 172 (U-28): in-match HUD states (`HUD/Modern/*` and `HUD/Classic/*`)
+// ---------------------------------------------------------------------------
+
+fn hud_fixture_data() -> Vec<String> {
+    [
+        "Alpha",
+        "Beta",
+        "SYN_VALLEY",
+        "RENG",
+        "RRAD",
+        "RPD",
+        "RF2",
+        "RT2",
+        "BENG",
+        "BRAD",
+        "BPD",
+        "BF2",
+        "BT2",
+        "XenoRig",
+        "OpticPod",
+        "PulseCore",
+        "20261210-120000-1",
+    ]
+    .map(str::to_string)
+    .to_vec()
+}
+
+fn hud_base_fixture() -> (crate::skirmish::MapContext, crate::play::PlaySession, crate::camera::OrbitCamera) {
+    use crate::sim::SCALE;
+    use crate::skirmish::{ArmySetup, EnhancementSpec, Skirmish};
+
+    let mut cat = crate::coach::suite::synthetic_catalog();
+    if let Some(f0) = cat.factions.get_mut(0) {
+        f0.key = "uef".into();
+    }
+    if let Some(f1) = cat.factions.get_mut(1) {
+        f1.key = "cybran".into();
+    }
+    if let Some(rc) = cat.types.get_mut("RC") {
+        let mk_enh = |name: &str, slot: &str, pre: Option<&str>| EnhancementSpec {
+            name: name.into(),
+            display: name.into(),
+            slot: slot.into(),
+            prerequisite: pre.map(str::to_string),
+            cost_mass: 300 * SCALE,
+            cost_energy: 3000 * SCALE,
+            build_work: 600,
+            ..Default::default()
+        };
+        rc.ext.enhancements =
+            vec![mk_enh("XenoRig", "LCH", None), mk_enh("OpticPod", "Back", None), mk_enh("PulseCore", "RCH", None)];
+    }
+    let map = crate::coach::suite::synthetic_map("SYN_VALLEY");
+    let setups = [
+        ArmySetup { name: "Alpha".into(), faction: 0, start: map.starts[0].1, team: 0 },
+        ArmySetup { name: "Beta".into(), faction: 1, start: map.starts[1].1, team: 1 },
+    ];
+    let mut world = Skirmish::new(cat, map.grid.clone(), map.size, map.mass_points.clone(), &setups, 172)
+        .expect("synthetic HUD audit world");
+    // Spawn a realistic early-mid human base for Army 0 (idle engineer + idle factory + eco + combat).
+    let (sx, sy) = map.starts[0].1;
+    let _ = world.spawn_unit(0, "RF", (sx + 10 * SCALE, sy));
+    let _ = world.spawn_unit(0, "RENG", (sx - 6 * SCALE, sy + 6 * SCALE));
+    let _ = world.spawn_unit(0, "RM", map.mass_points[0]);
+    let _ = world.spawn_unit(0, "RM", map.mass_points[1]);
+    let _ = world.spawn_unit(0, "RP", (sx + 4 * SCALE, sy + 10 * SCALE));
+    let _ = world.spawn_unit(0, "RP", (sx + 8 * SCALE, sy + 10 * SCALE));
+    let _ = world.spawn_unit(0, "RT", (sx + 16 * SCALE, sy + 6 * SCALE));
+    let _ = world.spawn_unit(0, "RA", (sx + 18 * SCALE, sy + 10 * SCALE));
+    let _ = world.spawn_unit(0, "RPD", (sx + 20 * SCALE, sy + 4 * SCALE));
+    let mut sess = crate::play::PlaySession::new(world, 0, false, 1);
+    sess.ais.clear();
+    for _ in 0..120 {
+        sess.step_sim();
+    }
+    // Select Army 0's commander by default (matches `--snapshot-human` builder/ACU view).
+    if let Some(acu) = sess.world.commander_of(0) {
+        sess.selected = vec![acu.id];
+    }
+    let cam = crate::camera::OrbitCamera::for_map(map.scmap.map_width, map.scmap.map_height, 10.0, 16.0 / 9.0);
+    (map, sess, cam)
+}
+
+#[derive(Clone, Copy)]
+enum HudScenario {
+    Match,
+    StallAlerts,
+    MultiSelect,
+    FactoryTooltip,
+    Enhancements,
+    Overlays,
+    TransmissionLog,
+    Pause,
+    Score,
+}
+
+impl HudScenario {
+    const ALL: [Self; 9] = [
+        Self::Match,
+        Self::StallAlerts,
+        Self::MultiSelect,
+        Self::FactoryTooltip,
+        Self::Enhancements,
+        Self::Overlays,
+        Self::TransmissionLog,
+        Self::Pause,
+        Self::Score,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Match => "Match",
+            Self::StallAlerts => "StallAlerts",
+            Self::MultiSelect => "MultiSelect",
+            Self::FactoryTooltip => "FactoryTooltip",
+            Self::Enhancements => "Enhancements",
+            Self::Overlays => "Overlays",
+            Self::TransmissionLog => "TransmissionLog",
+            Self::Pause => "Pause",
+            Self::Score => "Score",
+        }
+    }
+}
+
+fn build_hud_scenario(base: &crate::play::PlaySession, scenario: HudScenario) -> crate::play::PlaySession {
+    use crate::hud::MatchMenu;
+    use crate::hud_alerts::{AlertKind, EconDisplayMode};
+    use crate::sim::SCALE;
+    use crate::skirmish::{Command, Role};
+    use crate::stats::Series;
+
+    let mut s = base.clone();
+    match scenario {
+        HudScenario::Match => {}
+        HudScenario::StallAlerts => {
+            // Script a genuine mass stall: ACU builds a factory (8 M/s) while the existing
+            // factory upgrades to T2 (10 M/s) -> 18 M/s demand > 14 M/s income; drain mass
+            // storage to 0 and step 1 tick -> efficiency % + STALL tag + MassStall alert.
+            let fac_id = s.world.units().find(|u| u.alive && u.army == 0 && u.role == Role::Factory).map(|u| u.id);
+            if let Some(fid) = fac_id {
+                s.world.issue(0, Command::Upgrade { unit: fid, target_type: "RF2".into() });
+            }
+            if let Some(acu) = s.world.commander_of(0).map(|u| (u.id, u.pos)) {
+                let fac = s.world.faction(0).map(|f| f.factory.clone()).unwrap_or_else(|| "RF".into());
+                s.world.issue(
+                    0,
+                    Command::Build {
+                        builder: acu.0,
+                        unit_type: fac,
+                        x: acu.1.x - 10 * SCALE,
+                        y: acu.1.y - 6 * SCALE,
+                        queue: false,
+                    },
+                );
+                for _ in 0..40 {
+                    s.step_sim();
+                    if s.world.unit(acu.0).is_some_and(|u| u.build.is_some()) {
+                        break;
+                    }
+                }
+                s.world.bench_set_resources(0, 0, 100_000 * SCALE);
+                s.step_sim();
+            }
+            s.top_bar.energy_mode = EconDisplayMode::Stored;
+            let tick = s.world.tick();
+            s.alerts.push(AlertKind::BaseUnderAttack, tick, Some((120 * SCALE, 120 * SCALE)), String::new());
+            s.alerts.push(AlertKind::IdleEngineers, tick, None, "1".to_string());
+        }
+        HudScenario::MultiSelect => {
+            let base_pos = s.world.commander_of(0).map(|u| (u.pos.x, u.pos.y)).unwrap_or((50 * SCALE, 50 * SCALE));
+            for (i, t) in ["RT", "RENG", "RA", "RT2", "RF2", "RRAD", "RPD", "RM", "RP", "RT", "RENG"].iter().enumerate()
+            {
+                let _ = s.world.spawn_unit(
+                    0,
+                    t,
+                    (base_pos.0 + (22 + i as i64 * 3) * SCALE, base_pos.1 + (4 + (i % 3) as i64 * 3) * SCALE),
+                );
+            }
+            s.selected = s.world.units().filter(|u| u.alive && u.army == 0).map(|u| u.id).collect();
+        }
+        HudScenario::FactoryTooltip => {
+            let fac = s.world.units().find(|u| u.alive && u.army == 0 && u.role == Role::Factory).map(|u| u.id);
+            if let Some(fac_id) = fac {
+                s.selected = vec![fac_id];
+                s.world.issue(0, Command::Produce { factory: fac_id, unit_type: "RENG".into(), count: 2 });
+                s.world.issue(0, Command::Produce { factory: fac_id, unit_type: "RT".into(), count: 3 });
+                for _ in 0..5 {
+                    s.step_sim();
+                }
+            }
+        }
+        HudScenario::Enhancements => {
+            if let Some(acu_id) = s.world.commander_of(0).map(|u| u.id) {
+                s.selected = vec![acu_id];
+                s.ui.enh_open = true;
+                s.queue_enhancement(acu_id, "OpticPod");
+            }
+        }
+        HudScenario::Overlays => {
+            s.ui.transmissions.push(crate::transmission::Transmission::from_say(
+                "[Alpha]: SYN_VALLEY sector clear.",
+                None,
+                &crate::transmission::VoiceLibrary::default(),
+            ));
+            s.ui.transmissions.update(0.1, None);
+            s.ui.transmissions.update(0.5, None);
+            s.chat.push(Some(0), "Alpha", "SYN_VALLEY", false);
+            s.chat.open(false);
+            if let Some(inp) = s.chat.input.as_mut() {
+                inp.text = "42".into();
+            }
+            s.playtest.note = Some("42".into());
+        }
+        HudScenario::TransmissionLog => {
+            let vl = crate::transmission::VoiceLibrary::default();
+            s.ui.transmissions.push(crate::transmission::Transmission::from_say(
+                "[Alpha]: SYN_VALLEY perimeter established.",
+                None,
+                &vl,
+            ));
+            s.ui.transmissions.push(crate::transmission::Transmission::from_say(
+                "[Beta]: SYN_VALLEY forces advancing.",
+                None,
+                &vl,
+            ));
+            s.ui.transmissions.update(0.1, None);
+            s.ui.transmissions.update(0.5, None);
+            s.ui.transmission_log = Some(0);
+        }
+        HudScenario::Pause => {
+            s.paused = true;
+            s.menu = MatchMenu::Pause;
+        }
+        HudScenario::Score => {
+            if let Some((enemy_acu, pos)) = s.world.commander_of(1).map(|u| (u.id, (u.pos.x, u.pos.y))) {
+                if let Some(u) = s.world.bench_unit_mut(enemy_acu) {
+                    u.hp = 1;
+                }
+                if let Some(killer) = s.world.spawn_unit(0, "RT", (pos.0 - 2 * SCALE, pos.1)) {
+                    s.world.issue(0, Command::Attack { units: vec![killer], target: enemy_acu, queue: false });
+                }
+                for _ in 0..40 {
+                    if s.world.result().is_some() {
+                        break;
+                    }
+                    s.step_sim();
+                }
+            }
+            s.playtest.match_reports.push("20261210-120000-1".into());
+            s.menu = MatchMenu::Score { series: Series::MassIncome };
+        }
+    }
+    s
+}
+
+fn configure_hud_viewport(
+    sess: &mut crate::play::PlaySession,
+    scenario: HudScenario,
+    pw: u32,
+    ph: u32,
+    theme: crate::settings::UiTheme,
+) {
+    sess.ui.cursor_px = None;
+    sess.ui.ping_wheel = None;
+    let layout = crate::hud::HudLayout::compute_with_theme(sess, pw, ph, theme);
+    let to_phys = |r: [f32; 4]| ((r[0] + r[2] * 0.5) * layout.scale, (r[1] + r[3] * 0.5) * layout.scale);
+    match scenario {
+        HudScenario::FactoryTooltip => {
+            if theme == crate::settings::UiTheme::Modern {
+                if let Some(&slot) = layout.card.slots.first() {
+                    sess.ui.cursor_px = Some(to_phys(slot));
+                }
+            } else {
+                sess.ui.cursor_px = Some(to_phys(layout.econ_rows[0]));
+            }
+        }
+        HudScenario::Enhancements => {
+            if let Some(btn) = layout.buttons.first() {
+                sess.ui.cursor_px = Some(to_phys([btn.x, btn.y, btn.w, btn.h]));
+            }
+        }
+        HudScenario::Overlays => {
+            sess.ui.ping_wheel = Some(crate::ui_parity::PingWheel {
+                center: (layout.width * 0.5, layout.height * 0.5),
+                world: (128 * crate::sim::SCALE, 128 * crate::sim::SCALE),
+                hover: Some(crate::ui_parity::WheelItem::Alert),
+            });
+        }
+        _ => {}
+    }
+}
+
+fn hud_widgets(layout: &crate::hud::HudLayout, menu: Option<&crate::hud::MatchMenuLayout>) -> Vec<(String, Rect)> {
+    let r4 = |a: [f32; 4]| Rect::new(a[0], a[1], a[2], a[3]);
+    let mut out = Vec::new();
+    if let Some(ml) = menu {
+        for b in &ml.buttons {
+            out.push((format!("MatchMenu({:?})", b.action), r4(b.rect)));
+        }
+        for (r, idx) in &ml.load_rows {
+            out.push((format!("LoadRow({idx})"), r4(*r)));
+        }
+        return out;
+    }
+    for b in &layout.buttons {
+        out.push((format!("Order({:?})", b.action), Rect::new(b.x, b.y, b.w, b.h)));
+    }
+    for (r, t) in &layout.card.tabs {
+        out.push((format!("CardTab({t})"), r4(*r)));
+    }
+    for (r, g) in &layout.card.groups {
+        out.push((format!("CardGroup({g})"), r4(*r)));
+    }
+    if let Some(r) = layout.card.page {
+        out.push(("CardPage".into(), r4(r)));
+    }
+    for (i, r) in layout.card.slots.iter().enumerate() {
+        out.push((format!("CardSlot({i})"), r4(*r)));
+    }
+    if let Some(q) = &layout.queue {
+        for (i, (r, _)) in q.entries.iter().enumerate() {
+            out.push((format!("QueueItem({i})"), r4(*r)));
+        }
+        if let Some((r, _)) = &q.repeat {
+            out.push(("QueueRepeat".into(), r4(*r)));
+        }
+        if let Some((r, _)) = &q.upgrade {
+            out.push(("QueueUpgrade".into(), r4(*r)));
+        }
+    }
+    if let Some(e) = &layout.enh {
+        for (r, _, i) in &e.rows {
+            out.push((format!("EnhRow({i})"), r4(*r)));
+        }
+        for (r, k, _) in &e.queue {
+            out.push((format!("EnhQueue({k})"), r4(*r)));
+        }
+    }
+    if let Some(u) = &layout.unit_view {
+        for (r, i) in &u.cells {
+            out.push((format!("SelGroup({i})"), r4(*r)));
+        }
+    }
+    out.push(("EconMass".into(), r4(layout.econ_rows[0])));
+    out.push(("EconEnergy".into(), r4(layout.econ_rows[1])));
+    if let Some(r) = layout.score_toggle {
+        out.push(("ScoreToggle".into(), r4(r)));
+    }
+    if let Some(r) = layout.idle_eng {
+        out.push(("IdleEng".into(), r4(r)));
+    }
+    if let Some(r) = layout.idle_fac {
+        out.push(("IdleFac".into(), r4(r)));
+    }
+    for (r, i) in &layout.alerts {
+        out.push((format!("Alert({i})"), r4(*r)));
+    }
+    out.push(("Minimap".into(), r4(layout.minimap)));
+    if let Some(tl) = &layout.timeline {
+        out.push(("TimelinePause".into(), r4(tl.pause)));
+        out.push(("TimelineSlower".into(), r4(tl.slower)));
+        out.push(("TimelineFaster".into(), r4(tl.faster)));
+        out.push(("TimelineView".into(), r4(tl.view)));
+        if let Some(r) = tl.prev_bm {
+            out.push(("TimelinePrevBm".into(), r4(r)));
+        }
+        if let Some(r) = tl.next_bm {
+            out.push(("TimelineNextBm".into(), r4(r)));
+        }
+    }
+    if let Some(c) = &layout.caster {
+        for (r, se) in &c.tabs {
+            out.push((format!("CasterTab({se:?})"), r4(*r)));
+        }
+        if let Some(r) = c.pip {
+            out.push(("CasterPip".into(), r4(r)));
+        }
+    }
+    out
+}
+
+fn hud_geometry_to_batches(geo: crate::hud::HudGeometry, white_uv: [f32; 2]) -> Vec<Batch> {
+    let mut batches = Vec::with_capacity(4);
+    if !geo.mm_i.is_empty() {
+        let verts = geo
+            .mm_v
+            .into_iter()
+            .map(|mut v| {
+                v.uv = white_uv;
+                v.color = [0.06, 0.10, 0.08, 0.96];
+                v
+            })
+            .collect();
+        batches.push(Batch { tex: Tex::Atlas, verts, idx: geo.mm_i });
+    }
+    for (verts, idx) in [(geo.bg_v, geo.bg_i), (geo.fg_v, geo.fg_i)] {
+        if !idx.is_empty() {
+            let verts = verts
+                .into_iter()
+                .map(|mut v| {
+                    v.uv = white_uv;
+                    v
+                })
+                .collect();
+            batches.push(Batch { tex: Tex::Atlas, verts, idx });
+        }
+    }
+    if !geo.ttf_i.is_empty() {
+        batches.push(Batch { tex: Tex::Atlas, verts: geo.ttf_v, idx: geo.ttf_i });
+    }
+    batches
+}
+
+fn hud_audit_states(
+    game_dir: &Path,
+    only: &[String],
+    langs: &[String],
+    sizes: &[(u32, u32)],
+    each: &mut dyn FnMut(DrawSnapshot<'_>),
+) -> Result<usize, String> {
+    use crate::settings::UiTheme;
+    let wanted = |id: &str| {
+        only.is_empty()
+            || only
+                .iter()
+                .any(|o| o.eq_ignore_ascii_case("all") || id.to_ascii_lowercase().starts_with(&o.to_ascii_lowercase()))
+    };
+    let themes = [("Modern", UiTheme::Modern), ("Classic", UiTheme::Classic)];
+    let mut plan: Vec<(String, UiTheme, HudScenario)> = Vec::new();
+    for (tname, theme) in themes {
+        for scenario in HudScenario::ALL {
+            let id = format!("HUD/{tname}/{}", scenario.name());
+            if wanted(&id) {
+                plan.push((id, theme, scenario));
+            }
+        }
+    }
+    if plan.is_empty() {
+        return Ok(0);
+    }
+    let fonts = std::sync::Arc::new(Fonts::load(game_dir));
+    let hud_fonts = fonts.has_faces().then(|| std::sync::Arc::clone(&fonts));
+    let images = ImageStore::default();
+    let data = hud_fixture_data();
+    let (map, base, cam) = hud_base_fixture();
+    let mut scenarios: HashMap<usize, crate::play::PlaySession> = HashMap::new();
+    let mut drawn = 0usize;
+    let prev_lang = crate::loc::thread_language();
+    if !cfg!(test) {
+        crate::settings::set_active(Some(crate::settings::Settings::default()));
+        crate::hud_alerts::load_fa_top_bar_metrics(Some(game_dir));
+    }
+    for (id, theme, scenario) in plan {
+        let skey = scenario as usize;
+        let sess_template = scenarios.entry(skey).or_insert_with(|| build_hud_scenario(&base, scenario));
+        for &(pw, ph) in sizes {
+            let mut sess = sess_template.clone();
+            configure_hud_viewport(&mut sess, scenario, pw, ph, theme);
+            for (li, lang) in langs.iter().enumerate() {
+                crate::loc::set_thread_language(Some(lang));
+                let (geo, layout, match_menu, log) =
+                    crate::hud::build_hud_geometry_audited(&sess, &map, &cam, pw, ph, theme, hud_fonts.clone());
+                let widgets = hud_widgets(&layout, match_menu.as_ref());
+                let batches = hud_geometry_to_batches(geo, fonts.white_uv());
+                each(DrawSnapshot {
+                    id: id.clone(),
+                    lang: lang.clone(),
+                    size: (pw, ph),
+                    scale: layout.scale,
+                    log,
+                    batches,
+                    widgets,
+                    check_layout: li == 0,
+                    unreachable: Vec::new(),
+                    hidden: Vec::new(),
+                    fonts: &fonts,
+                    images: &images,
+                    data: &data,
+                });
+                drawn += 1;
+            }
+        }
+    }
+    crate::loc::set_thread_language(prev_lang.as_deref());
+    if !cfg!(test) {
+        crate::settings::set_active(None);
+    }
+    Ok(drawn)
 }
 
 fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
@@ -1049,5 +1638,82 @@ mod tests {
         cmd_snapshot_archive(&args).unwrap();
         assert!(!png_is_lossless(&out.join("review.png")).unwrap(), "archive copy is 216-colour indexed");
         assert!(png_is_lossless(&review).unwrap(), "the review file itself is untouched");
+    }
+
+    #[test]
+    fn hud_audit_covers_modern_and_classic_states_deterministically_without_fa_data() {
+        let out = crate::map_pack::TempDir::new("ui_audit_hud");
+        let opts = AuditOptions {
+            screens: vec!["hud".into()],
+            langs: vec!["de".into(), "ru".into()],
+            sizes: vec![(1280, 720), (1920, 1080)],
+            pseudo: true,
+            out: Some(out.0.clone()),
+            png_limit: 4,
+        };
+        let rep1 = run_audit(Path::new("/nonexistent"), &opts).unwrap();
+        let rep2 = run_audit(Path::new("/nonexistent"), &AuditOptions { out: None, png_limit: 0, ..opts }).unwrap();
+        assert_eq!(rep1.fonts, "fallback");
+        assert_eq!(rep1.states.len(), 18, "9 scenarios x 2 themes: {:?}", rep1.states);
+        assert!(rep1.states.iter().any(|s| s == "HUD/Modern/Match"));
+        assert!(rep1.states.iter().any(|s| s == "HUD/Classic/Match"));
+        assert!(rep1.states.iter().any(|s| s == "HUD/Modern/StallAlerts"));
+        assert!(rep1.states.iter().any(|s| s == "HUD/Modern/MultiSelect"));
+        assert!(rep1.states.iter().any(|s| s == "HUD/Modern/FactoryTooltip"));
+        assert!(rep1.states.iter().any(|s| s == "HUD/Modern/Enhancements"));
+        assert!(rep1.states.iter().any(|s| s == "HUD/Modern/Overlays"));
+        assert!(rep1.states.iter().any(|s| s == "HUD/Modern/TransmissionLog"));
+        assert!(rep1.states.iter().any(|s| s == "HUD/Modern/Pause"));
+        assert!(rep1.states.iter().any(|s| s == "HUD/Modern/Score"));
+        assert_eq!(rep1.drawn, 18 * 2 * 4, "18 states x 2 sizes x (us ref + de + ru + pseudo)");
+        assert_eq!(rep1.baseline_json(), rep2.baseline_json(), "HUD audit must be deterministic across runs");
+        let counts = rep1.counts();
+        assert_eq!(counts["clipped"], 0, "HUD cheap clipping fixes held: {:?}", rep1.findings);
+        assert_eq!(counts["overlap"], 0, "HUD F9/chat and enh-queue overlaps fixed: {:?}", rep1.findings);
+        assert_eq!(counts["pseudo_overflow"], 0, "HUD pseudo-locale fits: {:?}", rep1.findings);
+        // Only the raw keymap pill (A-SPC -> U-03 / Phase 174) remains untranslated in HUD states.
+        for f in rep1.findings.iter().filter(|f| f.kind == "untranslated") {
+            assert_eq!(f.text, "A-SPC", "unexpected untranslated HUD string: {f:?}");
+        }
+        let pngs: Vec<&String> = rep1.findings.iter().filter_map(|f| f.png.as_ref()).collect();
+        assert_eq!(pngs.len(), 4);
+        for p in &pngs {
+            assert!(png_is_lossless(&out.0.join(p)).unwrap(), "{p}");
+        }
+    }
+
+    #[test]
+    fn hud_recording_hook_captures_every_major_surface_on_fallback_and_truetype() {
+        let (map, base, cam) = hud_base_fixture();
+        // Check fallback path across key scenarios (stall, alerts, tooltip, overlays, log, pause, score).
+        let check_with_fonts = |fonts: Option<std::sync::Arc<Fonts>>| {
+            crate::loc::set_thread_language(Some("us"));
+            let has_text = |scenario: HudScenario, theme: crate::settings::UiTheme, needle: &str| {
+                let mut s = build_hud_scenario(&base, scenario);
+                configure_hud_viewport(&mut s, scenario, 1280, 720, theme);
+                let (_, _, _, log) =
+                    crate::hud::build_hud_geometry_audited(&s, &map, &cam, 1280, 720, theme, fonts.clone());
+                log.texts.iter().any(|t| t.text.contains(needle))
+            };
+            assert!(has_text(HudScenario::Match, crate::settings::UiTheme::Classic, "TACTICAL"));
+            assert!(has_text(HudScenario::StallAlerts, crate::settings::UiTheme::Modern, "STALL"));
+            assert!(has_text(HudScenario::StallAlerts, crate::settings::UiTheme::Modern, "Base under attack"));
+            assert!(has_text(HudScenario::MultiSelect, crate::settings::UiTheme::Modern, "SELECTION"));
+            assert!(has_text(HudScenario::FactoryTooltip, crate::settings::UiTheme::Modern, "LMB: Queue"));
+            assert!(has_text(HudScenario::FactoryTooltip, crate::settings::UiTheme::Classic, "Click to toggle"));
+            assert!(has_text(HudScenario::Enhancements, crate::settings::UiTheme::Modern, "ENHANCEMENTS"));
+            assert!(has_text(HudScenario::Overlays, crate::settings::UiTheme::Modern, "REPORT>"));
+            assert!(has_text(HudScenario::Overlays, crate::settings::UiTheme::Modern, "ALERT"));
+            assert!(has_text(HudScenario::TransmissionLog, crate::settings::UiTheme::Modern, "TRANSMISSION LOG"));
+            assert!(has_text(HudScenario::Pause, crate::settings::UiTheme::Modern, "MATCH PAUSED"));
+            assert!(has_text(HudScenario::Score, crate::settings::UiTheme::Modern, "VICTORY - SCORE & STATS"));
+            crate::loc::set_thread_language(None);
+        };
+        check_with_fonts(None);
+        // When a local FA install is present, verify the TrueType HUD path too.
+        let ttf = std::sync::Arc::new(Fonts::load(&crate::scd::default_game_dir()));
+        if ttf.has_faces() {
+            check_with_fonts(Some(ttf));
+        }
     }
 }
