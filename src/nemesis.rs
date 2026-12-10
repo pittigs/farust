@@ -1334,7 +1334,11 @@ pub fn cmd_nemesis(args: &[String]) -> Result<(), String> {
                 Some(c) => c,
                 None => match load_model_in(&dir, &profile)? {
                     Some(m) => bandit::context_key(&m),
-                    None => return Err(format!("no nemesis model for {profile} to derive a context from; pass --context KEY\n{USAGE}")),
+                    None => {
+                        return Err(format!(
+                            "no nemesis model for {profile} to derive a context from; pass --context KEY\n{USAGE}"
+                        ));
+                    }
                 },
             };
             let mut state = bandit::load_bandit_in(&dir, &profile)?;

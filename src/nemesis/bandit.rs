@@ -175,7 +175,7 @@ impl BanditState {
         if plans.is_empty() {
             return None;
         }
-        let mut rng = BanditRng::new(splitmix(seed ^ fnv(context) ^ 0x134B_4E44_17u64));
+        let mut rng = BanditRng::new(splitmix(seed ^ fnv(context) ^ 0x0013_4B4E_4417_u64));
         let mut best: Option<(i64, String)> = None;
         for plan in plans {
             let (a, b) = self.stats(context, plan).posterior();
@@ -191,7 +191,9 @@ impl BanditState {
     /// profile, context and how much the bandit has already seen, so repeated
     /// matches against the same human do not re-draw the same exploration.
     pub fn pick_seed(&self, context: &str, match_seed: u64) -> u64 {
-        splitmix(match_seed ^ fnv(&self.profile) ^ fnv(context) ^ (self.context_games(context) as u64).wrapping_mul(0x9E37))
+        splitmix(
+            match_seed ^ fnv(&self.profile) ^ fnv(context) ^ (self.context_games(context) as u64).wrapping_mul(0x9E37),
+        )
     }
 
     pub fn to_bytes(&self) -> Vec<u8> {
@@ -227,10 +229,10 @@ impl BanditState {
                             .and_then(|v| v.parse().ok())
                             .unwrap_or(0)
                     };
-                    st.arms.entry(ctx.to_string()).or_default().insert(
-                        plan.to_string(),
-                        ArmStats { wins: get("w"), losses: get("l"), draws: get("d") },
-                    );
+                    st.arms
+                        .entry(ctx.to_string())
+                        .or_default()
+                        .insert(plan.to_string(), ArmStats { wins: get("w"), losses: get("l"), draws: get("d") });
                 }
                 Some("end") => break,
                 _ => {}
@@ -248,10 +250,8 @@ impl BanditState {
         for (ctx, plans) in &self.arms {
             let mut rows: Vec<(&String, &ArmStats)> = plans.iter().collect();
             rows.sort_by(|a, b| b.1.wins.cmp(&a.1.wins).then_with(|| a.0.cmp(b.0)));
-            let parts: Vec<String> = rows
-                .iter()
-                .map(|(p, s)| format!("{p} {}W/{}L/{}D", s.wins, s.losses, s.draws))
-                .collect();
+            let parts: Vec<String> =
+                rows.iter().map(|(p, s)| format!("{p} {}W/{}L/{}D", s.wins, s.losses, s.draws)).collect();
             o.push_str(&format!("Bandit [{ctx}]: {}\n", parts.join(", ")));
         }
         o
@@ -345,6 +345,31 @@ mod bandit_tests {
         let seen: std::collections::BTreeSet<String> =
             (0..200u64).map(|s| st.pick("c9:t0:a9", &plans(), s).unwrap().0).collect();
         assert_eq!(seen.len(), plans().len(), "prior explores every plan: {seen:?}");
+    }
+
+    #[test]
+    fn counter_plan_table_answers_the_predicted_shape() {
+        let pred = |comp: [i64; 4], class: u8| crate::nemesis::predict::Prediction {
+            tick: 0,
+            cluster_weights: vec![],
+            t2: [0; 10],
+            t3: [0; 10],
+            attack_time: [0; 10],
+            attack_target: [0; 3],
+            next_comp: comp,
+            comp_shift: [0; 4],
+            t2_median_tick: None,
+            t3_median_tick: None,
+            attack_median_tick: None,
+            attack_target_class: class,
+            attack_target_permille: 900,
+            scout_urgency: 0,
+        };
+        assert_eq!(counter_plan_for(&pred([100, 700, 100, 100], 1)), "air-first");
+        assert_eq!(counter_plan_for(&pred([100, 100, 700, 100], 1)), "naval");
+        assert_eq!(counter_plan_for(&pred([700, 100, 100, 100], 2)), "raid-heavy");
+        assert_eq!(counter_plan_for(&pred([700, 100, 100, 100], 1)), "turtle-breaker");
+        assert_eq!(counter_plan_for(&pred([700, 100, 100, 100], 3)), "rush");
     }
 
     #[test]

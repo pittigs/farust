@@ -1042,6 +1042,7 @@ impl ScriptedAi {
     /// in-match prediction prior. Only AIs built this way predict (and scout
     /// or weight threats by the prediction); every other AI is bit-identical
     /// to before. The snapshot is match setup, like a forced plan.
+    #[allow(dead_code)]
     pub fn with_predictor(mut self, model: crate::nemesis::PlayerModel) -> Self {
         if let Brain::Smart(s) = &mut self.brain {
             s.predictor = Some(crate::nemesis::predict::Predictor::new(model));
@@ -2294,9 +2295,7 @@ impl Smart {
     /// Phase 134 (Nemesis only): the prediction is confident enough to
     /// pre-position counters against (`class` attack at >= 400 permille).
     fn predicted_attack_confident(&self, class: u8) -> bool {
-        self.prediction
-            .as_ref()
-            .is_some_and(|p| p.attack_target_class == class && p.attack_target_permille >= 400)
+        self.prediction.as_ref().is_some_and(|p| p.attack_target_class == class && p.attack_target_permille >= 400)
     }
 
     /// Phase 134 (Nemesis only): raids start this early — the model's recorded
@@ -2723,11 +2722,8 @@ impl Smart {
         } else {
             0
         };
-        let guard_target = if p.guards == 0 && pred_guards == 0 {
-            0
-        } else {
-            p.guards + pred_guards + if attacked { 2 } else { 0 }
-        };
+        let guard_target =
+            if p.guards == 0 && pred_guards == 0 { 0 } else { p.guards + pred_guards + if attacked { 2 } else { 0 } };
         let naval_types = &v.f.naval_units;
         for u in &v.combat {
             if self.tasks.contains_key(&u.id) {
@@ -2761,7 +2757,8 @@ impl Smart {
                 && v.tick >= self.scout_lost_tick + if p.micro { 900 } else { 1_800 }
             {
                 Task::Scout
-            } else if p.raids > 0 && fast_land && n[slot(Task::Raid)] < p.raids && v.tick >= self.nemesis_raid_start(p) {
+            } else if p.raids > 0 && fast_land && n[slot(Task::Raid)] < p.raids && v.tick >= self.nemesis_raid_start(p)
+            {
                 Task::Raid
             } else if n[slot(Task::Guard)] < guard_target {
                 Task::Guard
@@ -4672,13 +4669,28 @@ impl Smart {
                 };
                 let ally = if p.team_coord { self.ally_push(v) } else { None };
                 let join = ally.is_some() && power * 2 >= p.min_attack_power;
-                let goal = if join {
+                // Phase 134 (Nemesis only): a confidently predicted attack
+                // landing within the next 1200 ticks holds the army at the
+                // predicted target instead of launching its own push into it.
+                let hold = self.prediction.as_ref().is_some_and(|pr| {
+                    pr.attack_target_permille >= 400
+                        && pr.scout_urgency >= 250
+                        && pr.attack_median_tick.is_some_and(|m| m + 300 >= tick && m <= tick + 1200)
+                });
+                let goal = if hold {
+                    None
+                } else if join {
                     ally
                 } else if ready {
                     target.map(|t| t.0)
                 } else {
                     None
                 };
+                if hold && let Some(tp) = self.predicted_target_pos(v) {
+                    let ids: Vec<UnitId> =
+                        army.iter().filter(|u| self.needs(u, tp, 25 * U, tick, p.reorder)).map(|u| u.id).collect();
+                    self.push_group(out, ids, tp, 0, tick);
+                }
                 if let Some(t) = goal {
                     self.set_phase(Phase::Attack, tick);
                     self.target = Some(t);
