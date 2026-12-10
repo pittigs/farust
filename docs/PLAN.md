@@ -7580,7 +7580,7 @@ challenge solutions gold). 1 thread == 8 threads: all challenge hashes identical
   bones are not driven separately.
 - FA's engine reset time for mobile turrets is not in the Lua; farust keeps its 4 s hold.
 
-### Phase 152 — Gameplay parity leftovers (in progress 2026-12-09; one rules bump)
+### Phase 152 — Gameplay parity leftovers (partial 2026-12-10: items 1–5, 7 and one Phase 151 leftover done; item 6 measured, not adopted; two Phase 151 movement leftovers open; rules 31)
 - Small known gaps against FA collected during 97, 144 and 145, done together so replays
   break once: the ACU death nuke's outer ring (5000 damage to radius 40); energy and mass
   stall scaling everything proportionally instead of all-or-nothing upkeep; adjacency
@@ -7590,6 +7590,157 @@ challenge solutions gold). 1 thread == 8 threads: all challenge hashes identical
 - Each item: FA source file and value, a test, the parity harness row.
 - Exit: `balance-parity` rows added and green; FA-vs-FA win rates re-measured and the
   change explained; content factions re-checked against Phase 127's band.
+
+**Status (2026-12-10).** Branch `t3/phase-152-gameplay-parity` (from `roadmap-28-57` at
+`d5e58d2`, `roadmap-28-57` `edbefcc` merged in; not merged back). `RULES_VERSION` 30 → 31,
+legacy entry 30 → `edbefcc` (the last rules-30 commit; re-point it if more rules-30 merges land
+first). `PROTOCOL_VERSION` unchanged. `sim-run --ticks 10000 --hash` unchanged
+(`35db8f2bd7a6faf2`). Golden pins re-baselined with `scripts/golden-rebaseline.sh`
+(`ai.hard52_vs_normal_4242` `f9502286a3d8983f` → `3ec3a211ef82bf93`,
+`ai.hard_vs_normal_4242` `6458c9db98840f4c` → `aab91d9762e6cd5b`). FA sources read from the
+install (`units.scd`, `lua.scd`, `mohodata.scd`, `effects.scd`, `projectiles.scd`).
+
+**Parity harness.** `farust balance-parity` has a *gameplay* section (`src/gameplay_parity.rs`;
+`--gameplay` runs it alone and fails on a row out of tolerance): reference from the raw
+blueprints and the install's Lua, engine measured in bench worlds. 21 rows, all within
+tolerance (`docs/balance/phase152_gameplay_parity.txt`; test
+`phase152_gameplay_rows_on_fa_data`).
+
+**Items** (FA source → what farust did → what it does now):
+1. *ACU death nuke, outer ring; armour types.* FA's nuke controllers
+   (`effects/Entities/UEFNukeEffectController01_script.lua`, `projectiles/CIFEMPFluxWarhead02`,
+   …) run `InnerRingDamage` and `OuterRingDamage` as two `DamageArea` calls (all four ACUs:
+   inner 45000 / 30, outer 5000 / 40, `TotalTime = 0`), so they stack. The loader kept only the
+   inner ring; now both land (50000 inside 30, 5000 from 30 to 40, friend and foe). Strategic
+   launchers carry their outer ring too (`UEB2305` `NukeMissiles` 500 / 40; the Paragon's
+   death rings 35000 / 25 + 35000 / 25 now stack to 70000). The ACU death weapon is
+   `DamageType = 'Deathnuke'`, which `lua/armordefinition.lua` scales by armour (with
+   `Overcharge`): `Commander` Overcharge 0.033333 / Deathnuke 0.05, `Structure` 0.066666 /
+   0.01. farust had no armour types; `Defense.ArmorType` is loaded now (FA: 4 Commander, 206
+   Structure, 296 Normal, 56 Light, 6 Experimental). A dying ACU now deals 2500 to an enemy ACU
+   and 500 to a structure inside 30 m (was 45000 to both). Rows: 5.
+2. *Proportional stalls* (`Unit.lua` `IntelWatchThread`, `shield.lua` `OnState` /
+   `ChargingUp`, `defaultweapons.lua` economy events; all read `GetResourceConsumed()`). Per
+   army and resource, efficiency = stored (incl. this tick's income) / last tick's total
+   requests, capped at 1; every consumer is paid that fraction of its request (one asking for
+   both gets the smaller). Before: construction first-come by unit id, upkeep all-or-nothing.
+   Construction, factories, upgrades, enhancements, repair, silo and launcher missiles progress
+   in proportion (work below one unit carries over); extractors and fabricators pay the
+   fraction and produce in proportion (fabricators stopped dead before); intel (radar, sonar,
+   stealth, cloak, jammers, enhancement upkeep) keeps drawing and goes dark for
+   `Intel.ReactivateTime` (default 10 s; FA values 2 / 5 / 10) when below a full fraction at a
+   0.5 s check; shields drop after two ticks below 1 with nothing stored and recharge at the
+   fraction; energy-charged weapons, the Overcharge drain and the content Lattice gate charge /
+   drone spawns at the fraction. Still first-come: engineering-station pods, teleport charge,
+   air-staging repair, Rustborn salvage / Bloom layer projects. Rows: 6. (A first version
+   truncated `rate × fraction` to 0 work in deep stalls; the AI tests caught it.)
+3. *Adjacency across armies.* `lua/defaultunits.lua` `OnAdjacentTo` (L357–369) has no army
+   test; the callback is the engine's, and FAF documents it as same-army only
+   (`lua/sim/units/StructureUnit.lua`: "Called by the engine when a structure in the same army
+   is finished building for each adjacent unit"; FAF issue #5981). farust already matched (and
+   the "nothing while under construction" rule): no sim change. Test with an allied army on
+   the same team; rows: 3 (allied / enemy / own T1 generators on a T1 land factory).
+4. *Sim events for sound.* `SimEvent::Explosion` gains `army`, `kind` (FA `DamageType`) and
+   `layer` (land / water / air / shield); `MissileLaunched` gains `army` and `source`. Events are
+   outside `state_hash`. Audio: the dealing FA faction's land impact, water splash and naval
+   explosions, Overcharge medium impacts, per-faction silo launch cues (blueprint
+   `Audio.Fire`); content factions keep the generic cues. `docs/AUDIO-ISSUES.md` rows 25,
+   26-water and 60 closed. No harness row (presentation only).
+5. *Hover heights / build ranges.* Phase 139's note: content hover units had no
+   `Physics.Elevation`; the 13 Lattice drones and the Rustborn Hopper now declare 0.25 (T1 /
+   T2) / 0.5 (T3), inside FA's land-hover range (`XSL0103` 0.11 … `UAL0105` 0.5). Render-only
+   (the sim reads `Elevation` for aircraft only), so no harness row; test
+   `content_hover_units_declare_fa_like_elevation`. Phase 143's notes list no build-range
+   approximation; the engine default of `MaxBuildDistance` (farust: engineers 6, ACU 10 when a
+   blueprint has none) is not in the Lua and stays unverified.
+6. *AI siting T1 generators for adjacency* — **measured, not adopted.** A/B with the ≥ 10 %
+   per-contact gate removed, content factions vs the FA hard AI, seeds 1–10, 100 games per
+   pairing (content win %, lower = stronger FA AI): Bloom vs UEF / Cybran / Aeon / Seraphim
+   78 / 60 / 72 / 66 → 68 / 47 / 58 / 69; Rustborn 35 / 30 / 31 / 24 → 33 / 41 / 38 / 34.
+   Stronger against Bloom, weaker against Rustborn, net ≈ 1 point per pairing (noise ±5).
+7. *Manual Overcharge.* Values came from constants, 5000 energy were taken before the shot
+   and there was no pause (a full storage allowed an Overcharge every tick). Now from the
+   blueprint `OverCharge` weapon (all four ACUs: 12000 / 2.5, `EnergyRequired` 5000,
+   `EnergyDrainPerSecond` 5000, `EnergyChargeForFirstShot = false`, `MaxRadius` 22,
+   `MuzzleVelocity` 25, `RateOfFire` 0.3): needs more than 5000 stored
+   (`lua/ui/game/orders.lua` L651), drains 5000 after the shot at 5000 / s and the next shot
+   waits for it (`defaultweapons.lua` `StartEconomyDrain` / `WaitFor(EconDrain)`), paused
+   1 / 0.3 = 3.3 s (`UEL0001_script.lua` `PauseOvercharge`); armour scales it (400 vs an ACU,
+   800 vs a structure). Rows: 6.
+8. *Phase 151 leftovers.* Done: a ground unit that stops without a move intent (in range of
+   its build / reclaim / attack target, or told to stop) braked its speed as a number but its
+   position halted within a tick; it now moves on along its heading at the braked speed
+   (`MaxBrake`, never onto a blocked cell). Row: UEL0201 braking distance (ref 1.70 m =
+   `MaxSpeed² / 2 MaxBrake`, engine 1.53 m, within one tick). **Open:** hover / VTOL aircraft
+   still slide sideways at queued corners; Cybran / Bloom formation catch-up drift.
+
+**FA vs FA** (hard AI, 5 maps × seeds 1–20 × 2 sides = 200 games per pairing; win % of the
+first faction; per-game results with hashes in `docs/balance/phase152_{uef,cybran,aeon}_ff_seeds1-20.json`;
+measured before the `edbefcc` merge):
+
+| pairing | base (rules 30, `d5e58d2`) | items 1 + 3 + 7 | + item 2 | final (rules 31) |
+|---|---|---|---|---|
+| UEF beats Cybran | 2.0 | 2.5 | 0.0 | 1.0 |
+| UEF beats Aeon | 7.5 | 7.5 | 11.5 | 11.0 |
+| UEF beats Seraphim | 31.0 | 31.0 | 34.5 | 33.0 |
+| Cybran beats Aeon | 70.0 | 69.0 | 88.0 | 90.5 |
+| Cybran beats Seraphim | 96.0 | 96.0 | 99.5 | 100.0 |
+| Aeon beats Seraphim | 88.5 | 91.0 | 90.0 | 87.0 |
+
+Items 1 + 3 + 7 move nothing beyond noise (≤ 2.5 points). Item 2 is the large one and widens
+the spread: the economies stay equal (Cybran vs Aeon, seeds 1–2: both at 49 % mean mass
+efficiency, same income and extractor count) but Cybran fields far more army mid-game (land +
+air units at 10 / 14 min: 23 / 34 vs Aeon 15 / 20; before item 2: 19 / 25 vs 16 / 19). Under
+first-come payment the oldest consumers — the opening factories — were paid in full while
+later projects waited, so army production ran at full speed; now every project shares the
+stall, and the AI whose build mix puts more into non-army projects falls behind in army size.
+Item 8 accounts for the last column's small shifts. Reported, not tuned (FA parity is the
+requirement; balance is tuned by players).
+
+**Content factions vs Phase 127's band** (42–58 %; seeds 1–10, 100 games per pairing; report
+only, not chased):
+
+| content faction vs | Phase 127 (rules 27, seeds 1–20) | Phase 152 (rules 31, merged build) |
+|---|---|---|
+| Bloom vs UEF / Cybran / Aeon / Seraphim | 51.5 / 51.0 / 51.0 / 53.5 | **78** / **60** / **72** / **66** |
+| Rustborn vs UEF / Cybran / Aeon / Seraphim | 49.0 / 54.5 / 53.5 / 50.5 | **35** / **30** / **31** / **24** |
+| Lattice vs UEF / Cybran / Aeon / Seraphim | 54.5 / 44.5 / 46.5 / 50.0 | 51 / **39** / 46 / 43 (draws 11 / 6 / 3 / 12) |
+| Bloom vs Rustborn / Lattice | 53.0 / 49.0 | **76** / **71** |
+| Rustborn vs Lattice | 49.0 | 45 |
+
+Bold = outside 42–58. Bloom gains and Rustborn loses against everyone: the proportional stall
+(item 2) and the content consumers that stay first-come (Rustborn salvage projects, Bloom layer
+projects — they now pay only from what the efficiency consumers leave) shift the content
+economies differently; not isolated further. Phase 127's tuning was done under first-come
+payment; re-tuning the content factions is a balance phase of its own.
+
+**Checks.** `cargo fmt`; `cargo clippy --all-targets` clean on touched code. `cargo test` (merged build, 8 threads): 1148 passed, 3 failed, 8 ignored — `fuzz_net::every_decoder_survives_a_ci_sized_fuzz_run` (on Phase 151's pre-existing list), and the two synthetic-catalog exits listed under Open.
+`challenge suite`: 15 / 15 gold, hashes identical on 1 and 4 threads. `coach suite` (FA
+data): 26 / 26. Re-pinned / re-timed for rules 31, each with a note in place:
+`hold_the_ridge` solution (guard zone around the point defences, idle engineers step back:
+gold, 0 lost), Phase 103 KOTH / survival seed 2 → 6, coach FA case 7 idle injection 04:30 →
+03:00, the adaptive-AI check on the disfavoured start, Rustborn salvage window 9 000 → 12 000
+ticks, the Lattice save / load world gets a T3 core, fabricator / radar / stealth stall tests
+to FA's rules.
+
+**Open.**
+- Phase 133 Nemesis exit (`phase133_exit_heldout_beats_population_baseline`): **fails** under
+  rules 31 — its scripted stand-ins (synthetic catalog) over-queue and stall at ~20 % mass
+  efficiency, the easy AI knocks their base below the 6 structures the script needs before
+  upgrading, so no stand-in reaches T2 and the personal T2 model (0.519) no longer beats the
+  population one (0.480); the first-attack half still passes (0.142 vs 2.781). Holding tank
+  production until the Commander is idle, two more point defences or clearing the factory
+  queue did not change it; the stand-in scripts need rework for FA's stall rule.
+- Synthetic coach suite (`coach suite --synthetic`, test
+  `phase105_exit_20_synthetic_games_flag_injected_mistakes`): **fails** (16 / 26 detected).
+  The synthetic catalog's AI is energy-stalled all game (extractor 6 mass/s vs generator
+  20 E/s); under FA's rule an energy stall also slows mass spending, so its control games
+  overflow mass and the injections no longer line up. FA-ratio energy (commander 40, generator
+  60 E/s) got 20 / 26 but shortened games below several injection windows; the suite needs a
+  re-timing pass.
+- Item 6; the two Phase 151 movement leftovers; the first-come consumers under item 2; the
+  timed rings of `XSB2401` (applied at once); strategic nukes still skip friendly units (FA:
+  `DamageArea(…, true, true)`); `MaxBuildDistance` engine default (item 5).
 
 ### Phase 153 — Water, sky, shadows and atmosphere (implemented; awaiting owner)
 - After terrain lighting (146): water with FA's wave normals, shore foam, depth colour and
