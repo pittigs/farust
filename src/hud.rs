@@ -4349,6 +4349,12 @@ pub(crate) fn draw_text_raw(
     }
 }
 
+/// Phase 170: whether the 3x5 fallback font draws `ch` (every other character comes from the
+/// bundled fallback fonts in the menus).
+pub(crate) fn has_3x5_glyph(ch: char) -> bool {
+    ch.is_ascii() || glyph_3x5_char(ch) != [0; 5]
+}
+
 /// Maps Unicode chars (including German umlauts / Latin-1) onto the 3x5 fallback glyph set.
 fn glyph_3x5_char(ch: char) -> [u8; 5] {
     match ch {

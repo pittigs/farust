@@ -1102,12 +1102,12 @@ impl EditorState {
             }
             EditorTool::Start => {
                 let r = Rect::new(x, y, 130.0, bh);
-                c.cycler(r, self.active_start_label(), WState { hover: c.is_hover(r), ..Default::default() });
+                c.cycler(r, self.active_start_label(), 2, WState { hover: c.is_hover(r), ..Default::default() });
                 hits.push((r, EditorAction::CycleStart));
             }
             EditorTool::Prop => {
                 let r = Rect::new(x, y, 175.0, bh);
-                c.cycler(r, self.active_prop_short(), WState { hover: c.is_hover(r), ..Default::default() });
+                c.cycler(r, self.active_prop_short(), 2, WState { hover: c.is_hover(r), ..Default::default() });
                 hits.push((r, EditorAction::CycleProp));
             }
             EditorTool::Mass | EditorTool::Hydro => {

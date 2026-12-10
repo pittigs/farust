@@ -293,7 +293,7 @@ impl MenuState {
         let l = self.watch_layout_now(c.w, c.h);
         let hover = |c: &Canvas, r: Rect| WState { hover: c.is_hover(r), ..Default::default() };
         let st = hover(c, l.code_field);
-        c.text_field(l.code_field, &page.code, self.focus == FocusField::WatchCode, "XXXX-XXXX", st);
+        self.field(c, l.code_field, &page.code, FocusField::WatchCode, "XXXX-XXXX", st);
         let st = hover(c, l.watch_code);
         c.button(l.watch_code, &tr("ui.watch.watch_code", "WATCH CODE"), st);
         let st = hover(c, l.preset);

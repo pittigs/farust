@@ -222,9 +222,16 @@ impl MenuState {
                     ),
                 ]);
             }
+            // Phase 170 (U-22): the label column is as wide as its longest translated label.
+            let label_w = rows
+                .iter()
+                .map(|(k, _)| c.measure(bold(13.0), k) + 12.0)
+                .fold(84.0_f32, f32::max)
+                .min((rw * 0.45).max(84.0));
             for (k, v) in rows {
-                c.text(det.x, my, bold(13.0), &k, theme::DIM);
-                let val_r = Rect::new(det.x + 84.0, my - 1.0, (rw - 84.0).max(60.0), 19.0);
+                let (ks, kf) = c.fonts.fit_shrink(bold(13.0), &k, label_w - 8.0, 10.0);
+                c.text(det.x, my, ks, &kf, theme::DIM);
+                let val_r = Rect::new(det.x + label_w, my - 1.0, (rw - label_w).max(60.0), 19.0);
                 c.text_in(val_r, body(13.0), &c.fonts.fit(body(13.0), &v, val_r.w), theme::TEXT, Align::Left);
                 my += 22.0;
             }

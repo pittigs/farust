@@ -29,7 +29,7 @@ use crate::dds_decode::RgbaImage;
 use crate::ui_kit::{Batch, CLEAR, Fonts, ImageStore, Rect, Tex, contrast_ratio, linear_to_srgb, srgb_to_linear};
 
 /// Finding kinds, in report order.
-pub const KINDS: [&str; 8] = [
+pub const KINDS: [&str; 10] = [
     "untranslated",
     "untranslated_content",
     "clipped",
@@ -38,6 +38,8 @@ pub const KINDS: [&str; 8] = [
     "small_target",
     "pseudo_overflow",
     "unreachable",
+    "missing_glyph",
+    "cycler_over_3",
 ];
 
 /// Kinds the baseline gate ignores: English content text (changelog, briefings, challenge and
@@ -425,6 +427,7 @@ pub fn check_state(
         st.size,
         st.scale,
         &st.log,
+        st.fonts,
         &st.widgets,
         check_layout,
         unreachable,
@@ -443,6 +446,7 @@ fn check_draw(
     size: (u32, u32),
     scale: f32,
     log: &crate::ui_kit::DrawLog,
+    fonts: &Fonts,
     widgets: &[(String, Rect)],
     check_layout: bool,
     unreachable: &[(String, Rect)],
@@ -497,6 +501,16 @@ fn check_draw(
             }
         }
     }
+    // Phase 170: characters no font draws (they would show as `?`).
+    let mut seen = HashSet::new();
+    for t in &log.texts {
+        let sty = if t.bold { crate::ui_kit::bold(t.px) } else { crate::ui_kit::body(t.px) };
+        let miss = fonts.missing_glyphs(sty, &t.text);
+        if !miss.is_empty() && seen.insert(t.text.as_str()) {
+            let cps: Vec<String> = miss.iter().map(|c| format!("U+{:04X}", u32::from(*c))).collect();
+            out.push(f("missing_glyph", &t.text, t.rect, format!("no glyph for {}", cps.join(" "))));
+        }
+    }
     out.extend(clip_findings(id, raw_lang, size, scale, log, "clipped", false));
     // Overlapping text runs (a drop shadow - same text a pixel or two away - is not one;
     // text under a modal dim layer does not collide with the modal's text).
@@ -535,6 +549,12 @@ fn check_draw(
             }
             if a.w.min(a.h) < MIN_TARGET {
                 out.push(f("small_target", na, *a, format!("{:.0}x{:.0} logical px (< {MIN_TARGET:.0})", a.w, a.h)));
+            }
+        }
+        // Phase 170: `< >` cycle fields with more than three values (a dropdown's job).
+        for (r, n) in &log.cyclers {
+            if *n > 3 {
+                out.push(f("cycler_over_3", "< >", *r, format!("cycles {n} values (use a dropdown)")));
             }
         }
         for (name, r) in unreachable {
@@ -577,9 +597,15 @@ pub fn rasterize(batches: &[Batch], fonts: &Fonts, images: &ImageStore, w: u32, 
     let lut: Vec<f32> = (0..=255u8).map(srgb_to_linear).collect();
     let (wf, hf) = (w as f32, h as f32);
     let mut buf: Vec<[f32; 3]> = vec![[CLEAR[0] as f32, CLEAR[1] as f32, CLEAR[2] as f32]; (w * h) as usize];
+    let glyph_cache: Option<RgbaImage> =
+        batches.iter().any(|b| b.tex == Tex::Glyphs).then(|| fonts.with_glyph_cache(|img, _| img.clone())).flatten();
     for b in batches {
         let tex: &RgbaImage = match &b.tex {
             Tex::Atlas => &fonts.atlas,
+            Tex::Glyphs => match &glyph_cache {
+                Some(i) => i,
+                None => continue,
+            },
             Tex::Image(n) => match images.get(n) {
                 Some(i) => i,
                 None => continue,
@@ -728,6 +754,7 @@ pub fn run_audit(game_dir: &Path, opts: &AuditOptions) -> Result<AuditReport, St
             st.size,
             st.scale,
             &st.log,
+            st.fonts,
             &st.widgets,
             st.check_layout,
             &st.unreachable,

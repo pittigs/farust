@@ -879,23 +879,36 @@ impl MenuState {
                 c.text_in(tr_, bold(13.0), &tag, theme::GOLD, Align::Center);
             }
             let v = p.values();
-            let onoff = |b: bool| if b { "on" } else { "off" };
+            let onoff = |b: bool| if b { tr("ui.on", "ON") } else { tr("ui.off", "OFF") };
+            let quality = |k: &str| match k {
+                "off" => tr("ui.off", "OFF"),
+                "low" => tr("ui.fr.preset_low", "LOW"),
+                _ => tr("ui.fr.preset_high", "HIGH"),
+            };
             // Effects first: they are what tells HIGH and ULTRA apart.
             let summary = format!(
                 "{} {}%  |  {} {}  |  {} {}  |  {} {}  |  {} {}",
                 tr("ui.opt.effect_density", "Effect Density"),
                 v.effect_density,
                 tr("ui.shadows", "Shadows"),
-                v.shadows.key(),
+                quality(v.shadows.key()),
                 tr("ui.water", "Water"),
-                v.water.key(),
+                quality(v.water.key()),
                 tr("ui.aa", "Anti-Aliasing"),
                 v.aa.label(),
                 tr("ui.bloom", "Bloom"),
                 onoff(v.bloom)
             );
-            let summary = c.fonts.fit(body(13.0), &summary, r.w - 28.0);
-            c.text(r.x + 14.0, r.bottom() - 22.0, body(13.0), &summary, theme::DIM);
+            // Phase 170 (U-24): two lines when the card has room, else a smaller font.
+            let area = Rect::new(r.x + 14.0, r.y + tpx + 14.0, r.w - 28.0, r.bottom() - 4.0 - (r.y + tpx + 14.0));
+            let lines = c.fonts.wrap(body(12.0), &summary, area.w).len() as f32;
+            let lh = (c.fonts.line_height(body(12.0)) * 1.35).max(12.0 * 1.2).round();
+            if lines > 1.0 && lines * lh <= area.h {
+                c.text_wrapped(area, body(12.0), &summary, theme::DIM);
+            } else {
+                let (ss, summary) = c.fonts.fit_shrink(body(13.0), &summary, r.w - 28.0, 9.0);
+                c.text(r.x + 14.0, r.bottom() - 22.0, ss, &summary, theme::DIM);
+            }
         }
         let note = tr("ui.fr.preset_note", "You can change every setting later in Options.");
         let note = c.fonts.fit(body(14.0), &note, inner.w);
@@ -969,8 +982,8 @@ impl MenuState {
                 "ui.fr.update_check",
                 "Check GitHub once a day for a new version (only the request is sent; off by default)",
             );
-            let t = c.fonts.fit(body(15.0), &q, r.w - 80.0);
-            c.text_in(Rect::new(r.x + 80.0, r.y, r.w - 80.0, r.h), body(15.0), &t, theme::TEXT, Align::Left);
+            let (ts, t) = c.fonts.fit_shrink(body(15.0), &q, r.w - 80.0, 10.0);
+            c.text_in(Rect::new(r.x + 80.0, r.y, r.w - 80.0, r.h), ts, &t, theme::TEXT, Align::Left);
         }
         if !self.first_run.current_ok {
             let warn = tr("ui.fr.no_game_data", "Without a working game folder only Options and Replays work.");
