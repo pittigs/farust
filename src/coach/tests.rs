@@ -113,6 +113,7 @@ fn idle_engineer_energy_stall_and_eco_behind_are_detected() {
         mode: None,
         session: SessionKind::Skirmish,
         perspective: Some(0),
+        nemesis: Vec::new(),
     };
     let mut rec = ReplayRecorder::new(&map.map_id, 888, setups);
     rec.set_session(SessionKind::Skirmish, Some(0));
@@ -232,6 +233,7 @@ fn bad_army_trade_engagement_is_clustered_and_flagged() {
         mode: None,
         session: SessionKind::Skirmish,
         perspective: Some(0),
+        nemesis: Vec::new(),
     };
     let mut rec = ReplayRecorder::new(&map.map_id, 901, setups);
     rec.set_session(SessionKind::Skirmish, Some(0));
