@@ -1,6 +1,8 @@
 # Phase 57: tagged releases (`git tag v1.0.0 && git push --tags`) build and publish
 # archives for Linux (x86_64 + aarch64, plus an x86_64 AppImage), Windows and macOS
 # (Apple Silicon + Intel) after the full test suite passed on each runner.
+# Phase 165: player downloads are named after the game (`frontier-rift-<version>-<os>-<arch>`,
+# `Frontier_Rift-<version>-<arch>.AppImage`); the binary, server build and legacy assets stay `farust`.
 # Phase 96: each platform also uploads its bare binary as `farust-rules<N>-<os>-<arch>`, the
 # archived build `farust legacy` fetches for replays of that sim rules version.
 name: Release
@@ -47,7 +49,7 @@ jobs:
         run: |
           cargo build --release --locked
           $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
-          $name = "farust-$version-windows-x86_64"
+          $name = "frontier-rift-$version-windows-x86_64"
           $stage = "dist/$name"
           New-Item -ItemType Directory -Force -Path "$stage/docs", "$stage/missions", "$stage/examples" | Out-Null
           Copy-Item target/release/farust.exe, README.md $stage

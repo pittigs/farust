@@ -89,14 +89,13 @@ impl FirstRunState {
     }
 }
 
-/// Menu background / logo textures of `game_dir` (missing or damaged archives load nothing).
+/// Menu background textures of `game_dir` (missing or damaged archives load nothing).
 pub(super) fn load_menu_images(game_dir: &Path) -> ImageStore {
     let mut images = ImageStore::default();
     images.load_scd_textures(
         game_dir,
         &[
             ("bg", "textures/ui/common/scx_menu/campaign-select/bg.dds"),
-            ("logo", "textures/ui/common/menus/main02/sc-logo-lg_bmp.dds"),
             ("bg_classic", "textures/ui/common/menus/background-colossus_bmp.dds"),
             ("bg_classic_sub", "textures/ui/common/menus/background-paint01_bmp.dds"),
         ],

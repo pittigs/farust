@@ -718,10 +718,6 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    pub fn has_image(&self, name: &str) -> bool {
-        self.images.contains(name)
-    }
-
     pub fn image_size(&self, name: &str) -> Option<(f32, f32)> {
         self.images.get(name).map(|i| (i.width as f32, i.height as f32))
     }

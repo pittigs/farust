@@ -1504,10 +1504,11 @@ impl PlaySession {
             None => String::new(),
         };
         let Some(a) = self.world.army(self.human_army) else {
-            return format!("FARust — {map_name} [{time}]{end_tag}");
+            return format!("{} — {map_name} [{time}]{end_tag}", crate::GAME_NAME);
         };
         format!(
-            "FARust — {map_name} [{time} {speed_tag}] | M {}/{} E {}/{} | Sel {}{end_tag}",
+            "{} — {map_name} [{time} {speed_tag}] | M {}/{} E {}/{} | Sel {}{end_tag}",
+            crate::GAME_NAME,
             a.mass / SCALE,
             a.mass_cap / SCALE,
             a.energy / SCALE,

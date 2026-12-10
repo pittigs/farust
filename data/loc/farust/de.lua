@@ -537,6 +537,11 @@ key.caster_preset_save="Beobachter: Overlay als Vorlage speichern"
 
 -- Phase 115 campaign shell & faction select.
 ui.camp.title="KAMPAGNE"
+ui.camp.track_fa="Forged Alliance"
+ui.camp.track_convergence="Konvergenz"
+ui.camp.tab_fa="FORGED ALLIANCE"
+ui.camp.tab_convergence="KONVERGENZ"
+ui.camp.track_status="Kampagne: {t}"
 ui.camp.operations="OPERATIONEN"
 ui.camp.operation="OPERATION"
 ui.camp.briefing="BRIEFING"
@@ -767,8 +772,8 @@ ui.prof.unreachable_cached="Rendezvous nicht erreichbar - zeige Cache-Profil"
 ui.prof.unreachable_none="Rendezvous nicht erreichbar - kein Cache-Profil"
 
 -- Phase 115: main menu / multiplayer hub / replay vault / mod manager.
-ui.menu.game_title="FORGED ALLIANCE"
-ui.menu.tagline="FARUST DETERMINISTISCHE RTS-ENGINE"
+ui.menu.game_title="FRONTIER RIFT"
+ui.menu.tagline="ECHTZEIT-STRATEGIE"
 ui.menu.hint_keys="Enter Chat | Esc Pausenmenü | Tab Punktestand"
 ui.menu.hint_keys2="Im Match: F6 Schnellspeichern | F9 Problem melden"
 ui.menu.no_maps="Keine Karten gefunden"

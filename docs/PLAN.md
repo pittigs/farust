@@ -8280,6 +8280,42 @@ FA draws a routed polyline with node pegs. Now (`src/adjacency_view.rs`, no sim 
   after images (HEAD binary vs. this phase, same scenes) in `docs/phase162/`. Not done: FA's
   scrolling beam texture (`VShift`) and the Seraphim node particle emitters.
 
+### Phase 165 — Frontier Rift player-facing rename (done 2026-12-10)
+
+The owner chose **Frontier Rift** as the name players see. `farust` stays the engine, repo,
+crate, binary and CLI name (as Recoil is the engine behind BAR). No sim change: `sim-run
+--ticks 10000 --hash` is still `35db8f2bd7a6faf2`, no RULES_VERSION bump.
+
+- **Game name.** `crate::GAME_NAME` ("Frontier Rift") titles the menu window, the match window
+  (`Frontier Rift — MAP [time] …`) and the map editor. The main menu draws the title as text
+  (`ui.menu.game_title` = "FRONTIER RIFT") with a neutral tagline (`ui.menu.tagline` =
+  "REAL-TIME STRATEGY", translated); it no longer draws the Supreme Commander logo from the
+  FA data (logo texture no longer loaded; a Frontier Rift logo is being designed separately).
+  Owner rule: the engine name stays out of the menu; it is credited in `farust version`,
+  the README and docs. Text that explains the data requirement says "Requires your own copy
+  of Supreme Commander: Forged Alliance"; SupCom / FA are never styled as part of the name.
+- **App id** `org.farust.Farust` → `eu.frontierrift.FrontierRift` (domain frontierrift.eu):
+  desktop file, AppStream metainfo (now with homepage / vcs `<url>` and a developer entry;
+  `appstreamcli validate` passes), Flatpak manifest (files renamed after the id),
+  `packaging/package.sh`, docs/RELEASE.md. Player downloads are
+  `frontier-rift-<version>-<os>-<arch>` and `Frontier_Rift-<version>-<arch>.AppImage`; the
+  headless server archive and the `farust-rules<N>` legacy assets keep the engine name.
+- **Campaign track.** The Phase 129 mini-campaign "Frontier Rift" is now **Convergence**
+  (`CampaignTrack::Convergence`; operations Deep Roots, Iron Harvest, Convergence Protocol
+  unchanged). Progress is keyed by operation id (`FC_001`…), so old progress files load
+  unchanged. Track names, tab labels and the "Campaign: …" status now go through
+  `loc::tr` (`ui.camp.track_fa`, `ui.camp.track_convergence`, `ui.camp.tab_fa`,
+  `ui.camp.tab_convergence`, `ui.camp.track_status`) in all 11 languages.
+- **Docs.** README headline and intro ("Frontier Rift, built on the farust engine"),
+  docs/README.md index, CONTRIBUTING intro, docs/CHANGELOG.md (in-game patch notes),
+  docs/RELEASE.md checklist (app id item done),
+  the archives' FIRST-RUN.txt.
+- Checks: `cargo test --release` 1166 passed / 0 failed / 8 ignored; `loc-lint --strict
+  --max 0` 0 findings; `loc-coverage --min 100` 1005/1005 in every language; `modding-ref
+  --check` up to date; `cargo fmt --check` clean; menu and campaign snapshots checked by eye
+  (not committed). Not done: the Wayland app id / X11 WM class of the window is still
+  winit's default, so the desktop file cannot match running windows yet.
+
 ### Order of all remaining work (as of 2026-12-03)
 
 | Step | Phases | Why here |
