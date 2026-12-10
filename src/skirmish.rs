@@ -12280,7 +12280,6 @@ impl Skirmish {
     /// Phase 33: area damage at `p` (`radius` + target hit box) to surface units — enemies of
     /// `army` only, or everyone when `friendly_fire` (death explosions). Ascending id.
     #[allow(clippy::too_many_arguments)]
-    #[allow(clippy::too_many_arguments)]
     fn splash_damage(
         &mut self,
         army: ArmyId,
