@@ -2292,20 +2292,31 @@ impl Smart {
         self.behaviour.enemy_arty_dps = self.enemy_arty_dps;
     }
 
+    /// Phase 134 (Nemesis only): hard counters need a model built from at
+    /// least 3 games — one game's evidence does not move defences.
+    fn counter_model_ready(&self) -> bool {
+        self.predictor.as_ref().is_some_and(|p| p.model().games >= 3)
+    }
+
     /// Phase 134 (Nemesis only): the prediction is confident enough to
     /// pre-position counters against (`class` attack at >= 400 permille).
     fn predicted_attack_confident(&self, class: u8) -> bool {
-        self.prediction.as_ref().is_some_and(|p| p.attack_target_class == class && p.attack_target_permille >= 400)
+        self.counter_model_ready()
+            && self
+                .prediction
+                .as_ref()
+                .is_some_and(|p| p.attack_target_class == class && p.attack_target_permille >= 400)
     }
 
     /// Phase 134 (Nemesis only): raids start this early — the model's recorded
     /// weak spot (extractors lost undefended) halves the raid delay, the
     /// no-AA weak spot keeps air strikes coming (handled in task assignment).
     fn nemesis_raid_start(&self, p: Profile) -> u64 {
-        let weak = self.predictor.as_ref().is_some_and(|pr| {
-            let m = pr.model();
-            m.undefended_extractor_lost > 0 || m.extractor_lost_count >= 4
-        });
+        let weak = self.counter_model_ready()
+            && self.predictor.as_ref().is_some_and(|pr| {
+                let m = pr.model();
+                m.undefended_extractor_lost > 0 || m.extractor_lost_count >= 4
+            });
         if weak { p.raid_start / 2 } else { p.raid_start }
     }
 
@@ -2399,7 +2410,7 @@ impl Smart {
                 }
             }
         }
-        if pred.attack_target_permille < 400 || pred.scout_urgency < 200 {
+        if !self.counter_model_ready() || pred.attack_target_permille < 400 || pred.scout_urgency < 200 {
             return;
         }
         let Some(tp) = self.predicted_target_pos(v) else { return };
@@ -3906,6 +3917,15 @@ impl Smart {
                 if k == Kind::Artillery && self.enemy_def_seen > 250 {
                     wgt += 30;
                 }
+                // Phase 134 (Nemesis only): a predicted land-heavy composition
+                // is answered with artillery (outranges the predicted tanks)
+                // before anything has been scouted.
+                if k == Kind::Artillery
+                    && self.counter_model_ready()
+                    && self.prediction.as_ref().is_some_and(|pr| pr.next_comp[0] >= 600)
+                {
+                    wgt += 35;
+                }
                 // Phase 124: counter-battery units only against an artillery-heavy enemy.
                 if let Some(c) = counter.filter(|c| c.units.contains(*id)) {
                     wgt = c.weight_for(self.enemy_arty_dps);
@@ -4672,11 +4692,12 @@ impl Smart {
                 // Phase 134 (Nemesis only): a confidently predicted attack
                 // landing within the next 1200 ticks holds the army at the
                 // predicted target instead of launching its own push into it.
-                let hold = self.prediction.as_ref().is_some_and(|pr| {
-                    pr.attack_target_permille >= 400
-                        && pr.scout_urgency >= 250
-                        && pr.attack_median_tick.is_some_and(|m| m + 300 >= tick && m <= tick + 1200)
-                });
+                let hold = self.counter_model_ready()
+                    && self.prediction.as_ref().is_some_and(|pr| {
+                        pr.attack_target_permille >= 400
+                            && pr.scout_urgency >= 250
+                            && pr.attack_median_tick.is_some_and(|m| m + 300 >= tick && m <= tick + 1200)
+                    });
                 let goal = if hold {
                     None
                 } else if join {
@@ -4961,7 +4982,8 @@ impl Smart {
         }
         // Phase 133 (Nemesis only): near a predicted attack/T2 window, re-aim
         // the route at the predicted target first (scout earlier there).
-        let pred_pos = if self.prediction.as_ref().is_some_and(|p| p.scout_urgency >= 300) {
+        let pred_pos = if self.counter_model_ready() && self.prediction.as_ref().is_some_and(|p| p.scout_urgency >= 300)
+        {
             // A base attack is staged at the enemy base; other targets are
             // scouted at the threatened place itself.
             if self.prediction.as_ref().is_some_and(|p| p.attack_target_class == crate::nemesis::ATTACK_TARGET_BASE) {

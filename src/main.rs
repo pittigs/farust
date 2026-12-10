@@ -1957,6 +1957,10 @@ fn nemesis_setups(args: &[String], world: &skirmish::Skirmish) -> Result<Option<
         let seed = state.pick_seed(&context, world.seed() ^ (a.id as u64).wrapping_mul(0x9E37_79B9));
         let (plan, _) =
             state.pick(&context, &plans, seed).ok_or_else(|| "nemesis bandit has no plans to pick from".to_string())?;
+        // Phase 134: no counter-plan commitment on a < 3-game model (the
+        // same evidence gate as the in-match hard counters); empty plan in
+        // the setup means the AI plays its difficulty profile, predictor on.
+        let plan = if model.games >= 3 { plan } else { String::new() };
         out.push((a.id, model.clone(), plan, seed, context.clone()));
     }
     Ok(Some(out))
@@ -2026,13 +2030,14 @@ fn cmd_skirmish(args: &[String]) -> Result<(), String> {
             if let Some(ai) = ais.iter_mut().find(|a| a.army == *army) {
                 *ai = std::mem::replace(ai, skirmish_ai::ScriptedAi::new(ai.army)).with_nemesis(
                     model.clone(),
-                    Some(plan.clone()),
+                    if plan.is_empty() { None } else { Some(plan.clone()) },
                     *seed,
                 )?;
             }
             if !quiet {
                 println!(
-                    "nemesis:  army {army} plan {plan} (model {} games, context {context}, seed {seed:016x})",
+                    "nemesis:  army {army} plan {} (model {} games, context {context}, seed {seed:016x})",
+                    if plan.is_empty() { "none (model < 3 games)" } else { plan.as_str() },
                     model.games
                 );
             }
@@ -2364,7 +2369,7 @@ fn cmd_play(args: &[String]) -> Result<(), String> {
                 if let Some(ai) = sess.ais.iter_mut().find(|a| a.army == *army) {
                     *ai = std::mem::replace(ai, skirmish_ai::ScriptedAi::new(ai.army)).with_nemesis(
                         model.clone(),
-                        Some(plan.clone()),
+                        if plan.is_empty() { None } else { Some(plan.clone()) },
                         *seed,
                     )?;
                 }
