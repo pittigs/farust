@@ -313,6 +313,16 @@ pub fn army_econ(world: &Skirmish, army: crate::skirmish::ArmyId) -> UnitEcon {
 
 static FIXED_UI_CLOCK_BITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(u32::MAX);
 
+thread_local! {
+    static THREAD_UI_CLOCK: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) };
+}
+
+/// Pins [`ui_clock_secs`] on the current thread only (used by `ui-audit` for deterministic HUD
+/// draws without affecting parallel tests).
+pub fn set_thread_ui_clock(secs: Option<f32>) {
+    THREAD_UI_CLOCK.with(|c| c.set(secs.filter(|t| t.is_finite())));
+}
+
 /// Phase 109: pins [`ui_clock_secs`] to deterministic game time during offline clip rendering
 /// (`None` restores the live wall clock).
 pub fn set_fixed_ui_clock(secs: Option<f32>) {
@@ -327,8 +337,11 @@ pub fn set_fixed_ui_clock(secs: Option<f32>) {
 }
 
 /// Seconds since the first call (HUD animations such as the stall flash), or the pinned game
-/// clock when [`set_fixed_ui_clock`] is active.
+/// clock when [`set_fixed_ui_clock`] / [`set_thread_ui_clock`] is active.
 pub fn ui_clock_secs() -> f32 {
+    if let Some(t) = THREAD_UI_CLOCK.with(|c| c.get()) {
+        return t;
+    }
     let bits = FIXED_UI_CLOCK_BITS.load(std::sync::atomic::Ordering::Relaxed);
     if bits != u32::MAX {
         return f32::from_bits(bits);

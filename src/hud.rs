@@ -3,6 +3,7 @@
 //! (blueprint-driven command card, orders panel, factory queue / upgrade and enhancement
 //! panels, tooltips, cursor-mode label, map pings).
 
+use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use std::time::Instant;
@@ -14,10 +15,95 @@ use crate::savegame::SaveEntry;
 use crate::sim::{SCALE, TICK_HZ};
 use crate::skirmish::{GameResult, IntelVisibility, MapContext, Role};
 use crate::stats::Series;
-use crate::ui_kit::{Fonts, body as ttf_body, bold as ttf_bold};
+use crate::ui_kit::{DrawLog, FillRec, Fonts, Rect, TextRec, body as ttf_body, bold as ttf_bold};
 use crate::viewer::HudVertex;
 
 static HUD_FONTS: RwLock<Option<Arc<Fonts>>> = RwLock::new(None);
+
+/// Phase 172 (U-28): per-thread HUD draw-call recorder for `farust ui-audit`.
+struct HudAuditRecorder {
+    log: DrawLog,
+    w: f32,
+    h: f32,
+    pending_bounds: Option<Rect>,
+}
+
+thread_local! {
+    static HUD_AUDIT: RefCell<Option<HudAuditRecorder>> = const { RefCell::new(None) };
+    static THREAD_HUD_FONTS: RefCell<Option<Option<Arc<Fonts>>>> = const { RefCell::new(None) };
+}
+
+/// Records an area fill into the active thread-local HUD audit log (if auditing).
+pub(crate) fn hud_audit_fill(x: f32, y: f32, rw: f32, rh: f32, color: [f32; 4]) {
+    if rw <= 2.5 || rh <= 2.5 {
+        return;
+    }
+    HUD_AUDIT.with(|cell| {
+        if let Some(rec) = cell.borrow_mut().as_mut() {
+            let full = rw * rh >= rec.w * rec.h * 0.95 && color[3] >= 0.4;
+            rec.log.fills.push(FillRec { rect: Rect::new(x, y, rw, rh), color });
+            if full && !rec.log.texts.is_empty() && rec.log.layers.last() != Some(&rec.log.texts.len()) {
+                rec.log.layers.push(rec.log.texts.len());
+            }
+        }
+    });
+}
+
+/// Starts a new modal / popup layer in the active HUD audit log (for floating tooltips and
+/// opaque overlays that cover underlying panels).
+pub(crate) fn hud_audit_push_layer() {
+    HUD_AUDIT.with(|cell| {
+        if let Some(rec) = cell.borrow_mut().as_mut()
+            && !rec.log.texts.is_empty()
+            && rec.log.layers.last() != Some(&rec.log.texts.len())
+        {
+            rec.log.layers.push(rec.log.texts.len());
+        }
+    });
+}
+
+/// Sets the layout box for the immediately following HUD text draw call (when auditing).
+pub(crate) fn hud_audit_set_bounds(bounds: Option<Rect>) {
+    HUD_AUDIT.with(|cell| {
+        if let Some(rec) = cell.borrow_mut().as_mut() {
+            rec.pending_bounds = bounds;
+        }
+    });
+}
+
+/// Records one HUD text draw call (TrueType or 3×5 bitmap fallback) into the active HUD audit log.
+pub(crate) fn hud_audit_text(
+    text: &str,
+    rect: Rect,
+    bounds: Option<Rect>,
+    px: f32,
+    bold: bool,
+    color: [f32; 4],
+    truncated_from: Option<String>,
+) {
+    HUD_AUDIT.with(|cell| {
+        let mut borrow = cell.borrow_mut();
+        let Some(rec) = borrow.as_mut() else {
+            return;
+        };
+        let pending = rec.pending_bounds.take();
+        if text.trim().is_empty() && truncated_from.as_deref().is_none_or(|s| s.trim().is_empty()) {
+            return;
+        }
+        let (cx, cy) = rect.center();
+        let background = rec.log.background_at(cx, cy);
+        rec.log.texts.push(TextRec {
+            text: text.to_string(),
+            rect,
+            bounds: bounds.or(pending),
+            px,
+            bold,
+            color,
+            background,
+            truncated_from,
+        });
+    });
+}
 
 /// Publishes the TrueType font atlas for crisp in-match HUD tooltips and stats cards.
 pub fn set_hud_fonts(fonts: Option<Arc<Fonts>>) {
@@ -27,6 +113,9 @@ pub fn set_hud_fonts(fonts: Option<Arc<Fonts>>) {
 }
 
 fn active_fonts() -> Option<Arc<Fonts>> {
+    if let Some(ov) = THREAD_HUD_FONTS.with(|f| f.borrow().clone()) {
+        return ov.filter(|f| f.has_faces());
+    }
     HUD_FONTS.read().ok().and_then(|g| g.clone()).filter(|f| f.has_faces())
 }
 
@@ -1132,6 +1221,40 @@ pub fn build_hud_geometry_ex(
     build_hud_geometry_impl(session, map, camera, width, height, theme, false)
 }
 
+/// Phase 172 (U-28): builds HUD geometry while recording every fill and text draw call
+/// (TrueType and 3×5 fallback paths) into a [`DrawLog`] for `farust ui-audit`. Thread-local:
+/// never affects other threads or the live game.
+pub(crate) fn build_hud_geometry_audited(
+    session: &PlaySession,
+    map: &MapContext,
+    camera: &OrbitCamera,
+    width: u32,
+    height: u32,
+    theme: crate::settings::UiTheme,
+    fonts: Option<Arc<Fonts>>,
+) -> (HudGeometry, HudLayout, Option<MatchMenuLayout>, DrawLog) {
+    struct Guard;
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            HUD_AUDIT.with(|c| *c.borrow_mut() = None);
+            THREAD_HUD_FONTS.with(|f| *f.borrow_mut() = None);
+            crate::ui_parity::set_thread_ui_clock(None);
+        }
+    }
+    let layout = HudLayout::compute_with_theme(session, width, height, theme);
+    let match_menu = MatchMenuLayout::compute(session, width, height);
+    crate::ui_parity::set_thread_ui_clock(Some(0.0));
+    THREAD_HUD_FONTS.with(|f| *f.borrow_mut() = Some(fonts));
+    HUD_AUDIT.with(|c| {
+        *c.borrow_mut() =
+            Some(HudAuditRecorder { log: DrawLog::default(), w: layout.width, h: layout.height, pending_bounds: None });
+    });
+    let _guard = Guard;
+    let geo = build_hud_geometry_impl(session, map, camera, width, height, theme, false);
+    let log = HUD_AUDIT.with(|c| c.borrow_mut().take().map(|r| r.log).unwrap_or_default());
+    (geo, layout, match_menu, log)
+}
+
 /// Phase 74: [`build_hud_geometry_ex`] with the minimap dot layers left out of `fg_*` and
 /// returned in [`HudGeometry::dots`] (they only change with the sim, so the renderer keeps them
 /// in their own GPU buffer instead of copying and uploading ~4 vertices per unit every frame).
@@ -1521,6 +1644,7 @@ fn build_hud_geometry_impl(
         let hdr = [mx - 3.0, my - 18.0, mw + 6.0, 16.0];
         push_rect(&mut v, &mut i, hdr[0], hdr[1], hdr[2], hdr[3], p.header_bg, w, h);
         push_rect_outline(&mut fg_v, &mut fg_i, hdr[0], hdr[1], hdr[2], hdr[3], 1.5, p.border_outer, w, h);
+        hud_audit_set_bounds(Some(Rect::new(hdr[0] + 6.0, hdr[1], (hdr[2] - 12.0).max(4.0), hdr[3])));
         draw_text(&mut fg_v, &mut fg_i, hdr[0] + 6.0, hdr[1] + 5.0, 1.35, "TACTICAL", p.title_gold, w, h);
         push_rect_outline(&mut fg_v, &mut fg_i, mx - 3.0, my - 2.0, mw + 6.0, mh + 5.0, 2.2, p.border_outer, w, h);
         push_rect_outline(&mut fg_v, &mut fg_i, mx, my, mw, mh, 1.0, p.border_inner, w, h);
@@ -1788,6 +1912,7 @@ fn build_hud_geometry_impl(
         let prefix = if inp.allies { "ALLIES> " } else { "ALL> " };
         let shown: String = format!("{prefix}{}_", inp.text).chars().take(74).collect();
         let col = if inp.allies { [0.45, 0.95, 0.65, 1.0] } else { [0.95, 0.97, 1.0, 1.0] };
+        hud_audit_set_bounds(Some(Rect::new(18.0, iy, 478.0, 22.0)));
         draw_text(&mut fg_v, &mut fg_i, 18.0, iy + 6.0, 1.5, &shown, col, w, h);
     }
     // Phase 147: playtest note box (one line; Enter files the report, Esc cancels).
@@ -1797,6 +1922,7 @@ fn build_hud_geometry_impl(
         push_rect_outline(&mut fg_v, &mut fg_i, 12.0, iy, 560.0, 22.0, 1.2, [0.98, 0.80, 0.30, 0.95], w, h);
         let prompt = crate::loc::tr("playtest.prompt", "REPORT>");
         let shown: String = format!("{prompt} {note}_").chars().take(80).collect();
+        hud_audit_set_bounds(Some(Rect::new(18.0, iy, 548.0, 22.0)));
         draw_text(&mut fg_v, &mut fg_i, 18.0, iy + 6.0, 1.5, &shown, [1.0, 0.92, 0.55, 1.0], w, h);
     }
 
@@ -1967,6 +2093,7 @@ fn build_hud_geometry_impl(
             },
             MatchMenu::None => "",
         };
+        hud_audit_set_bounds(Some(Rect::new(px + 16.0, py, (pw - 32.0).max(4.0), 34.0)));
         draw_label(
             &mut fg_v,
             &mut fg_i,
@@ -2005,6 +2132,7 @@ fn build_hud_geometry_impl(
                     push_rect_outline(&mut fg_v, &mut fg_i, r[0], r[1], r[2], r[3], 1.0, brd, w, h);
                     let row_txt = format!("{}  [{}]", e.label, e.map_id);
                     let trim: String = row_txt.chars().take(62).collect();
+                    hud_audit_set_bounds(Some(Rect::new(r[0] + 8.0, r[1], (r[2] - 16.0).max(4.0), r[3])));
                     draw_label(
                         &mut fg_v,
                         &mut fg_i,
@@ -2030,6 +2158,7 @@ fn build_hud_geometry_impl(
                 "{:<10} {:>5} {:>5} {:>5} {:>7} {:>7} {:>7} {:>4}",
                 "ARMY", "BUILT", "LOST", "KILLS", "DAMAGE", "MASS+", "ENGY+", "APM"
             );
+            hud_audit_set_bounds(Some(Rect::new(px + 18.0, ty, (pw - 36.0).max(4.0), 20.0)));
             draw_label(
                 &mut fg_v,
                 &mut fg_i,
@@ -2054,6 +2183,7 @@ fn build_hud_geometry_impl(
                     nm, r.built, r.lost, r.kills, r.damage, r.mass_collected, r.energy_collected, r.apm
                 );
                 let col = if r.defeated { [0.62, 0.66, 0.72, 1.0] } else { [0.92, 0.96, 1.0, 1.0] };
+                hud_audit_set_bounds(Some(Rect::new(px + 30.0, ry, (pw - 48.0).max(4.0), 22.0)));
                 draw_label(
                     &mut fg_v,
                     &mut fg_i,
@@ -2131,6 +2261,7 @@ fn build_hud_geometry_impl(
             let col = if b.disabled { [0.46, 0.50, 0.56, 1.0] } else { [0.94, 0.97, 1.0, 1.0] };
             let tx = b.rect[0] + 10.0;
             let ty = b.rect[1] + (b.rect[3] - 7.5) * 0.5;
+            hud_audit_set_bounds(Some(Rect::new(tx, b.rect[1], (b.rect[2] - 14.0).max(4.0), b.rect[3])));
             draw_label(
                 &mut fg_v,
                 &mut fg_i,
@@ -2149,6 +2280,7 @@ fn build_hud_geometry_impl(
         // Phase 147: post-game playtest prompt + this match's reports (score screen).
         if matches!(session.menu, MatchMenu::Score { .. }) && session.world.result().is_some() {
             let prompt = crate::loc::tr("playtest.postgame", "Anything wrong? (F9 during a match records a report)");
+            hud_audit_set_bounds(Some(Rect::new(px + 18.0, py + ph - 66.0, (pw - 36.0).max(4.0), 16.0)));
             draw_text(&mut fg_v, &mut fg_i, px + 18.0, py + ph - 66.0, 1.4, &prompt, [1.0, 0.88, 0.45, 1.0], w, h);
             for (i, id) in session.playtest.match_reports.iter().take(3).enumerate() {
                 let line = format!("Report {}: {}", i + 1, id);
@@ -2172,6 +2304,7 @@ fn build_hud_geometry_impl(
     if session.ui.transmission_log.is_some() && !session.menu.is_open() {
         let r = crate::hud_parity::transmission_log_rect(w, h);
         drop_quads_inside(&ttf_v, &mut ttf_i, r, w, h);
+        hud_audit_push_layer();
         let mut d = crate::hud_parity::Draw {
             v: &mut v,
             i: &mut i,
@@ -2505,7 +2638,8 @@ impl HudBufs<'_> {
         if let Some(f) = self.fonts {
             let px = (scale * 7.5).clamp(9.0, 26.0);
             let st = if scale >= 1.55 { ttf_bold(px) } else { ttf_body(px) };
-            f.push_hud_text(self.ttf_v, self.ttf_i, x, y, st, s, c, self.w, self.h);
+            let tw = f.push_hud_text(self.ttf_v, self.ttf_i, x, y, st, s, c, self.w, self.h);
+            hud_audit_text(s, Rect::new(x, y, tw, f.line_height(st)), None, px, scale >= 1.55, c, None);
         } else {
             draw_text(self.fg_v, self.fg_i, x, y, scale, s, c, self.w, self.h);
         }
@@ -2527,17 +2661,34 @@ impl HudBufs<'_> {
     /// Phase 172: exact logical-px fitted text (TTF when loaded, 3×5 bitmap fallback).
     #[allow(clippy::too_many_arguments)]
     fn draw_px(&mut self, x: f32, y: f32, px: f32, strong: bool, s: &str, max_w: f32, c: [f32; 4]) {
+        let mw = max_w.max(4.0);
         match self.fonts {
             Some(f) => {
                 let st = if strong { ttf_bold(px) } else { ttf_body(px) };
-                let fit = f.fit(st, s, max_w.max(4.0));
-                f.push_hud_text(self.ttf_v, self.ttf_i, x, y, st, &fit, c, self.w, self.h);
+                let fit = f.fit(st, s, mw);
+                let tw = f.push_hud_text(self.ttf_v, self.ttf_i, x, y, st, &fit, c, self.w, self.h);
+                let lh = f.line_height(st);
+                let truncated_from = (fit != s).then(|| s.to_string());
+                hud_audit_text(&fit, Rect::new(x, y, tw, lh), Some(Rect::new(x, y, mw, lh)), px, strong, c, truncated_from);
             }
             None => {
                 let sc = (px / 8.5).clamp(1.05, 2.2);
                 let max_chars = (max_w / (4.0 * sc)).floor().max(1.0) as usize;
-                let t: String = s.to_uppercase().chars().take(max_chars).collect();
-                draw_text(self.fg_v, self.fg_i, x, y + (px - 5.0 * sc) * 0.3, sc, &t, c, self.w, self.h);
+                let upper = s.to_uppercase();
+                let truncated = upper.chars().count() > max_chars;
+                let t: String = upper.chars().take(max_chars).collect();
+                let ty = y + (px - 5.0 * sc) * 0.3;
+                draw_text_raw(self.fg_v, self.fg_i, x, ty, sc, &t, c, self.w, self.h);
+                let rec_text = if truncated { t.as_str() } else { s };
+                hud_audit_text(
+                    rec_text,
+                    Rect::new(x, ty, text_w(&t, sc), 5.0 * sc),
+                    Some(Rect::new(x, ty, mw, 5.0 * sc)),
+                    px,
+                    strong,
+                    c,
+                    truncated.then(|| s.to_string()),
+                );
             }
         }
     }
@@ -2621,6 +2772,7 @@ impl HudBufs<'_> {
         self.bg(r, bg);
         self.outline(r, 1.2, brd);
         let tw = self.text_w2(label, 1.35);
+        hud_audit_set_bounds(Some(Rect::new(r[0], r[1], r[2], r[3])));
         self.text(r[0] + ((r[2] - tw) * 0.5).max(3.0), r[1] + (r[3] - 6.75) * 0.5, 1.35, label, col);
     }
 }
@@ -3517,6 +3669,7 @@ fn push_ttf_rect(
     w: f32,
     h: f32,
 ) {
+    hud_audit_fill(r[0], r[1], r[2], r[3], color);
     let base = verts.len() as u32;
     verts.extend_from_slice(&[
         HudVertex { pos: to_ndc(r[0], r[1], w, h), uv, color },
@@ -3541,6 +3694,7 @@ fn draw_tooltip_ttf(
     if lines.is_empty() {
         return;
     }
+    hud_audit_push_layer();
     let title_st = ttf_bold(14.5);
     let body_st = ttf_body(13.0);
     let lh = 17.5f32;
@@ -3585,7 +3739,19 @@ fn draw_tooltip_ttf(
             (body_st, [0.90, 0.94, 0.98, 1.0])
         };
         let fit = fonts.fit(st, l, tw - 18.0);
-        fonts.push_hud_text(verts, idx, x + 10.0, y + 6.0 + k as f32 * lh, st, &fit, col, w, h);
+        let tx = x + 10.0;
+        let ty = y + 6.0 + k as f32 * lh;
+        let tw_line = fonts.push_hud_text(verts, idx, tx, ty, st, &fit, col, w, h);
+        let line_h = fonts.line_height(st);
+        hud_audit_text(
+            &fit,
+            Rect::new(tx, ty, tw_line, line_h),
+            Some(Rect::new(tx, ty, (tw - 18.0).max(4.0), line_h)),
+            st.px,
+            k == 0,
+            col,
+            (fit != *l).then(|| l.clone()),
+        );
     }
 }
 
@@ -3861,7 +4027,18 @@ fn draw_observer_panel_ttf(
                 col: [f32; 4]| {
         let cx = if c == 0 { x0 } else { x0 + OBSERVER_COL_X[c] - fonts.measure(style, s) };
         let fit = if c == 0 { fonts.fit(style, s, OBSERVER_COL_X[1] - 52.0) } else { s.to_string() };
-        fonts.push_hud_text(verts, idx, cx, ty, style, &fit, col, w, h);
+        let tw_c = fonts.push_hud_text(verts, idx, cx, ty, style, &fit, col, w, h);
+        let lh_c = fonts.line_height(style);
+        let bounds = (c == 0).then(|| Rect::new(cx, ty, (OBSERVER_COL_X[1] - 52.0).max(4.0), lh_c));
+        hud_audit_text(
+            &fit,
+            Rect::new(cx, ty, tw_c, lh_c),
+            bounds,
+            style.px,
+            style.font != crate::ui_kit::FontKind::Body,
+            col,
+            (fit != s).then(|| s.to_string()),
+        );
     };
     for (c, title) in OBSERVER_COLS.iter().enumerate() {
         cell(verts, idx, c, y + 6.0, hdr, title, hdr_col);
@@ -3903,6 +4080,7 @@ fn draw_tooltip(b: &mut HudBufs, cursor: (f32, f32), lines: &[String]) {
     if lines.is_empty() {
         return;
     }
+    hud_audit_push_layer();
     let ts = 1.4;
     let lh = 5.0 * ts + 5.0;
     let tw = lines.iter().map(|l| text_w(l, ts)).fold(0.0, f32::max) + 16.0;
@@ -3917,7 +4095,9 @@ fn draw_tooltip(b: &mut HudBufs, cursor: (f32, f32), lines: &[String]) {
     b.outline([x, y, tw, th], 1.2, brd);
     for (k, l) in lines.iter().enumerate() {
         let col = if k == 0 { hdr_col } else { [0.88, 0.93, 1.0, 1.0] };
-        b.text(x + 8.0, y + 6.0 + k as f32 * lh, ts, l, col);
+        let ty = y + 6.0 + k as f32 * lh;
+        hud_audit_set_bounds(Some(Rect::new(x + 8.0, ty, (tw - 16.0).max(4.0), lh)));
+        b.text(x + 8.0, ty, ts, l, col);
     }
 }
 
@@ -3960,6 +4140,7 @@ pub(crate) fn push_rect(
     w: f32,
     h: f32,
 ) {
+    hud_audit_fill(x, y, rw, rh, color);
     push_quad_uv(verts, indices, x, y, rw, rh, color, w, h);
 }
 
@@ -4035,7 +4216,8 @@ pub(crate) fn draw_label(
         Some(f) => {
             let px = (scale * 7.5).clamp(9.0, 26.0);
             let st = if scale >= 1.55 { ttf_bold(px) } else { ttf_body(px) };
-            f.push_hud_text(ttf_v, ttf_i, x, y, st, text, color, w, h);
+            let tw = f.push_hud_text(ttf_v, ttf_i, x, y, st, text, color, w, h);
+            hud_audit_text(text, Rect::new(x, y, tw, f.line_height(st)), None, px, scale >= 1.55, color, None);
         }
         None => draw_text(fg_v, fg_i, x, y, scale, text, color, w, h),
     }
@@ -4053,13 +4235,30 @@ pub(crate) fn draw_text(
     w: f32,
     h: f32,
 ) {
+    let px = (scale * 7.5).clamp(9.0, 26.0);
+    hud_audit_text(text, Rect::new(x, y, text_w(text, scale), 5.0 * scale), None, px, scale >= 1.55, color, None);
+    draw_text_raw(verts, indices, x, y, scale, text, color, w, h);
+}
+
+#[allow(clippy::too_many_arguments)] // immediate-mode HUD primitive: buffers, rect, colour, viewport size
+pub(crate) fn draw_text_raw(
+    verts: &mut Vec<HudVertex>,
+    indices: &mut Vec<u32>,
+    x: f32,
+    y: f32,
+    scale: f32,
+    text: &str,
+    color: [f32; 4],
+    w: f32,
+    h: f32,
+) {
     let mut cx = x;
     for ch in text.chars() {
         let g = glyph_3x5_char(ch);
         for (row, &bits) in g.iter().enumerate() {
             for col in 0..3usize {
                 if (bits >> (2 - col)) & 1 != 0 {
-                    push_rect(
+                    push_quad_uv(
                         verts,
                         indices,
                         cx + col as f32 * scale,

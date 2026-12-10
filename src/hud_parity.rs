@@ -3,7 +3,7 @@
 //! window, the economy overlay, the ping / marker wheel and map markers. The models live in
 //! [`crate::ui_parity`]; everything is in logical HUD pixels like the rest of `hud.rs`.
 
-use crate::hud::{HudAction, draw_text, push_line, push_rect, push_rect_outline};
+use crate::hud::{HudAction, push_line, push_rect, push_rect_outline};
 use crate::play::{PlaySession, army_rgb};
 use crate::sim::SCALE;
 use crate::ui_kit::{ClassicPalette, Fonts, TextStyle, body, bold};
@@ -174,17 +174,44 @@ impl Draw<'_> {
     /// Text at `(x, y)` (top-left) fitted into `max_w`.
     #[allow(clippy::too_many_arguments)] // immediate-mode text: position, size, weight, string, width, colour
     pub fn text(&mut self, x: f32, y: f32, px: f32, strong: bool, s: &str, max_w: f32, c: [f32; 4]) {
+        let mw = max_w.max(4.0);
         match self.fonts {
             Some(f) => {
                 let st = Self::style(px, strong);
-                let fit = f.fit(st, s, max_w);
-                f.push_hud_text(self.ttf_v, self.ttf_i, x, y, st, &fit, c, self.w, self.h);
+                let fit = f.fit(st, s, mw);
+                let tw = f.push_hud_text(self.ttf_v, self.ttf_i, x, y, st, &fit, c, self.w, self.h);
+                let lh = f.line_height(st);
+                let truncated_from = (fit != s).then(|| s.to_string());
+                crate::hud::hud_audit_text(
+                    &fit,
+                    crate::ui_kit::Rect::new(x, y, tw, lh),
+                    Some(crate::ui_kit::Rect::new(x, y, mw, lh)),
+                    px,
+                    strong,
+                    c,
+                    truncated_from,
+                );
             }
             None => {
                 let sc = bitmap_scale(px);
                 let max_chars = (max_w / (4.0 * sc)).floor().max(1.0) as usize;
-                let t: String = s.to_uppercase().chars().take(max_chars).collect();
-                draw_text(self.fg_v, self.fg_i, x, y + (px - 5.0 * sc) * 0.3, sc, &t, c, self.w, self.h);
+                let upper = s.to_uppercase();
+                let truncated = upper.chars().count() > max_chars;
+                let t: String = upper.chars().take(max_chars).collect();
+                let ty = y + (px - 5.0 * sc) * 0.3;
+                crate::hud::draw_text_raw(self.fg_v, self.fg_i, x, ty, sc, &t, c, self.w, self.h);
+                let tw = t.chars().count() as f32 * 4.0 * sc;
+                let lh = 5.0 * sc;
+                let rec_text = if truncated { t.as_str() } else { s };
+                crate::hud::hud_audit_text(
+                    rec_text,
+                    crate::ui_kit::Rect::new(x, ty, tw, lh),
+                    Some(crate::ui_kit::Rect::new(x, ty, mw, lh)),
+                    px,
+                    strong,
+                    c,
+                    truncated.then(|| s.to_string()),
+                );
             }
         }
     }
