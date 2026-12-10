@@ -234,7 +234,7 @@ fn verify_tourney_handshake(v: &TournamentView, m: &TMatch, hs: &Handshake) -> R
     if hs.player_count != 2 || hs.setups.len() != 2 {
         bad.push(format!("{} players instead of 2", hs.player_count));
     }
-    if hs.setups.get(0).is_none_or(|s| s.team != 0) || hs.setups.get(1).is_none_or(|s| s.team != 1) {
+    if hs.setups.first().is_none_or(|s| s.team != 0) || hs.setups.get(1).is_none_or(|s| s.team != 1) {
         bad.push("teams are not 0 vs 1".into());
     }
     if bad.is_empty() {
@@ -246,6 +246,7 @@ fn verify_tourney_handshake(v: &TournamentView, m: &TMatch, hs: &Handshake) -> R
 
 /// Plays match `match_id` of `view` as `name` over lockstep and reports the result.
 /// `build_world` builds the sim world from the (verified) handshake.
+#[allow(clippy::too_many_arguments)]
 pub fn play_tourney_match(
     rv: &str,
     name: &str,
@@ -401,6 +402,7 @@ fn run_headless_cmd(args: &[String], rv: &str) -> Result<(), String> {
 /// tournament finishes. Generic over how worlds and start spots are built so the
 /// exit test drives it with the synthetic catalog.
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::type_complexity)]
 pub fn run_headless_loop(
     rv: &str,
     name: &str,
