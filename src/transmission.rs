@@ -304,11 +304,17 @@ impl Transmission {
                 tick: 0,
             };
         }
+        let faction = match cue.map(str::to_ascii_lowercase).as_deref() {
+            Some(c) if c.starts_with("bloom_") => "bloom",
+            Some(c) if c.starts_with("rustborn_") => "rustborn",
+            Some(c) if c.starts_with("lattice_") => "lattice",
+            _ => "NONE",
+        };
         Self {
             speaker: speaker.unwrap_or_default(),
             text: words,
             cue: cue.map(str::to_string),
-            faction: "NONE".into(),
+            faction: faction.into(),
             from_fa: false,
             tick: 0,
         }
@@ -326,6 +332,9 @@ impl Transmission {
             "aeon" => [0.45, 0.95, 0.55],
             "cybran" => [1.0, 0.38, 0.32],
             "seraphim" => [1.0, 0.82, 0.30],
+            "bloom" => [0.48, 0.72, 0.18],
+            "rustborn" => [0.87, 0.42, 0.15],
+            "lattice" => [0.52, 0.39, 1.0],
             _ => [0.80, 0.84, 0.90],
         }
     }
@@ -533,10 +542,39 @@ pub fn campaign_voice_report(game_dir: &Path) -> Vec<OpVoiceReport> {
         .collect()
 }
 
+/// Phase 129: original-audio coverage of the Frontier Rift faction mini-campaign against ONLY
+/// the original `farust-content` WAV library (never FA `.xsb`/`.xwb` banks).
+pub fn faction_campaign_voice_report() -> Vec<OpVoiceReport> {
+    let mut banks = crate::xact::CueLibrary::empty();
+    banks.scan_active_content();
+    crate::campaign::faction_campaign_operations()
+        .into_iter()
+        .map(|op| {
+            let m = &op.mission;
+            let says = m.say_lines();
+            let cues = m.voice_cues();
+            let missing = cues.iter().filter(|c| !banks.is_original_content_cue(c)).cloned().collect();
+            OpVoiceReport {
+                op: op.id.clone(),
+                title: m.name.clone(),
+                says: says.len(),
+                voiced_says: says.iter().filter(|(_, v)| v.is_some()).count(),
+                cues,
+                missing,
+                no_text: Vec::new(),
+                briefing: m.briefing.iter().find_map(|b| b.voice.clone()),
+                debrief_win: m.debrief_win_voice.clone(),
+                debrief_lose: m.debrief_lose_voice.clone(),
+            }
+        })
+        .collect()
+}
+
 /// `farust audio voices [GAME_DIR]`: prints the campaign voice coverage; errors when an
 /// operation is incomplete.
 pub fn print_campaign_voices(game_dir: &Path) -> Result<(), String> {
-    let rep = campaign_voice_report(game_dir);
+    let mut rep = campaign_voice_report(game_dir);
+    rep.extend(faction_campaign_voice_report());
     let lib = voice_library(Some(game_dir));
     println!("strings tables: {} ({} voiced lines)", lib.files.len(), lib.len());
     let mut bad = 0;

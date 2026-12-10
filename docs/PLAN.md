@@ -4829,7 +4829,7 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
   FRIENDS page is opened (no auto sign-in at start); one session per name (a second sign-in
   replaces the first); parties are 2v2 only (≤ 2, no 3v3+ queues exist); presence has no
   detail (map / match); no blocking, rate limits or abuse handling on requests beyond the
-  caps (Phase 110); invites are not persisted across a server restart; no notifications
+  caps (done in Phase 110); invites are not persisted across a server restart; no notifications
   outside the FRIENDS page except the hub button's count.
 
 ### Phase 107 — Broadcast browser & casting II (in progress 2026-12-09)
@@ -4839,10 +4839,51 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
 - Exit: after a host migration the broadcast continues and 20 watchers keep matching
   hashes; menu lists and opens a running broadcast.
 
-### Phase 108 — Tournaments (in progress 2026-12-09)
+### Phase 108 — Tournaments (done 2026-12-09)
 - Brackets (single/double elimination, Swiss), check-in, auto-created lobbies with
   fixed settings, results from confirmed final hashes, casting integration.
 - Exit: an 8-player headless bracket runs to a champion with every result confirmed.
+- **What changed (no sim change: `RULES_VERSION` unchanged, `sim-run --ticks 10000
+  --hash` stays `35db8f2bd7a6faf2`).** Bracket engine `src/tournament.rs`: single
+  elimination with standard seeding and byes, double elimination (winners/losers
+  brackets, grand final with bracket reset; power-of-two fields of ≥ 4 only) and
+  Swiss with documented deterministic pairing (score 3/1/0, Buchholz, then seed;
+  greedy no-rematch pairing, byes to the lowest player without an earlier bye).
+  Check-in window with no-show removal (unchecked entrants drop at start; past the
+  deadline the rendezvous auto-starts on the next request), organizer forfeits for
+  match no-shows, and disputed results (both players must report the same winner
+  and the same final state hash, otherwise the match is flagged `DISPUTED` and
+  advances nobody until the organizer resets it).
+- Rendezvous (`src/rendezvous_tournament.rs`, ids `80..=86`, `87..=89` reserved):
+  version-gated hello like Phase 106 (`TOURNAMENT_VERSION` 1, frozen refusal); the
+  organizer creates the tournament under their ranked name/key, players join and
+  check in, and every ready match is an auto-created lobby with the tournament's
+  fixed settings (map pool rotation, faction rule `any|mirror|nomirror`, game
+  mode, tick limit, per-match seed). The first-listed player hosts a normal
+  invite-code lockstep lobby and registers its code; the opponent and an attached
+  caster (live observer slot, Phase 38) join with it. Each player gets a secret
+  per-match report ticket. State persists in `tournaments.farust-tournaments`
+  (`FARTO1`) next to the ratings — every stored field is listed in
+  `docs/RENDEZVOUS-DATA.md`.
+- CLI `farust tournament create|join|checkin|status|list|open-checkin|start|sweep|
+  forfeit|reset|caster|run-headless`; menu: MULTIPLAYER → TOURNAMENTS
+  (`farust menu --screen tournaments`) lists tournaments and shows the selected
+  bracket (read-only; playing is the CLI's job). New menu strings go through
+  `loc::tr` (`ui.tournaments.*` in `data/loc/farust/*.lua`).
+- **Exit — measured.** `eight_player_headless_bracket_runs_to_a_champion`: 8 headless
+  AI clients on localhost against a local rendezvous play a single-elimination
+  bracket (synthetic catalog, 240-tick matches) to champion P1 in ~4 s; all 7
+  matches confirmed by two agreeing final hashes, and the final's attached caster
+  spectates as an observer and ends on the confirmed hash. Unit tests cover
+  single/double elimination (incl. bracket reset), Swiss pairing/tiebreaks/byes,
+  byes and no-shows, disputes, casting fields, the wire codec, version refusal and
+  restart persistence (13 tournament tests).
+- **Open.** The menu page is read-only (no join/check-in/play from the menu); a
+  caster must connect after the opponent so it lands in the observer slot (the
+  headless caster waits 2 s; real lobbies assign slots explicitly); disputed
+  matches need an organizer reset rather than a re-report window; tournaments
+  never expire from the store; no entry fees, team tournaments or seeding by
+  rating (seeds are entry order).
 
 ### Phase 109 — Clips & video export (done 2026-12-09)
 - Deterministic replay rendering to video (offline, fixed frame rate, audio mix),
@@ -4904,11 +4945,92 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
   reports six big fights (13:20, 8:16, 14:05, 10:42, 9:29, 10:12) that were not hand-checked.
   Rendering runs at ~0.5× real time at 720p (PNG encoding on 4 worker threads).
 
-### Phase 110 — Moderation & safety (in progress 2026-12-09)
+### Phase 110 — Moderation & safety (done 2026-12-09)
 - Report flow, chat filters (opt-in), rate limits, per-account blocks, admin tools on
   the rendezvous, a written code of conduct and privacy notice.
 - Exit: abuse scenarios (chat spam, lobby flood, fake results) are each stopped by a
   test; privacy notice lists every stored field.
+- Server: `src/rendezvous_moderation.rs` (child of the rendezvous, same port), new ids
+  `90..=94` (70–89 left to Phases 107/108): moderation request / reply / refused, admin
+  request / reply. Versioned like Phase 106: the request carries `MODERATION_VERSION` (1)
+  ahead of a length-prefixed body, a mismatch gets `ModRefused { server_version, reason }`
+  (frozen), a pre-110 server's `unknown rendezvous message` becomes "does not support reports
+  & blocks". Frame `VERSION`, lockstep `PROTOCOL_VERSION`, `RULES_VERSION` unchanged.
+  - **Reports**: name + per-install key (Phase 83 binding); target, category (harassment,
+    cheating, offensive-name, spam, griefing, other), context (lobby / game / post-game /
+    friends / other), optional ranked match id, replay code or clip link, chat excerpt (≤ 20
+    lines × 200 chars), note (≤ 500). One open report per reporter → target; kept 180 days.
+  - **Blocks** (per account, stored): ending friendship, requests, party / game invites both
+    ways (and leaving a shared party); a blocked name's friend request gets the exact
+    unknown-name answer, invites "not your friend". Clients hide blocked names' lobby chat
+    (`MuteList::visible`) and in-game chat + pings (`net::flush_events`), from a local cache
+    (`blocked-players.txt`) refreshed by every block / unblock / list.
+  - **Rate limits** (in memory, sliding window): lobby creation 10/min per client address
+    (invite-code `Register`, so browser listings too), friend requests 20 / 10 min, invites
+    (party + game) 30 / 10 min, queue joins (solo + party) 12/min, reports 10/h per name.
+    Lobby chat: the Phase 85 host guard (5 lines / 5 s) — now tested; in-game chat: new
+    `chat::ChatThrottle` on the lockstep host and a migrated host (5 lines + 10 pings / 5 s per
+    sender; the excess never reaches a bundle), mirrored in the sender's client with a notice.
+  - **Bans** (with expiry, reason) and **cleared names** gate queue / party queue / friends
+    sign-in / mod publish / reports; a ban closes the open friends session and queue stream.
+  - **Fake ranked results**: reports that disagree (outcome / tick / final hash, two different
+    reports, wrong army, invalid outcome, faction lists) void the match as before and are now
+    **flagged** as a server report (`result-mismatch`, reporter `-`) with every seat's claim;
+    the flag is filed before any reporter gets the verdict.
+  - **Admin** (`farust rendezvous admin <reports [--all] | resolve ID [--note] | ban NAME
+    [--for 30m|2h|7d|perm] [--reason] | unban NAME | bans | remove-lobby CODE | clear-name
+    NAME | audit [--last N]>`): loopback only + the token from `admin.token` (created at first
+    start, mode 0600, path printed at start). `remove-lobby` drops the room and closes the host's
+    control stream; `clear-name` deletes binding, ratings, profile, friends lines and blocks and
+    reserves the name. Every action and flag goes to `moderation-audit.log` (365 days).
+  - Store `moderation.farust-mod` (`FARMD1`): `i`, `b`, `n`, `x`, `p` lines (free text %-escaped).
+- Client: `farust report NAME --category C --name ME [--context] [--match ID] [--replay CODE]
+  [--chat LINE]… [--chat-file F] [--note T]`, `farust block|unblock NAME --name ME`,
+  `farust blocks --name ME`; `/report NAME [category] [note]` and `/block|/unblock NAME` typed
+  into lobby or in-game chat run locally (never sent) and attach the recent chat; the menu
+  lobby has a REPORT button per peer that opens `/report NAME ` in the chat input with the
+  categories in the status line. **Chat word filter** (`src/chat_filter.rs`): opt-in
+  (`chat_filter`, settings schema 17, OPTIONS > NETWORK, off by default), words from
+  `<config>/chat-filter.txt` (short built-in list otherwise), whole words / prefixes ≥ 4
+  letters with look-alike folding, masks lobby and in-game chat locally.
+- Docs: `docs/CODE-OF-CONDUCT.md`, `docs/PRIVACY.md` (every stored record: file, tag, every
+  field, purpose, retention; memory-only data; who sees what; deletion), `docs/RENDEZVOUS-DATA.md`
+  rewritten in the same row format. `STORED_RECORDS` in `rendezvous_moderation.rs` declares
+  every persisted record (8 files, 18 record kinds); each store's tests check its written lines
+  against it (social, ratings, `matches.log` keys per status, profiles, mod index, moderation
+  store, audit log).
+- Exit met (debug-build tests, loopback servers):
+  `lobby_chat_spam_is_throttled_by_the_host` (30 lines → 5 relayed + "Slow down", the other
+  peer's line passes), `in_game_chat_spam_is_throttled_by_the_host` (30 chat controls in one
+  turn → every peer sees the same 5, same final hash), `lobby_flood_is_rate_limited` (14
+  registrations → 10 rooms, 4 refused), `friend_request_flood_is_rate_limited` (25 → 5
+  refused, victim holds one request), `queue_join_flood_is_rate_limited`,
+  `fake_ranked_result_with_another_hash_is_flagged_not_rated` (cheater claims its own team
+  won with hash `6666` vs `1111`: void, nobody rated, one result-mismatch report with both
+  claims, visible to `admin reports`; an agreeing rematch rates),
+  `blocked_player_cannot_befriend_invite_or_be_heard` (friend request = unknown-name answer,
+  party / game invite refused, nothing reaches the blocker, chat hidden, unblock restores),
+  `reports_bans_and_admin_tools_with_audit`, `privacy_notice_lists_every_stored_field`
+  (PRIVACY.md and RENDEZVOUS-DATA.md each have a row per record naming every field),
+  codec / store / chat-filter / CLI parse tests; fuzz corpus covers ids 1–66 and 90–94.
+  Release suite: 1113 passed, 1 failed under load — `playtest::tests::report_reproduces_the_
+  same_frame_headless` (GPU frame diff; passes alone). `sim-run --ticks 10000 --hash` =
+  `35db8f2bd7a6faf2`. Real binary (local `farust rendezvous`, debug build): report filed with
+  a chat excerpt, duplicate refused, block cached, blocked name's friend request answered as
+  unknown, ban refused friends + queue, resolve, audit, wrong token refused, token file 0600.
+- Open: no REPORT button in game or on the score screen (in game: `/report` in chat;
+  post-game: `farust report --context post-game --match ID`), and `/report` in game does not
+  attach the ranked match id; no BLOCK button or block-list page in the menu (`/block` and the
+  CLI), and the menu does not fetch the block list at start (the cache updates on
+  block / unblock / `farust blocks`). Bans are per name: a banned player can make a new name
+  with a new key, and invite-code lobbies (host / join by code) are not name-gated — only
+  their creation is rate-limited per address. Rate limits are fixed constants (no flags).
+  Admin is loopback-only with one shared token (the audit log does not name the moderator);
+  moderators are not notified of new reports (they poll `admin reports`). `matches.log` and
+  the mod index have no retention purge (documented as kept). The built-in word list is
+  English only. Merge note: `fuzz_corpus_covers_every_message_id` now expects 1–66 + 90–94 —
+  Phases 107/108 must add their 70–89 ranges to it; settings schema 17 (`chat_filter`)
+  conflicts with any other branch that bumps the schema.
 
 ### Arc U — Reach (111–115)
 
@@ -4933,10 +5055,35 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
   Linux, Wayland/X11 matrix, HiDPI and multi-monitor checks.
 - Exit: the Phase 63 exit plus an ARM64 Linux client in the same match.
 
-### Phase 115 — Localization of farust strings (in progress 2026-12-09)
+### Phase 115 — Localization of farust strings (done 2026-12-09: catalogue at 100 % in 11 languages, loc-lint clean)
 - All engine-owned strings (menus, campaign shell, errors) in translatable files, with
   community translation workflow and RTL-safe text layout checks.
 - Exit: the menu and HUD in 3 non-English languages with 100 % engine-string coverage.
+- **Done (2026-12-09):** catalogue grew 629 → 947 keys (`ui.camp.*`, `ui.faction.*`, `ui.menu.*`,
+  `ui.lobby2.*`, `ui.mod.*`, `ui.prof.*`, `ui.steam.*`, `playtest.*`, `hud.*`,
+  `ui.opt.mouse*`, plus the 21 US-only content order/tooltip keys); main menu,
+  multiplayer hub/lobby, replay vault, mod manager, campaign shell,
+  Faction Select, profile, steam, lobby browser/room, mod browser, playtest,
+  patch-notes, options mouse legend and the HUD repeat/queue labels fully
+  key-substituted (no restructuring). Lint also covers `src/menu.rs` itself and
+  skips only `mod tests` blocks.
+  `farust loc-coverage --min 100`: 947/947 = 100.0 % in all 11 languages without an
+  FA table (de/fr/es carefully translated for the new keys; the rest machine-style,
+  `-- status: machine-translated`). `farust loc-lint --strict --max 0` is clean
+  (0 findings; test-module dummy labels skipped).
+  `farust loc-export [--template] [--lang CODE]` for community translators;
+  `docs/TRANSLATING.md` (add-a-language, key/placeholder/plural rules, testing).
+  Pseudo-localization (`FARUST_LANG=pseudo`: accented, +30 % via
+  `loc::pseudo_localize`, placeholders intact) and pseudo-RTL (`FARUST_LANG=rtl`,
+  `loc::rtl_localize`, `loc::is_rtl`, `loc::mirror_x`); unit tests assert pseudo
+  length/accents, RTL mirror stays inside the canvas, and word-wrap never overflows.
+  Snapshots `menu [--screen campaign|factions|profile|lobbies|multiplayer|
+  replays|mods] --snapshot` in de/fr/es/pseudo plus in-match HUD
+  (`play SCMP_001 --snapshot`) in de/fr/es render without overflow (checked by eye). Sim unchanged:
+  `sim-run --ticks 10000 --hash` = `35db8f2bd7a6faf2`.
+- **Open:** native-speaker review of the machine-translated tables outstanding;
+  real RTL language table (ar/he) not shipped, only the pseudo-RTL test language;
+  CJK glyph coverage stays font-limited (cn/tw/kr 28.1 % renderable).
 
 ### Arc V — Sustain (116–121)
 
@@ -4958,11 +5105,85 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
 - Exit: a sample balance patch goes from data change → harness → tuner check →
   release notes automatically.
 
-### Phase 119 — Contributor experience (in progress 2026-12-09)
+### Phase 119 — Contributor experience (done locally 2026-12-09; CI wall time is an estimate until a push runs it)
 - `CONTRIBUTING.md`, architecture overview, good-first-issue labels, faster CI
   (cache, split test shards), golden-hash re-baseline helper.
 - Exit: CI wall time ≤ 15 min; a fresh checkout builds and passes tests by following
   the guide only.
+
+**Done.**
+- Docs: `CONTRIBUTING.md` (setup, FA data and the synthetic-data fallback
+  `FA_PATH=/nonexistent`, build / test / lint commands, determinism rules, the rules-change
+  procedure: `RULES_VERSION` + legacy entry + golden re-baseline, commits / PRs);
+  `docs/ARCHITECTURE.md` (deterministic boundary, tick flow, one section per subsystem:
+  sim, AI layers incl. Nemesis, missions / modes / scripts, content pipeline, net / replays,
+  render pass order, UI / audio, tooling); owner add-on: the README rewritten as a landing
+  page (its "Step N" notes moved verbatim to `docs/HISTORY.md`, usage examples regrouped in
+  `docs/COMMANDS.md`), a docs index `docs/README.md`, `//!` headers for `main.rs`, `scd.rs`,
+  `dds.rs`, `scmap.rs`, `scenario.rs` and expanded ones for `skirmish.rs`, `render_prep.rs`,
+  `menu.rs`, `scene.rs` (header-only edits); broken intra-doc links in touched code fixed
+  (`cargo doc --no-deps`: 18 → 11 warnings, all pre-existing in non-header lines of files other
+  branches edit; listed as good-first-issue 2).
+- `docs/GOOD-FIRST-ISSUES.md` (12 scoped tasks) and `docs/good-first-issue-labels.yml`
+  (19 labels, label-sync format). Prepared only: no issues or labels were created.
+- Golden pins in one file, `tests/golden-hashes.txt` (`rules = 30`, `sim.selftest_10k`, the
+  two test-catalog AI matches, the three shadows-off shader fingerprints), read by
+  `src/golden.rs`; `scripts/golden-rebaseline.sh [--dry-run|--check]` re-records every pin
+  (`FARUST_GOLDEN_OUT` record mode), prints old → new and rewrites the file. Verified: no-op
+  run; a tampered `ai.*` pin with rules 30 → REFUSED (exit 1, file untouched); a tampered
+  `shader.*` pin → re-pinned with a history line; `RULES_VERSION` 31 without `lb(30, …)` →
+  REFUSED; with it → rules line updated and `golden::tests` green (all reverted).
+  `golden::tests` fails until the file records the current `RULES_VERSION` — the next rules
+  bump must run the script once even if no hash moves.
+- CI (`.github/workflows/ci.yml`): per platform one build job archives the test binary
+  (cargo-nextest) and 2–3 shard jobs run it (`--partition count:K/3`, macos-latest 2); the
+  per-OS jobs no longer compile the crate twice (the CLI sim golden — now read from
+  `tests/golden-hashes.txt` — and the parser fuzzers moved into the perf-gate job, which
+  builds the release binary anyway); fmt and the five clippy variants are parallel jobs;
+  `ci-ok` aggregates; superseded PR runs are cancelled. `.config/nextest.toml` (slow-test
+  timeout 10 min). `nightly.yml`: perf-gate self-test (moved off the per-push path), long
+  parser / network fuzzing, choke bench, desync-bisect demo, sim profile; the FA-data suites
+  (FA tests, legacy exit, balance-parity, faction-balance — report-only —, mapgen-check,
+  move-soak, 30-min soak) on an optional self-hosted runner gated by repository variables.
+  Every nightly command was started locally to check its flags.
+- Fixes found on the way: `audio_play` dialogue test failed without FA data since Phase 128
+  (content WAV packs make the offline engine exist) — gated on `is_fa_install`; clippy
+  `manual_is_multiple_of` in `adjacency_view_tests.rs` (Rust 1.99).
+
+**Measured** (this machine: Core Ultra 7 265K, shared with other sessions at load 25–70, so
+numbers are on the high side; `-j4` / 4 test threads to mimic a 4-vCPU runner):
+farust crate test build 104 s (deps cached); release binary 203 s (load 53); clippy host
+50 s, `--features steam` 59 s, windows-gnu 40 s, aarch64-apple 45 s; nextest shards
+47 / 47 / 58 s (3 shards, 4 threads; all 1078 tests pass under nextest's process-per-test,
+CI env `FA_PATH=/nonexistent`); 2 shards at 3 threads 126 / 152 s (load 51–64); perf gate:
+base build 83 s + rounds < 30 s; sim-run + fuzz-parsers < 1 s. Whole suite on 4 libtest
+threads: 96 s wall, 378 s CPU, longest test 35 s.
+
+**CI wall-time estimate — not measured on GitHub (nothing was pushed).** Assumed runner
+slowdown vs. this machine: ×2 Linux (x86_64, arm64), ×2.5–3 Windows and macOS Intel,
+×1.3 + 3 cores for macOS arm64; ~1–1.5 min per job for checkout, toolchain, cache restore,
+nextest install and artifacts. Critical path ≈ build (~5–8 min) + slowest shard (~3–4 min)
+on Windows / macOS Intel ≈ **10–13 min**, with the perf-gate job (~10 min) and clippy jobs
+(~4 min) alongside; before this phase the same estimate gives ~16–18 min (each per-OS job
+compiled the crate twice and ran the whole suite on 4 threads; lint ran five clippy passes
+in a row; the perf-gate self-test ran on every push). A cold cache adds a few minutes to
+every job. First real CI run will confirm or correct this.
+
+**Fresh checkout (exit).** `git clone` of this branch into a scratch folder; a fresh agent
+given only README.md + CONTRIBUTING.md (with `CARGO_BUILD_JOBS=8`, the shared-machine cap
+the guide names) ran `cargo build --release --locked` (2 m 36 s, exit 0) and
+`FA_PATH=/nonexistent cargo test --release --locked` (exit 0: `1078 passed; 0 failed;
+5 ignored`, 242 s incl. the test-mode compile) with no workaround. Its ten snags (captured
+skip messages, 60 s slow-test notices, overstated `target/` size, no branch to switch to
+after cloning, an internal example branch name, no rule for `-j`, missing `FA_PATH` /
+`--locked` in a few commands) were fixed in the guide.
+
+**Open.** The CI wall time needs a real run (push) to replace the estimate; the nightly
+FA-data job needs a self-hosted runner and the `FARUST_FA_RUNNER` / `FARUST_FA_PATH`
+repository variables; the labels and good-first issues still have to be created on the
+tracker by the owner; Windows and macOS were not exercised locally (the PowerShell line in
+CONTRIBUTING is untested; macOS / Windows clippy is clean via cross-target checks).
+No sim change: `sim-run --ticks 10000 --hash` = `35db8f2bd7a6faf2`, every golden unchanged.
 
 ### Phase 120 — Performance budget gates II (planned)
 - Frame-time and memory budgets per scene in CI (render + sim + load time), regression
@@ -5929,11 +6150,74 @@ games). Sim phases bump `RULES_VERSION`; FA-only matches keep their golden hashe
 
 ### Arc Y — Faction stories (129–130)
 
-### Phase 129 — Faction mini-campaign (in progress 2026-12-09)
+### Phase 129 — Faction mini-campaign (done, headless exit met; owner play check open)
 - Three-operation campaign per new faction on the mission engine (or one combined
   campaign where the new factions enter the Infinite-War-style setting through an
   original storyline), co-op capable, with AI base managers for the new factions.
 - Exit: every op won by hard AI 5/5 seeds and lost by easy AI on hard; co-op playable.
+- **Done (combined option): the "Frontier Rift" mini-campaign**, three original operations
+  where the three content factions meet on the frontier; each faction is the player in one op
+  and the enemy in the other two. Original story text only (no FA campaign names, text, voice
+  or video; a grep of the three scripts for FA campaign names / `X0*_` / `X1CA_` cues is empty).
+  - `FC_001` "Operation: Deep Roots" (`missions/fc_001.farust-mission`, SCMP_007): Verdant
+    Bloom vs a Rustborn scrap camp, a Lattice recon relay and Clan Ironwake's Foreman.
+    `FC_002` "Operation: Iron Harvest" (SCMP_015): Rustborn vs a Bloom grove, a Lattice relay
+    cluster and the Kernel's citadel. `FC_003` "Operation: Convergence Protocol" (SCMP_022):
+    Lattice vs a Rustborn yard, a Bloom Elder Grove and the Elder Gardener with a Wandering
+    Grove experimental. Each: 3 phases, 3 primaries + 2 secondaries with map markers,
+    briefing / transmissions / debriefs voiced only with Phase 128 original WAV cues
+    (`transmission::faction_campaign_voice_report`, `audio voices` lists them), hard-only
+    spawns and deadlines, easy-only reinforcements, losable (commander, deadlines).
+  - Campaign shell (`src/campaign.rs`, `src/menu/campaign_screens.rs`): `CampaignTrack`
+    (Forged Alliance | Frontier Rift) with a tab switcher on the Campaign screen; each track
+    has its own unlock chain (FC_001 is open from the start), progress keys `FC_00N`;
+    `farust campaign --op FC_001` drives the menu flow headless (briefing → play → debrief →
+    progress saved). `farust mission --suite campaign|factions|all [--ops ID,ID]`.
+  - Content pack auto-loading (`Mission::needs_content_pack` / `load_catalog`,
+    `net::load_handshake_catalog`): headless missions, `play --mission`, saves, replays,
+    `mission-lint`, menu co-op host/join and CLI host/join/watch load `farust-content`
+    whenever a mission army (or a handshake faction / mod) needs it; co-op handshakes carry
+    the content factions' wire entries.
+  - Base managers for the content factions (`src/base_manager.rs`, all gated on the army's
+    mechanic rule so FA bases never reach them; escort state is hashed only when present):
+    Bloom rebuilds root sources first and mutates charged units at home; Rustborn re-anchors
+    folded deployables and idle engineers reclaim wrecks in the base; Lattice rebuilds static
+    nodes first, launches drone waves as node-escorted waves leashed to live fields and walks
+    unpowered drones back in. Unit tests on a synthetic map (root/pylon-first rebuild, crawler
+    re-anchor + tripod rebuild, escorted powered wave crossing the map, determinism across
+    runs and clones).
+  - Tuning notes: the hard Lattice *player* AI cannot project its field across a 512 map
+    (mobile nodes stay home, drones stall at the field edge — an AI limit, not touched here
+    since AI changes are rules changes); FC_003 therefore phases in forward relay nexi (m2
+    towards the Elder Grove, m3 along the Spine). On easy/normal the Wandering Grove walks
+    after 6:00 (at once on hard); FC_002's m3 reserve intercepts at the relay and its
+    normal-difficulty citadel waves meet the push mid-field instead of sniping the commander;
+    FC_001 got hard-only relay towers / rail tripods and a 13:00 hard m1 deadline.
+- **Exit met** (seeds 64087, 1, 7, 99, 1234; release build, `--threads 5`):
+
+  | run | FC_001 Bloom | FC_002 Rustborn | FC_003 Lattice |
+  |---|---|---|---|
+  | hard AI, normal (`--human-ai hard`) | 5/5 wins, 16:24–17:46 | 5/5, 22:42–29:03 | 5/5, 17:38–51:33 |
+  | easy AI on hard | 0/5 (lost 13:00–33:27) | 0/5 (16:18–22:17) | 0/5 (18:00–56:59) |
+  | co-op 2 × hard AI (`--coop 2`, seeds 64087/1/7) | 3/3, 18:27–18:47 | 3/3, 24:45–30:45 | 3/3, 17:47–23:53 |
+  | info: hard AI on hard | 2/5 | 1/5 | 5/5 |
+
+  All wins complete every primary. Easy-on-hard losses: 13/15 commander killed, 2/15 the
+  hard-only m1 deadline (FC_001 seed 7 at 13:00, FC_003 seed 99 at 18:00). Networked co-op:
+  `farust host 127.0.0.1:P --mission FC_002 --human-ai hard` + `farust join … --human-ai
+  hard` (TCP loopback, headless) → Victory at 38:34 on both peers, hash `bab8d057a2e8140a`
+  on both. `mission-lint` 0 errors / 0 warnings on all three.
+- Tests: `phase129_*` (track/unlock, parse/walk/unit references, original-cue-only audio),
+  base-manager unit tests, menu campaign flow incl. the Frontier Rift tab; the three
+  `#[ignore]` exit tests `phase129_fc_00{1,2,3}_headless_exit` (hard 5/5, easy-on-hard 0/5,
+  co-op win; need FA data) pass in release (127 s). Full debug suite: the only failures are
+  the same 12 as on the branch point (debug-mode overflow panics in untouched
+  `mapgen` / `fuzz_net` / `rendezvous_lobby` code). No sim / rules change: `RULES_VERSION`
+  unchanged, `sim-run --ticks 10000 --hash` `35db8f2bd7a6faf2`.
+- **Open (owner):** play check of the three ops in the real client (pacing, readability of
+  the forward-relay help in FC_003, briefing map markers, the Frontier Rift tab); the voices
+  are the Phase 128 non-verbal synthesized cues, so transmissions are text + motif until
+  spoken recordings exist; translations of the op text; human co-op over a real network.
 
 ### Phase 130 — Faction modding kit (done; one dry run, friction fixed but not re-run)
 - Documentation and a template so the community can ship a whole faction as a mod:

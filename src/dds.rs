@@ -1,3 +1,10 @@
+//! DirectDraw Surface (`.dds`) header parser for Forged Alliance textures.
+//!
+//! [`parse_dds`] validates the magic and header and reports size, mip count and pixel format
+//! ([`DdsFormat`]: the DXT1/3/5 block formats and the uncompressed layouts FA uses) without
+//! decoding pixels; `farust dds` / `farust textures --check` print it. Decoding to RGBA8 for
+//! the renderer and the HUD is [`crate::dds_decode`].
+
 use std::fmt;
 
 const DDS_MAGIC: &[u8; 4] = b"DDS ";

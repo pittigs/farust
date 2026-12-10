@@ -1,3 +1,19 @@
+//! FARust: a Rust engine for *Supreme Commander: Forged Alliance* that runs on the player's
+//! own game data (GPL-3.0-or-later). One binary crate; this file is its entry point.
+//!
+//! - `mod` declarations for every module (the code map is `docs/ARCHITECTURE.md`).
+//! - `main()` installs the crash reporter ([`crash`]), strips the global flags
+//!   (`--mod DIR|NAME`, Steam's `+connect_lobby CODE`) and dispatches the first argument to
+//!   one `cmd_*` function per subcommand (`play`, `skirmish`, `sim-run`, `host`, `join`,
+//!   `menu`, `replay`, …); no subcommand (or only a game folder) opens the menu
+//!   ([`menu`]). `farust help` prints the full usage text kept in this file.
+//! - The small `cmd_*` functions that live here parse their flags with the shared helpers
+//!   (`flag_str`, `flag_usize`, `has_flag`, `parse_game_options`) and call into the modules;
+//!   bigger commands live next to their code (`perf_cmds`, `soak`, `ai_tune`, …).
+//!
+//! The game folder comes from an explicit `GAME_DIR` argument, else
+//! [`scd::default_game_dir`] (`FA_PATH`, the saved wizard folder, install discovery).
+
 mod achievements;
 mod adjacency_view;
 mod ai_build;
@@ -18,6 +34,7 @@ mod caster;
 mod challenge;
 mod challenge_solutions;
 mod chat;
+mod chat_filter;
 mod choke_bench;
 mod clip;
 mod coach;
@@ -49,6 +66,7 @@ mod fuzz_sim;
 mod game_mode;
 mod gamepad;
 mod gltf;
+mod golden;
 mod gpu_ctx;
 mod gpu_cull;
 mod gpu_particles;
@@ -80,6 +98,7 @@ mod mesh_lod;
 mod mesh_simplify;
 mod mission;
 mod mod_index;
+mod moderation;
 mod mods;
 mod motion_audit;
 mod nemesis;
@@ -134,6 +153,8 @@ mod strategic_icons;
 mod templates;
 mod terrain;
 mod terrain_audit;
+mod tournament;
+mod tournament_cmd;
 mod transmission;
 mod tree_fx;
 mod ttf;
@@ -179,7 +200,9 @@ fn print_usage() {
     eprintln!(
         "  farust nemesis rebuild|show|forget [PROFILE] [--opt-in] [--replays DIR] [--game-dir DIR] [--army N] [REPLAY...]  (Phase 132: local opt-in player model from replays)"
     );
-    eprintln!("  farust mission --suite campaign [GAME_DIR] [--seeds S,S,...] [--human-ai DIFF] [--difficulty D]");
+    eprintln!(
+        "  farust mission --suite campaign|factions|all [GAME_DIR] [--seeds S,S,...] [--human-ai DIFF] [--difficulty D]"
+    );
     eprintln!("  farust inventory [GAME_DIR]");
     eprintln!("  farust list <FILE.scd> [--limit N]");
     eprintln!("  farust cat <FILE.scd> <INNER_PATH>");
@@ -196,6 +219,10 @@ fn print_usage() {
     eprintln!(
         "  farust loc-coverage [GAME_DIR] [--json] [--min PCT] [--missing LANG] (UI string coverage per FA language)"
     );
+    eprintln!(
+        "  farust loc-lint [--strict] [--max N]                (Phase 115: hard-coded UI strings in menu/render code)"
+    );
+    eprintln!("  farust loc-export [--template] [--lang CODE]        (Phase 115: translation template / missing keys)");
     eprintln!("  farust gamepad [--seconds N]                   (gamepad backend, bindings and live mapped input)");
     eprintln!("  farust colorblind-audit [--json]               (team / HUD colours under CVD simulation)");
     eprintln!(
@@ -397,7 +424,17 @@ fn print_usage() {
         "  farust friends <list|opt-in|opt-out|add NAME|remove NAME|invite NAME --code CODE|online> --name NAME [--rendezvous ADDR] [--presence P] [--for SECS]"
     );
     eprintln!(
+        "  farust report NAME --category harassment|cheating|offensive-name|spam|griefing|other --name ME [--context lobby|game|post-game|friends|other] [--match ID] [--replay CODE] [--chat LINE]... [--chat-file FILE] [--note TEXT] [--rendezvous ADDR]"
+    );
+    eprintln!("  farust block|unblock NAME --name ME [--rendezvous ADDR]   farust blocks --name ME");
+    eprintln!(
+        "  farust rendezvous admin <reports [--all] | resolve ID [--note T] | ban NAME [--for 30m|2h|7d|perm] [--reason T] | unban NAME | bans | remove-lobby CODE | clear-name NAME | audit [--last N]> [--rendezvous ADDR] [--ratings-dir DIR | --token-file FILE]"
+    );
+    eprintln!(
         "  farust party --name NAME (--invite FRIEND | --join LEADER) [GAME_DIR] [--mode 2v2] [--rendezvous ADDR] [--faction F] [--human-ai DIFF] [--queue-timeout SECS] [--invite-timeout SECS]"
+    );
+    eprintln!(
+        "  farust tournament <create|join|checkin|status|list|open-checkin|start|run-headless> --name NAME [--tournament ID|NAME] [--rendezvous ADDR]"
     );
     eprintln!(
         "  farust lobbies [--rendezvous ADDR] [--map M] [--mode 3v3|ffa|..] [--free N] [--rating MIN-MAX] [--mods any|no|yes|NAME] [--password any|no|yes] [--host NAME]"
@@ -606,6 +643,8 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "faction" => faction_kit::cmd_faction(args),
         "loc" => loc::cmd_loc(args),
         "loc-coverage" => loc::cmd_loc_coverage(args),
+        "loc-lint" => loc::cmd_loc_lint(args),
+        "loc-export" => loc::cmd_loc_export(args),
         "gamepad" => gamepad::cmd_gamepad(args),
         "colorblind-audit" => colorblind::cmd_colorblind_audit(args),
         "readability-audit" => readability::cmd_readability_audit(args),
@@ -691,6 +730,9 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "lobbies" => lobby_ii::cmd_lobbies(args),
         "friends" => social::cmd_friends(args),
         "party" => social::cmd_party(args),
+        "tournament" => tournament_cmd::cmd_tournament(args),
+        "report" => moderation::cmd_report(args),
+        "block" | "unblock" | "blocks" => moderation::cmd_block(args),
         "lobby-bans" => lobby_ii::cmd_lobby_bans(args),
         cmd => Err(format!("unknown command: {cmd}")),
     }
@@ -1297,7 +1339,7 @@ fn cmd_audio_ext(args: &[String]) -> Result<(), String> {
                 .unwrap_or_else(scd::default_game_dir);
             let (session, scmap) = if let Some(mfile) = flag_str(args, "--mission") {
                 let m = mission::load_file(Path::new(mfile))?;
-                let catalog = skirmish::Catalog::load(&game_dir)?;
+                let catalog = m.load_catalog(&game_dir)?;
                 let map = skirmish::MapContext::load(&game_dir, &m.map)?;
                 let world = mission::build_world(&m, catalog, &map, seed)?;
                 let scmap = map.scmap.clone();
@@ -1592,7 +1634,7 @@ fn cmd_bench_multicore(args: &[String]) -> Result<(), String> {
     // 4. Single-threaded deterministic sim gate (must remain identical to Phase 4 golden hash)
     let (_, sim_report) = sim::run_selftest(10_000, sim::DEFAULT_SEED);
     let sim_hash_hex = format!("{:016x}", sim_report.hash);
-    let expected_golden: u64 = 0x35db8f2bd7a6faf2;
+    let expected_golden: u64 = golden::pinned("sim.selftest_10k");
     if sim_report.hash != expected_golden {
         return Err(format!("sim hash drifted: got {sim_hash_hex}, expected {expected_golden:016x}"));
     }
@@ -1639,7 +1681,7 @@ fn cmd_bench_multicore(args: &[String]) -> Result<(), String> {
         frame_nt.digest_fnv1a
     );
     println!(
-        "sim_10k_hash:   {sim_hash_hex} (matches Phase 4 golden 35db8f2bd7a6faf2, alive={}, shots={}, kills={})",
+        "sim_10k_hash:   {sim_hash_hex} (matches Phase 4 golden {expected_golden:016x}, alive={}, shots={}, kills={})",
         sim_report.units_alive, sim_report.shots_fired, sim_report.kills
     );
     Ok(())
@@ -2208,10 +2250,22 @@ fn cmd_play(args: &[String]) -> Result<(), String> {
         );
     }
 
-    let mut catalog = skirmish::Catalog::load(&game_dir)?;
-
     let (map, mut session, meshes) = if let Some(ref save_path) = load_file {
         let save = savegame::SaveGame::read(save_path)?;
+        let needs_content = !save.replay.header.mods.is_empty()
+            || save
+                .replay
+                .header
+                .mission
+                .as_deref()
+                .and_then(|s| mission::Mission::parse(s).ok())
+                .is_some_and(|m| m.needs_content_pack());
+        let mut catalog = if needs_content {
+            let mods = faction::mods_with_content(None);
+            skirmish::Catalog::load_with_mods(&game_dir, &mods)?
+        } else {
+            skirmish::Catalog::load(&game_dir)?
+        };
         if let Some(src) = &save.replay.header.mission {
             mission::ensure_mission_types_src(src, &mut catalog, &game_dir)?;
         }
@@ -2222,9 +2276,9 @@ fn cmd_play(args: &[String]) -> Result<(), String> {
         let sess = save.into_session(origin)?;
         (map, sess, meshes)
     } else if let Some(mpath) = flag_str(args, "--mission") {
-        // Phase 48/49: play a scripted mission.
+        // Phase 48/49/129: play a scripted mission (auto-loading farust-content when needed).
         let m = mission::load_file(std::path::Path::new(&mpath))?;
-        m.ensure_catalog_types(&mut catalog, &game_dir)?;
+        let catalog = m.load_catalog(&game_dir)?;
         let meshes = play::UnitMeshCache::load(Some(&game_dir), &catalog);
         let map = skirmish::MapContext::load(&game_dir, &m.map)?;
         let world = mission::build_world(&m, catalog, &map, seed)?;
@@ -2233,6 +2287,7 @@ fn cmd_play(args: &[String]) -> Result<(), String> {
         sess.set_ais(mission::ai_armies(&m, spectate.then_some("normal"))?);
         (map, sess, meshes)
     } else {
+        let catalog = skirmish::Catalog::load(&game_dir)?;
         let meshes = play::UnitMeshCache::load(Some(&game_dir), &catalog);
         let options = parse_game_options(args)?;
         let map = skirmish::MapContext::load(&game_dir, map_name)?;
@@ -2396,7 +2451,19 @@ fn cmd_replay(args: &[String]) -> Result<(), String> {
     if let Some(why) = legacy::refusal(&replay_path, rep.header.rules) {
         return Err(why);
     }
-    let mut catalog = skirmish::Catalog::load(&game_dir)?;
+    let needs_content = !rep.header.mods.is_empty()
+        || rep
+            .header
+            .mission
+            .as_deref()
+            .and_then(|s| mission::Mission::parse(s).ok())
+            .is_some_and(|m| m.needs_content_pack());
+    let mut catalog = if needs_content {
+        let mods = faction::mods_with_content(None);
+        skirmish::Catalog::load_with_mods(&game_dir, &mods)?
+    } else {
+        skirmish::Catalog::load(&game_dir)?
+    };
     if let Some(src) = &rep.header.mission {
         mission::ensure_mission_types_src(src, &mut catalog, &game_dir)?;
     }
@@ -2682,6 +2749,10 @@ fn cmd_replay_download(args: &[String]) -> Result<(), String> {
 }
 
 fn cmd_rendezvous(args: &[String]) -> Result<(), String> {
+    // Phase 110: operator commands against a running server.
+    if args.get(2).map(String::as_str) == Some("admin") {
+        return moderation::cmd_admin(args);
+    }
     let bind_addr = args.get(2).filter(|a| !a.starts_with("--")).map(String::as_str).unwrap_or("0.0.0.0:15050");
     let mut cfg = rendezvous::ReplayStoreConfig::default();
     if let Some(d) = flag_str(args, "--replay-dir") {
@@ -2735,6 +2806,7 @@ fn cmd_rendezvous(args: &[String]) -> Result<(), String> {
         ratings_dir.display(),
         mods_dir.display()
     );
+    println!("moderation: admin token in {} (farust rendezvous admin ...)", srv.admin_token_path().display());
     srv.run_forever();
     Ok(())
 }
@@ -2821,9 +2893,8 @@ fn cmd_host(args: &[String]) -> Result<(), String> {
 
     if let Some(spec) = mission_arg {
         let source = coop_source(spec, args, players)?;
-        let mut catalog = skirmish::Catalog::load(&game_dir)?;
         let m = mission::Mission::parse(&source)?;
-        m.ensure_catalog_types(&mut catalog, &game_dir)?;
+        let catalog = m.load_catalog(&game_dir)?;
         let map = skirmish::MapContext::load(&game_dir, &m.map)?;
         let hs = net::coop_handshake(&source, &catalog, &map, seed, if interactive { 0 } else { ticks })?
             .with_map_files(&scenario::find_map(&game_dir, &m.map)?)?
@@ -2933,7 +3004,7 @@ fn parse_human_ai(args: &[String]) -> Result<Option<skirmish_ai::ScriptedAi>, St
 /// Phase 70: the co-op mission source for `--mission OP_ID|FILE` with `--difficulty` and
 /// `--partner-faction` applied (`coop PLAYERS` appended).
 fn coop_source(spec: &str, args: &[String], players: usize) -> Result<String, String> {
-    let base = match campaign::builtin_operations().into_iter().find(|o| o.id.eq_ignore_ascii_case(spec)) {
+    let base = match campaign::all_builtin_operations().into_iter().find(|o| o.id.eq_ignore_ascii_case(spec)) {
         Some(op) => op.source,
         None => mission::load_file(Path::new(spec))?.source,
     };
@@ -3141,8 +3212,7 @@ fn cmd_watch(args: &[String]) -> Result<(), String> {
         hs.join_turn,
         obs.uploaded()
     );
-    let mut catalog = skirmish::Catalog::load(&game_dir)?;
-    net::ensure_handshake_types(&mut catalog, &game_dir, &hs)?;
+    let catalog = net::load_handshake_catalog(&game_dir, &hs)?;
     let map = skirmish::MapContext::load_for_handshake(&game_dir, &hs)?;
     let meshes = has_flag(args, "--play").then(|| play::UnitMeshCache::load(Some(&game_dir), &catalog));
     let mut world = net::world_from_handshake(catalog, &map, &hs)?;
@@ -3332,9 +3402,7 @@ fn cmd_join(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> 
     } else {
         flag_usize(args, "--headless-ticks").unwrap_or(1800) as u64
     };
-    let mut catalog = skirmish::Catalog::load(&game_dir)?;
-    // Phase 70: a co-op operation brings its script; load its campaign blueprints first.
-    net::ensure_handshake_types(&mut catalog, &game_dir, &hs)?;
+    let catalog = net::load_handshake_catalog(&game_dir, &hs)?;
     if let Some(m) = net::handshake_mission(&hs)? {
         println!("Co-op operation \"{}\" ({}, difficulty {})", m.name, m.map, m.difficulty.label());
     }

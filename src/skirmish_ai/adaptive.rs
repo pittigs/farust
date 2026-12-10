@@ -19,7 +19,7 @@
 //!   double and falling may go 150 (300 per minute) — the calibration phase. Below level 500
 //!   the target lead shifts in the player's favour (`mercy`, up to +350 at level 0). It starts
 //!   at 800 (between `normal` and `hard`); nothing moves before the 1-minute warm-up.
-//! - **Mapping** ([`profile_at`]): the level picks a point on a piecewise-linear path of
+//! - **Mapping** ([`Cfg::profile_at`]): the level picks a point on a piecewise-linear path of
 //!   profiles — 0 the soft `data/ai/adaptive-floor.profile`, 500 `normal`, 1000 the tuned
 //!   `hard` — interpolating every knob (switches flip half-way), so eco build rate, decision
 //!   cadence / APM, attack timing and size, retreat thresholds, tech pace and the strategic

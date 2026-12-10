@@ -980,12 +980,72 @@ pub(super) struct Matchmaker {
     inner: Mutex<MmInner>,
     cond: Condvar,
     store: Mutex<RatingStore>,
+    /// Phase 110: matches voided because the reports disagreed, for the moderation queue.
+    flags: Mutex<Vec<super::moderation::ResultFlag>>,
 }
 
 impl Matchmaker {
     pub(super) fn new(cfg: MatchmakingConfig) -> Self {
         let store = Mutex::new(RatingStore::new(cfg.ratings_dir.clone()));
-        Self { cfg, inner: Mutex::new(MmInner::default()), cond: Condvar::new(), store }
+        Self { cfg, inner: Mutex::new(MmInner::default()), cond: Condvar::new(), store, flags: Mutex::default() }
+    }
+
+    /// Phase 110: hands every result-mismatch flag raised since the last call to `f`, holding
+    /// the flag lock throughout (a concurrent caller returns only after they were handled).
+    pub(super) fn drain_flags(&self, mut f: impl FnMut(super::moderation::ResultFlag)) {
+        let mut g = self.flags.lock().unwrap_or_else(|p| p.into_inner());
+        for flag in g.drain(..) {
+            f(flag);
+        }
+    }
+
+    /// Phase 110: voids `match_id` like [`Self::void`] and flags it for the moderators (a
+    /// peer claimed a result the others do not share: fake or desynced result). `extra` is a
+    /// claim that was refused and so is not stored on its seat.
+    fn void_flagged(&self, m: &mut PendingMatch, match_id: u64, reason: String, extra: Option<(&str, MatchReport)>) {
+        if m.resolved.is_some() {
+            return;
+        }
+        let claim = |r: &MatchReport| {
+            format!("army {} says {} at tick {} hash {:016x}", r.army, r.outcome.label(), r.final_tick, r.final_hash)
+        };
+        let mut claims: Vec<(String, String)> = m
+            .seats
+            .iter()
+            .map(|s| (s.name.clone(), s.report.as_ref().map_or_else(|| "no report".to_string(), claim)))
+            .collect();
+        if let Some((name, r)) = extra {
+            claims.push((name.to_string(), format!("then {}", claim(&r))));
+        }
+        self.flags.lock().unwrap_or_else(|p| p.into_inner()).push(super::moderation::ResultFlag {
+            match_id,
+            reason: reason.clone(),
+            claims,
+        });
+        self.void(m, match_id, reason);
+    }
+
+    /// Phase 110: a banned or cleared name leaves the queue at once.
+    pub(super) fn drop_queued(&self, name: &str, reason: &str) {
+        let inner = self.lock();
+        for q in inner.queue.iter().filter(|q| q.name.eq_ignore_ascii_case(name)) {
+            let _ = q.tx.send(RvMsg::Error(reason.to_string()));
+        }
+    }
+
+    /// Phase 110 admin `clear-name`: deletes the name binding, its ratings and its profile.
+    /// Returns how many rating lines were deleted.
+    pub(super) fn clear_name(&self, name: &str) -> Result<usize, String> {
+        let mut st = self.store();
+        st.load()?;
+        let lower = name.to_ascii_lowercase();
+        st.keys.remove(&lower);
+        let before = st.ratings.len();
+        st.ratings.retain(|(_, n), _| *n != lower);
+        let rated = before - st.ratings.len();
+        st.profiles.choose(name, ProfileChoice::OptOut);
+        st.save()?;
+        Ok(rated)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, MmInner> {
@@ -1464,18 +1524,21 @@ impl Matchmaker {
                 if !m.running() {
                     self.void(m, match_id, format!("{name} reported before the match started"));
                 } else if m.seats[k].report.is_some_and(|r| r != report) {
-                    self.void(m, match_id, format!("{name} sent two different reports"));
+                    let reason = format!("{name} sent two different reports");
+                    self.void_flagged(m, match_id, reason, Some((&name, report)));
                 } else if report.army != m.seats[k].army {
                     let want = m.seats[k].army;
-                    self.void(m, match_id, format!("{name} reported army {} instead of {want}", report.army));
+                    let reason = format!("{name} reported army {} instead of {want}", report.army);
+                    self.void_flagged(m, match_id, reason, Some((&name, report)));
                 } else if !matches!(report.outcome, MatchOutcome::Team(0 | 1) | MatchOutcome::Draw) {
-                    self.void(m, match_id, format!("{name} reported an invalid outcome"));
+                    let reason = format!("{name} reported an invalid outcome");
+                    self.void_flagged(m, match_id, reason, Some((&name, report)));
                 } else if !factions.is_empty()
                     && (factions.len() != m.seats.len() || factions.iter().any(|f| f.is_empty() || f.len() > 32))
                 {
                     self.void(m, match_id, format!("{name} reported an invalid faction list"));
                 } else if !factions.is_empty() && m.factions.as_ref().is_some_and(|f| *f != factions) {
-                    self.void(m, match_id, format!("reports disagree on the factions ({name})"));
+                    self.void_flagged(m, match_id, format!("reports disagree on the factions ({name})"), None);
                 } else {
                     if !factions.is_empty() {
                         m.factions = Some(factions);
@@ -1495,7 +1558,9 @@ impl Matchmaker {
                             r.final_tick,
                             r.final_hash
                         );
-                        self.void(m, match_id, reason);
+                        // Phase 110: a result only counts when every seat reports the same final
+                        // hash; a claim that differs is voided and flagged, never rated.
+                        self.void_flagged(m, match_id, reason, None);
                     } else if reports.len() == m.seats.len() {
                         self.rate(m, match_id, report);
                     }
@@ -1620,8 +1685,12 @@ pub(super) fn serve_report(
     ticket: u64,
     report: MatchReport,
     factions: Vec<String>,
+    flush_flags: impl FnOnce(),
 ) {
-    let reply = match mm.report(match_id, ticket, report, factions) {
+    let res = mm.report(match_id, ticket, report, factions);
+    // Phase 110: a mismatch is on the moderation queue before any reporter hears the verdict.
+    flush_flags();
+    let reply = match res {
         Ok(r) => RvMsg::Mm(MmMsg::Result(r)),
         Err(e) => RvMsg::Error(e),
     };
@@ -2225,6 +2294,102 @@ mod tests {
         let log = fs::read_to_string(dir.join(LOG_FILE)).unwrap();
         assert_eq!(log.matches("status=void").count(), 3, "{log}");
         assert_eq!(log.matches("status=rated").count(), 1, "{log}");
+        // Phase 110: every stored line is a declared record (the privacy notice lists them).
+        assert_log_declared(&log);
+        let store = fs::read_to_string(dir.join(STORE_FILE)).unwrap();
+        let seen = super::super::assert_lines_declared(STORE_FILE, store.strip_prefix("FARRT1\n").unwrap());
+        assert_eq!(seen.into_iter().collect::<Vec<_>>(), vec!["k", "r"]);
+        // Phase 110: the two disagreeing reports were flagged for the moderators; the lone
+        // reporter (missing report) was not.
+        let flags = srv.state.moderation.reports(true);
+        assert_eq!(flags.len(), 2, "{flags:?}");
+        drop(srv);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// `matches.log` lines: `TIME key=value ...` with the keys declared for their status.
+    fn assert_log_declared(log: &str) {
+        for line in log.lines() {
+            let (time, mut rest) = line.split_once(' ').unwrap();
+            assert!(time.parse::<u64>().is_ok(), "{line}");
+            let mut keys = vec!["time".to_string()];
+            let mut status = String::new();
+            while !rest.is_empty() {
+                let (k, v) = rest.split_once('=').unwrap_or_else(|| panic!("{line}"));
+                let (value, tail) = match v.strip_prefix('"') {
+                    Some(q) => {
+                        let end = q.find('"').unwrap();
+                        (&q[..end], q[end + 1..].trim_start())
+                    }
+                    None => v.split_once(' ').unwrap_or((v, "")),
+                };
+                if k == "status" {
+                    status = value.to_string();
+                }
+                keys.push(k.to_string());
+                rest = tail;
+            }
+            let r = super::super::STORED_RECORDS
+                .iter()
+                .find(|r| r.file == LOG_FILE && r.tag == status)
+                .unwrap_or_else(|| panic!("undeclared match log status '{status}': {line}"));
+            assert_eq!(keys, r.fields, "{line}");
+        }
+    }
+
+    /// Phase 110 abuse scenario: one client claims a win with a different final hash. The
+    /// result is not rated (both players keep their ratings), and the match is flagged for
+    /// the moderators with both claims; an honest rematch rates normally.
+    #[test]
+    fn fake_ranked_result_with_another_hash_is_flagged_not_rated() {
+        let (srv, dir) = test_server("fake", |_| {});
+        let rv = srv.local_addr().to_string();
+        let honest = |army| MatchReport { army, outcome: MatchOutcome::Team(1), final_tick: 300, final_hash: 0x1111 };
+        let m = setup_1v1(&rv, "Honest", "Cheater");
+        let (h, c) = if m[0].me().unwrap().name == "Honest" { (0, 1) } else { (1, 0) };
+        let cheater_team = m[c].me().unwrap().team;
+        // The honest peer's world: team 1 won at tick 300, hash 0x1111. The cheater claims its
+        // own team won, with the hash of a world it doctored.
+        let mut reports = [honest(m[0].army), honest(m[1].army)];
+        reports[h].outcome = MatchOutcome::Team(1 - cheater_team);
+        reports[c] = MatchReport {
+            army: m[c].army,
+            outcome: MatchOutcome::Team(cheater_team),
+            final_tick: 300,
+            final_hash: 0x6666,
+        };
+        let res = report_both(&rv, &m, reports);
+        assert!(!res[0].rated && res[0] == res[1], "{res:?}");
+        assert!(res[0].updates.is_empty());
+        assert!(query_ratings(&rv, None, "", 10).unwrap().is_empty(), "nobody was rated");
+        let flags: Vec<_> = srv
+            .state
+            .moderation
+            .reports(false)
+            .into_iter()
+            .filter(|r| r.draft.category == super::super::ReportCategory::ResultMismatch)
+            .collect();
+        assert_eq!(flags.len(), 1, "{flags:?}");
+        let f = &flags[0];
+        assert_eq!(f.draft.match_id, m[0].match_id);
+        assert_eq!(f.reporter, "-");
+        assert!(
+            f.draft.chat.iter().any(|l| l.starts_with("Cheater: ") && l.contains("hash 0000000000006666")),
+            "{f:?}"
+        );
+        assert!(f.draft.chat.iter().any(|l| l.starts_with("Honest: ") && l.contains("hash 0000000000001111")), "{f:?}");
+        assert!(f.draft.note.contains("Honest") && f.draft.note.contains("Cheater"), "{f:?}");
+        // The operator sees it in the report list.
+        let tok = super::super::read_admin_token(&dir).unwrap();
+        let lines = super::super::admin_request(&rv, &tok, super::super::AdminCmd::Reports { all: false }).unwrap();
+        assert!(
+            lines.iter().any(|l| l.contains("server -> ") && l.contains("result-mismatch (post-game)")),
+            "{lines:?}"
+        );
+        // An agreeing rematch is rated.
+        let m = setup_1v1(&rv, "Honest", "Cheater");
+        let res = report_both(&rv, &m, [honest(m[0].army), honest(m[1].army)]);
+        assert!(res[0].rated, "{res:?}");
         drop(srv);
         let _ = fs::remove_dir_all(&dir);
     }
@@ -2365,6 +2530,10 @@ mod tests {
         let fac = p.factions.iter().find(|f| f.mode == QueueMode::TwoVsTwo).unwrap();
         assert_eq!(fac.games, profile::MAX_HISTORY_PER_MODE as u32 + 5, "stats keep counting past the history cap");
         store.save(&dir).unwrap();
+        let text = fs::read_to_string(dir.join("profiles.farust-profiles")).unwrap();
+        let seen =
+            super::super::assert_lines_declared("profiles.farust-profiles", text.strip_prefix("FARPF1\n").unwrap());
+        assert_eq!(seen.into_iter().collect::<Vec<_>>(), vec!["f", "h", "p"]);
         let mut back = profile::ProfileStore::default();
         back.load(&dir).unwrap();
         assert_eq!(back.public("zed", Vec::new(), 2000), store.public("zed", Vec::new(), 2000));

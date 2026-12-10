@@ -291,8 +291,8 @@ impl MenuState {
             let st = WState { hover: c.is_hover(r), ..Default::default() };
             match act {
                 Action::BackToMain => c.button(r, &tr("ui.back", "BACK"), st),
-                Action::PatchNotesScroll(d) if d < 0 => c.button(r, "UP", st),
-                Action::PatchNotesScroll(_) => c.button(r, "DOWN", st),
+                Action::PatchNotesScroll(d) if d < 0 => c.button(r, &tr("ui.up", "UP"), st),
+                Action::PatchNotesScroll(_) => c.button(r, &tr("ui.down", "DOWN"), st),
                 Action::OpenReleasePage => {
                     c.button(r, &tr("ui.open_release", "OPEN RELEASE PAGE"), WState { primary: true, ..st })
                 }

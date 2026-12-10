@@ -395,6 +395,8 @@ struct Relay {
     next_turn: u64,
     /// System controls for the next bundle (the `Dropped` notices of the migration).
     carry: Vec<(ArmyId, NetControl)>,
+    /// Phase 110: in-game chat flood guard, as on the original host.
+    chat_throttle: crate::chat::ChatThrottle,
     /// Test hook: at this turn send the bundle only to these armies, then die.
     #[cfg(test)]
     die_at: Option<(u64, Vec<ArmyId>)>,
@@ -435,6 +437,7 @@ impl Relay {
             self.clients.retain(|(a, _)| !dropped.contains(a));
             controls.extend(dropped.iter().map(|&a| (SYSTEM_SENDER, NetControl::Dropped(a))));
         }
+        self.chat_throttle.filter(&mut controls, crate::net::chat_text);
         let bundle = canonicalize_bundle(TurnBundle { turn, hashes, batches, controls });
         let encoded = encode_turn_bundle(&bundle);
         #[cfg(test)]
@@ -897,6 +900,7 @@ impl MigratingClient {
             local,
             next_turn: resume,
             carry,
+            chat_throttle: Default::default(),
             #[cfg(test)]
             die_at: self.kill_relay_at.take(),
         };

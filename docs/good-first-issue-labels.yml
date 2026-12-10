@@ -1,0 +1,69 @@
+# Phase 119: issue labels for the tracker, in the format of label-sync tools
+# (github-label-sync / EndBug/label-sync: name, color without '#', description).
+# Prepared only: nothing creates these labels automatically. A maintainer can apply them with
+#   npx github-label-sync --access-token <token> --labels docs/good-first-issue-labels.yml --allow-added-labels pittigs/farust
+# (--allow-added-labels keeps labels that already exist). docs/GOOD-FIRST-ISSUES.md uses them.
+
+- name: good first issue
+  color: 7057ff
+  description: Small, self-contained task with pointers; a good first contribution
+- name: help wanted
+  color: 008672
+  description: Open for anyone to pick up
+
+# Kind
+- name: "kind:bug"
+  color: d73a4a
+  description: Something behaves wrongly
+- name: "kind:enhancement"
+  color: a2eeef
+  description: New or better behaviour
+- name: "kind:chore"
+  color: c5def5
+  description: Tooling, cleanup, CI or docs upkeep with no behaviour change
+- name: "kind:test"
+  color: bfd4f2
+  description: Adds or improves tests
+
+# Area
+- name: "area:sim"
+  color: 5319e7
+  description: Deterministic simulation (rules changes need a RULES_VERSION bump)
+- name: "area:ai"
+  color: 1d76db
+  description: Skirmish AI, Nemesis, tuners and harnesses
+- name: "area:net"
+  color: 0e8a16
+  description: Lockstep, transports, lobby, rendezvous, replays and saves
+- name: "area:render"
+  color: fbca04
+  description: wgpu renderer, effects, scene loading
+- name: "area:ui"
+  color: f9d0c4
+  description: Menu, HUD, command card, input, accessibility
+- name: "area:audio"
+  color: e99695
+  description: Sound banks, announcer, music, voice lines
+- name: "area:content"
+  color: c2e0c6
+  description: Content factions, asset pipeline, mods, maps, missions
+- name: "area:cli"
+  color: d4c5f9
+  description: Command-line interface and its output
+- name: "area:ci"
+  color: 0052cc
+  description: GitHub Actions workflows, nextest, perf gate
+- name: "area:tooling"
+  color: bfdadc
+  description: Developer scripts and helpers
+- name: "area:docs"
+  color: 0075ca
+  description: README, guides, architecture, rustdoc
+
+# Process
+- name: "needs FA data"
+  color: 5e5e5e
+  description: Can only be reproduced or verified with a Forged Alliance install
+- name: "rules change"
+  color: b60205
+  description: Changes the simulation; bump RULES_VERSION, add the legacy entry, re-pin goldens

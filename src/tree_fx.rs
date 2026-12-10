@@ -10,7 +10,7 @@
 //! keeps its reclaim value exactly as before (the sim never knows it fell).
 //!
 //! The renderer hides a felled tree's static prop record and draws a posed copy instead
-//! ([`fell_instance`]): it tips over its base away from the event, easing in like a falling
+//! (`fell_instance`): it tips over its base away from the event, easing in like a falling
 //! trunk, and chars while it burns ([`pose`]); burning trees emit fire and smoke particles.
 
 use std::collections::{BTreeMap, BTreeSet};

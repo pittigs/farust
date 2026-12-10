@@ -5044,22 +5044,14 @@ mod tests {
     /// x86_64, aarch64, Windows, macOS and Linux. A change here is a rules change.
     #[test]
     fn golden_hashes_pin_cross_platform_determinism() {
+        // Pins live in tests/golden-hashes.txt (history there too); re-baseline with
+        // scripts/golden-rebaseline.sh.
         let (_, rep) = crate::sim::run_selftest(10_000, crate::sim::DEFAULT_SEED);
-        assert_eq!(rep.hash, 0x35db_8f2b_d7a6_faf2, "Phase 4 synthetic sim");
-        // Phase 79: the frozen hard52 keeps the pre-tuning pin; the self-play tuned `hard`
-        // (data/ai/hard.profile) re-baselined the AI match hash deliberately.
-        // Phase 98 (rules 18): both re-pinned deliberately — group moves are formations now
-        // (hard52 was 0x7f12_b2d3_2c96_8cc9, hard 0x5476_d7ca_cdbf_3aab).
-        // Rules 26 (FA adjacency parity): both re-pinned deliberately — the test catalog's
-        // structures carry FA adjacency sets and structures pay upkeep
-        // (hard52 was 0x0a80_697c_58e9_cb92, hard 0x19fd_8586_e0d8_c8dd).
-        // Rules 27 (Phase 151 motion feel): both re-pinned deliberately — turn from the spawn
-        // facing, brake into stops and corners, turret rest, push cap
-        // (hard52 was 0x0018_99b2_5fdb_7ce0, hard 0x0bf8_1ce9_4dd4_e4a2).
+        crate::golden::check("sim.selftest_10k", rep.hash);
         let w = play(4242, [Difficulty::Hard52, Difficulty::Normal], 3_000);
-        assert_eq!(w.state_hash(), 0xf950_2286_a3d8_983f, "hard52 match on the test catalog: {:016x}", w.state_hash());
+        crate::golden::check("ai.hard52_vs_normal_4242", w.state_hash());
         let w = play(4242, [Difficulty::Hard, Difficulty::Normal], 3_000);
-        assert_eq!(w.state_hash(), 0x6458_c9db_9884_0f4c, "AI match on the test catalog: {:016x}", w.state_hash());
+        crate::golden::check("ai.hard_vs_normal_4242", w.state_hash());
         let atan: Vec<i64> = [(1, 0), (0, 1), (-7, 3), (12345, -6789), (-1, -1)]
             .iter()
             .map(|&(y, x)| crate::combat::atan2_mrad(y, x))

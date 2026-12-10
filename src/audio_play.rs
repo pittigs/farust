@@ -2383,10 +2383,16 @@ impl GameAudio {
             && !ann_active
             && self.dialogue_voice.is_none()
         {
-            let fac = CommFaction::parse(&cur.line.faction);
-            if self.comm_open.is_none() {
-                self.play(&UiSound::CommIn(fac).cue(), SPEC_UI, None, 0.8);
-                self.comm_open = Some(fac);
+            let is_orig =
+                cur.line.cue.as_deref().is_some_and(|c| {
+                    self.engine.with_library_ref(|lib| lib.is_original_content_cue(c)).unwrap_or(false)
+                });
+            if !is_orig {
+                let fac = CommFaction::parse(&cur.line.faction);
+                if self.comm_open.is_none() {
+                    self.play(&UiSound::CommIn(fac).cue(), SPEC_UI, None, 0.8);
+                    self.comm_open = Some(fac);
+                }
             }
             let id = cur.line.cue.clone().and_then(|name| match self.cues.get(name.as_str()) {
                 Some(c) => c.map(|c| (name, c)),
@@ -3973,8 +3979,12 @@ when at 0:00 do say "HQ briefing" voice X01_HQ_M01_02881; say "Fletcher reply" v
         assert!(q.current.as_ref().unwrap().unvoiced, "unresolvable offline cues fall back to reading time");
         assert_eq!(w.state_hash(), hash_before, "dialogue playback never mutates sim state");
 
+        // Since Phase 128 the offline engine also indexes the shipped content WAV packs, so it
+        // exists without an FA install; the voiced half needs FA's mission voice banks.
         let gd = crate::scd::default_game_dir();
-        if let Some(mut real_ga) = GameAudio::offline(&gd) {
+        if crate::platform::is_fa_install(&gd)
+            && let Some(mut real_ga) = GameAudio::offline(&gd)
+        {
             assert_eq!(real_ga.pump_transmission(&mut q_real), Some(true));
             assert_eq!(real_ga.played.get("X01_HQ_M01_02881"), Some(&1));
             assert!(real_ga.played.contains_key("UI_Comm_UEF_In"), "{:?}", real_ga.played);
@@ -4133,6 +4143,39 @@ when at 0:00 do say "HQ briefing" voice X01_HQ_M01_02881; say "Fletcher reply" v
         let ack = sess.pending.acks_since(0).next().unwrap();
         assert_eq!(ack.kind, OrderFeedbackKind::Move);
         assert!(ack.lead_unit.is_some());
+    }
+
+    /// Phase 129: every Frontier Rift faction-campaign operation voices all its briefings,
+    /// transmissions, and debriefs strictly through Phase 128 original WAV cues (zero FA audio).
+    #[test]
+    fn phase129_faction_campaign_plays_only_original_audio_cues() {
+        let ops = crate::campaign::faction_campaign_operations();
+        assert_eq!(ops.len(), 3);
+        let mut lib = CueLibrary::empty();
+        lib.scan_active_content();
+        for op in &ops {
+            let m = &op.mission;
+            let says = m.say_lines();
+            assert!(says.len() >= 10, "{}: expected >= 10 transmissions, got {}", op.id, says.len());
+            assert!(says.iter().all(|(_, v)| v.is_some()), "{}: unvoiced transmission", op.id);
+            assert!(m.briefing.iter().any(|b| b.voice.is_some()), "{}: missing briefing voice", op.id);
+            assert!(
+                m.debrief_win_voice.is_some() && m.debrief_lose_voice.is_some(),
+                "{}: missing debrief voice",
+                op.id
+            );
+            for cue in m.voice_cues() {
+                assert!(
+                    lib.is_original_content_cue(&cue),
+                    "{}: cue '{cue}' is not an original Phase 128 WAV cue",
+                    op.id
+                );
+                assert!(!lib.clips(&cue).is_empty(), "{}: cue '{cue}' failed to decode", op.id);
+            }
+        }
+        for rep in crate::transmission::faction_campaign_voice_report() {
+            assert!(rep.complete(), "{}: {rep:?}", rep.op);
+        }
     }
 
     /// Phase 128: original faction audio packs (Bloom, Rustborn, Lattice) load via CueLibrary,
