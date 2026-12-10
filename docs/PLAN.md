@@ -9236,3 +9236,42 @@ UI in 137 uses the 170 widget kit, so 137 waits for 170).
      `%TEMP%\farust_mm_*` untouched.
   5. The MSI from CI: Start menu entry without a console, content factions present, and
      `farust.exe version > out.txt`.
+
+### Phase 178 — Cross-platform performance: Windows and macOS (in progress 2026-12-10)
+Make the game run well on Windows and macOS, not only Linux: measure the same benchmarks on
+each OS at the same commit, fix what is platform-specific, then tune for weaker GPUs.
+Benchmarks: `sim-run --ticks 10000 --hash`, `sim-profile --units 2000 --ticks 600 --runs 3`,
+`bench-scale --units 10000`, `bench-render SCMP_001 --units 1000,5000 --frames 300`,
+`play-perf SCMP_009 --units 1000 --minutes 2` (Windows on AC power only; Snapdragon throttles
+on battery).
+
+**Baseline at d96b7a1 (2026-12-10).** Linux: RTX 5080, Vulkan, 20 cores (shared, load ~10).
+Windows: Snapdragon X Elite / Adreno X1-85, native aarch64, DX12 (wgpu default).
+| | Linux | Windows |
+|---|---|---|
+| sim hash | `35db8f2bd7a6faf2` | same |
+| sim-profile, 1 thread | 131 ticks/s | 142 ticks/s |
+| bench-scale, 7656 units | 33 ticks/s (×1.71 on 20 threads) | 32 ticks/s (×1.47 on 12) |
+| bench-render 1000 u: frame / GPU / CPU prep p50 | 7.6 / 2.4 / 4.2 ms | 211 / 162 / 44 ms |
+| bench-render 5000 u | 19.3 / 3.1 / 14.4 ms | 277 / 169 / 107 ms |
+| play-perf p50 / 1 % low / stutters | 16.5 ms (vsync) / 58 fps / 1 | 50.5 ms / 4.6 fps / 1820 |
+| load to first frame (gpu scene) | 1.95 s (0.24 s) | 11.6 s (6.3 s) |
+
+**Fix 1 (done, 8bd31e0): bone palettes posed in cached scratch.** Posing wrote straight into
+the `write_buffer_with` staging view and read it back (parent bones, the ground fix); on DX12
+that memory is write-combined, so `render.living.palette` cost ~50 ms CPU per frame and DX12 CPU
+prep was 4–10× Vulkan's. Now each palette is posed in a per-thread scratch and copied out in
+one write. Windows DX12 CPU prep p50 43.6 → 5.2 ms (1000 u), 107 → 11.0 ms (5000 u), equal to
+Vulkan; palette span ~50 → <0.4 ms; play-perf p50 50.5 → 48.7 ms, 1 % low 4.6 → 5.1 fps.
+Linux CPU prep 4.2 → 3.0 / 14.4 → 10.9 ms. Render only; tests 1226 / 0 / 9.
+
+**Open:**
+1. Weak / integrated GPUs: the laptop is now GPU-bound (main pass ~114 ms, reflections ~44 ms
+   in the worst frames at shadows=high water=high, 1080p). First-run settings must pick a
+   fitting preset (`detect-preset`) and the low presets must reach 30+ fps there.
+2. DX12 load time: "gpu scene" 6.3 s vs 0.24 s on Linux (pipeline / shader compile; cache).
+3. Sim scaling on many cores (both OSes ~32 ticks/s at 7656 units; Phase 154 wants ≥ 60).
+4. play-perf on Windows reports RSS and load average as 0.
+5. A rare `render.prep_upload` spike (169 ms once in 400 stutter frames on Windows).
+6. macOS: same baseline once the owner's Mac is ready (FA data copied over; Steam has no Mac
+   build of FA).
