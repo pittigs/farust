@@ -8695,8 +8695,8 @@ job and its paid fraction. Both belong in one rules bump with the waived UI-PARI
 split-outs asserting no command is invented). Full run: 1184 passed / 8 ignored;
 `cargo clippy --all-targets -- -D warnings` and `cargo fmt --check` clean; `farust loc-lint` 0;
 `sim-run --ticks 10000 --hash` still `35db8f2bd7a6faf2`. Snapshots in `docs/phase173/`
-(EN + DE factory queue; the headless snapshot path fixes 1280x800, so the 1280x720/1920x1080
-windowed shots stay an owner check).
+(EN + DE factory queue at 1280x720 and 1920x1080 via `play --size`, plus the first-pass
+1280x800 pair).
 
 **Open.** Owner: one full skirmish using queue editing and area orders, plus the two split-out
 items above if a rules bump is wanted.
