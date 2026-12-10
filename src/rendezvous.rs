@@ -77,7 +77,12 @@ const MSG_BCAST_INFO: u8 = 28;
 mod broadcast;
 #[cfg(test)]
 pub(crate) use broadcast::dead_broadcast_server;
-pub use broadcast::{BroadcastFeed, BroadcastUplink, FeedItem};
+#[cfg(test)]
+pub use broadcast::match_fingerprint;
+pub use broadcast::{
+    BroadcastConfig, BroadcastFeed, BroadcastListing, BroadcastOpenOpts, BroadcastState, BroadcastUplink, FeedItem,
+    HANDOFF_NONE, HANDOFF_WINDOW, MAX_HANDOFF_TAIL, bundle_hash, list_broadcasts, set_broadcast_policy,
+};
 
 /// Phase 83 ranked matchmaking queue and ratings (child module: same framing and messages).
 #[path = "rendezvous_match.rs"]
@@ -342,6 +347,8 @@ enum RvMsg {
     Mods(mods_index::MdMsg),
     /// Phase 106: friends / party / presence session and party queue joins (ids `60..=66`).
     Social(social::SoMsg),
+    /// Phase 107: broadcast list, v2 open, upload handoff and delay policy (ids `70..=77`).
+    Bc(broadcast::BcMsg),
     /// Phase 108: tournaments (ids `80..=89`).
     Tourney(tournament_srv::ToMsg),
     /// Phase 110: reports, blocks and operator commands (ids `90..=94`).
@@ -561,6 +568,7 @@ fn encode_msg(m: &RvMsg) -> Vec<u8> {
         RvMsg::Lobby(m) => lobby_list::encode(&mut out, m),
         RvMsg::Mods(m) => mods_index::encode(&mut out, m),
         RvMsg::Social(m) => social::encode(&mut out, m),
+        RvMsg::Bc(m) => broadcast::encode(&mut out, m),
         RvMsg::Tourney(m) => tournament_srv::encode(&mut out, m),
         RvMsg::Moderation(m) => moderation::encode(&mut out, m),
     }
@@ -695,6 +703,7 @@ fn decode_msg(data: &[u8]) -> Result<RvMsg, String> {
         id @ social::MSG_SOCIAL_HELLO..=social::MSG_PARTY_QUEUE_JOIN => {
             RvMsg::Social(social::decode(id, data, &mut pos)?)
         }
+        id @ broadcast::MSG_BC_OPEN..=broadcast::MSG_BC_POLICY_SET => RvMsg::Bc(broadcast::decode(id, data, &mut pos)?),
         id @ tournament_srv::MSG_TOURN_HELLO..=86 => RvMsg::Tourney(tournament_srv::decode(id, data, &mut pos)?),
         id @ moderation::MSG_MOD_REQUEST..=moderation::MSG_ADMIN_REPLY => {
             RvMsg::Moderation(moderation::decode(id, data, &mut pos)?)
@@ -1229,6 +1238,11 @@ impl RendezvousServer {
         &self.replay_dir
     }
 
+    /// Phase 107: server-wide broadcast minimum delay and handoff window.
+    pub fn set_broadcast_config(&self, cfg: BroadcastConfig) {
+        self.state.broadcasts.configure(cfg);
+    }
+
     /// Phase 110: where the operator's admin token is (`farust rendezvous admin` reads it).
     pub fn admin_token_path(&self) -> PathBuf {
         self.state.moderation.token_path()
@@ -1592,6 +1606,7 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
         RvMsg::Lobby(m) => lobby_list::serve(stream, &state, m),
         RvMsg::Mods(m) => mods_index::serve(stream, &state, m),
         RvMsg::Social(m) => social::serve(stream, &state, m),
+        RvMsg::Bc(m) => broadcast::serve(stream, &state.broadcasts, m),
         RvMsg::Tourney(m) => tournament_srv::serve(stream, &state, m),
         RvMsg::Moderation(m) => moderation::serve(stream, peer, &state, m),
         _ => {
@@ -2182,6 +2197,7 @@ fn fuzz_samples() -> Vec<RvMsg> {
     v.extend(lobby_list::fuzz_samples().into_iter().map(RvMsg::Lobby));
     v.extend(mods_index::fuzz_samples().into_iter().map(RvMsg::Mods));
     v.extend(social::fuzz_samples().into_iter().map(RvMsg::Social));
+    v.extend(broadcast::fuzz_samples().into_iter().map(RvMsg::Bc));
     v.extend(tournament_srv::fuzz_samples().into_iter().map(RvMsg::Tourney));
     v.extend(moderation::fuzz_samples().into_iter().map(RvMsg::Moderation));
     v
@@ -2323,12 +2339,14 @@ mod tests {
     use super::*;
 
     /// Phase 95: the fuzz corpus holds every message id the protocol defines (1–66,
-    /// Phase 108's 80–86 and Phase 110's 90–94; 67–79 and 87–89 are reserved), so
+    /// Phase 107's 70–77, Phase 108's 80–86 and Phase 110's 90–94; 67–69, 78–79 and 87–89 are
+    /// reserved), so
     /// `farust fuzz-net --decoder rv.msg` mutates real encodings of all of them.
     #[test]
     fn fuzz_corpus_covers_every_message_id() {
         let ids: std::collections::BTreeSet<u8> = fuzz_samples().iter().map(|m| encode_msg(m)[2]).collect();
         let mut want: std::collections::BTreeSet<u8> = (1..=social::MSG_PARTY_QUEUE_JOIN).collect();
+        want.extend(broadcast::MSG_BC_OPEN..=broadcast::MSG_BC_POLICY_SET);
         want.extend(80..=86);
         want.extend(moderation::MSG_MOD_REQUEST..=moderation::MSG_ADMIN_REPLY);
         assert_eq!(ids, want);

@@ -51,6 +51,16 @@ oldest-first beyond the storage quota) and mod bundles under `--mods-dir` (Phase
   and game invites (invitee, sender, party id / lobby code, host name, map, time; 10 min).
 - Ranked queue entries and pending matches (names, seats, tickets, reports; resolved matches
   kept 10 minutes for late reporters).
+- Broadcasts (Phase 73/107): broadcast code, label (map and player count), delay, the
+  encoded lockstep handshake and turn bundles (opaque; they contain the match's army names
+  and orders), arrival times, watcher count, whether the broadcast is listed, the hash of the
+  newest bundle (handoff proof) and how often the upload was handed over. Kept while the
+  broadcast runs, up to 4 minutes for a handoff after a lost upload, then delay + 5 minutes
+  after the end. The live-broadcast list (Phase 107) shows listed broadcasts only: code,
+  label, delay, progress, watcher count, age, state, handoffs; never who uploads or watches.
+- Broadcast delay policies (Phase 107): a fingerprint of the match (hash of map, seed and
+  army setups; no names in clear) and its minimum delay, set by the lobby host; dropped
+  after 24 hours (at most 4096 kept).
 - Rate-limit counters (Phase 110): per name (friend requests, invites, queue joins, reports)
   or per client IP address (lobby creation), a timestamp per action, dropped after the
   window (at most one hour).
