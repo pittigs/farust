@@ -9532,3 +9532,40 @@ MEDIUM for this laptop — re-check both now that MEDIUM runs at 60 fps.
 5. A rare `render.prep_upload` spike (169 ms once in 400 stutter frames on Windows).
 6. macOS: same baseline once the owner's Mac is ready (FA data copied over; Steam has no Mac
    build of FA).
+
+
+### Phase 179 — Living structures: idle motion and ambient effects (claimed 2026-12-10)
+Owner report from play (2026-12-10): power generators have no animation. Cause, checked in
+the FA unit scripts: FA gives structures their idle life from **script code**, not `.sca`
+clips, and farust implements none of it.
+- `CreateRotator` / `CreateSlider` in `OnStopBeingBuilt` (for example: UEB1101 T1 pgen
+  rotates `B01` at 60°/s and `B02` at 30°/s and slides `B03`–`B06`; UAB1301 spins its
+  `Sphere` on three axes; XSB1301 spins its `Orb`). farust only spins bones named
+  `Spinner*` / `Radar*` / `Blade*` (`sca.rs`, Phase 61), so these bones never move.
+- `AmbientEffects = '<template>'` (UAB1101/1201/1301, URB1201/1301, XSB1101/1201/1301 and
+  others), with the emitter lists coming from `lua/EffectTemplates.lua` (for example
+  `CT3PowerAmbient`). farust has no ambient-effect path.
+- `CreateAttachedEmitter` lights (URB1301's 36 `BlinkyLight` bones, UEB1101's glows).
+- The content factions' energy structures (Bloom Sun Spire, Lattice Well, Rustborn Generator
+  and the like) have only a `.bp` and no idle motion or effects at all.
+Plan:
+- A small, data-only extractor: scan every FA unit script (and its base class chain, for
+  example `TEnergyCreationUnit` / `AEnergyCreationUnit` in `lua/*units.lua` / `defaultunits.lua`)
+  for rotators, sliders, ambient-effect templates, attached emitters and looping anims
+  started in `OnStopBeingBuilt` / `OnCreate` / production on/off. Record them per unit as
+  structure-idle data (no Lua VM; a pattern parser in the style of the Phase 99 map-script
+  subset, with a coverage report of what it could not read).
+- Render them: rotators and sliders through the existing procedural pose layer, ambient
+  effects and attached emitters through the Phase 144 effect blueprints / GPU particles,
+  drawn only while the structure is finished and powered. Effects that FA stops when the
+  unit is paused or unpowered stop too.
+- Content factions: give every energy, mass and intel structure at least one idle motion or
+  ambient effect in its own art style (for example a Bloom spire that breathes, Lattice
+  nodes that pulse, Rustborn generators whose flywheel and exhaust run), declared in the
+  `.bp` with the same schema, so modders get the same tool.
+- `farust anim --coverage` reports script idle motion per faction. Exit: every FA structure
+  whose script creates a rotator, slider, ambient effect or attached emitter shows it
+  (100 % of the extracted list, or a named waiver); every content-faction economy
+  structure has idle life; snapshot / short clip per faction of T1–T3 power generators in
+  `docs/phase179/`; render-only (rules, protocol and the `sim-run` hash unchanged); the
+  Phase 154 / 175 performance gates still pass with a 40-structure base on screen.
