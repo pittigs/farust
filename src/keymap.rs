@@ -111,6 +111,8 @@ pub enum Action {
     SelectLand,
     SelectIdleAll,
     GotoCommander,
+    /// Phase 172: jump camera to the most recent alert (FA Space-style; Alt+Space because Space pauses).
+    JumpLastAlert,
     /// Control group `0..=9`.
     Group(u8),
     /// Camera bookmark `0..4` (save / recall).
@@ -266,6 +268,7 @@ fn build_table() -> Vec<ActionInfo> {
         (A::SelectLand, "select_land", "Select all land units", Shift, "Ctrl+Shift+L"),
         (A::SelectIdleAll, "select_idle_all", "Select all idle engineers", Shift, "Alt+Period"),
         (A::GotoCommander, "goto_commander", "Go to commander", Shift, "Comma"),
+        (A::JumpLastAlert, "jump_last_alert", "Go to last alert", Exact, "Alt+Space"),
     ];
     let mut out: Vec<ActionInfo> = fixed
         .iter()
@@ -904,6 +907,7 @@ mod tests {
             A::SelectLand,
             A::SelectIdleAll,
             A::GotoCommander,
+            A::JumpLastAlert,
         ];
         v.extend((0..=9).map(A::Group));
         v.extend((0..BOOKMARKS as u8).map(A::BookmarkSave));
@@ -930,7 +934,7 @@ mod tests {
                 A::CycleSubgroup | A::EconomyOverlay | A::PingWheel | A::TransmissionLog => {}
                 A::RangeOverlay | A::CasterPreset | A::CasterPresetSave => {}
                 A::SelectEngineers | A::SelectAllUnits | A::SelectSameTypeMap | A::SelectAir => {}
-                A::SelectNaval | A::SelectLand | A::SelectIdleAll | A::GotoCommander => {}
+                A::SelectNaval | A::SelectLand | A::SelectIdleAll | A::GotoCommander | A::JumpLastAlert => {}
             }
         }
         v

@@ -80,27 +80,31 @@ impl UnitViewLayout {
     }
 }
 
-/// Transmission window rect for the current subtitle (top centre, under the top bar,
-/// between the economy pod / objective list and the clock pod or observer panel).
+/// Transmission window rect for the current subtitle (top centre, between the
+/// economy / idle pods and the top-right score pod or observer panel).
 pub fn transmission_rect(
     session: &PlaySession,
     w: f32,
-    classic: bool,
+    _classic: bool,
     top_panels: &[[f32; 4]],
+    idle_right: Option<f32>,
     observer_w: Option<f32>,
 ) -> Option<[f32; 4]> {
     session.ui.transmissions.subtitle()?;
-    let left = if classic { top_panels.first().map_or(420.0, |p| p[0] + p[2] + 8.0) } else { 380.0 };
-    let mut right = if classic { top_panels.get(1).map_or(w - 12.0, |p| p[0] - 8.0) } else { w - 12.0 };
+    let mut left = top_panels.first().map_or(340.0, |p| p[0] + p[2] + 8.0);
+    if let Some(ir) = idle_right {
+        left = left.max(ir + 8.0);
+    }
+    let mut right = top_panels.get(1).map_or(w - 12.0, |p| p[0] - 8.0);
     if let Some(ow) = observer_w {
         right = right.min(w - ow - 6.0 - 8.0);
     }
     let room = right - left;
-    let bw = room.clamp(300.0, 600.0);
+    let bw = room.clamp(300.0, 600.0).min((w - 12.0).max(200.0));
     let x = if room >= 300.0 { left + (room - bw) * 0.5 } else { ((w - bw) * 0.5).max(6.0) };
-    let y = if classic { 52.0 } else { 54.0 };
-    // No room between the pods: drop below them.
-    let y = if room >= 300.0 { y } else { 128.0 };
+    let top_bottom = top_panels.iter().map(|p| p[1] + p[3]).fold(78.0f32, f32::max);
+    // No room between the pods: drop cleanly below them.
+    let y = if room >= 300.0 { 10.0 } else { (top_bottom + 8.0).max(86.0) };
     Some([x, y, bw, 66.0])
 }
 

@@ -8615,7 +8615,7 @@ Order: 168 first, because its tools and issue list decide the scope of the rest.
   setup (checked through the match's `ScenarioInfo`). The same path runs in the
   multiplayer lobby headless (two clients).
 
-### Phase 172 — In-match HUD III: top bar and readability (planned)
+### Phase 172 — In-match HUD III: top bar and readability (implemented 2026-12-10; awaiting the owner's play check)
 - *Economy panel as in FA.* Replace the two text lines with FA's economy panel
   (`lua/ui/game/economy.lua` layout from the install, as in Phase 142): storage bars with
   stored / max, income and expense as separate numbers, net rate coloured, efficiency
@@ -8637,6 +8637,49 @@ Order: 168 first, because its tools and issue list decide the scope of the rest.
   efficiency number and warning within one frame. A scripted attack on a far base produces
   one alert, and jump-to centres the camera on it. Owner check: "can you read your economy at
   a glance".
+
+**Status (2026-12-10): implemented on `t3/phase-172-hud-top-bar`; owner play check open.**
+UI / input only: `RULES_VERSION`, `PROTOCOL_VERSION` and `sim-run --ticks 10000 --hash`
+(`35db8f2bd7a6faf2`) unchanged. `farust loc-lint --strict` = 0; all 28 new UI / keymap
+strings localized in all 11 languages (`data/loc/farust/*.lua`).
+
+- **Economy panel & top-right pod (`src/hud_alerts.rs`, `src/hud.rs`, `src/command_card.rs`):**
+  reads FA's `economy_mini.lua` (`storageBar` 100×10) and DDS headers
+  (`resources_panel_bmp.dds` 324×72, `panel-score_bmp_t/b.dds` 236×(44+20),
+  `unit-over/health-bars-back-1_bmp.dds` 76×8) with drawn fallback + 12 procedural
+  pictograms when `FA_PATH=/nonexistent`. Stacked Mass / Energy storage bars with stored /
+  max, coloured net rate, immediate efficiency `%` + flashing warning when stalling, amber
+  overflow / waste warning at cap, separate `+income` / `-expense`, and click-to-toggle
+  between net rate and stored view. Top-right pod carries clock, game speed / paused, unit
+  count / cap, and collapsible per-army score rows (`SEL:` removed) in both Modern and
+  Classic themes.
+- **Idle indicators:** stacked `58×34` idle-engineer and idle-factory counters beside the
+  economy panel (LMB selects all idle engineers / factories; RMB cycles one and centres
+  the camera).
+- **Unified alert feed & jump-to (`src/hud_alerts.rs`, `src/keymap.rs`):** observes base
+  attacks, ACU damage, unit loss, experimental sighting, mass/energy stalls, idle
+  engineers/factories and objective updates; merges repeated nearby alerts into one card
+  with icon, minimap flash ring, click-to-jump and rebindable `Action::JumpLastAlert`
+  (`Alt+Space`, conflict-free with `Space` pause).
+- **Unit health & shield bars (`src/readability.rs`, `src/play.rs`):** capped at FA's
+  `76 px` (`unit-over/health-bars-back-1_bmp.dds`), thin army-coloured frame, linear-light
+  sRGB fill (zero specular so sunlight no longer washes bars white), shield bar stacked
+  above health, gated to selected / damaged / hovered units.
+- **Measured `hud::hud_coverage` (one unit selected):** 1280×720 **0.241** Classic /
+  **0.241** Modern (was 0.225 / 0.259; FA target 0.248), 1920×1080 **0.113** (FA 0.110),
+  2560×1440 **0.064** (FA 0.062), 3840×2160 **0.064** (FA 0.028). Before / after snapshots
+  in `docs/phase172/` (1280×720, 1920×1080, 2560×1440 in English + German, plus Classic
+  1280×720).
+- **Verified:** `cargo test --release` affected suites 111 passed / 0 failed (plus 63 / 63
+  under `FA_PATH=/nonexistent`, including scripted 1-frame stall efficiency, merged
+  far-base attack alert + camera jump-to, idle counters, coverage, and 4-resolution ×
+  6-scale × 2-theme overlap checks); `cargo clippy --all-targets -- -D warnings` and
+  `cargo fmt --check` clean; `sim-run --ticks 10000 --hash` = `35db8f2bd7a6faf2`.
+- **Open:**
+  - Owner hands-on play check: "can you read your economy at a glance", confirm alert feed
+    readability and jump-to feel (`Alt+Space`), and verify health / shield bars in live play.
+  - Adding the short Phase 172 playtest item to `docs/PLAY-SESSION.md` once that file is
+    created.
 
 ### Phase 173 — Interaction depth II (planned)
 Starting point: formation drag, area reclaim / repair (`Ctrl+RMB`), drag lines, templates,

@@ -97,6 +97,16 @@ pub enum HudAction {
     SelGroup(u16),
     /// Phase 100: enhancement queue entry (index into the unit's queue).
     EnhQueueItem(u16),
+    /// Phase 172: click on Mass / Energy economy row toggles net rate vs stored view.
+    ToggleEconMass,
+    ToggleEconEnergy,
+    /// Phase 172: click on the top-right score pod header collapses / expands score rows.
+    ToggleScorePod,
+    /// Phase 172: idle engineer / idle factory top-bar counters (LMB select all, RMB cycle).
+    IdleEngineersClick,
+    IdleFactoriesClick,
+    /// Phase 172: click on a visible alert card jumps camera to its location.
+    AlertItem(u8),
 }
 
 /// Phase 21 modal match overlay.
@@ -671,6 +681,15 @@ pub struct HudLayout {
     pub unit_view: Option<crate::hud_parity::UnitViewLayout>,
     /// Phase 100: transmission (subtitle) window while a line is on screen.
     pub transmission: Option<[f32; 4]>,
+    /// Phase 172: clickable Mass / Energy rows inside the top-left economy panel.
+    pub econ_rows: [[f32; 4]; 2],
+    /// Phase 172: clickable header of the top-right pod (collapses / expands score).
+    pub score_toggle: Option<[f32; 4]>,
+    /// Phase 172: compact idle engineer & idle factory counter buttons next to economy.
+    pub idle_eng: Option<[f32; 4]>,
+    pub idle_fac: Option<[f32; 4]>,
+    /// Phase 172: visible notification feed cards `(rect, visible_index)` under economy.
+    pub alerts: Vec<([f32; 4], usize)>,
 }
 
 fn faction_palette(session: &PlaySession) -> crate::ui_kit::ClassicPalette {
@@ -707,27 +726,54 @@ impl HudLayout {
         let h = (height as f32 / scale).max(360.0);
         let classic = theme == crate::settings::UiTheme::Classic;
 
-        let (minimap, dock_x, orders_x, card_x, top_panels) = if classic {
+        let metrics = crate::hud_alerts::active_fa_metrics();
+        // Phase 172: FA-sized top-left economy panel (324×72, `resources_panel_bmp.dds`)
+        // and top-right clock / unit-cap / score pod (236×64, `panel-score_bmp_*.dds`)
+        // in both Classic and Modern themes (replaces the old debug-style top strip).
+        let econ_w = metrics.econ_w.min((w - 180.0).max(240.0));
+        let econ_h = metrics.econ_h;
+        let econ = [6.0, 6.0, econ_w, econ_h];
+        let cw = metrics.score_w.min((w - econ[0] - econ[2] - 18.0).max(160.0));
+        let score_collapsed = session.spectate || session.top_bar.score_collapsed;
+        let visible_armies = session.world.armies().len().clamp(1, 4);
+        let clock_h = if score_collapsed { 30.0 } else { (30.0 + visible_armies as f32 * 15.0 + 4.0).min(96.0) };
+        let clock = [(w - cw - 6.0).max(econ[0] + econ[2] + 8.0), 6.0, cw, clock_h];
+        let top_panels = vec![econ, clock];
+
+        let (minimap, dock_x, orders_x, card_x) = if classic {
             // Phase 142: FA minimap frame is ≈204 px (`mini-map-glow_bmp.dds`).
             let mm_size = (h * 0.24).clamp(128.0, 204.0);
             let full_w = ORD_W + MARGIN + CARD_W;
             let (mm, dx) = if w >= 6.0 + mm_size + 10.0 + full_w + 6.0 {
                 ([6.0, h - mm_size - 6.0, mm_size, mm_size], 6.0 + mm_size + 10.0)
             } else {
-                ([6.0, 62.0, mm_size.min(128.0), mm_size.min(128.0)], MARGIN)
+                ([6.0, econ[1] + econ[3] + 6.0, mm_size.min(128.0), mm_size.min(128.0)], MARGIN)
             };
-            // Phase 142: FA economy panel is 324×72 (`resources_panel_bmp.dds`,
-            // `economy_mini.lua` at left 16, top 3); the score header is 236 wide
-            // (`panel-score_bmp_t.dds`, `score_mini.lua`).
-            let econ = [6.0, 6.0, 324.0f32.min((w - 140.0).max(240.0)), 56.0];
-            let cw = 236.0f32.min((w - econ[0] - econ[2] - 18.0).max(120.0));
-            let clock = [(w - cw - 6.0).max(econ[0] + econ[2] + 8.0), 6.0, cw, 38.0];
             // Classic FA puts Orders immediately beside the minimap, followed by Build Card.
-            (mm, dx, dx, dx + ORD_W + MARGIN, vec![econ, clock])
+            (mm, dx, dx, dx + ORD_W + MARGIN)
         } else {
             let mm_size = (h * 0.24).clamp(128.0, 204.0);
             let mm = [w - mm_size - 12.0, h - mm_size - 12.0, mm_size, mm_size];
-            (mm, MARGIN, MARGIN + CARD_W + MARGIN, MARGIN, Vec::new())
+            (mm, MARGIN, MARGIN + CARD_W + MARGIN, MARGIN)
+        };
+
+        let econ_row_h = ((econ[3] - 12.0) * 0.5).max(24.0);
+        let econ_rows = [
+            [econ[0] + 4.0, econ[1] + 5.0, (econ[2] - 8.0).max(60.0), econ_row_h],
+            [econ[0] + 4.0, econ[1] + 7.0 + econ_row_h, (econ[2] - 8.0).max(60.0), econ_row_h],
+        ];
+        let score_toggle = (!session.spectate).then_some([clock[0], clock[1], clock[2], 28.0]);
+        let (idle_eng, idle_fac) = if !session.spectate && !session.menu.is_open() {
+            let ix = econ[0] + econ[2] + 6.0;
+            let iw = 58.0;
+            if ix + iw + 8.0 <= clock[0] {
+                let ih = ((econ[3] - 4.0) * 0.5).max(26.0);
+                (Some([ix, econ[1], iw, ih]), Some([ix, econ[1] + ih + 4.0, iw, ih]))
+            } else {
+                (None, None)
+            }
+        } else {
+            (None, None)
         };
 
         let card_y = h - MARGIN - CARD_H;
@@ -781,9 +827,25 @@ impl HudLayout {
         // The observer panel (spectate sessions) is OBSERVER_COL_X[last] + 34 wide.
         let observer_w =
             (session.spectate && !session.menu.is_open()).then_some(OBSERVER_COL_X[OBSERVER_NCOLS - 1] + 34.0);
-        let transmission = crate::hud_parity::transmission_rect(session, w, classic, &top_panels, observer_w);
+        let idle_right = idle_eng.map(|r| r[0] + r[2]);
+        let transmission =
+            crate::hud_parity::transmission_rect(session, w, classic, &top_panels, idle_right, observer_w);
+        let mut alerts = Vec::new();
+        if !session.menu.is_open() && !session.spectate {
+            let mm_top_left = classic && minimap[1] < 160.0;
+            let ax = if mm_top_left { minimap[0] + minimap[2] + 8.0 } else { econ[0] };
+            let ay = econ[1] + econ[3] + 6.0;
+            let aw = 264.0f32.min((w - ax - 12.0).max(160.0));
+            let max_y = cluster[1] - 6.0;
+            for (k, _) in session.alerts.visible(session.world.tick()).iter().enumerate() {
+                let y = ay + k as f32 * 29.0;
+                if y + 26.0 <= max_y {
+                    alerts.push(([ax, y, aw, 26.0], k));
+                }
+            }
+        }
         let caster = (session.spectate && !session.menu.is_open()).then(|| {
-            let mut top = top_panels.first().map_or(48.0, |p| p[1] + p[3]);
+            let mut top = top_panels.iter().map(|p| p[1] + p[3]).fold(48.0f32, f32::max);
             if session.world.mission().is_some_and(|m| !m.mission.objectives.is_empty()) {
                 top += 110.0;
             }
@@ -823,21 +885,21 @@ impl HudLayout {
             caster,
             unit_view,
             transmission,
+            econ_rows,
+            score_toggle,
+            idle_eng,
+            idle_fac,
+            alerts,
         }
     }
 
-    /// Phase 142: every rectangle that covers battlefield pixels in this
-    /// layout (panels, minimap, top pods / modern top bar, unit view,
-    /// transmission, caster panels when present).
+    /// Phase 142 / 172: every rectangle that covers battlefield pixels in this
+    /// layout (panels, minimap, top pods, idle counters, active alerts, unit
+    /// view, transmission, caster panels when present).
     #[allow(dead_code)] // Phase 142: coverage audit (tests + docs/phase142 table).
     pub fn coverage_rects(&self) -> Vec<[f32; 4]> {
         let mut out: Vec<[f32; 4]> = self.panels().collect();
         out.push(self.minimap);
-        if self.classic {
-            out.extend(self.top_panels.iter().copied());
-        } else {
-            out.push([0.0, 0.0, self.width, 46.0]);
-        }
         if let Some(t) = self.transmission {
             out.push(t);
         }
@@ -863,9 +925,10 @@ impl HudLayout {
         [Some(self.card.panel), Some(self.orders_panel)]
             .into_iter()
             .chain([self.queue.as_ref().map(|q| q.panel), self.enh.as_ref().map(|e| e.panel)])
-            .chain([self.unit_view.as_ref().map(|u| u.panel)])
+            .chain([self.unit_view.as_ref().map(|u| u.panel), self.idle_eng, self.idle_fac])
             .flatten()
             .chain(self.top_panels.iter().copied())
+            .chain(self.alerts.iter().map(|(r, _)| *r))
     }
 
     /// Physical window pixels → logical HUD pixels.
@@ -951,6 +1014,25 @@ impl HudLayout {
         }
         if let Some(a) = self.unit_view.as_ref().and_then(|u| u.hit(px, py)) {
             return Some(a);
+        }
+        // Phase 172: top-bar interactive elements (economy toggle, idle counters, score pod, alerts).
+        if self.idle_eng.is_some_and(|r| rect_hit(r, px, py)) {
+            return Some(HudAction::IdleEngineersClick);
+        }
+        if self.idle_fac.is_some_and(|r| rect_hit(r, px, py)) {
+            return Some(HudAction::IdleFactoriesClick);
+        }
+        if rect_hit(self.econ_rows[0], px, py) {
+            return Some(HudAction::ToggleEconMass);
+        }
+        if rect_hit(self.econ_rows[1], px, py) {
+            return Some(HudAction::ToggleEconEnergy);
+        }
+        if self.score_toggle.is_some_and(|r| rect_hit(r, px, py)) {
+            return Some(HudAction::ToggleScorePod);
+        }
+        if let Some((_, k)) = self.alerts.iter().find(|(r, _)| rect_hit(*r, px, py)) {
+            return Some(HudAction::AlertItem(*k as u8));
         }
         None
     }
@@ -1114,167 +1196,34 @@ fn build_hud_geometry_impl(
     let [mx, my, mw, mh] = layout.minimap;
     push_quad_uv(&mut mm_v, &mut mm_i, mx, my, mw, mh, [1.0, 1.0, 1.0, 0.96], w, h);
 
-    // 2. Top Economy & Status Bar
-    if let Some(p) = pal {
-        let econ = layout.top_panels.first().copied().unwrap_or([6.0, 6.0, 412.0, 50.0]);
-        let clock = layout.top_panels.get(1).copied().unwrap_or([w - 270.0, 6.0, 264.0, 38.0]);
-        push_classic_chrome(&mut v, &mut i, &mut fg_v, &mut fg_i, econ, &p, 4.0, w, h);
-        push_classic_chrome(&mut v, &mut i, &mut fg_v, &mut fg_i, clock, &p, 4.0, w, h);
-        let div_x = econ[0] + econ[2] * 0.5;
-        push_rect(&mut fg_v, &mut fg_i, div_x - 1.0, econ[1] + 7.0, 2.0, econ[3] - 14.0, p.border_inner, w, h);
-
-        if let Some(a) = session.world.army(session.human_army) {
-            let m_fill = (a.mass as f32 / a.mass_cap.max(1) as f32).clamp(0.0, 1.0);
-            let e_fill = (a.energy as f32 / a.energy_cap.max(1) as f32).clamp(0.0, 1.0);
-            let bw = (econ[2] * 0.5 - 20.0).max(60.0);
-
-            let mx0 = econ[0] + 10.0;
-            push_rect(&mut v, &mut i, mx0, econ[1] + 10.0, bw, 11.0, [0.08, 0.12, 0.10, 0.96], w, h);
-            push_rect(
-                &mut v,
-                &mut i,
-                mx0,
-                econ[1] + 10.0,
-                bw * m_fill,
-                11.0,
-                crate::colorblind::rgba(crate::colorblind::hud_palette().mass, 0.96),
-                w,
-                h,
-            );
-            push_rect_outline(&mut fg_v, &mut fg_i, mx0, econ[1] + 10.0, bw, 11.0, 1.0, p.border_inner, w, h);
-            let ae = session.hud_cache.borrow_mut().army_econ(&session.world, session.human_army);
-            let adj_gain = session.hud_cache.borrow_mut().adj_gain(&session.world, session.human_army);
-            let m_txt = econ_text("M", a.mass, a.mass_cap, a.income_mass + ae.upkeep_mass_tick, ae.mass_out)
-                + &crate::adjacency_view::bar_suffix(adj_gain.0);
-            draw_label(
-                &mut fg_v,
-                &mut fg_i,
-                &mut ttf_v,
-                &mut ttf_i,
-                ttf_fonts.as_deref(),
-                mx0,
-                econ[1] + 27.0,
-                1.5,
-                &m_txt,
-                [0.55, 0.98, 0.65, 1.0],
-                w,
-                h,
-            );
-            if stalling(a.mass, a.mass_cap, a.income_mass + ae.upkeep_mass_tick, ae.mass_out) {
-                push_rect_outline(
-                    &mut fg_v,
-                    &mut fg_i,
-                    mx0 - 2.0,
-                    econ[1] + 8.0,
-                    bw + 4.0,
-                    15.0,
-                    2.0,
-                    stall_flash(),
-                    w,
-                    h,
-                );
-            }
-
-            let ex0 = div_x + 10.0;
-            push_rect(&mut v, &mut i, ex0, econ[1] + 10.0, bw, 11.0, [0.14, 0.12, 0.06, 0.96], w, h);
-            push_rect(
-                &mut v,
-                &mut i,
-                ex0,
-                econ[1] + 10.0,
-                bw * e_fill,
-                11.0,
-                crate::colorblind::rgba(crate::colorblind::hud_palette().energy, 0.96),
-                w,
-                h,
-            );
-            push_rect_outline(&mut fg_v, &mut fg_i, ex0, econ[1] + 10.0, bw, 11.0, 1.0, p.border_inner, w, h);
-            let e_txt = econ_text("E", a.energy, a.energy_cap, a.income_energy + ae.upkeep_energy_tick, ae.energy_out)
-                + &crate::adjacency_view::bar_suffix(adj_gain.1);
-            draw_label(
-                &mut fg_v,
-                &mut fg_i,
-                &mut ttf_v,
-                &mut ttf_i,
-                ttf_fonts.as_deref(),
-                ex0,
-                econ[1] + 27.0,
-                1.5,
-                &e_txt,
-                [1.0, 0.90, 0.42, 1.0],
-                w,
-                h,
-            );
-            if stalling(a.energy, a.energy_cap, a.income_energy + ae.upkeep_energy_tick, ae.energy_out) {
-                push_rect_outline(
-                    &mut fg_v,
-                    &mut fg_i,
-                    ex0 - 2.0,
-                    econ[1] + 8.0,
-                    bw + 4.0,
-                    15.0,
-                    2.0,
-                    stall_flash(),
-                    w,
-                    h,
-                );
-            }
-        }
-
-        let secs = session.world.tick() / TICK_HZ;
-        let speed_str = if session.paused { "PAUSED".to_string() } else { format!("{}X", session.speed) };
-        let n_units = session.hud_cache.borrow_mut().own_mobile_units(&session.world, session.human_army);
-        let top_txt = format!("{} {:02}:{:02} [{}]", p.name, secs / 60, secs % 60, speed_str);
-        draw_label(
-            &mut fg_v,
-            &mut fg_i,
-            &mut ttf_v,
-            &mut ttf_i,
-            ttf_fonts.as_deref(),
-            clock[0] + 10.0,
-            clock[1] + 10.0,
-            1.55,
-            &top_txt,
-            p.title_gold,
+    // 2. Phase 172: FA-style Economy Panel (top-left), Idle Counters, Top-Right Pod
+    //    (clock / speed / unit cap / score), and Unified Alert Feed.
+    {
+        let mut hb = HudBufs {
+            v: &mut v,
+            i: &mut i,
+            ic_v: &mut ic_v,
+            ic_i: &mut ic_i,
+            fg_v: &mut fg_v,
+            fg_i: &mut fg_i,
+            ttf_v: &mut ttf_v,
+            ttf_i: &mut ttf_i,
+            fonts: ttf_fonts.as_deref(),
             w,
             h,
-        );
-        let sub_txt = format!("UNITS:{}{} SEL:{}", n_units, unit_cap_suffix(session), session.selected.len());
-        draw_label(
-            &mut fg_v,
-            &mut fg_i,
-            &mut ttf_v,
-            &mut ttf_i,
-            ttf_fonts.as_deref(),
-            clock[0] + 10.0,
-            clock[1] + 24.0,
-            1.4,
-            &sub_txt,
-            [0.90, 0.95, 1.0, 1.0],
-            w,
-            h,
-        );
-        // Phase 103: hill score / wave progress under the clock.
-        if let Some(line) = mode_hud_line(session) {
-            let bw = text_w(&line, 1.35) + 14.0;
-            let (bx, by) = (clock[0] + clock[2] - bw, clock[1] + clock[3] + 26.0);
-            push_rect(&mut v, &mut i, bx, by, bw, 18.0, p.panel_bot, w, h);
-            draw_label(
-                &mut fg_v,
-                &mut fg_i,
-                &mut ttf_v,
-                &mut ttf_i,
-                ttf_fonts.as_deref(),
-                bx + 7.0,
-                by + 4.0,
-                1.35,
-                &line,
-                p.title_gold,
-                w,
-                h,
-            );
-        }
+            pal: tint,
+            classic: layout.classic,
+        };
+        draw_economy_panel(session, &layout, &mut hb);
+        draw_idle_indicators(session, &layout, &mut hb);
+        draw_top_right_pod(session, &layout, &mut hb);
+        draw_alert_feed(session, &layout, &mut hb);
+    }
 
+    // 2b. Match-end victory banner, transient status banner, game-mode line & lockstep banners.
+    {
+        let clock = layout.top_panels.get(1).copied().unwrap_or([w - 242.0, 6.0, 236.0, 64.0]);
+        let mut right_y = clock[1] + clock[3] + 4.0;
         if let Some(res) = session.world.result() {
             let banner = match res {
                 // Phase 103: team wins (KOTH, survival) are a victory for every teammate.
@@ -1282,17 +1231,13 @@ fn build_hud_geometry_impl(
                 GameResult::Victory(_) => "DEFEAT",
                 GameResult::Draw => "DRAW",
             };
-            push_classic_chrome(
-                &mut v,
-                &mut i,
-                &mut fg_v,
-                &mut fg_i,
-                [w * 0.5 - 120.0, 16.0, 240.0, 36.0],
-                &p,
-                4.0,
-                w,
-                h,
-            );
+            let br = [w * 0.5 - 120.0, 12.0, 240.0, 36.0];
+            if let Some(p) = pal {
+                push_classic_chrome(&mut v, &mut i, &mut fg_v, &mut fg_i, br, &p, 4.0, w, h);
+            } else {
+                push_rect(&mut v, &mut i, br[0], br[1], br[2], br[3], panel_bg_default, w, h);
+                push_rect_outline(&mut fg_v, &mut fg_i, br[0], br[1], br[2], br[3], 1.4, brd_default, w, h);
+            }
             draw_label(
                 &mut fg_v,
                 &mut fg_i,
@@ -1300,19 +1245,19 @@ fn build_hud_geometry_impl(
                 &mut ttf_i,
                 ttf_fonts.as_deref(),
                 w * 0.5 - 64.0,
-                27.0,
+                23.0,
                 2.5,
                 banner,
-                p.title_gold,
+                title_gold,
                 w,
                 h,
             );
-        } else if !session.status_banner.is_empty() {
+        } else if !session.status_banner.is_empty() && !session.spectate {
             let trunc: String = session.status_banner.chars().take(40).collect();
             let bw = (text_w(&trunc, 1.35) + 14.0).min(clock[2]);
             let bx = clock[0] + clock[2] - bw;
-            push_rect(&mut v, &mut i, bx, clock[1] + clock[3] + 4.0, bw, 18.0, p.panel_bot, w, h);
-            push_rect_outline(&mut fg_v, &mut fg_i, bx, clock[1] + clock[3] + 4.0, bw, 18.0, 1.0, p.border_outer, w, h);
+            push_rect(&mut v, &mut i, bx, right_y, bw, 18.0, panel_bg_default, w, h);
+            push_rect_outline(&mut fg_v, &mut fg_i, bx, right_y, bw, 18.0, 1.0, brd_default, w, h);
             draw_label(
                 &mut fg_v,
                 &mut fg_i,
@@ -1320,16 +1265,38 @@ fn build_hud_geometry_impl(
                 &mut ttf_i,
                 ttf_fonts.as_deref(),
                 bx + 7.0,
-                clock[1] + clock[3] + 9.0,
+                right_y + 4.0,
                 1.35,
                 &trunc,
-                p.accent,
+                pal.map_or([0.76, 0.88, 1.0, 0.96], |p| p.accent),
                 w,
                 h,
             );
+            right_y += 22.0;
         }
+        // Phase 103: hill score / wave progress under the top-right pod.
+        if let Some(line) = mode_hud_line(session) {
+            let bw = (text_w(&line, 1.35) + 14.0).min(clock[2] + 80.0);
+            let bx = clock[0] + clock[2] - bw;
+            push_rect(&mut v, &mut i, bx, right_y, bw, 18.0, panel_bg_default, w, h);
+            draw_label(
+                &mut fg_v,
+                &mut fg_i,
+                &mut ttf_v,
+                &mut ttf_i,
+                ttf_fonts.as_deref(),
+                bx + 7.0,
+                right_y + 4.0,
+                1.35,
+                &line,
+                title_gold,
+                w,
+                h,
+            );
+            right_y += 22.0;
+        }
+        // Phase 15 lockstep status (ping / turn buffer) and desync / network-failure banner.
         if let Some(net) = &session.net {
-            let ny = clock[1] + clock[3] + if session.status_banner.is_empty() { 6.0 } else { 26.0 };
             let nline = net.hud_line();
             let nw = text_w(&nline, 1.35) + 12.0;
             draw_label(
@@ -1339,7 +1306,7 @@ fn build_hud_geometry_impl(
                 &mut ttf_i,
                 ttf_fonts.as_deref(),
                 clock[0] + clock[2] - nw,
-                ny,
+                right_y,
                 1.35,
                 &nline,
                 [0.60, 0.95, 0.80, 0.95],
@@ -1348,7 +1315,7 @@ fn build_hud_geometry_impl(
             );
             if let Some(fail) = net.failure_banner() {
                 let fail: String = fail.chars().take(60).collect();
-                push_rect(&mut v, &mut i, w * 0.5 - 260.0, 64.0, 520.0, 30.0, [0.55, 0.04, 0.04, 0.92], w, h);
+                push_rect(&mut v, &mut i, w * 0.5 - 260.0, 88.0, 520.0, 30.0, [0.55, 0.04, 0.04, 0.92], w, h);
                 draw_label(
                     &mut fg_v,
                     &mut fg_i,
@@ -1356,221 +1323,7 @@ fn build_hud_geometry_impl(
                     &mut ttf_i,
                     ttf_fonts.as_deref(),
                     w * 0.5 - 250.0,
-                    72.0,
-                    2.0,
-                    &fail,
-                    [1.0, 0.92, 0.85, 1.0],
-                    w,
-                    h,
-                );
-            }
-            // Phase 64: reconnect / re-simulation overlay.
-            if let Some(text) = net.reconnect_banner() {
-                push_rect(&mut v, &mut i, w * 0.5 - 260.0, 64.0, 520.0, 30.0, [0.05, 0.10, 0.22, 0.92], w, h);
-                draw_label(
-                    &mut fg_v,
-                    &mut fg_i,
-                    &mut ttf_v,
-                    &mut ttf_i,
-                    ttf_fonts.as_deref(),
-                    w * 0.5 - 250.0,
-                    72.0,
-                    2.0,
-                    &text,
-                    [0.80, 0.92, 1.0, 1.0],
-                    w,
-                    h,
-                );
-            }
-        }
-    } else {
-        let top_bg = tint.map_or([0.06, 0.08, 0.12, 0.84], |p| p.panel_bot);
-        let top_rule = tint.map_or([0.22, 0.45, 0.72, 0.85], |p| p.border_outer);
-        push_rect(&mut v, &mut i, 0.0, 0.0, w, 46.0, top_bg, w, h);
-        push_rect(&mut v, &mut i, 0.0, 46.0, w, 2.0, top_rule, w, h);
-
-        if let Some(a) = session.world.army(session.human_army) {
-            let m_fill = (a.mass as f32 / a.mass_cap.max(1) as f32).clamp(0.0, 1.0);
-            let e_fill = (a.energy as f32 / a.energy_cap.max(1) as f32).clamp(0.0, 1.0);
-
-            // Mass gauge
-            push_rect(&mut v, &mut i, 14.0, 10.0, 180.0, 11.0, [0.12, 0.15, 0.18, 0.95], w, h);
-            push_rect(
-                &mut v,
-                &mut i,
-                14.0,
-                10.0,
-                180.0 * m_fill,
-                11.0,
-                crate::colorblind::rgba(crate::colorblind::hud_palette().mass, 0.95),
-                w,
-                h,
-            );
-            let ae = session.hud_cache.borrow_mut().army_econ(&session.world, session.human_army);
-            let adj_gain = session.hud_cache.borrow_mut().adj_gain(&session.world, session.human_army);
-            let m_txt = econ_text("M", a.mass, a.mass_cap, a.income_mass + ae.upkeep_mass_tick, ae.mass_out)
-                + &crate::adjacency_view::bar_suffix(adj_gain.0);
-            draw_label(
-                &mut fg_v,
-                &mut fg_i,
-                &mut ttf_v,
-                &mut ttf_i,
-                ttf_fonts.as_deref(),
-                14.0,
-                26.0,
-                1.6,
-                &m_txt,
-                [0.55, 0.98, 0.65, 1.0],
-                w,
-                h,
-            );
-            if stalling(a.mass, a.mass_cap, a.income_mass + ae.upkeep_mass_tick, ae.mass_out) {
-                push_rect_outline(&mut fg_v, &mut fg_i, 12.0, 8.0, 184.0, 15.0, 2.0, stall_flash(), w, h);
-            }
-
-            // Energy gauge
-            push_rect(&mut v, &mut i, 214.0, 10.0, 180.0, 11.0, [0.12, 0.15, 0.18, 0.95], w, h);
-            push_rect(
-                &mut v,
-                &mut i,
-                214.0,
-                10.0,
-                180.0 * e_fill,
-                11.0,
-                crate::colorblind::rgba(crate::colorblind::hud_palette().energy, 0.95),
-                w,
-                h,
-            );
-            let e_txt = econ_text("E", a.energy, a.energy_cap, a.income_energy + ae.upkeep_energy_tick, ae.energy_out)
-                + &crate::adjacency_view::bar_suffix(adj_gain.1);
-            draw_label(
-                &mut fg_v,
-                &mut fg_i,
-                &mut ttf_v,
-                &mut ttf_i,
-                ttf_fonts.as_deref(),
-                214.0,
-                26.0,
-                1.6,
-                &e_txt,
-                [1.0, 0.90, 0.42, 1.0],
-                w,
-                h,
-            );
-            if stalling(a.energy, a.energy_cap, a.income_energy + ae.upkeep_energy_tick, ae.energy_out) {
-                push_rect_outline(&mut fg_v, &mut fg_i, 212.0, 8.0, 184.0, 15.0, 2.0, stall_flash(), w, h);
-            }
-        }
-
-        let secs = session.world.tick() / TICK_HZ;
-        let speed_str = if session.paused { "PAUSED".to_string() } else { format!("{}X", session.speed) };
-        let n_units = session.hud_cache.borrow_mut().own_mobile_units(&session.world, session.human_army);
-        let mid_txt = format!(
-            "{:02}:{:02} [{}] UNITS:{}{} SEL:{}",
-            secs / 60,
-            secs % 60,
-            speed_str,
-            n_units,
-            unit_cap_suffix(session),
-            session.selected.len()
-        );
-        draw_label(
-            &mut fg_v,
-            &mut fg_i,
-            &mut ttf_v,
-            &mut ttf_i,
-            ttf_fonts.as_deref(),
-            420.0,
-            16.0,
-            1.9,
-            &mid_txt,
-            [0.92, 0.95, 1.0, 1.0],
-            w,
-            h,
-        );
-        if let Some(line) = mode_hud_line(session) {
-            draw_label(
-                &mut fg_v,
-                &mut fg_i,
-                &mut ttf_v,
-                &mut ttf_i,
-                ttf_fonts.as_deref(),
-                420.0,
-                58.0,
-                1.4,
-                &line,
-                [1.0, 0.85, 0.20, 1.0],
-                w,
-                h,
-            );
-        }
-
-        if let Some(res) = session.world.result() {
-            let banner = match res {
-                GameResult::Victory(a) if session.world.are_allies(a, session.human_army) => "VICTORY!",
-                GameResult::Victory(_) => "DEFEAT",
-                GameResult::Draw => "DRAW",
-            };
-            push_rect(&mut v, &mut i, w * 0.5 - 120.0, 56.0, 240.0, 34.0, [0.06, 0.08, 0.12, 0.90], w, h);
-            draw_label(
-                &mut fg_v,
-                &mut fg_i,
-                &mut ttf_v,
-                &mut ttf_i,
-                ttf_fonts.as_deref(),
-                w * 0.5 - 64.0,
-                65.0,
-                2.5,
-                banner,
-                [1.0, 0.85, 0.20, 1.0],
-                w,
-                h,
-            );
-        } else if !session.status_banner.is_empty() {
-            let trunc: String = session.status_banner.chars().take(48).collect();
-            draw_label(
-                &mut fg_v,
-                &mut fg_i,
-                &mut ttf_v,
-                &mut ttf_i,
-                ttf_fonts.as_deref(),
-                420.0,
-                32.0,
-                1.4,
-                &trunc,
-                [0.72, 0.82, 0.95, 0.95],
-                w,
-                h,
-            );
-        }
-
-        // Phase 15 lockstep status (ping / turn buffer) and desync / network-failure banner.
-        if let Some(net) = &session.net {
-            draw_label(
-                &mut fg_v,
-                &mut fg_i,
-                &mut ttf_v,
-                &mut ttf_i,
-                ttf_fonts.as_deref(),
-                420.0,
-                44.0,
-                1.4,
-                &net.hud_line(),
-                [0.60, 0.95, 0.80, 0.95],
-                w,
-                h,
-            );
-            if let Some(fail) = net.failure_banner() {
-                let fail: String = fail.chars().take(60).collect();
-                push_rect(&mut v, &mut i, w * 0.5 - 260.0, 96.0, 520.0, 30.0, [0.55, 0.04, 0.04, 0.92], w, h);
-                draw_label(
-                    &mut fg_v,
-                    &mut fg_i,
-                    &mut ttf_v,
-                    &mut ttf_i,
-                    ttf_fonts.as_deref(),
-                    w * 0.5 - 250.0,
-                    104.0,
+                    96.0,
                     2.0,
                     &fail,
                     [1.0, 0.92, 0.85, 1.0],
@@ -1579,7 +1332,7 @@ fn build_hud_geometry_impl(
                 );
             }
             if let Some(text) = net.reconnect_banner() {
-                push_rect(&mut v, &mut i, w * 0.5 - 260.0, 96.0, 520.0, 30.0, [0.05, 0.10, 0.22, 0.92], w, h);
+                push_rect(&mut v, &mut i, w * 0.5 - 260.0, 88.0, 520.0, 30.0, [0.05, 0.10, 0.22, 0.92], w, h);
                 draw_label(
                     &mut fg_v,
                     &mut fg_i,
@@ -1587,7 +1340,7 @@ fn build_hud_geometry_impl(
                     &mut ttf_i,
                     ttf_fonts.as_deref(),
                     w * 0.5 - 250.0,
-                    104.0,
+                    96.0,
                     2.0,
                     &text,
                     [0.80, 0.92, 1.0, 1.0],
@@ -1801,6 +1554,30 @@ fn build_hud_geometry_impl(
         );
         push_rect(&mut fg_v, &mut fg_i, ux - 2.5, uy - 2.5, 5.0, 5.0, [rgb[0], rgb[1], rgb[2], a], w, h);
     }
+    // Phase 172: minimap alert flashes (base under attack, ACU damaged, experimental spotted, ...)
+    {
+        let step = ((crate::ui_parity::ui_clock_secs() / 0.25) as u64 % 4) as f32 * 0.25;
+        for (kind, (px, pz), age) in session.alerts.active_minimap_flashes(session.world.tick()) {
+            let ux = mx + ((px as f32 / SCALE as f32) / map_w).clamp(0.0, 1.0) * mw;
+            let uy = my + ((pz as f32 / SCALE as f32) / map_h).clamp(0.0, 1.0) * mh;
+            let rgb = kind.rgb();
+            let a = (1.0 - age * 0.7).clamp(0.30, 1.0);
+            let r = 4.0 + 10.0 * step;
+            push_rect_outline(
+                &mut fg_v,
+                &mut fg_i,
+                ux - r,
+                uy - r,
+                2.0 * r,
+                2.0 * r,
+                1.8,
+                [rgb[0], rgb[1], rgb[2], a * 0.9],
+                w,
+                h,
+            );
+            push_rect(&mut fg_v, &mut fg_i, ux - 3.0, uy - 3.0, 6.0, 6.0, [rgb[0], rgb[1], rgb[2], a], w, h);
+        }
+    }
     // Phase 67: mission playable area (outside shaded) and active objective markers.
     if let Some(rt) = session.world.mission() {
         let to_mm = |x: i64, z: i64| {
@@ -1848,8 +1625,7 @@ fn build_hud_geometry_impl(
         // (H-25): FA puts objectives at the right top, under the score/info
         // container (`objectives2_mini.lua`: AtRightTopIn).
         if !session.menu.is_open() && !rt.mission.objectives.is_empty() {
-            let mut y =
-                if layout.classic { layout.top_panels.get(1).map_or(62.0, |p| p[1] + p[3] + 8.0) } else { 56.0 };
+            let mut y = layout.top_panels.get(1).map_or(78.0, |p| p[1] + p[3] + 8.0);
             let mut lines: Vec<(String, [f32; 4])> = Vec::new();
             if let Some(p) = rt.current_phase() {
                 lines.push((p.title.to_uppercase(), [0.96, 0.84, 0.45, 1.0]));
@@ -1893,7 +1669,11 @@ fn build_hud_geometry_impl(
     {
         let tr = ch.tracker(&session.world);
         // Below the objective list (same column, same style).
-        let mut y0 = if layout.classic { layout.top_panels.first().map_or(62.0, |p| p[1] + p[3] + 8.0) } else { 56.0 };
+        let mut y0 = layout
+            .alerts
+            .last()
+            .map(|(r, _)| r[1] + r[3] + 8.0)
+            .unwrap_or_else(|| layout.top_panels.first().map_or(84.0, |p| p[1] + p[3] + 8.0));
         if let Some(rt) = session.world.mission() {
             let n = rt.visible_objectives().count() + usize::from(rt.current_phase().is_some());
             if n > 0 {
@@ -2744,6 +2524,38 @@ impl HudBufs<'_> {
             None => text_w(s, scale),
         }
     }
+    /// Phase 172: exact logical-px fitted text (TTF when loaded, 3×5 bitmap fallback).
+    #[allow(clippy::too_many_arguments)]
+    fn draw_px(&mut self, x: f32, y: f32, px: f32, strong: bool, s: &str, max_w: f32, c: [f32; 4]) {
+        match self.fonts {
+            Some(f) => {
+                let st = if strong { ttf_bold(px) } else { ttf_body(px) };
+                let fit = f.fit(st, s, max_w.max(4.0));
+                f.push_hud_text(self.ttf_v, self.ttf_i, x, y, st, &fit, c, self.w, self.h);
+            }
+            None => {
+                let sc = (px / 8.5).clamp(1.05, 2.2);
+                let max_chars = (max_w / (4.0 * sc)).floor().max(1.0) as usize;
+                let t: String = s.to_uppercase().chars().take(max_chars).collect();
+                draw_text(self.fg_v, self.fg_i, x, y + (px - 5.0 * sc) * 0.3, sc, &t, c, self.w, self.h);
+            }
+        }
+    }
+    /// Phase 172: right-aligned fitted text ending at `right_x`.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_px_right(&mut self, right_x: f32, y: f32, px: f32, strong: bool, s: &str, max_w: f32, c: [f32; 4]) {
+        let tw = self.measure_px(s, px, strong).min(max_w.max(4.0));
+        self.draw_px(right_x - tw, y, px, strong, s, max_w, c);
+    }
+    fn measure_px(&self, s: &str, px: f32, strong: bool) -> f32 {
+        match self.fonts {
+            Some(f) => {
+                let st = if strong { ttf_bold(px) } else { ttf_body(px) };
+                f.measure(st, s)
+            }
+            None => text_w(s, (px / 8.5).clamp(1.05, 2.2)),
+        }
+    }
     /// Phase 142: icon, or the procedural fallback tile when the atlas has
     /// none (content factions / no install) — never a blank slot.
     fn icon_or_fallback(&mut self, unit_type: &str, cat: Option<&crate::skirmish::UnitType>, r: [f32; 4]) -> bool {
@@ -2813,28 +2625,321 @@ impl HudBufs<'_> {
     }
 }
 
-/// Phase 100: economy bar text `M 640/650 +12.0 -8.5` (stored / storage, gross income per
-/// second, drain per second), like FA's resource bar.
-fn econ_text(tag: &str, stored: i64, cap: i64, income_per_tick: i64, drain_per_s: f32) -> String {
-    let inc = income_per_tick as f64 * TICK_HZ as f64 / SCALE as f64;
-    let fmt = |v: f64| if v.abs() < 100.0 { format!("{v:.1}") } else { format!("{v:.0}") };
-    format!("{tag} {}/{} +{} -{}", stored / SCALE, cap / SCALE, fmt(inc), fmt(drain_per_s as f64))
-}
-
-/// Phase 100: storage (nearly) empty while drain exceeds income — FA flashes the bar.
-fn stalling(stored: i64, cap: i64, income_per_tick: i64, drain_per_s: f32) -> bool {
-    let inc = income_per_tick as f32 * TICK_HZ as f32 / SCALE as f32;
-    stored <= (cap / 50).max(SCALE) && drain_per_s > inc + 0.05
-}
-
-fn stall_flash() -> [f32; 4] {
+fn stall_blink_on() -> bool {
     // Two-level blink in 0.3 s steps (not a smooth pulse) so consecutive HUD builds within a
     // frame stay byte-identical (the split-dot cache test compares them).
-    let on = ((crate::ui_parity::ui_clock_secs() / 0.3) as u64).is_multiple_of(2);
-    [1.0, 0.22, 0.18, if on { 0.95 } else { 0.35 }]
+    ((crate::ui_parity::ui_clock_secs() / 0.3) as u64).is_multiple_of(2)
 }
 
-/// Phase 100: `/cap` after the unit count when the match has a unit cap.
+/// Phase 172: FA-style economy panel (`economy.lua` / `economy_mini.lua`, 324×72):
+/// stacked Mass and Energy rows, 100×10 storage bars with stored/max, coloured net
+/// rate (or stored on click), efficiency % + pulsing red glow while stalling, amber
+/// overflow warning when wasting, and separate +income / -expense numbers at right.
+fn draw_economy_panel(session: &PlaySession, layout: &HudLayout, b: &mut HudBufs) {
+    let econ = layout.top_panels.first().copied().unwrap_or([6.0, 6.0, 324.0, 72.0]);
+    b.panel(econ);
+    // Subtle dark inner backing so rate numbers keep crisp contrast over bright water/snow.
+    b.bg([econ[0] + 2.0, econ[1] + 2.0, (econ[2] - 4.0).max(0.0), (econ[3] - 4.0).max(0.0)], [0.02, 0.035, 0.06, 0.42]);
+    let Some(view) = crate::hud_alerts::EconPanelView::compute(session) else {
+        return;
+    };
+    let metrics = crate::hud_alerts::active_fa_metrics();
+    let div_y = econ[1] + econ[3] * 0.5;
+    let sep_col = b.pal.map_or([0.24, 0.36, 0.52, 0.45], |p| p.border_inner);
+    b.fg([econ[0] + 6.0, div_y, (econ[2] - 12.0).max(0.0), 1.0], sep_col);
+
+    let pal = crate::colorblind::hud_palette();
+    let blink = stall_blink_on();
+    let rows = [
+        (
+            layout.econ_rows[0],
+            &view.mass,
+            "hud:mass",
+            crate::colorblind::rgba(pal.mass, 0.96),
+            [0.06, 0.11, 0.08, 0.96],
+            [0.72, 0.92, 0.42, 1.0],
+            HudAction::ToggleEconMass,
+        ),
+        (
+            layout.econ_rows[1],
+            &view.energy,
+            "hud:energy",
+            crate::colorblind::rgba(pal.energy, 0.96),
+            [0.13, 0.11, 0.04, 0.96],
+            [0.98, 0.82, 0.16, 1.0],
+            HudAction::ToggleEconEnergy,
+        ),
+    ];
+
+    for (r, res, icon_id, bar_fill, bar_bg, text_tint, action) in rows {
+        let [rx, ry, rw, rh] = r;
+        let hover = session.ui.hud_hover == Some(action);
+        if hover {
+            b.bg(r, [1.0, 1.0, 1.0, 0.06]);
+        }
+        // FA `warningBG` glow: red flash on stall, yellow caution on low storage, amber hint on overflow.
+        match res.warn {
+            crate::hud_alerts::EconWarnState::Stall => {
+                b.bg(r, [0.76, 0.08, 0.06, if blink { 0.48 } else { 0.22 }]);
+                b.outline(r, 1.5, [1.0, 0.24, 0.18, if blink { 0.98 } else { 0.45 }]);
+            }
+            crate::hud_alerts::EconWarnState::Caution => {
+                b.bg(r, [0.72, 0.48, 0.06, if blink { 0.28 } else { 0.12 }]);
+                b.outline(r, 1.0, [1.0, 0.78, 0.20, 0.72]);
+            }
+            crate::hud_alerts::EconWarnState::Overflow => {
+                b.bg(r, [0.64, 0.40, 0.04, 0.10]);
+            }
+            crate::hud_alerts::EconWarnState::None => {}
+        }
+
+        // Resource icon (24×24, FA DDS or crisp procedural fallback).
+        let ir = [rx + 3.0, ry + (rh - 22.0) * 0.5, 22.0, 22.0];
+        if !b.icon(icon_id, ir, 0.98) {
+            // Headless / no-atlas geometric fallback (never blank).
+            b.fg([ir[0] + 3.0, ir[1] + 3.0, 16.0, 16.0], bar_fill);
+            b.outline([ir[0] + 3.0, ir[1] + 3.0, 16.0, 16.0], 1.0, [1.0, 1.0, 1.0, 0.6]);
+        }
+
+        // Storage bar (FA `economy_mini.lua`: 100×10) + stored / max underneath.
+        let bar_x = rx + 29.0;
+        let bar_w = metrics.bar_w.min((rw * 0.34).max(74.0));
+        let bar_h = metrics.bar_h.clamp(8.0, 12.0);
+        let bar_y = ry + 3.0;
+        b.bg([bar_x, bar_y, bar_w, bar_h], bar_bg);
+        b.fg([bar_x, bar_y, bar_w * res.fill_frac, bar_h], bar_fill);
+        let bar_brd = match res.warn {
+            crate::hud_alerts::EconWarnState::Stall => [1.0, 0.28, 0.20, 0.95],
+            crate::hud_alerts::EconWarnState::Overflow => [1.0, 0.72, 0.16, 0.95],
+            _ => b.pal.map_or([0.28, 0.38, 0.50, 0.85], |p| p.border_inner),
+        };
+        b.outline([bar_x, bar_y, bar_w, bar_h], 1.0, bar_brd);
+        if res.overflowing {
+            // Overflow cap highlight at the right edge of the storage bar.
+            b.fg([bar_x + bar_w - 3.0, bar_y, 3.0, bar_h], [1.0, 0.78, 0.16, if blink { 1.0 } else { 0.55 }]);
+        }
+
+        let sub_y = bar_y + bar_h + 2.0;
+        let sub_col = if res.stalling { [1.0, 0.38, 0.30, 1.0] } else { text_tint };
+        match res.mode {
+            crate::hud_alerts::EconDisplayMode::Rate => {
+                let cur_s = crate::hud_alerts::fmt_stored_compact(res.stored);
+                let max_s = crate::hud_alerts::fmt_stored_compact(res.cap);
+                b.draw_px(bar_x, sub_y, 10.5, false, &cur_s, bar_w * 0.52, sub_col);
+                b.draw_px_right(bar_x + bar_w, sub_y, 10.5, false, &max_s, bar_w * 0.52, sub_col);
+            }
+            crate::hud_alerts::EconDisplayMode::Stored => {
+                let net_s = crate::hud_alerts::fmt_signed_rate(res.net_s);
+                let max_s = crate::hud_alerts::fmt_stored_compact(res.cap);
+                b.draw_px(bar_x, sub_y, 10.5, false, &net_s, bar_w * 0.54, res.net_color());
+                b.draw_px_right(bar_x + bar_w, sub_y, 10.5, false, &max_s, bar_w * 0.48, sub_col);
+            }
+        }
+
+        // Center column: prominent coloured net rate (or stored when clicked), plus efficiency %
+        // while stalling or overflow warning tag.
+        let mid_x = bar_x + bar_w + 7.0;
+        let right_col_w = 64.0f32.min((rw * 0.24).max(48.0));
+        let mid_w = (rx + rw - right_col_w - 6.0 - mid_x).max(44.0);
+        let primary = res.primary_text();
+        let primary_col = if res.stalling {
+            [1.0, 0.30, 0.24, 1.0]
+        } else if res.mode == crate::hud_alerts::EconDisplayMode::Stored {
+            text_tint
+        } else {
+            res.net_color()
+        };
+        if let Some((tag, tag_col)) = res.secondary_tag() {
+            b.draw_px(mid_x, ry + 1.5, 13.5, true, &primary, mid_w, primary_col);
+            b.draw_px(mid_x, ry + 16.0, 9.5, true, &tag, mid_w, tag_col);
+        } else {
+            b.draw_px(mid_x, ry + 6.0, 15.0, true, &primary, mid_w, primary_col);
+        }
+
+        // Right column: separate gross +income (green) and -expense (red), FA `economy_mini.lua`.
+        let rx_end = rx + rw - 5.0;
+        let inc_col = [0.72, 0.96, 0.42, 1.0];
+        let exp_col =
+            if crate::settings::colorblind() { crate::colorblind::rgba(pal.bad, 1.0) } else { [1.0, 0.44, 0.38, 1.0] };
+        b.draw_px_right(rx_end, ry + 2.0, 10.5, true, &res.income_text(), right_col_w, inc_col);
+        b.draw_px_right(rx_end, ry + 15.5, 10.5, true, &res.expense_text(), right_col_w, exp_col);
+    }
+}
+
+/// Phase 172: compact idle engineer and idle factory counters next to the economy panel.
+/// Clicking selects them; RMB cycles one and centres the camera.
+fn draw_idle_indicators(session: &PlaySession, layout: &HudLayout, b: &mut HudBufs) {
+    let n_eng = session.hud_cache.borrow_mut().idle_engineers(session);
+    let n_fac = session.hud_cache.borrow_mut().idle_factories(session);
+    let items = [
+        (layout.idle_eng, n_eng, "hud:idle_eng", [0.32, 0.86, 1.0, 1.0], HudAction::IdleEngineersClick),
+        (layout.idle_fac, n_fac, "hud:idle_fac", [1.0, 0.80, 0.24, 1.0], HudAction::IdleFactoriesClick),
+    ];
+    for (rect_opt, count, icon_id, accent, action) in items {
+        let Some(r) = rect_opt else {
+            continue;
+        };
+        let active = count > 0;
+        let hover = session.ui.hud_hover == Some(action);
+        b.panel(r);
+        if hover {
+            b.bg(r, [1.0, 1.0, 1.0, 0.08]);
+        } else if active {
+            b.bg(r, [accent[0], accent[1], accent[2], 0.14]);
+        }
+        if active || hover {
+            b.outline(r, 1.4, accent);
+        }
+        let ir = [r[0] + 6.0, r[1] + (r[3] - 20.0) * 0.5, 20.0, 20.0];
+        let icon_alpha = if active { 1.0 } else { 0.42 };
+        if !b.icon(icon_id, ir, icon_alpha) {
+            b.fg(
+                [ir[0] + 3.0, ir[1] + 3.0, 14.0, 14.0],
+                [accent[0], accent[1], accent[2], if active { 0.9 } else { 0.35 }],
+            );
+        }
+        let num = count.to_string();
+        let col = if active { [0.96, 0.98, 1.0, 1.0] } else { [0.46, 0.52, 0.60, 0.90] };
+        b.draw_px_right(r[0] + r[2] - 7.0, r[1] + (r[3] - 15.0) * 0.5, 14.0, true, &num, r[2] - 32.0, col);
+    }
+}
+
+/// Phase 172: FA top-right pod (`score_mini.lua`, 236×64): match clock, game speed,
+/// unit count / cap, and compact per-army score lines (collapsible). `SEL:` removed.
+fn draw_top_right_pod(session: &PlaySession, layout: &HudLayout, b: &mut HudBufs) {
+    let Some(&pod) = layout.top_panels.get(1) else {
+        return;
+    };
+    b.panel(pod);
+    b.bg([pod[0] + 2.0, pod[1] + 2.0, (pod[2] - 4.0).max(0.0), (pod[3] - 4.0).max(0.0)], [0.02, 0.035, 0.06, 0.42]);
+    let view = crate::hud_alerts::ScorePodView::compute(session);
+    let [px, py, pw, _ph] = pod;
+    let hover_hdr = session.ui.hud_hover == Some(HudAction::ToggleScorePod);
+    if hover_hdr {
+        b.bg([px + 2.0, py + 2.0, pw - 4.0, 25.0], [1.0, 1.0, 1.0, 0.06]);
+    }
+
+    // Top row: clock icon + MM:SS + [speed] at left; unit count/cap + tank icon at right.
+    let tr = [px + 6.0, py + 7.0, 14.0, 14.0];
+    if !b.icon("hud:time", tr, 0.96) {
+        b.outline(tr, 1.2, [0.18, 0.88, 1.0, 0.95]);
+    }
+    let clock_x = px + 23.0;
+    let clock_col = [0.18, 0.88, 1.0, 1.0];
+    b.draw_px(clock_x, py + 6.5, 13.5, true, &view.clock_text, 54.0, clock_col);
+    let clock_w = b.measure_px(&view.clock_text, 13.5, true).min(52.0);
+    let speed_tag = format!("[{}]", view.speed_text);
+    let speed_col = if view.paused { [1.0, 0.78, 0.20, 1.0] } else { [0.76, 0.84, 0.92, 0.95] };
+    b.draw_px(clock_x + clock_w + 4.0, py + 8.0, 10.5, true, &speed_tag, 60.0, speed_col);
+
+    // Right side of header: crisp collapse button (when player), tank icon, unit count/cap.
+    let mut rx = px + pw - 6.0;
+    if !session.spectate {
+        let br = [rx - 13.0, py + 8.0, 13.0, 12.0];
+        b.fg(br, [0.10, 0.16, 0.24, 0.90]);
+        b.outline(br, 1.0, [0.42, 0.60, 0.80, 0.90]);
+        b.fg([br[0] + 3.0, br[1] + 5.5, 7.0, 1.5], [0.88, 0.94, 1.0, 0.96]);
+        if view.collapsed {
+            b.fg([br[0] + 5.75, br[1] + 2.5, 1.5, 7.0], [0.88, 0.94, 1.0, 0.96]);
+        }
+        rx -= 17.0;
+    }
+    let ur = [rx - 18.0, py + 8.5, 17.0, 11.0];
+    if !b.icon("hud:units", ur, 0.96) {
+        b.fg(ur, [1.0, 0.64, 0.14, 0.90]);
+    }
+    rx -= 21.0;
+    let unit_col = if view.near_cap { [1.0, 0.28, 0.22, 1.0] } else { [1.0, 0.66, 0.16, 1.0] };
+    b.draw_px_right(rx, py + 7.0, 12.5, true, &view.units_text, 78.0, unit_col);
+
+    if view.collapsed {
+        return;
+    }
+    let sep_col = b.pal.map_or([0.24, 0.36, 0.52, 0.50], |p| p.border_inner);
+    b.fg([px + 6.0, py + 28.0, (pw - 12.0).max(0.0), 1.0], sep_col);
+
+    for (k, army) in view.armies.iter().take(4).enumerate() {
+        let ry = py + 31.0 + k as f32 * 15.0;
+        let alpha = if army.defeated { 0.45 } else { 1.0 };
+        b.fg([px + 8.0, ry + 2.5, 8.0, 9.0], [army.rgb[0], army.rgb[1], army.rgb[2], alpha]);
+        let name_col = if army.defeated {
+            [0.54, 0.58, 0.64, 0.9]
+        } else if army.is_human {
+            [0.98, 0.99, 1.0, 1.0]
+        } else {
+            [0.82, 0.88, 0.94, 0.95]
+        };
+        let score_s = army.score.to_string();
+        let score_col = if army.is_human {
+            b.pal.map_or([1.0, 0.88, 0.38, alpha], |p| p.title_gold)
+        } else {
+            [0.84, 0.90, 0.96, alpha]
+        };
+        b.draw_px(px + 20.0, ry, 11.5, army.is_human, &army.name, (pw - 86.0).max(40.0), name_col);
+        b.draw_px_right(px + pw - 8.0, ry, 11.5, true, &score_s, 58.0, score_col);
+    }
+}
+
+/// Phase 172: unified notification feed under the economy panel (combat, ACU,
+/// experimental, stall, idle, objective) with icon, merged count, and jump-to key.
+fn draw_alert_feed(session: &PlaySession, layout: &HudLayout, b: &mut HudBufs) {
+    if layout.alerts.is_empty() {
+        return;
+    }
+    let visible = session.alerts.visible(session.world.tick());
+    let keymap = crate::keymap::active();
+    let jump_lbl = keymap.label(crate::keymap::Action::JumpLastAlert).unwrap_or_default();
+    let first_spatial = visible.iter().position(|e| e.world_pos.is_some());
+
+    for &(r, idx) in &layout.alerts {
+        let Some(entry) = visible.get(idx) else {
+            continue;
+        };
+        let rgb = entry.kind.rgb();
+        let hover = session.ui.hud_hover == Some(HudAction::AlertItem(idx as u8));
+        let bg = if hover { [0.10, 0.15, 0.22, 0.94] } else { [0.04, 0.06, 0.10, 0.88] };
+        b.bg(r, bg);
+        b.fg([r[0], r[1], 3.5, r[3]], [rgb[0], rgb[1], rgb[2], 0.98]);
+        let brd =
+            if hover { [rgb[0], rgb[1], rgb[2], 1.0] } else { [rgb[0] * 0.65, rgb[1] * 0.65, rgb[2] * 0.65, 0.78] };
+        b.outline(r, 1.1, brd);
+
+        // Icon (16×16)
+        let ir = [r[0] + 7.0, r[1] + (r[3] - 16.0) * 0.5, 16.0, 16.0];
+        if !b.icon(entry.kind.icon_id(), ir, 0.98) {
+            b.fg([ir[0] + 2.0, ir[1] + 2.0, 12.0, 12.0], [rgb[0], rgb[1], rgb[2], 0.95]);
+        }
+
+        // Optional jump-to keycap pill on the newest spatial alert.
+        let mut right_pad = 6.0;
+        if first_spatial == Some(idx) && !jump_lbl.is_empty() {
+            let kw = (b.measure_px(&jump_lbl, 9.5, true) + 8.0).clamp(28.0, 74.0);
+            let kr = [r[0] + r[2] - kw - 5.0, r[1] + 4.5, kw, r[3] - 9.0];
+            b.fg(kr, [0.10, 0.15, 0.22, 0.95]);
+            b.outline(kr, 1.0, [rgb[0], rgb[1], rgb[2], 0.75]);
+            b.draw_px(kr[0] + 4.0, kr[1] + 2.5, 9.5, true, &jump_lbl, kw - 6.0, [0.95, 0.97, 1.0, 1.0]);
+            right_pad = kw + 10.0;
+        }
+
+        let txt = entry.display_text();
+        let strong = entry.kind.severity() == crate::hud_alerts::AlertSeverity::Critical;
+        let col = match entry.kind.severity() {
+            crate::hud_alerts::AlertSeverity::Critical => [1.0, 0.92, 0.90, 1.0],
+            crate::hud_alerts::AlertSeverity::Warning => [1.0, 0.92, 0.76, 1.0],
+            crate::hud_alerts::AlertSeverity::Info => [0.88, 0.94, 1.0, 1.0],
+        };
+        b.draw_px(
+            r[0] + 27.0,
+            r[1] + (r[3] - 12.5) * 0.5,
+            11.5,
+            strong,
+            &txt,
+            (r[2] - 27.0 - right_pad).max(32.0),
+            col,
+        );
+    }
+}
+
 /// Phase 103: the game mode's status (`HILL T1 120 / T2 40 | HELD BY T1 ...`, `WAVE 3/10 ...`).
 /// Phase 99: custom map-script status / unsupported-call notice when no game mode is active.
 fn mode_hud_line(session: &PlaySession) -> Option<String> {
@@ -2845,11 +2950,6 @@ fn mode_hud_line(session: &PlaySession) -> Option<String> {
         .or_else(|| session.world.map_script().and_then(|s| s.status_line()).map(|s| s.to_uppercase()))
         // Phase 126: a control-field army's supply meter (`NET used/cap`, splits, offline drones).
         .or_else(|| session.world.field_hud_line(session.human_army))
-}
-
-fn unit_cap_suffix(session: &PlaySession) -> String {
-    let cap = session.world.options().unit_cap;
-    if cap > 0 { format!("/{cap}") } else { String::new() }
 }
 
 fn text_w(s: &str, scale: f32) -> f32 {
@@ -3315,6 +3415,95 @@ pub fn hud_tooltip(session: &PlaySession, layout: &HudLayout, hit: HudAction) ->
                 crate::loc::tr("tt.enh_queue_hint", "Queued enhancement - click to cancel"),
             ]
         }
+        // Phase 172: economy panel, score pod, idle indicators and alert feed tooltips.
+        HudAction::ToggleEconMass | HudAction::ToggleEconEnergy => {
+            let Some(view) = crate::hud_alerts::EconPanelView::compute(session) else {
+                return Vec::new();
+            };
+            let (title, res) = if hit == HudAction::ToggleEconMass {
+                (crate::loc::tr("hud.econ.mass", "Mass"), &view.mass)
+            } else {
+                (crate::loc::tr("hud.econ.energy", "Energy"), &view.energy)
+            };
+            let mode_lbl = match res.mode {
+                crate::hud_alerts::EconDisplayMode::Rate => crate::loc::tr("hud.econ.mode_rate", "Net rate"),
+                crate::hud_alerts::EconDisplayMode::Stored => crate::loc::tr("hud.econ.mode_stored", "Stored"),
+            };
+            let mut v = vec![
+                format!("{title} ({mode_lbl})"),
+                format!(
+                    "{}/{}  {}  {}  ({})",
+                    res.stored,
+                    res.cap,
+                    res.income_text(),
+                    res.expense_text(),
+                    crate::hud_alerts::fmt_signed_rate(res.net_s)
+                ),
+            ];
+            if res.stalling {
+                v.push(format!("{}: {}%", crate::loc::tr("hud.econ.efficiency", "Efficiency"), res.efficiency_pct));
+            } else if res.overflowing {
+                v.push(format!(
+                    "{}: +{}/s",
+                    crate::loc::tr("hud.econ.waste", "Overflow"),
+                    crate::hud_alerts::fmt_mag_rate(res.waste_s)
+                ));
+            }
+            if res.adj_gain_s > 0.05 {
+                let adj = crate::adjacency_view::bar_suffix(res.adj_gain_s);
+                if !adj.is_empty() {
+                    v.push(adj.trim().to_string());
+                }
+            }
+            v.push(crate::loc::tr("hud.econ.click_toggle", "Click to toggle rate / stored"));
+            v
+        }
+        HudAction::ToggleScorePod => {
+            let view = crate::hud_alerts::ScorePodView::compute(session);
+            let mut v = vec![
+                format!(
+                    "{}: {}   {}: {}",
+                    crate::loc::tr("hud.pod.units", "Units"),
+                    view.units_text,
+                    crate::loc::tr("hud.pod.score", "Score"),
+                    view.armies.first().map_or(0, |a| a.score)
+                ),
+                crate::loc::tr("hud.pod.toggle_score", "Click to collapse / expand score"),
+            ];
+            if let Some(k) = keymap.label(crate::keymap::Action::ScoreScreen) {
+                v.push(format!("{}: {k}", crate::loc::tr("tt.key", "Key")));
+            }
+            v
+        }
+        HudAction::IdleEngineersClick => {
+            let n = session.hud_cache.borrow_mut().idle_engineers(session);
+            let mut v = vec![format!("{} ({n})", crate::loc::tr("hud.idle.engineers", "Idle Engineers"))];
+            if let Some(k) = keymap.label(crate::keymap::Action::SelectIdleAll) {
+                v.push(format!("{}: {k}", crate::loc::tr("tt.key", "Key")));
+            }
+            v.push(crate::loc::tr("hud.idle.eng_hint", "Click: select all idle engineers (RMB: cycle)"));
+            v
+        }
+        HudAction::IdleFactoriesClick => {
+            let n = session.hud_cache.borrow_mut().idle_factories(session);
+            vec![
+                format!("{} ({n})", crate::loc::tr("hud.idle.factories", "Idle Factories")),
+                crate::loc::tr("hud.idle.fac_hint", "Click: select all idle factories (RMB: cycle)"),
+            ]
+        }
+        HudAction::AlertItem(idx) => {
+            let Some(entry) = session.alerts.entry_at(idx as usize, session.world.tick()) else {
+                return Vec::new();
+            };
+            let mut v = vec![entry.display_text()];
+            if entry.world_pos.is_some() {
+                if let Some(k) = keymap.label(crate::keymap::Action::JumpLastAlert) {
+                    v.push(format!("{}: {k}", crate::loc::tr("tt.key", "Key")));
+                }
+                v.push(crate::loc::tr("hud.alert.jump_hint", "Click to jump camera"));
+            }
+            v
+        }
         _ => Vec::new(),
     }
 }
@@ -3495,10 +3684,13 @@ struct DotLayer {
 #[derive(Debug, Clone, Default)]
 pub struct HudCache {
     observer: Option<(WorldStamp, Vec<ObserverRow>)>,
+    #[cfg(test)]
     own_units: Option<(WorldStamp, crate::skirmish::ArmyId, usize)>,
+    own_total_units: Option<(WorldStamp, crate::skirmish::ArmyId, usize)>,
     /// Phase 100: the army's summed per-unit income / drain (economy bar).
     army_econ: Option<(WorldStamp, crate::skirmish::ArmyId, crate::ui_parity::UnitEcon)>,
     idle_engineers: Option<(WorldStamp, crate::skirmish::ArmyId, usize)>,
+    idle_factories: Option<(WorldStamp, crate::skirmish::ArmyId, usize)>,
     /// Phase 145: every live adjacency giver → receiver pair (the always-on link effect).
     adj_pairs: Option<(WorldStamp, crate::adjacency_view::PairList)>,
     /// Phase 145: what adjacency is worth to the army per second `(mass, energy)` (economy bar).
@@ -3536,6 +3728,34 @@ impl HudCache {
             _ => {
                 let n = session.idle_engineers().len();
                 self.idle_engineers = Some((stamp, session.human_army, n));
+                n
+            }
+        }
+    }
+
+    fn idle_factories(&mut self, session: &PlaySession) -> usize {
+        let stamp = WorldStamp::of(&session.world);
+        match self.idle_factories {
+            Some((s, a, n)) if s == stamp && a == session.human_army => n,
+            _ => {
+                let n = session.idle_factories().len();
+                self.idle_factories = Some((stamp, session.human_army, n));
+                n
+            }
+        }
+    }
+
+    pub(crate) fn own_total_units(
+        &mut self,
+        world: &crate::skirmish::Skirmish,
+        army: crate::skirmish::ArmyId,
+    ) -> usize {
+        let stamp = WorldStamp::of(world);
+        match self.own_total_units {
+            Some((s, a, n)) if s == stamp && a == army => n,
+            _ => {
+                let n = world.units().filter(|u| u.alive && u.army == army && u.drone_of.is_none()).count();
+                self.own_total_units = Some((stamp, army, n));
                 n
             }
         }
@@ -3584,6 +3804,7 @@ impl HudCache {
         }
     }
 
+    #[cfg(test)]
     fn own_mobile_units(&mut self, world: &crate::skirmish::Skirmish, army: crate::skirmish::ArmyId) -> usize {
         let stamp = WorldStamp::of(world);
         match self.own_units {
@@ -4351,6 +4572,19 @@ mod tests {
         let (mut enhq, acu) = crate::ui_parity::test_session_with_acu_enhancements();
         enhq.selected = vec![acu];
         assert!(enhq.queue_enhancement(acu, "T3Engineering") && enhq.queue_enhancement(acu, "ShieldGeneratorField"));
+        let mut with_alerts = player.clone();
+        with_alerts.alerts.push(
+            crate::hud_alerts::AlertKind::BaseUnderAttack,
+            with_alerts.world.tick(),
+            Some((120 * SCALE, 120 * SCALE)),
+            String::new(),
+        );
+        with_alerts.alerts.push(
+            crate::hud_alerts::AlertKind::MassStall,
+            with_alerts.world.tick(),
+            None,
+            "42%".to_string(),
+        );
         let mut sessions = vec![
             ("player", player),
             ("enhance", enhance),
@@ -4358,6 +4592,7 @@ mod tests {
             ("grid", grid),
             ("talk", talk),
             ("enhqueue", enhq),
+            ("alerts", with_alerts),
         ];
         if has_factory {
             sessions.push(("factory", factory));
@@ -4411,6 +4646,21 @@ mod tests {
                                 targets.push((format!("sel group {i}"), *r));
                             }
                         }
+                        // Phase 172: top-bar clickable targets (economy rows, score toggle, idle counters, alerts).
+                        targets.push(("econ mass".into(), l.econ_rows[0]));
+                        targets.push(("econ energy".into(), l.econ_rows[1]));
+                        if let Some(r) = l.score_toggle {
+                            targets.push(("score toggle".into(), r));
+                        }
+                        if let Some(r) = l.idle_eng {
+                            targets.push(("idle eng".into(), r));
+                        }
+                        if let Some(r) = l.idle_fac {
+                            targets.push(("idle fac".into(), r));
+                        }
+                        for (r, i) in &l.alerts {
+                            targets.push((format!("alert {i}"), *r));
+                        }
                         targets.push(("minimap".into(), l.minimap));
                         if let Some(c) = &l.caster {
                             for (r, se) in &c.tabs {
@@ -4427,6 +4677,15 @@ mod tests {
                         ];
                         for (i, p) in l.top_panels.iter().enumerate() {
                             panels.push((format!("top {i}"), *p));
+                        }
+                        if let Some(r) = l.idle_eng {
+                            panels.push(("idle eng".into(), r));
+                        }
+                        if let Some(r) = l.idle_fac {
+                            panels.push(("idle fac".into(), r));
+                        }
+                        for (r, i) in &l.alerts {
+                            panels.push((format!("alert {i}"), *r));
                         }
                         if let Some(q) = &l.queue {
                             panels.push(("queue".into(), q.panel));
