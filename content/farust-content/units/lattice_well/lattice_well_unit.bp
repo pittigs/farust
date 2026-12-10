@@ -14,6 +14,57 @@ UnitBlueprint {
     Display = {
         ContentUnit = 'lattice_well',
         UniformScale = 1,
+        IdleLife = {
+            IdleClip = true,
+            Rotators = {
+                {
+                    Bone = 'crown',
+                    Axis = 'y',
+                    Speed = 20,
+                    Accel = 8,
+                    When = 'Active',
+                },
+                {
+                    Bone = 'cube_01',
+                    Axis = 'y',
+                    Speed = 40,
+                    Accel = 20,
+                    When = 'Active',
+                },
+                {
+                    Bone = 'cube_02',
+                    Axis = 'y',
+                    Speed = -55,
+                    Accel = 25,
+                    When = 'Active',
+                },
+                {
+                    Bone = 'cube_03',
+                    Axis = 'y',
+                    Speed = 55,
+                    Accel = 25,
+                    When = 'Active',
+                },
+                {
+                    Bone = 'cube_04',
+                    Axis = 'y',
+                    Speed = -40,
+                    Accel = 20,
+                    When = 'Active',
+                },
+            },
+            Effects = {
+                {
+                    Bone = 'crown',
+                    Kind = 'Glow',
+                    Color = { 0.74, 0.52, 1 },
+                    Scale = 0.9,
+                    Offset = { 0, 0.12, 0 },
+                    Rate = 2.5,
+                    When = 'Active',
+                },
+            },
+        },
     },
     Economy = {
         BuildCostMass = 210,

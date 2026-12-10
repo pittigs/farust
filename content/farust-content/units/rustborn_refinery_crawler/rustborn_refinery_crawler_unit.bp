@@ -14,6 +14,27 @@ UnitBlueprint {
     Display = {
         ContentUnit = 'rustborn_refinery_crawler',
         UniformScale = 1,
+        IdleLife = {
+            IdleClip = true,
+            Sliders = {
+                {
+                    Bone = 'hold_fill',
+                    Goal = { 0, 0.03, 0 },
+                    Speed = 0.02,
+                    Mode = 'PingPong',
+                },
+            },
+            Effects = {
+                {
+                    Bone = 'hold_fill',
+                    Kind = 'Steam',
+                    Color = { 0.92, 0.94, 0.96 },
+                    Scale = 0.4,
+                    Offset = { 0, 0.3, 0 },
+                    Rate = 1,
+                },
+            },
+        },
     },
     Economy = {
         BuildCostMass = 500,

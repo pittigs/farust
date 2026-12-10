@@ -706,6 +706,24 @@ impl VfxSystem {
         tint: Option<[f32; 3]>,
         class: FxClass,
     ) {
+        self.spawn_emitter_capped(em, pos, dir, scale, tint, class, usize::MAX, f32::INFINITY);
+    }
+
+    /// [`Self::spawn_emitter`] with at most `cap` particles no larger than `max_size` (Phase 179:
+    /// a structure's attached idle emitter re-fires often, a couple of particles at a time, and
+    /// stays within the structure's size).
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_emitter_capped(
+        &mut self,
+        em: &CompiledEmitter,
+        pos: [f32; 3],
+        dir: [f32; 3],
+        scale: f32,
+        tint: Option<[f32; 3]>,
+        class: FxClass,
+        cap: usize,
+        max_size: f32,
+    ) {
         self.class = class;
         let high_priority = class == FxClass::Burst;
         let bp = &em.bp;
@@ -730,7 +748,8 @@ impl VfxSystem {
         let count = match class {
             FxClass::Burst => em.burst_count.clamp(1, 14),
             _ => em.burst_count.clamp(1, 5),
-        };
+        }
+        .min(cap.max(1));
         let x_span = bp.repeat_time.max(bp.lifetime.max(0.1));
         let strips = bp.texture_strip_count.max(1);
         let frames = bp.texture_frame_count.max(1);
@@ -814,8 +833,8 @@ impl VfxSystem {
             // Phase 144: burst effects (FA nuke rings end at 76–90) keep a 96-unit ceiling
             // instead of being clamped to a third of FA's size.
             let (cap0, cap1) = if class == FxClass::Burst { (48.0, 96.0) } else { (24.0, 38.0) };
-            let size_start = (sz0 * s * 2.4).clamp(0.45 * s, cap0);
-            let size_end = (sz1 * s * 2.4).clamp(0.15 * s, cap1);
+            let size_start = (sz0 * s * 2.4).clamp(0.45 * s, cap0).min(max_size);
+            let size_end = (sz1 * s * 2.4).clamp(0.15 * s, cap1).min(max_size);
 
             let init_rot = bp.init_rot.sample(sample_x, self.rand_signed()).to_radians();
             let rot_rate = (bp.rot_rate.sample(sample_x, self.rand_signed()) * MOHO_TICK_HZ * 0.25).to_radians();
@@ -1345,6 +1364,79 @@ impl VfxSystem {
             ),
             false,
         );
+    }
+
+    /// Phase 179: one procedural structure idle particle (`Display.IdleLife` effects of
+    /// content units, and the fallback of FA emitters without effect data). `rgb` tints it;
+    /// `scale` is in world units.
+    pub fn spawn_idle_proc(&mut self, kind: crate::structure_idle::ProcKind, pos: [f32; 3], rgb: [f32; 3], scale: f32) {
+        use crate::structure_idle::ProcKind;
+        self.class = FxClass::Ambient;
+        let s = scale.clamp(0.1, 6.0);
+        let (jx, jz) = (self.rand_signed(), self.rand_signed());
+        let r = self.rand01();
+        let c = |a: f32| [rgb[0], rgb[1], rgb[2], a];
+        let p = match kind {
+            ProcKind::Glow => Particle::from_two_colors(
+                pos,
+                [0.0, 0.0, 0.0],
+                0.0,
+                0.9 * s,
+                1.05 * s,
+                c(0.55),
+                c(0.0),
+                0.55 + 0.2 * r,
+                0.0,
+            ),
+            ProcKind::Motes => Particle::from_two_colors(
+                [pos[0] + jx * 0.35 * s, pos[1], pos[2] + jz * 0.35 * s],
+                [jx * 0.15 * s, (0.45 + 0.35 * r) * s, jz * 0.15 * s],
+                0.0,
+                0.22 * s,
+                0.08 * s,
+                c(0.9),
+                c(0.0),
+                1.6 + 0.8 * r,
+                0.0,
+            ),
+            ProcKind::Smoke => Particle::from_two_colors(
+                [pos[0] + jx * 0.1 * s, pos[1], pos[2] + jz * 0.1 * s],
+                [jx * 0.25 * s, (1.0 + 0.5 * r) * s, jz * 0.25 * s],
+                -0.15,
+                0.6 * s,
+                2.4 * s,
+                [rgb[0] * 0.8, rgb[1] * 0.8, rgb[2] * 0.8, 0.7],
+                [rgb[0], rgb[1], rgb[2], 0.0],
+                2.4 + 0.6 * r,
+                1.0,
+            ),
+            ProcKind::Steam => Particle::from_two_colors(
+                [pos[0] + jx * 0.1 * s, pos[1], pos[2] + jz * 0.1 * s],
+                [jx * 0.25 * s, (1.1 + 0.4 * r) * s, jz * 0.25 * s],
+                -0.2,
+                0.3 * s,
+                1.2 * s,
+                c(0.4),
+                c(0.0),
+                1.2 + 0.4 * r,
+                1.0,
+            ),
+            ProcKind::Sparks => Particle::from_two_colors(
+                [pos[0] + jx * 0.2 * s, pos[1], pos[2] + jz * 0.2 * s],
+                [jx * 0.8 * s, (0.6 + r) * s, jz * 0.8 * s],
+                -4.0,
+                0.12 * s,
+                0.04 * s,
+                c(1.0),
+                [rgb[0], rgb[1] * 0.6, rgb[2] * 0.3, 0.0],
+                0.45 + 0.3 * r,
+                0.0,
+            ),
+            ProcKind::Ripple => {
+                Particle::from_two_colors(pos, [0.0, 0.0, 0.0], 0.0, 0.4 * s, 2.2 * s, c(0.45), c(0.0), 1.8, 3.0)
+            }
+        };
+        self.push_particle(p, false);
     }
 
     /// Emits a few rising bubbles/spray puffs above a sinking wreck.

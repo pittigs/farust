@@ -887,6 +887,200 @@ struct UnitRenderAssets {
     /// Phase 139: FA hover height of a hover-model unit (`Physics.Elevation` in this template's
     /// scale, before instance scale): FA rides the mesh origin that high above the surface.
     hover_elevation: f32,
+    /// Phase 179: structure idle life (rotators / sliders live on the rig; effects here).
+    idle: Option<IdleRuntime>,
+    /// Phase 179: how much of the declared / extracted idle life resolved (`None`: none).
+    idle_res: Option<IdleResolve>,
+}
+
+/// Phase 179: a structure type's idle life resolved against its rig.
+#[derive(Debug, Clone, Default)]
+struct IdleRuntime {
+    /// Seconds each gate (`[Always, Active]`) takes to spin up / down (FA rotator accel).
+    spin_secs: [f32; 2],
+    /// Seconds after which every held slider / turn / open clip has arrived.
+    open_secs: f32,
+    /// Gate of `rig.hold_open` and of the looping `rig.activate` clip.
+    open_gate: u8,
+    loop_gate: u8,
+    fx: Vec<IdleFxRt>,
+}
+
+/// Phase 179: one ambient effect of an [`IdleRuntime`].
+#[derive(Debug, Clone)]
+struct IdleFxRt {
+    /// Template-space spawn points (resolved bones + offset; the origin when none resolve).
+    points: Vec<[f32; 3]>,
+    /// FA emitters (normalised paths, [`crate::effects::EffectLibrary::idle`]) while running /
+    /// while a gated effect is stopped.
+    emitters: Vec<String>,
+    emitters_off: Vec<String>,
+    /// Procedural look (content effects; fallback when no FA emitter compiles).
+    kind: Option<crate::structure_idle::ProcKind>,
+    color: [f32; 3],
+    scale: f32,
+    /// Spawns per second per point (`0`: the emitter's own rate / the kind's default).
+    rate: f32,
+    water: Option<bool>,
+    gate: u8,
+}
+
+/// Phase 179: what of a type's idle life resolved against its rig (`(resolved, declared)`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct IdleResolve {
+    pub rotators: (usize, usize),
+    pub sliders: (usize, usize),
+    pub clips: (usize, usize),
+    /// Effects whose bones resolved (emitter compilation is checked against the library).
+    pub effects: (usize, usize),
+}
+
+/// Phase 179: idle emitters the renderer can draw (it has no refraction pass: FA's heat
+/// shimmer / distortion emitters are skipped).
+fn idle_drawable(em: &crate::effects::CompiledEmitter) -> bool {
+    em.bp.blend_mode != crate::effects::BlendMode::Refract
+}
+
+/// Phase 179: particles one idle emitter spawn may place (attached emitters re-fire often).
+const IDLE_EMIT_CAP: usize = 2;
+
+/// Phase 179: maps a blueprint clip key (`AnimationOpen`, ...) of `IdleLife` to its path.
+fn display_clip_path<'i>(inf: &'i crate::scene::UnitDisplayInfo, key: &'i str) -> Option<&'i str> {
+    // A literal clip path from the unit script.
+    if key.to_ascii_lowercase().ends_with(".sca") {
+        return Some(key);
+    }
+    let p = match key.to_ascii_lowercase().as_str() {
+        "animationopen" => inf.open_anim.as_ref(),
+        "animationpermopen" => inf.perm_open_anim.as_ref(),
+        "animationactivate" => inf.activate_anim.as_ref(),
+        "animationidle" => inf.idle_anim.as_ref(),
+        "animationbuild" => inf.build_anim.as_ref(),
+        "animationupgrade" => inf.upgrade_anim.as_ref(),
+        "animationfinishbuildland" => inf.finish_build_anim.as_ref(),
+        "loopinganimation" => inf.looping_anim.as_ref(),
+        _ => None,
+    };
+    p.map(String::as_str)
+}
+
+/// Phase 179: resolves `life` onto `rig` (idle bones, held / looping clips through `clip`,
+/// effect spawn points) and returns the effect runtime (`None`: nothing resolved).
+fn build_idle_runtime(
+    rig: &mut crate::sca::UnitRig,
+    life: &crate::structure_idle::IdleLife,
+    templates: &BTreeMap<String, Vec<String>>,
+    clip: &dyn Fn(&str) -> Option<crate::sca::AnimClip>,
+) -> (Option<IdleRuntime>, IdleResolve) {
+    use crate::structure_idle::{Gate, Layer, SlideMode};
+    let has_bone = |n: &str| n.is_empty() || rig.bones.iter().any(|b| b.name.trim().eq_ignore_ascii_case(n));
+    let mut res = IdleResolve {
+        rotators: (life.rotators.iter().filter(|r| has_bone(&r.bone)).count(), life.rotators.len()),
+        sliders: (life.sliders.iter().filter(|r| has_bone(&r.bone)).count(), life.sliders.len()),
+        clips: (
+            0,
+            usize::from(life.idle_clip) + usize::from(life.open_clip.is_some()) + usize::from(life.loop_clip.is_some()),
+        ),
+        effects: (0, life.effects.len()),
+    };
+    let resolved = rig.set_idle_bones(life);
+    let mut rt = IdleRuntime { spin_secs: [0.4; 2], open_gate: 0, loop_gate: 0, ..IdleRuntime::default() };
+    for r in &life.rotators {
+        let g = r.gate.index();
+        let secs = if r.accel > 1e-3 { r.speed.abs() / r.accel } else { 0.4 };
+        rt.spin_secs[g] = rt.spin_secs[g].max(secs.clamp(0.2, 12.0));
+        if let Some(goal) = r.goal
+            && r.speed.abs() > 1e-3
+        {
+            rt.open_secs = rt.open_secs.max((goal / r.speed).abs());
+        }
+    }
+    for sl in &life.sliders {
+        if sl.mode == SlideMode::Hold && sl.speed > 1e-4 {
+            let len = (sl.goal[0] * sl.goal[0] + sl.goal[1] * sl.goal[1] + sl.goal[2] * sl.goal[2]).sqrt();
+            rt.open_secs = rt.open_secs.max(len / sl.speed);
+        }
+    }
+    let mut any = resolved > 0;
+    if let Some(key) = life.open_clip.as_deref()
+        && let Some(c) = clip(key)
+    {
+        rt.open_secs = rt.open_secs.max(c.duration());
+        // FA plays it once and holds it: never also loop the same clip.
+        if key.eq_ignore_ascii_case("AnimationActivate") {
+            rig.activate = None;
+        }
+        rig.hold_open = Some(c);
+        rt.open_gate = life.open_gate.index() as u8;
+        res.clips.0 += 1;
+        any = true;
+    }
+    if let Some(key) = life.loop_clip.as_deref() {
+        if rig.activate.is_none() {
+            rig.activate = clip(key);
+        }
+        if rig.activate.is_some() {
+            rt.loop_gate = life.loop_gate.index() as u8;
+            res.clips.0 += 1;
+            any = true;
+        }
+    }
+    if life.idle_clip {
+        if rig.idle.is_none() {
+            rig.idle = clip("idle").or_else(|| clip("AnimationIdle"));
+        }
+        if rig.idle.is_some() {
+            res.clips.0 += 1;
+            any = true;
+        }
+    }
+    rt.open_secs = rt.open_secs.clamp(0.0, 30.0);
+    let find = |n: &str| rig.bones.iter().position(|b| b.name.trim().eq_ignore_ascii_case(n));
+    for e in &life.effects {
+        let emitters = crate::structure_idle::effect_emitters(e, templates, false);
+        let emitters_off = crate::structure_idle::effect_emitters(e, templates, true);
+        if emitters.is_empty() && emitters_off.is_empty() && e.kind.is_none() {
+            continue;
+        }
+        if e.bones.is_empty() || e.bones.iter().any(|b| find(b).is_some()) {
+            res.effects.0 += 1;
+        }
+        let off = [e.offset[0] * rig.norm_scale, e.offset[1] * rig.norm_scale, e.offset[2] * rig.norm_scale];
+        let mut points: Vec<[f32; 3]> = e
+            .bones
+            .iter()
+            .filter_map(|b| find(b))
+            .map(|bi| {
+                let p = rig.bone_norm_pos(bi, crate::sca::AimPose::default());
+                [p[0] + off[0], p[1] + off[1], p[2] + off[2]]
+            })
+            .collect();
+        points.dedup();
+        if points.is_empty() {
+            if !e.bones.is_empty() {
+                continue;
+            }
+            points.push(off);
+        }
+        // Bound the per-type cost (URB1301 names 72 candidate light bones).
+        points.truncate(12);
+        rt.fx.push(IdleFxRt {
+            points,
+            emitters,
+            emitters_off,
+            kind: e.kind,
+            color: e.color,
+            scale: e.scale,
+            rate: e.rate,
+            water: e.layer.map(|l| l == Layer::Water),
+            gate: match e.gate {
+                Gate::Always => 0,
+                Gate::Active => 1,
+            },
+        });
+        any = true;
+    }
+    (any.then_some(rt), res)
 }
 
 /// Phase 139: per-bone hull points of a land unit / structure mesh, to keep its animated pose
@@ -1207,6 +1401,13 @@ struct UnitVis {
     // Last posed (pre-skin) instance, for the death clip & exact bone queries.
     last_inst: Option<GpuUnitInstance>,
     last_inst_frame: u64,
+    // Phase 179: structure idle life per gate (`[Always, Active]`): spin level `0..=1`,
+    // speed-weighted clock, seconds open, and the effect clock.
+    idle_init: bool,
+    idle_level: [f32; 2],
+    idle_clock: [f32; 2],
+    idle_open: [f32; 2],
+    idle_fx_t: [f32; 2],
 }
 
 impl Default for UnitVis {
@@ -1282,6 +1483,11 @@ impl Default for UnitVis {
             hit_at: f32::NEG_INFINITY,
             last_inst: None,
             last_inst_frame: 0,
+            idle_init: false,
+            idle_level: [0.0; 2],
+            idle_clock: [0.0; 2],
+            idle_open: [0.0; 2],
+            idle_fx_t: [0.0; 2],
         }
     }
 }
@@ -1409,6 +1615,8 @@ struct PoseJob {
     unpack_w: f32,
     fire_elapsed: f32,
     reload_elapsed: f32,
+    /// Phase 179: seconds into the held idle open clip (`0`: closed).
+    hold_open_t: f32,
     proc_pose: crate::sca::ProceduralPose,
 }
 
@@ -1481,6 +1689,11 @@ fn sample_job_pose(rig: &crate::sca::UnitRig, j: &PoseJob, out: &mut [[[f32; 4];
         && let Some(clip) = &rig.activate
     {
         sc.layer(rig, clip, j.activate_t, true, 1.0);
+    }
+    if j.hold_open_t > 1e-4
+        && let Some(clip) = &rig.hold_open
+    {
+        sc.layer(rig, clip, j.hold_open_t.min(clip.duration()), false, 1.0);
     }
     if j.work_w > 1e-3
         && let Some((clip, looping)) = &rig.work
@@ -1764,6 +1977,10 @@ enum VfxOp<'a> {
     Explosion([f32; 3], f32),
     Contrail([f32; 3], f32),
     Wake([f32; 3], [f32; 3], f32),
+    /// Phase 179: a structure's attached idle emitter `(emitter, pos, scale, max particle size)`.
+    IdleEmitter(&'a crate::effects::CompiledEmitter, [f32; 3], f32, f32),
+    /// Phase 179: a procedural idle particle `(kind, pos, rgb, scale)`.
+    IdleProc(crate::structure_idle::ProcKind, [f32; 3], [f32; 3], f32),
 }
 
 impl VfxOp<'_> {
@@ -1774,6 +1991,17 @@ impl VfxOp<'_> {
             VfxOp::Explosion(p, s) => vfx.spawn_explosion(p, s),
             VfxOp::Contrail(p, s) => vfx.spawn_contrail(p, s),
             VfxOp::Wake(p, v, s) => vfx.spawn_wake(p, v, s),
+            VfxOp::IdleEmitter(em, p, s, max) => vfx.spawn_emitter_capped(
+                em,
+                p,
+                [0.0, 1.0, 0.0],
+                s,
+                None,
+                crate::vfx::FxClass::Ambient,
+                IDLE_EMIT_CAP,
+                max,
+            ),
+            VfxOp::IdleProc(k, p, c, s) => vfx.spawn_idle_proc(k, p, c, s),
         }
     }
 }
@@ -2393,10 +2621,96 @@ fn update_unit_vis<'a>(
             st.upgrade_w = if primed { approach(st.upgrade_w, 0.0, dt / 0.35) } else { 0.0 };
         }
     }
+    // Phase 179: structure idle life. Live units are finished (construction is a ghost);
+    // gated items run only while the unit is on (FA: paused, unpowered, intel off, stunned).
+    let idle_rt = asset.and_then(|a| a.idle.as_ref());
+    if let Some(idle) = idle_rt {
+        let active = !u.build_paused && !u.maint_stalled && !u.enh.stalled && u.intel_off == 0 && u.stunned == 0;
+        let on = [true, active && !is_upgrading];
+        // Fresh units out of construction spin up; units already there when the view opens
+        // are drawn running.
+        let snap = !st.idle_init && !(is_new_unit && primed);
+        if !st.idle_init {
+            st.idle_init = true;
+            let ph = unit_anim_phase(u.id) * 60.0;
+            st.idle_clock = [ph; 2];
+        }
+        for g in 0..2 {
+            let target = if on[g] { 1.0 } else { 0.0 };
+            if snap {
+                st.idle_level[g] = target;
+                st.idle_open[g] = if on[g] { idle.open_secs } else { 0.0 };
+            } else {
+                st.idle_level[g] = approach(st.idle_level[g], target, dt / idle.spin_secs[g].max(0.05));
+                st.idle_open[g] = (st.idle_open[g] + if on[g] { dt } else { -dt }).clamp(0.0, idle.open_secs);
+            }
+            st.idle_clock[g] += dt * st.idle_level[g];
+            if on[g] {
+                st.idle_fx_t[g] += dt;
+            }
+        }
+    }
     if let Some(clip) = rig.and_then(|r| r.activate.as_ref()) {
         let dur = clip.duration().max(1e-3);
+        let rate = idle_rt.map_or(1.0, |i| st.idle_level[usize::from(i.loop_gate.min(1))]);
         if !is_upgrading {
-            st.activate_t = crate::sca::wrap_anim_time(st.activate_t + dt, dur);
+            st.activate_t = crate::sca::wrap_anim_time(st.activate_t + dt * rate, dur);
+        }
+    }
+    if let Some(idle) = idle_rt
+        && vis
+        && !idle.fx.is_empty()
+        && let Some(inst) = st.last_inst
+    {
+        let in_water = water.is_some_and(|wl| crate::scene::sample_scmap_height(scmap, xy[0], xy[1]) < wl - 0.15);
+        let s_inst = inst_scale(&inst);
+        // Idle particles stay within the structure's own size.
+        let max_size = asset.map_or(2.0, |a| a.half_ext[0].max(a.half_ext[1])) * 2.0 * s_inst * 0.6;
+        for (k, f) in idle.fx.iter().enumerate() {
+            if f.water.is_some_and(|w| w != in_water) {
+                continue;
+            }
+            let g = usize::from(f.gate.min(1));
+            let running = st.idle_level[g] > 0.5;
+            let list = if running { &f.emitters } else { &f.emitters_off };
+            let ems: Vec<&crate::effects::CompiledEmitter> =
+                list.iter().filter_map(|p| effects.idle_emitter(p)).filter(|e| idle_drawable(e)).take(4).collect();
+            let proc_kind = if ems.is_empty() && (running || !f.emitters_off.is_empty()) { f.kind } else { None };
+            if ems.is_empty() && proc_kind.is_none() {
+                continue;
+            }
+            let period = if f.rate > 1e-3 {
+                1.0 / f.rate
+            } else if let Some(em) = ems.first() {
+                let pps = (em.bp.emit_rate.mid_y().max(em.bp.emit_rate.max_abs_y() * 0.5)
+                    * crate::effects::MOHO_TICK_HZ)
+                    .max(0.05);
+                // At most two generations of particles alive at once (FA's long-lived additive
+                // glows would otherwise stack into a white-out).
+                let life = (em.bp.lifetime_curve.mid_y().abs() / crate::effects::MOHO_TICK_HZ).clamp(0.18, 3.2);
+                (IDLE_EMIT_CAP.min(em.burst_count.max(1)) as f32 / pps).max(life * 0.5).clamp(0.1, 3.0)
+            } else {
+                1.0 / proc_kind.map_or(1.0, |k| k.default_rate())
+            };
+            // Stopped gated effects run on the always clock (the red status light).
+            let clk = if running { st.idle_fx_t[g] } else { st.idle_fx_t[0] };
+            let ph = crate::vfx::hash32(u.id.wrapping_mul(31).wrapping_add(k as u32)) as f32 / u32::MAX as f32;
+            let fired = ((clk / period + ph).floor() - ((clk - dt) / period + ph).floor()).clamp(0.0, 2.0) as usize;
+            if fired == 0 {
+                continue;
+            }
+            for pt in &f.points {
+                let pos = transform_inst_point(&inst, *pt);
+                for _ in 0..fired {
+                    for em in &ems {
+                        out.vfx.push(VfxOp::IdleEmitter(em, pos, f.scale * 0.85 * render_scale, max_size));
+                    }
+                    if let Some(kind) = proc_kind {
+                        let rgb = if running { f.color } else { [1.0, 0.2, 0.15] };
+                        out.vfx.push(VfxOp::IdleProc(kind, pos, rgb, f.scale * s_inst.max(0.2)));
+                    }
+                }
+            }
         }
     }
 
@@ -2796,6 +3110,7 @@ fn collect_display_anim_paths(info: &crate::scene::UnitDisplayInfo, out: &mut BT
         &info.reload_anim,
         &info.water_anim,
         &info.surface_anim,
+        &info.looping_anim,
     ]
     .into_iter()
     .flatten()
@@ -3098,6 +3413,137 @@ fn build_unit_rig_and_fx(
     (rig, fx, lod_cutoff)
 }
 
+/// Phase 179: FA structure idle life extracted from the unit scripts, plus FA's
+/// `EffectTemplates` (expands `IdleEffect.template`).
+#[derive(Debug, Default)]
+struct FaIdle {
+    lives: BTreeMap<String, crate::structure_idle::IdleLife>,
+    templates: BTreeMap<String, Vec<String>>,
+}
+
+impl FaIdle {
+    fn load(game_dir: &Path, catalog: &crate::skirmish::Catalog) -> Self {
+        if !crate::structure_idle::enabled() {
+            return Self::default();
+        }
+        let ids: Vec<String> = catalog
+            .types
+            .iter()
+            .filter(|(_, t)| t.role.is_structure() && t.ext.content_art.is_none())
+            .map(|(k, _)| k.clone())
+            .collect();
+        let (ex, templates) = crate::structure_idle::extract_fa_full(game_dir, &ids);
+        let lives = ex.into_iter().filter(|(_, e)| !e.life.is_empty()).map(|(k, e)| (k, e.life)).collect();
+        Self { lives, templates }
+    }
+
+    /// The idle life `utype` draws: its blueprint's `Display.IdleLife`, else the extraction.
+    fn life_of<'a>(
+        &'a self,
+        id: &str,
+        utype: &'a crate::skirmish::UnitType,
+    ) -> Option<&'a crate::structure_idle::IdleLife> {
+        if !crate::structure_idle::enabled() {
+            return None;
+        }
+        utype.ext.idle_life.as_deref().or_else(|| self.lives.get(id))
+    }
+
+    /// Every emitter blueprint an idle effect of `catalog` may spawn.
+    fn emitter_paths(&self, catalog: &crate::skirmish::Catalog) -> Vec<String> {
+        let mut out = BTreeSet::new();
+        for (id, t) in &catalog.types {
+            let Some(life) = self.life_of(id, t) else { continue };
+            for e in &life.effects {
+                for off in [false, true] {
+                    out.extend(crate::structure_idle::effect_emitters(e, &self.templates, off));
+                }
+            }
+        }
+        out.into_iter().collect()
+    }
+}
+
+fn rig_names(scm: &ScmMesh) -> Vec<&str> {
+    scm.bones.iter().map(|b| b.name.as_str()).collect()
+}
+
+/// Phase 179: render assets of content-package units that declare `Display.IdleLife`
+/// (rig from the package art's LOD0, normalised like `play::UnitMeshCache`'s template).
+fn content_idle_assets(
+    catalog: &crate::skirmish::Catalog,
+    templates: &BTreeMap<String, Vec<String>>,
+) -> Vec<(String, UnitRenderAssets)> {
+    let mut cache: BTreeMap<String, Option<crate::asset_import::ContentUnit>> = BTreeMap::new();
+    let mut out = Vec::new();
+    if !crate::structure_idle::enabled() {
+        return out;
+    }
+    for (id, utype) in &catalog.types {
+        let (Some(art), Some(life)) = (utype.ext.content_art.as_deref(), utype.ext.idle_life.as_deref()) else {
+            continue;
+        };
+        let cu = cache.entry(art.to_string()).or_insert_with(|| {
+            catalog.content_dirs.iter().find_map(|d| crate::asset_import::load_content_unit(d, art).ok())
+        });
+        let Some(cu) = cu.as_ref() else { continue };
+        let Some(scm) = cu.lods.first().map(|l| &l.0) else { continue };
+        let Some(b) = scm.bounds else { continue };
+        if scm.bones.is_empty() || scm.vertices.is_empty() {
+            continue;
+        }
+        let span = (utype.size[0].max(utype.size[2]) as f32 / crate::sim::SCALE as f32).max(1.6);
+        let (norm_offset, norm_scale) = normalization_for_bounds(b.min, b.max, span);
+        let mut rig = crate::sca::UnitRig::new(scm.bones.clone(), norm_offset, norm_scale);
+        let names = rig_names(scm);
+        let clip = |k: &str| {
+            let (_, a, _) = cu.clips.iter().find(|(n, _, _)| n.eq_ignore_ascii_case(k))?;
+            crate::sca::AnimClip::new(a.clone(), &names)
+        };
+        let (Some(idle), idle_res) = build_idle_runtime(&mut rig, life, templates, &clip) else { continue };
+        let norm = |p: [f32; 3]| {
+            [
+                (p[0] - norm_offset[0]) * norm_scale,
+                (p[1] - norm_offset[1]) * norm_scale,
+                (p[2] - norm_offset[2]) * norm_scale,
+            ]
+        };
+        let ground = PoseGround::new(
+            scm.vertices.iter().map(|v| (norm(v.position), u32::from(v.bone_indices[0]))),
+            utype.role.is_structure(),
+        );
+        let audit = UnitLodAudit {
+            id: id.clone(),
+            loaded_levels: 1,
+            triangles: vec![scm.indices.len() / 3],
+            rigged: true,
+            ..UnitLodAudit::default()
+        };
+        out.push((
+            id.clone(),
+            UnitRenderAssets {
+                id: id.clone(),
+                rig: Some(rig),
+                vertex_bones: scm.vertices.iter().map(|v| f32::from(v.bone_indices[0])).collect(),
+                lods: Vec::new(),
+                lod_cutoffs: vec![crate::gpu_cull::NEVER],
+                audit,
+                height: (b.max[1] * norm_scale).max(0.2),
+                fx: UnitFxInfo::default(),
+                half_ext: [
+                    0.5 * (b.max[0] - b.min[0]).abs() * norm_scale,
+                    0.5 * (b.max[2] - b.min[2]).abs() * norm_scale,
+                ],
+                ground,
+                hover_elevation: 0.0,
+                idle: Some(idle),
+                idle_res: Some(idle_res),
+            },
+        ));
+    }
+    out
+}
+
 impl LivingBattlefield {
     /// Loads rigs (`.scm` skeleton + walk/idle/death/work/fire/door/upgrade/activate/gear `.sca`
     /// clips + weapon/build/transport/procedural bones), LOD1 meshes/textures, projectile meshes
@@ -3109,7 +3555,20 @@ impl LivingBattlefield {
             // Phase 141: without an install every unit still gets its procedural symbol.
             let list: Vec<String> = icon_names.values().cloned().collect();
             let atlas = crate::scene::load_strategic_icon_atlas(None, &list);
-            return Self { icon_names: Arc::new(icon_names), icon_atlas: Some(Arc::new(atlas)), ..Self::default() };
+            // Phase 179: content structures still come alive (rig from their package art).
+            let mut assets = Vec::new();
+            let mut asset_index = HashMap::new();
+            for (id, a) in content_idle_assets(catalog, &BTreeMap::new()) {
+                asset_index.insert(id, assets.len());
+                assets.push(a);
+            }
+            return Self {
+                assets: Arc::new(assets),
+                asset_index: Arc::new(asset_index),
+                icon_names: Arc::new(icon_names),
+                icon_atlas: Some(Arc::new(atlas)),
+                ..Self::default()
+            };
         };
         let units_scd = crate::scd::gamedata_dir(game_dir).join("units.scd");
         let ids: Vec<String> = catalog.types.keys().cloned().collect();
@@ -3118,7 +3577,15 @@ impl LivingBattlefield {
         let (assets, proj_meshes, atlas, effects) = std::thread::scope(|scope| {
             let atlas_job = scope.spawn(|| crate::scene::load_strategic_icon_atlas(Some(game_dir), &icon_list));
             let effects_ids = ids.clone();
-            let effects_job = scope.spawn(move || crate::effects::load_effect_library(game_dir, &effects_ids));
+            // Phase 179: FA structure idle life (script extraction) first, handed to the rig
+            // pass; its emitters then compile with the effect library.
+            let (idle_tx, idle_rx) = std::sync::mpsc::channel::<Arc<FaIdle>>();
+            let effects_job = scope.spawn(move || {
+                let idle = Arc::new(FaIdle::load(game_dir, catalog));
+                let paths = idle.emitter_paths(catalog);
+                let _ = idle_tx.send(Arc::clone(&idle));
+                (crate::effects::load_effect_library_with(game_dir, &effects_ids, &paths), idle)
+            });
 
             // Pass 1: blueprints, meshes and LOD1 textures in one archive sweep.
             let mut wanted = BTreeSet::new();
@@ -3255,6 +3722,7 @@ impl LivingBattlefield {
 
             // Phase 94: low-end mode decodes LOD textures from a smaller mip level.
             let tex_max = crate::low_end::RenderProfile::current().max_mesh_texture();
+            let fa_idle = idle_rx.recv().unwrap_or_default();
             let built: Vec<Option<UnitRenderAssets>> = par_map_ordered(&ids, threads, |i, id| {
                 let utype = catalog.types.get(id)?;
                 // Same candidate order as `play::UnitMeshCache` so vertex bone indices line up.
@@ -3286,8 +3754,20 @@ impl LivingBattlefield {
                     idle_scripts.contains(&dir_key),
                     &proj_key,
                 );
+                // Phase 179: idle rotators / sliders / clips / effects of the structure.
+                let mut rig = rig;
+                let (idle, idle_res) = fa_idle.life_of(id, utype).map_or((None, None), |life| {
+                    let inf = infos[i].as_ref();
+                    let clip = |k: &str| {
+                        let p = inf.and_then(|inf| display_clip_path(inf, k))?;
+                        crate::sca::AnimClip::new(anims.get(&lc_norm(p))?.clone(), &rig_names(&scm))
+                    };
+                    let (rt, res) = build_idle_runtime(&mut rig, life, &fa_idle.templates, &clip);
+                    (rt, Some(res))
+                });
                 let rig = (!scm.bones.is_empty()
                     && (rig.is_animated()
+                        || idle.is_some()
                         || !rig.controls.muzzle_bones.is_empty()
                         || !rig.controls.build_effect_bones.is_empty()
                         || !rig.controls.transport_attach_bones.is_empty()))
@@ -3468,6 +3948,8 @@ impl LivingBattlefield {
                     half_ext,
                     ground,
                     hover_elevation,
+                    idle,
+                    idle_res,
                 })
             });
             let mut assets = Vec::new();
@@ -3479,7 +3961,14 @@ impl LivingBattlefield {
                     asset_index.insert(id, idx);
                 }
             }
-            ((assets, asset_index), proj_meshes, atlas_job.join().ok(), effects_job.join().unwrap_or_default())
+            for (id, a) in content_idle_assets(catalog, &fa_idle.templates) {
+                if let std::collections::hash_map::Entry::Vacant(v) = asset_index.entry(id) {
+                    v.insert(assets.len());
+                    assets.push(a);
+                }
+            }
+            let effects = effects_job.join().map(|(lib, _)| lib).unwrap_or_default();
+            ((assets, asset_index), proj_meshes, atlas_job.join().ok(), effects)
         });
 
         Self {
@@ -5296,6 +5785,12 @@ fn skin_unit(
         door_open: if rig.controls.door_bones.is_empty() { 0.0 } else { st.door_open },
         gear_deploy: if rig.controls.gear_bones.is_empty() { 0.0 } else { st.gear_deploy },
         nacelle_tilt,
+        idle_clock: if rig.controls.idle_bones.is_empty() { [0.0; 2] } else { st.idle_clock },
+        idle_open: if rig.controls.idle_bones.is_empty() { [0.0; 2] } else { st.idle_open },
+    };
+    let hold_open_t = match (&rig.hold_open, asset.idle.as_ref()) {
+        (Some(_), Some(i)) => st.idle_open[usize::from(i.open_gate.min(1))],
+        _ => 0.0,
     };
     let (work_w, work_t) = (st.work_w, st.work_t);
     let door_w = if rig.door.is_some() { st.door_open } else { 0.0 };
@@ -5327,7 +5822,8 @@ fn skin_unit(
         || transport_open_w > 1e-3
         || unpack_w > 1e-3
         || fire_elapsed >= 0.0
-        || reload_elapsed >= 0.0;
+        || reload_elapsed >= 0.0
+        || hold_open_t > 1e-4;
     if mode == AnimMode::Rest && !blending && !has_overlay && proc_pose.is_neutral() {
         return (inst, None);
     }
@@ -5360,6 +5856,7 @@ fn skin_unit(
         unpack_w,
         fire_elapsed,
         reload_elapsed,
+        hold_open_t,
         proc_pose,
     };
     (inst, Some(job))
@@ -5712,6 +6209,18 @@ pub fn cmd_anim_coverage(args: &[String]) -> Result<(), String> {
         .map(|(_, a)| std::path::PathBuf::from(a))
         .unwrap_or_else(crate::scd::default_game_dir);
 
+    // Phase 179: `--idle` reports only the structure idle life (works without FA data).
+    let idle_only = args.iter().any(|a| a == "--idle");
+    let has_fa = crate::scd::gamedata_dir(&game_dir).join("units.scd").is_file();
+    if idle_only || !has_fa {
+        let rows = compute_idle_coverage(has_fa.then_some(game_dir.as_path()))?;
+        if !idle_only && !json {
+            println!("anim coverage: FA data not found ({}); content units only", game_dir.display());
+        }
+        cmd_idle_coverage(args, &rows, idle_only, json);
+        return Ok(());
+    }
+
     let full = compute_anim_coverage(&game_dir)?;
     let units: Vec<UnitAnimAudit> = full
         .units
@@ -5800,6 +6309,7 @@ pub fn cmd_anim_coverage(args: &[String]) -> Result<(), String> {
         let fp = if fm.is_empty() { 100.0 } else { fc as f64 * 100.0 / fm.len() as f64 };
         println!("    {fkey:<10} mobile {fc:>2}/{:<2} ({fp:5.1}%) | total roster {ft:>3}", fm.len());
     }
+    cmd_idle_coverage(args, &compute_idle_coverage(Some(&game_dir))?, false, false);
 
     if show_missing {
         let missing_mob: Vec<&UnitAnimAudit> =
@@ -5813,6 +6323,436 @@ pub fn cmd_anim_coverage(args: &[String]) -> Result<(), String> {
             }
         }
     }
+    Ok(())
+}
+
+/// Phase 179: one structure of the idle-life coverage report.
+#[derive(Debug, Clone)]
+pub struct IdleCoverageRow {
+    pub id: String,
+    pub faction: String,
+    /// `fa` (script extraction) or `bp` (`Display.IdleLife`).
+    pub source: &'static str,
+    pub summary: String,
+    pub res: Option<IdleResolve>,
+    /// Effects drawn (an emitter compiled or a procedural kind) / effects resolved.
+    pub fx_drawn: (usize, usize),
+    pub notes: Vec<crate::structure_idle::Note>,
+    pub waiver: Option<&'static str>,
+}
+
+impl IdleCoverageRow {
+    /// Why this row is not fully drawn (`None`: drawn, or waived by name).
+    pub fn gap(&self) -> Option<String> {
+        if self.waiver.is_some() {
+            return None;
+        }
+        let mut why = Vec::new();
+        match &self.res {
+            None => why.push("no render asset / rig".to_string()),
+            Some(r) => {
+                for (name, (ok, tot)) in
+                    [("rotators", r.rotators), ("sliders", r.sliders), ("clips", r.clips), ("effects", r.effects)]
+                {
+                    if ok < tot {
+                        why.push(format!("{name} {ok}/{tot}"));
+                    }
+                }
+            }
+        }
+        if self.fx_drawn.0 < self.fx_drawn.1 {
+            why.push(format!("effects drawn {}/{}", self.fx_drawn.0, self.fx_drawn.1));
+        }
+        for n in &self.notes {
+            if n.kind == crate::structure_idle::NoteKind::Unread {
+                why.push(format!("unread: {}", n.text));
+            }
+        }
+        (!why.is_empty()).then(|| why.join("; "))
+    }
+}
+
+/// Faction key of a unit id (FA's second letter, content ids' prefix).
+fn idle_faction(id: &str) -> String {
+    if let Some((pre, _)) = id.split_once('_') {
+        return pre.to_string();
+    }
+    match id.as_bytes().get(1).map(u8::to_ascii_uppercase) {
+        Some(b'E') => "uef",
+        Some(b'A') => "aeon",
+        Some(b'R') => "cybran",
+        Some(b'S') => "seraphim",
+        _ => "-",
+    }
+    .to_string()
+}
+
+/// Phase 179: a catalog of the content packages' units alone (no FA data: the synthetic
+/// probe catalog plus every `*_unit.bp` of `mods`), for idle coverage and snapshots.
+pub fn content_only_catalog(mods: &[crate::mods::Mod]) -> crate::skirmish::Catalog {
+    let (_, mut catalog) = crate::perf_cmds::synthetic_probe_map_and_catalog();
+    for m in mods {
+        for (path, text) in &m.files {
+            if !path.to_ascii_lowercase().ends_with("_unit.bp") {
+                continue;
+            }
+            let Ok(root) = crate::blueprint::parse_blueprint(text) else { continue };
+            let Some(id) = root.get_str("BlueprintId").map(str::to_ascii_uppercase) else { continue };
+            let info = crate::roster::BpInfo::from_blueprint(&id, &root);
+            let role = crate::roster::infer_role(&info).unwrap_or(if info.has("STRUCTURE") {
+                crate::skirmish::Role::MassStorage
+            } else {
+                crate::skirmish::Role::Mobile
+            });
+            catalog.types.insert(id.clone(), crate::skirmish::UnitType::from_blueprint(&id, role, &root));
+        }
+        if let Some(d) = &m.dir {
+            catalog.content_dirs.push(d.clone());
+        }
+    }
+    catalog
+}
+
+/// Phase 179: the structure idle-life coverage: every FA structure the script extraction
+/// found idle life (or an unread pattern) for, and every content unit declaring
+/// `Display.IdleLife` (plus content economy / intel structures missing one), resolved
+/// against the rigs, clips and effect library the renderer loads. Works without FA data
+/// (content rows only).
+pub fn compute_idle_coverage(game_dir: Option<&Path>) -> Result<Vec<IdleCoverageRow>, String> {
+    let mods = crate::faction::mods_with_content(None);
+    let fa = game_dir.filter(|g| crate::scd::gamedata_dir(g).join("units.scd").is_file());
+    let catalog = match fa {
+        Some(g) => crate::skirmish::Catalog::load_with_mods(g, &mods)?,
+        None => content_only_catalog(&mods),
+    };
+    let living = LivingBattlefield::load(fa, &catalog);
+    let extracted = match fa {
+        Some(g) => {
+            let ids: Vec<String> = catalog
+                .types
+                .iter()
+                .filter(|(_, t)| t.role.is_structure() && t.ext.content_art.is_none())
+                .map(|(k, _)| k.clone())
+                .collect();
+            crate::structure_idle::extract_fa(g, &ids)
+        }
+        None => BTreeMap::new(),
+    };
+    let row_for = |id: &str, source: &'static str, life: &crate::structure_idle::IdleLife| {
+        let asset = living.asset(id);
+        let res = asset.and_then(|a| a.idle_res);
+        let fx_drawn = asset.and_then(|a| a.idle.as_ref()).map_or((0, 0), |rt| {
+            let drawn = rt
+                .fx
+                .iter()
+                .filter(|f| {
+                    f.kind.is_some()
+                        || f.emitters.iter().chain(&f.emitters_off).any(|p| living.effects.idle_emitter(p).is_some())
+                })
+                .count();
+            // Refraction-only effects compile but are skipped by design (no refraction pass).
+            (drawn, rt.fx.len())
+        });
+        IdleCoverageRow {
+            id: id.to_string(),
+            faction: idle_faction(id).to_ascii_lowercase(),
+            source,
+            summary: life.summary(),
+            res,
+            fx_drawn,
+            notes: Vec::new(),
+            waiver: crate::structure_idle::waiver(id),
+        }
+    };
+    let mut rows = Vec::new();
+    for (id, ex) in &extracted {
+        if ex.life.is_empty() && ex.notes.is_empty() {
+            continue;
+        }
+        let mut row = row_for(id, "fa", &ex.life);
+        if ex.life.is_empty() {
+            row.res = Some(IdleResolve::default());
+        }
+        row.notes = ex.notes.clone();
+        rows.push(row);
+    }
+    for (id, t) in &catalog.types {
+        if t.ext.content_art.is_none() {
+            continue;
+        }
+        match t.ext.idle_life.as_deref() {
+            Some(life) => rows.push(row_for(id, "bp", life)),
+            None if crate::structure_idle::wants_idle_life(t) => {
+                let mut row = row_for(id, "bp", &crate::structure_idle::IdleLife::default());
+                row.notes.push(crate::structure_idle::Note {
+                    kind: crate::structure_idle::NoteKind::Unread,
+                    text: "economy / intel structure without Display.IdleLife".into(),
+                });
+                row.res = Some(IdleResolve::default());
+                rows.push(row);
+            }
+            None => {}
+        }
+    }
+    rows.sort_by(|a, b| a.faction.cmp(&b.faction).then_with(|| a.id.cmp(&b.id)));
+    Ok(rows)
+}
+
+fn cmd_idle_coverage(args: &[String], rows: &[IdleCoverageRow], detail: bool, json: bool) {
+    let only_fac =
+        args.iter().position(|a| a == "--faction").and_then(|i| args.get(i + 1)).map(|s| s.to_ascii_lowercase());
+    let rows: Vec<&IdleCoverageRow> =
+        rows.iter().filter(|r| only_fac.as_ref().is_none_or(|f| r.faction.starts_with(f.as_str()))).collect();
+    let gaps: Vec<(&IdleCoverageRow, String)> = rows.iter().filter_map(|r| Some((*r, r.gap()?))).collect();
+    let waived = rows.iter().filter(|r| r.waiver.is_some()).count();
+    let drawn = rows.len() - gaps.len() - waived;
+    let mut facs: BTreeMap<&str, (usize, usize, usize)> = BTreeMap::new();
+    for r in &rows {
+        let e = facs.entry(r.faction.as_str()).or_default();
+        e.0 += 1;
+        if r.waiver.is_some() {
+            e.2 += 1;
+        } else if r.gap().is_none() {
+            e.1 += 1;
+        }
+    }
+    if json {
+        let fac_json: Vec<String> = facs
+            .iter()
+            .map(|(f, (n, d, w))| format!("\"{f}\":{{\"rows\":{n},\"drawn\":{d},\"waived\":{w}}}"))
+            .collect();
+        println!(
+            "{{\"idle_life\":{{\"rows\":{},\"drawn\":{drawn},\"waived\":{waived},\"gaps\":{},\"factions\":{{{}}}}}}}",
+            rows.len(),
+            gaps.len(),
+            fac_json.join(",")
+        );
+        return;
+    }
+    let pct = if rows.is_empty() { 100.0 } else { (drawn + waived) as f64 * 100.0 / rows.len() as f64 };
+    println!(
+        "  structure idle life (Phase 179): {} units, drawn {drawn}, waived {waived}, gaps {} ({pct:.1}% drawn or waived)",
+        rows.len(),
+        gaps.len()
+    );
+    for (f, (n, d, w)) in &facs {
+        println!("    {f:<10} {d:>3} drawn + {w:>2} waived / {n:>3}");
+    }
+    for (r, why) in &gaps {
+        println!("    GAP {:<26} {:<3} {}", r.id, r.source, why);
+    }
+    if detail {
+        for r in &rows {
+            let res = r.res.map_or_else(
+                || "-".to_string(),
+                |x| {
+                    format!(
+                        "rot {}/{} slide {}/{} clip {}/{} fx {}/{} drawn {}",
+                        x.rotators.0,
+                        x.rotators.1,
+                        x.sliders.0,
+                        x.sliders.1,
+                        x.clips.0,
+                        x.clips.1,
+                        x.effects.0,
+                        x.effects.1,
+                        r.fx_drawn.0
+                    )
+                },
+            );
+            println!("    {:<26} {:<9} {:<3} {:<30} {res}", r.id, r.faction, r.source, r.summary);
+            if let Some(w) = r.waiver {
+                println!("        waiver: {w}");
+            }
+            for n in &r.notes {
+                println!("        {}: {}", n.kind.name(), n.text);
+            }
+        }
+    }
+}
+
+/// Phase 179: the T1–T3 power generators of every faction (FA's four, then the content
+/// factions), for snapshots and the idle timing base.
+pub const IDLE_PGENS: [(&str, [&str; 3]); 7] = [
+    ("uef", ["UEB1101", "UEB1201", "UEB1301"]),
+    ("aeon", ["UAB1101", "UAB1201", "UAB1301"]),
+    ("cybran", ["URB1101", "URB1201", "URB1301"]),
+    ("seraphim", ["XSB1101", "XSB1201", "XSB1301"]),
+    ("bloom", ["BLOOM_SUN_SPIRE", "BLOOM_SUN_SPIRE_T2", "BLOOM_SUN_SPIRE_T3"]),
+    ("lattice", ["LATTICE_CORE", "LATTICE_CORE_T2", "LATTICE_CORE_T3"]),
+    ("rustborn", ["RUSTBORN_GENERATOR", "RUSTBORN_REACTOR_TRUCK_T2", "RUSTBORN_REACTOR_TRUCK_T3"]),
+];
+
+/// Phase 179: a sandbox on `map_name` with the content factions loaded, and a flat dry spot.
+fn idle_sandbox(
+    game_dir: &Path,
+    map_name: &str,
+) -> Result<(crate::skirmish::Skirmish, crate::skirmish::MapContext, crate::skirmish::Catalog, (i64, i64)), String> {
+    use crate::sim::SCALE;
+    use crate::skirmish::{Catalog, GameOptions, MapContext, Skirmish, VictoryCondition};
+    let catalog = Catalog::load_with_mods(game_dir, &crate::faction::mods_with_content(None))?;
+    let map = MapContext::load(game_dir, map_name)?;
+    let w = Skirmish::on_map(catalog.clone(), &map, &[(0, 0), (1, 1)], 1)?
+        .with_options(GameOptions { victory: VictoryCondition::Sandbox, ..Default::default() });
+    let s = w.armies()[0].start;
+    let mut center = s;
+    'ring: for ring in 2..24i64 {
+        for (dx, dz) in [(1, 0), (0, 1), (-1, 0), (0, -1), (1, 1), (-1, 1), (1, -1), (-1, -1)] {
+            let (cx, cz) = (s.0 + dx * ring * 8 * SCALE, s.1 + dz * ring * 8 * SCALE);
+            let ok = (-2..=2).all(|k: i64| {
+                let (fx, fz) = ((cx + k * 6 * SCALE) as f32 / SCALE as f32, cz as f32 / SCALE as f32);
+                let h = crate::scene::sample_scmap_height(&map.scmap, fx, fz);
+                !map.scmap.water.has_water || h > map.scmap.water.elevation + 0.8
+            });
+            if ok && w.site_is_free("UEB1301", cx, cz) {
+                center = (cx, cz);
+                break 'ring;
+            }
+        }
+    }
+    Ok((w, map, catalog, center))
+}
+
+/// Phase 179: `farust anim --idle-snapshots DIR [GAME_DIR] [--map M] [--size WxH]`: per
+/// faction, its T1–T3 power generators side by side as a short frame sequence
+/// (`<faction>_pgens_f<k>.png`, 0.4 s apart) after they ran a few seconds.
+pub fn cmd_idle_snapshots(
+    game_dir: &Path,
+    map_name: &str,
+    out_dir: &Path,
+    width: u32,
+    height: u32,
+) -> Result<(), String> {
+    use crate::sim::SCALE;
+    std::fs::create_dir_all(out_dir).map_err(|e| format!("create {}: {e}", out_dir.display()))?;
+    let (_, _, catalog, _) = idle_sandbox(game_dir, map_name)?;
+    let meshes = crate::play::UnitMeshCache::load(Some(game_dir), &catalog);
+    let aspect = width as f32 / height.max(1) as f32;
+    for (fac, ids) in IDLE_PGENS {
+        let (mut w, map, _, c) = idle_sandbox(game_dir, map_name)?;
+        let spacing = if fac == "uef" || fac == "aeon" || fac == "cybran" || fac == "seraphim" { 7 } else { 4 };
+        for (k, id) in ids.iter().enumerate() {
+            let dx = (k as i64 - 1) * spacing * SCALE;
+            if w.spawn_unit(0, id, (c.0 + dx, c.1)).is_none() {
+                return Err(format!("cannot spawn {id} ({fac})"));
+            }
+        }
+        let mut session = crate::play::PlaySession::new(w, 0, true, 1);
+        session.fog_of_war = false;
+        let (fx, fz) = (c.0 as f32 / SCALE as f32, c.1 as f32 / SCALE as f32);
+        let fy = crate::play::sample_terrain_y(&map.scmap, fx, fz);
+        let mut cam = OrbitCamera::for_map(map.scmap.map_width, map.scmap.map_height, fy, aspect);
+        cam.target = [fx, fy + 1.2, fz];
+        cam.distance = if spacing == 7 { 26.0 } else { 17.0 };
+        cam.yaw = 0.35;
+        cam.pitch = 0.38;
+        for _ in 0..40 {
+            session.interp.borrow_mut().capture_before_step(&session.world);
+            session.world.step();
+            let _ = crate::play::build_skirmish_render_frame(&session, &map.scmap, &meshes, &cam);
+        }
+        for f in 0..3 {
+            for _ in 0..4 {
+                session.interp.borrow_mut().capture_before_step(&session.world);
+                session.world.step();
+                let _ = crate::play::build_skirmish_render_frame(&session, &map.scmap, &meshes, &cam);
+            }
+            let out = out_dir.join(format!("{fac}_pgens_f{f}.png"));
+            let gpu = crate::play::render_skirmish_snapshot(
+                Some(game_dir),
+                &session,
+                &map,
+                &meshes,
+                width,
+                height,
+                &out,
+                Some(cam.clone()),
+            )?;
+            println!(
+                "snapshot [{fac} pgens f{f}]: {} ({width}x{height}, {gpu}, tick={})",
+                out.display(),
+                session.world.tick()
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Phase 179: `farust anim --idle-bench [GAME_DIR] [--frames N]`: a 40-structure base (each
+/// faction's T1–T3 power generators plus mass extractors / fabricators / radars) rendered
+/// headless; prints CPU ms per frame for the frame build + bone palette sampling. Run with
+/// `FARUST_IDLE_LIFE=0` for the before number.
+pub fn cmd_idle_bench(game_dir: &Path, frames: usize) -> Result<(), String> {
+    use crate::sim::SCALE;
+    let (mut w, map, catalog, c) = idle_sandbox(game_dir, "SCMP_001")?;
+    let extra = [
+        "UEB1103",
+        "UAB1103",
+        "URB1103",
+        "XSB1103",
+        "UEB3101",
+        "UAB3101",
+        "URB3101",
+        "XSB3101",
+        "UEB1104",
+        "UAB1104",
+        "URB1104",
+        "XSB1104",
+        "BLOOM_TAP_ROOT",
+        "LATTICE_SIPHON",
+        "RUSTBORN_TAPPER",
+        "LATTICE_WELL",
+        "BLOOM_MYCELIUM_SENSOR",
+        "LATTICE_LISTENING_ARRAY",
+        "URB1301",
+    ];
+    let mut ids: Vec<&str> = IDLE_PGENS.iter().flat_map(|(_, l)| l.iter().copied()).collect();
+    ids.extend(extra);
+    ids.truncate(40);
+    let mut placed = 0;
+    for (k, id) in ids.iter().enumerate() {
+        let (gx, gz) = ((k % 8) as i64 - 4, (k / 8) as i64 - 2);
+        if w.spawn_unit(0, id, (c.0 + gx * 7 * SCALE, c.1 + gz * 7 * SCALE)).is_some() {
+            placed += 1;
+        }
+    }
+    let t0 = std::time::Instant::now();
+    let meshes = crate::play::UnitMeshCache::load(Some(game_dir), &catalog);
+    let load_ms = t0.elapsed().as_secs_f64() * 1e3;
+    let mut session = crate::play::PlaySession::new(w, 0, true, 1);
+    session.fog_of_war = false;
+    let (fx, fz) = (c.0 as f32 / SCALE as f32, c.1 as f32 / SCALE as f32);
+    let fy = crate::play::sample_terrain_y(&map.scmap, fx, fz);
+    let mut cam = OrbitCamera::for_map(map.scmap.map_width, map.scmap.map_height, fy, 16.0 / 9.0);
+    cam.target = [fx, fy, fz];
+    cam.distance = 70.0;
+    cam.pitch = 0.6;
+    let mut times = Vec::with_capacity(frames);
+    let mut pose_jobs = 0usize;
+    for f in 0..frames + 30 {
+        if f % 6 == 0 {
+            session.interp.borrow_mut().capture_before_step(&session.world);
+            session.world.step();
+        }
+        let t = std::time::Instant::now();
+        let _ = crate::play::build_skirmish_render_frame(&session, &map.scmap, &meshes, &cam);
+        let pal = meshes.living.palette_snapshot();
+        let ms = t.elapsed().as_secs_f64() * 1e3;
+        if f >= 30 {
+            times.push(ms);
+            pose_jobs = pal.len();
+        }
+    }
+    times.sort_by(f64::total_cmp);
+    let p = |q: f64| times[((times.len() - 1) as f64 * q) as usize];
+    let mean = times.iter().sum::<f64>() / times.len().max(1) as f64;
+    println!(
+        "idle bench: {placed} structures, idle life {}, {frames} frames: mean {mean:.3} ms, p50 {:.3}, p95 {:.3}, p99 {:.3} (frame build + palette, {pose_jobs} bone matrices; asset load {load_ms:.0} ms)",
+        if crate::structure_idle::enabled() { "on" } else { "off" },
+        p(0.5),
+        p(0.95),
+        p(0.99)
+    );
     Ok(())
 }
 

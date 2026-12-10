@@ -10,6 +10,16 @@ of every phase are in `docs/PLAN.md`.
 
 ### rules v29 — current (protocol v31, replay header v9, settings schema 16)
 
+- **Phase 179: living structures** (no rules or protocol change). Finished structures now
+  come alive: FA power generators spin and glow (the UEF T1 turbines, Aeon and Seraphim
+  ambient effects, the Seraphim T3 orb, Cybran status lights and exhaust), radar dishes
+  turn, sonar buoys ping, mass fabricators open and spin, and status lights blink. All of
+  it is read from the FA unit scripts and blueprints (184 structures, 100 % drawn or
+  named as a waiver in `farust anim --coverage --idle`). Effects that FA stops when a unit
+  is paused, short of power or has its intel off stop here too. Every Bloom, Lattice and
+  Rustborn economy and intel structure has its own idle motion and effects, also without
+  FA data. Mods declare the same thing in a blueprint as `Display.IdleLife` (see the
+  modding guide, "Living structures").
 - **Phase 175b: menu motion and UI performance** (no rules or protocol change). Menu
   buttons now press in, the main-menu hub panel and dropdown / dialog overlays slide and
   fade in (all at most 150 ms, all off with reduced motion), and dropdown lists ease

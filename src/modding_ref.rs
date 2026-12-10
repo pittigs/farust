@@ -471,12 +471,20 @@ pub const BP_EXTENSIONS: &[(&str, &[BpKey])] = &[
     ),
     (
         "Presentation",
-        &[k(
-            "Display.ContentUnit",
-            "string",
-            "skirmish.rs",
-            "Art id of a content-package unit (mesh, textures, icon imported with `farust asset import`).",
-        )],
+        &[
+            k(
+                "Display.ContentUnit",
+                "string",
+                "skirmish.rs",
+                "Art id of a content-package unit (mesh, textures, icon imported with `farust asset import`).",
+            ),
+            k(
+                "Display.IdleLife",
+                "idle-life table",
+                "skirmish.rs",
+                "Presentation-only idle motion and ambient effects (Phase 179): bone rotators and sliders, the art's idle / open / loop clips and particle effects, drawn while the unit is finished; `When = 'Active'` items stop while it is paused, unpowered, intel-off or stunned. Never read by the simulation. Schema: [Living structures](../idle-life.md).",
+            ),
+        ],
     ),
     (
         "Abilities (Phase 89)",
