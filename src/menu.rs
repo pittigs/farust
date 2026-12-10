@@ -68,7 +68,7 @@ use crate::vault::{self, Bookmark, VaultEntry, VaultIndex, VaultQuery};
 pub use first_run_screens::FirstRunStep;
 #[cfg(test)]
 pub use focus_audit::FocusWalk;
-pub use focus_audit::{AuditState, audit_states};
+pub use focus_audit::{AuditState, MenuLatencyRow, audit_states, run_menu_latency_probe, run_menu_profile};
 
 const UNIT_CAPS: [u32; 6] = [250, 500, 1000, 1500, 2000, 0];
 
@@ -728,6 +728,8 @@ struct MenuState {
     kit: widget_glue::KitState,
     /// Phase 169: screen stack, open hub, transitions, Continue sources, backdrop render.
     nav: shell::Nav,
+    /// Phase 175b: menu motion state (press / hub / overlay / scroll easing).
+    motion: std::cell::RefCell<crate::menu_motion::MenuMotion>,
     /// Phase 169: menu sound queued by the last input (the window plays it).
     cue: Option<&'static str>,
 }
@@ -864,6 +866,7 @@ impl MenuState {
             menu_report: Default::default(),
             kit: Default::default(),
             nav: Default::default(),
+            motion: Default::default(),
             cue: None,
         };
         // Phase 96: opt-in update check on a background thread (never blocks startup).
@@ -1604,6 +1607,13 @@ impl MenuState {
     }
 
     fn draw(&self, c: &mut Canvas) {
+        let _p = crate::profiler::scope("menu.draw");
+        // Phase 175b: press animation state for this frame (settled in audits).
+        {
+            let animate = crate::menu_motion::enabled() && !self.snapshot_mode;
+            let now = crate::menu_motion::now();
+            c.press = self.motion.borrow().press_state(now, animate);
+        }
         c.set_classic(self.preview_classic_palette());
         // Phase 169: the breadcrumb trail in front of the header title.
         c.crumb = self.crumb(&self.preview_lang());
@@ -1648,7 +1658,34 @@ impl MenuState {
             c.focus_ring(r);
         }
         // Phase 170: dropdown list, dialog, tooltip, toasts.
+        // Phase 175b: overlays slide/fade in (<=150 ms); a closing overlay replays its
+        // last open frame. Hit tests use the final layout; audits stay settled.
+        let overlay_mark = c.batch_mark();
         self.draw_kit_overlays(c);
+        {
+            let animate = crate::menu_motion::enabled() && !self.snapshot_mode;
+            let now = crate::menu_motion::now();
+            let open = self.kit.dropdown.is_some() || self.kit.dialog.is_some();
+            let mut m = self.motion.borrow_mut();
+            let vis = m.overlay_vis(open, now, animate);
+            if open {
+                crate::menu_motion::capture_since(&c.batches, &overlay_mark, (c.w, c.h), m.overlay_ghost());
+                // List scroll easing: the popup lags the final offset, then settles.
+                let scroll_dy = if let Some((_, _, dd)) = &self.kit.dropdown {
+                    let eased = m.scroll_rows(dd.list.offset as f32, now, animate);
+                    (eased - dd.list.offset as f32) * crate::ui_kit::DROPDOWN_ROW_H
+                } else {
+                    0.0
+                };
+                let dy = crate::menu_motion::MenuMotion::slide_offset(vis) + scroll_dy;
+                crate::menu_motion::transform_since(&mut c.batches, &overlay_mark, c.h, dy, vis);
+            } else if vis > 0.0 && !m.overlay_ghost().is_empty() {
+                let dy = crate::menu_motion::MenuMotion::slide_offset(vis);
+                let ghost = std::mem::take(m.overlay_ghost());
+                crate::menu_motion::replay_into(&mut c.batches, &ghost, c.w, c.h, dy, vis);
+                *m.overlay_ghost() = ghost;
+            }
+        }
         self.draw_menu_report(c);
     }
 
@@ -3241,6 +3278,8 @@ impl MenuState {
     /// logical px); the keyboard focus model activates the focused widget through the same
     /// path (`px` = its centre).
     fn activate(&mut self, h: f32, rect: Rect, act: Action, px: f32) -> MenuEvent {
+        // Phase 175b: the press animation starts with the activation.
+        self.motion.borrow_mut().note_press(rect, crate::menu_motion::now());
         // Phase 169: the click / back sound of the activation.
         self.cue = Some(if self.is_back_action(act) {
             crate::ui_parity::menu_cues::BACK

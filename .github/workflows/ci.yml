@@ -196,6 +196,17 @@ jobs:
           FA_PATH=/nonexistent target/release/farust hud-profile --units 200 --size 1920x1080 --frames 300 \
             --sim-every 1 --gate --max-ratio 0.5 --out target/perf-gate/hud-profile.json
           cat target/perf-gate/hud-profile.json
+      # Phase 175b: menu frame cost (budget 2.0 ms at 1080p per menu state, 3.0 ms
+      # low-end) and menu input latency. Same ratio approach as the HUD gate: the worst
+      # menu state's median draw is divided by a reference sim step on the same thread.
+      # Local ratio ~1.1-1.5x (Keys ~1.0 ms / sim ~0.7-0.9 ms); 3.0x leaves headroom for
+      # runner noise. Every menu input must also show feedback in the next frame < 50 ms.
+      - name: Menu frame-cost and input-latency gate
+        run: |
+          mkdir -p target/perf-gate
+          FA_PATH=/nonexistent target/release/farust menu-profile --size 1920x1080 --frames 30 \
+            --gate --max-ratio 3.0 --out target/perf-gate/menu-profile.json
+          cat target/perf-gate/menu-profile.json
       - name: Upload sim profiles
         if: always()
         uses: actions/upload-artifact@v4

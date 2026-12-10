@@ -10,6 +10,12 @@ of every phase are in `docs/PLAN.md`.
 
 ### rules v29 — current (protocol v31, replay header v9, settings schema 16)
 
+- **Phase 175b: menu motion and UI performance** (no rules or protocol change). Menu
+  buttons now press in, the main-menu hub panel and dropdown / dialog overlays slide and
+  fade in (all at most 150 ms, all off with reduced motion), and dropdown lists ease
+  their scroll. `farust menu-profile` measures every menu screen (worst 1.07 ms, median
+  0.14 ms at 1920×1080 against a 2.0 ms budget) and checks that menu clicks and keys
+  show feedback in the next frame; CI gates both.
 - **Phase 171: skirmish and lobby setup II** (no rules or protocol change). The skirmish
   map list is now a browser: switch between list and thumbnail grid, search by name,
   filter by players / size / land-water / stock-mod-generated / favourites, and sort by

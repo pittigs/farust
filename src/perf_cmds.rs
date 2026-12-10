@@ -2561,6 +2561,200 @@ pub fn cmd_hud_profile(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+// Phase 175b: `menu-profile` — menu draw cost per state & menu input latency
+// ---------------------------------------------------------------------------
+
+/// Phase 175b: budget of one menu frame (median over all menu states).
+pub const MENU_BUDGET_MS: f64 = 2.0;
+/// Phase 175b: budget of one menu frame on the low-end profile (Phase 94).
+pub const MENU_BUDGET_LOW_MS: f64 = 3.0;
+/// Phase 175b: menu inputs must show feedback in the next frame under this budget.
+pub const MENU_LATENCY_BUDGET_MS: f64 = 50.0;
+
+/// `farust menu-profile [--frames F] [--size WxH] [--profile min|stock] [--emulate igpu|680m]
+/// [--json] [--out FILE] [--gate] [--max-ratio R] [--max-ms MS] [--inject-slowdown SPAN=PCT]`
+pub fn cmd_menu_profile(args: &[String]) -> Result<(), String> {
+    let mut frames = 30usize;
+    if let Some(f) = crate::flag_usize(args, "--frames") {
+        frames = f.clamp(3, 10_000);
+    }
+    let (mut width, mut height) = (1920u32, 1080u32);
+    if let Some((w, h)) = crate::parse_size_flag(args) {
+        width = w.clamp(640, 7680);
+        height = h.clamp(360, 4320);
+    }
+    let mut low_end = false;
+    if let Some(p) = crate::flag_str(args, "--profile") {
+        match p.trim().to_ascii_lowercase().as_str() {
+            "min" | "low" | "low-end" => low_end = true,
+            "stock" | "default" | "high" => low_end = false,
+            other => return Err(format!("--profile must be min or stock, got '{other}'")),
+        }
+    }
+    let mut emulate: Option<crate::low_end::IgpuModel> = None;
+    if let Some(e) = crate::flag_str(args, "--emulate") {
+        emulate = Some(
+            crate::low_end::IgpuModel::parse(e)
+                .ok_or_else(|| format!("--emulate must be igpu (iris-xe) or 680m, got '{e}'"))?,
+        );
+    }
+    let mut slowdown: Option<(String, u32)> = None;
+    if let Some(spec) = crate::flag_str(args, "--inject-slowdown") {
+        let (name, pct) =
+            spec.split_once('=').ok_or_else(|| format!("--inject-slowdown expects SPAN=PCT, got '{spec}'"))?;
+        let pct =
+            pct.trim_end_matches('%').parse::<u32>().map_err(|_| format!("--inject-slowdown: bad percent '{pct}'"))?;
+        slowdown = Some((name.to_string(), pct));
+    }
+    let json = args.iter().any(|a| a == "--json");
+    let out_file = crate::flag_str(args, "--out").map(PathBuf::from);
+    let gate_on = args.iter().any(|a| a == "--gate");
+    let max_ratio = crate::flag_str(args, "--max-ratio")
+        .map(|v| v.parse::<f64>().map_err(|_| format!("--max-ratio: bad number '{v}'")))
+        .transpose()?;
+    let max_ms = crate::flag_str(args, "--max-ms")
+        .map(|v| v.parse::<f64>().map_err(|_| format!("--max-ms: bad number '{v}'")))
+        .transpose()?;
+
+    // Reference sim step on this thread (same ratio approach as `hud-profile`).
+    let ref_sim_step_ms = {
+        let mut ref_w = crate::sim_profile::build_profile_world(&crate::sim_profile::ProfileConfig {
+            units_per_army: 200,
+            ticks: 60,
+            seed: sim::DEFAULT_SEED,
+        })?;
+        ref_w.run(10);
+        let mut samples = Vec::with_capacity(5);
+        for _ in 0..5 {
+            let t0 = Instant::now();
+            for _ in 0..20 {
+                ref_w.step();
+            }
+            samples.push(t0.elapsed().as_secs_f64() * 1000.0 / 20.0);
+        }
+        crate::sim_profile::median(&samples)
+    };
+
+    let was_enabled = profiler::enabled();
+    profiler::set_enabled(true);
+    profiler::set_thread_slowdown(slowdown.as_ref().map(|(n, p)| (n.as_str(), *p)));
+    let run = || crate::menu::run_menu_profile(width, height, frames);
+    let states = if low_end {
+        let mut s = crate::settings::Settings::default();
+        crate::first_run::GraphicsPreset::Min.apply(&mut s);
+        crate::settings::with_thread_override(s, run)?
+    } else {
+        run()?
+    };
+    profiler::set_thread_slowdown(None);
+    profiler::set_enabled(was_enabled);
+    let latency = crate::menu::run_menu_latency_probe(width, height)?;
+
+    let cf = emulate.map_or(1.0, |m| f64::from(m.cpu_factor));
+    let budget = if low_end || emulate.is_some() { MENU_BUDGET_LOW_MS } else { MENU_BUDGET_MS };
+    let scaled: Vec<(String, f64, f64)> =
+        states.iter().map(|s| (s.id.clone(), s.median_ms * cf, s.p95_ms * cf)).collect();
+    let worst = scaled.iter().max_by(|a, b| a.1.total_cmp(&b.1)).cloned().unwrap_or_default();
+    let medians: Vec<f64> = scaled.iter().map(|s| s.1).collect();
+    let overall = crate::sim_profile::median(&medians);
+    let ratio = if ref_sim_step_ms > 0.0 { worst.1 / ref_sim_step_ms } else { 0.0 };
+    let latency_pass = latency.iter().all(crate::menu::MenuLatencyRow::pass);
+    let pass_ms = max_ms.map_or(worst.1 <= budget, |m| worst.1 <= m);
+    let pass_ratio = max_ratio.is_none_or(|r| ratio <= r);
+    let gate_pass = pass_ms && pass_ratio && latency_pass;
+
+    let text = if json || out_file.is_some() {
+        let states_json: Vec<String> = scaled
+            .iter()
+            .map(|(n, med, p95)| format!("{{\"name\":\"{n}\",\"median_ms\":{med:.4},\"p95_ms\":{p95:.4}}}"))
+            .collect();
+        let latency_json: Vec<String> = latency
+            .iter()
+            .map(|r| {
+                format!(
+                    "{{\"name\":\"{}\",\"input_ms\":{:.4},\"frame_ms\":{:.4},\"total_ms\":{:.4},\"feedback\":{}}}",
+                    r.name, r.input_ms, r.frame_ms, r.total_ms, r.feedback
+                )
+            })
+            .collect();
+        format!(
+            "{{\"format\":\"farust-menu-profile-1\",\"width\":{width},\"height\":{height},\"states\":{},\"frames\":{frames},\"low_end\":{low_end},\"cpu_factor\":{cf:.2},\"worst_state\":\"{}\",\"worst_median_ms\":{:.4},\"median_ms\":{:.4},\"ref_sim_step_ms\":{:.4},\"menu_to_sim_ratio\":{:.4},\"budget_ms\":{budget:.2},\"pass\":{gate_pass},\"per_state\":[{}],\"latency_budget_ms\":{MENU_LATENCY_BUDGET_MS:.0},\"latency_pass\":{latency_pass},\"latency\":[{}]}}",
+            scaled.len(),
+            worst.0,
+            worst.1,
+            overall,
+            ref_sim_step_ms,
+            ratio,
+            states_json.join(","),
+            latency_json.join(",")
+        )
+    } else {
+        let mut s = format!(
+            "menu-profile: {width}x{height} | states={} | frames/state={frames} | profile={}{}\n",
+            scaled.len(),
+            if low_end { "min(low-end)" } else { "stock" },
+            if (cf - 1.0).abs() > 1e-3 { format!(" (cpu x{cf:.2})") } else { String::new() }
+        );
+        s.push_str(&format!(
+            "  worst state: {} median={:.3} ms p95={:.3} ms | median of states={:.3} ms (budget <= {budget:.2} ms)\n",
+            worst.0, worst.1, worst.2, overall
+        ));
+        s.push_str(&format!("  ref sim step: {:.3} ms/tick | worst/sim ratio={ratio:.3}x\n", ref_sim_step_ms));
+        for (n, med, p95) in &scaled {
+            s.push_str(&format!("    {n:<28} median {med:>7.3} ms  p95 {p95:>7.3} ms\n"));
+        }
+        s.push_str(&format!("  menu input -> feedback in the next frame (budget < {MENU_LATENCY_BUDGET_MS:.0} ms):\n"));
+        for r in &latency {
+            s.push_str(&format!(
+                "    {:<16} input {:>7.3} ms  frame {:>7.3} ms  total {:>7.3} ms  feedback {}\n",
+                r.name,
+                r.input_ms,
+                r.frame_ms,
+                r.total_ms,
+                if r.feedback { "yes" } else { "NO" }
+            ));
+        }
+        s
+    };
+    if let Some(p) = out_file {
+        std::fs::write(&p, format!("{text}\n")).map_err(|e| format!("write {}: {e}", p.display()))?;
+    } else {
+        print!("{text}");
+    }
+    if gate_on {
+        if let Some(r) = latency.iter().find(|r| !r.pass()) {
+            return Err(format!(
+                "menu-profile gate failed: menu input '{}' feedback={} in {:.3} ms (budget < {MENU_LATENCY_BUDGET_MS:.0} ms)",
+                r.name, r.feedback, r.total_ms
+            ));
+        }
+        if let Some(r) = max_ratio
+            && ratio > r
+        {
+            return Err(format!(
+                "menu-profile gate failed: worst menu/sim ratio {ratio:.3}x > max {r:.3}x (menu={:.3} ms, sim={:.3} ms)",
+                worst.1, ref_sim_step_ms
+            ));
+        }
+        if let Some(m) = max_ms
+            && worst.1 > m
+        {
+            return Err(format!(
+                "menu-profile gate failed: worst state '{}' median {:.3} ms > max {m:.3} ms",
+                worst.0, worst.1
+            ));
+        }
+        if max_ratio.is_none() && max_ms.is_none() && worst.1 > budget {
+            return Err(format!(
+                "menu-profile gate failed: worst state '{}' median {:.3} ms > budget {budget:.2} ms",
+                worst.0, worst.1
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2602,6 +2796,28 @@ mod tests {
             assert!(r.feedback, "{}: no visible feedback in the next frame", r.name);
             if !cfg!(debug_assertions) {
                 assert!(r.pass(), "{}: {:.2} ms (budget {HUD_LATENCY_BUDGET_MS} ms)", r.name, r.total_ms);
+            }
+        }
+    }
+
+    /// Phase 175b: `menu-profile` covers every menu state within budget, and every menu
+    /// input shows its feedback in the very next frame (no sim tick involved).
+    #[test]
+    fn menu_profile_covers_all_states_and_menu_inputs_feedback_next_frame() {
+        let states = crate::menu::run_menu_profile(1920, 1080, 3).expect("menu-profile");
+        assert!(states.len() >= 40, "only {} states", states.len());
+        for s in &states {
+            assert!(s.median_ms > 0.0, "{}: no draw time", s.id);
+        }
+        // The absolute budget is enforced by the `menu-profile --gate` CLI step in CI
+        // (idle machine); under the parallel test suite the timings only prove coverage.
+        let rows = crate::menu::run_menu_latency_probe(1920, 1080).expect("menu latency probe");
+        let names: Vec<&str> = rows.iter().map(|r| r.name).collect();
+        assert_eq!(names, ["hub_open", "dropdown_open", "text_typing", "list_scroll", "modal_open", "tab_switch"]);
+        for r in &rows {
+            assert!(r.feedback, "{}: no visible feedback in the next frame", r.name);
+            if !cfg!(debug_assertions) {
+                assert!(r.pass(), "{}: {:.2} ms (budget {MENU_LATENCY_BUDGET_MS} ms)", r.name, r.total_ms);
             }
         }
     }

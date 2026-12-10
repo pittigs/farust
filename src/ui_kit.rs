@@ -347,6 +347,9 @@ pub struct Fonts {
     supplements: Vec<&'static Font>,
     /// Phase 170: fallback glyphs rasterised so far ([`Tex::Glyphs`]).
     glyph_cache: std::sync::Mutex<glyphs::GlyphCache>,
+    /// Phase 175b: measured text widths per (font, size, string), shared by every menu
+    /// frame (cleared when full; menu strings repeat every frame).
+    measure_cache: std::sync::Mutex<std::collections::HashMap<u64, (String, f32)>>,
 }
 
 /// Where a character's glyph comes from.
@@ -373,6 +376,7 @@ impl Fonts {
             fit_log: std::sync::Mutex::new(None),
             supplements: glyphs::fallback_fonts(),
             glyph_cache: std::sync::Mutex::new(glyphs::GlyphCache::default()),
+            measure_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
         }
     }
 
@@ -414,6 +418,7 @@ impl Fonts {
             fit_log: std::sync::Mutex::new(None),
             supplements: glyphs::fallback_fonts(),
             glyph_cache: std::sync::Mutex::new(glyphs::GlyphCache::default()),
+            measure_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
         }
     }
 
@@ -505,8 +510,33 @@ impl Fonts {
 
     /// Width of an already shaped / reordered string.
     pub fn measure_visual(&self, st: TextStyle, s: &str) -> f32 {
+        // Phase 175b: menu frames re-measure the same strings every frame; cache them.
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        (match st.font {
+            FontKind::Body => 0u8,
+            FontKind::Bold => 1,
+            FontKind::Title => 2,
+        })
+        .hash(&mut hasher);
+        st.px.to_bits().hash(&mut hasher);
+        s.hash(&mut hasher);
+        let key = hasher.finish();
+        if let Ok(cache) = self.measure_cache.lock()
+            && let Some((text, w)) = cache.get(&key)
+            && text == s
+        {
+            return *w;
+        }
         let face = self.face(st.font, st.px);
-        s.chars().map(|c| self.advance(face, st, c)).sum()
+        let w: f32 = s.chars().map(|c| self.advance(face, st, c)).sum();
+        if let Ok(mut cache) = self.measure_cache.lock() {
+            if cache.len() >= 2048 {
+                cache.clear();
+            }
+            cache.insert(key, (s.to_string(), w));
+        }
+        w
     }
 
     /// Advance of one character in logical px.
@@ -793,6 +823,9 @@ pub struct Canvas<'a> {
     /// Phase 169: breadcrumb trail drawn before the header title by [`Canvas::chrome`]
     /// (`PLAY › CAMPAIGN ›`; the screen's own title follows it).
     pub crumb: Option<String>,
+    /// Phase 175b: pressed widget rect (x, y, w, h) and its current press inset in
+    /// logical px (`None` = no press animation this frame; always `None` in audits).
+    pub press: Option<([f32; 4], f32)>,
 }
 
 // ---------------------------------------------------------------------------
@@ -1003,7 +1036,13 @@ impl<'a> Canvas<'a> {
             log: None,
             pending_bounds: None,
             crumb: None,
+            press: None,
         }
+    }
+
+    /// Phase 175b: lengths of every batch now (for menu-motion post-transforms).
+    pub fn batch_mark(&self) -> crate::menu_motion::BatchMark {
+        self.batches.iter().map(|b| (b.verts.len(), b.idx.len())).collect()
     }
 
     /// Phase 90: a canvas for a `phys_w`×`phys_h` target drawn at UI `scale`: the logical
@@ -1230,6 +1269,7 @@ impl<'a> Canvas<'a> {
         shown: &str,
         color: [f32; 4],
     ) -> f32 {
+        let _p = crate::profiler::scope("menu.text");
         let bounds = self.pending_bounds.take();
         if self.log.is_some() && !shown.trim().is_empty() {
             let rect = Rect::new(x, y, self.fonts.measure_visual(st, shown), self.fonts.line_height(st));
@@ -1375,6 +1415,11 @@ impl<'a> Canvas<'a> {
     }
 
     pub fn button(&mut self, r: Rect, label: &str, st: WState) {
+        // Phase 175b: button press animation (shrinks toward the press, back in 150 ms).
+        let r = match self.press {
+            Some((p, inset)) if inset > 0.0 && p == [r.x, r.y, r.w, r.h] => r.inset(inset),
+            _ => r,
+        };
         if let Some(pal) = self.classic {
             let bg = if st.disabled {
                 [0.05, 0.06, 0.07, 0.9]
