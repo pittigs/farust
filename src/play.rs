@@ -1457,6 +1457,12 @@ impl PlaySession {
                 };
             }
             HudAction::ToggleAi => self.toggle_spectate(),
+            // Phase 174: first-time hint card buttons.
+            HudAction::HintOk => self.ui.hints.dismiss(),
+            HudAction::HintsOff => {
+                self.ui.hints.turn_off();
+                self.persist_hints();
+            }
             HudAction::IdleEngineer => {
                 self.cycle_idle_engineer();
             }
@@ -3349,6 +3355,23 @@ pub fn render_skirmish_snapshot_fixed(
     } else {
         session
     };
+    // Phase 174: `FARUST_SNAPSHOT_HELP=overlay` opens the F1 hotkey overlay, `=hint:<id>`
+    // shows a first-time hint card (`adjacency`, `overflow`, `stall`, ...).
+    let helped;
+    let session = if let Ok(spec) = std::env::var("FARUST_SNAPSHOT_HELP") {
+        let mut s = session.clone();
+        let spec = spec.trim().to_ascii_lowercase();
+        if spec == "overlay" {
+            s.ui.hotkey_overlay = Some(crate::help::HotkeyOverlay::default());
+        } else if let Some(h) = spec.strip_prefix("hint:").and_then(crate::hints::HintId::from_id) {
+            s.ui.hints.load(true, "");
+            s.ui.hints.current = Some((h, 0.0));
+        }
+        helped = s;
+        &helped
+    } else {
+        session
+    };
     let (scene, minimap_img) = build_terrain_loaded_scene(game_dir, map, camera.clone());
 
     let instance = crate::gpu_ctx::instance();
@@ -4153,6 +4176,11 @@ impl PlayApp {
                 self.session.close_ping_wheel(None);
                 ui_changed = true;
             }
+            // Phase 174: Esc closes the hotkey overlay first.
+            KA::CancelOrMenu if self.session.ui.hotkey_overlay.is_some() => {
+                self.session.ui.hotkey_overlay = None;
+                ui_changed = true;
+            }
             // Phase 101: Esc closes the transmission log first.
             KA::CancelOrMenu if self.session.ui.transmission_log.is_some() => {
                 self.session.toggle_transmission_log();
@@ -4394,6 +4422,11 @@ impl PlayApp {
             }
             KA::TransmissionLog => {
                 self.session.toggle_transmission_log();
+                ui_changed = true;
+            }
+            // Phase 174: hotkey overlay (FA's F1 key bindings), generated from the key map.
+            KA::HotkeyOverlay => {
+                self.session.toggle_hotkey_overlay();
                 ui_changed = true;
             }
             KA::RangeOverlay => {
@@ -4856,6 +4889,14 @@ impl ApplicationHandler for PlayApp {
         self.session.pending.reconcile(&self.session.world, is_net, ui_now);
         let markers_active = self.session.pending.has_active_markers(ui_now);
         if markers_active {
+            st.dirty_dynamic = true;
+            st.window.request_redraw();
+        }
+        // Phase 174: contextual first-time hints (shown once per profile, stored in settings).
+        let hint_before = self.session.ui.hints.shown(ui_now);
+        self.session.update_hints(ui_now);
+        self.session.persist_hints();
+        if self.session.ui.hints.shown(ui_now) != hint_before {
             st.dirty_dynamic = true;
             st.window.request_redraw();
         }
@@ -5627,8 +5668,16 @@ impl ApplicationHandler for PlayApp {
                     MouseScrollDelta::LineDelta(_, y) => y,
                     MouseScrollDelta::PixelDelta(p) => (p.y / 40.0) as f32,
                 };
-                // Phase 101: the open transmission log takes the wheel (up = older lines).
-                if steps.abs() > 0.0 && self.session.ui.transmission_log.is_some() {
+                // Phase 174: the open hotkey overlay takes the wheel (one column per notch).
+                if steps.abs() > 0.0 && self.session.ui.hotkey_overlay.is_some() {
+                    let s = crate::settings::ui_scale_for(st.config.width, st.config.height);
+                    let (lw, lh) = (st.config.width as f32 / s, st.config.height as f32 / s);
+                    let rows = crate::help::overlay_grid(lw, lh).1 as i32;
+                    let k = crate::help::OverlayKey::Scroll(if steps > 0.0 { -rows } else { rows });
+                    self.session.hotkey_overlay_key(k, lw, lh);
+                    st.dirty_dynamic = true;
+                    st.window.request_redraw();
+                } else if steps.abs() > 0.0 && self.session.ui.transmission_log.is_some() {
                     self.session.scroll_transmission_log(if steps > 0.0 { 2 } else { -2 });
                     st.window.request_redraw();
                 } else if steps.abs() > 0.0 && !self.session.nis_letterbox() {
@@ -5737,6 +5786,36 @@ impl ApplicationHandler for PlayApp {
                     st.window.request_redraw();
                     return;
                 }
+                // Phase 174: the open hotkey overlay takes the keyboard (typing searches).
+                if self.session.ui.hotkey_overlay.is_some() {
+                    let s = crate::settings::ui_scale_for(st.config.width, st.config.height);
+                    let (lw, lh) = (st.config.width as f32 / s, st.config.height as f32 / s);
+                    let (cols, rows) = crate::help::overlay_grid(lw, lh);
+                    let rows_i = rows as i32;
+                    let alt = st.modifiers.alt_key();
+                    use crate::help::OverlayKey as OK2;
+                    let k = match event.physical_key {
+                        PhysicalKey::Code(KeyCode::Escape) => OK2::Close,
+                        PhysicalKey::Code(code)
+                            if crate::keymap::active().lookup(code, ctrl, shift, alt, false)
+                                == Some(crate::keymap::Action::HotkeyOverlay) =>
+                        {
+                            OK2::Close
+                        }
+                        PhysicalKey::Code(KeyCode::Backspace) => OK2::Backspace,
+                        PhysicalKey::Code(KeyCode::ArrowDown) => OK2::Scroll(rows_i),
+                        PhysicalKey::Code(KeyCode::ArrowUp) => OK2::Scroll(-rows_i),
+                        PhysicalKey::Code(KeyCode::PageDown) => OK2::Scroll(rows_i * cols as i32),
+                        PhysicalKey::Code(KeyCode::PageUp) => OK2::Scroll(-rows_i * cols as i32),
+                        PhysicalKey::Code(KeyCode::Home) => OK2::Home,
+                        _ if ctrl || alt => OK2::Ignore,
+                        _ => event.text.as_ref().map_or(OK2::Ignore, |t| OK2::Type(t.to_string())),
+                    };
+                    self.session.hotkey_overlay_key(k, lw, lh);
+                    st.dirty_dynamic = true;
+                    st.window.request_redraw();
+                    return;
+                }
                 // Phase 67: during a NIS only Esc / Space (skip) are handled.
                 if self.session.nis_letterbox() {
                     if matches!(event.physical_key, PhysicalKey::Code(KeyCode::Escape | KeyCode::Space))
@@ -5813,7 +5892,11 @@ impl ApplicationHandler for PlayApp {
                         rt.mission.objectives.iter().map(|o| rt.objectives[&o.id]).collect();
                     for (i, o) in rt.mission.objectives.iter().enumerate() {
                         if self.session.ui.mission_objectives.get(i).is_some_and(|s| *s != states[i]) {
-                            banner = Some(format!("Objective {:?}: {}", states[i], o.text));
+                            banner = Some(format!(
+                                "Objective {:?}: {}",
+                                states[i],
+                                crate::help::expand_key_placeholders(&o.text)
+                            ));
                             sounds.push(match states[i] {
                                 crate::mission::ObjectiveState::Complete => {
                                     crate::ui_parity::UiSound::ObjectiveComplete

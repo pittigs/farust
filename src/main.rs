@@ -74,6 +74,8 @@ mod gpu_cull;
 mod gpu_particles;
 mod graphics_bench;
 mod ground_audit;
+mod help;
+mod hints;
 mod hpath;
 mod http_fetch;
 mod hud;

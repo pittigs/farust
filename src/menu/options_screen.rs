@@ -114,6 +114,8 @@ impl OptTab {
                 R::DefaultFaction,
                 R::RecordReplays,
                 R::CrashReports,
+                R::Hints,
+                R::ResetHints,
                 R::UpdateCheck,
                 R::PatchNotes,
                 R::MapsDir,
@@ -194,6 +196,9 @@ pub enum OptRow {
     CrashReports,
     /// Phase 96: opt-in update check and the patch-notes screen.
     UpdateCheck,
+    /// Phase 174: contextual first-time hints on / off and "show them again".
+    Hints,
+    ResetHints,
     PatchNotes,
     MapsDir,
     ModsDir,
@@ -282,6 +287,8 @@ impl OptRow {
             R::RecordReplays => "record_replays",
             R::CrashReports => "crash_reports",
             R::UpdateCheck => "update_check",
+            R::Hints => "hints",
+            R::ResetHints => "hints_seen",
             R::MapsDir => "maps_dir",
             R::ModsDir => "mods_dir",
             R::ModManager => "mods",
@@ -317,6 +324,7 @@ impl OptRow {
             | R::MouseSwap
             | R::RecordReplays
             | R::CrashReports
+            | R::Hints
             | R::UpdateCheck => RowKind::Toggle,
             R::Preset
             | R::Resolution
@@ -342,7 +350,9 @@ impl OptRow {
             R::Rendezvous => RowKind::Text(FocusField::OptRendezvous),
             R::MapsDir => RowKind::Text(FocusField::OptMapsDir),
             R::ModsDir => RowKind::Text(FocusField::OptModsDir),
-            R::Detect | R::KeyBindings | R::ModManager | R::SetupWizard | R::PatchNotes => RowKind::Button,
+            R::Detect | R::KeyBindings | R::ModManager | R::SetupWizard | R::PatchNotes | R::ResetHints => {
+                RowKind::Button
+            }
         }
     }
 
@@ -429,6 +439,8 @@ impl OptRow {
             R::CrashReports => ("ui.opt.crash_reports", "Crash Reports"),
             R::UpdateCheck => ("ui.opt.update_check", "Check for Updates"),
             R::PatchNotes => ("ui.patch_notes", "Patch Notes"),
+            R::Hints => ("ui.opt.hints", "First-Time Hints"),
+            R::ResetHints => ("ui.opt.reset_hints", "Hints Already Shown"),
             R::MapsDir => ("ui.opt.maps_dir", "Extra Maps Folder"),
             R::ModsDir => ("ui.opt.mods_dir", "Mods Folder"),
             R::ModManager => ("ui.opt.mod_manager", "Mods"),
@@ -713,6 +725,11 @@ impl MenuState {
             OptRow::RecordReplays => d.record_replays = !d.record_replays,
             OptRow::CrashReports => d.crash_reports = !d.crash_reports,
             OptRow::UpdateCheck => d.update_check = !d.update_check,
+            OptRow::Hints => d.hints = !d.hints,
+            OptRow::ResetHints => {
+                d.hints = true;
+                d.hints_seen.clear();
+            }
             OptRow::Preset => {
                 let next = GraphicsPreset::matching(d).map_or(GraphicsPreset::Low, GraphicsPreset::next);
                 next.apply(d);
@@ -967,6 +984,7 @@ impl MenuState {
             OptRow::RecordReplays => d.record_replays,
             OptRow::CrashReports => d.crash_reports,
             OptRow::UpdateCheck => d.update_check,
+            OptRow::Hints => d.hints,
             _ => false,
         };
         match row.kind() {
@@ -1073,6 +1091,8 @@ impl MenuState {
                     }
                     OptRow::SetupWizard => tr("ui.fr.run", "RUN SETUP"),
                     OptRow::PatchNotes => tr("ui.patch_notes_open", "VIEW PATCH NOTES"),
+                    OptRow::ResetHints => tr("ui.opt.reset_hints_btn", "SHOW AGAIN ({n} SHOWN)")
+                        .replace("{n}", &crate::hints::parse_seen(&d.hints_seen).len().to_string()),
                     _ => String::new(),
                 };
                 let running = row == OptRow::Detect && self.options.bench_running();

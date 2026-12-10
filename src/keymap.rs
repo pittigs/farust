@@ -118,6 +118,8 @@ pub enum Action {
     PasteQueue,
     /// Phase 172: jump camera to the most recent alert (FA Space-style; Alt+Space because Space pauses).
     JumpLastAlert,
+    /// Phase 174: the in-match hotkey overlay (FA's `F1` "key bindings").
+    HotkeyOverlay,
     /// Control group `0..=9`.
     Group(u8),
     /// Camera bookmark `0..4` (save / recall).
@@ -234,7 +236,7 @@ fn build_table() -> Vec<ActionInfo> {
         (A::Pause, "pause", "Pause", Shift, "Space"),
         (A::SpeedUp, "speed_up", "Game speed +", Shift, "Equal,NumpadAdd"),
         (A::SpeedDown, "speed_down", "Game speed -", Shift, "Minus,NumpadSubtract"),
-        (A::ToggleAi, "toggle_ai", "Toggle AI control", Exact, "F1"),
+        (A::ToggleAi, "toggle_ai", "Toggle AI control", Exact, "Ctrl+F1"),
         (A::ToggleFog, "toggle_fog", "Toggle fog of war", Exact, "F2"),
         (A::ToggleProfiler, "toggle_profiler", "Toggle profiler overlay", Exact, "F12"),
         (A::OrderMove, "order_move", "Order: move", Exact, "Ctrl+M"),
@@ -276,6 +278,7 @@ fn build_table() -> Vec<ActionInfo> {
         (A::CopyQueue, "copy_queue", "Copy factory / build queue", Exact, "Ctrl+Shift+C"),
         (A::PasteQueue, "paste_queue", "Paste factory / build queue", Exact, "Ctrl+Shift+V"),
         (A::JumpLastAlert, "jump_last_alert", "Go to last alert", Exact, "Alt+Space"),
+        (A::HotkeyOverlay, "hotkey_overlay", "Show hotkeys (help)", Exact, "F1"),
     ];
     let mut out: Vec<ActionInfo> = fixed
         .iter()
@@ -828,6 +831,289 @@ pub fn active_arc() -> std::sync::Arc<KeyMap> {
     km
 }
 
+// ---------------------------------------------------------------------------
+// Phase 174: help groups and presets
+// ---------------------------------------------------------------------------
+
+/// Phase 174: the context an action belongs to on the F1 overlay and the Keys screen filter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum KeyGroup {
+    Camera,
+    Selection,
+    Orders,
+    Build,
+    Groups,
+    Ui,
+}
+
+impl KeyGroup {
+    pub const ALL: [KeyGroup; 6] =
+        [KeyGroup::Camera, KeyGroup::Selection, KeyGroup::Orders, KeyGroup::Build, KeyGroup::Groups, KeyGroup::Ui];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            KeyGroup::Camera => "camera",
+            KeyGroup::Selection => "selection",
+            KeyGroup::Orders => "orders",
+            KeyGroup::Build => "build",
+            KeyGroup::Groups => "groups",
+            KeyGroup::Ui => "ui",
+        }
+    }
+
+    /// Localized group name in `lang` (`key.group_name.<id>`).
+    pub fn label_lang(self, lang: &str) -> String {
+        let fb = match self {
+            KeyGroup::Camera => "Camera",
+            KeyGroup::Selection => "Selection",
+            KeyGroup::Orders => "Orders",
+            KeyGroup::Build => "Build",
+            KeyGroup::Groups => "Groups",
+            KeyGroup::Ui => "Interface",
+        };
+        crate::loc::tr_lang(lang, &format!("key.group_name.{}", self.id()), fb)
+    }
+
+    /// Group of `action`. The `match` has no wildcard, so a new action must pick a group.
+    pub fn of(action: Action) -> KeyGroup {
+        use Action as A;
+        match action {
+            A::CenterSelection
+            | A::ResetCamera
+            | A::PanUp
+            | A::PanDown
+            | A::PanLeft
+            | A::PanRight
+            | A::OrbitLeft
+            | A::OrbitRight
+            | A::BookmarkSave(_)
+            | A::BookmarkRecall(_)
+            | A::CasterFollow
+            | A::CasterFollowNext
+            | A::GotoCommander
+            | A::JumpLastAlert => KeyGroup::Camera,
+            A::SelectAcu
+            | A::SelectFactories
+            | A::SelectArmy
+            | A::IdleEngineer
+            | A::SelectEngineers
+            | A::SelectAllUnits
+            | A::SelectSameTypeMap
+            | A::SelectAir
+            | A::SelectNaval
+            | A::SelectLand
+            | A::SelectIdleAll
+            | A::CycleSubgroup => KeyGroup::Selection,
+            A::AttackMove
+            | A::Stop
+            | A::OrderMove
+            | A::OrderPatrol
+            | A::OrderAssist
+            | A::OrderGuard
+            | A::OrderRepair
+            | A::OrderReclaim
+            | A::OrderLoad
+            | A::OrderOvercharge
+            | A::OrderLaunchMissile
+            | A::OverchargeNearest
+            | A::UnloadMode
+            | A::ToggleShield
+            | A::ToggleRepeat
+            | A::GiveToAlly
+            | A::Enhance
+            | A::EnhanceCycle
+            | A::CopyQueue
+            | A::PasteQueue => KeyGroup::Orders,
+            A::BuildFactory
+            | A::BuildExtractor
+            | A::BuildGenerator
+            | A::BuildPointDefense
+            | A::BuildRadar
+            | A::ProduceEngineer
+            | A::ProduceTank
+            | A::ProduceBot
+            | A::ProduceArtillery
+            | A::CardNextTab
+            | A::HotbuildFactory
+            | A::HotbuildDefense
+            | A::HotbuildEconomy
+            | A::HotbuildIntel
+            | A::TemplateSave
+            | A::TemplateCycle
+            | A::CardSlot(_) => KeyGroup::Build,
+            A::Group(_) | A::FactoryGroup(_) => KeyGroup::Groups,
+            A::CancelOrMenu
+            | A::ChatAll
+            | A::ChatAllies
+            | A::ScoreScreen
+            | A::QuickSave
+            | A::QuickLoad
+            | A::PlaytestCapture
+            | A::ReplayPerspective
+            | A::ReplayBack
+            | A::ReplayForward
+            | A::ReplayStart
+            | A::Pause
+            | A::SpeedUp
+            | A::SpeedDown
+            | A::ToggleAi
+            | A::ToggleFog
+            | A::ToggleProfiler
+            | A::CasterGraphs
+            | A::CasterGraphSeries
+            | A::CasterPip
+            | A::CasterPreset
+            | A::CasterPresetSave
+            | A::EconomyOverlay
+            | A::RangeOverlay
+            | A::PingWheel
+            | A::TransmissionLog
+            | A::HotkeyOverlay => KeyGroup::Ui,
+        }
+    }
+}
+
+/// Phase 174: a whole key map to start from on the Keys screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Preset {
+    /// The defaults of this game (Phases 23–173).
+    FrontierRift,
+    /// Forged Alliance's `lua/keymap/defaultKeyMap.lua` where farust has the action (Phase 143
+    /// lists the differences).
+    Fa,
+    /// The FA preset plus the FAF-era additions farust has (queue copy / paste).
+    Faf,
+}
+
+/// FA's `defaultKeyMap.lua` chords for the farust actions that exist in FA (read from the
+/// install; see the Phase 143 notes in `docs/PLAN.md`). Control and factory groups and `Esc`
+/// already match. Keys FA uses for actions farust lacks (pings on `F6`–`F8`, zoom on `Q` / `W`,
+/// `B` build mode, `Z` pause unit) are left to farust's own bindings when free.
+pub const FA_PRESET: &[(&str, &str)] = &[
+    ("hotkey_overlay", "F1"),
+    ("score", "F2"),
+    ("quicksave", "F3"),
+    ("ping_wheel", "F5"),
+    ("select_air", "Ctrl+A"),
+    ("select_naval", "Ctrl+S"),
+    ("select_land", "Ctrl+L"),
+    ("select_same_map", "Ctrl+Z"),
+    ("select_engineers", "Ctrl+B"),
+    ("select_all_units", "Ctrl+X"),
+    ("select_idle_all", "Alt+Period"),
+    ("idle_engineer", "Period"),
+    ("goto_commander", "Comma"),
+    ("select_acu", "Alt+Comma"),
+    ("select_factories", "H"),
+    ("reset_camera", "V"),
+    ("caster_follow", "T"),
+    ("order_move", "M"),
+    ("order_patrol", "P"),
+    ("attack", "A"),
+    ("stop", "S"),
+    ("order_repair", "R"),
+    ("order_reclaim", "E"),
+    ("order_guard", "I"),
+    ("order_load", "U"),
+    ("order_missile", "L,N"),
+    ("order_overcharge", "O"),
+    ("speed_up", "NumpadAdd"),
+    ("speed_down", "NumpadSubtract"),
+    ("template_save", "Shift+T"),
+];
+
+/// FAF-era actions (Phase 173) that plain FA has no key for: unbound in the FA preset.
+pub const FAF_ONLY: &[&str] = &["copy_queue", "paste_queue"];
+
+impl Preset {
+    pub const ALL: [Preset; 3] = [Preset::FrontierRift, Preset::Fa, Preset::Faf];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Preset::FrontierRift => "frontier_rift",
+            Preset::Fa => "fa",
+            Preset::Faf => "faf",
+        }
+    }
+
+    pub fn label_lang(self, lang: &str) -> String {
+        let fb = match self {
+            Preset::FrontierRift => "Frontier Rift (default)",
+            Preset::Fa => "Forged Alliance",
+            Preset::Faf => "FAF",
+        };
+        crate::loc::tr_lang(lang, &format!("key.preset.{}", self.id()), fb)
+    }
+
+    /// The preset's key map. FA chords win; a farust action whose default chord FA uses for
+    /// something else loses that chord (it may end up unbound; the Keys screen shows it).
+    pub fn keymap(self) -> KeyMap {
+        let mut m = KeyMap::default();
+        if self == Preset::FrontierRift {
+            return m;
+        }
+        let mut taken: Vec<(Ctx, KeyChord)> = Vec::new();
+        let mut set: Vec<Action> = Vec::new();
+        for (id, chords) in FA_PRESET {
+            let a = action_by_id(id).expect("FA preset action");
+            let c = parse_chord_list(chords).expect("FA preset chord");
+            let ctx = info(a).map_or(Ctx::Global, |i| i.ctx);
+            taken.extend(c.iter().map(|k| (ctx, *k)));
+            m.set(a, c);
+            set.push(a);
+        }
+        if self == Preset::Fa {
+            for id in FAF_ONLY {
+                if let Some(a) = action_by_id(id) {
+                    m.set(a, Vec::new());
+                    set.push(a);
+                }
+            }
+        }
+        for info in actions() {
+            if set.contains(&info.action) {
+                continue;
+            }
+            let kept: Vec<KeyChord> =
+                m.get(info.action).iter().copied().filter(|c| !taken.contains(&(info.ctx, *c))).collect();
+            m.set(info.action, kept);
+        }
+        m
+    }
+
+    /// The preset `m` equals, if any.
+    pub fn matching(m: &KeyMap) -> Option<Preset> {
+        Preset::ALL.into_iter().find(|p| p.keymap() == *m)
+    }
+}
+
+impl KeyMap {
+    /// Phase 174: resets every action of `group` to its default.
+    pub fn reset_group(&mut self, group: KeyGroup) {
+        for a in actions() {
+            if KeyGroup::of(a.action) == group {
+                self.reset(a.action);
+            }
+        }
+    }
+
+    /// Phase 174: the chords of `action` as localized display names, `, `-separated (`-` when
+    /// unbound).
+    pub fn display_all_lang(&self, action: Action, lang: &str) -> String {
+        let v = self.get(action);
+        if v.is_empty() {
+            return "-".to_string();
+        }
+        v.iter().map(|c| chord_display_lang(c, lang)).collect::<Vec<_>>().join(", ")
+    }
+}
+
+/// Every `Action` value (the exhaustive list of the keymap tests).
+#[cfg(test)]
+pub fn every_action_for_tests() -> Vec<Action> {
+    tests::every_action()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -952,7 +1238,7 @@ mod tests {
 
     /// Every `Action` value, written out so a new variant fails to compile here until it is
     /// added (the `match` has no wildcard).
-    fn every_action() -> Vec<Action> {
+    pub(super) fn every_action() -> Vec<Action> {
         use Action as A;
         let mut v = vec![
             A::CancelOrMenu,
@@ -1041,6 +1327,7 @@ mod tests {
             A::CopyQueue,
             A::PasteQueue,
             A::JumpLastAlert,
+            A::HotkeyOverlay,
         ];
         v.extend((0..=9).map(A::Group));
         v.extend((0..=9).map(A::FactoryGroup));
@@ -1070,7 +1357,7 @@ mod tests {
                 A::SelectEngineers | A::SelectAllUnits | A::SelectSameTypeMap | A::SelectAir => {}
                 A::SelectNaval | A::SelectLand | A::SelectIdleAll | A::GotoCommander => {}
                 A::FactoryGroup(_) | A::CopyQueue | A::PasteQueue => {}
-                A::JumpLastAlert => {}
+                A::JumpLastAlert | A::HotkeyOverlay => {}
             }
         }
         v
@@ -1112,5 +1399,63 @@ mod tests {
         let g = info(Action::Group(3)).unwrap();
         assert_eq!(localized_label_lang(g, "us"), "Control group 3 (Ctrl assign)");
         assert_eq!(localized_label_lang(info(Action::CardSlot(6)).unwrap(), "de"), "Kartenfeld 7 (Zeile 2, Spalte 2)");
+    }
+
+    /// Phase 174: every action has a help group, groups and presets have labels in every
+    /// language, and the Frontier Rift / FA / FAF presets are conflict-free and distinct.
+    #[test]
+    fn help_groups_and_presets() {
+        use std::collections::HashSet;
+        let groups: HashSet<KeyGroup> = every_action().into_iter().map(KeyGroup::of).collect();
+        assert_eq!(groups.len(), KeyGroup::ALL.len(), "every group has actions");
+        for lang in crate::loc::FA_LANGUAGES {
+            for g in KeyGroup::ALL {
+                assert!(
+                    !crate::loc::tr_lang(lang, &format!("key.group_name.{}", g.id()), "").is_empty(),
+                    "{lang} {g:?}"
+                );
+            }
+            for p in Preset::ALL {
+                assert!(!crate::loc::tr_lang(lang, &format!("key.preset.{}", p.id()), "").is_empty(), "{lang} {p:?}");
+            }
+        }
+        for p in Preset::ALL {
+            let m = p.keymap();
+            assert!(m.conflicts().is_empty(), "{p:?}: {:?}", m.conflicts());
+            assert_eq!(Preset::matching(&m), Some(p), "{p:?} is recognised");
+        }
+        assert_eq!(Preset::keymap(Preset::FrontierRift), KeyMap::default());
+        // FA preset: FA's defaultKeyMap.lua chords (Phase 143 list).
+        let fa = Preset::Fa.keymap();
+        let k = |m: &KeyMap, s: &str| {
+            let c = parse_chord(s).unwrap();
+            m.lookup(c.key, c.ctrl, c.shift, c.alt, false)
+        };
+        assert_eq!(k(&fa, "M"), Some(Action::OrderMove));
+        assert_eq!(k(&fa, "P"), Some(Action::OrderPatrol));
+        assert_eq!(k(&fa, "R"), Some(Action::OrderRepair));
+        assert_eq!(k(&fa, "E"), Some(Action::OrderReclaim));
+        assert_eq!(k(&fa, "I"), Some(Action::OrderGuard));
+        assert_eq!(k(&fa, "V"), Some(Action::ResetCamera));
+        assert_eq!(k(&fa, "T"), Some(Action::CasterFollow));
+        assert_eq!(k(&fa, "F1"), Some(Action::HotkeyOverlay));
+        assert_eq!(k(&fa, "F2"), Some(Action::ScoreScreen));
+        assert_eq!(k(&fa, "F3"), Some(Action::QuickSave));
+        assert_eq!(k(&fa, "Ctrl+A"), Some(Action::SelectAir));
+        assert_eq!(k(&fa, "Ctrl+S"), Some(Action::SelectNaval));
+        assert_eq!(k(&fa, "Ctrl+L"), Some(Action::SelectLand));
+        assert_eq!(k(&fa, "Shift+T"), Some(Action::TemplateSave));
+        assert_eq!(k(&fa, "Ctrl+Shift+3"), Some(Action::FactoryGroup(3)));
+        assert!(fa.get(Action::CopyQueue).is_empty(), "FAF-era copy is not in plain FA");
+        // FAF = FA + the FAF-era queue copy / paste.
+        let faf = Preset::Faf.keymap();
+        assert_eq!(k(&faf, "Ctrl+Shift+C"), Some(Action::CopyQueue));
+        assert_eq!(k(&faf, "M"), Some(Action::OrderMove));
+        // Section reset only touches its group.
+        let mut m = Preset::Fa.keymap();
+        m.reset_group(KeyGroup::Orders);
+        assert_eq!(m.get(Action::OrderMove), KeyMap::default().get(Action::OrderMove));
+        assert_eq!(k(&m, "V"), Some(Action::ResetCamera), "camera keys keep the FA chord");
+        assert_eq!(KeyMap::default().display_all_lang(Action::JumpLastAlert, "de"), "Alt+Leertaste");
     }
 }

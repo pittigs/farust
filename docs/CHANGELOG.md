@@ -22,6 +22,16 @@ of every phase are in `docs/PLAN.md`.
   record a future Rematch / Continue uses), favourites and recently-played maps are
   kept, and the multiplayer lobby shares the same per-slot AI, colour and team-preset
   controls. The unit-cap label no longer runs into its field.
+- **Phase 174: help and learning in place** (no rules or protocol change; settings schema
+  18). `F1` in a match shows every hotkey, grouped (camera, selection, orders, build, groups,
+  interface) and searchable, with your own bindings; Toggle AI moved to `Ctrl+F1` (old
+  settings are moved for you). The Keys screen has search, context tabs, a conflicts filter,
+  reset per section, localized key names and presets for the Frontier Rift, Forged Alliance
+  and FAF layouts. Short first-time hints explain adjacency, full storage, stalls,
+  enhancements, transports and shields once each; turn them off on the card or in Options >
+  Interface, where they can also be shown again. Every menu and HUD control now has a
+  tooltip, and the tutorial teaches the economy panel, alerts, idle counters, factory groups
+  and queue copy / paste.
 - **Phase 170: menu widgets II** (no rules or protocol change). Chinese and Korean menus no
   longer show `???`: the game ships small Noto Sans subsets (Latin, CJK and Arabic, SIL OFL)
   and draws every character its main font lacks from them, and text fields take input

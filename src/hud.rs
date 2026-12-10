@@ -537,6 +537,9 @@ pub enum HudAction {
     IdleFactoriesClick,
     /// Phase 172: click on a visible alert card jumps camera to its location.
     AlertItem(u8),
+    /// Phase 174: first-time hint card buttons ("Got it" / "Turn off hints").
+    HintOk,
+    HintsOff,
 }
 
 /// Phase 21 modal match overlay.
@@ -1138,6 +1141,10 @@ pub struct HudLayout {
     pub idle_fac: Option<[f32; 4]>,
     /// Phase 172: visible notification feed cards `(rect, visible_index)` under economy.
     pub alerts: Vec<([f32; 4], usize)>,
+    /// Phase 174: first-time hint card `(card, "Got it", "Turn off hints")` while one shows.
+    pub hint: Option<([f32; 4], [f32; 4], [f32; 4])>,
+    /// Phase 174: the open hotkey overlay window (blocks the HUD under it).
+    pub hotkey_overlay: Option<[f32; 4]>,
 }
 
 fn faction_palette(session: &PlaySession) -> crate::ui_kit::ClassicPalette {
@@ -1339,6 +1346,10 @@ impl HudLayout {
             idle_eng,
             idle_fac,
             alerts,
+            hint: (session.ui.hints.current.is_some() && !session.menu.is_open())
+                .then(|| crate::hints::card_rects(w, h)),
+            hotkey_overlay: (session.ui.hotkey_overlay.is_some() && !session.menu.is_open())
+                .then(|| crate::help::overlay_rect(w, h)),
         }
     }
 
@@ -1378,6 +1389,8 @@ impl HudLayout {
             .flatten()
             .chain(self.top_panels.iter().copied())
             .chain(self.alerts.iter().map(|(r, _)| *r))
+            .chain(self.hint.map(|h| h.0))
+            .chain(self.hotkey_overlay)
     }
 
     /// Physical window pixels → logical HUD pixels.
@@ -1424,6 +1437,18 @@ impl HudLayout {
     }
 
     pub(crate) fn hit_test_button_l(&self, px: f32, py: f32) -> Option<HudAction> {
+        // Phase 174: the hotkey overlay covers the HUD; the hint card sits on top of it.
+        if self.hotkey_overlay.is_some_and(|r| rect_hit(r, px, py)) {
+            return None;
+        }
+        if let Some((_, ok, off)) = self.hint {
+            if rect_hit(ok, px, py) {
+                return Some(HudAction::HintOk);
+            }
+            if rect_hit(off, px, py) {
+                return Some(HudAction::HintsOff);
+            }
+        }
         if let Some(b) = self.buttons.iter().find(|b| px >= b.x && px <= b.x + b.w && py >= b.y && py <= b.y + b.h) {
             return Some(b.action);
         }
@@ -2136,7 +2161,8 @@ fn build_hud_geometry_impl(
                     crate::mission::ObjectiveState::Active if o.primary => ("[ ]", [0.95, 0.97, 1.0, 0.95]),
                     crate::mission::ObjectiveState::Active => ("[ ]", [0.75, 0.80, 0.88, 0.95]),
                 };
-                let text: String = format!("{tag} {}", o.text).chars().take(64).collect();
+                let text: String =
+                    format!("{tag} {}", crate::help::expand_key_placeholders(&o.text)).chars().take(64).collect();
                 lines.push((text, col));
             }
             let bw = lines.iter().map(|(t, _)| text_w(t, 1.35)).fold(0.0f32, f32::max) + 14.0;
@@ -2385,6 +2411,30 @@ fn build_hud_geometry_impl(
         crate::hud_parity::draw_ping_wheel(&mut d, session);
     }
 
+    // 6a2. Phase 174: first-time hint card (top centre; tooltips draw over it).
+    if let Some((card, _, _)) = layout.hint
+        && let Some((hint, _)) = session.ui.hints.current
+        && session.ui.hotkey_overlay.is_none()
+    {
+        drop_quads_inside(&ttf_v, &mut ttf_i, card, w, h);
+        hud_audit_push_layer();
+        let mut d = crate::hud_parity::Draw {
+            v: &mut v,
+            i: &mut i,
+            ic_v: &mut ic_v,
+            ic_i: &mut ic_i,
+            fg_v: &mut fg_v,
+            fg_i: &mut fg_i,
+            ttf_v: &mut ttf_v,
+            ttf_i: &mut ttf_i,
+            w,
+            h,
+            fonts: ttf_fonts.as_deref(),
+            pal,
+        };
+        crate::hints::draw_card(&mut d, hint);
+    }
+
     // 6b. Phase 23/37 tooltip and targeting-mode label at the cursor
     if !session.menu.is_open()
         && session.ui.ping_wheel.is_none()
@@ -2410,6 +2460,13 @@ fn build_hud_geometry_impl(
             let lines = hud_tooltip(session, &layout, hit);
             // Cluster elements show their tooltip above the whole cluster.
             let anchor = if rect_hit(layout.cluster, cur.0, cur.1) { (cur.0, layout.cluster[1]) } else { cur };
+            if let Some(ref fonts) = ttf_fonts {
+                draw_tooltip_ttf(fonts, &mut ttf_v, &mut ttf_i, anchor, &lines, tint, w, h);
+            } else {
+                draw_tooltip(&mut hb, anchor, &lines);
+            }
+        } else if let Some((lines, anchor)) = passive_tooltip(&layout, cur) {
+            // Phase 174: minimap / timeline / caster panel tooltips.
             if let Some(ref fonts) = ttf_fonts {
                 draw_tooltip_ttf(fonts, &mut ttf_v, &mut ttf_i, anchor, &lines, tint, w, h);
             } else {
@@ -2708,6 +2765,40 @@ fn build_hud_geometry_impl(
             h,
         },
     );
+    // 7b. Phase 174: tooltip of the hovered pause / load / score menu button.
+    if let Some(ml) = MatchMenuLayout::compute(session, width, height)
+        && let Some(cur) = cursor_l
+    {
+        let lines = if let Some(b) = ml.buttons.iter().find(|b| rect_hit(b.rect, cur.0, cur.1)) {
+            match_menu_tooltip(&b.action)
+        } else if ml.load_rows.iter().any(|(r, _)| rect_hit(*r, cur.0, cur.1)) {
+            match_menu_tooltip(&MatchMenuAction::SelectLoad(0))
+        } else {
+            Vec::new()
+        };
+        if !lines.is_empty() {
+            if let Some(ref fonts) = ttf_fonts {
+                draw_tooltip_ttf(fonts, &mut ttf_v, &mut ttf_i, cur, &lines, tint, w, h);
+            } else {
+                let mut hb = HudBufs {
+                    v: &mut v,
+                    i: &mut i,
+                    ic_v: &mut ic_v,
+                    ic_i: &mut ic_i,
+                    fg_v: &mut fg_v,
+                    fg_i: &mut fg_i,
+                    ttf_v: &mut ttf_v,
+                    ttf_i: &mut ttf_i,
+                    fonts: ttf_fonts.as_deref(),
+                    w,
+                    h,
+                    pal: tint,
+                    classic: layout.classic,
+                };
+                draw_tooltip(&mut hb, cur, &lines);
+            }
+        }
+    }
 
     // 6c. Phase 101 transmission log: drawn last, on top of every panel (their text under it is
     // dropped, its opaque backdrop covers the rest).
@@ -2730,6 +2821,32 @@ fn build_hud_geometry_impl(
             pal,
         };
         crate::hud_parity::draw_transmission_log(&mut d, session);
+    }
+
+    // 6d. Phase 174: hotkey overlay (F1), on top of everything else.
+    if let Some(ov) = session.ui.hotkey_overlay.as_ref()
+        && !session.menu.is_open()
+    {
+        let r = crate::help::overlay_rect(w, h);
+        // TrueType-layer panels (drawn above the overlay's background) under or across its
+        // edge go entirely: the overlay is modal.
+        drop_quads_touching(&ttf_v, &mut ttf_i, r, w, h);
+        hud_audit_push_layer();
+        let mut d = crate::hud_parity::Draw {
+            v: &mut v,
+            i: &mut i,
+            ic_v: &mut ic_v,
+            ic_i: &mut ic_i,
+            fg_v: &mut fg_v,
+            fg_i: &mut fg_i,
+            ttf_v: &mut ttf_v,
+            ttf_i: &mut ttf_i,
+            w,
+            h,
+            fonts: ttf_fonts.as_deref(),
+            pal,
+        };
+        crate::help::draw_overlay(&mut d, ov);
     }
 
     HudGeometry { mm_v, mm_i, bg_v: v, bg_i: i, ic_v, ic_i, fg_v, fg_i, ttf_v, ttf_i, dots }
@@ -2760,6 +2877,22 @@ fn drop_quads_inside(verts: &[HudVertex], idx: &mut Vec<u32>, r: [f32; 4], w: f3
     };
     let kept: Vec<u32> =
         idx.chunks(6).filter(|q| q.len() < 6 || !q.iter().all(|k| inside(*k))).flatten().copied().collect();
+    *idx = kept;
+}
+
+/// Phase 174: drops the indexed quads that overlap `r` at all (logical pixels).
+fn drop_quads_touching(verts: &[HudVertex], idx: &mut Vec<u32>, r: [f32; 4], w: f32, h: f32) {
+    let (a, b) = (to_ndc(r[0], r[1], w, h), to_ndc(r[0] + r[2], r[1] + r[3], w, h));
+    let (x0, x1) = (a[0].min(b[0]), a[0].max(b[0]));
+    let (y0, y1) = (a[1].min(b[1]), a[1].max(b[1]));
+    let touches = |q: &[u32]| {
+        let pts: Vec<[f32; 2]> =
+            q.iter().filter_map(|k| verts.get(*k as usize)).map(|v| [v.pos[0], v.pos[1]]).collect();
+        let (qx0, qx1) = pts.iter().fold((f32::MAX, f32::MIN), |(lo, hi), p| (lo.min(p[0]), hi.max(p[0])));
+        let (qy0, qy1) = pts.iter().fold((f32::MAX, f32::MIN), |(lo, hi), p| (lo.min(p[1]), hi.max(p[1])));
+        qx1 > x0 && qx0 < x1 && qy1 > y0 && qy0 < y1
+    };
+    let kept: Vec<u32> = idx.chunks(6).filter(|q| q.len() < 6 || !touches(q)).flatten().copied().collect();
     *idx = kept;
 }
 
@@ -4145,8 +4278,137 @@ pub fn hud_tooltip(session: &PlaySession, layout: &HudLayout, hit: HudAction) ->
             }
             v
         }
+        // Phase 174: first-time hint card buttons.
+        HudAction::HintOk => vec![
+            crate::loc::tr("hint.ok", "Got it"),
+            crate::loc::tr("tt.hint_ok", "Hide this hint (each hint shows only once)"),
+        ],
+        HudAction::HintsOff => vec![
+            crate::loc::tr("hint.off", "Turn off hints"),
+            crate::loc::tr("tt.hints_off", "No more first-time hints; Options > Interface turns them back on"),
+        ],
         _ => Vec::new(),
     }
+}
+
+/// Phase 174: "Key: …" line for `action` (none when unbound).
+fn key_line(action: crate::keymap::Action) -> Option<String> {
+    crate::keymap::active().display_label(action).map(|k| format!("{}: {k}", crate::loc::tr("tt.key", "Key")))
+}
+
+/// Phase 174: tooltip of the minimap.
+pub fn minimap_tooltip() -> Vec<String> {
+    vec![
+        crate::loc::tr("tt.minimap", "Minimap"),
+        crate::loc::tr("tt.minimap_hint", "LMB: move the camera there  RMB: order to that spot"),
+    ]
+}
+
+/// Phase 174: tooltip of a pause / load / score menu button.
+pub fn match_menu_tooltip(a: &MatchMenuAction) -> Vec<String> {
+    use crate::keymap::Action as KA;
+    let tr = crate::loc::tr;
+    let (text, key) = match a {
+        MatchMenuAction::Resume => (tr("tt.mm.resume", "Back to the match"), Some(KA::CancelOrMenu)),
+        MatchMenuAction::QuickSave => (tr("tt.mm.quicksave", "Save the match now"), Some(KA::QuickSave)),
+        MatchMenuAction::OpenLoadList => (tr("tt.mm.load", "Load a saved match"), Some(KA::QuickLoad)),
+        MatchMenuAction::OpenScore => (tr("tt.mm.score", "Scores and statistics of every army"), Some(KA::ScoreScreen)),
+        MatchMenuAction::SelectLoad(_) => (tr("tt.mm.select_load", "Select this save"), None),
+        MatchMenuAction::LoadSelected(_) => (tr("tt.mm.load_selected", "Load the selected save"), None),
+        MatchMenuAction::SwitchScoreSeries(_) => (tr("tt.mm.series", "Show this statistic in the graph"), None),
+        MatchMenuAction::WatchReplay => (tr("tt.mm.replay", "Watch the replay of this match"), None),
+        MatchMenuAction::OpenAnalysis => (tr("tt.mm.analysis", "Open the AI coach analysis of this match"), None),
+        MatchMenuAction::ContinueWatching => (tr("tt.mm.continue", "Keep watching the battlefield"), None),
+        MatchMenuAction::QuitToMenu => (tr("tt.mm.quit_menu", "Leave the match and return to the main menu"), None),
+        MatchMenuAction::QuitGame => (tr("tt.mm.quit_game", "Leave the match and close the game"), None),
+    };
+    let mut v = crate::loc::word_wrap(&text, 46);
+    v.extend(key.and_then(key_line));
+    v
+}
+
+/// Phase 174: tooltip of a replay timeline control.
+pub fn timeline_tooltip(hit: TimelineHit) -> Vec<String> {
+    use crate::keymap::Action as KA;
+    let tr = crate::loc::tr;
+    let (text, key) = match hit {
+        TimelineHit::Seek(_) | TimelineHit::Bookmark(_) => {
+            (tr("tt.tl.seek", "Click or drag to jump in the replay"), None)
+        }
+        TimelineHit::TogglePause => (tr("tt.tl.pause", "Pause / resume the replay"), Some(KA::Pause)),
+        TimelineHit::Slower => (tr("tt.tl.slower", "Slower"), Some(KA::SpeedDown)),
+        TimelineHit::Faster => (tr("tt.tl.faster", "Faster"), Some(KA::SpeedUp)),
+        TimelineHit::Perspective => (tr("tt.tl.view", "Change whose view you watch"), Some(KA::ReplayPerspective)),
+        TimelineHit::PrevBookmark => (tr("tt.tl.prev", "Previous bookmark"), Some(KA::ReplayBack)),
+        TimelineHit::NextBookmark => (tr("tt.tl.next", "Next bookmark"), Some(KA::ReplayForward)),
+    };
+    let mut v = vec![text];
+    v.extend(key.and_then(key_line));
+    v
+}
+
+/// Phase 174: tooltip of a caster graph tab (`None`) or the overview minimap (`Some(())`).
+pub fn caster_tooltip(tab: bool) -> Vec<String> {
+    use crate::keymap::Action as KA;
+    let (text, key) = if tab {
+        (crate::loc::tr("tt.caster_tab", "Show this series in the live graph"), KA::CasterGraphSeries)
+    } else {
+        (crate::loc::tr("tt.caster_pip", "Overview minimap of the whole map"), KA::CasterPip)
+    };
+    let mut v = vec![text];
+    v.extend(key_line(key));
+    v
+}
+
+/// Phase 174: tooltip (and its anchor) of the passive HUD widgets under logical `cur`:
+/// minimap, replay timeline, caster tabs / overview.
+/// Phase 174: the tooltip lines the HUD shows with the cursor at `cur` (logical px), the
+/// same choice the draw makes: match-menu button, HUD button, then minimap / timeline /
+/// caster panel. `ui-audit` checks every HUD widget has one.
+pub fn tooltip_at(
+    session: &PlaySession,
+    layout: &HudLayout,
+    menu: Option<&MatchMenuLayout>,
+    cur: (f32, f32),
+) -> Vec<String> {
+    if let Some(ml) = menu {
+        if let Some(b) = ml.buttons.iter().find(|b| rect_hit(b.rect, cur.0, cur.1)) {
+            return match_menu_tooltip(&b.action);
+        }
+        if ml.load_rows.iter().any(|(r, _)| rect_hit(*r, cur.0, cur.1)) {
+            return match_menu_tooltip(&MatchMenuAction::SelectLoad(0));
+        }
+        return Vec::new();
+    }
+    if let Some(hit) = layout.hit_test_button_l(cur.0, cur.1) {
+        return hud_tooltip(session, layout, hit);
+    }
+    passive_tooltip(layout, cur).map(|(l, _)| l).unwrap_or_default()
+}
+
+fn passive_tooltip(layout: &HudLayout, cur: (f32, f32)) -> Option<(Vec<String>, (f32, f32))> {
+    if layout.hotkey_overlay.is_some_and(|r| rect_hit(r, cur.0, cur.1)) {
+        return None;
+    }
+    if let Some(t) = &layout.timeline
+        && let Some(hit) = t.hit(cur.0, cur.1)
+    {
+        return Some((timeline_tooltip(hit), cur));
+    }
+    if let Some(c) = &layout.caster {
+        if c.hit_tab(cur.0, cur.1).is_some() {
+            return Some((caster_tooltip(true), cur));
+        }
+        if let Some(p) = c.pip
+            && rect_hit(p, cur.0, cur.1)
+        {
+            return Some((caster_tooltip(false), (cur.0, p[1])));
+        }
+    }
+    if layout.hit_test_minimap_l(cur.0, cur.1).is_some() {
+        return Some((minimap_tooltip(), (cur.0, layout.minimap[1])));
+    }
+    None
 }
 
 fn push_ttf_rect(

@@ -1,8 +1,8 @@
 {
 "version":1,
 "config":"fonts=fallback langs=us,de,fr,it,es,ru,pl,cz,cn,tw,kr sizes=1280x720,1920x1080",
-"counts":{"clipped":225,"contrast":78,"cycler_over_3":0,"missing_glyph":0,"overlap":78,"pseudo_overflow":42,"small_target":0,"unreachable":0,"untranslated":2157,"untranslated_content":2914},
-"total":5494,
+"counts":{"clipped":217,"contrast":78,"cycler_over_3":0,"missing_glyph":0,"no_tooltip":0,"overlap":78,"pseudo_overflow":40,"small_target":0,"unreachable":0,"untranslated":1973,"untranslated_content":2914},
+"total":5300,
 "by_state":{
   "Achievements":{"clipped":11,"pseudo_overflow":8,"untranslated_content":1420},
   "Analysis":{"clipped":13,"contrast":12,"pseudo_overflow":5,"untranslated_content":84},
@@ -14,7 +14,7 @@
   "FirstRun/Install":{"untranslated":5},
   "FirstRun/Start":{"clipped":12,"pseudo_overflow":2},
   "Friends":{"contrast":2,"pseudo_overflow":1,"untranslated":140},
-  "Keys":{"clipped":14,"pseudo_overflow":3,"untranslated":184},
+  "Keys":{"clipped":6,"pseudo_overflow":1},
   "LobbyBrowser":{"clipped":5,"pseudo_overflow":2,"untranslated":226},
   "Main":{"pseudo_overflow":2,"untranslated":84},
   "Main/F9 report":{"clipped":4,"contrast":2,"pseudo_overflow":4,"untranslated":84},

@@ -9076,7 +9076,7 @@ split-outs asserting no command is invented). Full run: 1184 passed / 8 ignored;
 **Open.** Owner: one full skirmish using queue editing and area orders, plus the two split-out
 items above if a rules bump is wanted.
 
-### Phase 174 — Help and learning in place (planned)
+### Phase 174 — Help and learning in place (implemented)
 - *Hotkey overlay.* `F1` (rebindable) shows the current bindings grouped by context
   (camera, selection, orders, build, groups, UI), generated from `keymap`, so it never goes
   stale. Searchable.
@@ -9090,6 +9090,66 @@ items above if a rules bump is wanted.
 - The tutorial (Phase 92) teaches the new interactions from 172–173.
 - Exit: the overlay lists 100 % of `keymap::Action`s. Hint triggers are tested with a
   scripted first match. `ui-audit` shows 0 widgets without a tooltip.
+
+**Done.** UI only: `RULES_VERSION` 31, `PROTOCOL_VERSION` 31 and
+`sim-run --ticks 10000 --hash` (`35db8f2bd7a6faf2`) unchanged.
+
+- *Hotkey overlay* (`src/help.rs`). New `keymap::Action::HotkeyOverlay`, default `F1` like
+  FA's `toggle_key_bindings`; Toggle AI moves to `Ctrl+F1`. `overlay_rows` builds the list
+  from `keymap::actions()` grouped by the new `keymap::KeyGroup` (camera, selection, orders,
+  build, groups, interface; `KeyGroup::of` is an exhaustive match, so a new action must pick
+  a group). Typing searches labels, key names (localized, `Alt+Leertaste`), ids and group
+  names; wheel / arrows / Page keys scroll; `F1` or Esc closes. Conflicting bindings show in
+  red. The overlay is modal over the HUD (it covers and disables the widgets under it).
+  `{key:<action id>}` in tutorial objectives, transmissions and campaign objectives now
+  expands to the player's own binding.
+- *Keys screen II* (`src/menu/keys_screen.rs`, on the Phase 170 kit). Search field, tabs
+  All + the six groups, CONFLICTS ONLY (n), a preset dropdown, RESET <section> (the active
+  tab; DEFAULTS on All), two-column list with localized key caps (U-03), keyboard paging
+  and a scrollbar. The how-to moved from the clipped hint line (U-11) into each binding's
+  tooltip, which also names the clashing actions. Presets (`keymap::Preset`): Frontier Rift
+  defaults; Forged Alliance follows FA's `defaultKeyMap.lua` (the Phase 143 list: F1 help,
+  F2 score, F3 quick save, F5 ping, Ctrl+A/S/L air / naval / land, Ctrl+Z same type, Ctrl+B
+  engineers, Ctrl+X all, Period / Alt+Period idle engineers, Comma / Alt+Comma commander,
+  H factories, V reset camera, T follow, M / P / A / S / R / E / I / U / L / O / N orders,
+  Num+ / Num- speed, Shift+T build template) with the FAF-only queue copy / paste unbound;
+  FAF = the FA layout plus queue copy / paste. A preset unbinds any of our defaults that
+  would collide with an FA key in the same context, so every preset is conflict-free;
+  "Custom" shows when the draft matches none.
+- *First-time hints* (`src/hints.rs`). Adjacency (the economy panel's adjacency gain > 0),
+  overflow and stall (from `EconPanelView`), enhancement (panel opened, or an enhanceable
+  unit selected after 2 min), transport (a transport selected), shield (an own shielded
+  unit). Not in the first 5 s, not for spectators or replays; one card at a time (top
+  centre, 14 s, Got it / Turn off hints), the rest queue; each shows once. Stored in
+  `settings.ini` (`hints`, `hints_seen`) and reset in Options > Interface (First-Time Hints;
+  Hints Already Shown: SHOW AGAIN). Settings schema 18 adds the two keys and moves an old
+  `key.toggle_ai=F1` to `Ctrl+F1` unless the overlay is bound already (fixture
+  `v17_phase110.ini`).
+- *Tooltips.* `src/menu/tooltips.rs` gives every menu `Action` a tooltip (screen
+  descriptions for every `Go(screen)`, list rows, cyclers, text fields, Options rows by kind
+  with the row name, lobby / friends / watch / first-run actions). HUD: minimap, replay
+  timeline, caster tabs / PiP, match menu buttons and load rows and the hint buttons gained
+  tooltips; `hud::tooltip_at` is the shared lookup. `ui-audit` has a new gated kind
+  `no_tooltip` (menu widgets via `tooltip_for`, HUD widgets via `tooltip_at` at their
+  centre; empty tech tabs are disabled, not widgets) and two new HUD states
+  (`HotkeyOverlay`, `Hint`). Snapshot hook `FARUST_SNAPSHOT_HELP=overlay|hint:<id>`.
+- *Tutorial.* `missions/tutorial.farust-mission` names keys through `{key:...}` and gains
+  seven lines: the hotkey overlay, the economy panel (rate and stored), idle counters,
+  factory groups, queue copy / paste, alerts with the jump key, and area orders.
+
+**Measured.** `help::tests` (the overlay lists every `keymap::Action` exactly once in all 11
+languages; search, scroll, close; placeholders; tutorial), `hints::tests` (a scripted first
+match on the synthetic catalog meets all six mechanics and shows each hint once; a disabled
+profile gets none), `keys_screen::tests` (filters, section reset, presets, keyboard paging,
+rebinding, every widget has a tooltip), `keymap::tests::help_groups_and_presets`, the schema
+17 settings fixture. `ui-audit`: `no_tooltip` 0; baseline lowered (clipped 248 → 240,
+pseudo_overflow 42 → 40, untranslated 2171 → 1987; Keys state clipped 14 → 6, untranslated
+184 → 0). 186 new strings in all 11 languages (font subsets regenerated); `loc-lint
+--strict` 0. Snapshots in `docs/phase174/`.
+
+**Open.** Owner: one first match with hints on (wording, timing), and a look at the FA
+preset with FA muscle memory. "Cycle perspective (replay / observer fog)" still shortens in
+six languages on the Keys screen at 1280x720.
 
 ### Phase 175 — Motion, feedback and UI performance (in-match half done 2026-12-10 as 175a; menu half open)
 - *Juice with a budget.* Hover / press states, panel open / close slides, number tickers on

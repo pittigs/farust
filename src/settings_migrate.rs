@@ -27,12 +27,13 @@
 //! | 15 | 140 | unit_outline | |
 //! | 16 | 149 | panel_symbols, battlefield_symbols | |
 //! | 17 | 110 | chat_filter | |
+//! | 18 | 174 | hints, hints_seen | `key.toggle_ai=F1` → `Ctrl+F1` (F1 opens the hotkey overlay now) |
 //!
 //! Unknown keys are not dropped here: [`crate::settings::Settings::parse`] keeps them verbatim
 //! (and reports them), so a file from a newer version survives a save by this one.
 
 /// The current settings format.
-pub const SCHEMA_VERSION: u32 = 17;
+pub const SCHEMA_VERSION: u32 = 18;
 
 /// One settings format: the keys its options screen introduced.
 #[derive(Debug, Clone, Copy)]
@@ -43,7 +44,7 @@ pub struct Format {
     pub added: &'static [&'static str],
 }
 
-pub const FORMATS: [Format; 17] = [
+pub const FORMATS: [Format; 18] = [
     Format {
         schema: 1,
         phase: "20",
@@ -101,6 +102,7 @@ pub const FORMATS: [Format; 17] = [
     Format { schema: 15, phase: "140", added: &["unit_outline"] },
     Format { schema: 16, phase: "149", added: &["panel_symbols", "battlefield_symbols"] },
     Format { schema: 17, phase: "110", added: &["chat_filter"] },
+    Format { schema: 18, phase: "174", added: &["hints", "hints_seen"] },
 ];
 
 /// One `key=value` line of the file.
@@ -215,6 +217,14 @@ pub fn step(from: u32, entries: &mut Vec<Entry>) -> Option<String> {
             }
             (!notes.is_empty()).then(|| notes.join("; "))
         }
+        // Phase 174: F1 opens the hotkey overlay (FA's key-bindings help); the AI toggle that
+        // had it moves to Ctrl+F1 unless the player already bound the overlay themselves.
+        17 => (value_of(entries, "key.toggle_ai").is_some_and(|v| v.eq_ignore_ascii_case("F1"))
+            && !has(entries, "key.hotkey_overlay"))
+        .then(|| {
+            set_value(entries, "key.toggle_ai", "Ctrl+F1");
+            "key.toggle_ai F1 -> Ctrl+F1 (F1 shows the hotkeys now)".to_string()
+        }),
         _ => None,
     }
 }
@@ -430,6 +440,19 @@ mod tests {
                 Box::new(|s: &Settings| {
                     assert!(s.panel_symbols && !s.battlefield_symbols);
                     assert!(!s.chat_filter, "the Phase 110 chat filter defaults off (opt-in)");
+                }),
+            ),
+            (
+                "v17_phase110.ini",
+                17,
+                Box::new(|s: &Settings| {
+                    use crate::keymap::Action as KA;
+                    assert!(s.chat_filter);
+                    // Phase 174: the old F1 AI toggle moves aside for the hotkey overlay.
+                    let ai: Vec<String> = s.keys.get(KA::ToggleAi).iter().map(crate::keymap::chord_display).collect();
+                    assert_eq!(ai, vec!["Ctrl+F1".to_string()]);
+                    assert!(s.keys.conflicts_with(KA::HotkeyOverlay).is_empty(), "{:?}", s.keys.conflicts());
+                    assert!(s.hints && s.hints_seen.is_empty(), "first-time hints start on");
                 }),
             ),
             (

@@ -300,6 +300,10 @@ pub struct Settings {
     pub faf_area_orders: bool,
     pub faf_copy_paste: bool,
     pub faf_order_feedback: bool,
+    /// Phase 174: contextual first-time hints (adjacency, overflow, stall, …) on / off, and
+    /// the hints already shown (comma-separated ids, see [`crate::hints::HintId`]).
+    pub hints: bool,
+    pub hints_seen: String,
     /// Phase 93: lines this version does not understand (from a newer farust, a removed key or
     /// a key binding for an action that no longer exists), kept verbatim and written back.
     pub unknown: Vec<(String, String)>,
@@ -456,6 +460,8 @@ impl Default for Settings {
             faf_area_orders: false,
             faf_copy_paste: false,
             faf_order_feedback: false,
+            hints: true,
+            hints_seen: String::new(),
             unknown: Vec::new(),
         }
     }
@@ -537,7 +543,7 @@ pub fn parse_battery_cap(v: &str) -> Result<u16, String> {
 
 /// Every key written to / understood in `settings.ini`, in file order (followed by one
 /// `key.<action>` line per bindable action, see [`crate::keymap`]).
-pub const KEYS: [&str; 63] = [
+pub const KEYS: [&str; 65] = [
     "resolution",
     "fullscreen",
     "vsync",
@@ -596,6 +602,8 @@ pub const KEYS: [&str; 63] = [
     "faf_area_orders",
     "faf_copy_paste",
     "faf_order_feedback",
+    "hints",
+    "hints_seen",
     "table_sort",
     "last_skirmish",
     "skirmish_presets",
@@ -823,6 +831,8 @@ impl Settings {
             "faf_area_orders" => self.faf_area_orders = parse_bool(v)?,
             "faf_copy_paste" => self.faf_copy_paste = parse_bool(v)?,
             "faf_order_feedback" => self.faf_order_feedback = parse_bool(v)?,
+            "hints" => self.hints = parse_bool(v)?,
+            "hints_seen" => self.hints_seen = crate::hints::normalize_seen(v),
             other => {
                 if let Some(id) = other.strip_prefix("key.") {
                     self.keys.set_from_setting(id, v)?
@@ -903,6 +913,8 @@ impl Settings {
             "faf_area_orders" => b(self.faf_area_orders),
             "faf_copy_paste" => b(self.faf_copy_paste),
             "faf_order_feedback" => b(self.faf_order_feedback),
+            "hints" => b(self.hints),
+            "hints_seen" => self.hints_seen.clone(),
             other => {
                 if let Some(id) = other.strip_prefix("pad.") {
                     return self.pad.get_setting(id);
@@ -1645,6 +1657,30 @@ pub fn faf_order_feedback() -> bool {
     effective().faf_order_feedback
 }
 
+/// Phase 174: writes the first-time hint state (on / off, hints shown) to `settings.ini` and
+/// the active settings, so a hint is not shown again in later matches. No-op in tests and
+/// without a config dir.
+pub fn persist_hints(enabled: bool, seen: &str) {
+    let seen = crate::hints::normalize_seen(seen);
+    if let Ok(mut g) = ACTIVE.write()
+        && let Some(s) = g.as_mut()
+    {
+        s.hints = enabled;
+        s.hints_seen = seen.clone();
+    }
+    if cfg!(test) {
+        return;
+    }
+    if let Some(path) = settings_path() {
+        let (mut s, _) = Settings::load_from(&path);
+        if s.hints_seen != seen || s.hints != enabled {
+            s.hints = enabled;
+            s.hints_seen = seen;
+            let _ = s.save_to(&path);
+        }
+    }
+}
+
 /// Phase 140: team-coloured unit rim (`unit_outline`, `FARUST_UNIT_OUTLINE`).
 pub fn unit_outline() -> bool {
     access_flags() & 16 != 0
@@ -1797,6 +1833,8 @@ mod tests {
             faf_area_orders: true,
             faf_copy_paste: true,
             faf_order_feedback: true,
+            hints: false,
+            hints_seen: "stall,shield".into(),
             unknown: vec![("hud_glow".into(), "on".into())],
         };
         let text = s.to_ini();
