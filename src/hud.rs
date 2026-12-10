@@ -27,12 +27,16 @@ struct HudAuditRecorder {
     h: f32,
     pending_bounds: Option<Rect>,
     pending_disabled: bool,
+    /// U-35: `(drawn text, characters no HUD font drew)` from the HUD's own text paths.
+    missing: Vec<(String, Vec<char>)>,
 }
 
 thread_local! {
     static HUD_AUDIT: RefCell<Option<HudAuditRecorder>> = const { RefCell::new(None) };
     static THREAD_HUD_FONTS: RefCell<Option<Option<Arc<Fonts>>>> = const { RefCell::new(None) };
     static HUD_TEXT_CACHE: RefCell<HudTextCache> = RefCell::new(HudTextCache::default());
+    /// U-35: the fonts the 3x5 text path takes fallback glyphs from while a HUD frame builds.
+    static HUD_GLYPH_FONTS: RefCell<Option<Arc<Fonts>>> = const { RefCell::new(None) };
 }
 
 /// Fast check: true only while `farust ui-audit` is recording HUD draw calls on this thread.
@@ -86,6 +90,9 @@ struct HudTextCache {
     /// The TrueType fonts the cached widths / glyph quads were built with. Held strongly so
     /// the `font_ptr` keys below can never alias a later `Fonts` at the same address.
     fonts: Option<Arc<Fonts>>,
+    /// U-35: [`Fonts::glyph_cache_resets`] the cached glyph quads were built at (fallback
+    /// glyph UVs from before a reset are stale).
+    glyph_resets: u64,
     widths: std::collections::HashMap<u64, WidthEntry>,
     fits: std::collections::HashMap<u64, FitEntry>,
     glyphs: std::collections::HashMap<u64, GlyphLayoutEntry>,
@@ -121,8 +128,10 @@ fn font_kind_id(k: crate::ui_kit::FontKind) -> u8 {
 }
 
 /// Binds the HUD text cache to this frame's TrueType fonts, dropping every cached entry when
-/// they changed (new game folder, `hud-profile --fonts`, tests).
+/// they changed (new game folder, `hud-profile --fonts`, tests), and the cached glyph quads
+/// when the fallback glyph cache started over (U-35).
 fn bind_text_cache_fonts(fonts: Option<&Arc<Fonts>>) {
+    let resets = fonts.map_or(0, |f| f.glyph_cache_resets());
     HUD_TEXT_CACHE.with(|cell| {
         let mut cache = cell.borrow_mut();
         let same = match (&cache.fonts, fonts) {
@@ -135,7 +144,10 @@ fn bind_text_cache_fonts(fonts: Option<&Arc<Fonts>>) {
             cache.fits.clear();
             cache.glyphs.clear();
             cache.fonts = fonts.cloned();
+        } else if cache.glyph_resets != resets {
+            cache.glyphs.clear();
         }
+        cache.glyph_resets = resets;
     });
 }
 
@@ -191,6 +203,9 @@ pub(crate) fn draw_cached_ttf(
 ) -> (f32, f32) {
     if s.is_empty() {
         return (0.0, fonts.line_height(st));
+    }
+    if hud_audit_active() && !s.is_ascii() {
+        hud_audit_missing(s, fonts.missing_glyphs(st, s));
     }
     let font_ptr = fonts as *const Fonts as usize;
     let raster_bits = fonts.raster_scale().to_bits();
@@ -430,8 +445,26 @@ pub(crate) fn hud_audit_text(
     });
 }
 
-/// Publishes the TrueType font atlas for crisp in-match HUD tooltips and stats cards.
+/// U-35: records characters of `text` the HUD drew as `?` (no primary or fallback font has
+/// them) into the active HUD audit log.
+fn hud_audit_missing(text: &str, missing: Vec<char>) {
+    if missing.is_empty() {
+        return;
+    }
+    HUD_AUDIT.with(|cell| {
+        if let Some(rec) = cell.borrow_mut().as_mut()
+            && !rec.missing.iter().any(|(t, _)| t == text)
+        {
+            rec.missing.push((text.to_string(), missing));
+        }
+    });
+}
+
+/// Publishes the TrueType font atlas for crisp in-match HUD tooltips and stats cards. The
+/// calling thread (the one that uploaded the matching textures and builds the HUD) keeps its
+/// own fonts even when another thread (a parallel offline render or test) publishes others.
 pub fn set_hud_fonts(fonts: Option<Arc<Fonts>>) {
+    THREAD_HUD_FONTS.with(|f| *f.borrow_mut() = Some(fonts.clone()));
     if let Ok(mut g) = HUD_FONTS.write() {
         *g = fonts;
     }
@@ -460,6 +493,66 @@ fn active_fonts() -> Option<Arc<Fonts>> {
     HUD_FONTS.read().ok().and_then(|g| g.clone()).filter(|f| f.has_faces())
 }
 
+/// U-35: the fonts every HUD character no primary font has is drawn from (the Phase 170
+/// fallback chain: system CJK font when enabled, bundled Noto subsets). With TrueType faces
+/// loaded these are the HUD fonts themselves; without them (3x5 text) the published
+/// face-less fonts, else one shared [`Fonts::fallback`]. The renderer uploads their glyph
+/// cache ([`Fonts::with_glyph_cache`]) for [`HudGeometry::gl_v`].
+pub fn hud_glyph_fonts() -> Arc<Fonts> {
+    fn shared() -> Arc<Fonts> {
+        static F: std::sync::OnceLock<Arc<Fonts>> = std::sync::OnceLock::new();
+        Arc::clone(F.get_or_init(|| Arc::new(Fonts::fallback())))
+    }
+    if let Some(ov) = THREAD_HUD_FONTS.with(|f| f.borrow().clone()) {
+        return ov.unwrap_or_else(shared);
+    }
+    HUD_FONTS.read().ok().and_then(|g| g.clone()).unwrap_or_else(shared)
+}
+
+/// U-35: marked fallback glyph quads (see [`crate::ui_kit::glyph_layer_uv`]) are moved from
+/// `v`/`i` into `out_v`/`out_i` (UVs restored); returns, for remapping index positions into
+/// `i`, the `(old position, indices removed before it)` steps, empty when nothing moved.
+fn split_glyph_quads(
+    v: &[HudVertex],
+    i: &mut Vec<u32>,
+    out_v: &mut Vec<HudVertex>,
+    out_i: &mut Vec<u32>,
+) -> Vec<(usize, usize)> {
+    let marked = |k: u32| v.get(k as usize).is_some_and(|x| crate::ui_kit::glyph_cache_uv(x.uv).is_some());
+    if !v.iter().any(|x| crate::ui_kit::glyph_cache_uv(x.uv).is_some()) {
+        return Vec::new();
+    }
+    let mut kept = Vec::with_capacity(i.len());
+    let mut steps = Vec::new();
+    let mut k = 0;
+    while k < i.len() {
+        let q = &i[k..(k + 6).min(i.len())];
+        let quad = q.len() == 6
+            && q[1] == q[0] + 1
+            && q[2] == q[0] + 2
+            && q[3] == q[0]
+            && q[4] == q[0] + 2
+            && q[5] == q[0] + 3
+            && marked(q[0]);
+        if quad {
+            let base = out_v.len() as u32;
+            for vi in q[0]..q[0] + 4 {
+                let mut x = v[vi as usize];
+                x.uv = crate::ui_kit::glyph_cache_uv(x.uv).unwrap_or(x.uv);
+                out_v.push(x);
+            }
+            out_i.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+            k += 6;
+            steps.push((k, k - kept.len()));
+        } else {
+            kept.push(i[k]);
+            k += 1;
+        }
+    }
+    *i = kept;
+    steps
+}
+
 /// Complete 2D HUD geometry for one frame (including the optional TrueType overlay layer).
 pub struct HudGeometry {
     pub mm_v: Vec<HudVertex>,
@@ -472,6 +565,12 @@ pub struct HudGeometry {
     pub fg_i: Vec<u32>,
     pub ttf_v: Vec<HudVertex>,
     pub ttf_i: Vec<u32>,
+    /// U-35: glyphs of the fallback font chain (CJK, Cyrillic on the 3x5 path, ...), textured
+    /// with [`hud_glyph_fonts`]' glyph cache and drawn after the TrueType layer.
+    pub gl_v: Vec<HudVertex>,
+    pub gl_i: Vec<u32>,
+    /// U-35: while auditing, `(text, characters)` the HUD drew as `?`.
+    pub missing_glyphs: Vec<(String, Vec<char>)>,
     /// Phase 74: minimap dot layers kept out of `fg_*` (render path only, see
     /// [`build_hud_geometry_split`]): `(fg_i.len() at the insertion point, layer)`. The renderer
     /// draws each layer at that point of the foreground pass, uploading it only when it changed.
@@ -1637,11 +1736,13 @@ pub(crate) fn build_hud_geometry_audited(
             h: layout.height,
             pending_bounds: None,
             pending_disabled: false,
+            missing: Vec::new(),
         });
     });
     let _guard = Guard;
-    let geo = build_hud_geometry_impl(session, map, camera, width, height, theme, false);
-    let log = HUD_AUDIT.with(|c| c.borrow_mut().take().map(|r| r.log).unwrap_or_default());
+    let mut geo = build_hud_geometry_impl(session, map, camera, width, height, theme, false);
+    let (log, missing) = HUD_AUDIT.with(|c| c.borrow_mut().take().map(|r| (r.log, r.missing)).unwrap_or_default());
+    geo.missing_glyphs = missing;
     (geo, layout, match_menu, log)
 }
 
@@ -1660,6 +1761,27 @@ pub(crate) fn build_hud_geometry_split(
 }
 
 fn build_hud_geometry_impl(
+    session: &PlaySession,
+    map: &MapContext,
+    camera: &OrbitCamera,
+    width: u32,
+    height: u32,
+    theme: crate::settings::UiTheme,
+    split_dots: bool,
+) -> HudGeometry {
+    struct Restore(Option<Arc<Fonts>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let prev = self.0.take();
+            HUD_GLYPH_FONTS.with(|f| *f.borrow_mut() = prev);
+        }
+    }
+    let glyphs = hud_glyph_fonts();
+    let _restore = Restore(HUD_GLYPH_FONTS.with(|f| f.borrow_mut().replace(glyphs)));
+    build_hud_geometry_layers(session, map, camera, width, height, theme, split_dots)
+}
+
+fn build_hud_geometry_layers(
     session: &PlaySession,
     map: &MapContext,
     camera: &OrbitCamera,
@@ -1692,12 +1814,18 @@ fn build_hud_geometry_impl(
     if let Some(f) = &ttf_fonts {
         f.set_raster_scale(layout.scale);
     }
+    // U-35: fallback glyphs of the 3x5 path are rasterised for the UI scale too.
+    HUD_GLYPH_FONTS.with(|f| {
+        if let Some(g) = f.borrow().as_ref() {
+            g.set_raster_scale(layout.scale);
+        }
+    });
 
     // Phase 67 / 101: a scripted cinematic (NIS) shows only the letterbox and its subtitle — the
     // HUD is hidden like in FA (Esc / Space skips).
     if session.nis_letterbox() {
         push_letterbox(&mut fg_v, &mut fg_i, session, w, h);
-        return HudGeometry { mm_v, mm_i, bg_v: v, bg_i: i, ic_v, ic_i, fg_v, fg_i, ttf_v, ttf_i, dots };
+        return HudGeometry::new([mm_v, v, ic_v, fg_v, ttf_v], [mm_i, i, ic_i, fg_i, ttf_i], dots);
     }
 
     let pal = layout.classic.then(|| faction_palette(session));
@@ -2417,6 +2545,7 @@ fn build_hud_geometry_impl(
         && session.ui.hotkey_overlay.is_none()
     {
         drop_quads_inside(&ttf_v, &mut ttf_i, card, w, h);
+        hide_fg_glyphs(&fg_v, &mut fg_i, card, w, h, false);
         hud_audit_push_layer();
         let mut d = crate::hud_parity::Draw {
             v: &mut v,
@@ -2805,6 +2934,7 @@ fn build_hud_geometry_impl(
     if session.ui.transmission_log.is_some() && !session.menu.is_open() {
         let r = crate::hud_parity::transmission_log_rect(w, h);
         drop_quads_inside(&ttf_v, &mut ttf_i, r, w, h);
+        hide_fg_glyphs(&fg_v, &mut fg_i, r, w, h, false);
         hud_audit_push_layer();
         let mut d = crate::hud_parity::Draw {
             v: &mut v,
@@ -2831,6 +2961,7 @@ fn build_hud_geometry_impl(
         // TrueType-layer panels (drawn above the overlay's background) under or across its
         // edge go entirely: the overlay is modal.
         drop_quads_touching(&ttf_v, &mut ttf_i, r, w, h);
+        hide_fg_glyphs(&fg_v, &mut fg_i, r, w, h, true);
         hud_audit_push_layer();
         let mut d = crate::hud_parity::Draw {
             v: &mut v,
@@ -2849,7 +2980,39 @@ fn build_hud_geometry_impl(
         crate::help::draw_overlay(&mut d, ov);
     }
 
-    HudGeometry { mm_v, mm_i, bg_v: v, bg_i: i, ic_v, ic_i, fg_v, fg_i, ttf_v, ttf_i, dots }
+    HudGeometry::new([mm_v, v, ic_v, fg_v, ttf_v], [mm_i, i, ic_i, fg_i, ttf_i], dots)
+}
+
+impl HudGeometry {
+    /// The layers (`[minimap, bg, icons, fg, ttf]`) with the fallback glyph quads split out of
+    /// `fg` and `ttf` into `gl` (dot insertion points into `fg_i` remapped).
+    fn new(v: [Vec<HudVertex>; 5], i: [Vec<u32>; 5], mut dots: Vec<(u32, Arc<DotMesh>)>) -> Self {
+        let [mm_v, bg_v, ic_v, fg_v, ttf_v] = v;
+        let [mm_i, bg_i, ic_i, mut fg_i, mut ttf_i] = i;
+        let (mut gl_v, mut gl_i) = (Vec::new(), Vec::new());
+        let steps = split_glyph_quads(&fg_v, &mut fg_i, &mut gl_v, &mut gl_i);
+        for (pos, _) in &mut dots {
+            let removed = steps.iter().take_while(|(at, _)| *at <= *pos as usize).last().map_or(0, |s| s.1);
+            *pos -= removed as u32;
+        }
+        split_glyph_quads(&ttf_v, &mut ttf_i, &mut gl_v, &mut gl_i);
+        Self {
+            mm_v,
+            mm_i,
+            bg_v,
+            bg_i,
+            ic_v,
+            ic_i,
+            fg_v,
+            fg_i,
+            ttf_v,
+            ttf_i,
+            gl_v,
+            gl_i,
+            missing_glyphs: Vec::new(),
+            dots,
+        }
+    }
 }
 
 /// Phase 67: NIS letterbox bars, the current subtitle and the skip hint.
@@ -2878,6 +3041,46 @@ fn drop_quads_inside(verts: &[HudVertex], idx: &mut Vec<u32>, r: [f32; 4], w: f3
     let kept: Vec<u32> =
         idx.chunks(6).filter(|q| q.len() < 6 || !q.iter().all(|k| inside(*k))).flatten().copied().collect();
     *idx = kept;
+}
+
+/// U-35: 3x5-path fallback glyphs live in `fg` until [`HudGeometry::new`] moves them into the
+/// glyph layer drawn on top, so the windows that drop TrueType text under them hide these too
+/// (`touching`: any overlap, else all four corners inside). Hidden quads collapse to one
+/// vertex in place, so the Phase 74 dot insertion points into `fg_i` stay valid.
+fn hide_fg_glyphs(verts: &[HudVertex], idx: &mut [u32], r: [f32; 4], w: f32, h: f32, touching: bool) {
+    if !verts.iter().any(|x| crate::ui_kit::glyph_cache_uv(x.uv).is_some()) {
+        return;
+    }
+    let (a, b) = (to_ndc(r[0], r[1], w, h), to_ndc(r[0] + r[2], r[1] + r[3], w, h));
+    let (x0, x1) = (a[0].min(b[0]), a[0].max(b[0]));
+    let (y0, y1) = (a[1].min(b[1]), a[1].max(b[1]));
+    let mut k = 0;
+    while k + 6 <= idx.len() {
+        let q0 = idx[k];
+        let quad = idx[k + 1] == q0 + 1
+            && idx[k + 2] == q0 + 2
+            && idx[k + 3] == q0
+            && idx[k + 4] == q0 + 2
+            && idx[k + 5] == q0 + 3
+            && verts.get(q0 as usize + 3).is_some()
+            && crate::ui_kit::glyph_cache_uv(verts[q0 as usize].uv).is_some();
+        if !quad {
+            k += 1;
+            continue;
+        }
+        let pts = &verts[q0 as usize..q0 as usize + 4];
+        let hit = if touching {
+            let (qx0, qx1) = pts.iter().fold((f32::MAX, f32::MIN), |(lo, hi), p| (lo.min(p.pos[0]), hi.max(p.pos[0])));
+            let (qy0, qy1) = pts.iter().fold((f32::MAX, f32::MIN), |(lo, hi), p| (lo.min(p.pos[1]), hi.max(p.pos[1])));
+            qx1 > x0 && qx0 < x1 && qy1 > y0 && qy0 < y1
+        } else {
+            pts.iter().all(|p| p.pos[0] >= x0 && p.pos[0] <= x1 && p.pos[1] >= y0 && p.pos[1] <= y1)
+        };
+        if hit {
+            idx[k..k + 6].fill(q0);
+        }
+        k += 6;
+    }
 }
 
 /// Phase 174: drops the indexed quads that overlap `r` at all (logical pixels).
@@ -3255,27 +3458,8 @@ impl HudBufs<'_> {
             }
             None => {
                 let sc = (px / 8.5).clamp(1.05, 2.2);
-                let max_chars = (max_w / (4.0 * sc)).floor().max(1.0) as usize;
                 let ty = y + (px - 5.0 * sc) * 0.3;
-                if hud_audit_active() {
-                    let upper = s.to_uppercase();
-                    let truncated = upper.chars().count() > max_chars;
-                    let t: String = upper.chars().take(max_chars).collect();
-                    draw_text_raw(self.fg_v, self.fg_i, x, ty, sc, &t, c, self.w, self.h);
-                    let rec_text = if truncated { t.as_str() } else { s };
-                    hud_audit_text(
-                        rec_text,
-                        Rect::new(x, ty, text_w(&t, sc), 5.0 * sc),
-                        Some(Rect::new(x, ty, mw, 5.0 * sc)),
-                        px,
-                        strong,
-                        c,
-                        truncated.then(|| s.to_string()),
-                    );
-                } else {
-                    let chars = s.chars().flat_map(char::to_uppercase).take(max_chars);
-                    draw_text_chars(self.fg_v, self.fg_i, x, ty, sc, chars, c, self.w, self.h);
-                }
+                draw_fitted_3x5(self.fg_v, self.fg_i, x, ty, sc, (px, strong), s, max_w, c, (self.w, self.h));
             }
         }
     }
@@ -3702,8 +3886,14 @@ fn mode_hud_line(session: &PlaySession) -> Option<String> {
         .or_else(|| session.world.field_hud_line(session.human_army))
 }
 
-fn text_w(s: &str, scale: f32) -> f32 {
-    s.chars().count() as f32 * 4.0 * scale
+pub(crate) fn text_w(s: &str, scale: f32) -> f32 {
+    if s.is_ascii() {
+        return s.len() as f32 * 4.0 * scale;
+    }
+    if s.chars().all(has_3x5_glyph) {
+        return s.chars().count() as f32 * 4.0 * scale;
+    }
+    s.chars().map(|c| char_w_3x5(c, scale)).sum()
 }
 
 fn trunc(s: &str, n: usize) -> String {
@@ -5042,8 +5232,40 @@ pub(crate) fn draw_text_chars(
     h: f32,
 ) {
     let mut cx = x;
+    // U-35: characters outside the 3x5 set come from the fallback font chain while a HUD
+    // frame builds (`?` when no font has them).
+    let mut chain: Option<Option<Arc<Fonts>>> = None;
+    let mut audit: Option<(String, Vec<char>)> = hud_audit_active().then(Default::default);
     for ch in text {
-        let g = glyph_3x5_char(ch);
+        let mut g = glyph_3x5_char(ch);
+        if let Some((s, _)) = audit.as_mut() {
+            s.push(ch);
+        }
+        if g == [0; 5] && !ch.is_ascii() {
+            let fonts = chain.get_or_insert_with(|| HUD_GLYPH_FONTS.with(|f| f.borrow().clone()));
+            if let Some(fb) = fonts.as_deref().and_then(|f| fallback_3x5(f, ch, scale)) {
+                let g = fb.glyph;
+                if g.width > 0.0 {
+                    let base = (y + fb.baseline).round();
+                    let r = [
+                        (cx + g.left * fb.k * fb.fx).round(),
+                        base + g.top * fb.k,
+                        g.width * fb.k * fb.fx,
+                        g.height * fb.k,
+                    ];
+                    let uv = crate::ui_kit::glyph_layer_uv(g.uv);
+                    crate::ui_kit::push_glyph_quad(verts, indices, r, uv, color, w, h);
+                }
+                cx += fb.advance;
+                continue;
+            }
+            if let Some((_, miss)) = audit.as_mut()
+                && !miss.contains(&ch)
+            {
+                miss.push(ch);
+            }
+            g = glyph_3x5(b'?');
+        }
         for (row, &bits) in g.iter().enumerate() {
             for col in 0..3usize {
                 if (bits >> (2 - col)) & 1 != 0 {
@@ -5062,6 +5284,125 @@ pub(crate) fn draw_text_chars(
             }
         }
         cx += 4.0 * scale;
+    }
+    if let Some((s, miss)) = audit {
+        hud_audit_missing(&s, miss);
+    }
+}
+
+/// U-35: advance of `ch` on the 3x5 text path at `scale` (a fallback font glyph's advance for
+/// characters outside the 3x5 set while a HUD frame builds).
+fn char_w_3x5(ch: char, scale: f32) -> f32 {
+    if has_3x5_glyph(ch) || !is_wide_char(ch) {
+        return 4.0 * scale;
+    }
+    HUD_GLYPH_FONTS
+        .with(|f| f.borrow().as_deref().and_then(|f| fallback_3x5(f, ch, scale)).map(|fb| fb.advance))
+        .unwrap_or(4.0 * scale)
+}
+
+/// U-35: full-width scripts (Hangul, CJK punctuation / kana / ideographs, fullwidth forms).
+pub(crate) fn is_wide_char(c: char) -> bool {
+    matches!(c as u32, 0x1100..=0x11FF | 0x2E80..=0x9FFF | 0xAC00..=0xD7AF | 0xF900..=0xFAFF | 0xFE30..=0xFE4F | 0xFF00..=0xFFEF)
+}
+
+/// U-35: a fallback font glyph on the 3x5 text path.
+struct Fallback3x5 {
+    glyph: crate::ttf::AtlasGlyph,
+    /// Raster px -> logical px.
+    k: f32,
+    /// Horizontal squeeze into the cell.
+    fx: f32,
+    /// Baseline below the text's top.
+    baseline: f32,
+    advance: f32,
+}
+
+/// U-35: how the 3x5 path draws `ch` from the fallback chain. The 3x5 font is a monospaced
+/// capitals font: narrow scripts (Cyrillic, Polish / Czech letters, Greek) are drawn as
+/// capitals in its 4-unit cell on its baseline (layouts and fits measured in cells stay
+/// valid); full-width CJK / Hangul glyphs keep their natural advance at a legible size.
+fn fallback_3x5(fonts: &Fonts, ch: char, scale: f32) -> Option<Fallback3x5> {
+    if is_wide_char(ch) {
+        let px = 7.5 * scale;
+        let (glyph, k, _) = fonts.fallback_glyph(ch, px)?;
+        return Some(Fallback3x5 { glyph, k, fx: 1.0, baseline: 2.5 * scale + 0.36 * px, advance: glyph.advance * k });
+    }
+    let mut up = ch.to_uppercase();
+    let cap = match (up.next(), up.next()) {
+        (Some(u), None) => u,
+        _ => ch,
+    };
+    let px = 6.5 * scale;
+    let (glyph, k, _) = fonts.fallback_glyph(cap, px).or_else(|| fonts.fallback_glyph(ch, px))?;
+    let cell = 4.0 * scale;
+    let fx = if glyph.advance * k > cell { cell / (glyph.advance * k) } else { 1.0 };
+    Some(Fallback3x5 { glyph, k, fx, baseline: 5.0 * scale, advance: cell })
+}
+
+/// Phase 172 / U-35: upper-case 3x5 text fitted into `max_w` (cut off, no "..."), shared by the
+/// command interface and the parity panels; records the audit text like the TrueType path.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_fitted_3x5(
+    fg_v: &mut Vec<HudVertex>,
+    fg_i: &mut Vec<u32>,
+    x: f32,
+    ty: f32,
+    sc: f32,
+    (px, strong): (f32, bool),
+    s: &str,
+    max_w: f32,
+    c: [f32; 4],
+    (w, h): (f32, f32),
+) {
+    let mw = max_w.max(4.0);
+    let max_chars = (max_w / (4.0 * sc)).floor().max(1.0) as usize;
+    let plain = s.chars().all(has_3x5_glyph);
+    if !plain {
+        // Fallback glyphs are wider than a 3x5 cell: cut by width (at least one character).
+        let upper = s.to_uppercase();
+        let mut t = String::new();
+        let mut tw = 0.0;
+        for ch in upper.chars() {
+            let cw = char_w_3x5(ch, sc);
+            if !t.is_empty() && tw + cw > max_w.max(4.0 * sc) {
+                break;
+            }
+            t.push(ch);
+            tw += cw;
+        }
+        let truncated = t.chars().count() < upper.chars().count();
+        draw_text_raw(fg_v, fg_i, x, ty, sc, &t, c, w, h);
+        if hud_audit_active() {
+            let rec_text = if truncated { t.as_str() } else { s };
+            hud_audit_text(
+                rec_text,
+                Rect::new(x, ty, tw, 5.0 * sc),
+                Some(Rect::new(x, ty, mw, 5.0 * sc)),
+                px,
+                strong,
+                c,
+                truncated.then(|| s.to_string()),
+            );
+        }
+    } else if hud_audit_active() {
+        let upper = s.to_uppercase();
+        let truncated = upper.chars().count() > max_chars;
+        let t: String = upper.chars().take(max_chars).collect();
+        draw_text_raw(fg_v, fg_i, x, ty, sc, &t, c, w, h);
+        let rec_text = if truncated { t.as_str() } else { s };
+        hud_audit_text(
+            rec_text,
+            Rect::new(x, ty, text_w(&t, sc), 5.0 * sc),
+            Some(Rect::new(x, ty, mw, 5.0 * sc)),
+            px,
+            strong,
+            c,
+            truncated.then(|| s.to_string()),
+        );
+    } else {
+        let chars = s.chars().flat_map(char::to_uppercase).take(max_chars);
+        draw_text_chars(fg_v, fg_i, x, ty, sc, chars, c, w, h);
     }
 }
 
@@ -5165,6 +5506,91 @@ mod tests {
     use crate::pathfinding::PathGrid;
     use crate::scmap::{ScMap, WaterInfo};
     use crate::skirmish::tests::test_world;
+
+    /// U-35: marked fallback glyph quads move into their own layer with their UVs restored;
+    /// everything else (and the Phase 74 dot insertion points) stays in place.
+    #[test]
+    fn glyph_quads_split_into_their_own_layer() {
+        let mut v = Vec::new();
+        let mut i = Vec::new();
+        push_quad_uv(&mut v, &mut i, 0.0, 0.0, 10.0, 10.0, [1.0; 4], 100.0, 100.0);
+        let marked = crate::ui_kit::glyph_layer_uv([0.0, 0.25, 0.5, 0.75]);
+        crate::ui_kit::push_glyph_quad(&mut v, &mut i, [20.0, 0.0, 5.0, 5.0], marked, [1.0; 4], 100.0, 100.0);
+        let dot_at = i.len() as u32;
+        push_quad_uv(&mut v, &mut i, 40.0, 0.0, 10.0, 10.0, [1.0; 4], 100.0, 100.0);
+        let dots = vec![(dot_at, Arc::new(DotMesh { id: 1, v: Vec::new(), i: Vec::new() }))];
+        let e = || (Vec::new(), Vec::new());
+        let ((mm_v, mm_i), (bg_v, bg_i), (ic_v, ic_i), (t_v, t_i)) = (e(), e(), e(), e());
+        let g = HudGeometry::new([mm_v, bg_v, ic_v, v, t_v], [mm_i, bg_i, ic_i, i, t_i], dots);
+        assert_eq!(g.fg_i.len(), 12, "both plain quads stay");
+        assert_eq!(g.gl_i, vec![0, 1, 2, 0, 2, 3]);
+        assert_eq!(g.gl_v[0].uv, [0.0, 0.25]);
+        assert_eq!(g.gl_v[2].uv, [0.5, 0.75]);
+        assert_eq!(g.dots[0].0, 6, "dot layer still drawn after the first quad");
+        // English text never carries the marker: nothing moves.
+        let mut v2 = Vec::new();
+        let mut i2 = Vec::new();
+        draw_text_raw(&mut v2, &mut i2, 0.0, 0.0, 2.0, "HUD 42", [1.0; 4], 100.0, 100.0);
+        assert!(v2.iter().all(|x| crate::ui_kit::glyph_cache_uv(x.uv).is_none()));
+    }
+
+    /// U-35: on the 3x5 path, characters outside its set come from the fallback chain while a
+    /// HUD frame builds: Cyrillic in the 4-unit cell (layouts stay valid), CJK wider; `?`
+    /// only when no font has the character.
+    #[test]
+    fn three_by_five_text_takes_fallback_glyphs() {
+        let fonts = Arc::new(Fonts::fallback());
+        let prev = HUD_GLYPH_FONTS.with(|f| f.borrow_mut().replace(fonts));
+        let (mut v, mut i) = (Vec::new(), Vec::new());
+        draw_text_raw(&mut v, &mut i, 0.0, 0.0, 2.0, "\u{041F}\u{0423}\u{0421}\u{041A}", [1.0; 4], 100.0, 100.0);
+        assert_eq!(v.len(), 16, "four fallback glyph quads");
+        assert!(v.iter().all(|x| crate::ui_kit::glyph_cache_uv(x.uv).is_some()));
+        assert_eq!(text_w("\u{041F}\u{0423}\u{0421}\u{041A}", 2.0), text_w("PYCK", 2.0), "Cyrillic keeps the 3x5 cell");
+        assert!(text_w("\u{4E2D}\u{6587}", 2.0) > text_w("AB", 2.0), "CJK is wider than a cell");
+        let (mut v, mut i) = (Vec::new(), Vec::new());
+        draw_text_raw(&mut v, &mut i, 0.0, 0.0, 2.0, "\u{E000}", [1.0; 4], 100.0, 100.0);
+        assert!(
+            !v.is_empty() && v.iter().all(|x| crate::ui_kit::glyph_cache_uv(x.uv).is_none()),
+            "`?` from the 3x5 font"
+        );
+        HUD_GLYPH_FONTS.with(|f| *f.borrow_mut() = prev);
+    }
+
+    /// U-35: the HUD word wrap breaks Chinese between characters (never before closing
+    /// punctuation) and Korean only at its spaces.
+    #[test]
+    fn hud_wrap_breaks_chinese_between_characters_and_korean_at_spaces() {
+        let prev = HUD_GLYPH_FONTS.with(|f| f.borrow_mut().replace(Arc::new(Fonts::fallback())));
+        let (mut v, mut i, mut icv, mut ici, mut fv, mut fi, mut tv, mut ti) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let d = crate::hud_parity::Draw {
+            v: &mut v,
+            i: &mut i,
+            ic_v: &mut icv,
+            ic_i: &mut ici,
+            fg_v: &mut fv,
+            fg_i: &mut fi,
+            ttf_v: &mut tv,
+            ttf_i: &mut ti,
+            w: 1280.0,
+            h: 720.0,
+            fonts: None,
+            pal: None,
+        };
+        let zh = "相邻建筑互相加成：工厂旁的发电机降低其运行成本，采集器旁的存储提高产量。";
+        let lines = crate::hud_parity::wrap(&d, zh, 11.0, 200.0, 9);
+        assert!(lines.len() > 1, "{lines:?}");
+        assert_eq!(lines.concat(), zh, "no spaces added");
+        for l in &lines {
+            assert!(d.measure(l, 11.0, false) <= 200.0, "{l} fits");
+            assert!(!l.starts_with(['，', '。', '：']), "{l}");
+        }
+        let ko = "붙어 있는 건물은 서로 돕습니다 공장 옆 발전기는 운영비를 줄이고";
+        let lines = crate::hud_parity::wrap(&d, ko, 11.0, 90.0, 9);
+        assert!(lines.len() > 1, "{lines:?}");
+        assert_eq!(lines.join(" "), ko, "Korean words stay whole");
+        HUD_GLYPH_FONTS.with(|f| *f.borrow_mut() = prev);
+    }
 
     fn dummy_map() -> MapContext {
         MapContext {

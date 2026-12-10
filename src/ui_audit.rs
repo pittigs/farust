@@ -411,8 +411,20 @@ struct DrawSnapshot<'a> {
     no_tooltip: Vec<(String, Rect)>,
     hidden: Vec<String>,
     fonts: &'a Fonts,
+    /// U-35: HUD states: `(text, characters)` the HUD's own text paths drew as `?` (the HUD
+    /// draws with its own fonts, not the menu chain `fonts` checks); `None` for menu states.
+    hud_missing: Option<Vec<(String, Vec<char>)>>,
     images: &'a ImageStore,
     data: &'a [String],
+}
+
+/// U-35: where the `missing_glyph` check gets its answer from.
+#[derive(Clone, Copy)]
+enum GlyphCheck<'a> {
+    /// Menu states: the font chain the canvas draws with.
+    Fonts(&'a Fonts),
+    /// HUD states: what the HUD text paths reported while drawing.
+    Recorded(&'a [(String, Vec<char>)]),
 }
 
 /// Runs every check on one drawn state. `english`: the texts the same state and size shows
@@ -435,7 +447,7 @@ pub fn check_state(
         st.size,
         st.scale,
         &st.log,
-        st.fonts,
+        GlyphCheck::Fonts(st.fonts),
         &st.widgets,
         check_layout,
         unreachable,
@@ -455,7 +467,7 @@ fn check_draw(
     size: (u32, u32),
     scale: f32,
     log: &crate::ui_kit::DrawLog,
-    fonts: &Fonts,
+    glyphs: GlyphCheck<'_>,
     widgets: &[(String, Rect)],
     check_layout: bool,
     unreachable: &[(String, Rect)],
@@ -513,12 +525,30 @@ fn check_draw(
     }
     // Phase 170: characters no font draws (they would show as `?`).
     let mut seen = HashSet::new();
-    for t in &log.texts {
-        let sty = if t.bold { crate::ui_kit::bold(t.px) } else { crate::ui_kit::body(t.px) };
-        let miss = fonts.missing_glyphs(sty, &t.text);
-        if !miss.is_empty() && seen.insert(t.text.as_str()) {
-            let cps: Vec<String> = miss.iter().map(|c| format!("U+{:04X}", u32::from(*c))).collect();
-            out.push(f("missing_glyph", &t.text, t.rect, format!("no glyph for {}", cps.join(" "))));
+    let cps = |miss: &[char]| miss.iter().map(|c| format!("U+{:04X}", u32::from(*c))).collect::<Vec<_>>().join(" ");
+    match glyphs {
+        GlyphCheck::Fonts(fonts) => {
+            for t in &log.texts {
+                let sty = if t.bold { crate::ui_kit::bold(t.px) } else { crate::ui_kit::body(t.px) };
+                let miss = fonts.missing_glyphs(sty, &t.text);
+                if !miss.is_empty() && seen.insert(t.text.as_str()) {
+                    out.push(f("missing_glyph", &t.text, t.rect, format!("no glyph for {}", cps(&miss))));
+                }
+            }
+        }
+        // U-35: the HUD's own report (TrueType faces + fallback chain, or 3x5 + fallback).
+        GlyphCheck::Recorded(missing) => {
+            for (text, miss) in missing {
+                if seen.insert(text.as_str()) {
+                    let upper = text.to_uppercase();
+                    let rect = log
+                        .texts
+                        .iter()
+                        .find(|t| t.text == *text || t.text.to_uppercase() == upper)
+                        .map_or(Rect::new(0.0, 0.0, 0.0, 0.0), |t| t.rect);
+                    out.push(f("missing_glyph", text, rect, format!("no glyph for {}", cps(miss))));
+                }
+            }
         }
     }
     out.extend(clip_findings(id, raw_lang, size, scale, log, "clipped", false));
@@ -767,7 +797,7 @@ pub fn run_audit(game_dir: &Path, opts: &AuditOptions) -> Result<AuditReport, St
             st.size,
             st.scale,
             &st.log,
-            st.fonts,
+            st.hud_missing.as_deref().map_or(GlyphCheck::Fonts(st.fonts), GlyphCheck::Recorded),
             &st.widgets,
             st.check_layout,
             &st.unreachable,
@@ -838,6 +868,7 @@ pub fn run_audit(game_dir: &Path, opts: &AuditOptions) -> Result<AuditReport, St
             no_tooltip: st.no_tooltip,
             hidden,
             fonts: st.fonts,
+            hud_missing: None,
             images: st.images,
             data: st.data,
         });
@@ -1289,6 +1320,10 @@ fn hud_geometry_to_batches(geo: crate::hud::HudGeometry, white_uv: [f32; 2]) -> 
     if !geo.ttf_i.is_empty() {
         batches.push(Batch { tex: Tex::Atlas, verts: geo.ttf_v, idx: geo.ttf_i });
     }
+    // U-35: fallback-font glyphs sample the glyph cache of the fonts the HUD was given.
+    if !geo.gl_i.is_empty() {
+        batches.push(Batch { tex: Tex::Glyphs, verts: geo.gl_v, idx: geo.gl_i });
+    }
     batches
 }
 
@@ -1320,7 +1355,9 @@ fn hud_audit_states(
         return Ok(0);
     }
     let fonts = std::sync::Arc::new(Fonts::load(game_dir));
-    let hud_fonts = fonts.has_faces().then(|| std::sync::Arc::clone(&fonts));
+    // U-35: the HUD draws its TrueType text with these when they have faces, and every
+    // character its primary font (or the 3x5 font) lacks from their fallback chain.
+    let hud_fonts = Some(std::sync::Arc::clone(&fonts));
     let images = ImageStore::default();
     let data = hud_fixture_data();
     let (map, base, cam) = hud_base_fixture();
@@ -1339,8 +1376,9 @@ fn hud_audit_states(
             configure_hud_viewport(&mut sess, scenario, pw, ph, theme);
             for (li, lang) in langs.iter().enumerate() {
                 crate::loc::set_thread_language(Some(lang));
-                let (geo, layout, match_menu, log) =
+                let (mut geo, layout, match_menu, log) =
                     crate::hud::build_hud_geometry_audited(&sess, &map, &cam, pw, ph, theme, hud_fonts.clone());
+                let hud_missing = std::mem::take(&mut geo.missing_glyphs);
                 let widgets = hud_widgets(&layout, match_menu.as_ref());
                 let no_tooltip = if li == 0 {
                     widgets
@@ -1368,6 +1406,7 @@ fn hud_audit_states(
                     no_tooltip,
                     hidden: Vec::new(),
                     fonts: &fonts,
+                    hud_missing: Some(hud_missing),
                     images: &images,
                     data: &data,
                 });
@@ -1762,6 +1801,89 @@ mod tests {
         assert!(pngs.len() <= 4);
         for p in &pngs {
             assert!(png_is_lossless(&out.0.join(p)).unwrap(), "{p}");
+        }
+    }
+
+    /// U-35: in-match HUD text is drawn through the Phase 170 fallback chain (CJK, Hangul and
+    /// Cyrillic were `?` / blank), and `missing_glyph` checks what the HUD itself drew: before,
+    /// HUD texts were checked against the menu chain, which passed text the HUD showed as `?`.
+    #[test]
+    fn hud_text_uses_the_fallback_chain_and_the_audit_checks_the_hud_fonts() {
+        use crate::settings::UiTheme;
+        let (map, base, cam) = hud_base_fixture();
+        let mut font_sets = vec![std::sync::Arc::new(Fonts::fallback())];
+        let ttf = std::sync::Arc::new(Fonts::load(&crate::scd::default_game_dir()));
+        if ttf.has_faces() {
+            font_sets.push(ttf);
+        }
+        for fonts in &font_sets {
+            for lang in ["cn", "kr", "ru"] {
+                crate::loc::set_thread_language(Some(lang));
+                for theme in [UiTheme::Modern, UiTheme::Classic] {
+                    let mut s = build_hud_scenario(&base, HudScenario::Match);
+                    configure_hud_viewport(&mut s, HudScenario::Match, 1920, 1080, theme);
+                    let (geo, _, _, log) =
+                        crate::hud::build_hud_geometry_audited(&s, &map, &cam, 1920, 1080, theme, Some(fonts.clone()));
+                    let native: Vec<char> = log
+                        .texts
+                        .iter()
+                        .flat_map(|t| t.text.chars())
+                        .filter(|c| !c.is_ascii() && !c.is_whitespace())
+                        .collect();
+                    assert!(native.len() > 20, "{lang}: the HUD shows localized text ({} characters)", native.len());
+                    // Characters the primary font (FA atlas or 3x5) lacks.
+                    let primary = |c: char| {
+                        if fonts.has_faces() { crate::ttf::atlas_has_char(c) } else { crate::hud::has_3x5_glyph(c) }
+                    };
+                    let native = native.into_iter().filter(|c| !primary(*c)).count();
+                    assert!(
+                        geo.gl_i.len() / 6 >= native / 2,
+                        "{lang} {theme:?} truetype={}: {} fallback glyphs for {native} characters",
+                        fonts.has_faces(),
+                        geo.gl_i.len() / 6
+                    );
+                    assert!(geo.missing_glyphs.is_empty(), "{lang}: drawn as ?: {:?}", geo.missing_glyphs);
+                    // The rasterised glyphs land in the texture the audit / renderer samples.
+                    let img = rasterize(
+                        &hud_geometry_to_batches(geo, fonts.white_uv()),
+                        fonts,
+                        &ImageStore::default(),
+                        1920,
+                        1080,
+                    );
+                    assert_eq!(img.width, 1920);
+                }
+            }
+            crate::loc::set_thread_language(None);
+            // A character no HUD font has is reported by the HUD's own text path.
+            let mut s = build_hud_scenario(&base, HudScenario::Overlays);
+            configure_hud_viewport(&mut s, HudScenario::Overlays, 1280, 720, UiTheme::Modern);
+            if let Some(inp) = s.chat.input.as_mut() {
+                inp.text = "\u{E000}\u{4E2D}\u{041F}".into();
+            }
+            let (geo, ..) =
+                crate::hud::build_hud_geometry_audited(&s, &map, &cam, 1280, 720, UiTheme::Modern, Some(fonts.clone()));
+            let missing: Vec<char> = geo.missing_glyphs.iter().flat_map(|(_, m)| m.iter().copied()).collect();
+            assert_eq!(missing, vec!['\u{E000}'], "{:?}", geo.missing_glyphs);
+            assert!(!missing.contains(&'\u{4E2D}') && !missing.contains(&'\u{041F}'), "{:?}", geo.missing_glyphs);
+            let found = check_draw(
+                "HUD/Modern/Overlays",
+                "us",
+                (1280, 720),
+                1.0,
+                &DrawLog::default(),
+                GlyphCheck::Recorded(&geo.missing_glyphs),
+                &[],
+                false,
+                &[],
+                &[],
+                &[],
+                &[],
+                &HashSet::new(),
+                &HashSet::new(),
+                &HashSet::new(),
+            );
+            assert!(found.iter().any(|f| f.kind == "missing_glyph"), "{found:?}");
         }
     }
 

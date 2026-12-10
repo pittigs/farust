@@ -1003,6 +1003,7 @@ pub fn run_audit(opts: &AuditOptions) -> Result<AuditResult, String> {
                         res.set_hud(&g.device, &[], &[], &[], &[], &[], &[], &[], &[]);
                         res.set_hud_dots(&g.device, &[]);
                         res.set_hud_ttf(&g.device, &[], &[]);
+                        res.set_hud_glyphs(&g.device, &[], &[]);
                         if !icons {
                             res.set_hud_strategic_icons(&g.device, &[], &[]);
                         }

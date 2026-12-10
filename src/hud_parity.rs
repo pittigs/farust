@@ -168,7 +168,7 @@ impl Draw<'_> {
     pub fn measure(&self, s: &str, px: f32, strong: bool) -> f32 {
         match self.fonts {
             Some(f) => crate::hud::cached_measure_ttf(f, Self::style(px, strong), s),
-            None => s.chars().count() as f32 * 4.0 * bitmap_scale(px),
+            None => crate::hud::text_w(s, bitmap_scale(px)),
         }
     }
 
@@ -185,29 +185,19 @@ impl Draw<'_> {
             }
             None => {
                 let sc = bitmap_scale(px);
-                let max_chars = (max_w / (4.0 * sc)).floor().max(1.0) as usize;
                 let ty = y + (px - 5.0 * sc) * 0.3;
-                if crate::hud::hud_audit_active() {
-                    let upper = s.to_uppercase();
-                    let truncated = upper.chars().count() > max_chars;
-                    let t: String = upper.chars().take(max_chars).collect();
-                    crate::hud::draw_text_raw(self.fg_v, self.fg_i, x, ty, sc, &t, c, self.w, self.h);
-                    let tw = t.chars().count() as f32 * 4.0 * sc;
-                    let lh = 5.0 * sc;
-                    let rec_text = if truncated { t.as_str() } else { s };
-                    crate::hud::hud_audit_text(
-                        rec_text,
-                        crate::ui_kit::Rect::new(x, ty, tw, lh),
-                        Some(crate::ui_kit::Rect::new(x, ty, mw, lh)),
-                        px,
-                        strong,
-                        c,
-                        truncated.then(|| s.to_string()),
-                    );
-                } else {
-                    let chars = s.chars().flat_map(char::to_uppercase).take(max_chars);
-                    crate::hud::draw_text_chars(self.fg_v, self.fg_i, x, ty, sc, chars, c, self.w, self.h);
-                }
+                crate::hud::draw_fitted_3x5(
+                    self.fg_v,
+                    self.fg_i,
+                    x,
+                    ty,
+                    sc,
+                    (px, strong),
+                    s,
+                    max_w,
+                    c,
+                    (self.w, self.h),
+                );
             }
         }
     }
@@ -561,12 +551,44 @@ pub fn wrap(d: &Draw, text: &str, px: f32, width: f32, max: usize) -> Vec<String
     let mut lines: Vec<String> = Vec::new();
     let mut cur = String::new();
     for word in text.split_whitespace() {
-        let cand = if cur.is_empty() { word.to_string() } else { format!("{cur} {word}") };
-        if d.measure(&cand, px, false) <= width || cur.is_empty() {
-            cur = cand;
-        } else {
-            lines.push(std::mem::take(&mut cur));
-            cur = word.to_string();
+        // U-35: Chinese / Japanese text has no spaces: it may break before any Han, kana or
+        // full-width character except closing punctuation (Korean is spaced: breaks at spaces).
+        let mut pieces: Vec<&str> = Vec::new();
+        let mut start = 0;
+        for (i, c) in word.char_indices() {
+            let han = matches!(c as u32, 0x2E80..=0x9FFF | 0xF900..=0xFAFF | 0xFF00..=0xFFEF);
+            let closing = matches!(
+                c,
+                '、' | '。'
+                    | '，'
+                    | '．'
+                    | '：'
+                    | '；'
+                    | '！'
+                    | '？'
+                    | '）'
+                    | '」'
+                    | '』'
+                    | '】'
+                    | '〉'
+                    | '》'
+                    | 'ー'
+            );
+            if han && !closing && i > start {
+                pieces.push(&word[start..i]);
+                start = i;
+            }
+        }
+        pieces.push(&word[start..]);
+        for (pi, piece) in pieces.into_iter().enumerate() {
+            let sep = if cur.is_empty() || pi > 0 { "" } else { " " };
+            let cand = format!("{cur}{sep}{piece}");
+            if d.measure(&cand, px, false) <= width || cur.is_empty() {
+                cur = cand;
+            } else {
+                lines.push(std::mem::take(&mut cur));
+                cur = piece.to_string();
+            }
         }
     }
     if !cur.is_empty() {

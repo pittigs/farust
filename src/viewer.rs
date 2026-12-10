@@ -1865,6 +1865,9 @@ pub(crate) struct GpuSceneResources {
     minimap_bind_group: wgpu::BindGroup,
     hud_icons_bind_group: wgpu::BindGroup,
     hud_font_bind_group: wgpu::BindGroup,
+    /// U-35: the HUD's fallback glyph cache texture and the `(fonts, generation)` it holds.
+    hud_glyph_bind_group: wgpu::BindGroup,
+    hud_glyph_key: Option<(usize, u64)>,
     strat_icons_bind_group: wgpu::BindGroup,
     uniform_only_bg: wgpu::BindGroup,
     vfx_bgl: wgpu::BindGroupLayout,
@@ -1983,6 +1986,8 @@ pub(crate) struct GpuSceneResources {
     hud_icons: Option<DynamicMeshBuf>,
     hud_text: Option<DynamicMeshBuf>,
     hud_ttf: Option<DynamicMeshBuf>,
+    /// U-35: HUD glyphs from the fallback font chain (drawn after `hud_ttf`).
+    hud_glyph: Option<DynamicMeshBuf>,
     /// Phase 74: minimap dot layers (uploaded when their ids change) and where they are drawn
     /// inside the foreground pass: `(fg index position, first index, count, base vertex)`.
     hud_dots: Option<DynamicMeshBuf>,
@@ -3975,6 +3980,15 @@ impl GpuSceneResources {
             &white_img,
             "hud_font_bg",
         );
+        let hud_glyph_bind_group = create_rgba_bind_group(
+            device,
+            queue,
+            &bind_group_layout,
+            &uniform_buf,
+            &sampler_clamp,
+            &white_img,
+            "hud_glyph_bg",
+        );
         let strat_icons_bind_group = create_rgba_bind_group(
             device,
             queue,
@@ -4855,6 +4869,8 @@ impl GpuSceneResources {
             minimap_bind_group,
             hud_icons_bind_group,
             hud_font_bind_group,
+            hud_glyph_bind_group,
+            hud_glyph_key: None,
             strat_icons_bind_group,
             uniform_only_bg,
             vfx_bgl,
@@ -4938,6 +4954,7 @@ impl GpuSceneResources {
             hud_icons: None,
             hud_text: None,
             hud_ttf: None,
+            hud_glyph: None,
             hud_dots: None,
             hud_dot_ids: Vec::new(),
             hud_dot_draws: Vec::new(),
@@ -5470,6 +5487,36 @@ impl GpuSceneResources {
 
     pub(crate) fn set_hud_ttf(&mut self, device: &wgpu::Device, verts: &[HudVertex], indices: &[u32]) {
         DynamicMeshBuf::upload(&mut self.hud_ttf, device, &self.queue, verts, indices, "hud_ttf");
+    }
+
+    /// U-35: the HUD's fallback-font glyphs (textured with [`Self::sync_hud_glyph_texture`]).
+    pub(crate) fn set_hud_glyphs(&mut self, device: &wgpu::Device, verts: &[HudVertex], indices: &[u32]) {
+        DynamicMeshBuf::upload(&mut self.hud_glyph, device, &self.queue, verts, indices, "hud_glyph");
+    }
+
+    /// U-35: uploads `fonts`' fallback glyph cache when it changed since the last upload.
+    pub(crate) fn sync_hud_glyph_texture(
+        &mut self,
+        device: &wgpu::Device,
+        fonts: &std::sync::Arc<crate::ui_kit::Fonts>,
+    ) {
+        let id = std::sync::Arc::as_ptr(fonts) as usize;
+        let have = self.hud_glyph_key;
+        let Some(Some((generation, img))) = fonts
+            .with_glyph_cache(|img, generation| (have != Some((id, generation))).then(|| (generation, img.clone())))
+        else {
+            return;
+        };
+        self.hud_glyph_bind_group = create_rgba_bind_group(
+            device,
+            &self.queue,
+            &self.bind_group_layout,
+            &self.uniform_buf,
+            &self.sampler_clamp,
+            &img,
+            "hud_glyph_tex",
+        );
+        self.hud_glyph_key = Some((id, generation));
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -6791,12 +6838,14 @@ impl GpuSceneResources {
         let hud_icons = self.hud_icons.as_ref().and_then(DynamicMeshBuf::active);
         let hud_text = self.hud_text.as_ref().and_then(DynamicMeshBuf::active);
         let hud_ttf = self.hud_ttf.as_ref().and_then(DynamicMeshBuf::active);
+        let hud_glyph = self.hud_glyph.as_ref().and_then(DynamicMeshBuf::active);
         let has_hud = self.hud_strat_icons.is_some()
             || hud_minimap.is_some()
             || hud_bg.is_some()
             || hud_icons.is_some()
             || hud_text.is_some()
-            || hud_ttf.is_some();
+            || hud_ttf.is_some()
+            || hud_glyph.is_some();
         let mut post_begin_written = false;
         let post_ts = |is_begin: bool, is_end: bool| -> Option<wgpu::RenderPassTimestampWrites<'_>> {
             if !is_begin && !is_end {
@@ -7028,6 +7077,13 @@ impl GpuSceneResources {
                     st.add(n, 1);
                     hpass.draw_indexed(0..n, 0, 0..1);
                 }
+            }
+            if let Some((vb, ib, n)) = hud_glyph {
+                hpass.set_bind_group(0, &self.hud_glyph_bind_group, &[]);
+                hpass.set_vertex_buffer(0, vb.slice(..));
+                hpass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                st.add(n, 1);
+                hpass.draw_indexed(0..n, 0, 0..1);
             }
         }
 

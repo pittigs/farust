@@ -453,25 +453,40 @@ impl Fonts {
         let base = (y + face.ascent * k).round();
         let mut pen = x;
         for ch in s.chars() {
-            let g = *face.glyph(ch);
+            // U-35: characters the face lacks come from the fallback fonts (glyph cache
+            // texture, marked UVs); everything else is laid out exactly as before.
+            let (g, gk, marked) = match self.source(Some(face), ch) {
+                GlyphSrc::Supplement(i) => {
+                    let (g, gk, _) = self.supplement_glyph(i, ch, st);
+                    (g, gk, true)
+                }
+                _ => (*face.glyph(ch), k, false),
+            };
             if g.width > 0.0 {
-                let rx = (pen + g.left * k).round();
-                let ry = base + g.top * k;
-                let rw = g.width * k;
-                let rh = g.height * k;
-                let ndc = |px: f32, py: f32| [2.0 * px / screen_w - 1.0, 1.0 - 2.0 * py / screen_h];
-                let vbase = verts.len() as u32;
-                verts.extend_from_slice(&[
-                    HudVertex { pos: ndc(rx, ry), uv: [g.uv[0], g.uv[1]], color },
-                    HudVertex { pos: ndc(rx + rw, ry), uv: [g.uv[2], g.uv[1]], color },
-                    HudVertex { pos: ndc(rx + rw, ry + rh), uv: [g.uv[2], g.uv[3]], color },
-                    HudVertex { pos: ndc(rx, ry + rh), uv: [g.uv[0], g.uv[3]], color },
-                ]);
-                idx.extend_from_slice(&[vbase, vbase + 1, vbase + 2, vbase, vbase + 2, vbase + 3]);
+                let rx = (pen + g.left * gk).round();
+                let ry = base + g.top * gk;
+                let rw = g.width * gk;
+                let rh = g.height * gk;
+                let uv = if marked { glyph_layer_uv(g.uv) } else { g.uv };
+                push_glyph_quad(verts, idx, [rx, ry, rw, rh], uv, color, screen_w, screen_h);
             }
-            pen += g.advance * k;
+            pen += g.advance * gk;
         }
         pen - x
+    }
+
+    /// U-35: the fallback glyph for `c` at `px` logical pixels when no primary font draws
+    /// it: `(glyph in raster px, raster -> logical scale, fallback ascent in logical px)`, or
+    /// `None` when no fallback font has it either. Used by the HUD's 3x5 text path.
+    pub fn fallback_glyph(&self, c: char, px: f32) -> Option<(AtlasGlyph, f32, f32)> {
+        let i = self.supplements.iter().position(|f| f.glyph_index(c) != 0)?;
+        Some(self.supplement_glyph(i, c, body(px)))
+    }
+
+    /// U-35: how often the fallback glyph cache was emptied (cached glyph UVs from before a
+    /// reset are stale).
+    pub fn glyph_cache_resets(&self) -> u64 {
+        self.glyph_cache.lock().map_or(0, |g| g.resets)
     }
 
     #[allow(dead_code)]
@@ -692,6 +707,43 @@ impl Fonts {
     pub fn is_fallback(&self) -> bool {
         self.faces.is_empty()
     }
+}
+
+/// U-35: HUD quads whose texture is the fallback glyph cache ([`Tex::Glyphs`]) instead of the
+/// font atlas carry both UV components with the sign bit set (`-0.0` included), so they can
+/// travel through the HUD's TrueType / 3x5 layers (layout cache, panel slides, occlusion)
+/// and be split into their own layer at the end ([`glyph_cache_uv`]). Exactly reversible.
+pub fn glyph_layer_uv(uv: [f32; 4]) -> [f32; 4] {
+    [-uv[0], -uv[1], -uv[2], -uv[3]]
+}
+
+/// U-35: the glyph cache UV of a vertex marked by [`glyph_layer_uv`], or `None`.
+#[inline]
+pub fn glyph_cache_uv(uv: [f32; 2]) -> Option<[f32; 2]> {
+    (uv[0].is_sign_negative() && uv[1].is_sign_negative()).then(|| [-uv[0], -uv[1]])
+}
+
+/// One textured glyph quad (`r` = x, y, w, h in logical px; `uv` = u0, v0, u1, v1).
+#[allow(clippy::too_many_arguments)]
+pub fn push_glyph_quad(
+    verts: &mut Vec<HudVertex>,
+    idx: &mut Vec<u32>,
+    r: [f32; 4],
+    uv: [f32; 4],
+    color: [f32; 4],
+    screen_w: f32,
+    screen_h: f32,
+) {
+    let [rx, ry, rw, rh] = r;
+    let ndc = |px: f32, py: f32| [2.0 * px / screen_w - 1.0, 1.0 - 2.0 * py / screen_h];
+    let vbase = verts.len() as u32;
+    verts.extend_from_slice(&[
+        HudVertex { pos: ndc(rx, ry), uv: [uv[0], uv[1]], color },
+        HudVertex { pos: ndc(rx + rw, ry), uv: [uv[2], uv[1]], color },
+        HudVertex { pos: ndc(rx + rw, ry + rh), uv: [uv[2], uv[3]], color },
+        HudVertex { pos: ndc(rx, ry + rh), uv: [uv[0], uv[3]], color },
+    ]);
+    idx.extend_from_slice(&[vbase, vbase + 1, vbase + 2, vbase, vbase + 2, vbase + 3]);
 }
 
 // ---------------------------------------------------------------------------
