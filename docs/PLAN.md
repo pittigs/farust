@@ -9571,7 +9571,7 @@ Plan:
   Phase 154 / 175 performance gates still pass with a 40-structure base on screen.
 
 
-### Phase 180 — Building economy readout (claimed 2026-12-10)
+### Phase 180 — Building economy readout (done 2026-12-10)
 Owner report from play (2026-12-10): the current consumption of a building is missing. Today
 the unit view shows one combined net rate per resource (`UnitView::econ_line`, for example
 `M +1.0  E +20`) and nothing at all when the net is zero. FA's unit view shows production and
@@ -9597,3 +9597,14 @@ costs right now.
   and DE in `docs/phase180/`; strings in 11 languages; UI only (rules, protocol and the
   `sim-run` hash unchanged; if a number is not observable without a sim change, record
   it as split out).
+- Done: `UnitEcon` now carries the produced / consumed split (base before adjacency,
+  upkeep vs active drain, actual paid at the army's Phase 152 efficiency) and
+  `UnitView::econ_lines` renders it in the unit view, the selection-grid total, grid
+  group hover tooltips, the own/allied structure hover tooltip
+  (`hud::structure_hover_tooltip`, enemy structures get nothing) and the
+  Ctrl+Shift+E overlay. Content factions show Bloom biomass / severing, Lattice
+  well / field state and the Rustborn salvage hold as their own lines. Split out:
+  the Rustborn salvage *delivery* rate — holds empty into army storage in one sim
+  step, so no per-unit delivery rate exists in sim state; the hold itself is shown
+  instead. Nine scripted `phase180_*` tests pass; snapshots EN + DE at 1280×720 and
+  1920×1080 are in `docs/phase180/`.

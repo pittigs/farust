@@ -10,6 +10,16 @@ of every phase are in `docs/PLAN.md`.
 
 ### rules v29 — current (protocol v31, replay header v9, settings schema 16)
 
+- **Phase 180: building economy readout** (no rules or protocol change). The unit view
+  now shows mass and energy as separate produced and consumed rates per second, live,
+  with upkeep, build / upgrade / enhancement drain and the adjacency base plus bonus;
+  while the army stalls it shows requested versus actual in the stall colour. The
+  selection grid sums the whole selection and shows each group's totals on hover,
+  hovering an own or allied structure shows the same lines as a tooltip (enemy
+  structures show nothing), and the Ctrl+Shift+E economy overlay draws the same
+  numbers above buildings. Bloom biomass, Lattice wells and fields, and the Rustborn
+  salvage hold appear as their own lines; the salvage delivery rate is split out
+  because holds empty into storage in one sim step, so no per-unit rate exists to read.
 - **Phase 175b: menu motion and UI performance** (no rules or protocol change). Menu
   buttons now press in, the main-menu hub panel and dropdown / dialog overlays slide and
   fade in (all at most 150 ms, all off with reduced motion), and dropdown lists ease
