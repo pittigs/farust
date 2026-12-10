@@ -728,7 +728,7 @@ impl MenuState {
             status_err: false,
             map_count,
             campaign: crate::campaign::CampaignFlow::new(
-                // Phase 88/129: Forged Alliance + Frontier Rift campaigns (+ custom missions outside tests).
+                // Phase 88/129: Forged Alliance + Convergence campaigns (+ custom missions outside tests).
                 if cfg!(test) { crate::campaign::all_builtin_operations() } else { crate::campaign::all_operations() },
                 if cfg!(test) { None } else { Some(crate::campaign::default_progress_path()) },
             ),
@@ -1606,18 +1606,10 @@ impl MenuState {
         let (w, h) = (c.w, c.h);
         c.backdrop(0.70);
         let bx = (w * 0.08).max(48.0);
-        if c.has_image("logo") {
-            c.image("logo", Rect::new(bx, 34.0, 420.0, 108.0), [1.0; 4]);
-        } else {
-            c.text(bx, 48.0, title(46.0), &crate::loc::tr("ui.menu.game_title", "FORGED ALLIANCE"), theme::GOLD);
-        }
-        c.text(
-            bx + 4.0,
-            148.0,
-            bold(16.0),
-            &crate::loc::tr("ui.menu.tagline", "FARUST DETERMINISTIC RTS ENGINE"),
-            theme::ACCENT,
-        );
+        // Phase 165: the game's own title as text (never the Supreme Commander logo from the FA
+        // data) and a neutral tagline; the engine name is credited in `farust version` and docs.
+        c.text(bx, 48.0, title(46.0), &crate::loc::tr("ui.menu.game_title", "FRONTIER RIFT"), theme::GOLD);
+        c.text(bx + 4.0, 104.0, bold(16.0), &crate::loc::tr("ui.menu.tagline", "REAL-TIME STRATEGY"), theme::ACCENT);
 
         let lang = self.preview_lang();
         let tr = |k: &str, fb: &str| crate::loc::tr_lang(&lang, k, fb);
@@ -4198,7 +4190,7 @@ impl ShellApp {
     }
 
     fn open_menu_window(&mut self, event_loop: &ActiveEventLoop) -> Result<(), String> {
-        let gpu = WindowGpu::create(event_loop, "FARust — Forged Alliance", self.size, &self.state.fonts)?;
+        let gpu = WindowGpu::create(event_loop, crate::GAME_NAME, self.size, &self.state.fonts)?;
         settings::set_ui_dpi(gpu.window.scale_factor());
         gpu.window.request_redraw();
         self.active = ActiveMode::Menu(Some(gpu));
@@ -5665,8 +5657,8 @@ mod tests {
         click(&mut st, Action::CampaignBack);
         assert_eq!((st.screen, st.campaign.stage), (ScreenId::Campaign, crate::campaign::Stage::Select));
         assert_eq!(st.campaign.op_progress(0).victories, 1);
-        // Phase 129: switching to the Frontier Rift tab exposes FC_001 unlocked immediately.
-        click(&mut st, Action::CampaignTrack(crate::campaign::CampaignTrack::FrontierRift));
+        // Phase 129: switching to the Convergence tab exposes FC_001 unlocked immediately.
+        click(&mut st, Action::CampaignTrack(crate::campaign::CampaignTrack::Convergence));
         assert_eq!(st.campaign.op().unwrap().id, "FC_001");
         let mut c = Canvas::new(size.0, size.1, &st.fonts, &st.images, None);
         st.draw(&mut c);

@@ -1,20 +1,25 @@
 <img src="assets/icon.svg" width="64" height="64" alt="">
 
-# FARust
+# Frontier Rift
 
-**FARust is a from-scratch Rust engine for *Supreme Commander: Forged Alliance* that plays
-on your own copy of the game's data.** It reads the original units, maps, textures, sounds
-and scripts from an installed Forged Alliance and runs them on a new deterministic
+**Frontier Rift, built on the farust engine.** Frontier Rift is a real-time strategy game
+that plays on your own copy of *Supreme Commander: Forged Alliance*. Its engine, **farust**,
+is a from-scratch Rust reimplementation: it reads the original units, maps, textures,
+sounds and scripts from an installed Forged Alliance and runs them on a new deterministic
 simulation, renderer (wgpu), UI, AI and lockstep netcode. No game file is in this
-repository or in a FARust download — you need a legal install of Forged Alliance.
+repository or in a Frontier Rift download — you need a legal install of Forged Alliance.
 
-On top of the four FA factions, FARust ships three **original content factions** (Verdant
-Bloom, Rustborn Salvage Fleets, The Lattice) with their own mechanics and our own art and
-audio under CC-BY-SA-4.0, packaged like a mod in `content/farust-content/` (enable it with
-`--mod content/farust-content` or install its bundle).
+Frontier Rift is the game players see; `farust` stays the name of the engine, this
+repository, the crate, the binary and its command line (much as Recoil is the engine
+behind Beyond All Reason). Every command below therefore still starts with `farust`.
 
-FARust is free software under the **GNU GPL v3.0 or later**. It is not affiliated with or
-endorsed by the owners of Supreme Commander.
+On top of the four FA factions, Frontier Rift ships three **original content factions**
+(Verdant Bloom, Rustborn Salvage Fleets, The Lattice) with their own mechanics and our own
+art and audio under CC-BY-SA-4.0, packaged like a mod in `content/farust-content/` (enable
+it with `--mod content/farust-content` or install its bundle).
+
+Frontier Rift and farust are free software under the **GNU GPL v3.0 or later**. They are
+not affiliated with or endorsed by the owners of Supreme Commander.
 
 ![A UEF base early in a skirmish: HUD, command card, unit view and minimap](docs/phase142/after2_human_uef_1280x720.png)
 
@@ -26,7 +31,8 @@ endorsed by the owners of Supreme Commander.
   content factions; AI levels from `easy` to a self-play tuned `hard`, an `adaptive` level
   that follows your strength, and a portfolio of 32 strategies.
 - **Campaign**: the six Forged Alliance operations (X1CA_001–006) with briefings,
-  objectives, voice lines and debriefs; two- to four-player **co-op**.
+  objectives, voice lines and debriefs, plus **Convergence**, an original three-operation
+  mini-campaign for the content factions; two- to four-player **co-op**.
 - **Multiplayer** over direct TCP/UDP, invite codes with a relay fallback (no port
   forwarding), observers, reconnect, host migration, ranked 1v1 / 2v2 queues, and
   optional Steam lobbies (`--features steam`).
@@ -38,13 +44,13 @@ endorsed by the owners of Supreme Commander.
 - **Mods**: blueprint mods, a mod index with dependencies, lobby mod sync, original-asset
   packages, and FA map scripts (sandboxed Lua).
 
-FARust is **pre-1.0** (version 0.1.0, no tagged release yet). Expect rough edges; see
+Frontier Rift is **pre-1.0** (version 0.1.0, no tagged release yet). Expect rough edges; see
 [project status](#project-status).
 
 ## Requirements
 
-- An installed **Supreme Commander: Forged Alliance** (Steam, GOG or retail). FARust only
-  reads it.
+- An installed **Supreme Commander: Forged Alliance** (Steam, GOG or retail). Frontier Rift
+  only reads it.
 - Linux, Windows or macOS (x86_64 or arm64) with a GPU that supports Vulkan, Metal,
   DirectX 12 or OpenGL.
 - To build from source: **Rust stable 1.88 or newer** ([rustup](https://rustup.rs)) and git.
@@ -52,7 +58,7 @@ FARust is **pre-1.0** (version 0.1.0, no tagged release yet). Expect rough edges
 
 ## Getting the game data in
 
-FARust looks for the game folder (the one containing `gamedata/units.scd`) in this order:
+Frontier Rift looks for the game folder (the one containing `gamedata/units.scd`) in this order:
 
 1. the `FA_PATH` environment variable,
 2. the folder you picked in the first-run setup wizard (saved in `settings.ini`),
@@ -64,7 +70,7 @@ archive), picks a graphics preset from your GPU and a language, then offers tuto
 skirmish or campaign. Options → Setup Wizard runs it again.
 
 ```sh
-farust platform          # where FARust looks, and what it found
+farust platform          # where the game looks, and what it found
 farust install-check     # diagnose every install found (or: farust install-check DIR)
 FA_PATH="/path/to/Supreme Commander Forged Alliance" farust
 ```
@@ -173,9 +179,9 @@ suite runs on built-in synthetic data. Start with [CONTRIBUTING.md](CONTRIBUTING
 
 ## License
 
-FARust is free software under the GNU General Public License v3.0 or later (see
-[LICENSE](LICENSE)). It contains no Forged Alliance assets; an installed copy of the game is
-required and is only read. The content factions' art and audio in `content/farust-content/`
-are licensed CC-BY-SA-4.0 (see that folder). The optional `steam` build feature links the
+Frontier Rift and the farust engine are free software under the GNU General Public License
+v3.0 or later (see [LICENSE](LICENSE)). This repository contains no Forged Alliance assets;
+an installed copy of the game is required and is only read. The content factions' art and
+audio in `content/farust-content/` are licensed CC-BY-SA-4.0 (see that folder). The optional `steam` build feature links the
 proprietary Steamworks SDK; read [docs/STEAM.md](docs/STEAM.md) before distributing such a
 build.

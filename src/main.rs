@@ -174,6 +174,10 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+/// Phase 165: the player-facing name of the game (window titles, menu, packaging). `farust`
+/// stays the engine, crate, binary and CLI name, like Recoil behind BAR.
+pub const GAME_NAME: &str = "Frontier Rift";
+
 /// Every line of `farust --help` (Phase 116: also the source of the generated CLI reference,
 /// `docs/modding/reference/cli.md`).
 pub const USAGE: &[&str] = &[

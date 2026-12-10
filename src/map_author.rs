@@ -1337,7 +1337,7 @@ pub fn cmd_map_editor(args: &[String]) -> Result<(), String> {
     let game_dir = game_dir.unwrap_or_else(scd::default_game_dir);
     let doc = MapDocument::load(&game_dir, map_name)?;
     let aspect = size.0.max(1) as f32 / size.1.max(1) as f32;
-    let title = format!("FARust Map Editor — {}", doc.src_id);
+    let title = format!("{} Map Editor — {}", crate::GAME_NAME, doc.src_id);
     let scene = build_map_scene_from_parts(&game_dir, title, &doc.scmap, Some(&doc.markers), aspect);
     let state = EditorState::new(doc, out_id);
 

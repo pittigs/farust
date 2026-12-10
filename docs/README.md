@@ -1,7 +1,10 @@
-# FARust documentation index
+# Frontier Rift documentation index
 
-Everything in `docs/` (and the few guides elsewhere in the repository), grouped by who it is
-for. Start at the [project README](../README.md).
+Frontier Rift is the game; **farust** is the engine it runs on, and the name of this
+repository, the binary and every command (`farust …`). Everything in `docs/` (and the few
+guides elsewhere in the repository) is grouped below by who it is for. Start at the
+[project README](../README.md); to play, you need your own install of Supreme Commander:
+Forged Alliance (see [Getting the game data in](../README.md#getting-the-game-data-in)).
 
 ## Players
 

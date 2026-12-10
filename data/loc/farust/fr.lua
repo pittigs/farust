@@ -672,6 +672,11 @@ key.caster_preset_save="Observateur : enregistrer l'affichage comme préréglage
 
 -- Phase 115 campaign shell & faction select.
 ui.camp.title="CAMPAGNE"
+ui.camp.track_fa="Forged Alliance"
+ui.camp.track_convergence="Convergence"
+ui.camp.tab_fa="FORGED ALLIANCE"
+ui.camp.tab_convergence="CONVERGENCE"
+ui.camp.track_status="Campagne : {t}"
 ui.camp.operations="OPÉRATIONS"
 ui.camp.operation="OPÉRATION"
 ui.camp.briefing="BRIEFING"
@@ -902,8 +907,8 @@ ui.prof.unreachable_cached="Rendezvous injoignable - profil en cache affiché"
 ui.prof.unreachable_none="Rendezvous injoignable - aucun profil en cache"
 
 -- Phase 115: main menu / multiplayer hub / replay vault / mod manager.
-ui.menu.game_title="FORGED ALLIANCE"
-ui.menu.tagline="MOTEUR RTS DÉTERMINISTE FARUST"
+ui.menu.game_title="FRONTIER RIFT"
+ui.menu.tagline="STRATÉGIE EN TEMPS RÉEL"
 ui.menu.hint_keys="Entrée Chat | Échap Pause | Tab Score"
 ui.menu.hint_keys2="En match : F6 sauvegarde rapide | F9 signaler"
 ui.menu.no_maps="Aucune carte trouvée"
