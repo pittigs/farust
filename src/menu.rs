@@ -25,8 +25,8 @@ mod playtest_screen;
 mod playthrough;
 mod profile_screen;
 mod steam_screen;
-mod watch_live_screen;
 mod tournament_screen;
+mod watch_live_screen;
 
 pub use playthrough::cmd_playthrough;
 
