@@ -2729,6 +2729,49 @@ mod tests {
         }
     }
 
+    #[test]
+    fn phase171_two_clients_share_per_slot_ai_levels() {
+        let st = NetLobbyState::new("LOOP", "Loop", 4, 99, 4, "Host", 0);
+        let mut host = NetLobbyHost::bind("127.0.0.1:0", st).unwrap();
+        let addr = host.local_addr.to_string();
+        let mut a = NetLobbyClient::connect(&addr, "Alice");
+        let mut b = NetLobbyClient::connect(&addr, "Bob");
+        pump(&mut host, &mut [&mut a, &mut b], |h, cs| {
+            h.state.peers.len() == 3 && cs.iter().all(|c| c.state.as_ref().is_some_and(|s| s.peers.len() == 3))
+        });
+        a.set_ready(true);
+        b.set_ready(true);
+        host.edit(|s| {
+            s.cycle_kind(3); // slot 4 -> AI
+            s.cycle_ai(3); // slot 4 AI: Normal -> Hard
+            s.apply_team_preset(crate::lobby::TeamPreset::TwoVsTwo);
+            Vec::new()
+        });
+        pump(&mut host, &mut [&mut a, &mut b], |h, cs| {
+            cs.iter().all(|c| c.state.as_ref() == Some(&h.state)) && h.state.start_check().is_ok()
+        });
+        // Every peer derives the same per-army levels from the mirrored state.
+        let host_levels = host.state.handshake_ai_levels();
+        assert_eq!(host_levels.len(), 1);
+        assert_eq!(host_levels[0].1, crate::skirmish_ai::Difficulty::Hard);
+        for c in [&a, &b] {
+            assert_eq!(c.state.as_ref().unwrap().handshake_ai_levels(), host_levels);
+        }
+        let (hs, _) = host.state.build_handshake(&starts(4)).unwrap();
+        assert_eq!(hs.setups.iter().map(|s| s.team).collect::<Vec<_>>(), vec![0, 0, 1, 1]);
+        // The levels reach the lockstep core's shared AIs (no sim-rules change).
+        let w = crate::net::world_from_handshake(
+            crate::skirmish::tests::test_catalog(),
+            &crate::mission::test_map_context("LOOP"),
+            &hs,
+        )
+        .unwrap();
+        let mut core = crate::net::LockstepCore::from_handshake(&w, &hs);
+        core.set_ai_levels(&host_levels);
+        let ai_army = host_levels[0].0;
+        assert_eq!(core.shared_ai_difficulty(ai_army), Some(crate::skirmish_ai::Difficulty::Hard));
+    }
+
     /// Phase 70: a co-op lobby (host picks the operation and difficulty, the partner joins
     /// and picks a faction) starts a lockstep match of the operation that ends in Victory on
     /// one hash.

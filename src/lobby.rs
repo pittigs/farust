@@ -1372,6 +1372,84 @@ mod tests {
         assert_eq!(s.slots[0].kind, SlotKind::Human);
     }
 
+
+    #[test]
+    fn phase171_scripted_2v2_in_twelve_inputs() {
+        let maps = vec![
+            LobbyMap::stub("A", "Alpha", (256, 256), 2),
+            LobbyMap::stub("B4", "Beta Four", (512, 512), 4),
+            LobbyMap::stub("C4", "Gamma Four", (512, 512), 4),
+        ];
+        let mut s = LobbyState::with_maps(Path::new("/nonexistent"), maps, "A", 7, "Tester", 0);
+        s.previews.insert("B4".into(), MapPreview { image: None, starts: vec![] });
+        s.previews.insert("C4".into(), MapPreview { image: None, starts: vec![] });
+        let mut inputs = 0usize;
+        let mut act = |s: &mut LobbyState, a: LobbyAction| { inputs += 1; s.apply(a) };
+        act(&mut s, LobbyAction::CycleFilterPlayers);
+        act(&mut s, LobbyAction::CycleFilterPlayers); // filter: 4 players
+        assert!(s.visible_maps().iter().all(|&i| s.maps[i].armies == 4));
+        let pick = s.visible_maps()[0];
+        act(&mut s, LobbyAction::SelectMap(pick));
+        act(&mut s, LobbyAction::CycleKind(2)); // slot 3: Open -> AI (ally)
+        act(&mut s, LobbyAction::CycleKind(3)); // slot 4: Open -> AI
+        act(&mut s, LobbyAction::ApplyPreset(TeamPreset::TwoVsTwo));
+        act(&mut s, LobbyAction::CycleAi(2)); // ally AI: Normal -> Hard
+        act(&mut s, LobbyAction::CycleAi(3));
+        act(&mut s, LobbyAction::CycleAi(3)); // enemy slot 4 -> Adaptive (differs)
+        assert!(inputs <= 9, "{inputs}");
+        let launch = s.apply(LobbyAction::Start).expect("launch");
+        inputs += 1;
+        assert!(inputs <= 12, "{inputs} inputs");
+        assert_eq!(launch.armies.len(), 4);
+        assert_eq!(launch.armies.iter().map(|a| a.2).collect::<Vec<_>>(), vec![0, 0, 1, 1]);
+        assert_eq!(launch.human, Some(0));
+        assert_ne!(launch.ai_levels[2], launch.ai_levels[3]);
+        assert_eq!(launch.ai_for(2, crate::skirmish_ai::Difficulty::Normal), crate::skirmish_ai::Difficulty::Hard);
+        // ScenarioInfo equivalent: spots and teams are exactly the launch armies.
+        assert_eq!(launch.armies.iter().map(|a| a.0).collect::<Vec<_>>(), vec![0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn phase171_slots_colour_drag_close_and_presets() {
+        let mut s = state();
+        s.select_map(1);
+        s.apply(LobbyAction::CycleKind(2));
+        s.apply(LobbyAction::CycleKind(3));
+        s.apply(LobbyAction::CycleColor(0));
+        let cols: Vec<u8> = s.slots.iter().map(|x| x.color).collect();
+        let mut uniq = cols.clone(); uniq.sort(); uniq.dedup();
+        assert_eq!(uniq.len(), cols.len(), "no duplicate colours: {cols:?}");
+        s.move_slot(0, 3);
+        assert_eq!(s.slots[3].kind, SlotKind::Human);
+        s.apply(LobbyAction::ToggleClosed(1));
+        assert_eq!(s.slots[1].kind, SlotKind::Closed);
+        assert!(s.launch().is_err() || s.slots.iter().filter(|x| !matches!(x.kind, SlotKind::Open | SlotKind::Closed)).count() >= 2);
+        s.apply(LobbyAction::RandomizeFactions);
+        let saved = s.saved_setup();
+        let enc = saved.encode();
+        assert_eq!(SavedSetup::decode(&enc), Some(saved));
+        let mut s2 = state();
+        s2.apply_saved(&SavedSetup::decode(&enc).unwrap());
+        assert_eq!(s2.slots[3].kind, SlotKind::Human);
+        assert_eq!(TeamPreset::TwoVsTwo.teams(4), Some(vec![0, 0, 1, 1]));
+        assert_eq!(TeamPreset::MeAiVsAi.teams(3), Some(vec![0, 0, 1]));
+        assert_eq!(TeamPreset::Ffa.teams(3), Some(vec![0, 1, 2]));
+    }
+
+    #[test]
+    fn phase171_browser_search_sort_favourites() {
+        let mut s = state();
+        s.search = "beta".into();
+        assert_eq!(s.visible_maps(), vec![1]);
+        s.search.clear();
+        s.favourites.insert("B".into());
+        s.fav_only = true;
+        assert_eq!(s.visible_maps(), vec![1]);
+        s.fav_only = false;
+        s.sort = MapSort::Players;
+        assert_eq!(s.visible_maps()[0], 0);
+    }
+
     #[test]
     fn layout_hit_tests_widgets() {
         let mut s = state();
