@@ -26,3 +26,8 @@ pollster = "0.4"
 wgpu = { version = "24", features = ["counters"] }
 winit = "0.30"
 zip = { version = "2", default-features = false, features = ["deflate"] }
+
+# Phase 166: embeds assets/branding/icons/frontier-rift.ico into farust.exe (build.rs). Build
+# dependencies follow the host, so only Windows hosts (MSVC rc.exe / GNU windres) pull it in.
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3"

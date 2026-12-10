@@ -3566,7 +3566,7 @@ impl PlayApp {
         let attrs = Window::default_attributes()
             .with_title(title)
             .with_inner_size(PhysicalSize::new(self.init_size.0, self.init_size.1));
-        let attrs = crate::settings::apply_window_attrs(attrs);
+        let attrs = crate::branding::apply_window_attrs(crate::settings::apply_window_attrs(attrs));
         let window = Arc::new(event_loop.create_window(attrs).map_err(|e| format!("failed to create window: {e}"))?);
         crate::settings::set_ui_dpi(window.scale_factor());
 

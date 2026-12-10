@@ -1,4 +1,4 @@
-<img src="assets/icon.svg" width="64" height="64" alt="">
+<img src="assets/branding/banner.png" width="640" alt="Frontier Rift: real-time strategy">
 
 # Frontier Rift
 

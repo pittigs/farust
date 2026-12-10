@@ -131,6 +131,7 @@ def main():
         if not os.path.exists(f):
             sys.exit(f"missing font {f} (see assets/branding/README.md)")
     os.makedirs(os.path.join(OUT, "icons"), exist_ok=True)
+    os.makedirs(os.path.join(OUT, "ui"), exist_ok=True)
 
     # Emblem (app icon master) and simplified small-size variant.
     emb = write("emblem.svg", svg(100, 100, emblem()))
@@ -175,6 +176,8 @@ def main():
     sizes = [16, 24, 32, 48, 64, 128, 256, 512, 1024]
     for s in sizes:
         png(emb if s >= 64 else emb_s, f"icons/icon-{s}.png", s)
+    # Phase 166: main-menu emblem, embedded in the binary (96 logical px at UI scale up to 200 %).
+    png(emb, "ui/menu-emblem-192.png", 192)
     ico_in = [os.path.join(OUT, f"icons/icon-{s}.png") for s in (16, 24, 32, 48, 64, 128, 256)]
     subprocess.run(["magick", *ico_in, os.path.join(OUT, "icons/frontier-rift.ico")], check=True)
     print("wrote", OUT)

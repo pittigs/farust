@@ -8316,6 +8316,48 @@ crate, binary and CLI name (as Recoil is the engine behind BAR). No sim change: 
   (not committed). Not done: the Wayland app id / X11 WM class of the window is still
   winit's default, so the desktop file cannot match running windows yet.
 
+### Phase 166 — Logo in game and packaging (done 2026-12-10)
+
+The owner's logo (B2 "Horizon", `assets/branding/`) inside the game, the packages and the
+README. No sim change: `sim-run --ticks 10000 --hash` is still `35db8f2bd7a6faf2`.
+
+- **Main menu.** The emblem (`assets/branding/ui/menu-emblem-192.png`, embedded; 96 logical
+  px, so the 192 px source covers UI scale 200 %) sits left of the "FRONTIER RIFT" title and
+  the tagline, like the horizontal logo. The title stays text rather than the outlined
+  wordmark image: it stays translated (`ui.menu.game_title` / `ui.menu.tagline`) and sharp at
+  every scale. The emblem is in the image store without a game folder too. Checked by eye at
+  1280x720 (75 %, 100 %), 1920x1080 (150 %, 200 %), 2560x1440 (200 %) and with no FA install.
+- **Window icon and app id** (`src/branding.rs`). Every game window (menu, match, map
+  editor, viewer) gets `icons/icon-64.png` as its window icon (X11, Windows; Wayland and
+  macOS take the icon from the desktop file / bundle). On Linux the Wayland `app_id` and X11
+  `WM_CLASS` are `eu.frontierrift.FrontierRift` (closes the Phase 165 open item); the desktop
+  file has a matching `StartupWMClass`. Checked under XWayland with `xprop`: `WM_CLASS`
+  both parts the app id, `_NET_WM_ICON` 64x64.
+- **Windows exe icon** (`build.rs`, build dependency `embed-resource` 3 for Windows hosts
+  only). `farust.exe` carries `icons/frontier-rift.ico` and a version resource (product name
+  Frontier Rift, version from Cargo.toml). Native Windows builds fail if no resource compiler
+  is found (MSVC `rc.exe` comes with the Windows SDK the MSVC toolchain needs anyway); Linux
+  hosts, including the cross-target clippy for `x86_64-pc-windows-gnu`, never pull the crate
+  in, so cross-compiled Windows binaries have the window icon but no file icon.
+- **Packaging.** AppImage and Flatpak install `emblem.svg` (scalable) and the hicolor PNGs
+  16–512 as `eu.frontierrift.FrontierRift`; the AppImage also gets `.DirIcon`. The placeholder
+  `assets/icon.svg` is deleted. The metainfo gets `<branding>` colours but no screenshot:
+  AppStream screenshots must show the running app, not the banner (`appstreamcli validate`
+  and `desktop-file-validate` pass). `make_logo.py` also writes the menu emblem.
+- **README** opens with the 1280x640 banner at width 640.
+- **Loading screen:** there is none, so nothing to brand.
+- **Windows on ARM.** `windows-11-arm` (native `aarch64-pc-windows-msvc`) joins the CI build /
+  test matrix (3 shards) and the release matrix; the Windows archive name takes the
+  architecture from `farust version` (`frontier-rift-<version>-windows-aarch64.zip`).
+  Locally: `cargo check` and `cargo clippy --all-targets` pass for `aarch64-pc-windows-msvc`
+  (wgpu, audio, gilrs, steam off). The build.rs resource code type-checks for that target and the generated
+  `.rc` compiles with `llvm-rc`. Not checked locally: linking, the `rc.exe` run and the
+  tests on a Windows host. Those first run in CI.
+- Checks: `cargo test --release` 1168 passed / 0 failed / 8 ignored (2 new: the embedded
+  images decode, the app id matches the desktop file and Flatpak manifest); `cargo fmt
+  --check` clean; clippy clean in the touched code for the host, `x86_64-pc-windows-gnu`,
+  `aarch64-pc-windows-msvc` and `aarch64-apple-darwin`.
+
 ### Order of all remaining work (as of 2026-12-03)
 
 | Step | Phases | Why here |

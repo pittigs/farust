@@ -35,7 +35,10 @@ modules:
       - install -Dm755 target/release/farust /app/bin/farust
       - install -Dm644 packaging/linux/eu.frontierrift.FrontierRift.desktop /app/share/applications/eu.frontierrift.FrontierRift.desktop
       - install -Dm644 packaging/linux/eu.frontierrift.FrontierRift.metainfo.xml /app/share/metainfo/eu.frontierrift.FrontierRift.metainfo.xml
-      - install -Dm644 assets/icon.svg /app/share/icons/hicolor/scalable/apps/eu.frontierrift.FrontierRift.svg
+      # Phase 166: the Frontier Rift emblem (scalable + hicolor PNG sizes; the small sizes use
+      # the simplified emblem, see assets/branding/README.md).
+      - install -Dm644 assets/branding/emblem.svg /app/share/icons/hicolor/scalable/apps/eu.frontierrift.FrontierRift.svg
+      - for s in 16 24 32 48 64 128 256 512; do install -Dm644 assets/branding/icons/icon-$s.png /app/share/icons/hicolor/${s}x${s}/apps/eu.frontierrift.FrontierRift.png; done
     sources:
       - type: dir
         path: ../..
