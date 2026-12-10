@@ -798,6 +798,7 @@ pub fn record_game(
         mode: None,
         session: SessionKind::Skirmish,
         perspective: Some(target_army),
+        nemesis: Vec::new(),
     };
     let mut rec = ReplayRecorder::new(&map.map_id, seed, setups);
     rec.set_session(SessionKind::Skirmish, Some(target_army));

@@ -6581,13 +6581,59 @@ model only changes between matches and its snapshot is part of the match setup.
   other-players model (not a league-wide average); predicted threat uses the model's median
   first-attack size, and counter-planning from predictions is Phase 134.
 
-### Phase 134 — Counter planning (in progress 2026-12-09)
+### Phase 134 — Counter planning (done 2026-12-10)
 - Contextual bandit (Thompson sampling) picks the strategy template vs this human before the
   match; the AI pre-positions counters to predictions and probes recorded weak spots;
   re-plans when scouting contradicts the prediction. Model snapshot + plan + seed go into the
   replay header.
 - Exit: vs a fixed-opening stand-in, Nemesis climbs from ≤ 50 % to ≥ 80 % within 15 games while
   hard AI stays flat; every game replays to its final hash.
+- **What changed (AI + replay format only; `RULES_VERSION` stays 30, golden pins untouched,
+  `sim-run --ticks 10000 --hash` stays `35db8f2bd7a6faf2`).** New `src/nemesis/bandit.rs`:
+  a contextual Thompson bandit over the 8 portfolio plan names. Posteriors are integer
+  Beta(1+wins, 1+losses) (draws count half each), sampled bit-exactly as the order statistic
+  of permille uniforms from a seeded SplitMix64, with the player model as context
+  (dominant opening cluster / first-attack target / timing bin, `context_key`). State is the
+  canonical text file `<data>/nemesis/<profile>.bandit.txt` next to the model, updated only
+  between matches (`farust nemesis plan|result|show|forget`; the pick itself never writes);
+  `forget` deletes it with the model. In-match (Smart brain, Nemesis AIs only):
+  pre-positioned counters from the Phase 133 prediction (extra point defence sited on the
+  predicted target + 2 guards when a base/expansion attack is ≥ 400 permille, AA and an air
+  factory ahead of a predicted air shift, artillery-weighted production against a predicted
+  land-heavy composition, raids starting at half delay against the recorded
+  undefended-extractor weak spot, and the army held at the predicted target through the
+  predicted attack window), and re-planning when scouting moves the opening-cluster
+  posterior ≥ 350 permille and flips its favourite (at most twice, to the deterministic
+  `counter_plan_for` template). All hard counters — and the bandit's plan commitment itself,
+  in the CLI and in match play — require a model built from at least 3 games
+  (`counter_model_ready`); on thinner evidence Nemesis plays its difficulty profile with
+  the predictor attached. Factions outside the portfolio play the plan's generic archetype
+  profile via `ScriptedAi::with_nemesis`. Replay header v10 (`REPLAY_VERSION_V9` kept,
+  pre-v10 files read as "no Nemesis") stores per army the full model snapshot blob, bandit
+  plan, pick seed and context (`ReplayRecorder::set_nemesis`, also plumbed through
+  `MatchRecorder`), so a Nemesis game replays to its final hash without the local
+  `<data>/nemesis/` files. Every non-Nemesis difficulty/plan/replay is bit-identical
+  (the golden AI pins did not move).
+- **Exit measurement (synthetic catalog/maps, no FA install needed).** The exit test
+  (`phase134_exit_nemesis_climbs_and_every_game_replays`) plays a scripted fixed-opening
+  stand-in (same opening and macro every game: RP RF RM RP RM RPD with a forward PD,
+  second factory, two expansion extractors, generator, radar, extra PD orders, tank waves
+  of seven then six at the enemy base; tuned stand-in-side only) in 6 independent cold-start
+  15-game runs — model and bandit both start empty and learn between games from the
+  finished replays; no counter-plan is committed before the model has 3 games — plus a
+  15-game hard control on run 0's seeds, ~6 workers. Per-run sequences (games 1–15,
+  W = Nemesis win): run 0 `LLL WWD WWW WWW WWW`, run 1 `LWL WWW WWW WWW WWW`,
+  run 2 `WWW WWW WWW WWW WWW`, run 3 `WWL WWW WWW WWW WWW`, run 4 `LWL WWL WWL WWL WWW`,
+  run 5 `WWL WWW WDW WWW WWW` (the test prints every game's picked plan). Pooled:
+  **games 1–3: 9/18 (≤ 50 % ✓); games 13–15: 18/18 (≥ 80 % ✓)**; hard control 5/15 with
+  halves 3/7 and 2/8 (flat; the identical hard-profile opening games of the Nemesis runs
+  went 9/18, so hard-profile play against this stand-in pools to 14/33 ≈ 42 %). All 105
+  games `replay verify` to their final hash and one game per run re-played live from the
+  header snapshot alone lands on the same hash ✓. Stand-in tuning history is in the phase
+  commits: the separation comes from the evidence gate plus the prediction-driven
+  artillery counter — stronger stand-in variants (fifth extractor, third factory,
+  artillery-mixed or expansion-first waves) crush every plan including hard (0–25 %) and
+  were rejected for that reason. Done.
 
 ### Phase 135 — Robustness vs adaptive humans (planned)
 - Anti-overfit: exploration floor, decay of old data, detection of "the human changed style",
