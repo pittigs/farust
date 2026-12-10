@@ -555,6 +555,9 @@ pub struct UnitDisplayInfo {
     /// Phase 159: the blueprint names a valid `Display.UniformScale` (meshes are then drawn at
     /// raw size × that scale, see [`crate::render_prep::unit_mesh_span`]).
     pub has_uniform_scale: bool,
+    /// Phase 159: `Physics.MeshExtentsX/Y/Z` (FA world units; sizes the Aeon build pool,
+    /// [`crate::aeon_pool::pool_scale`]).
+    pub mesh_extents: [Option<f32>; 3],
     pub weapons: Vec<WeaponDisplayInfo>,
     /// `Defense.Shield.PersonalShield`.
     pub personal_shield: bool,
@@ -735,6 +738,8 @@ pub fn parse_unit_display_info(bp: &Value) -> UnitDisplayInfo {
             as f32,
         uniform_scale: bp_uniform_scale(bp).unwrap_or(1.0),
         has_uniform_scale: bp_uniform_scale(bp).is_some(),
+        mesh_extents: ["MeshExtentsX", "MeshExtentsY", "MeshExtentsZ"]
+            .map(|k| physics.and_then(|p| p.get_f64(k)).filter(|v| v.is_finite() && *v > 0.0).map(|v| v as f32)),
         weapons: parse_weapon_display_info(bp),
         personal_shield,
         bank_factor: air_f("BankFactor").abs(),
