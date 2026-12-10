@@ -57,6 +57,7 @@ row then shows *SET BY FARUST_…*). Everything else is env-only.
 | `FARUST_CPU_PARTICLES` | slot budget of the CPU particle fallback |
 | `FARUST_CULL` | =cpu forces CPU frustum culling |
 | `FARUST_STRICT_PERF` | enforce the latency-probe frame budget in debug builds |
+| `FARUST_REDUCED_MOTION` | =1 turns HUD number tickers and panel slides off (Phase 175; becomes the reduced_motion Options row) |
 | `FARUST_NET_LOG` | log lockstep turn traffic every 100 turns |
 | `FARUST_FORCE_TCP_FALLBACK` | =1 skips UDP hole punching (tests the TCP relay path) |
 | `FARUST_FUZZ_TRACE` | print every fuzz case |

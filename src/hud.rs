@@ -2447,8 +2447,16 @@ fn build_hud_geometry_impl(
     }
 
     // 7. Phase 21 Modal Menus (Pause, Load Save List, End-of-game Score Screen & Graphs)
-    if let Some(ml) = MatchMenuLayout::compute(session, width, height) {
-        push_rect(&mut fg_v, &mut fg_i, 0.0, 0.0, w, h, [0.0, 0.0, 0.0, 0.52], w, h);
+    // Phase 175a: the menu slides down while its backdrop fades in (and back out on close).
+    let menu_layout = MatchMenuLayout::compute(session, width, height);
+    let menu_open = menu_layout.is_some();
+    let menu_slide = session.hud_motion.borrow_mut().slide(crate::hud_motion::Panel::MatchMenu, menu_open);
+    if menu_open || menu_slide.vis > 0.0 {
+        push_rect(&mut fg_v, &mut fg_i, 0.0, 0.0, w, h, [0.0, 0.0, 0.0, 0.52 * menu_slide.vis], w, h);
+    }
+    let menu_mark: crate::hud_motion::Mark =
+        [(v.len(), i.len()), (ic_v.len(), ic_i.len()), (fg_v.len(), fg_i.len()), (ttf_v.len(), ttf_i.len())];
+    if let Some(ml) = menu_layout {
         let [px, py, pw, ph] = ml.panel;
         push_rect(&mut fg_v, &mut fg_i, px, py, pw, ph, panel_bg_default, w, h);
         push_rect(&mut fg_v, &mut fg_i, px + 1.0, py + 1.0, pw - 2.0, 34.0, darken(hdr_bg_default, 0.55), w, h);
@@ -2686,6 +2694,20 @@ fn build_hud_geometry_impl(
             }
         }
     }
+
+    finish_panel_slide(
+        session,
+        crate::hud_motion::Panel::MatchMenu,
+        menu_slide,
+        menu_open,
+        &menu_mark,
+        &mut crate::hud_motion::Layers {
+            v: [&mut v, &mut ic_v, &mut fg_v, &mut ttf_v],
+            i: [&mut i, &mut ic_i, &mut fg_i, &mut ttf_i],
+            w,
+            h,
+        },
+    );
 
     // 6c. Phase 101 transmission log: drawn last, on top of every panel (their text under it is
     // dropped, its opaque backdrop covers the rest).
@@ -2934,6 +2956,42 @@ struct HudBufs<'a> {
     h: f32,
     pal: Option<crate::ui_kit::ClassicPalette>,
     classic: bool,
+}
+
+impl HudBufs<'_> {
+    /// Phase 175a: the four vertex layers, for panel slides.
+    fn layers(&mut self) -> crate::hud_motion::Layers<'_> {
+        crate::hud_motion::Layers {
+            v: [&mut *self.v, &mut *self.ic_v, &mut *self.fg_v, &mut *self.ttf_v],
+            i: [&mut *self.i, &mut *self.ic_i, &mut *self.fg_i, &mut *self.ttf_i],
+            w: self.w,
+            h: self.h,
+        }
+    }
+}
+
+/// Phase 175a: finishes a sliding panel drawn since `mark`: an open panel is captured (for its
+/// close) and offset / faded while it opens; a closed one replays its last open frame.
+fn finish_panel_slide(
+    session: &PlaySession,
+    panel: crate::hud_motion::Panel,
+    slide: crate::hud_motion::Slide,
+    open: bool,
+    mark: &crate::hud_motion::Mark,
+    layers: &mut crate::hud_motion::Layers,
+) {
+    let mut motion = session.hud_motion.borrow_mut();
+    let dy = slide.offset_px(panel.dir());
+    if open {
+        if crate::hud_motion::enabled() {
+            layers.capture_since(mark, motion.ghost_mut(panel));
+        }
+        if !slide.settled() {
+            layers.transform_since(mark, dy, slide.vis);
+        }
+    } else if slide.vis > 0.0 {
+        layers.replay(motion.ghost_mut(panel), dy, slide.vis);
+    }
 }
 
 #[allow(clippy::too_many_arguments)] // immediate-mode HUD primitive: buffers, rect, colour, viewport size
@@ -3187,9 +3245,11 @@ fn draw_economy_panel(session: &PlaySession, layout: &HudLayout, b: &mut HudBufs
     b.panel(econ);
     // Subtle dark inner backing so rate numbers keep crisp contrast over bright water/snow.
     b.bg([econ[0] + 2.0, econ[1] + 2.0, (econ[2] - 4.0).max(0.0), (econ[3] - 4.0).max(0.0)], [0.02, 0.035, 0.06, 0.42]);
-    let Some(view) = crate::hud_alerts::EconPanelView::compute(session) else {
+    let Some(mut view) = crate::hud_alerts::EconPanelView::compute(session) else {
         return;
     };
+    // Phase 175a: the numbers roll to their new values (≤ 150 ms; off under reduced motion).
+    session.hud_motion.borrow_mut().tick_econ(session.human_army, &mut view);
     let metrics = crate::hud_alerts::active_fa_metrics();
     let div_y = econ[1] + econ[3] * 0.5;
     let sep_col = b.pal.map_or([0.24, 0.36, 0.52, 0.45], |p| p.border_inner);
@@ -3356,10 +3416,13 @@ fn draw_top_right_pod(session: &PlaySession, layout: &HudLayout, b: &mut HudBufs
     let Some(&pod) = layout.top_panels.get(1) else {
         return;
     };
+    // Phase 175a: expanding / collapsing rolls the pod's height (≤ 150 ms; hit tests use the
+    // final layout). Rows show once the rolling backdrop covers them.
+    let pod = [pod[0], pod[1], pod[2], session.hud_motion.borrow_mut().score_pod_height(pod[3])];
     b.panel(pod);
     b.bg([pod[0] + 2.0, pod[1] + 2.0, (pod[2] - 4.0).max(0.0), (pod[3] - 4.0).max(0.0)], [0.02, 0.035, 0.06, 0.42]);
     let view = crate::hud_alerts::ScorePodView::compute(session);
-    let [px, py, pw, _ph] = pod;
+    let [px, py, pw, _] = pod;
     let hover_hdr = session.ui.hud_hover == Some(HudAction::ToggleScorePod);
     if hover_hdr {
         b.bg([px + 2.0, py + 2.0, pw - 4.0, 25.0], [1.0, 1.0, 1.0, 0.06]);
@@ -3402,7 +3465,8 @@ fn draw_top_right_pod(session: &PlaySession, layout: &HudLayout, b: &mut HudBufs
     let unit_col = if view.near_cap { [1.0, 0.28, 0.22, 1.0] } else { [1.0, 0.66, 0.16, 1.0] };
     b.draw_px_right(rx, py + 7.0, 12.5, true, &view.units_text, 78.0, unit_col);
 
-    if view.collapsed {
+    let ph = pod[3];
+    if view.collapsed || ph < 29.0 {
         return;
     }
     let sep_col = b.pal.map_or([0.24, 0.36, 0.52, 0.50], |p| p.border_inner);
@@ -3410,6 +3474,9 @@ fn draw_top_right_pod(session: &PlaySession, layout: &HudLayout, b: &mut HudBufs
 
     for (k, army) in view.armies.iter().take(4).enumerate() {
         let ry = py + 31.0 + k as f32 * 15.0;
+        if ry + 13.0 > py + ph {
+            break;
+        }
         let alpha = if army.defeated { 0.45 } else { 1.0 };
         b.fg([px + 8.0, ry + 2.5, 8.0, 9.0], [army.rgb[0], army.rgb[1], army.rgb[2], alpha]);
         let name_col = if army.defeated {
@@ -3729,6 +3796,9 @@ fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut Hud
     drop(_p_queue);
     // --- Enhancements -------------------------------------------------------
     let _p_enh = crate::profiler::scope("hud.cmd.enh");
+    let enh_open = layout.enh.is_some();
+    let enh_slide = session.hud_motion.borrow_mut().slide(crate::hud_motion::Panel::Enhancements, enh_open);
+    let enh_mark = b.layers().mark();
     if let Some(e) = &layout.enh {
         b.panel(e.panel);
         let enh_uid = session.world.unit(e.unit).map(|u| u.type_id.clone()).unwrap_or_default();
@@ -3812,6 +3882,14 @@ fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut Hud
             }
         }
     }
+    finish_panel_slide(
+        session,
+        crate::hud_motion::Panel::Enhancements,
+        enh_slide,
+        enh_open,
+        &enh_mark,
+        &mut b.layers(),
+    );
 }
 
 /// Tooltip lines for the HUD element `hit` (localized via [`crate::loc`]).
@@ -4906,6 +4984,115 @@ mod tests {
         assert_eq!(ic_v.len() * 6, ic_i.len() * 4);
         assert!(!fg_v.is_empty() && !fg_i.is_empty());
         assert!(fg_v.iter().all(|vx| vx.pos.iter().all(|c| c.is_finite())));
+    }
+
+    /// Phase 175a: the enhancement panel and the pause menu slide in / out within 150 ms,
+    /// end bit-identical to the settled HUD, and snap instantly under reduced motion.
+    #[test]
+    fn phase175_panels_slide_within_150ms_and_snap_under_reduced_motion() {
+        use crate::hud_motion::{MOTION_SECS, SLIDE_PX, force_for_thread, set_clock_for_thread};
+        type Flat = Vec<[u32; 8]>;
+        let flat = |g: &HudGeometry| -> Flat {
+            [&g.bg_v, &g.ic_v, &g.fg_v, &g.ttf_v]
+                .iter()
+                .flat_map(|l| l.iter())
+                .map(|v| {
+                    [v.pos[0], v.pos[1], v.uv[0], v.uv[1], v.color[0], v.color[1], v.color[2], v.color[3]]
+                        .map(f32::to_bits)
+                })
+                .collect()
+        };
+        let map = dummy_map();
+        let cam = OrbitCamera::for_map(256.0, 256.0, 10.0, 1.6);
+        let theme = crate::settings::UiTheme::Modern;
+        let (mut s, acu) = crate::ui_parity::test_session_with_acu_enhancements();
+        s.selected = vec![acu];
+        let geo = |s: &PlaySession| flat(&build_hud_geometry_split(s, &map, &cam, 1280, 800, theme));
+
+        type Toggle = fn(&mut PlaySession, bool);
+        let toggles: [(&str, Toggle); 2] = [
+            ("enhancements", |s, on| s.ui.enh_open = on),
+            ("pause menu", |s, on| s.menu = if on { MatchMenu::Pause } else { MatchMenu::None }),
+        ];
+        for (name, set) in toggles {
+            // Settled references (motion off).
+            force_for_thread(Some(false));
+            set(&mut s, true);
+            let open = geo(&s);
+            set(&mut s, false);
+            let closed = geo(&s);
+            assert!(open.len() > closed.len(), "{name}: opening adds geometry");
+
+            // Reduced motion: opening and closing are instant.
+            set(&mut s, true);
+            assert_eq!(geo(&s), open, "{name}: reduced motion opens instantly");
+            set(&mut s, false);
+            assert_eq!(geo(&s), closed, "{name}: reduced motion closes instantly");
+
+            // Motion on: half-way through the open slide the panel is offset and faded ...
+            force_for_thread(Some(true));
+            set_clock_for_thread(Some(10.0));
+            assert_eq!(geo(&s), closed);
+            set(&mut s, true);
+            geo(&s);
+            set_clock_for_thread(Some(10.0 + MOTION_SECS * 0.5));
+            let mid = geo(&s);
+            assert_eq!(mid.len(), open.len(), "{name}: same geometry while sliding");
+            let moved = mid.iter().zip(&open).filter(|(a, b)| a != b).count();
+            assert!(moved > 0, "{name}: panel moves while opening");
+            let dy_ndc = |a: &[u32; 8], b: &[u32; 8]| f32::from_bits(a[1]) - f32::from_bits(b[1]);
+            let max_dy = mid.iter().zip(&open).map(|(a, b)| dy_ndc(a, b).abs()).fold(0.0f32, f32::max);
+            assert!(max_dy > 0.0 && max_dy <= 2.0 * SLIDE_PX / 800.0 + 1e-6, "{name}: slide ≤ {SLIDE_PX} px: {max_dy}");
+            // ... and after 150 ms it is bit-identical to the settled panel.
+            set_clock_for_thread(Some(10.0 + MOTION_SECS));
+            assert_eq!(geo(&s), open, "{name}: settled after 150 ms");
+
+            // Closing replays the last open frame while it slides out, then it is gone.
+            set_clock_for_thread(Some(20.0));
+            set(&mut s, false);
+            let closing = geo(&s);
+            // (The pause menu hides other HUD parts, so compare against the closed HUD.)
+            assert!(closing.len() > closed.len(), "{name}: the closing panel is still drawn");
+            set_clock_for_thread(Some(20.0 + MOTION_SECS));
+            assert_eq!(geo(&s), closed, "{name}: gone after 150 ms");
+        }
+        force_for_thread(None);
+        set_clock_for_thread(None);
+    }
+
+    /// Phase 175a: economy numbers roll to new values within 150 ms (and snap when reduced).
+    #[test]
+    fn phase175_economy_tickers_roll_within_150ms() {
+        use crate::hud_motion::{MOTION_SECS, force_for_thread, set_clock_for_thread};
+        let sess = PlaySession::new(test_world(53), 0, false, 1);
+        let view = |stored: i64| {
+            let mut v = crate::hud_alerts::EconPanelView::compute(&sess).expect("army");
+            v.mass.stored = stored;
+            v
+        };
+        let mut m = crate::hud_motion::HudMotion::default();
+        force_for_thread(Some(true));
+        set_clock_for_thread(Some(5.0));
+        let mut v = view(100);
+        m.tick_econ(0, &mut v);
+        assert_eq!(v.mass.stored, 100, "first sight is exact");
+        let mut v = view(600);
+        m.tick_econ(0, &mut v);
+        assert_eq!(v.mass.stored, 100, "starts from the shown value");
+        set_clock_for_thread(Some(5.0 + MOTION_SECS * 0.5));
+        let mut v = view(600);
+        m.tick_econ(0, &mut v);
+        assert!(v.mass.stored > 350 && v.mass.stored < 600, "rolling: {}", v.mass.stored);
+        set_clock_for_thread(Some(5.0 + MOTION_SECS));
+        let mut v = view(600);
+        m.tick_econ(0, &mut v);
+        assert_eq!(v.mass.stored, 600, "exact after 150 ms");
+        force_for_thread(Some(false));
+        let mut v = view(42);
+        m.tick_econ(0, &mut v);
+        assert_eq!(v.mass.stored, 42, "reduced motion: no ticker");
+        force_for_thread(None);
+        set_clock_for_thread(None);
     }
 
     #[test]

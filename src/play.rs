@@ -723,6 +723,8 @@ pub struct PlaySession {
     pub caster: crate::caster::CasterState,
     /// Phase 74: sim-derived HUD pieces (observer rows, minimap dots), rebuilt per sim change.
     pub hud_cache: std::cell::RefCell<hud::HudCache>,
+    /// Phase 175a: HUD number tickers and panel slides (client-side, render-only).
+    pub hud_motion: std::cell::RefCell<crate::hud_motion::HudMotion>,
     /// Phase 104: live achievement tracker of the human army (`None` for spectators, replays,
     /// loaded saves and mid-game joins — those games are evaluated from their replay).
     pub achievements: Option<crate::achievements::Tracker>,
@@ -815,6 +817,7 @@ impl PlaySession {
             latency_probe: Default::default(),
             caster: Default::default(),
             hud_cache: Default::default(),
+            hud_motion: Default::default(),
         }
     }
 
@@ -868,6 +871,7 @@ impl PlaySession {
             latency_probe: Default::default(),
             caster: Default::default(),
             hud_cache: Default::default(),
+            hud_motion: Default::default(),
         }
     }
 

@@ -1653,6 +1653,14 @@ pub fn subtitles() -> bool {
     access_flags() & 8 != 0
 }
 
+/// Phase 175: reduced motion — HUD number tickers and panel slides off (values and panels
+/// change instantly). Env-only (`FARUST_REDUCED_MOTION=1`) until the menu half of Phase 175
+/// adds the `reduced_motion` settings key with its Accessibility row.
+pub fn reduced_motion() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENV.get_or_init(|| std::env::var("FARUST_REDUCED_MOTION").is_ok_and(|v| parse_bool(&v).unwrap_or(false)))
+}
+
 /// Active UI visual theme (`FARUST_UI_THEME` env var overrides `settings.ini`, default `Modern`).
 pub fn ui_theme() -> UiTheme {
     if hud_settings_flags() & 2 != 0 { UiTheme::Classic } else { UiTheme::Modern }
