@@ -29,10 +29,11 @@ use crate::dds_decode::RgbaImage;
 use crate::ui_kit::{Batch, CLEAR, Fonts, ImageStore, Rect, Tex, contrast_ratio, linear_to_srgb, srgb_to_linear};
 
 /// Finding kinds, in report order.
-pub const KINDS: [&str; 11] = [
+pub const KINDS: [&str; 12] = [
     "untranslated",
     "untranslated_content",
     "clipped",
+    "clipped_content",
     "overlap",
     "contrast",
     "small_target",
@@ -45,7 +46,9 @@ pub const KINDS: [&str; 11] = [
 
 /// Kinds the baseline gate ignores: English content text (changelog, briefings, challenge and
 /// faction lore) grows with every content phase; it is reported and tracked in UI-ISSUES.
-pub const NOT_GATED: [&str; 1] = ["untranslated_content"];
+/// Phase 176: `clipped_content` is a long user name (a map called "Long Valley Crossing With
+/// A Very Long Name") shortened with "..." on purpose; it is reported, not gated.
+pub const NOT_GATED: [&str; 2] = ["untranslated_content", "clipped_content"];
 
 /// States whose body is content text rather than UI copy.
 const CONTENT_STATES: [&str; 9] = [
@@ -66,16 +69,23 @@ fn catalogue_values() -> &'static HashSet<String> {
     V.get_or_init(|| crate::loc::farust_table("us").map(|t| t.entries.values().cloned().collect()).unwrap_or_default())
 }
 
+/// Phase 176: challenge titles (content that may equal a UI word, like `Overcharge`).
+fn content_titles() -> &'static HashSet<String> {
+    static V: std::sync::OnceLock<HashSet<String>> = std::sync::OnceLock::new();
+    V.get_or_init(|| crate::challenge::builtin().iter().map(|c| c.title().to_string()).collect())
+}
+
 /// Smallest side of a clickable target, logical px.
 pub const MIN_TARGET: f32 = 24.0;
 
 /// Default sizes (physical px; the UI scale follows the settings like the window).
-pub const DEFAULT_SIZES: [(u32, u32); 2] = [(1280, 720), (1920, 1080)];
+/// Phase 176: 1280×800 (Steam Deck) joined once its sub screens stopped clipping.
+pub const DEFAULT_SIZES: [(u32, u32); 3] = [(1280, 720), (1920, 1080), (1280, 800)];
 
 /// Phase 111: the handheld gate (`--handheld`) — the main menu, its hubs, the match HUD and
-/// the pad states at Steam Deck size must have no clipped or overlapping text. It runs
-/// separately from the baseline: several sub screens still clip at 800 px height (tracked in
-/// the baseline at 720), so adding 1280×800 to [`DEFAULT_SIZES`] would raise the counts.
+/// the pad states at Steam Deck size must have no clipped or overlapping text (including
+/// the pad states, which the default run leaves out). Phase 176 added 1280×800 to
+/// [`DEFAULT_SIZES`], so the baseline covers every other screen at this size too.
 pub const HANDHELD_SIZE: (u32, u32) = (1280, 800);
 /// State ids (exact, or prefixes ending in `/`) the handheld gate covers.
 pub const HANDHELD_STATES: [&str; 7] =
@@ -94,7 +104,7 @@ const ALLOW_WORDS: &[&str] = &[
     "km", "px", "fps", "ms", "hz", "kb", "mb", "gb", "msaa", "fxaa", "vsync", "ai", "id", "ok", "rgb", "srgb", "ctrl",
     "shift", "alt", "esc", "tab", "enter", "space", "del", "ins", "home", "end", "pgup", "pgdn", "lmb", "rmb", "mmb",
     "wheel", "num", "lua", "json", "png", "github", "www", "http", "https", "eu", "acu", "scu", "koth", "lan", "udp",
-    "tcp", "ip", "pc", "dps", "hp", "xxxx",
+    "tcp", "ip", "pc", "dps", "hp", "xxxx", "maps", "gamedata", "bin", "hash", "uid",
 ];
 
 /// One problem found in one drawn state.
@@ -285,6 +295,10 @@ fn content_letters(s: &str) -> usize {
                 && w.chars().next().is_some_and(|c| c == 'F' || c == 'T')
                 && w[1..].chars().all(|c| c.is_ascii_digit()))
         })
+        // Phase 176: hex ids and hashes (`8539fb9b0b6bcaae`) are data, not words.
+        .filter(|w| {
+            !(w.len() >= 8 && w.chars().all(|c| c.is_ascii_hexdigit()) && w.chars().any(|c| c.is_ascii_digit()))
+        })
         .map(|w| w.chars().filter(|c| c.is_alphabetic()).count())
         .sum()
 }
@@ -374,6 +388,7 @@ fn contains(o: Rect, i: Rect) -> bool {
 }
 
 /// Clipped / overflowing text of one drawn state.
+#[allow(clippy::too_many_arguments)]
 fn clip_findings(
     id: &str,
     lang: &str,
@@ -382,13 +397,21 @@ fn clip_findings(
     log: &crate::ui_kit::DrawLog,
     kind: &'static str,
     only_localized: bool,
+    data: &[String],
 ) -> Vec<Finding> {
     let (w, h) = (size.0 as f32 / scale, size.1 as f32 / scale);
+    // A long fixture name (map, mod, player) shortened with "..." is user content.
+    let user_name = |s: &str| data.iter().any(|d| d.chars().count() >= 24 && s.starts_with(d.as_str()));
     let mut out = Vec::new();
     for t in &log.texts {
         if only_localized && !t.text.contains('~') && t.truncated_from.as_deref().is_none_or(|f| !f.contains('~')) {
             continue;
         }
+        let kind = if kind == "clipped" && t.truncated_from.as_deref().is_some_and(user_name) {
+            "clipped_content"
+        } else {
+            kind
+        };
         let mk = |detail: String, rect: Rect| Finding {
             kind,
             state: id.to_string(),
@@ -413,24 +436,24 @@ fn clip_findings(
 }
 
 /// Shared draw input for menu states (`AuditState`) and in-match HUD states.
-struct DrawSnapshot<'a> {
-    id: String,
-    lang: String,
-    size: (u32, u32),
+pub(crate) struct DrawSnapshot<'a> {
+    pub(crate) id: String,
+    pub(crate) lang: String,
+    pub(crate) size: (u32, u32),
     scale: f32,
     log: crate::ui_kit::DrawLog,
-    batches: Vec<Batch>,
+    pub(crate) batches: Vec<Batch>,
     widgets: Vec<(String, Rect)>,
     check_layout: bool,
     unreachable: Vec<(String, Rect)>,
     /// Phase 174: interactive widgets without a tooltip.
     no_tooltip: Vec<(String, Rect)>,
     hidden: Vec<String>,
-    fonts: &'a Fonts,
+    pub(crate) fonts: &'a Fonts,
     /// U-35: HUD states: `(text, characters)` the HUD's own text paths drew as `?` (the HUD
     /// draws with its own fonts, not the menu chain `fonts` checks); `None` for menu states.
     hud_missing: Option<Vec<(String, Vec<char>)>>,
-    images: &'a ImageStore,
+    pub(crate) images: &'a ImageStore,
     data: &'a [String],
 }
 
@@ -507,7 +530,7 @@ fn check_draw(
         png: None,
     };
     if lang == "pseudo" {
-        out.extend(clip_findings(id, raw_lang, size, scale, log, "pseudo_overflow", true));
+        out.extend(clip_findings(id, raw_lang, size, scale, log, "pseudo_overflow", true, data));
         return out;
     }
     // Untranslated.
@@ -530,8 +553,8 @@ fn check_draw(
             {
                 continue;
             }
-            let content =
-                CONTENT_STATES.iter().any(|c| id.split('/').next() == Some(*c)) && !catalogue_values().contains(txt);
+            let content = CONTENT_STATES.iter().any(|c| id.split('/').next() == Some(*c))
+                && (!catalogue_values().contains(txt) || content_titles().contains(txt));
             if content {
                 out.push(f("untranslated_content", txt, t.rect, "content text in English".to_string()));
             } else {
@@ -567,7 +590,7 @@ fn check_draw(
             }
         }
     }
-    out.extend(clip_findings(id, raw_lang, size, scale, log, "clipped", false));
+    out.extend(clip_findings(id, raw_lang, size, scale, log, "clipped", false, data));
     // Overlapping text runs (a drop shadow - same text a pixel or two away - is not one;
     // text under a modal dim layer does not collide with the modal's text).
     let texts = &log.texts;
@@ -623,7 +646,7 @@ fn check_draw(
             out.push(f("no_tooltip", name, *r, "interactive widget without a tooltip".to_string()));
         }
         for t in texts {
-            if t.color[3] < 0.1 {
+            if t.color[3] < 0.1 || t.inactive {
                 continue;
             }
             let large = t.px >= 24.0 || t.bold && t.px >= 18.6;
@@ -753,7 +776,7 @@ pub fn finding_crop(img: &RgbaImage, r: Rect, pad: f32) -> RgbaImage {
 // Driver
 // ---------------------------------------------------------------------------
 
-fn file_safe(s: &str) -> String {
+pub(crate) fn file_safe(s: &str) -> String {
     s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect()
 }
 
@@ -999,6 +1022,8 @@ enum HudScenario {
     HotkeyOverlay,
     /// Phase 174: a first-time hint card.
     Hint,
+    /// Phase 176: the F1 overlay while watching (observer panel, live graphs, PiP open).
+    ObserverHotkeys,
     /// Phase 111: the build radial menu open (opt-in, see [`HudScenario::PAD`]).
     PadRadial,
     /// Phase 111: the gamepad controls overlay (opt-in).
@@ -1006,7 +1031,7 @@ enum HudScenario {
 }
 
 impl HudScenario {
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 12] = [
         Self::Match,
         Self::StallAlerts,
         Self::MultiSelect,
@@ -1018,6 +1043,7 @@ impl HudScenario {
         Self::Score,
         Self::HotkeyOverlay,
         Self::Hint,
+        Self::ObserverHotkeys,
     ];
 
     /// Phase 111: pad scenarios, drawn only when `--screens` names `Pad` (or `--handheld`).
@@ -1038,6 +1064,7 @@ impl HudScenario {
             Self::Score => "Score",
             Self::HotkeyOverlay => "HotkeyOverlay",
             Self::Hint => "Hint",
+            Self::ObserverHotkeys => "ObserverHotkeys",
         }
     }
 }
@@ -1170,6 +1197,13 @@ fn build_hud_scenario(base: &crate::play::PlaySession, scenario: HudScenario) ->
             s.menu = MatchMenu::Score { series: Series::MassIncome };
         }
         HudScenario::HotkeyOverlay => {
+            s.ui.hotkey_overlay = Some(crate::help::HotkeyOverlay::default());
+        }
+        HudScenario::ObserverHotkeys => {
+            s.spectate = true;
+            s.caster.panel = true;
+            s.caster.graphs = true;
+            s.caster.pip = true;
             s.ui.hotkey_overlay = Some(crate::help::HotkeyOverlay::default());
         }
         HudScenario::Hint => {
@@ -1362,7 +1396,7 @@ fn hud_geometry_to_batches(geo: crate::hud::HudGeometry, white_uv: [f32; 2]) -> 
     batches
 }
 
-fn hud_audit_states(
+pub(crate) fn hud_audit_states(
     game_dir: &Path,
     only: &[String],
     langs: &[String],
@@ -1676,6 +1710,7 @@ mod tests {
             color,
             background: bg,
             truncated_from: None,
+            inactive: false,
         }
     }
 
@@ -1840,7 +1875,7 @@ mod tests {
         let rep1 = run_audit(Path::new("/nonexistent"), &opts).unwrap();
         let rep2 = run_audit(Path::new("/nonexistent"), &AuditOptions { out: None, png_limit: 0, ..opts }).unwrap();
         assert_eq!(rep1.fonts, "fallback");
-        assert_eq!(rep1.states.len(), 22, "11 scenarios x 2 themes: {:?}", rep1.states);
+        assert_eq!(rep1.states.len(), 24, "12 scenarios x 2 themes: {:?}", rep1.states);
         assert!(rep1.states.iter().any(|s| s == "HUD/Modern/Match"));
         assert!(rep1.states.iter().any(|s| s == "HUD/Classic/Match"));
         assert!(rep1.states.iter().any(|s| s == "HUD/Modern/StallAlerts"));
@@ -1851,7 +1886,7 @@ mod tests {
         assert!(rep1.states.iter().any(|s| s == "HUD/Modern/TransmissionLog"));
         assert!(rep1.states.iter().any(|s| s == "HUD/Modern/Pause"));
         assert!(rep1.states.iter().any(|s| s == "HUD/Modern/Score"));
-        assert_eq!(rep1.drawn, 22 * 2 * 4, "22 states x 2 sizes x (us ref + de + ru + pseudo)");
+        assert_eq!(rep1.drawn, 24 * 2 * 4, "24 states x 2 sizes x (us ref + de + ru + pseudo)");
         assert_eq!(rep1.baseline_json(), rep2.baseline_json(), "HUD audit must be deterministic across runs");
         let counts = rep1.counts();
         assert_eq!(counts["clipped"], 0, "HUD cheap clipping fixes held: {:?}", rep1.findings);

@@ -178,9 +178,14 @@ impl MenuState {
                     crate::loc::tr("playtest.closed", "closed")
                 }
             );
-            c.button(rect, &label, st);
+            // Phase 176: the row title sits above the note at a list size (the button's
+            // own centred label was 22 px and clipped in es/pl/cz).
+            c.button(rect, "", st);
+            let (ls, lt) = c.fonts.fit_shrink(bold(15.0), &label, rect.w - 20.0, 11.0);
+            c.text(rect.x + 10.0, rect.y + 5.0, ls, &lt, if st.primary { theme::GOLD } else { theme::TEXT });
             let note: String = r.note.chars().take(48).collect();
-            c.text(rect.x + 10.0, rect.y + rect.h - 16.0, body(11.0), &note, theme::DIM);
+            // Phase 176: TEXT (DIM fell to 3.7 : 1 on the lit row).
+            c.text(rect.x + 10.0, rect.y + rect.h - 16.0, body(11.0), &note, theme::TEXT);
         }
         // Detail panel: thumbnail (the saved shot), note and metadata.
         let rx = cnt.x + list_w + 14.0;
@@ -203,7 +208,12 @@ impl MenuState {
             if r.has_replay() {
                 rows.extend([
                     (tr("playtest.f_map", "Map"), format!("{} ({})", r.map_name, r.map_id)),
-                    (tr("playtest.f_tick", "Tick"), format!("{}  hash {}", r.tick, r.sim_hash)),
+                    (
+                        tr("playtest.f_tick", "Tick"),
+                        tr("playtest.tick_hash", "{t}  hash {h}")
+                            .replace("{t}", &r.tick.to_string())
+                            .replace("{h}", &r.sim_hash),
+                    ),
                 ]);
             } else {
                 rows.extend([

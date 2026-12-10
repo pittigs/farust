@@ -955,8 +955,9 @@ impl MenuState {
             }
             let Some(row) = Self::row_of(act) else { continue };
             let (k, fb) = row.label_key();
-            let (ls, lbl) = c.fonts.fit_shrink(bold(14.0), &tr(k, fb), l.label_w - 8.0, 10.5);
-            c.text_in(Rect::new(r.x - l.label_w - 16.0, r.y, l.label_w - 8.0, r.h), ls, &lbl, theme::DIM, Align::Left);
+            // Phase 176: a long label wraps onto two lines instead of being shortened.
+            let lr = Rect::new(r.x - l.label_w - 16.0, r.y, l.label_w - 8.0, r.h);
+            c.text_in_2lines(lr, bold(14.0), &tr(k, fb), theme::DIM, Align::Left);
             self.draw_row(c, row, r, st, &lang);
             // An environment variable wins over the row (it is shown, not hidden); else when
             // the change takes effect (rows that are not live in the menu).
@@ -1082,7 +1083,9 @@ impl MenuState {
                         );
                         match d.ui_scale {
                             settings::UiScale::Auto | settings::UiScale::Handheld => {
-                                format!("{} ({:.0}%)", d.ui_scale.label(), eff * 100.0)
+                                tr("ui.opt.scale_effective", "{s} ({p}%)")
+                                    .replace("{s}", &d.ui_scale.label())
+                                    .replace("{p}", &format!("{:.0}", eff * 100.0))
                             }
                             p => p.label(),
                         }

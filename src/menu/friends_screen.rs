@@ -214,6 +214,44 @@ fn rows_in(panel: Rect, n: usize) -> Vec<Rect> {
 }
 
 /// A row with right-aligned buttons.
+/// Phase 176: the shown (translated) text of a row button; rows keep the English id.
+/// Phase 176: an empty-panel hint, wrapped to the panel width (at most three lines).
+fn hint_lines(c: &mut Canvas, inner: Rect, s: &str) {
+    for (i, line) in c.fonts.wrap(body(14.0), s, inner.w).iter().take(3).enumerate() {
+        c.text(inner.x, inner.y + 4.0 + i as f32 * 18.0, body(14.0), line.trim_end(), theme::DIM);
+    }
+}
+
+fn button_label(id: &str) -> String {
+    let key = match id {
+        "PARTY" => "ui.friends.party",
+        "INVITE" => "ui.friends.invite",
+        "REMOVE" => "ui.friends.remove",
+        "ACCEPT" => "ui.friends.accept",
+        "DECLINE" => "ui.friends.decline",
+        "CANCEL" => "ui.friends.cancel",
+        "LEAVE" => "ui.friends.leave",
+        "JOIN" => "ui.friends.join",
+        "DISMISS" => "ui.friends.dismiss",
+        _ => return id.to_string(),
+    };
+    crate::loc::tr(key, id)
+}
+
+/// Phase 176: the shown (translated) presence of a friend.
+fn presence_label(p: Presence) -> String {
+    use Presence as P;
+    let key = match p {
+        P::Offline => "ui.friends.presence.offline",
+        P::Menu => "ui.friends.presence.menu",
+        P::Lobby => "ui.friends.presence.lobby",
+        P::Queue => "ui.friends.presence.queue",
+        P::Playing => "ui.friends.presence.playing",
+        P::Watching => "ui.friends.presence.watching",
+    };
+    crate::loc::tr(key, p.label())
+}
+
 fn row(rect: Rect, buttons: &[(FriendAct, &'static str)]) -> FriendRow {
     let mut x = rect.right() - 4.0;
     let mut out = Vec::new();
@@ -512,27 +550,33 @@ impl MenuState {
         let st = WState { disabled: !page.online(), ..hover(c, l.add) };
         c.button(l.add, &crate::loc::tr("ui.friends.add", "ADD FRIEND"), st);
         let connect = if page.online() {
-            "SIGN OUT"
+            crate::loc::tr("ui.friends.sign_out", "SIGN OUT")
         } else if page.busy() {
-            "SIGNING IN..."
+            crate::loc::tr("ui.friends.signing_in", "SIGNING IN...")
         } else if page.need_opt_in {
-            "OPT IN"
+            crate::loc::tr("ui.friends.opt_in", "OPT IN")
         } else {
-            "SIGN IN"
+            crate::loc::tr("ui.friends.sign_in", "SIGN IN")
         };
         let st = hover(c, l.connect);
-        c.button(l.connect, connect, WState { primary: !page.online(), ..st });
+        c.button(l.connect, &connect, WState { primary: !page.online(), ..st });
 
         let s = page.shown.clone().unwrap_or_default();
         let online = s.friends.iter().filter(|f| f.presence.online()).count();
-        let inner = c.titled_panel(l.friends, &format!("FRIENDS ({online}/{} ONLINE)", s.friends.len()));
+        let title = crate::loc::tr("ui.friends.title_count", "FRIENDS ({n}/{t} ONLINE)")
+            .replace("{n}", &online.to_string())
+            .replace("{t}", &s.friends.len().to_string());
+        let inner = c.titled_panel(l.friends, &title);
         if s.friends.is_empty() {
             let msg = match (page.online(), page.need_opt_in) {
-                (true, _) => "No friends yet - type a name above and ADD FRIEND",
-                (false, true) => "Press OPT IN to let friends find your name (only the name is stored)",
-                (false, false) => "Sign in to see your friends",
+                (true, _) => crate::loc::tr("ui.friends.none_yet", "No friends yet - type a name above and ADD FRIEND"),
+                (false, true) => crate::loc::tr(
+                    "ui.friends.opt_in_hint",
+                    "Press OPT IN to let friends find your name (only the name is stored)",
+                ),
+                (false, false) => crate::loc::tr("ui.friends.sign_in_hint", "Sign in to see your friends"),
             };
-            c.text(inner.x, inner.y + 4.0, body(14.0), msg, theme::DIM);
+            c.text(inner.x, inner.y + 4.0, body(14.0), &msg, theme::DIM);
         }
         let draw_rows = |c: &mut Canvas, rows: &[FriendRow], labels: &[(String, String, [f32; 4])]| {
             for (r, (name, note, col)) in rows.iter().zip(labels) {
@@ -551,14 +595,14 @@ impl MenuState {
                 c.text_in(Rect::new(nx, r.rect.y, text_w, r.rect.h), body(13.0), &note, *col, Align::Left);
                 for &(b, _, label) in &r.buttons {
                     let st = WState { hover: c.is_hover(b), ..Default::default() };
-                    c.button(b, label, st);
+                    c.button(b, &button_label(label), st);
                 }
             }
         };
         let friend_labels: Vec<_> = s
             .friends
             .iter()
-            .map(|f| (f.name.clone(), f.presence.label().to_string(), presence_color(f.presence)))
+            .map(|f| (f.name.clone(), presence_label(f.presence), presence_color(f.presence)))
             .collect();
         draw_rows(c, &l.friend_rows, &friend_labels);
 
@@ -575,59 +619,76 @@ impl MenuState {
         let req_labels: Vec<_> = s
             .incoming
             .iter()
-            .map(|n| (n.clone(), "wants to be friends".to_string(), theme::ACCENT))
-            .chain(s.outgoing.iter().map(|n| (n.clone(), "request sent".to_string(), theme::DIM)))
+            .map(|n| (n.clone(), crate::loc::tr("ui.friends.wants", "wants to be friends"), theme::ACCENT))
+            .chain(
+                s.outgoing
+                    .iter()
+                    .map(|n| (n.clone(), crate::loc::tr("ui.friends.request_sent", "request sent"), theme::DIM)),
+            )
             .collect();
         draw_rows(c, &l.request_rows, &req_labels);
 
+        let party_word = crate::loc::tr("ui.friends.party", "PARTY");
         let title = match &s.party {
             Some(p) => format!(
-                "PARTY ({}/{}){}",
+                "{party_word} ({}/{}){}",
                 p.members.len(),
                 crate::rendezvous::MAX_PARTY,
-                p.queue.map(|m| format!(" - QUEUED {}", m.label().to_uppercase())).unwrap_or_default()
+                p.queue
+                    .map(|m| format!(
+                        " - {}",
+                        crate::loc::tr("ui.friends.queued", "QUEUED {m}").replace("{m}", &m.label().to_uppercase())
+                    ))
+                    .unwrap_or_default()
             ),
-            None => "PARTY".to_string(),
+            None => party_word,
         };
         let inner = c.titled_panel(l.party, &title);
         if s.party.is_none() && s.party_invites.is_empty() {
-            c.text(
-                inner.x,
-                inner.y + 4.0,
-                body(14.0),
-                &crate::loc::tr(
-                    "ui.friends.party_hint",
-                    "Invite an online friend with PARTY (2v2 queue: farust party)",
-                ),
-                theme::DIM,
-            );
+            let hint =
+                crate::loc::tr("ui.friends.party_hint", "Invite an online friend with PARTY (2v2 queue: farust party)");
+            hint_lines(c, inner, &hint);
         }
         let party_labels: Vec<_> = s
             .party
             .iter()
             .flat_map(|p| {
                 p.members.iter().map(move |m| {
-                    let lead = if m.eq_ignore_ascii_case(&p.leader) { "leader" } else { "member" };
-                    (m.clone(), lead.to_string(), theme::DIM)
+                    let lead = if m.eq_ignore_ascii_case(&p.leader) {
+                        crate::loc::tr("ui.friends.leader", "leader")
+                    } else {
+                        crate::loc::tr("ui.friends.member", "member")
+                    };
+                    (m.clone(), lead, theme::DIM)
                 })
             })
-            .chain(s.party_invites.iter().map(|n| (n.clone(), "invites you to a party".to_string(), theme::ACCENT)))
+            .chain(s.party_invites.iter().map(|n| {
+                (n.clone(), crate::loc::tr("ui.friends.party_invite", "invites you to a party"), theme::ACCENT)
+            }))
             .collect();
         draw_rows(c, &l.party_rows, &party_labels);
 
         let inner = c.titled_panel(l.invites, &crate::loc::tr("ui.friends.game_invites", "GAME INVITES"));
         if s.game_invites.is_empty() {
             let msg = if self.hosted_code().is_some() {
-                "Your lobby is open: INVITE a friend from the list"
+                crate::loc::tr("ui.friends.lobby_open", "Your lobby is open: INVITE a friend from the list")
             } else {
-                "No game invites - a friend's invite joins their lobby without a code"
+                crate::loc::tr(
+                    "ui.friends.no_invites",
+                    "No game invites - a friend's invite joins their lobby without a code",
+                )
             };
-            c.text(inner.x, inner.y + 4.0, body(14.0), msg, theme::DIM);
+            hint_lines(c, inner, &msg);
         }
         let inv_labels: Vec<_> = s
             .game_invites
             .iter()
-            .map(|g| (g.from.clone(), format!("lobby on {} ({} s ago)", g.map_id, g.age_secs), theme::ACCENT))
+            .map(|g| {
+                let note = crate::loc::tr("ui.friends.lobby_on", "lobby on {m} ({s} s ago)")
+                    .replace("{m}", &g.map_id)
+                    .replace("{s}", &g.age_secs.to_string());
+                (g.from.clone(), note, theme::ACCENT)
+            })
             .collect();
         draw_rows(c, &l.invite_rows, &inv_labels);
 

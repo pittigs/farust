@@ -441,6 +441,7 @@ pub(crate) fn hud_audit_text(
             color,
             background,
             truncated_from,
+            inactive: false,
         });
     });
 }
@@ -2476,8 +2477,19 @@ fn build_hud_geometry_layers(
     }
 
     let _hs = crate::profiler::scope("hud.observer");
+    // Phase 176: the F1 / gamepad overlay is modal. Foreground panels that would reach under
+    // or across its edge (observer table, live graphs, PiP map) are left out while it is open,
+    // like the TrueType panels it drops (block 6d); half a graph beside the overlay read as
+    // drawn over it.
+    let modal_overlay =
+        (session.ui.hotkey_overlay.is_some() && !session.menu.is_open()).then(|| hotkey_overlay_rect(w, h));
+    let under_overlay = |r: [f32; 4]| {
+        modal_overlay
+            .is_some_and(|o| r[0] < o[0] + o[2] && r[0] + r[2] > o[0] && r[1] < o[1] + o[3] && r[1] + r[3] > o[1])
+    };
     // 6a. Phase 38 observer/caster panel: per-army economy, army size/value and APM.
     if session.spectate && session.caster.panel && !session.menu.is_open() {
+        let (fg_mark, fgi_mark) = (fg_v.len(), fg_i.len());
         let mut cache = session.hud_cache.borrow_mut();
         let rows = cache.observer_rows(&session.world);
         if let Some(ref fonts) = ttf_fonts {
@@ -2499,6 +2511,10 @@ fn build_hud_geometry_layers(
                 classic: layout.classic,
             };
             draw_observer_panel(&mut hb, rows);
+            if modal_overlay.is_some() && under_overlay(vertex_bounds(&fg_v[fg_mark..], w, h)) {
+                fg_v.truncate(fg_mark);
+                fg_i.truncate(fgi_mark);
+            }
         }
     }
 
@@ -2507,8 +2523,10 @@ fn build_hud_geometry_layers(
     if let Some(cl) = &layout.caster {
         let brd = tint.map(|p| p.border_outer);
         let mut c = crate::caster::Canvas { v: &mut fg_v, i: &mut fg_i, w, h };
-        crate::caster::draw_graph_panel(&mut c, session, cl, brd);
-        if let Some(r) = cl.pip {
+        if !cl.graph.is_some_and(|(panel, _)| under_overlay(panel)) {
+            crate::caster::draw_graph_panel(&mut c, session, cl, brd);
+        }
+        if let Some(r) = cl.pip.filter(|r| !under_overlay([r[0], r[1] - 18.0, r[2], r[3] + 18.0])) {
             push_quad_uv(&mut mm_v, &mut mm_i, r[0], r[1], r[2], r[3], [1.0, 1.0, 1.0, 0.98], w, h);
             crate::caster::draw_pip_frame(&mut c, session, r, brd);
             let dots_out = split_dots.then_some(&mut dots);
@@ -3073,6 +3091,23 @@ fn drop_quads_inside(verts: &[HudVertex], idx: &mut Vec<u32>, r: [f32; 4], w: f3
     let kept: Vec<u32> =
         idx.chunks(6).filter(|q| q.len() < 6 || !q.iter().all(|k| inside(*k))).flatten().copied().collect();
     *idx = kept;
+}
+
+/// Phase 176: logical-px bounding box `[x, y, w, h]` of HUD vertices (NDC positions).
+fn vertex_bounds(verts: &[HudVertex], w: f32, h: f32) -> [f32; 4] {
+    if verts.is_empty() {
+        return [0.0; 4];
+    }
+    let (mut x0, mut x1, mut y0, mut y1) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+    for v in verts {
+        x0 = x0.min(v.pos[0]);
+        x1 = x1.max(v.pos[0]);
+        y0 = y0.min(v.pos[1]);
+        y1 = y1.max(v.pos[1]);
+    }
+    let px = |x: f32| (x + 1.0) * 0.5 * w;
+    let py = |y: f32| (1.0 - y) * 0.5 * h;
+    [px(x0), py(y1), px(x1) - px(x0), py(y0) - py(y1)]
 }
 
 /// Phase 111: the F1 overlay's rect — the gamepad version when a pad was the last input.
@@ -4757,6 +4792,9 @@ pub(crate) struct ObserverRow {
     pub defeated: bool,
 }
 
+/// The English 3×5 header (Phase 176: drawn from [`observer_header_line`]; kept as the test
+/// reference for the column widths).
+#[cfg(test)]
 pub(crate) const OBSERVER_HEADER: &str = "ARMY           MASS  ENERGY  UNITS  VALUE  APM  T1  T2  T3 EXP";
 const OBSERVER_NCOLS: usize = 10;
 /// Column titles and their right edges (in TTF ems of 7 px) for the proportional-font panel.
@@ -4764,6 +4802,38 @@ const OBSERVER_NCOLS: usize = 10;
 const OBSERVER_COLS: [&str; OBSERVER_NCOLS] =
     ["ARMY", "MASS", "ENERGY", "UNITS", "VALUE", "APM", "T1", "T2", "T3", "EXP"];
 const OBSERVER_COL_X: [f32; OBSERVER_NCOLS] = [0.0, 138.0, 196.0, 244.0, 294.0, 330.0, 358.0, 384.0, 410.0, 442.0];
+/// Phase 176: loc keys of the first six column titles (T1..EXP stay as they are).
+const OBSERVER_COL_KEYS: [&str; 6] =
+    ["hud.obs.army", "hud.obs.mass", "hud.obs.energy", "hud.obs.units", "hud.obs.value", "hud.obs.apm"];
+/// Character widths of the 3×5 header columns (the rows' `format!` widths).
+const OBSERVER_COL_W: [usize; OBSERVER_NCOLS] = [12, 6, 7, 6, 6, 4, 3, 3, 3, 3];
+
+/// Phase 176: the observer column titles in the HUD language.
+fn observer_titles() -> [String; OBSERVER_NCOLS] {
+    std::array::from_fn(|c| match OBSERVER_COL_KEYS.get(c) {
+        Some(k) => crate::loc::tr(k, OBSERVER_COLS[c]),
+        None => OBSERVER_COLS[c].to_string(),
+    })
+}
+
+/// The 3×5 header line: each title cut to its column and aligned like the rows (the
+/// English titles give exactly [`OBSERVER_HEADER`]).
+fn observer_header_line(t: &[String; OBSERVER_NCOLS]) -> String {
+    let c = |i: usize| -> String { t[i].chars().take(OBSERVER_COL_W[i]).collect() };
+    format!(
+        "{:<12} {:>6} {:>7} {:>6} {:>6} {:>4} {:>3} {:>3} {:>3} {:>3}",
+        c(0),
+        c(1),
+        c(2),
+        c(3),
+        c(4),
+        c(5),
+        c(6),
+        c(7),
+        c(8),
+        c(9)
+    )
+}
 
 /// Phase 38: rows of the observer panel, one per army, in army order.
 pub(crate) fn observer_rows(world: &crate::skirmish::Skirmish) -> Vec<ObserverRow> {
@@ -5060,7 +5130,7 @@ fn draw_observer_panel_ttf(
             }
         }
     };
-    for (c, title) in OBSERVER_COLS.iter().enumerate() {
+    for (c, title) in observer_titles().iter().enumerate() {
         cell(verts, idx, c, y + 6.0, hdr, title, hdr_col);
     }
     for (k, r) in rows.iter().enumerate() {
@@ -5079,7 +5149,8 @@ fn draw_observer_panel(b: &mut HudBufs, rows: &[ObserverRow]) {
     }
     let ts = 1.4;
     let lh = 5.0 * ts + 6.0;
-    let tw = rows.iter().map(|r| text_w(&r.text, ts)).fold(text_w(OBSERVER_HEADER, ts), f32::max);
+    let header = observer_header_line(&observer_titles());
+    let tw = rows.iter().map(|r| text_w(&r.text, ts)).fold(text_w(&header, ts), f32::max);
     let [x, y, pw, ph] = observer_panel_rect(rows.len(), lh, tw + 30.0, b.w);
     b.fg([x, y, pw, ph], [0.02, 0.03, 0.05, 0.86]);
     let (brd, hdr_col) = match b.pal {
@@ -5087,7 +5158,7 @@ fn draw_observer_panel(b: &mut HudBufs, rows: &[ObserverRow]) {
         None => ([0.45, 0.80, 0.96, 0.9], [1.0, 0.92, 0.55, 1.0]),
     };
     b.outline([x, y, pw, ph], 1.2, brd);
-    b.text(x + 22.0, y + 7.0, ts, OBSERVER_HEADER, hdr_col);
+    b.text(x + 22.0, y + 7.0, ts, &header, hdr_col);
     for (k, r) in rows.iter().enumerate() {
         let ry = y + 7.0 + (k + 1) as f32 * lh;
         let a = if r.defeated { 0.45 } else { 1.0 };
@@ -5863,6 +5934,8 @@ mod tests {
             assert!(r.text.starts_with(&a.name.chars().take(12).collect::<String>()));
             // Columns line up under the header.
             assert_eq!(r.text.len(), OBSERVER_HEADER.len());
+            // Phase 176: the English titles build exactly the fixed header.
+            assert_eq!(observer_header_line(&OBSERVER_COLS.map(String::from)), OBSERVER_HEADER);
         }
         let on = build_hud_geometry(&sess, &map, &cam, 1280, 800).6.len();
         sess.spectate = false;
@@ -5937,6 +6010,42 @@ mod tests {
         assert!(HudLayout::compute_with_theme(&sess, 1280, 800, theme).caster.is_none());
         assert_eq!(player.mm_v.len(), 4);
         assert!(player.fg_v.len() < base.fg_v.len());
+    }
+
+    /// Phase 176: the F1 overlay is modal: the live graph panel, PiP map and the 3x5 observer
+    /// table are not drawn half beside it (they read as drawn over the overlay).
+    #[test]
+    fn hotkey_overlay_hides_observer_panels_it_touches() {
+        let map = dummy_map();
+        let cam = OrbitCamera::for_map(256.0, 256.0, 10.0, 1.6);
+        let mut sess = PlaySession::new(test_world(72), 0, true, 1);
+        for _ in 0..600 {
+            sess.step_sim();
+        }
+        sess.caster.pip = true;
+        let theme = crate::settings::UiTheme::Modern;
+        let geo = |s: &PlaySession| build_hud_geometry_ex(s, &map, &cam, 1280, 800, theme);
+        let to_px = |v: &HudVertex| ((v.pos[0] + 1.0) * 640.0, (1.0 - v.pos[1]) * 400.0);
+        let layout = HudLayout::compute_with_theme(&sess, 1280, 800, theme);
+        let (_, plot) = layout.caster.as_ref().and_then(|c| c.graph).expect("graph panel");
+        let line_col = |s: &PlaySession| {
+            let rgb = army_rgb(&s.world, 0);
+            [rgb[0], rgb[1], rgb[2], 0.98]
+        };
+        let lines_in_plot = |g: &HudGeometry, c: [f32; 4]| {
+            g.fg_v.iter().filter(|v| v.color == c).any(|v| {
+                let (x, y) = to_px(v);
+                x >= plot[0] && x <= plot[0] + plot[2] && y >= plot[1] && y <= plot[1] + plot[3]
+            })
+        };
+        let before = geo(&sess);
+        assert!(lines_in_plot(&before, line_col(&sess)), "graph drawn without the overlay");
+        sess.ui.hotkey_overlay = Some(crate::help::HotkeyOverlay::default());
+        let ov = hotkey_overlay_rect(1280.0, 800.0);
+        assert!(plot[0] < ov[0] + ov[2], "the graph reaches under the overlay at 1280x800");
+        let after = geo(&sess);
+        assert!(!lines_in_plot(&after, line_col(&sess)), "no graph lines beside the F1 overlay");
+        assert_eq!(after.mm_v.len() + 4, before.mm_v.len(), "PiP map quad left out");
     }
 
     #[test]

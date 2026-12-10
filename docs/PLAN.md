@@ -9151,8 +9151,7 @@ strings localized in all 11 languages (`data/loc/farust/*.lua`).
 - **Open:**
   - Owner hands-on play check: "can you read your economy at a glance", confirm alert feed
     readability and jump-to feel (`Alt+Space`), and verify health / shield bars in live play.
-  - Adding the short Phase 172 playtest item to `docs/PLAY-SESSION.md` once that file is
-    created.
+  - Phase 172 playtest item: added to `docs/PLAY-SESSION.md` in Phase 176.
   - HUD audit polish U-32–U-34 is fixed (see the follow-up note above); remaining menu-side
     audit rows stay with their owning phases in `docs/UI-ISSUES.md`.
 
@@ -9480,7 +9479,7 @@ fixed. Merge risk: `src/ui_kit.rs` (`chrome_titles`), `src/ui_kit/widgets.rs` (`
 `pub(super)`), `src/menu.rs`, `src/menu/widget_glue.rs` and `src/hud.rs` (blocks 6a / 6d)
 are also touched by U-35 and 175b.
 
-### Phase 176 — UI sign-off (planned)
+### Phase 176 — UI sign-off (scriptable part done 2026-12-10; owner play sessions open)
 - Owner plays two sessions with the `docs/PLAY-SESSION.md` checklist (menus in two languages,
   one campaign op, one 2v2 skirmish, one replay, the options walkthrough) and files
   reports with F9.
@@ -9489,6 +9488,45 @@ are also touched by U-35 and 175b.
 - Snapshot regression suite: every screen × 3 sizes × 2 languages is compared with the
   approved set in CI (pixel tolerance as in Phase 147).
 - Exit: the owner signs off on menus and HUD as "finished product" for 1.0.
+
+**Done (2026-12-10, `t3/phase-176-ui-signoff`):**
+- *Snapshot suite.* `farust ui-snapshots --check | --write-approved` (`src/ui_snapshots.rs`)
+  draws every menu audit state and every HUD audit state (pad states left out; the handheld
+  gate covers them) at 1920×1080, 2560×1440 and 1280×800 in us and de with the CPU
+  rasteriser, `FA_PATH=/nonexistent` and fixed data / config dirs, so it is the same on
+  every machine. Shots are 480 px wide, box-filtered and posterised RGB thumbnails in
+  `docs/ui-snapshots/` (408 PNGs, 6.4 MB). `--check` uses the Phase 147 compare
+  (`playtest::compare_rgba`: mean < 6, changed < 5 %) and writes now / approved / diff
+  PNGs for failures to `target/ui-snapshots/`. CI runs it in `cli-perf` and uploads the
+  diffs. The multiplayer lobby fixture now shows a fixed address (the random OS port made
+  it differ between runs).
+- *Audit.* 1280×800 joined `DEFAULT_SIZES` (68 states × 3 sizes × 11 languages). Baseline
+  before (2 sizes) → after (3 sizes): untranslated 1173 → 0, clipped 197 → 0, overlap
+  12 → 0, contrast 78 → 0, pseudo_overflow 34 → 22, small_target / unreachable /
+  missing_glyph 0 → 0. New not-gated kind `clipped_content` (99: the long fixture map
+  name shortened with "..." on purpose). Contrast: disabled widgets are exempt (WCAG; new
+  `TextRec::inactive`), FAINT, BTN, BTN_HOVER and ROW_HOVER retuned to 4.5 : 1. Shared
+  `Canvas::text_in_2lines` wraps long labels (Options, Keys, achievements, hints).
+- *Translations.* 98 new keys in all 11 languages (multiplayer lobby status and system
+  chat, start errors, friends, lobby browser columns, replay and mod details, map styles,
+  campaign difficulty, gamepad header) and 38 `ui.lobby2.*` values that were still English
+  in it / pl / cz / ru / cn / tw / kr. A few long labels got shorter wording (for example
+  `1 VS 1` presets in de / fr / it / es / cz). Faction content (U-25) is untouched.
+- *Fixes.* The caster score graph, observer panel and PiP are no longer drawn when they
+  touch the F1 hotkey overlay or the gamepad overlay (U-36). The Gamepad tab header counts
+  pad buttons (U-37). Caster graph tabs are 24 px tall. The observer panel header is
+  translated (U-39).
+- *README.* New hero shot `docs/readme/hero_human_uef_1280x720.png` (`farust play --size
+  1280x720 --snapshot-human`, 256-colour palette).
+- Render / UI only: `RULES_VERSION` 31 and `PROTOCOL_VERSION` 31 unchanged, `sim-run --ticks
+  10000 --hash` `35db8f2bd7a6faf2`, golden pins unchanged.
+
+**Open (owner only):**
+- The two play sessions in `docs/PLAY-SESSION.md`, with F9 reports. They include the look
+  checks for Phases 172, 173, 179, 180 and 181.
+- U-25 (content text in English): translate per language or waive as English-only.
+- The remaining HUD-ISSUES rows: close or waive.
+- Sign-off of menus and HUD as finished product for 1.0.
 
 ### Order of all remaining work (as of 2026-12-03)
 

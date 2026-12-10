@@ -21,7 +21,7 @@ it with `--mod content/farust-content` or install its bundle).
 Frontier Rift and farust are free software under the **GNU GPL v3.0 or later**. They are
 not affiliated with or endorsed by the owners of Supreme Commander.
 
-![A UEF base early in a skirmish: HUD, command card, unit view and minimap](docs/phase142/after2_human_uef_1280x720.png)
+![A UEF base early in a skirmish: HUD, command card, unit view and minimap](docs/readme/hero_human_uef_1280x720.png)
 
 ![Three content factions on Seton's Clutch, with the live score graph](docs/phase141/setons_clutch_bloom_lattice_rustborn_zoom0260.png)
 

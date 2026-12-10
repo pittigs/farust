@@ -164,7 +164,7 @@ jobs:
         run: target/release/farust fuzz-parsers --no-real --iters 20000
       # Phase 168: no hard-coded UI string in any text-drawing file, and the menu audit
       # (untranslated / clipped / overlap / contrast / small targets / pseudo-locale overflow /
-      # keyboard reachability, 39 states x 2 sizes x 11 languages, fallback font) never above
+      # keyboard reachability, 68 states x 3 sizes x 11 languages, fallback font) never above
       # the committed baseline. Lower it with --write-baseline when a phase fixes findings.
       - name: loc-lint (0 hard-coded UI strings)
         run: target/release/farust loc-lint --strict --max 0
@@ -176,6 +176,19 @@ jobs:
         with:
           name: ui-audit
           path: target/ui-audit
+          if-no-files-found: ignore
+      # Phase 176: snapshot regression suite. Every menu screen and the HUD at 1920x1080,
+      # 2560x1440 and 1280x800 in us and de, drawn headless, compared with the approved
+      # thumbnails in docs/ui-snapshots/ (Phase 147 tolerance). On a failure the artifact
+      # holds now / approved / diff PNGs; approve a wanted change with --write-approved.
+      - name: UI snapshots against docs/ui-snapshots
+        run: target/release/farust ui-snapshots --check --out target/ui-snapshots
+      - name: Upload the UI snapshot diffs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-snapshots
+          path: target/ui-snapshots
           if-no-files-found: ignore
       # The gate's self-test (same build passes, injected slowdown fails) runs nightly.
       - name: Ticks/s regression gate against the base commit

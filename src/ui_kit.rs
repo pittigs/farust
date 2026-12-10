@@ -91,7 +91,8 @@ pub fn hit_test<A: Copy>(widgets: &[(Rect, A)], x: f32, y: f32) -> Option<A> {
 pub mod theme {
     pub const TEXT: [f32; 4] = [0.88, 0.91, 0.93, 1.0];
     pub const DIM: [f32; 4] = [0.56, 0.63, 0.69, 1.0];
-    pub const FAINT: [f32; 4] = [0.36, 0.41, 0.46, 1.0];
+    // Phase 176: FAINT lifted to 4.5 : 1 on the panel fill (it was 3.9 : 1).
+    pub const FAINT: [f32; 4] = [0.46, 0.51, 0.56, 1.0];
     pub const ACCENT: [f32; 4] = [0.47, 0.86, 0.96, 1.0];
     pub const GOLD: [f32; 4] = [0.95, 0.82, 0.48, 1.0];
     pub const PANEL: [f32; 4] = [0.035, 0.05, 0.07, 0.90];
@@ -101,9 +102,13 @@ pub mod theme {
     // for TEXT at 4.5 : 1 and DIM at 4.5 : 1 on selected rows (WCAG, linear light).
     pub const ROW_SEL: [f32; 4] = [0.045, 0.15, 0.18, 0.95];
     pub const ROW_SEL_END: [f32; 4] = [0.02, 0.06, 0.075, 0.85];
-    pub const ROW_HOVER: [f32; 4] = [0.09, 0.15, 0.19, 0.95];
-    pub const BTN: [f32; 4] = [0.08, 0.11, 0.14, 0.96];
-    pub const BTN_HOVER: [f32; 4] = [0.12, 0.22, 0.27, 0.98];
+    // Phase 176: darker so warning colours (bad / gold) keep 4.5 : 1 on a hovered row.
+    pub const ROW_HOVER: [f32; 4] = [0.05, 0.09, 0.12, 0.95];
+    // Phase 176: DIM on a plain button / card at 4.5 : 1 (was 4.3 : 1).
+    pub const BTN: [f32; 4] = [0.07, 0.10, 0.13, 0.96];
+    // Phase 176: hover / active buttons and tabs dark enough for TEXT at 4.5 : 1 (the
+    // lighter top of the gradient was 3.0 : 1).
+    pub const BTN_HOVER: [f32; 4] = [0.06, 0.12, 0.155, 0.98];
     pub const BTN_PRIMARY: [f32; 4] = [0.025, 0.12, 0.065, 0.97];
     pub const BTN_PRIMARY_HOVER: [f32; 4] = [0.03, 0.14, 0.075, 0.98];
     pub const FIELD: [f32; 4] = [0.015, 0.02, 0.03, 0.95];
@@ -874,6 +879,8 @@ pub struct Canvas<'a> {
     pub log: Option<Box<DrawLog>>,
     /// Box handed to the text being drawn by [`Canvas::text_in`] (audit only).
     pending_bounds: Option<Rect>,
+    /// Phase 176: the next text is a disabled widget's label (see [`TextRec::inactive`]).
+    pending_inactive: bool,
     /// Phase 169: breadcrumb trail drawn before the header title by [`Canvas::chrome`]
     /// (`PLAY › CAMPAIGN ›`; the screen's own title follows it).
     pub crumb: Option<String>,
@@ -903,6 +910,9 @@ pub struct TextRec {
     pub background: [f32; 4],
     /// The full string when [`Fonts::fit`] shortened it with "...".
     pub truncated_from: Option<String>,
+    /// Phase 176: the label of a disabled widget (WCAG exempts inactive controls from the
+    /// contrast rule; the audit still checks it for clipping and overlap).
+    pub inactive: bool,
 }
 
 /// One filled area (rect, gradient, image) with its mean colour.
@@ -1089,6 +1099,7 @@ impl<'a> Canvas<'a> {
             batches: Vec::new(),
             log: None,
             pending_bounds: None,
+            pending_inactive: false,
             crumb: None,
             press: None,
         }
@@ -1325,6 +1336,7 @@ impl<'a> Canvas<'a> {
     ) -> f32 {
         let _p = crate::profiler::scope("menu.text");
         let bounds = self.pending_bounds.take();
+        let inactive = std::mem::take(&mut self.pending_inactive);
         if self.log.is_some() && !shown.trim().is_empty() {
             let rect = Rect::new(x, y, self.fonts.measure_visual(st, shown), self.fonts.line_height(st));
             let truncated_from = self.fonts.fitted_from(logical).or_else(|| self.fonts.fitted_from(shown));
@@ -1340,6 +1352,7 @@ impl<'a> Canvas<'a> {
                     color,
                     background,
                     truncated_from,
+                    inactive,
                 });
             }
         }
@@ -1419,6 +1432,36 @@ impl<'a> Canvas<'a> {
         };
         self.pending_bounds = Some(r);
         self.text(x, r.y + (r.h - lh) * 0.5, st, s, color);
+    }
+
+    /// Phase 176: like [`Canvas::text_in`] but a label too wide for `r` (even shrunk to
+    /// 85 %) wraps onto two lines centred in `r` (the second shortened if it must be).
+    pub fn text_in_2lines(&mut self, r: Rect, st: TextStyle, s: &str, color: [f32; 4], align: Align) {
+        let (one, t) = self.fonts.fit_shrink(st, s, r.w, (st.px * 0.85).max(10.0));
+        if t == s {
+            self.text_in(r, one, s, color, align);
+            return;
+        }
+        let mut small = TextStyle { px: (st.px * 0.85).max(10.0).min(st.px), ..st };
+        // Two lines may overhang the box by 2 px at either edge, no more.
+        let lh2 = 2.0 * self.fonts.line_height(small);
+        if lh2 > r.h + 4.0 {
+            small.px = (small.px * (r.h + 4.0) / lh2).max(9.0);
+        }
+        let lines = self.fonts.wrap(small, s, r.w);
+        if lines.len() < 2 {
+            // Fits on one line at the smaller size.
+            let (one, t) = self.fonts.fit_shrink(small, s, r.w, small.px);
+            self.text_in(r, one, &t, color, align);
+            return;
+        }
+        let lh = self.fonts.line_height(small);
+        let first = lines[0].trim_end().to_string();
+        let rest = s.strip_prefix(first.as_str()).map_or_else(|| lines[1..].join(" "), |x| x.trim_start().to_string());
+        let second = self.fonts.fit(small, &rest, r.w);
+        let y0 = r.y + (r.h - 2.0 * lh) * 0.5;
+        self.text_in(Rect::new(r.x, y0, r.w, lh), small, &first, color, align);
+        self.text_in(Rect::new(r.x, y0 + lh, r.w, lh), small, &second, color, align);
     }
 
     // ---- widgets -------------------------------------------------------------
@@ -1508,6 +1551,7 @@ impl<'a> Canvas<'a> {
             let px = (r.h * 0.48).clamp(12.0, 22.0);
             // Phase 170 (U-08): shrink the font before shortening the label.
             let (sty, label) = self.fonts.fit_shrink(bold(px), label, r.w - 12.0, 10.0);
+            self.pending_inactive = st.disabled;
             self.text_in(r, sty, &label, color, Align::Center);
             return;
         }
@@ -1536,6 +1580,7 @@ impl<'a> Canvas<'a> {
         let color = if st.disabled { theme::FAINT } else { theme::TEXT };
         let px = (r.h * 0.48).clamp(12.0, 22.0);
         let (sty, label) = self.fonts.fit_shrink(bold(px), label, r.w - 10.0, 10.0);
+        self.pending_inactive = st.disabled;
         self.text_in(r, sty, &label, color, Align::Center);
     }
 
@@ -1551,10 +1596,13 @@ impl<'a> Canvas<'a> {
             self.outline(r, 1.5, if st.hover && !st.disabled { pal.bracket } else { pal.border_outer });
             let arrow = if st.disabled { theme::FAINT } else { pal.title_gold };
             let px = (r.h * 0.55).clamp(11.0, 17.0);
+            self.pending_inactive = st.disabled;
             self.text_in(Rect::new(r.x + 6.0, r.y, 12.0, r.h), bold(px), "<", arrow, Align::Left);
+            self.pending_inactive = st.disabled;
             self.text_in(Rect::new(r.right() - 18.0, r.y, 12.0, r.h), bold(px), ">", arrow, Align::Right);
             let (vs, v) = self.fonts.fit_shrink(body(px), value, r.w - 36.0, 10.0);
             let col = if st.disabled { theme::DIM } else { theme::TEXT };
+            self.pending_inactive = st.disabled;
             self.text_in(r, vs, &v, col, Align::Center);
             return;
         }
@@ -1562,10 +1610,13 @@ impl<'a> Canvas<'a> {
         self.outline(r, 1.0, if st.hover && !st.disabled { theme::ACCENT } else { theme::BORDER });
         let arrow = if st.disabled { theme::FAINT } else { theme::ACCENT };
         let px = (r.h * 0.55).clamp(11.0, 17.0);
+        self.pending_inactive = st.disabled;
         self.text_in(Rect::new(r.x + 6.0, r.y, 12.0, r.h), bold(px), "<", arrow, Align::Left);
+        self.pending_inactive = st.disabled;
         self.text_in(Rect::new(r.right() - 18.0, r.y, 12.0, r.h), bold(px), ">", arrow, Align::Right);
         let (vs, v) = self.fonts.fit_shrink(body(px), value, r.w - 36.0, 10.0);
         let col = if st.disabled { theme::DIM } else { theme::TEXT };
+        self.pending_inactive = st.disabled;
         self.text_in(r, vs, &v, col, Align::Center);
     }
 
@@ -1994,9 +2045,15 @@ impl Canvas<'_> {
 
     /// One-line status text in the footer, centered between the footer buttons.
     pub fn footer_status(&mut self, f: &Frame, text: &str, color: [f32; 4]) {
-        let r = Rect::new(f.content.x + 190.0, f.footer.y, (f.content.w - 420.0).max(50.0), f.footer.h);
-        let t = self.fonts.fit(body(15.0), text, r.w);
-        self.text_in(r, body(15.0), &t, color, Align::Center);
+        self.footer_status_between(f, 190.0, 230.0, text, color);
+    }
+
+    /// Phase 176: the footer status between `left` px of left buttons and `right` px of
+    /// right buttons; a long status shrinks before it is shortened.
+    pub fn footer_status_between(&mut self, f: &Frame, left: f32, right: f32, text: &str, color: [f32; 4]) {
+        let r = Rect::new(f.content.x + left, f.footer.y, (f.content.w - left - right).max(50.0), f.footer.h);
+        let (st, t) = self.fonts.fit_shrink(body(15.0), text, r.w, 12.0);
+        self.text_in(r, st, &t, color, Align::Center);
     }
 
     /// Full-screen "loading" overlay.

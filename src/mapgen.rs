@@ -77,6 +77,17 @@ impl Style {
         }
     }
 
+    /// Phase 176: the style's name in the UI language (the code stays the CLI / file name).
+    pub fn label(self) -> String {
+        let key = match self {
+            Style::Land => "ui.mapgen.style.land",
+            Style::Lakes => "ui.mapgen.style.lakes",
+            Style::Islands => "ui.mapgen.style.islands",
+            Style::Mountains => "ui.mapgen.style.mountains",
+        };
+        crate::loc::tr(key, self.code())
+    }
+
     pub fn parse(s: &str) -> Option<Style> {
         Style::ALL.into_iter().find(|st| st.code().eq_ignore_ascii_case(s))
     }

@@ -128,6 +128,45 @@ fn mp_option_rects(c: Rect, left_w: f32) -> [(Rect, Action); 3] {
     ]
 }
 
+/// Phase 176: lobby system chat lines (sent as English text by the host) in the menu language.
+fn localize_system_chat(text: &str) -> String {
+    if let Some(a) = text.strip_prefix("Lobby open on ") {
+        return crate::loc::tr("ui.mp.chat_open", "Lobby open on {a}").replace("{a}", a);
+    }
+    if let Some(c) = text.strip_prefix("Invite code: ") {
+        return crate::loc::tr("ui.mp.chat_code", "Invite code: {c}").replace("{c}", c);
+    }
+    if let Some(n) = text.strip_suffix(" joined") {
+        return crate::loc::tr("ui.mp.chat_joined", "{n} joined").replace("{n}", n);
+    }
+    if let Some(n) = text.strip_suffix(" left") {
+        return crate::loc::tr("ui.mp.chat_left", "{n} left").replace("{n}", n);
+    }
+    text.to_string()
+}
+
+/// Phase 176: [`crate::net_lobby::NetLobbyState::start_check`] reasons in the menu language.
+fn localize_start_error(why: &str) -> String {
+    match why {
+        "waiting for players to join" => return crate::loc::tr("ui.mp.err_waiting", "waiting for players to join"),
+        "need at least 2 armies" => return crate::loc::tr("ui.mp.err_two_armies", "need at least 2 armies"),
+        "all armies are on one team" => return crate::loc::tr("ui.mp.err_one_team", "all armies are on one team"),
+        _ => {}
+    }
+    if let Some(n) = why.strip_suffix(" is not ready") {
+        return crate::loc::tr("ui.mp.err_not_ready", "{n} is not ready").replace("{n}", n);
+    }
+    if let Some(n) = why.strip_suffix(" has no slot") {
+        return crate::loc::tr("ui.mp.err_no_slot", "{n} has no slot").replace("{n}", n);
+    }
+    if let Some((n, files)) = why.split_once("'s Forged Alliance data differs from the host's: ") {
+        return crate::loc::tr("ui.mp.err_data", "{n}'s Forged Alliance data differs from the host's: {f}")
+            .replace("{n}", n)
+            .replace("{f}", files);
+    }
+    why.to_string()
+}
+
 /// Phase 103: a lobby mode's display name (localized for built-in ids).
 fn mode_label(id: &str, name: &str) -> String {
     crate::loc::tr(&format!("mode.{id}.name"), name)
@@ -1142,16 +1181,24 @@ impl MenuState {
                 host.set_mod_pool(pool);
             }
         }
-        let mut status_msg = format!("Hosting lobby on {}", self.mp_host_addr);
+        let mut status_msg =
+            crate::loc::tr("ui.mp.hosting_lobby", "Hosting lobby on {a}").replace("{a}", &self.mp_host_addr);
         if self.mp_use_code && (!self.snapshot_mode || std::env::var_os("FARUST_RENDEZVOUS").is_some()) {
             match host.register_invite(&self.mp_rendezvous, Duration::from_millis(250)) {
                 Ok(code) => {
-                    status_msg = format!("Hosting on {} - Invite Code: {code} (listed in LOBBIES)", self.mp_host_addr);
+                    status_msg =
+                        crate::loc::tr("ui.mp.hosting_code", "Hosting on {a} - Invite Code: {c} (listed in LOBBIES)")
+                            .replace("{a}", &self.mp_host_addr)
+                            .replace("{c}", &code);
                     // Phase 85: list publicly and rate the players (both via the rendezvous).
                     let _ = host.set_public(true);
                     host.fetch_ratings(&self.mp_rendezvous);
                 }
-                Err(_) => status_msg = format!("Hosting on {} (direct IP; rendezvous offline)", self.mp_host_addr),
+                Err(_) => {
+                    status_msg =
+                        crate::loc::tr("ui.mp.hosting_direct", "Hosting on {a} (direct IP; rendezvous offline)")
+                            .replace("{a}", &self.mp_host_addr)
+                }
             }
         }
         self.mp_session = MpSession::Host(Box::new(host));
@@ -1488,7 +1535,8 @@ impl MenuState {
                 }
                 self.ensure_briefing_view();
                 self.set_status(
-                    format!("Difficulty {} - START OPERATION when ready", self.campaign.difficulty().label()),
+                    crate::loc::tr("ui.camp.briefing_status", "Difficulty {d} - START OPERATION when ready")
+                        .replace("{d}", &campaign_screens::diff_label(self.campaign.difficulty())),
                     false,
                 );
             }
@@ -1906,13 +1954,14 @@ impl MenuState {
                 Action::CycleShare => {
                     let lbl = crate::loc::tr("ui.share", "SHARE");
                     if r.x > self.skirmish_label_x(c.w, c.h) + 120.0 {
-                        // Beside the unit cap: the label goes into the cycler.
-                        c.dropdown(
-                            r,
-                            &format!("{lbl}: {}", share_label(self.game_options.share)),
-                            self.dropdown_open(act),
-                            st,
-                        );
+                        // Beside the unit cap: the label goes into the cycler (Phase 176: only
+                        // the value when both do not fit; the tooltip names the option).
+                        let value = share_label(self.game_options.share);
+                        let full = format!("{lbl}: {value}");
+                        let px = (r.h * 0.55).clamp(11.0, 17.0);
+                        let (_, fitted) = c.fonts.fit_shrink(body(px), &full, r.w - 40.0, 10.0);
+                        let shown = if fitted == full { full } else { value };
+                        c.dropdown(r, &shown, self.dropdown_open(act), st);
                     } else {
                         c.text_in(Rect::new(r.x - 126.0, r.y, 120.0, r.h), bold(11.0), &lbl, theme::DIM, Align::Left);
                         c.dropdown(r, &share_label(self.game_options.share), self.dropdown_open(act), st);
@@ -2046,12 +2095,13 @@ impl MenuState {
             &crate::loc::tr("ui.menu.host_addr", "HOST ADDRESS OR INVITE CODE"),
             theme::DIM,
         );
-        c.text(
-            rin.x + 12.0,
-            rin.y + 106.0,
+        // Phase 176: fitted to the panel (two lines when long).
+        c.text_in_2lines(
+            Rect::new(rin.x + 12.0, rin.y + 101.0, rin.w - 24.0, 24.0),
             body(13.0),
             &crate::loc::tr("ui.menu.join_hint2", "Direct TCP tried first; relays through rendezvous if NAT blocks."),
             theme::DIM,
+            Align::Left,
         );
         c.text(
             rin.x + 12.0,
@@ -2217,16 +2267,25 @@ impl MenuState {
     fn draw_mp_lobby(&self, c: &mut Canvas) {
         let f = Frame::new(c.w, c.h);
         let subtitle = match &self.mp_session {
-            MpSession::Host(h) => match &h.invite_code {
-                Some(code) => format!("CODE: {code}  |  Hosting on {}", h.local_addr),
-                None => format!("Hosting on {}", h.local_addr),
-            },
+            MpSession::Host(h) => {
+                let hosting =
+                    crate::loc::tr("ui.mp.hosting_on", "Hosting on {a}").replace("{a}", &h.local_addr.to_string());
+                match &h.invite_code {
+                    Some(code) => {
+                        format!(
+                            "{}  |  {hosting}",
+                            crate::loc::tr("ui.mp.code_label", "CODE: {c}").replace("{c}", code)
+                        )
+                    }
+                    None => hosting,
+                }
+            }
             MpSession::Client(cl) => match cl.via_relay {
-                Some(true) => format!("Relayed ({})", cl.addr),
-                Some(false) => format!("Direct ({})", cl.addr),
-                None => format!("Connecting to {}", cl.addr),
+                Some(true) => crate::loc::tr("ui.mp.relayed", "Relayed ({a})").replace("{a}", &cl.addr),
+                Some(false) => crate::loc::tr("ui.mp.direct", "Direct ({a})").replace("{a}", &cl.addr),
+                None => crate::loc::tr("ui.mp.connecting_to", "Connecting to {a}").replace("{a}", &cl.addr),
             },
-            MpSession::None => "Disconnected".to_string(),
+            MpSession::None => crate::loc::tr("ui.mp.disconnected", "Disconnected"),
         };
         let subtitle = match self.steam_lobby_suffix() {
             Some(s) => format!("{s}  |  {subtitle}"),
@@ -2249,18 +2308,23 @@ impl MenuState {
         if let Some(st) = lobby_state {
             let max_map_w = if is_host { left_w - 156.0 } else { left_w - 28.0 };
             let hdr = match &st.coop {
-                Some(op) => {
-                    format!("CO-OP: {} ({}) · {}   SEED: {}", op.title, op.op_id, op.difficulty.label(), st.seed)
-                }
-                None => format!("MAP: {} ({})   SEED: {}", st.map_name, st.map_id, st.seed),
+                Some(op) => crate::loc::tr("ui.mp.coop_header", "CO-OP: {t} ({o}) · {d}   SEED: {s}")
+                    .replace("{t}", &op.title)
+                    .replace("{o}", &op.op_id)
+                    .replace("{d}", &campaign_screens::diff_label(op.difficulty))
+                    .replace("{s}", &st.seed.to_string()),
+                None => crate::loc::tr("ui.mp.map_header", "MAP: {m} ({i})   SEED: {s}")
+                    .replace("{m}", &st.map_name)
+                    .replace("{i}", &st.map_id)
+                    .replace("{s}", &st.seed.to_string()),
             };
             let hdr_txt = c.fonts.fit(bold(16.0), &hdr, max_map_w);
             c.text(cnt.x + 14.0, cnt.y + 12.0, bold(16.0), &hdr_txt, theme::GOLD);
             let mods_line = if st.mods.is_empty() {
-                "MODS: Stock FA".to_string()
+                crate::loc::tr("ui.menu.mods_stock", "MODS: none")
             } else {
                 let names: Vec<String> = st.mods.iter().map(|m| format!("{} v{}", m.name, m.version)).collect();
-                format!("MODS (auto-sync): {}", names.join(", "))
+                crate::loc::tr("ui.menu.mods_sync", "MODS (auto-sync): {n}").replace("{n}", &names.join(", "))
             };
             let mods_fit = c.fonts.fit(body(12.5), &mods_line, left_w - 28.0);
             c.text(
@@ -2270,13 +2334,10 @@ impl MenuState {
                 &mods_fit,
                 if st.mods.is_empty() { theme::DIM } else { theme::ACCENT },
             );
-            c.text(
-                cnt.x + 14.0,
-                cnt.y + 88.0,
-                bold(13.0),
-                &crate::loc::tr("ui.menu.slots", "SLOTS & PLAYERS"),
-                theme::DIM,
-            );
+            // Phase 176: fitted to the room left of the host's option row.
+            let (ss, slots_lbl) =
+                c.fonts.fit_shrink(bold(13.0), &crate::loc::tr("ui.menu.slots", "SLOTS & PLAYERS"), 138.0, 10.0);
+            c.text(cnt.x + 14.0, cnt.y + 88.0 + (13.0 - ss.px) * 0.5, ss, &slots_lbl, theme::DIM);
 
             let mw = left_w - 24.0;
             for (i, slot) in st.slots.iter().enumerate() {
@@ -2296,10 +2357,14 @@ impl MenuState {
                     let who = match slot.kind {
                         NetSlotKind::Open => crate::loc::tr("ui.mp.open_slot", "Open"),
                         NetSlotKind::Closed => crate::loc::tr("ui.mp.closed_slot", "Closed"),
-                        NetSlotKind::Ai => "AI: Scripted".to_string(),
+                        NetSlotKind::Ai => crate::loc::tr("ui.mp.ai_scripted", "AI: Scripted"),
                         NetSlotKind::Peer(pid) => {
                             let p = st.peer(pid);
-                            let tag = if p.is_some_and(|p| p.ready) { "[READY]" } else { "[...]" };
+                            let tag = if p.is_some_and(|p| p.ready) {
+                                format!("[{}]", crate::loc::tr("ui.mp.ready", "READY"))
+                            } else {
+                                "[...]".to_string()
+                            };
                             format!("{} {tag}", p.map(|p| p.name.as_str()).unwrap_or("Peer"))
                         }
                     };
@@ -2348,9 +2413,9 @@ impl MenuState {
                 // Phase 85: rating, host mute and local mute markers.
                 let rating = p.rating.map(|r| format!(" {r}")).unwrap_or_default();
                 let marks = match (p.silenced, self.mutes.is_muted(&p.name)) {
-                    (true, _) => " (hushed)",
-                    (false, true) => " (muted)",
-                    _ => "",
+                    (true, _) => format!(" ({})", crate::loc::tr("ui.mp.hushed", "hushed")),
+                    (false, true) => format!(" ({})", crate::loc::tr("ui.mp.muted", "muted")),
+                    _ => String::new(),
                 };
                 let shown = format!("{}{}{rating}{marks}", p.name, relay_tag);
                 let name_w = if Some(p.id) == my_id { right_w - 235.0 } else { right_w - 408.0 };
@@ -2374,7 +2439,7 @@ impl MenuState {
             c.text_in(
                 Rect::new(cnt.x, cnt.y + 120.0, left_w, 40.0),
                 bold(16.0),
-                "Connecting to host lobby...",
+                &crate::loc::tr("ui.mp.connecting_lobby", "Connecting to host lobby..."),
                 theme::ACCENT,
                 Align::Center,
             );
@@ -2394,7 +2459,11 @@ impl MenuState {
             let y = cin.y + idx as f32 * 20.0;
             // Phase 110: the opt-in word filter (blocked players are hidden by `visible`).
             let shown = crate::chat_filter::filter_text(&line.text);
-            let text = if line.from.is_empty() { format!("* {shown}") } else { format!("{}: {shown}", line.from) };
+            let text = if line.from.is_empty() {
+                format!("* {}", localize_system_chat(&shown))
+            } else {
+                format!("{}: {shown}", line.from)
+            };
             let col = if line.from.is_empty() { theme::GOLD } else { theme::TEXT };
             let fit = c.fonts.fit(body(13.0), &text, cin.w);
             c.text(cin.x, y, body(13.0), &fit, col);
@@ -2412,7 +2481,9 @@ impl MenuState {
                     c.button(r, &crate::loc::tr("ui.menu.steam_invite", "STEAM INVITE"), WState { primary: true, ..st })
                 }
                 Action::MpHostNextMap => {
-                    let lbl = lobby_state.map(|s| format!("Map: {}", s.map_name)).unwrap_or_default();
+                    let lbl = lobby_state
+                        .map(|s| crate::loc::tr("ui.menu.map_colon", "Map: {m}").replace("{m}", &s.map_name))
+                        .unwrap_or_default();
                     c.dropdown(r, &lbl, self.dropdown_open(act), st);
                 }
                 Action::MpHostSeedRandom => c.button(r, &crate::loc::tr("ui.menu.new_seed", "NEW SEED"), st),
@@ -2425,7 +2496,8 @@ impl MenuState {
                     if let Some(ls) = lobby_state {
                         c.dropdown(
                             r,
-                            &format!("CAP {}", unit_cap_label(ls.options.unit_cap)),
+                            &crate::loc::tr("ui.mp.cap", "CAP {n}")
+                                .replace("{n}", &unit_cap_label(ls.options.unit_cap)),
                             self.dropdown_open(act),
                             st,
                         );
@@ -2439,9 +2511,9 @@ impl MenuState {
                 Action::MpHostCycleKind(i) => {
                     if let Some(ls) = lobby_state {
                         let lbl = match ls.slots[i].kind {
-                            NetSlotKind::Open => "Open".to_string(),
-                            NetSlotKind::Closed => "Closed".to_string(),
-                            NetSlotKind::Ai => "AI: Scripted".to_string(),
+                            NetSlotKind::Open => crate::loc::tr("ui.mp.open_slot", "Open"),
+                            NetSlotKind::Closed => crate::loc::tr("ui.mp.closed_slot", "Closed"),
+                            NetSlotKind::Ai => crate::loc::tr("ui.mp.ai_scripted", "AI: Scripted"),
                             NetSlotKind::Peer(pid) => {
                                 let p = ls.peer(pid);
                                 let ready = if p.is_some_and(|x| x.ready) { " [R]" } else { "" };
@@ -2567,8 +2639,10 @@ impl MenuState {
 
         let bar_msg = match lobby_state {
             Some(ls) if is_host => match ls.start_check() {
-                Ok(()) => "All players ready - click START MATCH".to_string(),
-                Err(why) => format!("Lobby: {why}"),
+                Ok(()) => crate::loc::tr("ui.mp.all_ready", "All players ready - click START MATCH"),
+                Err(why) => {
+                    crate::loc::tr("ui.mp.lobby_status", "Lobby: {e}").replace("{e}", &localize_start_error(&why))
+                }
             },
             _ => self.status.clone(),
         };
@@ -2710,7 +2784,10 @@ impl MenuState {
                 cnt.x + 16.0,
                 cnt.y + 118.0,
                 body(13.0),
-                "Filter tips: map:SCMP_009  faction:uef  winner:cybran  from:2026-01-01",
+                &crate::loc::tr(
+                    "ui.menu.filter_tips",
+                    "Filter tips: map:SCMP_009  faction:uef  winner:cybran  from:2026-01-01",
+                ),
                 theme::FAINT,
             );
         }
@@ -2739,46 +2816,83 @@ impl MenuState {
 
             let rules_col = if e.needs_older_build() { theme::bad() } else { theme::good() };
             let win_col = if e.winner.is_some() { theme::good() } else { theme::DIM };
-            let rows: Vec<(&str, String, [f32; 4])> = vec![
-                ("Date", vault::format_utc_datetime(e.mtime_secs), theme::TEXT),
-                ("Duration", format!("{} ({} ticks)", e.duration_mmss(), e.duration_ticks), theme::ACCENT),
-                ("Winner", e.winner_label(), win_col),
-                ("Rules", e.rules_status(), rules_col),
-                ("Size", format!("{:.1} KiB · {} cmds", e.file_size as f64 / 1024.0, e.commands), theme::TEXT),
+            let tr = crate::loc::tr;
+            let victory = tr(&format!("mode.{}.name", e.victory.label()), e.victory.label());
+            let winner = match &e.winner {
+                Some(vault::VaultWinner::Draw) => tr("ui.menu.winner_draw", "Draw"),
+                Some(w) => w.label(),
+                None if e.needs_older_build() => tr("ui.menu.winner_old", "Unknown (older rules)"),
+                None if !e.sim_indexed => tr("ui.menu.winner_unindexed", "Unindexed"),
+                None => tr("ui.menu.winner_unfinished", "Unfinished"),
+            };
+            let rules = if e.needs_older_build() {
+                tr("ui.menu.rules_old", "v{v} (needs older build; current v{c})")
+                    .replace("{v}", &e.rules.to_string())
+                    .replace("{c}", &crate::skirmish::RULES_VERSION.to_string())
+            } else {
+                tr("ui.menu.rules_ok", "v{v} (compatible)").replace("{v}", &e.rules.to_string())
+            };
+            let rows: Vec<(String, String, [f32; 4])> = vec![
+                (tr("ui.menu.date", "Date"), vault::format_utc_datetime(e.mtime_secs), theme::TEXT),
                 (
-                    "Mode",
+                    tr("ui.menu.duration", "Duration"),
+                    tr("ui.menu.duration_val", "{d} ({t} ticks)")
+                        .replace("{d}", &e.duration_mmss())
+                        .replace("{t}", &e.duration_ticks.to_string()),
+                    theme::ACCENT,
+                ),
+                (tr("ui.menu.winner", "Winner"), winner, win_col),
+                (tr("ui.menu.rules", "Rules"), rules, rules_col),
+                (
+                    tr("ui.mod.size", "Size"),
+                    tr("ui.menu.size_val", "{s} KiB · {n} cmds")
+                        .replace("{s}", &format!("{:.1}", e.file_size as f64 / 1024.0))
+                        .replace("{n}", &e.commands.to_string()),
+                    theme::TEXT,
+                ),
+                (
+                    tr("ui.menu.mode_label", "Mode"),
                     match &e.mission_name {
-                        Some(m) => format!("Mission: {m}"),
-                        None if !e.mods.is_empty() => format!("{} · {} mod(s)", e.victory.label(), e.mods.len()),
-                        None => format!(
-                            "{} · Cap {}",
-                            e.victory.label(),
-                            if e.unit_cap == 0 { "Unlim".into() } else { e.unit_cap.to_string() }
+                        Some(m) => tr("ui.menu.mission", "Mission: {m}").replace("{m}", m),
+                        None if !e.mods.is_empty() => tr("ui.menu.mods_count", "{v} · {n} mod(s)")
+                            .replace("{v}", &victory)
+                            .replace("{n}", &e.mods.len().to_string()),
+                        None => tr("ui.menu.cap_line", "{v} · Cap {c}").replace("{v}", &victory).replace(
+                            "{c}",
+                            &if e.unit_cap == 0 { tr("ui.menu.unlim", "Unlim") } else { e.unit_cap.to_string() },
                         ),
                     },
                     theme::TEXT,
                 ),
             ];
+            // Label column as wide as the longest translated label.
+            let lab_w = rows.iter().map(|(k, _, _)| c.fonts.measure(bold(13.0), k)).fold(64.0f32, f32::max) + 10.0;
             for (k, v, col) in rows {
-                c.text(mx, my, bold(13.0), k, theme::DIM);
-                let val_r = Rect::new(mx + 74.0, my - 1.0, (mw - 74.0).max(40.0), 19.0);
+                c.text(mx, my, bold(13.0), &k, theme::DIM);
+                let val_r = Rect::new(mx + lab_w, my - 1.0, (mw - lab_w).max(40.0), 19.0);
                 let fit = c.fonts.fit(body(13.0), &v, val_r.w);
                 c.text_in(val_r, body(13.0), &fit, col, Align::Left);
                 my += 20.0;
             }
             let saved_clips = self.vault_clips.for_entry(e).len();
+            // Phase 176: its own key (`ui.share` is the unit-share rule, "transfer" in pl/ru)
+            // and the value after the label column, not at a fixed 74 px.
             if let Some(ref code) = e.share_code {
-                c.text(mx, my, bold(13.0), &crate::loc::tr("ui.share", "Share"), theme::DIM);
+                let k = crate::loc::tr("ui.menu.share_code", "Share");
+                c.text(mx, my, bold(13.0), &k, theme::DIM);
                 let label = if saved_clips > 0 {
                     format!("{code} · {saved_clips} {}", crate::loc::tr("ui.menu.clips_suffix", "clip(s)"))
                 } else {
                     code.clone()
                 };
-                c.text(mx + 74.0, my, bold(13.0), &label, theme::GOLD);
+                let vx = lab_w.max(c.fonts.measure(bold(13.0), &k) + 10.0);
+                c.text(mx + vx, my, bold(13.0), &label, theme::GOLD);
             } else if saved_clips > 0 {
-                c.text(mx, my, bold(13.0), &crate::loc::tr("ui.menu.clips", "Clips"), theme::DIM);
+                let k = crate::loc::tr("ui.menu.clips", "Clips");
+                c.text(mx, my, bold(13.0), &k, theme::DIM);
                 let saved = format!("{saved_clips} {}", crate::loc::tr("ui.menu.clips_saved", "saved"));
-                c.text(mx + 74.0, my, bold(13.0), &saved, theme::GOLD);
+                let vx = lab_w.max(c.fonts.measure(bold(13.0), &k) + 10.0);
+                c.text(mx + vx, my, bold(13.0), &saved, theme::GOLD);
             }
 
             // Armies section below thumbnail.
@@ -2806,25 +2920,30 @@ impl MenuState {
                 det_in.x,
                 bm_y,
                 bold(13.0),
-                &format!("EVENT BOOKMARKS ({}) — click to jump", e.bookmarks.len()),
+                &crate::loc::tr("ui.menu.bookmarks", "EVENT BOOKMARKS ({n}) — click to jump")
+                    .replace("{n}", &e.bookmarks.len().to_string()),
                 theme::GOLD,
             );
             if e.bookmarks.is_empty() {
                 let hint = if e.needs_older_build() {
-                    "Re-sim unavailable: recorded under older sim rules."
+                    crate::loc::tr("ui.menu.bm_old", "Re-sim unavailable: recorded under older sim rules.")
                 } else if !e.sim_indexed {
-                    "Click REFRESH to analyze match events."
+                    crate::loc::tr("ui.menu.bm_refresh", "Click REFRESH to analyze match events.")
                 } else {
-                    "No major bookmark events recorded in this replay."
+                    crate::loc::tr("ui.menu.bm_none", "No major bookmark events recorded in this replay.")
                 };
-                c.text(det_in.x, bm_y + 22.0, body(13.0), hint, theme::DIM);
+                let hint = c.fonts.fit(body(13.0), &hint, det_in.w);
+                c.text(det_in.x, bm_y + 22.0, body(13.0), &hint, theme::DIM);
             }
         } else {
             c.text(
                 det_in.x,
                 det_in.y + 12.0,
                 body(15.0),
-                "Select a replay on the left, or download by share code below.",
+                &crate::loc::tr(
+                    "ui.menu.select_replay",
+                    "Select a replay on the left, or download by share code below.",
+                ),
                 theme::DIM,
             );
         }
@@ -2980,7 +3099,10 @@ impl MenuState {
         // Phase 87: the online mod index, below the list.
         out.push((Rect::new(c.x + 12.0, c.bottom() - 46.0, list_w - 24.0, 34.0), Action::Go(ScreenId::ModBrowser)));
         if self.mods_items.iter().any(|m| m.enabled) {
-            out.push((f.footer_button(1, true, 165.0), Action::DisableAllMods));
+            // Phase 176: left of the 185 px toggle button (`footer_button(1, ..)` steps by
+            // its own width and overlapped it by 8 px).
+            let t = f.footer_button(0, true, 185.0);
+            out.push((Rect::new(t.x - 12.0 - 165.0, t.y, 165.0, t.h), Action::DisableAllMods));
         }
         if self.mods_items.get(self.mods_selected).is_some() {
             out.push((f.footer_button(0, true, 185.0), Action::ToggleSelectedMod));
@@ -3070,17 +3192,26 @@ impl MenuState {
             c.text(det_in.x, my, bold(16.0), &c.fonts.fit(bold(16.0), &title_str, det_in.w), theme::GOLD);
             my += 24.0;
 
-            let rows: Vec<(&str, String, [f32; 4])> = if let Some(ref m) = it.loaded {
+            let tr = crate::loc::tr;
+            let rows: Vec<(String, String, [f32; 4])> = if let Some(ref m) = it.loaded {
                 vec![
                     (
-                        "Status",
-                        if it.enabled { "Enabled (persisted)".into() } else { "Disabled".into() },
+                        tr("ui.mod.status", "Status"),
+                        if it.enabled {
+                            tr("ui.menu.enabled_persisted", "Enabled (persisted)")
+                        } else {
+                            tr("ui.menu.disabled", "Disabled")
+                        },
                         if it.enabled { theme::good() } else { theme::DIM },
                     ),
-                    ("UID", m.uid.clone(), theme::TEXT),
-                    ("Author", if m.author.is_empty() { "-".into() } else { m.author.clone() }, theme::TEXT),
+                    ("UID".to_string(), m.uid.clone(), theme::TEXT),
                     (
-                        "Depends on",
+                        tr("ui.mod.author", "Author"),
+                        if m.author.is_empty() { "-".into() } else { m.author.clone() },
+                        theme::TEXT,
+                    ),
+                    (
+                        tr("ui.mod.depends", "Depends on"),
                         {
                             let (deps, _) = crate::mod_index::declared(&m.mod_info);
                             if deps.is_empty() { "-".into() } else { deps.join(", ") }
@@ -3088,39 +3219,42 @@ impl MenuState {
                         theme::TEXT,
                     ),
                     (
-                        "Blueprints",
-                        format!(
-                            "{} file(s): {}",
-                            m.files.len(),
-                            if it.blueprint_ids.is_empty() { "-".into() } else { it.blueprint_ids.join(", ") }
+                        tr("ui.menu.blueprints", "Blueprints"),
+                        tr("ui.menu.bp_files", "{n} file(s): {l}").replace("{n}", &m.files.len().to_string()).replace(
+                            "{l}",
+                            &if it.blueprint_ids.is_empty() { "-".into() } else { it.blueprint_ids.join(", ") },
                         ),
                         theme::ACCENT,
                     ),
-                    ("Content Hash", format!("#{:016x}", m.hash), theme::DIM),
+                    (tr("ui.menu.content_hash", "Content Hash"), format!("#{:016x}", m.hash), theme::DIM),
                     (
-                        "Path",
-                        it.dir.as_ref().map(|d| d.display().to_string()).unwrap_or_else(|| "(in-memory)".into()),
+                        tr("ui.menu.path", "Path"),
+                        it.dir
+                            .as_ref()
+                            .map(|d| d.display().to_string())
+                            .unwrap_or_else(|| tr("ui.menu.in_memory", "(in-memory)")),
                         theme::DIM,
                     ),
                 ]
             } else {
                 vec![
-                    ("Status", "Load Error".into(), theme::bad()),
-                    ("Spec", it.spec.clone(), theme::TEXT),
+                    (tr("ui.mod.status", "Status"), tr("ui.menu.load_error", "Load Error"), theme::bad()),
+                    (tr("ui.menu.spec", "Spec"), it.spec.clone(), theme::TEXT),
                     (
-                        "Path",
+                        tr("ui.menu.path", "Path"),
                         it.dir.as_ref().map(|d| d.display().to_string()).unwrap_or_else(|| "-".into()),
                         theme::DIM,
                     ),
                 ]
             };
-
+            // Label column as wide as the longest translated label.
+            let lab_w = rows.iter().map(|(k, _, _)| c.fonts.measure(bold(13.0), k)).fold(92.0f32, f32::max) + 10.0;
             for (k, v, col) in rows {
                 if my + 20.0 > conflict_top - 48.0 {
                     break;
                 }
-                c.text(det_in.x, my, bold(13.0), k, theme::DIM);
-                let val_r = Rect::new(det_in.x + 102.0, my - 1.0, (det_in.w - 102.0).max(60.0), 19.0);
+                c.text(det_in.x, my, bold(13.0), &k, theme::DIM);
+                let val_r = Rect::new(det_in.x + lab_w, my - 1.0, (det_in.w - lab_w).max(60.0), 19.0);
                 let fit = c.fonts.fit(body(13.0), &v, val_r.w);
                 c.text_in(val_r, body(13.0), &fit, col, Align::Left);
                 my += 21.0;
@@ -3139,7 +3273,11 @@ impl MenuState {
                 && my + 22.0 < conflict_top - 10.0
             {
                 my += 4.0;
-                let err_fit = c.fonts.fit(body(13.0), &format!("Error: {err}"), det_in.w);
+                let err_fit = c.fonts.fit(
+                    body(13.0),
+                    &crate::loc::tr("ui.menu.error_prefix", "Error: {e}").replace("{e}", err),
+                    det_in.w,
+                );
                 c.text(det_in.x, my, body(13.0), &err_fit, theme::bad());
             }
         } else {
@@ -3147,26 +3285,41 @@ impl MenuState {
                 det_in.x,
                 det_in.y + 8.0,
                 body(14.0),
-                "Select a mod on the left to inspect its blueprints and metadata.",
+                &crate::loc::tr(
+                    "ui.menu.select_mod",
+                    "Select a mod on the left to inspect its blueprints and metadata.",
+                ),
                 theme::DIM,
             );
         }
 
         // Right panel bottom: Conflicts list
         c.rect(Rect::new(det_in.x, conflict_top - 6.0, det_in.w, 1.0), theme::BORDER);
-        let c_hdr = format!("CONFLICTS ({})", self.mods_conflicts.len());
+        let c_hdr = crate::loc::tr("ui.menu.conflicts_hdr", "CONFLICTS ({n})")
+            .replace("{n}", &self.mods_conflicts.len().to_string());
         let c_col = if self.mods_conflicts.is_empty() { theme::good() } else { theme::bad() };
         c.text(det_in.x, conflict_top + 2.0, bold(13.5), &c_hdr, c_col);
         if self.mods_conflicts.is_empty() {
             // Phase 90: fitted to the panel (overflowed the window at 1280 logical px).
-            let l1 = c.fonts.fit(body(13.0), "No blueprint or load conflicts among enabled mods.", det_in.w);
-            c.text(det_in.x, conflict_top + 26.0, body(13.0), &l1, theme::good());
-            let l2 = c.fonts.fit(
-                body(12.5),
-                "Multiplayer peers missing enabled mods receive them automatically with hash verification.",
-                det_in.w,
+            // Phase 176: both lines wrap instead of being shortened.
+            let l1 = crate::loc::tr("ui.menu.no_conflicts", "No blueprint or load conflicts among enabled mods.");
+            let used = c.text_wrapped(
+                Rect::new(det_in.x, conflict_top + 26.0, det_in.w, 40.0),
+                body(13.0),
+                &l1,
+                theme::good(),
             );
-            c.text(det_in.x, conflict_top + 48.0, body(12.5), &l2, theme::DIM);
+            let l2 = crate::loc::tr(
+                "ui.menu.mp_sync_hint",
+                "Multiplayer peers missing enabled mods receive them automatically with hash verification.",
+            );
+            let y2 = conflict_top + 26.0 + used.max(18.0) + 4.0;
+            c.text_wrapped(
+                Rect::new(det_in.x, y2, det_in.w, (det_in.bottom() - y2).max(18.0)),
+                body(12.5),
+                &l2,
+                theme::DIM,
+            );
         } else {
             let mut cy = conflict_top + 24.0;
             for conflict in &self.mods_conflicts {
@@ -3195,20 +3348,27 @@ impl MenuState {
                     let tx = r.x + 66.0;
                     let tw = (r.right() - tx - 8.0).max(60.0);
                     let (top_l, top_r, mid, bot) = if let Some(ref m) = it.loaded {
+                        let n = m.files.len().to_string();
                         let badge = if it.error.is_some() {
-                            "ERROR".to_string()
+                            crate::loc::tr("ui.menu.badge_error", "ERROR")
                         } else if has_err {
-                            format!("{} bp · CONFLICT", m.files.len())
+                            crate::loc::tr("ui.menu.badge_conflict", "{n} bp · CONFLICT").replace("{n}", &n)
                         } else {
-                            format!("{} bp", m.files.len())
+                            crate::loc::tr("ui.menu.badge_bp", "{n} bp").replace("{n}", &n)
                         };
-                        let author = if m.author.is_empty() { "unknown" } else { &m.author };
+                        let author = if m.author.is_empty() {
+                            crate::loc::tr("ui.menu.unknown", "unknown")
+                        } else {
+                            m.author.clone()
+                        };
                         (
                             format!("{} v{}", m.name, m.version),
                             badge,
-                            format!("uid: {} · by {author}", m.uid),
+                            crate::loc::tr("ui.menu.uid_by", "uid: {u} · by {a}")
+                                .replace("{u}", &m.uid)
+                                .replace("{a}", &author),
                             if m.description.is_empty() {
-                                "(no description)".to_string()
+                                crate::loc::tr("ui.menu.no_desc", "(no description)")
                             } else {
                                 m.description.clone()
                             },
@@ -3216,8 +3376,8 @@ impl MenuState {
                     } else {
                         (
                             it.spec.clone(),
-                            "LOAD ERROR".to_string(),
-                            it.error.clone().unwrap_or_else(|| "failed to load".into()),
+                            crate::loc::tr("ui.menu.load_error_badge", "LOAD ERROR"),
+                            it.error.clone().unwrap_or_else(|| crate::loc::tr("ui.menu.failed_load", "failed to load")),
                             String::new(),
                         )
                     };
