@@ -66,6 +66,7 @@ mod fuzz_net;
 mod fuzz_sim;
 mod game_mode;
 mod gamepad;
+mod gameplay_parity;
 mod gltf;
 mod golden;
 mod gpu_ctx;

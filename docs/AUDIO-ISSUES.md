@@ -40,8 +40,8 @@ per-event `AnnouncerEvent::cooldown_secs`, mixer per-cue cooldown + instance cap
 | 22 | Weapon fire, per unit type | Unit.lua weapon → `bp.Audio` weapon cues | `<TYPE>_*` in `*Weapon*` banks (`weapon_cue_for`) | XACT variation, mixer 0.06 s / 4 inst | per-type cue, else faction fallback (`Fac::weapon`) | ok |
 | 23 | Weapon fire, faction fallback (light/heavy/AA) | generic faction weapons | e.g. `UEL0201_Cannon_Sgl`, `URL0107_Laser_Auto` | as above | 4 factions × light/heavy/AA table | ok |
 | 24 | Impact, small explosion | projectile impact → effects + impact cue | `Impact_Land_Gen_UEF` | 0.05 s / 4 inst | radius ≤ 2.5 cells → impact cue | ok |
-| 25 | Impact per damage type | FA picks impact sound by damage type / weapon | per-type impact cues | — | `SimEvent::Explosion` carries no damage type; presentation cannot choose per-type cues without sim event data | open (needs sim event field; not added — no sim change allowed) |
-| 26 | Impact per target layer (land/water/air) | FA layers by surface | land/water/air impact variants | — | altitude-based air candidate tried first since Phase 150 (`Impact_Air_*` → land fallback); water not distinguishable from event pos alone | fixed (air) / open (water) |
+| 25 | Impact per damage type | FA picks impact sound by damage type / weapon | per-type impact cues | — | Phase 152: `SimEvent::Explosion` carries `kind` (FA `DamageType`: Normal / Overcharge / Deathnuke / EMP) and `army`; small land impacts use the dealing faction's `Impact_Land_Gen_*` (`X_Impact_Land_Gen_Seraphim`), Overcharge hits its `*_Expl_Med_Impact` | fixed (Phase 152) |
+| 26 | Impact per target layer (land/water/air) | FA layers by surface | land/water/air impact variants | — | Phase 152: `SimEvent::Explosion` carries `layer` (land / water / air / shield, from the naval grid, anti-air shells, raised enemy bubbles); water impacts play `Impact_Water_Splash_*` (larger: `*_Expl_Sml/Lrg_Naval`), air `Impact_Air_Gen`, shield none (the `ShieldHit` cue plays) | fixed (Phase 152) |
 | 27 | Explosion medium / large | explosion effects (Phase 144 sync: same `Explosion` event) | `Explosion_Medium`, `Explosion_Large_01` | 0.08–0.12 s | radius bands, positioned | ok |
 | 28 | Shield hit | shield impact | `Impact_Land_Gen_AEON` | 0.15 s / 2 inst | `SimEvent::ShieldHit` | ok |
 | 29 | Unit destroyed T1 land | Unit.lua death → `bp.Audio.Destroy` | e.g. `UEL_Destroy_Sml_Land` | 0.08 s / 4 | faction × size table (`Fac::destroy`) | ok |
@@ -75,7 +75,7 @@ per-event `AnnouncerEvent::cooldown_secs`, mixer per-cue cooldown + instance cap
 | 57 | Nuke launch detected (siren class) | VO strategic launch | `Computer_Computer_MissileLaunch_01351` | 10 s | enemy nuke projectile first seen; plus positioned `UEB2305_Nuke_Fire` launch cue | ok |
 | 58 | Nuke inbound | VO | `Computer_Computer_MissileLaunch_01358` | 20 s | projectile half-life edge | ok |
 | 59 | Strategic missile destroyed | VO | `Computer_Computer_MissileLaunch_01356` | 10 s | intercept + vanished enemy nuke | ok |
-| 60 | Tactical missile launch | silo fire | `UEB2108_Missile_Cruise` (UEF name for all factions) | 0.2 s / 3 | `MissileLaunched{is_nuke:false}`; event carries no army, so no per-faction cue possible presentation-side | open (needs army on sim event) |
+| 60 | Tactical missile launch | silo fire | per faction: `UEB2108_Missile_Cruise`, `URB2108_Missile_Cruise`, `UAB2108_Missile_Serpent2`, `XSB2108_Laanse_Missile` (blueprint `Audio.Fire`; strategic: `URB2305_Missile_Cruise`, `UAB2305_Missile_Quantum`, `XSB2305_Strategic_Missile`) | 0.2 s / 3 | Phase 152: `MissileLaunched` carries `army` and `source`; the launching faction's cue, UEF cue as fallback | fixed (Phase 152) |
 | 61 | Missile intercepted | anti-nuke explosion | `Expl_Anti_Nuke` | 0.1 s / 3 | `MissileIntercepted` | ok |
 | 62 | Experimental detected | HQ VO per experimental | `XGG_HQ_GD1_04179..04190` | 45 s | `experimental_sighted_cue(type_id)`, intel-gated | ok |
 | 63 | Experimental complete (own) | FA: rollout/activate sound, no dedicated VO | `<TYPE>_Move_Start` / `_Activate` | — | birth path (row 38/39) | ok |
@@ -93,9 +93,8 @@ per-event `AnnouncerEvent::cooldown_secs`, mixer per-cue cooldown + instance cap
 | 75 | Content-faction weapon/impact/construct sounds | n/a | `<fac>_{weapon_light,weapon_heavy,weapon_aa,destroy_*,nuke_impact,construct_*,activate,gate_in}` | as FA rows | Phase 128: `VoiceBank::Original` routes weapon, death, construct, activate and gate-in cues to original content WAVs (no FA UEF fallback); owner listening review open | fixed (Phase 128) |
 | 76 | Muted / no-install behaviour | — | — | — | no `sounds/` → `GameAudio::new` returns None, session silent, no error; F3 mute, `--mute`; sim hash identical muted vs unmuted (render-mix determinism check + trace test) | ok |
 
-Open rows summary: 25 (per-damage-type impact cue), 26-water, 43 (idle unit ambience),
-48 (error cue on every rejected order), 60 (per-faction tactical launch cue). All five
-need either sim-event data the presentation layer may not invent (25, 26-water, 60 —
-adding fields is a sim change, out of Phase 150 scope) or blueprint/UI plumbing
-(43, 48). None blocks the Exit bar's event classes: every class FA voices has a cue
-path; the open rows are per-variant refinements inside classes that do sound.
+Open rows summary: 43 (idle unit ambience), 48 (error cue on every rejected order) — both
+need blueprint/UI plumbing. Rows 25, 26-water and 60 were closed in Phase 152 by adding
+fields to the sim events (`Explosion`: `army`, `kind`, `layer`; `MissileLaunched`: `army`,
+`source`); events are presentation output outside `state_hash`, so no rules change. None
+blocks the Exit bar's event classes.

@@ -158,6 +158,11 @@ pub const ENV_VARS: &[EnvVar] = &[
         "set by `farust playthrough` on its child run: the throw-away profile folder (Phase 156)",
     ),
     env(
+        "FARUST_SWEEP134",
+        Class::Test,
+        "Phase 134 stand-in re-tuning sweep (`standin134_sweep`, ignored test): `wave,mex,pd,opening_pd;...`",
+    ),
+    env(
         "FARUST_GOLDEN_OUT",
         Class::Test,
         "golden-hash tests record their values in this directory instead of asserting (scripts/golden-rebaseline.sh)",

@@ -314,7 +314,9 @@ pub fn fa_suite_cases() -> Vec<SuiteCase> {
             seed: 10507,
             max_ticks: 5400,
             target_army: 0,
-            injections: vec![idle(2700)],
+            // Phase 152 (rules 31): this game now ends at 06:06, so the idle injection moved
+            // from 04:30 to 03:00.
+            injections: vec![idle(1800)],
         },
         // 8..14: Mass overflow 1 min
         SuiteCase {
@@ -449,6 +451,13 @@ pub fn synthetic_suite_cases() -> Vec<SuiteCase> {
         .map(|(i, mut c)| {
             c.map_id = maps[i % maps.len()];
             c.factions = [i % 2, (i + 1) % 2];
+            // Phase 152 (rules 31): case 1's factory now idles on its own at 01:51, just
+            // before the FA-suite slot (02:00); the synthetic run injects at 02:30.
+            if c.id == 1 {
+                for inj in &mut c.injections {
+                    inj.target_start_tick = 1500;
+                }
+            }
             c
         })
         .collect()
@@ -611,7 +620,7 @@ pub fn synthetic_catalog() -> Catalog {
         } else if role == Role::Extractor {
             360 * SCALE
         } else if role == Role::Generator {
-            750 * SCALE
+            300 * SCALE
         } else {
             260 * SCALE
         },
@@ -637,8 +646,13 @@ pub fn synthetic_catalog() -> Catalog {
             _ => 0,
         },
         energy_per_tick: match role {
-            Role::Commander => 20 * SCALE / TICK_HZ as i64,
-            Role::Generator => 20 * SCALE / TICK_HZ as i64,
+            // Phase 152 (rules 31): FA's energy-to-mass ratios at this catalog's 2 / 6 mass/s
+            // (FA ACU 1 mass : 20 E, T1 extractor 2 mass/s : T1 generator 20 E/s) and a cheaper
+            // generator (300 E): at 20 E/s and 750 E the hard AI was energy-stalled all game,
+            // which under FA's proportional stall also holds back mass spending, so the coach
+            // suite's control games overflowed mass.
+            Role::Commander => 40 * SCALE / TICK_HZ as i64,
+            Role::Generator => 60 * SCALE / TICK_HZ as i64,
             _ => 0,
         },
         storage_mass: if role == Role::Commander { 650 * SCALE } else { 0 },

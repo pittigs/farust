@@ -20,6 +20,8 @@ pub struct ConstructionProject {
     pub progress: i64,
     /// Builder rate (`BuildRate`, units of work per tick, minimum 1).
     pub build_rate: i64,
+    /// Phase 152: work done below one unit, in millionths (partial payments in a stall).
+    pub progress_frac: i64,
 }
 
 #[allow(dead_code)]
@@ -34,6 +36,7 @@ impl ConstructionProject {
             work_total: work_total.max(1),
             progress: 0,
             build_rate: build_rate.max(1),
+            progress_frac: 0,
         }
     }
 

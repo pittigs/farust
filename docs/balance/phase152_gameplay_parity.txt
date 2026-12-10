@@ -1,0 +1,23 @@
+gameplay parity (21 checks; Phase 152, ref from .bp + lua.scd):
+  UEL0001 death nuke at 29 m (both)            ref  50000.00  engine  50000.00    +0.0%  ok
+  UEL0001 death nuke at 35 m (outer)           ref   5000.00  engine   5000.00    +0.0%  ok
+  UEL0001 death nuke at 41 m (none)            ref      0.00  engine      0.00    +0.0%  ok
+  UEL0001 death nuke vs UAL0001 (x0.05)        ref   2500.00  engine   2500.00    +0.0%  ok
+  UEL0001 death nuke vs UEB1101 (x0.01)        ref    500.00  engine    500.00    +0.0%  ok
+  UEB0101 + 4x allied UEB1101 E-build mult     ref      1.00  engine      1.00    +0.0%  ok
+  UEB0101 + 4x enemy UEB1101 E-build mult      ref      1.00  engine      1.00    +0.0%  ok
+  UEB0101 + 4x own UEB1101 E-build mult        ref      0.94  engine      0.94    +0.0%  ok
+  UEL0001 Overcharge vs UEL0201                ref  12000.00  engine  12000.00    +0.0%  ok
+  UEL0001 Overcharge vs UAL0001 (x0.033333)    ref    400.00  engine    400.00    -0.0%  ok
+  UEL0001 Overcharge vs UEB1101 (x0.066666)    ref    799.99  engine    799.99    -0.0%  ok
+  UEL0001 Overcharge pause (s)                 ref      3.30  engine      3.30    +0.0%  ok
+  UEL0001 Overcharge energy per shot           ref   5000.00  engine   5000.00    +0.0%  ok
+  UEL0001 Overcharge drain (E/s)               ref   5000.00  engine   5000.00    +0.0%  ok
+  UEB0101 #1 build speed at 50% E (x)          ref      0.50  engine      0.50    +0.0%  ok
+  UEB0101 #2 build speed at 50% E (x)          ref      0.50  engine      0.50    +0.0%  ok
+  UEB1103 mass/s at 50% E upkeep               ref      1.00  engine      1.00    +0.0%  ok
+  UEB3101 intel dark after a stall (s)         ref     10.00  engine     10.00    +0.0%  ok
+  UEB4202 down after starved ticks             ref      2.00  engine      2.00    +0.0%  ok
+  UEB4202 drain recharge at 50% E (s)          ref     10.00  engine     10.00    +0.0%  ok
+  UEL0201 braking distance from top speed (m)  ref      1.70  engine      1.53   -10.0%  ok
+
