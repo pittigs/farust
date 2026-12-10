@@ -8469,7 +8469,7 @@ replay exchange.
   then update `docs/UI-PARITY.md`, `docs/HUD-ISSUES.md` and the README screenshots.
 - Exit: no phase left in "awaiting sign-off"; the 1.x launch review (Phase 121) can start.
 
-### Phase 159 — Visual defects from the first live play (in progress 2026-12-10: unit scale, fog cull, tarmac pads (b958ffb) and links (Phase 162) done, looks awaiting owner; Aeon mercury pool running on t3/phase-159-aeon-pool, UI arc session)
+### Phase 159 — Visual defects from the first live play (in progress 2026-12-10: unit scale, fog cull, tarmac pads (b958ffb), links (Phase 162) and the Aeon mercury pool done by FA data; every look awaits the owner's side-by-side with FA)
 Goal: fix what the owner saw in the first hands-on match that the audits did not catch.
 Source: F9 playtest notes and screenshots from the owner's play session (2026-12-07). Each
 item is checked against the matching FA reference shot (Phase 148) before it is called fixed.
@@ -8479,6 +8479,8 @@ Not internet images: scale and look must come from the owner's own FA captures.
   (`CreateAdjacencyBeams` emitters). Exit: width and look match the Phase 148 FA reference shots of adjacency.
 - *Aeon beam material.* The Aeon energy beam does not carry the material into the metal
   blob it hits; check the Aeon beam emitter / texture path. Exit: side-by-side with FA.
+  **Done by FA data, look awaiting owner** (beams: see the status below; mercury pool:
+  2026-12-10, below).
 - *Building ground pads.* Every structure shows a brick-like ground item around its base.
   Check whether it is FA's pad decal or a wrong texture. Exit: matches the FA reference.
 - *Unit scale.* Engineers render larger than the ACU, while FA data has the ACU at
@@ -8526,9 +8528,34 @@ Not internet images: scale and look must come from the owner's own FA captures.
     (the faint `beam_white_02` glow), army-tinted, at a point sweeping the build seam. Now all
     three beams (glow + two alpha-blended `debris_alpha_03` material strands; factories
     `AeonBuildBeams02`), the strands untinted and fading out instead of ending opaque black,
-    all aimed at the base of the unit being built as FA's `CreateAeon*BuildingEffects` do. Not
-    drawn yet: FA's mercury pool (`AeonBuildEffect01` mesh, `AeonBuildPuddle` shader); needs
-    the reference first.
+    all aimed at the base of the unit being built as FA's `CreateAeon*BuildingEffects` do.
+  - *Aeon mercury pool — done by FA data, look awaiting owner (2026-12-10, branch
+    `t3/phase-159-aeon-pool`; render only, `sim-run --ticks 10000 --hash` still
+    `35db8f2bd7a6faf2`, RULES_VERSION 31).* The "metal blob" the beams end in is FA's
+    `AeonBuildEffect01` mesh (`src/aeon_pool.rs`, drawn in `append_frame_instances`), as
+    FA's `lua/EffectUtilities.lua` spawns it: (1) `CreateAeonBuildBaseThread` for an Aeon
+    structure being built (not an upgrade): at the unit, 0.1 s after the start,
+    `SetScale(MeshExtentsX, MeshExtentsY × 1.5, MeshExtentsZ)` (fallback `Footprint.Size × 0.5`,
+    `sy = sx + sz`; 111 / 116 Aeon blueprints state the extents, e.g. T1 pgen 1 / 1.125 / 1,
+    land factory 4.5 / 1.5 / 4.5); kept until complete. (2) `CreateAeonFactoryBuildingEffects`
+    for Aeon land / air / naval factories (not the quantum gate): 0.05 below the build bone,
+    `SetScale(MeshExtentsX, 1, MeshExtentsZ)` of the unit being built (Aurora 0.75 / 1 / 0.8);
+    shrink starts at 80 %. Both shrink at FA's `SetScaleVelocity(-0.6)` for 0.5 s, then go.
+    The mesh (from `effects.scd`, 1.54 m wide liquid top 0.07–0.22 m over a bowl below the
+    ground) is drawn opaque with its albedo at FA's 0.6 × light (`AeonBuildPuddlePS`), the
+    `SpecTeam.g` highlights, no team colour, LOD cutoff 350; same zoom boost as the
+    construction ghost. Without the mesh: a procedural silver pool of the same size.
+    Content factions draw none (their `Effects = 'aeon'` only picks the weapon style; their
+    build beams are the default set). Kill switch `FARUST_AEON_POOL=0` (Dev). Not drawn: the
+    slow UV drift, the two `aeon_being_built_ambient` emitters and FA's slider that sinks the
+    unit into the pool (farust keeps its build-up cut). Tests:
+    `phase159_aeon_builds_draw_the_mercury_pool`, `aeon_pool::tests::*`. Evidence
+    (`farust aeon-pool snapshot`, before = `FARUST_AEON_POOL=0`, same scene, ~50 % / 45 %
+    built): `docs/phase159/aeon_engineer_t1pgen_pool_before_after.png`,
+    `aeon_landfactory_t1tank_pool_before_after.png` (8 m camera),
+    `*_pool_play_zoom_before_after.png` (90 m: a few pixels, as in FA),
+    `aeon_pool_before_fa_fallback.png` (before / FA mesh / procedural, crops). No owner
+    reference shot exists, so the look waits for the owner's side-by-side with FA.
   - *Building ground pads — cause found, wrong pad removed, FA pad awaiting owner (R-24 …
     R-35).* The item under every structure was the Phase 41 "footprint": FA's
     `_global/scorch_mark.dds` burnt-earth star at 55 % alpha, not FA's pad. It is no longer

@@ -1116,6 +1116,8 @@ struct UnitRenderAssets {
     idle: Option<IdleRuntime>,
     /// Phase 179: how much of the declared / extracted idle life resolved (`None`: none).
     idle_res: Option<IdleResolve>,
+    /// Phase 159: blueprint `Physics.MeshExtentsX/Y/Z` (sizes the Aeon build pool).
+    mesh_extents: [Option<f32>; 3],
 }
 
 /// Phase 179: a structure type's idle life resolved against its rig.
@@ -1918,6 +1920,8 @@ struct LivingFrame {
     /// Phase 162: this frame's adjacency cable glow (`adjacency_view::LinkDraw`), built with the
     /// overlays and drawn additive after the other VFX.
     link_fx: (Vec<crate::vfx::VfxVertex>, Vec<u32>),
+    /// Phase 159: FA's Aeon build pools by build site (they shrink after the job ends).
+    pools: crate::aeon_pool::PoolTracker,
 }
 
 /// Phase 181: an FA `TrailEmitterBlueprint` multi-station ribbon (`pts[0]` = head .. `pts[count-1]` = tail).
@@ -3410,6 +3414,9 @@ pub struct LivingBattlefield {
     assets: Arc<Vec<UnitRenderAssets>>,
     asset_index: Arc<HashMap<String, usize>>,
     proj_meshes: Arc<BTreeMap<String, ProjMesh>>,
+    /// Phase 159: the Aeon build pool mesh ([`crate::aeon_pool::KEY`] in `proj_meshes`) carries
+    /// the install's textures (else the procedural silver pool).
+    pool_textured: bool,
     icon_names: Arc<BTreeMap<String, String>>,
     icon_atlas: Option<Arc<crate::scene::StrategicIconAtlas>>,
     effects: Arc<crate::effects::EffectLibrary>,
@@ -3429,6 +3436,7 @@ impl Clone for LivingBattlefield {
             assets: Arc::clone(&self.assets),
             asset_index: Arc::clone(&self.asset_index),
             proj_meshes: Arc::clone(&self.proj_meshes),
+            pool_textured: self.pool_textured,
             icon_names: Arc::clone(&self.icon_names),
             icon_atlas: self.icon_atlas.clone(),
             effects: Arc::clone(&self.effects),
@@ -3477,6 +3485,64 @@ fn projectile_dir_and_name(id: &str) -> Option<(String, String)> {
     let (dir, file) = p.rsplit_once('/')?;
     let name = file.strip_suffix("_proj.bp")?;
     Some((format!("{dir}/"), name.to_string()))
+}
+
+/// Phase 159: FA's Aeon build pool (`AeonBuildEffect01` from `effects.scd`, raw scale: FA sets
+/// the pool's scale per build) and whether it is textured; the procedural silver pool
+/// ([`crate::aeon_pool::procedural_mesh`]) without an install or when the mesh is missing.
+fn load_aeon_pool_mesh(game_dir: Option<&Path>) -> (ProjMesh, bool) {
+    use crate::aeon_pool::{ALBEDO, MESH, SPECTEAM};
+    let fa = game_dir.and_then(|gd| {
+        let scd = crate::scd::gamedata_dir(gd).join("effects.scd");
+        let files: BTreeMap<String, Vec<u8>> =
+            crate::scd::read_scd_matching(&scd, |n| [MESH, ALBEDO, SPECTEAM].contains(&lc_norm(n).as_str()))
+                .ok()?
+                .into_iter()
+                .map(|(k, b)| (lc_norm(&k), b))
+                .collect();
+        let scm = ScmMesh::parse(files.get(MESH)?).ok()?;
+        let b = scm.bounds?;
+        if scm.vertices.is_empty() || scm.indices.is_empty() {
+            return None;
+        }
+        let tex_max = crate::low_end::RenderProfile::current().max_mesh_texture();
+        let decode = |k: &str| files.get(k).and_then(|b| crate::dds_decode::decode_dds_rgba8_max(b, tex_max).ok());
+        let spec = decode(SPECTEAM);
+        // `AeonBuildPuddlePS` lights the albedo at 0.6 × the unit light (baked in here, in the
+        // gamma space FA lights in); no team colour on the pool (a zero team mask).
+        let albedo = decode(ALBEDO).map(|mut a| {
+            for px in a.pixels.as_chunks_mut::<4>().0 {
+                for c in &mut px[..3] {
+                    *c = (f32::from(*c) * crate::aeon_pool::LIGHT_FACTOR).round() as u8;
+                }
+                px[3] = 0;
+            }
+            a
+        })?;
+        Some(ProjMesh {
+            vertices: scm
+                .vertices
+                .iter()
+                .map(|v| crate::scene::GpuVertex {
+                    position: v.position,
+                    normal: normalize3(v.normal),
+                    uv: v.uv0,
+                    color: [1.0, 1.0, 1.0, 0.0],
+                })
+                .collect(),
+            indices: scm.indices.iter().map(|&i| u32::from(i)).collect(),
+            albedo: Some(albedo),
+            spec_glow: spec.as_ref().map(crate::dds_decode::SpecGlowMap::from_spec_team),
+            length: (b.max[2] - b.min[2]).abs().max(1e-3),
+        })
+    });
+    match fa {
+        Some(m) => (m, true),
+        None => {
+            let (vertices, indices) = crate::aeon_pool::procedural_mesh();
+            (ProjMesh { vertices, indices, albedo: None, spec_glow: None, length: 1.54 }, false)
+        }
+    }
 }
 
 /// Builds projectile mesh templates for every `ProjectileId` that ships a `_lod0.scm` directly
@@ -4116,6 +4182,7 @@ fn content_idle_assets(
                 hover_elevation: 0.0,
                 idle: Some(idle),
                 idle_res: Some(idle_res),
+                mesh_extents: [None; 3],
             },
         ));
     }
@@ -4140,9 +4207,12 @@ impl LivingBattlefield {
                 asset_index.insert(id, assets.len());
                 assets.push(a);
             }
+            let (pool, pool_textured) = load_aeon_pool_mesh(None);
             return Self {
                 assets: Arc::new(assets),
                 asset_index: Arc::new(asset_index),
+                proj_meshes: Arc::new(BTreeMap::from([(crate::aeon_pool::KEY.to_string(), pool)])),
+                pool_textured,
                 icon_names: Arc::new(icon_names),
                 icon_atlas: Some(Arc::new(atlas)),
                 ..Self::default()
@@ -4229,7 +4299,13 @@ impl LivingBattlefield {
             // Projectile meshes for every referenced `ProjectileId`.
             let proj_ids: BTreeSet<String> =
                 infos.iter().flatten().flat_map(|i| i.weapons.iter().filter_map(|w| w.projectile_id.clone())).collect();
-            let proj_job = scope.spawn(move || load_projectile_meshes(game_dir, &proj_ids, threads));
+            let proj_job = scope.spawn(move || {
+                let mut m = load_projectile_meshes(game_dir, &proj_ids, threads);
+                // Phase 159: the Aeon build pool rides along with the projectile meshes.
+                let (pool, textured) = load_aeon_pool_mesh(Some(game_dir));
+                m.insert(crate::aeon_pool::KEY.to_string(), pool);
+                (m, textured)
+            });
 
             // Pass 2: every referenced animation clip plus folder fallback `.sca` clips.
             let mut anim_paths = BTreeSet::new();
@@ -4291,7 +4367,7 @@ impl LivingBattlefield {
             .into_iter()
             .flatten()
             .collect();
-            let proj_meshes = proj_job.join().unwrap_or_default();
+            let (proj_meshes, pool_textured) = proj_job.join().unwrap_or_default();
             let proj_key = |id: &Option<String>| {
                 let (_, name) = projectile_dir_and_name(id.as_deref()?)?;
                 let key = format!("{PROJ_PREFIX}{name}");
@@ -4528,6 +4604,7 @@ impl LivingBattlefield {
                     hover_elevation,
                     idle,
                     idle_res,
+                    mesh_extents: infos[i].as_ref().map_or([None; 3], |inf| inf.mesh_extents),
                 })
             });
             let mut assets = Vec::new();
@@ -4546,13 +4623,15 @@ impl LivingBattlefield {
                 }
             }
             let effects = effects_job.join().map(|(lib, _)| lib).unwrap_or_default();
-            ((assets, asset_index), proj_meshes, atlas_job.join().ok(), effects)
+            ((assets, asset_index), (proj_meshes, pool_textured), atlas_job.join().ok(), effects)
         });
 
+        let (proj_meshes, pool_textured) = proj_meshes;
         Self {
             assets: Arc::new(assets.0),
             asset_index: Arc::new(assets.1),
             proj_meshes: Arc::new(proj_meshes),
+            pool_textured,
             icon_names: Arc::new(icon_names),
             icon_atlas: atlas.map(Arc::new),
             effects: Arc::new(effects),
@@ -6485,6 +6564,27 @@ impl LivingBattlefield {
                         wy = crate::play::sample_terrain_y(scmap, wx, wz);
                     }
                 }
+                // Phase 159: FA's Aeon mercury pool under the unit being built (factories: 0.05
+                // below the build bone), at the ghost's zoom boost.
+                let upgrading = matches!(u.orders.front(), Some(crate::skirmish::UnitOrder::Upgrade(_)));
+                let fixed_factory = (u.role.is_factory() || self.fx_ref(&u.type_id).is_factory) && u.speed == 0;
+                if crate::aeon_pool::enabled()
+                    && let Some(kind) = crate::aeon_pool::pool_kind(
+                        &u.type_id,
+                        fixed_factory,
+                        upgrading,
+                        &job.unit_type,
+                        jt.role.is_structure(),
+                    )
+                {
+                    let ext = self.asset(&job.unit_type).map_or([None; 3], |a| a.mesh_extents);
+                    let fp = [jt.footprint_cells.0 as f32, jt.footprint_cells.1 as f32];
+                    let scale = crate::aeon_pool::pool_scale(kind, ext, fp).map(|c| c * rs);
+                    let py = if kind == crate::aeon_pool::PoolKind::Factory { wy - 0.05 * rs } else { wy };
+                    let raw_prog = job.progress_permille() as f32 / 1000.0;
+                    let frame_no = f.frame_no;
+                    f.pools.observe((job.x, job.y, &job.unit_type), kind, [wx, py, wz], scale, raw_prog, t, frame_no);
+                }
                 let rgb = crate::play::army_rgb(world, u.army);
                 let height = self.asset(&job.unit_type).map(|a| a.height).unwrap_or(2.0);
                 let tex = if has_texture(&job.unit_type) { 1.0 } else { 0.0 };
@@ -6514,6 +6614,27 @@ impl LivingBattlefield {
                     .with_extra([0.0, height, -1.0 - fam_code, prog])
                     .icon_faded(),
                 );
+            }
+            let frame_no = f.frame_no;
+            let pools = f.pools.draws(t, frame_no);
+            if !pools.is_empty() && self.proj_meshes.contains_key(crate::aeon_pool::KEY) {
+                let b = batches.batch(crate::aeon_pool::KEY);
+                let chain = crate::gpu_cull::LodChain::new(&[(b, crate::aeon_pool::LOD_CUTOFF)]);
+                let (tex, rgb) =
+                    if self.pool_textured { (1.0, [1.0; 3]) } else { (0.0, crate::aeon_pool::FALLBACK_RGB) };
+                for d in pools {
+                    let inst = GpuUnitInstance::from_basis(
+                        d.pos,
+                        [1.0, 0.0, 0.0],
+                        [0.0, 1.0, 0.0],
+                        [0.0, 0.0, 1.0],
+                        d.scale,
+                        [rgb[0], rgb[1], rgb[2], crate::aeon_pool::SPECULAR],
+                        [tex, 0.0, 0.0, 0.0],
+                    )
+                    .icon_faded();
+                    batches.push(inst, d.pos, 0.8 * d.scale[0].max(d.scale[2]).max(d.scale[1]), chain);
+                }
             }
         }
 
@@ -8288,6 +8409,99 @@ mod tests {
         assert_eq!(frame.instances[2].lod, 2);
         assert_eq!(frame.lod_counts, [1, 1, 1]);
         assert!((frame.instances[0].health_ratio - 0.8).abs() < 1e-6);
+    }
+
+    /// Phase 159: an Aeon engineer building a structure and an Aeon factory producing each draw
+    /// FA's mercury pool (the procedural one here, no install); another faction's build draws
+    /// none, and the pools are gone shortly after the jobs end.
+    #[test]
+    fn phase159_aeon_builds_draw_the_mercury_pool() {
+        use crate::sim::SCALE;
+        use crate::skirmish::{ArmySetup, Command, Skirmish};
+        if !crate::aeon_pool::enabled() {
+            return; // FARUST_AEON_POOL=0 in the environment
+        }
+        let mut cat = crate::skirmish::tests::test_catalog();
+        for (src, id) in [("RENG", "UAL0105"), ("RP", "UAB1101"), ("RF", "UAB0101"), ("RT", "UAL0201")] {
+            let mut t = cat.get(src).expect(src).clone();
+            t.id = id.into();
+            cat.types.insert(id.into(), t);
+        }
+        let f0 = &mut cat.factions[0];
+        f0.engineer = "UAL0105".into();
+        f0.generator = "UAB1101".into();
+        f0.factory = "UAB0101".into();
+        f0.land_units = vec!["UAL0201".into()];
+        let mut w = Skirmish::new(
+            cat,
+            crate::pathfinding::PathGrid::new(48, 48, 4 * SCALE),
+            (192 * SCALE, 192 * SCALE),
+            vec![],
+            &[
+                ArmySetup { name: "ARMY_1".into(), faction: 0, start: (40 * SCALE, 40 * SCALE), team: 0 },
+                ArmySetup { name: "ARMY_2".into(), faction: 1, start: (150 * SCALE, 150 * SCALE), team: 1 },
+            ],
+            7,
+        )
+        .expect("skirmish");
+        let eng = w.spawn_unit(0, "UAL0105", (60 * SCALE, 60 * SCALE)).unwrap();
+        let fac = w.spawn_unit(0, "UAB0101", (100 * SCALE, 60 * SCALE)).unwrap();
+        let other = w.spawn_unit(1, "BENG", (60 * SCALE, 120 * SCALE)).unwrap();
+        let build = |builder, unit_type: &str, x: i64, y: i64| Command::Build {
+            builder,
+            unit_type: unit_type.into(),
+            x: x * SCALE,
+            y: y * SCALE,
+            queue: false,
+        };
+        w.issue(0, build(eng, "UAB1101", 64, 60));
+        w.issue(0, Command::Produce { factory: fac, unit_type: "UAL0201".into(), count: 1 });
+        w.issue(1, build(other, "BP", 64, 120));
+
+        let scmap = crate::ground_audit::synthetic_scmap(0.0);
+        let living = LivingBattlefield::load(None, w.catalog());
+        let mut interp = crate::interp::RenderInterp::default();
+        let (mut most, mut after_jobs) = (0usize, None);
+        for _ in 0..4000 {
+            for a in [0, 1] {
+                w.bench_set_resources(a, 10_000 * SCALE, 100_000 * SCALE);
+            }
+            interp.capture_before_step(&w);
+            w.step();
+            interp.sync_world(&w);
+            interp.set_alpha(1.0);
+            let alive: Vec<&crate::skirmish::Unit> = w.units().collect();
+            living.begin_frame(&w, &alive, &interp, &scmap, None, 1.0);
+            let builders: Vec<usize> = (0..alive.len()).filter(|&i| alive[i].build.is_some()).collect();
+            let mut batches = crate::gpu_cull::UnitDrawList::default();
+            living.append_frame_instances(
+                &w,
+                &alive,
+                &interp,
+                &builders,
+                &scmap,
+                None,
+                1.0,
+                false,
+                &mut batches,
+                &|_| false,
+            );
+            let pools = batches
+                .batch_index(crate::aeon_pool::KEY)
+                .map_or(0, |b| batches.records.iter().filter(|r| r.lod[0] == b).count());
+            assert!(pools <= 2, "only the two Aeon builds draw a pool ({pools})");
+            most = most.max(pools);
+            let aeon_jobs = alive.iter().filter(|u| u.army == 0 && u.build.is_some()).count();
+            if aeon_jobs == 0 && most == 2 {
+                let t = w.tick();
+                let since = *after_jobs.get_or_insert(t);
+                if t - since > crate::sim::TICK_HZ {
+                    assert_eq!(pools, 0, "pools gone 1 s after the jobs ended");
+                    return;
+                }
+            }
+        }
+        panic!("builds did not finish (most pools drawn at once: {most})");
     }
 
     /// Phase 159: enemy shells outside the viewer team's vision are neither drawn nor burst on

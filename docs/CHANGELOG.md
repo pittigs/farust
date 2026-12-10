@@ -10,6 +10,14 @@ of every phase are in `docs/PLAN.md`.
 
 ### rules v29 — current (protocol v31, replay header v9, settings schema 16)
 
+- **Phase 159: Aeon build mercury pool** (no rules or protocol change). Aeon builds now
+  show FA's liquid-metal pool. An Aeon structure going up stands in it; an Aeon land, air
+  or naval factory has one under the unit on its pad. The mesh, textures and sizes come
+  from your FA install (`AeonBuildEffect01`, sized by the unit's mesh extents). The pool
+  shrinks away when the build ends (factories: at 80 %). Upgrades and the quantum gate
+  have none, as in FA. Without the mesh a plain silver pool is drawn. Content factions
+  have no pool. `FARUST_AEON_POOL=0` turns it off. How it looks next to FA still needs the
+  owner's check.
 - **Phase 137: Nemesis difficulty and UI** (no rules or protocol change). The learning AI
   is now a menu level: pick **Nemesis** for an AI in the skirmish lobby. The new NEMESIS
   screen (PLAY hub) turns learning on or off (opt-in, stored only on this computer), sets

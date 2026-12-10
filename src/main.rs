@@ -16,6 +16,7 @@
 
 mod achievements;
 mod adjacency_view;
+mod aeon_pool;
 mod ai_build;
 mod ai_legacy;
 mod ai_report;
@@ -290,6 +291,7 @@ pub const USAGE: &[&str] = &[
     "  farust balance-parity [GAME_DIR] [--units FILTER] [--json FILE] [--threads N] [--quick]",
     "  farust balance-parity [GAME_DIR] --cross-faction KEYS [--vs KEYS] [--tiers 1,2,3] [--threads N] [--json FILE]   (Phase 127: equal-mass cross-faction fights)",
     "  farust adjacency repro|snapshot [GAME_DIR] [--map M] [--factions F,..] [--out DIR] [--size WxH] [--distance M]   (Phase 145: scripted adjacency reproduction / link snapshots)",
+    "  farust aeon-pool snapshot [GAME_DIR] [--out DIR] [--map M] [--size WxH] [--distance M] [--tag NAME]   (Phase 159: Aeon build mercury pool before / after shots; FARUST_AEON_POOL=0 = before)",
     "  farust ai-tune [GAME_DIR] [--maps M1,M2] [--seeds 1-4] [--factions A:B,C:D] [--pool hard52,hard19] [--start DIFF|FILE] [--iters N] [--minutes M] [--rng S] [--max-ticks N] [--threads K] [--knobs K1,K2] [--out FILE] [--log FILE]",
     "  farust ai-tune eval A B [GAME_DIR] [--maps M1,M2] [--seeds 101-120] [--factions A:B,..] [--max-ticks N] [--threads K] [--json FILE] [--trace TICKS]",
     "  farust ai-tune water [GAME_DIR] [--maps M1,M2]",
@@ -417,6 +419,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "ai-arena" => cmd_ai_arena(args),
         "balance-parity" => balance_parity::cmd_balance_parity(args),
         "adjacency" => adjacency_view::cmd(args),
+        "aeon-pool" => aeon_pool::cmd(args),
         "ai-tune" => ai_tune::cmd(args, parse_game_options(args)?),
         "ai-report" => ai_report::cmd(args, parse_game_options(args)?),
         "ai-plans" => ai_report::cmd_plans(args, parse_game_options(args)?),
