@@ -1619,6 +1619,160 @@ pub fn order_icons(game_dir: Option<&Path>) -> Vec<(String, RgbaImage)> {
         .collect()
 }
 
+/// Phase 172: top-bar, idle-counter and alert-feed icons for the HUD atlas —
+/// FA textures from `textures.scd` when present, crisp original pictograms
+/// otherwise (so the HUD works identically under `FA_PATH=/nonexistent`).
+pub fn hud_top_icons(game_dir: Option<&Path>) -> Vec<(String, RgbaImage)> {
+    const FA_SPECS: &[(&str, &str)] = &[
+        ("hud:mass", "common/game/resources/mass_btn_up.dds"),
+        ("hud:energy", "common/game/resources/energy_btn_up.dds"),
+        ("hud:time", "common/game/unit_view_icons/time.dds"),
+        ("hud:units", "common/dialogs/score-overlay/tank_bmp.dds"),
+        ("hud:alert_stall", "uef/game/resource-panel/alert-caution_bmp.dds"),
+        ("hud:alert_attack", "uef/game/resource-panel/alert-icon_bmp.dds"),
+    ];
+    let mut fa: std::collections::HashMap<&'static str, RgbaImage> = std::collections::HashMap::new();
+    if let Some(dir) = game_dir {
+        let scd = crate::scd::gamedata_dir(dir).join("textures.scd");
+        if let Ok(files) = crate::scd::read_scd_matching(&scd, |name| {
+            let l = name.to_ascii_lowercase();
+            FA_SPECS.iter().any(|(_, suffix)| l.ends_with(suffix))
+        }) {
+            for (name, bytes) in files {
+                let l = name.to_ascii_lowercase();
+                if let Some((id, _)) = FA_SPECS.iter().find(|(_, suffix)| l.ends_with(suffix))
+                    && let Ok(img) = decode_dds_rgba8(&bytes)
+                {
+                    fa.insert(*id, resize_rgba_bilinear(&img, ICON_CELL as u32, ICON_CELL as u32));
+                }
+            }
+        }
+    }
+    let all_ids = [
+        "hud:mass",
+        "hud:energy",
+        "hud:time",
+        "hud:units",
+        "hud:idle_eng",
+        "hud:idle_fac",
+        "hud:alert_attack",
+        "hud:alert_acu",
+        "hud:alert_loss",
+        "hud:alert_exp",
+        "hud:alert_stall",
+        "hud:alert_obj",
+    ];
+    all_ids
+        .into_iter()
+        .map(|id| {
+            let img = fa
+                .remove(id)
+                .unwrap_or_else(|| resize_rgba_bilinear(&hud_top_pictogram(id), ICON_CELL as u32, ICON_CELL as u32));
+            (id.to_string(), img)
+        })
+        .collect()
+}
+
+/// Original 48×48 fallback pictogram for a Phase 172 top-bar / alert icon.
+pub fn hud_top_pictogram(id: &str) -> RgbaImage {
+    let g: [u8; 4] = [130, 235, 110, 255];
+    let gd: [u8; 4] = [70, 165, 65, 255];
+    let y: [u8; 4] = [255, 212, 48, 255];
+    let c: [u8; 4] = [65, 220, 255, 255];
+    let o: [u8; 4] = [255, 165, 45, 255];
+    let r: [u8; 4] = [255, 82, 72, 255];
+    let m: [u8; 4] = [245, 80, 235, 255];
+    let w: [u8; 4] = [235, 244, 252, 255];
+    let mut p = Pic::new();
+    match id {
+        "hud:mass" => {
+            // Faceted mass crystal / ingot
+            p.tri((24, 6), (40, 20), (24, 24), g);
+            p.tri((24, 6), (8, 20), (24, 24), gd);
+            p.tri((8, 20), (40, 20), (24, 42), g);
+            p.line((24, 6), (40, 20), w, 1);
+            p.line((40, 20), (24, 42), w, 1);
+            p.line((24, 42), (8, 20), w, 1);
+            p.line((8, 20), (24, 6), w, 1);
+        }
+        "hud:energy" => {
+            // Crisp lightning bolt
+            p.tri((28, 4), (11, 26), (25, 26), y);
+            p.tri((23, 22), (37, 22), (19, 44), y);
+            p.line((28, 5), (12, 25), w, 1);
+            p.line((36, 23), (20, 43), w, 1);
+        }
+        "hud:time" => {
+            p.circle(24, 24, 16, c, 2);
+            p.line((24, 24), (24, 13), w, 1);
+            p.line((24, 24), (33, 28), c, 1);
+        }
+        "hud:units" => {
+            // Compact tank silhouette (FA score-overlay tank_bmp fallback)
+            p.rect(8, 24, 32, 12, o, true);
+            p.rect(14, 16, 16, 10, o, true);
+            p.line((28, 20), (42, 17), w, 2);
+            p.rect(10, 36, 28, 4, w, true);
+        }
+        "hud:idle_eng" => {
+            // Engineer wrench + chevron
+            p.circle(16, 16, 7, c, 2);
+            p.line((21, 21), (37, 37), c, 3);
+            p.line((10, 10), (15, 15), [10, 16, 24, 255], 2);
+            p.line((33, 39), (39, 33), w, 1);
+        }
+        "hud:idle_fac" => {
+            // Factory sawtooth roof + bay
+            p.rect(8, 22, 32, 18, y, true);
+            p.tri((8, 22), (18, 10), (18, 22), y);
+            p.tri((18, 22), (29, 10), (29, 22), y);
+            p.tri((29, 22), (40, 10), (40, 22), y);
+            p.rect(18, 28, 12, 12, [14, 20, 28, 255], true);
+            p.rect(8, 22, 32, 18, w, false);
+        }
+        "hud:alert_attack" => {
+            p.circle(24, 24, 14, r, 2);
+            p.line((24, 4), (24, 15), r, 2);
+            p.line((24, 33), (24, 44), r, 2);
+            p.line((4, 24), (15, 24), r, 2);
+            p.line((33, 24), (44, 24), r, 2);
+            p.rect(21, 21, 6, 6, w, true);
+        }
+        "hud:alert_acu" => {
+            // Shield / crest with alert exclamation
+            p.tri((24, 5), (41, 14), (24, 43), r);
+            p.tri((24, 5), (7, 14), (24, 43), r);
+            p.rect(22, 13, 4, 14, w, true);
+            p.rect(22, 31, 4, 4, w, true);
+        }
+        "hud:alert_loss" => {
+            p.line((10, 10), (38, 38), o, 3);
+            p.line((38, 10), (10, 38), o, 3);
+            p.circle(24, 24, 17, r, 1);
+        }
+        "hud:alert_exp" => {
+            // Diamond experimental marker with exclamation
+            p.tri((24, 4), (43, 24), (24, 44), m);
+            p.tri((24, 4), (5, 24), (24, 44), m);
+            p.rect(22, 13, 4, 13, w, true);
+            p.rect(22, 30, 4, 4, w, true);
+        }
+        "hud:alert_stall" => {
+            // Warning triangle
+            p.tri((24, 6), (42, 40), (6, 40), y);
+            p.rect(22, 16, 4, 13, [20, 14, 10, 255], true);
+            p.rect(22, 32, 4, 4, [20, 14, 10, 255], true);
+        }
+        _ => {
+            // Objective star/diamond
+            p.tri((24, 6), (38, 24), (24, 42), y);
+            p.tri((24, 6), (10, 24), (24, 42), y);
+            p.circle(24, 24, 6, w, 2);
+        }
+    }
+    p.img()
+}
+
 /// Phase 142b: a distinct icon rendered from a unit mesh's own geometry:
 /// top-down silhouette shaded by height, role glyph badge top-right and
 /// tech bars bottom-left (like FA's build icons). Two different meshes

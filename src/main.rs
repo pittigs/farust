@@ -76,6 +76,7 @@ mod ground_audit;
 mod hpath;
 mod http_fetch;
 mod hud;
+mod hud_alerts;
 mod hud_parity;
 mod icon_audit;
 mod install_check;

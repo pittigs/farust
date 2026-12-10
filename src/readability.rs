@@ -47,6 +47,8 @@ pub const MIN_RING_PX: f32 = 2.0;
 pub const MIN_RING_RADIUS_PX: f32 = 7.0;
 pub const MIN_BAR_H_PX: f32 = 3.0;
 pub const MIN_BAR_W_PX: f32 = 18.0;
+/// Phase 172: FA's `unit-over/health-bars-back-1_bmp.dds` is 76×8 px.
+pub const FA_MAX_BAR_W_PX: f32 = 76.0;
 
 // ---------------------------------------------------------------------------
 // Army colours
@@ -160,6 +162,13 @@ pub struct BarLayout {
     pub width: f32,
     /// Bar height in world metres.
     pub height: f32,
+    /// Phase 172: thin army-coloured frame thickness around the bar (world m).
+    pub frame_w: f32,
+    pub frame_h: f32,
+    /// Phase 172: FA-sized thin shield bar height stacked directly above health (world m).
+    pub shield_height: f32,
+    /// Vertical spacing between stacked bars (health -> shield -> build, world m).
+    pub stack_gap: f32,
     /// Y offset of the bar's bottom edge above the unit's drawn base (world m).
     pub y_offset: f32,
     /// Bar width in screen pixels.
@@ -168,11 +177,10 @@ pub struct BarLayout {
     pub projected_px: f32,
 }
 
-/// Phase 149 bar layout from the Phase 139 render footprint: `footprint_w_m`
-/// is the unit's drawn width (blueprint `SizeX` × render scale), `pos` its
-/// drawn base. The old code sized and floated the bar by the sim `radius`
-/// (half the footprint diagonal-ish), so a large structure's bar sat a full
-/// radius above its base and up to 8 m wide regardless of projection.
+/// Phase 149/172 bar layout from the Phase 139 render footprint and FA's
+/// `unit-over/health-bars-back-1_bmp.dds` (76×8): `footprint_w_m` is the
+/// unit's drawn width (blueprint `SizeX` × render scale), `pos` its drawn
+/// base. Width stays within both the projected footprint and FA's 76 px cap.
 pub fn bar_layout(
     camera: &crate::camera::OrbitCamera,
     pos: [f32; 3],
@@ -182,11 +190,27 @@ pub fn bar_layout(
     let wpp = world_per_px(camera, pos, viewport_h);
     let projected_px = (footprint_w_m.max(0.1) / wpp.max(1e-6)).max(0.0);
     let min_w_px = px_floor(MIN_BAR_W_PX, viewport_h);
-    // 92 % of the projected footprint, floored at the pixel minimum.
-    let width_px = (projected_px * 0.92).max(min_w_px).min(projected_px.max(min_w_px));
+    let fa_cap_px = px_floor(crate::hud_alerts::active_fa_metrics().unit_bar_w.max(FA_MAX_BAR_W_PX * 0.5), viewport_h)
+        .max(min_w_px);
+    // 92 % of the projected footprint, capped at FA's 76 px texture width and floored at MIN_BAR_W_PX.
+    let width_px = (projected_px * 0.92).clamp(min_w_px, fa_cap_px).min(projected_px.max(min_w_px));
     let upright = camera.pitch.cos().abs().max(0.2);
     let height = (px_floor(MIN_BAR_H_PX, viewport_h) * wpp / upright).max(0.06);
-    BarLayout { width: width_px * wpp, height, y_offset: 0.22, width_px, projected_px }
+    let frame_w = (px_floor(1.1, viewport_h) * wpp).max(0.025);
+    let frame_h = (px_floor(1.1, viewport_h) * wpp / upright).max(0.025);
+    let shield_height = (height * 0.72).max(0.045);
+    let stack_gap = (frame_h * 2.0 + 0.04).max(0.08);
+    BarLayout {
+        width: width_px * wpp,
+        height,
+        frame_w,
+        frame_h,
+        shield_height,
+        stack_gap,
+        y_offset: 0.22,
+        width_px,
+        projected_px,
+    }
 }
 
 /// Phase 140: the selection ring / health bar sizes of a unit at `pos` (render radius

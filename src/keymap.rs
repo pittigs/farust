@@ -116,6 +116,8 @@ pub enum Action {
     /// Phase 173: copy / paste build & factory queues (FAF toggle).
     CopyQueue,
     PasteQueue,
+    /// Phase 172: jump camera to the most recent alert (FA Space-style; Alt+Space because Space pauses).
+    JumpLastAlert,
     /// Control group `0..=9`.
     Group(u8),
     /// Camera bookmark `0..4` (save / recall).
@@ -273,6 +275,7 @@ fn build_table() -> Vec<ActionInfo> {
         (A::GotoCommander, "goto_commander", "Go to commander", Shift, "Comma"),
         (A::CopyQueue, "copy_queue", "Copy factory / build queue", Exact, "Ctrl+Shift+C"),
         (A::PasteQueue, "paste_queue", "Paste factory / build queue", Exact, "Ctrl+Shift+V"),
+        (A::JumpLastAlert, "jump_last_alert", "Go to last alert", Exact, "Alt+Space"),
     ];
     let mut out: Vec<ActionInfo> = fixed
         .iter()
@@ -928,6 +931,7 @@ mod tests {
             A::GotoCommander,
             A::CopyQueue,
             A::PasteQueue,
+            A::JumpLastAlert,
         ];
         v.extend((0..=9).map(A::Group));
         v.extend((0..=9).map(A::FactoryGroup));
@@ -957,6 +961,7 @@ mod tests {
                 A::SelectEngineers | A::SelectAllUnits | A::SelectSameTypeMap | A::SelectAir => {}
                 A::SelectNaval | A::SelectLand | A::SelectIdleAll | A::GotoCommander => {}
                 A::FactoryGroup(_) | A::CopyQueue | A::PasteQueue => {}
+                A::JumpLastAlert => {}
             }
         }
         v
