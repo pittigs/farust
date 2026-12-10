@@ -6649,7 +6649,7 @@ model only changes between matches and its snapshot is part of the match setup.
 - Exit: in a 20-unit skirmish micro test vs a kiting stand-in, Nemesis's trade efficiency
   improves ≥ 25 % after learning, without regressions vs non-kiting stand-ins.
 
-### Phase 137 — Nemesis difficulty & UI (planned)
+### Phase 137 — Nemesis difficulty & UI (in progress 2026-12-10; claimed by the "UI Team Continuation Planning" session, branch t3/phase-137-nemesis-ui)
 - "Nemesis" difficulty with a strength slider, profile picker, "What Nemesis learned about
   you" post-game screen (predictions, hits/misses, exploited weak spot, link to replay times),
   privacy controls (view/export/delete model), co-op consent.
