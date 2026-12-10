@@ -9291,7 +9291,7 @@ UI in 137 uses the 170 widget kit, so 137 waits for 170).
   5. The MSI from CI: Start menu entry without a console, content factions present, and
      `farust.exe version > out.txt`.
 
-### Phase 178 — Cross-platform performance: Windows and macOS (in progress 2026-12-10)
+### Phase 178 — Cross-platform performance: Windows and macOS (in progress 2026-12-10; Windows on ARM now 60 fps at MEDIUM)
 Make the game run well on Windows and macOS, not only Linux: measure the same benchmarks on
 each OS at the same commit, fix what is platform-specific, then tune for weaker GPUs.
 Benchmarks: `sim-run --ticks 10000 --hash`, `sim-profile --units 2000 --ticks 600 --runs 3`,
@@ -9319,10 +9319,31 @@ one write. Windows DX12 CPU prep p50 43.6 → 5.2 ms (1000 u), 107 → 11.0 ms (
 Vulkan; palette span ~50 → <0.4 ms; play-perf p50 50.5 → 48.7 ms, 1 % low 4.6 → 5.1 fps.
 Linux CPU prep 4.2 → 3.0 / 14.4 → 10.9 ms. Render only; tests 1226 / 0 / 9.
 
+**Fix 2 (done, 338e7db): full mip chains for the terrain strata arrays.** After fix 1 the
+laptop was GPU-bound in `gpu.main_pass`. Isolation (one setting at a time, MEDIUM): particles
+(3k–66k), unit count (100–5000), LOD bias, bloom, water and DX12 vs Vulkan changed it by ≤ 5 ms;
+it scaled with pixels and grew 2.7× per pixel when zoomed out, even in a static 64-unit scene.
+Cause: the terrain samples up to 21 strata array layers per pixel with implicit derivatives,
+but the arrays had one mip level. Now box-filtered chains down to 1×1 (gamma values, like FA's
+DDS mips), built in parallel at load. Adreno X1-85, MEDIUM, 1080p:
+| | before | after |
+|---|---|---|
+| bench-render main pass, camera 150 / 60 / 400 | 79 / 48 / 131 ms | 7.1 / 8.4 / 6.6 ms |
+| bench-render frame p50, camera 150 | 106 ms | 17.2 ms |
+| play-perf MEDIUM p50 / p99 / 1 % low / stutters | 30.3 / 127 ms / 7.3 fps / 881 | 16.6 / 17.9 ms / 47 fps / 2 |
+| play-perf MIN p50 / p99 / 1 % low / stutters | 16.6 / 48 ms / 18 fps / 419 | 16.6 / 17.4 ms / 50 fps / 1 |
+Load time unchanged (±0.1 s), GPU memory +5 MB. Far terrain also shimmers less. Linux RTX 5080:
+no change. Tests 1249 / 0 / 9.
+
+Notes: `FARUST_FX_DENSITY` / `FARUST_LOD_BIAS` are multipliers (0.75, 0.9), not percents;
+`play-perf` ignores `settings.ini` (uses defaults + `FARUST_*` env); `detect-preset` measured
+only HIGH (p90 181 ms before the fixes) and chose MIN, while the first-run hardware rule gives
+MEDIUM for this laptop — re-check both now that MEDIUM runs at 60 fps.
+
 **Open:**
-1. Weak / integrated GPUs: the laptop is now GPU-bound (main pass ~114 ms, reflections ~44 ms
-   in the worst frames at shadows=high water=high, 1080p). First-run settings must pick a
-   fitting preset (`detect-preset`) and the low presets must reach 30+ fps there.
+1. One CPU frame of ~160 ms in `render.ui_overlays` at tick 66 of play-perf on Windows (same
+   before and after the fixes); first-run / detect-preset recommendation re-check (above);
+   other textures without mips (decals, props, units) — measure before changing.
 2. DX12 load time: "gpu scene" 6.3 s vs 0.24 s on Linux (pipeline / shader compile; cache).
 3. Sim scaling on many cores (both OSes ~32 ticks/s at 7656 units; Phase 154 wants ≥ 60).
 4. play-perf on Windows reports RSS and load average as 0.

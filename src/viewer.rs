@@ -2191,34 +2191,122 @@ fn upload_texture_2d_array(
     let w = layers.first().map(|i| i.width).unwrap_or(1).max(1);
     let h = layers.first().map(|i| i.height).unwrap_or(1).max(1);
     let count = layers.len().max(1) as u32;
+    // Phase 178: a full mip chain. The terrain samples up to 21 array layers per pixel with
+    // implicit derivatives; without mips every distant pixel read the full-size level, which
+    // thrashed the texture cache (on an Adreno X1-85 the main pass cost ~2.7x more per pixel
+    // zoomed out than up close). Box-filtered in the stored (gamma) values, like FA's DDS mips.
+    let levels = mip_level_count(w, h);
     let tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some(label),
         size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: count },
-        mip_level_count: 1,
+        mip_level_count: levels,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
+    let chains: Vec<Vec<(Vec<u8>, u32, u32)>> = std::thread::scope(|sc| {
+        let jobs: Vec<_> =
+            layers.iter().map(|img| sc.spawn(move || rgba_mip_chain(&img.pixels, w, h, levels))).collect();
+        jobs.into_iter().map(|j| j.join().unwrap_or_default()).collect()
+    });
     for (idx, img) in layers.iter().enumerate() {
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &tex,
-                mip_level: 0,
-                origin: wgpu::Origin3d { x: 0, y: 0, z: idx as u32 },
-                aspect: wgpu::TextureAspect::All,
-            },
-            &img.pixels,
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * w), rows_per_image: Some(h) },
-            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-        );
+        let write = |level: u32, pixels: &[u8], lw: u32, lh: u32| {
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &tex,
+                    mip_level: level,
+                    origin: wgpu::Origin3d { x: 0, y: 0, z: idx as u32 },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                pixels,
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * lw), rows_per_image: Some(lh) },
+                wgpu::Extent3d { width: lw, height: lh, depth_or_array_layers: 1 },
+            );
+        };
+        write(0, &img.pixels, w, h);
+        for (k, (pixels, lw, lh)) in chains.get(idx).map(|c| c.as_slice()).unwrap_or(&[]).iter().enumerate() {
+            write(k as u32 + 1, pixels, *lw, *lh);
+        }
     }
     tex.create_view(&wgpu::TextureViewDescriptor {
         dimension: Some(wgpu::TextureViewDimension::D2Array),
         array_layer_count: Some(count),
         ..Default::default()
     })
+}
+
+/// Phase 178: mip levels of a full chain down to 1x1.
+fn mip_level_count(w: u32, h: u32) -> u32 {
+    32 - w.max(h).max(1).leading_zeros()
+}
+
+/// Phase 178: levels 1..`levels` of an RGBA8 image (level 0 excluded), each a 2x2 box filter of
+/// the one above (odd edges clamp); sizes follow wgpu's `max(1, size >> level)`.
+fn rgba_mip_chain(pixels: &[u8], w: u32, h: u32, levels: u32) -> Vec<(Vec<u8>, u32, u32)> {
+    let mut out: Vec<(Vec<u8>, u32, u32)> = Vec::with_capacity(levels.saturating_sub(1) as usize);
+    if pixels.len() < (w as usize) * (h as usize) * 4 {
+        return out;
+    }
+    for _ in 1..levels {
+        let (src, sw, sh) = match out.last() {
+            Some((p, lw, lh)) => (p.as_slice(), *lw, *lh),
+            None => (pixels, w, h),
+        };
+        let (nw, nh) = ((sw / 2).max(1), (sh / 2).max(1));
+        let mut dst = vec![0u8; nw as usize * nh as usize * 4];
+        let row = sw as usize * 4;
+        for y in 0..nh as usize {
+            let y0 = (2 * y).min(sh as usize - 1) * row;
+            let y1 = (2 * y + 1).min(sh as usize - 1) * row;
+            for x in 0..nw as usize {
+                let x0 = (2 * x).min(sw as usize - 1) * 4;
+                let x1 = (2 * x + 1).min(sw as usize - 1) * 4;
+                let d = (y * nw as usize + x) * 4;
+                for c in 0..4 {
+                    let sum = u32::from(src[y0 + x0 + c])
+                        + u32::from(src[y0 + x1 + c])
+                        + u32::from(src[y1 + x0 + c])
+                        + u32::from(src[y1 + x1 + c]);
+                    dst[d + c] = ((sum + 2) / 4) as u8;
+                }
+            }
+        }
+        out.push((dst, nw, nh));
+    }
+    out
+}
+
+#[cfg(test)]
+mod mip_tests {
+    use super::{mip_level_count, rgba_mip_chain};
+
+    #[test]
+    fn mip_chain_sizes_and_box_filter() {
+        assert_eq!(mip_level_count(1, 1), 1);
+        assert_eq!(mip_level_count(512, 512), 10);
+        assert_eq!(mip_level_count(1024, 256), 11);
+        assert_eq!(mip_level_count(5, 3), 3);
+        // 4x2: left half 0, right half 200 -> 2x1 [0, 200] -> 1x1 [100].
+        let mut px = Vec::new();
+        for _ in 0..2 {
+            for x in 0..4 {
+                let v = if x < 2 { 0 } else { 200 };
+                px.extend_from_slice(&[v, v, v, 255]);
+            }
+        }
+        let chain = rgba_mip_chain(&px, 4, 2, mip_level_count(4, 2));
+        assert_eq!(chain.len(), 2);
+        assert_eq!((chain[0].1, chain[0].2), (2, 1));
+        assert_eq!(&chain[0].0[..], &[0, 0, 0, 255, 200, 200, 200, 255]);
+        assert_eq!((chain[1].1, chain[1].2), (1, 1));
+        assert_eq!(&chain[1].0[..], &[100, 100, 100, 255]);
+        // Odd sizes clamp at the edge and stop at 1x1.
+        let odd = rgba_mip_chain(&[9u8; 5 * 3 * 4], 5, 3, mip_level_count(5, 3));
+        assert_eq!(odd.iter().map(|l| (l.1, l.2)).collect::<Vec<_>>(), vec![(2, 1), (1, 1)]);
+        assert!(odd.iter().all(|l| l.0.iter().all(|&b| b == 9)));
+    }
 }
 
 fn upload_cubemap(
