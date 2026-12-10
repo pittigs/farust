@@ -4832,12 +4832,82 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
   caps (done in Phase 110); invites are not persisted across a server restart; no notifications
   outside the FRIENDS page except the hub button's count.
 
-### Phase 107 — Broadcast browser & casting II (in progress 2026-12-09)
+### Phase 107 — Broadcast browser & casting II (done 2026-12-10)
 - List of live broadcasts on the rendezvous, watch from the menu, host-migration
   handoff of the broadcast upload, broadcast from any peer, minimum delay policy
   (73 leftovers); caster overlay presets.
 - Exit: after a host migration the broadcast continues and 20 watchers keep matching
   hashes; menu lists and opens a running broadcast.
+- **Wire** (`src/rendezvous_broadcast.rs`): new ids `70..=77`, each `id, version u16, body blob`
+  (`BCAST_VERSION` 1; a mismatch gets `BcRefused { server_version, reason }`, frozen; a
+  pre-107 server answers "unknown rendezvous message", reported as "does not support … predates
+  Phase 107"). 70 open v2 (flags *listed*, *handoff*) → Phase 73's `BcastOpened`; 72/73 list;
+  74/75 handoff / resumed; 76/77 delay policy. The Phase 73 open (23) still works (unlisted, no
+  handoff, but the minimum delay applies); a v2 client falls back to it on an old server. Lockstep
+  wire, `PROTOCOL_VERSION`, `RULES_VERSION` unchanged; `sim-run --ticks 10000 --hash` =
+  `35db8f2bd7a6faf2`.
+- **Handoff without a shared secret**: the newest stored bundle of a handoff broadcast is never
+  released to watchers until the next bundle (or the clean end) arrives, so only a match
+  participant knows its hash. A lost upload (no `BcastEnd`) leaves the broadcast *orphaned* for
+  the handoff window (default 240 s: loss detection + migration gathering); `BcHandoff` carries
+  `(turn, FNV hash)` of the resumer's newest ≤ 4096 bundles and takes over the orphan whose newest
+  bundle is in it (a still-live upload of that match → `busy:`, retried). Every player's
+  `MigratingClient` with `broadcast_handoff` keeps a ring of its newest 4096 encoded bundles; the
+  peer that becomes host starts `Broadcaster::resume` off the turn path (after the catch-up bundle
+  is in the ring), back-fills what the old host never uploaded and continues; the code stays the
+  same. Watchers only see a stall for the migration. Repeats on further migrations.
+- **Minimum delay** (anti-ghosting, enforced by the relay): every open gets
+  `max(requested, server --min-broadcast-delay, match policy)`. The policy is registered by the
+  lobby host before any player receives the handshake (`farust host --broadcast-min-delay SECS`,
+  menu hub MIN DELAY cycler → `NetHostLaunch::broadcast_policy`), keyed by a fingerprint of the
+  normalized broadcast handshake (map, seed, map hash, setups — identical for every peer of the
+  match, tested), first registration wins, 24 h TTL.
+- **Any peer broadcasts**: `farust join … --broadcast [--broadcast-delay S] [--broadcast-unlisted]`
+  wraps the client's `MigratingClient` in `Broadcasting` (its upload survives host migrations
+  untouched); joiners take over an orphaned host broadcast by default (`--no-broadcast-handoff`).
+  `farust broadcasts [--rendezvous]` prints the list; `farust rendezvous --min-broadcast-delay S
+  --handoff-window S`.
+- **Menu**: MULTIPLAYER → WATCH LIVE (`farust menu --screen watch-live`,
+  `src/menu/watch_live_screen.rs`): list (state LIVE / HANDOFF / ENDED + handoff count, match,
+  delay, "watch from" game time, live edge, viewers), REFRESH, code field + WATCH CODE, OVERLAY
+  preset cycler, WATCH opens the selected broadcast as a relay observer in the match window
+  (worker-thread connect, presence "watching"). Hub host panel: BROADCAST toggle (the hosted match
+  is broadcast, listed, 120 s delay) and MIN DELAY (server default / 30 / 60 / 120 / 300 / 600 s).
+  All new strings are `loc::tr` keys in all 11 tables.
+- **Caster overlay presets** (`caster.rs`): built-ins Full / Economy / Battle / Clean plus up to 16
+  user presets in `caster_presets.ini` (`Name = panel,graphs,pip,series=…`; a user preset named like
+  a built-in replaces it). Alt+P cycles, Alt+Shift+P saves the current overlay ("Custom N");
+  `farust watch --caster-preset NAME`, `--caster preset=NAME,nopanel`. The Phase 38 observer panel
+  can now be hidden (`CasterState::panel`).
+- **Tests / exit met (loopback)**: `broadcast_continues_after_host_migration_and_twenty_watchers_match`
+  — 3-player TCP match broadcast by its host to 20 relay observers (15 from turn 0, 2 live + 13
+  buffering; 5 joining after the handoff), host killed at tick 600 without an end marker, army 1
+  takes over (back-fills the lagging upload), all 20 watchers and both survivors end on one hash at
+  the tick limit, the list shows LIVE → handed off once → ENDED (passed 3× in a row plus in the full
+  runs). `a_client_broadcast_survives_host_migration`; rendezvous: `handoff_needs_the_newest_unreleased_bundle`
+  (watcher-known hashes refused, busy while live, back-fill, one stream for the watcher),
+  `orphaned_broadcast_ends_after_the_handoff_window`, `minimum_delay_policy_is_enforced_by_the_relay`,
+  `live_list_shows_only_listed_broadcasts`, `phase107_versions_are_gated_and_old_servers_fall_back`,
+  `every_peer_of_a_match_shares_one_policy_fingerprint`, codec round trips, fuzz corpus covers ids
+  1–66, 70–77, 80–86, 90–94; menu `watch_live_lists_and_opens_a_running_broadcast` (hub → WATCH
+  LIVE → REFRESH lists only the listed broadcast → select → WATCH yields the connected feed with the
+  observer handshake, catch-up length and chosen preset; typed code path) and
+  `watch_live_lays_out_rows_and_controls` (4 sizes); `caster_presets_save_load_and_cycle`.
+  Full release suite after merging Phases 108 + 110: 1150 passed, 8 ignored; loc-lint `--max 0`
+  and loc-coverage 100 % clean.
+- Real binary: local `farust rendezvous`, `farust host SCMP_001 --broadcast --broadcast-delay 5
+  --broadcast-min-delay 30` + `farust join` (headless): `farust broadcasts` listed it with a 30 s
+  delay (policy raised the 5 s request); `farust menu --screen watch-live --snapshot` rendered the
+  list (RTX 5080, German UI).
+- Leftovers: the handoff exit is an in-process loopback test, not a `kill -9` of the real binary;
+  menu clients cannot broadcast (CLI `join --broadcast` can) and a menu-hosted broadcast always
+  asks for 120 s; a non-host broadcaster that dies is not taken over (its broadcast waits the
+  handoff window, then ends); an old host that is only partitioned (not dead) keeps uploading a
+  diverging stream and the new host's handoff stays `busy` until the window ends; the handoff proof
+  is weaker when the same match is also broadcast with a *shorter* delay by another peer (its
+  watchers could know the held-back hash) — the minimum-delay policy closes that for policy-bound
+  matches; the policy binds this relay only (anyone can run their own); presets cover panel /
+  graphs / series / PiP only (no camera, follow or POV), no in-menu preset editor; WAN untested.
 
 ### Phase 108 — Tournaments (done 2026-12-09)
 - Brackets (single/double elimination, Swiss), check-in, auto-created lobbies with

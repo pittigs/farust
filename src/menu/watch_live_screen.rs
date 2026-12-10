@@ -196,7 +196,7 @@ pub(super) fn watch_layout(w: f32, h: f32, n: usize) -> WatchLayout {
     let rows =
         (0..n.min(fit)).map(|i| Rect::new(list.x + 10.0, top + i as f32 * ROW_H, list.w - 20.0, ROW_H - 2.0)).collect();
     let rw = list.w - 20.0;
-    let cols = [6.0, 120.0, rw - 430.0, rw - 340.0, rw - 230.0, rw - 110.0];
+    let cols = [6.0, 120.0, rw - 470.0, rw - 350.0, rw - 230.0, rw - 110.0];
     WatchLayout {
         code_field,
         watch_code,
