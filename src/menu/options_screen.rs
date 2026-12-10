@@ -90,7 +90,20 @@ impl OptTab {
             ],
             Self::Audio => &[R::Master, R::Music, R::Sfx, R::Voice, R::Ambient, R::UiSound],
             Self::Camera => &[R::ScrollSpeed, R::ZoomSpeed, R::EdgeScroll],
-            Self::Controls => &[R::KeyBindings, R::CardHotkeys, R::Gamepad, R::PadDeadzone, R::PadSpeed, R::PadInvert],
+            Self::Controls => &[
+                R::KeyBindings,
+                R::CardHotkeys,
+                R::Gamepad,
+                R::PadDeadzone,
+                R::PadSpeed,
+                R::PadInvert,
+                R::FafSmartSelect,
+                R::FafAllQueues,
+                R::FafReclaimLabels,
+                R::FafAreaOrders,
+                R::FafCopyPaste,
+                R::FafOrderFeedback,
+            ],
             Self::Network => &[R::PlayerName, R::LastHost, R::Rendezvous, R::ForceRelay, R::SteamAppId, R::ChatFilter],
             Self::Accessibility => &[R::Colorblind, R::UnitOutline, R::Subtitles, R::UiScale, R::MouseSwap],
             Self::Interface => &[
@@ -146,6 +159,13 @@ pub enum OptRow {
     EdgeScroll,
     KeyBindings,
     CardHotkeys,
+    /// Phase 173 FAF-era interaction toggles (default off = FA behaviour).
+    FafSmartSelect,
+    FafAllQueues,
+    FafReclaimLabels,
+    FafAreaOrders,
+    FafCopyPaste,
+    FafOrderFeedback,
     Gamepad,
     PadDeadzone,
     PadSpeed,
@@ -233,6 +253,12 @@ impl OptRow {
             R::ZoomSpeed => "zoom_speed",
             R::EdgeScroll => "edge_scroll",
             R::CardHotkeys => "card_hotkeys",
+            R::FafSmartSelect => "faf_smart_select",
+            R::FafAllQueues => "faf_all_queues_shift",
+            R::FafReclaimLabels => "faf_reclaim_labels",
+            R::FafAreaOrders => "faf_area_orders",
+            R::FafCopyPaste => "faf_copy_paste",
+            R::FafOrderFeedback => "faf_order_feedback",
             R::Gamepad => "gamepad",
             R::PadDeadzone => "pad_deadzone",
             R::PadSpeed => "pad_speed",
@@ -273,6 +299,12 @@ impl OptRow {
             | R::PerfOverlay
             | R::EdgeScroll
             | R::CardHotkeys
+            | R::FafSmartSelect
+            | R::FafAllQueues
+            | R::FafReclaimLabels
+            | R::FafAreaOrders
+            | R::FafCopyPaste
+            | R::FafOrderFeedback
             | R::Gamepad
             | R::PadInvert
             | R::ForceRelay
@@ -367,6 +399,12 @@ impl OptRow {
             R::EdgeScroll => ("ui.edge_scroll", "Edge Scroll"),
             R::KeyBindings => ("ui.key_bindings", "Key Bindings"),
             R::CardHotkeys => ("ui.card_hotkeys", "Card Grid Keys"),
+            R::FafSmartSelect => ("ui.opt.faf_smart", "FAF Smart Selection"),
+            R::FafAllQueues => ("ui.opt.faf_queues", "FAF All Queues on Shift"),
+            R::FafReclaimLabels => ("ui.opt.faf_reclaim", "FAF Reclaim Value Labels"),
+            R::FafAreaOrders => ("ui.opt.faf_area", "FAF Area Orders"),
+            R::FafCopyPaste => ("ui.opt.faf_copy", "FAF Queue Copy/Paste"),
+            R::FafOrderFeedback => ("ui.opt.faf_feedback", "FAF Order Sounds"),
             R::Gamepad => ("ui.gamepad", "Gamepad"),
             R::PadDeadzone => ("ui.pad_deadzone", "Stick Deadzone"),
             R::PadSpeed => ("ui.pad_speed", "Gamepad Speed"),

@@ -286,6 +286,15 @@ pub struct Settings {
     /// Phase 110: mask words from the local list in chat (opt-in, default off;
     /// see [`crate::chat_filter`]).
     pub chat_filter: bool,
+    /// Phase 173 (FAF-era, all default off = FA behaviour): smart box select,
+    /// all-queues-on-Shift, reclaim Alt labels, area attack/move, queue
+    /// copy/paste and per-order feedback sounds.
+    pub faf_smart_select: bool,
+    pub faf_all_queues_shift: bool,
+    pub faf_reclaim_labels: bool,
+    pub faf_area_orders: bool,
+    pub faf_copy_paste: bool,
+    pub faf_order_feedback: bool,
     /// Phase 93: lines this version does not understand (from a newer farust, a removed key or
     /// a key binding for an action that no longer exists), kept verbatim and written back.
     pub unknown: Vec<(String, String)>,
@@ -431,6 +440,12 @@ impl Default for Settings {
             panel_symbols: false,
             battlefield_symbols: false,
             chat_filter: false,
+            faf_smart_select: false,
+            faf_all_queues_shift: false,
+            faf_reclaim_labels: false,
+            faf_area_orders: false,
+            faf_copy_paste: false,
+            faf_order_feedback: false,
             unknown: Vec::new(),
         }
     }
@@ -512,7 +527,7 @@ pub fn parse_battery_cap(v: &str) -> Result<u16, String> {
 
 /// Every key written to / understood in `settings.ini`, in file order (followed by one
 /// `key.<action>` line per bindable action, see [`crate::keymap`]).
-pub const KEYS: [&str; 52] = [
+pub const KEYS: [&str; 58] = [
     "resolution",
     "fullscreen",
     "vsync",
@@ -565,6 +580,12 @@ pub const KEYS: [&str; 52] = [
     "panel_symbols",
     "battlefield_symbols",
     "chat_filter",
+    "faf_smart_select",
+    "faf_all_queues_shift",
+    "faf_reclaim_labels",
+    "faf_area_orders",
+    "faf_copy_paste",
+    "faf_order_feedback",
 ];
 
 fn parse_bool(v: &str) -> Result<bool, String> {
@@ -774,6 +795,12 @@ impl Settings {
             "panel_symbols" => self.panel_symbols = parse_bool(v)?,
             "battlefield_symbols" => self.battlefield_symbols = parse_bool(v)?,
             "chat_filter" => self.chat_filter = parse_bool(v)?,
+            "faf_smart_select" => self.faf_smart_select = parse_bool(v)?,
+            "faf_all_queues_shift" => self.faf_all_queues_shift = parse_bool(v)?,
+            "faf_reclaim_labels" => self.faf_reclaim_labels = parse_bool(v)?,
+            "faf_area_orders" => self.faf_area_orders = parse_bool(v)?,
+            "faf_copy_paste" => self.faf_copy_paste = parse_bool(v)?,
+            "faf_order_feedback" => self.faf_order_feedback = parse_bool(v)?,
             other => {
                 if let Some(id) = other.strip_prefix("key.") {
                     self.keys.set_from_setting(id, v)?
@@ -843,6 +870,12 @@ impl Settings {
             "panel_symbols" => b(self.panel_symbols),
             "battlefield_symbols" => b(self.battlefield_symbols),
             "chat_filter" => b(self.chat_filter),
+            "faf_smart_select" => b(self.faf_smart_select),
+            "faf_all_queues_shift" => b(self.faf_all_queues_shift),
+            "faf_reclaim_labels" => b(self.faf_reclaim_labels),
+            "faf_area_orders" => b(self.faf_area_orders),
+            "faf_copy_paste" => b(self.faf_copy_paste),
+            "faf_order_feedback" => b(self.faf_order_feedback),
             other => {
                 if let Some(id) = other.strip_prefix("pad.") {
                     return self.pad.get_setting(id);
@@ -1547,6 +1580,26 @@ pub fn chat_filter() -> bool {
     effective().chat_filter
 }
 
+/// Phase 173: FAF-era interaction toggles (all default off = FA behaviour).
+pub fn faf_smart_select() -> bool {
+    effective().faf_smart_select
+}
+pub fn faf_all_queues_shift() -> bool {
+    effective().faf_all_queues_shift
+}
+pub fn faf_reclaim_labels() -> bool {
+    effective().faf_reclaim_labels
+}
+pub fn faf_area_orders() -> bool {
+    effective().faf_area_orders
+}
+pub fn faf_copy_paste() -> bool {
+    effective().faf_copy_paste
+}
+pub fn faf_order_feedback() -> bool {
+    effective().faf_order_feedback
+}
+
 /// Phase 140: team-coloured unit rim (`unit_outline`, `FARUST_UNIT_OUTLINE`).
 pub fn unit_outline() -> bool {
     access_flags() & 16 != 0
@@ -1668,6 +1721,12 @@ mod tests {
             panel_symbols: true,
             battlefield_symbols: true,
             chat_filter: true,
+            faf_smart_select: true,
+            faf_all_queues_shift: true,
+            faf_reclaim_labels: true,
+            faf_area_orders: true,
+            faf_copy_paste: true,
+            faf_order_feedback: true,
             unknown: vec![("hud_glow".into(), "on".into())],
         };
         let text = s.to_ini();

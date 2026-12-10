@@ -872,6 +872,10 @@ impl PlaySession {
     pub fn issue_local(&mut self, cmd: Command) {
         let now = self.ui.now_secs();
         self.pending.record_command(&self.world, self.human_army, &cmd, now);
+        // Phase 173: per-order UI sound on top of the unit ack (FAF toggle).
+        if crate::settings::faf_order_feedback() {
+            self.ui_sound(crate::ui_parity::UiSound::Click);
+        }
         self.world.issue(self.human_army, cmd);
     }
 
@@ -1063,6 +1067,11 @@ impl PlaySession {
     }
 
     pub fn select_box(&mut self, a: (i64, i64), b: (i64, i64), additive: bool) {
+        self.select_box_ex(a, b, additive, false);
+    }
+
+    /// Phase 173: `alt` keeps everything; FAF smart select drops engineers/ACU.
+    pub fn select_box_ex(&mut self, a: (i64, i64), b: (i64, i64), additive: bool, alt: bool) {
         // Phase 143: a unit is caught when any part of its selection volume overlaps
         // the box (FA), not only its centre.
         let (x0, x1) = (a.0.min(b.0), a.0.max(b.0));
@@ -1085,9 +1094,12 @@ impl PlaySession {
             })
             .map(|u| u.id)
             .collect();
-        let has_mobile_or_acu = hits.iter().any(|id| self.world.unit(*id).is_some_and(|u| !u.role.is_structure()));
-        if has_mobile_or_acu {
-            hits.retain(|id| self.world.unit(*id).is_some_and(|u| !u.role.is_structure()));
+        if !alt {
+            let has_mobile_or_acu = hits.iter().any(|id| self.world.unit(*id).is_some_and(|u| !u.role.is_structure()));
+            if has_mobile_or_acu {
+                hits.retain(|id| self.world.unit(*id).is_some_and(|u| !u.role.is_structure()));
+            }
+            hits = crate::interaction173::smart_filter(&self.world, hits, crate::settings::faf_smart_select(), false);
         }
         // O(N) selection update: avoids O(N^2) contains() hitch when box-selecting 2,000+ units.
         if !additive {
@@ -1118,6 +1130,7 @@ impl PlaySession {
         self.ui.build_drag_shift = false;
         self.ui.ctrl_held = false;
         self.ui.shift_held = false;
+        self.ui.alt_held = false;
         if let Some(r) = self.ui.replay.as_mut() {
             r.dragging = false;
         }
@@ -1391,7 +1404,7 @@ impl PlaySession {
     }
 
     pub fn trigger_hud_action(&mut self, action: HudAction, shift: bool) {
-        let count = if shift { 5 } else { 1 };
+        let count = crate::interaction173::modifier_count(shift, self.ui.ctrl_held);
         match action {
             HudAction::BuildFactory => self.trigger_build_mode(Role::Factory),
             HudAction::BuildExtractor => self.trigger_build_mode(Role::Extractor),
@@ -1462,7 +1475,12 @@ impl PlaySession {
                 true
             }
             HudAction::QueueItem(idx) => {
-                self.trigger_queue_cancel(idx as usize, shift);
+                // Phase 173: Alt+RMB on a queue entry = drag reorder (split out).
+                if self.ui.alt_held {
+                    self.try_reorder_queue(idx as usize, idx as usize);
+                } else {
+                    self.trigger_queue_cancel(idx as usize, shift);
+                }
                 true
             }
             // Phase 100: RMB on an enhancement row / queue entry cancels it.
@@ -4072,6 +4090,26 @@ impl PlayApp {
                 st.window.request_redraw();
                 return;
             }
+            KA::FactoryGroup(digit) => {
+                self.session.factory_group_press(crate::controls::digit_slot(digit));
+                ui_changed = true;
+            }
+            KA::CopyQueue => {
+                if crate::settings::faf_copy_paste() {
+                    self.session.copy_queue();
+                } else {
+                    self.session.status_banner = crate::loc::tr("ui.opt.faf_copy", "FAF Queue Copy/Paste");
+                }
+                ui_changed = true;
+            }
+            KA::PasteQueue => {
+                if crate::settings::faf_copy_paste() {
+                    self.session.paste_queue();
+                } else {
+                    self.session.status_banner = crate::loc::tr("ui.opt.faf_copy", "FAF Queue Copy/Paste");
+                }
+                ui_changed = true;
+            }
             KA::SelectAcu => {
                 self.session.select_commander();
                 ui_changed = true;
@@ -4729,6 +4767,7 @@ impl ApplicationHandler for PlayApp {
             WindowEvent::ModifiersChanged(mods) => {
                 st.modifiers = mods.state();
                 self.session.ui.ctrl_held = st.modifiers.control_key();
+                self.session.ui.alt_held = st.modifiers.alt_key();
                 let shift = st.modifiers.shift_key();
                 if self.session.ui.shift_held != shift {
                     self.session.ui.shift_held = shift;
@@ -5221,7 +5260,12 @@ impl ApplicationHandler for PlayApp {
                                         world_xz,
                                         pick_r,
                                     ) {
-                                        self.session.select_box(world_f32_to_milli(start_hit), world_xz, shift);
+                                        self.session.select_box_ex(
+                                            world_f32_to_milli(start_hit),
+                                            world_xz,
+                                            shift,
+                                            st.modifiers.alt_key(),
+                                        );
                                     }
                                     self.session.latency_probe.end_input(self.session.selected.len());
                                     crate::audio_play::pump_immediate_acks(&mut self.session);
@@ -5298,7 +5342,24 @@ impl ApplicationHandler for PlayApp {
                                         self.session
                                             .latency_probe
                                             .begin_input(crate::pending_orders::ProbeKind::Other, st.frame_index);
-                                        self.session.issue_area_command(c, e, shift);
+                                        // Phase 173: FAF area attack/move in attack/move mode.
+                                        let mode = self.session.current_order_mode();
+                                        if crate::settings::faf_area_orders()
+                                            && (self.session.attack_move_mode
+                                                || matches!(
+                                                    mode,
+                                                    Some(
+                                                        crate::command_card::OrderKind::Attack
+                                                            | crate::command_card::OrderKind::Move
+                                                    )
+                                                ))
+                                        {
+                                            let attack = self.session.attack_move_mode
+                                                || mode == Some(crate::command_card::OrderKind::Attack);
+                                            self.session.issue_area_attack_move(c, e, attack, shift);
+                                        } else {
+                                            self.session.issue_area_command(c, e, shift);
+                                        }
                                         self.session.latency_probe.end_input(self.session.selected.len());
                                         crate::audio_play::pump_immediate_acks(&mut self.session);
                                     }
@@ -5325,6 +5386,14 @@ impl ApplicationHandler for PlayApp {
                                     crate::pending_orders::ProbeKind::OrderMove
                                 };
                                 self.session.latency_probe.begin_input(pkind, st.frame_index);
+                                // Phase 173: Shift+RMB on a waypoint = delete (split out).
+                                if shift && self.session.waypoint_at(world_f32_to_milli(hit), pick_r).is_some() {
+                                    self.session.try_delete_waypoint(world_f32_to_milli(hit));
+                                    self.session.latency_probe.end_input(self.session.selected.len());
+                                    st.dirty_dynamic = true;
+                                    st.window.request_redraw();
+                                    return;
+                                }
                                 // Phase 143: unit targets resolve on screen first.
                                 if !self.session.issue_right_click_screen(
                                     &st.camera,
@@ -5510,11 +5579,21 @@ impl ApplicationHandler for PlayApp {
                     (Some(OK::Reclaim), _) => CI::Grab,
                     (None, true) => CI::Cell,
                     (Some(_), _) => CI::Default,
-                    // Phase 143: cursor follows the hovered right-click target.
+                    // Phase 143 + 173: hovered target / reclaimable wreck or prop.
                     (None, false) => match self.session.hover_context() {
                         crate::controls::HoverContext::Attack => CI::Crosshair,
                         crate::controls::HoverContext::Repair | crate::controls::HoverContext::Assist => CI::Copy,
-                        crate::controls::HoverContext::None => CI::Default,
+                        crate::controls::HoverContext::None => {
+                            let reclaim = self.session.hover_world.is_some_and(|h| {
+                                self.session
+                                    .reclaim_hover_at((
+                                        (h[0] as f64 * SCALE as f64).round() as i64,
+                                        (h[2] as f64 * SCALE as f64).round() as i64,
+                                    ))
+                                    .is_some()
+                            });
+                            if reclaim { CI::Grab } else { CI::Default }
+                        }
                     },
                 };
                 if want != st.cursor_icon {

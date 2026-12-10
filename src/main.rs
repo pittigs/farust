@@ -79,6 +79,7 @@ mod hud;
 mod hud_parity;
 mod icon_audit;
 mod install_check;
+mod interaction173;
 mod interp;
 mod jobs;
 mod keymap;

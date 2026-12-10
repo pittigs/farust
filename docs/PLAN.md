@@ -8638,7 +8638,7 @@ Order: 168 first, because its tools and issue list decide the scope of the rest.
   one alert, and jump-to centres the camera on it. Owner check: "can you read your economy at
   a glance".
 
-### Phase 173 — Interaction depth II (planned)
+### Phase 173 — Interaction depth II (implemented; awaiting the owner's sign-off)
 Starting point: formation drag, area reclaim / repair (`Ctrl+RMB`), drag lines, templates,
 ping wheel, selection grid and FA hotkeys exist (UI-PARITY, Phase 143). This phase closes the
 rest of Phase 143's open items and adds the quality-of-life features FA players expect today.
@@ -8664,6 +8664,42 @@ decides otherwise.
   (UI-PARITY 5, 6, 62) are candidates for that bump.
 - Exit: one scripted input test per item. The `sim-run` hash is unchanged unless the bump is
   done. Owner check: one full skirmish using queue editing and area orders.
+
+**What changed (UI/input only; `RULES_VERSION` 30 / protocol 31 unchanged).**
+New `src/interaction173.rs`: FAF toggles in `settings.rs` + Options → Controls
+(`faf_smart_select`, `faf_all_queues_shift`, `faf_reclaim_labels`, `faf_area_orders`,
+`faf_copy_paste`, `faf_order_feedback`, all default off = FA behaviour, loc in 11 languages).
+Waypoint drag was already wired; whole-queue-on-Shift now lists every own ordered unit behind
+the toggle. Factory groups: `Ctrl+Shift+digit` (`key.factory_group`, rebindable; unbinding it
+restores the old Ctrl+Shift add-to-group, which it replaces by default) assign with factories
+selected, else recall. Reclaim hover: Grab cursor over wrecks/props with no order mode, values
+via `reclaim_tooltip` (`M`/`E`), Alt rings over wreck fields behind the toggle. Smart select:
+box drops engineers/ACU only with combat units present and the toggle on; `Alt+box` keeps all
+(Alt+LMB ping still fires on press, so Alt-box is the release-side path). Area attack/move:
+`Ctrl+RMB` drag in attack/move mode behind the toggle expands to one ordinary
+`Move`/`AttackMove` per mobile on a spread grid. Copy/paste (`Ctrl+Shift+C/V`, toggle-gated):
+factory production (+repeat) and engineer `Build` queues move between units as ordinary
+`Produce`/`Build` commands. Order feedback: `OrderFeedbackKind::marker_shape` (Cross/Diamond/
+Square/Bar/Ring) drives the ripple ticks on top of the existing per-kind colours and Phase 150
+ack cues, plus a per-order UI click behind the toggle; refusals set a localized reason
+(`173.refuse_*`) at the banner/cursor state. Factory produce/cancel counts are now 1/Shift 5/
+Ctrl 50 (`modifier_count`, Ctrl tracked in `ui.ctrl_held`).
+
+**Split out (needs a new sim command; not implemented).** Waypoint deletion
+(`Shift+RMB` on a waypoint reports it): no `Command::DeleteWaypoint` exists and re-issuing the
+rest of a queue would lose the active order. Factory-queue drag reorder (Alt+RMB on a queue
+entry reports it): no `Command::ReorderProduce`; cancel+re-produce would lose the in-progress
+job and its paid fraction. Both belong in one rules bump with the waived UI-PARITY 5/6/62 items.
+
+**Measured.** 9 scripted tests in `interaction173::tests` (one per bullet above, incl. the two
+split-outs asserting no command is invented). Full run: 1184 passed / 8 ignored;
+`cargo clippy --all-targets -- -D warnings` and `cargo fmt --check` clean; `farust loc-lint` 0;
+`sim-run --ticks 10000 --hash` still `35db8f2bd7a6faf2`. Snapshots in `docs/phase173/`
+(EN + DE factory queue at 1280x720 and 1920x1080 via `play --size`, plus the first-pass
+1280x800 pair).
+
+**Open.** Owner: one full skirmish using queue editing and area orders, plus the two split-out
+items above if a rules bump is wanted.
 
 ### Phase 174 — Help and learning in place (planned)
 - *Hotkey overlay.* `F1` (rebindable) shows the current bindings grouped by context

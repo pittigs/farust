@@ -2030,7 +2030,7 @@ impl PlaySession {
         queue_entries(active, u.production.iter())
     }
 
-    /// Click on queue entry `idx`: remove one (`shift` = 5) of that type.
+    /// Click on queue entry `idx`: remove 1 / Shift 5 / Ctrl 50 of that type.
     pub fn trigger_queue_cancel(&mut self, idx: usize, shift: bool) {
         let Some(e) = self.queue_panel_entries().get(idx).cloned() else {
             return;
@@ -2038,7 +2038,7 @@ impl PlaySession {
         let Some(f) = self.queue_panel_unit() else {
             return;
         };
-        let count = if shift { 5 } else { 1 };
+        let count = crate::interaction173::modifier_count(shift, self.ui.ctrl_held);
         self.issue_local(Command::CancelProduce { factory: f, unit_type: e.unit_type.clone(), count });
         self.status_banner = format!("Cancelled {count}x {}", e.unit_type);
     }

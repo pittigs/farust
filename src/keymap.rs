@@ -111,6 +111,11 @@ pub enum Action {
     SelectLand,
     SelectIdleAll,
     GotoCommander,
+    /// Phase 173: factory-group recall `Ctrl+Shift+digit`.
+    FactoryGroup(u8),
+    /// Phase 173: copy / paste build & factory queues (FAF toggle).
+    CopyQueue,
+    PasteQueue,
     /// Control group `0..=9`.
     Group(u8),
     /// Camera bookmark `0..4` (save / recall).
@@ -266,6 +271,8 @@ fn build_table() -> Vec<ActionInfo> {
         (A::SelectLand, "select_land", "Select all land units", Shift, "Ctrl+Shift+L"),
         (A::SelectIdleAll, "select_idle_all", "Select all idle engineers", Shift, "Alt+Period"),
         (A::GotoCommander, "goto_commander", "Go to commander", Shift, "Comma"),
+        (A::CopyQueue, "copy_queue", "Copy factory / build queue", Exact, "Ctrl+Shift+C"),
+        (A::PasteQueue, "paste_queue", "Paste factory / build queue", Exact, "Ctrl+Shift+V"),
     ];
     let mut out: Vec<ActionInfo> = fixed
         .iter()
@@ -286,6 +293,19 @@ fn build_table() -> Vec<ActionInfo> {
             ctx: Ctx::Global,
             flex: Any,
             defaults: vec![KeyChord::plain(parse_key_name(&format!("Digit{d}")).unwrap())],
+        });
+        out.push(ActionInfo {
+            action: A::FactoryGroup(d),
+            id: format!("factory_group_{d}"),
+            label: format!("Factory group {d} (Ctrl+Shift recall)"),
+            ctx: Ctx::Global,
+            flex: Exact,
+            defaults: vec![KeyChord {
+                ctrl: true,
+                shift: true,
+                alt: false,
+                ..KeyChord::plain(parse_key_name(&format!("Digit{d}")).unwrap())
+            }],
         });
     }
     for (i, k) in BOOKMARK_KEYS.iter().enumerate() {
@@ -325,6 +345,7 @@ fn build_table() -> Vec<ActionInfo> {
 pub fn label_key(info: &ActionInfo) -> String {
     match info.action {
         Action::Group(_) => "key.group".to_string(),
+        Action::FactoryGroup(_) => "key.factory_group".to_string(),
         Action::BookmarkSave(_) => "key.bookmark_save".to_string(),
         Action::BookmarkRecall(_) => "key.bookmark".to_string(),
         Action::CardSlot(_) => "key.card_slot".to_string(),
@@ -336,6 +357,7 @@ pub fn label_key(info: &ActionInfo) -> String {
 pub fn localized_label_lang(info: &ActionInfo, lang: &str) -> String {
     let fallback = match info.action {
         Action::Group(_) => "Control group {n} (Ctrl assign)",
+        Action::FactoryGroup(_) => "Factory group {n} (Ctrl+Shift recall)",
         Action::BookmarkSave(_) => "Save camera bookmark {n}",
         Action::BookmarkRecall(_) => "Recall camera bookmark {n}",
         Action::CardSlot(_) => "Card slot {n} (row {r}, col {c})",
@@ -343,7 +365,7 @@ pub fn localized_label_lang(info: &ActionInfo, lang: &str) -> String {
     };
     let t = crate::loc::tr_lang(lang, &label_key(info), fallback);
     match info.action {
-        Action::Group(d) => t.replace("{n}", &d.to_string()),
+        Action::Group(d) | Action::FactoryGroup(d) => t.replace("{n}", &d.to_string()),
         Action::BookmarkSave(i) | Action::BookmarkRecall(i) => t.replace("{n}", &(i + 1).to_string()),
         Action::CardSlot(i) => t
             .replace("{n}", &(i + 1).to_string())
@@ -767,8 +789,8 @@ mod tests {
         assert_eq!(m.lookup(KeyCode::KeyK, false, true, false, false), Some(Action::EnhanceCycle));
         assert_eq!(m.lookup(KeyCode::KeyK, false, false, false, false), Some(Action::Enhance));
         assert_eq!(m.lookup(KeyCode::Enter, false, true, false, false), Some(Action::ChatAllies));
-        // Control groups ignore Ctrl/Shift.
-        assert_eq!(m.lookup(KeyCode::Digit3, true, true, false, false), Some(Action::Group(3)));
+        // Phase 173: Ctrl+Shift+digit is the factory group; plain/Ctrl digits stay control groups.
+        assert_eq!(m.lookup(KeyCode::Digit3, true, true, false, false), Some(Action::FactoryGroup(3)));
         assert_eq!(m.lookup(KeyCode::Digit0, false, false, false, false), Some(Action::Group(0)));
         // Exact actions do not fire with extra modifiers.
         assert_eq!(m.lookup(KeyCode::F1, false, true, false, false), None);
@@ -904,8 +926,11 @@ mod tests {
             A::SelectLand,
             A::SelectIdleAll,
             A::GotoCommander,
+            A::CopyQueue,
+            A::PasteQueue,
         ];
         v.extend((0..=9).map(A::Group));
+        v.extend((0..=9).map(A::FactoryGroup));
         v.extend((0..BOOKMARKS as u8).map(A::BookmarkSave));
         v.extend((0..BOOKMARKS as u8).map(A::BookmarkRecall));
         v.extend((0..CARD_SLOTS as u8).map(A::CardSlot));
@@ -931,6 +956,7 @@ mod tests {
                 A::RangeOverlay | A::CasterPreset | A::CasterPresetSave => {}
                 A::SelectEngineers | A::SelectAllUnits | A::SelectSameTypeMap | A::SelectAir => {}
                 A::SelectNaval | A::SelectLand | A::SelectIdleAll | A::GotoCommander => {}
+                A::FactoryGroup(_) | A::CopyQueue | A::PasteQueue => {}
             }
         }
         v
