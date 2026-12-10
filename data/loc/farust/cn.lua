@@ -1673,3 +1673,16 @@ osk.ime_note="中文 / 日文 / 韩文：请使用系统输入法或 Steam 键�
 tt.pad_row="选择此手柄按键在对局中的功能"
 tt.osk_key="输入此键"
 ui.ui_scale_handheld="掌机"
+
+-- Phase 180: building economy readout.
+hud.e180.of="的"
+hud.e180.base="基础"
+hud.e180.well="晶格井"
+hud.e180.offline="离线"
+hud.e180.field_out="控制场外"
+hud.e180.field_overcap="网络过载"
+hud.e180.severed="脱离根系"
+hud.e180.biomass="生物质"
+hud.e180.mutating="变异中"
+hud.e180.salvage_hold="回收仓"
+hud.e180.rebuilding="重建中"

@@ -1672,3 +1672,16 @@ osk.ime_note="Chinois / japonais / coréen : utilisez la méthode de saisie du s
 tt.pad_row="Choisir l'action de ce bouton en partie"
 tt.osk_key="Saisir cette touche"
 ui.ui_scale_handheld="PORTABLE"
+
+-- Phase 180: building economy readout.
+hud.e180.of="sur"
+hud.e180.base="base"
+hud.e180.well="Puits Lattice"
+hud.e180.offline="hors ligne"
+hud.e180.field_out="Hors du champ de contrôle"
+hud.e180.field_overcap="Réseau au-delà de la capacité"
+hud.e180.severed="Coupé des racines"
+hud.e180.biomass="Biomasse"
+hud.e180.mutating="Mutation"
+hud.e180.salvage_hold="Soute de récupération"
+hud.e180.rebuilding="Reconstruction"

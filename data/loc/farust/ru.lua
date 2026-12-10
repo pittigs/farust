@@ -1673,3 +1673,16 @@ osk.ime_note="Китайский / японский / корейский: исп
 tt.pad_row="Выберите, что делает эта кнопка в матче"
 tt.osk_key="Ввести эту клавишу"
 ui.ui_scale_handheld="ПОРТАТИВНЫЙ"
+
+-- Phase 180: building economy readout.
+hud.e180.of="из"
+hud.e180.base="база"
+hud.e180.well="Колодец Решётки"
+hud.e180.offline="отключено"
+hud.e180.field_out="Вне поля контроля"
+hud.e180.field_overcap="Сеть перегружена"
+hud.e180.severed="Отрезан от корней"
+hud.e180.biomass="Биомасса"
+hud.e180.mutating="Мутация"
+hud.e180.salvage_hold="Трофейный груз"
+hud.e180.rebuilding="Восстановление"

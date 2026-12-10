@@ -1673,3 +1673,16 @@ osk.ime_note="Chiński / japoński / koreański: użyj systemowej metody wprowad
 tt.pad_row="Wybierz, co robi ten przycisk w meczu"
 tt.osk_key="Wpisz ten klawisz"
 ui.ui_scale_handheld="PRZENOŚNY"
+
+-- Phase 180: building economy readout.
+hud.e180.of="z"
+hud.e180.base="baza"
+hud.e180.well="Studnia Lattice"
+hud.e180.offline="offline"
+hud.e180.field_out="Poza polem kontroli"
+hud.e180.field_overcap="Sieć ponad pojemnością"
+hud.e180.severed="Odcięty od korzeni"
+hud.e180.biomass="Biomasa"
+hud.e180.mutating="Mutuje"
+hud.e180.salvage_hold="Ładunek odzysku"
+hud.e180.rebuilding="Odbudowa"

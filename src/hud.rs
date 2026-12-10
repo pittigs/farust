@@ -2614,6 +2614,13 @@ fn build_hud_geometry_layers(
             } else {
                 draw_tooltip(&mut hb, anchor, &lines);
             }
+        } else if let Some(lines) = structure_hover_tooltip(session) {
+            // Phase 180: own / allied structure economy under the cursor.
+            if let Some(ref fonts) = ttf_fonts {
+                draw_tooltip_ttf(fonts, &mut ttf_v, &mut ttf_i, cur, &lines, tint, w, h);
+            } else {
+                draw_tooltip(&mut hb, cur, &lines);
+            }
         } else if let Some((lines, anchor)) = passive_tooltip(&layout, cur) {
             // Phase 174: minimap / timeline / caster panel tooltips.
             if let Some(ref fonts) = ttf_fonts {
@@ -4249,6 +4256,24 @@ fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut Hud
     );
 }
 
+/// Phase 180: economy tooltip of the hovered own or allied structure, shown
+/// without any selection (enemy structures show nothing).
+pub fn structure_hover_tooltip(session: &PlaySession) -> Option<Vec<String>> {
+    let id = session.ui.hover_unit?;
+    let u = session.world.unit(id)?;
+    if !u.role.is_structure() {
+        return None;
+    }
+    let human_team = session.world.army(session.human_army)?.team;
+    if session.world.army(u.army)?.team != human_team {
+        return None;
+    }
+    let view = crate::ui_parity::UnitView::of(&session.world, id, 1, None)?;
+    let mut v = vec![view.name.clone()];
+    v.extend(view.econ_lines());
+    Some(v)
+}
+
 /// Tooltip lines for the HUD element `hit` (localized via [`crate::loc`]).
 pub fn hud_tooltip(session: &PlaySession, layout: &HudLayout, hit: HudAction) -> Vec<String> {
     let cat = session.world.catalog();
@@ -4386,7 +4411,7 @@ pub fn hud_tooltip(session: &PlaySession, layout: &HudLayout, hit: HudAction) ->
         HudAction::SelGroup(i) => match session.selection_grid_groups().get(i as usize) {
             Some(g) => {
                 let fb = cat.get(&g.type_id).map(|t| t.name.as_str()).unwrap_or(&g.type_id);
-                vec![
+                let mut v = vec![
                     format!("{} x {}", g.units.len(), crate::loc::unit_display_name(&g.type_id, fb)),
                     crate::loc::tr("tt.sel_group_hint", "Click: only these  Shift: deselect  Ctrl: one unit"),
                     format!(
@@ -4394,7 +4419,10 @@ pub fn hud_tooltip(session: &PlaySession, layout: &HudLayout, hit: HudAction) ->
                         crate::loc::tr("tt.sel_cycle", "Cycle sub-groups"),
                         keymap.label(crate::keymap::Action::CycleSubgroup).unwrap_or_default()
                     ),
-                ]
+                ];
+                // Phase 180: this group's summed production / consumption on hover.
+                v.extend(crate::ui_parity::selection_econ(&session.world, &g.units).econ_lines());
+                v
             }
             None => Vec::new(),
         },

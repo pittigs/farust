@@ -7,7 +7,7 @@ use crate::hud::{HudAction, push_line, push_rect, push_rect_outline};
 use crate::play::{PlaySession, army_rgb};
 use crate::sim::SCALE;
 use crate::ui_kit::{ClassicPalette, Fonts, TextStyle, body, bold};
-use crate::ui_parity::{UnitView, WheelItem, fmt_rate};
+use crate::ui_parity::{UnitView, WheelItem};
 use crate::viewer::HudVertex;
 
 /// Unit-view panel size (logical px). Phase 142: FA's unit-view panel
@@ -345,16 +345,26 @@ pub fn draw_unit_view(d: &mut Draw, session: &PlaySession, l: &UnitViewLayout) {
                 d.text(cx, y, 11.0, false, &stats, cw, white);
                 y += 13.0;
             }
-            let mut eco = v.econ_line();
+            // Phase 180: produced / consumed per resource, live, in the stall
+            // colour while the army cannot pay (Phase 172 efficiency).
+            let econ_col = if v.econ.stalling { [1.0, 0.45, 0.38, 1.0] } else { [0.70, 0.95, 0.75, 1.0] };
+            for line in v.econ_lines().iter().take(3) {
+                if y + 11.0 > y0 + ph - 4.0 {
+                    break;
+                }
+                d.text(cx, y, 11.0, false, line, cw, econ_col);
+                y += 12.0;
+            }
+            let mut eco = String::new();
             if let Some(m) = v.missiles {
                 let msl_lbl = crate::loc::tr("hud.uv.missiles", "MISSILES");
-                eco = if eco.is_empty() { format!("{msl_lbl} {m}") } else { format!("{eco}  {msl_lbl} {m}") };
+                eco = format!("{msl_lbl} {m}");
             }
             if !v.flags.is_empty() {
                 let f = v.flags.join(" ");
                 eco = if eco.is_empty() { f } else { format!("{eco}  {f}") };
             }
-            if !eco.is_empty() {
+            if !eco.is_empty() && y + 11.0 <= y0 + ph - 4.0 {
                 d.text(cx, y, 11.0, false, &eco, cw, [0.70, 0.95, 0.75, 1.0]);
                 y += 13.0;
             }
@@ -401,6 +411,14 @@ pub fn draw_unit_view(d: &mut Draw, session: &PlaySession, l: &UnitViewLayout) {
                 .replace("{n}", &total.to_string())
                 .replace("{t}", &groups.len().to_string());
             d.text(x0 + 8.0, y0 + 7.0, 12.5, true, &head, pw - 16.0, d.title_col());
+            // Phase 180: summed production / consumption of the whole selection.
+            let all_ids: Vec<crate::skirmish::UnitId> = groups.iter().flat_map(|g| g.units.iter().copied()).collect();
+            let tot = crate::ui_parity::selection_econ(&session.world, &all_ids);
+            let tot_line = tot.econ_lines().join("   ");
+            if !tot_line.is_empty() {
+                let tot_col = if tot.stalling { [1.0, 0.45, 0.38, 1.0] } else { [0.70, 0.95, 0.75, 1.0] };
+                d.text(x0 + 8.0, y0 + 18.5, 9.5, false, &tot_line, pw - 16.0, tot_col);
+            }
             let hint = crate::loc::tr("hud.sel.hint", "CLICK: ONLY  SHIFT: REMOVE  CTRL: ONE  CTRL+TAB: CYCLE");
             let hw = d.measure(&hint, 9.0, false);
             if hw < pw * 0.5 {
@@ -637,31 +655,22 @@ pub fn draw_econ_overlay(
         if x < 0.0 || y < 0.0 || x > d.w || y > d.h || skip(x, y) {
             continue;
         }
+        // Phase 180: separate produced / consumed per resource (TrueType via
+        // `Draw::text`), one row per resource, stall colour while stalling.
         let pal = crate::colorblind::hud_palette();
-        let mut parts: [Option<(String, [f32; 4], f32)>; 2] = [None, None];
-        let mut n_parts = 0usize;
-        if e.mass_in != 0.0 || e.mass_out != 0.0 {
-            let t = fmt_rate(e.mass_net());
-            let tw = d.measure(&t, 10.0, true);
-            parts[n_parts] = Some((t, crate::colorblind::rgba(pal.mass, 1.0), tw));
-            n_parts += 1;
-        }
-        if e.energy_in != 0.0 || e.energy_out != 0.0 {
-            let t = fmt_rate(e.energy_net());
-            let tw = d.measure(&t, 10.0, true);
-            parts[n_parts] = Some((t, crate::colorblind::rgba(pal.energy, 1.0), tw));
-            n_parts += 1;
-        }
-        let mut total = 4.0 * n_parts as f32 + 2.0;
-        for p in parts.iter().take(n_parts).flatten() {
-            total += p.2;
-        }
-        let bx = x - total * 0.5;
-        d.fg([bx, y - 14.0, total, 13.0], [0.0, 0.0, 0.0, 0.55]);
-        let mut cx = bx + 3.0;
-        for (t, c, tw) in parts.iter().take(n_parts).flatten() {
-            d.text(cx, y - 14.0, 10.0, true, t, tw + 2.0, *c);
-            cx += tw + 4.0;
+        let rows: [(Option<String>, [f32; 4]); 2] = [
+            (e.mass_line(), crate::colorblind::rgba(pal.mass, 1.0)),
+            (e.energy_line(), crate::colorblind::rgba(pal.energy, 1.0)),
+        ];
+        let col = if e.stalling { [1.0, 0.45, 0.38, 1.0] } else { [0.92, 0.95, 1.0, 1.0] };
+        let mut ly = y - 14.0;
+        for (t, _c) in rows.iter() {
+            let Some(t) = t else { continue };
+            let tw = d.measure(t, 10.0, true);
+            let bx = x - (tw + 6.0) * 0.5;
+            d.fg([bx, ly, tw + 6.0, 13.0], [0.0, 0.0, 0.0, 0.55]);
+            d.text(bx + 3.0, ly, 10.0, true, t, tw + 2.0, col);
+            ly -= 13.0;
         }
         drawn += 1;
     }

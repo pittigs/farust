@@ -209,6 +209,24 @@ pub struct UnitEcon {
     /// is gross and the upkeep shows once, in `-drain`.
     pub upkeep_mass_tick: i64,
     pub upkeep_energy_tick: i64,
+    /// Phase 180: production before adjacency multipliers (per second).
+    pub mass_in_base: f32,
+    pub energy_in_base: f32,
+    /// Phase 180: consumption before adjacency multipliers (per second).
+    pub mass_out_base: f32,
+    pub energy_out_base: f32,
+    /// Phase 180: upkeep part of `*_out` (maintenance, shield, enhancement upkeep).
+    pub mass_out_upkeep: f32,
+    pub energy_out_upkeep: f32,
+    /// Phase 180: active part of `*_out` (build / upgrade / enhance / silo / weapon drain).
+    pub mass_out_active: f32,
+    pub energy_out_active: f32,
+    /// Phase 180: consumption the army actually pays at its current efficiency
+    /// (equals `*_out` unless the army stalls).
+    pub mass_out_actual: f32,
+    pub energy_out_actual: f32,
+    /// Phase 180: the army cannot fully pay this unit's consumption right now.
+    pub stalling: bool,
 }
 
 impl UnitEcon {
@@ -222,6 +240,27 @@ impl UnitEcon {
 
     pub fn energy_net(&self) -> f32 {
         self.energy_in - self.energy_out
+    }
+
+    /// Phase 180: sums another unit's flow into this one (selection totals).
+    pub fn add(&mut self, o: &Self) {
+        self.mass_in += o.mass_in;
+        self.mass_out += o.mass_out;
+        self.energy_in += o.energy_in;
+        self.energy_out += o.energy_out;
+        self.upkeep_mass_tick += o.upkeep_mass_tick;
+        self.upkeep_energy_tick += o.upkeep_energy_tick;
+        self.mass_in_base += o.mass_in_base;
+        self.energy_in_base += o.energy_in_base;
+        self.mass_out_base += o.mass_out_base;
+        self.energy_out_base += o.energy_out_base;
+        self.mass_out_upkeep += o.mass_out_upkeep;
+        self.energy_out_upkeep += o.energy_out_upkeep;
+        self.mass_out_active += o.mass_out_active;
+        self.energy_out_active += o.energy_out_active;
+        self.mass_out_actual += o.mass_out_actual;
+        self.energy_out_actual += o.energy_out_actual;
+        self.stalling |= o.stalling;
     }
 }
 
@@ -244,30 +283,49 @@ pub fn unit_econ_with(world: &Skirmish, u: &Unit, adj: &AdjState) -> UnitEcon {
     }
     if u.eco[0] > 0 && (!u.maint_stalled || u.role == Role::Extractor) {
         e.mass_in += per_s(AdjState::scale_prod(u.eco[0], adj.mass_prod_ppm));
+        e.mass_in_base += per_s(u.eco[0]);
     }
     if u.eco[1] > 0 {
         e.energy_in += per_s(AdjState::scale_prod(u.eco[1], adj.energy_prod_ppm));
+        e.energy_in_base += per_s(u.eco[1]);
     }
-    let maint_m = AdjState::scale_maint(u.maint_eco[0] + (-u.eco[0]).max(0), adj.mass_maint_ppm);
-    let maint_e = AdjState::scale_maint(u.maint_eco[1] + (-u.eco[1]).max(0), adj.energy_maint_ppm);
+    let maint_m_base = u.maint_eco[0] + (-u.eco[0]).max(0);
+    let maint_e_base = u.maint_eco[1] + (-u.eco[1]).max(0);
+    let maint_m = AdjState::scale_maint(maint_m_base, adj.mass_maint_ppm);
+    let maint_e = AdjState::scale_maint(maint_e_base, adj.energy_maint_ppm);
     e.mass_out += per_s(maint_m);
     e.energy_out += per_s(maint_e);
+    e.mass_out_upkeep += per_s(maint_m);
+    e.energy_out_upkeep += per_s(maint_e);
+    e.mass_out_base += per_s(maint_m_base);
+    e.energy_out_base += per_s(maint_e_base);
     if !u.maint_stalled {
         e.upkeep_mass_tick = maint_m;
         e.upkeep_energy_tick = maint_e;
     }
     e.mass_in += per_s(u.enh.mass_per_tick.max(0));
+    e.mass_in_base += per_s(u.enh.mass_per_tick.max(0));
     e.energy_in += per_s(u.enh.energy_per_tick.max(0));
+    e.energy_in_base += per_s(u.enh.energy_per_tick.max(0));
     e.energy_out += per_s(u.enh.upkeep_per_tick.max(0));
+    e.energy_out_upkeep += per_s(u.enh.upkeep_per_tick.max(0));
+    e.energy_out_base += per_s(u.enh.upkeep_per_tick.max(0));
     if u.shield_max_hp > 0 && u.shield_on {
         e.energy_out += per_s(AdjState::scale_maint(u.shield_upkeep.max(0), adj.energy_maint_ppm));
+        e.energy_out_upkeep += per_s(AdjState::scale_maint(u.shield_upkeep.max(0), adj.energy_maint_ppm));
+        e.energy_out_base += per_s(u.shield_upkeep.max(0));
     }
     if let Some(job) = &u.build
         && !u.build_paused
     {
         let (m, en) = job.project.cost_per_step_scaled(adj.mass_build_ppm, adj.energy_build_ppm);
+        let (bm, be) = job.project.cost_per_step_scaled(crate::skirmish::ADJ_PPM, crate::skirmish::ADJ_PPM);
         e.mass_out += per_s(m);
         e.energy_out += per_s(en);
+        e.mass_out_active += per_s(m);
+        e.energy_out_active += per_s(en);
+        e.mass_out_base += per_s(bm);
+        e.energy_out_base += per_s(be);
     }
     if u.role == Role::MissileSilo && u.silo_missiles < 4 {
         let t = world.catalog().get(&u.type_id);
@@ -275,6 +333,10 @@ pub fn unit_econ_with(world: &Skirmish, u: &Unit, adj: &AdjState) -> UnitEcon {
         let ce = t.map(|x| x.missile_cost_energy).unwrap_or(5_000 * SCALE);
         e.mass_out += per_s(AdjState::scale_build_step((cm / 150).max(SCALE), adj.mass_build_ppm));
         e.energy_out += per_s(AdjState::scale_build_step((ce / 150).max(10 * SCALE), adj.energy_build_ppm));
+        e.mass_out_active += per_s(AdjState::scale_build_step((cm / 150).max(SCALE), adj.mass_build_ppm));
+        e.energy_out_active += per_s(AdjState::scale_build_step((ce / 150).max(10 * SCALE), adj.energy_build_ppm));
+        e.mass_out_base += per_s((cm / 150).max(SCALE));
+        e.energy_out_base += per_s((ce / 150).max(10 * SCALE));
     } else if u.role == Role::MissileDefense
         && world.catalog().get(&u.type_id).is_some_and(|t| t.ext.ammo_cap > u.silo_missiles)
     {
@@ -286,27 +348,181 @@ pub fn unit_econ_with(world: &Skirmish, u: &Unit, adj: &AdjState) -> UnitEcon {
             (crate::skirmish::ANTI_NUKE_COST_ENERGY / 150).max(10 * SCALE),
             adj.energy_build_ppm,
         ));
+        e.mass_out_active += per_s(AdjState::scale_build_step(
+            (crate::skirmish::ANTI_NUKE_COST_MASS / 150).max(SCALE),
+            adj.mass_build_ppm,
+        ));
+        e.energy_out_active += per_s(AdjState::scale_build_step(
+            (crate::skirmish::ANTI_NUKE_COST_ENERGY / 150).max(10 * SCALE),
+            adj.energy_build_ppm,
+        ));
+        e.mass_out_base += per_s((crate::skirmish::ANTI_NUKE_COST_MASS / 150).max(SCALE));
+        e.energy_out_base += per_s((crate::skirmish::ANTI_NUKE_COST_ENERGY / 150).max(10 * SCALE));
     }
     for w in &u.weapons {
         if w.energy_debt > 0 {
             let rate = if w.energy_drain_per_tick > 0 { w.energy_drain_per_tick } else { w.energy_debt };
             e.energy_out += per_s(w.energy_debt.min(rate));
+            e.energy_out_active += per_s(w.energy_debt.min(rate));
+            e.energy_out_base += per_s(w.energy_debt.min(rate));
         }
     }
+    // Phase 180: requested vs actual while the army stalls (Phase 152 efficiency).
+    let (eff_m, eff_e) = world
+        .army(u.army)
+        .map(|a| (a.eff_mass_ppm, a.eff_energy_ppm))
+        .unwrap_or((crate::skirmish::EFF_FULL, crate::skirmish::EFF_FULL));
+    e.mass_out_actual = e.mass_out * eff_m as f32 / crate::skirmish::EFF_FULL as f32;
+    e.energy_out_actual = e.energy_out * eff_e as f32 / crate::skirmish::EFF_FULL as f32;
+    e.stalling = u.maint_stalled
+        || u.enh.stalled
+        || (e.mass_out > 0.0 && eff_m < crate::skirmish::EFF_FULL)
+        || (e.energy_out > 0.0 && eff_e < crate::skirmish::EFF_FULL);
     e
+}
+
+/// Phase 180: unsigned rate magnitude (`3.0` below 10, else `12`).
+fn fmt_amount(v: f32) -> String {
+    let a = v.abs();
+    if a < 10.0 { format!("{a:.1}") } else { format!("{a:.0}") }
+}
+
+/// Phase 180: one resource's economy line (`M +3.0  -12.0`), with the adjacency
+/// base (`-12.0 E (-15.0 base, adjacency -20 %)`) and, while stalling, the amount
+/// actually paid (`-6.0 of -12.0 E`). `None` when the resource does not flow.
+fn econ_resource_line(label: &str, inn: f32, in_base: f32, out: f32, out_base: f32, out_actual: f32) -> Option<String> {
+    if inn == 0.0 && out == 0.0 {
+        return None;
+    }
+    let mut s = label.to_string();
+    if inn != 0.0 {
+        s.push_str(&format!(" +{}", fmt_amount(inn)));
+    }
+    if out != 0.0 {
+        if out_actual < out - 0.05 {
+            let of = crate::loc::tr("hud.e180.of", "of");
+            s.push_str(&format!(" -{} {of} -{}", fmt_amount(out_actual), fmt_amount(out)));
+        } else {
+            s.push_str(&format!(" -{}", fmt_amount(out)));
+        }
+    }
+    // Adjacency note: consumption first (the Phase 180 example), else production.
+    let (adj_val, adj_base) = if out_base > 0.05 && (out - out_base).abs() > out_base * 0.01 {
+        (out, out_base)
+    } else if in_base > 0.05 && (inn - in_base).abs() > in_base * 0.01 {
+        (inn, in_base)
+    } else {
+        (0.0, 0.0)
+    };
+    if adj_base > 0.0 {
+        let pct = ((adj_val / adj_base - 1.0) * 100.0).round() as i64;
+        let base = crate::loc::tr("hud.e180.base", "base");
+        let adj = crate::loc::tr("ui.adj.label", "ADJ");
+        s.push_str(&format!(" ({} {base}, {adj} {pct:+}%)", fmt_amount(adj_base),));
+    }
+    Some(s)
+}
+
+impl UnitEcon {
+    /// Phase 180: mass line of [`Self::econ_lines`].
+    pub fn mass_line(&self) -> Option<String> {
+        econ_resource_line(
+            "M",
+            self.mass_in,
+            self.mass_in_base,
+            self.mass_out,
+            self.mass_out_base,
+            self.mass_out_actual,
+        )
+    }
+
+    /// Phase 180: energy line of [`Self::econ_lines`].
+    pub fn energy_line(&self) -> Option<String> {
+        econ_resource_line(
+            "E",
+            self.energy_in,
+            self.energy_in_base,
+            self.energy_out,
+            self.energy_out_base,
+            self.energy_out_actual,
+        )
+    }
+
+    /// Phase 180: separate produced / consumed lines (mass first, then energy).
+    pub fn econ_lines(&self) -> Vec<String> {
+        [self.mass_line(), self.energy_line()].into_iter().flatten().collect()
+    }
+}
+
+/// Phase 180: summed flow of `ids` (multi-selection totals).
+pub fn selection_econ(world: &Skirmish, ids: &[UnitId]) -> UnitEcon {
+    let mut t = UnitEcon::default();
+    for id in ids {
+        if let Some(u) = world.unit(*id) {
+            t.add(&unit_econ(world, u));
+        }
+    }
+    t
+}
+
+/// Phase 180: content-faction special-economy lines of one unit, read-only from
+/// sim state (Bloom biomass, Lattice wells / fields, Rustborn salvage holds).
+/// Salvage *delivery* has no per-unit rate in sim state (holds empty into the
+/// army in one step), so only the hold itself is shown; see docs/PLAN.md.
+pub fn faction_econ_lines(world: &Skirmish, u: &Unit) -> Vec<String> {
+    let mut v: Vec<String> = Vec::new();
+    let t = world.catalog().get(&u.type_id);
+    // The Lattice: well conversion and field state.
+    if let Some(well) = t.and_then(|t| t.ext.layer.field.lattice_well) {
+        let e_s = well.0 as f32 * TICK_HZ as f32 / SCALE as f32;
+        let m_s = well.1 as f32 * TICK_HZ as f32 / SCALE as f32;
+        let name = crate::loc::tr("hud.e180.well", "Lattice well");
+        if u.lay.field.well_online {
+            v.push(format!("{name}: E -{}  M +{}", fmt_amount(e_s), fmt_amount(m_s)));
+        } else {
+            let off = crate::loc::tr("hud.e180.offline", "offline");
+            v.push(format!("{name}: {off}"));
+        }
+    }
+    if u.lay.field.unpowered {
+        v.push(crate::loc::tr("hud.e180.field_out", "Outside control field"));
+    } else if u.lay.field.overcap {
+        v.push(crate::loc::tr("hud.e180.field_overcap", "Network over capacity"));
+    }
+    // Verdant Bloom: biomass regeneration, severing, mutation.
+    if let Some(rule) = world.biomass_rule(u.army) {
+        if u.lay.severed_ticks > 0 {
+            v.push(crate::loc::tr("hud.e180.severed", "Severed from roots"));
+        } else if u.lay.on_biomass {
+            let idx = (u.tier.clamp(1, 4) - 1) as usize;
+            let hp_s = rule.regen_bp[idx] as f32 * (u.max_hp as f32 / SCALE as f32) / 10_000.0;
+            let name = crate::loc::tr("hud.e180.biomass", "Biomass");
+            v.push(format!("{name}: +{} HP/s", fmt_amount(hp_s)));
+        }
+        if let Some(c) = &u.lay.cocoon {
+            let into = display_name(world, &c.into);
+            let name = crate::loc::tr("hud.e180.mutating", "Mutating");
+            v.push(format!("{name}: {into}"));
+        }
+    }
+    // Rustborn: salvage hold and scrapyard rebuilds.
+    let cap = world.unit_hold_cap(u);
+    if cap > 0 {
+        let name = crate::loc::tr("hud.e180.salvage_hold", "Salvage hold");
+        v.push(format!("{name} {} / {}", u.salv.hold / SCALE, cap / SCALE));
+    }
+    if let Some(job) = &u.salv.rebuild {
+        let name = crate::loc::tr("hud.e180.rebuilding", "Rebuilding");
+        v.push(format!("{name}: {}", display_name(world, &job.unit_type)));
+    }
+    v
 }
 
 /// Sum of [`unit_econ`] over `army`'s units (gross income and drain per second).
 pub fn army_econ(world: &Skirmish, army: crate::skirmish::ArmyId) -> UnitEcon {
     let mut t = UnitEcon::default();
     for u in world.units().filter(|u| u.army == army) {
-        let e = unit_econ(world, u);
-        t.mass_in += e.mass_in;
-        t.mass_out += e.mass_out;
-        t.energy_in += e.energy_in;
-        t.energy_out += e.energy_out;
-        t.upkeep_mass_tick += e.upkeep_mass_tick;
-        t.upkeep_energy_tick += e.upkeep_energy_tick;
+        t.add(&unit_econ(world, u));
     }
     t
 }
@@ -442,6 +658,7 @@ pub fn format_build_adj_preview(links: &[AdjLink]) -> String {
 }
 
 /// `"+5.0"` / `"-12"` style rate text (one decimal below 10).
+#[allow(dead_code)] // kept for net-rate callers and tests; Phase 180 shows gross rates
 pub fn fmt_rate(v: f32) -> String {
     let a = v.abs();
     let s = if a < 10.0 { format!("{a:.1}") } else { format!("{a:.0}") };
@@ -520,6 +737,8 @@ pub struct UnitView {
     /// Top speed (world units / s; 0 for structures).
     pub speed: f32,
     pub econ: UnitEcon,
+    /// Phase 180: content-faction special-economy lines (biomass, wells, salvage).
+    pub special_lines: Vec<String>,
     /// Localized summary of active FA adjacency bonuses (`""` when neutral with no links).
     pub adj_line: String,
     /// Active touching-neighbour adjacency links (incoming and outgoing).
@@ -685,6 +904,7 @@ impl UnitView {
             range: u.max_range as f32 / SCALE as f32,
             speed: if u.speed > 0 { u.speed as f32 * TICK_HZ as f32 / SCALE as f32 } else { 0.0 },
             econ: unit_econ(world, u),
+            special_lines: faction_econ_lines(world, u),
             adj_line,
             adj_links,
             adj_details,
@@ -727,7 +947,15 @@ impl UnitView {
         parts.join("  ")
     }
 
+    /// Phase 180: separate produced / consumed lines plus faction specials.
+    pub fn econ_lines(&self) -> Vec<String> {
+        let mut v = self.econ.econ_lines();
+        v.extend(self.special_lines.iter().cloned());
+        v
+    }
+
     /// Economy line (`M +5.0  E -20`), empty when the unit has no flow.
+    #[allow(dead_code)] // net summary kept for tests; the panel uses `econ_lines`
     pub fn econ_line(&self) -> String {
         let e = self.econ;
         if e.is_zero() {
@@ -1793,5 +2021,231 @@ mod tests {
         let mv = UnitView::of(&w, mex, 1, None).unwrap();
         assert!((mv.econ.mass_in - 3.0).abs() < 0.01, "mex +50% mass output: {}", mv.econ.mass_in);
         assert!(mv.adj_line.contains("+50%"), "mex adj line shows +50%: {}", mv.adj_line);
+    }
+
+    // -----------------------------------------------------------------------
+    // Phase 180: building economy readout
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn phase180_idle_pgen_shows_production_without_consumption() {
+        let mut w = crate::skirmish::tests::test_world(180);
+        let pg = w.spawn_unit(0, "RP", (60 * SCALE, 60 * SCALE)).unwrap();
+        w.step();
+        let v = UnitView::of(&w, pg, 1, None).unwrap();
+        assert!((v.econ.energy_in - 20.0).abs() < 0.01, "pgen +20 E/s: {:?}", v.econ);
+        assert_eq!(v.econ.energy_out, 0.0);
+        assert_eq!(v.econ.econ_lines(), vec!["E +20".to_string()], "produced only, no net-only line");
+        assert!(v.econ.mass_line().is_none());
+        assert!(!v.econ.stalling);
+    }
+
+    #[test]
+    fn phase180_building_factory_shows_build_drain_split_from_upkeep() {
+        let mut w = crate::skirmish::tests::test_world(181);
+        let fac = w.spawn_unit(0, "RF", (60 * SCALE, 60 * SCALE)).unwrap();
+        w.step();
+        assert!(w.apply_command_direct(0, Command::Produce { factory: fac, unit_type: "RT".into(), count: 1 }));
+        w.step();
+        let v = UnitView::of(&w, fac, 1, None).unwrap();
+        assert!(v.econ.energy_out_active > 0.0, "build drain is active consumption: {:?}", v.econ);
+        assert!(v.econ.mass_out_active > 0.0, "{:?}", v.econ);
+        assert_eq!(v.econ.energy_out_upkeep, 0.0, "a factory has no upkeep: {:?}", v.econ);
+        let lines = v.econ_lines();
+        assert!(lines.iter().any(|l| l.starts_with("E -")), "consumed shown separately: {lines:?}");
+        assert!(lines.iter().all(|l| !l.contains("of")), "no stall wording while funded: {lines:?}");
+    }
+
+    #[test]
+    fn phase180_shield_shows_upkeep_consumption() {
+        let mut w = crate::skirmish::tests::test_world(182);
+        let sh = w.spawn_unit(0, "RSH", (60 * SCALE, 60 * SCALE)).unwrap();
+        w.step();
+        let v = UnitView::of(&w, sh, 1, None).unwrap();
+        assert!(v.econ.energy_out_upkeep > 0.0, "shield upkeep is consumption: {:?}", v.econ);
+        assert_eq!(v.econ.energy_out_active, 0.0, "{:?}", v.econ);
+        assert!(v.econ_lines().iter().any(|l| l.starts_with("E -")), "{:?}", v.econ_lines());
+    }
+
+    #[test]
+    fn phase180_fabricator_shows_production_and_upkeep_on_separate_lines() {
+        use crate::pathfinding::PathGrid;
+        use crate::skirmish::{ArmySetup, Skirmish};
+        let mut cat = crate::skirmish::tests::test_catalog();
+        let mut fab = cat.get("RP").unwrap().clone();
+        fab.id = "RFAB".into();
+        fab.mass_per_tick = 100;
+        fab.energy_per_tick = -5_000;
+        cat.types.insert("RFAB".into(), fab);
+        let mut w = Skirmish::new(
+            cat,
+            PathGrid::new(64, 64, 4 * SCALE),
+            (256 * SCALE, 256 * SCALE),
+            vec![],
+            &[
+                ArmySetup { name: "A".into(), faction: 0, start: (20 * SCALE, 20 * SCALE), team: 0 },
+                ArmySetup { name: "B".into(), faction: 1, start: (230 * SCALE, 230 * SCALE), team: 1 },
+            ],
+            183,
+        )
+        .unwrap();
+        let f = w.spawn_unit(0, "RFAB", (60 * SCALE, 60 * SCALE)).unwrap();
+        w.step();
+        let v = UnitView::of(&w, f, 1, None).unwrap();
+        assert!((v.econ.mass_in - 1.0).abs() < 0.01, "fabricator makes mass: {:?}", v.econ);
+        assert!((v.econ.energy_out_upkeep - 50.0).abs() < 0.5, "fabricator upkeep: {:?}", v.econ);
+        let lines = v.econ_lines();
+        assert!(lines.iter().any(|l| l.starts_with("M +")), "{lines:?}");
+        assert!(lines.iter().any(|l| l.starts_with("E -")), "{lines:?}");
+    }
+
+    #[test]
+    fn phase180_adjacency_factory_shows_base_and_bonus() {
+        use crate::pathfinding::PathGrid;
+        use crate::skirmish::{ArmySetup, Skirmish};
+        let cat = crate::skirmish::tests::test_catalog();
+        let mut w = Skirmish::new(
+            cat,
+            PathGrid::new(64, 64, 4 * SCALE),
+            (256 * SCALE, 256 * SCALE),
+            vec![],
+            &[
+                ArmySetup { name: "A".into(), faction: 0, start: (20 * SCALE, 20 * SCALE), team: 0 },
+                ArmySetup { name: "B".into(), faction: 1, start: (230 * SCALE, 230 * SCALE), team: 1 },
+            ],
+            184,
+        )
+        .unwrap();
+        let c = (120 * SCALE + SCALE / 2, 120 * SCALE + SCALE / 2);
+        let fac = w.spawn_unit(0, "RF", c).unwrap();
+        for p in w.adjacency_ring_slots(fac, "RP").into_iter().map(|(p, _)| p).take(4) {
+            w.spawn_unit(0, "RP", p).unwrap();
+        }
+        w.step();
+        assert!(w.apply_command_direct(0, Command::Produce { factory: fac, unit_type: "RT".into(), count: 1 }));
+        w.step();
+        let v = UnitView::of(&w, fac, 1, None).unwrap();
+        assert!((v.econ.energy_out_base - 250.0).abs() < 0.5, "base drain kept: {:?}", v.econ);
+        assert!(v.econ.energy_out < v.econ.energy_out_base, "adjacency reduces it: {:?}", v.econ);
+        let line = v.econ.energy_line().unwrap();
+        assert!(line.contains("base") && line.contains("ADJ"), "base + bonus on the line: {line}");
+    }
+
+    #[test]
+    fn phase180_stalled_army_shows_requested_vs_actual() {
+        let mut w = crate::skirmish::tests::test_world(185);
+        let sh = w.spawn_unit(0, "RSH", (60 * SCALE, 60 * SCALE)).unwrap();
+        w.step();
+        w.bench_set_resources(0, 0, 0);
+        for _ in 0..5 {
+            w.step();
+        }
+        let v = UnitView::of(&w, sh, 1, None).unwrap();
+        assert!(v.econ.stalling, "empty storage + upkeep = stalling: {:?}", v.econ);
+        assert!(v.econ.energy_out_actual < v.econ.energy_out, "actual below requested: {:?}", v.econ);
+        let line = v.econ.energy_line().unwrap();
+        assert!(line.contains(" of "), "requested vs actual: {line}");
+    }
+
+    #[test]
+    fn phase180_selection_totals_and_group_hover_econ() {
+        let mut w = crate::skirmish::tests::test_world(186);
+        let a = w.spawn_unit(0, "RP", (60 * SCALE, 60 * SCALE)).unwrap();
+        let b = w.spawn_unit(0, "RP", (70 * SCALE, 60 * SCALE)).unwrap();
+        w.step();
+        let tot = selection_econ(&w, &[a, b]);
+        assert!((tot.energy_in - 40.0).abs() < 0.01, "two pgens summed: {tot:?}");
+        assert_eq!(tot.econ_lines(), vec!["E +40".to_string()]);
+        let mut s = PlaySession::new(w, 0, false, 1);
+        s.selected = vec![a, b];
+        let groups = s.selection_grid_groups();
+        assert_eq!(groups.len(), 1);
+        let tt = crate::hud::hud_tooltip(
+            &s,
+            &crate::hud::HudLayout::compute(&s, 1280, 720),
+            crate::hud::HudAction::SelGroup(0),
+        );
+        assert!(tt.iter().any(|l| l.contains("E +40")), "group hover shows its totals: {tt:?}");
+    }
+
+    #[test]
+    fn phase180_structure_hover_tooltip_own_allied_enemy() {
+        use crate::pathfinding::PathGrid;
+        use crate::skirmish::{ArmySetup, Skirmish};
+        let mut w = Skirmish::new(
+            crate::skirmish::tests::test_catalog(),
+            PathGrid::new(64, 64, 4 * SCALE),
+            (256 * SCALE, 256 * SCALE),
+            vec![],
+            &[
+                ArmySetup { name: "A".into(), faction: 0, start: (20 * SCALE, 20 * SCALE), team: 0 },
+                ArmySetup { name: "B".into(), faction: 1, start: (60 * SCALE, 20 * SCALE), team: 0 },
+                ArmySetup { name: "C".into(), faction: 0, start: (230 * SCALE, 230 * SCALE), team: 1 },
+            ],
+            187,
+        )
+        .unwrap();
+        let own = w.spawn_unit(0, "RP", (60 * SCALE, 60 * SCALE)).unwrap();
+        let ally = w.spawn_unit(1, "RP", (80 * SCALE, 60 * SCALE)).unwrap();
+        let foe = w.spawn_unit(2, "RP", (100 * SCALE, 60 * SCALE)).unwrap();
+        w.step();
+        let mut s = PlaySession::new(w, 0, false, 1);
+        s.selected.clear();
+        s.ui.hover_unit = Some(own);
+        let tt = crate::hud::structure_hover_tooltip(&s).expect("own structure tooltip");
+        assert!(tt.iter().any(|l| l.contains("E +")), "{tt:?}");
+        s.ui.hover_unit = Some(ally);
+        assert!(crate::hud::structure_hover_tooltip(&s).is_some(), "allied structures show it too");
+        s.ui.hover_unit = Some(foe);
+        assert!(crate::hud::structure_hover_tooltip(&s).is_none(), "enemy structures show nothing");
+    }
+
+    #[test]
+    fn phase180_content_faction_special_lines() {
+        use crate::pathfinding::PathGrid;
+        use crate::skirmish::{ArmySetup, Skirmish};
+        let content = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("content/farust-content");
+        let cat = crate::skirmish::Catalog::from_roots_with_mods(
+            std::path::Path::new("/nonexistent"),
+            crate::faction::tests::synthetic_fa_roots(),
+            &[crate::mods::Mod::load_dir(&content).expect("content package")],
+        )
+        .expect("content catalog");
+        let ri = cat.faction_index("rustborn").expect("rustborn");
+        let li = cat.faction_index("lattice").expect("lattice");
+        let bi = cat.faction_index("bloom").expect("bloom");
+        let mut w = Skirmish::new(
+            cat,
+            PathGrid::new(128, 128, 4 * SCALE),
+            (512 * SCALE, 512 * SCALE),
+            vec![],
+            &[
+                ArmySetup { name: "R".into(), faction: ri, start: (60 * SCALE, 60 * SCALE), team: 0 },
+                ArmySetup { name: "L".into(), faction: li, start: (200 * SCALE, 60 * SCALE), team: 1 },
+                ArmySetup { name: "B".into(), faction: bi, start: (350 * SCALE, 350 * SCALE), team: 2 },
+            ],
+            188,
+        )
+        .unwrap();
+        // Rustborn salvage: the foreman's hold is its own line.
+        let foreman = w.spawn_unit(0, "RUSTBORN_FOREMAN", (70 * SCALE, 70 * SCALE)).unwrap();
+        let v = UnitView::of(&w, foreman, 1, None).unwrap();
+        assert!(
+            v.special_lines.iter().any(|l| l.contains("Salvage hold")),
+            "rustborn hold line: {:?}",
+            v.special_lines
+        );
+        // Lattice well without a network: offline line.
+        let well = w.spawn_unit(1, "LATTICE_WELL", (210 * SCALE, 70 * SCALE)).unwrap();
+        w.step();
+        let v = UnitView::of(&w, well, 1, None).unwrap();
+        assert!(v.special_lines.iter().any(|l| l.contains("Lattice well")), "well line: {:?}", v.special_lines);
+        // Bloom tap root grows biomass; standing on it is its own line.
+        let tap = w.spawn_unit(2, "BLOOM_TAP_ROOT", (360 * SCALE, 360 * SCALE)).unwrap();
+        for _ in 0..320 {
+            w.step();
+        }
+        let v = UnitView::of(&w, tap, 1, None).unwrap();
+        assert!(v.special_lines.iter().any(|l| l.contains("Biomass")), "biomass line: {:?}", v.special_lines);
     }
 }

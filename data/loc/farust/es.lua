@@ -1672,3 +1672,16 @@ osk.ime_note="Chino / japonés / coreano: usa el método de entrada del sistema 
 tt.pad_row="Elige qué hace este botón del mando en la partida"
 tt.osk_key="Escribir esta tecla"
 ui.ui_scale_handheld="PORTÁTIL"
+
+-- Phase 180: building economy readout.
+hud.e180.of="de"
+hud.e180.base="base"
+hud.e180.well="Pozo Lattice"
+hud.e180.offline="sin conexión"
+hud.e180.field_out="Fuera del campo de control"
+hud.e180.field_overcap="Red sobre capacidad"
+hud.e180.severed="Separado de las raíces"
+hud.e180.biomass="Biomasa"
+hud.e180.mutating="Mutando"
+hud.e180.salvage_hold="Bodega de salvamento"
+hud.e180.rebuilding="Reconstruyendo"

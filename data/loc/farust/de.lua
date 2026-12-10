@@ -1537,3 +1537,16 @@ osk.ime_note="Chinesisch / Japanisch / Koreanisch: Eingabemethode des Systems od
 tt.pad_row="Wählen, was diese Gamepad-Taste im Spiel tut"
 tt.osk_key="Diese Taste tippen"
 ui.ui_scale_handheld="HANDHELD-MODUS"
+
+-- Phase 180: building economy readout.
+hud.e180.of="von"
+hud.e180.base="Basis"
+hud.e180.well="Lattice-Brunnen"
+hud.e180.offline="offline"
+hud.e180.field_out="Außerhalb des Kontrollfelds"
+hud.e180.field_overcap="Netzwerk über Kapazität"
+hud.e180.severed="Von Wurzeln getrennt"
+hud.e180.biomass="Biomasse"
+hud.e180.mutating="Mutiert"
+hud.e180.salvage_hold="Bergungsfracht"
+hud.e180.rebuilding="Wiederaufbau"

@@ -1673,3 +1673,16 @@ osk.ime_note="Čínština / japonština / korejština: použijte systémovou met
 tt.pad_row="Vyberte, co toto tlačítko dělá v zápase"
 tt.osk_key="Napsat tuto klávesu"
 ui.ui_scale_handheld="PŘENOSNÝ"
+
+-- Phase 180: building economy readout.
+hud.e180.of="z"
+hud.e180.base="základ"
+hud.e180.well="Studna Lattice"
+hud.e180.offline="offline"
+hud.e180.field_out="Mimo kontrolní pole"
+hud.e180.field_overcap="Síť nad kapacitou"
+hud.e180.severed="Odříznut od kořenů"
+hud.e180.biomass="Biomasa"
+hud.e180.mutating="Mutuje"
+hud.e180.salvage_hold="Náklad záchrany"
+hud.e180.rebuilding="Obnova"

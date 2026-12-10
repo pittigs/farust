@@ -1669,3 +1669,16 @@ osk.ime_note="Chinese / Japanese / Korean: use the system input method or the St
 tt.pad_row="Choose what this gamepad button does in a match"
 tt.osk_key="Type this key"
 ui.ui_scale_handheld="HANDHELD"
+
+-- Phase 180: building economy readout.
+hud.e180.of="of"
+hud.e180.base="base"
+hud.e180.well="Lattice well"
+hud.e180.offline="offline"
+hud.e180.field_out="Outside control field"
+hud.e180.field_overcap="Network over capacity"
+hud.e180.severed="Severed from roots"
+hud.e180.biomass="Biomass"
+hud.e180.mutating="Mutating"
+hud.e180.salvage_hold="Salvage hold"
+hud.e180.rebuilding="Rebuilding"

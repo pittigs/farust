@@ -1673,3 +1673,16 @@ osk.ime_note="중국어 / 일본어 / 한국어: 시스템 입력기나 Steam �
 tt.pad_row="이 게임패드 버튼이 경기에서 하는 일을 선택"
 tt.osk_key="이 키 입력"
 ui.ui_scale_handheld="휴대 모드"
+
+-- Phase 180: building economy readout.
+hud.e180.of="중"
+hud.e180.base="기본"
+hud.e180.well="격자 우물"
+hud.e180.offline="오프라인"
+hud.e180.field_out="제어장 밖"
+hud.e180.field_overcap="네트워크 과부하"
+hud.e180.severed="뿌리와 단절"
+hud.e180.biomass="바이오매스"
+hud.e180.mutating="변이 중"
+hud.e180.salvage_hold="회수 화물"
+hud.e180.rebuilding="재건 중"
