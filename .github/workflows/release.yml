@@ -1,6 +1,8 @@
 # Phase 57: tagged releases (`git tag v1.0.0 && git push --tags`) build and publish
 # archives for Linux (x86_64 + aarch64, plus an x86_64 AppImage), Windows and macOS
 # (Apple Silicon + Intel) after the full test suite passed on each runner.
+# Phase 166: Windows on ARM (windows-11-arm, aarch64-pc-windows-msvc) next to Windows x86_64;
+# the Windows archive name takes the architecture from `farust version`.
 # Phase 165: player downloads are named after the game (`frontier-rift-<version>-<os>-<arch>`,
 # `Frontier_Rift-<version>-<arch>.AppImage`); the binary, server build and legacy assets stay `farust`.
 # Phase 96: each platform also uploads its bare binary as `farust-rules<N>-<os>-<arch>`, the
@@ -25,7 +27,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, macos-latest, macos-15-intel]
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, windows-11-arm, macos-latest, macos-15-intel]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     steps:
@@ -49,7 +51,10 @@ jobs:
         run: |
           cargo build --release --locked
           $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
-          $name = "frontier-rift-$version-windows-x86_64"
+          # x86_64 or aarch64 (Windows on ARM), as `farust version` reports it.
+          $arch = [regex]::Match((& target/release/farust.exe version), ', windows/([a-z0-9_]+), build').Groups[1].Value
+          if (-not $arch) { throw "could not read the architecture from farust version" }
+          $name = "frontier-rift-$version-windows-$arch"
           $stage = "dist/$name"
           New-Item -ItemType Directory -Force -Path "$stage/docs", "$stage/missions", "$stage/examples" | Out-Null
           Copy-Item target/release/farust.exe, README.md $stage

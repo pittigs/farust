@@ -21,7 +21,7 @@ same archive for the host (or a given `--target`).
 ## Before tagging
 
 - [ ] `Cargo.toml` `version = "1.0.0"`; update the `<release>` entry in the metainfo.
-- [ ] CI green on all runners: Linux x86_64 + aarch64, Windows, macOS arm64 + x86_64
+- [ ] CI green on all runners: Linux x86_64 + aarch64, Windows x86_64 + aarch64 (Windows on ARM), macOS arm64 + x86_64
       (tests incl. `golden_hashes_pin_cross_platform_determinism`, sim golden
       `35db8f2bd7a6faf2`, parser fuzzers).
 - [ ] Server build (Phase 157): `packaging/package.sh server` →

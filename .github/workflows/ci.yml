@@ -4,7 +4,7 @@
 # nightly.yml instead.
 #
 # Layout (each box is a parallel job; target wall time <= 15 min, see docs/PLAN.md Phase 119):
-#   build (5 OS)  --nextest archive-->  test shards (3 each; macos-latest: 2)
+#   build (6 OS)  --nextest archive-->  test shards (3 each; macos-latest: 2)
 #   fmt           clippy x5 (host, --features steam, windows-gnu, macOS arm64, macOS x86_64)
 #   cli + perf gate (CLI sim golden, parser fuzzers, ticks/s vs base)
 #   docs          (Phase 116: mdBook site over docs/modding; any mdBook warning fails it)
@@ -12,7 +12,8 @@
 #
 # History: Phase 58 clippy denies warnings; Phase 86 adds the steam-feature clippy; Phase 91
 # adds the perf gate (head ticks/s within 10 % of the base, both built in the same job).
-# macos-13 is retired; macos-15-intel is the x86_64 macOS runner.
+# macos-13 is retired; macos-15-intel is the x86_64 macOS runner. Phase 166 adds Windows on ARM
+# (windows-11-arm: native aarch64-pc-windows-msvc build and tests).
 name: CI
 
 on:
@@ -37,7 +38,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, macos-latest, macos-15-intel]
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, windows-11-arm, macos-latest, macos-15-intel]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
@@ -73,6 +74,9 @@ jobs:
           - { os: windows-latest, shard: 1, shards: 3 }
           - { os: windows-latest, shard: 2, shards: 3 }
           - { os: windows-latest, shard: 3, shards: 3 }
+          - { os: windows-11-arm, shard: 1, shards: 3 }
+          - { os: windows-11-arm, shard: 2, shards: 3 }
+          - { os: windows-11-arm, shard: 3, shards: 3 }
           # macOS runners have a concurrency limit of 5: the fast arm64 runner takes two
           # shards, the slow Intel runner three.
           - { os: macos-latest, shard: 1, shards: 2 }

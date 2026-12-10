@@ -103,6 +103,8 @@ pub(super) fn load_menu_images(game_dir: &Path) -> ImageStore {
     if !images.contains("bg") {
         images.load_scd_textures(game_dir, &[("bg", "textures/ui/common/marketing/splash.dds")]);
     }
+    // Phase 166: the Frontier Rift emblem is embedded, so it shows without a game folder too.
+    images.insert(crate::branding::MENU_EMBLEM, crate::branding::menu_emblem());
     images
 }
 

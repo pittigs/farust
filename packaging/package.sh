@@ -90,7 +90,13 @@ if [[ $server -eq 0 && -z "$target" && "$(uname -s)" == "Linux" ]] && command -v
   cp "$bin_dir/farust" "$appdir/usr/bin/"
   cp packaging/linux/eu.frontierrift.FrontierRift.desktop "$appdir/" "$appdir/usr/share/applications/"
   cp packaging/linux/eu.frontierrift.FrontierRift.metainfo.xml "$appdir/usr/share/metainfo/"
-  cp assets/icon.svg "$appdir/eu.frontierrift.FrontierRift.svg"
+  # Phase 166: the Frontier Rift emblem (AppDir root icon + hicolor theme sizes).
+  cp assets/branding/emblem.svg "$appdir/eu.frontierrift.FrontierRift.svg"
+  cp assets/branding/icons/icon-256.png "$appdir/.DirIcon"
+  install -Dm644 assets/branding/emblem.svg "$appdir/usr/share/icons/hicolor/scalable/apps/eu.frontierrift.FrontierRift.svg"
+  for s in 16 24 32 48 64 128 256 512; do
+    install -Dm644 "assets/branding/icons/icon-$s.png" "$appdir/usr/share/icons/hicolor/${s}x${s}/apps/eu.frontierrift.FrontierRift.png"
+  done
   printf '#!/bin/sh\nexec "$(dirname "$(readlink -f "$0")")/usr/bin/farust" "$@"\n' > "$appdir/AppRun"
   chmod +x "$appdir/AppRun"
   ARCH="$(uname -m)" appimagetool "$appdir" "dist/Frontier_Rift-$version-$(uname -m).AppImage"

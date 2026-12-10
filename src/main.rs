@@ -28,6 +28,7 @@ mod audio_play;
 mod balance_parity;
 mod base_manager;
 mod blueprint;
+mod branding;
 mod camera;
 mod campaign;
 mod caster;

@@ -13,6 +13,12 @@ rift of light rising from it, the name in Michroma, and the genre line in Chakra
 | `emblem-small.svg` | simplified emblem for 16–48 px (no stars, no blur, thicker lines) |
 | `banner.svg`, `banner.png` | 1280×640 README / GitHub social preview / homepage banner |
 | `icons/icon-N.png`, `icons/frontier-rift.ico` | app icons 16–1024 px and a Windows .ico |
+| `ui/menu-emblem-192.png` | the emblem the main menu draws next to the title |
+
+In the game (Phase 166): `src/branding.rs` embeds `icons/icon-64.png` as the window icon of
+every game window and `ui/menu-emblem-192.png` for the main menu; `build.rs` puts
+`icons/frontier-rift.ico` into `farust.exe` on Windows; the Linux packages (AppImage, Flatpak)
+install `emblem.svg` plus the hicolor PNG sizes 16–512 as `eu.frontierrift.FrontierRift`.
 
 All text is converted to outlines, so the SVGs need no installed font.
 Regenerate everything with `python3 scripts/branding/make_logo.py`, which needs fontTools,

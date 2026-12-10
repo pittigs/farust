@@ -64,6 +64,8 @@ const UNIT_CAPS: [u32; 6] = [250, 500, 1000, 1500, 2000, 0];
 /// Phase 104: main menu entries and their vertical pitch.
 const MAIN_ENTRIES: usize = 10;
 const MAIN_PITCH: f32 = 44.0;
+/// Phase 166: side of the main-menu emblem (logical px; 192 px source covers UI scale 200 %).
+const MENU_EMBLEM_SIZE: f32 = 96.0;
 
 /// Phase 103: display name of a unit cap (`0` = unlimited).
 pub(crate) fn unit_cap_label(cap: u32) -> String {
@@ -1608,8 +1610,17 @@ impl MenuState {
         let bx = (w * 0.08).max(48.0);
         // Phase 165: the game's own title as text (never the Supreme Commander logo from the FA
         // data) and a neutral tagline; the engine name is credited in `farust version` and docs.
-        c.text(bx, 48.0, title(46.0), &crate::loc::tr("ui.menu.game_title", "FRONTIER RIFT"), theme::GOLD);
-        c.text(bx + 4.0, 104.0, bold(16.0), &crate::loc::tr("ui.menu.tagline", "REAL-TIME STRATEGY"), theme::ACCENT);
+        // Phase 166: the Frontier Rift emblem to the left of both, like the horizontal logo
+        // (the text stays text, so it is translated and sharp at every UI scale).
+        let tx =
+            if c.image(crate::branding::MENU_EMBLEM, Rect::new(bx, 30.0, MENU_EMBLEM_SIZE, MENU_EMBLEM_SIZE), [1.0; 4])
+            {
+                bx + MENU_EMBLEM_SIZE + 18.0
+            } else {
+                bx
+            };
+        c.text(tx, 48.0, title(46.0), &crate::loc::tr("ui.menu.game_title", "FRONTIER RIFT"), theme::GOLD);
+        c.text(tx + 4.0, 104.0, bold(16.0), &crate::loc::tr("ui.menu.tagline", "REAL-TIME STRATEGY"), theme::ACCENT);
 
         let lang = self.preview_lang();
         let tr = |k: &str, fb: &str| crate::loc::tr_lang(&lang, k, fb);

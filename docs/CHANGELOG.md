@@ -10,6 +10,12 @@ of every phase are in `docs/PLAN.md`.
 
 ### rules v29 — current (protocol v31, replay header v9, settings schema 16)
 
+- **Phase 166: the Frontier Rift logo** (no rules change). The main menu shows the emblem
+  next to the title; every game window uses it as its icon, and Linux windows carry the app
+  id `eu.frontierrift.FrontierRift` (Wayland app_id / X11 WM_CLASS) so the desktop matches
+  them to the installed launcher; `farust.exe` has the icon and version details; the
+  AppImage and Flatpak install the emblem in all icon sizes. New download: Windows on ARM
+  (`frontier-rift-<version>-windows-aarch64.zip`).
 - **Phase 165: the game is now called Frontier Rift** (no rules change). Window titles,
   the main-menu title (with the tagline "Real-time strategy"), the desktop / AppStream /
   Flatpak packaging (app id `eu.frontierrift.FrontierRift`) and the download names carry

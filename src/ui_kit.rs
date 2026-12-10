@@ -1764,7 +1764,7 @@ impl WindowGpu {
             .with_title(title)
             .with_inner_size(PhysicalSize::new(size.0, size.1))
             .with_min_inner_size(PhysicalSize::new(800u32, 600u32));
-        let attrs = crate::settings::apply_window_attrs(attrs);
+        let attrs = crate::branding::apply_window_attrs(crate::settings::apply_window_attrs(attrs));
         let window = Arc::new(event_loop.create_window(attrs).map_err(|e| format!("failed to create window: {e}"))?);
         let instance = crate::gpu_ctx::instance();
         let surface =

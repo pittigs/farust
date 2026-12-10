@@ -31,3 +31,8 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 # Index loops over several parallel arrays read clearer than zipped iterators; clippy 1.100
 # widened this lint to loops that also index other arrays, which CI (latest stable) rejects.
 needless_range_loop = "allow"
+
+# Phase 166: embeds assets/branding/icons/frontier-rift.ico into farust.exe (build.rs). Build
+# dependencies follow the host, so only Windows hosts (MSVC rc.exe / GNU windres) pull it in.
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3"
