@@ -293,3 +293,24 @@ fn formation_detour_field_leads_around_the_wall_through_the_gap() {
     w.run(1500);
     assert!(ids.iter().all(|id| w.unit(*id).unwrap().orders.is_empty()), "everyone arrived");
 }
+
+/// Hostile coordinates are clamped where commands enter the sim; real orders pass unchanged.
+#[test]
+fn command_coordinates_are_bounded() {
+    use crate::skirmish::{COMMAND_COORD_BOUND, Command};
+    let m = Command::FormationMove {
+        units: vec![1],
+        x: i64::MAX,
+        y: i64::MIN,
+        facing_mrad: 7,
+        spacing: i64::MAX,
+        queue: false,
+    };
+    let Command::FormationMove { x, y, facing_mrad, spacing, .. } = m.bounded() else { unreachable!() };
+    assert_eq!((x, y, facing_mrad, spacing), (COMMAND_COORD_BOUND, -COMMAND_COORD_BOUND, 7, COMMAND_COORD_BOUND));
+    let real = Command::Move { units: vec![1], x: 81_920_000, y: -5, queue: true };
+    assert_eq!(real.clone().bounded(), real);
+    let f = Command::Ferry { transports: vec![], from: (i64::MIN, 3), to: (4, i64::MAX), queue: false };
+    let Command::Ferry { from, to, .. } = f.bounded() else { unreachable!() };
+    assert_eq!((from, to), ((-COMMAND_COORD_BOUND, 3), (4, COMMAND_COORD_BOUND)));
+}

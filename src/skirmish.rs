@@ -3402,6 +3402,50 @@ pub enum Command {
     },
 }
 
+/// Largest coordinate (and formation spacing) a command may carry, in sim units. About three
+/// times the side of the largest FA map (81.92 km), so no real order is ever changed, while
+/// squared distances of bounded values still fit an `i64`.
+pub const COMMAND_COORD_BOUND: i64 = 1 << 28;
+
+impl Command {
+    /// The command with every coordinate clamped to [`COMMAND_COORD_BOUND`]. A hostile peer
+    /// or a corrupt replay / save may send any `i64`; formation and pathing maths would
+    /// overflow on those before the map clamp runs (the `sim.commands` fuzz target).
+    pub fn bounded(mut self) -> Self {
+        let b = |v: &mut i64| *v = (*v).clamp(-COMMAND_COORD_BOUND, COMMAND_COORD_BOUND);
+        match &mut self {
+            Command::Move { x, y, .. }
+            | Command::AttackMove { x, y, .. }
+            | Command::Build { x, y, .. }
+            | Command::Rally { x, y, .. }
+            | Command::Reclaim { x, y, .. }
+            | Command::LaunchMissile { x, y, .. }
+            | Command::Patrol { x, y, .. }
+            | Command::AttackGround { x, y, .. }
+            | Command::MoveWaypoint { x, y, .. }
+            | Command::Ping { x, y, .. }
+            | Command::Teleport { x, y, .. }
+            | Command::Unload { x, y, .. } => {
+                b(x);
+                b(y);
+            }
+            Command::FormationMove { x, y, spacing, .. } => {
+                b(x);
+                b(y);
+                b(spacing);
+            }
+            Command::Ferry { from, to, .. } => {
+                b(&mut from.0);
+                b(&mut from.1);
+                b(&mut to.0);
+                b(&mut to.1);
+            }
+            _ => {}
+        }
+        self
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuildJob {
     pub unit_type: String,
@@ -6105,7 +6149,7 @@ impl Skirmish {
 
     /// Applies an external command directly (used by replay / lockstep turn sync).
     pub fn apply_command_direct(&mut self, army: ArmyId, cmd: Command) -> bool {
-        let ok = self.army(army).is_some_and(|a| !a.defeated) && self.apply_command(army, cmd);
+        let ok = self.army(army).is_some_and(|a| !a.defeated) && self.apply_command(army, cmd.bounded());
         if ok {
             self.commands_applied += 1;
             self.apm_log.push_back((self.tick, army));

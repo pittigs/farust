@@ -32,6 +32,12 @@ of every phase are in `docs/PLAN.md`.
   F1 hotkey overlay or the gamepad overlay, and the Gamepad tab header counts pad
   buttons. New README screenshot; `docs/PLAY-SESSION.md` is the owner's checklist for the
   two play sessions that finish the sign-off.
+- **Hostile command coordinates are clamped** (no rules or protocol change). Every command
+  now has its coordinates and formation spacing bounded to 2^28 sim units (about three times
+  the largest map) where it enters the sim. A corrupt replay or a hostile peer could send any
+  `i64`, which overflowed formation and pathing maths before the map clamp ran (debug builds
+  panicked; the CI-sized `sim.commands` fuzz run found it). Real orders never come near the
+  bound, so the sim hash and every golden pin are unchanged.
 - **Phase 180: building economy readout** (no rules or protocol change). The unit view
   now shows mass and energy as separate produced and consumed rates per second, live,
   with upkeep, build / upgrade / enhancement drain and the adjacency base plus bonus;
