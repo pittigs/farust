@@ -8901,13 +8901,20 @@ strings localized in all 11 languages (`data/loc/farust/*.lua`).
   (0 clipped / 0 overlap / 0 pseudo_overflow on all `HUD/*` states). Rewrote
   `docs/ui-audit/baseline.json` for the 18 added states; closed U-28 and filed remaining HUD
   findings as U-32 (small targets), U-33 (bar/button/header contrast) and U-34 (`A-SPC` keycap).
+- **Phase 172 follow-up (2026-12-10, `t3/hud-audit-fixes`):** closed U-32–U-34. Command-cluster
+  hit areas are now ≥ 24 logical px inside the existing Phase 142 panels; HUD contrast reaches
+  4.5 : 1 (dark pill on HP/build bars, darker stall glow, darkened active/header fills, disabled
+  text exempt via the HUD recorder's `disabled` flag); the alert keycap uses the shared
+  `keymap::chord_display` with loc keys in all 11 languages. `docs/ui-audit/baseline.json` lowered
+  (contrast 563 → 351, small_target 494 → 218, untranslated 2310 → 2264; all `HUD/*` at 0).
+  Before / after snapshots in `docs/phase172/followup/` (EN + DE, 1920×1080, `--snapshot-human`).
 - **Open:**
   - Owner hands-on play check: "can you read your economy at a glance", confirm alert feed
     readability and jump-to feel (`Alt+Space`), and verify health / shield bars in live play.
   - Adding the short Phase 172 playtest item to `docs/PLAY-SESSION.md` once that file is
     created.
-  - Remaining HUD audit polish tracked in `docs/UI-ISSUES.md`: U-32 (command-cluster small
-    targets), U-33 (bar / stall-row / active-button / header contrast), U-34 (alert keycap localisation).
+  - HUD audit polish U-32–U-34 is fixed (see the follow-up note above); remaining menu-side
+    audit rows stay with their owning phases in `docs/UI-ISSUES.md`.
 
 ### Phase 173 — Interaction depth II (implemented; awaiting the owner's sign-off)
 Starting point: formation drag, area reclaim / repair (`Ctrl+RMB`), drag lines, templates,

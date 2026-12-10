@@ -1278,14 +1278,13 @@ pub(crate) fn build_hud_geometry_audited(
     crate::ui_parity::set_thread_ui_clock(Some(0.0));
     THREAD_HUD_FONTS.with(|f| *f.borrow_mut() = Some(fonts));
     HUD_AUDIT.with(|c| {
-        *c.borrow_mut() =
-            Some(HudAuditRecorder {
-                log: DrawLog::default(),
-                w: layout.width,
-                h: layout.height,
-                pending_bounds: None,
-                pending_disabled: false,
-            });
+        *c.borrow_mut() = Some(HudAuditRecorder {
+            log: DrawLog::default(),
+            w: layout.width,
+            h: layout.height,
+            pending_bounds: None,
+            pending_disabled: false,
+        });
     });
     let _guard = Guard;
     let geo = build_hud_geometry_impl(session, map, camera, width, height, theme, false);
@@ -2976,8 +2975,7 @@ fn draw_economy_panel(session: &PlaySession, layout: &HudLayout, b: &mut HudBufs
         // Right column: separate gross +income (green) and -expense (red), FA `economy_mini.lua`.
         let rx_end = rx + rw - 5.0;
         let inc_col = [0.72, 0.96, 0.42, 1.0];
-        let exp_col =
-            if crate::settings::colorblind() { [1.0, 0.82, 0.74, 1.0] } else { [1.0, 0.78, 0.70, 1.0] };
+        let exp_col = if crate::settings::colorblind() { [1.0, 0.82, 0.74, 1.0] } else { [1.0, 0.78, 0.70, 1.0] };
         b.draw_px_right(rx_end, ry + 2.0, 10.5, true, &res.income_text(), right_col_w, inc_col);
         b.draw_px_right(rx_end, ry + 15.5, 10.5, true, &res.expense_text(), right_col_w, exp_col);
     }
@@ -3109,7 +3107,7 @@ fn draw_alert_feed(session: &PlaySession, layout: &HudLayout, b: &mut HudBufs) {
     }
     let visible = session.alerts.visible(session.world.tick());
     let keymap = crate::keymap::active();
-    let jump_lbl = keymap.label(crate::keymap::Action::JumpLastAlert).unwrap_or_default();
+    let jump_lbl = keymap.display_label(crate::keymap::Action::JumpLastAlert).unwrap_or_default();
     let first_spatial = visible.iter().position(|e| e.world_pos.is_some());
 
     for &(r, idx) in &layout.alerts {

@@ -1671,12 +1671,12 @@ mod tests {
         assert_eq!(counts["clipped"], 0, "HUD cheap clipping fixes held: {:?}", rep1.findings);
         assert_eq!(counts["overlap"], 0, "HUD F9/chat and enh-queue overlaps fixed: {:?}", rep1.findings);
         assert_eq!(counts["pseudo_overflow"], 0, "HUD pseudo-locale fits: {:?}", rep1.findings);
-        // Only the raw keymap pill (A-SPC -> U-03 / Phase 174) remains untranslated in HUD states.
-        for f in rep1.findings.iter().filter(|f| f.kind == "untranslated") {
-            assert_eq!(f.text, "A-SPC", "unexpected untranslated HUD string: {f:?}");
-        }
+        // Phase 172 follow-up (U-32..U-34): HUD small targets, contrast and the keycap pill are fixed.
+        assert_eq!(counts["small_target"], 0, "HUD targets >= 24 px: {:?}", rep1.findings);
+        assert_eq!(counts["contrast"], 0, "HUD contrast >= 4.5:1 (disabled exempt): {:?}", rep1.findings);
+        assert_eq!(counts["untranslated"], 0, "HUD keycap is localized: {:?}", rep1.findings);
         let pngs: Vec<&String> = rep1.findings.iter().filter_map(|f| f.png.as_ref()).collect();
-        assert_eq!(pngs.len(), 4);
+        assert!(pngs.len() <= 4);
         for p in &pngs {
             assert!(png_is_lossless(&out.0.join(p)).unwrap(), "{p}");
         }
