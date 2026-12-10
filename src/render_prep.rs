@@ -1537,6 +1537,15 @@ fn sample_job_pose(rig: &crate::sca::UnitRig, j: &PoseJob, out: &mut [[[f32; 4];
     rig.palette_from_pose_ex_into(&sc.pose, j.proc_pose, out);
 }
 
+thread_local! {
+    /// Phase 178: cached scratch for [`PalPiece::write`] (one unit's palette at a time).
+    static PAL_SCRATCH: std::cell::RefCell<Vec<[[f32; 4]; 4]>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Fill value of the scratch palette, so a matrix the posing skips never carries over from an
+/// earlier unit.
+const PAL_ZERO: [[f32; 4]; 4] = [[0.0; 4]; 4];
+
 /// One run of the frame's bone palette: ready matrices, or (Phase 74) pose jobs whose palettes
 /// are sampled at upload time straight into the GPU staging buffer.
 enum PaletteSeg {
@@ -1590,12 +1599,29 @@ impl PalPiece<'_, '_> {
         match self {
             Self::Mats(m, d) => d.copy_from_slice(m),
             Self::Poses(jobs, d) => {
-                let mut rest: &mut [[[f32; 4]; 4]] = d;
-                for j in jobs.iter() {
-                    let (o, tail) = std::mem::take(&mut rest).split_at_mut(pose_palette_len(assets, j));
-                    compute_pose_palette_into(assets, j, o);
-                    rest = tail;
-                }
+                // Phase 178: `d` is the GPU staging view (`write_buffer_with`). Posing reads the
+                // matrices it writes (parent bones, the ground fix), and on DX12 / UMA that
+                // memory is write-combined, so every read is uncached (~50 ms per frame on an
+                // Adreno X1-85). Pose into a cached per-thread scratch and copy each palette out
+                // with one sequential write.
+                PAL_SCRATCH.with(|sc| {
+                    let mut owned = Vec::new();
+                    let mut guard = sc.try_borrow_mut().ok();
+                    let scratch: &mut Vec<[[f32; 4]; 4]> = match guard.as_deref_mut() {
+                        Some(v) => v,
+                        None => &mut owned,
+                    };
+                    let mut rest: &mut [[[f32; 4]; 4]] = d;
+                    for j in jobs.iter() {
+                        let n = pose_palette_len(assets, j);
+                        let (o, tail) = std::mem::take(&mut rest).split_at_mut(n);
+                        scratch.clear();
+                        scratch.resize(n, PAL_ZERO);
+                        compute_pose_palette_into(assets, j, scratch);
+                        o.copy_from_slice(scratch);
+                        rest = tail;
+                    }
+                });
             }
         }
     }
