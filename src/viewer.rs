@@ -1270,6 +1270,31 @@ fn vs_particle(in: ParticleIn) -> VsOut {
 // - Additive particles return vec4(rgb * a, 0.0)
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    // Phase 181: procedural soft-profile ribbons (mode 8 = additive tracer/laser/beam,
+    // mode 9 = alpha smoke/contrail ribbon). U is across width [0..1], V is along length [0..1].
+    if (in.mode >= 7.5) {
+        let u_dist = abs(in.uv.x * 2.0 - 1.0);
+        let edge = 1.0 - smoothstep(0.70, 1.0, u_dist);
+        if (in.mode >= 8.5) {
+            let prof = exp(-u_dist * u_dist * 2.6) * edge;
+            let a = clamp(prof * in.color.a, 0.0, 1.0);
+            if (a < 0.008) {
+                discard;
+            }
+            return vec4<f32>(in.color.rgb * a, a);
+        }
+        let core = exp(-u_dist * u_dist * 5.5);
+        let halo = exp(-u_dist * u_dist * 1.9) * 0.45;
+        let tip = 1.0 - smoothstep(0.92, 1.0, in.uv.y);
+        let prof = (core + halo) * edge * mix(0.35, 1.0, tip);
+        let a = prof * in.color.a;
+        if (a < 0.004) {
+            discard;
+        }
+        let hot = mix(in.color.rgb, vec3<f32>(1.0, 0.99, 0.96), clamp(core * 0.55, 0.0, 0.55));
+        return vec4<f32>(hot * a * 1.85, 0.0);
+    }
+
     if (in.mode >= 3.5) {
         let layer = i32(in.tex_layer);
         var tex: vec4<f32>;

@@ -20,6 +20,17 @@ of every phase are in `docs/PLAN.md`.
   numbers above buildings. Bloom biomass, Lattice wells and fields, and the Rustborn
   salvage hold appear as their own lines; the salvage delivery rate is split out
   because holds empty into storage in one sim step, so no per-unit rate exists to read.
+- **Phase 181: projectiles that look right** (no rules or protocol change). Eliminated the
+  cross-map cyan-white lines seen during fights and replays (unselected builders no longer draw
+  full-map beams to queued build ghosts, and replays/spectate hide player build ghosts) and
+  removed the legacy flat opaque shot-slab drawn for non-beam weapons. Projectiles now render
+  at blueprint scale with `*_SpecTeam.dds` glow maps and true 3D interpolation, curved layered
+  FA `PolyTrails` and `BeamName` thruster/laser bolts strictly bounded to blueprint length with
+  soft-core ribbons and Phase 140 pixel floors at every zoom, muzzle flashes at the muzzle,
+  impacts at the real hit point, bounded shield-clipped weapon beams, and matching per-faction
+  styles for UEF, Cybran, Aeon, Seraphim, Verdant Bloom, The Lattice, and Rustborn (including
+  without an FA install). Added `farust effects strip projectile:<UNIT_ID>` and before/after
+  combat evidence plus 35 per-faction strips in `docs/phase181/`.
 - **Phase 175b: menu motion and UI performance** (no rules or protocol change). Menu
   buttons now press in, the main-menu hub panel and dropdown / dialog overlays slide and
   fade in (all at most 150 ms, all off with reduced motion), and dropdown lists ease

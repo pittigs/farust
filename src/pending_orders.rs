@@ -1465,28 +1465,14 @@ pub fn append_pending_overlays(
 
     // 2. Persistent build ghosts (stay visible from click/lockstep until the site starts),
     // drawn as the structure's Phase 60 rectangular box (same box as the queued-build checks).
-    for ghost in session.pending.persistent_build_ghosts_cached(world, session.human_army) {
-        let gx = ghost.x as f32 / scale;
-        let gz = ghost.y as f32 / scale;
-        let gy = sample_terrain_y(scmap, gx, gz) + 0.26;
-        let half = world.catalog().get(&ghost.unit_type).map(|t| t.box_half()).unwrap_or((2 * SCALE, 2 * SCALE));
-        let col = if ghost.in_flight { [0.32, 0.96, 0.88, 0.42] } else { [0.24, 0.86, 0.62, 0.34] };
-        let width = (0.14 * zb_sqrt).clamp(0.08, 0.45);
-        append_box_outline(verts, indices, scmap, RectBox::from_center(ghost.x, ghost.y, half), width, 0.26, col);
-        // Subtle link from the builder to its queued ghost if not already selected.
-        if let Some(b) = world.unit(ghost.builder)
-            && !session.selected.contains(&ghost.builder)
-        {
-            let (bx, bz) = interp.unit_visual_xz(b);
-            let by = sample_terrain_y(scmap, bx, bz) + 0.35;
-            append_beam(
-                verts,
-                indices,
-                [bx, by, bz],
-                [gx, gy + 0.09, gz],
-                0.15 * zb_sqrt,
-                [col[0], col[1], col[2], 0.20],
-            );
+    // Phase 181: skip in spectate / replay playback (no local player issuing builds) and never
+    // draw cross-map beams from unselected builders (selected builders show their order path in 1).
+    if !session.spectate && session.replay.is_none() {
+        for ghost in session.pending.persistent_build_ghosts_cached(world, session.human_army) {
+            let half = world.catalog().get(&ghost.unit_type).map(|t| t.box_half()).unwrap_or((2 * SCALE, 2 * SCALE));
+            let col = if ghost.in_flight { [0.32, 0.96, 0.88, 0.42] } else { [0.24, 0.86, 0.62, 0.34] };
+            let width = (0.14 * zb_sqrt).clamp(0.08, 0.45);
+            append_box_outline(verts, indices, scmap, RectBox::from_center(ghost.x, ghost.y, half), width, 0.26, col);
         }
     }
 
@@ -1966,5 +1952,40 @@ mod tests {
         assert_eq!(s.max_selected_units, 2000);
         assert!(s.passes_60fps_one_frame());
         assert!(probe.format_summary().contains("feedback_frames_max=1"));
+    }
+
+    /// Phase 181 regression: unselected engineers with distant queued build orders must NEVER
+    /// emit long cross-map beams (`append_beam`), and spectate / replay playback emits no
+    /// persistent build ghosts at all.
+    #[test]
+    fn phase181_unselected_build_ghosts_never_draw_cross_map_lines() {
+        let mut w = test_world(18102);
+        let acu = w.commander_of(0).unwrap().id;
+        let far_site = (220 * SCALE, 220 * SCALE);
+        w.issue(0, Command::Build { builder: acu, unit_type: "RP".into(), x: far_site.0, y: far_site.1, queue: false });
+        w.step();
+
+        let scmap = crate::ground_audit::synthetic_scmap(0.0);
+        let mut session = PlaySession::new(w, 0, false, 1);
+        session.selected.clear(); // builder is NOT selected
+        let (mut verts, mut indices) = (Vec::new(), Vec::new());
+        append_pending_overlays(&session, &scmap, &mut verts, &mut indices, 1.0);
+        // Every quad edge emitted (build-site footprint box only) must be short (< 20m), NEVER a
+        // 150m+ cross-map beam from the unselected builder to the site!
+        for tri in indices.as_chunks::<3>().0 {
+            let p0 = verts[tri[0] as usize].position;
+            let p1 = verts[tri[1] as usize].position;
+            let p2 = verts[tri[2] as usize].position;
+            for (a, b) in [(p0, p1), (p1, p2), (p2, p0)] {
+                let d = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2) + (b[2] - a[2]).powi(2)).sqrt();
+                assert!(d < 20.0, "unselected build ghost emitted long {d:.1}m segment ({a:?} -> {b:?})");
+            }
+        }
+        // In spectate mode, zero build ghost vertices are emitted for army 0.
+        session.spectate = true;
+        verts.clear();
+        indices.clear();
+        append_pending_overlays(&session, &scmap, &mut verts, &mut indices, 1.0);
+        assert!(verts.is_empty(), "spectate mode must not emit human_army build ghosts");
     }
 }

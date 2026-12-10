@@ -172,6 +172,8 @@ pub struct UnitVisual {
 pub struct ProjVisual {
     /// Interpolated world-space horizontal position `[x, z]` in meters.
     pub xz: [f32; 2],
+    /// Phase 181: interpolated world-space altitude `y` in meters (used by 3D direct-fire shells).
+    pub y: f32,
     /// Interpolated normalized flight progress `0.0..=1.0` along the trajectory arc.
     pub t_frac: f32,
     /// True when no previous tick was available (first frame / seek).
@@ -256,6 +258,7 @@ impl UnitMotion {
 struct ProjSnap {
     id: u32,
     xz: [f32; 2],
+    y: f32,
     ticks_lived: u32,
 }
 
@@ -263,6 +266,8 @@ struct ProjSnap {
 struct ProjMotion {
     prev_xz: [f32; 2],
     curr_xz: [f32; 2],
+    prev_y: f32,
+    curr_y: f32,
     prev_t_frac: f32,
     curr_t_frac: f32,
     snapped: bool,
@@ -273,6 +278,7 @@ impl ProjMotion {
     fn eval(&self, alpha: f32) -> ProjVisual {
         ProjVisual {
             xz: [lerp(self.prev_xz[0], self.curr_xz[0], alpha), lerp(self.prev_xz[1], self.curr_xz[1], alpha)],
+            y: lerp(self.prev_y, self.curr_y, alpha),
             t_frac: lerp(self.prev_t_frac, self.curr_t_frac, alpha).clamp(0.0, 1.0),
             snapped: self.snapped,
         }
@@ -410,7 +416,7 @@ fn raw_unit_visual(u: &Unit) -> UnitVisual {
 fn raw_proj_visual(p: &Projectile) -> ProjVisual {
     let scale = SCALE as f32;
     let t_frac = (p.ticks_lived as f32 / p.total_ticks.max(1) as f32).clamp(0.0, 1.0);
-    ProjVisual { xz: [p.pos.x as f32 / scale, p.pos.y as f32 / scale], t_frac, snapped: true }
+    ProjVisual { xz: [p.pos.x as f32 / scale, p.pos.y as f32 / scale], y: p.z as f32 / scale, t_frac, snapped: true }
 }
 
 // ---------------------------------------------------------------------------
@@ -585,12 +591,15 @@ impl RenderInterp {
         self.proj_motions.clear();
         for p in world.projectiles() {
             let xz = [p.pos.x as f32 / scale, p.pos.y as f32 / scale];
+            let y = p.z as f32 / scale;
             let tf = (p.ticks_lived as f32 / p.total_ticks.max(1) as f32).clamp(0.0, 1.0);
-            self.curr_projs.push(ProjSnap { id: p.id, xz, ticks_lived: p.ticks_lived });
+            self.curr_projs.push(ProjSnap { id: p.id, xz, y, ticks_lived: p.ticks_lived });
             self.proj_ids.push(p.id);
             self.proj_motions.push(ProjMotion {
                 prev_xz: xz,
                 curr_xz: xz,
+                prev_y: y,
+                curr_y: y,
                 prev_t_frac: tf,
                 curr_t_frac: tf,
                 snapped: true,
@@ -639,6 +648,7 @@ impl RenderInterp {
             }
             let prev = (ppi < prev_plen && self.prev_projs[ppi].id == p.id).then(|| &self.prev_projs[ppi]);
             let curr_xz = [p.pos.x as f32 / scale, p.pos.y as f32 / scale];
+            let curr_y = p.z as f32 / scale;
             let den = p.total_ticks.max(1) as f32;
             let curr_t = (p.ticks_lived as f32 / den).clamp(0.0, 1.0);
             let motion = if let Some(pp) = prev
@@ -647,6 +657,8 @@ impl RenderInterp {
                 ProjMotion {
                     prev_xz: pp.xz,
                     curr_xz,
+                    prev_y: pp.y,
+                    curr_y,
                     prev_t_frac: (pp.ticks_lived as f32 / den).clamp(0.0, 1.0),
                     curr_t_frac: curr_t,
                     snapped: false,
@@ -657,14 +669,24 @@ impl RenderInterp {
                 ProjMotion {
                     prev_xz: [p.start.x as f32 / scale, p.start.y as f32 / scale],
                     curr_xz,
+                    prev_y: p.start_z as f32 / scale,
+                    curr_y,
                     prev_t_frac: 0.0,
                     curr_t_frac: curr_t,
                     snapped: false,
                 }
             } else {
-                ProjMotion { prev_xz: curr_xz, curr_xz, prev_t_frac: curr_t, curr_t_frac: curr_t, snapped: true }
+                ProjMotion {
+                    prev_xz: curr_xz,
+                    curr_xz,
+                    prev_y: curr_y,
+                    curr_y,
+                    prev_t_frac: curr_t,
+                    curr_t_frac: curr_t,
+                    snapped: true,
+                }
             };
-            self.curr_projs.push(ProjSnap { id: p.id, xz: curr_xz, ticks_lived: p.ticks_lived });
+            self.curr_projs.push(ProjSnap { id: p.id, xz: curr_xz, y: curr_y, ticks_lived: p.ticks_lived });
             self.proj_ids.push(p.id);
             self.proj_motions.push(motion);
         }

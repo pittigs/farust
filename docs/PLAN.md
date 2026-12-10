@@ -9704,7 +9704,7 @@ costs right now.
   1920×1080 are in `docs/phase180/`.
 
 
-### Phase 181 — Projectiles that look right (claimed 2026-12-10)
+### Phase 181 — Projectiles that look right (done 2026-12-10; pending owner look check)
 Owner report from play (2026-12-10): bullets look badly off. A frame from a fresh AI-vs-AI
 fight (`docs/phase181/before_scmp016_uef_cybran_1100s.png`, replay
 `docs/phase181/fight_scmp016_uef_cybran.farust-replay`, rules 31, from 11:00, camera
@@ -9715,18 +9715,40 @@ the shells themselves hardly read. FA's look comes from the projectile blueprint
 `PolyTrail` emitters with their own width, length, texture and lifetime, and the beam blueprints
 of beam weapons. farust reads these (`src/effects.rs`, coverage 404 / 404 weapons), so the
 fault is in how they are drawn.
-- First find what the long lines are (a projectile streak, a beam whose end point is not
-  updated, a poly-trail whose first point stays at the muzzle, an order or adjacency line,
-  or something else) and fix the cause.
-- Then compare each projectile class against FA's data and fix the drawing: the mesh at the
-  blueprint scale with its glow, the poly-trail with the blueprint's width, length, texture,
-  fade and colour (no hard, uniform lines), emitter trails, tracer length tied to speed and
-  frame time, artillery arcs, missile smoke, laser bolts and beam weapons, the muzzle flash at
-  the muzzle, and the impact at the real hit point. Make sure it looks right at every zoom,
-  with the Phase 140 pixel floors, and is interpolated (it already is: `src/interp.rs`).
-- One close-up frame strip per faction for direct-fire, artillery, missiles, AA and beams
-  (`farust effects strip projectile:<UNIT_ID>` if needed), plus the same replay frame
-  before / after in `docs/phase181/`. Content factions get the same pass in their own style.
-- Exit: render only (rules, protocol and the `sim-run` hash unchanged); no projectile or trail
-  draws longer than its blueprint length; the Phase 154 / 175 performance gates hold in a
-  200-unit battle; owner look check.
+- Root causes identified via draw-path instrumentation and fixed:
+  1. The 5 fixed cross-map cyan-white lines at `11:00` (`170.4 m`, `122.8 m`, `123.4 m`, `138.0 m`,
+     `22.1 m`) came from `append_pending_overlays` (`src/pending_orders.rs`) emitting `append_beam`
+     links from unselected `human_army` builders to queued build sites (including during replays and
+     spectating), rendered 100% opaque because `dyn_mesh` uses `scene_pipeline` (`BlendState::REPLACE`).
+     Removed the unselected cross-map link and gated persistent build ghosts on live play.
+  2. `src/play.rs` drew a legacy 0.56 m flat opaque `append_beam` slab from muzzle to target for
+     3 ticks on `u.last_shot` for every non-beam weapon (producing e.g. 28.4 m solid red artillery
+     bars at `10:38`). Removed.
+- Projectile, trail, and beam rendering reworked against FA blueprints (`projectiles.scd`,
+  `effects.scd`, `lua.scd`, `meshes.scd`) and content factions (`content/farust-content`):
+  - Fixed `extract_class_parent` for `Class(import(...).Base)` (+27 exact Lua mappings,
+    `exact_lua = 395 / 404`), multi-line `PolyTrails`/`FxTrails`/`FxBeam`, `BeamName` projectile
+    beams (missile thruster flames & laser bolts), `FxTrailScale`, trail color-ramp orientation,
+    and prioritized VFX texture array slots for beams (+25) and trails (+20).
+  - Projectile meshes now resolve `Display.MeshBlueprint` across `projectiles.scd` + `meshes.scd`
+    and load `*_SpecTeam.dds` glow maps; direct-fire projectiles interpolate 3D `y` (`src/interp.rs`)
+    and blend smoothly out of the shooter muzzle.
+  - Multi-station curved ribbons (`append_fa_trail_ribbon`, `append_tapered_ribbon`, shader modes
+    `8.0`/`9.0` soft-core additive & alpha ribbons) clamp every trail strictly to
+    `min(blueprint_length, dist_travelled)`, apply Phase 140 pixel floors via camera `ViewMetrics`
+    so shells read at every zoom without stretching past blueprint length, tie fallback tracers to
+    `speed * dt`, render bounded & shield-clipped weapon beams, add bounded visual AA bolts/SAMs
+    for hitscan AA, fire muzzle flashes at the exact muzzle (including `AttackGround`), and spawn
+    impacts at the true hit point.
+  - Distinct per-faction styles for UEF, Cybran, Aeon, Seraphim, Verdant Bloom, The Lattice, and
+    Rustborn (tested with `FA_PATH=/nonexistent --mod content/farust-content`).
+- Verification & evidence in `docs/phase181/` (see `docs/phase181/README.md`):
+  - Before/after `11:00` plus `10:38` and `14:26` combat frames, and 35 close-up 8-frame strips
+    (`farust effects strip projectile:<UNIT_ID>`) covering all 7 factions × 5 weapon classes.
+  - Regression tests verify no projectile/trail/beam draws longer than its blueprint length or
+    weapon range, none persists once ended, and unselected build ghosts emit no cross-map lines.
+  - Render only (`RULES_VERSION = 31`, `PROTOCOL_VERSION` unchanged, `sim-run --ticks 10000 --hash`
+    `35db8f2bd7a6faf2`, `golden-rebaseline.sh --check` 0/6 pins changed); `hud-profile --gate`
+    passes (`0.214x`), 200-unit `play-perf` is faster (`cpu work p50 = 2.25 ms` vs `2.71 ms`,
+    `prep/upload p50 = 0.94 ms` vs `1.13 ms`, 0 stutters); `loc-lint --strict` = 0; `ui-audit`
+    passes with `FA_PATH=/nonexistent`; full `cargo test --release` (1294 passed, 0 failed).
