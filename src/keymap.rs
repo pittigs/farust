@@ -575,6 +575,74 @@ pub fn chords_to_string(v: &[KeyChord]) -> String {
     v.iter().map(chord_to_string).collect::<Vec<_>>().join(",")
 }
 
+/// Localized display name of one key in `lang` (letters, digits and F-keys stay as-is).
+pub fn key_display_name_lang(key: KeyCode, lang: &str) -> String {
+    let name = key_name(key).unwrap_or("?");
+    if let Some(d) = name.strip_prefix("Digit") {
+        return d.to_string();
+    }
+    let loc_key = match name {
+        "Space" => Some("key.name.space"),
+        "Escape" => Some("key.name.escape"),
+        "Enter" => Some("key.name.enter"),
+        "Tab" => Some("key.name.tab"),
+        "Backspace" => Some("key.name.backspace"),
+        "Delete" => Some("key.name.delete"),
+        "Insert" => Some("key.name.insert"),
+        "Home" => Some("key.name.home"),
+        "End" => Some("key.name.end"),
+        "PageUp" => Some("key.name.page_up"),
+        "PageDown" => Some("key.name.page_down"),
+        "ArrowUp" => Some("key.name.arrow_up"),
+        "ArrowDown" => Some("key.name.arrow_down"),
+        "ArrowLeft" => Some("key.name.arrow_left"),
+        "ArrowRight" => Some("key.name.arrow_right"),
+        "Period" => Some("key.name.period"),
+        "Comma" => Some("key.name.comma"),
+        "Slash" => Some("key.name.slash"),
+        "Backslash" => Some("key.name.backslash"),
+        "Semicolon" => Some("key.name.semicolon"),
+        "Quote" => Some("key.name.quote"),
+        "Backquote" => Some("key.name.backquote"),
+        "BracketLeft" => Some("key.name.bracket_left"),
+        "BracketRight" => Some("key.name.bracket_right"),
+        "Minus" => Some("key.name.minus"),
+        "Equal" => Some("key.name.equal"),
+        "NumpadAdd" => Some("key.name.numpad_add"),
+        "NumpadSubtract" => Some("key.name.numpad_subtract"),
+        "NumpadMultiply" => Some("key.name.numpad_multiply"),
+        "NumpadDivide" => Some("key.name.numpad_divide"),
+        "NumpadEnter" => Some("key.name.numpad_enter"),
+        "NumpadDecimal" => Some("key.name.numpad_decimal"),
+        _ => None,
+    };
+    match loc_key {
+        Some(k) => crate::loc::tr_lang(lang, k, name),
+        None => name.to_string(),
+    }
+}
+
+/// Localized display name of a chord in `lang`, e.g. `Alt+Space` (us) / `Alt+Leertaste` (de).
+pub fn chord_display_lang(c: &KeyChord, lang: &str) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if c.ctrl {
+        parts.push(crate::loc::tr_lang(lang, "key.mod.ctrl", "Ctrl"));
+    }
+    if c.shift {
+        parts.push(crate::loc::tr_lang(lang, "key.mod.shift", "Shift"));
+    }
+    if c.alt {
+        parts.push(crate::loc::tr_lang(lang, "key.mod.alt", "Alt"));
+    }
+    parts.push(key_display_name_lang(c.key, lang));
+    parts.join("+")
+}
+
+/// Localized display name of a chord in the active language.
+pub fn chord_display(c: &KeyChord) -> String {
+    chord_display_lang(c, &crate::loc::active_language())
+}
+
 /// Short HUD label of a chord (`^` = Ctrl, `+` = Shift prefix kept readable).
 pub fn short_label(c: &KeyChord) -> String {
     let base = match key_name(c.key).unwrap_or("?") {
@@ -664,6 +732,11 @@ impl KeyMap {
     /// First chord of `action` as a short HUD label.
     pub fn label(&self, action: Action) -> Option<String> {
         self.get(action).first().map(short_label)
+    }
+
+    /// First chord of `action` as a localized display name (keycap pills, tooltips).
+    pub fn display_label(&self, action: Action) -> Option<String> {
+        self.get(action).first().map(chord_display)
     }
 
     /// Resolves a key press. `card_active` enables the [`Ctx::Card`] slot bindings, which
@@ -804,6 +877,23 @@ mod tests {
         assert_eq!(m.lookup(KeyCode::KeyQ, false, false, false, false), Some(Action::OrbitLeft));
         // Non-card keys still work with the card active.
         assert_eq!(m.lookup(KeyCode::KeyM, false, false, false, true), Some(Action::BuildExtractor));
+    }
+
+    #[test]
+    fn chord_display_is_localized_in_every_language() {
+        let alt_space = parse_chord("Alt+Space").unwrap();
+        assert_eq!(chord_display_lang(&alt_space, "us"), "Alt+Space");
+        assert_eq!(chord_display_lang(&alt_space, "de"), "Alt+Leertaste");
+        for lang in crate::loc::FA_LANGUAGES {
+            let shown = chord_display_lang(&alt_space, lang);
+            assert_ne!(shown, "A-SPC", "{lang}");
+            assert!(!shown.is_empty(), "{lang}");
+            if lang != "us" {
+                assert_ne!(shown, "Alt+Space", "{lang} keeps the English key name");
+            }
+            let ctrl_shift_k = chord_display_lang(&parse_chord("Ctrl+Shift+K").unwrap(), lang);
+            assert!(ctrl_shift_k.ends_with("+K"), "{lang}: {ctrl_shift_k}");
+        }
     }
 
     #[test]

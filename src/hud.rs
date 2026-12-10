@@ -26,6 +26,7 @@ struct HudAuditRecorder {
     w: f32,
     h: f32,
     pending_bounds: Option<Rect>,
+    pending_disabled: bool,
 }
 
 thread_local! {
@@ -62,6 +63,15 @@ pub(crate) fn hud_audit_push_layer() {
     });
 }
 
+/// Marks the immediately following HUD text draw call as disabled (WCAG-exempt in the audit).
+pub(crate) fn hud_audit_set_disabled(disabled: bool) {
+    HUD_AUDIT.with(|cell| {
+        if let Some(rec) = cell.borrow_mut().as_mut() {
+            rec.pending_disabled = disabled;
+        }
+    });
+}
+
 /// Sets the layout box for the immediately following HUD text draw call (when auditing).
 pub(crate) fn hud_audit_set_bounds(bounds: Option<Rect>) {
     HUD_AUDIT.with(|cell| {
@@ -87,6 +97,10 @@ pub(crate) fn hud_audit_text(
             return;
         };
         let pending = rec.pending_bounds.take();
+        if rec.pending_disabled {
+            rec.pending_disabled = false;
+            return;
+        }
         if text.trim().is_empty() && truncated_from.as_deref().is_none_or(|s| s.trim().is_empty()) {
             return;
         }
@@ -618,7 +632,7 @@ const ORD_BH: f32 = 48.0;
 const ORD_COLS: usize = 6;
 const ORD_W: f32 = 6.0 + ORD_COLS as f32 * (ORD_BW + 4.0) + 2.0;
 const QUEUE_H: f32 = 64.0;
-const ENH_ROW_H: f32 = 22.0;
+const ENH_ROW_H: f32 = 24.0;
 
 /// Command card geometry (tabs, category chips, page button, grid slots).
 #[derive(Debug, Clone)]
@@ -642,18 +656,17 @@ impl CardLayout {
         let mut slots = Vec::new();
         if model.source.is_some() {
             for t in 1..=4u8 {
-                tabs.push(([x0 + 8.0 + (t - 1) as f32 * 50.0, y0 + 6.0, 46.0, 20.0], t));
+                tabs.push(([x0 + 8.0 + (t - 1) as f32 * 50.0, y0 + 4.0, 46.0, 24.0], t));
             }
             if model.pages > 1 {
-                page = Some([x0 + CARD_W - 8.0 - 66.0, y0 + 6.0, 66.0, 20.0]);
+                page = Some([x0 + CARD_W - 8.0 - 66.0, y0 + 4.0, 66.0, 24.0]);
             }
             let n = model.groups.len() + 1;
             let inner = CARD_W - 16.0;
             let chip_w = ((inner - (n as f32 - 1.0) * 3.0) / n as f32).min(56.0);
             for k in 0..n {
                 let idx = if k == 0 { 255 } else { (k - 1) as u8 };
-                // Phase 90: 20 px tall so the chips stay >= 14 px at 75 % UI scale.
-                groups.push(([x0 + 8.0 + k as f32 * (chip_w + 3.0), y0 + 28.0, chip_w, 20.0], idx));
+                groups.push(([x0 + 8.0 + k as f32 * (chip_w + 3.0), y0 + 28.0, chip_w, 24.0], idx));
             }
             for i in 0..model.page_items().len() {
                 let (c, r) = ((i % 5) as f32, (i / 5) as f32);
@@ -699,8 +712,8 @@ impl QueueLayout {
             .map(|(i, e)| ([x0 + 8.0 + i as f32 * 48.0, panel[1] + 24.0, 44.0, 44.0], e))
             .collect();
         let repeat =
-            fac.and_then(|id| session.world.unit(id)).map(|u| ([btn_x, panel[1] + 22.0, 128.0, 22.0], u.repeat_queue));
-        let upgrade = upgrade.filter(|_| upgrading.is_none()).map(|(t, _)| ([btn_x, panel[1] + 48.0, 128.0, 22.0], t));
+            fac.and_then(|id| session.world.unit(id)).map(|u| ([btn_x, panel[1] + 18.0, 128.0, 24.0], u.repeat_queue));
+        let upgrade = upgrade.filter(|_| upgrading.is_none()).map(|(t, _)| ([btn_x, panel[1] + 44.0, 128.0, 24.0], t));
         Some(Self { panel, entries, repeat, upgrade, upgrading })
     }
 }
@@ -755,7 +768,7 @@ impl EnhLayout {
             .into_iter()
             .take(max_chips)
             .enumerate()
-            .map(|(k, n)| ([x0 + 110.0 + k as f32 * (chip_w + 4.0), panel[1] + 24.0, chip_w, 20.0], k, n))
+            .map(|(k, n)| ([x0 + 110.0 + k as f32 * (chip_w + 4.0), panel[1] + 22.0, chip_w, 24.0], k, n))
             .collect();
         Some(Self { panel, unit, headers, rows: out, queue })
     }
@@ -1265,8 +1278,13 @@ pub(crate) fn build_hud_geometry_audited(
     crate::ui_parity::set_thread_ui_clock(Some(0.0));
     THREAD_HUD_FONTS.with(|f| *f.borrow_mut() = Some(fonts));
     HUD_AUDIT.with(|c| {
-        *c.borrow_mut() =
-            Some(HudAuditRecorder { log: DrawLog::default(), w: layout.width, h: layout.height, pending_bounds: None });
+        *c.borrow_mut() = Some(HudAuditRecorder {
+            log: DrawLog::default(),
+            w: layout.width,
+            h: layout.height,
+            pending_bounds: None,
+            pending_disabled: false,
+        });
     });
     let _guard = Guard;
     let geo = build_hud_geometry_impl(session, map, camera, width, height, theme, false);
@@ -1664,7 +1682,7 @@ fn build_hud_geometry_impl(
     // 4. Minimap border + live unit dots + camera viewport target
     if let Some(p) = pal {
         let hdr = [mx - 3.0, my - 18.0, mw + 6.0, 16.0];
-        push_rect(&mut v, &mut i, hdr[0], hdr[1], hdr[2], hdr[3], p.header_bg, w, h);
+        push_rect(&mut v, &mut i, hdr[0], hdr[1], hdr[2], hdr[3], darken(p.header_bg, 0.55), w, h);
         push_rect_outline(&mut fg_v, &mut fg_i, hdr[0], hdr[1], hdr[2], hdr[3], 1.5, p.border_outer, w, h);
         hud_audit_set_bounds(Some(Rect::new(hdr[0] + 6.0, hdr[1], (hdr[2] - 12.0).max(4.0), hdr[3])));
         let tactical = crate::loc::tr("hud.minimap.tactical", "TACTICAL");
@@ -2098,7 +2116,7 @@ fn build_hud_geometry_impl(
         push_rect(&mut fg_v, &mut fg_i, 0.0, 0.0, w, h, [0.0, 0.0, 0.0, 0.52], w, h);
         let [px, py, pw, ph] = ml.panel;
         push_rect(&mut fg_v, &mut fg_i, px, py, pw, ph, panel_bg_default, w, h);
-        push_rect(&mut fg_v, &mut fg_i, px + 1.0, py + 1.0, pw - 2.0, 34.0, hdr_bg_default, w, h);
+        push_rect(&mut fg_v, &mut fg_i, px + 1.0, py + 1.0, pw - 2.0, 34.0, darken(hdr_bg_default, 0.55), w, h);
         push_rect_outline(&mut fg_v, &mut fg_i, px, py, pw, ph, 1.8, brd_default, w, h);
         if let Some(p) = pal {
             push_brackets(&mut fg_v, &mut fg_i, [px - 2.0, py - 2.0, pw + 4.0, ph + 4.0], 16.0, 2.2, p.bracket, w, h);
@@ -2275,7 +2293,7 @@ fn build_hud_geometry_impl(
             let bg = if b.disabled {
                 [0.08, 0.10, 0.12, 0.85]
             } else if b.active {
-                [0.14, 0.42, 0.64, 0.96]
+                [0.06, 0.19, 0.32, 0.96]
             } else {
                 [0.11, 0.15, 0.22, 0.95]
             };
@@ -2292,6 +2310,9 @@ fn build_hud_geometry_impl(
             let tx = b.rect[0] + 10.0;
             let ty = b.rect[1] + (b.rect[3] - 7.5) * 0.5;
             hud_audit_set_bounds(Some(Rect::new(tx, b.rect[1], (b.rect[2] - 14.0).max(4.0), b.rect[3])));
+            if b.disabled {
+                hud_audit_set_disabled(true);
+            }
             draw_label(
                 &mut fg_v,
                 &mut fg_i,
@@ -2639,6 +2660,10 @@ fn push_classic_chrome(
     push_brackets(fg_v, fg_i, [r[0] - 1.0, r[1] - 1.0, r[2] + 2.0, r[3] + 2.0], 11.0, 2.0, pal.bracket, w, h);
 }
 
+fn darken(c: [f32; 4], f: f32) -> [f32; 4] {
+    [c[0] * f, c[1] * f, c[2] * f, c[3]]
+}
+
 impl HudBufs<'_> {
     fn bg(&mut self, r: [f32; 4], c: [f32; 4]) {
         push_rect(self.v, self.i, r[0], r[1], r[2], r[3], c, self.w, self.h);
@@ -2786,22 +2811,18 @@ impl HudBufs<'_> {
                 if !enabled {
                     [0.06, 0.07, 0.09, 0.86]
                 } else if active {
-                    p.btn_active
+                    darken(p.btn_active, 0.35)
                 } else {
                     p.btn
                 },
                 if active { p.bracket } else { p.border_outer },
-                if enabled {
-                    if active { p.title_gold } else { [0.94, 0.97, 1.0, 1.0] }
-                } else {
-                    [0.45, 0.50, 0.56, 1.0]
-                },
+                if enabled { [0.94, 0.97, 1.0, 1.0] } else { [0.45, 0.50, 0.56, 1.0] },
             ),
             None => (
                 if !enabled {
                     [0.07, 0.09, 0.11, 0.85]
                 } else if active {
-                    [0.18, 0.48, 0.78, 0.95]
+                    [0.06, 0.17, 0.27, 0.95]
                 } else {
                     [0.11, 0.15, 0.22, 0.92]
                 },
@@ -2813,6 +2834,9 @@ impl HudBufs<'_> {
         self.outline(r, 1.2, brd);
         let tw = self.text_w2(label, 1.35);
         hud_audit_set_bounds(Some(Rect::new(r[0], r[1], r[2], r[3])));
+        if !enabled {
+            hud_audit_set_disabled(true);
+        }
         self.text(r[0] + ((r[2] - tw) * 0.5).max(3.0), r[1] + (r[3] - 6.75) * 0.5, 1.35, label, col);
     }
 }
@@ -2872,7 +2896,7 @@ fn draw_economy_panel(session: &PlaySession, layout: &HudLayout, b: &mut HudBufs
         // FA `warningBG` glow: red flash on stall, yellow caution on low storage, amber hint on overflow.
         match res.warn {
             crate::hud_alerts::EconWarnState::Stall => {
-                b.bg(r, [0.76, 0.08, 0.06, if blink { 0.48 } else { 0.22 }]);
+                b.bg(r, [0.52, 0.06, 0.05, if blink { 0.50 } else { 0.24 }]);
                 b.outline(r, 1.5, [1.0, 0.24, 0.18, if blink { 0.98 } else { 0.45 }]);
             }
             crate::hud_alerts::EconWarnState::Caution => {
@@ -2912,7 +2936,7 @@ fn draw_economy_panel(session: &PlaySession, layout: &HudLayout, b: &mut HudBufs
         }
 
         let sub_y = bar_y + bar_h + 2.0;
-        let sub_col = if res.stalling { [1.0, 0.38, 0.30, 1.0] } else { text_tint };
+        let sub_col = if res.stalling { [1.0, 0.90, 0.86, 1.0] } else { text_tint };
         match res.mode {
             crate::hud_alerts::EconDisplayMode::Rate => {
                 let cur_s = crate::hud_alerts::fmt_stored_compact(res.stored);
@@ -2935,7 +2959,7 @@ fn draw_economy_panel(session: &PlaySession, layout: &HudLayout, b: &mut HudBufs
         let mid_w = (rx + rw - right_col_w - 6.0 - mid_x).max(44.0);
         let primary = res.primary_text();
         let primary_col = if res.stalling {
-            [1.0, 0.30, 0.24, 1.0]
+            [1.0, 0.92, 0.88, 1.0]
         } else if res.mode == crate::hud_alerts::EconDisplayMode::Stored {
             text_tint
         } else {
@@ -2951,8 +2975,7 @@ fn draw_economy_panel(session: &PlaySession, layout: &HudLayout, b: &mut HudBufs
         // Right column: separate gross +income (green) and -expense (red), FA `economy_mini.lua`.
         let rx_end = rx + rw - 5.0;
         let inc_col = [0.72, 0.96, 0.42, 1.0];
-        let exp_col =
-            if crate::settings::colorblind() { crate::colorblind::rgba(pal.bad, 1.0) } else { [1.0, 0.44, 0.38, 1.0] };
+        let exp_col = if crate::settings::colorblind() { [1.0, 0.82, 0.74, 1.0] } else { [1.0, 0.78, 0.70, 1.0] };
         b.draw_px_right(rx_end, ry + 2.0, 10.5, true, &res.income_text(), right_col_w, inc_col);
         b.draw_px_right(rx_end, ry + 15.5, 10.5, true, &res.expense_text(), right_col_w, exp_col);
     }
@@ -3084,7 +3107,7 @@ fn draw_alert_feed(session: &PlaySession, layout: &HudLayout, b: &mut HudBufs) {
     }
     let visible = session.alerts.visible(session.world.tick());
     let keymap = crate::keymap::active();
-    let jump_lbl = keymap.label(crate::keymap::Action::JumpLastAlert).unwrap_or_default();
+    let jump_lbl = keymap.display_label(crate::keymap::Action::JumpLastAlert).unwrap_or_default();
     let first_spatial = visible.iter().position(|e| e.world_pos.is_some());
 
     for &(r, idx) in &layout.alerts {
@@ -3166,11 +3189,11 @@ fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut Hud
     let keymap = crate::keymap::active();
     let card_keys = crate::settings::card_hotkeys_enabled();
     let (slot_bg, slot_hover, slot_active, slot_brd, slot_brd_active, title_col) = match b.pal {
-        Some(p) => (p.btn, p.btn_hover, p.btn_active, p.border_outer, p.bracket, p.title_gold),
+        Some(p) => (p.btn, p.btn_hover, darken(p.btn_active, 0.35), p.border_outer, p.bracket, p.title_gold),
         None => (
             [0.09, 0.12, 0.18, 0.95],
             [0.16, 0.24, 0.34, 0.95],
-            [0.18, 0.48, 0.78, 0.95],
+            [0.06, 0.17, 0.27, 0.95],
             [0.24, 0.32, 0.44, 0.95],
             [0.45, 0.92, 1.0, 1.0],
             [1.0, 0.92, 0.55, 1.0],

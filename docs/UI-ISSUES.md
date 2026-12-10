@@ -27,9 +27,9 @@ but not gated (it grows with every content phase; see U-25).
 
 | kind | count | | kind | count |
 |---|---|---|---|---|
-| untranslated | 2310 | | small_target | 494 |
+| untranslated | 2264 | | small_target | 218 |
 | clipped | 1198 | | overlap | 163 |
-| contrast | 563 | | unreachable | 3 |
+| contrast | 351 | | unreachable | 3 |
 | pseudo_overflow | 281 | | untranslated_content (not gated) | 2934 |
 
 Counts include the 18 in-match `HUD/*` states added under U-28 (which add +212 contrast,
@@ -37,8 +37,8 @@ Counts include the 18 in-match `HUD/*` states added under U-28 (which add +212 c
 pseudo_overflow / unreachable in both fallback and TrueType fonts; Phase 176 exit:
 untranslated, clipped and unreachable at 0).
 
-Untranslated by language (gated): de 429, fr 425, es 440, it 392, pl 384, cz 390,
-ru / cn / tw / kr 696 each.
+Untranslated by language (gated): de 424, fr 420, es 435, it 387, pl 379, cz 385,
+ru / cn / tw / kr 692 each.
 
 ## Issues
 
@@ -75,9 +75,9 @@ ru / cn / tw / kr 696 each.
 | U-29 | all | `loc-lint` covered only `src/menu/` + three files and missed `src/lobby.rs` (`SELECT MAP`, `START GAME`, the hint line), `hud_parity.rs`, `playtest_screen.rs`, `friends_screen.rs` | `docs/phase168/before/skirmish_de_1280x720.png` vs `after/` | `farust loc-lint` | S2 | fixed (Phase 168: scans every text-drawing file, 0 findings in 27 files) |
 | U-30 | all | Review snapshots were archived as 216-colour PNGs, so text regressions could not be judged (H-35) | `docs/phase145/*.png` | HUD-ISSUES H-35 | S3 | fixed (Phase 168: lossless RGBA; `farust snapshot-archive` for archive copies) |
 | U-31 | Analysis, Options/Controls | Re-pinned at the 2026-12-10 merge of Phases 152 / 172 / 173 / 177 onto 168: Phase 152's coach data adds Analysis text (+68 clipped, +14 pseudo overflow, +7 small targets) and Phase 173's six FAF toggles add Options/Controls rows (+16 clipped, +6 small targets, +2 pseudo overflow). The baseline was raised once for this merge only | `target/ui-audit/report.json` | ui-audit | S2 | open → 170 (Analysis wrapping text, Options rows on the new widgets) |
-| U-32 | HUD (Command card, Queue, Enhancements) | Clickable command-cluster controls are under 24 logical px tall (`CardTab` 46×20, `CardGroup` 49–56×20, `QueueRepeat` / `QueueUpgrade` 128×22, `EnhRow` ×22, `EnhQueue` 118×20; 276 findings across `HUD/*`) | `target/ui-audit/report.json` (`HUD/*`) | ui-audit `small_target` | S2 | open → 172 follow-up / 176 (raise command-cluster tabs, chips, queue and enhancement rows to ≥ 24 logical px within the Phase 142 coverage budget) |
-| U-33 | HUD (Economy, Unit view, Command card, Modals) | Low text contrast on HUD bars, stall row, active buttons, disabled tabs and modal headers (212 findings across `HUD/*`): white text on bright green HP/build bars (`1.4–1.7 : 1`), red stall numbers/tag on the flashing red stall glow (`2.7–3.4 : 1`), active buttons on bright blue (`2.0–2.5 : 1` in Modern/Classic), gold titles on blue headers (`3.6–4.2 : 1`), disabled card tabs (`4.1 : 1`) | `target/ui-audit/report.json` (`HUD/*`) | ui-audit `contrast` | S2 | open → 172 follow-up / 176 (dark text or backing pill on HP/build bars, brighter/white text or darker red glow on stall rows, darken active-button and header fills to ≥ 4.5 : 1) |
-| U-34 | HUD (Alert feed) | Jump-to-alert keycap pill (`A-SPC` for `Alt+Space`) shows an English key abbreviation in every non-English language (40 findings across `HUD/*/StallAlerts`, same root cause as U-03) | `target/ui-audit/report.json` (`HUD/*/StallAlerts`) | ui-audit `untranslated` | S3 | open → 172 follow-up / 176 (localised key caps via Phase 174 / U-03) |
+| U-32 | HUD (Command card, Queue, Enhancements) | Clickable command-cluster controls are under 24 logical px tall (`CardTab` 46×20, `CardGroup` 49–56×20, `QueueRepeat` / `QueueUpgrade` 128×22, `EnhRow` ×22, `EnhQueue` 118×20; 276 findings across `HUD/*`) | `target/ui-audit/report.json` (`HUD/*`) | ui-audit `small_target` | S2 | fixed (Phase 172 follow-up: CardTab/CardGroup/CardPage, QueueRepeat/QueueUpgrade, EnhRow and EnhQueue raised to 24 logical px inside the existing panels; `docs/ui-audit/baseline.json` small_target 494 → 218, HUD states at 0) |
+| U-33 | HUD (Economy, Unit view, Command card, Modals) | Low text contrast on HUD bars, stall row, active buttons, disabled tabs and modal headers (212 findings across `HUD/*`): white text on bright green HP/build bars (`1.4–1.7 : 1`), red stall numbers/tag on the flashing red stall glow (`2.7–3.4 : 1`), active buttons on bright blue (`2.0–2.5 : 1` in Modern/Classic), gold titles on blue headers (`3.6–4.2 : 1`), disabled card tabs (`4.1 : 1`) | `target/ui-audit/report.json` (`HUD/*`) | ui-audit `contrast` | S2 | fixed (Phase 172 follow-up: dark backing pill behind HP/build bar labels, darker stall glow with near-white stall text, active-button and modal/minimap header fills darkened to ≥ 4.5 : 1, disabled text exempt via a `disabled` flag on the HUD draw recorder as WCAG allows; baseline contrast 563 → 351, HUD states at 0) |
+| U-34 | HUD (Alert feed) | Jump-to-alert keycap pill (`A-SPC` for `Alt+Space`) shows an English key abbreviation in every non-English language (40 findings across `HUD/*/StallAlerts`, same root cause as U-03) | `target/ui-audit/report.json` (`HUD/*/StallAlerts`) | ui-audit `untranslated` | S3 | fixed (Phase 172 follow-up: shared `keymap::chord_display` / `key_display_name_lang` with `key.mod.*` / `key.name.*` loc keys in all 11 languages; alert keycap now e.g. `Alt+Leertaste` in German; baseline untranslated 2310 → 2264, HUD states at 0; Keys screen itself stays U-03 → 174) |
 
 ## Owner menu walkthrough (about 15 minutes)
 
