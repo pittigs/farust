@@ -1142,7 +1142,17 @@ mod tests {
         // the folder of the game is picked by the setup wizard, `first_run_done` is internal).
         let rows = rows_by_setting_key();
         for k in crate::settings::KEYS {
-            if ["game_dir", "first_run_done", "table_sort"].contains(&k) {
+            if [
+                "game_dir",
+                "first_run_done",
+                "table_sort",
+                "last_skirmish",
+                "skirmish_presets",
+                "favourite_maps",
+                "recent_maps",
+            ]
+            .contains(&k)
+            {
                 continue;
             }
             assert!(rows.contains(&k), "settings key '{k}' has no Options row");

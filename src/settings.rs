@@ -232,6 +232,16 @@ pub struct Settings {
     pub first_run_done: bool,
     /// Phase 170: sort column / direction of the menu tables (`replays=1:desc;mods=0:asc`).
     pub table_sort: String,
+    /// Phase 171: last skirmish setup (`SavedSetup` encoding, see crate::lobby) restored
+    /// when the skirmish screen opens; also the Rematch source. Small documented API:
+    /// read/write only via these two string keys so Phase 169 Continue can reuse it.
+    pub last_skirmish: String,
+    /// Phase 171: named presets `name=encoded;...` (same encoding as `last_skirmish`).
+    pub skirmish_presets: String,
+    /// Phase 171: comma-separated favourite map ids.
+    pub favourite_maps: String,
+    /// Phase 171: `mapid=unix_secs,...` recently-played stamps for map sort.
+    pub recent_maps: String,
     /// Phase 93 audio buses (percent, `0..=100`; 100 = the stock mix): announcer / unit
     /// voices, ambience beds and interface sounds.
     pub voice_volume: u8,
@@ -414,6 +424,10 @@ impl Default for Settings {
             game_dir: String::new(),
             first_run_done: false,
             table_sort: String::new(),
+            last_skirmish: String::new(),
+            skirmish_presets: String::new(),
+            favourite_maps: String::new(),
+            recent_maps: String::new(),
             voice_volume: 100,
             ambient_volume: 100,
             ui_volume: 100,
@@ -523,7 +537,7 @@ pub fn parse_battery_cap(v: &str) -> Result<u16, String> {
 
 /// Every key written to / understood in `settings.ini`, in file order (followed by one
 /// `key.<action>` line per bindable action, see [`crate::keymap`]).
-pub const KEYS: [&str; 59] = [
+pub const KEYS: [&str; 63] = [
     "resolution",
     "fullscreen",
     "vsync",
@@ -583,6 +597,10 @@ pub const KEYS: [&str; 59] = [
     "faf_copy_paste",
     "faf_order_feedback",
     "table_sort",
+    "last_skirmish",
+    "skirmish_presets",
+    "favourite_maps",
+    "recent_maps",
 ];
 
 fn parse_bool(v: &str) -> Result<bool, String> {
@@ -767,6 +785,12 @@ impl Settings {
             "game_dir" => self.game_dir = validate_game_dir(v)?,
             "first_run_done" => self.first_run_done = parse_bool(v)?,
             "table_sort" => self.table_sort = v.trim().chars().filter(|c| !c.is_control()).take(256).collect(),
+            "last_skirmish" => self.last_skirmish = v.trim().chars().filter(|c| !c.is_control()).take(512).collect(),
+            "skirmish_presets" => {
+                self.skirmish_presets = v.trim().chars().filter(|c| !c.is_control()).take(2048).collect()
+            }
+            "favourite_maps" => self.favourite_maps = v.trim().chars().filter(|c| !c.is_control()).take(1024).collect(),
+            "recent_maps" => self.recent_maps = v.trim().chars().filter(|c| !c.is_control()).take(1024).collect(),
             "voice_volume" => self.voice_volume = parse_percent(v)?,
             "ambient_volume" => self.ambient_volume = parse_percent(v)?,
             "ui_volume" => self.ui_volume = parse_percent(v)?,
@@ -847,6 +871,10 @@ impl Settings {
             "game_dir" => self.game_dir.clone(),
             "first_run_done" => b(self.first_run_done),
             "table_sort" => self.table_sort.clone(),
+            "last_skirmish" => self.last_skirmish.clone(),
+            "skirmish_presets" => self.skirmish_presets.clone(),
+            "favourite_maps" => self.favourite_maps.clone(),
+            "recent_maps" => self.recent_maps.clone(),
             "voice_volume" => self.voice_volume.to_string(),
             "ambient_volume" => self.ambient_volume.to_string(),
             "ui_volume" => self.ui_volume.to_string(),
@@ -1737,6 +1765,10 @@ mod tests {
             game_dir: "/games/Supreme Commander Forged Alliance".into(),
             first_run_done: true,
             table_sort: "replays=2:asc".into(),
+            last_skirmish: String::new(),
+            skirmish_presets: String::new(),
+            favourite_maps: String::new(),
+            recent_maps: String::new(),
             voice_volume: 55,
             ambient_volume: 0,
             ui_volume: 80,

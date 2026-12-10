@@ -8880,25 +8880,52 @@ The widget kit the remaining UI phases build on, and the 14 UI-ISSUES rows assig
   fields to cycle" (Phase 171). (7) The clip test above is flaky under `FA_PATH=/nonexistent`
   in the full suite (pre-existing).
 
-### Phase 171 — Skirmish and lobby setup II (planned)
-- *Map browser.* A thumbnail grid or list (toggle), search, filters (players, size,
-  land / water, stock / mod / generated, favourites) and sort (name, size, players, recently
-  played). The preview shows start spots, mass / hydro markers, the author and a
-  description. The random map generator (Phase 102) becomes a "Generate…" card in the same
-  grid.
-- *Slots.* AI level **per slot** (today one global level), colour picker without
-  duplicates, team presets (1v1, 2v2, 3v3, 4v4, FFA, "me + AI vs AI"), drag a player
-  between slots, "randomize factions", and close / open slot. Hovering a game option
-  (mode, share, unit cap, …) shows what it does.
-- *Saved setups.* "Rematch" and named presets (map + slots + options) are stored in
-  settings. The last setup is restored when the screen opens.
-- *One component.* The skirmish lobby, multiplayer lobby (Phase 85) and tournament match
-  setup share the same slot / option widgets. Multiplayer adds ready state and host
-  controls only.
-- Exit: scripted path "2v2 with my ally on team 1, two AIs on different levels on a
-  filtered 4-player map, start" in ≤ 12 inputs, and the match starts with exactly that
-  setup (checked through the match's `ScenarioInfo`). The same path runs in the
-  multiplayer lobby headless (two clients).
+### Phase 171 — Skirmish and lobby setup II (implemented 2026-12-10; awaiting the owner's menu check)
+
+UI only: `RULES_VERSION` 31 and `PROTOCOL_VERSION` 31 unchanged,
+`sim-run --ticks 10000 --hash` still `35db8f2bd7a6faf2`, golden pins 0 of 6 changed.
+
+- *Map browser* (`src/lobby.rs`): list / thumbnail-grid toggle, search field, filters
+  (players, size, land/water, stock/mod/generated, favourites only) and sort (name, size,
+  players, recently played). Rows are 28 px (U-18). The preview keeps start spots and now
+  also shows mass / hydro counts, the map description (or its source) and size; map
+  metadata (`MapMeta`: description, source, marker counts, terrain class, last played)
+  is read from the scenario + save files in `scan_maps`. The random generator stays as
+  its block and is also the grid's "Generate…" card.
+- *Slots.* AI level **per slot** (`Slot.ai`, a `Difficulty::ALL` index): `LobbyLaunch`
+  carries `ai_levels` per army and `build_skirmish_from_menu` builds each AI with
+  `ScriptedAi::with_difficulty(army, launch.ai_for(..))` — the AI reaches the match
+  without any sim-rules change (no `RULES_VERSION` bump needed). Colour picker cycles
+  to the next colour no other active slot uses; team presets (1v1, 2v2, 3v3, 4v4, FFA,
+  me+AI vs AI) are the shared `TeamPreset::teams`; a swap handle moves a player between
+  slots (`MoveSlot`, same swap as the MP lobby's `move_slot`); "randomise factions" is
+  seeded from the lobby seed; slots can be closed / opened (`SlotKind::Closed`).
+  Option tooltips (mode, unit cap, share) were already in place from Phase 103.
+- *Saved setups.* `SavedSetup` (`v1|map|seed|slot,...`) is the small documented
+  settings API: `Settings.last_skirmish` (written on START, restored when the skirmish
+  screen opens — also the Rematch / Phase 169 Continue source), `skirmish_presets`
+  (named, same encoding), `favourite_maps` and `recent_maps`.
+- *One component.* Skirmish `Slot`, MP `NetSlot` and tournament matches (which start
+  through the same `NetLobbyState`) share the per-slot AI / colour / preset logic
+  (`cycle_ai`, `cycle_color`, `apply_team_preset`, `handshake_ai_levels`); MP adds
+  ready state and host controls only, and per-army levels reach every peer's
+  `LockstepCore` via `NetHandle::start_with_levels` from the mirrored lobby state.
+- Exit: `lobby::tests::phase171_scripted_2v2_in_twelve_inputs` drives filter → map →
+  ally AI → preset → two different AI levels → START in 10 inputs and checks the
+  launch armies / teams / levels; `net_lobby::tests::phase171_two_clients_share_per_slot_ai_levels`
+  runs the same setup headless with a host and two clients and checks the mirrored
+  levels reach the lockstep core. Snapshots EN+DE 1280x720 and 1920x1080 in
+  `docs/phase171/`.
+- Audit: baseline lowered — clipped 248 → 225, overlap 94 → 78, small_target 120 → 0,
+  untranslated 2171 → 2157. U-18, U-09, U-14, U-21, U-06 fixed; U-05 partial
+  (READY/WAIT and slot Open/Closed localized; the host's English status lines remain).
+- Checks: `cargo test --release` 1251 passed / 1 failed (the pre-existing flaky
+  `clip::tests::offline_clip_renders_bit_identically_twice_synthetic`, which passes
+  alone and is documented under Phase 170) / 9 ignored; clippy, fmt, loc-lint clean.
+- **Open.** (1) Owner menu check of the new browser / slot row. (2) Named-preset
+  save/load buttons exist as a settings API (`skirmish_presets`) but have no menu
+  button yet; Rematch uses `last_skirmish`. (3) Map "author" is shown through the
+  scenario description / source line — stock scenarios carry no separate author field.
 
 ### Phase 172 — In-match HUD III: top bar and readability (implemented 2026-12-10; awaiting the owner's play check)
 - *Economy panel as in FA.* Replace the two text lines with FA's economy panel

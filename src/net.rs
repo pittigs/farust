@@ -2499,6 +2499,23 @@ impl LockstepCore {
         self.shared_ais.iter().map(|a| a.army).collect()
     }
 
+    /// Phase 171: per-army AI levels from the lobby (replaces shared AIs with
+    /// `ScriptedAi::with_difficulty`; deterministic on every peer because all peers
+    /// derive it from the same mirrored lobby state). No sim-rules change.
+    pub fn set_ai_levels(&mut self, levels: &[(crate::skirmish::ArmyId, crate::skirmish_ai::Difficulty)]) {
+        for ai in &mut self.shared_ais {
+            if let Some((_, d)) = levels.iter().find(|(a, _)| *a == ai.army) {
+                *ai = crate::skirmish_ai::ScriptedAi::with_difficulty(ai.army, *d);
+            }
+        }
+    }
+
+    /// Phase 171: difficulty of a shared AI army (tests / HUD).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn shared_ai_difficulty(&self, army: crate::skirmish::ArmyId) -> Option<crate::skirmish_ai::Difficulty> {
+        self.shared_ais.iter().find(|a| a.army == army).map(|a| a.difficulty)
+    }
+
     fn make_packet(&mut self, world: &Skirmish) -> TurnPacket {
         let hash = world.state_hash();
         self.packet_with_hash(world, hash)
@@ -3211,7 +3228,18 @@ fn army_label(world: &Skirmish, army: ArmyId) -> String {
 impl NetHandle {
     /// Primes the first `input_delay` turns and starts the worker.
     pub fn start(world: &Skirmish, hs: &Handshake, transport: Box<dyn TurnTransport>) -> Result<Self, String> {
+        Self::start_with_levels(world, hs, transport, &[])
+    }
+
+    /// Phase 171: [`Self::start`] with per-army AI levels from the lobby.
+    pub fn start_with_levels(
+        world: &Skirmish,
+        hs: &Handshake,
+        transport: Box<dyn TurnTransport>,
+        levels: &[(crate::skirmish::ArmyId, crate::skirmish_ai::Difficulty)],
+    ) -> Result<Self, String> {
         let mut core = LockstepCore::from_handshake(world, hs);
+        core.set_ai_levels(levels);
         let link = transport.link_status();
         let bridge = AsyncLockstepBridge::spawn(transport);
         for pkt in core.prime(world) {

@@ -407,6 +407,8 @@ pub(crate) enum FocusField {
     OptMapsDir,
     OptModsDir,
     ReplaySearch,
+    /// Phase 171: skirmish map-browser search.
+    LobbySearch,
     ReplayDownloadCode,
     ProfileName,
     /// Phase 85: lobby password (hub: host sets / join presents; browser: join).
@@ -475,6 +477,9 @@ enum Action {
     MpHostCycleShare,
     MpHostMoveSlot(usize),
     MpHostCycleKind(usize),
+    MpHostCycleAi(usize),
+    MpHostTeamPreset,
+    MpHostCycleColor(usize),
     MpHostCycleFaction(usize),
     MpHostCycleTeam(usize),
     MpHostKick(u8),
@@ -613,6 +618,7 @@ struct MenuState {
     images: ImageStore,
     lobby: Option<LobbyState>,
     ai_difficulty: Difficulty,
+    mp_preset_idx: usize,
     game_options: GameOptions,
     /// Phase 103: the skirmish game mode and every mode offered (built-in, mods, user).
     game_mode: crate::game_mode::GameMode,
@@ -720,7 +726,31 @@ impl MenuState {
         let seed = opts.seed.unwrap_or(crate::sim::DEFAULT_SEED);
         let initial_map = opts.initial_map.as_deref().unwrap_or("SCMP_001");
         let lobby = lobby::scan_maps(game_dir).ok().map(|maps| {
-            LobbyState::with_maps(game_dir, maps, initial_map, seed, &settings.player_name, settings.default_faction)
+            let mut l = LobbyState::with_maps(
+                game_dir,
+                maps,
+                initial_map,
+                seed,
+                &settings.player_name,
+                settings.default_faction,
+            );
+            // Phase 171: restore last setup, favourites and recents on open.
+            l.favourites = settings.favourite_maps.split(',').filter(|s| !s.is_empty()).map(str::to_string).collect();
+            for part in settings.recent_maps.split(',').filter(|s| !s.contains('=')) {
+                let _ = part;
+            }
+            for part in settings.recent_maps.split(',') {
+                if let Some((id, ts)) = part.rsplit_once('=')
+                    && let (Some(m), Ok(ts)) =
+                        (l.maps.iter_mut().find(|m| m.id.eq_ignore_ascii_case(id)), ts.parse::<u64>())
+                {
+                    m.meta.last_played = ts;
+                }
+            }
+            if let Some(saved) = crate::lobby::SavedSetup::decode(&settings.last_skirmish) {
+                l.apply_saved(&saved);
+            }
+            l
         });
         let map_count = lobby.as_ref().map(|l| l.maps.len()).unwrap_or(0);
         let vault_dir = vault::default_vault_dir();
@@ -735,6 +765,7 @@ impl MenuState {
             images,
             lobby,
             ai_difficulty: Difficulty::Normal,
+            mp_preset_idx: 0,
             game_options: GameOptions::default(),
             game_mode: crate::game_mode::builtin_modes().remove(0),
             modes: crate::game_mode::all_modes().0,
@@ -953,7 +984,13 @@ impl MenuState {
 
     fn available_maps(&self) -> Vec<LobbyMap> {
         self.lobby.as_ref().map(|l| l.maps.clone()).unwrap_or_else(|| {
-            vec![LobbyMap { id: "SCMP_001".into(), name: "Burial Mounds".into(), size: (256, 256), armies: 2 }]
+            vec![LobbyMap {
+                id: "SCMP_001".into(),
+                name: "Burial Mounds".into(),
+                size: (256, 256),
+                armies: 2,
+                meta: Default::default(),
+            }]
         })
     }
 
@@ -1789,8 +1826,18 @@ impl MenuState {
                 (f.footer_button(1, false, 160.0), Action::OpenFactions(ScreenId::Skirmish)),
             ];
         };
-        let mut out: Vec<(Rect, Action)> =
-            lobby::widgets(lob, w, h).into_iter().map(|(r, a)| (r, Action::Skirmish(a))).collect();
+        let mut out: Vec<(Rect, Action)> = lobby::widgets(lob, w, h)
+            .into_iter()
+            .map(|(r, a)| {
+                if a == LobbyAction::FocusSearch {
+                    (r, Action::Focus(FocusField::LobbySearch))
+                } else if a == LobbyAction::GenerateCard {
+                    (r, Action::Skirmish(LobbyAction::GenerateMap))
+                } else {
+                    (r, Action::Skirmish(a))
+                }
+            })
+            .collect();
         out.push((f.footer_button(1, false, 160.0), Action::OpenFactions(ScreenId::Skirmish)));
         // Extra cyclers placed neatly in the info block above the seed bar
         let c = Frame::new(w, h).content;
@@ -1806,21 +1853,22 @@ impl MenuState {
         let seed_y = info_y + size - 34.0;
         let mut cy = lobby::info_options_top(info_y, size);
         let cw = (info_w - 110.0).max(90.0);
+        let cw2 = (info_w - 130.0).max(80.0);
         if info_w >= 210.0 && cy + 90.0 <= seed_y - 4.0 {
             // Phase 103: AI / mode / unit cap always; the share condition when it fits, else
             // beside the unit cap.
             for act in [Action::CycleAiDiff, Action::CycleMode, Action::CycleUnitCap] {
-                out.push((Rect::new(info_x + 106.0, cy, cw, 26.0), act));
+                out.push((Rect::new(info_x + 126.0, cy, cw2, 26.0), act));
                 cy += 30.0;
             }
             if cy + 26.0 <= seed_y - 4.0 {
-                out.push((Rect::new(info_x + 106.0, cy, cw, 26.0), Action::CycleShare));
+                out.push((Rect::new(info_x + 126.0, cy, cw2, 26.0), Action::CycleShare));
             } else if cw >= 200.0 {
                 let half = (cw - 6.0) * 0.5;
                 if let Some((r, _)) = out.iter_mut().find(|(_, a)| matches!(a, Action::CycleUnitCap)) {
                     r.w = half;
                 }
-                out.push((Rect::new(info_x + 106.0 + half + 6.0, cy - 30.0, half, 26.0), Action::CycleShare));
+                out.push((Rect::new(info_x + 126.0 + half + 6.0, cy - 30.0, half, 26.0), Action::CycleShare));
             }
         }
         out
@@ -1875,10 +1923,18 @@ impl MenuState {
                     let lbl = crate::loc::tr("ui.factions", "FACTIONS");
                     c.button(r, &lbl, st);
                 }
+                Action::Focus(FocusField::LobbySearch) => {
+                    let f = FocusField::LobbySearch;
+                    let edit = (self.focus == f && self.kit.edit_field == f).then_some(&self.kit.edit);
+                    let ph = crate::loc::tr("ui.lobby.search_maps", "Search maps...");
+                    if let Some(ref lob) = self.lobby {
+                        c.search_field(r, &lob.search, edit, &ph, st);
+                    }
+                }
                 Action::CycleAiDiff => {
                     c.text_in(
-                        Rect::new(r.x - 106.0, r.y, 100.0, r.h),
-                        bold(13.0),
+                        Rect::new(r.x - 126.0, r.y, 120.0, r.h),
+                        bold(11.0),
                         &crate::loc::tr("ui.menu.ai_level", "AI LEVEL"),
                         theme::DIM,
                         Align::Left,
@@ -1887,12 +1943,14 @@ impl MenuState {
                 }
                 Action::CycleMode => {
                     let lbl = crate::loc::tr("ui.mode", "MODE");
-                    c.text_in(Rect::new(r.x - 106.0, r.y, 100.0, r.h), bold(13.0), &lbl, theme::DIM, Align::Left);
+                    c.text_in(Rect::new(r.x - 126.0, r.y, 120.0, r.h), bold(11.0), &lbl, theme::DIM, Align::Left);
                     c.dropdown(r, &self.game_mode.label(), self.dropdown_open(act), st);
                 }
                 Action::CycleUnitCap => {
                     let lbl = crate::loc::tr("ui.unit_cap", "UNIT CAP");
-                    c.text_in(Rect::new(r.x - 106.0, r.y, 100.0, r.h), bold(13.0), &lbl, theme::DIM, Align::Left);
+                    // Phase 171 (U-09): shrink the label to its box instead of running into the field.
+                    let (lsty, lbl) = c.fonts.fit_shrink(bold(10.0), &lbl, 118.0, 7.0);
+                    c.text_in(Rect::new(r.x - 126.0, r.y, 120.0, r.h), lsty, &lbl, theme::DIM, Align::Left);
                     c.dropdown(r, &unit_cap_label(self.game_options.unit_cap), self.dropdown_open(act), st);
                 }
                 Action::CycleShare => {
@@ -1906,7 +1964,7 @@ impl MenuState {
                             st,
                         );
                     } else {
-                        c.text_in(Rect::new(r.x - 106.0, r.y, 100.0, r.h), bold(13.0), &lbl, theme::DIM, Align::Left);
+                        c.text_in(Rect::new(r.x - 126.0, r.y, 120.0, r.h), bold(11.0), &lbl, theme::DIM, Align::Left);
                         c.dropdown(r, &share_label(self.game_options.share), self.dropdown_open(act), st);
                     }
                 }
@@ -2161,6 +2219,7 @@ impl MenuState {
                     out.push((Rect::new(c.x + 12.0, c.y + 44.0, mw - 120.0, 28.0), Action::MpHostNextMap));
                 }
                 out.push((Rect::new(c.x + 12.0 + mw - 112.0, c.y + 44.0, 112.0, 28.0), Action::MpHostSeedRandom));
+                out.push((f.footer_button(1, false, 190.0), Action::MpHostTeamPreset));
                 if st.coop.is_none() {
                     out.extend(mp_option_rects(c, left_w));
                 }
@@ -2169,15 +2228,17 @@ impl MenuState {
                     let y = c.y + 116.0 + i as f32 * 32.0;
                     let sx = c.x + 48.0;
                     let sw = mw - 36.0;
-                    out.push((Rect::new(sx, y, sw * 0.36, 26.0), Action::MpHostCycleKind(i)));
-                    out.push((Rect::new(sx + sw * 0.38, y, sw * 0.24, 26.0), Action::MpHostCycleFaction(i)));
-                    out.push((Rect::new(sx + sw * 0.64, y, sw * 0.16, 26.0), Action::MpHostCycleTeam(i)));
+                    out.push((Rect::new(sx, y, sw * 0.28, 26.0), Action::MpHostCycleKind(i)));
+                    out.push((Rect::new(sx + sw * 0.30, y, sw * 0.20, 26.0), Action::MpHostCycleFaction(i)));
+                    out.push((Rect::new(sx + sw * 0.52, y, sw * 0.08, 26.0), Action::MpHostCycleTeam(i)));
+                    out.push((Rect::new(sx + sw * 0.62, y, sw * 0.16, 26.0), Action::MpHostCycleAi(i)));
+                    out.push((Rect::new(sx + sw * 0.80, y, sw * 0.05, 26.0), Action::MpHostCycleColor(i)));
                     if let NetSlotKind::Peer(pid) = st.slots[i].kind {
                         if pid == HOST_ID {
-                            out.push((Rect::new(sx + sw * 0.82, y, sw * 0.18, 26.0), Action::MpHostMoveSlot(i)));
+                            out.push((Rect::new(sx + sw * 0.85, y, sw * 0.15, 26.0), Action::MpHostMoveSlot(i)));
                         } else {
-                            out.push((Rect::new(sx + sw * 0.82, y, sw * 0.09 - 2.0, 26.0), Action::MpHostKick(pid)));
-                            out.push((Rect::new(sx + sw * 0.91, y, sw * 0.09, 26.0), Action::MpHostBan(pid)));
+                            out.push((Rect::new(sx + sw * 0.85, y, sw * 0.07 - 2.0, 26.0), Action::MpHostKick(pid)));
+                            out.push((Rect::new(sx + sw * 0.93, y, sw * 0.07, 26.0), Action::MpHostBan(pid)));
                         }
                     }
                 }
@@ -2286,8 +2347,8 @@ impl MenuState {
                     let sx = cnt.x + 48.0;
                     let sw = mw - 36.0;
                     let who = match slot.kind {
-                        NetSlotKind::Open => "Open".to_string(),
-                        NetSlotKind::Closed => "Closed".to_string(),
+                        NetSlotKind::Open => crate::loc::tr("ui.mp.open_slot", "Open"),
+                        NetSlotKind::Closed => crate::loc::tr("ui.mp.closed_slot", "Closed"),
                         NetSlotKind::Ai => "AI: Scripted".to_string(),
                         NetSlotKind::Peer(pid) => {
                             let p = st.peer(pid);
@@ -2324,7 +2385,8 @@ impl MenuState {
             }
             let mut py = cnt.y + 42.0;
             for p in &st.peers {
-                let tag = if p.ready { "READY" } else { "WAIT" };
+                let tag =
+                    if p.ready { crate::loc::tr("ui.mp.ready", "READY") } else { crate::loc::tr("ui.mp.wait", "WAIT") };
                 let col = if p.ready { theme::good() } else { theme::GOLD };
                 let relay_tag = match &self.mp_session {
                     MpSession::Host(h) if p.id != HOST_ID => {
@@ -2353,9 +2415,9 @@ impl MenuState {
                     theme::TEXT,
                 );
                 c.text_in(
-                    Rect::new(right_x + right_w - 64.0, py - 2.0, 52.0, 20.0),
+                    Rect::new(right_x + right_w - 92.0, py - 2.0, 80.0, 20.0),
                     bold(12.0),
-                    tag,
+                    &tag,
                     col,
                     Align::Right,
                 );
@@ -2442,6 +2504,21 @@ impl MenuState {
                         c.cycler(r, &lbl, 3, st);
                     }
                 }
+                Action::MpHostTeamPreset => {
+                    let p = crate::lobby::TeamPreset::ALL[self.mp_preset_idx % crate::lobby::TeamPreset::ALL.len()];
+                    c.button(r, &crate::loc::tr("ui.lobby.team_preset", "TEAM: {p}").replace("{p}", p.key()), st);
+                }
+                Action::MpHostCycleAi(i) => {
+                    if let Some(ls) = lobby_state {
+                        let d = Difficulty::ALL[(ls.slots[i].ai as usize) % Difficulty::ALL.len()];
+                        c.dropdown(r, &ai_level_label(d), false, st);
+                    }
+                }
+                Action::MpHostCycleColor(i) => {
+                    if let Some(ls) = lobby_state {
+                        c.button(r, &format!("C{}", ls.slots[i].color + 1), st);
+                    }
+                }
                 Action::MpHostCycleFaction(i) => {
                     if let Some(ls) = lobby_state {
                         c.dropdown(r, &faction_label(ls.slots[i].faction as usize), self.dropdown_open(act), st);
@@ -2451,11 +2528,8 @@ impl MenuState {
                     if let Some(ls) = lobby_state {
                         let n = ls.slots.len().max(2);
                         let t = format!("T{}", ls.slots[i].team + 1);
-                        if n > 3 {
-                            c.dropdown(r, &t, self.dropdown_open(act), st);
-                        } else {
-                            c.cycler(r, &t, n, st);
-                        }
+                        let _ = n;
+                        c.dropdown(r, &t, self.dropdown_open(act), st);
                     }
                 }
                 Action::MpHostMoveSlot(_) => c.button(r, &crate::loc::tr("ui.menu.move", "MOVE"), st),
@@ -3433,6 +3507,17 @@ impl MenuState {
                 if let Some(ref mut lob) = self.lobby
                     && let Some(launch) = lob.apply(la)
                 {
+                    // Phase 171: remember the setup (Rematch / Continue / restore on open).
+                    self.settings.last_skirmish = lob.saved_setup().encode();
+                    self.settings.favourite_maps = lob.favourites.iter().cloned().collect::<Vec<_>>().join(",");
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0);
+                    self.settings.recent_maps = format!("{}={}", launch.map_id, now);
+                    if let Some(ref path) = self.settings_file.clone() {
+                        let _ = self.settings.save_to(path);
+                    }
                     return MenuEvent::StartSkirmish(launch);
                 }
                 self.ensure_lobby_preview_image();
@@ -3518,6 +3603,32 @@ impl MenuState {
                 if let MpSession::Host(ref mut host) = self.mp_session {
                     host.edit(|s| {
                         s.cycle_kind(i);
+                        Vec::new()
+                    });
+                }
+            }
+            Action::MpHostTeamPreset => {
+                let p = crate::lobby::TeamPreset::ALL[self.mp_preset_idx % crate::lobby::TeamPreset::ALL.len()];
+                self.mp_preset_idx += 1;
+                if let MpSession::Host(ref mut host) = self.mp_session {
+                    host.edit(|s| {
+                        s.apply_team_preset(p);
+                        Vec::new()
+                    });
+                }
+            }
+            Action::MpHostCycleAi(i) => {
+                if let MpSession::Host(ref mut host) = self.mp_session {
+                    host.edit(|s| {
+                        s.cycle_ai(i);
+                        Vec::new()
+                    });
+                }
+            }
+            Action::MpHostCycleColor(i) => {
+                if let MpSession::Host(ref mut host) = self.mp_session {
+                    host.edit(|s| {
+                        s.cycle_color(i);
                         Vec::new()
                     });
                 }
@@ -4187,6 +4298,7 @@ impl MenuState {
             FocusField::OptMapsDir => Some(&mut self.draft.maps_dir),
             FocusField::OptModsDir => Some(&mut self.draft.mods_dir),
             FocusField::ReplaySearch => Some(&mut self.replay_search),
+            FocusField::LobbySearch => self.lobby.as_mut().map(|l| &mut l.search),
             FocusField::ReplayDownloadCode => Some(&mut self.replay_download_code),
             FocusField::ProfileName => Some(&mut self.profile.name),
             FocusField::MpPassword => Some(&mut self.mp_password),
@@ -4583,7 +4695,8 @@ impl ShellApp {
                 ClientPoll::Launch(hs, transport) => {
                     // Phase 64: the match client reconnects by itself the way it joined.
                     let resilient = crate::net::RejoiningClient::new(*transport, client.reconnect.clone());
-                    client_launch = Some((hs, resilient));
+                    let levels = client.state.as_ref().map(|s| s.handshake_ai_levels()).unwrap_or_default();
+                    client_launch = Some((hs, resilient, levels));
                     dirty = true;
                 }
                 ClientPoll::Closed(e) => {
@@ -4638,10 +4751,10 @@ impl ShellApp {
             }
             return true;
         }
-        if let Some((hs, transport)) = client_launch {
+        if let Some((hs, transport, ai_levels)) = client_launch {
             self.state.mp_session = MpSession::None;
             let coop_op = crate::net::handshake_mission(&hs).ok().flatten().map(|m| m.map);
-            match start_net_client_match(&self.state.game_dir, hs, transport, &self.state.settings) {
+            match start_net_client_match(&self.state.game_dir, hs, transport, &self.state.settings, &ai_levels) {
                 Ok((sess, map, meshes)) => {
                     self.enter_match(event_loop, sess, map, meshes);
                     if let Some(op_id) = coop_op {
@@ -5504,7 +5617,7 @@ fn build_skirmish_from_menu(
         .armies()
         .iter()
         .filter(|a| session.spectate || a.id != session.human_army)
-        .map(|a| ScriptedAi::with_difficulty(a.id, ai_diff))
+        .map(|a| ScriptedAi::with_difficulty(a.id, launch.ai_for(a.id as usize, ai_diff)))
         .collect();
     session.set_ais(ais);
     Ok((session, map, meshes))
@@ -5609,6 +5722,7 @@ fn start_net_host_match(
         None => Catalog::load(game_dir)?,
     };
     let map = MapContext::load(game_dir, &launch.state.map_id)?;
+    let ai_levels = launch.state.handshake_ai_levels();
     let (hs, mut host) = match coop {
         // Phase 70: the operation's own armies and script; the seats are armies 0..players.
         Some(l) => {
@@ -5637,7 +5751,7 @@ fn start_net_host_match(
     } else {
         Box::new(host)
     };
-    NetHandle::start(&session.world, &hs, transport)?.attach(&mut session);
+    NetHandle::start_with_levels(&session.world, &hs, transport, &ai_levels)?.attach(&mut session);
     Ok((session, map, meshes))
 }
 
@@ -5646,6 +5760,7 @@ fn start_net_client_match(
     hs: crate::net::Handshake,
     client: crate::net::RejoiningClient,
     settings: &Settings,
+    ai_levels: &[(crate::skirmish::ArmyId, Difficulty)],
 ) -> Result<(PlaySession, MapContext, UnitMeshCache), String> {
     let catalog = crate::net::load_handshake_catalog(game_dir, &hs)?;
     let map = MapContext::load_for_handshake(game_dir, &hs)?;
@@ -5660,7 +5775,7 @@ fn start_net_client_match(
         ..crate::net::MigrationConfig::default()
     };
     let client = crate::net::MigratingClient::new(client, &hs, cfg);
-    NetHandle::start(&session.world, &hs, Box::new(client))?.attach(&mut session);
+    NetHandle::start_with_levels(&session.world, &hs, Box::new(client), ai_levels)?.attach(&mut session);
     Ok((session, map, meshes))
 }
 
@@ -5748,7 +5863,13 @@ mod tests {
         });
         st.lobby = Some(LobbyState::with_maps(
             Path::new("/nonexistent"),
-            vec![LobbyMap { id: "SCMP_001".into(), name: "Burial Mounds".into(), size: (256, 256), armies: 2 }],
+            vec![LobbyMap {
+                id: "SCMP_001".into(),
+                name: "Burial Mounds".into(),
+                size: (256, 256),
+                armies: 2,
+                meta: Default::default(),
+            }],
             "SCMP_001",
             42,
             "Tester",
@@ -5829,7 +5950,13 @@ mod tests {
         st.navigate(ScreenId::Skirmish);
         st.lobby = Some(LobbyState::with_maps(
             Path::new("/nonexistent"),
-            vec![LobbyMap { id: "A".into(), name: "Alpha".into(), size: (256, 256), armies: 2 }],
+            vec![LobbyMap {
+                id: "A".into(),
+                name: "Alpha".into(),
+                size: (256, 256),
+                armies: 2,
+                meta: Default::default(),
+            }],
             "A",
             1,
             "You",
@@ -5917,7 +6044,13 @@ mod tests {
         st.draft.ui_theme = UiTheme::Classic;
         st.lobby = Some(LobbyState::with_maps(
             Path::new("/nonexistent"),
-            vec![LobbyMap { id: "SCMP_001".into(), name: "Burial Mounds".into(), size: (256, 256), armies: 2 }],
+            vec![LobbyMap {
+                id: "SCMP_001".into(),
+                name: "Burial Mounds".into(),
+                size: (256, 256),
+                armies: 2,
+                meta: Default::default(),
+            }],
             "SCMP_001",
             42,
             "Tester",
@@ -6340,6 +6473,7 @@ mod tests {
                 name: format!("Map {i}"),
                 size: (512, 512),
                 armies: 8,
+                meta: Default::default(),
             })
             .collect();
         let mut lob = LobbyState::with_maps(Path::new("/nonexistent"), maps, "M0", 7, "Tester", 0);
@@ -6624,6 +6758,7 @@ mod tests {
                 map_id: "SCMP_001".into(),
                 seed: 1,
                 armies: vec![(0, "uef".into(), 1), (1, "cybran".into(), 2)],
+                ai_levels: vec![],
                 human: Some(0),
             };
             let mode = crate::game_mode::builtin_modes().remove(0);
@@ -6890,7 +7025,13 @@ mod tests {
         let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
         st.lobby = Some(LobbyState::with_maps(
             Path::new("/nonexistent"),
-            vec![LobbyMap { id: "SCMP_001".into(), name: "Burial Mounds".into(), size: (256, 256), armies: 2 }],
+            vec![LobbyMap {
+                id: "SCMP_001".into(),
+                name: "Burial Mounds".into(),
+                size: (256, 256),
+                armies: 2,
+                meta: Default::default(),
+            }],
             "SCMP_001",
             7,
             "Commander",
