@@ -304,6 +304,14 @@ pub enum NetControl {
     MigrateAddr(SocketAddr),
 }
 
+/// Phase 110: the text of a chat control (for [`crate::chat::ChatThrottle`]).
+pub fn chat_text(c: &NetControl) -> Option<&str> {
+    match c {
+        NetControl::Chat { text, .. } => Some(text),
+        _ => None,
+    }
+}
+
 impl NetControl {
     /// Controls a peer may put in its own packet (the host strips everything else).
     pub fn peer_may_send(&self) -> bool {
@@ -1169,6 +1177,8 @@ pub struct LockstepHost {
     adaptive: AdaptiveDelayController,
     /// Phase 45 reconnect / late-join state (TCP direct hosts, see [`LockstepHost::enable_rejoin`]).
     rejoin: RejoinState,
+    /// Phase 110: in-game chat flood guard (lines past the limit never reach a bundle).
+    chat_throttle: crate::chat::ChatThrottle,
 }
 
 /// Phase 45: host-side reconnect & late-join bookkeeping.
@@ -1440,6 +1450,7 @@ impl LockstepHost {
             next_turn: 0,
             adaptive: AdaptiveDelayController::new(true, hs.input_delay, hs.turn_ticks),
             rejoin: RejoinState::default(),
+            chat_throttle: Default::default(),
         })
     }
 
@@ -1595,6 +1606,7 @@ impl LockstepHost {
             next_turn: 0,
             adaptive: AdaptiveDelayController::new(has_udp, hs.input_delay, hs.turn_ticks),
             rejoin: RejoinState::default(),
+            chat_throttle: Default::default(),
         };
         host.rejoin.spare =
             RejoinSources { tcp: spare_tcp, udp: Some(udp_mux), registration: Some(reg), route: Some(route) };
@@ -1729,6 +1741,7 @@ impl LockstepHost {
             next_turn: 0,
             adaptive: AdaptiveDelayController::new(false, hs.input_delay, hs.turn_ticks),
             rejoin: RejoinState::default(),
+            chat_throttle: Default::default(),
         };
         host.rejoin.spare = RejoinSources { tcp: spare_tcp, udp: None, registration: Some(reg), route: Some(route) };
         Ok((host, local_addr, code))
@@ -1780,6 +1793,7 @@ impl LockstepHost {
             next_turn: 0,
             adaptive: AdaptiveDelayController::new(false, hs.input_delay, hs.turn_ticks),
             rejoin: RejoinState::default(),
+            chat_throttle: Default::default(),
         })
     }
 }
@@ -1842,6 +1856,7 @@ impl TurnTransport for LockstepHost {
             }
             controls.extend(dropped.iter().map(|&a| (SYSTEM_SENDER, NetControl::Dropped(a))));
         }
+        self.chat_throttle.filter(&mut controls, chat_text);
         // Phase 44: adaptive input delay announced at agreed turn boundary from measured RTT + jitter.
         if let Some((srtt, rttvar)) = self.worst_rtt_stats()
             && let Some(new_delay) = self.adaptive.maybe_adjust(turn, srtt, rttvar)
@@ -2233,6 +2248,7 @@ impl LockstepHost {
             next_turn: 0,
             adaptive: AdaptiveDelayController::new(false, hs.input_delay, hs.turn_ticks),
             rejoin: RejoinState::default(),
+            chat_throttle: Default::default(),
         })
     }
 }
@@ -3170,6 +3186,8 @@ pub struct NetPlay {
     link: Option<LinkStatus>,
     /// Phase 64: turns before this are history being re-simulated behind the overlay.
     catch_up_to: u64,
+    /// Phase 110: refuses this client's own chat past the host's flood limit (with a notice).
+    chat_throttle: crate::chat::ChatThrottle,
 }
 
 /// Shared handle stored on [`PlaySession::net`] (Clone + Debug like the session).
@@ -3207,6 +3225,7 @@ impl NetHandle {
             assist_tick: None,
             link,
             catch_up_to: 0,
+            chat_throttle: Default::default(),
         }))))
     }
 
@@ -3309,7 +3328,31 @@ impl NetHandle {
             }
         }
         flush_events(n, s);
-        for (allies, text) in s.chat.outbox.drain(..) {
+        for notice in crate::moderation::take_notices() {
+            s.chat.system(&notice);
+        }
+        let now = Instant::now();
+        for (allies, text) in std::mem::take(&mut s.chat.outbox) {
+            // Phase 110: `/report NAME ...` and `/block NAME` run locally, never sent.
+            if let Some(cmd) = crate::moderation::parse_chat_command(&text) {
+                let me = army_label(&s.world, n.core.local_army);
+                let excerpt: Vec<String> = s.chat.lines.iter().map(|l| format!("{}: {}", l.name, l.text)).collect();
+                match cmd {
+                    Ok(cmd) => crate::moderation::run_chat_command_notice(
+                        cmd,
+                        me,
+                        crate::rendezvous::ReportContext::Game,
+                        excerpt,
+                        0,
+                    ),
+                    Err(usage) => s.chat.system(&usage),
+                }
+                continue;
+            }
+            if !n.chat_throttle.allow(n.core.local_army, &text, now) {
+                s.chat.system("Slow down: too many chat messages");
+                continue;
+            }
             n.core.queue_control(NetControl::Chat { allies, text });
         }
         // Everything in `pending` was issued by local input since the last tick.
@@ -3452,6 +3495,16 @@ fn flush_events(n: &mut NetPlay, s: &mut PlaySession) {
         match ev {
             NetEvent::Chat { from, allies, text } => {
                 let name = army_label(&s.world, from);
+                // Phase 110: blocked players' chat and pings are hidden; the opt-in word
+                // filter masks the rest (pings are never masked).
+                if from != n.core.local_army && crate::chat_filter::is_blocked(&name) {
+                    continue;
+                }
+                let text = if text.starts_with(crate::chat::PING_PREFIX) {
+                    text
+                } else {
+                    crate::chat_filter::filter_text(&text)
+                };
                 s.chat.push(Some(from), &name, &text, allies);
             }
             NetEvent::Paused { by, paused, pauses_left } => {
@@ -4613,6 +4666,46 @@ pub(crate) mod tests {
         assert_eq!(chats(&peers[0]), vec!["push now".to_string()]);
         assert_eq!(chats(&peers[1]), vec!["push now".to_string()]);
         assert_eq!(chats(&peers[2]), vec!["push now".to_string(), "team only".to_string()]);
+    }
+
+    /// Phase 110 abuse scenario: one peer floods in-game chat (30 lines in one turn, past its
+    /// own client's guard). The host bundles only `CHAT_BURST` of them, so every peer sees the
+    /// same short burst; another peer's line and the match itself are unaffected.
+    #[test]
+    fn in_game_chat_spam_is_throttled_by_the_host() {
+        let ticks = 120;
+        let plan = |army: ArmyId| -> Hook {
+            let mut sent = false;
+            Box::new(move |core, _w| {
+                if !sent && core.exec_turn() >= 6 {
+                    sent = true;
+                    if army == 1 {
+                        for i in 0..30 {
+                            core.queue_control(NetControl::Chat { allies: false, text: format!("spam {i}") });
+                        }
+                    } else if army == 2 {
+                        core.queue_control(NetControl::Chat { allies: false, text: "gl hf".into() });
+                    }
+                }
+                true
+            })
+        };
+        let peers = run_session(handshake(3, 3, 1100, ticks), same_seed, None, plan);
+        let h0 = *peers[0].result.as_ref().unwrap();
+        for p in &peers {
+            assert_eq!(p.result.as_ref().unwrap(), &h0, "army {} hash", p.army);
+            let lines: Vec<(ArmyId, String)> = p
+                .events
+                .iter()
+                .filter_map(|e| match e {
+                    NetEvent::Chat { from, text, .. } => Some((*from, text.clone())),
+                    _ => None,
+                })
+                .collect();
+            let spam = lines.iter().filter(|(f, _)| *f == 1).count();
+            assert_eq!(spam, crate::chat::CHAT_BURST, "army {}: {lines:?}", p.army);
+            assert!(lines.contains(&(2, "gl hf".to_string())), "army {}: {lines:?}", p.army);
+        }
     }
 
     fn leave_at_turn_40(army: ArmyId) -> Hook {

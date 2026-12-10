@@ -444,6 +444,8 @@ enum Action {
     MpHostBan(u8),
     MpHostSilence(u8),
     MpMutePeer(u8),
+    /// Phase 110: open the report line for this peer.
+    MpReportPeer(u8),
     MpVoteMap,
     MpVoteMod(usize),
     MpBalance,
@@ -2199,7 +2201,7 @@ impl MenuState {
                     _ => "",
                 };
                 let shown = format!("{}{}{rating}{marks}", p.name, relay_tag);
-                let name_w = if Some(p.id) == my_id { right_w - 235.0 } else { right_w - 352.0 };
+                let name_w = if Some(p.id) == my_id { right_w - 235.0 } else { right_w - 408.0 };
                 c.text(
                     right_x + 168.0,
                     py,
@@ -2238,8 +2240,9 @@ impl MenuState {
         let lines = visible.into_iter().rev().take(7).collect::<Vec<_>>();
         for (idx, line) in lines.into_iter().rev().enumerate() {
             let y = cin.y + idx as f32 * 20.0;
-            let text =
-                if line.from.is_empty() { format!("* {}", line.text) } else { format!("{}: {}", line.from, line.text) };
+            // Phase 110: the opt-in word filter (blocked players are hidden by `visible`).
+            let shown = crate::chat_filter::filter_text(&line.text);
+            let text = if line.from.is_empty() { format!("* {shown}") } else { format!("{}: {shown}", line.from) };
             let col = if line.from.is_empty() { theme::GOLD } else { theme::TEXT };
             let fit = c.fonts.fit(body(13.0), &text, cin.w);
             c.text(cin.x, y, body(13.0), &fit, col);
@@ -3078,6 +3081,7 @@ impl MenuState {
             Action::MpHostBan(_)
             | Action::MpHostSilence(_)
             | Action::MpMutePeer(_)
+            | Action::MpReportPeer(_)
             | Action::MpVoteMap
             | Action::MpVoteMod(_)
             | Action::MpBalance
@@ -3773,6 +3777,32 @@ impl MenuState {
 
     fn submit_mp_chat(&mut self) {
         let txt = std::mem::take(&mut self.mp_chat_input);
+        // Phase 110: `/report NAME [category] [note]` and `/block NAME` run locally.
+        if let Some(cmd) = crate::moderation::parse_chat_command(&txt) {
+            match cmd {
+                Ok(cmd) => {
+                    let chat: &[crate::net_lobby::ChatLine] = match &self.mp_session {
+                        MpSession::Host(h) => &h.chat,
+                        MpSession::Client(cl) => &cl.chat,
+                        MpSession::None => &[],
+                    };
+                    let excerpt = chat.iter().filter(|l| !l.from.is_empty()).map(|l| format!("{}: {}", l.from, l.text));
+                    crate::moderation::run_chat_command_notice(
+                        cmd,
+                        self.settings.player_name.clone(),
+                        crate::rendezvous::ReportContext::Lobby,
+                        excerpt.collect(),
+                        0,
+                    );
+                    self.set_status(
+                        crate::loc::tr("ui.lobby.moderation_sending", "Sending to the rendezvous..."),
+                        false,
+                    );
+                }
+                Err(usage) => self.set_status(usage, true),
+            }
+            return;
+        }
         match &mut self.mp_session {
             MpSession::Host(h) => h.send_chat(&txt),
             MpSession::Client(cl) => cl.send_chat(&txt),
@@ -4253,6 +4283,12 @@ impl ShellApp {
 
     fn poll_mp(&mut self, event_loop: &ActiveEventLoop) -> bool {
         let mut dirty = false;
+        // Phase 110: results of `/report` / `/block` from the lobby chat.
+        for notice in crate::moderation::take_notices() {
+            let failed = notice.contains("failed");
+            self.state.set_status(notice, failed);
+            dirty = true;
+        }
         let mut host_launch = None;
         let mut client_launch = None;
         let mut fail_msg = None;

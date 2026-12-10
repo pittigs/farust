@@ -1005,3 +1005,8 @@ ui.tournaments.none="No tournaments on this rendezvous"
 ui.tournaments.loading="Loading tournaments..."
 ui.tournaments.failed="Tournament request failed"
 ui.tournaments.hint="Tournaments on"
+-- Phase 110 moderation (English until translated).
+ui.opt.chat_filter="Chat Word Filter"
+ui.lobby.report="REPORT"
+ui.lobby.report_hint="Report {name}: add a category (harassment, cheating, offensive-name, spam, griefing, other) and a note, then Enter. /block {name} hides their chat and stops their invites."
+ui.lobby.moderation_sending="Sending to the rendezvous..."

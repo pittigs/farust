@@ -34,6 +34,7 @@ mod caster;
 mod challenge;
 mod challenge_solutions;
 mod chat;
+mod chat_filter;
 mod choke_bench;
 mod clip;
 mod coach;
@@ -97,6 +98,7 @@ mod mesh_lod;
 mod mesh_simplify;
 mod mission;
 mod mod_index;
+mod moderation;
 mod mods;
 mod motion_audit;
 mod nemesis;
@@ -421,6 +423,13 @@ fn print_usage() {
         "  farust friends <list|opt-in|opt-out|add NAME|remove NAME|invite NAME --code CODE|online> --name NAME [--rendezvous ADDR] [--presence P] [--for SECS]"
     );
     eprintln!(
+        "  farust report NAME --category harassment|cheating|offensive-name|spam|griefing|other --name ME [--context lobby|game|post-game|friends|other] [--match ID] [--replay CODE] [--chat LINE]... [--chat-file FILE] [--note TEXT] [--rendezvous ADDR]"
+    );
+    eprintln!("  farust block|unblock NAME --name ME [--rendezvous ADDR]   farust blocks --name ME");
+    eprintln!(
+        "  farust rendezvous admin <reports [--all] | resolve ID [--note T] | ban NAME [--for 30m|2h|7d|perm] [--reason T] | unban NAME | bans | remove-lobby CODE | clear-name NAME | audit [--last N]> [--rendezvous ADDR] [--ratings-dir DIR | --token-file FILE]"
+    );
+    eprintln!(
         "  farust party --name NAME (--invite FRIEND | --join LEADER) [GAME_DIR] [--mode 2v2] [--rendezvous ADDR] [--faction F] [--human-ai DIFF] [--queue-timeout SECS] [--invite-timeout SECS]"
     );
     eprintln!(
@@ -720,6 +729,8 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "friends" => social::cmd_friends(args),
         "party" => social::cmd_party(args),
         "tournament" => tournament_cmd::cmd_tournament(args),
+        "report" => moderation::cmd_report(args),
+        "block" | "unblock" | "blocks" => moderation::cmd_block(args),
         "lobby-bans" => lobby_ii::cmd_lobby_bans(args),
         cmd => Err(format!("unknown command: {cmd}")),
     }
@@ -2736,6 +2747,10 @@ fn cmd_replay_download(args: &[String]) -> Result<(), String> {
 }
 
 fn cmd_rendezvous(args: &[String]) -> Result<(), String> {
+    // Phase 110: operator commands against a running server.
+    if args.get(2).map(String::as_str) == Some("admin") {
+        return moderation::cmd_admin(args);
+    }
     let bind_addr = args.get(2).filter(|a| !a.starts_with("--")).map(String::as_str).unwrap_or("0.0.0.0:15050");
     let mut cfg = rendezvous::ReplayStoreConfig::default();
     if let Some(d) = flag_str(args, "--replay-dir") {
@@ -2780,6 +2795,7 @@ fn cmd_rendezvous(args: &[String]) -> Result<(), String> {
         ratings_dir.display(),
         mods_dir.display()
     );
+    println!("moderation: admin token in {} (farust rendezvous admin ...)", srv.admin_token_path().display());
     srv.run_forever();
     Ok(())
 }

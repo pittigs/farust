@@ -86,9 +86,9 @@ mod matchmaking;
 pub(crate) use matchmaking::{FactionStat, test_server};
 pub use matchmaking::{
     GameResult, HistoryEntry, MatchAssignment, MatchOutcome, MatchReport, MatchResolution, MatchmakingConfig,
-    NO_PUBLIC_PROFILE, Profile, ProfileChoice, ProfileState, QueueMode, QueueSession, RatingEntry, export_profile,
-    profile_from_bytes, profile_to_bytes, query_profile, query_ratings, report_result_with_factions, set_profile,
-    valid_name,
+    NO_PUBLIC_PROFILE, Profile, ProfileChoice, ProfileState, QueueMode, QueueSession, RatingEntry, default_ratings_dir,
+    export_profile, profile_from_bytes, profile_to_bytes, query_profile, query_ratings, report_result_with_factions,
+    set_profile, valid_name,
 };
 
 /// Phase 85 public lobby browser (child module: same framing, listings live in the rooms).
@@ -118,6 +118,16 @@ pub use tournament_srv::{
     TourneyReq, tournament_create, tournament_list, tournament_list_as, tournament_report, tournament_status,
     tourney_call, view_from_bytes,
 };
+/// Phase 110 moderation: reports, blocks, rate limits, bans and admin tools (child module:
+/// same framing, store next to the ratings).
+#[path = "rendezvous_moderation.rs"]
+mod moderation;
+pub use moderation::{
+    AdminCmd, MAX_EXCERPT_LINES, ReportCategory, ReportContext, ReportDraft, admin_request, block_player, list_blocks,
+    read_admin_token, submit_report, unblock_player,
+};
+#[cfg(test)]
+pub(crate) use moderation::{STORED_RECORDS, assert_lines_declared};
 
 const CTRL_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
 const RELAY_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -334,6 +344,8 @@ enum RvMsg {
     Social(social::SoMsg),
     /// Phase 108: tournaments (ids `80..=89`).
     Tourney(tournament_srv::ToMsg),
+    /// Phase 110: reports, blocks and operator commands (ids `90..=94`).
+    Moderation(moderation::MoMsg),
 }
 
 fn write_u16(out: &mut Vec<u8>, v: u16) {
@@ -550,6 +562,7 @@ fn encode_msg(m: &RvMsg) -> Vec<u8> {
         RvMsg::Mods(m) => mods_index::encode(&mut out, m),
         RvMsg::Social(m) => social::encode(&mut out, m),
         RvMsg::Tourney(m) => tournament_srv::encode(&mut out, m),
+        RvMsg::Moderation(m) => moderation::encode(&mut out, m),
     }
     out
 }
@@ -683,6 +696,9 @@ fn decode_msg(data: &[u8]) -> Result<RvMsg, String> {
             RvMsg::Social(social::decode(id, data, &mut pos)?)
         }
         id @ tournament_srv::MSG_TOURN_HELLO..=86 => RvMsg::Tourney(tournament_srv::decode(id, data, &mut pos)?),
+        id @ moderation::MSG_MOD_REQUEST..=moderation::MSG_ADMIN_REPLY => {
+            RvMsg::Moderation(moderation::decode(id, data, &mut pos)?)
+        }
         other => return Err(format!("unknown rendezvous message {other}")),
     };
     if pos != data.len() {
@@ -1010,15 +1026,19 @@ struct ServerState {
     social: social::Social,
     /// Phase 108: tournaments (store next to the ratings).
     tournaments: tournament_srv::Tournaments,
+    /// Phase 110: blocks, bans, reports and rate limits (store next to the ratings).
+    moderation: moderation::Moderation,
 }
 
 impl ServerState {
     fn new(replay_cfg: ReplayStoreConfig, mm_cfg: MatchmakingConfig, mod_cfg: ModStoreConfig) -> Self {
         let social = social::Social::new(mm_cfg.ratings_dir.clone());
         let tournaments = tournament_srv::Tournaments::new(mm_cfg.ratings_dir.clone());
+        let moderation = moderation::Moderation::new(mm_cfg.ratings_dir.clone());
         Self {
             social,
             tournaments,
+            moderation,
             rooms: Mutex::new(HashMap::new()),
             tunnels: Mutex::new(HashMap::new()),
             client_udp: Mutex::new(HashMap::new()),
@@ -1028,6 +1048,17 @@ impl ServerState {
             matchmaker: matchmaking::Matchmaker::new(mm_cfg),
             mods: Mutex::new(mods_index::ModStore::new(mod_cfg)),
         }
+    }
+
+    /// Phase 110: refuses a banned or cleared `name`, then counts one rate-limited `action`.
+    fn admit(&self, name: &str, action: moderation::Action) -> Result<(), String> {
+        self.moderation.check_name(name)?;
+        self.moderation.limit(action, name)
+    }
+
+    /// Phase 110: files the matchmaker's result-mismatch flags as moderation reports.
+    fn flush_result_flags(&self) {
+        self.matchmaker.drain_flags(|f| self.moderation.flag_result(f));
     }
 
     fn remove_room_if_token(&self, code: &str, token: u64) {
@@ -1052,7 +1083,6 @@ pub struct RendezvousServer {
     accept_thread: Option<JoinHandle<()>>,
     udp_thread: Option<JoinHandle<()>>,
     mm_thread: Option<JoinHandle<()>>,
-    #[cfg_attr(not(test), allow(dead_code))]
     state: Arc<ServerState>,
 }
 
@@ -1111,6 +1141,10 @@ impl RendezvousServer {
         listener.set_nonblocking(true).map_err(|e| format!("set_nonblocking: {e}"))?;
         udp_sock.set_read_timeout(Some(Duration::from_millis(50))).map_err(|e| format!("udp set_read_timeout: {e}"))?;
         let state = Arc::new(ServerState::new(replay_cfg, mm_cfg, mod_cfg));
+        // Phase 110: the operator's admin token exists from the first start.
+        if let Err(e) = state.moderation.admin_token() {
+            eprintln!("moderation: {e} (admin commands unavailable)");
+        }
         let stop = Arc::new(AtomicBool::new(false));
         let (st, sp) = (state.clone(), stop.clone());
         let accept_thread = std::thread::spawn(move || {
@@ -1138,6 +1172,7 @@ impl RendezvousServer {
         let mm_thread = std::thread::spawn(move || {
             while !msp.load(Ordering::Relaxed) {
                 mst.matchmaker.tick();
+                mst.flush_result_flags();
                 std::thread::sleep(Duration::from_millis(100));
             }
         });
@@ -1192,6 +1227,11 @@ impl RendezvousServer {
 
     pub fn replay_dir(&self) -> &Path {
         &self.replay_dir
+    }
+
+    /// Phase 110: where the operator's admin token is (`farust rendezvous admin` reads it).
+    pub fn admin_token_path(&self) -> PathBuf {
+        self.state.moderation.token_path()
     }
 
     /// Blocks forever until [`Self::shutdown`] (used by `farust rendezvous`).
@@ -1266,6 +1306,11 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
             };
             if listen_port == 0 {
                 let _ = send_msg(&mut stream, &RvMsg::Error("invalid listen port 0".into()));
+                return;
+            }
+            // Phase 110: lobby flood guard (per client address, in memory only).
+            if let Err(e) = state.moderation.limit(moderation::Action::LobbyCreate, &peer.ip().to_string()) {
+                let _ = send_msg(&mut stream, &RvMsg::Error(e));
                 return;
             }
             let mut addrs = Vec::new();
@@ -1524,10 +1569,17 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
         }
         RvMsg::BcastWatch { code } => broadcast::serve_watch(stream, &state.broadcasts, &code),
         RvMsg::Mm(matchmaking::MmMsg::QueueJoin { mode, name, key, faction, profile }) => {
+            // Phase 110: banned / cleared names and queue-join floods are refused.
+            if let Err(e) = state.admit(&name, moderation::Action::QueueJoin) {
+                let _ = send_msg(&mut stream, &RvMsg::Error(e));
+                return;
+            }
             matchmaking::serve_queue(stream, &state.matchmaker, mode, name, key, faction, profile, None);
         }
         RvMsg::Mm(matchmaking::MmMsg::Report { match_id, ticket, report, factions }) => {
-            matchmaking::serve_report(stream, &state.matchmaker, match_id, ticket, report, factions);
+            matchmaking::serve_report(stream, &state.matchmaker, match_id, ticket, report, factions, || {
+                state.flush_result_flags()
+            });
         }
         RvMsg::Mm(
             m @ (matchmaking::MmMsg::ProfileQuery { .. }
@@ -1541,6 +1593,7 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
         RvMsg::Mods(m) => mods_index::serve(stream, &state, m),
         RvMsg::Social(m) => social::serve(stream, &state, m),
         RvMsg::Tourney(m) => tournament_srv::serve(stream, &state, m),
+        RvMsg::Moderation(m) => moderation::serve(stream, peer, &state, m),
         _ => {
             let _ = send_msg(&mut stream, &RvMsg::Error("unexpected initial rendezvous message".into()));
         }
@@ -2077,7 +2130,7 @@ pub fn download_replay_into_vault(
 // Phase 95: fuzz targets (`farust fuzz-net`)
 // ---------------------------------------------------------------------------
 
-/// One valid message for every rendezvous id (1–66).
+/// One valid message for every rendezvous id (1–66, 90–94).
 fn fuzz_samples() -> Vec<RvMsg> {
     let a4: SocketAddr = "10.0.0.2:15000".parse().expect("addr");
     let a6: SocketAddr = "[2001:db8::7]:4000".parse().expect("addr");
@@ -2130,6 +2183,7 @@ fn fuzz_samples() -> Vec<RvMsg> {
     v.extend(mods_index::fuzz_samples().into_iter().map(RvMsg::Mods));
     v.extend(social::fuzz_samples().into_iter().map(RvMsg::Social));
     v.extend(tournament_srv::fuzz_samples().into_iter().map(RvMsg::Tourney));
+    v.extend(moderation::fuzz_samples().into_iter().map(RvMsg::Moderation));
     v
 }
 
@@ -2268,14 +2322,15 @@ pub(crate) fn fuzz_targets() -> Vec<crate::fuzz_net::Target> {
 mod tests {
     use super::*;
 
-    /// Phase 95: the fuzz corpus holds every message id the protocol defines (1–66 and
-    /// Phase 108's 80–86; 67–79 and 87–99 are reserved), so
+    /// Phase 95: the fuzz corpus holds every message id the protocol defines (1–66,
+    /// Phase 108's 80–86 and Phase 110's 90–94; 67–79 and 87–89 are reserved), so
     /// `farust fuzz-net --decoder rv.msg` mutates real encodings of all of them.
     #[test]
     fn fuzz_corpus_covers_every_message_id() {
         let ids: std::collections::BTreeSet<u8> = fuzz_samples().iter().map(|m| encode_msg(m)[2]).collect();
         let mut want: std::collections::BTreeSet<u8> = (1..=social::MSG_PARTY_QUEUE_JOIN).collect();
         want.extend(80..=86);
+        want.extend(moderation::MSG_MOD_REQUEST..=moderation::MSG_ADMIN_REPLY);
         assert_eq!(ids, want);
         for m in fuzz_samples() {
             assert_eq!(decode_msg(&encode_msg(&m)).unwrap(), m);

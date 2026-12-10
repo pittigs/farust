@@ -4829,7 +4829,7 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
   FRIENDS page is opened (no auto sign-in at start); one session per name (a second sign-in
   replaces the first); parties are 2v2 only (≤ 2, no 3v3+ queues exist); presence has no
   detail (map / match); no blocking, rate limits or abuse handling on requests beyond the
-  caps (Phase 110); invites are not persisted across a server restart; no notifications
+  caps (done in Phase 110); invites are not persisted across a server restart; no notifications
   outside the FRIENDS page except the hub button's count.
 
 ### Phase 107 — Broadcast browser & casting II (in progress 2026-12-09)
@@ -4945,11 +4945,92 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
   reports six big fights (13:20, 8:16, 14:05, 10:42, 9:29, 10:12) that were not hand-checked.
   Rendering runs at ~0.5× real time at 720p (PNG encoding on 4 worker threads).
 
-### Phase 110 — Moderation & safety (in progress 2026-12-09)
+### Phase 110 — Moderation & safety (done 2026-12-09)
 - Report flow, chat filters (opt-in), rate limits, per-account blocks, admin tools on
   the rendezvous, a written code of conduct and privacy notice.
 - Exit: abuse scenarios (chat spam, lobby flood, fake results) are each stopped by a
   test; privacy notice lists every stored field.
+- Server: `src/rendezvous_moderation.rs` (child of the rendezvous, same port), new ids
+  `90..=94` (70–89 left to Phases 107/108): moderation request / reply / refused, admin
+  request / reply. Versioned like Phase 106: the request carries `MODERATION_VERSION` (1)
+  ahead of a length-prefixed body, a mismatch gets `ModRefused { server_version, reason }`
+  (frozen), a pre-110 server's `unknown rendezvous message` becomes "does not support reports
+  & blocks". Frame `VERSION`, lockstep `PROTOCOL_VERSION`, `RULES_VERSION` unchanged.
+  - **Reports**: name + per-install key (Phase 83 binding); target, category (harassment,
+    cheating, offensive-name, spam, griefing, other), context (lobby / game / post-game /
+    friends / other), optional ranked match id, replay code or clip link, chat excerpt (≤ 20
+    lines × 200 chars), note (≤ 500). One open report per reporter → target; kept 180 days.
+  - **Blocks** (per account, stored): ending friendship, requests, party / game invites both
+    ways (and leaving a shared party); a blocked name's friend request gets the exact
+    unknown-name answer, invites "not your friend". Clients hide blocked names' lobby chat
+    (`MuteList::visible`) and in-game chat + pings (`net::flush_events`), from a local cache
+    (`blocked-players.txt`) refreshed by every block / unblock / list.
+  - **Rate limits** (in memory, sliding window): lobby creation 10/min per client address
+    (invite-code `Register`, so browser listings too), friend requests 20 / 10 min, invites
+    (party + game) 30 / 10 min, queue joins (solo + party) 12/min, reports 10/h per name.
+    Lobby chat: the Phase 85 host guard (5 lines / 5 s) — now tested; in-game chat: new
+    `chat::ChatThrottle` on the lockstep host and a migrated host (5 lines + 10 pings / 5 s per
+    sender; the excess never reaches a bundle), mirrored in the sender's client with a notice.
+  - **Bans** (with expiry, reason) and **cleared names** gate queue / party queue / friends
+    sign-in / mod publish / reports; a ban closes the open friends session and queue stream.
+  - **Fake ranked results**: reports that disagree (outcome / tick / final hash, two different
+    reports, wrong army, invalid outcome, faction lists) void the match as before and are now
+    **flagged** as a server report (`result-mismatch`, reporter `-`) with every seat's claim;
+    the flag is filed before any reporter gets the verdict.
+  - **Admin** (`farust rendezvous admin <reports [--all] | resolve ID [--note] | ban NAME
+    [--for 30m|2h|7d|perm] [--reason] | unban NAME | bans | remove-lobby CODE | clear-name
+    NAME | audit [--last N]>`): loopback only + the token from `admin.token` (created at first
+    start, mode 0600, path printed at start). `remove-lobby` drops the room and closes the host's
+    control stream; `clear-name` deletes binding, ratings, profile, friends lines and blocks and
+    reserves the name. Every action and flag goes to `moderation-audit.log` (365 days).
+  - Store `moderation.farust-mod` (`FARMD1`): `i`, `b`, `n`, `x`, `p` lines (free text %-escaped).
+- Client: `farust report NAME --category C --name ME [--context] [--match ID] [--replay CODE]
+  [--chat LINE]… [--chat-file F] [--note T]`, `farust block|unblock NAME --name ME`,
+  `farust blocks --name ME`; `/report NAME [category] [note]` and `/block|/unblock NAME` typed
+  into lobby or in-game chat run locally (never sent) and attach the recent chat; the menu
+  lobby has a REPORT button per peer that opens `/report NAME ` in the chat input with the
+  categories in the status line. **Chat word filter** (`src/chat_filter.rs`): opt-in
+  (`chat_filter`, settings schema 17, OPTIONS > NETWORK, off by default), words from
+  `<config>/chat-filter.txt` (short built-in list otherwise), whole words / prefixes ≥ 4
+  letters with look-alike folding, masks lobby and in-game chat locally.
+- Docs: `docs/CODE-OF-CONDUCT.md`, `docs/PRIVACY.md` (every stored record: file, tag, every
+  field, purpose, retention; memory-only data; who sees what; deletion), `docs/RENDEZVOUS-DATA.md`
+  rewritten in the same row format. `STORED_RECORDS` in `rendezvous_moderation.rs` declares
+  every persisted record (8 files, 18 record kinds); each store's tests check its written lines
+  against it (social, ratings, `matches.log` keys per status, profiles, mod index, moderation
+  store, audit log).
+- Exit met (debug-build tests, loopback servers):
+  `lobby_chat_spam_is_throttled_by_the_host` (30 lines → 5 relayed + "Slow down", the other
+  peer's line passes), `in_game_chat_spam_is_throttled_by_the_host` (30 chat controls in one
+  turn → every peer sees the same 5, same final hash), `lobby_flood_is_rate_limited` (14
+  registrations → 10 rooms, 4 refused), `friend_request_flood_is_rate_limited` (25 → 5
+  refused, victim holds one request), `queue_join_flood_is_rate_limited`,
+  `fake_ranked_result_with_another_hash_is_flagged_not_rated` (cheater claims its own team
+  won with hash `6666` vs `1111`: void, nobody rated, one result-mismatch report with both
+  claims, visible to `admin reports`; an agreeing rematch rates),
+  `blocked_player_cannot_befriend_invite_or_be_heard` (friend request = unknown-name answer,
+  party / game invite refused, nothing reaches the blocker, chat hidden, unblock restores),
+  `reports_bans_and_admin_tools_with_audit`, `privacy_notice_lists_every_stored_field`
+  (PRIVACY.md and RENDEZVOUS-DATA.md each have a row per record naming every field),
+  codec / store / chat-filter / CLI parse tests; fuzz corpus covers ids 1–66 and 90–94.
+  Release suite: 1113 passed, 1 failed under load — `playtest::tests::report_reproduces_the_
+  same_frame_headless` (GPU frame diff; passes alone). `sim-run --ticks 10000 --hash` =
+  `35db8f2bd7a6faf2`. Real binary (local `farust rendezvous`, debug build): report filed with
+  a chat excerpt, duplicate refused, block cached, blocked name's friend request answered as
+  unknown, ban refused friends + queue, resolve, audit, wrong token refused, token file 0600.
+- Open: no REPORT button in game or on the score screen (in game: `/report` in chat;
+  post-game: `farust report --context post-game --match ID`), and `/report` in game does not
+  attach the ranked match id; no BLOCK button or block-list page in the menu (`/block` and the
+  CLI), and the menu does not fetch the block list at start (the cache updates on
+  block / unblock / `farust blocks`). Bans are per name: a banned player can make a new name
+  with a new key, and invite-code lobbies (host / join by code) are not name-gated — only
+  their creation is rate-limited per address. Rate limits are fixed constants (no flags).
+  Admin is loopback-only with one shared token (the audit log does not name the moderator);
+  moderators are not notified of new reports (they poll `admin reports`). `matches.log` and
+  the mod index have no retention purge (documented as kept). The built-in word list is
+  English only. Merge note: `fuzz_corpus_covers_every_message_id` now expects 1–66 + 90–94 —
+  Phases 107/108 must add their 70–89 ranges to it; settings schema 17 (`chat_filter`)
+  conflicts with any other branch that bumps the schema.
 
 ### Arc U — Reach (111–115)
 

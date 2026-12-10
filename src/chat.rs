@@ -5,7 +5,8 @@
 //! lockstep turn packets/bundles (allies-only lines are dropped by non-allied receivers); in
 //! single player they are echoed locally. Chat never touches the simulation.
 
-use std::time::Instant;
+use std::collections::{HashMap, VecDeque};
+use std::time::{Duration, Instant};
 
 use crate::replay::{read_str, read_u8, write_str};
 use crate::skirmish::ArmyId;
@@ -19,6 +20,42 @@ pub const CHAT_VISIBLE_SECS: f64 = 10.0;
 pub const CHAT_FADE_SECS: f64 = 3.0;
 /// Lines shown at once.
 pub const CHAT_SHOWN_LINES: usize = 8;
+
+/// Phase 110 in-game flood guard: chat lines per sender within [`CHAT_WINDOW`] (pings count
+/// separately, [`PING_BURST`]). The lockstep host drops the excess before bundling, so no peer
+/// sees it; the sender's own client refuses it first with a notice.
+pub const CHAT_BURST: usize = 5;
+pub const PING_BURST: usize = 10;
+pub const CHAT_WINDOW: Duration = Duration::from_secs(5);
+
+/// Sliding-window chat limiter per sender (wall clock; chat never touches the simulation).
+#[derive(Debug, Default)]
+pub struct ChatThrottle {
+    sent: HashMap<(ArmyId, bool), VecDeque<Instant>>,
+}
+
+impl ChatThrottle {
+    /// Records the line when `from` is under its limit; `false` = drop it.
+    pub fn allow(&mut self, from: ArmyId, text: &str, now: Instant) -> bool {
+        let ping = text.starts_with(PING_PREFIX);
+        let max = if ping { PING_BURST } else { CHAT_BURST };
+        let q = self.sent.entry((from, ping)).or_default();
+        while q.front().is_some_and(|t| now.duration_since(*t) >= CHAT_WINDOW) {
+            q.pop_front();
+        }
+        if q.len() >= max {
+            return false;
+        }
+        q.push_back(now);
+        true
+    }
+
+    /// Keeps the controls a sender is allowed: chat lines past the limit are dropped.
+    pub fn filter<C>(&mut self, controls: &mut Vec<(ArmyId, C)>, text_of: impl Fn(&C) -> Option<&str>) {
+        let now = Instant::now();
+        controls.retain(|(from, c)| text_of(c).is_none_or(|t| self.allow(*from, t, now)));
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChatLine {
