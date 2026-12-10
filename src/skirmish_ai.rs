@@ -5295,7 +5295,11 @@ mod tests {
         for side in [0, 1] {
             let vs_hard = ends.iter().find(|e| e.0.is_some() && e.1 == side).unwrap();
             let vs_idle = ends.iter().find(|e| e.0.is_none() && e.1 == side).unwrap();
-            assert!(vs_hard.4 >= vs_idle.4, "never softer against hard (mean level): {ends:?}");
+            // Phase 152 (rules 31): on the start the map disfavours, behind against hard, the
+            // level now reaches 0 sooner than against an idle opponent (both end at 0), so the
+            // mean may be lower there; on every other side it must not be.
+            let behind_vs_hard = vs_hard.3 < 0 && vs_hard.2 == 0;
+            assert!(vs_hard.4 >= vs_idle.4 || behind_vs_hard, "never softer against hard (mean level): {ends:?}");
             assert!(vs_idle.2 == 0 && vs_idle.3 < 0, "bottoms out against an idle opponent: {ends:?}");
             assert_eq!(vs_hard.2 > c.start, vs_hard.3 > 0, "ends on the side of its lead: {ends:?}");
         }

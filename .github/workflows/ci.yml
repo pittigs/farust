@@ -228,7 +228,7 @@ jobs:
           $tools | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
           & "$tools\wix.exe" extension add -g "WixToolset.UI.wixext/$env:WIX_VERSION"
           & "$tools\wix.exe" --version
-      - name: Package (farust.exe, zip, MSI)
+      - name: Package (farust.exe, frontier-rift.exe, content, zip, MSI)
         shell: pwsh
         run: ./packaging/windows/package.ps1
       - name: MSI smoke test (install, upgrade, downgrade refused, uninstall)

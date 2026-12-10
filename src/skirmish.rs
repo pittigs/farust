@@ -57,6 +57,8 @@ mod layer_tests;
 pub mod layers;
 #[cfg(test)]
 mod movement_tests;
+#[cfg(test)]
+mod parity152_tests;
 pub mod salvage;
 #[cfg(test)]
 mod salvage_tests;
@@ -103,6 +105,61 @@ pub const OVERCHARGE_DAMAGE: i64 = 12_000 * SCALE;
 pub const OVERCHARGE_SPLASH: i64 = 2_500;
 /// ACU Overcharge range.
 pub const OVERCHARGE_RANGE: i64 = 22 * SCALE;
+
+/// Phase 152: an `OverCharge` weapon from the blueprint (all four FA ACUs: `Damage = 12000`,
+/// `DamageRadius = 2.5`, `DamageType = 'Overcharge'`, `EnergyRequired = 5000`,
+/// `EnergyDrainPerSecond = 5000`, `EnergyChargeForFirstShot = false`, `MaxRadius = 22`,
+/// `MuzzleVelocity = 25`, `RateOfFire = 0.3`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OverchargeSpec {
+    pub damage: i64,
+    pub splash: i64,
+    pub range: i64,
+    /// Milli-units per tick.
+    pub speed: i64,
+    /// `EnergyRequired`, drained *after* each shot (`defaultweapons.lua` `StartEconomyDrain`
+    /// runs from `RackSalvoFiringState` once the shot is out; the first shot is free of
+    /// charge time because `EnergyChargeForFirstShot = false`).
+    pub energy: i64,
+    /// `EnergyDrainPerSecond` per tick; the next shot waits until the drain is paid
+    /// (`RackSalvoFireReadyState` `WaitFor(self.EconDrain)`).
+    pub drain_per_tick: i64,
+    /// `1 / RateOfFire` in ticks: `UEL0001_script.lua` `PauseOvercharge` keeps Overcharge
+    /// paused that long after every shot.
+    pub pause_ticks: u32,
+}
+
+impl OverchargeSpec {
+    pub const FA_ACU: OverchargeSpec = OverchargeSpec {
+        damage: OVERCHARGE_DAMAGE,
+        splash: OVERCHARGE_SPLASH,
+        range: OVERCHARGE_RANGE,
+        speed: 25 * SCALE / TICK_HZ as i64,
+        energy: OVERCHARGE_ENERGY_COST,
+        drain_per_tick: OVERCHARGE_ENERGY_COST / TICK_HZ as i64,
+        pause_ticks: 33,
+    };
+
+    fn from_weapon(w: &Value) -> Self {
+        let q = |v: f64| (v * SCALE as f64).round() as i64;
+        let d = Self::FA_ACU;
+        let rof = w.get_f64("RateOfFire").filter(|r| *r > 0.0).unwrap_or(0.3);
+        let energy = w.get_f64("EnergyRequired").map(q).unwrap_or(d.energy).max(0);
+        OverchargeSpec {
+            damage: w.get_f64("Damage").map(q).unwrap_or(d.damage),
+            splash: w.get_f64("DamageRadius").map(q).unwrap_or(d.splash),
+            range: w.get_f64("MaxRadius").map(q).unwrap_or(d.range),
+            speed: w.get_f64("MuzzleVelocity").map(|v| q(v) / TICK_HZ as i64).unwrap_or(d.speed).max(1),
+            energy,
+            drain_per_tick: w
+                .get_f64("EnergyDrainPerSecond")
+                .map(|v| q(v) / TICK_HZ as i64)
+                .unwrap_or(d.drain_per_tick)
+                .max(1),
+            pause_ticks: (TICK_HZ as f64 / rof).round().max(1.0) as u32,
+        }
+    }
+}
 /// Phase 18: Forged Alliance default per-army unit cap.
 pub const DEFAULT_UNIT_CAP: u32 = 1000;
 /// Phase 18: anti-nuke interceptor cost (projectile blueprint `TIMMissileIntercerptor01`).
@@ -248,6 +305,9 @@ pub struct IntelSpec {
     pub stealth_wait_ticks: u32,
     /// Flags only come from enhancements (Commanders/SCUs ship them disabled).
     pub gated: bool,
+    /// Phase 152: `Intel.ReactivateTime` (default 10 s) — how long intel stays off after an
+    /// energy shortfall (`Unit.lua` `IntelWatchThread`).
+    pub reactivate_ticks: u32,
 }
 
 /// Phase 18 air-transport capacity (attach points counted from the `.scm` skeleton).
@@ -375,6 +435,19 @@ pub struct UnitTypeExt {
     /// damage and radius dealt to every unit around the wreck ("Volatile").
     pub death_damage: i64,
     pub death_radius: i64,
+    /// Phase 152: the death weapon's outer ring `(NukeOuterRingDamage, NukeOuterRingRadius)`,
+    /// dealt on top of the inner ring (FA's nuke controllers run both `DamageArea` calls,
+    /// e.g. `UEFNukeEffectController01_script.lua` `InnerRingDamage` / `OuterRingDamage`).
+    pub death_outer: (i64, i64),
+    /// Phase 152: the death weapon's `DamageType` (ACUs: `Deathnuke`).
+    pub death_kind: DamageKind,
+    /// Phase 152: a strategic missile's outer ring `(NukeOuterRingDamage, NukeOuterRingRadius)`.
+    pub missile_outer: (i64, i64),
+    /// Phase 152: `Defense.ArmorType` (FA `lua/armordefinition.lua`).
+    pub armor: ArmorClass,
+    /// Phase 152: the blueprint's `OverCharge` weapon (`None`: commanders use
+    /// [`OverchargeSpec::FA_ACU`]).
+    pub overcharge: Option<OverchargeSpec>,
     /// Phase 33: `Buffs.Stun` — (ticks, radius, on EMP impact, on death).
     pub stun: Option<(u32, i64, bool, bool)>,
     /// Phase 33: `UNTARGETABLE` category (orbital satellites).
@@ -768,7 +841,16 @@ fn weapon_stun(w: &Value) -> Option<(u32, i64)> {
 
 /// Phase 33: a death effect to resolve after cleanup: (army, position, death damage, death
 /// radius, on-death stun).
-type DeathFx = (ArmyId, (i64, i64), i64, i64, Option<(u32, i64)>);
+/// Phase 152: plus the outer ring `(damage, radius)` and the damage type.
+struct DeathFx {
+    army: ArmyId,
+    pos: (i64, i64),
+    damage: i64,
+    radius: i64,
+    outer: (i64, i64),
+    kind: DamageKind,
+    stun: Option<(u32, i64)>,
+}
 
 /// Phase 29: spatial reach (beyond half a shell's per-tick segment) searched for units the
 /// shell passes through; hit boxes wider than this are only hit near their centre line.
@@ -865,7 +947,15 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 ///      savegame shadow-AI resume re-run the AI, and a forced `--ai-plan` template now
 ///      replaces the difficulty profile). The net handshake's AI profile digest also
 ///      covers the portfolio (protocol unchanged).
-pub const RULES_VERSION: u32 = 30;
+/// 31 = Phase 152 gameplay parity leftovers: the ACU death nuke's outer ring (both rings
+///      stack) and strategic missiles' outer ring; FA armour types (`armordefinition.lua`:
+///      `Overcharge` / `Deathnuke` scaled against `Commander` / `Structure`); manual
+///      Overcharge from the blueprint with the 3.3 s pause and the 5000 E drain after the
+///      shot; proportional stalls (every consumer gets the same `GetResourceConsumed()`
+///      fraction, intel off for `ReactivateTime`, shields drop after two starved ticks and
+///      recharge at the fraction); ground units coast to a halt with `MaxBrake`. Changes
+///      every game.
+pub const RULES_VERSION: u32 = 31;
 
 /// Phase 99: a unit death captured during `step_cleanup` for active map scripts.
 #[derive(Debug, Clone)]
@@ -1930,6 +2020,9 @@ impl UnitTypeExt {
                     0
                 },
                 gated: role == Role::Commander || has_enh,
+                reactivate_ticks: (intel.and_then(|t| t.get_f64("ReactivateTime")).unwrap_or(10.0).max(0.0)
+                    * TICK_HZ as f64)
+                    .round() as u32,
             },
             ..UnitTypeExt::default()
         };
@@ -1986,9 +2079,26 @@ impl UnitTypeExt {
                 if d > 0.0 && r > 0.0 && q(d) > out.death_damage {
                     out.death_damage = q(d);
                     out.death_radius = q(r);
+                    // Phase 152: the outer ring and the damage type come with it.
+                    let od = w.get_f64("NukeOuterRingDamage").unwrap_or(0.0).max(0.0);
+                    let or = w.get_f64("NukeOuterRingRadius").unwrap_or(0.0).max(0.0);
+                    out.death_outer = if od > 0.0 && or > 0.0 { (q(od), q(or)) } else { (0, 0) };
+                    out.death_kind = DamageKind::from_fa(w.get_str("DamageType").unwrap_or("Normal"));
                 }
+            } else if let (Some(od), Some(or)) = (w.get_f64("NukeOuterRingDamage"), w.get_f64("NukeOuterRingRadius"))
+                && od > 0.0
+                && or > 0.0
+            {
+                // Phase 152: strategic missiles carry the outer ring too (UEB2305 `NukeMissiles`:
+                // 500 to radius 40 on top of 70000 to radius 30).
+                out.missile_outer = (q(od), q(or));
             }
         }
+        out.overcharge = raw_weapons
+            .iter()
+            .find(|w| w.get_str("Label") == Some("OverCharge") && !weapon_enhancement_gated(w))
+            .map(|w| OverchargeSpec::from_weapon(w));
+        out.armor = ArmorClass::from_fa(root.get("Defense").and_then(|d| d.get_str("ArmorType")).unwrap_or("Normal"));
         if let Some(st) = root.get("Buffs").and_then(|b| b.get("Stun"))
             && st.get_str("BuffType") == Some("STUN")
         {
@@ -3453,6 +3563,16 @@ pub struct Unit {
     pub shield_regen: i64,
     /// Missile defense: ticks until the next interception.
     pub intercept_cd: u32,
+    /// Phase 152: ticks Overcharge stays paused after a shot (FA `PauseOvercharge`).
+    pub oc_pause: u32,
+    /// Phase 152: ticks this unit's intel stays off after an energy shortfall.
+    pub intel_off: u32,
+    /// Phase 152: consecutive ticks a shield was short of energy with nothing stored.
+    pub shield_low: u8,
+    /// Phase 152: fractional progress (ppm) of a shield's charge-up / a silo's missile step.
+    pub econ_frac: i64,
+    /// Phase 152: Overcharge energy still to drain before the next shot (FA `EconDrain`).
+    pub oc_debt: i64,
     still_ticks: u32,
     /// Armies (bit = army id) whose omni sensors (or allies') reveal this cloaked unit.
     omni_mask: u16,
@@ -3631,6 +3751,80 @@ pub struct Projectile {
     pub emp_shield_break: bool,
     /// Phase 125: scrap wreck mass dropped on impact (0 = none; Junk Bomber / Dirty Bomb).
     pub wreck_mass: i64,
+    /// Phase 152: FA `DamageType` of the shell (armour multiplier, impact cue).
+    pub kind: DamageKind,
+    /// Phase 152: a strategic missile's outer ring `(damage, radius)` (0 = none).
+    pub outer: (i64, i64),
+}
+
+/// Phase 152: FA `DamageType` of a hit — the keys of `lua/armordefinition.lua`
+/// (`Normal`, `Overcharge`, `Deathnuke`, `EMP`). Armour scales it in
+/// [`Skirmish::apply_shield_and_damage_kind`] ([`ArmorClass::multiplier_ppm`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DamageKind {
+    #[default]
+    Normal,
+    Overcharge,
+    Deathnuke,
+    Emp,
+}
+
+impl DamageKind {
+    /// Blueprint `DamageType` string (unknown types deal plain damage).
+    pub fn from_fa(s: &str) -> Self {
+        match s {
+            "Overcharge" => DamageKind::Overcharge,
+            "Deathnuke" => DamageKind::Deathnuke,
+            "EMP" => DamageKind::Emp,
+            _ => DamageKind::Normal,
+        }
+    }
+}
+
+/// Phase 152: blueprint `Defense.ArmorType` (FA `lua/armordefinition.lua`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ArmorClass {
+    #[default]
+    Normal,
+    Commander,
+    Structure,
+    Experimental,
+}
+
+impl ArmorClass {
+    pub fn from_fa(s: &str) -> Self {
+        match s {
+            "Commander" => ArmorClass::Commander,
+            "Structure" => ArmorClass::Structure,
+            "Experimental" => ArmorClass::Experimental,
+            _ => ArmorClass::Normal,
+        }
+    }
+
+    /// Damage multiplier (parts per million) of `kind` against this armour, straight from
+    /// FA `lua/armordefinition.lua`: `Commander` — `Overcharge 0.033333`, `Deathnuke 0.05`;
+    /// `Structure` — `Overcharge 0.066666`, `Deathnuke 0.01`; every type an armour does not
+    /// list deals full damage (`Experimental` only lists `ExperimentalFootfall 0.0`, which
+    /// farust does not simulate).
+    pub fn multiplier_ppm(self, kind: DamageKind) -> i64 {
+        match (self, kind) {
+            (ArmorClass::Commander, DamageKind::Overcharge) => 33_333,
+            (ArmorClass::Commander, DamageKind::Deathnuke) => 50_000,
+            (ArmorClass::Structure, DamageKind::Overcharge) => 66_666,
+            (ArmorClass::Structure, DamageKind::Deathnuke) => 10_000,
+            _ => 1_000_000,
+        }
+    }
+}
+
+/// Phase 152: surface an impact landed on (FA impact layers; presentation only).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ImpactLayer {
+    #[default]
+    Land,
+    Water,
+    Air,
+    Shield,
 }
 
 /// Visual/audio telemetry emitted during simulation ticks (excluded from `state_hash()`).
@@ -3644,10 +3838,15 @@ pub enum SimEvent {
         heavy: bool,
         anti_air: bool,
     },
+    /// Phase 152: `army` that dealt it, FA `DamageType` and the surface it landed on (the
+    /// presentation picks per-type / per-layer impact cues from them).
     Explosion {
         pos: (i64, i64, i64),
         radius: i64,
         is_nuke: bool,
+        army: ArmyId,
+        kind: DamageKind,
+        layer: ImpactLayer,
     },
     AcuDied {
         pos: (i64, i64, i64),
@@ -3661,9 +3860,12 @@ pub enum SimEvent {
         pos: (i64, i64, i64),
         army: ArmyId,
     },
+    /// Phase 152: `army` and the launching unit (per-faction launch cues).
     MissileLaunched {
         pos: (i64, i64, i64),
         is_nuke: bool,
+        army: ArmyId,
+        source: UnitId,
     },
     MissileIntercepted {
         pos: (i64, i64, i64),
@@ -3705,6 +3907,67 @@ pub struct Army {
     /// Phase 125 telemetry (not hashed): `[hardpoint swaps, deploys / anchors, scrapyard
     /// rebuilds, hold-carriers lost with cargo]` completed by this army.
     pub salvage_events: [u32; 4],
+    /// Phase 152: this tick's resource efficiency in ppm (FA `GetResourceConsumed()`: every
+    /// consumer gets the same fraction of its request, `stored / requested`, capped at 1).
+    pub eff_mass_ppm: i64,
+    pub eff_energy_ppm: i64,
+    /// Phase 152: full requests of every consumer this tick (milli); next tick's efficiency.
+    pub req_mass: i64,
+    pub req_energy: i64,
+}
+
+/// Phase 152: one whole efficiency (ppm).
+pub const EFF_FULL: i64 = 1_000_000;
+
+impl Army {
+    /// Phase 152: pays a consumer's request `(need_m, need_e)` for this tick at the army's
+    /// efficiency — the same fraction for every consumer, as FA's economy does
+    /// (`GetResourceConsumed()`; a unit asking for both resources gets the smaller one) —
+    /// records the full request for the next tick's efficiency and returns the fraction
+    /// paid (ppm). Never takes more than is stored.
+    pub fn draw(&mut self, need_m: i64, need_e: i64) -> i64 {
+        let (need_m, need_e) = (need_m.max(0), need_e.max(0));
+        self.req_mass += need_m;
+        self.req_energy += need_e;
+        let mut f = EFF_FULL;
+        for (need, eff, have) in [(need_m, self.eff_mass_ppm, self.mass), (need_e, self.eff_energy_ppm, self.energy)] {
+            if need > 0 {
+                f = f.min(eff).min(((have.max(0) as i128 * EFF_FULL as i128) / need as i128) as i64);
+            }
+        }
+        let f = f.max(0);
+        self.mass -= ((need_m as i128 * f as i128) / EFF_FULL as i128) as i64;
+        self.energy -= ((need_e as i128 * f as i128) / EFF_FULL as i128) as i64;
+        f
+    }
+
+    /// Phase 152: sets this tick's efficiency from what is stored against last tick's
+    /// requests and starts a new request tally.
+    fn open_economy_tick(&mut self) {
+        let eff = |have: i64, req: i64| -> i64 {
+            if req <= 0 {
+                EFF_FULL
+            } else {
+                ((have.max(0) as i128 * EFF_FULL as i128) / req as i128).min(EFF_FULL as i128) as i64
+            }
+        };
+        self.eff_mass_ppm = eff(self.mass, self.req_mass);
+        self.eff_energy_ppm = eff(self.energy, self.req_energy);
+        self.req_mass = 0;
+        self.req_energy = 0;
+    }
+}
+
+/// Phase 152: one tick of a construction project paid through [`Army::draw`] (build
+/// adjacency multipliers in ppm); partial payment gives partial progress.
+fn project_draw(a: &mut Army, p: &mut ConstructionProject, mass_ppm: i64, energy_ppm: i64) -> bool {
+    let (cm, ce) = p.cost_per_step_scaled(mass_ppm, energy_ppm);
+    let f = if cm <= 0 && ce <= 0 { EFF_FULL } else { a.draw(cm, ce) };
+    // Work below one unit carries over, so a deep stall still makes (slow) progress.
+    let work = p.build_rate as i128 * f as i128 + p.progress_frac as i128;
+    p.progress += (work / EFF_FULL as i128) as i64;
+    p.progress_frac = (work % EFF_FULL as i128) as i64;
+    p.progress >= p.work_total
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -4174,6 +4437,10 @@ impl Skirmish {
                 mass_from_income: 0,
                 mass_from_reclaim: 0,
                 salvage_events: [0; 4],
+                eff_mass_ppm: EFF_FULL,
+                eff_energy_ppm: EFF_FULL,
+                req_mass: 0,
+                req_energy: 0,
             });
             w.spawn_unit(i as ArmyId, &faction.commander, s.start)
                 .ok_or_else(|| format!("commander {} missing from catalog", faction.commander))?;
@@ -6940,6 +7207,11 @@ impl Skirmish {
                 shield_upkeep: t.shield_energy_upkeep,
                 shield_regen: t.shield_regen_per_tick,
                 intercept_cd: 0,
+                oc_pause: 0,
+                oc_debt: 0,
+                intel_off: 0,
+                shield_low: 0,
+                econ_frac: 0,
                 still_ticks: 0,
                 formation: 0,
                 path_snap: None,
@@ -7442,46 +7714,58 @@ impl Skirmish {
             a.energy_cap = caps[i].1;
             a.mass += income[i].0;
             a.energy += income[i].1;
+            // Phase 152: this tick's efficiency (stored incl. this income / last tick's requests).
+            a.open_economy_tick();
         }
         // Non-shield structure maintenance (extractors, fabricators, radar, sonar, stealth, optics).
+        // Phase 152: every consumer is paid the army's efficiency fraction (FA
+        // `GetResourceConsumed()`); production that needs the upkeep (extractors, fabricators)
+        // scales with it, and intel switches off below a full fraction for
+        // `Intel.ReactivateTime` while still drawing (`Unit.lua` `IntelWatchThread`).
+        let check_intel = self.tick.is_multiple_of(5);
         for id in maint_units {
-            let (army, role, eco0, eco1, maint_m, maint_e, adj) = {
+            let (army, eco0, maint_m, maint_e, adj, intel, reactivate) = {
                 let u = &self.units[&id];
-                (u.army, u.role, u.eco[0], u.eco[1], u.maint_eco[0], u.maint_eco[1], u.adj)
+                let t = self.catalog.get(&u.type_id);
+                let intel = u.radar_radius > 0
+                    || u.omni_radius > 0
+                    || t.is_some_and(|t| {
+                        let i = &t.ext.intel;
+                        i.radar_stealth
+                            || i.cloak
+                            || i.stealth_field_radius > 0
+                            || i.cloak_field_radius > 0
+                            || i.jam_radius.1 > 0
+                    });
+                let reactivate = t.map(|t| t.ext.intel.reactivate_ticks).unwrap_or(100);
+                (u.army, u.eco[0], u.maint_eco[0], u.maint_eco[1], u.adj, intel, reactivate)
             };
+            let eco1 = self.units[&id].eco[1];
             let need_m = AdjState::scale_maint(maint_m + (-eco0).max(0), adj.mass_maint_ppm);
             let need_e = AdjState::scale_maint(maint_e + (-eco1).max(0), adj.energy_maint_ppm);
             let a = &mut self.armies[army as usize];
-            if a.mass >= need_m && a.energy >= need_e {
-                a.mass -= need_m;
-                a.energy -= need_e;
-                // `income_*` stays net of the upkeep paid (as when fabricators carried a
-                // negative `energy_per_tick`): the AI, HUD, coach and missions read it so.
-                income[army as usize].0 -= need_m;
-                income[army as usize].1 -= need_e;
-                if let Some(u) = self.units.get_mut(&id) {
-                    u.maint_stalled = false;
-                }
-                if eco0 > 0 {
-                    let prod_m = AdjState::scale_prod(eco0, adj.mass_prod_ppm);
-                    income[army as usize].0 += prod_m;
-                    a.mass += prod_m;
-                }
-            } else {
-                if let Some(u) = self.units.get_mut(&id) {
-                    u.maint_stalled = true;
-                }
-                // FA extractors scale output proportionally during energy stall; fabricators and
-                // intel structures shut off until full upkeep can be paid.
-                if role == Role::Extractor && eco0 > 0 && need_e > 0 && a.mass >= need_m {
-                    a.mass -= need_m;
-                    let paid_e = a.energy.min(need_e).max(0);
-                    a.energy -= paid_e;
-                    let full_m = AdjState::scale_prod(eco0, adj.mass_prod_ppm);
-                    let prod_m = ((full_m as i128 * paid_e as i128) / need_e as i128) as i64;
-                    income[army as usize].0 += prod_m - need_m;
-                    income[army as usize].1 -= paid_e;
-                    a.mass += prod_m;
+            let (m0, e0) = (a.mass, a.energy);
+            let f = a.draw(need_m, need_e);
+            // `income_*` stays net of the upkeep paid (as when fabricators carried a negative
+            // `energy_per_tick`): the AI, HUD, coach and missions read it so.
+            income[army as usize].0 -= m0 - a.mass;
+            income[army as usize].1 -= e0 - a.energy;
+            if eco0 > 0 {
+                let full_m = AdjState::scale_prod(eco0, adj.mass_prod_ppm);
+                let prod_m = ((full_m as i128 * f as i128) / EFF_FULL as i128) as i64;
+                income[army as usize].0 += prod_m;
+                a.mass += prod_m;
+            }
+            if let Some(u) = self.units.get_mut(&id) {
+                if intel {
+                    if u.intel_off > 0 {
+                        u.intel_off -= 1;
+                    } else if check_intel && f < EFF_FULL {
+                        u.intel_off = reactivate;
+                    }
+                    u.maint_stalled = u.intel_off > 0;
+                } else {
+                    u.maint_stalled = f < EFF_FULL;
                 }
             }
         }
@@ -7559,27 +7843,36 @@ impl Skirmish {
             if !on {
                 continue;
             }
+            // Phase 152: upkeep is paid at the army's efficiency (`shield.lua` reads
+            // `GetResourceConsumed()`).
             let a = &mut self.armies[army as usize];
-            let paid = upkeep <= 0 || a.energy >= upkeep;
-            if paid {
-                a.energy -= upkeep.max(0);
-            }
+            let f = if upkeep > 0 { a.draw(0, upkeep) } else { EFF_FULL };
+            let starved = f < EFF_FULL && a.energy <= 0;
             let Some(u) = self.units.get_mut(&id) else { continue };
             if cd > 0 {
-                if paid {
+                // `ChargingUp`: progress += fraction per tick, for both the damage and the
+                // energy-drain recharge.
+                u.econ_frac += f;
+                while u.econ_frac >= EFF_FULL && u.shield_recharge_cd > 0 {
+                    u.econ_frac -= EFF_FULL;
                     u.shield_recharge_cd -= 1;
-                    if u.shield_recharge_cd == 0 {
-                        if u.shield_refill {
-                            u.shield_hp = max_sh;
-                        }
-                        u.shield_hp = u.shield_hp.max(1);
-                        u.shield_refill = false;
+                }
+                if u.shield_recharge_cd == 0 {
+                    u.econ_frac = 0;
+                    if u.shield_refill {
+                        u.shield_hp = max_sh;
                     }
+                    u.shield_hp = u.shield_hp.max(1);
+                    u.shield_refill = false;
                 }
                 continue;
             }
-            if !paid {
-                // Energy stall: down until recharged, health kept.
+            // `OnState`: a fraction below 1 with nothing stored on two ticks running takes the
+            // shield down (`EnergyDrainRechargeState`), health kept.
+            u.shield_low = if starved { u.shield_low.saturating_add(1) } else { 0 };
+            if u.shield_low >= 2 {
+                u.shield_low = 0;
+                u.econ_frac = 0;
                 u.shield_recharge_cd = u.shield_timing.drain_recharge_ticks.max(1);
                 u.shield_refill = false;
                 continue;
@@ -7629,10 +7922,19 @@ impl Skirmish {
             let _ = missiles;
             let step_m = AdjState::scale_build_step((cm / 150).max(SCALE), adj.mass_build_ppm);
             let step_e = AdjState::scale_build_step((ce / 150).max(10 * SCALE), adj.energy_build_ppm);
-            let a = &mut self.armies[army as usize];
-            if a.mass >= step_m && a.energy >= step_e {
-                a.mass -= step_m;
-                a.energy -= step_e;
+            // Phase 152: missile construction is paid at the army's efficiency; partial
+            // payments add up to a step.
+            let f = self.armies[army as usize].draw(step_m, step_e);
+            let whole = {
+                let Some(u) = self.units.get_mut(&id) else { continue };
+                u.econ_frac += f;
+                let whole = u.econ_frac >= EFF_FULL;
+                if whole {
+                    u.econ_frac -= EFF_FULL;
+                }
+                whole
+            };
+            if whole {
                 let next_p = progress + 1;
                 if next_p >= 150 {
                     if let Some(u) = self.units.get_mut(&id) {
@@ -7659,12 +7961,30 @@ impl Skirmish {
                 continue;
             }
             let a = &mut self.armies[u.army as usize];
+            // Phase 152: Overcharge pause and its post-shot drain (`EnergyDrainPerSecond`).
+            if u.oc_pause > 0 {
+                u.oc_pause -= 1;
+                any_left = true;
+            }
+            if u.oc_debt > 0 {
+                let rate = self
+                    .catalog
+                    .get(&u.type_id)
+                    .and_then(|t| t.ext.overcharge)
+                    .unwrap_or(OverchargeSpec::FA_ACU)
+                    .drain_per_tick;
+                // Phase 152: an economy event, paid at the army's efficiency.
+                let need = u.oc_debt.min(rate);
+                let f = a.draw(0, need);
+                u.oc_debt -= (need as i128 * f as i128 / EFF_FULL as i128) as i64;
+                any_left = true;
+            }
             for w in &mut u.weapons {
                 if w.energy_debt > 0 {
                     let rate = if w.energy_drain_per_tick > 0 { w.energy_drain_per_tick } else { w.energy_debt };
-                    let pay = w.energy_debt.min(rate).min(a.energy.max(0));
-                    a.energy -= pay;
-                    w.energy_debt -= pay;
+                    let need = w.energy_debt.min(rate);
+                    let f = a.draw(0, need);
+                    w.energy_debt -= (need as i128 * f as i128 / EFF_FULL as i128) as i64;
                     if w.energy_debt > 0 {
                         any_left = true;
                     }
@@ -7713,11 +8033,8 @@ impl Skirmish {
         };
         let saved = job.project.build_rate;
         job.project.build_rate = total;
-        let a = &mut armies[army as usize];
-        let mut stock = (a.mass, a.energy);
-        let done = job.project.step_scaled(&mut stock, blend(mass_ppm), blend(energy_ppm));
-        a.mass = stock.0;
-        a.energy = stock.1;
+        // Phase 152: paid at the army's efficiency like every other consumer.
+        let done = project_draw(&mut armies[army as usize], &mut job.project, blend(mass_ppm), blend(energy_ppm));
         job.project.build_rate = saved;
         done
     }
@@ -7809,17 +8126,23 @@ impl Skirmish {
                 let u = &self.units[&id];
                 (u.army, u.enh.upkeep_per_tick, u.enh.regen_per_tick)
             };
-            let mut stalled = false;
+            // Phase 152: enhancement upkeep (stealth / cloak / jammer ...) is intel upkeep in FA
+            // (`ShouldWatchIntel` counts enhancement maintenance): paid at the army's
+            // efficiency, and a shortfall switches the unit's intel off for
+            // `Intel.ReactivateTime` (default 10 s) while it keeps drawing.
+            let f = if upkeep > 0 { self.armies[army as usize].draw(0, upkeep) } else { EFF_FULL };
+            let reactivate =
+                self.catalog.get(&self.units[&id].type_id).map(|t| t.ext.intel.reactivate_ticks).unwrap_or(100);
+            let check = self.tick.is_multiple_of(5);
+            let u = self.units.get_mut(&id).unwrap();
             if upkeep > 0 {
-                let a = &mut self.armies[army as usize];
-                if a.energy >= upkeep {
-                    a.energy -= upkeep;
-                } else {
-                    stalled = true;
+                if u.intel_off > 0 {
+                    u.intel_off -= 1;
+                } else if check && f < EFF_FULL {
+                    u.intel_off = reactivate;
                 }
             }
-            let u = self.units.get_mut(&id).unwrap();
-            u.enh.stalled = stalled;
+            u.enh.stalled = u.intel_off > 0;
             if regen > 0 && u.hp < u.max_hp {
                 u.hp = (u.hp + regen).min(u.max_hp);
             }
@@ -7919,13 +8242,15 @@ impl Skirmish {
             let work = m.work.max(1);
             let cm = m.cost_mass * next / work - m.cost_mass * p / work;
             let ce = m.cost_energy * next / work - m.cost_energy * p / work;
-            let a = &mut self.armies[army as usize];
-            if a.mass < cm || a.energy < ce {
+            // Phase 152: paid at the army's efficiency, progress in proportion.
+            let f = self.armies[army as usize].draw(cm, ce);
+            let u = self.units.get_mut(&id).unwrap();
+            let work = (next - p) as i128 * f as i128 + u.econ_frac as i128;
+            u.econ_frac = (work % EFF_FULL as i128) as i64;
+            let next = p + (work / EFF_FULL as i128) as i64;
+            if next == p {
                 continue;
             }
-            a.mass -= cm;
-            a.energy -= ce;
-            let u = self.units.get_mut(&id).unwrap();
             if next >= m.work {
                 u.silo_missiles += 1;
                 u.silo_progress = 0;
@@ -8330,6 +8655,11 @@ impl Skirmish {
                     self.units.get_mut(&id).unwrap().silo_missiles -= 1;
                     let ut = self.catalog.get(&type_id);
                     let emp_break = ut.is_some_and(|t| t.ext.layer.field.emp_shield_break);
+                    let outer = if launcher.is_none() || role == Role::MissileSilo {
+                        ut.map(|t| t.ext.missile_outer).unwrap_or_default()
+                    } else {
+                        (0, 0)
+                    };
                     let (is_nuke, dmg, spl, missile_stun) = match &launcher {
                         Some(m) if role != Role::MissileSilo => (m.nuke, m.damage, m.splash, None),
                         _ => (
@@ -8351,6 +8681,11 @@ impl Skirmish {
                         is_nuke,
                         false,
                     );
+                    if outer.0 > 0
+                        && let Some(p) = self.projectiles.get_mut(&(self.next_projectile_id - 1))
+                    {
+                        p.outer = outer;
+                    }
                     if let Some((ticks, radius)) = missile_stun
                         && let Some(p) = self.projectiles.get_mut(&(self.next_projectile_id - 1))
                     {
@@ -8360,7 +8695,12 @@ impl Skirmish {
                             p.emp_shield_break = true;
                         }
                     }
-                    self.emit_event(SimEvent::MissileLaunched { pos: (pos.0, pos.1, 4 * SCALE), is_nuke });
+                    self.emit_event(SimEvent::MissileLaunched {
+                        pos: (pos.0, pos.1, 4 * SCALE),
+                        is_nuke,
+                        army,
+                        source: id,
+                    });
                 }
                 continue;
             }
@@ -8732,10 +9072,7 @@ impl Skirmish {
                         let need_hp = tmax - thp;
                         let step_work = build_rate.max(1);
                         let mut dummy = ConstructionProject::new(0, cost_m, cost_e, work_total, step_work);
-                        let mut stock = (self.armies[army as usize].mass, self.armies[army as usize].energy);
-                        let _ = dummy.step(&mut stock);
-                        self.armies[army as usize].mass = stock.0;
-                        self.armies[army as usize].energy = stock.1;
+                        let _ = project_draw(&mut self.armies[army as usize], &mut dummy, ADJ_PPM, ADJ_PPM);
                         let heal = ((tmax as i128 * dummy.progress as i128) / work_total as i128).max(1) as i64;
                         let actual_heal = heal.min(need_hp);
                         if let Some(t) = self.units.get_mut(&tid) {
@@ -10304,6 +10641,14 @@ impl Skirmish {
                 }
                 continue;
             }
+            // Phase 152: a ground unit that stops (in range of its build / reclaim / attack
+            // target, or idle) coasts to a halt with `MaxBrake` along its hull heading.
+            let coast_grid = self
+                .units
+                .get(&id)
+                .filter(|u| u.cur_speed > 0 && u.domain != NavDomain::Air && u.heading_init)
+                .and_then(Self::unit_layer)
+                .map(|l| Arc::clone(self.layer_grid(l)));
             let Some(u) = self.units.get_mut(&id) else {
                 continue;
             };
@@ -10353,6 +10698,21 @@ impl Skirmish {
             } else {
                 let brake = u.motion.brake_per_tick.max(1);
                 u.cur_speed = (u.cur_speed - brake).max(0);
+                if let Some(g) = coast_grid
+                    && u.cur_speed > 0
+                {
+                    let (c, sn) = Self::cos_sin_mrad(u.heading_mrad);
+                    let step = u.cur_speed as i128;
+                    let to = (
+                        (u.pos.x + (step * sn as i128 / SCALE as i128) as i64).clamp(0, max_x),
+                        (u.pos.y + (step * c as i128 / SCALE as i128) as i64).clamp(0, max_y),
+                    );
+                    let to = Self::guard_step(&g, (u.pos.x, u.pos.y), to);
+                    if to == (u.pos.x, u.pos.y) {
+                        u.cur_speed = 0;
+                    }
+                    u.pos = Vec2 { x: to.0, y: to.1 };
+                }
                 Self::update_air_bank(u, 0, 350);
                 u.air_breakoff_ticks = 0;
             }
@@ -10813,6 +11173,8 @@ impl Skirmish {
                 stun_radius: 0,
                 emp_shield_break: false,
                 wreck_mass: 0,
+                kind: if is_overcharge { DamageKind::Overcharge } else { DamageKind::Normal },
+                outer: (0, 0),
             },
         );
     }
@@ -10823,6 +11185,28 @@ impl Skirmish {
         damage: i64,
         attacker_army: ArmyId,
         attacker_unit: Option<UnitId>,
+        shield_ids: &[UnitId],
+    ) {
+        self.apply_shield_and_damage_kind(
+            target_id,
+            damage,
+            attacker_army,
+            attacker_unit,
+            DamageKind::Normal,
+            shield_ids,
+        );
+    }
+
+    /// Phase 152: a hit of FA damage type `kind`. Shields take it in full (they carry no
+    /// armour); what reaches the unit is scaled by its `Defense.ArmorType`
+    /// ([`ArmorClass::multiplier_ppm`], FA `lua/armordefinition.lua`).
+    fn apply_shield_and_damage_kind(
+        &mut self,
+        target_id: UnitId,
+        damage: i64,
+        attacker_army: ArmyId,
+        attacker_unit: Option<UnitId>,
+        kind: DamageKind,
         shield_ids: &[UnitId],
     ) {
         let Some((t_army, tx, ty, t_alt)) =
@@ -10870,6 +11254,17 @@ impl Skirmish {
             self.emit_event(SimEvent::ShieldHit { pos: sh_pos, army: sh_army });
         }
 
+        // Phase 152: armour scales what gets past the shield (FA `armordefinition.lua`).
+        if remaining > 0 && kind != DamageKind::Normal {
+            let armor = self
+                .units
+                .get(&target_id)
+                .and_then(|t| self.catalog.get(&t.type_id))
+                .map(|t| t.ext.armor)
+                .unwrap_or_default();
+            remaining = ((remaining as i128 * armor.multiplier_ppm(kind) as i128) / 1_000_000) as i64;
+        }
+
         // Phase 126: Bastion Drone redirects a share of unshielded node damage onto itself.
         if remaining > 0
             && let Some((protector_id, redir)) = self.node_damage_redirect(target_id, remaining)
@@ -10904,6 +11299,40 @@ impl Skirmish {
     /// Live units with a shield radius, ascending (see [`Self::apply_shield_and_damage`]).
     fn shield_candidates(&self) -> Vec<UnitId> {
         self.units.values().filter(|s| s.alive && s.shield_radius > 0).map(|s| s.id).collect()
+    }
+
+    /// Phase 152: whether `p` lies on open water (the naval grid is open there; maps without
+    /// water share the land grid and never report water).
+    pub fn is_water_at(&self, p: (i64, i64)) -> bool {
+        if Arc::ptr_eq(&self.naval_grid, &self.grid) {
+            return false;
+        }
+        let (cx, cz) = self.naval_grid.world_to_cell(p.0, p.1);
+        !self.naval_grid.is_blocked(cx, cz)
+    }
+
+    /// Phase 152: surface an impact of `army` at `p` landed on: air for anti-air shells, a
+    /// raised shield of another army covering the point, open water, else land.
+    fn impact_layer(&self, army: ArmyId, p: (i64, i64), air: bool, shield_ids: &[UnitId]) -> ImpactLayer {
+        if air {
+            return ImpactLayer::Air;
+        }
+        let shielded = shield_ids.iter().filter_map(|id| self.units.get(id)).any(|s| {
+            s.alive
+                && s.shield_on
+                && s.shield_hp > 0
+                && s.shield_recharge_cd == 0
+                && !s.shield_personal
+                && !self.are_allies(s.army, army)
+                && dist_sq((s.pos.x, s.pos.y), p) <= (s.shield_radius as i128).pow(2)
+        });
+        if shielded {
+            ImpactLayer::Shield
+        } else if self.is_water_at(p) {
+            ImpactLayer::Water
+        } else {
+            ImpactLayer::Land
+        }
     }
 
     fn nearest_snap_target(
@@ -11012,28 +11441,47 @@ impl Skirmish {
                 _ => continue,
             };
 
-            if role == Role::Commander
+            let oc_spec = (role == Role::Commander)
+                .then(|| {
+                    self.units
+                        .get(&id)
+                        .and_then(|u| self.catalog.get(&u.type_id))
+                        .and_then(|t| t.ext.overcharge)
+                        .unwrap_or(OverchargeSpec::FA_ACU)
+                })
+                .or_else(|| {
+                    self.units.get(&id).and_then(|u| self.catalog.get(&u.type_id)).and_then(|t| t.ext.overcharge)
+                });
+            if let Some(oc) = oc_spec
                 && let Some(tid) = overcharge
                 && let Some(t) = self.unit(tid).filter(|t| t.targetable_by(army))
             {
                 let tp = (t.pos.x, t.pos.y);
                 let t_alt = t.altitude;
-                let reach = (overcharge_range(&self.units[&id]) + t.radius) as i128;
-                if dist_sq(pos, tp) <= reach * reach && self.armies[army as usize].energy >= OVERCHARGE_ENERGY_COST {
-                    self.armies[army as usize].energy -= OVERCHARGE_ENERGY_COST;
+                let me = &self.units[&id];
+                let reach = (overcharge_range(me).max(oc.range) + t.radius) as i128;
+                // Phase 152: FA's Overcharge waits out `PauseOvercharge` (1 / RateOfFire) and the
+                // previous shot's energy drain, and is only offered while storage holds more
+                // than `EnergyRequired` (`lua/ui/game/orders.lua` L651); the energy is then
+                // drained after the shot (see [`OverchargeSpec`]).
+                let ready = me.oc_pause == 0 && me.oc_debt == 0;
+                if ready && dist_sq(pos, tp) <= reach * reach && self.armies[army as usize].energy > oc.energy {
                     let tick = self.tick;
                     if let Some(me) = self.units.get_mut(&id) {
                         me.last_shot = Some((tid, tick));
                         me.orders.pop_front();
+                        me.oc_pause = oc.pause_ticks;
+                        me.oc_debt = oc.energy;
                     }
+                    self.weapon_charge_active = true;
                     self.shots_fired += 1;
                     self.spawn_projectile_full(
                         army,
                         Vec2 { x: pos.0, y: pos.1 },
                         Vec2 { x: tp.0, y: tp.1 },
-                        25 * SCALE / TICK_HZ as i64,
-                        OVERCHARGE_DAMAGE,
-                        OVERCHARGE_SPLASH,
+                        oc.speed,
+                        oc.damage,
+                        oc.splash,
                         true,
                         false,
                         false,
@@ -11050,7 +11498,7 @@ impl Skirmish {
                         && let Some(p) = self.projectiles.get_mut(&(self.next_projectile_id - 1))
                     {
                         p.stun_ticks = oc_stun;
-                        p.stun_radius = OVERCHARGE_SPLASH;
+                        p.stun_radius = oc.splash;
                     }
                     self.emit_event(SimEvent::WeaponFired {
                         from: (pos.0, pos.1, alt + 2 * SCALE),
@@ -11271,10 +11719,14 @@ impl Skirmish {
                             &shield_ids,
                         );
                         self.units.get_mut(&id).unwrap().hp = 0;
+                        let layer = self.impact_layer(army, pos, false, &shield_ids);
                         self.emit_event(SimEvent::Explosion {
                             pos: (pos.0, pos.1, SCALE / 2),
                             radius: w.splash_radius.max(2 * SCALE),
                             is_nuke: false,
+                            army,
+                            kind: if w.emp { DamageKind::Emp } else { DamageKind::Normal },
+                            layer,
                         });
                         break;
                     }
@@ -11516,6 +11968,8 @@ impl Skirmish {
                 stun_radius: 0,
                 emp_shield_break: false,
                 wreck_mass: 0,
+                kind: DamageKind::Normal,
+                outer: (0, 0),
             },
         );
     }
@@ -11705,14 +12159,18 @@ impl Skirmish {
         let mut cand = Vec::new();
         for pid in exploded {
             let Some(p) = self.projectiles.remove(&pid) else { continue };
+            let layer = self.impact_layer(p.army, (p.target.x, p.target.y), p.target_air, &shield_ids);
             self.emit_event(SimEvent::Explosion {
                 pos: (p.target.x, p.target.y, SCALE / 2),
                 radius: p.splash_radius.max(2 * SCALE),
                 is_nuke: p.is_nuke,
+                army: p.army,
+                kind: if p.kind == DamageKind::Normal && p.stun_ticks > 0 { DamageKind::Emp } else { p.kind },
+                layer,
             });
             let r = p.splash_radius.max(SCALE);
             cand.clear();
-            self.spatial.for_each_in_radius(p.target.x, p.target.y, r + 4 * SCALE, |idx| {
+            self.spatial.for_each_in_radius(p.target.x, p.target.y, r.max(p.outer.1) + 4 * SCALE, |idx| {
                 cand.push(self.spatial_snap[idx as usize].id);
             });
             cand.sort_unstable();
@@ -11729,8 +12187,14 @@ impl Skirmish {
                     continue;
                 }
                 let reach = (r + tr) as i128;
-                if dist_sq((p.target.x, p.target.y), (tx, ty)) <= reach * reach {
-                    self.apply_shield_and_damage(uid, p.damage, p.army, None, &shield_ids);
+                let d2 = dist_sq((p.target.x, p.target.y), (tx, ty));
+                if d2 <= reach * reach {
+                    self.apply_shield_and_damage_kind(uid, p.damage, p.army, None, p.kind, &shield_ids);
+                }
+                // Phase 152: the outer ring lands on top (FA nuke controllers: two `DamageArea`s).
+                let outer_reach = (p.outer.1 + tr) as i128;
+                if p.outer.0 > 0 && d2 <= outer_reach * outer_reach {
+                    self.apply_shield_and_damage_kind(uid, p.outer.0, p.army, None, p.kind, &shield_ids);
                 }
             }
             if p.stun_ticks > 0 {
@@ -11826,6 +12290,22 @@ impl Skirmish {
         friendly_fire: bool,
         shield_ids: &[UnitId],
     ) {
+        self.splash_damage_kind(army, p, radius, damage, attacker, friendly_fire, DamageKind::Normal, shield_ids);
+    }
+
+    /// [`Self::splash_damage`] with an FA damage type (armour scales it).
+    #[allow(clippy::too_many_arguments)]
+    fn splash_damage_kind(
+        &mut self,
+        army: ArmyId,
+        p: (i64, i64),
+        radius: i64,
+        damage: i64,
+        attacker: Option<UnitId>,
+        friendly_fire: bool,
+        kind: DamageKind,
+        shield_ids: &[UnitId],
+    ) {
         let hits: Vec<UnitId> = self
             .units
             .values()
@@ -11842,7 +12322,7 @@ impl Skirmish {
             .map(|u| u.id)
             .collect();
         for uid in hits {
-            self.apply_shield_and_damage(uid, damage, army, attacker, shield_ids);
+            self.apply_shield_and_damage_kind(uid, damage, army, attacker, kind, shield_ids);
         }
     }
 
@@ -12007,7 +12487,15 @@ impl Skirmish {
                 if let Some(t) = self.catalog.get(&type_id) {
                     let stun = t.ext.stun.filter(|s| s.3).map(|s| (s.0, s.1));
                     if t.ext.death_damage > 0 || stun.is_some() {
-                        death_fx.push((army, (pos.x, pos.y), t.ext.death_damage, t.ext.death_radius, stun));
+                        death_fx.push(DeathFx {
+                            army,
+                            pos: (pos.x, pos.y),
+                            damage: t.ext.death_damage,
+                            radius: t.ext.death_radius,
+                            outer: t.ext.death_outer,
+                            kind: t.ext.death_kind,
+                            stun,
+                        });
                     }
                 }
                 self.armies[army as usize].units_lost += 1;
@@ -12057,10 +12545,20 @@ impl Skirmish {
                     }
                     let mass_left = (ut.cost_mass * pct) / 100 + hold_drop;
                     if !is_struct {
+                        let layer = if self.units.get(id).is_some_and(|u| u.altitude > 4 * SCALE) {
+                            ImpactLayer::Air
+                        } else if self.is_water_at((pos.x, pos.y)) {
+                            ImpactLayer::Water
+                        } else {
+                            ImpactLayer::Land
+                        };
                         self.emit_event(SimEvent::Explosion {
                             pos: (pos.x, pos.y, SCALE),
                             radius: ev_rad,
                             is_nuke: false,
+                            army,
+                            kind: DamageKind::Normal,
+                            layer,
                         });
                     }
                     if mass_left > 0 && !no_wreck {
@@ -12075,13 +12573,23 @@ impl Skirmish {
         // tick); on-death EMP stuns enemy mobiles.
         if !death_fx.is_empty() {
             let shield_ids = self.shield_candidates();
-            for (army, p, dmg, radius, stun) in death_fx {
+            for DeathFx { army, pos: p, damage: dmg, radius, outer, kind, stun } in death_fx {
                 if dmg > 0 {
-                    self.splash_damage(army, p, radius, dmg, None, true, &shield_ids);
+                    // Phase 152: inner ring, then the outer ring over both (FA runs two
+                    // `DamageArea` calls, so they stack inside the inner radius).
+                    self.splash_damage_kind(army, p, radius, dmg, None, true, kind, &shield_ids);
+                    if outer.0 > 0 && outer.1 > 0 {
+                        self.splash_damage_kind(army, p, outer.1, outer.0, None, true, kind, &shield_ids);
+                    }
+                    let layer = if self.is_water_at(p) { ImpactLayer::Water } else { ImpactLayer::Land };
+                    let reach = radius.max(outer.1);
                     self.emit_event(SimEvent::Explosion {
                         pos: (p.0, p.1, SCALE),
-                        radius: radius.max(2 * SCALE),
-                        is_nuke: radius >= 15 * SCALE,
+                        radius: reach.max(2 * SCALE),
+                        is_nuke: reach >= 15 * SCALE,
+                        army,
+                        kind,
+                        layer,
                     });
                 }
                 if let Some((ticks, r)) = stun {
@@ -12288,6 +12796,9 @@ impl Skirmish {
             for v in [a.units_built, a.units_lost, a.kills] {
                 m(&mut h, &v.to_le_bytes());
             }
+            for v in [a.eff_mass_ppm, a.eff_energy_ppm, a.req_mass, a.req_energy] {
+                m(&mut h, &v.to_le_bytes());
+            }
         }
         for c in &self.mass_claims {
             m(&mut h, &c.unwrap_or(0).to_le_bytes());
@@ -12321,6 +12832,9 @@ impl Skirmish {
             m(&mut h, &(u.path.len() as u32).to_le_bytes());
             if let Some(j) = &u.build {
                 m(&mut h, &j.project.progress.to_le_bytes());
+                if j.project.progress_frac > 0 {
+                    m(&mut h, &j.project.progress_frac.to_le_bytes());
+                }
             }
             for (wi, w) in u.weapons.iter().enumerate() {
                 m(&mut h, &w.cooldown.to_le_bytes());
@@ -12359,6 +12873,18 @@ impl Skirmish {
                 for v in [u.max_hp, u.enh.build_rate, u.intercept_cd as i64] {
                     m(&mut h, &v.to_le_bytes());
                 }
+            }
+            // Phase 152 Overcharge / stall state, mixed only when set.
+            if u.oc_pause > 0 || u.oc_debt > 0 {
+                m(&mut h, b"P152OC");
+                m(&mut h, &u.oc_pause.to_le_bytes());
+                m(&mut h, &u.oc_debt.to_le_bytes());
+            }
+            if u.intel_off > 0 || u.shield_low > 0 || u.econ_frac > 0 {
+                m(&mut h, b"P152EC");
+                m(&mut h, &u.intel_off.to_le_bytes());
+                m(&mut h, &[u.shield_low]);
+                m(&mut h, &u.econ_frac.to_le_bytes());
             }
             // Phase 89 ability state, mixed only when non-default (pre-Phase-89 hashes kept).
             if !u.buffs.is_empty() || u.teleport_progress > 0 || u.enh.missile.is_some() {
@@ -12463,7 +12989,7 @@ impl Skirmish {
 pub(crate) mod tests {
     use super::*;
 
-    fn ty(id: &str, role: Role, hp: i64, speed: i64, dmg: i64, range: i64) -> UnitType {
+    pub(crate) fn ty(id: &str, role: Role, hp: i64, speed: i64, dmg: i64, range: i64) -> UnitType {
         let speed_per_tick = speed * SCALE / 10;
         let domain = NavDomain::Land;
         UnitType {
@@ -12651,6 +13177,8 @@ pub(crate) mod tests {
                     categories: cats,
                     adjacency,
                     has_buildable_category: role.is_factory() || role.is_builder() || role == Role::EngStation,
+                    // FA's default `Intel.ReactivateTime` (10 s).
+                    intel: IntelSpec { reactivate_ticks: 100, ..IntelSpec::default() },
                     ..UnitTypeExt::default()
                 }
             },
@@ -14355,6 +14883,17 @@ pub(crate) mod tests {
                 (45_000 * SCALE, 30 * SCALE),
                 "{id} death weapon = FA Death Nuke inner ring"
             );
+            // Phase 152: the outer ring, `DamageType = 'Deathnuke'` and `ArmorType = 'Commander'`.
+            assert_eq!(t.ext.death_outer, (5_000 * SCALE, 40 * SCALE), "{id} outer ring");
+            assert_eq!(t.ext.death_kind, DamageKind::Deathnuke, "{id} damage type");
+            assert_eq!(t.ext.armor, ArmorClass::Commander, "{id} armour");
+            assert_eq!(t.ext.overcharge, Some(OverchargeSpec::FA_ACU), "{id} OverCharge weapon");
+        }
+        // Phase 152: strategic launchers carry the 500 / 40 outer ring (`NukeMissiles`).
+        for id in ["UEB2305", "URB2305", "UAB2305", "XSB2305"] {
+            let t = cat.get(id).unwrap_or_else(|| panic!("{id} in catalog"));
+            assert_eq!(t.ext.missile_outer, (500 * SCALE, 40 * SCALE), "{id} missile outer ring");
+            assert_eq!(t.ext.armor, ArmorClass::Structure, "{id} armour");
         }
     }
 

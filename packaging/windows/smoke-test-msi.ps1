@@ -4,7 +4,9 @@
     pwsh packaging/windows/smoke-test-msi.ps1 -Msi dist/frontier-rift-0.1.0-windows-x64.msi [-TestUpgrade]
 
   1. silent install (msiexec /i /qn, verbose log): files in Program Files\Frontier Rift,
-     `farust.exe version` runs, Start menu and desktop shortcuts point at farust.exe, one
+     `farust.exe version` runs, the content package passes `farust.exe asset check`, the
+     launcher forwards `version` and its exit code, Start menu and desktop shortcuts point at
+     frontier-rift.exe (Phase 177: the console-less launcher), one
      Add/Remove Programs entry with publisher, version, icon and https://frontierrift.eu;
   2. with -TestUpgrade: builds the same package as MSI version patch + 1 (package.ps1 -SkipBuild,
      so after package.ps1 ran), which replaces the first one in place (still one entry, new
@@ -38,6 +40,7 @@ if ($TestUpgrade) {
 $programFiles = if ($env:ProgramW6432) { $env:ProgramW6432 } else { $env:ProgramFiles }
 $dir = Join-Path $programFiles 'Frontier Rift'
 $exe = Join-Path $dir 'farust.exe'
+$launcher = Join-Path $dir 'frontier-rift.exe'
 $startLnk = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\Frontier Rift.lnk'
 $desktopLnk = Join-Path $env:PUBLIC 'Desktop\Frontier Rift.lnk'
 $regKey = 'HKLM:\SOFTWARE\Frontier Rift project\Frontier Rift'
@@ -69,7 +72,7 @@ function Get-LnkTarget([string]$Path) {
 }
 
 function Assert-Installed([string]$Version) {
-  foreach ($f in 'farust.exe', 'README.md', 'LICENSE', 'FIRST-RUN.txt', 'docs\PLAN.md', 'docs\TWO-MACHINES.md', 'scripts\two-machines.sh') {
+  foreach ($f in 'farust.exe', 'frontier-rift.exe', 'README.md', 'LICENSE', 'FIRST-RUN.txt', 'docs\PLAN.md', 'docs\TWO-MACHINES.md', 'scripts\two-machines.sh', 'content\farust-content\mod_info.lua') {
     if (-not (Test-Path (Join-Path $dir $f))) { throw "missing after install: $dir\$f" }
   }
   if (@(Get-ChildItem (Join-Path $dir 'missions') -Filter *.farust-mission).Count -eq 0) { throw 'no missions installed' }
@@ -80,10 +83,27 @@ function Assert-Installed([string]$Version) {
   Write-Host "installed: $($out.Trim())"
   if ($out -notmatch 'farust') { throw "unexpected farust.exe version output: $out" }
 
+  # Phase 177: the bundled content package is complete (every file against its manifest) and
+  # ships no authoring sources.
+  $content = Join-Path $dir 'content\farust-content'
+  if (Test-Path (Join-Path $content 'src')) { throw "authoring sources installed: $content\src" }
+  $check = & $exe asset check $content | Out-String
+  if ($LASTEXITCODE -ne 0) { throw "farust.exe asset check failed on the installed content ($LASTEXITCODE): $check" }
+  Write-Host "content: $($check.Trim())"
+
+  # The launcher (GUI subsystem) waits for farust.exe and passes arguments, output
+  # redirection and the exit code through.
+  $lout = Join-Path $logs 'launcher-version.txt'
+  $p = Start-Process -FilePath $launcher -ArgumentList 'version' -Wait -PassThru -NoNewWindow -RedirectStandardOutput $lout
+  if ($p.ExitCode -ne 0) { throw "frontier-rift.exe version exited with $($p.ExitCode)" }
+  if ((Get-Content $lout -Raw) -notmatch 'farust') { throw "frontier-rift.exe version printed: $(Get-Content $lout -Raw)" }
+  $p = Start-Process -FilePath $launcher -ArgumentList 'no-such-command' -Wait -PassThru -NoNewWindow -RedirectStandardError (Join-Path $logs 'launcher-err.txt')
+  if ($p.ExitCode -eq 0) { throw 'frontier-rift.exe lost the exit code of a failing command' }
+
   foreach ($lnk in $startLnk, $desktopLnk) {
     if (-not (Test-Path $lnk)) { throw "shortcut missing: $lnk" }
     $target = Get-LnkTarget $lnk
-    if ($target -ne $exe) { throw "shortcut $lnk points at '$target', not '$exe'" }
+    if ($target -ne $launcher) { throw "shortcut $lnk points at '$target', not '$launcher'" }
   }
 
   $arp = Get-ArpEntries

@@ -1591,17 +1591,46 @@ pub fn active_registry() -> Vec<FactionDef> {
     crate::mods::active().ok().and_then(|m| registry(&m).ok()).unwrap_or_else(|| builtin().to_vec())
 }
 
-/// Phase 128: default path to the bundled `farust-content` original-factions package, if present.
+/// Phase 128: default path to the bundled `farust-content` original-factions package, if present
+/// (the first of [`content_dir_candidates`] that holds a `mod_info.lua`).
 pub fn default_content_dir() -> Option<std::path::PathBuf> {
-    let cwd = std::path::Path::new("content/farust-content");
-    if cwd.join("mod_info.lua").is_file() {
-        return Some(cwd.to_path_buf());
+    content_dir_candidates().into_iter().find(|d| d.join("mod_info.lua").is_file())
+}
+
+/// Phase 177: where the bundled content package is looked for, in order:
+/// 1. `FARUST_CONTENT_DIR` (explicit override);
+/// 2. next to the executable: `<exe dir>/content/farust-content` (portable zip / tar.gz,
+///    the Windows MSI's install folder);
+/// 3. the share folder of a Unix-style prefix: `<exe dir>/../share/farust/content/...`
+///    (AppImage `usr/bin` → `usr/share`, Flatpak `/app/bin` → `/app/share`, distro packages);
+/// 4. a macOS app bundle's `Contents/MacOS` → `Contents/Resources/content/...`;
+/// 5. the working directory's `content/farust-content` and the build checkout (development).
+pub fn content_dir_candidates() -> Vec<std::path::PathBuf> {
+    use std::path::{Path, PathBuf};
+    let rel = Path::new("content").join("farust-content");
+    let mut out: Vec<PathBuf> = Vec::new();
+    if let Some(d) = std::env::var_os("FARUST_CONTENT_DIR").filter(|d| !d.is_empty()) {
+        out.push(PathBuf::from(d));
     }
-    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("content/farust-content");
-    if manifest.join("mod_info.lua").is_file() {
-        return Some(manifest);
+    if let Some(exe_dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
+        out.extend(content_dirs_near_exe(&exe_dir));
     }
-    None
+    out.push(rel.clone());
+    out.push(Path::new(env!("CARGO_MANIFEST_DIR")).join(rel));
+    out
+}
+
+/// The executable-relative candidates of [`content_dir_candidates`] for an exe in `exe_dir`.
+pub fn content_dirs_near_exe(exe_dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let rel = std::path::Path::new("content").join("farust-content");
+    let mut out = vec![exe_dir.join(&rel)];
+    if let Some(prefix) = exe_dir.parent() {
+        out.push(prefix.join("share").join("farust").join(&rel));
+        if cfg!(target_os = "macos") {
+            out.push(prefix.join("Resources").join(&rel));
+        }
+    }
+    out
 }
 
 /// Phase 128: active mods plus the bundled `farust-content` package if not already enabled.

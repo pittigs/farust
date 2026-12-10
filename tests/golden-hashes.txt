@@ -12,14 +12,14 @@
 #            shader.*     -> viewer::tests::shadows_off_uses_the_pre_phase_shaders
 # CI also checks `farust sim-run --ticks 10000 --hash` against sim.selftest_10k.
 
-rules = 30
+rules = 31
 
 # Phase 4 synthetic sim, 10 000 ticks, default seed (`farust sim-run --ticks 10000 --hash`).
 sim.selftest_10k = 35db8f2bd7a6faf2
 # Test-catalog AI matches, seed 4242, 3000 ticks, vs `normal`: the frozen Phase 52 `hard52`
 # and the self-play tuned `hard` (data/ai/hard.profile).
-ai.hard52_vs_normal_4242 = f9502286a3d8983f
-ai.hard_vs_normal_4242 = 6458c9db98840f4c
+ai.hard52_vs_normal_4242 = 3ec3a211ef82bf93
+ai.hard_vs_normal_4242 = aab91d9762e6cd5b
 # Shadows-off shader sources (Phase 75 contract: Off renders the pre-Phase-75 image).
 shader.terrain_shadows_off = 891d5b040099d9d7
 shader.instanced_shadows_off = d932e5eb33e87773
@@ -31,3 +31,4 @@ shader.decal_shadows_off = fdb44c4968236615
 # rules 27 (Phase 151 motion feel): ai.hard52_vs_normal_4242 was 001899b25fdb7ce0, ai.hard_vs_normal_4242 was 0bf81ce94dd4e4a2
 # Phase 140: shader.instanced re-pinned (FA ComputeLight); Phase 146: shader.terrain and shader.decal re-pinned
 # (FA terrain light); Phase 159: shader.instanced re-pinned (per-faction construction build-up).
+# rules 30 -> 31 (2026-12-10, on f7aa732): ai.hard52_vs_normal_4242 was f9502286a3d8983f, ai.hard_vs_normal_4242 was 6458c9db98840f4c

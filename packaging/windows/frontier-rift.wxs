@@ -6,7 +6,8 @@
 
     ProductVersion  MSI version, three numeric fields (packaging/windows/msi-version.ps1)
     CargoVersion    the full Cargo version, pre-release suffix included (descriptions only)
-    StageDir        the staged folder (farust.exe, README.md, LICENSE, FIRST-RUN.txt, docs, ...)
+    StageDir        the staged folder (farust.exe, frontier-rift.exe, README.md, LICENSE,
+                    FIRST-RUN.txt, docs, ..., content\farust-content)
     RepoDir         the repository root (icon and installer bitmaps)
     LicenseRtf      LICENSE (GPL-3.0-or-later) converted to RTF for the license dialog
 
@@ -17,6 +18,11 @@
   written after install: settings, replays, saves, caches and crash reports live in the
   player's %APPDATA% / %LOCALAPPDATA% (src/platform.rs). No Forged Alliance data is bundled;
   the first-run wizard finds the player's own install.
+
+  Phase 177: the shortcuts start frontier-rift.exe, a GUI-subsystem launcher that runs
+  farust.exe without a console window (farust.exe stays a console program, so command lines,
+  redirection and exit codes work as before). The bundled content package
+  (content\farust-content, ~2,350 files) is harvested with the rest of the staged folder.
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
@@ -67,21 +73,23 @@
       </Feature>
     </Feature>
 
-    <!-- Everything the portable zip ships, with its folder layout: farust.exe, README.md,
-         LICENSE, FIRST-RUN.txt, docs\, missions\, examples\mods\, scripts\. -->
+    <!-- Everything the portable zip ships, with its folder layout: farust.exe,
+         frontier-rift.exe, README.md, LICENSE, FIRST-RUN.txt, docs\, missions\,
+         examples\mods\, scripts\, content\farust-content\. -->
     <ComponentGroup Id="GameFiles" Directory="INSTALLFOLDER">
       <Files Include="$(var.StageDir)\**" />
       <ComponentRef Id="StartMenuShortcut" />
     </ComponentGroup>
 
-    <!-- Shortcuts point at [INSTALLFOLDER]farust.exe; each has a per-machine registry value as
-         its key path (the shortcut itself cannot be one). -->
+    <!-- Shortcuts point at [INSTALLFOLDER]frontier-rift.exe (Phase 177: no console window);
+         each has a per-machine registry value as its key path (the shortcut itself cannot be
+         one). -->
     <StandardDirectory Id="ProgramMenuFolder">
       <Component Id="StartMenuShortcut">
         <Shortcut Id="StartMenuShortcutLink"
                   Name="Frontier Rift"
                   Description="Real-time strategy on your own copy of Supreme Commander: Forged Alliance"
-                  Target="[INSTALLFOLDER]farust.exe"
+                  Target="[INSTALLFOLDER]frontier-rift.exe"
                   WorkingDirectory="INSTALLFOLDER"
                   Icon="FrontierRift.ico" />
         <RegistryValue Root="HKLM"
@@ -97,7 +105,7 @@
         <Shortcut Id="DesktopShortcutLink"
                   Name="Frontier Rift"
                   Description="Real-time strategy on your own copy of Supreme Commander: Forged Alliance"
-                  Target="[INSTALLFOLDER]farust.exe"
+                  Target="[INSTALLFOLDER]frontier-rift.exe"
                   WorkingDirectory="INSTALLFOLDER"
                   Icon="FrontierRift.ico" />
         <RegistryValue Root="HKLM"

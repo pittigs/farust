@@ -38,8 +38,66 @@ pub fn home_dir() -> Option<PathBuf> {
     }
 }
 
+/// Phase 177: in test builds the per-user folders ([`config_home`], [`data_home`],
+/// [`cache_home`], and through them settings, saves, replays, ratings, synced maps, mods...)
+/// resolve to a per-process sandbox under the temp folder, so no test ever writes to (or
+/// reads settings from) the real `%APPDATA%`, `%LOCALAPPDATA%` or `~/.local/share/farust`.
+/// Sandboxes of finished runs are removed by later runs (dead process on Linux, or older
+/// than 12 hours anywhere).
+#[cfg(test)]
+pub(crate) fn test_sandbox() -> &'static Path {
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let root = std::env::temp_dir().join("farust-test-home");
+        sweep_test_sandboxes(&root);
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        let dir = root.join(format!("{}-{nanos}", std::process::id()));
+        for sub in ["config", "data", "cache"] {
+            let _ = std::fs::create_dir_all(dir.join(sub));
+        }
+        dir
+    })
+}
+
+/// The sandboxed `sub` folder in test builds, `None` otherwise.
+fn test_home(sub: &str) -> Option<PathBuf> {
+    #[cfg(test)]
+    return Some(test_sandbox().join(sub));
+    #[cfg(not(test))]
+    {
+        let _ = sub;
+        None
+    }
+}
+
+#[cfg(test)]
+fn sweep_test_sandboxes(root: &Path) {
+    let Ok(rd) = std::fs::read_dir(root) else { return };
+    let now = std::time::SystemTime::now();
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let pid: Option<u32> = name.split('-').next().and_then(|p| p.parse().ok());
+        if pid == Some(std::process::id()) {
+            continue;
+        }
+        let old = e
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| now.duration_since(t).ok())
+            .is_some_and(|age| age >= std::time::Duration::from_secs(12 * 3600));
+        let dead = cfg!(target_os = "linux") && pid.is_some_and(|p| !Path::new(&format!("/proc/{p}")).exists());
+        if old || dead {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+}
+
 /// Base directory for configuration (`farust/` is appended by callers).
 pub fn config_home() -> Option<PathBuf> {
+    if let Some(d) = test_home("config") {
+        return Some(d);
+    }
     if let Some(d) = env_abs("XDG_CONFIG_HOME") {
         return Some(d);
     }
@@ -54,6 +112,9 @@ pub fn config_home() -> Option<PathBuf> {
 
 /// Base directory for user data (saves, replays, maps, mods).
 pub fn data_home() -> PathBuf {
+    if let Some(d) = test_home("data") {
+        return d;
+    }
     if let Some(d) = env_abs("XDG_DATA_HOME") {
         return d;
     }
@@ -69,6 +130,9 @@ pub fn data_home() -> PathBuf {
 
 /// Base directory for caches (extracted map archives, downloaded mods).
 pub fn cache_home() -> PathBuf {
+    if let Some(d) = test_home("cache") {
+        return d;
+    }
     if let Some(d) = env_abs("XDG_CACHE_HOME") {
         return d;
     }
@@ -441,6 +505,50 @@ mod tests {
             assert!(data_home().is_absolute());
             assert!(cache_home().is_absolute());
             assert!(config_home().is_some_and(|p| p.is_absolute()));
+        }
+    }
+
+    /// Phase 177 guard: in test builds every default per-user folder (settings, saves,
+    /// replays, ratings, synced maps, mods, user maps, ...) resolves inside the test sandbox,
+    /// never to the real `%APPDATA%` / `%LOCALAPPDATA%` / `~/.local/share` / `~/.config`.
+    #[test]
+    fn tests_never_resolve_real_user_folders() {
+        let sb = test_sandbox();
+        assert!(sb.starts_with(std::env::temp_dir()), "{}", sb.display());
+        let env_set = |v: &str| std::env::var_os(v).is_some_and(|x| !x.is_empty());
+        let mut dirs: Vec<(&str, PathBuf)> = vec![
+            ("config_home", config_home().unwrap()),
+            ("data_home", data_home()),
+            ("cache_home", cache_home()),
+            ("settings::config_dir", crate::settings::config_dir().unwrap()),
+            ("settings::data_dir", crate::settings::data_dir().unwrap()),
+            ("synced_maps_dir", crate::map_pack::synced_maps_dir()),
+            ("farust_maps_dir", crate::scenario::farust_maps_dir()),
+            ("map_cache_dir", crate::scenario::map_cache_dir()),
+            ("downloaded_mods_dir", crate::mods::downloaded_mods_dir()),
+            ("default_mods_dir", crate::mods::default_mods_dir()),
+            ("user_modes_dir", crate::game_mode::user_modes_dir()),
+            ("user_missions_dir", crate::map_pack::user_missions_dir()),
+        ];
+        if !env_set("FARUST_DATA_DIR") {
+            for kind in ["saves", "replays", "crashes", "matchmaking", "rendezvous-ratings", "updates", "lobby"] {
+                dirs.push(("savegame::data_dir", crate::savegame::data_dir(kind)));
+            }
+            if !env_set("FARUST_RENDEZVOUS_RATINGS_DIR") {
+                dirs.push(("default_ratings_dir", crate::rendezvous::default_ratings_dir()));
+            }
+            if !env_set("FARUST_VAULT_DIR") {
+                dirs.push(("default_vault_dir", crate::vault::default_vault_dir()));
+            }
+            if !env_set("FARUST_RENDEZVOUS_REPLAY_DIR") {
+                dirs.push(("default_replay_store_dir", crate::rendezvous::default_replay_store_dir()));
+            }
+        }
+        if let Some(p) = crate::settings::settings_path() {
+            dirs.push(("settings_path", p));
+        }
+        for (what, d) in dirs {
+            assert!(d.starts_with(sb), "{what} resolves outside the test sandbox: {}", d.display());
         }
     }
 }

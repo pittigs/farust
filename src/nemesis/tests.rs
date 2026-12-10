@@ -242,7 +242,8 @@ const HABITS: [Habit; 3] = [
 ];
 
 /// Plays one headless game for scripted player `habit` (army 0) vs the easy
-/// AI, optionally with a Nemesis predictor attached to the opponent.
+/// AI (60 s reaction time since rules 31), optionally with a Nemesis predictor
+/// attached to the opponent.
 fn record_habit_game(seed: u64, habit: Habit) -> Replay {
     record_habit_game_pred(seed, habit, None).0
 }
@@ -275,7 +276,16 @@ fn record_habit_game_pred(
     let mut rec = ReplayRecorder::new(&map.map_id, seed, setups);
     rec.set_session(SessionKind::Skirmish, Some(0));
     let mut world = header.build_world(cat, &map, "nemesis habit stand-in").unwrap();
-    let mut opponent = ScriptedAi::with_difficulty(1, Difficulty::Easy);
+    // Phase 152 (rules 31): the opponent is the easy AI with a 60 s reaction time. Under
+    // rules 30 the plain easy AI in this synthetic economy starved its own production
+    // (first-come payment) and held 2-3 combat units all game (measured on e8ad159, seeds
+    // 14300 / 15300); under FA's proportional stall it fields 30-40 units by 6:00 and ran
+    // over every stand-in before its habit's T2. The handicap keeps an opponent that plays
+    // without one no scripted habit can survive.
+    let mut opponent = ScriptedAi::with_profile(
+        1,
+        crate::skirmish_ai::Profile { idle_delay: 600, ..crate::skirmish_ai::Profile::of(Difficulty::Easy) },
+    );
     if let Some(m) = model {
         opponent = opponent.with_predictor(m);
     }
@@ -331,7 +341,12 @@ fn record_habit_game_pred(
         {
             acu_idle_tick = Some(tick);
         }
+        // Phase 152: the upgrade waits for the energy to fund it (efficiency full, storage at
+        // least 3/4) — started into an energy stall it crawled while the base fell.
+        let a0 = &world.armies()[0];
+        let energy_ready = a0.eff_energy_ppm >= crate::skirmish::EFF_FULL && a0.energy * 4 >= a0.energy_cap * 3;
         let upgrade_due = !upgraded
+            && energy_ready
             && opening_done
             && acu_idle_tick.is_some_and(|t| tick >= t + habit.t2_at_tick)
             && (tanks_now >= habit.wave || acu_idle_tick.is_some_and(|t| tick >= t + habit.t2_at_tick + 900));
@@ -355,18 +370,100 @@ fn record_habit_game_pred(
             }
         }
         let opening_done = world.units().filter(|u| u.alive && u.army == 0 && u.role.is_structure()).count() >= 6;
-        let upgrading = world
-            .units()
-            .any(|u| u.army == 0 && matches!(u.orders.front(), Some(crate::skirmish::UnitOrder::Upgrade(_))));
         if opening_done && tick > 0 && tick.is_multiple_of(30) {
-            if !upgrading && !upgrade_due {
+            // Phase 152 (rules 31): under FA's proportional stall every queued project slows
+            // all the others, so the stand-in paces production to its income like a player:
+            // one tank at a time, and only with the tank's mass and energy in storage.
+            // After the opening (OPENING_LEN = 6 structures, so the habit signature is
+            // unchanged; its end starts the habit's T2 clock) a free Commander builds one thing
+            // at a time, paced to what the army has: a generator while energy is short
+            // (efficiency below full or under 500 stored), else the next expansion step (two
+            // extractors, a second factory), else a point defence (at most eight) — each only
+            // once its mass is in storage. With one extractor and one factory, building
+            // everything at once, the stand-in stalled and lost its base to the easy AI
+            // before any T2.
+            let a0 = &world.armies()[0];
+            let energy_short = a0.eff_energy_ppm < crate::skirmish::EFF_FULL || a0.energy < 500 * SCALE;
+            let cost = |ty: &str| world.catalog().get(ty).map_or(0, |t| t.cost_mass);
+            let count = |ty: &str| world.units().filter(|u| u.alive && u.army == 0 && u.type_id == ty).count();
+            let (gens, pds, mexes, facs) = (count("RP"), count("RPD"), count("RM"), count("RF") + count("RF2"));
+            let acu_free = world.commander_of(0).is_some_and(|a| a.orders.is_empty() && a.build.is_none());
+            let want = if energy_short && gens < 16 {
+                Some("RP")
+            } else if mexes < 3
+                && mass_points.iter().any(|p| {
+                    (p.0 - start.0).pow(2) + (p.1 - start.1).pow(2) <= (40 * SCALE).pow(2)
+                        && !world.units().any(|u| {
+                            u.alive
+                                && u.role == Role::Extractor
+                                && (u.pos.x - p.0).abs() < 2 * SCALE
+                                && (u.pos.y - p.1).abs() < 2 * SCALE
+                        })
+                })
+            {
+                Some("RM")
+            } else if facs < 2 {
+                Some("RF")
+            } else if pds < 8 {
+                Some("RPD")
+            } else {
+                None
+            };
+            if acu_idle_tick.is_some()
+                && acu_free
+                && let Some(ty) = want.filter(|ty| a0.mass >= cost(ty))
+            {
+                let (x, y) = if ty == "RM" {
+                    let taken: Vec<(i64, i64)> = world
+                        .units()
+                        .filter(|u| u.alive && u.role == Role::Extractor)
+                        .map(|u| (u.pos.x, u.pos.y))
+                        .collect();
+                    // Home extractors only (within 40 m): a far one would put the Commander in the
+                    // enemy half, which the replay facts read as the first attack.
+                    let free = mass_points.iter().find(|p| {
+                        (p.0 - start.0).pow(2) + (p.1 - start.1).pow(2) <= (40 * SCALE).pow(2)
+                            && !taken.iter().any(|t| (t.0 - p.0).abs() < 2 * SCALE && (t.1 - p.1).abs() < 2 * SCALE)
+                    });
+                    free.copied().unwrap_or(mass_points[0])
+                } else {
+                    // The nearest free site on a spiral of 8 m steps around the start.
+                    let mut site = start;
+                    'spiral: for r in 2..12i64 {
+                        for k in 0..(8 * r) {
+                            let (dx, dy) = match k / (2 * r) {
+                                0 => (-r + k % (2 * r), -r),
+                                1 => (r, -r + k % (2 * r)),
+                                2 => (r - k % (2 * r), r),
+                                _ => (-r, r - k % (2 * r)),
+                            };
+                            let p = (start.0 + dx * 8 * SCALE, start.1 + dy * 8 * SCALE);
+                            if world.site_is_free(ty, p.0, p.1) {
+                                site = p;
+                                break 'spiral;
+                            }
+                        }
+                    }
+                    site
+                };
+                let cmd = Command::Build { builder: acu, unit_type: ty.into(), x, y, queue: false };
+                rec.record(tick, 0, &cmd);
+                world.issue(0, cmd);
+            }
+            let tank = world.catalog().get("RT").map_or((0, 0), |t| (t.cost_mass, t.cost_energy));
+            let affordable = world.armies()[0].mass >= tank.0 && world.armies()[0].energy >= tank.1;
+            // While the upgrade is due production pauses so a factory frees up; while it runs
+            // the other factory keeps producing.
+            if !upgrade_due && affordable {
                 for fid in world
                     .units()
-                    .filter(|u| u.alive && u.army == 0 && u.role.is_factory() && u.production.len() < 4)
+                    .filter(|u| {
+                        u.alive && u.army == 0 && u.role.is_factory() && u.production.is_empty() && u.build.is_none()
+                    })
                     .map(|u| u.id)
                     .collect::<Vec<_>>()
                 {
-                    let cmd = Command::Produce { factory: fid, unit_type: "RT".into(), count: 4 };
+                    let cmd = Command::Produce { factory: fid, unit_type: "RT".into(), count: 1 };
                     rec.record(tick, 0, &cmd);
                     world.issue(0, cmd);
                 }
@@ -376,7 +473,26 @@ fn record_habit_game_pred(
                 .filter(|u| u.alive && u.army == 0 && u.type_id == "RT" && u.orders.is_empty())
                 .map(|u| u.id)
                 .collect();
-            if tanks.len() >= habit.wave {
+            // Phase 152: until then idle tanks defend: they go for the nearest enemy within
+            // 50 m of the start (artillery outranges tanks and point defences sitting still).
+            let threat = world
+                .units()
+                .filter(|u| u.alive && u.army == 1 && !u.role.is_structure())
+                .map(|u| ((u.pos.x - start.0).pow(2) + (u.pos.y - start.1).pow(2), u.id, (u.pos.x, u.pos.y)))
+                .filter(|(d2, _, _)| *d2 <= (50 * SCALE).pow(2))
+                .min();
+            if let Some((_, _, tp)) = threat
+                && !tanks.is_empty()
+                && !world.units().any(|u| u.alive && u.army == 0 && u.type_id == "RF2")
+            {
+                let cmd = Command::AttackMove { units: tanks.clone(), x: tp.0, y: tp.1, queue: false };
+                rec.record(tick, 0, &cmd);
+                world.issue(0, cmd);
+            }
+            // Phase 152: the wave leaves once the T2 factory stands — sent earlier, it left the
+            // base to the opponent while the stalled upgrade was still running.
+            let t2_done = world.units().any(|u| u.alive && u.army == 0 && u.type_id == "RF2");
+            if tanks.len() >= habit.wave && t2_done {
                 let cmd = Command::AttackMove { units: tanks, x: habit.attack.0, y: habit.attack.1, queue: false };
                 rec.record(tick, 0, &cmd);
                 world.issue(0, cmd);
@@ -576,13 +692,14 @@ use crate::replay::NemesisEntry;
 
 /// The Phase 134 fixed-opening stand-in: a scripted "human" that always plays
 /// the same opening (RP RF RM RP RM RPD) and the same macro (second factory,
-/// two expansion extractors, generator, radar, three extra point defences;
-/// endless T1 tank waves at the enemy base — seven for the first wave,
-/// then six — with a forward point defence in its opening). Tuned
-/// (stand-in script only — the AI is never tuned for it) so plain `hard`
-/// sits near 50 % against it: measured 5/15 in the control and 9/18 over
-/// the identical hard-profile opening games of the Nemesis runs, halves
-/// flat (see the exit test).
+/// generator, radar, extra point defences; endless T1 tank waves at the enemy
+/// base — seven for the first wave, then six — with a forward point defence in
+/// its opening). Tuned (stand-in script only — the AI is never tuned for it) so
+/// plain `hard` sits near 50 % against it, halves flat (see the exit test).
+/// Phase 152 (rules 31, FA's proportional stall): the rules-30 macro (two
+/// expansion extractors, six extra point defences) beat `hard` 14 of 15; re-tuned
+/// with `standin134_sweep` to no expansion extractors and three extra point
+/// defences: `hard` 7/15 (first 7: 2, last 8: 5), Nemesis 9/18 early → 17/18 late.
 #[derive(Clone, Copy)]
 struct Standin134 {
     wave: usize,
@@ -614,8 +731,8 @@ fn play134_game(
         nemesis,
         Standin134 {
             wave: 6,
-            mex_extra: 2,
-            extra_pd: 6,
+            mex_extra: 0,
+            extra_pd: 3,
             fac3_at: u64::MAX,
             mex3_at: u64::MAX,
             arty_every: 0,
@@ -624,6 +741,61 @@ fn play134_game(
             map: "SYN_VALLEY",
         },
     )
+}
+
+/// Re-tuning aid for the Phase 134 stand-in (`cargo test --release standin134_sweep --
+/// --ignored --nocapture`, configs from `FARUST_SWEEP134` as `wave,mex,pd,opening_pd` lines
+/// separated by `;`): plain `hard` wins against each config over the control seeds.
+#[test]
+#[ignore]
+fn standin134_sweep() {
+    let spec = std::env::var("FARUST_SWEEP134").unwrap_or_else(|_| "6,2,6,1".into());
+    let cfgs: Vec<Standin134> = spec
+        .split(';')
+        .filter_map(|c| {
+            let v: Vec<u64> = c.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+            (v.len() == 4).then(|| Standin134 {
+                wave: v[0] as usize,
+                mex_extra: v[1] as usize,
+                extra_pd: v[2] as usize,
+                fac3_at: u64::MAX,
+                mex3_at: u64::MAX,
+                arty_every: 0,
+                wave_mode: 0,
+                opening_pd: v[3] != 0,
+                map: "SYN_VALLEY",
+            })
+        })
+        .collect();
+    let hs: Vec<_> = cfgs
+        .into_iter()
+        .map(|cfg| {
+            std::thread::spawn(move || {
+                let r: Vec<_> = (0..15u64)
+                    .map(|g| {
+                        let (rep, w) = play134_cfg(
+                            41_000 + g * 17,
+                            ScriptedAi::with_difficulty(1, Difficulty::Hard),
+                            Vec::new(),
+                            cfg,
+                        );
+                        (w, rep.final_tick)
+                    })
+                    .collect();
+                (cfg, r)
+            })
+        })
+        .collect();
+    for h in hs {
+        let (c, r) = h.join().unwrap();
+        let wins = r.iter().filter(|(w, _)| *w == Some(1)).count();
+        let first7 = r.iter().take(7).filter(|(w, _)| *w == Some(1)).count();
+        let mean = r.iter().map(|(_, t)| *t).sum::<u64>() / r.len() as u64;
+        eprintln!(
+            "sweep134 wave {} mex {} pd {} opd {}: hard {wins}/15 (first7 {first7}) mean ticks {mean}",
+            c.wave, c.mex_extra, c.extra_pd, c.opening_pd
+        );
+    }
 }
 
 fn play134_cfg(

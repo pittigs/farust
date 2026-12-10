@@ -52,7 +52,8 @@ row then shows *SET BY FARUST_…*). Everything else is env-only.
 | `FARUST_PROFILE_EXIT` | print the profiler span table on exit |
 | `FARUST_DUMP_TYPES` | `skirmish` prints each army's living units by type at the end |
 | `FARUST_MOTION_TRACE` | `motion-audit` prints every frame of each scripted course |
-| `FARUST_PARTICLES` | =cpu forces the CPU particle fallback |
+| `FARUST_PARTICLES` | =cpu forces the CPU particle fallback; =gpu-unchecked keeps the compute pool even if its startup self-test fails |
+| `FARUST_CONTENT_DIR` | folder of the bundled farust-content package (default: next to the executable, ../share/farust, the app bundle's Resources, ./content) |
 | `FARUST_CPU_PARTICLES` | slot budget of the CPU particle fallback |
 | `FARUST_CULL` | =cpu forces CPU frustum culling |
 | `FARUST_STRICT_PERF` | enforce the latency-probe frame budget in debug builds |
@@ -89,6 +90,7 @@ row then shows *SET BY FARUST_…*). Everything else is env-only.
 | `FARUST_SNAPSHOT_WHEEL` | snapshot hook: open the ping wheel and place a marker |
 | `FARUST_PLAYTEST_OUT` | playtest reproduction test: keep the report in this directory |
 | `FARUST_PLAYTHROUGH_PROFILE` | set by `farust playthrough` on its child run: the throw-away profile folder (Phase 156) |
+| `FARUST_SWEEP134` | Phase 134 stand-in re-tuning sweep (`standin134_sweep`, ignored test): `wave,mex,pd,opening_pd;...` |
 | `FARUST_GOLDEN_OUT` | golden-hash tests record their values in this directory instead of asserting (scripts/golden-rebaseline.sh) |
 
 ### Rendezvous server process (env-only)

@@ -1,4 +1,7 @@
 Frontier Rift requires your own copy of Supreme Commander: Forged Alliance (Steam or GOG).
 It is found automatically (run `farust platform` to see where it looks); otherwise set
 FA_PATH to the install folder. Its game files are only read, never modified.
-Start the game with `farust` (or `farust.exe`; the Windows installer adds a Start menu entry).
+Start the game with `farust` (on Windows: `frontier-rift.exe`, which opens no console window;
+the installer's Start menu entry starts it). `farust.exe` is the same game plus the command
+line (`farust.exe version`, `farust.exe sim-run ...`) and opens a console when double-clicked.
+The original factions (Bloom, Lattice, Rustborn) are in content/farust-content.

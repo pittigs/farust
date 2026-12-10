@@ -37,7 +37,10 @@ pub struct BroadcastStats {
     pub opened: Mutex<Option<(String, Duration)>>,
     /// Phase 107: the rendezvous predates Phase 107 (unlisted, no handoff).
     pub legacy: AtomicBool,
-    /// Phase 107: [`Broadcaster::finish`] was called (a pending handoff stops retrying).
+    /// Phase 107: the broadcaster was dropped, or [`Broadcaster::finish`] timed out (a
+    /// pending handoff stops retrying). Phase 177: `finish` itself no longer stops it, so a
+    /// match that ends while the rendezvous still waits for the old upload's loss is still
+    /// continued and ended for its watchers.
     finishing: AtomicBool,
 }
 
@@ -126,7 +129,8 @@ impl Broadcaster {
         Self { tx: Some(tx), stats, done: Some(done_rx) }
     }
 
-    /// Broadcast code watchers use (empty until a handoff succeeded).
+    /// Broadcast code watchers use (empty until a handoff succeeded; a handoff runs in the
+    /// background, so read it after [`Self::finish`] for the final answer).
     pub fn code(&self) -> String {
         self.stats.opened.lock().ok().and_then(|o| o.as_ref().map(|(c, _)| c.clone())).unwrap_or_default()
     }
@@ -162,11 +166,16 @@ impl Broadcaster {
     }
 
     /// Ends the broadcast: uploads what is queued and the end marker, waiting up to `timeout`
-    /// (a headless host calls this before exiting so watchers see the whole match).
+    /// (a headless host calls this before exiting so watchers see the whole match). A handoff
+    /// still in progress keeps retrying within `timeout` (Phase 177; it used to give up at
+    /// once, so a match ending right after a migration left its watchers waiting).
     pub fn finish(&mut self, timeout: Duration) -> bool {
-        self.stats.finishing.store(true, Ordering::Relaxed);
         self.tx.take();
-        self.done.take().is_some_and(|d| d.recv_timeout(timeout).is_ok()) && !self.stats.failed.load(Ordering::Relaxed)
+        let done = self.done.take().is_some_and(|d| d.recv_timeout(timeout).is_ok());
+        if !done {
+            self.stats.finishing.store(true, Ordering::Relaxed);
+        }
+        done && !self.stats.failed.load(Ordering::Relaxed)
     }
 
     /// Drops the upload without the end marker, as a crashed broadcaster would (tests: the
@@ -215,6 +224,11 @@ fn open_source(src: UplinkSource, st: &BroadcastStats) -> Option<(BroadcastUplin
                     Err(_) => std::thread::sleep(Duration::from_millis(500)),
                 }
             };
+            // Phase 177: the code is known (and this peer the broadcaster) from here on, not
+            // only after the back-fill.
+            if let Ok(mut o) = st.opened.lock() {
+                *o = Some((up.code.clone(), up.delay));
+            }
             let first = up.next_turn;
             let mut next = first;
             for (t, data) in tail.iter().filter(|(t, _)| *t >= first) {
@@ -230,9 +244,6 @@ fn open_source(src: UplinkSource, st: &BroadcastStats) -> Option<(BroadcastUplin
                 up.next_turn,
                 next - up.next_turn
             );
-            if let Ok(mut o) = st.opened.lock() {
-                *o = Some((up.code.clone(), up.delay));
-            }
             Some((up, next))
         }
     }

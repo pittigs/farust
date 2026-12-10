@@ -397,11 +397,18 @@ fn storage_boosts_extractor_pgen_hydro_and_fabricator_output() {
     w.step();
     assert_eq!(w.unit(fab).unwrap().adj.mass_prod_ppm, 1_166_668);
     assert_eq!(w.army(0).unwrap().income_mass, 100 + 1400);
-    // Drain all stored energy: ACU makes only 2000/tick < 350_000/tick => fabricator stalls!
+    // Drain all stored energy: ACU makes only 2000/tick < 350_000/tick => fabricator stalls.
+    // Phase 152: FA pays it the army's fraction (2000 / 350_000) and scales its output by it.
     w.bench_set_resources(0, 0, 0);
     w.step();
     assert!(w.unit(fab).unwrap().maint_stalled, "fabricator stalls on energy shortage");
-    assert_eq!(w.army(0).unwrap().income_mass, 100, "stalled fabricator produces 0 mass");
+    let frac = 2_000 * 1_000_000 / 350_000;
+    let expect = 100 + 1400 * frac / 1_000_000;
+    assert!(
+        (w.army(0).unwrap().income_mass - expect).abs() <= 1,
+        "stalled fabricator produces in proportion: {} vs {expect}",
+        w.army(0).unwrap().income_mass
+    );
 }
 
 #[test]
@@ -437,7 +444,8 @@ fn upkeep_reduction_on_shield_radar_stealth_silo_and_stall_shutoff() {
     let enemy = w.spawn_unit(1, "BT", (c.0 + 60 * SCALE, c.1)).unwrap();
     w.bench_unit_mut(rad).unwrap().maint_eco[1] = 10_000;
     w.bench_set_resources(0, 0, 0);
-    w.step();
+    // Phase 152: FA checks the intel fraction every 0.5 s (`IntelWatchThread`).
+    w.run(5);
     assert!(w.unit(rad).unwrap().maint_stalled);
     assert_eq!(w.intel_visibility(0, w.unit(enemy).unwrap()), IntelVisibility::Hidden, "unpowered radar goes dark");
 
@@ -454,7 +462,7 @@ fn upkeep_reduction_on_shield_radar_stealth_silo_and_stall_shutoff() {
     let st = w.spawn_unit(0, "RSTEALTH", c).unwrap();
     let ally_tank = w.spawn_unit(0, "RT", (c.0 + 5 * SCALE, c.1)).unwrap();
     w.bench_set_resources(0, 0, 0);
-    w.step();
+    w.run(5);
     assert!(w.unit(st).unwrap().maint_stalled);
     assert!(!w.unit(ally_tank).unwrap().radar_stealth, "unpowered stealth field goes offline");
 
@@ -747,4 +755,47 @@ fn fa_live_blueprints_adjacency_smoke() {
     spawn_flush_givers(&mut w, fac, "UEB1101", 4);
     w.step();
     assert_eq!(w.unit(fac).unwrap().adj.energy_build_ppm, 937_500, "UEB0101 + 4x UEB1101 = -6.25%");
+}
+
+/// Phase 152 item 3: adjacency across armies as FA does it. FA's Lua
+/// (`lua/defaultunits.lua` `StructureUnit:OnAdjacentTo` L357–369) has no army test; the
+/// callback comes from the engine, which only reports neighbours of the same army (FAF
+/// `lua/sim/units/StructureUnit.lua`: "Called by the engine when a structure in the same
+/// army is finished building for each adjacent unit"; FAF issue #5981: "Adjacency doesn't
+/// work between structures in different armies"). So a flush storage of an *allied* army
+/// (same team) gives nothing, an enemy's neither, an own one +12.5 % (SIZE4 extractor).
+#[test]
+fn adjacency_only_between_structures_of_the_same_army() {
+    let mut w = Skirmish::new(
+        make_adj_catalog(),
+        PathGrid::new(64, 64, 4 * SCALE),
+        (256 * SCALE, 256 * SCALE),
+        vec![(120 * SCALE + SCALE / 2, 120 * SCALE + SCALE / 2)],
+        &[
+            ArmySetup { name: "A".into(), faction: 0, start: (20 * SCALE, 20 * SCALE), team: 0 },
+            ArmySetup { name: "Ally".into(), faction: 0, start: (20 * SCALE, 230 * SCALE), team: 0 },
+            ArmySetup { name: "B".into(), faction: 1, start: (230 * SCALE, 230 * SCALE), team: 1 },
+        ],
+        62,
+    )
+    .unwrap();
+    let c = (120 * SCALE + SCALE / 2, 120 * SCALE + SCALE / 2);
+    let mex = w.spawn_unit(0, "RM", c).unwrap();
+    let slots: Vec<(i64, i64)> =
+        w.adjacency_ring_slots(mex, "RMS").into_iter().filter(|&(_, ok)| ok).map(|(p, _)| p).collect();
+    assert!(w.are_allies(0, 1) && !w.are_allies(0, 2));
+    let ally = w.spawn_unit(1, "RMS", slots[0]).unwrap();
+    w.step();
+    assert_eq!(w.unit(mex).unwrap().adj, AdjState::NEUTRAL, "allied storage: no bonus");
+    assert!(
+        crate::skirmish::adjacency::adjacency_pairs(&w).iter().all(|p| p.giver != ally && p.receiver != ally),
+        "no link drawn to an allied neighbour"
+    );
+    let enemy = w.spawn_unit(2, "RMS", slots[1]).unwrap();
+    w.step();
+    assert_eq!(w.unit(mex).unwrap().adj, AdjState::NEUTRAL, "enemy storage: no bonus");
+    let own = w.spawn_unit(0, "RMS", slots[2]).unwrap();
+    w.step();
+    assert_eq!(w.unit(mex).unwrap().adj.mass_prod_ppm, 1_125_000, "own storage: +12.5 %");
+    let _ = (enemy, own);
 }

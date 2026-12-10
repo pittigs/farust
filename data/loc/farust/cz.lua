@@ -322,6 +322,7 @@ ui.install.warn_sounds="Chybí složka sounds: hra bude bez zvuku."
 ui.install.server_ok="Nalezena data pro server"
 ui.install.server_ok_detail="Je k dispozici vše, co čte server bez okna (archivy simulace a mapy)."
 ui.install.server_not_needed="Pro server není potřeba (chybí): {m}"
+ui.install.game_text="Texty hry: {m} (funguje jakýkoli jazyk, i v multiplayeru)"
 ui.install.wrong="V této složce nejsou data Forged Alliance"
 ui.install.wrong_detail="Nemá složku gamedata. Zvolte složku, kam je nainstalován Forged Alliance."
 
