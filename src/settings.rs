@@ -95,6 +95,37 @@ impl WaterQuality {
     }
 }
 
+/// Phase 169: the main menu's backdrop scene (`menu_backdrop`): three Frontier Rift mock-ups
+/// for the owner to pick from. `horizon` (the default) is the most neutral one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MenuBackdrop {
+    /// The planet's edge with the rift of light rising from it (the logo's scene), stars.
+    #[default]
+    Horizon,
+    /// The seven factions' emblems in an arc over the horizon.
+    Emblems,
+    /// A battle from the newest local replay, rendered by the engine (a still on low-end
+    /// machines or without a replay).
+    Battle,
+}
+
+impl MenuBackdrop {
+    pub const ALL: [MenuBackdrop; 3] = [Self::Horizon, Self::Emblems, Self::Battle];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Horizon => "horizon",
+            Self::Emblems => "emblems",
+            Self::Battle => "battle",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        let t = s.trim();
+        Self::ALL.into_iter().find(|q| q.key().eq_ignore_ascii_case(t))
+    }
+}
+
 /// Phase 42 anti-aliasing mode (`off`, `fxaa`, `msaa4`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AaMode {
@@ -304,6 +335,10 @@ pub struct Settings {
     /// the hints already shown (comma-separated ids, see [`crate::hints::HintId`]).
     pub hints: bool,
     pub hints_seen: String,
+    /// Phase 169: no menu transitions or backdrop camera drift (`FARUST_REDUCED_MOTION`).
+    pub reduced_motion: bool,
+    /// Phase 169: main-menu backdrop scene (`FARUST_MENU_BACKDROP`).
+    pub menu_backdrop: MenuBackdrop,
     /// Phase 93: lines this version does not understand (from a newer farust, a removed key or
     /// a key binding for an action that no longer exists), kept verbatim and written back.
     pub unknown: Vec<(String, String)>,
@@ -462,6 +497,8 @@ impl Default for Settings {
             faf_order_feedback: false,
             hints: true,
             hints_seen: String::new(),
+            reduced_motion: false,
+            menu_backdrop: MenuBackdrop::Horizon,
             unknown: Vec::new(),
         }
     }
@@ -543,7 +580,7 @@ pub fn parse_battery_cap(v: &str) -> Result<u16, String> {
 
 /// Every key written to / understood in `settings.ini`, in file order (followed by one
 /// `key.<action>` line per bindable action, see [`crate::keymap`]).
-pub const KEYS: [&str; 65] = [
+pub const KEYS: [&str; 67] = [
     "resolution",
     "fullscreen",
     "vsync",
@@ -609,6 +646,8 @@ pub const KEYS: [&str; 65] = [
     "skirmish_presets",
     "favourite_maps",
     "recent_maps",
+    "reduced_motion",
+    "menu_backdrop",
 ];
 
 fn parse_bool(v: &str) -> Result<bool, String> {
@@ -830,6 +869,11 @@ impl Settings {
             "faf_reclaim_labels" => self.faf_reclaim_labels = parse_bool(v)?,
             "faf_area_orders" => self.faf_area_orders = parse_bool(v)?,
             "faf_copy_paste" => self.faf_copy_paste = parse_bool(v)?,
+            "reduced_motion" => self.reduced_motion = parse_bool(v)?,
+            "menu_backdrop" => {
+                self.menu_backdrop =
+                    MenuBackdrop::parse(v).ok_or_else(|| format!("'{v}' is not horizon, emblems or battle"))?
+            }
             "faf_order_feedback" => self.faf_order_feedback = parse_bool(v)?,
             "hints" => self.hints = parse_bool(v)?,
             "hints_seen" => self.hints_seen = crate::hints::normalize_seen(v),
@@ -915,6 +959,8 @@ impl Settings {
             "faf_order_feedback" => b(self.faf_order_feedback),
             "hints" => b(self.hints),
             "hints_seen" => self.hints_seen.clone(),
+            "reduced_motion" => b(self.reduced_motion),
+            "menu_backdrop" => self.menu_backdrop.key().to_string(),
             other => {
                 if let Some(id) = other.strip_prefix("pad.") {
                     return self.pad.get_setting(id);
@@ -1197,6 +1243,8 @@ pub fn apply_env_overrides(s: &mut Settings, get: &dyn Fn(&str) -> Option<String
     env("FARUST_MAPS_DIR", &mut |v| (!v.trim().is_empty()).then(|| s.maps_dir = v.trim().to_string()).is_some());
     env("FARUST_RENDER_SCALE", &mut |v| RenderScale::parse(v).map(|r| s.render_scale = r).is_some());
     env("FARUST_LOW_END", &mut |v| parse_bool(v).map(|b| s.low_end = b).is_ok());
+    env("FARUST_REDUCED_MOTION", &mut |v| parse_bool(v).map(|b| s.reduced_motion = b).is_ok());
+    env("FARUST_MENU_BACKDROP", &mut |v| MenuBackdrop::parse(v).map(|m| s.menu_backdrop = m).is_some());
     env("FARUST_BATTERY_CAP", &mut |v| parse_battery_cap(v).map(|c| s.battery_fps_cap = c).is_ok());
     env("FARUST_UPDATE_CHECK", &mut |v| parse_bool(v).map(|b| s.update_check = b).is_ok());
     env("FARUST_STEAM_APP_ID", &mut |v| crate::steam_net::parse_app_id(v).map(|id| s.steam_app_id = id).is_ok());
@@ -1681,6 +1729,12 @@ pub fn persist_hints(enabled: bool, seen: &str) {
     }
 }
 
+/// Phase 169: menus skip transitions and backdrop drift (`reduced_motion`,
+/// `FARUST_REDUCED_MOTION`).
+pub fn reduced_motion() -> bool {
+    effective().reduced_motion
+}
+
 /// Phase 140: team-coloured unit rim (`unit_outline`, `FARUST_UNIT_OUTLINE`).
 pub fn unit_outline() -> bool {
     access_flags() & 16 != 0
@@ -1714,14 +1768,6 @@ pub fn mouse_swap() -> bool {
 /// Phase 39: captions for announcer voice lines.
 pub fn subtitles() -> bool {
     access_flags() & 8 != 0
-}
-
-/// Phase 175: reduced motion — HUD number tickers and panel slides off (values and panels
-/// change instantly). Env-only (`FARUST_REDUCED_MOTION=1`) until the menu half of Phase 175
-/// adds the `reduced_motion` settings key with its Accessibility row.
-pub fn reduced_motion() -> bool {
-    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENV.get_or_init(|| std::env::var("FARUST_REDUCED_MOTION").is_ok_and(|v| parse_bool(&v).unwrap_or(false)))
 }
 
 /// Active UI visual theme (`FARUST_UI_THEME` env var overrides `settings.ini`, default `Modern`).
@@ -1835,6 +1881,8 @@ mod tests {
             faf_order_feedback: true,
             hints: false,
             hints_seen: "stall,shield".into(),
+            reduced_motion: true,
+            menu_backdrop: MenuBackdrop::Battle,
             unknown: vec![("hud_glow".into(), "on".into())],
         };
         let text = s.to_ini();

@@ -162,13 +162,6 @@ impl MenuState {
         Some(Rect::new(bx + 4.0, 160.0, (w - bx - 40.0).min(720.0), 24.0))
     }
 
-    /// Main menu: the small PATCH NOTES link under the navigation panel.
-    pub(super) fn patch_notes_link_rect(&self, w: f32, h: f32) -> Rect {
-        let bx = (w * 0.08).max(48.0);
-        let by0 = (h * 0.30).max(185.0);
-        Rect::new(bx, (by0 + MAIN_ENTRIES as f32 * MAIN_PITCH + 6.0).min(h - 34.0), 280.0, 28.0)
-    }
-
     pub(super) fn draw_update_notice(&self, c: &mut Canvas) {
         let lang = self.preview_lang();
         let tr = |k: &str, fb: &str| crate::loc::tr_lang(&lang, k, fb);
@@ -183,9 +176,6 @@ impl MenuState {
             let col = if c.is_hover(r) { theme::TEXT } else { theme::GOLD };
             c.text_in(r, bold(15.0), &t, col, Align::Left);
         }
-        let r = self.patch_notes_link_rect(c.w, c.h);
-        let st = WState { hover: c.is_hover(r), ..Default::default() };
-        c.button(r, &tr("ui.patch_notes", "PATCH NOTES"), st);
     }
 
     // ---- PATCH NOTES screen -----------------------------------------------------------

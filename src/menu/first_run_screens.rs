@@ -95,14 +95,15 @@ pub(super) fn load_menu_images(game_dir: &Path) -> ImageStore {
     images.load_scd_textures(
         game_dir,
         &[
-            ("bg", "textures/ui/common/scx_menu/campaign-select/bg.dds"),
             ("bg_classic", "textures/ui/common/menus/background-colossus_bmp.dds"),
             ("bg_classic_sub", "textures/ui/common/menus/background-paint01_bmp.dds"),
         ],
     );
-    if !images.contains("bg") {
-        images.load_scd_textures(game_dir, &[("bg", "textures/ui/common/marketing/splash.dds")]);
-    }
+    // Phase 169: Frontier Rift backdrops instead of the original game's front-end art
+    // (`scx_menu/campaign-select/bg.dds`, the three faction banners); see `backdrop.rs`.
+    images.insert(super::backdrop::KEY_HORIZON, super::backdrop::horizon());
+    images.insert(super::backdrop::KEY_EMBLEMS, super::backdrop::emblems());
+    images.insert(super::backdrop::KEY_BATTLE_STILL, super::backdrop::battle_still());
     // Phase 166: the Frontier Rift emblem is embedded, so it shows without a game folder too.
     images.insert(crate::branding::MENU_EMBLEM, crate::branding::menu_emblem());
     images
@@ -166,6 +167,10 @@ impl MenuState {
         }
         self.first_run = fr;
         self.focus = FocusField::None;
+        // Phase 169: Esc on the first page goes back to the screen that opened the wizard.
+        if !matches!(self.screen, ScreenId::FirstRun(_) | ScreenId::Main) && !self.nav.stack.contains(&self.screen) {
+            self.nav.stack.push(self.screen);
+        }
         self.screen = ScreenId::FirstRun(FirstRunStep::Install);
         let lang = self.first_run.language.clone();
         let msg = if self.first_run.diagnosis.ok() {

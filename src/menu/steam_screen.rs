@@ -379,10 +379,7 @@ impl MenuState {
                 if steam_net::compiled_in() {
                     crate::loc::tr("ui.steam.not_running", "Steam is not running")
                 } else {
-                    crate::loc::tr(
-                        "ui.steam.no_support",
-                        "this build has no Steam support (cargo build --features steam)",
-                    )
+                    crate::loc::tr("ui.steam.no_support", "This version has no Steam support")
                 }
             });
             let why: &str = &why_owned;

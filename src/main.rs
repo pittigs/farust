@@ -151,6 +151,7 @@ mod sim_data;
 mod sim_profile;
 mod skirmish;
 mod skirmish_ai;
+mod skirmish_setup;
 mod soak;
 mod social;
 mod spatial;
@@ -193,7 +194,7 @@ pub const USAGE: &[&str] = &[
     "",
     "usage:",
     "  farust [GAME_DIR]                              (launch graphical front-end menu)",
-    "  farust menu [GAME_DIR] [--screen NAME] [--tab OPTIONS_TAB] [--replay FILE] [--map MAP] [--seed S] [--size WxH] [--snapshot OUT.png [--type TEXT] [--preedit TEXT]]",
+    "  farust menu [GAME_DIR] [--screen NAME] [--tab OPTIONS_TAB] [--replay FILE] [--map MAP] [--seed S] [--size WxH] [--hub play|online|library|commander] [--snapshot OUT.png [--type TEXT] [--preedit TEXT]]",
     "  farust campaign [GAME_DIR] [--op ID] [--difficulty D] [--human-ai DIFF] [--progress FILE] [--snapshots DIR]",
     "                                                 (drive CAMPAIGN -> briefing -> play -> debrief headless)",
     "  farust mission FILE [GAME_DIR] [--seed S] [--human-ai DIFF] [--difficulty D] [--trace MIN] [--record OUT]",
@@ -1655,6 +1656,7 @@ fn positional_after(args: &[String], start: usize) -> Option<PathBuf> {
             || a == "--tab"
             || a == "--type"
             || a == "--preedit"
+            || a == "--hub"
             || a == "--replay"
             || a == "--map"
             || a == "--maps"
@@ -3685,6 +3687,7 @@ fn cmd_menu(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> 
         replay: flag_str(args, "--replay").map(PathBuf::from),
         type_text: flag_str(args, "--type").map(str::to_string),
         preedit: flag_str(args, "--preedit").map(str::to_string),
+        hub: flag_str(args, "--hub").map(menu::parse_hub).transpose()?,
     };
     // Phase 86: Steam (feature `steam`) for the interactive menu only, never for snapshots.
     if opts.snapshot.is_none() {

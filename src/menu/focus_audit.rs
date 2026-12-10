@@ -69,6 +69,8 @@ impl MenuState {
                 // Tab leaves a text field (no focus trap).
                 self.focus = FocusField::None;
                 self.kb_focus.apply(&ws, mv);
+                // Phase 169: the rollover sound follows the keyboard focus too.
+                self.cue = Some(crate::ui_parity::menu_cues::ROLLOVER);
                 Some(MenuEvent::None)
             }
             FocusKey::Move(mv) => {
@@ -105,6 +107,7 @@ impl MenuState {
                     return Some(MenuEvent::None);
                 }
                 self.kb_focus.apply(&ws, mv);
+                self.cue = Some(crate::ui_parity::menu_cues::ROLLOVER);
                 Some(MenuEvent::None)
             }
             FocusKey::Activate => {
@@ -474,6 +477,8 @@ fn audit_fixture(st: &mut MenuState, game_dir: &Path, lang: &str) {
     st.focus = FocusField::None;
     st.menu_report = Default::default();
     st.kit = Default::default();
+    // Phase 169: no Continue sources, stack or battle render from this machine.
+    st.nav = Default::default();
 }
 
 /// The audit fixture in English (unit tests of other menu modules).
@@ -490,9 +495,21 @@ fn screen(s: ScreenId) -> Setup {
     Box::new(move |st: &mut MenuState| st.screen = s)
 }
 
+fn hub(h: shell::Hub) -> Setup {
+    Box::new(move |st: &mut MenuState| {
+        st.screen = ScreenId::Main;
+        st.nav.hub = Some(h);
+    })
+}
+
 fn audit_setups() -> Vec<(String, Setup)> {
     let mut v: Vec<(String, Setup)> = vec![
         ("Main".into(), screen(ScreenId::Main)),
+        // Phase 169: each hub open.
+        ("Main/Play".into(), hub(shell::Hub::Play)),
+        ("Main/Online".into(), hub(shell::Hub::Online)),
+        ("Main/Library".into(), hub(shell::Hub::Library)),
+        ("Main/Commander".into(), hub(shell::Hub::Commander)),
         ("Skirmish".into(), screen(ScreenId::Skirmish)),
         (
             "Skirmish/8 slots".into(),
@@ -723,7 +740,13 @@ mod tests {
         // Arrows / Enter without a focused widget keep the screen's own meaning.
         assert!(st.focus_key(W, H, FocusKey::Activate).is_none());
         assert!(st.focus_key(W, H, FocusKey::Move(FocusMove::Down)).is_none());
-        tab_to(&mut st, Action::Go(ScreenId::Skirmish));
+        // Phase 169: Enter on PLAY opens the hub and moves the focus into it.
+        tab_to(&mut st, Action::Shell(shell::ShellAct::Hub(shell::Hub::Play)));
+        st.focus_key(W, H, FocusKey::Activate).unwrap();
+        assert_eq!(st.nav.hub, Some(shell::Hub::Play));
+        assert_eq!(st.kb_focus.current, Some(Action::Go(ScreenId::Campaign)), "Continue is off: Campaign first");
+        st.focus_key(W, H, FocusKey::Move(FocusMove::Down));
+        assert_eq!(st.kb_focus.current, Some(Action::Go(ScreenId::Skirmish)));
         let ev = st.focus_key(W, H, FocusKey::Activate).unwrap();
         assert!(matches!(ev, MenuEvent::None));
         assert_eq!(st.screen, ScreenId::Skirmish);

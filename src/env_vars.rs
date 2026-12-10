@@ -94,6 +94,18 @@ pub const ENV_VARS: &[EnvVar] = &[
         "3D render scale: auto (dynamic) or 50..100 percent",
     ),
     player(
+        "FARUST_REDUCED_MOTION",
+        "reduced_motion",
+        ("1", "true"),
+        "no menu screen transitions, backdrop camera drift, HUD number tickers or panel slides (Phases 169 / 175)",
+    ),
+    player(
+        "FARUST_MENU_BACKDROP",
+        "menu_backdrop",
+        ("emblems", "emblems"),
+        "main-menu backdrop: horizon, emblems or battle (Phase 169)",
+    ),
+    player(
         "FARUST_LOW_END",
         "low_end",
         ("1", "true"),
@@ -134,11 +146,6 @@ pub const ENV_VARS: &[EnvVar] = &[
     env("FARUST_CPU_PARTICLES", Class::Dev, "slot budget of the CPU particle fallback"),
     env("FARUST_CULL", Class::Dev, "=cpu forces CPU frustum culling"),
     env("FARUST_STRICT_PERF", Class::Dev, "enforce the latency-probe frame budget in debug builds"),
-    env(
-        "FARUST_REDUCED_MOTION",
-        Class::Dev,
-        "=1 turns HUD number tickers and panel slides off (Phase 175; becomes the reduced_motion Options row)",
-    ),
     env("FARUST_NET_LOG", Class::Dev, "log lockstep turn traffic every 100 turns"),
     env("FARUST_FORCE_TCP_FALLBACK", Class::Dev, "=1 skips UDP hole punching (tests the TCP relay path)"),
     env("FARUST_FUZZ_TRACE", Class::Dev, "print every fuzz case"),

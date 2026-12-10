@@ -621,7 +621,7 @@ impl MenuState {
                     &tr("ui.cancel", "CANCEL"),
                 ))
             }
-            _ => None,
+            _ => self.shell_confirmation(act),
         }
     }
 

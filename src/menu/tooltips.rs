@@ -326,6 +326,15 @@ impl MenuState {
             Action::FrLanguage(_) => plain(("tt.language", "Language of the menus and the game")),
             Action::FrUpdateCheck => plain(("tt.update_check", "Check for a new version when the game starts")),
             Action::DialogButton(_) => Some((t(("tt.dialog", "Choose this answer")), enter)),
+            // Phase 169: main-menu hubs and the side panel's last match.
+            Action::Shell(super::shell::ShellAct::Hub(h)) => Some((h.hint(&crate::settings::language()), enter)),
+            Action::Shell(super::shell::ShellAct::Continue) => {
+                Some((t(("ui.hub.hint.continue", "Resume your newest game")), enter))
+            }
+            Action::Shell(super::shell::ShellAct::WatchLast) => plain(("tt.watch_replay", "Watch the replay")),
+            Action::Shell(super::shell::ShellAct::AnalyzeLast) => {
+                plain(("tt.analyze_last", "Open the analysis of your last match"))
+            }
             #[allow(unreachable_patterns)]
             _ => None,
         }

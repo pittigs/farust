@@ -40,6 +40,8 @@ row then shows *SET BY FARUST_…*). Everything else is env-only.
 | `FARUST_NO_RECORD` | `record_replays` | Interface → Record Replays | `1` → `false` | do not write the automatic match replay |
 | `FARUST_NO_CRASH_REPORT` | `crash_reports` | Interface → Crash Reports | `1` → `false` | do not write crash reports |
 | `FARUST_RENDER_SCALE` | `render_scale` | Graphics → Render Scale | `auto` → `auto` | 3D render scale: auto (dynamic) or 50..100 percent |
+| `FARUST_REDUCED_MOTION` | `reduced_motion` | Accessibility → Reduced Motion | `1` → `true` | no menu screen transitions or backdrop camera drift (Phase 169) |
+| `FARUST_MENU_BACKDROP` | `menu_backdrop` | Interface → Menu Backdrop | `emblems` → `emblems` | main-menu backdrop: horizon, emblems or battle (Phase 169) |
 | `FARUST_LOW_END` | `low_end` | Graphics → Low-End Mode | `1` → `true` | low-end mode: half-rate shadows / water, frame-time effect budgets, 4 threads |
 | `FARUST_BATTERY_CAP` | `battery_fps_cap` | Graphics → Battery Frame Cap | `45` → `45` | frame cap on battery power (0 = off) |
 | `FARUST_UPDATE_CHECK` | `update_check` | Interface → Check for Updates | `1` → `true` | check GitHub once a day for a newer release (opt-in; one plain GET, nothing else sent) |
