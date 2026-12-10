@@ -322,6 +322,7 @@ ui.install.warn_sounds="沒有 sounds 資料夾：遊戲將沒有聲音。"
 ui.install.server_ok="已找到伺服器資料集"
 ui.install.server_ok_detail="無視窗伺服器所需的全部內容均已就緒（模擬封存檔和地圖）。"
 ui.install.server_not_needed="伺服器不需要（缺少）：{m}"
+ui.install.game_text="遊戲文字：{m}（任何語言皆可，多人遊戲也一樣）"
 ui.install.wrong="此資料夾中沒有 Forged Alliance 資料"
 ui.install.wrong_detail="其中沒有 gamedata 資料夾。請選擇 Forged Alliance 的安裝資料夾。"
 

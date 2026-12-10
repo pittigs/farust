@@ -322,6 +322,7 @@ ui.install.warn_sounds="Nessuna cartella sounds: il gioco sarà muto."
 ui.install.server_ok="Dati per server trovati"
 ui.install.server_ok_detail="È presente tutto ciò che legge un server senza finestra (archivi di simulazione e mappe)."
 ui.install.server_not_needed="Non necessario per un server (assente): {m}"
+ui.install.game_text="Testi di gioco: {m} (va bene qualsiasi lingua, anche in multigiocatore)"
 ui.install.wrong="Nessun dato di Forged Alliance in questa cartella"
 ui.install.wrong_detail="Non ha una cartella gamedata. Scegli la cartella in cui è installato Forged Alliance."
 

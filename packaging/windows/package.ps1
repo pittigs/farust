@@ -13,8 +13,13 @@
     dotnet tool install --global wix --version 5.0.2
     wix extension add -g WixToolset.UI.wixext/5.0.2
 
-  The staged layout matches packaging/package.sh (farust.exe, README.md, LICENSE,
-  FIRST-RUN.txt, docs/, scripts/, missions/, examples/mods/). No Forged Alliance data.
+  The staged layout matches packaging/package.sh (farust.exe, frontier-rift.exe, README.md,
+  LICENSE, FIRST-RUN.txt, docs/, scripts/, missions/, examples/mods/, content/farust-content/).
+  No Forged Alliance data.
+  Phase 177: frontier-rift.exe is the console-less launcher the shortcuts start (farust.exe
+  stays the console program for command lines), and content/farust-content is the bundled
+  original-factions package without its src/ authoring sources, verified with
+  `farust.exe asset check` (needs a binary this machine can run; skipped otherwise).
   Set FARUST_BUILD_ID (tag or commit) to stamp `farust version`.
 #>
 param(
@@ -45,6 +50,8 @@ if (-not $SkipBuild) {
 }
 if (-not $Exe) { $Exe = Join-Path $repo 'target/release/farust.exe' }
 if (-not (Test-Path $Exe)) { throw "$Exe not found (build it, or pass -Exe)" }
+$launcher = Join-Path (Split-Path $Exe -Parent) 'frontier-rift.exe'
+if (-not (Test-Path $launcher)) { throw "$launcher not found (cargo build --release builds it next to farust.exe)" }
 
 if (-not $Arch) {
   # x86_64 or aarch64 (Windows on ARM), as `farust version` reports it.
@@ -63,11 +70,23 @@ foreach ($d in 'docs', 'missions', 'examples', 'scripts') {
   New-Item -ItemType Directory -Force -Path (Join-Path $stage $d) | Out-Null
 }
 Copy-Item $Exe (Join-Path $stage 'farust.exe')
+Copy-Item $launcher (Join-Path $stage 'frontier-rift.exe')
 Copy-Item README.md, LICENSE, packaging/FIRST-RUN.txt $stage
 Copy-Item docs/PLAN.md, docs/RELEASE.md, docs/CHANGELOG.md, docs/TWO-MACHINES.md (Join-Path $stage 'docs')
 Copy-Item scripts/two-machines.sh (Join-Path $stage 'scripts')
 Copy-Item missions/*.farust-mission (Join-Path $stage 'missions')
 Copy-Item -Recurse examples/mods (Join-Path $stage 'examples')
+# Phase 177: the content package, runtime files only (no src/: Python kit scripts and art masters).
+$content = Join-Path $stage 'content/farust-content'
+New-Item -ItemType Directory -Force -Path (Join-Path $stage 'content') | Out-Null
+Copy-Item -Recurse content/farust-content $content
+$authoring = Join-Path $content 'src'
+if (Test-Path $authoring) { Remove-Item -Recurse -Force $authoring }
+Get-ChildItem $content -Recurse -Force -Filter '.*' | Remove-Item -Recurse -Force
+if (-not (Test-Path (Join-Path $content 'mod_info.lua'))) { throw "content package missing in $content" }
+$check = & $Exe asset check $content 2>&1 | Out-String
+if ($LASTEXITCODE -ne 0) { throw "farust.exe asset check failed for the staged content ($LASTEXITCODE): $check" }
+Write-Output "content: $($check.Trim())"
 
 # ---- portable zip -------------------------------------------------------------------------
 if (-not $NoZip) {

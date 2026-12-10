@@ -1202,10 +1202,25 @@ mod tests {
             up.send_bundle(turn, &turn.to_le_bytes()).unwrap();
             std::thread::sleep(Duration::from_millis(50));
         }
-        // ~1 s uploaded, the oldest ~600 ms past the delay.
+        // ~1 s uploaded, the oldest ~600 ms past the delay. Phase 177: the expected release
+        // count comes from the measured send times, not from the nominal 50 ms sleeps (on a
+        // loaded Windows machine the sleeps overshoot and 16 were released): at most what had
+        // passed the delay when the watch was answered (the relay stamps each bundle when it
+        // arrives, which is never before `sent_at`), and at least what had passed it by a
+        // generous margin for relay latency before the watch was sent.
+        let before_watch = Instant::now();
         let mut late = BroadcastFeed::watch(&addr, &code, Duration::from_secs(5)).unwrap();
+        let after_watch = Instant::now();
         assert_eq!(late.uploaded, 20);
-        assert!((8..=14).contains(&late.released), "released {}", late.released);
+        let released_by =
+            |t: Instant, margin: Duration| sent_at.iter().filter(|&&s| s + delay + margin <= t).count() as u64;
+        let (lo, hi) =
+            (released_by(before_watch, Duration::from_millis(250)), released_by(after_watch, Duration::ZERO));
+        assert!(
+            (lo..=hi).contains(&late.released),
+            "released {} (expected {lo}..={hi} from the measured send times)",
+            late.released
+        );
         up.end(20).unwrap();
         let ended_at = Instant::now();
 
@@ -1221,7 +1236,9 @@ mod tests {
         for turn in 0..late.released {
             assert!(matches!(late.next_item().unwrap(), FeedItem::Bundle { turn: t, .. } if t == turn));
         }
-        assert!(t_late.elapsed() < Duration::from_millis(150), "catch-up must be a burst");
+        // A burst: well under the 50 ms per bundle the live edge was paced at.
+        let burst = Duration::from_millis(150).max(Duration::from_millis(25) * late.released as u32);
+        assert!(t_late.elapsed() < burst, "catch-up must be a burst ({:?})", t_late.elapsed());
         for turn in late.released..20 {
             assert!(matches!(late.next_item().unwrap(), FeedItem::Bundle { turn: t, .. } if t == turn));
         }

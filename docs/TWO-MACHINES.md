@@ -53,9 +53,13 @@ before opening a socket.
 farust data-fingerprint <FA_DIR>      # on both machines; every line must be equal
 ```
 
-The host sends one hash per sim archive (`units`, `lua`, `projectiles`, `loc_US`,
-`mohodata`, `moholua`, `schook`, `mods`, `env` — `env.scd` holds the map props) in the
-handshake. A client whose data differs refuses with a message such as
+The host sends one hash per sim archive (`units`, `lua`, `projectiles`, `mohodata`,
+`moholua`, `schook`, `mods`, `env` — `env.scd` holds the map props) in the handshake. The
+game text (`loc_US.scd`, `loc_DE.scd`, …) is listed by `data-fingerprint` but never compared
+(Phase 177): the sim reads no text, so a German install joins an English host. For pre-177
+builds the handshake still carries a `loc_US.scd` slot in the old order, so an old and a new
+build with the same install agree; an old build still refuses a different language, as it
+did before. A client whose data differs refuses with a message such as
 
 ```
 Forged Alliance game data does not match the host's: env.scd differs from the host's

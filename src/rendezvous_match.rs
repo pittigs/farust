@@ -2067,7 +2067,8 @@ pub(super) fn fuzz_samples() -> Vec<MmMsg> {
 
 #[cfg(test)]
 pub(crate) fn test_server(tag: &str, cfg: impl FnOnce(&mut MatchmakingConfig)) -> (RendezvousServer, PathBuf) {
-    let dir = std::env::temp_dir().join(format!("farust_mm_{tag}_{}_{}", std::process::id(), generate_token()));
+    // Phase 177: inside the test sandbox (swept by later runs), not loose in the temp folder.
+    let dir = crate::platform::test_sandbox().join(format!("farust_mm_{tag}_{}", generate_token()));
     let _ = fs::remove_dir_all(&dir);
     let mut mm = MatchmakingConfig {
         ratings_dir: dir.clone(),

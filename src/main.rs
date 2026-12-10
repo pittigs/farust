@@ -3398,10 +3398,14 @@ fn cmd_join(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> 
             (run_headless_peer("client", &mut client, world, &hs, ticks, human_ai), client)
         }
     };
-    // Phase 107: a broadcast this peer took over as the new host ends cleanly too.
-    if let Some(code) = client.broadcast_code() {
-        let ok = client.finish_broadcast(std::time::Duration::from_secs(30)) == Some(true);
-        println!("broadcast handoff: continued broadcast {code}{}", if ok { "" } else { " (incomplete)" });
+    // Phase 107: a broadcast this peer took over as the new host ends cleanly too. Phase 177:
+    // the handoff runs in the background, so the code is read after `finish_broadcast` (it
+    // could still be empty before).
+    if let Some(ok) = client.finish_broadcast(std::time::Duration::from_secs(30)) {
+        let code = client.broadcast_code().unwrap_or_default();
+        if !code.is_empty() {
+            println!("broadcast handoff: continued broadcast {code}{}", if ok { "" } else { " (incomplete)" });
+        }
     }
     for m in client.migrations() {
         println!(

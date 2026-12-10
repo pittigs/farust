@@ -322,6 +322,7 @@ ui.install.warn_sounds="Brak folderu sounds: gra będzie bez dźwięku."
 ui.install.server_ok="Znaleziono dane serwera"
 ui.install.server_ok_detail="Jest wszystko, co czyta serwer bez okna (archiwa symulacji i mapy)."
 ui.install.server_not_needed="Niepotrzebne dla serwera (brak): {m}"
+ui.install.game_text="Teksty gry: {m} (każdy język działa, także w grze wieloosobowej)"
 ui.install.wrong="Brak danych Forged Alliance w tym folderze"
 ui.install.wrong_detail="Nie ma folderu gamedata. Wybierz folder, w którym zainstalowano Forged Alliance."
 

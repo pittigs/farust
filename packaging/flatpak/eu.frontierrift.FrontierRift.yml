@@ -33,6 +33,11 @@ modules:
       - cargo --offline fetch --manifest-path Cargo.toml --verbose
       - cargo --offline build --release --locked
       - install -Dm755 target/release/farust /app/bin/farust
+      # Phase 177: the original-factions content package (runtime files, no src/ authoring
+      # sources), found as /app/bin/../share/farust/content/farust-content.
+      - mkdir -p /app/share/farust/content
+      - cd content && find farust-content -type f ! -path 'farust-content/src/*' ! -name '.*' -exec install -Dm644 {} /app/share/farust/content/{} \;
+      - test -f /app/share/farust/content/farust-content/mod_info.lua
       - install -Dm644 packaging/linux/eu.frontierrift.FrontierRift.desktop /app/share/applications/eu.frontierrift.FrontierRift.desktop
       - install -Dm644 packaging/linux/eu.frontierrift.FrontierRift.metainfo.xml /app/share/metainfo/eu.frontierrift.FrontierRift.metainfo.xml
       # Phase 166: the Frontier Rift emblem (scalable + hicolor PNG sizes; the small sizes use

@@ -69,6 +69,37 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./packaging/windows/smoke-test-msi.ps1 -Msi (Get-ChildItem dist/*.msi | Select-Object -First 1).FullName -TestUpgrade
+      # Phase 177: every player download carries the content package (no authoring sources).
+      - name: Content package in every archive (Linux / macOS)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          for a in dist/frontier-rift-*.tar.gz; do
+            list="$(tar tzf "$a")"
+            grep -q '/content/farust-content/mod_info.lua$' <<<"$list" || { echo "$a: no content package"; exit 1; }
+            if grep -q '/content/farust-content/src/' <<<"$list"; then echo "$a: ships content src/"; exit 1; fi
+            echo "$a: $(grep -c '/content/farust-content/.*[^/]$' <<<"$list") content files"
+          done
+          for a in dist/*.AppImage; do
+            [[ -e "$a" ]] || continue
+            chmod +x "$a"
+            (cd "$(mktemp -d)" && "$OLDPWD/$a" --appimage-extract >/dev/null &&
+              test -f squashfs-root/usr/share/farust/content/farust-content/mod_info.lua) || { echo "$a: no content package"; exit 1; }
+          done
+      - name: Content package in every archive (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          foreach ($a in Get-ChildItem dist/frontier-rift-*.zip) {
+            $z = [System.IO.Compression.ZipFile]::OpenRead($a.FullName)
+            $names = @($z.Entries | ForEach-Object { $_.FullName -replace '\\', '/' })
+            $z.Dispose()
+            if (-not ($names -match '/content/farust-content/mod_info.lua$')) { throw "$($a.Name): no content package" }
+            if ($names -match '/content/farust-content/src/') { throw "$($a.Name): ships content src/" }
+            if (-not ($names -match '/frontier-rift.exe$')) { throw "$($a.Name): no frontier-rift.exe launcher" }
+            Write-Host "$($a.Name): $(@($names -match '/content/farust-content/.+[^/]$').Count) content files"
+          }
       # Phase 96: the bare binary as `farust-rules<N>-<os>-<arch>[.exe]`, the asset
       # `farust legacy` downloads to play replays of sim rules v<N> after later releases.
       - name: Legacy-replay asset (Linux / macOS)

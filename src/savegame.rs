@@ -56,8 +56,9 @@ pub fn data_dir(kind: &str) -> PathBuf {
     if let Some(d) = std::env::var_os("FARUST_DATA_DIR") {
         return PathBuf::from(d).join(kind);
     }
+    // Phase 177: never the checkout's `fa-unpack/` in test builds (the sandboxed data home).
     let local = Path::new("fa-unpack");
-    if local.is_dir() {
+    if !cfg!(test) && local.is_dir() {
         return local.join(kind);
     }
     crate::platform::data_home().join("farust").join(kind)

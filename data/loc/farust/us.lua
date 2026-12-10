@@ -360,6 +360,7 @@ ui.install.warn_sounds="No sounds folder: the game will be silent."
 ui.install.server_ok="Server data set found"
 ui.install.server_ok_detail="Everything a headless server reads is present (simulation archives and maps)."
 ui.install.server_not_needed="Not needed for a server (absent): {m}"
+ui.install.game_text="Game text: {m} (any language works, also in multiplayer)"
 ui.install.wrong="No Forged Alliance data in this folder"
 ui.install.wrong_detail="It has no gamedata folder. Pick the folder Forged Alliance is installed in."
 

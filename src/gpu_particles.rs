@@ -20,6 +20,10 @@
 //! deterministic, no atomic append). Step 1 runs once per upload, step 2 on every encode, so
 //! re-encoding a frame is safe.
 //!
+//! Phase 177: the scans are unrolled workgroup scans without workgroup atomics or barriers
+//! inside loops, and a one-time [`self_test_passes`] check falls back to the CPU path when a
+//! driver still miscounts (seen on Qualcomm's Vulkan driver).
+//!
 //! Needs `DownlevelFlags::COMPUTE_SHADERS | INDIRECT_EXECUTION`, 5 storage buffers and 256-wide
 //! workgroups (`supported`); otherwise, or with `FARUST_PARTICLES=cpu` /
 //! `bench-render --particles cpu`, the CPU fallback integrates and builds the quads.
@@ -150,6 +154,40 @@ pub(crate) fn supported(adapter: &wgpu::Adapter) -> bool {
 /// `FARUST_PARTICLES=cpu` forces the CPU fallback (also `bench-render --particles cpu`).
 pub(crate) fn gpu_particles_requested() -> bool {
     !std::env::var("FARUST_PARTICLES").is_ok_and(|v| v.trim().eq_ignore_ascii_case("cpu"))
+}
+
+/// `FARUST_PARTICLES=gpu-unchecked` keeps the compute pool even if [`self_test_passes`] fails
+/// (to reproduce a driver problem in game).
+fn self_test_skipped() -> bool {
+    std::env::var("FARUST_PARTICLES").is_ok_and(|v| v.trim().eq_ignore_ascii_case("gpu-unchecked"))
+}
+
+/// Phase 177: whether the compute pool's count / scan / write compaction gives the right
+/// answer on this device. Runs [`GpuParticlePool::self_test`] once per process (the result is
+/// cached; a few milliseconds and one blocking readback) and logs one line about it. On a
+/// miscount the caller falls back to the CPU particles, as with `FARUST_PARTICLES=cpu`.
+pub(crate) fn self_test_passes(pool: &mut GpuParticlePool, device: &wgpu::Device) -> bool {
+    static RESULT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *RESULT.get_or_init(|| {
+        if self_test_skipped() {
+            eprintln!("[gpu] particle self-test skipped (FARUST_PARTICLES=gpu-unchecked)");
+            return true;
+        }
+        let t = std::time::Instant::now();
+        match pool.self_test(device) {
+            Ok(n) => {
+                eprintln!(
+                    "[gpu] particle self-test passed ({n} visible quads, {:.1} ms): compute particles on",
+                    t.elapsed().as_secs_f64() * 1e3
+                );
+                true
+            }
+            Err(e) => {
+                eprintln!("[gpu] particle self-test FAILED ({e}): using CPU particles (FARUST_PARTICLES=cpu)");
+                false
+            }
+        }
+    })
 }
 
 const WORKGROUP: u32 = 256;
@@ -330,8 +368,36 @@ fn cs_integrate(@builtin(global_invocation_id) gid: vec3<u32>) {
     parts[i] = p;
 }
 
-var<workgroup> wg_count: atomic<u32>;
+// Workgroup scans: Hillis-Steele over `sh`, unrolled (no barrier inside a loop) and without
+// workgroup atomics. Every barrier sits in uniform control flow (the callers invoke
+// `block_scan` unconditionally from every invocation), and nothing depends on the subgroup
+// size. The earlier shape (barriers inside a uniform-bound `for`, `atomicAdd` on a workgroup
+// counter) was valid WGSL too, but Qualcomm's Vulkan driver (Adreno X1-85, 31.0.76.0)
+// dropped the second pass of the looped scan; see `self_test` and docs/PLAN.md Phase 177.
 var<workgroup> sh: array<u32, 256>;
+
+fn scan_step(li: u32, off: u32) {
+    var t = 0u;
+    if (li >= off) { t = sh[li - off]; }
+    workgroupBarrier();
+    sh[li] = sh[li] + t;
+    workgroupBarrier();
+}
+
+// Inclusive prefix sum of `v` over the workgroup's 256 invocations (`li` = local index).
+fn block_scan(li: u32, v: u32) -> u32 {
+    sh[li] = v;
+    workgroupBarrier();
+    scan_step(li, 1u);
+    scan_step(li, 2u);
+    scan_step(li, 4u);
+    scan_step(li, 8u);
+    scan_step(li, 16u);
+    scan_step(li, 32u);
+    scan_step(li, 64u);
+    scan_step(li, 128u);
+    return sh[li];
+}
 
 @compute @workgroup_size(256)
 fn cs_count(
@@ -339,39 +405,35 @@ fn cs_count(
     @builtin(local_invocation_index) li: u32,
     @builtin(workgroup_id) wid: vec3<u32>,
 ) {
-    if (li == 0u) { atomicStore(&wg_count, 0u); }
-    workgroupBarrier();
+    var vis = 0u;
     if (gid.x < P.slots) {
-        if (visible(parts[gid.x])) { atomicAdd(&wg_count, 1u); }
+        if (visible(parts[gid.x])) { vis = 1u; }
     }
-    workgroupBarrier();
-    if (li == 0u) { scratch[4u + wid.x] = atomicLoad(&wg_count); }
+    let total = block_scan(li, vis);
+    if (li == 255u) { scratch[4u + wid.x] = total; }
 }
 
+// One workgroup: exclusive prefix over the `P.groups` workgroup counts. Invocation `li` owns
+// the contiguous run `[li * per, li * per + per)` (serial loops without barriers), so any
+// group count works with a single block scan.
 @compute @workgroup_size(256)
 fn cs_scan(@builtin(local_invocation_index) li: u32) {
-    var carry = 0u;
     let n = P.groups;
-    for (var base = 0u; base < n; base = base + 256u) {
-        let i = base + li;
-        var v = 0u;
-        if (i < n) { v = scratch[4u + i]; }
-        sh[li] = v;
-        workgroupBarrier();
-        for (var off = 1u; off < 256u; off = off * 2u) {
-            var t = 0u;
-            if (li >= off) { t = sh[li - off]; }
-            workgroupBarrier();
-            sh[li] = sh[li] + t;
-            workgroupBarrier();
-        }
-        if (i < n) { scratch[4u + i] = carry + sh[li] - v; }
-        carry = carry + sh[255];
-        workgroupBarrier();
+    let per = (n + 255u) / 256u;
+    let start = min(li * per, n);
+    let end = min(start + per, n);
+    var sum = 0u;
+    for (var i = start; i < end; i = i + 1u) { sum = sum + scratch[4u + i]; }
+    let incl = block_scan(li, sum);
+    var run = incl - sum;
+    for (var i = start; i < end; i = i + 1u) {
+        let v = scratch[4u + i];
+        scratch[4u + i] = run;
+        run = run + v;
     }
-    if (li == 0u) {
+    if (li == 255u) {
         scratch[0] = 6u;
-        scratch[1] = carry;
+        scratch[1] = incl;
         scratch[2] = 0u;
         scratch[3] = 0u;
     }
@@ -390,17 +452,9 @@ fn cs_write(
         p = parts[i];
         if (visible(p)) { vis = 1u; }
     }
-    sh[li] = vis;
-    workgroupBarrier();
-    for (var off = 1u; off < 256u; off = off * 2u) {
-        var t = 0u;
-        if (li >= off) { t = sh[li - off]; }
-        workgroupBarrier();
-        sh[li] = sh[li] + t;
-        workgroupBarrier();
-    }
+    let incl = block_scan(li, vis);
     if (vis == 1u) {
-        quads[scratch[4u + wid.x] + sh[li] - 1u] = billboard(p);
+        quads[scratch[4u + wid.x] + incl - 1u] = billboard(p);
     }
 }
 "#;
@@ -718,6 +772,70 @@ impl GpuParticlePool {
         pass.draw_indirect(&self.scratch_buf, 0);
     }
 
+    /// Phase 177: runs a small fixed particle set through emit + count / scan / write and
+    /// checks the drawn quads against the expected visible slots, in order. The slots spread
+    /// over every class range and over both halves of the workgroup counts (the looped scan
+    /// that failed on Qualcomm Vulkan lost the second half), with dead and culled particles
+    /// mixed in. Leaves the pool cleared. Returns the visible count.
+    pub(crate) fn self_test(&mut self, device: &wgpu::Device) -> Result<usize, String> {
+        let cap = self.capacity;
+        let mut slots: Vec<u32> = vec![0, 1, 2, 7, 200, 255, 256, 257, 511, 4096, 30000];
+        for c in 0..PoolBudgets::GPU.0.len() {
+            let b = PoolBudgets::GPU.base(c);
+            slots.extend([b, b + 1, b + 300, b + 2049]);
+        }
+        slots.extend([cap / 2 - 1, cap / 2, cap / 2 + 255, cap / 2 + 256, cap - 257, cap - 2, cap - 1]);
+        slots.retain(|&s| s < cap);
+        slots.sort_unstable();
+        slots.dedup();
+        // Every third particle is dead, every fifth (alive) one is outside the `x >= 0` plane.
+        let mut records = Vec::with_capacity(slots.len());
+        let mut expected = Vec::new();
+        for (k, &slot) in slots.iter().enumerate() {
+            let dead = k % 3 == 2;
+            let culled = k % 5 == 4;
+            let x = if culled { -1000.0 } else { slot as f32 * 0.01 };
+            records.push(GpuParticle {
+                pos: [x, 1.0, k as f32],
+                age: if dead { 2.0 } else { 0.0 },
+                lifetime: 1.0,
+                size: [0.5, 0.5, 0.0, 0.0],
+                ramp: [[1.0; 4]; 4],
+                ..GpuParticle::default()
+            });
+            if !dead && !culled {
+                expected.push([x, 1.0, k as f32]);
+            }
+        }
+        let entries: Vec<SpawnEntry> = slots
+            .iter()
+            .enumerate()
+            .map(|(k, &slot)| SpawnEntry { slot, record: k as u32, copy: 0, seed: 0 })
+            .collect();
+        let frame = GpuParticleFrame { epoch: self.epoch, records, entries, steps: vec![(slots.len() as u32, 0.0)] };
+        // `x >= 0` (with the billboard radius margin), the other five planes accept everything.
+        let mut planes = [[0.0, 0.0, 0.0, 1.0e6]; 6];
+        planes[0] = [1.0, 0.0, 0.0, 0.0];
+        *self.pending.get_mut() = Pending { clear: true, ..Pending::default() };
+        self.upload(device, frame, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], &planes);
+        let mut enc =
+            device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("particle_selftest") });
+        self.encode(&mut enc, None);
+        self.queue.submit(Some(enc.finish()));
+        let quads = self.read_quads(device);
+        // Whatever happened, the next real frame starts from an empty pool.
+        *self.pending.get_mut() = Pending { clear: true, ..Pending::default() };
+        if quads.len() != expected.len() {
+            return Err(format!("{} visible quads, expected {}", quads.len(), expected.len()));
+        }
+        for (i, (q, e)) in quads.iter().zip(&expected).enumerate() {
+            if q.center != *e {
+                return Err(format!("quad {i} at {:?}, expected {e:?}", q.center));
+            }
+        }
+        Ok(expected.len())
+    }
+
     fn read_buffer(&self, device: &wgpu::Device, src: &wgpu::Buffer, size: u64) -> Vec<u8> {
         let size = size.max(4).div_ceil(4) * 4;
         let staging = device.create_buffer(&wgpu::BufferDescriptor {
@@ -747,7 +865,8 @@ impl GpuParticlePool {
     /// Test / bench readback: the quads drawn by the last encoded frame, in draw order.
     pub(crate) fn read_quads(&self, device: &wgpu::Device) -> Vec<GpuBillboard> {
         let head: Vec<u32> = bytemuck::cast_slice(&self.read_buffer(device, &self.scratch_buf, 16)).to_vec();
-        let n = u64::from(head[1]);
+        // Clamped: a broken driver's count must not turn into an out-of-range copy.
+        let n = u64::from(head[1].min(self.capacity));
         if n == 0 {
             return Vec::new();
         }
@@ -912,6 +1031,29 @@ mod tests {
         let s = gpu.stats();
         assert_eq!(s.spawned, cpu.stats().spawned);
         assert!(s.copies > 0 && s.evicted > 0 && s.dropped_full > 0 && s.dropped_copy > 0, "{s:?}");
+    }
+
+    /// Phase 177: the startup self-test passes on a correct implementation, and the pool is
+    /// empty afterwards (the next frame draws only its own particles).
+    #[test]
+    fn self_test_passes_and_leaves_the_pool_empty() {
+        let Some((device, queue)) = gpu() else {
+            return;
+        };
+        let mut pool = GpuParticlePool::new(&device, &queue);
+        let n = pool.self_test(&device).expect("particle self-test");
+        assert!(n >= 10, "{n}");
+        let mut vfx = VfxSystem::with_backend(true, PoolBudgets::GPU);
+        vfx.spawn_muzzle_flash([0.0; 3], [1.0, 0.0, 0.0], 1.0);
+        vfx.step(0.0);
+        let all = [[0.0, 0.0, 0.0, 1.0e6]; 6];
+        pool.upload(&device, vfx.take_gpu_frame(), [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], &all);
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        pool.encode(&mut enc, None);
+        queue.submit(Some(enc.finish()));
+        let live = pool.read_particles(&device).iter().filter(|p| p.age < p.lifetime).count();
+        assert_eq!(live, vfx.active_count());
+        assert_eq!(pool.read_quads(&device).len(), vfx.active_count());
     }
 
     /// Re-encoding a frame redraws it without stepping again; a pool reset clears every slot.
