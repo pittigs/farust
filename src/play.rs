@@ -3853,6 +3853,11 @@ impl PlayApp {
         self.analysis_replay.take()
     }
 
+    /// Phase 137: see [`PlaySession::nemesis_handoff`].
+    pub(crate) fn nemesis_handoff(&self) -> Option<(Replay, ArmyId, Option<crate::nemesis::bandit::Outcome>)> {
+        self.session.nemesis_handoff(&self.map.map_id)
+    }
+
     /// Phase 67: the running session (the shell builds the campaign debrief from it).
     pub(crate) fn session(&self) -> &PlaySession {
         &self.session

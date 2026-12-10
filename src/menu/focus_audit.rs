@@ -383,6 +383,7 @@ fn audit_fixture(st: &mut MenuState, game_dir: &Path, lang: &str) {
     st.draft = defaults;
     st.status = String::new();
     st.status_err = false;
+    st.nemesis = nemesis_screen::NemesisPage::fixture();
     let maps: Vec<LobbyMap> = FIXTURE_MAPS
         .iter()
         .map(|(id, name, size, armies)| LobbyMap {
@@ -621,6 +622,14 @@ fn audit_setups() -> Vec<(String, Setup)> {
         ("Friends", screen(ScreenId::Friends)),
         ("WatchLive", screen(ScreenId::WatchLive)),
         ("Tournaments", screen(ScreenId::Tournaments)),
+        ("Nemesis", screen(ScreenId::Nemesis)),
+        (
+            "Nemesis/Report",
+            Box::new(|st: &mut MenuState| {
+                st.screen = ScreenId::Nemesis;
+                st.nemesis.report = nemesis_screen::ReportState::Ready(Box::new(nemesis_screen::fixture_report()));
+            }),
+        ),
         (
             "Main/F9 report",
             Box::new(|st: &mut MenuState| {

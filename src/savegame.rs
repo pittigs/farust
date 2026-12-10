@@ -722,6 +722,28 @@ impl PlaySession {
         Some(replay)
     }
 
+    /// Phase 137: a match the local player played against the Nemesis level, handed to the
+    /// menu's between-match learning step: the replay so far, the player's army and the
+    /// result from Nemesis's side (`None` = left unfinished). `None` for replays, spectated
+    /// and loaded-in-progress sessions and matches without a Nemesis AI.
+    pub fn nemesis_handoff(&self, map_id: &str) -> Option<(Replay, ArmyId, Option<crate::nemesis::bandit::Outcome>)> {
+        use crate::nemesis::bandit::Outcome;
+        if self.is_replay() || self.loading() || self.spectate || self.world.tick() == 0 {
+            return None;
+        }
+        if !self.ais.iter().any(|a| a.difficulty == Difficulty::Nemesis) {
+            return None;
+        }
+        let rep = self.match_replay(map_id)?;
+        let team = |a: ArmyId| self.world.armies().iter().find(|x| x.id == a).map(|x| x.team);
+        let outcome = self.world.result().map(|r| match r {
+            crate::skirmish::GameResult::Draw => Outcome::Draw,
+            crate::skirmish::GameResult::Victory(w) if team(w) == team(self.human_army) => Outcome::Loss,
+            crate::skirmish::GameResult::Victory(_) => Outcome::Win,
+        });
+        Some((rep, self.human_army, outcome))
+    }
+
     /// Phase 104: counts the finished (or abandoned) match once: its facts go into the profile's
     /// achievement ledger (new unlocks become HUD toasts) and a challenge result into the
     /// profile's best medals. Games without a live tracker are evaluated from their replay.

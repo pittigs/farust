@@ -1247,7 +1247,9 @@ pub fn forget_in(dir: &Path, profile: &str) -> bool {
             let _ = std::fs::remove_file(p);
         }
     }
-    existed || bandit::forget_bandit_in(dir, profile)
+    // Not `existed || ...`: that skipped the bandit file whenever a model existed.
+    let bandit = bandit::forget_bandit_in(dir, profile);
+    existed || bandit
 }
 
 /// Which army of `rep` belongs to `profile`: a unique army named like the
@@ -1268,6 +1270,55 @@ pub fn select_army(rep: &Replay, profile: &str, army_override: Option<ArmyId>) -
         return named.first().copied();
     }
     crate::achievements::perspective_of(rep).filter(|a| usize::from(*a) < rep.header.setups.len())
+}
+
+/// Extracts `profile`'s facts from replay files (unreadable / foreign-rules replays and
+/// games the profile's army cannot be found in are skipped and counted). Catalog and map
+/// are loaded once per map.
+pub fn facts_from_paths(
+    profile: &str,
+    paths: &[PathBuf],
+    game_dir: &Path,
+    army_override: Option<ArmyId>,
+) -> (Vec<GameFacts>, usize) {
+    let mut cache: BTreeMap<String, (Catalog, MapContext)> = BTreeMap::new();
+    let mut facts: Vec<GameFacts> = Vec::new();
+    let mut skipped = 0usize;
+    for path in paths {
+        let rep = match Replay::load(path) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("nemesis: skipping {}: {e}", path.display());
+                skipped += 1;
+                continue;
+            }
+        };
+        let Some(army) = select_army(&rep, profile, army_override) else {
+            skipped += 1;
+            continue;
+        };
+        if !cache.contains_key(&rep.header.map_id) {
+            match crate::achievements::load_for_replay(&rep, game_dir) {
+                Ok(cm) => {
+                    cache.insert(rep.header.map_id.clone(), cm);
+                }
+                Err(e) => {
+                    eprintln!("nemesis: skipping {}: {e}", path.display());
+                    skipped += 1;
+                    continue;
+                }
+            }
+        }
+        let (cat, map) = cache.get(&rep.header.map_id).expect("cached").clone();
+        match extract_game_facts(&rep, cat, &map, army) {
+            Ok(f) => facts.push(f),
+            Err(e) => {
+                eprintln!("nemesis: skipping {}: {e}", path.display());
+                skipped += 1;
+            }
+        }
+    }
+    (facts, skipped)
 }
 
 // ---------------------------------------------------------------------------
@@ -1405,43 +1456,7 @@ pub fn cmd_nemesis(args: &[String]) -> Result<(), String> {
                 return Err(format!("no replays found for {profile} (pass REPLAY files or --replays DIR)\n{USAGE}"));
             }
             paths.sort();
-            let mut cache: BTreeMap<String, (Catalog, MapContext)> = BTreeMap::new();
-            let mut facts: Vec<GameFacts> = Vec::new();
-            let mut skipped = 0usize;
-            for path in &paths {
-                let rep = match Replay::load(path) {
-                    Ok(r) => r,
-                    Err(e) => {
-                        eprintln!("nemesis: skipping {}: {e}", path.display());
-                        skipped += 1;
-                        continue;
-                    }
-                };
-                let Some(army) = select_army(&rep, &profile, army_override) else {
-                    skipped += 1;
-                    continue;
-                };
-                if !cache.contains_key(&rep.header.map_id) {
-                    match crate::achievements::load_for_replay(&rep, &game_dir) {
-                        Ok(cm) => {
-                            cache.insert(rep.header.map_id.clone(), cm);
-                        }
-                        Err(e) => {
-                            eprintln!("nemesis: skipping {}: {e}", path.display());
-                            skipped += 1;
-                            continue;
-                        }
-                    }
-                }
-                let (cat, map) = cache.get(&rep.header.map_id).expect("cached").clone();
-                match extract_game_facts(&rep, cat, &map, army) {
-                    Ok(f) => facts.push(f),
-                    Err(e) => {
-                        eprintln!("nemesis: skipping {}: {e}", path.display());
-                        skipped += 1;
-                    }
-                }
-            }
+            let (facts, skipped) = facts_from_paths(&profile, &paths, &game_dir, army_override);
             if facts.is_empty() {
                 return Err(format!("no usable replays for {profile} ({skipped} skipped)"));
             }
@@ -1467,6 +1482,7 @@ pub fn cmd_nemesis(args: &[String]) -> Result<(), String> {
 
 pub mod bandit;
 pub mod predict;
+pub mod session;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

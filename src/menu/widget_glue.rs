@@ -30,6 +30,7 @@ pub(super) fn ai_level_label(d: Difficulty) -> String {
         Difficulty::Hard => crate::loc::tr("ui.ai_level.hard", "Hard"),
         Difficulty::Adaptive => crate::loc::tr("ui.ai_level.adaptive", "Adaptive"),
         Difficulty::Legacy => crate::loc::tr("ui.ai_level.legacy", "Legacy"),
+        Difficulty::Nemesis => crate::loc::tr("ui.ai_level.nemesis", "Nemesis"),
         other => other.name().to_string(),
     }
 }
@@ -135,6 +136,7 @@ impl MenuState {
                     .collect(),
                 self.mp_broadcast_min,
             ),
+            Action::Nemesis(nemesis_screen::NemAct::Profile) => self.nemesis_profiles(),
             Action::Skirmish(a) => return crate::lobby::dropdown_items(self.lobby.as_ref()?, a),
             Action::MpHostNextMap => {
                 let maps = self.available_maps();
@@ -623,6 +625,7 @@ impl MenuState {
                     &tr("ui.cancel", "CANCEL"),
                 ))
             }
+            Action::Nemesis(nemesis_screen::NemAct::Delete) => Some(self.nemesis_confirmation()),
             _ => self.shell_confirmation(act),
         }
     }

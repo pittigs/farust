@@ -119,6 +119,17 @@ const STANDIN_TOKENS: [&[&str]; 3] = [
 /// Plays one headless game: army 0 is the scripted stand-in (fixed opening,
 /// then tank production + attack moves), army 1 is the hard AI.
 fn record_standin_game(seed: u64, opening_idx: usize) -> Replay {
+    record_standin_game_vs(seed, opening_idx, ScriptedAi::with_difficulty(1, Difficulty::Hard), Vec::new())
+}
+
+/// [`record_standin_game`] against a given `opponent` AI for army 1, with its Nemesis
+/// setup `nemesis` in the replay header (Phase 137: the menu's Nemesis level).
+pub(crate) fn record_standin_game_vs(
+    seed: u64,
+    opening_idx: usize,
+    mut opponent: ScriptedAi,
+    nemesis: Vec<crate::replay::NemesisEntry>,
+) -> Replay {
     let cat = synthetic_catalog();
     let map = synthetic_map("SYN_VALLEY");
     let setups = vec![
@@ -137,12 +148,11 @@ fn record_standin_game(seed: u64, opening_idx: usize) -> Replay {
         mode: None,
         session: SessionKind::Skirmish,
         perspective: Some(0),
-        nemesis: Vec::new(),
+        nemesis,
     };
     let mut rec = ReplayRecorder::new(&map.map_id, seed, setups);
     rec.set_session(SessionKind::Skirmish, Some(0));
     let mut world = header.build_world(cat, &map, "nemesis stand-in").unwrap();
-    let mut opponent = ScriptedAi::with_difficulty(1, Difficulty::Hard);
     let acu = world.commander_of(0).unwrap().id;
     let start = map.starts[0].1;
     let enemy_start = map.starts[1].1;
@@ -1190,4 +1200,136 @@ fn phase132_exit_50_standin_replays_byte_identical_and_openings_match() {
         "opening cluster matched scripted opening in {matched}/50 games (< 95%)\nmodel: {}",
         model1.format_text()
     );
+}
+
+// ---------------------------------------------------------------------------
+// Phase 137: Nemesis as a menu level
+// ---------------------------------------------------------------------------
+
+/// Plays game `seed` of the stand-in (opening 0) against the menu's Nemesis level as the
+/// menu sets it up from `dir`, then runs the between-match learning step. Returns the
+/// replay and the report.
+pub(crate) fn play137_game(
+    dir: &std::path::Path,
+    seed: u64,
+    earlier: &[Replay],
+    outcome: Option<bandit::Outcome>,
+) -> (Replay, session::LearnedReport) {
+    let (cat, map) = (synthetic_catalog(), synthetic_map("SYN_VALLEY"));
+    let setups = session::menu_setups(dir, "StandIn", &[1], seed);
+    let rep = record_standin_game_vs(seed, 0, session::equip(1, setups.first(), 100), session::entries(&setups));
+    let facts = extract_game_facts(&rep, cat.clone(), &map, 0).unwrap();
+    let other: Vec<GameFacts> = earlier.iter().map(|r| extract_game_facts(r, cat.clone(), &map, 0).unwrap()).collect();
+    let report = session::learn_from_game(dir, "StandIn", &rep, outcome, &facts, &other).unwrap();
+    (rep, report)
+}
+
+pub(crate) fn temp_nemesis_dir(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("farust-nemesis-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
+/// Phase 137 exit: after three games the learned report has a scored prediction for the
+/// stand-in's fixed opening and Nemesis commits to a plan; deleting the model puts it back
+/// on the base portfolio, bit for bit.
+#[test]
+fn phase137_exit_learns_over_three_games_and_delete_resets_to_the_base_portfolio() {
+    let dir = temp_nemesis_dir("exit137");
+    // Before anything is stored: the base portfolio (no model, the neutral plan chooser).
+    assert!(session::menu_setups(&dir, "StandIn", &[1], 13700).is_empty());
+    let base = record_standin_game_vs(13700, 0, session::equip(1, None, 100), Vec::new());
+    assert!(base.header.nemesis.is_empty());
+
+    // Without consent a game is described but nothing is stored.
+    let (_, off) = play137_game(&dir, 13700, &[], None);
+    assert!(!off.learning && off.games_after == 0 && off.rows.is_empty());
+    assert!(session::stored(&dir, "StandIn").model.is_none());
+
+    session::set_consent(&dir, "StandIn", true).unwrap();
+    let mut replays: Vec<Replay> = Vec::new();
+    let mut reports = Vec::new();
+    for g in 0..3u64 {
+        let (rep, report) = play137_game(&dir, 13701 + g, &replays, None);
+        replays.push(rep);
+        reports.push(report);
+    }
+    // Game 1 knew nothing; games 2 and 3 started from a 1- and 2-game model with no plan.
+    assert_eq!(reports.iter().map(|r| (r.games_before, r.games_after)).collect::<Vec<_>>(), [(0, 1), (1, 2), (2, 3)]);
+    assert!(reports[0].rows.is_empty() && replays[0].header.nemesis.is_empty());
+    assert!(reports.iter().all(|r| r.plan.is_none() && r.learning));
+    let third = &reports[2];
+    assert_eq!(third.rows.len(), 4, "opening, T2, attack time, attack target");
+    let opening = third.rows.iter().find(|r| r.kind == session::RowKind::Opening).unwrap();
+    assert_eq!(opening.hit, Some(true), "the stand-in plays one fixed opening: {opening:?}");
+    assert_eq!(third.games_until_counters(), 0);
+
+    // From the fourth game on Nemesis commits to a plan, and its result is recorded.
+    let setups = session::menu_setups(&dir, "StandIn", &[1], 13704);
+    assert!(setups.len() == 1 && !setups[0].plan.is_empty() && setups[0].model.games == 3);
+    let (rep4, fourth) = play137_game(&dir, 13704, &replays, Some(bandit::Outcome::Win));
+    assert_eq!(rep4.header.nemesis.len(), 1);
+    assert_eq!(fourth.plan.as_deref(), Some(setups[0].plan.as_str()));
+    assert_eq!(fourth.plan_record.map(|s| (s.wins, s.losses, s.draws)), Some((1, 0, 0)));
+    let stored = session::stored(&dir, "StandIn");
+    assert_eq!((stored.consent, stored.model.as_ref().map(|m| m.games), stored.bandit_games), (true, Some(4), 1));
+
+    // View / export show the stored data.
+    let text = session::stored_text(&dir, "StandIn").unwrap();
+    let out = session::export(&dir, "StandIn", &dir.join("exports")).unwrap();
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), text);
+    assert!(text.contains("StandIn"));
+
+    // Learning off keeps the data but no match uses it.
+    session::set_consent(&dir, "StandIn", false).unwrap();
+    assert!(session::menu_setups(&dir, "StandIn", &[1], 13700).is_empty());
+    assert!(session::stored(&dir, "StandIn").model.is_some());
+
+    // Delete: nothing left, and the same seed plays the base portfolio game again.
+    assert!(session::delete(&dir, "StandIn"));
+    assert_eq!(session::stored(&dir, "StandIn"), session::Stored::default());
+    assert!(session::menu_setups(&dir, "StandIn", &[1], 13700).is_empty());
+    let again = record_standin_game_vs(13700, 0, session::equip(1, None, 100), Vec::new());
+    assert_eq!(
+        (again.final_tick, again.final_hash),
+        (base.final_tick, base.final_hash),
+        "base portfolio, hash-checked"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The strength slider: full strength is the plain Nemesis setup, lower strengths play a
+/// different (softer) game, and each is deterministic.
+#[test]
+fn nemesis_strength_scales_the_profile_deterministically() {
+    let play = |strength: u8| {
+        let r = record_standin_game_vs(13750, 0, session::equip(1, None, strength), Vec::new());
+        (r.final_tick, r.final_hash)
+    };
+    let plain = {
+        let ai = ScriptedAi::with_difficulty(1, Difficulty::Nemesis).with_plan("auto").unwrap();
+        let r = record_standin_game_vs(13750, 0, ai, Vec::new());
+        (r.final_tick, r.final_hash)
+    };
+    assert_eq!(play(100), plain, "100 % changes nothing");
+    assert_eq!(play(40), play(40), "deterministic");
+    assert_ne!(play(40), plain, "a lower strength plays a different profile");
+}
+
+#[test]
+fn nemesis_prefs_roundtrip_and_profile_keys() {
+    let dir = temp_nemesis_dir("prefs137");
+    assert_eq!(session::Prefs::load(&dir), session::Prefs::default());
+    let p = session::Prefs { strength: 65, profile: "Rival".into() };
+    p.save(&dir).unwrap();
+    assert_eq!(session::Prefs::load(&dir), p);
+    assert_eq!(p.profile_for("Red Leader 7"), "Rival");
+    assert_eq!(session::Prefs::default().profile_for("Red Leader 7"), "Red_Leader_7");
+    assert_eq!(session::profile_key("  "), "Commander");
+    // The prefs file is not a profile.
+    assert!(session::stored_profiles(&dir).is_empty());
+    session::set_consent(&dir, "Rival", true).unwrap();
+    save_model_in(&dir, &build_model("Rival", &[fake_facts("a", &["factory"])])).unwrap();
+    assert_eq!(session::stored_profiles(&dir), ["rival"]);
+    let _ = std::fs::remove_dir_all(&dir);
 }
