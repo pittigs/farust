@@ -479,7 +479,7 @@ pub fn parse_effect_blueprint(text: &str) -> Result<EffectBp, String> {
 // ---------------------------------------------------------------------------
 
 /// Strips `#` and `--` comments from Moho Lua source while preserving quoted strings.
-fn strip_lua_comments(src: &str) -> String {
+pub(crate) fn strip_lua_comments(src: &str) -> String {
     let bytes = src.as_bytes();
     let mut out = String::with_capacity(src.len());
     let mut i = 0usize;
@@ -1749,6 +1749,8 @@ pub struct EffectLibrary {
     pub explosion_med: Vec<CompiledEmitter>,
     pub explosion_large: Vec<CompiledEmitter>,
     pub nuke: Vec<CompiledEmitter>,
+    /// Phase 179: structure idle / ambient emitters by normalized path (`effects/emitters/…`).
+    pub idle: HashMap<String, CompiledEmitter>,
     pub texture_array: Option<VfxTextureArray>,
 }
 
@@ -1759,6 +1761,11 @@ impl EffectLibrary {
 
     pub fn unit_weapon_fx(&self, unit_id: &str) -> Option<&UnitWeaponFx> {
         self.by_unit.get(unit_id)
+    }
+
+    /// Phase 179: a compiled structure idle emitter (`path` as a unit script names it).
+    pub fn idle_emitter(&self, path: &str) -> Option<&CompiledEmitter> {
+        self.idle.get(&norm_asset_path(path))
     }
 
     pub fn shield_hit_fx(&self, faction: Faction) -> &[CompiledEmitter] {
@@ -1917,6 +1924,12 @@ fn load_lua_effect_index(game_dir: &Path) -> LuaEffectIndex {
 /// Loads and compiles the FA `EffectLibrary` for every unit in `unit_ids` (plus global
 /// shield/build/explosion/nuke effects) in parallel.
 pub fn load_effect_library(game_dir: &Path, unit_ids: &[String]) -> EffectLibrary {
+    load_effect_library_with(game_dir, unit_ids, &[])
+}
+
+/// [`load_effect_library`] plus (Phase 179) the structure idle emitters `idle_paths` (compiled
+/// into [`EffectLibrary::idle`]; their sprites rank after every weapon / burst sprite).
+pub fn load_effect_library_with(game_dir: &Path, unit_ids: &[String], idle_paths: &[String]) -> EffectLibrary {
     let gamedata = scd::gamedata_dir(game_dir);
     let effects_scd = gamedata.join("effects.scd");
     let units_scd = gamedata.join("units.scd");
@@ -2088,6 +2101,10 @@ pub fn load_effect_library(game_dir: &Path, unit_ids: &[String]) -> EffectLibrar
     for p in build_beam_paths.iter().chain(&factory_beam_paths).flatten() {
         used_bps.insert(p.clone());
     }
+    let idle_list: BTreeSet<String> =
+        idle_paths.iter().map(|p| norm_asset_path(p)).filter(|p| valid_bps.contains(p)).collect();
+    let idle_only: BTreeSet<String> = idle_list.iter().filter(|p| !used_bps.contains(*p)).cloned().collect();
+    used_bps.extend(idle_list.iter().cloned());
 
     // Parse all used effect blueprints in parallel.
     let used_list: Vec<String> = used_bps.into_iter().collect();
@@ -2103,8 +2120,14 @@ pub fn load_effect_library(game_dir: &Path, unit_ids: &[String]) -> EffectLibrar
     // Tally sprite textures by frequency + collect ramp textures.
     let mut sprite_freq: HashMap<String, usize> = HashMap::new();
     let mut ramp_paths: BTreeSet<String> = BTreeSet::new();
-    for bp in parsed_bps.values() {
+    for (path, bp) in &parsed_bps {
         match bp {
+            // Phase 179: idle-only sprites rank after every weapon / burst sprite (below).
+            EffectBp::Emitter(e) if idle_only.contains(path) => {
+                if !e.ramp_texture.is_empty() {
+                    ramp_paths.insert(e.ramp_texture.clone());
+                }
+            }
             EffectBp::Emitter(e) => {
                 if !e.texture.is_empty() {
                     *sprite_freq.entry(e.texture.clone()).or_insert(0) += 1;
@@ -2134,6 +2157,23 @@ pub fn load_effect_library(game_dir: &Path, unit_ids: &[String]) -> EffectLibrar
     let mut sprite_ranked: Vec<(String, usize)> = sprite_freq.into_iter().collect();
     sprite_ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     sprite_ranked.truncate(MAX_VFX_TEX_LAYERS.saturating_sub(1));
+    let mut idle_tex: Vec<String> = idle_only
+        .iter()
+        .filter_map(|p| match parsed_bps.get(p) {
+            Some(EffectBp::Emitter(e)) if !e.texture.is_empty() => Some(e.texture.clone()),
+            _ => None,
+        })
+        .collect();
+    idle_tex.sort();
+    idle_tex.dedup();
+    for tex in idle_tex {
+        if sprite_ranked.len() + 1 >= MAX_VFX_TEX_LAYERS {
+            break;
+        }
+        if !sprite_ranked.iter().any(|(p, _)| *p == tex) {
+            sprite_ranked.push((tex, 0));
+        }
+    }
     let wanted_tex: BTreeSet<String> =
         sprite_ranked.iter().map(|(p, _)| p.clone()).chain(ramp_paths.iter().cloned()).collect();
 
@@ -2273,6 +2313,7 @@ pub fn load_effect_library(game_dir: &Path, unit_ids: &[String]) -> EffectLibrar
         explosion_med: compile_emitters(&exp_med_paths, 4),
         explosion_large: compile_emitters(&exp_large_paths, 5),
         nuke: compile_emitters(&nuke_paths, 5),
+        idle: idle_list.iter().filter_map(|p| Some((p.clone(), compile_emitter(p)?))).collect(),
         texture_array: Some(VfxTextureArray { width: VFX_TEX_SIZE, height: VFX_TEX_SIZE, layers }),
     }
 }

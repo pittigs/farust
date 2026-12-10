@@ -482,6 +482,9 @@ pub struct UnitTypeExt {
     pub salv: SalvageSpec,
     /// Phase 124: content-package art unit (`Display.ContentUnit`), e.g. `bloom_thornback`.
     pub content_art: Option<String>,
+    /// Phase 179: presentation-only structure idle motion / ambient effects
+    /// (`Display.IdleLife`); never read by the simulation.
+    pub idle_life: Option<std::sync::Arc<crate::structure_idle::IdleLife>>,
     /// Phase 124: rollover help of content units (blueprint `Help`, localized as `<id>_help`).
     pub help: Option<String>,
     /// FA `Adjacency` buff-set name from the unit blueprint (e.g. `T1PowerGeneratorAdjacencyBuffs`).
@@ -2187,6 +2190,11 @@ impl UnitTypeExt {
         let is_winged = domain == NavDomain::Air && root.get("Air").and_then(|a| a.get_bool("Winged")).unwrap_or(false);
         out.salv = SalvageSpec::from_blueprint(root, role, tier, is_winged);
         out.content_art = root.get("Display").and_then(|d| d.get_str("ContentUnit")).map(str::to_string);
+        out.idle_life = root
+            .get("Display")
+            .filter(|d| d.get("IdleLife").is_some())
+            .and_then(|_| crate::structure_idle::from_blueprint(root))
+            .map(std::sync::Arc::new);
         out.help = root.get_str("Help").map(str::to_string);
         out.adjacency = root.get_str("Adjacency").filter(|s| !s.is_empty()).map(str::to_string);
         let econ = root.get("Economy");

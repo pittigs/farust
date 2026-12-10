@@ -535,6 +535,8 @@ pub struct UnitDisplayInfo {
     pub water_anim: Option<String>,
     /// `Display.AnimationSurface` (submersible surfacing clip).
     pub surface_anim: Option<String>,
+    /// Phase 179: `Display.LoopingAnimation` (a unit script's idle loop, e.g. XSB1102).
+    pub looping_anim: Option<String>,
     /// `General.BuildBones.BuildEffectBones` (exact build beam origins).
     pub build_effect_bones: Vec<String>,
     /// `General.BuildBones.BuildAttachBone` (factory build pad bone).
@@ -723,6 +725,7 @@ pub fn parse_unit_display_info(bp: &Value) -> UnitDisplayInfo {
         reload_anim: anim_str("AnimationReload"),
         water_anim: anim_str("AnimationWater"),
         surface_anim: anim_str("AnimationSurface"),
+        looping_anim: anim_str("LoopingAnimation"),
         build_effect_bones,
         build_attach_bone,
         motion_type,

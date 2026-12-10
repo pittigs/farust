@@ -686,6 +686,13 @@ pub struct ProceduralPose {
     pub gear_deploy: f32,
     /// VTOL engine nacelle tilt (radians, around local X).
     pub nacelle_tilt: f32,
+    /// Phase 179: structure idle clocks (seconds, slowed by spin-up / spin-down) per gate
+    /// (`[Always, Active]`), driving [`RigBoneControls::idle_bones`] rotators and ping-pong
+    /// sliders.
+    pub idle_clock: [f32; 2],
+    /// Phase 179: seconds each gate has been running (counts back down when it stops), driving
+    /// held sliders and turn-once rotators.
+    pub idle_open: [f32; 2],
 }
 
 impl ProceduralPose {
@@ -696,6 +703,69 @@ impl ProceduralPose {
             && self.door_open.abs() < 1e-3
             && self.gear_deploy.abs() < 1e-3
             && self.nacelle_tilt.abs() < 1e-3
+            && self.idle_clock.iter().chain(&self.idle_open).all(|v| v.abs() < 1e-4)
+    }
+}
+
+/// Phase 179: how one idle bone moves (FA `CreateRotator` / `CreateSlider`, `Display.IdleLife`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum IdleMotion {
+    /// Spins about a local axis (`0` x, `1` y, `2` z) at `rad_per_sec`.
+    Spin { axis: u8, rad_per_sec: f32 },
+    /// Turns once to `goal_rad` at `rad_per_sec` and holds.
+    Turn { axis: u8, rad_per_sec: f32, goal_rad: f32 },
+    /// Slides to `goal` (raw mesh units, bone-local) at `speed` units/s and holds.
+    Hold { goal: [f32; 3], speed: f32 },
+    /// Glides between rest and `goal` at `speed` units/s.
+    PingPong { goal: [f32; 3], speed: f32 },
+}
+
+/// Phase 179: an idle-animated rig bone.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct IdleBone {
+    pub bone: usize,
+    pub motion: IdleMotion,
+    /// Gate index (`0` always, `1` only while active).
+    pub gate: u8,
+}
+
+impl IdleBone {
+    /// Local transform this bone adds at clocks `clock` / `open` (`None`: rest).
+    pub fn local_mat(&self, clock: [f32; 2], open: [f32; 2]) -> Option<[[f32; 4]; 4]> {
+        let g = usize::from(self.gate.min(1));
+        let rot = |axis: u8, a: f32| match axis {
+            0 => mat4_rot_x(a),
+            1 => mat4_rot_y(a),
+            _ => mat4_rot_z(a),
+        };
+        let slide = |goal: [f32; 3], k: f32| {
+            let mut t = mat4_identity();
+            t[3][0] = goal[0] * k;
+            t[3][1] = goal[1] * k;
+            t[3][2] = goal[2] * k;
+            t
+        };
+        match self.motion {
+            IdleMotion::Spin { axis, rad_per_sec } => {
+                let a = (clock[g] * rad_per_sec).rem_euclid(std::f32::consts::TAU);
+                (a.abs() > 1e-5 && a.is_finite()).then(|| rot(axis, a))
+            }
+            IdleMotion::Turn { axis, rad_per_sec, goal_rad } => {
+                let a = (open[g] * rad_per_sec.abs()).min(goal_rad.abs()) * goal_rad.signum();
+                (a.abs() > 1e-5 && a.is_finite()).then(|| rot(axis, a))
+            }
+            IdleMotion::Hold { goal, speed } => {
+                let len = (goal[0] * goal[0] + goal[1] * goal[1] + goal[2] * goal[2]).sqrt().max(1e-6);
+                let k = (open[g] * speed / len).clamp(0.0, 1.0);
+                (k > 1e-5).then(|| slide(goal, k))
+            }
+            IdleMotion::PingPong { goal, speed } => {
+                let len = (goal[0] * goal[0] + goal[1] * goal[1] + goal[2] * goal[2]).sqrt().max(1e-6);
+                let phase = clock[g] * speed / len;
+                let k = 0.5 - 0.5 * (phase * std::f32::consts::PI).cos();
+                (k > 1e-5 && k.is_finite()).then(|| slide(goal, k))
+            }
+        }
     }
 }
 
@@ -724,6 +794,8 @@ pub struct RigBoneControls {
     pub gear_bones: Vec<usize>,
     /// Procedural VTOL engine nacelle bones (`Jet_*`, `*Engine*` on non-winged aircraft).
     pub nacelle_bones: Vec<usize>,
+    /// Phase 179: structure idle rotators and sliders (FA unit scripts, `Display.IdleLife`).
+    pub idle_bones: Vec<IdleBone>,
 }
 
 /// Smoothstep crossfade weight of the *new* clip `elapsed` seconds into a `duration` fade.
@@ -846,6 +918,9 @@ pub struct UnitRig {
     pub transport_open: Option<AnimClip>,
     /// Amphibious water-mode clip (`Display.AnimationWater`, e.g. `*_awheels.sca`).
     pub water: Option<AnimClip>,
+    /// Phase 179: structure idle clip played forward once and held while running, reversed
+    /// when stopped (`IdleLife.open_clip`, e.g. UEB1102's hydrocarbon plant opening).
+    pub hold_open: Option<AnimClip>,
 }
 
 impl UnitRig {
@@ -874,6 +949,7 @@ impl UnitRig {
             takeoff: None,
             transport_open: None,
             water: None,
+            hold_open: None,
         }
     }
 
@@ -1088,11 +1164,56 @@ impl UnitRig {
             || self.takeoff.is_some()
             || self.transport_open.is_some()
             || self.water.is_some()
+            || self.hold_open.is_some()
             || !self.controls.wheel_bones.is_empty()
             || !self.controls.spinner_bones.is_empty()
             || !self.controls.door_bones.is_empty()
             || !self.controls.gear_bones.is_empty()
             || !self.controls.nacelle_bones.is_empty()
+            || !self.controls.idle_bones.is_empty()
+    }
+
+    /// Phase 179: resolves idle rotators / sliders onto rig bones (case-insensitive names,
+    /// `""` = the root bone). Bones the idle bones take over stop spinning as procedural
+    /// `Spinner*` / `Radar*` bones. Returns how many items resolved.
+    pub fn set_idle_bones(&mut self, life: &crate::structure_idle::IdleLife) -> usize {
+        use crate::structure_idle::{Axis, SlideMode};
+        let find = |n: &str| {
+            if n.is_empty() {
+                (!self.bones.is_empty()).then_some(0)
+            } else {
+                self.bones.iter().position(|b| b.name.trim().eq_ignore_ascii_case(n))
+            }
+        };
+        let mut out = Vec::new();
+        let mut resolved = 0usize;
+        for r in &life.rotators {
+            let Some(bone) = find(&r.bone) else { continue };
+            resolved += 1;
+            let axis = match r.axis {
+                Axis::X => 0,
+                Axis::Y => 1,
+                Axis::Z => 2,
+            };
+            let rad = r.speed.to_radians();
+            let motion = match r.goal {
+                Some(g) => IdleMotion::Turn { axis, rad_per_sec: rad, goal_rad: g.to_radians() },
+                None => IdleMotion::Spin { axis, rad_per_sec: rad },
+            };
+            out.push(IdleBone { bone, motion, gate: r.gate.index() as u8 });
+        }
+        for sl in &life.sliders {
+            let Some(bone) = find(&sl.bone) else { continue };
+            resolved += 1;
+            let motion = match sl.mode {
+                SlideMode::Hold => IdleMotion::Hold { goal: sl.goal, speed: sl.speed },
+                SlideMode::PingPong => IdleMotion::PingPong { goal: sl.goal, speed: sl.speed },
+            };
+            out.push(IdleBone { bone, motion, gate: sl.gate.index() as u8 });
+        }
+        self.controls.spinner_bones.retain(|b| !out.iter().any(|i| i.bone == *b));
+        self.controls.idle_bones = out;
+        resolved
     }
 
     /// Computes a bone's normalized template-space position with `aim` applied along its ancestor
@@ -1279,6 +1400,13 @@ impl UnitRig {
                 if pp.nacelle_tilt.abs() > 1e-4 && self.controls.nacelle_bones.contains(&i) {
                     m = mat4_mul(&m, &mat4_rot_x(pp.nacelle_tilt));
                 }
+                // Phase 179: idle rotators / sliders (several may drive one bone: UAB1301's
+                // sphere spins on three axes).
+                for ib in self.controls.idle_bones.iter().filter(|ib| ib.bone == i) {
+                    if let Some(l) = ib.local_mat(pp.idle_clock, pp.idle_open) {
+                        m = mat4_mul(&m, &l);
+                    }
+                }
                 m
             })
             .collect();
@@ -1357,6 +1485,26 @@ pub fn skin_dir(m: &[[f32; 4]; 4], d: [f32; 3]) -> [f32; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_bones_spin_turn_and_slide_on_their_own_clocks() {
+        let spin = IdleBone { bone: 0, motion: IdleMotion::Spin { axis: 2, rad_per_sec: 1.0 }, gate: 1 };
+        // Gate 1 reads the active clock only: a paused unit (active clock 0) rests.
+        assert!(spin.local_mat([5.0, 0.0], [0.0; 2]).is_none());
+        let m = spin.local_mat([0.0, std::f32::consts::FRAC_PI_2], [0.0; 2]).unwrap();
+        assert!((m[0][1].abs() - 1.0).abs() < 1e-5, "{m:?}");
+        let turn =
+            IdleBone { bone: 0, motion: IdleMotion::Turn { axis: 1, rad_per_sec: 1.0, goal_rad: -0.5 }, gate: 0 };
+        let a = turn.local_mat([0.0; 2], [9.0, 0.0]).unwrap();
+        let b = turn.local_mat([0.0; 2], [0.5, 0.0]).unwrap();
+        assert_eq!(a, b, "turns hold at the goal");
+        let hold = IdleBone { bone: 0, motion: IdleMotion::Hold { goal: [0.0, 2.0, 0.0], speed: 1.0 }, gate: 0 };
+        assert!((hold.local_mat([0.0; 2], [1.0, 0.0]).unwrap()[3][1] - 1.0).abs() < 1e-5);
+        assert!((hold.local_mat([0.0; 2], [30.0, 0.0]).unwrap()[3][1] - 2.0).abs() < 1e-5);
+        let pp = IdleBone { bone: 0, motion: IdleMotion::PingPong { goal: [0.0, 0.0, 1.0], speed: 1.0 }, gate: 0 };
+        assert!((pp.local_mat([1.0, 0.0], [0.0; 2]).unwrap()[3][2] - 1.0).abs() < 1e-5);
+        assert!(pp.local_mat([2.0, 0.0], [0.0; 2]).is_none(), "back at rest after a full cycle");
+    }
 
     fn build_synthetic_sca() -> Vec<u8> {
         let mut out = Vec::new();

@@ -59,6 +59,7 @@ row then shows *SET BY FARUST_…*). Everything else is env-only.
 | `FARUST_NO_SYSTEM_FONTS` | do not look for an installed CJK font; draw CJK text with the bundled subset only (Phase 170) |
 | `FARUST_CPU_PARTICLES` | slot budget of the CPU particle fallback |
 | `FARUST_CULL` | =cpu forces CPU frustum culling |
+| `FARUST_IDLE_LIFE` | =0 turns off structure idle motion and ambient effects (Phase 179 before / after timings) |
 | `FARUST_STRICT_PERF` | enforce the latency-probe frame budget in debug builds |
 | `FARUST_REDUCED_MOTION` | =1 turns HUD number tickers and panel slides off (Phase 175; becomes the reduced_motion Options row) |
 | `FARUST_NET_LOG` | log lockstep turn traffic every 100 turns |

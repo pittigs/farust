@@ -9628,7 +9628,7 @@ MEDIUM for this laptop — re-check both now that MEDIUM runs at 60 fps.
    build of FA).
 
 
-### Phase 179 — Living structures: idle motion and ambient effects (claimed 2026-12-10)
+### Phase 179 — Living structures: idle motion and ambient effects (done 2026-12-10)
 Owner report from play (2026-12-10): power generators have no animation. Cause, checked in
 the FA unit scripts: FA gives structures their idle life from **script code**, not `.sca`
 clips, and farust implements none of it.
@@ -9663,6 +9663,70 @@ Plan:
   structure has idle life; snapshot / short clip per faction of T1–T3 power generators in
   `docs/phase179/`; render-only (rules, protocol and the `sim-run` hash unchanged); the
   Phase 154 / 175 performance gates still pass with a 40-structure base on screen.
+
+**Done (2026-12-10).** Render only: rules 31, protocol and `sim-run --ticks 10000 --hash`
+`35db8f2bd7a6faf2` unchanged; `golden-rebaseline.sh --check` 0 of 6 pins changed.
+- **Extractor** (`src/structure_idle.rs`, no Lua VM): reads each FA unit script and its base
+  classes (`lua/*units.lua`, `defaultunits.lua`): `CreateRotator` / `CreateSlider` with
+  chained and later `SetTargetSpeed` / `SetAccel` / `SetGoal` / `SetSpeed`, attached and
+  entity emitters, `AmbientEffects` templates from `lua/EffectTemplates.lua` (also file-level
+  template aliases), `Display.IdleEffects` through the terrain-type `FXIdle` tables,
+  `Display.BlinkingLights` (green while on, red while off), sonar pings
+  (`TimedSonarTTIdleEffects`, one every 6 s on water), open / looping / idle clips
+  (`PlayAnim` of a `Display` key or a literal `.sca`; `:SetRate(0)` poses are ignored),
+  `self.Goal = Random(a, b)` (midpoint), `State { }` bodies and handlers inside states.
+  Items reached from `OnIntelEnabled` / `OnProductionUnpaused` / `OnActive`, or stopped from
+  `OnIntelDisabled` / `OnProductionPaused` / `OnInActive`, are gated `Active`; the rest run
+  always. Per unit it lists what it could not read, what is outside idle life by design
+  (build / upgrade / death / weapons / shields) and what is drawn simpler.
+- **Schema** `Display.IdleLife` (rotators, sliders, effects, idle / open / loop clips, `When =
+  'Always' | 'Active'`), read for every unit blueprint; it replaces the extracted data.
+  Documented in `docs/modding/idle-life.md` and the generated blueprint-extension table.
+- **Render**: rotators and sliders are procedural pose bones (`sca::IdleBone`, own always /
+  active clocks with spin-up and spin-down), open clips hold their last frame (and close
+  while stopped when gated), loop clips pause while stopped. Effects use FA emitter
+  blueprints (an idle emitter set compiled next to the weapon effects: 60 emitters, all
+  textured, 180 of 256 sprite layers used) or six procedural looks (glow, motes, smoke,
+  steam, sparks, ripple), at most two live generations each, sized to the structure. Only
+  finished, visible units; `Active` items stop while the unit is paused, short of upkeep,
+  intel-off, stunned or upgrading. `FARUST_IDLE_LIFE=0` turns it all off.
+- **Content**: all 33 economy and intel blueprints of Bloom (9), Lattice (14) and Rustborn
+  (10) declare idle life (`content/farust-content/src/idle_life.py`, used by the three unit
+  generators). Content units with idle life now get a rig in game, so their bones move.
+- **Coverage** (`farust anim --coverage --idle`, also appended to the full report): 184
+  structures with idle life, 178 drawn, 6 waived, 0 gaps (100 %). Aeon 35 + 1 / 36, Cybran
+  44 / 44, Seraphim 34 + 2 / 36, UEF 32 + 3 / 35, Bloom 9 / 9, Lattice 14 / 14, Rustborn
+  10 / 10. With `FA_PATH=/nonexistent`: 33 content units, 33 drawn, 0 gaps. Waivers:
+  UAB0303, UEB0203, UEB0303, XSB0303 (naval factories slide the invisible build attach point),
+  UEB1102 (its `ueb1102_Aopen.sca` is not in FA's data), XSB2401 (borrows UAB2305's clip and
+  missile slider, not idle).
+- **Snapshots**: `farust anim --idle-snapshots docs/phase179 --size 960x540`, T1–T3 power
+  generators per faction, three frames 0.4 s apart; 0.01–0.55 % of the pixels change
+  between frames, 0 % with `FARUST_IDLE_LIFE=0` (table in `docs/phase179/README.md`).
+- **Performance** (RTX 5080, 40 FA economy and intel structures, 1920×1080, `bench-render
+  --showcase`, 300 frames, idle off / on): frame p50 2.24 / 2.24 ms, CPU prep p50 0.46 /
+  0.47 ms, GPU 0.79 / 0.79 ms, live particles 15–99 / 134–218. Headless pose bench
+  (`farust anim --idle-bench`, 40 structures, 600 frames): 0.062 → 0.080 ms mean,
+  0.143 → 0.169 ms p95 per frame (55 → 179 bone matrices). Phase 154 HUD gate pass
+  (hud / sim 0.228 ≤ 0.5), Phase 175 menu gate pass (menu / sim 1.42 ≤ 3.0).
+- **Checks**: `cargo test --release` 1296 passed, 0 failed, 9 ignored; with
+  `FA_PATH=/nonexistent` 1295 passed, 1 failed: the known-flaky
+  `clip::tests::offline_clip_renders_bit_identically_twice_synthetic` (passes alone; fails
+  the same way with `FARUST_IDLE_LIFE=0`). Clippy `-D warnings` (host, windows-gnu,
+  aarch64-apple-darwin), `fmt --check`, `loc-lint --strict` (0) and the ui-audit baseline
+  pass.
+
+**Open:**
+1. Emitters sit at the rest-pose position of their bone: lights on a spinning bone do not
+   travel with it (URB1301's blinky lights are on fixed bones, so this is rare).
+2. FA attached emitters run continuously; here they are periodic, capped spawns (at most two
+   live generations), so very dense FA glows look thinner.
+3. Refraction (heat shimmer) emitters are skipped: the renderer has no refraction pass.
+4. Not modelled: UEB1101 closing for 10 s when damaged (drawn always open); XSB1102's
+   `SetRate(0.5)` loop speed (plays at 1×); random speeds use the midpoint.
+5. Content mobile units get a rig only when they declare `IdleLife` (the Rustborn reactor
+   trucks do).
+6. The owner's look check of the content factions' idle life in play.
 
 
 ### Phase 180 — Building economy readout (done 2026-12-10)

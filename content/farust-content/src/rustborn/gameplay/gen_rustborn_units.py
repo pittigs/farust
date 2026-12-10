@@ -30,6 +30,8 @@ import os
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", ".."))
+import idle_life  # noqa: E402  (Phase 179: Display.IdleLife table shared by the factions)
 PKG = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else os.path.abspath(os.path.join(HERE, "..", "..", ".."))
 
 # Faction-wide balance multipliers (percent). Values are the Phase 125 tuned result
@@ -584,7 +586,7 @@ def build(u):
         "Description": u["name"],
         "Categories": cats,
         "Defense": defense,
-        "Display": {"ContentUnit": u["art"], "UniformScale": float(u.get("art_scale", 1.0))},
+        "Display": {"ContentUnit": u["art"], "UniformScale": float(u.get("art_scale", 1.0)), **idle_life.display(u["art"])},
         "Economy": econ,
         "General": general,
         "Intel": intel,

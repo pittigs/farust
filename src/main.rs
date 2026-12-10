@@ -163,6 +163,7 @@ mod stats;
 mod steam_client;
 mod steam_net;
 mod strategic_icons;
+mod structure_idle;
 mod templates;
 mod terrain;
 mod terrain_audit;
@@ -978,6 +979,29 @@ fn cmd_anim(args: &[String]) -> Result<(), String> {
     if has_flag(args, "--coverage") || args.get(2).is_some_and(|a| a.eq_ignore_ascii_case("coverage")) {
         return render_prep::cmd_anim_coverage(args);
     }
+    // Phase 179: structure idle life snapshots / timing.
+    if flag_str(args, "--idle-snapshots").is_some() || has_flag(args, "--idle-bench") {
+        let game_dir = args
+            .iter()
+            .enumerate()
+            .skip(2)
+            .find(|&(i, a)| {
+                !a.starts_with("--")
+                    && !matches!(
+                        args.get(i.saturating_sub(1)).map(String::as_str),
+                        Some("--idle-snapshots" | "--size" | "--map" | "--frames")
+                    )
+            })
+            .map(|(_, a)| PathBuf::from(a))
+            .unwrap_or_else(scd::default_game_dir);
+        if let Some(out_dir) = flag_str(args, "--idle-snapshots") {
+            let (width, height) = parse_size_flag(args).unwrap_or((1280, 720));
+            let map_name = flag_str(args, "--map").unwrap_or("SCMP_001");
+            return render_prep::cmd_idle_snapshots(&game_dir, map_name, Path::new(out_dir), width, height);
+        }
+        let frames = flag_usize(args, "--frames").unwrap_or(600).clamp(10, 100_000);
+        return render_prep::cmd_idle_bench(&game_dir, frames);
+    }
     if let Some(out_dir) = flag_str(args, "--snapshots") {
         let (width, height) = parse_size_flag(args).unwrap_or((1280, 720));
         let game_dir = args
@@ -997,7 +1021,7 @@ fn cmd_anim(args: &[String]) -> Result<(), String> {
         return render_prep::cmd_anim_snapshots(&game_dir, map_name, Path::new(out_dir), width, height);
     }
     if args.len() < 3 {
-        return Err("usage: farust anim <list|UNIT_ID|--coverage|--snapshots DIR> [GAME_DIR] [--limit N] [--check] [--faction F] [--missing] [--json]".to_string());
+        return Err("usage: farust anim <list|UNIT_ID|--coverage [--idle]|--snapshots DIR|--idle-snapshots DIR|--idle-bench> [GAME_DIR] [--limit N] [--check] [--faction F] [--missing] [--json]".to_string());
     }
     let target = args[2].as_str();
     let check = has_flag(args, "--check");

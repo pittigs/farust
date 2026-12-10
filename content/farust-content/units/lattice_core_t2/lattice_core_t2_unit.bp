@@ -14,6 +14,59 @@ UnitBlueprint {
     Display = {
         ContentUnit = 'lattice_core',
         UniformScale = 1.35,
+        IdleLife = {
+            IdleClip = true,
+            Rotators = {
+                {
+                    Bone = 'ring_01',
+                    Axis = 'y',
+                    Speed = 45,
+                    Accel = 15,
+                },
+                {
+                    Bone = 'core',
+                    Axis = 'y',
+                    Speed = -30,
+                    Accel = 10,
+                },
+            },
+            Sliders = {
+                {
+                    Bone = 'fin_01',
+                    Goal = { 0, 0, 0.03 },
+                    Speed = 0.02,
+                    Mode = 'PingPong',
+                },
+                {
+                    Bone = 'fin_02',
+                    Goal = { 0.026, 0, -0.015 },
+                    Speed = 0.02,
+                    Mode = 'PingPong',
+                },
+                {
+                    Bone = 'fin_03',
+                    Goal = { -0.026, 0, -0.015 },
+                    Speed = 0.02,
+                    Mode = 'PingPong',
+                },
+            },
+            Effects = {
+                {
+                    Bone = 'core',
+                    Kind = 'Glow',
+                    Color = { 0.45, 0.85, 1 },
+                    Scale = 0.9,
+                    Rate = 3,
+                },
+                {
+                    Bone = 'core',
+                    Kind = 'Motes',
+                    Color = { 0.45, 0.85, 1 },
+                    Scale = 0.35,
+                    Rate = 1.2,
+                },
+            },
+        },
     },
     Economy = {
         BuildCostMass = 1120,

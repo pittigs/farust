@@ -1,0 +1,115 @@
+# Living structures (`Display.IdleLife`)
+
+A finished structure can move and give off particles while it stands in the base: a turbine
+spins, a pump bobs, a stack smokes, a radar dish turns and its status light blinks. In Forged
+Alliance this lives in unit script code. In Frontier Rift a unit declares it as data, in its
+blueprint under `Display.IdleLife`. The same table is used for the three bundled factions and
+for mods.
+
+`IdleLife` only changes what is drawn. The simulation never reads it, so adding, removing or
+changing it does not change replays, desync checks or balance.
+
+## When it plays
+
+- Only for finished units. Ghosts and units still being built stay still.
+- Items with `When = 'Always'` (the default) run for as long as the unit stands.
+- Items with `When = 'Active'` run only while the unit works. They spin down, slide back and
+  stop emitting while the unit is paused, short of energy or mass upkeep, has its intel turned
+  off, is stunned or is being upgraded. They start again when it resumes.
+- Effects on the `Water` layer play only when the unit sits on water. `Land` effects play only
+  on land.
+- Units that are not visible (outside the view, or hidden by fog of war) emit no particles.
+
+The developer switch `FARUST_IDLE_LIFE=0` turns idle life off (for before / after
+benchmarks).
+
+## Example
+
+The Bloom Tap Root (`content/farust-content/units/bloom_tap_root/bloom_tap_root_unit.bp`):
+
+```lua
+Display = {
+    IdleLife = {
+        IdleClip = true,
+        Rotators = {
+            { Bone = 'collar_ring', Axis = 'y', Speed = 40, Accel = 20, When = 'Active' },
+            { Bone = 'drill', Axis = 'y', Speed = 60, Accel = 30, When = 'Active' },
+        },
+        Sliders = {
+            { Bone = 'pump_bulb', Goal = { 0, 0.04, 0 }, Speed = 0.05, Mode = 'PingPong', When = 'Active' },
+        },
+        Effects = {
+            { Bone = 'cap_spire', Kind = 'Motes', Color = { 0.62, 1, 0.48 }, Scale = 0.45,
+              Rate = 1.6, Offset = { 0, 0.15, 0 }, When = 'Active' },
+        },
+    },
+},
+```
+
+## Keys
+
+### Top level
+
+| Key | Value | Meaning |
+|---|---|---|
+| `IdleClip` | `true` \| `false` (default) | Loop the art's `idle` animation clip (or `Display.AnimationIdle`). |
+| `OpenClip` | a `Display` key (`'AnimationOpen'`) or a `.sca` path | Play this clip once and hold its last frame (FA mass fabricators opening). |
+| `OpenWhen` | `'Always'` (default) \| `'Active'` | With `'Active'` the clip plays backwards (closes) while the unit is stopped. |
+| `LoopClip` | a `Display` key or a `.sca` path | Loop this clip for as long as it runs (FA `Display.LoopingAnimation`). |
+| `LoopWhen` | `'Always'` (default) \| `'Active'` | With `'Active'` the loop pauses while the unit is stopped. |
+| `Rotators` | list of rotator tables | Bones that spin, or turn once and hold. |
+| `Sliders` | list of slider tables | Bones that slide in their own frame. |
+| `Effects` | list of effect tables | Particles at bones. |
+
+### Rotator
+
+| Key | Value | Meaning |
+|---|---|---|
+| `Bone` | bone name, required | Case does not matter. `''` is the unit's root. |
+| `Axis` | `'x'` \| `'y'` \| `'z'`, required | Axis in the bone's own frame. |
+| `Speed` | degrees per second, required | The sign sets the direction. Clamped to ±2000. |
+| `Accel` | degrees per second² (default `0` = instant) | How fast it spins up and down. |
+| `Goal` | degrees | Turn once to this angle at `Speed` and hold, instead of spinning. |
+| `When` | `'Always'` (default) \| `'Active'` | See "When it plays". |
+
+### Slider
+
+| Key | Value | Meaning |
+|---|---|---|
+| `Bone` | bone name, required | |
+| `Goal` | `{ x, y, z }` in mesh units, required | Offset in the bone's own frame. |
+| `Speed` | mesh units per second (default `1`) | |
+| `Mode` | `'Hold'` (default) \| `'PingPong'` | `Hold` slides to the goal once and stays. `PingPong` glides between rest and the goal. |
+| `When` | `'Always'` (default) \| `'Active'` | |
+
+### Effect
+
+Each effect needs at least one of `Kind`, `Emitter` or `Template`.
+
+| Key | Value | Meaning |
+|---|---|---|
+| `Bone` / `Bones` | a bone name / a list of names (default: the root) | One spawn point per bone. At most 12 points per effect. |
+| `Kind` | `'Glow'` \| `'Motes'` \| `'Smoke'` \| `'Steam'` \| `'Sparks'` \| `'Ripple'` | Built-in particle look. Needs no FA data. Also the fallback when `Emitter` cannot be loaded. |
+| `Emitter` | FA emitter blueprint path (`/effects/emitters/x_emit.bp`) | Drawn when FA data is installed. |
+| `EmitterOff` | FA emitter blueprint path | With `When = 'Active'`: drawn instead while the unit is stopped (a red status light). |
+| `Template` | an FA `EffectTemplates` name | Expands to that template's emitters. |
+| `Color` | `{ r, g, b }`, 0–4 (default white) | Tint of the built-in look. |
+| `Scale` | 0.05–20 (default `1`) | Particle size. |
+| `Offset` | `{ x, y, z }` world units | Moves the spawn point from the bone. |
+| `Rate` | spawns per second per bone, 0–30 (default: the emitter's own rate or the kind's default) | Kind defaults: Glow 3, Motes 2, Smoke 2.5, Steam 2.5, Sparks 1.5, Ripple 0.6. |
+| `Layer` | `'Land'` \| `'Water'` | Play only on that layer. |
+| `When` | `'Always'` (default) \| `'Active'` | |
+
+Unknown keys and wrong values are reported. The rest of the table still loads.
+
+## Forged Alliance units
+
+FA units keep their idle life in Lua scripts. When FA data is installed the engine reads it
+from the unit scripts and their base classes: `CreateRotator`, `CreateSlider`, attached
+emitters, `AmbientEffects` templates, `Display.IdleEffects`, `Display.BlinkingLights`, sonar
+pings and open / looping clips. A blueprint that declares `Display.IdleLife` replaces what was
+read from the script. Units of a mod that is based on an FA unit can use this to change it.
+
+`farust anim --coverage --idle` lists every economy and intel structure with what was read,
+what is drawn and, per unit, what could not be read. Add `--json` for a machine-readable list
+and `--faction NAME` for one faction. Without FA data only the bundled factions are listed.
