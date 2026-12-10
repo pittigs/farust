@@ -8469,7 +8469,7 @@ replay exchange.
   then update `docs/UI-PARITY.md`, `docs/HUD-ISSUES.md` and the README screenshots.
 - Exit: no phase left in "awaiting sign-off"; the 1.x launch review (Phase 121) can start.
 
-### Phase 159 — Visual defects from the first live play (in progress 2026-12-07: unit scale and fog cull fixed, links / Aeon beam / pads awaiting owner; UI / GUI team)
+### Phase 159 — Visual defects from the first live play (in progress 2026-12-10: unit scale, fog cull, tarmac pads (b958ffb) and links (Phase 162) done, looks awaiting owner; Aeon mercury pool running on t3/phase-159-aeon-pool, UI arc session)
 Goal: fix what the owner saw in the first hands-on match that the audits did not catch.
 Source: F9 playtest notes and screenshots from the owner's play session (2026-12-07). Each
 item is checked against the matching FA reference shot (Phase 148) before it is called fixed.
