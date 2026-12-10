@@ -1677,9 +1677,32 @@ pub(crate) fn unit_team_tint(rgb: [f32; 3]) -> [f32; 4] {
     [lin(rgb[0]), lin(rgb[1]), lin(rgb[2]), 0.45]
 }
 
+/// A render setting held per thread: the thread that sets it ([`upload_frame_resources`], a
+/// benchmark, `readability-audit`) is the one that builds the frame reading it, so parallel
+/// renders and tests never see each other's value (`store` / `load` mirror the atomics these
+/// were; the ordering is ignored).
+pub(crate) struct ThreadSetting<T: Copy + 'static>(&'static std::thread::LocalKey<std::cell::Cell<T>>);
+
+impl<T: Copy + 'static> ThreadSetting<T> {
+    pub(crate) fn store(&self, v: T, _: std::sync::atomic::Ordering) {
+        self.0.with(|c| c.set(v));
+    }
+
+    pub(crate) fn load(&self, _: std::sync::atomic::Ordering) -> T {
+        self.0.with(|c| c.get())
+    }
+}
+
+thread_local! {
+    static VIEWPORT_H_CELL: std::cell::Cell<u32> = const { std::cell::Cell::new(1080) };
+    static AUDIT_MASK_UNITS_CELL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static AUDIT_SWAP_ARMY_COLOURS_CELL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static AUDIT_HIDE_UNIT_OVERLAYS_CELL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Phase 140: height in pixels of the viewport the frame is built for (overlay pixel floors);
 /// set by [`upload_frame_resources`].
-pub(crate) static VIEWPORT_H: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1080);
+pub(crate) static VIEWPORT_H: ThreadSetting<u32> = ThreadSetting(&VIEWPORT_H_CELL);
 
 /// Sets the viewport height read by [`build_skirmish_render_frame`] when running headless benchmarks.
 pub(crate) fn set_viewport_h_for_bench(height: u32) {
@@ -1688,15 +1711,15 @@ pub(crate) fn set_viewport_h_for_bench(height: u32) {
 
 /// Phase 140: `farust readability-audit` draws unit meshes untextured magenta to find their
 /// exact pixels.
-pub(crate) static AUDIT_MASK_UNITS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub(crate) static AUDIT_MASK_UNITS: ThreadSetting<bool> = ThreadSetting(&AUDIT_MASK_UNITS_CELL);
 
 /// Phase 140: `farust readability-audit` swaps armies 1 and 2's colours to measure what the
 /// team colour changes on each unit.
-pub(crate) static AUDIT_SWAP_ARMY_COLOURS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub(crate) static AUDIT_SWAP_ARMY_COLOURS: ThreadSetting<bool> = ThreadSetting(&AUDIT_SWAP_ARMY_COLOURS_CELL);
 
 /// Phase 140: `farust readability-audit` measures bare units (no health bars / selection
 /// rings in its unit masks).
-pub(crate) static AUDIT_HIDE_UNIT_OVERLAYS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub(crate) static AUDIT_HIDE_UNIT_OVERLAYS: ThreadSetting<bool> = ThreadSetting(&AUDIT_HIDE_UNIT_OVERLAYS_CELL);
 
 fn army_color(world: &Skirmish, army: ArmyId) -> [f32; 4] {
     let c = army_rgb(world, army);
@@ -3112,6 +3135,11 @@ pub(crate) fn upload_frame_resources(
     resources.set_hud(device, &g.mm_v, &g.mm_i, &g.bg_v, &g.bg_i, &g.ic_v, &g.ic_i, &g.fg_v, &g.fg_i);
     resources.set_hud_dots(device, &g.dots);
     resources.set_hud_ttf(device, &g.ttf_v, &g.ttf_i);
+    // U-35: fallback-font glyphs (CJK, ...) and the glyph cache they sample.
+    if !g.gl_i.is_empty() {
+        resources.sync_hud_glyph_texture(device, &hud::hud_glyph_fonts());
+    }
+    resources.set_hud_glyphs(device, &g.gl_v, &g.gl_i);
 }
 
 pub(crate) fn upload_hud_icons(
@@ -3128,10 +3156,10 @@ pub(crate) fn upload_hud_icons(
         let hud_fonts = std::sync::Arc::new(crate::ui_kit::Fonts::load(dir));
         if hud_fonts.has_faces() {
             resources.set_hud_font_texture(device, queue, &hud_fonts.atlas);
-            hud::set_hud_fonts(Some(hud_fonts));
-        } else {
-            hud::set_hud_fonts(None);
         }
+        // U-35: published with or without TrueType faces: their fallback chain draws the
+        // HUD characters the primary font (or the 3x5 font) lacks.
+        hud::set_hud_fonts(Some(hud_fonts));
     } else {
         hud::set_hud_fonts(None);
     }

@@ -101,6 +101,9 @@ pub struct GlyphCache {
     pub image: RgbaImage,
     /// Bumped whenever the image changes (renderers re-upload it).
     pub generation: u64,
+    /// U-35: bumped whenever the cache was full and started over (UVs handed out before are
+    /// stale; the HUD text layout cache drops its entries).
+    pub resets: u64,
     glyphs: HashMap<(u8, char, u16), AtlasGlyph>,
     x: u32,
     y: u32,
@@ -117,6 +120,7 @@ impl Default for GlyphCache {
         Self {
             image: RgbaImage { width: CACHE_SIZE, height: CACHE_SIZE, pixels },
             generation: 0,
+            resets: 0,
             glyphs: HashMap::new(),
             x: 0,
             y: 0,
@@ -164,6 +168,7 @@ impl GlyphCache {
                 self.x = 0;
                 self.y = 0;
                 self.shelf = 0;
+                self.resets += 1;
             }
             let (gx, gy) = (self.x, self.y);
             for r in 0..h {

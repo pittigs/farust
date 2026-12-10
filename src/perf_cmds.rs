@@ -2253,7 +2253,7 @@ pub fn run_hud_latency_probe(
         let g = crate::hud::build_hud_geometry_split(session, &map, cam, width, height, theme);
         let ms = t0.elapsed().as_secs_f64() * 1000.0;
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        for layer in [&g.mm_v, &g.bg_v, &g.ic_v, &g.fg_v, &g.ttf_v] {
+        for layer in [&g.mm_v, &g.bg_v, &g.ic_v, &g.fg_v, &g.ttf_v, &g.gl_v] {
             layer.len().hash(&mut h);
             for v in layer.iter() {
                 for c in v.pos.iter().chain(&v.uv).chain(&v.color) {

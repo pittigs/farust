@@ -9061,6 +9061,23 @@ strings localized in all 11 languages (`data/loc/farust/*.lua`).
   `keymap::chord_display` with loc keys in all 11 languages. `docs/ui-audit/baseline.json` lowered
   (contrast 563 → 351, small_target 494 → 218, untranslated 2310 → 2264; all `HUD/*` at 0).
   Before / after snapshots in `docs/phase172/followup/` (EN + DE, 1920×1080, `--snapshot-human`).
+- **U-35 follow-up (2026-12-10, `t3/hud-cjk-text`):** in-match HUD text (`hud.rs`,
+  `hud_parity.rs`, alerts) goes through the Phase 170 fallback chain per glyph: characters the
+  FA TrueType atlas (or, without an install, the 3×5 font) lacks come from the system CJK font
+  (when enabled) / bundled Noto subsets via the glyph cache, drawn as their own HUD layer after
+  the TrueType one. Before, Chinese / Korean drew as `?` and Cyrillic / Polish / Czech as blanks
+  on the 3×5 path. The Phase 175a layout cache stays (fallback quads are cached like the others
+  and dropped when the glyph cache starts over); `hud-profile --gate --max-ratio 0.5` passes
+  (English tick ratio 0.22–0.33x before / 0.24–0.27x after on 3×5, 0.21–0.27x / 0.23–0.25x on
+  TrueType: run-to-run noise; Chinese 3×5 `hud.build` p50 0.121 → 0.157 ms, tick 0.287x).
+  `ui-audit` checks `HUD/*` `missing_glyph` against what the HUD itself drew (0); counts equal
+  the baseline. English `--snapshot-human` PNGs are byte-identical; CJK snapshots in
+  `docs/phase172/cjk/`. Also fixed the `clip::tests::offline_clip_renders_bit_identically_twice_synthetic`
+  flake: the HUD icon-UV table (`command_card::set_atlas_ids`) was process-global, so a parallel
+  test (`set_atlas_ids(None)`) or render swapped the clip's icons for fallback tiles between its
+  two passes (failed 8/8 direct runs of the test binary under `FA_PATH=/nonexistent`); the table,
+  the published HUD fonts, `VIEWPORT_H` and the readability-audit flags are now per thread (the
+  uploading thread builds the frame). 5/5 full runs pass.
 - **Open:**
   - Owner hands-on play check: "can you read your economy at a glance", confirm alert feed
     readability and jump-to feel (`Alt+Space`), and verify health / shield bars in live play.

@@ -1011,7 +1011,16 @@ struct AtlasIds {
     uv_map: std::collections::HashMap<String, [f32; 4]>,
 }
 
-static ATLAS: RwLock<Option<AtlasIds>> = RwLock::new(None);
+static ATLAS: RwLock<Option<std::sync::Arc<AtlasIds>>> = RwLock::new(None);
+
+thread_local! {
+    /// The table this thread published last (`Some(None)`: "no atlas"), read before
+    /// [`ATLAS`]: the thread that uploads an icon atlas is the one that builds the HUD
+    /// sampling it, so an offline render (clip, snapshot) keeps its own icon UVs while other
+    /// threads (parallel renders, tests) publish theirs.
+    static THREAD_ATLAS: std::cell::RefCell<Option<Option<std::sync::Arc<AtlasIds>>>> =
+        const { std::cell::RefCell::new(None) };
+}
 
 /// Unit ids packed into the icon atlas (sorted, capped at [`MAX_ICONS`]).
 pub fn atlas_icon_ids(cat: &Catalog) -> Vec<String> {
@@ -1075,25 +1084,27 @@ pub fn load_icon_atlas(game_dir: &Path, ids: &[String]) -> Option<(RgbaImage, Ve
 
 /// Publishes the id list of the atlas currently bound for the HUD (`None` = no atlas).
 pub fn set_atlas_ids(ids: Option<Vec<String>>) {
+    let table = ids.map(|ids| {
+        let rows = ids.len().div_ceil(ICON_COLS).max(1);
+        let cols_f = ICON_COLS as f32;
+        let rows_f = rows as f32;
+        let inset = 0.5 / ICON_CELL as f32;
+        let mut uv_map = std::collections::HashMap::with_capacity(ids.len());
+        for (slot, id) in ids.into_iter().enumerate() {
+            let (cx, cy) = ((slot % ICON_COLS) as f32, (slot / ICON_COLS) as f32);
+            let uv = [
+                (cx + inset) / cols_f,
+                (cy + inset) / rows_f,
+                (cx + 1.0 - inset) / cols_f,
+                (cy + 1.0 - inset) / rows_f,
+            ];
+            uv_map.entry(id.to_ascii_lowercase()).or_insert(uv);
+        }
+        std::sync::Arc::new(AtlasIds { uv_map })
+    });
+    THREAD_ATLAS.with(|t| *t.borrow_mut() = Some(table.clone()));
     if let Ok(mut g) = ATLAS.write() {
-        *g = ids.map(|ids| {
-            let rows = ids.len().div_ceil(ICON_COLS).max(1);
-            let cols_f = ICON_COLS as f32;
-            let rows_f = rows as f32;
-            let inset = 0.5 / ICON_CELL as f32;
-            let mut uv_map = std::collections::HashMap::with_capacity(ids.len());
-            for (slot, id) in ids.into_iter().enumerate() {
-                let (cx, cy) = ((slot % ICON_COLS) as f32, (slot / ICON_COLS) as f32);
-                let uv = [
-                    (cx + inset) / cols_f,
-                    (cy + inset) / rows_f,
-                    (cx + 1.0 - inset) / cols_f,
-                    (cy + 1.0 - inset) / rows_f,
-                ];
-                uv_map.entry(id.to_ascii_lowercase()).or_insert(uv);
-            }
-            AtlasIds { uv_map }
-        });
+        *g = table;
     }
 }
 
@@ -2015,8 +2026,10 @@ pub fn extend_atlas(base: (RgbaImage, Vec<String>), extra: Vec<(String, RgbaImag
 
 /// UV rect `[u0, v0, u1, v1]` of `unit_type` in the bound atlas (`O(1)`, zero-alloc for ASCII).
 pub fn icon_uv(unit_type: &str) -> Option<[f32; 4]> {
-    let g = ATLAS.read().ok()?;
-    let a = g.as_ref()?;
+    let a = match THREAD_ATLAS.with(|t| t.borrow().clone()) {
+        Some(own) => own?,
+        None => ATLAS.read().ok()?.clone()?,
+    };
     if unit_type.len() <= 64 && unit_type.is_ascii() {
         let mut buf = [0u8; 64];
         for (dst, &b) in buf.iter_mut().zip(unit_type.as_bytes()) {

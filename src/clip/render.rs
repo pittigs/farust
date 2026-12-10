@@ -713,6 +713,7 @@ pub fn render_clip(
             resources.set_hud(&device, &[], &[], &[], &[], &[], &[], &[], &[]);
             resources.set_hud_dots(&device, &[]);
             resources.set_hud_ttf(&device, &[], &[]);
+            resources.set_hud_glyphs(&device, &[], &[]);
         }
 
         let pixels = readback.render_frame(&device, &queue, &mut resources, clear_color)?;
