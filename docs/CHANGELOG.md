@@ -10,6 +10,20 @@ of every phase are in `docs/PLAN.md`.
 
 ### rules v29 — current (protocol v31, replay header v9, settings schema 16)
 
+- **Phase 176: UI sign-off, scriptable part** (no rules or protocol change). New
+  `farust ui-snapshots --check | --write-approved`: every menu screen and the HUD at
+  1920x1080, 2560x1440 and 1280x800 in English and German, drawn headless and compared
+  with the approved thumbnails in `docs/ui-snapshots/` (Phase 147 tolerance); CI runs it.
+  `ui-audit` now covers 1280x800 too. Untranslated 1173 → 0, clipped 197 → 0, overlap
+  12 → 0, contrast 78 → 0, pseudo-locale overflow 34 → 22: the multiplayer lobby, friends,
+  lobby browser, replay and mod details, map styles, campaign difficulty and the
+  observer panel header are
+  translated in all 11 languages; long labels wrap onto two lines; the lobby browser
+  filters use two rows; buttons, hover and faint text are darker or brighter where they
+  fell below 4.5 : 1. The score graph, observer panel and PiP no longer show beside the
+  F1 hotkey overlay or the gamepad overlay, and the Gamepad tab header counts pad
+  buttons. New README screenshot; `docs/PLAY-SESSION.md` is the owner's checklist for the
+  two play sessions that finish the sign-off.
 - **Phase 180: building economy readout** (no rules or protocol change). The unit view
   now shows mass and energy as separate produced and consumed rates per second, live,
   with upkeep, build / upgrade / enhancement drain and the adjacency base plus bonus;

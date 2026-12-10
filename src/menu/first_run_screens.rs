@@ -880,7 +880,9 @@ impl MenuState {
                 let tag = tr("ui.fr.recommended", "RECOMMENDED");
                 let tw = c.measure(bold(13.0), &tag) + 16.0;
                 let tr_ = Rect::new(r.right() - tw - 10.0, r.y + 6.0, tw, 22.0);
-                c.rect(tr_, [0.95, 0.82, 0.48, 0.20]);
+                // Phase 176: a faint fill and a gold outline (the 20 % fill left GOLD at 3 : 1).
+                c.rect(tr_, [0.95, 0.82, 0.48, 0.06]);
+                c.outline(tr_, 1.0, [0.95, 0.82, 0.48, 0.55]);
                 c.text_in(tr_, bold(13.0), &tag, theme::GOLD, Align::Center);
             }
             let v = p.values();
@@ -987,8 +989,7 @@ impl MenuState {
                 "ui.fr.update_check",
                 "Check GitHub once a day for a new version (only the request is sent; off by default)",
             );
-            let (ts, t) = c.fonts.fit_shrink(body(15.0), &q, r.w - 80.0, 10.0);
-            c.text_in(Rect::new(r.x + 80.0, r.y, r.w - 80.0, r.h), ts, &t, theme::TEXT, Align::Left);
+            c.text_in_2lines(Rect::new(r.x + 80.0, r.y, r.w - 80.0, r.h), body(15.0), &q, theme::TEXT, Align::Left);
         }
         if !self.first_run.current_ok {
             let warn = tr("ui.fr.no_game_data", "Without a working game folder only Options and Replays work.");

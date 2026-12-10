@@ -253,14 +253,6 @@ impl VaultEntry {
         self.rules != RULES_VERSION
     }
 
-    pub fn rules_status(&self) -> String {
-        if self.rules == RULES_VERSION {
-            format!("v{} (compatible)", self.rules)
-        } else {
-            format!("v{} (needs older build; current v{RULES_VERSION})", self.rules)
-        }
-    }
-
     pub fn path_in(&self, vault_dir: &Path) -> PathBuf {
         vault_dir.join(&self.file_name)
     }

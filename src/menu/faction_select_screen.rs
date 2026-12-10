@@ -199,8 +199,13 @@ impl MenuState {
             let ts = if r.h >= 40.0 { 15.0 } else { 13.0 };
             let name = c.fonts.fit(bold(ts), &def.name, name_max);
             c.text(r.x + 18.0, r.y + (r.h - ts) * 0.5 - 2.0, bold(ts), &name, theme::TEXT);
-            let badge_col = if def.is_builtin() { theme::DIM } else { sw };
-            c.text_in(Rect::new(r.x, r.y, r.w - 10.0, r.h), bold(11.0), &badge, badge_col, Align::Right);
+            // Phase 176: the badge text in TEXT (DIM and the swatch colour fell to 3.7 : 1 on
+            // the button); ORIGINAL keeps its colour as an underline.
+            c.text_in(Rect::new(r.x, r.y, r.w - 10.0, r.h), bold(11.0), &badge, theme::TEXT, Align::Right);
+            if !def.is_builtin() {
+                let bw = c.fonts.measure(bold(11.0), &badge);
+                c.rect(Rect::new(r.right() - 10.0 - bw, r.y + r.h * 0.5 + 8.0, bw, 2.0), sw);
+            }
         }
 
         let d = Self::faction_detail_rect(cnt);

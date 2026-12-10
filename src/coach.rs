@@ -354,6 +354,19 @@ pub struct ReferenceMeta {
 
 impl ReferenceMeta {
     /// Localized description displayed in the UI and CLI header.
+    /// Phase 176: [`Self::description`] without the map (the analysis legend; the map is
+    /// in the screen's subtitle).
+    pub fn legend_description(&self) -> String {
+        if !self.enabled {
+            return crate::loc::tr("coach.ref.none", "Reference disabled");
+        }
+        let key = match self.kind.as_str() {
+            "hard_ai_mission" => ("coach.ref.mission_short", "Hard AI on the same mission (seed {s})"),
+            _ => ("coach.ref.mirror_short", "Hard AI mirror (same factions & seed {s})"),
+        };
+        fmt_loc(&crate::loc::tr(key.0, key.1), &[("s", &self.seed.to_string())])
+    }
+
     pub fn description(&self) -> String {
         if !self.enabled {
             return crate::loc::tr("coach.ref.none", "Reference disabled");

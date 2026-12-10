@@ -1017,6 +1017,7 @@ impl Canvas<'_> {
         let col = if st.disabled { theme::DIM } else { theme::TEXT };
         let inner = Rect::new(r.x + 8.0, r.y, r.w - 32.0, r.h);
         let (sty, v) = self.fonts.fit_shrink(body(px), value, inner.w, 10.0);
+        self.pending_inactive = st.disabled;
         self.text_in(inner, sty, &v, col, Align::Left);
         let acc = if st.disabled { theme::FAINT } else { self.accent() };
         self.chevron(r.right() - 14.0, r.y + r.h * 0.5, 9.0, open, acc);

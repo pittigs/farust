@@ -201,10 +201,19 @@ impl MenuState {
         let total = crate::keymap::actions().len();
         let conflicts = self.draft.keys.conflicts();
         let rows = self.keys_filtered();
-        let summary = tr("ui.keys.summary", "{shown} OF {n} ACTIONS - {c} CONFLICTS")
-            .replace("{shown}", &rows.len().to_string())
-            .replace("{n}", &total.to_string())
-            .replace("{c}", &conflicts.len().to_string());
+        // Phase 176: the Gamepad tab counts pad buttons, not keyboard actions ("0 OF 130").
+        let summary = if self.keys_pad_tab() {
+            let buttons = crate::gamepad::PadButton::ALL;
+            let bound = buttons.iter().filter(|b| self.draft.pad.get(**b).is_some()).count();
+            tr("ui.keys.pad_summary", "{n} GAMEPAD BUTTONS - {b} BOUND")
+                .replace("{n}", &buttons.len().to_string())
+                .replace("{b}", &bound.to_string())
+        } else {
+            tr("ui.keys.summary", "{shown} OF {n} ACTIONS - {c} CONFLICTS")
+                .replace("{shown}", &rows.len().to_string())
+                .replace("{n}", &total.to_string())
+                .replace("{c}", &conflicts.len().to_string())
+        };
         c.titled_panel(Rect::new(cnt.x, cnt.y, cnt.w, cnt.h), &summary);
         let labels = Self::keys_tab_labels(&lang);
         c.tabs(l.tabs, &labels, self.keys_group as usize);
@@ -251,8 +260,14 @@ impl MenuState {
                     c.list_row(row, capturing, st.hover);
                     let lab_col = if clash.is_empty() { theme::TEXT } else { theme::bad() };
                     let lab_w = row.w - r.w - 20.0;
-                    let label = c.fonts.fit(body(14.0), &crate::keymap::localized_label_lang(info, &lang), lab_w);
-                    c.text_in(Rect::new(row.x + 10.0, row.y, lab_w, row.h), body(14.0), &label, lab_col, Align::Left);
+                    // Phase 176: a long action name wraps onto two lines.
+                    c.text_in_2lines(
+                        Rect::new(row.x + 10.0, row.y, lab_w, row.h),
+                        body(14.0),
+                        &crate::keymap::localized_label_lang(info, &lang),
+                        lab_col,
+                        Align::Left,
+                    );
                     let txt = if capturing {
                         tr("ui.press_key", "PRESS A KEY...")
                     } else {

@@ -883,6 +883,22 @@ pub(super) mod tests {
         assert!(st.kit.osk.as_ref().unwrap().0.keys(W, H).iter().any(|(_, k)| *k == OskKey::Char('ж')));
     }
 
+    /// Phase 176: the Gamepad tab's header counts pad buttons ("0 OF 130 ACTIONS" before).
+    #[test]
+    fn gamepad_tab_header_counts_pad_buttons() {
+        let mut st = menu();
+        st.navigate(ScreenId::Keys);
+        st.keys_group = PAD_TAB;
+        let mut c = Canvas::new(W, H, &st.fonts, &st.images, None);
+        c.start_log();
+        st.draw(&mut c);
+        let log = c.take_log();
+        let texts: Vec<&str> = log.texts.iter().map(|t| t.text.as_str()).collect();
+        let n = PadButton::ALL.len();
+        assert!(texts.iter().any(|t| t.starts_with(&format!("{n} GAMEPAD BUTTONS"))), "{texts:?}");
+        assert!(!texts.iter().any(|t| t.contains(" OF ") && t.contains("ACTIONS")), "{texts:?}");
+    }
+
     #[test]
     fn gamepad_tab_rebinds_buttons_by_pad() {
         let mut st = menu();

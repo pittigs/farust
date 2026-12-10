@@ -139,7 +139,10 @@ pub(super) fn team_ratings_line(st: &NetLobbyState) -> String {
     let parts: Vec<String> =
         crate::lobby_ii::team_rating_sums(st).iter().map(|(t, sum, n)| format!("T{} {sum} ({n})", t + 1)).collect();
     let rated = st.peers.iter().filter(|p| p.rating.is_some()).count();
-    format!("TEAM RATINGS: {}   [{rated}/{} rated]", parts.join("  ·  "), st.peers.len())
+    crate::loc::tr("ui.lobby2.team_ratings", "TEAM RATINGS: {r}   [{n}/{t} rated]")
+        .replace("{r}", &parts.join("  ·  "))
+        .replace("{n}", &rated.to_string())
+        .replace("{t}", &st.peers.len().to_string())
 }
 
 impl MenuState {
@@ -238,12 +241,13 @@ impl MenuState {
             c.text(x, l.ratings_at.1, body(12.5), &fit, color);
         }
         if st.coop.is_none() {
-            c.text(
-                l.ratings_at.0,
-                l.map_vote.y + 5.0,
+            // Phase 176: the label wraps in the room left of the vote dropdown (ru/pl/cz).
+            c.text_in_2lines(
+                Rect::new(l.ratings_at.0, l.map_vote.y, l.map_vote.x - l.ratings_at.0 - 6.0, l.map_vote.h),
                 bold(12.5),
                 &crate::loc::tr("ui.lobby2.map_vote", "MAP VOTE"),
                 theme::DIM,
+                Align::Left,
             );
             let tally = match st.map_vote_winner() {
                 Some((m, n)) => crate::loc::tr("ui.lobby2.leading", "leading: {m} ({n}/{t})")
@@ -261,20 +265,24 @@ impl MenuState {
             let m = &st.mod_pool[i];
             let (yes, pass) = tally[i];
             let on = st.mods.iter().any(|x| x.uid == m.uid);
+            let votes = crate::loc::tr("ui.lobby2.yes_votes", "{a}/{b} yes")
+                .replace("{a}", &yes.to_string())
+                .replace("{b}", &st.peers.len().to_string());
             let text = format!(
-                "{} v{}  -  {yes}/{} yes{}{}",
+                "{} v{}  -  {votes}{}{}",
                 m.name,
                 m.version,
-                st.peers.len(),
-                if pass { ", passes" } else { "" },
-                if on { "  [ENABLED]" } else { "" }
+                if pass { crate::loc::tr("ui.lobby2.passes", ", passes") } else { String::new() },
+                if on { crate::loc::tr("ui.lobby2.enabled", "  [ENABLED]") } else { String::new() }
             );
             let fit = c.fonts.fit(body(12.5), &text, left_w - 100.0);
             c.text(r.right() + 10.0, r.y + 3.0, body(12.5), &fit, if on { theme::good() } else { theme::TEXT });
         }
         if l.mods_hidden > 0 {
             let y = l.mod_rows.last().map_or(l.map_vote.bottom() + 6.0, |r| r.bottom() + 2.0);
-            c.text(l.ratings_at.0, y, body(12.0), &format!("+{} more offered mod(s)", l.mods_hidden), theme::DIM);
+            let more = crate::loc::tr("ui.lobby2.more_mods", "+{n} more offered mod(s)")
+                .replace("{n}", &l.mods_hidden.to_string());
+            c.text(l.ratings_at.0, y, body(12.0), &more, theme::DIM);
         }
     }
 
@@ -290,9 +298,10 @@ impl MenuState {
                 let label = match v {
                     Some(id) => {
                         let name = self.vote_maps().into_iter().find(|m| m.id == id).map(|m| m.name);
-                        format!("Vote: {}", name.unwrap_or_else(|| id.to_string()))
+                        crate::loc::tr("ui.lobby2.vote", "Vote: {n}")
+                            .replace("{n}", &name.unwrap_or_else(|| id.to_string()))
                     }
-                    None => "Vote: (none)".into(),
+                    None => crate::loc::tr("ui.lobby2.vote_none", "Vote: (none)"),
                 };
                 c.dropdown(r, &label, self.dropdown_open(act), st);
             }
@@ -588,11 +597,12 @@ impl BrowserPage {
 }
 
 fn want_label(what: &str, w: Want) -> String {
-    match w {
-        Want::Any => format!("{what}: any"),
-        Want::No => format!("{what}: no"),
-        Want::Yes => format!("{what}: yes"),
-    }
+    let v = match w {
+        Want::Any => crate::loc::tr("ui.lobby2.any", "any"),
+        Want::No => crate::loc::tr("ui.lobby2.want_no", "no"),
+        Want::Yes => crate::loc::tr("ui.lobby2.want_yes", "yes"),
+    };
+    format!("{what}: {v}")
 }
 
 /// Where everything on the browser goes (pure; shared by drawing, hit-testing and tests).
@@ -615,21 +625,20 @@ pub(super) struct BrowserLayout {
 pub(super) fn browser_layout(w: f32, h: f32, page: &BrowserPage) -> BrowserLayout {
     let f = Frame::new(w, h);
     let c = f.content;
+    // Phase 176: the filters take two rows (seven controls in one row clipped their
+    // translated labels): map, mode, rating / free slots, mods, password, refresh.
     let gap = 8.0;
-    let avail = c.w - 6.0 * gap;
-    let (mw, cw, rw) = (avail * 0.2, avail * 0.12, avail * 0.2);
-    let y = c.y + 8.0;
-    let mut x = c.x;
-    let mut next = |width: f32| {
-        let r = Rect::new(x, y, width, 30.0);
-        x += width + gap;
-        r
-    };
-    let (map, mode, free, rating, mods, password, refresh) =
-        (next(mw), next(cw), next(cw), next(cw), next(cw), next(cw), next(rw));
-    let header_y = c.y + 52.0;
+    let (y1, y2) = (c.y + 8.0, c.y + 46.0);
+    let a1 = c.w - 2.0 * gap;
+    let map = Rect::new(c.x, y1, a1 * 0.4, 30.0);
+    let mode = Rect::new(map.right() + gap, y1, a1 * 0.3, 30.0);
+    let rating = Rect::new(mode.right() + gap, y1, c.right() - mode.right() - gap, 30.0);
+    let w2 = (c.w - 3.0 * gap) / 4.0;
+    let at = |i: f32| Rect::new(c.x + i * (w2 + gap), y2, w2, 30.0);
+    let (free, mods, password, refresh) = (at(0.0), at(1.0), at(2.0), at(3.0));
+    let header_y = c.y + 90.0;
     let row_h = 30.0;
-    let first = c.y + 76.0;
+    let first = c.y + 114.0;
     let fit = (((c.bottom() - first) / row_h).floor().max(0.0)) as usize;
     let rows =
         (0..page.list.len().min(fit)).map(|i| Rect::new(c.x, first + i as f32 * row_h, c.w, row_h - 2.0)).collect();
@@ -649,16 +658,16 @@ pub(super) fn browser_layout(w: f32, h: f32, page: &BrowserPage) -> BrowserLayou
     }
 }
 
-/// Column x offsets (fractions of the content width) of the list.
-const COLS: [(f32, &str); 8] = [
-    (0.0, "CODE"),
-    (0.1, "HOST"),
-    (0.24, "MAP"),
-    (0.48, "MODE"),
-    (0.55, "PLAYERS"),
-    (0.64, "RATING"),
-    (0.76, "MODS"),
-    (0.93, ""),
+/// Column x offsets (fractions of the content width) of the list and their header keys.
+const COLS: [(f32, &str, &str); 8] = [
+    (0.0, "ui.lobby2.col_code", "CODE"),
+    (0.1, "ui.lobby2.col_host", "HOST"),
+    (0.24, "ui.lobby2.col_map", "MAP"),
+    (0.48, "ui.lobby2.col_mode", "MODE"),
+    (0.55, "ui.lobby2.col_players", "PLAYERS"),
+    (0.64, "ui.lobby2.col_rating", "RATING"),
+    (0.76, "ui.lobby2.col_mods", "MODS"),
+    (0.93, "", ""),
 ];
 
 impl MenuState {
@@ -751,8 +760,14 @@ impl MenuState {
         let l = browser_layout(c.w, c.h, page);
         let cnt = f.content;
         c.panel(Rect::new(cnt.x, l.header_y - 8.0, cnt.w, cnt.bottom() - l.header_y + 8.0));
-        for (x, title) in COLS {
-            c.text(cnt.x + 8.0 + x * cnt.w, l.header_y, bold(12.5), title, theme::DIM);
+        for (k, (x, key, title)) in COLS.iter().enumerate() {
+            if key.is_empty() {
+                continue;
+            }
+            let next = COLS.get(k + 1).map_or(1.0, |c| c.0);
+            let wcol = ((next - x) * cnt.w - 10.0).max(8.0);
+            let (sty, txt) = c.fonts.fit_shrink(bold(12.5), &crate::loc::tr(key, title), wcol, 9.0);
+            c.text(cnt.x + 8.0 + x * cnt.w, l.header_y, sty, &txt, theme::DIM);
         }
         for (i, r) in l.rows.iter().enumerate() {
             let it = &page.list[i];
@@ -760,19 +775,22 @@ impl MenuState {
             if sel || c.is_hover(*r) {
                 c.rect(*r, if sel { [0.16, 0.24, 0.32, 0.9] } else { [0.10, 0.14, 0.18, 0.8] });
             }
-            let mods = if it.mods.is_empty() { "stock".to_string() } else { it.mods.join(", ") };
+            let mods = if it.mods.is_empty() { crate::loc::tr("ui.lobby2.stock", "stock") } else { it.mods.join(", ") };
             let cells = [
                 it.code.clone(),
                 it.host_name.clone(),
                 format!("{} ({})", it.map_name, it.map_id),
                 it.mode.clone(),
-                format!("{}/{} ({} free)", it.players, it.max_players, it.free),
+                crate::loc::tr("ui.lobby2.free_count", "{a}/{b} ({f} free)")
+                    .replace("{a}", &it.players.to_string())
+                    .replace("{b}", &it.max_players.to_string())
+                    .replace("{f}", &it.free.to_string()),
                 format!("{} ({}-{})", it.rating_avg, it.rating_min, it.rating_max),
                 mods,
                 if it.has_password { "PW".into() } else { String::new() },
             ];
-            for (k, (x, _)) in COLS.iter().enumerate() {
-                let next = COLS.get(k + 1).map_or(1.0, |(nx, _)| *nx);
+            for (k, (x, _, _)) in COLS.iter().enumerate() {
+                let next = COLS.get(k + 1).map_or(1.0, |c| c.0);
                 let wcol = (next - x) * cnt.w - 10.0;
                 let fit = c.fonts.fit(body(13.0), &cells[k], wcol.max(8.0));
                 let col = if it.free == 0 { theme::DIM } else { theme::TEXT };

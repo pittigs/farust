@@ -212,8 +212,7 @@ impl MenuState {
             "playtest.menu_hint",
             "Type what looks wrong. Enter saves it with a screenshot of this screen, Esc cancels.",
         );
-        let hint = c.fonts.fit(body(14.0), &hint, inner.w);
-        c.text(inner.x, inner.y + 4.0, body(14.0), &hint, theme::DIM);
+        c.text_in_2lines(Rect::new(inner.x, inner.y, inner.w, 38.0), body(14.0), &hint, theme::DIM, Align::Left);
         let field = Rect::new(inner.x, inner.y + 40.0, inner.w, 36.0);
         c.text_field(field, note, true, "", WState::default());
         let where_ = crate::loc::tr("playtest.menu_where", "Screen: {s}").replace("{s}", &self.screen_key());
@@ -542,6 +541,18 @@ fn audit_setups() -> Vec<(String, Setup)> {
             Box::new(|st: &mut MenuState| {
                 if matches!(st.mp_session, MpSession::None) {
                     let _ = st.start_host_lobby("127.0.0.1:0");
+                    // Phase 176: the OS picks the port; show a fixed one so audits and
+                    // snapshots draw the same text on every run.
+                    const SHOWN: &str = "127.0.0.1:15000";
+                    if let MpSession::Host(h) = &mut st.mp_session {
+                        let real = h.local_addr.to_string();
+                        h.local_addr = SHOWN.parse().expect("fixed lobby address");
+                        for l in &mut h.chat {
+                            l.text = l.text.replace(&real, SHOWN);
+                        }
+                        st.mp_host_addr = SHOWN.to_string();
+                        st.status = st.status.replace(&real, SHOWN);
+                    }
                 }
                 st.screen = ScreenId::MpLobby;
             }),

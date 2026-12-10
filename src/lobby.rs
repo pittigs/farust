@@ -22,6 +22,9 @@ pub const FACTIONS: [&str; 4] = crate::settings::FACTION_KEYS;
 const MAX_SLOTS: usize = 8;
 pub const ROW_H: f32 = 28.0;
 const SLOT_H: f32 = 30.0;
+/// Phase 176: top of the first slot row in the slots panel (header strip, preset row, column
+/// headers above it).
+const SLOT_ROWS_Y: f32 = 74.0;
 /// Phase 102: height of the RANDOM MAP block under the map list.
 const RANDOM_H: f32 = 96.0;
 
@@ -900,7 +903,7 @@ fn layout(state: &LobbyState, w: f32, h: f32) -> LobbyLayout {
         Rect::new(list_inner.x + list_inner.w * 0.77, list.y + 54.0, list_inner.w * 0.23, 24.0),
         LobbyAction::CycleSort,
     ));
-    let filter_widths = [0.28f32, 0.18, 0.27, 0.27];
+    let filter_widths = [0.27f32, 0.21, 0.26, 0.26];
     let mut fx = list_inner.x;
     for (k, a) in [
         LobbyAction::CycleFilterPlayers,
@@ -952,14 +955,15 @@ fn layout(state: &LobbyState, w: f32, h: f32) -> LobbyLayout {
     widgets.push((Rect::new(gx + gw * 0.66, ry2, gw * 0.34, 28.0), LobbyAction::GenerateMap));
     let rx = list.right() + 20.0;
     let rw = c.right() - rx;
-    let slots_h = 70.0 + state.slots.len() as f32 * SLOT_H;
+    // Phase 176: 22 px more for the column headers below the preset row (they were under it).
+    let slots_h = 92.0 + state.slots.len() as f32 * SLOT_H;
     let size = (c.h - slots_h - 20.0 - 24.0).min(rw * 0.5).clamp(120.0, 360.0);
     let preview = Rect::new(rx + 12.0, c.y + 12.0, size, size);
     let info = Rect::new(preview.right() + 20.0, preview.y, (c.right() - preview.right() - 32.0).max(100.0), size);
     let slots = Rect::new(rx, (c.bottom() - slots_h).max(preview.bottom() + 24.0), rw, slots_h);
     let cols = slot_columns(slots);
     for i in 0..state.slots.len() {
-        let y = slots.y + 52.0 + i as f32 * SLOT_H;
+        let y = slots.y + SLOT_ROWS_Y + i as f32 * SLOT_H;
         widgets.push((Rect::new(cols[0], y, cols[1] - cols[0] - 6.0, SLOT_H - 4.0), LobbyAction::CycleKind(i)));
         widgets.push((Rect::new(cols[1], y, cols[2] - cols[1] - 6.0, SLOT_H - 4.0), LobbyAction::CycleFaction(i)));
         widgets.push((Rect::new(cols[2], y, cols[3] - cols[2] - 6.0, SLOT_H - 4.0), LobbyAction::CycleTeam(i)));
@@ -975,13 +979,14 @@ fn layout(state: &LobbyState, w: f32, h: f32) -> LobbyLayout {
     // Phase 171: preset / randomize row above the slots.
     let py = slots.y + 26.0;
     let pw = (slots.w - 28.0) / 9.3;
-    let widths = [1.2f32, 1.2, 1.2, 1.2, 1.0, 1.7];
+    // Phase 176: the short `N VS N` presets give room to FREE FOR ALL and RANDOMISE.
+    let widths = [1.0f32, 1.0, 1.0, 1.0, 1.6, 1.6];
     let mut px = slots.x + 14.0;
     for (k, p) in TeamPreset::ALL.iter().enumerate() {
         widgets.push((Rect::new(px, py, pw * widths[k] - 4.0, 24.0), LobbyAction::ApplyPreset(*p)));
         px += pw * widths[k];
     }
-    widgets.push((Rect::new(px, py, pw * 2.0 - 4.0, 24.0), LobbyAction::RandomizeFactions));
+    widgets.push((Rect::new(px, py, pw * 2.1 - 4.0, 24.0), LobbyAction::RandomizeFactions));
     let sy = info.bottom() - 34.0;
     widgets.push((Rect::new(info.x + 120.0, sy, 34.0, 30.0), LobbyAction::SeedDown));
     widgets.push((Rect::new(info.x + 158.0, sy, 34.0, 30.0), LobbyAction::SeedUp));
@@ -1028,7 +1033,7 @@ pub fn dropdown_items(state: &LobbyState, a: LobbyAction) -> Option<(Vec<String>
         LobbyAction::GenCycleStyle => {
             let all = crate::mapgen::Style::ALL;
             Some((
-                all.iter().map(|s| s.code().to_string()).collect(),
+                all.iter().map(|s| s.label()).collect(),
                 all.iter().position(|s| *s == state.random.style).unwrap_or(0),
             ))
         }
@@ -1190,9 +1195,9 @@ pub fn draw(c: &mut Canvas, state: &LobbyState) {
     );
 
     // Slots
-    let inner = c.titled_panel(lay.slots, &tr("ui.lobby.players", "PLAYERS"));
+    let _ = c.titled_panel(lay.slots, &tr("ui.lobby.players", "PLAYERS"));
     let cols = slot_columns(lay.slots);
-    let hy = inner.y - 2.0;
+    let hy = lay.slots.y + SLOT_ROWS_Y - 20.0;
     c.text(lay.slots.x + 16.0, hy, bold(13.0), &tr("ui.lobby.col_spot", "SPOT"), theme::DIM);
     c.text(cols[0], hy, bold(13.0), &tr("ui.lobby.col_player", "PLAYER"), theme::DIM);
     c.text(cols[1], hy, bold(13.0), &tr("ui.lobby.col_faction", "FACTION"), theme::DIM);
@@ -1201,7 +1206,7 @@ pub fn draw(c: &mut Canvas, state: &LobbyState) {
     c.text(cols[4], hy, bold(13.0), &tr("ui.lobby.col_color", "COLOUR"), theme::DIM);
     c.text(cols[5], hy, bold(13.0), &tr("ui.lobby.col_open", "OPEN"), theme::DIM);
     for i in 0..state.slots.len() {
-        let y = lay.slots.y + 52.0 + i as f32 * SLOT_H;
+        let y = lay.slots.y + SLOT_ROWS_Y + i as f32 * SLOT_H;
         c.rect(Rect::new(lay.slots.x + 16.0, y + 5.0, 16.0, 16.0), theme::slot_color(state.slots[i].color as usize));
         c.text_in(
             Rect::new(lay.slots.x + 38.0, y, 24.0, SLOT_H - 4.0),
@@ -1309,14 +1314,15 @@ pub fn draw(c: &mut Canvas, state: &LobbyState) {
                 c.cycler(*r, &format!("{}KM", state.random.size * 5 / 256), crate::mapgen::SIZES.len(), st)
             }
             LobbyAction::GenCyclePlayers => c.dropdown(*r, &format!("{}P", state.random.players), false, st),
-            LobbyAction::GenCycleStyle => c.dropdown(*r, state.random.style.code(), false, st),
+            LobbyAction::GenCycleStyle => c.dropdown(*r, &state.random.style.label(), false, st),
             LobbyAction::GenerateMap => {
                 c.button(*r, &tr("ui.lobby.generate", "GENERATE"), WState { primary: true, ..st })
             }
             LobbyAction::SelectMap(_) => {}
         }
     }
-    c.footer_status(&f, &state.status, if state.status_err { theme::bad() } else { theme::DIM });
+    // Phase 176: BACK and FACTIONS sit left of the status (two 160 px buttons).
+    c.footer_status_between(&f, 344.0, 230.0, &state.status, if state.status_err { theme::bad() } else { theme::DIM });
 }
 
 /// Display name of lobby faction index `i` (the FA four in [`FACTIONS`] order, then the
