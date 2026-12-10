@@ -302,6 +302,9 @@ mod tests {
         assert!(audit_active());
         set_audit(prev);
         assert!(!audit_active());
+        set_clock_for_thread(Some(3.25));
+        assert_eq!(now(), 3.25);
+        set_clock_for_thread(None);
     }
 
     #[test]

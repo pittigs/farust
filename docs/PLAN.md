@@ -9206,7 +9206,7 @@ pseudo_overflow 42 → 40, untranslated 2171 → 1987; Keys state clipped 14 →
 preset with FA muscle memory. "Cycle perspective (replay / observer fog)" still shortens in
 six languages on the Keys screen at 1280x720.
 
-### Phase 175 — Motion, feedback and UI performance (in-match half done 2026-12-10 as 175a; menu half open)
+### Phase 175 — Motion, feedback and UI performance (done 2026-12-10: 175a in-match + 175b menu)
 - *Juice with a budget.* Hover / press states, panel open / close slides, number tickers on
   the economy panel and button press animation are all ≤ 150 ms and turned off by reduced
   motion (Phase 90).
@@ -9275,6 +9275,42 @@ six languages on the Keys screen at 1280x720.
 **Merge note (2026-12-10, with 169 / 171 / 174):** the HUD tickers and slides now read the
 Phase 169 `reduced_motion` setting (Options row, `FARUST_REDUCED_MOTION` still overrides), so
 the env-only stop-gap is gone; one `settings::reduced_motion()` serves menus and HUD.
+
+**175b — menu half (done 2026-12-10, branch `t3/phase-175b-menu-perf`).**
+- Juice (`src/menu_motion.rs`, ≤ 150 ms ease-out, same first-sight / audit rules as 175a):
+  button press inset (2 px at the press, back to 0), main-menu hub panel slide + fade,
+  dropdown / dialog overlay slide + fade with a replayed ghost while closing, and dropdown
+  list scroll easing (the popup lags the final offset, then settles). Hover states were
+  already drawn by the widget kit. All of it is off when `settings::reduced_motion()` is
+  true, while `ui-audit` / snapshots / `menu-profile` record, and on first sight, so the
+  audit path is pixel-identical: 10 `farust menu --snapshot` screens (Main, Skirmish,
+  Options, Replays, Campaign, Keys, Multiplayer, Mods, Profile, Challenges) diffed
+  byte-identical against the base binary, and the `ui-audit` baseline gate passes.
+  Hit tests always use the final layout.
+- `farust menu-profile [--frames F] [--size WxH] [--profile min|stock] [--emulate igpu|680m]
+  [--json|--out F] [--gate --max-ratio R|--max-ms MS] [--inject-slowdown SPAN=PCT]`: draws
+  every menu state (the `ui-audit` state list, 44 states) at 1920×1080 with `profiler`
+  spans `menu.draw` / `menu.text`, and runs the six-input menu latency probe.
+- Measured (1920×1080, median of 30 frames per state, fallback font; no menu profiler
+  existed before, so the "before" column is the first measurement on this branch, with
+  motion settled and before the text-measure cache):
+
+  | case | before | after | budget |
+  |---|---|---|---|
+  | worst state (Keys) | 1.018 ms | 1.03–1.07 ms | 2.0 ms |
+  | median of 44 states | 0.136 ms | 0.130–0.135 ms | 2.0 ms |
+  | worst state, low-end `min` + Iris Xe ×1.6 | — | 1.63 ms (Keys) | 3.0 ms |
+
+  Every state was already under budget; the only change kept is `Fonts::measure_visual`
+  caching widths per (font, size, string) (cleared at 2048 entries), which removes the
+  repeated per-frame text measuring. No per-frame file/settings reads were found in the
+  menu draw path (settings are generation-cached since 175a).
+- Input latency (same probe shape as 175a): hub open 0.17 ms, dropdown open 0.22 ms,
+  text-field typing 0.22 ms, scroll-list scroll 0.57 ms, modal open 0.27 ms, tab switch
+  0.11 ms — each shows its feedback in the very next frame (budget < 50 ms).
+- Gate: CI `cli-perf` runs `menu-profile --gate --max-ratio 3.0` (worst menu state over
+  the reference sim step on the same thread; local 1.1–1.5×, low-end 2.2×); it also fails
+  when a menu input shows no feedback or exceeds 50 ms.
 
 ### Phase 111 — Controller and handheld (already planned; runs here)
 Uses the focus chain (168 / 169) and the widget kit (170), so the menus need no

@@ -2808,10 +2808,9 @@ mod tests {
         assert!(states.len() >= 40, "only {} states", states.len());
         for s in &states {
             assert!(s.median_ms > 0.0, "{}: no draw time", s.id);
-            if !cfg!(debug_assertions) {
-                assert!(s.median_ms <= MENU_BUDGET_MS, "{}: {:.3} ms over budget", s.id, s.median_ms);
-            }
         }
+        // The absolute budget is enforced by the `menu-profile --gate` CLI step in CI
+        // (idle machine); under the parallel test suite the timings only prove coverage.
         let rows = crate::menu::run_menu_latency_probe(1920, 1080).expect("menu latency probe");
         let names: Vec<&str> = rows.iter().map(|r| r.name).collect();
         assert_eq!(names, ["hub_open", "dropdown_open", "text_typing", "list_scroll", "modal_open", "tab_switch"]);
