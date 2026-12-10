@@ -161,7 +161,7 @@ pub fn audit_loaded(
     lib: &mut CueLibrary,
     loc: &LocDb,
     defs: &[FactionDef],
-    content_dir: &Path,
+    content_dirs: &[PathBuf],
     fa_install: bool,
     fa_sounds: bool,
 ) -> PresentationReport {
@@ -180,8 +180,23 @@ pub fn audit_loaded(
     let mut all_units = Vec::new();
     let mut factions_out = Vec::new();
 
-    for fac_key in AUDIT_FACTIONS {
+    // Phase 130: every mod faction of the registry is audited after the seven built-in rows.
+    let mut fac_keys: Vec<String> = AUDIT_FACTIONS.iter().map(|k| k.to_string()).collect();
+    for d in defs {
+        if !d.is_builtin() && !fac_keys.iter().any(|k| k.eq_ignore_ascii_case(&d.key)) {
+            fac_keys.push(d.key.to_ascii_lowercase());
+        }
+    }
+    let content_mods: Vec<crate::mods::Mod> =
+        content_dirs.iter().filter_map(|d| crate::mods::Mod::load_dir(d).ok()).collect();
+    for fac_key in fac_keys.iter().map(String::as_str) {
         let def = defs.iter().find(|d| d.key.eq_ignore_ascii_case(fac_key));
+        // Icons / art of a content faction live in the package that ships `factions/<key>/`.
+        let content_dir: &Path = content_dirs
+            .iter()
+            .find(|d| d.join("factions").join(fac_key).is_dir())
+            .or(content_dirs.first())
+            .map_or(Path::new("."), PathBuf::as_path);
         let original = def.is_some_and(|d| !d.is_builtin());
         let name = def.map(|d| d.name.clone()).unwrap_or_else(|| fac_key.to_ascii_uppercase());
         let voice_key =
@@ -191,10 +206,20 @@ pub fn audit_loaded(
         });
         let has_theme = if original { def.is_some_and(|d| d.theme.is_some()) } else { true };
         let has_original_voice = if original { def.is_some_and(FactionDef::has_original_voice) } else { false };
-        let tutorial_id = crate::menu::tutorial_challenge_id(fac_key).map(str::to_string);
-        let tutorial_ok = match &tutorial_id {
-            Some(cid) => crate::challenge::find(cid).is_some() && crate::challenge_solutions::solver(cid).is_some(),
-            None => !original,
+        // Built-in tutorials need a scripted solver; a mod tutorial (Phase 130) must parse as a
+        // challenge whose referenced unit types all exist (`faction check` lints it fully).
+        let builtin_tut = crate::challenge::builtin().into_iter().find(|c| {
+            c.category() == "tutorial" && c.faction() == fac_key && crate::challenge_solutions::solver(c.id()).is_some()
+        });
+        let (tutorial_id, tutorial_ok) = match builtin_tut {
+            Some(c) => (Some(c.id().to_string()), true),
+            None => match crate::challenge::mod_tutorial_for(fac_key, &content_mods) {
+                Some(c) => {
+                    let ok = c.mission.referenced_types().iter().all(|t| catalog.get(t).is_some());
+                    (Some(c.id().to_string()), ok)
+                }
+                None => (None, !original),
+            },
         };
 
         let mut missing = Vec::new();
@@ -440,12 +465,26 @@ pub fn audit(game_dir: &Path, content_dir: &Path) -> Result<PresentationReport, 
     let sounds_dir = game_dir.join("sounds");
     let fa_sounds = sounds_dir.is_dir();
     let mut lib = if fa_sounds { CueLibrary::scan(&sounds_dir) } else { CueLibrary::empty() };
-    lib.scan_content_dir(content_dir);
+    // Phase 130: every mod folder (the content package, enabled faction mods) is a content dir.
+    let mut content_dirs = vec![content_dir.to_path_buf()];
+    for d in mod_list.iter().filter_map(|m| m.dir.clone()) {
+        if !content_dirs.contains(&d) {
+            content_dirs.push(d);
+        }
+    }
+    for d in &content_dirs {
+        lib.scan_content_dir(d);
+    }
 
     let loc = LocDb::load_with_mods(game_dir, &mod_list);
-    let defs = crate::faction::presentation_registry();
+    let mut defs = crate::faction::presentation_registry();
+    for d in crate::faction::registry(&mod_list).unwrap_or_default() {
+        if !defs.iter().any(|p| p.key == d.key) {
+            defs.push(d);
+        }
+    }
 
-    Ok(audit_loaded(&catalog, &roots, &atlas, &icon_names, &mut lib, &loc, &defs, content_dir, fa_install, fa_sounds))
+    Ok(audit_loaded(&catalog, &roots, &atlas, &icon_names, &mut lib, &loc, &defs, &content_dirs, fa_install, fa_sounds))
 }
 
 fn json_str(s: &str) -> String {
@@ -671,8 +710,18 @@ mod tests {
         else {
             return;
         };
-        let rep =
-            audit_loaded(&catalog, &roots, &atlas, &icon_names, &mut lib, &loc, &defs, &content_dir, false, false);
+        let rep = audit_loaded(
+            &catalog,
+            &roots,
+            &atlas,
+            &icon_names,
+            &mut lib,
+            &loc,
+            &defs,
+            std::slice::from_ref(&content_dir),
+            false,
+            false,
+        );
         assert!(rep.original_factions_complete(), "original factions must be 100%: {:?}", rep.factions);
         for (fac, expected_units) in [("bloom", 66), ("rustborn", 57), ("lattice", 71)] {
             let f = rep.faction(fac).unwrap();
@@ -698,7 +747,7 @@ mod tests {
             &mut lib,
             &broken_loc,
             &defs,
-            &content_dir,
+            std::slice::from_ref(&content_dir),
             false,
             false,
         );
@@ -717,7 +766,7 @@ mod tests {
             &mut empty_lib,
             &loc,
             &defs,
-            &content_dir,
+            std::slice::from_ref(&content_dir),
             false,
             false,
         );

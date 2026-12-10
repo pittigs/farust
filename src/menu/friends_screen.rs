@@ -1,0 +1,823 @@
+//! Phase 106: the FRIENDS page (MULTIPLAYER -> FRIENDS & PARTY): friends with presence,
+//! friend requests, the party and invites. The social session runs on the rendezvous
+//! ([`SocialClient`]); signing in happens on a worker thread, after that the session's reader
+//! thread keeps the shown state current and every click is a non-blocking request. While
+//! signed in the menu keeps the player's presence up to date (menu / lobby / playing /
+//! watching), on every screen.
+
+use std::sync::mpsc;
+
+use super::*;
+use crate::rendezvous::{NOT_OPTED_IN, Presence, SocialClient, SocialReq, SocialState};
+
+const ROW_H: f32 = 30.0;
+const BTN_W: f32 = 82.0;
+
+/// A click on the FRIENDS page (row indices refer to the shown [`SocialState`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum FriendAct {
+    Add,
+    /// CONNECT / OPT IN / DISCONNECT.
+    Connect,
+    OptOut,
+    /// Friend row: invite into the party / into this player's lobby / remove.
+    Party(usize),
+    Invite(usize),
+    Remove(usize),
+    /// Received friend request: accept / decline; sent request: cancel.
+    Accept(usize),
+    Decline(usize),
+    Cancel(usize),
+    LeaveParty,
+    JoinParty(usize),
+    DeclineParty(usize),
+    JoinGame(usize),
+    Dismiss(usize),
+}
+
+/// The page's state (owned by [`MenuState`]).
+pub(super) struct FriendsPage {
+    /// The name typed into ADD FRIEND.
+    pub(super) add_name: String,
+    pub(super) client: Option<SocialClient>,
+    connecting: Option<mpsc::Receiver<Result<SocialClient, String>>>,
+    /// The last sign-in was refused because the name has not opted in (button: OPT IN).
+    pub(super) need_opt_in: bool,
+    pub(super) confirm_opt_out: bool,
+    /// Presence last sent (or signed in with).
+    sent_presence: Option<Presence>,
+    /// The state on screen (the client's latest push).
+    pub(super) shown: Option<SocialState>,
+    /// Requests in flight: `(seq, success message)`.
+    pending: Vec<(u32, String)>,
+    /// Tests: the key to sign in with (instead of this install's key file).
+    pub(super) key_override: Option<u64>,
+}
+
+impl FriendsPage {
+    pub(super) fn new() -> Self {
+        Self {
+            add_name: String::new(),
+            client: None,
+            connecting: None,
+            need_opt_in: false,
+            confirm_opt_out: false,
+            sent_presence: None,
+            shown: None,
+            pending: Vec::new(),
+            key_override: None,
+        }
+    }
+
+    pub(super) fn busy(&self) -> bool {
+        self.connecting.is_some()
+    }
+
+    pub(super) fn online(&self) -> bool {
+        self.client.is_some()
+    }
+
+    /// Signs in as `name` on `rendezvous` on a worker thread (`opt_in` = make the name
+    /// findable for friend requests if it is not yet).
+    pub(super) fn start_connect(&mut self, rendezvous: &str, name: &str, opt_in: bool, presence: Presence) {
+        if self.busy() || self.online() {
+            return;
+        }
+        let (rv, name, key) = (rendezvous.to_string(), name.to_string(), self.key_override);
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let res = key
+                .map_or_else(crate::ranked::client_key, Ok)
+                .and_then(|key| SocialClient::connect(&rv, &name, key, presence, opt_in));
+            let _ = tx.send(res);
+        });
+        self.connecting = Some(rx);
+        self.sent_presence = Some(presence);
+        self.confirm_opt_out = false;
+    }
+
+    pub(super) fn disconnect(&mut self) {
+        self.client = None;
+        self.shown = None;
+        self.pending.clear();
+        self.sent_presence = None;
+    }
+
+    /// Sends `req`; `ok` is the status line once the server confirmed it.
+    pub(super) fn send(&mut self, req: SocialReq, ok: impl Into<String>) -> Result<(), String> {
+        let c = self.client.as_ref().ok_or("not signed in to friends")?;
+        let seq = c.send(req)?;
+        self.pending.push((seq, ok.into()));
+        Ok(())
+    }
+
+    /// Keeps the shown presence in sync with what the player does.
+    pub(super) fn sync_presence(&mut self, p: Presence) {
+        if self.client.is_some() && self.sent_presence != Some(p) && self.send(SocialReq::SetPresence(p), "").is_ok() {
+            self.sent_presence = Some(p);
+        }
+    }
+
+    /// Applies sign-in results, pushed state and request answers. Returns whether the page
+    /// changed and a status line.
+    pub(super) fn poll(&mut self) -> (bool, Option<(String, bool)>) {
+        let mut dirty = false;
+        let mut status = None;
+        if let Some(rx) = &self.connecting {
+            match rx.try_recv() {
+                Ok(Ok(c)) => {
+                    status = Some((format!("Signed in to friends as {} on {}", c.name, c.rendezvous), false));
+                    self.client = Some(c);
+                    self.need_opt_in = false;
+                    self.connecting = None;
+                    dirty = true;
+                }
+                Ok(Err(e)) => {
+                    self.need_opt_in = e.starts_with(NOT_OPTED_IN);
+                    let msg = if self.need_opt_in {
+                        "Not opted in to friends - press OPT IN to let friends find your name".to_string()
+                    } else {
+                        e
+                    };
+                    status = Some((msg, !self.need_opt_in));
+                    self.connecting = None;
+                    self.sent_presence = None;
+                    dirty = true;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.connecting = None;
+                    status = Some(("friends sign-in failed".into(), true));
+                    dirty = true;
+                }
+            }
+        }
+        let Some(c) = &self.client else { return (dirty, status) };
+        let st = c.state();
+        if st != self.shown {
+            self.shown = st;
+            dirty = true;
+        }
+        for (seq, err) in c.take_done() {
+            let ok = self.pending.iter().position(|p| p.0 == seq).map(|i| self.pending.remove(i).1);
+            if !err.is_empty() {
+                status = Some((err, true));
+            } else if let Some(msg) = ok.filter(|m| !m.is_empty()) {
+                status = Some((msg, false));
+            }
+            dirty = true;
+        }
+        if let Some(why) = c.closed() {
+            let err = !why.contains("opted out");
+            status = Some((format!("Friends: {why}"), err));
+            self.need_opt_in = !err;
+            self.disconnect();
+            dirty = true;
+        }
+        (dirty, status)
+    }
+}
+
+/// One row of the page and its buttons.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct FriendRow {
+    pub rect: Rect,
+    pub buttons: Vec<(Rect, FriendAct, &'static str)>,
+}
+
+/// Where everything on the page goes (pure; shared by drawing, hit-testing and tests).
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct FriendsLayout {
+    pub add_field: Rect,
+    pub add: Rect,
+    pub connect: Rect,
+    pub friends: Rect,
+    pub requests: Rect,
+    pub party: Rect,
+    pub invites: Rect,
+    /// Rows per panel (only those that fit).
+    pub friend_rows: Vec<FriendRow>,
+    /// Received requests, then sent ones.
+    pub request_rows: Vec<FriendRow>,
+    /// Party members, then open party invites.
+    pub party_rows: Vec<FriendRow>,
+    pub invite_rows: Vec<FriendRow>,
+    pub back: Rect,
+    pub opt_out: Rect,
+}
+
+/// Row rects under a panel's title (as many as fit).
+fn rows_in(panel: Rect, n: usize) -> Vec<Rect> {
+    let top = panel.y + 42.0;
+    let fit = ((panel.bottom() - 8.0 - top) / ROW_H).floor().max(0.0) as usize;
+    (0..n.min(fit)).map(|i| Rect::new(panel.x + 10.0, top + i as f32 * ROW_H, panel.w - 20.0, ROW_H - 2.0)).collect()
+}
+
+/// A row with right-aligned buttons.
+fn row(rect: Rect, buttons: &[(FriendAct, &'static str)]) -> FriendRow {
+    let mut x = rect.right() - 4.0;
+    let mut out = Vec::new();
+    for &(act, label) in buttons.iter().rev() {
+        x -= BTN_W;
+        out.push((Rect::new(x, rect.y + 3.0, BTN_W, rect.h - 6.0), act, label));
+        x -= 6.0;
+    }
+    out.reverse();
+    FriendRow { rect, buttons: out }
+}
+
+/// `hosting`: this player hosts a lobby with an invite code (friends can be invited into it).
+pub(super) fn friends_layout(w: f32, h: f32, s: Option<&SocialState>, hosting: bool) -> FriendsLayout {
+    let f = Frame::new(w, h);
+    let c = f.content;
+    let add_field = Rect::new(c.x, c.y, (c.w * 0.25).clamp(180.0, 280.0), 34.0);
+    let add = Rect::new(add_field.right() + 10.0, c.y, 150.0, 34.0);
+    let connect = Rect::new(c.right() - 190.0, c.y, 190.0, 34.0);
+    let body_y = c.y + 46.0;
+    let body_h = c.bottom() - body_y;
+    let left_w = (c.w * 0.5).clamp(360.0, 640.0);
+    let friends = Rect::new(c.x, body_y, left_w, body_h);
+    let right_x = c.x + left_w + 18.0;
+    let right_w = c.right() - right_x;
+    let avail = body_h - 24.0;
+    let requests = Rect::new(right_x, body_y, right_w, (avail * 0.36).floor());
+    let party = Rect::new(right_x, requests.bottom() + 12.0, right_w, (avail * 0.30).floor());
+    let invites = Rect::new(right_x, party.bottom() + 12.0, right_w, body_y + body_h - party.bottom() - 12.0);
+
+    let empty = SocialState::default();
+    let s = s.unwrap_or(&empty);
+    let friend_rows = rows_in(friends, s.friends.len())
+        .into_iter()
+        .zip(&s.friends)
+        .enumerate()
+        .map(|(i, (r, fr))| {
+            let mut b = Vec::new();
+            if fr.presence.online() {
+                b.push((FriendAct::Party(i), "PARTY"));
+                if hosting {
+                    b.push((FriendAct::Invite(i), "INVITE"));
+                }
+            }
+            b.push((FriendAct::Remove(i), "REMOVE"));
+            row(r, &b)
+        })
+        .collect();
+    let n_in = s.incoming.len();
+    let request_rows = rows_in(requests, n_in + s.outgoing.len())
+        .into_iter()
+        .enumerate()
+        .map(|(i, r)| {
+            if i < n_in {
+                row(r, &[(FriendAct::Accept(i), "ACCEPT"), (FriendAct::Decline(i), "DECLINE")])
+            } else {
+                row(r, &[(FriendAct::Cancel(i - n_in), "CANCEL")])
+            }
+        })
+        .collect();
+    let members = s.party.as_ref().map_or(0, |p| p.members.len());
+    let party_rows = rows_in(party, members + s.party_invites.len())
+        .into_iter()
+        .enumerate()
+        .map(|(i, r)| {
+            let me = s.party.as_ref().and_then(|p| p.members.get(i)).is_some_and(|m| m.eq_ignore_ascii_case(&s.name));
+            if i < members {
+                row(r, if me { &[(FriendAct::LeaveParty, "LEAVE")] } else { &[] })
+            } else {
+                let k = i - members;
+                row(r, &[(FriendAct::JoinParty(k), "JOIN"), (FriendAct::DeclineParty(k), "DECLINE")])
+            }
+        })
+        .collect();
+    let invite_rows = rows_in(invites, s.game_invites.len())
+        .into_iter()
+        .enumerate()
+        .map(|(i, r)| row(r, &[(FriendAct::JoinGame(i), "JOIN"), (FriendAct::Dismiss(i), "DISMISS")]))
+        .collect();
+    FriendsLayout {
+        add_field,
+        add,
+        connect,
+        friends,
+        requests,
+        party,
+        invites,
+        friend_rows,
+        request_rows,
+        party_rows,
+        invite_rows,
+        back: f.footer_button(0, false, 160.0),
+        opt_out: f.footer_button(0, true, 200.0),
+    }
+}
+
+fn presence_color(p: Presence) -> [f32; 4] {
+    match p {
+        Presence::Offline => theme::DIM,
+        Presence::Menu => theme::good(),
+        _ => theme::ACCENT,
+    }
+}
+
+impl MenuState {
+    fn hosted_code(&self) -> Option<String> {
+        match &self.mp_session {
+            MpSession::Host(h) => h.invite_code.clone(),
+            _ => None,
+        }
+    }
+
+    fn friends_layout_now(&self, w: f32, h: f32) -> FriendsLayout {
+        friends_layout(w, h, self.friends.shown.as_ref(), self.hosted_code().is_some())
+    }
+
+    /// What the player is doing in the menu (lobby while a lobby session exists).
+    pub(super) fn menu_presence(&self) -> Presence {
+        if self.screen == ScreenId::MpLobby || !matches!(self.mp_session, MpSession::None) {
+            Presence::Lobby
+        } else {
+            Presence::Menu
+        }
+    }
+
+    pub(super) fn friends_widgets(&self, w: f32, h: f32) -> Vec<(Rect, Action)> {
+        let l = self.friends_layout_now(w, h);
+        let mut out = vec![
+            (l.add_field, Action::Focus(FocusField::FriendName)),
+            (l.add, Action::Friends(FriendAct::Add)),
+            (l.connect, Action::Friends(FriendAct::Connect)),
+            (l.back, Action::Go(ScreenId::Multiplayer)),
+        ];
+        if self.friends.online() {
+            out.push((l.opt_out, Action::Friends(FriendAct::OptOut)));
+        }
+        for r in l.friend_rows.iter().chain(&l.request_rows).chain(&l.party_rows).chain(&l.invite_rows) {
+            out.extend(r.buttons.iter().map(|&(b, act, _)| (b, Action::Friends(act))));
+        }
+        out
+    }
+
+    /// Opening the page signs in (without opting in) when a ranked name is set.
+    pub(super) fn friends_entered(&mut self) {
+        if self.friends.online() || self.friends.busy() {
+            return;
+        }
+        let name = self.settings.player_name.clone();
+        if !crate::rendezvous::valid_name(&name) {
+            self.set_status(format!("'{name}' is not a ranked name - set one in OPTIONS to use friends"), true);
+            return;
+        }
+        self.set_status("Friends: names only, opt-in; presence is shown to friends only", false);
+        #[cfg(not(test))]
+        {
+            let rv = settings::effective_rendezvous(Some(&self.settings));
+            let p = self.menu_presence();
+            self.friends.start_connect(&rv, &name, false, p);
+        }
+    }
+
+    pub(super) fn friends_click(&mut self, act: FriendAct) {
+        let s = self.friends.shown.clone().unwrap_or_default();
+        let res = match act {
+            FriendAct::Connect if self.friends.online() => {
+                self.friends.disconnect();
+                self.set_status("Signed out of friends (you appear offline)", false);
+                return;
+            }
+            FriendAct::Connect => {
+                let name = self.settings.player_name.clone();
+                let rv = settings::effective_rendezvous(Some(&self.settings));
+                let opt_in = self.friends.need_opt_in;
+                let p = self.menu_presence();
+                self.friends.start_connect(&rv, &name, opt_in, p);
+                self.set_status(format!("Signing in to friends as {name} on {rv}..."), false);
+                return;
+            }
+            FriendAct::OptOut if !self.friends.confirm_opt_out => {
+                self.friends.confirm_opt_out = true;
+                self.set_status("Click CONFIRM OPT-OUT to delete your friends and requests on the server", true);
+                return;
+            }
+            FriendAct::OptOut => {
+                self.friends.confirm_opt_out = false;
+                self.friends.send(SocialReq::OptOut, "Opted out of friends")
+            }
+            FriendAct::Add => {
+                let n = self.friends.add_name.trim().to_string();
+                if !crate::rendezvous::valid_name(&n) {
+                    self.set_status("Type a ranked name to add (1-24 letters, digits, '_', '-', '.')", true);
+                    return;
+                }
+                self.friends.add_name.clear();
+                let msg = if s.incoming.iter().any(|i| i.eq_ignore_ascii_case(&n)) {
+                    format!("{n} is now your friend")
+                } else {
+                    format!("Friend request sent to {n}")
+                };
+                self.friends.send(SocialReq::AddFriend(n), msg)
+            }
+            FriendAct::Party(i) => match s.friends.get(i) {
+                Some(f) => self
+                    .friends
+                    .send(SocialReq::PartyInvite(f.name.clone()), format!("Invited {} to your party", f.name)),
+                None => return,
+            },
+            FriendAct::Invite(i) => match (s.friends.get(i), self.hosted_code()) {
+                (Some(f), Some(code)) => self.friends.send(
+                    SocialReq::GameInvite { to: f.name.clone(), code },
+                    format!("Invited {} into your lobby", f.name),
+                ),
+                _ => return,
+            },
+            FriendAct::Remove(i) => match s.friends.get(i) {
+                Some(f) => self.friends.send(SocialReq::RemoveFriend(f.name.clone()), format!("Removed {}", f.name)),
+                None => return,
+            },
+            FriendAct::Accept(i) => match s.incoming.get(i) {
+                Some(n) => self.friends.send(SocialReq::AddFriend(n.clone()), format!("{n} is now your friend")),
+                None => return,
+            },
+            FriendAct::Decline(i) => match s.incoming.get(i) {
+                Some(n) => self.friends.send(SocialReq::RemoveFriend(n.clone()), format!("Declined {n}")),
+                None => return,
+            },
+            FriendAct::Cancel(i) => match s.outgoing.get(i) {
+                Some(n) => self.friends.send(SocialReq::RemoveFriend(n.clone()), format!("Request to {n} cancelled")),
+                None => return,
+            },
+            FriendAct::LeaveParty => self.friends.send(SocialReq::PartyLeave, "Left the party"),
+            FriendAct::JoinParty(i) => match s.party_invites.get(i) {
+                Some(n) => self.friends.send(SocialReq::PartyAccept(n.clone()), format!("Joined {n}'s party")),
+                None => return,
+            },
+            FriendAct::DeclineParty(i) => match s.party_invites.get(i) {
+                Some(n) => self.friends.send(SocialReq::PartyDecline(n.clone()), format!("Declined {n}'s party")),
+                None => return,
+            },
+            FriendAct::Dismiss(i) => match s.game_invites.get(i) {
+                Some(g) => self.friends.send(SocialReq::DismissInvite(g.code.clone()), ""),
+                None => return,
+            },
+            FriendAct::JoinGame(i) => {
+                let Some(g) = s.game_invites.get(i).cloned() else { return };
+                let rv = self.friends.client.as_ref().map(|c| c.rendezvous.clone()).unwrap_or_default();
+                let _ = self.friends.send(SocialReq::DismissInvite(g.code.clone()), "");
+                self.close_mp_session();
+                self.mp_join_addr = g.code.clone();
+                self.mp_rendezvous = rv;
+                match self.start_join_lobby() {
+                    Ok(()) => self.set_status(format!("Joining {}'s lobby on {}...", g.from, g.map_id), false),
+                    Err(e) => self.set_status(e, true),
+                }
+                return;
+            }
+        };
+        if let Err(e) = res {
+            self.set_status(e, true);
+        }
+    }
+
+    /// Applies sign-in results / pushed state / answers and keeps the presence current;
+    /// `true` when the page changed.
+    pub(super) fn poll_friends(&mut self, presence: Presence) -> bool {
+        let (dirty, status) = self.friends.poll();
+        if let Some((msg, err)) = status {
+            self.set_status(msg, err);
+        }
+        self.friends.sync_presence(presence);
+        dirty
+    }
+
+    pub(super) fn draw_friends(&self, c: &mut Canvas) {
+        let f = Frame::new(c.w, c.h);
+        let rv = settings::effective_rendezvous(Some(&self.settings));
+        let page = &self.friends;
+        let sub = match &page.client {
+            Some(cl) => {
+                format!("Signed in as {} on {} - names only, presence shown to friends", cl.name, cl.rendezvous)
+            }
+            None => format!("Friends on {rv} - opt-in, names only (your ranked name: {})", self.settings.player_name),
+        };
+        c.chrome(&f, &crate::loc::tr("ui.menu.friends_party", "FRIENDS & PARTY"), &sub);
+        let l = self.friends_layout_now(c.w, c.h);
+        let hover = |c: &Canvas, r: Rect| WState { hover: c.is_hover(r), ..Default::default() };
+        let st = hover(c, l.add_field);
+        c.text_field(l.add_field, &page.add_name, self.focus == FocusField::FriendName, "friend's name", st);
+        let st = WState { disabled: !page.online(), ..hover(c, l.add) };
+        c.button(l.add, &crate::loc::tr("ui.friends.add", "ADD FRIEND"), st);
+        let connect = if page.online() {
+            "SIGN OUT"
+        } else if page.busy() {
+            "SIGNING IN..."
+        } else if page.need_opt_in {
+            "OPT IN"
+        } else {
+            "SIGN IN"
+        };
+        let st = hover(c, l.connect);
+        c.button(l.connect, connect, WState { primary: !page.online(), ..st });
+
+        let s = page.shown.clone().unwrap_or_default();
+        let online = s.friends.iter().filter(|f| f.presence.online()).count();
+        let inner = c.titled_panel(l.friends, &format!("FRIENDS ({online}/{} ONLINE)", s.friends.len()));
+        if s.friends.is_empty() {
+            let msg = match (page.online(), page.need_opt_in) {
+                (true, _) => "No friends yet - type a name above and ADD FRIEND",
+                (false, true) => "Press OPT IN to let friends find your name (only the name is stored)",
+                (false, false) => "Sign in to see your friends",
+            };
+            c.text(inner.x, inner.y + 4.0, body(14.0), msg, theme::DIM);
+        }
+        let draw_rows = |c: &mut Canvas, rows: &[FriendRow], labels: &[(String, String, [f32; 4])]| {
+            for (r, (name, note, col)) in rows.iter().zip(labels) {
+                c.list_row(r.rect, false, c.is_hover(r.rect));
+                let text_w = r.buttons.first().map_or(r.rect.w, |b| b.0.x - r.rect.x) - 10.0;
+                let name = self.fonts.fit(bold(14.0), name, (text_w * 0.55).max(40.0));
+                c.text_in(
+                    Rect::new(r.rect.x + 6.0, r.rect.y, text_w, r.rect.h),
+                    bold(14.0),
+                    &name,
+                    theme::TEXT,
+                    Align::Left,
+                );
+                let nx = r.rect.x + 6.0 + self.fonts.measure(bold(14.0), &name) + 10.0;
+                let note = self.fonts.fit(body(13.0), note, (r.rect.x + text_w - nx).max(10.0));
+                c.text_in(Rect::new(nx, r.rect.y, text_w, r.rect.h), body(13.0), &note, *col, Align::Left);
+                for &(b, _, label) in &r.buttons {
+                    let st = WState { hover: c.is_hover(b), ..Default::default() };
+                    c.button(b, label, st);
+                }
+            }
+        };
+        let friend_labels: Vec<_> = s
+            .friends
+            .iter()
+            .map(|f| (f.name.clone(), f.presence.label().to_string(), presence_color(f.presence)))
+            .collect();
+        draw_rows(c, &l.friend_rows, &friend_labels);
+
+        let inner = c.titled_panel(l.requests, &crate::loc::tr("ui.friends.requests", "FRIEND REQUESTS"));
+        if s.incoming.is_empty() && s.outgoing.is_empty() {
+            c.text(
+                inner.x,
+                inner.y + 4.0,
+                body(14.0),
+                &crate::loc::tr("ui.friends.no_requests", "No open requests"),
+                theme::DIM,
+            );
+        }
+        let req_labels: Vec<_> = s
+            .incoming
+            .iter()
+            .map(|n| (n.clone(), "wants to be friends".to_string(), theme::ACCENT))
+            .chain(s.outgoing.iter().map(|n| (n.clone(), "request sent".to_string(), theme::DIM)))
+            .collect();
+        draw_rows(c, &l.request_rows, &req_labels);
+
+        let title = match &s.party {
+            Some(p) => format!(
+                "PARTY ({}/{}){}",
+                p.members.len(),
+                crate::rendezvous::MAX_PARTY,
+                p.queue.map(|m| format!(" - QUEUED {}", m.label().to_uppercase())).unwrap_or_default()
+            ),
+            None => "PARTY".to_string(),
+        };
+        let inner = c.titled_panel(l.party, &title);
+        if s.party.is_none() && s.party_invites.is_empty() {
+            c.text(
+                inner.x,
+                inner.y + 4.0,
+                body(14.0),
+                "Invite an online friend with PARTY (2v2 queue: farust party)",
+                theme::DIM,
+            );
+        }
+        let party_labels: Vec<_> = s
+            .party
+            .iter()
+            .flat_map(|p| {
+                p.members.iter().map(move |m| {
+                    let lead = if m.eq_ignore_ascii_case(&p.leader) { "leader" } else { "member" };
+                    (m.clone(), lead.to_string(), theme::DIM)
+                })
+            })
+            .chain(s.party_invites.iter().map(|n| (n.clone(), "invites you to a party".to_string(), theme::ACCENT)))
+            .collect();
+        draw_rows(c, &l.party_rows, &party_labels);
+
+        let inner = c.titled_panel(l.invites, &crate::loc::tr("ui.friends.game_invites", "GAME INVITES"));
+        if s.game_invites.is_empty() {
+            let msg = if self.hosted_code().is_some() {
+                "Your lobby is open: INVITE a friend from the list"
+            } else {
+                "No game invites - a friend's invite joins their lobby without a code"
+            };
+            c.text(inner.x, inner.y + 4.0, body(14.0), msg, theme::DIM);
+        }
+        let inv_labels: Vec<_> = s
+            .game_invites
+            .iter()
+            .map(|g| (g.from.clone(), format!("lobby on {} ({} s ago)", g.map_id, g.age_secs), theme::ACCENT))
+            .collect();
+        draw_rows(c, &l.invite_rows, &inv_labels);
+
+        let st = hover(c, l.back);
+        c.button(l.back, &crate::loc::tr("ui.back", "BACK"), st);
+        if page.online() {
+            let st = hover(c, l.opt_out);
+            let opt_out = if page.confirm_opt_out {
+                crate::loc::tr("ui.friends.confirm_opt_out", "CONFIRM OPT-OUT")
+            } else {
+                crate::loc::tr("ui.friends.opt_out", "OPT OUT")
+            };
+            c.button(l.opt_out, &opt_out, st);
+        }
+        c.footer_status(&f, &self.status, if self.status_err { theme::bad() } else { theme::DIM });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rendezvous::{HostRegistration, test_server};
+    use std::time::{Duration, Instant};
+
+    fn poll_until(st: &mut MenuState, what: &str, pred: impl Fn(&MenuState) -> bool) {
+        let t0 = Instant::now();
+        while !pred(st) {
+            assert!(t0.elapsed() < Duration::from_secs(10), "timed out waiting for {what} (status: {})", st.status);
+            let p = st.menu_presence();
+            st.poll_friends(p);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn click(st: &mut MenuState, act: FriendAct) {
+        let ws = st.widgets(1280.0, 800.0);
+        let (r, _) = ws.iter().find(|(_, a)| *a == Action::Friends(act)).unwrap_or_else(|| panic!("no {act:?} button"));
+        let (x, y) = r.center();
+        st.click(1280.0, 800.0, x, y);
+    }
+
+    /// The menu page signs in (opt-in), accepts a friend request, shows presence, joins a
+    /// friend's party and follows a game invite into the friend's lobby without a code; the
+    /// friend then sees the menu player "in lobby".
+    #[test]
+    fn friends_page_befriends_parties_and_follows_a_game_invite() {
+        let (srv, dir) = test_server("menu_friends", |_| {});
+        let rv = srv.local_addr().to_string();
+        let birch = SocialClient::connect(&rv, "Birch", 2, Presence::Menu, true).unwrap();
+
+        let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
+        st.settings.player_name = "Ash".into();
+        st.settings.rendezvous_server = rv.clone();
+        st.friends.key_override = Some(1);
+        st.navigate(ScreenId::Multiplayer);
+        let ws = st.widgets(1280.0, 800.0);
+        let (fx, fy) = ws.iter().find(|(_, a)| *a == Action::Go(ScreenId::Friends)).expect("hub entry").0.center();
+        st.click(1280.0, 800.0, fx, fy);
+        assert_eq!(st.screen, ScreenId::Friends);
+        // Not opted in yet: SIGN IN is refused, the button turns into OPT IN.
+        click(&mut st, FriendAct::Connect);
+        poll_until(&mut st, "the refusal", |s| s.friends.need_opt_in);
+        click(&mut st, FriendAct::Connect);
+        poll_until(&mut st, "sign-in", |s| s.friends.online() && s.friends.shown.is_some());
+
+        birch.add_friend("Ash").unwrap();
+        poll_until(&mut st, "the request", |s| s.friends.shown.as_ref().is_some_and(|s| s.incoming == ["Birch"]));
+        let l = st.friends_layout_now(1280.0, 800.0);
+        assert_eq!(l.request_rows.len(), 1);
+        click(&mut st, FriendAct::Accept(0));
+        poll_until(&mut st, "the friendship", |s| s.friends.shown.as_ref().is_some_and(|s| s.is_friend("Birch")));
+        assert!(!st.status_err, "{}", st.status);
+        birch
+            .wait_until(Duration::from_secs(5), "Ash in menu", |s| {
+                s.friend("Ash").is_some_and(|f| f.presence == Presence::Menu)
+            })
+            .unwrap();
+        birch.set_presence(Presence::Watching).unwrap();
+        poll_until(&mut st, "presence", |s| {
+            s.friends.shown.as_ref().is_some_and(|s| s.friend("Birch").unwrap().presence == Presence::Watching)
+        });
+        let l = st.friends_layout_now(1280.0, 800.0);
+        let labels: Vec<&str> = l.friend_rows[0].buttons.iter().map(|b| b.2).collect();
+        assert_eq!(labels, ["PARTY", "REMOVE"], "not hosting: no lobby INVITE");
+
+        // Party: Birch invites, the page shows JOIN; joined, the party lists both.
+        birch.party_invite("Ash").unwrap();
+        poll_until(&mut st, "party invite", |s| s.friends.shown.as_ref().is_some_and(|s| !s.party_invites.is_empty()));
+        click(&mut st, FriendAct::JoinParty(0));
+        poll_until(&mut st, "party", |s| {
+            s.friends.shown.as_ref().and_then(|s| s.party.as_ref()).is_some_and(|p| p.members == ["Birch", "Ash"])
+        });
+        let l = st.friends_layout_now(1280.0, 800.0);
+        assert_eq!(l.party_rows.len(), 2);
+        assert_eq!(l.party_rows[1].buttons.iter().map(|b| b.1).collect::<Vec<_>>(), [FriendAct::LeaveParty]);
+
+        // Game invite: Birch hosts a lobby under a code and invites Ash by name.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let reg = HostRegistration::register(
+            &rv,
+            listener.local_addr().unwrap(),
+            "Birch",
+            "SCMP_009",
+            Duration::from_secs(2),
+            Box::new(|_, _| {}),
+        )
+        .unwrap();
+        birch.game_invite("Ash", &reg.code).unwrap();
+        poll_until(&mut st, "game invite", |s| s.friends.shown.as_ref().is_some_and(|s| !s.game_invites.is_empty()));
+        let mut c = Canvas::new(1280.0, 800.0, &st.fonts, &st.images, None);
+        st.draw(&mut c);
+        click(&mut st, FriendAct::JoinGame(0));
+        assert_eq!(st.screen, ScreenId::MpLobby, "{}", st.status);
+        assert_eq!(st.mp_join_addr, reg.code, "the invite's code is used, never typed");
+        assert!(matches!(st.mp_session, MpSession::Client(_)));
+        poll_until(&mut st, "dismissed", |s| s.friends.shown.as_ref().is_some_and(|s| s.game_invites.is_empty()));
+        birch
+            .wait_until(Duration::from_secs(5), "Ash in lobby", |s| {
+                s.friend("Ash").is_some_and(|f| f.presence == Presence::Lobby)
+            })
+            .unwrap();
+        st.close_mp_session();
+        drop((reg, listener));
+        // Signing out shows Ash offline to Birch.
+        st.navigate(ScreenId::Friends);
+        click(&mut st, FriendAct::Connect);
+        assert!(!st.friends.online());
+        birch
+            .wait_until(Duration::from_secs(5), "Ash offline", |s| {
+                s.friend("Ash").is_some_and(|f| f.presence == Presence::Offline)
+            })
+            .unwrap();
+        drop((birch, srv));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Layout: every row and button stays inside its panel at common window sizes; buttons
+    /// depend on presence and on hosting.
+    #[test]
+    fn friends_page_lays_out_rows_and_buttons() {
+        use crate::rendezvous::{Friend, GameInvite, PartyInfo, QueueMode};
+        let s = SocialState {
+            name: "Ash".into(),
+            friends: (0..30)
+                .map(|i| Friend { name: format!("Friend{i:02}"), presence: Presence::ALL[i % Presence::ALL.len()] })
+                .collect(),
+            incoming: vec!["Dune".into(), "Elm".into()],
+            outgoing: vec!["Fir".into()],
+            party: Some(PartyInfo {
+                id: 1,
+                leader: "Ash".into(),
+                members: vec!["Ash".into(), "Birch".into()],
+                queue: Some(QueueMode::TwoVsTwo),
+            }),
+            party_invites: vec!["Gum".into()],
+            game_invites: vec![GameInvite {
+                from: "Birch".into(),
+                code: "ABCD-EFGH".into(),
+                host_name: "Birch".into(),
+                map_id: "SCMP_009".into(),
+                age_secs: 3,
+            }],
+        };
+        for (w, h) in [(1280.0, 720.0), (1280.0, 800.0), (1920.0, 1080.0), (1024.0, 640.0)] {
+            for hosting in [false, true] {
+                let l = friends_layout(w, h, Some(&s), hosting);
+                assert!(!l.friend_rows.is_empty() && l.friend_rows.len() < 30, "rows that fit at {w}x{h}");
+                // From 1280x720 up every request / party row is on screen; smaller windows clip.
+                if h >= 720.0 {
+                    assert_eq!((l.request_rows.len(), l.party_rows.len()), (3, 3), "{w}x{h}");
+                } else {
+                    assert!(l.request_rows.len() >= 2 && l.party_rows.len() >= 2, "{w}x{h}");
+                }
+                assert_eq!(l.invite_rows.len(), 1);
+                let panels = [
+                    (l.friends, &l.friend_rows),
+                    (l.requests, &l.request_rows),
+                    (l.party, &l.party_rows),
+                    (l.invites, &l.invite_rows),
+                ];
+                for (panel, rows) in panels {
+                    for r in rows.iter() {
+                        assert!(
+                            panel.contains(r.rect.x, r.rect.y) && r.rect.bottom() <= panel.bottom(),
+                            "{r:?} in {panel:?}"
+                        );
+                        for (b, _, _) in &r.buttons {
+                            assert!(b.x >= r.rect.x && b.right() <= r.rect.right() + 0.5, "{b:?} in {r:?}");
+                        }
+                    }
+                    assert!(panel.bottom() <= h - crate::ui_kit::FOOTER_H, "{panel:?} above the footer at {w}x{h}");
+                }
+                let online = l.friend_rows[1].buttons.iter().map(|b| b.2).collect::<Vec<_>>();
+                let offline = l.friend_rows[0].buttons.iter().map(|b| b.2).collect::<Vec<_>>();
+                assert_eq!(offline, ["REMOVE"]);
+                assert_eq!(online, if hosting { vec!["PARTY", "INVITE", "REMOVE"] } else { vec!["PARTY", "REMOVE"] });
+                // Only my own party row has LEAVE.
+                assert_eq!(l.party_rows[0].buttons.len(), 1);
+                assert!(l.party_rows[1].buttons.is_empty());
+            }
+        }
+    }
+}

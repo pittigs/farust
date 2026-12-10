@@ -1,0 +1,22 @@
+-- Land Factory gameplay blueprint (scaffolded by `farust faction new`, Phase 130).
+-- Edit freely: stats, weapons, categories. Art lives in factions/sporeling/units/sporeling_factory.bp.
+UnitBlueprint {
+    BlueprintId = 'sporeling_factory',
+    Description = 'Spawning Pit',
+    Categories = { 'SELECTABLE', 'SPORELING', 'TECH1', 'VISIBLETORECON', 'RECLAIMABLE', 'STRUCTURE', 'SORTECONOMY', 'FACTORY', 'CONSTRUCTION', 'RALLYPOINT', 'SHOWQUEUE', 'LAND', 'BUILTBYTIER1ENGINEER', 'BUILTBYTIER2ENGINEER', 'BUILTBYTIER3ENGINEER', 'BUILTBYCOMMANDER', 'BUILTBYTIER2COMMANDER', 'BUILTBYTIER3COMMANDER' },
+    Defense = { MaxHealth = 4800, Health = 4800, RegenRate = 0, ArmorType = 'Structure' },
+    Display = { ContentUnit = 'sporeling_factory', UniformScale = 1 },
+    Economy = {
+        BuildCostMass = 230,
+        BuildCostEnergy = 2100,
+        BuildTime = 300,
+        BuildRate = 20,
+        BuildableCategory = { 'BUILTBYTIER1FACTORY SPORELING MOBILE LAND', 'BUILTBYTIER1FACTORY SPORELING MOBILE CONSTRUCTION' },
+    },
+    General = { UnitName = 'Spawning Pit', TechLevel = 'RULEUTL_Basic' },
+    Intel = { VisionRadius = 20 },
+    Physics = { MotionType = 'RULEUMT_None', MaxSpeed = 0, SkirtSizeX = 5, SkirtSizeZ = 5, SkirtOffsetX = 0, SkirtOffsetZ = 0 },
+    Footprint = { SizeX = 5, SizeZ = 5 },
+    Help = 'Spawning Pit: incubates Tendril Weavers and land broods.',
+    SizeX = 5, SizeY = 4, SizeZ = 5,
+}

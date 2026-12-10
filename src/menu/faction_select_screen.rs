@@ -6,12 +6,32 @@ use super::*;
 use crate::faction::FactionDef;
 
 /// Tutorial challenge id for an original content faction (`None` for stock FA factions).
-pub(crate) fn tutorial_challenge_id(faction_key: &str) -> Option<&'static str> {
-    match faction_key.trim().to_ascii_lowercase().as_str() {
-        "bloom" => Some("bloom_roots"),
-        "rustborn" => Some("rustborn_salvage"),
-        "lattice" => Some("lattice_network"),
-        _ => None,
+pub(crate) fn tutorial_challenge_id(faction_key: &str) -> Option<String> {
+    let key = faction_key.trim().to_ascii_lowercase();
+    match key.as_str() {
+        "bloom" => Some("bloom_roots".to_string()),
+        "rustborn" => Some("rustborn_salvage".to_string()),
+        "lattice" => Some("lattice_network".to_string()),
+        "uef" | "cybran" | "aeon" | "seraphim" => None,
+        // Phase 130: a mod faction's own tutorial challenge (`missions/*.farust-mission`),
+        // looked up at most every two seconds (this runs per frame for the action buttons).
+        _ => {
+            use std::sync::Mutex;
+            use std::time::{Duration, Instant};
+            type Cache = Option<(Instant, std::collections::BTreeMap<String, Option<String>>)>;
+            static CACHE: Mutex<Cache> = Mutex::new(None);
+            let mut g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+            if g.as_ref().is_none_or(|(t, _)| t.elapsed() > Duration::from_secs(2)) {
+                *g = Some((Instant::now(), Default::default()));
+            }
+            let (_, map) = g.as_mut().expect("cache set above");
+            map.entry(key.clone())
+                .or_insert_with(|| {
+                    crate::challenge::mod_tutorial_for(&key, &crate::mods::active().unwrap_or_default())
+                        .map(|c| c.id().to_string())
+                })
+                .clone()
+        }
     }
 }
 
@@ -62,17 +82,28 @@ fn swatch_color(def: &FactionDef) -> [f32; 4] {
     p.border_outer
 }
 
-fn palette_swatches(def: &FactionDef) -> [(&'static str, [f32; 4]); 4] {
+fn palette_swatches(lang: &str, def: &FactionDef) -> [(String, [f32; 4]); 4] {
+    let labels = [
+        tr_lang(lang, "ui.faction.palette_primary", "PRIMARY"),
+        tr_lang(lang, "ui.faction.palette_border", "BORDER"),
+        tr_lang(lang, "ui.faction.palette_accent", "ACCENT"),
+        tr_lang(lang, "ui.faction.palette_panel", "PANEL"),
+    ];
     if let Some(t) = def.theme {
         [
-            ("PRIMARY", [t.primary[0], t.primary[1], t.primary[2], 1.0]),
-            ("BORDER", [t.border[0], t.border[1], t.border[2], 1.0]),
-            ("ACCENT", [t.accent[0], t.accent[1], t.accent[2], 1.0]),
-            ("PANEL", [t.panel_bg[0], t.panel_bg[1], t.panel_bg[2], 1.0]),
+            (labels[0].clone(), [t.primary[0], t.primary[1], t.primary[2], 1.0]),
+            (labels[1].clone(), [t.border[0], t.border[1], t.border[2], 1.0]),
+            (labels[2].clone(), [t.accent[0], t.accent[1], t.accent[2], 1.0]),
+            (labels[3].clone(), [t.panel_bg[0], t.panel_bg[1], t.panel_bg[2], 1.0]),
         ]
     } else {
         let p = ClassicPalette::for_faction_def(def);
-        [("PRIMARY", p.border_outer), ("BORDER", p.bracket), ("ACCENT", p.accent), ("PANEL", p.panel_top)]
+        [
+            (labels[0].clone(), p.border_outer),
+            (labels[1].clone(), p.bracket),
+            (labels[2].clone(), p.accent),
+            (labels[3].clone(), p.panel_top),
+        ]
     }
 }
 
@@ -145,7 +176,7 @@ impl MenuState {
                 .map(|def| {
                     if def.tagline.is_empty() { def.name.clone() } else { format!("{} — {}", def.name, def.tagline) }
                 })
-                .unwrap_or_else(|| "Select a faction".to_string());
+                .unwrap_or_else(|| tr_lang(&lang, "ui.faction.select_prompt", "Select a faction"));
         c.chrome(&f, &tr_lang(&lang, "ui.factions", "FACTIONS"), &subtitle);
 
         let cnt = f.content;
@@ -158,14 +189,18 @@ impl MenuState {
             let sw = swatch_color(def);
             let bar = Rect::new(r.x + 6.0, r.y + 5.0, 6.0, (r.h - 10.0).max(8.0));
             c.rect(bar, sw);
-            let badge = if def.is_builtin() { "FA" } else { "ORIGINAL" };
-            let badge_w = c.fonts.measure(bold(11.0), badge) + 14.0;
+            let badge = if def.is_builtin() {
+                "FA".to_string()
+            } else {
+                tr_lang(&lang, "ui.faction.badge_original", "ORIGINAL")
+            };
+            let badge_w = c.fonts.measure(bold(11.0), &badge) + 14.0;
             let name_max = (r.w - 26.0 - badge_w).max(60.0);
             let ts = if r.h >= 40.0 { 15.0 } else { 13.0 };
             let name = c.fonts.fit(bold(ts), &def.name, name_max);
             c.text(r.x + 18.0, r.y + (r.h - ts) * 0.5 - 2.0, bold(ts), &name, theme::TEXT);
             let badge_col = if def.is_builtin() { theme::DIM } else { sw };
-            c.text_in(Rect::new(r.x, r.y, r.w - 10.0, r.h), bold(11.0), badge, badge_col, Align::Right);
+            c.text_in(Rect::new(r.x, r.y, r.w - 10.0, r.h), bold(11.0), &badge, badge_col, Align::Right);
         }
 
         let d = Self::faction_detail_rect(cnt);
@@ -190,7 +225,9 @@ impl MenuState {
             tr_lang(&lang, "ui.faction.origin_original", "ORIGINAL FACTION")
         };
         let voice_lbl = if def.voice.is_empty() { def.key.as_str() } else { def.voice.as_str() }.to_ascii_uppercase();
-        let meta = format!("{origin_lbl} · VOICE: {voice_lbl}");
+        let meta = tr_lang(&lang, "ui.faction.meta", "{o} · VOICE: {v}")
+            .replace("{o}", &origin_lbl)
+            .replace("{v}", &voice_lbl);
         if y + 18.0 <= limit_y {
             c.text(inner.x, y, bold(12.0), &meta, pal_accent);
             y += 20.0;
@@ -258,11 +295,19 @@ impl MenuState {
             y += 20.0;
             let cmd = signature_unit_label(&def.roster.commander);
             let exp = signature_unit_label(&def.roster.experimental);
-            let cmd_line = c.fonts.fit(body(13.0), &format!("Commander: {cmd}"), inner.w);
+            let cmd_line = c.fonts.fit(
+                body(13.0),
+                &tr_lang(&lang, "ui.faction.commander", "Commander: {u}").replace("{u}", &cmd),
+                inner.w,
+            );
             c.text(inner.x, y, body(13.0), &cmd_line, theme::TEXT);
             y += 18.0;
             if y + 18.0 <= limit_y {
-                let exp_line = c.fonts.fit(body(13.0), &format!("Experimental: {exp}"), inner.w);
+                let exp_line = c.fonts.fit(
+                    body(13.0),
+                    &tr_lang(&lang, "ui.faction.experimental", "Experimental: {u}").replace("{u}", &exp),
+                    inner.w,
+                );
                 c.text(inner.x, y, body(13.0), &exp_line, theme::TEXT);
                 y += 24.0;
             }
@@ -271,7 +316,7 @@ impl MenuState {
         if y + 40.0 <= limit_y {
             c.text(inner.x, y, bold(12.0), &tr_lang(&lang, "ui.faction.theme_palette", "UI PALETTE"), theme::DIM);
             y += 18.0;
-            let swatches = palette_swatches(def);
+            let swatches = palette_swatches(&lang, def);
             let gap = 8.0;
             let sw_w = ((inner.w - gap * 3.0) * 0.25).min(120.0);
             for (idx, (lbl, col)) in swatches.iter().enumerate() {
@@ -353,23 +398,32 @@ impl MenuState {
                     } else if let Some(slot) = lob.slots.first_mut() {
                         slot.faction = pos;
                     }
-                    lob.status = format!("Faction selected: {}", def.name);
+                    lob.status =
+                        crate::loc::tr("ui.faction.selected", "Faction selected: {n}").replace("{n}", &def.name);
                 }
                 self.navigate(ScreenId::Skirmish);
-                self.set_status(format!("Selected {} for Skirmish", def.name), false);
+                self.set_status(
+                    crate::loc::tr("ui.faction.selected_skirmish", "Selected {n} for Skirmish")
+                        .replace("{n}", &def.name),
+                    false,
+                );
             }
             Action::FactionPlayTutorial => {
                 let Some(def) = self.factions.current().cloned() else {
                     return MenuEvent::None;
                 };
                 if let Some(cid) = tutorial_challenge_id(&def.key) {
-                    if let Some(ch) = crate::challenge::find(cid) {
+                    if let Some(ch) = crate::challenge::find(&cid) {
                         if let Some(idx) = self.challenges.list.iter().position(|c| c.id() == cid) {
                             self.challenges.selected = idx;
                         }
                         return MenuEvent::StartChallenge(ch.mission.source);
                     }
-                    self.set_status(format!("Tutorial challenge '{cid}' not found"), true);
+                    self.set_status(
+                        crate::loc::tr("ui.faction.tutorial_missing", "Tutorial challenge '{c}' not found")
+                            .replace("{c}", &cid),
+                        true,
+                    );
                 }
             }
             Action::FactionBack => {

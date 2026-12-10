@@ -1,0 +1,36 @@
+-- Skitter Swarmer: fast T1 raider / scout of the Sporeling Bloomhost.
+UnitBlueprint {
+    BlueprintId = 'sporeling_skitter',
+    Description = 'Skitter Swarmer',
+    Categories = { 'SELECTABLE', 'SPORELING', 'TECH1', 'VISIBLETORECON', 'RECLAIMABLE', 'MOBILE', 'LAND', 'DIRECTFIRE', 'SCOUT', 'BUILTBYTIER1FACTORY', 'BUILTBYTIER2FACTORY', 'BUILTBYTIER3FACTORY' },
+    Defense = { MaxHealth = 170, Health = 170, RegenRate = 1, ArmorType = 'Normal' },
+    Display = { ContentUnit = 'sporeling_skitter', UniformScale = 1 },
+    Economy = {
+        BuildCostMass = 30,
+        BuildCostEnergy = 150,
+        BuildTime = 150,
+    },
+    General = { UnitName = 'Skitter Swarmer', TechLevel = 'RULEUTL_Basic' },
+    Intel = { VisionRadius = 30 },
+    Physics = { MotionType = 'RULEUMT_Land', MaxSpeed = 5.2, MaxAcceleration = 5, TurnRate = 160 },
+    Help = 'Skitter Swarmer: very fast, very fragile. Raids extractors, scouts ahead and hunts artillery.',
+    SizeX = 0.5, SizeY = 0.4, SizeZ = 0.7,
+    Transport = { TransportClass = 1 },
+    Weapon = {
+        {
+            Label = 'Mandibles',
+            Damage = 9,
+            DamageRadius = 0,
+            DamageType = 'Normal',
+            RateOfFire = 2,
+            MaxRadius = 12,
+            MuzzleVelocity = 35,
+            FireTargetLayerCapsTable = { Land = 'Land|Water|Seabed', Water = 'Land|Water|Seabed' },
+            RangeCategory = 'UWRC_DirectFire',
+            WeaponCategory = 'Direct Fire',
+            TurretBoneYaw = 'body',
+            TurretYawSpeed = 200,
+        },
+    },
+    Veteran = { Level1 = 3, Level2 = 6, Level3 = 9, Level4 = 12, Level5 = 15 },
+}

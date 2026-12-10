@@ -1,0 +1,33 @@
+# Pinned golden hashes (Phase 119). Read by src/golden.rs at compile time.
+#
+# Change values only with `scripts/golden-rebaseline.sh` (CONTRIBUTING.md, "Changing the
+# rules"): it recomputes every pin, prints old -> new and rewrites this file, and refuses when
+# a rules-gated pin changed without a RULES_VERSION bump.
+#
+#   sim.*, ai.*  rules-gated: the sim / AI must match these bit for bit on every OS and CPU
+#                (x86_64, aarch64; Linux, Windows, macOS). A change is a rules change.
+#   shader.*     render-only (FNV-1a of shader sources); not rules-gated.
+#
+# Pinned by: sim.* / ai.* -> skirmish_ai::tests::golden_hashes_pin_cross_platform_determinism
+#            shader.*     -> viewer::tests::shadows_off_uses_the_pre_phase_shaders
+# CI also checks `farust sim-run --ticks 10000 --hash` against sim.selftest_10k.
+
+rules = 30
+
+# Phase 4 synthetic sim, 10 000 ticks, default seed (`farust sim-run --ticks 10000 --hash`).
+sim.selftest_10k = 35db8f2bd7a6faf2
+# Test-catalog AI matches, seed 4242, 3000 ticks, vs `normal`: the frozen Phase 52 `hard52`
+# and the self-play tuned `hard` (data/ai/hard.profile).
+ai.hard52_vs_normal_4242 = f9502286a3d8983f
+ai.hard_vs_normal_4242 = 6458c9db98840f4c
+# Shadows-off shader sources (Phase 75 contract: Off renders the pre-Phase-75 image).
+shader.terrain_shadows_off = 891d5b040099d9d7
+shader.instanced_shadows_off = d932e5eb33e87773
+shader.decal_shadows_off = fdb44c4968236615
+
+# History (newest last). Before Phase 119 the pins lived in the tests themselves:
+# rules 18 (Phase 98 formations): ai.hard52_vs_normal_4242 was 7f12b2d32c968cc9, ai.hard_vs_normal_4242 was 5476d7cacdbf3aab
+# rules 26 (FA adjacency parity): ai.hard52_vs_normal_4242 was 0a80697c58e9cb92, ai.hard_vs_normal_4242 was 19fd8586e0d8c8dd
+# rules 27 (Phase 151 motion feel): ai.hard52_vs_normal_4242 was 001899b25fdb7ce0, ai.hard_vs_normal_4242 was 0bf81ce94dd4e4a2
+# Phase 140: shader.instanced re-pinned (FA ComputeLight); Phase 146: shader.terrain and shader.decal re-pinned
+# (FA terrain light); Phase 159: shader.instanced re-pinned (per-faction construction build-up).

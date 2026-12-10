@@ -663,6 +663,7 @@ pub fn install_bundle(bundle: &[u8], expected_sha256: Option<&[u8; 32]>, mods_di
 /// `farust asset <import|pack|check|bundle|install|view> …` (alias `farust content …`).
 pub fn cmd_asset(args: &[String]) -> Result<(), String> {
     let usage = "usage: farust asset import SRC --package DIR [--id ID] [--faction F] [--class C] [--name N] [--dry-run]\n\
+                 \x20      farust asset placeholder ID --out SRC_DIR --shape S | placeholder-voice KEY --package DIR\n\
                  \x20      farust asset pack DIR | check DIR | bundle DIR --out FILE.farc\n\
                  \x20      farust asset install DIR|FILE.farc [--sha256 HEX] [--mods-dir DIR] [--enable]\n\
                  \x20      farust asset view DIR UNIT_ID [--distance D] [--anim idle|move] [--anim-time T] [--armies N] [--telephoto] [--size WxH] --snapshot OUT.png";
@@ -670,6 +671,7 @@ pub fn cmd_asset(args: &[String]) -> Result<(), String> {
     let arg3 = || args.get(3).filter(|a| !a.starts_with("--")).map(PathBuf::from).ok_or(usage);
     match sub {
         "import" => crate::asset_import::cmd_import(args),
+        "placeholder" | "placeholder-voice" => crate::faction_kit::cmd_placeholder(args),
         "view" => crate::asset_view::cmd_view(args),
         "pack" => {
             let dir = arg3()?;

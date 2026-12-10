@@ -912,7 +912,13 @@ pub fn cmd_mission_lint(args: &[String]) -> Result<(), String> {
         Ok(f) => MapContext::load_files(&game_dir, &f).map_err(|e| eprintln!("map {id}: {e}")).ok(),
         Err(_) => None,
     });
-    let catalog = match Catalog::load(&game_dir) {
+    let load_cat = if parsed.as_ref().is_some_and(|m| m.needs_content_pack()) {
+        let mods = crate::faction::mods_with_content(None);
+        Catalog::load_with_mods(&game_dir, &mods)
+    } else {
+        Catalog::load(&game_dir)
+    };
+    let catalog = match load_cat {
         Ok(mut c) => {
             if let Some(m) = &parsed {
                 for ty in m.referenced_types() {

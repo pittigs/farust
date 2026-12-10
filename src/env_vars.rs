@@ -157,6 +157,11 @@ pub const ENV_VARS: &[EnvVar] = &[
         Class::Test,
         "set by `farust playthrough` on its child run: the throw-away profile folder (Phase 156)",
     ),
+    env(
+        "FARUST_GOLDEN_OUT",
+        Class::Test,
+        "golden-hash tests record their values in this directory instead of asserting (scripts/golden-rebaseline.sh)",
+    ),
     // --- rendezvous server --------------------------------------------------------------
     env("FARUST_RENDEZVOUS_MODS_DIR", Class::Server, "server: hosted mod archives"),
     env("FARUST_RENDEZVOUS_REPLAY_DIR", Class::Server, "server: shared replay store"),

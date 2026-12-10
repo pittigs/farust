@@ -1,3 +1,15 @@
+//! Map discovery and the map's Lua side files: `_scenario.lua`, `_save.lua`, `_script.lua`.
+//!
+//! - **Finding maps**: stock maps in the install plus user map folders (FA's documents
+//!   folder, `<data dir>/farust/maps`, loose folders and `.scd` / `.zip` archives extracted
+//!   into a cache) — [`list_maps_all`], [`find_map`], [`MapFiles`] / [`MapSource`].
+//! - **Reading**: scenario metadata ([`ScenarioMeta`]: name, size, armies, script),
+//!   `_save.lua` markers ([`SaveMarkers`]: start spots, mass, hydrocarbons) and mission data
+//!   for campaign maps ([`SaveMissionData`]). These are read as data with a small Lua-table
+//!   reader; running map scripts is [`crate::map_script`].
+//! - **Writing**: regenerating `_save.lua` / `_scenario.lua` for the map editor and the map
+//!   generator, always into the user's map folder, never into the game install.
+
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 

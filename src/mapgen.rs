@@ -982,7 +982,9 @@ impl<'a> Gen<'a> {
                 hi = hi.max(v);
             }
         }
-        hi - lo
+        // An empty window (point off the map) leaves lo = MAX / hi = MIN; release builds
+        // always wrapped that to 1, and generated maps depend on it, so keep it explicit.
+        hi.wrapping_sub(lo)
     }
 
     fn near_band(&self, p: (i64, i64), tol: i64) -> bool {

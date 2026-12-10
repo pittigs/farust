@@ -26,12 +26,13 @@
 //! | 14 | 86 | steam_app_id | |
 //! | 15 | 140 | unit_outline | |
 //! | 16 | 149 | panel_symbols, battlefield_symbols | |
+//! | 17 | 110 | chat_filter | |
 //!
 //! Unknown keys are not dropped here: [`crate::settings::Settings::parse`] keeps them verbatim
 //! (and reports them), so a file from a newer version survives a save by this one.
 
 /// The current settings format.
-pub const SCHEMA_VERSION: u32 = 16;
+pub const SCHEMA_VERSION: u32 = 17;
 
 /// One settings format: the keys its options screen introduced.
 #[derive(Debug, Clone, Copy)]
@@ -42,7 +43,7 @@ pub struct Format {
     pub added: &'static [&'static str],
 }
 
-pub const FORMATS: [Format; 16] = [
+pub const FORMATS: [Format; 17] = [
     Format {
         schema: 1,
         phase: "20",
@@ -99,6 +100,7 @@ pub const FORMATS: [Format; 16] = [
     Format { schema: 14, phase: "86", added: &["steam_app_id"] },
     Format { schema: 15, phase: "140", added: &["unit_outline"] },
     Format { schema: 16, phase: "149", added: &["panel_symbols", "battlefield_symbols"] },
+    Format { schema: 17, phase: "110", added: &["chat_filter"] },
 ];
 
 /// One `key=value` line of the file.
@@ -420,6 +422,14 @@ mod tests {
                 Box::new(|s: &Settings| {
                     assert!(s.unit_outline);
                     assert!(!s.panel_symbols && !s.battlefield_symbols, "Phase 149 options default off");
+                }),
+            ),
+            (
+                "v16_phase149.ini",
+                16,
+                Box::new(|s: &Settings| {
+                    assert!(s.panel_symbols && !s.battlefield_symbols);
+                    assert!(!s.chat_filter, "the Phase 110 chat filter defaults off (opt-in)");
                 }),
             ),
             (
