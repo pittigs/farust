@@ -13,6 +13,18 @@ pub(super) const MODE_PRESETS: [&str; 7] = ["", "1v1", "2v2", "3v3", "4v4", "ffa
 /// Average-rating filter presets of the browser.
 pub(super) const RATING_PRESETS: [(Option<i32>, Option<i32>); 4] =
     [(None, None), (None, Some(1300)), (Some(1300), Some(1700)), (Some(1700), None)];
+
+/// Phase 170: label of rating filter preset `i` (a dropdown row).
+pub(super) fn rating_label(i: usize) -> String {
+    match RATING_PRESETS[i.min(RATING_PRESETS.len() - 1)] {
+        (None, None) => crate::loc::tr("ui.lobby2.rating_any", "Rating: any"),
+        (None, Some(hi)) => crate::loc::tr("ui.lobby2.rating_lt", "Rating: <{n}").replace("{n}", &hi.to_string()),
+        (Some(lo), None) => crate::loc::tr("ui.lobby2.rating_plus", "Rating: {n}+").replace("{n}", &lo.to_string()),
+        (Some(lo), Some(hi)) => crate::loc::tr("ui.lobby2.rating_range", "Rating: {a}-{b}")
+            .replace("{a}", &lo.to_string())
+            .replace("{b}", &hi.to_string()),
+    }
+}
 /// Most peer rows the lobby's player panel shows.
 const MAX_PEER_ROWS: usize = 7;
 
@@ -281,7 +293,7 @@ impl MenuState {
                     }
                     None => "Vote: (none)".into(),
                 };
-                c.cycler(r, &label, st);
+                c.dropdown(r, &label, self.dropdown_open(act), st);
             }
             Action::MpVoteMod(i) => {
                 let yes = ls.mod_pool.get(i).is_some_and(|m| mine.is_some_and(|p| p.mod_votes.contains(&m.uid)));
@@ -773,19 +785,21 @@ impl MenuState {
         for (r, act) in self.browser_widgets(c.w, c.h) {
             let st = WState { hover: c.is_hover(r), ..Default::default() };
             match act {
-                Action::Focus(FocusField::BrowserMap) => c.text_field(
+                Action::Focus(FocusField::BrowserMap) => self.field(
+                    c,
                     r,
                     &page.filter.map,
-                    self.focus == FocusField::BrowserMap,
+                    FocusField::BrowserMap,
                     &crate::loc::tr("ui.lobby2.map_filter", "Map filter (Enter)"),
                     st,
                 ),
                 Action::Focus(FocusField::MpPassword) => {
                     let shown = "*".repeat(self.mp_password.chars().count());
-                    c.text_field(
+                    self.field(
+                        c,
                         r,
                         &shown,
-                        self.focus == FocusField::MpPassword,
+                        FocusField::MpPassword,
                         &crate::loc::tr("ui.lobby2.password_hint", "Lobby password"),
                         st,
                     )
@@ -793,34 +807,30 @@ impl MenuState {
                 Action::BrowserMode => {
                     let any = crate::loc::tr("ui.lobby2.any", "any");
                     let m = if page.filter.mode.is_empty() { any.as_str() } else { &page.filter.mode };
-                    c.cycler(r, &crate::loc::tr("ui.lobby2.mode", "Mode: {m}").replace("{m}", m), st)
+                    c.dropdown(
+                        r,
+                        &crate::loc::tr("ui.lobby2.mode", "Mode: {m}").replace("{m}", m),
+                        self.dropdown_open(act),
+                        st,
+                    )
                 }
                 Action::BrowserFree => c.cycler(
                     r,
                     &crate::loc::tr("ui.lobby2.free", "Free: {n}+").replace("{n}", &page.filter.min_free.to_string()),
+                    3,
                     st,
                 ),
                 Action::BrowserRating => {
-                    let lbl = match RATING_PRESETS[page.rating_idx] {
-                        (None, None) => crate::loc::tr("ui.lobby2.rating_any", "Rating: any"),
-                        (None, Some(hi)) => {
-                            crate::loc::tr("ui.lobby2.rating_lt", "Rating: <{n}").replace("{n}", &hi.to_string())
-                        }
-                        (Some(lo), None) => {
-                            crate::loc::tr("ui.lobby2.rating_plus", "Rating: {n}+").replace("{n}", &lo.to_string())
-                        }
-                        (Some(lo), Some(hi)) => crate::loc::tr("ui.lobby2.rating_range", "Rating: {a}-{b}")
-                            .replace("{a}", &lo.to_string())
-                            .replace("{b}", &hi.to_string()),
-                    };
-                    c.cycler(r, &lbl, st)
+                    let lbl = rating_label(page.rating_idx);
+                    c.dropdown(r, &lbl, self.dropdown_open(act), st)
                 }
                 Action::BrowserMods => {
-                    c.cycler(r, &want_label(&crate::loc::tr("ui.lobby2.mods_label", "Mods"), page.filter.mods), st)
+                    c.cycler(r, &want_label(&crate::loc::tr("ui.lobby2.mods_label", "Mods"), page.filter.mods), 3, st)
                 }
                 Action::BrowserPassword => c.cycler(
                     r,
                     &want_label(&crate::loc::tr("ui.lobby2.password_label", "Password"), page.filter.password),
+                    3,
                     st,
                 ),
                 Action::BrowserRefresh => {
@@ -998,6 +1008,7 @@ mod tests {
         // Host votes: map cycles to the next map; mod toggles; apply enables the host's mod
         // only with a majority (1 of 3 -> no).
         click(&mut st, Action::MpVoteMap);
+        st.pick_next(800.0);
         assert_eq!(host(&st).peer(HOST_ID).unwrap().map_vote, "SCMP_002");
         click(&mut st, Action::MpVoteMod(1));
         assert_eq!(host(&st).peer(HOST_ID).unwrap().mod_votes, vec!["Beta-uid".to_string()]);
@@ -1067,6 +1078,7 @@ mod tests {
         assert_eq!(ids, vec!["SCMP_001", "PACK_88"]);
         let r = st.widgets(1280.0, 800.0).into_iter().find(|(_, a)| *a == Action::MpVoteMap).unwrap().0;
         st.click(1280.0, 800.0, r.center().0, r.center().1);
+        st.pick_next(800.0);
         let MpSession::Host(h) = &st.mp_session else { unreachable!() };
         assert_eq!(h.state.peer(HOST_ID).unwrap().map_vote, "PACK_88", "the pool map can be voted for");
         for (w, hh) in [(1024.0, 768.0), (1280.0, 800.0), (1920.0, 1080.0)] {

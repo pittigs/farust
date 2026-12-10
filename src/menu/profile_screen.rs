@@ -367,10 +367,11 @@ impl MenuState {
         let hover = |c: &Canvas, r: Rect| WState { hover: c.is_hover(r), ..Default::default() };
 
         let st = hover(c, l.name_field);
-        c.text_field(
+        self.field(
+            c,
             l.name_field,
             &page.name,
-            self.focus == FocusField::ProfileName,
+            FocusField::ProfileName,
             &crate::loc::tr("ui.prof.name_hint", "ranked name"),
             st,
         );
@@ -573,7 +574,7 @@ impl MenuState {
         let st = hover(c, l.back);
         c.button(l.back, &crate::loc::tr("ui.back", "BACK"), st);
         let st = hover(c, l.mode);
-        c.cycler(l.mode, page.mode.label(), st);
+        c.cycler(l.mode, page.mode.label(), 2, st);
         let opt_label = match self.profile_opt_choice() {
             ProfileChoice::OptOut if page.confirm_opt_out => {
                 crate::loc::tr("ui.prof.confirm_optout", "CONFIRM OPT-OUT")

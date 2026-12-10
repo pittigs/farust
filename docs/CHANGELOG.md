@@ -10,6 +10,23 @@ of every phase are in `docs/PLAN.md`.
 
 ### rules v29 — current (protocol v31, replay header v9, settings schema 16)
 
+- **Phase 170: menu widgets II** (no rules or protocol change). Chinese and Korean menus no
+  longer show `???`: the game ships small Noto Sans subsets (Latin, CJK and Arabic, SIL OFL)
+  and draws every character its main font lacks from them, and text fields take input
+  methods (IME composition is shown underlined at the caret). Text fields now have a caret
+  you can click, selection, word jumps (Ctrl+arrows), copy / cut / paste, undo / redo and
+  right-to-left Arabic. Every option with more than three values is a dropdown (type to
+  jump, wheel, arrows, Enter); Left / Right still step a focused field. The skirmish and
+  multiplayer lobby fields (AI level, mode, unit cap, sharing, factions, teams over three)
+  are dropdowns too. Replays and Mods scroll with the keyboard (arrows, Page Up / Down,
+  Home / End) and have a draggable scrollbar; the Replays list has MAP / DATE / LENGTH
+  headers that sort and remember the order. Options sliders take a typed number (start
+  typing on a focused slider), switches replace the ON / OFF buttons, rows are taller, tabs
+  size to their labels, and DEFAULTS / deleting a playtest report ask first. Tooltips appear
+  after 400 ms under the widget with its hotkey; short notices ("Copied to the clipboard",
+  "Settings saved") pop up bottom right in the menus and in a match. Primary buttons,
+  selected rows and tabs have stronger contrast, and the Analysis screen wraps its findings
+  instead of cutting them off.
 - **Phase 177: Windows hardening** (no rules or protocol change). From the first native run
   on a Snapdragon X Elite laptop: Windows now renders through DX12 by default
   (`WGPU_BACKEND` still overrides), and a one-time startup check falls back to CPU particles

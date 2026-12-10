@@ -530,6 +530,38 @@ pub fn visible_rows(state: &LobbyState, w: f32, h: f32) -> usize {
     ((lay.list_inner.h / ROW_H).floor() as usize).max(3)
 }
 
+/// Phase 170: teams a slot's team field offers.
+pub fn team_count(state: &LobbyState) -> usize {
+    state.slots.len().max(2)
+}
+
+/// Phase 170: the values of a lobby field drawn as a dropdown, in the order its action
+/// steps through them, and the current one (`None`: not a dropdown field).
+pub fn dropdown_items(state: &LobbyState, a: LobbyAction) -> Option<(Vec<String>, usize)> {
+    match a {
+        LobbyAction::CycleFaction(i) => {
+            let items: Vec<String> = state.factions.iter().map(|(_, n)| n.clone()).collect();
+            (!items.is_empty()).then(|| (items, state.slots.get(i).map_or(0, |s| s.faction)))
+        }
+        LobbyAction::CycleTeam(i) if team_count(state) > 3 => Some((
+            (1..=team_count(state)).map(|n| tr("ui.lobby.team", "Team {n}").replace("{n}", &n.to_string())).collect(),
+            state.slots.get(i).map_or(0, |s| usize::from(s.team)),
+        )),
+        LobbyAction::GenCyclePlayers => Some((
+            (crate::mapgen::MIN_PLAYERS..=crate::mapgen::MAX_PLAYERS).map(|n| format!("{n}P")).collect(),
+            usize::from(state.random.players.saturating_sub(crate::mapgen::MIN_PLAYERS)),
+        )),
+        LobbyAction::GenCycleStyle => {
+            let all = crate::mapgen::Style::ALL;
+            Some((
+                all.iter().map(|s| s.code().to_string()).collect(),
+                all.iter().position(|s| *s == state.random.style).unwrap_or(0),
+            ))
+        }
+        _ => None,
+    }
+}
+
 pub fn widgets(state: &LobbyState, w: f32, h: f32) -> Vec<(Rect, LobbyAction)> {
     layout(state, w, h).widgets
 }
@@ -700,18 +732,23 @@ pub fn draw(c: &mut Canvas, state: &LobbyState) {
                     SlotKind::Ai => tr("ui.lobby.ai_scripted", "AI: Scripted"),
                     SlotKind::Open => tr("ui.lobby.open", "Open"),
                 };
-                c.cycler(*r, &label, WState { disabled: state.slots[i].kind == SlotKind::Open, ..st });
+                c.cycler(*r, &label, 3, WState { disabled: state.slots[i].kind == SlotKind::Open, ..st });
             }
             LobbyAction::CycleFaction(i) => {
                 let s = state.slots[i];
                 let lbl =
                     state.factions.get(s.faction).map(|(_, n)| n.clone()).unwrap_or_else(|| faction_label(s.faction));
-                c.cycler(*r, &lbl, WState { disabled: s.kind == SlotKind::Open, ..st });
+                c.dropdown(*r, &lbl, false, WState { disabled: s.kind == SlotKind::Open, ..st });
             }
             LobbyAction::CycleTeam(i) => {
                 let s = state.slots[i];
                 let team = tr("ui.lobby.team", "Team {n}").replace("{n}", &(s.team + 1).to_string());
-                c.cycler(*r, &team, WState { disabled: s.kind == SlotKind::Open, ..st });
+                let st = WState { disabled: s.kind == SlotKind::Open, ..st };
+                if team_count(state) > 3 {
+                    c.dropdown(*r, &team, false, st);
+                } else {
+                    c.cycler(*r, &team, team_count(state), st);
+                }
             }
             LobbyAction::SeedDown => c.button(*r, "-", st),
             LobbyAction::SeedUp => c.button(*r, "+", st),
@@ -723,9 +760,11 @@ pub fn draw(c: &mut Canvas, state: &LobbyState) {
             LobbyAction::GenSeedDown => c.button(*r, "-", st),
             LobbyAction::GenSeedUp => c.button(*r, "+", st),
             LobbyAction::GenSeedRandom => c.button(*r, &tr("ui.lobby.random", "RANDOM"), st),
-            LobbyAction::GenCycleSize => c.cycler(*r, &format!("{}KM", state.random.size * 5 / 256), st),
-            LobbyAction::GenCyclePlayers => c.cycler(*r, &format!("{}P", state.random.players), st),
-            LobbyAction::GenCycleStyle => c.cycler(*r, state.random.style.code(), st),
+            LobbyAction::GenCycleSize => {
+                c.cycler(*r, &format!("{}KM", state.random.size * 5 / 256), crate::mapgen::SIZES.len(), st)
+            }
+            LobbyAction::GenCyclePlayers => c.dropdown(*r, &format!("{}P", state.random.players), false, st),
+            LobbyAction::GenCycleStyle => c.dropdown(*r, state.random.style.code(), false, st),
             LobbyAction::GenerateMap => {
                 c.button(*r, &tr("ui.lobby.generate", "GENERATE"), WState { primary: true, ..st })
             }

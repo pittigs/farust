@@ -477,7 +477,6 @@ impl OptionsState {
 
 /// Row geometry of the Options body.
 struct OptLayout {
-    tabs: Vec<(Rect, OptTab)>,
     panel: Rect,
     label_w: f32,
     ctrl_x: f32,
@@ -492,17 +491,8 @@ impl OptLayout {
     fn new(w: f32, h: f32) -> Self {
         let f = Frame::new(w, h);
         let c = f.content;
-        let n = OptTab::ALL.len() as f32;
+        // The tab bar above the panel (`MenuState::opt_tab_rects`).
         let tab_h = 36.0;
-        let gap = 6.0;
-        let tab_w = ((c.w - gap * (n - 1.0)) / n).min(220.0);
-        let tabs_w = tab_w * n + gap * (n - 1.0);
-        let tx = c.x + (c.w - tabs_w) * 0.5;
-        let tabs = OptTab::ALL
-            .iter()
-            .enumerate()
-            .map(|(i, t)| (Rect::new(tx + i as f32 * (tab_w + gap), c.y, tab_w, tab_h), *t))
-            .collect();
         let panel = Rect::new(c.x, c.y + tab_h + 10.0, c.w, c.h - tab_h - 10.0);
         let inner_w = (panel.w - 48.0).min(1100.0);
         let ix = panel.x + (panel.w - inner_w) * 0.5;
@@ -513,8 +503,9 @@ impl OptLayout {
         let top = panel.y + 44.0;
         // Phase 94: 16 Graphics rows fit a 720p window with a 26 px pitch.
         let step = ((panel.h - 56.0) / MAX_ROWS as f32).clamp(26.0, 44.0);
-        let row_h = (step - 8.0).clamp(22.0, 32.0);
-        Self { tabs, panel, label_w, ctrl_x, ctrl_w, tag_x: ctrl_x + ctrl_w + 14.0, top, step, row_h }
+        // Phase 170: rows are at least 24 px (touch / pointer target).
+        let row_h = (step - 2.0).clamp(24.0, 34.0);
+        Self { panel, label_w, ctrl_x, ctrl_w, tag_x: ctrl_x + ctrl_w + 14.0, top, step, row_h }
     }
 
     fn row_rect(&self, i: usize) -> Rect {
@@ -532,10 +523,34 @@ impl MenuState {
         }
     }
 
+    /// Phase 170: the tab bar (each tab as wide as its label, centred; equal shares when the
+    /// labels do not fit).
+    fn opt_tab_rects(fonts: &Fonts, w: f32, h: f32, lang: &str) -> Vec<(Rect, OptTab)> {
+        let c = Frame::new(w, h).content;
+        let labels = Self::opt_tab_labels(lang);
+        let rs = crate::ui_kit::tab_rects(fonts, Rect::new(c.x, c.y, c.w, 36.0), &labels, 15.0);
+        let used = rs.last().map_or(0.0, |r| r.right() - c.x);
+        let dx = ((c.w - used) * 0.5).max(0.0).floor();
+        rs.into_iter().zip(OptTab::ALL).map(|(r, t)| (Rect::new(r.x + dx, r.y, r.w, r.h), t)).collect()
+    }
+
+    fn opt_tab_labels(lang: &str) -> Vec<String> {
+        OptTab::ALL
+            .iter()
+            .map(|t| {
+                let (k, fb) = t.label_key();
+                crate::loc::tr_lang(lang, k, fb)
+            })
+            .collect()
+    }
+
     pub(super) fn options_widgets(&self, w: f32, h: f32) -> Vec<(Rect, Action)> {
         let f = Frame::new(w, h);
         let l = OptLayout::new(w, h);
-        let mut out: Vec<(Rect, Action)> = l.tabs.iter().map(|(r, t)| (*r, Action::OptTab(*t))).collect();
+        let mut out: Vec<(Rect, Action)> = Self::opt_tab_rects(&self.fonts, w, h, &self.preview_lang())
+            .into_iter()
+            .map(|(r, t)| (r, Action::OptTab(t)))
+            .collect();
         for (i, row) in self.options.tab.rows().iter().enumerate() {
             out.push((l.row_rect(i), Self::opt_action(*row)));
         }
@@ -615,10 +630,20 @@ impl MenuState {
         true
     }
 
+    /// Phase 170: a number typed on a slider (clamped to the row's range, snapped to its step).
+    pub(super) fn set_slider_number(&mut self, row: OptRow, v: u32) {
+        let RowKind::Slider(lo, hi, step) = row.kind() else { return };
+        let v = v.clamp(u32::from(lo), u32::from(hi)) as u16;
+        let step = step.max(1);
+        let v = (lo + (v - lo + step / 2) / step * step).min(hi);
+        self.set_slider_value(row, v);
+        self.option_changed(row);
+    }
+
     /// Slider value at pointer `px` over the row widget `r` (snapped to the row's step).
     fn slider_at(row: OptRow, r: Rect, px: f32) -> Option<u16> {
         let RowKind::Slider(lo, hi, step) = row.kind() else { return None };
-        let track_w = (r.w - 56.0).max(20.0);
+        let track_w = (r.w - 64.0).max(20.0);
         let frac = ((px - r.x) / track_w).clamp(0.0, 1.0);
         let raw = f32::from(lo) + frac * f32::from(hi - lo);
         let snapped = ((raw / f32::from(step)).round() * f32::from(step)) as u16;
@@ -741,7 +766,7 @@ impl MenuState {
     }
 
     /// After a draft change: live preview and a status line saying when it takes effect.
-    fn option_changed(&mut self, row: OptRow) {
+    pub(super) fn option_changed(&mut self, row: OptRow) {
         self.publish_preview();
         let lang = self.preview_lang();
         let tr = |k: &str, fb: &str| crate::loc::tr_lang(&lang, k, fb);
@@ -869,11 +894,14 @@ impl MenuState {
         let (tk, tfb) = tab.label_key();
         c.titled_panel(l.panel, &tr(tk, tfb));
 
+        let tabs = Self::opt_tab_rects(c.fonts, c.w, c.h, &lang);
+        if let (Some((a, _)), Some((b, _))) = (tabs.first(), tabs.last()) {
+            let active = OptTab::ALL.iter().position(|t| *t == tab).unwrap_or(0);
+            c.tabs(Rect::new(a.x, a.y, b.right() - a.x, a.h), &Self::opt_tab_labels(&lang), active);
+        }
         for (r, act) in self.options_widgets(c.w, c.h) {
             let st = WState { hover: c.is_hover(r), ..Default::default() };
-            if let Action::OptTab(t) = act {
-                let (k, fb) = t.label_key();
-                c.button(r, &tr(k, fb), WState { active: t == tab, primary: t == tab, ..st });
+            if let Action::OptTab(_) = act {
                 continue;
             }
             match act {
@@ -886,14 +914,8 @@ impl MenuState {
             }
             let Some(row) = Self::row_of(act) else { continue };
             let (k, fb) = row.label_key();
-            let lbl = c.fonts.fit(bold(14.0), &tr(k, fb), l.label_w - 8.0);
-            c.text_in(
-                Rect::new(r.x - l.label_w - 16.0, r.y, l.label_w - 8.0, r.h),
-                bold(14.0),
-                &lbl,
-                theme::DIM,
-                Align::Left,
-            );
+            let (ls, lbl) = c.fonts.fit_shrink(bold(14.0), &tr(k, fb), l.label_w - 8.0, 10.5);
+            c.text_in(Rect::new(r.x - l.label_w - 16.0, r.y, l.label_w - 8.0, r.h), ls, &lbl, theme::DIM, Align::Left);
             self.draw_row(c, row, r, st, &lang);
             // An environment variable wins over the row (it is shown, not hidden); else when
             // the change takes effect (rows that are not live in the menu).
@@ -909,7 +931,7 @@ impl MenuState {
             {
                 let tw = (c.measure(bold(12.0), &tag) + 14.0).min(l.panel.right() - 12.0 - l.tag_x);
                 let tr_ = Rect::new(l.tag_x, r.y + (r.h - 20.0) * 0.5, tw, 20.0);
-                c.rect(tr_, [0.95, 0.82, 0.48, 0.14]);
+                c.rect(tr_, [0.95, 0.82, 0.48, 0.07]);
                 let tag = c.fonts.fit(bold(12.0), &tag, tw - 6.0);
                 c.text_in(tr_, bold(12.0), &tag, theme::GOLD, Align::Center);
             }
@@ -948,22 +970,31 @@ impl MenuState {
             _ => false,
         };
         match row.kind() {
-            RowKind::Toggle => c.checkbox(r, toggle(row), st),
+            RowKind::Toggle => c.toggle(r, toggle(row), st),
             RowKind::Slider(lo, hi, _) => {
                 let v = self.slider_value(row);
                 let frac = f32::from(v.saturating_sub(lo)) / f32::from((hi - lo).max(1));
-                c.slider(r, frac.clamp(0.0, 1.0), &self.slider_text(row), st);
+                let entry = self.kit.num_entry.as_ref().filter(|(n, _, _)| *n == row).map(|(_, t, e)| (t.as_str(), e));
+                c.slider_entry(r, frac.clamp(0.0, 1.0), &self.slider_text(row), entry, st);
             }
             RowKind::Cycle => {
+                let quality = |k: &str| match k {
+                    "off" => tr("ui.off", "OFF"),
+                    "low" => tr("ui.fr.preset_low", "LOW"),
+                    _ => tr("ui.fr.preset_high", "HIGH"),
+                };
                 let txt = match row {
                     OptRow::Preset => match GraphicsPreset::matching(d) {
                         Some(p) => p.label(lang),
                         None => tr("ui.opt.custom", "CUSTOM"),
                     },
                     OptRow::Resolution => format!("{}x{}", d.resolution.0, d.resolution.1),
-                    OptRow::Shadows => d.shadow_quality.key().to_string(),
-                    OptRow::Water => d.water_quality.key().to_string(),
-                    OptRow::Aa => d.aa.label().to_string(),
+                    OptRow::Shadows => quality(d.shadow_quality.key()),
+                    OptRow::Water => quality(d.water_quality.key()),
+                    OptRow::Aa => match d.aa {
+                        settings::AaMode::Off => tr("ui.off", "OFF"),
+                        a => a.label().to_string(),
+                    },
                     OptRow::RenderScale => match d.render_scale {
                         settings::RenderScale::Auto => tr("ui.opt.render_scale_auto", "AUTO (DYNAMIC)"),
                         p => p.label(),
@@ -979,7 +1010,10 @@ impl MenuState {
                         }
                         id => id.to_string(),
                     },
-                    OptRow::UiTheme => d.ui_theme.label().to_string(),
+                    OptRow::UiTheme => match d.ui_theme {
+                        settings::UiTheme::Modern => tr("ui.opt.theme_modern", "MODERN"),
+                        settings::UiTheme::Classic => tr("ui.opt.theme_classic", "CLASSIC"),
+                    },
                     OptRow::Language => crate::loc::language_display_name(lang),
                     OptRow::DefaultFaction => faction_label(d.default_faction),
                     OptRow::UiScale => {
@@ -997,7 +1031,16 @@ impl MenuState {
                     }
                     _ => String::new(),
                 };
-                c.cycler(r, &txt, st);
+                // Phase 170: more than three values open a dropdown.
+                if self.option_values(row).is_some() {
+                    c.dropdown(r, &txt, self.dropdown_open(Action::Opt(row)), st);
+                } else {
+                    let n = match row {
+                        OptRow::SteamAppId | OptRow::UiTheme => 2,
+                        _ => 3,
+                    };
+                    c.cycler(r, &txt, n, st);
+                }
             }
             RowKind::Text(field) => {
                 let (text, placeholder) = match row {
@@ -1007,7 +1050,7 @@ impl MenuState {
                     OptRow::MapsDir => (&d.maps_dir, tr("ui.opt.default_folder", "(default)")),
                     _ => (&d.mods_dir, crate::mods::default_mods_dir().display().to_string()),
                 };
-                c.text_field(r, text, self.focus == field, &placeholder, st);
+                self.field(c, r, text, field, &placeholder, st);
             }
             RowKind::Button => {
                 let txt = match row {
@@ -1099,7 +1142,7 @@ mod tests {
         // the folder of the game is picked by the setup wizard, `first_run_done` is internal).
         let rows = rows_by_setting_key();
         for k in crate::settings::KEYS {
-            if ["game_dir", "first_run_done"].contains(&k) {
+            if ["game_dir", "first_run_done", "table_sort"].contains(&k) {
                 continue;
             }
             assert!(rows.contains(&k), "settings key '{k}' has no Options row");
@@ -1118,7 +1161,7 @@ mod tests {
 
     #[test]
     fn sliders_snap_to_their_range_and_step() {
-        let r = Rect::new(100.0, 0.0, 356.0, 30.0); // track 300 px
+        let r = Rect::new(100.0, 0.0, 364.0, 30.0); // track 300 px
         assert_eq!(MenuState::slider_at(OptRow::EffectDensity, r, 100.0), Some(25));
         assert_eq!(MenuState::slider_at(OptRow::EffectDensity, r, 400.0), Some(200));
         assert_eq!(MenuState::slider_at(OptRow::EffectDensity, r, 9999.0), Some(200));
