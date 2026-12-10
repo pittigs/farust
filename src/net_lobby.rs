@@ -104,6 +104,10 @@ pub struct NetSlot {
     /// Index into [`faction_keys`] (the FA factions in lobby order, then mod factions).
     pub faction: u8,
     pub team: u8,
+    /// Phase 171: per-slot AI level (`Difficulty::ALL` index) and army colour 0..8.
+    /// Shared slot component with `crate::lobby::Slot`; MP adds ready/host state only.
+    pub ai: u8,
+    pub color: u8,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -250,7 +254,7 @@ impl NetLobbyState {
             sim_data: Vec::new(),
         };
         s.resize_slots(spots);
-        s.slots[0] = NetSlot { kind: NetSlotKind::Peer(HOST_ID), faction: host_faction % 4, team: 0 };
+        s.slots[0] = NetSlot { kind: NetSlotKind::Peer(HOST_ID), faction: host_faction % 4, team: 0, ai: 1, color: 0 };
         s
     }
 
@@ -258,7 +262,7 @@ impl NetLobbyState {
         let n = spots.clamp(2, MAX_SLOTS);
         while self.slots.len() < n {
             let i = self.slots.len();
-            self.slots.push(NetSlot { kind: NetSlotKind::Open, faction: (i % 4) as u8, team: i as u8 });
+            self.slots.push(NetSlot { kind: NetSlotKind::Open, faction: (i % 4) as u8, team: i as u8, ai: 1, color: i as u8 % 8 });
         }
         // Peers in removed slots move to free ones (or lose their slot: kicked by caller).
         let removed: Vec<NetSlot> = self.slots.drain(n..).collect();
@@ -267,7 +271,7 @@ impl NetLobbyState {
                 && let Some(free) = self.first_free()
             {
                 self.slots[free] =
-                    NetSlot { kind: NetSlotKind::Peer(id), faction: s.faction, team: self.slots[free].team };
+                    NetSlot { kind: NetSlotKind::Peer(id), faction: s.faction, team: self.slots[free].team, ai: 1, color: free as u8 % 8 };
             }
         }
     }
@@ -406,6 +410,60 @@ impl NetLobbyState {
         }
     }
 
+    /// Phase 171: per-slot AI level (shared slot component).
+    pub fn cycle_ai(&mut self, slot: usize) {
+        if let Some(s) = self.slots.get_mut(slot) {
+            s.ai = (s.ai + 1) % crate::skirmish_ai::Difficulty::ALL.len() as u8;
+        }
+    }
+
+    /// Phase 171: next colour not used by another active slot.
+    pub fn cycle_color(&mut self, slot: usize) {
+        if slot < self.slots.len() {
+            let cur = self.slots[slot].color;
+            for step in 1..=8u8 {
+                let c = (cur + step) % 8;
+                if self.slots.iter().enumerate().all(|(i, s)| i == slot || s.color != c || matches!(s.kind, NetSlotKind::Open | NetSlotKind::Closed)) {
+                    self.slots[slot].color = c;
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Phase 171: team preset over the active slots (shared with `crate::lobby`).
+    pub fn apply_team_preset(&mut self, p: crate::lobby::TeamPreset) {
+        let active: Vec<usize> =
+            (0..self.slots.len()).filter(|&i| !matches!(self.slots[i].kind, NetSlotKind::Open | NetSlotKind::Closed)).collect();
+        if let Some(teams) = p.teams(active.len()) {
+            for (pos, &i) in active.iter().enumerate() {
+                self.slots[i].team = teams[pos];
+            }
+        }
+    }
+
+    /// Phase 171: `(army, Difficulty)` for AI armies in handshake order.
+    pub fn handshake_ai_levels(&self) -> Vec<(crate::skirmish::ArmyId, crate::skirmish_ai::Difficulty)> {
+        let mut order: Vec<usize> = Vec::new();
+        if let Some(h) = self.slot_of(HOST_ID) {
+            order.push(h);
+        }
+        for (i, s) in self.slots.iter().enumerate() {
+            if matches!(s.kind, NetSlotKind::Peer(id) if id != HOST_ID) {
+                order.push(i);
+            }
+        }
+        order.extend(self.slots.iter().enumerate().filter(|(_, s)| s.kind == NetSlotKind::Ai).map(|(i, _)| i));
+        order
+            .iter()
+            .enumerate()
+            .filter(|(_, slot)| self.slots[**slot].kind == NetSlotKind::Ai)
+            .map(|(army, slot)| { let slot = *slot;
+                (army as crate::skirmish::ArmyId, crate::skirmish_ai::Difficulty::ALL[(self.slots[slot].ai as usize) % crate::skirmish_ai::Difficulty::ALL.len()])
+            })
+            .collect()
+    }
+
     /// Host: moves the occupant of `slot` to the next non-occupied slot (swapping kinds,
     /// keeping each spot's team).
     pub fn move_slot(&mut self, slot: usize) {
@@ -417,8 +475,8 @@ impl NetLobbyState {
             let to = (slot + k) % n;
             if !matches!(self.slots[to].kind, NetSlotKind::Peer(_)) {
                 let (a, b) = (self.slots[slot], self.slots[to]);
-                self.slots[slot] = NetSlot { kind: b.kind, faction: b.faction, team: a.team };
-                self.slots[to] = NetSlot { kind: a.kind, faction: a.faction, team: b.team };
+                self.slots[slot] = NetSlot { kind: b.kind, faction: b.faction, team: a.team, ai: b.ai, color: b.color };
+                self.slots[to] = NetSlot { kind: a.kind, faction: a.faction, team: b.team, ai: a.ai, color: a.color };
                 return;
             }
         }
@@ -668,6 +726,9 @@ pub(crate) fn encode_state(out: &mut Vec<u8>, s: &NetLobbyState) {
         }
         out.push(slot.faction);
         out.push(slot.team);
+        // Phase 171: per-slot AI level + colour (same-build peers; PROTOCOL_VERSION unchanged per Phase 171 rules).
+        out.push(slot.ai);
+        out.push(slot.color);
     }
     out.push(s.peers.len().min(16) as u8);
     for p in s.peers.iter().take(16) {
@@ -752,7 +813,9 @@ pub(crate) fn decode_state(d: &[u8], pos: &mut usize) -> Result<NetLobbyState, S
         };
         let faction = read_u8(d, pos)?;
         let team = read_u8(d, pos)?;
-        slots.push(NetSlot { kind, faction, team });
+        let ai = read_u8(d, pos)?;
+        let color = read_u8(d, pos)?;
+        slots.push(NetSlot { kind, faction, team, ai, color });
     }
     let np = read_u8(d, pos)? as usize;
     let mut peers = Vec::with_capacity(np);

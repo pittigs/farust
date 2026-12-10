@@ -861,9 +861,11 @@ fn layout(state: &LobbyState, w: f32, h: f32) -> LobbyLayout {
     let mut widgets = Vec::new();
     // Phase 171: browser toolbar (search, grid toggle, filters, sort, favourites).
     let tw = list_inner.w / 4.0;
-    widgets.push((Rect::new(list_inner.x, list.y + 30.0, list_inner.w * 0.52, 26.0), LobbyAction::FocusSearch));
-    widgets.push((Rect::new(list_inner.x + list_inner.w * 0.54, list.y + 30.0, list_inner.w * 0.22, 26.0), LobbyAction::ToggleGrid));
-    widgets.push((Rect::new(list_inner.x + list_inner.w * 0.78, list.y + 30.0, list_inner.w * 0.22, 26.0), LobbyAction::ToggleFavourite));
+    widgets.push((Rect::new(list_inner.x, list.y + 30.0, list_inner.w * 0.40, 26.0), LobbyAction::FocusSearch));
+    widgets.push((Rect::new(list_inner.x + list_inner.w * 0.41, list.y + 30.0, list_inner.w * 0.14, 26.0), LobbyAction::ToggleGrid));
+    widgets.push((Rect::new(list_inner.x + list_inner.w * 0.56, list.y + 30.0, list_inner.w * 0.14, 26.0), LobbyAction::ToggleFavourite));
+    widgets.push((Rect::new(list_inner.x + list_inner.w * 0.71, list.y + 30.0, list_inner.w * 0.14, 26.0), LobbyAction::ToggleFavOnly));
+    widgets.push((Rect::new(list_inner.x + list_inner.w * 0.86, list.y + 30.0, list_inner.w * 0.14, 26.0), LobbyAction::CycleSort));
     for (k, a) in [LobbyAction::CycleFilterPlayers, LobbyAction::CycleFilterSize, LobbyAction::CycleFilterTerrain, LobbyAction::CycleFilterSource].iter().enumerate() {
         widgets.push((Rect::new(list_inner.x + k as f32 * tw, list_inner.y - 4.0, tw - 4.0, 24.0), *a));
     }
@@ -912,7 +914,9 @@ fn layout(state: &LobbyState, w: f32, h: f32) -> LobbyLayout {
         widgets.push((Rect::new(cols[2], y, cols[3] - cols[2] - 6.0, SLOT_H - 4.0), LobbyAction::CycleTeam(i)));
         widgets.push((Rect::new(cols[3], y, cols[4] - cols[3] - 6.0, SLOT_H - 4.0), LobbyAction::CycleAi(i)));
         widgets.push((Rect::new(cols[4], y, cols[5] - cols[4] - 6.0, SLOT_H - 4.0), LobbyAction::CycleColor(i)));
-        widgets.push((Rect::new(cols[5], y, cols[6] - cols[5], SLOT_H - 4.0), LobbyAction::ToggleClosed(i)));
+        widgets.push((Rect::new(cols[5], y, (cols[6] - cols[5]) * 0.62, SLOT_H - 4.0), LobbyAction::ToggleClosed(i)));
+        let nxt = (i + 1) % state.slots.len().max(1);
+        widgets.push((Rect::new(cols[5] + (cols[6] - cols[5]) * 0.65, y, (cols[6] - cols[5]) * 0.35, SLOT_H - 4.0), LobbyAction::MoveSlot(i, nxt)));
     }
     // Phase 171: preset / randomize row above the slots.
     let py = slots.y + 26.0;
@@ -1172,7 +1176,15 @@ pub fn draw(c: &mut Canvas, state: &LobbyState) {
             LobbyAction::CycleAi(i) => {
                 let s = state.slots[i];
                 let d = crate::skirmish_ai::Difficulty::ALL[(s.ai as usize) % crate::skirmish_ai::Difficulty::ALL.len()];
-                c.dropdown(*r, d.name(), false, WState { disabled: s.kind != SlotKind::Ai, ..st });
+                let lbl = match d {
+                    crate::skirmish_ai::Difficulty::Easy => tr("ui.ai_level.easy", "Easy"),
+                    crate::skirmish_ai::Difficulty::Normal => tr("ui.ai_level.normal", "Normal"),
+                    crate::skirmish_ai::Difficulty::Hard => tr("ui.ai_level.hard", "Hard"),
+                    crate::skirmish_ai::Difficulty::Adaptive => tr("ui.ai_level.adaptive", "Adaptive"),
+                    crate::skirmish_ai::Difficulty::Legacy => tr("ui.ai_level.legacy", "Legacy"),
+                    other => other.name().to_string(),
+                };
+                c.dropdown(*r, &lbl, false, WState { disabled: s.kind != SlotKind::Ai, ..st });
             }
             LobbyAction::CycleColor(i) => {
                 c.button(*r, &tr("ui.lobby.colour_n", "Colour {n}").replace("{n}", &(state.slots[i].color + 1).to_string()), st)
@@ -1181,7 +1193,7 @@ pub fn draw(c: &mut Canvas, state: &LobbyState) {
                 let closed = state.slots[i].kind == SlotKind::Closed;
                 c.button(*r, &if closed { tr("ui.lobby.open_slot", "OPEN") } else { tr("ui.lobby.close_slot", "CLOSE") }, WState { active: closed, ..st })
             }
-            LobbyAction::MoveSlot(_, _) => {}
+            LobbyAction::MoveSlot(_, _) => c.button(*r, "↕", st),
             LobbyAction::ApplyPreset(p) => c.button(*r, p.key(), st),
             LobbyAction::RandomizeFactions => c.button(*r, &tr("ui.lobby.random_factions", "RANDOM FACTIONS"), st),
             LobbyAction::ToggleGrid => c.button(*r, &if state.grid_view { tr("ui.lobby.list_view", "LIST") } else { tr("ui.lobby.grid_view", "GRID") }, WState { active: state.grid_view, ..st }),
