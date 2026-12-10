@@ -322,6 +322,7 @@ ui.install.warn_sounds="Нет папки sounds: игра будет без з�
 ui.install.server_ok="Набор данных для сервера найден"
 ui.install.server_ok_detail="Всё, что читает сервер без окна, на месте (архивы симуляции и карты)."
 ui.install.server_not_needed="Серверу не нужно (отсутствует): {m}"
+ui.install.game_text="Тексты игры: {m} (подходит любой язык, в том числе в сетевой игре)"
 ui.install.wrong="В этой папке нет данных Forged Alliance"
 ui.install.wrong_detail="В ней нет папки gamedata. Выберите папку, куда установлен Forged Alliance."
 

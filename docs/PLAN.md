@@ -8945,11 +8945,112 @@ UI in 137 uses the 170 widget kit, so 137 waits for 170).
 - `.scm`/`.sca`/`.scmap` are binary and partly undocumented; REA/Ghidra are
   fallback tools only if header parsing stalls.
 
-### Phase 177 — Windows hardening from the first Windows-on-ARM run (in progress 2026-12-10)
-- Source: the first native run on the owner's Snapdragon X Elite laptop (Adreno X1-85, Windows 11
-  ARM64, German FA install). Sim hash matched (`35db8f2bd7a6faf2`); skirmish, menu and map work.
-- To fix: GPU particle count/compaction wrong on Qualcomm Vulkan (prefer DX12 / self-test with CPU
-  fallback); `loc_US.scd` in the MP data fingerprint and headless required set blocks non-English
-  installs; flaky broadcast/migration tests on Windows (and a possible `broadcast_code()` race);
-  tests writing into real user folders; content factions missing from every package; console
-  window opening next to the game from the Start menu.
+### Phase 177 — Windows hardening from the first Windows-on-ARM run (done on Linux 2026-12-10; Windows re-run pending)
+- Source: the first native run on the owner's Snapdragon X Elite laptop (Adreno X1-85, driver
+  31.0.76.0, Windows 11 ARM64, German FA install). Sim hash matched (`35db8f2bd7a6faf2`);
+  skirmish, menu and map work. No rules or protocol bump: `sim-run --ticks 10000 --hash` is
+  still `35db8f2bd7a6faf2`, RULES_VERSION 30, PROTOCOL_VERSION 31.
+- *GPU particles on Qualcomm Vulkan.* Both failures (12 vs 136 and 10 vs 14 visible quads)
+  match one pattern: the pool has 131,072 slots = 512 workgroups, so `cs_scan`'s outer loop
+  ran twice, and every particle counted in the second half (classes 2 and 3 start at groups
+  368 / 464) went missing. The driver lost the second iteration of a loop containing
+  `workgroupBarrier`. A review of the WGSL found no spec violation: every barrier was in
+  uniform control flow (the loop bound comes from a uniform buffer), the atomics were fenced,
+  and nothing assumed a subgroup size. Changes:
+  - `gpu_ctx`: Windows defaults to DX12 for every adapter (Vulkan only if DX12 has no
+    adapter; `WGPU_BACKEND` still wins). With both backends enabled, wgpu took the Vulkan
+    adapter first. All Windows adapters rather than only Qualcomm (`0x5143`): DX12 is the API
+    every Windows driver is certified for, browsers' WebGPU uses it on Windows, CI already
+    ran on DX12 (WARP), and a per-vendor choice would need a second instance. The instance
+    must be created exactly once (the Phase 154 loader crash).
+  - The scans no longer have barriers inside loops or workgroup atomics. There is one
+    unrolled Hillis-Steele `block_scan`. `cs_count` reduces with it, and `cs_scan` gives each
+    invocation a contiguous run of group counts (serial loops without barriers) around a
+    single block scan, so any group count works. `cs_write` uses the same block scan.
+  - A one-time startup self-test (`gpu_particles::self_test_passes`, cached per process,
+    called from `set_gpu_particles`). It runs 32 fixed particles (18 visible) across every
+    class range and both halves of the group counts, mixing dead and culled ones, and
+    compares count and order. On a miscount it falls back to the CPU particles and logs one `[gpu] particle
+    self-test …` line. `FARUST_PARTICLES=gpu-unchecked` skips it. `read_quads` clamps a
+    garbage count. A deliberately broken scan makes the self-test fail with exactly the
+    laptop's signature ("10 visible quads, expected 18").
+- *Non-English installs.* The sim reads nothing from `loc_*.scd`: map scripts' `LOC()` /
+  `LOCF()` return their argument, and only the UI and lint reports load `LocDb`.
+  `SIM_ARCHIVES` drops `loc_US.scd` (8 archives), so `install-check --headless` no longer
+  asks for it. `sim_data::compare` never compares a language archive from either side.
+  Compatibility: the wire list keeps a `loc_US.scd` slot (its hash, 0 when absent) at its
+  old place, so pre-177 builds see the same names in the same order. An old and a new build
+  with the same install agree. An old build still refuses a different language, exactly as
+  before. The handshake format is unchanged, so PROTOCOL_VERSION stays.
+  `data-fingerprint` lists the language archives found under "game text (not compared)".
+  `install-check` prints `Game text: loc_DE.scd (any language works, also in multiplayer)`,
+  a new loc key in all 11 tables, and adds `game_text` to `--json`. Runbook, server-data
+  script and server FIRST-RUN no longer list `loc_US`.
+- *Flaky network tests on Windows.*
+  - `broadcast_relay_applies_the_delay_and_catches_up_late_watchers`: the release bound now
+    comes from the measured send times. The upper bound is bundles past the delay when the
+    watch was answered; the lower bound is bundles past the delay plus 250 ms before it was
+    sent. The burst bound scales with the bundle count.
+  - `broadcast_continues_after_host_migration…`: a real race. The handoff runs on the
+    uploader thread, `opened` (the code) was published only after the back-fill, and
+    `Broadcaster::finish` stopped a pending handoff at once. A peer that ended its match
+    right after the migration therefore read an empty code, and the same pattern was in
+    `farust join`'s exit report. Now the code is published as soon as the rendezvous
+    accepts. `finish` lets a pending handoff keep retrying within its timeout and only then
+    stops it. The test and `main.rs` read the code after `finish_broadcast`.
+  - The test's handoff wait accepts `Ended` as well (the match could end between two
+    polls). It fails 5 s after every survivor has returned instead of at 180 s. Watcher
+    threads return errors instead of unwrapping them.
+  - `rv_read_exact` treats a reset/abort between frames (Windows' os error 10054 where Linux
+    says EOF) as "connection closed". Inside a frame it stays an error.
+  - Verification: 40/40 loops of both tests while the full suite ran, and 20/20 with 24
+    busy-loop processes on 20 cores (load ~25). A handoff delayed artificially by 3 s also
+    passes.
+- *Tests and real user folders.* In test builds `platform::config_home` / `data_home` /
+  `cache_home` resolve to a per-process sandbox (`<temp>/farust-test-home/<pid>-<ns>`), so
+  settings, saves, replays, ratings (`admin.token`), synced maps, mods and user maps all
+  land there. Later runs sweep it: dead process on Linux, or older than 12 h anywhere.
+  `savegame::data_dir` ignores the checkout's `fa-unpack/` in tests. The matchmaking test
+  servers moved into the sandbox (the loose `%TEMP%\farust_mm_queue_*`). The crash test's
+  release child gets every per-user folder variable. Guard test:
+  `platform::tests::tests_never_resolve_real_user_folders`. A full `cargo test --release`
+  wrote nothing new under `~/.config/farust`, `~/.local/share/farust` or `~/.cache/farust`.
+- *Content factions in every package.* `faction::content_dir_candidates`, in order:
+  `FARUST_CONTENT_DIR`, `<exe dir>/content/farust-content`,
+  `<exe dir>/../share/farust/content/…` (AppImage `usr/share`, Flatpak `/app/share`),
+  macOS `Contents/Resources/content/…`, then `./content` and the checkout.
+  - `package.sh` stages the package without `src/` (Python kit scripts and art masters,
+    20 MB; `content_pack::is_shipped` already excludes them from the manifest) and verifies
+    it with `farust asset check` when the binary runs on the host. That covers every
+    tar.gz / zip, including the server build, and the AppImage gets `usr/share/farust/content`.
+  - `package.ps1` stages and checks the same set, and the WiX `Files` harvest picks it up
+    (~2,350 files). The Flatpak manifest installs it into `/app/share/farust/content`.
+  - The release workflow checks every archive (and the AppImage) for `mod_info.lua` and the
+    absence of `src/`. The MSI smoke test runs `asset check` on the installed copy.
+  - Size: 106 MB on disk, ~32 MB packed. The Linux tar.gz grew to 46 MB.
+  - The presentation audit run from a staged folder outside the checkout gives the same
+    coverage as from the checkout.
+- *Console window.* The new `src/bin/frontier-rift.rs` (`frontier-rift.exe`,
+  `windows_subsystem = "windows"`) starts `farust.exe` next to it with `CREATE_NO_WINDOW`,
+  forwards the arguments, inherited redirection and the exit code, and shows a message box
+  if the engine is missing. The MSI shortcuts point at it, and the zip ships it. `farust.exe`
+  stays a console program, because a GUI-subsystem `farust.exe` with `AttachConsole` is not
+  waited for by `cmd.exe` or PowerShell's `&`. That breaks prompts, `%ERRORLEVEL%` /
+  `$LASTEXITCODE`, CI's smoke test and the release steps, and in-process code cannot fix
+  it. `default-run = "farust"` keeps `cargo run`. The launcher gets the same icon and
+  version resource as `farust.exe` (build.rs links them into every bin).
+- *Golden fix (from the Windows test session).* RELEASE.md's `skirmish SCMP_001` golden
+  becomes `9e04e8ecad30693b` (rules v30; the same on Linux and on the laptop's x64 build).
+  `0fe934990406d829` dates from Phase 57. The PLAN lines quoting it are dated history and
+  stay.
+- Checks: `cargo fmt --check`, clippy 1.100 `-D warnings` (host, `x86_64-pc-windows-gnu`,
+  `aarch64-apple-darwin`), full `cargo test --release` (1181 passed, 0 failed, 8 ignored).
+- **Open — Windows re-run on the laptop:**
+  1. Particle tests and the self-test line on default DX12, plus `WGPU_BACKEND=vulkan` to
+     see whether the unrolled scan fixes Qualcomm Vulkan or the fallback engages.
+  2. A German install with `install-check --headless` and LAN join to an English host.
+  3. The two network tests in a loop under load.
+  4. A full test run leaving `%APPDATA%\farust`, `%LOCALAPPDATA%\farust` and
+     `%TEMP%\farust_mm_*` untouched.
+  5. The MSI from CI: Start menu entry without a console, content factions present, and
+     `farust.exe version > out.txt`.

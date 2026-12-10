@@ -5290,8 +5290,9 @@ pub(crate) mod tests {
         );
         let cfg = |g: &Path| MapSyncCfg { game_dir: g.to_path_buf(), cache_dir: cache.0.join("maps"), progress: None };
         let hs = handshake(2, 2, 88, 30).with_sim_data(&host_game.0);
-        assert_eq!(hs.sim_data.len(), crate::sim_data::SIM_ARCHIVES.len());
-        assert!(hs.sim_data.iter().all(|a| a.hash != 0));
+        // Phase 177: the sim archives plus the never-compared legacy `loc_US.scd` slot.
+        assert_eq!(hs.sim_data.len(), crate::sim_data::SIM_ARCHIVES.len() + 1);
+        assert!(hs.sim_data.iter().filter(|a| !crate::sim_data::is_language_archive(&a.name)).all(|a| a.hash != 0));
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap().to_string();

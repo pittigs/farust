@@ -62,9 +62,11 @@ Windows players download `frontier-rift-<version>-windows-<x64|arm64>.msi`; the 
 - [ ] Cross-platform lockstep: host on Linux, join from Windows and macOS
       (`farust host 0.0.0.0:15000 SCMP_001 --players 3 --headless-ticks 6000`, then
       `farust join HOST:15000` on each): all peers print the same final hash.
-- [ ] With game data: `farust skirmish SCMP_001` → `hash: 0fe934990406d829` (or a
-      documented new golden after an intentional rules change, with `RULES_VERSION`
-      and `PROTOCOL_VERSION` bumped).
+- [ ] With game data: `farust skirmish SCMP_001` → `hash: 9e04e8ecad30693b` (rules v30;
+      re-measured 2026-12-10 on Linux x86_64 and on Windows 11 ARM64 with an x64 build — the
+      Phase 57 value `0fe934990406d829` predates later rules versions), or a documented new
+      golden after an intentional rules change, with `RULES_VERSION` and `PROTOCOL_VERSION`
+      bumped.
 - [ ] Campaign: `farust mission missions/x1ca_001.farust-mission --human-ai hard` →
       `Victory(0)`, all six primary objectives complete.
 - [ ] Campaign shell: `farust campaign --op X1CA_001 --human-ai hard --progress /tmp/p.ini`

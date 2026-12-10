@@ -187,6 +187,7 @@ ui.install.warn_sounds="Kein sounds-Ordner: das Spiel bleibt stumm."
 ui.install.server_ok="Server-Datensatz gefunden"
 ui.install.server_ok_detail="Alles, was ein Server ohne Fenster liest, ist vorhanden (Simulationsarchive und Karten)."
 ui.install.server_not_needed="Für einen Server nicht nötig (fehlt): {m}"
+ui.install.game_text="Spieltexte: {m} (jede Sprache geht, auch im Mehrspieler)"
 ui.install.wrong="Keine Forged-Alliance-Daten in diesem Ordner"
 ui.install.wrong_detail="Er hat keinen gamedata-Ordner. Wähle den Ordner, in dem Forged Alliance installiert ist."
 

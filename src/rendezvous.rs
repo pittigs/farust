@@ -742,6 +742,16 @@ fn rv_read_exact(stream: &mut impl Read, buf: &mut [u8], frame_started: bool, wh
             Ok(0) => return Err(format!("net read {what}: connection closed")),
             Ok(n) => filled += n,
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            // Phase 177: Windows reports a peer that closed with unread data (or vanished) as
+            // a reset (os error 10054) where Linux usually returns EOF. Between frames that is
+            // the same end of stream; inside a frame it stays an error (the frame is cut).
+            Err(e)
+                if matches!(e.kind(), std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted)
+                    && !frame_started
+                    && filled == 0 =>
+            {
+                return Err(format!("net read {what}: connection closed ({e})"));
+            }
             Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
                 if !frame_started && filled == 0 {
                     return Err(format!("net read {what}: TimedOut ({e})"));
@@ -2446,6 +2456,24 @@ mod tests {
         assert!(matches!(recv_msg(&mut r).unwrap(), RvMsg::Lookup { code } if code == "ABCD-2345"));
         drop(writer.join().unwrap());
         assert!(recv_msg(&mut r).unwrap_err().contains("connection closed"));
+        // Phase 177: a reset between frames (what Windows reports instead of EOF) is the same
+        // end of stream; a reset inside a frame stays a cut frame.
+        struct Reset(Vec<u8>);
+        impl Read for Reset {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                if self.0.is_empty() {
+                    return Err(io::Error::from(io::ErrorKind::ConnectionReset));
+                }
+                let n = buf.len().min(self.0.len());
+                buf[..n].copy_from_slice(&self.0[..n]);
+                self.0.drain(..n);
+                Ok(n)
+            }
+        }
+        let e = rv_read_frame_from(&mut Reset(Vec::new())).unwrap_err();
+        assert!(e.contains("connection closed"), "{e}");
+        let e = rv_read_frame_from(&mut Reset(vec![9, 0, 0, 0, 1])).unwrap_err();
+        assert!(!e.contains("connection closed"), "{e}");
 
         let rv = RendezvousServer::bind("127.0.0.1:0").unwrap();
         let rv_addr = rv.local_addr().to_string();

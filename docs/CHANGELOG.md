@@ -10,6 +10,18 @@ of every phase are in `docs/PLAN.md`.
 
 ### rules v29 — current (protocol v31, replay header v9, settings schema 16)
 
+- **Phase 177: Windows hardening** (no rules or protocol change). From the first native run
+  on a Snapdragon X Elite laptop: Windows now renders through DX12 by default
+  (`WGPU_BACKEND` still overrides), and a one-time startup check falls back to CPU particles
+  if a driver miscounts the compute particles (Qualcomm's Vulkan driver did). A German (or
+  any non-English) Forged Alliance install can join an English host: the game text archives
+  (`loc_*.scd`) are no longer part of the multiplayer data check or of
+  `install-check --headless` (`data-fingerprint` still lists them). The original factions
+  (Bloom, Lattice, Rustborn) now ship in every download (zip, tar.gz, MSI, AppImage,
+  Flatpak). The Start menu entry no longer opens a console window next to the game (new
+  launcher `frontier-rift.exe`; `farust.exe` keeps the command line). Fixed a race where a
+  peer that took over a broadcast after a host migration could report no broadcast code.
+  Tests no longer write into your real settings / data / cache folders.
 - **Phase 167: Windows installer** (no rules change). Windows downloads are now an MSI
   installer for x64 and Windows on ARM (`frontier-rift-<version>-windows-<x64|arm64>.msi`):
   installs into Program Files, adds a Start menu entry and an optional desktop shortcut,

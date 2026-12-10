@@ -643,7 +643,8 @@ impl MigratingClient {
     }
 
     /// Phase 107: the broadcast this peer took over as the new host (its code; empty until
-    /// the rendezvous accepted the handoff).
+    /// the rendezvous accepted the handoff, which runs in the background: call
+    /// [`Self::finish_broadcast`] first for the final answer).
     pub fn broadcast_code(&self) -> Option<String> {
         self.broadcast.as_ref().map(Broadcaster::code)
     }
@@ -1535,8 +1536,10 @@ mod tests {
                     let mut w = hs_world(&hs);
                     let mut core = LockstepCore::from_handshake(&w, &hs);
                     let result = run_headless(&mut t, &mut core, &mut w, hs.tick_limit);
-                    let took_over = t.broadcast_code();
+                    // Phase 177: the handoff completes in the background; `finish` waits for
+                    // it, so the code is read afterwards (reading it first raced on Windows).
                     let finished = t.finish_broadcast(Duration::from_secs(30));
+                    let took_over = t.broadcast_code();
                     (hs.assigned_army, result, w.tick(), t.migrations().to_vec(), took_over, finished)
                 })
             })
@@ -1544,22 +1547,24 @@ mod tests {
 
         let spawn_watcher = |live: bool| {
             let (rv_addr, code) = (rv_addr.clone(), code.clone());
-            std::thread::spawn(move || {
-                let (mut obs, ohs) = RelayObserver::watch(&rv_addr, &code).unwrap();
+            // Phase 177: errors are returned, not unwrapped in the thread (a feed reset after
+            // another assertion failed was reported as a second panic).
+            std::thread::spawn(move || -> Result<_, String> {
+                let (mut obs, ohs) = RelayObserver::watch(&rv_addr, &code)?;
                 let mut w = hs_world(&ohs);
                 let mut core = LockstepCore::from_handshake(&w, &ohs);
                 assert_eq!(core.local_army, RELAY_OBSERVER_ARMY);
                 let r = if live {
-                    run_watch_headless(&mut obs, &mut core, &mut w, ohs.tick_limit).unwrap()
+                    run_watch_headless(&mut obs, &mut core, &mut w, ohs.tick_limit)?
                 } else {
                     let mut all = std::collections::VecDeque::new();
-                    while let Some(b) = obs.next_bundle().unwrap() {
+                    while let Some(b) = obs.next_bundle()? {
                         all.push_back(b);
                     }
                     let mut rec = super::super::broadcast::tests::Recorded(all);
-                    run_watch_headless(&mut rec, &mut core, &mut w, ohs.tick_limit).unwrap()
+                    run_watch_headless(&mut rec, &mut core, &mut w, ohs.tick_limit)?
                 };
-                (r, ohs.join_turn)
+                Ok((r, ohs.join_turn))
             })
         };
         let mut watchers: Vec<_> = (0..15).map(|i| spawn_watcher(i < 2)).collect();
@@ -1567,15 +1572,28 @@ mod tests {
         let row = listed.iter().find(|l| l.code == code).expect("the broadcast is listed");
         assert_eq!(row.label, "LOOP (3 players)");
 
-        // Five more join once the upload was handed to the new host.
+        // Five more join once the upload was handed to the new host. Phase 177: a handoff
+        // that is already over (`Ended`, the survivors finished between two polls on a loaded
+        // machine) counts too, and once every survivor has returned there is nothing left to
+        // wait for (fail now instead of at the deadline).
         let t0 = Instant::now();
         let mut seen_handoff_state = false;
+        let mut survivors_done: Option<Instant> = None;
         loop {
             let rows = list_broadcasts(&rv_addr, 50).unwrap();
             let row = rows.iter().find(|l| l.code == code).expect("still listed");
             seen_handoff_state |= row.state == BroadcastState::Handoff;
-            if row.handoffs == 1 && row.state == BroadcastState::Live {
+            if row.handoffs == 1 && row.state != BroadcastState::Handoff {
                 break;
+            }
+            // The survivors return only after `finish_broadcast`, i.e. after the handoff
+            // completed or gave up: a few seconds for the listing to catch up, then fail.
+            if clients.iter().all(|c| c.is_finished()) {
+                let since = *survivors_done.get_or_insert_with(Instant::now);
+                assert!(
+                    since.elapsed() < Duration::from_secs(5),
+                    "every survivor returned, but the broadcast was never handed off: {row:?}"
+                );
             }
             assert!(t0.elapsed() < Duration::from_secs(180), "the broadcast was never handed off: {row:?}");
             std::thread::sleep(Duration::from_millis(20));
@@ -1597,7 +1615,11 @@ mod tests {
                 assert_eq!((took_over, finished), (&None, &None));
             }
         }
-        let results: Vec<_> = watchers.into_iter().map(|w| w.join().unwrap()).collect();
+        let results: Vec<_> = watchers
+            .into_iter()
+            .enumerate()
+            .map(|(i, w)| w.join().unwrap().unwrap_or_else(|e| panic!("relay observer {i}: {e}")))
+            .collect();
         assert_eq!(results.len(), 20);
         for (i, (r, _)) in results.iter().enumerate() {
             assert_eq!((r.hash, r.tick), (hash, limit), "relay observer {i} after the handoff");

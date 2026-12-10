@@ -69,7 +69,8 @@ keeps the Windows downloads as build artifacts). None of them contains Forged Al
   `%APPDATA%\farust` and stay when you uninstall. The installer is **not code-signed yet**, so
   Windows SmartScreen warns "Windows protected your PC": click **More info → Run anyway**.
   Prefer no installer? `frontier-rift-<version>-windows-<x86_64|aarch64>.zip` is the same game
-  as a portable folder: unzip and run `farust.exe`.
+  as a portable folder: unzip and run `frontier-rift.exe` (no console window; `farust.exe` is
+  the same game plus the command line).
 - **Linux:** `Frontier_Rift-<version>-x86_64.AppImage`, or
   `frontier-rift-<version>-linux-<arch>.tar.gz` (x86_64, aarch64).
 - **macOS:** `frontier-rift-<version>-darwin-arm64.tar.gz` (Apple Silicon) or

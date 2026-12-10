@@ -4910,10 +4910,15 @@ impl GpuSceneResources {
     }
 
     /// Phase 78: switches between the compute particle pool (`on`, caller checked support) and
-    /// the CPU fallback. Returns whether the pool is on.
+    /// the CPU fallback. Returns whether the pool is on (Phase 177: off when the one-time
+    /// self-test failed on this device).
     pub(crate) fn set_gpu_particles(&mut self, device: &wgpu::Device, on: bool) -> bool {
         if on && self.particles.is_none() {
-            self.particles = Some(crate::gpu_particles::GpuParticlePool::new(device, &self.queue));
+            // Phase 177: a one-time compaction self-test; CPU particles if this driver miscounts.
+            let mut pool = crate::gpu_particles::GpuParticlePool::new(device, &self.queue);
+            if crate::gpu_particles::self_test_passes(&mut pool, device) {
+                self.particles = Some(pool);
+            }
         } else if !on {
             self.particles = None;
         }
