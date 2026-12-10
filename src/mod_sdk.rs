@@ -114,7 +114,8 @@ fn suggest<'a>(key: &str, known: &[&'a str]) -> Option<&'a str> {
 /// Context of one check: what the mod defines.
 struct Ctx<'a> {
     rep: &'a mut CheckReport,
-    buffs: &'a BTreeSet<String>,
+    /// The mod's `BuffBlueprint`s by name.
+    buffs: &'a BTreeMap<String, Value>,
 }
 
 impl Ctx<'_> {
@@ -158,42 +159,74 @@ impl Ctx<'_> {
                 continue;
             };
             self.unknown_keys(&format!("{at}.Affects.{name}"), a, KNOWN_AFFECT_KEYS, false);
-            let mut weapons = a.get("Weapons").map(Value::string_list).unwrap_or_default();
-            if let Some(w) = a.get_str("Weapons") {
-                weapons.push(w.to_string());
+            self.weapon_filter(&format!("{at}.Affects.{name}"), affect, a, labels);
+        }
+    }
+
+    /// The `Weapons` filter of one affect entry; `labels` = weapon labels of the unit the buff
+    /// lands on (`None`: unknown, e.g. aura receivers or a buff file on its own).
+    fn weapon_filter(&mut self, at: &str, affect: BuffAffect, a: &Value, labels: Option<&BTreeSet<String>>) {
+        let mut weapons = a.get("Weapons").map(Value::string_list).unwrap_or_default();
+        if let Some(w) = a.get_str("Weapons") {
+            weapons.push(w.to_string());
+        }
+        if !weapons.is_empty() && !affect.is_weapon() {
+            self.rep.warnings.push(format!("{at}: Weapons only applies to weapon affects"));
+        }
+        if let Some(labels) = labels {
+            for w in weapons.iter().filter(|w| !labels.contains(*w)) {
+                self.rep.warnings.push(format!("{at}: no weapon labelled '{w}' on this unit"));
             }
-            if !weapons.is_empty() && !affect.is_weapon() {
-                self.rep.warnings.push(format!("{at}.Affects.{name}: Weapons only applies to weapon affects"));
-            }
-            if let Some(labels) = labels {
-                for w in weapons.iter().filter(|w| !labels.contains(*w)) {
-                    self.rep.warnings.push(format!("{at}.Affects.{name}: no weapon labelled '{w}' on this unit"));
+        }
+    }
+
+    /// Checks a `Buffs = { 'Name', { inline }, .. }` list (entries in order) and returns every
+    /// resolved buff table with a label for messages. Named buffs are checked against `labels`
+    /// here (their file was checked on its own); inline ones fully.
+    fn buff_refs(&mut self, at: &str, v: Option<&Value>, labels: Option<&BTreeSet<String>>) -> Vec<(String, Value)> {
+        let Some(v) = v else { return Vec::new() };
+        let items: Vec<&Value> = match v {
+            Value::Table { entries, .. } => entries.iter().filter(|e| e.key.is_none()).map(|e| &e.value).collect(),
+            other => vec![other],
+        };
+        let mut out = Vec::new();
+        for (i, item) in items.into_iter().enumerate() {
+            match item {
+                Value::Str(n) => match self.buffs.get(n).cloned() {
+                    None => self.rep.errors.push(format!(
+                        "{at}[{i}]: buff '{n}' is not defined (add a `BuffBlueprint {{ Name = '{n}', .. }}` file under units/)"
+                    )),
+                    Some(b) => {
+                        let bat = format!("{at}[{i}] ('{n}')");
+                        if let Some(aff) = b.get("Affects") {
+                            for (name, a) in aff.keyed_tables() {
+                                // The file itself was checked already: only the labels here.
+                                if let (Some(_), Some(labels)) = (BuffAffect::parse(name), labels) {
+                                    let mut ws = a.get("Weapons").map(Value::string_list).unwrap_or_default();
+                                    ws.extend(a.get_str("Weapons").map(str::to_string));
+                                    for w in ws.iter().filter(|w| !labels.contains(*w)) {
+                                        self.rep.warnings.push(format!(
+                                            "{bat}.Affects.{name}: no weapon labelled '{w}' on this unit"
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                        out.push((bat, b));
+                    }
+                },
+                t @ Value::Table { .. } => {
+                    let bat = format!("{at}[{i}]");
+                    self.buff_table(&bat, t, labels);
+                    out.push((bat, t.clone()));
                 }
+                other => self.rep.errors.push(format!("{at}[{i}]: expected a buff name or table, got {other:?}")),
             }
         }
+        out
     }
 
-    fn buff_refs(&mut self, at: &str, v: Option<&Value>, labels: &BTreeSet<String>) -> usize {
-        let Some(v) = v else { return 0 };
-        let mut names = v.string_list();
-        if let Value::Str(s) = v {
-            names.push(s.clone());
-        }
-        for n in &names {
-            if !self.buffs.contains(n) {
-                self.rep.errors.push(format!(
-                    "{at}: buff '{n}' is not defined (add a `BuffBlueprint {{ Name = '{n}', .. }}` file under units/)"
-                ));
-            }
-        }
-        let inline = v.table_list();
-        for (i, t) in inline.iter().enumerate() {
-            self.buff_table(&format!("{at}[{i}]"), t, Some(labels));
-        }
-        names.len() + inline.len()
-    }
-
-    fn auras(&mut self, at: &str, v: &Value, labels: &BTreeSet<String>) {
+    fn auras(&mut self, at: &str, v: &Value) {
         let mut list: Vec<(String, &Value)> = Vec::new();
         if let Some(a) = v.get("Aura") {
             list.push((format!("{at}.Aura"), a));
@@ -205,19 +238,18 @@ impl Ctx<'_> {
         }
         for (where_, a) in list {
             self.unknown_keys(&where_, a, KNOWN_AURA_KEYS, false);
-            let n = self.buff_refs(&format!("{where_}.Buffs"), a.get("Buffs"), labels);
-            if a.get_f64("Radius").unwrap_or(0.0) <= 0.0 || n == 0 {
+            // Aura buffs land on other units: their weapon labels are unknown here.
+            let buffs = self.buff_refs(&format!("{where_}.Buffs"), a.get("Buffs"), None);
+            if a.get_f64("Radius").unwrap_or(0.0) <= 0.0 || buffs.is_empty() {
                 self.rep.errors.push(format!("{where_}: an aura needs Radius > 0 and Buffs — this one is ignored"));
             }
             let period = a.get_f64("Period").unwrap_or(5.0);
-            if let Some(b) = a.get("Buffs") {
-                for t in b.table_list() {
-                    let d = t.get_f64("Duration").unwrap_or(-1.0);
-                    if d > 0.0 && d < period {
-                        self.rep.warnings.push(format!(
-                            "{where_}: an inline buff lasts {d} s but the aura re-applies it only every {period} s (it flickers)"
-                        ));
-                    }
+            for (bat, b) in &buffs {
+                let d = b.get_f64("Duration").unwrap_or(-1.0);
+                if d > 0.0 && d < period {
+                    self.rep.warnings.push(format!(
+                        "{bat}: the buff lasts {d} s but {where_} re-applies it only every {period} s (it flickers)"
+                    ));
                 }
             }
         }
@@ -227,7 +259,7 @@ impl Ctx<'_> {
         let at = id.to_string();
         let weapons = root.get("Weapon").map(Value::table_list).unwrap_or_default();
         let labels: BTreeSet<String> = weapons.iter().filter_map(|w| w.get_str("Label").map(str::to_string)).collect();
-        self.auras(&at, root, &labels);
+        self.auras(&at, root);
         let enh = root.get("Enhancements");
         let enh_names: BTreeSet<String> = enh
             .map(|e| e.keyed_tables().into_iter().map(|(n, _)| n.to_string()).filter(|n| n != "Slots").collect())
@@ -273,8 +305,8 @@ impl Ctx<'_> {
             if e.get_f64("BuildTime").unwrap_or(0.0) <= 0.0 {
                 self.rep.warnings.push(format!("{eat}: no BuildTime (installs almost instantly)"));
             }
-            self.buff_refs(&format!("{eat}.Buffs"), e.get("Buffs"), &labels);
-            self.auras(&eat, e, &labels);
+            self.buff_refs(&format!("{eat}.Buffs"), e.get("Buffs"), Some(&labels));
+            self.auras(&eat, e);
             let caps_teleport = e.get("CommandCaps").and_then(|c| c.get_bool("RULEUCC_Teleport")).unwrap_or(false);
             if caps_teleport || name == "Teleporter" {
                 let econ = root.get("Economy");
@@ -339,8 +371,8 @@ pub fn check_mod(dir: &Path, game_dir: Option<&Path>) -> Result<CheckReport, Str
             }
         }
     }
-    let names: BTreeSet<String> = buffs.keys().cloned().collect();
-    let mut ctx = Ctx { rep: &mut rep, buffs: &names };
+    let named: BTreeMap<String, Value> = buffs.iter().map(|(n, (_, v))| (n.clone(), v.clone())).collect();
+    let mut ctx = Ctx { rep: &mut rep, buffs: &named };
     for (n, (path, root)) in &buffs {
         ctx.buff_table(&format!("{path} ({n})"), root, None);
     }
@@ -369,7 +401,11 @@ pub fn check_mod(dir: &Path, game_dir: Option<&Path>) -> Result<CheckReport, Str
             }
         }
     } else if game_dir.is_some() {
-        rep.notes.push("no Forged Alliance data found: catalog checks skipped".into());
+        rep.notes.push(if rep.errors.is_empty() {
+            "no Forged Alliance data found: catalog checks (merge targets, roster) skipped".into()
+        } else {
+            "catalog checks (merge targets, roster) run once the errors above are fixed".into()
+        });
     }
     Ok(rep)
 }
@@ -470,7 +506,8 @@ pub fn ensure_unit(cat: &mut Catalog, m: &Mod, id: &str) -> Result<(), String> {
 
 fn fmt_world(v: i64) -> String {
     let w = v as f64 / SCALE as f64;
-    if (w - w.round()).abs() < 0.005 { format!("{}", w.round() as i64) } else { format!("{w:.1}") }
+    let t = format!("{w:.2}");
+    t.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
 /// Weapon labels of a live unit, in `Unit::weapons` order (base weapons, then the installed
@@ -481,7 +518,8 @@ fn weapon_labels(t: &UnitType, installed: &[String]) -> Vec<String> {
     v
 }
 
-fn describe_unit(w: &Skirmish, id: UnitId) -> String {
+/// One status line; `fired` = fire cycles counted per weapon index (test unit only).
+fn describe_unit(w: &Skirmish, id: UnitId, fired: Option<&[u32]>) -> String {
     let Some(u) = w.unit(id) else { return "destroyed".into() };
     let t = w.catalog().get(&u.type_id);
     let installed: Vec<String> = u.enh.installed.iter().map(|(_, n)| n.clone()).collect();
@@ -493,7 +531,11 @@ fn describe_unit(w: &Skirmish, id: UnitId) -> String {
     if u.enh.regen_per_tick != 0 {
         s += &format!(" regen {}/s", fmt_world(u.enh.regen_per_tick * TICK_HZ as i64));
     }
-    s += &format!(" speed {}", fmt_world(u.speed * TICK_HZ as i64));
+    s += &format!(" speed {} vision {}", fmt_world(u.speed * TICK_HZ as i64), fmt_world(u.vision_radius));
+    let upkeep = u.enh.upkeep_per_tick + if u.shield_max_hp > 0 { u.shield_upkeep } else { 0 };
+    if upkeep > 0 {
+        s += &format!(" upkeep {} E/s", fmt_world(upkeep * TICK_HZ as i64));
+    }
     let ws: Vec<String> = u
         .weapons
         .iter()
@@ -502,7 +544,11 @@ fn describe_unit(w: &Skirmish, id: UnitId) -> String {
             let label = labels.get(i).cloned().unwrap_or_else(|| format!("#{i}"));
             let range = (wp.range_sq as f64).sqrt() as i64;
             let rof = if wp.reset > 0 { TICK_HZ as f64 / wp.reset as f64 } else { 0.0 };
-            format!("{label} dmg {} rng {} {rof:.2}/s", fmt_world(wp.damage), fmt_world(range))
+            let mut d = format!("{label} dmg {} rng {} {rof:.2}/s", fmt_world(wp.damage), fmt_world(range));
+            if let Some(n) = fired.and_then(|f| f.get(i)) {
+                d += &format!(" fired {n}");
+            }
+            d
         })
         .collect();
     if !ws.is_empty() {
@@ -600,41 +646,35 @@ pub fn run_sandbox(cat: Catalog, o: &SandboxOpts, out: &mut dyn FnMut(String)) -
             format!(", {} enemy unit(s) attack-moving in from {} to the east", enemies.len(), o.distance)
         }
     ));
-    out(format!("t=0s  {}", describe_unit(&w, hero)));
+    out(format!("t=0s  {}", describe_unit(&w, hero, None)));
     let mut queue: std::collections::VecDeque<String> = o.enhance.iter().cloned().collect();
     let mut pending: Option<String> = None;
     let mut installed = Vec::new();
     let mut teleport_sent = false;
     let mut teleported = false;
     let mut fired = 0u32;
+    let mut shots: Vec<u32> = Vec::new();
+    let mut cooldowns: Vec<u32> = Vec::new();
     let mut buffs_seen = BTreeSet::new();
     let total = o.seconds * TICK_HZ;
     let every = o.every.max(1) * TICK_HZ;
+    let now = |w: &Skirmish| format!("{:.1}", w.tick() as f64 / TICK_HZ as f64);
     while w.tick() < total {
         fill(&mut w);
         let Some(h) = w.unit(hero) else {
-            out(format!("t={}s  {} destroyed", w.tick() / TICK_HZ, o.unit));
+            out(format!("t={}s  {} destroyed", now(&w), o.unit));
             break;
         };
-        let have: Vec<String> = h.enh.installed.iter().map(|(_, n)| n.clone()).collect();
-        if let Some(p) = &pending
-            && have.contains(p)
-        {
-            out(format!("t={:.1}s  installed {p}: {}", w.tick() as f64 / TICK_HZ as f64, describe_unit(&w, hero)));
-            installed.push(p.clone());
-            pending = None;
-        }
+        let (hpos, missiles) = ((h.pos.x, h.pos.y), h.silo_missiles);
         if pending.is_none()
             && let Some(next) = queue.pop_front()
         {
             if !w.apply_command_direct(0, Command::Enhance { unit: hero, name: next.clone() }) {
                 return Err(format!("the engine refused enhancement '{next}' (prerequisite / slot?)"));
             }
-            out(format!("t={:.1}s  installing {next}", w.tick() as f64 / TICK_HZ as f64));
+            out(format!("t={}s  installing {next}", now(&w)));
             pending = Some(next);
         }
-        let h = w.unit(hero).unwrap();
-        let (hpos, missiles) = ((h.pos.x, h.pos.y), h.silo_missiles);
         if let Some((x, z)) = o.teleport
             && !teleport_sent
             && pending.is_none()
@@ -642,19 +682,11 @@ pub fn run_sandbox(cat: Catalog, o: &SandboxOpts, out: &mut dyn FnMut(String)) -
         {
             let ok = w.apply_command_direct(0, Command::Teleport { units: vec![hero], x: x * u, y: z * u });
             out(format!(
-                "t={:.1}s  teleport to {x},{z}: {}",
-                w.tick() as f64 / TICK_HZ as f64,
+                "t={}s  teleport to {x},{z}: {}",
+                now(&w),
                 if ok { "charging" } else { "refused (the unit cannot teleport / out of range)" }
             ));
             teleport_sent = true;
-        } else if teleport_sent
-            && !teleported
-            && let Some((x, z)) = o.teleport
-            && (hpos.0 - x * u).abs() <= 2 * u
-            && (hpos.1 - z * u).abs() <= 2 * u
-        {
-            out(format!("t={:.1}s  arrived at {x},{z}", w.tick() as f64 / TICK_HZ as f64));
-            teleported = true;
         }
         if o.launch && missiles > 0 {
             let target = enemies.iter().filter_map(|e| w.unit(*e)).map(|e| (e.pos.x, e.pos.y)).next();
@@ -662,7 +694,7 @@ pub fn run_sandbox(cat: Catalog, o: &SandboxOpts, out: &mut dyn FnMut(String)) -
                 && w.apply_command_direct(0, Command::LaunchMissile { unit: hero, x, y })
             {
                 fired += 1;
-                out(format!("t={:.1}s  missile launched", w.tick() as f64 / TICK_HZ as f64));
+                out(format!("t={}s  missile launched", now(&w)));
             }
         }
         for id in std::iter::once(hero).chain(allies.iter().copied()) {
@@ -671,8 +703,35 @@ pub fn run_sandbox(cat: Catalog, o: &SandboxOpts, out: &mut dyn FnMut(String)) -
             }
         }
         w.step();
+        // Events of this tick first, then the periodic status line.
+        if let Some(h) = w.unit(hero) {
+            // A weapon's cooldown jumps up when it fires: count fire cycles per weapon.
+            shots.resize(h.weapons.len(), 0);
+            cooldowns.resize(h.weapons.len(), 0);
+            for (k, wp) in h.weapons.iter().enumerate() {
+                if wp.cooldown > cooldowns[k] {
+                    shots[k] += 1;
+                }
+                cooldowns[k] = wp.cooldown;
+            }
+            let have = h.enh.installed.iter().any(|(_, n)| Some(n) == pending.as_ref());
+            if have && let Some(p) = pending.take() {
+                out(format!("t={}s  installed {p}: {}", now(&w), describe_unit(&w, hero, None)));
+                installed.push(p);
+            }
+            if teleport_sent
+                && !teleported
+                && let Some((x, z)) = o.teleport
+                && (h.pos.x - x * u).abs() <= 2 * u
+                && (h.pos.y - z * u).abs() <= 2 * u
+                && (hpos.0 - x * u).abs() > 2 * u
+            {
+                out(format!("t={}s  arrived at {x},{z}", now(&w)));
+                teleported = true;
+            }
+        }
         if w.tick() % every == 0 {
-            let mut line = format!("t={}s  {}", w.tick() / TICK_HZ, describe_unit(&w, hero));
+            let mut line = format!("t={}s  {}", w.tick() / TICK_HZ, describe_unit(&w, hero, Some(&shots)));
             if !allies.is_empty() {
                 let live: Vec<_> = allies.iter().filter_map(|a| w.unit(*a)).collect();
                 let buffed = live.iter().filter(|a| !a.buffs.is_empty()).count();
@@ -689,7 +748,7 @@ pub fn run_sandbox(cat: Catalog, o: &SandboxOpts, out: &mut dyn FnMut(String)) -
                     }
                 );
                 if let Some(a) = live.first() {
-                    line += &format!(" — e.g. {}", describe_unit(&w, a.id));
+                    line += &format!(" — e.g. {}", describe_unit(&w, a.id, None));
                 }
             }
             if !enemies.is_empty() {

@@ -37,8 +37,13 @@ uploads your mod as a hash-verified bundle; players find and install it with dep
 Run a private index in a second terminal (nothing leaves your machine):
 
 ```sh
-farust rendezvous 127.0.0.1:15999 --mods-dir ./test-index
+farust rendezvous 127.0.0.1:15999 --mods-dir ./test-index/mods \
+    --ratings-dir ./test-index/ratings --replay-dir ./test-index/replays
 ```
+
+(The `--ratings-dir` / `--replay-dir` options keep the test server's publisher names and
+replays in the test folder instead of your farust data folder. Stop the server with Ctrl+C
+when you are done; delete `./test-index` to start over.)
 
 Then, in the first terminal:
 
@@ -49,15 +54,30 @@ farust mod info my-mod-uid --rendezvous 127.0.0.1:15999
 farust mod install my-mod-uid --mods-dir ./test-install --rendezvous 127.0.0.1:15999
 ```
 
-`publish` prints the **index entry** (uid, version, name, author, publisher, file count, size,
-SHA-256 of the bundle). `install` resolves dependencies, downloads, verifies the SHA-256 and the
-content hash, and writes `./test-install/<uid>/` (add `--enable` to also enable it in your
-settings). Check that the installed copy works: `farust mod check ./test-install/<uid>`.
+`publish` prints the **index entry**: uid, version, name, author, publisher, description, file
+count, bundle size, downloads and the first 16 hex digits of the bundle's SHA-256, e.g.
+
+```text
+published to 127.0.0.1:15999:
+field-medic-rig 1.0.0  "Field Medic Rig"  by Your Name (published by YOUR_NAME)
+    A UEF support unit with a healing aura and three enhancements.
+    3 file(s), 4061 bytes, 0 download(s), sha256 0d20e034a04e276e
+```
+
+Publishing the same content again is a no-op; different content under the same version is
+refused. `install` resolves dependencies, downloads, verifies the SHA-256 and the
+content hash, and writes `./test-install/<uid>/` with a `.farust-index` marker file (so a later
+`install` may update that folder; a folder without the marker — one you made by hand — is never
+overwritten). Check that the installed copy works: `farust mod check ./test-install/<uid>` and
+`farust --mod ./test-install/<uid> …`. `--enable` (and the `farust mods enable <uid>` hint
+`install` prints) refer to your configured mods folder; for a copy elsewhere use
+`farust mods enable ./test-install/<uid>` (a path also works) or `--mod`.
 
 `--name` is your publisher name (1–24 letters, digits, `_ - .`), registered to your machine key on first use. The first publisher of a uid owns
 it: only the same name **and** the same machine key may publish new versions (the key is
-created on first use in your farust data folder; `FARUST_MM_KEY` overrides it — keep it if
-you move machines). Versions are immutable: to change a published mod, raise `version`.
+created on first use in your farust data folder as `matchmaking/player.key`; the environment
+variable `FARUST_MM_KEY` overrides it with a 64-bit number, hex with `0x` or decimal, e.g.
+`FARUST_MM_KEY=0x5eed1234` — keep the same key if you move machines). Versions are immutable: to change a published mod, raise `version`.
 
 ### Publish for real
 

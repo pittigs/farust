@@ -135,6 +135,23 @@ fn mod_check_reports_typos_and_dangling_references() {
             },
         }",
     );
+    s.write(
+        "units/BAD0102/BAD0102_unit.bp",
+        "UnitBlueprint {
+            Categories = { 'UEF', 'MOBILE', 'LAND' },
+            Weapon = { { Label = 'Zapper', Damage = 5, MaxRadius = 10 } },
+            Aura = { Radius = 10, Period = 2, Buffs = { 'Short' } },
+            Enhancements = { Slots = { RCH = {} }, Core = { Slot = 'RCH', BuildTime = 5, Buffs = { 'Lens' } } },
+        }",
+    );
+    s.write(
+        "units/buffs/short.bp",
+        "BuffBlueprint { Name = 'Short', Duration = 1, Affects = { Regen = { Add = 2 } } }",
+    );
+    s.write(
+        "units/buffs/lens.bp",
+        "BuffBlueprint { Name = 'Lens', Affects = { MaxRadius = { Add = 4, Weapons = { 'Zaper' } } } }",
+    );
     s.write("units/buffs/fast.bp", "-- a comment first\nBuffBlueprint { Name = 'Fast', Stacks = 'SOMETIMES', Affects = { MoveMult = { Mult = 2, Mlt = 3 } } }");
     let rep = check_mod(&s.0, None).unwrap();
     let all = format!("{:#?}", rep);
@@ -151,6 +168,9 @@ fn mod_check_reports_typos_and_dangling_references() {
         "Stacks 'SOMETIMES'",
         "unknown key 'Mlt' (did you mean 'Mult'?)",
         "ignored by the engine (display / FA script keys): Icon",
+        "BAD0102.Aura.Buffs[0] ('Short'): the buff lasts 1 s but BAD0102.Aura re-applies it only every 2 s",
+        "BAD0102.Enhancements.Core.Buffs[0] ('Lens').Affects.MaxRadius: no weapon labelled 'Zaper'",
+        "Plating.Buffs[0].Affects.Damage: no weapon labelled 'Cannon'",
     ] {
         assert!(all.contains(needle), "missing {needle:?} in {all}");
     }

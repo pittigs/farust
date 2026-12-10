@@ -113,6 +113,15 @@ Notes:
   enhancement in the same slot makes an upgrade chain.
 - An enhancement costs `BuildCostMass` / `BuildCostEnergy` and `BuildTime` work at the
   unit's `Economy.BuildRate`.
+- An enhancement may consist of only its cost: e.g. one whose whole effect is enabling an
+  `EnabledByEnhancement` weapon is valid.
+- A weapon only fires at targets within its `MaxRadius`; one shorter than the enemy's range
+  may never fire in a fight (the sandbox's `fired N` count shows it, §6).
+- A **beam** (`BeamLifetime`) hits once per 0.1 s tick of its lifetime plus once: `0.2` → 3
+  hits, `0.3` → 4 hits per shot.
+- **Cloak** makes the unit invisible to enemy vision and untargetable, except by enemy omni
+  sensors (and detection fields); **radar stealth** hides it from enemy radar. Both, and
+  stealth / cloak fields, cost `MaintenanceConsumptionPerSecondEnergy` while installed.
 
 ## 4. The buffs
 
@@ -205,7 +214,8 @@ t=30s  hp 653.1/700 shield 0/600 regen 1/s speed 3 | ...
 end at 60s: MRL0101 alive, enhancements installed: [Overclock, Aegis, Blink], teleported: true, missiles fired: 0, enemies left: 0/4, buffs seen: [MedicField], state hash 40ef325ec145b378
 ```
 
-How to read it: `hp` current/max (Overclock's `MaxHealth` +200; Gun damage 15 × 1.5 = 22.5
+How to read it (every status line also shows `vision`, and `upkeep … E/s` while an
+enhancement costs maintenance energy; weapons show `fired N` = fire cycles so far): `hp` current/max (Overclock's `MaxHealth` +200; Gun damage 15 × 1.5 = 22.5
 at twice the rate; the Arc beam appears), `shield` current/max,
 `regen` hp/s, `speed` world units/s; per weapon its label, damage per shot, range and shots
 per second (a **beam** shows the damage of all its hits per shot: `BeamLifetime = 0.2` hits
@@ -270,7 +280,7 @@ All keys are in the [ability reference](reference/abilities.md).
 | Teleport | unit `General.CommandCaps.RULEUCC_Teleport = true` or enhancement `CommandCaps = { RULEUCC_Teleport = true }`; cost / time from `Economy.TeleportEnergyMod / TeleportMassMod / TeleportTimeMod`, range `TeleportMaxRange` |
 | Stealth / cloak | enhancement `RadarStealth = true`, `Cloak = true`, fields `RadarStealthFieldRadius`, `CloakFieldRadius` (pay `MaintenanceConsumptionPerSecondEnergy`) |
 | Extra weapon | a weapon with `EnabledByEnhancement = 'Name'` |
-| Missile launcher | a weapon with `ManualFire = true, CountedProjectile = true, MaxProjectileStorage = 2, ProjectileEconomy = { BuildCostMass = 50, BuildCostEnergy = 500, BuildTime = 20 }` |
+| Missile launcher | a weapon with `ManualFire = true, CountedProjectile = true, Damage = 300, MaxRadius = 60, MaxProjectileStorage = 2, ProjectileEconomy = { BuildCostMass = 50, BuildCostEnergy = 500, BuildTime = 20 }` (no `ProjectileId` needed); missiles are built at the unit's `BuildRate`, the sandbox fires them with `--launch` |
 | Production | enhancement `ProductionPerSecondMass` / `ProductionPerSecondEnergy`, or a `MassProduction` / `EnergyProduction` buff |
 
 ## Troubleshooting
@@ -284,6 +294,8 @@ All keys are in the [ability reference](reference/abilities.md).
 | sandbox: "the engine refused enhancement" | its `Prerequisite` is not installed yet (list it first) or the slot is taken |
 | sandbox: "teleport ... refused" | no teleport ability installed, or the target is beyond `TeleportMaxRange` |
 | the aura buff flickers on and off | buff `Duration` shorter than the aura `Period` |
-| a `Weapons = { 'Gun' }` buff changes nothing | the label does not match the weapon's `Label` (`farust unit ID` lists FA labels) |
+| a `Weapons = { 'Gun' }` buff changes nothing | the label does not match the weapon's `Label` (`mod check` warns for the unit's own enhancements; `farust unit ID` lists FA labels) |
+| a weapon shows `fired 0` in the sandbox | out of range (`MaxRadius` shorter than the distance it fights at), or it targets other layers (`FireTargetLayerCapsTable`) |
+| sandbox: energy upkeep has no effect | the sandbox gives army 0 unlimited energy; it shows the `upkeep` figure instead |
 | "nothing can build it" | the unit lacks the faction category or `BUILTBYTIER1FACTORY` + `MOBILE LAND` |
 | a merged FA unit changed the wrong weapon | `Weapon` entries merge by position: write empty tables `{}` for the weapons before it |

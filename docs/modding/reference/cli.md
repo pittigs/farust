@@ -2,7 +2,7 @@
 
 # CLI reference for modders
 
-Commands a modder uses, with their usage line from `farust --help`. `--mod DIR|NAME` (repeatable, any command) loads a mod for that run without enabling it; `GAME_DIR` is the Forged Alliance install (found automatically, see `farust platform`).
+Commands a modder uses, with their usage line from `farust --help`. `--mod DIR|NAME` (repeatable) loads a mod for that run without enabling it, in every command that loads the game's units, maps or modes (`unit` / `units` read only Forged Alliance's own archive); `GAME_DIR` is the Forged Alliance install (found automatically, see `farust platform`).
 
 ## `farust mods`
 
@@ -38,7 +38,7 @@ farust mod publish DIR [--name NAME] | search [TEXT] [--sort name|newest|downloa
 
 ## `farust rendezvous`
 
-Run a rendezvous server (also a local mod index to test publishing).
+Run a rendezvous server (also a local mod index to test publishing: give it `--mods-dir`, `--ratings-dir` and `--replay-dir` in a test folder).
 
 ```text
 farust rendezvous [BIND_ADDR] [--replay-dir DIR] [--max-replay-mb N] [--max-storage-mb N] [--ratings-dir DIR] [--match-ticks N] [--maps-1v1 A,B] [--maps-2v2 A,B] [--mods-dir DIR] [--max-mods-mb N]
@@ -119,7 +119,7 @@ farust mapgen --seed S --size 5|10|20 --players 2-8 [--style land|lakes|islands|
 
 ## `farust unit`
 
-Print a unit blueprint (FA data).
+Print an FA unit's stats and weapon labels (Forged Alliance's own units only).
 
 ```text
 farust unit <ID> [FILE.scd]

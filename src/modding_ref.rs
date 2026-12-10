@@ -1091,7 +1091,10 @@ pub const MODDER_COMMANDS: &[(&str, &str)] = &[
         "Spawn a mod unit in a headless test match, install its enhancements, print what its abilities do.",
     ),
     ("mod publish", "Publish / search / inspect / install mods on a rendezvous mod index."),
-    ("rendezvous", "Run a rendezvous server (also a local mod index to test publishing)."),
+    (
+        "rendezvous",
+        "Run a rendezvous server (also a local mod index to test publishing: give it `--mods-dir`, `--ratings-dir` and `--replay-dir` in a test folder).",
+    ),
     ("modding-ref", "Regenerate or check this reference."),
     ("skirmish", "Headless AI matches (`--mod DIR` loads your mod; `--built` lists what each army built)."),
     ("mission", "Play a mission headless."),
@@ -1101,7 +1104,7 @@ pub const MODDER_COMMANDS: &[(&str, &str)] = &[
     ("maps", "List stock, mod and user maps."),
     ("map-lint", "Validate a map folder."),
     ("mapgen", "Generate a random map folder."),
-    ("unit", "Print a unit blueprint (FA data)."),
+    ("unit", "Print an FA unit's stats and weapon labels (Forged Alliance's own units only)."),
     ("factions", "The faction registry, including mod factions."),
     ("faction new", "Scaffold a faction mod (see the faction kit)."),
     ("asset import", "Import art / audio into a content package."),
@@ -1304,8 +1307,9 @@ fn render_cli() -> String {
     o.push_str("# CLI reference for modders\n\n");
     o.push_str(
         "Commands a modder uses, with their usage line from `farust --help`. `--mod DIR|NAME` \
-         (repeatable, any command) loads a mod for that run without enabling it; `GAME_DIR` is the \
-         Forged Alliance install (found automatically, see `farust platform`).\n\n",
+         (repeatable) loads a mod for that run without enabling it, in every command that loads the \
+         game's units, maps or modes (`unit` / `units` read only Forged Alliance's own archive); \
+         `GAME_DIR` is the Forged Alliance install (found automatically, see `farust platform`).\n\n",
     );
     for (cmd, what) in MODDER_COMMANDS {
         let _ = writeln!(o, "## `farust {cmd}`\n\n{what}\n\n```text");

@@ -58,7 +58,7 @@ UnitBlueprint {
 
 Find blueprint ids with `farust roster --faction uef` (every playable unit with its id, tier
 and name) or `farust units --search "medium tank"` (searches the description), and look at a
-unit's stats and weapon labels with `farust unit UEL0201`. Inside `Weapon = { … }` a merge goes by position: the
+unit's stats and weapon labels with `farust unit UEL0201` (FA units only). Inside `Weapon = { … }` a merge goes by position: the
 first table changes the unit's first weapon, and so on.
 
 To **add** a unit, give it a new id (convention: 3 letters + 4 digits, e.g. `RBL0101`, or
@@ -67,7 +67,12 @@ new unit.
 
 ## Try a mod without installing it
 
-Every command accepts `--mod DIR` (repeatable) to load a mod for that one run:
+`--mod DIR` (repeatable, before or after the command) loads a mod for that one run, in every
+command that loads the game's units, maps or modes — `skirmish`, `mission`, `mission-lint`,
+`challenge`, `modes`, `maps`, `roster`, `factions`, `host`, the menu. (`unit` / `units` read
+only Forged Alliance's own archive; for a mod unit use `farust --mod DIR roster --faction uef`
+or the sandbox in [Ability mods](ability-mods.md).) `skirmish` prints a
+`mod: <name> v<version> (<uid>) #<hash>` line, so you can see it took effect.
 
 ```sh
 farust mod check my_mod                                   # static checks (errors, typos)

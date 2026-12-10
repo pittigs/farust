@@ -331,7 +331,13 @@ fn main() {
     }
     if let Err(e) = result {
         eprintln!("error: {e}");
-        print_usage();
+        // Phase 116: the whole command list only for an unknown command; any other error
+        // (which names its own usage where it is a usage error) gets a one-line hint.
+        if e.starts_with("unknown command") {
+            print_usage();
+        } else {
+            eprintln!("(`farust --help` lists every command)");
+        }
         std::process::exit(1);
     }
 }
@@ -1817,6 +1823,12 @@ fn cmd_skirmish(args: &[String]) -> Result<(), String> {
     }
     let load_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
+    // Phase 116: say which mods are loaded (also with --quiet), so `--mod DIR` visibly took effect.
+    if !has_flag(args, "--json") {
+        for m in &world.catalog().mods {
+            println!("mod:      {m}");
+        }
+    }
     if !quiet {
         println!(
             "map:      {} ({}) {}x{} | {} land mass points | grid {}x{} blocked={}",
