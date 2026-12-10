@@ -6485,9 +6485,9 @@ model only changes between matches and its snapshot is part of the match setup.
   15-game runs — model and bandit both start empty and learn between games from the
   finished replays; no counter-plan is committed before the model has 3 games — plus a
   15-game hard control on run 0's seeds, ~6 workers. Per-run sequences (games 1–15,
-  W = Nemesis win): run 0 `LLL WW DWW WWW WWW WW`, run 1 `LWL WWW WWW WWW WWW`,
-  run 2 `WWW WWW WWW WWW WWW`, run 3 `WWL WWW WWW WWW WWW`, run 4 `LWL WWL WWL WWW`,
-  run 5 `WWL WWD WWW WWW WW` (the test prints every game's picked plan). Pooled:
+  W = Nemesis win): run 0 `LLL WWD WWW WWW WWW`, run 1 `LWL WWW WWW WWW WWW`,
+  run 2 `WWW WWW WWW WWW WWW`, run 3 `WWL WWW WWW WWW WWW`, run 4 `LWL WWL WWL WWL WWW`,
+  run 5 `WWL WWW WDW WWW WWW` (the test prints every game's picked plan). Pooled:
   **games 1–3: 9/18 (≤ 50 % ✓); games 13–15: 18/18 (≥ 80 % ✓)**; hard control 5/15 with
   halves 3/7 and 2/8 (flat; the identical hard-profile opening games of the Nemesis runs
   went 9/18, so hard-profile play against this stand-in pools to 14/33 ≈ 42 %). All 105
