@@ -723,7 +723,7 @@ fn play134_cfg(
                 .collect::<Vec<_>>()
             {
                 produced += 1;
-                let ty = if cfg.arty_every > 0 && produced % cfg.arty_every == 0 { "RA" } else { "RT" };
+                let ty = if cfg.arty_every > 0 && produced.is_multiple_of(cfg.arty_every) { "RA" } else { "RT" };
                 let cmd = Command::Produce { factory: fid, unit_type: ty.into(), count: 4 };
                 rec.record(tick, 0, &cmd);
                 world.issue(0, cmd);
