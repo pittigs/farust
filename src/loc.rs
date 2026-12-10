@@ -2754,4 +2754,43 @@ pub fn draw(c: &mut Canvas, r: Rect, st: WState) {
         set_thread_language(None);
         assert_eq!(thread_language(), None);
     }
+
+    /// Phase 169 (U-02): the front-end shell's strings are translated in every non-Latin
+    /// table (ru / cn / tw / kr), so a new shell key cannot ship with its English value
+    /// copied in. Brand names and pure placeholders are allowed.
+    #[test]
+    fn shell_strings_are_not_left_in_english() {
+        const SHELL: &[&str] = &[
+            "ui.hub.",
+            "ui.side.",
+            "ui.about.",
+            "ui.dlg.",
+            "ui.mod.",
+            "ui.prof.",
+            "ui.steam.",
+            "playtest.",
+            "ui.friends.",
+            "ui.tournaments.",
+            "ui.menu.",
+            "ui.opt.",
+        ];
+        const SAME_OK: &[&str] = &["STEAM", "FRONTIER RIFT", "{n} bp"];
+        let us = &farust_table("us").unwrap().entries;
+        let mut bad = Vec::new();
+        for lang in ["ru", "cn", "tw", "kr"] {
+            let t = &farust_table(lang).unwrap().entries;
+            for (k, v) in us {
+                let letters = v.chars().filter(|c| c.is_ascii_alphabetic()).count();
+                if SHELL.iter().any(|p| k.starts_with(p))
+                    && letters >= 2
+                    && !SAME_OK.contains(&v.as_str())
+                    && t.get(k).is_none_or(|x| x == v)
+                {
+                    bad.push(format!("{lang}: {k}"));
+                }
+            }
+        }
+        bad.sort();
+        assert!(bad.is_empty(), "shell strings left in English: {bad:?}");
+    }
 }

@@ -25,10 +25,12 @@ pub enum OptTab {
     Network,
     Accessibility,
     Interface,
+    /// Phase 169: build, install and setup facts (moved here from the main menu's side panel).
+    About,
 }
 
 impl OptTab {
-    pub const ALL: [OptTab; 7] = [
+    pub const ALL: [OptTab; 8] = [
         Self::Graphics,
         Self::Audio,
         Self::Camera,
@@ -36,6 +38,7 @@ impl OptTab {
         Self::Network,
         Self::Accessibility,
         Self::Interface,
+        Self::About,
     ];
 
     pub fn key(self) -> &'static str {
@@ -47,6 +50,7 @@ impl OptTab {
             Self::Network => "network",
             Self::Accessibility => "accessibility",
             Self::Interface => "interface",
+            Self::About => "about",
         }
     }
 
@@ -64,6 +68,7 @@ impl OptTab {
             Self::Network => ("ui.opt.tab_network", "NETWORK"),
             Self::Accessibility => ("ui.opt.tab_accessibility", "ACCESSIBILITY"),
             Self::Interface => ("ui.opt.tab_interface", "INTERFACE"),
+            Self::About => ("ui.opt.tab_about", "ABOUT"),
         }
     }
 
@@ -105,11 +110,14 @@ impl OptTab {
                 R::FafOrderFeedback,
             ],
             Self::Network => &[R::PlayerName, R::LastHost, R::Rendezvous, R::ForceRelay, R::SteamAppId, R::ChatFilter],
-            Self::Accessibility => &[R::Colorblind, R::UnitOutline, R::Subtitles, R::UiScale, R::MouseSwap],
+            Self::Accessibility => {
+                &[R::Colorblind, R::UnitOutline, R::Subtitles, R::UiScale, R::MouseSwap, R::ReducedMotion]
+            }
             Self::Interface => &[
                 R::PanelSymbols,
                 R::BattlefieldSymbols,
                 R::UiTheme,
+                R::MenuBackdrop,
                 R::Language,
                 R::DefaultFaction,
                 R::RecordReplays,
@@ -121,6 +129,7 @@ impl OptTab {
                 R::ModManager,
                 R::SetupWizard,
             ],
+            Self::About => &[],
         }
     }
 }
@@ -187,6 +196,9 @@ pub enum OptRow {
     Subtitles,
     UiScale,
     MouseSwap,
+    /// Phase 169: no menu transitions / backdrop drift; the main-menu backdrop scene.
+    ReducedMotion,
+    MenuBackdrop,
     UiTheme,
     Language,
     DefaultFaction,
@@ -276,6 +288,8 @@ impl OptRow {
             R::Subtitles => "subtitles",
             R::UiScale => "ui_scale",
             R::MouseSwap => "mouse_swap",
+            R::ReducedMotion => "reduced_motion",
+            R::MenuBackdrop => "menu_backdrop",
             R::UiTheme => "ui_theme",
             R::Language => "language",
             R::DefaultFaction => "default_faction",
@@ -315,6 +329,7 @@ impl OptRow {
             | R::BattlefieldSymbols
             | R::Subtitles
             | R::MouseSwap
+            | R::ReducedMotion
             | R::RecordReplays
             | R::CrashReports
             | R::UpdateCheck => RowKind::Toggle,
@@ -328,6 +343,7 @@ impl OptRow {
             | R::SteamAppId
             | R::UiScale
             | R::UiTheme
+            | R::MenuBackdrop
             | R::Language
             | R::DefaultFaction => RowKind::Cycle,
             R::Gamma => RowKind::Slider(settings::GAMMA_MIN_X100, settings::GAMMA_MAX_X100, 1),
@@ -422,6 +438,8 @@ impl OptRow {
             R::Subtitles => ("ui.subtitles", "Subtitles"),
             R::UiScale => ("ui.ui_scale", "UI Scale"),
             R::MouseSwap => ("ui.mouse_swap", "Swap Mouse Buttons"),
+            R::ReducedMotion => ("ui.opt.reduced_motion", "Reduced Motion"),
+            R::MenuBackdrop => ("ui.opt.menu_backdrop", "Menu Backdrop"),
             R::UiTheme => ("ui.ui_theme", "UI Theme"),
             R::Language => ("ui.language", "Language"),
             R::DefaultFaction => ("ui.default_faction", "Default Faction"),
@@ -710,6 +728,12 @@ impl MenuState {
             OptRow::BattlefieldSymbols => d.battlefield_symbols = !d.battlefield_symbols,
             OptRow::Subtitles => d.subtitles = !d.subtitles,
             OptRow::MouseSwap => d.mouse_swap = !d.mouse_swap,
+            OptRow::ReducedMotion => d.reduced_motion = !d.reduced_motion,
+            OptRow::MenuBackdrop => {
+                let all = settings::MenuBackdrop::ALL;
+                let i = all.iter().position(|b| *b == d.menu_backdrop).unwrap_or(0);
+                d.menu_backdrop = all[(i + 1) % all.len()];
+            }
             OptRow::RecordReplays => d.record_replays = !d.record_replays,
             OptRow::CrashReports => d.crash_reports = !d.crash_reports,
             OptRow::UpdateCheck => d.update_check = !d.update_check,
@@ -940,6 +964,18 @@ impl MenuState {
         if tab == OptTab::Controls {
             self.draw_mouse_legend(c, &l);
         }
+        if tab == OptTab::About {
+            self.draw_about(
+                c,
+                Rect::new(
+                    l.ctrl_x - l.label_w - 16.0,
+                    l.top,
+                    l.label_w + 16.0 + l.ctrl_w,
+                    l.panel.bottom() - l.top - 12.0,
+                ),
+                &lang,
+            );
+        }
         c.footer_status(&f, &self.status, if self.status_err { theme::bad() } else { theme::good() });
     }
 
@@ -964,6 +1000,7 @@ impl MenuState {
             OptRow::BattlefieldSymbols => d.battlefield_symbols,
             OptRow::Subtitles => d.subtitles,
             OptRow::MouseSwap => d.mouse_swap,
+            OptRow::ReducedMotion => d.reduced_motion,
             OptRow::RecordReplays => d.record_replays,
             OptRow::CrashReports => d.crash_reports,
             OptRow::UpdateCheck => d.update_check,
@@ -1014,6 +1051,7 @@ impl MenuState {
                         settings::UiTheme::Modern => tr("ui.opt.theme_modern", "MODERN"),
                         settings::UiTheme::Classic => tr("ui.opt.theme_classic", "CLASSIC"),
                     },
+                    OptRow::MenuBackdrop => super::shell::backdrop_label(d.menu_backdrop, lang),
                     OptRow::Language => crate::loc::language_display_name(lang),
                     OptRow::DefaultFaction => faction_label(d.default_faction),
                     OptRow::UiScale => {
@@ -1130,7 +1168,8 @@ mod tests {
     fn every_row_is_on_exactly_one_tab_and_tabs_fit_the_row_budget() {
         let mut seen = Vec::new();
         for t in OptTab::ALL {
-            assert!(!t.rows().is_empty() && t.rows().len() <= MAX_ROWS, "{t:?}");
+            // Phase 169: About shows facts, not rows.
+            assert!((t == OptTab::About || !t.rows().is_empty()) && t.rows().len() <= MAX_ROWS, "{t:?}");
             for r in t.rows() {
                 assert!(!seen.contains(r), "{r:?} on two tabs");
                 seen.push(*r);

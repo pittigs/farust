@@ -519,6 +519,9 @@ impl MenuState {
             c.rect(r.inset(2.0), [0.35, 0.62, 1.0, 1.0]);
             c.text(r.right() + 4.0, r.y, bold(10.0), "LZ", [0.55, 0.75, 1.0, 1.0]);
         }
+        // Phase 169 (U-23): markers on (nearly) the same spot are fanned out side by side
+        // instead of drawn on top of each other.
+        let mut placed: Vec<Rect> = Vec::new();
         for m in &view.markers {
             let col = if m.primary { theme::GOLD } else { [0.78, 0.82, 0.86, 1.0] };
             if let Some([rx, ry, rw, rh]) = m.rect {
@@ -526,7 +529,17 @@ impl MenuState {
                 c.outline(Rect::new(x0, y0, rw * map.w, rh * map.h), 1.0, [col[0], col[1], col[2], 0.8]);
             }
             let (px, py) = to_px(m.pos.0, m.pos.1);
-            let r = Rect::new(px - 10.0, py - 10.0, 20.0, 20.0);
+            let mut r = Rect::new(px - 10.0, py - 10.0, 20.0, 20.0);
+            for step in 1u32..=12 {
+                if !placed.iter().any(|p| p.x < r.right() && r.x < p.right() && p.y < r.bottom() && r.y < p.bottom()) {
+                    break;
+                }
+                // Right, left, right further, ... kept inside the preview.
+                let dx = 22.0 * step.div_ceil(2) as f32 * if step % 2 == 1 { 1.0 } else { -1.0 };
+                let x = (px - 10.0 + dx).clamp(map.x, map.right() - 20.0);
+                r = Rect::new(x, py - 10.0, 20.0, 20.0);
+            }
+            placed.push(r);
             c.rect(r, [0.0, 0.0, 0.0, 0.85]);
             c.rect(r.inset(2.0), col);
             c.text_in(r, bold(12.0), &m.number.to_string(), [0.0, 0.0, 0.0, 1.0], Align::Center);
@@ -535,6 +548,12 @@ impl MenuState {
         // Objectives known at the start.
         let inner = c.titled_panel(obj, &crate::loc::tr("ui.camp.objectives", "OBJECTIVES"));
         let mut y = inner.y + 2.0;
+        // The objective text starts after the longest type label (U-23: long in ru).
+        let tag_w = [("ui.camp.primary", "PRIMARY"), ("ui.camp.secondary", "SECONDARY")]
+            .iter()
+            .map(|(k, fb)| c.measure(bold(12.0), &crate::loc::tr(k, fb)))
+            .fold(0.0f32, f32::max);
+        let text_x = (26.0 + tag_w + 10.0).max(112.0);
         for (n, text, primary, marked) in &view.objectives {
             if y + 22.0 > inner.bottom() {
                 break;
@@ -548,7 +567,7 @@ impl MenuState {
             let num = if *marked { format!("{n}.") } else { "-".to_string() };
             c.text(inner.x, y, bold(14.0), &num, col);
             c.text(inner.x + 26.0, y, bold(12.0), &tag, theme::DIM);
-            c.text(inner.x + 112.0, y, body(14.0), &c.fonts.fit(body(14.0), text, inner.w - 112.0), col);
+            c.text(inner.x + text_x, y, body(14.0), &c.fonts.fit(body(14.0), text, inner.w - text_x), col);
             y += 24.0;
         }
         if view.objectives.is_empty() {

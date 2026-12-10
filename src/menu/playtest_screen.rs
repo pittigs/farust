@@ -167,9 +167,11 @@ impl MenuState {
             } else {
                 crate::loc::tr("playtest.row_menu", "Menu: {s}").replace("{s}", r.screen.as_deref().unwrap_or("-"))
             };
+            // Phase 169: `2026-12-10 12:00` (minutes are enough in the list; the detail panel
+            // shows the full time).
+            let created: String = r.created.replace('T', " ").chars().take(16).collect();
             let label = format!(
-                "{place}  {}  [{}]",
-                r.created,
+                "{place}  {created}  [{}]",
                 if r.is_open() {
                     crate::loc::tr("playtest.open", "open")
                 } else {

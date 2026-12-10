@@ -12,6 +12,7 @@
 //! `farust playthrough`.
 
 mod analysis_screen;
+mod backdrop;
 mod campaign_screens;
 mod challenge_screens;
 mod faction_select_screen;
@@ -25,6 +26,7 @@ mod patch_notes_screen;
 mod playtest_screen;
 mod playthrough;
 mod profile_screen;
+mod shell;
 mod steam_screen;
 mod tournament_screen;
 mod watch_live_screen;
@@ -36,6 +38,7 @@ use widget_glue::ai_level_label;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use winit::application::ApplicationHandler;
@@ -67,9 +70,6 @@ pub use focus_audit::{AuditState, audit_states};
 
 const UNIT_CAPS: [u32; 6] = [250, 500, 1000, 1500, 2000, 0];
 
-/// Phase 104: main menu entries and their vertical pitch.
-const MAIN_ENTRIES: usize = 10;
-const MAIN_PITCH: f32 = 44.0;
 /// Phase 166: side of the main-menu emblem (logical px; 192 px source covers UI scale 200 %).
 const MENU_EMBLEM_SIZE: f32 = 96.0;
 
@@ -284,6 +284,13 @@ pub struct MenuOptions {
     /// and an IME composition after it (`--preedit`).
     pub type_text: Option<String>,
     pub preedit: Option<String>,
+    /// Phase 169: main-menu hub to open (`--hub play|online|library|commander`).
+    pub hub: Option<shell::Hub>,
+}
+
+/// Phase 169: parses a main-menu hub name (`--hub`).
+pub fn parse_hub(s: &str) -> Result<shell::Hub, String> {
+    shell::Hub::parse(s).ok_or_else(|| format!("unknown hub '{s}' (use play, online, library or commander)"))
 }
 
 /// Phase 93: parses an Options tab name (`--tab`).
@@ -602,6 +609,8 @@ enum Action {
     DropItem(usize),
     DialogButton(usize),
     ReplaySort(usize),
+    /// Phase 169: main-menu hubs, Continue, side panel.
+    Shell(shell::ShellAct),
 }
 
 struct MenuState {
@@ -698,6 +707,10 @@ struct MenuState {
     menu_report: crate::playtest::PlaytestState,
     /// Phase 170: dropdown, dialog, text editing, tooltip and table sort state.
     kit: widget_glue::KitState,
+    /// Phase 169: screen stack, open hub, transitions, Continue sources, backdrop render.
+    nav: shell::Nav,
+    /// Phase 169: menu sound queued by the last input (the window plays it).
+    cue: Option<&'static str>,
 }
 
 impl MenuState {
@@ -803,6 +816,8 @@ impl MenuState {
             kb_focus: Default::default(),
             menu_report: Default::default(),
             kit: Default::default(),
+            nav: Default::default(),
+            cue: None,
         };
         // Phase 96: opt-in update check on a background thread (never blocks startup).
         if opts.snapshot.is_none() {
@@ -896,6 +911,13 @@ impl MenuState {
             st.refresh_replays(opts.screen == ScreenId::Replays);
             st.refresh_mods();
         }
+        // Phase 169: what Continue offers, the battle backdrop (cached render or a worker).
+        st.refresh_continue();
+        if st.screen == ScreenId::Main {
+            st.nav.hub = opts.hub;
+        }
+        st.seed_nav_stack();
+        st.ensure_battle_backdrop();
         st.ensure_lobby_preview_image();
         if let Some(lobby) = opts.connect_lobby.as_deref().and_then(crate::steam_net::parse_connect_string) {
             // Phase 86: `+connect_lobby <Steam lobby id>` (Steam launch / invite).
@@ -1311,6 +1333,8 @@ impl MenuState {
     fn navigate(&mut self, to: ScreenId) {
         self.focus = FocusField::None;
         let from = self.screen;
+        // Phase 169: screen stack, breadcrumb trail, transition.
+        self.nav_on_navigate(from, to);
         self.screen = to;
         self.keys_capture = None;
         // Phase 93: leaving Options / Keys without SAVE & APPLY drops the live preview.
@@ -1528,6 +1552,8 @@ impl MenuState {
 
     fn draw(&self, c: &mut Canvas) {
         c.set_classic(self.preview_classic_palette());
+        // Phase 169: the breadcrumb trail in front of the header title.
+        c.crumb = self.crumb(&self.preview_lang());
         match self.screen {
             ScreenId::Main => self.draw_main(c),
             ScreenId::Skirmish => self.draw_skirmish(c),
@@ -1555,6 +1581,11 @@ impl MenuState {
             ScreenId::Analysis => self.draw_analysis(c),
             ScreenId::Playtest => self.draw_playtest(c),
             ScreenId::Factions => self.draw_factions(c),
+        }
+        // Phase 169: the screen fades in after a change.
+        let fade = self.transition_now();
+        if fade > 0.0 {
+            c.rect(Rect::new(0.0, 0.0, c.w, c.h), [0.0, 0.0, 0.0, fade]);
         }
         // Phase 168: keyboard focus ring and the F9 note box on top of every screen.
         if self.kit.dropdown.is_none()
@@ -1614,170 +1645,7 @@ impl MenuState {
         }
     }
 
-    // ---- Main Menu -----------------------------------------------------------
-
-    /// Phase 147: the playtest-reports link under the patch-notes link.
-    fn playtest_link_rect(w: f32, h: f32) -> Rect {
-        let bx = (w * 0.08).max(48.0);
-        let by0 = (h * 0.30).max(185.0);
-        Rect::new(bx, (by0 + MAIN_ENTRIES as f32 * MAIN_PITCH + 38.0).min(h - 26.0), 280.0, 24.0)
-    }
-
-    /// Phase 128: FACTIONS button inside the right-hand Commander Profile card on Main.
-    fn main_factions_btn_rect(w: f32, h: f32) -> Option<Rect> {
-        let bx = (w * 0.08).max(48.0);
-        let by0 = (h * 0.30).max(185.0);
-        let nav_y = by0 - 18.0;
-        let nav_h = MAIN_ENTRIES as f32 * MAIN_PITCH - 6.0 + 36.0;
-        let rx = (w - 430.0).max(bx + 340.0);
-        if rx + 380.0 <= w - 24.0 && nav_y + nav_h <= h - 10.0 {
-            let y = nav_y + nav_h - 108.0;
-            if y >= nav_y + 255.0 {
-                return Some(Rect::new(rx + 12.0, y, 380.0 - 24.0, 38.0));
-            }
-        }
-        None
-    }
-
-    fn main_widgets(&self, w: f32, h: f32) -> Vec<(Rect, Action)> {
-        let bx = (w * 0.08).max(48.0);
-        let bw = 280.0;
-        // Phase 104: ten entries (CHALLENGES added) at a 44 px pitch so they fit 1280x720.
-        let bh = MAIN_PITCH - 6.0;
-        let gap = 6.0;
-        let by0 = (h * 0.30).max(185.0);
-        let items = [
-            ("CAMPAIGN", Action::Go(ScreenId::Campaign)),
-            ("SKIRMISH", Action::Go(ScreenId::Skirmish)),
-            ("TUTORIAL", Action::StartTutorial),
-            ("CHALLENGES", Action::Go(ScreenId::Challenges)),
-            ("MULTIPLAYER", Action::Go(ScreenId::Multiplayer)),
-            ("PROFILE", Action::Go(ScreenId::Profile)),
-            ("REPLAYS", Action::Go(ScreenId::Replays)),
-            ("MODS", Action::Go(ScreenId::Mods)),
-            ("OPTIONS", Action::Go(ScreenId::Options)),
-            ("QUIT TO DESKTOP", Action::Quit),
-        ];
-        let mut out: Vec<(Rect, Action)> = items
-            .into_iter()
-            .enumerate()
-            .map(|(i, (_, act))| (Rect::new(bx, by0 + i as f32 * (bh + gap), bw, bh), act))
-            .collect();
-        // Phase 147: playtest reports entry (number of open reports in the label).
-        out.push((Self::playtest_link_rect(w, h), Action::Go(ScreenId::Playtest)));
-        // Phase 96: PATCH NOTES link and the new-version notice.
-        out.push((self.patch_notes_link_rect(w, h), Action::Go(ScreenId::PatchNotes)));
-        if let Some(r) = self.update_notice_rect(w) {
-            out.push((r, Action::Go(ScreenId::PatchNotes)));
-        }
-        if let Some(r) = Self::main_factions_btn_rect(w, h) {
-            out.push((r, Action::OpenFactions(ScreenId::Main)));
-        }
-        out
-    }
-
-    fn draw_main(&self, c: &mut Canvas) {
-        let (w, h) = (c.w, c.h);
-        c.backdrop(0.70);
-        let bx = (w * 0.08).max(48.0);
-        // Phase 165: the game's own title as text (never the Supreme Commander logo from the FA
-        // data) and a neutral tagline; the engine name is credited in `farust version` and docs.
-        // Phase 166: the Frontier Rift emblem to the left of both, like the horizontal logo
-        // (the text stays text, so it is translated and sharp at every UI scale).
-        let tx =
-            if c.image(crate::branding::MENU_EMBLEM, Rect::new(bx, 30.0, MENU_EMBLEM_SIZE, MENU_EMBLEM_SIZE), [1.0; 4])
-            {
-                bx + MENU_EMBLEM_SIZE + 18.0
-            } else {
-                bx
-            };
-        c.text(tx, 48.0, title(46.0), &crate::loc::tr("ui.menu.game_title", "FRONTIER RIFT"), theme::GOLD);
-        c.text(tx + 4.0, 104.0, bold(16.0), &crate::loc::tr("ui.menu.tagline", "REAL-TIME STRATEGY"), theme::ACCENT);
-
-        let lang = self.preview_lang();
-        let tr = |k: &str, fb: &str| crate::loc::tr_lang(&lang, k, fb);
-        let by0 = (h * 0.30).max(185.0);
-        // Phase 104: ten entries at MAIN_PITCH (6 px gaps), plus 18 px padding top and bottom.
-        let nav_box = Rect::new(bx - 16.0, by0 - 18.0, 312.0, MAIN_ENTRIES as f32 * MAIN_PITCH - 6.0 + 36.0);
-        c.panel(nav_box);
-        let labels = [
-            tr("ui.campaign", "CAMPAIGN"),
-            tr("ui.skirmish", "SKIRMISH"),
-            tr("ui.tutorial", "TUTORIAL"),
-            tr("ui.challenges", "CHALLENGES"),
-            tr("ui.multiplayer", "MULTIPLAYER"),
-            tr("ui.ranked_profile", "PROFILE"),
-            tr("ui.replays", "REPLAYS"),
-            tr("ui.mods", "MODS"),
-            tr("ui.options", "OPTIONS"),
-            tr("ui.quit_desktop", "QUIT TO DESKTOP"),
-        ];
-        for (i, (r, _)) in self.main_widgets(w, h).into_iter().enumerate().take(labels.len()) {
-            let st = WState { hover: c.is_hover(r), primary: i == 0, ..Default::default() };
-            c.button(r, &labels[i], st);
-        }
-        // Phase 147: open playtest reports, below the main entries.
-        {
-            let open = self.playtest_reports.iter().filter(|r| r.is_open()).count();
-            let r = Self::playtest_link_rect(w, h);
-            let st = WState { hover: c.is_hover(r), ..Default::default() };
-            let label = format!("{} ({open})", tr("ui.playtest", "PLAYTEST REPORTS"));
-            c.button(r, &label, st);
-        }
-        self.draw_update_notice(c);
-
-        // Right-hand profile & engine overview card
-        let rx = (w - 430.0).max(bx + 340.0);
-        if rx + 380.0 <= w - 24.0 {
-            let rp = Rect::new(rx, nav_box.y, 380.0, nav_box.h);
-            let inner = c.titled_panel(rp, &tr("ui.profile", "COMMANDER PROFILE"));
-            let mut y = inner.y + 4.0;
-            let mods_lbl = if self.settings.mods.is_empty() {
-                "Stock FA".to_string()
-            } else {
-                format!("{} enabled", self.settings.mods.len())
-            };
-            for (k, v) in [
-                (crate::loc::tr("ui.menu.card_commander", "Commander"), self.settings.player_name.clone()),
-                (crate::loc::tr("ui.menu.card_faction", "Faction"), faction_label(self.settings.default_faction)),
-                (
-                    crate::loc::tr("ui.menu.card_resolution", "Resolution"),
-                    format!("{}x{}", self.settings.resolution.0, self.settings.resolution.1),
-                ),
-                (crate::loc::tr("ui.menu.card_maps", "Installed Maps"), self.map_count.to_string()),
-                (crate::loc::tr("ui.menu.card_replays", "Local Replays"), self.replays.len().to_string()),
-                (crate::loc::tr("ui.menu.card_mods", "Active Mods"), mods_lbl),
-                (crate::loc::tr("ui.menu.card_volume", "Audio Volume"), format!("{}%", self.settings.master_volume)),
-            ] {
-                c.text(inner.x, y, bold(14.0), &k, theme::DIM);
-                c.text_in(
-                    Rect::new(inner.x + 150.0, y - 2.0, inner.w - 150.0, 22.0),
-                    body(15.0),
-                    &v,
-                    theme::TEXT,
-                    Align::Right,
-                );
-                y += 30.0;
-            }
-            if let Some(r) = Self::main_factions_btn_rect(w, h) {
-                c.button(r, &tr("ui.factions", "FACTIONS"), WState { hover: c.is_hover(r), ..Default::default() });
-            }
-            c.text(
-                inner.x,
-                inner.bottom() - 44.0,
-                body(13.0),
-                &crate::loc::tr("ui.menu.hint_keys2", "In-match: F6 Quicksave | F9 Report a problem"),
-                theme::DIM,
-            );
-            c.text(
-                inner.x,
-                inner.bottom() - 22.0,
-                body(13.0),
-                &crate::loc::tr("ui.menu.hint_keys", "Enter Chat | Esc Pause Menu | Tab Score"),
-                theme::DIM,
-            );
-        }
-    }
+    // ---- Main Menu: see `shell.rs` (Phase 169) ------------------------------
 
     // ---- Skirmish (Lobby + AI Difficulty / Victory / Unit Cap) ---------------
 
@@ -1981,10 +1849,7 @@ impl MenuState {
         c.chrome(
             &f,
             &crate::loc::tr("ui.multiplayer", "MULTIPLAYER"),
-            &crate::loc::tr(
-                "ui.menu.mp_sub",
-                "TCP Deterministic Lockstep (v16) - Direct + Invite Code Relay + Auto Mod Sync",
-            ),
+            &crate::loc::tr("ui.menu.mp_sub", "Host a game or join one - mods are synced automatically"),
         );
         let cnt = f.content;
         let col_w = ((cnt.w - 28.0) * 0.5).min(540.0);
@@ -2052,7 +1917,7 @@ impl MenuState {
             rin.x + 12.0,
             rin.y + 128.0,
             body(13.0),
-            "Self-host relay: `farust rendezvous 0.0.0.0:15050`",
+            &crate::loc::tr("ui.menu.self_host", "Run your own relay: farust rendezvous 0.0.0.0:15050"),
             theme::ACCENT,
         );
         c.text(
@@ -3286,6 +3151,12 @@ impl MenuState {
     /// logical px); the keyboard focus model activates the focused widget through the same
     /// path (`px` = its centre).
     fn activate(&mut self, h: f32, rect: Rect, act: Action, px: f32) -> MenuEvent {
+        // Phase 169: the click / back sound of the activation.
+        self.cue = Some(if self.is_back_action(act) {
+            crate::ui_parity::menu_cues::BACK
+        } else {
+            crate::ui_parity::menu_cues::CLICK
+        });
         // Phase 170: dialog buttons, dropdown rows, dropdown fields and confirmations.
         match act {
             Action::DialogButton(i) => return self.dialog_choose(h, i),
@@ -3317,7 +3188,13 @@ impl MenuState {
         if !matches!(act, Action::Focus(_)) {
             self.focus = FocusField::None;
         }
+        // Phase 169: every screen's Back pops one level of the screen stack.
+        if self.is_back_action(act) {
+            self.back();
+            return MenuEvent::None;
+        }
         match act {
+            Action::Shell(a) => return self.shell_click(a),
             Action::Go(s) => self.navigate(s),
             Action::Friends(a) => self.friends_click(a),
             Action::Watch(a) => self.watch_click(a),
@@ -4255,6 +4132,8 @@ enum MenuEvent {
     GameDirChanged,
     /// Phase 128: preview a faction's original select music stinger on the Faction Select screen.
     PlayFactionStinger(String),
+    /// Phase 169: Continue loads the quicksave.
+    LoadSave(PathBuf),
 }
 
 // ---------------------------------------------------------------------------
@@ -4402,6 +4281,8 @@ impl ShellApp {
     fn open_menu_window(&mut self, event_loop: &ActiveEventLoop) -> Result<(), String> {
         let gpu = WindowGpu::create(event_loop, crate::GAME_NAME, self.size, &self.state.fonts)?;
         settings::set_ui_dpi(gpu.window.scale_factor());
+        // Phase 169: an interactive window animates screen changes.
+        self.state.nav.animate = true;
         gpu.window.request_redraw();
         self.active = ActiveMode::Menu(Some(gpu));
         Ok(())
@@ -4465,6 +4346,8 @@ impl ShellApp {
                 }
             }
             MenuEvent::StartSkirmish(launch) => {
+                // Phase 169: the setup Continue offers as a rematch.
+                self.state.remember_setup(&launch);
                 match build_skirmish_from_menu(
                     &self.state.game_dir,
                     &launch,
@@ -4517,6 +4400,13 @@ impl ShellApp {
                     self.enter_match(event_loop, sess, map, meshes);
                 }
                 Err(e) => self.state.set_status(format!("Tutorial failed: {e}"), true),
+            },
+            MenuEvent::LoadSave(path) => match build_save_from_menu(&self.state.game_dir, &path) {
+                Ok((mut sess, map, meshes)) => {
+                    sess.muted = self.state.settings.master_volume == 0;
+                    self.enter_match(event_loop, sess, map, meshes);
+                }
+                Err(e) => self.state.set_status(format!("Load failed: {e}"), true),
             },
             MenuEvent::StartReplay(rep, bookmarks, jump_bm) => {
                 match build_replay_from_menu(&self.state.game_dir, *rep, bookmarks, jump_bm) {
@@ -4717,6 +4607,10 @@ impl ApplicationHandler for ShellApp {
         let update_dirty = self.state.poll_update();
         // Phase 105: post-game analysis worker.
         let analysis_dirty = self.state.poll_analysis();
+        // Phase 169: the engine-rendered battle backdrop, the screen fade-in.
+        let backdrop_dirty = self.state.poll_battle_backdrop();
+        let fading = self.state.transition_now() > 0.0;
+        let drifting = self.state.screen == ScreenId::Main && self.state.nav.battle_ready;
         if !matches!(ev, MenuEvent::None) {
             self.handle_menu_event(event_loop, ev);
         }
@@ -4733,6 +4627,9 @@ impl ApplicationHandler for ShellApp {
                 || bench_dirty
                 || update_dirty
                 || analysis_dirty
+                || backdrop_dirty
+                || fading
+                || drifting
             {
                 gpu.window.request_redraw();
             }
@@ -4754,7 +4651,13 @@ impl ApplicationHandler for ShellApp {
                 && !self.state.mod_browser.busy()
                 && !self.state.update.busy()
                 && !self.state.analysis.busy();
-            let wait_ms = if idle { 100 } else { 20 };
+            let wait_ms = if fading {
+                8
+            } else if idle {
+                100
+            } else {
+                20
+            };
             event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(wait_ms)));
         }
     }
@@ -4886,12 +4789,7 @@ impl ApplicationHandler for ShellApp {
                 }
                 self.state.shift_held = self.modifiers.shift_key();
                 if pressed && let Some((px, py)) = self.hover {
-                    // Phase 100: click sound on any widget.
-                    if self.state.widgets(w, h).iter().any(|(r, _)| r.contains(px, py))
-                        && let Some(a) = self.menu_audio()
-                    {
-                        a.play_ui(crate::ui_parity::menu_cues::CLICK);
-                    }
+                    // Phase 100 / 169: the activation queues its click / back sound.
                     let ev = self.state.click(w, h, px, py);
                     self.handle_menu_event(event_loop, ev);
                     redraw = true;
@@ -5090,26 +4988,10 @@ impl ApplicationHandler for ShellApp {
                 } else {
                     match event.physical_key {
                         PhysicalKey::Code(KeyCode::Escape) => {
+                            // Phase 169: Esc pops one level on every screen (see `shell.rs`).
                             self.state.kb_focus.clear();
-                            match self.state.screen {
-                                ScreenId::Main => {
-                                    event_loop.exit();
-                                    return;
-                                }
-                                ScreenId::MpLobby => {
-                                    self.state.close_mp_session();
-                                    self.state.navigate(ScreenId::Multiplayer);
-                                }
-                                ScreenId::Keys => self.state.navigate(ScreenId::Options),
-                                ScreenId::LobbyBrowser | ScreenId::Friends | ScreenId::WatchLive => {
-                                    self.state.navigate(ScreenId::Multiplayer)
-                                }
-                                ScreenId::ModBrowser => self.state.navigate(ScreenId::Mods),
-                                ScreenId::Briefing | ScreenId::Debrief => self.state.navigate(ScreenId::Campaign),
-                                ScreenId::Factions => self.state.navigate(self.state.factions.return_to),
-                                ScreenId::FirstRun(_) => self.state.first_run_back(),
-                                _ => self.state.navigate(ScreenId::Main),
-                            }
+                            let ev = self.state.escape(h);
+                            self.handle_menu_event(event_loop, ev);
                             redraw = true;
                         }
                         PhysicalKey::Code(KeyCode::ArrowUp) if self.state.screen == ScreenId::Factions => {
@@ -5206,6 +5088,12 @@ impl ApplicationHandler for ShellApp {
                 g.window.request_redraw();
             }
         }
+        // Phase 169: the sound the last input queued (click / back / keyboard focus move).
+        if let Some(cue) = self.state.cue.take()
+            && let Some(a) = self.menu_audio()
+        {
+            a.play_ui(cue);
+        }
     }
 }
 
@@ -5220,6 +5108,20 @@ fn click_where(
     what: &str,
     pred: impl Fn(&Action) -> bool,
 ) -> Result<MenuEvent, String> {
+    // Phase 169: on the main menu, open the hub holding the entry first (as a player would).
+    if st.screen == ScreenId::Main
+        && !st.widgets(size.0, size.1).iter().any(|(_, a)| pred(a))
+        && let Some(hub) = shell::Hub::ALL.into_iter().find(|h| h.entries().iter().any(|e| pred(&e.4)))
+    {
+        let r = st
+            .widgets(size.0, size.1)
+            .into_iter()
+            .find(|(_, a)| *a == Action::Shell(shell::ShellAct::Hub(hub)))
+            .map(|(r, _)| r.center());
+        if let Some((x, y)) = r {
+            st.click(size.0, size.1, x, y);
+        }
+    }
     let (x, y) = st
         .widgets(size.0, size.1)
         .into_iter()
@@ -5546,6 +5448,32 @@ fn solution_replay(game_dir: &Path, id: &str) -> Result<Replay, String> {
 /// Phase 39: the built-in tutorial mission as a ready-to-play session.
 fn build_tutorial_from_menu(game_dir: &Path) -> Result<(PlaySession, MapContext, UnitMeshCache), String> {
     build_mission_from_source(game_dir, crate::mission::TUTORIAL)
+}
+
+/// Phase 169: a saved game (the quicksave) as a ready-to-play session.
+fn build_save_from_menu(game_dir: &Path, path: &Path) -> Result<(PlaySession, MapContext, UnitMeshCache), String> {
+    let save = savegame::SaveGame::read(path)?;
+    let rep = &save.replay;
+    let needs_content = !rep.header.mods.is_empty()
+        || rep
+            .header
+            .mission
+            .as_deref()
+            .and_then(|s| crate::mission::Mission::parse(s).ok())
+            .is_some_and(|m| m.needs_content_pack());
+    let mut catalog = if needs_content {
+        Catalog::load_with_mods(game_dir, &crate::faction::mods_with_content(None))?
+    } else {
+        Catalog::load(game_dir)?
+    };
+    if let Some(src) = &rep.header.mission {
+        crate::mission::ensure_mission_types_src(src, &mut catalog, game_dir)?;
+    }
+    let map = MapContext::load(game_dir, &rep.header.map_id)?;
+    let meshes = UnitMeshCache::load(Some(game_dir), &catalog);
+    let origin = savegame::origin_world(catalog, &map, rep)?;
+    let session = save.into_session(origin)?;
+    Ok((session, map, meshes))
 }
 
 fn build_replay_from_menu(
@@ -5983,6 +5911,9 @@ mod tests {
     #[test]
     fn main_menu_campaign_and_tutorial_buttons_dispatch_events() {
         let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
+        // Phase 169: both live in the Play hub.
+        assert!(!st.widgets(1280.0, 800.0).iter().any(|(_, a)| *a == Action::StartTutorial));
+        st.nav.hub = Some(shell::Hub::Play);
         let ws = st.widgets(1280.0, 800.0);
         assert!(ws.iter().any(|(_, a)| *a == Action::Go(ScreenId::Campaign)), "CAMPAIGN button on main menu");
         let (tx, ty) = ws
@@ -6004,6 +5935,7 @@ mod tests {
         let progress = dir.join("progress.ini");
         let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
         st.campaign.set_path(Some(progress.clone()));
+        st.nav.hub = Some(shell::Hub::Play);
         let click = |st: &mut MenuState, act: Action| {
             let (x, y) = st.widgets(size.0, size.1).into_iter().find(|(_, a)| *a == act).expect("widget").0.center();
             st.click(size.0, size.1, x, y)
@@ -6077,6 +6009,7 @@ mod tests {
         let progress = dir.join("progress.ini");
         let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
         st.campaign.set_path(Some(progress.clone()));
+        st.nav.hub = Some(shell::Hub::Play);
         st.mp_host_addr = "127.0.0.1:0".into();
         st.mp_use_code = false;
         let click = |st: &mut MenuState, act: Action| {
@@ -6763,11 +6696,12 @@ mod tests {
         let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
         assert_eq!(ScreenId::from_str("challenges").unwrap(), ScreenId::Challenges);
         assert_eq!(ScreenId::from_str("achievements").unwrap(), ScreenId::Achievements);
-        // Main menu: CHALLENGES between TUTORIAL and MULTIPLAYER, ten entries inside 1280x720.
+        // Main menu (Phase 169): CHALLENGES in the Play hub between SKIRMISH and TUTORIAL.
+        st.nav.hub = Some(shell::Hub::Play);
         let main = st.main_widgets(1280.0, 720.0);
         let k = main.iter().position(|(_, a)| *a == Action::Go(ScreenId::Challenges)).unwrap();
-        assert_eq!(main[k - 1].1, Action::StartTutorial);
-        assert_eq!(main[k + 1].1, Action::Go(ScreenId::Multiplayer));
+        assert_eq!(main[k - 1].1, Action::Go(ScreenId::Skirmish));
+        assert_eq!(main[k + 1].1, Action::StartTutorial);
         assert!(main.iter().all(|(r, _)| r.bottom() <= 720.0));
         st.navigate(ScreenId::Challenges);
         assert_eq!(st.challenges.list.len(), 18);
@@ -6896,7 +6830,8 @@ mod tests {
             "Commander",
             0,
         ));
-        // Reachable from Main and from Skirmish.
+        // Reachable from Main (Commander hub) and from Skirmish.
+        st.nav.hub = Some(shell::Hub::Commander);
         let main_ws = st.main_widgets(1280.0, 720.0);
         let open_btn = main_ws.iter().find(|(_, a)| *a == Action::OpenFactions(ScreenId::Main)).unwrap().0;
         st.click(1280.0, 720.0, open_btn.center().0, open_btn.center().1);

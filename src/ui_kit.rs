@@ -790,6 +790,9 @@ pub struct Canvas<'a> {
     pub log: Option<Box<DrawLog>>,
     /// Box handed to the text being drawn by [`Canvas::text_in`] (audit only).
     pending_bounds: Option<Rect>,
+    /// Phase 169: breadcrumb trail drawn before the header title by [`Canvas::chrome`]
+    /// (`PLAY › CAMPAIGN ›`; the screen's own title follows it).
+    pub crumb: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -988,7 +991,19 @@ impl<'a> Canvas<'a> {
             None
         };
         fonts.set_raster_scale(1.0);
-        Self { w, h, scale: 1.0, fonts, images, hover, classic, batches: Vec::new(), log: None, pending_bounds: None }
+        Self {
+            w,
+            h,
+            scale: 1.0,
+            fonts,
+            images,
+            hover,
+            classic,
+            batches: Vec::new(),
+            log: None,
+            pending_bounds: None,
+            crumb: None,
+        }
     }
 
     /// Phase 90: a canvas for a `phys_w`×`phys_h` target drawn at UI `scale`: the logical
@@ -1830,8 +1845,38 @@ impl Canvas<'_> {
     /// Phase 170 (U-10 / U-24): the header title and subtitle share the header width; each
     /// shrinks its font (to 22 / 11 px) before it is shortened.
     fn chrome_titles(&mut self, f: &Frame, title_text: &str, subtitle: &str, tcol: [f32; 4], scol: [f32; 4]) {
-        let tx = f.content.x + 16.0;
-        let max_title = if subtitle.is_empty() { f.content.w - 16.0 } else { (f.content.w * 0.6).min(900.0) };
+        let mut tx = f.content.x + 16.0;
+        let mut max_title = if subtitle.is_empty() { f.content.w - 16.0 } else { (f.content.w * 0.6).min(900.0) };
+        // Phase 169: the breadcrumb trail (`PLAY › `) in front of the title. It only takes
+        // room the title and the subtitle leave free (at most a third of the title's room)
+        // and is left out rather than shortened.
+        if let Some(crumb) = self.crumb.clone().filter(|c| !c.is_empty()) {
+            let st = bold(17.0);
+            let tw = self.measure(title(34.0), title_text);
+            let sub_w = if subtitle.is_empty() { 0.0 } else { self.measure(body(15.0), subtitle) + 24.0 };
+            let free = (f.content.right() - tx - tw - sub_w).min(max_title - tw) - 10.0;
+            let room = (max_title * 0.34).min(free);
+            let (cst, ct) = self.fonts.fit_shrink(st, &crumb, room.max(1.0), 12.0);
+            let cw = self.measure(cst, &ct);
+            if ct == crumb && cw <= room {
+                // Each level is its own label (the audit then matches it against its loc
+                // string), the `›` separators are drawn between them.
+                let mut x = tx;
+                for (i, part) in crumb.trim_end_matches(" ›").split(" › ").enumerate() {
+                    if i > 0 {
+                        x += self.measure(cst, " ");
+                    }
+                    let pw = self.measure(cst, part);
+                    self.text_in(Rect::new(x, 8.0, pw + 2.0, 50.0), cst, part, scol, Align::Left);
+                    x += pw + self.measure(cst, " ");
+                    let sw = self.measure(cst, "›");
+                    self.text_in(Rect::new(x, 8.0, sw + 2.0, 50.0), cst, "›", scol, Align::Left);
+                    x += sw;
+                }
+                tx += cw + 10.0;
+                max_title = (max_title - cw - 10.0).max(80.0);
+            }
+        }
         let (tst, tt) = self.fonts.fit_shrink(title(34.0), title_text, max_title, 22.0);
         let tw = self.measure(tst, &tt);
         self.text_in(Rect::new(tx, 8.0, max_title, 50.0), tst, &tt, tcol, Align::Left);

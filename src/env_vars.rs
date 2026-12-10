@@ -94,6 +94,18 @@ pub const ENV_VARS: &[EnvVar] = &[
         "3D render scale: auto (dynamic) or 50..100 percent",
     ),
     player(
+        "FARUST_REDUCED_MOTION",
+        "reduced_motion",
+        ("1", "true"),
+        "no menu screen transitions or backdrop camera drift (Phase 169)",
+    ),
+    player(
+        "FARUST_MENU_BACKDROP",
+        "menu_backdrop",
+        ("emblems", "emblems"),
+        "main-menu backdrop: horizon, emblems or battle (Phase 169)",
+    ),
+    player(
         "FARUST_LOW_END",
         "low_end",
         ("1", "true"),

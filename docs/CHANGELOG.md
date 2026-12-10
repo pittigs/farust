@@ -10,6 +10,23 @@ of every phase are in `docs/PLAN.md`.
 
 ### rules v29 — current (protocol v31, replay header v9, settings schema 16)
 
+- **Phase 169: new main menu** (no rules or protocol change). The main menu is four hubs —
+  PLAY (Continue, Campaign, Skirmish, Challenges, Tutorial), ONLINE (Quick match, Lobbies,
+  Friends, Watch live, Tournaments), LIBRARY (Replays, Maps, Mods, Patch notes, Playtest
+  reports) and COMMANDER (Profile, Achievements, Factions) — plus Options and Quit. CONTINUE
+  picks up whatever you played last: the campaign operation, the quicksave or a rematch with
+  your last skirmish setup. Esc and every BACK button now go back exactly one step, the
+  header shows where you are (`PLAY › CAMPAIGN › BRIEFING`), leaving Options with unsaved
+  changes asks first, and Esc on the main menu asks before quitting. The right-hand panel
+  shows your last match (watch it or open the analysis), open challenges, friends online and
+  what's new; resolution, maps, replays, mods and volume moved to the new Options → ABOUT
+  tab. The menu has its own Frontier Rift backdrop instead of the original game's art, with
+  three choices in Options → Interface → Menu Backdrop (horizon, faction emblems, or a scene
+  from your latest battle). Options → Accessibility → Reduced Motion turns off the screen
+  fades and the backdrop's pan. Many menu screens that still showed English in Italian,
+  Polish, Czech, Russian, Chinese and Korean are translated (mod browser, profile, Steam,
+  replays, mods, multiplayer), and the briefing map's objective markers no longer sit on top
+  of each other.
 - **Phase 170: menu widgets II** (no rules or protocol change). Chinese and Korean menus no
   longer show `???`: the game ships small Noto Sans subsets (Latin, CJK and Arabic, SIL OFL)
   and draws every character its main font lacks from them, and text fields take input

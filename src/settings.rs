@@ -95,6 +95,37 @@ impl WaterQuality {
     }
 }
 
+/// Phase 169: the main menu's backdrop scene (`menu_backdrop`): three Frontier Rift mock-ups
+/// for the owner to pick from. `horizon` (the default) is the most neutral one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MenuBackdrop {
+    /// The planet's edge with the rift of light rising from it (the logo's scene), stars.
+    #[default]
+    Horizon,
+    /// The seven factions' emblems in an arc over the horizon.
+    Emblems,
+    /// A battle from the newest local replay, rendered by the engine (a still on low-end
+    /// machines or without a replay).
+    Battle,
+}
+
+impl MenuBackdrop {
+    pub const ALL: [MenuBackdrop; 3] = [Self::Horizon, Self::Emblems, Self::Battle];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Horizon => "horizon",
+            Self::Emblems => "emblems",
+            Self::Battle => "battle",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        let t = s.trim();
+        Self::ALL.into_iter().find(|q| q.key().eq_ignore_ascii_case(t))
+    }
+}
+
 /// Phase 42 anti-aliasing mode (`off`, `fxaa`, `msaa4`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AaMode {
@@ -290,6 +321,10 @@ pub struct Settings {
     pub faf_area_orders: bool,
     pub faf_copy_paste: bool,
     pub faf_order_feedback: bool,
+    /// Phase 169: no menu transitions or backdrop camera drift (`FARUST_REDUCED_MOTION`).
+    pub reduced_motion: bool,
+    /// Phase 169: main-menu backdrop scene (`FARUST_MENU_BACKDROP`).
+    pub menu_backdrop: MenuBackdrop,
     /// Phase 93: lines this version does not understand (from a newer farust, a removed key or
     /// a key binding for an action that no longer exists), kept verbatim and written back.
     pub unknown: Vec<(String, String)>,
@@ -442,6 +477,8 @@ impl Default for Settings {
             faf_area_orders: false,
             faf_copy_paste: false,
             faf_order_feedback: false,
+            reduced_motion: false,
+            menu_backdrop: MenuBackdrop::Horizon,
             unknown: Vec::new(),
         }
     }
@@ -523,7 +560,7 @@ pub fn parse_battery_cap(v: &str) -> Result<u16, String> {
 
 /// Every key written to / understood in `settings.ini`, in file order (followed by one
 /// `key.<action>` line per bindable action, see [`crate::keymap`]).
-pub const KEYS: [&str; 59] = [
+pub const KEYS: [&str; 61] = [
     "resolution",
     "fullscreen",
     "vsync",
@@ -583,6 +620,8 @@ pub const KEYS: [&str; 59] = [
     "faf_copy_paste",
     "faf_order_feedback",
     "table_sort",
+    "reduced_motion",
+    "menu_backdrop",
 ];
 
 fn parse_bool(v: &str) -> Result<bool, String> {
@@ -798,6 +837,11 @@ impl Settings {
             "faf_reclaim_labels" => self.faf_reclaim_labels = parse_bool(v)?,
             "faf_area_orders" => self.faf_area_orders = parse_bool(v)?,
             "faf_copy_paste" => self.faf_copy_paste = parse_bool(v)?,
+            "reduced_motion" => self.reduced_motion = parse_bool(v)?,
+            "menu_backdrop" => {
+                self.menu_backdrop =
+                    MenuBackdrop::parse(v).ok_or_else(|| format!("'{v}' is not horizon, emblems or battle"))?
+            }
             "faf_order_feedback" => self.faf_order_feedback = parse_bool(v)?,
             other => {
                 if let Some(id) = other.strip_prefix("key.") {
@@ -875,6 +919,8 @@ impl Settings {
             "faf_area_orders" => b(self.faf_area_orders),
             "faf_copy_paste" => b(self.faf_copy_paste),
             "faf_order_feedback" => b(self.faf_order_feedback),
+            "reduced_motion" => b(self.reduced_motion),
+            "menu_backdrop" => self.menu_backdrop.key().to_string(),
             other => {
                 if let Some(id) = other.strip_prefix("pad.") {
                     return self.pad.get_setting(id);
@@ -1157,6 +1203,8 @@ pub fn apply_env_overrides(s: &mut Settings, get: &dyn Fn(&str) -> Option<String
     env("FARUST_MAPS_DIR", &mut |v| (!v.trim().is_empty()).then(|| s.maps_dir = v.trim().to_string()).is_some());
     env("FARUST_RENDER_SCALE", &mut |v| RenderScale::parse(v).map(|r| s.render_scale = r).is_some());
     env("FARUST_LOW_END", &mut |v| parse_bool(v).map(|b| s.low_end = b).is_ok());
+    env("FARUST_REDUCED_MOTION", &mut |v| parse_bool(v).map(|b| s.reduced_motion = b).is_ok());
+    env("FARUST_MENU_BACKDROP", &mut |v| MenuBackdrop::parse(v).map(|m| s.menu_backdrop = m).is_some());
     env("FARUST_BATTERY_CAP", &mut |v| parse_battery_cap(v).map(|c| s.battery_fps_cap = c).is_ok());
     env("FARUST_UPDATE_CHECK", &mut |v| parse_bool(v).map(|b| s.update_check = b).is_ok());
     env("FARUST_STEAM_APP_ID", &mut |v| crate::steam_net::parse_app_id(v).map(|id| s.steam_app_id = id).is_ok());
@@ -1599,6 +1647,12 @@ pub fn faf_order_feedback() -> bool {
     effective().faf_order_feedback
 }
 
+/// Phase 169: menus skip transitions and backdrop drift (`reduced_motion`,
+/// `FARUST_REDUCED_MOTION`).
+pub fn reduced_motion() -> bool {
+    effective().reduced_motion
+}
+
 /// Phase 140: team-coloured unit rim (`unit_outline`, `FARUST_UNIT_OUTLINE`).
 pub fn unit_outline() -> bool {
     access_flags() & 16 != 0
@@ -1727,6 +1781,8 @@ mod tests {
             faf_area_orders: true,
             faf_copy_paste: true,
             faf_order_feedback: true,
+            reduced_motion: true,
+            menu_backdrop: MenuBackdrop::Battle,
             unknown: vec![("hud_glow".into(), "on".into())],
         };
         let text = s.to_ini();

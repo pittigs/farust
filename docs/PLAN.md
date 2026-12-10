@@ -8767,30 +8767,85 @@ and `PROTOCOL_VERSION` unchanged, `sim-run --ticks 10000 --hash` still `35db8f2b
   (3) Glyph coverage is not checked by the audit (U-26 found by eye). (4) Owner decides per
   language whether content text is translated or waived (U-25 → 176).
 
-### Phase 169 — Front-end shell and navigation (planned)
-- *Main menu by intent.* Four hubs instead of 12 buttons: **Play** (Continue, Campaign,
-  Skirmish, Challenges, Tutorial), **Online** (Quick match, Lobbies, Friends, Watch live,
-  Tournaments), **Library** (Replays, Maps, Mods, Patch notes, Playtest reports),
-  **Commander** (Profile, Achievements, Factions), plus Options and Quit. *Continue* resumes
-  the last campaign operation, the last quicksave or "rematch with the last setup", whichever
-  is newest. No screen is removed, and the CLI `--screen` names keep working.
-- *One navigation model.* A screen stack with a breadcrumb title (`Play › Skirmish`).
-  Esc / Back / B always pops one level. Unsaved changes ask first. The same rules apply to
-  every screen (today each screen handles Back on its own). Screen changes use a short
-  transition (≤ 150 ms; off when reduced motion is on).
-- *Useful side panel.* The right-hand panel shows things to act on: news / patch summary,
-  open challenges, friends online, the last match result with "watch replay" and
-  "analysis". Resolution, map count and volume move to Options → About.
-- *Own backdrop.* Check where the menu scene comes from. If it is the original game's
-  front-end art, replace it with a Frontier Rift scene: the logo (Phase 166), the seven
-  factions' emblems from the content pipeline (Phase 123), and a slow camera over a battle
-  replay rendered by the engine, with a still image on low-end. The owner picks from 2–3
-  mock-ups first.
-- *Menu sound and focus.* Hover / click / back sounds exist (Phase 150) and are checked on
-  every hub. A visible focus ring is shown when keyboard or pad is in use.
-- Exit: scripted paths reach every former screen in at most 3 activations from the main menu
-  and come back to it with Esc alone. `ui-audit` shows no regression. The owner picks the
-  backdrop and confirms the hub layout.
+### Phase 169 — Front-end shell and navigation (implemented 2026-12-10; awaiting the owner's backdrop pick and hub check)
+
+The main menu by intent, one navigation model, an actionable side panel and an own backdrop,
+plus the UI-ISSUES rows assigned to 169 (U-02, U-04, U-07, U-23, U-27, the shell part of
+U-24). UI only: `RULES_VERSION` 31 and `PROTOCOL_VERSION` 31 unchanged, `sim-run --ticks
+10000 --hash` still `35db8f2bd7a6faf2`.
+
+- **Hubs** (`src/menu/shell.rs`). Main menu: PLAY / ONLINE / LIBRARY / COMMANDER (each opens
+  its hub panel next to the menu, `›` marks them), OPTIONS, QUIT TO DESKTOP (Esc on the
+  main menu with no hub open asks in a dialog). Play: Continue, Campaign, Skirmish, Challenges, Tutorial. Online: Quick match
+  (the host / join screen), Lobbies, Friends, Watch live, Tournaments. Library: Replays,
+  Maps (the skirmish map list until Phase 171), Mods, Patch notes, Playtest reports.
+  Commander: Profile, Achievements, Factions. Each hub has a hint line (the focused or
+  hovered entry's, else the hub's). `farust menu --hub NAME` opens one; every `--screen`
+  name still works.
+- **Continue** = the newest of: the last campaign operation (progress file time, opens its
+  briefing), the quicksave (`MenuEvent::LoadSave`), the last skirmish setup (rematch).
+  `src/skirmish_setup.rs` is the small record for Phase 171: `SkirmishSetup { launch,
+  ai_level, mode_id, unit_cap, share, saved_unix }`, `save_last` / `load_last` /
+  `last_setup_path()` (`<data>/setups/last_skirmish.ini`, `schema=1`, `army=SPOT,FACTION,
+  TEAM` lines); the menu writes it on every skirmish start.
+- **Navigation.** One screen stack (`Nav`): every screen change goes through
+  `nav_on_navigate`; Esc and every screen's own BACK button pop one level (`back()`), the
+  main menu closes the open hub first, then asks to quit. Leaving a sub-screen returns to the
+  main menu with its hub open. Screens opened directly (`--screen`) get the stack they would
+  have from the main menu. The header shows the trail as a breadcrumb (`PLAY › CAMPAIGN ›
+  BRIEFING`; each level a label of its own, left out when the title and subtitle need the
+  room). Leaving Options / Keys with unsaved changes asks (DISCARD / KEEP EDITING, the modal
+  `Dialog`). Screen changes fade in over 120 ms; off with the new `reduced_motion` setting
+  (Options → Accessibility, `FARUST_REDUCED_MOTION`). Menu sounds: rollover on focus moves,
+  click, back on Esc / BACK, accept; checked on every hub by a test.
+- **Side panel.** COMMANDER · name: last match (map, date, length, winner; WATCH, ANALYSIS,
+  and DEBRIEF / RESULT after a campaign or challenge), challenges without a gold medal,
+  friends online, news (version, update state, PATCH NOTES). Resolution, map count, replay
+  count, mods, volume, version and game folder moved to the new Options → ABOUT tab.
+- **Backdrop.** The menu used the original game's front-end art
+  (`scx_menu/campaign-select/bg.dds`); it is no longer loaded (the classic theme's
+  sub-screens still use FA `bg_classic`). Three Frontier Rift mock-ups
+  (`src/menu/backdrop.rs`, setting `menu_backdrop`, Options → Interface,
+  `FARUST_MENU_BACKDROP`): **horizon** (default: logo scene, painted on the CPU at
+  960×540), **emblems** (the scene dimmed with seven generated faction sigils in the faction
+  colours: the content pipeline has unit icons, no faction emblems), **battle** (one frame
+  of the newest local replay of the current rules, rendered by the clip renderer at
+  1920×1080 on a worker thread — 6 s here — cached as `cache/menu-backdrop-<replay>.png` and
+  panned slowly; the painted still on low-end, without a replay, or while rendering).
+- **UI-ISSUES.** U-02: ~230 shell keys that held English in it / pl / cz / ru / cn / tw / kr
+  translated (mod browser, profile, Steam, playtest, multiplayer, replays, mods, friends,
+  tournaments, Options mouse help); test `shell_strings_are_not_left_in_english`. U-04 /
+  U-07 with them. U-23: markers on one spot fan out, objective text after the longest type
+  label. U-27: player-facing Steam text. U-24 (shell): hub hints wrap, side-panel lines
+  shrink before shortening, playtest rows show minutes only.
+- **Audit.** States `Main/Play`, `Main/Online`, `Main/Library`, `Main/Commander` and
+  `Options/About` added (62 states). Baseline (fallback font, as CI) lowered: untranslated
+  2171 → 1377, clipped 248 → 228, overlap 94 → 28, pseudo_overflow 42 → 36; contrast 78,
+  small_target 120, unreachable 0, missing_glyph 0, cycler_over_3 0 unchanged. `Main` and
+  the four hub states have no finding.
+- **Snapshots** `docs/phase169/`: main menu with the Play and Library hubs and the
+  briefing breadcrumb in English and German at 1280×720 and 1920×1080; `backdrops/` the
+  three mock-ups.
+- 81 new strings in all 11 languages, ~230 existing ones translated in 7; CJK font subsets
+  regenerated (2443 characters); `loc-lint --strict` 0.
+- Checks: `cargo test --release` 1260 passed / 0 failed / 9 ignored (12 new: scripted paths
+  reach every `ScreenId` in ≤ 3 activations and return with Esc alone, breadcrumbs / BACK /
+  stack, unsaved-changes dialog, Continue choice and rematch, focus ring and sounds on every
+  hub, transition length and reduced motion, side panel, hub layout at 1024×600–2560×1440,
+  backdrop painting, pan bounds, setup record, shell strings translated). With
+  `FA_PATH=/nonexistent` 1259 / 1 failed: the known-flaky
+  `clip::tests::offline_clip_renders_bit_identically_twice_synthetic` (passes alone, see
+  Phase 170). `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check` clean;
+  `ui-audit` at the new baseline.
+- **Open.** (1) Owner picks the backdrop (horizon / emblems / battle, `docs/phase169/
+  backdrops/`) and confirms the hub layout. (2) The battle backdrop is a still frame with a
+  slow pan, not a live camera over a running replay (a live 3D scene behind the menu would
+  need the match renderer in the menu window). (3) Faction emblems are generated sigils;
+  real emblems need art. (4) Maps opens the skirmish map list and Quick match the host /
+  join screen until Phase 171 / matchmaking. (5) Left in English for their phases:
+  `ui.lobby2.*` (171), key names (174), HUD tooltips `tt.*` / `order.*`, the MP lobby header
+  `MAP … SEED` / `MODS: Stock FA` lines (171's lobby rework). (6) Continue's campaign entry
+  uses the progress file's time; a campaign quicksave counts as the quicksave.
 
 ### Phase 170 — Widget kit II (implemented 2026-12-10; awaiting the owner's menu check)
 
