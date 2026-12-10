@@ -9,9 +9,9 @@ sounds and scripts from an installed Forged Alliance and runs them on a new dete
 simulation, renderer (wgpu), UI, AI and lockstep netcode. No game file is in this
 repository or in a Frontier Rift download — you need a legal install of Forged Alliance.
 
-Frontier Rift is the game players see; `farust` stays the name of the engine, this
-repository, the crate, the binary and its command line (much as Recoil is the engine
-behind Beyond All Reason). Every command below therefore still starts with `farust`.
+Frontier Rift is the name players see. `farust` is the name of the engine underneath it,
+and also of this repository, the crate, the binary and its command line, so every command
+below starts with `farust`.
 
 On top of the four FA factions, Frontier Rift ships three **original content factions**
 (Verdant Bloom, Rustborn Salvage Fleets, The Lattice) with their own mechanics and our own
