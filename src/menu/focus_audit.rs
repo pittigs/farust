@@ -630,7 +630,40 @@ fn audit_setups() -> Vec<(String, Setup)> {
         ),
     ];
     v.extend(more.into_iter().map(|(id, f)| (id.to_string(), f)));
+    // Phase 111: pad states (prompts in pad glyphs). Opt-in (`--screens Pad` or
+    // `--handheld`), so the default run and its baseline stay as they are.
+    let pad: Vec<(&str, Setup)> = vec![
+        (
+            "Pad/Main hints",
+            Box::new(|st: &mut MenuState| {
+                crate::pad_input::force_on_thread(Some(crate::pad_input::GlyphStyle::Letters));
+                st.screen = ScreenId::Main;
+            }),
+        ),
+        (
+            "Pad/Keys gamepad",
+            Box::new(|st: &mut MenuState| {
+                crate::pad_input::force_on_thread(Some(crate::pad_input::GlyphStyle::Shapes));
+                st.screen = ScreenId::Keys;
+                st.keys_group = super::pad_menu::PAD_TAB;
+            }),
+        ),
+        (
+            "Pad/On-screen keyboard",
+            Box::new(|st: &mut MenuState| {
+                crate::pad_input::force_on_thread(Some(crate::pad_input::GlyphStyle::Letters));
+                st.screen = ScreenId::Profile;
+                st.open_osk(FocusField::ProfileName);
+            }),
+        ),
+    ];
+    v.extend(pad.into_iter().map(|(id, f)| (id.to_string(), f)));
     v
+}
+
+/// Phase 111: the `Pad/` states run only when asked for by name.
+pub fn pad_states_wanted(only: &[String]) -> bool {
+    only.iter().any(|o| o.to_ascii_lowercase().starts_with("pad"))
 }
 
 /// Draws every menu state (filtered by `only`: state ids or their prefixes, case-insensitive)
@@ -653,7 +686,7 @@ pub fn audit_states(
                 .any(|o| o.eq_ignore_ascii_case("all") || id.to_ascii_lowercase().starts_with(&o.to_ascii_lowercase()))
     };
     for (id, setup) in audit_setups() {
-        if !wanted(&id) {
+        if !wanted(&id) || (id.starts_with("Pad/") && !pad_states_wanted(only)) {
             continue;
         }
         for &(pw, ph) in sizes {
@@ -661,6 +694,8 @@ pub fn audit_states(
             for (li, lang) in langs.iter().enumerate() {
                 // Every state starts from the same fixture (some setups mutate it).
                 audit_fixture(&mut st, game_dir, lang);
+                crate::pad_input::force_on_thread(None);
+                st.kit.osk = None;
                 setup(&mut st);
                 let mut c = Canvas::new_scaled(pw as f32, ph as f32, scale, &st.fonts, &st.images, None);
                 c.start_log();
@@ -699,6 +734,7 @@ pub fn audit_states(
         }
     }
     st.close_mp_session();
+    crate::pad_input::force_on_thread(None);
     crate::loc::set_thread_language(None);
     if !cfg!(test) {
         settings::set_active(None);

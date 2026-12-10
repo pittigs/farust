@@ -123,17 +123,52 @@ pub enum PadBinding {
     Select,
     /// Right click at the cursor (context command).
     Command,
+    /// Phase 111: hold for the radial build menu (categories → units / structures).
+    BuildRadial,
+    /// Phase 111: hold for the radial order menu (move / attack / patrol / assist / reclaim / stop).
+    OrderRadial,
+    /// Phase 111: select the next non-empty control group (and centre on it).
+    CycleGroup,
     /// The same action as the key binding.
     Key(KeyAction),
 }
 
 impl PadBinding {
+    /// The pad-only bindings (not key actions), in pad-bindings-screen order.
+    pub const PAD_ONLY: [PadBinding; 5] = [
+        PadBinding::Select,
+        PadBinding::Command,
+        PadBinding::BuildRadial,
+        PadBinding::OrderRadial,
+        PadBinding::CycleGroup,
+    ];
+
     pub fn to_setting(self) -> String {
         match self {
             PadBinding::Select => "select".to_string(),
             PadBinding::Command => "command".to_string(),
+            PadBinding::BuildRadial => "build_radial".to_string(),
+            PadBinding::OrderRadial => "order_radial".to_string(),
+            PadBinding::CycleGroup => "cycle_group".to_string(),
             PadBinding::Key(a) => crate::keymap::info(a).map(|i| i.id.clone()).unwrap_or_default(),
         }
+    }
+
+    /// Localized label (pad bindings screen, pad overlay).
+    pub fn label_lang(self, lang: &str) -> String {
+        let (k, fb) = match self {
+            PadBinding::Select => ("pad.bind.select", "Select / click"),
+            PadBinding::Command => ("pad.bind.command", "Command (right click)"),
+            PadBinding::BuildRadial => ("pad.bind.build_radial", "Build menu (hold)"),
+            PadBinding::OrderRadial => ("pad.bind.order_radial", "Order menu (hold)"),
+            PadBinding::CycleGroup => ("pad.bind.cycle_group", "Next control group"),
+            PadBinding::Key(a) => {
+                return crate::keymap::info(a)
+                    .map(|i| crate::keymap::localized_label_lang(i, lang))
+                    .unwrap_or_default();
+            }
+        };
+        crate::loc::tr_lang(lang, k, fb)
     }
 
     pub fn parse(v: &str) -> Result<Option<Self>, String> {
@@ -144,9 +179,12 @@ impl PadBinding {
         match t.to_ascii_lowercase().as_str() {
             "select" => Ok(Some(PadBinding::Select)),
             "command" => Ok(Some(PadBinding::Command)),
-            _ => crate::keymap::action_by_id(t)
-                .map(|a| Some(PadBinding::Key(a)))
-                .ok_or_else(|| format!("'{t}' is not select, command or a key action id")),
+            "build_radial" => Ok(Some(PadBinding::BuildRadial)),
+            "order_radial" => Ok(Some(PadBinding::OrderRadial)),
+            "cycle_group" => Ok(Some(PadBinding::CycleGroup)),
+            _ => crate::keymap::action_by_id(t).map(|a| Some(PadBinding::Key(a))).ok_or_else(|| {
+                format!("'{t}' is not select, command, build_radial, order_radial, cycle_group or a key action id")
+            }),
         }
     }
 }
@@ -158,31 +196,59 @@ pub struct PadMap {
 }
 
 impl Default for PadMap {
+    /// Phase 111 layout: A select, B command, X build menu, Y order menu (both held),
+    /// shoulders orbit, Back the pad help overlay, Start the pause menu, L3 commander,
+    /// R3 all of the selected type, D-pad idle engineer / factories / next group / last alert.
     fn default() -> Self {
         use KeyAction as K;
         use PadBinding as P;
         Self {
             binds: [
-                Some(P::Select),                  // A
-                Some(P::Command),                 // B
-                Some(P::Key(K::Stop)),            // X
-                Some(P::Key(K::CenterSelection)), // Y
-                Some(P::Key(K::OrbitLeft)),       // LB
-                Some(P::Key(K::OrbitRight)),      // RB
-                Some(P::Key(K::ScoreScreen)),     // Back
-                Some(P::Key(K::CancelOrMenu)),    // Start
-                Some(P::Key(K::SelectAcu)),       // L3
-                Some(P::Key(K::SelectArmy)),      // R3
-                Some(P::Key(K::IdleEngineer)),    // D-pad up
-                Some(P::Key(K::SelectFactories)), // D-pad down
-                Some(P::Key(K::Group(1))),        // D-pad left
-                Some(P::Key(K::Group(2))),        // D-pad right
+                Some(P::Select),                    // A
+                Some(P::Command),                   // B
+                Some(P::BuildRadial),               // X
+                Some(P::OrderRadial),               // Y
+                Some(P::Key(K::OrbitLeft)),         // LB
+                Some(P::Key(K::OrbitRight)),        // RB
+                Some(P::Key(K::HotkeyOverlay)),     // Back
+                Some(P::Key(K::CancelOrMenu)),      // Start
+                Some(P::Key(K::SelectAcu)),         // L3
+                Some(P::Key(K::SelectSameTypeMap)), // R3
+                Some(P::Key(K::IdleEngineer)),      // D-pad up
+                Some(P::Key(K::SelectFactories)),   // D-pad down
+                Some(P::CycleGroup),                // D-pad left
+                Some(P::Key(K::JumpLastAlert)),     // D-pad right
             ],
         }
     }
 }
 
 impl PadMap {
+    /// The Phase 90 default layout (settings files written before Phase 111 hold it
+    /// verbatim; [`crate::settings::Settings::parse`] upgrades an untouched copy).
+    pub fn phase90_default() -> Self {
+        use KeyAction as K;
+        use PadBinding as P;
+        Self {
+            binds: [
+                Some(P::Select),
+                Some(P::Command),
+                Some(P::Key(K::Stop)),
+                Some(P::Key(K::CenterSelection)),
+                Some(P::Key(K::OrbitLeft)),
+                Some(P::Key(K::OrbitRight)),
+                Some(P::Key(K::ScoreScreen)),
+                Some(P::Key(K::CancelOrMenu)),
+                Some(P::Key(K::SelectAcu)),
+                Some(P::Key(K::SelectArmy)),
+                Some(P::Key(K::IdleEngineer)),
+                Some(P::Key(K::SelectFactories)),
+                Some(P::Key(K::Group(1))),
+                Some(P::Key(K::Group(2))),
+            ],
+        }
+    }
+
     fn idx(b: PadButton) -> usize {
         PadButton::ALL.iter().position(|x| *x == b).unwrap_or(0)
     }
@@ -252,6 +318,17 @@ pub struct PadFrame {
     /// Bindings whose button went down / up this step.
     pub pressed: Vec<PadBinding>,
     pub released: Vec<PadBinding>,
+    /// Phase 111: raw button edges (menus, radial menus) and the held buttons.
+    pub buttons_down: Vec<PadButton>,
+    pub buttons_up: Vec<PadButton>,
+    /// The button behind each entry of `pressed` (same order).
+    pub pressed_buttons: Vec<PadButton>,
+    pub held: u16,
+    /// Phase 111: both sticks after the deadzone (x right, y up; no curve, no speed) and
+    /// the triggers (`0..=1`), for radial menus and menu navigation.
+    pub left: (f32, f32),
+    pub right: (f32, f32),
+    pub triggers: (f32, f32),
 }
 
 impl PadFrame {
@@ -261,6 +338,19 @@ impl PadFrame {
             && self.cursor == (0.0, 0.0)
             && self.pressed.is_empty()
             && self.released.is_empty()
+            && self.buttons_down.is_empty()
+            && self.buttons_up.is_empty()
+    }
+
+    /// Whether this step carries any deliberate input (a button edge, a stick or trigger
+    /// past the deadzone): the "last input was a pad" signal for glyph prompts.
+    pub fn is_active(&self) -> bool {
+        !self.buttons_down.is_empty()
+            || self.held != 0
+            || self.left != (0.0, 0.0)
+            || self.right != (0.0, 0.0)
+            || self.triggers.0 > 0.3
+            || self.triggers.1 > 0.3
     }
 }
 
@@ -310,14 +400,25 @@ impl PadConfig {
         let zoom_in = trig(cur.axes[AXIS_RT].clamp(0.0, 1.0));
         let zoom_out = trig(cur.axes[AXIS_LT].clamp(0.0, 1.0));
         f.zoom = ZOOM_PER_SEC.powf((zoom_out - zoom_in) * dt);
+        f.left = radial_deadzone(cur.axes[AXIS_LX].clamp(-1.0, 1.0), cur.axes[AXIS_LY].clamp(-1.0, 1.0), self.deadzone);
+        f.right =
+            radial_deadzone(cur.axes[AXIS_RX].clamp(-1.0, 1.0), cur.axes[AXIS_RY].clamp(-1.0, 1.0), self.deadzone);
+        f.triggers = (cur.axes[AXIS_LT].clamp(0.0, 1.0), cur.axes[AXIS_RT].clamp(0.0, 1.0));
+        f.held = cur.buttons;
         for b in PadButton::ALL {
             let (was, is) = (prev.pressed(b), cur.pressed(b));
             if was == is {
                 continue;
             }
+            if is {
+                f.buttons_down.push(b);
+            } else {
+                f.buttons_up.push(b);
+            }
             if let Some(bind) = self.map.get(b) {
                 if is {
                     f.pressed.push(bind);
+                    f.pressed_buttons.push(b);
                 } else {
                     f.released.push(bind);
                 }

@@ -72,6 +72,22 @@ pub const MIN_TARGET: f32 = 24.0;
 /// Default sizes (physical px; the UI scale follows the settings like the window).
 pub const DEFAULT_SIZES: [(u32, u32); 2] = [(1280, 720), (1920, 1080)];
 
+/// Phase 111: the handheld gate (`--handheld`) — the main menu, its hubs, the match HUD and
+/// the pad states at Steam Deck size must have no clipped or overlapping text. It runs
+/// separately from the baseline: several sub screens still clip at 800 px height (tracked in
+/// the baseline at 720), so adding 1280×800 to [`DEFAULT_SIZES`] would raise the counts.
+pub const HANDHELD_SIZE: (u32, u32) = (1280, 800);
+/// State ids (exact, or prefixes ending in `/`) the handheld gate covers.
+pub const HANDHELD_STATES: [&str; 7] =
+    ["Main", "Main/Play", "Main/Online", "Main/Library", "Main/Commander", "HUD/", "Pad/"];
+/// Finding kinds the handheld gate allows none of.
+pub const HANDHELD_KINDS: [&str; 2] = ["clipped", "overlap"];
+
+/// Whether `state` is covered by the handheld gate.
+pub fn handheld_state(state: &str) -> bool {
+    HANDHELD_STATES.iter().any(|h| if h.ends_with('/') { state.starts_with(h) } else { state == *h })
+}
+
 /// Words that stay as they are in every language (names, units, key names, formats).
 const ALLOW_WORDS: &[&str] = &[
     "frontier", "rift", "farust", "uef", "cybran", "aeon", "seraphim", "forged", "alliance", "fa", "faf", "steam",
@@ -952,6 +968,10 @@ enum HudScenario {
     HotkeyOverlay,
     /// Phase 174: a first-time hint card.
     Hint,
+    /// Phase 111: the build radial menu open (opt-in, see [`HudScenario::PAD`]).
+    PadRadial,
+    /// Phase 111: the gamepad controls overlay (opt-in).
+    PadOverlay,
 }
 
 impl HudScenario {
@@ -969,8 +989,13 @@ impl HudScenario {
         Self::Hint,
     ];
 
+    /// Phase 111: pad scenarios, drawn only when `--screens` names `Pad` (or `--handheld`).
+    const PAD: [Self; 2] = [Self::PadRadial, Self::PadOverlay];
+
     fn name(self) -> &'static str {
         match self {
+            Self::PadRadial => "Pad radial",
+            Self::PadOverlay => "Pad overlay",
             Self::Match => "Match",
             Self::StallAlerts => "StallAlerts",
             Self::MultiSelect => "MultiSelect",
@@ -1119,6 +1144,16 @@ fn build_hud_scenario(base: &crate::play::PlaySession, scenario: HudScenario) ->
         HudScenario::Hint => {
             s.ui.hints.load(true, "");
             s.ui.hints.current = Some((crate::hints::HintId::Adjacency, 0.0));
+        }
+        HudScenario::PadRadial => {
+            s.select_commander();
+            s.pad_open_radial(crate::pad_match::RadialKind::Build, Some(crate::gamepad::PadButton::West));
+            if let Some(r) = s.ui.pad.radial.as_mut() {
+                r.hover = Some(0);
+            }
+        }
+        HudScenario::PadOverlay => {
+            s.ui.hotkey_overlay = Some(crate::help::HotkeyOverlay::default());
         }
     }
     s
@@ -1308,10 +1343,14 @@ fn hud_audit_states(
     };
     let themes = [("Modern", UiTheme::Modern), ("Classic", UiTheme::Classic)];
     let mut plan: Vec<(String, UiTheme, HudScenario)> = Vec::new();
+    let pad = crate::menu::pad_states_wanted(only);
+    let scenarios_wanted: Vec<HudScenario> =
+        HudScenario::ALL.into_iter().chain(HudScenario::PAD.into_iter().filter(|_| pad)).collect();
     for (tname, theme) in themes {
-        for scenario in HudScenario::ALL {
+        for scenario in scenarios_wanted.iter().copied() {
             let id = format!("HUD/{tname}/{}", scenario.name());
-            if wanted(&id) {
+            let pad_scene = matches!(scenario, HudScenario::PadRadial | HudScenario::PadOverlay);
+            if wanted(&id) || pad_scene {
                 plan.push((id, theme, scenario));
             }
         }
@@ -1337,6 +1376,8 @@ fn hud_audit_states(
         for &(pw, ph) in sizes {
             let mut sess = sess_template.clone();
             configure_hud_viewport(&mut sess, scenario, pw, ph, theme);
+            let pad_scene = matches!(scenario, HudScenario::PadRadial | HudScenario::PadOverlay);
+            crate::pad_input::force_on_thread(pad_scene.then_some(crate::pad_input::GlyphStyle::Letters));
             for (li, lang) in langs.iter().enumerate() {
                 crate::loc::set_thread_language(Some(lang));
                 let (geo, layout, match_menu, log) =
@@ -1375,6 +1416,7 @@ fn hud_audit_states(
             }
         }
     }
+    crate::pad_input::force_on_thread(None);
     crate::loc::set_thread_language(prev_lang.as_deref());
     if !cfg!(test) {
         crate::settings::set_active(None);
@@ -1391,7 +1433,7 @@ const VALUE_FLAGS: [&str; 7] =
 
 /// `farust ui-audit [GAME_DIR] [--screens all|ID,..] [--lang all|us,de,..] [--size WxH,..]
 /// [--out DIR] [--no-png] [--png-limit N] [--no-pseudo] [--baseline FILE]
-/// [--write-baseline FILE] [--json]`.
+/// [--write-baseline FILE] [--json] [--handheld]`.
 pub fn cmd_ui_audit(args: &[String]) -> Result<(), String> {
     // Screens show per-user folders (default mods folder, ...). A fixed home keeps the counts
     // the same on CI and on every developer machine; nothing is written there.
@@ -1401,6 +1443,11 @@ pub fn cmd_ui_audit(args: &[String]) -> Result<(), String> {
         std::env::set_var("XDG_CONFIG_HOME", "/home/player/.config");
     }
     let mut opts = AuditOptions::default();
+    let handheld = args.iter().any(|a| a == "--handheld");
+    if handheld {
+        opts.screens = vec!["Main".into(), "HUD".into(), "Pad".into()];
+        opts.sizes = vec![HANDHELD_SIZE];
+    }
     if let Some(s) = flag(args, "--screens") {
         opts.screens = s.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect();
     }
@@ -1470,6 +1517,23 @@ pub fn cmd_ui_audit(args: &[String]) -> Result<(), String> {
         println!("  untranslated by language: {}", v.join(", "));
     }
     println!("report: {}  (PNGs: {})", report_path.display(), out.join("png").display());
+    if handheld {
+        let bad: Vec<&Finding> =
+            report.findings.iter().filter(|f| HANDHELD_KINDS.contains(&f.kind) && handheld_state(&f.state)).collect();
+        if !bad.is_empty() {
+            let v: Vec<String> =
+                bad.iter().take(20).map(|f| format!("{} {} [{}] '{}'", f.kind, f.state, f.lang, f.text)).collect();
+            return Err(format!(
+                "ui-audit --handheld: {} clipped / overlap finding(s):\n  {}",
+                bad.len(),
+                v.join("\n  ")
+            ));
+        }
+        println!(
+            "handheld {}x{}: no clipped or overlapping text in the menu hubs, the HUD and the pad states",
+            HANDHELD_SIZE.0, HANDHELD_SIZE.1
+        );
+    }
     if let Some(path) = flag(args, "--write-baseline") {
         std::fs::write(path, report.baseline_json()).map_err(|e| format!("cannot write {path}: {e}"))?;
         println!("baseline written: {path}");

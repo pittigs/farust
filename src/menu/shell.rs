@@ -1114,7 +1114,7 @@ pub fn screen_label(s: ScreenId, lang: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::ui_parity::menu_cues;
 
@@ -1147,7 +1147,7 @@ mod tests {
 
     /// The scripted path from the bare main menu to `s` (every `ScreenId`; a new screen
     /// does not compile until it has one) and what the state needs first.
-    fn path_to(s: ScreenId) -> (Vec<Action>, fn(&mut MenuState)) {
+    pub(in crate::menu) fn path_to(s: ScreenId) -> (Vec<Action>, fn(&mut MenuState)) {
         use ScreenId as S;
         fn none(_: &mut MenuState) {}
         fn after_operation(st: &mut MenuState) {
@@ -1206,7 +1206,7 @@ mod tests {
         }
     }
 
-    fn every_screen() -> Vec<ScreenId> {
+    pub(in crate::menu) fn every_screen() -> Vec<ScreenId> {
         use ScreenId as S;
         let mut v = vec![
             S::Main,

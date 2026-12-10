@@ -956,7 +956,7 @@ impl TooltipState {
 // ---------------------------------------------------------------------------
 
 impl Canvas<'_> {
-    fn accent(&self) -> [f32; 4] {
+    pub(super) fn accent(&self) -> [f32; 4] {
         self.classic.map_or(theme::ACCENT, |p| p.accent)
     }
 

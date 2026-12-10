@@ -351,11 +351,16 @@ pub struct Settings {
 pub enum UiScale {
     Auto,
     Percent(u16),
+    /// Phase 111: handheld (Steam Deck class) preset — the largest scale that still leaves
+    /// the [`UI_MIN_LOGICAL`] canvas, so text is as big as the layout allows (100 % at
+    /// 1280×800, 150 % at 1920×1080 / 1200).
+    Handheld,
 }
 
 /// Options presets for [`UiScale`] (the file accepts any `75..=200`).
-pub const UI_SCALE_PRESETS: [UiScale; 9] = [
+pub const UI_SCALE_PRESETS: [UiScale; 10] = [
     UiScale::Auto,
+    UiScale::Handheld,
     UiScale::Percent(75),
     UiScale::Percent(90),
     UiScale::Percent(100),
@@ -376,13 +381,15 @@ impl UiScale {
         match self {
             UiScale::Auto => "auto".to_string(),
             UiScale::Percent(p) => p.to_string(),
+            UiScale::Handheld => "handheld".to_string(),
         }
     }
 
     pub fn label(self) -> String {
         match self {
-            UiScale::Auto => "AUTO".to_string(),
+            UiScale::Auto => crate::loc::tr("ui.auto", "AUTO"),
             UiScale::Percent(p) => format!("{p}%"),
+            UiScale::Handheld => crate::loc::tr("ui.ui_scale_handheld", "HANDHELD"),
         }
     }
 
@@ -390,6 +397,9 @@ impl UiScale {
         let t = v.trim().trim_end_matches('%').trim();
         if t.eq_ignore_ascii_case("auto") {
             return Some(UiScale::Auto);
+        }
+        if t.eq_ignore_ascii_case("handheld") {
+            return Some(UiScale::Handheld);
         }
         let p: u16 = t.parse().ok()?;
         (UI_SCALE_MIN..=UI_SCALE_MAX).contains(&p).then_some(UiScale::Percent(p))
@@ -422,6 +432,7 @@ pub fn effective_ui_scale(setting: UiScale, w: u32, h: u32, dpi: f32) -> f32 {
     let want = match setting {
         UiScale::Auto => auto_ui_scale(w, h, dpi),
         UiScale::Percent(p) => p.clamp(UI_SCALE_MIN, UI_SCALE_MAX) as f32 / 100.0,
+        UiScale::Handheld => UI_SCALE_MAX as f32 / 100.0,
     };
     let fit = (w.max(1) as f32 / UI_MIN_LOGICAL.0).min(h.max(1) as f32 / UI_MIN_LOGICAL.1);
     want.min(fit.max(0.5)).max(0.5)
@@ -810,8 +821,8 @@ impl Settings {
             "gamma" => self.gamma_x100 = parse_gamma_x100(v)?,
             "mods" => self.mods = parse_mod_list(v)?,
             "ui_scale" => {
-                self.ui_scale =
-                    UiScale::parse(v).ok_or_else(|| format!("'{v}' is not auto or {UI_SCALE_MIN}..={UI_SCALE_MAX}"))?
+                self.ui_scale = UiScale::parse(v)
+                    .ok_or_else(|| format!("'{v}' is not auto, handheld or {UI_SCALE_MIN}..={UI_SCALE_MAX}"))?
             }
             "gamepad" => self.gamepad = parse_bool(v)?,
             "pad_deadzone" => {
@@ -993,6 +1004,12 @@ impl Settings {
             if let Err(err) = s.set(&key, &e.value) {
                 warnings.push(format!("line {}: {err}", e.line));
             }
+        }
+        // Phase 111: an untouched Phase 90 pad layout becomes the new default (radial build /
+        // order menus on X / Y). A value upgrade only, no schema step: the old layout is
+        // still the file's own words until the next save writes the new one.
+        if s.pad == crate::gamepad::PadMap::phase90_default() {
+            s.pad = crate::gamepad::PadMap::default();
         }
         (s, warnings)
     }
@@ -1477,7 +1494,7 @@ pub fn mods_dir() -> Option<PathBuf> {
     (!d.is_empty()).then(|| PathBuf::from(d))
 }
 
-/// Phase 90: cached UI scale setting (bit 31 = known, low 16 bits = percent, 0 = auto).
+/// Phase 90: cached UI scale setting (bit 31 = known, low 16 bits = percent, 0 = auto, 1 = handheld).
 static UI_SCALE_CACHE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// Phase 90: DPI factor of the window the UI is drawn in (`f32` bits; 0 = unknown = 1.0).
 static UI_DPI: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -1489,11 +1506,16 @@ pub fn ui_scale_setting() -> UiScale {
     let c = UI_SCALE_CACHE.load(Relaxed);
     if c & (1 << 31) != 0 {
         let p = (c & 0xFFFF) as u16;
-        return if p == 0 { UiScale::Auto } else { UiScale::Percent(p) };
+        return match p {
+            0 => UiScale::Auto,
+            1 => UiScale::Handheld,
+            p => UiScale::Percent(p),
+        };
     }
     let s = effective().ui_scale;
     let p = match s {
         UiScale::Auto => 0,
+        UiScale::Handheld => 1,
         UiScale::Percent(p) => u32::from(p),
     };
     UI_SCALE_CACHE.store((1 << 31) | p, Relaxed);
@@ -1800,6 +1822,22 @@ pub fn effective_rendezvous(override_s: Option<&Settings>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Phase 111: the handheld preset is the largest scale with a 1280×720 logical canvas.
+    #[test]
+    fn handheld_ui_scale_fills_the_minimum_canvas() {
+        assert_eq!(UiScale::parse("handheld"), Some(UiScale::Handheld));
+        assert_eq!(UiScale::Handheld.key(), "handheld");
+        assert!(UI_SCALE_PRESETS.contains(&UiScale::Handheld));
+        assert_eq!(effective_ui_scale(UiScale::Handheld, 1280, 800, 1.0), 1.0);
+        assert_eq!(effective_ui_scale(UiScale::Handheld, 1920, 1080, 1.0), 1.5);
+        assert_eq!(effective_ui_scale(UiScale::Handheld, 1920, 1200, 1.0), 1.5);
+        assert_eq!(effective_ui_scale(UiScale::Handheld, 3840, 2160, 1.0), 2.0);
+        let st = Settings { ui_scale: UiScale::Handheld, ..Settings::default() };
+        let (back, errs) = Settings::parse(&st.to_ini());
+        assert!(errs.is_empty(), "{errs:?}");
+        assert_eq!(back.ui_scale, UiScale::Handheld);
+    }
 
     #[test]
     fn round_trip_preserves_every_key() {

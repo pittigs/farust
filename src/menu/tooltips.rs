@@ -326,6 +326,9 @@ impl MenuState {
             Action::FrLanguage(_) => plain(("tt.language", "Language of the menus and the game")),
             Action::FrUpdateCheck => plain(("tt.update_check", "Check for a new version when the game starts")),
             Action::DialogButton(_) => Some((t(("tt.dialog", "Choose this answer")), enter)),
+            // Phase 111: on-screen keyboard keys and the Gamepad tab's button rows.
+            Action::OskKey(_) => Some((t(("tt.osk_key", "Type this key")), enter)),
+            Action::PadRow(_) => Some((t(("tt.pad_row", "Choose what this gamepad button does in a match")), arrows)),
             // Phase 169: main-menu hubs and the side panel's last match.
             Action::Shell(super::shell::ShellAct::Hub(h)) => Some((h.hint(&crate::settings::language()), enter)),
             Action::Shell(super::shell::ShellAct::Continue) => {

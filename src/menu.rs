@@ -23,6 +23,7 @@ mod keys_screen;
 mod lobby_ii_screens;
 mod mod_browser_screen;
 mod options_screen;
+mod pad_menu;
 mod patch_notes_screen;
 mod playtest_screen;
 mod playthrough;
@@ -68,7 +69,7 @@ use crate::vault::{self, Bookmark, VaultEntry, VaultIndex, VaultQuery};
 pub use first_run_screens::FirstRunStep;
 #[cfg(test)]
 pub use focus_audit::FocusWalk;
-pub use focus_audit::{AuditState, audit_states};
+pub use focus_audit::{AuditState, audit_states, pad_states_wanted};
 
 const UNIT_CAPS: [u32; 6] = [250, 500, 1000, 1500, 2000, 0];
 
@@ -324,6 +325,9 @@ pub fn run(game_dir: &Path, opts: MenuOptions) -> Result<(), String> {
 
     if let Some(ref out_path) = opts.snapshot {
         let (w, h) = opts.size.unwrap_or(state.settings.resolution);
+        if let Ok(spec) = std::env::var("FARUST_SNAPSHOT_PAD") {
+            state.snapshot_pad(&spec);
+        }
         if opts.type_text.is_some() || opts.preedit.is_some() {
             state.snapshot_type(
                 w as f32,
@@ -367,6 +371,7 @@ pub fn run(game_dir: &Path, opts: MenuOptions) -> Result<(), String> {
         ime_on: false,
         last_typed: None,
         tip_wait: false,
+        pad: MenuPad::default(),
     };
     event_loop.run_app(&mut app).map_err(|e| format!("menu event loop error: {e}"))?;
     if let Some(err) = app.init_err {
@@ -623,6 +628,10 @@ enum Action {
     DropItem(usize),
     DialogButton(usize),
     ReplaySort(usize),
+    /// Phase 111: key `i` of the on-screen keyboard; pad button `i` on the Key bindings
+    /// screen's Gamepad tab.
+    OskKey(u16),
+    PadRow(u8),
     /// Phase 169: main-menu hubs, Continue, side panel.
     Shell(shell::ShellAct),
 }
@@ -1649,12 +1658,18 @@ impl MenuState {
         }
         // Phase 170: dropdown list, dialog, tooltip, toasts.
         self.draw_kit_overlays(c);
+        // Phase 111: on-screen keyboard and the pad's glyph hints.
+        self.draw_pad_layer(c);
         self.draw_menu_report(c);
     }
 
     /// Interactive widgets: the open dialog's buttons or dropdown's rows (focus trap), else
     /// the screen's widgets.
     fn widgets(&self, w: f32, h: f32) -> Vec<(Rect, Action)> {
+        // Phase 111: the on-screen keyboard is a focus trap like a dialog.
+        if let Some(keys) = self.osk_widgets(w, h) {
+            return keys;
+        }
         if let Some((d, _)) = &self.kit.dialog {
             let (_, btns) = d.layout(&self.fonts, w, h);
             return btns.into_iter().enumerate().map(|(i, r)| (r, Action::DialogButton(i))).collect();
@@ -3251,6 +3266,7 @@ impl MenuState {
         match act {
             Action::DialogButton(i) => return self.dialog_choose(h, i),
             Action::DropItem(i) => return self.dropdown_pick(h, Some(i)),
+            Action::OskKey(i) => return self.osk_press(usize::from(i)),
             Action::ReplaySort(col) => {
                 self.replay_sort_click(col);
                 return MenuEvent::None;
@@ -3289,7 +3305,11 @@ impl MenuState {
             Action::Friends(a) => self.friends_click(a),
             Action::Watch(a) => self.watch_click(a),
             // Handled by `activate` (widget kit).
-            Action::DropItem(_) | Action::DialogButton(_) | Action::ReplaySort(_) => {}
+            Action::DropItem(_)
+            | Action::DialogButton(_)
+            | Action::ReplaySort(_)
+            | Action::OskKey(_)
+            | Action::PadRow(_) => {}
             Action::ToggleMpBroadcast => self.mp_broadcast = !self.mp_broadcast,
             Action::CycleMpBroadcastMinDelay => {
                 self.mp_broadcast_min = (self.mp_broadcast_min + 1) % BROADCAST_MIN_DELAYS.len();
@@ -4120,6 +4140,39 @@ struct ShellApp {
     last_typed: Option<(String, Instant)>,
     /// Phase 170: a tooltip was pending at the last idle tick (redraw once it shows).
     tip_wait: bool,
+    /// Phase 111: the gamepad in the menus.
+    pad: MenuPad,
+}
+
+/// Phase 111: gamepad polling of the menu window.
+#[derive(Default)]
+struct MenuPad {
+    pads: crate::gamepad::Gamepads,
+    cfg: Option<(Instant, crate::gamepad::PadConfig)>,
+    mapper: crate::pad_input::MenuPadMapper,
+    last: Option<Instant>,
+}
+
+impl MenuPad {
+    /// Navigation steps since the last poll (empty while no pad is connected).
+    fn poll(&mut self) -> Vec<crate::pad_input::PadNav> {
+        let now = Instant::now();
+        if self.cfg.as_ref().is_none_or(|(t, _)| now.duration_since(*t) > Duration::from_secs(2)) {
+            self.cfg = Some((now, crate::gamepad::PadConfig::from_settings(&crate::settings::input_settings())));
+        }
+        let dt = self.last.map_or(0.0, |t| now.duration_since(t).as_secs_f32());
+        self.last = Some(now);
+        let Some((_, cfg)) = self.cfg.as_ref() else { return Vec::new() };
+        let Some(f) = self.pads.poll(cfg) else { return Vec::new() };
+        if f.is_active() {
+            crate::pad_input::note_pad(crate::pad_input::GlyphStyle::for_pad_name(self.pads.name.as_deref()));
+        }
+        self.mapper.step(&f, dt)
+    }
+
+    fn connected(&self) -> bool {
+        self.pads.name.is_some()
+    }
 }
 
 /// Phase 100: lazily started menu audio.
@@ -4559,6 +4612,26 @@ impl ApplicationHandler for ShellApp {
         let analysis_dirty = self.state.poll_analysis();
         // Phase 169: the engine-rendered battle backdrop, the screen fade-in.
         let backdrop_dirty = self.state.poll_battle_backdrop();
+        // Phase 111: the gamepad drives the focus chain.
+        let navs = self.pad.poll();
+        let pad_dirty = !navs.is_empty();
+        if pad_dirty && let ActiveMode::Menu(Some(ref gpu)) = self.active {
+            let (pw, ph) = gpu.size();
+            let s = settings::ui_scale_for(pw as u32, ph as u32);
+            let (w, h) = (pw / s, ph / s);
+            for nav in navs {
+                let ev = self.state.pad_nav(w, h, nav);
+                self.handle_menu_event(event_loop, ev);
+                if let Some(cue) = self.state.cue.take()
+                    && let Some(a) = self.menu_audio()
+                {
+                    a.play_ui(cue);
+                }
+                if !matches!(self.active, ActiveMode::Menu(Some(_))) {
+                    return;
+                }
+            }
+        }
         let fading = self.state.transition_now() > 0.0;
         let drifting = self.state.screen == ScreenId::Main && self.state.nav.battle_ready;
         if !matches!(ev, MenuEvent::None) {
@@ -4578,6 +4651,7 @@ impl ApplicationHandler for ShellApp {
                 || update_dirty
                 || analysis_dirty
                 || backdrop_dirty
+                || pad_dirty
                 || fading
                 || drifting
             {
@@ -4603,6 +4677,9 @@ impl ApplicationHandler for ShellApp {
                 && !self.state.analysis.busy();
             let wait_ms = if fading {
                 8
+            } else if self.pad.connected() {
+                // Phase 111: poll a connected pad at ~60 Hz.
+                16
             } else if idle {
                 100
             } else {
@@ -4631,6 +4708,13 @@ impl ApplicationHandler for ShellApp {
             return;
         }
 
+        // Phase 111: keyboard / mouse input switches prompts back from pad glyphs.
+        if matches!(
+            event,
+            WindowEvent::KeyboardInput { .. } | WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. }
+        ) {
+            crate::pad_input::note_keyboard_mouse();
+        }
         // Phase 90: every menu layout works in logical pixels (physical / UI scale).
         let (pw, ph) = gpu.size();
         let ui_scale = settings::ui_scale_for(pw as u32, ph as u32);
@@ -4872,31 +4956,9 @@ impl ApplicationHandler for ShellApp {
                             redraw = true;
                         }
                         PhysicalKey::Code(KeyCode::Enter | KeyCode::NumpadEnter) => {
-                            if self.state.focus == FocusField::MpChat {
-                                self.state.submit_mp_chat();
-                            } else if self.state.focus == FocusField::ReplayDownloadCode {
-                                let ev = self.state.download_replay_by_code();
-                                self.state.focus = FocusField::None;
-                                self.handle_menu_event(event_loop, ev);
-                            } else if self.state.focus == FocusField::ProfileName {
-                                self.state.focus = FocusField::None;
-                                self.state.profile_click(Action::ProfileRefresh);
-                            } else if self.state.focus == FocusField::FriendName {
-                                self.state.focus = FocusField::None;
-                                self.state.friends_click(friends_screen::FriendAct::Add);
-                            } else if self.state.focus == FocusField::WatchCode {
-                                self.state.focus = FocusField::None;
-                                self.state.watch_click(watch_live_screen::WatchAct::WatchCode);
-                            } else if self.state.focus == FocusField::BrowserMap {
-                                self.state.focus = FocusField::None;
-                                self.state.browser_click(Action::BrowserRefresh);
-                            } else if self.state.focus == FocusField::ModSearch {
-                                self.state.focus = FocusField::None;
-                                self.state.mod_browser.query.page = 0;
-                                self.state.mod_browser_click(Action::ModBrowserRefresh);
-                            } else {
-                                self.state.focus = FocusField::None;
-                            }
+                            // Phase 111: shared with the on-screen keyboard's DONE.
+                            let ev = self.state.field_enter();
+                            self.handle_menu_event(event_loop, ev);
                             redraw = true;
                         }
                         // Phase 170: caret, selection, word jumps, clipboard, undo.
@@ -5362,7 +5424,7 @@ fn build_skirmish_from_menu(
     Ok((session, map, meshes))
 }
 
-fn build_mission_from_source(
+pub(crate) fn build_mission_from_source(
     game_dir: &Path,
     source: &str,
 ) -> Result<(PlaySession, MapContext, UnitMeshCache), String> {

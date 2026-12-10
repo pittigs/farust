@@ -17,6 +17,8 @@
 
 pub mod bidi;
 pub mod glyphs;
+pub mod osk;
+pub mod pad_glyphs;
 pub mod widgets;
 #[allow(unused_imports)]
 pub use widgets::*;
@@ -1845,8 +1847,13 @@ impl Canvas<'_> {
     /// Phase 170 (U-10 / U-24): the header title and subtitle share the header width; each
     /// shrinks its font (to 22 / 11 px) before it is shortened.
     fn chrome_titles(&mut self, f: &Frame, title_text: &str, subtitle: &str, tcol: [f32; 4], scol: [f32; 4]) {
+        // Phase 111: with a pad as the last input the button prompts take the subtitle's
+        // place at the right of the header.
+        let pad = crate::pad_input::pad_active();
+        let subtitle = if pad { "" } else { subtitle };
         let mut tx = f.content.x + 16.0;
-        let mut max_title = if subtitle.is_empty() { f.content.w - 16.0 } else { (f.content.w * 0.6).min(900.0) };
+        let mut max_title =
+            if subtitle.is_empty() && !pad { f.content.w - 16.0 } else { (f.content.w * 0.6).min(900.0) };
         // Phase 169: the breadcrumb trail (`PLAY › `) in front of the title. It only takes
         // room the title and the subtitle leave free (at most a third of the title's room)
         // and is left out rather than shortened.

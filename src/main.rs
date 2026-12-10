@@ -114,6 +114,8 @@ mod nemesis;
 mod net;
 mod net_lobby;
 mod pack_lint;
+mod pad_input;
+mod pad_match;
 mod pathfinding;
 mod pending_orders;
 mod perf_cmds;
