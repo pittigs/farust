@@ -29,7 +29,7 @@ use crate::dds_decode::RgbaImage;
 use crate::ui_kit::{Batch, CLEAR, Fonts, ImageStore, Rect, Tex, contrast_ratio, linear_to_srgb, srgb_to_linear};
 
 /// Finding kinds, in report order.
-pub const KINDS: [&str; 10] = [
+pub const KINDS: [&str; 11] = [
     "untranslated",
     "untranslated_content",
     "clipped",
@@ -40,6 +40,7 @@ pub const KINDS: [&str; 10] = [
     "unreachable",
     "missing_glyph",
     "cycler_over_3",
+    "no_tooltip",
 ];
 
 /// Kinds the baseline gate ignores: English content text (changelog, briefings, challenge and
@@ -309,6 +310,10 @@ fn kept_on_purpose(text: &str, same: &HashSet<String>) -> bool {
     if same.contains(text) || same.contains(core) {
         return true;
     }
+    // Phase 174: a list of kept words (`Minus, Num -`: two key names).
+    if text.contains(", ") && text.split(", ").all(|part| content_letters(part) < 3 || kept_on_purpose(part, same)) {
+        return true;
+    }
     same.iter().filter(|p| p.contains('{')).any(|p| glob_match(p, text))
 }
 
@@ -402,6 +407,8 @@ struct DrawSnapshot<'a> {
     widgets: Vec<(String, Rect)>,
     check_layout: bool,
     unreachable: Vec<(String, Rect)>,
+    /// Phase 174: interactive widgets without a tooltip.
+    no_tooltip: Vec<(String, Rect)>,
     hidden: Vec<String>,
     fonts: &'a Fonts,
     images: &'a ImageStore,
@@ -421,6 +428,7 @@ pub fn check_state(
         Some(w) => (true, w.unreachable.as_slice(), w.hidden.as_slice()),
         None => (false, &[][..], &[][..]),
     };
+    let no_tooltip = if check_layout { st.no_tooltip.as_slice() } else { &[][..] };
     check_draw(
         &st.id,
         &st.lang,
@@ -431,6 +439,7 @@ pub fn check_state(
         &st.widgets,
         check_layout,
         unreachable,
+        no_tooltip,
         hidden,
         st.data,
         english,
@@ -450,6 +459,7 @@ fn check_draw(
     widgets: &[(String, Rect)],
     check_layout: bool,
     unreachable: &[(String, Rect)],
+    no_tooltip: &[(String, Rect)],
     hidden: &[String],
     data: &[String],
     english: &HashSet<String>,
@@ -562,6 +572,9 @@ fn check_draw(
         }
         for h in hidden {
             out.push(f("unreachable", h, Rect::default(), "keyboard cannot scroll the list".to_string()));
+        }
+        for (name, r) in no_tooltip {
+            out.push(f("no_tooltip", name, *r, "interactive widget without a tooltip".to_string()));
         }
         for t in texts {
             if t.color[3] < 0.1 {
@@ -758,6 +771,7 @@ pub fn run_audit(game_dir: &Path, opts: &AuditOptions) -> Result<AuditReport, St
             &st.widgets,
             st.check_layout,
             &st.unreachable,
+            &st.no_tooltip,
             &st.hidden,
             st.data,
             english.get(&key).unwrap_or(&empty),
@@ -767,7 +781,7 @@ pub fn run_audit(game_dir: &Path, opts: &AuditOptions) -> Result<AuditReport, St
         if !reported {
             // English only drawn as the reference: keep its layout checks.
             found.retain(|f| {
-                matches!(f.kind, "small_target" | "unreachable" | "contrast")
+                matches!(f.kind, "small_target" | "unreachable" | "contrast" | "no_tooltip")
                     || f.text.contains(" | ") && f.detail.starts_with("interactive")
             });
         }
@@ -821,6 +835,7 @@ pub fn run_audit(game_dir: &Path, opts: &AuditOptions) -> Result<AuditReport, St
             widgets: st.widgets,
             check_layout,
             unreachable,
+            no_tooltip: st.no_tooltip,
             hidden,
             fonts: st.fonts,
             images: st.images,
@@ -933,10 +948,14 @@ enum HudScenario {
     TransmissionLog,
     Pause,
     Score,
+    /// Phase 174: the F1 hotkey overlay over the match.
+    HotkeyOverlay,
+    /// Phase 174: a first-time hint card.
+    Hint,
 }
 
 impl HudScenario {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 11] = [
         Self::Match,
         Self::StallAlerts,
         Self::MultiSelect,
@@ -946,6 +965,8 @@ impl HudScenario {
         Self::TransmissionLog,
         Self::Pause,
         Self::Score,
+        Self::HotkeyOverlay,
+        Self::Hint,
     ];
 
     fn name(self) -> &'static str {
@@ -959,6 +980,8 @@ impl HudScenario {
             Self::TransmissionLog => "TransmissionLog",
             Self::Pause => "Pause",
             Self::Score => "Score",
+            Self::HotkeyOverlay => "HotkeyOverlay",
+            Self::Hint => "Hint",
         }
     }
 }
@@ -1090,6 +1113,13 @@ fn build_hud_scenario(base: &crate::play::PlaySession, scenario: HudScenario) ->
             s.playtest.match_reports.push("20261210-120000-1".into());
             s.menu = MatchMenu::Score { series: Series::MassIncome };
         }
+        HudScenario::HotkeyOverlay => {
+            s.ui.hotkey_overlay = Some(crate::help::HotkeyOverlay::default());
+        }
+        HudScenario::Hint => {
+            s.ui.hints.load(true, "");
+            s.ui.hints.current = Some((crate::hints::HintId::Adjacency, 0.0));
+        }
     }
     s
 }
@@ -1146,7 +1176,8 @@ fn hud_widgets(layout: &crate::hud::HudLayout, menu: Option<&crate::hud::MatchMe
     for b in &layout.buttons {
         out.push((format!("Order({:?})", b.action), Rect::new(b.x, b.y, b.w, b.h)));
     }
-    for (r, t) in &layout.card.tabs {
+    // Empty tech tabs are disabled (no hit, no tooltip).
+    for (r, t) in layout.card.tabs.iter().filter(|(_, t)| layout.card.model.tab_counts[(*t - 1) as usize] > 0) {
         out.push((format!("CardTab({t})"), r4(*r)));
     }
     for (r, g) in &layout.card.groups {
@@ -1197,6 +1228,10 @@ fn hud_widgets(layout: &crate::hud::HudLayout, menu: Option<&crate::hud::MatchMe
         out.push((format!("Alert({i})"), r4(*r)));
     }
     out.push(("Minimap".into(), r4(layout.minimap)));
+    if let Some((_, ok, off)) = layout.hint {
+        out.push(("HintOk".into(), r4(ok)));
+        out.push(("HintsOff".into(), r4(off)));
+    }
     if let Some(tl) = &layout.timeline {
         out.push(("TimelinePause".into(), r4(tl.pause)));
         out.push(("TimelineSlower".into(), r4(tl.slower)));
@@ -1216,6 +1251,11 @@ fn hud_widgets(layout: &crate::hud::HudLayout, menu: Option<&crate::hud::MatchMe
         if let Some(r) = c.pip {
             out.push(("CasterPip".into(), r4(r)));
         }
+    }
+    // Phase 174: the hotkey overlay covers (and disables) the widgets under it.
+    if let Some(o) = layout.hotkey_overlay {
+        let o = r4(o);
+        out.retain(|(_, r)| !o.contains(r.x + r.w * 0.5, r.y + r.h * 0.5));
     }
     out
 }
@@ -1302,6 +1342,18 @@ fn hud_audit_states(
                 let (geo, layout, match_menu, log) =
                     crate::hud::build_hud_geometry_audited(&sess, &map, &cam, pw, ph, theme, hud_fonts.clone());
                 let widgets = hud_widgets(&layout, match_menu.as_ref());
+                let no_tooltip = if li == 0 {
+                    widgets
+                        .iter()
+                        .filter(|(_, r)| {
+                            let c = (r.x + r.w * 0.5, r.y + r.h * 0.5);
+                            crate::hud::tooltip_at(&sess, &layout, match_menu.as_ref(), c).is_empty()
+                        })
+                        .cloned()
+                        .collect()
+                } else {
+                    Vec::new()
+                };
                 let batches = hud_geometry_to_batches(geo, fonts.white_uv());
                 each(DrawSnapshot {
                     id: id.clone(),
@@ -1313,6 +1365,7 @@ fn hud_audit_states(
                     widgets,
                     check_layout: li == 0,
                     unreachable: Vec::new(),
+                    no_tooltip,
                     hidden: Vec::new(),
                     fonts: &fonts,
                     images: &images,
@@ -1559,6 +1612,7 @@ mod tests {
                 ("Tiny".into(), Rect::new(10.0, 150.0, 18.0, 18.0)),
                 ("Ok".into(), Rect::new(40.0, 150.0, 80.0, 30.0)),
             ],
+            no_tooltip: vec![("Tiny".into(), Rect::new(10.0, 150.0, 18.0, 18.0))],
             walk: Some(crate::menu::FocusWalk {
                 widgets: 2,
                 reached: 1,
@@ -1579,6 +1633,7 @@ mod tests {
         assert_eq!(of("contrast"), vec!["dark"]);
         assert_eq!(of("small_target"), vec!["Tiny"]);
         assert_eq!(of("unreachable").len(), 2);
+        assert_eq!(of("no_tooltip"), vec!["Tiny"]);
         // The same English text in a Latin language whose table keeps it on purpose is fine.
         let same: HashSet<String> = ["START GAME".to_string()].into();
         let found = check_state(&st, &english, &same, &HashSet::new());
@@ -1591,6 +1646,7 @@ mod tests {
         assert!(kept_on_purpose("Team 3", &same));
         assert!(kept_on_purpose("4  START", &same));
         assert!(!kept_on_purpose("Teams 3x", &same));
+        assert!(kept_on_purpose("START, Team 2", &same) && !kept_on_purpose("START, Teams 3x", &same));
         assert!(glob_match("{a} of {b} left", "3 of 9 left") && !glob_match("{a} of {b} left", "3 or 9 left"));
         assert_eq!(content_letters("Ctrl+Shift+T1 km XXXX-XXXX"), 0);
     }
@@ -1681,7 +1737,7 @@ mod tests {
         let rep1 = run_audit(Path::new("/nonexistent"), &opts).unwrap();
         let rep2 = run_audit(Path::new("/nonexistent"), &AuditOptions { out: None, png_limit: 0, ..opts }).unwrap();
         assert_eq!(rep1.fonts, "fallback");
-        assert_eq!(rep1.states.len(), 18, "9 scenarios x 2 themes: {:?}", rep1.states);
+        assert_eq!(rep1.states.len(), 22, "11 scenarios x 2 themes: {:?}", rep1.states);
         assert!(rep1.states.iter().any(|s| s == "HUD/Modern/Match"));
         assert!(rep1.states.iter().any(|s| s == "HUD/Classic/Match"));
         assert!(rep1.states.iter().any(|s| s == "HUD/Modern/StallAlerts"));
@@ -1692,7 +1748,7 @@ mod tests {
         assert!(rep1.states.iter().any(|s| s == "HUD/Modern/TransmissionLog"));
         assert!(rep1.states.iter().any(|s| s == "HUD/Modern/Pause"));
         assert!(rep1.states.iter().any(|s| s == "HUD/Modern/Score"));
-        assert_eq!(rep1.drawn, 18 * 2 * 4, "18 states x 2 sizes x (us ref + de + ru + pseudo)");
+        assert_eq!(rep1.drawn, 22 * 2 * 4, "22 states x 2 sizes x (us ref + de + ru + pseudo)");
         assert_eq!(rep1.baseline_json(), rep2.baseline_json(), "HUD audit must be deterministic across runs");
         let counts = rep1.counts();
         assert_eq!(counts["clipped"], 0, "HUD cheap clipping fixes held: {:?}", rep1.findings);

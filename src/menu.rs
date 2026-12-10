@@ -18,6 +18,7 @@ mod faction_select_screen;
 mod first_run_screens;
 mod focus_audit;
 mod friends_screen;
+mod keys_screen;
 mod lobby_ii_screens;
 mod mod_browser_screen;
 mod options_screen;
@@ -26,6 +27,7 @@ mod playtest_screen;
 mod playthrough;
 mod profile_screen;
 mod steam_screen;
+mod tooltips;
 mod tournament_screen;
 mod watch_live_screen;
 mod widget_glue;
@@ -419,6 +421,8 @@ pub(crate) enum FocusField {
     FriendName,
     /// Phase 107: broadcast code typed on WATCH LIVE.
     WatchCode,
+    /// Phase 174: Keys screen search.
+    KeySearch,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -560,9 +564,14 @@ enum Action {
     // Phase 23 key bindings
     /// Start capturing a key for row `i` of [`crate::keymap::actions`].
     KeyRow(usize),
+    /// Phase 174: reset the shown section (all sections on the "All" tab).
     KeysReset,
     KeysBack,
-    KeysScroll(i32),
+    /// Phase 174 Keys screen II: context tab (`0` = all, else `KeyGroup::ALL[i - 1]`),
+    /// "conflicts only" filter, preset dropdown.
+    KeysGroup(u8),
+    KeysConflicts,
+    KeysPreset,
     /// Phase 106: FRIENDS page clicks.
     Friends(friends_screen::FriendAct),
     /// Phase 107: WATCH LIVE page clicks.
@@ -633,6 +642,10 @@ struct MenuState {
     /// Phase 23 Keys screen: action being rebound (`add` = keep existing chords).
     keys_capture: Option<(crate::keymap::Action, bool)>,
     keys_scroll: usize,
+    /// Phase 174 Keys screen II: search text, context tab (`0` = all), conflicts filter.
+    keys_search: String,
+    keys_group: u8,
+    keys_conflicts_only: bool,
     /// Shift held at the last click (Shift+click adds an alternative binding).
     shift_held: bool,
     mp_session: MpSession,
@@ -752,6 +765,9 @@ impl MenuState {
             mods_scroll: 0,
             keys_capture: None,
             keys_scroll: 0,
+            keys_search: String::new(),
+            keys_group: 0,
+            keys_conflicts_only: false,
             shift_held: false,
             mp_session: MpSession::None,
             mp_host_addr: "0.0.0.0:15000".to_string(),
@@ -3765,26 +3781,16 @@ impl MenuState {
                 let en = self.mods_items.iter().filter(|m| m.enabled).count();
                 self.set_status(format!("Refreshed: {} mod(s) found ({en} enabled)", self.mods_items.len()), false);
             }
-            Action::KeyRow(i) => {
-                if let Some(info) = crate::keymap::actions().get(i) {
-                    self.keys_capture = Some((info.action, self.shift_held));
-                    let how = if self.shift_held { "add an alternative for" } else { "rebind" };
-                    self.set_status(
-                        format!(
-                            "Press a key to {how} '{}' (Esc cancel, Del unbind, Backspace default)",
-                            crate::keymap::localized_label(info)
-                        ),
-                        false,
-                    );
+            a @ (Action::KeyRow(_)
+            | Action::KeysReset
+            | Action::KeysBack
+            | Action::KeysGroup(_)
+            | Action::KeysConflicts
+            | Action::KeysPreset) => {
+                if let Some(ev) = self.keys_activate(a, h) {
+                    return ev;
                 }
             }
-            Action::KeysReset => {
-                self.draft.keys = crate::keymap::KeyMap::default();
-                self.keys_capture = None;
-                self.set_status("Default key bindings restored (click SAVE & APPLY)", false);
-            }
-            Action::KeysBack => self.navigate(ScreenId::Options),
-            Action::KeysScroll(d) => self.scroll_keys(d, h),
             Action::ResetOptions => {
                 // Phase 93: the game folder, wizard state, enabled mods and kept unknown keys
                 // are not options; DEFAULTS leaves them alone.
@@ -3822,177 +3828,7 @@ impl MenuState {
         self.screen == ScreenId::Options && self.options_drag(w, h, px, py)
     }
 
-    // ---- Phase 23 Keys screen --------------------------------------------------
-
-    /// Rows per column of the key list.
-    fn keys_rows_per_col(h: f32) -> usize {
-        let f = Frame::new(1280.0, h);
-        (((f.content.h - 58.0) / 28.0).floor().max(1.0)) as usize
-    }
-
-    fn scroll_keys(&mut self, d: i32, h: f32) {
-        let total = crate::keymap::actions().len();
-        let per_page = 2 * Self::keys_rows_per_col(h).max(1);
-        let max = total.saturating_sub(per_page.min(total));
-        self.keys_scroll = (self.keys_scroll as i64 + d as i64).clamp(0, max as i64) as usize;
-    }
-
-    fn keys_widgets(&self, w: f32, h: f32) -> Vec<(Rect, Action)> {
-        let f = Frame::new(w, h);
-        let c = f.content;
-        let col_w = ((c.w - 24.0) * 0.5).max(300.0);
-        let per_col = Self::keys_rows_per_col(h);
-        let total = crate::keymap::actions().len();
-        let max_scroll = total.saturating_sub((2 * per_col).min(total));
-        let start = self.keys_scroll.min(max_scroll);
-        let mut out = Vec::new();
-        for k in 0..2 * per_col {
-            let i = start + k;
-            if i >= total {
-                break;
-            }
-            let (col, row) = (k / per_col, k % per_col);
-            let x = c.x + col as f32 * (col_w + 24.0);
-            let y = c.y + 44.0 + row as f32 * 28.0;
-            let bw = (col_w * 0.42).max(150.0);
-            out.push((Rect::new(x + col_w - bw - 12.0, y, bw, 24.0), Action::KeyRow(i)));
-        }
-        out.extend([
-            (f.footer_button(0, false, 160.0), Action::KeysBack),
-            (f.footer_button(1, false, 160.0), Action::KeysReset),
-            (f.footer_button(0, true, 220.0), Action::SaveOptions),
-        ]);
-        if start > 0 {
-            out.push((Rect::new(c.right() - 120.0, c.y + 4.0, 52.0, 24.0), Action::KeysScroll(-(per_col as i32))));
-        }
-        if start < max_scroll {
-            out.push((Rect::new(c.right() - 62.0, c.y + 4.0, 52.0, 24.0), Action::KeysScroll(per_col as i32)));
-        }
-        out
-    }
-
-    fn draw_keys(&self, c: &mut Canvas) {
-        let lang = self.preview_lang();
-        let tr = |k: &str, fb: &str| crate::loc::tr_lang(&lang, k, fb);
-        let f = Frame::new(c.w, c.h);
-        c.chrome(
-            &f,
-            &tr("ui.keys_title", "KEY BINDINGS"),
-            &tr("ui.keys_hint", "Click a binding, press a key - Shift+click adds - Del unbinds - Backspace default"),
-        );
-        let cnt = f.content;
-        let col_w = ((cnt.w - 24.0) * 0.5).max(300.0);
-        let total = crate::keymap::actions().len();
-        let conflicts = self.draft.keys.conflicts();
-        let summary = tr("ui.keys_summary", "{n} ACTIONS - {c} CONFLICTS")
-            .replace("{n}", &total.to_string())
-            .replace("{c}", &conflicts.len().to_string());
-        c.titled_panel(Rect::new(cnt.x, cnt.y, cnt.w, cnt.h), &summary);
-        for (r, act) in self.keys_widgets(c.w, c.h) {
-            let st = WState { hover: c.is_hover(r), ..Default::default() };
-            match act {
-                Action::KeyRow(i) => {
-                    let info = &crate::keymap::actions()[i];
-                    let capturing = self.keys_capture.is_some_and(|(a, _)| a == info.action);
-                    let clash = self.draft.keys.conflicts_with(info.action);
-                    let row = Rect::new(r.x - (col_w - r.w - 12.0) + 2.0, r.y, col_w - 4.0, r.h);
-                    c.list_row(row, capturing, st.hover);
-                    let lab_col = if clash.is_empty() { theme::TEXT } else { theme::bad() };
-                    let lab_w = row.w - r.w - 20.0;
-                    let label = c.fonts.fit(body(14.0), &crate::keymap::localized_label_lang(info, &lang), lab_w);
-                    c.text_in(Rect::new(row.x + 10.0, row.y, lab_w, row.h), body(14.0), &label, lab_col, Align::Left);
-                    let chords = self.draft.keys.get(info.action);
-                    let txt = if capturing {
-                        tr("ui.press_key", "PRESS A KEY...")
-                    } else if chords.is_empty() {
-                        "-".to_string()
-                    } else {
-                        crate::keymap::chords_to_string(chords).replace(',', ", ")
-                    };
-                    c.button(r, &txt, WState { active: capturing, ..st });
-                    if !clash.is_empty() {
-                        c.outline(r, 2.0, theme::bad());
-                    }
-                }
-                Action::KeysBack => c.button(r, &tr("ui.back", "BACK"), st),
-                Action::KeysReset => c.button(r, &tr("ui.defaults", "DEFAULTS"), st),
-                Action::SaveOptions => {
-                    c.button(r, &tr("ui.save_apply", "SAVE & APPLY"), WState { primary: true, ..st })
-                }
-                Action::KeysScroll(d) => {
-                    c.button(r, &if d < 0 { tr("ui.up", "UP") } else { tr("ui.down", "DOWN") }, st)
-                }
-                _ => {}
-            }
-        }
-        c.footer_status(&f, &self.status, if self.status_err { theme::bad() } else { theme::good() });
-    }
-
-    /// Key press while capturing on the Keys screen; returns `true` if consumed.
-    fn capture_key(&mut self, code: KeyCode, mods: ModifiersState) -> bool {
-        let Some((action, add)) = self.keys_capture else {
-            return false;
-        };
-        let label = crate::keymap::info(action).map(crate::keymap::localized_label).unwrap_or_default();
-        match code {
-            KeyCode::ShiftLeft
-            | KeyCode::ShiftRight
-            | KeyCode::ControlLeft
-            | KeyCode::ControlRight
-            | KeyCode::AltLeft
-            | KeyCode::AltRight
-            | KeyCode::SuperLeft
-            | KeyCode::SuperRight => return true,
-            KeyCode::Escape => {
-                self.keys_capture = None;
-                self.set_status("Cancelled", false);
-                return true;
-            }
-            KeyCode::Delete => {
-                self.keys_capture = None;
-                self.draft.keys.set(action, Vec::new());
-                self.set_status(format!("'{label}' unbound"), false);
-                return true;
-            }
-            KeyCode::Backspace => {
-                self.keys_capture = None;
-                self.draft.keys.reset(action);
-                self.set_status(format!("'{label}' reset to default"), false);
-                return true;
-            }
-            _ => {}
-        }
-        if crate::keymap::key_name(code).is_none() {
-            self.set_status("That key cannot be bound", true);
-            return true;
-        }
-        let chord = crate::keymap::KeyChord {
-            key: code,
-            ctrl: mods.control_key(),
-            shift: mods.shift_key(),
-            alt: mods.alt_key(),
-        };
-        self.keys_capture = None;
-        let mut v = if add { self.draft.keys.get(action).to_vec() } else { Vec::new() };
-        if !v.contains(&chord) {
-            v.push(chord);
-        }
-        self.draft.keys.set(action, v);
-        let clash: Vec<String> = self
-            .draft
-            .keys
-            .conflicts_with(action)
-            .into_iter()
-            .filter_map(|a| crate::keymap::info(a).map(crate::keymap::localized_label))
-            .collect();
-        let ks = crate::keymap::chord_to_string(&chord);
-        if clash.is_empty() {
-            self.set_status(format!("'{label}' = {ks} (SAVE & APPLY to keep)"), false);
-        } else {
-            self.set_status(format!("CONFLICT: {ks} is also bound to {}", clash.join(", ")), true);
-        }
-        true
-    }
+    // ---- Phase 23 / 174 Keys screen: see `keys_screen.rs` ---------------------------
 
     fn save_options(&mut self) -> Result<(), String> {
         let name = validate_name(&self.draft.player_name)?;
@@ -4194,6 +4030,7 @@ impl MenuState {
             FocusField::ModSearch => Some(&mut self.mod_browser.query.text),
             FocusField::FriendName => Some(&mut self.friends.add_name),
             FocusField::WatchCode => Some(&mut self.watch.code),
+            FocusField::KeySearch => Some(&mut self.keys_search),
             FocusField::None => None,
         }
     }
@@ -5863,54 +5700,6 @@ mod tests {
     }
 
     #[test]
-    fn keys_screen_rebinds_detects_conflicts_and_keeps_draft() {
-        use crate::keymap::{Action as KA, KeyChord};
-        let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
-        st.navigate(ScreenId::Options);
-        st.draft.card_hotkeys = true;
-        st.navigate(ScreenId::Keys);
-        assert!(st.draft.card_hotkeys, "Options -> Keys keeps the draft");
-        let ws = st.keys_widgets(1280.0, 800.0);
-        let idx = crate::keymap::actions().iter().position(|a| a.action == KA::BuildFactory).unwrap();
-        let (r, _) = ws.iter().find(|(_, a)| *a == Action::KeyRow(idx)).copied().expect("row visible");
-        st.click(1280.0, 800.0, r.center().0, r.center().1);
-        assert_eq!(st.keys_capture, Some((KA::BuildFactory, false)));
-        // Modifier presses alone keep waiting.
-        assert!(st.capture_key(KeyCode::ControlLeft, ModifiersState::CONTROL));
-        assert!(st.keys_capture.is_some());
-        assert!(st.capture_key(KeyCode::KeyK, ModifiersState::CONTROL | ModifiersState::SHIFT));
-        assert_eq!(st.draft.keys.get(KA::BuildFactory), &[crate::keymap::parse_chord("Ctrl+Shift+K").unwrap()]);
-        assert!(!st.status_err);
-        // Binding Stop to A conflicts with attack.
-        st.keys_capture = Some((KA::Stop, false));
-        assert!(st.capture_key(KeyCode::KeyA, ModifiersState::empty()));
-        assert!(st.status_err && st.status.contains("CONFLICT"), "{}", st.status);
-        assert_eq!(st.draft.keys.conflicts_with(KA::Stop), vec![KA::AttackMove]);
-        // Shift+click adds an alternative; Backspace resets; Delete unbinds.
-        st.keys_capture = Some((KA::Stop, true));
-        assert!(st.capture_key(KeyCode::KeyI, ModifiersState::empty()));
-        assert_eq!(st.draft.keys.get(KA::Stop), &[KeyChord::plain(KeyCode::KeyA), KeyChord::plain(KeyCode::KeyI)]);
-        st.keys_capture = Some((KA::Stop, false));
-        assert!(st.capture_key(KeyCode::Backspace, ModifiersState::empty()));
-        assert_eq!(st.draft.keys.get(KA::Stop), &[KeyChord::plain(KeyCode::KeyS)]);
-        st.keys_capture = Some((KA::ToggleFog, false));
-        assert!(st.capture_key(KeyCode::Delete, ModifiersState::empty()));
-        assert!(st.draft.keys.get(KA::ToggleFog).is_empty());
-        assert!(!st.capture_key(KeyCode::KeyQ, ModifiersState::empty()), "not capturing");
-        // Back to Options keeps the key edits; DEFAULTS restores them.
-        st.navigate(ScreenId::Options);
-        assert!(st.draft.keys.get(KA::ToggleFog).is_empty());
-        st.navigate(ScreenId::Keys);
-        let reset = st.keys_widgets(1280.0, 800.0).into_iter().find(|(_, a)| *a == Action::KeysReset).unwrap().0;
-        st.click(1280.0, 800.0, reset.center().0, reset.center().1);
-        assert!(st.draft.keys.is_default());
-        // Scrolling reveals the last rows.
-        st.scroll_keys(10_000, 800.0);
-        let last = crate::keymap::actions().len() - 1;
-        assert!(st.keys_widgets(1280.0, 800.0).iter().any(|(_, a)| *a == Action::KeyRow(last)));
-    }
-
-    #[test]
     fn classic_theme_draws_and_hit_tests_all_screens() {
         let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
         st.settings.ui_theme = UiTheme::Classic;
@@ -6694,30 +6483,6 @@ mod tests {
             crate::first_run::GraphicsPreset::matching(&st.settings),
             Some(crate::first_run::GraphicsPreset::Low)
         );
-    }
-
-    /// Phase 90: the Keys screen reaches every bindable action by scrolling, at 720p and 4K.
-    #[test]
-    fn keys_screen_lists_every_action_by_scrolling() {
-        let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
-        st.screen = ScreenId::Keys;
-        let total = crate::keymap::actions().len();
-        for (w, h) in [(1280.0, 720.0), (1920.0, 1080.0)] {
-            st.keys_scroll = 0;
-            let mut seen = std::collections::BTreeSet::new();
-            for _ in 0..200 {
-                let ws = st.widgets(w, h);
-                seen.extend(ws.iter().filter_map(|(_, a)| if let Action::KeyRow(i) = a { Some(*i) } else { None }));
-                let Some(down) = ws.iter().find_map(|(_, a)| match a {
-                    Action::KeysScroll(d) if *d > 0 => Some(*d),
-                    _ => None,
-                }) else {
-                    break;
-                };
-                st.scroll_keys(down, h);
-            }
-            assert_eq!(seen.len(), total, "{w}x{h}: rows reachable");
-        }
     }
 
     /// Phase 104: a finished challenge with a new best and unlocked achievements, plus a

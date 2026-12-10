@@ -155,7 +155,7 @@ impl Draw<'_> {
         }
     }
 
-    fn title_col(&self) -> [f32; 4] {
+    pub(crate) fn title_col(&self) -> [f32; 4] {
         self.pal.map_or([1.0, 0.92, 0.55, 1.0], |p| p.title_gold)
     }
 

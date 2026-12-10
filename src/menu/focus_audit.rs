@@ -269,6 +269,8 @@ pub struct AuditState<'a> {
     pub batches: Vec<crate::ui_kit::Batch>,
     /// Interactive widgets (`action debug name`, rect).
     pub widgets: Vec<(String, Rect)>,
+    /// Phase 174: the widgets without a tooltip (first language only).
+    pub no_tooltip: Vec<(String, Rect)>,
     /// The focus walk (computed once per state and size, in the first language).
     pub walk: Option<FocusWalk>,
     pub fonts: &'a Fonts,
@@ -649,8 +651,16 @@ pub fn audit_states(
                 let (lw, lh) = (c.w, c.h);
                 let batches = std::mem::take(&mut c.batches);
                 drop(c);
-                let widgets: Vec<(String, Rect)> =
-                    st.widgets(lw, lh).into_iter().map(|(r, a)| (format!("{a:?}"), r)).collect();
+                let all = st.widgets(lw, lh);
+                let no_tooltip: Vec<(String, Rect)> = if li == 0 {
+                    all.iter()
+                        .filter(|(_, a)| st.tooltip_for(*a).is_none())
+                        .map(|(r, a)| (format!("{a:?}"), *r))
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                let widgets: Vec<(String, Rect)> = all.into_iter().map(|(r, a)| (format!("{a:?}"), r)).collect();
                 let walk = (li == 0).then(|| st.focus_walk(lw, lh));
                 each(AuditState {
                     id: id.clone(),
@@ -660,6 +670,7 @@ pub fn audit_states(
                     log,
                     batches,
                     widgets,
+                    no_tooltip,
                     walk,
                     fonts: &st.fonts,
                     images: &st.images,

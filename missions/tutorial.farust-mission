@@ -1,4 +1,7 @@
 # FARust tutorial (Phase 39): the basics of a UEF opening, one objective at a time.
+# Phase 174: also teaches the Phase 172 HUD (economy panel, idle counters, alerts and the
+# jump-to-alert key) and the Phase 173 interactions (factory groups, queue copy / paste, area
+# orders). A key placeholder (key: plus an action id, in braces) shows the player's own binding (Options > Keys).
 # Started from the main menu (TUTORIAL) or: farust play --mission missions/tutorial.farust-mission
 mission "Tutorial: First Steps"
 map SCMP_009
@@ -7,17 +10,26 @@ army 0 faction uef human
 army 1 faction cybran ai none
 
 objective move primary "Select your Commander (left-click) and move it (right-click)"
-objective mex primary "Build a Mass Extractor on a mass point (M)"
-objective power primary "Build a Power Generator (P)"
-objective factory primary "Build a Land Factory (B)"
-objective army primary "Produce three Striker tanks from the factory (Y)"
+objective mex primary "Build a Mass Extractor on a mass point ({key:build_mex})"
+objective power primary "Build a Power Generator ({key:build_pgen})"
+objective factory primary "Build a Land Factory ({key:build_factory})"
+objective army primary "Produce three Striker tanks from the factory ({key:produce_bot})"
 objective defend primary "Destroy the Cybran scouts"
 
 when at 0:00 do say "Welcome, Commander. Left-click your Commander to select it, then right-click the ground to move."; camera 672,346 zoom 70
-when count 0 UEL0001 in 672,346 r12 < 1 do objective move complete; say "Good. Now press M and click a mass point to build a Mass Extractor."
-when objective move complete and count 0 UEB1103 in 672,346 r500 >= 1 do objective mex complete; say "Mass flows in. Press P and place a Power Generator."
-when objective mex complete and count 0 UEB1101 in 672,346 r500 >= 1 do objective power complete; say "Energy online. Press B to build a Land Factory."
-when objective power complete and count 0 UEB0101 in 672,346 r500 >= 1 do objective factory complete; say "Select the factory and press Y three times to queue Striker tanks."
+when count 0 UEL0001 in 672,346 r12 < 1 do objective move complete; say "Good. Now press {key:build_mex} and click a mass point to build a Mass Extractor."
+when objective move complete and count 0 UEB1103 in 672,346 r500 >= 1 do objective mex complete; say "Mass flows in. Press {key:build_pgen} and place a Power Generator."
+when objective mex complete and count 0 UEB1101 in 672,346 r500 >= 1 do objective power complete; say "Energy online. Press {key:build_factory} to build a Land Factory."
+when objective power complete and count 0 UEB0101 in 672,346 r500 >= 1 do objective factory complete; say "Select the factory and press {key:produce_bot} three times to queue Striker tanks."
 when objective factory complete and count 0 UEL0201 in 672,346 r500 >= 3 do objective army complete; say "Cybran scouts detected! Destroy them with your tanks."; spawn 1 URL0106 x3 at 760,420 attack 672,346
 when objective army complete and count 1 URL0106 in 672,346 r600 == 0 do objective defend complete; say "Tutorial complete. You are ready for skirmish!"; win 0
 when dead commander 0 do say "Your Commander was destroyed. Try again!"; lose 0
+
+# Phase 174: the HUD and interactions of Phases 172 / 173.
+when at 0:08 do say "Press {key:hotkey_overlay} at any time to see every hotkey; type to search it."
+when objective mex complete do say "The economy panel at the top left shows income, spending and storage. Click a row to switch between rate and stored."
+when objective factory complete do say "The counters beside the economy panel show idle engineers and factories. Click one to select them all."
+when objective factory complete do say "Select the factory and press {key:factory_group_1} to make it factory group 1; the same key selects the group later."
+when objective factory complete do say "With the FAF controls on (Options > Controls), {key:copy_queue} copies a factory's queue and {key:paste_queue} pastes it onto another one."
+when objective army complete do say "Alerts appear under the economy panel. Press {key:jump_last_alert} to jump the camera to the latest one."
+when objective army complete do say "With FAF area orders on, hold Ctrl and right-drag in attack mode to spread the attack over an area."

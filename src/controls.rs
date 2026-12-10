@@ -253,6 +253,11 @@ pub struct UiState {
     pub queue_clipboard: Option<crate::interaction173::QueueClipboard>,
     pub alt_held: bool,
     pub last_refusal: Option<String>,
+    // ----- Phase 174 -----
+    /// Open hotkey overlay (F1): search text and scroll.
+    pub hotkey_overlay: Option<crate::help::HotkeyOverlay>,
+    /// Contextual first-time hints.
+    pub hints: crate::hints::HintState,
 }
 
 impl UiState {

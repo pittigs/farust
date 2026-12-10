@@ -553,7 +553,13 @@ impl MenuState {
         }
         if view.objectives.is_empty() {
             for o in op.mission.objectives.iter().filter(|o| o.phase.is_none()).take(8) {
-                c.text(inner.x, y, body(14.0), &c.fonts.fit(body(14.0), &o.text, inner.w), theme::TEXT);
+                c.text(
+                    inner.x,
+                    y,
+                    body(14.0),
+                    &c.fonts.fit(body(14.0), &crate::help::expand_key_placeholders(&o.text), inner.w),
+                    theme::TEXT,
+                );
                 y += 24.0;
             }
         }
@@ -700,7 +706,13 @@ impl MenuState {
                 },
                 theme::DIM,
             );
-            c.text(inner.x + 88.0, y, body(14.0), &c.fonts.fit(body(14.0), &o.text, inner.w - 190.0), theme::TEXT);
+            c.text(
+                inner.x + 88.0,
+                y,
+                body(14.0),
+                &c.fonts.fit(body(14.0), &crate::help::expand_key_placeholders(&o.text), inner.w - 190.0),
+                theme::TEXT,
+            );
             c.text_in(Rect::new(inner.right() - 100.0, y, 100.0, 18.0), bold(13.0), &lbl, scol, Align::Right);
             y += 24.0;
         }
