@@ -8,6 +8,7 @@
 #   fmt           clippy x5 (host, --features steam, windows-gnu, macOS arm64, macOS x86_64)
 #   cli + perf gate (CLI sim golden, parser fuzzers, ticks/s vs base)
 #   docs          (Phase 116: mdBook site over docs/modding; any mdBook warning fails it)
+#   msi (2 OS)    (Phase 167: Windows x64 + arm64 zip and MSI, silent install/upgrade/uninstall)
 #   ci-ok         (one status that is green only when every job above passed)
 #
 # History: Phase 58 clippy denies warnings; Phase 86 adds the steam-feature clippy; Phase 91
@@ -197,10 +198,62 @@ jobs:
           name: modding-book
           path: target/modding-book
 
+  # Phase 167: the Windows downloads (portable zip + WiX v5 MSI) for x64 and Windows on ARM. A
+  # job of its own, parallel to build/test: the build job's nextest archive has no farust.exe,
+  # and a release build there would delay every test shard. The MSI is installed silently,
+  # upgraded in place by a patch + 1 build of itself, refused as a downgrade and uninstalled
+  # (packaging/windows/smoke-test-msi.ps1); GitHub runners are elevated, as msiexec needs.
+  msi:
+    name: msi (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    env:
+      WIX_VERSION: 5.0.2
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Install WiX ${{ env.WIX_VERSION }} and its UI extension
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix --version $env:WIX_VERSION
+          $tools = Join-Path $env:USERPROFILE '.dotnet\tools'
+          $tools | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          & "$tools\wix.exe" extension add -g "WixToolset.UI.wixext/$env:WIX_VERSION"
+          & "$tools\wix.exe" --version
+      - name: Package (farust.exe, zip, MSI)
+        shell: pwsh
+        run: ./packaging/windows/package.ps1
+      - name: MSI smoke test (install, upgrade, downgrade refused, uninstall)
+        shell: pwsh
+        run: ./packaging/windows/smoke-test-msi.ps1 -Msi (Get-ChildItem dist/*.msi | Select-Object -First 1).FullName -TestUpgrade
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-downloads-${{ matrix.os }}
+          path: |
+            dist/*.msi
+            dist/*.zip
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload msiexec logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: msi-logs-${{ matrix.os }}
+          path: target/msi/logs
+          if-no-files-found: ignore
+
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [build, test, fmt, clippy, cli-perf, docs]
+    needs: [build, test, fmt, clippy, cli-perf, docs, msi]
     runs-on: ubuntu-latest
     steps:
       - name: Every job passed

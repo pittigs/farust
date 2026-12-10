@@ -8404,6 +8404,80 @@ README. No sim change: `sim-run --ticks 10000 --hash` is still `35db8f2bd7a6faf2
   --check` clean; clippy clean in the touched code for the host, `x86_64-pc-windows-gnu`,
   `aarch64-pc-windows-msvc` and `aarch64-apple-darwin`.
 
+### Phase 167 — Windows MSI installer (partly done 2026-12-10: built and wired into CI; the first Windows build, install and upgrade run in CI, the owner's hands-on install is still open)
+
+Windows players get a proper installer instead of a bare exe in a zip:
+`frontier-rift-<version>-windows-<x64|arm64>.msi` for x64 and Windows on ARM. The zip stays
+as the portable alternative. No sim change: `sim-run --ticks 10000 --hash` is still
+`35db8f2bd7a6faf2`.
+
+- **WiX Toolset 5.0.2** (`wix` dotnet tool + `WixToolset.UI.wixext` 5.0.2, pinned),
+  `packaging/windows/frontier-rift.wxs`, built with `-arch x64` / `-arch arm64`. Per-machine
+  into `Program Files\Frontier Rift` (`ProgramFiles6432Folder`, the native Program Files
+  for both architectures); Start menu shortcut "Frontier Rift" with the icon; optional desktop
+  shortcut as a sub-feature in the stock **WixUI_FeatureTree** dialogs (welcome →
+  GPL-3.0-or-later license → feature tree → install; no custom UI), on by default and
+  removable at install or later via Settings → Apps → Modify. Add/Remove Programs: icon,
+  publisher "Frontier Rift project", version, help / about / update links
+  https://frontierrift.eu. Branded dialog and banner bitmaps
+  (`make-installer-bitmaps.sh`, ImageMagick, committed output).
+- **Upgrades.** Fixed UpgradeCode `AA9B47F4-5348-43B3-9C00-44D1B3C7808B`; `MajorUpgrade`
+  with downgrades blocked. MSI ProductVersion = Cargo version without the pre-release /
+  build suffix (`msi-version.ps1`, rejects anything that does not fit 255.255.65535);
+  same-version upgrades are allowed so `1.0.0-rc.1` → `1.0.0-rc.2` → `1.0.0` each replace the
+  one before. Side effect: a final `1.0.0` MSI would also be replaced by a later
+  `1.0.0-rc.N` one (none is built after a final, so accepted).
+- **Contents** mirror the zip exactly: both come from one staged folder in
+  `packaging/windows/package.ps1` (farust.exe, README.md, LICENSE, FIRST-RUN.txt, docs/,
+  scripts/, missions/, examples/mods/), harvested with WiX v5's `<Files>` element. `data/`
+  (AI profiles, factions, modes, loc strings) is compiled into the exe, so no data or loc
+  folder is needed beside it. No Forged Alliance data. The Windows zip gains the files `package.sh` already shipped
+  (FIRST-RUN.txt, docs/TWO-MACHINES.md, scripts/two-machines.sh); `FIRST-RUN.txt` is now one
+  file, `packaging/FIRST-RUN.txt`, for every archive and the MSI.
+- **No admin after install.** Nothing is written into Program Files at run time: settings,
+  replays, saves, crash reports go to `%APPDATA%\farust`, caches to `%LOCALAPPDATA%`
+  (checked in `src/platform.rs` and the callers; the `.` fallbacks apply only when no
+  AppData path can be found). Uninstall leaves the player's data alone.
+- **CI** (`ci.yml`, new `msi` job on windows-latest and windows-11-arm, part of `ci-ok`; a job
+  of its own because the build job's nextest archive has no `farust.exe` and a release build
+  there would delay every test shard): installs WiX, runs `package.ps1`, then
+  `smoke-test-msi.ps1 -TestUpgrade`: `msiexec /i /qn` with a verbose log; files present in
+  Program Files; `farust.exe version` runs; Start menu and desktop shortcuts point at
+  farust.exe; exactly one Add/Remove Programs entry with publisher, version, icon and links;
+  a patch + 1 build of the same package upgrades in place (still one entry, new version);
+  the older MSI is then refused; `msiexec /x /qn` removes files, shortcuts and the entry.
+  Uploads the MSI and zip (and the msiexec logs on failure). **release.yml** does the same
+  on both Windows runners and attaches the MSIs to the draft release.
+- **Docs.** README gets a Download section (MSI for Windows, SmartScreen "More info → Run
+  anyway", zip as portable, Linux / macOS names); `docs/RELEASE.md` a Windows-installer
+  section and checklist items.
+- **Verified locally (Linux):** the WiX 5.0.2 compiler and linker accept the source for
+  both `-arch x64` and `-arch arm64` with the UI extension, the `<Files>` harvest and every
+  reference (deliberately broken references are reported). They stop only at the bind step,
+  which needs Windows' `msi.dll`. One Linux-only quirk had to be stubbed in a scratch copy:
+  WiX on Linux rejects every `Directory/@Name`. `msi-version.ps1` mapping and rejects;
+  `package.ps1` staging and zip with pwsh; the license RTF is balanced and ASCII-only;
+  actionlint clean (apart from its unknown-label warnings for `windows-11-arm` /
+  `macos-15-intel`, which the base also has). No Rust change; `cargo test --release` 1175
+  passed / 0 failed / 8 ignored (the env-var inventory test scans `packaging/**/*.ps1`),
+  `cargo fmt --check` and clippy 1.100 `-D warnings` clean, sim hash `35db8f2bd7a6faf2`.
+- **Only CI / a Windows machine can verify:** the MSI binding itself (ICE validation is not
+  run), the silent install / upgrade / uninstall, WiX's arm64 binding on `windows-11-arm`,
+  how the license / feature-tree dialogs and bitmaps look, and SmartScreen behaviour.
+- **Open:**
+  - The owner's hands-on install on the Windows-on-ARM laptop (RELEASE.md checklist).
+  - **Code signing** (certificate needed); until then SmartScreen warns on every new build.
+  - `farust.exe` is a console-subsystem program, so starting it from the Start menu also
+    opens a console window. Hiding it (`windows_subsystem = "windows"` plus attaching to the
+    parent console for CLI use) is a separate change.
+  - No "Launch Frontier Rift" checkbox on the last page (needs a custom action).
+  - **Content factions are missing from every packaged build** (found here, not new): the
+    original-factions package `content/farust-content` (126 MB, ~3,800 files) is in no
+    archive, and `faction::default_content_dir()` only looks in `./content/farust-content`
+    and the build checkout. Shipping it needs an exe-relative lookup plus the folder in
+    `package.sh`, `package.ps1` (the MSI then picks it up automatically) and the Flatpak /
+    AppImage. That is a change to every package, so it is left out of this phase.
+
 ### Order of all remaining work (as of 2026-12-03)
 
 | Step | Phases | Why here |

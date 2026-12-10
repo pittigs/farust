@@ -53,12 +53,8 @@ cp scripts/two-machines.sh "$stage/scripts/"
 cp missions/*.farust-mission "$stage/missions/"
 cp -r examples/mods "$stage/examples/"
 [[ -f LICENSE ]] && cp LICENSE "$stage/"
-cat > "$stage/FIRST-RUN.txt" <<'TXT'
-Frontier Rift requires your own copy of Supreme Commander: Forged Alliance (Steam or GOG).
-It is found automatically (run `farust platform` to see where it looks); otherwise set
-FA_PATH to the install folder. Its game files are only read, never modified.
-Start the game with `farust` (or `farust.exe`).
-TXT
+# Phase 167: one FIRST-RUN.txt for every archive and the Windows MSI.
+cp packaging/FIRST-RUN.txt "$stage/"
 if [[ $server -eq 1 ]]; then
   cat > "$stage/FIRST-RUN.txt" <<'TXT'
 farust headless server build (the engine behind Frontier Rift) (static, any x86_64 Linux). It hosts or joins lockstep

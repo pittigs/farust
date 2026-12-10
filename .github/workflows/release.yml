@@ -5,6 +5,9 @@
 # the Windows archive name takes the architecture from `farust version`.
 # Phase 165: player downloads are named after the game (`frontier-rift-<version>-<os>-<arch>`,
 # `Frontier_Rift-<version>-<arch>.AppImage`); the binary, server build and legacy assets stay `farust`.
+# Phase 167: Windows also builds an MSI installer (WiX v5) next to the portable zip, both from
+# packaging/windows/package.ps1, and smoke-tests it (silent install, upgrade, uninstall):
+# `frontier-rift-<version>-windows-<x64|arm64>.msi`.
 # Phase 96: each platform also uploads its bare binary as `farust-rules<N>-<os>-<arch>`, the
 # archived build `farust legacy` fetches for replays of that sim rules version.
 name: Release
@@ -45,24 +48,27 @@ jobs:
       - name: Package (Linux / macOS)
         if: runner.os != 'Windows'
         run: bash packaging/package.sh
-      - name: Package (Windows)
+      - uses: actions/setup-dotnet@v4
+        if: runner.os == 'Windows'
+        with:
+          dotnet-version: 8.0.x
+      - name: Install WiX 5.0.2 and its UI extension (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          cargo build --release --locked
-          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
-          # x86_64 or aarch64 (Windows on ARM), as `farust version` reports it.
-          $arch = [regex]::Match((& target/release/farust.exe version), ', windows/([a-z0-9_]+), build').Groups[1].Value
-          if (-not $arch) { throw "could not read the architecture from farust version" }
-          $name = "frontier-rift-$version-windows-$arch"
-          $stage = "dist/$name"
-          New-Item -ItemType Directory -Force -Path "$stage/docs", "$stage/missions", "$stage/examples" | Out-Null
-          Copy-Item target/release/farust.exe, README.md $stage
-          Copy-Item docs/PLAN.md, docs/RELEASE.md, docs/CHANGELOG.md "$stage/docs"
-          Copy-Item missions/*.farust-mission "$stage/missions"
-          Copy-Item -Recurse examples/mods "$stage/examples"
-          if (Test-Path LICENSE) { Copy-Item LICENSE $stage }
-          Compress-Archive -Path $stage -DestinationPath "dist/$name.zip"
+          dotnet tool install --global wix --version 5.0.2
+          $tools = Join-Path $env:USERPROFILE '.dotnet\tools'
+          $tools | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          & "$tools\wix.exe" extension add -g WixToolset.UI.wixext/5.0.2
+          & "$tools\wix.exe" --version
+      - name: Package (Windows zip + MSI)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./packaging/windows/package.ps1
+      - name: MSI smoke test (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./packaging/windows/smoke-test-msi.ps1 -Msi (Get-ChildItem dist/*.msi | Select-Object -First 1).FullName -TestUpgrade
       # Phase 96: the bare binary as `farust-rules<N>-<os>-<arch>[.exe]`, the asset
       # `farust legacy` downloads to play replays of sim rules v<N> after later releases.
       - name: Legacy-replay asset (Linux / macOS)
@@ -87,6 +93,7 @@ jobs:
           path: |
             dist/*.tar.gz
             dist/*.zip
+            dist/*.msi
             dist/*.AppImage
             dist/farust-rules*
           if-no-files-found: error

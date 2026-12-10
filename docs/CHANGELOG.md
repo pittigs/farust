@@ -10,6 +10,11 @@ of every phase are in `docs/PLAN.md`.
 
 ### rules v29 — current (protocol v31, replay header v9, settings schema 16)
 
+- **Phase 167: Windows installer** (no rules change). Windows downloads are now an MSI
+  installer for x64 and Windows on ARM (`frontier-rift-<version>-windows-<x64|arm64>.msi`):
+  installs into Program Files, adds a Start menu entry and an optional desktop shortcut,
+  appears in Settings → Apps and upgrades in place. The zip stays as a portable download.
+  Not code-signed yet: SmartScreen asks for "More info → Run anyway".
 - **Phase 166: the Frontier Rift logo** (no rules change). The main menu shows the emblem
   next to the title; every game window uses it as its icon, and Linux windows carry the app
   id `eu.frontierrift.FrontierRift` (Wayland app_id / X11 WM_CLASS) so the desktop matches

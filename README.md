@@ -56,6 +56,25 @@ Frontier Rift is **pre-1.0** (version 0.1.0, no tagged release yet). Expect roug
 - To build from source: **Rust stable 1.88 or newer** ([rustup](https://rustup.rs)) and git.
   No other libraries are needed to build.
 
+## Download
+
+Releases are published on the GitHub releases page (no tagged release yet; every CI run also
+keeps the Windows downloads as build artifacts). None of them contains Forged Alliance files.
+
+- **Windows (x64 or ARM):** `frontier-rift-<version>-windows-x64.msi` or
+  `…-windows-arm64.msi` (Windows on ARM, e.g. Snapdragon laptops). The installer puts the game
+  in `C:\Program Files\Frontier Rift`, adds a **Frontier Rift** Start menu entry (and, unless
+  you untick it, a desktop shortcut) and shows up in Settings → Apps, where you uninstall it.
+  A newer MSI upgrades the installed one in place. Your settings, replays and saves live in
+  `%APPDATA%\farust` and stay when you uninstall. The installer is **not code-signed yet**, so
+  Windows SmartScreen warns "Windows protected your PC": click **More info → Run anyway**.
+  Prefer no installer? `frontier-rift-<version>-windows-<x86_64|aarch64>.zip` is the same game
+  as a portable folder: unzip and run `farust.exe`.
+- **Linux:** `Frontier_Rift-<version>-x86_64.AppImage`, or
+  `frontier-rift-<version>-linux-<arch>.tar.gz` (x86_64, aarch64).
+- **macOS:** `frontier-rift-<version>-darwin-arm64.tar.gz` (Apple Silicon) or
+  `…-darwin-x86_64.tar.gz` (Intel).
+
 ## Getting the game data in
 
 Frontier Rift looks for the game folder (the one containing `gamedata/units.scd`) in this order:

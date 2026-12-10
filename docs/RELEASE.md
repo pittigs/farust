@@ -4,7 +4,36 @@ Frontier Rift is the game; farust is its engine, binary and repository name.
 
 The release pipeline is `.github/workflows/release.yml` (tag `v*` → tests on every
 platform → archives → draft GitHub release). Locally, `packaging/package.sh` builds the
-same archive for the host (or a given `--target`).
+same archive for the host (or a given `--target`); on Windows,
+`pwsh packaging/windows/package.ps1` builds the zip and the MSI installer.
+
+## Windows installer (Phase 167)
+
+Windows players download `frontier-rift-<version>-windows-<x64|arm64>.msi`; the zip
+(`…-windows-<x86_64|aarch64>.zip`) stays as the portable alternative.
+
+- Built with the WiX Toolset **5.0.2** (`dotnet tool install --global wix --version 5.0.2`,
+  `wix extension add -g WixToolset.UI.wixext/5.0.2`; the version is pinned in `ci.yml` and
+  `release.yml`) from `packaging/windows/frontier-rift.wxs`. Per-machine install into
+  `Program Files\Frontier Rift`, Start menu entry, optional desktop shortcut (a feature in
+  the installer's feature tree, on by default), GPL-3.0-or-later license dialog,
+  Add/Remove Programs entry with icon, publisher "Frontier Rift project", version and
+  https://frontierrift.eu.
+- **Upgrade code** `AA9B47F4-5348-43B3-9C00-44D1B3C7808B` (in the .wxs) must never change:
+  it is how a newer MSI finds and replaces the installed one. Downgrades are refused.
+- **MSI version** = the Cargo version without its pre-release suffix
+  (`packaging/windows/msi-version.ps1`; major and minor ≤ 255, patch ≤ 65535). `1.0.0-rc.1`,
+  `1.0.0-rc.2` and `1.0.0` are all MSI `1.0.0` and replace each other (same-version upgrades
+  are allowed); the file name keeps the full version.
+- CI (`msi` job, windows-latest and windows-11-arm) and the release build install the MSI
+  silently, check the files, `farust.exe version`, both shortcuts and the Add/Remove
+  Programs entry, upgrade it in place with a patch + 1 build, check that the older MSI is
+  refused, and uninstall it (`packaging/windows/smoke-test-msi.ps1`).
+- **Not code-signed** (open item, needs a certificate): SmartScreen shows "Windows
+  protected your PC" for a new download; players click **More info → Run anyway**.
+  The README says so.
+- Installer bitmaps `packaging/windows/{dialog,banner}.bmp` come from
+  `packaging/windows/make-installer-bitmaps.sh` (ImageMagick).
 
 ## Decisions only the maintainer can make
 
@@ -49,7 +78,15 @@ same archive for the host (or a given `--target`).
 - [ ] Crash reporter: `farust crash-test` writes `<data>/crashes/…/crash.txt`.
 - [x] Clippy backlog cleared (Phase 58): CI runs clippy with `-D warnings` and `cargo fmt --check`
       (CI reports them without failing) or clears them and adds `-D warnings`.
-- [ ] README "getting started" reviewed; `FIRST-RUN.txt` in the archive is accurate.
+- [ ] README "getting started" reviewed; `FIRST-RUN.txt` (`packaging/FIRST-RUN.txt`) in the
+      archive is accurate.
+- [ ] Windows installer: CI's `msi` job green on x64 and arm64. Once by hand on a Windows PC
+      (owner: the Windows-on-ARM laptop): double-click the MSI, SmartScreen
+      "More info → Run anyway", license page, desktop shortcut on/off, install; the Start
+      menu entry starts the game and the first-run wizard finds Forged Alliance; Settings →
+      Apps shows the icon, publisher and version; installing the next version's MSI
+      upgrades in place; uninstall leaves `%APPDATA%\farust` alone.
+- [ ] Code signing for the MSI and `farust.exe` (open; until then SmartScreen warns).
 
 ## Tag and publish
 
@@ -59,5 +96,5 @@ git push origin v1.0.0          # release.yml builds, tests and drafts the relea
 ```
 
 - [ ] Download every artifact from the draft release, run `farust version` (shows
-      `build v1.0.0`) and start the menu on each OS once.
+      `build v1.0.0`) and start the menu on each OS once (Windows: install the MSI).
 - [ ] Publish the draft.
