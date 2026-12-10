@@ -9569,3 +9569,31 @@ Plan:
   structure has idle life; snapshot / short clip per faction of T1–T3 power generators in
   `docs/phase179/`; render-only (rules, protocol and the `sim-run` hash unchanged); the
   Phase 154 / 175 performance gates still pass with a 40-structure base on screen.
+
+
+### Phase 180 — Building economy readout (claimed 2026-12-10)
+Owner report from play (2026-12-10): the current consumption of a building is missing. Today
+the unit view shows one combined net rate per resource (`UnitView::econ_line`, for example
+`M +1.0  E +20`) and nothing at all when the net is zero. FA's unit view shows production and
+consumption separately and live, so you can see what a factory, shield, radar or fabricator
+costs right now.
+- Unit view (single unit, selected or hovered): mass and energy each as `+produced` and
+  `-consumed` per second, live from the sim's per-unit flow (`ui_parity::army_econ`),
+  including upkeep (shields, radar, stealth, fabricators, production toggles), build /
+  upgrade / enhancement drain, and adjacency bonuses (show the base and the bonus, for
+  example `-12.0 E (-15.0 base, adjacency -20 %)`).
+- While the army stalls, show requested versus actual (`-12.0 of -20.0 E`) in the stall
+  colour, matching the Phase 172 efficiency number.
+- Multi-selection: the selection grid shows the summed production and consumption of
+  everything selected, and per group on hover.
+- Hover tooltip on any own structure (no selection needed) with the same two lines;
+  allied structures show it too, enemy structures show nothing.
+- Optional: the economy overlay (`Ctrl+Shift+E`, H-34) shows the same numbers above
+  buildings, in the TrueType font.
+- Content factions: their special economies (Bloom biomass, Lattice field upkeep, Rustborn
+  salvage delivery) appear as their own lines with their resource names.
+- Exit: scripted tests for an idle pgen, a building factory, a shield, a fabricator, an
+  adjacency-boosted factory, a stalled army and a Rustborn salvage structure; snapshots EN
+  and DE in `docs/phase180/`; strings in 11 languages; UI only (rules, protocol and the
+  `sim-run` hash unchanged; if a number is not observable without a sim change, record
+  it as split out).
