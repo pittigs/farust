@@ -1,6 +1,6 @@
 //! Phase 77: mesh LOD & strategic zoom polish (render-only).
 //!
-//! - FA LOD chains: `Display.Mesh.LODs` of unit and prop blueprints ([`MeshLodSpec`]) are
+//! - FA LOD chains: `Display.Mesh.LODs` of unit and prop blueprints ([`MeshLodSpec`](crate::scene::MeshLodSpec)) are
 //!   loaded as up to [`crate::gpu_cull::MAX_LODS`] meshes per type and selected per instance
 //!   by the Phase 74 culler (GPU indirect or the CPU fallback, same predicate).
 //! - LOD switches and the prop hide distance cross-fade with a screen-space dither

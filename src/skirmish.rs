@@ -11,6 +11,16 @@
 //!   and unit veterancy
 //! - Deterministic `SpatialGrid`, bounded `FlowFieldCache` group routing, and parallel
 //!   deterministic target acquisition with bit-identical `1t == Nt` state hashes.
+//!
+//! Reading guide: [`Skirmish`] is the world; [`Skirmish::step`] advances one tick in a fixed
+//! system order (commands → economy → fields → construction → layers → movement → intel →
+//! weapons → projectiles → cleanup → mission / mode / map script); every external input is
+//! a [`Command`] queued with [`Skirmish::issue`] or applied by lockstep / replay with
+//! [`Skirmish::apply_command_direct`]; [`Skirmish::state_hash`] is the hash peers, replays
+//! and golden tests compare. [`Catalog`] (unit types from blueprints) and [`MapContext`]
+//! (grids, mass points, terrain) are built once per match. A change to what this module
+//! computes is a rules change: bump [`RULES_VERSION`] (see CONTRIBUTING.md). Content-faction
+//! mechanics and their tests live in `skirmish/`.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;

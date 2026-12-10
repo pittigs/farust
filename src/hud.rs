@@ -3041,7 +3041,12 @@ fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut Hud
             }
         }
         if let Some((r, on)) = &q.repeat {
-            b.button(*r, if *on { "REPEAT: ON" } else { "REPEAT: OFF" }, *on, true);
+            let label = if *on {
+                crate::loc::tr("hud.repeat_on", "REPEAT: ON")
+            } else {
+                crate::loc::tr("hud.repeat_off", "REPEAT: OFF")
+            };
+            b.button(*r, &label, *on, true);
         }
         if let Some((r, target)) = &q.upgrade {
             let tier = session.world.catalog().get(target).map(|t| t.tier).unwrap_or(0);
@@ -3112,7 +3117,13 @@ fn draw_command_interface(session: &PlaySession, layout: &HudLayout, b: &mut Hud
         }
         // Phase 100: the enhancement queue (click / RMB cancels an entry).
         if !e.queue.is_empty() {
-            b.text(e.panel[0] + 8.0, e.queue[0].0[1] + 7.0, 1.3, "QUEUE", [0.55, 0.72, 0.90, 1.0]);
+            b.text(
+                e.panel[0] + 8.0,
+                e.queue[0].0[1] + 7.0,
+                1.3,
+                &crate::loc::tr("hud.queue", "QUEUE"),
+                [0.55, 0.72, 0.90, 1.0],
+            );
             let unit = session.world.unit(e.unit);
             let spec_of = |n: &str| session.world.catalog().get(&enh_uid).and_then(|t| t.ext.enhancement(n)).cloned();
             for (r, k, name) in &e.queue {

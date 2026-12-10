@@ -91,7 +91,7 @@ impl OptTab {
             Self::Audio => &[R::Master, R::Music, R::Sfx, R::Voice, R::Ambient, R::UiSound],
             Self::Camera => &[R::ScrollSpeed, R::ZoomSpeed, R::EdgeScroll],
             Self::Controls => &[R::KeyBindings, R::CardHotkeys, R::Gamepad, R::PadDeadzone, R::PadSpeed, R::PadInvert],
-            Self::Network => &[R::PlayerName, R::LastHost, R::Rendezvous, R::ForceRelay, R::SteamAppId],
+            Self::Network => &[R::PlayerName, R::LastHost, R::Rendezvous, R::ForceRelay, R::SteamAppId, R::ChatFilter],
             Self::Accessibility => &[R::Colorblind, R::UnitOutline, R::Subtitles, R::UiScale, R::MouseSwap],
             Self::Interface => &[
                 R::PanelSymbols,
@@ -156,6 +156,8 @@ pub enum OptRow {
     ForceRelay,
     /// Phase 86: Steam App ID of `steam` builds (480 / off / a custom id from the file).
     SteamAppId,
+    /// Phase 110: opt-in chat word filter.
+    ChatFilter,
     Colorblind,
     /// Phase 149: symbols in the panels / on the battlefield.
     PanelSymbols,
@@ -240,6 +242,7 @@ impl OptRow {
             R::Rendezvous => "rendezvous_server",
             R::ForceRelay => "force_relay",
             R::SteamAppId => "steam_app_id",
+            R::ChatFilter => "chat_filter",
             R::Colorblind => "colorblind",
             R::UnitOutline => "unit_outline",
             R::PanelSymbols => "panel_symbols",
@@ -273,6 +276,7 @@ impl OptRow {
             | R::Gamepad
             | R::PadInvert
             | R::ForceRelay
+            | R::ChatFilter
             | R::Colorblind
             | R::UnitOutline
             | R::PanelSymbols
@@ -372,6 +376,7 @@ impl OptRow {
             R::Rendezvous => ("ui.opt.rendezvous", "Rendezvous Server"),
             R::ForceRelay => ("ui.opt.force_relay", "Always Use Relay"),
             R::SteamAppId => ("ui.opt.steam_app_id", "Steam App ID"),
+            R::ChatFilter => ("ui.opt.chat_filter", "Chat Word Filter"),
             R::Colorblind => ("ui.colorblind", "Colour-blind Mode"),
             R::UnitOutline => ("ui.opt.unit_outline", "Unit Outline"),
             R::PanelSymbols => ("ui.opt.panel_symbols", "Symbols instead of unit pictures"),
@@ -623,6 +628,7 @@ impl MenuState {
             OptRow::PadInvert => d.pad_invert_y = !d.pad_invert_y,
             OptRow::ForceRelay => d.force_relay = !d.force_relay,
             OptRow::SteamAppId => d.steam_app_id = crate::steam_net::next_app_id_choice(d.steam_app_id),
+            OptRow::ChatFilter => d.chat_filter = !d.chat_filter,
             OptRow::Colorblind => d.colorblind = !d.colorblind,
             OptRow::UnitOutline => d.unit_outline = !d.unit_outline,
             OptRow::PanelSymbols => d.panel_symbols = !d.panel_symbols,
@@ -879,6 +885,7 @@ impl MenuState {
             OptRow::Gamepad => d.gamepad,
             OptRow::PadInvert => d.pad_invert_y,
             OptRow::ForceRelay => d.force_relay,
+            OptRow::ChatFilter => d.chat_filter,
             OptRow::Colorblind => d.colorblind,
             OptRow::UnitOutline => d.unit_outline,
             OptRow::PanelSymbols => d.panel_symbols,
@@ -987,19 +994,19 @@ impl MenuState {
         let x = l.ctrl_x - l.label_w - 16.0;
         let y0 = l.top + l.step * n as f32 + 14.0;
         if y0 + 20.0 < l.panel.bottom() - 8.0 {
-            c.text(x, y0, bold(14.0), "MOUSE", theme::GOLD);
+            c.text(x, y0, bold(14.0), &crate::loc::tr("ui.opt.mouse", "MOUSE"), theme::GOLD);
         }
         let binds = [
-            "LMB / Box : Select units   Dbl-click : Select same type",
-            "RMB / Drag : Order / Formation   Ctrl+RMB drag : Area",
-            "Card: LMB queue/place, Shift x5, RMB remove one",
-            "Alt+LMB : Alert ping   Alt+Shift+LMB : Attack ping",
-            "Alt+RMB : Move ping   Edge of screen : Scroll",
+            crate::loc::tr("ui.opt.mouse1", "LMB / Box : Select units   Dbl-click : Select same type"),
+            crate::loc::tr("ui.opt.mouse2", "RMB / Drag : Order / Formation   Ctrl+RMB drag : Area"),
+            crate::loc::tr("ui.opt.mouse3", "Card: LMB queue/place, Shift x5, RMB remove one"),
+            crate::loc::tr("ui.opt.mouse4", "Alt+LMB : Alert ping   Alt+Shift+LMB : Attack ping"),
+            crate::loc::tr("ui.opt.mouse5", "Alt+RMB : Move ping   Edge of screen : Scroll"),
         ];
         for (i, line) in binds.iter().enumerate() {
             let y = y0 + 24.0 + i as f32 * 22.0;
             if y + 20.0 < l.panel.bottom() - 8.0 {
-                c.text(x, y, body(13.0), line, theme::TEXT);
+                c.text(x, y, body(13.0), line.as_str(), theme::TEXT);
             }
         }
     }

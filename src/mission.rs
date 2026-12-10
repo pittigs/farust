@@ -506,6 +506,15 @@ pub const CAMPAIGN_OP5: &str = include_str!("../missions/x1ca_005.farust-mission
 /// Phase 69: Operation 6 (`X1CA_006` — Operation: Overlord).
 pub const CAMPAIGN_OP6: &str = include_str!("../missions/x1ca_006.farust-mission");
 
+/// Phase 129: Frontier Rift Mini-Campaign Operation 1 (`FC_001` — Verdant Bloom).
+pub const FACTION_OP1: &str = include_str!("../missions/fc_001.farust-mission");
+
+/// Phase 129: Frontier Rift Mini-Campaign Operation 2 (`FC_002` — Rustborn Salvage Fleets).
+pub const FACTION_OP2: &str = include_str!("../missions/fc_002.farust-mission");
+
+/// Phase 129: Frontier Rift Mini-Campaign Operation 3 (`FC_003` — The Lattice).
+pub const FACTION_OP3: &str = include_str!("../missions/fc_003.farust-mission");
+
 /// Phase 68: default headless tick limit of `farust mission` / `farust campaign` (2 h of game
 /// time; the island operation X1CA_003 runs past one hour).
 pub const DEFAULT_MISSION_TICKS: u64 = 72_000;
@@ -1646,6 +1655,25 @@ impl Mission {
         catalog.ensure_mission_types(game_dir, &self.referenced_types())
     }
 
+    /// Phase 128/129: true when any army uses a non-FA faction (e.g. `bloom`, `rustborn`,
+    /// `lattice`) and therefore needs the bundled `farust-content` package loaded.
+    pub fn needs_content_pack(&self) -> bool {
+        self.armies.iter().any(|a| !matches!(a.faction.as_str(), "uef" | "aeon" | "cybran" | "seraphim"))
+    }
+
+    /// Loads the catalog for this mission (including `farust-content` when any army uses a
+    /// non-FA faction, plus any mission-only blueprints).
+    pub fn load_catalog(&self, game_dir: &Path) -> Result<Catalog, String> {
+        let mut catalog = if self.needs_content_pack() {
+            let mods = crate::faction::mods_with_content(None);
+            Catalog::load_with_mods(game_dir, &mods)?
+        } else {
+            Catalog::load(game_dir)?
+        };
+        self.ensure_catalog_types(&mut catalog, game_dir)?;
+        Ok(catalog)
+    }
+
     /// Resolves every named marker and area against `map` into concrete integer coordinates.
     pub fn resolve(&self, map: &MapContext) -> Result<Self, String> {
         fn resolve_cond(c: &Cond, map: &MapContext) -> Result<Cond, String> {
@@ -1869,8 +1897,7 @@ pub fn run_headless(
     out: &mut dyn FnMut(String),
 ) -> Result<HeadlessRun, String> {
     let m = Mission::parse(source)?;
-    let mut catalog = Catalog::load(game_dir)?;
-    m.ensure_catalog_types(&mut catalog, game_dir)?;
+    let catalog = m.load_catalog(game_dir)?;
     let map = MapContext::load(game_dir, &m.map)?;
     run_headless_on(m, catalog, &map, o, out)
 }
@@ -1886,12 +1913,7 @@ pub fn run_headless_on(
 ) -> Result<HeadlessRun, String> {
     let mut w = build_world(&m, catalog, map, o.seed)?;
     let mut ais: Vec<crate::skirmish_ai::ScriptedAi> = ai_armies(&m, o.human_ai)?;
-    let mut rec = o.record.then(|| {
-        let mut r = crate::replay::ReplayRecorder::new(&map.map_id, o.seed, crate::savegame::setups_of(&w));
-        r.set_options(w.options());
-        r.set_mission(w.mission_source());
-        r
-    });
+    let mut rec = o.record.then(|| crate::replay::ReplayRecorder::for_world(&map.map_id, &w));
     out(format!(
         "mission:  {} on {} ({} trigger(s), {} objective(s))",
         m.name,
@@ -2214,10 +2236,11 @@ pub struct SuiteRun {
     pub hash: u64,
 }
 
-/// Phase 69: runs every built-in campaign operation headless on each seed (in parallel) and
+/// Phase 69/129: runs built-in campaign operations headless on each seed (in parallel) and
 /// returns the runs in campaign order, then seed order.
-#[allow(clippy::too_many_arguments)] // suite knobs: seeds, limit, AI, difficulty, co-op, threads, op filter
-pub fn run_campaign_suite(
+#[allow(clippy::too_many_arguments)] // suite knobs: ops, seeds, limit, AI, difficulty, co-op, threads
+pub fn run_operations_suite(
+    ops: &[crate::campaign::Operation],
     game_dir: &Path,
     seeds: &[u64],
     max_ticks: u64,
@@ -2225,15 +2248,9 @@ pub fn run_campaign_suite(
     difficulty: Option<MissionDifficulty>,
     coop: usize,
     threads: Option<usize>,
-    only: &[String],
 ) -> Result<Vec<SuiteRun>, String> {
-    // Phase 101: `--ops ID,ID` restricts the suite to some operations.
-    let ops: Vec<_> = crate::campaign::builtin_operations()
-        .into_iter()
-        .filter(|o| only.is_empty() || only.iter().any(|x| x.eq_ignore_ascii_case(&o.id)))
-        .collect();
     if ops.is_empty() {
-        return Err(format!("--ops: no built-in operation matches {}", only.join(",")));
+        return Err("suite: no operations selected".into());
     }
     let jobs: Vec<(usize, u64)> = (0..ops.len()).flat_map(|i| seeds.iter().map(move |s| (i, *s))).collect();
     let next = std::sync::atomic::AtomicUsize::new(0);
@@ -2286,15 +2303,40 @@ pub fn run_campaign_suite(
     results.into_inner().unwrap().into_iter().map(|r| r.expect("every suite job ran")).collect()
 }
 
-/// `farust mission --suite campaign [GAME_DIR] [--seeds S,S,...] [--human-ai DIFF] [--difficulty D]
-/// [--max-ticks N]`: plays all built-in operations in campaign order and prints per-operation
-/// results (Phase 69).
-fn cmd_mission_suite(args: &[String]) -> Result<(), String> {
-    let usage = "usage: farust mission --suite campaign [GAME_DIR] [--seeds S,S,...] [--human-ai DIFF] \
-                 [--difficulty D] [--coop N] [--max-ticks N] [--threads N] [--ops ID,ID]";
-    if args.get(3).map(String::as_str) != Some("campaign") {
-        return Err(usage.into());
+/// Phase 69: runs every built-in campaign operation headless on each seed (in parallel) and
+/// returns the runs in campaign order, then seed order.
+#[allow(clippy::too_many_arguments)] // suite knobs: seeds, limit, AI, difficulty, co-op, threads, op filter
+pub fn run_campaign_suite(
+    game_dir: &Path,
+    seeds: &[u64],
+    max_ticks: u64,
+    human_ai: Option<&str>,
+    difficulty: Option<MissionDifficulty>,
+    coop: usize,
+    threads: Option<usize>,
+    only: &[String],
+) -> Result<Vec<SuiteRun>, String> {
+    // Phase 101/129: `--ops ID,ID` restricts the suite (can select from FA or Frontier Rift ops).
+    let pool =
+        if only.is_empty() { crate::campaign::builtin_operations() } else { crate::campaign::all_builtin_operations() };
+    let ops: Vec<_> =
+        pool.into_iter().filter(|o| only.is_empty() || only.iter().any(|x| x.eq_ignore_ascii_case(&o.id))).collect();
+    if ops.is_empty() {
+        return Err(format!("--ops: no built-in operation matches {}", only.join(",")));
     }
+    run_operations_suite(&ops, game_dir, seeds, max_ticks, human_ai, difficulty, coop, threads)
+}
+
+/// `farust mission --suite campaign|factions|all [GAME_DIR] [--seeds S,S,...] [--human-ai DIFF]
+/// [--difficulty D] [--max-ticks N]`: plays built-in operations in campaign order and prints
+/// per-operation results (Phase 69 / 129).
+fn cmd_mission_suite(args: &[String]) -> Result<(), String> {
+    let usage = "usage: farust mission --suite campaign|factions|all [GAME_DIR] [--seeds S,S,...] [--human-ai DIFF] \
+                 [--difficulty D] [--coop N] [--max-ticks N] [--threads N] [--ops ID,ID]";
+    let suite_kind = match args.get(3).map(String::as_str) {
+        Some(k @ ("campaign" | "factions" | "all")) => k,
+        _ => return Err(usage.into()),
+    };
     let flag = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).cloned();
     let game_dir = args
         .get(4)
@@ -2319,7 +2361,26 @@ fn cmd_mission_suite(args: &[String]) -> Result<(), String> {
     let threads = flag("--threads").map(|n| n.parse::<usize>().map_err(|_| "bad --threads")).transpose()?;
     let only: Vec<String> =
         flag("--ops").map(|s| s.split(',').map(|x| x.trim().to_string()).collect()).unwrap_or_default();
-    let runs = run_campaign_suite(&game_dir, &seeds, max_ticks, human_ai.as_deref(), difficulty, coop, threads, &only)?;
+    let runs = match suite_kind {
+        "campaign" => {
+            run_campaign_suite(&game_dir, &seeds, max_ticks, human_ai.as_deref(), difficulty, coop, threads, &only)?
+        }
+        "factions" => {
+            let ops: Vec<_> = crate::campaign::faction_campaign_operations()
+                .into_iter()
+                .filter(|o| only.is_empty() || only.iter().any(|x| x.eq_ignore_ascii_case(&o.id)))
+                .collect();
+            run_operations_suite(&ops, &game_dir, &seeds, max_ticks, human_ai.as_deref(), difficulty, coop, threads)?
+        }
+        "all" => {
+            let ops: Vec<_> = crate::campaign::all_builtin_operations()
+                .into_iter()
+                .filter(|o| only.is_empty() || only.iter().any(|x| x.eq_ignore_ascii_case(&o.id)))
+                .collect();
+            run_operations_suite(&ops, &game_dir, &seeds, max_ticks, human_ai.as_deref(), difficulty, coop, threads)?
+        }
+        _ => unreachable!(),
+    };
     let clock = |t: u64| format!("{}:{:02}", t / TICK_HZ / 60, t / TICK_HZ % 60);
     println!(
         "campaign suite: {} operation(s) x {} seed(s), {coop} player(s), human army {}, mission difficulty {}",
@@ -3687,7 +3748,7 @@ when dead commander 0 and no units 2 do lose 0
 
     #[test]
     fn every_campaign_operation_supports_two_player_coop() {
-        for op in crate::campaign::builtin_operations() {
+        for op in crate::campaign::all_builtin_operations() {
             let m = Mission::parse(&source_with_coop(&op.source, 2, &[])).unwrap();
             assert_eq!(m.coop_group, vec![0, 1], "{}", op.id);
             assert_eq!(m.armies.len(), op.mission.armies.len() + 1, "{}", op.id);
@@ -3697,6 +3758,125 @@ when dead commander 0 and no units 2 do lose 0
             assert_eq!(m.triggers.len(), op.mission.triggers.len());
             assert_eq!(m.objectives, op.mission.objectives);
         }
+    }
+
+    /// Phase 129: static walk of all three Frontier Rift operations (every phase reachable,
+    /// every primary completable, losable, every referenced unit present in farust-content).
+    #[test]
+    fn phase129_faction_operations_parse_walk_and_reference_valid_units() {
+        let content_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("content/farust-content");
+        let mmod = crate::mods::Mod::load_dir(&content_dir).expect("farust-content loads");
+        let cat = Catalog::from_roots_with_mods(
+            std::path::Path::new("/nonexistent"),
+            crate::faction::tests::synthetic_fa_roots(),
+            &[mmod],
+        )
+        .expect("catalog with content factions");
+        for op in crate::campaign::faction_campaign_operations() {
+            let m = &op.mission;
+            assert!(m.phases.len() >= 3, "{}: phases", op.id);
+            assert!(m.objectives.iter().filter(|o| o.primary).count() >= 3, "{}: primaries", op.id);
+            assert!(m.objectives.iter().filter(|o| !o.primary).count() >= 2, "{}: secondaries", op.id);
+            for ty in m.referenced_types() {
+                assert!(cat.types.contains_key(&ty.to_ascii_uppercase()), "{}: unknown unit '{ty}'", op.id);
+            }
+            for o in m.objectives.iter().filter(|o| o.primary) {
+                assert!(o.marker.is_some(), "{}: primary '{}' has no map marker", op.id, o.id);
+                assert!(
+                    m.triggers.iter().any(|t| t
+                        .actions
+                        .iter()
+                        .any(|a| matches!(a, Action::Objective { id, failed: false } if id == &o.id))),
+                    "{}: primary '{}' has no completing trigger",
+                    op.id,
+                    o.id
+                );
+            }
+            assert!(
+                m.triggers.iter().any(|t| t.actions.iter().any(|a| matches!(a, Action::Lose(_)))),
+                "{}: must be losable",
+                op.id
+            );
+            for p in &m.phases[1..] {
+                assert!(
+                    m.triggers.iter().any(|t| t.actions.iter().any(|a| matches!(a, Action::Phase(id) if id == &p.id))),
+                    "{}: phase '{}' unreachable",
+                    op.id,
+                    p.id
+                );
+            }
+        }
+    }
+
+    fn verify_faction_op_headless_exit(op_id: &str) {
+        let gd = crate::scd::default_game_dir();
+        assert!(gd.join("maps").is_dir(), "FA game data required at {}", gd.display());
+        let op = crate::campaign::faction_campaign_operations()
+            .into_iter()
+            .find(|o| o.id == op_id)
+            .unwrap_or_else(|| panic!("missing {op_id}"));
+        let seeds = [64087u64, 1, 7, 99, 1234];
+        // Hard AI wins 5/5 seeds.
+        let hard_runs = run_operations_suite(
+            std::slice::from_ref(&op),
+            &gd,
+            &seeds,
+            DEFAULT_MISSION_TICKS,
+            Some("hard"),
+            Some(MissionDifficulty::Normal),
+            1,
+            Some(4),
+        )
+        .unwrap();
+        for r in &hard_runs {
+            assert!(r.won && r.primaries.0 == r.primaries.1, "{op_id} hard seed {}: {r:?}", r.seed);
+        }
+        // Easy AI loses on hard difficulty (5/5 seeds).
+        let easy_runs = run_operations_suite(
+            std::slice::from_ref(&op),
+            &gd,
+            &seeds,
+            DEFAULT_MISSION_TICKS,
+            Some("easy"),
+            Some(MissionDifficulty::Hard),
+            1,
+            Some(4),
+        )
+        .unwrap();
+        for r in &easy_runs {
+            assert!(!r.won, "{op_id} easy-on-hard seed {} unexpectedly won: {r:?}", r.seed);
+        }
+        // Co-op 2-player headless run completes in Victory.
+        let coop_runs = run_operations_suite(
+            std::slice::from_ref(&op),
+            &gd,
+            &[64087],
+            DEFAULT_MISSION_TICKS,
+            Some("hard"),
+            Some(MissionDifficulty::Normal),
+            2,
+            Some(1),
+        )
+        .unwrap();
+        assert!(coop_runs[0].won, "{op_id} co-op run failed: {:?}", coop_runs[0]);
+    }
+
+    #[test]
+    #[ignore = "runs full headless 5-seed hard + easy-on-hard + co-op exit for FC_001 (requires FA data)"]
+    fn phase129_fc_001_headless_exit() {
+        verify_faction_op_headless_exit("FC_001");
+    }
+
+    #[test]
+    #[ignore = "runs full headless 5-seed hard + easy-on-hard + co-op exit for FC_002 (requires FA data)"]
+    fn phase129_fc_002_headless_exit() {
+        verify_faction_op_headless_exit("FC_002");
+    }
+
+    #[test]
+    #[ignore = "runs full headless 5-seed hard + easy-on-hard + co-op exit for FC_003 (requires FA data)"]
+    fn phase129_fc_003_headless_exit() {
+        verify_faction_op_headless_exit("FC_003");
     }
 
     #[test]

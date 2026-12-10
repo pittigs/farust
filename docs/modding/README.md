@@ -22,6 +22,20 @@ Example mods live in the source tree under `examples/mods/` (`rally_banner` — 
 `frontier_modes` — game modes, `frontier_ops` — a map and a mission) and
 `examples/factions/sporeling` (a faction). You do not need them to follow this guide.
 
+## Elsewhere in the repository
+
+This guide covers data mods only. For the rest, follow the links (they open the repository):
+
+- [docs/README.md](https://github.com/pittigs/farust/blob/main/docs/README.md) — index of all documentation; [COMMANDS.md](https://github.com/pittigs/farust/blob/main/docs/COMMANDS.md) — every
+  command by topic; [SETTINGS.md](https://github.com/pittigs/farust/blob/main/docs/SETTINGS.md) — `settings.ini` keys and `FARUST_*` variables
+  (e.g. `FARUST_MODS_DIR`).
+- [TRANSLATING.md](https://github.com/pittigs/farust/blob/main/docs/TRANSLATING.md) — translating the engine's own menu / HUD strings (a mod's
+  unit names go in its `loc/` folder, see the faction kit).
+- [CONTRIBUTING.md](https://github.com/pittigs/farust/blob/main/CONTRIBUTING.md) and [ARCHITECTURE.md](https://github.com/pittigs/farust/blob/main/docs/ARCHITECTURE.md) — when an
+  ability needs engine code (new sim mechanics are not data).
+- [FACTIONS.md](https://github.com/pittigs/farust/blob/main/docs/FACTIONS.md), [art/PIPELINE.md](https://github.com/pittigs/farust/blob/main/docs/art/PIPELINE.md) — faction design and the art
+  pipeline behind content packages.
+
 ## Building this site
 
 ```sh

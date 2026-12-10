@@ -1,76 +1,144 @@
-# Phase 57: tests, golden hashes, fuzzers and lints on every push / PR, on all three
-# desktop platforms and both CPU architectures. No Forged Alliance data is needed: tests
-# that need the game skip themselves, everything else uses the built-in test catalog.
-# Phase 58: clippy denies warnings (host + Windows / macOS targets) and rustfmt is checked.
+# CI on every push / PR (Phase 57; split for speed in Phase 119). No Forged Alliance data is
+# needed: tests that need the game skip themselves, everything else uses the built-in test
+# catalog. Heavy suites (long fuzzing, benches, perf-gate self-test, FA-data harnesses) run in
+# nightly.yml instead.
+#
+# Layout (each box is a parallel job; target wall time <= 15 min, see docs/PLAN.md Phase 119):
+#   build (5 OS)  --nextest archive-->  test shards (3 each; macos-latest: 2)
+#   fmt           clippy x5 (host, --features steam, windows-gnu, macOS arm64, macOS x86_64)
+#   cli + perf gate (CLI sim golden, parser fuzzers, ticks/s vs base)
+#   docs          (Phase 116: mdBook site over docs/modding; any mdBook warning fails it)
+#   ci-ok         (one status that is green only when every job above passed)
+#
+# History: Phase 58 clippy denies warnings; Phase 86 adds the steam-feature clippy; Phase 91
+# adds the perf gate (head ticks/s within 10 % of the base, both built in the same job).
 # macos-13 is retired; macos-15-intel is the x86_64 macOS runner.
-# Phase 86: the lint job also clippies `--features steam` (Steamworks, off by default).
-# Phase 91: perf gate - the head's sim ticks/s (synthetic battle, `farust sim-profile`) must
-# stay within 10 % of the base commit's, both built and measured in the same job.
-# Phase 116: the modding docs site (mdBook over docs/modding, incl. the generated reference;
-# its freshness is a `cargo test` check) is built and uploaded; any mdBook warning fails it.
 name: CI
 
 on:
   push:
   pull_request:
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  # A newer push to the same PR supersedes the older run; branch pushes always finish (the
+  # perf gate compares each push with its predecessor).
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
   FA_PATH: /nonexistent
 
 jobs:
-  test:
-    name: test (${{ matrix.os }})
+  # Compile the test binary once per platform and hand it to the shards as a nextest archive
+  # (the expensive step is compiling the farust crate; dependencies come from the cache).
+  build:
+    name: build (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, macos-latest, macos-15-intel]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Unit, loopback-network & golden-hash tests
-        run: cargo test --release --locked
-      - name: Phase 4 synthetic sim golden hash
-        shell: bash
-        run: |
-          hash="$(cargo run --release --locked -- sim-run --ticks 10000 --hash | tail -n1)"
-          echo "sim hash: $hash"
-          test "$hash" = "35db8f2bd7a6faf2"
-      - name: Parser fuzzers (synthetic corpus)
-        run: cargo run --release --locked -- fuzz-parsers --no-real --iters 20000
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
+      - name: Build and archive the test binary
+        run: cargo nextest archive --release --locked --archive-file tests.tar.zst
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tests-${{ matrix.os }}
+          path: tests.tar.zst
+          retention-days: 1
 
-  lint:
+  # Shards run the archived binary from the same checkout path, so paths baked in at compile
+  # time (CARGO_MANIFEST_DIR) still point at the repository files the tests read.
+  test:
+    name: test (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.shards }})
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, shard: 1, shards: 3 }
+          - { os: ubuntu-latest, shard: 2, shards: 3 }
+          - { os: ubuntu-latest, shard: 3, shards: 3 }
+          - { os: ubuntu-24.04-arm, shard: 1, shards: 3 }
+          - { os: ubuntu-24.04-arm, shard: 2, shards: 3 }
+          - { os: ubuntu-24.04-arm, shard: 3, shards: 3 }
+          - { os: windows-latest, shard: 1, shards: 3 }
+          - { os: windows-latest, shard: 2, shards: 3 }
+          - { os: windows-latest, shard: 3, shards: 3 }
+          # macOS runners have a concurrency limit of 5: the fast arm64 runner takes two
+          # shards, the slow Intel runner three.
+          - { os: macos-latest, shard: 1, shards: 2 }
+          - { os: macos-latest, shard: 2, shards: 2 }
+          - { os: macos-15-intel, shard: 1, shards: 3 }
+          - { os: macos-15-intel, shard: 2, shards: 3 }
+          - { os: macos-15-intel, shard: 3, shards: 3 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
+      - uses: actions/download-artifact@v4
+        with:
+          name: tests-${{ matrix.os }}
+      - name: Unit, loopback-network & golden-hash tests (shard ${{ matrix.shard }}/${{ matrix.shards }})
+        run: >-
+          cargo nextest run --profile ci --archive-file tests.tar.zst --workspace-remap .
+          --partition count:${{ matrix.shard }}/${{ matrix.shards }}
+
+  fmt:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy, rustfmt
-          targets: x86_64-pc-windows-gnu, aarch64-apple-darwin, x86_64-apple-darwin
-      - uses: Swatinem/rust-cache@v2
+          components: rustfmt
       - name: Formatting
         run: cargo fmt --all --check
-      - name: Clippy (warnings are errors)
-        run: cargo clippy --release --all-targets --locked -- -D warnings
-      # Phase 86: the optional Steamworks binding. steamworks-sys bundles the SDK headers and
-      # libsteam_api, so this needs no download; it is only type-checked / linted, never run
-      # (and never part of a release artifact - see docs/STEAM.md, licensing).
-      - name: Clippy with the steam feature
-        run: cargo clippy --release --all-targets --locked --features steam -- -D warnings
-      - name: Cross-target clippy (Windows, macOS arm64 / x86_64; type-checks tests too)
-        run: |
-          for target in x86_64-pc-windows-gnu aarch64-apple-darwin x86_64-apple-darwin; do
-            cargo clippy --release --all-targets --locked --target "$target" -- -D warnings
-          done
 
-  perf-gate:
-    name: perf gate (sim ticks/s, -10 % max)
+  clippy:
+    name: clippy (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: host, target: "", args: "" }
+          # Phase 86: the optional Steamworks binding. steamworks-sys bundles the SDK headers
+          # and libsteam_api, so this needs no download; it is only type-checked / linted,
+          # never run (and never part of a release artifact - see docs/STEAM.md, licensing).
+          - { name: steam feature, target: "", args: "--features steam" }
+          # Cross-target clippy type-checks the Windows / macOS code paths and their tests.
+          - { name: x86_64-pc-windows-gnu, target: x86_64-pc-windows-gnu, args: "--target x86_64-pc-windows-gnu" }
+          - { name: aarch64-apple-darwin, target: aarch64-apple-darwin, args: "--target aarch64-apple-darwin" }
+          - { name: x86_64-apple-darwin, target: x86_64-apple-darwin, args: "--target x86_64-apple-darwin" }
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: clippy-${{ matrix.name }}
+      - name: Clippy (warnings are errors)
+        run: cargo clippy --release --all-targets --locked ${{ matrix.args }} -- -D warnings
+
+  cli-perf:
+    name: cli golden, fuzzers & perf gate (sim ticks/s, -10 % max)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
         with:
@@ -78,8 +146,18 @@ jobs:
           fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Gate self-test (same build passes, injected 25 % sim.tick slowdown fails)
-        run: scripts/perf-gate.sh --self-test
+      - name: Build
+        run: cargo build --release --locked
+      - name: Phase 4 synthetic sim golden hash (CLI)
+        shell: bash
+        run: |
+          want="$(sed -En 's/^sim\.selftest_10k *= *([0-9a-f]+) *$/\1/p' tests/golden-hashes.txt)"
+          hash="$(target/release/farust sim-run --ticks 10000 --hash | tail -n1)"
+          echo "sim hash: $hash (pinned: $want)"
+          test -n "$want" && test "$hash" = "$want"
+      - name: Parser fuzzers (synthetic corpus)
+        run: target/release/farust fuzz-parsers --no-real --iters 20000
+      # The gate's self-test (same build passes, injected slowdown fails) runs nightly.
       - name: Ticks/s regression gate against the base commit
         env:
           # PR: the target branch (merge-base taken by the script); push: the previous tip.
@@ -114,3 +192,14 @@ jobs:
         with:
           name: modding-book
           path: target/modding-book
+
+  ci-ok:
+    name: ci-ok
+    if: always()
+    needs: [build, test, fmt, clippy, cli-perf, docs]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every job passed
+        run: |
+          echo '${{ toJSON(needs) }}'
+          test '${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped') }}' = false
