@@ -155,7 +155,10 @@ impl MenuState {
                     if let Some(i) = self.campaign.first_open_in(track) {
                         let _ = self.campaign.select(i);
                     }
-                    self.set_status(format!("Campaign: {}", track.label()), false);
+                    self.set_status(
+                        crate::loc::tr("ui.camp.track_status", "Campaign: {t}").replace("{t}", &track.label()),
+                        false,
+                    );
                 }
             }
             Action::CampaignSelect(i) => match self.campaign.select(i) {
@@ -204,7 +207,7 @@ impl MenuState {
         let tw = (lw - 24.0 - gap) * 0.5;
         [
             (Rect::new(c.x + 12.0, c.y + 38.0, tw, 28.0), campaign::CampaignTrack::ForgedAlliance),
-            (Rect::new(c.x + 12.0 + tw + gap, c.y + 38.0, tw, 28.0), campaign::CampaignTrack::FrontierRift),
+            (Rect::new(c.x + 12.0 + tw + gap, c.y + 38.0, tw, 28.0), campaign::CampaignTrack::Convergence),
         ]
     }
 
@@ -292,7 +295,7 @@ impl MenuState {
         c.titled_panel(Rect::new(cnt.x, cnt.y, lw, cnt.h), &crate::loc::tr("ui.camp.operations", "OPERATIONS"));
         for (r, t) in self.campaign_track_tabs(cnt) {
             let st = WState { hover: c.is_hover(r), primary: t == self.campaign_track, ..Default::default() };
-            c.button(r, t.tab_label(), st);
+            c.button(r, &t.tab_label(), st);
         }
         for (slot, (i, r)) in self.campaign_rows(cnt).into_iter().enumerate() {
             let op = &self.campaign.ops[i];
@@ -322,7 +325,7 @@ impl MenuState {
             // Phase 88/129: show custom origin or faction tag alongside the operation id.
             let what = match &op.custom {
                 Some(origin) => format!("{} · {}", origin.to_uppercase(), op.mission.map),
-                None if op.track == campaign::CampaignTrack::FrontierRift => {
+                None if op.track == campaign::CampaignTrack::Convergence => {
                     format!("{} · {}", op.id, faction_display_name(op.player_faction()))
                 }
                 None => op.id.clone(),
@@ -340,7 +343,7 @@ impl MenuState {
         if let Some(op) = self.campaign.op() {
             let pr = self.campaign.op_progress(self.campaign.selected);
             c.text(inner.x, inner.y + 4.0, title(28.0), &c.fonts.fit(title(28.0), op.title(), inner.w), theme::GOLD);
-            let fac_suffix = if op.track == campaign::CampaignTrack::FrontierRift {
+            let fac_suffix = if op.track == campaign::CampaignTrack::Convergence {
                 format!(" · {}", faction_display_name(op.player_faction()))
             } else {
                 String::new()

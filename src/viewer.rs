@@ -7433,6 +7433,7 @@ impl ViewerApp {
         let attrs = Window::default_attributes()
             .with_title(format!("FARust Viewer — {}", self.scene.title))
             .with_inner_size(PhysicalSize::new(self.init_size.0, self.init_size.1));
+        let attrs = crate::branding::apply_window_attrs(attrs);
         let window = Arc::new(event_loop.create_window(attrs).map_err(|e| format!("failed to create window: {e}"))?);
 
         let instance = crate::gpu_ctx::instance();

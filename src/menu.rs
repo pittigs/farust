@@ -26,6 +26,7 @@ mod playthrough;
 mod profile_screen;
 mod steam_screen;
 mod tournament_screen;
+mod watch_live_screen;
 
 pub use playthrough::cmd_playthrough;
 
@@ -63,6 +64,8 @@ const UNIT_CAPS: [u32; 6] = [250, 500, 1000, 1500, 2000, 0];
 /// Phase 104: main menu entries and their vertical pitch.
 const MAIN_ENTRIES: usize = 10;
 const MAIN_PITCH: f32 = 44.0;
+/// Phase 166: side of the main-menu emblem (logical px; 192 px source covers UI scale 200 %).
+const MENU_EMBLEM_SIZE: f32 = 96.0;
 
 /// Phase 103: display name of a unit cap (`0` = unlimited).
 pub(crate) fn unit_cap_label(cap: u32) -> String {
@@ -200,6 +203,8 @@ pub enum ScreenId {
     Factions,
     /// Phase 106: friends, presence, party and game invites (rendezvous social session).
     Friends,
+    /// Phase 107: live broadcasts on the rendezvous (MULTIPLAYER -> WATCH LIVE).
+    WatchLive,
     /// Phase 108: tournaments and brackets on the rendezvous.
     Tournaments,
 }
@@ -237,13 +242,23 @@ impl FromStr for ScreenId {
             "playtest" | "reports" => Ok(ScreenId::Playtest),
             "factions" | "faction" | "faction-select" => Ok(ScreenId::Factions),
             "friends" | "party" => Ok(ScreenId::Friends),
+            "watch-live" | "watch" | "live" | "broadcasts" => Ok(ScreenId::WatchLive),
             "tournaments" | "tournament" => Ok(ScreenId::Tournaments),
             other => Err(format!(
-                "unknown menu screen '{other}' (main, skirmish, factions, multiplayer, mp-lobby, replays, mods, options, keys, campaign, briefing, debrief, profile, lobbies, mod-browser, first-run, first-run-browse, first-run-hardware, first-run-language, first-run-start, patch-notes, steam, challenges, challenge-result, achievements, analysis, playtest, friends, tournaments)"
+                "unknown menu screen '{other}' (main, skirmish, factions, multiplayer, mp-lobby, replays, mods, options, keys, campaign, briefing, debrief, profile, lobbies, mod-browser, first-run, first-run-browse, first-run-hardware, first-run-language, first-run-start, patch-notes, steam, challenges, challenge-result, achievements, analysis, playtest, friends, tournaments, watch-live)"
             )),
         }
     }
 }
+
+/// Phase 107: the hub's WATCH LIVE footer button, left of FRIENDS and TOURNAMENTS.
+fn watch_live_button(f: &Frame) -> Rect {
+    let t = f.footer_button(1, true, 220.0);
+    Rect::new(t.x - 12.0 - 170.0, t.y, 170.0, t.h)
+}
+
+/// Phase 107: minimum broadcast delays a hub host can pick (seconds; 0 = server default).
+const BROADCAST_MIN_DELAYS: [u64; 6] = [0, 30, 60, 120, 300, 600];
 
 #[derive(Debug, Clone, Default)]
 pub struct MenuOptions {
@@ -377,6 +392,8 @@ pub(crate) enum FocusField {
     ModSearch,
     /// Phase 106: name typed into ADD FRIEND.
     FriendName,
+    /// Phase 107: broadcast code typed on WATCH LIVE.
+    WatchCode,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -444,6 +461,8 @@ enum Action {
     MpHostBan(u8),
     MpHostSilence(u8),
     MpMutePeer(u8),
+    /// Phase 110: open the report line for this peer.
+    MpReportPeer(u8),
     MpVoteMap,
     MpVoteMod(usize),
     MpBalance,
@@ -521,6 +540,11 @@ enum Action {
     KeysScroll(i32),
     /// Phase 106: FRIENDS page clicks.
     Friends(friends_screen::FriendAct),
+    /// Phase 107: WATCH LIVE page clicks.
+    Watch(watch_live_screen::WatchAct),
+    /// Phase 107: hub host panel: broadcast the hosted match / its minimum broadcast delay.
+    ToggleMpBroadcast,
+    CycleMpBroadcastMinDelay,
     /// Phase 108: TOURNAMENTS page clicks.
     Tournaments(tournament_screen::TournAct),
     // Phase 84 profile page
@@ -603,6 +627,12 @@ struct MenuState {
     profile: profile_screen::ProfilePage,
     /// Phase 106: friends / party session (stays signed in across screens).
     friends: friends_screen::FriendsPage,
+    /// Phase 107: WATCH LIVE list and the feed being opened.
+    watch: watch_live_screen::WatchLivePage,
+    /// Phase 107: hosting from the hub broadcasts the match (listed, handoff on migration).
+    mp_broadcast: bool,
+    /// Phase 107: index into [`BROADCAST_MIN_DELAYS`] (the hosted match's minimum delay).
+    mp_broadcast_min: usize,
     /// Phase 108: tournaments listing (fetched from the rendezvous on a worker thread).
     tournaments: tournament_screen::TournamentsPage,
     /// Phase 85: lobby password typed on the hub / browser.
@@ -700,7 +730,7 @@ impl MenuState {
             status_err: false,
             map_count,
             campaign: crate::campaign::CampaignFlow::new(
-                // Phase 88/129: Forged Alliance + Frontier Rift campaigns (+ custom missions outside tests).
+                // Phase 88/129: Forged Alliance + Convergence campaigns (+ custom missions outside tests).
                 if cfg!(test) { crate::campaign::all_builtin_operations() } else { crate::campaign::all_operations() },
                 if cfg!(test) { None } else { Some(crate::campaign::default_progress_path()) },
             ),
@@ -708,6 +738,9 @@ impl MenuState {
             campaign_view: None,
             profile: profile_screen::ProfilePage::new(&settings.player_name),
             friends: friends_screen::FriendsPage::new(),
+            watch: watch_live_screen::WatchLivePage::new(),
+            mp_broadcast: false,
+            mp_broadcast_min: 2,
             tournaments: tournament_screen::TournamentsPage::new(),
             mp_password: String::new(),
             mutes: if cfg!(test) {
@@ -792,6 +825,18 @@ impl MenuState {
                 st.navigate(ScreenId::Options);
                 if let Some(t) = opts.options_tab {
                     st.options.tab = t;
+                }
+            }
+            ScreenId::WatchLive => {
+                st.navigate(ScreenId::WatchLive);
+                // A snapshot has no event loop: wait for the list (bounded by its timeouts).
+                let t0 = Instant::now();
+                while st.snapshot_mode && st.watch.busy() && t0.elapsed() < Duration::from_secs(15) {
+                    st.poll_watch();
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                if st.snapshot_mode && !st.watch.rows.is_empty() {
+                    st.watch_click(watch_live_screen::WatchAct::Row(0));
                 }
             }
             ScreenId::ModBrowser => {
@@ -1303,6 +1348,7 @@ impl MenuState {
                 );
             }
             ScreenId::Friends => self.friends_entered(),
+            ScreenId::WatchLive => self.watch_entered(),
             ScreenId::Tournaments => {
                 self.set_status(crate::loc::tr("ui.tournaments.loading", "Loading tournaments..."), false);
                 #[cfg(not(test))]
@@ -1449,6 +1495,7 @@ impl MenuState {
             ScreenId::Debrief => self.draw_debrief(c),
             ScreenId::Profile => self.draw_profile(c),
             ScreenId::Friends => self.draw_friends(c),
+            ScreenId::WatchLive => self.draw_watch(c),
             ScreenId::Tournaments => self.draw_tournaments(c),
             ScreenId::LobbyBrowser => self.draw_browser(c),
             ScreenId::ModBrowser => self.draw_mod_browser(c),
@@ -1479,6 +1526,7 @@ impl MenuState {
             ScreenId::Debrief => self.debrief_widgets(w, h),
             ScreenId::Profile => self.profile_widgets(w, h),
             ScreenId::Friends => self.friends_widgets(w, h),
+            ScreenId::WatchLive => self.watch_widgets(w, h),
             ScreenId::Tournaments => self.tournaments_widgets(w, h),
             ScreenId::LobbyBrowser => self.browser_widgets(w, h),
             ScreenId::ModBrowser => self.mod_browser_widgets(w, h),
@@ -1560,18 +1608,19 @@ impl MenuState {
         let (w, h) = (c.w, c.h);
         c.backdrop(0.70);
         let bx = (w * 0.08).max(48.0);
-        if c.has_image("logo") {
-            c.image("logo", Rect::new(bx, 34.0, 420.0, 108.0), [1.0; 4]);
-        } else {
-            c.text(bx, 48.0, title(46.0), &crate::loc::tr("ui.menu.game_title", "FORGED ALLIANCE"), theme::GOLD);
-        }
-        c.text(
-            bx + 4.0,
-            148.0,
-            bold(16.0),
-            &crate::loc::tr("ui.menu.tagline", "FARUST DETERMINISTIC RTS ENGINE"),
-            theme::ACCENT,
-        );
+        // Phase 165: the game's own title as text (never the Supreme Commander logo from the FA
+        // data) and a neutral tagline; the engine name is credited in `farust version` and docs.
+        // Phase 166: the Frontier Rift emblem to the left of both, like the horizontal logo
+        // (the text stays text, so it is translated and sharp at every UI scale).
+        let tx =
+            if c.image(crate::branding::MENU_EMBLEM, Rect::new(bx, 30.0, MENU_EMBLEM_SIZE, MENU_EMBLEM_SIZE), [1.0; 4])
+            {
+                bx + MENU_EMBLEM_SIZE + 18.0
+            } else {
+                bx
+            };
+        c.text(tx, 48.0, title(46.0), &crate::loc::tr("ui.menu.game_title", "FRONTIER RIFT"), theme::GOLD);
+        c.text(tx + 4.0, 104.0, bold(16.0), &crate::loc::tr("ui.menu.tagline", "REAL-TIME STRATEGY"), theme::ACCENT);
 
         let lang = self.preview_lang();
         let tr = |k: &str, fb: &str| crate::loc::tr_lang(&lang, k, fb);
@@ -1827,6 +1876,9 @@ impl MenuState {
             (Rect::new(left_x + 24.0, top + 56.0, col_w - 48.0, 32.0), Action::Focus(FocusField::MpHostAddr)),
             (Rect::new(left_x + 204.0, top + 98.0, (col_w - 228.0).max(96.0), 26.0), Action::ToggleMpUseCode),
             (Rect::new(left_x + 24.0, top + 154.0, col_w - 48.0, 32.0), Action::Focus(FocusField::MpRendezvous)),
+            // Phase 107: broadcast the hosted match; its minimum broadcast delay (anti-ghosting).
+            (Rect::new(left_x + 150.0, top + 204.0, 80.0, 26.0), Action::ToggleMpBroadcast),
+            (Rect::new(left_x + 236.0, top + 204.0, col_w - 260.0, 26.0), Action::CycleMpBroadcastMinDelay),
             (Rect::new(left_x + 24.0, py + ph - 58.0, col_w - 48.0, 40.0), Action::HostLobby),
             (Rect::new(right_x + 24.0, top + 56.0, col_w - 48.0, 34.0), Action::Focus(FocusField::MpJoinAddr)),
             // Phase 85: lobby password (host sets / join presents) and the lobby browser.
@@ -1838,6 +1890,8 @@ impl MenuState {
             (f.footer_button(0, true, 220.0), Action::Go(ScreenId::Friends)),
             // Phase 108: tournaments and brackets.
             (f.footer_button(1, true, 220.0), Action::Go(ScreenId::Tournaments)),
+            // Phase 107: live broadcasts (left of TOURNAMENTS).
+            (watch_live_button(&f), Action::Go(ScreenId::WatchLive)),
         ]
         .into_iter()
         // Phase 86: STEAM only in steam builds with Steam running.
@@ -1892,6 +1946,7 @@ impl MenuState {
             &crate::loc::tr("ui.menu.rendezvous", "RENDEZVOUS SERVER (HOST:PORT)"),
             theme::DIM,
         );
+        c.text(lin.x + 12.0, lin.y + 208.0, bold(13.0), &crate::loc::tr("ui.mp.broadcast", "BROADCAST"), theme::DIM);
 
         let right_r = Rect::new(right_x, py, col_w, ph);
         let rin = c.titled_panel(right_r, &crate::loc::tr("ui.menu.join_game", "JOIN GAME"));
@@ -1938,6 +1993,16 @@ impl MenuState {
                     c.text_field(r, &self.mp_host_addr, self.focus == FocusField::MpHostAddr, "0.0.0.0:15000", st);
                 }
                 Action::ToggleMpUseCode => c.checkbox(r, self.mp_use_code, st),
+                Action::ToggleMpBroadcast => c.checkbox(r, self.mp_broadcast, st),
+                Action::CycleMpBroadcastMinDelay => {
+                    let secs = BROADCAST_MIN_DELAYS[self.mp_broadcast_min];
+                    let label = if secs == 0 {
+                        crate::loc::tr("ui.mp.min_delay_off", "MIN DELAY: SERVER DEFAULT")
+                    } else {
+                        crate::loc::tr("ui.mp.min_delay", "MIN DELAY: {secs} S").replace("{secs}", &secs.to_string())
+                    };
+                    c.button(r, &label, st)
+                }
                 Action::Focus(FocusField::MpRendezvous) => {
                     c.text_field(
                         r,
@@ -1986,6 +2051,7 @@ impl MenuState {
                     c.button(r, &label, st)
                 }
                 Action::BackToMain => c.button(r, &crate::loc::tr("ui.back", "BACK"), st),
+                Action::Go(ScreenId::WatchLive) => c.button(r, &crate::loc::tr("ui.mp.watch_live", "WATCH LIVE"), st),
                 _ => {}
             }
         }
@@ -2199,7 +2265,7 @@ impl MenuState {
                     _ => "",
                 };
                 let shown = format!("{}{}{rating}{marks}", p.name, relay_tag);
-                let name_w = if Some(p.id) == my_id { right_w - 235.0 } else { right_w - 352.0 };
+                let name_w = if Some(p.id) == my_id { right_w - 235.0 } else { right_w - 408.0 };
                 c.text(
                     right_x + 168.0,
                     py,
@@ -2238,8 +2304,9 @@ impl MenuState {
         let lines = visible.into_iter().rev().take(7).collect::<Vec<_>>();
         for (idx, line) in lines.into_iter().rev().enumerate() {
             let y = cin.y + idx as f32 * 20.0;
-            let text =
-                if line.from.is_empty() { format!("* {}", line.text) } else { format!("{}: {}", line.from, line.text) };
+            // Phase 110: the opt-in word filter (blocked players are hidden by `visible`).
+            let shown = crate::chat_filter::filter_text(&line.text);
+            let text = if line.from.is_empty() { format!("* {shown}") } else { format!("{}: {shown}", line.from) };
             let col = if line.from.is_empty() { theme::GOLD } else { theme::TEXT };
             let fit = c.fonts.fit(body(13.0), &text, cin.w);
             c.text(cin.x, y, body(13.0), &fit, col);
@@ -3071,6 +3138,11 @@ impl MenuState {
         match act {
             Action::Go(s) => self.navigate(s),
             Action::Friends(a) => self.friends_click(a),
+            Action::Watch(a) => self.watch_click(a),
+            Action::ToggleMpBroadcast => self.mp_broadcast = !self.mp_broadcast,
+            Action::CycleMpBroadcastMinDelay => {
+                self.mp_broadcast_min = (self.mp_broadcast_min + 1) % BROADCAST_MIN_DELAYS.len();
+            }
             Action::Tournaments(a) => self.tournaments_click(a),
             Action::ProfileRefresh | Action::ProfileMode | Action::ProfileOpt | Action::ProfileExport => {
                 self.profile_click(act)
@@ -3078,6 +3150,7 @@ impl MenuState {
             Action::MpHostBan(_)
             | Action::MpHostSilence(_)
             | Action::MpMutePeer(_)
+            | Action::MpReportPeer(_)
             | Action::MpVoteMap
             | Action::MpVoteMod(_)
             | Action::MpBalance
@@ -3773,6 +3846,32 @@ impl MenuState {
 
     fn submit_mp_chat(&mut self) {
         let txt = std::mem::take(&mut self.mp_chat_input);
+        // Phase 110: `/report NAME [category] [note]` and `/block NAME` run locally.
+        if let Some(cmd) = crate::moderation::parse_chat_command(&txt) {
+            match cmd {
+                Ok(cmd) => {
+                    let chat: &[crate::net_lobby::ChatLine] = match &self.mp_session {
+                        MpSession::Host(h) => &h.chat,
+                        MpSession::Client(cl) => &cl.chat,
+                        MpSession::None => &[],
+                    };
+                    let excerpt = chat.iter().filter(|l| !l.from.is_empty()).map(|l| format!("{}: {}", l.from, l.text));
+                    crate::moderation::run_chat_command_notice(
+                        cmd,
+                        self.settings.player_name.clone(),
+                        crate::rendezvous::ReportContext::Lobby,
+                        excerpt.collect(),
+                        0,
+                    );
+                    self.set_status(
+                        crate::loc::tr("ui.lobby.moderation_sending", "Sending to the rendezvous..."),
+                        false,
+                    );
+                }
+                Err(usage) => self.set_status(usage, true),
+            }
+            return;
+        }
         match &mut self.mp_session {
             MpSession::Host(h) => h.send_chat(&txt),
             MpSession::Client(cl) => cl.send_chat(&txt),
@@ -3905,6 +4004,7 @@ impl MenuState {
             FocusField::BrowserMap => Some(&mut self.browser.filter.map),
             FocusField::ModSearch => Some(&mut self.mod_browser.query.text),
             FocusField::FriendName => Some(&mut self.friends.add_name),
+            FocusField::WatchCode => Some(&mut self.watch.code),
             FocusField::None => None,
         }
     }
@@ -4101,7 +4201,7 @@ impl ShellApp {
     }
 
     fn open_menu_window(&mut self, event_loop: &ActiveEventLoop) -> Result<(), String> {
-        let gpu = WindowGpu::create(event_loop, "FARust — Forged Alliance", self.size, &self.state.fonts)?;
+        let gpu = WindowGpu::create(event_loop, crate::GAME_NAME, self.size, &self.state.fonts)?;
         settings::set_ui_dpi(gpu.window.scale_factor());
         gpu.window.request_redraw();
         self.active = ActiveMode::Menu(Some(gpu));
@@ -4253,6 +4353,12 @@ impl ShellApp {
 
     fn poll_mp(&mut self, event_loop: &ActiveEventLoop) -> bool {
         let mut dirty = false;
+        // Phase 110: results of `/report` / `/block` from the lobby chat.
+        for notice in crate::moderation::take_notices() {
+            let failed = notice.contains("failed");
+            self.state.set_status(notice, failed);
+            dirty = true;
+        }
         let mut host_launch = None;
         let mut client_launch = None;
         let mut fail_msg = None;
@@ -4313,7 +4419,13 @@ impl ShellApp {
                 },
                 None => None,
             };
-            match start_net_host_match(&self.state.game_dir, launch, coop.as_ref(), &self.state.settings) {
+            let secs = BROADCAST_MIN_DELAYS[self.state.mp_broadcast_min];
+            let bcast = HostBroadcast {
+                rendezvous: settings::effective_rendezvous(Some(&self.state.settings)),
+                broadcast: self.state.mp_broadcast,
+                min_delay: (secs > 0).then(|| std::time::Duration::from_secs(secs)),
+            };
+            match start_net_host_match(&self.state.game_dir, launch, coop.as_ref(), &self.state.settings, bcast) {
                 Ok((sess, map, meshes)) => {
                     self.enter_match(event_loop, sess, map, meshes);
                     if let Some(l) = coop {
@@ -4385,6 +4497,18 @@ impl ApplicationHandler for ShellApp {
         let profile_dirty = self.state.poll_profile();
         let tournaments_dirty = self.state.poll_tournaments();
         let friends_dirty = self.state.poll_friends(self.state.menu_presence());
+        // Phase 107: WATCH LIVE list / feed; a connected feed opens the match window.
+        let watch_dirty = self.state.poll_watch();
+        if let Some((obs, hs, preset)) = self.state.watch.take_ready() {
+            match watch_live_screen::start_watch_match(&self.state.game_dir, obs, hs, &preset, &self.state.settings) {
+                Ok((sess, map, meshes)) => {
+                    self.enter_match(event_loop, sess, map, meshes);
+                    self.match_presence = crate::rendezvous::Presence::Watching;
+                    return;
+                }
+                Err(e) => self.state.set_status(format!("Watch error: {e}"), true),
+            }
+        }
         let browser_dirty = self.state.poll_browser();
         let mod_browser_dirty = self.state.poll_mod_browser();
         let (first_run_dirty, ev) = self.state.poll_first_run();
@@ -4403,6 +4527,7 @@ impl ApplicationHandler for ShellApp {
                 || profile_dirty
                 || tournaments_dirty
                 || friends_dirty
+                || watch_dirty
                 || browser_dirty
                 || mod_browser_dirty
                 || first_run_dirty
@@ -4573,6 +4698,9 @@ impl ApplicationHandler for ShellApp {
                             } else if self.state.focus == FocusField::FriendName {
                                 self.state.focus = FocusField::None;
                                 self.state.friends_click(friends_screen::FriendAct::Add);
+                            } else if self.state.focus == FocusField::WatchCode {
+                                self.state.focus = FocusField::None;
+                                self.state.watch_click(watch_live_screen::WatchAct::WatchCode);
                             } else if self.state.focus == FocusField::BrowserMap {
                                 self.state.focus = FocusField::None;
                                 self.state.browser_click(Action::BrowserRefresh);
@@ -4635,7 +4763,7 @@ impl ApplicationHandler for ShellApp {
                                     self.state.navigate(ScreenId::Multiplayer);
                                 }
                                 ScreenId::Keys => self.state.navigate(ScreenId::Options),
-                                ScreenId::LobbyBrowser | ScreenId::Friends => {
+                                ScreenId::LobbyBrowser | ScreenId::Friends | ScreenId::WatchLive => {
                                     self.state.navigate(ScreenId::Multiplayer)
                                 }
                                 ScreenId::ModBrowser => self.state.navigate(ScreenId::Mods),
@@ -5074,12 +5202,22 @@ fn build_replay_from_menu(
     Ok((session, map, meshes))
 }
 
+/// Phase 107: what the hub's host panel asked for: broadcast the match, minimum delay.
+struct HostBroadcast {
+    rendezvous: String,
+    broadcast: bool,
+    min_delay: Option<std::time::Duration>,
+}
+
 fn start_net_host_match(
     game_dir: &Path,
-    launch: crate::net_lobby::NetHostLaunch,
+    mut launch: crate::net_lobby::NetHostLaunch,
     coop: Option<&crate::campaign::Launch>,
     settings: &Settings,
+    bcast: HostBroadcast,
 ) -> Result<(PlaySession, MapContext, UnitMeshCache), String> {
+    // Phase 107: the minimum delay is registered before the handshake leaves the host.
+    launch.broadcast_policy = bcast.min_delay.map(|d| (bcast.rendezvous.clone(), d));
     // Phase 85: the lobby's voted mods are the match's mods (the catalog loads the active set).
     let voted: Vec<crate::mods::ModIdentity> = launch.mods.iter().map(crate::mods::Mod::identity).collect();
     if voted != crate::mods::active_identities() {
@@ -5104,7 +5242,21 @@ fn start_net_host_match(
     let world = world_from_handshake(catalog, &map, &hs)?;
     let mut session = PlaySession::new(world, 0, false, 1);
     session.muted = settings.master_volume == 0;
-    NetHandle::start(&session.world, &hs, Box::new(host))?.attach(&mut session);
+    let transport: Box<dyn crate::net::TurnTransport> = if bcast.broadcast {
+        match crate::net::Broadcaster::start(&bcast.rendezvous, &hs, crate::net::DEFAULT_BROADCAST_DELAY) {
+            Ok(up) => {
+                session.status_banner = format!("Broadcasting: code {} ({} s delay)", up.code(), up.delay().as_secs());
+                Box::new(crate::net::Broadcasting::new(host, up))
+            }
+            Err(e) => {
+                session.status_banner = format!("Broadcast failed: {e}");
+                Box::new(host)
+            }
+        }
+    } else {
+        Box::new(host)
+    };
+    NetHandle::start(&session.world, &hs, transport)?.attach(&mut session);
     Ok((session, map, meshes))
 }
 
@@ -5121,7 +5273,12 @@ fn start_net_client_match(
     let mut session = PlaySession::new(world, hs.assigned_army, false, 1);
     session.muted = settings.master_volume == 0;
     // Phase 65: survive the loss of the host (lowest remaining player takes over).
-    let client = crate::net::MigratingClient::new(client, &hs, crate::net::MigrationConfig::default());
+    // Phase 107: as the new host, continue the lost host's broadcast.
+    let cfg = crate::net::MigrationConfig {
+        broadcast_handoff: Some(settings::effective_rendezvous(Some(settings))),
+        ..crate::net::MigrationConfig::default()
+    };
+    let client = crate::net::MigratingClient::new(client, &hs, cfg);
     NetHandle::start(&session.world, &hs, Box::new(client))?.attach(&mut session);
     Ok((session, map, meshes))
 }
@@ -5253,6 +5410,7 @@ mod tests {
             ScreenId::Analysis,
             ScreenId::Factions,
             ScreenId::Friends,
+            ScreenId::WatchLive,
         ] {
             st.screen = screen;
             let mut c = Canvas::new(1280.0, 800.0, &st.fonts, &st.images, Some((200.0, 200.0)));
@@ -5316,6 +5474,7 @@ mod tests {
             mode: None,
             session: Default::default(),
             perspective: None,
+            nemesis: Vec::new(),
         };
     }
 
@@ -5510,8 +5669,8 @@ mod tests {
         click(&mut st, Action::CampaignBack);
         assert_eq!((st.screen, st.campaign.stage), (ScreenId::Campaign, crate::campaign::Stage::Select));
         assert_eq!(st.campaign.op_progress(0).victories, 1);
-        // Phase 129: switching to the Frontier Rift tab exposes FC_001 unlocked immediately.
-        click(&mut st, Action::CampaignTrack(crate::campaign::CampaignTrack::FrontierRift));
+        // Phase 129: switching to the Convergence tab exposes FC_001 unlocked immediately.
+        click(&mut st, Action::CampaignTrack(crate::campaign::CampaignTrack::Convergence));
         assert_eq!(st.campaign.op().unwrap().id, "FC_001");
         let mut c = Canvas::new(size.0, size.1, &st.fonts, &st.images, None);
         st.draw(&mut c);
@@ -5766,6 +5925,7 @@ mod tests {
             ScreenId::Analysis,
             ScreenId::Factions,
             ScreenId::Friends,
+            ScreenId::WatchLive,
             ScreenId::FirstRun(FirstRunStep::Install),
             ScreenId::FirstRun(FirstRunStep::Browse),
             ScreenId::FirstRun(FirstRunStep::Hardware),

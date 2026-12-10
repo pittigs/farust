@@ -188,13 +188,16 @@ fn replay_v9_carries_session_and_perspective_and_old_headers_default() {
     v8.header.perspective = None;
     let mut b8 = v8.to_bytes();
     b8[8..12].copy_from_slice(&8u32.to_le_bytes());
-    let pos = b8.len() - (4 + 4 + 8 + 8) - 2; // session + perspective bytes before the command count
-    b8.drain(pos..pos + 2);
+    // Header v10 stream ends: session + perspective + nemesis count before
+    // the command count; a v8 file has none of the three (6 bytes here).
+    let pos = b8.len() - (4 + 4 + 8 + 8) - 6;
+    b8.drain(pos..pos + 6);
     let back8 = Replay::from_bytes(&b8).unwrap();
     assert_eq!((back8.header.session, back8.header.perspective), (SessionKind::Unknown, None));
+    assert!(back8.header.nemesis.is_empty());
     // Out-of-range perspective / unknown kind are refused.
     let mut bad = bytes.clone();
-    let p = bad.len() - (4 + 4 + 8 + 8) - 1;
+    let p = bad.len() - (4 + 4 + 8 + 8) - 4 - 1; // perspective byte (nemesis count follows it)
     bad[p] = 5;
     assert!(Replay::from_bytes(&bad).unwrap_err().contains("perspective"));
     bad[p - 1] = 9;

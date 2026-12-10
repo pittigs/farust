@@ -91,6 +91,9 @@ pub enum Action {
     CasterPip,
     CasterFollow,
     CasterFollowNext,
+    /// Phase 107: next caster overlay preset / save the current overlay as a preset.
+    CasterPreset,
+    CasterPresetSave,
     /// Phase 100: Tab-style selection sub-group cycling, economy overlay, ping wheel.
     CycleSubgroup,
     EconomyOverlay,
@@ -248,6 +251,8 @@ fn build_table() -> Vec<ActionInfo> {
         (A::CasterPip, "caster_pip", "Observer: toggle overview minimap (PiP)", Exact, "Alt+M"),
         (A::CasterFollow, "caster_follow", "Follow camera: hovered / selected unit", Exact, "Ctrl+F"),
         (A::CasterFollowNext, "caster_follow_next", "Follow camera: next commander", Exact, "Ctrl+Shift+F"),
+        (A::CasterPreset, "caster_preset", "Observer: next overlay preset", Exact, "Alt+P"),
+        (A::CasterPresetSave, "caster_preset_save", "Observer: save overlay as preset", Exact, "Alt+Shift+P"),
         (A::CycleSubgroup, "cycle_subgroup", "Cycle selection sub-groups (Shift: back)", Shift, "Ctrl+Tab"),
         (A::EconomyOverlay, "econ_overlay", "Toggle economy overlay", Exact, "Ctrl+Shift+E"),
         (A::RangeOverlay, "range_overlay", "Toggle range rings (all units)", Exact, "Ctrl+Shift+R"),
@@ -884,6 +889,8 @@ mod tests {
             A::CasterPip,
             A::CasterFollow,
             A::CasterFollowNext,
+            A::CasterPreset,
+            A::CasterPresetSave,
             A::CycleSubgroup,
             A::EconomyOverlay,
             A::RangeOverlay,
@@ -921,7 +928,7 @@ mod tests {
                 A::TemplateCycle | A::CasterGraphs | A::CasterGraphSeries | A::CasterPip | A::CasterFollow => {}
                 A::CasterFollowNext | A::Group(_) | A::BookmarkSave(_) | A::BookmarkRecall(_) | A::CardSlot(_) => {}
                 A::CycleSubgroup | A::EconomyOverlay | A::PingWheel | A::TransmissionLog => {}
-                A::RangeOverlay => {}
+                A::RangeOverlay | A::CasterPreset | A::CasterPresetSave => {}
                 A::SelectEngineers | A::SelectAllUnits | A::SelectSameTypeMap | A::SelectAir => {}
                 A::SelectNaval | A::SelectLand | A::SelectIdleAll | A::GotoCommander => {}
             }

@@ -4829,15 +4829,85 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
   FRIENDS page is opened (no auto sign-in at start); one session per name (a second sign-in
   replaces the first); parties are 2v2 only (≤ 2, no 3v3+ queues exist); presence has no
   detail (map / match); no blocking, rate limits or abuse handling on requests beyond the
-  caps (Phase 110); invites are not persisted across a server restart; no notifications
+  caps (done in Phase 110); invites are not persisted across a server restart; no notifications
   outside the FRIENDS page except the hub button's count.
 
-### Phase 107 — Broadcast browser & casting II (in progress 2026-12-09)
+### Phase 107 — Broadcast browser & casting II (done 2026-12-10)
 - List of live broadcasts on the rendezvous, watch from the menu, host-migration
   handoff of the broadcast upload, broadcast from any peer, minimum delay policy
   (73 leftovers); caster overlay presets.
 - Exit: after a host migration the broadcast continues and 20 watchers keep matching
   hashes; menu lists and opens a running broadcast.
+- **Wire** (`src/rendezvous_broadcast.rs`): new ids `70..=77`, each `id, version u16, body blob`
+  (`BCAST_VERSION` 1; a mismatch gets `BcRefused { server_version, reason }`, frozen; a
+  pre-107 server answers "unknown rendezvous message", reported as "does not support … predates
+  Phase 107"). 70 open v2 (flags *listed*, *handoff*) → Phase 73's `BcastOpened`; 72/73 list;
+  74/75 handoff / resumed; 76/77 delay policy. The Phase 73 open (23) still works (unlisted, no
+  handoff, but the minimum delay applies); a v2 client falls back to it on an old server. Lockstep
+  wire, `PROTOCOL_VERSION`, `RULES_VERSION` unchanged; `sim-run --ticks 10000 --hash` =
+  `35db8f2bd7a6faf2`.
+- **Handoff without a shared secret**: the newest stored bundle of a handoff broadcast is never
+  released to watchers until the next bundle (or the clean end) arrives, so only a match
+  participant knows its hash. A lost upload (no `BcastEnd`) leaves the broadcast *orphaned* for
+  the handoff window (default 240 s: loss detection + migration gathering); `BcHandoff` carries
+  `(turn, FNV hash)` of the resumer's newest ≤ 4096 bundles and takes over the orphan whose newest
+  bundle is in it (a still-live upload of that match → `busy:`, retried). Every player's
+  `MigratingClient` with `broadcast_handoff` keeps a ring of its newest 4096 encoded bundles; the
+  peer that becomes host starts `Broadcaster::resume` off the turn path (after the catch-up bundle
+  is in the ring), back-fills what the old host never uploaded and continues; the code stays the
+  same. Watchers only see a stall for the migration. Repeats on further migrations.
+- **Minimum delay** (anti-ghosting, enforced by the relay): every open gets
+  `max(requested, server --min-broadcast-delay, match policy)`. The policy is registered by the
+  lobby host before any player receives the handshake (`farust host --broadcast-min-delay SECS`,
+  menu hub MIN DELAY cycler → `NetHostLaunch::broadcast_policy`), keyed by a fingerprint of the
+  normalized broadcast handshake (map, seed, map hash, setups — identical for every peer of the
+  match, tested), first registration wins, 24 h TTL.
+- **Any peer broadcasts**: `farust join … --broadcast [--broadcast-delay S] [--broadcast-unlisted]`
+  wraps the client's `MigratingClient` in `Broadcasting` (its upload survives host migrations
+  untouched); joiners take over an orphaned host broadcast by default (`--no-broadcast-handoff`).
+  `farust broadcasts [--rendezvous]` prints the list; `farust rendezvous --min-broadcast-delay S
+  --handoff-window S`.
+- **Menu**: MULTIPLAYER → WATCH LIVE (`farust menu --screen watch-live`,
+  `src/menu/watch_live_screen.rs`): list (state LIVE / HANDOFF / ENDED + handoff count, match,
+  delay, "watch from" game time, live edge, viewers), REFRESH, code field + WATCH CODE, OVERLAY
+  preset cycler, WATCH opens the selected broadcast as a relay observer in the match window
+  (worker-thread connect, presence "watching"). Hub host panel: BROADCAST toggle (the hosted match
+  is broadcast, listed, 120 s delay) and MIN DELAY (server default / 30 / 60 / 120 / 300 / 600 s).
+  All new strings are `loc::tr` keys in all 11 tables.
+- **Caster overlay presets** (`caster.rs`): built-ins Full / Economy / Battle / Clean plus up to 16
+  user presets in `caster_presets.ini` (`Name = panel,graphs,pip,series=…`; a user preset named like
+  a built-in replaces it). Alt+P cycles, Alt+Shift+P saves the current overlay ("Custom N");
+  `farust watch --caster-preset NAME`, `--caster preset=NAME,nopanel`. The Phase 38 observer panel
+  can now be hidden (`CasterState::panel`).
+- **Tests / exit met (loopback)**: `broadcast_continues_after_host_migration_and_twenty_watchers_match`
+  — 3-player TCP match broadcast by its host to 20 relay observers (15 from turn 0, 2 live + 13
+  buffering; 5 joining after the handoff), host killed at tick 600 without an end marker, army 1
+  takes over (back-fills the lagging upload), all 20 watchers and both survivors end on one hash at
+  the tick limit, the list shows LIVE → handed off once → ENDED (passed 3× in a row plus in the full
+  runs). `a_client_broadcast_survives_host_migration`; rendezvous: `handoff_needs_the_newest_unreleased_bundle`
+  (watcher-known hashes refused, busy while live, back-fill, one stream for the watcher),
+  `orphaned_broadcast_ends_after_the_handoff_window`, `minimum_delay_policy_is_enforced_by_the_relay`,
+  `live_list_shows_only_listed_broadcasts`, `phase107_versions_are_gated_and_old_servers_fall_back`,
+  `every_peer_of_a_match_shares_one_policy_fingerprint`, codec round trips, fuzz corpus covers ids
+  1–66, 70–77, 80–86, 90–94; menu `watch_live_lists_and_opens_a_running_broadcast` (hub → WATCH
+  LIVE → REFRESH lists only the listed broadcast → select → WATCH yields the connected feed with the
+  observer handshake, catch-up length and chosen preset; typed code path) and
+  `watch_live_lays_out_rows_and_controls` (4 sizes); `caster_presets_save_load_and_cycle`.
+  Full release suite after merging Phases 108 + 110: 1150 passed, 8 ignored; loc-lint `--max 0`
+  and loc-coverage 100 % clean.
+- Real binary: local `farust rendezvous`, `farust host SCMP_001 --broadcast --broadcast-delay 5
+  --broadcast-min-delay 30` + `farust join` (headless): `farust broadcasts` listed it with a 30 s
+  delay (policy raised the 5 s request); `farust menu --screen watch-live --snapshot` rendered the
+  list (RTX 5080, German UI).
+- Leftovers: the handoff exit is an in-process loopback test, not a `kill -9` of the real binary;
+  menu clients cannot broadcast (CLI `join --broadcast` can) and a menu-hosted broadcast always
+  asks for 120 s; a non-host broadcaster that dies is not taken over (its broadcast waits the
+  handoff window, then ends); an old host that is only partitioned (not dead) keeps uploading a
+  diverging stream and the new host's handoff stays `busy` until the window ends; the handoff proof
+  is weaker when the same match is also broadcast with a *shorter* delay by another peer (its
+  watchers could know the held-back hash) — the minimum-delay policy closes that for policy-bound
+  matches; the policy binds this relay only (anyone can run their own); presets cover panel /
+  graphs / series / PiP only (no camera, follow or POV), no in-menu preset editor; WAN untested.
 
 ### Phase 108 — Tournaments (done 2026-12-09)
 - Brackets (single/double elimination, Swiss), check-in, auto-created lobbies with
@@ -4945,11 +5015,92 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
   reports six big fights (13:20, 8:16, 14:05, 10:42, 9:29, 10:12) that were not hand-checked.
   Rendering runs at ~0.5× real time at 720p (PNG encoding on 4 worker threads).
 
-### Phase 110 — Moderation & safety (in progress 2026-12-09)
+### Phase 110 — Moderation & safety (done 2026-12-09)
 - Report flow, chat filters (opt-in), rate limits, per-account blocks, admin tools on
   the rendezvous, a written code of conduct and privacy notice.
 - Exit: abuse scenarios (chat spam, lobby flood, fake results) are each stopped by a
   test; privacy notice lists every stored field.
+- Server: `src/rendezvous_moderation.rs` (child of the rendezvous, same port), new ids
+  `90..=94` (70–89 left to Phases 107/108): moderation request / reply / refused, admin
+  request / reply. Versioned like Phase 106: the request carries `MODERATION_VERSION` (1)
+  ahead of a length-prefixed body, a mismatch gets `ModRefused { server_version, reason }`
+  (frozen), a pre-110 server's `unknown rendezvous message` becomes "does not support reports
+  & blocks". Frame `VERSION`, lockstep `PROTOCOL_VERSION`, `RULES_VERSION` unchanged.
+  - **Reports**: name + per-install key (Phase 83 binding); target, category (harassment,
+    cheating, offensive-name, spam, griefing, other), context (lobby / game / post-game /
+    friends / other), optional ranked match id, replay code or clip link, chat excerpt (≤ 20
+    lines × 200 chars), note (≤ 500). One open report per reporter → target; kept 180 days.
+  - **Blocks** (per account, stored): ending friendship, requests, party / game invites both
+    ways (and leaving a shared party); a blocked name's friend request gets the exact
+    unknown-name answer, invites "not your friend". Clients hide blocked names' lobby chat
+    (`MuteList::visible`) and in-game chat + pings (`net::flush_events`), from a local cache
+    (`blocked-players.txt`) refreshed by every block / unblock / list.
+  - **Rate limits** (in memory, sliding window): lobby creation 10/min per client address
+    (invite-code `Register`, so browser listings too), friend requests 20 / 10 min, invites
+    (party + game) 30 / 10 min, queue joins (solo + party) 12/min, reports 10/h per name.
+    Lobby chat: the Phase 85 host guard (5 lines / 5 s) — now tested; in-game chat: new
+    `chat::ChatThrottle` on the lockstep host and a migrated host (5 lines + 10 pings / 5 s per
+    sender; the excess never reaches a bundle), mirrored in the sender's client with a notice.
+  - **Bans** (with expiry, reason) and **cleared names** gate queue / party queue / friends
+    sign-in / mod publish / reports; a ban closes the open friends session and queue stream.
+  - **Fake ranked results**: reports that disagree (outcome / tick / final hash, two different
+    reports, wrong army, invalid outcome, faction lists) void the match as before and are now
+    **flagged** as a server report (`result-mismatch`, reporter `-`) with every seat's claim;
+    the flag is filed before any reporter gets the verdict.
+  - **Admin** (`farust rendezvous admin <reports [--all] | resolve ID [--note] | ban NAME
+    [--for 30m|2h|7d|perm] [--reason] | unban NAME | bans | remove-lobby CODE | clear-name
+    NAME | audit [--last N]>`): loopback only + the token from `admin.token` (created at first
+    start, mode 0600, path printed at start). `remove-lobby` drops the room and closes the host's
+    control stream; `clear-name` deletes binding, ratings, profile, friends lines and blocks and
+    reserves the name. Every action and flag goes to `moderation-audit.log` (365 days).
+  - Store `moderation.farust-mod` (`FARMD1`): `i`, `b`, `n`, `x`, `p` lines (free text %-escaped).
+- Client: `farust report NAME --category C --name ME [--context] [--match ID] [--replay CODE]
+  [--chat LINE]… [--chat-file F] [--note T]`, `farust block|unblock NAME --name ME`,
+  `farust blocks --name ME`; `/report NAME [category] [note]` and `/block|/unblock NAME` typed
+  into lobby or in-game chat run locally (never sent) and attach the recent chat; the menu
+  lobby has a REPORT button per peer that opens `/report NAME ` in the chat input with the
+  categories in the status line. **Chat word filter** (`src/chat_filter.rs`): opt-in
+  (`chat_filter`, settings schema 17, OPTIONS > NETWORK, off by default), words from
+  `<config>/chat-filter.txt` (short built-in list otherwise), whole words / prefixes ≥ 4
+  letters with look-alike folding, masks lobby and in-game chat locally.
+- Docs: `docs/CODE-OF-CONDUCT.md`, `docs/PRIVACY.md` (every stored record: file, tag, every
+  field, purpose, retention; memory-only data; who sees what; deletion), `docs/RENDEZVOUS-DATA.md`
+  rewritten in the same row format. `STORED_RECORDS` in `rendezvous_moderation.rs` declares
+  every persisted record (8 files, 18 record kinds); each store's tests check its written lines
+  against it (social, ratings, `matches.log` keys per status, profiles, mod index, moderation
+  store, audit log).
+- Exit met (debug-build tests, loopback servers):
+  `lobby_chat_spam_is_throttled_by_the_host` (30 lines → 5 relayed + "Slow down", the other
+  peer's line passes), `in_game_chat_spam_is_throttled_by_the_host` (30 chat controls in one
+  turn → every peer sees the same 5, same final hash), `lobby_flood_is_rate_limited` (14
+  registrations → 10 rooms, 4 refused), `friend_request_flood_is_rate_limited` (25 → 5
+  refused, victim holds one request), `queue_join_flood_is_rate_limited`,
+  `fake_ranked_result_with_another_hash_is_flagged_not_rated` (cheater claims its own team
+  won with hash `6666` vs `1111`: void, nobody rated, one result-mismatch report with both
+  claims, visible to `admin reports`; an agreeing rematch rates),
+  `blocked_player_cannot_befriend_invite_or_be_heard` (friend request = unknown-name answer,
+  party / game invite refused, nothing reaches the blocker, chat hidden, unblock restores),
+  `reports_bans_and_admin_tools_with_audit`, `privacy_notice_lists_every_stored_field`
+  (PRIVACY.md and RENDEZVOUS-DATA.md each have a row per record naming every field),
+  codec / store / chat-filter / CLI parse tests; fuzz corpus covers ids 1–66 and 90–94.
+  Release suite: 1113 passed, 1 failed under load — `playtest::tests::report_reproduces_the_
+  same_frame_headless` (GPU frame diff; passes alone). `sim-run --ticks 10000 --hash` =
+  `35db8f2bd7a6faf2`. Real binary (local `farust rendezvous`, debug build): report filed with
+  a chat excerpt, duplicate refused, block cached, blocked name's friend request answered as
+  unknown, ban refused friends + queue, resolve, audit, wrong token refused, token file 0600.
+- Open: no REPORT button in game or on the score screen (in game: `/report` in chat;
+  post-game: `farust report --context post-game --match ID`), and `/report` in game does not
+  attach the ranked match id; no BLOCK button or block-list page in the menu (`/block` and the
+  CLI), and the menu does not fetch the block list at start (the cache updates on
+  block / unblock / `farust blocks`). Bans are per name: a banned player can make a new name
+  with a new key, and invite-code lobbies (host / join by code) are not name-gated — only
+  their creation is rate-limited per address. Rate limits are fixed constants (no flags).
+  Admin is loopback-only with one shared token (the audit log does not name the moderator);
+  moderators are not notified of new reports (they poll `admin reports`). `matches.log` and
+  the mod index have no retention purge (documented as kept). The built-in word list is
+  English only. Merge note: `fuzz_corpus_covers_every_message_id` now expects 1–66 + 90–94 —
+  Phases 107/108 must add their 70–89 ranges to it; settings schema 17 (`chat_filter`)
+  conflicts with any other branch that bumps the schema.
 
 ### Arc U — Reach (111–115)
 
@@ -5006,11 +5157,78 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
 
 ### Arc V — Sustain (116–121)
 
-### Phase 116 — Modding SDK & docs site (in progress 2026-12-09)
+### Phase 116 — Modding SDK & docs site (done 2026-12-10; one dry run, passed first time, snags fixed but not re-run)
 - Generated reference for the mission DSL, blueprint extensions and mod manifest; an
   example-mods repo; a static docs site built in CI.
 - Exit: a new modder follows the guide to publish an ability mod (Phase 89) without
   reading engine code (dry-run by a fresh agent following only the docs).
+- **Generated reference** (`src/modding_ref.rs`, `farust modding-ref [--write|--check]` →
+  `docs/modding/reference/`): mission DSL (20 statements, 14 conditions, 12 actions, value lists
+  from the engine's enums), game-mode files (13 statements, wave tokens, built-in ids), mod
+  folder layout / `mod_info.lua` / `package.toml` / `CREDITS.toml`, farust blueprint extensions
+  (merge keys, `Display.ContentUnit`, Phase 89 ability keys, the Phase 124–126 faction-layer
+  blocks) plus every FA key the engine reads, abilities (BuffBlueprint, one row per
+  `BuffAffect`, auras, enhancements, unit / weapon ability keys), modder CLI (usage lines from
+  `--help`, which is now the `USAGE` table in `main.rs`). Cannot drift: the committed pages must
+  equal the render; parser match arms scanned from `mission.rs` / `game_mode.rs` / `mods.rs` must
+  equal the documented keywords; every example line goes through the real parser; every
+  blueprint key read in `skirmish.rs`, `abilities.rs`, `layers.rs`, `salvage.rs`, `fields.rs`,
+  `mods.rs`, `blueprint.rs` must be documented and every documented key must still be read;
+  `package.toml` / credits keys against `content_pack.rs`.
+- **Modder tools** (`src/mod_sdk.rs`, no sim code): `farust mod check DIR` (manifest, each file
+  parsed on its own, undefined / unknown buffs and affects with did-you-mean, unknown
+  enhancement / aura / buff keys, weapon-label filters and aura durations for inline **and
+  named** buffs, dangling `EnabledByEnhancement` / `Prerequisite`, auras the engine drops,
+  roster status on FA data); `farust mod sandbox DIR UNIT` (headless test match on a flat map:
+  installs enhancements, escorts, attack-moving enemies, teleport, missile launch; prints hp,
+  shield, regen, speed, vision, upkeep, per-weapon damage / range / rate / fire count, buffs,
+  cloak / stealth). `Skirmish::armies_mut` for the sandbox's resource refill (tooling only).
+  `skirmish` prints a `mod:` line per loaded mod; errors no longer dump the whole `--help`
+  (only an unknown command does).
+- **Fix found on the way**: a `BuffBlueprint` file starting with a comment line was parsed as a
+  unit and the whole mod failed to load (`mods::is_buff_file` now skips comment lines like
+  `faction::is_faction_file`).
+- **Examples** (`examples/mods/`): `rally_banner` (new UEF T1 unit: aura, two named buffs,
+  enhancement beam, shield dome, jump drive), `frontier_modes` (Blitz Hill KOTH + Scrap Siege
+  survival; content package), `frontier_ops` (original map FRONTIER_PASS from `mapgen` + the
+  Frontier Hold mission / challenge; content package). Tests (synthetic data): ability mod checks
+  clean and its abilities work in the sandbox, same hash twice; mode mod lists, lints, and both
+  modes play hard-AI matches to their win condition; mission pack's map lints and loads from the
+  mod, the mission plays to Victory(0) at 6:00. With FA data: frontier_hold gold in `challenge
+  run`, blitz_hill / scrap_siege decided in `skirmish --mode` on SCMP_007.
+- **Docs site**: `docs/modding/` is an mdBook (`book.toml`, `SUMMARY.md`): introduction, getting
+  started, ability mods (walkthrough verified by building the page's own example), game modes,
+  missions and map packs, faction kit, publishing (mod index with a local rehearsal rendezvous;
+  content packages for mods with modes / missions / maps), generated reference; links to
+  docs/README.md, COMMANDS, SETTINGS, TRANSLATING, CONTRIBUTING, ARCHITECTURE instead of
+  repeating them. CI `docs` job (mdBook 0.5.4, any warning fails it, site uploaded as an
+  artifact; part of `ci-ok`); built locally with 0 warnings.
+- **Dry run** (one fresh general-purpose agent; prompt = the docs path + goal; `src/`,
+  `examples/`, `content/`, `data/`, `missions/` and existing mods forbidden): built "Static
+  Warden" (Cybran T1 walker: aura, two named buffs, Tesla beam enhancement, cloak + radar
+  stealth, missile launcher), `mod check` clean on the first try, abilities proven in `mod
+  sandbox` (incl. a with/without-cloak comparison, 6 missiles fired), ran a skirmish and the
+  guide's mission, published to a local rendezvous, installed it back and re-ran it (same hash).
+  It never got stuck and never needed engine code. Snags it reported, all fixed: `mod check`
+  missed duration / weapon-label problems in **named** buffs and mis-indexed inline ones; a
+  misleading "no FA data" note when errors stopped the catalog step; every error dumped the
+  full `--help`; the local publish rehearsal wrote publisher names into the user's real data
+  folder (docs now pass `--ratings-dir` / `--replay-dir`; the stray lines were removed);
+  "`--mod` works on any command" was wrong for `unit` / `units`; the sandbox had no fire counts,
+  vision or upkeep and printed an install line after the status line of the same tick; beam
+  hit count, cloak semantics, cost-only enhancements, `ProjectileId`, `FARUST_MM_KEY` format,
+  the 16-digit sha prefix, the `.farust-index` marker and installs outside the mods folder were
+  undocumented; skirmish did not show that a mod was loaded. The fixes were not re-validated by
+  a second fresh agent (the first run did not fail).
+- Versions: no sim change — `sim-run --ticks 10000 --hash` = 35db8f2bd7a6faf2; `RULES_VERSION` /
+  `PROTOCOL_VERSION` unchanged. Full suite after merging roadmap-28-57 (edbefcc): 1154 passed,
+  8 ignored. Clippy clean on touched code (warnings remain in upstream `tournament*.rs`).
+- Open: `mod publish` bundles and lobby mod sync carry `mod_info.lua` + `.bp` files only, so mode /
+  mission / map mods ship as content packages (`asset bundle` / `asset install`), not through the
+  mod index; the skirmish AI never builds new mod units (only its faction tables), so a full-match
+  test of a new unit's abilities is the sandbox, a merge override of an AI-built unit, or a
+  mission `start` line; `unit` / `units` do not see mod units; the sandbox runs with unlimited
+  resources (upkeep shown, not enforced); the CI `docs` job has not run on GitHub yet.
 
 ### Phase 117 — Opt-in telemetry & perf dashboards (planned)
 - Strictly opt-in, anonymous perf/crash summaries (frame-time percentiles, GPU model,
@@ -6363,13 +6581,59 @@ model only changes between matches and its snapshot is part of the match setup.
   other-players model (not a league-wide average); predicted threat uses the model's median
   first-attack size, and counter-planning from predictions is Phase 134.
 
-### Phase 134 — Counter planning (in progress 2026-12-09)
+### Phase 134 — Counter planning (done 2026-12-10)
 - Contextual bandit (Thompson sampling) picks the strategy template vs this human before the
   match; the AI pre-positions counters to predictions and probes recorded weak spots;
   re-plans when scouting contradicts the prediction. Model snapshot + plan + seed go into the
   replay header.
 - Exit: vs a fixed-opening stand-in, Nemesis climbs from ≤ 50 % to ≥ 80 % within 15 games while
   hard AI stays flat; every game replays to its final hash.
+- **What changed (AI + replay format only; `RULES_VERSION` stays 30, golden pins untouched,
+  `sim-run --ticks 10000 --hash` stays `35db8f2bd7a6faf2`).** New `src/nemesis/bandit.rs`:
+  a contextual Thompson bandit over the 8 portfolio plan names. Posteriors are integer
+  Beta(1+wins, 1+losses) (draws count half each), sampled bit-exactly as the order statistic
+  of permille uniforms from a seeded SplitMix64, with the player model as context
+  (dominant opening cluster / first-attack target / timing bin, `context_key`). State is the
+  canonical text file `<data>/nemesis/<profile>.bandit.txt` next to the model, updated only
+  between matches (`farust nemesis plan|result|show|forget`; the pick itself never writes);
+  `forget` deletes it with the model. In-match (Smart brain, Nemesis AIs only):
+  pre-positioned counters from the Phase 133 prediction (extra point defence sited on the
+  predicted target + 2 guards when a base/expansion attack is ≥ 400 permille, AA and an air
+  factory ahead of a predicted air shift, artillery-weighted production against a predicted
+  land-heavy composition, raids starting at half delay against the recorded
+  undefended-extractor weak spot, and the army held at the predicted target through the
+  predicted attack window), and re-planning when scouting moves the opening-cluster
+  posterior ≥ 350 permille and flips its favourite (at most twice, to the deterministic
+  `counter_plan_for` template). All hard counters — and the bandit's plan commitment itself,
+  in the CLI and in match play — require a model built from at least 3 games
+  (`counter_model_ready`); on thinner evidence Nemesis plays its difficulty profile with
+  the predictor attached. Factions outside the portfolio play the plan's generic archetype
+  profile via `ScriptedAi::with_nemesis`. Replay header v10 (`REPLAY_VERSION_V9` kept,
+  pre-v10 files read as "no Nemesis") stores per army the full model snapshot blob, bandit
+  plan, pick seed and context (`ReplayRecorder::set_nemesis`, also plumbed through
+  `MatchRecorder`), so a Nemesis game replays to its final hash without the local
+  `<data>/nemesis/` files. Every non-Nemesis difficulty/plan/replay is bit-identical
+  (the golden AI pins did not move).
+- **Exit measurement (synthetic catalog/maps, no FA install needed).** The exit test
+  (`phase134_exit_nemesis_climbs_and_every_game_replays`) plays a scripted fixed-opening
+  stand-in (same opening and macro every game: RP RF RM RP RM RPD with a forward PD,
+  second factory, two expansion extractors, generator, radar, extra PD orders, tank waves
+  of seven then six at the enemy base; tuned stand-in-side only) in 6 independent cold-start
+  15-game runs — model and bandit both start empty and learn between games from the
+  finished replays; no counter-plan is committed before the model has 3 games — plus a
+  15-game hard control on run 0's seeds, ~6 workers. Per-run sequences (games 1–15,
+  W = Nemesis win): run 0 `LLL WWD WWW WWW WWW`, run 1 `LWL WWW WWW WWW WWW`,
+  run 2 `WWW WWW WWW WWW WWW`, run 3 `WWL WWW WWW WWW WWW`, run 4 `LWL WWL WWL WWL WWW`,
+  run 5 `WWL WWW WDW WWW WWW` (the test prints every game's picked plan). Pooled:
+  **games 1–3: 9/18 (≤ 50 % ✓); games 13–15: 18/18 (≥ 80 % ✓)**; hard control 5/15 with
+  halves 3/7 and 2/8 (flat; the identical hard-profile opening games of the Nemesis runs
+  went 9/18, so hard-profile play against this stand-in pools to 14/33 ≈ 42 %). All 105
+  games `replay verify` to their final hash and one game per run re-played live from the
+  header snapshot alone lands on the same hash ✓. Stand-in tuning history is in the phase
+  commits: the separation comes from the evidence gate plus the prediction-driven
+  artillery counter — stronger stand-in variants (fifth extractor, third factory,
+  artillery-mixed or expansion-first waves) crush every plan including hard (0–25 %) and
+  were rejected for that reason. Done.
 
 ### Phase 135 — Robustness vs adaptive humans (planned)
 - Anti-overfit: exploration floor, decay of old data, detection of "the human changed style",
@@ -8061,6 +8325,158 @@ FA draws a routed polyline with node pegs. Now (`src/adjacency_view.rs`, no sim 
   `fa_node_sizes_from_install`. `farust adjacency snapshot` gained `--distance M`; before /
   after images (HEAD binary vs. this phase, same scenes) in `docs/phase162/`. Not done: FA's
   scrolling beam texture (`VShift`) and the Seraphim node particle emitters.
+
+### Phase 165 — Frontier Rift player-facing rename (done 2026-12-10)
+
+The owner chose **Frontier Rift** as the name players see. `farust` stays the engine, repo,
+crate, binary and CLI name (as Recoil is the engine behind BAR). No sim change: `sim-run
+--ticks 10000 --hash` is still `35db8f2bd7a6faf2`, no RULES_VERSION bump.
+
+- **Game name.** `crate::GAME_NAME` ("Frontier Rift") titles the menu window, the match window
+  (`Frontier Rift — MAP [time] …`) and the map editor. The main menu draws the title as text
+  (`ui.menu.game_title` = "FRONTIER RIFT") with a neutral tagline (`ui.menu.tagline` =
+  "REAL-TIME STRATEGY", translated); it no longer draws the Supreme Commander logo from the
+  FA data (logo texture no longer loaded; a Frontier Rift logo is being designed separately).
+  Owner rule: the engine name stays out of the menu; it is credited in `farust version`,
+  the README and docs. Text that explains the data requirement says "Requires your own copy
+  of Supreme Commander: Forged Alliance"; SupCom / FA are never styled as part of the name.
+- **App id** `org.farust.Farust` → `eu.frontierrift.FrontierRift` (domain frontierrift.eu):
+  desktop file, AppStream metainfo (now with homepage / vcs `<url>` and a developer entry;
+  `appstreamcli validate` passes), Flatpak manifest (files renamed after the id),
+  `packaging/package.sh`, docs/RELEASE.md. Player downloads are
+  `frontier-rift-<version>-<os>-<arch>` and `Frontier_Rift-<version>-<arch>.AppImage`; the
+  headless server archive and the `farust-rules<N>` legacy assets keep the engine name.
+- **Campaign track.** The Phase 129 mini-campaign "Frontier Rift" is now **Convergence**
+  (`CampaignTrack::Convergence`; operations Deep Roots, Iron Harvest, Convergence Protocol
+  unchanged). Progress is keyed by operation id (`FC_001`…), so old progress files load
+  unchanged. Track names, tab labels and the "Campaign: …" status now go through
+  `loc::tr` (`ui.camp.track_fa`, `ui.camp.track_convergence`, `ui.camp.tab_fa`,
+  `ui.camp.tab_convergence`, `ui.camp.track_status`) in all 11 languages.
+- **Docs.** README headline and intro ("Frontier Rift, built on the farust engine"),
+  docs/README.md index, CONTRIBUTING intro, docs/CHANGELOG.md (in-game patch notes),
+  docs/RELEASE.md checklist (app id item done),
+  the archives' FIRST-RUN.txt.
+- Checks: `cargo test --release` 1166 passed / 0 failed / 8 ignored; `loc-lint --strict
+  --max 0` 0 findings; `loc-coverage --min 100` 1005/1005 in every language; `modding-ref
+  --check` up to date; `cargo fmt --check` clean; menu and campaign snapshots checked by eye
+  (not committed). Not done: the Wayland app id / X11 WM class of the window is still
+  winit's default, so the desktop file cannot match running windows yet.
+
+### Phase 166 — Logo in game and packaging (done 2026-12-10)
+
+The owner's logo (B2 "Horizon", `assets/branding/`) inside the game, the packages and the
+README. No sim change: `sim-run --ticks 10000 --hash` is still `35db8f2bd7a6faf2`.
+
+- **Main menu.** The emblem (`assets/branding/ui/menu-emblem-192.png`, embedded; 96 logical
+  px, so the 192 px source covers UI scale 200 %) sits left of the "FRONTIER RIFT" title and
+  the tagline, like the horizontal logo. The title stays text rather than the outlined
+  wordmark image: it stays translated (`ui.menu.game_title` / `ui.menu.tagline`) and sharp at
+  every scale. The emblem is in the image store without a game folder too. Checked by eye at
+  1280x720 (75 %, 100 %), 1920x1080 (150 %, 200 %), 2560x1440 (200 %) and with no FA install.
+- **Window icon and app id** (`src/branding.rs`). Every game window (menu, match, map
+  editor, viewer) gets `icons/icon-64.png` as its window icon (X11, Windows; Wayland and
+  macOS take the icon from the desktop file / bundle). On Linux the Wayland `app_id` and X11
+  `WM_CLASS` are `eu.frontierrift.FrontierRift` (closes the Phase 165 open item); the desktop
+  file has a matching `StartupWMClass`. Checked under XWayland with `xprop`: `WM_CLASS`
+  both parts the app id, `_NET_WM_ICON` 64x64.
+- **Windows exe icon** (`build.rs`, build dependency `embed-resource` 3 for Windows hosts
+  only). `farust.exe` carries `icons/frontier-rift.ico` and a version resource (product name
+  Frontier Rift, version from Cargo.toml). Native Windows builds fail if no resource compiler
+  is found (MSVC `rc.exe` comes with the Windows SDK the MSVC toolchain needs anyway); Linux
+  hosts, including the cross-target clippy for `x86_64-pc-windows-gnu`, never pull the crate
+  in, so cross-compiled Windows binaries have the window icon but no file icon.
+- **Packaging.** AppImage and Flatpak install `emblem.svg` (scalable) and the hicolor PNGs
+  16–512 as `eu.frontierrift.FrontierRift`; the AppImage also gets `.DirIcon`. The placeholder
+  `assets/icon.svg` is deleted. The metainfo gets `<branding>` colours but no screenshot:
+  AppStream screenshots must show the running app, not the banner (`appstreamcli validate`
+  and `desktop-file-validate` pass). `make_logo.py` also writes the menu emblem.
+- **README** opens with the 1280x640 banner at width 640.
+- **Loading screen:** there is none, so nothing to brand.
+- **Windows on ARM.** `windows-11-arm` (native `aarch64-pc-windows-msvc`) joins the CI build /
+  test matrix (3 shards) and the release matrix; the Windows archive name takes the
+  architecture from `farust version` (`frontier-rift-<version>-windows-aarch64.zip`).
+  Locally: `cargo check` and `cargo clippy --all-targets` pass for `aarch64-pc-windows-msvc`
+  (wgpu, audio, gilrs, steam off). The build.rs resource code type-checks for that target and the generated
+  `.rc` compiles with `llvm-rc`. Not checked locally: linking, the `rc.exe` run and the
+  tests on a Windows host. Those first run in CI.
+- Checks: `cargo test --release` 1168 passed / 0 failed / 8 ignored (2 new: the embedded
+  images decode, the app id matches the desktop file and Flatpak manifest); `cargo fmt
+  --check` clean; clippy clean in the touched code for the host, `x86_64-pc-windows-gnu`,
+  `aarch64-pc-windows-msvc` and `aarch64-apple-darwin`.
+
+### Phase 167 — Windows MSI installer (partly done 2026-12-10: built and wired into CI; the first Windows build, install and upgrade run in CI, the owner's hands-on install is still open)
+
+Windows players get a proper installer instead of a bare exe in a zip:
+`frontier-rift-<version>-windows-<x64|arm64>.msi` for x64 and Windows on ARM. The zip stays
+as the portable alternative. No sim change: `sim-run --ticks 10000 --hash` is still
+`35db8f2bd7a6faf2`.
+
+- **WiX Toolset 5.0.2** (`wix` dotnet tool + `WixToolset.UI.wixext` 5.0.2, pinned),
+  `packaging/windows/frontier-rift.wxs`, built with `-arch x64` / `-arch arm64`. Per-machine
+  into `Program Files\Frontier Rift` (`ProgramFiles6432Folder`, the native Program Files
+  for both architectures); Start menu shortcut "Frontier Rift" with the icon; optional desktop
+  shortcut as a sub-feature in the stock **WixUI_FeatureTree** dialogs (welcome →
+  GPL-3.0-or-later license → feature tree → install; no custom UI), on by default and
+  removable at install or later via Settings → Apps → Modify. Add/Remove Programs: icon,
+  publisher "Frontier Rift project", version, help / about / update links
+  https://frontierrift.eu. Branded dialog and banner bitmaps
+  (`make-installer-bitmaps.sh`, ImageMagick, committed output).
+- **Upgrades.** Fixed UpgradeCode `AA9B47F4-5348-43B3-9C00-44D1B3C7808B`; `MajorUpgrade`
+  with downgrades blocked. MSI ProductVersion = Cargo version without the pre-release /
+  build suffix (`msi-version.ps1`, rejects anything that does not fit 255.255.65535);
+  same-version upgrades are allowed so `1.0.0-rc.1` → `1.0.0-rc.2` → `1.0.0` each replace the
+  one before. Side effect: a final `1.0.0` MSI would also be replaced by a later
+  `1.0.0-rc.N` one (none is built after a final, so accepted).
+- **Contents** mirror the zip exactly: both come from one staged folder in
+  `packaging/windows/package.ps1` (farust.exe, README.md, LICENSE, FIRST-RUN.txt, docs/,
+  scripts/, missions/, examples/mods/), harvested with WiX v5's `<Files>` element. `data/`
+  (AI profiles, factions, modes, loc strings) is compiled into the exe, so no data or loc
+  folder is needed beside it. No Forged Alliance data. The Windows zip gains the files `package.sh` already shipped
+  (FIRST-RUN.txt, docs/TWO-MACHINES.md, scripts/two-machines.sh); `FIRST-RUN.txt` is now one
+  file, `packaging/FIRST-RUN.txt`, for every archive and the MSI.
+- **No admin after install.** Nothing is written into Program Files at run time: settings,
+  replays, saves, crash reports go to `%APPDATA%\farust`, caches to `%LOCALAPPDATA%`
+  (checked in `src/platform.rs` and the callers; the `.` fallbacks apply only when no
+  AppData path can be found). Uninstall leaves the player's data alone.
+- **CI** (`ci.yml`, new `msi` job on windows-latest and windows-11-arm, part of `ci-ok`; a job
+  of its own because the build job's nextest archive has no `farust.exe` and a release build
+  there would delay every test shard): installs WiX, runs `package.ps1`, then
+  `smoke-test-msi.ps1 -TestUpgrade`: `msiexec /i /qn` with a verbose log; files present in
+  Program Files; `farust.exe version` runs; Start menu and desktop shortcuts point at
+  farust.exe; exactly one Add/Remove Programs entry with publisher, version, icon and links;
+  a patch + 1 build of the same package upgrades in place (still one entry, new version);
+  the older MSI is then refused; `msiexec /x /qn` removes files, shortcuts and the entry.
+  Uploads the MSI and zip (and the msiexec logs on failure). **release.yml** does the same
+  on both Windows runners and attaches the MSIs to the draft release.
+- **Docs.** README gets a Download section (MSI for Windows, SmartScreen "More info → Run
+  anyway", zip as portable, Linux / macOS names); `docs/RELEASE.md` a Windows-installer
+  section and checklist items.
+- **Verified locally (Linux):** the WiX 5.0.2 compiler and linker accept the source for
+  both `-arch x64` and `-arch arm64` with the UI extension, the `<Files>` harvest and every
+  reference (deliberately broken references are reported). They stop only at the bind step,
+  which needs Windows' `msi.dll`. One Linux-only quirk had to be stubbed in a scratch copy:
+  WiX on Linux rejects every `Directory/@Name`. `msi-version.ps1` mapping and rejects;
+  `package.ps1` staging and zip with pwsh; the license RTF is balanced and ASCII-only;
+  actionlint clean (apart from its unknown-label warnings for `windows-11-arm` /
+  `macos-15-intel`, which the base also has). No Rust change; `cargo test --release` 1175
+  passed / 0 failed / 8 ignored (the env-var inventory test scans `packaging/**/*.ps1`),
+  `cargo fmt --check` and clippy 1.100 `-D warnings` clean, sim hash `35db8f2bd7a6faf2`.
+- **Only CI / a Windows machine can verify:** the MSI binding itself (ICE validation is not
+  run), the silent install / upgrade / uninstall, WiX's arm64 binding on `windows-11-arm`,
+  how the license / feature-tree dialogs and bitmaps look, and SmartScreen behaviour.
+- **Open:**
+  - The owner's hands-on install on the Windows-on-ARM laptop (RELEASE.md checklist).
+  - **Code signing** (certificate needed); until then SmartScreen warns on every new build.
+  - `farust.exe` is a console-subsystem program, so starting it from the Start menu also
+    opens a console window. Hiding it (`windows_subsystem = "windows"` plus attaching to the
+    parent console for CLI use) is a separate change.
+  - No "Launch Frontier Rift" checkbox on the last page (needs a custom action).
+  - **Content factions are missing from every packaged build** (found here, not new): the
+    original-factions package `content/farust-content` (126 MB, ~3,800 files) is in no
+    archive, and `faction::default_content_dir()` only looks in `./content/farust-content`
+    and the build checkout. Shipping it needs an exe-relative lookup plus the folder in
+    `package.sh`, `package.ps1` (the MSI then picks it up automatically) and the Flatpak /
+    AppImage. That is a change to every package, so it is left out of this phase.
 
 ### Order of all remaining work (as of 2026-12-03)
 

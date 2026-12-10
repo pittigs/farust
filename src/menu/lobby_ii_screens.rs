@@ -33,8 +33,8 @@ pub(super) struct RoomLayout {
     pub balance: Option<Rect>,
     pub apply: Option<Rect>,
     pub public: Option<Rect>,
-    /// Per listed peer (not this player): `(peer id, local mute, host silence)`.
-    pub peer_buttons: Vec<(u8, Rect, Option<Rect>)>,
+    /// Per listed peer (not this player): `(peer id, local mute, host silence, report)`.
+    pub peer_buttons: Vec<(u8, Rect, Option<Rect>, Rect)>,
 }
 
 pub(super) fn room_layout(w: f32, h: f32, st: &NetLobbyState, is_host: bool, me: Option<u8>) -> RoomLayout {
@@ -72,7 +72,9 @@ pub(super) fn room_layout(w: f32, h: f32, st: &NetLobbyState, is_host: bool, me:
         let py = c.y + 42.0 + k as f32 * 22.0;
         let mute = Rect::new(right_x + right_w - 120.0, py - 2.0, 52.0, 18.0);
         let silence = (is_host && p.id != HOST_ID).then(|| Rect::new(right_x + right_w - 176.0, py - 2.0, 52.0, 18.0));
-        peer_buttons.push((p.id, mute, silence));
+        // Phase 110: report (opens a `/report NAME` line in the chat input).
+        let report = Rect::new(right_x + right_w - 232.0, py - 2.0, 52.0, 18.0);
+        peer_buttons.push((p.id, mute, silence, report));
     }
     RoomLayout { ratings_at: (c.x + 14.0, y0), map_vote, mod_rows, mods_hidden, balance, apply, public, peer_buttons }
 }
@@ -192,8 +194,9 @@ impl MenuState {
                 out.push((r, a));
             }
         }
-        for (id, mute, silence) in l.peer_buttons {
+        for (id, mute, silence, report) in l.peer_buttons {
             out.push((mute, Action::MpMutePeer(id)));
+            out.push((report, Action::MpReportPeer(id)));
             if let Some(s) = silence {
                 out.push((s, Action::MpHostSilence(id)));
             }
@@ -329,6 +332,7 @@ impl MenuState {
                 );
             }
             Action::MpHostBan(_) => c.button(r, &crate::loc::tr("ui.lobby2.ban", "BAN"), st),
+            Action::MpReportPeer(_) => c.button(r, &crate::loc::tr("ui.lobby.report", "REPORT"), st),
             _ => return false,
         }
         true
@@ -431,6 +435,19 @@ impl MenuState {
                     Ok(false) => self.set_status(format!("{name} unmuted"), false),
                     Err(e) => self.set_status(e, true),
                 }
+            }
+            Action::MpReportPeer(id) => {
+                let Some(name) = self.room().and_then(|(st, _, _)| st.peer(id)).map(|p| p.name.clone()) else {
+                    return;
+                };
+                // Phase 110: the chat input becomes the report form (category + note, Enter).
+                self.mp_chat_input = format!("/report {name} ");
+                self.focus = FocusField::MpChat;
+                let hint = crate::loc::tr(
+                    "ui.lobby.report_hint",
+                    "Report {name}: add a category (harassment, cheating, offensive-name, spam, griefing, other) and a note, then Enter. /block {name} hides their chat and stops their invites.",
+                );
+                self.set_status(hint.replace("{name}", &name), false);
             }
             Action::MpHostSilence(id) => {
                 if let MpSession::Host(h) = &mut self.mp_session {
@@ -956,6 +973,8 @@ mod tests {
             );
             assert!(ws.iter().any(|(_, a)| *a == Action::MpHostBan(10)));
             assert!(!ws.iter().any(|(_, a)| *a == Action::MpMutePeer(HOST_ID)), "no mute button for yourself");
+            assert!(ws.iter().any(|(_, a)| *a == Action::MpReportPeer(10)), "{w}x{h}: report button");
+            assert!(!ws.iter().any(|(_, a)| *a == Action::MpReportPeer(HOST_ID)), "no report button for yourself");
             for (r, _) in &ws {
                 assert!(r.right() <= w + 0.5 && r.bottom() <= h + 0.5, "{w}x{h} offscreen {r:?}");
                 assert!(hit_test(&ws, r.center().0, r.center().1).is_some());
@@ -992,6 +1011,12 @@ mod tests {
         assert!(st.mutes.is_muted("Birch"));
         click(&mut st, Action::MpMutePeer(10));
         assert!(!st.mutes.is_muted("Birch"));
+        // Phase 110: REPORT opens the report line in the chat input.
+        click(&mut st, Action::MpReportPeer(10));
+        assert_eq!(st.mp_chat_input, "/report Birch ");
+        assert_eq!(st.focus, FocusField::MpChat);
+        assert!(st.status.contains("harassment"), "{}", st.status);
+        st.mp_chat_input.clear();
         // Listing needs an invite code (none in tests).
         click(&mut st, Action::MpTogglePublic);
         assert!(st.status_err && st.status.contains("invite code"), "{}", st.status);

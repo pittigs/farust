@@ -1,0 +1,118 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Phase 167: the Frontier Rift Windows installer (WiX Toolset v5, `wix` dotnet tool).
+  Built by packaging/windows/package.ps1, which stages the same folder the portable zip ships
+  and passes these preprocessor variables:
+
+    ProductVersion  MSI version, three numeric fields (packaging/windows/msi-version.ps1)
+    CargoVersion    the full Cargo version, pre-release suffix included (descriptions only)
+    StageDir        the staged folder (farust.exe, README.md, LICENSE, FIRST-RUN.txt, docs, ...)
+    RepoDir         the repository root (icon and installer bitmaps)
+    LicenseRtf      LICENSE (GPL-3.0-or-later) converted to RTF for the license dialog
+
+  wix build -arch x64|arm64 -ext WixToolset.UI.wixext -d ... frontier-rift.wxs -o x.msi
+
+  Per-machine install into "Program Files\Frontier Rift" (the native Program Files of the
+  package architecture: x64 and arm64 MSIs both land in C:\Program Files). Nothing here is
+  written after install: settings, replays, saves, caches and crash reports live in the
+  player's %APPDATA% / %LOCALAPPDATA% (src/platform.rs). No Forged Alliance data is bundled;
+  the first-run wizard finds the player's own install.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <Package Name="Frontier Rift"
+           Manufacturer="Frontier Rift project"
+           Version="$(var.ProductVersion)"
+           UpgradeCode="AA9B47F4-5348-43B3-9C00-44D1B3C7808B"
+           Language="1033"
+           Scope="perMachine"
+           Compressed="yes">
+    <SummaryInformation Description="Frontier Rift $(var.CargoVersion) installer"
+                        Manufacturer="Frontier Rift project" />
+
+    <!-- A newer MSI replaces the installed one in place; an older one refuses to install.
+         Same-version upgrades are allowed because the MSI version drops pre-release suffixes
+         (1.0.0-rc.1, 1.0.0-rc.2 and 1.0.0 are all MSI 1.0.0), so each of them must replace
+         the previous one instead of installing a second copy. -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of Frontier Rift is already installed. Uninstall it first to install this older version." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <!-- Add/Remove Programs (Settings > Apps): icon, publisher (Manufacturer), version, links. -->
+    <Icon Id="FrontierRift.ico" SourceFile="$(var.RepoDir)\assets\branding\icons\frontier-rift.ico" />
+    <Property Id="ARPPRODUCTICON" Value="FrontierRift.ico" />
+    <Property Id="ARPHELPLINK" Value="https://frontierrift.eu" />
+    <Property Id="ARPURLINFOABOUT" Value="https://frontierrift.eu" />
+    <Property Id="ARPURLUPDATEINFO" Value="https://frontierrift.eu" />
+    <Property Id="ARPCOMMENTS" Value="Real-time strategy. Requires your own copy of Supreme Commander: Forged Alliance (not included)." />
+
+    <StandardDirectory Id="ProgramFiles6432Folder">
+      <Directory Id="INSTALLFOLDER" Name="Frontier Rift" />
+    </StandardDirectory>
+
+    <Feature Id="Game"
+             Title="Frontier Rift"
+             Description="The game, its documentation, missions and example mods, and a Start menu shortcut."
+             Level="1"
+             AllowAbsent="no"
+             AllowAdvertise="no"
+             Display="expand">
+      <ComponentGroupRef Id="GameFiles" />
+      <Feature Id="DesktopShortcut"
+               Title="Desktop shortcut"
+               Description="A Frontier Rift shortcut on the desktop."
+               Level="1"
+               AllowAdvertise="no">
+        <ComponentRef Id="DesktopShortcut" />
+      </Feature>
+    </Feature>
+
+    <!-- Everything the portable zip ships, with its folder layout: farust.exe, README.md,
+         LICENSE, FIRST-RUN.txt, docs\, missions\, examples\mods\, scripts\. -->
+    <ComponentGroup Id="GameFiles" Directory="INSTALLFOLDER">
+      <Files Include="$(var.StageDir)\**" />
+      <ComponentRef Id="StartMenuShortcut" />
+    </ComponentGroup>
+
+    <!-- Shortcuts point at [INSTALLFOLDER]farust.exe; each has a per-machine registry value as
+         its key path (the shortcut itself cannot be one). -->
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="StartMenuShortcut">
+        <Shortcut Id="StartMenuShortcutLink"
+                  Name="Frontier Rift"
+                  Description="Real-time strategy on your own copy of Supreme Commander: Forged Alliance"
+                  Target="[INSTALLFOLDER]farust.exe"
+                  WorkingDirectory="INSTALLFOLDER"
+                  Icon="FrontierRift.ico" />
+        <RegistryValue Root="HKLM"
+                       Key="Software\Frontier Rift project\Frontier Rift"
+                       Name="StartMenuShortcut"
+                       Type="integer"
+                       Value="1"
+                       KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+    <StandardDirectory Id="DesktopFolder">
+      <Component Id="DesktopShortcut">
+        <Shortcut Id="DesktopShortcutLink"
+                  Name="Frontier Rift"
+                  Description="Real-time strategy on your own copy of Supreme Commander: Forged Alliance"
+                  Target="[INSTALLFOLDER]farust.exe"
+                  WorkingDirectory="INSTALLFOLDER"
+                  Icon="FrontierRift.ico" />
+        <RegistryValue Root="HKLM"
+                       Key="Software\Frontier Rift project\Frontier Rift"
+                       Name="DesktopShortcut"
+                       Type="integer"
+                       Value="1"
+                       KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+
+    <!-- Welcome, GPL-3.0-or-later license, feature choice (desktop shortcut), install. -->
+    <ui:WixUI Id="WixUI_FeatureTree" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtf)" />
+    <WixVariable Id="WixUIBannerBmp" Value="$(var.RepoDir)\packaging\windows\banner.bmp" />
+    <WixVariable Id="WixUIDialogBmp" Value="$(var.RepoDir)\packaging\windows\dialog.bmp" />
+  </Package>
+</Wix>

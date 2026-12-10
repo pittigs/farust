@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>eu.frontierrift.FrontierRift</id>
+  <name>Frontier Rift</name>
+  <summary>Real-time strategy game that runs on your own Forged Alliance game data</summary>
+  <developer id="eu.frontierrift">
+    <name>Frontier Rift contributors</name>
+  </developer>
+  <url type="homepage">https://frontierrift.eu</url>
+  <url type="vcs-browser">https://github.com/pittigs/farust</url>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <description>
+    <p>
+      Frontier Rift is a real-time strategy game with skirmishes against AI, campaign
+      missions and lockstep multiplayer matches. Alongside the four factions of the original
+      game it adds three original factions with their own mini-campaign, Convergence.
+    </p>
+    <p>
+      Requires your own copy of Supreme Commander: Forged Alliance (Steam or GOG). Its game
+      files are only read, never modified.
+      Frontier Rift is not affiliated with or endorsed by the owners of Supreme Commander.
+    </p>
+  </description>
+  <!-- Phase 166: brand colours (Frontier Rift logo: rift amber / night sky). No screenshots
+       yet: AppStream screenshots must show the running game, not the logo banner. -->
+  <branding>
+    <color type="primary" scheme_preference="light">#ffb347</color>
+    <color type="primary" scheme_preference="dark">#1b1712</color>
+  </branding>
+  <launchable type="desktop-id">eu.frontierrift.FrontierRift.desktop</launchable>
+  <categories>
+    <category>Game</category>
+    <category>StrategyGame</category>
+  </categories>
+  <content_rating type="oars-1.1">
+    <content_attribute id="violence-fantasy">moderate</content_attribute>
+    <content_attribute id="social-chat">intense</content_attribute>
+  </content_rating>
+  <releases>
+    <release version="1.0.0" date="2026-12-01" type="development"/>
+  </releases>
+</component>

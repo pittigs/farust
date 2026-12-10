@@ -1,0 +1,4 @@
+Frontier Rift requires your own copy of Supreme Commander: Forged Alliance (Steam or GOG).
+It is found automatically (run `farust platform` to see where it looks); otherwise set
+FA_PATH to the install folder. Its game files are only read, never modified.
+Start the game with `farust` (or `farust.exe`; the Windows installer adds a Start menu entry).

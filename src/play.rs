@@ -1504,10 +1504,11 @@ impl PlaySession {
             None => String::new(),
         };
         let Some(a) = self.world.army(self.human_army) else {
-            return format!("FARust — {map_name} [{time}]{end_tag}");
+            return format!("{} — {map_name} [{time}]{end_tag}", crate::GAME_NAME);
         };
         format!(
-            "FARust — {map_name} [{time} {speed_tag}] | M {}/{} E {}/{} | Sel {}{end_tag}",
+            "{} — {map_name} [{time} {speed_tag}] | M {}/{} E {}/{} | Sel {}{end_tag}",
+            crate::GAME_NAME,
             a.mass / SCALE,
             a.mass_cap / SCALE,
             a.energy / SCALE,
@@ -3565,7 +3566,7 @@ impl PlayApp {
         let attrs = Window::default_attributes()
             .with_title(title)
             .with_inner_size(PhysicalSize::new(self.init_size.0, self.init_size.1));
-        let attrs = crate::settings::apply_window_attrs(attrs);
+        let attrs = crate::branding::apply_window_attrs(crate::settings::apply_window_attrs(attrs));
         let window = Arc::new(event_loop.create_window(attrs).map_err(|e| format!("failed to create window: {e}"))?);
         crate::settings::set_ui_dpi(window.scale_factor());
 
@@ -4150,6 +4151,14 @@ impl PlayApp {
             }
             KA::CasterFollow => {
                 self.session.toggle_follow();
+                ui_changed = true;
+            }
+            KA::CasterPreset => {
+                self.session.cycle_caster_preset();
+                ui_changed = true;
+            }
+            KA::CasterPresetSave => {
+                self.session.save_caster_preset();
                 ui_changed = true;
             }
             KA::CasterFollowNext => {

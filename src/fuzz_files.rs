@@ -46,6 +46,7 @@ fn sample_replay(rng: &mut Rng, cmds: usize) -> Replay {
             mode: if rng.below(4) == 0 { Some("-- mode".into()) } else { None },
             session: crate::replay::SessionKind::from_code(rng.below(5) as u8).unwrap_or_default(),
             perspective: if rng.below(2) == 0 { None } else { Some(0) },
+            nemesis: Vec::new(),
         },
         commands,
         checkpoints,

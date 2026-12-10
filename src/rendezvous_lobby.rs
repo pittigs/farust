@@ -330,7 +330,7 @@ mod tests {
             map_id: map.into(),
             map_name: format!("{map} Name"),
             mode: "3v3".into(),
-            players: 6 - free,
+            players: 6u8.saturating_sub(free),
             max_players: 6,
             free,
             mods: mods.iter().map(|s| s.to_string()).collect(),

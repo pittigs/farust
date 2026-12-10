@@ -11,3 +11,6 @@
 content/farust-content/** -text
 # Phase 130: example faction mods are content packages with the same SHA-256 lists.
 examples/factions/** -text
+# Phase 116: example mods that are content packages list the SHA-256 of every shipped file.
+examples/mods/** -text
+*.scmap binary

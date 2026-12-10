@@ -10,8 +10,10 @@
 # --headless-ticks, sim-run, install-check --headless); it cannot open a window or play
 # sound. Output: dist/farust-<version>-linux-x86_64-server.tar.gz.
 #
-# Output: dist/farust-<version>-<os>-<arch>.tar.gz (.zip for Windows), plus
-# dist/farust-<version>-x86_64.AppImage on Linux when `appimagetool` is on PATH.
+# Output: dist/frontier-rift-<version>-<os>-<arch>.tar.gz (.zip for Windows), plus
+# dist/Frontier_Rift-<version>-x86_64.AppImage on Linux when `appimagetool` is on PATH.
+# Phase 165: player downloads carry the game's name (Frontier Rift); the binary inside is
+# still `farust` (the engine), and the headless server archive keeps the engine name.
 # Set FARUST_BUILD_ID (tag or commit) to stamp `farust version`.
 set -euo pipefail
 
@@ -39,7 +41,8 @@ fi
 exe="farust"
 case "$os_arch" in *windows*) exe="farust.exe" ;; esac
 
-name="farust-$version-$os_arch"
+name="frontier-rift-$version-$os_arch"
+[[ $server -eq 1 ]] && name="farust-$version-$os_arch"
 stage="dist/$name"
 rm -rf "$stage"
 mkdir -p "$stage/docs" "$stage/missions" "$stage/examples" "$stage/scripts"
@@ -50,15 +53,11 @@ cp scripts/two-machines.sh "$stage/scripts/"
 cp missions/*.farust-mission "$stage/missions/"
 cp -r examples/mods "$stage/examples/"
 [[ -f LICENSE ]] && cp LICENSE "$stage/"
-cat > "$stage/FIRST-RUN.txt" <<'TXT'
-FARust needs an installed copy of Supreme Commander: Forged Alliance (Steam or GOG).
-It is found automatically (run `farust platform` to see where it looks); otherwise
-set FA_PATH to the install folder. The game files are only read, never modified.
-Start the main menu with `farust` (or `farust.exe`).
-TXT
+# Phase 167: one FIRST-RUN.txt for every archive and the Windows MSI.
+cp packaging/FIRST-RUN.txt "$stage/"
 if [[ $server -eq 1 ]]; then
   cat > "$stage/FIRST-RUN.txt" <<'TXT'
-FARust headless server build (static, any x86_64 Linux). It hosts or joins lockstep
+farust headless server build (the engine behind Frontier Rift) (static, any x86_64 Linux). It hosts or joins lockstep
 matches without a window: `farust host 0.0.0.0:15000 SCMP_019 GAME_DIR --headless-ticks 3000`
 or `farust join HOST:15000 GAME_DIR`. It needs only the server data set of a Forged
 Alliance install (about 3.5 GB: gamedata/{units,lua,projectiles,loc_US,mohodata,moholua,
@@ -85,11 +84,17 @@ if [[ $server -eq 0 && -z "$target" && "$(uname -s)" == "Linux" ]] && command -v
   rm -rf "$appdir"
   mkdir -p "$appdir/usr/bin" "$appdir/usr/share/applications" "$appdir/usr/share/metainfo"
   cp "$bin_dir/farust" "$appdir/usr/bin/"
-  cp packaging/linux/org.farust.Farust.desktop "$appdir/" "$appdir/usr/share/applications/"
-  cp packaging/linux/org.farust.Farust.metainfo.xml "$appdir/usr/share/metainfo/"
-  cp assets/icon.svg "$appdir/org.farust.Farust.svg"
+  cp packaging/linux/eu.frontierrift.FrontierRift.desktop "$appdir/" "$appdir/usr/share/applications/"
+  cp packaging/linux/eu.frontierrift.FrontierRift.metainfo.xml "$appdir/usr/share/metainfo/"
+  # Phase 166: the Frontier Rift emblem (AppDir root icon + hicolor theme sizes).
+  cp assets/branding/emblem.svg "$appdir/eu.frontierrift.FrontierRift.svg"
+  cp assets/branding/icons/icon-256.png "$appdir/.DirIcon"
+  install -Dm644 assets/branding/emblem.svg "$appdir/usr/share/icons/hicolor/scalable/apps/eu.frontierrift.FrontierRift.svg"
+  for s in 16 24 32 48 64 128 256 512; do
+    install -Dm644 "assets/branding/icons/icon-$s.png" "$appdir/usr/share/icons/hicolor/${s}x${s}/apps/eu.frontierrift.FrontierRift.png"
+  done
   printf '#!/bin/sh\nexec "$(dirname "$(readlink -f "$0")")/usr/bin/farust" "$@"\n' > "$appdir/AppRun"
   chmod +x "$appdir/AppRun"
-  ARCH="$(uname -m)" appimagetool "$appdir" "dist/farust-$version-$(uname -m).AppImage"
-  echo "dist/farust-$version-$(uname -m).AppImage"
+  ARCH="$(uname -m)" appimagetool "$appdir" "dist/Frontier_Rift-$version-$(uname -m).AppImage"
+  echo "dist/Frontier_Rift-$version-$(uname -m).AppImage"
 fi

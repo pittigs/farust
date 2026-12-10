@@ -1,7 +1,10 @@
-# FARust documentation index
+# Frontier Rift documentation index
 
-Everything in `docs/` (and the few guides elsewhere in the repository), grouped by who it is
-for. Start at the [project README](../README.md).
+Frontier Rift is the game; **farust** is the engine it runs on, and the name of this
+repository, the binary and every command (`farust …`). Everything in `docs/` (and the few
+guides elsewhere in the repository) is grouped below by who it is for. Start at the
+[project README](../README.md); to play, you need your own install of Supreme Commander:
+Forged Alliance (see [Getting the game data in](../README.md#getting-the-game-data-in)).
 
 ## Players
 
@@ -18,8 +21,14 @@ for. Start at the [project README](../README.md).
 - [ART_STYLE.md](ART_STYLE.md) — art, animation, VFX, UI and audio direction for the original factions.
 - [art/PIPELINE.md](art/PIPELINE.md) — how original art gets from Blender into a `farust-content` package.
 - [../content/farust-content/README.md](../content/farust-content/README.md) — the shipped content package and the `farust asset` commands.
-- [../examples/mods/](../examples/mods/) — example blueprint mod (`heavy_strikers`).
-- `modding/` — the modding guide and SDK reference (being written in Phase 116; built as a docs site).
+- [modding/README.md](modding/README.md) — **the modding guide and SDK**: getting started, ability
+  mods, game modes, missions and map packs, the [faction kit](modding/faction-kit.md), publishing,
+  and the generated [reference](modding/reference/mission-dsl.md) (mission DSL, mode files, mod
+  manifest, blueprint extensions, abilities, modder CLI). Built as a site with
+  `mdbook build docs/modding`.
+- [../examples/mods/](../examples/mods/) — example mods: `rally_banner` (abilities), `frontier_modes`
+  (game modes), `frontier_ops` (map + mission), `heavy_strikers` (blueprint override);
+  [../examples/factions/sporeling/](../examples/factions/sporeling/) — an example faction mod.
 
 ## Contributors
 

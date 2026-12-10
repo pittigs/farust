@@ -1,0 +1,20 @@
+# Per-file credits: every shipped file must match a `paths` glob of an [[asset]].
+
+[[asset]]
+paths = ["maps/**"]
+title = "Frontier Pass map"
+authors = ["farust examples"]
+licence = "CC-BY-SA-4.0"
+year = 2026
+original = true
+ai_assisted = false
+notes = "Generated with `farust mapgen --seed 7 --size 5 --players 2`, renamed."
+
+[[asset]]
+paths = ["missions/**"]
+title = "Frontier Hold mission"
+authors = ["farust examples"]
+licence = "CC-BY-SA-4.0"
+year = 2026
+original = true
+ai_assisted = false
