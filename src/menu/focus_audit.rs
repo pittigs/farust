@@ -384,7 +384,9 @@ fn audit_fixture(st: &mut MenuState, game_dir: &Path, lang: &str) {
             id: (*id).into(),
             name: (*name).into(),
             size: (*size, *size),
-            armies: *armies, meta: Default::default() })
+            armies: *armies,
+            meta: Default::default(),
+        })
         .collect();
     st.map_count = maps.len();
     st.lobby = Some(LobbyState::with_maps(game_dir, maps, "AUD_02", 42, "Commander", 0));
@@ -716,12 +718,20 @@ mod tests {
         assert_eq!(st.screen, ScreenId::Skirmish);
         assert!(st.kb_focus.get(&st.widgets(W, H)).is_some(), "the new screen starts focused");
         // The map list scrolls with the arrow keys once a map row is focused.
-        tab_to(&mut st, Action::Skirmish(LobbyAction::SelectMap(1)));
+        let first_visible = st
+            .widgets(W, H)
+            .iter()
+            .find_map(|(_, a)| match a {
+                Action::Skirmish(LobbyAction::SelectMap(i)) => Some(*i),
+                _ => None,
+            })
+            .unwrap();
+        tab_to(&mut st, Action::Skirmish(LobbyAction::SelectMap(first_visible)));
         for _ in 0..30 {
             st.focus_key(W, H, FocusKey::Move(FocusMove::Down));
         }
         let lob = st.lobby.as_ref().unwrap();
-        assert_eq!(lob.selected, lob.maps.len() - 1, "Down reaches the last map below the view");
+        assert_eq!(lob.selected, *lob.visible_maps().last().unwrap(), "Down reaches the last map below the view");
         assert!(st.kb_focus.get(&st.widgets(W, H)).is_some(), "focus follows the scrolled row");
         tab_to(&mut st, Action::Skirmish(LobbyAction::Start));
         let ev = st.focus_key(W, H, FocusKey::Activate).unwrap();

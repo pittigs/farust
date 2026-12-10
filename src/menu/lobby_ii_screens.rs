@@ -162,7 +162,9 @@ impl MenuState {
                         id: p.id.clone(),
                         name: p.name.clone(),
                         size: (0, 0),
-                        armies: p.armies as usize, meta: Default::default() });
+                        armies: p.armies as usize,
+                        meta: Default::default(),
+                    });
                 }
             }
         }
@@ -942,8 +944,20 @@ mod tests {
         st.lobby = Some(LobbyState::with_maps(
             Path::new("/nonexistent"),
             vec![
-                LobbyMap { id: "SCMP_001".into(), name: "Burial Mounds".into(), size: (256, 256), armies: 6, meta: Default::default() },
-                LobbyMap { id: "SCMP_002".into(), name: "Concord Lake".into(), size: (256, 256), armies: 6, meta: Default::default() },
+                LobbyMap {
+                    id: "SCMP_001".into(),
+                    name: "Burial Mounds".into(),
+                    size: (256, 256),
+                    armies: 6,
+                    meta: Default::default(),
+                },
+                LobbyMap {
+                    id: "SCMP_002".into(),
+                    name: "Concord Lake".into(),
+                    size: (256, 256),
+                    armies: 6,
+                    meta: Default::default(),
+                },
             ],
             "SCMP_001",
             42,
@@ -1046,7 +1060,13 @@ mod tests {
         let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).unwrap();
         st.lobby = Some(LobbyState::with_maps(
             Path::new("/nonexistent"),
-            vec![LobbyMap { id: "SCMP_001".into(), name: "Burial Mounds".into(), size: (256, 256), armies: 4, meta: Default::default() }],
+            vec![LobbyMap {
+                id: "SCMP_001".into(),
+                name: "Burial Mounds".into(),
+                size: (256, 256),
+                armies: 4,
+                meta: Default::default(),
+            }],
             "SCMP_001",
             42,
             "Tester",

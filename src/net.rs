@@ -2511,6 +2511,7 @@ impl LockstepCore {
     }
 
     /// Phase 171: difficulty of a shared AI army (tests / HUD).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn shared_ai_difficulty(&self, army: crate::skirmish::ArmyId) -> Option<crate::skirmish_ai::Difficulty> {
         self.shared_ais.iter().find(|a| a.army == army).map(|a| a.difficulty)
     }
@@ -3231,7 +3232,12 @@ impl NetHandle {
     }
 
     /// Phase 171: [`Self::start`] with per-army AI levels from the lobby.
-    pub fn start_with_levels(world: &Skirmish, hs: &Handshake, transport: Box<dyn TurnTransport>, levels: &[(crate::skirmish::ArmyId, crate::skirmish_ai::Difficulty)]) -> Result<Self, String> {
+    pub fn start_with_levels(
+        world: &Skirmish,
+        hs: &Handshake,
+        transport: Box<dyn TurnTransport>,
+        levels: &[(crate::skirmish::ArmyId, crate::skirmish_ai::Difficulty)],
+    ) -> Result<Self, String> {
         let mut core = LockstepCore::from_handshake(world, hs);
         core.set_ai_levels(levels);
         let link = transport.link_status();

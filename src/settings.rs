@@ -786,7 +786,9 @@ impl Settings {
             "first_run_done" => self.first_run_done = parse_bool(v)?,
             "table_sort" => self.table_sort = v.trim().chars().filter(|c| !c.is_control()).take(256).collect(),
             "last_skirmish" => self.last_skirmish = v.trim().chars().filter(|c| !c.is_control()).take(512).collect(),
-            "skirmish_presets" => self.skirmish_presets = v.trim().chars().filter(|c| !c.is_control()).take(2048).collect(),
+            "skirmish_presets" => {
+                self.skirmish_presets = v.trim().chars().filter(|c| !c.is_control()).take(2048).collect()
+            }
             "favourite_maps" => self.favourite_maps = v.trim().chars().filter(|c| !c.is_control()).take(1024).collect(),
             "recent_maps" => self.recent_maps = v.trim().chars().filter(|c| !c.is_control()).take(1024).collect(),
             "voice_volume" => self.voice_volume = parse_percent(v)?,
@@ -1725,7 +1727,10 @@ mod tests {
             game_dir: "/games/Supreme Commander Forged Alliance".into(),
             first_run_done: true,
             table_sort: "replays=2:asc".into(),
-            last_skirmish: String::new(), skirmish_presets: String::new(), favourite_maps: String::new(), recent_maps: String::new(),
+            last_skirmish: String::new(),
+            skirmish_presets: String::new(),
+            favourite_maps: String::new(),
+            recent_maps: String::new(),
             voice_volume: 55,
             ambient_volume: 0,
             ui_volume: 80,

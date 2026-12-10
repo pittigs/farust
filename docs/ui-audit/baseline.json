@@ -1,8 +1,8 @@
 {
 "version":1,
 "config":"fonts=fallback langs=us,de,fr,it,es,ru,pl,cz,cn,tw,kr sizes=1280x720,1920x1080",
-"counts":{"clipped":248,"contrast":78,"cycler_over_3":0,"missing_glyph":0,"overlap":94,"pseudo_overflow":42,"small_target":120,"unreachable":0,"untranslated":2171,"untranslated_content":2914},
-"total":5667,
+"counts":{"clipped":225,"contrast":78,"cycler_over_3":0,"missing_glyph":0,"overlap":78,"pseudo_overflow":42,"small_target":0,"unreachable":0,"untranslated":2171,"untranslated_content":2914},
+"total":5508,
 "by_state":{
   "Achievements":{"clipped":11,"pseudo_overflow":8,"untranslated_content":1420},
   "Analysis":{"clipped":13,"contrast":12,"pseudo_overflow":5,"untranslated_content":84},
@@ -30,9 +30,9 @@
   "Playtest":{"clipped":28,"contrast":4,"pseudo_overflow":4,"untranslated":52},
   "Profile":{"untranslated":152},
   "Replays":{"clipped":11,"overlap":4,"pseudo_overflow":3,"untranslated":256},
-  "Skirmish":{"clipped":34,"overlap":6,"small_target":40,"untranslated":26},
-  "Skirmish/8 slots":{"clipped":34,"overlap":6,"small_target":40,"untranslated":26},
-  "Skirmish/start error":{"clipped":34,"overlap":6,"small_target":40,"untranslated":26},
+  "Skirmish":{"clipped":30,"overlap":1,"untranslated":26},
+  "Skirmish/8 slots":{"clipped":19,"overlap":1,"untranslated":26},
+  "Skirmish/start error":{"clipped":30,"untranslated":26},
   "Steam":{"untranslated":8},
   "Tournaments":{"untranslated":46},
   "WatchLive":{"clipped":2}

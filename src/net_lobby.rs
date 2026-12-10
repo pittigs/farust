@@ -262,7 +262,13 @@ impl NetLobbyState {
         let n = spots.clamp(2, MAX_SLOTS);
         while self.slots.len() < n {
             let i = self.slots.len();
-            self.slots.push(NetSlot { kind: NetSlotKind::Open, faction: (i % 4) as u8, team: i as u8, ai: 1, color: i as u8 % 8 });
+            self.slots.push(NetSlot {
+                kind: NetSlotKind::Open,
+                faction: (i % 4) as u8,
+                team: i as u8,
+                ai: 1,
+                color: i as u8 % 8,
+            });
         }
         // Peers in removed slots move to free ones (or lose their slot: kicked by caller).
         let removed: Vec<NetSlot> = self.slots.drain(n..).collect();
@@ -270,8 +276,13 @@ impl NetLobbyState {
             if let NetSlotKind::Peer(id) = s.kind
                 && let Some(free) = self.first_free()
             {
-                self.slots[free] =
-                    NetSlot { kind: NetSlotKind::Peer(id), faction: s.faction, team: self.slots[free].team, ai: 1, color: free as u8 % 8 };
+                self.slots[free] = NetSlot {
+                    kind: NetSlotKind::Peer(id),
+                    faction: s.faction,
+                    team: self.slots[free].team,
+                    ai: 1,
+                    color: free as u8 % 8,
+                };
             }
         }
     }
@@ -423,7 +434,9 @@ impl NetLobbyState {
             let cur = self.slots[slot].color;
             for step in 1..=8u8 {
                 let c = (cur + step) % 8;
-                if self.slots.iter().enumerate().all(|(i, s)| i == slot || s.color != c || matches!(s.kind, NetSlotKind::Open | NetSlotKind::Closed)) {
+                if self.slots.iter().enumerate().all(|(i, s)| {
+                    i == slot || s.color != c || matches!(s.kind, NetSlotKind::Open | NetSlotKind::Closed)
+                }) {
                     self.slots[slot].color = c;
                     return;
                 }
@@ -433,8 +446,9 @@ impl NetLobbyState {
 
     /// Phase 171: team preset over the active slots (shared with `crate::lobby`).
     pub fn apply_team_preset(&mut self, p: crate::lobby::TeamPreset) {
-        let active: Vec<usize> =
-            (0..self.slots.len()).filter(|&i| !matches!(self.slots[i].kind, NetSlotKind::Open | NetSlotKind::Closed)).collect();
+        let active: Vec<usize> = (0..self.slots.len())
+            .filter(|&i| !matches!(self.slots[i].kind, NetSlotKind::Open | NetSlotKind::Closed))
+            .collect();
         if let Some(teams) = p.teams(active.len()) {
             for (pos, &i) in active.iter().enumerate() {
                 self.slots[i].team = teams[pos];
@@ -458,8 +472,13 @@ impl NetLobbyState {
             .iter()
             .enumerate()
             .filter(|(_, slot)| self.slots[**slot].kind == NetSlotKind::Ai)
-            .map(|(army, slot)| { let slot = *slot;
-                (army as crate::skirmish::ArmyId, crate::skirmish_ai::Difficulty::ALL[(self.slots[slot].ai as usize) % crate::skirmish_ai::Difficulty::ALL.len()])
+            .map(|(army, slot)| {
+                let slot = *slot;
+                (
+                    army as crate::skirmish::ArmyId,
+                    crate::skirmish_ai::Difficulty::ALL
+                        [(self.slots[slot].ai as usize) % crate::skirmish_ai::Difficulty::ALL.len()],
+                )
             })
             .collect()
     }
@@ -2745,7 +2764,9 @@ mod tests {
             s.cycle_kind(3); // slot 4 -> AI
             s.cycle_ai(3); // slot 4 AI: Normal -> Hard
             s.apply_team_preset(crate::lobby::TeamPreset::TwoVsTwo);
-            for slot in s.slots.iter_mut() { slot.faction = 0; } // test catalog: keep to registry faction 0
+            for slot in s.slots.iter_mut() {
+                slot.faction = 0;
+            } // test catalog: keep to registry faction 0
             Vec::new()
         });
         pump(&mut host, &mut [&mut a, &mut b], |h, cs| {
@@ -2759,7 +2780,11 @@ mod tests {
             assert_eq!(c.state.as_ref().unwrap().handshake_ai_levels(), host_levels);
         }
         let (hs, _) = host.state.build_handshake(&starts(4)).unwrap();
-        assert!(hs.setups.iter().all(|s| s.faction < 2), "factions: {:?}", hs.setups.iter().map(|s| s.faction).collect::<Vec<_>>());
+        assert!(
+            hs.setups.iter().all(|s| s.faction < 2),
+            "factions: {:?}",
+            hs.setups.iter().map(|s| s.faction).collect::<Vec<_>>()
+        );
         assert_eq!(hs.setups.iter().map(|s| s.team).collect::<Vec<_>>(), vec![0, 0, 1, 1]);
         // The levels reach the lockstep core's shared AIs (no sim-rules change).
         let w = crate::net::world_from_handshake(
