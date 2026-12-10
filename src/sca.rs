@@ -1073,8 +1073,14 @@ impl UnitRig {
                 };
                 c.transport_attach_bones.push((i, class));
             }
-            // Ground vehicle rotating wheels.
-            if is_land_vehicle && (l.contains("wheel") || l.contains("tire")) {
+            // Ground vehicle rotating wheels: one bone per wheel only. A plural bone
+            // (`L_Wheels`, `Wheels_Right` on the UEF engineers) carries a whole row of
+            // wheels around one pivot, so spinning it swings the row like a paddle.
+            if is_land_vehicle
+                && (l.contains("wheel") || l.contains("tire"))
+                && !l.contains("wheels")
+                && !l.contains("tires")
+            {
                 c.wheel_bones.push(i);
             }
             // Radar dishes, spinners, turbine blades (never hijack weapon yaw/pitch/recoil bones).
@@ -1915,6 +1921,14 @@ mod tests {
         rig.set_build_bones(&["Build_Muzzle"], Some("Attachpoint_Med_01"));
         rig.detect_procedural_bones(false, false, true, true, true);
         assert_eq!(rig.controls.wheel_bones, vec![3]);
+        // A bone holding a whole row of wheels never spins (UEL0208 `L_Wheels`).
+        let mut row = UnitRig::new(
+            vec![mk("Root", -1, [0.0; 3], [0.0; 3]), mk("L_Wheels", 0, [1.0, 0.5, 0.0], [1.0, 0.5, 0.0])],
+            [0.0; 3],
+            1.0,
+        );
+        row.detect_procedural_bones(false, false, false, false, true);
+        assert!(row.controls.wheel_bones.is_empty());
         assert_eq!(rig.controls.spinner_bones, vec![4]);
         assert_eq!(rig.controls.door_bones, vec![(5, -1.0)]);
         assert_eq!(rig.controls.transport_attach_bones, vec![(6, 2)]);

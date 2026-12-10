@@ -3946,8 +3946,14 @@ fn build_unit_rig_and_fx(
                 fx.recoil_return_secs = rr;
             }
 
-            let is_land_vehicle =
-                is_mobile && !is_air && utype.domain != NavDomain::Naval && rig.walk.is_none() && !inf.has_hover_fx;
+            // Tracked units move by scrolling the tread texture (`Mesh.LODs.Scrolling`); their
+            // `Wheel_*` bones are dust emitter points (UEL0401), not geometry to spin.
+            let is_land_vehicle = is_mobile
+                && !is_air
+                && utype.domain != NavDomain::Naval
+                && rig.walk.is_none()
+                && !inf.has_hover_fx
+                && !inf.has_treads;
             rig.detect_procedural_bones(is_air, fx.winged, is_factory, is_transport || is_staging, is_land_vehicle);
 
             fx.motion_kind = if !is_mobile {
