@@ -7775,8 +7775,8 @@ challenge solutions gold). 1 thread == 8 threads: all challenge hashes identical
   change explained; content factions re-checked against Phase 127's band.
 
 **Status (2026-12-10).** Branch `t3/phase-152-gameplay-parity` (from `roadmap-28-57` at
-`d5e58d2`, `roadmap-28-57` `edbefcc` merged in; not merged back). `RULES_VERSION` 30 → 31,
-legacy entry 30 → `edbefcc` (the last rules-30 commit; re-point it if more rules-30 merges land
+`d5e58d2`, `roadmap-28-57` `e8ad159` merged in; not merged back). `RULES_VERSION` 30 → 31,
+legacy entry 30 → `e8ad159` (the last rules-30 commit; re-point it if more rules-30 merges land
 first). `PROTOCOL_VERSION` unchanged. `sim-run --ticks 10000 --hash` unchanged
 (`35db8f2bd7a6faf2`). Golden pins re-baselined with `scripts/golden-rebaseline.sh`
 (`ai.hard52_vs_normal_4242` `f9502286a3d8983f` → `3ec3a211ef82bf93`,
@@ -7883,7 +7883,7 @@ requirement; balance is tuned by players).
 **Content factions vs Phase 127's band** (42–58 %; seeds 1–10, 100 games per pairing; report
 only, not chased):
 
-| content faction vs | Phase 127 (rules 27, seeds 1–20) | Phase 152 (rules 31, merged build) |
+| content faction vs | Phase 127 (rules 27, seeds 1–20) | Phase 152 (rules 31, `edbefcc` merge) |
 |---|---|---|
 | Bloom vs UEF / Cybran / Aeon / Seraphim | 51.5 / 51.0 / 51.0 / 53.5 | **78** / **60** / **72** / **66** |
 | Rustborn vs UEF / Cybran / Aeon / Seraphim | 49.0 / 54.5 / 53.5 / 50.5 | **35** / **30** / **31** / **24** |
@@ -7897,33 +7897,59 @@ projects — they now pay only from what the efficiency consumers leave) shift t
 economies differently; not isolated further. Phase 127's tuning was done under first-come
 payment; re-tuning the content factions is a balance phase of its own.
 
-**Checks.** `cargo fmt`; `cargo clippy --all-targets` clean on touched code. `cargo test` (merged build, 8 threads): 1148 passed, 3 failed, 8 ignored — `fuzz_net::every_decoder_survives_a_ci_sized_fuzz_run` (on Phase 151's pre-existing list), and the two synthetic-catalog exits listed under Open.
-`challenge suite`: 15 / 15 gold, hashes identical on 1 and 4 threads. `coach suite` (FA
-data): 26 / 26. Re-pinned / re-timed for rules 31, each with a note in place:
-`hold_the_ridge` solution (guard zone around the point defences, idle engineers step back:
-gold, 0 lost), Phase 103 KOTH / survival seed 2 → 6, coach FA case 7 idle injection 04:30 →
-03:00, the adaptive-AI check on the disfavoured start, Rustborn salvage window 9 000 → 12 000
-ticks, the Lattice save / load world gets a T3 core, fabricator / radar / stealth stall tests
-to FA's rules.
+**Checks.** `cargo fmt`; `cargo +1.100 clippy --release --all-targets --locked -- -D warnings`
+clean. `cargo test --release` (merged build, 8 threads): 1188 passed, 0 failed, 9 ignored. `challenge suite`: 15 / 15 gold, hashes identical on 1 and 4 threads.
+`coach suite`: FA data 26 / 26, synthetic 26 / 26. Re-pinned / re-timed for rules 31, each with
+a note in place: `hold_the_ridge` solution (guard zone around the point defences, idle
+engineers step back: gold, 0 lost), Phase 103 KOTH / survival seed 2 → 6, coach FA case 7 idle
+injection 04:30 → 03:00, the adaptive-AI check on the disfavoured start, Rustborn salvage window
+9 000 → 12 000 ticks, the Lattice save / load world gets a T3 core, fabricator / radar /
+stealth stall tests to FA's rules, and three exits that the stall rule broke:
+- *Synthetic coach suite* (`phase105_exit_20_synthetic_games_flag_injected_mistakes`, was
+  16 / 26): the synthetic catalog's hard AI was energy-stalled all game (20 E/s commander and
+  generators against 6 mass/s extractors, 750 E generators built seven at a time); under FA's
+  rule an energy stall also holds back mass spending, so every control game overflowed mass
+  from ~1:15. The synthetic economy now has FA's energy-to-mass ratios (commander 40, generator
+  60 E/s) and a 300 E generator; case 1's idle injection moves to 02:30 for the synthetic run
+  only. Thresholds unchanged: 26 / 26, control false positives 0.
+- *Phase 133 Nemesis exit* (`phase133_exit_heldout_beats_population_baseline`): no stand-in
+  reached T2. The habit stand-ins over-queued (4-tank batches, every build at once, upgrade
+  into an energy stall); they are paced to income now (after the 6-structure opening, so the
+  habit signatures are unchanged: one build at a time — generator while energy is short, two
+  home extractors, a second factory, point defences — each once its mass is stored; tanks
+  one at a time with mass and energy stored; upgrade at full energy efficiency; tanks defend
+  until T2). And the scenario's opponent changed character: on the rules-30 tip the plain
+  easy AI in this synthetic economy starved its own production and held 2–3 combat units all
+  game (seeds 14300 / 15300), under rules 31 it fields 30–40 units by 6:00 and overran every
+  stand-in before its habit's T2; it is now the easy AI with `idle_delay` 600. Assertions
+  unchanged: T2 log-loss personal 0.646 vs population 3.162 (79.6 % better), first-attack
+  target 0.268 vs 2.118 (87.3 % better).
+- *Phase 134 Nemesis climb exit* (`phase134_exit_nemesis_climbs_and_every_game_replays`): its
+  "hard stays near 50 %" precondition failed (hard 1 / 15) — the rules-30 stand-in macro beats
+  plain `hard` under the stall rule. Stand-in only (new `#[ignore]` sweep
+  `standin134_sweep`): no expansion extractors, three extra point defences — hard 7 / 15
+  (first 7: 2, last 8: 5), Nemesis early 9 / 18 → late 17 / 18; assertions unchanged.
+
+`fuzz_net::every_decoder_survives_a_ci_sized_fuzz_run` passes in release; in debug builds
+it trips `attempt to add / subtract with overflow` in formation slot code (`formation.rs`
+L75 / L95, `skirmish.rs` formation offsets, from 2026-11-24 / 26) on fuzzed extreme
+coordinates — pre-existing (Phase 151 listed it), unrelated to Phase 152.
+
+**First-come consumers (measured, left as is).** Converting engineering-station pods (paid
+over their build time), teleport charge and air-staging repair to the efficiency draw changed
+13 of 300 FA-vs-FA games (seeds 1–5; all after ~tick 18 000) and 3 outcomes (a UEF win became
+a loss, two UEF wins draws), so they stay first-come; Rustborn salvage / Bloom layer projects
+were not converted (content-faction balance).
 
 **Open.**
-- Phase 133 Nemesis exit (`phase133_exit_heldout_beats_population_baseline`): **fails** under
-  rules 31 — its scripted stand-ins (synthetic catalog) over-queue and stall at ~20 % mass
-  efficiency, the easy AI knocks their base below the 6 structures the script needs before
-  upgrading, so no stand-in reaches T2 and the personal T2 model (0.519) no longer beats the
-  population one (0.480); the first-attack half still passes (0.142 vs 2.781). Holding tank
-  production until the Commander is idle, two more point defences or clearing the factory
-  queue did not change it; the stand-in scripts need rework for FA's stall rule.
-- Synthetic coach suite (`coach suite --synthetic`, test
-  `phase105_exit_20_synthetic_games_flag_injected_mistakes`): **fails** (16 / 26 detected).
-  The synthetic catalog's AI is energy-stalled all game (extractor 6 mass/s vs generator
-  20 E/s); under FA's rule an energy stall also slows mass spending, so its control games
-  overflow mass and the injections no longer line up. FA-ratio energy (commander 40, generator
-  60 E/s) got 20 / 26 but shortened games below several injection windows; the suite needs a
-  re-timing pass.
-- Item 6; the two Phase 151 movement leftovers; the first-come consumers under item 2; the
+- Item 6; the two Phase 151 movement leftovers; the four first-come consumers above; the
   timed rings of `XSB2401` (applied at once); strategic nukes still skip friendly units (FA:
   `DamageArea(…, true, true)`); `MaxBuildDistance` engine default (item 5).
+- The farust AI over-commits (it starts projects regardless of its efficiency, where FA's own
+  AI builders wait for `GreaterThanEconEfficiencyOverTime`, mass 0.9 in 124 `AIBuilders`
+  entries); under the proportional stall that costs it more than it did under first-come
+  payment (the synthetic easy AI is the opposite case: first-come had starved it). Not changed
+  here (AI work, would move FA-vs-FA again).
 
 ### Phase 153 — Water, sky, shadows and atmosphere (implemented; awaiting owner)
 - After terrain lighting (146): water with FA's wave normals, shore foam, depth colour and

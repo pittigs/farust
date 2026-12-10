@@ -694,6 +694,8 @@ pub const BP_EXTENSIONS: &[(&str, &[BpKey])] = &[
 /// the reference so modders know what has an effect; values as in FA.
 pub const FA_KEYS: &[&str] = &[
     "CargoSlots",
+    "ArmorType",
+    "ReactivateTime",
     "Class2AttachSize",
     "Class3AttachSize",
     "DockingSlots",
@@ -803,6 +805,8 @@ pub const FA_KEYS: &[&str] = &[
     "NewVisionRadius",
     "NukeInnerRingDamage",
     "NukeInnerRingRadius",
+    "NukeOuterRingDamage",
+    "NukeOuterRingRadius",
     "OnImpact",
     "PassOverkillDamage",
     "PersonalShield",
