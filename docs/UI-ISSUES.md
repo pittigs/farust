@@ -35,11 +35,13 @@ Phase 170 (2026-12-10; Phase 168 baseline as re-pinned for U-31 in brackets):
 | clipped | 248 | | overlap | 94 |
 | contrast | 78 | | unreachable | 0 |
 | pseudo_overflow | 42 | | untranslated_content (not gated) | 2914 |
-| missing_glyph | 36 | | cycler_over_3 | 0 |
+| missing_glyph | 0 | | cycler_over_3 | 0 |
 
-Merged state after Phases 170 and the U-28 / U-32..34 HUD work (2026-12-10). The 36
-`missing_glyph` findings are the in-match `HUD/*` states in cn / tw / kr / ru: HUD text is drawn
-by `hud.rs`, which does not use Phase 170's fallback font chain yet (U-35). With the FA TrueType
+Merged state after Phases 170 and the U-28 / U-32..34 HUD work (2026-12-10). At the merge,
+36 `missing_glyph` findings came from HUD key names (`key.name.*`) added in parallel with the
+Phase 170 font subset; the subset was regenerated with `scripts/fonts/make_ui_fallback_fonts.py`
+and the count is 0. Note: the audit checks HUD text against the menu font chain, while HUD
+text is actually drawn by `hud.rs` / `hud_parity.rs` without it (U-35). With the FA TrueType
 fonts (local install) the menu states give clipped 130, overlap 66, pseudo_overflow 10, contrast
 71 (the 3×5 fallback font is wider); small_target and unreachable do not depend on the font.
 Phase 176 exit: untranslated, clipped, unreachable and missing_glyph at 0.
@@ -86,7 +88,7 @@ ru 682, cn / tw / kr 681 each.
 | U-32 | HUD (Command card, Queue, Enhancements) | Clickable command-cluster controls are under 24 logical px tall (`CardTab` 46×20, `CardGroup` 49–56×20, `QueueRepeat` / `QueueUpgrade` 128×22, `EnhRow` ×22, `EnhQueue` 118×20; 276 findings across `HUD/*`) | `target/ui-audit/report.json` (`HUD/*`) | ui-audit `small_target` | S2 | fixed (Phase 172 follow-up: CardTab/CardGroup/CardPage, QueueRepeat/QueueUpgrade, EnhRow and EnhQueue raised to 24 logical px inside the existing panels; `docs/ui-audit/baseline.json` small_target 494 → 218, HUD states at 0) |
 | U-33 | HUD (Economy, Unit view, Command card, Modals) | Low text contrast on HUD bars, stall row, active buttons, disabled tabs and modal headers (212 findings across `HUD/*`): white text on bright green HP/build bars (`1.4–1.7 : 1`), red stall numbers/tag on the flashing red stall glow (`2.7–3.4 : 1`), active buttons on bright blue (`2.0–2.5 : 1` in Modern/Classic), gold titles on blue headers (`3.6–4.2 : 1`), disabled card tabs (`4.1 : 1`) | `target/ui-audit/report.json` (`HUD/*`) | ui-audit `contrast` | S2 | fixed (Phase 172 follow-up: dark backing pill behind HP/build bar labels, darker stall glow with near-white stall text, active-button and modal/minimap header fills darkened to ≥ 4.5 : 1, disabled text exempt via a `disabled` flag on the HUD draw recorder as WCAG allows; baseline contrast 563 → 351, HUD states at 0) |
 | U-34 | HUD (Alert feed) | Jump-to-alert keycap pill (`A-SPC` for `Alt+Space`) shows an English key abbreviation in every non-English language (40 findings across `HUD/*/StallAlerts`, same root cause as U-03) | `target/ui-audit/report.json` (`HUD/*/StallAlerts`) | ui-audit `untranslated` | S3 | fixed (Phase 172 follow-up: shared `keymap::chord_display` / `key_display_name_lang` with `key.mod.*` / `key.name.*` loc keys in all 11 languages; alert keycap now e.g. `Alt+Leertaste` in German; baseline untranslated 2310 → 2264, HUD states at 0; Keys screen itself stays U-03 → 174) |
-| U-35 | HUD (all `HUD/*` states) | In-match HUD text is drawn by `hud.rs` / `hud_parity.rs`, not the Phase 170 font chain, so cn / tw / kr / ru (Cyrillic in the 3×5 fallback) characters draw as `?` in matches (36 findings) | `target/ui-audit/report.json` (`HUD/*`) | ui-audit `missing_glyph` | S1 | open → 172 follow-up (route HUD text through the fallback font chain) |
+| U-35 | HUD (all `HUD/*` states) | In-match HUD text is drawn by `hud.rs` / `hud_parity.rs`, not the Phase 170 font chain, so CJK characters (and Cyrillic with the 3×5 fallback font) draw as `?` in matches. The audit does not see it because it checks HUD text against the menu font chain | Phase 170 status, by eye | — | S1 | open → 172 follow-up (route HUD text through the fallback font chain) |
 
 ## Owner menu walkthrough (about 15 minutes)
 
