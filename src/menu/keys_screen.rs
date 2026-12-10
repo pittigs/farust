@@ -55,6 +55,8 @@ impl MenuState {
     pub(super) fn keys_tab_labels(lang: &str) -> Vec<String> {
         let mut v = vec![crate::loc::tr_lang(lang, "ui.keys.all", "All")];
         v.extend(KeyGroup::ALL.iter().map(|g| g.label_lang(lang)));
+        // Phase 111: the pad buttons.
+        v.push(crate::loc::tr_lang(lang, "pad.tab", "Gamepad"));
         v
     }
 
@@ -65,6 +67,9 @@ impl MenuState {
 
     /// Indices into [`crate::keymap::actions`] the filters let through, in table order.
     pub(super) fn keys_filtered(&self) -> Vec<usize> {
+        if self.keys_group == super::pad_menu::PAD_TAB {
+            return Vec::new();
+        }
         let lang = self.preview_lang();
         let q = self.keys_search.trim().to_lowercase();
         let group = self.keys_group();
@@ -138,6 +143,9 @@ impl MenuState {
         for (i, r) in crate::ui_kit::tab_rects(&self.fonts, l.tabs, &labels, 14.0).into_iter().enumerate() {
             out.push((r, Action::KeysGroup(i as u8)));
         }
+        if self.keys_pad_tab() {
+            out.extend(Self::pad_rows(l.list, l.per_col, l.col_w, ROW_STEP, ROW_H));
+        }
         let rows = self.keys_filtered();
         let max_scroll = rows.len().saturating_sub(l.visible().min(rows.len()));
         let start = self.keys_scroll.min(max_scroll);
@@ -158,6 +166,10 @@ impl MenuState {
 
     /// Label of the section reset button (the active tab, or every section).
     fn keys_reset_label(&self, lang: &str) -> String {
+        if self.keys_pad_tab() {
+            // The tab names the section; "RESET GAMEPAD" does not fit in every language.
+            return crate::loc::tr_lang(lang, "ui.defaults", "DEFAULTS");
+        }
         match self.keys_group() {
             Some(g) => crate::loc::tr_lang(lang, "ui.keys.reset_section", "RESET {section}")
                 .replace("{section}", &g.label_lang(lang).to_uppercase()),
@@ -196,7 +208,11 @@ impl MenuState {
         c.titled_panel(Rect::new(cnt.x, cnt.y, cnt.w, cnt.h), &summary);
         let labels = Self::keys_tab_labels(&lang);
         c.tabs(l.tabs, &labels, self.keys_group as usize);
-        if rows.is_empty() {
+        if self.keys_pad_tab() {
+            let pad_rows: Vec<(Rect, Action)> =
+                self.keys_widgets(c.w, c.h).into_iter().filter(|(_, a)| matches!(a, Action::PadRow(_))).collect();
+            self.draw_pad_rows(c, &pad_rows, l.list, l.per_col, l.col_w);
+        } else if rows.is_empty() {
             c.text_in(
                 Rect::new(l.list.x, l.list.y, l.list.w, 30.0),
                 body(15.0),
@@ -278,6 +294,10 @@ impl MenuState {
                     );
                 }
             }
+            Action::KeysReset if self.keys_pad_tab() => {
+                self.draft.pad = crate::gamepad::PadMap::default();
+                self.set_status("Default gamepad buttons restored (click SAVE & APPLY)", false);
+            }
             Action::KeysReset => {
                 self.keys_capture = None;
                 match self.keys_group() {
@@ -296,7 +316,7 @@ impl MenuState {
             }
             Action::KeysBack => self.navigate(ScreenId::Options),
             Action::KeysGroup(g) => {
-                self.keys_group = g.min(KeyGroup::ALL.len() as u8);
+                self.keys_group = g.min(super::pad_menu::PAD_TAB);
                 self.keys_scroll = 0;
             }
             Action::KeysConflicts => {

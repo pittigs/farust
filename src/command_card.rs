@@ -2039,7 +2039,7 @@ fn builder_tier(u: &crate::skirmish::Unit) -> u8 {
 }
 
 impl PlaySession {
-    fn human_faction(&self) -> Option<usize> {
+    pub(crate) fn human_faction(&self) -> Option<usize> {
         self.world.army(self.human_army).map(|a| a.faction)
     }
 

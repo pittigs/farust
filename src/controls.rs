@@ -256,6 +256,8 @@ pub struct UiState {
     // ----- Phase 174 -----
     /// Open hotkey overlay (F1): search text and scroll.
     pub hotkey_overlay: Option<crate::help::HotkeyOverlay>,
+    /// Phase 111: radial menus, group cycling and cursor snap of the gamepad.
+    pub pad: crate::pad_match::PadUi,
     /// Contextual first-time hints.
     pub hints: crate::hints::HintState,
 }

@@ -55,6 +55,8 @@ pub(super) struct KitState {
     pub confirmed: bool,
     /// A list scrollbar being dragged (list state and its area).
     pub list_drag: Option<(ScrollList, Rect)>,
+    /// Phase 111: the on-screen keyboard and the text field it types into.
+    pub osk: Option<(crate::ui_kit::osk::Osk, FocusField)>,
 }
 
 impl Default for KitState {
@@ -76,6 +78,7 @@ impl Default for KitState {
             clipboard,
             confirmed: false,
             list_drag: None,
+            osk: None,
         }
     }
 }
@@ -208,6 +211,7 @@ impl MenuState {
             ),
             Action::Opt(row) => return self.option_values(row),
             Action::KeysPreset => self.keys_preset_items(),
+            Action::PadRow(i) => return self.pad_row_source(i),
             _ => return None,
         })
     }
@@ -226,6 +230,10 @@ impl MenuState {
         if let Action::Opt(row) = act {
             self.option_set(row, i);
             self.option_changed(row);
+            return MenuEvent::None;
+        }
+        if let Action::PadRow(row) = act {
+            self.pad_row_set(row, i);
             return MenuEvent::None;
         }
         let Some((items, cur)) = self.dropdown_source(act) else {
@@ -315,13 +323,7 @@ impl MenuState {
                 settings::BATTERY_CAPS.iter().position(|c| *c == d.battery_fps_cap).unwrap_or(0),
             ),
             R::UiScale => (
-                settings::UI_SCALE_PRESETS
-                    .iter()
-                    .map(|p| match p {
-                        settings::UiScale::Auto => tr("ui.auto", "AUTO"),
-                        p => p.label(),
-                    })
-                    .collect(),
+                settings::UI_SCALE_PRESETS.iter().map(|p| p.label()).collect(),
                 settings::UI_SCALE_PRESETS.iter().position(|p| *p == d.ui_scale).unwrap_or(0),
             ),
             R::Language => {
@@ -704,7 +706,12 @@ impl MenuState {
             && let Some((_, act)) = self.screen_widgets(w, h).into_iter().find(|(wr, _)| *wr == r)
             && let Some((text, key)) = self.tooltip_for(act)
         {
-            c.tooltip(r, &text, key.as_deref());
+            // Phase 111: a pad glyph in place of the key while the pad is in use.
+            if crate::pad_input::pad_active() {
+                self.draw_pad_tooltip(c, r, &text, key.as_deref());
+            } else {
+                c.tooltip(r, &text, key.as_deref());
+            }
         }
         if let Some((d, _)) = &self.kit.dialog {
             c.dialog(d, Some(self.kit.dialog_focus));

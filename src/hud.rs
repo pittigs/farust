@@ -1349,7 +1349,7 @@ impl HudLayout {
             hint: (session.ui.hints.current.is_some() && !session.menu.is_open())
                 .then(|| crate::hints::card_rects(w, h)),
             hotkey_overlay: (session.ui.hotkey_overlay.is_some() && !session.menu.is_open())
-                .then(|| crate::help::overlay_rect(w, h)),
+                .then(|| hotkey_overlay_rect(w, h)),
         }
     }
 
@@ -2411,6 +2411,26 @@ fn build_hud_geometry_impl(
         crate::hud_parity::draw_ping_wheel(&mut d, session);
     }
 
+    // 6a'''. Phase 111: gamepad radial menu and the placement / target prompt.
+    if !session.menu.is_open() && (session.ui.pad.radial.is_some() || crate::pad_input::pad_active()) {
+        let mut d = crate::hud_parity::Draw {
+            v: &mut v,
+            i: &mut i,
+            ic_v: &mut ic_v,
+            ic_i: &mut ic_i,
+            fg_v: &mut fg_v,
+            fg_i: &mut fg_i,
+            ttf_v: &mut ttf_v,
+            ttf_i: &mut ttf_i,
+            w,
+            h,
+            fonts: ttf_fonts.as_deref(),
+            pal: tint,
+        };
+        crate::pad_match::draw_radial(&mut d, session);
+        crate::pad_match::draw_mode_prompt(&mut d, session);
+    }
+
     // 6a2. Phase 174: first-time hint card (top centre; tooltips draw over it).
     if let Some((card, _, _)) = layout.hint
         && let Some((hint, _)) = session.ui.hints.current
@@ -2827,7 +2847,7 @@ fn build_hud_geometry_impl(
     if let Some(ov) = session.ui.hotkey_overlay.as_ref()
         && !session.menu.is_open()
     {
-        let r = crate::help::overlay_rect(w, h);
+        let r = hotkey_overlay_rect(w, h);
         // TrueType-layer panels (drawn above the overlay's background) under or across its
         // edge go entirely: the overlay is modal.
         drop_quads_touching(&ttf_v, &mut ttf_i, r, w, h);
@@ -2846,7 +2866,12 @@ fn build_hud_geometry_impl(
             fonts: ttf_fonts.as_deref(),
             pal,
         };
-        crate::help::draw_overlay(&mut d, ov);
+        // Phase 111: the pad version while the pad is the last input.
+        if crate::pad_input::pad_active() {
+            crate::pad_match::draw_pad_overlay(&mut d, session);
+        } else {
+            crate::help::draw_overlay(&mut d, ov);
+        }
     }
 
     HudGeometry { mm_v, mm_i, bg_v: v, bg_i: i, ic_v, ic_i, fg_v, fg_i, ttf_v, ttf_i, dots }
@@ -2878,6 +2903,15 @@ fn drop_quads_inside(verts: &[HudVertex], idx: &mut Vec<u32>, r: [f32; 4], w: f3
     let kept: Vec<u32> =
         idx.chunks(6).filter(|q| q.len() < 6 || !q.iter().all(|k| inside(*k))).flatten().copied().collect();
     *idx = kept;
+}
+
+/// Phase 111: the F1 overlay's rect — the gamepad version when a pad was the last input.
+fn hotkey_overlay_rect(w: f32, h: f32) -> [f32; 4] {
+    if crate::pad_input::pad_active() {
+        crate::pad_match::pad_overlay_rect(w, h)
+    } else {
+        crate::help::overlay_rect(w, h)
+    }
 }
 
 /// Phase 174: drops the indexed quads that overlap `r` at all (logical pixels).

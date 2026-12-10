@@ -3372,6 +3372,39 @@ pub fn render_skirmish_snapshot_fixed(
     } else {
         session
     };
+    // Phase 111: `FARUST_SNAPSHOT_PAD=radial|orders|overlay[,shapes]` — pad prompts, the
+    // build / order radial menu or the gamepad controls overlay.
+    let padded;
+    let session = if let Ok(spec) = std::env::var("FARUST_SNAPSHOT_PAD") {
+        let mut s = session.clone();
+        let spec = spec.trim().to_ascii_lowercase();
+        let style = if spec.contains("shapes") {
+            crate::pad_input::GlyphStyle::Shapes
+        } else {
+            crate::pad_input::GlyphStyle::Letters
+        };
+        crate::pad_input::note_pad(style);
+        s.ui.pad.style = style;
+        if spec.contains("radial") || spec.contains("orders") {
+            s.select_commander();
+            let kind = if spec.contains("orders") {
+                crate::pad_match::RadialKind::Order
+            } else {
+                crate::pad_match::RadialKind::Build
+            };
+            s.pad_open_radial(kind, None);
+            if let Some(r) = s.ui.pad.radial.as_mut() {
+                r.hover = Some(0);
+            }
+        }
+        if spec.contains("overlay") {
+            s.ui.hotkey_overlay = Some(crate::help::HotkeyOverlay::default());
+        }
+        padded = s;
+        &padded
+    } else {
+        session
+    };
     let (scene, minimap_img) = build_terrain_loaded_scene(game_dir, map, camera.clone());
 
     let instance = crate::gpu_ctx::instance();
@@ -3577,6 +3610,33 @@ fn sync_hover_world(session: &mut PlaySession, st: &PlayGpuState, scmap: &ScMap)
     changed
 }
 
+/// Phase 111: the window's camera as a [`crate::pad_match::PadView`] (logical px).
+struct WindowPadView<'a> {
+    camera: &'a crate::camera::OrbitCamera,
+    scmap: &'a ScMap,
+    w: u32,
+    h: u32,
+    scale: f32,
+}
+
+impl crate::pad_match::PadView for WindowPadView<'_> {
+    fn size(&self) -> (f32, f32) {
+        (self.w as f32 / self.scale, self.h as f32 / self.scale)
+    }
+
+    fn to_world(&self, p: (f32, f32)) -> Option<(i64, i64)> {
+        pick_terrain_point(self.camera, self.scmap, p.0 * self.scale, p.1 * self.scale, self.w, self.h)
+            .map(world_f32_to_milli)
+    }
+
+    fn to_screen(&self, wp: (i64, i64)) -> Option<(f32, f32)> {
+        let (x, z) = (wp.0 as f32 / SCALE as f32, wp.1 as f32 / SCALE as f32);
+        let p = [x, sample_terrain_y(self.scmap, x, z), z];
+        crate::controls::project_to_screen(self.camera, p, self.w as f32, self.h as f32)
+            .map(|(sx, sy)| (sx / self.scale, sy / self.scale))
+    }
+}
+
 /// How the player asked to leave a running match (pause menu / end-of-game screen).
 /// A host shell (main menu, lobby) polls [`PlayApp::take_exit`] after each event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3608,6 +3668,8 @@ pub(crate) struct PlayApp {
     /// Phase 90: gamepad camera / cursor and its settings (re-read every 2 s).
     pads: crate::gamepad::Gamepads,
     pad_cfg: Option<(Instant, crate::gamepad::PadConfig)>,
+    /// Phase 111: the pad is dispatching synthetic clicks (they do not count as mouse input).
+    pad_dispatching: bool,
     /// Phase 147: background playtest report writers (file IO off the render thread).
     playtest_jobs: Vec<std::thread::JoinHandle<Result<crate::playtest::Report, String>>>,
 }
@@ -3638,6 +3700,7 @@ impl PlayApp {
             embedded: false,
             pads: crate::gamepad::Gamepads::new(),
             pad_cfg: None,
+            pad_dispatching: false,
             playtest_jobs: Vec::new(),
         }
     }
@@ -3646,8 +3709,11 @@ impl PlayApp {
     /// stick moves the cursor (dispatched as ordinary cursor events, so hover, tooltips and
     /// box-select work unchanged), `select` / `command` buttons act as left / right clicks
     /// and every other binding runs its key-map action (held for pan / orbit actions).
+    /// Phase 111: everything goes through [`PlaySession::pad_apply`] first (radial build /
+    /// order menus, cursor snap, group cycling); the window applies its [`PadOutcome`].
+    ///
+    /// [`PadOutcome`]: crate::pad_match::PadOutcome
     fn pump_gamepad(&mut self, event_loop: &ActiveEventLoop) {
-        use crate::gamepad::PadBinding;
         let now = Instant::now();
         if self.pad_cfg.as_ref().is_none_or(|(t, _)| now.duration_since(*t) > Duration::from_secs(2)) {
             let cfg = crate::gamepad::PadConfig::from_settings(&crate::settings::input_settings());
@@ -3659,6 +3725,11 @@ impl PlayApp {
         let Some(frame) = self.pads.poll(cfg) else {
             return;
         };
+        if frame.is_active() {
+            let style = crate::pad_input::GlyphStyle::for_pad_name(self.pads.name.as_deref());
+            crate::pad_input::note_pad(style);
+            self.session.ui.pad.style = style;
+        }
         if frame.is_idle() || self.session.chat.is_typing() || self.session.nis_letterbox() {
             return;
         }
@@ -3670,7 +3741,18 @@ impl PlayApp {
         }
         let bounds = (self.map.scmap.map_width, self.map.scmap.map_height);
         let window_id = st.window.id();
-        if !self.session.menu.is_open() {
+        let (w, h) = (st.config.width, st.config.height);
+        let s = crate::settings::ui_scale_for(w, h);
+        let cur_phys = st.cursor_px.unwrap_or((f64::from(w) * 0.5, f64::from(h) * 0.5));
+        let cursor = (cur_phys.0 as f32 / s, cur_phys.1 as f32 / s);
+        let out = {
+            let view = WindowPadView { camera: &st.camera, scmap: &self.map.scmap, w, h, scale: s };
+            self.session.pad_apply(&frame, &view, cursor)
+        };
+        let Some(st) = self.state.as_mut() else {
+            return;
+        };
+        if !self.session.menu.is_open() && !out.sticks_taken {
             if frame.pan != (0.0, 0.0) {
                 self.session.caster.follow = None;
                 st.smooth_cam.pan_smooth(&st.camera, frame.pan.0, frame.pan.1, bounds);
@@ -3679,15 +3761,19 @@ impl PlayApp {
                 st.smooth_cam.add_zoom(&mut st.camera, frame.zoom.ln() / 0.85f32.ln());
                 st.resources.update_camera(&st.queue, &st.camera);
             }
-            st.dirty_dynamic = true;
-            st.window.request_redraw();
         }
-        if frame.cursor != (0.0, 0.0) {
-            let (w, h) = (st.config.width, st.config.height);
-            let s = f64::from(crate::settings::ui_scale_for(w, h));
-            let cur = st.cursor_px.unwrap_or((f64::from(w) * 0.5, f64::from(h) * 0.5));
-            let nx = (cur.0 + f64::from(frame.cursor.0) * s).clamp(0.0, f64::from(w.max(1) - 1));
-            let ny = (cur.1 + f64::from(frame.cursor.1) * s).clamp(0.0, f64::from(h.max(1) - 1));
+        if let Some(c) = out.center_on {
+            let wx = (c.0 as f32 / SCALE as f32).clamp(0.0, self.map.scmap.map_width);
+            let wz = (c.1 as f32 / SCALE as f32).clamp(0.0, self.map.scmap.map_height);
+            let wy = sample_terrain_y(&self.map.scmap, wx, wz);
+            self.session.caster.follow = None;
+            st.smooth_cam.glide_to(&st.camera, [wx, wy, wz], None, None, bounds);
+        }
+        st.dirty_dynamic = true;
+        st.window.request_redraw();
+        if let Some(p) = out.cursor.filter(|_| !out.sticks_taken) {
+            let nx = f64::from(p.0 * s).clamp(0.0, f64::from(w.max(1) - 1));
+            let ny = f64::from(p.1 * s).clamp(0.0, f64::from(h.max(1) - 1));
             let pos = winit::dpi::PhysicalPosition::new(nx, ny);
             // Moves the OS cursor where supported (X11, Windows, macOS); Wayland keeps the
             // virtual cursor only.
@@ -3699,51 +3785,48 @@ impl PlayApp {
             );
         }
         let swap = crate::settings::mouse_swap();
-        for (bind, pressed) in
-            frame.pressed.iter().map(|b| (*b, true)).chain(frame.released.iter().map(|b| (*b, false)))
-        {
-            use crate::camera::CameraKey as CK;
-            use crate::keymap::Action as KA;
-            let click = |left: bool| {
-                // The mouse handler applies `mouse_swap`; pre-swap so select stays select.
-                if left != swap { MouseButton::Left } else { MouseButton::Right }
-            };
-            match bind {
-                PadBinding::Select | PadBinding::Command => {
-                    let state = if pressed { ElementState::Pressed } else { ElementState::Released };
-                    let button = click(bind == PadBinding::Select);
-                    self.window_event(
-                        event_loop,
-                        window_id,
-                        WindowEvent::MouseInput { device_id: winit::event::DeviceId::dummy(), state, button },
-                    );
-                }
-                PadBinding::Key(action) => {
-                    let ck = match action {
-                        KA::PanUp => Some(CK::PanUp),
-                        KA::PanDown => Some(CK::PanDown),
-                        KA::PanLeft => Some(CK::PanLeft),
-                        KA::PanRight => Some(CK::PanRight),
-                        KA::OrbitLeft => Some(CK::OrbitLeft),
-                        KA::OrbitRight => Some(CK::OrbitRight),
-                        _ => None,
-                    };
-                    match (ck, pressed) {
-                        (Some(k), _) => {
-                            if let Some(st) = self.state.as_mut() {
-                                st.smooth_cam.set_key(k, pressed, &mut st.camera, bounds);
-                                st.window.request_redraw();
-                            }
-                        }
-                        (None, true) => self.run_key_action(action, false),
-                        (None, false) => {}
-                    }
-                }
-            }
+        self.pad_dispatching = true;
+        for (left, pressed) in out.clicks {
+            // The mouse handler applies `mouse_swap`; pre-swap so select stays select.
+            let button = if left != swap { MouseButton::Left } else { MouseButton::Right };
+            let state = if pressed { ElementState::Pressed } else { ElementState::Released };
+            self.window_event(
+                event_loop,
+                window_id,
+                WindowEvent::MouseInput { device_id: winit::event::DeviceId::dummy(), state, button },
+            );
             if self.exit.is_some() {
+                self.pad_dispatching = false;
                 return;
             }
         }
+        for (action, pressed) in out.keys {
+            use crate::camera::CameraKey as CK;
+            use crate::keymap::Action as KA;
+            let ck = match action {
+                KA::PanUp => Some(CK::PanUp),
+                KA::PanDown => Some(CK::PanDown),
+                KA::PanLeft => Some(CK::PanLeft),
+                KA::PanRight => Some(CK::PanRight),
+                KA::OrbitLeft => Some(CK::OrbitLeft),
+                KA::OrbitRight => Some(CK::OrbitRight),
+                _ => None,
+            };
+            match (ck, pressed) {
+                (Some(k), _) => {
+                    if let Some(st) = self.state.as_mut() {
+                        st.smooth_cam.set_key(k, pressed, &mut st.camera, bounds);
+                        st.window.request_redraw();
+                    }
+                }
+                (None, true) => self.run_key_action(action, false),
+                (None, false) => {}
+            }
+            if self.exit.is_some() {
+                break;
+            }
+        }
+        self.pad_dispatching = false;
     }
 
     /// Takes the pending exit request, if the player asked to leave the match.
@@ -4996,6 +5079,15 @@ impl ApplicationHandler for PlayApp {
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, window_id: WindowId, event: WindowEvent) {
         crate::audio_play::window_event(&mut self.session, &event);
+        // Phase 111: real keyboard / mouse input switches prompts back from pad glyphs.
+        if !self.pad_dispatching
+            && matches!(
+                event,
+                WindowEvent::KeyboardInput { .. } | WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. }
+            )
+        {
+            crate::pad_input::note_keyboard_mouse();
+        }
         let Some(st) = self.state.as_mut() else {
             return;
         };

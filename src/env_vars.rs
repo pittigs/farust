@@ -46,7 +46,7 @@ pub const ENV_VARS: &[EnvVar] = &[
     // --- player-relevant: Options rows -------------------------------------------------
     player("FARUST_LANG", "language", ("fr", "fr"), "UI language code (us, de, fr, ...)"),
     player("FARUST_UI_THEME", "ui_theme", ("classic", "classic"), "modern or classic (FA console layout)"),
-    player("FARUST_UI_SCALE", "ui_scale", ("150", "150"), "auto or 75..200 percent"),
+    player("FARUST_UI_SCALE", "ui_scale", ("150", "150"), "auto, handheld or 75..200 percent"),
     player("FARUST_SHADOWS", "shadow_quality", ("low", "low"), "off, low or high"),
     player("FARUST_WATER", "water_quality", ("off", "off"), "off, low or high"),
     player("FARUST_BLOOM", "bloom", ("0", "off"), "bloom on / off"),
@@ -178,6 +178,11 @@ pub const ENV_VARS: &[EnvVar] = &[
     env("FARUST_SNAPSHOT_HOVER", Class::Test, "snapshot hook: hover the first card entry"),
     env("FARUST_SNAPSHOT_WHEEL", Class::Test, "snapshot hook: open the ping wheel and place a marker"),
     env("FARUST_SNAPSHOT_HELP", Class::Test, "snapshot hook: `overlay` (F1 hotkeys) or `hint:<id>` (first-time hint)"),
+    env(
+        "FARUST_SNAPSHOT_PAD",
+        Class::Test,
+        "snapshot hook: pad prompts (`hints`, `gamepad`, `osk`; match: `radial`, `orders`, `overlay`; `,shapes` for shape glyphs)",
+    ),
     env("FARUST_PLAYTEST_OUT", Class::Test, "playtest reproduction test: keep the report in this directory"),
     env(
         "FARUST_PLAYTHROUGH_PROFILE",

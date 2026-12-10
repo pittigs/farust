@@ -16,6 +16,17 @@ of every phase are in `docs/PLAN.md`.
   their scroll. `farust menu-profile` measures every menu screen (worst 1.07 ms, median
   0.14 ms at 1920×1080 against a 2.0 ms budget) and checks that menu clicks and keys
   show feedback in the next frame; CI gates both.
+- **Phase 111: controller and handheld** (no rules or protocol change). The whole game can
+  be played with a gamepad. In the menus the D-pad or left stick moves between buttons, A
+  selects, B goes back, LB / RB switch tabs, the triggers page lists, Start returns to the
+  main menu, and text fields open an on-screen keyboard (QWERTY, QWERTZ, AZERTY and Cyrillic;
+  for Chinese, Japanese and Korean use the system input method or the Steam keyboard). In a
+  match, hold X for a radial build menu and Y for a radial order menu; the cursor snaps to
+  units, the D-pad cycles control groups, selects factories and idle engineers and jumps to
+  the last alert, R3 selects every unit of the type, and Back shows the gamepad controls. Pad
+  button prompts appear in tooltips and hints when you use a pad. Options > Key bindings has a
+  Gamepad tab to rebind every button, and a new HANDHELD UI scale suits the Steam Deck
+  (1280×800).
 - **Phase 171: skirmish and lobby setup II** (no rules or protocol change). The skirmish
   map list is now a browser: switch between list and thumbnail grid, search by name,
   filter by players / size / land-water / stock-mod-generated / favourites, and sort by

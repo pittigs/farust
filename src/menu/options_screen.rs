@@ -1081,7 +1081,9 @@ impl MenuState {
                             settings::ui_dpi(),
                         );
                         match d.ui_scale {
-                            settings::UiScale::Auto => format!("{} ({:.0}%)", tr("ui.auto", "AUTO"), eff * 100.0),
+                            settings::UiScale::Auto | settings::UiScale::Handheld => {
+                                format!("{} ({:.0}%)", d.ui_scale.label(), eff * 100.0)
+                            }
                             p => p.label(),
                         }
                     }
