@@ -61,6 +61,16 @@ of every phase are in `docs/PLAN.md`.
   `micro arena|train|test|matrix` (the 20-unit micro test bench). Measured on held-out
   games: against a kiting stand-in Nemesis's trade efficiency goes from 0.79 to 1.06
   (+35 %), and it improves against every other stand-in too.
+- **Phase 135: Nemesis robustness against adaptive players** (no rules or protocol
+  change). Nemesis now learns from your newest 15 games only and forgets an old style at
+  once when your last three games all play differently (new opening, another attack
+  target, or a much earlier or later first attack). It also checks its own predictions:
+  when the matches in which it acted on a predicted attack target or time keep going
+  wrong, it stops pre-positioning against them, keeping them only in some matches (at
+  random, at least one in ten) so baiting does not pay. The plan choice weighs recent
+  results more (old games fade) and tries a random plan one game in ten. Measured
+  against scripted players: one that switches style after two losses — Nemesis 87.5 %
+  (hard 36 %); one that baits the prediction — Nemesis 84 % (hard 29 %).
 - **Phase 159: Aeon build mercury pool** (no rules or protocol change). Aeon builds now
   show FA's liquid-metal pool. An Aeon structure going up stands in it; an Aeon land, air
   or naval factory has one under the unit on its pad. The mesh, textures and sizes come

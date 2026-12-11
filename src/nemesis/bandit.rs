@@ -136,6 +136,16 @@ impl ArmStats {
     }
 }
 
+/// Phase 135: per-game discount of old bandit results (permille kept per newer game in
+/// the same context): a result five games back weighs 0.59, ten back 0.35, so a context
+/// never holds more than about ten games' worth of evidence.
+pub const DECAY_PERMILLE: i64 = 900;
+/// Phase 135: exploration floor — this share (permille) of picks is uniform over the
+/// portfolio whatever the posteriors say, so a plan written off early is retried.
+pub const EXPLORE_PERMILLE: i64 = 100;
+/// Phase 135: results kept in the chronological history (oldest dropped first).
+pub const HISTORY_CAP: usize = 256;
+
 /// All bandit state for one profile. Canonical text, sorted, so identical
 /// histories give bit-identical files.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -143,11 +153,14 @@ pub struct BanditState {
     pub profile: String,
     /// context key -> plan name -> stats
     pub arms: BTreeMap<String, BTreeMap<String, ArmStats>>,
+    /// Phase 135: every recorded result in order (context, plan, outcome), newest last,
+    /// at most [`HISTORY_CAP`]; the decayed posteriors of [`Self::pick_robust`] read it.
+    pub history: Vec<(String, String, Outcome)>,
 }
 
 impl BanditState {
     pub fn new(profile: &str) -> Self {
-        Self { profile: profile.to_string(), arms: BTreeMap::new() }
+        Self { profile: profile.to_string(), arms: BTreeMap::new(), history: Vec::new() }
     }
 
     pub fn stats(&self, context: &str, plan: &str) -> ArmStats {
@@ -166,11 +179,74 @@ impl BanditState {
             Outcome::Loss => s.losses += 1,
             Outcome::Draw => s.draws += 1,
         }
+        self.history.push((context.to_string(), plan.to_string(), outcome));
+        if self.history.len() > HISTORY_CAP {
+            let extra = self.history.len() - HISTORY_CAP;
+            self.history.drain(..extra);
+        }
+    }
+
+    /// Phase 135: the Beta posterior of `plan` under `context` from discounted results —
+    /// each newer result in the context multiplies the weight of the older ones by
+    /// [`DECAY_PERMILLE`]. A context with no history (a pre-Phase 135 file) falls back
+    /// to its stored counts, scaled down to at most ten games.
+    pub fn decayed_posterior(&self, context: &str, plan: &str) -> (u32, u32) {
+        let mut in_ctx = self.history.iter().rev().filter(|(c, _, _)| c == context).peekable();
+        if in_ctx.peek().is_none() {
+            let s = self.stats(context, plan);
+            let g = s.games();
+            if g <= 10 {
+                return s.posterior();
+            }
+            let (a, b) = s.posterior();
+            return ((a - 1) * 10 / g + 1, (b - 1) * 10 / g + 1);
+        }
+        let (mut win_w, mut loss_w, mut w) = (0i64, 0i64, 1000i64);
+        for (_, p, o) in in_ctx {
+            if p == plan {
+                match o {
+                    Outcome::Win => win_w += w,
+                    Outcome::Loss => loss_w += w,
+                    Outcome::Draw => {
+                        win_w += w / 2;
+                        loss_w += w / 2;
+                    }
+                }
+            }
+            w = w * DECAY_PERMILLE / 1000;
+        }
+        (1 + ((win_w + 500) / 1000) as u32, 1 + ((loss_w + 500) / 1000) as u32)
+    }
+
+    /// Phase 135: the robust pick — Thompson sampling over the decayed posteriors, with
+    /// an [`EXPLORE_PERMILLE`] floor of uniform picks. Same (state, context, seed) always
+    /// picks the same plan; returns the plan and the stream state like [`Self::pick`].
+    pub fn pick_robust(&self, context: &str, plans: &[String], seed: u64) -> Option<(String, u64)> {
+        if plans.is_empty() {
+            return None;
+        }
+        let mut rng = BanditRng::new(splitmix(seed ^ fnv(context) ^ 0x0013_5B4E_4417_u64));
+        if rng.next_permille() < EXPLORE_PERMILLE {
+            let i = (rng.next_u64() % plans.len() as u64) as usize;
+            return Some((plans[i].clone(), rng.state));
+        }
+        let mut best: Option<(i64, String)> = None;
+        for plan in plans {
+            let (a, b) = self.decayed_posterior(context, plan);
+            let theta = rng.beta_permille(a, b);
+            if best.as_ref().is_none_or(|(bt, bp)| theta > *bt || (theta == *bt && plan < bp)) {
+                best = Some((theta, plan.clone()));
+            }
+        }
+        best.map(|(_, p)| (p, rng.state))
     }
 
     /// Thompson-samples every plan in `plans` under `context` and returns the
     /// winning plan plus the exact seed stream state used, so the caller can
     /// record the seed. Same (state, context, seed) always picks the same.
+    /// Phase 135: match setup uses [`Self::pick_robust`]; this plain pick stays as the
+    /// Phase 134 procedure its exit test measures.
+    #[allow(dead_code)]
     pub fn pick(&self, context: &str, plans: &[String], seed: u64) -> Option<(String, u64)> {
         if plans.is_empty() {
             return None;
@@ -206,6 +282,14 @@ impl BanditState {
                 o.push_str(&format!("arm {} {} w={} l={} d={}\n", ctx, plan, s.wins, s.losses, s.draws));
             }
         }
+        for (ctx, plan, outcome) in &self.history {
+            let o_key = match outcome {
+                Outcome::Win => "w",
+                Outcome::Loss => "l",
+                Outcome::Draw => "d",
+            };
+            o.push_str(&format!("hist {ctx} {plan} {o_key}\n"));
+        }
         o.push_str("end\n");
         o.into_bytes()
     }
@@ -234,9 +318,23 @@ impl BanditState {
                         .or_default()
                         .insert(plan.to_string(), ArmStats { wins: get("w"), losses: get("l"), draws: get("d") });
                 }
+                Some("hist") => {
+                    let (Some(ctx), Some(plan), Some(o)) = (parts.next(), parts.next(), parts.next()) else { continue };
+                    let outcome = match o {
+                        "w" => Outcome::Win,
+                        "l" => Outcome::Loss,
+                        "d" => Outcome::Draw,
+                        _ => continue,
+                    };
+                    st.history.push((ctx.to_string(), plan.to_string(), outcome));
+                }
                 Some("end") => break,
                 _ => {}
             }
+        }
+        if st.history.len() > HISTORY_CAP {
+            let extra = st.history.len() - HISTORY_CAP;
+            st.history.drain(..extra);
         }
         if st.profile.is_empty() {
             return Err("nemesis bandit state has no profile".to_string());
