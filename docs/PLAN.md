@@ -6636,11 +6636,113 @@ model only changes between matches and its snapshot is part of the match setup.
   artillery-mixed or expansion-first waves) crush every plan including hard (0–25 %) and
   were rejected for that reason. Done.
 
-### Phase 135 — Robustness vs adaptive humans (planned; claimed 2026-12-11, overnight batch in progress)
+### Phase 135 — Robustness vs adaptive humans (done 2026-12-11)
 - Anti-overfit: exploration floor, decay of old data, detection of "the human changed style",
   mixed strategies; stand-ins that switch strategy, mirror the AI, or bait predictions.
 - Exit: vs a switching stand-in Nemesis stays ≥ 55 %; vs a baiting stand-in it never falls
   below hard AI's win rate by more than 5 points.
+- **What changed (between-match learner only; `RULES_VERSION`, protocol, replay format and
+  the in-match AI are unchanged, golden pins untouched).** New `src/nemesis/robust.rs`: a
+  guard around the player model, run before each match on the player's games in
+  chronological order (`robust_model`). The in-match AI is not touched — it receives a
+  model it can trust, and that snapshot goes into the replay header as before, so every
+  game still replays from the header alone.
+  - *Decay of old data.* The model is built from the newest 15 games (`WINDOW_GAMES`).
+  - *"The human changed style".* When the newest 3 games are all off-style against the
+    games before them — an opening ≥ 2 role tokens (Levenshtein) from every earlier one, an
+    attack on another target than a clear habit (≥ 60 % of earlier games), or a first
+    attack ≥ 2 time bins from the earlier median — the window restarts at the change, so
+    the old style is dropped at once (`select_window`). Two odd games are not a change;
+    alternating styles are a mixed style the opening posterior already separates.
+  - *Prediction trust and mixed strategy.* The guard replays its own decisions over the
+    newest 30 games (`decide`): for each game it scores the windowed model's prediction
+    (after scouting that game's opening) against what the player did — target class, and
+    first-attack time ± 1 bin — but only in matches where the prediction was acted on
+    (kept, and for the target ≥ 400 permille, the Phase 134 counter threshold). Trust is
+    the Laplace hit rate of the newest 6 acted predictions. At ≥ 750 permille the
+    prediction is kept; below that each match keeps it with a probability falling to a
+    10 % floor at ≤ 500 (a coin from the newest replay's digest, deterministic);
+    otherwise the target / timing histograms are cleared, so nothing is predicted at the
+    400 permille the pre-positioned counters, guards and the army hold need. Scoring only
+    acted matches is what stops a baiter who plays honestly whenever the counters are off
+    from earning the trust back; the floor re-tests a player who stopped baiting.
+  - *Bandit.* `BanditState::pick_robust`: Thompson sampling over decayed posteriors (each
+    newer result in the context keeps 0.9 of the older ones' weight — about ten games'
+    evidence at most) with a 10 % uniform exploration floor. The bandit file gains `hist`
+    lines (chronological results, capped at 256); pre-135 files load and their counts are
+    scaled to ten games. `pick` stays as the Phase 134 procedure its exit test measures.
+  - *Wiring.* Menu learning (`session::learn_from_game`) saves the guarded model; match
+    setup (`pick_setups`, so the menu level and `--nemesis PROFILE`) and
+    `farust nemesis plan` use `pick_robust`; `session::recent_replays` lists oldest first
+    (by modification time). `farust nemesis rebuild` still builds the plain model from the
+    replays it is given (their order is unknown there).
+- **Stand-ins and harness (`src/nemesis/robust_tests.rs`, synthetic catalog / valley, no
+  FA install).** `play135` generalises the Phase 134 driver to scripted styles (opening,
+  wave size, extra PD, artillery share, wave aim: base / expansion first / mid expansions
+  / open field first) and to an AI stand-in. `learning_run` plays cold-start runs exactly
+  as the menu learns (facts extracted from each finished replay, model and bandit updated
+  between games) for three learners: plain `hard`, the Phase 134 procedure, and the
+  guard. Measurement aids: `cargo test --release style135_sweep -- --ignored --nocapture`
+  (`FARUST_SWEEP135=push,eco,arty~a6~w7,…`, hard vs each style over 15 seeds) and
+  `robust135_probe` (`FARUST_PROBE135=switch|bait|mirror|fixed`, `FARUST_PROBE135_STYLES`,
+  `_RUNS`, `_GAMES`, `_SEED`). The driver reproduces the Phase 134 exit's sequences game
+  for game on its seeds.
+  - *Switching*: moves to the next style after losing two games in a row.
+  - *Baiting*: always the push opening (scouting cannot tell); it knows the exact model
+    the AI gets and, whenever that predicts a base attack at ≥ 400 permille, plays the
+    bait style instead.
+  - *Mirror*: an AI stand-in (same faction) playing the plan Nemesis played last game.
+- **Exit measurement** (`phase135_exit_switching_and_baiting_stand_ins`, 4 cold-start runs
+  × 20 games per stand-in, plain `hard` on the same seeds; ≈ 50 s in release here):
+  - Switching stand-in (styles `push` = the Phase 134 stand-in, `eco` = two extractors
+    first and bigger waves, `arty~a6~w7` = factory opening with every third batch
+    artillery, the style `hard` loses most to): **Nemesis 70/80 = 87.5 % (bar ≥ 55 % ✓)**,
+    `hard` 29/80 = 36 %. Style changes were detected where the opening changed (`arty`).
+  - Baiting stand-in (honest `push`, bait `push-field` = first wave into the open field,
+    the strongest bait measured — `hard` 0/15 against it played every game):
+    **Nemesis 67/80 = 84 % vs `hard` 23/80 = 29 % (bar: not more than 5 points below
+    ✓)**; per 5-game block pooled over the runs Nemesis 13, 17, 18, 19 of 20 vs `hard`
+    7, 4, 4, 8 of 20 — never below. The stand-in baited in 13 of the 80 Nemesis games
+    (the guard flattened the target prediction in most of the rest, so there was nothing
+    to bait).
+  - All 160 Nemesis games `replay verify` to their final hash; in each run the newest
+    game's header snapshot equals the guarded model of the run's earlier games and
+    re-plays live from the header alone to the same hash ✓.
+  - `phase135_guard_keeps_the_phase134_climb`: the Phase 134 exit scenario (same stand-in
+    and seeds, 6 × 15 games) with the guard: games 1–3 9/18 (≤ 50 % ✓), games 13–15 17/18
+    (≥ 80 % ✓); the Phase 134 procedure on the same games: 9/18 and 17/18.
+- **Further measurements (4 runs × 20 games; `hard` / Phase 134 learner / guarded).**
+  Switching push, eco, push-exp: 44 / 75 / 74 of 80. Switching push, eco, arty (the exit):
+  29 / 65 / 70. Baiting with push-field (the exit): 23 / 58 / 67; with artillery every
+  fourth batch (`push~a4`): 25 / 63 / 61; expansion first (`push-exp`): 44 / 73 / 73;
+  mid expansions (`push-mid`): 62 / 73 / 73. Phase 134 scenario (6 × 15): 79 / 80 of 90
+  for Phase 134 / guard. Unit level (`trust_falls_against_a_baiter_…`): an omniscient
+  adaptive baiter (same opening, attacks wherever the model the AI gets does not
+  confidently predict) sends the unguarded model's counters the wrong way in 24 of 24
+  games and the guarded model's in 2 of 24.
+- **Honest limits / open.**
+  - The Phase 134 learner already met both bars against these stand-ins (switching 65/80,
+    baiting 58/80 vs `hard` 23/80): on the synthetic valley, once the model has 3 games
+    the prediction-driven counters (artillery against a predicted land army, PD and
+    guards at the predicted target) beat every fair stand-in style whichever plan the
+    bandit picks. The guard's measured game gains are against the push-field bait (+9 of
+    80) and the artillery switcher (+5); against the others it is level (± 2).
+  - The bandit-side features (decay, exploration floor) are unit-tested only: no stand-in
+    here makes the plan choice matter, so what the extra exploration costs against a
+    human whose plans do differ is not measured.
+  - Mirror: a hard-vs-hard mirror on the synthetic valley is decided by the start
+    position alone (the (50, 50) side won all 80 games on a fixed side); with sides
+    alternating, `hard` 40/80, Phase 134 41/80, guarded 40/80 — no signal, so the mirror
+    is not part of the exit. The position bias itself (probably a tie-break in a
+    near-deterministic mirror) was not investigated.
+  - Two styles beat every AI and were left out of the switcher as unfair: the five-build
+    rush (`hard` 3/15, Nemesis fixed 6/60) and field-first push (`hard` 0/15, Nemesis
+    fixed 5/60); the baiter uses field-first only as its bait.
+  - Trust covers the attack target and timing only. The composition counter (artillery
+    against a predicted land army) is not guarded; the stand-ins have no air to bait it.
+  - The post-game NEMESIS screen does not say when the guard stopped trusting a
+    prediction or forgot an old style (a flattened prediction just shows as no clear
+    target); a UI line for it needs strings in 11 languages and is left open.
 
 ### Phase 136 — Micro learning (planned; claimed 2026-12-11, overnight batch in progress)
 - Learn the human's micro habits (kiting, focus fire, retreat thresholds, ACU aggression) and
