@@ -27,6 +27,7 @@ mod asset_view;
 mod atmosphere;
 mod audio_play;
 mod balance_parity;
+mod balance_patch;
 mod base_manager;
 mod blueprint;
 mod branding;
@@ -290,6 +291,8 @@ pub const USAGE: &[&str] = &[
     "  farust ai-arena [GAME_DIR] [--maps M1,M2] [--seeds N|S1,S2] [--matchups A:B,C:D] [--factions F0,F1] [--max-ticks N] [--victory V] [--unit-cap N] [--threads K] [--json [FILE]]",
     "  farust balance-parity [GAME_DIR] [--units FILTER] [--json FILE] [--threads N] [--quick]",
     "  farust balance-parity [GAME_DIR] --cross-faction KEYS [--vs KEYS] [--tiers 1,2,3] [--threads N] [--json FILE]   (Phase 127: equal-mass cross-faction fights)",
+    "  farust balance-patch run PATCH_DIR [GAME_DIR] [--synthetic] [--out DIR] [--threads N] [--seeds S] [--ai-seeds S] [--maps M]   (Phase 118: validate -> parity harness -> self-play tuner check -> release notes)",
+    "  farust balance-patch validate PATCH_DIR [GAME_DIR] [--synthetic] | new ID [--dir DIR] | season SEASON.toml [RESULTS ..] [--arm-of MATCH_ID]",
     "  farust adjacency repro|snapshot [GAME_DIR] [--map M] [--factions F,..] [--out DIR] [--size WxH] [--distance M]   (Phase 145: scripted adjacency reproduction / link snapshots)",
     "  farust aeon-pool snapshot [GAME_DIR] [--out DIR] [--map M] [--size WxH] [--distance M] [--tag NAME]   (Phase 159: Aeon build mercury pool before / after shots; FARUST_AEON_POOL=0 = before)",
     "  farust ai-tune [GAME_DIR] [--maps M1,M2] [--seeds 1-4] [--factions A:B,C:D] [--pool hard52,hard19] [--start DIFF|FILE] [--iters N] [--minutes M] [--rng S] [--max-ticks N] [--threads K] [--knobs K1,K2] [--out FILE] [--log FILE]",
@@ -418,6 +421,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "rendezvous" => cmd_rendezvous(args),
         "ai-arena" => cmd_ai_arena(args),
         "balance-parity" => balance_parity::cmd_balance_parity(args),
+        "balance-patch" => balance_patch::cmd(args, parse_game_options(args)?),
         "adjacency" => adjacency_view::cmd(args),
         "aeon-pool" => aeon_pool::cmd(args),
         "ai-tune" => ai_tune::cmd(args, parse_game_options(args)?),
