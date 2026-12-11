@@ -10,6 +10,10 @@
 # `frontier-rift-<version>-windows-<x64|arm64>.msi`.
 # Phase 96: each platform also uploads its bare binary as `farust-rules<N>-<os>-<arch>`, the
 # archived build `farust legacy` fetches for replays of that sim rules version.
+# Phase 112: optional macOS codesign/notarisation and Windows Authenticode signing (skipped
+# cleanly when signing secrets are unset), plus an additive `manifests` job that generates and
+# validates AUR, Homebrew, winget, Scoop and Flathub manifests plus SHA256SUMS.txt and uploads
+# them as draft release artifacts (nothing is submitted automatically).
 name: Release
 
 on:
@@ -45,9 +49,25 @@ jobs:
             https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
           chmod +x /usr/local/bin/appimagetool
           sudo apt-get update && sudo apt-get install -y libfuse2
-      - name: Package (Linux / macOS)
-        if: runner.os != 'Windows'
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
         run: bash packaging/package.sh
+      - name: Build release binary (macOS)
+        if: runner.os == 'macOS'
+        run: cargo build --release --locked
+      - name: Code sign and notarise (macOS, skipped if secrets unset)
+        if: runner.os == 'macOS'
+        env:
+          APPLE_CERT_P12_BASE64: ${{ secrets.APPLE_CERT_P12_BASE64 }}
+          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: bash packaging/macos/sign-and-notarise.sh target/release/farust
+      - name: Package (macOS)
+        if: runner.os == 'macOS'
+        run: bash packaging/package.sh --skip-build
       - uses: actions/setup-dotnet@v4
         if: runner.os == 'Windows'
         with:
@@ -61,10 +81,29 @@ jobs:
           $tools | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
           & "$tools\wix.exe" extension add -g WixToolset.UI.wixext/5.0.2
           & "$tools\wix.exe" --version
+      - name: Build release binaries (Windows)
+        if: runner.os == 'Windows'
+        run: cargo build --release --locked
+      - name: Code sign binaries (Windows, skipped if secrets unset)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+          WINDOWS_TIMESTAMP_URL: ${{ secrets.WINDOWS_TIMESTAMP_URL }}
+        run: ./packaging/windows/sign.ps1 target/release/farust.exe target/release/frontier-rift.exe
       - name: Package (Windows zip + MSI)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: ./packaging/windows/package.ps1
+        run: ./packaging/windows/package.ps1 -SkipBuild
+      - name: Code sign MSI (Windows, skipped if secrets unset)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+          WINDOWS_TIMESTAMP_URL: ${{ secrets.WINDOWS_TIMESTAMP_URL }}
+        run: ./packaging/windows/sign.ps1 (Get-ChildItem dist/*.msi | Select-Object -First 1).FullName
       - name: MSI smoke test (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -129,8 +168,49 @@ jobs:
             dist/farust-rules*
           if-no-files-found: error
 
-  publish:
+  # Phase 112: generate and validate AUR, Homebrew, winget, Scoop and Flathub manifests
+  # plus SHA256SUMS.txt from the built artifacts. Uploaded as draft release artifacts only;
+  # nothing is submitted automatically to external repositories.
+  manifests:
     needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Install offline manifest linters
+        run: sudo apt-get update && sudo apt-get install -y appstream desktop-file-utils
+      - name: Generate and validate channel manifests
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
+          python3 packaging/channels/generate_manifests.py \
+            --version "$version" \
+            --tag "${{ github.ref_name }}" \
+            --commit "${{ github.sha }}" \
+            --dist-dir dist \
+            --require-all-arches \
+            --out target/channel-manifests \
+            --checksums-out target/release-extras/SHA256SUMS.txt
+          python3 packaging/channels/validate_manifests.py \
+            target/channel-manifests \
+            --expected-version "$version" \
+            --expected-commit "${{ github.sha }}"
+          tar -C target -czf "target/release-extras/frontier-rift-${version}-channel-manifests.tar.gz" channel-manifests
+      - uses: actions/upload-artifact@v4
+        with:
+          name: channel-manifests
+          path: |
+            target/release-extras/SHA256SUMS.txt
+            target/release-extras/frontier-rift-*-channel-manifests.tar.gz
+          if-no-files-found: error
+
+  publish:
+    needs: [build, manifests]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
