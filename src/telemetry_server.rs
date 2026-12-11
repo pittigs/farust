@@ -16,7 +16,9 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::io::{Read, Write};
-use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
+#[cfg(test)]
+use std::net::SocketAddr;
+use std::net::{IpAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -327,9 +329,10 @@ pub fn compute_aggregate(records: &[StoredSummary], retention_days: u32, today_d
     let mut gpus = BTreeSet::new();
 
     type GpuKey = (String, String, String, bool);
+    type CrashAcc = (usize, BTreeMap<String, usize>, BTreeSet<String>);
     let mut gpu_groups: BTreeMap<GpuKey, Vec<&TelemetryPayload>> = BTreeMap::new();
     let mut preset_groups: BTreeMap<String, Vec<&TelemetryPayload>> = BTreeMap::new();
-    let mut crash_groups: BTreeMap<String, (usize, BTreeMap<String, usize>, BTreeSet<String>)> = BTreeMap::new();
+    let mut crash_groups: BTreeMap<String, CrashAcc> = BTreeMap::new();
     let mut platform_groups: BTreeMap<(String, String), usize> = BTreeMap::new();
 
     for rec in records {
@@ -888,12 +891,14 @@ struct SharedState {
 }
 
 /// Handle to a running background receiver (used by tests and embedding).
+#[cfg(test)]
 pub struct TelemetryServerHandle {
     pub addr: SocketAddr,
     stop: Arc<AtomicBool>,
     join: Option<std::thread::JoinHandle<()>>,
 }
 
+#[cfg(test)]
 impl TelemetryServerHandle {
     pub fn base_url(&self) -> String {
         format!("http://{}", self.addr)
@@ -912,6 +917,7 @@ impl TelemetryServerHandle {
     }
 }
 
+#[cfg(test)]
 impl Drop for TelemetryServerHandle {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
@@ -923,6 +929,7 @@ impl Drop for TelemetryServerHandle {
 }
 
 /// Starts the telemetry receiver on a background thread and returns its bound address.
+#[cfg(test)]
 pub fn spawn_server(cfg: ServerConfig) -> Result<TelemetryServerHandle, String> {
     let store = TelemetryStore::open(&cfg.store_dir, cfg.retention_days, cfg.max_records, now_unix_secs())?;
     let listener = TcpListener::bind(&cfg.bind).map_err(|e| format!("bind {}: {e}", cfg.bind))?;
@@ -1060,10 +1067,8 @@ fn read_http_request(stream: &mut TcpStream) -> Result<ParsedRequest, ReadErr> {
             "content-type" => {
                 content_type = Some(v_trim.to_ascii_lowercase());
             }
-            "transfer-encoding" => {
-                if v_trim.to_ascii_lowercase().contains("chunked") {
-                    chunked = true;
-                }
+            "transfer-encoding" if v_trim.to_ascii_lowercase().contains("chunked") => {
+                chunked = true;
             }
             _ => {}
         }

@@ -15,6 +15,7 @@
 //! - **Deterministic simulation isolation**: telemetry is read-only and never feeds back into
 //!   simulation state or replays.
 
+#[cfg(test)]
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -496,10 +497,10 @@ pub fn is_valid_app_version(s: &str) -> bool {
     if !ok_num(parts.next()) || !ok_num(parts.next()) || !ok_num(parts.next()) || parts.next().is_some() {
         return false;
     }
-    if let Some(r) = rest {
-        if r.is_empty() || !r.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')) {
-            return false;
-        }
+    if let Some(r) = rest
+        && (r.is_empty() || !r.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')))
+    {
+        return false;
     }
     true
 }
@@ -721,10 +722,9 @@ pub fn validate_telemetry_url(raw: &str) -> Result<String, String> {
     }
     if let Some((host, port)) = authority.rsplit_once(':')
         && !host.ends_with(']')
+        && (host.is_empty() || port.parse::<u16>().ok().filter(|p| *p > 0).is_none())
     {
-        if host.is_empty() || port.parse::<u16>().ok().filter(|p| *p > 0).is_none() {
-            return Err(format!("invalid host:port in telemetry_url '{t}'"));
-        }
+        return Err(format!("invalid host:port in telemetry_url '{t}'"));
     }
     Ok(t.to_string())
 }
@@ -738,10 +738,8 @@ pub fn submit_endpoint(configured: &str) -> Option<String> {
     }
     let (scheme, rest) = if let Some(r) = t.strip_prefix("https://") {
         ("https://", r)
-    } else if let Some(r) = t.strip_prefix("http://") {
-        ("http://", r)
     } else {
-        return None;
+        ("http://", t.strip_prefix("http://")?)
     };
     let clean = rest.trim_end_matches('/');
     if !clean.contains('/') { Some(format!("{scheme}{clean}{SUBMIT_PATH}")) } else { Some(t.to_string()) }
@@ -1328,17 +1326,19 @@ pub fn cmd_telemetry(args: &[String]) -> Result<(), String> {
                 .transpose()?
                 .unwrap_or(2.0)
                 .clamp(0.5, 30.0);
-            let mut cfg = real_play::RunConfig::default();
-            cfg.synthetic = true;
-            cfg.game_seconds = secs;
-            cfg.fps = 60.0;
-            cfg.size = s.resolution;
-            cfg.scenario = real_play::Scenario::Battle { units: 40 };
-            cfg.quiet = true;
+            let cfg = real_play::RunConfig {
+                synthetic: true,
+                game_seconds: secs,
+                fps: 60.0,
+                size: s.resolution,
+                scenario: real_play::Scenario::Battle { units: 40 },
+                quiet: true,
+                ..Default::default()
+            };
             let gpu = real_play::Gpu::new()?;
-            let report = real_play::run_match(&cfg, &gpu)?;
             let mut col = SessionCollector::new("match");
             col.set_adapter(&gpu.adapter_info(), cfg.size.0, cfg.size.1);
+            let report = real_play::run_match(&cfg, &gpu)?;
             for f in &report.frames {
                 col.record_frame(f.interval_ms);
                 if f.steps > 0 {
@@ -1351,7 +1351,8 @@ pub fn cmd_telemetry(args: &[String]) -> Result<(), String> {
                 println!("{}", p.to_pretty_json());
                 return Ok(());
             }
-            let Some((payload, flush)) = finish_session_with_settings(&col, &s, &dir, true)? else {
+            let has_url = submit_endpoint(&s.telemetry_url).is_some();
+            let Some((payload, flush)) = finish_session_with_settings(&col, &s, &dir, has_url)? else {
                 return Ok(());
             };
             println!("{}", payload.to_pretty_json());
@@ -1359,7 +1360,7 @@ pub fn cmd_telemetry(args: &[String]) -> Result<(), String> {
                 "telemetry session: uploaded={}, remaining={}, dropped_invalid={}",
                 flush.uploaded, flush.remaining, flush.dropped_invalid
             );
-            if let Some(err) = flush.last_error {
+            if has_url && let Some(err) = flush.last_error {
                 return Err(format!("telemetry upload failed: {err}"));
             }
             Ok(())
@@ -1462,16 +1463,18 @@ mod tests {
         );
 
         // Put sensitive user values in every Settings field to verify none leak.
-        let mut settings = Settings::default();
-        settings.player_name = "AliceSecretName".into();
-        settings.game_dir = "/home/alice/ForgedAlliance".into();
-        settings.maps_dir = "/home/alice/secret-maps".into();
-        settings.mods_dir = "/home/alice/secret-mods".into();
-        settings.last_host = "198.51.100.7:15000".into();
-        settings.rendezvous_server = "198.51.100.8:15050".into();
-        settings.steam_app_id = 987_654_321;
-        settings.telemetry = true;
-        settings.telemetry_url = "https://telemetry.example.invalid/v1/telemetry".into();
+        let settings = Settings {
+            player_name: "AliceSecretName".into(),
+            game_dir: "/home/alice/ForgedAlliance".into(),
+            maps_dir: "/home/alice/secret-maps".into(),
+            mods_dir: "/home/alice/secret-mods".into(),
+            last_host: "198.51.100.7:15000".into(),
+            rendezvous_server: "198.51.100.8:15050".into(),
+            steam_app_id: 987_654_321,
+            telemetry: true,
+            telemetry_url: "https://telemetry.example.invalid/v1/telemetry".into(),
+            ..Default::default()
+        };
 
         let col = realistic_collector();
         assert_eq!(col.frame_count(), 200);
@@ -1539,9 +1542,8 @@ mod tests {
         listener.set_nonblocking(true).unwrap();
 
         let dir = temp_dir("off");
-        let mut s = Settings::default();
-        s.telemetry = false;
-        s.telemetry_url = format!("http://{addr}/v1/telemetry");
+        let s =
+            Settings { telemetry: false, telemetry_url: format!("http://{addr}/v1/telemetry"), ..Default::default() };
 
         let col = realistic_collector();
         let res = finish_session_with_settings(&col, &s, &dir, true).unwrap();

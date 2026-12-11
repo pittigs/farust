@@ -10,6 +10,19 @@ of every phase are in `docs/PLAN.md`.
 
 ### rules v29 — current (protocol v31, replay header v9, settings schema 16)
 
+- **Phase 117: opt-in anonymous telemetry & perf dashboards** (no rules or protocol change;
+  settings schema 19). Strictly **off by default** (`telemetry=false`, `telemetry_url=` empty
+  with no hard-coded production server; Options → Network, `FARUST_TELEMETRY`,
+  `FARUST_TELEMETRY_URL`). When opted in, finished sessions queue stateless anonymous JSON
+  summaries matching the single published schema `docs/telemetry-schema-v1.json` (frame-time
+  percentiles, GPU model, graphics preset, OS/arch, build version and path-free anonymized
+  crash signatures — no install ID, player name, account/Steam ID, IP, file paths, replays or
+  chat). Players can inspect the exact payload (`SHOW PAYLOAD` / `farust telemetry show`) and
+  delete the local queue (`DELETE QUEUE` / `farust telemetry clear`). Adds a hostile-input-hardened
+  self-hostable receiver (`farust telemetry serve`) that enforces 90-day retention without
+  storing or logging sender IP addresses and serves an aggregates-only public dashboard (`GET /`,
+  `GET /v1/summary.json`, plus static export `farust telemetry dashboard`), documented in
+  `docs/PRIVACY.md`.
 - **Phase 159: Aeon build mercury pool** (no rules or protocol change). Aeon builds now
   show FA's liquid-metal pool. An Aeon structure going up stands in it; an Aeon land, air
   or naval factory has one under the unit on its pad. The mesh, textures and sizes come

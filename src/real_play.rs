@@ -1752,27 +1752,27 @@ pub fn cmd_play_perf(args: &[String]) -> Result<(), String> {
     let max_frame = flag_f64(args, "--max-frame-ms")?.unwrap_or(50.0);
     let out = flag(args, "--out").map(PathBuf::from);
     let gpu = Gpu::new()?;
+    let mut telem_col = crate::telemetry::SessionCollector::new("match");
     let report = run_match(&cfg, &gpu)?;
     // Phase 117: when the player opted in to telemetry, record & upload this real-play
     // session summary using the exact measured frame timings and GPU adapter info.
     if crate::settings::telemetry_enabled() {
-        let mut col = crate::telemetry::SessionCollector::new("match");
-        col.set_adapter(&gpu.adapter_info(), cfg.size.0, cfg.size.1);
+        telem_col.set_adapter(&gpu.adapter_info(), cfg.size.0, cfg.size.1);
         for f in &report.frames {
-            col.record_frame(f.interval_ms);
+            telem_col.record_frame(f.interval_ms);
             if f.steps > 0 {
-                col.record_sim_tick(f.sim_ms / f64::from(f.steps));
+                telem_col.record_sim_tick(f.sim_ms / f64::from(f.steps));
             }
         }
         if gpu.error_count() > 0 {
-            col.record_crash(crate::telemetry::format_crash_signature(
+            telem_col.record_crash(crate::telemetry::format_crash_signature(
                 Some("gpu_error"),
                 Some("real_play.rs:484:1"),
                 "wgpu error",
             ));
         }
         let s = crate::settings::effective();
-        let _ = crate::telemetry::finish_session_with_settings(&col, &s, &crate::telemetry::default_dir(), true);
+        let _ = crate::telemetry::finish_session_with_settings(&telem_col, &s, &crate::telemetry::default_dir(), true);
     }
     if let Some(dir) = &out {
         report.write(dir)?;
