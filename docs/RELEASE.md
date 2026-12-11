@@ -46,6 +46,11 @@ Windows players download `frontier-rift-<version>-windows-<x64|arm64>.msi`; the 
       `Frontier_Rift-<version>-<arch>.AppImage`.
 - [x] **Remote + CI.** `roadmap-28-57` is pushed to `github.com/pittigs/farust`; CI (`ci.yml`) runs on push.
 - [ ] **Steam (Phase 46)** stays out of 1.0 until a Steam App ID exists.
+- [ ] **Channel ids (Phase 112)**, before the first submission: keep the app id
+      `eu.frontierrift.FrontierRift` for Flathub (it needs control of `frontierrift.eu`);
+      winget `PackageIdentifier` (`FrontierRift.FrontierRift` or `pittigs.FrontierRift`);
+      the Homebrew tap and Scoop bucket repositories. All live in
+      `packaging/channels/metadata.json`.
 
 ## Before tagging
 
@@ -100,3 +105,102 @@ git push origin v1.0.0          # release.yml builds, tests and drafts the relea
 - [ ] Download every artifact from the draft release, run `farust version` (shows
       `build v1.0.0`) and start the menu on each OS once (Windows: install the MSI).
 - [ ] Publish the draft.
+
+## Code signing (Phase 112)
+
+`.github/workflows/release.yml` calls `packaging/macos/sign-and-notarise.sh` on macOS and
+`packaging/windows/sign.ps1` on Windows (for `farust.exe`, `frontier-rift.exe` and the `.msi`).
+With **no** signing secret set, both scripts print one line and exit 0, so releases stay
+unsigned until certificates exist. With only **some** of a group set (for example the `.p12`
+but no password, or `APPLE_ID` without the signing secrets) they fail the build rather than
+ship an unsigned file by mistake. They never print secret values. Never commit keys,
+certificates or placeholder secrets. None of this has run with real certificates yet.
+
+- **macOS** (GitHub Actions repository secrets):
+  - `APPLE_CERT_P12_BASE64`: base64-encoded Developer ID Application `.p12` certificate
+  - `APPLE_CERT_PASSWORD`: password unlocking the `.p12`
+  - `APPLE_SIGNING_IDENTITY`: e.g. `Developer ID Application: <Name> (<TEAMID>)`
+  - Optional notarisation (`xcrun notarytool submit --wait`): `APPLE_ID`, `APPLE_APP_PASSWORD`
+    (app-specific password), `APPLE_TEAM_ID`. Bare Mach-O binaries cannot be stapled; Apple
+    stores the notarisation ticket online keyed by CDHash.
+- **Windows** (GitHub Actions repository secrets):
+  - `WINDOWS_CERT_PFX_BASE64`: base64-encoded Authenticode `.pfx` / `.p12` certificate
+  - `WINDOWS_CERT_PASSWORD`: password unlocking the `.pfx`
+  - `WINDOWS_TIMESTAMP_URL` (optional): RFC 3161 timestamp server (default
+    `http://timestamp.digicert.com`). If switching later to Azure Trusted Signing or a
+    cloud-HSM / FOSS signing service (e.g. SignPath.io), replace the `signtool` invocation in
+    `packaging/windows/sign.ps1`.
+
+## Distribution channels (Phase 112)
+
+The `manifests` job in `.github/workflows/release.yml` generates manifests for all five
+channels plus `SHA256SUMS.txt` from the built release artifacts, validates them offline, and
+attaches `frontier-rift-<version>-channel-manifests.tar.gz` and `SHA256SUMS.txt` to the draft
+release (the `publish` job does not wait for it to succeed: a generator problem never blocks a
+release). Nothing is ever submitted automatically. In CI the source AUR package and the
+Flathub manifest pin the tagged commit (`git` source); the binary channels point at the
+release downloads. All shared identifiers (app id
+`eu.frontierrift.FrontierRift`, license `GPL-3.0-or-later`, publisher, `winget_package_id`,
+MSI `UpgradeCode`) live in one file: `packaging/channels/metadata.json`.
+
+To regenerate or inspect manifests locally:
+
+```sh
+python3 packaging/channels/generate_manifests.py \
+  --version 1.0.0 --dist-dir dist --commit "$(git rev-parse HEAD)" \
+  --require-all-arches --out target/channel-manifests --checksums-out target/SHA256SUMS.txt
+python3 packaging/channels/validate_manifests.py target/channel-manifests --expected-version 1.0.0
+```
+
+After publishing the GitHub release (so the download URLs are live), submit each channel by hand:
+
+- [ ] **AUR (`frontier-rift-bin` and optionally `frontier-rift`)**:
+  1. Unpack `aur/frontier-rift-bin/{PKGBUILD,.SRCINFO}` (prebuilt x86_64 + aarch64 release
+     tarballs) and/or `aur/frontier-rift/{PKGBUILD,.SRCINFO}` (source build).
+  2. Set the `# Maintainer:` line to your name and address (the generator writes the
+     project name). Clone `ssh://aur@aur.archlinux.org/frontier-rift-bin.git` (or create the package on
+     aur.archlinux.org on first submission), copy `PKGBUILD` and `.SRCINFO` in.
+  3. On Arch / CachyOS, verify `makepkg --printsrcinfo | diff -u .SRCINFO -`, `namcap PKGBUILD`,
+     and a clean `makepkg` build + `namcap frontier-rift-bin-*.pkg.tar.zst`.
+  4. `git add PKGBUILD .SRCINFO && git commit -m "frontier-rift-bin 1.0.0-1" && git push`.
+- [ ] **Homebrew (tap Formula `Formula/frontier-rift.rb`)**:
+  1. Create or clone the tap repo (e.g. `github.com/pittigs/homebrew-tap`; players install via
+     `brew install pittigs/tap/frontier-rift`). Note: a Formula is used because macOS ships a
+     `.tar.gz` archive; switch to a Cask only if a signed `.app`/`.dmg` bundle is built later.
+     Submitting to `homebrew-core` instead of a tap requires building from source (`depends_on
+     "rust" => :build`).
+  2. Copy `homebrew/Formula/frontier-rift.rb` into `Formula/frontier-rift.rb`.
+  3. Run `brew audit --strict --online Formula/frontier-rift.rb`, `brew install --formula
+     Formula/frontier-rift.rb`, and `brew test frontier-rift` on macOS (and Linux if testing).
+  4. Commit and push to the tap repository.
+- [ ] **winget (`microsoft/winget-pkgs`)**:
+  1. Confirm the `winget_package_id` in `packaging/channels/metadata.json`
+     (`FrontierRift.FrontierRift` vs `pittigs.FrontierRift`) before the first submission.
+  2. Fork `microsoft/winget-pkgs` and copy `winget/manifests/f/FrontierRift/FrontierRift/<version>/`
+     (all three YAML files: version, defaultLocale, installer) into the fork.
+  3. On Windows, run `winget validate --manifest manifests\f\FrontierRift\FrontierRift\<version>`
+     and test install in Windows Sandbox (`winget install --manifest ...`).
+  4. Open a pull request against `microsoft/winget-pkgs`.
+- [ ] **Scoop (`bucket/frontier-rift.json`)**:
+  1. Either maintain a project bucket (e.g. `github.com/pittigs/scoop-bucket`) or submit to
+     `ScoopInstaller/Games`.
+  2. Copy `scoop/bucket/frontier-rift.json` into `bucket/frontier-rift.json`.
+  3. On Windows, run `scoop install ./bucket/frontier-rift.json`, verify `farust version`, the
+     Start menu shortcut (`frontier-rift.exe`), and `scoop uninstall frontier-rift`.
+  4. Commit/push or open a PR to the target bucket.
+- [ ] **Flathub (`eu.frontierrift.FrontierRift`)**:
+  1. Verify domain ownership of `frontierrift.eu` for `eu.frontierrift.FrontierRift` (Flathub
+     verification token at `https://frontierrift.eu/.well-known/org.flathub.VerifiedApps.txt`).
+  2. Add at least one hosted HTTPS screenshot of the running game (not the logo banner) inside
+     `<screenshots>` in `eu.frontierrift.FrontierRift.metainfo.xml`.
+  3. Generate `cargo-sources.json` from the tagged `Cargo.lock` using
+     `flatpak-cargo-generator.py` (`flatpak/flatpak-builder-tools`) and place it next to
+     `eu.frontierrift.FrontierRift.yml`.
+  4. Build and lint locally:
+     `flatpak-builder --user --install --force-clean build-dir eu.frontierrift.FrontierRift.yml`,
+     verify audio and FA discovery inside the sandbox, and run
+     `flatpak run --command=flatpak-builder-lint org.flatpak.Builder manifest eu.frontierrift.FrontierRift.yml`.
+  5. Fork `flathub/flathub`, checkout the `new-pr` branch, add the four generated files plus
+     `cargo-sources.json`, and open the submission PR.
+- [ ] **Clean-VM exit check**: install Frontier Rift from at least three channels on clean VMs,
+  verify each launches cleanly, loads the bundled content package, and finds Forged Alliance.

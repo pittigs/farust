@@ -10,6 +10,16 @@ of every phase are in `docs/PLAN.md`.
 
 ### rules v29 — current (protocol v31, replay header v9, settings schema 16)
 
+- **Phase 112: distribution channel manifests and signing hooks** (no rules or protocol
+  change; nothing submitted to any channel yet). `packaging/channels/generate_manifests.py`
+  writes AUR (`frontier-rift-bin`, `frontier-rift`), Homebrew tap, winget, Scoop and Flathub
+  manifests from one version plus the release files' URLs and SHA-256 sums;
+  `validate_manifests.py` checks them offline. The release workflow attaches them and a
+  `SHA256SUMS.txt` to the draft release, and signs macOS and Windows builds once signing
+  secrets exist (skipped while none are set, refused if only some are). Linux tarballs now
+  include the desktop file, AppStream metadata and icons under `share/`. Both AUR packages
+  were built with `makepkg` and run locally; the other channels and clean-VM installs are
+  untested. Manual submission steps: `docs/RELEASE.md`.
 - **Phase 117: opt-in anonymous telemetry & perf dashboards** (no rules or protocol change;
   settings schema 19). Strictly **off by default** (`telemetry=false`, `telemetry_url=` empty
   with no hard-coded production server; Options → Network, `FARUST_TELEMETRY`,
