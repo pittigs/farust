@@ -138,16 +138,14 @@ pub(crate) use moderation::{STORED_RECORDS, assert_lines_declared};
 #[path = "rendezvous_relay.rs"]
 mod relay_node;
 pub use relay_node::{
-    DEFAULT_RELAY_CAPACITY, DEFAULT_RELAY_PORT, PoolSnapshot, RelayNode, RelayNodeConfig, RelayStats, load_secret,
-    relay_metrics_text, valid_relay_addr, validate_secret,
+    DEFAULT_RELAY_CAPACITY, DEFAULT_RELAY_PORT, RelayNode, RelayNodeConfig, load_secret, relay_metrics_text,
 };
 
 /// Phase 113 operations: server info, metrics / health endpoint, operator options.
 #[path = "rendezvous_ops.rs"]
 mod ops;
 pub use ops::{
-    DEFAULT_SERVER_NAME, HealthFn, MetricsFn, MetricsServer, ServerInfo, ServerOptions, http_get, query_server_info,
-    sanitize_text,
+    DEFAULT_SERVER_NAME, MetricsServer, ServerInfo, ServerOptions, http_get, query_server_info, sanitize_text,
 };
 
 const CTRL_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);

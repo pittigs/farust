@@ -43,6 +43,7 @@ mod coach;
 mod colorblind;
 mod combat;
 mod command_card;
+mod community_servers;
 mod contact_shadows;
 mod content_pack;
 mod controls;
@@ -319,7 +320,7 @@ pub const USAGE: &[&str] = &[
     "  farust rendezvous [BIND_ADDR] [--data-dir DIR] [--replay-dir DIR] [--max-replay-mb N] [--max-storage-mb N] [--ratings-dir DIR] [--match-ticks N] [--maps-1v1 A,B] [--maps-2v2 A,B] [--mods-dir DIR] [--max-mods-mb N] [--min-broadcast-delay SECS] [--handoff-window SECS] [--name TEXT] [--motd TEXT] [--metrics ADDR] [--admin-token-file FILE] [--relay-key-file FILE] [--lobbies-per-ip-per-min N]",
     "  farust relay --rendezvous HOST:PORT [--bind 0.0.0.0:15060] [--public-addr HOST:PORT] [--capacity N] [--relay-key-file FILE] [--metrics ADDR]   (Phase 113: relay node; docs/SELF-HOSTING.md)",
     "  farust healthcheck [ADDR] [--path /healthz] [--timeout SECS] [--quiet] | server-info [HOST:PORT]   (Phase 113: container health check, community-list info)",
-    "  farust relay-bench [--matches 50] [--ticks 900] [--turn-ms 100] [--in-process] [--json FILE]   (Phase 113: N headless matches through one relay node, added latency p95)",
+    "  farust relay-bench [--matches 50] [--ticks 900] [--turn-ms 100] [--in-process | --rendezvous ADDR --relay-metrics ADDR] [--json FILE]   (Phase 113: N headless matches through one relay node, added latency p95)",
     "  farust mod publish DIR [--name NAME] | search [TEXT] [--sort name|newest|downloads] [--page N] | info UID | install UID[@REQ] [--enable] [--mods-dir DIR]   [--rendezvous ADDR]",
     "  farust mod check DIR [GAME_DIR]   (Phase 116: static checks of a blueprint / ability mod)",
     "  farust mod sandbox DIR UNIT [GAME_DIR] [--enhance A,B] [--with TYPE[xN],..] [--vs TYPE[xN],..] [--distance D] [--seconds S] [--every S] [--teleport X,Z] [--launch] [--seed S]   (Phase 116: headless ability test match)",

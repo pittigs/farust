@@ -1,0 +1,5 @@
+# Phase 113: community rendezvous servers shipped with the game (MULTIPLAYER > COMMUNITY
+# SERVERS). One per line: HOST:PORT, then the display name. Lines starting with # are
+# comments. Players add their own in-game; those are kept in community-servers.txt in the
+# config folder, in the same format. Run your own: docs/SELF-HOSTING.md.
+127.0.0.1:15050 This computer (farust rendezvous)

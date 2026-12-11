@@ -366,6 +366,7 @@ fn fixture_data() -> Vec<String> {
         ]
         .map(str::to_string),
     );
+    v.extend(servers_screen::FIXTURE_TEXT.map(str::to_string));
     v
 }
 
@@ -465,6 +466,7 @@ fn audit_fixture(st: &mut MenuState, game_dir: &Path, lang: &str) {
     st.friends = friends_screen::FriendsPage::new();
     st.watch = watch_live_screen::WatchLivePage::new();
     st.tournaments = tournament_screen::TournamentsPage::new();
+    st.servers = servers_screen::ServersPage::fixture();
     st.mp_rendezvous = "127.0.0.1:15050".into();
     st.mp_join_addr = String::new();
     st.mp_password.clear();
@@ -633,6 +635,7 @@ fn audit_setups() -> Vec<(String, Setup)> {
         ("Friends", screen(ScreenId::Friends)),
         ("WatchLive", screen(ScreenId::WatchLive)),
         ("Tournaments", screen(ScreenId::Tournaments)),
+        ("CommunityServers", screen(ScreenId::CommunityServers)),
         ("Nemesis", screen(ScreenId::Nemesis)),
         (
             "Nemesis/Report",

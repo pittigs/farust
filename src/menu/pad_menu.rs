@@ -360,6 +360,7 @@ impl MenuState {
             FocusField::FriendName => &self.friends.add_name,
             FocusField::WatchCode => &self.watch.code,
             FocusField::KeySearch => &self.keys_search,
+            FocusField::ServerAddr => &self.servers.addr,
             FocusField::None => return String::new(),
         };
         t.clone()
@@ -480,6 +481,11 @@ impl MenuState {
             FocusField::WatchCode => {
                 self.focus = FocusField::None;
                 self.watch_click(watch_live_screen::WatchAct::WatchCode);
+                MenuEvent::None
+            }
+            FocusField::ServerAddr => {
+                self.focus = FocusField::None;
+                self.servers_click(servers_screen::ServersAct::Add);
                 MenuEvent::None
             }
             FocusField::BrowserMap => {

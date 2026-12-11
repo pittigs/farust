@@ -502,6 +502,7 @@ impl MenuState {
             FocusField::MpHostAddr => &self.mp_host_addr,
             FocusField::OptLastHost => &self.draft.last_host,
             FocusField::OptRendezvous => &self.draft.rendezvous_server,
+            FocusField::ServerAddr => &self.servers.addr,
             _ => return None,
         };
         let t = text.trim();

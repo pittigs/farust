@@ -7,6 +7,7 @@
 
 use super::friends_screen::FriendAct;
 use super::options_screen::RowKind;
+use super::servers_screen::ServersAct;
 use super::tournament_screen::TournAct;
 use super::watch_live_screen::WatchAct;
 use super::*;
@@ -56,6 +57,7 @@ fn go_tip(s: ScreenId) -> Tip {
         S::Friends => ("tt.go.friends", "Friends, parties and game invites"),
         S::WatchLive => ("tt.go.watch_live", "Watch matches that are being played right now"),
         S::Tournaments => ("tt.go.tournaments", "Tournament brackets and results"),
+        S::CommunityServers => ("tt.go.servers", "Pick the server for online play or add a community server"),
         S::Nemesis => ("tt.go.nemesis", "The learning AI: turn it on, set its strength, see or delete what it knows"),
         _ => ("tt.go", "Open this screen"),
     }
@@ -211,7 +213,8 @@ impl MenuState {
             | Action::RefreshMods
             | Action::ProfileRefresh
             | Action::Watch(WatchAct::Refresh)
-            | Action::Tournaments(TournAct::Refresh) => Some((t(REFRESH), Some("F5".into()))),
+            | Action::Tournaments(TournAct::Refresh)
+            | Action::Servers(ServersAct::Refresh) => Some((t(REFRESH), Some("F5".into()))),
             Action::BrowserMode
             | Action::BrowserFree
             | Action::BrowserRating
@@ -239,7 +242,8 @@ impl MenuState {
             | Action::FrPickFound(_)
             | Action::DropItem(_)
             | Action::Watch(WatchAct::Row(_))
-            | Action::Tournaments(TournAct::Select(_)) => plain(ROW),
+            | Action::Tournaments(TournAct::Select(_))
+            | Action::Servers(ServersAct::Row(_)) => plain(ROW),
 
             // Patch notes / replays / playtest / analysis
             Action::PatchNotesScroll(_)
@@ -318,6 +322,13 @@ impl MenuState {
             Action::Watch(wa) => match wa {
                 WatchAct::Watch | WatchAct::WatchCode => Some((t(WATCH), enter)),
                 WatchAct::Preset => Some((t(CYCLE), arrows)),
+                #[allow(unreachable_patterns)]
+                _ => None,
+            },
+            Action::Servers(sa) => match sa {
+                ServersAct::Add => plain(("tt.server_add", "Add the typed server address to your list")),
+                ServersAct::Remove => plain(("tt.server_remove", "Remove this server from your list")),
+                ServersAct::Use => Some((t(("tt.server_use", "Use this server for online play")), enter)),
                 #[allow(unreachable_patterns)]
                 _ => None,
             },
