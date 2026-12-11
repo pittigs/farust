@@ -1249,7 +1249,8 @@ pub fn forget_in(dir: &Path, profile: &str) -> bool {
     }
     // Not `existed || ...`: that skipped the bandit file whenever a model existed.
     let bandit = bandit::forget_bandit_in(dir, profile);
-    existed || bandit
+    let micro = micro::forget_micro_in(dir, profile); // Phase 136
+    existed || bandit || micro
 }
 
 /// Which army of `rep` belongs to `profile`: a unique army named like the
@@ -1332,6 +1333,9 @@ pub fn cmd_nemesis(args: &[String]) -> Result<(), String> {
          \x20      farust nemesis plan [PROFILE] [--seed N]  (Phase 134: the bandit's pick vs this human)\n\
          \x20      farust nemesis result [PROFILE] PLAN win|loss|draw [--context KEY]  (Phase 134: between-match learning)";
     let sub = args.get(2).map(String::as_str).ok_or(USAGE)?;
+    if sub == "micro" {
+        return micro_arena::cmd_micro(args); // Phase 136
+    }
     let flag = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).cloned();
     let has = |k: &str| args.iter().any(|a| a == k);
     // Profile selector, as the other profile commands use: first non-flag
@@ -1364,7 +1368,8 @@ pub fn cmd_nemesis(args: &[String]) -> Result<(), String> {
             let plans: Vec<String> = crate::skirmish_ai::strategy_names().iter().map(|s| s.to_string()).collect();
             let match_seed: u64 = flag("--seed").and_then(|s| s.parse().ok()).unwrap_or(0);
             let seed = state.pick_seed(&context, match_seed);
-            let (plan, _) = state.pick(&context, &plans, seed).ok_or("nemesis bandit has no plans to pick from")?;
+            let (plan, _) =
+                state.pick_robust(&context, &plans, seed).ok_or("nemesis bandit has no plans to pick from")?;
             println!(
                 "nemesis plan vs {profile}: {plan} (context {context}, seed {seed:016x}, {} games in this context)",
                 state.context_games(&context)
@@ -1481,7 +1486,10 @@ pub fn cmd_nemesis(args: &[String]) -> Result<(), String> {
 }
 
 pub mod bandit;
+pub mod micro;
+pub mod micro_arena;
 pub mod predict;
+pub mod robust;
 pub mod session;
 
 #[cfg(test)]

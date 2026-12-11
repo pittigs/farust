@@ -1,0 +1,9 @@
+-- MA12 Striker (UEF T1 tank). Merge patch: only the listed values change.
+UnitBlueprint {
+    Merge = true,
+    BlueprintId = "UEL0201",
+    Defense = {
+        Health = 330,
+        MaxHealth = 330,
+    },
+}

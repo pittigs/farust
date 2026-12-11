@@ -64,6 +64,13 @@ oldest-first beyond the storage quota) and mod bundles under `--mods-dir` (Phase
 - Rate-limit counters (Phase 110): per name (friend requests, invites, queue joins, reports)
   or per client IP address (lobby creation), a timestamp per action, dropped after the
   window (at most one hour).
+- Relay nodes (Phase 113): each registered node's public relay address, capacity and current
+  tunnel count. Dropped 20 seconds after its last status report. Tunnels waiting for a relay
+  node (tunnel id and two one-time join secrets) are kept until both players joined, at most
+  15 seconds. The relay node itself keeps only the open tunnel pairs, never names or codes.
+- Operations counters (Phase 113): aggregate counts only (connections, tunnels, relayed
+  bytes, server-info queries, uptime) for `/metrics` and the community server list. No names,
+  codes, tokens or addresses. The server name and MOTD come from the operator's command line.
 
 ## Deletion
 

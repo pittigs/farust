@@ -990,6 +990,11 @@ impl Matchmaker {
         Self { cfg, inner: Mutex::new(MmInner::default()), cond: Condvar::new(), store, flags: Mutex::default() }
     }
 
+    /// Phase 113: players waiting in the ranked queue (metrics; a count only).
+    pub(super) fn queued(&self) -> usize {
+        self.inner.lock().map(|g| g.queue.len()).unwrap_or(0)
+    }
+
     /// Phase 110: hands every result-mismatch flag raised since the last call to `f`, holding
     /// the flag lock throughout (a concurrent caller returns only after they were handled).
     pub(super) fn drain_flags(&self, mut f: impl FnMut(super::moderation::ResultFlag)) {

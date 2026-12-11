@@ -28,12 +28,13 @@
 //! | 16 | 149 | panel_symbols, battlefield_symbols | |
 //! | 17 | 110 | chat_filter | |
 //! | 18 | 174 | hints, hints_seen | `key.toggle_ai=F1` → `Ctrl+F1` (F1 opens the hotkey overlay now) |
+//! | 19 | 117 | telemetry, telemetry_url | |
 //!
 //! Unknown keys are not dropped here: [`crate::settings::Settings::parse`] keeps them verbatim
 //! (and reports them), so a file from a newer version survives a save by this one.
 
 /// The current settings format.
-pub const SCHEMA_VERSION: u32 = 18;
+pub const SCHEMA_VERSION: u32 = 19;
 
 /// One settings format: the keys its options screen introduced.
 #[derive(Debug, Clone, Copy)]
@@ -44,7 +45,7 @@ pub struct Format {
     pub added: &'static [&'static str],
 }
 
-pub const FORMATS: [Format; 18] = [
+pub const FORMATS: [Format; 19] = [
     Format {
         schema: 1,
         phase: "20",
@@ -103,6 +104,7 @@ pub const FORMATS: [Format; 18] = [
     Format { schema: 16, phase: "149", added: &["panel_symbols", "battlefield_symbols"] },
     Format { schema: 17, phase: "110", added: &["chat_filter"] },
     Format { schema: 18, phase: "174", added: &["hints", "hints_seen"] },
+    Format { schema: 19, phase: "117", added: &["telemetry", "telemetry_url"] },
 ];
 
 /// One `key=value` line of the file.
@@ -453,6 +455,15 @@ mod tests {
                     assert_eq!(ai, vec!["Ctrl+F1".to_string()]);
                     assert!(s.keys.conflicts_with(KA::HotkeyOverlay).is_empty(), "{:?}", s.keys.conflicts());
                     assert!(s.hints && s.hints_seen.is_empty(), "first-time hints start on");
+                }),
+            ),
+            (
+                "v18_phase174.ini",
+                18,
+                Box::new(|s: &Settings| {
+                    assert!(s.hints && s.hints_seen == "adjacency");
+                    assert!(!s.telemetry, "Phase 117 telemetry defaults off (strictly opt-in)");
+                    assert!(s.telemetry_url.is_empty(), "Phase 117 telemetry_url has no default server");
                 }),
             ),
             (

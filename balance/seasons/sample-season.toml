@@ -1,0 +1,25 @@
+# Phase 118 sample A / B ladder season (NOT scheduled; no matchmaker runs it yet).
+# Every ladder match of the season plays one arm, picked deterministically from the season id
+# and the match id (`farust balance-patch season balance/seasons/sample-season.toml --arm-of 42`).
+# Arm A is the control (stock rules); arm B loads the listed patch directories as rulesets.
+# Results (one `key=value` line per match: season, arm, map, factions, winner) are aggregated
+# with `farust balance-patch season <this file> RESULTS...` and cited by later patches as
+# `[[evidence]] kind = "ladder"`.
+
+[season]
+id = "sample-season"
+title = "Sample season: control vs the sample Striker patch"
+base_rules = 31
+status = "sample"
+starts = ""
+ends = ""
+
+[[arm]]
+name = "A"
+share = 50
+patches = []
+
+[[arm]]
+name = "B"
+share = 50
+patches = ["balance/samples/sample-striker-v1.0.0"]

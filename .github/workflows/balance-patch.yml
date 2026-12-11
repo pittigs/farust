@@ -1,0 +1,89 @@
+# Phase 118: the balance patch pipeline. Every sample patch in balance/samples (none of which is
+# part of the shipped balance) runs data change -> parity harness -> self-play tuner check ->
+# release notes. The notes are uploaded as an artifact.
+# Gated: a failing gate fails the job.
+#
+#   synthetic  GitHub-hosted, no game data: `farust balance-patch run --synthetic` (synthetic
+#              FA blueprints on a synthetic map). Runs on pushes / PRs that touch code or data.
+#   fa-data    the same on a Forged Alliance install (self-hosted runner with the labels
+#              `self-hosted, farust-fa` and the repository variables FARUST_FA_RUNNER=true,
+#              FARUST_FA_PATH=<install folder>, as in nightly.yml); weekly and on demand.
+#
+# A separate workflow file (not a ci.yml job) so the pipeline can evolve without touching the
+# per-push CI layout; it is not part of the ci-ok status.
+name: Balance patch pipeline
+
+on:
+  push:
+    paths-ignore: ['docs/**', '**/*.md']
+  pull_request:
+    paths-ignore: ['docs/**', '**/*.md']
+  schedule:
+    - cron: '41 3 * * 0'
+  workflow_dispatch:
+
+concurrency:
+  group: balance-patch-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  synthetic:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      FA_PATH: /nonexistent
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: balance-patch
+      - name: Build
+        run: cargo build --release --locked
+      - name: Sample patches through the pipeline (synthetic data)
+        shell: bash
+        run: |
+          status=0
+          for dir in balance/samples/*/; do
+            dir="${dir%/}"
+            target/release/farust balance-patch run "$dir" --synthetic --threads 4 \
+              --out "target/balance-patch/synthetic/$(basename "$dir")" || status=1
+          done
+          cat target/balance-patch/synthetic/*/release-notes.md >> "$GITHUB_STEP_SUMMARY" || true
+          exit $status
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: balance-patch-synthetic
+          path: target/balance-patch/synthetic
+          if-no-files-found: ignore
+
+  fa-data:
+    if: vars.FARUST_FA_RUNNER == 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    runs-on: [self-hosted, farust-fa]
+    timeout-minutes: 120
+    env:
+      FA_PATH: ${{ vars.FARUST_FA_PATH }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: cargo build --release --locked
+      - name: Sample patches through the pipeline (FA install)
+        shell: bash
+        run: |
+          status=0
+          for dir in balance/samples/*/; do
+            dir="${dir%/}"
+            target/release/farust balance-patch run "$dir" --out "target/balance-patch/fa/$(basename "$dir")" || status=1
+          done
+          exit $status
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: balance-patch-fa-data
+          path: target/balance-patch/fa
+          if-no-files-found: ignore

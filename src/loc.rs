@@ -1158,6 +1158,7 @@ pub fn init(game_dir: &Path) {
 }
 
 /// Switches the active language code at runtime (used when saving Options or in tests).
+#[cfg_attr(test, allow(dead_code))]
 pub fn set_language(code: &str) {
     let norm = normalize_lang(code);
     if let Ok(mut g) = ACTIVE.write() {

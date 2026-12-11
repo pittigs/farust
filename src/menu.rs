@@ -29,6 +29,7 @@ mod patch_notes_screen;
 mod playtest_screen;
 mod playthrough;
 mod profile_screen;
+mod servers_screen;
 mod shell;
 mod steam_screen;
 mod tooltips;
@@ -71,7 +72,8 @@ pub use first_run_screens::FirstRunStep;
 #[cfg(test)]
 pub use focus_audit::FocusWalk;
 pub use focus_audit::{
-    AuditState, MenuLatencyRow, audit_states, pad_states_wanted, run_menu_latency_probe, run_menu_profile,
+    AuditState, MenuLatencyRow, audit_states, bench_menu_shell, pad_states_wanted, run_menu_latency_probe,
+    run_menu_profile,
 };
 
 const UNIT_CAPS: [u32; 6] = [250, 500, 1000, 1500, 2000, 0];
@@ -258,6 +260,8 @@ pub enum ScreenId {
     WatchLive,
     /// Phase 108: tournaments and brackets on the rendezvous.
     Tournaments,
+    /// Phase 113: community rendezvous servers (ONLINE -> COMMUNITY SERVERS).
+    CommunityServers,
     /// Phase 137: the learning AI's settings, privacy controls and post-game report.
     Nemesis,
 }
@@ -297,9 +301,10 @@ impl FromStr for ScreenId {
             "friends" | "party" => Ok(ScreenId::Friends),
             "watch-live" | "watch" | "live" | "broadcasts" => Ok(ScreenId::WatchLive),
             "tournaments" | "tournament" => Ok(ScreenId::Tournaments),
+            "servers" | "community-servers" | "community" => Ok(ScreenId::CommunityServers),
             "nemesis" => Ok(ScreenId::Nemesis),
             other => Err(format!(
-                "unknown menu screen '{other}' (main, skirmish, factions, multiplayer, mp-lobby, replays, mods, options, keys, campaign, briefing, debrief, profile, lobbies, mod-browser, first-run, first-run-browse, first-run-hardware, first-run-language, first-run-start, patch-notes, steam, challenges, challenge-result, achievements, analysis, playtest, friends, tournaments, watch-live, nemesis)"
+                "unknown menu screen '{other}' (main, skirmish, factions, multiplayer, mp-lobby, replays, mods, options, keys, campaign, briefing, debrief, profile, lobbies, mod-browser, first-run, first-run-browse, first-run-hardware, first-run-language, first-run-start, patch-notes, steam, challenges, challenge-result, achievements, analysis, playtest, friends, tournaments, watch-live, servers, nemesis)"
             )),
         }
     }
@@ -313,6 +318,26 @@ fn watch_live_button(f: &Frame) -> Rect {
 
 /// Phase 107: minimum broadcast delays a hub host can pick (seconds; 0 = server default).
 const BROADCAST_MIN_DELAYS: [u64; 6] = [0, 30, 60, 120, 300, 600];
+
+/// Phase 120: cold-start measurement mode for `farust cold-start`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartupProbe {
+    /// Open the real interactive menu window, present the first frame, print timings and exit.
+    Window,
+    /// Run full menu init + first Canvas draw + CPU software rasterise without a window/GPU.
+    Headless,
+}
+
+#[derive(Debug, Clone, Default)]
+struct StartupTimings {
+    settings_loc_ms: f64,
+    fonts_ms: f64,
+    images_ms: f64,
+    scan_maps_ms: f64,
+    state_other_ms: f64,
+    replays_mods_ms: f64,
+    window_gpu_ms: f64,
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct MenuOptions {
@@ -334,6 +359,8 @@ pub struct MenuOptions {
     pub preedit: Option<String>,
     /// Phase 169: main-menu hub to open (`--hub play|online|library|commander`).
     pub hub: Option<shell::Hub>,
+    /// Phase 120: measure cold start to interactive menu and exit after the first frame.
+    pub startup_probe: Option<StartupProbe>,
 }
 
 /// Phase 169: parses a main-menu hub name (`--hub`).
@@ -398,7 +425,39 @@ pub fn run(game_dir: &Path, opts: MenuOptions) -> Result<(), String> {
         return crate::play::run_play_window(Some(game_dir), session, map, meshes, w, h);
     }
 
+    if opts.startup_probe == Some(StartupProbe::Headless) {
+        let (w, h) = opts.size.unwrap_or(state.settings.resolution);
+        let t_frame = Instant::now();
+        let ui_scale = settings::ui_scale_for(w, h);
+        let mut canvas = Canvas::new_scaled(w as f32, h as f32, ui_scale, &state.fonts, &state.images, None);
+        state.draw(&mut canvas);
+        let img = crate::ui_audit::rasterize(&canvas.batches, &state.fonts, &state.images, w, h);
+        std::hint::black_box(img.pixels.first());
+        let first_frame_ms = t_frame.elapsed().as_secs_f64() * 1000.0;
+        let t = &state.startup_timings;
+        let sample = crate::perf_budget::ColdStartSample {
+            mode: "headless".into(),
+            external_wall_ms: 0.0,
+            process_total_ms: crate::process_start().elapsed().as_secs_f64() * 1000.0,
+            settings_loc_ms: t.settings_loc_ms,
+            fonts_ms: t.fonts_ms,
+            images_ms: t.images_ms,
+            scan_maps_ms: t.scan_maps_ms,
+            state_other_ms: t.state_other_ms,
+            replays_mods_ms: t.replays_mods_ms,
+            window_gpu_ms: 0.0,
+            first_frame_ms,
+            peak_rss_kib: crate::perf_budget::peak_rss_kib(),
+            screen: format!("{:?}", state.screen),
+            adapter: "cpu-raster".into(),
+            maps_found: state.map_count,
+        };
+        println!("{}", sample.to_json());
+        return Ok(());
+    }
+
     let size = opts.size.unwrap_or(state.settings.resolution);
+    let t_ev = Instant::now();
     let event_loop = EventLoop::new().map_err(|e| format!("failed to create event loop: {e}"))?;
     let mut app = ShellApp {
         state,
@@ -417,6 +476,8 @@ pub fn run(game_dir: &Path, opts: MenuOptions) -> Result<(), String> {
         last_typed: None,
         tip_wait: false,
         pad: MenuPad::default(),
+        startup_probe_window: opts.startup_probe == Some(StartupProbe::Window),
+        ev_loop_create_ms: t_ev.elapsed().as_secs_f64() * 1000.0,
     };
     event_loop.run_app(&mut app).map_err(|e| format!("menu event loop error: {e}"))?;
     if let Some(err) = app.init_err {
@@ -463,6 +524,7 @@ pub(crate) enum FocusField {
     OptLastHost,
     /// Phase 93: Options -> Network / Interface text rows.
     OptRendezvous,
+    OptTelemetryUrl,
     OptMapsDir,
     OptModsDir,
     ReplaySearch,
@@ -482,6 +544,8 @@ pub(crate) enum FocusField {
     WatchCode,
     /// Phase 174: Keys screen search.
     KeySearch,
+    /// Phase 113: address typed on COMMUNITY SERVERS.
+    ServerAddr,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -645,6 +709,8 @@ enum Action {
     CycleMpBroadcastMinDelay,
     /// Phase 108: TOURNAMENTS page clicks.
     Tournaments(tournament_screen::TournAct),
+    /// Phase 113: COMMUNITY SERVERS page clicks.
+    Servers(servers_screen::ServersAct),
     // Phase 84 profile page
     ProfileRefresh,
     ProfileMode,
@@ -749,6 +815,8 @@ struct MenuState {
     mp_broadcast_min: usize,
     /// Phase 108: tournaments listing (fetched from the rendezvous on a worker thread).
     tournaments: tournament_screen::TournamentsPage,
+    /// Phase 113: community rendezvous servers and their probe results.
+    servers: servers_screen::ServersPage,
     /// Phase 85: lobby password typed on the hub / browser.
     mp_password: String,
     /// Phase 85: client-side chat mute list (persisted).
@@ -790,10 +858,14 @@ struct MenuState {
     motion: std::cell::RefCell<crate::menu_motion::MenuMotion>,
     /// Phase 169: menu sound queued by the last input (the window plays it).
     cue: Option<&'static str>,
+    /// Phase 120: stage-by-stage cold-start timings recorded during `MenuState::new`.
+    startup_timings: StartupTimings,
 }
 
 impl MenuState {
     fn new(game_dir: &Path, opts: &MenuOptions) -> Result<Self, String> {
+        let mut timings = StartupTimings::default();
+        let t_stage = Instant::now();
         #[cfg(not(test))]
         let settings = {
             let s = settings::settings_path().map(|p| settings::load_upgrading(&p)).unwrap_or_default();
@@ -805,10 +877,17 @@ impl MenuState {
 
         #[cfg(not(test))]
         crate::loc::init(game_dir);
+        timings.settings_loc_ms = t_stage.elapsed().as_secs_f64() * 1000.0;
 
+        let t_stage = Instant::now();
         let fonts = Fonts::load(game_dir);
-        let images = first_run_screens::load_menu_images(game_dir);
+        timings.fonts_ms = t_stage.elapsed().as_secs_f64() * 1000.0;
 
+        let t_stage = Instant::now();
+        let images = first_run_screens::load_menu_images(game_dir);
+        timings.images_ms = t_stage.elapsed().as_secs_f64() * 1000.0;
+
+        let t_stage = Instant::now();
         let seed = opts.seed.unwrap_or(crate::sim::DEFAULT_SEED);
         let initial_map = opts.initial_map.as_deref().unwrap_or("SCMP_001");
         let lobby = lobby::scan_maps(game_dir).ok().map(|maps| {
@@ -838,6 +917,8 @@ impl MenuState {
             }
             l
         });
+        timings.scan_maps_ms = t_stage.elapsed().as_secs_f64() * 1000.0;
+        let t_other = Instant::now();
         let map_count = lobby.as_ref().map(|l| l.maps.len()).unwrap_or(0);
         let vault_dir = vault::default_vault_dir();
         let rendezvous = settings::effective_rendezvous(Some(&settings));
@@ -898,6 +979,7 @@ impl MenuState {
             mp_broadcast: false,
             mp_broadcast_min: 2,
             tournaments: tournament_screen::TournamentsPage::new(),
+            servers: servers_screen::ServersPage::new(),
             mp_password: String::new(),
             mutes: if cfg!(test) {
                 crate::lobby_ii::MuteList::in_memory()
@@ -927,10 +1009,13 @@ impl MenuState {
             nav: Default::default(),
             motion: Default::default(),
             cue: None,
+            startup_timings: timings,
         };
+        st.startup_timings.state_other_ms = t_other.elapsed().as_secs_f64() * 1000.0;
         // Phase 96: opt-in update check on a background thread (never blocks startup).
         if opts.snapshot.is_none() {
             st.update.start(settings::update_check());
+            crate::telemetry::spawn_flush_if_enabled();
         }
         match st.screen {
             ScreenId::Playtest | ScreenId::Nemesis => st.navigate(st.screen),
@@ -1015,6 +1100,7 @@ impl MenuState {
             }
             _ => {}
         }
+        let t_rm = Instant::now();
         #[cfg(not(test))]
         {
             st.refresh_replays(opts.screen == ScreenId::Replays);
@@ -1028,6 +1114,7 @@ impl MenuState {
         st.seed_nav_stack();
         st.ensure_battle_backdrop();
         st.ensure_lobby_preview_image();
+        st.startup_timings.replays_mods_ms = t_rm.elapsed().as_secs_f64() * 1000.0;
         if let Some(lobby) = opts.connect_lobby.as_deref().and_then(crate::steam_net::parse_connect_string) {
             // Phase 86: `+connect_lobby <Steam lobby id>` (Steam launch / invite).
             st.join_steam_lobby(lobby);
@@ -1542,6 +1629,7 @@ impl MenuState {
             }
             ScreenId::Friends => self.friends_entered(),
             ScreenId::WatchLive => self.watch_entered(),
+            ScreenId::CommunityServers => self.servers_entered(),
             ScreenId::Tournaments => {
                 self.set_status(crate::loc::tr("ui.tournaments.loading", "Loading tournaments..."), false);
                 #[cfg(not(test))]
@@ -1702,6 +1790,7 @@ impl MenuState {
             ScreenId::Friends => self.draw_friends(c),
             ScreenId::WatchLive => self.draw_watch(c),
             ScreenId::Tournaments => self.draw_tournaments(c),
+            ScreenId::CommunityServers => self.draw_servers(c),
             ScreenId::LobbyBrowser => self.draw_browser(c),
             ScreenId::ModBrowser => self.draw_mod_browser(c),
             ScreenId::FirstRun(_) => self.draw_first_run(c),
@@ -1797,6 +1886,7 @@ impl MenuState {
             ScreenId::Friends => self.friends_widgets(w, h),
             ScreenId::WatchLive => self.watch_widgets(w, h),
             ScreenId::Tournaments => self.tournaments_widgets(w, h),
+            ScreenId::CommunityServers => self.servers_widgets(w, h),
             ScreenId::LobbyBrowser => self.browser_widgets(w, h),
             ScreenId::ModBrowser => self.mod_browser_widgets(w, h),
             ScreenId::FirstRun(_) => self.first_run_widgets(w, h),
@@ -3528,6 +3618,7 @@ impl MenuState {
                 self.mp_broadcast_min = (self.mp_broadcast_min + 1) % BROADCAST_MIN_DELAYS.len();
             }
             Action::Tournaments(a) => self.tournaments_click(a),
+            Action::Servers(a) => self.servers_click(a),
             Action::ProfileRefresh | Action::ProfileMode | Action::ProfileOpt | Action::ProfileExport => {
                 self.profile_click(act)
             }
@@ -4039,6 +4130,8 @@ impl MenuState {
                     );
                     // Phase 96: turning the update check on starts it now.
                     self.update.start(settings::with_env(self.settings.clone()).update_check);
+                    // Phase 117: flush locally queued telemetry if the player opted in.
+                    crate::telemetry::spawn_flush_if_enabled();
                     return MenuEvent::SettingsChanged;
                 }
             }
@@ -4056,11 +4149,13 @@ impl MenuState {
         let name = validate_name(&self.draft.player_name)?;
         let last_host = validate_host_addr(&self.draft.last_host)?;
         let rendezvous = validate_host_addr(&self.draft.rendezvous_server)?;
+        let telemetry_url = crate::telemetry::validate_telemetry_url(&self.draft.telemetry_url)?;
         let maps_dir = settings::validate_game_dir(&self.draft.maps_dir)?;
         let mods_dir = settings::validate_game_dir(&self.draft.mods_dir)?;
         self.draft.player_name = name;
         self.draft.last_host = last_host;
         self.draft.rendezvous_server = rendezvous;
+        self.draft.telemetry_url = telemetry_url;
         let folders_changed = maps_dir != self.settings.maps_dir || mods_dir != self.settings.mods_dir;
         self.draft.maps_dir = maps_dir;
         self.draft.mods_dir = mods_dir;
@@ -4242,6 +4337,7 @@ impl MenuState {
             FocusField::OptPlayerName => Some(&mut self.draft.player_name),
             FocusField::OptLastHost => Some(&mut self.draft.last_host),
             FocusField::OptRendezvous => Some(&mut self.draft.rendezvous_server),
+            FocusField::OptTelemetryUrl => Some(&mut self.draft.telemetry_url),
             FocusField::OptMapsDir => Some(&mut self.draft.maps_dir),
             FocusField::OptModsDir => Some(&mut self.draft.mods_dir),
             FocusField::ReplaySearch => Some(&mut self.replay_search),
@@ -4254,6 +4350,7 @@ impl MenuState {
             FocusField::FriendName => Some(&mut self.friends.add_name),
             FocusField::WatchCode => Some(&mut self.watch.code),
             FocusField::KeySearch => Some(&mut self.keys_search),
+            FocusField::ServerAddr => Some(&mut self.servers.addr),
             FocusField::None => None,
         }
     }
@@ -4356,6 +4453,9 @@ struct ShellApp {
     tip_wait: bool,
     /// Phase 111: the gamepad in the menus.
     pad: MenuPad,
+    /// Phase 120: exit immediately after the first presented menu frame and print timings.
+    startup_probe_window: bool,
+    ev_loop_create_ms: f64,
 }
 
 /// Phase 111: gamepad polling of the menu window.
@@ -4513,7 +4613,9 @@ impl ShellApp {
     }
 
     fn open_menu_window(&mut self, event_loop: &ActiveEventLoop) -> Result<(), String> {
+        let t_win = Instant::now();
         let gpu = WindowGpu::create(event_loop, crate::GAME_NAME, self.size, &self.state.fonts)?;
+        self.state.startup_timings.window_gpu_ms = self.ev_loop_create_ms + t_win.elapsed().as_secs_f64() * 1000.0;
         settings::set_ui_dpi(gpu.window.scale_factor());
         // Phase 169: an interactive window animates screen changes.
         self.state.nav.animate = true;
@@ -4820,6 +4922,7 @@ impl ApplicationHandler for ShellApp {
         let steam_dirty = self.state.poll_steam(matches!(self.active, ActiveMode::Match(_)));
         let profile_dirty = self.state.poll_profile();
         let tournaments_dirty = self.state.poll_tournaments();
+        let servers_dirty = self.state.poll_servers();
         let friends_dirty = self.state.poll_friends(self.state.menu_presence());
         // Phase 107: WATCH LIVE list / feed; a connected feed opens the match window.
         let watch_dirty = self.state.poll_watch();
@@ -4876,6 +4979,7 @@ impl ApplicationHandler for ShellApp {
                 || steam_dirty
                 || profile_dirty
                 || tournaments_dirty
+                || servers_dirty
                 || friends_dirty
                 || watch_dirty
                 || browser_dirty
@@ -5312,10 +5416,37 @@ impl ApplicationHandler for ShellApp {
                 redraw = true;
             }
             WindowEvent::RedrawRequested => {
+                let t_frame = Instant::now();
                 let mut canvas =
                     Canvas::new_scaled(pw, ph, ui_scale, &self.state.fonts, &self.state.images, self.hover);
                 self.state.draw(&mut canvas);
                 gpu.render(&canvas);
+                if self.startup_probe_window {
+                    gpu.wait_idle();
+                    let first_frame_ms = t_frame.elapsed().as_secs_f64() * 1000.0;
+                    let t = &self.state.startup_timings;
+                    let sample = crate::perf_budget::ColdStartSample {
+                        mode: "window".into(),
+                        external_wall_ms: 0.0,
+                        process_total_ms: crate::process_start().elapsed().as_secs_f64() * 1000.0,
+                        settings_loc_ms: t.settings_loc_ms,
+                        fonts_ms: t.fonts_ms,
+                        images_ms: t.images_ms,
+                        scan_maps_ms: t.scan_maps_ms,
+                        state_other_ms: t.state_other_ms,
+                        replays_mods_ms: t.replays_mods_ms,
+                        window_gpu_ms: t.window_gpu_ms,
+                        first_frame_ms,
+                        peak_rss_kib: crate::perf_budget::peak_rss_kib(),
+                        screen: format!("{:?}", self.state.screen),
+                        adapter: gpu.adapter_name.clone(),
+                        maps_found: self.state.map_count,
+                    };
+                    println!("{}", sample.to_json());
+                    self.startup_probe_window = false;
+                    event_loop.exit();
+                    return;
+                }
             }
             _ => {}
         }
@@ -5664,22 +5795,33 @@ fn build_skirmish_from_menu(
     // or the base portfolio without one; the snapshot goes into the replay header.
     let nem_armies: Vec<crate::skirmish::ArmyId> =
         levels.iter().filter(|l| l.1 == Difficulty::Nemesis).map(|l| l.0).collect();
-    let (nem_setups, strength) = if nem_armies.is_empty() {
-        (Vec::new(), 100)
+    let (nem_setups, strength, micro) = if nem_armies.is_empty() {
+        (Vec::new(), 100, None)
     } else {
         let dir = crate::nemesis::nemesis_dir();
         let prefs = crate::nemesis::session::Prefs::load(&dir);
         let profile = prefs.profile_for(&crate::settings::input_settings().player_name);
-        (crate::nemesis::session::menu_setups(&dir, &profile, &nem_armies, session.world.seed()), prefs.strength)
+        let setups = crate::nemesis::session::menu_setups(&dir, &profile, &nem_armies, session.world.seed());
+        // Phase 136: the learned engagement policy rides along with a model setup.
+        let micro = if setups.is_empty() { None } else { crate::nemesis::micro::menu_policy(&dir, &profile) };
+        (setups, prefs.strength, micro)
     };
     if let Some(rec) = session.recorder.as_mut() {
         rec.nemesis = crate::nemesis::session::entries(&nem_setups);
+        if let Some(row) = &micro {
+            crate::nemesis::micro::attach_to_entries(&mut rec.nemesis, row);
+        }
     }
     let ais = levels
         .iter()
         .map(|&(army, d)| match d {
             Difficulty::Nemesis => {
-                crate::nemesis::session::equip(army, nem_setups.iter().find(|s| s.army == army), strength)
+                let setup = nem_setups.iter().find(|s| s.army == army);
+                let ai = crate::nemesis::session::equip(army, setup, strength);
+                match (&micro, setup) {
+                    (Some(row), Some(_)) => ai.with_micro(row.params),
+                    _ => ai,
+                }
             }
             d => ScriptedAi::with_difficulty(army, d),
         })
@@ -6004,6 +6146,7 @@ mod tests {
             ScreenId::Factions,
             ScreenId::Friends,
             ScreenId::WatchLive,
+            ScreenId::CommunityServers,
         ] {
             st.screen = screen;
             let mut c = Canvas::new(1280.0, 800.0, &st.fonts, &st.images, Some((200.0, 200.0)));
@@ -6492,6 +6635,7 @@ mod tests {
             ScreenId::Factions,
             ScreenId::Friends,
             ScreenId::WatchLive,
+            ScreenId::CommunityServers,
             ScreenId::FirstRun(FirstRunStep::Install),
             ScreenId::FirstRun(FirstRunStep::Browse),
             ScreenId::FirstRun(FirstRunStep::Hardware),

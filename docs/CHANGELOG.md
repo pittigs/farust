@@ -10,6 +10,81 @@ of every phase are in `docs/PLAN.md`.
 
 ### rules v29 — current (protocol v31, replay header v9, settings schema 16)
 
+- **Phase 117: opt-in anonymous telemetry & perf dashboards** (no rules or protocol change;
+  settings schema 19). Strictly **off by default** (`telemetry=false`, `telemetry_url=` empty
+  with no hard-coded production server; Options → Network, `FARUST_TELEMETRY`,
+  `FARUST_TELEMETRY_URL`). When opted in, finished sessions queue stateless anonymous JSON
+  summaries matching the single published schema `docs/telemetry-schema-v1.json` (frame-time
+  percentiles, GPU model, graphics preset, OS/arch, build version and path-free anonymized
+  crash signatures — no install ID, player name, account/Steam ID, IP, file paths, replays or
+  chat). Players can inspect the exact payload (`SHOW PAYLOAD` / `farust telemetry show`) and
+  delete the local queue (`DELETE QUEUE` / `farust telemetry clear`). Adds a hostile-input-hardened
+  self-hostable receiver (`farust telemetry serve`) that enforces 90-day retention without
+  storing or logging sender IP addresses and serves an aggregates-only public dashboard (`GET /`,
+  `GET /v1/summary.json`, plus static export `farust telemetry dashboard`), documented in
+  `docs/PRIVACY.md`.
+- **Phase 118: balance patch pipeline** (no rules or protocol change). Balance changes can
+  now be shipped as small balance patches. A patch is a directory with a manifest
+  (version, changelog, gates, cited evidence) and merge-only unit blueprint edits. It is
+  loaded like a mod, and replays record it. `farust balance-patch run DIR` checks it in one
+  go and writes release notes. The checks are: the data diff and changelog coverage; the
+  Phase 97 parity harness on the changed units before and after; and Phase 79 self-play
+  on the old and new rules (win rate per pairing, plus the tuned AI against its tuning
+  anchor). `--synthetic` runs the same without FA data, and a new CI workflow does so for
+  every sample. A / B ladder seasons are defined in `balance/seasons/`.
+  `farust balance-patch season` sums up results per arm, so later patches can cite player
+  data. The matchmaker does not assign arms yet. The shipped balance is unchanged: the
+  sample (MA12 Striker health 300 → 330) is a sample only. How-to:
+  `docs/BALANCE-PATCHES.md`.
+- **Phase 120: performance & memory budget gates II** (no rules or protocol change). New
+  `farust perf-budget` measures frame time, render/sim split, load time, and exact peak live
+  heap bytes (`HeapTracker` in the global allocator) across four zero-FA-data bench scenes
+  (`sim_battle`, `render_crowd`, `content_factions` using `content/farust-content`, and
+  `menu_shell` with software rasterisation) using `CLOCK_THREAD_CPUTIME_ID` on Linux/macOS to
+  filter out scheduler preemption. `scripts/perf-budget-gate.sh` enforces `≤ +10 %` frame-time
+  and `≤ +15 %` heap-memory budgets against the checked-in `tests/perf-budget-baseline.json`
+  (refreshed explicitly via `scripts/perf-budget-rebaseline.sh`) and interleaved base-vs-head
+  rounds; `scripts/perf-bisect.sh` wraps `git bisect run` to isolate regressing commits locally
+  or from `.github/workflows/perf-budget.yml`. New `farust cold-start` measures process launch
+  to interactive menu (0.51–0.78 s on the Linux RTX 5080 reference machine with 60 FA maps,
+  against the 5 s budget). Details in `docs/PERF-BUDGET.md`.
+- **Phase 136: Nemesis micro learning** (no rules or protocol change, replay format
+  unchanged). After each game against the Nemesis level (with learning on) it now also
+  learns how you fight: how often your units step back from an enemy that closes in
+  (kiting), how often you order focus fire, when you pull hurt units out and at what
+  health, and how often your commander joins the fight. It answers with engagement
+  settings trained offline against stand-ins with those habits
+  (`data/ai/micro.txt`): when to fall back as a group, when hurt units leave, how far to
+  chase an enemy that backs off, whether to give ground to an enemy creeping into range,
+  and how much room to give an attacking commander. Every other AI level plays exactly
+  as before. New commands: `farust nemesis micro show|forget|rebuild` (your data),
+  `micro arena|train|test|matrix` (the 20-unit micro test bench). Measured on held-out
+  games: against a kiting stand-in Nemesis's trade efficiency goes from 0.79 to 1.06
+  (+35 %), and it improves against every other stand-in too.
+- **Phase 135: Nemesis robustness against adaptive players** (no rules or protocol
+  change). Nemesis now learns from your newest 15 games only and forgets an old style at
+  once when your last three games all play differently (new opening, another attack
+  target, or a much earlier or later first attack). It also checks its own predictions:
+  when the matches in which it acted on a predicted attack target or time keep going
+  wrong, it stops pre-positioning against them, keeping them only in some matches (at
+  random, at least one in ten) so baiting does not pay. The plan choice weighs recent
+  results more (old games fade) and tries a random plan one game in ten. Measured
+  against scripted players: one that switches style after two losses — Nemesis 87.5 %
+  (hard 36 %); one that baits the prediction — Nemesis 84 % (hard 29 %).
+- **Phase 113: dedicated servers and self-hosting** (no rules or protocol change).
+  - Container: `packaging/docker/` has a container image and a `docker compose` setup for
+    the rendezvous and a relay node. Admin token and relay key are compose secrets. Includes
+    backup and restore scripts. Guide: `docs/SELF-HOSTING.md` (ports, firewall/NAT,
+    Tailscale, public VPS).
+  - Relay nodes: `farust relay` runs a relay node. Nodes register with a rendezvous using a
+    shared key, and new relayed games go to the least-loaded node. Fifty concurrent matches
+    through one node added 0.1–0.4 ms of latency (p95) on one machine.
+  - Monitoring: `farust rendezvous --metrics ADDR` serves `/metrics` (aggregate counts only)
+    and `/healthz`. New `farust healthcheck` and `farust server-info`, and `--name`,
+    `--motd`, `--data-dir`, `--lobbies-per-ip-per-min`.
+  - In the game, the new ONLINE > SERVERS screen lists community servers with their name,
+    message, ping, open games and relay nodes; add your own and pick the one to play on.
+  - Not yet checked: the image has not been built outside CI yet.
 - **Phase 159: Aeon build mercury pool** (no rules or protocol change). Aeon builds now
   show FA's liquid-metal pool. An Aeon structure going up stands in it; an Aeon land, air
   or naval factory has one under the unit on its pad. The mesh, textures and sizes come

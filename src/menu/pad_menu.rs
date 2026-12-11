@@ -348,6 +348,7 @@ impl MenuState {
             FocusField::OptPlayerName => &self.draft.player_name,
             FocusField::OptLastHost => &self.draft.last_host,
             FocusField::OptRendezvous => &self.draft.rendezvous_server,
+            FocusField::OptTelemetryUrl => &self.draft.telemetry_url,
             FocusField::OptMapsDir => &self.draft.maps_dir,
             FocusField::OptModsDir => &self.draft.mods_dir,
             FocusField::ReplaySearch => &self.replay_search,
@@ -360,6 +361,7 @@ impl MenuState {
             FocusField::FriendName => &self.friends.add_name,
             FocusField::WatchCode => &self.watch.code,
             FocusField::KeySearch => &self.keys_search,
+            FocusField::ServerAddr => &self.servers.addr,
             FocusField::None => return String::new(),
         };
         t.clone()
@@ -480,6 +482,11 @@ impl MenuState {
             FocusField::WatchCode => {
                 self.focus = FocusField::None;
                 self.watch_click(watch_live_screen::WatchAct::WatchCode);
+                MenuEvent::None
+            }
+            FocusField::ServerAddr => {
+                self.focus = FocusField::None;
+                self.servers_click(servers_screen::ServersAct::Add);
                 MenuEvent::None
             }
             FocusField::BrowserMap => {

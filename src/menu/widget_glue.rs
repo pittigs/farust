@@ -459,6 +459,7 @@ impl MenuState {
             FocusField::OptMapsDir | FocusField::OptModsDir | FocusField::ReplayDownloadCode => {
                 (CharFilter::Path, 1024)
             }
+            FocusField::OptTelemetryUrl => (CharFilter::Path, 256),
             FocusField::MpChat => (CharFilter::Text, 200),
             _ => (CharFilter::Text, 48),
         }
@@ -498,10 +499,16 @@ impl MenuState {
 
     /// Validation message of a field's current text (`None`: valid or empty).
     pub(super) fn field_error(&self, f: FocusField) -> Option<String> {
+        if f == FocusField::OptTelemetryUrl {
+            return crate::telemetry::validate_telemetry_url(&self.draft.telemetry_url)
+                .err()
+                .map(|_| crate::loc::tr("ui.field.telemetry_url", "Use http:// or https://, or leave empty"));
+        }
         let text = match f {
             FocusField::MpHostAddr => &self.mp_host_addr,
             FocusField::OptLastHost => &self.draft.last_host,
             FocusField::OptRendezvous => &self.draft.rendezvous_server,
+            FocusField::ServerAddr => &self.servers.addr,
             _ => return None,
         };
         let t = text.trim();
@@ -626,6 +633,21 @@ impl MenuState {
                 ))
             }
             Action::Nemesis(nemesis_screen::NemAct::Delete) => Some(self.nemesis_confirmation()),
+            Action::Opt(options_screen::OptRow::TelemetryClear) => {
+                let n = self.telemetry_local_count();
+                (n > 0).then(|| {
+                    Dialog::confirm(
+                        &tr("ui.dlg.telemetry_clear_title", "DELETE TELEMETRY QUEUE?"),
+                        &tr(
+                            "ui.dlg.telemetry_clear_body",
+                            "Remove {n} locally queued telemetry item(s) and pending crash signatures from disk.",
+                        )
+                        .replace("{n}", &n.to_string()),
+                        &tr("ui.dlg.delete", "DELETE"),
+                        &tr("ui.cancel", "CANCEL"),
+                    )
+                })
+            }
             _ => self.shell_confirmation(act),
         }
     }

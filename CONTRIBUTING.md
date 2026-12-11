@@ -79,6 +79,8 @@ Windows (PowerShell): `$env:FA_PATH="C:\nonexistent"; cargo test --release --loc
 | Sim golden from the CLI | `cargo run --release --locked -- sim-run --ticks 10000 --hash` → must print the `sim.selftest_10k` value of `tests/golden-hashes.txt` |
 | Parser fuzzers | `cargo run --release --locked -- fuzz-parsers --no-real --iters 20000` |
 | Perf gate (sim ticks/s vs. base) | `scripts/perf-gate.sh` |
+| Multi-scene perf & memory budget gate | `scripts/perf-budget-gate.sh` (baseline refresh: `scripts/perf-budget-rebaseline.sh`; bisect: `scripts/perf-bisect.sh`; details: [docs/PERF-BUDGET.md](docs/PERF-BUDGET.md)) |
+| Cold start to menu (≤ 5 s budget) | `cargo run --release --locked -- cold-start --window --runs 5` (`--headless` without display/GPU) |
 
 The first build takes a few minutes. `cargo test --release` then compiles the crate once
 more in test mode (another ~2 minutes) before running ~1080 tests, which takes about 2
@@ -96,7 +98,9 @@ clippy for the host, `--features steam` and the Windows / macOS targets, the CLI
 and parser fuzzers, and the perf gate. One `ci-ok` job sums it all up. Long suites (perf-gate
 self-test, long fuzzing, benches, and the FA-data harnesses on an optional self-hosted
 runner) run in [.github/workflows/nightly.yml](.github/workflows/nightly.yml), never on
-every push.
+every push. Multi-scene frame-time, load-time, heap-memory, and cold-start budget gates
+(plus automated regression bisection on failures) run in
+[.github/workflows/perf-budget.yml](.github/workflows/perf-budget.yml).
 
 ## 4. Determinism rules
 
@@ -157,6 +161,12 @@ outcome of existing replays and breaks lockstep with older builds. Such a change
    recorded the new rules version — run it even when no hash moved.
 5. **Say so** in the commit message and in the phase's entry of `docs/PLAN.md` (old and new
    hashes).
+6. **Re-check the balance patches** made for the old rules: `base_rules` in
+   `balance/samples/*/patch.toml` and `balance/seasons/sample-season.toml` must name the new
+   version (the test `balance_patch::tests::sample_is_made_for_this_builds_rules` fails until
+   they do). Run `farust balance-patch run <dir> --synthetic` before changing the number.
+   Patches already played under the old rules keep their `base_rules`; re-validated copies
+   get a new version directory (docs/BALANCE-PATCHES.md).
 
 `farust sim-run --ticks 10000 --hash` (`sim.selftest_10k`, `35db8f2bd7a6faf2` since Phase 4)
 is not expected to change: it exercises the core sim without units that newer rules

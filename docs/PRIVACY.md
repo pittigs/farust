@@ -22,6 +22,12 @@ Your IP address is seen by the server while you are connected (it is needed to c
 and relay their traffic) and, for up to one minute, by the lobby-creation flood limit. It is
 kept in memory only and is never written to disk or logged.
 
+Opening ONLINE > SERVERS (the community server list) asks every listed server for its name,
+message and open-game count. Each of them therefore sees your IP address for that query;
+the query sends nothing else (no name, no key). Only servers shipped with the game and ones
+you added yourself are asked. A relay node of the server you play on sees your IP address
+while it relays your match, like the server itself.
+
 ## What is stored, why, and for how long
 
 Every record the server writes to disk:
@@ -88,3 +94,76 @@ you saw (at most 20 lines) travel with your report. The optional chat word filte
 Reports are kept for 180 days so that repeated abuse can be recognised; the audit log for 365
 days so that moderation decisions can be reviewed. See also the
 [code of conduct](CODE-OF-CONDUCT.md) and, for operators, [`RENDEZVOUS-DATA.md`](RENDEZVOUS-DATA.md).
+
+## Opt-in performance & crash telemetry (Phase 117)
+
+Performance and crash telemetry is **strictly off by default** (`telemetry=false`,
+`telemetry_url=` empty in `settings.ini`). Until you explicitly turn it on in **Options →
+Network** (or set `FARUST_TELEMETRY=1`), the game writes nothing to `<data>/telemetry/` and
+opens no network connection for telemetry. There is **no hard-coded production server**: even
+when turned on, nothing leaves your computer unless you also configure a receiver URL
+(`telemetry_url` / `FARUST_TELEMETRY_URL`).
+
+### Published schema
+
+Every uploaded payload must conform to the single published JSON Schema
+[`docs/telemetry-schema-v1.json`](telemetry-schema-v1.json) (`additionalProperties: false` at
+both the root and `frame_time_ms`; payloads over 8,192 bytes or with any extra field are
+rejected by both the client and the receiver):
+
+| Field | Type / Values | What it records |
+| --- | --- | --- |
+| `schema_version` | integer (`1`) | Payload schema version |
+| `app_version` | semver string (≤ 32 chars) | Engine package version (`0.1.0`) |
+| `build_id` | tag/commit string (≤ 40 chars) | Compile-time build tag or `local` |
+| `rules_version` | integer | Simulation rules version (`RULES_VERSION`) |
+| `os` | `linux` \| `windows` \| `macos` \| `other` | Coarse OS family (no kernel version or hostname) |
+| `arch` | `x86_64` \| `aarch64` \| `other` | Coarse CPU architecture |
+| `gpu_model` | ASCII string (≤ 96 chars, no slashes) | GPU adapter model reported by wgpu (or `unknown`) |
+| `gpu_backend` | `vulkan` \| `dx12` \| `metal` \| `gl` \| `none` \| `other` | Active rendering backend |
+| `gpu_class` | `discrete` \| `integrated` \| `virtual` \| `software` \| `unknown` | Coarse GPU class |
+| `graphics_preset` | `min` \| `low` \| `medium` \| `high` \| `ultra` \| `custom` | Matched graphics preset |
+| `resolution_bucket` | `720p` \| `800p` \| `900p` \| `1080p` \| `1440p` \| `2160p` \| `other` | Coarse vertical resolution bucket |
+| `low_end_mode` | boolean | Whether Low-End Mode was active |
+| `session_kind` | `match` \| `menu` \| `crash_only` | Kind of session summarized |
+| `duration_secs` | integer (`0..=86400`) | Session length in whole seconds |
+| `frame_count` | integer (`0..=100000000`) | Rendered frames measured in the session |
+| `frame_time_ms` | object (`p50`, `p95`, `p99`, `max`, `one_pct_low_fps`, `over_16ms_pct`, `over_33ms_pct`) | Frame-time percentiles (ms), 1% low FPS, and share of frames over 16.7 / 33.3 ms |
+| `sim_tick_ms_p50` | number (`0..=10000`) | Median simulation tick time (ms) |
+| `crash_signatures` | array of ≤ 16 strings (`<kind>:<file_basename>:<line>:<16-hex-sha256>`) | Anonymized crash signatures with all directory paths and raw panic messages stripped |
+
+### What is never collected — and why there is no install ID
+
+Telemetry **never** collects or transmits your player name, account or Steam ID, IP address,
+file paths, hostname, map/replay contents, or chat.
+
+farust uses **no per-install or device ID at all** (stateless, unlinkable session summaries).
+Because the public dashboard only computes aggregates (frame-time percentiles grouped by GPU
+model / graphics preset, and crash signatures by count), linking sessions across time is
+unnecessary. Omitting any persistent identifier eliminates cross-session correlation and
+means there is no identity file on disk to manage or leak.
+
+### Inspecting and deleting local telemetry data
+
+- **See exactly what would be sent**: click **SHOW PAYLOAD** in **Options → Network** or run
+  `farust telemetry show` to inspect the exact JSON payload (works even while telemetry is off,
+  without writing or sending anything).
+- **Delete the local queue**: click **DELETE QUEUE** in **Options → Network** or run
+  `farust telemetry clear` to delete every locally queued summary and pending crash signature.
+
+### Data retention policy (receiver)
+
+When an operator runs the self-hostable receiver (`farust telemetry serve`):
+
+- **No sender IP stored or logged**: incoming IP addresses are used only in memory for a
+  60-second flood-limit window (capped in memory, never written to disk, never printed to logs).
+- **Coarse UTC date only**: each accepted summary is stored in `telemetry-store.ndjson` with
+  its UTC calendar date (`received_day: YYYY-MM-DD`, no time of day) and the validated schema
+  fields only.
+- **90-day retention (default)**: stored summaries older than **90 days** (configurable via
+  `--retention-days`) are automatically pruned and deleted from disk on startup, on every
+  upload, and before every dashboard/summary read. Total stored records are also bounded
+  (`--max-records`, default 100,000, oldest dropped first).
+- **Public aggregates only**: `GET /` (HTML dashboard) and `GET /v1/summary.json` publish
+  only aggregate statistics (frame-time percentiles by GPU model / preset, platform counts,
+  and crash signature counts) — never raw individual submissions.

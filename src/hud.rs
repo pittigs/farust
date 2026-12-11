@@ -6216,8 +6216,7 @@ mod tests {
         }
 
         // Switching active language to German localizes order tooltips and unit card stats.
-        let prev = crate::loc::active_language();
-        crate::loc::set_language("de");
+        crate::loc::set_thread_language(Some("de"));
         let ovc = hud_tooltip(&sess, &layout, HudAction::Order(OrderKind::Overcharge));
         assert!(ovc[0].contains("Überladen"), "{ovc:?}");
         assert!(ovc.iter().any(|l| l.contains("Überladungsschuss")), "{ovc:?}");
@@ -6225,7 +6224,7 @@ mod tests {
         assert!(grp_all[0].contains("Alle Kategorien"), "{grp_all:?}");
         let slot0 = hud_tooltip(&sess, &layout, HudAction::CardItem(0));
         assert!(slot0.iter().any(|l| l.contains("Masse")), "{slot0:?}");
-        crate::loc::set_language(&prev);
+        crate::loc::set_thread_language(None);
     }
 
     /// Phase 90 exit: the match HUD (command card, orders, queue / enhancement panels, minimap,

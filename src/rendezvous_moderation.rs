@@ -876,12 +876,19 @@ impl Store {
 struct Limiter {
     hits: HashMap<(Action, String), VecDeque<Instant>>,
     last_prune: Option<Instant>,
+    /// Phase 113: operator override of the per-address lobby limit (`--lobbies-per-ip-per-min`).
+    lobby_max: Option<usize>,
 }
 
 impl Limiter {
     /// Records one `action` by `who` unless that exceeds its limit.
     fn hit(&mut self, action: Action, who: &str, now: Instant) -> Result<(), String> {
-        let (max, per) = action.limit();
+        let (mut max, per) = action.limit();
+        if action == Action::LobbyCreate
+            && let Some(m) = self.lobby_max
+        {
+            max = m;
+        }
         if self.last_prune.is_none_or(|t| now.duration_since(t) > Duration::from_secs(60)) {
             self.hits.retain(|(a, _), q| q.back().is_some_and(|t| now.duration_since(*t) < a.limit().1));
             self.last_prune = Some(now);
@@ -991,6 +998,17 @@ impl Moderation {
 
     pub(super) fn token_path(&self) -> PathBuf {
         self.dir.join(TOKEN_FILE)
+    }
+
+    /// Phase 113: the operator supplied the admin token (environment or secret file); it is
+    /// used as is and never written to `admin.token`.
+    pub(super) fn preset_admin_token(&self, token: String) {
+        *self.token.lock().unwrap_or_else(|p| p.into_inner()) = Some(token);
+    }
+
+    /// Phase 113: lobbies one address may create per minute (default 10).
+    pub(super) fn set_lobby_limit(&self, per_min: usize) {
+        self.limiter.lock().unwrap_or_else(|p| p.into_inner()).lobby_max = Some(per_min.max(1));
     }
 
     /// Refuses a banned or cleared name.

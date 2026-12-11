@@ -27,6 +27,7 @@ mod asset_view;
 mod atmosphere;
 mod audio_play;
 mod balance_parity;
+mod balance_patch;
 mod base_manager;
 mod blueprint;
 mod branding;
@@ -43,6 +44,7 @@ mod coach;
 mod colorblind;
 mod combat;
 mod command_card;
+mod community_servers;
 mod contact_shadows;
 mod content_pack;
 mod controls;
@@ -120,6 +122,7 @@ mod pad_input;
 mod pad_match;
 mod pathfinding;
 mod pending_orders;
+mod perf_budget;
 mod perf_cmds;
 #[cfg(test)]
 mod pick_tests;
@@ -134,6 +137,7 @@ mod rating;
 mod readability;
 mod real_play;
 mod reference;
+mod relay_bench;
 mod render_prep;
 mod rendezvous;
 mod replay;
@@ -145,6 +149,7 @@ mod scenario;
 mod scene;
 mod scm;
 mod scmap;
+mod selfhost;
 mod settings;
 mod settings_migrate;
 mod sha256;
@@ -165,6 +170,8 @@ mod steam_client;
 mod steam_net;
 mod strategic_icons;
 mod structure_idle;
+mod telemetry;
+mod telemetry_server;
 mod templates;
 mod terrain;
 mod terrain_audit;
@@ -278,6 +285,8 @@ pub const USAGE: &[&str] = &[
     "  farust hud-profile [--units N] [--frames F] [--size WxH] [--theme modern|classic] [--profile min|stock] [--emulate igpu|680m] [--fonts GAME_DIR] [--sim-every N] [--econ-overlay] [--json] [--out FILE] [--gate] [--max-ratio R] [--max-ms MS] [--inject-slowdown SPAN=PCT]",
     "  farust menu-profile [--frames F] [--size WxH] [--profile min|stock] [--emulate igpu|680m] [--json] [--out FILE] [--gate] [--max-ratio R] [--max-ms MS] [--inject-slowdown SPAN=PCT]",
     "  farust perf-gate --base A.json.. --head B.json.. [--max-regression PCT] [--json]",
+    "  farust perf-budget [--scenes all|S,..] [--rounds N] [--json] [--out FILE] [--check FILE [--timing absolute|ceiling|off]] [--write-baseline FILE [--dry-run]] [--compare --base A.json.. --head B.json..] [--max-frame-regression 10] [--max-memory-regression 15] [--inject-slowdown SPAN=PCT] [--inject-memory-kib [SCENE=]KIB]",
+    "  farust cold-start [GAME_DIR] [--window|--headless] [--runs N] [--max-ms 5000] [--json] [--out FILE]",
     "  farust desync-bisect <DUMP_A> <DUMP_B> [GAME_DIR] [--json] [--out FILE] [--max-fields N] | --demo",
     "  farust bench-render [MAP] [GAME_DIR] [--units N[,N..]] [--frames F] [--warmup-ticks T] [--size WxH] [--camera-dist D] [--camera-pitch RAD] [--camera-yaw RAD] [--no-sim] [--cull gpu|cpu] [--shadows off|low|high] [--water off|low|high] [--naval N] [--camera-target X,Z] [--snapshot OUT.png] [--json] [--showcase ID,..] [--sweep N --sweep-range D0,D1 --sweep-out DIR] [--effect-density D] [--particles gpu|cpu] [--sim-every N] [--fell-trees X,Z,R]",
     "  farust env-vars   (every FARUST_* variable: class, settings key, description)",
@@ -290,6 +299,8 @@ pub const USAGE: &[&str] = &[
     "  farust ai-arena [GAME_DIR] [--maps M1,M2] [--seeds N|S1,S2] [--matchups A:B,C:D] [--factions F0,F1] [--max-ticks N] [--victory V] [--unit-cap N] [--threads K] [--json [FILE]]",
     "  farust balance-parity [GAME_DIR] [--units FILTER] [--json FILE] [--threads N] [--quick]",
     "  farust balance-parity [GAME_DIR] --cross-faction KEYS [--vs KEYS] [--tiers 1,2,3] [--threads N] [--json FILE]   (Phase 127: equal-mass cross-faction fights)",
+    "  farust balance-patch run PATCH_DIR [GAME_DIR] [--synthetic] [--out DIR] [--threads N] [--seeds S] [--ai-seeds S] [--maps M]   (Phase 118: validate -> parity harness -> self-play tuner check -> release notes)",
+    "  farust balance-patch validate PATCH_DIR [GAME_DIR] [--synthetic] | new ID [--dir DIR] | season SEASON.toml [RESULTS ..] [--arm-of MATCH_ID]",
     "  farust adjacency repro|snapshot [GAME_DIR] [--map M] [--factions F,..] [--out DIR] [--size WxH] [--distance M]   (Phase 145: scripted adjacency reproduction / link snapshots)",
     "  farust aeon-pool snapshot [GAME_DIR] [--out DIR] [--map M] [--size WxH] [--distance M] [--tag NAME]   (Phase 159: Aeon build mercury pool before / after shots; FARUST_AEON_POOL=0 = before)",
     "  farust ai-tune [GAME_DIR] [--maps M1,M2] [--seeds 1-4] [--factions A:B,C:D] [--pool hard52,hard19] [--start DIFF|FILE] [--iters N] [--minutes M] [--rng S] [--max-ticks N] [--threads K] [--knobs K1,K2] [--out FILE] [--log FILE]",
@@ -302,6 +313,7 @@ pub const USAGE: &[&str] = &[
     "  farust replay <verify|play> <FILE> [GAME_DIR] [--speed N] [--mute] [--size WxH] [--snapshot OUT.png] [--snapshot-ticks N] [--caster graphs,pip,follow[=ID|acu:A],pov=A,series=value|mass|energy|units]",
     "  farust legacy <list | which FILE | fetch RULES | verify FILE [GAME_DIR] | play FILE [GAME_DIR] | clean [RULES]> [--build-from-source] [--repo DIR] [--commit SHA] [--jobs N]   (Phase 96: replays of older sim rules via archived builds)",
     "  farust update-check [--force] [--url URL]     (Phase 96: is a newer release published? one GET to GitHub)",
+    "  farust telemetry <status | show [--compact] | clear | flush [--url URL] | schema | sample-session [--seconds S] | serve [--bind ADDR] [--store DIR] [--retention-days N] | dashboard --store DIR --out FILE.html>  (Phase 117: opt-in anonymous perf/crash telemetry & self-hostable dashboard)",
     "  farust replay index [GAME_DIR] [--vault DIR] [--search TEXT] [--map M] [--player P] [--faction F] [--winner W] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--no-sim] [--rebuild] [--json]",
     "  farust playtest <list [--open]|show ID|export [--out FILE]|close ID [--note TEXT]|reopen ID|open ID [--snapshot OUT.png] [--size WxH] [GAME_DIR]>   (Phase 147: in-match problem reports, F9 in a match)",
     "  farust side-by-side <SHOT_ID|list|all> [GAME_DIR] [--fa FILE] [--farust FILE] [--out FILE.png] [--report FILE] [--size WxH] [--json] [--no-render]   (Phase 148: FA reference shots vs farust, docs/REFERENCE-SHOTS.md)",
@@ -314,7 +326,10 @@ pub const USAGE: &[&str] = &[
     "  farust join <ADDR:PORT | CODE> [GAME_DIR] [--code CODE] [--rendezvous ADDR] [--udp] [--netem SPEC] [--relay] [--rejoin ARMY|observer] [--no-migrate] [--migrate-port P] [--broadcast [--broadcast-delay SECS] [--broadcast-unlisted]] [--no-broadcast-handoff] [--play] [--mute] [--size WxH] [--headless-ticks N]",
     "  farust watch <BROADCAST_CODE> [GAME_DIR] [--rendezvous ADDR] [--play] [--caster-preset NAME] [--mute] [--size WxH] [--headless-ticks N]",
     "  farust broadcasts [--rendezvous ADDR]   (Phase 107: live broadcasts listed on the rendezvous)",
-    "  farust rendezvous [BIND_ADDR] [--replay-dir DIR] [--max-replay-mb N] [--max-storage-mb N] [--ratings-dir DIR] [--match-ticks N] [--maps-1v1 A,B] [--maps-2v2 A,B] [--mods-dir DIR] [--max-mods-mb N] [--min-broadcast-delay SECS] [--handoff-window SECS]",
+    "  farust rendezvous [BIND_ADDR] [--data-dir DIR] [--replay-dir DIR] [--max-replay-mb N] [--max-storage-mb N] [--ratings-dir DIR] [--match-ticks N] [--maps-1v1 A,B] [--maps-2v2 A,B] [--mods-dir DIR] [--max-mods-mb N] [--min-broadcast-delay SECS] [--handoff-window SECS] [--name TEXT] [--motd TEXT] [--metrics ADDR] [--admin-token-file FILE] [--relay-key-file FILE] [--lobbies-per-ip-per-min N]",
+    "  farust relay --rendezvous HOST:PORT [--bind 0.0.0.0:15060] [--public-addr HOST:PORT] [--capacity N] [--relay-key-file FILE] [--metrics ADDR]   (Phase 113: relay node; docs/SELF-HOSTING.md)",
+    "  farust healthcheck [ADDR] [--path /healthz] [--timeout SECS] [--quiet] | server-info [HOST:PORT]   (Phase 113: container health check, community-list info)",
+    "  farust relay-bench [--matches 50] [--ticks 900] [--turn-ms 100] [--in-process | --rendezvous ADDR --relay-metrics ADDR] [--json FILE]   (Phase 113: N headless matches through one relay node, added latency p95)",
     "  farust mod publish DIR [--name NAME] | search [TEXT] [--sort name|newest|downloads] [--page N] | info UID | install UID[@REQ] [--enable] [--mods-dir DIR]   [--rendezvous ADDR]",
     "  farust mod check DIR [GAME_DIR]   (Phase 116: static checks of a blueprint / ability mod)",
     "  farust mod sandbox DIR UNIT [GAME_DIR] [--enhance A,B] [--with TYPE[xN],..] [--vs TYPE[xN],..] [--distance D] [--seconds S] [--every S] [--teleport X,Z] [--launch] [--seed S]   (Phase 116: headless ability test match)",
@@ -326,7 +341,7 @@ pub const USAGE: &[&str] = &[
     "  farust friends <list|opt-in|opt-out|add NAME|remove NAME|invite NAME --code CODE|online> --name NAME [--rendezvous ADDR] [--presence P] [--for SECS]",
     "  farust report NAME --category harassment|cheating|offensive-name|spam|griefing|other --name ME [--context lobby|game|post-game|friends|other] [--match ID] [--replay CODE] [--chat LINE]... [--chat-file FILE] [--note TEXT] [--rendezvous ADDR]",
     "  farust block|unblock NAME --name ME [--rendezvous ADDR]   farust blocks --name ME",
-    "  farust rendezvous admin <reports [--all] | resolve ID [--note T] | ban NAME [--for 30m|2h|7d|perm] [--reason T] | unban NAME | bans | remove-lobby CODE | clear-name NAME | audit [--last N]> [--rendezvous ADDR] [--ratings-dir DIR | --token-file FILE]",
+    "  farust rendezvous admin <reports [--all] | resolve ID [--note T] | ban NAME [--for 30m|2h|7d|perm] [--reason T] | unban NAME | bans | remove-lobby CODE | clear-name NAME | audit [--last N]> [--rendezvous ADDR] [--ratings-dir DIR | --data-dir DIR | --token-file FILE]",
     "  farust party --name NAME (--invite FRIEND | --join LEADER) [GAME_DIR] [--mode 2v2] [--rendezvous ADDR] [--faction F] [--human-ai DIFF] [--queue-timeout SECS] [--invite-timeout SECS]",
     "  farust tournament <create|join|checkin|status|list|open-checkin|start|run-headless> --name NAME [--tournament ID|NAME] [--rendezvous ADDR]",
     "  farust lobbies [--rendezvous ADDR] [--map M] [--mode 3v3|ffa|..] [--free N] [--rating MIN-MAX] [--mods any|no|yes|NAME] [--password any|no|yes] [--host NAME]",
@@ -355,7 +370,14 @@ fn print_usage() {
     }
 }
 
+static PROCESS_START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+
+pub(crate) fn process_start() -> Instant {
+    *PROCESS_START.get_or_init(Instant::now)
+}
+
 fn main() {
+    let _ = PROCESS_START.set(Instant::now());
     // Phase 57: crash reports (with the newest desync dump) under <data>/crashes/.
     crash::install();
     let raw: Vec<String> = std::env::args().collect();
@@ -416,8 +438,13 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         }
         "menu" => cmd_menu(args, connect_lobby),
         "rendezvous" => cmd_rendezvous(args),
+        "relay" => selfhost::cmd_relay(args),
+        "healthcheck" => selfhost::cmd_healthcheck(args),
+        "server-info" => selfhost::cmd_server_info(args),
+        "relay-bench" => relay_bench::cmd_relay_bench(args),
         "ai-arena" => cmd_ai_arena(args),
         "balance-parity" => balance_parity::cmd_balance_parity(args),
+        "balance-patch" => balance_patch::cmd(args, parse_game_options(args)?),
         "adjacency" => adjacency_view::cmd(args),
         "aeon-pool" => aeon_pool::cmd(args),
         "ai-tune" => ai_tune::cmd(args, parse_game_options(args)?),
@@ -618,9 +645,12 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "choke-bench" => choke_bench::cmd_choke_bench(args),
         "move-soak" => choke_bench::cmd_move_soak(args),
         "perf-gate" => sim_profile::cmd_perf_gate(args),
+        "perf-budget" => perf_budget::cmd_perf_budget(args),
+        "cold-start" => perf_budget::cmd_cold_start(args),
         "desync-bisect" => desync_bisect::cmd_desync_bisect(args),
         "legacy" => legacy::cmd_legacy(args),
         "update-check" => update_check::cmd_update_check(args),
+        "telemetry" => telemetry::cmd_telemetry(args),
         "steam-status" | "steam-smoke" => steam_net::cmd_steam(args),
         "skirmish" => cmd_skirmish(args),
         "play" => cmd_play(args),
@@ -1928,8 +1958,18 @@ fn cmd_skirmish(args: &[String]) -> Result<(), String> {
         }
     }
     if let Some(setups) = nemesis_setups(args, &world)? {
+        // Phase 136: the learned engagement policy for this profile, if any.
+        let micro =
+            setups.first().and_then(|s| nemesis::micro::stored_policy(&nemesis::nemesis_dir(), &s.model.profile));
         if let Some(ref mut rec) = recorder {
-            rec.set_nemesis(nemesis::session::entries(&setups));
+            let mut entries = nemesis::session::entries(&setups);
+            if let Some(row) = &micro {
+                nemesis::micro::attach_to_entries(&mut entries, row);
+            }
+            rec.set_nemesis(entries);
+        }
+        if let (Some(row), false) = (&micro, quiet) {
+            println!("nemesis:  micro policy {} ({})", row.class, row.params.to_text());
         }
         for nemesis::session::Setup { army, model, plan, seed, context } in &setups {
             if let Some(ai) = ais.iter_mut().find(|a| a.army == *army) {
@@ -1938,6 +1978,9 @@ fn cmd_skirmish(args: &[String]) -> Result<(), String> {
                     if plan.is_empty() { None } else { Some(plan.clone()) },
                     *seed,
                 )?;
+                if let Some(row) = &micro {
+                    *ai = std::mem::replace(ai, skirmish_ai::ScriptedAi::new(ai.army)).with_micro(row.params);
+                }
             }
             if !quiet {
                 println!(
@@ -2273,8 +2316,14 @@ fn cmd_play(args: &[String]) -> Result<(), String> {
             }
         }
         if let Some(setups) = nemesis_setups(args, &sess.world)? {
+            // Phase 136: the learned engagement policy for this profile, if any.
+            let micro =
+                setups.first().and_then(|s| nemesis::micro::stored_policy(&nemesis::nemesis_dir(), &s.model.profile));
             if let Some(rec) = sess.recorder.as_mut() {
                 rec.nemesis = nemesis::session::entries(&setups);
+                if let Some(row) = &micro {
+                    nemesis::micro::attach_to_entries(&mut rec.nemesis, row);
+                }
             }
             for nemesis::session::Setup { army, model, plan, seed, .. } in &setups {
                 if let Some(ai) = sess.ais.iter_mut().find(|a| a.army == *army) {
@@ -2283,6 +2332,9 @@ fn cmd_play(args: &[String]) -> Result<(), String> {
                         if plan.is_empty() { None } else { Some(plan.clone()) },
                         *seed,
                     )?;
+                    if let Some(row) = &micro {
+                        *ai = std::mem::replace(ai, skirmish_ai::ScriptedAi::new(ai.army)).with_micro(row.params);
+                    }
                 }
             }
         }
@@ -2730,6 +2782,11 @@ fn cmd_rendezvous(args: &[String]) -> Result<(), String> {
     if let Some(d) = flag_str(args, "--replay-dir") {
         cfg.dir = PathBuf::from(d);
     }
+    // Phase 113: `--data-dir DIR` = replays/, ratings/ and mods/ under one folder (the
+    // container's /data volume) unless a store's own flag is given.
+    if let Some(d) = selfhost::data_subdir(args, "--replay-dir", "replays") {
+        cfg.dir = d;
+    }
     if let Some(mb) = flag_usize(args, "--max-replay-mb") {
         cfg.max_replay_bytes = (mb.clamp(1, 8)) * 1024 * 1024;
     }
@@ -2740,6 +2797,9 @@ fn cmd_rendezvous(args: &[String]) -> Result<(), String> {
     let mut mm = rendezvous::MatchmakingConfig::default();
     if let Some(d) = flag_str(args, "--ratings-dir") {
         mm.ratings_dir = PathBuf::from(d);
+    }
+    if let Some(d) = selfhost::data_subdir(args, "--ratings-dir", "ratings") {
+        mm.ratings_dir = d;
     }
     if let Some(t) = flag_usize(args, "--match-ticks") {
         mm.match_ticks = t.max(30) as u64;
@@ -2756,12 +2816,19 @@ fn cmd_rendezvous(args: &[String]) -> Result<(), String> {
     if let Some(d) = flag_str(args, "--mods-dir") {
         mods_cfg.dir = PathBuf::from(d);
     }
+    if let Some(d) = selfhost::data_subdir(args, "--mods-dir", "mods") {
+        mods_cfg.dir = d;
+    }
     if let Some(mb) = flag_usize(args, "--max-mods-mb") {
         mods_cfg.max_total_bytes = (mb.max(1) as u64) * 1024 * 1024;
     }
     let ratings_dir = mm.ratings_dir.clone();
     let mods_dir = mods_cfg.dir.clone();
-    let srv = rendezvous::RendezvousServer::bind_full(bind_addr, cfg, mm, mods_cfg)?;
+    // Phase 113: operator options (server name / MOTD, admin token and relay key from files or
+    // the environment, lobby rate limit); the summary names sources, never secret values.
+    let (opts, notes) = selfhost::server_options(args)?;
+    let token_from_env = opts.admin_token.is_some();
+    let srv = rendezvous::RendezvousServer::bind_with_options(bind_addr, cfg, mm, mods_cfg, opts)?;
     // Phase 107: server-wide minimum broadcast delay and handoff window.
     let mut bcfg = rendezvous::BroadcastConfig::default();
     if let Some(d) = secs_flag(args, "--min-broadcast-delay")? {
@@ -2778,7 +2845,20 @@ fn cmd_rendezvous(args: &[String]) -> Result<(), String> {
         ratings_dir.display(),
         mods_dir.display()
     );
-    println!("moderation: admin token in {} (farust rendezvous admin ...)", srv.admin_token_path().display());
+    if !token_from_env {
+        println!("moderation: admin token in {} (farust rendezvous admin ...)", srv.admin_token_path().display());
+    }
+    for n in notes {
+        println!("{n}");
+    }
+    let _metrics = match selfhost::metrics_addr(args) {
+        Some(addr) => {
+            let m = srv.start_metrics(&addr)?;
+            println!("metrics: http://{}/metrics  health: http://{}/healthz", m.local_addr(), m.local_addr());
+            Some(m)
+        }
+        None => None,
+    };
     srv.run_forever();
     Ok(())
 }
@@ -3693,9 +3773,16 @@ fn cmd_menu(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> 
         type_text: flag_str(args, "--type").map(str::to_string),
         preedit: flag_str(args, "--preedit").map(str::to_string),
         hub: flag_str(args, "--hub").map(menu::parse_hub).transpose()?,
+        startup_probe: if has_flag(args, "--probe-startup-headless") {
+            Some(menu::StartupProbe::Headless)
+        } else if has_flag(args, "--probe-startup") {
+            Some(menu::StartupProbe::Window)
+        } else {
+            None
+        },
     };
     // Phase 86: Steam (feature `steam`) for the interactive menu only, never for snapshots.
-    if opts.snapshot.is_none() {
+    if opts.snapshot.is_none() && opts.startup_probe != Some(menu::StartupProbe::Headless) {
         steam_net::init_for_menu();
     }
     let result = menu::run(&game_dir, opts);

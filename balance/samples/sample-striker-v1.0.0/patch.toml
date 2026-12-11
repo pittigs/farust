@@ -1,0 +1,39 @@
+# Phase 118 sample balance patch. NOT part of the shipped balance: it only exists to run the
+# pipeline end to end (`farust balance-patch run balance/samples/sample-striker-v1.0.0`, or
+# with `--synthetic` without FA data). See docs/BALANCE-PATCHES.md.
+
+[patch]
+id = "sample-striker"
+version = "1.0.0"
+title = "Sample: MA12 Striker health +10 %"
+base_rules = 31
+status = "sample"
+summary = "Worked example of a balance patch: one UEF T1 tank, one stat. The FA hard AI's UEF loses most FA-vs-FA pairings (Phase 127), so the sample nudges UEF's main T1 tank and lets the gates measure what that does. The Striker starts at 300 health both on the FA install and on the synthetic CI blueprints, so the patch is the same +10 % on both."
+author = "farust maintainers"
+season = "sample-season"
+
+[[changelog]]
+units = ["UEL0201"]
+kind = "buff"
+text = "MA12 Striker: health 300 → 330."
+reason = "Illustration only: UEF is the weakest FA faction under the hard AI (FA vs FA, Phase 127)."
+
+[gates]
+factions = ["uef"]
+seeds = "1-4"
+ai_seeds = "1-2"
+max_ticks = 36000
+ai = "hard"
+max_worsen = 10
+ai_check = true
+max_ai_drop = 10
+
+[[gates.expect]]
+faction = "uef"
+vs = "cybran"
+direction = "up"
+
+[[evidence]]
+kind = "note"
+cite = "docs/PLAN.md, Phase 127 'FA vs FA': UEF beats Cybran 8.0 %, Aeon 5.0 %, Seraphim 37.5 % (hard AI, 200 games each)"
+summary = "AI-vs-AI only; no player data exists for this sample."

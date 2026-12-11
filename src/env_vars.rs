@@ -119,6 +119,18 @@ pub const ENV_VARS: &[EnvVar] = &[
         "check GitHub once a day for a newer release (opt-in; one plain GET, nothing else sent)",
     ),
     player(
+        "FARUST_TELEMETRY",
+        "telemetry",
+        ("1", "true"),
+        "opt-in anonymous perf & crash telemetry (off by default; Phase 117)",
+    ),
+    player(
+        "FARUST_TELEMETRY_URL",
+        "telemetry_url",
+        ("http://127.0.0.1:15080", "http://127.0.0.1:15080"),
+        "telemetry receiver URL (empty by default; Phase 117)",
+    ),
+    player(
         "FARUST_STEAM_APP_ID",
         "steam_app_id",
         ("2000000", "2000000"),
@@ -201,6 +213,20 @@ pub const ENV_VARS: &[EnvVar] = &[
         "Phase 134 stand-in re-tuning sweep (`standin134_sweep`, ignored test): `wave,mex,pd,opening_pd;...`",
     ),
     env(
+        "FARUST_SWEEP135",
+        Class::Test,
+        "Phase 135 stand-in style sweep (`style135_sweep`, ignored test): style names, comma-separated",
+    ),
+    env(
+        "FARUST_PROBE135",
+        Class::Test,
+        "Phase 135 learner probe (`robust135_probe`, ignored test): `switch`, `bait`, `mirror` or `fixed`",
+    ),
+    env("FARUST_PROBE135_STYLES", Class::Test, "Phase 135 probe: stand-in style names, comma-separated"),
+    env("FARUST_PROBE135_RUNS", Class::Test, "Phase 135 probe: cold-start learning runs per learner"),
+    env("FARUST_PROBE135_GAMES", Class::Test, "Phase 135 probe: games per learning run"),
+    env("FARUST_PROBE135_SEED", Class::Test, "Phase 135 probe: base match seed (51000; 41000 = the Phase 134 seeds)"),
+    env(
         "FARUST_GOLDEN_OUT",
         Class::Test,
         "golden-hash tests record their values in this directory instead of asserting (scripts/golden-rebaseline.sh)",
@@ -209,6 +235,10 @@ pub const ENV_VARS: &[EnvVar] = &[
     env("FARUST_RENDEZVOUS_MODS_DIR", Class::Server, "server: hosted mod archives"),
     env("FARUST_RENDEZVOUS_REPLAY_DIR", Class::Server, "server: shared replay store"),
     env("FARUST_RENDEZVOUS_RATINGS_DIR", Class::Server, "server: ladder ratings store"),
+    env("FARUST_ADMIN_TOKEN_FILE", Class::Server, "server: file holding the admin token (e.g. a Docker secret)"),
+    env("FARUST_ADMIN_TOKEN", Class::Server, "server: the admin token itself (prefer the _FILE form)"),
+    env("FARUST_RELAY_KEY_FILE", Class::Server, "server / relay node: file holding the shared relay key"),
+    env("FARUST_RELAY_KEY", Class::Server, "server / relay node: the shared relay key itself (prefer the _FILE form)"),
     // --- build ---------------------------------------------------------------------------
     env("FARUST_BUILD_ID", Class::Build, "compile-time build identity (CI sets the tag / commit)"),
 ];

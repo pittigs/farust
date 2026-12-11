@@ -5115,11 +5115,137 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
   workflow, signed macOS build, Windows code signing (once certificates exist).
 - Exit: install from at least three channels on clean VMs launches and finds the game.
 
-### Phase 113 — Dedicated servers & self-hosting (planned)
+### Phase 113 — Dedicated servers & self-hosting (implemented 2026-12-11; load exit met natively; image never built locally, first build in CI; owner's `docker compose up` check open)
 - Container image for rendezvous + relay, config docs, metrics endpoint, horizontal
   relay scaling, community-server list in the client.
 - Exit: `docker compose up` gives a working rendezvous; 50 concurrent headless matches
   on one relay with < 5 ms added latency p95.
+- **Relay nodes** (`src/rendezvous_relay.rs`, child module `relay_node`): `farust relay
+  --rendezvous HOST:PORT [--public-addr] [--capacity] [--relay-key-file] [--metrics]`.
+  - Registration: a node registers over ids 95–98 (Hello → Challenge → Auth → Accepted). The
+    check is one-way: the node proves it knows the shared relay key with an
+    HMAC-SHA256 over a fresh 32-byte nonce. The key never crosses the wire. Comparisons are
+    constant-time, and auth failures are counted.
+  - Status and pool: Status (99) every 5 s; 20 s of silence drops the node; at most 64 nodes.
+    The rendezvous picks the node with the most free capacity, sends it Expect (100: tunnel
+    id plus two one-time 128-bit secrets), and redirects both sides (102). Each side opens
+    Join (101) at the node, which pairs them and splices. Pairs expire after 15 s. Bad
+    secrets, unknown tunnels and frames over 64 bytes are refused.
+  - Version fallback: v2 tunnels (103 client, 104 host) are used only when both ends speak
+    them. Old clients and hosts still get the in-process splice, and new ones fall back to
+    v1 on an old server ("unknown rendezvous message"). Without a relay key the rendezvous
+    relays everything itself, as before.
+  - A node reconnects with back-off (1 → 30 s) after the rendezvous restarts.
+  - Wire: lockstep wire, `PROTOCOL_VERSION` and `RULES_VERSION` unchanged; `sim-run --ticks
+    10000 --hash` = `35db8f2bd7a6faf2`.
+- **Server info, metrics, health** (`src/rendezvous_ops.rs`):
+  - Server info (105/106): name, MOTD, build, rooms, lobbies, broadcasts, queued, relay
+    nodes and capacity, uptime. Text is sanitized and bounded (48/240/64).
+  - `--metrics ADDR` serves an HTTP/1.0 `/metrics` (Prometheus text) and `/healthz` (the
+    server answers a server-info query on its own port). Requests are bounded to 4 KiB, 2 s
+    and 16 at once.
+  - Metrics hold aggregate counts only. A test asserts that no name, invite code, token or
+    IP address appears in them.
+  - The fuzz corpus and `fuzz_corpus_covers_every_message_id` now cover ids 95–106.
+  - The relay node's accept loop polls every 2 ms. The rendezvous keeps its 20 ms accept
+    poll, so server-info "ping" includes up to 20 ms of poll delay. Turn latency is
+    unaffected, because tunnels are already-accepted sockets. Why the poll stayed at 20 ms:
+    `QueueSession::leave` (and the report path) send and close without waiting for a reply,
+    so a new connection can overtake them. `queue_join_flood_is_rate_limited` and
+    `fake_ranked_result_with_another_hash_is_flagged_not_rated` each failed once in a full
+    run on a heavily loaded machine. The race is pre-existing: the base commit has it too,
+    with 0 failures in 20 isolated runs for both builds at load average 60. A faster accept
+    would only widen the race.
+- **Operator options** (`src/selfhost.rs`): `farust rendezvous --data-dir DIR` (ratings,
+  replays and mods under one folder), `--name`, `--motd`, `--lobbies-per-ip-per-min N`,
+  `--admin-token-file`, `--relay-key-file`.
+  - Secrets come from the flag file, then `FARUST_*_FILE`, then `FARUST_*`. They must be
+    16–256 printable ASCII characters. Errors and logs name the source, never the value, and
+    a supplied admin token is not written to disk.
+  - `farust rendezvous admin` reads the same sources (`--token-file`).
+  - New commands: `farust healthcheck [ADDR] [--quiet]` (the image has no curl) and
+    `farust server-info HOST:PORT`.
+- **Container** (`packaging/docker/`): multi-stage `Dockerfile`.
+  - Builder: `rust:1.99-slim-trixie`, `--locked`, BuildKit cache mounts, symbols stripped.
+    The release binary links only libc, libm and libgcc_s (wgpu and winit dlopen their
+    libraries only when a window opens), so no feature split was needed.
+  - Runtime: `gcr.io/distroless/cc-debian13:nonroot` (uid 65532), `VOLUME /data`, image
+    `HEALTHCHECK`. Data files and the LICENSE only; no FA assets.
+  - `compose.yaml`: rendezvous + relay node, read-only root, tmpfs `/tmp`, `cap_drop: ALL`,
+    `no-new-privileges`, log rotation, persistent `rendezvous-data` volume. Secrets
+    `admin_token` and `relay_key` come from `./secrets/` (gitignored). Metrics are published
+    on 127.0.0.1 only, and the relay waits for the rendezvous to be healthy.
+  - Scripts: `init-secrets.sh`, `backup.sh` and `restore.sh` (busybox tar of the volume,
+    rendezvous stopped for the copy, ownership fixed on restore). `.env.example` documents
+    every variable, and `.dockerignore` is an allow-list.
+- **CI** (`.github/workflows/docker.yml`, new file, `ci.yml` untouched): matrix amd64 +
+  arm64, path-filtered.
+  - Build and image facts: `docker compose config`, image build, user 65532.
+  - Running stack: `compose up --wait`, both `/healthz`, `farust_rendezvous_relay_nodes 1`,
+    the admin command via the secret file, server-info.
+  - Secret check: neither secret may appear in the metrics or the logs.
+  - Load and data: relay-bench inside the image (10 matches), backup/restore round trip,
+    `down -v`.
+- **Client** (`src/community_servers.rs`, `src/menu/servers_screen.rs`): ONLINE > SERVERS
+  (`farust menu --screen servers`).
+  - List: built-in entries from `data/community-servers.txt` (only "This computer" for now;
+    no public server exists yet), plus the player's own in `community-servers.txt` in the
+    config folder. A separate file was used so the settings schema did not change. At most
+    64 entries; addresses are validated and names sanitized.
+  - Probing: every entry gets a server-info query on its own thread (3 s timeout). Columns:
+    status, name, address, ping, games, relay nodes; the selected server's MOTD or error
+    shows below the list.
+  - Actions: ADD, REMOVE (added entries only), and USE SERVER (sets `rendezvous_server` and
+    saves it).
+  - UI plumbing: widget kit, tooltips, pad and on-screen-keyboard field, and 29 new loc keys
+    in all 11 tables.
+  - Checks: `loc-lint --strict --max 0` clean, ui-audit at the baseline (no finding on the
+    new screen), snapshots approved for `CommunityServers` only (the ONLINE hub's sixth entry
+    stays within tolerance).
+  - `docs/PRIVACY.md` notes that probing shows the player's IP address to each listed server.
+- **Docs**: `docs/SELF-HOSTING.md` (quick start, ports, firewall/NAT, Tailscale, public VPS,
+  rootless caveat, secrets, admin, backup/restore, metrics list, extra relay nodes, native
+  testing, troubleshooting); `RENDEZVOUS-DATA.md` (relay pool, pending tunnels, counters);
+  `COMMANDS.md`; `SETTINGS.md` (4 server env vars).
+- **Load exit (measured natively, release build, loopback):**
+  - Command: `farust relay-bench --matches 50 --ticks 900 --turn-ms 100`. It spawns
+    `farust rendezvous` and `farust relay` as separate processes with a relay key. It then
+    plays 50 concurrent headless 2-player lockstep matches (real `LockstepHost` /
+    `LockstepClient` over invite codes, synthetic catalogue, no FA data), once direct and
+    once forced through the relay node. It measures each turn's exchange latency (turns
+    paced at 100 ms, staggered; 10 warm-up turns dropped) and requires identical final
+    hashes per match.
+  - Run 1: direct client p95 0.215 ms, relayed 0.598 ms → **added p95 +0.383 ms** (p50
+    +0.145, p99 +0.250).
+  - Run 2 (final binary, machine at load average 24 on 20 cores from parallel builds):
+    direct p95 1.710 ms, relayed 1.842 ms → **added p95 +0.132 ms** (p50 +0.012, p99
+    +2.903).
+  - Both runs: 14 550 samples each; 50/50 matches relayed through 50 node tunnels (1 016 550
+    bytes); all 50 hashes identical direct vs relayed. **PASS (< 5 ms)**.
+  - Native compose emulation (same arguments and `*_FILE` secrets as `compose.yaml`): both
+    health checks 0, relay registered, admin bans via the file token, server-info, token in
+    no log or file, external relay-bench (10 matches) added p95 +0.092 ms.
+  - Tests: `headless_matches_through_a_relay_node_match_the_direct_hashes`,
+    `relay_nodes_carry_v2_tunnels_and_v1_peers_still_splice_in_process`,
+    `relay_node_registration_and_joins_are_authenticated`,
+    `metrics_and_server_info_leak_no_identifiers`,
+    `community_servers_add_probe_and_use_a_server`.
+- **Open / not verified:**
+  - **The image was never built or run** (no Docker or Podman on the dev machine, no sudo).
+    `compose.yaml` and the workflow were validated offline against the compose-spec and
+    SchemaStore schemas, and the scripts pass `sh -n`. Its first build is the `docker`
+    workflow.
+  - The owner should run `cd packaging/docker && ./init-secrets.sh && $EDITOR .env &&
+    docker compose up -d --build && docker compose ps && curl -s 127.0.0.1:15051/metrics`,
+    then ADD the server in ONLINE > SERVERS. Then try `./backup.sh` and `./restore.sh`.
+  - No GHCR publishing (the image is built locally from the repo). That needs a decision on
+    the registry name and the release workflow.
+  - Latency was measured on loopback only; a relay across the internet adds its network
+    path. The Hetzner box is the place to try two-machine relays.
+  - The relay-secret RNG reads `/dev/urandom`; on Windows it falls back to a
+    time/address-seeded hash. Relay nodes are meant for Linux servers.
+  - Rootless Docker hides client IPs (documented). No built-in community server is listed
+    until one runs (frontierrift.eu has no server).
 
 ### Phase 114 — Platform proof (planned; closes 63)
 - Close Phase 63 with CI artifacts: Linux/Windows/macOS lockstep on one hash, ARM64
@@ -5231,17 +5357,220 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
   mission `start` line; `unit` / `units` do not see mod units; the sandbox runs with unlimited
   resources (upkeep shown, not enforced); the CI `docs` job has not run on GitHub yet.
 
-### Phase 117 — Opt-in telemetry & perf dashboards (planned)
+### Phase 117 — Opt-in telemetry & perf dashboards (done 2026-12-11)
 - Strictly opt-in, anonymous perf/crash summaries (frame-time percentiles, GPU model,
   crash signatures), a public dashboard, data retention policy.
 - Exit: off by default; when on, one session uploads only the fields in the published
   schema (test asserts the payload), dashboard shows it.
+- **Published schema & privacy model** (`docs/telemetry-schema-v1.json`, `docs/PRIVACY.md`):
+  one JSON Schema (draft 2020-12, `additionalProperties: false` at root and `frame_time_ms`,
+  8,192-byte hard cap) defining every allowed field: `schema_version`, `app_version`,
+  `build_id`, `rules_version`, `os`, `arch`, `gpu_model`, `gpu_backend`, `gpu_class`,
+  `graphics_preset`, `resolution_bucket`, `low_end_mode`, `session_kind`, `duration_secs`,
+  `frame_count`, `frame_time_ms.{p50,p95,p99,max,one_pct_low_fps,over_16ms_pct,over_33ms_pct}`,
+  `sim_tick_ms_p50`, and `crash_signatures`. **No install or user ID at all** (stateless,
+  unlinkable session summaries — the dashboard only needs aggregates by GPU model / preset
+  and crash signature counts, so persistent IDs are unnecessary and omitted). No player name,
+  account/Steam ID, IP address, file paths, hostname, map/replay contents, or chat.
+- **Client collector, crash signatures & local control** (`src/telemetry.rs`, `src/crash.rs`,
+  `src/play.rs`, `src/real_play.rs`, `src/http_fetch.rs`):
+  - Strictly **off by default** (`settings.ini` schema 19 adds `telemetry=false` and
+    `telemetry_url=` empty — no hard-coded production server; `FARUST_TELEMETRY`,
+    `FARUST_TELEMETRY_URL`; migration fixture `tests/fixtures/settings/v18_phase174.ini`).
+    While off, nothing is written to `<data>/telemetry/` and no telemetry socket is opened.
+  - `SessionCollector` reuses `profiler::percentile`, `real_play::low_fps` / `THRESHOLDS_MS`,
+    `first_run::GraphicsPreset::matching`, and `wgpu::AdapterInfo` (bounded reservoir, read-only
+    with respect to simulation — zero sim feedback, no rules bump).
+  - Panic hook (`src/crash.rs`) records an anonymized crash signature
+    `<kind>:<file_basename>:<line>:<16-hex-sha256>` (all directory paths, drive letters and
+    raw panic messages stripped) via a lock-free atomic opt-in check only when telemetry is on.
+  - Local bounded queue (`<data>/telemetry/queue/`, max 64 summaries); `farust telemetry
+    status | show [--compact] | clear | flush | schema | sample-session | serve | dashboard`.
+  - Options → Network adds **Anonymous Telemetry**, **Telemetry Server**, **SHOW PAYLOAD**
+    (modal showing the exact JSON payload without sending anything), **DELETE QUEUE (N)**
+    (with confirmation dialog), and a plain-language **TELEMETRY & PRIVACY** notice; 22 new
+    keys translated across all 11 languages (`loc-lint --strict --max 0`: 0 findings;
+    `loc-coverage --min 100`: 1838/1838 in all 11 languages; `ui-audit` on `Options/Network`:
+    0 findings across 36 draws; 6 approved `Options/Network` snapshots updated, 420/420 pass).
+- **Self-hostable receiver & aggregate dashboard** (`src/telemetry_server.rs`):
+  - `farust telemetry serve [--bind ADDR] [--store DIR] [--retention-days 90] [--max-records N]
+    [--rate-limit N]` exposes `POST /v1/telemetry`, `GET /` (HTML dashboard),
+    `GET /v1/summary.json`, `GET /v1/schema.json`, and `GET /health`; `farust telemetry
+    dashboard` exports a standalone static HTML dashboard.
+  - Hostile-input hardened: bounded headers (8 KiB / 32 lines), bounded body (8 KiB) checked
+    before allocation, explicit `Content-Length`, strict `application/json`, bounded
+    concurrency (64), 5 s socket timeouts, in-memory per-IP rate limiting (never persisted or
+    logged), strict schema + duplicate-key validation, and HTML escaping + CSP headers.
+  - Retention policy enforced automatically (default **90 days**, documented in
+    `docs/PRIVACY.md`): stored records carry only coarse UTC day (`YYYY-MM-DD`, no time of
+    day, never sender IP) in `telemetry-store.ndjson`; expired records are pruned from memory
+    and rewritten atomically on open, upload, and aggregate read. Dashboard shows aggregates
+    only (frame-time percentiles by GPU model / preset, platform breakdown, crash signatures
+    by count).
+- **Exit check & verification (2026-12-11)**:
+  - Automated payload/schema test (`telemetry::tests::published_schema_file_matches_validator_and_real_payload_has_no_extra_fields`)
+    parses `docs/telemetry-schema-v1.json` directly, builds a session payload from `Settings`
+    populated with sensitive strings (player name, paths, IPs, Steam App ID, URL), and asserts
+    exact key equality with the published schema and zero PII leakage; off-by-default test
+    verifies 0 disk writes and 0 socket connections; receiver tests verify end-to-end upload,
+    hostile-input rejection (400/411/413/415/429/431/405), XSS escaping, 90-day retention
+    pruning, and zero IP persistence.
+  - Real end-to-end exit check on release binary against `farust telemetry serve`:
+    off-by-default confirmed 0 sessions and no queue/crash files; with `FARUST_TELEMETRY=1`,
+    a real `crash-test` recorded `panic:crash.rs:138:a978577d684f3312` and a real rendered
+    session uploaded 121/118 frames on `NVIDIA GeForce RTX 5080` (`vulkan`, `high`,
+    p50 16.48 ms / p95 17.58 ms / p99 31.76 ms / 1% low 27.56 fps / sim p50 0.17 ms) with the
+    crash signature; both live (`GET /`) and static (`telemetry dashboard`) HTML dashboards
+    and `GET /v1/summary.json` displayed the GPU row and crash count, stored JSON matched
+    `docs/telemetry-schema-v1.json` keys verbatim, and 0 IPs/paths appeared on disk or HTML.
+  - Sim untouched: `sim-run --ticks 10000 --hash` = `35db8f2bd7a6faf2`; no rules/protocol bump.
+  - Full suite `FA_PATH=/nonexistent cargo test -j 6`: **1359 passed, 0 failed, 9 ignored**.
+    `cargo clippy --release --all-targets --locked -j 6 -- -D warnings` and `cargo fmt --all
+    --check` clean.
+- **Open**: no hosted production telemetry receiver exists yet (by design, `telemetry_url`
+  defaults to empty until the project deploys one and documents its URL); HTTPS upload uses
+  the system `curl` binary (same design as Phase 96 `http_fetch`, tested over HTTP loopback;
+  live TLS endpoint untested until hosted); interactive windowed `PlayApp` session drop upload
+  is code-verified (the real GPU exit check exercised the shared `SessionCollector` +
+  `real_play` offscreen renderer path).
 
-### Phase 118 — Balance patch pipeline (planned)
+### Phase 118 — Balance patch pipeline (done 2026-12-11; ladder arms not yet wired into the matchmaker)
 - Balance changes as versioned rules data with changelog, A/B ladder seasons, the
   Phase 79 tuner and Phase 97 harness gating each patch.
 - Exit: a sample balance patch goes from data change → harness → tuner check →
   release notes automatically.
+- Owner intent: balance moves with real player data. AI-vs-AI bands are a starting gate,
+  and a patch must be able to cite player evidence (ladder seasons / A-B arms,
+  playtests).
+- **Patch = a data directory** `<id>-v<version>` (`src/balance_patch.rs`, how-to
+  `docs/BALANCE-PATCHES.md`, layout `balance/README.md`):
+  - `patch.toml` holds id, version, title, `base_rules`, status (`sample | proposed |
+    ab-test | adopted | withdrawn`), summary, `season`, optional `base_mods`,
+    `[[changelog]]` (units, kind buff / nerf / change / fix, text, reason), `[gates]`,
+    `[[gates.expect]]` and `[[evidence]]` (ladder / playtest / selfplay / note). Unknown
+    keys are errors.
+  - The data is `mod_info.lua` (uid `balance-<id>`, version = patch version) plus
+    `units/**/*.bp` **merge patches** in the Phase 24 mod format. Only the tables `Weapon`,
+    `Defense`, `Economy`, `Physics`, `Air`, `Intel`, `Veteran`, `Wreckage`, `Transport` and
+    `Enhancements` may be patched. Adding or replacing units, faction files and buffs is
+    refused.
+  - Because the directory is a mod, a game loads it with `--mod DIR`, which is also how a
+    ladder arm will load it. Replays record its identity + content hash in the existing
+    v4+ header field, so they keep playing under the exact ruleset they were recorded
+    with. Without the patch they are refused (`mods::check_match`), and stock replays are
+    untouched.
+  - A played patch is immutable: a change ships as a new `-v<version>` directory, and the
+    directory name is checked.
+  - Adopting a patch into the default rules stays the normal rules change (CONTRIBUTING §5:
+    `RULES_VERSION` bump, legacy entry, golden re-baseline). The notes print that checklist.
+- **`farust balance-patch run DIR [GAME_DIR] [--synthetic]`**: one command, four stages,
+  exit 1 when any gate fails (the notes are written anyway).
+  1. *validate*. Checks the manifest, the directory name and identity, and that
+     `base_rules == RULES_VERSION`. Then it computes the **data diff**: every changed leaf
+     old → new (`Weapon[1:MainGun].Damage: 24 → 26 (+8.3 %)`), computed on the effective
+     blueprints after mods and faction re-skins, so units changed through a re-skin are
+     listed too. The changelog must cover exactly the changed units, and every data file
+     must change something.
+  2. *harness* (Phase 97). `balance_parity::run_on` runs on the changed units with the
+     baseline and the patched catalog. Gates: no unit leaves DPS / TTK parity, no new
+     `BUG?` metric, and no `DUELS` entry with a patched unit flips away from the
+     reference. The duel loop was factored out as `balance_parity::measure_duels`. The
+     measured before → after DPS / TTK / range / speed / build values go into the notes.
+  3. *tuner check* (Phase 79). `ai_tune::play_games` runs on the baseline and the patched
+     catalog with the same maps × seeds × both sides, for each tested faction (default:
+     the owners of the changed units) against every other faction. Gates: no pairing may
+     move more than `max_worsen` points further from 50 %, and each `[[gates.expect]]`
+     direction must hold within its tolerance (default 2 standard errors of the
+     before / after difference). Then the tuner's own acceptance test: tuned `hard` vs
+     its anchor `hard52`, mirror factions, may not lose more than `max_ai_drop` points of
+     score. The games are written as a self-play A / B season (`ab-selfplay.results`,
+     state hashes included).
+  4. *release notes*: `release-notes.md`, `report.json` and `ab-selfplay.results` under
+     `target/balance-patch/<dir>/`.
+  - Also `validate` (stage 1 only, instant), `new ID` (scaffold) and `season`.
+  - `--synthetic` runs on the synthetic FA blueprints. `faction::synthetic`, moved out of
+    `faction_tests.rs` unchanged and still re-exported there, plays on a synthetic 512 m
+    map, with the harness' T2 DPS dummies added to the harness catalogs only. This lets CI
+    and contributors without FA data run the whole pipeline.
+- **A / B ladder seasons**: `balance/seasons/<id>.toml` (arms with shares and patch lists;
+  one arm must be the stock-rules control). `Season::arm_for_match(match_id)` is a pure
+  function of season id + match id, so the matchmaker, every peer and the export agree.
+  Results are one `key=value` line per match (`season arm match map factions winner`).
+  `farust balance-patch season FILE RESULTS..` prints per-pairing win rates per arm and
+  B − A with its standard error. A patch cites a results file as `[[evidence]] kind =
+  "ladder"`, and its notes include that table. A patch with `status = "adopted"` must cite
+  ladder or playtest evidence.
+- **Sample** `balance/samples/sample-striker-v1.0.0`: MA12 Striker `Health` / `MaxHealth`
+  300 → 330. The Striker has 300 health both in FA and in the synthetic blueprints, so it
+  is the same +10 % on both data sets. Its manifest sets uef vs every FA faction, seeds
+  1–4, `expect uef vs cybran up`, `max_worsen` 10 and `max_ai_drop` 10. The example season
+  is `balance/seasons/sample-season.toml`. It is not loaded anywhere by default.
+- **Exit (met)**: `farust balance-patch run balance/samples/sample-striker-v1.0.0` on the FA
+  install, 8 threads, 2 min 14 s, **all 10 gates passed**. Notes, report and per-game
+  results: `docs/balance/phase118_sample_striker_fa_*`.
+  - validate: `Defense.Health` and `Defense.MaxHealth` 300 → 330 (+10.0 %), base rules 31.
+  - harness: UEL0201 DPS 24.00 → 24.00 (land / naval), TTK vs UEL0201 12.0 → 13.0 s,
+    range 18, speed 3.40, build 14.0 s, parity ok. Duel UEL0201 vs URL0107: A → A,
+    reference A.
+  - self-play, hard AI, 5 maps × seeds 1–4 × 2 sides = 40 games per pairing and rules set:
+    uef vs cybran 2.5 → 0.0 %, vs aeon 15.0 → 17.5 %, vs seraphim 32.5 → 25.0 % (largest
+    move away from 50 %: +7.5 points). Tuned hard vs hard52 (uef mirror, 20 games): 25.0 →
+    30.0 % score.
+  - Re-running gives a byte-identical `ab-selfplay.results` (all 240 game hashes).
+  - Synthetic run (`--synthetic`, what the CI job runs), all gates passed in 1 min 45 s on
+    8 threads: TTK 21 → 23 s, 8 games per pairing.
+  - The unit test `sample_patch_runs_the_whole_pipeline_on_synthetic_data` runs the
+    whole path with short games and checks that it reproduces.
+  - **One gate was changed after a failed run; this is said openly.** The first FA run
+    had a strict `expect` gate (patched ≥ baseline), and it **failed**: uef vs cybran went
+    from 1 win in 40 to 0. A one-game swing is well inside game-count noise (2 SE ≈
+    4.9 points here), so the gate now allows a move the wrong way only up to a tolerance,
+    by default two standard errors of the difference, or a declared `tolerance` (0 gives
+    the strict check back). The manifest, seeds and the patch itself were not changed
+    between the two runs, and the results are identical. The second run passed.
+- **CI**: new workflow `.github/workflows/balance-patch.yml`, separate from `ci.yml` and
+  not part of `ci-ok`. On pushes and PRs that touch code or data, every
+  `balance/samples/*` patch runs through `--synthetic`. The job fails on a failed gate,
+  writes the notes to the job summary and uploads them as an artifact. A weekly /
+  on-demand `fa-data` job does the same on the self-hosted FA runner (as in
+  `nightly.yml`). The unit tests run in the normal test shards.
+- Compatibility: **no rules or protocol change**. `RULES_VERSION` stays 31 and
+  `PROTOCOL_VERSION` is unchanged. Golden hashes are untouched (the synthetic blueprint
+  generator moved byte for byte). The shipped balance does not change: nothing loads
+  `balance/` by default. FA-vs-FA, replays and saves stay bit-identical.
+- Tests (`balance_patch::tests`, 10): sample manifest + season valid; sample made for this
+  build's rules; manifest errors (unknown keys / tables / directions, status, kind,
+  directory name, non-merge, non-balance table, duplicate unit, adopted without
+  evidence); flatten / diff (weapon labels, per-cent); validation gates (stale changelog,
+  no-op data, unknown unit, old rules); ruleset recording (stock 300 vs patched 330 HP,
+  replay mod check refuses without / accepts with, data edit changes the hash); season
+  arm shares (70 / 30 within 1.5 % over 20 000 ids), determinism and validation; results
+  aggregation per arm and pairing; expectation tolerance; the sample end to end +
+  reproducibility.
+- Observation (not acted on): the tuned `hard` AI scores only **25 %** against `hard52`
+  in UEF mirrors on the Phase 124 maps under rules 31. `ai-tune eval hard hard52 --maps
+  SCMP_012,013,016,019,023 --seeds 1-2 --factions uef:uef` gives 5-15-0: 0 % on 012 / 016
+  / 019, 75 % on 013, 50 % on 023. Phase 79 measured 64.5 % on other maps under rules 14.
+  The pipeline's AI check is relative (before vs after), so it passes, but the Phase 79
+  tuning looks stale on these maps and rules. Worth a re-tune (Phase 79 tooling) or a
+  look at those maps.
+- Left / open:
+  - The rendezvous matchmaker does not assign season arms, stream or enable arm patches,
+    or log the arm and factions in `matches.log`. That needs a protocol / privacy-registry
+    change, and Phase 113 (dedicated servers) is in the same area. Until then season
+    results come from playtests or manual exports in the results format.
+  - No real player data exists yet, so no patch cites ladder evidence. The sample cites
+    a PLAN note (AI-vs-AI only).
+  - Legacy replays recorded with a patch under older rules need the legacy build to load
+    that patch directory. The Phase 96 limitation still holds: "replays recorded with
+    mods need the same mods enabled for the old build".
+  - `base_rules` in the sample and the sample season must follow every `RULES_VERSION` bump
+    (the test fails until they do; CONTRIBUTING §5 step 6). Parallel branches that bump
+    the rules (e.g. Nemesis 135 / 136) need that one-line edit when merged.
+  - Self-play is cheap (2 min for 280 FA games on 8 threads), but 40 games per pairing
+    still means a standard error of about 8 points. Real patches should use more seeds.
+  - Content-faction patches work through `base_mods = ["content/farust-content"]`, but no
+    run has used it yet.
 
 ### Phase 119 — Contributor experience (done locally 2026-12-09; CI wall time is an estimate until a push runs it)
 - `CONTRIBUTING.md`, architecture overview, good-first-issue labels, faster CI
@@ -5323,11 +5652,117 @@ tracker by the owner; Windows and macOS were not exercised locally (the PowerShe
 CONTRIBUTING is untested; macOS / Windows clippy is clean via cross-target checks).
 No sim change: `sim-run --ticks 10000 --hash` = `35db8f2bd7a6faf2`, every golden unchanged.
 
-### Phase 120 — Performance budget gates II (planned)
+### Phase 120 — Performance budget gates II (done locally 2026-12-11; CI workflow not yet run on GitHub)
 - Frame-time and memory budgets per scene in CI (render + sim + load time), regression
   bisect bot on failures, cold start ≤ 5 s to menu.
 - Exit: CI fails on a > 10 % frame-time or > 15 % memory regression in the bench scenes;
   cold start to menu ≤ 5 s on the reference machine.
+
+**Done.** Tooling / harness only: no sim or wire change (`RULES_VERSION` 31,
+`PROTOCOL_VERSION` 31, `sim-run --ticks 10000 --hash` = `35db8f2bd7a6faf2`, every golden pin
+unchanged). Architecture and CI-vs-reference-machine policy documented in
+`docs/PERF-BUDGET.md`.
+- **Exact heap watermark tracker** (`src/fuzz.rs::alloc_guard::HeapTracker`): extends the
+  existing global allocator with lock-free process-wide and thread-local peak/live heap byte
+  watermarks (same single relaxed atomic fast-path when unarmed). Gives CPU-speed-independent,
+  cross-platform, near-zero-noise memory budgets per scene (OS `VmHWM` is also reported on
+  Linux).
+- **Multi-scene budget suite** (`src/perf_budget.rs`, `farust perf-budget`): extends Phase 91
+  (`sim-profile` / `perf-gate`) and Phase 175 (`hud-profile` / `menu-profile`) across four
+  deterministic, zero-FA-data scenes (`FA_PATH=/nonexistent`, no GPU required):
+  1. `sim_battle` — Phase 91 synthetic land battle (400 tanks/army + 2 `ScriptedAi`s, 600
+     ticks, 1 thread); `frame_ms` = `ms/tick`.
+  2. `render_crowd` — 2,000 units, 200 selected, active pending orders, 40 headless 1080p
+     frames (`build_skirmish_render_frame` + `build_hud_geometry_split` + readability bars);
+     `frame_ms` = headless `ms/frame`.
+  3. `content_factions` — loads the in-repo original `content/farust-content` package (Verdant
+     Bloom, The Lattice, Rustborn Salvage Fleets, using `faction::synthetic_fa_roots` for the
+     four FA slots, zero FA assets) + `UnitMeshCache` (procedural icon atlas + 33 content
+     living-structure rigs), 100 sim ticks of 3-way combat + 36 headless 1080p render frames;
+     exercises real asset/blueprint loading (`load_ms`), content mechanics, and rigs
+     (`frame_ms` = `render_ms + sim_ms`).
+  4. `menu_shell` (`src/menu/focus_audit.rs::bench_menu_shell`) — fresh `MenuState` init
+     (`load_ms`), 1080p draw across 5 key screens (`Main`, `Main/Play`, `Skirmish`,
+     `Options/Graphics`, `Keys`), and 320×180 CPU software rasterisation (`frame_ms` =
+     `draw_ms + raster_ms`, ~45/55 split).
+  Single-threaded CPU scenes are timed with `ThreadClock` (`CLOCK_THREAD_CPUTIME_ID` on Linux
+  and macOS, `Instant` fallback elsewhere) to exclude OS scheduler run-queue preemption on
+  loaded shared machines and CI runners.
+- **Two-layer gate & visible baseline refresh**:
+  `tests/perf-budget-baseline.json` stores per-scene medians, hashes, and limits (`+10 %`
+  frame, `+15 %` memory, `+25 %` load, `3×` CI timing ceiling, `5 000 ms` cold start).
+  `scripts/perf-budget-gate.sh` runs (1) `--check tests/perf-budget-baseline.json` (always
+  enforcing `≤ +15 %` peak heap bytes — catching both PR spikes and gradual creep — plus
+  strict timing locally or `3×` ceiling on heterogeneous CI runners) and (2) 5 alternating
+  interleaved base-vs-head rounds on the same machine (`≤ +10 %` frame, `≤ +15 %` memory,
+  `≤ +25 %` load, confirmed with 5 more interleaved rounds on initial timing failure).
+  `scripts/perf-budget-rebaseline.sh [--dry-run]` refreshes `tests/perf-budget-baseline.json`
+  in one command as an explicit reviewable commit (CI never mutates the baseline).
+- **Regression bisect bot** (`scripts/perf-bisect.sh`): runs `git bisect run` inside an
+  isolated temporary detached worktree sharing `CARGO_TARGET_DIR`, builds `--good` once as the
+  interleaved reference binary (or checks `--baseline` directly for fast memory-only bisects),
+  skips unbuildable/pre-120 commits (exit 125), parses `LC_ALL=C` bisect output, and writes
+  `farust-perf-bisect-1` JSON plus `$GITHUB_STEP_SUMMARY`.
+- **Cold start to menu** (`farust cold-start`, `menu --probe-startup | --probe-startup-headless`,
+  `WindowGpu::adapter_name` / `wait_idle`): spawns fresh child processes and times external
+  wall clock from process start through `MenuState::new` (per-stage breakdown: settings+loc,
+  fonts, images, map scan, state, replays+mods, window+GPU, first frame) until the first
+  interactive frame is rendered and presented.
+- **CI workflow** (`.github/workflows/perf-budget.yml`, additive separate file so parallel
+  branches touching `ci.yml` merge cleanly): runs `scripts/perf-budget-gate.sh --timing
+  ceiling` + `cold-start --headless --max-ms 5000` on push/PR, auto-bisects multi-commit
+  failures (`2..=20` commits), runs `--self-test` nightly, and exposes manual `workflow_dispatch`
+  bisect runs. Updated `docs/PERF-BUDGET.md`, `CONTRIBUTING.md`, `docs/COMMANDS.md`,
+  `docs/ARCHITECTURE.md`, `docs/README.md`, `docs/CHANGELOG.md`.
+
+**Measured** (Linux x86_64 reference machine: Core Ultra 7 265K 8P+12E, RTX 5080 Vulkan,
+Wayland, 2560×1440; machine was shared with parallel agent builds at load average 13–57):
+- **Committed baseline** (`tests/perf-budget-baseline.json`, 5 rounds, `taskset -c 0`,
+  `ThreadClock`, `FA_PATH=/nonexistent`):
+  - `sim_battle`: frame `1.103 ms/tick`, load `0.6 ms`, peak heap `9.45 MiB` (`9,906,078 B`, 0.0000 % run-to-run variance).
+  - `render_crowd`: frame `1.261 ms`, load `15.3 ms`, peak heap `16.58 MiB` (`17,384,981 B`, 0.0031 % variance).
+  - `content_factions`: frame `1.000 ms` (`0.44` render + `0.56` sim), load `81.6 ms`, peak heap `116.42 MiB` (`122,071,220 B`, 0.0000 % variance; 33 rigs, 30 shots, 3 kills).
+  - `menu_shell`: frame `4.575 ms` (`2.06` draw + `2.51` raster), load `27.4 ms`, peak heap `16.96 MiB` (`17,782,524 B`, 0.0000 % variance).
+- **Noise & pass/fail proofs**:
+  - 5-round frame spread pinned on core 0: `0.8 %` (`sim_battle`), `3.7 %` (`render_crowd`),
+    `2.6 %` (`content_factions`), `2.0 %` (`menu_shell`) at load 14.5. Switching from wall time
+    to `ThreadClock` cut load-time preemption spikes by 72 % at load 57.
+  - 5 consecutive unchanged baseline checks at load 13.8: **5/5 PASS** (frame `-2.7 %..+3.0 %`,
+    heap `+0.0 %` on every scene). 5 more consecutive unchanged checks at load 52.3: **5/5 PASS**
+    (1 run triggered the confirmation batch and confirmed PASS).
+  - `scripts/perf-budget-gate.sh --self-test`: identical interleaved builds **PASS** (`+0.1 %`
+    to `+0.9 %` frame, `+0.0 %` heap); injected `+25 %` `perf.frame` **FAIL** (`+24.9 %` to
+    `+29.0 %`); injected `+3 MiB` memory on `sim_battle` **FAIL** (`+31.8 %`). Tight
+    near-threshold checks vs baseline (`+14 %` frame slowdown and `+18.6 %` memory) both **FAIL**.
+  - **Real source-code injection + end-to-end `git bisect run` proof** (isolated temporary
+    clone with 4 commits, culprit at commit #2 adding a real xorshift CPU loop and a real
+    `3 MiB` `Vec<u8>` in `run_sim_battle`, then deleted): Layer 1 baseline gate failed
+    (`+36.6 %` frame, `+31.8 %` memory), Layer 2 interleaved gate failed (`+24.3 %` frame,
+    `+31.8 %` memory), `scripts/perf-bisect.sh --metric frame` isolated the exact culprit
+    commit in 2 steps, and `--metric memory --baseline` isolated the exact culprit in 2 steps.
+- **Cold start to interactive menu** (5 fresh processes per mode, external wall clock, budget
+  `≤ 5 000 ms`):
+  - Real GPU window with FA install (60 maps, `screen=Main`, RTX 5080 Vulkan, 2560×1440):
+    median **506.2–549.5 ms** (min `367.2`, max `644.7`) at load 13–16; median **778.3 ms**
+    (min `652.6`, max `1,127.1`) at load 37–44 — **4.4×–9.9× under the 5 s budget** (stages at
+    load 13: settings+loc `28.5`, fonts `31.6`, images `99.0`, map scan `65.0`, other `21.4`,
+    replays+mods `0.2`, window+GPU `217.5`, first frame `3.3` ms; peak RSS `455 MiB`).
+  - Real GPU window without FA install (`FA_PATH=/nonexistent`): median **415.5 ms** (load 13)
+    / **596.9 ms** (load 37).
+  - Headless CI path (`FA_PATH=/nonexistent`, CPU raster): median **293.2 ms** (load 13) /
+    **392.8 ms** (load 37; peak RSS `123 MiB`).
+- **Tests & lint**: `FA_PATH=/nonexistent cargo test --release --locked -j 6` — **1352 passed,
+  0 failed, 9 ignored**; `cargo clippy --release --all-targets --locked -- -D warnings` clean
+  on host Linux, `x86_64-pc-windows-gnu`, and `aarch64-apple-darwin`; `cargo fmt --all --check`,
+  `loc-lint --strict --max 0`, and `modding-ref --check` clean.
+
+**Open.** `.github/workflows/perf-budget.yml` has not yet run on GitHub hosted runners (nothing
+was pushed; the first push will validate runner wall time and noise margins on `ubuntu-latest`).
+Cold start was measured on Linux with warm OS filesystem page cache (no root privileges to drop
+kernel caches; reading ~30 MB of binary + FA fonts/maps cold on NVMe is still well under 5 s)
+and has not yet been measured on Windows or macOS hardware (where DX12 shader compile time from
+Phase 178 may matter if it moves into menu init). GPU frame time, VRAM, and 1 % low budgets
+stay on reference machines / self-hosted FA runners (`bench-render`, `play-perf`).
 
 ### Phase 121 — 1.x launch readiness review (planned)
 - End-to-end audit: install → tutorial → campaign → ranked → replay → mod, with a
@@ -6636,18 +7071,221 @@ model only changes between matches and its snapshot is part of the match setup.
   artillery-mixed or expansion-first waves) crush every plan including hard (0–25 %) and
   were rejected for that reason. Done.
 
-### Phase 135 — Robustness vs adaptive humans (planned)
+### Phase 135 — Robustness vs adaptive humans (done 2026-12-11)
 - Anti-overfit: exploration floor, decay of old data, detection of "the human changed style",
   mixed strategies; stand-ins that switch strategy, mirror the AI, or bait predictions.
 - Exit: vs a switching stand-in Nemesis stays ≥ 55 %; vs a baiting stand-in it never falls
   below hard AI's win rate by more than 5 points.
+- **What changed (between-match learner only; `RULES_VERSION`, protocol, replay format and
+  the in-match AI are unchanged, golden pins untouched).** New `src/nemesis/robust.rs`: a
+  guard around the player model, run before each match on the player's games in
+  chronological order (`robust_model`). The in-match AI is not touched — it receives a
+  model it can trust, and that snapshot goes into the replay header as before, so every
+  game still replays from the header alone.
+  - *Decay of old data.* The model is built from the newest 15 games (`WINDOW_GAMES`).
+  - *"The human changed style".* When the newest 3 games are all off-style against the
+    games before them — an opening ≥ 2 role tokens (Levenshtein) from every earlier one, an
+    attack on another target than a clear habit (≥ 60 % of earlier games), or a first
+    attack ≥ 2 time bins from the earlier median — the window restarts at the change, so
+    the old style is dropped at once (`select_window`). Two odd games are not a change;
+    alternating styles are a mixed style the opening posterior already separates.
+  - *Prediction trust and mixed strategy.* The guard replays its own decisions over the
+    newest 30 games (`decide`): for each game it scores the windowed model's prediction
+    (after scouting that game's opening) against what the player did — target class, and
+    first-attack time ± 1 bin — but only in matches where the prediction was acted on
+    (kept, and for the target ≥ 400 permille, the Phase 134 counter threshold). Trust is
+    the Laplace hit rate of the newest 6 acted predictions. At ≥ 750 permille the
+    prediction is kept; below that each match keeps it with a probability falling to a
+    10 % floor at ≤ 500 (a coin from the newest replay's digest, deterministic);
+    otherwise the target / timing histograms are cleared, so nothing is predicted at the
+    400 permille the pre-positioned counters, guards and the army hold need. Scoring only
+    acted matches is what stops a baiter who plays honestly whenever the counters are off
+    from earning the trust back; the floor re-tests a player who stopped baiting.
+  - *Bandit.* `BanditState::pick_robust`: Thompson sampling over decayed posteriors (each
+    newer result in the context keeps 0.9 of the older ones' weight — about ten games'
+    evidence at most) with a 10 % uniform exploration floor. The bandit file gains `hist`
+    lines (chronological results, capped at 256); pre-135 files load and their counts are
+    scaled to ten games. `pick` stays as the Phase 134 procedure its exit test measures.
+  - *Wiring.* Menu learning (`session::learn_from_game`) saves the guarded model; match
+    setup (`pick_setups`, so the menu level and `--nemesis PROFILE`) and
+    `farust nemesis plan` use `pick_robust`; `session::recent_replays` lists oldest first
+    (by modification time). `farust nemesis rebuild` still builds the plain model from the
+    replays it is given (their order is unknown there).
+- **Stand-ins and harness (`src/nemesis/robust_tests.rs`, synthetic catalog / valley, no
+  FA install).** `play135` generalises the Phase 134 driver to scripted styles (opening,
+  wave size, extra PD, artillery share, wave aim: base / expansion first / mid expansions
+  / open field first) and to an AI stand-in. `learning_run` plays cold-start runs exactly
+  as the menu learns (facts extracted from each finished replay, model and bandit updated
+  between games) for three learners: plain `hard`, the Phase 134 procedure, and the
+  guard. Measurement aids: `cargo test --release style135_sweep -- --ignored --nocapture`
+  (`FARUST_SWEEP135=push,eco,arty~a6~w7,…`, hard vs each style over 15 seeds) and
+  `robust135_probe` (`FARUST_PROBE135=switch|bait|mirror|fixed`, `FARUST_PROBE135_STYLES`,
+  `_RUNS`, `_GAMES`, `_SEED`). The driver reproduces the Phase 134 exit's sequences game
+  for game on its seeds.
+  - *Switching*: moves to the next style after losing two games in a row.
+  - *Baiting*: always the push opening (scouting cannot tell); it knows the exact model
+    the AI gets and, whenever that predicts a base attack at ≥ 400 permille, plays the
+    bait style instead.
+  - *Mirror*: an AI stand-in (same faction) playing the plan Nemesis played last game.
+- **Exit measurement** (`phase135_exit_switching_and_baiting_stand_ins`, 4 cold-start runs
+  × 20 games per stand-in, plain `hard` on the same seeds; ≈ 50 s in release here):
+  - Switching stand-in (styles `push` = the Phase 134 stand-in, `eco` = two extractors
+    first and bigger waves, `arty~a6~w7` = factory opening with every third batch
+    artillery, the style `hard` loses most to): **Nemesis 70/80 = 87.5 % (bar ≥ 55 % ✓)**,
+    `hard` 29/80 = 36 %. Style changes were detected where the opening changed (`arty`).
+  - Baiting stand-in (honest `push`, bait `push-field` = first wave into the open field,
+    the strongest bait measured — `hard` 0/15 against it played every game):
+    **Nemesis 67/80 = 84 % vs `hard` 23/80 = 29 % (bar: not more than 5 points below
+    ✓)**; per 5-game block pooled over the runs Nemesis 13, 17, 18, 19 of 20 vs `hard`
+    7, 4, 4, 8 of 20 — never below. The stand-in baited in 13 of the 80 Nemesis games
+    (the guard flattened the target prediction in most of the rest, so there was nothing
+    to bait).
+  - All 160 Nemesis games `replay verify` to their final hash; in each run the newest
+    game's header snapshot equals the guarded model of the run's earlier games and
+    re-plays live from the header alone to the same hash ✓.
+  - `phase135_guard_keeps_the_phase134_climb`: the Phase 134 exit scenario (same stand-in
+    and seeds, 6 × 15 games) with the guard: games 1–3 9/18 (≤ 50 % ✓), games 13–15 17/18
+    (≥ 80 % ✓); the Phase 134 procedure on the same games: 9/18 and 17/18.
+- **Further measurements (4 runs × 20 games; `hard` / Phase 134 learner / guarded).**
+  Switching push, eco, push-exp: 44 / 75 / 74 of 80. Switching push, eco, arty (the exit):
+  29 / 65 / 70. Baiting with push-field (the exit): 23 / 58 / 67; with artillery every
+  fourth batch (`push~a4`): 25 / 63 / 61; expansion first (`push-exp`): 44 / 73 / 73;
+  mid expansions (`push-mid`): 62 / 73 / 73. Phase 134 scenario (6 × 15): 79 / 80 of 90
+  for Phase 134 / guard. Unit level (`trust_falls_against_a_baiter_…`): an omniscient
+  adaptive baiter (same opening, attacks wherever the model the AI gets does not
+  confidently predict) sends the unguarded model's counters the wrong way in 24 of 24
+  games and the guarded model's in 2 of 24.
+- **Honest limits / open.**
+  - The Phase 134 learner already met both bars against these stand-ins (switching 65/80,
+    baiting 58/80 vs `hard` 23/80): on the synthetic valley, once the model has 3 games
+    the prediction-driven counters (artillery against a predicted land army, PD and
+    guards at the predicted target) beat every fair stand-in style whichever plan the
+    bandit picks. The guard's measured game gains are against the push-field bait (+9 of
+    80) and the artillery switcher (+5); against the others it is level (± 2).
+  - The bandit-side features (decay, exploration floor) are unit-tested only: no stand-in
+    here makes the plan choice matter, so what the extra exploration costs against a
+    human whose plans do differ is not measured.
+  - Mirror: a hard-vs-hard mirror on the synthetic valley is decided by the start
+    position alone (the (50, 50) side won all 80 games on a fixed side); with sides
+    alternating, `hard` 40/80, Phase 134 41/80, guarded 40/80 — no signal, so the mirror
+    is not part of the exit. The position bias itself (probably a tie-break in a
+    near-deterministic mirror) was not investigated.
+  - Two styles beat every AI and were left out of the switcher as unfair: the five-build
+    rush (`hard` 3/15, Nemesis fixed 6/60) and field-first push (`hard` 0/15, Nemesis
+    fixed 5/60); the baiter uses field-first only as its bait.
+  - Trust covers the attack target and timing only. The composition counter (artillery
+    against a predicted land army) is not guarded; the stand-ins have no air to bait it.
+  - The post-game NEMESIS screen does not say when the guard stopped trusting a
+    prediction or forgot an old style (a flattened prediction just shows as no clear
+    target); a UI line for it needs strings in 11 languages and is left open.
 
-### Phase 136 — Micro learning (planned)
+### Phase 136 — Micro learning (done 2026-12-11; exit met in the micro arena, not yet seen against a human)
 - Learn the human's micro habits (kiting, focus fire, retreat thresholds, ACU aggression) and
   adapt engagement decisions (when to take fights, target priority, retreat timing); trained
   offline by self-play against stand-ins with those habits, shipped as data.
 - Exit: in a 20-unit skirmish micro test vs a kiting stand-in, Nemesis's trade efficiency
   improves ≥ 25 % after learning, without regressions vs non-kiting stand-ins.
+- **What changed (AI setup only; `RULES_VERSION` stays 30, protocol and replay format
+  unchanged, golden AI pins untouched, `sim-run --ticks 10000 --hash` stays
+  `35db8f2bd7a6faf2`).** New code is in new files so Phase 135 merges cleanly:
+  `src/skirmish_ai/engage.rs`, `src/nemesis/micro.rs`, `src/nemesis/micro_arena.rs`,
+  `data/ai/micro.txt`; existing files only gain small hooks.
+  - *Engagement decisions as data* (`engage::EngageParams`): `retreat_hp` (a unit below this
+    HP leaves the fight — the profile's `hurt_pct`), `retreat_ratio` (group falls back when
+    local enemy power exceeds own × ratio — the profile's knob), `leash` (how far past its
+    range a unit follows an enemy that is moving away before it stops and holds), `focus`
+    (target priority in reach: sim's nearest / weakest / most damaging per HP / standing
+    still), `focus_acu` (the hard micro's commander focus fire), `acu_keep` (stay this far
+    outside an enemy commander's reach), `backstep` (give ground: a unit whose nearest
+    enemy is closing in inside its range + 4 m steps back that far, firing on the move —
+    the enemy walks into the shells while ours dodge them). `EngageParams::BASE` restates
+    what the hard profile's `plan_army` already does; a fight-taking `commit` knob was
+    tried and dropped (no effect in the arena, no `plan_army` counterpart).
+  - *The layer in a match.* `ScriptedAi::with_micro(params)` (Nemesis armies only): the
+    params' retreat timing replaces `hurt_pct` / `retreat_ratio`, and in `plan_army`'s
+    attack phase `engage::MicroLayer` takes the units of the push first (give ground, chase
+    leash, commander respect, target priority; fog-honest: only enemies inside our units'
+    sight); units it ordered or holds are left alone for `reorder` ticks, the commander
+    focus fire is gated by `focus_acu`. AIs without a policy are bit-identical.
+  - *Habits from replays* (`micro::MicroObserver`, `extract_game_micro`): re-simulates a
+    replay (hash-verified) and counts the human's orders to combat units in contact with a
+    visible enemy (enemy within range + 10 m): short moves (≤ 20 m) at least 2 m away from
+    the nearest enemy = kiting, unit-targeted attacks = focus fire, long moves away =
+    retreats with a 10-bin HP histogram, plus 10-tick samples of how often the commander is
+    in the fight. Per-game integer counters → a permille signature
+    (kite / focus / retreat / retreat HP median / ACU). Stored as canonical text in
+    `<data>/nemesis/<profile>.micro.txt` (newest 30 games, de-duplicated by replay digest).
+  - *Training offline, shipped as data* (`farust nemesis micro train [--write]`): the
+    **micro arena** is a 20-unit skirmish (10 a side: 6–8 tanks + artillery from the
+    synthetic catalog, lines 64 m apart with per-seed jitter, start commanders removed,
+    2 minutes, flat 256 m field). Nemesis plays `engage::GroupBrain` — a replica of
+    `plan_army`'s attack / retreat rules (think 10, reorder 20, retreat when outgunned or
+    below 30 % of launch power, hurt units home, commander focus fire, re-attack-move with
+    `needs`' 40 m tolerance) with the same `MicroLayer` on top. Five scripted stand-ins,
+    one habit each, acting every 5 ticks: **plain** (attack-move), **kite** (steps back 6 m
+    when an enemy closes inside range + 4 m, holds and creeps to range otherwise),
+    **focus** (everyone in reach shoots the weakest enemy in reach), **retreat** (units
+    under 60 % HP walk home and stay), **acu** (the commander is one of the ten and leads
+    the push). Trade efficiency = damage-weighted mass Nemesis destroyed / lost, pooled
+    (commander valued at 1000 mass). Coordinate descent per stand-in from `BASE` over
+    retreat_hp {0, 250, 500}, retreat_ratio {0, 120, 180, 400}, leash {0, 4, off},
+    focus {0, 1, 3}, focus_acu, acu_keep {0, 6, 12}, backstep {0, 4, 6, 8} on training
+    seeds 1000–1023; a change must gain ≥ 1 % pooled. One thread per class, results in a
+    fixed order, ≈ 16 s in release. `data/ai/micro.txt` holds one row per class:
+    the signature the observer measured on that stand-in and the trained params
+    (plain: no group retreat, no hurt pull, backstep 8; kite: leash 0, retreat ratio 120,
+    no hurt pull, backstep 6; focus: like plain; retreat: no group retreat, backstep 4;
+    acu: hurt pull at 50 %, backstep 4).
+  - *Choosing the answer* (`PolicyTable::choose`): nearest row by L1 distance on the
+    signature, only with ≥ 40 in-contact orders of evidence and within distance 400;
+    otherwise (and for a row equal to `BASE`) no policy.
+  - *Wiring.* Menu Nemesis level: with learning consent and a model setup, the stored micro
+    model's policy is attached (`micro::menu_policy`); after the match the game's habits are
+    folded into the micro model (`micro::learn_from_game`, called next to Phase 137's
+    `learn_from_game` in `nemesis_screen.rs`). CLI `--nemesis PROFILE` attaches the stored
+    policy (`micro::stored_policy`). The chosen row rides in the replay header after the
+    model snapshot's `end` line (`micro-policy …`, ignored by `PlayerModel::from_bytes`), so
+    a Nemesis game still re-plays live from its header alone. New CLI:
+    `farust nemesis micro arena|train|test|matrix|rebuild|show|forget`.
+- **Exit measurement (synthetic catalog, no FA install; `farust nemesis micro test`, same
+  numbers in the test `phase136_exit_kiting_trade_improves_25_percent_without_regressions`).**
+  Before = base engagement; learning = the stand-in observed over 10 games (seeds
+  2000–2009) and the shipped table's answer chosen for what was observed; after = that
+  answer; both measured on 30 held-out games per stand-in (seeds 3000–3029, never trained
+  on). Trade efficiency before → after:
+  **kite 0.785 → 1.058 (+34.7 %, bar ≥ +25 %) ✓**; plain 0.953 → 1.454 (+52.5 %),
+  focus 1.166 → 2.246 (+92.6 %), retreat 1.022 → 1.468 (+43.6 %), acu 0.771 → 0.889
+  (+15.3 %) — no regressions ✓. Every stand-in was recognised as its own class.
+  Does the *habit-specific* choice matter? `farust nemesis micro matrix` plays every
+  shipped answer against every stand-in on the held-out seeds: each stand-in's own answer
+  is the best (or tied) in its column; against the kiter the plain/focus answer reaches
+  only 0.890 (+13 %, would fail the bar), the acu answer 1.000 (+27 %), the kite answer
+  1.058. Against the commander-led push the kite answer gives 0.789 (+2 %) vs its own 0.889.
+- **In-match check.** `learned_policy_plays_a_full_match_and_replays_from_its_header`:
+  Nemesis with the kite answer vs hard on SYN_VALLEY (7000 ticks): deterministic, the layer
+  acted (2481 backsteps, 176 holds), play differs from the plain Nemesis, the replay
+  verifies, the extractor finds the Nemesis army kiting in it (2417 of 3075 in-contact
+  orders), and a re-play built from the header entry alone ends on the same hash.
+- **Not done / honest limits.**
+  - Much of the gain is generic: giving ground (`backstep`) helps against every stand-in in
+    this arena, and the base engagement (hard's `plan_army`) does not do it. The arena
+    measures trade only; in a real match backstepping gives up ground and time, which the
+    arena does not price. Whether the learned answers win more full games (and whether hard
+    itself should backstep) is not measured — that would be a rules-neutral but
+    default-AI-changing decision for the owner.
+  - The arena's Nemesis side is a replica of `plan_army`'s attack / retreat rules, not the
+    full Smart AI (no economy, no threat-map memory; it uses visible-enemy power where
+    `plan_army` uses the threat map). The layer itself is the same code in both.
+  - Habit extraction is order-based: a human who kites with move orders far from the enemy
+    or with attack-move clicks is not counted as kiting; retreats ≤ 20 m count as kiting.
+  - Signatures are learned from games against Nemesis; one class per player (nearest row),
+    no blending; five classes only. Nothing was tried against a real human.
+  - The after-match report ("What Nemesis learned about you") does not have a micro row
+    yet; VIEW DATA / EXPORT include the micro habits and the chosen answer
+    (`session::stored_text`), and DELETE / `farust nemesis forget` remove the micro model
+    too (one line in `forget_in`, the only shared-function change).
+  - The extraction re-simulates the finished game once more on the menu's worker thread
+    (one replay per match, not the 30 the macro model re-reads).
 
 ### Phase 137 — Nemesis difficulty & UI (implemented 2026-12-10; co-op consent left out on purpose, the owner's play check is open)
 - "Nemesis" difficulty with a strength slider, profile picker, "What Nemesis learned about

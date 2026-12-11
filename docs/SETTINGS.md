@@ -45,6 +45,8 @@ row then shows *SET BY FARUST_…*). Everything else is env-only.
 | `FARUST_LOW_END` | `low_end` | Graphics → Low-End Mode | `1` → `true` | low-end mode: half-rate shadows / water, frame-time effect budgets, 4 threads |
 | `FARUST_BATTERY_CAP` | `battery_fps_cap` | Graphics → Battery Frame Cap | `45` → `45` | frame cap on battery power (0 = off) |
 | `FARUST_UPDATE_CHECK` | `update_check` | Interface → Check for Updates | `1` → `true` | check GitHub once a day for a newer release (opt-in; one plain GET, nothing else sent) |
+| `FARUST_TELEMETRY` | `telemetry` | Network → Anonymous Telemetry | `1` → `true` | opt-in anonymous perf & crash telemetry (off by default; Phase 117) |
+| `FARUST_TELEMETRY_URL` | `telemetry_url` | Network → Telemetry Server | `http://127.0.0.1:15080` → `http://127.0.0.1:15080` | telemetry receiver URL (empty by default; Phase 117) |
 | `FARUST_STEAM_APP_ID` | `steam_app_id` | Network → Steam App ID | `2000000` → `2000000` | Steam App ID of `steam` builds (default 480 = Valve's Spacewar test app; 0 = Steam off) |
 
 ### Developer / debugging (env-only)
@@ -99,6 +101,12 @@ row then shows *SET BY FARUST_…*). Everything else is env-only.
 | `FARUST_PLAYTEST_OUT` | playtest reproduction test: keep the report in this directory |
 | `FARUST_PLAYTHROUGH_PROFILE` | set by `farust playthrough` on its child run: the throw-away profile folder (Phase 156) |
 | `FARUST_SWEEP134` | Phase 134 stand-in re-tuning sweep (`standin134_sweep`, ignored test): `wave,mex,pd,opening_pd;...` |
+| `FARUST_SWEEP135` | Phase 135 stand-in style sweep (`style135_sweep`, ignored test): style names, comma-separated |
+| `FARUST_PROBE135` | Phase 135 learner probe (`robust135_probe`, ignored test): `switch`, `bait`, `mirror` or `fixed` |
+| `FARUST_PROBE135_STYLES` | Phase 135 probe: stand-in style names, comma-separated |
+| `FARUST_PROBE135_RUNS` | Phase 135 probe: cold-start learning runs per learner |
+| `FARUST_PROBE135_GAMES` | Phase 135 probe: games per learning run |
+| `FARUST_PROBE135_SEED` | Phase 135 probe: base match seed (51000; 41000 = the Phase 134 seeds) |
 | `FARUST_GOLDEN_OUT` | golden-hash tests record their values in this directory instead of asserting (scripts/golden-rebaseline.sh) |
 
 ### Rendezvous server process (env-only)
@@ -108,6 +116,10 @@ row then shows *SET BY FARUST_…*). Everything else is env-only.
 | `FARUST_RENDEZVOUS_MODS_DIR` | server: hosted mod archives |
 | `FARUST_RENDEZVOUS_REPLAY_DIR` | server: shared replay store |
 | `FARUST_RENDEZVOUS_RATINGS_DIR` | server: ladder ratings store |
+| `FARUST_ADMIN_TOKEN_FILE` | server: file holding the admin token (e.g. a Docker secret); see `docs/SELF-HOSTING.md` |
+| `FARUST_ADMIN_TOKEN` | server: the admin token itself (prefer the `_FILE` form) |
+| `FARUST_RELAY_KEY_FILE` | server / relay node: file holding the shared relay key |
+| `FARUST_RELAY_KEY` | server / relay node: the shared relay key itself (prefer the `_FILE` form) |
 
 ### Build time
 
@@ -177,6 +189,10 @@ verbatim and reported. Fixtures of every earlier format live in `tests/fixtures/
 | 13 | 96 | update_check | |
 | 14 | 86 | steam_app_id | |
 | 15 | 140 | unit_outline | |
+| 16 | 149 | panel_symbols, battlefield_symbols | |
+| 17 | 110 | chat_filter | |
+| 18 | 174 | hints, hints_seen | `key.toggle_ai=F1` → `Ctrl+F1` (F1 opens the hotkey overlay) |
+| 19 | 117 | telemetry, telemetry_url | |
 
 ## Steam App ID (Phase 86)
 
@@ -197,3 +213,16 @@ generic `User-Agent: farust-update-check` — no version, OS, player name or ins
 newer release shows a one-line notice on the main menu; its release notes appear on the
 PATCH NOTES screen. Offline or without `curl` (used for HTTPS) nothing is shown. The answer
 is cached in `<data>/updates/`. `farust update-check [--force]` runs one check by hand.
+
+## Opt-in telemetry (Phase 117)
+
+**Anonymous Telemetry** (`telemetry`, default **off**, Options → Network, `FARUST_TELEMETRY`)
+and **Telemetry Server** (`telemetry_url`, default **empty** — no hard-coded production server,
+Options → Network, `FARUST_TELEMETRY_URL`): while off, nothing is written to `<data>/telemetry/`
+and no network connection is opened. When turned on, each finished session queues one anonymous
+JSON summary strictly matching [`docs/telemetry-schema-v1.json`](telemetry-schema-v1.json)
+(frame-time percentiles, GPU model, graphics preset, OS/arch, build version, and anonymized
+crash signatures — no install ID, player name, IP, paths, replays or chat) and uploads it if a
+receiver URL is configured. **SHOW PAYLOAD** (`farust telemetry show`) inspects the exact JSON
+and **DELETE QUEUE** (`farust telemetry clear`) removes all locally queued items. See
+[`docs/PRIVACY.md`](PRIVACY.md) for the schema and 90-day retention policy.
