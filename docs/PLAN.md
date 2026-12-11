@@ -8755,8 +8755,9 @@ tests/perf-budget-baseline.json`): PASS, frame ms −0.2 … −1.4 %, heap unch
 reported "hash changed" because the menu draws `v{RULES_VERSION} / v{PROTOCOL_VERSION}` (the
 rules-31 base build shows no change), so the baseline was refreshed with
 `scripts/perf-budget-rebaseline.sh` in its own commit (rules_version 32, `menu_shell` digest
-`ef3fd33c2b9a9188` → `ef3fab3c2b9a4d90`; frame times within ±2 % of the old values, no
-slowdown absorbed). `motion-audit --all`: see movement leftover 1.
+`ef3fd33c2b9a9188` → `ef3fab3c2b9a4d90`; recorded frame times 3.7–4.6 % below the old
+values — three refresh runs on this busy machine gave −1 / −6 / −4 %, machine state, not
+code; the middle run is committed, no slowdown absorbed). `motion-audit --all`: see movement leftover 1.
 
 **Open.**
 - Item 6; the formation catch-up drift (movement leftover 2 above); the four first-come
