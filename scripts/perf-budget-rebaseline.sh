@@ -40,7 +40,8 @@ if [ "$no_build" -eq 0 ]; then
   cargo build --release --locked -j "$jobs"
 fi
 
-bin="$root/target/release/farust$exe"
+target_dir="${CARGO_TARGET_DIR:-$root/target}"
+bin="$target_dir/release/farust$exe"
 if [ ! -x "$bin" ]; then
   echo "perf-budget-rebaseline: missing $bin (run without --no-build)" >&2
   exit 1

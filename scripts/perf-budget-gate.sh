@@ -29,7 +29,8 @@ set -euo pipefail
 
 root="$(git rev-parse --show-toplevel)"
 cd "$root"
-work="${PERF_BUDGET_DIR:-$root/target/perf-budget}"
+target_dir="${CARGO_TARGET_DIR:-$root/target}"
+work="${PERF_BUDGET_DIR:-$target_dir/perf-budget}"
 baseline="tests/perf-budget-baseline.json"
 base_rev="${PERF_GATE_BASE:-}"
 scenes="all"
@@ -81,7 +82,7 @@ build_head() {
     echo "== building head ($(git rev-parse --short HEAD)$(git diff --quiet HEAD -- || echo '+dirty'), -j $jobs)"
     cargo build --release --locked -j "$jobs"
   fi
-  cp "$root/target/release/farust$exe" "$work/farust-head$exe"
+  cp "$target_dir/release/farust$exe" "$work/farust-head$exe"
 }
 
 run_interleaved_rounds() {
@@ -219,8 +220,8 @@ cleanup() {
   fi
 }
 trap cleanup EXIT
-(cd "$work/base-src" && CARGO_TARGET_DIR="$root/target" cargo build --release --locked -j "$jobs")
-cp "$root/target/release/farust$exe" "$work/farust-base$exe"
+(cd "$work/base-src" && CARGO_TARGET_DIR="$target_dir" cargo build --release --locked -j "$jobs")
+cp "$target_dir/release/farust$exe" "$work/farust-base$exe"
 
 if ! FA_PATH=/nonexistent "$work/farust-base$exe" perf-budget --help >/dev/null 2>&1; then
   echo "perf-budget-gate: base $(git rev-parse --short "$base_commit") predates 'farust perf-budget': layer 2 bootstrap PASS (layer 1 baseline check already ran)"

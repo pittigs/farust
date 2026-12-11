@@ -60,6 +60,10 @@ if [ -z "$good_rev" ]; then
   exit 2
 fi
 
+if [ -n "$baseline" ] && [ -f "$baseline" ]; then
+  baseline="$(cd "$(dirname "$baseline")" && pwd)/$(basename "$baseline")"
+fi
+
 good_sha="$(git rev-parse "$good_rev^{commit}")"
 bad_sha="$(git rev-parse "$bad_rev^{commit}")"
 if [ "$good_sha" = "$bad_sha" ]; then
