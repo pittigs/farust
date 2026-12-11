@@ -972,17 +972,18 @@ pub fn bench_menu_shell(
     inject_mem_bytes: usize,
 ) -> Result<MenuShellSample, String> {
     use crate::fuzz::alloc_guard::HeapTracker;
+    use crate::perf_budget::ThreadClock;
     use crate::profiler;
 
     let prev_audit = crate::menu_motion::set_audit(true);
     let result = (|| {
         let tracker = if process_heap { HeapTracker::start_process() } else { HeapTracker::start_thread() };
-        let t_load = std::time::Instant::now();
+        let t_load = ThreadClock::now();
         let mut st = {
             let _p = profiler::scope("perf.load");
             profile_state()?
         };
-        let load_ms = t_load.elapsed().as_secs_f64() * 1000.0;
+        let load_ms = t_load.elapsed_ms();
 
         // Optional memory-regression self-test payload (kept alive across draw & rasterise).
         let _mem_inject: Vec<u8> = if inject_mem_bytes > 0 {
@@ -1019,14 +1020,14 @@ pub fn bench_menu_shell(
             let mut per_screen = Vec::with_capacity(frames);
             let mut screen_verts = 0usize;
             for _ in 0..frames {
-                let t0 = std::time::Instant::now();
+                let t0 = ThreadClock::now();
                 let verts = {
                     let _p = profiler::scope("perf.frame");
                     let mut c = Canvas::new_scaled(pw as f32, ph as f32, scale_hd, &st.fonts, &st.images, None);
                     st.draw(&mut c);
                     c.batches.iter().map(|b| b.verts.len()).sum::<usize>()
                 };
-                per_screen.push(t0.elapsed().as_secs_f64() * 1000.0);
+                per_screen.push(t0.elapsed_ms());
                 screen_verts = verts;
             }
             draw_ms += crate::sim_profile::median(&per_screen);
@@ -1044,7 +1045,7 @@ pub fn bench_menu_shell(
         let mut raster_samples = Vec::with_capacity(3);
         let mut raster_px = 0usize;
         for _ in 0..3 {
-            let t0 = std::time::Instant::now();
+            let t0 = ThreadClock::now();
             let img = {
                 let _p = profiler::scope("perf.frame");
                 let _pr = profiler::scope("menu.raster");
@@ -1052,7 +1053,7 @@ pub fn bench_menu_shell(
                 st.draw(&mut c);
                 crate::ui_audit::rasterize(&c.batches, &st.fonts, &st.images, rw, rh)
             };
-            let ms = t0.elapsed().as_secs_f64() * 1000.0;
+            let ms = t0.elapsed_ms();
             raster_px = img.pixels.len();
             // Sample every 64th byte for a fast deterministic pixel digest.
             let mut phash = 0xcbf2_9ce4_8422_2325u64;

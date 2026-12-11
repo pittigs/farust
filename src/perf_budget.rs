@@ -207,6 +207,64 @@ pub struct BaselineFile {
     pub scenes: Vec<SceneSummary>,
 }
 
+/// High-resolution thread CPU clock on Linux and macOS (`CLOCK_THREAD_CPUTIME_ID`),
+/// falling back to monotonic wall time on other targets. Excludes OS scheduler run-queue
+/// wait so single-threaded CPU scenes stay stable on loaded shared machines and CI runners.
+#[derive(Clone, Copy)]
+pub(crate) struct ThreadClock {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    ns: u64,
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    wall: Instant,
+}
+
+impl ThreadClock {
+    #[inline]
+    pub fn now() -> Self {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            use std::ffi::{c_int, c_long};
+            #[repr(C)]
+            struct Timespec {
+                tv_sec: c_long,
+                tv_nsec: c_long,
+            }
+            unsafe extern "C" {
+                fn clock_gettime(clk_id: c_int, tp: *mut Timespec) -> c_int;
+            }
+            #[cfg(target_os = "linux")]
+            const CLK_ID: c_int = 3; // CLOCK_THREAD_CPUTIME_ID
+            #[cfg(target_os = "macos")]
+            const CLK_ID: c_int = 16; // CLOCK_THREAD_CPUTIME_ID
+            let mut ts = Timespec { tv_sec: 0, tv_nsec: 0 };
+            // SAFETY: `ts` is a valid `struct timespec` writable by libc `clock_gettime`.
+            let rc = unsafe { clock_gettime(CLK_ID, &mut ts) };
+            let ns = if rc == 0 && ts.tv_sec >= 0 && ts.tv_nsec >= 0 {
+                (ts.tv_sec as u64).saturating_mul(1_000_000_000).saturating_add(ts.tv_nsec as u64)
+            } else {
+                0
+            };
+            Self { ns }
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            Self { wall: Instant::now() }
+        }
+    }
+
+    #[inline]
+    pub fn elapsed_ms(self) -> f64 {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            Self::now().ns.saturating_sub(self.ns) as f64 / 1_000_000.0
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            self.wall.elapsed().as_secs_f64() * 1000.0
+        }
+    }
+}
+
 /// Peak resident set size (`VmHWM`) of this process in KiB (Linux `/proc/self/status`, 0 elsewhere).
 pub fn peak_rss_kib() -> u64 {
     let Ok(s) = std::fs::read_to_string("/proc/self/status") else {
@@ -391,16 +449,16 @@ fn run_sim_battle(inject_mem_bytes: usize, process_heap: bool, quick: bool) -> R
     };
     let tracker = if process_heap { HeapTracker::start_process() } else { HeapTracker::start_thread() };
 
-    let t_load = Instant::now();
+    let t_load = ThreadClock::now();
     let (mut world, mut ais) = {
         let _p = profiler::scope("perf.load");
         let w = sim_profile::build_profile_world(&cfg)?;
         (w, [ScriptedAi::new(0), ScriptedAi::new(1)])
     };
-    let load_ms = t_load.elapsed().as_secs_f64() * 1000.0;
+    let load_ms = t_load.elapsed_ms();
     let _mem = make_mem_inject(inject_mem_bytes);
 
-    let t_sim = Instant::now();
+    let t_sim = ThreadClock::now();
     {
         let _p = profiler::scope("perf.frame");
         while world.tick() < cfg.ticks && world.result().is_none() {
@@ -410,7 +468,7 @@ fn run_sim_battle(inject_mem_bytes: usize, process_heap: bool, quick: bool) -> R
             world.step();
         }
     }
-    let sim_total_ms = t_sim.elapsed().as_secs_f64() * 1000.0;
+    let sim_total_ms = t_sim.elapsed_ms();
     let ticks = world.tick().max(1);
     let sim_ms = sim_total_ms / ticks as f64;
     let hash = world.state_hash();
@@ -450,7 +508,7 @@ fn run_render_crowd(inject_mem_bytes: usize, process_heap: bool, quick: bool) ->
     let (width, height) = (1920u32, 1080u32);
 
     let tracker = if process_heap { HeapTracker::start_process() } else { HeapTracker::start_thread() };
-    let t_load = Instant::now();
+    let t_load = ThreadClock::now();
     let (map, meshes, mut session, cam) = {
         let _p = profiler::scope("perf.load");
         let (map, mut world) = perf_cmds::build_synthetic_probe_scene(unit_count)?;
@@ -464,14 +522,14 @@ fn run_render_crowd(inject_mem_bytes: usize, process_heap: bool, quick: bool) ->
         let cam = perf_cmds::battle_camera(&session.world, &map, 150.0, width as f32 / height as f32);
         (map, meshes, session, cam)
     };
-    let load_ms = t_load.elapsed().as_secs_f64() * 1000.0;
+    let load_ms = t_load.elapsed_ms();
     let _mem = make_mem_inject(inject_mem_bytes);
 
-    let t_sim = Instant::now();
+    let t_sim = ThreadClock::now();
     for _ in 0..sim_ticks {
         session.step_sim();
     }
-    let sim_ms = t_sim.elapsed().as_secs_f64() * 1000.0 / sim_ticks as f64;
+    let sim_ms = t_sim.elapsed_ms() / sim_ticks as f64;
 
     play::set_viewport_h_for_bench(height);
     let theme = crate::settings::UiTheme::Modern;
@@ -489,7 +547,7 @@ fn run_render_crowd(inject_mem_bytes: usize, process_heap: bool, quick: bool) ->
         if f > 0 && f % 6 == 0 {
             session.step_sim();
         }
-        let t0 = Instant::now();
+        let t0 = ThreadClock::now();
         {
             let _p = profiler::scope("perf.frame");
             let (batches, dyn_mesh) = play::build_skirmish_render_frame(&session, &map.scmap, &meshes, &cam);
@@ -499,7 +557,7 @@ fn run_render_crowd(inject_mem_bytes: usize, process_heap: bool, quick: bool) ->
             last_hud_verts = hud.bg_v.len() + hud.fg_v.len();
             std::hint::black_box((last_inst, last_dyn_verts, last_hud_verts));
         }
-        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let ms = t0.elapsed_ms();
         frame_samples.push(ms);
         profiler::end_frame(Some(ms));
     }
@@ -545,7 +603,7 @@ fn run_content_factions(inject_mem_bytes: usize, process_heap: bool, quick: bool
     let (width, height) = (1920u32, 1080u32);
 
     let tracker = if process_heap { HeapTracker::start_process() } else { HeapTracker::start_thread() };
-    let t_load = Instant::now();
+    let t_load = ThreadClock::now();
     let (map, meshes, mut session, cam) = {
         let _p = profiler::scope("perf.load");
         let (map, world) = build_content_factions_world()?;
@@ -556,17 +614,17 @@ fn run_content_factions(inject_mem_bytes: usize, process_heap: bool, quick: bool
         let cam = perf_cmds::battle_camera(&session.world, &map, 160.0, width as f32 / height as f32);
         (map, meshes, session, cam)
     };
-    let load_ms = t_load.elapsed().as_secs_f64() * 1000.0;
+    let load_ms = t_load.elapsed_ms();
     let _mem = make_mem_inject(inject_mem_bytes);
 
-    let t_sim = Instant::now();
+    let t_sim = ThreadClock::now();
     {
         let _p = profiler::scope("perf.frame");
         for _ in 0..sim_ticks {
             session.step_sim();
         }
     }
-    let sim_ms = t_sim.elapsed().as_secs_f64() * 1000.0 / sim_ticks as f64;
+    let sim_ms = t_sim.elapsed_ms() / sim_ticks as f64;
 
     play::set_viewport_h_for_bench(height);
     let theme = crate::settings::UiTheme::Modern;
@@ -581,7 +639,7 @@ fn run_content_factions(inject_mem_bytes: usize, process_heap: bool, quick: bool
         if f > 0 && f % 6 == 0 {
             session.step_sim();
         }
-        let t0 = Instant::now();
+        let t0 = ThreadClock::now();
         {
             let _p = profiler::scope("perf.frame");
             let (batches, dyn_mesh) = play::build_skirmish_render_frame(&session, &map.scmap, &meshes, &cam);
@@ -589,7 +647,7 @@ fn run_content_factions(inject_mem_bytes: usize, process_heap: bool, quick: bool
             last_inst = batches.records.len();
             std::hint::black_box((last_inst, dyn_mesh.segs.len(), hud.fg_v.len()));
         }
-        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let ms = t0.elapsed_ms();
         render_samples.push(ms);
         profiler::end_frame(Some(ms));
     }
