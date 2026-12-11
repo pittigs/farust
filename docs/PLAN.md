@@ -5115,7 +5115,7 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
   workflow, signed macOS build, Windows code signing (once certificates exist).
 - Exit: install from at least three channels on clean VMs launches and finds the game.
 
-### Phase 113 — Dedicated servers & self-hosting (planned)
+### Phase 113 — Dedicated servers & self-hosting (planned; claimed 2026-12-11, overnight batch in progress)
 - Container image for rendezvous + relay, config docs, metrics endpoint, horizontal
   relay scaling, community-server list in the client.
 - Exit: `docker compose up` gives a working rendezvous; 50 concurrent headless matches
@@ -5231,13 +5231,13 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
   mission `start` line; `unit` / `units` do not see mod units; the sandbox runs with unlimited
   resources (upkeep shown, not enforced); the CI `docs` job has not run on GitHub yet.
 
-### Phase 117 — Opt-in telemetry & perf dashboards (planned)
+### Phase 117 — Opt-in telemetry & perf dashboards (planned; claimed 2026-12-11, overnight batch in progress)
 - Strictly opt-in, anonymous perf/crash summaries (frame-time percentiles, GPU model,
   crash signatures), a public dashboard, data retention policy.
 - Exit: off by default; when on, one session uploads only the fields in the published
   schema (test asserts the payload), dashboard shows it.
 
-### Phase 118 — Balance patch pipeline (planned)
+### Phase 118 — Balance patch pipeline (planned; claimed 2026-12-11, overnight batch in progress)
 - Balance changes as versioned rules data with changelog, A/B ladder seasons, the
   Phase 79 tuner and Phase 97 harness gating each patch.
 - Exit: a sample balance patch goes from data change → harness → tuner check →
@@ -5323,7 +5323,7 @@ tracker by the owner; Windows and macOS were not exercised locally (the PowerShe
 CONTRIBUTING is untested; macOS / Windows clippy is clean via cross-target checks).
 No sim change: `sim-run --ticks 10000 --hash` = `35db8f2bd7a6faf2`, every golden unchanged.
 
-### Phase 120 — Performance budget gates II (planned)
+### Phase 120 — Performance budget gates II (planned; claimed 2026-12-11, overnight batch in progress)
 - Frame-time and memory budgets per scene in CI (render + sim + load time), regression
   bisect bot on failures, cold start ≤ 5 s to menu.
 - Exit: CI fails on a > 10 % frame-time or > 15 % memory regression in the bench scenes;
@@ -6636,13 +6636,13 @@ model only changes between matches and its snapshot is part of the match setup.
   artillery-mixed or expansion-first waves) crush every plan including hard (0–25 %) and
   were rejected for that reason. Done.
 
-### Phase 135 — Robustness vs adaptive humans (planned)
+### Phase 135 — Robustness vs adaptive humans (planned; claimed 2026-12-11, overnight batch in progress)
 - Anti-overfit: exploration floor, decay of old data, detection of "the human changed style",
   mixed strategies; stand-ins that switch strategy, mirror the AI, or bait predictions.
 - Exit: vs a switching stand-in Nemesis stays ≥ 55 %; vs a baiting stand-in it never falls
   below hard AI's win rate by more than 5 points.
 
-### Phase 136 — Micro learning (planned)
+### Phase 136 — Micro learning (planned; claimed 2026-12-11, overnight batch in progress)
 - Learn the human's micro habits (kiting, focus fire, retreat thresholds, ACU aggression) and
   adapt engagement decisions (when to take fights, target priority, retreat timing); trained
   offline by self-play against stand-ins with those habits, shipped as data.
