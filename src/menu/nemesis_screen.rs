@@ -195,7 +195,14 @@ fn learn_job(
     outcome: Option<Outcome>,
 ) -> Result<LearnedReport, String> {
     let (catalog, map) = crate::achievements::load_for_replay(rep, game_dir)?;
-    let facts = crate::nemesis::extract_game_facts(rep, catalog, &map, human)?;
+    let facts = crate::nemesis::extract_game_facts(rep, catalog.clone(), &map, human)?;
+    // Phase 136: fold this game's micro habits into the micro model (opt-in only). A
+    // failure here must not lose the rest of the report.
+    if session::has_consent(dir, profile)
+        && let Err(e) = crate::nemesis::micro::learn_from_game(dir, profile, rep, catalog, &map, human)
+    {
+        eprintln!("nemesis micro: {e}");
+    }
     let other = if session::has_consent(dir, profile) {
         crate::nemesis::facts_from_paths(profile, &session::recent_replays(replays_dir), game_dir, None).0
     } else {

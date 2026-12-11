@@ -48,6 +48,19 @@ of every phase are in `docs/PLAN.md`.
   or from `.github/workflows/perf-budget.yml`. New `farust cold-start` measures process launch
   to interactive menu (0.51–0.78 s on the Linux RTX 5080 reference machine with 60 FA maps,
   against the 5 s budget). Details in `docs/PERF-BUDGET.md`.
+- **Phase 136: Nemesis micro learning** (no rules or protocol change, replay format
+  unchanged). After each game against the Nemesis level (with learning on) it now also
+  learns how you fight: how often your units step back from an enemy that closes in
+  (kiting), how often you order focus fire, when you pull hurt units out and at what
+  health, and how often your commander joins the fight. It answers with engagement
+  settings trained offline against stand-ins with those habits
+  (`data/ai/micro.txt`): when to fall back as a group, when hurt units leave, how far to
+  chase an enemy that backs off, whether to give ground to an enemy creeping into range,
+  and how much room to give an attacking commander. Every other AI level plays exactly
+  as before. New commands: `farust nemesis micro show|forget|rebuild` (your data),
+  `micro arena|train|test|matrix` (the 20-unit micro test bench). Measured on held-out
+  games: against a kiting stand-in Nemesis's trade efficiency goes from 0.79 to 1.06
+  (+35 %), and it improves against every other stand-in too.
 - **Phase 159: Aeon build mercury pool** (no rules or protocol change). Aeon builds now
   show FA's liquid-metal pool. An Aeon structure going up stands in it; an Aeon land, air
   or naval factory has one under the unit on its pad. The mesh, textures and sizes come

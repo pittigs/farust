@@ -6951,12 +6951,113 @@ model only changes between matches and its snapshot is part of the match setup.
 - Exit: vs a switching stand-in Nemesis stays ≥ 55 %; vs a baiting stand-in it never falls
   below hard AI's win rate by more than 5 points.
 
-### Phase 136 — Micro learning (planned; claimed 2026-12-11, overnight batch in progress)
+### Phase 136 — Micro learning (done 2026-12-11; exit met in the micro arena, not yet seen against a human)
 - Learn the human's micro habits (kiting, focus fire, retreat thresholds, ACU aggression) and
   adapt engagement decisions (when to take fights, target priority, retreat timing); trained
   offline by self-play against stand-ins with those habits, shipped as data.
 - Exit: in a 20-unit skirmish micro test vs a kiting stand-in, Nemesis's trade efficiency
   improves ≥ 25 % after learning, without regressions vs non-kiting stand-ins.
+- **What changed (AI setup only; `RULES_VERSION` stays 30, protocol and replay format
+  unchanged, golden AI pins untouched, `sim-run --ticks 10000 --hash` stays
+  `35db8f2bd7a6faf2`).** New code is in new files so Phase 135 merges cleanly:
+  `src/skirmish_ai/engage.rs`, `src/nemesis/micro.rs`, `src/nemesis/micro_arena.rs`,
+  `data/ai/micro.txt`; existing files only gain small hooks.
+  - *Engagement decisions as data* (`engage::EngageParams`): `retreat_hp` (a unit below this
+    HP leaves the fight — the profile's `hurt_pct`), `retreat_ratio` (group falls back when
+    local enemy power exceeds own × ratio — the profile's knob), `leash` (how far past its
+    range a unit follows an enemy that is moving away before it stops and holds), `focus`
+    (target priority in reach: sim's nearest / weakest / most damaging per HP / standing
+    still), `focus_acu` (the hard micro's commander focus fire), `acu_keep` (stay this far
+    outside an enemy commander's reach), `backstep` (give ground: a unit whose nearest
+    enemy is closing in inside its range + 4 m steps back that far, firing on the move —
+    the enemy walks into the shells while ours dodge them). `EngageParams::BASE` restates
+    what the hard profile's `plan_army` already does; a fight-taking `commit` knob was
+    tried and dropped (no effect in the arena, no `plan_army` counterpart).
+  - *The layer in a match.* `ScriptedAi::with_micro(params)` (Nemesis armies only): the
+    params' retreat timing replaces `hurt_pct` / `retreat_ratio`, and in `plan_army`'s
+    attack phase `engage::MicroLayer` takes the units of the push first (give ground, chase
+    leash, commander respect, target priority; fog-honest: only enemies inside our units'
+    sight); units it ordered or holds are left alone for `reorder` ticks, the commander
+    focus fire is gated by `focus_acu`. AIs without a policy are bit-identical.
+  - *Habits from replays* (`micro::MicroObserver`, `extract_game_micro`): re-simulates a
+    replay (hash-verified) and counts the human's orders to combat units in contact with a
+    visible enemy (enemy within range + 10 m): short moves (≤ 20 m) at least 2 m away from
+    the nearest enemy = kiting, unit-targeted attacks = focus fire, long moves away =
+    retreats with a 10-bin HP histogram, plus 10-tick samples of how often the commander is
+    in the fight. Per-game integer counters → a permille signature
+    (kite / focus / retreat / retreat HP median / ACU). Stored as canonical text in
+    `<data>/nemesis/<profile>.micro.txt` (newest 30 games, de-duplicated by replay digest).
+  - *Training offline, shipped as data* (`farust nemesis micro train [--write]`): the
+    **micro arena** is a 20-unit skirmish (10 a side: 6–8 tanks + artillery from the
+    synthetic catalog, lines 64 m apart with per-seed jitter, start commanders removed,
+    2 minutes, flat 256 m field). Nemesis plays `engage::GroupBrain` — a replica of
+    `plan_army`'s attack / retreat rules (think 10, reorder 20, retreat when outgunned or
+    below 30 % of launch power, hurt units home, commander focus fire, re-attack-move with
+    `needs`' 40 m tolerance) with the same `MicroLayer` on top. Five scripted stand-ins,
+    one habit each, acting every 5 ticks: **plain** (attack-move), **kite** (steps back 6 m
+    when an enemy closes inside range + 4 m, holds and creeps to range otherwise),
+    **focus** (everyone in reach shoots the weakest enemy in reach), **retreat** (units
+    under 60 % HP walk home and stay), **acu** (the commander is one of the ten and leads
+    the push). Trade efficiency = damage-weighted mass Nemesis destroyed / lost, pooled
+    (commander valued at 1000 mass). Coordinate descent per stand-in from `BASE` over
+    retreat_hp {0, 250, 500}, retreat_ratio {0, 120, 180, 400}, leash {0, 4, off},
+    focus {0, 1, 3}, focus_acu, acu_keep {0, 6, 12}, backstep {0, 4, 6, 8} on training
+    seeds 1000–1023; a change must gain ≥ 1 % pooled. One thread per class, results in a
+    fixed order, ≈ 16 s in release. `data/ai/micro.txt` holds one row per class:
+    the signature the observer measured on that stand-in and the trained params
+    (plain: no group retreat, no hurt pull, backstep 8; kite: leash 0, retreat ratio 120,
+    no hurt pull, backstep 6; focus: like plain; retreat: no group retreat, backstep 4;
+    acu: hurt pull at 50 %, backstep 4).
+  - *Choosing the answer* (`PolicyTable::choose`): nearest row by L1 distance on the
+    signature, only with ≥ 40 in-contact orders of evidence and within distance 400;
+    otherwise (and for a row equal to `BASE`) no policy.
+  - *Wiring.* Menu Nemesis level: with learning consent and a model setup, the stored micro
+    model's policy is attached (`micro::menu_policy`); after the match the game's habits are
+    folded into the micro model (`micro::learn_from_game`, called next to Phase 137's
+    `learn_from_game` in `nemesis_screen.rs`). CLI `--nemesis PROFILE` attaches the stored
+    policy (`micro::stored_policy`). The chosen row rides in the replay header after the
+    model snapshot's `end` line (`micro-policy …`, ignored by `PlayerModel::from_bytes`), so
+    a Nemesis game still re-plays live from its header alone. New CLI:
+    `farust nemesis micro arena|train|test|matrix|rebuild|show|forget`.
+- **Exit measurement (synthetic catalog, no FA install; `farust nemesis micro test`, same
+  numbers in the test `phase136_exit_kiting_trade_improves_25_percent_without_regressions`).**
+  Before = base engagement; learning = the stand-in observed over 10 games (seeds
+  2000–2009) and the shipped table's answer chosen for what was observed; after = that
+  answer; both measured on 30 held-out games per stand-in (seeds 3000–3029, never trained
+  on). Trade efficiency before → after:
+  **kite 0.785 → 1.058 (+34.7 %, bar ≥ +25 %) ✓**; plain 0.953 → 1.454 (+52.5 %),
+  focus 1.166 → 2.246 (+92.6 %), retreat 1.022 → 1.468 (+43.6 %), acu 0.771 → 0.889
+  (+15.3 %) — no regressions ✓. Every stand-in was recognised as its own class.
+  Does the *habit-specific* choice matter? `farust nemesis micro matrix` plays every
+  shipped answer against every stand-in on the held-out seeds: each stand-in's own answer
+  is the best (or tied) in its column; against the kiter the plain/focus answer reaches
+  only 0.890 (+13 %, would fail the bar), the acu answer 1.000 (+27 %), the kite answer
+  1.058. Against the commander-led push the kite answer gives 0.789 (+2 %) vs its own 0.889.
+- **In-match check.** `learned_policy_plays_a_full_match_and_replays_from_its_header`:
+  Nemesis with the kite answer vs hard on SYN_VALLEY (7000 ticks): deterministic, the layer
+  acted (2481 backsteps, 176 holds), play differs from the plain Nemesis, the replay
+  verifies, the extractor finds the Nemesis army kiting in it (2417 of 3075 in-contact
+  orders), and a re-play built from the header entry alone ends on the same hash.
+- **Not done / honest limits.**
+  - Much of the gain is generic: giving ground (`backstep`) helps against every stand-in in
+    this arena, and the base engagement (hard's `plan_army`) does not do it. The arena
+    measures trade only; in a real match backstepping gives up ground and time, which the
+    arena does not price. Whether the learned answers win more full games (and whether hard
+    itself should backstep) is not measured — that would be a rules-neutral but
+    default-AI-changing decision for the owner.
+  - The arena's Nemesis side is a replica of `plan_army`'s attack / retreat rules, not the
+    full Smart AI (no economy, no threat-map memory; it uses visible-enemy power where
+    `plan_army` uses the threat map). The layer itself is the same code in both.
+  - Habit extraction is order-based: a human who kites with move orders far from the enemy
+    or with attack-move clicks is not counted as kiting; retreats ≤ 20 m count as kiting.
+  - Signatures are learned from games against Nemesis; one class per player (nearest row),
+    no blending; five classes only. Nothing was tried against a real human.
+  - The after-match report ("What Nemesis learned about you") does not have a micro row
+    yet; VIEW DATA / EXPORT include the micro habits and the chosen answer
+    (`session::stored_text`), and DELETE / `farust nemesis forget` remove the micro model
+    too (one line in `forget_in`, the only shared-function change).
+  - The extraction re-simulates the finished game once more on the menu's worker thread
+    (one replay per match, not the 30 the macro model re-reads).
 
 ### Phase 137 — Nemesis difficulty & UI (implemented 2026-12-10; co-op consent left out on purpose, the owner's play check is open)
 - "Nemesis" difficulty with a strength slider, profile picker, "What Nemesis learned about

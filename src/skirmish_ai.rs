@@ -24,6 +24,7 @@ use std::str::FromStr;
 
 pub mod adaptive;
 mod air;
+pub mod engage;
 mod fields;
 mod navy;
 mod salvage;
@@ -1107,6 +1108,34 @@ impl ScriptedAi {
         self
     }
 
+    /// Phase 136 (Nemesis): play engagements with a learned micro policy (retreat timing,
+    /// group retreat ratio, chase leash, target priority, commander respect, giving
+    /// ground). Only AIs built this way change; ignored by the legacy AI.
+    pub fn with_micro(mut self, params: engage::EngageParams) -> Self {
+        if let Brain::Smart(s) = &mut self.brain {
+            s.micro = Some(params);
+        }
+        self
+    }
+
+    /// Phase 136: the learned engagement policy, if one is attached.
+    #[allow(dead_code)]
+    pub fn micro(&self) -> Option<engage::EngageParams> {
+        match &self.brain {
+            Brain::Smart(s) => s.micro,
+            Brain::Legacy(_) => None,
+        }
+    }
+
+    /// Phase 136: what the engagement layer did so far (all zero without a policy).
+    #[allow(dead_code)]
+    pub fn micro_stats(&self) -> engage::LayerStats {
+        match &self.brain {
+            Brain::Smart(s) => s.micro_layer.stats,
+            Brain::Legacy(_) => engage::LayerStats::default(),
+        }
+    }
+
     /// Phase 134: how often scouting contradicted the prior enough to re-plan.
     #[allow(dead_code)]
     pub fn nemesis_replans(&self) -> u32 {
@@ -1782,6 +1811,11 @@ struct Smart {
     strength: Option<i64>,
     pred_initial_weights: Vec<i64>,
     replans: u32,
+    /// Phase 136 (Nemesis): the learned engagement policy (from the shipped micro table,
+    /// chosen for this human's micro habits) and its per-unit layer. `None` unless
+    /// attached with `ScriptedAi::with_micro`; every other AI is untouched.
+    micro: Option<engage::EngageParams>,
+    micro_layer: engage::MicroLayer,
     /// Phase 133: enemy unit ids already folded into the scouted opening, and
     /// the opening tokens in first-seen order (from `VIS_SIGHT` contacts only).
     pred_seen: std::collections::BTreeSet<UnitId>,
@@ -1852,6 +1886,8 @@ impl Smart {
             strength: None,
             pred_initial_weights: Vec::new(),
             replans: 0,
+            micro: None,
+            micro_layer: engage::MicroLayer::default(),
             pred_seen: std::collections::BTreeSet::new(),
             pred_opening: Vec::new(),
             sea: None,
@@ -2029,6 +2065,11 @@ impl Smart {
                     let _ = p.set_knob(k, *val);
                 }
             }
+        }
+        // Phase 136 (Nemesis): the learned retreat timing replaces the profile's.
+        if let Some(m) = self.micro {
+            p.hurt_pct = m.retreat_hp / 10;
+            p.retreat_ratio = m.retreat_ratio;
         }
         if (p.navy || p.air_ctl == 1) && self.sea.is_none() {
             self.sea = Some(navy::Sea::chart(w, self.army, self.tm()));
@@ -4856,9 +4897,26 @@ impl Smart {
                         }
                     }
                 }
-                // Hard: focus fire on an enemy commander in reach of the push.
                 let mut focused: BTreeSet<UnitId> = BTreeSet::new();
+                // Phase 136 (Nemesis): the learned per-unit engagement layer on the units
+                // of the push (give ground, chase leash, commander respect, target
+                // priority); the units it ordered sit out the rest of this think.
+                if let Some(m) = self.micro.filter(|m| m.needs_layer()) {
+                    let ids: Vec<UnitId> = front.iter().map(|u| u.id).collect();
+                    let enemies = engage::visible_enemies(v.w, self.army);
+                    let (cmds, touched) = self.micro_layer.orders(v.w, self.army, &ids, &enemies, &m, tick);
+                    for c in cmds {
+                        out.push(c);
+                    }
+                    // Like the micro arena's group brain: every unit the layer took
+                    // (ordered or held in place) is left alone for `reorder` ticks.
+                    let touched: Vec<UnitId> = touched.into_iter().collect();
+                    self.mark(&touched, tick);
+                    focused.extend(touched);
+                }
+                // Hard: focus fire on an enemy commander in reach of the push.
                 if p.micro
+                    && self.micro.is_none_or(|m| m.focus_acu)
                     && let Some(acu) = v
                         .contacts
                         .iter()
@@ -4868,7 +4926,8 @@ impl Smart {
                     let ids: Vec<UnitId> = army
                         .iter()
                         .filter(|u| {
-                            d2(pos(u), acu.pos) <= sq(50 * U)
+                            !focused.contains(&u.id)
+                                && d2(pos(u), acu.pos) <= sq(50 * U)
                                 && !matches!(u.orders.front(), Some(UnitOrder::Attack(x)) if *x == acu.id)
                         })
                         .map(|u| u.id)
