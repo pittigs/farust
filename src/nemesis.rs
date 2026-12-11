@@ -1364,7 +1364,8 @@ pub fn cmd_nemesis(args: &[String]) -> Result<(), String> {
             let plans: Vec<String> = crate::skirmish_ai::strategy_names().iter().map(|s| s.to_string()).collect();
             let match_seed: u64 = flag("--seed").and_then(|s| s.parse().ok()).unwrap_or(0);
             let seed = state.pick_seed(&context, match_seed);
-            let (plan, _) = state.pick(&context, &plans, seed).ok_or("nemesis bandit has no plans to pick from")?;
+            let (plan, _) =
+                state.pick_robust(&context, &plans, seed).ok_or("nemesis bandit has no plans to pick from")?;
             println!(
                 "nemesis plan vs {profile}: {plan} (context {context}, seed {seed:016x}, {} games in this context)",
                 state.context_games(&context)
@@ -1482,6 +1483,7 @@ pub fn cmd_nemesis(args: &[String]) -> Result<(), String> {
 
 pub mod bandit;
 pub mod predict;
+pub mod robust;
 pub mod session;
 
 #[cfg(test)]

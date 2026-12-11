@@ -21,8 +21,8 @@ use std::path::{Path, PathBuf};
 use super::bandit::{self, ArmStats, BanditState, Outcome};
 use super::predict::Predictor;
 use super::{
-    ATTACK_TARGET_NONE, GameFacts, PRED_BINS, PlayerModel, assign_opening, build_model, consent_path_in, forget_in,
-    load_model_in, pred_bin, save_model_in,
+    ATTACK_TARGET_NONE, GameFacts, PRED_BINS, PlayerModel, assign_opening, consent_path_in, forget_in, load_model_in,
+    pred_bin, save_model_in,
 };
 use crate::replay::{NemesisEntry, Replay};
 use crate::skirmish::ArmyId;
@@ -77,8 +77,10 @@ pub fn pick_setups(
     let mut out = Vec::new();
     for &army in armies {
         let seed = state.pick_seed(&context, world_seed ^ (army as u64).wrapping_mul(0x9E37_79B9));
-        let (plan, _) =
-            state.pick(&context, &plans, seed).ok_or_else(|| "nemesis bandit has no plans to pick from".to_string())?;
+        // Phase 135: decayed posteriors plus an exploration floor (see `pick_robust`).
+        let (plan, _) = state
+            .pick_robust(&context, &plans, seed)
+            .ok_or_else(|| "nemesis bandit has no plans to pick from".to_string())?;
         // No counter-plan commitment on thin evidence: an empty plan means the AI plays
         // its difficulty profile with the predictor attached.
         let plan = if model.games >= COUNTER_GAMES { plan } else { String::new() };
@@ -327,21 +329,26 @@ pub fn learn_from_game(
             report.plan_record = Some(state.stats(&e.context, p));
         }
     }
-    // Model: this game plus the other replays, one fact set per replay digest.
-    let mut all: Vec<GameFacts> = vec![facts.clone()];
+    // Model: the other replays (oldest first, as `recent_replays` lists them) and this
+    // game last, one fact set per replay digest. Phase 135: the robust guard picks the
+    // window (decay, style change) and flattens predictions the player keeps baiting.
+    let mut all: Vec<GameFacts> = Vec::new();
     for f in other {
-        if !all.iter().any(|a| a.digest == f.digest) {
+        if f.digest != facts.digest && !all.iter().any(|a| a.digest == f.digest) {
             all.push(f.clone());
         }
     }
-    let model = build_model(profile, &all);
+    all.push(facts.clone());
+    let model = super::robust::robust_model(profile, &all).model;
     save_model_in(dir, &model)?;
     report.games_after = model.games;
     Ok(report)
 }
 
-/// The newest [`REBUILD_REPLAY_CAP`] replay files in `replays_dir` (sorted by name, so the
-/// set is deterministic for a given directory state).
+/// The newest [`REBUILD_REPLAY_CAP`] replay files in `replays_dir`, oldest first (by
+/// modification time, ties by name, so the list is deterministic for a given directory
+/// state). Phase 135: the order matters — the robust guard decays old games and looks
+/// for style changes in it.
 pub fn recent_replays(replays_dir: &Path) -> Vec<PathBuf> {
     let Ok(rd) = std::fs::read_dir(replays_dir) else { return Vec::new() };
     let mut found: Vec<(std::time::SystemTime, PathBuf)> = rd
@@ -352,9 +359,8 @@ pub fn recent_replays(replays_dir: &Path) -> Vec<PathBuf> {
         .collect();
     found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
     found.truncate(REBUILD_REPLAY_CAP);
-    let mut paths: Vec<PathBuf> = found.into_iter().map(|f| f.1).collect();
-    paths.sort();
-    paths
+    found.reverse();
+    found.into_iter().map(|f| f.1).collect()
 }
 
 // ---------------------------------------------------------------------------
