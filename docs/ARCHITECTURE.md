@@ -243,8 +243,9 @@ music); `transmission.rs` queues campaign voice lines with subtitles.
 ### Tooling and verification
 
 `golden.rs` + `tests/golden-hashes.txt` (pinned hashes, `scripts/golden-rebaseline.sh`),
-`fuzz*.rs` (parsers, network decoders, hostile sim commands), `sim_profile.rs` and
-`profiler.rs` (per-system timing, the perf gate in `scripts/perf-gate.sh`),
+`fuzz*.rs` (parsers, network decoders, hostile sim commands), `sim_profile.rs`, `perf_budget.rs` and `profiler.rs` (per-system timing, multi-scene
+frame/load/memory budget gates in `scripts/perf-budget-gate.sh`, bisect helper in
+`scripts/perf-bisect.sh`, cold-start probe, and the Phase 91 gate in `scripts/perf-gate.sh`),
 `perf_cmds.rs` / `real_play.rs` / `graphics_bench.rs` (render benchmarks), `soak.rs` and
 `choke_bench.rs` (long runs), `crash.rs` (crash reports and build identity), and the
 audit commands (`*_audit.rs`, `ui_parity.rs`, `presentation_audit.rs`) that compare
@@ -255,13 +256,13 @@ FARust's output against FA's data.
 | Path | Contents |
 | --- | --- |
 | `src/` | All code; tests live next to it |
-| `tests/` | Test fixtures (`fixtures/`) and the golden-hash pins (`golden-hashes.txt`) |
+| `tests/` | Test fixtures (`fixtures/`), golden-hash pins (`golden-hashes.txt`), and perf baselines (`perf-budget-baseline.json`) |
 | `data/` | Shipped game data: AI profiles and strategies, factions, game modes, localization, coach rules, achievements |
 | `missions/` | Campaign operations, tutorial and challenge missions |
 | `content/` | Original assets (content factions), packaged like a mod, CC-BY-SA-4.0 |
 | `examples/` | Example mods |
-| `scripts/` | `perf-gate.sh`, `golden-rebaseline.sh`, two-machine and map-fetch helpers |
+| `scripts/` | `perf-gate.sh`, `perf-budget-gate.sh`, `perf-budget-rebaseline.sh`, `perf-bisect.sh`, `golden-rebaseline.sh`, two-machine and map-fetch helpers |
 | `packaging/` | Release archives, AppImage, Flatpak, Steam |
 | `docs/` | This guide, the plan, settings, release checklist, design notes ([index](README.md)) |
-| `.github/workflows/` | `ci.yml` (every push), `nightly.yml` (heavy suites), `release.yml` (tags) |
+| `.github/workflows/` | `ci.yml` (every push), `perf-budget.yml` (multi-scene perf/memory gates + bisect bot), `nightly.yml` (heavy suites), `release.yml` (tags) |
 | `.config/nextest.toml` | cargo-nextest profiles used by CI |

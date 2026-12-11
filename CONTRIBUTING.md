@@ -79,6 +79,8 @@ Windows (PowerShell): `$env:FA_PATH="C:\nonexistent"; cargo test --release --loc
 | Sim golden from the CLI | `cargo run --release --locked -- sim-run --ticks 10000 --hash` → must print the `sim.selftest_10k` value of `tests/golden-hashes.txt` |
 | Parser fuzzers | `cargo run --release --locked -- fuzz-parsers --no-real --iters 20000` |
 | Perf gate (sim ticks/s vs. base) | `scripts/perf-gate.sh` |
+| Multi-scene perf & memory budget gate | `scripts/perf-budget-gate.sh` (baseline refresh: `scripts/perf-budget-rebaseline.sh`; bisect: `scripts/perf-bisect.sh`; details: [docs/PERF-BUDGET.md](docs/PERF-BUDGET.md)) |
+| Cold start to menu (≤ 5 s budget) | `cargo run --release --locked -- cold-start --window --runs 5` (`--headless` without display/GPU) |
 
 The first build takes a few minutes. `cargo test --release` then compiles the crate once
 more in test mode (another ~2 minutes) before running ~1080 tests, which takes about 2
@@ -96,7 +98,9 @@ clippy for the host, `--features steam` and the Windows / macOS targets, the CLI
 and parser fuzzers, and the perf gate. One `ci-ok` job sums it all up. Long suites (perf-gate
 self-test, long fuzzing, benches, and the FA-data harnesses on an optional self-hosted
 runner) run in [.github/workflows/nightly.yml](.github/workflows/nightly.yml), never on
-every push.
+every push. Multi-scene frame-time, load-time, heap-memory, and cold-start budget gates
+(plus automated regression bisection on failures) run in
+[.github/workflows/perf-budget.yml](.github/workflows/perf-budget.yml).
 
 ## 4. Determinism rules
 
