@@ -219,10 +219,10 @@ export BISECT_EXE="$exe"
 export BISECT_STEP_LOG="$step_log"
 
 bisect_out="$work/bisect-output.txt"
-git -C "$wt" bisect start "$bad_sha" "$good_sha" >/dev/null
-git -C "$wt" bisect run "$step_script" 2>&1 | tee "$bisect_out"
+LC_ALL=C git -C "$wt" bisect start "$bad_sha" "$good_sha" >/dev/null
+LC_ALL=C git -C "$wt" bisect run "$step_script" 2>&1 | tee "$bisect_out"
 
-first_bad="$(sed -En 's/^([0-9a-f]{40}) is the first bad commit$/\1/p' "$bisect_out" | tail -n1)"
+first_bad="$(sed -En "s/^([0-9a-f]{40}) is the first '?bad'? commit$/\1/p" "$bisect_out" | tail -n1)"
 if [ -z "$first_bad" ]; then
   echo "perf-bisect: could not isolate a single first bad commit (see $bisect_out)" >&2
   exit 1

@@ -194,7 +194,11 @@ if [ "$skip_baseline" -eq 0 ] && [ -f "$baseline" ]; then
   echo "$out"
   summary "### Baseline check (\`$baseline\`, timing=$timing_mode)" '```' "$out" '```'
   if [ "$st" -ne 0 ]; then
-    bsha="$(git merge-base origin/main HEAD 2>/dev/null || git rev-parse HEAD~1 2>/dev/null || true)"
+    bref="${base_rev:-}"
+    if [ -z "$bref" ] || [ "$bref" = "0000000000000000000000000000000000000000" ]; then
+      bref="$(git merge-base origin/main HEAD 2>/dev/null || git rev-parse HEAD~1 2>/dev/null || true)"
+    fi
+    bsha="$(git merge-base "$bref" HEAD 2>/dev/null || git rev-parse "$bref^{commit}" 2>/dev/null || true)"
     record_failure "$out" "$bsha"
     exit "$st"
   fi
