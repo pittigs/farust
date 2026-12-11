@@ -958,7 +958,14 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 ///      fraction, intel off for `ReactivateTime`, shields drop after two starved ticks and
 ///      recharge at the fraction); ground units coast to a halt with `MaxBrake`. Changes
 ///      every game.
-pub const RULES_VERSION: u32 = 31;
+/// 32 = Phase 152 movement leftover: hover / VTOL aircraft (transports, gunships cruising,
+///      CZAR-style hover attackers, pod drones) steer their ground velocity instead of moving
+///      straight at the point while only the hull turns — the velocity changes by at most the
+///      craft's acceleration per tick, so a queued corner is flown as a turn, not a sideways
+///      slide (FA `Air.KMove` / `KMoveDamping` horizontal-motion controller); a craft hovering
+///      over its attack target brakes onto it. Games with such aircraft change; land and naval
+///      movement and the formation code are untouched.
+pub const RULES_VERSION: u32 = 32;
 
 /// Phase 99: a unit death captured during `step_cleanup` for active map scripts.
 #[derive(Debug, Clone)]
@@ -9662,6 +9669,13 @@ impl Skirmish {
 
         // 3. Hover / VTOL aircraft (transports, CZAR, Novax, pod drones, gunship cruise):
         // smooth acceleration & turn rate with exact point arrival.
+        // Phase 152 (rules 32): the ground velocity is steered, it never jumps. FA's engine
+        // flies these craft with two controllers (`MohoEngine.dll` field help): `Air.KMove` /
+        // `KMoveDamping` for "horizontal motion" and `KTurn` / `KTurnDamping` for "heading
+        // changes". The old model moved straight at the point while only the hull turned, so
+        // a queued corner swung the velocity 90° within one tick (a full-speed sideways
+        // slide). Now last tick's velocity changes by at most the craft's acceleration
+        // (`MaxAirspeed × KMove`, the Phase 59 value) per tick: the craft flies the turn.
         u.air_breakoff_ticks = 0;
         let goal = intent.goal();
         let dx = goal.0 - u.pos.x;
@@ -9675,33 +9689,70 @@ impl Skirmish {
             Self::update_air_bank(u, delta_yaw, 350);
             let rem_diff = combat::wrap_mrad(desired - u.heading_mrad).abs();
             let mut target_v = if rem_diff > 1_571 { (max_v / 2).max(1) } else { max_v };
+            let d = isqrt((dx as i128) * (dx as i128) + (dy as i128) * (dy as i128));
+            // Last tick's ground velocity (a push or a carried leg may have left it above top
+            // speed: cap it).
+            let mut v = (u.vel.0 as i128, u.vel.1 as i128);
+            let sp = isqrt(v.0 * v.0 + v.1 * v.1) as i128;
+            if sp > max_v as i128 {
+                v = (v.0 * max_v as i128 / sp, v.1 * max_v as i128 / sp);
+            }
+            let sp = sp.min(max_v as i128);
             // Phase 151 (rules 28): brake into a landing point or the end of a move with
-            // `MaxBrake` instead of halting from cruise speed in one tick.
-            let stops = matches!(intent, MoveIntent::Land { .. })
+            // `MaxBrake` instead of halting from cruise speed in one tick. Phase 152: a craft
+            // hovering over its attack target (`Engage` in this branch: CZAR-style
+            // `HoverOverAttack`, non-circling gunships) brakes onto it as well.
+            let stops = matches!(intent, MoveIntent::Land { .. } | MoveIntent::Engage { .. })
                 || (matches!(u.orders.front(), Some(UnitOrder::Move { .. } | UnitOrder::AttackMove { .. }))
                     && !matches!(u.orders.get(1), Some(UnitOrder::Move { .. } | UnitOrder::AttackMove { .. })));
-            if stops {
-                let d = isqrt((dx as i128) * (dx as i128) + (dy as i128) * (dy as i128));
-                target_v = target_v.min(Self::braking_speed(d, brake));
+            // Travelling more than 60° off the point's bearing (it was overflown, or lies inside
+            // the turning circle): only as fast as still stops on it, so the craft turns back
+            // onto the point instead of circling it.
+            let off_bearing = sp > 0 && 2 * (v.0 * dx as i128 + v.1 * dy as i128) < sp * d as i128;
+            if stops || off_bearing {
+                target_v = target_v.min(Self::braking_speed(d, brake.max(accel)));
             }
-            if u.cur_speed < target_v {
-                u.cur_speed = (u.cur_speed + accel).min(target_v);
+            let want = (dx as i128 * target_v as i128 / d as i128, dy as i128 * target_v as i128 / d as i128);
+            let lim = if (target_v as i128) < sp { brake.max(accel) } else { accel } as i128;
+            let mut dv = (want.0 - v.0, want.1 - v.1);
+            let dvl = isqrt(dv.0 * dv.0 + dv.1 * dv.1) as i128;
+            if dvl > lim {
+                dv = (dv.0 * lim / dvl, dv.1 * lim / dvl);
+            }
+            let nv = (v.0 + dv.0, v.1 + dv.1);
+            let ns2 = nv.0 * nv.0 + nv.1 * nv.1;
+            u.cur_speed = isqrt(ns2);
+            // This tick's step passes the point (it lies within the step's length) within a
+            // quarter of one tick's velocity change of its line: the craft is put on it. A craft
+            // lined up on the point flies an exact line to it, so this only absorbs rounding; a
+            // point just beyond the step's end is reached on the next tick, so braking steps
+            // are never lengthened.
+            let along = dx as i128 * nv.0 + dy as i128 * nv.1;
+            let tol = (lim / 4).max(2);
+            let reach = if ns2 > 0 {
+                let c = (nv.0 * along / ns2, nv.1 * along / ns2);
+                (0..=ns2).contains(&along) && dist_sq((c.0 as i64, c.1 as i64), (dx, dy)) <= tol * tol
             } else {
-                u.cur_speed = (u.cur_speed - brake).max(target_v);
-            }
-            let before = u.pos;
-            Self::approach(&mut u.pos, goal, u.cur_speed);
-            // Phase 151 (rules 28): reaching a queued move's point mid-tick carries the rest of
-            // the tick's travel on towards the next point (no one-tick speed dip at waypoints).
-            let moved = isqrt(dist_sq((before.x, before.y), goal));
-            if (u.pos.x, u.pos.y) == goal
-                && moved < u.cur_speed
-                && matches!(u.orders.front(), Some(UnitOrder::Move { .. } | UnitOrder::AttackMove { .. }))
-                && let Some(UnitOrder::Move { x, y } | UnitOrder::AttackMove { x, y }) = u.orders.get(1).cloned()
-            {
-                u.orders.pop_front();
-                Self::approach(&mut u.pos, (x, y), u.cur_speed - moved);
-                return;
+                d as i128 <= tol
+            };
+            if reach {
+                u.pos.x = goal.0;
+                u.pos.y = goal.1;
+                // Phase 151 (rules 28): reaching a queued move's point mid-tick carries the rest
+                // of the tick's travel on (along the velocity) — no speed dip at waypoints.
+                if ns2 > 0
+                    && matches!(u.orders.front(), Some(UnitOrder::Move { .. } | UnitOrder::AttackMove { .. }))
+                    && matches!(u.orders.get(1), Some(UnitOrder::Move { .. } | UnitOrder::AttackMove { .. }))
+                {
+                    u.orders.pop_front();
+                    let rest = ns2 - along;
+                    u.pos.x = (goal.0 + (nv.0 * rest / ns2) as i64).clamp(0, max_x);
+                    u.pos.y = (goal.1 + (nv.1 * rest / ns2) as i64).clamp(0, max_y);
+                    return;
+                }
+            } else {
+                u.pos.x = (u.pos.x + nv.0 as i64).clamp(0, max_x);
+                u.pos.y = (u.pos.y + nv.1 as i64).clamp(0, max_y);
             }
         }
         if (u.pos.x, u.pos.y) == goal
