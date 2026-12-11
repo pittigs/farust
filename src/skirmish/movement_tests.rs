@@ -314,3 +314,51 @@ fn command_coordinates_are_bounded() {
     let Command::Ferry { from, to, .. } = f.bounded() else { unreachable!() };
     assert_eq!((from, to), ((-COMMAND_COORD_BOUND, 3), (4, COMMAND_COORD_BOUND)));
 }
+
+/// Distance of formation member `id` from its moving slot this tick (milli), or `None` once it
+/// left its formation.
+fn slot_lag(w: &Skirmish, id: UnitId) -> Option<i64> {
+    let u = w.unit(id)?;
+    let f = w.formations.get(&u.formation)?;
+    let m = f.members.iter().find(|m| m.id == id)?;
+    let g = w.layer_grid(f.layer);
+    let (t, _) = f.member_target(m, (u.pos.x, u.pos.y), g);
+    Some(isqrt(dist_sq(t, (u.pos.x, u.pos.y))))
+}
+
+/// Phase 152, **open** item (Phase 151 leftover "Cybran / Bloom formation catch-up drift"):
+/// pins today's behaviour so that a fix has to update this test on purpose. The formation
+/// marches at its slowest member's speed and its anchor starts far enough forward that nobody
+/// begins ahead of its moving slot; a member behind its slot catches up at up to its own top
+/// speed. The slowest member has no speed to spare, so when it starts behind its slot (here a
+/// 3 m/s direct-fire unit at the back of the block, ranked into the front row) the gap never
+/// closes and the block's shape drifts while the faster members settle. `motion-audit
+/// --groups`: Cybran URL0202 starts 20 m behind (never closes), Bloom BOOMER_POD 8.7 m;
+/// faster back-row members close at their speed surplus only (URL0205: 0.2 m/s, 14.6 m →
+/// 72 s). FA's engine rule for members out of position (whether the formation waits, forms up
+/// first, ...) is not in the install's data, so it is left open (docs/PLAN.md Phase 152).
+#[test]
+fn open_formation_slowest_member_never_closes_a_start_lag() {
+    let mut w = test_world(21);
+    let mut slow = w.catalog.types["RT"].clone();
+    slow.id = "RSLOWT".into();
+    slow.speed_per_tick = 300;
+    slow.motion = MotionSpec::default_for(NavDomain::Land, 300, false);
+    w.catalog.types.insert("RSLOWT".into(), slow);
+    // The slow tank first (lowest id: front-row slot), behind the three fast ones.
+    let s = w.spawn_unit(0, "RSLOWT", (48 * SCALE, 62 * SCALE)).unwrap();
+    let mut ids = vec![s];
+    for y in [58, 62, 66] {
+        ids.push(w.spawn_unit(0, "RT", (60 * SCALE, y * SCALE)).unwrap());
+    }
+    w.issue(0, Command::Move { units: ids.clone(), x: 200 * SCALE, y: 62 * SCALE, queue: false });
+    w.run(30);
+    let early = slot_lag(&w, s).expect("in formation");
+    w.run(270);
+    let late = slot_lag(&w, s).expect("still in formation");
+    let fast_late: Vec<i64> = ids[1..].iter().filter_map(|&id| slot_lag(&w, id)).collect();
+    eprintln!("slow member lag {early} -> {late}; fast members {fast_late:?}");
+    assert!(early > 8 * SCALE, "starts well behind its slot: {early}");
+    assert!(late >= early - SCALE, "the gap does not close: {early} -> {late}");
+    assert!(fast_late.iter().all(|&l| l < SCALE), "faster members settle: {fast_late:?}");
+}

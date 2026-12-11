@@ -8,7 +8,35 @@ of every phase are in `docs/PLAN.md`.
 
 ## 0.1.0 (unreleased)
 
-### rules v29 — current (protocol v31, replay header v9, settings schema 16)
+### rules v32 — current (protocol v31, replay header v10, settings schema 19)
+
+- **Phase 152: movement leftovers** (rules bump; replays of rules 31 play in the archived
+  build `2350fb3`). Hover / VTOL aircraft (transports, cruising gunships, hover attackers,
+  pod drones) no longer slide sideways at queued corners: their ground velocity is steered
+  and changes by at most the craft's acceleration per tick, as FA's engine flies them with a
+  separate horizontal-motion controller (`Air.KMove` / `KMoveDamping`) — the craft swings out
+  and flies the turn (T1 gunship: velocity jump at a corner 972 → 96 mm per tick, peak
+  sideways speed 0.99 → 0.43 × top speed). A craft hovering over its attack target brakes onto
+  it. FA-vs-FA win rates (hard AI) move by at most 1 point. Land and naval movement and
+  formations are unchanged; the Cybran / Bloom formation drift is traced (the slowest member
+  starting behind its slot can never close the gap) but stays open, because FA's rule for
+  members out of position is not in the game data.
+
+### rules v31 (protocol v31)
+
+- **Phase 152: gameplay parity leftovers** (rules bump; replays of rules 30 play in the
+  archived build `e8ad159`): the ACU death nuke's and strategic missiles' outer rings, FA
+  armour types for `Overcharge` / `Deathnuke`, manual Overcharge from the blueprint,
+  proportional resource stalls, ground units coasting to a halt with `MaxBrake`. Details in
+  `docs/PLAN.md`. Phases merged without a rules change while rules 30 / 31 were current are
+  listed under rules v29 below.
+
+### rules v30 (protocol v31)
+
+- **Phase 131: strategy portfolio** (AI-only rules bump; replays of rules 29 play in the
+  archived build `3b1e570`). Details in `docs/PLAN.md`.
+
+### rules v29 (protocol v31, replay header v9, settings schema 16)
 
 - **Phase 112: distribution channel manifests and signing hooks** (no rules or protocol
   change; nothing submitted to any channel yet). `packaging/channels/generate_manifests.py`

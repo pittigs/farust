@@ -467,3 +467,116 @@ fn stopping_ground_units_coast_to_a_halt_with_max_brake() {
     assert!((moved - coast).abs() <= SCALE / 10, "coasted {moved} (expected {coast})");
     assert!(moved > 0);
 }
+
+/// What a hover / VTOL aircraft does on a queued 90° corner (see
+/// [`hover_aircraft_fly_queued_corners_with_continuous_velocity`]).
+#[derive(Debug)]
+struct CornerRun {
+    /// Largest change of the ground velocity between two ticks (milli / tick).
+    max_dv: i64,
+    /// Largest turn of the travel direction between two ticks (degrees, at > 10 % speed).
+    max_turn_deg: f64,
+    /// Peak sideways speed relative to the hull after the corner, as a fraction of
+    /// `MaxAirspeed`.
+    max_side_frac: f64,
+    /// Sideways travel relative to the hull after the corner (world units).
+    side_travel: f64,
+    /// How far the course swung past the corner's x (world units).
+    overshoot: f64,
+    /// Ticks until the second leg's point was reached and the orders were done.
+    ticks: u32,
+    /// The type's acceleration per tick (milli / tick²).
+    accel: i64,
+}
+
+/// Flies `type_id` (built from blueprint `bp`) east 80 m, then on a queued order 80 m north,
+/// and measures its ground track tick by tick.
+fn fly_queued_corner(type_id: &str, bp: &str) -> CornerRun {
+    let mut c = test_catalog();
+    let root = blueprint::parse_blueprint(bp).unwrap();
+    c.types.insert(type_id.into(), UnitType::from_blueprint(type_id, Role::Mobile, &root));
+    let mut w = world_with(c);
+    let a = w.spawn_unit(0, type_id, (40 * SCALE, 60 * SCALE)).unwrap();
+    let (accel, top) = {
+        let u = w.unit(a).unwrap();
+        (u.motion.accel_per_tick, u.speed)
+    };
+    w.issue(0, Command::Move { units: vec![a], x: 120 * SCALE, y: 60 * SCALE, queue: false });
+    w.issue(0, Command::Move { units: vec![a], x: 120 * SCALE, y: 140 * SCALE, queue: true });
+    let mut run = CornerRun {
+        max_dv: 0,
+        max_turn_deg: 0.0,
+        max_side_frac: 0.0,
+        side_travel: 0.0,
+        overshoot: 0.0,
+        ticks: 0,
+        accel,
+    };
+    let mut prev: Option<(i64, i64)> = None;
+    for t in 1..=600u32 {
+        w.step();
+        let u = w.unit(a).unwrap();
+        let v = u.vel;
+        let s = ((v.0 * v.0 + v.1 * v.1) as f64).sqrt();
+        if u.orders.len() == 1 {
+            // Past the corner: hull forward is (sin h, cos h), sideways speed = |v x forward|.
+            let h = u.heading_mrad as f64 / 1000.0;
+            let side = (v.0 as f64 * h.cos() - v.1 as f64 * h.sin()).abs();
+            run.max_side_frac = run.max_side_frac.max(side / top as f64);
+            run.side_travel += side / SCALE as f64;
+        }
+        run.overshoot = run.overshoot.max((u.pos.x - 120 * SCALE) as f64 / SCALE as f64);
+        if let Some(p) = prev {
+            run.max_dv = run.max_dv.max(isqrt(dist_sq(p, v)));
+            let ps = ((p.0 * p.0 + p.1 * p.1) as f64).sqrt();
+            if s > 0.1 * top as f64 && ps > 0.1 * top as f64 {
+                let cos = (p.0 as f64 * v.0 as f64 + p.1 as f64 * v.1 as f64) / (s * ps);
+                run.max_turn_deg = run.max_turn_deg.max(cos.clamp(-1.0, 1.0).acos().to_degrees());
+            }
+        }
+        prev = Some(v);
+        if u.orders.is_empty() && (u.pos.x, u.pos.y) == (120 * SCALE, 140 * SCALE) && v == (0, 0) {
+            run.ticks = t;
+            break;
+        }
+    }
+    run
+}
+
+/// Item 8 (Phase 151 leftover): hover / VTOL aircraft flew straight at each point while the
+/// hull turned, so at a queued corner the ground velocity swung round within one tick and the
+/// craft slid sideways at full speed. FA's engine documents (field help in `MohoEngine.dll`)
+/// `Air.KMove` / `KMoveDamping` as the "controller proportional / damping parameter for
+/// horizontal motion" and `KTurn` / `KTurnDamping` as a separate controller "for heading
+/// changes": the horizontal velocity is steered, it cannot jump. Values: `UEA0203` (T1
+/// gunship, `MaxAirspeed = 12`, `KMove = 0.8`, `KTurn = 0.8`) and `UEA0107` (T1 transport,
+/// `MaxAirspeed = 10`, `KMove = 0.95`, `KTurn = 1`).
+///
+/// Before (rules 31): UEA0203 / UEA0107 velocity jump 972 / 1096 milli per tick (10 × their
+/// acceleration), travel direction 53° / 74° in one tick, sideways 0.99 / 0.98 × top speed
+/// after the corner, no swing past the corner.
+#[test]
+fn hover_aircraft_fly_queued_corners_with_continuous_velocity() {
+    for (id, bp) in [
+        (
+            "UEA0203",
+            "UnitBlueprint { Categories = {'UEF','MOBILE','AIR','GROUNDATTACK'}, Physics = { MaxSpeed = 0.5, MotionType = 'RULEUMT_Air', Elevation = 10 }, Air = { MaxAirspeed = 12, MinAirspeed = 3, KMove = 0.8, KMoveDamping = 2, KTurn = 0.8, KTurnDamping = 1.5, StartTurnDistance = 5, BankFactor = 0.1, CanFly = true } }",
+        ),
+        (
+            "UEA0107",
+            "UnitBlueprint { Categories = {'UEF','MOBILE','AIR','TRANSPORTATION'}, Physics = { MaxSpeed = 0.5, MotionType = 'RULEUMT_Air', Elevation = 10 }, Air = { MaxAirspeed = 10, KMove = 0.95, KMoveDamping = 2, KTurn = 1, KTurnDamping = 4, StartTurnDistance = 10, BankFactor = 0.1, CanFly = true } }",
+        ),
+    ] {
+        let r = fly_queued_corner(id, bp);
+        eprintln!("{id}: {r:?}");
+        assert!(r.ticks > 0, "{id} reached the second point exactly and stopped: {r:?}");
+        // The velocity changes by at most one tick's acceleration (the last braking step onto
+        // the point may be shortened by up to a quarter of that).
+        assert!(r.max_dv <= r.accel + r.accel / 4, "{id}: {r:?}");
+        assert!(r.max_turn_deg < 10.0, "{id}: travel direction swung {:.1}° in a tick", r.max_turn_deg);
+        assert!(r.max_side_frac < 0.5, "{id}: sideways at {:.2} x top speed", r.max_side_frac);
+        // It flies the turn: the course swings out past the corner, not by more than the
+        // turning circle at top speed.
+        assert!(r.overshoot > 1.0 && r.overshoot < 15.0, "{id}: {r:?}");
+    }
+}

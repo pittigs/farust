@@ -1,8 +1,8 @@
 {
   "format": "farust-perf-budget-baseline-1",
-  "rules_version": 31,
-  "recorded_at": "2026-12-11",
-  "baseline_commit": "00f7940",
+  "rules_version": 32,
+  "recorded_at": "2026-12-12",
+  "baseline_commit": "f319871",
   "machine": "linux/x86_64",
   "rounds": 5,
   "limits": {
@@ -17,49 +17,49 @@
       "scene": "sim_battle",
       "hash": "173c823276383ebb",
       "workload": "ticks=600 units_alive=213 shots=7073 kills=610",
-      "frame_ms": 1.1027,
+      "frame_ms": 1.0591,
       "render_ms": 0.0000,
-      "sim_ms": 1.1027,
-      "load_ms": 0.582,
-      "peak_heap_bytes": 9906078,
-      "retained_heap_bytes": 2962564,
-      "peak_rss_kib": 170996
+      "sim_ms": 1.0591,
+      "load_ms": 0.561,
+      "peak_heap_bytes": 9906302,
+      "retained_heap_bytes": 2962788,
+      "peak_rss_kib": 171812
     },
     {
       "scene": "render_crowd",
       "hash": "5eb9305ce6128c38",
       "workload": "units=2018 selected=200 inst=2018 dyn_verts=6 hud_verts=14980",
-      "frame_ms": 1.2605,
-      "render_ms": 1.2605,
-      "sim_ms": 2.4480,
-      "load_ms": 15.314,
-      "peak_heap_bytes": 17384981,
-      "retained_heap_bytes": 15041868,
-      "peak_rss_kib": 170996
+      "frame_ms": 1.2072,
+      "render_ms": 1.2072,
+      "sim_ms": 2.3512,
+      "load_ms": 14.661,
+      "peak_heap_bytes": 17385205,
+      "retained_heap_bytes": 15042092,
+      "peak_rss_kib": 171812
     },
     {
       "scene": "content_factions",
       "hash": "a4c01cbb2c735491",
       "workload": "units_alive=200 rigs=33 inst=209 shots=30 kills=3",
-      "frame_ms": 1.0005,
-      "render_ms": 0.4404,
-      "sim_ms": 0.5585,
-      "load_ms": 81.610,
+      "frame_ms": 0.9547,
+      "render_ms": 0.4225,
+      "sim_ms": 0.5322,
+      "load_ms": 79.349,
       "peak_heap_bytes": 122071220,
-      "retained_heap_bytes": 77564453,
-      "peak_rss_kib": 171292
+      "retained_heap_bytes": 77564789,
+      "peak_rss_kib": 171916
     },
     {
       "scene": "menu_shell",
-      "hash": "ef3fd33c2b9a9188",
-      "workload": "screens=5 verts=131260 draw=2.04ms raster=320x180(2.54ms,230400B)",
-      "frame_ms": 4.5752,
-      "render_ms": 4.5752,
+      "hash": "ef3fab3c2b9a4d90",
+      "workload": "screens=5 verts=131284 draw=1.97ms raster=320x180(2.44ms,230400B)",
+      "frame_ms": 4.4074,
+      "render_ms": 4.4074,
       "sim_ms": 0.0000,
-      "load_ms": 27.391,
-      "peak_heap_bytes": 17782524,
-      "retained_heap_bytes": 12499758,
-      "peak_rss_kib": 171292
+      "load_ms": 26.948,
+      "peak_heap_bytes": 17783221,
+      "retained_heap_bytes": 12500455,
+      "peak_rss_kib": 171916
     }
   ]
 }
