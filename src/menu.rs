@@ -71,7 +71,8 @@ pub use first_run_screens::FirstRunStep;
 #[cfg(test)]
 pub use focus_audit::FocusWalk;
 pub use focus_audit::{
-    AuditState, MenuLatencyRow, audit_states, pad_states_wanted, run_menu_latency_probe, run_menu_profile,
+    AuditState, MenuLatencyRow, audit_states, bench_menu_shell, pad_states_wanted, run_menu_latency_probe,
+    run_menu_profile,
 };
 
 const UNIT_CAPS: [u32; 6] = [250, 500, 1000, 1500, 2000, 0];
@@ -314,6 +315,26 @@ fn watch_live_button(f: &Frame) -> Rect {
 /// Phase 107: minimum broadcast delays a hub host can pick (seconds; 0 = server default).
 const BROADCAST_MIN_DELAYS: [u64; 6] = [0, 30, 60, 120, 300, 600];
 
+/// Phase 120: cold-start measurement mode for `farust cold-start`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartupProbe {
+    /// Open the real interactive menu window, present the first frame, print timings and exit.
+    Window,
+    /// Run full menu init + first Canvas draw + CPU software rasterise without a window/GPU.
+    Headless,
+}
+
+#[derive(Debug, Clone, Default)]
+struct StartupTimings {
+    settings_loc_ms: f64,
+    fonts_ms: f64,
+    images_ms: f64,
+    scan_maps_ms: f64,
+    state_other_ms: f64,
+    replays_mods_ms: f64,
+    window_gpu_ms: f64,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct MenuOptions {
     pub screen: ScreenId,
@@ -334,6 +355,8 @@ pub struct MenuOptions {
     pub preedit: Option<String>,
     /// Phase 169: main-menu hub to open (`--hub play|online|library|commander`).
     pub hub: Option<shell::Hub>,
+    /// Phase 120: measure cold start to interactive menu and exit after the first frame.
+    pub startup_probe: Option<StartupProbe>,
 }
 
 /// Phase 169: parses a main-menu hub name (`--hub`).
@@ -398,7 +421,39 @@ pub fn run(game_dir: &Path, opts: MenuOptions) -> Result<(), String> {
         return crate::play::run_play_window(Some(game_dir), session, map, meshes, w, h);
     }
 
+    if opts.startup_probe == Some(StartupProbe::Headless) {
+        let (w, h) = opts.size.unwrap_or(state.settings.resolution);
+        let t_frame = Instant::now();
+        let ui_scale = settings::ui_scale_for(w, h);
+        let mut canvas = Canvas::new_scaled(w as f32, h as f32, ui_scale, &state.fonts, &state.images, None);
+        state.draw(&mut canvas);
+        let img = crate::ui_audit::rasterize(&canvas.batches, &state.fonts, &state.images, w, h);
+        std::hint::black_box(img.pixels.first());
+        let first_frame_ms = t_frame.elapsed().as_secs_f64() * 1000.0;
+        let t = &state.startup_timings;
+        let sample = crate::perf_budget::ColdStartSample {
+            mode: "headless".into(),
+            external_wall_ms: 0.0,
+            process_total_ms: crate::process_start().elapsed().as_secs_f64() * 1000.0,
+            settings_loc_ms: t.settings_loc_ms,
+            fonts_ms: t.fonts_ms,
+            images_ms: t.images_ms,
+            scan_maps_ms: t.scan_maps_ms,
+            state_other_ms: t.state_other_ms,
+            replays_mods_ms: t.replays_mods_ms,
+            window_gpu_ms: 0.0,
+            first_frame_ms,
+            peak_rss_kib: crate::perf_budget::peak_rss_kib(),
+            screen: format!("{:?}", state.screen),
+            adapter: "cpu-raster".into(),
+            maps_found: state.map_count,
+        };
+        println!("{}", sample.to_json());
+        return Ok(());
+    }
+
     let size = opts.size.unwrap_or(state.settings.resolution);
+    let t_ev = Instant::now();
     let event_loop = EventLoop::new().map_err(|e| format!("failed to create event loop: {e}"))?;
     let mut app = ShellApp {
         state,
@@ -417,6 +472,8 @@ pub fn run(game_dir: &Path, opts: MenuOptions) -> Result<(), String> {
         last_typed: None,
         tip_wait: false,
         pad: MenuPad::default(),
+        startup_probe_window: opts.startup_probe == Some(StartupProbe::Window),
+        ev_loop_create_ms: t_ev.elapsed().as_secs_f64() * 1000.0,
     };
     event_loop.run_app(&mut app).map_err(|e| format!("menu event loop error: {e}"))?;
     if let Some(err) = app.init_err {
@@ -791,10 +848,14 @@ struct MenuState {
     motion: std::cell::RefCell<crate::menu_motion::MenuMotion>,
     /// Phase 169: menu sound queued by the last input (the window plays it).
     cue: Option<&'static str>,
+    /// Phase 120: stage-by-stage cold-start timings recorded during `MenuState::new`.
+    startup_timings: StartupTimings,
 }
 
 impl MenuState {
     fn new(game_dir: &Path, opts: &MenuOptions) -> Result<Self, String> {
+        let mut timings = StartupTimings::default();
+        let t_stage = Instant::now();
         #[cfg(not(test))]
         let settings = {
             let s = settings::settings_path().map(|p| settings::load_upgrading(&p)).unwrap_or_default();
@@ -806,10 +867,17 @@ impl MenuState {
 
         #[cfg(not(test))]
         crate::loc::init(game_dir);
+        timings.settings_loc_ms = t_stage.elapsed().as_secs_f64() * 1000.0;
 
+        let t_stage = Instant::now();
         let fonts = Fonts::load(game_dir);
-        let images = first_run_screens::load_menu_images(game_dir);
+        timings.fonts_ms = t_stage.elapsed().as_secs_f64() * 1000.0;
 
+        let t_stage = Instant::now();
+        let images = first_run_screens::load_menu_images(game_dir);
+        timings.images_ms = t_stage.elapsed().as_secs_f64() * 1000.0;
+
+        let t_stage = Instant::now();
         let seed = opts.seed.unwrap_or(crate::sim::DEFAULT_SEED);
         let initial_map = opts.initial_map.as_deref().unwrap_or("SCMP_001");
         let lobby = lobby::scan_maps(game_dir).ok().map(|maps| {
@@ -839,6 +907,8 @@ impl MenuState {
             }
             l
         });
+        timings.scan_maps_ms = t_stage.elapsed().as_secs_f64() * 1000.0;
+        let t_other = Instant::now();
         let map_count = lobby.as_ref().map(|l| l.maps.len()).unwrap_or(0);
         let vault_dir = vault::default_vault_dir();
         let rendezvous = settings::effective_rendezvous(Some(&settings));
@@ -928,7 +998,9 @@ impl MenuState {
             nav: Default::default(),
             motion: Default::default(),
             cue: None,
+            startup_timings: timings,
         };
+        st.startup_timings.state_other_ms = t_other.elapsed().as_secs_f64() * 1000.0;
         // Phase 96: opt-in update check on a background thread (never blocks startup).
         if opts.snapshot.is_none() {
             st.update.start(settings::update_check());
@@ -1017,6 +1089,7 @@ impl MenuState {
             }
             _ => {}
         }
+        let t_rm = Instant::now();
         #[cfg(not(test))]
         {
             st.refresh_replays(opts.screen == ScreenId::Replays);
@@ -1030,6 +1103,7 @@ impl MenuState {
         st.seed_nav_stack();
         st.ensure_battle_backdrop();
         st.ensure_lobby_preview_image();
+        st.startup_timings.replays_mods_ms = t_rm.elapsed().as_secs_f64() * 1000.0;
         if let Some(lobby) = opts.connect_lobby.as_deref().and_then(crate::steam_net::parse_connect_string) {
             // Phase 86: `+connect_lobby <Steam lobby id>` (Steam launch / invite).
             st.join_steam_lobby(lobby);
@@ -4363,6 +4437,9 @@ struct ShellApp {
     tip_wait: bool,
     /// Phase 111: the gamepad in the menus.
     pad: MenuPad,
+    /// Phase 120: exit immediately after the first presented menu frame and print timings.
+    startup_probe_window: bool,
+    ev_loop_create_ms: f64,
 }
 
 /// Phase 111: gamepad polling of the menu window.
@@ -4520,7 +4597,9 @@ impl ShellApp {
     }
 
     fn open_menu_window(&mut self, event_loop: &ActiveEventLoop) -> Result<(), String> {
+        let t_win = Instant::now();
         let gpu = WindowGpu::create(event_loop, crate::GAME_NAME, self.size, &self.state.fonts)?;
+        self.state.startup_timings.window_gpu_ms = self.ev_loop_create_ms + t_win.elapsed().as_secs_f64() * 1000.0;
         settings::set_ui_dpi(gpu.window.scale_factor());
         // Phase 169: an interactive window animates screen changes.
         self.state.nav.animate = true;
@@ -5319,10 +5398,37 @@ impl ApplicationHandler for ShellApp {
                 redraw = true;
             }
             WindowEvent::RedrawRequested => {
+                let t_frame = Instant::now();
                 let mut canvas =
                     Canvas::new_scaled(pw, ph, ui_scale, &self.state.fonts, &self.state.images, self.hover);
                 self.state.draw(&mut canvas);
                 gpu.render(&canvas);
+                if self.startup_probe_window {
+                    gpu.wait_idle();
+                    let first_frame_ms = t_frame.elapsed().as_secs_f64() * 1000.0;
+                    let t = &self.state.startup_timings;
+                    let sample = crate::perf_budget::ColdStartSample {
+                        mode: "window".into(),
+                        external_wall_ms: 0.0,
+                        process_total_ms: crate::process_start().elapsed().as_secs_f64() * 1000.0,
+                        settings_loc_ms: t.settings_loc_ms,
+                        fonts_ms: t.fonts_ms,
+                        images_ms: t.images_ms,
+                        scan_maps_ms: t.scan_maps_ms,
+                        state_other_ms: t.state_other_ms,
+                        replays_mods_ms: t.replays_mods_ms,
+                        window_gpu_ms: t.window_gpu_ms,
+                        first_frame_ms,
+                        peak_rss_kib: crate::perf_budget::peak_rss_kib(),
+                        screen: format!("{:?}", self.state.screen),
+                        adapter: gpu.adapter_name.clone(),
+                        maps_found: self.state.map_count,
+                    };
+                    println!("{}", sample.to_json());
+                    self.startup_probe_window = false;
+                    event_loop.exit();
+                    return;
+                }
             }
             _ => {}
         }

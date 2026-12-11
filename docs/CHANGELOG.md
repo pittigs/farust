@@ -36,6 +36,18 @@ of every phase are in `docs/PLAN.md`.
   data. The matchmaker does not assign arms yet. The shipped balance is unchanged: the
   sample (MA12 Striker health 300 → 330) is a sample only. How-to:
   `docs/BALANCE-PATCHES.md`.
+- **Phase 120: performance & memory budget gates II** (no rules or protocol change). New
+  `farust perf-budget` measures frame time, render/sim split, load time, and exact peak live
+  heap bytes (`HeapTracker` in the global allocator) across four zero-FA-data bench scenes
+  (`sim_battle`, `render_crowd`, `content_factions` using `content/farust-content`, and
+  `menu_shell` with software rasterisation) using `CLOCK_THREAD_CPUTIME_ID` on Linux/macOS to
+  filter out scheduler preemption. `scripts/perf-budget-gate.sh` enforces `≤ +10 %` frame-time
+  and `≤ +15 %` heap-memory budgets against the checked-in `tests/perf-budget-baseline.json`
+  (refreshed explicitly via `scripts/perf-budget-rebaseline.sh`) and interleaved base-vs-head
+  rounds; `scripts/perf-bisect.sh` wraps `git bisect run` to isolate regressing commits locally
+  or from `.github/workflows/perf-budget.yml`. New `farust cold-start` measures process launch
+  to interactive menu (0.51–0.78 s on the Linux RTX 5080 reference machine with 60 FA maps,
+  against the 5 s budget). Details in `docs/PERF-BUDGET.md`.
 - **Phase 159: Aeon build mercury pool** (no rules or protocol change). Aeon builds now
   show FA's liquid-metal pool. An Aeon structure going up stands in it; an Aeon land, air
   or naval factory has one under the unit on its pad. The mesh, textures and sizes come

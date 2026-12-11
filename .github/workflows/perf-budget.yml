@@ -1,0 +1,170 @@
+# Phase 120: multi-scene performance & memory budget gates + regression bisect bot.
+#
+# Kept in its own workflow file so it merges cleanly alongside parallel branches editing ci.yml.
+# Uses zero Forged Alliance data (`FA_PATH=/nonexistent`): all four scenes (`sim_battle`,
+# `render_crowd`, `content_factions`, `menu_shell`) run on synthetic maps and the repo's
+# original `content/farust-content` package.
+#
+# Trustworthy on headless shared runners (gated here):
+#   - Peak heap bytes per scene via the crate's global allocator (<= +15 % vs committed baseline
+#     `tests/perf-budget-baseline.json` AND vs base commit; CPU-speed independent, ~0 % noise).
+#   - Relative interleaved frame time (<= +10 %) and load time (<= +25 %) of head vs base on the
+#     same runner (alternating rounds + confirmation batch on initial failure).
+#   - Headless cold start to interactive menu (<= 5 000 ms).
+#
+# Reference-machine only (not gated on headless runners; see docs/PERF-BUDGET.md):
+#   - GPU render passes, VRAM / wgpu counters (`bench-render`, `play-perf`), real-window GPU
+#     cold start (`farust cold-start --window`).
+name: Performance Budget Gates
+
+on:
+  push:
+  pull_request:
+  schedule:
+    # Nightly self-test proves the gate passes unchanged builds and fails injected regressions.
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'gate, self-test, or bisect'
+        required: false
+        default: 'gate'
+        type: choice
+        options:
+          - gate
+          - self-test
+          - bisect
+      bisect_good_rev:
+        description: 'Known-good git rev (for mode=bisect)'
+        required: false
+        default: ''
+      bisect_bad_rev:
+        description: 'Failing git rev (for mode=bisect, default HEAD)'
+        required: false
+        default: 'HEAD'
+      bisect_scene:
+        description: 'Scene name or all (for mode=bisect)'
+        required: false
+        default: 'all'
+      bisect_metric:
+        description: 'all, frame, memory, or load (for mode=bisect)'
+        required: false
+        default: 'all'
+
+concurrency:
+  group: perf-budget-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  FA_PATH: /nonexistent
+
+jobs:
+  perf-budget-gate:
+    name: perf budget gate (frame <= +10 %, memory <= +15 %, cold start <= 5 s)
+    if: >-
+      github.event_name != 'schedule' &&
+      (github.event_name != 'workflow_dispatch' || inputs.mode == 'gate')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release binary
+        run: cargo build --release --locked
+      - name: Multi-scene frame-time, load-time & memory budget gate
+        id: gate
+        env:
+          PERF_GATE_BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: scripts/perf-budget-gate.sh --timing ceiling --no-build --rounds 5 --pin-core none
+      - name: Headless cold-start to menu check (<= 5 s)
+        run: |
+          mkdir -p target/perf-budget
+          target/release/farust cold-start --headless --runs 3 --max-ms 5000 --out target/perf-budget/cold-start.json
+          cat target/perf-budget/cold-start.json
+      - name: Auto-bisect regression on failure (multi-commit ranges)
+        if: failure() && steps.gate.outcome == 'failure'
+        continue-on-error: true
+        run: |
+          if [ ! -f target/perf-budget/failure.env ]; then
+            echo "no failure.env written; skipping auto-bisect"
+            exit 0
+          fi
+          # shellcheck disable=SC1091
+          source target/perf-budget/failure.env
+          if [ -z "${BASE_COMMIT:-}" ]; then
+            echo "no BASE_COMMIT; skipping auto-bisect"
+            exit 0
+          fi
+          count="$(git rev-list --count "${BASE_COMMIT}..HEAD" 2>/dev/null || echo 0)"
+          echo "commits in ${BASE_COMMIT}..HEAD: $count (scene=${FAILED_SCENE:-all}, metric=${FAILED_METRIC:-all})"
+          if [ "$count" -le 1 ]; then
+            echo "single commit in range: HEAD ($(git rev-parse --short HEAD)) is the first bad commit"
+            exit 0
+          fi
+          if [ "$count" -gt 20 ]; then
+            echo "range has $count commits (> 20 cap for CI auto-bisect); run scripts/perf-bisect.sh manually or via workflow_dispatch"
+            exit 0
+          fi
+          scripts/perf-bisect.sh \
+            --good "$BASE_COMMIT" \
+            --bad HEAD \
+            --scene "${FAILED_SCENE:-all}" \
+            --metric "${FAILED_METRIC:-all}" \
+            --rounds 3 \
+            --pin-core none \
+            --json target/perf-budget/bisect-report.json
+      - name: Upload perf-budget reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: perf-budget-reports
+          path: target/perf-budget/*.json
+          if-no-files-found: ignore
+
+  perf-budget-self-test:
+    name: perf budget gate self-test (unchanged pass, slowdown + memory fail)
+    if: >-
+      github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' && inputs.mode == 'self-test')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build and self-test the gate
+        run: scripts/perf-budget-gate.sh --self-test --pin-core none
+
+  perf-bisect:
+    name: perf regression bisect bot
+    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'bisect' && inputs.bisect_good_rev != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run automated regression bisect
+        run: |
+          mkdir -p target/perf-budget
+          scripts/perf-bisect.sh \
+            --good "${{ inputs.bisect_good_rev }}" \
+            --bad "${{ inputs.bisect_bad_rev }}" \
+            --scene "${{ inputs.bisect_scene }}" \
+            --metric "${{ inputs.bisect_metric }}" \
+            --rounds 3 \
+            --pin-core none \
+            --json target/perf-budget/bisect-report.json
+      - name: Upload bisect report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: perf-bisect-report
+          path: target/perf-budget/bisect-report.json
+          if-no-files-found: ignore

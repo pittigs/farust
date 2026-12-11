@@ -1970,3 +1970,4 @@ pub(crate) mod tests;
 /// Phase 118: synthetic FA blueprints (outside tests for `balance-patch --synthetic`).
 #[path = "faction_synthetic.rs"]
 pub mod synthetic;
+pub(crate) use synthetic::synthetic_fa_roots;

@@ -5526,11 +5526,117 @@ tracker by the owner; Windows and macOS were not exercised locally (the PowerShe
 CONTRIBUTING is untested; macOS / Windows clippy is clean via cross-target checks).
 No sim change: `sim-run --ticks 10000 --hash` = `35db8f2bd7a6faf2`, every golden unchanged.
 
-### Phase 120 — Performance budget gates II (planned; claimed 2026-12-11, overnight batch in progress)
+### Phase 120 — Performance budget gates II (done locally 2026-12-11; CI workflow not yet run on GitHub)
 - Frame-time and memory budgets per scene in CI (render + sim + load time), regression
   bisect bot on failures, cold start ≤ 5 s to menu.
 - Exit: CI fails on a > 10 % frame-time or > 15 % memory regression in the bench scenes;
   cold start to menu ≤ 5 s on the reference machine.
+
+**Done.** Tooling / harness only: no sim or wire change (`RULES_VERSION` 31,
+`PROTOCOL_VERSION` 31, `sim-run --ticks 10000 --hash` = `35db8f2bd7a6faf2`, every golden pin
+unchanged). Architecture and CI-vs-reference-machine policy documented in
+`docs/PERF-BUDGET.md`.
+- **Exact heap watermark tracker** (`src/fuzz.rs::alloc_guard::HeapTracker`): extends the
+  existing global allocator with lock-free process-wide and thread-local peak/live heap byte
+  watermarks (same single relaxed atomic fast-path when unarmed). Gives CPU-speed-independent,
+  cross-platform, near-zero-noise memory budgets per scene (OS `VmHWM` is also reported on
+  Linux).
+- **Multi-scene budget suite** (`src/perf_budget.rs`, `farust perf-budget`): extends Phase 91
+  (`sim-profile` / `perf-gate`) and Phase 175 (`hud-profile` / `menu-profile`) across four
+  deterministic, zero-FA-data scenes (`FA_PATH=/nonexistent`, no GPU required):
+  1. `sim_battle` — Phase 91 synthetic land battle (400 tanks/army + 2 `ScriptedAi`s, 600
+     ticks, 1 thread); `frame_ms` = `ms/tick`.
+  2. `render_crowd` — 2,000 units, 200 selected, active pending orders, 40 headless 1080p
+     frames (`build_skirmish_render_frame` + `build_hud_geometry_split` + readability bars);
+     `frame_ms` = headless `ms/frame`.
+  3. `content_factions` — loads the in-repo original `content/farust-content` package (Verdant
+     Bloom, The Lattice, Rustborn Salvage Fleets, using `faction::synthetic_fa_roots` for the
+     four FA slots, zero FA assets) + `UnitMeshCache` (procedural icon atlas + 33 content
+     living-structure rigs), 100 sim ticks of 3-way combat + 36 headless 1080p render frames;
+     exercises real asset/blueprint loading (`load_ms`), content mechanics, and rigs
+     (`frame_ms` = `render_ms + sim_ms`).
+  4. `menu_shell` (`src/menu/focus_audit.rs::bench_menu_shell`) — fresh `MenuState` init
+     (`load_ms`), 1080p draw across 5 key screens (`Main`, `Main/Play`, `Skirmish`,
+     `Options/Graphics`, `Keys`), and 320×180 CPU software rasterisation (`frame_ms` =
+     `draw_ms + raster_ms`, ~45/55 split).
+  Single-threaded CPU scenes are timed with `ThreadClock` (`CLOCK_THREAD_CPUTIME_ID` on Linux
+  and macOS, `Instant` fallback elsewhere) to exclude OS scheduler run-queue preemption on
+  loaded shared machines and CI runners.
+- **Two-layer gate & visible baseline refresh**:
+  `tests/perf-budget-baseline.json` stores per-scene medians, hashes, and limits (`+10 %`
+  frame, `+15 %` memory, `+25 %` load, `3×` CI timing ceiling, `5 000 ms` cold start).
+  `scripts/perf-budget-gate.sh` runs (1) `--check tests/perf-budget-baseline.json` (always
+  enforcing `≤ +15 %` peak heap bytes — catching both PR spikes and gradual creep — plus
+  strict timing locally or `3×` ceiling on heterogeneous CI runners) and (2) 5 alternating
+  interleaved base-vs-head rounds on the same machine (`≤ +10 %` frame, `≤ +15 %` memory,
+  `≤ +25 %` load, confirmed with 5 more interleaved rounds on initial timing failure).
+  `scripts/perf-budget-rebaseline.sh [--dry-run]` refreshes `tests/perf-budget-baseline.json`
+  in one command as an explicit reviewable commit (CI never mutates the baseline).
+- **Regression bisect bot** (`scripts/perf-bisect.sh`): runs `git bisect run` inside an
+  isolated temporary detached worktree sharing `CARGO_TARGET_DIR`, builds `--good` once as the
+  interleaved reference binary (or checks `--baseline` directly for fast memory-only bisects),
+  skips unbuildable/pre-120 commits (exit 125), parses `LC_ALL=C` bisect output, and writes
+  `farust-perf-bisect-1` JSON plus `$GITHUB_STEP_SUMMARY`.
+- **Cold start to menu** (`farust cold-start`, `menu --probe-startup | --probe-startup-headless`,
+  `WindowGpu::adapter_name` / `wait_idle`): spawns fresh child processes and times external
+  wall clock from process start through `MenuState::new` (per-stage breakdown: settings+loc,
+  fonts, images, map scan, state, replays+mods, window+GPU, first frame) until the first
+  interactive frame is rendered and presented.
+- **CI workflow** (`.github/workflows/perf-budget.yml`, additive separate file so parallel
+  branches touching `ci.yml` merge cleanly): runs `scripts/perf-budget-gate.sh --timing
+  ceiling` + `cold-start --headless --max-ms 5000` on push/PR, auto-bisects multi-commit
+  failures (`2..=20` commits), runs `--self-test` nightly, and exposes manual `workflow_dispatch`
+  bisect runs. Updated `docs/PERF-BUDGET.md`, `CONTRIBUTING.md`, `docs/COMMANDS.md`,
+  `docs/ARCHITECTURE.md`, `docs/README.md`, `docs/CHANGELOG.md`.
+
+**Measured** (Linux x86_64 reference machine: Core Ultra 7 265K 8P+12E, RTX 5080 Vulkan,
+Wayland, 2560×1440; machine was shared with parallel agent builds at load average 13–57):
+- **Committed baseline** (`tests/perf-budget-baseline.json`, 5 rounds, `taskset -c 0`,
+  `ThreadClock`, `FA_PATH=/nonexistent`):
+  - `sim_battle`: frame `1.103 ms/tick`, load `0.6 ms`, peak heap `9.45 MiB` (`9,906,078 B`, 0.0000 % run-to-run variance).
+  - `render_crowd`: frame `1.261 ms`, load `15.3 ms`, peak heap `16.58 MiB` (`17,384,981 B`, 0.0031 % variance).
+  - `content_factions`: frame `1.000 ms` (`0.44` render + `0.56` sim), load `81.6 ms`, peak heap `116.42 MiB` (`122,071,220 B`, 0.0000 % variance; 33 rigs, 30 shots, 3 kills).
+  - `menu_shell`: frame `4.575 ms` (`2.06` draw + `2.51` raster), load `27.4 ms`, peak heap `16.96 MiB` (`17,782,524 B`, 0.0000 % variance).
+- **Noise & pass/fail proofs**:
+  - 5-round frame spread pinned on core 0: `0.8 %` (`sim_battle`), `3.7 %` (`render_crowd`),
+    `2.6 %` (`content_factions`), `2.0 %` (`menu_shell`) at load 14.5. Switching from wall time
+    to `ThreadClock` cut load-time preemption spikes by 72 % at load 57.
+  - 5 consecutive unchanged baseline checks at load 13.8: **5/5 PASS** (frame `-2.7 %..+3.0 %`,
+    heap `+0.0 %` on every scene). 5 more consecutive unchanged checks at load 52.3: **5/5 PASS**
+    (1 run triggered the confirmation batch and confirmed PASS).
+  - `scripts/perf-budget-gate.sh --self-test`: identical interleaved builds **PASS** (`+0.1 %`
+    to `+0.9 %` frame, `+0.0 %` heap); injected `+25 %` `perf.frame` **FAIL** (`+24.9 %` to
+    `+29.0 %`); injected `+3 MiB` memory on `sim_battle` **FAIL** (`+31.8 %`). Tight
+    near-threshold checks vs baseline (`+14 %` frame slowdown and `+18.6 %` memory) both **FAIL**.
+  - **Real source-code injection + end-to-end `git bisect run` proof** (isolated temporary
+    clone with 4 commits, culprit at commit #2 adding a real xorshift CPU loop and a real
+    `3 MiB` `Vec<u8>` in `run_sim_battle`, then deleted): Layer 1 baseline gate failed
+    (`+36.6 %` frame, `+31.8 %` memory), Layer 2 interleaved gate failed (`+24.3 %` frame,
+    `+31.8 %` memory), `scripts/perf-bisect.sh --metric frame` isolated the exact culprit
+    commit in 2 steps, and `--metric memory --baseline` isolated the exact culprit in 2 steps.
+- **Cold start to interactive menu** (5 fresh processes per mode, external wall clock, budget
+  `≤ 5 000 ms`):
+  - Real GPU window with FA install (60 maps, `screen=Main`, RTX 5080 Vulkan, 2560×1440):
+    median **506.2–549.5 ms** (min `367.2`, max `644.7`) at load 13–16; median **778.3 ms**
+    (min `652.6`, max `1,127.1`) at load 37–44 — **4.4×–9.9× under the 5 s budget** (stages at
+    load 13: settings+loc `28.5`, fonts `31.6`, images `99.0`, map scan `65.0`, other `21.4`,
+    replays+mods `0.2`, window+GPU `217.5`, first frame `3.3` ms; peak RSS `455 MiB`).
+  - Real GPU window without FA install (`FA_PATH=/nonexistent`): median **415.5 ms** (load 13)
+    / **596.9 ms** (load 37).
+  - Headless CI path (`FA_PATH=/nonexistent`, CPU raster): median **293.2 ms** (load 13) /
+    **392.8 ms** (load 37; peak RSS `123 MiB`).
+- **Tests & lint**: `FA_PATH=/nonexistent cargo test --release --locked -j 6` — **1352 passed,
+  0 failed, 9 ignored**; `cargo clippy --release --all-targets --locked -- -D warnings` clean
+  on host Linux, `x86_64-pc-windows-gnu`, and `aarch64-apple-darwin`; `cargo fmt --all --check`,
+  `loc-lint --strict --max 0`, and `modding-ref --check` clean.
+
+**Open.** `.github/workflows/perf-budget.yml` has not yet run on GitHub hosted runners (nothing
+was pushed; the first push will validate runner wall time and noise margins on `ubuntu-latest`).
+Cold start was measured on Linux with warm OS filesystem page cache (no root privileges to drop
+kernel caches; reading ~30 MB of binary + FA fonts/maps cold on NVMe is still well under 5 s)
+and has not yet been measured on Windows or macOS hardware (where DX12 shader compile time from
+Phase 178 may matter if it moves into menu init). GPU frame time, VRAM, and 1 % low budgets
+stay on reference machines / self-hosted FA runners (`bench-render`, `play-perf`).
 
 ### Phase 121 — 1.x launch readiness review (planned)
 - End-to-end audit: install → tutorial → campaign → ranked → replay → mod, with a

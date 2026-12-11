@@ -121,6 +121,7 @@ mod pad_input;
 mod pad_match;
 mod pathfinding;
 mod pending_orders;
+mod perf_budget;
 mod perf_cmds;
 #[cfg(test)]
 mod pick_tests;
@@ -281,6 +282,8 @@ pub const USAGE: &[&str] = &[
     "  farust hud-profile [--units N] [--frames F] [--size WxH] [--theme modern|classic] [--profile min|stock] [--emulate igpu|680m] [--fonts GAME_DIR] [--sim-every N] [--econ-overlay] [--json] [--out FILE] [--gate] [--max-ratio R] [--max-ms MS] [--inject-slowdown SPAN=PCT]",
     "  farust menu-profile [--frames F] [--size WxH] [--profile min|stock] [--emulate igpu|680m] [--json] [--out FILE] [--gate] [--max-ratio R] [--max-ms MS] [--inject-slowdown SPAN=PCT]",
     "  farust perf-gate --base A.json.. --head B.json.. [--max-regression PCT] [--json]",
+    "  farust perf-budget [--scenes all|S,..] [--rounds N] [--json] [--out FILE] [--check FILE [--timing absolute|ceiling|off]] [--write-baseline FILE [--dry-run]] [--compare --base A.json.. --head B.json..] [--max-frame-regression 10] [--max-memory-regression 15] [--inject-slowdown SPAN=PCT] [--inject-memory-kib [SCENE=]KIB]",
+    "  farust cold-start [GAME_DIR] [--window|--headless] [--runs N] [--max-ms 5000] [--json] [--out FILE]",
     "  farust desync-bisect <DUMP_A> <DUMP_B> [GAME_DIR] [--json] [--out FILE] [--max-fields N] | --demo",
     "  farust bench-render [MAP] [GAME_DIR] [--units N[,N..]] [--frames F] [--warmup-ticks T] [--size WxH] [--camera-dist D] [--camera-pitch RAD] [--camera-yaw RAD] [--no-sim] [--cull gpu|cpu] [--shadows off|low|high] [--water off|low|high] [--naval N] [--camera-target X,Z] [--snapshot OUT.png] [--json] [--showcase ID,..] [--sweep N --sweep-range D0,D1 --sweep-out DIR] [--effect-density D] [--particles gpu|cpu] [--sim-every N] [--fell-trees X,Z,R]",
     "  farust env-vars   (every FARUST_* variable: class, settings key, description)",
@@ -361,7 +364,14 @@ fn print_usage() {
     }
 }
 
+static PROCESS_START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+
+pub(crate) fn process_start() -> Instant {
+    *PROCESS_START.get_or_init(Instant::now)
+}
+
 fn main() {
+    let _ = PROCESS_START.set(Instant::now());
     // Phase 57: crash reports (with the newest desync dump) under <data>/crashes/.
     crash::install();
     let raw: Vec<String> = std::env::args().collect();
@@ -625,6 +635,8 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "choke-bench" => choke_bench::cmd_choke_bench(args),
         "move-soak" => choke_bench::cmd_move_soak(args),
         "perf-gate" => sim_profile::cmd_perf_gate(args),
+        "perf-budget" => perf_budget::cmd_perf_budget(args),
+        "cold-start" => perf_budget::cmd_cold_start(args),
         "desync-bisect" => desync_bisect::cmd_desync_bisect(args),
         "legacy" => legacy::cmd_legacy(args),
         "update-check" => update_check::cmd_update_check(args),
@@ -3701,9 +3713,16 @@ fn cmd_menu(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> 
         type_text: flag_str(args, "--type").map(str::to_string),
         preedit: flag_str(args, "--preedit").map(str::to_string),
         hub: flag_str(args, "--hub").map(menu::parse_hub).transpose()?,
+        startup_probe: if has_flag(args, "--probe-startup-headless") {
+            Some(menu::StartupProbe::Headless)
+        } else if has_flag(args, "--probe-startup") {
+            Some(menu::StartupProbe::Window)
+        } else {
+            None
+        },
     };
     // Phase 86: Steam (feature `steam`) for the interactive menu only, never for snapshots.
-    if opts.snapshot.is_none() {
+    if opts.snapshot.is_none() && opts.startup_probe != Some(menu::StartupProbe::Headless) {
         steam_net::init_for_menu();
     }
     let result = menu::run(&game_dir, opts);

@@ -38,6 +38,7 @@ Forged Alliance (see [Getting the game data in](../README.md#getting-the-game-da
 - [RELEASE.md](RELEASE.md) — the release pipeline and the 1.0 checklist.
 - [BALANCE-PATCHES.md](BALANCE-PATCHES.md) — making a balance patch: data + changelog, parity harness and self-play gates, release notes, A / B ladder seasons (Phase 118).
 - [../tests/golden-hashes.txt](../tests/golden-hashes.txt) — the pinned golden hashes (edit with `scripts/golden-rebaseline.sh`).
+- [PERF-BUDGET.md](PERF-BUDGET.md) — Phase 120 multi-scene performance & memory budget gates, baseline refresh (`scripts/perf-budget-rebaseline.sh`), cold start, and bisect bot (`scripts/perf-bisect.sh`).
 
 ## Design and planning
 

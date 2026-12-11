@@ -121,7 +121,12 @@ farust telemetry dashboard --store DIR --out dash.html    # export static aggreg
 farust sim-run --ticks 10000 --hash                       # Phase 4 golden (tests/golden-hashes.txt)
 farust sim-profile                                        # ticks/s and per-system ms/tick
 farust hud-profile --gate --max-ratio 0.5                 # HUD CPU vs budget + HUD input latency (Phase 175a)
+farust perf-budget --check tests/perf-budget-baseline.json # multi-scene frame/load/memory gate (Phase 120)
+farust cold-start --window --runs 5                       # process start -> interactive menu timing (<= 5 s)
 scripts/perf-gate.sh                                      # ticks/s gate vs. the base commit
+scripts/perf-budget-gate.sh                               # multi-scene baseline + interleaved base-vs-head gate
+scripts/perf-budget-rebaseline.sh --dry-run               # refresh tests/perf-budget-baseline.json visibly
+scripts/perf-bisect.sh --good REV --bad HEAD              # automated git bisect run for perf/memory regressions
 scripts/golden-rebaseline.sh --dry-run                    # golden pins (CONTRIBUTING.md §5)
 farust fuzz-parsers --no-real --iters 20000 ; farust fuzz-net --cases 100k
 farust desync-bisect DUMP_A DUMP_B                        # first divergent tick of a desync
