@@ -387,6 +387,9 @@ pub fn stored_text(dir: &Path, profile: &str) -> Option<String> {
     if let Ok(state) = bandit::load_bandit_in(dir, profile) {
         text.push_str(&state.format_text());
     }
+    if let Ok(Some(m)) = super::micro::load_micro_in(dir, profile) {
+        text.push_str(&m.format_text()); // Phase 136
+    }
     Some(text)
 }
 

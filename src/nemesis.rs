@@ -1249,7 +1249,8 @@ pub fn forget_in(dir: &Path, profile: &str) -> bool {
     }
     // Not `existed || ...`: that skipped the bandit file whenever a model existed.
     let bandit = bandit::forget_bandit_in(dir, profile);
-    existed || bandit
+    let micro = micro::forget_micro_in(dir, profile); // Phase 136
+    existed || bandit || micro
 }
 
 /// Which army of `rep` belongs to `profile`: a unique army named like the

@@ -586,19 +586,7 @@ pub fn cmd_micro(args: &[String]) -> Result<(), String> {
             }
             match super::micro::load_micro_in(&dir, &profile)? {
                 None => println!("no micro model for {profile} (it is learned after Nemesis matches)"),
-                Some(m) => {
-                    let t = m.total();
-                    println!(
-                        "Nemesis micro model for {profile} ({} games, {} orders in contact)",
-                        m.games.len(),
-                        t.contact_orders
-                    );
-                    println!("  habits: {}", m.signature().to_text());
-                    match super::micro::shipped_policy().choose(&m) {
-                        Some(r) => println!("  answer: {} -> {}", r.class, r.params.to_text()),
-                        None => println!("  answer: base engagement (too little evidence or no close class)"),
-                    }
-                }
+                Some(m) => print!("Nemesis micro model for {profile}\n{}", m.format_text()),
             }
             Ok(())
         }

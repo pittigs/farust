@@ -208,6 +208,27 @@ impl MicroModel {
         signature_of(&self.total())
     }
 
+    /// Human-readable summary (VIEW DATA, EXPORT, `farust nemesis micro show`).
+    pub fn format_text(&self) -> String {
+        let t = self.total();
+        let s = self.signature();
+        let mut o =
+            format!("Micro habits ({} games, {} orders to units in a fight):\n", self.games.len(), t.contact_orders);
+        o.push_str(&format!(
+            "  kiting {} permille, focus fire {} permille, retreats {} permille{}, commander in the fight {} permille\n",
+            s.kite,
+            s.focus,
+            s.retreat,
+            if s.retreat_hp > 0 { format!(" (at about {} % HP)", s.retreat_hp / 10) } else { String::new() },
+            s.acu
+        ));
+        match shipped_policy().choose(self) {
+            Some(r) => o.push_str(&format!("  Nemesis answers like against '{}': {}\n", r.class, r.params.to_text())),
+            None => o.push_str("  Nemesis answers with its base engagement (too little evidence or no close class)\n"),
+        }
+        o
+    }
+
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut o = format!("{MICRO_MAGIC}\nprofile {}\n", self.profile);
         for g in &self.games {
@@ -869,8 +890,10 @@ mod tests {
         assert!(menu_policy(&dir, "P").is_none(), "no consent, no policy in menu matches");
         super::super::session::set_consent(&dir, "P", true).unwrap();
         assert_eq!(menu_policy(&dir, "P").unwrap().class, "kite");
-        assert!(forget_micro_in(&dir, "P"));
+        // Phase 137's DELETE (`forget_in`) removes the micro model too.
+        assert!(super::super::forget_in(&dir, "P"));
         assert!(stored_policy(&dir, "P").is_none());
+        assert!(!forget_micro_in(&dir, "P"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
