@@ -24,6 +24,7 @@ use std::str::FromStr;
 
 pub mod adaptive;
 mod air;
+pub mod engage;
 mod fields;
 mod navy;
 mod salvage;

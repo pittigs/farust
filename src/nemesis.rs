@@ -1332,6 +1332,9 @@ pub fn cmd_nemesis(args: &[String]) -> Result<(), String> {
          \x20      farust nemesis plan [PROFILE] [--seed N]  (Phase 134: the bandit's pick vs this human)\n\
          \x20      farust nemesis result [PROFILE] PLAN win|loss|draw [--context KEY]  (Phase 134: between-match learning)";
     let sub = args.get(2).map(String::as_str).ok_or(USAGE)?;
+    if sub == "micro" {
+        return micro_arena::cmd_micro(args); // Phase 136
+    }
     let flag = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).cloned();
     let has = |k: &str| args.iter().any(|a| a == k);
     // Profile selector, as the other profile commands use: first non-flag
@@ -1481,6 +1484,8 @@ pub fn cmd_nemesis(args: &[String]) -> Result<(), String> {
 }
 
 pub mod bandit;
+pub mod micro;
+pub mod micro_arena;
 pub mod predict;
 pub mod session;
 
