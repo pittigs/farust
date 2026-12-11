@@ -1097,24 +1097,7 @@ pub fn run_on(roots: &BTreeMap<String, Value>, cat: &Catalog, opts: &Options) ->
     units.sort_by(|a, b| a.id.cmp(&b.id));
     let mut duels = Vec::new();
     if !opts.quick && opts.filter.is_empty() {
-        for &(a, b) in DUELS {
-            let (Some(ra), Some(rb)) =
-                (roots.get(a).and_then(|r| ref_any(a, r)), roots.get(b).and_then(|r| ref_any(b, r)))
-            else {
-                continue;
-            };
-            if cat.get(a).is_none() || cat.get(b).is_none() {
-                continue;
-            }
-            let vb = victim_bucket(&rb);
-            let va = victim_bucket(&ra);
-            let Some(ba) = Some(vb).filter(|&k| ra.dps(k) > 0.0) else { continue };
-            let d = ra.weapons.iter().filter(|w| w.hits(ba)).map(|w| w.max_range).fold(0.0, f64::max) * 0.95;
-            let ra_ttk = reference_ttk(&ra, ba, d, &rb);
-            let rb_ttk = if rb.dps(va) > 0.0 { reference_ttk(&rb, va, d, &ra) } else { None };
-            let engine = measure_duel(cat, a, b, d).unwrap_or(("none".into(), 0.0));
-            duels.push(Duel { a: a.into(), b: b.into(), distance: d, ref_ttk: (ra_ttk, rb_ttk), engine });
-        }
+        duels = measure_duels(roots, cat, DUELS);
     }
     let mut adjacency = Vec::new();
     if opts.filter.is_empty() {
@@ -1126,6 +1109,31 @@ pub fn run_on(roots: &BTreeMap<String, Value>, cat: &Catalog, opts: &Options) ->
             crate::gameplay_parity::measure_gameplay_parity(roots, cat, &crate::gameplay_parity::fa_armor_fallback());
     }
     Ok(Report { units, duels, adjacency, gameplay })
+}
+
+/// The duels of `pairs` (A attacks B at 95 % of A's range) whose units both exist in `roots`
+/// and `cat`; pairs without a usable reference are skipped. Phase 118: the balance patch
+/// pipeline runs the [`DUELS`] that involve a patched unit.
+pub fn measure_duels(roots: &BTreeMap<String, Value>, cat: &Catalog, pairs: &[(&str, &str)]) -> Vec<Duel> {
+    let mut duels = Vec::new();
+    for &(a, b) in pairs {
+        let (Some(ra), Some(rb)) = (roots.get(a).and_then(|r| ref_any(a, r)), roots.get(b).and_then(|r| ref_any(b, r)))
+        else {
+            continue;
+        };
+        if cat.get(a).is_none() || cat.get(b).is_none() {
+            continue;
+        }
+        let vb = victim_bucket(&rb);
+        let va = victim_bucket(&ra);
+        let Some(ba) = Some(vb).filter(|&k| ra.dps(k) > 0.0) else { continue };
+        let d = ra.weapons.iter().filter(|w| w.hits(ba)).map(|w| w.max_range).fold(0.0, f64::max) * 0.95;
+        let ra_ttk = reference_ttk(&ra, ba, d, &rb);
+        let rb_ttk = if rb.dps(va) > 0.0 { reference_ttk(&rb, va, d, &ra) } else { None };
+        let engine = measure_duel(cat, a, b, d).unwrap_or(("none".into(), 0.0));
+        duels.push(Duel { a: a.into(), b: b.into(), distance: d, ref_ttk: (ra_ttk, rb_ttk), engine });
+    }
+    duels
 }
 
 /// Measures FA structure adjacency parity across all 8 FA affect types (build cost E/M,

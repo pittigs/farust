@@ -23,6 +23,19 @@ of every phase are in `docs/PLAN.md`.
   storing or logging sender IP addresses and serves an aggregates-only public dashboard (`GET /`,
   `GET /v1/summary.json`, plus static export `farust telemetry dashboard`), documented in
   `docs/PRIVACY.md`.
+- **Phase 118: balance patch pipeline** (no rules or protocol change). Balance changes can
+  now be shipped as small balance patches. A patch is a directory with a manifest
+  (version, changelog, gates, cited evidence) and merge-only unit blueprint edits. It is
+  loaded like a mod, and replays record it. `farust balance-patch run DIR` checks it in one
+  go and writes release notes. The checks are: the data diff and changelog coverage; the
+  Phase 97 parity harness on the changed units before and after; and Phase 79 self-play
+  on the old and new rules (win rate per pairing, plus the tuned AI against its tuning
+  anchor). `--synthetic` runs the same without FA data, and a new CI workflow does so for
+  every sample. A / B ladder seasons are defined in `balance/seasons/`.
+  `farust balance-patch season` sums up results per arm, so later patches can cite player
+  data. The matchmaker does not assign arms yet. The shipped balance is unchanged: the
+  sample (MA12 Striker health 300 → 330) is a sample only. How-to:
+  `docs/BALANCE-PATCHES.md`.
 - **Phase 159: Aeon build mercury pool** (no rules or protocol change). Aeon builds now
   show FA's liquid-metal pool. An Aeon structure going up stands in it; an Aeon land, air
   or naval factory has one under the unit on its pad. The mesh, textures and sizes come

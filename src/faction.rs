@@ -1966,3 +1966,7 @@ pub fn decode_wire(data: &[u8], pos: &mut usize) -> Result<Vec<FactionWire>, Str
 #[cfg(test)]
 #[path = "faction_tests.rs"]
 pub(crate) mod tests;
+
+/// Phase 118: synthetic FA blueprints (outside tests for `balance-patch --synthetic`).
+#[path = "faction_synthetic.rs"]
+pub mod synthetic;

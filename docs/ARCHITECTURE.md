@@ -157,7 +157,10 @@ The AI is a stack of layers, all inside the deterministic boundary:
 - **Offline harnesses** (outside the boundary, need FA data): `ai_tune.rs` (self-play
   tuner and `eval`), `ai_report.rs` (behaviour report, strategy signatures),
   `faction_balance.rs` / `faction_ttk.rs` / `balance_parity.rs` (win rates, time-to-kill,
-  parity with FA's numbers), `coach.rs` (post-game analysis for players).
+  parity with FA's numbers), `coach.rs` (post-game analysis for players),
+  `balance_patch.rs` (Phase 118: a balance patch is a merge-only mod with a manifest; the
+  pipeline gates it with the parity harness and self-play and writes its release notes;
+  `--synthetic` needs no FA data).
 
 ### Missions, modes and scripts
 
