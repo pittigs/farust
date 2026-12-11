@@ -563,19 +563,20 @@ fn run_libm_probe_scenario() -> ScenarioResult {
         let exp = ((x >> 3) % 24) as i32 - 16; // scale 2^-16 .. 2^7
         inputs.push(mant as f64 * 2f64.powi(exp) / (1u64 << 52) as f64);
     }
-    let fns: [(&str, fn(f64, f64) -> f64); 8] = [
-        ("sin", |a, _| a.sin()),
-        ("cos", |a, _| a.cos()),
-        ("tan", |a, _| a.tan()),
-        ("atan", |a, _| a.atan()),
-        ("atan2", |a, b| a.atan2(b)),
-        ("ln", |a, _| a.abs().ln()),
-        ("exp", |a, _| a.clamp(-700.0, 700.0).exp()),
-        ("powf", |a, b| a.abs().powf(b.clamp(-8.0, 8.0))),
+    // In checkpoint order: sin, cos, tan, atan, atan2, ln, exp, powf.
+    let fns: [fn(f64, f64) -> f64; 8] = [
+        |a, _| a.sin(),
+        |a, _| a.cos(),
+        |a, _| a.tan(),
+        |a, _| a.atan(),
+        |a, b| a.atan2(b),
+        |a, _| a.abs().ln(),
+        |a, _| a.clamp(-700.0, 700.0).exp(),
+        |a, b| a.abs().powf(b.clamp(-8.0, 8.0)),
     ];
     let mut checkpoints = Vec::new();
     let mut all: u64 = 0xCBF2_9CE4_8422_2325;
-    for (i, (_, f)) in fns.iter().enumerate() {
+    for (i, f) in fns.iter().enumerate() {
         let mut h: u64 = 0xCBF2_9CE4_8422_2325;
         for w in inputs.windows(2) {
             for b in f(w[0], w[1]).to_bits().to_le_bytes() {
