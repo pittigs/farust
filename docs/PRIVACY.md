@@ -22,6 +22,12 @@ Your IP address is seen by the server while you are connected (it is needed to c
 and relay their traffic) and, for up to one minute, by the lobby-creation flood limit. It is
 kept in memory only and is never written to disk or logged.
 
+Opening ONLINE > SERVERS (the community server list) asks every listed server for its name,
+message and open-game count. Each of them therefore sees your IP address for that query;
+the query sends nothing else (no name, no key). Only servers shipped with the game and ones
+you added yourself are asked. A relay node of the server you play on sees your IP address
+while it relays your match, like the server itself.
+
 ## What is stored, why, and for how long
 
 Every record the server writes to disk:
