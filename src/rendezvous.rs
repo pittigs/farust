@@ -134,6 +134,20 @@ pub use moderation::{
 #[cfg(test)]
 pub(crate) use moderation::{STORED_RECORDS, assert_lines_declared};
 
+/// Phase 113 relay nodes: horizontal relay scaling (child module: same framing).
+#[path = "rendezvous_relay.rs"]
+mod relay_node;
+pub use relay_node::{
+    DEFAULT_RELAY_CAPACITY, DEFAULT_RELAY_PORT, RelayNode, RelayNodeConfig, load_secret, relay_metrics_text,
+};
+
+/// Phase 113 operations: server info, metrics / health endpoint, operator options.
+#[path = "rendezvous_ops.rs"]
+mod ops;
+pub use ops::{
+    DEFAULT_SERVER_NAME, MetricsServer, ServerInfo, ServerOptions, http_get, query_server_info, sanitize_text,
+};
+
 const CTRL_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
 const RELAY_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -353,6 +367,10 @@ enum RvMsg {
     Tourney(tournament_srv::ToMsg),
     /// Phase 110: reports, blocks and operator commands (ids `90..=94`).
     Moderation(moderation::MoMsg),
+    /// Phase 113: relay nodes and v2 relay requests (ids `95..=104`).
+    Relay(relay_node::RlMsg),
+    /// Phase 113: server info for the community-server list (ids `105..=106`).
+    Ops(ops::OpsMsg),
 }
 
 fn write_u16(out: &mut Vec<u8>, v: u16) {
@@ -571,6 +589,8 @@ fn encode_msg(m: &RvMsg) -> Vec<u8> {
         RvMsg::Bc(m) => broadcast::encode(&mut out, m),
         RvMsg::Tourney(m) => tournament_srv::encode(&mut out, m),
         RvMsg::Moderation(m) => moderation::encode(&mut out, m),
+        RvMsg::Relay(m) => relay_node::encode(&mut out, m),
+        RvMsg::Ops(m) => ops::encode(&mut out, m),
     }
     out
 }
@@ -708,6 +728,10 @@ fn decode_msg(data: &[u8]) -> Result<RvMsg, String> {
         id @ moderation::MSG_MOD_REQUEST..=moderation::MSG_ADMIN_REPLY => {
             RvMsg::Moderation(moderation::decode(id, data, &mut pos)?)
         }
+        id @ relay_node::MSG_RELAY_HELLO..=relay_node::MSG_HOST_TUNNEL_V2 => {
+            RvMsg::Relay(relay_node::decode(id, data, &mut pos)?)
+        }
+        id @ ops::MSG_SERVER_INFO_QUERY..=ops::MSG_SERVER_INFO => RvMsg::Ops(ops::decode(id, data, &mut pos)?),
         other => return Err(format!("unknown rendezvous message {other}")),
     };
     if pos != data.len() {
@@ -845,7 +869,8 @@ struct RoomEntry {
 
 struct PendingTunnel {
     token: u64,
-    tx: SyncSender<TcpStream>,
+    /// The host's tunnel stream and whether it asked with `HostTunnelV2` (Phase 113).
+    tx: SyncSender<(TcpStream, bool)>,
 }
 
 /// Configuration for optional server-side replay storage on [`RendezvousServer`].
@@ -1047,6 +1072,10 @@ struct ServerState {
     tournaments: tournament_srv::Tournaments,
     /// Phase 110: blocks, bans, reports and rate limits (store next to the ratings).
     moderation: moderation::Moderation,
+    /// Phase 113: registered relay nodes.
+    relays: relay_node::RelayPool,
+    /// Phase 113: counters for the metrics endpoint and server info.
+    ops: ops::Ops,
 }
 
 impl ServerState {
@@ -1066,6 +1095,8 @@ impl ServerState {
             broadcasts: broadcast::Broadcasts::default(),
             matchmaker: matchmaking::Matchmaker::new(mm_cfg),
             mods: Mutex::new(mods_index::ModStore::new(mod_cfg)),
+            relays: relay_node::RelayPool::default(),
+            ops: ops::Ops::default(),
         }
     }
 
@@ -1131,6 +1162,18 @@ impl RendezvousServer {
         mm_cfg: MatchmakingConfig,
         mod_cfg: ModStoreConfig,
     ) -> Result<Self, String> {
+        Self::bind_with_options(addr, replay_cfg, mm_cfg, mod_cfg, ServerOptions::default())
+    }
+
+    /// Phase 113: [`Self::bind_full`] with the operator options (name, MOTD, admin token from
+    /// the environment, relay key, lobby rate limit).
+    pub fn bind_with_options(
+        addr: &str,
+        replay_cfg: ReplayStoreConfig,
+        mm_cfg: MatchmakingConfig,
+        mod_cfg: ModStoreConfig,
+        opts: ServerOptions,
+    ) -> Result<Self, String> {
         let replay_dir = replay_cfg.dir.clone();
         let mut last_err = String::new();
         let (listener, udp_sock, local_addr) = {
@@ -1160,6 +1203,15 @@ impl RendezvousServer {
         listener.set_nonblocking(true).map_err(|e| format!("set_nonblocking: {e}"))?;
         udp_sock.set_read_timeout(Some(Duration::from_millis(50))).map_err(|e| format!("udp set_read_timeout: {e}"))?;
         let state = Arc::new(ServerState::new(replay_cfg, mm_cfg, mod_cfg));
+        // Phase 113: operator options (before the admin token is first read).
+        state.ops.configure(&opts.name, &opts.motd);
+        if let Some(t) = opts.admin_token {
+            state.moderation.preset_admin_token(t);
+        }
+        if let Some(n) = opts.lobbies_per_ip_per_min {
+            state.moderation.set_lobby_limit(n);
+        }
+        state.relays.set_key(opts.relay_key);
         // Phase 110: the operator's admin token exists from the first start.
         if let Err(e) = state.moderation.admin_token() {
             eprintln!("moderation: {e} (admin commands unavailable)");
@@ -1174,6 +1226,7 @@ impl RendezvousServer {
                             let _ = stream.shutdown(Shutdown::Both);
                             break;
                         }
+                        st.ops.connections.fetch_add(1, Ordering::Relaxed);
                         let st2 = st.clone();
                         std::thread::spawn(move || handle_server_conn(stream, peer, st2));
                     }
@@ -1440,75 +1493,21 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
             };
             let _ = send_msg(&mut stream, &reply);
         }
-        RvMsg::ClientRelay { code } => {
-            let Some(norm) = normalize_code(&code) else {
-                let _ = send_msg(&mut stream, &RvMsg::Error(format!("invalid invite code '{code}'")));
-                return;
-            };
-            let (token, ctrl_writer, host_addr) = {
-                let rooms = state.rooms.lock().unwrap_or_else(|p| p.into_inner());
-                let Some(r) = rooms.get(&norm) else {
-                    drop(rooms);
-                    let _ = send_msg(&mut stream, &RvMsg::Error(format!("unknown or expired invite code '{norm}'")));
-                    return;
-                };
-                (r.token, r.ctrl_writer.clone(), r.addrs.first().copied().unwrap_or(peer))
-            };
-            let tunnel_id = state.next_tunnel.fetch_add(1, Ordering::Relaxed);
-            let (tx, rx) = mpsc::sync_channel::<TcpStream>(1);
-            state
-                .tunnels
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .insert((norm.clone(), tunnel_id), PendingTunnel { token, tx });
-            let ask_res = ctrl_writer
-                .lock()
-                .map_err(|_| "host control poisoned".to_string())
-                .and_then(|mut w| send_msg(&mut w, &RvMsg::OpenTunnel { tunnel_id, client_addr: peer }));
-            if ask_res.is_err() {
-                state.tunnels.lock().unwrap_or_else(|p| p.into_inner()).remove(&(norm, tunnel_id));
-                let _ = send_msg(&mut stream, &RvMsg::Error("host control connection lost".into()));
-                return;
-            }
-            let Ok(mut host_stream) = rx.recv_timeout(RELAY_HANDSHAKE_TIMEOUT) else {
-                state.tunnels.lock().unwrap_or_else(|p| p.into_inner()).remove(&(norm, tunnel_id));
-                let _ = send_msg(&mut stream, &RvMsg::Error("host did not respond to relay request".into()));
-                return;
-            };
-            // Prepare both sockets before sending Go/Ready so zero lockstep bytes overtake the control markers.
-            let _ = host_stream.set_read_timeout(None);
-            let _ = host_stream.set_write_timeout(None);
-            let _ = host_stream.set_nodelay(true);
-            let _ = stream.set_read_timeout(None);
-            let _ = stream.set_write_timeout(None);
-            let _ = stream.set_nodelay(true);
-            if send_msg(&mut host_stream, &RvMsg::TunnelGo).is_err() {
-                let _ = host_stream.shutdown(Shutdown::Both);
-                let _ = stream.shutdown(Shutdown::Both);
-                return;
-            }
-            if send_msg(&mut stream, &RvMsg::RelayReady { host_addr }).is_err() {
-                let _ = host_stream.shutdown(Shutdown::Both);
-                let _ = stream.shutdown(Shutdown::Both);
-                return;
-            }
-            splice_bidirectional(stream, host_stream);
-        }
+        // Phase 113: v1 relay request (in-process splice; `ClientRelayV2` may use a relay node).
+        RvMsg::ClientRelay { code } => relay_node::serve_client_relay(stream, peer, &state, &code, false),
         RvMsg::HostTunnel { code, token, tunnel_id } => {
-            let Some(norm) = normalize_code(&code) else {
-                return;
-            };
-            let tx = {
-                let mut tunnels = state.tunnels.lock().unwrap_or_else(|p| p.into_inner());
-                match tunnels.get(&(norm.clone(), tunnel_id)) {
-                    Some(p) if p.token == token => tunnels.remove(&(norm, tunnel_id)).map(|p| p.tx),
-                    _ => None,
-                }
-            };
-            if let Some(tx) = tx {
-                let _ = tx.send(stream);
-            }
+            hand_host_tunnel(stream, &state, &code, token, tunnel_id, false)
         }
+        RvMsg::Relay(relay_node::RlMsg::HostTunnelV2 { code, token, tunnel_id }) => {
+            hand_host_tunnel(stream, &state, &code, token, tunnel_id, true)
+        }
+        RvMsg::Relay(relay_node::RlMsg::ClientRelayV2 { code }) => {
+            relay_node::serve_client_relay(stream, peer, &state, &code, true)
+        }
+        RvMsg::Relay(relay_node::RlMsg::Hello { version, public_addr, capacity }) => {
+            relay_node::serve_node(stream, peer, &state, version, public_addr, capacity)
+        }
+        RvMsg::Ops(m) => ops::serve(stream, &state, m),
         RvMsg::ClientPunch { code, punch_token, client_udp_addrs } => {
             let Some(norm) = normalize_code(&code) else {
                 let _ = send_msg(&mut stream, &RvMsg::Error(format!("invalid invite code '{code}'")));
@@ -1625,22 +1624,22 @@ fn handle_server_conn(mut stream: TcpStream, peer: SocketAddr, state: Arc<Server
     }
 }
 
-fn splice_bidirectional(a: TcpStream, b: TcpStream) {
-    let (Ok(mut ar), Ok(mut bw)) = (a.try_clone(), b.try_clone()) else {
-        let _ = a.shutdown(Shutdown::Both);
-        let _ = b.shutdown(Shutdown::Both);
+/// A host's answer to `OpenTunnel` (`HostTunnel` / Phase 113 `HostTunnelV2`): handed to the
+/// waiting client-relay thread when code, token and tunnel id match.
+fn hand_host_tunnel(stream: TcpStream, state: &ServerState, code: &str, token: u64, tunnel_id: u64, v2: bool) {
+    let Some(norm) = normalize_code(code) else {
         return;
     };
-    let (mut br, mut aw) = (b, a);
-    let h = std::thread::spawn(move || {
-        let _ = io::copy(&mut ar, &mut bw);
-        let _ = ar.shutdown(Shutdown::Both);
-        let _ = bw.shutdown(Shutdown::Both);
-    });
-    let _ = io::copy(&mut br, &mut aw);
-    let _ = br.shutdown(Shutdown::Both);
-    let _ = aw.shutdown(Shutdown::Both);
-    let _ = h.join();
+    let tx = {
+        let mut tunnels = state.tunnels.lock().unwrap_or_else(|p| p.into_inner());
+        match tunnels.get(&(norm.clone(), tunnel_id)) {
+            Some(p) if p.token == token => tunnels.remove(&(norm, tunnel_id)).map(|p| p.tx),
+            _ => None,
+        }
+    };
+    if let Some(tx) = tx {
+        let _ = tx.send((stream, v2));
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1812,18 +1811,9 @@ impl HostRegistration {
                                     let cb = c_tunnel.clone();
                                     let t_code = c_code.clone();
                                     std::thread::spawn(move || {
-                                        if let Ok(mut s) = TcpStream::connect_timeout(&rv_sa, RELAY_HANDSHAKE_TIMEOUT) {
-                                            let _ = s.set_nodelay(true);
-                                            let _ = s.set_read_timeout(Some(RELAY_HANDSHAKE_TIMEOUT));
-                                            let _ = s.set_write_timeout(Some(Duration::from_secs(5)));
-                                            if send_msg(&mut s, &RvMsg::HostTunnel { code: t_code, token, tunnel_id })
-                                                .is_ok()
-                                                && matches!(recv_msg(&mut s), Ok(RvMsg::TunnelGo))
-                                            {
-                                                let _ = s.set_read_timeout(None);
-                                                let _ = s.set_write_timeout(None);
-                                                cb(s, client_addr);
-                                            }
+                                        // Phase 113: v2 first (may be redirected to a relay node).
+                                        if let Some(s) = relay_node::host_tunnel(rv_sa, &t_code, token, tunnel_id) {
+                                            cb(s, client_addr);
                                         }
                                     });
                                 }
@@ -2038,21 +2028,8 @@ pub fn connect_via_code(
         }
     }
 
-    let mut r = TcpStream::connect_timeout(&rv_sa, RELAY_HANDSHAKE_TIMEOUT)
-        .map_err(|e| format!("cannot connect to relay {rv_sa}: {e}"))?;
-    let _ = r.set_nodelay(true);
-    let _ = r.set_read_timeout(Some(RELAY_HANDSHAKE_TIMEOUT));
-    let _ = r.set_write_timeout(Some(Duration::from_secs(4)));
-    send_msg(&mut r, &RvMsg::ClientRelay { code })?;
-    match recv_msg(&mut r)? {
-        RvMsg::RelayReady { host_addr } => {
-            let _ = r.set_read_timeout(None);
-            let _ = r.set_write_timeout(None);
-            Ok((r, ConnectVia::Relayed(host_addr)))
-        }
-        RvMsg::Error(e) => Err(e),
-        other => Err(format!("unexpected relay response {other:?}")),
-    }
+    // Phase 113: v2 request (the rendezvous may hand the tunnel to a relay node).
+    relay_node::client_relay(rv_sa, &code)
 }
 
 // ---------------------------------------------------------------------------
@@ -2155,7 +2132,7 @@ pub fn download_replay_into_vault(
 // Phase 95: fuzz targets (`farust fuzz-net`)
 // ---------------------------------------------------------------------------
 
-/// One valid message for every rendezvous id (1–66, 90–94).
+/// One valid message for every rendezvous id (1–66, 70–77, 80–86, 90–106).
 fn fuzz_samples() -> Vec<RvMsg> {
     let a4: SocketAddr = "10.0.0.2:15000".parse().expect("addr");
     let a6: SocketAddr = "[2001:db8::7]:4000".parse().expect("addr");
@@ -2210,6 +2187,8 @@ fn fuzz_samples() -> Vec<RvMsg> {
     v.extend(broadcast::fuzz_samples().into_iter().map(RvMsg::Bc));
     v.extend(tournament_srv::fuzz_samples().into_iter().map(RvMsg::Tourney));
     v.extend(moderation::fuzz_samples().into_iter().map(RvMsg::Moderation));
+    v.extend(relay_node::fuzz_samples().into_iter().map(RvMsg::Relay));
+    v.extend(ops::fuzz_samples().into_iter().map(RvMsg::Ops));
     v
 }
 
@@ -2349,8 +2328,8 @@ mod tests {
     use super::*;
 
     /// Phase 95: the fuzz corpus holds every message id the protocol defines (1–66,
-    /// Phase 107's 70–77, Phase 108's 80–86 and Phase 110's 90–94; 67–69, 78–79 and 87–89 are
-    /// reserved), so
+    /// Phase 107's 70–77, Phase 108's 80–86, Phase 110's 90–94 and Phase 113's 95–106; 67–69,
+    /// 78–79 and 87–89 are reserved), so
     /// `farust fuzz-net --decoder rv.msg` mutates real encodings of all of them.
     #[test]
     fn fuzz_corpus_covers_every_message_id() {
@@ -2359,6 +2338,9 @@ mod tests {
         want.extend(broadcast::MSG_BC_OPEN..=broadcast::MSG_BC_POLICY_SET);
         want.extend(80..=86);
         want.extend(moderation::MSG_MOD_REQUEST..=moderation::MSG_ADMIN_REPLY);
+        // Phase 113: relay nodes / v2 relay requests (95–104) and server info (105–106).
+        want.extend(relay_node::MSG_RELAY_HELLO..=relay_node::MSG_HOST_TUNNEL_V2);
+        want.extend(ops::MSG_SERVER_INFO_QUERY..=ops::MSG_SERVER_INFO);
         assert_eq!(ids, want);
         for m in fuzz_samples() {
             assert_eq!(decode_msg(&encode_msg(&m)).unwrap(), m);

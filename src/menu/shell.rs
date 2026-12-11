@@ -172,6 +172,13 @@ impl Hub {
                     "Brackets and tournament matches",
                     Action::Go(S::Tournaments),
                 ),
+                (
+                    "ui.hub.servers",
+                    "SERVERS",
+                    "ui.hub.hint.servers",
+                    "Community servers: pick one or add your own",
+                    Action::Go(S::CommunityServers),
+                ),
             ],
             Hub::Library => &[
                 (
@@ -244,9 +251,14 @@ pub fn hub_of(s: ScreenId) -> Option<Hub> {
         S::Campaign | S::Briefing | S::Debrief | S::Skirmish | S::Challenges | S::ChallengeResult | S::Nemesis => {
             Hub::Play
         }
-        S::Multiplayer | S::MpLobby | S::LobbyBrowser | S::Friends | S::WatchLive | S::Tournaments | S::Steam => {
-            Hub::Online
-        }
+        S::Multiplayer
+        | S::MpLobby
+        | S::LobbyBrowser
+        | S::Friends
+        | S::WatchLive
+        | S::Tournaments
+        | S::CommunityServers
+        | S::Steam => Hub::Online,
         S::Replays | S::Mods | S::ModBrowser | S::PatchNotes | S::Playtest | S::Analysis => Hub::Library,
         S::Profile | S::Achievements | S::Factions => Hub::Commander,
         S::Main | S::Options | S::Keys | S::FirstRun(_) => return None,
@@ -475,7 +487,8 @@ impl MenuState {
                 | Action::FactionBack
                 | Action::LeaveMpLobby
                 | Action::Skirmish(LobbyAction::Back)
-        ) || (act == Action::Go(S::Multiplayer) && matches!(self.screen, S::LobbyBrowser | S::Friends | S::WatchLive))
+        ) || (act == Action::Go(S::Multiplayer)
+            && matches!(self.screen, S::LobbyBrowser | S::Friends | S::WatchLive | S::CommunityServers))
             || (act == Action::Go(S::Mods) && self.screen == S::ModBrowser)
     }
 
@@ -1202,6 +1215,7 @@ pub(super) mod tests {
             S::Friends => (vec![hub(Hub::Online), go(S::Friends)], none),
             S::WatchLive => (vec![hub(Hub::Online), go(S::WatchLive)], none),
             S::Tournaments => (vec![hub(Hub::Online), go(S::Tournaments)], none),
+            S::CommunityServers => (vec![hub(Hub::Online), go(S::CommunityServers)], none),
             // Only with Steam running (`steam` builds): ONLINE › QUICK MATCH › STEAM.
             S::Steam => (vec![hub(Hub::Online), go(S::Multiplayer), go(S::Steam)], none),
             S::Replays => (vec![hub(Hub::Library), go(S::Replays)], none),
@@ -1256,6 +1270,7 @@ pub(super) mod tests {
             S::Friends,
             S::WatchLive,
             S::Tournaments,
+            S::CommunityServers,
             S::Nemesis,
         ];
         v.extend(

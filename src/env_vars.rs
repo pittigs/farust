@@ -235,6 +235,10 @@ pub const ENV_VARS: &[EnvVar] = &[
     env("FARUST_RENDEZVOUS_MODS_DIR", Class::Server, "server: hosted mod archives"),
     env("FARUST_RENDEZVOUS_REPLAY_DIR", Class::Server, "server: shared replay store"),
     env("FARUST_RENDEZVOUS_RATINGS_DIR", Class::Server, "server: ladder ratings store"),
+    env("FARUST_ADMIN_TOKEN_FILE", Class::Server, "server: file holding the admin token (e.g. a Docker secret)"),
+    env("FARUST_ADMIN_TOKEN", Class::Server, "server: the admin token itself (prefer the _FILE form)"),
+    env("FARUST_RELAY_KEY_FILE", Class::Server, "server / relay node: file holding the shared relay key"),
+    env("FARUST_RELAY_KEY", Class::Server, "server / relay node: the shared relay key itself (prefer the _FILE form)"),
     // --- build ---------------------------------------------------------------------------
     env("FARUST_BUILD_ID", Class::Build, "compile-time build identity (CI sets the tag / commit)"),
 ];

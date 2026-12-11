@@ -29,6 +29,7 @@ mod patch_notes_screen;
 mod playtest_screen;
 mod playthrough;
 mod profile_screen;
+mod servers_screen;
 mod shell;
 mod steam_screen;
 mod tooltips;
@@ -259,6 +260,8 @@ pub enum ScreenId {
     WatchLive,
     /// Phase 108: tournaments and brackets on the rendezvous.
     Tournaments,
+    /// Phase 113: community rendezvous servers (ONLINE -> COMMUNITY SERVERS).
+    CommunityServers,
     /// Phase 137: the learning AI's settings, privacy controls and post-game report.
     Nemesis,
 }
@@ -298,9 +301,10 @@ impl FromStr for ScreenId {
             "friends" | "party" => Ok(ScreenId::Friends),
             "watch-live" | "watch" | "live" | "broadcasts" => Ok(ScreenId::WatchLive),
             "tournaments" | "tournament" => Ok(ScreenId::Tournaments),
+            "servers" | "community-servers" | "community" => Ok(ScreenId::CommunityServers),
             "nemesis" => Ok(ScreenId::Nemesis),
             other => Err(format!(
-                "unknown menu screen '{other}' (main, skirmish, factions, multiplayer, mp-lobby, replays, mods, options, keys, campaign, briefing, debrief, profile, lobbies, mod-browser, first-run, first-run-browse, first-run-hardware, first-run-language, first-run-start, patch-notes, steam, challenges, challenge-result, achievements, analysis, playtest, friends, tournaments, watch-live, nemesis)"
+                "unknown menu screen '{other}' (main, skirmish, factions, multiplayer, mp-lobby, replays, mods, options, keys, campaign, briefing, debrief, profile, lobbies, mod-browser, first-run, first-run-browse, first-run-hardware, first-run-language, first-run-start, patch-notes, steam, challenges, challenge-result, achievements, analysis, playtest, friends, tournaments, watch-live, servers, nemesis)"
             )),
         }
     }
@@ -540,6 +544,8 @@ pub(crate) enum FocusField {
     WatchCode,
     /// Phase 174: Keys screen search.
     KeySearch,
+    /// Phase 113: address typed on COMMUNITY SERVERS.
+    ServerAddr,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -703,6 +709,8 @@ enum Action {
     CycleMpBroadcastMinDelay,
     /// Phase 108: TOURNAMENTS page clicks.
     Tournaments(tournament_screen::TournAct),
+    /// Phase 113: COMMUNITY SERVERS page clicks.
+    Servers(servers_screen::ServersAct),
     // Phase 84 profile page
     ProfileRefresh,
     ProfileMode,
@@ -807,6 +815,8 @@ struct MenuState {
     mp_broadcast_min: usize,
     /// Phase 108: tournaments listing (fetched from the rendezvous on a worker thread).
     tournaments: tournament_screen::TournamentsPage,
+    /// Phase 113: community rendezvous servers and their probe results.
+    servers: servers_screen::ServersPage,
     /// Phase 85: lobby password typed on the hub / browser.
     mp_password: String,
     /// Phase 85: client-side chat mute list (persisted).
@@ -969,6 +979,7 @@ impl MenuState {
             mp_broadcast: false,
             mp_broadcast_min: 2,
             tournaments: tournament_screen::TournamentsPage::new(),
+            servers: servers_screen::ServersPage::new(),
             mp_password: String::new(),
             mutes: if cfg!(test) {
                 crate::lobby_ii::MuteList::in_memory()
@@ -1618,6 +1629,7 @@ impl MenuState {
             }
             ScreenId::Friends => self.friends_entered(),
             ScreenId::WatchLive => self.watch_entered(),
+            ScreenId::CommunityServers => self.servers_entered(),
             ScreenId::Tournaments => {
                 self.set_status(crate::loc::tr("ui.tournaments.loading", "Loading tournaments..."), false);
                 #[cfg(not(test))]
@@ -1778,6 +1790,7 @@ impl MenuState {
             ScreenId::Friends => self.draw_friends(c),
             ScreenId::WatchLive => self.draw_watch(c),
             ScreenId::Tournaments => self.draw_tournaments(c),
+            ScreenId::CommunityServers => self.draw_servers(c),
             ScreenId::LobbyBrowser => self.draw_browser(c),
             ScreenId::ModBrowser => self.draw_mod_browser(c),
             ScreenId::FirstRun(_) => self.draw_first_run(c),
@@ -1873,6 +1886,7 @@ impl MenuState {
             ScreenId::Friends => self.friends_widgets(w, h),
             ScreenId::WatchLive => self.watch_widgets(w, h),
             ScreenId::Tournaments => self.tournaments_widgets(w, h),
+            ScreenId::CommunityServers => self.servers_widgets(w, h),
             ScreenId::LobbyBrowser => self.browser_widgets(w, h),
             ScreenId::ModBrowser => self.mod_browser_widgets(w, h),
             ScreenId::FirstRun(_) => self.first_run_widgets(w, h),
@@ -3604,6 +3618,7 @@ impl MenuState {
                 self.mp_broadcast_min = (self.mp_broadcast_min + 1) % BROADCAST_MIN_DELAYS.len();
             }
             Action::Tournaments(a) => self.tournaments_click(a),
+            Action::Servers(a) => self.servers_click(a),
             Action::ProfileRefresh | Action::ProfileMode | Action::ProfileOpt | Action::ProfileExport => {
                 self.profile_click(act)
             }
@@ -4335,6 +4350,7 @@ impl MenuState {
             FocusField::FriendName => Some(&mut self.friends.add_name),
             FocusField::WatchCode => Some(&mut self.watch.code),
             FocusField::KeySearch => Some(&mut self.keys_search),
+            FocusField::ServerAddr => Some(&mut self.servers.addr),
             FocusField::None => None,
         }
     }
@@ -4906,6 +4922,7 @@ impl ApplicationHandler for ShellApp {
         let steam_dirty = self.state.poll_steam(matches!(self.active, ActiveMode::Match(_)));
         let profile_dirty = self.state.poll_profile();
         let tournaments_dirty = self.state.poll_tournaments();
+        let servers_dirty = self.state.poll_servers();
         let friends_dirty = self.state.poll_friends(self.state.menu_presence());
         // Phase 107: WATCH LIVE list / feed; a connected feed opens the match window.
         let watch_dirty = self.state.poll_watch();
@@ -4962,6 +4979,7 @@ impl ApplicationHandler for ShellApp {
                 || steam_dirty
                 || profile_dirty
                 || tournaments_dirty
+                || servers_dirty
                 || friends_dirty
                 || watch_dirty
                 || browser_dirty
@@ -6128,6 +6146,7 @@ mod tests {
             ScreenId::Factions,
             ScreenId::Friends,
             ScreenId::WatchLive,
+            ScreenId::CommunityServers,
         ] {
             st.screen = screen;
             let mut c = Canvas::new(1280.0, 800.0, &st.fonts, &st.images, Some((200.0, 200.0)));
@@ -6616,6 +6635,7 @@ mod tests {
             ScreenId::Factions,
             ScreenId::Friends,
             ScreenId::WatchLive,
+            ScreenId::CommunityServers,
             ScreenId::FirstRun(FirstRunStep::Install),
             ScreenId::FirstRun(FirstRunStep::Browse),
             ScreenId::FirstRun(FirstRunStep::Hardware),

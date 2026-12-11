@@ -5115,11 +5115,137 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
   workflow, signed macOS build, Windows code signing (once certificates exist).
 - Exit: install from at least three channels on clean VMs launches and finds the game.
 
-### Phase 113 — Dedicated servers & self-hosting (planned; claimed 2026-12-11, overnight batch in progress)
+### Phase 113 — Dedicated servers & self-hosting (implemented 2026-12-11; load exit met natively; image never built locally, first build in CI; owner's `docker compose up` check open)
 - Container image for rendezvous + relay, config docs, metrics endpoint, horizontal
   relay scaling, community-server list in the client.
 - Exit: `docker compose up` gives a working rendezvous; 50 concurrent headless matches
   on one relay with < 5 ms added latency p95.
+- **Relay nodes** (`src/rendezvous_relay.rs`, child module `relay_node`): `farust relay
+  --rendezvous HOST:PORT [--public-addr] [--capacity] [--relay-key-file] [--metrics]`.
+  - Registration: a node registers over ids 95–98 (Hello → Challenge → Auth → Accepted). The
+    check is one-way: the node proves it knows the shared relay key with an
+    HMAC-SHA256 over a fresh 32-byte nonce. The key never crosses the wire. Comparisons are
+    constant-time, and auth failures are counted.
+  - Status and pool: Status (99) every 5 s; 20 s of silence drops the node; at most 64 nodes.
+    The rendezvous picks the node with the most free capacity, sends it Expect (100: tunnel
+    id plus two one-time 128-bit secrets), and redirects both sides (102). Each side opens
+    Join (101) at the node, which pairs them and splices. Pairs expire after 15 s. Bad
+    secrets, unknown tunnels and frames over 64 bytes are refused.
+  - Version fallback: v2 tunnels (103 client, 104 host) are used only when both ends speak
+    them. Old clients and hosts still get the in-process splice, and new ones fall back to
+    v1 on an old server ("unknown rendezvous message"). Without a relay key the rendezvous
+    relays everything itself, as before.
+  - A node reconnects with back-off (1 → 30 s) after the rendezvous restarts.
+  - Wire: lockstep wire, `PROTOCOL_VERSION` and `RULES_VERSION` unchanged; `sim-run --ticks
+    10000 --hash` = `35db8f2bd7a6faf2`.
+- **Server info, metrics, health** (`src/rendezvous_ops.rs`):
+  - Server info (105/106): name, MOTD, build, rooms, lobbies, broadcasts, queued, relay
+    nodes and capacity, uptime. Text is sanitized and bounded (48/240/64).
+  - `--metrics ADDR` serves an HTTP/1.0 `/metrics` (Prometheus text) and `/healthz` (the
+    server answers a server-info query on its own port). Requests are bounded to 4 KiB, 2 s
+    and 16 at once.
+  - Metrics hold aggregate counts only. A test asserts that no name, invite code, token or
+    IP address appears in them.
+  - The fuzz corpus and `fuzz_corpus_covers_every_message_id` now cover ids 95–106.
+  - The relay node's accept loop polls every 2 ms. The rendezvous keeps its 20 ms accept
+    poll, so server-info "ping" includes up to 20 ms of poll delay. Turn latency is
+    unaffected, because tunnels are already-accepted sockets. Why the poll stayed at 20 ms:
+    `QueueSession::leave` (and the report path) send and close without waiting for a reply,
+    so a new connection can overtake them. `queue_join_flood_is_rate_limited` and
+    `fake_ranked_result_with_another_hash_is_flagged_not_rated` each failed once in a full
+    run on a heavily loaded machine. The race is pre-existing: the base commit has it too,
+    with 0 failures in 20 isolated runs for both builds at load average 60. A faster accept
+    would only widen the race.
+- **Operator options** (`src/selfhost.rs`): `farust rendezvous --data-dir DIR` (ratings,
+  replays and mods under one folder), `--name`, `--motd`, `--lobbies-per-ip-per-min N`,
+  `--admin-token-file`, `--relay-key-file`.
+  - Secrets come from the flag file, then `FARUST_*_FILE`, then `FARUST_*`. They must be
+    16–256 printable ASCII characters. Errors and logs name the source, never the value, and
+    a supplied admin token is not written to disk.
+  - `farust rendezvous admin` reads the same sources (`--token-file`).
+  - New commands: `farust healthcheck [ADDR] [--quiet]` (the image has no curl) and
+    `farust server-info HOST:PORT`.
+- **Container** (`packaging/docker/`): multi-stage `Dockerfile`.
+  - Builder: `rust:1.99-slim-trixie`, `--locked`, BuildKit cache mounts, symbols stripped.
+    The release binary links only libc, libm and libgcc_s (wgpu and winit dlopen their
+    libraries only when a window opens), so no feature split was needed.
+  - Runtime: `gcr.io/distroless/cc-debian13:nonroot` (uid 65532), `VOLUME /data`, image
+    `HEALTHCHECK`. Data files and the LICENSE only; no FA assets.
+  - `compose.yaml`: rendezvous + relay node, read-only root, tmpfs `/tmp`, `cap_drop: ALL`,
+    `no-new-privileges`, log rotation, persistent `rendezvous-data` volume. Secrets
+    `admin_token` and `relay_key` come from `./secrets/` (gitignored). Metrics are published
+    on 127.0.0.1 only, and the relay waits for the rendezvous to be healthy.
+  - Scripts: `init-secrets.sh`, `backup.sh` and `restore.sh` (busybox tar of the volume,
+    rendezvous stopped for the copy, ownership fixed on restore). `.env.example` documents
+    every variable, and `.dockerignore` is an allow-list.
+- **CI** (`.github/workflows/docker.yml`, new file, `ci.yml` untouched): matrix amd64 +
+  arm64, path-filtered.
+  - Build and image facts: `docker compose config`, image build, user 65532.
+  - Running stack: `compose up --wait`, both `/healthz`, `farust_rendezvous_relay_nodes 1`,
+    the admin command via the secret file, server-info.
+  - Secret check: neither secret may appear in the metrics or the logs.
+  - Load and data: relay-bench inside the image (10 matches), backup/restore round trip,
+    `down -v`.
+- **Client** (`src/community_servers.rs`, `src/menu/servers_screen.rs`): ONLINE > SERVERS
+  (`farust menu --screen servers`).
+  - List: built-in entries from `data/community-servers.txt` (only "This computer" for now;
+    no public server exists yet), plus the player's own in `community-servers.txt` in the
+    config folder. A separate file was used so the settings schema did not change. At most
+    64 entries; addresses are validated and names sanitized.
+  - Probing: every entry gets a server-info query on its own thread (3 s timeout). Columns:
+    status, name, address, ping, games, relay nodes; the selected server's MOTD or error
+    shows below the list.
+  - Actions: ADD, REMOVE (added entries only), and USE SERVER (sets `rendezvous_server` and
+    saves it).
+  - UI plumbing: widget kit, tooltips, pad and on-screen-keyboard field, and 29 new loc keys
+    in all 11 tables.
+  - Checks: `loc-lint --strict --max 0` clean, ui-audit at the baseline (no finding on the
+    new screen), snapshots approved for `CommunityServers` only (the ONLINE hub's sixth entry
+    stays within tolerance).
+  - `docs/PRIVACY.md` notes that probing shows the player's IP address to each listed server.
+- **Docs**: `docs/SELF-HOSTING.md` (quick start, ports, firewall/NAT, Tailscale, public VPS,
+  rootless caveat, secrets, admin, backup/restore, metrics list, extra relay nodes, native
+  testing, troubleshooting); `RENDEZVOUS-DATA.md` (relay pool, pending tunnels, counters);
+  `COMMANDS.md`; `SETTINGS.md` (4 server env vars).
+- **Load exit (measured natively, release build, loopback):**
+  - Command: `farust relay-bench --matches 50 --ticks 900 --turn-ms 100`. It spawns
+    `farust rendezvous` and `farust relay` as separate processes with a relay key. It then
+    plays 50 concurrent headless 2-player lockstep matches (real `LockstepHost` /
+    `LockstepClient` over invite codes, synthetic catalogue, no FA data), once direct and
+    once forced through the relay node. It measures each turn's exchange latency (turns
+    paced at 100 ms, staggered; 10 warm-up turns dropped) and requires identical final
+    hashes per match.
+  - Run 1: direct client p95 0.215 ms, relayed 0.598 ms → **added p95 +0.383 ms** (p50
+    +0.145, p99 +0.250).
+  - Run 2 (final binary, machine at load average 24 on 20 cores from parallel builds):
+    direct p95 1.710 ms, relayed 1.842 ms → **added p95 +0.132 ms** (p50 +0.012, p99
+    +2.903).
+  - Both runs: 14 550 samples each; 50/50 matches relayed through 50 node tunnels (1 016 550
+    bytes); all 50 hashes identical direct vs relayed. **PASS (< 5 ms)**.
+  - Native compose emulation (same arguments and `*_FILE` secrets as `compose.yaml`): both
+    health checks 0, relay registered, admin bans via the file token, server-info, token in
+    no log or file, external relay-bench (10 matches) added p95 +0.092 ms.
+  - Tests: `headless_matches_through_a_relay_node_match_the_direct_hashes`,
+    `relay_nodes_carry_v2_tunnels_and_v1_peers_still_splice_in_process`,
+    `relay_node_registration_and_joins_are_authenticated`,
+    `metrics_and_server_info_leak_no_identifiers`,
+    `community_servers_add_probe_and_use_a_server`.
+- **Open / not verified:**
+  - **The image was never built or run** (no Docker or Podman on the dev machine, no sudo).
+    `compose.yaml` and the workflow were validated offline against the compose-spec and
+    SchemaStore schemas, and the scripts pass `sh -n`. Its first build is the `docker`
+    workflow.
+  - The owner should run `cd packaging/docker && ./init-secrets.sh && $EDITOR .env &&
+    docker compose up -d --build && docker compose ps && curl -s 127.0.0.1:15051/metrics`,
+    then ADD the server in ONLINE > SERVERS. Then try `./backup.sh` and `./restore.sh`.
+  - No GHCR publishing (the image is built locally from the repo). That needs a decision on
+    the registry name and the release workflow.
+  - Latency was measured on loopback only; a relay across the internet adds its network
+    path. The Hetzner box is the place to try two-machine relays.
+  - The relay-secret RNG reads `/dev/urandom`; on Windows it falls back to a
+    time/address-seeded hash. Relay nodes are meant for Linux servers.
+  - Rootless Docker hides client IPs (documented). No built-in community server is listed
+    until one runs (frontierrift.eu has no server).
 
 ### Phase 114 — Platform proof (planned; closes 63)
 - Close Phase 63 with CI artifacts: Linux/Windows/macOS lockstep on one hash, ARM64

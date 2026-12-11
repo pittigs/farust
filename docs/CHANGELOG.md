@@ -71,6 +71,20 @@ of every phase are in `docs/PLAN.md`.
   results more (old games fade) and tries a random plan one game in ten. Measured
   against scripted players: one that switches style after two losses — Nemesis 87.5 %
   (hard 36 %); one that baits the prediction — Nemesis 84 % (hard 29 %).
+- **Phase 113: dedicated servers and self-hosting** (no rules or protocol change).
+  - Container: `packaging/docker/` has a container image and a `docker compose` setup for
+    the rendezvous and a relay node. Admin token and relay key are compose secrets. Includes
+    backup and restore scripts. Guide: `docs/SELF-HOSTING.md` (ports, firewall/NAT,
+    Tailscale, public VPS).
+  - Relay nodes: `farust relay` runs a relay node. Nodes register with a rendezvous using a
+    shared key, and new relayed games go to the least-loaded node. Fifty concurrent matches
+    through one node added 0.1–0.4 ms of latency (p95) on one machine.
+  - Monitoring: `farust rendezvous --metrics ADDR` serves `/metrics` (aggregate counts only)
+    and `/healthz`. New `farust healthcheck` and `farust server-info`, and `--name`,
+    `--motd`, `--data-dir`, `--lobbies-per-ip-per-min`.
+  - In the game, the new ONLINE > SERVERS screen lists community servers with their name,
+    message, ping, open games and relay nodes; add your own and pick the one to play on.
+  - Not yet checked: the image has not been built outside CI yet.
 - **Phase 159: Aeon build mercury pool** (no rules or protocol change). Aeon builds now
   show FA's liquid-metal pool. An Aeon structure going up stands in it; an Aeon land, air
   or naval factory has one under the unit on its pad. The mesh, textures and sizes come

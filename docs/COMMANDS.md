@@ -53,6 +53,10 @@ farust host 0.0.0.0:15000 SCMP_001 --players 2 --play --rejoin-grace 30
 farust join HOST:15000 --rejoin 1 --play                  # reconnect as army 1
 farust host 0.0.0.0:15000 SCMP_001 --udp --play           # reliable UDP instead of TCP
 farust rendezvous 0.0.0.0:15050                           # self-hosted rendezvous / relay server
+farust relay --rendezvous HOST:15050 --public-addr ME:15060 --relay-key-file KEY   # extra relay node (docs/SELF-HOSTING.md)
+farust server-info HOST:15050                             # name, MOTD, open games, relay nodes, ping
+farust healthcheck 127.0.0.1:15051                        # exit 0 when the server's /healthz is ok
+farust relay-bench                                        # 50 headless matches through one relay node (Phase 113 exit)
 farust host --code SCMP_001 --rendezvous HOST:15050 --play     # prints an invite code
 farust join --code XXXX-XXXX --rendezvous HOST:15050 --play
 farust host 0.0.0.0:15000 SCMP_001 --players 2 --play --broadcast --broadcast-delay 180
