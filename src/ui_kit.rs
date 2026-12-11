@@ -2571,6 +2571,13 @@ impl WindowGpu {
             compatible_surface: Some(&surface),
             force_fallback_adapter: false,
         }))
+        .or_else(|| {
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::LowPower,
+                compatible_surface: Some(&surface),
+                force_fallback_adapter: true,
+            }))
+        })
         .ok_or_else(|| "no compatible GPU adapter for the menu window".to_string())?;
         let info = adapter.get_info();
         let adapter_name = format!("{} ({:?})", info.name, info.backend);
