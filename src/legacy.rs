@@ -84,7 +84,7 @@ pub const LEGACY_BUILDS: &[LegacyBuild] = &[
         "Phase 155 AI opponent play (rules 29, main tip before Phase 131)",
     ),
     lb(30, "e8ad1594fae568fa1bb5dec0b5c33908a2800e34", "rules 30: roadmap-28-57 tip merged into Phase 152"),
-    lb(31, "2350fb346bf2531ec4c6c05cd7b43346bf5ea295", "Phase 152 gameplay parity leftovers (rules 31)"),
+    lb(31, "7201103c1f622281ce8f3bb5c25a819d45362cd2", "Phase 152 gameplay parity leftovers (rules 31)"),
 ];
 
 /// How a replay of `rules` is played.
