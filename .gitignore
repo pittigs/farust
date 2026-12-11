@@ -5,3 +5,5 @@
 /dist/
 /two-machines-logs/
 /target-perf/
+/packaging/docker/secrets/
+/packaging/docker/backups/

@@ -277,8 +277,20 @@ pub fn cmd_relay_bench(args: &[String]) -> Result<(), String> {
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let key = format!("{:016x}{:016x}", crate::rendezvous::generate_token(), crate::rendezvous::generate_token());
     let (rv_port, relay_port, m_rv, m_relay) = (free_port()?, free_port()?, free_port()?, free_port()?);
-    let rv = format!("127.0.0.1:{rv_port}");
-    let (relay_metrics, _children, _inproc) = if has_flag(args, "--in-process") {
+    let mut rv = format!("127.0.0.1:{rv_port}");
+    let (relay_metrics, _children, _inproc) = if let Some(ext) = flag_str(args, "--rendezvous") {
+        // Servers already running elsewhere (e.g. the Compose stack in CI): the relay node's
+        // metrics endpoint is needed to prove the tunnels went through it.
+        rv = ext.to_string();
+        let m = flag_str(args, "--relay-metrics").ok_or("--rendezvous needs --relay-metrics HOST:PORT")?;
+        wait_healthy(m, "relay node")?;
+        let (info, _) = crate::rendezvous::query_server_info(&rv, Duration::from_secs(5))?;
+        if info.relay_nodes == 0 {
+            return Err(format!("{rv} has no relay node registered"));
+        }
+        println!("relay-bench: external rendezvous {rv} ({}), {} relay node(s)", info.name, info.relay_nodes);
+        (m.to_string(), Children(Vec::new()), None)
+    } else if has_flag(args, "--in-process") {
         let opts = crate::rendezvous::ServerOptions {
             relay_key: Some(key.clone()),
             lobbies_per_ip_per_min: Some(10_000),

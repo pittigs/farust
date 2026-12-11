@@ -1,0 +1,108 @@
+# Phase 113: self-hosted Frontier Rift server — one rendezvous plus one relay node.
+#
+#   cd packaging/docker
+#   ./init-secrets.sh            # once: secrets/ (admin token, relay key) and .env
+#   $EDITOR .env                 # FR_PUBLIC_HOST = the address players reach this machine on
+#   docker compose up -d --build
+#   docker compose ps            # both services "healthy"
+#
+# Players set Options > Network > rendezvous server (or the community server list) to
+# FR_PUBLIC_HOST:15050. Full guide: docs/SELF-HOSTING.md (ports, firewall, Tailscale, VPS,
+# backups, more relay nodes, metrics).
+name: frontier-rift
+
+x-farust: &farust
+  build:
+    context: ../..
+    dockerfile: packaging/docker/Dockerfile
+  image: frontier-rift-server:local
+  restart: unless-stopped
+  read_only: true
+  tmpfs:
+    - /tmp
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+  logging:
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: "3"
+
+services:
+  rendezvous:
+    <<: *farust
+    command:
+      - rendezvous
+      - 0.0.0.0:15050
+      - --data-dir
+      - /data
+      - --metrics
+      - 0.0.0.0:15051
+      - --name
+      - "${FR_SERVER_NAME:-Frontier Rift community server}"
+      - --motd
+      - "${FR_MOTD:-}"
+      - --lobbies-per-ip-per-min
+      - "${FR_LOBBIES_PER_IP_PER_MIN:-10}"
+    environment:
+      FARUST_ADMIN_TOKEN_FILE: /run/secrets/admin_token
+      FARUST_RELAY_KEY_FILE: /run/secrets/relay_key
+    secrets:
+      - admin_token
+      - relay_key
+    ports:
+      - "${FR_BIND_IP:-0.0.0.0}:15050:15050/tcp"
+      - "${FR_BIND_IP:-0.0.0.0}:15050:15050/udp"
+      # Metrics / health: this machine only (scrape it locally or over a VPN).
+      - "127.0.0.1:15051:15051/tcp"
+    volumes:
+      - rendezvous-data:/data
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/farust", "healthcheck", "127.0.0.1:15051", "--quiet"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+
+  relay:
+    <<: *farust
+    command:
+      - relay
+      - --rendezvous
+      - rendezvous:15050
+      - --bind
+      - 0.0.0.0:15060
+      - --public-addr
+      - "${FR_PUBLIC_HOST:?set FR_PUBLIC_HOST in .env (see .env.example)}:15060"
+      - --capacity
+      - "${FR_RELAY_CAPACITY:-500}"
+      - --metrics
+      - 0.0.0.0:15061
+    environment:
+      FARUST_RELAY_KEY_FILE: /run/secrets/relay_key
+    secrets:
+      - relay_key
+    ports:
+      - "${FR_BIND_IP:-0.0.0.0}:15060:15060/tcp"
+      - "127.0.0.1:15061:15061/tcp"
+    depends_on:
+      rendezvous:
+        condition: service_healthy
+    healthcheck:
+      # Healthy once the node is registered with the rendezvous.
+      test: ["CMD", "/usr/local/bin/farust", "healthcheck", "127.0.0.1:15061", "--quiet"]
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
+
+secrets:
+  admin_token:
+    file: ./secrets/admin_token
+  relay_key:
+    file: ./secrets/relay_key
+
+volumes:
+  rendezvous-data:

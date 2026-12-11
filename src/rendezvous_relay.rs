@@ -820,7 +820,7 @@ impl RelayNode {
                             sh2.stats.open_connections.fetch_sub(1, Ordering::Relaxed);
                         });
                     }
-                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(5)),
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(2)),
                     Err(_) => std::thread::sleep(Duration::from_millis(50)),
                 }
             }
