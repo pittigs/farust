@@ -6,19 +6,18 @@
 //! original content-pack asset loading, software-rendered menu frames, and exact peak heap
 //! memory across four deterministic, zero-FA-data scenes:
 //!
-//! 1. `sim_battle`       — Phase 91 synthetic land battle (400 tanks/army + 2 ScriptedAIs, 600 ticks,
-//!                         1 thread). Primary frame metric = `ms/tick`.
-//! 2. `render_crowd`     — 2,000-unit synthetic battlefield, 200 selected, active pending orders,
-//!                         1920x1080 headless render prep + HUD + readability bars (40 frames).
-//!                         Primary frame metric = headless `ms/frame`.
+//! 1. `sim_battle` — Phase 91 synthetic land battle (400 tanks/army + 2 ScriptedAIs, 600 ticks,
+//!    1 thread). Primary frame metric = `ms/tick`.
+//! 2. `render_crowd` — 2,000-unit synthetic battlefield, 200 selected, active pending orders,
+//!    1920x1080 headless render prep + HUD + readability bars (40 frames). Primary frame metric =
+//!    headless `ms/frame`.
 //! 3. `content_factions` — Loads the in-repo `content/farust-content` package (Verdant Bloom,
-//!                         The Lattice, Rustborn Salvage Fleets — zero FA data) with blueprints,
-//!                         procedural icons, and living-structure rigs; runs 100 sim ticks + 36
-//!                         headless 1080p render frames. Exercises real asset loading (`load_ms`),
-//!                         content-faction mechanics, and living-structure poses (`frame_ms` =
-//!                         `render_ms + sim_ms`).
-//! 4. `menu_shell`       — Headless menu cold-init (`load_ms`), 1080p UI draw across 5 key screens,
-//!                         and 640x360 CPU software rasterisation (`frame_ms` = `draw + raster`).
+//!    The Lattice, Rustborn Salvage Fleets — zero FA data) with blueprints, procedural icons, and
+//!    living-structure rigs; runs 100 sim ticks + 36 headless 1080p render frames. Exercises real
+//!    asset loading (`load_ms`), content-faction mechanics, and living-structure poses (`frame_ms`
+//!    = `render_ms + sim_ms`).
+//! 4. `menu_shell` — Headless menu cold-init (`load_ms`), 1080p UI draw across 5 key screens, and
+//!    320x180 CPU software rasterisation (`frame_ms` = `draw + raster`).
 //!
 //! Memory is measured with [`crate::fuzz::alloc_guard::HeapTracker`] (exact peak live heap bytes
 //! through the crate's global allocator): deterministic, CPU-speed-independent, cross-platform,
@@ -1538,7 +1537,9 @@ pub fn cmd_perf_budget(args: &[String]) -> Result<(), String> {
                 inject_memory: None,
                 scenes: prev.scenes.clone(),
             };
-            if let Ok(v) = evaluate_gate(&[prev_rep], &[rep.clone()], GateLimits::default(), None) {
+            if let Ok(v) =
+                evaluate_gate(std::slice::from_ref(&prev_rep), std::slice::from_ref(&rep), GateLimits::default(), None)
+            {
                 print!("{}", format_verdict(&v));
             }
         } else {
@@ -1935,7 +1936,7 @@ mod tests {
             fake_scene("sim_battle", 1.08, 24.0, 11_200_000, "aa"),
             fake_scene("render_crowd", 2.16, 48.0, 22_400_000, "bb"),
         ]);
-        let v = evaluate_gate(&[base.clone()], &[ok_head], GateLimits::default(), None).unwrap();
+        let v = evaluate_gate(std::slice::from_ref(&base), &[ok_head], GateLimits::default(), None).unwrap();
         assert!(v.pass, "{}", format_verdict(&v));
 
         // +12% frame regression (> 10%): FAIL on render_crowd/frame.
@@ -1943,7 +1944,7 @@ mod tests {
             fake_scene("sim_battle", 1.01, 20.0, 10_000_000, "aa"),
             fake_scene("render_crowd", 2.24, 40.0, 20_000_000, "bb"),
         ]);
-        let v = evaluate_gate(&[base.clone()], &[slow_head], GateLimits::default(), None).unwrap();
+        let v = evaluate_gate(std::slice::from_ref(&base), &[slow_head], GateLimits::default(), None).unwrap();
         assert!(!v.pass, "{}", format_verdict(&v));
         assert_eq!(v.first_failure, Some(("render_crowd".into(), "frame".into())));
 
@@ -1953,7 +1954,7 @@ mod tests {
             fake_scene("render_crowd", 2.0, 40.0, 20_000_000, "bb"),
         ]);
         let ci_limits = GateLimits { timing_mode: TimingMode::Ceiling, ..GateLimits::default() };
-        let v = evaluate_gate(&[base.clone()], &[mem_head], ci_limits, None).unwrap();
+        let v = evaluate_gate(std::slice::from_ref(&base), &[mem_head], ci_limits, None).unwrap();
         assert!(!v.pass, "{}", format_verdict(&v));
         assert_eq!(v.first_failure, Some(("sim_battle".into(), "memory".into())));
 
@@ -1962,7 +1963,7 @@ mod tests {
             fake_scene("sim_battle", 2.0, 40.0, 10_100_000, "aa"),
             fake_scene("render_crowd", 4.0, 80.0, 20_200_000, "bb"),
         ]);
-        assert!(evaluate_gate(&[base.clone()], &[slow_runner], ci_limits, None).unwrap().pass);
+        assert!(evaluate_gate(std::slice::from_ref(&base), &[slow_runner], ci_limits, None).unwrap().pass);
         let catastrophic_runner = fake_report(vec![
             fake_scene("sim_battle", 3.5, 40.0, 10_100_000, "aa"),
             fake_scene("render_crowd", 2.0, 40.0, 20_100_000, "bb"),
@@ -2015,7 +2016,7 @@ mod tests {
         let mem_rep = run_suite(&[SceneId::SimBattle], 1, None, Some(&mem_inj), false, true).expect("mem inject");
         assert_eq!(base.scenes[0].hash, mem_rep.scenes[0].hash, "memory injection must not change sim hash");
         let v_mem = evaluate_gate(
-            &[base.clone()],
+            std::slice::from_ref(&base),
             &[mem_rep],
             GateLimits { timing_mode: TimingMode::Off, ..GateLimits::default() },
             Some("sim_battle"),
