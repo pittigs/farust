@@ -122,6 +122,8 @@ farust fuzz-parsers --no-real --iters 20000 ; farust fuzz-net --cases 100k
 farust desync-bisect DUMP_A DUMP_B                        # first divergent tick of a desync
 farust choke-bench ; farust move-soak --maps SCMP_009 --seeds 1,2
 farust balance-parity --quick ; farust faction-balance --faction uef --vs cybran --seeds 1-4
+farust balance-patch run balance/samples/sample-striker-v1.0.0 [--synthetic]   # patch -> harness -> self-play -> notes (docs/BALANCE-PATCHES.md)
+farust balance-patch season balance/seasons/sample-season.toml RESULTS... [--arm-of MATCH_ID]
 farust ai-report --quick ; farust ai-tune eval hard hard52 --maps SCMP_003 --seeds 101-110
 farust mapgen-check --seeds 1-10 --sizes 5,10 ; farust soak --minutes 30
 farust playthrough                                        # every menu flow, scripted

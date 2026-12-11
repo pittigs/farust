@@ -157,6 +157,12 @@ outcome of existing replays and breaks lockstep with older builds. Such a change
    recorded the new rules version — run it even when no hash moved.
 5. **Say so** in the commit message and in the phase's entry of `docs/PLAN.md` (old and new
    hashes).
+6. **Re-check the balance patches** made for the old rules: `base_rules` in
+   `balance/samples/*/patch.toml` and `balance/seasons/sample-season.toml` must name the new
+   version (the test `balance_patch::tests::sample_is_made_for_this_builds_rules` fails until
+   they do). Run `farust balance-patch run <dir> --synthetic` before changing the number.
+   Patches already played under the old rules keep their `base_rules`; re-validated copies
+   get a new version directory (docs/BALANCE-PATCHES.md).
 
 `farust sim-run --ticks 10000 --hash` (`sim.selftest_10k`, `35db8f2bd7a6faf2` since Phase 4)
 is not expected to change: it exercises the core sim without units that newer rules
