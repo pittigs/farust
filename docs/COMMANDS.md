@@ -108,6 +108,11 @@ farust detect-preset                                      # "Detect best setting
 farust env-vars                                           # every FARUST_* variable (docs/SETTINGS.md)
 farust version                                            # build, sim rules, protocol versions
 farust playtest list                                      # reports filed with F9 (match or menus)
+farust telemetry status                                   # opt-in telemetry status & local queue count
+farust telemetry show                                     # print the exact JSON payload (sends nothing)
+farust telemetry clear                                    # delete the local telemetry queue & pending crashes
+farust telemetry serve --bind 127.0.0.1:15080 --store DIR # self-hostable receiver & aggregate dashboard
+farust telemetry dashboard --store DIR --out dash.html    # export static aggregate HTML dashboard
 ```
 
 ## Development and verification

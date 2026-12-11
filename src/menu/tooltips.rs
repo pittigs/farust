@@ -163,6 +163,10 @@ impl MenuState {
                 tr("tt.replay_search", "Filters as you type: map:SCMP_009 faction:uef winner:cybran from:2026-01-01"),
                 None,
             )),
+            Action::Focus(FocusField::OptTelemetryUrl) => plain((
+                "tt.opt.telemetry_url",
+                "Optional telemetry receiver URL (http:// or https://). Leave empty to send nothing",
+            )),
             Action::Focus(_) => plain(TEXT),
 
             // Multiplayer hub and lobby
@@ -284,6 +288,18 @@ impl MenuState {
             Action::DisableAllMods => plain(("tt.mods_off", "Turn every mod off")),
 
             // Options
+            Action::Opt(options_screen::OptRow::Telemetry) => plain((
+                "tt.opt.telemetry",
+                "Off by default. Sends only frame-time percentiles, GPU model, preset, OS/arch and anonymized crash signatures",
+            )),
+            Action::Opt(options_screen::OptRow::TelemetryShow) => plain((
+                "tt.opt.telemetry_show",
+                "Show the exact JSON telemetry payload that would be sent (sends nothing)",
+            )),
+            Action::Opt(options_screen::OptRow::TelemetryClear) => plain((
+                "tt.opt.telemetry_clear",
+                "Delete locally queued telemetry summaries and pending crash signatures",
+            )),
             Action::Opt(row) => {
                 let (k, f) = row.label_key();
                 let tip = match row.kind() {

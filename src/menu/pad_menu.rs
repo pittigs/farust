@@ -348,6 +348,7 @@ impl MenuState {
             FocusField::OptPlayerName => &self.draft.player_name,
             FocusField::OptLastHost => &self.draft.last_host,
             FocusField::OptRendezvous => &self.draft.rendezvous_server,
+            FocusField::OptTelemetryUrl => &self.draft.telemetry_url,
             FocusField::OptMapsDir => &self.draft.maps_dir,
             FocusField::OptModsDir => &self.draft.mods_dir,
             FocusField::ReplaySearch => &self.replay_search,

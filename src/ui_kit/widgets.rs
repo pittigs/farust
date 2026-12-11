@@ -803,6 +803,10 @@ impl Dialog {
         Self { title: title.into(), body: body.into(), buttons: vec![ok.into(), cancel.into()], primary: 0 }
     }
 
+    pub fn info(title: &str, body: &str, close: &str) -> Self {
+        Self { title: title.into(), body: body.into(), buttons: vec![close.into()], primary: 0 }
+    }
+
     /// Index of the cancel button (Esc).
     pub fn cancel(&self) -> usize {
         self.buttons.len().saturating_sub(1)
@@ -810,9 +814,10 @@ impl Dialog {
 
     /// Panel rect and button rects on a `w`×`h` canvas.
     pub fn layout(&self, fonts: &Fonts, w: f32, h: f32) -> (Rect, Vec<Rect>) {
-        let pw = (w - 64.0).clamp(240.0, 560.0);
+        let max_pw = if self.body.contains('\n') { 760.0 } else { 560.0 };
+        let pw = (w - 64.0).clamp(240.0, max_pw);
         let lines = fonts.wrap(body(15.0), &self.body, pw - 48.0).len().max(1) as f32;
-        let ph = 30.0 + 26.0 + lines * 20.0 + 24.0 + 40.0 + 20.0;
+        let ph = (30.0 + 26.0 + lines * 20.0 + 24.0 + 40.0 + 20.0).min(h - 32.0);
         let p = Rect::new(((w - pw) * 0.5).round(), ((h - ph) * 0.5).round(), pw, ph);
         let n = self.buttons.len().max(1) as f32;
         let bw: f32 = self
@@ -1311,8 +1316,9 @@ impl Canvas<'_> {
         self.rect(Rect::new(0.0, 0.0, self.w, self.h), [0.0, 0.0, 0.0, 0.6]);
         let (p, btns) = d.layout(self.fonts, self.w, self.h);
         let inner = self.titled_panel(p, &d.title);
+        let body_h = (btns.first().map_or(p.bottom() - 20.0, |b| b.y - 12.0) - (inner.y + 6.0)).max(40.0);
         self.text_wrapped(
-            Rect::new(inner.x + 12.0, inner.y + 6.0, inner.w - 24.0, 200.0),
+            Rect::new(inner.x + 12.0, inner.y + 6.0, inner.w - 24.0, body_h),
             body(15.0),
             &d.body,
             theme::TEXT,

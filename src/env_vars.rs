@@ -119,6 +119,18 @@ pub const ENV_VARS: &[EnvVar] = &[
         "check GitHub once a day for a newer release (opt-in; one plain GET, nothing else sent)",
     ),
     player(
+        "FARUST_TELEMETRY",
+        "telemetry",
+        ("1", "true"),
+        "opt-in anonymous perf & crash telemetry (off by default; Phase 117)",
+    ),
+    player(
+        "FARUST_TELEMETRY_URL",
+        "telemetry_url",
+        ("http://127.0.0.1:15080", "http://127.0.0.1:15080"),
+        "telemetry receiver URL (empty by default; Phase 117)",
+    ),
+    player(
         "FARUST_STEAM_APP_ID",
         "steam_app_id",
         ("2000000", "2000000"),

@@ -500,6 +500,10 @@ impl Gpu {
         self.errors.lock().map(|v| v.len()).unwrap_or(0)
     }
 
+    pub fn adapter_info(&self) -> wgpu::AdapterInfo {
+        self.adapter.get_info()
+    }
+
     /// `(bytes, objects)` the device holds: buffer + texture memory and the live buffers,
     /// textures, views, bind groups and samplers (wgpu's `counters`; `None` when all are 0, i.e.
     /// the backend does not count).
@@ -1731,6 +1735,7 @@ fn parse_common(args: &[String]) -> Result<RunConfig, String> {
     }
     cfg.orders = !args.iter().any(|a| a == "--no-orders");
     cfg.window_events = args.iter().any(|a| a == "--window-events");
+    cfg.synthetic = args.iter().any(|a| a == "--synthetic");
     Ok(cfg)
 }
 
@@ -1748,6 +1753,27 @@ pub fn cmd_play_perf(args: &[String]) -> Result<(), String> {
     let out = flag(args, "--out").map(PathBuf::from);
     let gpu = Gpu::new()?;
     let report = run_match(&cfg, &gpu)?;
+    // Phase 117: when the player opted in to telemetry, record & upload this real-play
+    // session summary using the exact measured frame timings and GPU adapter info.
+    if crate::settings::telemetry_enabled() {
+        let mut col = crate::telemetry::SessionCollector::new("match");
+        col.set_adapter(&gpu.adapter_info(), cfg.size.0, cfg.size.1);
+        for f in &report.frames {
+            col.record_frame(f.interval_ms);
+            if f.steps > 0 {
+                col.record_sim_tick(f.sim_ms / f64::from(f.steps));
+            }
+        }
+        if gpu.error_count() > 0 {
+            col.record_crash(crate::telemetry::format_crash_signature(
+                Some("gpu_error"),
+                Some("real_play.rs:484:1"),
+                "wgpu error",
+            ));
+        }
+        let s = crate::settings::effective();
+        let _ = crate::telemetry::finish_session_with_settings(&col, &s, &crate::telemetry::default_dir(), true);
+    }
     if let Some(dir) = &out {
         report.write(dir)?;
     }
