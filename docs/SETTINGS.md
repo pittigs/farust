@@ -99,6 +99,12 @@ row then shows *SET BY FARUST_…*). Everything else is env-only.
 | `FARUST_PLAYTEST_OUT` | playtest reproduction test: keep the report in this directory |
 | `FARUST_PLAYTHROUGH_PROFILE` | set by `farust playthrough` on its child run: the throw-away profile folder (Phase 156) |
 | `FARUST_SWEEP134` | Phase 134 stand-in re-tuning sweep (`standin134_sweep`, ignored test): `wave,mex,pd,opening_pd;...` |
+| `FARUST_SWEEP135` | Phase 135 stand-in style sweep (`style135_sweep`, ignored test): style names, comma-separated |
+| `FARUST_PROBE135` | Phase 135 learner probe (`robust135_probe`, ignored test): `switch`, `bait`, `mirror` or `fixed` |
+| `FARUST_PROBE135_STYLES` | Phase 135 probe: stand-in style names, comma-separated |
+| `FARUST_PROBE135_RUNS` | Phase 135 probe: cold-start learning runs per learner |
+| `FARUST_PROBE135_GAMES` | Phase 135 probe: games per learning run |
+| `FARUST_PROBE135_SEED` | Phase 135 probe: base match seed (51000; 41000 = the Phase 134 seeds) |
 | `FARUST_GOLDEN_OUT` | golden-hash tests record their values in this directory instead of asserting (scripts/golden-rebaseline.sh) |
 
 ### Rendezvous server process (env-only)

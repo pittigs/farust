@@ -201,6 +201,20 @@ pub const ENV_VARS: &[EnvVar] = &[
         "Phase 134 stand-in re-tuning sweep (`standin134_sweep`, ignored test): `wave,mex,pd,opening_pd;...`",
     ),
     env(
+        "FARUST_SWEEP135",
+        Class::Test,
+        "Phase 135 stand-in style sweep (`style135_sweep`, ignored test): style names, comma-separated",
+    ),
+    env(
+        "FARUST_PROBE135",
+        Class::Test,
+        "Phase 135 learner probe (`robust135_probe`, ignored test): `switch`, `bait`, `mirror` or `fixed`",
+    ),
+    env("FARUST_PROBE135_STYLES", Class::Test, "Phase 135 probe: stand-in style names, comma-separated"),
+    env("FARUST_PROBE135_RUNS", Class::Test, "Phase 135 probe: cold-start learning runs per learner"),
+    env("FARUST_PROBE135_GAMES", Class::Test, "Phase 135 probe: games per learning run"),
+    env("FARUST_PROBE135_SEED", Class::Test, "Phase 135 probe: base match seed (51000; 41000 = the Phase 134 seeds)"),
+    env(
         "FARUST_GOLDEN_OUT",
         Class::Test,
         "golden-hash tests record their values in this directory instead of asserting (scripts/golden-rebaseline.sh)",
