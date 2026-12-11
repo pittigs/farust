@@ -531,6 +531,75 @@ fn run_math_and_mapgen_scenario(threads_list: &[usize]) -> Result<ScenarioResult
     })
 }
 
+/// Scenarios whose cross-platform differences are reported as warnings, not failures: they
+/// probe a known, documented hazard rather than the sim's own contract.
+pub const ADVISORY_PREFIX: &str = "advisory.";
+
+/// The host libm functions the Lua VM exposes to map scripts (`math.sin` ... and `^`), which
+/// run inside the sim (`map_script`). Unlike `+ - * / sqrt` these are not correctly rounded,
+/// so glibc, musl, MSVC and Apple libm may differ in the last bit. One checkpoint per
+/// function (tick 1 = sin, 2 = cos, 3 = tan, 4 = atan, 5 = atan2, 6 = ln, 7 = exp, 8 = powf)
+/// so a diff names the function. Advisory: no stock scenario in this suite runs Lua.
+fn run_libm_probe_scenario() -> ScenarioResult {
+    let t0 = Instant::now();
+    // Exact f64 inputs: an integer LCG scaled by powers of two, plus hand-picked hard cases.
+    let mut inputs: Vec<f64> = vec![
+        0.0,
+        -0.0,
+        0.5,
+        1.0,
+        std::f64::consts::FRAC_PI_2,
+        std::f64::consts::PI,
+        1e-300,
+        1e22,
+        710.0,
+        -745.0,
+        1e6 + 0.125,
+    ];
+    let mut x: u64 = 0x2026_1211_0114_0001;
+    for _ in 0..4096 {
+        x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        let mant = (x >> 11) as i64 - (1i64 << 52); // signed 53-bit integer, exact in f64
+        let exp = ((x >> 3) % 24) as i32 - 16; // scale 2^-16 .. 2^7
+        inputs.push(mant as f64 * 2f64.powi(exp) / (1u64 << 52) as f64);
+    }
+    let fns: [(&str, fn(f64, f64) -> f64); 8] = [
+        ("sin", |a, _| a.sin()),
+        ("cos", |a, _| a.cos()),
+        ("tan", |a, _| a.tan()),
+        ("atan", |a, _| a.atan()),
+        ("atan2", |a, b| a.atan2(b)),
+        ("ln", |a, _| a.abs().ln()),
+        ("exp", |a, _| a.clamp(-700.0, 700.0).exp()),
+        ("powf", |a, b| a.abs().powf(b.clamp(-8.0, 8.0))),
+    ];
+    let mut checkpoints = Vec::new();
+    let mut all: u64 = 0xCBF2_9CE4_8422_2325;
+    for (i, (_, f)) in fns.iter().enumerate() {
+        let mut h: u64 = 0xCBF2_9CE4_8422_2325;
+        for w in inputs.windows(2) {
+            for b in f(w[0], w[1]).to_bits().to_le_bytes() {
+                h ^= u64::from(b);
+                h = h.wrapping_mul(0x0000_0100_0000_01B3);
+            }
+        }
+        all = (all ^ h).wrapping_mul(0x0000_0100_0000_01B3);
+        checkpoints.push(TickHash { tick: i as u64 + 1, hash: hex_u64(h) });
+    }
+    ScenarioResult {
+        name: format!("{ADVISORY_PREFIX}lua_host_libm"),
+        golden_key: None,
+        ticks: fns.len() as u64,
+        units_alive: inputs.len(),
+        shots_fired: 0,
+        kills: 0,
+        checkpoints,
+        final_hash: hex_u64(all),
+        thread_hashes_match: true,
+        wall_ms: t0.elapsed().as_millis() as u64,
+    }
+}
+
 /// Runs the full cross-platform determinism scenario suite (zero FA data).
 pub fn run_proof_suite(threads_list: &[usize], label: Option<String>) -> Result<ProofReport, String> {
     let scenarios = vec![
@@ -541,6 +610,7 @@ pub fn run_proof_suite(threads_list: &[usize], label: Option<String>) -> Result<
         run_content_factions_ai_scenario(18_000, threads_list)?,
         run_choke_crowd_scenario(threads_list)?,
         run_math_and_mapgen_scenario(threads_list)?,
+        run_libm_probe_scenario(),
     ];
     Ok(ProofReport {
         label: label.unwrap_or_else(default_platform_label),
@@ -969,6 +1039,8 @@ pub fn verify_recorded_matches(
 pub struct CompareVerdict {
     pub pass: bool,
     pub errors: Vec<String>,
+    /// Differences in `advisory.*` scenarios: reported, never failing.
+    pub warnings: Vec<String>,
     pub summary_text: String,
     pub summary_md: String,
 }
@@ -979,6 +1051,7 @@ pub fn compare_artifacts(
     golden: Option<(u32, &BTreeMap<String, String>)>,
 ) -> CompareVerdict {
     let mut errors = Vec::new();
+    let mut warnings = Vec::new();
     let mut text = String::new();
     let mut md = String::new();
 
@@ -1047,6 +1120,25 @@ pub fn compare_artifacts(
                     errors.push(format!("{}: scenario order mismatch '{}' vs '{}'", p.label, ps.name, bs.name));
                     continue;
                 }
+                if bs.name.starts_with(ADVISORY_PREFIX) {
+                    if ps.checkpoints != bs.checkpoints || ps.final_hash != bs.final_hash {
+                        let which: Vec<String> = bs
+                            .checkpoints
+                            .iter()
+                            .zip(&ps.checkpoints)
+                            .filter(|(a, b)| a != b)
+                            .map(|(a, _)| a.tick.to_string())
+                            .collect();
+                        warnings.push(format!(
+                            "{}: '{}' differs from {} (checkpoints {})",
+                            p.label,
+                            ps.name,
+                            base.label,
+                            which.join(",")
+                        ));
+                    }
+                    continue;
+                }
                 if !ps.thread_hashes_match {
                     errors.push(format!("{}: '{}' failed thread-count invariance", p.label, ps.name));
                 }
@@ -1086,6 +1178,7 @@ pub fn compare_artifacts(
                     _ => "MISMATCH",
                 },
                 (Some(_), None) => "pin-unchecked",
+                (None, _) if bs.name.starts_with(ADVISORY_PREFIX) => "advisory",
                 (None, _) => "-",
             };
             let all_same = proofs.iter().all(|p| {
@@ -1190,6 +1283,10 @@ pub fn compare_artifacts(
     }
 
     let pass = errors.is_empty();
+    for w in &warnings {
+        text.push_str(&format!("  WARNING (advisory, not failing): {w}\n"));
+        md.push_str(&format!("\n- Advisory (not failing): {w}"));
+    }
     text.push_str(&format!("\nVERDICT: {}\n", if pass { "PASS" } else { "FAIL" }));
     if !pass {
         for e in &errors {
@@ -1197,7 +1294,7 @@ pub fn compare_artifacts(
         }
     }
     md.push_str(&format!("\n**Verdict:** {}\n", if pass { "PASS" } else { "FAIL" }));
-    CompareVerdict { pass, errors, summary_text: text, summary_md: md }
+    CompareVerdict { pass, errors, warnings, summary_text: text, summary_md: md }
 }
 
 // ---------------------------------------------------------------------------
@@ -1584,15 +1681,6 @@ pub fn cmd_platform_proof(args: &[String]) -> Result<(), String> {
             let out_file = crate::flag_str(args, "--out").map(PathBuf::from);
             let json = crate::has_flag(args, "--json");
             let report = run_proof_suite(&threads, label)?;
-
-            if let Some(gpath) = crate::flag_str(args, "--golden") {
-                let (g_rules, g_pins) = parse_golden_file(Path::new(gpath))?;
-                let v = compare_artifacts(std::slice::from_ref(&report), &[], Some((g_rules, &g_pins)));
-                if !v.pass {
-                    return Err(format!("golden verification failed:\n{}", v.errors.join("\n")));
-                }
-            }
-
             let json_text = proof_to_json(&report);
             if let Some(p) = out_file {
                 if let Some(parent) = p.parent()
@@ -1606,6 +1694,15 @@ pub fn cmd_platform_proof(args: &[String]) -> Result<(), String> {
                 println!("{json_text}");
             } else {
                 print!("{}", format_proof_table(&report));
+            }
+            // Checked after the report is written, so CI still uploads the hashes of a
+            // platform that fails its golden pins and the compare job can show the diff.
+            if let Some(gpath) = crate::flag_str(args, "--golden") {
+                let (g_rules, g_pins) = parse_golden_file(Path::new(gpath))?;
+                let v = compare_artifacts(std::slice::from_ref(&report), &[], Some((g_rules, &g_pins)));
+                if !v.pass {
+                    return Err(format!("golden verification failed:\n{}", v.errors.join("\n")));
+                }
             }
             Ok(())
         }
@@ -1849,6 +1946,17 @@ mod tests {
         let bad = compare_artifacts(&[base.clone(), bad_cp], &[], Some((g_rules, &g_pins)));
         assert!(!bad.pass);
         assert!(bad.errors.iter().any(|e| e.contains("checkpoint divergence")), "{:?}", bad.errors);
+
+        // An advisory scenario that differs warns but does not fail.
+        let mut adv_base = base.clone();
+        adv_base.scenarios.push(run_libm_probe_scenario());
+        let mut adv_peer = adv_base.clone();
+        adv_peer.label = "windows-x86_64".into();
+        adv_peer.scenarios[1].checkpoints[0].hash = "0000000000000001".into();
+        let adv = compare_artifacts(&[adv_base, adv_peer], &[], Some((g_rules, &g_pins)));
+        assert!(adv.pass, "{}", adv.summary_text);
+        assert_eq!(adv.warnings.len(), 1, "{:?}", adv.warnings);
+        assert!(adv.warnings[0].contains("checkpoints 1"), "{:?}", adv.warnings);
 
         // Divergent golden pin fails.
         let mut bad_pins = g_pins.clone();
