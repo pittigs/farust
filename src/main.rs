@@ -134,6 +134,7 @@ mod rating;
 mod readability;
 mod real_play;
 mod reference;
+mod relay_bench;
 mod render_prep;
 mod rendezvous;
 mod replay;
@@ -145,6 +146,7 @@ mod scenario;
 mod scene;
 mod scm;
 mod scmap;
+mod selfhost;
 mod settings;
 mod settings_migrate;
 mod sha256;
@@ -314,7 +316,10 @@ pub const USAGE: &[&str] = &[
     "  farust join <ADDR:PORT | CODE> [GAME_DIR] [--code CODE] [--rendezvous ADDR] [--udp] [--netem SPEC] [--relay] [--rejoin ARMY|observer] [--no-migrate] [--migrate-port P] [--broadcast [--broadcast-delay SECS] [--broadcast-unlisted]] [--no-broadcast-handoff] [--play] [--mute] [--size WxH] [--headless-ticks N]",
     "  farust watch <BROADCAST_CODE> [GAME_DIR] [--rendezvous ADDR] [--play] [--caster-preset NAME] [--mute] [--size WxH] [--headless-ticks N]",
     "  farust broadcasts [--rendezvous ADDR]   (Phase 107: live broadcasts listed on the rendezvous)",
-    "  farust rendezvous [BIND_ADDR] [--replay-dir DIR] [--max-replay-mb N] [--max-storage-mb N] [--ratings-dir DIR] [--match-ticks N] [--maps-1v1 A,B] [--maps-2v2 A,B] [--mods-dir DIR] [--max-mods-mb N] [--min-broadcast-delay SECS] [--handoff-window SECS]",
+    "  farust rendezvous [BIND_ADDR] [--data-dir DIR] [--replay-dir DIR] [--max-replay-mb N] [--max-storage-mb N] [--ratings-dir DIR] [--match-ticks N] [--maps-1v1 A,B] [--maps-2v2 A,B] [--mods-dir DIR] [--max-mods-mb N] [--min-broadcast-delay SECS] [--handoff-window SECS] [--name TEXT] [--motd TEXT] [--metrics ADDR] [--admin-token-file FILE] [--relay-key-file FILE] [--lobbies-per-ip-per-min N]",
+    "  farust relay --rendezvous HOST:PORT [--bind 0.0.0.0:15060] [--public-addr HOST:PORT] [--capacity N] [--relay-key-file FILE] [--metrics ADDR]   (Phase 113: relay node; docs/SELF-HOSTING.md)",
+    "  farust healthcheck [ADDR] [--path /healthz] [--timeout SECS] [--quiet] | server-info [HOST:PORT]   (Phase 113: container health check, community-list info)",
+    "  farust relay-bench [--matches 50] [--ticks 900] [--turn-ms 100] [--in-process] [--json FILE]   (Phase 113: N headless matches through one relay node, added latency p95)",
     "  farust mod publish DIR [--name NAME] | search [TEXT] [--sort name|newest|downloads] [--page N] | info UID | install UID[@REQ] [--enable] [--mods-dir DIR]   [--rendezvous ADDR]",
     "  farust mod check DIR [GAME_DIR]   (Phase 116: static checks of a blueprint / ability mod)",
     "  farust mod sandbox DIR UNIT [GAME_DIR] [--enhance A,B] [--with TYPE[xN],..] [--vs TYPE[xN],..] [--distance D] [--seconds S] [--every S] [--teleport X,Z] [--launch] [--seed S]   (Phase 116: headless ability test match)",
@@ -326,7 +331,7 @@ pub const USAGE: &[&str] = &[
     "  farust friends <list|opt-in|opt-out|add NAME|remove NAME|invite NAME --code CODE|online> --name NAME [--rendezvous ADDR] [--presence P] [--for SECS]",
     "  farust report NAME --category harassment|cheating|offensive-name|spam|griefing|other --name ME [--context lobby|game|post-game|friends|other] [--match ID] [--replay CODE] [--chat LINE]... [--chat-file FILE] [--note TEXT] [--rendezvous ADDR]",
     "  farust block|unblock NAME --name ME [--rendezvous ADDR]   farust blocks --name ME",
-    "  farust rendezvous admin <reports [--all] | resolve ID [--note T] | ban NAME [--for 30m|2h|7d|perm] [--reason T] | unban NAME | bans | remove-lobby CODE | clear-name NAME | audit [--last N]> [--rendezvous ADDR] [--ratings-dir DIR | --token-file FILE]",
+    "  farust rendezvous admin <reports [--all] | resolve ID [--note T] | ban NAME [--for 30m|2h|7d|perm] [--reason T] | unban NAME | bans | remove-lobby CODE | clear-name NAME | audit [--last N]> [--rendezvous ADDR] [--ratings-dir DIR | --data-dir DIR | --token-file FILE]",
     "  farust party --name NAME (--invite FRIEND | --join LEADER) [GAME_DIR] [--mode 2v2] [--rendezvous ADDR] [--faction F] [--human-ai DIFF] [--queue-timeout SECS] [--invite-timeout SECS]",
     "  farust tournament <create|join|checkin|status|list|open-checkin|start|run-headless> --name NAME [--tournament ID|NAME] [--rendezvous ADDR]",
     "  farust lobbies [--rendezvous ADDR] [--map M] [--mode 3v3|ffa|..] [--free N] [--rating MIN-MAX] [--mods any|no|yes|NAME] [--password any|no|yes] [--host NAME]",
@@ -416,6 +421,10 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         }
         "menu" => cmd_menu(args, connect_lobby),
         "rendezvous" => cmd_rendezvous(args),
+        "relay" => selfhost::cmd_relay(args),
+        "healthcheck" => selfhost::cmd_healthcheck(args),
+        "server-info" => selfhost::cmd_server_info(args),
+        "relay-bench" => relay_bench::cmd_relay_bench(args),
         "ai-arena" => cmd_ai_arena(args),
         "balance-parity" => balance_parity::cmd_balance_parity(args),
         "adjacency" => adjacency_view::cmd(args),
@@ -2730,6 +2739,11 @@ fn cmd_rendezvous(args: &[String]) -> Result<(), String> {
     if let Some(d) = flag_str(args, "--replay-dir") {
         cfg.dir = PathBuf::from(d);
     }
+    // Phase 113: `--data-dir DIR` = replays/, ratings/ and mods/ under one folder (the
+    // container's /data volume) unless a store's own flag is given.
+    if let Some(d) = selfhost::data_subdir(args, "--replay-dir", "replays") {
+        cfg.dir = d;
+    }
     if let Some(mb) = flag_usize(args, "--max-replay-mb") {
         cfg.max_replay_bytes = (mb.clamp(1, 8)) * 1024 * 1024;
     }
@@ -2740,6 +2754,9 @@ fn cmd_rendezvous(args: &[String]) -> Result<(), String> {
     let mut mm = rendezvous::MatchmakingConfig::default();
     if let Some(d) = flag_str(args, "--ratings-dir") {
         mm.ratings_dir = PathBuf::from(d);
+    }
+    if let Some(d) = selfhost::data_subdir(args, "--ratings-dir", "ratings") {
+        mm.ratings_dir = d;
     }
     if let Some(t) = flag_usize(args, "--match-ticks") {
         mm.match_ticks = t.max(30) as u64;
@@ -2756,12 +2773,19 @@ fn cmd_rendezvous(args: &[String]) -> Result<(), String> {
     if let Some(d) = flag_str(args, "--mods-dir") {
         mods_cfg.dir = PathBuf::from(d);
     }
+    if let Some(d) = selfhost::data_subdir(args, "--mods-dir", "mods") {
+        mods_cfg.dir = d;
+    }
     if let Some(mb) = flag_usize(args, "--max-mods-mb") {
         mods_cfg.max_total_bytes = (mb.max(1) as u64) * 1024 * 1024;
     }
     let ratings_dir = mm.ratings_dir.clone();
     let mods_dir = mods_cfg.dir.clone();
-    let srv = rendezvous::RendezvousServer::bind_full(bind_addr, cfg, mm, mods_cfg)?;
+    // Phase 113: operator options (server name / MOTD, admin token and relay key from files or
+    // the environment, lobby rate limit); the summary names sources, never secret values.
+    let (opts, notes) = selfhost::server_options(args)?;
+    let token_from_env = opts.admin_token.is_some();
+    let srv = rendezvous::RendezvousServer::bind_with_options(bind_addr, cfg, mm, mods_cfg, opts)?;
     // Phase 107: server-wide minimum broadcast delay and handoff window.
     let mut bcfg = rendezvous::BroadcastConfig::default();
     if let Some(d) = secs_flag(args, "--min-broadcast-delay")? {
@@ -2778,7 +2802,20 @@ fn cmd_rendezvous(args: &[String]) -> Result<(), String> {
         ratings_dir.display(),
         mods_dir.display()
     );
-    println!("moderation: admin token in {} (farust rendezvous admin ...)", srv.admin_token_path().display());
+    if !token_from_env {
+        println!("moderation: admin token in {} (farust rendezvous admin ...)", srv.admin_token_path().display());
+    }
+    for n in notes {
+        println!("{n}");
+    }
+    let _metrics = match selfhost::metrics_addr(args) {
+        Some(addr) => {
+            let m = srv.start_metrics(&addr)?;
+            println!("metrics: http://{}/metrics  health: http://{}/healthz", m.local_addr(), m.local_addr());
+            Some(m)
+        }
+        None => None,
+    };
     srv.run_forever();
     Ok(())
 }

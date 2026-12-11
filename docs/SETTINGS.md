@@ -108,6 +108,10 @@ row then shows *SET BY FARUST_…*). Everything else is env-only.
 | `FARUST_RENDEZVOUS_MODS_DIR` | server: hosted mod archives |
 | `FARUST_RENDEZVOUS_REPLAY_DIR` | server: shared replay store |
 | `FARUST_RENDEZVOUS_RATINGS_DIR` | server: ladder ratings store |
+| `FARUST_ADMIN_TOKEN_FILE` | server: file holding the admin token (e.g. a Docker secret); see `docs/SELF-HOSTING.md` |
+| `FARUST_ADMIN_TOKEN` | server: the admin token itself (prefer the `_FILE` form) |
+| `FARUST_RELAY_KEY_FILE` | server / relay node: file holding the shared relay key |
+| `FARUST_RELAY_KEY` | server / relay node: the shared relay key itself (prefer the `_FILE` form) |
 
 ### Build time
 
