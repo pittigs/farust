@@ -305,6 +305,32 @@ class ChannelManifestTests(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertIn("skipping Authenticode signing", res.stdout)
 
+    def test_signing_scripts_fail_closed_when_partly_configured(self) -> None:
+        # A dummy value, not a key: the scripts must refuse before decoding or using it, and must
+        # never print it.
+        dummy_value = "dummy-value-for-test-not-a-secret"
+        cases = [
+            (["bash", str(REPO_ROOT / "packaging" / "macos" / "sign-and-notarise.sh")], "APPLE_",
+             {"APPLE_CERT_P12_BASE64": dummy_value}),
+            (["bash", str(REPO_ROOT / "packaging" / "macos" / "sign-and-notarise.sh")], "APPLE_",
+             {"APPLE_ID": dummy_value}),
+        ]
+        if shutil.which("pwsh"):
+            cases.append((
+                ["pwsh", "-NoProfile", "-File", str(REPO_ROOT / "packaging" / "windows" / "sign.ps1")],
+                "WINDOWS_",
+                {"WINDOWS_CERT_PFX_BASE64": dummy_value},
+            ))
+        dummy = self.tmp / "farust"
+        dummy.write_bytes(b"dummy")
+        for cmd, prefix, extra in cases:
+            env = {k: v for k, v in os.environ.items() if not k.startswith(prefix)}
+            env.update(extra)
+            res = subprocess.run([*cmd, str(dummy)], env=env, capture_output=True, text=True)
+            self.assertNotEqual(res.returncode, 0, f"{cmd[-1]} with {list(extra)} must fail closed")
+            self.assertIn("refusing to continue", res.stdout + res.stderr)
+            self.assertNotIn(dummy_value, res.stdout + res.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

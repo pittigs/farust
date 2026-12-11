@@ -28,9 +28,21 @@ missing_sign=()
 [[ -n "${APPLE_CERT_PASSWORD:-}" ]] || missing_sign+=(APPLE_CERT_PASSWORD)
 [[ -n "${APPLE_SIGNING_IDENTITY:-}" ]] || missing_sign+=(APPLE_SIGNING_IDENTITY)
 
-if [[ ${#missing_sign[@]} -gt 0 ]]; then
-  echo "[sign] macOS signing secrets not configured (unset: ${missing_sign[*]}); skipping codesign and notarisation."
+# Fail closed: no secret at all means "signing not set up yet" and is skipped; some but not all
+# of them is a misconfiguration and must not quietly ship an unsigned or un-notarised build.
+if [[ ${#missing_sign[@]} -eq 3 ]]; then
+  for v in APPLE_ID APPLE_APP_PASSWORD APPLE_TEAM_ID; do
+    if [[ -n "${!v:-}" ]]; then
+      echo "[sign] $v is set but the signing secrets are not; refusing to continue." >&2
+      exit 1
+    fi
+  done
+  echo "[sign] macOS signing secrets not configured; skipping codesign and notarisation."
   exit 0
+fi
+if [[ ${#missing_sign[@]} -gt 0 ]]; then
+  echo "[sign] macOS signing partly configured (unset: ${missing_sign[*]}); refusing to continue." >&2
+  exit 1
 fi
 
 if [[ "$(uname -s)" != "Darwin" ]]; then
@@ -98,9 +110,13 @@ missing_notary=()
 [[ -n "${APPLE_APP_PASSWORD:-}" ]] || missing_notary+=(APPLE_APP_PASSWORD)
 [[ -n "${APPLE_TEAM_ID:-}" ]] || missing_notary+=(APPLE_TEAM_ID)
 
-if [[ ${#missing_notary[@]} -gt 0 ]]; then
-  echo "[sign] notarisation secrets not configured (unset: ${missing_notary[*]}); skipping notarytool."
+if [[ ${#missing_notary[@]} -eq 3 ]]; then
+  echo "[sign] notarisation secrets not configured; signed but not notarised."
   exit 0
+fi
+if [[ ${#missing_notary[@]} -gt 0 ]]; then
+  echo "[sign] notarisation partly configured (unset: ${missing_notary[*]}); refusing to continue." >&2
+  exit 1
 fi
 
 idx=0

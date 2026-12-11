@@ -34,6 +34,8 @@ from pathlib import Path
 from typing import Any
 from xml.sax.saxutils import escape as xml_escape
 
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+
 SEMVER_RE = re.compile(
     r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
     r"(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?"
@@ -282,10 +284,18 @@ def write_text(path: Path, content: str) -> Path:
 # Channel 1: AUR (frontier-rift-bin + optional source package frontier-rift)
 # ---------------------------------------------------------------------------
 
-AUR_DEPENDS = ("glibc", "gcc-libs", "hicolor-icon-theme")
+# The binary links only glibc/libgcc_s/libm (checked with `ldd`); winit and wgpu dlopen the rest
+# at runtime (checked with `strings`): libxkbcommon for keyboard input on X11 and Wayland, the
+# Vulkan loader (EGL/GL is wgpu's fallback), and the X11 or Wayland client libraries.
+AUR_DEPENDS = ("glibc", "gcc-libs", "hicolor-icon-theme", "libxkbcommon", "vulkan-icd-loader")
 AUR_OPTDEPENDS = (
-    "vulkan-icd-loader: Vulkan rendering loader",
     "vulkan-driver: hardware-accelerated Vulkan GPU driver",
+    "libglvnd: OpenGL/EGL fallback renderer",
+    "libx11: X11 session (with libxcursor, libxi, libxkbcommon-x11)",
+    "libxcursor: X11 cursors",
+    "libxi: X11 input",
+    "libxkbcommon-x11: X11 keyboard input",
+    "wayland: Wayland session",
     "pipewire: audio output via pw-cat",
     "libpulse: audio output via pacat",
     "alsa-utils: audio output via aplay",
@@ -967,81 +977,23 @@ def generate_flathub(
     engine = meta["engine_name"]
     fh_dir = out_dir / "flathub" / appid
 
-    # 1. Desktop file
-    desktop = "\n".join([
-        "[Desktop Entry]",
-        "Type=Application",
-        f"Name={meta['game_name']}",
-        "GenericName=Real-time strategy game",
-        f"Comment={meta['desktop_comment']}",
-        f"Exec={engine}",
-        f"Icon={appid}",
-        f"StartupWMClass={appid}",
-        "Terminal=false",
-        "Categories=Game;StrategyGame;",
-        "Keywords=RTS;Strategy;Forged Alliance;Supreme Commander;",
-        "",
-    ])
-
-    # 2. AppStream metainfo (release-stamped, Flathub compliant)
+    # 1. Desktop file and 2. AppStream metainfo come from packaging/linux/ (the same files the
+    # tarballs, the AppImage and the AUR packages ship), so there is one copy to maintain. Only the
+    # metainfo <releases> block is replaced with this release.
+    linux_dir = REPO_ROOT / "packaging" / "linux"
+    desktop = (linux_dir / f"{appid}.desktop").read_text(encoding="utf-8")
+    base_metainfo = (linux_dir / f"{appid}.metainfo.xml").read_text(encoding="utf-8")
     release_url = f"{meta['repository']}/releases/tag/{tag}"
-    metainfo = "\n".join([
-        '<?xml version="1.0" encoding="UTF-8"?>',
-        '<component type="desktop-application">',
-        f"  <id>{xml_escape(appid)}</id>",
-        f"  <name>{xml_escape(meta['game_name'])}</name>",
-        f"  <summary>{xml_escape(meta['summary'])}</summary>",
-        f'  <developer id="{xml_escape(meta["developer_id"])}">',
-        f"    <name>{xml_escape(meta['developer_name'])}</name>",
-        "  </developer>",
-        f'  <url type="homepage">{xml_escape(meta["homepage"])}</url>',
-        f'  <url type="bugtracker">{xml_escape(meta["bugtracker"])}</url>',
-        f'  <url type="vcs-browser">{xml_escape(meta["repository"])}</url>',
-        "  <metadata_license>CC0-1.0</metadata_license>",
-        f"  <project_license>{xml_escape(meta['license_spdx'])}</project_license>",
-        "  <description>",
-        "    <p>",
-        f"      {xml_escape(meta['game_name'])} is a real-time strategy game with skirmishes against AI, campaign",
-        "      missions and lockstep multiplayer matches. Alongside the four factions of the original",
-        "      game it adds three original factions with their own mini-campaign, Convergence.",
-        "    </p>",
-        "    <p>",
-        "      Requires your own copy of Supreme Commander: Forged Alliance (Steam or GOG). Its game",
-        "      files are only read, never modified.",
-        f"      {xml_escape(meta['game_name'])} is not affiliated with or endorsed by the owners of Supreme Commander.",
-        "    </p>",
-        "  </description>",
-        "  <!-- Before opening a Flathub submission PR, add at least one hosted HTTPS screenshot",
-        "       of the running game (not the logo banner) inside <screenshots>. -->",
-        "  <branding>",
-        f'    <color type="primary" scheme_preference="light">{xml_escape(meta["branding_primary_light"])}</color>',
-        f'    <color type="primary" scheme_preference="dark">{xml_escape(meta["branding_primary_dark"])}</color>',
-        "  </branding>",
-        f'  <launchable type="desktop-id">{xml_escape(appid)}.desktop</launchable>',
-        "  <categories>",
-        "    <category>Game</category>",
-        "    <category>StrategyGame</category>",
-        "  </categories>",
-        "  <recommends>",
-        "    <control>pointing</control>",
-        "    <control>keyboard</control>",
-        '    <display_length compare="ge">768</display_length>',
-        "  </recommends>",
-        "  <supports>",
-        "    <control>gamepad</control>",
-        "  </supports>",
-        '  <content_rating type="oars-1.1">',
-        '    <content_attribute id="violence-fantasy">moderate</content_attribute>',
-        '    <content_attribute id="social-chat">intense</content_attribute>',
-        "  </content_rating>",
-        "  <releases>",
+    releases = "\n".join([
+        "<releases>",
         f'    <release version="{xml_escape(version.raw)}" date="{xml_escape(release_date)}" type="{version.appstream_release_type}">',
         f'      <url type="details">{xml_escape(release_url)}</url>',
         "    </release>",
         "  </releases>",
-        "</component>",
-        "",
     ])
+    metainfo, n = re.subn(r"<releases>.*?</releases>", lambda _m: releases, base_metainfo, count=1, flags=re.S)
+    if n != 1:
+        raise ValueError(f"{linux_dir / f'{appid}.metainfo.xml'} has no <releases> block to stamp")
 
     # 3. Flatpak manifest (Flathub submission format: archive/git source + cargo-sources.json)
     if src_art is not None:

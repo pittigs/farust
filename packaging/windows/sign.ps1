@@ -24,9 +24,15 @@ $missing = @()
 if (-not $env:WINDOWS_CERT_PFX_BASE64) { $missing += 'WINDOWS_CERT_PFX_BASE64' }
 if (-not $env:WINDOWS_CERT_PASSWORD) { $missing += 'WINDOWS_CERT_PASSWORD' }
 
-if ($missing.Count -gt 0) {
-  Write-Host "[sign] Windows signing secrets not configured (unset: $($missing -join ', ')); skipping Authenticode signing."
+# Fail closed: no secret at all means "signing not set up yet" and is skipped; only one of the
+# two is a misconfiguration and must not quietly ship unsigned files.
+if ($missing.Count -eq 2) {
+  Write-Host "[sign] Windows signing secrets not configured; skipping Authenticode signing."
   exit 0
+}
+if ($missing.Count -gt 0) {
+  Write-Error "[sign] Windows signing partly configured (unset: $($missing -join ', ')); refusing to continue."
+  exit 1
 }
 
 foreach ($f in $Files) {
