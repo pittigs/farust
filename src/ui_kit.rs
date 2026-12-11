@@ -2551,6 +2551,7 @@ pub struct WindowGpu {
     queue: wgpu::Queue,
     pub config: wgpu::SurfaceConfiguration,
     renderer: UiRenderer,
+    pub adapter_name: String,
 }
 
 impl WindowGpu {
@@ -2571,6 +2572,8 @@ impl WindowGpu {
             force_fallback_adapter: false,
         }))
         .ok_or_else(|| "no compatible GPU adapter for the menu window".to_string())?;
+        let info = adapter.get_info();
+        let adapter_name = format!("{} ({:?})", info.name, info.backend);
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default(), None))
             .map_err(|e| format!("failed to request GPU device: {e}"))?;
         let caps = surface.get_capabilities(&adapter);
@@ -2588,7 +2591,11 @@ impl WindowGpu {
         };
         surface.configure(&device, &config);
         let renderer = UiRenderer::new(&device, &queue, format, fonts);
-        Ok(Self { window, surface, device, queue, config, renderer })
+        Ok(Self { window, surface, device, queue, config, renderer, adapter_name })
+    }
+
+    pub fn wait_idle(&self) {
+        self.device.poll(wgpu::Maintain::Wait);
     }
 
     pub fn size(&self) -> (f32, f32) {

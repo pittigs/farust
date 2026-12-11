@@ -948,6 +948,157 @@ pub fn run_menu_latency_probe(pw: u32, ph: u32) -> Result<Vec<MenuLatencyRow>, S
     result
 }
 
+/// Phase 120: result of one `menu_shell` performance-budget run.
+#[derive(Debug, Clone)]
+pub struct MenuShellSample {
+    pub load_ms: f64,
+    pub draw_ms: f64,
+    pub raster_ms: f64,
+    pub frame_ms: f64,
+    pub hash: u64,
+    pub workload: String,
+    pub peak_heap_bytes: u64,
+    pub retained_heap_bytes: u64,
+}
+
+/// Phase 120: deterministic headless menu-shell bench scene (no FA data, no GPU).
+/// Measures menu cold-init (`load_ms`), 1080p menu layout/draw across representative screens
+/// (`draw_ms`), CPU software rasterisation (`raster_ms`), and exact live/peak heap bytes.
+pub fn bench_menu_shell(
+    pw: u32,
+    ph: u32,
+    frames: usize,
+    process_heap: bool,
+    inject_mem_bytes: usize,
+) -> Result<MenuShellSample, String> {
+    use crate::fuzz::alloc_guard::HeapTracker;
+    use crate::profiler;
+
+    let prev_audit = crate::menu_motion::set_audit(true);
+    let result = (|| {
+        let tracker = if process_heap { HeapTracker::start_process() } else { HeapTracker::start_thread() };
+        let t_load = std::time::Instant::now();
+        let mut st = {
+            let _p = profiler::scope("perf.load");
+            profile_state()?
+        };
+        let load_ms = t_load.elapsed().as_secs_f64() * 1000.0;
+
+        // Optional memory-regression self-test payload (kept alive across draw & rasterise).
+        let _mem_inject: Vec<u8> = if inject_mem_bytes > 0 {
+            let mut v = vec![0x5Au8; inject_mem_bytes];
+            std::hint::black_box(&mut v);
+            v
+        } else {
+            Vec::new()
+        };
+
+        let wanted = ["Main", "Main/Play", "Skirmish", "Options/Graphics", "Keys"];
+        let setups: Vec<_> = audit_setups().into_iter().filter(|(id, _)| wanted.contains(&id.as_str())).collect();
+        let frames = frames.max(3);
+
+        let mut fnv: u64 = 0xcbf2_9ce4_8422_2325;
+        let mix_hash = |h: &mut u64, v: u64| {
+            *h ^= v;
+            *h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        };
+
+        // Measure 1080p UI draw per screen (fixture setup stays outside the draw timer,
+        // matching `menu-profile`). Sum each screen's median so regressions on any screen show up.
+        let mut draw_ms = 0.0;
+        let mut total_verts = 0usize;
+        let scale_hd = settings::ui_scale_for(pw, ph);
+        for (_, setup) in &setups {
+            audit_fixture(&mut st, Path::new("/nonexistent"), "us");
+            crate::loc::set_thread_language(None);
+            setup(&mut st);
+            for _ in 0..2 {
+                let mut c = Canvas::new_scaled(pw as f32, ph as f32, scale_hd, &st.fonts, &st.images, None);
+                st.draw(&mut c);
+            }
+            let mut per_screen = Vec::with_capacity(frames);
+            let mut screen_verts = 0usize;
+            for _ in 0..frames {
+                let t0 = std::time::Instant::now();
+                let verts = {
+                    let _p = profiler::scope("perf.frame");
+                    let mut c = Canvas::new_scaled(pw as f32, ph as f32, scale_hd, &st.fonts, &st.images, None);
+                    st.draw(&mut c);
+                    c.batches.iter().map(|b| b.verts.len()).sum::<usize>()
+                };
+                per_screen.push(t0.elapsed().as_secs_f64() * 1000.0);
+                screen_verts = verts;
+            }
+            draw_ms += crate::sim_profile::median(&per_screen);
+            total_verts += screen_verts;
+        }
+
+        // Software-rasterise Main at 320x180 (deterministic CPU frame + framebuffer memory,
+        // balanced with the 5-screen 1080p draw cost so regressions in either show up clearly).
+        audit_fixture(&mut st, Path::new("/nonexistent"), "us");
+        crate::loc::set_thread_language(None);
+        st.screen = ScreenId::Main;
+        st.nav.hub = None;
+        let (rw, rh) = (320u32, 180u32);
+        let scale = settings::ui_scale_for(rw, rh);
+        let mut raster_samples = Vec::with_capacity(3);
+        let mut raster_px = 0usize;
+        for _ in 0..3 {
+            let t0 = std::time::Instant::now();
+            let img = {
+                let _p = profiler::scope("perf.frame");
+                let _pr = profiler::scope("menu.raster");
+                let mut c = Canvas::new_scaled(rw as f32, rh as f32, scale, &st.fonts, &st.images, None);
+                st.draw(&mut c);
+                crate::ui_audit::rasterize(&c.batches, &st.fonts, &st.images, rw, rh)
+            };
+            let ms = t0.elapsed().as_secs_f64() * 1000.0;
+            raster_px = img.pixels.len();
+            // Sample every 64th byte for a fast deterministic pixel digest.
+            let mut phash = 0xcbf2_9ce4_8422_2325u64;
+            for &b in img.pixels.iter().step_by(64) {
+                phash ^= u64::from(b);
+                phash = phash.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+            mix_hash(&mut fnv, phash);
+            std::hint::black_box(img.pixels.first());
+            raster_samples.push(ms);
+        }
+        let raster_ms = crate::sim_profile::median(&raster_samples);
+        mix_hash(&mut fnv, total_verts as u64);
+
+        let heap = tracker.snapshot();
+        st.close_mp_session();
+        let _ = tracker.finish();
+        drop(_mem_inject);
+
+        Ok(MenuShellSample {
+            load_ms,
+            draw_ms,
+            raster_ms,
+            frame_ms: draw_ms + raster_ms,
+            hash: fnv,
+            workload: format!(
+                "screens={} verts={} draw={:.2}ms raster={}x{}({:.2}ms,{}B)",
+                setups.len(),
+                total_verts,
+                draw_ms,
+                rw,
+                rh,
+                raster_ms,
+                raster_px
+            ),
+            peak_heap_bytes: heap.peak_bytes,
+            retained_heap_bytes: heap.live_bytes,
+        })
+    })();
+    crate::menu_motion::set_audit(prev_audit);
+    if !cfg!(test) {
+        settings::set_active(None);
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
