@@ -10,7 +10,7 @@
 # acu: trade 759 -> 957 permille on the training seeds
 max_distance 400
 class plain kite=0 focus=0 retreat=0 retreat_hp=0 acu=0 -> retreat_hp=0 retreat_ratio=0 leash=999 focus=0 focus_acu=1 acu_keep=0 backstep=8
-class kite kite=493 focus=0 retreat=0 retreat_hp=0 acu=0 -> retreat_hp=0 retreat_ratio=120 leash=0 focus=0 focus_acu=1 acu_keep=0 backstep=6
+class kite kite=482 focus=0 retreat=0 retreat_hp=0 acu=0 -> retreat_hp=0 retreat_ratio=120 leash=0 focus=0 focus_acu=1 acu_keep=0 backstep=6
 class focus kite=0 focus=947 retreat=0 retreat_hp=0 acu=0 -> retreat_hp=0 retreat_ratio=0 leash=999 focus=0 focus_acu=1 acu_keep=0 backstep=8
 class retreat kite=0 focus=0 retreat=141 retreat_hp=450 acu=0 -> retreat_hp=0 retreat_ratio=0 leash=999 focus=0 focus_acu=1 acu_keep=0 backstep=4
 class acu kite=0 focus=0 retreat=0 retreat_hp=0 acu=657 -> retreat_hp=500 retreat_ratio=180 leash=999 focus=0 focus_acu=1 acu_keep=0 backstep=4

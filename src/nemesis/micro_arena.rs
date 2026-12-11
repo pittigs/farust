@@ -426,6 +426,7 @@ pub fn cmd_micro(args: &[String]) -> Result<(), String> {
     const USAGE: &str = "usage: farust nemesis micro arena [--habit plain|kite|focus|retreat|acu] [--seeds A-B] [--params 'k=v ...'] [--trace SEED]\n\
          \x20      farust nemesis micro train [--write]   (offline self-play; --write updates data/ai/micro.txt)\n\
          \x20      farust nemesis micro test               (Phase 136 exit: trade before/after learning per stand-in)\n\
+         \x20      farust nemesis micro rebuild [PROFILE] [--game-dir DIR] [--army N] REPLAY...  (needs the learning opt-in)\n\
          \x20      farust nemesis micro show|forget [PROFILE]";
     let flag = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).cloned();
     match args.get(3).map(String::as_str) {
@@ -530,6 +531,38 @@ pub fn cmd_micro(args: &[String]) -> Result<(), String> {
                 }
                 println!();
             }
+            Ok(())
+        }
+        Some("rebuild") => {
+            let mut pos: Vec<String> = Vec::new();
+            let mut i = 4;
+            while i < args.len() {
+                if args[i].starts_with("--") {
+                    i += 2;
+                    continue;
+                }
+                pos.push(args[i].clone());
+                i += 1;
+            }
+            if pos.len() < 2 {
+                return Err(USAGE.into());
+            }
+            let profile = pos.remove(0);
+            let dir = super::nemesis_dir();
+            if !super::session::has_consent(&dir, &profile) {
+                return Err(format!(
+                    "{profile} has not opted in to Nemesis learning (farust nemesis rebuild {profile} --opt-in)"
+                ));
+            }
+            let game_dir =
+                flag("--game-dir").map(std::path::PathBuf::from).unwrap_or_else(crate::scd::default_game_dir);
+            let army =
+                flag("--army").map(|a| a.parse::<ArmyId>().map_err(|_| format!("bad --army '{a}'"))).transpose()?;
+            let paths: Vec<std::path::PathBuf> = pos.iter().map(std::path::PathBuf::from).collect();
+            let (m, skipped) = super::micro::micro_from_paths(&profile, &paths, &game_dir, army);
+            let path = super::micro::save_micro_in(&dir, &m)?;
+            println!("micro model of {profile}: {} games ({skipped} skipped) -> {}", m.games.len(), path.display());
+            println!("  habits: {}", m.signature().to_text());
             Ok(())
         }
         Some(sub @ ("show" | "forget")) => {

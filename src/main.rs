@@ -1928,8 +1928,18 @@ fn cmd_skirmish(args: &[String]) -> Result<(), String> {
         }
     }
     if let Some(setups) = nemesis_setups(args, &world)? {
+        // Phase 136: the learned engagement policy for this profile, if any.
+        let micro =
+            setups.first().and_then(|s| nemesis::micro::stored_policy(&nemesis::nemesis_dir(), &s.model.profile));
         if let Some(ref mut rec) = recorder {
-            rec.set_nemesis(nemesis::session::entries(&setups));
+            let mut entries = nemesis::session::entries(&setups);
+            if let Some(row) = &micro {
+                nemesis::micro::attach_to_entries(&mut entries, row);
+            }
+            rec.set_nemesis(entries);
+        }
+        if let (Some(row), false) = (&micro, quiet) {
+            println!("nemesis:  micro policy {} ({})", row.class, row.params.to_text());
         }
         for nemesis::session::Setup { army, model, plan, seed, context } in &setups {
             if let Some(ai) = ais.iter_mut().find(|a| a.army == *army) {
@@ -1938,6 +1948,9 @@ fn cmd_skirmish(args: &[String]) -> Result<(), String> {
                     if plan.is_empty() { None } else { Some(plan.clone()) },
                     *seed,
                 )?;
+                if let Some(row) = &micro {
+                    *ai = std::mem::replace(ai, skirmish_ai::ScriptedAi::new(ai.army)).with_micro(row.params);
+                }
             }
             if !quiet {
                 println!(
@@ -2273,8 +2286,14 @@ fn cmd_play(args: &[String]) -> Result<(), String> {
             }
         }
         if let Some(setups) = nemesis_setups(args, &sess.world)? {
+            // Phase 136: the learned engagement policy for this profile, if any.
+            let micro =
+                setups.first().and_then(|s| nemesis::micro::stored_policy(&nemesis::nemesis_dir(), &s.model.profile));
             if let Some(rec) = sess.recorder.as_mut() {
                 rec.nemesis = nemesis::session::entries(&setups);
+                if let Some(row) = &micro {
+                    nemesis::micro::attach_to_entries(&mut rec.nemesis, row);
+                }
             }
             for nemesis::session::Setup { army, model, plan, seed, .. } in &setups {
                 if let Some(ai) = sess.ais.iter_mut().find(|a| a.army == *army) {
@@ -2283,6 +2302,9 @@ fn cmd_play(args: &[String]) -> Result<(), String> {
                         if plan.is_empty() { None } else { Some(plan.clone()) },
                         *seed,
                     )?;
+                    if let Some(row) = &micro {
+                        *ai = std::mem::replace(ai, skirmish_ai::ScriptedAi::new(ai.army)).with_micro(row.params);
+                    }
                 }
             }
         }

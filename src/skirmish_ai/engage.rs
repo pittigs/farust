@@ -69,7 +69,7 @@ impl EngageParams {
     }
 
     /// `key=value` text (the policy table's format).
-    pub fn to_text(&self) -> String {
+    pub fn to_text(self) -> String {
         format!(
             "retreat_hp={} retreat_ratio={} leash={} focus={} focus_acu={} acu_keep={} backstep={}",
             self.retreat_hp,
@@ -147,7 +147,6 @@ pub struct Seen {
     pub pos: (i64, i64),
     pub vel: (i64, i64),
     pub hp: i64,
-    pub max_hp: i64,
     pub range: i64,
     pub commander: bool,
     pub structure: bool,
@@ -184,7 +183,6 @@ pub fn visible_enemies(w: &Skirmish, army: ArmyId) -> Vec<Seen> {
             pos: p,
             vel: u.vel,
             hp: u.hp,
-            max_hp: u.max_hp.max(1),
             range: u.max_range,
             commander: u.role == Role::Commander,
             structure: u.role.is_structure(),

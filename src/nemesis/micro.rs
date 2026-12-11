@@ -24,7 +24,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::replay::Replay;
-use crate::skirmish::{ArmyId, Catalog, Command, MapContext, Role, Skirmish, UnitId};
+use crate::skirmish::{ArmyId, Catalog, Command, MapContext, Role, Skirmish};
 use crate::skirmish_ai::engage::{self, EngageParams};
 
 const U: i64 = crate::sim::SCALE;
@@ -146,7 +146,7 @@ impl Signature {
             + (self.acu - o.acu).abs()
     }
 
-    pub fn to_text(&self) -> String {
+    pub fn to_text(self) -> String {
         format!(
             "kite={} focus={} retreat={} retreat_hp={} acu={}",
             self.kite, self.focus, self.retreat, self.retreat_hp, self.acu
@@ -317,11 +317,12 @@ impl MicroObserver {
             }
         }
         for c in cmds {
-            let (units, kind): (&[UnitId], Option<((i64, i64), bool)>) = match c {
-                Command::Move { units, x, y, .. } => (units, Some(((*x, *y), false))),
-                Command::Attack { units, .. } => (units, Some(((0, 0), true))),
-                Command::AttackMove { units, .. } | Command::Patrol { units, .. } => (units, None),
-                Command::Stop { units } => (units, None),
+            let (units, kind) = match c {
+                Command::Move { units, x, y, .. } => (units, OrderKind::Move((*x, *y))),
+                Command::Attack { units, .. } => (units, OrderKind::Focus),
+                Command::AttackMove { units, .. } | Command::Patrol { units, .. } | Command::Stop { units } => {
+                    (units, OrderKind::Other)
+                }
                 _ => continue,
             };
             for id in units {
@@ -335,10 +336,11 @@ impl MicroObserver {
                 self.game.contact_orders += 1;
                 let p = (u.pos.x, u.pos.y);
                 match kind {
-                    Some((_, true)) => self.game.focus_orders += 1,
-                    Some((dest, false)) => {
-                        let away = d2(dest, e.pos) > d2(p, e.pos) + (2 * U as i128).pow(2) * 4;
-                        if away {
+                    OrderKind::Focus => self.game.focus_orders += 1,
+                    OrderKind::Move(dest) => {
+                        // Away: the destination is at least 2 m farther from the enemy.
+                        let (to, now) = (crate::skirmish::isqrt(d2(dest, e.pos)), crate::skirmish::isqrt(d2(p, e.pos)));
+                        if to >= now + 2 * U {
                             let hop = crate::skirmish::isqrt(d2(p, dest));
                             if hop <= KITE_HOP_MAX * U {
                                 self.game.kite_orders += 1;
@@ -349,11 +351,19 @@ impl MicroObserver {
                             }
                         }
                     }
-                    None => {}
+                    OrderKind::Other => {}
                 }
             }
         }
     }
+}
+
+/// What an order to a unit in contact is, for the habit counters.
+#[derive(Clone, Copy)]
+enum OrderKind {
+    Move((i64, i64)),
+    Focus,
+    Other,
 }
 
 fn d2(a: (i64, i64), b: (i64, i64)) -> i128 {
@@ -523,7 +533,9 @@ pub fn append_to_blob(blob: &mut Vec<u8>, row: &PolicyRow) {
     );
 }
 
-/// The policy row a replay-header blob carries, if any.
+/// The policy row a replay-header blob carries, if any (to re-play a Nemesis game live
+/// from its header alone).
+#[allow(dead_code)]
 pub fn from_blob(blob: &[u8]) -> Option<PolicyRow> {
     let text = std::str::from_utf8(blob).ok()?;
     let line = text.lines().find(|l| l.starts_with(BLOB_TAG))?;
@@ -546,4 +558,319 @@ pub fn learn_from_game(
     m.add_game(g);
     save_micro_in(dir, &m)?;
     Ok(m)
+}
+
+/// The answer to `profile`'s stored micro habits from the shipped table (`None` without a
+/// micro model, on thin evidence, or when no class is close). No consent check: the
+/// `--nemesis PROFILE` command line uses the stored data like the Phase 133 model.
+pub fn stored_policy(dir: &Path, profile: &str) -> Option<PolicyRow> {
+    let m = load_micro_in(dir, profile).ok()??;
+    shipped_policy().choose(&m).cloned()
+}
+
+/// [`stored_policy`] for a menu match: only with the player's learning consent.
+pub fn menu_policy(dir: &Path, profile: &str) -> Option<PolicyRow> {
+    if !super::session::has_consent(dir, profile) {
+        return None;
+    }
+    stored_policy(dir, profile)
+}
+
+/// Records `row` in every Nemesis replay-header entry (see [`append_to_blob`]).
+pub fn attach_to_entries(entries: &mut [crate::replay::NemesisEntry], row: &PolicyRow) {
+    for e in entries {
+        append_to_blob(&mut e.model, row);
+    }
+}
+
+/// Builds a fresh micro model for `profile` from replay files (the army is picked like
+/// `farust nemesis rebuild` does). Returns the model and the number of skipped replays.
+pub fn micro_from_paths(
+    profile: &str,
+    paths: &[PathBuf],
+    game_dir: &Path,
+    army_override: Option<ArmyId>,
+) -> (MicroModel, usize) {
+    let mut cache: std::collections::BTreeMap<String, (Catalog, MapContext)> = Default::default();
+    let mut m = MicroModel::new(profile);
+    let mut skipped = 0usize;
+    for path in paths {
+        let rep = match Replay::load(path) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("nemesis micro: skipping {}: {e}", path.display());
+                skipped += 1;
+                continue;
+            }
+        };
+        let Some(army) = super::select_army(&rep, profile, army_override) else {
+            skipped += 1;
+            continue;
+        };
+        if !cache.contains_key(&rep.header.map_id) {
+            match crate::achievements::load_for_replay(&rep, game_dir) {
+                Ok(cm) => {
+                    cache.insert(rep.header.map_id.clone(), cm);
+                }
+                Err(e) => {
+                    eprintln!("nemesis micro: skipping {}: {e}", path.display());
+                    skipped += 1;
+                    continue;
+                }
+            }
+        }
+        let (cat, map) = cache.get(&rep.header.map_id).expect("cached").clone();
+        match extract_game_micro(&rep, cat, &map, army) {
+            Ok(g) => m.add_game(g),
+            Err(e) => {
+                eprintln!("nemesis micro: skipping {}: {e}", path.display());
+                skipped += 1;
+            }
+        }
+    }
+    (m, skipped)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::micro_arena::{self, Habit};
+    use super::*;
+    use crate::skirmish_ai::{Difficulty, ScriptedAi};
+
+    #[test]
+    fn micro_model_round_trips_and_keeps_the_newest_games() {
+        let mut m = MicroModel::new("Tester");
+        for i in 0..(MICRO_GAME_CAP as u32 + 3) {
+            m.add_game(GameMicro {
+                digest: format!("d{:03}", 100 - i),
+                contact_orders: 10 + i,
+                kite_orders: i,
+                retreat_hp_hist: [0, 0, 0, 0, i, 0, 0, 0, 0, 0],
+                ..Default::default()
+            });
+        }
+        assert_eq!(m.games.len(), MICRO_GAME_CAP);
+        // The three oldest (seq 0..3) are gone, the rest sorted by digest.
+        assert!(m.games.iter().all(|g| g.seq >= 3));
+        assert!(m.games.windows(2).all(|w| w[0].digest < w[1].digest));
+        let back = MicroModel::from_bytes(&m.to_bytes()).unwrap();
+        assert_eq!(back, m);
+        // Re-adding a digest replaces it instead of counting it twice.
+        let n = m.total().contact_orders;
+        let g = m.games[0].clone();
+        m.add_game(g);
+        assert_eq!(m.total().contact_orders, n);
+        assert!(MicroModel::from_bytes(b"nope").is_err());
+    }
+
+    #[test]
+    fn signature_medians_and_policy_choice() {
+        let t = GameMicro {
+            contact_orders: 200,
+            kite_orders: 100,
+            retreat_orders: 3,
+            retreat_hp_hist: [0, 0, 0, 1, 0, 2, 0, 0, 0, 0],
+            fight_samples: 10,
+            acu_fight_samples: 1,
+            ..Default::default()
+        };
+        let s = signature_of(&t);
+        assert_eq!(s, Signature { kite: 500, focus: 0, retreat: 15, retreat_hp: 550, acu: 100 });
+        let table = shipped_policy();
+        assert_eq!(table.nearest(&s).unwrap().class, "kite");
+        // Thin evidence: no policy.
+        let mut thin = MicroModel::new("x");
+        thin.add_game(GameMicro {
+            digest: "a".into(),
+            contact_orders: MIN_CONTACT_ORDERS - 1,
+            kite_orders: 30,
+            ..Default::default()
+        });
+        assert!(table.choose(&thin).is_none());
+        // Far from every class: no policy.
+        let odd = Signature { kite: 1000, focus: 1000, retreat: 1000, retreat_hp: 1000, acu: 1000 };
+        assert!(table.nearest(&odd).is_none());
+    }
+
+    #[test]
+    fn shipped_table_has_one_distinct_row_per_standin() {
+        let t = shipped_policy();
+        let classes: Vec<&str> = t.rows.iter().map(|r| r.class.as_str()).collect();
+        assert_eq!(classes, Habit::ALL.iter().map(|h| h.name()).collect::<Vec<_>>());
+        for (i, a) in t.rows.iter().enumerate() {
+            for b in &t.rows[i + 1..] {
+                assert!(a.signature.distance(&b.signature) > 100, "{} vs {}", a.class, b.class);
+            }
+            // Text round trip of the whole table.
+        }
+        assert_eq!(&PolicyTable::parse(&t.to_text("x")).unwrap(), t);
+        assert!(PolicyTable::parse("class a kite=1 -> bogus=2").is_err());
+        assert!(PolicyTable::parse("class a kite=1 retreat_hp=2").is_err());
+    }
+
+    #[test]
+    fn header_blob_carries_the_policy_and_old_readers_ignore_it() {
+        let model = super::super::build_model("Tester", &[]);
+        let mut blob = model.to_bytes();
+        let row = shipped_policy().rows[1].clone();
+        append_to_blob(&mut blob, &row);
+        assert_eq!(super::super::PlayerModel::from_bytes(&blob).unwrap(), model);
+        assert_eq!(from_blob(&blob), Some(row));
+        assert_eq!(from_blob(&model.to_bytes()), None);
+    }
+
+    #[test]
+    fn arena_and_observer_are_deterministic() {
+        for h in Habit::ALL {
+            let p = shipped_policy().rows[1].params;
+            let mut o1 = MicroObserver::new(micro_arena::STANDIN);
+            let mut o2 = MicroObserver::new(micro_arena::STANDIN);
+            let a = micro_arena::play(7, h, &p, Some(&mut o1));
+            let b = micro_arena::play(7, h, &p, Some(&mut o2));
+            assert_eq!(a, b, "{h:?}");
+            assert_eq!(o1.game, o2.game, "{h:?}");
+            assert!(a.killed > 0 && a.lost > 0, "{h:?} fought: {a:?}");
+        }
+        // The observer sees each stand-in's habit.
+        let kite = micro_arena::observe(Habit::Kite, &[1, 2], &EngageParams::BASE).signature();
+        let focus = micro_arena::observe(Habit::Focus, &[1, 2], &EngageParams::BASE).signature();
+        let acu = micro_arena::observe(Habit::Acu, &[1, 2], &EngageParams::BASE).signature();
+        assert!(kite.kite > 300 && kite.focus == 0, "{kite:?}");
+        assert!(focus.focus > 500 && focus.kite == 0, "{focus:?}");
+        assert!(acu.acu > 300, "{acu:?}");
+    }
+
+    /// Phase 136 exit: in the 20-unit micro arena, after learning (the stand-in's habits
+    /// observed over 10 games, the shipped policy chosen for them) Nemesis's trade
+    /// efficiency against the kiting stand-in improves by at least 25 % on 30 held-out
+    /// games, and against every non-kiting stand-in it does not get worse.
+    #[test]
+    fn phase136_exit_kiting_trade_improves_25_percent_without_regressions() {
+        let rows = micro_arena::exit_rows(shipped_policy());
+        for r in &rows {
+            println!(
+                "{:<8} before {:>5} after {:>5} permille ({:+} permille) learned [{}] -> {}",
+                r.habit.name(),
+                r.before.efficiency_permille(),
+                r.after.efficiency_permille(),
+                r.gain_permille(),
+                r.learned.to_text(),
+                r.chosen.as_deref().unwrap_or("base")
+            );
+            // Each stand-in is recognised as its own class.
+            assert_eq!(r.chosen.as_deref(), Some(r.habit.name()), "{:?}", r.habit);
+            if r.habit == Habit::Kite {
+                assert!(r.gain_permille() >= 250, "kite gain {} permille < 250", r.gain_permille());
+            } else {
+                assert!(r.gain_permille() >= 0, "{:?} regressed: {} permille", r.habit, r.gain_permille());
+            }
+        }
+    }
+
+    /// One recorded synthetic-map game: hard AI (army 0) vs `nemesis` (army 1).
+    fn record_vs_hard(
+        seed: u64,
+        mut nemesis: ScriptedAi,
+        entries: Vec<crate::replay::NemesisEntry>,
+        ticks: u64,
+    ) -> (Replay, ScriptedAi) {
+        use crate::replay::{ReplayHeader, ReplayRecorder, SessionKind};
+        use crate::skirmish::{ArmySetup, GameOptions};
+        let (cat, map) = (crate::coach::suite::synthetic_catalog(), crate::coach::suite::synthetic_map("SYN_VALLEY"));
+        let setups = vec![
+            ArmySetup { name: "Human".into(), faction: 0, start: map.starts[0].1, team: 0 },
+            ArmySetup { name: "Nemesis".into(), faction: 1, start: map.starts[1].1, team: 1 },
+        ];
+        let header = ReplayHeader {
+            map_id: map.map_id.clone(),
+            seed,
+            setups: setups.clone(),
+            options: GameOptions::default(),
+            mods: vec![],
+            rules: crate::skirmish::RULES_VERSION,
+            mission: None,
+            build: crate::crash::build_id(),
+            mode: None,
+            session: SessionKind::Skirmish,
+            perspective: Some(0),
+            nemesis: entries,
+        };
+        let mut rec = ReplayRecorder::new(&map.map_id, seed, setups);
+        rec.set_session(SessionKind::Skirmish, Some(0));
+        let mut world = header.build_world(cat, &map, "micro test").unwrap();
+        let mut human = ScriptedAi::with_difficulty(0, Difficulty::Hard);
+        while world.tick() < ticks && world.result().is_none() {
+            let tick = world.tick();
+            for (army, ai) in [(0u8, &mut human), (1u8, &mut nemesis)] {
+                for cmd in ai.decide(&world) {
+                    rec.record(tick, army, &cmd);
+                    world.issue(army, cmd);
+                }
+            }
+            world.step();
+            rec.maybe_checkpoint(world.tick(), world.state_hash());
+        }
+        let mut rep = rec.finish(world.tick(), world.state_hash());
+        rep.header = header;
+        (rep, nemesis)
+    }
+
+    /// The learned policy in a full match: a Nemesis AI with the kite answer plays a
+    /// recorded synthetic game deterministically, its engagement layer acts and changes
+    /// play against the plain Nemesis, the replay verifies, the army's micro habits are
+    /// extracted from the replay (its backsteps are short moves away = kiting), and the
+    /// game re-plays live from the replay header alone.
+    #[test]
+    fn learned_policy_plays_a_full_match_and_replays_from_its_header() {
+        const TICKS: u64 = 7_000;
+        let row = shipped_policy().rows.iter().find(|r| r.class == "kite").unwrap().clone();
+        let model = super::super::build_model("Human", &[]);
+        let ai = || ScriptedAi::with_difficulty(1, Difficulty::Nemesis).with_nemesis(model.clone(), None, 0).unwrap();
+        let mut blob = model.to_bytes();
+        append_to_blob(&mut blob, &row);
+        let entry =
+            crate::replay::NemesisEntry { army: 1, plan: String::new(), seed: 0, context: String::new(), model: blob };
+        let (a, a_ai) = record_vs_hard(1361, ai().with_micro(row.params), vec![entry.clone()], TICKS);
+        let (b, _) = record_vs_hard(1361, ai().with_micro(row.params), vec![entry], TICKS);
+        assert_eq!((a.final_tick, a.final_hash), (b.final_tick, b.final_hash));
+        let stats = a_ai.micro_stats();
+        println!("layer in the match: {stats:?}, final tick {}", a.final_tick);
+        assert!(stats.backsteps > 0 || stats.holds > 0, "the layer acted: {stats:?}");
+        let (plain, plain_ai) = record_vs_hard(1361, ai(), Vec::new(), TICKS);
+        assert_eq!(plain_ai.micro_stats(), crate::skirmish_ai::engage::LayerStats::default());
+        assert_ne!(a.final_hash, plain.final_hash, "the policy changes play");
+        // Live re-play from the header entry alone.
+        let e = &a.header.nemesis[0];
+        let live_ai = ScriptedAi::with_difficulty(1, Difficulty::Nemesis)
+            .with_nemesis(super::super::PlayerModel::from_bytes(&e.model).unwrap(), None, e.seed)
+            .unwrap()
+            .with_micro(from_blob(&e.model).unwrap().params);
+        let (live, _) = record_vs_hard(1361, live_ai, Vec::new(), TICKS);
+        assert_eq!((live.final_tick, live.final_hash), (a.final_tick, a.final_hash));
+        // Extraction from the replay (re-simulated, hash-verified) is deterministic and
+        // sees the Nemesis army giving ground.
+        let (cat, map) = (crate::coach::suite::synthetic_catalog(), crate::coach::suite::synthetic_map("SYN_VALLEY"));
+        let g1 = extract_game_micro(&a, cat.clone(), &map, 1).unwrap();
+        let g2 = extract_game_micro(&a, cat, &map, 1).unwrap();
+        assert_eq!(g1, g2);
+        println!("nemesis micro in the match: {}", g1.to_line());
+        assert!(g1.contact_orders > 0 && g1.kite_orders > 0, "{g1:?}");
+    }
+
+    #[test]
+    fn storage_save_load_forget_and_consent_gate() {
+        let dir = super::super::tests::temp_nemesis_dir("micro136");
+        assert_eq!(load_micro_in(&dir, "P").unwrap(), None);
+        let mut m = MicroModel::new("P");
+        m.add_game(GameMicro { digest: "x".into(), contact_orders: 100, kite_orders: 50, ..Default::default() });
+        save_micro_in(&dir, &m).unwrap();
+        assert_eq!(load_micro_in(&dir, "P").unwrap(), Some(m));
+        assert_eq!(stored_policy(&dir, "P").unwrap().class, "kite");
+        assert!(menu_policy(&dir, "P").is_none(), "no consent, no policy in menu matches");
+        super::super::session::set_consent(&dir, "P", true).unwrap();
+        assert_eq!(menu_policy(&dir, "P").unwrap().class, "kite");
+        assert!(forget_micro_in(&dir, "P"));
+        assert!(stored_policy(&dir, "P").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

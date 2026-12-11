@@ -5664,22 +5664,33 @@ fn build_skirmish_from_menu(
     // or the base portfolio without one; the snapshot goes into the replay header.
     let nem_armies: Vec<crate::skirmish::ArmyId> =
         levels.iter().filter(|l| l.1 == Difficulty::Nemesis).map(|l| l.0).collect();
-    let (nem_setups, strength) = if nem_armies.is_empty() {
-        (Vec::new(), 100)
+    let (nem_setups, strength, micro) = if nem_armies.is_empty() {
+        (Vec::new(), 100, None)
     } else {
         let dir = crate::nemesis::nemesis_dir();
         let prefs = crate::nemesis::session::Prefs::load(&dir);
         let profile = prefs.profile_for(&crate::settings::input_settings().player_name);
-        (crate::nemesis::session::menu_setups(&dir, &profile, &nem_armies, session.world.seed()), prefs.strength)
+        let setups = crate::nemesis::session::menu_setups(&dir, &profile, &nem_armies, session.world.seed());
+        // Phase 136: the learned engagement policy rides along with a model setup.
+        let micro = if setups.is_empty() { None } else { crate::nemesis::micro::menu_policy(&dir, &profile) };
+        (setups, prefs.strength, micro)
     };
     if let Some(rec) = session.recorder.as_mut() {
         rec.nemesis = crate::nemesis::session::entries(&nem_setups);
+        if let Some(row) = &micro {
+            crate::nemesis::micro::attach_to_entries(&mut rec.nemesis, row);
+        }
     }
     let ais = levels
         .iter()
         .map(|&(army, d)| match d {
             Difficulty::Nemesis => {
-                crate::nemesis::session::equip(army, nem_setups.iter().find(|s| s.army == army), strength)
+                let setup = nem_setups.iter().find(|s| s.army == army);
+                let ai = crate::nemesis::session::equip(army, setup, strength);
+                match (&micro, setup) {
+                    (Some(row), Some(_)) => ai.with_micro(row.params),
+                    _ => ai,
+                }
             }
             d => ScriptedAi::with_difficulty(army, d),
         })
