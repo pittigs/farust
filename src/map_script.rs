@@ -1347,16 +1347,25 @@ impl MapScriptRuntime {
             .and_then(|p| std::fs::read(p).ok())
             .map(|b| String::from_utf8_lossy(&b).into_owned())
             .unwrap_or_default();
-        // Discover `*_options.lua` in map folder if present.
-        let opt_src = std::fs::read_dir(&info.map_dir)
-            .ok()
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|e| e.path())
-            .find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().to_ascii_lowercase().ends_with("_options.lua")))
-            .and_then(|p| std::fs::read(p).ok())
-            .map(|b| String::from_utf8_lossy(&b).into_owned());
+        // Discover `*_options.lua` in map folder if present (sorted for cross-OS determinism).
+        let opt_src = {
+            let mut opt_paths: Vec<PathBuf> = std::fs::read_dir(&info.map_dir)
+                .ok()
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.file_name().is_some_and(|n| n.to_string_lossy().to_ascii_lowercase().ends_with("_options.lua"))
+                })
+                .collect();
+            opt_paths.sort();
+            opt_paths
+                .into_iter()
+                .next()
+                .and_then(|p| std::fs::read(p).ok())
+                .map(|b| String::from_utf8_lossy(&b).into_owned())
+        };
         self.run_init_sources(world, &scen_src, &save_src, opt_src.as_deref(), script_src, &BTreeMap::new());
     }
 

@@ -20,6 +20,24 @@ of every phase are in `docs/PLAN.md`.
   include the desktop file, AppStream metadata and icons under `share/`. Both AUR packages
   were built with `makepkg` and run locally; the other channels and clean-VM installs are
   untested. Manual submission steps: `docs/RELEASE.md`.
+- **Phase 114: platform proof** (no rules or protocol change). New `farust platform-proof`
+  (`run`, `record-match`, `verify-match`, `compare`, `display-probe`) and the workflow
+  `.github/workflows/platform-proof.yml`:
+  - Linux x86_64/ARM64, Windows x86_64/ARM64 and macOS ARM64/x86_64 run the same eight
+    deterministic scenarios without game data. These include the golden pins, a synthetic
+    AI match played to its result, and an 18000-tick three-faction content match.
+  - The same platforms replay two recorded loopback lockstep matches and check every
+    per-turn hash. This is replay-equivalence, not a live cross-OS match.
+  - A final job requires one hash everywhere and the pins from `tests/golden-hashes.txt`.
+  - Display checks: HiDPI and multi-monitor layout tests on synthetic monitors, and a window
+    start-up probe under Xvfb and headless weston.
+  - The workflow has not run on GitHub yet. Locally, glibc and musl builds agree on every
+    sim hash.
+  - Found and documented, not fixed (it needs a rules change): the Lua VM's
+    trig/exp/pow functions use the host libm, which differs between platforms (glibc and
+    musl already differ).
+  - Small fixes: lobby rows follow DPI changes; the menu falls back to a software GPU
+    adapter; map option files are picked in sorted order.
 - **Phase 117: opt-in anonymous telemetry & perf dashboards** (no rules or protocol change;
   settings schema 19). Strictly **off by default** (`telemetry=false`, `telemetry_url=` empty
   with no hard-coded production server; Options → Network, `FARUST_TELEMETRY`,

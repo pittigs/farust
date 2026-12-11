@@ -831,6 +831,13 @@ bumps `SIM_VERSION`, re-baselines golden hashes deliberately, and keeps
   has no MinGW linker (`mingw-w64-gcc`, needs sudo) and no aarch64 runner/qemu. With
   the linker: `cargo build --release --target x86_64-pc-windows-gnu`, then
   `wine farust.exe join 127.0.0.1:PORT` against a Linux host and compare hashes.
+- Status 2026-12-11:
+  - Windows is built natively in CI (Phase 166) and has run on a Windows-on-ARM laptop
+    (Phase 177).
+  - The cross-platform hash proof is the Phase 114 workflow (written, not yet run).
+  - Phase 114 found one gap in the determinism audit above: the Lua VM's trig, exp and pow
+    functions (map scripts run in the sim) use the host libm, whose results differ between
+    platforms. Details in Phase 114.
 
 ### Phase 57 — CI, packaging & 1.0 (done locally; CI run needs a remote)
 - `.github/workflows/ci.yml`: on every push/PR, `cargo test --release` on Linux x86_64 +
@@ -1103,12 +1110,20 @@ one concrete exit check. Open items of 38/45/46/55/56/57 are folded in below.
 
 ### Arc I — Ship 1.0 (63–66)
 
-### Phase 63 — Cross-platform lockstep proof (planned; closes 56)
+### Phase 63 — Cross-platform lockstep proof (taken over by Phase 114, 2026-12-11: CI replay-equivalence workflow written, not yet run; live three-OS match open)
 - Windows build via MinGW (local) and CI artifacts; CI job that runs a 3-peer
   loopback match with one peer per OS-built binary where runners allow (or a
   scripted Linux host + Windows/Wine + macOS artifact matrix job).
 - Exercise WinMM / CoreAudio sinks on real machines; fix device-change handling.
 - Exit: Linux host + Windows client + macOS client end a headless match on one hash.
+- Status 2026-12-11 (Phase 114):
+  - `.github/workflows/platform-proof.yml` records a loopback lockstep match on Linux.
+  - Linux x86_64/ARM64, Windows x86_64/ARM64 and macOS ARM64/x86_64 each replay it with
+    every per-turn hash checked, and run the same scenario set; a final job requires one
+    hash everywhere.
+  - That is replay-equivalence, not a live three-OS match, and it has not run on GitHub
+    yet. The live match stays with the owner (Phase 157).
+  - The Windows build no longer needs MinGW: CI builds it natively (Phase 166/177).
 
 ### Phase 64 — Rejoin everywhere (done; closes 45 limits)
 - Every host accepts rejoins, AI hand-backs and late observers (`src/net/rejoin.rs`):
@@ -5340,10 +5355,132 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
   - Rootless Docker hides client IPs (documented). No built-in community server is listed
     until one runs (frontierrift.eu has no server).
 
-### Phase 114 — Platform proof (claimed 2026-12-11, overnight batch in progress; closes 63)
+### Phase 114 — Platform proof (workflow written 2026-12-11, not yet run on GitHub; replay-equivalence instead of a live cross-OS match; live cross-machine match open)
 - Close Phase 63 with CI artifacts: Linux/Windows/macOS lockstep on one hash, ARM64
   Linux, Wayland/X11 matrix, HiDPI and multi-monitor checks.
 - Exit: the Phase 63 exit plus an ARM64 Linux client in the same match.
+- **What "in the same match" means here.** GitHub runners cannot reach each other, so no
+  live cross-OS match runs in CI. Instead, one Linux runner plays real TCP-loopback lockstep
+  matches. Every platform then replays those exact recorded commands and checks every
+  per-turn hash against the recording. That proves each platform would have stayed in sync
+  as a client in that match (**replay-equivalence**). It is not a live match between two
+  operating systems, so a desync caused by the transport itself would not show up here.
+  The live check stays with the owner (Phase 157: Windows laptop ↔ the second machine).
+- **`farust platform-proof`** (`src/platform_proof.rs`), no FA data (`FA_PATH=/nonexistent`):
+  - `run [--threads 1,4] [--golden tests/golden-hashes.txt] [--label L] [--out F] [--json]`
+    runs 8 scenarios, each at every listed thread count; any thread-count difference
+    fails. Hashes are taken at fixed ticks:
+    - `sim.selftest_10k`: the Phase 4 sim (= `sim-run --ticks 10000 --hash`), pinned.
+    - `ai.hard52_vs_normal_4242` and `ai.hard_vs_normal_4242`: the two golden AI matches
+      (test catalog, 3000 ticks), pinned. Too short to fight (0 shots), so they are not the
+      combat coverage.
+    - `skirmish.synth_probe_ai_to_result`: hard vs hard AI on the synthetic probe map,
+      played to its result (tick 17115, 2130 shots, 147 kills).
+    - `content.three_factions_ai_18000`: Bloom vs Lattice vs Rustborn from
+      `content/farust-content`, three hard AIs, 18000 ticks (8494 shots, 701 kills). This
+      and the match above cover pathfinding, economy, combat and the AI.
+    - `pathing.choke_crowd`: the Phase 98 200-unit choke crowd.
+    - `math.primitives_and_mapgen`: `atan2_mrad`, `isqrt`, `quantize` and a generated
+      5 km map (every file hashed).
+    - `advisory.lua_host_libm`: see the hazards below. Its differences warn, never fail.
+  - `--golden` compares the pinned scenarios with `tests/golden-hashes.txt`, read at run
+    time, so the Phase 152 rules bump only needs the usual re-baseline. The check runs
+    after the report is written, so a failing platform still uploads its hashes.
+  - `record-match --out DIR [--ticks 9000] [--content-ticks 9000]` plays two real lockstep
+    matches over TCP loopback, with AIs issuing commands through `LockstepCore`, and checks
+    that every peer ends on the host's hash. The two matches:
+    - 2 AI players + 1 live observer on the synthetic probe map;
+    - 3 AI players on the content factions.
+
+    It writes each command stream as a `.farust-replay`, the per-turn hash trail as
+    `.turns.txt`, and a `manifest.json` with SHA-256s.
+  - `verify-match --dir DIR [--threads 1,4]` re-simulates each recording and checks the
+    SHA-256s, **every** recorded turn hash (3000 per match) and the final hash.
+  - `compare --golden F --proof A.json… --matches M.json…` fails unless every platform has
+    the same final hash and every checkpoint in every scenario, the same per-turn result in
+    every recording, and the golden pins. It writes a Markdown summary for the CI job page.
+  - `display-probe [--expect-backend wayland|x11|any] [--size WxH]` starts
+    `farust menu --probe-startup` (a real window and GPU). It reads the new
+    `farust-display-probe-1` line (backend, adapter, physical size, OS scale factor, UI
+    scale, logical canvas, monitor list) and checks it.
+- **Workflow** `.github/workflows/platform-proof.yml` (new file; existing workflows untouched).
+  Triggers: pushes to `main` / `roadmap-*`, PRs, weekly, manual.
+  - `record-lockstep` (ubuntu-latest) records the two matches.
+  - `platform-matrix` covers linux x86_64 (`ubuntu-latest`), linux ARM64
+    (`ubuntu-24.04-arm`), windows x86_64 and ARM64 (`windows-latest`, `windows-11-arm`), and
+    macOS ARM64 and x86_64 (`macos-latest`, `macos-15-intel`). Each runs `run` and
+    `verify-match` at 1 and 4 threads and uploads the JSON, even when a check fails.
+  - `verify-all-platforms` runs `compare` over all six and fails on any difference or
+    missing platform.
+  - `linux-display` (independent of the verdict) runs the `display::` tests and the
+    display probe under Xvfb (X11) and `weston --backend=headless` (Wayland, scale 1 at
+    1280×800 and scale 2 at 1920×1080) with Mesa software Vulkan.
+- **HiDPI / multi-monitor** (`src/display.rs`):
+  - The UI-scale and logical-canvas maths goes through the real `settings::effective_ui_scale`.
+    It is tested for 8 resolutions × 12 scale factors (including 0, negative, NaN, ∞) × every
+    UI-scale preset.
+  - The real HUD (both themes) and the main menu and Options screens get a layout check
+    (no clipped or overlapping widgets, nothing drawn outside the window) on seven synthetic
+    monitors: 1×, 1.25×, 1.5×, 2×, ultrawide and handheld.
+  - Monitor-placement helpers (bounds, window ownership, clamping, mixed-DPI drag) are
+    unit-tested on synthetic layouts, including negative origins, portrait and an unplugged
+    monitor. They are a tested model: the client does not place its window with them yet.
+- **Small fixes found on the way** (no sim change):
+  - The menu recomputes lobby rows on `ScaleFactorChanged`; before, rows were recomputed
+    only on `Resized`.
+  - The menu window falls back to a software adapter when no hardware adapter exists
+    (headless runners); before, it failed.
+  - `map_script` sorts `*_options.lua` candidates before taking the first (directory order
+    depends on the file system; this only matters when a map folder has two).
+  - `skirmish::tests::{ty, test_catalog, test_world}` moved unchanged into a non-test
+    `skirmish::synthetic` module (re-exported from `tests`) so the command can use them.
+- **Verified locally (Linux x86_64, glibc):**
+  - `sim-run --ticks 10000 --hash` = `35db8f2bd7a6faf2`, and all three golden pins match.
+  - `run` at threads 1,4 and 2,8 gives identical hashes.
+  - Two `record-match` runs give byte-identical replays and turn trails.
+  - `verify-match` at 1, 2 and 4 threads: 2 × 3000 turns in sync.
+  - `compare` passes on the real reports and fails on a hash changed by one bit.
+  - Second-libc data point: the `x86_64-unknown-linux-musl` build (static; a different
+    libc, libm and allocator; same CPU) matches every scenario, replays the glibc recording
+    with every turn in sync, and records byte-identical replays itself.
+  - `display-probe` on this desktop: Wayland and X11 (XWayland), real GPU, scale 1.
+  - Not available here without sudo: qemu (no aarch64 run), a mingw linker or Windows SDK
+    (wine is installed, but there was no Windows binary to run), Xvfb and weston (so the
+    headless-compositor and software-adapter paths are unrun).
+  - The workflow has never run: it was written before being pushed and only checked as
+    YAML. Runner labels, weston flags and the Mesa packages are untested.
+- **Determinism hazards found** (review of the sim modules: floats, `HashMap`, `usize`,
+  `cfg`, unstable sorts, `read_dir`):
+  - **Lua host libm (real, not fixed).** The Lua VM's `math.sin/cos/tan/atan/atan2/log/exp/pow`
+    and the `^` operator call the platform libm. Map scripts run inside the sim
+    (`map_script`), and these functions are not correctly rounded. Locally, glibc and musl
+    already differ on sin, cos, tan, atan, atan2, exp and pow for the probe's 4107 inputs
+    (only `ln` agreed). A map script that feeds such a value into sim state can therefore
+    desync Windows vs macOS vs Linux, and also the static musl server build (Phase 157)
+    vs a glibc desktop. The fix is a pure-integer or bundled correctly rounded math library
+    for the VM. That would change script results, so it needs a rules bump and was left to
+    the owner. `advisory.lua_host_libm` will show which platforms differ once CI runs.
+  - **Case-insensitive path lookups** (`scenario.rs`, `mods.rs`, `map_script.rs`) take the
+    first directory entry that matches. This is only ambiguous when two names differ only
+    by case, which cannot happen on default Windows or macOS file systems. Low risk, not
+    changed.
+  - No problem found in the rest:
+    - No `HashMap`/`HashSet` in sim code.
+    - No `cfg(target_…)` in sim code.
+    - `state_hash` casts every length to a fixed width.
+    - Runtime floats are only the IEEE-exact `+ − × ÷`, `round` and the two correctly
+      rounded `sqrt`s; Rust does not contract them to FMA.
+    - Every `sort_unstable_by_key` in the sim has a unique key (it ends in an id). Rust's
+      unstable sort is deterministic across platforms, so the residual risk is only a
+      future change to std's algorithm, and only with non-unique keys.
+    - The Elo `powf` is in tuning reports only.
+- **Open:**
+  - The first GitHub run of `platform-proof.yml`, and its ARM64 Linux, Windows and macOS
+    results.
+  - A live cross-machine, cross-OS match (Phase 157 runbook; owner).
+  - Real HiDPI panels, fractional-scale Wayland compositors and real multi-monitor desks.
+  - The Lua libm fix (rules change).
+  - WinMM / CoreAudio on real machines (Phase 63 item; outside this phase).
 
 ### Phase 115 — Localization of farust strings (done 2026-12-09: catalogue at 100 % in 11 languages, loc-lint clean)
 - All engine-owned strings (menus, campaign shell, errors) in translatable files, with

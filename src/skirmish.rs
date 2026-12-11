@@ -13037,8 +13037,10 @@ impl Skirmish {
     }
 }
 
-#[cfg(test)]
-pub(crate) mod tests {
+/// Synthetic red-vs-blue catalog and two-army world (no Forged Alliance data). Used by the
+/// unit tests (re-exported from `tests`) and by `farust platform-proof` (Phase 114), so the
+/// cross-platform determinism proof runs the same worlds the golden-hash tests pin.
+pub(crate) mod synthetic {
     use super::*;
 
     pub(crate) fn ty(id: &str, role: Role, hp: i64, speed: i64, dmg: i64, range: i64) -> UnitType {
@@ -13330,6 +13332,12 @@ pub(crate) mod tests {
         )
         .unwrap()
     }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    pub(crate) use super::synthetic::{test_catalog, test_world, ty};
+    use super::*;
 
     #[test]
     fn bubble_shield_absorbs_damage_and_upgrades_preserve_position() {
