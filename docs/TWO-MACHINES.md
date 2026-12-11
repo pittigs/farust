@@ -30,6 +30,13 @@ refused before the first tick with the files named (see "Data check" below).
 
   Its `sim-run --ticks 10000 --hash` must equal the desktop build's (checked in Phase 157).
 
+  Known hazard (Phase 114): the Lua VM's `math.sin/cos/tan/atan/atan2/exp/pow` (and `^`)
+  use the host C math library. musl and glibc give different last bits, and so will
+  Windows and macOS. Stock FA maps have played in sync so far (Phase 157), but a map
+  script that feeds trig results into the game can desync a musl peer against a glibc,
+  Windows or macOS peer. If a match desyncs on one map only, suspect this first and note
+  the map in `docs/PLAN.md`.
+
 ## 2. Game data on a server
 
 A headless peer needs only the archives the simulation reads plus the maps (about 3.5 GB
@@ -158,6 +165,23 @@ Record each match as one row in `docs/PLAN.md` (Phase 157) with both RESULT line
 For 9–10 both players use the menu (Multiplayer → host / join), play a full game, and
 then open each other's `.farust-replay` (it must play to the same final hash on the other
 OS build).
+
+## 8. What CI already proves (Phase 114) and what it does not
+
+`.github/workflows/platform-proof.yml` records two lockstep matches over loopback on Linux.
+Linux x86_64/ARM64, Windows x86_64/ARM64 and macOS ARM64/x86_64 each replay them and check
+every per-turn hash. It is **replay-equivalence**: every OS build computes the same game
+from the same commands. It is **not** a live match between machines: transport, NAT,
+timing, reconnect and real input are only covered by the runbook above. The same check can
+be run by hand between any two builds:
+
+```sh
+farust platform-proof record-match --out rec      # on <A>
+# copy rec/ to <B>, then there:
+farust platform-proof verify-match --dir rec      # every turn must be in sync
+farust platform-proof run --out proof-B.json      # and on <A>: --out proof-A.json
+farust platform-proof compare --golden tests/golden-hashes.txt --proof proof-A.json proof-B.json
+```
 
 ## Troubleshooting
 
