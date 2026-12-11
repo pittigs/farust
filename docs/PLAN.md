@@ -8461,10 +8461,13 @@ challenge solutions gold). 1 thread == 8 threads: all challenge hashes identical
 - Formation shape: Cybran and Bloom blocks still drift (RMS 1.92 / 1.97 of 6.93; before
   1.78 / 1.86): back-row members (Cybran URL0111 / URL0205) trail their trail slot by up to
   5 units over an 80-unit move although they are faster than the formation. Sim-side
-  (`formation.rs` catch-up); for Phase 152 to decide.
+  (`formation.rs` catch-up); for Phase 152 to decide. Phase 152 (2026-12-12): cause found
+  (the slowest member starts behind its slot and can never close it), FA's rule not in the
+  install's data; still open.
 - For Phase 152 (sim): hover / VTOL aircraft still move straight at their point while the
   hull turns (sideways slide at queued corners; FA flies the turn); units stopping in
-  range of a build / reclaim / attack target still halt from speed in one tick.
+  range of a build / reclaim / attack target still halt from speed in one tick. Both done in
+  Phase 152 (the stop in rules 31, the corners in rules 32).
 - Experimental walkers (UAL0401, URL0402, XRL0403, XSL0401) and XRL0305: the drawn foot
   slides about as fast as the body at every stride scale (their clips move the body rather
   than plant a foot in the audit's measure); render-only, needs a closer look with clips.
@@ -8472,7 +8475,7 @@ challenge solutions gold). 1 thread == 8 threads: all challenge hashes identical
   bones are not driven separately.
 - FA's engine reset time for mobile turrets is not in the Lua; farust keeps its 4 s hold.
 
-### Phase 152 — Gameplay parity leftovers (leftovers claimed 2026-12-11, overnight batch in progress; partial 2026-12-10: items 1–5, 7 and one Phase 151 leftover done; item 6 measured, not adopted; two Phase 151 movement leftovers open; rules 31)
+### Phase 152 — Gameplay parity leftovers (partial 2026-12-12: items 1–5, 7 and two Phase 151 leftovers done — hover / VTOL corners in rules 32; item 6 measured, not adopted; formation catch-up drift open: FA's rule is not in the install's data; rules 32)
 - Small known gaps against FA collected during 97, 144 and 145, done together so replays
   break once: the ACU death nuke's outer ring (5000 damage to radius 40); energy and mass
   stall scaling everything proportionally instead of all-or-nothing upkeep; adjacency
@@ -8563,8 +8566,10 @@ tolerance (`docs/balance/phase152_gameplay_parity.txt`; test
    its build / reclaim / attack target, or told to stop) braked its speed as a number but its
    position halted within a tick; it now moves on along its heading at the braked speed
    (`MaxBrake`, never onto a blocked cell). Row: UEL0201 braking distance (ref 1.70 m =
-   `MaxSpeed² / 2 MaxBrake`, engine 1.53 m, within one tick). **Open:** hover / VTOL aircraft
-   still slide sideways at queued corners; Cybran / Bloom formation catch-up drift.
+   `MaxSpeed² / 2 MaxBrake`, engine 1.53 m, within one tick). Done 2026-12-12 (rules 32):
+   hover / VTOL aircraft fly queued corners instead of sliding sideways (see *Movement
+   leftovers* below). **Open:** Cybran / Bloom formation catch-up drift (cause found, FA's
+   rule not established; see below).
 
 **FA vs FA** (hard AI, 5 maps × seeds 1–20 × 2 sides = 200 games per pairing; win % of the
 first faction; per-game results with hashes in `docs/balance/phase152_{uef,cybran,aeon}_ff_seeds1-20.json`;
@@ -8650,9 +8655,112 @@ over their build time), teleport charge and air-staging repair to the efficiency
 a loss, two UEF wins draws), so they stay first-come; Rustborn salvage / Bloom layer projects
 were not converted (content-faction balance).
 
+**Movement leftovers (2026-12-12, rules 32).** Branch `t3/phase-152-movement-leftovers` (from
+`roadmap-28-57` at `2350fb3`). `RULES_VERSION` 31 → 32, legacy entry 31 → `2350fb3` (the
+`roadmap-28-57` tip this branched from, the last rules-31 commit; re-point it if more rules-31
+merges land first). `PROTOCOL_VERSION` unchanged. Golden pins all unchanged (`sim.selftest_10k`
+`35db8f2bd7a6faf2`, `ai.hard52_vs_normal_4242` `3ec3a211ef82bf93`, `ai.hard_vs_normal_4242`
+`aab91d9762e6cd5b`: the test catalog has no hover aircraft); `tests/golden-hashes.txt` rules line
+32 via `scripts/golden-rebaseline.sh`. Balance samples `base_rules = 32` (`balance-patch run
+balance/samples/sample-striker-v1.0.0 --synthetic`: all gates pass). FA source for both items:
+the engine's own blueprint field help, which `MohoEngine.dll` carries as strings next to each
+field name (`RUnitBlueprintAir`, `RUnitBlueprintPhysics`), and `lua/formations.lua`.
+
+1. *Hover / VTOL aircraft at queued corners — done.* The hover branch of the flight model
+   (transports, cruising gunships, CZAR-style hover attackers, pod drones) moved straight at
+   each point while only the hull turned at its turn rate, so at a queued corner the ground
+   velocity swung round within one tick and the craft slid sideways at full speed. FA:
+   `KMove` "Controller proportional parameter for horizontal motion", `KMoveDamping`
+   "Controller damping parameter for horizontal motion", `KTurn` / `KTurnDamping` the same
+   "for heading changes" — horizontal motion and heading are two separate controllers, so the
+   velocity is steered and cannot jump (and the hull may lead or trail it). Now last tick's
+   ground velocity changes by at most the craft's acceleration per tick (`MaxAirspeed ×
+   KMove`, the value Phase 59 already used for speed changes; `MaxBrake` when slowing); a point
+   counts as reached when the tick's step passes it (within a quarter of that change), a queued
+   point carries the rest of the tick on along the velocity, a point overflown by more than 60°
+   is turned back onto at stopping speed (no orbiting), and a craft hovering over its attack
+   target brakes onto it. Test `hover_aircraft_fly_queued_corners_with_continuous_velocity`
+   (east 80 m, queued 80 m north; `UEA0203` / `UEA0107` blueprint values), before → after:
+
+   | | UEA0203 (T1 gunship) | UEA0107 (T1 transport) |
+   |---|---|---|
+   | largest velocity change in one tick (mm / tick; acceleration 96 / 95) | 972 → 96 | 1096 → 106 |
+   | largest turn of the travel direction in one tick | 53.3° → 6.7° | 73.8° → 7.8° |
+   | peak sideways speed after the corner (× `MaxAirspeed`) | 0.99 → 0.43 | 0.98 → 0.47 |
+   | sideways travel after the corner | 7.6 → 6.0 m | 4.7 → 4.3 m |
+   | swing past the corner | 0 → 10.3 m | 0 → 7.0 m |
+   | ticks to the end point | 146 → 156 | 171 → 179 |
+
+   The 106 is the last braking step onto the end point, shortened by rounding. What is not
+   established: the controllers' exact law and gains (the turn's radius and how the hull
+   aims during it are farust's approximation — the hull still turns at the Phase 59
+   `KTurn`-derived rate towards the point), and `StartTurnDistance` ("Distance from target at
+   which to start turning to align with it", 5 for gunships, 10 for transports) is not used:
+   its text does not say whether it applies to queued waypoints. No FA capture to compare the
+   track against. `motion-audit --all` (before → after, all within tolerance): air-vtol
+   braking ratio changes ≤ 0.07 (`URA0401` / `XAA0305` 1.03 → 1.10, `UAA0310` 1.10 → 1.05,
+   Bloom / Rustborn sky pods and rotors 1.00 → 1.03), `UAA0310` jerk 1.00 → 1.03; the same
+   three rows fail before and after (`UEL0106` foot slide, render-side; the Cybran / Bloom
+   group shape).
+2. *Cybran / Bloom formation catch-up drift — open; cause found, FA's behaviour not
+   established.* Traced in `motion-audit --groups`: it is not a member that falls behind
+   during the move. The formation marches at its slowest member's speed and its anchor starts
+   far enough forward that nobody begins *ahead* of its moving slot, so members that start
+   behind their slot (the block is re-ranked: direct fire to the front) must catch up at their
+   own speed surplus — and the slowest member has none. Cybran: `URL0202` (2.7 m/s = the
+   formation's speed) starts 20.2 m behind its slot and is still 20.3 m behind after 30 s;
+   `URL0205` / `URL0111` (2.9 m/s) start 14.6 m behind and close at 0.2 m/s (≈ 72 s). Bloom:
+   `BLOOM_BOOMER_POD` (2.4 m/s = formation) 8.7 m → 8.9 m after 30 s, `CARAPACE` /
+   `SPORE_BEARER` / `STRANGLER_VINE` (2.6 m/s) 14–17 m closing at 0.2 m/s. The others settle
+   within ~30 s, so the block's offsets drift (RMS 1.92 / 1.97, tolerance 1.73). What FA does
+   with members out of position (formation waits, forms up first, or neither) is engine code:
+   `formations.lua` only returns slot tables `{x, z, categories, n, rotate}` — the 4th value is
+   named `delay` in `BlockFormation` (`0.1 + row × 3`) and is the row index in the Attack /
+   Growth builders, undocumented — and the DLL's strings say nothing about formation speed or
+   catch-up. So no sim change. Measured, not adopted: the anchor slowing so that any member
+   more than one spacing behind closes at `lag / 10` (clamped to half the formation speed):
+   shape RMS Cybran 1.92 → 0.00, Bloom 1.97 → 0.00, but Bloom push overshoot 0.6 % → 12.4 %
+   (fails 5 %) and Aeon / Seraphim jitter 0 → 0.40 reversals per member. Test
+   `open_formation_slowest_member_never_closes_a_start_lag` pins today's behaviour (a 3 m/s
+   member ranked to the front from the back row: 17.0 m behind at 3 s, 17.1 m at 30 s; the
+   faster members settle to 0), so a fix updates it on purpose.
+
+**FA vs FA, rules 31 → 32** (hard AI, the same 5 maps × seeds 1–20 × 2 sides = 200 games per
+pairing; win % of the first faction; per-game results with hashes in
+`docs/balance/phase152_{uef,cybran,aeon}_ff_seeds1-20_rules32.json`):
+
+| pairing | rules 31 (base `2350fb3`) | rules 32 | games with a different hash | outcomes changed |
+|---|---|---|---|---|
+| UEF beats Cybran | 1.0 (2-198-0) | 1.0 (2-198-0) | 6 | 0 |
+| UEF beats Aeon | 11.0 (22-178-0) | 10.5 (21-178-1) | 13 | 3 |
+| UEF beats Seraphim | 33.0 (66-132-2) | 32.0 (64-131-5) | 47 | 14 |
+| Cybran beats Aeon | 90.5 (181-19-0) | 90.5 (181-19-0) | 11 | 0 |
+| Cybran beats Seraphim | 100.0 (200-0-0) | 100.0 (200-0-0) | 5 | 0 |
+| Aeon beats Seraphim | 87.0 (174-26-0) | 87.0 (174-26-0) | 7 | 0 |
+
+The rules-31 base build reproduces all 1 200 games of the Phase 152 table above bit for bit
+(`phase152_*_ff_seeds1-20.json`), so every changed game is this change: 89 of 1 200 games
+differ (those where hover aircraft fly), 17 outcomes change, every pairing moves ≤ 1 point —
+within noise. Reported, not tuned. Content factions not re-measured (their sky pods / rotors
+change too).
+
+**Checks (rules 32).** `cargo fmt --all --check` and `cargo clippy --release --all-targets --locked -j 6 -- -D
+warnings` clean. `FA_PATH=/nonexistent cargo test --release --locked -j 6` (as CI): 1408 passed,
+0 failed, 11 ignored. With the FA install: 1408 passed, 0 failed, 11 ignored on the second run;
+the first run had one failure, `perf_cmds::tests::hud_profile_reports_spans_and_budgets`
+("missing span hud.build: []" — an empty span list from the process-wide profiler), which
+passes alone 3 / 3 and in both other full runs: a test-ordering race, not this change.
+Perf gate (`FA_PATH=/nonexistent taskset -c 0 target/release/farust perf-budget --check
+tests/perf-budget-baseline.json`): PASS, frame ms −0.2 … −1.4 %, heap unchanged; `menu_shell`
+reported "hash changed" because the menu draws `v{RULES_VERSION} / v{PROTOCOL_VERSION}` (the
+rules-31 base build shows no change), so the baseline was refreshed with
+`scripts/perf-budget-rebaseline.sh` in its own commit (rules_version 32, `menu_shell` digest
+`ef3fd33c2b9a9188` → `ef3fab3c2b9a4d90`; frame times within ±2 % of the old values, no
+slowdown absorbed). `motion-audit --all`: see movement leftover 1.
+
 **Open.**
-- Item 6; the two Phase 151 movement leftovers; the four first-come consumers above; the
-  timed rings of `XSB2401` (applied at once); strategic nukes still skip friendly units (FA:
+- Item 6; the formation catch-up drift (movement leftover 2 above); the four first-come
+  consumers above; the timed rings of `XSB2401` (applied at once); strategic nukes still skip friendly units (FA:
   `DamageArea(…, true, true)`); `MaxBuildDistance` engine default (item 5).
 - The farust AI over-commits (it starts projects regardless of its efficiency, where FA's own
   AI builders wait for `GreaterThanEconEfficiencyOverTime`, mass 0.9 in 124 `AIBuilders`
