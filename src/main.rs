@@ -165,6 +165,8 @@ mod steam_client;
 mod steam_net;
 mod strategic_icons;
 mod structure_idle;
+mod telemetry;
+mod telemetry_server;
 mod templates;
 mod terrain;
 mod terrain_audit;
@@ -302,6 +304,7 @@ pub const USAGE: &[&str] = &[
     "  farust replay <verify|play> <FILE> [GAME_DIR] [--speed N] [--mute] [--size WxH] [--snapshot OUT.png] [--snapshot-ticks N] [--caster graphs,pip,follow[=ID|acu:A],pov=A,series=value|mass|energy|units]",
     "  farust legacy <list | which FILE | fetch RULES | verify FILE [GAME_DIR] | play FILE [GAME_DIR] | clean [RULES]> [--build-from-source] [--repo DIR] [--commit SHA] [--jobs N]   (Phase 96: replays of older sim rules via archived builds)",
     "  farust update-check [--force] [--url URL]     (Phase 96: is a newer release published? one GET to GitHub)",
+    "  farust telemetry <status | show [--compact] | clear | flush [--url URL] | schema | sample-session [--seconds S] | serve [--bind ADDR] [--store DIR] [--retention-days N] | dashboard --store DIR --out FILE.html>  (Phase 117: opt-in anonymous perf/crash telemetry & self-hostable dashboard)",
     "  farust replay index [GAME_DIR] [--vault DIR] [--search TEXT] [--map M] [--player P] [--faction F] [--winner W] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--no-sim] [--rebuild] [--json]",
     "  farust playtest <list [--open]|show ID|export [--out FILE]|close ID [--note TEXT]|reopen ID|open ID [--snapshot OUT.png] [--size WxH] [GAME_DIR]>   (Phase 147: in-match problem reports, F9 in a match)",
     "  farust side-by-side <SHOT_ID|list|all> [GAME_DIR] [--fa FILE] [--farust FILE] [--out FILE.png] [--report FILE] [--size WxH] [--json] [--no-render]   (Phase 148: FA reference shots vs farust, docs/REFERENCE-SHOTS.md)",
@@ -621,6 +624,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "desync-bisect" => desync_bisect::cmd_desync_bisect(args),
         "legacy" => legacy::cmd_legacy(args),
         "update-check" => update_check::cmd_update_check(args),
+        "telemetry" => telemetry::cmd_telemetry(args),
         "steam-status" | "steam-smoke" => steam_net::cmd_steam(args),
         "skirmish" => cmd_skirmish(args),
         "play" => cmd_play(args),

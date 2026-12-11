@@ -3555,7 +3555,7 @@ pub fn run_play_window(
     let event_loop = EventLoop::new().map_err(|e| format!("failed to create event loop: {e}"))?;
     let mut app = PlayApp::new(game_dir, session, map, meshes, width, height);
     event_loop.run_app(&mut app).map_err(|e| format!("event loop error: {e}"))?;
-    if let Some(err) = app.init_err {
+    if let Some(err) = app.init_err.take() {
         return Err(err);
     }
     Ok(())
@@ -3685,6 +3685,17 @@ pub(crate) struct PlayApp {
     pad_dispatching: bool,
     /// Phase 147: background playtest report writers (file IO off the render thread).
     playtest_jobs: Vec<std::thread::JoinHandle<Result<crate::playtest::Report, String>>>,
+    /// Phase 117: opt-in per-session telemetry collector (no-op when telemetry is off).
+    telemetry: Option<crate::telemetry::SessionCollector>,
+    telemetry_last_frame: Option<Instant>,
+}
+
+impl Drop for PlayApp {
+    fn drop(&mut self) {
+        if let Some(col) = self.telemetry.take() {
+            crate::telemetry::finish_session_background(col);
+        }
+    }
 }
 
 impl PlayApp {
@@ -3715,6 +3726,8 @@ impl PlayApp {
             pad_cfg: None,
             pad_dispatching: false,
             playtest_jobs: Vec::new(),
+            telemetry: Some(crate::telemetry::SessionCollector::new("match")),
+            telemetry_last_frame: None,
         }
     }
 
@@ -3898,6 +3911,9 @@ impl PlayApp {
         let size = window.inner_size();
         let width = size.width.max(1);
         let height = size.height.max(1);
+        if let Some(col) = self.telemetry.as_mut() {
+            col.set_adapter(&adapter.get_info(), width, height);
+        }
         let caps = surface.get_capabilities(&adapter);
         let format = caps.formats.iter().copied().find(|f| f.is_srgb()).unwrap_or(caps.formats[0]);
 
@@ -4919,8 +4935,12 @@ impl ApplicationHandler for PlayApp {
                     if will_be_last {
                         self.session.interp.borrow_mut().capture_before_step(&self.session.world);
                     }
+                    let t_sim = Instant::now();
                     let _p = crate::profiler::scope("sim.step_sim");
                     self.session.step_sim();
+                    if let Some(col) = self.telemetry.as_mut() {
+                        col.record_sim_tick(t_sim.elapsed().as_secs_f64() * 1000.0);
+                    }
                     self.session.world.tick()
                 },
             );
@@ -6152,6 +6172,12 @@ impl ApplicationHandler for PlayApp {
                     frame.present();
                 }
                 st.frame_index = st.frame_index.wrapping_add(1);
+                let now_f = Instant::now();
+                if let Some(prev) = self.telemetry_last_frame.replace(now_f)
+                    && let Some(col) = self.telemetry.as_mut()
+                {
+                    col.record_frame(now_f.duration_since(prev).as_secs_f64() * 1000.0);
+                }
                 self.session.latency_probe.on_frame_presented(st.frame_index, prep_ms, gpu_ms);
                 crate::profiler::end_frame(None);
                 if crate::profiler::overlay_visible() {

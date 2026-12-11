@@ -463,6 +463,7 @@ pub(crate) enum FocusField {
     OptLastHost,
     /// Phase 93: Options -> Network / Interface text rows.
     OptRendezvous,
+    OptTelemetryUrl,
     OptMapsDir,
     OptModsDir,
     ReplaySearch,
@@ -931,6 +932,7 @@ impl MenuState {
         // Phase 96: opt-in update check on a background thread (never blocks startup).
         if opts.snapshot.is_none() {
             st.update.start(settings::update_check());
+            crate::telemetry::spawn_flush_if_enabled();
         }
         match st.screen {
             ScreenId::Playtest | ScreenId::Nemesis => st.navigate(st.screen),
@@ -4039,6 +4041,8 @@ impl MenuState {
                     );
                     // Phase 96: turning the update check on starts it now.
                     self.update.start(settings::with_env(self.settings.clone()).update_check);
+                    // Phase 117: flush locally queued telemetry if the player opted in.
+                    crate::telemetry::spawn_flush_if_enabled();
                     return MenuEvent::SettingsChanged;
                 }
             }
@@ -4056,11 +4060,13 @@ impl MenuState {
         let name = validate_name(&self.draft.player_name)?;
         let last_host = validate_host_addr(&self.draft.last_host)?;
         let rendezvous = validate_host_addr(&self.draft.rendezvous_server)?;
+        let telemetry_url = crate::telemetry::validate_telemetry_url(&self.draft.telemetry_url)?;
         let maps_dir = settings::validate_game_dir(&self.draft.maps_dir)?;
         let mods_dir = settings::validate_game_dir(&self.draft.mods_dir)?;
         self.draft.player_name = name;
         self.draft.last_host = last_host;
         self.draft.rendezvous_server = rendezvous;
+        self.draft.telemetry_url = telemetry_url;
         let folders_changed = maps_dir != self.settings.maps_dir || mods_dir != self.settings.mods_dir;
         self.draft.maps_dir = maps_dir;
         self.draft.mods_dir = mods_dir;
@@ -4242,6 +4248,7 @@ impl MenuState {
             FocusField::OptPlayerName => Some(&mut self.draft.player_name),
             FocusField::OptLastHost => Some(&mut self.draft.last_host),
             FocusField::OptRendezvous => Some(&mut self.draft.rendezvous_server),
+            FocusField::OptTelemetryUrl => Some(&mut self.draft.telemetry_url),
             FocusField::OptMapsDir => Some(&mut self.draft.maps_dir),
             FocusField::OptModsDir => Some(&mut self.draft.mods_dir),
             FocusField::ReplaySearch => Some(&mut self.replay_search),

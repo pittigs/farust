@@ -339,6 +339,11 @@ pub struct Settings {
     pub reduced_motion: bool,
     /// Phase 169: main-menu backdrop scene (`FARUST_MENU_BACKDROP`).
     pub menu_backdrop: MenuBackdrop,
+    /// Phase 117: strictly opt-in anonymous perf/crash telemetry (default off,
+    /// `FARUST_TELEMETRY`) and configurable receiver URL (default empty = no server,
+    /// `FARUST_TELEMETRY_URL`). See [`crate::telemetry`].
+    pub telemetry: bool,
+    pub telemetry_url: String,
     /// Phase 93: lines this version does not understand (from a newer farust, a removed key or
     /// a key binding for an action that no longer exists), kept verbatim and written back.
     pub unknown: Vec<(String, String)>,
@@ -510,6 +515,8 @@ impl Default for Settings {
             hints_seen: String::new(),
             reduced_motion: false,
             menu_backdrop: MenuBackdrop::Horizon,
+            telemetry: false,
+            telemetry_url: String::new(),
             unknown: Vec::new(),
         }
     }
@@ -591,7 +598,7 @@ pub fn parse_battery_cap(v: &str) -> Result<u16, String> {
 
 /// Every key written to / understood in `settings.ini`, in file order (followed by one
 /// `key.<action>` line per bindable action, see [`crate::keymap`]).
-pub const KEYS: [&str; 67] = [
+pub const KEYS: [&str; 69] = [
     "resolution",
     "fullscreen",
     "vsync",
@@ -659,6 +666,8 @@ pub const KEYS: [&str; 67] = [
     "recent_maps",
     "reduced_motion",
     "menu_backdrop",
+    "telemetry",
+    "telemetry_url",
 ];
 
 fn parse_bool(v: &str) -> Result<bool, String> {
@@ -888,6 +897,8 @@ impl Settings {
             "faf_order_feedback" => self.faf_order_feedback = parse_bool(v)?,
             "hints" => self.hints = parse_bool(v)?,
             "hints_seen" => self.hints_seen = crate::hints::normalize_seen(v),
+            "telemetry" => self.telemetry = parse_bool(v)?,
+            "telemetry_url" => self.telemetry_url = crate::telemetry::validate_telemetry_url(v)?,
             other => {
                 if let Some(id) = other.strip_prefix("key.") {
                     self.keys.set_from_setting(id, v)?
@@ -972,6 +983,8 @@ impl Settings {
             "hints_seen" => self.hints_seen.clone(),
             "reduced_motion" => b(self.reduced_motion),
             "menu_backdrop" => self.menu_backdrop.key().to_string(),
+            "telemetry" => b(self.telemetry),
+            "telemetry_url" => self.telemetry_url.clone(),
             other => {
                 if let Some(id) = other.strip_prefix("pad.") {
                     return self.pad.get_setting(id);
@@ -1181,6 +1194,7 @@ pub fn set_active(s: Option<Settings>) {
     LIVE_CACHE.store(0, std::sync::atomic::Ordering::Relaxed);
     LOW_END_CACHE.store(0, std::sync::atomic::Ordering::Relaxed);
     CRASH_FLAG.store(0, std::sync::atomic::Ordering::Relaxed);
+    TELEMETRY_FLAG.store(0, std::sync::atomic::Ordering::Relaxed);
     GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
@@ -1264,6 +1278,10 @@ pub fn apply_env_overrides(s: &mut Settings, get: &dyn Fn(&str) -> Option<String
     env("FARUST_MENU_BACKDROP", &mut |v| MenuBackdrop::parse(v).map(|m| s.menu_backdrop = m).is_some());
     env("FARUST_BATTERY_CAP", &mut |v| parse_battery_cap(v).map(|c| s.battery_fps_cap = c).is_ok());
     env("FARUST_UPDATE_CHECK", &mut |v| parse_bool(v).map(|b| s.update_check = b).is_ok());
+    env("FARUST_TELEMETRY", &mut |v| parse_bool(v).map(|b| s.telemetry = b).is_ok());
+    env("FARUST_TELEMETRY_URL", &mut |v| {
+        crate::telemetry::validate_telemetry_url(v).map(|u| s.telemetry_url = u).is_ok()
+    });
     env("FARUST_STEAM_APP_ID", &mut |v| crate::steam_net::parse_app_id(v).map(|id| s.steam_app_id = id).is_ok());
     // Multipliers (`1.5`) map onto the percentage settings, clamped to the menu's range.
     env("FARUST_FX_DENSITY", &mut |v| {
@@ -1481,6 +1499,23 @@ pub fn crash_reports() -> bool {
 }
 
 static CRASH_FLAG: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Phase 117: opt-in telemetry flag (`telemetry`, `FARUST_TELEMETRY`, default off).
+/// Read at panic time too, so it uses an atomic cache and never takes the settings lock.
+pub fn telemetry_enabled() -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    match TELEMETRY_FLAG.load(Relaxed) {
+        1 => false,
+        2 => true,
+        _ => {
+            let on = effective().telemetry;
+            TELEMETRY_FLAG.store(if on { 2 } else { 1 }, Relaxed);
+            on
+        }
+    }
+}
+
+static TELEMETRY_FLAG: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
 /// Phase 93: extra maps folder (`maps_dir`, `FARUST_MAPS_DIR`).
 pub fn maps_dir() -> Option<PathBuf> {
@@ -1921,6 +1956,8 @@ mod tests {
             hints_seen: "stall,shield".into(),
             reduced_motion: true,
             menu_backdrop: MenuBackdrop::Battle,
+            telemetry: true,
+            telemetry_url: "https://telemetry.example.org/v1/telemetry".into(),
             unknown: vec![("hud_glow".into(), "on".into())],
         };
         let text = s.to_ini();

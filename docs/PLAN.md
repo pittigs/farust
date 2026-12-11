@@ -5231,11 +5231,82 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
   mission `start` line; `unit` / `units` do not see mod units; the sandbox runs with unlimited
   resources (upkeep shown, not enforced); the CI `docs` job has not run on GitHub yet.
 
-### Phase 117 — Opt-in telemetry & perf dashboards (planned; claimed 2026-12-11, overnight batch in progress)
+### Phase 117 — Opt-in telemetry & perf dashboards (done 2026-12-11)
 - Strictly opt-in, anonymous perf/crash summaries (frame-time percentiles, GPU model,
   crash signatures), a public dashboard, data retention policy.
 - Exit: off by default; when on, one session uploads only the fields in the published
   schema (test asserts the payload), dashboard shows it.
+- **Published schema & privacy model** (`docs/telemetry-schema-v1.json`, `docs/PRIVACY.md`):
+  one JSON Schema (draft 2020-12, `additionalProperties: false` at root and `frame_time_ms`,
+  8,192-byte hard cap) defining every allowed field: `schema_version`, `app_version`,
+  `build_id`, `rules_version`, `os`, `arch`, `gpu_model`, `gpu_backend`, `gpu_class`,
+  `graphics_preset`, `resolution_bucket`, `low_end_mode`, `session_kind`, `duration_secs`,
+  `frame_count`, `frame_time_ms.{p50,p95,p99,max,one_pct_low_fps,over_16ms_pct,over_33ms_pct}`,
+  `sim_tick_ms_p50`, and `crash_signatures`. **No install or user ID at all** (stateless,
+  unlinkable session summaries — the dashboard only needs aggregates by GPU model / preset
+  and crash signature counts, so persistent IDs are unnecessary and omitted). No player name,
+  account/Steam ID, IP address, file paths, hostname, map/replay contents, or chat.
+- **Client collector, crash signatures & local control** (`src/telemetry.rs`, `src/crash.rs`,
+  `src/play.rs`, `src/real_play.rs`, `src/http_fetch.rs`):
+  - Strictly **off by default** (`settings.ini` schema 19 adds `telemetry=false` and
+    `telemetry_url=` empty — no hard-coded production server; `FARUST_TELEMETRY`,
+    `FARUST_TELEMETRY_URL`; migration fixture `tests/fixtures/settings/v18_phase174.ini`).
+    While off, nothing is written to `<data>/telemetry/` and no telemetry socket is opened.
+  - `SessionCollector` reuses `profiler::percentile`, `real_play::low_fps` / `THRESHOLDS_MS`,
+    `first_run::GraphicsPreset::matching`, and `wgpu::AdapterInfo` (bounded reservoir, read-only
+    with respect to simulation — zero sim feedback, no rules bump).
+  - Panic hook (`src/crash.rs`) records an anonymized crash signature
+    `<kind>:<file_basename>:<line>:<16-hex-sha256>` (all directory paths, drive letters and
+    raw panic messages stripped) via a lock-free atomic opt-in check only when telemetry is on.
+  - Local bounded queue (`<data>/telemetry/queue/`, max 64 summaries); `farust telemetry
+    status | show [--compact] | clear | flush | schema | sample-session | serve | dashboard`.
+  - Options → Network adds **Anonymous Telemetry**, **Telemetry Server**, **SHOW PAYLOAD**
+    (modal showing the exact JSON payload without sending anything), **DELETE QUEUE (N)**
+    (with confirmation dialog), and a plain-language **TELEMETRY & PRIVACY** notice; 22 new
+    keys translated across all 11 languages (`loc-lint --strict --max 0`: 0 findings;
+    `loc-coverage --min 100`: 1838/1838 in all 11 languages; `ui-audit` on `Options/Network`:
+    0 findings across 36 draws; 6 approved `Options/Network` snapshots updated, 420/420 pass).
+- **Self-hostable receiver & aggregate dashboard** (`src/telemetry_server.rs`):
+  - `farust telemetry serve [--bind ADDR] [--store DIR] [--retention-days 90] [--max-records N]
+    [--rate-limit N]` exposes `POST /v1/telemetry`, `GET /` (HTML dashboard),
+    `GET /v1/summary.json`, `GET /v1/schema.json`, and `GET /health`; `farust telemetry
+    dashboard` exports a standalone static HTML dashboard.
+  - Hostile-input hardened: bounded headers (8 KiB / 32 lines), bounded body (8 KiB) checked
+    before allocation, explicit `Content-Length`, strict `application/json`, bounded
+    concurrency (64), 5 s socket timeouts, in-memory per-IP rate limiting (never persisted or
+    logged), strict schema + duplicate-key validation, and HTML escaping + CSP headers.
+  - Retention policy enforced automatically (default **90 days**, documented in
+    `docs/PRIVACY.md`): stored records carry only coarse UTC day (`YYYY-MM-DD`, no time of
+    day, never sender IP) in `telemetry-store.ndjson`; expired records are pruned from memory
+    and rewritten atomically on open, upload, and aggregate read. Dashboard shows aggregates
+    only (frame-time percentiles by GPU model / preset, platform breakdown, crash signatures
+    by count).
+- **Exit check & verification (2026-12-11)**:
+  - Automated payload/schema test (`telemetry::tests::published_schema_file_matches_validator_and_real_payload_has_no_extra_fields`)
+    parses `docs/telemetry-schema-v1.json` directly, builds a session payload from `Settings`
+    populated with sensitive strings (player name, paths, IPs, Steam App ID, URL), and asserts
+    exact key equality with the published schema and zero PII leakage; off-by-default test
+    verifies 0 disk writes and 0 socket connections; receiver tests verify end-to-end upload,
+    hostile-input rejection (400/411/413/415/429/431/405), XSS escaping, 90-day retention
+    pruning, and zero IP persistence.
+  - Real end-to-end exit check on release binary against `farust telemetry serve`:
+    off-by-default confirmed 0 sessions and no queue/crash files; with `FARUST_TELEMETRY=1`,
+    a real `crash-test` recorded `panic:crash.rs:138:a978577d684f3312` and a real rendered
+    session uploaded 121/118 frames on `NVIDIA GeForce RTX 5080` (`vulkan`, `high`,
+    p50 16.48 ms / p95 17.58 ms / p99 31.76 ms / 1% low 27.56 fps / sim p50 0.17 ms) with the
+    crash signature; both live (`GET /`) and static (`telemetry dashboard`) HTML dashboards
+    and `GET /v1/summary.json` displayed the GPU row and crash count, stored JSON matched
+    `docs/telemetry-schema-v1.json` keys verbatim, and 0 IPs/paths appeared on disk or HTML.
+  - Sim untouched: `sim-run --ticks 10000 --hash` = `35db8f2bd7a6faf2`; no rules/protocol bump.
+  - Full suite `FA_PATH=/nonexistent cargo test -j 6`: **1359 passed, 0 failed, 9 ignored**.
+    `cargo clippy --release --all-targets --locked -j 6 -- -D warnings` and `cargo fmt --all
+    --check` clean.
+- **Open**: no hosted production telemetry receiver exists yet (by design, `telemetry_url`
+  defaults to empty until the project deploys one and documents its URL); HTTPS upload uses
+  the system `curl` binary (same design as Phase 96 `http_fetch`, tested over HTTP loopback;
+  live TLS endpoint untested until hosted); interactive windowed `PlayApp` session drop upload
+  is code-verified (the real GPU exit check exercised the shared `SessionCollector` +
+  `real_play` offscreen renderer path).
 
 ### Phase 118 — Balance patch pipeline (planned; claimed 2026-12-11, overnight batch in progress)
 - Balance changes as versioned rules data with changelog, A/B ladder seasons, the

@@ -45,6 +45,8 @@ row then shows *SET BY FARUST_…*). Everything else is env-only.
 | `FARUST_LOW_END` | `low_end` | Graphics → Low-End Mode | `1` → `true` | low-end mode: half-rate shadows / water, frame-time effect budgets, 4 threads |
 | `FARUST_BATTERY_CAP` | `battery_fps_cap` | Graphics → Battery Frame Cap | `45` → `45` | frame cap on battery power (0 = off) |
 | `FARUST_UPDATE_CHECK` | `update_check` | Interface → Check for Updates | `1` → `true` | check GitHub once a day for a newer release (opt-in; one plain GET, nothing else sent) |
+| `FARUST_TELEMETRY` | `telemetry` | Network → Anonymous Telemetry | `1` → `true` | opt-in anonymous perf & crash telemetry (off by default; Phase 117) |
+| `FARUST_TELEMETRY_URL` | `telemetry_url` | Network → Telemetry Server | `http://127.0.0.1:15080` → `http://127.0.0.1:15080` | telemetry receiver URL (empty by default; Phase 117) |
 | `FARUST_STEAM_APP_ID` | `steam_app_id` | Network → Steam App ID | `2000000` → `2000000` | Steam App ID of `steam` builds (default 480 = Valve's Spacewar test app; 0 = Steam off) |
 
 ### Developer / debugging (env-only)
@@ -177,6 +179,10 @@ verbatim and reported. Fixtures of every earlier format live in `tests/fixtures/
 | 13 | 96 | update_check | |
 | 14 | 86 | steam_app_id | |
 | 15 | 140 | unit_outline | |
+| 16 | 149 | panel_symbols, battlefield_symbols | |
+| 17 | 110 | chat_filter | |
+| 18 | 174 | hints, hints_seen | `key.toggle_ai=F1` → `Ctrl+F1` (F1 opens the hotkey overlay) |
+| 19 | 117 | telemetry, telemetry_url | |
 
 ## Steam App ID (Phase 86)
 
@@ -197,3 +203,16 @@ generic `User-Agent: farust-update-check` — no version, OS, player name or ins
 newer release shows a one-line notice on the main menu; its release notes appear on the
 PATCH NOTES screen. Offline or without `curl` (used for HTTPS) nothing is shown. The answer
 is cached in `<data>/updates/`. `farust update-check [--force]` runs one check by hand.
+
+## Opt-in telemetry (Phase 117)
+
+**Anonymous Telemetry** (`telemetry`, default **off**, Options → Network, `FARUST_TELEMETRY`)
+and **Telemetry Server** (`telemetry_url`, default **empty** — no hard-coded production server,
+Options → Network, `FARUST_TELEMETRY_URL`): while off, nothing is written to `<data>/telemetry/`
+and no network connection is opened. When turned on, each finished session queues one anonymous
+JSON summary strictly matching [`docs/telemetry-schema-v1.json`](telemetry-schema-v1.json)
+(frame-time percentiles, GPU model, graphics preset, OS/arch, build version, and anonymized
+crash signatures — no install ID, player name, IP, paths, replays or chat) and uploads it if a
+receiver URL is configured. **SHOW PAYLOAD** (`farust telemetry show`) inspects the exact JSON
+and **DELETE QUEUE** (`farust telemetry clear`) removes all locally queued items. See
+[`docs/PRIVACY.md`](PRIVACY.md) for the schema and 90-day retention policy.
