@@ -837,7 +837,7 @@ bumps `SIM_VERSION`, re-baselines golden hashes deliberately, and keeps
   - The cross-platform hash proof is the Phase 114 workflow (written, not yet run).
   - Phase 114 found one gap in the determinism audit above: the Lua VM's trig, exp and pow
     functions (map scripts run in the sim) use the host libm, whose results differ between
-    platforms. Details in Phase 114.
+    platforms. Details in Phase 114; fixed in Phase 182 (rules 33).
 
 ### Phase 57 — CI, packaging & 1.0 (done locally; CI run needs a remote)
 - `.github/workflows/ci.yml`: on every push/PR, `cargo test --release` on Linux x86_64 +
@@ -5383,6 +5383,7 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
     - `math.primitives_and_mapgen`: `atan2_mrad`, `isqrt`, `quantize` and a generated
       5 km map (every file hashed).
     - `advisory.lua_host_libm`: see the hazards below. Its differences warn, never fail.
+      Since Phase 182 it is `math.lua_maths`, a real check that fails on any difference.
   - `--golden` compares the pinned scenarios with `tests/golden-hashes.txt`, read at run
     time, so the Phase 152 rules bump only needs the usual re-baseline. The check runs
     after the report is written, so a failing platform still uploads its hashes.
@@ -5451,7 +5452,7 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
     YAML. Runner labels, weston flags and the Mesa packages are untested.
 - **Determinism hazards found** (review of the sim modules: floats, `HashMap`, `usize`,
   `cfg`, unstable sorts, `read_dir`):
-  - **Lua host libm (real, not fixed).** The Lua VM's `math.sin/cos/tan/atan/atan2/log/exp/pow`
+  - **Lua host libm (real; fixed in Phase 182, rules 33).** The Lua VM's `math.sin/cos/tan/atan/atan2/log/exp/pow`
     and the `^` operator call the platform libm. Map scripts run inside the sim
     (`map_script`), and these functions are not correctly rounded. Locally, glibc and musl
     already differ on sin, cos, tan, atan, atan2, exp and pow for the probe's 4107 inputs
@@ -5460,6 +5461,8 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
     vs a glibc desktop. The fix is a pure-integer or bundled correctly rounded math library
     for the VM. That would change script results, so it needs a rules bump and was left to
     the owner. `advisory.lua_host_libm` will show which platforms differ once CI runs.
+    Phase 182 replaced the host calls with a vendored copy of the FreeBSD / musl algorithms
+    (`src/det_math/`) and made the scenario a failing check (`math.lua_maths`).
   - **Case-insensitive path lookups** (`scenario.rs`, `mods.rs`, `map_script.rs`) take the
     first directory entry that matches. This is only ambiguous when two names differ only
     by case, which cannot happen on default Windows or macOS file systems. Low risk, not
@@ -5479,7 +5482,7 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
     results.
   - A live cross-machine, cross-OS match (Phase 157 runbook; owner).
   - Real HiDPI panels, fractional-scale Wayland compositors and real multi-monitor desks.
-  - The Lua libm fix (rules change).
+  - ~~The Lua libm fix (rules change).~~ Done in Phase 182 (rules 33).
   - WinMM / CoreAudio on real machines (Phase 63 item; outside this phase).
 
 ### Phase 115 — Localization of farust strings (done 2026-12-09: catalogue at 100 % in 11 languages, loc-lint clean)
@@ -10928,3 +10931,153 @@ fault is in how they are drawn.
     passes (`0.214x`), 200-unit `play-perf` is faster (`cpu work p50 = 2.25 ms` vs `2.71 ms`,
     `prep/upload p50 = 0.94 ms` vs `1.13 ms`, 0 stutters); `loc-lint --strict` = 0; `ui-audit`
     passes with `FA_PATH=/nonexistent`; full `cargo test --release` (1294 passed, 0 failed).
+
+### Phase 182 — Deterministic Lua maths (done 2026-12-12 on Linux x86_64, glibc and musl; Windows, macOS and ARM64 results await the first `platform-proof` CI run)
+Phase 114 found that map scripts, which run inside the simulation (`map_script.rs` on
+`lua_vm.rs`), got their transcendental maths from the platform C library. The VM's
+`math.sin`, `cos`, `tan`, `atan`, `atan2`, `log`, `exp`, `pow` and the `^` operator called
+`f64::sin` and friends, which go to glibc, musl, the Windows CRT or Apple's libm. Those
+functions are not correctly rounded and differ in the last bit between C libraries, so a
+script feeding such a value into the game could desync players. Rules bump 32 → 33.
+- **Audit (every sim-side path).**
+  - In the Lua VM, the only host-library maths were those eight natives and `^`.
+  - The rest of the VM's maths is exact or correctly rounded under IEEE 754 and stays as it
+    is: `+ - * /`, `math.sqrt`, `floor` / `ceil` / `abs`, `math.mod` / `fmod` (an exact
+    remainder in every libm), and `rad` / `deg` (one multiply by a constant).
+  - Number text uses Rust's own routines, never C `printf` / `strtod`: parsing in the lexer
+    and in `tonumber` / string coercion, and `tostring` / `string.format` `%g` / `%f`. Those
+    are correctly rounded and the same on every platform.
+  - Lua can never see a NaN's sign or payload: `tostring` prints `nan`, numbers convert to
+    integers with Rust's saturating casts, and NaN is never a table key.
+  - Outside Lua, a grep of every `sin cos tan asin acos atan atan2 sinh cosh tanh exp exp2
+    exp_m1 ln ln_1p log log2 log10 powf powi cbrt hypot sin_cos mul_add` call found none in
+    tick code. That confirms Phase 114's review: runtime sim floats outside Lua are exact
+    arithmetic and square roots. Other hits that touch sim-adjacent code, none in the tick:
+    - the Elo `powf` in `skirmish_ai::elo_ratings` (tuning reports only);
+    - `hypot` in `challenge_solutions.rs` (scripted test players; their output is commands,
+      so it does not reach the tick on other peers);
+    - `powi(2)` in `mapgen::reach_radius`, which is `x * x` on every target;
+    - tests (`combat.rs` `atan2` reference check, `mapgen.rs`);
+    - the map editor brush (`scmap.rs`).
+
+    Everything else is rendering, audio, UI, camera, input or offline tooling.
+- **Fix: `src/det_math/`**, a vendored copy of the `libm` crate 0.2.15 (MIT; the licence is
+  in `src/det_math/LICENSE-libm.txt`, and the Sun / FreeBSD notices stay in each file). It
+  contains `sin`, `cos`, `tan`, `atan`, `atan2`, `log`, `exp` and `pow` with their kernels
+  (`k_sin`, `k_cos`, `k_tan`, `rem_pio2`, `rem_pio2_large`): the FreeBSD msun algorithms.
+  - It uses only IEEE `+ - * /`, `sqrt`, integer and bit operations. Rust never contracts
+    `a * b + c` into an FMA, whatever `-C target-cpu` says. So the result bits do not depend
+    on the OS, the C library, the CPU or its features.
+  - Changes from the crate, all plumbing:
+    - `floor` is exact bit manipulation, so there is no C call on x86_64 without SSE4.1.
+    - `scalbn` is musl's correctly rounded one.
+    - Indexing is bounds-checked.
+    - The x87-only code is dropped.
+    - `rem_pio2_large` uses its 66-entry 2/π table on every pointer width. The 690-entry
+      table only adds digits for quad precision; double precision reads the same entries.
+    - Every NaN result is the canonical `0x7ff8000000000000` (x86 and ARM produce different
+      NaN bits).
+  - **Why vendored, not a dependency:**
+    - A crate update cannot silently change sim results.
+    - Cargo feature unification cannot reach it: `libm`'s default `arch` feature could be
+      switched on by any other crate in the graph.
+    - The code that decides the bits is reviewable in the repository.
+    - The licence (MIT) is compatible with GPL-3.0-or-later.
+
+    The libm crate was fetched once through cargo into a scratch project for the copy and
+    the cross-check; it is not a dependency, and `Cargo.lock` is unchanged.
+  - `lua_vm.rs`: the eight natives and `ArithOp::Pow` call `det_math`.
+  - CONTRIBUTING §4 and ARCHITECTURE name the rule: inside the sim, every maths function
+    other than the IEEE-exact ones comes from `det_math`.
+- **Checks of the copy** (scratch harness, 3 000 000 inputs per function, random bit
+  patterns plus three magnitude bands):
+  - Bit-identical to the `libm` 0.2.15 crate for all eight functions.
+  - Bit-identical to musl's own `sin / cos / tan / atan / atan2` (the same FreeBSD code).
+    musl's `exp / log / pow` are the newer ARM optimized-routines, so those differ by up to
+    1 ulp.
+  - At most 1 ulp from glibc for every function.
+  - Not correctly rounded everywhere: for example `2 ^ -0.5` is `0.7071067811865475` (glibc
+    gives the correctly rounded `…476`). That is irrelevant for determinism; scripts get
+    about 1-ulp accuracy, the same everywhere.
+- **Tests:**
+  - `det_math::tests`:
+    - exact output bits for 54 inputs per unary function: ±0, the smallest and largest
+      subnormals, `MIN_POSITIVE`, both neighbours of π/2 and π, 2²⁰·π/2 (the medium / large
+      reduction boundary), 1e22, the hardest double for π/2 reduction (6381956970095103·2⁷⁹⁷),
+      `MAX`, `exp`'s overflow and underflow edges, ±∞ and NaN;
+    - a 20 × 20 special-value grid each for `atan2` and `pow`;
+    - pinned FNV-1a hashes of 200 000-input sweeps per function;
+    - canonical NaN;
+    - at most 2 ulps from the host library on 100 000 inputs (the two-implementation bound;
+      an accuracy check that would catch porting slips);
+    - the local `floor` / `scalbn` against exact references.
+  - `lua_vm::tests::lua_maths_probe_is_pinned_and_uses_det_math`: `lua_vm::MATHS_PROBE_SCRIPT`
+    calls every affected function and `^` on edge cases and a 600-value seeded sweep over 12
+    magnitudes. Its 9175 results are hashed (`f4d77a75f85a76e4`); spot values through the
+    real VM are checked against `det_math`.
+  - `platform-proof`: `advisory.lua_host_libm` is now **`math.lua_maths`**, a real check.
+    Checkpoints 1–8 are `det_math` over Phase 114's 4107 inputs and checkpoint 9 is the Lua
+    probe through the VM. `compare` fails on any difference (tested), and a failing probe
+    fails `run`. The advisory mechanism stays for future probes (tested with a synthetic
+    one). New `farust platform-proof lua-maths [--out FILE]` prints the probe hash and lists
+    every result, to diff two machines.
+- **Before / after on this machine.** The same commit was built twice: the glibc desktop
+  build and the static `x86_64-unknown-linux-musl` build (`FA_PATH=/nonexistent`). Before
+  means `3ec8280`, which adds only the probe; after means the fix.
+
+  | | glibc | musl |
+  |---|---|---|
+  | before: Lua probe (9175 results) | `c7f83893258ed8c8` | `ee1dec89cde1c634` (187 results differ) |
+  | before: `advisory.lua_host_libm` | `fcaf2e142c5c9c08` | `b51d7b28f58b5112` (sin, cos, tan, atan, atan2, exp, pow differ; ln same) |
+  | after: Lua probe | `f4d77a75f85a76e4` | `f4d77a75f85a76e4` (all 9175 identical) |
+  | after: `math.lua_maths` | `b033d988d315abe7` | `b033d988d315abe7` (all 9 checkpoints equal) |
+  | `platform-proof compare` | before: PASS with an advisory warning | after: PASS, every scenario ALL MATCH, golden pins MATCH |
+
+  The 187 results that differed before were in sin 11, cos 12, tan 19, atan 9, atan2 128,
+  pow 2 and the degree table 6. After the fix, glibc's probe moved on 423 of 9175 results
+  and musl's on 238 (only exp / log / pow, as musl's trig already was this code). Every
+  move is at most 1 ulp. The seven sim scenarios were identical before and after on both
+  C libraries.
+- **What changes for real content:** nothing measurable here.
+  - No stock FA map script (all 61 maps in `maps/`, campaign operations included), no
+    `missions/*.farust-mission` (the mission DSL has no transcendental maths), no bundled
+    content and no example mod calls these functions.
+  - The one use in engine-provided Lua is `x^2` in the embedded `Utilities.NormalizeVector`.
+    FreeBSD `pow` special-cases y = 2 as `x * x`, and no stock map calls it.
+  - Golden re-baseline (`scripts/golden-rebaseline.sh`): 0 of 6 pins moved, because the
+    pinned scenarios run no Lua. Only the `rules = 33` line changed.
+  - `mapscript check` on all 61 stock maps (9000 ticks, before binary `3ec8280` vs after,
+    glibc): all 61 identical in outcome, ticks, kills, objectives, sim hash and script
+    digest. That is 28 victories, 27 timeouts and 6 `script-disabled` (`X1CA_001`–`006`:
+    the campaign operations run through the mission DSL, not their FA scripts).
+  - The full test suite with the FA install (campaign, missions, map scripts) passes
+    unchanged.
+
+  Still a rules bump: any script that uses these functions can now compute a different
+  last bit than it did on a given platform.
+- **Rules bump** (CONTRIBUTING §5):
+  - `RULES_VERSION` 33.
+  - Legacy entry `lb(32, d655799…)`: the roadmap-28-57 tip this branched from. The
+    orchestrator may re-point it at merge time.
+  - `tests/golden-hashes.txt` `rules = 33`, with no pin changed.
+  - `balance/samples/sample-striker-v1.0.0` and `balance/seasons/sample-season.toml`:
+    `base_rules = 33` (`balance-patch run --synthetic`: all gates pass).
+  - `PROTOCOL_VERSION` unchanged.
+  - Perf baseline: not refreshed, because no scene hash changed: `sim_battle 173c823276383ebb`,
+    `render_crowd 5eb9305ce6128c38`, `content_factions a4c01cbb2c735491` and
+    `menu_shell ef3fab3c2b9a4d90` are all as recorded. Unlike 31 → 32, the menu's version
+    text did not move the 320×180 digest. `taskset -c 0 farust perf-budget --check
+    tests/perf-budget-baseline.json` (`FA_PATH=/nonexistent`) passes: frame +2.1 … +4.0 %,
+    load −0.4 … +1.7 %, heap ±0.
+- **Unverified / open:**
+  - Real Windows (x86_64, ARM64), macOS (ARM64, x86_64) and Linux ARM64 results. This
+    machine has no MinGW / Windows SDK linker for a Windows build to run under wine, and no
+    qemu or ARM runner. The proof is the first `platform-proof.yml` run: `math.lua_maths`
+    must match on all six platforms.
+  - The design argument for those platforms: only IEEE-exact operations, no FMA
+    contraction, and no target-dependent code paths left in `det_math`.
+  - A residual risk outside this phase: a library that switches the sim thread's FPU to
+    flush-to-zero (some audio or graphics drivers do this on their own threads) would change
+    subnormal results here, as it would for all sim float code.
+  - Lua 5.0's `math.asin`, `math.acos`, `math.log10`, `math.frexp` and `math.ldexp` are still
+    not provided by the VM. Adding them would go through `det_math`.

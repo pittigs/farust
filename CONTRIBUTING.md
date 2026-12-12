@@ -114,7 +114,12 @@ and map scripts) must follow these rules:
 1. **Integers only in the tick.** Positions are fixed-point (`SCALE = 1000` per world unit),
    angles are milliradians (`combat::atan2_mrad`), square roots are `skirmish::isqrt`.
    Floats from blueprints are converted once at load time with `sim::quantize`.
-   No `f32`/`f64` arithmetic in tick code.
+   No `f32`/`f64` arithmetic in tick code. The one place with floats is the map-script Lua
+   VM (`lua_vm.rs`, numbers are `f64`): it may use `+ - * /`, `sqrt`, `floor` and
+   conversions, which IEEE 754 makes exact or correctly rounded, but every other maths
+   function (`sin`, `exp`, `powf`, `hypot`, ...) must come from `det_math`, never from
+   `f64` methods, which call the platform C library and differ between systems
+   (Phase 182).
 2. **No unordered iteration.** Tick state uses `BTreeMap` / `BTreeSet` / `Vec`, never
    `HashMap` / `HashSet` iteration (their order differs per process). Sort before you
    iterate if a collection came from elsewhere.

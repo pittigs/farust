@@ -53,6 +53,7 @@ mod dds;
 mod dds_decode;
 mod decals;
 mod desync_bisect;
+mod det_math;
 mod display;
 mod economy;
 mod effects;
