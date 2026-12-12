@@ -36,6 +36,7 @@ UnitBlueprint {
         AnimationWalk = 'factions/bloom/anims/bloom_kelp_bed_move.sca',
         Clips = {
             { Name = 'death', File = 'factions/bloom/anims/bloom_kelp_bed_death.sca', Loop = false },
+            { Name = 'fire', File = 'factions/bloom/anims/bloom_kelp_bed_fire.sca', Loop = false },
             { Name = 'idle', File = 'factions/bloom/anims/bloom_kelp_bed_idle.sca', Loop = true },
             { Name = 'move', File = 'factions/bloom/anims/bloom_kelp_bed_move.sca', Loop = true },
         },
@@ -44,10 +45,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/bloom/audio/voice/bloom_kelp_bed_select.wav',
     },
-    SizeX = 1.04, SizeY = 1.318, SizeZ = 2.2,
+    SizeX = 1.173, SizeY = 1.6, SizeZ = 1.983,
     Import = {
         Source = 'bloom_kelp_bed.glb',
-        SourceSha256 = 'c00c8a1eb02c3fca03ff0626e97491a178799ded1faaa419387bf66324f04f9b',
+        SourceSha256 = '2df0ec6684e69caeb0ab52bff8d5d1c19ebb237b21709826f8b1a3e03208fc4b',
         Class = 't3',
         Importer = 'farust asset import (Phase 123)',
     },
