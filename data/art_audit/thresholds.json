@@ -1,0 +1,12 @@
+{
+  "format": "farust-art-audit-1",
+  "source": "FA install, 349 buildable units",
+  "rule": "pass bar: hard_edge and tex_detail at the bucket's FA p50, tris floor, silhouette and weapon_share at its p25; tris also within the ART_STYLE 1.4 budget; an animation is required where anim_share >= 0.5 (move and death always for content units)",
+  "pilots": ["bloom_thornback", "bloom_land_nursery", "bloom_wasp", "rustborn_clanker", "rustborn_generator", "rustborn_buzzard", "lattice_prism_drone", "lattice_land_matrix", "lattice_needle"],
+  "buckets": {
+    "land": {"n": 82, "p25": {"tris":593,"hard_edge":0.0015,"silhouette":0.7134,"tex_detail":3.1489,"weapon_share":0.2446}, "p50": {"tris":842,"hard_edge":0.1613,"silhouette":1.0296,"tex_detail":5.0438,"weapon_share":0.4471}, "anim_share": {"aim":0.8889,"build":1,"death":0.3293,"fire":0.5238,"move":0.9634}},
+    "structure": {"n": 186, "p25": {"tris":828,"hard_edge":0.0082,"silhouette":0.6146,"tex_detail":2.7678,"weapon_share":0.3112}, "p50": {"tris":1342,"hard_edge":0.1636,"silhouette":0.8917,"tex_detail":3.8397,"weapon_share":0.5871}, "anim_share": {"aim":0.7544,"build":0.881,"death":0.2204,"fire":0.3158,"move":0}},
+    "air": {"n": 44, "p25": {"tris":459,"hard_edge":0.0008,"silhouette":0.5963,"tex_detail":3.0484,"weapon_share":0}, "p50": {"tris":626,"hard_edge":0.0527,"silhouette":0.727,"tex_detail":4.1984,"weapon_share":0}, "anim_share": {"aim":0.25,"build":0,"death":0.0227,"fire":0.0833,"move":1}},
+    "naval": {"n": 37, "p25": {"tris":995,"hard_edge":0.0074,"silhouette":0.4602,"tex_detail":2.3453,"weapon_share":0.0759}, "p50": {"tris":1428,"hard_edge":0.1124,"silhouette":0.6282,"tex_detail":4.623,"weapon_share":0.2032}, "anim_share": {"aim":0.75,"build":0,"death":0.7297,"fire":0.4167,"move":1}}
+  }
+}

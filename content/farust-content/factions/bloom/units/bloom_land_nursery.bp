@@ -52,10 +52,10 @@ UnitBlueprint {
         build = 'factions/bloom/audio/movement/bloom_land_nursery_build.wav',
         select = 'factions/bloom/audio/voice/bloom_land_nursery_select.wav',
     },
-    SizeX = 3.314, SizeY = 1.895, SizeZ = 2.988,
+    SizeX = 2.362, SizeY = 1.992, SizeZ = 2.463,
     Import = {
         Source = 'bloom_land_nursery.glb',
-        SourceSha256 = 'c8fcb0677b2084bcc68d7384d489ace29b572f4d1fcc91969a204430cf91831c',
+        SourceSha256 = '381695b52d8aeb905fea7cf8cfab4101ef140b782deaecdb939da234d0cd8102',
         Class = 'acu',
         Importer = 'farust asset import (Phase 123)',
     },

@@ -47,10 +47,10 @@ UnitBlueprint {
         move = 'factions/lattice/audio/movement/lattice_prism_drone_move.wav',
         select = 'factions/lattice/audio/voice/lattice_prism_drone_select.wav',
     },
-    SizeX = 0.54, SizeY = 0.272, SizeZ = 0.9,
+    SizeX = 0.6, SizeY = 0.341, SizeZ = 0.79,
     Import = {
         Source = 'lattice_prism_drone.glb',
-        SourceSha256 = 'd70b815b1b63a9945d0e49ba832f390278023b54d0b89171ced2ae79a9318d42',
+        SourceSha256 = '89f74aaa0db3158bfef2027f86469e412bd923bb433e714530a7fcaf63804a55',
         Class = 't1',
         Importer = 'farust asset import (Phase 123)',
     },

@@ -1304,3 +1304,354 @@ def synth_weld_build(seed=505, dur=1.0, rate=48000):
         spark = (nz * nz * nz) * (2.6 if abs(nz) > 0.62 else 0.3) * gate
         out.append(0.48 * hum + 0.55 * spark)
     return out
+
+
+# =============================================================================================
+# Phase 184 art standard (opt-in: nothing above changes, so Phase 125 kit units regenerate
+# byte-identically). Units rebuilt to the standard use `artkit` geometry and the materials /
+# parts below. docs/ART_STYLE.md §3: heavy salvage industry: mismatched welded corten and
+# gunmetal plates with weld beads, rivet rows, rust streaks and chipped primer edges, caution
+# ochre hazard bands, soot, raw-steel scrap, furnace glow and arc-white lamps.
+# =============================================================================================
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import artkit as ak  # noqa: E402
+
+R_CORTEN_A = ak.cell(0, 0)
+R_CORTEN_B = ak.cell(1, 0)
+R_PRIMER = ak.cell(2, 0)
+R_TEAM = ak.cell(3, 0)
+R_GUN = ak.cell(0, 1)
+R_GUN_B = ak.cell(1, 1)
+R_CAUTION = ak.cell(2, 1)
+R_STEEL = ak.cell(3, 1)
+R_TREAD = ak.cell(0, 2)
+R_GRILLE = ak.cell(1, 2)
+R_FURNACE = ak.cell(2, 2)
+R_LAMP = ak.cell(3, 2)
+R_SOOT = ak.cell(0, 3)
+R_WELD = ak.cell(1, 3)
+R_TEAM_B = ak.cell(2, 3)
+R_DARK = ak.cell(3, 3)
+R_PLATES = [R_CORTEN_A, R_CORTEN_B, R_PRIMER, R_GUN]
+
+
+def r184_plate(base, crev, seed, nx=2, ny=2, rust=0.5, rivet_px=11.0):
+    """Welded salvage plate: sub-panels cut by weld seams, rivet rows inside the rim, chipped
+    edges showing primer / bare steel, rust streaks running down (+k), pitting and grime."""
+
+    def fn(s, k):
+        P = ak.CELL
+        b = ak.border_px(s, k)
+        n = ak.fbm(s * 5.0, k * 5.0, seed, 4)
+        col = ak.mix(crev, base, 0.55 + 0.45 * n)
+        h, ao, rough, metal = 0.6, 1.0, 0.7, 0.25
+        # Sub-panel seams (mismatched plates).
+        cut, pid = ak.panel_cuts(s, k, seed, nx, ny)
+        col = ak.shade(col, 0.86 + 0.28 * ak.hash2(pid, 3, seed))   # mismatched sub-plates
+        if cut < 2.2:
+            g = ak.groove(cut, 1.2)
+            col = ak.mix(col, ak.shade(crev, 0.7), 0.8 * g)
+            h, ao = 0.6 - 0.35 * g, 1.0 - 0.35 * g
+        elif cut < 4.0:
+            col = ak.mix(col, ak.shade(base, 1.18), 0.5)   # weld bead / raised lip
+            h = 0.8
+        # Rim weld bead and chipped edge.
+        if b < 2.5:
+            col, h = ak.mix(C_SCRAP_DARK, C_SCRAP, 0.4 + 0.4 * ak.vnoise(s * 40.0, k * 40.0, seed)), 0.85
+            metal = 0.6
+        elif b < 5.0:
+            chip = ak.vnoise(s * 30.0, k * 30.0, seed + 7)
+            if chip > 0.55:
+                col, metal = ak.mix(C_CORTEN_PRIM, C_SCRAP, chip - 0.55), 0.5
+        # Rivets.
+        r = ak.rivets(s, k, rivet_px, 7.0, 1.7)
+        if r > 0.0:
+            col, h, metal = ak.mix(ak.shade(base, 0.7), C_GIRDER_EDGE, r), 0.65 + 0.35 * r, 0.55
+        # Rust streaks and pitting.
+        st = ak.streaks(s, k, seed + 3)
+        col = ak.mix(col, C_CORTEN_CREV, rust * 0.6 * st)
+        pit = ak.vnoise(s * 55.0, k * 55.0, seed + 11)
+        if pit > 0.86:
+            col, h = ak.shade(col, 0.72), h - 0.15
+        sc = ak.scratches(s, k, seed + 5, 6.0)
+        col = ak.mix(col, C_GIRDER_EDGE, 0.6 * sc)
+        return col, 0.0, rough - 0.25 * sc, metal + 0.3 * sc, 0.0, ao, ak.clamp(h, 0.0, 1.0)
+
+    return fn
+
+
+def r184_team(seed, stripe=False):
+    """Team-painted salvage panel: neutral grey paint (mask 0.95) chipped to dark metal (mask 0),
+    a gunmetal weld rim, rivets, overspray fringe (mask 0.35) and an optional stencil stripe."""
+
+    def fn(s, k):
+        b = ak.border_px(s, k)
+        if b < 3.0:
+            return ak.mix(C_SCRAP_DARK, C_SCRAP, 0.5), 0.0, 0.5, 0.6, 0.0, 1.0, 0.85
+        if b < 6.0:
+            g = ak.groove(abs(b - 4.5), 1.2)
+            return ak.mix(C_GIRDER, C_GIRDER_DARK, g), 0.0, 0.6, 0.4, 0.0, 0.8, 0.4 + 0.3 * (1 - g)
+        n = ak.fbm(s * 8.0, k * 8.0, seed, 3)
+        g0 = int(188 + 26 * n)
+        col, mask, h = (g0, g0, g0), 0.95, 0.62
+        if b < 8.5:
+            col, mask = (150, 150, 150), 0.35
+        chip = ak.vnoise(s * 26.0, k * 26.0, seed + 4) * (1.0 if b < 18.0 else 0.6)
+        if chip > 0.80:
+            return ak.mix(C_GIRDER_DARK, C_SCRAP_DARK, n), 0.0, 0.45, 0.6, 0.0, 0.95, 0.5
+        if stripe and abs(((s + k) * 6.0) % 1.0 - 0.5) < 0.12:
+            col, mask = (120, 120, 120), 0.35
+        r = ak.rivets(s, k, 13.0, 9.0, 1.7)
+        if r > 0.0:
+            return ak.mix(C_GIRDER_DARK, C_GIRDER_EDGE, r), 0.0, 0.5, 0.6, 0.0, 1.0, 0.7 + 0.3 * r
+        st = ak.streaks(s, k, seed + 2)
+        col = ak.mix(col, (96, 90, 86), 0.35 * st)
+        return col, mask, 0.55, 0.1, 0.0, 1.0, h
+
+    return fn
+
+
+def r184_gun(seed, ribbed=False):
+    """Gunmetal girder: rivet rows, chipped bright edges, oil grime; `ribbed` adds tread-plate."""
+
+    def fn(s, k):
+        P = ak.CELL
+        b = ak.border_px(s, k)
+        n = ak.fbm(s * 7.0, k * 7.0, seed, 3)
+        col = ak.mix(C_GIRDER_DARK, C_GIRDER, 0.45 + 0.5 * n)
+        h, metal = 0.6, 0.55
+        if ribbed:
+            dx = abs(((s + k) * 10.0) % 1.0 - 0.5) * P / 10.0
+            dy = abs(((s - k) * 10.0) % 1.0 - 0.5) * P / 10.0
+            if min(dx, dy) < 1.4:
+                col, h = ak.mix(col, C_GIRDER_EDGE, 0.45), 0.85
+        if b < 3.0:
+            col, h = ak.mix(col, C_GIRDER_EDGE, 0.75), 0.9
+        r = ak.rivets(s, k, 12.0, 6.0, 1.6)
+        if r > 0.0:
+            col, h = ak.mix(C_GIRDER_DARK, C_GIRDER_EDGE, r), 0.7 + 0.3 * r
+        cut, _ = ak.panel_cuts(s, k, seed, 1, 2)
+        if cut < 1.6:
+            col, h = ak.mix(col, C_SOOT, 0.8), 0.3
+        sc = ak.scratches(s, k, seed + 1, 7.0)
+        col = ak.mix(col, C_SCRAP, 0.6 * sc)
+        grime = ak.smoothstep((k - 0.6) / 0.4) * ak.vnoise(s * 9.0, k * 3.0, seed + 6)
+        col = ak.mix(col, C_SOOT, 0.5 * grime)
+        return col, 0.0, 0.5 - 0.2 * sc, metal, 0.0, 1.0, h
+
+    return fn
+
+
+def r184_caution(seed):
+    """Caution ochre with diagonal soot hazard stripes, worn to primer on the edges."""
+
+    def fn(s, k):
+        P = ak.CELL
+        b = ak.border_px(s, k)
+        stripe = ((s + k) * 4.0) % 1.0 < 0.5
+        n = ak.fbm(s * 9.0, k * 9.0, seed, 3)
+        col = ak.mix(C_OCHRE_DARK, C_OCHRE, 0.5 + 0.5 * n) if stripe else ak.mix(C_SOOT, C_SOOT_BAR, n)
+        h = 0.6
+        if b < 3.0:
+            col, h = ak.mix(C_GIRDER, C_GIRDER_EDGE, 0.5), 0.85
+        wear = ak.vnoise(s * 24.0, k * 24.0, seed + 2)
+        if wear > 0.78:
+            col = ak.mix(col, C_CORTEN, 0.7)
+        sc = ak.scratches(s, k, seed + 3, 6.0)
+        col = ak.mix(col, C_SCRAP, 0.5 * sc)
+        return col, 0.0, 0.55, 0.15, 0.0, 1.0, h
+
+    return fn
+
+
+def r184_steel(seed):
+    """Raw steel: brushed streaks, heat tint near one end, bolt rings."""
+
+    def fn(s, k):
+        P = ak.CELL
+        br = ak.vnoise(s * 90.0, k * 4.0, seed)
+        col = ak.mix(C_SCRAP_DARK, C_SCRAP, 0.5 + 0.4 * br)
+        tint = ak.smoothstep((s - 0.75) / 0.25)
+        col = ak.mix(col, (120, 96, 130), 0.35 * tint)
+        ring = abs((s * 5.0) % 1.0 - 0.5) * P / 5.0
+        h = 0.6
+        if ring < 1.5:
+            col, h = ak.mix(col, C_GIRDER_DARK, 0.7), 0.35
+        return col, 0.0, 0.35, 0.85, 0.0, 1.0, h
+
+    return fn
+
+
+def r184_tread(seed):
+    """Track links: grouser bars across, pin bosses, packed dirt."""
+
+    def fn(s, k):
+        P = ak.CELL
+        bar = abs((s * 12.0) % 1.0 - 0.5) * P / 12.0
+        n = ak.fbm(s * 10.0, k * 10.0, seed, 3)
+        col = ak.mix(C_SOOT, C_SOOT_BAR, n)
+        h = 0.4
+        if bar < 1.8:
+            col, h = ak.mix(C_SOOT_BAR, C_SCRAP_DARK, 0.6), 0.9
+        if abs(k - 0.5) * P < 3.0:
+            col, h = ak.mix(col, C_GIRDER_DARK, 0.8), 0.3
+        pin = abs((s * 12.0 + 0.5) % 1.0 - 0.5) * P / 12.0
+        if pin < 1.2 and abs(abs(k - 0.5) - 0.3) * P < 3.0:
+            col, h = C_SCRAP, 1.0
+        dirt = ak.vnoise(s * 16.0, k * 16.0, seed + 3)
+        if dirt > 0.72:
+            col = ak.mix(col, (92, 74, 56), 0.6)
+        return col, 0.0, 0.85, 0.3, 0.0, 0.9, h
+
+    return fn
+
+
+def r184_grille(seed):
+    """Vent grille: dark slots between bright slats in a gunmetal frame."""
+
+    def fn(s, k):
+        P = ak.CELL
+        b = ak.border_px(s, k)
+        if b < 6.0:
+            return ak.mix(C_GIRDER, C_GIRDER_EDGE, 0.3 if b > 2.0 else 0.7), 0.0, 0.5, 0.5, 0.0, 1.0, 0.85
+        slat = abs((k * 9.0) % 1.0 - 0.5) * P / 9.0
+        if slat < 2.6:
+            return ak.mix(C_GIRDER, C_GIRDER_EDGE, 0.4 + 0.3 * (1 - slat / 2.6)), 0.0, 0.5, 0.5, 0.0, 1.0, 0.8
+        return C_SOOT, 0.0, 0.9, 0.2, 0.0, 0.45, 0.15
+
+    return fn
+
+
+def r184_furnace(seed):
+    """Furnace grate: glowing slag between dark iron bars."""
+
+    def fn(s, k):
+        P = ak.CELL
+        bar = abs((s * 7.0) % 1.0 - 0.5) * P / 7.0
+        n = ak.fbm(s * 6.0, k * 6.0, seed, 3)
+        if bar < 3.0:
+            return ak.mix(C_SOOT, C_SOOT_BAR, n), 0.0, 0.8, 0.4, 0.0, 0.9, 0.8
+        return ak.mix(C_FURNACE, (255, 210, 120), n), 0.0, 0.3, 0.0, 0.75, 1.0, 0.3
+
+    return fn
+
+
+def r184_lamp(seed):
+    def fn(s, k):
+        d = math.hypot(s - 0.5, k - 0.5) * 2.0
+        b = ak.border_px(s, k)
+        if b < 4.0:
+            return ak.mix(C_GIRDER_DARK, C_GIRDER_EDGE, 0.5), 0.0, 0.5, 0.6, 0.0, 1.0, 0.85
+        return ak.mix(C_ARC, (255, 200, 130), ak.clamp(d, 0.0, 1.0)), 0.0, 0.2, 0.0, 0.8, 1.0, 0.6
+
+    return fn
+
+
+def r184_soot(seed):
+    def fn(s, k):
+        n = ak.fbm(s * 8.0, k * 8.0, seed, 4)
+        col = ak.mix(C_SOOT, C_SOOT_BAR, n)
+        sc = ak.scratches(s, k, seed, 5.0)
+        col = ak.mix(col, C_SCRAP_DARK, 0.7 * sc)
+        return col, 0.0, 0.85, 0.2, 0.0, 0.85, 0.4 + 0.3 * n
+
+    return fn
+
+
+def r184_weld(seed):
+    """Worn edge (chamfers, rims): paint rubbed through to bright steel along the middle,
+    low-frequency chips; no repeating pattern (it is stretched along long edges)."""
+
+    def fn(s, k):
+        n = ak.vnoise(s * 6.0, k * 2.0, seed)
+        mid = 1.0 - abs(k - 0.5) * 2.0
+        col = ak.mix(C_GIRDER, C_GIRDER_EDGE, 0.35 + 0.45 * mid)
+        if n > 0.62:
+            col = ak.mix(col, C_CORTEN_PRIM, 0.45)
+        return col, 0.0, 0.45, 0.6, 0.0, 1.0, 0.55 + 0.35 * mid
+
+    return fn
+
+
+def r184_dark(seed):
+    def fn(s, k):
+        n = ak.fbm(s * 9.0, k * 9.0, seed, 3)
+        return ak.mix((20, 20, 22), (50, 50, 54), n), 0.0, 0.9, 0.3, 0.0, 0.5, 0.3 + 0.2 * n
+
+    return fn
+
+
+def rustborn184_regions(seed):
+    return [
+        (R_CORTEN_A, r184_plate(C_CORTEN, C_CORTEN_CREV, seed, 2, 2)),
+        (R_CORTEN_B, r184_plate(C_CORTEN_DULL, C_CORTEN_CREV, seed + 13, 3, 1, rust=0.7)),
+        (R_PRIMER, r184_plate(C_CORTEN_PRIM, C_CORTEN, seed + 29, 1, 2, rust=0.35)),
+        (R_TEAM, r184_team(seed)),
+        (R_GUN, r184_gun(seed)),
+        (R_GUN_B, r184_gun(seed + 7, ribbed=True)),
+        (R_CAUTION, r184_caution(seed)),
+        (R_STEEL, r184_steel(seed)),
+        (R_TREAD, r184_tread(seed)),
+        (R_GRILLE, r184_grille(seed)),
+        (R_FURNACE, r184_furnace(seed)),
+        (R_LAMP, r184_lamp(seed)),
+        (R_SOOT, r184_soot(seed)),
+        (R_WELD, r184_weld(seed)),
+        (R_TEAM_B, r184_team(seed + 3, stripe=True)),
+        (R_DARK, r184_dark(seed)),
+    ]
+
+
+RUSTBORN184_PAD = ((44, 46, 50), 0.0, 0.85, 0.2, 0.0, 0.7, 0.4)
+
+
+def rustborn184_bake(out_dir, uid, seed):
+    ak.bake(out_dir, uid, rustborn184_regions(seed), RUSTBORN184_PAD)
+
+
+# --- Parts ------------------------------------------------------------------------------------
+
+
+def wheel184(m, center, r, w, bone, lod=0, side=1.0, sides=10):
+    """Tyre on +X/-X axle: treaded tyre, steel hub with a lug ring (outer side = `side`)."""
+    sides = (sides, 8, 6)[lod]
+    a = ak.add(center, [-w * 0.5, 0.0, 0.0])
+    b = ak.add(center, [w * 0.5, 0.0, 0.0])
+    ak.cylinder(m, a, b, r, r, R_TREAD, bone, sides=sides, smooth=ak.SMOOTH_HARD if lod else 36.0, cap_mat=R_SOOT,
+                up_hint=(0.0, 0.0, 1.0))
+    if lod < 2:
+        o = ak.add(center, [side * w * 0.5, 0.0, 0.0])
+        ak.cylinder(m, o, ak.add(o, [side * w * 0.18, 0.0, 0.0]), r * 0.55, r * 0.42, R_GUN, bone, sides=(8, 6)[lod],
+                    smooth=ak.SMOOTH_HARD, up_hint=(0.0, 0.0, 1.0))
+
+
+def track184(m, x, y0, y1, z0, z1, w, bone, lod=0, wheels=4, side=1.0):
+    """Track pod: chamfered tread band (front / rear sloped), road wheels on the outer face and a
+    gunmetal skirt plate over the top run."""
+    h = (y1 - y0) * 0.5
+    fr = ak.Frame([x, (y0 + y1) * 0.5, (z0 + z1) * 0.5])
+    ak.box(m, fr, w * 0.5, h, (z1 - z0) * 0.5, R_TREAD, bone, bevel=h * 0.55 if lod < 2 else 0.0, trim=R_TREAD,
+           mats={"+x": R_SOOT, "-x": R_SOOT})
+    if lod == 2:
+        return
+    for i in range(wheels if lod == 0 else 2):
+        z = z0 + (z1 - z0) * (i + 0.5) / (wheels if lod == 0 else 2)
+        c = [x + side * w * 0.5, y0 + h * 0.85, z]
+        ak.cylinder(m, c, ak.add(c, [side * w * 0.12, 0.0, 0.0]), h * 0.62, h * 0.55, R_GUN, bone, sides=(8, 6)[lod],
+                    smooth=ak.SMOOTH_HARD, up_hint=(0.0, 0.0, 1.0))
+    if lod == 0:
+        ak.box(m, ak.Frame([x + side * w * 0.08, y1 + 0.012, (z0 + z1) * 0.5]), w * 0.62, 0.012, (z1 - z0) * 0.46, R_GUN_B,
+               bone, bevel=0.006)
+
+
+def exhaust184(m, base, h, r, bone, lod=0, lean=(0.0, 0.0)):
+    """Exhaust stack: steel pipe, a gunmetal collar and a sooty flared cap."""
+    top = ak.add(base, [lean[0], h, lean[1]])
+    sides = (8, 6, 4)[lod]
+    ak.cylinder(m, base, top, r, r * 0.9, R_STEEL, bone, sides=sides, smooth=40.0, caps=False)
+    if lod < 2:
+        ak.cylinder(m, ak.vlerp(base, top, 0.2), ak.vlerp(base, top, 0.28), r * 1.3, r * 1.3, R_GUN, bone, sides=sides,
+                    smooth=ak.SMOOTH_HARD)
+    ak.cylinder(m, ak.vlerp(base, top, 0.92), ak.add(top, [0.0, r * 0.4, 0.0]), r * 1.05, r * 1.35, R_SOOT, bone, sides=sides,
+                smooth=ak.SMOOTH_HARD, cap_mat=R_DARK)

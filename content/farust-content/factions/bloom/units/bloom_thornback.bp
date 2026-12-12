@@ -48,10 +48,10 @@ UnitBlueprint {
         move = 'factions/bloom/audio/movement/bloom_thornback_move.wav',
         select = 'factions/bloom/audio/voice/bloom_thornback_select.wav',
     },
-    SizeX = 0.646, SizeY = 0.798, SizeZ = 1.251,
+    SizeX = 1.02, SizeY = 0.801, SizeZ = 1.492,
     Import = {
         Source = 'bloom_thornback.glb',
-        SourceSha256 = 'b5fe77ad8e48589979c57250d64ba40c02b1356220a488a807fbd21c12c34fe8',
+        SourceSha256 = '65634bac81adde08785528dee8c7ac473dc9e6dfbec933eb945cb53e6349ef03',
         Class = 't1',
         Importer = 'farust asset import (Phase 123)',
     },

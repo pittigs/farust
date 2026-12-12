@@ -47,10 +47,10 @@ UnitBlueprint {
         move = 'factions/lattice/audio/movement/lattice_needle_move.wav',
         select = 'factions/lattice/audio/voice/lattice_needle_select.wav',
     },
-    SizeX = 0.794, SizeY = 0.208, SizeZ = 0.908,
+    SizeX = 0.92, SizeY = 0.19, SizeZ = 0.78,
     Import = {
         Source = 'lattice_needle.glb',
-        SourceSha256 = 'd96e1794f6e4d3af6508299c9bdc27b075614ba8dbbc922c60767b096e1ca161',
+        SourceSha256 = 'cc1678dd3680e772c358ff6abd31fae29e540aeaaaa6b76fc60768e1e986c0bc',
         Class = 't1',
         Importer = 'farust asset import (Phase 123)',
     },

@@ -22,6 +22,7 @@ mod ai_legacy;
 mod ai_report;
 mod ai_threat;
 mod ai_tune;
+mod art_audit;
 mod asset_import;
 mod asset_view;
 mod atmosphere;
@@ -240,6 +241,7 @@ pub const USAGE: &[&str] = &[
     "  farust gamepad [--seconds N]                   (gamepad backend, bindings and live mapped input)",
     "  farust colorblind-audit [--json]               (team / HUD colours under CVD simulation)",
     "  farust readability-audit [GAME_DIR] [--json] [--map MAP] [--spots N] [--size WxH] [--distance D] [--factions a,b] [--snapshots DIR [--all-frames]] [--outline] [--survey] [--symbols] [--battlefield-symbols]   (Phase 140/149: unit vs terrain / army A vs B contrast; --symbols = CPU symbol-tile audit)",
+    "  farust art-audit [GAME_DIR] [--pkg DIR] [--units ID,..|--pilots] [--faction F] [--no-fa] [--fa-rows] [--json] [--check] [--thresholds FILE] [--write-thresholds FILE]   (Phase 184: mesh / texture / animation detail vs FA-derived bars per role)",
     "  farust terrain-audit [GAME_DIR] [--json] [--maps ID,..|all] [--snapshots DIR]   (Phase 146: lit terrain vs FA terrain.fx formula, per stock map)",
     "  farust version                                    (build, rules & protocol versions)",
     "  farust platform                                   (OS dirs + Forged Alliance install discovery)",
@@ -584,6 +586,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "gamepad" => gamepad::cmd_gamepad(args),
         "colorblind-audit" => colorblind::cmd_colorblind_audit(args),
         "readability-audit" => readability::cmd_readability_audit(args),
+        "art-audit" => art_audit::cmd_art_audit(args),
         "terrain-audit" => terrain_audit::cmd_terrain_audit(args),
         "ground-audit" => ground_audit::cmd_ground_audit(args),
         "motion-audit" => motion_audit::cmd_motion_audit(args),

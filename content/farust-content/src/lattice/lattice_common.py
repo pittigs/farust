@@ -1112,3 +1112,305 @@ def synth_build_crystallise(base_hz=520.0, dur=1.2, rate=48000):
             pings += 0.45 * math.exp(-u * 18.0) * math.sin(2.0 * math.pi * (base_hz * r) * u)
         out.append(bed + pings)
     return out
+
+
+# =============================================================================================
+# Phase 184 art standard (opt-in: nothing above changes, so Phase 126 kit units regenerate
+# byte-identically). Units rebuilt to the standard use `artkit` geometry (flat facets, hard
+# edges) and the materials / parts below. docs/ART_STYLE.md §4: precise optics: sintered
+# ceramic facets with laser-etched seam lattices and registration ticks, anodised basalt with
+# hex micro-cells, brushed palladium rings, violet light channels and core-white lenses.
+# =============================================================================================
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import artkit as ak  # noqa: E402
+
+L_CER_A = ak.cell(0, 0)
+L_CER_B = ak.cell(1, 0)
+L_CER_MID = ak.cell(2, 0)
+L_TEAM = ak.cell(3, 0)
+L_BASALT = ak.cell(0, 1)
+L_SLATE = ak.cell(1, 1)
+L_PALL = ak.cell(2, 1)
+L_PALL_B = ak.cell(3, 1)
+# Glow strips use a quarter of their cell (the importer caps glowing texels at 6-12 %).
+L_GLOW = (ak.cell(0, 2)[0], ak.cell(0, 2)[1], ak.cell(0, 2)[2], ak.cell(0, 2)[1] + 0.0625 - 2.0 * ak.GUTTER)
+L_CORE = (ak.cell(1, 2)[0], ak.cell(1, 2)[1], ak.cell(1, 2)[2], ak.cell(1, 2)[1] + 0.0625 - 2.0 * ak.GUTTER)
+L_LENS = ak.cell(2, 2)
+L_TEAM_B = ak.cell(3, 2)
+L_TRIM = ak.cell(0, 3)
+L_SEAM = ak.cell(1, 3)
+L_CIRCUIT = ak.cell(2, 3)
+L_DARK = ak.cell(3, 3)
+L_CERAMICS = [L_CER_A, L_CER_B, L_CER_MID]
+
+_P = PAL
+
+
+def l184_ceramic(base_lo, base_hi, seed, grid=3, ticks=True):
+    """Sintered ceramic facet: a precise lattice of laser-etched seams (straight, thin, dark),
+    a raised polished bevel at the rim, registration ticks and engraved glyph dashes, a faint
+    sinter grain and a cool sheen gradient."""
+
+    def fn(s, k):
+        P = ak.CELL
+        b = ak.border_px(s, k)
+        grain = ak.vnoise(s * 64.0, k * 64.0, seed)
+        g = 0.45 + 0.35 * (s - 0.5) - 0.2 * (k - 0.5) + 0.12 * grain
+        col = ak.mix(base_lo, base_hi, ak.clamp(g, 0.0, 1.0))
+        h, ao, rough, metal = 0.7, 1.0, 0.36, 0.12
+        if b < 2.0:
+            return ak.mix(_P["ceramic_lit"], (236, 238, 245), 0.5), 0.0, 0.3, 0.15, 0.0, 1.0, 0.95
+        if b < 4.0:
+            return _P["ceramic_seam"], 0.0, 0.42, 0.2, 0.0, 0.75, 0.3
+        # Etched seam lattice (offset per seed).
+        off = ak.hash2(seed, 1, 3) * 0.3
+        gx = abs(((s + off) * grid) % 1.0 - 0.5) * P / grid
+        gy = abs(((k + off * 0.7) * grid) % 1.0 - 0.5) * P / grid
+        d = min(gx, gy)
+        # Diagonal facet line across every other panel.
+        cx, cy = int((s + off) * grid), int((k + off * 0.7) * grid)
+        if (cx + cy + seed) % 2 == 0:
+            fx, fy = ((s + off) * grid) % 1.0, ((k + off * 0.7) * grid) % 1.0
+            d = min(d, abs(fx - fy) * P / grid * 0.7)
+        if d < 0.9:
+            col, h, ao = ak.shade(_P["ceramic_seam"], 0.85), 0.25, 0.8
+        elif d < 1.9:
+            col, h = ak.mix(col, (240, 242, 248), 0.45), 0.85
+        if ticks:
+            # Registration ticks along the inner rim and glyph dashes in one panel corner.
+            if 5.0 < b < 8.0 and abs((s * 16.0 + k * 16.0) % 2.0 - 1.0) < 0.12:
+                col, h = _P["ceramic_seam"], 0.35
+            q = ak.hash2(cx, cy, seed)
+            lx, ly = ((s + off) * grid) % 1.0, ((k + off * 0.7) * grid) % 1.0
+            if q > 0.55 and 0.12 < lx < 0.42 and abs(ly - 0.2) < 0.03 and (int(lx * 24) % 3 != 0):
+                col, h = ak.shade(_P["ceramic_seam"], 0.9), 0.4
+        return col, 0.0, rough, metal, 0.0, ao, h
+
+    return fn
+
+
+def l184_team(seed, chevron=False):
+    """Framed team plate: neutral grey (mask 0.96) in a basalt / palladium frame, etched seam
+    lines (mask 0.35), an optional etched chevron."""
+
+    def fn(s, k):
+        P = ak.CELL
+        b = ak.border_px(s, k)
+        if b < 3.0:
+            return _P["basalt"], 0.0, 0.34, 0.82, 0.0, 0.8, 0.3
+        if b < 5.5:
+            return _P["palladium_hi"], 0.0, 0.25, 0.9, 0.0, 1.0, 0.85
+        n = ak.vnoise(s * 50.0, k * 50.0, seed)
+        g0 = int(192 + 18 * n + 14 * (0.5 - k))
+        col, mask, h = (g0, g0, g0), 0.96, 0.75
+        gx = abs((s * 2.0) % 1.0 - 0.5) * P / 2.0
+        gy = abs((k * 3.0) % 1.0 - 0.5) * P / 3.0
+        if min(gx, gy) < 1.0:
+            col, mask, h = (110, 110, 110), 0.35, 0.3
+        if chevron and abs(abs(s - 0.5) * 1.2 - (k - 0.3)) < 0.03:
+            col, mask, h = (110, 110, 110), 0.35, 0.3
+        return col, mask, 0.38, 0.15, 0.0, 1.0, h
+
+    return fn
+
+
+def l184_basalt(seed):
+    """Anodised basalt: hex micro-cells with bright rims, a soft violet sheen."""
+
+    def fn(s, k):
+        P = ak.CELL
+        x, y = s * 14.0, k * 14.0 * 1.1547
+        row = math.floor(y)
+        xo = x + (0.5 if row % 2 else 0.0)
+        fx, fy = xo % 1.0 - 0.5, y % 1.0 - 0.5
+        d = max(abs(fx), abs(fy) * 1.15)
+        col = ak.mix(_P["basalt"], _P["basalt_edge"], 0.3 + 0.3 * ak.vnoise(s * 9.0, k * 9.0, seed))
+        h = 0.5
+        if d > 0.42:
+            col, h = ak.mix(_P["basalt_edge"], _P["slate"], 0.7), 0.8
+        b = ak.border_px(s, k)
+        if b < 2.5:
+            col, h = _P["palladium"], 0.9
+        return col, 0.0, 0.33, 0.8, 0.0, 0.9, h
+
+    return fn
+
+
+def l184_slate(seed):
+    """Slate indigo facet: etched concentric frame lines, palladium rim."""
+
+    def fn(s, k):
+        P = ak.CELL
+        b = ak.border_px(s, k)
+        col = ak.mix(_P["slate"], _P["basalt_edge"], 0.3 * ak.vnoise(s * 30.0, k * 30.0, seed))
+        h = 0.6
+        if b < 2.5:
+            col, h = _P["palladium_hi"], 0.9
+        elif abs((b % 14.0) - 7.0) < 0.8:
+            col, h = ak.shade(_P["slate"], 1.35), 0.8
+        return col, 0.0, 0.37, 0.5, 0.0, 0.95, h
+
+    return fn
+
+
+def l184_pall(seed, engraved=False):
+    """Brushed palladium: lengthwise brushing, engraved index rings."""
+
+    def fn(s, k):
+        P = ak.CELL
+        br = ak.vnoise(s * 4.0, k * 96.0, seed)
+        col = ak.mix(_P["palladium"], _P["palladium_hi"], 0.25 + 0.5 * br)
+        h = 0.65
+        if engraved:
+            ring = abs((s * 6.0) % 1.0 - 0.5) * P / 6.0
+            if ring < 1.2:
+                col, h = ak.shade(_P["palladium"], 0.55), 0.3
+            tick = abs((k * 24.0) % 1.0 - 0.5) * P / 24.0
+            if tick < 0.6 and (s * 6.0) % 1.0 < 0.2:
+                col = ak.shade(_P["palladium"], 0.6)
+        return col, 0.0, 0.24, 0.94, 0.0, 1.0, h
+
+    return fn
+
+
+def l184_glow(seed, core=False):
+    def fn(s, k):
+        c = 1.0 - abs(k - 0.5) * 2.0
+        base = _P["glow_core"] if core else _P["glow_violet"]
+        col = ak.mix(base, _P["glow_core"], 0.35 * c * c)
+        return col, 0.0, 0.1, 0.0, 0.9, 1.0, 0.5 + 0.3 * c
+
+    return fn
+
+
+def l184_lens(seed):
+    """Optical lens: dark violet glass, concentric fresnel rings, bright core (emissive)."""
+
+    def fn(s, k):
+        P = ak.CELL
+        d = math.hypot(s - 0.5, k - 0.5) * 2.0
+        ring = abs((d * 7.0) % 1.0 - 0.5)
+        col = ak.mix((70, 56, 130), _P["glow_violet"], ak.clamp(1.0 - d, 0.0, 1.0))
+        e = 0.3 * ak.clamp(1.0 - d, 0.0, 1.0)
+        h = 0.6
+        if ring < 0.08:
+            col, h = ak.mix(col, _P["glow_core"], 0.5), 0.8
+        if d < 0.25:
+            col, e = _P["glow_core"], 0.9
+        b = ak.border_px(s, k)
+        if b < 3.0:
+            col, e, h = _P["palladium"], 0.0, 0.9
+        return col, 0.0, 0.08, 0.2, e, 1.0, h
+
+    return fn
+
+
+def l184_trim(seed):
+    """Facet edge: polished bright ceramic with a faint centre line."""
+
+    def fn(s, k):
+        mid = abs(k - 0.5) * 2.0
+        col = ak.mix((232, 235, 243), _P["ceramic_lit"], mid)
+        return col, 0.0, 0.28, 0.15, 0.0, 1.0, 0.95 - 0.2 * mid
+
+    return fn
+
+
+def l184_seam(seed):
+    def fn(s, k):
+        n = ak.vnoise(s * 40.0, k * 4.0, seed)
+        return ak.mix(_P["basalt"], _P["basalt_edge"], n), 0.0, 0.35, 0.8, 0.0, 0.75, 0.3 + 0.2 * n
+
+    return fn
+
+
+def l184_circuit(seed):
+    """Basalt with violet light traces (thin emissive lines on right-angled paths)."""
+
+    def fn(s, k):
+        P = ak.CELL
+        col = ak.mix(_P["basalt"], _P["basalt_edge"], 0.35 * ak.vnoise(s * 12.0, k * 12.0, seed))
+        gx = (s * 8.0) % 1.0
+        gy = (k * 8.0) % 1.0
+        cx, cy = int(s * 8.0), int(k * 8.0)
+        on = ak.hash2(cx, cy, seed) > 0.45
+        if on and (abs(gx - 0.5) * P / 8.0 < 0.7 or (ak.hash2(cy, cx, seed + 1) > 0.6 and abs(gy - 0.5) * P / 8.0 < 0.7)):
+            return _P["glow_violet"], 0.0, 0.1, 0.0, 0.8, 1.0, 0.7
+        b = ak.border_px(s, k)
+        if b < 2.5:
+            return _P["palladium"], 0.0, 0.25, 0.9, 0.0, 1.0, 0.9
+        return col, 0.0, 0.33, 0.8, 0.0, 0.85, 0.45
+
+    return fn
+
+
+def l184_dark(seed):
+    def fn(s, k):
+        n = ak.vnoise(s * 20.0, k * 20.0, seed)
+        return ak.mix((40, 42, 60), _P["basalt"], n), 0.0, 0.4, 0.7, 0.0, 0.6, 0.35
+
+    return fn
+
+
+def lattice184_regions(seed):
+    return [
+        (L_CER_A, l184_ceramic(_P["ceramic_mid"], _P["ceramic_lit"], seed, 3)),
+        (L_CER_B, l184_ceramic(_P["ceramic_mid"], _P["ceramic"], seed + 5, 4)),
+        (L_CER_MID, l184_ceramic(_P["ceramic_seam"], _P["ceramic_mid"], seed + 9, 2)),
+        (L_TEAM, l184_team(seed)),
+        (L_BASALT, l184_basalt(seed)),
+        (L_SLATE, l184_slate(seed)),
+        (L_PALL, l184_pall(seed)),
+        (L_PALL_B, l184_pall(seed + 2, engraved=True)),
+        (L_GLOW, l184_glow(seed)),
+        (L_CORE, l184_glow(seed, core=True)),
+        (L_LENS, l184_lens(seed)),
+        (L_TEAM_B, l184_team(seed + 4, chevron=True)),
+        (L_TRIM, l184_trim(seed)),
+        (L_SEAM, l184_seam(seed)),
+        (L_CIRCUIT, l184_circuit(seed)),
+        (L_DARK, l184_dark(seed)),
+    ]
+
+
+LATTICE184_PAD = ((0x98, 0x9F, 0xB0), 0.0, 0.42, 0.14, 0.0, 0.95, 0.5)
+
+
+def lattice184_bake(out_dir, uid, seed):
+    ak.bake(out_dir, uid, lattice184_regions(seed), LATTICE184_PAD)
+
+
+# --- Parts ------------------------------------------------------------------------------------
+
+
+def facet_ring(cx, cy, cz, rx, ry, n=6, phase=0.0, flat=0.0):
+    """Polygonal cross-section in the XY plane at z = cz (`flat` squashes the lower half)."""
+    pts = []
+    for i in range(n):
+        a = phase + 2.0 * math.pi * i / n
+        y = math.sin(a) * ry
+        if y < 0.0:
+            y *= 1.0 - flat
+        pts.append([cx + math.cos(a) * rx, cy + y, cz])
+    return pts
+
+
+def facet_hull(m, bone, stations, n=6, mats=None, phase=math.pi / 2.0, flat=0.0, cap0=True, cap1=True, cap_mat=None):
+    """Flat-shaded faceted hull lofted through `stations` = [(z, rx, ry, cy)]."""
+    secs = [facet_ring(0.0, cy, z, rx, ry, n, phase, flat) for (z, rx, ry, cy) in stations]
+    ak.loft(m, secs, (mats or L_CERAMICS)[0], bone, smooth=ak.SMOOTH_HARD, mats=mats or L_CERAMICS, cap0=cap0, cap1=cap1,
+            cap_mat=cap_mat or L_SEAM)
+
+
+def ring184(m, frame, r_in, r_out, h, bone, sides=12, mat=None, inner=None):
+    """Flat annular ring (rectangular section) about the frame's +Y."""
+    prof = [(0.0, r_in), (0.0, r_out), (h, r_out), (h, r_in), (0.0, r_in)]
+    ak.lathe(m, frame, prof, mat or L_PALL, bone, sides=sides, smooth=ak.SMOOTH_HARD, cap0=False, cap1=False,
+             mats=[mat or L_PALL, L_TRIM, mat or L_PALL, inner or L_SEAM])
+
+
+def lens184(m, frame, r, h, bone, sides=8):
+    """Domed optical lens in a palladium bezel about the frame's +Y."""
+    ak.lathe(m, frame, [(0.0, r * 1.2), (h * 0.25, r * 1.2), (h * 0.3, r), (h * 0.8, r * 0.6), (h, 0.0)], L_LENS, bone,
+             sides=sides, smooth=ak.SMOOTH_HARD, mats=[L_PALL_B, L_PALL, L_LENS, L_LENS], cap0=False)

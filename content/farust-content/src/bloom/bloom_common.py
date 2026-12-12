@@ -1312,3 +1312,440 @@ def synth_organic_hum(dur=3.0, base_freq=72.0, pulse_hz=1.0, shimmer=0.15, rate=
         )
         out.append(hum * mod + 0.22 * lp * mod)
     return normalize_peak(out, 0.56)
+
+
+# =============================================================================================
+# Phase 184 art standard (opt-in: nothing above changes, so Phase 124 kit units regenerate
+# byte-identically). Units rebuilt to the standard use `artkit` geometry (auto-smoothed hard
+# edges, panel-mapped faces) and the materials / parts below. docs/ART_STYLE.md §2: armoured
+# living things: layered bark-laminate shell bands with worn ridge crests, growth lines and
+# sap veins, verdigris graft hardware, veined frond team plates, seed-glass blisters.
+# =============================================================================================
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import artkit as ak  # noqa: E402
+
+# 4 x 4 atlas cells (512²).
+C_SHELL_A = ak.cell(0, 0)
+C_SHELL_B = ak.cell(1, 0)
+C_SHELL_C = ak.cell(2, 0)
+C_FROND = ak.cell(3, 0)
+C_VERD = ak.cell(0, 1)
+C_OCHRE = ak.cell(1, 1)
+C_SINEW = ak.cell(2, 1)
+C_GLASS = ak.cell(3, 1)
+C_VEINBARK = ak.cell(0, 2)
+C_BARREL = ak.cell(1, 2)
+C_BELLY = ak.cell(2, 2)
+C_FROND_B = ak.cell(3, 2)
+C_ROOT = ak.cell(0, 3)
+C_TRIM = ak.cell(1, 3)
+C_SAP = ak.cell(2, 3)
+C_DARK = ak.cell(3, 3)
+SHELLS = [C_SHELL_A, C_SHELL_B, C_SHELL_C]
+
+_HW = PAL_HEARTWOOD
+_CREV = PAL_CREVICE
+_RIDGE = PAL_RIDGE
+
+
+def m184_shell(seed, veins=False, lichen=0.12):
+    """Bark-laminate armour plate: worn pale crest along the plate rim, a dark seam groove
+    inside it, growth lines across the plate, lengthwise fibre grain, lichen flecks, scratches
+    and (optionally) faint sap veins."""
+
+    def fn(s, k):
+        P = ak.CELL
+        b = ak.border_px(s, k)
+        n = ak.fbm(s * 6.0, k * 6.0, seed, 3)
+        fib = ak.vnoise(s * 70.0, k * 9.0, seed + 5)
+        growth = abs(((k + 0.05 * math.sin(s * 9.0 + seed)) * 7.0) % 1.0 - 0.5)
+        col = ak.mix(_CREV, _HW, 0.45 + 0.35 * n + 0.25 * fib)
+        h = 0.55 + 0.10 * fib
+        ao = 0.92
+        # Growth lines.
+        gl = ak.groove(growth * P / 7.0, 0.9)
+        col = ak.mix(col, _CREV, 0.55 * gl)
+        h -= 0.18 * gl
+        # Rim: raised worn crest then a seam groove.
+        if b < 3.5:
+            t = b / 3.5
+            col = ak.mix(_RIDGE, (168, 142, 110), 0.35 * (1.0 - t))
+            h = 0.95 - 0.1 * t
+        elif b < 6.0:
+            g = ak.groove(abs(b - 4.8), 1.2)
+            col = ak.mix(col, (34, 26, 20), 0.85 * g)
+            h = 0.35 + 0.2 * (1.0 - g)
+            ao = 0.6 + 0.3 * (1.0 - g)
+        # Lichen flecks.
+        lv = ak.vnoise(s * 18.0, k * 18.0, seed + 9)
+        if lv > 1.0 - lichen:
+            col = ak.mix(col, PAL_CANOPY, 0.6)
+            h += 0.06
+        sc = ak.scratches(s, k, seed + 3, 5.0)
+        col = ak.mix(col, (190, 168, 136), 0.55 * sc)
+        if veins:
+            vv = abs(ak.fbm(s * 3.0 + 7.0, k * 3.0, seed + 11, 3) - 0.5)
+            if vv < 0.018 and 6.0 < b:
+                return ak.mix(PAL_SAP_LIME, (220, 255, 160), 0.3), 0.0, 0.3, 0.0, 0.7, 1.0, 0.45
+        rough = 0.72 + 0.12 * (1.0 - fib)
+        return col, 0.0, rough, 0.0, 0.0, ao, ak.clamp(h, 0.0, 1.0)
+
+    return fn
+
+
+def m184_frond(seed, variant=0):
+    """Veined frond team plate: neutral grey lamina (high team mask) with a dark midrib and
+    pinnate veins, a dark verdigris rim and a pale crest at the edge."""
+
+    def fn(s, k):
+        P = ak.CELL
+        b = ak.border_px(s, k)
+        if b < 3.0:
+            return ak.mix(PAL_VERD_LIGHT, (150, 190, 160), 0.4 * (1.0 - b / 3.0)), 0.0, 0.55, 0.3, 0.0, 0.95, 0.9
+        if b < 7.0:
+            g = ak.groove(abs(b - 5.0), 1.4)
+            return ak.mix(PAL_VERD_DARK, (20, 30, 24), g), 0.0, 0.6, 0.3, 0.0, 0.75, 0.35 + 0.3 * (1 - g)
+        x = s - 0.5 if variant == 0 else k - 0.5
+        y = k if variant == 0 else s
+        mid = abs(x) * P
+        lat = abs(((y + abs(x) * 0.9) * (6.0 + seed % 3)) % 1.0 - 0.5) * P / 6.0
+        sub = abs(((y - abs(x) * 0.6) * 17.0) % 1.0 - 0.5) * P / 17.0
+        n = ak.fbm(s * 9.0, k * 9.0, seed, 3)
+        g = int(176 + 30 * n)
+        col = (g, g, g)
+        mask, h, ao = 0.95, 0.7, 1.0
+        if mid < 1.6:
+            col, mask, h = (96, 96, 96), 0.3, 0.95
+        elif lat < 1.0:
+            col, mask, h, ao = (118, 118, 118), 0.45, 0.85, 0.9
+        elif sub < 0.6:
+            col, mask, h = (158, 158, 158), 0.88, 0.62
+        return col, mask, 0.78, 0.0, 0.0, ao, h
+
+    return fn
+
+
+def m184_verdigris(seed):
+    """Verdigris graft hardware: banded copper-teal with raised bolt rows and oxide bloom."""
+
+    def fn(s, k):
+        P = ak.CELL
+        band = abs((s * 5.0) % 1.0 - 0.5) * P / 5.0
+        n = ak.fbm(s * 8.0, k * 8.0, seed, 3)
+        col = ak.mix(PAL_VERD_DARK, PAL_VERD_LIGHT, 0.3 + 0.5 * n)
+        h, ao = 0.6, 1.0
+        if band < 1.5:
+            col, h, ao = ak.mix(col, (24, 36, 30), 0.8), 0.25, 0.7
+        elif band < 3.0:
+            col, h = ak.mix(col, (140, 186, 160), 0.45), 0.85
+        r = ak.rivets(s, k, 14.0, 9.0, 1.8)
+        if r > 0:
+            col, h = ak.mix((70, 98, 84), (176, 210, 190), r), 0.7 + 0.3 * r
+        ox = ak.vnoise(s * 22.0, k * 22.0, seed + 4)
+        if ox > 0.8:
+            col = ak.mix(col, (120, 176, 150), 0.5)
+        sc = ak.scratches(s, k, seed + 2, 6.0)
+        col = ak.mix(col, (196, 150, 100), 0.6 * sc)
+        return col, 0.0, 0.5 - 0.1 * sc, 0.38 + 0.3 * sc, 0.0, ao, h
+
+    return fn
+
+
+def m184_ochre(seed):
+    """Clay-ochre horn (graft clamps, thorn tips, muzzle collars): growth rings and chips."""
+
+    def fn(s, k):
+        P = ak.CELL
+        ring = abs((s * 9.0 + 0.3 * ak.vnoise(k * 4.0, s * 3.0, seed)) % 1.0 - 0.5) * P / 9.0
+        n = ak.fbm(s * 10.0, k * 10.0, seed, 3)
+        col = ak.mix(PAL_OCHRE_DARK, PAL_OCHRE, 0.4 + 0.5 * n)
+        h = 0.6
+        if ring < 1.2:
+            col, h = ak.mix(col, (70, 44, 28), 0.7), 0.35
+        b = ak.border_px(s, k)
+        if b < 3.0:
+            col, h = ak.mix(col, (214, 170, 120), 0.5), 0.9
+        sc = ak.scratches(s, k, seed + 1, 7.0)
+        col = ak.mix(col, (230, 196, 150), 0.5 * sc)
+        return col, 0.0, 0.5, 0.25, 0.0, 0.95, h
+
+    return fn
+
+
+def m184_sinew(seed):
+    """Leg bark-sinew: twisted lengthwise fibres, dark joint bands, a bright worn spine."""
+
+    def fn(s, k):
+        P = ak.CELL
+        tw = (k + s * 0.6) * 11.0
+        fib = abs(tw % 1.0 - 0.5) * P / 11.0
+        n = ak.fbm(s * 5.0, k * 12.0, seed, 3)
+        col = ak.mix(_CREV, _HW, 0.35 + 0.5 * n)
+        h = 0.55
+        if fib < 1.1:
+            col, h = ak.mix(col, (30, 22, 16), 0.7), 0.3
+        elif fib < 2.2:
+            col, h = ak.mix(col, _RIDGE, 0.5), 0.8
+        jb = abs((s * 3.0) % 1.0 - 0.5) * P / 3.0
+        if jb < 2.0:
+            col, h = ak.mix(col, PAL_VERD_DARK, 0.75), 0.4
+        return col, 0.0, 0.78, 0.0, 0.0, 0.9, h
+
+    return fn
+
+
+def m184_glass(seed, glow="sap"):
+    """Seed-glass blister: dark resin rim, glowing veined core, a specular streak."""
+    g = PAL_SAP_LIME if glow == "sap" else PAL_SPORE_TEAL
+
+    def fn(s, k):
+        d = math.hypot(s - 0.5, k - 0.5) * 2.0
+        vein = abs(ak.fbm(s * 5.0, k * 5.0, seed, 3) - 0.5)
+        lum = ak.clamp(1.0 - d, 0.0, 1.0)
+        col = ak.mix((30, 50, 26), (90, 150, 54), lum)
+        e = 0.25 * lum
+        if vein < 0.03:
+            col, e = ak.mix(col, g, 0.85), 0.85
+        if abs((s - k) - 0.15) < 0.03 and d < 0.8:
+            col = ak.mix(col, (230, 255, 210), 0.6)
+        h = 0.5 + 0.4 * lum
+        b = ak.border_px(s, k)
+        if b < 4.0:
+            col, e, h = ak.mix(PAL_VERD_DARK, (120, 170, 140), b / 4.0), 0.0, 0.8
+        return col, 0.0, 0.2, 0.0, e, 1.0, h
+
+    return fn
+
+
+def m184_barrel(seed):
+    """Seed barrel: lengthwise heartwood staves bound by verdigris hoops; a dark bore stain."""
+
+    def fn(s, k):
+        P = ak.CELL
+        stave = abs((k * 8.0) % 1.0 - 0.5) * P / 8.0
+        hoop = abs((s * 4.0) % 1.0 - 0.5) * P / 4.0
+        n = ak.fbm(s * 4.0, k * 14.0, seed, 3)
+        col = ak.mix(_CREV, _RIDGE, 0.35 + 0.5 * n)
+        h = 0.6
+        if stave < 1.0:
+            col, h = ak.mix(col, (28, 20, 14), 0.8), 0.3
+        if hoop < 3.0:
+            col, h = ak.mix(PAL_VERD_DARK, PAL_VERD_LIGHT, 0.4 + 0.4 * n), 0.85 if hoop > 1.0 else 0.45
+        if s > 0.92:
+            col = ak.mix(col, (20, 16, 12), 0.7)
+        sc = ak.scratches(s, k, seed + 4, 6.0)
+        col = ak.mix(col, (200, 170, 130), 0.5 * sc)
+        return col, 0.0, 0.6, 0.2 if hoop < 3.0 else 0.0, 0.0, 0.95, h
+
+    return fn
+
+
+def m184_belly(seed):
+    """Underside: dark crevice bark with ventral ribs."""
+
+    def fn(s, k):
+        P = ak.CELL
+        rib = abs((s * 6.0) % 1.0 - 0.5) * P / 6.0
+        n = ak.fbm(s * 8.0, k * 8.0, seed, 3)
+        col = ak.mix((28, 22, 17), _CREV, 0.5 + 0.5 * n)
+        h = 0.5
+        if rib < 2.0:
+            col, h = ak.mix(col, _HW, 0.6), 0.8
+        return col, 0.0, 0.85, 0.0, 0.0, 0.8, h
+
+    return fn
+
+
+def m184_root(seed):
+    """Root / leg-tip bark: knotted, cracked, lighter tips."""
+
+    def fn(s, k):
+        P = ak.CELL
+        n = ak.fbm(s * 7.0, k * 3.0, seed, 4)
+        crack = abs(ak.fbm(s * 3.0, k * 12.0, seed + 3, 3) - 0.5) * P / 12.0
+        col = ak.mix(_CREV, _RIDGE, 0.3 + 0.6 * n)
+        h = 0.5 + 0.2 * n
+        if crack < 0.9:
+            col, h = (26, 20, 15), 0.2
+        col = ak.mix(col, (150, 128, 100), 0.3 * ak.smoothstep((s - 0.7) / 0.3))
+        return col, 0.0, 0.82, 0.0, 0.0, 0.9, h
+
+    return fn
+
+
+def m184_trim(seed):
+    """Chamfer trim: pale worn ridge laminate with fine lengthwise lines."""
+
+    def fn(s, k):
+        n = ak.vnoise(s * 60.0, k * 6.0, seed)
+        col = ak.mix(_RIDGE, (176, 150, 116), 0.3 + 0.4 * n)
+        return col, 0.0, 0.62, 0.0, 0.0, 1.0, 0.6 + 0.2 * n
+
+    return fn
+
+
+def m184_sap(seed):
+    """Pure sap glow (vents, bladder cores, muzzle throat)."""
+
+    def fn(s, k):
+        n = ak.fbm(s * 6.0, k * 6.0, seed, 3)
+        col = ak.mix(PAL_SAP_LIME, (236, 255, 196), 0.4 * n)
+        return col, 0.0, 0.25, 0.0, 0.6, 1.0, 0.5 + 0.3 * n
+
+    return fn
+
+
+def m184_dark(seed):
+    def fn(s, k):
+        n = ak.fbm(s * 9.0, k * 9.0, seed, 3)
+        return ak.mix((18, 15, 12), (44, 36, 28), n), 0.0, 0.9, 0.0, 0.0, 0.6, 0.4 + 0.2 * n
+
+    return fn
+
+
+def bloom184_regions(seed):
+    return [
+        (C_SHELL_A, m184_shell(seed)),
+        (C_SHELL_B, m184_shell(seed + 17, veins=True)),
+        (C_SHELL_C, m184_shell(seed + 31, lichen=0.22)),
+        (C_FROND, m184_frond(seed, 0)),
+        (C_VERD, m184_verdigris(seed)),
+        (C_OCHRE, m184_ochre(seed)),
+        (C_SINEW, m184_sinew(seed)),
+        (C_GLASS, m184_glass(seed)),
+        (C_VEINBARK, m184_shell(seed + 43, veins=True, lichen=0.0)),
+        (C_BARREL, m184_barrel(seed)),
+        (C_BELLY, m184_belly(seed)),
+        (C_FROND_B, m184_frond(seed + 1, 1)),
+        (C_ROOT, m184_root(seed)),
+        (C_TRIM, m184_trim(seed)),
+        (C_SAP, m184_sap(seed)),
+        (C_DARK, m184_dark(seed)),
+    ]
+
+
+BLOOM184_PAD = ((40, 32, 25), 0.0, 0.85, 0.0, 0.0, 0.7, 0.4)
+
+
+def bloom184_bake(out_dir, uid, seed):
+    ak.bake(out_dir, uid, bloom184_regions(seed), BLOOM184_PAD)
+
+
+# --- Parts ------------------------------------------------------------------------------------
+
+
+def shell_ring(cx, cy, cz, rx, ry, n=10, keel=0.0, flat_bottom=0.35, crest=0.0):
+    """Cross-section of a Bloom shell band (in the XY plane at z = cz): an ellipse with a
+    flattened belly, an optional dorsal crest point and keel."""
+    pts = []
+    for i in range(n):
+        a = 2.0 * math.pi * i / n
+        x = math.cos(a) * rx
+        y = math.sin(a) * ry
+        if y < 0.0:
+            y *= 1.0 - flat_bottom
+        if crest and abs(a - math.pi / 2.0) < 1e-6:
+            y += crest
+        pts.append([cx + x, cy + y, cz])
+    return pts
+
+
+def shell_bands(m, bone, stations, n=10, mats=None, smooth=34.0, crest=0.0, step=0.018):
+    """Overlapping armour bands along +Z: `stations` = [(z, rx, ry, cy)] front to back; each band
+    is its own closed loft whose rear lip stands `step` proud of the next band, so the shell
+    reads as layered plates with hard stepped edges."""
+    mats = mats or SHELLS
+    for i in range(len(stations) - 1):
+        z0, rx0, ry0, cy0 = stations[i]
+        z1, rx1, ry1, cy1 = stations[i + 1]
+        lip = 1.0 + step / max(rx0, 1e-3)
+        a = shell_ring(0.0, cy0, z0, rx0 * lip, ry0 * lip, n, crest=crest)
+        mid = shell_ring(0.0, (cy0 + cy1) * 0.5, z0 * 0.4 + z1 * 0.6, (rx0 + rx1) * 0.5 * lip, (ry0 + ry1) * 0.5 * lip, n,
+                         crest=crest)
+        b = shell_ring(0.0, cy1, z1, rx1 * 0.94, ry1 * 0.94, n, crest=crest * 0.6)
+        # Band ends are hidden inside the next band; only the rear end is capped.
+        ak.loft(m, [a, mid, b], mats[i % len(mats)], bone, smooth=smooth, mats=[mats[(i + j) % len(mats)] for j in range(3)],
+                cap_mat=C_DARK, cap0=False, cap1=i == len(stations) - 2)
+
+
+def root_leg(m, rig, name, hip, knee, foot, r0, mat=None, plate_mat=None, toes=3, sides=6, lod=0):
+    """Arched root leg in two bones (`name_01` hip, `name_02` knee): plated thigh, verdigris
+    knee collar, tapered shin and a splayed root foot. `lod` 1 / 2 drop the small parts."""
+    mat = mat or C_SINEW
+    plate_mat = plate_mat or C_SHELL_C
+    b1, b2 = name + "_01", name + "_02"
+    sides = sides if lod == 0 else 4
+    ak.cylinder(m, hip, knee, r0, r0 * 0.75, mat, b1, sides=sides, smooth=40.0, caps=False)
+    if lod == 0:
+        # Dorsal thigh plate (hard edged).
+        fr = ak.Frame.along(hip, knee)
+        mid = ak.vlerp(hip, knee, 0.5)
+        ak.box(m, ak.Frame(ak.add(mid, ak.mul(fr.u, r0 * 0.75)), fr.r, fr.u, fr.f), r0 * 1.05, r0 * 0.28,
+               ak.vlen(ak.sub(knee, hip)) * 0.42, plate_mat, b1, bevel=r0 * 0.2, taper=(0.7, 0.85), trim=C_TRIM)
+    d = ak.norm(ak.sub(foot, knee))
+    if lod < 2:
+        ak.cylinder(m, ak.vlerp(hip, knee, 0.9), ak.add(knee, ak.mul(d, r0 * 0.3)), r0 * 0.95, r0 * 0.95, C_VERD, b2,
+                    sides=sides if lod == 0 else 4, smooth=ak.SMOOTH_HARD)
+    ak.cylinder(m, knee, foot, r0 * 0.7, r0 * 0.32, mat, b2, sides=sides, smooth=40.0, caps=False)
+    if lod > 0:
+        return
+    # Root foot: splayed toes.
+    for t in range(toes):
+        a = 2.0 * math.pi * (t + 0.5) / toes
+        out = [math.cos(a) * r0 * 1.6, -r0 * 0.15, math.sin(a) * r0 * 1.6]
+        ak.cylinder(m, ak.sub(foot, ak.mul(d, r0 * 0.4)), ak.add(foot, out), r0 * 0.3, r0 * 0.06, C_ROOT, b2, sides=3,
+                    smooth=ak.SMOOTH_HARD)
+
+
+def thorn_blade(m, base, height, length, thick, bone, lean=0.5, mat=None):
+    """Swept dorsal thorn plate: a flat blade with bevelled edges (hard)."""
+    mat = mat or C_SHELL_C
+    z0 = base[2]
+    pts = [(-length * 0.5, 0.0), (length * 0.5, 0.0), (length * 0.1 - lean * height, height), (-length * 0.3 - lean * height, height * 0.55)]
+    # Blade in the YZ plane: frame r = +X (thickness), u = +Y, f = +Z.
+    sec = []
+    for (zz, yy) in pts:
+        sec.append([base[0], base[1] + yy, z0 + zz])
+    left = [[p[0] + thick, p[1], p[2]] for p in sec]
+    right = [[p[0] - thick, p[1], p[2]] for p in sec]
+    ak.loft(m, [left, right], mat, bone, smooth=ak.SMOOTH_HARD, cap_mat=mat)
+
+
+def seed_barrel(m, rig, p0, p1, r, bone_pod, bone_barrel, pod_r, lod=0, petals=5):
+    """Seed barrel growing from a bark pod: the pod (on `bone_pod`), the barrel with verdigris
+    hoops and an ochre petal muzzle (on `bone_barrel`)."""
+    sides = 8 if lod == 0 else (6 if lod == 1 else 4)
+    prof = [(0.0, pod_r * 0.55), (pod_r * 0.35, pod_r), (pod_r * 0.95, pod_r * 0.92), (pod_r * 1.25, pod_r * 0.55), (pod_r * 1.4, 0.0)]
+    if lod == 2:
+        prof = [(0.0, pod_r * 0.6), (pod_r * 0.7, pod_r), (pod_r * 1.4, 0.0)]
+    ak.lathe(m, ak.Frame(ak.sub(p0, [0.0, pod_r * 0.7, 0.0])), prof, C_SHELL_B, bone_pod, sides=sides, smooth=30.0,
+             mats=[C_VEINBARK, C_SHELL_B, C_SHELL_A, C_TRIM])
+    collars = ((0.05, 1.45, r * 1.2), (0.45, 1.25, r * 0.8), (0.8, 1.2, r * 0.7))
+    if lod == 0:
+        ak.barrel(m, p0, p1, r, C_BARREL, bone_barrel, sides=8, collars=collars, collar_mat=C_VERD)
+    else:
+        ak.barrel(m, p0, p1, r, C_BARREL, bone_barrel, sides=sides, collars=collars[:1] if lod == 1 else (),
+                  collar_mat=C_VERD)
+    d = ak.norm(ak.sub(p1, p0))
+    fr = ak.Frame.along(p0, p1)
+    n = petals if lod == 0 else (3 if lod == 1 else 0)
+    for i in range(n):
+        a = 2.0 * math.pi * i / n
+        off = ak.add(ak.mul(fr.r, math.cos(a) * r * 1.2), ak.mul(fr.u, math.sin(a) * r * 1.2))
+        tip = ak.add(ak.add(p1, ak.mul(d, r * 1.4)), ak.mul(off, 1.9))
+        ak.cylinder(m, ak.add(ak.sub(p1, ak.mul(d, r * 1.2)), off), tip, r * 0.42, r * 0.08, C_OCHRE, bone_barrel, sides=3,
+                    smooth=ak.SMOOTH_HARD)
+
+
+def blister(m, center, r, bone, axis=(0.0, 0.3, 1.0), lod=0):
+    """Seed-glass cockpit blister in a verdigris rim."""
+    fr = ak.Frame.along(center, ak.add(center, list(axis)))
+    f2 = ak.Frame(center, fr.r, fr.f, ak.mul(fr.u, -1.0))
+    if lod == 0:
+        prof = [(-r * 0.2, r * 1.15), (r * 0.05, r * 1.15), (r * 0.12, r), (r * 0.55, r * 0.8), (r * 0.85, r * 0.42), (r * 0.95, 0.0)]
+        mats = [C_VERD, C_VERD, C_GLASS, C_GLASS, C_GLASS]
+    else:
+        prof = [(-r * 0.2, r * 1.1), (r * 0.5, r * 0.8), (r * 0.95, 0.0)]
+        mats = [C_VERD, C_GLASS]
+    ak.lathe(m, f2, prof, C_GLASS, bone, sides=8 if lod == 0 else 5, smooth=40.0, mats=mats)
