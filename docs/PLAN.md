@@ -11782,7 +11782,116 @@ two or three audit and render passes. The first unit of each faction took severa
 
 ### Phase 185 — Bloom roster to the art standard (planned; after the owner accepts the 184 pilot)
 ### Phase 186 — Rustborn roster to the art standard (planned; after the owner accepts the 184 pilot)
-### Phase 187 — Lattice roster to the art standard (planned; after the owner accepts the 184 pilot)
+### Phase 187 — Lattice roster to the art standard (done 2026-12-12 on `t3/lattice-art-roster-phase-187`; awaiting the owner's look check; readability misses on the darkest grounds left for the rim light)
 - Each: every unit of the faction rebuilt with the Phase 184 kit and animation set;
   `art-audit` green for the whole roster; icons regenerated where the silhouette changed;
   readability audit (Phase 140) still green.
+
+**Done.** All 56 Lattice art ids now meet the art standard, which covers the 71 gameplay units:
+53 rebuilt here, plus the three Phase 184 pilots (Prism Drone, Land Matrix, Needle).
+- `farust art-audit --faction lattice --check`: **5 / 71 → 71 / 71** passing.
+- Six batches, one commit each, each with its own contact sheet in `docs/art/phase187/`
+  (close view, play zoom on light and dark ground, one action clip):
+  1. T1 / T2 land and engineers (`batch1.png`): Spark, Ping, Flak / Focus / Arc / Bastion /
+     Mirror / Relay Drone, Lancet, Builder Swarm, Seed, Walker Node, Assembler, Hub Crawler.
+  2. Factories, economy, defence and static nodes (`batch2.png`): Air / Naval Matrix, Core,
+     Siphon, Capacitor, Mass Vault, Well, Spike Tower, Flak Spire, Node Pylon / Hub / Nexus.
+  3. The Kernel and the remaining structures (`batch3.png`): Kernel, Phase Gate, Listening
+     Array, Firewall Pylon, Overwatch, Injector, Null Spire, Cascade Silo.
+  4. Air (`batch4.png`): Glint, Pulse Bomber, Lift Drone, Halo, Sky Node, Corona, Eclipse
+     Bomber, Choir.
+  5. Naval (`batch5.png`): Skimmer, Shard, Sonar Drone, Tide Node, Bastion Hull.
+  6. T3 land and the experimental (`batch6.png`): Architect, Monolith Drone, Pylon Lance,
+     Swarm Mother, Nexus Walker, Conduit.
+
+**How the units are built.**
+- `src/lattice/lattice187.py` holds the archetypes on top of `artkit` and the Phase 184
+  section of `lattice_common`:
+  - drone parts: shell pairs, twin shells, the T3 `tri_hull`, pods, rods, needles, segment rings;
+  - node parts: `NodeTower`, and walker `Legs` with IK gait, plant and fold;
+  - structure parts: plinths, pylons, beams, emitter heads;
+  - ship parts: `turret_rig` / `turret_mesh` deck turrets;
+  - clip sets: `hover_clips`, `naval_clips`, `struct_clips`;
+  - the bake and `finish`.
+- Every unit has its own `src/lattice/<id>/author_<id>.py`. Kit units keep their kit icons and
+  select chime byte for byte (`kit_extras`). Hand-authored units repeat their old icon and
+  sound calls.
+- `kit/author_lattice_kit.py` lists the 46 rebuilt kit ids in `REBUILT_187` and skips them;
+  its `UNITS` table is unchanged (the committed-kit test still needs 47 rows).
+- Clips:
+  - `move` or hover for every mobile unit;
+  - `fire` plus turret / pitch / barrel / muzzle bones for armed units;
+  - `build` plus build bones for engineers and factories;
+  - idle life for structures (the IdleLife bones the generator names are kept);
+  - `deploy` where the unit had one (Node Pylon, Phase Gate);
+  - `death` for every unit.
+- Silhouettes follow ART_STYLE §4.5:
+  - drones: T1 a dart, T2 split shells, T3 a tri-hull;
+  - nodes: tier = rings (1 / 2 / 3 rings on Pylon / Hub / Nexus and Walker Node / Hub
+    Crawler / Nexus Walker);
+  - node-lite units (Seed, Bastion Hull) carry an open half-ring;
+  - the Core stacks one octahedron per tier.
+- Icons were not redrawn. The kit icons are class glyphs, not silhouettes, and the
+  hand-authored icons are regenerated unchanged. `ui-snapshots --check` stays within tolerance
+  and nothing was re-approved.
+
+**Checks** (this branch, all in the foreground):
+- `cargo fmt --check` OK. `clippy --all-targets -D warnings` OK.
+- `cargo test --release`: 1 435 passed, 13 ignored.
+- `sim-run --ticks 10000 --hash`: `35db8f2bd7a6faf2` (unchanged).
+- `RULES_VERSION` is still 34; `tests/golden-hashes.txt` and all Rust code are untouched.
+- `asset check content/farust-content` OK. `art-audit --faction lattice --check` 71 / 71.
+- `modding-ref --check` up to date. `loc-lint --strict --max 0`: 0.
+- `ui-snapshots --check`: 426 within tolerance. `ui-audit --baseline`: no count above it.
+- `presentation --coverage --faction lattice`: 71 / 71 (voice, icon, tooltip). It needs the
+  FA install's `units.scd`, so it fails with `FA_PATH=/nonexistent`; the passing run reads
+  the installed game read-only.
+- `perf-budget --check` passes after a re-baseline. Only `content_factions` moved:
+  - load 117 → 251 ms;
+  - peak heap 164 → 347 MB;
+  - retained heap 103 → 200 MB;
+  - process peak RSS 208 → 388 MB.
+  - The other scenes stayed within noise.
+  - Cause: 46 units went from 128² kit textures to the 512² standard (three maps each,
+    ≈ 1.4 MiB per map). Phase 184 already warned about this; BC-compressed DDS would win most
+    of it back.
+- Phase 140 readability audit (`readability-audit --mod content/farust-content --factions
+  lattice`, 600 renders):
+  - **3 → 13** below a gate.
+  - The 10 new ones are all `mesh@100` on the darkest grounds: crystalline `cr_sandwet` ×6,
+    geothermal `geo_lavamd_03` ×2 and `geo_lavamd_02` ×3. Normal-vision ΔE00 there is still
+    12.8–24.4; they miss only in a colour-blind mode (tritan 6.7–9.9, protan / deutan ≥ 10.2).
+  - The other 3, unchanged: the Needle on `geo_lavamd_03`, and the Land Matrix kit icon at
+    220 and 400 on desert gravel.
+  - No new miss on any other ground. Mesh medians before → after:
+    - tundra snow 20.7 → 33.9; desert gravel 31.9 → 43.9; tundra ice 22.9 → 20.2;
+    - red barrens 31.2 → 25.7; lava 50 → 28;
+    - geothermal 38 → 23; crystalline 24.3 → 14.5.
+  - As briefed, tops were not lightened to chase the dark-ground misses: the unit-shader rim
+    light (separate branch) is the fix.
+
+**Not done / not verified.**
+- **Tier variants share art.** Core, Siphon, Well, Spike Tower, Flak Spire, Listening Array and
+  the three matrices still show their T1 mesh at a larger `UniformScale` for T2 / T3, as every
+  faction does. The Core, Siphon, Well, Spike Tower, Flak Spire and Listening Array authors take
+  a `[tier]` argument and can write `lattice_<id>_t<N>` art. Wiring it needs:
+  - per-tier `art` (and an IdleLife fallback) in `gameplay/gen_lattice_units.py`;
+  - about 3–4 MB of textures per variant;
+  - a perf re-baseline.
+  The node family (one, two and three rings) is the only Lattice tier line that reads as a
+  progression today.
+- The Kernel is held to 1 500 triangles (1 474). `art_audit.rs` gives tier 5 only to
+  `COMMANDER` / `SUBCOMMANDER`, but every faction's ACU carries `COMMAND`, so the audit budgets
+  the ACUs as T1. The shared Rust was left alone; worth a one-line fix in a shared phase.
+- Not screenshotted in a live skirmish. The renders come from `asset view` / `readability-audit`.
+- The Conduit uses 512² maps like everything else (the ART_STYLE budget table allows 2048² for
+  experimentals). At play zoom it overflows the sheet frame.
+- Weaker reads, by eye:
+  - Halo and Sky Node look alike at play zoom (both are ring discs).
+  - The Phase Gate's threshold strip is bright.
+  - The Firewall Pylon's plates are big pastel team areas.
+  - The Cascade Silo's lid does not read.
+  - The Hub Crawler stands taller than "low and wide".
+  - The Air Matrix's launch arcs float a little.
+  - The Sonar Drone's team top is pale.
+  - The Choir's three octahedra are small inside its ring.
