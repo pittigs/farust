@@ -1430,7 +1430,10 @@ pub fn import_textures(
         albedo.pixels[i * 4 + 3] = 255;
         if mask > 0 {
             masked += 1;
-            if (118..=216).contains(&mask) {
+            // Phase 184: a mid mask over dark paint (max channel <= #50) is FA's shaded army
+            // colour (the shader lerps to the army colour by the mask, so a dark base keeps the
+            // colour saturated under strong sun); only mid masks over light paint are vague.
+            if (118..=216).contains(&mask) && p[0].max(p[1]).max(p[2]) > 0x50 {
                 mid += 1;
             }
         }
@@ -1454,7 +1457,7 @@ pub fn import_textures(
     let panels = (masked - mid).max(1);
     if mid * 10 > masked.max(1) && masked > 0 {
         warnings.push(format!(
-            "{:.0} % of the masked texels sit at mid values (0.46–0.84); use 0.85–1.0 panels and 0.25–0.45 overspray",
+            "{:.0} % of the masked texels sit at mid values (0.46–0.84) over light paint; use 0.85–1.0 panels, 0.25–0.45 overspray, or a mid mask over dark paint (max channel <= #50)",
             100.0 * mid as f32 / masked as f32
         ));
     }
@@ -2728,6 +2731,9 @@ mod tests {
         assert_eq!(t.spec_team.pixels[3], 242, "team mask goes to SpecTeam alpha");
         let mid = RgbaImage { width: 16, height: 16, pixels: px([0xC4, 0xC4, 0xC4], 128) };
         assert!(import_textures(&mid, None, None, &u).unwrap().warnings.iter().any(|w| w.contains("mid values")));
+        // Phase 184: a mid mask over dark paint is FA's shaded army colour, not a vague mask.
+        let shaded = RgbaImage { width: 16, height: 16, pixels: px([0x30, 0x30, 0x32], 178) };
+        assert!(!import_textures(&shaded, None, None, &u).unwrap().warnings.iter().any(|w| w.contains("mid values")));
         let npot = RgbaImage { width: 12, height: 16, pixels: vec![0; 12 * 16 * 4] };
         assert!(import_textures(&npot, None, None, &u).unwrap_err().contains("powers of two"));
         // KTX2 (uncompressed RGBA8) decodes to the same pixels.

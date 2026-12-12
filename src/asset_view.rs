@@ -42,6 +42,9 @@ pub struct ViewConfig {
     /// Phase 184: turret aim (yaw, pitch in radians) and recoil kick `0..=1` applied through
     /// the rig's weapon bones, as in play.
     pub aim: crate::sca::AimPose,
+    /// Phase 184: ground colour (default [`GROUND_RGB`]; review sheets also use a light and a
+    /// dark ground to check value contrast).
+    pub ground: [f32; 3],
 }
 
 impl Default for ViewConfig {
@@ -58,6 +61,7 @@ impl Default for ViewConfig {
             clip: Some("idle".into()),
             anim_time: 0.0,
             aim: crate::sca::AimPose::default(),
+            ground: GROUND_RGB,
         }
     }
 }
@@ -77,7 +81,7 @@ pub struct ViewResult {
     pub adapter: String,
 }
 
-fn ground_scene(camera: &OrbitCamera) -> LoadedScene {
+fn ground_scene(camera: &OrbitCamera, ground_rgb: [f32; 3]) -> LoadedScene {
     let v = |p: [f32; 3]| GpuVertex { position: p, normal: [0.0, 1.0, 0.0], uv: [0.5, 0.5], color: [1.0; 4] };
     let s = 4000.0;
     let ground = vec![v([-s, 0.0, -s]), v([s, 0.0, -s]), v([s, 0.0, s]), v([-s, 0.0, s])];
@@ -86,7 +90,7 @@ fn ground_scene(camera: &OrbitCamera) -> LoadedScene {
         0.0,
         0.0,
         1.0,
-        [GROUND_RGB[0], GROUND_RGB[1], GROUND_RGB[2], 0.0],
+        [ground_rgb[0], ground_rgb[1], ground_rgb[2], 0.0],
         [0.0; 4],
     );
     LoadedScene {
@@ -159,7 +163,7 @@ pub fn render_view(unit: &ContentUnit, cfg: &ViewConfig) -> Result<ViewResult, S
         .map_err(|e| format!("failed to create GPU device: {e}"))?;
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
     let camera = view_camera(unit, cfg);
-    let scene = ground_scene(&camera);
+    let scene = ground_scene(&camera, cfg.ground);
     let mut res = GpuSceneResources::new_with_shadows(
         &device,
         &queue,
@@ -396,16 +400,16 @@ pub fn render_view(unit: &ContentUnit, cfg: &ViewConfig) -> Result<ViewResult, S
 fn parse_rgb(s: &str) -> Result<[f32; 3], String> {
     let h = s.trim_start_matches('#');
     if h.len() != 6 {
-        return Err(format!("army colour '{s}' must be #RRGGBB"));
+        return Err(format!("colour '{s}' must be #RRGGBB"));
     }
-    let v = u32::from_str_radix(h, 16).map_err(|_| format!("army colour '{s}' must be #RRGGBB"))?;
+    let v = u32::from_str_radix(h, 16).map_err(|_| format!("colour '{s}' must be #RRGGBB"))?;
     Ok([((v >> 16) & 255) as f32 / 255.0, ((v >> 8) & 255) as f32 / 255.0, (v & 255) as f32 / 255.0])
 }
 
 /// `farust asset view PKG UNIT_ID [--distance D] [--pitch R] [--yaw R] [--anim CLIP] [--anim-time T]
 /// [--armies '#RRGGBB,#RRGGBB'] [--telephoto] [--size WxH] --snapshot OUT.png`.
 pub fn cmd_view(args: &[String]) -> Result<(), String> {
-    let usage = "usage: farust asset view PKG_DIR UNIT_ID [--distance D] [--pitch RAD] [--yaw RAD] [--anim idle|move|fire|build|deploy|swap_hardpoint|death|none] [--anim-time T] [--aim YAW_DEG[,PITCH_DEG]] [--shot SECS] [--armies '#7AB82E,#CC79A7'] [--spacing M] [--telephoto] [--size WxH] --snapshot OUT.png";
+    let usage = "usage: farust asset view PKG_DIR UNIT_ID [--distance D] [--pitch RAD] [--yaw RAD] [--anim idle|move|fire|build|deploy|swap_hardpoint|death|none] [--anim-time T] [--aim YAW_DEG[,PITCH_DEG]] [--shot SECS] [--armies '#7AB82E,#CC79A7'] [--spacing M] [--ground '#RRGGBB'] [--telephoto] [--size WxH] --snapshot OUT.png";
     let pkg = args.get(3).filter(|a| !a.starts_with("--")).map(PathBuf::from).ok_or(usage)?;
     let id = args.get(4).filter(|a| !a.starts_with("--")).ok_or(usage)?;
     let out = crate::flag_str(args, "--snapshot").ok_or("asset view renders headless: pass --snapshot OUT.png")?;
@@ -440,6 +444,9 @@ pub fn cmd_view(args: &[String]) -> Result<(), String> {
     }
     if let Some(list) = crate::flag_str(args, "--armies") {
         cfg.armies = list.split(',').map(parse_rgb).collect::<Result<_, _>>()?;
+    }
+    if let Some(g) = crate::flag_str(args, "--ground") {
+        cfg.ground = parse_rgb(g)?;
     }
     let r = render_view(&unit, &cfg)?;
     let png = crate::asset_import::png_bytes(&r.image)?;

@@ -4165,12 +4165,26 @@ fn content_unit_assets(
             life.is_none(),
             &|_| None,
         );
+        let mut rig = rig;
         match utype.domain {
             NavDomain::Air => fx.motion_kind = MotionAnimKind::FlightModel,
             NavDomain::Naval => fx.motion_kind = MotionAnimKind::NavalModel,
+            _ if !utype.role.is_structure()
+                && fx.motion_kind != MotionAnimKind::HoverModel
+                && rig.controls.wheel_bones.is_empty()
+                && scm.bones.iter().any(|b| b.name.to_ascii_lowercase().starts_with("wheel_")) =>
+            {
+                // Wheeled / tracked content units (`wheel_*` bones) roll their wheels from speed and
+                // ride the suspension model; the move clip keeps playing on top.
+                let attach = rig.controls.transport_attach_bones.clone();
+                rig.detect_procedural_bones(false, false, false, false, true);
+                rig.controls.transport_attach_bones = attach;
+                if !rig.controls.wheel_bones.is_empty() {
+                    fx.motion_kind = MotionAnimKind::TrackedWheeled;
+                }
+            }
             _ => {}
         }
-        let mut rig = rig;
         let names = rig_names(scm);
         let clip = |k: &str| {
             let (_, a, _) = cu.clips.iter().find(|(n, _, _)| n.eq_ignore_ascii_case(k))?;
@@ -9095,5 +9109,27 @@ mod tests {
             crate::sim::SCALE as f32,
         );
         assert!((polyline_len(&pts[..usize::from(count)]) - 4.5).abs() < 1e-3);
+    }
+
+    /// Phase 184: content ground vehicles with one `wheel_*` bone per wheel (the Clanker's road
+    /// wheels) spin them from speed on the tracked / wheeled motion model.
+    #[test]
+    fn phase184_content_wheel_bones_spin() {
+        let content_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("content/farust-content");
+        let m = crate::mods::Mod::load_dir(&content_dir).expect("content package loads");
+        let catalog = crate::skirmish::Catalog::from_roots_with_mods(
+            std::path::Path::new("/nonexistent"),
+            crate::faction::tests::synthetic_fa_roots(),
+            &[m],
+        )
+        .expect("synthetic catalog with content factions");
+        let assets = content_unit_assets(&catalog, &BTreeMap::new());
+        let (_, clanker) = assets.iter().find(|(id, _)| id == "RUSTBORN_CLANKER").expect("clanker assets");
+        let rig = clanker.rig.as_ref().expect("clanker rig");
+        assert_eq!(rig.controls.wheel_bones.len(), 8);
+        assert_eq!(clanker.fx.motion_kind, MotionAnimKind::TrackedWheeled);
+        // Units without `wheel_*` bones keep their clip-driven motion.
+        let (_, thornback) = assets.iter().find(|(id, _)| id == "BLOOM_THORNBACK").expect("thornback assets");
+        assert!(thornback.rig.as_ref().is_some_and(|r| r.controls.wheel_bones.is_empty()));
     }
 }

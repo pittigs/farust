@@ -186,6 +186,7 @@ pub struct ArtRow {
     /// Armed units: share of triangles on weapon bones.
     pub weapon_share: Option<f32>,
     pub anim: AnimCoverage,
+    pub look: LookMetrics,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -494,6 +495,247 @@ pub fn normal_detail(normals: &RgbaImage, scm: &ScmMesh) -> f32 {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Look metrics (value structure, colour, play-zoom readability)
+// ---------------------------------------------------------------------------------------------
+
+/// Side of the close look render (the unit's bounding sphere fills ~92 % of it).
+const LOOK_RES: usize = 192;
+/// Play-zoom size: the close render box-filtered down by this factor (32 px across, about a
+/// T1 unit at the start-of-match zoom on 1080p).
+const LOOK_DOWN: usize = 6;
+/// Ground luminances (display values) the play-zoom contrast is measured against: a light
+/// (desert, snow) and a dark (lava, forest) ground.
+pub const LOOK_GROUNDS: [f32; 2] = [0.70, 0.20];
+/// Army colour of the look render (linear, as the engine passes `team_color`): FA's army blue.
+const LOOK_TEAM: [f32; 3] = [0.19, 0.44, 0.90];
+
+/// How a unit reads under the game's own lighting, from a CPU render of LOD0 (bind pose,
+/// three-quarter view from 50° up, the map default `ScMapLighting` through the unit shader's
+/// FA light model, ACES tone map; no shadows, specular or glow).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct LookMetrics {
+    /// Display luminance (0–1) percentiles over the unit's pixels.
+    pub lum_p10: f32,
+    pub lum_p50: f32,
+    pub lum_p90: f32,
+    /// Share of the unit's pixels darker than 0.25 / brighter than 0.92 outside the army
+    /// colour (blown out; the army colour's brightness is the engine's, not the art's).
+    pub dark: f32,
+    pub blown: f32,
+    /// Mean chroma of the army-colour pixels (mask ≥ 0.5): how saturated the team colour
+    /// reads under the light (full masks on sun-facing tops wash out toward white).
+    pub team_chroma: f32,
+    /// Mean chroma (max − min channel, display values) outside the team colour.
+    pub chroma: f32,
+    /// Army-colour share: the mean team mask over the unit's pixels (the shader lerps the
+    /// albedo to the army colour by the mask, FA masks are graded).
+    pub team: f32,
+    /// Play zoom: mean `|Y − mean of 4 neighbours|` (8-bit levels) over interior pixels of the
+    /// 32 px render: the value blocks that survive the distance (fine noise averages out).
+    pub play_detail: f32,
+    /// Play zoom: mean `|pixel − ground|` over the unit's pixels, the worse of a light and a
+    /// dark ground ([`LOOK_GROUNDS`]).
+    pub ground_contrast: f32,
+}
+
+impl LookMetrics {
+    pub fn lum_range(&self) -> f32 {
+        self.lum_p90 - self.lum_p10
+    }
+}
+
+fn sample_rgba(tex: &RgbaImage, u: f32, v: f32) -> [f32; 4] {
+    let (w, h) = (tex.width.max(1) as usize, tex.height.max(1) as usize);
+    if tex.pixels.len() < w * h * 4 {
+        return [0.5, 0.5, 0.5, 0.0];
+    }
+    let fx = (u - u.floor()) * w as f32 - 0.5;
+    let fy = (v - v.floor()) * h as f32 - 0.5;
+    let (x0, y0) = (fx.floor(), fy.floor());
+    let (ax, ay) = (fx - x0, fy - y0);
+    let wrap = |i: f32, n: usize| (i as isize).rem_euclid(n as isize) as usize;
+    let at = |x: f32, y: f32, c: usize| f32::from(tex.pixels[(wrap(y, h) * w + wrap(x, w)) * 4 + c]) / 255.0;
+    let mut out = [0.0; 4];
+    for (c, o) in out.iter_mut().enumerate() {
+        let top = at(x0, y0, c) * (1.0 - ax) + at(x0 + 1.0, y0, c) * ax;
+        let bot = at(x0, y0 + 1.0, c) * (1.0 - ax) + at(x0 + 1.0, y0 + 1.0, c) * ax;
+        *o = top * (1.0 - ay) + bot * ay;
+    }
+    out
+}
+
+/// The unit shader's lit colour (display values) of a texel `albedo` (sRGB bytes / 255,
+/// `a` = team mask) on a surface with `ndotl`, under the default map lighting.
+pub fn look_shade(albedo: [f32; 4], ndotl: f32) -> [f32; 3] {
+    let l = crate::scmap::ScMapLighting::default();
+    let exposure = crate::viewer::exposure_from_lighting(l.lighting_multiplier);
+    let m = albedo[3].clamp(0.0, 1.0);
+    let mut out = [0.0; 3];
+    for c in 0..3 {
+        let pre = l.sun_color[c] * ndotl.max(0.0) + l.sun_ambience[c];
+        let light = l.lighting_multiplier * pre + l.shadow_fill_color[c] * (1.0 - pre);
+        let lin = albedo[c].max(0.0).powf(2.2) * (1.0 - m) + LOOK_TEAM[c] * m;
+        let lit_g = lin.powf(1.0 / 2.2) * light.max(0.0);
+        out[c] = crate::viewer::aces_tonemap_scalar(lit_g.powf(2.2) * exposure).powf(1.0 / 2.2);
+    }
+    out
+}
+
+fn luma(c: [f32; 3]) -> f32 {
+    0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+}
+
+/// CPU look render of LOD0: per pixel `Some((display rgb, team mask))` or `None` (background).
+pub fn look_render(scm: &ScmMesh, tex: &RgbaImage, res: usize) -> Vec<Option<([f32; 3], f32)>> {
+    let mut out = vec![None; res * res];
+    let Some(b) = scm.bounds else { return out };
+    let c = [(b.min[0] + b.max[0]) * 0.5, (b.min[1] + b.max[1]) * 0.5, (b.min[2] + b.max[2]) * 0.5];
+    let radius = 0.5 * dot3(sub3(b.max, b.min), sub3(b.max, b.min)).sqrt().max(1e-6);
+    let (yaw, el) = (0.7f32, 50f32.to_radians());
+    let fwd = [-el.cos() * yaw.sin(), -el.sin(), -el.cos() * yaw.cos()];
+    let right = unit3(cross3(fwd, [0.0, 1.0, 0.0])).unwrap_or([1.0, 0.0, 0.0]);
+    let up = cross3(right, fwd);
+    let scale = res as f32 * 0.46 / radius;
+    let proj = |p: [f32; 3]| {
+        let d = sub3(p, c);
+        [res as f32 * 0.5 + dot3(d, right) * scale, res as f32 * 0.5 - dot3(d, up) * scale, dot3(d, fwd)]
+    };
+    let sun = unit3(crate::scmap::ScMapLighting::default().sun_direction).unwrap_or([0.0, 1.0, 0.0]);
+    let pv: Vec<[f32; 3]> = scm.vertices.iter().map(|v| proj(v.position)).collect();
+    let mut zbuf = vec![f32::MAX; res * res];
+    let mut hit = vec![(usize::MAX, [0.0f32; 3]); res * res];
+    for (ti, t) in scm.indices.as_chunks::<3>().0.iter().enumerate() {
+        let idx = [usize::from(t[0]), usize::from(t[1]), usize::from(t[2])];
+        if idx.iter().any(|&i| i >= pv.len()) {
+            continue;
+        }
+        let (a, bb, cc) = (pv[idx[0]], pv[idx[1]], pv[idx[2]]);
+        let area = (bb[0] - a[0]) * (cc[1] - a[1]) - (bb[1] - a[1]) * (cc[0] - a[0]);
+        if area.abs() < 1e-9 {
+            continue;
+        }
+        let x0 = a[0].min(bb[0]).min(cc[0]).floor().max(0.0) as usize;
+        let x1 = (a[0].max(bb[0]).max(cc[0]).ceil() as isize).clamp(0, res as isize - 1) as usize;
+        let y0 = a[1].min(bb[1]).min(cc[1]).floor().max(0.0) as usize;
+        let y1 = (a[1].max(bb[1]).max(cc[1]).ceil() as isize).clamp(0, res as isize - 1) as usize;
+        let ef = |p: [f32; 3], q: [f32; 3], x: f32, y: f32| (q[0] - p[0]) * (y - p[1]) - (q[1] - p[1]) * (x - p[0]);
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                let w = [ef(bb, cc, px, py) / area, ef(cc, a, px, py) / area, ef(a, bb, px, py) / area];
+                if w.iter().any(|&k| k < -1e-5) {
+                    continue;
+                }
+                let z = w[0] * a[2] + w[1] * bb[2] + w[2] * cc[2];
+                let i = y * res + x;
+                if z < zbuf[i] {
+                    zbuf[i] = z;
+                    hit[i] = (ti, w);
+                }
+            }
+        }
+    }
+    let tris = scm.indices.as_chunks::<3>().0;
+    for (i, (ti, w)) in hit.into_iter().enumerate() {
+        if ti == usize::MAX {
+            continue;
+        }
+        let t = tris[ti];
+        let vs = [&scm.vertices[usize::from(t[0])], &scm.vertices[usize::from(t[1])], &scm.vertices[usize::from(t[2])]];
+        let mut uv = [0.0f32; 2];
+        let mut n = [0.0f32; 3];
+        // Tiled UVs: interpolate relative to the first corner's tile.
+        let (ou, ov) = (vs[0].uv0[0].floor(), vs[0].uv0[1].floor());
+        for k in 0..3 {
+            uv[0] += w[k] * (vs[k].uv0[0] - ou);
+            uv[1] += w[k] * (vs[k].uv0[1] - ov);
+            for j in 0..3 {
+                n[j] += w[k] * vs[k].normal[j];
+            }
+        }
+        let mut n = unit3(n).unwrap_or([0.0, 1.0, 0.0]);
+        if dot3(n, fwd) > 0.0 {
+            n = [-n[0], -n[1], -n[2]];
+        }
+        let texel = sample_rgba(tex, uv[0], uv[1]);
+        out[i] = Some((look_shade(texel, dot3(n, sun)), texel[3]));
+    }
+    out
+}
+
+/// [`LookMetrics`] of LOD0 with its packed albedo + team mask (`a`).
+pub fn look_metrics(scm: &ScmMesh, tex: &RgbaImage) -> LookMetrics {
+    let img = look_render(scm, tex, LOOK_RES);
+    let px: Vec<&([f32; 3], f32)> = img.iter().flatten().collect();
+    if px.is_empty() {
+        return LookMetrics::default();
+    }
+    let n = px.len() as f32;
+    let lums: Vec<f32> = px.iter().map(|(c, _)| luma(*c)).collect();
+    let non_team: Vec<f32> = px
+        .iter()
+        .filter(|(_, m)| *m < 0.5)
+        .map(|(c, _)| c.iter().fold(0.0f32, |a, &v| a.max(v)) - c.iter().fold(1.0f32, |a, &v| a.min(v)))
+        .collect();
+    // Play zoom: box-filter down, keep coverage.
+    let pr = LOOK_RES / LOOK_DOWN;
+    let mut play = vec![(0.0f32, 0.0f32); pr * pr];
+    for y in 0..pr {
+        for x in 0..pr {
+            let (mut s, mut k) = (0.0, 0usize);
+            for dy in 0..LOOK_DOWN {
+                for dx in 0..LOOK_DOWN {
+                    if let Some((c, _)) = img[(y * LOOK_DOWN + dy) * LOOK_RES + x * LOOK_DOWN + dx] {
+                        s += luma(c);
+                        k += 1;
+                    }
+                }
+            }
+            let cov = k as f32 / (LOOK_DOWN * LOOK_DOWN) as f32;
+            play[y * pr + x] = (if k > 0 { s / k as f32 } else { 0.0 }, cov);
+        }
+    }
+    let (mut det, mut dn) = (0.0f32, 0usize);
+    for y in 1..pr - 1 {
+        for x in 1..pr - 1 {
+            let full = |i: usize| play[i].1 > 0.999;
+            let i = y * pr + x;
+            let nb = [i - 1, i + 1, i - pr, i + pr];
+            if !full(i) || !nb.iter().all(|&j| full(j)) {
+                continue;
+            }
+            let mean = nb.iter().map(|&j| play[j].0).sum::<f32>() / 4.0;
+            det += (play[i].0 - mean).abs() * 255.0;
+            dn += 1;
+        }
+    }
+    let contrast = |g: f32| {
+        let v: Vec<f32> =
+            play.iter().filter(|(_, c)| *c >= 0.5).map(|(l, c)| ((l * c + g * (1.0 - c)) - g).abs()).collect();
+        if v.is_empty() { 0.0 } else { v.iter().sum::<f32>() / v.len() as f32 }
+    };
+    LookMetrics {
+        lum_p10: quantile(lums.clone(), 0.1),
+        lum_p50: quantile(lums.clone(), 0.5),
+        lum_p90: quantile(lums.clone(), 0.9),
+        dark: lums.iter().filter(|&&l| l < 0.25).count() as f32 / n,
+        blown: px.iter().filter(|(c, m)| *m < 0.5 && luma(*c) > 0.92).count() as f32 / n,
+        team_chroma: {
+            let t: Vec<f32> = px
+                .iter()
+                .filter(|(_, m)| *m >= 0.5)
+                .map(|(c, _)| c.iter().fold(0.0f32, |a, &v| a.max(v)) - c.iter().fold(1.0f32, |a, &v| a.min(v)))
+                .collect();
+            if t.is_empty() { 0.0 } else { t.iter().sum::<f32>() / t.len() as f32 }
+        },
+        chroma: if non_team.is_empty() { 0.0 } else { non_team.iter().sum::<f32>() / non_team.len() as f32 },
+        team: px.iter().map(|(_, m)| m.clamp(0.0, 1.0)).sum::<f32>() / n,
+        play_detail: if dn == 0 { 0.0 } else { det / dn as f32 },
+        ground_contrast: LOOK_GROUNDS.iter().map(|&g| contrast(g)).fold(f32::MAX, f32::min),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // Bones and animation
 // ---------------------------------------------------------------------------------------------
 
@@ -625,6 +867,7 @@ pub fn audit_content_unit(pkg: &Path, id: &str, art: &str, bp: &Value) -> Result
         normal_detail,
         weapon_share,
         anim,
+        look: look_metrics(scm, &cu.albedo_team),
     })
 }
 
@@ -677,7 +920,9 @@ pub fn audit_fa(game_dir: &Path, only: Option<&BTreeSet<String>>) -> Result<Vec<
         let spec = info.lods.first();
         let mesh = spec.and_then(|s| s.mesh.as_deref()).map(lc_norm).unwrap_or(format!("units/{l}/{l}_lod0.scm"));
         let albedo = spec.and_then(|s| s.albedo.as_deref()).map(lc_norm).unwrap_or(format!("units/{l}/{l}_albedo.dds"));
-        wanted.extend([mesh, albedo, format!("units/{l}/{l}_normalsts.dds")]);
+        let spec_p =
+            spec.and_then(|s| s.specular.as_deref()).map(lc_norm).unwrap_or(format!("units/{l}/{l}_specteam.dds"));
+        wanted.extend([mesh, albedo, spec_p, format!("units/{l}/{l}_normalsts.dds")]);
         units.push((id.clone(), fac, bp, info));
     }
     let names: Vec<String> =
@@ -695,6 +940,11 @@ pub fn audit_fa(game_dir: &Path, only: Option<&BTreeSet<String>>) -> Result<Vec<
         let alb_p = spec.and_then(|s| s.albedo.as_deref()).map(lc_norm).unwrap_or(format!("units/{l}/{l}_albedo.dds"));
         let scm = ScmMesh::parse(files.get(&mesh_p)?).ok().filter(|m| !m.indices.is_empty())?;
         let albedo = crate::dds_decode::decode_dds_rgba8(files.get(&alb_p)?).ok()?;
+        let spec_p =
+            spec.and_then(|s| s.specular.as_deref()).map(lc_norm).unwrap_or(format!("units/{l}/{l}_specteam.dds"));
+        let spec_img = files.get(&spec_p).and_then(|b| crate::dds_decode::decode_dds_rgba8(b).ok());
+        let packed = crate::scene::pack_albedo_team_mask(albedo.clone(), spec_img.as_ref());
+        let look = look_metrics(&scm, &packed);
         let normal_detail = files
             .get(&format!("units/{l}/{l}_normalsts.dds"))
             .and_then(|b| crate::dds_decode::decode_dds_rgba8(b).ok())
@@ -755,6 +1005,7 @@ pub fn audit_fa(game_dir: &Path, only: Option<&BTreeSet<String>>) -> Result<Vec<
             normal_detail,
             weapon_share: traits.armed.then(|| bone_tri_share(&scm, &weapon_bones)),
             anim,
+            look,
         })
     });
     Ok(rows.into_iter().flatten().collect())
@@ -772,15 +1023,51 @@ pub struct Bar {
     pub silhouette: f32,
     pub tex_detail: f32,
     pub weapon_share: f32,
+    // Look metrics ([`LookMetrics`]).
+    pub lum_p50: f32,
+    pub lum_range: f32,
+    pub dark: f32,
+    pub blown: f32,
+    pub chroma: f32,
+    pub team: f32,
+    pub team_chroma: f32,
+    pub play_detail: f32,
+    pub ground_contrast: f32,
 }
+
+/// `(json key, getter, setter)` of every [`Bar`] field, in file order.
+type BarField = (&'static str, fn(&Bar) -> f32, fn(&mut Bar, f32), fn(&ArtRow) -> Option<f32>);
+const BAR_FIELDS: [BarField; 14] = [
+    ("tris", |b| b.tris, |b, v| b.tris = v, |r| Some(r.mesh.tris as f32)),
+    ("hard_edge", |b| b.hard_edge, |b, v| b.hard_edge = v, |r| Some(r.mesh.hard_edge)),
+    ("silhouette", |b| b.silhouette, |b, v| b.silhouette = v, |r| Some(r.mesh.silhouette)),
+    ("tex_detail", |b| b.tex_detail, |b, v| b.tex_detail = v, |r| Some(r.tex_detail)),
+    ("weapon_share", |b| b.weapon_share, |b, v| b.weapon_share = v, |r| r.weapon_share),
+    ("lum_p50", |b| b.lum_p50, |b, v| b.lum_p50 = v, |r| Some(r.look.lum_p50)),
+    ("lum_range", |b| b.lum_range, |b, v| b.lum_range = v, |r| Some(r.look.lum_range())),
+    ("dark", |b| b.dark, |b, v| b.dark = v, |r| Some(r.look.dark)),
+    ("blown", |b| b.blown, |b, v| b.blown = v, |r| Some(r.look.blown)),
+    ("chroma", |b| b.chroma, |b, v| b.chroma = v, |r| Some(r.look.chroma)),
+    ("team", |b| b.team, |b, v| b.team = v, |r| Some(r.look.team)),
+    // Over the units that show army colour at all.
+    (
+        "team_chroma",
+        |b| b.team_chroma,
+        |b, v| b.team_chroma = v,
+        |r| (r.look.team_chroma > 0.0).then_some(r.look.team_chroma),
+    ),
+    ("play_detail", |b| b.play_detail, |b, v| b.play_detail = v, |r| Some(r.look.play_detail)),
+    ("ground_contrast", |b| b.ground_contrast, |b, v| b.ground_contrast = v, |r| Some(r.look.ground_contrast)),
+];
 
 /// FA numbers of one bucket.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct BucketBar {
     pub n: usize,
-    /// Lower quartile: the pass bar.
     pub p25: Bar,
     pub p50: Bar,
+    pub p75: Bar,
+    pub p90: Bar,
     /// Share of the bucket's FA units (where the check applies) that have the animation.
     pub anim_share: BTreeMap<String, f32>,
 }
@@ -810,12 +1097,12 @@ pub fn derive_thresholds(fa: &[ArtRow], pilots: Vec<String>) -> Thresholds {
         if rows.is_empty() {
             continue;
         }
-        let bar = |q: f32| Bar {
-            tris: quantile(rows.iter().map(|r| r.mesh.tris as f32).collect(), q),
-            hard_edge: quantile(rows.iter().map(|r| r.mesh.hard_edge).collect(), q),
-            silhouette: quantile(rows.iter().map(|r| r.mesh.silhouette).collect(), q),
-            tex_detail: quantile(rows.iter().map(|r| r.tex_detail).collect(), q),
-            weapon_share: quantile(rows.iter().filter_map(|r| r.weapon_share).collect(), q),
+        let bar = |q: f32| {
+            let mut b = Bar::default();
+            for (_, _, set, get) in BAR_FIELDS {
+                set(&mut b, quantile(rows.iter().filter_map(|r| get(r)).collect(), q));
+            }
+            b
         };
         let share = |f: fn(&AnimCoverage) -> Option<bool>| {
             let v: Vec<bool> = rows.iter().filter_map(|r| f(&r.anim)).collect();
@@ -827,7 +1114,10 @@ pub fn derive_thresholds(fa: &[ArtRow], pilots: Vec<String>) -> Thresholds {
         anim_share.insert("fire".to_string(), share(|a| a.fire));
         anim_share.insert("build".to_string(), share(|a| a.build));
         anim_share.insert("death".to_string(), share(|a| Some(a.death)));
-        buckets.insert(b, BucketBar { n: rows.len(), p25: bar(0.25), p50: bar(0.5), anim_share });
+        buckets.insert(
+            b,
+            BucketBar { n: rows.len(), p25: bar(0.25), p50: bar(0.5), p75: bar(0.75), p90: bar(0.9), anim_share },
+        );
     }
     Thresholds { source: format!("FA install, {} buildable units", fa.len()), buckets, pilots }
 }
@@ -839,16 +1129,15 @@ fn r4(x: f32) -> f32 {
 impl Thresholds {
     pub fn to_json(&self) -> String {
         let bar = |b: &Bar| {
-            format!(
-                "{{\"tris\":{},\"hard_edge\":{},\"silhouette\":{},\"tex_detail\":{},\"weapon_share\":{}}}",
-                b.tris.round(),
-                r4(b.hard_edge),
-                r4(b.silhouette),
-                r4(b.tex_detail),
-                r4(b.weapon_share)
-            )
+            let kv: Vec<String> = BAR_FIELDS
+                .iter()
+                .map(|(k, get, _, _)| {
+                    if *k == "tris" { format!("\"{k}\":{}", get(b).round()) } else { format!("\"{k}\":{}", r4(get(b))) }
+                })
+                .collect();
+            format!("{{{}}}", kv.join(","))
         };
-        let mut s = String::from("{\n  \"format\": \"farust-art-audit-1\",\n");
+        let mut s = String::from("{\n  \"format\": \"farust-art-audit-2\",\n");
         let _ = writeln!(s, "  \"source\": \"{}\",", self.source.replace('"', "'"));
         let _ = writeln!(
             s,
@@ -862,11 +1151,13 @@ impl Thresholds {
             let anim: Vec<String> = bb.anim_share.iter().map(|(k, v)| format!("\"{k}\":{}", r4(*v))).collect();
             let _ = write!(
                 s,
-                "    \"{}\": {{\"n\": {}, \"p25\": {}, \"p50\": {}, \"anim_share\": {{{}}}}}",
+                "    \"{}\": {{\"n\": {}, \"p25\": {}, \"p50\": {}, \"p75\": {}, \"p90\": {}, \"anim_share\": {{{}}}}}",
                 b.key(),
                 bb.n,
                 bar(&bb.p25),
                 bar(&bb.p50),
+                bar(&bb.p75),
+                bar(&bb.p90),
                 anim.join(",")
             );
             s.push_str(if i + 1 < n { ",\n" } else { "\n" });
@@ -877,18 +1168,15 @@ impl Thresholds {
 
     pub fn parse(text: &str) -> Result<Self, String> {
         let j = Json::parse(text)?;
-        if j.get("format").and_then(Json::str) != Some("farust-art-audit-1") {
-            return Err("not a farust-art-audit-1 thresholds file".into());
+        if j.get("format").and_then(Json::str) != Some("farust-art-audit-2") {
+            return Err("not a farust-art-audit-2 thresholds file".into());
         }
         let bar = |o: Option<&Json>| -> Bar {
-            let f = |k: &str| o.and_then(|o| o.get(k)).and_then(Json::num).unwrap_or(0.0) as f32;
-            Bar {
-                tris: f("tris"),
-                hard_edge: f("hard_edge"),
-                silhouette: f("silhouette"),
-                tex_detail: f("tex_detail"),
-                weapon_share: f("weapon_share"),
+            let mut b = Bar::default();
+            for (k, _, set, _) in BAR_FIELDS {
+                set(&mut b, o.and_then(|o| o.get(k)).and_then(Json::num).unwrap_or(0.0) as f32);
             }
+            b
         };
         let mut buckets = BTreeMap::new();
         if let Some(Json::Obj(kv)) = j.get("buckets") {
@@ -906,6 +1194,8 @@ impl Thresholds {
                         n: v.get("n").and_then(Json::num).unwrap_or(0.0) as usize,
                         p25: bar(v.get("p25")),
                         p50: bar(v.get("p50")),
+                        p75: bar(v.get("p75")),
+                        p90: bar(v.get("p90")),
                         anim_share,
                     },
                 );
@@ -943,8 +1233,9 @@ pub fn tri_budget(t: &Traits) -> usize {
     }
 }
 
-/// The pass bar of a bucket: FA median for hard shading and texture detail, FA lower quartile
-/// for the triangle floor, silhouette and weapon share.
+/// The pass bar (floors) of a bucket: FA median for hard shading, texture detail, colour,
+/// army colour and the play-zoom checks; FA lower quartile for the triangle floor, silhouette,
+/// weapon share and the dark share. `lum_p50` and `blown` are caps (see [`cap_bar`]).
 pub fn pass_bar(bb: &BucketBar) -> Bar {
     Bar {
         tris: bb.p25.tris,
@@ -952,7 +1243,23 @@ pub fn pass_bar(bb: &BucketBar) -> Bar {
         silhouette: bb.p25.silhouette,
         tex_detail: bb.p50.tex_detail,
         weapon_share: bb.p25.weapon_share,
+        lum_p50: 0.0,
+        lum_range: bb.p25.lum_range,
+        dark: bb.p25.dark,
+        blown: 0.0,
+        chroma: bb.p50.chroma,
+        team: bb.p50.team,
+        team_chroma: bb.p25.team_chroma,
+        play_detail: bb.p50.play_detail,
+        ground_contrast: bb.p50.ground_contrast,
     }
+}
+
+/// Upper limits of a bucket: median luminance at FA's upper quartile (lighter than three FA
+/// units in four fails: washed out), blown-out share and texture detail at FA's 90th
+/// percentile (texture detail above it is speckle, not structure).
+pub fn cap_bar(bb: &BucketBar) -> Bar {
+    Bar { lum_p50: bb.p75.lum_p50, blown: bb.p90.blown, tex_detail: bb.p90.tex_detail, ..Bar::default() }
 }
 
 /// Failed checks of `row` against `th` (empty = pass).
@@ -977,6 +1284,38 @@ pub fn failures(row: &ArtRow, th: &Thresholds) -> Vec<String> {
     }
     if row.tex_detail < p.tex_detail {
         out.push(format!("texture detail {:.2} < {:.2}", row.tex_detail, p.tex_detail));
+    }
+    let cap = cap_bar(bb);
+    if cap.tex_detail > 0.0 && row.tex_detail > cap.tex_detail {
+        out.push(format!("texture noise {:.2} > {:.2}", row.tex_detail, cap.tex_detail));
+    }
+    let l = &row.look;
+    if cap.lum_p50 > 0.0 && l.lum_p50 > cap.lum_p50 {
+        out.push(format!("too light: median {:.2} > {:.2}", l.lum_p50, cap.lum_p50));
+    }
+    if l.lum_range() < p.lum_range {
+        out.push(format!("value range {:.2} < {:.2}", l.lum_range(), p.lum_range));
+    }
+    if l.dark < p.dark {
+        out.push(format!("dark share {:.2} < {:.2}", l.dark, p.dark));
+    }
+    if l.blown > cap.blown.max(0.005) {
+        out.push(format!("blown out {:.3} > {:.3}", l.blown, cap.blown.max(0.005)));
+    }
+    if l.chroma < p.chroma {
+        out.push(format!("colour {:.3} < {:.3}", l.chroma, p.chroma));
+    }
+    if l.team < p.team {
+        out.push(format!("army colour {:.3} < {:.3}", l.team, p.team));
+    }
+    if l.team_chroma < p.team_chroma {
+        out.push(format!("army colour washed out {:.3} < {:.3}", l.team_chroma, p.team_chroma));
+    }
+    if l.play_detail < p.play_detail {
+        out.push(format!("play-zoom detail {:.1} < {:.1}", l.play_detail, p.play_detail));
+    }
+    if l.ground_contrast < p.ground_contrast {
+        out.push(format!("ground contrast {:.3} < {:.3}", l.ground_contrast, p.ground_contrast));
     }
     if let Some(w) = row.weapon_share
         && w < p.weapon_share
@@ -1015,7 +1354,7 @@ fn row_json(r: &ArtRow, fails: &[String]) -> String {
     let opt = |v: Option<f32>| v.map_or("null".to_string(), |x| format!("{}", r4(x)));
     let ob = |v: Option<bool>| v.map_or("null".to_string(), |x| x.to_string());
     format!(
-        "{{\"id\":\"{}\",\"source\":\"{}\",\"faction\":\"{}\",\"bucket\":\"{}\",\"tier\":{},\"tris\":{},\"hard_edge\":{},\"crease\":{},\"silhouette\":{},\"tex_size\":{},\"tex_detail\":{},\"normal_detail\":{},\"weapon_share\":{},\"anim\":{{\"move\":{},\"move_amp\":{},\"aim\":{},\"fire\":{},\"build\":{},\"death\":{}}},\"pass\":{},\"fails\":[{}]}}",
+        "{{\"id\":\"{}\",\"source\":\"{}\",\"faction\":\"{}\",\"bucket\":\"{}\",\"tier\":{},\"tris\":{},\"hard_edge\":{},\"crease\":{},\"silhouette\":{},\"tex_size\":{},\"tex_detail\":{},\"normal_detail\":{},\"weapon_share\":{},\"anim\":{{\"move\":{},\"move_amp\":{},\"aim\":{},\"fire\":{},\"build\":{},\"death\":{}}},\"look\":{{\"lum_p10\":{},\"lum_p50\":{},\"lum_p90\":{},\"dark\":{},\"blown\":{},\"chroma\":{},\"team\":{},\"team_chroma\":{},\"play_detail\":{},\"ground_contrast\":{}}},\"pass\":{},\"fails\":[{}]}}",
         r.id,
         r.source,
         r.faction,
@@ -1035,6 +1374,16 @@ fn row_json(r: &ArtRow, fails: &[String]) -> String {
         ob(r.anim.fire),
         ob(r.anim.build),
         r.anim.death,
+        r4(r.look.lum_p10),
+        r4(r.look.lum_p50),
+        r4(r.look.lum_p90),
+        r4(r.look.dark),
+        r4(r.look.blown),
+        r4(r.look.chroma),
+        r4(r.look.team),
+        r4(r.look.team_chroma),
+        r4(r.look.play_detail),
+        r4(r.look.ground_contrast),
         fails.is_empty(),
         fails.iter().map(|f| format!("\"{}\"", f.replace('"', "'"))).collect::<Vec<_>>().join(",")
     )
@@ -1042,7 +1391,7 @@ fn row_json(r: &ArtRow, fails: &[String]) -> String {
 
 fn row_line(r: &ArtRow, fails: &[String]) -> String {
     format!(
-        "{:<28} {:<7} {:<9} {:<9} {:>6} {:>6.3} {:>6.3} {:>5} {:>6.2} {:>6} {:>6}  {}  {}",
+        "{:<28} {:<7} {:<9} {:<9} {:>6} {:>6.3} {:>6.3} {:>5} {:>6.2} {:>6} {:>6} {:>5.2} {:>5.2} {:>5.2} {:>5.2} {:>5.1} {:>5.3}  {}  {}",
         r.id,
         r.source,
         r.faction,
@@ -1054,12 +1403,18 @@ fn row_line(r: &ArtRow, fails: &[String]) -> String {
         r.tex_detail,
         r.weapon_share.map_or("-".to_string(), |w| format!("{w:.3}")),
         r.anim.move_amp.map_or("-".to_string(), |a| format!("{a:.3}")),
+        r.look.lum_p50,
+        r.look.dark,
+        r.look.chroma,
+        r.look.team,
+        r.look.play_detail,
+        r.look.ground_contrast,
         r.anim.letters(),
         if fails.is_empty() { "PASS".to_string() } else { format!("FAIL: {}", fails.join("; ")) }
     )
 }
 
-const HEADER: &str = "unit                         source  faction   bucket      tris   hard   silh   tex detail weapon movamp  MAFBD  result";
+const HEADER: &str = "unit                         source  faction   bucket      tris   hard   silh   tex detail weapon movamp lum50  dark color  team  play gcont  MAFBD  result";
 
 /// `farust art-audit [GAME_DIR] [--pkg DIR] [--units a,b|--pilots] [--faction F] [--no-fa]
 /// [--fa-rows] [--json] [--check] [--thresholds FILE] [--write-thresholds FILE]`.
@@ -1162,7 +1517,9 @@ pub fn cmd_art_audit(args: &[String]) -> Result<(), String> {
             if fa.is_empty() { THRESHOLDS_PATH } else { "the FA install" },
             th.source
         );
-        println!("FA numbers per bucket (p25 / p50; pass bar: hard and tex at p50, the rest at p25):");
+        println!(
+            "FA numbers per bucket (p25 / p50; pass bar: hard, tex, colour, army colour, play detail and ground contrast at p50, tris / silhouette / weapon / dark share at p25; caps: median luminance p75, blown and tex p90):"
+        );
         for (b, bb) in &th.buckets {
             println!(
                 "  {:<9} n={:<3} tris {:>5}/{:<5} hard {:.3}/{:.3} silh {:.3}/{:.3} tex {:.2}/{:.2} weapon {:.3}/{:.3}  anim share {}",
@@ -1179,6 +1536,25 @@ pub fn cmd_art_audit(args: &[String]) -> Result<(), String> {
                 bb.p25.weapon_share,
                 bb.p50.weapon_share,
                 bb.anim_share.iter().map(|(k, v)| format!("{k} {:.0}%", v * 100.0)).collect::<Vec<_>>().join(", ")
+            );
+            println!(
+                "  {:<9}       look: lum50 {:.2}/{:.2}/{:.2} (p25/p50/p75) dark {:.2}/{:.2} color {:.3}/{:.3} team {:.3}/{:.3} play {:.1}/{:.1} gcont {:.3}/{:.3} blown p90 {:.3} tex p90 {:.2}",
+                "",
+                bb.p25.lum_p50,
+                bb.p50.lum_p50,
+                bb.p75.lum_p50,
+                bb.p25.dark,
+                bb.p50.dark,
+                bb.p25.chroma,
+                bb.p50.chroma,
+                bb.p25.team,
+                bb.p50.team,
+                bb.p25.play_detail,
+                bb.p50.play_detail,
+                bb.p25.ground_contrast,
+                bb.p50.ground_contrast,
+                bb.p90.blown,
+                bb.p90.tex_detail
             );
         }
         // Compare at the precision the file stores (the JSON rounds every number).
