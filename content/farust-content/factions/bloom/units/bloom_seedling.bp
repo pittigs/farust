@@ -47,10 +47,10 @@ UnitBlueprint {
         move = 'factions/bloom/audio/movement/bloom_seedling_move.wav',
         select = 'factions/bloom/audio/voice/bloom_seedling_select.wav',
     },
-    SizeX = 0.527, SizeY = 0.658, SizeZ = 1.195,
+    SizeX = 0.53, SizeY = 0.535, SizeZ = 1.092,
     Import = {
         Source = 'bloom_seedling.glb',
-        SourceSha256 = 'ec0ae68898c3a736c2e73500be72fead21c9829cd2ba2b4f8dcaac9ce1950eda',
+        SourceSha256 = '62aaa67cbf41f1ddeeae0c5a80c575bd4ae779378f503eb8bb3b344b63d43b02',
         Class = 't1',
         Importer = 'farust asset import (Phase 123)',
     },

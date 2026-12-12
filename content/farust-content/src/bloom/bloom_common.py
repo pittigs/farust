@@ -1773,3 +1773,430 @@ def blister(m, center, r, bone, axis=(0.0, 0.3, 1.0), lod=0):
         prof = [(-r * 0.2, r * 1.1), (r * 0.5, r * 0.8), (r * 0.95, 0.0)]
         mats = [C_VERD, C_GLASS]
     ak.lathe(m, f2, prof, C_GLASS, bone, sides=8 if lod == 0 else 5, smooth=40.0, mats=mats)
+
+
+# =============================================================================================
+# Phase 185: the whole roster on the Phase 184 standard. Reusable archetypes built from the
+# Phase 184 parts: a walker (layered shell on IK root legs, head turret, mantle team plates),
+# structure parts (buttress plinth, banded stalk, pod turret), flyer parts (seed-pod fuselage,
+# samara wings) and hull parts, plus generic clips. Per-unit specs live in
+# kit/author_bloom185.py. Nothing above this line changes.
+# =============================================================================================
+
+
+def pick_lod(lod, *v):
+    """Per-LOD value: `pick_lod(lod, a, b, c)`; missing levels repeat the last."""
+    return v[min(lod, len(v) - 1)]
+
+
+# Normalised shell profile, front to back: (t along the length, rx share, ry share, cy offset
+# share of H). A rounded nose, the widest band behind the middle, a tucked tail.
+SHELL185 = [(0.0, 0.46, 0.52, -0.06), (0.14, 0.82, 0.82, -0.02), (0.36, 0.98, 0.97, 0.0), (0.6, 1.0, 1.0, 0.02),
+            (0.82, 0.86, 0.86, 0.0), (1.0, 0.5, 0.56, -0.06)]
+
+
+def shell185(m, bone, L, W, H, y, z0=0.0, lod=0, crest=0.02, step=0.02, mats=None, prof=None, cap_front=True,
+             smooth=34.0, n=None, x0=0.0):
+    """Layered bark-laminate seed shell `L` long, `W` wide, `H` tall, centred at (0, y, z0),
+    nose toward +Z. Bands step proud of each other (hard lips); the nose and tail are capped."""
+    prof = prof or SHELL185
+    n = n or pick_lod(lod, 12, 8, 6)
+    st = [(z0 + L * 0.5 - t * L, W * 0.5 * a, H * 0.5 * b, y + H * c) for (t, a, b, c) in prof]
+    if lod == 1 and len(st) > 4:
+        st = st[0:1] + st[1:-1:2] + st[-1:]
+    if lod == 2 and len(st) > 3:
+        st = [st[0], st[len(st) // 2], st[-1]]
+        n = min(n, 5)
+    mats = mats or SHELLS
+    for i in range(len(st) - 1):
+        z0_, rx0, ry0, cy0 = st[i]
+        z1, rx1, ry1, cy1 = st[i + 1]
+        lip = 1.0 + step / max(rx0, 1e-3)
+        a = shell_ring(x0, cy0, z0_, rx0 * lip, ry0 * lip, n, crest=crest)
+        mid = shell_ring(x0, (cy0 + cy1) * 0.5, z0_ * 0.4 + z1 * 0.6, (rx0 + rx1) * 0.5 * lip, (ry0 + ry1) * 0.5 * lip, n,
+                         crest=crest)
+        b = shell_ring(x0, cy1, z1, rx1 * 0.94, ry1 * 0.94, n, crest=crest * 0.6)
+        ak.loft(m, [a, mid, b], mats[i % len(mats)], bone, smooth=smooth,
+                mats=[mats[(i + j) % len(mats)] for j in range(3)], cap_mat=C_SHELL_C,
+                cap0=cap_front and i == 0, cap1=i == len(st) - 2)
+    return st
+
+
+def mantle185(m, bone, x, y, z, w, l, roll, lod, mat=None, rim=None, yaw=0.0, thick=0.03):
+    """Veined frond team plate (a five-sided hard plate in a verdigris rim) on a flank: centre
+    (x, y, z), `w` wide, `l` long, rolled outward by `roll` (sign follows x)."""
+    sx = 1.0 if x >= 0.0 else -1.0
+    fr = ak.Frame.at([x, y, z], yaw=yaw, roll=sx * roll)
+    o = [(-0.45 * w, -0.55 * l), (0.42 * w, -0.45 * l), (0.55 * w, 0.2 * l), (0.12 * w, 0.5 * l), (-0.45 * w, 0.32 * l)]
+    if sx < 0:
+        o = [(-a, b) for (a, b) in reversed(o)]
+    ak.plate(m, fr, o, thick, mat or C_FROND, bone, rim=rim or C_VERD, bevel=thick * 0.4 if lod == 0 else 0.0)
+
+
+def dorsal_plate185(m, bone, y, z, w, l, lod, mat=None, pitch=0.0, thick=0.03):
+    """Flat team plate along the spine (a long hexagon in a verdigris rim)."""
+    fr = ak.Frame.at([0.0, y, z], pitch=pitch)
+    o = [(0.0, 0.5 * l), (-0.5 * w, 0.3 * l), (-0.45 * w, -0.35 * l), (0.0, -0.5 * l), (0.45 * w, -0.35 * l), (0.5 * w, 0.3 * l)]
+    o = [(a, b) for (a, b) in reversed(o)]
+    ak.plate(m, fr, o, thick, mat or C_FROND, bone, rim=C_VERD, bevel=thick * 0.4 if lod == 0 else 0.0)
+
+
+def head185(m, bone, y, z, w, h, l, lod, blister_r=None, mats=None):
+    """Armoured head hump (lofted shell bands) with an optional seed-glass blister on top."""
+    hn = pick_lod(lod, 10, 6, 5)
+    head = [shell_ring(0.0, y, z - l * 0.45, w * 0.5, h * 0.5, hn),
+            shell_ring(0.0, y + h * 0.05, z + l * 0.05, w * 0.45, h * 0.47, hn, crest=h * 0.06),
+            shell_ring(0.0, y - h * 0.05, z + l * 0.45, w * 0.3, h * 0.3, hn)]
+    if lod == 2:
+        head = [head[0], head[2]]
+    ak.loft(m, head, C_SHELL_B, bone, smooth=34.0, mats=mats or [C_SHELL_B, C_SHELL_A, C_VEINBARK], cap_mat=C_SHELL_C)
+    if blister_r and lod < 2:
+        blister(m, [0.0, y + h * 0.45, z + l * 0.02], blister_r, bone, axis=(0.0, 1.0, 0.55), lod=lod)
+
+
+def sap_bladder185(m, bone, p0, p1, r, lod, cage=True):
+    """Glowing sap bladder in a verdigris cage between `p0` and `p1` (axis)."""
+    fr = ak.Frame.along(p0, p1)
+    f2 = ak.Frame(fr.o, fr.r, fr.f, ak.mul(fr.u, -1.0))
+    L = ak.vlen(ak.sub(p1, p0))
+    if lod == 0 and cage:
+        prof = [(0.0, r), (L * 0.17, r), (L * 0.2, r * 0.85), (L * 0.47, r * 0.9), (L * 0.5, r * 0.98), (L * 0.63, r * 0.95),
+                (L * 0.67, r * 0.75), (L * 0.93, r * 0.5), (L, 0.0)]
+        mats = [C_VERD, C_SHELL_A, C_SAP, C_SHELL_A, C_VERD, C_SHELL_B, C_VEINBARK, C_VERD]
+    else:
+        prof = [(0.0, r), (L * 0.53, r * 0.9), (L, 0.0)]
+        mats = [C_SAP, C_SHELL_A]
+    ak.lathe(m, f2, prof, C_SAP, bone, sides=pick_lod(lod, 8, 6, 5), smooth=ak.SMOOTH_HARD, mats=mats, cap0=False)
+
+
+def graft_arm185(m, bone, shoulder, elbow, tip, r, lod, claw=True):
+    """Jointed graft arm on `bone`: sinew limb, verdigris elbow collar, ochre caliper claws and a
+    seed-glass emitter at `tip`."""
+    ak.tube(m, [shoulder, elbow, tip], [r, r * 0.85, r * 0.6], C_SINEW, bone, sides=pick_lod(lod, 6, 5, 4), smooth=40.0)
+    if lod == 2:
+        return
+    ak.cylinder(m, ak.vlerp(shoulder, elbow, 0.86), ak.vlerp(elbow, tip, 0.14), r * 1.15, r * 1.15, C_VERD, bone,
+                sides=pick_lod(lod, 6, 5), smooth=ak.SMOOTH_HARD)
+    d = ak.norm(ak.sub(tip, elbow))
+    if claw:
+        side = ak.norm(ak.cross(d, [0.0, 1.0, 0.0])) if abs(d[1]) < 0.95 else [1.0, 0.0, 0.0]
+        for sgn in (1.0, -1.0):
+            off = ak.mul(side, sgn * r * 0.9)
+            ak.cylinder(m, ak.add(ak.sub(tip, ak.mul(d, r)), off), ak.add(ak.add(tip, ak.mul(d, r * 1.8)), ak.mul(off, 0.3)),
+                        r * 0.4, r * 0.07, C_OCHRE, bone, sides=4, smooth=ak.SMOOTH_HARD, caps=False)
+    blister(m, ak.add(tip, ak.mul(d, r * 0.3)), r * 0.62, bone, axis=tuple(d), lod=lod)
+
+
+def calyx185(m, base, axis, r, h, bone, lod, petals=5, throat=True, mats=None):
+    """Open trumpet calyx (launcher / mortar / factory crown): a flared lathe along `axis` from
+    `base`, bark outside, sap throat, ochre petal tips on the rim."""
+    d = ak.norm(axis)
+    fr = ak.Frame.along(base, ak.add(base, d))
+    f2 = ak.Frame(base, fr.r, fr.f, ak.mul(fr.u, -1.0))
+    prof = [(0.0, r * 0.55), (h * 0.2, r * 0.5), (h * 0.55, r * 0.62), (h * 0.85, r * 0.88), (h, r)]
+    if lod == 2:
+        prof = [(0.0, r * 0.55), (h * 0.5, r * 0.55), (h, r)]
+    ak.lathe(m, f2, prof, C_SHELL_A, bone, sides=pick_lod(lod, 10, 8, 6), smooth=36.0,
+             mats=mats or [C_VERD, C_SHELL_B, C_VEINBARK, C_SHELL_A], cap0=True, cap1=False)
+    if throat:
+        # Dark inner throat with a sap glow floor (the open mouth reads from above).
+        ak.lathe(m, ak.Frame(ak.add(base, ak.mul(d, h * 0.35)), fr.r, fr.f, ak.mul(fr.u, -1.0)),
+                 [(0.0, 0.0), (0.0, r * 0.5), (h * 0.62, r * 0.92)], C_DARK, bone, sides=pick_lod(lod, 10, 8, 6),
+                 smooth=ak.SMOOTH_HARD, mats=[C_SAP, C_DARK], cap0=False, cap1=False)
+    if lod < 2 and petals:
+        tip = ak.add(base, ak.mul(d, h))
+        for i in range(petals if lod == 0 else 3):
+            a = 2.0 * math.pi * (i + 0.25) / (petals if lod == 0 else 3)
+            off = ak.add(ak.mul(fr.r, math.cos(a)), ak.mul(fr.u, math.sin(a)))
+            p0 = ak.add(tip, ak.mul(off, r * 0.95))
+            ak.cylinder(m, p0, ak.add(p0, ak.add(ak.mul(off, r * 0.45), ak.mul(d, r * 0.35))), r * 0.16, r * 0.02,
+                        C_OCHRE, bone, sides=3, smooth=ak.SMOOTH_HARD, caps=False)
+
+
+def vent_ring185(m, center, n, ring_r, tube_r, tube_l, tilt, bone, lod, phase=0.0):
+    """Ring of up-angled spore vents (AA): verdigris-collared bark tubes with glowing throats."""
+    for i in range(n):
+        az = phase + 2.0 * math.pi * i / n
+        out = [math.sin(az), 0.0, math.cos(az)]
+        p0 = ak.add(center, ak.mul(out, ring_r))
+        d = ak.norm(ak.add(ak.mul(out, math.sin(tilt)), [0.0, math.cos(tilt), 0.0]))
+        p1 = ak.add(p0, ak.mul(d, tube_l))
+        ak.cylinder(m, p0, p1, tube_r, tube_r * 0.86, C_BARREL, bone, sides=pick_lod(lod, 6, 5, 4), smooth=40.0,
+                    cap_mat=C_SAP)
+        if lod < 2:
+            ak.cylinder(m, ak.sub(p1, ak.mul(d, tube_l * 0.2)), ak.add(p1, ak.mul(d, tube_l * 0.04)), tube_r * 1.25,
+                        tube_r * 1.25, C_VERD, bone, sides=pick_lod(lod, 6, 5), smooth=ak.SMOOTH_HARD, cap_mat=C_SAP)
+
+
+def plinth185(m, bone, r, h, lod, n=None, buttresses=6, tiers=2, top_mat=None, root_len=1.0, az0=0.0):
+    """Buttress-rooted plinth: `tiers` stepped bark prisms (1.3x wider at the soil) and wedge
+    buttress roots bound by verdigris clamps."""
+    n = n or pick_lod(lod, 10, 8, 6)
+    ph = math.pi / n
+    ring = lambda rr: [(rr * math.cos(ph + 2.0 * math.pi * i / n), rr * math.sin(ph + 2.0 * math.pi * i / n)) for i in range(n)]
+    hs = h / tiers
+    for t in range(tiers):
+        rr = r * (1.0 - 0.13 * t)
+        cap = (top_mat or C_SHELL_C) if t == tiers - 1 else C_SHELL_C
+        ak.prism(m, ak.WORLD, ring(rr), hs * t, hs * (t + 1), C_ROOT if t == 0 else C_SHELL_A, cap, bone,
+                 bevel=min(0.03, hs * 0.3) if lod == 0 else 0.0, bottom=False,
+                 side_mats=([C_ROOT, C_SHELL_C] if t == 0 else [C_SHELL_A, C_SHELL_B, C_VEINBARK]) if lod == 0 else None)
+    for i in range(buttresses):
+        if lod == 2 and i % 2:
+            continue
+        az = az0 + 2.0 * math.pi * (i + 0.5) / buttresses
+        bw = r * 0.09
+        fr = ak.Frame.at(radial(az, r * 1.0, h * 0.42), yaw=az)
+        ak.box(m, fr, bw, h * 0.42, r * 0.2 * root_len, C_ROOT, bone, bevel=bw * 0.25 if lod == 0 else 0.0, taper=(0.55, 0.35),
+               shear_z=-r * 0.12 * root_len, trim=C_SHELL_C, skip=("-y", "-z"))
+        if lod == 0:
+            ak.box(m, ak.Frame.at(radial(az, r * 0.95, h * 0.62), yaw=az), bw * 1.25, h * 0.12, bw * 0.5, C_VERD, bone,
+                   bevel=bw * 0.12)
+
+
+def stalk185(m, bone, y0, y1, r0, r1, lod, collars=2, mats=None):
+    """Banded bark stalk from y0 to y1 with verdigris growth collars."""
+    s = pick_lod(lod, 8, 6, 5)
+    ak.lathe(m, ak.Frame([0.0, y0, 0.0]), [(0.0, r0), ((y1 - y0) * 0.5, (r0 + r1) * 0.5 * 0.92), (y1 - y0, r1)], C_SINEW, bone,
+             sides=s, smooth=40.0, mats=mats or [C_SHELL_B, C_SINEW], cap0=False)
+    if lod < 2:
+        for k in range(collars):
+            t = (k + 1.0) / (collars + 1.0)
+            y = y0 + (y1 - y0) * t
+            rr = (r0 + (r1 - r0) * t) * 1.22
+            ak.cylinder(m, [0.0, y - 0.025 * (r0 + r1) * 2.0, 0.0], [0.0, y + 0.025 * (r0 + r1) * 2.0, 0.0], rr, rr, C_VERD, bone,
+                        sides=s, smooth=ak.SMOOTH_HARD)
+
+
+def pod185(m, bone, c, r, h, lod, mats=None, axis=(0.0, 1.0, 0.0)):
+    """Bark seed pod (bulb) centred at `c`: fluted lathe, `h` tall along `axis`, `r` wide."""
+    d = ak.norm(list(axis))
+    base = ak.sub(c, ak.mul(d, h * 0.5))
+    fr = ak.Frame.along(base, ak.add(base, d))
+    f2 = ak.Frame(base, fr.r, fr.f, ak.mul(fr.u, -1.0))
+    prof = [(0.0, r * 0.35), (h * 0.12, r * 0.8), (h * 0.4, r), (h * 0.72, r * 0.88), (h * 0.92, r * 0.45), (h, 0.0)]
+    if lod == 2:
+        prof = [(0.0, r * 0.4), (h * 0.45, r), (h, 0.0)]
+    ak.lathe(m, f2, prof, C_SHELL_A, bone, sides=pick_lod(lod, 10, 6, 5), smooth=30.0,
+             mats=mats or [C_VERD, C_SHELL_B, C_SHELL_A, C_VEINBARK, C_TRIM])
+
+
+def wing185(m, bone, root, sx, span, chord, sweep, lod, mat=None, roll=0.08, spar=True, tip_hook=True, thick=0.016,
+            dihedral=0.0):
+    """Veined samara wing: a swept hard plate (team frond) on a bark leading-edge spar, rear rib
+    and ochre tip hook. `root` = wing root point, `sx` = +1 left / -1 right."""
+    fr = ak.Frame.at(root, roll=sx * (roll + dihedral))
+    o = [(0.0, chord * 0.55), (0.0, -chord * 0.45), (sx * span * 0.66, -chord * 0.45 - sweep * 0.66),
+         (sx * span, -chord * 0.25 - sweep), (sx * span * 0.9, chord * 0.1 - sweep * 0.9)]
+    if sx < 0:
+        o = [(a, b) for (a, b) in reversed(o)]
+    ak.plate(m, fr, o, thick, mat or C_FROND_B, bone, rim=C_DARK, bevel=thick * 0.35 if lod == 0 else 0.0)
+    if spar:
+        a = fr.p(0.0, thick * 0.4, chord * 0.5)
+        b = fr.p(sx * span * 0.93, thick * 0.4, chord * 0.05 - sweep * 0.93)
+        ak.cylinder(m, a, b, max(thick * 1.9, chord * 0.11), thick * 0.9, C_SHELL_C, bone, sides=pick_lod(lod, 6, 4, 3),
+                    smooth=40.0, caps=lod == 0)
+    if lod == 0:
+        ak.cylinder(m, fr.p(0.0, thick * 0.3, -chord * 0.3), fr.p(sx * span * 0.66, thick * 0.3, -chord * 0.4 - sweep * 0.66),
+                    thick * 0.65, thick * 0.4, C_SHELL_C, bone, sides=4, smooth=ak.SMOOTH_HARD, caps=False)
+        if tip_hook:
+            p = fr.p(sx * span * 0.95, thick * 0.3, -chord * 0.2 - sweep * 0.95)
+            ak.cylinder(m, p, ak.add(p, [sx * span * 0.12, 0.0, -chord * 0.5]), thick * 0.9, thick * 0.12, C_OCHRE, bone,
+                        sides=4, smooth=ak.SMOOTH_HARD, caps=False)
+    return fr
+
+
+# --- Generic clips -----------------------------------------------------------------------------
+
+
+def legs_rotate(rig, legs, fn):
+    """`{hip, knee}` poses from `fn(az, phase, tangent) -> (hip_q, knee_q)` per leg."""
+    out = {}
+    for name, az, ph in legs:
+        tangent = [math.cos(az), 0.0, -math.sin(az)]
+        hq, kq = fn(az, ph, tangent)
+        out[name + "_01"] = rig.pose(name + "_01", q=hq)
+        out[name + "_02"] = rig.pose(name + "_02", q=kq)
+    return out
+
+
+class Walker185:
+    """Land walker archetype: a layered seed shell carried on 3–6 IK root legs.
+
+    `legs`: [(name, azimuth, gait phase)]; `leg_pts(az)` -> (hip, knee, foot) rest points.
+    Subclasses / unit specs add bones (`rig_extra`), geometry (`parts`) and per-clip extras
+    (`anim`: clip -> fn(t) -> pose dict)."""
+
+    def __init__(self, uid, legs, leg_pts, body, period=0.9, stride=0.24, lift=0.09, bob=0.016, leg_r=0.088, toes=3,
+                 fire_kick=(0.035, 5.0), death_drop=0.17):
+        self.uid = uid
+        self.legs = legs
+        self.leg_pts = leg_pts
+        self.body = body
+        self.period, self.stride, self.lift, self.bob = period, stride, lift, bob
+        self.leg_r, self.toes = leg_r, toes
+        self.fire_kick, self.death_drop = fire_kick, death_drop
+        self.leg_sides, self.leg_bevel = 6, True
+        self.rig = ak.Rig()
+        self.rig.add("root", None, [0.0, 0.0, 0.0])
+        self.rig.add("body", "root", body)
+        for name, az, _ in legs:
+            hip, knee, _ = leg_pts(az)
+            self.rig.add(name + "_01", "body", hip)
+            self.rig.add(name + "_02", name + "_01", knee)
+        self.parts = []
+        self.anim = {}
+        self.clip_names = ["idle", "move", "death"]
+
+    def legs_mesh(self, m, lod, mat=None, plate_mat=None):
+        for name, az, _ in self.legs:
+            hip, knee, foot = self.leg_pts(az)
+            if lod == 2:
+                # Lean far level: two three-sided limbs per leg.
+                r0 = self.leg_r
+                ak.cylinder(m, hip, knee, r0 * 1.1, r0 * 0.85, mat or C_SINEW, name + "_01", sides=3, smooth=ak.SMOOTH_HARD,
+                            caps=False)
+                ak.cylinder(m, knee, foot, r0 * 0.9, r0 * 0.5, mat or C_SINEW, name + "_02", sides=3, smooth=ak.SMOOTH_HARD,
+                            caps=False)
+                continue
+            leg185(m, name, hip, knee, foot, self.leg_r, lod, mat=mat, plate_mat=plate_mat, toes=self.toes,
+                   sides=self.leg_sides, bevel=self.leg_bevel)
+
+    def mesh(self, lod):
+        m = ak.HMesh(self.rig)
+        for fn in self.parts:
+            fn(m, lod)
+        return m
+
+    def clips(self):
+        rig = self
+
+        def extra(name, t):
+            fn = rig.anim.get(name)
+            return fn(t) if fn else {}
+
+        def idle_pose(t):
+            w = 2.0 * math.pi * t / 3.0
+            pose = {"body": self.rig.pose("body", [0.0, 0.010 * math.sin(w), 0.0],
+                                          ak.qeuler(pitch=math.radians(1.2) * math.sin(w), roll=math.radians(1.0) * math.cos(w)))}
+            pose.update(extra("idle", t))
+            return pose
+
+        def move_pose(t):
+            period = self.period
+            w = 2.0 * math.pi * t / period
+            body = self.rig.pose("body", [0.0, self.bob * math.cos(2.0 * w), 0.0],
+                                 ak.qeuler(pitch=-math.radians(1.5) + math.radians(1.5) * math.sin(2.0 * w),
+                                           roll=math.radians(2.5) * math.sin(w)))
+            pose = {"body": body}
+            for name, az, ph in self.legs:
+                _, _, foot = self.leg_pts(az)
+                target = ak.gait_foot(foot, t / period + ph, self.stride, self.lift)
+                pose.update(ak.ik_leg(self.rig, body, name + "_01", name + "_02", foot, target))
+            pose.update(extra("move", t))
+            return pose
+
+        def fire_pose(t, dur=0.45):
+            k = ak.kick(t, dur, 0.15)
+            back, pitch = self.fire_kick
+            pose = {"body": self.rig.pose("body", [0.0, -0.4 * back * k, -back * k], ak.qeuler(pitch=math.radians(pitch) * k))}
+
+            def leg(az, ph, tangent):
+                brace = math.radians(6.0) * k * (1.0 if math.cos(az) < 0 else -0.5)
+                return ak.quat_axis(tangent, brace), ak.quat_axis(tangent, -brace * 0.8)
+
+            pose.update(legs_rotate(self.rig, self.legs, leg))
+            pose.update(extra("fire", t))
+            return pose
+
+        def death_pose(t, dur=1.3):
+            k = ak.smoothstep(t / dur)
+            pose = {"body": self.rig.pose("body", [0.03 * k, -self.death_drop * k, 0.0],
+                                          ak.qeuler(pitch=-math.radians(12.0) * k, yaw=math.radians(8.0) * k,
+                                                    roll=math.radians(22.0) * k))}
+            i = [0]
+
+            def leg(az, ph, tg):
+                i[0] += 1
+                splay = math.radians(34.0 + 10.0 * (i[0] % 2)) * k
+                return ak.quat_axis(tg, -splay), ak.quat_axis(tg, splay * 1.15)
+
+            pose.update(legs_rotate(self.rig, self.legs, leg))
+            pose.update(extra("death", t))
+            return pose
+
+        def build_pose(t, period=2.4):
+            pose = idle_pose(t)
+            pose.update(extra("build", t))
+            return pose
+
+        out = [("idle", 3.0, idle_pose), ("move", self.period, move_pose)]
+        if "fire" in self.clip_names:
+            out.append(("fire", 0.45, fire_pose))
+        if "build" in self.clip_names:
+            out.append(("build", 2.4, build_pose))
+        out.append(("death", 1.3, death_pose))
+        return out
+
+
+def leg185(m, name, hip, knee, foot, r0, lod, mat=None, plate_mat=None, toes=3, sides=6, bevel=True):
+    """`root_leg` with a cost knob (`sides`, bevelled thigh plate on / off) for six-legged and
+    small units: plated thigh, verdigris knee collar, shin guard, root toes."""
+    mat = mat or C_SINEW
+    plate_mat = plate_mat or C_SHELL_C
+    b1, b2 = name + "_01", name + "_02"
+    sd = sides if lod == 0 else 4
+    ak.cylinder(m, hip, knee, r0, r0 * 0.75, mat, b1, sides=sd, smooth=40.0, caps=False)
+    if lod == 0:
+        fr = ak.Frame.along(hip, knee)
+        mid = ak.vlerp(hip, knee, 0.5)
+        ak.box(m, ak.Frame(ak.add(mid, ak.mul(fr.u, r0 * 0.75)), fr.r, fr.u, fr.f), r0 * 1.05, r0 * 0.28,
+               ak.vlen(ak.sub(knee, hip)) * 0.42, plate_mat, b1, bevel=r0 * 0.2 if bevel else 0.0, taper=(0.7, 0.85),
+               trim=C_TRIM, skip=() if bevel else ("-y",))
+    d = ak.norm(ak.sub(foot, knee))
+    ak.cylinder(m, ak.vlerp(hip, knee, 0.9), ak.add(knee, ak.mul(d, r0 * 0.3)), r0 * 0.95, r0 * 0.95, C_VERD, b2,
+                sides=sd, smooth=ak.SMOOTH_HARD, caps=lod == 0)
+    ak.cylinder(m, knee, foot, r0 * 0.8, r0 * 0.5, mat, b2, sides=sd, smooth=40.0, caps=False)
+    if lod > 0:
+        return
+    fs = ak.Frame.along(knee, foot)
+    smid = ak.vlerp(knee, foot, 0.4)
+    ak.box(m, ak.Frame(ak.add(smid, ak.mul(fs.u, r0 * 0.6)), fs.r, fs.u, fs.f), r0 * 0.95, r0 * 0.3,
+           ak.vlen(ak.sub(foot, knee)) * 0.34, plate_mat, b2, taper=(0.75, 0.6), skip=("-y",))
+    for t in range(toes):
+        a = 2.0 * math.pi * (t + 0.5) / toes
+        out = [math.cos(a) * r0 * 1.6, -r0 * 0.15, math.sin(a) * r0 * 1.6]
+        ak.cylinder(m, ak.sub(foot, ak.mul(d, r0 * 0.4)), ak.add(foot, out), r0 * 0.3, r0 * 0.06, C_ROOT, b2, sides=3,
+                    smooth=ak.SMOOTH_HARD, caps=False)
+
+
+def leg_set(n, front=48.0, back=132.0, mid=90.0):
+    """Leg names, azimuths and gait phases: 3 (tripod stilts), 4 (diagonal pairs) or 6
+    (alternating tripods)."""
+    r = math.radians
+    if n == 3:
+        return [("leg_f", 0.0, 0.0), ("leg_bl", r(120.0), 1.0 / 3.0), ("leg_br", r(-120.0), 2.0 / 3.0)]
+    if n == 4:
+        return [("leg_fl", r(front), 0.0), ("leg_fr", r(-front), 0.5), ("leg_bl", r(back), 0.5), ("leg_br", r(-back), 0.0)]
+    return [("leg_fl", r(front), 0.0), ("leg_fr", r(-front), 0.5), ("leg_ml", r(mid), 0.5), ("leg_mr", r(-mid), 0.0),
+            ("leg_bl", r(back), 0.0), ("leg_br", r(-back), 0.5)]
+
+
+def leg_geom(hip, knee, foot, zoff=0.0):
+    """`leg_pts` for `Walker185`: radial (r, y) of hip and knee, foot radius (on the ground)."""
+
+    def pts(az):
+        h = radial(az, hip[0], hip[1])
+        k = radial(az, knee[0], knee[1])
+        f = radial(az, foot, 0.02)
+        for p in (h, k, f):
+            p[2] += zoff
+        return h, k, f
+
+    return pts
+
+
+def bake185(out_dir, uid, seed, gains=None):
+    if os.environ.get("BLOOM185_NOBAKE") and os.path.exists(os.path.join(out_dir, uid + "_rme.png")):
+        return  # geometry-only iteration (the atlas layout is the same for every unit)
+    bloom184_bake(out_dir, uid, seed, gains=gains)
