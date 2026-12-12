@@ -4112,25 +4112,28 @@ fn rig_names(scm: &ScmMesh) -> Vec<&str> {
     scm.bones.iter().map(|b| b.name.as_str()).collect()
 }
 
-/// Phase 179: render assets of content-package units that declare `Display.IdleLife`
-/// (rig from the package art's LOD0, normalised like `play::UnitMeshCache`'s template).
-fn content_idle_assets(
+/// Render assets of content-package units (rig from the package art's LOD0, normalised like
+/// `play::UnitMeshCache`'s template). Phase 179 wired the structures that declare
+/// `Display.IdleLife`; Phase 184 gives every content unit the FA rig path
+/// ([`build_unit_rig_and_fx`]): its move / idle / fire / build / death clips, turret aim and
+/// barrel recoil from the reserved bone names ([`crate::asset_import::reserved_bones`]), build
+/// beams from `build_*`, and the motion model of its domain. Presentation only.
+fn content_unit_assets(
     catalog: &crate::skirmish::Catalog,
     templates: &BTreeMap<String, Vec<String>>,
 ) -> Vec<(String, UnitRenderAssets)> {
-    let mut cache: BTreeMap<String, Option<crate::asset_import::ContentUnit>> = BTreeMap::new();
+    use crate::flowfield::NavDomain;
     let mut out = Vec::new();
-    if !crate::structure_idle::enabled() {
-        return out;
-    }
     for (id, utype) in &catalog.types {
-        let (Some(art), Some(life)) = (utype.ext.content_art.as_deref(), utype.ext.idle_life.as_deref()) else {
+        let Some(art) = utype.ext.content_art.as_deref() else { continue };
+        let life = utype.ext.idle_life.as_deref().filter(|_| crate::structure_idle::enabled());
+        // Loaded per type and dropped after the rig is built: holding every unit's mesh and
+        // clips at once doubled the content scene's peak heap (perf-budget).
+        let Some(cu) =
+            catalog.content_dirs.iter().find_map(|d| crate::asset_import::load_content_unit_rig(d, art).ok())
+        else {
             continue;
         };
-        let cu = cache.entry(art.to_string()).or_insert_with(|| {
-            catalog.content_dirs.iter().find_map(|d| crate::asset_import::load_content_unit(d, art).ok())
-        });
-        let Some(cu) = cu.as_ref() else { continue };
         let Some(scm) = cu.lods.first().map(|l| &l.0) else { continue };
         let Some(b) = scm.bounds else { continue };
         if scm.bones.is_empty() || scm.vertices.is_empty() {
@@ -4138,13 +4141,55 @@ fn content_idle_assets(
         }
         let span = (utype.size[0].max(utype.size[2]) as f32 / crate::sim::SCALE as f32).max(1.6);
         let (norm_offset, norm_scale) = normalization_for_bounds(b.min, b.max, span);
-        let mut rig = crate::sca::UnitRig::new(scm.bones.clone(), norm_offset, norm_scale);
+        let span_raw = raw_mesh_span(b.min, b.max);
+        let max_speed = utype.speed_per_tick as f32 / crate::sim::SCALE as f32 * crate::sim::TICK_HZ as f32;
+        let motion_type = match utype.domain {
+            NavDomain::Air => "RULEUMT_Air",
+            NavDomain::Naval => "RULEUMT_Water",
+            _ if utype.role.is_structure() => "RULEUMT_None",
+            _ => "RULEUMT_Land",
+        };
+        // The move clip plays at its authored speed when the unit runs at `MaxSpeed`.
+        let info = cu.display_info(max_speed, max_speed / norm_scale.max(1e-3), motion_type);
+        let anims = cu.clip_library();
+        // Structures with idle life play their idle clip only as that life says (Phase 179).
+        let (rig, mut fx, _) = build_unit_rig_and_fx(
+            utype,
+            scm,
+            norm_offset,
+            norm_scale,
+            span_raw,
+            Some(&info),
+            &anims,
+            &[],
+            life.is_none(),
+            &|_| None,
+        );
+        match utype.domain {
+            NavDomain::Air => fx.motion_kind = MotionAnimKind::FlightModel,
+            NavDomain::Naval => fx.motion_kind = MotionAnimKind::NavalModel,
+            _ => {}
+        }
+        let mut rig = rig;
         let names = rig_names(scm);
         let clip = |k: &str| {
             let (_, a, _) = cu.clips.iter().find(|(n, _, _)| n.eq_ignore_ascii_case(k))?;
             crate::sca::AnimClip::new(a.clone(), &names)
         };
-        let (Some(idle), idle_res) = build_idle_runtime(&mut rig, life, templates, &clip) else { continue };
+        let (idle, idle_res) = match life {
+            Some(life) => {
+                let (rt, res) = build_idle_runtime(&mut rig, life, templates, &clip);
+                (rt, Some(res))
+            }
+            None => (None, None),
+        };
+        if !(rig.is_animated()
+            || idle.is_some()
+            || !rig.controls.muzzle_bones.is_empty()
+            || !rig.controls.build_effect_bones.is_empty())
+        {
+            continue;
+        }
         let norm = |p: [f32; 3]| {
             [
                 (p[0] - norm_offset[0]) * norm_scale,
@@ -4152,10 +4197,30 @@ fn content_idle_assets(
                 (p[2] - norm_offset[2]) * norm_scale,
             ]
         };
-        let ground = PoseGround::new(
-            scm.vertices.iter().map(|v| (norm(v.position), u32::from(v.bone_indices[0]))),
-            utype.role.is_structure(),
-        );
+        let half_ext = [0.5 * (b.max[0] - b.min[0]).abs() * norm_scale, 0.5 * (b.max[2] - b.min[2]).abs() * norm_scale];
+        let ground = (utype.domain != NavDomain::Air
+            && utype.domain != NavDomain::Naval
+            && fx.motion_kind != MotionAnimKind::HoverModel)
+            .then(|| {
+                PoseGround::new(
+                    scm.vertices.iter().map(|v| (norm(v.position), u32::from(v.bone_indices[0]))),
+                    utype.role.is_structure(),
+                )
+            })
+            .flatten();
+        if let Some(g) = ground.as_ref()
+            && fx.motion_kind == MotionAnimKind::WalkClip
+            && let Some((stride, slip, feet)) = measure_walk_stride(
+                &rig,
+                g,
+                &scm.vertices.iter().map(|v| (u32::from(v.bone_indices[0]), norm(v.position))).collect::<Vec<_>>(),
+                half_ext[0].max(half_ext[1]),
+            )
+        {
+            rig.walk_stride = stride;
+            rig.walk_clip_slip = Some(slip);
+            rig.walk_foot_bones = feet;
+        }
         let audit = UnitLodAudit {
             id: id.clone(),
             loaded_levels: 1,
@@ -4173,15 +4238,12 @@ fn content_idle_assets(
                 lod_cutoffs: vec![crate::gpu_cull::NEVER],
                 audit,
                 height: (b.max[1] * norm_scale).max(0.2),
-                fx: UnitFxInfo::default(),
-                half_ext: [
-                    0.5 * (b.max[0] - b.min[0]).abs() * norm_scale,
-                    0.5 * (b.max[2] - b.min[2]).abs() * norm_scale,
-                ],
+                fx,
+                half_ext,
                 ground,
                 hover_elevation: 0.0,
-                idle: Some(idle),
-                idle_res: Some(idle_res),
+                idle,
+                idle_res,
                 mesh_extents: [None; 3],
             },
         ));
@@ -4203,7 +4265,7 @@ impl LivingBattlefield {
             // Phase 179: content structures still come alive (rig from their package art).
             let mut assets = Vec::new();
             let mut asset_index = HashMap::new();
-            for (id, a) in content_idle_assets(catalog, &BTreeMap::new()) {
+            for (id, a) in content_unit_assets(catalog, &BTreeMap::new()) {
                 asset_index.insert(id, assets.len());
                 assets.push(a);
             }
@@ -4616,7 +4678,7 @@ impl LivingBattlefield {
                     asset_index.insert(id, idx);
                 }
             }
-            for (id, a) in content_idle_assets(catalog, &fa_idle.templates) {
+            for (id, a) in content_unit_assets(catalog, &fa_idle.templates) {
                 if let std::collections::hash_map::Entry::Vacant(v) = asset_index.entry(id) {
                     v.insert(assets.len());
                     assets.push(a);

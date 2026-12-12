@@ -39,6 +39,9 @@ pub struct ViewConfig {
     /// `idle`, `move`, `fire`, … (`None` = bind pose) and the clip time in seconds.
     pub clip: Option<String>,
     pub anim_time: f32,
+    /// Phase 184: turret aim (yaw, pitch in radians) and recoil kick `0..=1` applied through
+    /// the rig's weapon bones, as in play.
+    pub aim: crate::sca::AimPose,
 }
 
 impl Default for ViewConfig {
@@ -54,6 +57,7 @@ impl Default for ViewConfig {
             spacing: 1.2,
             clip: Some("idle".into()),
             anim_time: 0.0,
+            aim: crate::sca::AimPose::default(),
         }
     }
 }
@@ -226,7 +230,7 @@ pub fn render_view(unit: &ContentUnit, cfg: &ViewConfig) -> Result<ViewResult, S
         return Err(format!("{} has no '{}' clip", unit.id, cfg.clip.as_deref().unwrap_or("")));
     }
     let pose = rig.sample_pose(clip, cfg.anim_time, looping);
-    let palette = rig.palette_from_pose(&pose, crate::sca::AimPose::default());
+    let palette = rig.palette_from_pose(&pose, cfg.aim);
     let nb = palette.len();
     let b = unit.lods[0].0.bounds;
     let (center_y, radius, height) = b.map_or((0.5, 1.0, 1.0), |b| {
@@ -401,7 +405,7 @@ fn parse_rgb(s: &str) -> Result<[f32; 3], String> {
 /// `farust asset view PKG UNIT_ID [--distance D] [--pitch R] [--yaw R] [--anim CLIP] [--anim-time T]
 /// [--armies '#RRGGBB,#RRGGBB'] [--telephoto] [--size WxH] --snapshot OUT.png`.
 pub fn cmd_view(args: &[String]) -> Result<(), String> {
-    let usage = "usage: farust asset view PKG_DIR UNIT_ID [--distance D] [--pitch RAD] [--yaw RAD] [--anim idle|move|fire|build|deploy|swap_hardpoint|death|none] [--anim-time T] [--armies '#7AB82E,#CC79A7'] [--spacing M] [--telephoto] [--size WxH] --snapshot OUT.png";
+    let usage = "usage: farust asset view PKG_DIR UNIT_ID [--distance D] [--pitch RAD] [--yaw RAD] [--anim idle|move|fire|build|deploy|swap_hardpoint|death|none] [--anim-time T] [--aim YAW_DEG[,PITCH_DEG]] [--shot SECS] [--armies '#7AB82E,#CC79A7'] [--spacing M] [--telephoto] [--size WxH] --snapshot OUT.png";
     let pkg = args.get(3).filter(|a| !a.starts_with("--")).map(PathBuf::from).ok_or(usage)?;
     let id = args.get(4).filter(|a| !a.starts_with("--")).ok_or(usage)?;
     let out = crate::flag_str(args, "--snapshot").ok_or("asset view renders headless: pass --snapshot OUT.png")?;
@@ -425,6 +429,15 @@ pub fn cmd_view(args: &[String]) -> Result<(), String> {
         Some(c) => Some(c.to_string()),
         None => cfg.clip,
     };
+    // Phase 184: turret aim and the recoil `SECS` after a shot (the play path's kick curve).
+    if let Some(a) = crate::flag_str(args, "--aim") {
+        let mut it = a.split(',').map(|v| v.trim().parse::<f32>().map_err(|_| format!("invalid --aim '{a}'")));
+        cfg.aim.yaw = it.next().transpose()?.unwrap_or(0.0).to_radians();
+        cfg.aim.pitch = it.next().transpose()?.unwrap_or(0.0).to_radians();
+    }
+    if let Some(t) = f("--shot")? {
+        cfg.aim.recoil = crate::sca::recoil_curve(t, crate::asset_import::CONTENT_RECOIL_SECS);
+    }
     if let Some(list) = crate::flag_str(args, "--armies") {
         cfg.armies = list.split(',').map(parse_rgb).collect::<Result<_, _>>()?;
     }
