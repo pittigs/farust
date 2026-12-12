@@ -95,6 +95,11 @@ pub const ACQUIRE_BONUS: i64 = 10 * SCALE;
 pub const TURRET_REST_HOLD_TICKS: u64 = 40;
 /// Spacing between units in a formation (milli).
 pub const FORMATION_SPACING: i64 = 3 * SCALE;
+/// Phase 152 (rules 34): a formation's anchor paces only for members within this many spacings
+/// of their slot (and within the block's depth + 4 spacings)...
+pub const FORMATION_PACE_REACH_SPACINGS: i64 = 12;
+/// ... and only while it still has at least this many spacings of route ahead.
+pub const FORMATION_PACE_ROUTE_SPACINGS: i64 = 10;
 /// Snap radius for placing an extractor onto a mass marker or hydro onto hydro marker (milli).
 pub const MASS_SNAP: i64 = 8 * SCALE;
 /// Energy cost of one ACU Overcharge shot (5000 energy in FA).
@@ -970,7 +975,15 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 ///      pure Rust) instead of the platform C library, so map scripts get the same bits on every
 ///      OS, C library and CPU. Results can move by about an ulp against a given host libm;
 ///      only games whose map script feeds such a value into the game change.
-pub const RULES_VERSION: u32 = 33;
+/// 34 = Phase 152 formation catch-up (farust design; FA's engine rule is not in the install's
+///      data): the anchor paces for members behind their slot (in the open, within the
+///      block's reach) so each can close at `min(d / 10, braking speed to its slot with its
+///      MaxBrake)` above the slot's speed, never below half the formation speed and not in a
+///      choke; members match the anchor's actual pace instead of the formation's top speed,
+///      and a member ahead of its slot keeps driving along the route, slower, instead of
+///      turning back or standing (a full spacing ahead it still waits). Changes every game
+///      that moves surface units as a group.
+pub const RULES_VERSION: u32 = 34;
 
 /// Phase 99: a unit death captured during `step_cleanup` for active map scripts.
 #[derive(Debug, Clone)]
@@ -9332,6 +9345,13 @@ impl Skirmish {
         (v as i64).max(dist.min(brake)).max(1)
     }
 
+    /// Phase 152 (rules 34): how much faster than its moving slot a formation member `d`
+    /// behind it may run: `d / 10` per tick (Phase 98), but never faster than it can brake
+    /// to the slot's speed within `d` with its `MaxBrake` (farust design).
+    fn formation_catch_up(d: i64, brake: i64) -> i64 {
+        Self::braking_speed(d, brake).min(d / 10)
+    }
+
     /// Moves unit `id` along its path towards `goal` at up to `cap` (Phase 98: formation
     /// speed matching); true once it stands on `goal`. `exit` says what follows the goal
     /// (Phase 151: the unit brakes into a stop with `MaxBrake`).
@@ -10479,11 +10499,26 @@ impl Skirmish {
                 f.path_dirty = false;
                 f.done = false;
             }
-            if !f.done && engaged * 3 < f.members.len() {
-                f.advance_anchor(f.speed);
-            }
             let grid = Arc::clone(self.layer_grid(f.layer));
             let (max_x, max_y) = self.size;
+            // Phase 152 (rules 34): the anchor walks at the pace the members' lags set on the
+            // previous tick (see below).
+            let mut step = f.speed;
+            if !f.done && engaged * 3 < f.members.len() {
+                step = f.pace.clamp(1, f.speed);
+                f.advance_anchor(step);
+            }
+            // Phase 152 (rules 34): the anchor paces for members behind their slot (farust
+            // design, see `formation` module docs): each lagging member in the open, within
+            // reach of the block, may close at `catch_up` above the slot's speed, so the next
+            // tick's anchor step is at most `speed - catch_up` for it (never below half the
+            // formation speed). In a choke (a squeezed lateral offset) and on a short move (a
+            // gather, a nudge: members finish to their exact slots once the anchor has arrived
+            // anyway) the block keeps its full speed.
+            let reach = (f.depth + 4 * f.spacing).min(FORMATION_PACE_REACH_SPACINGS * f.spacing);
+            let mut full_speed = !f.route_left_at_least(FORMATION_PACE_ROUTE_SPACINGS * f.spacing);
+            let mut pace = f.speed;
+            let floor = (f.speed / 2).max(1);
             // Once the anchor has arrived, members finish to their slots on their own
             // (hierarchical A*, snapped if the slot was built over meanwhile).
             let following = if f.done { Vec::new() } else { following };
@@ -10491,12 +10526,44 @@ impl Skirmish {
                 let m = &f.members[i];
                 let u = &self.units[&m.id];
                 let pos = (u.pos.x, u.pos.y);
-                let (t, ahead) = f.member_target(m, pos, &grid);
-                let t = (t.0.clamp(0, max_x), t.1.clamp(0, max_y));
+                let sf = f.member_slot(m, pos, &grid);
+                let t = (sf.target.0.clamp(0, max_x), sf.target.1.clamp(0, max_y));
                 let d = isqrt(dist_sq(pos, t));
-                let cap = u.speed.min(f.speed + d / 10);
-                out.insert(m.id, (if ahead { pos } else { t }, cap));
+                let catch_up = Self::formation_catch_up(d, u.motion.brake_per_tick);
+                full_speed |= sf.squeezed;
+                // The slot has just moved on by `step`: a member that keeps pace is `step`
+                // behind it now, so only the lag beyond that counts. (The line of sight is
+                // checked last: only for a member that would lower the pace.)
+                let behind = (d - step).max(0);
+                let close = Self::formation_catch_up(behind, u.motion.brake_per_tick);
+                if !full_speed
+                    && sf.lag > step
+                    && behind <= reach
+                    && u.speed - close < pace
+                    && pace > floor
+                    && formation::line_clear(&grid, pos, t)
+                {
+                    pace = u.speed - close;
+                }
+                let cap = u.speed.min(step + catch_up);
+                if sf.lag >= 0 {
+                    out.insert(m.id, (t, cap));
+                    continue;
+                }
+                // Ahead of the slot: keep driving along the route, slower than the slot by the
+                // share of a spacing it is ahead (no turn back onto a slot behind it); a full
+                // spacing or more ahead, or with no clear line forward, it waits.
+                let ahead = -sf.lag;
+                let slow = step * (f.spacing - ahead).max(0) / f.spacing.max(1);
+                let on = formation::add_scaled(t, sf.dir, ahead + f.spacing);
+                let on = (on.0.clamp(0, max_x), on.1.clamp(0, max_y));
+                if slow > 0 && formation::line_clear(&grid, pos, on) {
+                    out.insert(m.id, (on, slow));
+                } else {
+                    out.insert(m.id, (pos, cap));
+                }
             }
+            f.pace = if full_speed { f.speed } else { pace.clamp(floor, f.speed) };
             self.formations.insert(fid, f);
         }
         out
@@ -13021,7 +13088,7 @@ impl Skirmish {
             m(&mut h, b"P98F");
             for (fid, f) in &self.formations {
                 m(&mut h, &fid.to_le_bytes());
-                for v in [f.anchor.0, f.anchor.1, f.travelled, f.members.len() as i64, i64::from(f.done)] {
+                for v in [f.anchor.0, f.anchor.1, f.travelled, f.members.len() as i64, i64::from(f.done), f.pace] {
                     m(&mut h, &v.to_le_bytes());
                 }
             }
