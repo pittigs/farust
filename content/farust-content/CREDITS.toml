@@ -799,7 +799,7 @@ licence = "CC-BY-SA-4.0"
 year = 2026
 original = true
 ai_assisted = true
-notes = "Procedural: geometry, animation, textures, icon SVG and synthesised sounds come from src/lattice/lattice_kernel/author_lattice_kernel.py (using src/lattice/lattice_common.py), authored by Gemini 4 Neon for farust; no external asset was used."
+notes = "Procedural, rebuilt in Phase 187 on the art standard: geometry, rig, clips, PBR textures and icon/sounds come from src/lattice/lattice_kernel/author_lattice_kernel.py, src/lattice/lattice187.py (Phase 187 archetypes), src/lattice/lattice_common.py (Phase 184 section) and src/artkit.py, scripts written by Claude (Anthropic) for farust (icon and sounds still come from the original synth helpers in src/lattice/lattice_common.py, written with Gemini 4 Neon (Google)); FA units served only as a numeric detail bar (farust art-audit), nothing was traced, converted or derived from any game's assets. No image, model or sound generator and no external asset was used."
 
 [[asset]]
 paths = ["factions/lattice/units/lattice_walker_node.bp",
@@ -889,7 +889,7 @@ licence = "CC-BY-SA-4.0"
 year = 2026
 original = true
 ai_assisted = true
-notes = "Procedural: geometry, animation, textures, icon SVG and synthesised sounds come from src/lattice/lattice_phase_gate/author_lattice_phase_gate.py (using src/lattice/lattice_common.py), authored by Gemini 4 Neon for farust; no external asset was used."
+notes = "Procedural, rebuilt in Phase 187 on the art standard: geometry, rig, clips, PBR textures and icon/sounds come from src/lattice/lattice_phase_gate/author_lattice_phase_gate.py, src/lattice/lattice187.py (Phase 187 archetypes), src/lattice/lattice_common.py (Phase 184 section) and src/artkit.py, scripts written by Claude (Anthropic) for farust (icon and sounds still come from the original synth helpers in src/lattice/lattice_common.py, written with Gemini 4 Neon (Google)); FA units served only as a numeric detail bar (farust art-audit), nothing was traced, converted or derived from any game's assets. No image, model or sound generator and no external asset was used."
 
 [[asset]]
 paths = ["factions/lattice/units/lattice_well.bp",
@@ -934,12 +934,6 @@ paths = ["factions/lattice/units/lattice_architect.bp",
          "factions/lattice/textures/lattice_bastion_hull_*.dds",
          "factions/lattice/icons/lattice_bastion_hull_*.png",
          "factions/lattice/audio/*/lattice_bastion_hull_*.wav",
-         "factions/lattice/units/lattice_cascade_silo.bp",
-         "factions/lattice/meshes/lattice_cascade_silo_*.scm",
-         "factions/lattice/anims/lattice_cascade_silo_*.sca",
-         "factions/lattice/textures/lattice_cascade_silo_*.dds",
-         "factions/lattice/icons/lattice_cascade_silo_*.png",
-         "factions/lattice/audio/*/lattice_cascade_silo_*.wav",
          "factions/lattice/units/lattice_choir.bp",
          "factions/lattice/meshes/lattice_choir_*.scm",
          "factions/lattice/anims/lattice_choir_*.sca",
@@ -964,12 +958,6 @@ paths = ["factions/lattice/units/lattice_architect.bp",
          "factions/lattice/textures/lattice_eclipse_bomber_*.dds",
          "factions/lattice/icons/lattice_eclipse_bomber_*.png",
          "factions/lattice/audio/*/lattice_eclipse_bomber_*.wav",
-         "factions/lattice/units/lattice_firewall_pylon.bp",
-         "factions/lattice/meshes/lattice_firewall_pylon_*.scm",
-         "factions/lattice/anims/lattice_firewall_pylon_*.sca",
-         "factions/lattice/textures/lattice_firewall_pylon_*.dds",
-         "factions/lattice/icons/lattice_firewall_pylon_*.png",
-         "factions/lattice/audio/*/lattice_firewall_pylon_*.wav",
          "factions/lattice/units/lattice_glint.bp",
          "factions/lattice/meshes/lattice_glint_*.scm",
          "factions/lattice/anims/lattice_glint_*.sca",
@@ -982,24 +970,12 @@ paths = ["factions/lattice/units/lattice_architect.bp",
          "factions/lattice/textures/lattice_halo_*.dds",
          "factions/lattice/icons/lattice_halo_*.png",
          "factions/lattice/audio/*/lattice_halo_*.wav",
-         "factions/lattice/units/lattice_injector.bp",
-         "factions/lattice/meshes/lattice_injector_*.scm",
-         "factions/lattice/anims/lattice_injector_*.sca",
-         "factions/lattice/textures/lattice_injector_*.dds",
-         "factions/lattice/icons/lattice_injector_*.png",
-         "factions/lattice/audio/*/lattice_injector_*.wav",
          "factions/lattice/units/lattice_lift_drone.bp",
          "factions/lattice/meshes/lattice_lift_drone_*.scm",
          "factions/lattice/anims/lattice_lift_drone_*.sca",
          "factions/lattice/textures/lattice_lift_drone_*.dds",
          "factions/lattice/icons/lattice_lift_drone_*.png",
          "factions/lattice/audio/*/lattice_lift_drone_*.wav",
-         "factions/lattice/units/lattice_listening_array.bp",
-         "factions/lattice/meshes/lattice_listening_array_*.scm",
-         "factions/lattice/anims/lattice_listening_array_*.sca",
-         "factions/lattice/textures/lattice_listening_array_*.dds",
-         "factions/lattice/icons/lattice_listening_array_*.png",
-         "factions/lattice/audio/*/lattice_listening_array_*.wav",
          "factions/lattice/units/lattice_monolith_drone.bp",
          "factions/lattice/meshes/lattice_monolith_drone_*.scm",
          "factions/lattice/anims/lattice_monolith_drone_*.sca",
@@ -1012,18 +988,6 @@ paths = ["factions/lattice/units/lattice_architect.bp",
          "factions/lattice/textures/lattice_nexus_walker_*.dds",
          "factions/lattice/icons/lattice_nexus_walker_*.png",
          "factions/lattice/audio/*/lattice_nexus_walker_*.wav",
-         "factions/lattice/units/lattice_null_spire.bp",
-         "factions/lattice/meshes/lattice_null_spire_*.scm",
-         "factions/lattice/anims/lattice_null_spire_*.sca",
-         "factions/lattice/textures/lattice_null_spire_*.dds",
-         "factions/lattice/icons/lattice_null_spire_*.png",
-         "factions/lattice/audio/*/lattice_null_spire_*.wav",
-         "factions/lattice/units/lattice_overwatch.bp",
-         "factions/lattice/meshes/lattice_overwatch_*.scm",
-         "factions/lattice/anims/lattice_overwatch_*.sca",
-         "factions/lattice/textures/lattice_overwatch_*.dds",
-         "factions/lattice/icons/lattice_overwatch_*.png",
-         "factions/lattice/audio/*/lattice_overwatch_*.wav",
          "factions/lattice/units/lattice_pulse_bomber.bp",
          "factions/lattice/meshes/lattice_pulse_bomber_*.scm",
          "factions/lattice/anims/lattice_pulse_bomber_*.sca",
@@ -1072,7 +1036,7 @@ paths = ["factions/lattice/units/lattice_architect.bp",
          "factions/lattice/textures/lattice_tide_node_*.dds",
          "factions/lattice/icons/lattice_tide_node_*.png",
          "factions/lattice/audio/*/lattice_tide_node_*.wav"]
-title = "The Lattice roster kit (Phase 126): 25 units still from the kit (Land Matrix rebuilt in Phase 184, 21 more in Phase 187) — meshes, rigs, idle/move/death clips, 128² textures, icons, select sounds"
+title = "The Lattice roster kit (Phase 126): 19 units still from the kit (Land Matrix rebuilt in Phase 184, 27 more in Phase 187) — meshes, rigs, idle/move/death clips, 128² textures, icons, select sounds"
 authors = ["farust-content contributors"]
 licence = "CC-BY-SA-4.0"
 year = 2026
@@ -1315,8 +1279,44 @@ paths = ["factions/lattice/units/lattice_spark.bp",
          "factions/lattice/anims/lattice_node_nexus_*.sca",
          "factions/lattice/textures/lattice_node_nexus_*.dds",
          "factions/lattice/icons/lattice_node_nexus_*.png",
-         "factions/lattice/audio/*/lattice_node_nexus_*.wav"]
-title = "The Lattice roster, Phase 187 rebuild of 21 former kit units: meshes, rigs, idle/move/fire/build/death clips, textures, icons, select sounds"
+         "factions/lattice/audio/*/lattice_node_nexus_*.wav",
+         "factions/lattice/units/lattice_listening_array.bp",
+         "factions/lattice/meshes/lattice_listening_array_*.scm",
+         "factions/lattice/anims/lattice_listening_array_*.sca",
+         "factions/lattice/textures/lattice_listening_array_*.dds",
+         "factions/lattice/icons/lattice_listening_array_*.png",
+         "factions/lattice/audio/*/lattice_listening_array_*.wav",
+         "factions/lattice/units/lattice_firewall_pylon.bp",
+         "factions/lattice/meshes/lattice_firewall_pylon_*.scm",
+         "factions/lattice/anims/lattice_firewall_pylon_*.sca",
+         "factions/lattice/textures/lattice_firewall_pylon_*.dds",
+         "factions/lattice/icons/lattice_firewall_pylon_*.png",
+         "factions/lattice/audio/*/lattice_firewall_pylon_*.wav",
+         "factions/lattice/units/lattice_overwatch.bp",
+         "factions/lattice/meshes/lattice_overwatch_*.scm",
+         "factions/lattice/anims/lattice_overwatch_*.sca",
+         "factions/lattice/textures/lattice_overwatch_*.dds",
+         "factions/lattice/icons/lattice_overwatch_*.png",
+         "factions/lattice/audio/*/lattice_overwatch_*.wav",
+         "factions/lattice/units/lattice_injector.bp",
+         "factions/lattice/meshes/lattice_injector_*.scm",
+         "factions/lattice/anims/lattice_injector_*.sca",
+         "factions/lattice/textures/lattice_injector_*.dds",
+         "factions/lattice/icons/lattice_injector_*.png",
+         "factions/lattice/audio/*/lattice_injector_*.wav",
+         "factions/lattice/units/lattice_null_spire.bp",
+         "factions/lattice/meshes/lattice_null_spire_*.scm",
+         "factions/lattice/anims/lattice_null_spire_*.sca",
+         "factions/lattice/textures/lattice_null_spire_*.dds",
+         "factions/lattice/icons/lattice_null_spire_*.png",
+         "factions/lattice/audio/*/lattice_null_spire_*.wav",
+         "factions/lattice/units/lattice_cascade_silo.bp",
+         "factions/lattice/meshes/lattice_cascade_silo_*.scm",
+         "factions/lattice/anims/lattice_cascade_silo_*.sca",
+         "factions/lattice/textures/lattice_cascade_silo_*.dds",
+         "factions/lattice/icons/lattice_cascade_silo_*.png",
+         "factions/lattice/audio/*/lattice_cascade_silo_*.wav"]
+title = "The Lattice roster, Phase 187 rebuild of 27 former kit units: meshes, rigs, idle/move/fire/build/death clips, textures, icons, select sounds"
 authors = ["farust-content contributors"]
 licence = "CC-BY-SA-4.0"
 year = 2026

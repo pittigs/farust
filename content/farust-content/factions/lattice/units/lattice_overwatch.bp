@@ -35,6 +35,7 @@ UnitBlueprint {
         AnimationIdle = 'factions/lattice/anims/lattice_overwatch_idle.sca',
         Clips = {
             { Name = 'death', File = 'factions/lattice/anims/lattice_overwatch_death.sca', Loop = false },
+            { Name = 'fire', File = 'factions/lattice/anims/lattice_overwatch_fire.sca', Loop = false },
             { Name = 'idle', File = 'factions/lattice/anims/lattice_overwatch_idle.sca', Loop = true },
         },
         StrategicIcon = { Rest = 'factions/lattice/icons/lattice_overwatch_rest.png', Selected = 'factions/lattice/icons/lattice_overwatch_sel.png' },
@@ -42,10 +43,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/lattice/audio/voice/lattice_overwatch_select.wav',
     },
-    SizeX = 1.24, SizeY = 1.464, SizeZ = 1.485,
+    SizeX = 1.162, SizeY = 1.433, SizeZ = 1.376,
     Import = {
         Source = 'lattice_overwatch.glb',
-        SourceSha256 = '592d36e214864f268054f73b7d0d384f9a6c86ee77637d7a26a8004351fa448f',
+        SourceSha256 = 'dd1019e453d9f7c3009de9c3141c1cb64f30099225aa391f0481e8582fc741f3',
         Class = 't2',
         Importer = 'farust asset import (Phase 123)',
     },

@@ -35,6 +35,7 @@ UnitBlueprint {
         AnimationIdle = 'factions/lattice/anims/lattice_cascade_silo_idle.sca',
         Clips = {
             { Name = 'death', File = 'factions/lattice/anims/lattice_cascade_silo_death.sca', Loop = false },
+            { Name = 'fire', File = 'factions/lattice/anims/lattice_cascade_silo_fire.sca', Loop = false },
             { Name = 'idle', File = 'factions/lattice/anims/lattice_cascade_silo_idle.sca', Loop = true },
         },
         StrategicIcon = { Rest = 'factions/lattice/icons/lattice_cascade_silo_rest.png', Selected = 'factions/lattice/icons/lattice_cascade_silo_sel.png' },
@@ -42,10 +43,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/lattice/audio/voice/lattice_cascade_silo_select.wav',
     },
-    SizeX = 1.92, SizeY = 2.183, SizeZ = 1.92,
+    SizeX = 1.84, SizeY = 1.66, SizeZ = 1.72,
     Import = {
         Source = 'lattice_cascade_silo.glb',
-        SourceSha256 = '9d91f5462059f76c1298065fff37513a40e2c00b6310330a84826515691268e7',
+        SourceSha256 = 'bb3d3891250706ba9695b95769e2154fac731bdef6a92fe9929d6c71787c1f79',
         Class = 't3',
         Importer = 'farust asset import (Phase 123)',
     },

@@ -56,10 +56,10 @@ UnitBlueprint {
         move = 'factions/lattice/audio/movement/lattice_kernel_move.wav',
         select = 'factions/lattice/audio/voice/lattice_kernel_select.wav',
     },
-    SizeX = 1.148, SizeY = 2.122, SizeZ = 1.252,
+    SizeX = 1.04, SizeY = 2.03, SizeZ = 1.159,
     Import = {
         Source = 'lattice_kernel.glb',
-        SourceSha256 = 'e882d34a1abaf105b11d70d1bd7d54783b6afdf9b3cdac8f98d8fdbabe967229',
+        SourceSha256 = '2e921a90e87519671b1a2370814c81b80172a1fcfe16b31f365844c1205db020',
         Class = 'acu',
         Importer = 'farust asset import (Phase 123)',
     },
