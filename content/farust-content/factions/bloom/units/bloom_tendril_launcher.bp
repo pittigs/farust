@@ -42,10 +42,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/bloom/audio/voice/bloom_tendril_launcher_select.wav',
     },
-    SizeX = 1.484, SizeY = 2.535, SizeZ = 1.337,
+    SizeX = 1.488, SizeY = 2.361, SizeZ = 1.404,
     Import = {
         Source = 'bloom_tendril_launcher.glb',
-        SourceSha256 = '8eac285ef0b3d940b39977a625caae1ce145fecd2ade3f4353f41b79fcad7b26',
+        SourceSha256 = 'd26a4fe9db658aefc07ce1d45784a65621676f52b7d6cafc8e43dfba9f8bb2c4',
         Class = 't2',
         Importer = 'farust asset import (Phase 123)',
     },

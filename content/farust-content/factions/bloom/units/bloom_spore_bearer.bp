@@ -44,10 +44,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/bloom/audio/voice/bloom_spore_bearer_select.wav',
     },
-    SizeX = 1.314, SizeY = 0.979, SizeZ = 1.24,
+    SizeX = 0.958, SizeY = 1.187, SizeZ = 0.908,
     Import = {
         Source = 'bloom_spore_bearer.glb',
-        SourceSha256 = 'd53a363bb387439a7e0804f489e0692d15a64f3a1fafaae5ac464c0d5537f349',
+        SourceSha256 = '4e5647a2eb8c7fadf58b37f4f019156cdd3280e386075d32e4978b51a7042f14',
         Class = 't2',
         Importer = 'farust asset import (Phase 123)',
     },

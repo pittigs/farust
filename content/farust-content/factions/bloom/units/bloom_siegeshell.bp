@@ -36,6 +36,7 @@ UnitBlueprint {
         AnimationWalk = 'factions/bloom/anims/bloom_siegeshell_move.sca',
         Clips = {
             { Name = 'death', File = 'factions/bloom/anims/bloom_siegeshell_death.sca', Loop = false },
+            { Name = 'fire', File = 'factions/bloom/anims/bloom_siegeshell_fire.sca', Loop = false },
             { Name = 'idle', File = 'factions/bloom/anims/bloom_siegeshell_idle.sca', Loop = true },
             { Name = 'move', File = 'factions/bloom/anims/bloom_siegeshell_move.sca', Loop = true },
         },
@@ -44,10 +45,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/bloom/audio/voice/bloom_siegeshell_select.wav',
     },
-    SizeX = 1.482, SizeY = 1.48, SizeZ = 1.6,
+    SizeX = 1.61, SizeY = 1.175, SizeZ = 1.701,
     Import = {
         Source = 'bloom_siegeshell.glb',
-        SourceSha256 = 'bdf86fee92ae4e1a1a16f5e6b0b7bfa367169183e7092448b92e43e49533adf9',
+        SourceSha256 = '2d67af90b519e74013292c4f275378ce6f9c23ada674e280e50ac0199fd2a9aa',
         Class = 't2',
         Importer = 'farust asset import (Phase 123)',
     },
