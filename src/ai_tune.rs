@@ -1272,13 +1272,7 @@ fn cmd_eval(c: &Common, a: &str, b: &str, json: Option<&Path>, trace: u64, optio
             let o: Vec<Outcome> = idx.iter().map(|&k| out[k]).collect();
             let t = Tally::of(&g, &o, 0);
             let label = format!("{}:{}", l.catalog.factions[fa].key, l.catalog.factions[fb].key);
-            println!(
-                "  {:<20} {} {t}  ({:.1} % score, {:.0} % wins)",
-                label,
-                who[0].name,
-                t.score_pct(),
-                t.win_pct()
-            );
+            println!("  {:<20} {} {t}  ({:.1} % score, {:.0} % wins)", label, who[0].name, t.score_pct(), t.win_pct());
         }
     }
     for (k, c) in who.iter().enumerate() {
@@ -1475,5 +1469,14 @@ mod tests {
         let spread = make_slots(3, &[1, 2], &pairs, true);
         let seen: BTreeSet<(usize, usize)> = spread.iter().map(|(_, _, f)| *f).collect();
         assert_eq!(seen.len(), 3);
+    }
+
+    /// Phase 183: the re-tuned candidate (not shipped) stays a loadable profile file, so
+    /// `ai-tune eval data/ai/hard-phase183-candidate.profile ...` keeps working.
+    #[test]
+    fn phase183_candidate_profile_parses() {
+        let p = Profile::parse_text(include_str!("../data/ai/hard-phase183-candidate.profile")).unwrap();
+        assert!(p.stall_expand && p.react && !p.tech_afford);
+        assert_ne!(p, Profile::of(Difficulty::Hard), "the shipped hard is not the candidate");
     }
 }

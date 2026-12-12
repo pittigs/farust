@@ -25,6 +25,26 @@ of every phase are in `docs/PLAN.md`.
   FA-vs-FA win rates (hard AI) shift by at most 3 points on seeds 1–20 and swing back on
   fresh seeds (≤ 1.5 points pooled over 400 games): noise from the changed games. Details in
   `docs/PLAN.md`.
+- **Phase 183: hard AI expansion fix** (no rules change; replay format unchanged; the
+  network handshake's AI digest changes, so **peers on older builds are refused** in online
+  games).
+  - On maps whose start area holds about six extractors (the Phase 124 maps), the hard AI
+    could stop expanding for the whole game. It waited for a new factory before taking more
+    extractors, but never started a factory while it was short of mass. A new AI profile
+    setting, `stall_expand`, lets it keep expanding while mass-stalled.
+  - The setting is on only in `hard`, so also in Nemesis and the strategy plans, which build
+    on hard; `normal`, `easy` and the benchmarks play as before.
+  - On held-out seeds over 15 maps and all seven factions (300 games), hard now scores
+    46.7 % against the Phase 52 benchmark (`hard52`; was 42.2 %) and 57.3 % against the
+    previous hard. The Phase 124 maps SCMP_012 / SCMP_016 went from 10 % to 22.5 % / 25 %.
+  - The phase's goal (at least 50 % against both, no map or faction below 30 %) is **not
+    met**. A full self-play re-tune did no better against `hard52` (46.8 %), and it lost to
+    the synthetic human stand-in, so it is not shipped. It is kept as
+    `data/ai/hard-phase183-candidate.profile`.
+  - `farust ai-tune` gains `--factions mirrors` (every faction as a mirror pair) and
+    `--spread` (pairs spread over maps and seeds). `ai-tune eval` adds score % per map and a
+    per-faction tally.
+  - Details in `docs/PLAN.md`.
 
 ### rules v33 (protocol v31)
 

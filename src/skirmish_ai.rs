@@ -5867,13 +5867,15 @@ mod tests {
         ] {
             let p = Profile::of(d);
             assert!(!p.react && !p.tech_afford, "{d} must play exactly as under rules 26");
+            assert!(!p.stall_expand, "{d}: Phase 183 stall_expand is the tuned hard's only");
         }
-        for d in [Difficulty::Normal, Difficulty::Hard] {
-            let p = Profile::of(d);
-            assert!(p.react && p.tech_afford, "{d} plays the Phase 155 opponent");
-        }
+        let normal = Profile::of(Difficulty::Normal);
+        assert!(normal.react && normal.tech_afford && !normal.stall_expand, "normal plays the Phase 155 opponent");
+        // Phase 183: hard keeps the Phase 155 opponent and also expands through mass stalls.
+        let hard = Profile::of(Difficulty::Hard);
+        assert!(hard.react && hard.stall_expand && hard.tech_afford, "tuned hard (data/ai/hard.profile)");
         let floor = adaptive::floor();
-        assert!(!floor.react && !floor.tech_afford, "adaptive floor stays frozen");
+        assert!(!floor.react && !floor.tech_afford && !floor.stall_expand, "adaptive floor stays frozen");
     }
 
     /// Phase 155: with strong enemy artillery seen, a reactive profile's land factories
