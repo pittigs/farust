@@ -943,11 +943,18 @@ def write_kit_icons(out_dir, unit_id, frame_key, role, tier, comment):
 # Phase 184: units rebuilt on the art standard by their own script (src/lattice/<id>/); the kit
 # no longer writes them (their UNITS entry stays as the record of the kit version).
 REBUILT_184 = {"lattice_land_matrix": "lattice_land_matrix/author_lattice_land_matrix.py"}
+# Phase 187: the rest of the roster, rebuilt the same way on the `lattice187` archetypes.
+REBUILT_187 = [
+    "lattice_spark", "lattice_ping", "lattice_flak_drone", "lattice_focus_drone", "lattice_lancet", "lattice_arc_drone",
+    "lattice_bastion_drone", "lattice_mirror_drone", "lattice_relay_drone", "lattice_seed", "lattice_assembler",
+    "lattice_hub_crawler",
+]
+REBUILT_184.update({uid: f"{uid}/author_{uid}.py" for uid in REBUILT_187})
 
 
 def author(uid):
     if uid in REBUILT_184:
-        print(f"{uid}: rebuilt in Phase 184, run src/lattice/{REBUILT_184[uid]}")
+        print(f"{uid}: rebuilt in Phase 184/187, run src/lattice/{REBUILT_184[uid]}")
         return None
     arch, cls, frame, glyph, tier, params = UNITS[uid]
     out_dir = os.path.join(os.path.dirname(HERE), uid)

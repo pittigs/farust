@@ -47,10 +47,10 @@ UnitBlueprint {
         move = 'factions/lattice/audio/movement/lattice_builder_swarm_move.wav',
         select = 'factions/lattice/audio/voice/lattice_builder_swarm_select.wav',
     },
-    SizeX = 0.64, SizeY = 0.312, SizeZ = 0.768,
+    SizeX = 0.688, SizeY = 0.337, SizeZ = 0.792,
     Import = {
         Source = 'lattice_builder_swarm.glb',
-        SourceSha256 = '6786478a6ed5f82cdb43f0260e368e73af594509a44719f297a632c07c02815c',
+        SourceSha256 = '3125c05cec2724a8b41b9f099e805b00efcedaaaee57d170062871f2ee7731eb',
         Class = 'swarm',
         Importer = 'farust asset import (Phase 123)',
     },
