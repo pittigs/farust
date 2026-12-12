@@ -6,7 +6,7 @@
 id = "sample-striker"
 version = "1.0.0"
 title = "Sample: MA12 Striker health +10 %"
-base_rules = 33
+base_rules = 34
 status = "sample"
 summary = "Worked example of a balance patch: one UEF T1 tank, one stat. The FA hard AI's UEF loses most FA-vs-FA pairings (Phase 127), so the sample nudges UEF's main T1 tank and lets the gates measure what that does. The Striker starts at 300 health both on the FA install and on the synthetic CI blueprints, so the patch is the same +10 % on both."
 author = "farust maintainers"
