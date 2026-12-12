@@ -12373,3 +12373,171 @@ case). This is not met in full:
   - The Air Matrix's launch arcs float a little.
   - The Sonar Drone's team top is pale.
   - The Choir's three octahedra are small inside its ring.
+
+### Phase 189 — Compressed content textures (done 2026-12-12; presentation and packaging only)
+**Status.** Done on `t3/compressed-content-textures`, on top of the Lattice rollout
+(`merge/lattice-187-unpushed`). Rules stay 34. `tests/golden-hashes.txt` and
+`sim-run --ticks 10000 --hash` (`35db8f2bd7a6faf2`) are unchanged, and so are the four
+perf-budget scene hashes. No art was changed: only the texture encoding and the pipeline
+around it.
+
+**Why.** Phases 184–187 shipped 453 textures at 512² (normals 256²) as uncompressed BGRA8. The
+shipped package grew to 541.9 MiB. `encode_bundle` passed its 512 MiB cap (the cap stays), so
+`phase123_exit_install_and_render_sample_unit` failed.
+
+**Formats** (`docs/art/PIPELINE.md` §3.1):
+- **Albedo: DXT1.** Its alpha was always 255 (the team mask lives in SpecTeam A).
+- **SpecTeam: DXT5**, as in FA. Metallic, specular and emissive share the colour block; the
+  team mask gets the 8-bit interpolated alpha block.
+- **Normals: DXT5nm** (X in alpha, Y in green, R = B = 0), FA's layout. The unit shader draws
+  no normal map. `art_audit::normal_detail` already took X from alpha.
+- **Mips.** Every format has a full chain, from the same box filter as before.
+
+**Encoder** (`src/bc_encode.rs`, written for this phase, no new crates):
+- **Determinism.** Integer maths only; threads only split block rows. The same source gives the
+  same bytes on every platform.
+- **Colour blocks:**
+  1. principal-axis range fit (integer power iteration);
+  2. two least-squares refinements;
+  3. a cluster fit over all 969 ordered 4-cluster splits, compared exactly by
+     cross-multiplication;
+  4. a greedy 5:6:5 endpoint search.
+
+  Every candidate is scored with the exact palette `dds_decode` builds. Blocks are always in
+  4-colour order, so BC1 never produces a transparent texel.
+- **Alpha blocks.** Both BC3 modes are searched over an endpoint window.
+- **Quality.** On par with ImageMagick's cluster-fit DXT1 on the roster.
+- **Tried and dropped.** A luminance-weighted and a block-mean-weighted score: neither moved
+  any audit verdict.
+
+**Pipeline.**
+- **Import.** `asset import` writes the formats above. It checks every encoded level of at
+  least 16 px against the uncompressed chain (PSNR floors: 31 dB colour, 40 dB team mask,
+  30 dB normal), and a channel below its floor is a warning, which fails `--strict`. The
+  report gains a compression line.
+- **`farust asset reimport DIR [--faction F] [--units ..] [--check]`.** Re-imports every
+  committed unit with the class (`Import.Class`) and name (`Description`) from its blueprint.
+  `--check` fails if any file would change.
+- **Re-import of all 151 art units (194 gameplay units) in about 4 s.** Only the 450
+  compressed textures changed. Meshes, clips, audio, icons and blueprints came back byte for
+  byte.
+- **`farust art-audit --textures [--check]`.** The same gate on the committed package against
+  `src/`.
+- **Tests:**
+  - `phase189_committed_textures_meet_the_compression_floors`: every unit, plus the format and
+    DXT5nm layout checks;
+  - `phase189_every_committed_unit_matches_a_fresh_import`: all 151 units, block textures
+    byte-exact;
+  - `bc_encode` unit tests: solid colours, gradients, mask edges, tiny mips, determinism.
+
+**Exceptions: three albedos stay BGRA8** (`src/uncompressed_albedo.txt`). DXT1 flipped three
+verdicts that sat 0.2–4 % from their bars:
+- **Rustborn Generator, readability.** `mesh@100`, X1MP_006 `geo_lavamd_03`, protan / deutan:
+  10.16 / 10.23 → 9.94 / 9.87. This is the render Phase 188's rim light had just lifted over
+  the gate.
+- **Lattice Shard, `art-audit`.** Blown-out share 0.0048 → 0.0050 (cap 0.005).
+- **Rustborn Hopper, `art-audit`.** Texture detail 5.05 → 5.03 (bar 5.04).
+
+What the experiments showed:
+- No encoder variant changed these three: range fit, cluster fit, luma weight 2 or 6, and
+  block-mean weight all gave the same results.
+- Swapping in only the new SpecTeam maps changed nothing; only the albedo matters.
+- ImageMagick's cluster-fit DXT1 flips the Generator (9.94 / 9.90) and the Shard as well, but
+  not the Hopper.
+- So these misses come from DXT1's 5:6:5 precision on dark paint, not from a weak encoder.
+  Changing the art or the gates was out of scope.
+
+The exceptions cost 3.7 MB. Remove a line once the art has margin.
+
+**Numbers.**
+
+| | before (BGRA8) | after |
+| --- | --- | --- |
+| shipped package (excl. `src/`) | 568,240,083 B (541.9 MiB) | 189,277,867 B (180.5 MiB) |
+| textures Bloom / Lattice / Rustborn | 166.7 / 176.2 / 132.1 MB | 32.4 / 35.5 / 28.2 MB |
+| per unit (albedo + spec + normal) | 1.40 + 1.40 + 0.35 MB | 0.17 + 0.35 + 0.09 MB |
+| bundle vs 512 MiB cap | > cap (`encode_bundle` fails) | 189,433,377 B = 180.7 MiB (35 % of the cap) |
+| `content_factions` load (core 0, 5 rounds) | 396.4 ms (old baseline 416.5) | 334.4 ms |
+| peak heap | 604.8 MiB | 336.0 MiB |
+| retained heap | 336.2 MiB | 45.2 MiB |
+| peak RSS | 650.6 MiB (old baseline 674.0) | 386.2 MiB |
+
+- **Where the perf comes from:**
+  - Compression alone (new binary on the new package, before the loader change): load 396 →
+    371 ms; the peak is unchanged. The decoded RGBA8 copies dominate, not the file bytes.
+  - **Loader** (`UnitMeshCache::load`, also the play client's): content art is grouped by art
+    and span. Each art loads once and its last user takes the mesh by move; before, a cache of
+    every decoded texture sat next to the per-type clones. Peak −268 MiB.
+  - **Perf scene:** calls `release_cpu_textures()` after load, as the play client does after
+    GPU upload (Phase 184). Retained −291 MiB. The scene hash is unchanged.
+- **GPU memory: unchanged.** FA and content DDS are decoded to RGBA8 on the CPU and uploaded as
+  one level. The unit shader samples an albedo + team-mask texture (SpecTeam A packed into
+  albedo A on the CPU) and an Rg8 spec / glow texture. Uploading the shipped BC1 / BC3 directly
+  would need:
+  - a second texture binding for the team mask in the shared unit pipeline (FA units, props,
+    content);
+  - a feature check with an RGBA8 fallback.
+
+  That is not a contained change, so it was not done. Follow-up: ship content albedo as DXT5
+  with A = team mask (+26 MB package). It would then upload as-is to `Bc3RgbaUnormSrgb` where
+  `TEXTURE_COMPRESSION_BC` exists, with the CPU decode as the fallback.
+
+**Quality** (`art-audit --textures`; PSNR in dB, worst level ≥ 16 px, min / median over each
+faction's units):
+
+| channel | Bloom | Lattice | Rustborn |
+| --- | --- | --- | --- |
+| albedo R / G / B | 36.2 / 37.0 / 37.5 (median 36.7 / 38.0 / 38.1) | 36.3 / 35.8 / 35.6 | 33.5 / 35.9 / 32.9 |
+| spec metal / spec / glow | 43.6 / 38.1 / 38.7 | 34.9 / 38.8 / 34.6 | 33.6 / 35.0 / 37.1 |
+| team mask | 46.2 | 45.4 | 45.0 |
+| normal X / Y | 38.5 / 32.6 | 40.0 / 35.6 | 37.1 / 32.3 |
+
+- **Error size.** Albedo mean absolute error is at most 2.1 levels; team-mask error rounds to
+  0.00 levels.
+- **Close-zoom renders** (`asset view`, 1024², before / after with the same binary):
+  - units: Thornback, Hivemother, Clanker, Buzzard, Kernel, Conduit, Needle;
+  - unit-pixel RMSE 1.9–3.1 levels, 1.8–4.9 % of unit pixels off by more than 8;
+  - crops of the most-changed windows at 5× in `docs/art/phase189/`.
+
+  What is visible:
+  - No 4 × 4 blocking or banding at 1:1.
+  - Rustborn caution stripes and rivets: indistinguishable at 4×.
+  - At 5×:
+    - the Kernel's pale violet hull gradient takes a faint warm tint in places (BC1 chroma
+      quantization on a low-chroma ramp);
+    - Thornback bark ridges and the Clanker's orange deck rivets are a little softer.
+- **`art-audit --check`**: 194 / 194 (with the three exceptions). Look metrics across the
+  roster: lum p50 median 0 (±0.012), blown −0.002 … +0.001, tex detail median −0.008
+  (−0.09 … +0.14), play detail median +0.01 (−0.67 … +0.29).
+
+**Readability re-measurement** (Phase 140, `readability-audit --mod content/farust-content
+--factions bloom,rustborn,lattice`, FA present, 600 line-ups, 1800 renders, on this combined
+tree with the Phase 188 rim). 20 renders are below the gate both before and after compression,
+the same 20. ΔE change per render: median 0, range −1.2 … +1.2. None of the 20 misses in
+normal vision; all are colour-blind modes:
+
+| faction | below gate | protan | deutan | tritan | which |
+| --- | --- | --- | --- | --- | --- |
+| Bloom | 5 | 3 | 2 | 2 | Sun Spire `mesh@100` on red barrens and geothermal 02 / 03; Land Nursery icon @220 / @400 on desert gravel |
+| Lattice | 12 | 0 | 0 | 12 | `mesh@100` on wet crystalline (Kernel, Lancet, Monolith Drone, Seed, Spark, Spike Tower) and geothermal 02 / 03 (Lancet, Monolith Drone ×2, Spark); Land Matrix icon @220 / @400 on desert gravel |
+| Rustborn | 3 | 1 | 0 | 2 | Tripod `mesh@100` on geothermal 03 (army 1); Land Crawler T1 icon @220 / @400 on desert gravel |
+
+(Modes overlap: one render can miss in several. Phase 188's "6" was measured on its own branch
+before the Lattice rollout; the 12 Lattice misses come from Phase 187's darker palette.) As
+briefed, no art was changed to chase them.
+
+**Checks** (`FA_PATH=/nonexistent` where game data is read):
+- `cargo fmt --check`, `clippy -D warnings`;
+- `cargo test --release` (0 failed, including the Phase 123 exit test);
+- `sim-run` hash `35db8f2bd7a6faf2`;
+- `asset check`, `asset reimport --check`, `art-audit --check` (194 / 194),
+  `art-audit --textures --check` (151 / 151);
+- `modding-ref --check`, `loc-lint --strict --max 0`, `ui-snapshots --check`, `ui-audit`;
+- `platform-proof run`;
+- perf re-baselined, and `perf-budget --check` passes on core 0.
+
+**Not verified.**
+- The determinism of the encoder output on other platforms. It is integer-only, but it was run
+  on x86-64 Linux only.
+- The look in a live skirmish.
+- A GPU path for BC textures (not built, see above).

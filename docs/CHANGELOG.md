@@ -10,6 +10,25 @@ of every phase are in `docs/PLAN.md`.
 
 ### rules v34 — current (protocol v31, replay header v10, settings schema 19)
 
+- **Phase 189: compressed content textures** (presentation and packaging only; rules, replays
+  and sim hashes unchanged).
+  - **Formats.** Original-faction textures ship block-compressed:
+    - albedo DXT1;
+    - SpecTeam DXT5 (team mask in the alpha block);
+    - normals DXT5nm, FA's own layouts.
+  - **Sizes.** Package 541.9 → 180.5 MiB. The shareable bundle is 180.7 MiB, back under its
+    512 MiB cap.
+  - **Encoder.** Original and deterministic (integer maths, same bytes on every platform). A
+    PSNR gate is checked at import and by `farust art-audit --textures`.
+  - **Exceptions.** Three albedos (Generator, Shard, Hopper) stay uncompressed: DXT1 moved
+    their audit results just across a bar.
+  - **New command.** `farust asset reimport` regenerates the whole roster from its sources in
+    about 4 s.
+  - **Loading.** The content scene loads in 334 ms instead of 396 ms. Peak heap is 336 MiB
+    instead of 605 MiB: each content art is now decoded once, not cached next to its per-type
+    copies. Close-up renders show no visible block artefacts at 1:1.
+  - The Phase 140 readability count is unchanged (20 colour-blind misses, the same renders).
+
 - **Phase 186: Rustborn roster on the art standard** (presentation only; rules, replays and
   sim hashes unchanged).
   - All 57 Rustborn units now pass `art-audit` (before 3).
