@@ -84,7 +84,8 @@ Reserved bone names the engine and blueprints refer to:
 | `exhaust_01` …, `light_01` … | all | VFX attach points |
 | `build_01` … | engineers, factories, ACUs | build-beam emitters |
 | `reclaim_01` … | Rustborn reclaimers | reclaim-beam emitters; scrap flies to `hold_fill` |
-| `wheel_l_01`, `bogie_r_02`, `track_l` | Rustborn ground | wheels spin, track UVs scroll from speed |
+| `wheel_l_01`, `bogie_r_02`, `track_l` | Rustborn ground | wheels spin from speed; `track_l` / `track_r` carry the pod (no scrolling) |
+| `tread_l`, `tread_r`, `tread*` | tracked units | Phase 188, opt-in: the belt's UVs scroll from each side's track speed (§3.4); skin only the belt to it |
 | `leg_l_01` … | Bloom walkers, Lattice node walkers | IK baked into `move` |
 | `rotor_01` …, `wing_l` / `wing_r` | air | spin / bank |
 | `attach_01` … | transports, Crawler T2 racks, Cargo Frame, Big Hauler deck | carried-unit sockets |
@@ -171,6 +172,38 @@ Ground layers (roots, biomass, Rustborn delivery rings, Lattice field edge) are 
 tileable 256² or 512². Overlay patterns (stipple, chevron, tessellation, hatch) are small
 tileable greyscale masks `overlay_<name>.png`; the engine colours them.
 
+### 3.4 Scrolling treads (Phase 188)
+A tracked unit's belt scrolls with its speed. The engine does it per bone, with no extra vertex
+data, so the belt has to follow these rules (the worked example is `rustborn_clanker`,
+`tread_cell` and `tread_pod` in its author script):
+- **Bone.** Skin the belt, and nothing else, to a tread bone: any name starting with `tread`
+  (`tread_l` / `tread_r`). The engine scrolls the U of every vertex on that bone. Pod sides,
+  skirts and wheels stay on `track_l` / `track_r` and the wheel bones; the Clanker's
+  `tread_l` / `tread_r` are children of its track bones, so the belts follow the tracks' clip
+  motion. `track*` bones never scroll: the other Rustborn pods are not laid out for it. Which
+  side a belt is on comes from its mean vertex X.
+- **UV layout.** U runs continuously along the belt loop in the direction the belt moves when
+  the unit drives forward (+Z): forward along the top run, backward along the bottom run.
+  V runs across the belt. The engine measures the belt's U per metre from the mesh (the median
+  over edges that run along U), so keep one texel density for the whole loop; the Clanker uses
+  128 px per metre.
+- **Period.** The scroll offset wraps every 1/64 of the texture width (8 px on a 512² atlas;
+  `TREAD_PERIOD_UV` in `src/content_look.rs`). The tread texture must repeat exactly every
+  period along U: no non-periodic noise or dirt along U. The loop length in U must be a whole
+  number of periods so the seam is invisible.
+- **Strips.** A long loop can be cut into strips stacked in V, as long as each cut falls on a
+  whole period. The Clanker cuts its 30-period loop into three 10-period strips, one per 10 px
+  band of the repeating cell.
+- **Headroom.** The engine subtracts up to one period from U, so each strip needs at least one
+  period (8 px) of the same pattern below its lowest U, inside the cell. The Clanker starts its
+  strips at 13 px: a 3 px gutter, one period and 2 px.
+- **LODs.** LOD1 and LOD2 carry the same belt on the same bones. A slightly different U per metre
+  on a coarser LOD is fine.
+
+`farust asset view … --tread METRES` renders the belt rolled forward by that distance.
+`farust asset view … --no-rim` turns off the Phase 188 content rim light, for before/after
+renders.
+
 ---
 
 ## 4. LODs, icons and build cards
@@ -250,6 +283,14 @@ per-region value gain and an optional in-region `soften`; team areas are dark pa
 (≈ #141416) under a 0.64 mask, which the importer accepts as a mid mask over dark paint.
 `farust asset view … --ground '#RRGGBB'` renders on any ground colour (the review sheets use
 the default and `#040504`).
+
+**Content rim light (Phase 188).** In play, content units on dark ground get a subtle edge
+light. Surfaces seen at more than 60° from head-on pick up sky light in proportion to their
+own albedo, tinted with the sun colour. Its weight follows the darkness of the ground under
+the unit: full below a lit ground luminance of 0.05, none above 0.075. Mid-tone and light
+ground therefore keep the look above; FA units never get it. Paint for the plain look; the rim
+is a safety net for the darkest maps, not part of the value structure. `art-audit --rim`
+scores the content units with the rim at full weight, the darkest-ground case.
 
 ## 5. `farust-content` package layout
 
