@@ -12,7 +12,7 @@ UnitBlueprint {
         ArmorType = 'Normal',
     },
     Display = {
-        ContentUnit = 'rustborn_generator',
+        ContentUnit = 'rustborn_reactor_truck',
         UniformScale = 2,
         IdleLife = {
             IdleClip = true,

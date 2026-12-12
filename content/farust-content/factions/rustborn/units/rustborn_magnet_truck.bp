@@ -44,10 +44,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/rustborn/audio/voice/rustborn_magnet_truck_select.wav',
     },
-    SizeX = 0.771, SizeY = 0.874, SizeZ = 1.18,
+    SizeX = 0.648, SizeY = 0.857, SizeZ = 1.125,
     Import = {
         Source = 'rustborn_magnet_truck.glb',
-        SourceSha256 = '678a47ea787887016056f905eb32a8a411c1d7aa6251f746656168a71047daaf',
+        SourceSha256 = '7a11e1edfefa1a6af2a0562f2739ea2cff87c97ac79894cb70fce4087d652208',
         Class = 't2',
         Importer = 'farust asset import (Phase 123)',
     },

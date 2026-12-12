@@ -44,10 +44,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/rustborn/audio/voice/rustborn_kite_select.wav',
     },
-    SizeX = 0.901, SizeY = 0.325, SizeZ = 0.765,
+    SizeX = 0.483, SizeY = 0.434, SizeZ = 1.131,
     Import = {
         Source = 'rustborn_kite.glb',
-        SourceSha256 = '6ed5b9d7e861e0d50ea8bd1ada25487845c3ec921467e48b16eadfe8c9d2b0ce',
+        SourceSha256 = '18b484c17f387012c9adab0b0ccdaca4f03611c90c425294276a5ccfc7b517ac',
         Class = 't1',
         Importer = 'farust asset import (Phase 123)',
     },

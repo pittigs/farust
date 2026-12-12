@@ -35,6 +35,7 @@ UnitBlueprint {
         AnimationIdle = 'factions/rustborn/anims/rustborn_interceptor_battery_idle.sca',
         Clips = {
             { Name = 'death', File = 'factions/rustborn/anims/rustborn_interceptor_battery_death.sca', Loop = false },
+            { Name = 'fire', File = 'factions/rustborn/anims/rustborn_interceptor_battery_fire.sca', Loop = false },
             { Name = 'idle', File = 'factions/rustborn/anims/rustborn_interceptor_battery_idle.sca', Loop = true },
         },
         StrategicIcon = { Rest = 'factions/rustborn/icons/rustborn_interceptor_battery_rest.png', Selected = 'factions/rustborn/icons/rustborn_interceptor_battery_sel.png' },
@@ -42,10 +43,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/rustborn/audio/voice/rustborn_interceptor_battery_select.wav',
     },
-    SizeX = 1.8, SizeY = 1.35, SizeZ = 1.8,
+    SizeX = 1.46, SizeY = 1.246, SizeZ = 1.665,
     Import = {
         Source = 'rustborn_interceptor_battery.glb',
-        SourceSha256 = 'a12ae314f3fe2f249cf304c8063cca80c4eb7157ec7b0e5d7c763d91d8ad2b55',
+        SourceSha256 = '7078014a9996403efd1ba6095556ee3a9e5e7e34919000c533b3273de7798677',
         Class = 't3',
         Importer = 'farust asset import (Phase 123)',
     },

@@ -10,6 +10,17 @@ of every phase are in `docs/PLAN.md`.
 
 ### rules v34 — current (protocol v31, replay header v10, settings schema 19)
 
+- **Phase 186: Rustborn roster on the art standard** (presentation only; rules, replays and
+  sim hashes unchanged).
+  - All 57 Rustborn units now pass `art-audit` (before 3).
+  - 38 arts were rebuilt in the welded-scrap look: rust-orange and hazard yellow over dark
+    gunmetal, near-black running gear, thick barrels and a clear team area. One new art was
+    added: the reactor truck no longer borrows the Generator mesh.
+  - Each rebuilt unit has move / idle / death clips. Armed units also have fire, builders
+    build, and economy structures their own working loops. The Scrap Leviathan is now a
+    three-segment crawler with a smelting pit, gantry crane and bow howitzers.
+  - Contact sheets are in `docs/art/phase186/`.
+  - The perf baseline was refreshed: the content scene loads more 512² textures.
 - **Phase 184: art standard, animation runtime and pilot units** (presentation only; rules,
   replays and sim hashes unchanged).
   - New `farust art-audit` scores units against FA's own units of the same role: triangles,

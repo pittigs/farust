@@ -244,9 +244,11 @@ unit("rustborn_radar_mast", "Radar Mast", "Deployable radar truck: radar only wh
      cats=["RADAR", "INTELLIGENCE"], fp=1, radar=115, vision=20, deploy={"Mode": "Radar", "Seconds": 3})
 for t, (hp, eprod, m, e, bt) in {2: (2000, 500, 1200, 12000, 2190), 3: (9000, 2500, 3240, 57600, 6370)}.items():
     unit("rustborn_reactor_truck_t%d" % t, "Reactor Truck T%d" % t, "Mobile tier %d power: generates only while "
-         "anchored (3 s)." % t, "rustborn_generator", tier=t, kind="deployable", hp=hp, mass=m, energy=e, bt=bt,
+         "anchored (3 s)." % t, "rustborn_reactor_truck", tier=t, kind="deployable", hp=hp, mass=m, energy=e, bt=bt,
          speed=1.4, cats=["ENERGYPRODUCTION"], fp=[3, 4][t - 2], energy_prod=eprod, art_scale=[1.5, 2.0][t - 2],
-         deploy={"Mode": "Power", "Seconds": 3})
+         deploy={"Mode": "Power", "Seconds": 3},
+         # Phase 186: own art; its rig keeps the generator's fan, stack and exhaust bones, so it keeps that idle life.
+         life_art="rustborn_generator")
 
 # --- Land, tier 2 -----------------------------------------------------------------------------
 unit("rustborn_brawler", "Brawler", "T2 tank. Hardpoint: autocannon, flak or rocket pod.", "rustborn_brawler",
@@ -586,7 +588,7 @@ def build(u):
         "Description": u["name"],
         "Categories": cats,
         "Defense": defense,
-        "Display": {"ContentUnit": u["art"], "UniformScale": float(u.get("art_scale", 1.0)), **idle_life.display(u["art"])},
+        "Display": {"ContentUnit": u["art"], "UniformScale": float(u.get("art_scale", 1.0)), **idle_life.display(u.get("life_art", u["art"]))},
         "Economy": econ,
         "General": general,
         "Intel": intel,

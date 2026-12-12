@@ -652,6 +652,10 @@ def author(uid):
     if uid in REBUILT_184:
         print("%s: rebuilt in Phase 184, run src/rustborn/%s" % (uid, REBUILT_184[uid]))
         return None
+    import author_rustborn_roster186 as roster  # Phase 186 roster on the Phase 184 art standard
+    if uid in roster.UNITS:
+        print("%s: rebuilt in Phase 186, run src/rustborn/kit/author_rustborn_roster186.py %s" % (uid, uid))
+        return None
     TF = TEAM_FIT.get(uid, 1.0)
     arch, cls, frame, role, tier, params = UNITS[uid]
     out_dir = os.path.join(os.path.dirname(HERE), uid)

@@ -44,10 +44,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/rustborn/audio/voice/rustborn_smoke_truck_select.wav',
     },
-    SizeX = 0.771, SizeY = 0.948, SizeZ = 1.18,
+    SizeX = 0.648, SizeY = 0.792, SizeZ = 1.125,
     Import = {
         Source = 'rustborn_smoke_truck.glb',
-        SourceSha256 = '89d6b88796b2769dec68c2502fcabe21f0239255366cc827cd8acc579a4872e8',
+        SourceSha256 = 'cdc7788e93d05ca758e4192b90164373214efec3a35869c8a6a41f83e3315858',
         Class = 't2',
         Importer = 'farust asset import (Phase 123)',
     },

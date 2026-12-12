@@ -45,10 +45,10 @@ UnitBlueprint {
         move = 'factions/rustborn/audio/movement/rustborn_hauler_move.wav',
         select = 'factions/rustborn/audio/voice/rustborn_hauler_select.wav',
     },
-    SizeX = 0.639, SizeY = 0.576, SizeZ = 0.952,
+    SizeX = 0.522, SizeY = 0.66, SizeZ = 0.895,
     Import = {
         Source = 'rustborn_hauler.glb',
-        SourceSha256 = '61e8366e5fa598798ec09b4ff516a5b119731ffca0885edf8e034f865aed6839',
+        SourceSha256 = '744a5803d034860ea615c91e4471cbd0f4d50cf352d514b210a75421dca312ad',
         Class = 't1',
         Importer = 'farust asset import (Phase 123)',
     },
