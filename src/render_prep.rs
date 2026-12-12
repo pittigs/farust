@@ -1635,6 +1635,8 @@ struct UnitVis {
     idle_clock: [f32; 2],
     idle_open: [f32; 2],
     idle_fx_t: [f32; 2],
+    // Phase 188: tread scroll phase (pattern periods) of the −X / +X tracks.
+    tread_phase: [f32; 2],
 }
 
 impl Default for UnitVis {
@@ -1715,6 +1717,7 @@ impl Default for UnitVis {
             idle_clock: [0.0; 2],
             idle_open: [0.0; 2],
             idle_fx_t: [0.0; 2],
+            tread_phase: [0.0; 2],
         }
     }
 }
@@ -2714,6 +2717,20 @@ fn update_unit_vis<'a>(
         // pivot = yaw rate x half the hull width), so a pivoting tank does not skid.
         let pivot = st.yaw_rate.abs() * asset.map_or(1.0, |a| a.half_ext[0]) * render_scale;
         st.wheel_angle = (st.wheel_angle + speed.max(pivot) * dt * 1.8).rem_euclid(std::f32::consts::TAU);
+    }
+    // Phase 188: content tread bones scroll with each track's ground speed (the hull's speed
+    // plus the turn: a track at lateral offset x moves at `speed - yaw_rate * x`).
+    if let Some(r) = rig.filter(|r| !r.controls.tread_bones.is_empty()) {
+        let k = r.norm_scale.abs().max(1e-6) * render_scale.max(1e-3);
+        for side in 0..2u8 {
+            // One phase per hull side (the first tread bone on it sets the rate).
+            let Some(t) = r.controls.tread_bones.iter().find(|t| t.side == side) else { continue };
+            let x = (t.side_x - r.norm_offset[0]) * k;
+            let v = speed - st.yaw_rate * x;
+            let periods = v * dt * t.uv_per_unit / k / crate::content_look::TREAD_PERIOD_UV;
+            let ph = &mut st.tread_phase[usize::from(side)];
+            *ph = (*ph + periods).rem_euclid(1.0);
+        }
     }
 
     // Continuous radar/spinner/blade rotation for live structures and ships.
@@ -4185,6 +4202,8 @@ fn content_unit_assets(
             }
             _ => {}
         }
+        // Phase 188: `track_*` / `tread*` bones scroll their UVs with the track speed.
+        rig.controls.tread_bones = crate::content_look::tread_controls(scm);
         let names = rig_names(scm);
         let clip = |k: &str| {
             let (_, a, _) = cu.clips.iter().find(|(n, _, _)| n.eq_ignore_ascii_case(k))?;
@@ -7139,6 +7158,7 @@ fn skin_unit(
         nacelle_tilt,
         idle_clock: if rig.controls.idle_bones.is_empty() { [0.0; 2] } else { st.idle_clock },
         idle_open: if rig.controls.idle_bones.is_empty() { [0.0; 2] } else { st.idle_open },
+        tread_phase: if rig.controls.tread_bones.is_empty() { [0.0; 2] } else { st.tread_phase },
     };
     let hold_open_t = match (&rig.hold_open, asset.idle.as_ref()) {
         (Some(_), Some(i)) => st.idle_open[usize::from(i.open_gate.min(1))],
@@ -9131,5 +9151,45 @@ mod tests {
         // Units without `wheel_*` bones keep their clip-driven motion.
         let (_, thornback) = assets.iter().find(|(id, _)| id == "BLOOM_THORNBACK").expect("thornback assets");
         assert!(thornback.rig.as_ref().is_some_and(|r| r.controls.wheel_bones.is_empty()));
+    }
+
+    /// Phase 188: the Clanker's `track_l` / `track_r` belts scroll; nothing else does.
+    #[test]
+    fn phase188_clanker_treads_scroll() {
+        let content_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("content/farust-content");
+        let m = crate::mods::Mod::load_dir(&content_dir).expect("content package loads");
+        let catalog = crate::skirmish::Catalog::from_roots_with_mods(
+            std::path::Path::new("/nonexistent"),
+            crate::faction::tests::synthetic_fa_roots(),
+            &[m],
+        )
+        .expect("synthetic catalog with content factions");
+        let assets = content_unit_assets(&catalog, &BTreeMap::new());
+        let (_, clanker) = assets.iter().find(|(id, _)| id == "RUSTBORN_CLANKER").expect("clanker assets");
+        let rig = clanker.rig.as_ref().expect("clanker rig");
+        let treads = &rig.controls.tread_bones;
+        assert_eq!(treads.len(), 2, "one belt per side");
+        assert_ne!(treads[0].side, treads[1].side);
+        for t in treads {
+            assert!(crate::content_look::is_tread_bone(&rig.bones[t.bone].name));
+            // The belt's texel density along U (author script: 128 px per metre, whole periods).
+            assert!((t.uv_per_unit - 0.25).abs() < 0.01, "uv per unit {}", t.uv_per_unit);
+        }
+        let pose = rig.bind_pose();
+        let still = rig.palette_from_pose_ex(&pose, crate::sca::ProceduralPose::default());
+        let rolled = rig
+            .palette_from_pose_ex(&pose, crate::sca::ProceduralPose { tread_phase: [0.25, 0.5], ..Default::default() });
+        for (i, (a, b)) in still.iter().zip(&rolled).enumerate() {
+            assert_eq!(a[0][3], 0.0);
+            let t = treads.iter().find(|t| t.bone == i);
+            let want = t.map_or(0.0, |t| crate::content_look::tread_offset([0.25, 0.5][usize::from(t.side)]));
+            assert_eq!(b[0][3], want, "bone {}", rig.bones[i].name);
+        }
+        // No other pilot carries tread bones.
+        for (id, a) in &assets {
+            if id != "RUSTBORN_CLANKER" {
+                assert!(a.rig.as_ref().is_none_or(|r| r.controls.tread_bones.is_empty()), "{id}");
+            }
+        }
     }
 }

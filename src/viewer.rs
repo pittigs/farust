@@ -171,7 +171,8 @@ pub(crate) fn scene_variant_sources(
     enabled: bool,
 ) -> (std::borrow::Cow<'static, str>, std::borrow::Cow<'static, str>, std::borrow::Cow<'static, str>) {
     let (t, i, d) = shadow_variant_sources(enabled);
-    (t, std::borrow::Cow::Owned(crate::mesh_lod::dither_variant(&i)), d)
+    // Phase 188: content-unit rim light and tread UV scroll on top of the dither.
+    (t, std::borrow::Cow::Owned(crate::content_look::rim_variant(&crate::mesh_lod::dither_variant(&i))), d)
 }
 
 #[repr(C)]
@@ -224,7 +225,7 @@ pub struct GpuUnitInstance {
     pub extra: [f32; 4], // x = bone_base+1 (0=static), y = template height (build clip), z = vet_glow, w = build_progress
     /// Phase 77: dither keep range `[x, 1 - y)` of the screen-space noise (zero = opaque; the
     /// culler writes it per emitted LOD instance), z = fade class (1 = follows the mesh → icon
-    /// fade), w unused.
+    /// fade), w = Phase 188 content rim weight (`0` = no rim; the culler keeps it).
     pub fade: [f32; 4],
 }
 
@@ -2042,6 +2043,8 @@ pub(crate) struct GpuSceneResources {
     shadow_valid: bool,
     refl_valid: bool,
     pending_cascades: Option<crate::shadows::ShadowCascades>,
+    /// Phase 188: ground darkness map of the terrain (content-unit rim light).
+    ground_luma: Option<std::sync::Arc<crate::content_look::GroundLuma>>,
 }
 
 /// Phase 76: what the water path is (re)built from: the map's water data, its water ramp and
@@ -3710,6 +3713,11 @@ fn create_fullscreen_pipeline(
 }
 
 impl GpuSceneResources {
+    /// Phase 188: the terrain's ground darkness map (`None` without splat data).
+    pub(crate) fn ground_luma(&self) -> Option<std::sync::Arc<crate::content_look::GroundLuma>> {
+        self.ground_luma.clone()
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         device: &wgpu::Device,
@@ -4858,6 +4866,11 @@ impl GpuSceneResources {
         let shield_mesh = (sh_vb, sh_ib, sh_indices.len() as u32);
 
         let mut resources = Self {
+            ground_luma: scene
+                .terrain_splat
+                .as_ref()
+                .and_then(crate::content_look::GroundLuma::from_splat)
+                .map(std::sync::Arc::new),
             scene_pipes,
             casters,
             hud_pipeline,

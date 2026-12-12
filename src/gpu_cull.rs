@@ -268,7 +268,7 @@ impl CullView {
 /// (`[0, 0, ..]` = opaque, so zeroed instances draw fully).
 #[inline]
 pub(crate) fn fade_of(inst: &GpuUnitInstance, lo: f32, hi: f32) -> [f32; 4] {
-    [lo, 1.0 - hi, inst.fade[2], 0.0]
+    [lo, 1.0 - hi, inst.fade[2], inst.fade[3]]
 }
 
 impl UnitDrawList {
@@ -491,7 +491,7 @@ fn emit_one(i: u32, v: u32, b: u32, lo: f32, hi: f32) {
     let slot = atomicAdd(&args[v * nb + b].instance_count, 1u);
     let o = v * slots + bases[b] + slot;
     var inst = records[i].inst;
-    inst.fd = vec4<f32>(lo, 1.0 - hi, inst.fd.z, 0.0);
+    inst.fd = vec4<f32>(lo, 1.0 - hi, inst.fd.z, inst.fd.w);
     out_inst[o] = inst;
     out_src[o] = i;
 }

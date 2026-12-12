@@ -12036,3 +12036,122 @@ rustborn`, 600 renders; before = the content at the branch point, same binary).*
 - Each: every unit of the faction rebuilt with the Phase 184 kit and animation set;
   `art-audit` green for the whole roster; icons regenerated where the silhouette changed;
   readability audit (Phase 140) still green.
+
+### Phase 188 — Rim light and scrolling treads for content units (done; presentation only)
+**Status.** Done. Rules stay 34; replays, golden hashes and `sim-run --ticks 10000 --hash`
+(`35db8f2bd7a6faf2`) are unchanged. The perf-budget scene hashes are unchanged too
+(`render_crowd` `fd79af4e0fb3d384`, `content_factions` `b6adf9dc035913e8`). FA units render
+bit-identically: the rim is off for every instance unless it is a content unit, and no FA rig has
+a tread bone.
+
+**Why.** After Phase 184 darkened the nine pilots, five pilot renders on the darkest stock grounds
+missed the Phase 140 readability gate (ΔE 10). The owner kept the dark look and asked for a
+subtle rim light; the gate stays at 10.
+
+**Rim light** (`src/content_look.rs`):
+- **Term.** A fragment term added to the instanced unit shader before fog
+  (`content_look::rim_variant`, layered on top of the LOD dither variant; the pinned
+  shadows-off text is unchanged). Surfaces seen at more than 60° from head-on (`N·V < 0.5`)
+  pick up `base_rgb × sun_tint × (1 − N·V / 0.5)² × (0.35 + 0.65 n.y) × weight`. It is
+  proportional to the surface's own albedo, so dark metal stays dark and nothing reads as a
+  drawn outline. It is strongest on sky-facing edges; bellies stay dark.
+- **Weight.** Carried in `GpuUnitInstance::fade.w`, which was unused (both cullers now keep
+  it). The weight is `RIM_STRENGTH` (the one tunable, 6.0) times the darkness of the ground
+  under the unit.
+- **Ground darkness.** Read from a 64 × 64 grid of the lit ground luminance (`GroundLuma`).
+  The grid is built once per scene from the splat masks, each stratum's mean albedo and the map
+  light. Darkness is 1 at or below a linear luminance of 0.05 and 0 at or above 0.075, with a
+  smoothstep between. Stock grounds:
+  - Darkness 1: lava (0.005–0.007), red barrens (0.019), geothermal mud (0.027 / 0.034), wet
+    crystalline sand (0.047).
+  - Darkness 0: evergreen dirt (0.071 → 0.06), tundra ice (0.081), snow and desert.
+- **Who gets it.** Only content units, by catalog type (`content_art`). The icon mask pass
+  and wrecks never do. `asset view` takes the darkness from its ground colour; `--no-rim`
+  turns the rim off for before / after renders.
+- **Cost.** No new bindings or features: a flat varying the dither variant already passes and
+  a few ALU ops. It runs on both shadow modes and the low and min presets (checked with
+  `bench-render --shadows off`, `--profile low` / `min` and `--cull cpu`). The GL backend
+  could not be checked on this machine: it fails to create a device with the old binary too.
+- **How it was chosen.** An additive rim made wet crystalline sand worse (Wasp 9.46 → 7.23).
+  That ground's luminance sits at the units' median, so lifting the darker half moved it
+  towards the ground. The albedo-proportional term behaves monotonically. Edge cut-offs from
+  0.4 to 0.6 and exponents 1 to 3 were swept on X1MP_006 / X1MP_009. The cut 0.5, exponent 2,
+  strength 6 variant was the weakest one that cleared every mesh render (worst 10.16).
+
+**Readability audit** (three content factions, stock maps, FA present; 600 line-ups, 1800
+renders):
+
+| Render (army 0, mesh @ 100 m) | before | after | normal vision |
+| --- | --- | --- | --- |
+| Wasp, X1MP_006 geo_lavamd_03 | 9.63 (tritanopia) | 11.33 | 14.8 → 18.6 |
+| Needle, X1MP_006 geo_lavamd_03 | 9.35 (tritanopia) | 10.70 | 17.0 → 17.6 |
+| Generator, X1MP_006 geo_lavamd_03 | 9.42 (protanopia) | 10.16 | 14.5 → 16.4 |
+| Generator, X1MP_006 geo_lavamd_02 | 9.89 (deuteranopia) | 10.83 | 16.1 → 16.8 |
+| Wasp, X1MP_009 cr_sandwet | 9.46 (tritanopia) | 10.16 | 17.5 → 18.7 |
+
+- **Roster totals.** 11 → 6 renders below the gates, with no new misses. Mesh renders go from
+  5 below to 0; the worst is 10.16.
+- **Remaining six.** The factory icons of Land Nursery, Land Matrix and Crawler T1 on SCMP_015
+  desert gravel, at 220 m and 400 m (tritanopia 8.86–9.37). They are icon misses that existed
+  before this phase and are unchanged by it.
+- **Median mesh change per ground:**
+  - Lava +1.8 / +1.9, red barrens +2.0, geothermal +1.3 / +1.4, crystalline +1.7.
+  - Evergreen, ice, snow and desert 0.
+  - The largest drop on any ground is −0.84, Sun Spire on evergreen, still at 21.8.
+- **Icons at 220 m.** Units on dark ground are partly drawn as meshes there, and a few move a
+  lot: Bulldozer on red barrens 35.3 → 14.4, Hopper on geothermal 46.5 → 35.1. All stay above
+  the gate.
+
+**Art-audit with the rim at full weight** (`art-audit --pilots --rim`, the darkest-ground
+case). This is not met in full:
+- **Brightness caps.** They hold for 8 of 9 pilots. The Generator's median luminance goes
+  0.3447 → 0.3513 against the structure p75 cap of 0.3492. Its median sits on the edge of a
+  plateau in its luminance histogram: any visible rim (strength ≳ 1–2) moves it to the next
+  plateau, whatever the falloff, and it is the unit that needs the rim to pass.
+- **Dark-share floors.** These floors are p25 bars, not brightness caps. Three pilots miss them:
+  - Thornback 0.3741 → 0.3642 (land floor 0.3644)
+  - Buzzard 0.2674 → 0.2532 (air 0.2649)
+  - Generator 0.3864 → 0.3768 (structure 0.3855)
+- **Plain run.** Without `--rim`, the run the check uses, all nine pass as before. The rim
+  only acts on ground darker than every stock ground above lava, red barrens, geothermal and
+  wet crystalline.
+
+**Scrolling treads.** Done, and enabled on `rustborn_clanker` only.
+- **Engine.** A rig opts in with bones named `tread*`. `track_l` / `track_r` never scroll:
+  many other Rustborn pods share those bones with their sides and wheels.
+- **Measuring the belt.** For each tread bone the engine measures U per metre (median over edges
+  along U) and the side (mean vertex X). From the unit's speed and yaw rate it keeps one
+  travel phase per side.
+- **Applying the scroll.** The offset (wrapped at `TREAD_PERIOD_UV` = 1/64 of the texture
+  width) goes into the unused fourth row of that bone's skinning matrix. The vertex shader
+  subtracts it from U. All other palettes have that row at exactly 0.
+- **Clanker art.** The author script rebuilds the pod with a belt on new `tread_l` / `tread_r`
+  bones (children of the track bones), keeping the same pod shape. U runs continuously along
+  the loop, 30 whole periods at about 128 px/m, in three 10-period strips. The pod sides, skirt
+  and wheels stay on their old bones. A local tread cell repeats exactly every 8 px in U and
+  every 10 px in V; checked texel-exact.
+- **Import.** `asset import --strict` passes: 20 bones, 1492 triangles; LOD 576 / 164. The
+  package was re-packed.
+- **Check.** In `asset view --tread`, 2 cm of travel changes 3,063 belt pixels. One period
+  (6.25 cm) later the frame matches again apart from 20 pixels.
+- **Docs and tests.** Convention in `docs/art/PIPELINE.md` §2.3 / §3.4. Test
+  `phase188_clanker_treads_scroll`: two belts, 0.25 UV/m, offsets only on the tread bones, no
+  other content unit opts in.
+
+**Cost.**
+- `perf-budget --check` (pinned to core 0) passes. The scene hashes are unchanged.
+- **CPU.** Interleaved before / after runs of `content_factions` (4 × 3 rounds, core 0):
+  before 1.013–1.105 ms (median 1.050), after 1.007–1.038 ms (median 1.026). No measurable
+  change.
+- **GPU.** `bench-render --showcase` of the nine pilots ×2 on X1MP_006 (dark ground, rim at full
+  weight), 3 interleaved runs each: `gpu_span` p50 0.487–0.490 ms before, 0.488 ms after.
+
+**Evidence.** Before / after sheets in `docs/art/phase188/<id>.png`, made by
+`scripts/phase188-rim-sheets.py`:
+- Each sheet is 960 × 1280: close and play zoom (25 m, 1080p crop ×2), on `#040504` and on the
+  viewer's default ground.
+- On the default ground the before and after tiles are pixel-identical for all nine.
+- On `#040504` the rim reads as sky light on grazing panels, leaves, beams and rails, not as an
+  outline. The Land Matrix's top beams show the most.
+- The Clanker's "before" tiles already show its new belt; "before" only means no rim.
+

@@ -21,6 +21,18 @@ of every phase are in `docs/PLAN.md`.
     three-segment crawler with a smelting pit, gantry crane and bow howitzers.
   - Contact sheets are in `docs/art/phase186/`.
   - The perf baseline was refreshed: the content scene loads more 512² textures.
+- **Phase 188: rim light and scrolling treads for content units** (presentation only; rules,
+  replays and sim hashes unchanged; FA units render as before).
+  - Content units on dark ground get a subtle edge light: sky light on surfaces seen at a
+    grazing angle, in proportion to their own colour. It scales with the darkness of the
+    ground under the unit and is off on mid-tone and light ground.
+  - The five pilot renders that missed the readability gate on geothermal and wet crystalline
+    ground now pass (worst 9.35 → 10.16). There are no new misses.
+  - Tracked content units can scroll their tread belts with speed (`tread_*` bones, see
+    `docs/art/PIPELINE.md` §3.4). The Rustborn Clanker is the first: its belt was rebuilt for
+    it.
+  - `asset view` gained `--no-rim` and `--tread METRES`; `art-audit` gained `--rim`. Before /
+    after sheets are in `docs/art/phase188/`.
 - **Phase 184: art standard, animation runtime and pilot units** (presentation only; rules,
   replays and sim hashes unchanged).
   - New `farust art-audit` scores units against FA's own units of the same role: triangles,
