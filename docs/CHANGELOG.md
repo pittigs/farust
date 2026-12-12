@@ -10,6 +10,32 @@ of every phase are in `docs/PLAN.md`.
 
 ### rules v34 — current (protocol v31, replay header v10, settings schema 19)
 
+- **Phase 184: art standard, animation runtime and pilot units** (presentation only; rules,
+  replays and sim hashes unchanged).
+  - New `farust art-audit` scores units against FA's own units of the same role: triangles,
+    hard edges, silhouette, texture detail, weapon geometry, move amplitude and clip
+    coverage. Thresholds come from FA percentiles, or from `data/art_audit/thresholds.json`
+    without FA.
+  - New shared art kit (`src/artkit.py`) plus a Phase 184 section in each faction kit.
+  - Nine pilot units rebuilt to it, 0 → 9 passing: Bloom Thornback, Land Nursery and Wasp;
+    Rustborn Clanker, Generator and Buzzard; Lattice Prism Drone, Land Matrix and Needle.
+    Ten more units share their art.
+  - Every content unit now runs through the same rig path as FA units: move / idle / fire /
+    build / death clips, turret aim, barrel recoil, muzzle and build-beam points from
+    reserved bone names.
+  - Before / after sheets in `docs/art/phase184/`. The perf baseline was refreshed: the
+    content scene holds more rigs and the pilots' 512² textures.
+  - Second pass after review: FA-range values instead of washed-out light art.
+    - `art-audit` adds look metrics with FA-derived bars: median luminance, dark and blown
+      share, colour, team share, army-colour chroma, play-zoom detail, contrast on light and
+      dark ground, and a texture-noise cap.
+    - The kits got lit / dark face variants, region value gains and calmer, wider panel
+      lines. Lattice moved to deep violet ceramic with bright edges; team panels are dark
+      paint under a partial mask.
+    - The Thornback is heavier, and the Clanker's road wheels spin.
+    - The play client frees the CPU copies of unit textures after GPU upload.
+    - `asset view --ground` was added; the sheets show light and dark ground in two army
+      colours.
 - **Phase 152: formation catch-up** (rules bump; replays of rules 33 play in the archived
   build `cf88180`). Groups moving in formation kept a drifting shape: the formation marches
   at its slowest member's speed, so a slow unit that started behind its slot (the block

@@ -940,7 +940,15 @@ def write_kit_icons(out_dir, unit_id, frame_key, role, tier, comment):
             print("rsvg-convert not found: keeping committed icon PNGs", file=sys.stderr)
 
 
+# Phase 184: units rebuilt on the art standard by their own script (src/lattice/<id>/); the kit
+# no longer writes them (their UNITS entry stays as the record of the kit version).
+REBUILT_184 = {"lattice_land_matrix": "lattice_land_matrix/author_lattice_land_matrix.py"}
+
+
 def author(uid):
+    if uid in REBUILT_184:
+        print(f"{uid}: rebuilt in Phase 184, run src/lattice/{REBUILT_184[uid]}")
+        return None
     arch, cls, frame, glyph, tier, params = UNITS[uid]
     out_dir = os.path.join(os.path.dirname(HERE), uid)
     os.makedirs(out_dir, exist_ok=True)

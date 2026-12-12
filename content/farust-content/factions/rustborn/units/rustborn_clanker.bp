@@ -48,10 +48,10 @@ UnitBlueprint {
         move = 'factions/rustborn/audio/movement/rustborn_clanker_move.wav',
         select = 'factions/rustborn/audio/voice/rustborn_clanker_select.wav',
     },
-    SizeX = 0.635, SizeY = 0.501, SizeZ = 0.992,
+    SizeX = 0.682, SizeY = 0.62, SizeZ = 1.12,
     Import = {
         Source = 'rustborn_clanker.glb',
-        SourceSha256 = '053d895c4f6e2f3e8bbf31b90fd80b0402e60f33ba66e86b56b5dad6f0d8b870',
+        SourceSha256 = 'b97f0470cc5469736493e097283e10a97446c9d0119f1c7b810f386f2459116f',
         Class = 't1',
         Importer = 'farust asset import (Phase 123)',
     },
