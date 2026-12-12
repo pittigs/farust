@@ -42,10 +42,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/lattice/audio/voice/lattice_firewall_pylon_select.wav',
     },
-    SizeX = 1.342, SizeY = 1.496, SizeZ = 1.342,
+    SizeX = 1.282, SizeY = 1.19, SizeZ = 1.355,
     Import = {
         Source = 'lattice_firewall_pylon.glb',
-        SourceSha256 = '6de37ed71db3ceae21d8a5b1577892e883ccf33900c321e521744cf38c02987a',
+        SourceSha256 = '0d4179f5102da2520f681c32f3aca97a573254c6147b904b08bc9b3f427be066',
         Class = 't2',
         Importer = 'farust asset import (Phase 123)',
     },

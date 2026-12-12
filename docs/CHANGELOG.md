@@ -45,6 +45,22 @@ of every phase are in `docs/PLAN.md`.
   - Contact sheets per batch are in `docs/art/phase185/`.
   - `art-audit` now treats `COMMANDER` / `SUBCOMMANDER` units as the commander tier.
   - The perf baseline was refreshed: the content scene holds 50 more 512² unit textures.
+- **Phase 187: the Lattice roster on the art standard** (presentation only; rules, replays and
+  sim hashes unchanged).
+  - All 56 Lattice art ids, covering the 71 units, are rebuilt to the Phase 184 standard.
+    `art-audit --faction lattice` goes from 5 / 71 to 71 / 71 passing.
+  - Every unit has new meshes, 512² textures and clips: move or hover, fire with turret
+    aim, recoil and muzzles, build, idle life, deploy and death.
+  - Silhouettes follow the tier grammar: drones go dart → split shells → tri-hull, and nodes
+    go one → two → three rings.
+  - New archetype module `src/lattice/lattice187.py`, with one author script per unit.
+  - Contact sheets are in `docs/art/phase187/`.
+  - The perf baseline was refreshed: the content scene's memory and load time roughly
+    double with the 512² textures.
+  - Known gaps:
+    - T2 / T3 buildings still reuse the T1 mesh at a larger scale.
+    - 10 more readability misses, all in colour-blind modes on the darkest grounds, are
+      left for the unit rim light.
 - **Phase 184: art standard, animation runtime and pilot units** (presentation only; rules,
   replays and sim hashes unchanged).
   - New `farust art-audit` scores units against FA's own units of the same role: triangles,

@@ -42,10 +42,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/lattice/audio/voice/lattice_capacitor_select.wav',
     },
-    SizeX = 0.76, SizeY = 0.57, SizeZ = 0.76,
+    SizeX = 0.827, SizeY = 0.55, SizeZ = 0.6,
     Import = {
         Source = 'lattice_capacitor.glb',
-        SourceSha256 = '6f1e2460fbd8b120af9acad3fe350e9e9e0ba9a63d05eb3e2dd7748bef3ff852',
+        SourceSha256 = '2375b2cc2a493d616b5220e21e966acd7e72d49a1201a6d7cb7ac09096c2e7a8',
         Class = 't1',
         Importer = 'farust asset import (Phase 123)',
     },

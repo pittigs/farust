@@ -36,6 +36,7 @@ UnitBlueprint {
         AnimationWalk = 'factions/lattice/anims/lattice_skimmer_move.sca',
         Clips = {
             { Name = 'death', File = 'factions/lattice/anims/lattice_skimmer_death.sca', Loop = false },
+            { Name = 'fire', File = 'factions/lattice/anims/lattice_skimmer_fire.sca', Loop = false },
             { Name = 'idle', File = 'factions/lattice/anims/lattice_skimmer_idle.sca', Loop = true },
             { Name = 'move', File = 'factions/lattice/anims/lattice_skimmer_move.sca', Loop = true },
         },
@@ -44,10 +45,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/lattice/audio/voice/lattice_skimmer_select.wav',
     },
-    SizeX = 0.548, SizeY = 0.326, SizeZ = 1.25,
+    SizeX = 0.48, SizeY = 0.363, SizeZ = 1.27,
     Import = {
         Source = 'lattice_skimmer.glb',
-        SourceSha256 = 'bda6aab7ae842b160eac4f5e51a2468cdbda2c1ae1d2cb5e4d027c37da26e97f',
+        SourceSha256 = '6cccecd868aa9b7cadba75df5ba2693161bf1b0f8ea863698973dbacf5d0e7c2',
         Class = 't2',
         Importer = 'farust asset import (Phase 123)',
     },

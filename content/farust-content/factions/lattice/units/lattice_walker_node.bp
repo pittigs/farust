@@ -47,10 +47,10 @@ UnitBlueprint {
         move = 'factions/lattice/audio/movement/lattice_walker_node_move.wav',
         select = 'factions/lattice/audio/voice/lattice_walker_node_select.wav',
     },
-    SizeX = 0.745, SizeY = 1.438, SizeZ = 0.76,
+    SizeX = 0.793, SizeY = 1.203, SizeZ = 0.943,
     Import = {
         Source = 'lattice_walker_node.glb',
-        SourceSha256 = '3175991cae7bf3ad39ba17524152744a10df646693c02700c460c47f08820002',
+        SourceSha256 = '44794f9628c75c97631190fd8e17ba25601d066a9d5f138024a6e3a6e86d7a9a',
         Class = 't1',
         Importer = 'farust asset import (Phase 123)',
     },

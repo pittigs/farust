@@ -44,10 +44,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/lattice/audio/voice/lattice_ping_select.wav',
     },
-    SizeX = 0.353, SizeY = 0.216, SizeZ = 0.549,
+    SizeX = 0.261, SizeY = 0.296, SizeZ = 0.6,
     Import = {
         Source = 'lattice_ping.glb',
-        SourceSha256 = 'c8af3ff0cb1eba2dbb67d1e6424502dd13c5c8c14517a3e9a231e903d2a06cbe',
+        SourceSha256 = '0136a16a135270ce5f6b911f97a16a6827f596b30e7b7bd6c3fc22e6e060f347',
         Class = 'swarm',
         Importer = 'farust asset import (Phase 123)',
     },

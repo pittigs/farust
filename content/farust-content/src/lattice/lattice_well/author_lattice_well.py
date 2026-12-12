@@ -1,24 +1,22 @@
 #!/usr/bin/env python3
-"""Authoring script for `lattice_well` — Lattice Well (The Lattice T2 mass-from-energy structure).
+"""Authoring script for `lattice_well` — Lattice Well (The Lattice mass fabricator, T2/T3).
 
-Original design from docs/ART_STYLE.md §4.6 & §4.7.1:
-  "open hexagonal frame tower with a rising column of tiny floating cubes
-  (mass from energy); not on mass points" — six slender tapered ceramic &
-  palladium columns rising from a chamfered hexagonal basalt plinth to an open
-  hexagonal collector crown, framing four floating faceted cubes levitating up
-  the hollow central shaft.
+Phase 187 rebuild on the art standard (`lattice187` archetypes over `artkit` and the Phase 184
+section of lattice_common). Original design from docs/ART_STYLE.md §4.6: "open hexagonal frame
+tower with a rising column of tiny floating cubes (mass from energy); not on mass points".
 
-Outputs (next to this script):
-  lattice_well.glb                         mesh, rig (7 bones), idle/build/death
-  lattice_well_albedo_team.png             512x512 sRGB albedo + linear team mask
-  lattice_well_rme.png                     512x512 roughness / metallic / emissive / AO
-  lattice_well_normal.png                  256x256 tangent-space normal map
-  lattice_well_icon_rest.{svg,png}         32x32 strategic icon (stacked octahedron + funnel + T2 pips)
-  lattice_well_icon_sel.{svg,png}          32x32 selected icon
-  lattice_well_ambient.wav                 harmonic mass-synthesis shimmer loop
-  lattice_well_select.ogg                  crystalline resonant chime
+- A hexagonal stepped plinth (`body`) round a glowing synthesis pool, three team-paned shoes.
+- Six crystal pillars leaning in to an open hexagonal frame tower, tied by two hexagonal
+  beam rings (team strips on top).
+- The crown (`crown`): a hexagonal cap ring with a downward focusing funnel and lens; the T3
+  variant adds a second, wider crown ring.
+- Four lattice cubes (`cube_01..04`) floating up the shaft, smaller towards the top.
 
-Licence: CC-BY-SA-4.0 (see ../../../CREDITS.toml).
+Bones keep the names IdleLife drives (`crown`, `cube_01..04`).
+Clips: idle (the cubes bob in sequence), build (the cubes climb out of the pool), death.
+CC-BY-SA-4.0.
+
+Usage: author_lattice_well.py [tier]   (tier 2 writes `lattice_well`, 3 `lattice_well_t3`)
 """
 
 import math
@@ -28,187 +26,113 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(HERE))
-import lattice_common as lc
+import lattice187 as L  # noqa: E402
 
-ID = "lattice_well"
-A = lc.ATLAS
-
+lc = L.lc
+ak = L.ak
+TIER = int(sys.argv[1]) if len(sys.argv) > 1 else 2
+ID = "lattice_well" if TIER == 2 else f"lattice_well_t{TIER}"
+OUT = HERE if TIER == 2 else os.path.join(os.path.dirname(HERE), ID)
+SEED = 7440 + TIER
+PL = 0.17
+TOP = 1.36
 CUBE_YS = (0.36, 0.62, 0.88, 1.14)
-
-RIG = lc.Rig([
-    ("root", None, [0.0, 0.0, 0.0]),
-    ("body", "root", [0.0, 0.12, 0.0]),
-    ("crown", "body", [0.0, 1.40, 0.0]),
-    ("cube_01", "body", [0.0, CUBE_YS[0], 0.0]),
-    ("cube_02", "body", [0.0, CUBE_YS[1], 0.0]),
-    ("cube_03", "body", [0.0, CUBE_YS[2], 0.0]),
-    ("cube_04", "body", [0.0, CUBE_YS[3], 0.0]),
-])
+CUBES = ["cube_%02d" % (i + 1) for i in range(4)]
 
 
-def build_mesh():
-    m = lc.Mesh(RIG)
+def hexp(r, y, i):
+    a = math.pi / 3.0 * i
+    return [math.cos(a) * r, y, math.sin(a) * r]
 
-    # --- Chamfered hexagonal basalt-and-ceramic base plinth (`body`, y = 0.0..0.16) ---
-    base_rings = [
-        (lc.ngon_2d(6, 0.60, phase=math.pi / 6.0), 0.0),
-        (lc.ngon_2d(6, 0.54, phase=math.pi / 6.0), 0.14),
-        (lc.ngon_2d(6, 0.44, phase=math.pi / 6.0), 0.19),
-    ]
-    lc.poly_prism(m, base_rings, A["basalt"], "body", uv_top=A["slate"], uv_bot=A["basalt"], smooth=True)
 
-    # Glowing recessed hexagonal synthesis pool at the base of the shaft
-    pool = lc.ngon_2d(6, 0.24, phase=math.pi / 6.0)
-    lc.poly_prism(m, [(pool, 0.185), (pool, 0.205)], A["glow_violet"], "body",
-                  uv_top=A["glow_violet"], smooth=False)
+def build_rig():
+    rig = ak.Rig()
+    rig.add("root", None, [0.0, 0.0, 0.0])
+    rig.add("body", "root", [0.0, 0.12, 0.0])
+    rig.add("crown", "body", [0.0, TOP + 0.04, 0.0])
+    for b, y in zip(CUBES, CUBE_YS):
+        rig.add(b, "body", [0.0, y, 0.0])
+    return rig
 
-    # Three alternating outer ceramic buttress shoes at 120 deg (framed team inlays on base!)
+
+def build_mesh(rig, lod=0):
+    m = ak.HMesh(rig)
+    top = L.plinth(m, "body", L.hexo(0.6, phase=math.pi / 6.0), 0.0, 0.1, lod, inset=0.86, y2=PL)
+    # Synthesis pool.
+    ak.prism(m, L.F([0.0, top - 0.005, 0.0]), L.hexo(0.25), 0.0, 0.02, L.SEAM, L.CIRCUIT, "body", smooth=L.HARD, bottom=False)
+    if lod < 3:
+        lc.ring184(m, ak.Frame([0.0, top + 0.01, 0.0]), 0.22, 0.28, 0.025, "body", sides=6, mat=L.PALL_B, inner=L.GLOW)
+    # Shoes with team panes.
     for k in range(3):
-        ang = math.radians(k * 120.0 + 30.0)
-        rot = lc.quat_axis([0, 1, 0], ang)
-        shoe_xz = [(-0.14, 0.38), (0.14, 0.38), (0.09, 0.64), (-0.09, 0.64)]
-        lc.faceted_plate(m, shoe_xz, 0.14, A["team_framed"], A["ceramic"], "body",
-                         center=[0.0, 0.0, 0.0], rot=rot, inset=0.82)
-
-    # --- Open hexagonal frame tower: 6 slender tapered ceramic/palladium vertical columns ---
-    # Wide open gaps between columns so the rising cube column is 100% readable at 200 m!
-    for k in range(6):
-        ang = math.radians(k * 60.0 + 30.0)
-        # Alternate slightly thicker ceramic corner piers with sleek palladium tension ribs
-        is_primary = (k % 2 == 0)
-        p0 = lc.radial(ang, 0.50 if is_primary else 0.46, 0.12)
-        p1 = lc.radial(ang, 0.45 if is_primary else 0.43, 0.78)
-        p2 = lc.radial(ang, 0.39 if is_primary else 0.38, 1.40)
-        radii = [0.056, 0.050, 0.044, 0.038, 0.034] if is_primary else [0.030, 0.028, 0.026, 0.024, 0.022]
-        uv = A["ceramic"] if is_primary else A["palladium"]
-        lc.strut(m, lc.bezier(p0, p1, p2, 4), radii, uv, "body", sides=5 if is_primary else 4)
-
-    # Mid-height delicate palladium tension hex ring bracing the open frame (`body`)
-    lc.torus_ring(
-        m, [0.0, 0.76, 0.0], major_r=0.44, minor_rx=0.020, minor_ry=0.018,
-        uv_rect=A["palladium"], bone="body", major_segs=6, minor_segs=5,
-        rot=lc.quat_axis([0, 1, 0], math.radians(30.0)),
-    )
-
-    # --- Upper hexagonal collector crown ring (`crown`, y = 1.34..1.55) ---
-    # Bold open hexagonal ceramic-and-team collar topping the tower!
-    hex_rot = lc.quat_axis([0, 1, 0], math.radians(30.0))
-    lc.torus_ring(
-        m, [0.0, 1.42, 0.0], major_r=0.41, minor_rx=0.072, minor_ry=0.055,
-        uv_rect=A["ring_team"], bone="crown", major_segs=6, minor_segs=6, rot=hex_rot,
-    )
-    # Inner glowing violet collector aperture rim under the crown
-    lc.torus_ring(
-        m, [0.0, 1.38, 0.0], major_r=0.32, minor_rx=0.016, minor_ry=0.014,
-        uv_rect=A["glow_violet"], bone="crown", major_segs=6, minor_segs=4, rot=hex_rot,
-    )
-    # Three crisp ceramic crown crest fins atop the primary columns (`crown`)
-    for k in range(3):
-        ang = math.radians(k * 120.0 + 30.0)
-        rot = lc.quat_axis([0, 1, 0], ang)
-        fin_xz = [(-0.095, 0.28), (0.095, 0.28), (0.065, 0.52), (-0.065, 0.52)]
-        lc.faceted_plate(m, fin_xz, 0.075, A["team_framed"], A["ceramic"], "crown",
-                         center=[0.0, 1.45, 0.0], rot=rot, inset=0.80)
-
-    # --- Rising column of 4 floating faceted mass cubes (`cube_01`..`cube_04`) ---
-    # Rotated in crisp diamond/isometric orientation; size tapers gently as mass condenses!
-    cube_sizes = (0.115, 0.105, 0.095, 0.085)
-    for idx, (cy, hs) in enumerate(zip(CUBE_YS, cube_sizes)):
-        bone = f"cube_{idx + 1:02d}"
-        c_rot = lc.quat_mul(
-            lc.quat_axis([0, 1, 0], math.radians(idx * 22.5)),
-            lc.quat_axis([1, 0, 1], math.radians(35.0)),
-        )
-        # Main faceted dark basalt/ceramic condensed-mass cube
-        lc.chamfer_box(
-            m, [0.0, cy, 0.0], (hs, hs, hs),
-            A["ceramic"] if idx % 2 == 0 else A["slate"], bone,
-            uv_top=A["glow_core"] if idx == 3 else A["ceramic"],
-            uv_bot=A["basalt"], rot=c_rot, taper_top=0.92, taper_bot=0.92,
-        )
-        # Thin glowing violet phase seam band bisecting each cube
-        lc.chamfer_box(
-            m, [0.0, cy, 0.0], (hs * 1.04, hs * 0.16, hs * 1.04),
-            A["glow_violet"], bone, rot=c_rot,
-        )
-
+        a = math.radians(30.0 + 120.0 * k)
+        p = [math.cos(a) * 0.5, top * 0.6, math.sin(a) * 0.5]
+        ak.box(m, ak.Frame.at(p, yaw=math.pi / 2.0 - a), 0.12, top * 0.6, 0.09, L.CER_A, "body", bevel=L.lv(lod, 0.015, 0.0),
+               trim=L.TRIM, taper=(0.75, 0.7), mats={"+y": L.TEAM, "-y": L.DARK, "+z": L.TEAM_B, "-z": L.BASALT,
+                                                       "+x": L.CER_B, "-x": L.SLATE})
+    # Pillars leaning in.
+    tops = []
+    for i in range(6):
+        b = hexp(0.44, top, i)
+        t = hexp(0.3, TOP, i)
+        tops.append(L.pylon(m, "body", b[0], b[2], top, TOP + 0.08, 0.045, lod, lean=(t[0] - b[0], t[2] - b[2]), foot=lod < 2,
+                            mats=(L.CER_A, L.SLATE, L.CER_B, L.BASALT, L.CER_A, L.DARK)))
+    # Beam rings (mid and top).
+    for y, r in ((0.74, 0.37), (TOP - 0.04, 0.3)):
+        if lod >= 3 and y < 1.0:
+            continue
+        for i in range(6):
+            L.beam(m, "body", hexp(r, y, i), hexp(r, y, i + 1), 0.04, 0.035, lod, mat=L.PALL_B,
+                   top=L.TEAM_B)
+    # Crown.
+    c = rig.gpos["crown"]
+    ak.prism(m, L.F([0.0, c[1] - 0.04, 0.0]), L.hexo(0.24), 0.0, 0.06, L.SLATE, L.TEAM, "crown", top_scale=0.75,
+             bevel=L.lv(lod, 0.012, 0.0), smooth=L.HARD, bottom=False, side_mats=[L.SLATE, L.CER_B] * 3 if lod == 0 else None)
+    ak.prism(m, L.down([0.0, c[1] - 0.04, 0.0]), L.hexo(0.2), 0.0, 0.16, L.BASALT, L.LENS, "crown", top_scale=0.2,
+             smooth=L.HARD, bottom=False, side_mats=[L.BASALT, L.DARK] * 3 if lod < 2 else None)
+    if lod < 2:
+        ak.crystal(m, L.F([0.0, c[1] + 0.02, 0.0]), 0.03, 0.0, 0.03, 0.07, L.CER_A, "crown", sides=6,
+                   mats=[L.CER_A, L.TEAM_B, L.SLATE])
+    if TIER >= 3:
+        L.segment_ring(m, "crown", [0.0, c[1] + 0.05, 0.0], 0.36, 0.05, 0.04, lod, n=6, gap=0.25,
+                       mats=(L.TEAM_B, L.BASALT, L.PALL_B))
+    # Floating cubes.
+    for i, b in enumerate(CUBES):
+        p = rig.gpos[b]
+        s = 0.085 - 0.012 * i
+        fr = ak.Frame.at(p, yaw=0.4 * i + math.pi / 4.0, pitch=0.35, roll=0.6)
+        ak.box(m, fr, s, s, s, L.CER_A, b, bevel=L.lv(lod, s * 0.22, 0.0), trim=L.TRIM,
+               mats={"+y": L.TEAM_B, "-y": L.BASALT, "+x": L.CER_A, "-x": L.SLATE, "+z": L.CER_B, "-z": L.DARK})
     return m
 
 
-# ---------------------------------------------------------------------------
-# Animations (30 fps, in place)
-# ---------------------------------------------------------------------------
-
-def idle_pose(t, dur=4.0):
-    """4.0 s seamless loop: 4 mass cubes counter-rotate & oscillate smoothly inside the open shaft."""
-    w = 2.0 * math.pi * t / dur
-    lr = RIG.local_rest
-    pose = {
-        "body": (lr("body"), lc.IDENT),
-        "crown": (lc.add(lr("crown"), [0.0, 0.016 * math.sin(2.0 * w), 0.0]), lc.IDENT),
-    }
-    for i in range(4):
-        b = f"cube_{i + 1:02d}"
-        ph = w + i * math.pi * 0.5
-        sgn = 1.0 if i % 2 == 0 else -1.0
-        pose[b] = (
-            lc.add(lr(b), [0.0, 0.045 * math.sin(ph), 0.0]),
-            lc.quat_mul(lc.quat_axis([0, 1, 0], sgn * w), lc.quat_axis([1, 0, 0], math.radians(10.0) * math.cos(ph))),
-        )
-    return pose
-
-
-def build_pose(t, dur=2.0):
-    w = 2.0 * math.pi * t / dur
-    s = 0.5 - 0.5 * math.cos(w)
-    lr = RIG.local_rest
-    pose = {
-        "body": (lr("body"), lc.IDENT),
-        "crown": (lc.add(lr("crown"), [0.0, 0.10 * s, 0.0]), lc.quat_axis([0, 1, 0], math.radians(60.0) * s)),
-    }
-    for i in range(4):
-        b = f"cube_{i + 1:02d}"
-        pose[b] = (lc.add(lr(b), [0.0, -0.10 * s, 0.0]), lc.quat_axis([0, 1, 0], w))
-    return pose
-
-
-def death_pose(t, dur=1.4):
-    """1.4 s shutdown & collapse (ART_STYLE §4.7.1): cube column falls into a heap, crown slumps."""
-    u = min(1.0, t / dur)
-    e = u * u * (3.0 - 2.0 * u)
-    lr = RIG.local_rest
-    pose = {
-        "body": (lr("body"), lc.IDENT),
-        "crown": (lc.add(lr("crown"), [0.14 * e, -0.34 * e, 0.08 * e]),
-                  lc.quat_mul(lc.quat_axis([1, 0, 0], math.radians(26.0) * e),
-                              lc.quat_axis([0, 0, 1], math.radians(-32.0) * e))),
-    }
-    offsets = ([0.08, -0.12, 0.06], [-0.12, -0.34, 0.04], [0.06, -0.56, -0.12], [-0.05, -0.78, -0.06])
-    for i in range(4):
-        b = f"cube_{i + 1:02d}"
-        ox, oy, oz = offsets[i]
-        pose[b] = (lc.add(lr(b), [ox * e, oy * e, oz * e]),
-                   lc.quat_axis([1, 0.6 * i, 0.4], math.radians(85.0 + i * 25.0) * e))
-    return pose
-
-
-CLIPS = [
-    ("idle", 4.0, idle_pose),
-    ("build", 2.0, build_pose),
-    ("death", 1.4, death_pose),
-]
-
-
 def main():
-    m = build_mesh()
-    tris, verts = lc.write_glb(HERE, ID, m, CLIPS, os.path.basename(__file__))
-    lc.write_textures(HERE, ID, size=512, normal_size=256,
-                      texel_fn=lambda u, v: lc.default_lattice_texel(u, v, ring_team_arc=0.82))
-    lc.write_icons(HERE, ID, "struct", "extractor", 2,
-                   "Lattice T2 Lattice Well: stacked octahedron + extractor funnel + 2 tier pips")
-    lc.write_wav(HERE, f"{ID}_ambient.wav", lc.synth_ambient_shimmer(base_hz=165.0, dur=2.0, pulse_hz=1.5))
-    lc.write_ogg(HERE, f"{ID}_select.ogg", lc.synth_select_chime(base_hz=540.0, dur=0.40, interval_ratio=1.5))
-    print(f"{ID}: {tris} triangles, {verts} vertices, {len(RIG.bones)} bones, clips {[c[0] for c in CLIPS]}")
+    rig = build_rig()
+
+    def cubes_idle(t, w):
+        return {b: rig.pose(b, [0.0, 0.03 * math.sin(w + 1.2 * i), 0.0], ak.quat_axis([0.0, 1.0, 0.0], w * (1 if i % 2 else -1)))
+                for i, b in enumerate(CUBES)}
+
+    def cubes_build(t, w):
+        out = {}
+        for i, b in enumerate(CUBES):
+            u = ((t / 2.0) + 0.25 * i) % 1.0
+            out[b] = rig.pose(b, [0.0, -0.2 + 0.4 * u, 0.0], ak.quat_axis([0.0, 1.0, 0.0], 2.0 * w + i))
+        return out
+
+    clips = L.struct_clips(rig, idle_dur=4.0, spin=[("crown", 0.25)], extra_idle=cubes_idle, build=[],
+                           extra_build=cubes_build,
+                           death=[("crown", (0.05, -0.5, 0.02), (30.0, 40.0, 25.0))] +
+                                 [(b, (0.04 * (i - 1.5), -CUBE_YS[i] + 0.1, 0.03 * i), (40.0, 30.0 * i, 20.0))
+                                  for i, b in enumerate(CUBES)])
+
+    def extras(here):
+        lc.write_icons(here, ID, "struct", "extractor", TIER,
+                       f"Lattice T{TIER} Lattice Well: stacked octahedron + extractor funnel + {TIER} tier pips")
+        lc.write_wav(here, f"{ID}_ambient.wav", lc.synth_ambient_shimmer(base_hz=165.0, dur=2.0, pulse_hz=1.5))
+        lc.write_ogg(here, f"{ID}_select.ogg", lc.synth_select_chime(base_hz=540.0, dur=0.40, interval_ratio=1.5))
+
+    os.makedirs(OUT, exist_ok=True)
+    L.finish(OUT, ID, rig, build_mesh, clips, SEED, levels=[1, 3], extras=extras)
 
 
 if __name__ == "__main__":

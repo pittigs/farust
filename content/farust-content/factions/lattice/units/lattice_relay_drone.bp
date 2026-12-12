@@ -44,10 +44,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/lattice/audio/voice/lattice_relay_drone_select.wav',
     },
-    SizeX = 0.838, SizeY = 0.314, SizeZ = 1.058,
+    SizeX = 0.64, SizeY = 0.583, SizeZ = 0.96,
     Import = {
         Source = 'lattice_relay_drone.glb',
-        SourceSha256 = '6347af4a471cbb70822c543ccbb763ffeca41f77b4d06f1bc631d1ee2dc604be',
+        SourceSha256 = 'f5adfc263152486a4b8322af4a9a768f45e075e1aadbe367f73527a3932602c6',
         Class = 't2',
         Importer = 'farust asset import (Phase 123)',
     },
