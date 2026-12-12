@@ -8838,7 +8838,7 @@ challenge solutions gold). 1 thread == 8 threads: all challenge hashes identical
   bones are not driven separately.
 - FA's engine reset time for mobile turrets is not in the Lua; farust keeps its 4 s hold.
 
-### Phase 152 — Gameplay parity leftovers (partial 2026-12-12: items 1–5, 7 and two Phase 151 leftovers done — hover / VTOL corners in rules 32; item 6 measured, not adopted; formation catch-up drift open: FA's rule is not in the install's data; rules 32)
+### Phase 152 — Gameplay parity leftovers (partial 2026-12-12: items 1–5, 7 and two Phase 151 leftovers done — hover / VTOL corners in rules 32; item 6 measured, not adopted; formation catch-up drift: second attempt claimed 2026-12-12 by owner decision; rules 32)
 - Small known gaps against FA collected during 97, 144 and 145, done together so replays
   break once: the ACU death nuke's outer ring (5000 damage to radius 40); energy and mass
   stall scaling everything proportionally instead of all-or-nothing upkeep; adjacency
@@ -11211,3 +11211,30 @@ script feeding such a value into the game could desync players. Rules bump 32 �
     subnormal results here, as it would for all sim float code.
   - Lua 5.0's `math.asin`, `math.acos`, `math.log10`, `math.frexp` and `math.ldexp` are still
     not provided by the VM. Adding them would go through `det_math`.
+
+### Phase 183 — Hard AI re-tune on the current map pool (claimed 2026-12-12, owner decision)
+Phase 118 found that the tuned hard AI scores only 25 % against its `hard52` anchor on the
+Phase 124 maps: the Phase 79 tuning predates the current map pool and rules. The owner
+decided on 2026-12-12 to re-tune it now.
+- Find out why the tuned parameters lose on the newer maps, then re-run the Phase 79
+  self-play tuner on the current pool (stock and Phase 124 maps, all factions the catalog
+  offers), with held-out seeds for the acceptance measurement.
+- Faction data is not touched: this tunes the AI, not the factions (balance stays with the
+  players).
+- Exit: the new hard AI scores at least 50 % against both the old tuned AI and `hard52`
+  on held-out seeds across the pool, with no map or faction pairing collapsing; the AI
+  digest change is noted in the CHANGELOG (older online peers are refused).
+
+### Owner decisions, 2026-12-12
+- Phase 118: the "expected direction" gate keeps its two-standard-error tolerance as the
+  default.
+- Phase 136: backstep stays in Nemesis only; the hard AI does not get it.
+- Phase 138: build a stronger stand-in first, then re-measure all seven factions on fresh
+  seeds; no faction retuning. Starts after Phase 183, because it measures against the
+  hard AI.
+- Phase 152: try another fix for the formation catch-up drift, accepted only if every
+  faction stays inside the 5 % overshoot limit.
+- Phase 113: test the Docker image on the friend's Hetzner server.
+- Phase 112: tap / bucket locations, the winget id and the AUR maintainer line are decided
+  at release.
+- Phase 178: the macOS half waits for a later build.
