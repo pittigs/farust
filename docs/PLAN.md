@@ -11422,3 +11422,36 @@ decided on 2026-12-12 to re-tune it now.
 - Phase 112: tap / bucket locations, the winget id and the AUR maintainer line are decided
   at release.
 - Phase 178: the macOS half waits for a later build.
+
+### Arc — New-faction art overhaul (184–187; owner request 2026-12-12)
+The owner's report after play: the Bloom, Lattice and Rustborn units "often don't fit, because
+they look so rounded and have no animations". Renders agree: next to an FA unit (dense panel
+lines, hard edges, visible weapons, a busy texture) the content units are smooth-shaded kit
+primitives with flat colour fields, few visible weapons and little motion in play (most have
+only idle / move / death clips; 4 fire clips per faction; no turret aim or recoil).
+No gameplay change in this arc: blueprints' gameplay values, footprints and hitboxes stay, so
+`RULES_VERSION` and all golden hashes stay. Every asset stays original (no FA assets reused
+or traced; FA is only the bar for detail density and motion).
+
+### Phase 184 — Art standard, animation runtime and pilot units (claimed 2026-12-12)
+- Measure the gap: an `art-audit` tool that scores a unit's mesh and textures (hard-edge
+  share, triangle and silhouette detail, texture detail density, visible weapon geometry,
+  animation coverage: move, turret aim, recoil / fire, build, death) and reports FA units
+  from the local install next to content units. Thresholds come from the FA numbers.
+- Raise the kit: hard-edge / bevel shading, panel lines, greebles, wear and emissive detail
+  in the three `*_common.py` kits and the texture bake, per `docs/ART_STYLE.md` (Bloom may
+  stay organic, but with ridges, plates, veins and segment joints instead of smooth blobs).
+- Animation runtime: content units get turret aim, barrel recoil, fire and build animation,
+  and move cycles that read at play zoom, through the same paths FA units use.
+- Pilot: three units per faction (a T1 land unit, a structure, and one air or naval unit)
+  rebuilt to the standard, with before / after renders at close and play zoom next to an FA
+  unit of the same role, for the owner's look check.
+- Exit: the nine pilot units pass `art-audit` at FA-derived thresholds; before / after
+  sheets exist; content package verifies; no sim hash moves.
+
+### Phase 185 — Bloom roster to the art standard (planned; after the owner accepts the 184 pilot)
+### Phase 186 — Rustborn roster to the art standard (planned; after the owner accepts the 184 pilot)
+### Phase 187 — Lattice roster to the art standard (planned; after the owner accepts the 184 pilot)
+- Each: every unit of the faction rebuilt with the Phase 184 kit and animation set;
+  `art-audit` green for the whole roster; icons regenerated where the silhouette changed;
+  readability audit (Phase 140) still green.
