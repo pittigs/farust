@@ -1876,6 +1876,126 @@ def salvage_carrier(b):
         b.cyl([x, D + 0.05, z], [x, D + 0.056, z], 0.03, 0.03, GN, "body", upto=1, sides=8, caps=False)
 
 
+# =============================================================================================
+# Experimental (batch 6)
+# =============================================================================================
+
+
+def scrap_leviathan(b):
+    """Experimental: a moving scrapyard. Three tracked segments (`body` bow, `seg_mid`,
+    `seg_rear`): heavy twin bow cannons on a slewing mount (`turret`) flanked by two cassettes, a
+    glowing open smelting pit amid-deck under a twin-arch gantry bridge crane, two magnet cranes
+    swinging out to wrecks, and a rear roll-off ramp (`ramp`) with the engine stacks."""
+    b.bone("root", None, [0.0, 0.0, 0.0])
+    b.bone("body", "root", [0.0, 0.10, 0.30])
+    b.bone("seg_mid", "body", [0.0, 0.10, 0.12], tag="debris")
+    b.bone("seg_rear", "seg_mid", [0.0, 0.10, -0.32], tag="debris")
+    nxt = rc.tracks186(b, 0.40, 0.0, 0.10, 0.18, 0.78, 0.12, wheels=4, names=("track_fl", "track_fr"), fender=TM, fender_len=0.40)
+    nxt = rc.tracks186(b, 0.40, 0.0, 0.10, -0.30, 0.12, 0.12, wheels=3, parent="seg_mid", names=("track_ml", "track_mr"), first=nxt,
+                       fender=TM, fender_len=0.40)
+    rc.tracks186(b, 0.40, 0.0, 0.10, -0.80, -0.36, 0.12, wheels=3, parent="seg_rear", names=("track_rl", "track_rr"), first=nxt,
+                 fender=TM, fender_len=0.40)
+    # Bow segment: armoured hull with a raked glacis.
+    b.box([0.0, 0.13, 0.48], (0.33, 0.05, 0.30), GN, "body", bev=0.02, trim=WE, mats={"+y": GB, "+x": CB, "-x": CB})
+    b.box([0.0, 0.20, 0.44], (0.34, 0.025, 0.26), CA, "body", upto=2, bev=0.014, trim=WE, taper=(0.94, 0.92),
+          mats={"+y": TM, "+x": CB, "-x": PR})
+    b.box([0.0, 0.16, 0.77], (0.30, 0.014, 0.08), TM, "body", upto=2, bev=0.008, pitch=-0.55, trim=WE)
+    for sx in (1.0, -1.0):
+        b.box([sx * 0.21, 0.231, 0.58], (0.09, 0.004, 0.10), TM, "body", upto=2, trim=WE)
+        b.box([sx * 0.30, 0.24, 0.66], (0.03, 0.02, 0.03), GN, "body", upto=1, mats={"+z": LP})
+    # Heavy twin bow cannons on a slewing mount.
+    rc.collar186(b, [0.0, 0.225, 0.40], 0.20, 0.03)
+    rc.turret186(b, "body", [0.0, 0.255, 0.36], k=1.5, style="howitzer", barrels=2, blen=0.32, br=0.028, top=CA, side=CB)
+    for sx in (1.0, -1.0):
+        b.box([sx * 0.33, 0.38, 0.32], (0.04, 0.06, 0.12), GN, "turret", upto=2, bev=0.01, trim=WE, mats={"+y": CT, "+x": GR, "-x": GR})
+        b.box([sx * 0.20, 0.50, 0.22], (0.05, 0.025, 0.06), CB, "turret", upto=1, bev=0.008, trim=WE, mats={"+y": TM})
+        b.cyl([sx * 0.25, 0.44, 0.10], [sx * 0.25, 0.44, 0.50], 0.02, 0.02, ST, "turret_pitch", upto=1, sides=6)
+    b.box([0.0, 0.52, 0.18], (0.10, 0.03, 0.05), GN, "turret", upto=1, bev=0.008, mats={"-z": GR, "+y": GB})
+    for i, sx in enumerate((1.0, -1.0)):
+        rc.collar186(b, [sx * 0.24, 0.22, 0.66], 0.07, 0.016)
+        rc.turret186(b, "body", [sx * 0.24, 0.236, 0.66], k=0.7, sfx="_%02d" % (i + 3), style="cassette", blen=0.26, br=0.018,
+                     top=GB, side=CA, smoke=False, first_muzzle=3 + i)
+    # Mid segment: the smelting pit under the gantry.
+    b.box([0.0, 0.13, -0.09], (0.34, 0.05, 0.20), GN, "seg_mid", bev=0.02, trim=WE, mats={"+y": GB, "+x": CB, "-x": CB})
+    for (dx, dz, hx, hz) in ((0.0, 0.10, 0.22, 0.012), (0.0, -0.28, 0.22, 0.012), (0.22, -0.09, 0.012, 0.19), (-0.22, -0.09, 0.012, 0.19)):
+        b.box([dx, 0.22, dz], (hx, 0.045, hz), CB, "seg_mid", upto=2, trim=WE, mats={"+y": CT})
+    b.box([0.0, 0.19, -0.09], (0.21, 0.006, 0.18), FU, "seg_mid", upto=2)
+    for i, (x, z) in enumerate(((0.08, -0.02), (-0.10, -0.15), (0.05, -0.20))):
+        b.box([x, 0.20, z], (0.05, 0.02, 0.04), (SO, ST, PR)[i], "seg_mid", upto=1, bev=0.006, yaw=0.4 * i, roll=0.2)
+    b.bone("pit", "seg_mid", [0.0, 0.19, -0.09])
+    rc.gantry186(b, "seg_mid", 0.30, -0.30, 0.12, 0.18, 0.62, w=0.026, team=True, arches=2, trolley=True, k=1.0)
+    for sx in (1.0, -1.0):
+        b.box([sx * 0.34, 0.20, 0.02], (0.02, 0.06, 0.08), GN, "seg_mid", upto=1, bev=0.006, mats={"+y": TM})
+        b.box([sx * 0.29, 0.185, -0.12], (0.04, 0.006, 0.15), TM, "seg_mid", upto=2, trim=WE)
+    # Magnet cranes on the mid segment's flanks.
+    for i, sx in enumerate((1.0, -1.0)):
+        rc.crane186(b, "seg_mid", [sx * 0.34, 0.18, -0.24], k=1.4, head="hook", boom=0.40, jib=0.20, boom_up=0.55,
+                    jib_down=-1.1, team=False, prefix="crane_%s" % ("l" if sx > 0 else "r"), build=False)
+    # Rear segment: engine blocks, stacks, the ramp.
+    b.box([0.0, 0.14, -0.55], (0.33, 0.06, 0.22), GN, "seg_rear", bev=0.02, trim=WE, mats={"+y": GB, "+x": CB, "-x": CB})
+    for sx in (1.0, -1.0):
+        b.box([sx * 0.20, 0.25, -0.50], (0.11, 0.06, 0.12), CB, "seg_rear", upto=2, bev=0.012, trim=WE,
+              mats={"+y": TM, "+x": GR, "-x": GR})
+        for j, z in enumerate((-0.44, -0.56)):
+            rc.stack186(b, [sx * 0.20, 0.31, z], 0.20, 0.035, "seg_rear", upto=2, lod_bias=0)
+        b.box([sx * 0.20, 0.312, -0.62], (0.08, 0.004, 0.04), TM, "seg_rear", upto=2, trim=WE)
+    b.bone("exhaust_01", "seg_rear", [0.20, 0.52, -0.44])
+    b.bone("ramp", "seg_rear", [0.0, 0.16, -0.77])
+    b.box([0.0, 0.10, -0.86], (0.18, 0.012, 0.10), GN, "ramp", bev=0.006, trim=CT, pitch=0.55, mats={"+y": TR})
+    for sx in (1.0, -1.0):
+        b.box([sx * 0.18, 0.11, -0.86], (0.012, 0.025, 0.10), CT, "ramp", upto=1, pitch=0.55)
+    b.box([0.0, 0.30, -0.32], (0.05, 0.035, 0.05), GN, "seg_rear", upto=1, mats={"+y": LP})
+    rc.antenna186(b, "body", [-0.28, 0.24, 0.30], 0.36, "antenna_01")
+    radar186(b, "seg_rear", [0.0, 0.33, -0.36], 0.16, 0.10)
+    # Flak basket over the engine deck, and cheek armour on the bow mount.
+    rc.collar186(b, [0.0, 0.20, -0.64], 0.09, 0.02)
+    rc.turret186(b, "seg_rear", [0.0, 0.22, -0.64], k=1.0, sfx="_05", style="flak", barrels=4, blen=0.20, br=0.014,
+                 top=TM, side=CB, smoke=False, first_muzzle=5)
+    for sx in (1.0, -1.0):
+        b.box([sx * 0.25, 0.34, 0.46], (0.03, 0.09, 0.16), CA, "turret", upto=2, bev=0.012, trim=WE, taper=(1.0, 0.8),
+              mats={"+y": TM, "+x": GR, "-x": GR})
+        b.box([sx * 0.13, 0.47, 0.34], (0.07, 0.006, 0.09), TM, "turret", upto=2, trim=WE)
+
+
+def leviathan_clips(rig, S):
+    def move(t, dur=1.6):
+        w = 2.0 * math.pi * t / dur
+        pose = {"body": P(rig, S, "body", [0.0, 0.006 * abs(math.sin(2.0 * w)), 0.0],
+                          ak.qeuler(pitch=math.radians(1.2) * math.sin(2.0 * w), roll=math.radians(0.8) * math.sin(w))),
+                "seg_mid": P(rig, S, "seg_mid", q=ak.qeuler(yaw=math.radians(3.0) * math.sin(w), pitch=-math.radians(1.5) * math.sin(2.0 * w + 1.0))),
+                "seg_rear": P(rig, S, "seg_rear", q=ak.qeuler(yaw=math.radians(4.0) * math.sin(w + 0.8), pitch=math.radians(1.5) * math.sin(2.0 * w + 2.0))),
+                "gantry_trolley": P(rig, S, "gantry_trolley", [0.0, 0.0, 0.05 * math.sin(w)]),
+                "dish": P(rig, S, "dish", q=ak.quat_axis([0.0, 1.0, 0.0], 3.0 * w)),
+                "antenna_01": P(rig, S, "antenna_01", q=ak.qeuler(pitch=-math.radians(12.0) * (0.6 + 0.4 * math.sin(2.0 * w))))}
+        for n in ("crane_l_hook", "crane_r_hook", "gantry_hook"):
+            pose[n] = P(rig, S, n, q=ak.qeuler(pitch=-math.radians(10.0) * (0.6 + 0.4 * math.sin(2.0 * w)), roll=math.radians(6.0) * math.sin(w)))
+        for i, n in enumerate(rig.tags.get("track", [])):
+            pose[n] = P(rig, S, n, [0.0, 0.004 * (1 if i % 2 else -1) * math.sin(4.0 * w), 0.0])
+        return pose
+
+    def idle(t, dur=6.0):
+        w = 2.0 * math.pi * t / dur
+        pose = {"dish": P(rig, S, "dish", q=ak.quat_axis([0.0, 1.0, 0.0], w)),
+                "gantry_trolley": P(rig, S, "gantry_trolley", [0.0, 0.0, 0.10 * math.sin(w)]),
+                "gantry_hook": P(rig, S, "gantry_hook", [0.0, -0.05 * (0.5 - 0.5 * math.cos(2.0 * w)), 0.0]),
+                "pit": P(rig, S, "pit", [0.0, 0.004 * math.sin(3.0 * w), 0.0])}
+        for i, side in enumerate(("l", "r")):
+            pose["crane_%s_yaw" % side] = P(rig, S, "crane_%s_yaw" % side, q=ak.qeuler(yaw=math.radians(30.0) * math.sin(w + i * math.pi)))
+            pose["crane_%s_boom" % side] = P(rig, S, "crane_%s_boom" % side, q=ak.qeuler(pitch=-math.radians(8.0) * (0.5 - 0.5 * math.cos(2.0 * w + i))))
+        return pose
+
+    def fire(t, dur=0.6):
+        u = ak.clamp(t / dur, 0.0, 1.0)
+        kk = math.sin(u * math.pi / 0.15) if u < 0.15 else math.exp(-(u - 0.15) * 5.0) * math.cos((u - 0.15) * 4.0) * (1.0 - u)
+        pose = {"body": P(rig, S, "body", [0.0, -0.004 * kk, -0.012 * kk], ak.qeuler(pitch=math.radians(2.0) * kk))}
+        for n in ("barrel_01", "barrel_02"):
+            if n in rig.gpos:
+                pose[n] = P(rig, S, n, [0.0, 0.0, -0.06 * max(0.0, kk)])
+        return pose
+
+    return {"move": (1.6, move), "idle": (6.0, idle), "fire": (0.6, fire)}
+
+
 # Roster value gains over the Phase 184 bake: brighter flank rust (more faction orange on the
 # sides) and tread-plate decks; per-unit `gains` override.
 ROSTER_GAINS = {rc.R_CORTEN_B: 0.38, rc.R_GUN_B: 0.45, rc.R_STEEL: 0.85}
@@ -1957,6 +2077,9 @@ UNITS = {
                                        lods=4, seed=650),
     "rustborn_salvage_carrier": dict(fn=salvage_carrier, S=2.2, cls="acu", name="Salvage carrier", kind="naval", armed=True,
                                      lods=4, seed=660),
+    # Batch 6: experimental.
+    "rustborn_scrap_leviathan": dict(fn=scrap_leviathan, S=3.9, cls="experimental", name="Scrap leviathan", kind="ground",
+                                     armed=True, lods=4, seed=710, extra=leviathan_clips, death=2.4),
 }
 
 
