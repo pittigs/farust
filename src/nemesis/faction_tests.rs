@@ -354,8 +354,14 @@ fn env_or<T: std::str::FromStr>(key: &str, default: T) -> T {
 /// 4/15 above hard. Every Nemesis game replays to its hash, and the newest game of each
 /// run re-plays from its header alone.
 ///
-/// About 10 minutes on 14 threads, so it is not part of the default run:
+/// About 7 minutes on 14 threads, so it is not part of the default run:
 /// `cargo test --release phase138_exit -- --ignored --nocapture` (`FARUST_P138_THREADS`).
+///
+/// Measured 2026-12-12 (docs/PLAN.md, Phase 138): this test FAILS — the exit holds for
+/// Rustborn only. Every replay check passes; against this stand-in `hard` itself already
+/// wins over half its games for six factions, so "starts at <= 50 %" cannot hold there,
+/// and Bloom (72 %) and Lattice (78 %) stay under 80 % in games 13-15.
+
 #[test]
 #[ignore]
 fn phase138_exit_nemesis_climbs_for_each_faction() {

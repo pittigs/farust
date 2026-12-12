@@ -107,6 +107,12 @@ row then shows *SET BY FARUST_…*). Everything else is env-only.
 | `FARUST_PROBE135_RUNS` | Phase 135 probe: cold-start learning runs per learner |
 | `FARUST_PROBE135_GAMES` | Phase 135 probe: games per learning run |
 | `FARUST_PROBE135_SEED` | Phase 135 probe: base match seed (51000; 41000 = the Phase 134 seeds) |
+| `FARUST_P138_FACTIONS` | Phase 138 probe (`faction138_probe`, ignored test): AI factions, comma-separated (default all seven) |
+| `FARUST_P138_RUNS` | Phase 138 probe: cold-start learning runs per faction (6) |
+| `FARUST_P138_GAMES` | Phase 138 probe: games per learning run (15) |
+| `FARUST_P138_SEED` | Phase 138 probe: base match seed (61000 = the calibration seeds; 41000 = the exit seeds) |
+| `FARUST_P138_HARD_ONLY` | Phase 138 probe: set to play only the plain hard learner |
+| `FARUST_P138_THREADS` | Phase 138 probe and exit test: worker threads (6) |
 | `FARUST_GOLDEN_OUT` | golden-hash tests record their values in this directory instead of asserting (scripts/golden-rebaseline.sh) |
 
 ### Rendezvous server process (env-only)
