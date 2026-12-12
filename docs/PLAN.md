@@ -8826,7 +8826,8 @@ challenge solutions gold). 1 thread == 8 threads: all challenge hashes identical
   5 units over an 80-unit move although they are faster than the formation. Sim-side
   (`formation.rs` catch-up); for Phase 152 to decide. Phase 152 (2026-12-12): cause found
   (the slowest member starts behind its slot and can never close it), FA's rule not in the
-  install's data; still open.
+  install's data. Fixed in Phase 152 rules 34 with farust's own catch-up rule (RMS 0.00 /
+  0.00).
 - For Phase 152 (sim): hover / VTOL aircraft still move straight at their point while the
   hull turns (sideways slide at queued corners; FA flies the turn); units stopping in
   range of a build / reclaim / attack target still halt from speed in one tick. Both done in
@@ -8838,7 +8839,7 @@ challenge solutions gold). 1 thread == 8 threads: all challenge hashes identical
   bones are not driven separately.
 - FA's engine reset time for mobile turrets is not in the Lua; farust keeps its 4 s hold.
 
-### Phase 152 — Gameplay parity leftovers (partial 2026-12-12: items 1–5, 7 and two Phase 151 leftovers done — hover / VTOL corners in rules 32; item 6 measured, not adopted; formation catch-up drift: second attempt claimed 2026-12-12 by owner decision; rules 32)
+### Phase 152 — Gameplay parity leftovers (partial 2026-12-12: items 1–5, 7 and three Phase 151 leftovers done — hover / VTOL corners in rules 32, formation catch-up drift in rules 34 (farust design); item 6 measured, not adopted; rules 34)
 - Small known gaps against FA collected during 97, 144 and 145, done together so replays
   break once: the ACU death nuke's outer ring (5000 damage to radius 40); energy and mass
   stall scaling everything proportionally instead of all-or-nothing upkeep; adjacency
@@ -8931,8 +8932,9 @@ tolerance (`docs/balance/phase152_gameplay_parity.txt`; test
    (`MaxBrake`, never onto a blocked cell). Row: UEL0201 braking distance (ref 1.70 m =
    `MaxSpeed² / 2 MaxBrake`, engine 1.53 m, within one tick). Done 2026-12-12 (rules 32):
    hover / VTOL aircraft fly queued corners instead of sliding sideways (see *Movement
-   leftovers* below). **Open:** Cybran / Bloom formation catch-up drift (cause found, FA's
-   rule not established; see below).
+   leftovers* below). Done 2026-12-12 (rules 34): the Cybran / Bloom formation catch-up
+   drift (farust design, FA's rule not established; see *Formation catch-up drift, second
+   attempt* below).
 
 **FA vs FA** (hard AI, 5 maps × seeds 1–20 × 2 sides = 200 games per pairing; win % of the
 first faction; per-game results with hashes in `docs/balance/phase152_{uef,cybran,aeon}_ff_seeds1-20.json`;
@@ -9065,7 +9067,8 @@ field name (`RUnitBlueprintAir`, `RUnitBlueprintPhysics`), and `lua/formations.l
    Bloom / Rustborn sky pods and rotors 1.00 → 1.03), `UAA0310` jerk 1.00 → 1.03; the same
    three rows fail before and after (`UEL0106` foot slide, render-side; the Cybran / Bloom
    group shape).
-2. *Cybran / Bloom formation catch-up drift — open; cause found, FA's behaviour not
+2. *Cybran / Bloom formation catch-up drift — open in rules 32 (fixed in rules 34, see
+   *Formation catch-up drift, second attempt* below); cause found, FA's behaviour not
    established.* Traced in `motion-audit --groups`: it is not a member that falls behind
    during the move. The formation marches at its slowest member's speed and its anchor starts
    far enough forward that nobody begins *ahead* of its moving slot, so members that start
@@ -9122,8 +9125,189 @@ rules-31 base build shows no change), so the baseline was refreshed with
 values — three refresh runs on this busy machine gave −1 / −6 / −4 %, machine state, not
 code; the middle run is committed, no slowdown absorbed). `motion-audit --all`: see movement leftover 1.
 
+**Formation catch-up drift, second attempt (rules 33 → 34, 2026-12-12; owner decision: adopt
+only if every faction stays inside the 5 % overshoot limit and the drift is measurably
+reduced).** Branch `t3/formation-catchup-drift` from `roadmap-28-57` `cf88180`.
+`RULES_VERSION` 33 → 34; legacy entry 33 → `cf88180` (the last rules-33 commit; re-point it
+if more rules-33 merges land first). `PROTOCOL_VERSION` unchanged. `sim-run --ticks 10000
+--hash` unchanged (`35db8f2bd7a6faf2`: the Phase 4 synthetic sim has no formations); all six
+golden pins unchanged (`scripts/golden-rebaseline.sh`: only the `rules` line moves — the two
+pinned 3 000-tick AI games never create a formation, so the formation hash block, which now
+also mixes the pace, is never reached). Measurement: `motion-audit --groups` (per faction,
+up to nine T1–T2 land units in a 3 × 3 block, one 80 m move; shape RMS = drift of the
+members' offsets between 25 % and 85 % of the move, push overshoot = peak ground speed over
+`MaxSpeed`, limit 5 %).
+
+*What is FA's and what is not.* FA's engine rule for members out of position is not in the
+install's data (Phase 152 movement leftover 2: `formations.lua` only returns slot tables;
+the DLL's strings say nothing about formation speed or catch-up). Everything below is
+farust's own design. It uses only blueprint values the game already loads: `MaxSpeed`
+(speed matching to the slowest member, as before) and `MaxBrake` (the catch-up bound). The
+constants (`d / 10` catch-up, half-speed floor, 12-spacing reach, 10-spacing route) are
+farust's. No faction, unit or weapon data changed.
+
+*Baseline (rules 33, `cf88180`), reproduced:* shape RMS UEF 1.02, Cybran 1.92 (fail),
+Aeon 1.07, Seraphim 0.62, Bloom 1.97 (fail), Lattice 0.10, Rustborn 1.70; push overshoot
+≤ 0.6 %; jitter ≤ 0.22 reversals per member. *The rejected first candidate* (anchor slows
+so that a member more than one spacing behind closes at `lag / 10`, floor half speed) was
+never committed. Three readings of its description (closing relative to the member's own
+speed, relative to the formation speed, on the forward lag or on the distance) all give
+shape ≤ 0.47 and overshoot ≤ 1.7 % on rules 33 (rules 32 at `efa6c29`, where it was
+measured, has the same movement code). **Its 12.4 % Bloom overshoot was not reproduced**, so
+the exact rejected variant is unknown. The failure mode it describes (pushes on members
+that stand waiting) does reproduce with approach A below.
+
+*Approaches tried* (shape RMS / push overshoot per faction, standard audit):
+
+| approach | UEF | Cybran | Aeon | Seraphim | Bloom | Lattice | Rustborn | verdict |
+|---|---|---|---|---|---|---|---|---|
+| base (rules 33) | 1.02 / 0.6 % | **1.92** / 0.2 % | 1.07 / 0.0 % | 0.62 / 0.2 % | **1.97** / 0.6 % | 0.10 / 0.0 % | 1.70 / 0.5 % | drift fails |
+| A: capped speed bonus (`min(speed / 4, d / 10)` above the slot, anchor paced by it) | 0.00 / 0.0 % | **1.77** / 0.4 % | 0.01 / 0.1 % | 0.04 / 0.2 % | 1.69 / **11.7 %** | 0.01 / 0.1 % | 1.25 / 0.4 % | rejected |
+| A with cap `speed / 8` | 2.09 / **12.9 %** | 2.70 / **9.7 %** | 1.72 / 0.0 % | 1.99 / 0.2 % | 2.91 / **20.0 %** | 0.01 / 0.1 % | 2.44 / 0.4 % | rejected |
+| B: anchor starts where the slowest members are on their slot, members ahead yield forward | 0.35 / 0.5 % | 0.31 / 0.9 % | 0.13 / 0.0 % | 0.62 / 0.2 % | **1.90** / 0.3 % | 0.10 / 0.0 % | 0.00 / 0.1 % | rejected (Bloom drift) |
+| C: anchor paces by `MaxBrake`-bounded catch-up, members match the anchor's pace, members ahead yield forward | 0.00 / 1.7 % | 0.00 / 0.4 % | 0.01 / 0.0 % | 0.01 / 0.2 % | 0.00 / 0.6 % | 0.01 / 0.1 % | 0.00 / 0.0 % | passes |
+| C + anchor pace rate-limited by the slowest `MaxAcceleration` / `MaxBrake` | 0.00 / 1.6 % | 0.00 / 0.4 % | 0.01 / 0.0 % | 0.01 / 0.2 % | 0.00 / 2.7 % | 0.01 / 0.1 % | 0.00 / 0.0 % | dropped (no gain, Bloom higher) |
+| C with floor ¾ speed | 0.00 / 0.5 % | 1.03 / 0.5 % | 0.01 / 0.0 % | 0.03 / 0.2 % | 1.00 / 0.7 % | 0.01 / 0.1 % | 2.14 / 0.5 % | dropped (halves the drift only) |
+| **adopted: C + guards, pace applied one tick later** | **0.00 / 0.8 %** | **0.00 / 0.4 %** | **0.01 / 0.3 %** | **0.01 / 0.2 %** | **0.00 / 1.5 %** | **0.01 / 0.1 %** | **0.00 / 0.0 %** | **adopted** |
+
+Jitter is 0.00 for every faction in the adopted rule (base up to 0.22). `motion-audit` over
+every unit: 1 failure left (`UEL0106` foot slide, render-side, as before), down from 3.
+
+*The adopted rule* (`step_formations`, `Formation::member_slot`, `formation_catch_up`):
+1. A member behind its moving slot may run `catch_up(d) = min(d / 10, braking speed to the
+   slot within d with its MaxBrake)` per tick faster than the **anchor's actual pace**. Before,
+   it was faster than the formation's top speed, so members did not match a slowed anchor.
+2. The anchor paces for laggards: each member behind its slot in the open (clear grid line
+   to it), within `min(depth + 4, 12)` spacings of it, holds the next tick's anchor step to
+   `its MaxSpeed − catch_up(its lag beyond this tick's step)`. The step is never below half
+   the formation speed. The slowest member can now close a start lag.
+3. Full speed, no pacing, while any member's lateral offset is squeezed (a choke: a
+   column must not be slowed by the queue behind it) or while the anchor has less than 10
+   spacings of route left. On a short move (a gather) members finish to their exact slots
+   once the anchor has arrived anyway.
+4. A member ahead of its slot keeps driving along the route, slower than the slot by the
+   share of a spacing it is ahead. Before, a member less than half a spacing ahead turned
+   back onto its slot and one further ahead stood still, which is what crowd pushes then
+   carried past `MaxSpeed`. A full spacing or more ahead, or with no clear line forward, it
+   still waits.
+5. The pace is decided from the same slot frames that set this tick's member targets and
+   applied on the next tick (one tick of controller latency). This keeps `move.formations` at
+   one slot computation per member.
+
+Guards 2 (reach cap) and 3 (short route) were added after the first adopted version stalled a
+synthetic match. The hard AI re-issues a short gather move to a ~500-unit blob about every 100
+ticks. Those formations are ~450 m deep, so `depth + 4 spacings` covered everyone and the
+anchor crawled at half speed. The gather never finished before the next re-issue, and the
+Lattice-vs-Cybran match (`phase126_lattice_ai_match_is_deterministic_on_1_and_n_threads`)
+never ended (60 000 ticks; base ends at 31 634). It finishes again with the guards.
+
+*Stress scenarios* (temporary `motion-audit --groups` variants, not committed; jitter /
+push overshoot / shape; base → adopted):
+- *rows reversed* (slowest units spawned in front): base Bloom overshoot **20.0 %**, shape up to
+  2.29; adopted overshoot ≤ 0.5 %, shape ≤ 0.01, jitter 0.
+- *sideways move* (block moves 90° to its layout): base Bloom **9.5 %**, shapes up to 3.30;
+  adopted shapes ≤ 1.47, overshoot ≤ 0.9 % except **UEF 5.2 %** (base 0.4 %). That is one
+  tick at tick 17: a UEL0104 at full speed is pushed sideways by a DEL0204 crossing its lane
+  while the block wheels round. The Phase 151 push limit (no forward push, sideways ≤ 0.3 ×
+  speed) is applied against last tick's velocity (`u.vel` is set at the end of the tick), so
+  a turning unit can still gain a few percent. That is a push-model limit, not the catch-up
+  rule; not changed here.
+- *order re-issued at 25 %*: as the standard move (shape ≤ 0.05, overshoot ≤ 1.5 %).
+- *180° reversal at 25 %* (goal at x = 24): overshoot ≤ 1.5 % (base ≤ 3.5 %), jitter ≤ 1.0 (base
+  ≤ 0.89); shape is meaningless here (the block re-ranks).
+- *180° reversal towards the map edge* (goal at x = 0): base Bloom overshoot **12.0 %**; adopted
+  overshoot ≤ 3.3 %, but jitter over the limit of 1 for Bloom **16.8**, Lattice 1.5, Rustborn
+  1.67 (base ≤ 1.2). Cause: slots behind a goal at the map edge are clamped onto each other,
+  so two members share one moving slot and push each other sideways every tick (Bloom Gnat and
+  Carapace). That is a pre-existing slot-layout bug, open below.
+
+*Choke throughput* (`choke-bench`, 1 thread == 4 threads everywhere; ratio = actual / ideal
+stream, exit ≤ 1.2; base → adopted): mixed 0.979 → 1.059, attack-move 0.979 → 1.059,
+tanks-only **1.609 (FAIL) → 1.053**, choke 2 0.947 → 1.029, choke 1 tanks 0.951 → 0.811, seed
+7 0.983 → 1.061, seed 11 0.985 → 1.051, 60 units 0.984 → 1.065. A mixed 200-unit march
+takes ~8 % longer (the anchor waits for laggards); no stuck units, 0 unit-ticks on blocked
+cells. `move-soak` SCMP_012 / SCMP_013 seed 1: 0 stuck, 0 blocked, 1 == 4 threads.
+
+*Performance.* `sim_battle` frame time base 1.102 → 1.139 ms (+3.3 %; interleaved base / head
+runs pinned to core 0, three pairs each). The scene plays differently (hash changes,
+`move.formations` 0.08 → 0.13 ms of it). A first version that sized the pace in a separate pass
+cost +5.8 %; deciding it from the target pass and skipping line checks that could not lower
+the pace brought it here. `perf-budget --check` against the rules-32 baseline: PASS on two runs (`sim_battle` 1.059 → 1.139 / 1.142 ms, +7.5 / +7.8 %, of which
+the unchanged rules-33 build accounts for ~4 % on this busy machine today; all four scene
+hashes change, `menu_shell` because the menu prints the rules version). The baseline is
+not refreshed here.
+
+*FA vs FA* (hard AI, 5 maps × seeds 1–20 × 2 sides = 200 games per pairing; win % of the
+first faction; per-game results with hashes in `docs/balance/phase152_{uef,cybran,aeon}_ff_seeds1-20_rules34.json`;
+the rules-33 base reproduces the rules-32 files bit for bit, 0 of 1 200 hashes differ):
+
+| pairing | rules 33 (base `cf88180`) | rules 34 | games with a different hash | outcomes changed | seeds 21–40: rules 33 → 34 |
+|---|---|---|---|---|---|
+| UEF beats Cybran | 1.0 (2-198-0) | 0.5 (1-199-0) | 200 | 3 | — |
+| UEF beats Aeon | 10.5 (21-178-1) | 12.5 (25-174-1) | 200 | 25 | 14.0 → 13.0 |
+| UEF beats Seraphim | 32.0 (64-131-5) | 32.0 (64-133-3) | 200 | 60 | 32.0 → 35.0 |
+| Cybran beats Aeon | 90.5 (181-19-0) | 87.5 (175-25-0) | 200 | 28 | 85.5 → 89.5 |
+| Cybran beats Seraphim | 100.0 (200-0-0) | 100.0 (200-0-0) | 200 | 0 | — |
+| Aeon beats Seraphim | 87.0 (174-26-0) | 86.0 (172-26-2) | 200 | 25 | — |
+| UEF mirror (first army) | 37.0 (74-122-4) | 36.0 (72-126-2) | all (100 compared by game key) | 31 of 100 | — |
+
+Every game changes: AI armies move as formations all game. Two pairings move by more than
+1 point on seeds 1–20, and both swing back on fresh seeds 21–40. UEF vs Aeon is +2.0 then
+−1.0, so +0.5 pooled over 400 games. Cybran vs Aeon is −3.0 then +4.0, so +0.5 pooled. UEF vs
+Seraphim is 0.0 then +3.0, so +1.5 pooled. That is the noise of re-rolled games (binomial SE
+of a 200-game difference: 3–5 points), not a measurable shift. Reported, not tuned. Earlier
+variants measured the same way: C without guards, UEF vs Aeon / Seraphim +5.5 / +6.5 on seeds
+1–20 and −3.0 / −0.5 on seeds 21–40; C with guards and same-tick pace +3.0 / +3.5, then +2.0 /
+−1.5.
+
+*Tests.* `formation_slowest_member_closes_a_start_lag` replaces
+`open_formation_slowest_member_never_closes_a_start_lag`. Same setup: a 3 m/s member ranked
+from the back into the front row, 12.7 m behind at 3 s. It is now on its slot by 30 s (8 mm;
+rules 33: 17.1 m), with every member ≤ 105 % of its top speed in every tick and no reversal.
+`formation_far_straggler_does_not_slow_the_block` (a same-speed straggler 80 m behind
+does not hold the formed block back). Coach exit suite
+(`phase105_exit_20_synthetic_games_flag_injected_mistakes`): two synthetic games now end
+before their injected idle window closes (case 5 at 05:46, case 18 at 05:41). Their
+synthetic injections moved earlier: case 5 idle 04:00 → 03:00; case 18 idle 06:00 → 01:30
+and overflow 03:30 → 04:30 (it starts at 04:10), as rules 31 did for case 1. The FA-map suite
+is unchanged.
+
+`hard_ai_fields_the_conduit_gates_and_wells_with_the_income_for_it` (synthetic Lattice,
+invulnerable enemy commander): the army loses most of its units around 08:00–10:00 under the
+new rule and rebuilds, so the Conduit, two gates and a transit come at tick 33 610 instead of
+22 580. Its tick cap moved 30 000 → 40 000.
+
+Nemesis exits on the final rule: `phase134_exit_nemesis_climbs_and_every_game_replays`
+early 9/18, late 18/18, hard control 8/15 (base 9/18, 17/18, 7/15);
+`phase135_guard_keeps_the_phase134_climb` early 9/18, late 18/18 (base 9/18, 17/18). Both
+pass. Both fixtures sit exactly on their "starts at ≤ 50 %" bound in base, so any movement
+change can flip them. An intermediate variant of this rule (guards, pace from the same tick)
+gave early 11/18 and failed. The orchestrator then decided to leave them red rather than touch
+`src/nemesis/` while Phase 183 re-tunes the hard AI, and to re-measure them at the merge after
+183. With the final rule they pass, and nothing under `src/nemesis/` changed. Re-check them
+after 183 anyway.
+
+**Checks (rules 34).** `cargo fmt --all --check` and `cargo clippy --release --all-targets
+--locked -- -D warnings` clean. `FA_PATH=/nonexistent cargo test --release --locked`: 1429
+passed, 0 failed, 13 ignored. `sim-run --ticks 10000 --hash` `35db8f2bd7a6faf2`
+(unchanged); `modding-ref --check` up to date; `platform-proof run` exit 0 (rules v34);
+`taskset -c 0 perf-budget --check tests/perf-budget-baseline.json` PASS (see Performance).
+`motion-audit --mod content/farust-content` (all units, FA install): 1 failure, `UEL0106`
+foot slide (render-side, unchanged); base: 3 (that row plus the Cybran / Bloom shape). Not
+run: the test suite with the FA install; owner feel check.
+
+**Unverified / open (catch-up).**
+- FA's own behaviour is still unknown. The rule above is farust's; side-by-side clips against
+  FA captures were not made (no capture available headless).
+- The 12.4 % overshoot of the first candidate was not reproduced (its code was never
+  committed).
+- Push limit against last tick's velocity (sideways stress case above, UEF 5.2 %).
+- Slots behind a goal near the map edge are clamped onto each other (two members, one slot);
+  pre-existing, visible as jitter in the map-edge stress case.
+- Content factions vs Phase 127's band were not re-measured for rules 34 (FA-vs-FA only).
+
 **Open.**
-- Item 6; the formation catch-up drift (movement leftover 2 above); the four first-come
+- Item 6; the four first-come
   consumers above; the timed rings of `XSB2401` (applied at once); strategic nukes still skip friendly units (FA:
   `DamageArea(…, true, true)`); `MaxBuildDistance` engine default (item 5).
 - The farust AI over-commits (it starts projects regardless of its efficiency, where FA's own
