@@ -2128,7 +2128,8 @@ impl LuaVm {
                     na - (na / nb).floor() * nb
                 }
             }
-            ArithOp::Pow => na.powf(nb),
+            // Phase 182: platform-independent maths (`det_math`), never the host libm.
+            ArithOp::Pow => crate::det_math::pow(na, nb),
         };
         th.stack.push(Val::num(out));
         Ok(())
@@ -2605,19 +2606,24 @@ impl LuaVm {
             }
             NAT_MATH_SQRT => Ok(NativeResult::Values(vec![Val::num(a0.as_f64().unwrap_or(0.0).sqrt())])),
             NAT_MATH_POW => {
-                Ok(NativeResult::Values(vec![Val::num(a0.as_f64().unwrap_or(0.0).powf(a1.as_f64().unwrap_or(1.0)))]))
+                let (x, y) = (a0.as_f64().unwrap_or(0.0), a1.as_f64().unwrap_or(1.0));
+                Ok(NativeResult::Values(vec![Val::num(crate::det_math::pow(x, y))]))
             }
-            NAT_MATH_SIN => Ok(NativeResult::Values(vec![Val::num(a0.as_f64().unwrap_or(0.0).sin())])),
-            NAT_MATH_COS => Ok(NativeResult::Values(vec![Val::num(a0.as_f64().unwrap_or(0.0).cos())])),
-            NAT_MATH_TAN => Ok(NativeResult::Values(vec![Val::num(a0.as_f64().unwrap_or(0.0).tan())])),
+            // Phase 182: sim-side maths must not depend on the platform C library (`det_math`).
+            NAT_MATH_SIN => Ok(NativeResult::Values(vec![Val::num(crate::det_math::sin(a0.as_f64().unwrap_or(0.0)))])),
+            NAT_MATH_COS => Ok(NativeResult::Values(vec![Val::num(crate::det_math::cos(a0.as_f64().unwrap_or(0.0)))])),
+            NAT_MATH_TAN => Ok(NativeResult::Values(vec![Val::num(crate::det_math::tan(a0.as_f64().unwrap_or(0.0)))])),
             NAT_MATH_RAD => Ok(NativeResult::Values(vec![Val::num(a0.as_f64().unwrap_or(0.0).to_radians())])),
             NAT_MATH_DEG => Ok(NativeResult::Values(vec![Val::num(a0.as_f64().unwrap_or(0.0).to_degrees())])),
-            NAT_MATH_ATAN => Ok(NativeResult::Values(vec![Val::num(a0.as_f64().unwrap_or(0.0).atan())])),
-            NAT_MATH_ATAN2 => {
-                Ok(NativeResult::Values(vec![Val::num(a0.as_f64().unwrap_or(0.0).atan2(a1.as_f64().unwrap_or(1.0)))]))
+            NAT_MATH_ATAN => {
+                Ok(NativeResult::Values(vec![Val::num(crate::det_math::atan(a0.as_f64().unwrap_or(0.0)))]))
             }
-            NAT_MATH_LOG => Ok(NativeResult::Values(vec![Val::num(a0.as_f64().unwrap_or(1.0).ln())])),
-            NAT_MATH_EXP => Ok(NativeResult::Values(vec![Val::num(a0.as_f64().unwrap_or(0.0).exp())])),
+            NAT_MATH_ATAN2 => {
+                let (y, x) = (a0.as_f64().unwrap_or(0.0), a1.as_f64().unwrap_or(1.0));
+                Ok(NativeResult::Values(vec![Val::num(crate::det_math::atan2(y, x))]))
+            }
+            NAT_MATH_LOG => Ok(NativeResult::Values(vec![Val::num(crate::det_math::ln(a0.as_f64().unwrap_or(1.0)))])),
+            NAT_MATH_EXP => Ok(NativeResult::Values(vec![Val::num(crate::det_math::exp(a0.as_f64().unwrap_or(0.0)))])),
             NAT_MATH_RANDOM => {
                 let v = match args.len() {
                     0 => Val::num(self.next_rng_f64()),
@@ -5004,6 +5010,37 @@ mod tests {
         let mut host = TestHost { log: Vec::new() };
         let res = vm.call_sync(Val::Func(cl), Vec::new(), &mut host)?;
         Ok((res, host.log))
+    }
+
+    /// Phase 182: every transcendental a script can reach (`math.sin/cos/tan/atan/atan2/log/exp/
+    /// pow`, `^`) goes through `det_math`, so the probe's 9175 results are the same bits on
+    /// every platform. A different hash here means script maths changed: a rules change.
+    #[test]
+    fn lua_maths_probe_is_pinned_and_uses_det_math() {
+        let (hash, count, text) = run_maths_probe().unwrap();
+        assert_eq!(count, 9175);
+        assert_eq!(hash, 0xf4d7_7a75_f85a_76e4, "Lua maths probe moved");
+        assert!(text.starts_with("0,1,0,0,-inf,1,"), "{}", &text[..40]);
+        // Spot checks against det_math (and not the host) through the real VM.
+        let src = "return math.sin(1e22), math.cos(1e22), math.tan(1.5), math.atan(0.7), \
+                   math.atan2(-0.5, 3), math.log(10), math.exp(1), math.pow(2, 0.5), 10 ^ -0.3, 0 / 0";
+        let (vals, _) = run(src).unwrap();
+        use crate::det_math as d;
+        let want = [
+            d::sin(1e22),
+            d::cos(1e22),
+            d::tan(1.5),
+            d::atan(0.7),
+            d::atan2(-0.5, 3.0),
+            d::ln(10.0),
+            d::exp(1.0),
+            d::pow(2.0, 0.5),
+            d::pow(10.0, -0.3),
+        ];
+        for (i, w) in want.iter().enumerate() {
+            assert_eq!(vals[i].as_f64().unwrap().to_bits(), w.to_bits(), "result {i}");
+        }
+        assert!(vals[9].as_f64().unwrap().is_nan());
     }
 
     #[test]

@@ -536,13 +536,14 @@ fn run_math_and_mapgen_scenario(threads_list: &[usize]) -> Result<ScenarioResult
 /// probe a known, documented hazard rather than the sim's own contract.
 pub const ADVISORY_PREFIX: &str = "advisory.";
 
-/// The host libm functions the Lua VM exposes to map scripts (`math.sin` ... and `^`), which
-/// run inside the sim (`map_script`). Unlike `+ - * / sqrt` these are not correctly rounded,
-/// so glibc, musl, MSVC and Apple libm may differ in the last bit. One checkpoint per
-/// function (tick 1 = sin, 2 = cos, 3 = tan, 4 = atan, 5 = atan2, 6 = ln, 7 = exp, 8 = powf)
-/// so a diff names the function; tick 9 runs `lua_vm::MATHS_PROBE_SCRIPT` through the VM.
-/// Advisory: no stock scenario in this suite runs Lua.
-fn run_libm_probe_scenario() -> ScenarioResult {
+/// The maths a map script can reach (`math.sin` ... and `^`; map scripts run inside the sim via
+/// `map_script`). Phase 114 found these called the host libm, whose results differ between
+/// glibc, musl, MSVC and Apple; since Phase 182 they go through `det_math` and must give the
+/// same bits everywhere, so a difference here fails like any sim scenario. One checkpoint per
+/// function (tick 1 = sin, 2 = cos, 3 = tan, 4 = atan, 5 = atan2, 6 = ln, 7 = exp, 8 = pow) so
+/// a diff names the function; tick 9 runs `lua_vm::MATHS_PROBE_SCRIPT` through the VM itself
+/// (`farust platform-proof lua-maths --out FILE` lists its results for a diff).
+fn run_lua_maths_scenario() -> Result<ScenarioResult, String> {
     let t0 = Instant::now();
     // Exact f64 inputs: an integer LCG scaled by powers of two, plus hand-picked hard cases.
     let mut inputs: Vec<f64> = vec![
@@ -565,16 +566,17 @@ fn run_libm_probe_scenario() -> ScenarioResult {
         let exp = ((x >> 3) % 24) as i32 - 16; // scale 2^-16 .. 2^7
         inputs.push(mant as f64 * 2f64.powi(exp) / (1u64 << 52) as f64);
     }
-    // In checkpoint order: sin, cos, tan, atan, atan2, ln, exp, powf.
+    // In checkpoint order: sin, cos, tan, atan, atan2, ln, exp, pow: exactly what the VM calls.
+    use crate::det_math as dm;
     let fns: [fn(f64, f64) -> f64; 8] = [
-        |a, _| a.sin(),
-        |a, _| a.cos(),
-        |a, _| a.tan(),
-        |a, _| a.atan(),
-        |a, b| a.atan2(b),
-        |a, _| a.abs().ln(),
-        |a, _| a.clamp(-700.0, 700.0).exp(),
-        |a, b| a.abs().powf(b.clamp(-8.0, 8.0)),
+        |a, _| dm::sin(a),
+        |a, _| dm::cos(a),
+        |a, _| dm::tan(a),
+        |a, _| dm::atan(a),
+        dm::atan2,
+        |a, _| dm::ln(a.abs()),
+        |a, _| dm::exp(a.clamp(-700.0, 700.0)),
+        |a, b| dm::pow(a.abs(), b.clamp(-8.0, 8.0)),
     ];
     let mut checkpoints = Vec::new();
     let mut all: u64 = 0xCBF2_9CE4_8422_2325;
@@ -590,14 +592,11 @@ fn run_libm_probe_scenario() -> ScenarioResult {
         checkpoints.push(TickHash { tick: i as u64 + 1, hash: hex_u64(h) });
     }
     // Checkpoint 9: the same functions as a map script sees them, through the Lua VM.
-    let lua = match crate::lua_vm::run_maths_probe() {
-        Ok((h, _, _)) => hex_u64(h),
-        Err(e) => format!("error: {e}"),
-    };
-    all = (all ^ u64::from_str_radix(&lua, 16).unwrap_or(0)).wrapping_mul(0x0000_0100_0000_01B3);
-    checkpoints.push(TickHash { tick: fns.len() as u64 + 1, hash: lua });
-    ScenarioResult {
-        name: format!("{ADVISORY_PREFIX}lua_host_libm"),
+    let (lua, _, _) = crate::lua_vm::run_maths_probe().map_err(|e| format!("lua maths probe: {e}"))?;
+    all = (all ^ lua).wrapping_mul(0x0000_0100_0000_01B3);
+    checkpoints.push(TickHash { tick: fns.len() as u64 + 1, hash: hex_u64(lua) });
+    Ok(ScenarioResult {
+        name: "math.lua_maths".to_string(),
         golden_key: None,
         ticks: fns.len() as u64 + 1,
         units_alive: inputs.len(),
@@ -607,7 +606,7 @@ fn run_libm_probe_scenario() -> ScenarioResult {
         final_hash: hex_u64(all),
         thread_hashes_match: true,
         wall_ms: t0.elapsed().as_millis() as u64,
-    }
+    })
 }
 
 /// Runs the full cross-platform determinism scenario suite (zero FA data).
@@ -620,7 +619,7 @@ pub fn run_proof_suite(threads_list: &[usize], label: Option<String>) -> Result<
         run_content_factions_ai_scenario(18_000, threads_list)?,
         run_choke_crowd_scenario(threads_list)?,
         run_math_and_mapgen_scenario(threads_list)?,
-        run_libm_probe_scenario(),
+        run_lua_maths_scenario()?,
     ];
     Ok(ProofReport {
         label: label.unwrap_or_else(default_platform_label),
@@ -1966,9 +1965,27 @@ mod tests {
         assert!(!bad.pass);
         assert!(bad.errors.iter().any(|e| e.contains("checkpoint divergence")), "{:?}", bad.errors);
 
-        // An advisory scenario that differs warns but does not fail.
+        // Phase 182: the Lua maths scenario is a real check; one function differing fails.
+        let mut lua_base = base.clone();
+        lua_base.scenarios.push(run_lua_maths_scenario().unwrap());
+        let mut lua_peer = lua_base.clone();
+        lua_peer.label = "windows-x86_64".into();
+        lua_peer.scenarios[1].checkpoints[0].hash = "0000000000000001".into();
+        let lua = compare_artifacts(&[lua_base.clone(), lua_peer], &[], Some((g_rules, &g_pins)));
+        assert!(!lua.pass, "{}", lua.summary_text);
+        assert!(lua.errors.iter().any(|e| e.contains("math.lua_maths")), "{:?}", lua.errors);
+        assert!(lua.warnings.is_empty(), "{:?}", lua.warnings);
+        let mut lua_peer = lua_base.clone();
+        lua_peer.label = "windows-x86_64".into();
+        lua_peer.scenarios[1].checkpoints[8].hash = "0000000000000001".into();
+        assert!(!compare_artifacts(&[lua_base, lua_peer], &[], Some((g_rules, &g_pins))).pass, "the Lua VM checkpoint");
+
+        // An advisory scenario (none in the stock suite since Phase 182) that differs warns but
+        // does not fail.
         let mut adv_base = base.clone();
-        adv_base.scenarios.push(run_libm_probe_scenario());
+        let mut adv = run_lua_maths_scenario().unwrap();
+        adv.name = format!("{ADVISORY_PREFIX}example");
+        adv_base.scenarios.push(adv);
         let mut adv_peer = adv_base.clone();
         adv_peer.label = "windows-x86_64".into();
         adv_peer.scenarios[1].checkpoints[0].hash = "0000000000000001".into();

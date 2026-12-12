@@ -965,7 +965,12 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 ///      slide (FA `Air.KMove` / `KMoveDamping` horizontal-motion controller); a craft hovering
 ///      over its attack target brakes onto it. Games with such aircraft change; land and naval
 ///      movement and the formation code are untouched.
-pub const RULES_VERSION: u32 = 32;
+/// 33 = Phase 182 deterministic Lua maths: the Lua VM's `math.sin/cos/tan/atan/atan2/log/exp/
+///      pow` and the `^` operator use the vendored `det_math` (FreeBSD msun / musl algorithms,
+///      pure Rust) instead of the platform C library, so map scripts get the same bits on every
+///      OS, C library and CPU. Results can move by about an ulp against a given host libm;
+///      only games whose map script feeds such a value into the game change.
+pub const RULES_VERSION: u32 = 33;
 
 /// Phase 99: a unit death captured during `step_cleanup` for active map scripts.
 #[derive(Debug, Clone)]
