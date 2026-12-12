@@ -8,7 +8,21 @@ of every phase are in `docs/PLAN.md`.
 
 ## 0.1.0 (unreleased)
 
-### rules v32 — current (protocol v31, replay header v10, settings schema 19)
+### rules v33 — current (protocol v31, replay header v10, settings schema 19)
+
+- **Phase 182: deterministic Lua maths** (rules bump; replays of rules 32 play in the
+  archived build `d655799`). Map scripts run inside the simulation, but the Lua VM's
+  `math.sin`, `cos`, `tan`, `atan`, `atan2`, `log`, `exp`, `pow` and the `^` operator called
+  the platform C maths library, which rounds differently on glibc, musl, Windows and macOS
+  (Phase 114 found it). They now use the engine's own copy of the FreeBSD / musl algorithms
+  (`src/det_math/`, from the MIT-licensed `libm` crate 0.2.15), which gives the same bits on
+  every platform; tests pin the exact output bits, and `farust platform-proof` fails if any
+  platform differs (`math.lua_maths`, formerly the advisory `advisory.lua_host_libm`). New:
+  `farust platform-proof lua-maths [--out FILE]`. No stock FA map script, campaign mission
+  or bundled mod uses these functions, so nothing measurable moved here; scripts that do use
+  them can now differ by about one unit in the last place from what a given C library gave.
+
+### rules v32 (protocol v31)
 
 - **Phase 152: movement leftovers** (rules bump; replays of rules 31 play in the archived
   build `2350fb3`). Hover / VTOL aircraft (transports, cruising gunships, hover attackers,
@@ -63,7 +77,7 @@ of every phase are in `docs/PLAN.md`.
     sim hash.
   - Found and documented, not fixed (it needs a rules change): the Lua VM's
     trig/exp/pow functions use the host libm, which differs between platforms (glibc and
-    musl already differ).
+    musl already differ). Fixed in Phase 182 (rules v33).
   - Small fixes: lobby rows follow DPI changes; the menu falls back to a software GPU
     adapter; map option files are picked in sorted order.
 - **Phase 117: opt-in anonymous telemetry & perf dashboards** (no rules or protocol change;

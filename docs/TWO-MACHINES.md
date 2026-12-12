@@ -30,12 +30,13 @@ refused before the first tick with the files named (see "Data check" below).
 
   Its `sim-run --ticks 10000 --hash` must equal the desktop build's (checked in Phase 157).
 
-  Known hazard (Phase 114): the Lua VM's `math.sin/cos/tan/atan/atan2/exp/pow` (and `^`)
-  use the host C math library. musl and glibc give different last bits, and so will
-  Windows and macOS. Stock FA maps have played in sync so far (Phase 157), but a map
-  script that feeds trig results into the game can desync a musl peer against a glibc,
-  Windows or macOS peer. If a match desyncs on one map only, suspect this first and note
-  the map in `docs/PLAN.md`.
+  Lua maths (fixed in Phase 182, rules 33): the Lua VM's `math.sin/cos/tan/atan/atan2/log/
+  exp/pow` and `^` no longer use the host C math library (Phase 114 found musl and glibc
+  giving different last bits). They use the engine's own `det_math`, so a static musl
+  server, a glibc desktop, Windows and macOS compute the same bits for map scripts.
+  `farust platform-proof lua-maths` prints the hash of a probe script that calls all of
+  them (`f4d77a75f85a76e4` since rules 33); it must be the same on both machines. Builds
+  before rules 33 still have the hazard, so do not mix them across C libraries.
 
 ## 2. Game data on a server
 

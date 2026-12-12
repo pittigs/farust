@@ -71,6 +71,7 @@ The guards that keep the boundary honest:
 | Lockstep hash checks and desync dumps | `net.rs` (`LockstepCore`), `desync_bisect.rs` |
 | Same data on every peer | `sim_data.rs` (FA archive fingerprint), mod identities in `mods.rs`, AI profile digest in the handshake |
 | Sandboxed scripts | `lua_vm.rs` (no I/O, no clock, deterministic tables) |
+| Script maths independent of the platform C library | `det_math/` (vendored FreeBSD / musl algorithms behind `math.sin` ... and `^`; exact-bit tests, and `math.lua_maths` in `farust platform-proof`) |
 | Hostile input cannot break the sim | `fuzz_sim.rs`, `fuzz_net.rs`, `fuzz_files.rs` |
 
 ## One tick, end to end
