@@ -528,6 +528,8 @@ pub const SEARCH: &[Range] = &[
     r("smd_tick", 0, 36_000, 3_000),
     r("arty", 0, 1, 1),
     r("arty_income", 150, 500, 25),
+    // Phase 183: Phase 155's teching-when-affordable switch (its threshold is `fac_t3_income`).
+    r("tech_afford", 0, 1, 1),
 ];
 
 /// The search space limited to `names` (`None` = every [`SEARCH`] knob).
@@ -791,6 +793,7 @@ struct Common {
     factions: String,
     max_ticks: u64,
     threads: usize,
+    spread: bool,
 }
 
 /// Phase 124: `1-4,7` seed lists for other harnesses.
@@ -815,13 +818,20 @@ fn parse_seeds(s: &str) -> Result<Vec<u64>, String> {
     Ok(out)
 }
 
-/// `uef:cybran,aeon:seraphim` (or the arena's `uef,cybran`), cycled over the seeds.
+/// `uef:cybran,aeon:seraphim`, the arena's `uef,cybran`, or `mirrors` (every faction the
+/// catalog offers as a mirror pair), cycled over the seeds.
 fn parse_factions(cat: &Catalog, s: &str) -> Result<Vec<(usize, usize)>, String> {
+    if s.trim().eq_ignore_ascii_case("mirrors") {
+        if cat.factions.is_empty() {
+            return Err("catalog has no factions".into());
+        }
+        return Ok((0..cat.factions.len()).map(|i| (i, i)).collect());
+    }
     let idx = |k: &str| cat.faction_index(k.trim()).ok_or_else(|| format!("unknown faction '{}'", k.trim()));
     if !s.contains(':') {
         let parts: Vec<&str> = s.split(',').collect();
         if parts.len() != 2 {
-            return Err(format!("--factions expects A:B pairs or A,B (got '{s}')"));
+            return Err(format!("--factions expects A:B pairs, A,B, or 'mirrors' (got '{s}')"));
         }
         return Ok(vec![(idx(parts[0])?, idx(parts[1])?)]);
     }
@@ -845,6 +855,17 @@ struct Loaded {
     slots: Vec<(usize, u64, (usize, usize))>,
 }
 
+fn make_slots(maps: usize, seeds: &[u64], pairs: &[(usize, usize)], spread: bool) -> Vec<(usize, u64, (usize, usize))> {
+    let mut slots = Vec::with_capacity(maps * seeds.len());
+    for m in 0..maps {
+        for (k, &s) in seeds.iter().enumerate() {
+            let p = if spread { pairs[(m * seeds.len() + k) % pairs.len()] } else { pairs[k % pairs.len()] };
+            slots.push((m, s, p));
+        }
+    }
+    slots
+}
+
 fn load(c: &Common) -> Result<Loaded, String> {
     let game_dir = c.game_dir.clone().unwrap_or_else(crate::scd::default_game_dir);
     let catalog = Catalog::load(&game_dir)?;
@@ -857,12 +878,7 @@ fn load(c: &Common) -> Result<Loaded, String> {
     if maps.is_empty() {
         return Err("--maps lists no maps".into());
     }
-    let mut slots = Vec::new();
-    for m in 0..maps.len() {
-        for (k, &s) in seeds.iter().enumerate() {
-            slots.push((m, s, pairs[k % pairs.len()]));
-        }
-    }
+    let slots = make_slots(maps.len(), &seeds, &pairs, c.spread);
     Ok(Loaded { catalog, maps, slots })
 }
 
@@ -884,6 +900,7 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
         factions: "uef:cybran,aeon:seraphim,cybran:aeon,seraphim:uef".into(),
         max_ticks: 36_000,
         threads: jobs::default_thread_count(),
+        spread: false,
     };
     let mut iters = 60usize;
     let mut pool = "hard52,hard19".to_string();
@@ -919,6 +936,7 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
             "--knobs" => knobs = Some(value(args, &mut i, a)?.into()),
             "--trace" => trace = value(args, &mut i, a)?.parse().map_err(|_| "invalid --trace")?,
             "--race" => race = Some(value(args, &mut i, a)?.parse().map_err(|_| "invalid --race")?),
+            "--spread" => c.spread = true,
             "--victory" | "--unit-cap" | "--share" | "--mode" => i += 1,
             f if f.starts_with("--") => return Err(format!("unknown flag '{f}' for ai-tune")),
             p => {
@@ -972,10 +990,11 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
     };
     let per_iter = setup.slots.len() * 2 * setup.pool.len();
     let flags = format!(
-        "--maps {} --seeds {} --factions {} --pool {} --start {} --iters {iters} --rng {rng} --max-ticks {}{}",
+        "--maps {} --seeds {} --factions {}{} --pool {} --start {} --iters {iters} --rng {rng} --max-ticks {}{}",
         c.maps,
         c.seeds,
         c.factions,
+        if c.spread { " --spread" } else { "" },
         setup.pool.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(","),
         start.name,
         c.max_ticks,
@@ -1235,7 +1254,26 @@ fn cmd_eval(c: &Common, a: &str, b: &str, json: Option<&Path>, trace: u64, optio
         } else {
             String::new()
         };
-        println!("  {:<9} {} {t}  ({:.0} % wins){naval}", map.map_id, who[0].name, t.win_pct());
+        println!(
+            "  {:<9} {} {t}  ({:.1} % score, {:.0} % wins){naval}",
+            map.map_id,
+            who[0].name,
+            t.score_pct(),
+            t.win_pct()
+        );
+    }
+    let mut fpairs: Vec<(usize, usize)> = games.iter().map(|g| g.factions).collect();
+    fpairs.sort_unstable();
+    fpairs.dedup();
+    if fpairs.len() > 1 {
+        for &(fa, fb) in &fpairs {
+            let idx: Vec<usize> = (0..games.len()).filter(|&k| games[k].factions == (fa, fb)).collect();
+            let g: Vec<Game> = idx.iter().map(|&k| games[k]).collect();
+            let o: Vec<Outcome> = idx.iter().map(|&k| out[k]).collect();
+            let t = Tally::of(&g, &o, 0);
+            let label = format!("{}:{}", l.catalog.factions[fa].key, l.catalog.factions[fb].key);
+            println!("  {:<20} {} {t}  ({:.1} % score, {:.0} % wins)", label, who[0].name, t.score_pct(), t.win_pct());
+        }
     }
     for (k, c) in who.iter().enumerate() {
         let mut ops = [0u32; 4];
@@ -1286,9 +1324,11 @@ fn cmd_eval(c: &Common, a: &str, b: &str, json: Option<&Path>, trace: u64, optio
             .zip(&out)
             .map(|(g, o)| {
                 format!(
-                    "{{\"map\":\"{}\",\"seed\":{},\"left\":\"{}\",\"right\":\"{}\",\"winner\":{},\"ticks\":{},\"ship_kills\":{},\"naval_lost\":{},\"strat\":[{},{}],\"adapt\":[{},{}],\"hash\":\"{:016x}\"}}",
+                    "{{\"map\":\"{}\",\"seed\":{},\"factions\":[\"{}\",\"{}\"],\"left\":\"{}\",\"right\":\"{}\",\"winner\":{},\"ticks\":{},\"ship_kills\":{},\"naval_lost\":{},\"strat\":[{},{}],\"adapt\":[{},{}],\"hash\":\"{:016x}\"}}",
                     l.maps[g.map].map_id,
                     g.seed,
+                    l.catalog.factions[g.factions.0].key,
+                    l.catalog.factions[g.factions.1].key,
                     who[g.left].name,
                     who[g.right].name,
                     o.winner.map(|w| w.to_string()).unwrap_or("null".into()),
@@ -1415,5 +1455,28 @@ mod tests {
     fn seeds_and_factions_parse() {
         assert_eq!(parse_seeds("1-3,7").unwrap(), vec![1, 2, 3, 7]);
         assert!(parse_seeds("x").is_err());
+        let cat = crate::skirmish::tests::test_world(1).catalog().clone();
+        let mirrors = parse_factions(&cat, "mirrors").unwrap();
+        assert_eq!(mirrors.len(), cat.factions.len());
+        for (i, &p) in mirrors.iter().enumerate() {
+            assert_eq!(p, (i, i));
+        }
+        // `--spread` cycles faction pairs across all (map, seed) slots so small seed counts
+        // still touch every faction; without it, each map restarts from pair 0.
+        let pairs = [(0, 0), (1, 1), (2, 2)];
+        let plain = make_slots(3, &[1, 2], &pairs, false);
+        assert!(plain.iter().all(|(_, _, f)| *f != (2, 2)));
+        let spread = make_slots(3, &[1, 2], &pairs, true);
+        let seen: BTreeSet<(usize, usize)> = spread.iter().map(|(_, _, f)| *f).collect();
+        assert_eq!(seen.len(), 3);
+    }
+
+    /// Phase 183: the re-tuned candidate (not shipped) stays a loadable profile file, so
+    /// `ai-tune eval data/ai/hard-phase183-candidate.profile ...` keeps working.
+    #[test]
+    fn phase183_candidate_profile_parses() {
+        let p = Profile::parse_text(include_str!("../data/ai/hard-phase183-candidate.profile")).unwrap();
+        assert!(p.stall_expand && p.react && !p.tech_afford);
+        assert_ne!(p, Profile::of(Difficulty::Hard), "the shipped hard is not the candidate");
     }
 }

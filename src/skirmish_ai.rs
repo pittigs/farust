@@ -427,6 +427,15 @@ pub struct Profile {
     /// and a busy factory can be reserved for its upgrade (as `tech_push`) from
     /// `fac_t3_income` mass/s. Off in the frozen benchmarks and in `easy`.
     pub tech_afford: bool,
+    /// Phase 183: keep expanding while mass-stalled. Under `react`, extractor expansion
+    /// pauses from six extractors until the land factories catch up with `want.land`
+    /// (the Phase 155 mass-float fix), but a factory is never started during a mass
+    /// stall — so a stalled AI waited for a factory it could not start and stopped
+    /// expanding for the rest of the game (Phase 118: the tuned hard sat at six
+    /// extractors on the Phase 124 maps). With this on, the factory catch-up only holds
+    /// expansion while mass is not stalled. Off in every built-in profile except the
+    /// tuned `hard` (`data/ai/hard.profile`), so `normal` and the benchmarks are unchanged.
+    pub stall_expand: bool,
 }
 
 impl Profile {
@@ -503,6 +512,7 @@ impl Profile {
             wave_grow: 4,
             react: true,
             tech_afford: true,
+            stall_expand: false,
         };
         match d {
             Difficulty::Easy => Self {
@@ -758,6 +768,7 @@ profile_knobs!(
     wave_grow,
     react,
     tech_afford,
+    stall_expand,
 );
 
 impl Profile {
@@ -3455,11 +3466,14 @@ impl Smart {
         // section otherwise always finds another extractor, the army sits on one
         // factory at 100+ mass/s and overflows at cap for minutes. Root / field
         // factions keep their own economy order (their engineers owe nodes first).
+        // Phase 183 (`stall_expand`): factories are not started during a mass stall,
+        // so holding expansion for them then would never end.
         let fac_short = v.p.react
             && w.root_rule(self.army).is_none()
             && !self.field_faction(w)
             && v.count(Role::Factory) < v.want.land
-            && v.count(Role::Extractor) >= 6;
+            && v.count(Role::Extractor) >= 6
+            && !(v.p.stall_expand && v.mass_stall());
         if !fac_short && let Some(job) = self.mex_job(v, bp, is_acu) {
             return Some(job);
         }
@@ -5809,7 +5823,7 @@ mod tests {
         assert!(Profile::parse_text("attack_ratio = lots").unwrap_err().contains("integer"));
         assert!(Profile::parse_text("attack_ratio 5").unwrap_err().contains("key = value"));
         assert!(Profile::parse_text("base = hard").is_err(), "the tuned profile cannot be its own base");
-        assert_eq!(Profile::KNOBS.len(), 71); // +2 in Phase 155 (react, tech_afford)
+        assert_eq!(Profile::KNOBS.len(), 72); // +2 in Phase 155 (react, tech_afford), +1 in Phase 183 (stall_expand)
         assert_ne!(Profile::of(Difficulty::Easy).digest(), Profile::of(Difficulty::Normal).digest());
     }
 
@@ -5853,13 +5867,15 @@ mod tests {
         ] {
             let p = Profile::of(d);
             assert!(!p.react && !p.tech_afford, "{d} must play exactly as under rules 26");
+            assert!(!p.stall_expand, "{d}: Phase 183 stall_expand is the tuned hard's only");
         }
-        for d in [Difficulty::Normal, Difficulty::Hard] {
-            let p = Profile::of(d);
-            assert!(p.react && p.tech_afford, "{d} plays the Phase 155 opponent");
-        }
+        let normal = Profile::of(Difficulty::Normal);
+        assert!(normal.react && normal.tech_afford && !normal.stall_expand, "normal plays the Phase 155 opponent");
+        // Phase 183: hard keeps the Phase 155 opponent and also expands through mass stalls.
+        let hard = Profile::of(Difficulty::Hard);
+        assert!(hard.react && hard.stall_expand && hard.tech_afford, "tuned hard (data/ai/hard.profile)");
         let floor = adaptive::floor();
-        assert!(!floor.react && !floor.tech_afford, "adaptive floor stays frozen");
+        assert!(!floor.react && !floor.tech_afford && !floor.stall_expand, "adaptive floor stays frozen");
     }
 
     /// Phase 155: with strong enemy artillery seen, a reactive profile's land factories

@@ -1430,7 +1430,10 @@ pub fn import_textures(
         albedo.pixels[i * 4 + 3] = 255;
         if mask > 0 {
             masked += 1;
-            if (118..=216).contains(&mask) {
+            // Phase 184: a mid mask over dark paint (max channel <= #50) is FA's shaded army
+            // colour (the shader lerps to the army colour by the mask, so a dark base keeps the
+            // colour saturated under strong sun); only mid masks over light paint are vague.
+            if (118..=216).contains(&mask) && p[0].max(p[1]).max(p[2]) > 0x50 {
                 mid += 1;
             }
         }
@@ -1454,7 +1457,7 @@ pub fn import_textures(
     let panels = (masked - mid).max(1);
     if mid * 10 > masked.max(1) && masked > 0 {
         warnings.push(format!(
-            "{:.0} % of the masked texels sit at mid values (0.46–0.84); use 0.85–1.0 panels and 0.25–0.45 overspray",
+            "{:.0} % of the masked texels sit at mid values (0.46–0.84) over light paint; use 0.85–1.0 panels, 0.25–0.45 overspray, or a mid mask over dark paint (max channel <= #50)",
             100.0 * mid as f32 / masked as f32
         ));
     }
@@ -2193,8 +2196,143 @@ pub struct ContentUnit {
     pub audio: Vec<(String, String)>,
 }
 
+/// Phase 184: content barrels (`barrel*` bones) kick back this fraction of the mesh's largest
+/// ground extent when a shot leaves (the engine clamps recoil at 15 %).
+pub const CONTENT_RECOIL_FRAC: f32 = 0.06;
+/// Phase 184: seconds a content barrel takes to return from the kick.
+pub const CONTENT_RECOIL_SECS: f32 = 0.32;
+
+/// Phase 184: reserved bone names of content rigs (docs/art/PIPELINE.md §2.3), as indices into
+/// `names`: `[yaw, pitch, recoil, muzzle, build]` for `turret[_NN]`, `turret_pitch[_NN]`,
+/// `barrel[_NN]`, `muzzle[_NN]`, `build[_NN]`. The engine aims, kicks and emits from them the
+/// way it does from an FA blueprint's `TurretBoneYaw` / `TurretBonePitch` / `RackBone` /
+/// `MuzzleBones` / `BuildEffectBones` (presentation only: no gameplay field reads them).
+pub fn reserved_bones(names: &[&str]) -> [Vec<usize>; 5] {
+    let mut out: [Vec<usize>; 5] = Default::default();
+    for (i, n) in names.iter().enumerate() {
+        let l = n.to_ascii_lowercase();
+        let numbered = |p: &str| {
+            l == p
+                || l.strip_prefix(p)
+                    .and_then(|r| r.strip_prefix('_'))
+                    .is_some_and(|r| !r.is_empty() && r.chars().all(|c| c.is_ascii_digit()))
+        };
+        let slot = if numbered("turret") {
+            0
+        } else if numbered("turret_pitch") {
+            1
+        } else if numbered("barrel") {
+            2
+        } else if numbered("muzzle") {
+            3
+        } else if numbered("build") {
+            4
+        } else {
+            continue;
+        };
+        out[slot].push(i);
+    }
+    out
+}
+
 impl ContentUnit {
-    /// The engine rig: `idle` / `move` (walk) / `fire` / `death` / `build` clips wired as for FA units.
+    /// Largest ground extent (X/Z) of LOD0 in raw mesh units.
+    pub fn span_raw(&self) -> f32 {
+        self.lods
+            .first()
+            .and_then(|l| l.0.bounds)
+            .map_or(1.0, |b| (b.max[0] - b.min[0]).abs().max((b.max[2] - b.min[2]).abs()).max(1e-3))
+    }
+
+    /// Phase 184: the weapon display entry the reserved bones describe (empty: no weapon bones).
+    pub fn weapon_display(&self) -> Vec<crate::scene::WeaponDisplayInfo> {
+        let names: Vec<&str> = self.bones.iter().map(|b| b.name.as_str()).collect();
+        let [yaw, pitch, recoil, muzzle, _] = reserved_bones(&names);
+        if yaw.is_empty() && pitch.is_empty() && recoil.is_empty() && muzzle.is_empty() {
+            return Vec::new();
+        }
+        let name = |i: &usize| self.bones[*i].name.clone();
+        let dist = -CONTENT_RECOIL_FRAC * self.span_raw();
+        vec![crate::scene::WeaponDisplayInfo {
+            label: "content".into(),
+            yaw_bone: yaw.first().map(name),
+            pitch_bone: pitch.first().map(name),
+            rack_bones: recoil.iter().map(name).collect(),
+            muzzle_bones: muzzle.iter().map(name).collect(),
+            recoil_distance: dist,
+            recoil_return_speed: dist.abs() / CONTENT_RECOIL_SECS,
+            pitch_range_deg: 60.0,
+            yaw_speed_deg: 120.0,
+            pitch_speed_deg: 90.0,
+            ..Default::default()
+        }]
+    }
+
+    /// Phase 184: `build[_NN]` bone names (build-beam emitters).
+    pub fn build_bone_names(&self) -> Vec<String> {
+        let names: Vec<&str> = self.bones.iter().map(|b| b.name.as_str()).collect();
+        reserved_bones(&names)[4].iter().map(|&i| self.bones[i].name.clone()).collect()
+    }
+
+    /// Phase 184: the display info the FA rig builder reads (`render_prep`), with the unit's
+    /// clips named `content/<clip>` and its weapon / build bones from the reserved names.
+    /// `walk_rate` is the ground distance (world units) the move clip covers per clip second.
+    pub fn display_info(&self, max_speed: f32, walk_rate: f32, motion_type: &str) -> crate::scene::UnitDisplayInfo {
+        let has = |n: &str| self.clips.iter().any(|(c, _, _)| c == n);
+        let path = |n: &str| has(n).then(|| format!("content/{n}"));
+        crate::scene::UnitDisplayInfo {
+            walk_anim: path("move"),
+            idle_anim: path("idle"),
+            walk_rate: walk_rate.max(1e-3),
+            max_speed,
+            lod0_cutoff: 150.0,
+            lods: Vec::new(),
+            icon_fade_in_zoom: 0.0,
+            death_anims: self
+                .clips
+                .iter()
+                .filter(|(c, _, _)| c == "death" || c.starts_with("death."))
+                .map(|(c, _, _)| crate::scene::DeathAnimInfo { path: format!("content/{c}"), rate: 1.0 })
+                .collect(),
+            build_anim: path("build"),
+            build_rate: 1.0,
+            open_anim: None,
+            perm_open_anim: None,
+            upgrade_anim: None,
+            activate_anim: None,
+            finish_build_anim: None,
+            land_anim: None,
+            takeoff_anim: None,
+            fire_anim: path("fire"),
+            reload_anim: None,
+            water_anim: None,
+            surface_anim: None,
+            looping_anim: None,
+            build_effect_bones: self.build_bone_names(),
+            build_attach_bone: None,
+            motion_type: motion_type.to_string(),
+            has_treads: false,
+            has_hover_fx: motion_type == "RULEUMT_Hover",
+            elevation: 0.0,
+            uniform_scale: 1.0,
+            has_uniform_scale: false,
+            mesh_extents: [None; 3],
+            weapons: self.weapon_display(),
+            personal_shield: false,
+            bank_factor: 0.0,
+            winged: motion_type == "RULEUMT_Air",
+            max_airspeed: max_speed,
+        }
+    }
+
+    /// The unit's clips keyed as [`ContentUnit::display_info`] names them.
+    pub fn clip_library(&self) -> BTreeMap<String, ScaAnimation> {
+        self.clips.iter().map(|(n, a, _)| (format!("content/{n}"), a.clone())).collect()
+    }
+
+    /// The engine rig: `idle` / `move` (walk) / `fire` / `death` / `build` clips wired as for FA
+    /// units, plus (Phase 184) turret aim, barrel recoil, muzzle and build bones from the
+    /// reserved bone names.
     pub fn rig(&self) -> crate::sca::UnitRig {
         use crate::sca::{AnimClip, OneShotClip, UnitRig};
         let mut rig = UnitRig::new(self.bones.clone(), [0.0; 3], 1.0);
@@ -2210,6 +2348,10 @@ impl ContentUnit {
                 _ => {}
             }
         }
+        crate::scene::apply_weapon_bones(&mut rig, &self.weapon_display(), self.span_raw());
+        let build = self.build_bone_names();
+        let refs: Vec<&str> = build.iter().map(String::as_str).collect();
+        rig.set_build_bones(&refs, None);
         rig
     }
 }
@@ -2232,6 +2374,17 @@ pub fn find_unit_blueprint(pkg: &Path, id: &str) -> Result<PathBuf, String> {
 
 /// Loads an imported unit (meshes, clips, textures, icons) from a content package folder.
 pub fn load_content_unit(pkg: &Path, id: &str) -> Result<ContentUnit, String> {
+    load_content_unit_parts(pkg, id, true)
+}
+
+/// Phase 184: the rig-only part of [`load_content_unit`] (blueprint, LOD0 mesh, clips). The
+/// in-game rig path runs for every content unit, so it must not decode (and hold) textures,
+/// icons or the coarser LODs it never reads: `lods` has only LOD0 and the images are empty.
+pub fn load_content_unit_rig(pkg: &Path, id: &str) -> Result<ContentUnit, String> {
+    load_content_unit_parts(pkg, id, false)
+}
+
+fn load_content_unit_parts(pkg: &Path, id: &str, full: bool) -> Result<ContentUnit, String> {
     let bp_path = find_unit_blueprint(pkg, id)?;
     let text = std::fs::read_to_string(&bp_path).map_err(|e| format!("cannot read {}: {e}", bp_path.display()))?;
     let bp = crate::blueprint::parse_blueprint(&text).map_err(|e| format!("{}: {e}", bp_path.display()))?;
@@ -2249,17 +2402,22 @@ pub fn load_content_unit(pkg: &Path, id: &str) -> Result<ContentUnit, String> {
         return Err(format!("{}: no Display.Mesh.LODs", bp_path.display()));
     }
     let mut lods = Vec::new();
-    for l in &lod_tables {
+    for l in lod_tables.iter().take(if full { usize::MAX } else { 1 }) {
         let mesh = l.get_str("MeshName").ok_or("LOD without MeshName")?;
         let m = ScmMesh::parse(&read(mesh)?).map_err(|e| format!("{mesh}: {e}"))?;
         lods.push((m, l.get_f64("LODCutoff").unwrap_or(0.0) as f32));
     }
-    let albedo_p = lod_tables[0].get_str("AlbedoName").ok_or("LOD0 without AlbedoName")?;
-    let spec_p = lod_tables[0].get_str("SpecularName").ok_or("LOD0 without SpecularName")?;
-    let albedo = crate::dds_decode::decode_dds_rgba8(&read(albedo_p)?).map_err(|e| format!("{albedo_p}: {e}"))?;
-    let spec = crate::dds_decode::decode_dds_rgba8(&read(spec_p)?).map_err(|e| format!("{spec_p}: {e}"))?;
-    let spec_glow = crate::dds_decode::SpecGlowMap::from_spec_team(&spec);
-    let albedo_team = crate::scene::pack_albedo_team_mask(albedo, Some(&spec));
+    let empty = || RgbaImage { width: 0, height: 0, pixels: Vec::new() };
+    let (albedo_team, spec_glow) = if full {
+        let albedo_p = lod_tables[0].get_str("AlbedoName").ok_or("LOD0 without AlbedoName")?;
+        let spec_p = lod_tables[0].get_str("SpecularName").ok_or("LOD0 without SpecularName")?;
+        let albedo = crate::dds_decode::decode_dds_rgba8(&read(albedo_p)?).map_err(|e| format!("{albedo_p}: {e}"))?;
+        let spec = crate::dds_decode::decode_dds_rgba8(&read(spec_p)?).map_err(|e| format!("{spec_p}: {e}"))?;
+        let spec_glow = crate::dds_decode::SpecGlowMap::from_spec_team(&spec);
+        (crate::scene::pack_albedo_team_mask(albedo, Some(&spec)), spec_glow)
+    } else {
+        (empty(), crate::dds_decode::SpecGlowMap { width: 0, height: 0, pixels: Vec::new() })
+    };
     let mut clips = Vec::new();
     if let Some(list) = display.get("Clips") {
         for c in list.table_list() {
@@ -2271,6 +2429,9 @@ pub fn load_content_unit(pkg: &Path, id: &str) -> Result<ContentUnit, String> {
     }
     let icons = display.get("StrategicIcon").ok_or("blueprint has no Display.StrategicIcon")?;
     let icon = |k: &str| -> Result<RgbaImage, String> {
+        if !full {
+            return Ok(empty());
+        }
         let p = icons.get_str(k).ok_or_else(|| format!("StrategicIcon.{k} missing"))?;
         decode_png(&read(p)?).map_err(|e| format!("{p}: {e}"))
     };
@@ -2570,6 +2731,9 @@ mod tests {
         assert_eq!(t.spec_team.pixels[3], 242, "team mask goes to SpecTeam alpha");
         let mid = RgbaImage { width: 16, height: 16, pixels: px([0xC4, 0xC4, 0xC4], 128) };
         assert!(import_textures(&mid, None, None, &u).unwrap().warnings.iter().any(|w| w.contains("mid values")));
+        // Phase 184: a mid mask over dark paint is FA's shaded army colour, not a vague mask.
+        let shaded = RgbaImage { width: 16, height: 16, pixels: px([0x30, 0x30, 0x32], 178) };
+        assert!(!import_textures(&shaded, None, None, &u).unwrap().warnings.iter().any(|w| w.contains("mid values")));
         let npot = RgbaImage { width: 12, height: 16, pixels: vec![0; 12 * 16 * 4] };
         assert!(import_textures(&npot, None, None, &u).unwrap_err().contains("powers of two"));
         // KTX2 (uncompressed RGBA8) decodes to the same pixels.

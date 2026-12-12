@@ -1,15 +1,20 @@
 #!/usr/bin/env python3
 """Authoring script for `bloom_wasp` (Verdant Bloom T1 air interceptor).
 
-Original design from docs/ART_STYLE.md §2.1 & §2.6:
-"Insect names are call-signs, not body plans... Their bodies follow seeds, pods, bark
-and samara wings: no compound eyes, mandibles, segmented abdomens or stingers.
-Air — veined samara wings, a seed-pod fuselage... Wasp (T1 interceptor): one sharply
-swept wing pair, two forward thorn guns."
+Phase 184 rebuild on the art standard (`artkit` + the Phase 184 section of bloom_common).
+Original design from docs/ART_STYLE.md §2.1 & §2.6: "Insect names are call-signs, not body
+plans... Their bodies follow seeds, pods, bark and samara wings: no compound eyes, mandibles,
+segmented abdomens or stingers. Air — veined samara wings, a seed-pod fuselage... Wasp (T1
+interceptor): one sharply swept wing pair, two forward thorn guns."
 
-Rest pose sits with its ventral root skids at y = 0.0 (PIPELINE §2.1: origin at ground
-height for air units too; flight altitude comes from blueprint and `body` bone).
+- Seed-pod fuselage of overlapping bark-laminate bands with stepped hard lips, ochre thorn nose.
+- One sharply swept pair of veined samara wings (team colour) on bark leading-edge spars,
+  verdigris root clamps and ochre tip hooks.
+- Two forward thorn guns in bark breech pods under the wing roots (`barrel_01/02` recoil,
+  `muzzle_01/02` at the throats).
+- Seed-glass canopy blister, vertical frond tail fin, sap exhaust collar, two root skids.
 
+Rest pose sits with its ventral root skids at y = 0.0 (PIPELINE §2.1).
 Python 3 standard library only (+ rsvg-convert & ffmpeg). Licence: CC-BY-SA-4.0.
 """
 
@@ -20,194 +25,139 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(HERE))
-import bloom_common as bc
+import bloom_common as bc  # noqa: E402
 
+ak = bc.ak
 ID = "bloom_wasp"
-TEX = 256
-NRM = 128
-
-UV_FUSE = (0.02, 0.02, 0.48, 0.48)
-UV_WING = (0.52, 0.02, 0.98, 0.48)
-UV_VERD = (0.02, 0.52, 0.34, 0.74)
-UV_OCHRE = (0.38, 0.52, 0.68, 0.74)
-UV_CANOPY = (0.72, 0.52, 0.98, 0.74)
-UV_SPAR = (0.02, 0.78, 0.48, 0.98)
-UV_TAIL = (0.52, 0.78, 0.98, 0.98)
+SEED = 4400
+CY = 0.17  # fuselage axis height
 
 
 def build_rig():
-    rig = bc.Rig()
+    rig = ak.Rig()
     rig.add("root", None, [0.0, 0.0, 0.0])
-    rig.add("body", "root", [0.0, 0.16, 0.0])
-    rig.add("wing_l", "body", [0.11, 0.17, 0.06])
-    rig.add("wing_r", "body", [-0.11, 0.17, 0.06])
-    rig.add("tail_fin", "body", [0.0, 0.17, -0.34])
-    rig.add("muzzle_01", "body", [0.18, 0.14, 0.50])
-    rig.add("muzzle_02", "body", [-0.18, 0.14, 0.50])
+    rig.add("body", "root", [0.0, CY, 0.0])
+    rig.add("wing_l", "body", [0.09, CY + 0.03, 0.04])
+    rig.add("wing_r", "body", [-0.09, CY + 0.03, 0.04])
+    rig.add("tail_fin", "body", [0.0, CY + 0.06, -0.32])
+    for i, sx in ((1, 1.0), (2, -1.0)):
+        rig.add("barrel_%02d" % i, "body", [sx * 0.13, CY - 0.05, 0.12])
+        rig.add("muzzle_%02d" % i, "barrel_%02d" % i, [sx * 0.13, CY - 0.05, 0.56])
     return rig
 
 
-def build_mesh(rig):
-    m = bc.Mesh(rig)
+def wing_outline(sx):
+    o = [(0.0, 0.13), (0.0, -0.12), (0.30, -0.32), (0.45, -0.35), (0.40, -0.20)]
+    if sx < 0:
+        o = [(-x, z) for (x, z) in reversed(o)]
+    return o
 
-    # 1. Sleek fluted torpedo-seed heartwood fuselage (`body`)
-    bc.add_lens(
-        m,
-        [0.0, 0.16, 0.0],
-        (0.115, 0.095, 0.46),
-        UV_FUSE,
-        "body",
-        rings=10,
-        segs=14,
-        flute_n=8,
-        flute=0.04,
-        pointed=0.72,
-        taper_z=0.12,
-    )
-    # Verdigris fuselage structural harness rings
-    bc.add_collar(m, [0.0, 0.16, 0.14], [0.0, 0.0, 1.0], 0.105, 0.018, UV_VERD, "body", segs=10, sides=5)
-    bc.add_collar(m, [0.0, 0.16, -0.18], [0.0, 0.0, 1.0], 0.088, 0.016, UV_VERD, "body", segs=10, sides=5)
-    # Ventral twin landing root-skids touching y = 0.0 cleanly (origin-on-ground convention)
-    for side in (1.0, -1.0):
-        skid_pts = [
-            [side * 0.085, 0.075, 0.18],
-            [side * 0.105, 0.016, 0.08],
-            [side * 0.105, 0.016, -0.14],
-            [side * 0.075, 0.070, -0.24],
-        ]
-        bc.add_tube(m, skid_pts, [0.015, 0.016, 0.016, 0.014], UV_SPAR, "body", sides=4)
 
-    # 2. Streamlined glossy seed-glass cockpit canopy along the forward spine
-    bc.add_lens(
-        m,
-        [0.0, 0.225, 0.15],
-        (0.062, 0.048, 0.175),
-        UV_CANOPY,
-        "body",
-        rings=6,
-        segs=10,
-        pointed=0.68,
-        dome_top=1.15,
-        dome_bot=0.45,
-    )
-    # Rear glowing sap-pore propulsion vent at the fuselage tail
-    bc.add_lens(m, [0.0, 0.15, -0.45], (0.040, 0.036, 0.045), UV_CANOPY, "body", rings=4, segs=6, pointed=0.6)
-
-    # 3. One sharply swept-back pair of broad veined samara wings (`wing_l`, `wing_r`)
-    for side, bn in ((1.0, "wing_l"), (-1.0, "wing_r")):
-        # Thick curved dark bark leading-edge spar hugging the front wing edge seamlessly!
-        spar_pts = [
-            [side * 0.09, 0.175, 0.14],
-            [side * 0.27, 0.192, 0.04],
-            [side * 0.45, 0.198, -0.11],
-            [side * 0.60, 0.180, -0.32],
-        ]
-        bc.add_tube(m, spar_pts, [0.030, 0.025, 0.019, 0.012], UV_SPAR, bn, sides=5)
-        # Broad cambered samara wing membrane carrying the veined team-colour zone!
-        wing_spine = [
-            [side * 0.09, 0.170, 0.04],
-            [side * 0.26, 0.185, -0.06],
-            [side * 0.44, 0.190, -0.20],
-            [side * 0.59, 0.175, -0.35],
-        ]
-        bc.add_petal(
-            m,
-            wing_spine,
-            widths=[0.135, 0.175, 0.145, 0.045],
-            thicknesses=[0.020, 0.017, 0.013, 0.008],
-            uv_rect=UV_WING,
-            bone=bn,
-            up_hint=[0.0, 1.0, 0.0],
-            cup=0.04,
-            midrib=0.22,
-            cross_segs=6,
-        )
-        # Verdigris wing-root graft clamp collar
-        bc.add_lens(m, [side * 0.12, 0.17, 0.12], (0.042, 0.038, 0.075), UV_VERD, bn, rings=4, segs=6, pointed=0.6)
-
-    # 4. Two prominent forward-projecting thorn guns flanking the nose (`body`)
-    for side in (1.0, -1.0):
-        # Verdigris gun pod housing at forward wing root
-        bc.add_lens(m, [side * 0.18, 0.14, 0.16], (0.040, 0.036, 0.11), UV_VERD, "body", rings=4, segs=6, pointed=0.6)
-        # Long thorn-gun barrel reaching forward to z = 0.50
-        gun_pts = [
-            [side * 0.18, 0.14, 0.20],
-            [side * 0.18, 0.14, 0.36],
-            [side * 0.18, 0.14, 0.50],
-        ]
-        bc.add_tube(m, gun_pts, [0.025, 0.020, 0.015], UV_OCHRE, "body", sides=5)
-        bc.add_collar(m, [side * 0.18, 0.14, 0.44], [0.0, 0.0, 1.0], 0.021, 0.007, UV_VERD, "body", segs=6, sides=4)
-
-    # 5. Twin V-angled samara tail stabilizers (`tail_fin`)
-    for side in (1.0, -1.0):
-        t_spine = [
-            [side * 0.03, 0.18, -0.30],
-            [side * 0.11, 0.24, -0.40],
-            [side * 0.18, 0.30, -0.51],
-        ]
-        bc.add_petal(
-            m,
-            t_spine,
-            widths=[0.045, 0.062, 0.024],
-            thicknesses=[0.011, 0.009, 0.005],
-            uv_rect=UV_TAIL,
-            bone="tail_fin",
-            up_hint=bc.norm([-side * 0.55, 0.83, 0.0]),
-            cross_segs=4,
-        )
-
+def build_mesh(rig, lod=0):
+    m = ak.HMesh(rig)
+    n = (10, 8, 6)[lod]
+    st = [(0.50, 0.035, 0.032, CY), (0.38, 0.082, 0.072, CY + 0.005), (0.18, 0.108, 0.094, CY + 0.01),
+          (-0.05, 0.098, 0.084, CY + 0.01), (-0.25, 0.068, 0.058, CY + 0.005), (-0.42, 0.034, 0.034, CY)]
+    # Phase 184 second pass: dark ring bands between the green shells (read as stripes at play zoom).
+    bc.shell_bands(m, "body", st if lod < 2 else [st[0], st[2], st[4], st[5]], n=n, crest=0.012, step=0.012,
+                   mats=[bc.C_SHELL_A, bc.C_TRIM, bc.C_DARK])
+    # Ochre thorn nose and sap exhaust.
+    ak.cylinder(m, [0.0, CY, 0.47], [0.0, CY, 0.66], 0.04, 0.004, bc.C_OCHRE, "body", sides=(6, 5, 4)[lod],
+                smooth=ak.SMOOTH_HARD, caps=False)
+    ak.cylinder(m, [0.0, CY, -0.40], [0.0, CY, -0.47], 0.04, 0.03, bc.C_SAP, "body", sides=(8, 5, 4)[lod], cap_mat=bc.C_SAP)
+    if lod < 2:
+        ak.cylinder(m, [0.0, CY, -0.385], [0.0, CY, -0.415], 0.046, 0.046, bc.C_VERD, "body", sides=(8, 5)[lod],
+                    smooth=ak.SMOOTH_HARD)
+    # Canopy.
+    if lod < 2:
+        bc.blister(m, [0.0, CY + 0.075, 0.24], 0.05, "body", axis=(0.0, 1.0, 0.9), lod=lod)
+    # Wings: veined samara plates on bark spars.
+    for sx, bone in ((1.0, "wing_l"), (-1.0, "wing_r")):
+        root = rig.gpos[bone]
+        fr = ak.Frame.at(root, roll=sx * 0.08)
+        ak.plate(m, fr, wing_outline(sx), 0.016, bc.C_FROND_B, bone, rim=bc.C_DARK, bevel=0.006 if lod == 0 else 0.0)
+        a = fr.p(0.0, 0.006, 0.14)
+        b = fr.p(sx * 0.42, 0.006, -0.20)
+        ak.cylinder(m, a, b, 0.03, 0.014, bc.C_SHELL_C, bone, sides=(6, 4, 3)[lod], smooth=40.0, caps=lod == 0)
+        if lod == 0:
+            # Rear rib and ochre tip hook.
+            ak.cylinder(m, fr.p(0.0, 0.004, -0.10), fr.p(sx * 0.30, 0.004, -0.32), 0.010, 0.006, bc.C_SHELL_C, bone, sides=4,
+                        smooth=ak.SMOOTH_HARD, caps=False)
+            ak.cylinder(m, fr.p(sx * 0.40, 0.004, -0.22), fr.p(sx * 0.50, 0.004, -0.40), 0.014, 0.002, bc.C_OCHRE, bone, sides=4,
+                        smooth=ak.SMOOTH_HARD, caps=False)
+        if lod < 2:
+            ak.box(m, ak.Frame(fr.p(sx * 0.025, 0.0, 0.0)), 0.035, 0.032, 0.11, bc.C_VERD, bone, bevel=0.01 if lod == 0 else 0.0,
+                   trim=bc.C_TRIM, skip=("-x" if sx > 0 else "+x",))
+    # Tail fin.
+    tf = rig.gpos["tail_fin"]
+    fr = ak.Frame.at(tf, roll=math.pi / 2.0)
+    ak.plate(m, fr, [(-0.01, 0.09), (-0.01, -0.12), (0.17, -0.19), (0.19, -0.11)], 0.014, bc.C_FROND_B, "tail_fin",
+             rim=bc.C_VERD, bevel=0.005 if lod == 0 else 0.0)
+    if lod < 2:
+        for sx in (1.0, -1.0):
+            fr = ak.Frame.at([0.0, CY + 0.01, -0.33], roll=sx * 0.25)
+            ak.plate(m, fr, [(0.0, 0.06), (0.0, -0.06), (sx * 0.14, -0.12), (sx * 0.15, -0.06)] if sx > 0 else
+                     [(sx * 0.15, -0.06), (sx * 0.14, -0.12), (0.0, -0.06), (0.0, 0.06)], 0.012, bc.C_SHELL_B, "body",
+                     rim=bc.C_TRIM)
+    # Thorn guns: breech pods (body) and barrels (barrel_NN).
+    for i, sx in ((1, 1.0), (2, -1.0)):
+        p0 = [sx * 0.13, CY - 0.05, 0.12]
+        p1 = [sx * 0.13, CY - 0.05, 0.56]
+        # Lathe axis (+Y of the frame) pointing forward (+Z).
+        ak.lathe(m, ak.Frame(ak.add(p0, [0.0, 0.0, -0.14]), [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]),
+                 [(0.0, 0.012), (0.03, 0.04), (0.12, 0.042), (0.17, 0.026)], bc.C_SHELL_A, "body", sides=(8, 6, 4)[lod],
+                 smooth=36.0, mats=[bc.C_VERD, bc.C_SHELL_A, bc.C_VERD])
+        if lod == 0:
+            ak.barrel(m, p0, p1, 0.014, bc.C_BARREL, "barrel_%02d" % i, sides=6, collars=((0.12, 1.6, 0.02), (0.55, 1.35, 0.014)),
+                      collar_mat=bc.C_VERD)
+            ak.cylinder(m, ak.add(p1, [0.0, 0.0, -0.03]), ak.add(p1, [0.0, 0.0, 0.012]), 0.024, 0.016, bc.C_OCHRE,
+                        "barrel_%02d" % i, sides=6, smooth=ak.SMOOTH_HARD)
+            # Pylon tying the pod to the fuselage.
+            ak.box(m, ak.Frame([sx * 0.085, CY - 0.03, 0.08]), 0.04, 0.008, 0.06, bc.C_SHELL_C, "body")
+        else:
+            ak.cylinder(m, p0, p1, 0.015, 0.013, bc.C_BARREL, "barrel_%02d" % i, sides=4, caps=False)
+    # Root skids.
+    if lod == 0:
+        for sx in (1.0, -1.0):
+            ak.tube(m, [[sx * 0.05, CY - 0.07, 0.20], [sx * 0.08, 0.03, 0.14], [sx * 0.08, 0.0, 0.0], [sx * 0.07, 0.012, -0.14]],
+                    [0.012, 0.01, 0.009, 0.006], bc.C_ROOT, "body", sides=4, smooth=40.0)
     return m
 
 
 def make_clips(rig):
+    def wings(roll_l, roll_r, extra=None):
+        out = {"wing_l": rig.pose("wing_l", q=ak.qeuler(roll=roll_l)), "wing_r": rig.pose("wing_r", q=ak.qeuler(roll=roll_r))}
+        out.update(extra or {})
+        return out
+
     def idle_pose(t):
         w = 2.0 * math.pi * t / 3.0
-        return {
-            "body": (
-                bc.add(rig.local_rest("body"), [0.0, 0.035 + 0.022 * math.sin(w), 0.0]),
-                bc.quat_euler(pitch_x=math.radians(2.0) * math.sin(w), roll_z=math.radians(4.5) * math.sin(w)),
-            ),
-            "wing_l": (rig.local_rest("wing_l"), bc.quat_euler(roll_z=math.radians(4.0) * math.sin(w + 0.5))),
-            "wing_r": (rig.local_rest("wing_r"), bc.quat_euler(roll_z=math.radians(-4.0) * math.sin(w + 0.5))),
-        }
+        f = math.radians(4.0) * math.sin(w + 0.5)
+        return wings(f, -f, {"body": rig.pose("body", [0.0, 0.012 * math.sin(w), 0.0],
+                                              ak.qeuler(pitch=math.radians(1.5) * math.sin(w), roll=math.radians(2.5) * math.sin(w)))})
 
     def move_pose(t, period=1.0):
-        # Fast sleek interceptor cruise with smooth banking & aero wing-tip flex!
+        # Samara cruise: wings flex in a fast beat, body banks and bobs, the tail trims.
         w = 2.0 * math.pi * t / period
-        return {
-            "body": (
-                bc.add(rig.local_rest("body"), [0.03 * math.sin(w), 0.05 + 0.018 * math.cos(2.0 * w), 0.0]),
-                bc.quat_euler(pitch_x=math.radians(-4.0), roll_z=math.radians(16.0) * math.sin(w)),
-            ),
-            "wing_l": (rig.local_rest("wing_l"), bc.quat_euler(roll_z=math.radians(7.0) * math.sin(w - 0.4))),
-            "wing_r": (rig.local_rest("wing_r"), bc.quat_euler(roll_z=math.radians(-7.0) * math.sin(w - 0.4))),
-            "tail_fin": (rig.local_rest("tail_fin"), bc.quat_euler(pitch_x=math.radians(4.0) * math.cos(2.0 * w))),
-        }
+        f = math.radians(11.0) * math.sin(2.0 * w - 0.4)
+        return wings(f, -f, {
+            "body": rig.pose("body", [0.02 * math.sin(w), 0.03 * math.cos(2.0 * w), 0.0],
+                             ak.qeuler(pitch=math.radians(3.0), roll=math.radians(12.0) * math.sin(w))),
+            "tail_fin": rig.pose("tail_fin", q=ak.qeuler(yaw=math.radians(6.0) * math.cos(w))),
+        })
 
     def fire_pose(t, dur=0.35):
-        u = bc.clamp(t / dur, 0.0, 1.0)
-        kick = bc.smoothstep(u / 0.20) if u < 0.20 else 1.0 - bc.smoothstep((u - 0.20) / 0.80)
-        return {
-            "body": (
-                bc.add(rig.local_rest("body"), [0.0, 0.04, -0.055 * kick]),
-                bc.quat_euler(pitch_x=math.radians(-3.5) * kick),
-            ),
-            "wing_l": (rig.local_rest("wing_l"), bc.quat_euler(roll_z=math.radians(-6.0) * kick)),
-            "wing_r": (rig.local_rest("wing_r"), bc.quat_euler(roll_z=math.radians(6.0) * kick)),
-        }
+        k = ak.kick(t, dur, 0.2)
+        f = -math.radians(5.0) * k
+        return wings(f, -f, {"body": rig.pose("body", [0.0, 0.0, -0.04 * k], ak.qeuler(pitch=math.radians(3.0) * k))})
 
     def death_pose(t, dur=1.2):
-        # Crashed samara glider tilted hard on one cracked wingtip — readable air wreck.
-        k = bc.smoothstep(t / dur)
-        return {
-            "body": (
-                bc.add(rig.local_rest("body"), [0.05 * k, 0.03 * k, 0.0]),
-                bc.quat_euler(pitch_x=math.radians(16.0) * k, yaw_y=math.radians(18.0) * k, roll_z=math.radians(34.0) * k),
-            ),
-            "wing_l": (rig.local_rest("wing_l"), bc.quat_euler(roll_z=math.radians(-26.0) * k, yaw_y=math.radians(-14.0) * k)),
-            "wing_r": (rig.local_rest("wing_r"), bc.quat_euler(roll_z=math.radians(-18.0) * k)),
-            "tail_fin": (rig.local_rest("tail_fin"), bc.quat_euler(pitch_x=math.radians(-20.0) * k, roll_z=math.radians(15.0) * k)),
-        }
+        k = ak.smoothstep(t / dur)
+        return wings(-math.radians(28.0) * k, -math.radians(16.0) * k, {
+            "body": rig.pose("body", [0.05 * k, -0.12 * k, 0.0],
+                             ak.qeuler(pitch=-math.radians(16.0) * k, yaw=math.radians(18.0) * k, roll=math.radians(34.0) * k)),
+            "tail_fin": rig.pose("tail_fin", q=ak.qeuler(pitch=math.radians(20.0) * k, roll=math.radians(15.0) * k)),
+        })
 
     return [
         ("idle", 3.0, idle_pose),
@@ -215,19 +165,6 @@ def make_clips(rig):
         ("fire", 0.35, fire_pose),
         ("death", 1.2, death_pose),
     ]
-
-
-def write_textures():
-    regions = [
-        (UV_FUSE, lambda s, k: bc.mat_bark(s, k, flutes=8, grain_seed=401)),
-        (UV_WING, lambda s, k: bc.mat_frond_team(s, k, rim_u=0.14, rim_k=0.20, vein_count=7, border="verdigris")),
-        (UV_VERD, lambda s, k: bc.mat_verdigris(s, k, bands=4)),
-        (UV_OCHRE, lambda s, k: bc.mat_ochre(s, k)),
-        (UV_CANOPY, lambda s, k: bc.mat_seed_glass(s, k, glow="sap", intensity=0.68)),
-        (UV_SPAR, lambda s, k: bc.mat_bark(s, k, flutes=5, grain_seed=409)),
-        (UV_TAIL, lambda s, k: bc.mat_canopy(s, k, vein_count=5)),
-    ]
-    bc.write_textures(HERE, ID, regions, tex_size=TEX, normal_size=NRM, normal_strength=2.2)
 
 
 def write_sounds():
@@ -245,17 +182,18 @@ def write_sounds():
 def main():
     rig = build_rig()
     mesh = build_mesh(rig)
+    lods = [build_mesh(rig, 1), build_mesh(rig, 2)]
     clips = make_clips(rig)
-    tris, verts = bc.write_glb(HERE, ID, rig, mesh, clips, f"farust author_{ID}.py")
-    write_textures()
+    tris, verts = ak.write_glb(HERE, ID, rig, mesh, clips, f"farust author_{ID}.py (Phase 184)", lods=lods,
+                               tone=bc.TONE184)
+    # Seen from above at play zoom: brighter shell tops (contrast on dark ground).
+    bc.bloom184_bake(HERE, ID, SEED, gains={bc.C_SHELL_A: 0.95, bc.C_TRIM: 1.15})
     bc.write_icons(HERE, ID, "air", "int", tier=1, comment="Bloom air frame (samara arc), interceptor split needle, T1 pip")
     write_sounds()
     lo, hi = mesh.bounds()
-    print(
-        f"{ID}: {tris} triangles, {verts} vertices, {len(rig.bones)} bones, "
-        f"bounds {hi[0]-lo[0]:.2f}x{hi[1]-lo[1]:.2f}x{hi[2]-lo[2]:.2f} (y={lo[1]:.3f}..{hi[1]:.3f}), "
-        f"clips {[c[0] for c in clips]}"
-    )
+    print(f"{ID}: {tris} triangles, {verts} vertices, {len(rig.bones)} bones, "
+          f"bounds {hi[0]-lo[0]:.2f}x{hi[1]-lo[1]:.2f}x{hi[2]-lo[2]:.2f} (y={lo[1]:.3f}..{hi[1]:.3f}), "
+          f"LODs {[x.tri_count() for x in lods]}, clips {[c[0] for c in clips]}")
 
 
 if __name__ == "__main__":

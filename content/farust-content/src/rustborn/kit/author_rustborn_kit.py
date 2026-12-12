@@ -642,8 +642,16 @@ def write_icons(out_dir, uid, frame, role, tier, comment):
             subprocess.run(["rsvg-convert", "-w", "32", "-h", "32", "-o", sp[:-4] + ".png", sp], check=True)
 
 
+# Phase 184: units rebuilt on the art standard by their own script (src/rustborn/<id>/); the kit
+# no longer writes them (their UNITS entry stays as the record of the kit version).
+REBUILT_184 = {"rustborn_buzzard": "rustborn_buzzard/author_rustborn_buzzard.py"}
+
+
 def author(uid):
     global TF
+    if uid in REBUILT_184:
+        print("%s: rebuilt in Phase 184, run src/rustborn/%s" % (uid, REBUILT_184[uid]))
+        return None
     TF = TEAM_FIT.get(uid, 1.0)
     arch, cls, frame, role, tier, params = UNITS[uid]
     out_dir = os.path.join(os.path.dirname(HERE), uid)

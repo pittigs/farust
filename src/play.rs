@@ -170,6 +170,31 @@ pub struct UnitMeshCache {
 }
 
 impl UnitMeshCache {
+    /// Phase 184: frees the CPU copies of the unit textures once they live on the GPU
+    /// ([`upload_unit_templates`] has run). Each `Some` texture keeps its `Some` (the
+    /// "has a texture" checks still hold) as a 1 × 1 placeholder; at 512² a content unit's
+    /// albedo + spec / glow copy is ≈ 1.3 MiB, so the full rebuilt roster would otherwise keep
+    /// ≈ 270 MiB of pixels nobody reads again. Returns the bytes freed.
+    pub(crate) fn release_cpu_textures(&mut self) -> usize {
+        let mut freed = 0;
+        let meshes = self.by_type.values_mut().chain(self.fallback.iter_mut().map(|(_, m)| m));
+        for m in meshes {
+            if let Some(a) = m.albedo.as_mut()
+                && a.pixels.len() > 4
+            {
+                freed += a.pixels.len();
+                *a = RgbaImage { width: 1, height: 1, pixels: vec![128, 128, 128, 0] };
+            }
+            if let Some(g) = m.spec_glow.as_mut()
+                && g.pixels.len() > 2
+            {
+                freed += g.pixels.len();
+                *g = SpecGlowMap { width: 1, height: 1, pixels: vec![0, 0] };
+            }
+        }
+        freed
+    }
+
     /// Phase 142b: normalized mesh of a unit type (HUD mesh icons).
     pub fn mesh(&self, type_id: &str) -> Option<&NormalizedMesh> {
         self.by_type.get(type_id)
@@ -3951,6 +3976,8 @@ impl PlayApp {
         );
         upload_hud_icons(self.game_dir.as_deref(), &device, &queue, &mut resources, &self.session, &self.meshes);
         let templates = upload_unit_templates(&device, &queue, &resources, &self.meshes);
+        // The window's GPU state is built once per match: the textures now live on the GPU.
+        self.meshes.release_cpu_textures();
         upload_frame_resources(
             &device,
             &mut resources,

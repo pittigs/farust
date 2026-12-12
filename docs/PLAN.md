@@ -5787,6 +5787,7 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
   The pipeline's AI check is relative (before vs after), so it passes, but the Phase 79
   tuning looks stale on these maps and rules. Worth a re-tune (Phase 79 tooling) or a
   look at those maps.
+  Phase 183 traced it to an expansion deadlock (`stall_expand`), not stale parameters.
 - Left / open:
   - The rendezvous matchmaker does not assign season arms, stream or enable arm patches,
     or log the arm and factions in `matches.log`. That needs a protocol / privacy-registry
@@ -9285,7 +9286,9 @@ change can flip them. An intermediate variant of this rule (guards, pace from th
 gave early 11/18 and failed. The orchestrator then decided to leave them red rather than touch
 `src/nemesis/` while Phase 183 re-tunes the hard AI, and to re-measure them at the merge after
 183. With the final rule they pass, and nothing under `src/nemesis/` changed. Re-check them
-after 183 anyway.
+after 183 anyway. (Re-checked at Phase 183: with the shipped hard, old profile +
+`stall_expand`, both give exactly these numbers. The not-shipped re-tuned candidate moves
+them: Phase 183.)
 
 **Checks (rules 34).** `cargo fmt --all --check` and `cargo clippy --release --all-targets
 --locked -- -D warnings` clean. `FA_PATH=/nonexistent cargo test --release --locked`: 1429
@@ -11396,7 +11399,7 @@ script feeding such a value into the game could desync players. Rules bump 32 �
   - Lua 5.0's `math.asin`, `math.acos`, `math.log10`, `math.frexp` and `math.ldexp` are still
     not provided by the VM. Adding them would go through `det_math`.
 
-### Phase 183 — Hard AI re-tune on the current map pool (claimed 2026-12-12, owner decision)
+### Phase 183 — Hard AI re-tune on the current map pool (partial 2026-12-12: the expansion deadlock is fixed and shipped; exit not met — 46.7 % vs `hard52` on held-out seeds; the re-tuned candidate is not shipped; rules 34, no rules change)
 Phase 118 found that the tuned hard AI scores only 25 % against its `hard52` anchor on the
 Phase 124 maps: the Phase 79 tuning predates the current map pool and rules. The owner
 decided on 2026-12-12 to re-tune it now.
@@ -11408,6 +11411,163 @@ decided on 2026-12-12 to re-tune it now.
 - Exit: the new hard AI scores at least 50 % against both the old tuned AI and `hard52`
   on held-out seeds across the pool, with no map or faction pairing collapsing; the AI
   digest change is noted in the CHANGELOG (older online peers are refused).
+
+**Result (2026-12-12).** Not met. The main cause was an AI logic deadlock, not stale
+parameters. The fix (`stall_expand`) ships in `hard`. The re-tuned profile adds nothing
+measurable against `hard52` on held-out seeds, and it breaks the synthetic stand-in
+calibration, so it is kept as data (`data/ai/hard-phase183-candidate.profile`) for an owner
+decision and is not shipped.
+
+- **Diagnosis (reproduced on rules 33 and again on rules 34 after the formation catch-up
+  merge).** `ai-tune eval hard hard52 --maps SCMP_012,013,016,019,023 --seeds 1-2 --factions
+  uef:uef` gave 5-15-0 (25 %) on rules 33, exactly Phase 118's number. On rules 34 it gives
+  3-17-0 (15 %). With all four FA mirrors and seeds 1-4: 10-30-0 (25 %) on rules 33,
+  11-29-0 (27.5 %) on rules 34. The cause shows in a trace (SCMP_012, UEF, seed 1, both
+  rules): the tuned hard stops at **6 extractors / 13 mass/s for the whole game** (efficiency
+  22–56 %), while `hard52` reaches 15–17 extractors and 60–90 mass/s.
+  - Mechanism (`ScriptedAi::pick_job`): under Phase 155 `react`, extractor expansion pauses
+    from six extractors until the land factories reach `want.land = 1 + income /
+    fac_per_income` (the SCMP_007 mass-float fix). But factories are skipped during a mass
+    stall (`heavy && v.mass_stall()`). With the Phase 79 `fac_per_income = 3`, the AI wants
+    5 factories at 13 mass/s. Its 4 factories keep it mass-stalled, so the 5th never starts
+    and expansion never resumes: a deadlock. `hard52` has `react = 0`. Bloom and Lattice are
+    exempt from the pause (root / field economy), which is why their rows did not change
+    below.
+  - The Phase 124 maps hit it because their start areas hold about 6 extractors. Most stock
+    maps have enough reclaim and extractors that the stall clears before the pause bites.
+  - Fix: new profile knob **`stall_expand`** (off in every built-in profile except `hard`).
+    With it on, the factory catch-up only pauses expansion while mass is not stalled. The
+    same 40 games: 25 % → 45 % (rules 33) and 27.5 % → 53.8 % (rules 34). UEF seeds 1-2 on
+    rules 34: 15 % → 47.5 %. The trace now keeps expanding (7 → 9–10 extractors).
+  - Parameters (rules 33, Phase 124 maps, FA mirrors, seeds 1-4, 40 games each, on top of
+    the fix). Reverting each Phase 79 knob to `hard52`'s value: `energy_margin` 110→100
+    56 %, `fac_per_income` 3→4 52.5 %, `mex_parallel` 1→2 52.5 %, `max_pgen_batch` 4→2 50 %,
+    `mex_danger` 180→150 50 %, `air_income` 14→18 47.5 %, `queue_opening` 1→3 46 %,
+    `tech_push` on 45 %, `mex_t3_income` 35→40 45 %, `guards` 5→3 42.5 %. All ten together:
+    50 %. Every one is within one standard error (about 8 points) of the 45 % baseline, so
+    no single Phase 79 knob explains the loss; the deadlock does.
+  - Hard-only switches (rules 33, the 15-map pool, seeds 3-4, all seven factions, 60 games
+    each, on top of stage A below), vs `hard52`: stage A 46.7 %, `tech_afford` off 58.3 %,
+    experimentals off 56.7 %, navy off 50.8 %, nukes + SMD off 47.5 %, air control off
+    47.5 %, drops off 45 %, `react` off 40 %. All Phase 80 / 81 / 155 extras off: 60.8 %,
+    with 29 of 60 games drawn. The Seraphim mirror was 0–4 of 8 in every variant.
+- **Tooling (`src/ai_tune.rs`).** `--factions mirrors` (every faction the catalog offers as
+  a mirror pair: the FA four, plus Bloom / Rustborn / Lattice with `--mod
+  content/farust-content`). `--spread` cycles faction pairs over all map × seed slots, so
+  two seeds still cover seven factions. `ai-tune eval` now prints the score % per map and a
+  per-faction-pairing tally, and `--json` records the factions. `tech_afford` is now
+  searchable. The new knob is `Profile::stall_expand` (`src/skirmish_ai.rs`).
+- **Protocol.** Pool: the Phase 79 tuning maps SCMP_001 / 002 / 005 / 009 / 014, its
+  held-out maps SCMP_003 / 004 / 006 / 007 / 010, and the Phase 124 maps SCMP_012 / 013 /
+  016 / 019 / 023. All seven factions as mirrors (`--spread`). Opponents: `hard52` (anchor)
+  and the previous tuned hard (the Phase 79 profile file; with `stall_expand` absent it
+  plays bit for bit as shipped before). Seed roles were fixed before any run:
+  - tuning seeds 1-2;
+  - diagnostics seeds 3-4;
+  - selection seeds 51-53;
+  - held-out seeds 101-110, used only for the final measurement: 15 maps × 10 seeds × 2
+    sides = 300 games per pairing, 36 000-tick limit.
+  - "Collapse" was fixed before the held-out run: a map or faction cell below 30 % score.
+- **Tuning.**
+  - Stage A (rules 33): from the Phase 79 profile + `stall_expand`, 25 economy /
+    engagement knobs, `--seeds 1-2 --max-ticks 30000 --race 3 --rng 183`, 120 games per
+    candidate, 23 iterations in 110 min, 3 accepted. Tuning Elo +36 → +104 over `hard52`
+    (28-14-18 vs `hard52`, 35-14-11 vs the old hard). Selection seeds: 45.6 % vs `hard52`,
+    61.7 % vs the old hard. It overfit; Bloom 17 % and SCMP_012 / 013 / 016 17 % each.
+  - Stage B (rules 33, adding the switches) was stopped after 2 minutes when the rules 34
+    formation fix merged.
+  - Stage C (rules 34): from stage A, 27 knobs including the switches, `--rng 1834`, 19
+    iterations, 6 accepted. Changes: `tech_afford` off, `attack_ratio` 110→70, `raids`
+    1→3, `exp_income` 100→120, `nuke_income` 200→240, `fac_t2_income` 15→21, `air_ctl`
+    1→2, `air_income` 14. Stage A had already changed `queue_opening` 1→3, `max_pgen_batch`
+    4→2, `energy_ratio` 5→6, `fac_t3_income` 35→25, `pd_income` 10→12. Tuning seeds: Elo
+    +109 (36-12-12 vs `hard52`, 32-19-9 vs the old hard). Selection seeds (90 games each):
+    53.9 % vs `hard52` (SCMP_014 0-6), 68.9 % vs the old hard. Logs:
+    `data/ai/hard-phase183.tune.log`.
+- **Held-out acceptance (seeds 101-110, rules 34, 300 games per column; W-L-D, score %;
+  bold = below the 30 % collapse line).** "candidate" = stage C. "old+stall_expand" is what
+  ships. It was measured on the same seeds after the candidate, as a fixed, pre-motivated
+  alternative (the bare deadlock fix), never tuned on them.
+
+  | | old vs hard52 | old+stall_expand vs hard52 | candidate vs hard52 | old+stall_expand vs old | candidate vs old |
+  |---|---|---|---|---|---|
+  | **all 300** | 105-152-43 (42.2) | 118-138-44 (46.7) | 117-136-47 (46.8) | 151-107-42 (57.3) | 163-99-38 (60.7) |
+  | SCMP_001 | 9-3-8 (65.0) | 8-3-9 (62.5) | 6-3-11 (57.5) | 10-4-6 (65.0) | 7-6-7 (52.5) |
+  | SCMP_002 | 9-11-0 (45.0) | 12-8-0 (60.0) | 10-8-2 (55.0) | 9-10-1 (47.5) | 11-9-0 (55.0) |
+  | SCMP_003 | 6-12-2 (35.0) | **4-13-3 (27.5)** | 6-13-1 (32.5) | 12-5-3 (67.5) | 7-12-1 (37.5) |
+  | SCMP_004 | 7-12-1 (37.5) | 8-10-2 (45.0) | 9-9-2 (50.0) | 8-7-5 (52.5) | 11-7-2 (60.0) |
+  | SCMP_005 | 3-0-17 (57.5) | 3-0-17 (57.5) | 1-0-19 (52.5) | 1-4-15 (42.5) | 2-0-18 (55.0) |
+  | SCMP_006 | 4-6-10 (45.0) | 4-10-6 (35.0) | 5-10-5 (37.5) | 6-5-9 (52.5) | 5-11-4 (35.0) |
+  | SCMP_007 | 12-8-0 (60.0) | 10-10-0 (50.0) | 11-9-0 (55.0) | 11-8-1 (57.5) | 10-10-0 (50.0) |
+  | SCMP_009 | 13-7-0 (65.0) | 14-6-0 (70.0) | 12-8-0 (60.0) | 10-9-1 (52.5) | 11-8-1 (57.5) |
+  | SCMP_010 | **4-14-2 (25.0)** | 6-12-2 (35.0) | 10-9-1 (52.5) | 12-8-0 (60.0) | 15-4-1 (77.5) |
+  | SCMP_014 | 8-9-3 (47.5) | 9-8-3 (52.5) | 7-9-4 (45.0) | 9-10-1 (47.5) | 12-6-2 (65.0) |
+  | SCMP_012 | **2-18-0 (10.0)** | **4-15-1 (22.5)** | **3-16-1 (17.5)** | 14-6-0 (70.0) | 16-4-0 (80.0) |
+  | SCMP_013 | 10-10-0 (50.0) | 11-9-0 (55.0) | 11-9-0 (55.0) | 10-10-0 (50.0) | 14-6-0 (70.0) |
+  | SCMP_016 | **2-18-0 (10.0)** | **5-15-0 (25.0)** | 8-12-0 (40.0) | 14-6-0 (70.0) | 13-6-1 (67.5) |
+  | SCMP_019 | **5-15-0 (25.0)** | 6-13-1 (32.5) | **5-14-1 (27.5)** | 12-8-0 (60.0) | 13-6-1 (67.5) |
+  | SCMP_023 | 11-9-0 (55.0) | 14-6-0 (70.0) | 13-7-0 (65.0) | 13-7-0 (65.0) | 16-4-0 (80.0) |
+  | uef:uef | 17-21-6 (45.5) | 18-21-5 (46.6) | 17-18-9 (48.9) | 22-15-7 (58.0) | 25-12-7 (64.8) |
+  | cybran:cybran | **6-31-7 (21.6)** | 18-23-3 (44.3) | 15-25-4 (38.6) | 33-8-3 (78.4) | 29-8-7 (73.9) |
+  | aeon:aeon | 20-19-5 (51.1) | 21-19-4 (52.3) | 31-9-4 (75.0) | 25-13-6 (63.6) | 28-15-1 (64.8) |
+  | seraphim:seraphim | 13-27-2 (33.3) | 12-23-7 (36.9) | **10-29-3 (27.4)** | 22-18-2 (54.8) | 26-13-3 (65.5) |
+  | bloom:bloom | **9-28-5 (27.4)** | **9-28-5 (27.4)** | **9-27-6 (28.6)** | 18-18-6 (50.0) | 20-19-3 (51.2) |
+  | lattice:lattice | 27-6-9 (75.0) | 27-6-9 (75.0) | 17-13-12 (54.8) | 17-17-8 (50.0) | 15-21-6 (42.9) |
+  | rustborn:rustborn | 13-20-9 (41.7) | 13-18-11 (44.0) | 18-15-9 (53.6) | 14-18-10 (45.2) | 20-11-11 (60.7) |
+
+  - Neither profile reaches 50 % against `hard52`. Both clear 50 % against the old hard.
+  - Collapsing cells vs `hard52`:
+    - shipped: SCMP_003, SCMP_012, SCMP_016, the Bloom mirror;
+    - candidate: SCMP_012, SCMP_019, the Seraphim and Bloom mirrors.
+  - Against the old hard no cell collapses for either profile.
+  - The stage C tuning gains 0.1 points over the bare fix against `hard52` and 3.4 points
+    against the old hard: the tuning-seed Elo (+109) was mostly overfit, as Phase 79 warned.
+- **Why the candidate is not shipped: synthetic-catalog tests (`FA_PATH=/nonexistent`).**
+  With the candidate as `hard`, five tests fail. Each passes with the old profile and with
+  old + `stall_expand`:
+  - `phase134_exit_nemesis_climbs_and_every_game_replays`: hard control vs the Phase 134
+    stand-in 8/15 → 3/15 ("hard stays near 50 %"); Nemesis pooled early 9/18 → 7/18,
+    late 18/18 → 13/18.
+  - `phase135_guard_keeps_the_phase134_climb`: early 9/18 → 7/18, late 18/18 → 12/18
+    (needs ≥ 80 %).
+  - `hard_ai_fields_the_conduit_gates_and_wells_with_the_income_for_it`: no units sent
+    through Lattice phase gates by tick 40 000 (base: 8 by tick 33 610).
+  - `phase105_exit_20_synthetic_games_flag_injected_mistakes`: 25/26 injected mistakes
+    detected (game 15's mass-overflow window shrank to 18 s and was missed).
+  - The `ai.hard_vs_normal_4242` golden pin moves to `3ec3a211ef82bf93`, the same as
+    `hard52`'s: the candidate's opening is `hard52`'s for those 3000 ticks.
+  - Bisect, one knob back at a time:
+    - The stand-in loss comes from the opening group (`queue_opening 3`, `max_pgen_batch 2`,
+      `energy_ratio 6`). Restoring the Phase 79 values brings Phase 134 back to exactly 9/18,
+      18/18, 8/15.
+    - The Lattice gate test comes from `tech_afford` off.
+    - `attack_ratio`, `raids`, `air_ctl` and `fac_t2_income` do not move Phase 134.
+  - So the AI-vs-AI tuner prefers `hard52`'s opening, while the scripted human-like
+    stand-in punishes it. Neither seeds nor test bounds were changed.
+- **What ships.** `data/ai/hard.profile` = the Phase 79 profile + `stall_expand = 1`.
+  - Nemesis and the Phase 131 / 138 strategy templates are built over `hard`, so they
+    inherit the knob; adaptive's top end is `hard` as well.
+  - `normal`, `easy`, the frozen benchmarks and the adaptive floor keep it off and play as
+    before.
+  - No sim rule changes: `RULES_VERSION` stays 34, and `tests/golden-hashes.txt` and
+    `sim-run --ticks 10000 --hash` (`35db8f2bd7a6faf2`) are unchanged. The pinned 3000-tick
+    test-catalog match never reaches the stall.
+  - Every profile digest covers the new knob, so the net handshake's AI digest
+    (`skirmish_ai::profiles_digest`) changes and peers of older builds are refused.
+- **Unverified / next.**
+  - Bloom mirrors are 27.4 % vs `hard52` with or without the fix (root factions are exempt
+    from the pause), and the Phase 124 maps SCMP_012 / 016 still lose to `hard52`. A trace
+    (SCMP_012, UEF, seed 7, candidate) shows a similar extractor count but much lower income
+    (21 vs 31 mass/s at 3600 ticks with 10 vs 13 extractors; 23 vs 45 at 5400). That points
+    at extractor upgrades: `hard52` runs `mex_parallel 2` and `tech_push`. This lead is not
+    measured.
+  - The tuner never tried per-map or per-faction profiles, or the opening with the stand-in
+    as an opponent.
+  - Owner decision needed: adopt the candidate anyway? That means re-calibrating the
+    Phase 134 stand-in (the test says "tune the stand-in, not the AI"), the Lattice gate
+    expectation and the coach window, and moving the golden pin. Or keep the shipped bare
+    fix and re-tune with the stand-in in the pool.
+  - No human games were played against either profile.
 
 ### Owner decisions, 2026-12-12
 - Phase 118: the "expected direction" gate keeps its two-standard-error tolerance as the
@@ -11422,3 +11582,367 @@ decided on 2026-12-12 to re-tune it now.
 - Phase 112: tap / bucket locations, the winget id and the AUR maintainer line are decided
   at release.
 - Phase 178: the macOS half waits for a later build.
+
+### Arc — New-faction art overhaul (184–187; owner request 2026-12-12)
+The owner's report after play: the Bloom, Lattice and Rustborn units "often don't fit, because
+they look so rounded and have no animations". Renders agree: next to an FA unit (dense panel
+lines, hard edges, visible weapons, a busy texture) the content units are smooth-shaded kit
+primitives with flat colour fields, few visible weapons and little motion in play (most have
+only idle / move / death clips; 4 fire clips per faction; no turret aim or recoil).
+No gameplay change in this arc: blueprints' gameplay values, footprints and hitboxes stay, so
+`RULES_VERSION` and all golden hashes stay. Every asset stays original (no FA assets reused
+or traced; FA is only the bar for detail density and motion).
+
+### Phase 184 — Art standard, animation runtime and pilot units (done 2026-12-12; awaiting the owner's look check)
+- Measure the gap: an `art-audit` tool that scores a unit's mesh and textures (hard-edge
+  share, triangle and silhouette detail, texture detail density, visible weapon geometry,
+  animation coverage: move, turret aim, recoil / fire, build, death) and reports FA units
+  from the local install next to content units. Thresholds come from the FA numbers.
+- Raise the kit: hard-edge / bevel shading, panel lines, greebles, wear and emissive detail
+  in the three `*_common.py` kits and the texture bake, per `docs/ART_STYLE.md` (Bloom may
+  stay organic, but with ridges, plates, veins and segment joints instead of smooth blobs).
+- Animation runtime: content units get turret aim, barrel recoil, fire and build animation,
+  and move cycles that read at play zoom, through the same paths FA units use.
+- Pilot: three units per faction (a T1 land unit, a structure, and one air or naval unit)
+  rebuilt to the standard, with before / after renders at close and play zoom next to an FA
+  unit of the same role, for the owner's look check.
+- Exit: the nine pilot units pass `art-audit` at FA-derived thresholds; before / after
+  sheets exist; content package verifies; no sim hash moves.
+
+**Status (2026-12-12).** Done in branch `t3/art-standard-pilot-units`, with a second pass after
+the orchestrator's review (see "Second pass" below); the owner's look check of the nine sheets
+gates 185–187. No gameplay change: gameplay blueprints untouched,
+`RULES_VERSION` 34, `tests/golden-hashes.txt` unchanged, `sim-run --ticks 10000 --hash` still
+`35db8f2bd7a6faf2`.
+
+**Pilots (3 per faction).** Bloom: `bloom_thornback` (T1 land walker), `bloom_land_nursery`
+(factory), `bloom_wasp` (air). Rustborn: `rustborn_clanker` (T1 tank), `rustborn_generator`
+(structure), `rustborn_buzzard` (air). Lattice: `lattice_prism_drone` (T1 hover tank),
+`lattice_land_matrix` (factory), `lattice_needle` (air). Only these nine units' shipped files
+changed (plus `CREDITS.toml` and `package.toml`). Ten more unit types already pointed at the
+nursery / land matrix art (`bloom_{land,air,naval}_nursery[_t2,_t3]`,
+`lattice_land_matrix_t2/_t3`) and so render with the new art too. The kit scripts skip
+`rustborn_buzzard` and `lattice_land_matrix` (`REBUILT_184`), which now have their own author
+scripts. Non-pilot regeneration was checked: re-running the three kits and three hand-authored
+non-pilots changes no file.
+
+**`farust art-audit`** (`src/art_audit.rs`; `[--units ID,..|--pilots] [--faction F] [--check]
+[--no-fa] [--json] [--thresholds FILE] [--write-thresholds FILE]`). Per unit, from the LOD0
+SCM, the albedo / SpecTeam DDS and the clips:
+- tris
+- hard-edge share: split-normal edges / all edges
+- silhouette detail: outline length of the top and side views over the convex hull
+- texture detail: mean albedo gradient energy over the used UV area, scaled to 512²
+- weapon geometry share: the triangles skinned to turret / barrel / muzzle bones
+- move-cycle amplitude: the largest bone travel in `move`, over the span
+- clips: move, aim (turret bones), recoil / fire, build (clip or build bones), death
+
+Buckets: land, structure, air, naval. The thresholds are FA percentiles of the 349 buildable FA
+units in the local install: hard edges and texture detail at p50; tris, silhouette and weapon
+share at p25; move amplitude ≥ 0.05. A clip is required when ≥ 50 % of the bucket's FA units
+have it, and every content unit needs move and death. Without FA the tool reads the stored
+numbers from `data/art_audit/thresholds.json` (percentiles only, no FA data). `--check` fails
+on any failing unit, and a test (`phase184_pilot_units_pass_the_art_standard`) runs it on the
+nine pilots with the stored thresholds.
+
+FA bar (p25 / p50):
+
+| bucket | n | tris | hard edges | silhouette | tex detail | weapon |
+|---|---|---|---|---|---|---|
+| land | 82 | 593 / 842 | 0.002 / 0.161 | 0.713 / 1.030 | 3.15 / 5.04 | 0.245 / 0.447 |
+| structure | 186 | 828 / 1342 | 0.008 / 0.164 | 0.615 / 0.892 | 2.77 / 3.84 | 0.311 / 0.587 |
+| air | 44 | 459 / 626 | 0.001 / 0.053 | 0.596 / 0.727 | 3.05 / 4.20 | 0 / 0 |
+| naval | 37 | 995 / 1428 | 0.007 / 0.112 | 0.460 / 0.628 | 2.35 / 4.62 | 0.076 / 0.203 |
+
+For scale, FA's UEF T1 tank (UEL0201) is 469 tris on a 512² texture: hard 0, silhouette
+0.38, tex 7.99, weapon 0.50. The Seraphim T1 tank (XSL0201) is 737 tris: hard 0.36, tex 6.19.
+
+Pilots before → after (before: 0 / 9 pass; after: 9 / 9 pass, with and without FA):
+
+| pilot | bucket | tris | hard | silh | tex px | tex detail | weapon | move amp | before failed on |
+|---|---|---|---|---|---|---|---|---|---|
+| bloom_thornback | land | 1484 → 1390 | 0 → .523 | .814 → 1.340 | 256 → 512 | 1.42 → 11.04 | .151 → .288 | → .084 | hard, tex, weapon |
+| bloom_land_nursery | structure | 2688 → 2264 | 0 → .541 | .638 → 1.101 | 256 → 512 | 1.36 → 12.07 | – | – | hard, tex |
+| bloom_wasp | air | 1176 → 980 | 0 → .487 | .932 → 1.040 | 256 → 512 | 1.35 → 11.40 | → .176 | → .170 | hard, tex |
+| rustborn_clanker | land | 1056 → 1440 | 0 → .647 | .376 → .769 | 256 → 512 | 5.35 → 10.47 | → .268 | .046 → .053 | hard, silh, move amp |
+| rustborn_generator | structure | 984 → 1204 | 0 → .625 | .454 → .999 | 256 → 512 | 5.32 → 9.35 | – | – | hard, silh |
+| rustborn_buzzard | air | 352 → 1300 | 0 → .582 | .646 → 1.403 | 128 → 512 | 1.60 → 9.21 | → .102 | .046 → .189 | tris, hard, tex, move amp |
+| lattice_prism_drone | land | 256 → 742 | .214 → .569 | .567 → .742 | 256 → 512 | 2.16 → 14.03 | .031 → .598 | → .336 | tris, silh, tex, weapon, no aim |
+| lattice_land_matrix | structure | 368 → 1170 | .152 → .587 | .99 → 1.342 | 128 → 512 | 1.13 → 13.82 | – | – | tris, hard, tex, no build |
+| lattice_needle | air | 398 → 518 | .191 → .614 | .587 → .855 | 256 → 512 | .91 → 13.54 | → .409 | → .643 | tris, silh, tex |
+
+Whole roster today: 19 / 194 content units pass: the 9 pilots and the 10 that share their art.
+Failures across the other 175, by criterion:
+
+| criterion | units failing |
+|---|---|
+| texture detail | 169 |
+| hard edges | 125 |
+| tris | 108 |
+| silhouette | 80 |
+| weapon geometry | 68 |
+| turret aim | 48 |
+| recoil / fire | 34 |
+| move amplitude | 32 |
+| build | 13 |
+
+**Budgets per class** (importer, `--strict`):
+
+| class | tris LOD0 / 1 / 2 / 3 | max texture | max bones |
+|---|---|---|---|
+| T1 | 1500 / 650 / 250 | 512² | 20 |
+| T2 | 2800 / 1200 / 450 | 1024² | 32 |
+| T3 | 4500 / 1900 / 700 | 1024² | 48 |
+| ACU and factories (`acu`) | 8000 / 3400 / 1200 / 500 | 2048² | 64 |
+| experimental | 25000 / 10500 / 3800 / 1500 | 2048² | 96 |
+| swarm | 700 / 300 / 120 | 512² | 8 |
+
+The pilots use 512² for every class: Albedo and SpecTeam at 512², normals at 256². For
+reference, FA's T1 tank is ≈ 500 tris at 512². The art-audit floor is the bucket's FA p25
+(land 593, structure 828, air 459, naval 995); the ceiling is the class budget.
+
+**Kit.**
+- `content/farust-content/src/artkit.py` is new and shared by all three factions:
+  - hard-edged primitives (box with bevel and trim, faceted cylinder / lathe, plate, `HMesh`
+    with auto-smooth by angle)
+  - a 512² atlas of 4 × 4 material cells with gutters
+  - a texture bake: material painters per cell, panel cuts with per-panel tint, emboss and
+    AO baked into the albedo (the unit shader has no normal maps), and a dark floor (40 / 255)
+    so the importer's ≤ 5 % dark-texel rule holds
+  - `write_glb(..., lods=())` for hand-authored LOD meshes `<id>_LOD1..3` sharing the skin
+  - quaternion and IK helpers (`ik_leg`, `gait_foot`) for planted-foot walk cycles
+- Each `*_common.py` gained an appended "Phase 184" section (nothing above it changed, so
+  regenerating non-pilots is byte-identical). It holds the faction's cells, materials, bake
+  and parts:
+  - Bloom (organic): ridged shell bands, root legs, thorn blades, seed barrels, blisters,
+    veined fronds, sap glow
+  - Rustborn (welded salvage): corten / primer plates with chipped team paint, caution
+    stripes, wheels, tracks, exhausts, worn edges
+  - Lattice (cut ceramic): faceted hulls and rings, palladium trim, lenses, circuit seams;
+    the glow cells are quarter strips so the glow cap holds
+
+**Animation runtime (presentation only).** `render_prep::content_unit_assets` now builds the
+FA rig path (`build_unit_rig_and_fx`) for every content unit. Before, only the 33 structures
+with `IdleLife` had it. Content units now get:
+- idle, move (speed-scaled), fire, build and death clips through the same `UnitRig` slots as FA
+  units (`ContentUnit::rig` / `clip_library`)
+- turret yaw and pitch aim from `turret[_NN]` / `turret_pitch[_NN]` (120° / 90° per s, ±60°
+  pitch)
+- barrel recoil on `barrel[_NN]`: 6 % of the mesh span, back in 0.32 s, like FA's
+  `RackRecoilDistance`
+- muzzle flashes and projectile origins from `muzzle[_NN]`
+- build beams from `build[_NN]`
+- domain motion models: flight banking, naval roll, land
+
+All of it comes from reserved bone names via `ContentUnit::display_info` and `weapon_display`.
+No gameplay or display-blueprint field was added and nothing enters the sim hash. The rig path
+loads only the LOD0 mesh and the clips (`load_content_unit_rig`): no textures, no icons.
+`farust asset view` gained `--aim YAW[,PITCH]` and `--shot SECS` to render aim and recoil.
+`farust motion-audit` reports 0 failures for clanker, prism drone and thornback; the thornback's
+IK gait dropped foot slide from 1.425 to 0.373.
+
+**Evidence.** One sheet per pilot in `docs/art/phase184/<id>.png` (960 × 928):
+- before / after at close zoom and at play zoom (camera at 25 m, 1080p crop ×2)
+- after: two frames of `move` (or `idle` for structures) at t = 0.15 / 0.45 s
+- after: two frames of `fire` (or `build`) at t = 0.04 / 0.14 s, with aim and recoil applied
+
+No FA render is committed. The FA side-by-side (UEL0201, the UEF T1 tank, same viewer and
+camera) was rendered to a temp folder only. In text:
+- The Rustborn pilots now come closest to FA density: panel lines, bolts, hard bevels and
+  readable treads and wheels.
+- Thornback and wasp read as plated organic units instead of smooth blobs.
+- The Lattice pilots are crisp but render pale and near-white in the viewer's light. FA's
+  silver Aeon / Seraphim art has darker value contrast.
+- The biggest remaining gap is value contrast. UEL0201 has near-black recesses and vents
+  against lit panels and strong team blue. Our pilots are light overall (the bake's AO is
+  mild and the dark floor lifts recesses), so the team panels read washed-out (Rustborn's
+  ochre and Lattice's violet look pale), and at play zoom they read by shape, not by contrast.
+  The first lever for 185–187 is a deeper AO / cavity pass in the bake and darker under-
+  and side-surfaces.
+- FA's textures carry more large-scale shading (painted AO, grime gradients). Ours reach
+  higher detail numbers mostly through fine panel and noise patterns, so tex detail above
+  FA's median does not mean "as good as FA".
+
+**Checks.**
+- `cargo fmt --check`, `clippy -D warnings`, `FA_PATH=/nonexistent cargo test --release` and
+  the release build: green.
+- `asset check`, `modding-ref --check`, `loc-lint --strict --max 0`, `ui-snapshots --check`
+  and `ui-audit --baseline`: green.
+- `perf-budget --check`: green after a re-baseline with `scripts/perf-budget-rebaseline.sh`:
+  - `content_factions` peak heap 116.4 → 156.2 MiB and load 79 → ~110 ms. The rig path now
+    runs for 194 content units instead of 33 (≈ 10 MiB of rigs and clips), and the nine
+    pilots' 512² textures are held by the play mesh cache (≈ 12 MiB).
+  - The first version decoded every content unit's textures in the rig path (200 MiB); that
+    was fixed before the re-baseline.
+  - The other three scenes moved only within noise (frame +4–8 %). Their scene hashes had
+    already changed since the rules-32 baseline (Phases 182 / 152, not this phase).
+- Phase 140 readability audit (three content factions, all stock maps, 1 800 renders): before
+  10 renders below the gates, after 6.
+  - Mesh layer before: Buzzard ×2, Prism Drone on tundra snow 8.6, Wasp. Mesh layer after: none.
+  - The Needle first read 9.4 on tundra snow and got a slate rear wing panel to fix it.
+  - The 6 left are factory icons on Fields of Isis gravel, identical before and after; a
+    non-pilot (`rustborn_land_crawler_t1`) shares them.
+  - Pilot mesh px ΔE00 medians stay 23.8–45.4. Team cover of the content pilots is 7.4–8.6 %
+    of unit pixels (gate 5 %).
+
+**Not verified.**
+- Not screenshotted in a live skirmish. The renders come from `farust asset view`, which uses
+  the same rig path; the perf and readability scenes exercise the in-game path headless.
+- Treads do not scroll (no UV scroll in the unit shader). Since the second pass the Clanker's
+  road wheels spin (`wheel_*` bones), and the Buzzard's and Generator's rotors spin.
+- No owner look check yet.
+- Kit-driven icons were regenerated unchanged; no icon was redrawn for the new silhouettes.
+- Display-only `SizeX/Y/Z` in the pilots' display blueprints changed with the new meshes.
+  Content units with `UniformScale = 1` draw at raw mesh size, so the nursery draws at
+  2.4 m instead of 3.3 m: inside its sibling factories' 1.9–2.9 m range. Footprints are
+  unchanged.
+
+**Second pass (2026-12-12, after the orchestrator's review).** The review found the first pass
+washed out and too light. The Clanker had lost its orange, and the Prism Drone was a
+near-white shape at play zoom that read worse than before. Detail was fine high-frequency noise
+that turned to grain at play zoom, and the Thornback's legs and barrel were thin sticks.
+
+What changed:
+- `art-audit` gained look metrics from a CPU render of LOD0 (engine default light, 50°
+  elevation, army colour on the team mask), with FA-derived bars:
+  - median luminance at most FA p75 ("too light")
+  - dark share (luminance below 0.25) at least FA p25
+  - blown share (non-team pixels above 0.92) at most FA p90
+  - colour (non-team chroma) at least FA p50
+  - team-mask share at least FA p50
+  - army-colour chroma at least FA p25
+  - play-zoom detail (6 × box downscale to 32 px) at least FA p50
+  - contrast against a light and a dark ground at that size at least FA p50
+  - a texture-noise cap at FA p90
+  `data/art_audit/thresholds.json` is now format 2 (p25 / p50 / p75 / p90 per bucket, numbers
+  only), rewritten from the local FA install (349 buildable units). PIPELINE.md §4.4 lists the
+  metrics.
+- Kits:
+  - `artkit.HMesh.tone` / `write_glb(tone=…)` move top-, side- and bottom-facing faces to
+    lighter / darker variant cells (each faction's `TONE184`).
+  - `bake` takes a per-region value gain and an in-region `soften`. Each faction's
+    `*184_bake(…, gains=)` takes per-unit gain overrides.
+  - Panel lines are fewer, wider and darker; speckle, scratches and fine fibre were removed.
+  - Rustborn: rust-orange and hazard ochre over dark gunmetal, near-black treads and soot.
+  - Bloom: deep-green and bark-brown shells, darker bellies, dimmer sap.
+  - Lattice: re-paletted to deep indigo / violet ceramic with bright violet bevel edges (a
+    documented deviation from "pale ceramic", ART_STYLE.md §1).
+  - Team panels: dark paint under a 0.64 mask. The importer's mid-mask warning now ignores
+    mid masks over paint darker than `#505050`, so the army colour reads saturated and
+    shaded.
+- Mass: the Thornback has a wider shell, a crouched stance, thicker legs (r 0.052 → 0.088)
+  with shin armour, and a thicker barrel and thorns. The Wasp has dark / pale abdomen bands
+  and banded wings. The Clanker's turret sides are rust-orange. The Generator's roof is
+  rust-orange and its flanks darker.
+- Motion: the Clanker's eight road wheels are now `wheel_l/r_01..04` bones. `render_prep` puts
+  content ground vehicles with `wheel_*` bones on the tracked / wheeled motion model, so the
+  wheels spin with speed (test `phase184_content_wheel_bones_spin`). The Buzzard's and
+  Generator's `rotor_*` bones already spun.
+- Memory: `UnitMeshCache::release_cpu_textures` drops the CPU copies of unit textures once
+  `PlayApp::init_window` has uploaded them; `init_window` runs once per match. This saves
+  about 1.3 MiB per 512² content unit, about 270 MiB for the full rollout. The headless perf
+  scenes do not call it, so the perf baseline does not show the saving.
+- `farust asset view --ground '#RRGGBB'` (display only). The sheets now show play-zoom tiles
+  on the default light ground and on `#040504`, in two army colours (`#3070E6`, `#E02C26`).
+
+Look numbers (no-FA run, stored FA bars). Columns per unit are original → first pass →
+second pass:
+
+| Pilot | lum50 | dark | colour | team | army chroma | play | gcont | tex |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| clanker (land) | .60 → .67 → .30 | .08 → .07 → .46 | .38 → .10 → .11 | .18 → .18 → .10 | .164 → .141 → .212 | 18.7 → 16.1 → 23.0 | .156 → .127 → .230 | 5.35 → 10.47 → 5.86 |
+| generator (structure) | .64 → .60 → .34 | .04 → .06 → .39 | .39 → .18 → .15 | .17 → .14 → .09 | .171 → .155 → .237 | 18.0 → 18.7 → 24.1 | .135 → .143 → .246 | 5.32 → 9.35 → 4.21 |
+| buzzard (air) | .61 → .61 → .46 | .03 → .06 → .27 | .46 → .28 → .25 | .24 → .20 → .14 | .156 → .152 → .234 | 17.1 → 26.5 → 31.6 | .135 → .129 → .226 | 1.60 → 9.21 → 4.66 |
+| thornback (land) | .63 → .52 → .33 | .05 → .12 → .37 | .25 → .24 → .18 | .22 → .18 → .11 | .172 → .169 → .250 | 20.7 → 17.3 → 21.8 | .130 → .162 → .190 | 1.42 → 11.04 → 6.06 |
+| nursery (structure) | .63 → .58 → .33 | .05 → .22 → .42 | .28 → .23 → .18 | .22 → .27 → .18 | .188 → .167 → .247 | 13.0 → 22.2 → 17.1 | .137 → .211 → .242 | 1.36 → 12.07 → 5.11 |
+| wasp (air) | .66 → .62 → .51 | .03 → .06 → .29 | .27 → .26 → .19 | .28 → .29 → .15 | .170 → .156 → .243 | 16.6 → 12.6 → 29.1 | .115 → .142 → .189 | 1.35 → 11.40 → 5.98 |
+| prism drone (land) | .86 → .89 → .39 | .06 → .04 → .38 | .08 → .06 → .25 | .18 → .19 → .12 | .157 → .158 → .239 | 27.8 → 12.1 → 24.6 | .136 → .133 → .238 | 2.16 → 14.03 → 5.72 |
+| land matrix (structure) | .89 → .87 → .32 | .08 → .09 → .46 | .10 → .09 → .19 | .21 → .19 → .12 | .153 → .148 → .230 | 20.5 → 22.2 → 28.5 | .178 → .154 → .218 | 1.13 → 13.82 → 6.38 |
+| needle (air) | .81 → .88 → .31 | .10 → .04 → .47 | .14 → .10 → .18 | .23 → .24 → .15 | .154 → .135 → .212 | 25.8 → 21.2 → 24.6 | .153 → .137 → .254 | 0.91 → 13.54 → 5.59 |
+
+FA bars for the same metrics:
+
+| Bucket | lum50 cap (p75) | dark (p25) | colour (p50) | team (p50) | army chroma (p25) | play (p50) | gcont (p50) | tex (p50 / p90) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| land | .40 | .36 | .065 | .052 | .210 | 19.0 | .142 | 5.04 / 8.77 |
+| structure | .35 | .39 | .057 | .038 | .213 | 15.5 | .145 | 3.84 / 7.43 |
+| air | .57 | .26 | .084 | .088 | .201 | 20.4 | .156 | 4.20 / 9.07 |
+
+Pilots under the new rules: 0 / 9 original, 0 / 9 first pass, 9 / 9 second pass (with FA and with
+`--no-fa`). Every first-pass pilot failed "texture noise" and "too light". Whole content
+roster with the stored bars: 19 / 194 pass, the nine pilots plus ten units that share their
+art.
+
+Second-pass checks beyond the first pass:
+- Non-pilots regenerate byte-identically: the three kit scripts (`bloom_ripper`,
+  `rustborn_magnet_truck`, `lattice_naval_matrix`) and six hand-authored units leave no diff.
+- Phase 140 readability audit (1 800 renders): 11 below the gates (first pass 6, original 10).
+  - The 6 factory icons on Fields of Isis gravel are unchanged.
+  - **5 pilot mesh renders now miss ΔE00 10 by 0.1–0.7**, all on the darkest grounds: Wasp on
+    geothermal `geo_lavamd_03` 9.6 and crystalline `cr_sandwet` 9.5, Needle on
+    `geo_lavamd_03` 9.3, Generator on `geo_lavamd_03` 9.4 and `geo_lavamd_02` 9.9.
+  - Brighter tops close the dark-ground gap but break the FA "too light" bar, and on
+    mid-value ground (red barrens) they open new misses. Per-unit gains brought the misses
+    from 14 to 5 without breaking the look bars.
+  - By eye the units stay readable on those maps: orange / violet / green bodies and the
+    army-colour roof on the blue-green ground.
+  - Mesh team cover in the audit is 4.4–5.6 % (first pass 7.4–8.6 %).
+- The army colour is still lighter in the GPU renders than in FA's. The engine feeds the sRGB
+  army colour into the shader as linear and multiplies gamma albedo by about 1.9 in full sun,
+  so sunlit team panels tone-map toward pastel. That is engine-wide (FA units share it) and was
+  left alone; the audit's army-colour metric mirrors the shader.
+
+Second-pass judgement against FA at play zoom (FA UEL0201 rendered to a temp folder only):
+- All nine now have FA's value structure: dark hulls and treads, lighter plates, a coloured
+  team area, a few bright accents.
+- Every pilot reads at least as well as its "before" at play zoom. The Lattice pilots and the
+  Prism Drone now read as violet units with visible army colour instead of a white shape. The
+  Thornback reads as a heavy armoured walker.
+- Where they still fall short of FA:
+  - FA's large-scale painted shading (grime gradients, painted AO) is richer.
+  - Our team panels are flat, cleanly bounded patches.
+  - The Clanker shows less orange than its "before": team plates take the turret top and
+    glacis.
+  - No tread scrolling.
+  - The 5 marginal readability misses on the darkest maps.
+
+**Guidance for 185–187 (rebuilding a unit).**
+1. Start from a pilot of the same faction and role: copy its author script next to the
+   unit's old one. Keep the old bone names and the clips the unit had (and the old positions
+   of attach and cassette bones); add `turret` / `turret_pitch` / `barrel[_NN]` /
+   `muzzle[_NN]` / `build[_NN]` as the role needs.
+2. Build LOD0 from the faction's Phase 184 parts at about 60–90 % of the class budget. Author
+   LOD1 / LOD2 (and LOD3 for `acu`) by hand with fewer sides and no bevels. The importer's
+   simplifier cannot collapse hard-edged seams, so an un-authored LOD fails the budget.
+3. Run the author script, then:
+   - `farust asset import src/<f>/<id> --package . --id <id> --faction <f> --class <c>
+     --name "<roster name>" --strict`. Use the exact roster name from
+     `src/asset_view.rs`'s roster tests, or the committed-import tests fail.
+   - `farust asset pack .` and `farust art-audit --units <id> --check`
+   - `farust motion-audit` for walkers
+   - `farust asset view` renders at close and play zoom
+4. Re-run the faction's readability audit and the perf budget. Each 512² unit adds ≈ 1.4 MiB
+   of retained CPU texture; at 194 units that is ≈ 270 MiB. Before the full rollout, have the
+   play mesh cache drop its CPU copy after GPU upload, or ship BC-compressed DDS.
+
+Pitfalls, all hit in the pilots:
+- `--strict` fails on any warning: team colour must cover 18–30 % of the top view; ≤ 10 % of
+  masked texels may sit at a mid team value; ≤ 5 % may be darker than #24 outside glow (the
+  bake's dark floor handles it); glow is capped at 6–12 % of texels (Lattice glow cells are
+  quarter strips for this); the lowest vertex must sit at y ≈ 0 (hover and air too).
+- Walkers foot-slide unless the move clip plants feet: use `ak.ik_leg` + `ak.gait_foot`.
+- Barrels must not be animated in `fire` clips (the engine recoil would fight them).
+- Pale palettes (Lattice) lose on snow and ice: keep a darker panel on top surfaces.
+- A kit change shows up in every kit unit on the next regeneration. Add a rebuilt unit to the
+  kit's `REBUILT_184` skip list and check `git status` after regenerating.
+
+Time per unit, once the kit exists: about 30–60 min for a T1 unit or structure, including
+two or three audit and render passes. The first unit of each faction took several hours
+(kit parts and bake). T2 / T3 / experimental units need more parts but follow the same loop.
+
+### Phase 185 — Bloom roster to the art standard (planned; after the owner accepts the 184 pilot)
+### Phase 186 — Rustborn roster to the art standard (planned; after the owner accepts the 184 pilot)
+### Phase 187 — Lattice roster to the art standard (planned; after the owner accepts the 184 pilot)
+- Each: every unit of the faction rebuilt with the Phase 184 kit and animation set;
+  `art-audit` green for the whole roster; icons regenerated where the silhouette changed;
+  readability audit (Phase 140) still green.
