@@ -4871,6 +4871,95 @@ enum VarRes {
     Global,
 }
 
+/// Phase 182: a script that calls every transcendental maths entry point a map script can reach
+/// (`math.sin/cos/tan/atan/atan2/log/exp/pow` and the `^` operator) on edge cases (zeros,
+/// subnormals, infinities, NaN, huge arguments, multiples of pi/2) and on a seeded sweep over
+/// many magnitudes, and returns every result as text. `tostring` prints the shortest form that
+/// reads back to the same number, so the text fixes every result bit. `platform-proof` hashes it
+/// on each platform (`math.lua_maths`) and a test pins the hash.
+pub const MATHS_PROBE_SCRIPT: &str = r#"
+local out = {}
+local n = 0
+local function put(v)
+    n = n + 1
+    out[n] = tostring(v)
+end
+local unary = { math.sin, math.cos, math.tan, math.atan, math.log, math.exp }
+local edge = {
+    0, 0.5, 1, -1, 2, -2, 0.1, -0.7,
+    math.pi / 4, math.pi / 2, -math.pi / 2, math.pi, -math.pi, 3 * math.pi / 2, 2 * math.pi,
+    100 * math.pi, 1e5 * math.pi / 2, 1e-8, -1e-8, 1e-300, 2.2250738585072014e-308,
+    1e-310, -1e-310, 4.9406564584124654e-324, 1e22, -1e22, 1e100, 1e300, 1.7976931348623157e308,
+    709.78, 710, -745, -746, 1000000.125, 1048576 * math.pi, math.huge, -math.huge, 0 / 0,
+}
+local function sweep(f)
+    for i = 1, table.getn(edge) do
+        f(edge[i])
+    end
+    -- A seeded sweep: Park-Miller LCG (exact in doubles), many magnitudes.
+    local s = 20261212
+    local scales = { 1e-9, 1e-3, 0.25, 1, 3, 10, 100, 1e4, 1e6, 1e9, 1e15, 1e300 }
+    for i = 1, 600 do
+        s = math.mod(s * 16807, 2147483647)
+        f((s / 2147483647 - 0.5) * scales[math.mod(i, table.getn(scales)) + 1])
+    end
+end
+sweep(function(x)
+    for k = 1, table.getn(unary) do
+        put(unary[k](x))
+    end
+    put(math.atan2(x, 0.75))
+    put(math.atan2(-0.5, x))
+    put(math.atan2(x, x))
+    put(math.pow(math.abs(x), 1.5))
+    put(math.abs(x) ^ -2.25)
+    put(x ^ 3)
+    put(2 ^ x)
+    put(math.pow(x, 0.5))
+end)
+-- The pow cases with defined special results and the common script idioms.
+local px = { 0, 1, -1, 2, -2, 0.5, 10, math.huge, -math.huge, 0 / 0, 1e-310, 1e300 }
+local py = { 0, 1, -1, 2, 0.5, -0.5, 3, -3, 1023, 1075, -1075, math.huge, -math.huge, 0 / 0 }
+for i = 1, table.getn(px) do
+    for j = 1, table.getn(py) do
+        put(px[i] ^ py[j])
+    end
+end
+for d = 0, 360, 15 do
+    local r = math.rad(d)
+    put(math.sin(r))
+    put(math.cos(r))
+    put(math.deg(math.atan2(math.sin(r), math.cos(r))))
+end
+return table.concat(out, ","), n
+"#;
+
+/// Runs [`MATHS_PROBE_SCRIPT`] in a fresh VM and returns (FNV-1a 64 of the output text, number
+/// of results, output text).
+pub fn run_maths_probe() -> Result<(u64, usize, String), VmError> {
+    struct NoHost;
+    impl NativeHost for NoHost {
+        fn call_native(&mut self, _vm: &mut LuaVm, _id: NativeId, _args: Vec<Val>) -> Result<NativeResult, VmError> {
+            Ok(NativeResult::Values(Vec::new()))
+        }
+    }
+    let limits = Limits { step_budget: 50_000_000, ..Limits::default() };
+    let mut vm = LuaVm::new(0x0182_0182, limits);
+    let cl = vm.compile(MATHS_PROBE_SCRIPT, "<maths-probe>", vm.globals)?;
+    let res = vm.call_sync(Val::Func(cl), Vec::new(), &mut NoHost)?;
+    let text = match res.first() {
+        Some(Val::Str(s)) => s.clone(),
+        other => return Err(VmError::Runtime(format!("maths probe returned {other:?}"))),
+    };
+    let count = res.get(1).and_then(Val::as_i64).unwrap_or(0) as usize;
+    let mut h: u64 = 0xCBF2_9CE4_8422_2325;
+    for &b in text.as_bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01B3);
+    }
+    Ok((h, count, text))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

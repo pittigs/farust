@@ -51,7 +51,8 @@ usage:
   farust platform-proof record-match --out DIR [--ticks 9000] [--content-ticks 9000]
   farust platform-proof verify-match --dir DIR [--threads 1,4] [--out FILE] [--json]
   farust platform-proof compare [--golden FILE] [--proof A.json ...] [--matches M.json ...] [--summary-md FILE]
-  farust platform-proof display-probe [--expect-backend wayland|x11|windows|macos|any] [--size WxH] [--timeout-secs 30] [--out FILE]";
+  farust platform-proof display-probe [--expect-backend wayland|x11|windows|macos|any] [--size WxH] [--timeout-secs 30] [--out FILE]
+  farust platform-proof lua-maths [--out FILE]   (hash of the Lua maths probe; --out writes every result)";
 
 // ---------------------------------------------------------------------------
 // Data models
@@ -539,7 +540,8 @@ pub const ADVISORY_PREFIX: &str = "advisory.";
 /// run inside the sim (`map_script`). Unlike `+ - * / sqrt` these are not correctly rounded,
 /// so glibc, musl, MSVC and Apple libm may differ in the last bit. One checkpoint per
 /// function (tick 1 = sin, 2 = cos, 3 = tan, 4 = atan, 5 = atan2, 6 = ln, 7 = exp, 8 = powf)
-/// so a diff names the function. Advisory: no stock scenario in this suite runs Lua.
+/// so a diff names the function; tick 9 runs `lua_vm::MATHS_PROBE_SCRIPT` through the VM.
+/// Advisory: no stock scenario in this suite runs Lua.
 fn run_libm_probe_scenario() -> ScenarioResult {
     let t0 = Instant::now();
     // Exact f64 inputs: an integer LCG scaled by powers of two, plus hand-picked hard cases.
@@ -587,10 +589,17 @@ fn run_libm_probe_scenario() -> ScenarioResult {
         all = (all ^ h).wrapping_mul(0x0000_0100_0000_01B3);
         checkpoints.push(TickHash { tick: i as u64 + 1, hash: hex_u64(h) });
     }
+    // Checkpoint 9: the same functions as a map script sees them, through the Lua VM.
+    let lua = match crate::lua_vm::run_maths_probe() {
+        Ok((h, _, _)) => hex_u64(h),
+        Err(e) => format!("error: {e}"),
+    };
+    all = (all ^ u64::from_str_radix(&lua, 16).unwrap_or(0)).wrapping_mul(0x0000_0100_0000_01B3);
+    checkpoints.push(TickHash { tick: fns.len() as u64 + 1, hash: lua });
     ScenarioResult {
         name: format!("{ADVISORY_PREFIX}lua_host_libm"),
         golden_key: None,
-        ticks: fns.len() as u64,
+        ticks: fns.len() as u64 + 1,
         units_alive: inputs.len(),
         shots_fired: 0,
         kills: 0,
@@ -1831,6 +1840,15 @@ pub fn cmd_platform_proof(args: &[String]) -> Result<(), String> {
             let timeout = crate::flag_usize(args, "--timeout-secs").unwrap_or(30) as u64;
             let out = crate::flag_str(args, "--out").map(PathBuf::from);
             run_display_probe(expect, size, timeout, out.as_deref())
+        }
+        "lua-maths" => {
+            let (hash, count, text) = crate::lua_vm::run_maths_probe().map_err(|e| format!("lua maths probe: {e}"))?;
+            if let Some(p) = crate::flag_str(args, "--out") {
+                let lines = text.replace(',', "\n");
+                std::fs::write(p, format!("{lines}\n")).map_err(|e| format!("write {p}: {e}"))?;
+            }
+            println!("lua maths probe: {count} results, hash {}", hex_u64(hash));
+            Ok(())
         }
         other => Err(format!("unknown platform-proof subcommand '{other}'\n{USAGE}")),
     }
