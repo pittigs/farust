@@ -951,7 +951,8 @@ REBUILT_187 = [
     "lattice_mass_vault", "lattice_spike_tower", "lattice_flak_spire", "lattice_node_hub", "lattice_node_nexus",
     "lattice_listening_array", "lattice_firewall_pylon", "lattice_overwatch", "lattice_injector", "lattice_null_spire",
     "lattice_cascade_silo", "lattice_glint", "lattice_pulse_bomber", "lattice_lift_drone", "lattice_halo", "lattice_sky_node",
-    "lattice_corona", "lattice_eclipse_bomber", "lattice_choir",
+    "lattice_corona", "lattice_eclipse_bomber", "lattice_choir", "lattice_skimmer", "lattice_shard", "lattice_sonar_drone",
+    "lattice_tide_node", "lattice_bastion_hull",
 ]
 REBUILT_184.update({uid: f"{uid}/author_{uid}.py" for uid in REBUILT_187})
 

@@ -409,6 +409,101 @@ def hover_clips(rig, hover, *, idle_dur=3.0, move_dur=0.8, fire_dur=0.45, bank=8
     return clips
 
 
+def turret_rig(rig, parent, sfx, base, s=1.0, reach=0.3, facing=1.0):
+    """Deck emitter turret bones: `turret{sfx}` (yaw) at `base`, `turret_pitch{sfx}`,
+    `barrel{sfx}` and its muzzle (`muzzle_01` for the bare suffix). `facing` -1 points it aft."""
+    x, y, z = base
+    mz = f"muzzle{sfx or '_01'}"
+    rig.add(f"turret{sfx}", parent, [x, y, z])
+    rig.add(f"turret_pitch{sfx}", f"turret{sfx}", [x, y + 0.06 * s, z + facing * 0.02 * s])
+    rig.add(f"barrel{sfx}", f"turret_pitch{sfx}", [x, y + 0.06 * s, z + facing * 0.08 * s])
+    rig.add(mz, f"barrel{sfx}", [x, y + 0.06 * s, z + facing * (0.08 * s + reach)])
+    return mz
+
+
+def turret_mesh(m, rig, sfx, lod, s=1.0, facing=1.0, cheeks=(TEAM_B, SLATE), rods=1, rod_r=0.016):
+    """Deck emitter turret on the bones from `turret_rig`: hexagonal ring base with a dark top
+    and team cheek plates, a faceted emitter pod in a yoke, `rods` focusing rods (recoil)."""
+    t = rig.gpos[f"turret{sfx}"]
+    pp = rig.gpos[f"turret_pitch{sfx}"]
+    mz = rig.gpos[f"muzzle{sfx or '_01'}"]
+    tb, pb, bb = f"turret{sfx}", f"turret_pitch{sfx}", f"barrel{sfx}"
+    ak.prism(m, F([t[0], t[1], t[2]]), hexo(0.075 * s), 0.0, 0.035 * s, SLATE, DARK, tb, top_scale=0.85,
+             bevel=lv(lod, 0.008 * s, 0.0), smooth=HARD, side_mats=[SLATE, BASALT] * 3 if lod < 2 else None)
+    for sx in (1.0, -1.0):
+        fr = F.at([t[0] + sx * 0.06 * s, t[1] + 0.06 * s, t[2] - facing * 0.01 * s], yaw=0.0 if facing > 0 else math.pi)
+        ak.box(m, fr, 0.014 * s, 0.04 * s, 0.065 * s, cheeks[1], tb, bevel=lv(lod, 0.004 * s, 0.0), trim=TRIM, taper=(1.0, 0.6),
+               mats={"+y": cheeks[0], "+x" if sx > 0 else "-x": cheeks[0]})
+    fr = F.at([pp[0], pp[1], pp[2] - facing * 0.07 * s], yaw=0.0 if facing > 0 else math.pi)
+    secs = []
+    z0, z1 = -0.0, 0.16 * s
+    for (z, k) in ((z0, 0.6), (0.04 * s, 1.0), (0.12 * s, 0.9), (z1, 0.6)):
+        secs.append([fr.p(px, py, z) for (px, py, _z) in lc.facet_ring(0.0, 0.0, 0.0, 0.045 * s * k, 0.036 * s * k,
+                                                                         lv(lod, 6, 6, 4, 4), 0.0)])
+    ak.loft(m, secs, CER_A, pb, smooth=HARD, mats=[CER_A, TEAM_B, CER_B, SLATE, CER_B, BASALT], cap_mat=SEAM)
+    offs = [0.0] if rods == 1 else [-0.022 * s, 0.022 * s]
+    for ox in offs:
+        p0 = [pp[0] + ox, pp[1], pp[2] + facing * 0.06 * s]
+        p1 = [mz[0] + ox, mz[1], mz[2]]
+        rod(m, bb, p0, p1, rod_r * s, lod, collars=((0.25, 1.5), (0.85, 1.35)), guide=False, lens=lod < 2)
+
+
+def naval_clips(rig, *, idle_dur=4.0, move_dur=1.6, fire_dur=0.45, heave=0.025, pitch=4.0, roll=3.0, lift=0.0, spin=(),
+                fire=(), death=(), fire_roll=1.5, death_dur=2.0, sink=0.3, death_tilt=(-12.0, 0.0, 18.0), extra_idle=None,
+                extra_move=None):
+    """Ship clips: a slow swell in `idle`, pitching and heaving through the waves in `move`, a
+    short roll away from the broadside in `fire`, settling and sinking by the bow on `death`.
+    `lift`: how high the hull rides when under way (hydro keels); fire / death as hover_clips."""
+
+    def body(dy=0.0, q=None):
+        return rig.pose("body", [0.0, dy, 0.0], q)
+
+    def spins(t, dur, which):
+        out = {}
+        for (bone, axis, ti, tm) in spin:
+            turns = ti if which == "idle" else tm
+            out[bone] = rig.pose(bone, q=spin_q(axis, 2.0 * math.pi * turns * t / dur))
+        return out
+
+    def idle_pose(t):
+        w = 2.0 * math.pi * t / idle_dur
+        p = {"body": body(heave * 0.3 * math.sin(w), ak.qeuler(pitch=math.radians(pitch * 0.25) * math.sin(w + 1.0),
+                                                                roll=math.radians(roll * 0.4) * math.sin(w)))}
+        p.update(spins(t, idle_dur, "idle"))
+        if extra_idle:
+            p.update(extra_idle(t, w))
+        return p
+
+    def move_pose(t):
+        w = 2.0 * math.pi * t / move_dur
+        p = {"body": body(lift + heave * math.sin(w), ak.qeuler(pitch=-math.radians(pitch) * (0.4 + 0.6 * math.cos(w)),
+                                                                roll=math.radians(roll) * math.sin(w)))}
+        p.update(spins(t, move_dur, "move"))
+        if extra_move:
+            p.update(extra_move(t, w))
+        return p
+
+    def fire_pose(t):
+        k = math.sin(math.pi * ak.clamp(t / fire_dur, 0.0, 1.0)) ** 1.4
+        p = {"body": body(0.0, ak.qeuler(roll=math.radians(fire_roll) * k))}
+        for (bone, off, rot) in fire:
+            p[bone] = part_pose(rig, bone, off, rot, k)
+        return p
+
+    def death_pose(t):
+        e = ak.smoothstep(min(1.0, t / death_dur))
+        p = {"body": body(-sink * e, eul(scale_eul(death_tilt, e)))}
+        for (bone, off, rot) in death:
+            p[bone] = part_pose(rig, bone, off, rot, e)
+        return p
+
+    clips = [("idle", idle_dur, idle_pose), ("move", move_dur, move_pose)]
+    if fire:
+        clips.append(("fire", fire_dur, fire_pose))
+    clips.append(("death", death_dur, death_pose))
+    return clips
+
+
 # ---------------------------------------------------------------------------------------------
 # Structures (plinths, pylons, emitter heads, orbit shards)
 # ---------------------------------------------------------------------------------------------

@@ -36,6 +36,7 @@ UnitBlueprint {
         AnimationWalk = 'factions/lattice/anims/lattice_shard_move.sca',
         Clips = {
             { Name = 'death', File = 'factions/lattice/anims/lattice_shard_death.sca', Loop = false },
+            { Name = 'fire', File = 'factions/lattice/anims/lattice_shard_fire.sca', Loop = false },
             { Name = 'idle', File = 'factions/lattice/anims/lattice_shard_idle.sca', Loop = true },
             { Name = 'move', File = 'factions/lattice/anims/lattice_shard_move.sca', Loop = true },
         },
@@ -44,10 +45,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/lattice/audio/voice/lattice_shard_select.wav',
     },
-    SizeX = 0.743, SizeY = 0.442, SizeZ = 1.95,
+    SizeX = 0.58, SizeY = 0.44, SizeZ = 1.91,
     Import = {
         Source = 'lattice_shard.glb',
-        SourceSha256 = 'b5950a2c7d8c18c147724b7f010e4b6dd21bf52955a2072f8fc89eb9f6fc3a34',
+        SourceSha256 = 'b4d65b377f7d866158fda57e1149169cbfe31745121505a4a3313cd2314308ca',
         Class = 't3',
         Importer = 'farust asset import (Phase 123)',
     },
