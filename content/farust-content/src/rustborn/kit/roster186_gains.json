@@ -1,0 +1,37 @@
+{
+ "rustborn_brawler": {
+  "R_CORTEN_B": 0.2943,
+  "R_GUN": 0.5576,
+  "R_GUN_B": 0.3485,
+  "R_SOOT": 0.6582
+ },
+ "rustborn_foreman": {
+  "R_CORTEN_B": 0.2816,
+  "R_GUN": 0.6336,
+  "R_GUN_B": 0.396,
+  "R_SOOT": 0.748
+ },
+ "rustborn_hauler": {
+  "R_CAUTION": 1.0,
+  "R_GRILLE": 0.896,
+  "R_GUN": 0.7776,
+  "R_STEEL": 0.952,
+  "R_TREAD": 0.84
+ },
+ "rustborn_hopper": {},
+ "rustborn_picker": {
+  "R_CORTEN_B": 0.2816,
+  "R_GUN": 0.6336,
+  "R_GUN_B": 0.396,
+  "R_SOOT": 0.748
+ },
+ "rustborn_radar_mast": {
+  "R_CAUTION": 1.0,
+  "R_GRILLE": 0.896,
+  "R_GUN": 0.7776,
+  "R_LAMP": 0.8,
+  "R_STEEL": 0.8568,
+  "R_TREAD": 1.008
+ },
+ "rustborn_scrap_buggy": {}
+}

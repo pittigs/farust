@@ -56,10 +56,10 @@ UnitBlueprint {
         move = 'factions/rustborn/audio/movement/rustborn_foreman_move.wav',
         select = 'factions/rustborn/audio/voice/rustborn_foreman_select.wav',
     },
-    SizeX = 1.86, SizeY = 1.92, SizeZ = 2.338,
+    SizeX = 1.742, SizeY = 1.848, SizeZ = 2.718,
     Import = {
         Source = 'rustborn_foreman.glb',
-        SourceSha256 = 'f5ff03164ff25b745509750c9a68b4844fca9a31ca9592f65039a575128c997d',
+        SourceSha256 = '5aee23d368832ab68c6cdd01b2ca21915bb24d5cc2f64dfcdca728d08c8a88d6',
         Class = 'acu',
         Importer = 'farust asset import (Phase 123)',
     },
