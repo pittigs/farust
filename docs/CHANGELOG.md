@@ -8,8 +8,78 @@ of every phase are in `docs/PLAN.md`.
 
 ## 0.1.0 (unreleased)
 
-### rules v29 — current (protocol v31, replay header v9, settings schema 16)
+### rules v33 — current (protocol v31, replay header v10, settings schema 19)
 
+- **Phase 182: deterministic Lua maths** (rules bump; replays of rules 32 play in the
+  archived build `d655799`). Map scripts run inside the simulation, but the Lua VM's
+  `math.sin`, `cos`, `tan`, `atan`, `atan2`, `log`, `exp`, `pow` and the `^` operator called
+  the platform C maths library, which rounds differently on glibc, musl, Windows and macOS
+  (Phase 114 found it). They now use the engine's own copy of the FreeBSD / musl algorithms
+  (`src/det_math/`, from the MIT-licensed `libm` crate 0.2.15), which gives the same bits on
+  every platform; tests pin the exact output bits, and `farust platform-proof` fails if any
+  platform differs (`math.lua_maths`, formerly the advisory `advisory.lua_host_libm`). New:
+  `farust platform-proof lua-maths [--out FILE]`. No stock FA map script, campaign mission
+  or bundled mod uses these functions, so nothing measurable moved here; scripts that do use
+  them can now differ by about one unit in the last place from what a given C library gave.
+
+### rules v32 (protocol v31)
+
+- **Phase 152: movement leftovers** (rules bump; replays of rules 31 play in the archived
+  build `2350fb3`). Hover / VTOL aircraft (transports, cruising gunships, hover attackers,
+  pod drones) no longer slide sideways at queued corners: their ground velocity is steered
+  and changes by at most the craft's acceleration per tick, as FA's engine flies them with a
+  separate horizontal-motion controller (`Air.KMove` / `KMoveDamping`) — the craft swings out
+  and flies the turn (T1 gunship: velocity jump at a corner 972 → 96 mm per tick, peak
+  sideways speed 0.99 → 0.43 × top speed). A craft hovering over its attack target brakes onto
+  it. FA-vs-FA win rates (hard AI) move by at most 1 point. Land and naval movement and
+  formations are unchanged; the Cybran / Bloom formation drift is traced (the slowest member
+  starting behind its slot can never close the gap) but stays open, because FA's rule for
+  members out of position is not in the game data.
+
+### rules v31 (protocol v31)
+
+- **Phase 152: gameplay parity leftovers** (rules bump; replays of rules 30 play in the
+  archived build `e8ad159`): the ACU death nuke's and strategic missiles' outer rings, FA
+  armour types for `Overcharge` / `Deathnuke`, manual Overcharge from the blueprint,
+  proportional resource stalls, ground units coasting to a halt with `MaxBrake`. Details in
+  `docs/PLAN.md`. Phases merged without a rules change while rules 30 / 31 were current are
+  listed under rules v29 below.
+
+### rules v30 (protocol v31)
+
+- **Phase 131: strategy portfolio** (AI-only rules bump; replays of rules 29 play in the
+  archived build `3b1e570`). Details in `docs/PLAN.md`.
+
+### rules v29 (protocol v31, replay header v9, settings schema 16)
+
+- **Phase 112: distribution channel manifests and signing hooks** (no rules or protocol
+  change; nothing submitted to any channel yet). `packaging/channels/generate_manifests.py`
+  writes AUR (`frontier-rift-bin`, `frontier-rift`), Homebrew tap, winget, Scoop and Flathub
+  manifests from one version plus the release files' URLs and SHA-256 sums;
+  `validate_manifests.py` checks them offline. The release workflow attaches them and a
+  `SHA256SUMS.txt` to the draft release, and signs macOS and Windows builds once signing
+  secrets exist (skipped while none are set, refused if only some are). Linux tarballs now
+  include the desktop file, AppStream metadata and icons under `share/`. Both AUR packages
+  were built with `makepkg` and run locally; the other channels and clean-VM installs are
+  untested. Manual submission steps: `docs/RELEASE.md`.
+- **Phase 114: platform proof** (no rules or protocol change). New `farust platform-proof`
+  (`run`, `record-match`, `verify-match`, `compare`, `display-probe`) and the workflow
+  `.github/workflows/platform-proof.yml`:
+  - Linux x86_64/ARM64, Windows x86_64/ARM64 and macOS ARM64/x86_64 run the same eight
+    deterministic scenarios without game data. These include the golden pins, a synthetic
+    AI match played to its result, and an 18000-tick three-faction content match.
+  - The same platforms replay two recorded loopback lockstep matches and check every
+    per-turn hash. This is replay-equivalence, not a live cross-OS match.
+  - A final job requires one hash everywhere and the pins from `tests/golden-hashes.txt`.
+  - Display checks: HiDPI and multi-monitor layout tests on synthetic monitors, and a window
+    start-up probe under Xvfb and headless weston.
+  - The workflow has not run on GitHub yet. Locally, glibc and musl builds agree on every
+    sim hash.
+  - Found and documented, not fixed (it needs a rules change): the Lua VM's
+    trig/exp/pow functions use the host libm, which differs between platforms (glibc and
+    musl already differ). Fixed in Phase 182 (rules v33).
+  - Small fixes: lobby rows follow DPI changes; the menu falls back to a software GPU
+    adapter; map option files are picked in sorted order.
 - **Phase 117: opt-in anonymous telemetry & perf dashboards** (no rules or protocol change;
   settings schema 19). Strictly **off by default** (`telemetry=false`, `telemetry_url=` empty
   with no hard-coded production server; Options → Network, `FARUST_TELEMETRY`,
@@ -48,6 +118,19 @@ of every phase are in `docs/PLAN.md`.
   or from `.github/workflows/perf-budget.yml`. New `farust cold-start` measures process launch
   to interactive menu (0.51–0.78 s on the Linux RTX 5080 reference machine with 60 FA maps,
   against the 5 s budget). Details in `docs/PERF-BUDGET.md`.
+- **Phase 138: Nemesis for the new factions** (no rules or protocol change, replay format
+  unchanged; partial, see docs/PLAN.md). Nemesis now has its own plan sets for Bloom,
+  Rustborn and Lattice (8 plans each, `data/ai/strategies.txt`). It learns which of their
+  mechanics you use (root networks and biomass, salvage haulers and deploys, control fields
+  and phase gates), and once it knows your style it hunts them: raids and pushes go for
+  haulers, field nodes and root seeds first, and it raids earlier against salvage and
+  biomass players. Hover and amphibious armies (every content faction's land army) are no
+  longer mistaken for navies. A forced `--ai-plan` on a content faction now plays that
+  faction's own plan instead of plain hard; every other AI level plays exactly as before.
+  Measured in seven-faction mirrors against a fixed-plan hard stand-in: Nemesis beats plain
+  hard on the same seeds by 2–8 games of 18 in games 13–15 for every faction, but Phase 134's
+  full exit holds for Rustborn only (hard already beats the stand-in more than half the time
+  for the other six, and Bloom/Lattice end at 72 %/78 %).
 - **Phase 136: Nemesis micro learning** (no rules or protocol change, replay format
   unchanged). After each game against the Nemesis level (with learning on) it now also
   learns how you fight: how often your units step back from an enemy that closes in

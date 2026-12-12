@@ -30,6 +30,14 @@ refused before the first tick with the files named (see "Data check" below).
 
   Its `sim-run --ticks 10000 --hash` must equal the desktop build's (checked in Phase 157).
 
+  Lua maths (fixed in Phase 182, rules 33): the Lua VM's `math.sin/cos/tan/atan/atan2/log/
+  exp/pow` and `^` no longer use the host C math library (Phase 114 found musl and glibc
+  giving different last bits). They use the engine's own `det_math`, so a static musl
+  server, a glibc desktop, Windows and macOS compute the same bits for map scripts.
+  `farust platform-proof lua-maths` prints the hash of a probe script that calls all of
+  them (`f4d77a75f85a76e4` since rules 33); it must be the same on both machines. Builds
+  before rules 33 still have the hazard, so do not mix them across C libraries.
+
 ## 2. Game data on a server
 
 A headless peer needs only the archives the simulation reads plus the maps (about 3.5 GB
@@ -158,6 +166,23 @@ Record each match as one row in `docs/PLAN.md` (Phase 157) with both RESULT line
 For 9–10 both players use the menu (Multiplayer → host / join), play a full game, and
 then open each other's `.farust-replay` (it must play to the same final hash on the other
 OS build).
+
+## 8. What CI already proves (Phase 114) and what it does not
+
+`.github/workflows/platform-proof.yml` records two lockstep matches over loopback on Linux.
+Linux x86_64/ARM64, Windows x86_64/ARM64 and macOS ARM64/x86_64 each replay them and check
+every per-turn hash. It is **replay-equivalence**: every OS build computes the same game
+from the same commands. It is **not** a live match between machines: transport, NAT,
+timing, reconnect and real input are only covered by the runbook above. The same check can
+be run by hand between any two builds:
+
+```sh
+farust platform-proof record-match --out rec      # on <A>
+# copy rec/ to <B>, then there:
+farust platform-proof verify-match --dir rec      # every turn must be in sync
+farust platform-proof run --out proof-B.json      # and on <A>: --out proof-A.json
+farust platform-proof compare --golden tests/golden-hashes.txt --proof proof-A.json proof-B.json
+```
 
 ## Troubleshooting
 

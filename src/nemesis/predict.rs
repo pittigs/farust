@@ -63,6 +63,9 @@ pub struct Prediction {
     /// Permille of predicted attacks landing within the next 600 ticks,
     /// raised near the predicted T2 window: the scouting urgency signal.
     pub scout_urgency: i64,
+    /// Phase 138: the new-faction mechanics the player is predicted to use this match
+    /// (`faction::AiReact` bits from the model: used in at least half of its games).
+    pub mechanics: u8,
 }
 
 fn normalize(weights: &mut [i64]) {
@@ -335,6 +338,7 @@ impl Predictor {
             attack_target_class: (best_t + 1) as u8,
             attack_target_permille: best_p.max(0),
             scout_urgency,
+            mechanics: self.model.mechanics_used(),
         }
     }
 }

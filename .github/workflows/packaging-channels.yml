@@ -1,0 +1,62 @@
+# Phase 112: offline verification of the distribution channel manifest generators and
+# validators (AUR, Homebrew, winget, Scoop, Flathub) plus the optional signing script
+# skip paths. Runs completely offline against obviously fake fixture releases; nothing
+# is submitted or published anywhere.
+#
+# Kept as a separate workflow file (not a ci.yml job) so packaging checks evolve cleanly
+# alongside other workflows without merge conflicts.
+name: Packaging channels
+
+on:
+  push:
+    paths:
+      - "packaging/**"
+      - "Cargo.toml"
+      - "src/branding.rs"
+      - ".github/workflows/packaging-channels.yml"
+      - ".github/workflows/release.yml"
+  pull_request:
+    paths:
+      - "packaging/**"
+      - "Cargo.toml"
+      - "src/branding.rs"
+      - ".github/workflows/packaging-channels.yml"
+      - ".github/workflows/release.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: packaging-channels-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  validate-linux:
+    name: channel generators & offline linters (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install offline manifest linters
+        run: sudo apt-get update && sudo apt-get install -y appstream desktop-file-utils
+      - name: Run unit tests (generators, validators, negative cases, YAML fallback)
+        run: python3 -m unittest discover -s packaging/channels -v
+      - name: Validate committed Linux desktop & AppStream metadata
+        run: |
+          desktop-file-validate packaging/linux/eu.frontierrift.FrontierRift.desktop
+          appstreamcli validate --no-net packaging/linux/eu.frontierrift.FrontierRift.metainfo.xml
+      - name: Shell syntax check on packaging scripts
+        run: |
+          bash -n packaging/package.sh
+          bash -n packaging/macos/sign-and-notarise.sh
+
+  signing-skip-windows:
+    name: Windows signing skip path (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify sign.ps1 skips cleanly without signing secrets
+        shell: pwsh
+        run: |
+          New-Item -ItemType File -Path dummy.exe -Force | Out-Null
+          ./packaging/windows/sign.ps1 dummy.exe
+          Remove-Item -Force dummy.exe

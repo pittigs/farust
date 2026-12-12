@@ -227,6 +227,20 @@ pub const ENV_VARS: &[EnvVar] = &[
     env("FARUST_PROBE135_GAMES", Class::Test, "Phase 135 probe: games per learning run"),
     env("FARUST_PROBE135_SEED", Class::Test, "Phase 135 probe: base match seed (51000; 41000 = the Phase 134 seeds)"),
     env(
+        "FARUST_P138_FACTIONS",
+        Class::Test,
+        "Phase 138 probe (`faction138_probe`, ignored test): AI factions, comma-separated (default all seven)",
+    ),
+    env("FARUST_P138_RUNS", Class::Test, "Phase 138 probe: cold-start learning runs per faction (6)"),
+    env("FARUST_P138_GAMES", Class::Test, "Phase 138 probe: games per learning run (15)"),
+    env(
+        "FARUST_P138_SEED",
+        Class::Test,
+        "Phase 138 probe: base match seed (61000 = the calibration seeds; 41000 = the exit seeds)",
+    ),
+    env("FARUST_P138_HARD_ONLY", Class::Test, "Phase 138 probe: set to play only the plain hard learner"),
+    env("FARUST_P138_THREADS", Class::Test, "Phase 138 probe and exit test: worker threads (6)"),
+    env(
         "FARUST_GOLDEN_OUT",
         Class::Test,
         "golden-hash tests record their values in this directory instead of asserting (scripts/golden-rebaseline.sh)",

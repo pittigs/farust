@@ -7,3 +7,5 @@
 /target-perf/
 /packaging/docker/secrets/
 /packaging/docker/backups/
+__pycache__/
+*.pyc

@@ -5078,6 +5078,12 @@ impl ApplicationHandler for ShellApp {
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 settings::set_ui_dpi(scale_factor);
+                if let Some(ref mut lob) = self.state.lobby {
+                    let us = settings::ui_scale_for(gpu.config.width, gpu.config.height);
+                    lob.visible_rows =
+                        lobby::visible_rows(lob, gpu.config.width as f32 / us, gpu.config.height as f32 / us);
+                    lob.ensure_visible();
+                }
                 redraw = true;
             }
             WindowEvent::CursorMoved { position, .. } => {
@@ -5443,6 +5449,14 @@ impl ApplicationHandler for ShellApp {
                         maps_found: self.state.map_count,
                     };
                     println!("{}", sample.to_json());
+                    let display_probe = crate::display::DisplayProbeReport::capture(
+                        event_loop,
+                        &gpu.window,
+                        gpu.config.width,
+                        gpu.config.height,
+                        &gpu.adapter_name,
+                    );
+                    println!("{}", display_probe.to_json());
                     self.startup_probe_window = false;
                     event_loop.exit();
                     return;
@@ -6010,6 +6024,35 @@ fn start_net_client_match(
     let client = crate::net::MigratingClient::new(client, &hs, cfg);
     NetHandle::start_with_levels(&session.world, &hs, Box::new(client), ai_levels)?.attach(&mut session);
     Ok((session, map, meshes))
+}
+
+/// Phase 114: verifies key menu screens (Main, Options) fit a synthetic HiDPI / multi-monitor
+/// physical canvas `(w, h)` at effective UI scale `sc` with no clipped or overlapping widgets.
+#[cfg(test)]
+pub(crate) fn check_hidpi_menu_screens(w: u32, h: u32, sc: f32) -> Vec<String> {
+    let mut st = MenuState::new(Path::new("/nonexistent"), &MenuOptions::default()).expect("menu init");
+    let (lw, lh) = (w as f32 / sc, h as f32 / sc);
+    let mut errors = Vec::new();
+    for screen in [ScreenId::Main, ScreenId::Options] {
+        st.screen = screen;
+        let rects: Vec<(String, [f32; 4])> =
+            st.widgets(lw, lh).into_iter().map(|(r, a)| (format!("{a:?}"), [r.x, r.y, r.w, r.h])).collect();
+        for p in crate::ui_kit::layout_check::problems(&rects, lw, lh, sc, true) {
+            errors.push(format!("{screen:?}: {p}"));
+        }
+        let mut c = Canvas::new_scaled(w as f32, h as f32, sc, &st.fonts, &st.images, None);
+        st.draw(&mut c);
+        let outside = c
+            .batches
+            .iter()
+            .flat_map(|b| b.verts.iter())
+            .filter(|v| v.pos.iter().any(|p| !p.is_finite() || p.abs() > 1.001))
+            .count();
+        if outside > 0 {
+            errors.push(format!("{screen:?}: {outside} vertices outside window"));
+        }
+    }
+    errors
 }
 
 // ---------------------------------------------------------------------------

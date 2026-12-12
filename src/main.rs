@@ -53,6 +53,8 @@ mod dds;
 mod dds_decode;
 mod decals;
 mod desync_bisect;
+mod det_math;
+mod display;
 mod economy;
 mod effects;
 mod env_vars;
@@ -127,6 +129,7 @@ mod perf_cmds;
 #[cfg(test)]
 mod pick_tests;
 mod platform;
+mod platform_proof;
 mod play;
 mod playtest;
 mod presentation_audit;
@@ -240,6 +243,7 @@ pub const USAGE: &[&str] = &[
     "  farust terrain-audit [GAME_DIR] [--json] [--maps ID,..|all] [--snapshots DIR]   (Phase 146: lit terrain vs FA terrain.fx formula, per stock map)",
     "  farust version                                    (build, rules & protocol versions)",
     "  farust platform                                   (OS dirs + Forged Alliance install discovery)",
+    "  farust platform-proof <run|record-match|verify-match|compare|display-probe>  (cross-platform determinism & display proof)",
     "  farust install-check [DIR...] [--json] [--headless] (diagnose game folders: what is missing / wrong; --headless: server data set)",
     "  farust data-fingerprint [GAME_DIR]                (hash of each FA archive the sim reads; compare across machines)",
     "  farust first-run [GAME_DIR] [--snapshots DIR] [--size WxH] [--ticks N]  (drive the first-run wizard headless to a skirmish)",
@@ -587,6 +591,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "mod" => mod_index::cmd_mod(args),
         "modding-ref" => modding_ref::cmd_modding_ref(args),
         "platform" => platform::cmd_platform(),
+        "platform-proof" => platform_proof::cmd_platform_proof(args),
         "version" | "--version" | "-V" => {
             println!("{}", crash::version_line());
             Ok(())

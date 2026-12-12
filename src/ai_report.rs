@@ -916,7 +916,7 @@ pub fn cmd_plans(args: &[String], options: GameOptions) -> Result<(), String> {
     if list {
         let hard = crate::skirmish_ai::Profile::of(crate::skirmish_ai::Difficulty::Hard);
         println!("ai-plans: {} strategy templates (Phase 131 portfolio, knobs over tuned hard)", templates.len());
-        for f in crate::skirmish_ai::FA_FACTIONS {
+        for f in crate::skirmish_ai::PORTFOLIO_FACTIONS {
             println!("  {f}: {} templates", templates.iter().filter(|t| t.faction == f).count());
         }
         for t in &templates {

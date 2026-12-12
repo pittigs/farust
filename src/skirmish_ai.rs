@@ -879,8 +879,9 @@ fn fnv_str(s: &str) -> u64 {
 /// The portfolio data (`[<faction>:<plan>]` sections of profile knobs over tuned `hard`).
 pub const STRATEGIES: &str = include_str!("../data/ai/strategies.txt");
 
-/// The FA factions the portfolio covers (new factions follow in Phase 138).
-pub const FA_FACTIONS: [&str; 4] = ["uef", "cybran", "aeon", "seraphim"];
+/// Every faction the portfolio covers: the FA four (Phase 131) and, from Phase 138, the
+/// content factions.
+pub const PORTFOLIO_FACTIONS: [&str; 7] = ["uef", "cybran", "aeon", "seraphim", "bloom", "rustborn", "lattice"];
 
 /// One data-defined strategy template: a full [`Profile`] (tuned `hard` plus the
 /// template's knobs) for one faction, so the Phase 79 tuner can optimise it directly.
@@ -948,7 +949,7 @@ pub fn strategy_names() -> Vec<&'static str> {
 }
 
 /// The template for `faction` playing `name` (`None` for an unknown faction or plan;
-/// factions outside the portfolio keep their difficulty profile until Phase 138).
+/// a faction outside the portfolio, e.g. a modded one, keeps its difficulty profile).
 pub fn strategy_template(faction: &str, name: &str) -> Option<&'static StrategyTemplate> {
     let (faction, name) = (faction.to_ascii_lowercase(), name.trim().to_ascii_lowercase());
     strategy_portfolio().iter().find(|t| t.faction == faction && t.name == name)
@@ -1456,6 +1457,34 @@ fn eco_value(w: &Skirmish, u: &Unit) -> i32 {
     }
 }
 
+/// Phase 138 (Nemesis only): extra target value of an enemy unit that carries a new-faction
+/// mechanic Nemesis counters (`mech`: `faction::AiReact` bits in play). Node hunting: a
+/// field node (its drones stop outside the field); hauler sniping: a hauler, or any
+/// unit carrying salvage, more with more cargo; root / biomass denial: a root seed, then
+/// a structure spreading biomass. The commander is valued elsewhere.
+fn mech_value(w: &Skirmish, u: &Unit, mech: u8) -> i32 {
+    use crate::faction::AiReact;
+    if mech == 0 || u.role == Role::Commander {
+        return 0;
+    }
+    let Some(t) = w.catalog().get(&u.type_id) else { return 0 };
+    let mut v = 0;
+    if mech & AiReact::FIELD != 0 && t.ext.layer.field.field_radius > 0 {
+        v = v.max(if u.role.is_structure() { 120 } else { 200 });
+    }
+    if mech & AiReact::SALVAGE != 0 && !u.role.is_structure() && (t.ext.salv.is_hauler || u.salv.hold > 0) {
+        v = v.max(120 + (u.salv.hold / SCALE / 10).clamp(0, 300) as i32);
+    }
+    if mech & AiReact::BIOMASS != 0 {
+        if t.ext.layer.root_seed {
+            v = v.max(110);
+        } else if u.role.is_structure() && t.ext.layer.biomass_radius > 0 {
+            v = v.max(60);
+        }
+    }
+    v
+}
+
 /// Deterministic focus enemy shared by a whole team: the alive enemy army whose start is
 /// closest (summed) to the team's alive starts, ties by lower army id.
 /// Phase 103: the enemy must be hunted down rather than beheaded (supremacy / annihilation,
@@ -1623,6 +1652,9 @@ struct Contact {
     sub: bool,
     /// Phase 133: blueprint tier of the seen unit (fog-honest: it was seen).
     tier: u8,
+    /// Phase 138 (Nemesis only): target value of a new-faction mechanic unit (a field
+    /// node, a loaded hauler, a root seed); 0 for every other unit and every other AI.
+    mech: i32,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -2296,6 +2328,8 @@ impl Smart {
         let w = v.w;
         let me = self.army;
         let tick = v.tick;
+        // Phase 138 (Nemesis only): new-faction mechanics to counter (0 otherwise).
+        let mech = self.nemesis_mechanics();
         let Some(tm) = self.threat.as_mut() else { return };
         let dt = tick.saturating_sub(tm.last_update);
         tm.begin(tick);
@@ -2328,8 +2362,9 @@ impl Smart {
                         naval: u.domain == NavDomain::Naval,
                         sub: u.domain == NavDomain::Naval && w.catalog().get(&u.type_id).is_some_and(navy::is_sub),
                         tier: u.tier,
+                        mech: mech_value(w, u, mech),
                     };
-                    tm.add_enemy(p, c.power, c.air, c.structure, c.eco);
+                    tm.add_enemy(p, c.power, c.air, c.structure, c.eco + c.mech);
                     if c.air {
                         air_now = air_now.saturating_add(c.power.total().max(20));
                     }
@@ -2403,7 +2438,25 @@ impl Smart {
                 let m = pr.model();
                 m.undefended_extractor_lost > 0 || m.extractor_lost_count >= 4
             });
-        if weak { p.raid_start / 2 } else { p.raid_start }
+        // Phase 138: haulers ferrying salvage and root networks growing out to the
+        // expansions are raid targets from the start; a player known to use them
+        // (learned, not only seen) is raided early too.
+        let learned_mech = self.counter_model_ready()
+            && self.prediction.as_ref().is_some_and(|pr| {
+                pr.mechanics & (crate::faction::AiReact::SALVAGE | crate::faction::AiReact::BIOMASS) != 0
+            });
+        if weak || learned_mech { p.raid_start / 2 } else { p.raid_start }
+    }
+
+    /// Phase 138 (Nemesis only): the new-faction mechanics to counter this match. Like
+    /// every Phase 134 hard counter it waits for a model of >= 3 games; then it is what
+    /// the model learned the player uses plus what this match has shown (fog-honest
+    /// contacts). 0 for every AI without a predictor.
+    fn nemesis_mechanics(&self) -> u8 {
+        if !self.counter_model_ready() {
+            return 0;
+        }
+        self.enemy_mechanics | self.prediction.as_ref().map_or(0, |p| p.mechanics)
     }
 
     /// Phase 133: map a predicted attack-target class back to this map.
@@ -4006,18 +4059,27 @@ impl Smart {
                 // Phase 134 (Nemesis only): a predicted land-heavy composition
                 // is answered with artillery (outranges the predicted tanks)
                 // before anything has been scouted.
-                if k == Kind::Artillery
+                let nemesis_arty = k == Kind::Artillery
                     && self.counter_model_ready()
-                    && self.prediction.as_ref().is_some_and(|pr| pr.next_comp[0] >= 600)
-                {
+                    && self.prediction.as_ref().is_some_and(|pr| pr.next_comp[0] >= 600);
+                if nemesis_arty {
                     wgt += 35;
                 }
                 // Phase 124: counter-battery units only against an artillery-heavy enemy.
                 if let Some(c) = counter.filter(|c| c.units.contains(*id)) {
                     wgt = c.weight_for(self.enemy_arty_dps);
+                    // Phase 138 (Nemesis only): a content faction's artillery lives in its
+                    // counter-battery table, whose weight replaced the Phase 134 answer
+                    // above; keep that answer on top (FA factions have no such table).
+                    if nemesis_arty {
+                        wgt += 35;
+                    }
                 }
                 if let Some((_, rw)) = react_build.iter().rev().find(|(x, _)| x == *id) {
                     wgt = *rw;
+                    if nemesis_arty {
+                        wgt += 35;
+                    }
                 }
                 // Phase 155: a faction without an `Ai.CounterBattery` table answers
                 // observed enemy artillery with its regular artillery on the
@@ -4938,6 +5000,29 @@ impl Smart {
                         self.mark(&ids, tick);
                     }
                 }
+                // Phase 138 (Nemesis only): node hunting / hauler sniping / root denial —
+                // the push focuses the most valuable mechanic target in its reach.
+                if let Some(k) = v
+                    .contacts
+                    .iter()
+                    .filter(|k| k.mech > 0 && d2(k.pos, c) <= sq(55 * U))
+                    .max_by_key(|k| (k.mech, std::cmp::Reverse(d2(k.pos, c)), std::cmp::Reverse(k.id)))
+                {
+                    let ids: Vec<UnitId> = army
+                        .iter()
+                        .filter(|u| {
+                            !focused.contains(&u.id)
+                                && u.can_fire_surface
+                                && d2(pos(u), k.pos) <= sq(45 * U)
+                                && !matches!(u.orders.front(), Some(UnitOrder::Attack(x)) if *x == k.id)
+                        })
+                        .map(|u| u.id)
+                        .collect();
+                    if !ids.is_empty() && out.push(Command::Attack { units: ids.clone(), target: k.id, queue: false }) {
+                        focused.extend(ids.iter().copied());
+                        self.mark(&ids, tick);
+                    }
+                }
                 // Reinforcements leave home in groups; units at the front keep pushing.
                 let home: Vec<&Unit> = army
                     .iter()
@@ -4999,7 +5084,7 @@ impl Smart {
                 return;
             }
             let arrived = d2(c, t) <= sq(18 * U);
-            let left = v.contacts.iter().any(|k| !k.air && k.eco > 0 && d2(k.pos, t) <= sq(30 * U));
+            let left = v.contacts.iter().any(|k| !k.air && k.eco + k.mech > 0 && d2(k.pos, t) <= sq(30 * U));
             if !(arrived && !left) {
                 let ids: Vec<UnitId> =
                     raiders.iter().filter(|u| self.needs(u, t, 15 * U, tick, p.reorder)).map(|u| u.id).collect();
@@ -5578,7 +5663,7 @@ mod tests {
         let portfolio = strategy_portfolio();
         let hard = Profile::of(Difficulty::Hard);
         assert!(strategy_names().len() >= 8, "at least 8 plans: {:?}", strategy_names());
-        for f in FA_FACTIONS {
+        for f in PORTFOLIO_FACTIONS {
             let mine: Vec<_> = portfolio.iter().filter(|t| t.faction == f).collect();
             assert!(mine.len() >= 8, "{f} has {} templates", mine.len());
             for name in strategy_names() {
@@ -5608,13 +5693,21 @@ mod tests {
         assert!(parse_strategies("[uef:x]\nnope = 1\n").is_err(), "unknown knob rejected");
         assert!(parse_strategies("think = 1\n").is_err(), "knob outside a section rejected");
         // The chooser is deterministic, in-portfolio, and covers the portfolio.
-        for f in FA_FACTIONS {
+        for f in PORTFOLIO_FACTIONS {
             assert_eq!(choose_strategy(f, 42).unwrap().name, choose_strategy(f, 42).unwrap().name);
             let seen: std::collections::BTreeSet<&str> =
                 (0..512u64).map(|s| choose_strategy(f, s).unwrap().name.as_str()).collect();
             assert_eq!(seen.len(), strategy_names().len(), "{f}: chooser reaches every plan");
         }
-        assert!(choose_strategy("bloom", 1).is_none(), "new factions join in Phase 138");
+        assert!(choose_strategy("modded", 1).is_none(), "a faction outside the portfolio has no plans");
+        assert_eq!(portfolio.len(), 8 * PORTFOLIO_FACTIONS.len(), "Phase 138: all seven factions");
+        // Phase 138: the content templates carry their faction's traits.
+        let bloom = strategy_template("bloom", "rush").unwrap().profile;
+        assert!(bloom.pd_income > hard.pd_income && bloom.hurt_pct > hard.hurt_pct);
+        let rust = strategy_template("rustborn", "raid-heavy").unwrap().profile;
+        assert!(rust.raids > strategy_template("uef", "raid-heavy").unwrap().profile.raids);
+        let lat = strategy_template("lattice", "eco").unwrap().profile;
+        assert!(lat.energy_margin > hard.energy_margin);
     }
 
     #[test]

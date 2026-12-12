@@ -75,7 +75,17 @@ mod tests {
         let desktop = std::fs::read_to_string(root.join(format!("packaging/linux/{APP_ID}.desktop"))).unwrap();
         assert!(desktop.contains(&format!("Icon={APP_ID}\n")));
         assert!(desktop.contains(&format!("StartupWMClass={APP_ID}\n")));
+        let metainfo = std::fs::read_to_string(root.join(format!("packaging/linux/{APP_ID}.metainfo.xml"))).unwrap();
+        assert!(metainfo.contains(&format!("<id>{APP_ID}</id>")));
+        assert!(metainfo.contains(&format!("<project_license>{}</project_license>", env!("CARGO_PKG_LICENSE"))));
         let flatpak = std::fs::read_to_string(root.join(format!("packaging/flatpak/{APP_ID}.yml"))).unwrap();
         assert!(flatpak.contains(&format!("app-id: {APP_ID}\n")));
+        let meta = std::fs::read_to_string(root.join("packaging/channels/metadata.json")).unwrap();
+        assert!(meta.contains(&format!("\"app_id\": \"{APP_ID}\"")));
+        assert!(meta.contains(&format!("\"license_spdx\": \"{}\"", env!("CARGO_PKG_LICENSE"))));
+        assert!(meta.contains(&format!("\"game_name\": \"{}\"", crate::GAME_NAME)));
+        let wxs = std::fs::read_to_string(root.join("packaging/windows/frontier-rift.wxs")).unwrap();
+        assert!(wxs.contains("UpgradeCode=\"AA9B47F4-5348-43B3-9C00-44D1B3C7808B\""));
+        assert!(meta.contains("\"msi_upgrade_code\": \"AA9B47F4-5348-43B3-9C00-44D1B3C7808B\""));
     }
 }
