@@ -5,6 +5,13 @@
   "R_GUN_B": 0.3485,
   "R_SOOT": 0.6582
  },
+ "rustborn_bulldozer": {
+  "R_CAUTION": 1.0,
+  "R_GRILLE": 0.896,
+  "R_GUN": 0.7776,
+  "R_STEEL": 0.952,
+  "R_TREAD": 0.84
+ },
  "rustborn_dirty_bomb_silo": {},
  "rustborn_foreman": {
   "R_CORTEN_B": 0.2816,
@@ -20,6 +27,12 @@
   "R_TREAD": 0.84
  },
  "rustborn_hopper": {},
+ "rustborn_junk_golem": {
+  "R_CORTEN_B": 0.3344,
+  "R_GUN": 0.6336,
+  "R_GUN_B": 0.396,
+  "R_SOOT": 0.748
+ },
  "rustborn_picker": {
   "R_CORTEN_B": 0.2816,
   "R_GUN": 0.6336,
@@ -40,5 +53,15 @@
   "R_GUN_B": 0.396,
   "R_SOOT": 0.748
  },
- "rustborn_scrap_buggy": {}
+ "rustborn_scrap_buggy": {},
+ "rustborn_smoke_truck": {
+  "R_CAUTION": 1.0,
+  "R_CORTEN_B": 0.3344,
+  "R_GRILLE": 1.0,
+  "R_GUN": 0.6843,
+  "R_GUN_B": 0.396,
+  "R_SOOT": 0.748,
+  "R_STEEL": 1.0662,
+  "R_TREAD": 0.9408
+ }
 }

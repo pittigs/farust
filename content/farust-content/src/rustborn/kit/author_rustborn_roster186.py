@@ -1158,6 +1158,347 @@ def reactor_clips(rig, S):
     return {"move": (0.9, move), "deploy": (3.0, deploy), "idle": (2.4, idle)}
 
 
+# =============================================================================================
+# T2 / T3 land (batch 3)
+# =============================================================================================
+
+
+def _slab(b, i, c, h, mat, yaw=0.0, pitch=0.0, roll=0.0, upto=9, parent="body", team_top=False):
+    """One salvaged armour slab on its group's `plate_NN` bone (left flank, right flank, glacis,
+    roof: they snap on as the Golem heals and fly off in the death clip)."""
+    nm = "plate_%02d" % i
+    if nm not in b.rig.gpos:
+        b.bone(nm, parent, c, tag="debris")
+    b.box(c, h, mat, nm, upto=upto, bev=0.008, yaw=yaw, pitch=pitch, roll=roll, trim=WE,
+          mats={"+y": TM} if team_top else None)
+
+
+def junk_golem(b):
+    """T2 assault: a heavy four-track hull clad in layered salvaged slabs (`plate_NN`) with a
+    dorsal electromagnet dish (`turret`, `turret_pitch`, emitter `barrel`, `muzzle_01`)."""
+    b.bone("root", None, [0.0, 0.0, 0.0])
+    b.bone("body", "root", [0.0, 0.20, 0.0])
+    nxt = rc.tracks186(b, 0.28, 0.0, 0.19, 0.04, 0.48, 0.15, wheels=3, names=("track_fl", "track_fr"), fender=TM, fender_len=0.40)
+    rc.tracks186(b, 0.28, 0.0, 0.19, -0.48, -0.04, 0.15, wheels=3, names=("track_rl", "track_rr"), first=nxt, fender=TM,
+                 fender_len=0.40)
+    rc.hull186(b, 0.0, 0.25, 0.46, 0.12, 0.30, deck_mat=GN, team=(), patches=False, lamps=True)
+    slabs = (
+        # flank layers (both sides)
+        ([0.255, 0.27, 0.22], (0.03, 0.06, 0.16), CB, 0.05, 0.0, -0.20),
+        ([0.27, 0.25, -0.10], (0.03, 0.07, 0.19), PR, -0.04, 0.0, -0.15),
+        ([0.24, 0.33, 0.02], (0.025, 0.04, 0.20), GN, 0.0, 0.08, -0.45),
+        ([-0.255, 0.27, 0.20], (0.03, 0.06, 0.18), CA, -0.05, 0.0, 0.20),
+        ([-0.27, 0.25, -0.14], (0.03, 0.07, 0.17), CB, 0.06, 0.0, 0.15),
+        ([-0.24, 0.33, -0.02], (0.025, 0.04, 0.20), GN, 0.0, -0.06, 0.45),
+        # glacis stack
+        ([0.0, 0.25, 0.47], (0.20, 0.06, 0.025), CB, 0.04, -0.35, 0.0),
+        ([0.06, 0.30, 0.43], (0.13, 0.04, 0.02), CA, -0.12, -0.55, 0.05),
+        # roof slabs (one sprayed in army colour)
+        ([0.10, 0.325, 0.28], (0.10, 0.018, 0.12), GN, 0.15, 0.06, 0.04),
+        ([-0.11, 0.325, -0.30], (0.12, 0.018, 0.10), CA, -0.1, -0.05, 0.0),
+        ([0.11, 0.33, -0.28], (0.11, 0.016, 0.13), TM, 0.2, 0.0, -0.05),
+    )
+    for i, (c, h, m, yw, pt, rl) in enumerate(slabs):
+        _slab(b, 1 + (0, 0, 0, 1, 1, 1, 2, 2, 3, 3, 3)[i], c, h, m, yaw=yw, pitch=pt, roll=rl, upto=2 if i < 6 or i >= 9 else 1,
+              team_top=(m == TM))
+    # Rear: scrap intake grille and twin stacks; salvaged girders poking out of the cladding.
+    for sx in (1.0, -1.0):
+        rc.stack186(b, [sx * 0.16, 0.30, -0.40], 0.16, 0.026, "body", upto=2, lod_bias=1)
+    for (p0, p1) in (([0.20, 0.36, 0.10], [0.36, 0.46, 0.18]), ([-0.22, 0.35, -0.18], [-0.38, 0.47, -0.26]),
+                     ([0.10, 0.30, 0.46], [0.16, 0.34, 0.60]), ([-0.12, 0.30, 0.46], [-0.20, 0.38, 0.58])):
+        b.beam(p0, p1, 0.014, GN, "body", upto=1, bev=0.003)
+        b.box(p1, (0.022, 0.022, 0.022), CT, "body", upto=0)
+    b.box([0.0, 0.33, 0.36], (0.13, 0.014, 0.06), TM, "body", upto=2, trim=WE)
+    # Dorsal electromagnet dish.
+    rc.collar186(b, [0.0, 0.30, -0.02], 0.17, 0.03)
+    b.bone("turret", "body", [0.0, 0.33, -0.02], tag="turret")
+    b.box([0.0, 0.37, -0.04], (0.15, 0.04, 0.16), GN, "turret", bev=0.012, trim=WE, mats={"+y": GB, "+x": CB, "-x": CB})
+    b.box([0.0, 0.414, -0.16], (0.10, 0.004, 0.035), TM, "turret", upto=2, trim=WE)
+    for sx in (1.0, -1.0):
+        b.box([sx * 0.13, 0.44, 0.0], (0.02, 0.07, 0.05), CT, "turret", upto=2, bev=0.006, trim=WE)
+    b.bone("turret_pitch", "turret", [0.0, 0.47, 0.0])
+    a = 0.55
+    u = [0.0, math.cos(a), math.sin(a)]
+    f = [0.0, -math.sin(a), math.cos(a)]
+    c = [0.0, 0.47, 0.0]
+    b.cyl([-0.14, 0.47, 0.0], [0.14, 0.47, 0.0], 0.035, 0.035, GN, "turret_pitch", upto=2, sides=8, up_hint=(0.0, 0.0, 1.0))
+    b.lathe(ak.Frame(c, [1.0, 0.0, 0.0], u, f), [(0.0, 0.07), (0.03, 0.17), (0.07, 0.25), (0.085, 0.27), (0.07, 0.27)],
+            CA, "turret_pitch", sides=14, smooth=40.0, mats=[GN, CB, CA, CT], cap0=True, cap1=False)
+    rim = [ak.add(c, ak.add(ak.mul(u, 0.08), ak.add(ak.mul([1.0, 0.0, 0.0], 0.255 * math.cos(2 * math.pi * k / 16)),
+                                                     ak.mul(f, 0.255 * math.sin(2 * math.pi * k / 16))))) for k in range(17)]
+    b.tube(rim, 0.016, CT, "turret_pitch", upto=1, sides=5)
+    if b.on(0):
+        for k in range(8):
+            p = rim[2 * k]
+            b.box(p, (0.022, 0.022, 0.022), GN, "turret_pitch", yaw=2 * math.pi * k / 8)
+    b.bone("barrel", "turret_pitch", ak.add(c, ak.mul(u, 0.03)))
+    b.cyl(ak.add(c, ak.mul(u, 0.03)), ak.add(c, ak.mul(u, 0.20)), 0.045, 0.03, ST, "barrel", upto=2, sides=8, cap_mat=FU)
+    for k in range(3):
+        ang = 2 * math.pi * k / 3
+        off = ak.add(ak.mul([1.0, 0.0, 0.0], 0.11 * math.cos(ang)), ak.mul(f, 0.11 * math.sin(ang)))
+        b.beam(ak.add(c, ak.add(off, ak.mul(u, 0.07))), ak.add(c, ak.mul(u, 0.18)), 0.008, ST, "barrel", upto=1)
+    b.bone("muzzle_01", "barrel", ak.add(c, ak.mul(u, 0.21)))
+    rc.antenna186(b, "body", [-0.20, 0.31, -0.36], 0.30, "antenna_01")
+
+
+def rail_tripod(b):
+    """T2 deployable artillery: rest = deployed (three tall outriggers spiked in, rail raised high
+    on a long cradle); folded = a long sled with the rail laid flat (`move`)."""
+    b.bone("root", None, [0.0, 0.0, 0.0])
+    b.bone("body", "root", [0.0, 0.26, 0.0])
+    b.box([0.0, 0.26, 0.0], (0.15, 0.09, 0.28), GN, "body", bev=0.016, trim=WE, mats={"+x": CB, "-x": CB, "+y": GB})
+    for sx in (1.0, -1.0):
+        b.box([sx * 0.12, 0.15, 0.0], (0.018, 0.02, 0.33), GN, "body", upto=2, bev=0.006)
+        b.box([sx * 0.12, 0.15, 0.33], (0.018, 0.02, 0.02), CT, "body", upto=1, pitch=0.5)
+        b.box([sx * 0.155, 0.28, -0.06], (0.008, 0.06, 0.16), CT, "body", upto=1)
+    b.box([0.0, 0.26, -0.285], (0.10, 0.05, 0.008), FU, "body", upto=1, mats={"-z": GR})
+    for sx, nm in ((1.0, "lid_l"), (-1.0, "lid_r")):
+        b.bone(nm, "body", [sx * 0.15, 0.35, 0.0])
+        b.box([sx * 0.19, 0.37, 0.0], (0.05, 0.008, 0.24), TM, nm, upto=2, roll=-sx * 0.35, trim=WE, mats={"-y": GN})
+    for i in range(3):
+        a = math.radians(90.0 + 120.0 * i)
+        dx, dz = math.cos(a), math.sin(a)
+        nm = "outrigger_%02d" % (i + 1)
+        p = [dx * 0.14, 0.26, dz * 0.20]
+        b.bone(nm, "body", p, tag="outrigger")
+        q = [dx * 0.46, 0.02, dz * 0.50]
+        b.beam(p, q, 0.024, GN, nm, upto=2, bev=0.005)
+        b.beam(ak.vlerp(p, q, 0.45), ak.vlerp(p, q, 0.75), 0.028, CT, nm, upto=1)
+        b.cyl(ak.vlerp(p, q, 0.15), ak.vlerp(p, q, 0.55), 0.015, 0.013, ST, nm, upto=0, sides=5)
+        b.box(ak.add(q, [0.0, -0.005, 0.0]), (0.045, 0.015, 0.045), SO, nm, upto=1, bev=0.006, yaw=a)
+    rc.collar186(b, [0.0, 0.35, 0.02], 0.11, 0.02)
+    rc.turret186(b, "body", [0.0, 0.37, 0.02], k=1.3, style="rail", blen=0.62, br=0.03, top=GB, side=CA, pitch0=0.42)
+    b.box([0.0, 0.53, -0.03], (0.10, 0.006, 0.08), TM, "turret", upto=2, trim=WE)
+    for sx in (1.0, -1.0):
+        b.box([sx * 0.10, 0.49, 0.10], (0.015, 0.05, 0.06), CT, "turret_pitch", upto=1, bev=0.004)
+        b.cyl([sx * 0.07, 0.44, 0.0], [sx * 0.07, 0.60, 0.30], 0.014, 0.012, ST, "turret_pitch", upto=1, sides=6)
+
+
+def rail_tripod_clips(rig, S):
+    base = tripod_clips(rig, S)
+
+    def with_rail(fn, flat):
+        def pose(t):
+            p = fn(t)
+            p["turret_pitch"] = P(rig, S, "turret_pitch", q=ak.qeuler(pitch=math.radians(24.0) * flat(t)))
+            return p
+        return pose
+
+    dur_d, dep = base["deploy"]
+    dur_m, mv = base["move"]
+    base["deploy"] = (dur_d, with_rail(dep, lambda t: 1.0 - ak.smoothstep((t - 2.6) / 1.2)))
+    base["move"] = (dur_m, with_rail(mv, lambda t: 1.0))
+    return base
+
+
+def flatbed186(b, L=0.42, W=0.24, axles=(0.30, -0.10, -0.30), r=0.085, cab_z=0.34):
+    top = truck186(b, L, W, list(axles), r, cab_z)
+    b.box([0.0, top + 0.015, -0.08], (W * 0.92, 0.015, L * 0.62), GN, "body", bev=0.006, trim=WE, mats={"+y": GB})
+    for sx in (1.0, -1.0):
+        b.box([sx * W * 0.92, top + 0.045, -0.08], (0.008, 0.02, L * 0.62), CA, "body", upto=1, mats={"+y": CT})
+    return top + 0.03
+
+
+def smoke_truck(b):
+    """T2 support: a six-wheel flatbed with two tall vent stacks (`exhaust_01/02`) and racks of
+    smoke canisters, a compressor box and hose reel."""
+    b.bone("root", None, [0.0, 0.0, 0.0])
+    b.bone("body", "root", [0.0, 0.10, 0.0])
+    top = flatbed186(b)
+    # Canister racks: two rows of four in gunmetal frames.
+    for row, x in enumerate((0.11, -0.11)):
+        b.box([x, top + 0.005, -0.02], (0.09, 0.005, 0.20), GN, "body", upto=2)
+        for i in range(4):
+            z = -0.17 + 0.10 * i
+            m = (PR, GN, CB, GN)[(i + row) % 4]
+            b.cyl([x, top, z], [x, top + 0.15, z], 0.034, 0.034, m, "body", upto=2 if i % 2 == 0 else 1, sides=8, cap_mat=GN)
+            if b.on(0):
+                b.cyl([x, top + 0.15, z], [x, top + 0.17, z], 0.012, 0.012, ST, "body", sides=5)
+        for zz in (-0.21, 0.19):
+            b.beam([x - 0.08, top, zz], [x - 0.08, top + 0.12, zz], 0.008, GN, "body", upto=1)
+            b.beam([x + 0.08, top, zz], [x + 0.08, top + 0.12, zz], 0.008, GN, "body", upto=1)
+        b.box([x, top + 0.12, -0.01], (0.085, 0.006, 0.21), TM if row == 0 else GN, "body", upto=2, trim=WE, mats={"+y": TM if row == 0 else GB})
+    # Tall vent stacks at the rear.
+    for i, x in enumerate((0.12, -0.12)):
+        rc.stack186(b, [x, top, -0.33], 0.42, 0.036, "body", upto=2)
+        b.bone("exhaust_%02d" % (i + 1), "body", [x, top + 0.44, -0.33])
+        b.box([x, top + 0.25, -0.33], (0.05, 0.01, 0.05), CT, "body", upto=1)
+    b.box([0.0, top + 0.07, -0.33], (0.08, 0.07, 0.05), CB, "body", bev=0.008, trim=WE, mats={"+y": GR, "-z": GR})
+    b.cyl([0.0, top + 0.05, 0.22], [0.0, top + 0.05, 0.26], 0.05, 0.05, TR, "body", upto=1, sides=10, cap_mat=GN)
+    rc.antenna186(b, "body", [0.15, top + 0.15, 0.32], 0.24, "antenna_01")
+
+
+def magnet_truck(b):
+    """T2 support: a six-wheel flatbed carrying a big upright electromagnet hoop (`hoop`, slowly
+    turning) wound with ochre coils, capacitor banks and a generator."""
+    b.bone("root", None, [0.0, 0.0, 0.0])
+    b.bone("body", "root", [0.0, 0.10, 0.0])
+    top = flatbed186(b)
+    hc = [0.0, top + 0.24, -0.10]
+    R0 = 0.21
+    for sx in (1.0, -1.0):
+        b.beam([sx * 0.20, top, -0.10], [sx * 0.12, hc[1] - 0.10, -0.10], 0.018, GN, "body", upto=2, bev=0.004)
+        b.box([sx * 0.20, top + 0.02, -0.10], (0.03, 0.02, 0.06), CT, "body", upto=1)
+    b.bone("hoop", "body", hc, spin=[0.0, 0.0, 1.0])
+    n = 20 if b.on(0) else 12
+    ring = [ak.add(hc, [R0 * math.cos(2 * math.pi * k / n), R0 * math.sin(2 * math.pi * k / n), 0.0]) for k in range(n + 1)]
+    b.tube(ring, 0.026, GN, "hoop", upto=2, sides=6)
+    for k in range(8):
+        a = 2 * math.pi * k / 8
+        p = ak.add(hc, [R0 * math.cos(a), R0 * math.sin(a), 0.0])
+        b.box(p, (0.035, 0.035, 0.045), CT if k % 2 == 0 else CB, "hoop", upto=2 if k % 2 == 0 else 1, roll=a, bev=0.006, trim=WE)
+    b.cyl(ak.add(hc, [0.0, 0.0, -0.03]), ak.add(hc, [0.0, 0.0, 0.03]), 0.05, 0.05, ST, "hoop", upto=1, sides=8, cap_mat=FU)
+    for k in range(4):
+        a = 2 * math.pi * k / 4 + math.pi / 4
+        b.beam(hc, ak.add(hc, [R0 * 0.9 * math.cos(a), R0 * 0.9 * math.sin(a), 0.0]), 0.007, ST, "hoop", upto=1)
+    # Capacitor banks and generator.
+    for i, z in enumerate((0.14, 0.05)):
+        for x in (0.12, 0.0, -0.12):
+            b.cyl([x, top, z], [x, top + 0.10, z], 0.035, 0.035, GN if i else PR, "body", upto=2 if x == 0.0 else 1, sides=8,
+                  cap_mat=TM if (i == 0 and x != 0.0) else CT)
+    b.box([0.0, top + 0.06, -0.32], (0.13, 0.06, 0.05), CB, "body", bev=0.01, trim=WE, mats={"+y": TM, "-z": GR})
+    rc.stack186(b, [0.09, top + 0.10, -0.33], 0.16, 0.02, "body", upto=1, lod_bias=1)
+    rc.antenna186(b, "body", [-0.15, top + 0.15, 0.32], 0.24, "antenna_01")
+
+
+def bulldozer(b):
+    """T3 assault: a twin-segment crawler (`rear` articulates) behind a huge curved front blade
+    (`blade`), its slewing armoured cab (`turret`) flanked by two stubby guns."""
+    b.bone("root", None, [0.0, 0.0, 0.0])
+    b.bone("body", "root", [0.0, 0.18, 0.0])
+    rc.tracks186(b, 0.27, 0.0, 0.18, 0.00, 0.46, 0.14, wheels=3, names=("track_fl", "track_fr"), fender=TM, fender_len=0.40)
+    b.bone("rear", "body", [0.0, 0.18, -0.04], tag="debris")
+    rc.tracks186(b, 0.27, 0.0, 0.18, -0.56, -0.10, 0.14, wheels=3, parent="rear", names=("track_rl", "track_rr"), first=4,
+                 fender=TM, fender_len=0.40)
+    # Front segment hull.
+    b.box([0.0, 0.20, 0.22], (0.20, 0.07, 0.24), GN, "body", bev=0.016, trim=WE, mats={"+y": GB})
+    b.box([0.0, 0.29, 0.20], (0.22, 0.03, 0.22), CA, "body", bev=0.012, trim=WE, taper=(0.93, 0.92),
+          mats={"+x": CB, "-x": PR, "+y": GB})
+    # Rear segment: engine block, grille, stacks; hitch.
+    b.box([0.0, 0.22, -0.33], (0.20, 0.08, 0.22), GN, "rear", bev=0.016, trim=WE, mats={"+y": GB, "-z": GR})
+    b.box([0.0, 0.32, -0.35], (0.17, 0.04, 0.17), CB, "rear", bev=0.012, trim=WE, mats={"+y": GR, "+x": CA, "-x": CA})
+    b.box([0.0, 0.36, -0.28], (0.12, 0.004, 0.06), TM, "rear", upto=2, trim=WE)
+    for sx in (1.0, -1.0):
+        rc.stack186(b, [sx * 0.13, 0.34, -0.45], 0.20, 0.028, "rear", upto=2, lod_bias=1)
+    b.cyl([0.0, 0.20, -0.12], [0.0, 0.20, -0.04], 0.05, 0.05, ST, "rear", upto=1, sides=8)
+    # Blade on push arms, curved moldboard.
+    for sx in (1.0, -1.0):
+        b.beam([sx * 0.21, 0.20, 0.30], [sx * 0.24, 0.16, 0.54], 0.024, CT, "body", upto=2, bev=0.005)
+        b.cyl([sx * 0.12, 0.30, 0.36], [sx * 0.14, 0.22, 0.52], 0.016, 0.014, ST, "body", upto=1, sides=6)
+    b.bone("blade", "body", [0.0, 0.16, 0.56])
+    segs = ((0.04, 0.0), (0.11, 0.25), (0.18, 0.55), (0.24, 0.95))
+    for i, (y, tilt) in enumerate(segs):
+        b.box([0.0, y + 0.01, 0.56 + 0.04 * math.sin(tilt) - 0.02 * i], (0.40, 0.04, 0.016), CB if i % 2 else CA, "blade",
+              upto=2 if i % 2 == 0 else 1, bev=0.006, pitch=-tilt * 0.6, trim=WE, mats={"-z": GN, "+y": CT if i == 3 else None} if i == 3 else {"-z": GN})
+    b.box([0.0, 0.016, 0.58], (0.41, 0.012, 0.02), ST, "blade", upto=1, mats={"+y": CT})
+    b.box([0.0, 0.16, 0.535], (0.39, 0.15, 0.012), GN, "blade", upto=2, pitch=-0.18, mats={"+z": CB})
+    for sx in (1.0, -1.0):
+        b.box([sx * 0.41, 0.14, 0.55], (0.015, 0.13, 0.04), GN, "blade", upto=2, bev=0.004, mats={"+x": CT, "-x": CT})
+    # Slewing cab with the two stubby guns.
+    rc.collar186(b, [0.0, 0.32, 0.14], 0.15, 0.025)
+    b.bone("turret", "body", [0.0, 0.345, 0.14], tag="turret")
+    b.box([0.0, 0.40, 0.12], (0.12, 0.06, 0.12), CA, "turret", bev=0.016, trim=WE, taper=(0.88, 0.85),
+          mats={"+x": CB, "-x": CB, "-z": GN, "+y": TM})
+    b.box([0.0, 0.42, 0.24], (0.10, 0.025, 0.006), DK, "turret", upto=1)
+    for sx in (1.0, -1.0):
+        b.box([sx * 0.125, 0.38, 0.02], (0.02, 0.04, 0.10), GN, "turret", upto=2, bev=0.006, trim=WE, mats={"+y": CT})
+        b.box([sx * 0.10, 0.47, 0.06], (0.02, 0.012, 0.05), GN, "turret", upto=1, bev=0.004, mats={"+z": LP})
+        b.box([sx * 0.165, 0.45, 0.06], (0.035, 0.012, 0.05), CB, "turret_pitch", upto=1, bev=0.004, trim=WE)
+    b.box([0.0, 0.40, -0.03], (0.09, 0.05, 0.03), GN, "turret", upto=1, bev=0.008, mats={"-z": GR, "+y": GB})
+    b.bone("turret_pitch", "turret", [0.0, 0.39, 0.16])
+    for i, sx in enumerate((1.0, -1.0)):
+        p = [sx * 0.165, 0.39, 0.10]
+        b.box(p, (0.045, 0.045, 0.09), GN, "turret_pitch", bev=0.01, trim=WE, mats={"+y": CA})
+        bn, mn = "barrel_%02d" % (i + 1), "muzzle_%02d" % (i + 1)
+        b.bone(bn, "turret_pitch", ak.add(p, [0.0, 0.0, 0.09]))
+        b.barrel(ak.add(p, [0.0, 0.0, 0.09]), ak.add(p, [0.0, 0.0, 0.25]), 0.03, bn, brake=(0.2, 1.6),
+                 collars=((0.05, 1.5, 0.03),))
+        b.bone(mn, bn, ak.add(p, [0.0, 0.0, 0.25]))
+    rc.antenna186(b, "turret", [-0.08, 0.46, 0.02], 0.28, "antenna_01")
+
+
+def bulldozer_clips(rig, S):
+    def move(t, dur=1.2):
+        w = 2.0 * math.pi * t / dur
+        pose = {"body": P(rig, S, "body", [0.0, 0.010 * abs(math.sin(2.0 * w)), 0.0],
+                          ak.qeuler(pitch=math.radians(2.5) * math.sin(2.0 * w), roll=math.radians(1.5) * math.sin(w))),
+                "rear": P(rig, S, "rear", q=ak.qeuler(yaw=math.radians(7.0) * math.sin(w), pitch=-math.radians(4.0) * math.sin(2.0 * w))),
+                "blade": P(rig, S, "blade", [0.0, 0.02 + 0.015 * math.sin(2.0 * w), 0.0], ak.qeuler(pitch=-math.radians(4.0) * math.sin(2.0 * w))),
+                "antenna_01": P(rig, S, "antenna_01", q=ak.qeuler(pitch=-math.radians(14.0) * (0.6 + 0.4 * math.sin(2.0 * w))))}
+        for i, n in enumerate(rig.tags.get("track", [])):
+            pose[n] = P(rig, S, n, [0.0, 0.006 * (1 if i % 2 else -1) * math.sin(4.0 * w), 0.0])
+        return pose
+
+    return {"move": (1.2, move)}
+
+
+def wreck_cannon(b):
+    """T3 artillery: a long crawler carrying a huge howitzer (`turret`) with a rear feed hopper
+    (`hold_fill`) whose chute drops scrap into the breech; rear spades."""
+    b.bone("root", None, [0.0, 0.0, 0.0])
+    b.bone("body", "root", [0.0, 0.18, 0.0])
+    rc.tracks186(b, 0.25, 0.0, 0.18, -0.56, 0.50, 0.14, wheels=5, fender=TM)
+    rc.hull186(b, -0.03, 0.22, 0.52, 0.11, 0.26, deck_mat=GB, team=((0.0, 0.36, 0.16, 0.08), (0.0, -0.44, 0.14, 0.05)), patches=True)
+    for sx in (1.0, -1.0):
+        b.beam([sx * 0.12, 0.18, -0.52], [sx * 0.18, 0.03, -0.68], 0.018, CT, "body", upto=2)
+        b.box([sx * 0.18, 0.025, -0.70], (0.06, 0.02, 0.03), SO, "body", upto=1, bev=0.004)
+    rc.collar186(b, [0.0, 0.26, -0.02], 0.20, 0.03)
+    rc.turret186(b, "body", [0.0, 0.29, -0.02], k=1.55, style="howitzer", blen=0.42, br=0.034, top=GB, side=CB)
+    b.box([0.0, 0.48, -0.12], (0.17, 0.004, 0.09), TM, "turret", upto=2, trim=WE)
+    rc.hopper186(b, "turret", [0.0, 0.50, -0.40], 0.13, 0.08, 0.10, fill=True, team=None)
+    b.box([0.0, 0.43, -0.24], (0.05, 0.012, 0.09), ST, "turret", upto=1, pitch=0.45, mats={"+y": GN})
+    for sx in (1.0, -1.0):
+        b.beam([sx * 0.10, 0.38, -0.33], [sx * 0.10, 0.44, -0.46], 0.012, GN, "turret", upto=1)
+    # Loader jib on the turret (swings scrap to the hopper) and side ammunition bins.
+    b.beam([0.15, 0.40, -0.30], [0.15, 0.62, -0.30], 0.012, GN, "turret", upto=1)
+    b.beam([0.15, 0.62, -0.30], [0.30, 0.60, -0.12], 0.010, CT, "turret", upto=1)
+    b.cyl([0.30, 0.60, -0.12], [0.30, 0.50, -0.12], 0.003, 0.003, ST, "turret", upto=0, sides=4)
+    b.box([0.30, 0.48, -0.12], (0.03, 0.02, 0.03), PR, "turret", upto=1)
+    for sx in (1.0, -1.0):
+        b.box([sx * 0.31, 0.24, 0.20], (0.03, 0.045, 0.10), CB, "body", upto=1, bev=0.006, trim=WE, mats={"+y": GR})
+        b.box([sx * 0.31, 0.24, -0.24], (0.03, 0.045, 0.08), GN, "body", upto=1, bev=0.006, trim=WE, mats={"+y": CT})
+    rc.antenna186(b, "body", [0.17, 0.27, -0.40], 0.30, "antenna_01")
+
+
+def wreck_cannon_clips(rig, S):
+    def fire(t, dur=0.6):
+        u = ak.clamp(t / dur, 0.0, 1.0)
+        kk = math.sin(u * math.pi / 0.15) if u < 0.15 else math.exp(-(u - 0.15) * 5.0) * math.cos((u - 0.15) * 4.0) * (1.0 - u)
+        pose = {"body": P(rig, S, "body", [0.0, -0.008 * kk, -0.03 * kk], ak.qeuler(pitch=math.radians(4.0) * kk)),
+                "hold_fill": P(rig, S, "hold_fill", [0.0, -0.02 * min(1.0, u * 3.0), 0.0])}
+        if "barrel" in rig.gpos:
+            pose["barrel"] = P(rig, S, "barrel", [0.0, 0.0, -0.08 * max(0.0, kk)])
+        return pose
+
+    return {"fire": (0.6, fire)}
+
+
+def rig_engineer(b):
+    """T3 engineer: a heavy tracked rig with a tall lattice crane and a weld head (`build_01`), a
+    second claw arm (`build_02`), an armoured cab, a side hold tank with a sight gauge."""
+    b.bone("root", None, [0.0, 0.0, 0.0])
+    b.bone("body", "root", [0.0, 0.17, 0.0])
+    rc.tracks186(b, 0.25, 0.0, 0.17, -0.44, 0.42, 0.14, wheels=4, fender=TM)
+    rc.hull186(b, -0.02, 0.22, 0.42, 0.10, 0.26, deck_mat=GB, team=((-0.07, -0.26, 0.10, 0.09),), patches=True)
+    b.box([0.10, 0.35, 0.22], (0.08, 0.08, 0.10), CA, "body", bev=0.014, trim=WE, taper=(0.9, 0.85),
+          mats={"+x": CB, "-x": PR, "+z": GN, "+y": TM})
+    b.box([0.10, 0.37, 0.322], (0.065, 0.028, 0.008), DK, "body", upto=1)
+    rc.rollbar186(b, "body", 0.19, 0.26, 0.47, 0.10)
+    # Hold tank (right) with the sight gauge.
+    b.cyl([-0.17, 0.34, -0.38], [-0.17, 0.34, -0.06], 0.08, 0.08, CB, "body", sides=10, smooth=40.0, cap_mat=GN,
+          up_hint=(1.0, 0.0, 0.0))
+    b.box([-0.255, 0.34, -0.22], (0.006, 0.05, 0.10), GN, "body", upto=1, mats={"-x": FU})
+    for z in (-0.32, -0.12):
+        b.box([-0.17, 0.27, z], (0.07, 0.02, 0.02), GN, "body", upto=1, mats={"+y": CT})
+    rc.crane186(b, "body", [-0.04, 0.26, 0.02], k=1.25, head="weld", boom=0.50, jib=0.30, boom_up=1.15, jib_down=-0.75,
+                team=True)
+    tip = rc.crane186(b, "body", [0.12, 0.26, -0.20], k=0.85, head="claw", boom=0.40, jib=0.24, boom_up=0.55, jib_down=-0.9,
+                      prefix="arm", build=False)
+    b.bone("build_02", "arm_jib", tip)
+    rc.stack186(b, [0.16, 0.26, -0.36], 0.18, 0.022, "body", upto=1, lod_bias=1)
+    rc.antenna186(b, "body", [0.18, 0.44, 0.20], 0.28, "antenna_01")
+
+
 # Roster value gains over the Phase 184 bake: brighter flank rust (more faction orange on the
 # sides) and tread-plate decks; per-unit `gains` override.
 ROSTER_GAINS = {rc.R_CORTEN_B: 0.38, rc.R_GUN_B: 0.45, rc.R_STEEL: 0.85}
@@ -1211,6 +1552,19 @@ UNITS = {
                                       extra=refinery_clips),
     "rustborn_reactor_truck": dict(fn=reactor_truck, S=1.0, cls="t2", name="Reactor Truck", kind="ground", seed=400,
                                    extra=reactor_clips, icon=("land", "power", 2, "Rustborn cargo tag, power glyph, T2 pips")),
+    # Batch 3: T2 / T3 land.
+    "rustborn_junk_golem": dict(fn=junk_golem, S=1.65, cls="t2", name="Junk golem", kind="ground", armed=True, seed=410,
+                                move_period=1.2),
+    "rustborn_rail_tripod": dict(fn=rail_tripod, S=1.25, cls="t2", name="Rail tripod", kind="ground", armed=True, seed=420,
+                                 extra=rail_tripod_clips),
+    "rustborn_smoke_truck": dict(fn=smoke_truck, S=1.3, cls="t2", name="Smoke truck", kind="ground", seed=430, move_period=0.9),
+    "rustborn_magnet_truck": dict(fn=magnet_truck, S=1.3, cls="t2", name="Magnet truck", kind="ground", seed=440, move_period=0.9),
+    "rustborn_bulldozer": dict(fn=bulldozer, S=2.0, cls="t3", name="Bulldozer", kind="ground", armed=True, seed=450,
+                               extra=bulldozer_clips),
+    "rustborn_wreck_cannon": dict(fn=wreck_cannon, S=1.75, cls="t3", name="Wreck cannon", kind="ground", armed=True, seed=460,
+                                  move_period=1.3, extra=wreck_cannon_clips, bob=1.8),
+    "rustborn_rig_engineer": dict(fn=rig_engineer, S=2.0, cls="t3", name="Rig engineer", kind="ground", builder=True, seed=470,
+                                  move_period=1.2),
 }
 
 
@@ -1231,7 +1585,7 @@ def build(uid):
     extra = spec["extra"](rig, S) if spec.get("extra") else None
     clips = rc.clips186(rig, S, spec["kind"], armed=spec.get("armed", False), builder=spec.get("builder", False),
                         move_period=spec.get("move_period", 1.0), extra=extra, death=spec.get("death", 1.4),
-                        sway=spec.get("sway", 1.0))
+                        sway=spec.get("sway", 1.0), bob=spec.get("bob", 1.0))
     return rig, meshes, clips
 
 
