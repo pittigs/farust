@@ -11780,7 +11780,116 @@ Time per unit, once the kit exists: about 30–60 min for a T1 unit or structure
 two or three audit and render passes. The first unit of each faction took several hours
 (kit parts and bake). T2 / T3 / experimental units need more parts but follow the same loop.
 
-### Phase 185 — Bloom roster to the art standard (planned; after the owner accepts the 184 pilot)
+### Phase 185 — Bloom roster to the art standard (implemented 2026-12-12; `art-audit --faction bloom --check` 66 / 66; awaiting the owner's look check)
+
+All 66 Bloom gameplay units now pass the Phase 184 art standard. They use 53 art meshes: 3
+pilots from Phase 184 and 50 rebuilt here. Before the phase, 11 / 66 passed (the 3 pilots plus
+the units that share their art).
+
+No gameplay change. Gameplay blueprints are untouched, `RULES_VERSION` is still 34,
+`tests/golden-hashes.txt` is unchanged and `sim-run --ticks 10000 --hash` still gives
+`35db8f2bd7a6faf2`. Only the art-side blueprints (`factions/bloom/units/*.bp`, written by
+import) changed.
+
+**How.** One generator, `content/farust-content/src/bloom/kit/author_bloom185.py`, built from
+the Phase 185 section of `src/bloom/bloom_common.py` and `src/artkit.py`. Archetypes:
+- Walkers: `Walker185` with IK-planted feet, and a shell tier grammar of one shell for T1, a
+  split shell with a sap bladder for T2, and three tiers over a glowing core for T3.
+- Structures: buttress-rooted plinth, stalk, calyx and frond ring.
+- Flyers: seed-pod fuselage, ribbed wings and wing-beat clips.
+- Naval (new): a lofted seed hull (`hull185`), calyx turrets, and clips with bob and roll,
+  paddles, swimming segments, swaying sails or fronds, and a sinking death.
+
+Each unit gets:
+- LOD0 / 1 / 2 (plus LOD3 for the commander class and the experimental).
+- 512² albedo / team, normal and RME textures.
+- `idle`, `move` (mobile), `fire` (armed), `build` (builders) and `death` clips.
+- `turret` / `turret_pitch` / `barrel` / `muzzle` bones wherever the unit is armed.
+
+The old kit (`kit/author_bloom_kit.py`) skips every unit listed in `author_bloom185.UNITS`. The
+six per-unit scripts (gnat, seedling, puffball, gardener, tap root, sun spire) call the new
+generator, then keep their own icon and sound code. Regenerating all 50 units reproduces every
+committed file byte for byte.
+
+Batches. Each batch has a contact sheet in `docs/art/phase185/` (close view, play zoom on light
+and dark ground in two army colours, a move or idle frame and a fire or death frame):
+
+| batch | units (art meshes) | sheet |
+|---|---|---|
+| 1 | Gnat, Seedling, Spitter, Puffball, Mortar Bloom, Ripper, Bulwark, Grafter, Carapace | `batch1_land_t1_t2.png` |
+| 2 | Gardener, Root Node, Tap Root, Sun Spire, Seed Vault, Sap Cistern, Briar, Spore Turret, Mycelium Sensor | `batch2_commander_economy_defence.png` |
+| 3 | Siegeshell, Hornet Nest, Strangler Vine, Spore Bearer, Lancer Beetle, Boomer Pod, Hydra Bloom, Canopy, Tendril Launcher | `batch3_t2_land_structures.png` |
+| 4 | Dragonfly, Dropper, Sky Pod, Stinger Swarm, Pollen Bomber, Glider, Monarch, Blight Bomber, Leviathan Moth, Great Sky Pod | `batch4_air.png` |
+| 5 | Arborist, Juggernaut Tusk, Canopy Walker, Ironwood Mortar, Hivemother, Lilypad, Eel, Kraken Seed, Kelp Bed, Reef Titan | `batch5_t3_land_naval.png` |
+| 6 | Antibody Spire, Rot Seed Silo, Wandering Grove | `batch6_strategic_experimental.png` |
+
+Distinguishing features follow ART_STYLE §2:
+- The Antibody Spire is a Y-shaped interceptor fork on a turning spire.
+- The Rot Seed Silo is a closed calyx bulb. Its petals peel open and the seed rises on launch.
+- The Wandering Grove is a six-legged walking seed-tree with a turning trunk and spore canopy
+  and two root slam arms.
+- Naval units each have their own hull form: Lilypad pad, Eel segmented tube, Kraken Seed
+  trimaran, Kelp Bed bladder raft, and Reef Titan with a terraced coral superstructure.
+
+**Fixes found on the way.**
+- `src/art_audit.rs`: `COMMANDER` and `SUBCOMMANDER` now count as the commander tier and as
+  builders, like `COMMAND`. The Gardener was being judged as a T1 unit. This also re-buckets
+  `rustborn_foreman` and `lattice_kernel`.
+- The gameplay blueprints drive idle life by bone name, so the rebuilt rigs keep those names:
+  - Tap Root: `collar_ring`, `drill`, `pump_bulb`, `cap_spire`.
+  - Sun Spire: `whorl_low`, `whorl_high`, `collector`.
+  - Seed Vault, Sap Cistern and Mycelium Sensor: `top`.
+  - `structure_idle`'s content test caught this.
+- Fire clips leave barrel bones alone (the engine owns recoil).
+- The Phase 123 bundle-tamper test (`src/asset_view.rs`) now flips a byte in an albedo run that
+  is unique in the bundle. Its fixed 64-byte run also occurred in the Antibody Spire's albedo.
+- `scripts/art/contact_sheet.py` (new) renders the per-batch sheets. It pulls the play-zoom view
+  back for experimental-size units.
+
+**Results.**
+- `art-audit --faction bloom --check`: 66 / 66 (was 11 / 66).
+- `asset check`: ok (2 388 files).
+- `motion-audit --faction bloom`: 35 walkers, 0 failures.
+- `presentation --coverage --faction bloom`: 66 / 66 voice, icon and tooltip. This command
+  needs an FA install for `units.scd`, so it was run against the local install, not with
+  `FA_PATH=/nonexistent`.
+- Icons: the strategic icons are frame + glyph and stay as committed. No UI snapshot changed.
+- Phase 140 readability audit: `readability-audit --mod content/farust-content --factions
+  bloom`, 600 renders (20 Bloom units × 10 stock maps × 3 layers). Before = the content at
+  `156be54`.
+  - Renders below the gates: 4 → 7.
+  - Mesh@100 ΔE00 against the terrain (normal vision): median 29.2 → 26.4, minimum 4.9 → 9.7.
+    The darker FA-range values cost some separation on average, while the worst case improved.
+  - Unchanged misses:
+    - The Land Nursery icon on desert gravel (2 renders).
+    - The Wasp on crystalline `cr_sandwet` (9.5).
+  - New misses, all army 0, all on the per-pixel colour-blind gate, and all Sun Spire except
+    one:
+    - Sun Spire on geothermal `geo_lavamd_02` 8.5 and `geo_lavamd_03` 9.7 (the darkest
+      grounds).
+    - Wasp on `geo_lavamd_03`, 9.6 → 9.2 (a darkest ground; just over the gate before).
+    - Sun Spire on red barrens `rb_cracked`, 9.2 protanopia. This is the one miss off the
+      darkest grounds. Lighter shells (8.9), darker shells (9.2) and a team-coloured top fan
+      (9.3, which also broke the art audit's ground contrast) did not close it. It needs a
+      different value structure for the spire, not gain tweaks.
+- `perf-budget`: re-baselined with `scripts/perf-budget-rebaseline.sh`. `content_factions`
+  retained heap went 156 → 312 MiB and load 117 → ≈ 211 ms: 50 more units on 512² textures,
+  held as CPU copies in the headless scene. Frame time is flat (+1.4 %). The other scenes are
+  within noise.
+
+**Known weak spots (for the owner's look check).**
+- Gnat: small team area.
+- Seedling: the nozzles barely read.
+- Spitter: the acid bladders are weak.
+- Hydra Bloom: the heads read as boxes.
+- Stinger Swarm: has no 3 / 2 / 1-body HP variants.
+- Glider: the glass panels speckle bright.
+- Lilypad and Eel: small at play zoom.
+- Structure death clips are subtle.
+- Tap Root, Sun Spire and Spore Turret: T2 / T3 share the T1 art, scaled. Tier-specific art
+  needs new `ContentUnit` ids, which means a gameplay-blueprint edit, so it was left out.
+- The Sun Spire's red-barrens readability (above).
+
 ### Phase 186 — Rustborn roster to the art standard (planned; after the owner accepts the 184 pilot)
 ### Phase 187 — Lattice roster to the art standard (planned; after the owner accepts the 184 pilot)
 - Each: every unit of the faction rebuilt with the Phase 184 kit and animation set;
