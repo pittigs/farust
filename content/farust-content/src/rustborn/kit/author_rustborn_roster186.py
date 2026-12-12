@@ -451,6 +451,713 @@ def hauler_clips(rig, S):
     return {"move": (0.8, move), "death": (1.3, death)}
 
 
+# =============================================================================================
+# Structures and static economy (batch 2)
+# =============================================================================================
+
+
+def pad186(b, hx, hz, h=0.025, corners=None, lugs=True, team_c=0.065, bone="body"):
+    """Welded skid slab (gunmetal, tread-plate top) with team corner plates and ochre lift lugs."""
+    b.box([0.0, h, 0.0], (hx, h, hz), GN, bone, bev=0.012, trim=WE, mats={"+y": GB})
+    for sx in (1.0, -1.0):
+        for sz in (1.0, -1.0):
+            if corners is None or (sx, sz) in corners:
+                b.box([sx * (hx - team_c - 0.01), 2 * h + 0.004, sz * (hz - team_c - 0.01)], (team_c, 0.005, team_c), TM, bone,
+                      upto=2, trim=WE)
+            if lugs:
+                b.box([sx * (hx + 0.01), h, sz * hz * 0.6], (0.012, h * 0.8, 0.03), CT, bone, upto=1)
+
+
+def tapper(b):
+    """Mass extractor: a pump-jack on a skid slab: samson-post A-frame, a rocking walking beam
+    (`beam`) with a horsehead over the wellhead and polished rod (`rod`), crank and
+    counterweights (`crank`) at the gearbox, a motor, and a vent stack with a spinning cowl (`top`)."""
+    b.bone("root", None, [0.0, 0.0, 0.0])
+    b.bone("body", "root", [0.0, 0.05, 0.0])
+    pad186(b, 0.40, 0.40, team_c=0.09)
+    wz = 0.30
+    # Wellhead.
+    b.cyl([0.0, 0.05, wz], [0.0, 0.17, wz], 0.055, 0.055, GN, "body", sides=10, cap_mat=GB)
+    b.cyl([0.0, 0.12, wz], [0.0, 0.145, wz], 0.08, 0.08, CT, "body", upto=1, sides=10)
+    b.cyl([0.0, 0.17, wz], [0.0, 0.22, wz], 0.03, 0.025, ST, "body", upto=1, sides=8)
+    b.tube([[0.05, 0.10, wz], [0.24, 0.10, wz], [0.30, 0.10, 0.20], [0.30, 0.10, -0.12]], 0.018, CA, "body", upto=1)
+    b.cyl([0.13, 0.10, wz - 0.035], [0.13, 0.10, wz + 0.035], 0.028, 0.028, CT, "body", upto=0, sides=8)
+    b.cyl([0.13, 0.10, wz + 0.035], [0.13, 0.10, wz + 0.05], 0.045, 0.045, PR, "body", upto=0, sides=8)
+    b.bone("rod", "body", [0.0, 0.22, wz])
+    b.cyl([0.0, 0.22, wz], [0.0, 0.42, wz], 0.009, 0.009, ST, "rod", upto=1, sides=5)
+    b.box([0.0, 0.43, wz], (0.04, 0.01, 0.015), CT, "rod", upto=1)
+    # Samson post (A-frame) and saddle.
+    pv = [0.0, 0.60, 0.0]
+    for sx in (1.0, -1.0):
+        b.beam([sx * 0.13, 0.05, 0.10], [sx * 0.03, 0.585, 0.0], 0.018, GN, "body", upto=3, bev=0.004)
+        b.beam([sx * 0.13, 0.05, -0.10], [sx * 0.03, 0.585, 0.0], 0.018, GN, "body", upto=2, bev=0.004)
+        b.beam([sx * 0.10, 0.25, 0.07], [sx * 0.10, 0.25, -0.07], 0.010, CT, "body", upto=1)
+        b.beam([sx * 0.10, 0.25, 0.07], [sx * 0.06, 0.42, -0.04], 0.007, CT, "body", upto=0)
+    b.beam([-0.115, 0.18, 0.085], [0.115, 0.18, 0.085], 0.010, CT, "body", upto=1)
+    b.box([0.0, 0.585, 0.0], (0.05, 0.02, 0.03), CT, "body", upto=2, bev=0.005, trim=WE)
+    # Walking beam with the horsehead, equaliser and pitman arms.
+    b.bone("beam", "body", pv, tag="debris")
+    b.box([0.0, 0.635, -0.02], (0.03, 0.032, 0.28), CA, "beam", bev=0.008, trim=WE, mats={"+y": TM, "-y": GN})
+    for sx in (1.0, -1.0):
+        b.box([sx * 0.034, 0.635, -0.02], (0.004, 0.026, 0.26), CB, "beam", upto=0)
+    b.box([0.0, 0.60, 0.29], (0.034, 0.10, 0.026), CT, "beam", bev=0.008, trim=WE, pitch=0.12, mats={"+z": GN, "-z": GN})
+    b.box([0.0, 0.53, 0.315], (0.034, 0.04, 0.012), GN, "beam", upto=1, pitch=0.35)
+    for sx in (1.0, -1.0):
+        b.cyl([sx * 0.015, 0.50, wz + 0.02], [sx * 0.015, 0.44, wz], 0.003, 0.003, ST, "beam", upto=0, sides=4)
+    b.box([0.0, 0.62, -0.30], (0.10, 0.018, 0.02), CT, "beam", upto=1, bev=0.004)
+    for sx in (1.0, -1.0):
+        b.beam([sx * 0.09, 0.60, -0.30], [sx * 0.115, 0.30, -0.26], 0.010, GN, "beam", upto=1)
+    # Gearbox, crank and counterweights.
+    b.box([0.0, 0.17, -0.25], (0.07, 0.12, 0.08), GN, "body", bev=0.012, trim=WE, mats={"+y": TM, "+x": CB, "-x": CB})
+    b.bone("crank", "body", [0.0, 0.26, -0.25])
+    b.cyl([-0.13, 0.26, -0.25], [0.13, 0.26, -0.25], 0.022, 0.022, ST, "crank", upto=1, sides=6, up_hint=(0.0, 0.0, 1.0))
+    for sx in (1.0, -1.0):
+        b.box([sx * 0.115, 0.21, -0.25], (0.012, 0.07, 0.025), GN, "crank", upto=1)
+        b.box([sx * 0.115, 0.15, -0.25], (0.018, 0.045, 0.075), CB, "crank", upto=2, bev=0.008, trim=CT, mats={"-y": CT})
+    # Motor with a belt guard, control hut, vent stack with the cowl.
+    b.box([0.0, 0.11, -0.365], (0.08, 0.06, 0.03), CB, "body", upto=2, bev=0.008, trim=WE, mats={"+y": GR})
+    b.box([0.095, 0.19, -0.31], (0.012, 0.10, 0.065), CT, "body", upto=1, bev=0.004, mats={"+x": PR})
+    b.box([-0.27, 0.12, -0.22], (0.085, 0.07, 0.075), GN, "body", bev=0.012, trim=WE,
+          mats={"+y": TM, "+z": CB, "-z": CB, "+x": PR})
+    b.box([-0.27, 0.13, -0.144], (0.04, 0.035, 0.004), DK, "body", upto=1, mats={"+z": LP})
+    b.cyl([-0.29, 0.05, 0.18], [-0.29, 0.40, 0.18], 0.024, 0.022, GN, "body", sides=8, cap_mat=SO)
+    b.cyl([-0.29, 0.26, 0.18], [-0.29, 0.28, 0.18], 0.034, 0.034, CT, "body", upto=1, sides=8)
+    b.bone("top", "body", [-0.29, 0.42, 0.18])
+    b.cyl([-0.29, 0.40, 0.18], [-0.29, 0.46, 0.18], 0.05, 0.04, ST, "top", upto=2, sides=10, cap_mat=CT)
+    if b.on(0):
+        for i in range(6):
+            a = i * math.pi / 3.0
+            b.box([-0.29 + 0.05 * math.cos(a), 0.43, 0.18 + 0.05 * math.sin(a)], (0.004, 0.025, 0.016), GN, "top", yaw=-a + 0.4)
+    rc.antenna186(b, "body", [-0.33, 0.19, -0.27], 0.22, "antenna_01")
+
+
+def tapper_clips(rig, S):
+    def idle(t, dur=3.0):
+        w = 2.0 * math.pi * t / dur
+        a = math.sin(w)
+        return {"beam": P(rig, S, "beam", q=ak.qeuler(pitch=-math.radians(13.0) * a)),
+                "rod": P(rig, S, "rod", [0.0, 0.068 * a, 0.0]),
+                "crank": P(rig, S, "crank", q=ak.quat_axis([1.0, 0.0, 0.0], w)),
+                "top": P(rig, S, "top", q=ak.quat_axis([0.0, 1.0, 0.0], 2.0 * w)),
+                "body": P(rig, S, "body", [0.0, 0.0015 * math.sin(4.0 * w), 0.0])}
+
+    return {"idle": (3.0, idle)}
+
+
+def fuel_tank(b):
+    """Energy storage: a tall welded fuel tank with a team-ringed floating roof (`top`), a
+    horizontal day tank on saddles, a valve manifold, a caged ladder and a pump house."""
+    b.bone("root", None, [0.0, 0.0, 0.0])
+    b.bone("body", "root", [0.0, 0.05, 0.0])
+    pad186(b, 0.40, 0.40, corners=((1.0, 1.0), (-1.0, -1.0)), team_c=0.06)
+    c = [-0.07, 0.0, -0.06]
+    r = 0.25
+    b.cyl([c[0], 0.05, c[2]], [c[0], 0.46, c[2]], r, r, CB, "body", sides=16, smooth=40.0, cap_mat=GN)
+    for y, m in ((0.07, GN), (0.19, GN), (0.33, CT), (0.45, GN)):
+        b.cyl([c[0], y - 0.012, c[2]], [c[0], y + 0.012, c[2]], r + 0.008, r + 0.008, m, "body", upto=(0 if y < 0.1 else 1) if m != CT else 2,
+              sides=16)
+    # Floating roof.
+    b.bone("top", "body", [c[0], 0.46, c[2]])
+    b.lathe(ak.Frame([c[0], 0.46, c[2]], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]),
+            [(0.0, r + 0.004), (0.035, r * 0.70), (0.07, 0.07), (0.075, 0.0)], TM, "top", sides=16, smooth=40.0,
+            mats=[TM, GN, GN], cap0=False)
+    b.cyl([c[0] + 0.03, 0.52, c[2] + 0.02], [c[0] + 0.03, 0.60, c[2] + 0.02], 0.016, 0.016, GN, "top", upto=1, sides=6, cap_mat=CT)
+    b.box([c[0] - 0.08, 0.53, c[2] - 0.05], (0.03, 0.02, 0.03), CT, "top", upto=1, bev=0.005, mats={"+y": GN})
+    # Ladder with a cage on the tank's front-left.
+    lx, lz = c[0] + r * 0.70, c[2] + r * 0.72
+    for d in (-0.025, 0.025):
+        b.beam([lx + d, 0.05, lz], [lx + d, 0.52, lz], 0.004, CT, "body", upto=0)
+    if b.on(0):
+        for i in range(8):
+            b.beam([lx - 0.025, 0.08 + 0.055 * i, lz], [lx + 0.025, 0.08 + 0.055 * i, lz], 0.003, CT, "body")
+        for i in range(3):
+            b.tube([[lx - 0.03, 0.30 + 0.08 * i, lz], [lx - 0.02, 0.30 + 0.08 * i, lz + 0.05], [lx + 0.02, 0.30 + 0.08 * i, lz + 0.05],
+                    [lx + 0.03, 0.30 + 0.08 * i, lz]], 0.003, GN, "body", sides=4)
+    # Day tank on saddles (right, front-to-back).
+    dx = 0.27
+    b.cyl([dx, 0.16, -0.30], [dx, 0.16, 0.30], 0.10, 0.10, CA, "body", sides=12, smooth=40.0, cap_mat=GN, up_hint=(1.0, 0.0, 0.0))
+    for z in (-0.18, 0.0, 0.18):
+        b.cyl([dx, 0.16, z - 0.012], [dx, 0.16, z + 0.012], 0.106, 0.106, GN, "body", upto=0 if z else 1, sides=12,
+              up_hint=(1.0, 0.0, 0.0))
+    for z in (-0.20, 0.20):
+        b.box([dx, 0.08, z], (0.09, 0.03, 0.025), GN, "body", upto=2, bev=0.005, mats={"+y": TM})
+    b.box([dx, 0.262, 0.0], (0.035, 0.006, 0.24), TM, "body", upto=2, trim=WE)
+    # Manifold: pipes from the main tank to the day tank and out to the pump house, valve wheels.
+    b.tube([[c[0] + r, 0.12, 0.10], [0.10, 0.12, 0.30], [0.30, 0.12, 0.34]], 0.016, ST, "body", upto=1)
+    b.tube([[c[0] + r * 0.9, 0.30, c[2] - 0.10], [0.14, 0.30, -0.20], [dx - 0.05, 0.22, -0.20]], 0.014, PR, "body", upto=1)
+    for p in ([0.10, 0.12, 0.30], [0.14, 0.30, -0.20]):
+        b.cyl(ak.add(p, [0.0, 0.025, 0.0]), ak.add(p, [0.0, 0.035, 0.0]), 0.03, 0.03, CT, "body", upto=0, sides=8)
+    # Roof walkway from the ladder head, a tall vent and an overhead pipe rack to the day tank.
+    b.box([lx, 0.535, lz + 0.03], (0.05, 0.008, 0.06), GN, "body", upto=1, mats={"+y": GR})
+    b.cyl([c[0] - 0.12, 0.46, c[2] - 0.12], [c[0] - 0.12, 0.74, c[2] - 0.12], 0.018, 0.015, GN, "body", upto=2, sides=6, cap_mat=SO)
+    b.box([c[0] - 0.12, 0.75, c[2] - 0.12], (0.035, 0.012, 0.035), CT, "body", upto=1)
+    for z in (-0.34, 0.06):
+        b.beam([0.12, 0.05, z], [0.12, 0.40, z], 0.012, GN, "body", upto=1)
+        b.beam([0.12, 0.40, z], [0.38, 0.40, z], 0.012, CT, "body", upto=2)
+        b.beam([0.38, 0.05, z], [0.38, 0.40, z], 0.012, GN, "body", upto=0)
+    b.tube([[0.12, 0.385, -0.40], [0.12, 0.385, 0.10], [0.30, 0.385, 0.10]], 0.014, PR, "body", upto=0)
+    # Loading arm (front right): a post with an ochre swing arm and a hanging hose.
+    b.beam([0.33, 0.05, 0.33], [0.33, 0.56, 0.33], 0.016, GN, "body", upto=2)
+    b.beam([0.33, 0.55, 0.33], [0.10, 0.62, 0.48], 0.012, CT, "body", upto=1)
+    b.cyl([0.10, 0.62, 0.48], [0.10, 0.40, 0.48], 0.012, 0.012, TR, "body", upto=1, sides=5)
+    # Pump house front-left with a team roof and a lamp.
+    b.box([-0.26, 0.10, 0.30], (0.10, 0.05, 0.07), GN, "body", bev=0.01, trim=WE, mats={"+y": TM, "+z": GR, "-x": CB})
+    b.box([-0.17, 0.12, 0.30], (0.012, 0.03, 0.04), GN, "body", upto=1, mats={"+x": LP})
+    rc.stack186(b, [-0.33, 0.15, 0.30], 0.16, 0.016, "body", upto=1, lod_bias=1)
+
+
+def fuel_tank_clips(rig, S):
+    def idle(t, dur=3.0):
+        w = 2.0 * math.pi * t / dur
+        return {"top": P(rig, S, "top", [0.0, 0.006 * (0.5 - 0.5 * math.cos(w)), 0.0]),
+                "body": P(rig, S, "body", [0.0, 0.001 * math.sin(6.0 * w), 0.0])}
+
+    return {"idle": (3.0, idle)}
+
+
+def field_depot(b):
+    """Forward service depot: a pad with an overhead slewing jib crane (`crane_yaw`, trolley and
+    hook with the weld heads) between two cassette racks holding spare hardpoints, a control hut."""
+    b.bone("root", None, [0.0, 0.0, 0.0])
+    b.bone("body", "root", [0.0, 0.05, 0.0])
+    pad186(b, 0.40, 0.40, corners=((1.0, 1.0), (-1.0, 1.0)), team_c=0.06)
+    if b.on(0):
+        for i in range(8):
+            a = math.pi / 8.0 + i * math.pi / 4.0
+            b.box([0.33 * math.cos(a), 0.052, 0.33 * math.sin(a)], (0.025, 0.003, 0.008), CT, "body", yaw=-a)
+    # Column (rear centre) and the slewing jib.
+    cz = -0.32
+    b.beam([0.0, 0.05, cz], [0.0, 0.56, cz], 0.026, GN, "body", upto=3, bev=0.006)
+    b.box([0.0, 0.08, cz], (0.06, 0.03, 0.06), CT, "body", upto=1, bev=0.006, mats={"+y": GB})
+    b.bone("crane_yaw", "body", [0.0, 0.56, cz], tag="crane")
+    b.cyl([0.0, 0.54, cz], [0.0, 0.58, cz], 0.045, 0.045, CT, "crane_yaw", upto=1, sides=8)
+    b.beam([0.0, 0.58, cz], [0.0, 0.70, cz], 0.016, GN, "crane_yaw", upto=1)
+    for sx in (1.0, -1.0):
+        b.beam([sx * 0.03, 0.56, cz - 0.06], [sx * 0.03, 0.56, 0.30], 0.014, CT, "crane_yaw", upto=2 if sx > 0 else 1)
+    b.box([0.0, 0.576, 0.0], (0.045, 0.004, 0.24), CA, "crane_yaw", upto=1, trim=WE)
+    b.box([0.0, 0.57, cz - 0.10], (0.06, 0.04, 0.05), CB, "crane_yaw", upto=2, bev=0.008, trim=WE, mats={"+y": GB})
+    b.cyl([0.0, 0.70, cz], [0.0, 0.575, 0.28], 0.004, 0.004, ST, "crane_yaw", upto=1, sides=4)
+    b.bone("crane_trolley", "crane_yaw", [0.0, 0.54, 0.08], tag="trolley")
+    b.box([0.0, 0.535, 0.08], (0.05, 0.02, 0.04), GN, "crane_trolley", upto=2, bev=0.005, mats={"+y": GR})
+    b.bone("crane_hook", "crane_trolley", [0.0, 0.515, 0.08], tag="hook")
+    for sx in (1.0, -1.0):
+        b.cyl([sx * 0.02, 0.515, 0.08], [sx * 0.02, 0.33, 0.08], 0.003, 0.003, ST, "crane_hook", upto=1, sides=4)
+    b.box([0.0, 0.31, 0.08], (0.05, 0.025, 0.03), CT, "crane_hook", upto=2, bev=0.006, mats={"-y": GN})
+    for i, sx in enumerate((1.0, -1.0)):
+        p = [sx * 0.045, 0.26, 0.08]
+        b.bone("build_%02d" % (i + 1), "crane_hook", p)
+        b.box(ak.add(p, [0.0, 0.02, 0.0]), (0.008, 0.02, 0.008), GN, "crane_hook", upto=1, mats={"-y": LP})
+    # Cassette racks (left and right) with spare hardpoints of distinct top silhouettes.
+    for sx in (1.0, -1.0):
+        x = sx * 0.27
+        for zz in (-0.22, 0.22):
+            b.beam([x - 0.08, 0.05, zz], [x - 0.08, 0.33, zz], 0.010, GN, "body", upto=2)
+            b.beam([x + 0.08, 0.05, zz], [x + 0.08, 0.33, zz], 0.010, GN, "body", upto=1)
+        for y in (0.06, 0.20):
+            b.box([x, y, 0.0], (0.09, 0.008, 0.23), GN, "body", upto=1, mats={"+y": GB})
+        b.box([x, 0.335, 0.0], (0.095, 0.008, 0.235), TM, "body", upto=2, trim=WE)
+        for i, zz in enumerate((-0.12, 0.12)):
+            kind = (i + (0 if sx > 0 else 2)) % 4
+            p = [x, 0.11, zz]
+            if kind == 0:  # cannon box
+                b.box(p, (0.07, 0.04, 0.08), CA, "body", upto=2, bev=0.008, trim=WE, mats={"+y": CB})
+                b.cyl(ak.add(p, [0.0, 0.0, 0.08]), ak.add(p, [0.0, 0.0, 0.11]), 0.014, 0.014, ST, "body", upto=1, sides=6)
+            elif kind == 1:  # flamer tanks
+                for dx in (-0.035, 0.035):
+                    b.cyl(ak.add(p, [dx, -0.04, 0.0]), ak.add(p, [dx, 0.05, 0.0]), 0.03, 0.03, PR, "body", upto=1, sides=8, cap_mat=CT)
+            elif kind == 2:  # autocannon drum
+                b.cyl(ak.add(p, [-0.06, 0.0, 0.0]), ak.add(p, [0.06, 0.0, 0.0]), 0.045, 0.045, CT, "body", upto=1, sides=10,
+                      cap_mat=GN, up_hint=(0.0, 0.0, 1.0))
+            else:  # rocket grid
+                b.box(p, (0.065, 0.04, 0.07), CB, "body", upto=2, bev=0.008, trim=WE, mats={"+z": GN})
+                if b.on(0):
+                    for dx in (-0.03, 0.0, 0.03):
+                        b.cyl(ak.add(p, [dx, 0.0, 0.07]), ak.add(p, [dx, 0.0, 0.08]), 0.012, 0.012, ST, "body", sides=6, cap_mat=DK)
+        p = [x, 0.255, 0.05 * sx]
+        b.box(p, (0.06, 0.035, 0.10), (CB if sx > 0 else CA), "body", upto=2, bev=0.006, trim=WE, mats={"+y": GN})
+    # Control hut (front right) with a lamp mast.
+    b.box([-0.08, 0.10, 0.31], (0.07, 0.05, 0.05), GN, "body", bev=0.01, trim=WE, mats={"+y": TM, "+z": PR})
+    b.box([-0.08, 0.11, 0.362], (0.05, 0.02, 0.004), DK, "body", upto=1)
+    b.cyl([-0.13, 0.15, 0.30], [-0.13, 0.36, 0.30], 0.006, 0.005, ST, "body", upto=1, sides=4)
+    b.box([-0.13, 0.37, 0.30], (0.02, 0.012, 0.015), GN, "body", upto=1, mats={"+z": LP})
+
+
+def scrap_wall(b):
+    """Wall block: stacked crushed scrap bales between four I-beam posts, one bale sprayed in
+    the army colour, strapping, and a barbed coil along the top."""
+    b.bone("root", None, [0.0, 0.0, 0.0])
+    b.bone("body", "root", [0.0, 0.03, 0.0])
+    b.box([0.0, 0.02, 0.0], (0.29, 0.02, 0.24), GN, "body", bev=0.008, trim=WE, mats={"+y": GB})
+    mats = (CB, GN, PR, SO, CB, GN, CA, PR, GN, CB)
+    k = 0
+    for row, y in enumerate((0.04, 0.17, 0.30)):
+        cols = ((-0.14, 0.14) if row % 2 == 0 else (-0.15, 0.0, 0.15))
+        for ix, x in enumerate(cols):
+            for iz, z in enumerate((-0.115, 0.115)):
+                hx = 0.13 if row % 2 == 0 else 0.072
+                m = mats[k % len(mats)]
+                k += 1
+                yaw = 0.05 * ((k * 37) % 5 - 2)
+                if row == 2 and ix == 1 and iz == 0:
+                    m = TM
+                b.box([x + 0.006 * ((k * 13) % 3 - 1), y + 0.062, z + 0.004 * ((k * 7) % 3 - 1)], (hx, 0.062, 0.105), m, "body",
+                      upto=(3 if row == 0 else 2) if (ix + iz) % 2 == 0 or row == 2 else 1, bev=0.012, yaw=yaw, roll=0.02 * ((k % 3) - 1), trim=WE if m == TM else None,
+                      mats={"+y": TM} if m == TM else None)
+                if b.on(0) and m != TM and k % 2:
+                    b.box([x, y + 0.062, z], (0.008, 0.066, 0.108), ST if k % 2 else CT, "body", yaw=yaw)
+    for sx in (1.0, -1.0):
+        for sz in (1.0, -1.0):
+            p = [sx * 0.28, 0.0, sz * 0.225]
+            b.box([p[0], 0.22, p[2]], (0.022, 0.22, 0.008), GN, "body", upto=3, bev=0.004)
+            b.box([p[0], 0.22, p[2]], (0.006, 0.22, 0.022), GN, "body", upto=1)
+            b.box([p[0], 0.45, p[2]], (0.045, 0.012, 0.045), TM, "body", upto=2, bev=0.004, trim=WE)
+            b.box([p[0], 0.05, p[2]], (0.032, 0.03, 0.032), CT, "body", upto=1, bev=0.004)
+    if b.on(1):
+        n = 12 if b.lod == 0 else 6
+        for sz in (0.10, -0.10):
+            pts = [[-0.30 + 0.60 * i / n, 0.47 + 0.025 * math.sin(i * 2.1), sz + 0.025 * math.cos(i * 2.1)] for i in range(n + 1)]
+            b.tube(pts, 0.005, ST, "body", sides=4)
+
+
+def junk_yard(b):
+    """Mass storage: a fenced scrap lot with growing heaps (`top` on the main heap), a lattice
+    crane tower with a magnet boom, a team-painted gate apron and a weighbridge hut."""
+    b.bone("root", None, [0.0, 0.0, 0.0])
+    b.bone("body", "root", [0.0, 0.03, 0.0])
+    pad186(b, 0.76, 0.76, h=0.022, team_c=0.13)
+    b.box([0.0, 0.048, 0.57], (0.50, 0.004, 0.16), TM, "body", upto=2, trim=WE)
+    for sx in (1.0, -1.0):
+        b.box([sx * 0.38, 0.05, 0.64], (0.04, 0.006, 0.08), CT, "body", upto=1)
+    # Fence: posts and grille panels on three sides, gate posts at the front.
+    for side in range(3):
+        for i in range(7):
+            f = -0.72 + 1.44 * i / 6.0
+            if side == 0:
+                p = [f, 0.0, -0.72]
+            else:
+                p = [(1.0 if side == 1 else -1.0) * 0.72, 0.0, f]
+            b.beam([p[0], 0.04, p[2]], [p[0], 0.30, p[2]], 0.012, GN, "body", upto=2 if i % 2 == 0 else 1)
+            b.box([p[0], 0.31, p[2]], (0.016, 0.01, 0.016), CT, "body", upto=0)
+        if side == 0:
+            b.box([0.0, 0.17, -0.72], (0.72, 0.11, 0.004), GR, "body", upto=1, mats={"+y": GN, "-y": GN})
+            b.box([0.0, 0.29, -0.72], (0.73, 0.006, 0.02), TM, "body", upto=1)
+        else:
+            sx = 1.0 if side == 1 else -1.0
+            b.box([sx * 0.72, 0.17, 0.0], (0.004, 0.11, 0.72), GR, "body", upto=1, mats={"+y": GN, "-y": GN})
+            b.box([sx * 0.72, 0.29, 0.0], (0.02, 0.006, 0.73), TM, "body", upto=1)
+    for sx in (1.0, -1.0):
+        b.box([sx * 0.72, 0.20, 0.72], (0.03, 0.18, 0.03), CT, "body", upto=2, bev=0.006, trim=WE, mats={"+y": TM})
+    # Heaps: the main heap carries `top`; tumbled slabs, bales, tyres and a car shell.
+    b.bone("top", "body", [-0.22, 0.48, -0.22])
+    heap = ((-0.22, -0.22, 1.9), (0.22, -0.40, 1.3), (-0.42, 0.22, 1.2), (0.16, 0.16, 1.0))
+    for hi, (hx_, hz_, s) in enumerate(heap):
+        bone = "top" if hi == 0 else "body"
+        for j, (fx, fy, fz, sz, yw, m) in enumerate(((0.0, 0.0, 0.0, 1.0, 0.3, SO), (0.16, 0.0, 0.1, 0.7, -0.6, CB),
+                                                     (-0.14, 0.0, -0.08, 0.75, 1.0, GN), (0.04, 0.12, 0.0, 0.6, -0.2, PR),
+                                                     (0.1, 0.10, -0.12, 0.45, 0.8, ST), (-0.06, 0.2, 0.04, 0.4, 1.4, CA))):
+            if j >= (6 if hi == 0 else 4):
+                continue
+            q = s * sz
+            b.box([hx_ + fx * s, 0.05 + (fy + 0.07) * s, hz_ + fz * s], (0.14 * q, 0.07 * q, 0.11 * q), m, bone,
+                  upto=(2 if j < 1 else 1) if j < 4 else 0, bev=0.01 * q, yaw=yw, roll=0.25 * (fx * 4.0), pitch=0.2 * fz * 4.0)
+    for (x, z, a) in ((0.42, -0.05, 0.4), (0.50, 0.10, 1.2), (-0.50, -0.45, 0.2)):
+        b.cyl([x, 0.08, z], [x + 0.04 * math.cos(a), 0.08, z + 0.04 * math.sin(a)], 0.07, 0.07, TR, "body", upto=1, sides=10,
+              up_hint=(0.0, 1.0, 0.0), cap_mat=DK)
+    b.box([0.40, 0.11, 0.30], (0.10, 0.06, 0.17), CA, "body", upto=2, bev=0.014, yaw=0.5, roll=0.35, trim=WE,
+          mats={"+y": CB, "-y": SO})
+    # Crane tower (rear right) with the magnet boom.
+    tx, tz = 0.50, -0.50
+    for dx in (-0.08, 0.08):
+        for dz in (-0.08, 0.08):
+            b.beam([tx + dx * 1.3, 0.04, tz + dz * 1.3], [tx + dx, 0.70, tz + dz], 0.014, GN, "body", upto=3, bev=0.004)
+    if b.on(0):
+        for i in range(3):
+            y0, y1 = 0.08 + 0.2 * i, 0.28 + 0.2 * i
+            for dz in (-0.08, 0.08):
+                b.beam([tx - 0.09, y0, tz + dz], [tx + 0.09, y1, tz + dz], 0.006, CT, "body")
+            for dx in (-0.08, 0.08):
+                b.beam([tx + dx, y0, tz - 0.09], [tx + dx, y1, tz + 0.09], 0.006, CT, "body")
+    b.box([tx, 0.71, tz], (0.13, 0.012, 0.13), GN, "body", upto=2, bev=0.004, trim=WE, mats={"+y": TM})
+    rc.crane186(b, "body", [tx, 0.73, tz], k=1.7, head="magnet", boom=0.55, jib=0.30, boom_up=0.35, jib_down=-1.2, team=True,
+                build=False)
+    b.box([tx + 0.07, 0.80, tz - 0.02], (0.06, 0.05, 0.06), CA, "crane_yaw", upto=2, bev=0.01, trim=WE,
+          mats={"+y": TM, "+z": DK, "-x": CB})
+    # Weighbridge hut (front left).
+    b.box([-0.52, 0.12, 0.52], (0.12, 0.08, 0.09), GN, "body", bev=0.012, trim=WE, mats={"+y": TM, "+z": PR, "+x": CB})
+    b.box([-0.52, 0.14, 0.612], (0.07, 0.03, 0.004), DK, "body", upto=1)
+    rc.stack186(b, [-0.60, 0.20, 0.46], 0.16, 0.018, "body", upto=1, lod_bias=1)
+
+
+def junk_yard_clips(rig, S):
+    def idle(t, dur=6.0):
+        w = 2.0 * math.pi * t / dur
+        return {"crane_yaw": P(rig, S, "crane_yaw", q=ak.qeuler(yaw=math.radians(35.0) * math.sin(w))),
+                "crane_boom": P(rig, S, "crane_boom", q=ak.qeuler(pitch=-math.radians(6.0) * (0.5 - 0.5 * math.cos(2.0 * w)))),
+                "magnet_head": P(rig, S, "magnet_head", q=ak.qeuler(pitch=math.radians(5.0) * math.sin(2.0 * w + 0.5),
+                                                                     roll=math.radians(4.0) * math.sin(w))),
+                "top": P(rig, S, "top", [0.0, 0.004 * math.sin(w), 0.0])}
+
+    return {"idle": (6.0, idle)}
+
+
+def truck186(b, L, W, axles, r, cab_z, team_roof=True, fender=TM, wheel_x=None, chassis_y=None):
+    """Heavy truck chassis: wheels on `axles`, a gunmetal ladder frame, an armoured cab at `cab_z`
+    (rust with a team roof and a dark visor), bull bar. Returns the frame-top height."""
+    wx = wheel_x if wheel_x is not None else W - 0.04
+    rc.wheels186(b, axles, wx, r, r * 0.85, parent="body", fender=fender)
+    fy = chassis_y if chassis_y is not None else r * 1.35
+    b.box([0.0, fy, 0.0], (W * 0.62, r * 0.35, L), GN, "body", bev=0.01, trim=WE, mats={"+y": GB})
+    b.box([0.0, fy + r * 0.9, cab_z], (W * 0.85, r * 0.6, 0.10), CA, "body", bev=0.014, trim=WE,
+          mats={"+x": CB, "-x": PR, "+z": GR, "+y": TM if team_roof else CA})
+    b.box([0.0, fy + r * 2.0, cab_z - 0.02], (W * 0.8, r * 0.55, 0.08), CA, "body", bev=0.014, trim=WE, taper=(0.9, 0.85),
+          mats={"+x": CB, "-x": PR, "-z": GN, "+y": TM if team_roof else CA})
+    b.box([0.0, fy + r * 2.2, cab_z + 0.062], (W * 0.65, r * 0.22, 0.006), DK, "body", upto=1)
+    b.box([0.0, fy, L + 0.01], (W * 0.8, r * 0.4, 0.015), CT, "body", upto=1, bev=0.005)
+    return fy + r * 0.35
+
+
+def launch_rack(b):
+    """Tactical missile launcher: a six-wheel truck anchored on four outriggers with an
+    erector (`rack`) raising a six-tube missile box toward the rear; ochre and team noses."""
+    b.bone("root", None, [0.0, 0.0, 0.0])
+    b.bone("body", "root", [0.0, 0.12, 0.0])
+    top = truck186(b, 0.52, 0.30, [0.40, -0.12, -0.34], 0.10, 0.40)
+    pts = [[sx * 0.22, 0.16, sz] for sz in (0.26, -0.42) for sx in (1.0, -1.0)]
+    for i, p in enumerate(pts):
+        nm = "outrigger_%02d" % (i + 1)
+        b.bone(nm, "body", p, tag="outrigger")
+        sx = 1.0 if p[0] > 0 else -1.0
+        q = [sx * 0.42, 0.02, p[2]]
+        b.beam(p, q, 0.02, CT, nm, upto=2)
+        b.box(ak.add(q, [0.0, 0.0, 0.0]), (0.05, 0.02, 0.05), SO, nm, upto=1, bev=0.006)
+    # Deck: a bed with a team plate behind the cab and a generator box.
+    b.box([0.0, top + 0.03, 0.18], (0.24, 0.03, 0.10), GN, "body", bev=0.01, trim=WE, mats={"+y": GB})
+    b.box([0.20, top + 0.06, 0.05], (0.06, 0.06, 0.06), CB, "body", upto=2, bev=0.008, trim=WE, mats={"+y": GR})
+    # Erector and missile box.
+    pv = [0.0, top + 0.06, -0.48]
+    b.box([0.0, top + 0.03, -0.46], (0.10, 0.03, 0.05), CT, "body", upto=2, bev=0.006)
+    b.bone("rack", "body", pv)
+    ang = 0.75
+    d = [0.0, math.sin(ang), math.cos(ang)]   # rack axis: up and forward over the cab
+    u = [0.0, math.cos(ang), -math.sin(ang)]  # rack top face normal
+    c = ak.add(pv, ak.add(ak.mul(d, 0.26), ak.mul(u, 0.09)))
+    fr = ak.Frame(c, [1.0, 0.0, 0.0], u, d)
+    b.fbox(fr, (0.16, 0.085, 0.27), CA, "rack", bev=0.014, trim=WE,
+           mats={"+x": GN, "-x": GN, "-y": GN, "+y": CB, "-z": GN, "+z": GN})
+    b.fbox(ak.Frame(ak.add(c, ak.mul(u, 0.089)), [1.0, 0.0, 0.0], u, d), (0.07, 0.004, 0.24), TM, "rack", upto=2, trim=WE)
+    for sx in (1.0, -1.0):
+        for f in (-0.15, 0.05):
+            b.fbox(ak.Frame(ak.add(ak.add(c, [sx * 0.165, 0.0, 0.0]), ak.mul(d, f)), [1.0, 0.0, 0.0], u, d), (0.008, 0.09, 0.02), CT,
+                   "rack", upto=1)
+    ex = ak.add(c, ak.mul(d, 0.27))
+    for ix in range(3):
+        for iy in range(2):
+            off = [(ix - 1) * 0.10, 0.0, 0.0]
+            p = ak.add(ak.add(ex, off), ak.mul(u, (iy - 0.5) * 0.085))
+            b.cyl(p, ak.add(p, ak.mul(d, 0.02)), 0.038, 0.038, GN, "rack", upto=1, sides=8, cap_mat=DK)
+            if b.on(1):
+                b.cyl(ak.add(p, ak.mul(d, 0.005)), ak.add(p, ak.mul(d, 0.06)), 0.026, 0.002, TM if (ix + iy) % 2 else CT, "rack",
+                      sides=8)
+            if ix == 1:
+                b.bone("muzzle_%02d" % (iy + 1), "rack", ak.add(p, ak.mul(d, 0.07)))
+    b.cyl(ak.add(pv, [0.0, -0.02, 0.24]), ak.add(c, ak.mul(u, -0.085)), 0.022, 0.018, ST, "rack", upto=1, sides=6)
+    rc.antenna186(b, "body", [0.17, top + 0.25, 0.36], 0.22, "antenna_01")
+
+
+def interceptor_battery(b):
+    """Strategic missile defence: an eight-wheel heavy truck anchored on outriggers carrying a
+    slewing (`turret`) vertical launch box raised on an erector (`turret_pitch`), four hatched
+    cells (`muzzle_01..04`), radar panel and generator."""
+    b.bone("root", None, [0.0, 0.0, 0.0])
+    b.bone("body", "root", [0.0, 0.16, 0.0])
+    top = truck186(b, 0.82, 0.44, [0.60, 0.30, -0.25, -0.55], 0.14, 0.66)
+    pts = [[sx * 0.32, 0.22, sz] for sz in (0.45, -0.70) for sx in (1.0, -1.0)]
+    for i, p in enumerate(pts):
+        nm = "outrigger_%02d" % (i + 1)
+        b.bone(nm, "body", p, tag="outrigger")
+        sx = 1.0 if p[0] > 0 else -1.0
+        q = [sx * 0.66, 0.025, p[2]]
+        b.beam(p, q, 0.028, CT, nm, upto=2)
+        b.box(q, (0.07, 0.025, 0.07), SO, nm, upto=1, bev=0.008)
+    b.box([0.0, top + 0.04, 0.32], (0.36, 0.04, 0.14), GN, "body", bev=0.012, trim=WE, mats={"+y": GB})
+    b.box([0.0, top + 0.084, 0.36], (0.20, 0.004, 0.08), TM, "body", upto=2, trim=WE)
+    b.box([0.26, top + 0.12, 0.30], (0.09, 0.08, 0.10), CB, "body", upto=2, bev=0.012, trim=WE, mats={"+y": GR, "+x": PR})
+    rc.stack186(b, [0.30, top + 0.20, 0.24], 0.18, 0.022, "body", upto=1, lod_bias=1)
+    # Radar panel on a short mast.
+    b.beam([-0.26, top, 0.36], [-0.26, top + 0.34, 0.36], 0.014, GN, "body", upto=2)
+    b.bone("dish", "body", [-0.26, top + 0.36, 0.36], spin=[0.0, 1.0, 0.0])
+    b.box([-0.26, top + 0.38, 0.36], (0.12, 0.07, 0.012), CT, "dish", upto=2, bev=0.006, trim=WE, mats={"+z": GR, "-z": GN})
+    # Slewing ring and the vertical launch box.
+    tc = [0.0, top + 0.02, -0.28]
+    rc.collar186(b, tc, 0.30, 0.03)
+    b.bone("turret", "body", [tc[0], tc[1] + 0.03, tc[2]], tag="turret")
+    b.box([0.0, tc[1] + 0.07, tc[2]], (0.30, 0.04, 0.30), GN, "turret", bev=0.014, trim=WE, mats={"+y": GB, "+x": CB, "-x": CB})
+    for sx in (1.0, -1.0):
+        b.box([sx * 0.25, tc[1] + 0.20, tc[2] - 0.18], (0.03, 0.10, 0.05), CT, "turret", upto=2, bev=0.006, trim=WE)
+    pv = [0.0, tc[1] + 0.16, tc[2] - 0.20]
+    b.bone("turret_pitch", "turret", pv)
+    bc = [0.0, pv[1] + 0.40, pv[2] + 0.18]
+    b.box(bc, (0.24, 0.40, 0.17), CA, "turret_pitch", bev=0.018, trim=WE,
+          mats={"+x": CB, "-x": CB, "-z": GN, "+z": PR, "+y": GN, "-y": GN})
+    for sx in (1.0, -1.0):
+        for i in range(4):
+            b.box([sx * 0.245, bc[1] - 0.30 + 0.2 * i, bc[2]], (0.006, 0.012, 0.17), GN, "turret_pitch", upto=1)
+        b.beam([sx * 0.20, pv[1], pv[2]], [sx * 0.20, bc[1] + 0.40, pv[2]], 0.018, GN, "turret_pitch", upto=2)
+    for i in range(4):
+        ix, iz = i % 2, i // 2
+        p = [(ix - 0.5) * 0.24, bc[1] + 0.40, bc[2] + (iz - 0.5) * 0.17]
+        b.box(ak.add(p, [0.0, 0.008, 0.0]), (0.105, 0.008, 0.075), TM, "turret_pitch", upto=2, bev=0.004, trim=WE)
+        b.box(ak.add(p, [0.0, 0.02, 0.07]), (0.09, 0.008, 0.008), CT, "turret_pitch", upto=1)
+        b.bone("muzzle_%02d" % (i + 1), "turret_pitch", ak.add(p, [0.0, 0.03, 0.0]))
+    b.cyl([0.0, pv[1] - 0.02, pv[2] + 0.26], [0.0, bc[1] - 0.10, bc[2] - 0.17], 0.03, 0.026, ST, "turret_pitch", upto=1, sides=6)
+    b.box([0.0, bc[1] + 0.10, bc[2] - 0.18], (0.10, 0.12, 0.02), GN, "turret_pitch", upto=1, bev=0.006, mats={"-z": GR})
+    for sx in (1.0, -1.0):
+        b.box([sx * 0.18, bc[1] - 0.25, bc[2] - 0.19], (0.04, 0.10, 0.025), CB, "turret_pitch", upto=1, bev=0.008, trim=WE)
+        b.cyl([sx * 0.26, bc[1] - 0.36, bc[2] + 0.12], [sx * 0.26, bc[1] + 0.36, bc[2] + 0.12], 0.012, 0.012, ST, "turret_pitch",
+              upto=0, sides=6)
+        b.box([sx * 0.27, tc[1] + 0.10, tc[2] + 0.20], (0.035, 0.035, 0.06), CA, "turret", upto=1, bev=0.008, trim=WE,
+              mats={"+y": CT})
+    rc.antenna186(b, "body", [0.33, top + 0.40, 0.62], 0.26, "antenna_01")
+
+
+def dirty_bomb_silo(b):
+    """Strategic missile silo: stacked mismatched tank sections on an octagonal pad, the top
+    section (`turret`) carrying the hinged two-leaf lid (`turret_pitch`, `lid_b`) over the missile
+    (`barrel`, `muzzle_01`); a service tower, pump houses and vent stacks."""
+    b.bone("root", None, [0.0, 0.0, 0.0])
+    b.bone("body", "root", [0.0, 0.04, 0.0])
+    oct_ = [(0.95 * math.cos(math.pi / 8 + i * math.pi / 4), 0.95 * math.sin(math.pi / 8 + i * math.pi / 4)) for i in range(8)]
+    b.prism(ak.Frame([0.0, 0.0, 0.0]), oct_, 0.0, 0.05, GN, GB, "body", bev=0.012, bottom=False)
+    if b.on(1):
+        for i in range(8):
+            a = i * math.pi / 4
+            b.box([0.80 * math.cos(a), 0.055, 0.80 * math.sin(a)], (0.06, 0.004, 0.10), CT, "body", yaw=-a, upto=1)
+    # Tank sections.
+    secs = ((0.05, 0.26, 0.47, CB), (0.26, 0.46, 0.45, GN), (0.46, 0.62, 0.47, CA))
+    for i, (y0, y1, r, m) in enumerate(secs[:2]):
+        b.cyl([0.0, y0, 0.0], [0.0, y1, 0.0], r, r, m, "body", sides=16, smooth=40.0, caps=False)
+        b.cyl([0.0, y1 - 0.015, 0.0], [0.0, y1 + 0.015, 0.0], r + 0.02, r + 0.02, CT if i == 0 else GN, "body", upto=2, sides=16)
+        if b.on(0):
+            for j in range(8):
+                a = j * math.pi / 4 + 0.2 * i
+                b.box([(r + 0.01) * math.cos(a), (y0 + y1) * 0.5, (r + 0.01) * math.sin(a)], (0.012, (y1 - y0) * 0.45, 0.03), GN, "body",
+                      yaw=-a)
+    y0, y1, r, m = secs[2]
+    b.bone("turret", "body", [0.0, y0, 0.0], tag="turret")
+    b.cyl([0.0, y0, 0.0], [0.0, y1, 0.0], r, r, m, "turret", sides=16, smooth=40.0, caps=False)
+    b.cyl([0.0, y1 - 0.02, 0.0], [0.0, y1 + 0.01, 0.0], r + 0.025, r + 0.025, CT, "turret", upto=2, sides=16)
+    if b.on(1):
+        for j in range(8):
+            a = j * math.pi / 4 + 0.39
+            b.box([(r + 0.012) * math.cos(a), (y0 + y1) * 0.5, (r + 0.012) * math.sin(a)], (0.014, (y1 - y0) * 0.45, 0.035), GN,
+                  "turret", yaw=-a)
+    for sx in (1.0, -1.0):
+        b.box([sx * (r + 0.05), y1 + 0.02, 0.0], (0.05, 0.05, 0.12), GN, "turret", upto=2, bev=0.01, trim=WE, mats={"+y": CT})
+        b.cyl([sx * (r + 0.05), y1 + 0.02, -0.10], [sx * (r + 0.05), y1 + 0.02, 0.10], 0.03, 0.03, ST, "turret", upto=1, sides=8)
+        b.box([0.0, y0 + 0.08, sx * (r + 0.03)], (0.10, 0.05, 0.03), CB, "turret", upto=1, bev=0.008, trim=WE, mats={"+y": CT})
+    # Missile (inside) and the two lid leaves.
+    b.bone("barrel", "turret", [0.0, 0.30, 0.0])
+    b.lathe(ak.Frame([0.0, 0.30, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]),
+            [(0.0, 0.16), (0.22, 0.16), (0.30, 0.12), (0.36, 0.0)], ST, "barrel", upto=1, sides=10, smooth=40.0,
+            mats=[GN, CT, TM], cap0=False)
+    b.bone("muzzle_01", "barrel", [0.0, 0.66, 0.0])
+    b.bone("turret_pitch", "turret", [0.0, y1 + 0.02, -r])
+    b.bone("lid_b", "turret", [0.0, y1 + 0.02, r])
+    for nm, sz in (("turret_pitch", -1.0), ("lid_b", 1.0)):
+        half = [(x_, sz * z_) for (x_, z_) in ((-r * 0.92, 0.0), (r * 0.92, 0.0), (r * 0.7, r * 0.7), (0.0, r * 0.98),
+                                               (-r * 0.7, r * 0.7))]
+        half = [(x_, z_ - sz * 0.004) for (x_, z_) in half]
+        if sz < 0:
+            half = list(reversed(half))
+        b.prism(ak.Frame([0.0, 0.0, 0.0]), half, y1 + 0.02, y1 + 0.06, CB, TM, nm, bev=0.01, bottom=False)
+        if b.on(1):
+            for dx in (-0.2, 0.2):
+                b.box([dx, y1 + 0.075, sz * r * 0.45], (0.015, 0.015, r * 0.40), GN, nm, upto=1)
+            b.box([0.0, y1 + 0.075, sz * r * 0.08], (r * 0.6, 0.012, 0.02), CT, nm, upto=1)
+    # Service tower (rear left) and walkway.
+    tx, tz = -0.62, -0.30
+    for dx in (-0.06, 0.06):
+        for dz in (-0.06, 0.06):
+            b.beam([tx + dx, 0.05, tz + dz], [tx + dx, 0.72, tz + dz], 0.012, GN, "body", upto=2)
+    if b.on(0):
+        for i in range(4):
+            b.beam([tx - 0.06, 0.10 + 0.16 * i, tz + 0.06], [tx + 0.06, 0.26 + 0.16 * i, tz + 0.06], 0.006, CT, "body")
+            b.beam([tx - 0.06, 0.10 + 0.16 * i, tz - 0.06], [tx + 0.06, 0.26 + 0.16 * i, tz - 0.06], 0.006, CT, "body")
+    b.box([tx, 0.73, tz], (0.09, 0.012, 0.09), GN, "body", upto=2, bev=0.004, mats={"+y": TM})
+    b.beam([tx + 0.08, 0.66, tz], [-0.40, 0.66, -0.15], 0.012, CT, "body", upto=1)
+    b.box([tx, 0.80, tz], (0.03, 0.06, 0.03), GN, "body", upto=1, mats={"+y": LP})
+    # Pump houses, pipes and vent stacks.
+    for (x, z, yw) in ((0.62, 0.30, 0.4), (0.30, -0.66, -0.3)):
+        b.box([x, 0.12, z], (0.13, 0.07, 0.10), GN, "body", bev=0.012, trim=WE, yaw=yw, mats={"+y": TM, "+x": GR, "-x": GR, "-z": GR, "+z": CB})
+        b.tube([[x * 0.8, 0.10, z * 0.8], [x * 0.6, 0.18, z * 0.6], [x * 0.52, 0.18, z * 0.52]], 0.02, TR, "body", upto=1)
+    for (x, z) in ((0.55, -0.40), (-0.45, 0.55)):
+        rc.stack186(b, [x, 0.05, z], 0.38, 0.03, "body", upto=2, lod_bias=1)
+    b.box([0.0, 0.07, 0.75], (0.18, 0.02, 0.10), CT, "body", upto=1, bev=0.006, mats={"+y": GR})
+    for (x, z) in ((0.70, -0.10), (-0.20, -0.72), (-0.70, 0.20)):
+        b.box([x, 0.09, z], (0.06, 0.04, 0.06), GN, "body", upto=1, bev=0.006, mats={"+y": GR, "+x": TR, "-x": TR})
+
+
+def silo_clips(rig, S):
+    def fire(t, dur=0.6):
+        """Launch: the two leaves snap open and the missile lifts; the idle clip closes them."""
+        o = ak.smoothstep(t / 0.3)
+        rise = ak.smoothstep((t - 0.2) / 0.4)
+        return {"turret_pitch": P(rig, S, "turret_pitch", q=ak.qeuler(pitch=-math.radians(105.0) * o)),
+                "lid_b": P(rig, S, "lid_b", q=ak.qeuler(pitch=math.radians(105.0) * o)),
+                "barrel": P(rig, S, "barrel", [0.0, 0.10 * rise, 0.0]),
+                "body": P(rig, S, "body", [0.0, -0.004 * math.sin(min(1.0, max(0.0, (t - 0.3) / 0.3)) * math.pi), 0.0])}
+
+    def idle(t, dur=4.0):
+        w = 2.0 * math.pi * t / dur
+        return {"turret": P(rig, S, "turret", q=ak.qeuler(yaw=math.radians(4.0) * math.sin(w))),
+                "body": P(rig, S, "body", [0.0, 0.001 * math.sin(3.0 * w), 0.0])}
+
+    return {"fire": (0.6, fire), "idle": (4.0, idle)}
+
+
+def refinery_crawler(b):
+    """Mobile refinery (T2): four track bogies under a deck with a smelter furnace tower
+    (`exhaust_01`), two storage tanks, a rear intake hopper (`hold_fill`) and a glowing delivery
+    chute (`delivery_chute`); four outriggers anchor it."""
+    b.bone("root", None, [0.0, 0.0, 0.0])
+    b.bone("body", "root", [0.0, 0.30, 0.0])
+    nxt = rc.tracks186(b, 0.46, 0.0, 0.25, 0.20, 0.64, 0.17, wheels=3, names=("bogie_fl", "bogie_fr"), fender=TM, fender_len=0.40)
+    rc.tracks186(b, 0.46, 0.0, 0.25, -0.64, -0.20, 0.17, wheels=3, names=("bogie_rl", "bogie_rr"), first=nxt, fender=TM,
+                 fender_len=0.40)
+    # Deck: gunmetal tub with a tread-plate top, rust flanks.
+    b.box([0.0, 0.29, 0.0], (0.34, 0.06, 0.66), GN, "body", bev=0.016, trim=WE, mats={"+y": GB, "+x": CB, "-x": PR})
+    b.box([0.0, 0.37, 0.10], (0.36, 0.025, 0.50), CB, "body", bev=0.01, trim=WE, mats={"+y": GB})
+    for sx in (1.0, -1.0):
+        b.box([sx * 0.36, 0.26, 0.0], (0.012, 0.035, 0.50), CA, "body", upto=1, trim=WE)
+    # Smelter furnace tower (front left): rust stack with furnace slots, charging hopper, chimney.
+    fx, fz = 0.15, 0.24
+    b.box([fx, 0.58, fz], (0.15, 0.19, 0.15), CB, "body", bev=0.018, trim=WE, taper=(0.85, 0.85),
+          mats={"+y": GN, "+z": GN, "-x": PR})
+    for i in range(2):
+        b.box([fx, 0.48 + 0.12 * i, fz + 0.152], (0.09, 0.012, 0.006), FU, "body", upto=1)
+    b.box([fx + 0.152, 0.52, fz], (0.006, 0.06, 0.07), FU, "body", upto=1)
+    b.box([fx, 0.80, fz], (0.15, 0.03, 0.15), CA, "body", upto=2, bev=0.008, trim=WE, mats={"+y": TM})
+    b.bone("exhaust_01", "body", [0.22, 1.06, -0.02])
+    rc.stack186(b, [0.05, 0.80, 0.14], 0.26, 0.04, "body", upto=2, lod_bias=0)
+    # Storage tanks (right side) on saddles with ladders.
+    for i, z in enumerate((0.42, 0.05)):
+        b.cyl([-0.18, 0.52, z - 0.16], [-0.18, 0.52, z + 0.16], 0.13, 0.13, CA if i == 0 else CT, "body", sides=12, smooth=40.0,
+              cap_mat=GN, up_hint=(1.0, 0.0, 0.0))
+        b.box([-0.18, 0.655, z], (0.07, 0.006, 0.14), TM, "body", upto=2, trim=WE)
+        for dz in (-0.10, 0.10):
+            b.box([-0.18, 0.41, z + dz], (0.12, 0.03, 0.02), GN, "body", upto=1, mats={"+y": CT})
+    b.tube([[-0.05, 0.52, 0.42], [0.05, 0.60, 0.33], [0.05, 0.60, 0.24]], 0.018, ST, "body", upto=1)
+    b.tube([[-0.18, 0.40, -0.11], [-0.18, 0.40, -0.30], [0.0, 0.40, -0.38]], 0.018, PR, "body", upto=1)
+    # Rear intake hopper and the delivery chute.
+    rc.hopper186(b, "body", [0.06, 0.48, -0.40], 0.22, 0.09, 0.15, fill=True, team=TM)
+    b.bone("delivery_chute", "body", [0.0, 0.34, -0.60])
+    b.box([0.0, 0.29, -0.70], (0.16, 0.012, 0.10), GN, "delivery_chute", bev=0.006, trim=CT, pitch=0.45, mats={"+y": FU})
+    for sx in (1.0, -1.0):
+        b.box([sx * 0.16, 0.31, -0.70], (0.01, 0.03, 0.10), CT, "delivery_chute", upto=1, pitch=0.45)
+    rc.outriggers186(b, "body", [[0.36, 0.30, 0.62], [-0.36, 0.30, 0.62], [0.36, 0.30, -0.58], [-0.36, 0.30, -0.58]], k=1.4,
+                     foot=0.06)
+    rc.antenna186(b, "body", [-0.30, 0.40, 0.58], 0.28, "antenna_01")
+    for sx in (1.0, -1.0):
+        b.box([sx * 0.24, 0.33, 0.665], (0.04, 0.025, 0.012), GN, "body", upto=1, mats={"+z": LP})
+
+
+def refinery_clips(rig, S):
+    def stowed(f, pose):
+        for n in rig.tags.get("outrigger", []):
+            sx = 1.0 if rig.gpos[n][0] > 0 else -1.0
+            pose[n] = P(rig, S, n, [0.0, 0.0, 0.0], ak.qeuler(roll=sx * math.radians(70.0) * f))
+        pose["delivery_chute"] = P(rig, S, "delivery_chute", q=ak.qeuler(pitch=-math.radians(30.0) * f))
+        return pose
+
+    def move(t, dur=1.2):
+        w = 2.0 * math.pi * t / dur
+        pose = {"body": P(rig, S, "body", [0.0, 0.010 * abs(math.sin(2.0 * w)), 0.0],
+                          ak.qeuler(pitch=math.radians(2.0) * math.sin(2.0 * w), roll=math.radians(1.5) * math.sin(w))),
+                "hold_fill": P(rig, S, "hold_fill", [0.0, 0.006 * math.sin(4.0 * w), 0.0]),
+                "antenna_01": P(rig, S, "antenna_01", q=ak.qeuler(pitch=-math.radians(14.0) * (0.6 + 0.4 * math.sin(2.0 * w))))}
+        for i, n in enumerate(rig.tags.get("track", [])):
+            pose[n] = P(rig, S, n, [0.0, 0.006 * (1 if i % 2 else -1) * math.sin(4.0 * w), 0.0])
+        return stowed(1.0, pose)
+
+    def deploy(t):
+        k = ak.smoothstep(t / 2.2)
+        pose = {"body": P(rig, S, "body", [0.0, 0.02 * k, 0.0])}
+        return stowed(1.0 - k, pose)
+
+    return {"move": (1.2, move), "deploy": (3.0, deploy)}
+
+
+def reactor_truck(b):
+    """Mobile power (T2/T3): a six-wheel truck with a covered reactor hood; anchored, its four
+    outriggers drop, the cooling fins (`fin_l`, `fin_r`) open over glowing radiators, the stacks
+    (`stack_01/02`, `exhaust_01`) rise and the rear fan (`rotor_01`) spins."""
+    b.bone("root", None, [0.0, 0.0, 0.0])
+    b.bone("body", "root", [0.0, 0.10, 0.0])
+    top = truck186(b, 0.50, 0.27, [0.36, -0.14, -0.34], 0.09, 0.40)
+    # Reactor hood.
+    b.box([0.0, top + 0.10, -0.12], (0.22, 0.10, 0.34), CB, "body", bev=0.016, trim=WE, taper=(0.86, 0.95),
+          mats={"+y": GN, "-z": GN})
+    b.box([0.0, top + 0.205, -0.12], (0.10, 0.006, 0.28), TM, "body", upto=2, trim=WE)
+    for sx in (1.0, -1.0):
+        b.box([sx * 0.215, top + 0.10, -0.12], (0.006, 0.07, 0.26), FU, "body", upto=1, mats={"+y": GN})
+        nm = "fin_l" if sx > 0 else "fin_r"
+        b.bone(nm, "body", [sx * 0.20, top + 0.19, -0.12], tag="fin")
+        b.box([sx * 0.225, top + 0.11, -0.12], (0.012, 0.085, 0.27), CA, nm, upto=2, bev=0.006, trim=WE,
+              mats={"-x" if sx > 0 else "+x": GN, "+y": CT})
+        if b.on(0):
+            for i in range(5):
+                b.box([sx * 0.24, top + 0.11, -0.34 + 0.11 * i], (0.006, 0.07, 0.006), GN, nm)
+    # Stacks (telescoping) and the rear fan.
+    for i, (x, z) in enumerate(((0.10, 0.12), (-0.10, 0.12))):
+        nm = "stack_%02d" % (i + 1)
+        b.bone(nm, "body", [x, top + 0.20, z])
+        rc.stack186(b, [x, top + 0.12, z], 0.16, 0.026, nm, upto=2, lod_bias=1)
+    b.bone("exhaust_01", "stack_01", [0.10, top + 0.30, 0.12])
+    b.lathe(ak.Frame([0.0, top + 0.10, -0.47], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]),
+            [(0.0, 0.085), (0.03, 0.085), (0.035, 0.075)], GN, "body", upto=2, sides=10, smooth=40.0, cap0=False, cap1=False,
+            mats=[GN, WE])
+    b.bone("rotor_01", "body", [0.0, top + 0.10, -0.49], spin=[0.0, 0.0, 1.0])
+    for i in range(5 if b.on(1) else 2):
+        a = 2.0 * math.pi * i / 5
+        b.box([0.045 * math.cos(a), top + 0.10 + 0.045 * math.sin(a), -0.49], (0.035, 0.012, 0.003), GN, "rotor_01", upto=2,
+              roll=a)
+    b.cyl([0.0, top + 0.10, -0.485], [0.0, top + 0.10, -0.50], 0.02, 0.02, CT, "rotor_01", upto=1, sides=6)
+    rc.outriggers186(b, "body", [[0.25, 0.16, 0.24], [-0.25, 0.16, 0.24], [0.25, 0.16, -0.42], [-0.25, 0.16, -0.42]], k=1.0)
+    rc.antenna186(b, "body", [0.17, top + 0.24, 0.40], 0.22, "antenna_01")
+
+
+def reactor_clips(rig, S):
+    def state(f, pose):
+        """f = 1 anchored, 0 travelling."""
+        for n in rig.tags.get("outrigger", []):
+            sx = 1.0 if rig.gpos[n][0] > 0 else -1.0
+            pose[n] = P(rig, S, n, q=ak.qeuler(roll=sx * math.radians(75.0) * (1.0 - f)))
+        for nm, sx in (("fin_l", 1.0), ("fin_r", -1.0)):
+            pose[nm] = P(rig, S, nm, q=ak.qeuler(roll=sx * math.radians(55.0) * f))
+        for nm in ("stack_01", "stack_02"):
+            pose[nm] = P(rig, S, nm, [0.0, 0.07 * f - 0.05 * (1.0 - f), 0.0])
+        return pose
+
+    def move(t, dur=0.9):
+        w = 2.0 * math.pi * t / dur
+        pose = {"body": P(rig, S, "body", [0.0, 0.010 * abs(math.sin(2.0 * w)), 0.0],
+                          ak.qeuler(pitch=math.radians(2.5) * math.sin(2.0 * w), roll=math.radians(2.0) * math.sin(w))),
+                "antenna_01": P(rig, S, "antenna_01", q=ak.qeuler(pitch=-math.radians(14.0) * (0.6 + 0.4 * math.sin(2.0 * w))))}
+        return state(0.0, pose)
+
+    def deploy(t):
+        k = ak.smoothstep(t / 2.4)
+        return state(k, {"body": P(rig, S, "body", [0.0, 0.015 * k, 0.0])})
+
+    def idle(t, dur=2.4):
+        w = 2.0 * math.pi * t / dur
+        pose = {"rotor_01": P(rig, S, "rotor_01", q=ak.quat_axis([0.0, 0.0, 1.0], 3.0 * w)),
+                "body": P(rig, S, "body", [0.0, 0.015 + 0.002 * math.sin(6.0 * w), 0.0])}
+        return state(1.0, pose)
+
+    return {"move": (0.9, move), "deploy": (3.0, deploy), "idle": (2.4, idle)}
+
+
 # Roster value gains over the Phase 184 bake: brighter flank rust (more faction orange on the
 # sides) and tread-plate decks; per-unit `gains` override.
 ROSTER_GAINS = {rc.R_CORTEN_B: 0.38, rc.R_GUN_B: 0.45, rc.R_STEEL: 0.85}
@@ -489,6 +1196,21 @@ UNITS = {
     "rustborn_land_crawler_t1": dict(fn=land_crawler_t1, S=2.45, cls="acu", name="Land Crawler T1", kind="ground",
                                      builder=True, lods=4, seed=300, extra=crawler_clips,
                                      gains={rc.R_GUN_B: 0.3, rc.R_CORTEN_B: 0.32}),
+    # Batch 2: structures and static economy.
+    "rustborn_tapper": dict(fn=tapper, S=1.0, cls="t1", name="Tapper", kind="structure", seed=310, extra=tapper_clips),
+    "rustborn_fuel_tank": dict(fn=fuel_tank, S=1.0, cls="t1", name="Fuel tank", kind="structure", seed=320, extra=fuel_tank_clips),
+    "rustborn_field_depot": dict(fn=field_depot, S=1.0, cls="t1", name="Field depot", kind="structure", builder=True, seed=330),
+    "rustborn_scrap_wall": dict(fn=scrap_wall, S=1.0, cls="t1", name="Scrap wall", kind="structure", seed=340),
+    "rustborn_junk_yard": dict(fn=junk_yard, S=1.0, cls="t2", name="Junk yard", kind="structure", seed=350, extra=junk_yard_clips),
+    "rustborn_launch_rack": dict(fn=launch_rack, S=1.0, cls="t2", name="Launch rack", kind="structure", seed=360),
+    "rustborn_interceptor_battery": dict(fn=interceptor_battery, S=1.0, cls="t3", name="Interceptor battery", kind="structure",
+                                         armed=True, seed=370),
+    "rustborn_dirty_bomb_silo": dict(fn=dirty_bomb_silo, S=1.0, cls="t3", name="Dirty bomb silo", kind="structure", armed=True,
+                                     seed=380, extra=silo_clips),
+    "rustborn_refinery_crawler": dict(fn=refinery_crawler, S=1.0, cls="t2", name="Refinery Crawler", kind="ground", seed=390,
+                                      extra=refinery_clips),
+    "rustborn_reactor_truck": dict(fn=reactor_truck, S=1.0, cls="t2", name="Reactor Truck", kind="ground", seed=400,
+                                   extra=reactor_clips, icon=("land", "power", 2, "Rustborn cargo tag, power glyph, T2 pips")),
 }
 
 
@@ -527,6 +1249,13 @@ def author(uid):
         import json
         gains.update({getattr(rc, k): v for k, v in json.loads(os.environ["R186_GAINS"]).items()})
     rc.rustborn186_bake(out_dir, uid, spec.get("seed", 186), gains=gains)
+    if spec.get("icon"):
+        # New art ids (no hand-authored or kit script wrote them): strategic icon and select voice.
+        frame, role, tier, comment = spec["icon"]
+        seed = spec.get("seed", 186)
+        rc.write_icons(out_dir, uid, frame_kind=frame, role=role, tier=tier, comment=comment)
+        rc.write_ogg(out_dir, uid + "_select.ogg", rc.synth_radio_select(seed=seed, tone_hz=300.0 + (seed % 7) * 30.0,
+                                                                         pitch2=480.0 + (seed % 5) * 40.0))
     lo, hi = meshes[0].bounds()
     print("%s: %d tris, LODs %s, %d bones, %.2fx%.2fx%.2f (y %.3f), clips %s" % (
         uid, tris, [m.tri_count() for m in meshes[1:]], len(rig.bones), hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2], lo[1],

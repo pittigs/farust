@@ -42,10 +42,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/rustborn/audio/voice/rustborn_junk_yard_select.wav',
     },
-    SizeX = 1.587, SizeY = 1.377, SizeZ = 1.542,
+    SizeX = 1.564, SizeY = 1.19, SizeZ = 1.52,
     Import = {
         Source = 'rustborn_junk_yard.glb',
-        SourceSha256 = 'de8b70070fde01576194ef7d7f016db5102aced962612610bc6ad7a7130cd419',
+        SourceSha256 = 'dbd2132a22560ac2d9261ec431b17865e87cf78f0193b2ec933945228aa85cd7',
         Class = 't2',
         Importer = 'farust asset import (Phase 123)',
     },

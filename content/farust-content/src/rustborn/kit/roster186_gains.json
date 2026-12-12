@@ -5,6 +5,7 @@
   "R_GUN_B": 0.3485,
   "R_SOOT": 0.6582
  },
+ "rustborn_dirty_bomb_silo": {},
  "rustborn_foreman": {
   "R_CORTEN_B": 0.2816,
   "R_GUN": 0.6336,
@@ -32,6 +33,12 @@
   "R_LAMP": 0.8,
   "R_STEEL": 0.8568,
   "R_TREAD": 1.008
+ },
+ "rustborn_reactor_truck": {
+  "R_CORTEN_B": 0.3344,
+  "R_GUN": 0.6336,
+  "R_GUN_B": 0.396,
+  "R_SOOT": 0.748
  },
  "rustborn_scrap_buggy": {}
 }
