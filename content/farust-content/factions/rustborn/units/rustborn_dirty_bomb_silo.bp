@@ -35,6 +35,7 @@ UnitBlueprint {
         AnimationIdle = 'factions/rustborn/anims/rustborn_dirty_bomb_silo_idle.sca',
         Clips = {
             { Name = 'death', File = 'factions/rustborn/anims/rustborn_dirty_bomb_silo_death.sca', Loop = false },
+            { Name = 'fire', File = 'factions/rustborn/anims/rustborn_dirty_bomb_silo_fire.sca', Loop = false },
             { Name = 'idle', File = 'factions/rustborn/anims/rustborn_dirty_bomb_silo_idle.sca', Loop = true },
         },
         StrategicIcon = { Rest = 'factions/rustborn/icons/rustborn_dirty_bomb_silo_rest.png', Selected = 'factions/rustborn/icons/rustborn_dirty_bomb_silo_sel.png' },
@@ -42,10 +43,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/rustborn/audio/voice/rustborn_dirty_bomb_silo_select.wav',
     },
-    SizeX = 2, SizeY = 1.2, SizeZ = 2,
+    SizeX = 1.755, SizeY = 0.86, SizeZ = 1.755,
     Import = {
         Source = 'rustborn_dirty_bomb_silo.glb',
-        SourceSha256 = '223c7d0543a806a4eaf14c150959ceaf48a1cc228a75115bf14226006d096909',
+        SourceSha256 = '711b17e32337bf77e3ad7b791433d6358d95dce867f7d15f2958f42704b65466',
         Class = 't3',
         Importer = 'farust asset import (Phase 123)',
     },

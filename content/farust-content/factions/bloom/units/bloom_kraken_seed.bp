@@ -36,6 +36,7 @@ UnitBlueprint {
         AnimationWalk = 'factions/bloom/anims/bloom_kraken_seed_move.sca',
         Clips = {
             { Name = 'death', File = 'factions/bloom/anims/bloom_kraken_seed_death.sca', Loop = false },
+            { Name = 'fire', File = 'factions/bloom/anims/bloom_kraken_seed_fire.sca', Loop = false },
             { Name = 'idle', File = 'factions/bloom/anims/bloom_kraken_seed_idle.sca', Loop = true },
             { Name = 'move', File = 'factions/bloom/anims/bloom_kraken_seed_move.sca', Loop = true },
         },
@@ -44,10 +45,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/bloom/audio/voice/bloom_kraken_seed_select.wav',
     },
-    SizeX = 0.832, SizeY = 1.067, SizeZ = 2.4,
+    SizeX = 1.44, SizeY = 1.058, SizeZ = 2.34,
     Import = {
         Source = 'bloom_kraken_seed.glb',
-        SourceSha256 = 'df09505b69db0632598f76383f666631e811566053a4ff4ca38641be50bdaade',
+        SourceSha256 = 'd7d3b65aca102679dd97cf073e982d8cbf5165a93c144acd1575f2bd175060f6',
         Class = 't3',
         Importer = 'farust asset import (Phase 123)',
     },

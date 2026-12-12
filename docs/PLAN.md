@@ -11940,9 +11940,327 @@ Time per unit, once the kit exists: about 30–60 min for a T1 unit or structure
 two or three audit and render passes. The first unit of each faction took several hours
 (kit parts and bake). T2 / T3 / experimental units need more parts but follow the same loop.
 
-### Phase 185 — Bloom roster to the art standard (planned; after the owner accepts the 184 pilot)
-### Phase 186 — Rustborn roster to the art standard (planned; after the owner accepts the 184 pilot)
+### Phase 186 — Rustborn roster to the art standard (done 2026-12-12; awaiting the owner's look check)
+
+All 57 Rustborn gameplay units now pass `art-audit --faction rustborn --check` (before 3 / 57:
+the Phase 184 Clanker, Generator and Buzzard). Presentation only: no gameplay value moved,
+`RULES_VERSION` stays 34, `tests/golden-hashes.txt` is unchanged and `sim-run --ticks 10000
+--hash` stays `35db8f2bd7a6faf2` after every batch.
+
+**What was built.**
+- 38 existing Rustborn arts rebuilt, plus one new art, `rustborn_reactor_truck`. The reactor
+  truck T2 / T3 used the Generator mesh; their `Display.ContentUnit` now names the truck. Only
+  that line changed in the two gameplay blueprints; idle life still comes from the Generator
+  through `life_art` in `gen_rustborn_units.py`.
+- Together with the three pilots that is 42 arts for the 57 units. Sharing is unchanged:
+  `rustborn_land_crawler_t1` still serves 9 units (crawler T1–T3, barges, skyhooks),
+  `rustborn_tripod` and `rustborn_tapper` 3 each, `rustborn_picker` and `rustborn_hauler` 2 each.
+- Look: welded scrap machinery in rust-orange and hazard yellow over dark gunmetal,
+  near-black running gear, thick barrels and a saturated team area of 18–30 % of the top view.
+- Code: a Phase 186 parts section in `src/rustborn/rustborn_common.py` (tracks, wheels, hulls,
+  turret family, cranes, gantries, ducts, wings, ship hulls, clips). One roster script,
+  `src/rustborn/kit/author_rustborn_roster186.py`, holds every rebuilt unit, with per-unit value
+  gains in `roster186_gains.json`.
+  - The Rustborn kit script skips those units.
+  - The seven hand-authored unit scripts now call the roster script and keep their own icons
+    and sounds.
+  - Every rebuilt unit has move / idle / death clips. Armed units also have fire, builders build,
+    and the silo, fuel tank, junk yard, tapper, refinery and reactor truck have their own
+    clips.
+- Batches (commits) and contact sheets in `docs/art/phase186/` (close view, play zoom on light
+  ground, play zoom on near-black ground, two armies). Pass count after each batch:
+
+  | Batch | Units | Sheet | Pass count |
+  |---|---|---|---|
+  | 1 | land core: foreman, picker, hauler, hopper, tripod, scrap buggy, slag mortar, radar mast, brawler, land crawler | `batch1_land_core.png` | 25 / 57 |
+  | 2 | structures and economy | `batch2_structures_economy.png` | 38 / 57 |
+  | 3 | T2 / T3 land | `batch3_land_t2_t3.png` | 45 / 57 |
+  | 4 | air | `batch4_air.png` | 50 / 57 |
+  | 5 | naval | `batch5_naval.png` | 56 / 57 |
+  | 6 | Scrap Leviathan | `batch6_experimental.png` | 57 / 57 |
+
+  - The Scrap Leviathan has three tracked segments that yaw in the move cycle, twin bow
+    howitzers with two cassettes, a flak basket, a glowing smelting pit under a twin-arch
+    gantry, hook cranes and a rear ramp. It is 5 784 tris, LOD3 548, 71 bones.
+- Icons: unchanged. The strategic icons are drawn from role, frame and tier, not the mesh.
+  The new reactor truck art writes its own icon set. `ui-snapshots --check` passes without
+  re-approval.
+- Regeneration: re-running the roster script, every import and the seven hand scripts leaves
+  no diff. The hopper script had lost its local sound helper in batch 1; it was restored.
+
+**Readability (Phase 140 audit, `readability-audit --mod content/farust-content --factions
+rustborn`, 600 renders; before = the content at the branch point, same binary).**
+- Renders below the gates: before 4, after 6.
+- Unchanged: the Generator (Phase 184 pilot) on `geo_lavamd_02` / `_03`, and the
+  land-crawler icon on Fields of Isis gravel at icon@220 and icon@400.
+- New: Tripod on geothermal `geo_lavamd_03` (normal 12.2, protan 9.2, deutan 9.7) and Hopper on
+  `geo_lavamd_02` (normal 14.5, protan 9.9). Both are colour-blind near-misses on the darkest
+  ground. As the brief asked, the tops were not brightened to chase them.
+- Mesh px ΔE00 medians fell on dark and warm ground and rose on desert:
+
+  | Ground | Before | After |
+  |---|---|---|
+  | lava | 43.5 | 27.3–29.1 |
+  | geothermal | 30.0 | 16.2–16.4 |
+  | crystalline | 24.7 | 15.0 |
+  | desert | 21.1 | 26.3 |
+
+  Every unit is darker now, because the FA bars demand a dark share. Every mesh minimum on
+  normal vision is still ≥ 10.8.
+
+**Budgets.**
+- `perf-budget`: `content_factions` failed the old baseline: load +75 %, memory +76 %. Most
+  rebuilt arts went from 128² to 512² textures (≈ 1.4 MiB each).
+- Re-baselined with `scripts/perf-budget-rebaseline.sh`. `content_factions` load 117 → 197 ms,
+  peak heap 164 → 288 MB, frame 1.01 → 1.04 ms. Scene hashes unchanged. The other scenes
+  moved within noise.
+- Triangles per unit stay inside the importer's class budgets. Strict import has no warnings.
+
+**Not verified.**
+- Not screenshotted in a live skirmish. Renders come from `farust asset view` (same rig path)
+  and the headless audit scenes.
+- No owner look check yet.
+- Weaker units by eye:
+  - The smoke truck is small and plain.
+  - The bulldozer blade reads as slats.
+  - The junk bomber fuselage is short.
+  - The viewer shows the reactor truck anchored in its idle pose.
+  - The nine units on the land-crawler art and the tapper / tripod tiers still share one mesh
+    per family, so tier upgrades do not read as progression there. Separate T2 / T3 arts
+    would need new `ContentUnit` names in the gameplay generator.
+- The gameplay generator `gen_rustborn_units.py` drops `Elevation = 0.25` from the hopper's
+  gameplay blueprint when re-run. This drift predates the phase and was not committed.
+
+### Phase 185 — Bloom roster to the art standard (implemented 2026-12-12; `art-audit --faction bloom --check` 66 / 66; awaiting the owner's look check)
+
+All 66 Bloom gameplay units now pass the Phase 184 art standard. They use 53 art meshes: 3
+pilots from Phase 184 and 50 rebuilt here. Before the phase, 11 / 66 passed (the 3 pilots plus
+the units that share their art).
+
+No gameplay change. Gameplay blueprints are untouched, `RULES_VERSION` is still 34,
+`tests/golden-hashes.txt` is unchanged and `sim-run --ticks 10000 --hash` still gives
+`35db8f2bd7a6faf2`. Only the art-side blueprints (`factions/bloom/units/*.bp`, written by
+import) changed.
+
+**How.** One generator, `content/farust-content/src/bloom/kit/author_bloom185.py`, built from
+the Phase 185 section of `src/bloom/bloom_common.py` and `src/artkit.py`. Archetypes:
+- Walkers: `Walker185` with IK-planted feet, and a shell tier grammar of one shell for T1, a
+  split shell with a sap bladder for T2, and three tiers over a glowing core for T3.
+- Structures: buttress-rooted plinth, stalk, calyx and frond ring.
+- Flyers: seed-pod fuselage, ribbed wings and wing-beat clips.
+- Naval (new): a lofted seed hull (`hull185`), calyx turrets, and clips with bob and roll,
+  paddles, swimming segments, swaying sails or fronds, and a sinking death.
+
+Each unit gets:
+- LOD0 / 1 / 2 (plus LOD3 for the commander class and the experimental).
+- 512² albedo / team, normal and RME textures.
+- `idle`, `move` (mobile), `fire` (armed), `build` (builders) and `death` clips.
+- `turret` / `turret_pitch` / `barrel` / `muzzle` bones wherever the unit is armed.
+
+The old kit (`kit/author_bloom_kit.py`) skips every unit listed in `author_bloom185.UNITS`. The
+six per-unit scripts (gnat, seedling, puffball, gardener, tap root, sun spire) call the new
+generator, then keep their own icon and sound code. Regenerating all 50 units reproduces every
+committed file byte for byte.
+
+Batches. Each batch has a contact sheet in `docs/art/phase185/` (close view, play zoom on light
+and dark ground in two army colours, a move or idle frame and a fire or death frame):
+
+| batch | units (art meshes) | sheet |
+|---|---|---|
+| 1 | Gnat, Seedling, Spitter, Puffball, Mortar Bloom, Ripper, Bulwark, Grafter, Carapace | `batch1_land_t1_t2.png` |
+| 2 | Gardener, Root Node, Tap Root, Sun Spire, Seed Vault, Sap Cistern, Briar, Spore Turret, Mycelium Sensor | `batch2_commander_economy_defence.png` |
+| 3 | Siegeshell, Hornet Nest, Strangler Vine, Spore Bearer, Lancer Beetle, Boomer Pod, Hydra Bloom, Canopy, Tendril Launcher | `batch3_t2_land_structures.png` |
+| 4 | Dragonfly, Dropper, Sky Pod, Stinger Swarm, Pollen Bomber, Glider, Monarch, Blight Bomber, Leviathan Moth, Great Sky Pod | `batch4_air.png` |
+| 5 | Arborist, Juggernaut Tusk, Canopy Walker, Ironwood Mortar, Hivemother, Lilypad, Eel, Kraken Seed, Kelp Bed, Reef Titan | `batch5_t3_land_naval.png` |
+| 6 | Antibody Spire, Rot Seed Silo, Wandering Grove | `batch6_strategic_experimental.png` |
+
+Distinguishing features follow ART_STYLE §2:
+- The Antibody Spire is a Y-shaped interceptor fork on a turning spire.
+- The Rot Seed Silo is a closed calyx bulb. Its petals peel open and the seed rises on launch.
+- The Wandering Grove is a six-legged walking seed-tree with a turning trunk and spore canopy
+  and two root slam arms.
+- Naval units each have their own hull form: Lilypad pad, Eel segmented tube, Kraken Seed
+  trimaran, Kelp Bed bladder raft, and Reef Titan with a terraced coral superstructure.
+
+**Fixes found on the way.**
+- `src/art_audit.rs`: `COMMANDER` and `SUBCOMMANDER` now count as the commander tier and as
+  builders, like `COMMAND`. The Gardener was being judged as a T1 unit. This also re-buckets
+  `rustborn_foreman` and `lattice_kernel`.
+- The gameplay blueprints drive idle life by bone name, so the rebuilt rigs keep those names:
+  - Tap Root: `collar_ring`, `drill`, `pump_bulb`, `cap_spire`.
+  - Sun Spire: `whorl_low`, `whorl_high`, `collector`.
+  - Seed Vault, Sap Cistern and Mycelium Sensor: `top`.
+  - `structure_idle`'s content test caught this.
+- Fire clips leave barrel bones alone (the engine owns recoil).
+- The Phase 123 bundle-tamper test (`src/asset_view.rs`) now flips a byte in an albedo run that
+  is unique in the bundle. Its fixed 64-byte run also occurred in the Antibody Spire's albedo.
+- `scripts/art/contact_sheet.py` (new) renders the per-batch sheets. It pulls the play-zoom view
+  back for experimental-size units.
+
+**Results.**
+- `art-audit --faction bloom --check`: 66 / 66 (was 11 / 66).
+- `asset check`: ok (2 388 files).
+- `motion-audit --faction bloom`: 35 walkers, 0 failures.
+- `presentation --coverage --faction bloom`: 66 / 66 voice, icon and tooltip. This command
+  needs an FA install for `units.scd`, so it was run against the local install, not with
+  `FA_PATH=/nonexistent`.
+- Icons: the strategic icons are frame + glyph and stay as committed. No UI snapshot changed.
+- Phase 140 readability audit: `readability-audit --mod content/farust-content --factions
+  bloom`, 600 renders (20 Bloom units × 10 stock maps × 3 layers). Before = the content at
+  `156be54`.
+  - Renders below the gates: 4 → 7.
+  - Mesh@100 ΔE00 against the terrain (normal vision): median 29.2 → 26.4, minimum 4.9 → 9.7.
+    The darker FA-range values cost some separation on average, while the worst case improved.
+  - Unchanged misses:
+    - The Land Nursery icon on desert gravel (2 renders).
+    - The Wasp on crystalline `cr_sandwet` (9.5).
+  - New misses, all army 0, all on the per-pixel colour-blind gate, and all Sun Spire except
+    one:
+    - Sun Spire on geothermal `geo_lavamd_02` 8.5 and `geo_lavamd_03` 9.7 (the darkest
+      grounds).
+    - Wasp on `geo_lavamd_03`, 9.6 → 9.2 (a darkest ground; just over the gate before).
+    - Sun Spire on red barrens `rb_cracked`, 9.2 protanopia. This is the one miss off the
+      darkest grounds. Lighter shells (8.9), darker shells (9.2) and a team-coloured top fan
+      (9.3, which also broke the art audit's ground contrast) did not close it. It needs a
+      different value structure for the spire, not gain tweaks.
+- `perf-budget`: re-baselined with `scripts/perf-budget-rebaseline.sh`. `content_factions`
+  retained heap went 156 → 312 MiB and load 117 → ≈ 211 ms: 50 more units on 512² textures,
+  held as CPU copies in the headless scene. Frame time is flat (+1.4 %). The other scenes are
+  within noise.
+
+**Known weak spots (for the owner's look check).**
+- Gnat: small team area.
+- Seedling: the nozzles barely read.
+- Spitter: the acid bladders are weak.
+- Hydra Bloom: the heads read as boxes.
+- Stinger Swarm: has no 3 / 2 / 1-body HP variants.
+- Glider: the glass panels speckle bright.
+- Lilypad and Eel: small at play zoom.
+- Structure death clips are subtle.
+- Tap Root, Sun Spire and Spore Turret: T2 / T3 share the T1 art, scaled. Tier-specific art
+  needs new `ContentUnit` ids, which means a gameplay-blueprint edit, so it was left out.
+- The Sun Spire's red-barrens readability (above).
+
 ### Phase 187 — Lattice roster to the art standard (planned; after the owner accepts the 184 pilot)
 - Each: every unit of the faction rebuilt with the Phase 184 kit and animation set;
   `art-audit` green for the whole roster; icons regenerated where the silhouette changed;
   readability audit (Phase 140) still green.
+
+### Phase 188 — Rim light and scrolling treads for content units (done; presentation only)
+**Status.** Done. Rules stay 34; replays, golden hashes and `sim-run --ticks 10000 --hash`
+(`35db8f2bd7a6faf2`) are unchanged. The perf-budget scene hashes are unchanged too
+(`render_crowd` `fd79af4e0fb3d384`, `content_factions` `b6adf9dc035913e8`). FA units render
+bit-identically: the rim is off for every instance unless it is a content unit, and no FA rig has
+a tread bone.
+
+**Why.** After Phase 184 darkened the nine pilots, five pilot renders on the darkest stock grounds
+missed the Phase 140 readability gate (ΔE 10). The owner kept the dark look and asked for a
+subtle rim light; the gate stays at 10.
+
+**Rim light** (`src/content_look.rs`):
+- **Term.** A fragment term added to the instanced unit shader before fog
+  (`content_look::rim_variant`, layered on top of the LOD dither variant; the pinned
+  shadows-off text is unchanged). Surfaces seen at more than 60° from head-on (`N·V < 0.5`)
+  pick up `base_rgb × sun_tint × (1 − N·V / 0.5)² × (0.35 + 0.65 n.y) × weight`. It is
+  proportional to the surface's own albedo, so dark metal stays dark and nothing reads as a
+  drawn outline. It is strongest on sky-facing edges; bellies stay dark.
+- **Weight.** Carried in `GpuUnitInstance::fade.w`, which was unused (both cullers now keep
+  it). The weight is `RIM_STRENGTH` (the one tunable, 6.0) times the darkness of the ground
+  under the unit.
+- **Ground darkness.** Read from a 64 × 64 grid of the lit ground luminance (`GroundLuma`).
+  The grid is built once per scene from the splat masks, each stratum's mean albedo and the map
+  light. Darkness is 1 at or below a linear luminance of 0.05 and 0 at or above 0.075, with a
+  smoothstep between. Stock grounds:
+  - Darkness 1: lava (0.005–0.007), red barrens (0.019), geothermal mud (0.027 / 0.034), wet
+    crystalline sand (0.047).
+  - Darkness 0: evergreen dirt (0.071 → 0.06), tundra ice (0.081), snow and desert.
+- **Who gets it.** Only content units, by catalog type (`content_art`). The icon mask pass
+  and wrecks never do. `asset view` takes the darkness from its ground colour; `--no-rim`
+  turns the rim off for before / after renders.
+- **Cost.** No new bindings or features: a flat varying the dither variant already passes and
+  a few ALU ops. It runs on both shadow modes and the low and min presets (checked with
+  `bench-render --shadows off`, `--profile low` / `min` and `--cull cpu`). The GL backend
+  could not be checked on this machine: it fails to create a device with the old binary too.
+- **How it was chosen.** An additive rim made wet crystalline sand worse (Wasp 9.46 → 7.23).
+  That ground's luminance sits at the units' median, so lifting the darker half moved it
+  towards the ground. The albedo-proportional term behaves monotonically. Edge cut-offs from
+  0.4 to 0.6 and exponents 1 to 3 were swept on X1MP_006 / X1MP_009. The cut 0.5, exponent 2,
+  strength 6 variant was the weakest one that cleared every mesh render (worst 10.16).
+
+**Readability audit** (three content factions, stock maps, FA present; 600 line-ups, 1800
+renders):
+
+| Render (army 0, mesh @ 100 m) | before | after | normal vision |
+| --- | --- | --- | --- |
+| Wasp, X1MP_006 geo_lavamd_03 | 9.63 (tritanopia) | 11.33 | 14.8 → 18.6 |
+| Needle, X1MP_006 geo_lavamd_03 | 9.35 (tritanopia) | 10.70 | 17.0 → 17.6 |
+| Generator, X1MP_006 geo_lavamd_03 | 9.42 (protanopia) | 10.16 | 14.5 → 16.4 |
+| Generator, X1MP_006 geo_lavamd_02 | 9.89 (deuteranopia) | 10.83 | 16.1 → 16.8 |
+| Wasp, X1MP_009 cr_sandwet | 9.46 (tritanopia) | 10.16 | 17.5 → 18.7 |
+
+- **Roster totals.** 11 → 6 renders below the gates, with no new misses. Mesh renders go from
+  5 below to 0; the worst is 10.16.
+- **Remaining six.** The factory icons of Land Nursery, Land Matrix and Crawler T1 on SCMP_015
+  desert gravel, at 220 m and 400 m (tritanopia 8.86–9.37). They are icon misses that existed
+  before this phase and are unchanged by it.
+- **Median mesh change per ground:**
+  - Lava +1.8 / +1.9, red barrens +2.0, geothermal +1.3 / +1.4, crystalline +1.7.
+  - Evergreen, ice, snow and desert 0.
+  - The largest drop on any ground is −0.84, Sun Spire on evergreen, still at 21.8.
+- **Icons at 220 m.** Units on dark ground are partly drawn as meshes there, and a few move a
+  lot: Bulldozer on red barrens 35.3 → 14.4, Hopper on geothermal 46.5 → 35.1. All stay above
+  the gate.
+
+**Art-audit with the rim at full weight** (`art-audit --pilots --rim`, the darkest-ground
+case). This is not met in full:
+- **Brightness caps.** They hold for 8 of 9 pilots. The Generator's median luminance goes
+  0.3447 → 0.3513 against the structure p75 cap of 0.3492. Its median sits on the edge of a
+  plateau in its luminance histogram: any visible rim (strength ≳ 1–2) moves it to the next
+  plateau, whatever the falloff, and it is the unit that needs the rim to pass.
+- **Dark-share floors.** These floors are p25 bars, not brightness caps. Three pilots miss them:
+  - Thornback 0.3741 → 0.3642 (land floor 0.3644)
+  - Buzzard 0.2674 → 0.2532 (air 0.2649)
+  - Generator 0.3864 → 0.3768 (structure 0.3855)
+- **Plain run.** Without `--rim`, the run the check uses, all nine pass as before. The rim
+  only acts on ground darker than every stock ground above lava, red barrens, geothermal and
+  wet crystalline.
+
+**Scrolling treads.** Done, and enabled on `rustborn_clanker` only.
+- **Engine.** A rig opts in with bones named `tread*`. `track_l` / `track_r` never scroll:
+  many other Rustborn pods share those bones with their sides and wheels.
+- **Measuring the belt.** For each tread bone the engine measures U per metre (median over edges
+  along U) and the side (mean vertex X). From the unit's speed and yaw rate it keeps one
+  travel phase per side.
+- **Applying the scroll.** The offset (wrapped at `TREAD_PERIOD_UV` = 1/64 of the texture
+  width) goes into the unused fourth row of that bone's skinning matrix. The vertex shader
+  subtracts it from U. All other palettes have that row at exactly 0.
+- **Clanker art.** The author script rebuilds the pod with a belt on new `tread_l` / `tread_r`
+  bones (children of the track bones), keeping the same pod shape. U runs continuously along
+  the loop, 30 whole periods at about 128 px/m, in three 10-period strips. The pod sides, skirt
+  and wheels stay on their old bones. A local tread cell repeats exactly every 8 px in U and
+  every 10 px in V; checked texel-exact.
+- **Import.** `asset import --strict` passes: 20 bones, 1492 triangles; LOD 576 / 164. The
+  package was re-packed.
+- **Check.** In `asset view --tread`, 2 cm of travel changes 3,063 belt pixels. One period
+  (6.25 cm) later the frame matches again apart from 20 pixels.
+- **Docs and tests.** Convention in `docs/art/PIPELINE.md` §2.3 / §3.4. Test
+  `phase188_clanker_treads_scroll`: two belts, 0.25 UV/m, offsets only on the tread bones, no
+  other content unit opts in.
+
+**Cost.**
+- `perf-budget --check` (pinned to core 0) passes. The scene hashes are unchanged.
+- **CPU.** Interleaved before / after runs of `content_factions` (4 × 3 rounds, core 0):
+  before 1.013–1.105 ms (median 1.050), after 1.007–1.038 ms (median 1.026). No measurable
+  change.
+- **GPU.** `bench-render --showcase` of the nine pilots ×2 on X1MP_006 (dark ground, rim at full
+  weight), 3 interleaved runs each: `gpu_span` p50 0.487–0.490 ms before, 0.488 ms after.
+
+**Evidence.** Before / after sheets in `docs/art/phase188/<id>.png`, made by
+`scripts/phase188-rim-sheets.py`:
+- Each sheet is 960 × 1280: close and play zoom (25 m, 1080p crop ×2), on `#040504` and on the
+  viewer's default ground.
+- On the default ground the before and after tiles are pixel-identical for all nine.
+- On `#040504` the rim reads as sky light on grazing panels, leaves, beams and rails, not as an
+  outline. The Land Matrix's top beams show the most.
+- The Clanker's "before" tiles already show its new belt; "before" only means no rim.
+

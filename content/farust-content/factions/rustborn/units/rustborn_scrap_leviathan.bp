@@ -43,6 +43,7 @@ UnitBlueprint {
         AnimationWalk = 'factions/rustborn/anims/rustborn_scrap_leviathan_move.sca',
         Clips = {
             { Name = 'death', File = 'factions/rustborn/anims/rustborn_scrap_leviathan_death.sca', Loop = false },
+            { Name = 'fire', File = 'factions/rustborn/anims/rustborn_scrap_leviathan_fire.sca', Loop = false },
             { Name = 'idle', File = 'factions/rustborn/anims/rustborn_scrap_leviathan_idle.sca', Loop = true },
             { Name = 'move', File = 'factions/rustborn/anims/rustborn_scrap_leviathan_move.sca', Loop = true },
         },
@@ -51,10 +52,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/rustborn/audio/voice/rustborn_scrap_leviathan_select.wav',
     },
-    SizeX = 5.147, SizeY = 6.689, SizeZ = 8.272,
+    SizeX = 3.775, SizeY = 2.575, SizeZ = 7.715,
     Import = {
         Source = 'rustborn_scrap_leviathan.glb',
-        SourceSha256 = '49b957e00f22fb90fe8b0ddb5a386eb73efdb27f945e25529c59ae2c12c4d1b6',
+        SourceSha256 = '54cdb579e3e5df4fd1b0170b0830a880d9d9879b836676bded97d34bc4c03495',
         Class = 'experimental',
         Importer = 'farust asset import (Phase 123)',
     },

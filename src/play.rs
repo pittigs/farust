@@ -1985,6 +1985,8 @@ pub(crate) fn build_skirmish_render_frame_ex(
     // Bars face the camera sideways (they used to lie in the world x axis).
     let bar_right = [camera.yaw.cos(), 0.0, -camera.yaw.sin()];
     let mask_units = AUDIT_MASK_UNITS.load(std::sync::atomic::Ordering::Relaxed);
+    // Phase 188: the frame's ground darkness map (read here: the unit pass runs on a pool).
+    let ground = crate::content_look::frame_ground();
     let prof_bars = crate::profiler::enabled();
     let battlefield = crate::settings::battlefield_symbols();
     let bar_ctx = crate::readability::BarLayoutCtx::new(camera, viewport_h);
@@ -2113,7 +2115,8 @@ pub(crate) fn build_skirmish_render_frame_ex(
                 let use_tex = if tex_lookup.has_albedo(&u.type_id, u.role) { 1.0 } else { 0.0 };
                 let levels =
                     view.lod_levels(&u.type_id).unwrap_or_else(|| vec![(u.type_id.clone(), crate::gpu_cull::NEVER)]);
-                (use_tex, levels, unit_light_model(world.catalog(), &u.type_id))
+                let content = world.catalog().get(&u.type_id).is_some_and(|t| t.ext.content_art.is_some());
+                (use_tex, levels, unit_light_model(world.catalog(), &u.type_id), content)
             });
             let inst = GpuUnitInstance::from_pos_yaw_scale(
                 [wx, wy, wz],
@@ -2129,7 +2132,13 @@ pub(crate) fn build_skirmish_render_frame_ex(
             let gate_r = cull_r * POSE_GATE_SCALE + POSE_GATE_PAD;
             let pose_gate = frustum.sphere_visible([wx, wy, wz], gate_r)
                 || shadow_views.iter().any(|v| v.sphere_visible([wx, wy, wz], gate_r));
-            let (inst, pose) = slot.skin(view, u, yaw, inst, pose_gate);
+            let (mut inst, pose) = slot.skin(view, u, yaw, inst, pose_gate);
+            // Phase 188: content units get the rim light, scaled by the ground's darkness.
+            if tb.3 && !mask_units {
+                let d =
+                    ground.as_deref().map_or(crate::content_look::GROUND_DARKNESS_FALLBACK, |g| g.darkness_at(wx, wz));
+                inst.fade[3] = crate::content_look::rim_weight(d);
+            }
             *rec = crate::gpu_cull::make_record(inst, [wx, wy, wz], cull_r, tb.1);
             if let Some(p) = pose {
                 out.poses.push((unit_rec_base + i, p));
@@ -2389,7 +2398,8 @@ const POSE_GATE_PAD: f32 = 2.0;
 
 /// `(use_tex, LOD chain over chunk-local batches, light model)` of one unit type in a
 /// [`UnitChunk`] (light model: see [`unit_light_model`]).
-type TypeBatch = (f32, crate::gpu_cull::LodChain, f32);
+/// `(use_tex, LOD chain, light model, content unit (Phase 188 rim))`.
+type TypeBatch = (f32, crate::gpu_cull::LodChain, f32, bool);
 
 /// One worker chunk of the parallel unit pass in [`build_skirmish_render_frame`].
 #[derive(Default)]
@@ -2409,18 +2419,18 @@ struct UnitChunk {
 }
 
 impl UnitChunk {
-    fn type_batch(&mut self, type_id: &str, info: impl FnOnce() -> (f32, Vec<(String, f32)>, f32)) -> TypeBatch {
+    fn type_batch(&mut self, type_id: &str, info: impl FnOnce() -> (f32, Vec<(String, f32)>, f32, bool)) -> TypeBatch {
         if let Some(&t) = self.types.get(type_id) {
             return t;
         }
-        let (use_tex, levels, light) = info();
+        let (use_tex, levels, light, content) = info();
         let mut intern = |k: &str| {
             let i = self.keys.len() as u32;
             self.keys.push(k.to_string());
             i
         };
         let lv: Vec<(u32, f32)> = levels.iter().map(|(k, c)| (intern(k), *c)).collect();
-        let t = (use_tex, crate::gpu_cull::LodChain::new(&lv), light);
+        let t = (use_tex, crate::gpu_cull::LodChain::new(&lv), light, content);
         self.types.insert(type_id.to_string(), t);
         t
     }
@@ -2992,6 +3002,7 @@ pub(crate) fn upload_frame_resources(
 ) {
     let _p = crate::profiler::scope("render.prep_upload");
     VIEWPORT_H.store(height.max(1), std::sync::atomic::Ordering::Relaxed);
+    crate::content_look::set_frame_ground(resources.ground_luma());
     // Phase 41: dynamic terrain marks (rebuilt only when the tracker's revision moves).
     {
         let _p = crate::profiler::scope("render.decals");

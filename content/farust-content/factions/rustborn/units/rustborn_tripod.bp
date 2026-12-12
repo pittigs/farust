@@ -48,10 +48,10 @@ UnitBlueprint {
         fire = 'factions/rustborn/audio/weapons/rustborn_tripod_fire.wav',
         select = 'factions/rustborn/audio/voice/rustborn_tripod_select.wav',
     },
-    SizeX = 0.866, SizeY = 0.656, SizeZ = 0.988,
+    SizeX = 0.836, SizeY = 0.515, SizeZ = 0.867,
     Import = {
         Source = 'rustborn_tripod.glb',
-        SourceSha256 = '7b2a2838afd4d0d0b0c064651f6ba0e45f72b519590096176a4049d5062534ed',
+        SourceSha256 = 'a7e1166e5b40f0cc644e967ccfd9ae895c2dba11b1723f447869fa76ce75bd0a',
         Class = 't1',
         Importer = 'farust asset import (Phase 123)',
     },

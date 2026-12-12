@@ -44,10 +44,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/bloom/audio/voice/bloom_sky_pod_select.wav',
     },
-    SizeX = 0.98, SizeY = 0.609, SizeZ = 1.179,
+    SizeX = 0.92, SizeY = 0.836, SizeZ = 0.947,
     Import = {
         Source = 'bloom_sky_pod.glb',
-        SourceSha256 = '2e622f662f21e5c4bd9295ef5be1b029203eb65df33582f1fc059c30d04d1c57',
+        SourceSha256 = 'fe570a21b91d89f4c228f198784dd8cabe246fb4f1b5c67e37f7f5cf88164117',
         Class = 't1',
         Importer = 'farust asset import (Phase 123)',
     },

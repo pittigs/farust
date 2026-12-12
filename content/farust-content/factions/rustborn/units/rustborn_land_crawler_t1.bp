@@ -57,10 +57,10 @@ UnitBlueprint {
         move = 'factions/rustborn/audio/movement/rustborn_land_crawler_t1_move.wav',
         select = 'factions/rustborn/audio/voice/rustborn_land_crawler_t1_select.wav',
     },
-    SizeX = 2.62, SizeY = 1.742, SizeZ = 2.869,
+    SizeX = 2.842, SizeY = 2.017, SizeZ = 2.857,
     Import = {
         Source = 'rustborn_land_crawler_t1.glb',
-        SourceSha256 = 'd1b8e4d13462ac81456f2a60275328b66621f11a88a0c99a8c078e988f7638c6',
+        SourceSha256 = '5afeb49b97536641b923271c4120cf24874dd0a86c5a994ba516265b0e4b4bc5',
         Class = 'acu',
         Importer = 'farust asset import (Phase 123)',
     },

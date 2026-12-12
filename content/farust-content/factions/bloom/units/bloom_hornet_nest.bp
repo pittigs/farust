@@ -36,6 +36,7 @@ UnitBlueprint {
         AnimationWalk = 'factions/bloom/anims/bloom_hornet_nest_move.sca',
         Clips = {
             { Name = 'death', File = 'factions/bloom/anims/bloom_hornet_nest_death.sca', Loop = false },
+            { Name = 'fire', File = 'factions/bloom/anims/bloom_hornet_nest_fire.sca', Loop = false },
             { Name = 'idle', File = 'factions/bloom/anims/bloom_hornet_nest_idle.sca', Loop = true },
             { Name = 'move', File = 'factions/bloom/anims/bloom_hornet_nest_move.sca', Loop = true },
         },
@@ -44,10 +45,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/bloom/audio/voice/bloom_hornet_nest_select.wav',
     },
-    SizeX = 1.538, SizeY = 1.185, SizeZ = 1.48,
+    SizeX = 1.57, SizeY = 1.037, SizeZ = 1.151,
     Import = {
         Source = 'bloom_hornet_nest.glb',
-        SourceSha256 = '490d670b1a91a70863c621096cce17f4f8e17bbb7c7cdf5fe4712de577dcebc6',
+        SourceSha256 = 'cb58354aefbf7278b4ab2ac20ffa065d092235edf041562f939f4b85cbaf4347',
         Class = 't2',
         Importer = 'farust asset import (Phase 123)',
     },

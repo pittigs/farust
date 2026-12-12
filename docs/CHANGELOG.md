@@ -10,6 +10,41 @@ of every phase are in `docs/PLAN.md`.
 
 ### rules v34 — current (protocol v31, replay header v10, settings schema 19)
 
+- **Phase 186: Rustborn roster on the art standard** (presentation only; rules, replays and
+  sim hashes unchanged).
+  - All 57 Rustborn units now pass `art-audit` (before 3).
+  - 38 arts were rebuilt in the welded-scrap look: rust-orange and hazard yellow over dark
+    gunmetal, near-black running gear, thick barrels and a clear team area. One new art was
+    added: the reactor truck no longer borrows the Generator mesh.
+  - Each rebuilt unit has move / idle / death clips. Armed units also have fire, builders
+    build, and economy structures their own working loops. The Scrap Leviathan is now a
+    three-segment crawler with a smelting pit, gantry crane and bow howitzers.
+  - Contact sheets are in `docs/art/phase186/`.
+  - The perf baseline was refreshed: the content scene loads more 512² textures.
+- **Phase 188: rim light and scrolling treads for content units** (presentation only; rules,
+  replays and sim hashes unchanged; FA units render as before).
+  - Content units on dark ground get a subtle edge light: sky light on surfaces seen at a
+    grazing angle, in proportion to their own colour. It scales with the darkness of the
+    ground under the unit and is off on mid-tone and light ground.
+  - The five pilot renders that missed the readability gate on geothermal and wet crystalline
+    ground now pass (worst 9.35 → 10.16). There are no new misses.
+  - Tracked content units can scroll their tread belts with speed (`tread_*` bones, see
+    `docs/art/PIPELINE.md` §3.4). The Rustborn Clanker is the first: its belt was rebuilt for
+    it.
+  - `asset view` gained `--no-rim` and `--tread METRES`; `art-audit` gained `--rim`. Before /
+    after sheets are in `docs/art/phase188/`.
+- **Phase 185: Bloom roster on the art standard** (presentation only; rules, replays and sim
+  hashes unchanged).
+  - All 66 Verdant Bloom units now pass `farust art-audit` (was 11 / 66). 50 art meshes were
+    rebuilt from one generator (`src/bloom/kit/author_bloom185.py`) with walker, structure,
+    flyer and new naval-hull archetypes.
+  - Every unit has 512² PBR textures and LODs, plus `move` / `fire` / `build` / `idle` /
+    `death` clips as its role needs. Armed units have turret, pitch, barrel and muzzle bones.
+  - Distinct T3 and strategic silhouettes: Antibody Spire fork, Rot Seed Silo with opening
+    petals, Wandering Grove walking tree, and five different naval hull forms.
+  - Contact sheets per batch are in `docs/art/phase185/`.
+  - `art-audit` now treats `COMMANDER` / `SUBCOMMANDER` units as the commander tier.
+  - The perf baseline was refreshed: the content scene holds 50 more 512² unit textures.
 - **Phase 184: art standard, animation runtime and pilot units** (presentation only; rules,
   replays and sim hashes unchanged).
   - New `farust art-audit` scores units against FA's own units of the same role: triangles,

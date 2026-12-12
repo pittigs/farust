@@ -42,10 +42,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/rustborn/audio/voice/rustborn_fuel_tank_select.wav',
     },
-    SizeX = 0.85, SizeY = 0.642, SizeZ = 0.85,
+    SizeX = 0.844, SizeY = 0.762, SizeZ = 0.892,
     Import = {
         Source = 'rustborn_fuel_tank.glb',
-        SourceSha256 = '20bc767511a93ed70f54fba2fac8b90bd6afac00cc9d5f9885b4e9495b91e3b8',
+        SourceSha256 = '6f8f716727f9a4b2ea0e1ca8924aac7bb42c71399a4405b7d8f38981d9060960',
         Class = 't1',
         Importer = 'farust asset import (Phase 123)',
     },

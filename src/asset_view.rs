@@ -45,6 +45,10 @@ pub struct ViewConfig {
     /// Phase 184: ground colour (default [`GROUND_RGB`]; review sheets also use a light and a
     /// dark ground to check value contrast).
     pub ground: [f32; 3],
+    /// Phase 188: content rim light on (the game's look) or off (the Phase 184 look).
+    pub rim: bool,
+    /// Phase 188: track travel in metres (tread bones scroll their UVs by it).
+    pub tread_travel: f32,
 }
 
 impl Default for ViewConfig {
@@ -62,6 +66,8 @@ impl Default for ViewConfig {
             anim_time: 0.0,
             aim: crate::sca::AimPose::default(),
             ground: GROUND_RGB,
+            rim: true,
+            tread_travel: 0.0,
         }
     }
 }
@@ -234,7 +240,18 @@ pub fn render_view(unit: &ContentUnit, cfg: &ViewConfig) -> Result<ViewResult, S
         return Err(format!("{} has no '{}' clip", unit.id, cfg.clip.as_deref().unwrap_or("")));
     }
     let pose = rig.sample_pose(clip, cfg.anim_time, looping);
-    let palette = rig.palette_from_pose(&pose, cfg.aim);
+    let mut tread_phase = [0.0f32; 2];
+    for t in &rig.controls.tread_bones {
+        tread_phase[usize::from(t.side.min(1))] =
+            (cfg.tread_travel * t.uv_per_unit / crate::content_look::TREAD_PERIOD_UV).rem_euclid(1.0);
+    }
+    let palette =
+        rig.palette_from_pose_ex(&pose, crate::sca::ProceduralPose { aim: cfg.aim, tread_phase, ..Default::default() });
+    let rim = if cfg.rim {
+        crate::content_look::rim_weight(crate::content_look::flat_ground_darkness(cfg.ground))
+    } else {
+        0.0
+    };
     let nb = palette.len();
     let b = unit.lods[0].0.bounds;
     let (center_y, radius, height) = b.map_or((0.5, 1.0, 1.0), |b| {
@@ -245,7 +262,7 @@ pub fn render_view(unit: &ContentUnit, cfg: &ViewConfig) -> Result<ViewResult, S
     let positions = unit_positions(cfg);
     for (i, (pos, rgb)) in positions.iter().zip(&cfg.armies).enumerate() {
         all.extend_from_slice(&palette);
-        let inst = GpuUnitInstance::from_pos_yaw_scale(
+        let mut inst = GpuUnitInstance::from_pos_yaw_scale(
             *pos,
             0.0,
             0.0,
@@ -255,6 +272,7 @@ pub fn render_view(unit: &ContentUnit, cfg: &ViewConfig) -> Result<ViewResult, S
         )
         .with_extra([(i * nb) as f32 + 1.0, height, 0.0, 0.0])
         .icon_faded();
+        inst.fade[3] = rim;
         list.push(inst, [pos[0], pos[1] + center_y, pos[2]], radius, chain);
     }
     if !all.is_empty() {
@@ -409,7 +427,7 @@ fn parse_rgb(s: &str) -> Result<[f32; 3], String> {
 /// `farust asset view PKG UNIT_ID [--distance D] [--pitch R] [--yaw R] [--anim CLIP] [--anim-time T]
 /// [--armies '#RRGGBB,#RRGGBB'] [--telephoto] [--size WxH] --snapshot OUT.png`.
 pub fn cmd_view(args: &[String]) -> Result<(), String> {
-    let usage = "usage: farust asset view PKG_DIR UNIT_ID [--distance D] [--pitch RAD] [--yaw RAD] [--anim idle|move|fire|build|deploy|swap_hardpoint|death|none] [--anim-time T] [--aim YAW_DEG[,PITCH_DEG]] [--shot SECS] [--armies '#7AB82E,#CC79A7'] [--spacing M] [--ground '#RRGGBB'] [--telephoto] [--size WxH] --snapshot OUT.png";
+    let usage = "usage: farust asset view PKG_DIR UNIT_ID [--distance D] [--pitch RAD] [--yaw RAD] [--anim idle|move|fire|build|deploy|swap_hardpoint|death|none] [--anim-time T] [--aim YAW_DEG[,PITCH_DEG]] [--shot SECS] [--armies '#7AB82E,#CC79A7'] [--spacing M] [--ground '#RRGGBB'] [--no-rim] [--tread METRES] [--telephoto] [--size WxH] --snapshot OUT.png";
     let pkg = args.get(3).filter(|a| !a.starts_with("--")).map(PathBuf::from).ok_or(usage)?;
     let id = args.get(4).filter(|a| !a.starts_with("--")).ok_or(usage)?;
     let out = crate::flag_str(args, "--snapshot").ok_or("asset view renders headless: pass --snapshot OUT.png")?;
@@ -448,6 +466,9 @@ pub fn cmd_view(args: &[String]) -> Result<(), String> {
     if let Some(g) = crate::flag_str(args, "--ground") {
         cfg.ground = parse_rgb(g)?;
     }
+    // Phase 188: `--no-rim` renders the Phase 184 look; `--tread M` scrolls tread bones by M metres.
+    cfg.rim = !crate::has_flag(args, "--no-rim");
+    cfg.tread_travel = f("--tread")?.unwrap_or(0.0);
     let r = render_view(&unit, &cfg)?;
     let png = crate::asset_import::png_bytes(&r.image)?;
     std::fs::write(out, png).map_err(|e| format!("cannot write {out}: {e}"))?;
@@ -641,7 +662,17 @@ mod tests {
         let dest = crate::content_pack::install_bundle(&bundle, Some(&sha), &mods).unwrap();
         // Tampering with one byte of the albedo inside the bundle is refused.
         let tex = std::fs::read(pkg.join("factions/bloom/textures/bloom_gnat_Albedo.dds")).unwrap();
-        let at = bundle.windows(64).position(|w| w == &tex[200..264]).unwrap();
+        // A 64-byte run of the albedo that occurs once in the bundle (flat texel runs can repeat
+        // in other units' textures, and tampering there would blame the wrong file).
+        let at = (200..tex.len() - 64)
+            .step_by(64)
+            .find_map(|o| {
+                let run = &tex[o..o + 64];
+                let mut hits = bundle.windows(64).enumerate().filter(|(_, w)| *w == run).map(|(i, _)| i);
+                let first = hits.next()?;
+                hits.next().is_none().then_some(first)
+            })
+            .expect("a unique albedo run in the bundle");
         let mut bad = bundle.clone();
         bad[at + 7] ^= 0x10;
         let err = crate::content_pack::install_bundle(&bad, None, &s.0.join("mods_bad")).unwrap_err();

@@ -36,6 +36,7 @@ UnitBlueprint {
         AnimationWalk = 'factions/bloom/anims/bloom_blight_bomber_move.sca',
         Clips = {
             { Name = 'death', File = 'factions/bloom/anims/bloom_blight_bomber_death.sca', Loop = false },
+            { Name = 'fire', File = 'factions/bloom/anims/bloom_blight_bomber_fire.sca', Loop = false },
             { Name = 'idle', File = 'factions/bloom/anims/bloom_blight_bomber_idle.sca', Loop = true },
             { Name = 'move', File = 'factions/bloom/anims/bloom_blight_bomber_move.sca', Loop = true },
         },
@@ -44,10 +45,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/bloom/audio/voice/bloom_blight_bomber_select.wav',
     },
-    SizeX = 3.798, SizeY = 0.852, SizeZ = 3.641,
+    SizeX = 3.838, SizeY = 0.606, SizeZ = 1.967,
     Import = {
         Source = 'bloom_blight_bomber.glb',
-        SourceSha256 = 'a8ecc0c6d571ccdd4fae930748baaa529662551e0e19d82307ea3303ffabd7ee',
+        SourceSha256 = '4737c2c762be97272b3bb9b9d33f15d503ff964a46069e7ad15b8a0df5471e8c',
         Class = 't3',
         Importer = 'farust asset import (Phase 123)',
     },

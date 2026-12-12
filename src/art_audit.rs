@@ -107,7 +107,9 @@ pub fn traits_of(bp: &Value) -> Traits {
     } else {
         Bucket::Land
     };
-    let tier = if has("COMMANDER") || has("SUBCOMMANDER") {
+    // FA's ACUs (and the content commanders) carry `COMMAND`, not `COMMANDER`.
+    let commander = has("COMMAND") || has("COMMANDER") || has("SUBCOMMANDER");
+    let tier = if commander {
         5
     } else if has("EXPERIMENTAL") {
         4
@@ -131,7 +133,7 @@ pub fn traits_of(bp: &Value) -> Traits {
         bucket,
         tier,
         armed,
-        builder: has("ENGINEER") || has("COMMANDER") || has("SUBCOMMANDER") || has("ENGINEERSTATION"),
+        builder: has("ENGINEER") || commander || has("ENGINEERSTATION"),
         factory: has("FACTORY") && structure,
         mobile: !structure,
     }
@@ -565,9 +567,13 @@ fn sample_rgba(tex: &RgbaImage, u: f32, v: f32) -> [f32; 4] {
 }
 
 /// The unit shader's lit colour (display values) of a texel `albedo` (sRGB bytes / 255,
-/// `a` = team mask) on a surface with `ndotl`, under the default map lighting.
-pub fn look_shade(albedo: [f32; 4], ndotl: f32) -> [f32; 3] {
+/// `a` = team mask) on a surface with `ndotl`, under the default map lighting, plus the Phase 188
+/// content rim light at factor `rim` (the shader's rim factor times the instance weight, `0` =
+/// none): linear albedo times the sun tint, added before tone mapping as
+/// `content_look::RIM_WGSL` does.
+pub fn look_shade_rim(albedo: [f32; 4], ndotl: f32, rim: f32) -> [f32; 3] {
     let l = crate::scmap::ScMapLighting::default();
+    let sun_max = l.sun_color.iter().fold(0.001f32, |a, &v| a.max(v));
     let exposure = crate::viewer::exposure_from_lighting(l.lighting_multiplier);
     let m = albedo[3].clamp(0.0, 1.0);
     let mut out = [0.0; 3];
@@ -576,7 +582,8 @@ pub fn look_shade(albedo: [f32; 4], ndotl: f32) -> [f32; 3] {
         let light = l.lighting_multiplier * pre + l.shadow_fill_color[c] * (1.0 - pre);
         let lin = albedo[c].max(0.0).powf(2.2) * (1.0 - m) + LOOK_TEAM[c] * m;
         let lit_g = lin.powf(1.0 / 2.2) * light.max(0.0);
-        out[c] = crate::viewer::aces_tonemap_scalar(lit_g.powf(2.2) * exposure).powf(1.0 / 2.2);
+        let rim_add = lin * (l.sun_color[c] / sun_max) * rim.max(0.0);
+        out[c] = crate::viewer::aces_tonemap_scalar((lit_g.powf(2.2) + rim_add) * exposure).powf(1.0 / 2.2);
     }
     out
 }
@@ -585,8 +592,9 @@ fn luma(c: [f32; 3]) -> f32 {
     0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
 }
 
-/// CPU look render of LOD0: per pixel `Some((display rgb, team mask))` or `None` (background).
-pub fn look_render(scm: &ScmMesh, tex: &RgbaImage, res: usize) -> Vec<Option<([f32; 3], f32)>> {
+/// CPU look render of LOD0: per pixel `Some((display rgb, team mask))` or `None` (background),
+/// with the Phase 188 content rim light at instance weight `rim_weight` (`0` = none).
+pub fn look_render_rim(scm: &ScmMesh, tex: &RgbaImage, res: usize, rim_weight: f32) -> Vec<Option<([f32; 3], f32)>> {
     let mut out = vec![None; res * res];
     let Some(b) = scm.bounds else { return out };
     let c = [(b.min[0] + b.max[0]) * 0.5, (b.min[1] + b.max[1]) * 0.5, (b.min[2] + b.max[2]) * 0.5];
@@ -658,14 +666,25 @@ pub fn look_render(scm: &ScmMesh, tex: &RgbaImage, res: usize) -> Vec<Option<([f
             n = [-n[0], -n[1], -n[2]];
         }
         let texel = sample_rgba(tex, uv[0], uv[1]);
-        out[i] = Some((look_shade(texel, dot3(n, sun)), texel[3]));
+        let rim =
+            if rim_weight > 0.0 { crate::content_look::rim_factor(-dot3(n, fwd), n[1]) * rim_weight } else { 0.0 };
+        out[i] = Some((look_shade_rim(texel, dot3(n, sun), rim), texel[3]));
     }
     out
 }
 
 /// [`LookMetrics`] of LOD0 with its packed albedo + team mask (`a`).
 pub fn look_metrics(scm: &ScmMesh, tex: &RgbaImage) -> LookMetrics {
-    let img = look_render(scm, tex, LOOK_RES);
+    look_metrics_rim(scm, tex, 0.0)
+}
+
+/// Phase 188: `art-audit --rim` scores content units with the rim light at its strongest (the
+/// darkest ground) to show it keeps them under the brightness caps.
+static CONTENT_RIM: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// [`look_metrics`] with the content rim light at instance weight `rim_weight`.
+pub fn look_metrics_rim(scm: &ScmMesh, tex: &RgbaImage, rim_weight: f32) -> LookMetrics {
+    let img = look_render_rim(scm, tex, LOOK_RES, rim_weight);
     let px: Vec<&([f32; 3], f32)> = img.iter().flatten().collect();
     if px.is_empty() {
         return LookMetrics::default();
@@ -867,7 +886,11 @@ pub fn audit_content_unit(pkg: &Path, id: &str, art: &str, bp: &Value) -> Result
         normal_detail,
         weapon_share,
         anim,
-        look: look_metrics(scm, &cu.albedo_team),
+        look: look_metrics_rim(
+            scm,
+            &cu.albedo_team,
+            f32::from_bits(CONTENT_RIM.load(std::sync::atomic::Ordering::Relaxed)),
+        ),
     })
 }
 
@@ -1419,7 +1442,7 @@ const HEADER: &str = "unit                         source  faction   bucket     
 /// `farust art-audit [GAME_DIR] [--pkg DIR] [--units a,b|--pilots] [--faction F] [--no-fa]
 /// [--fa-rows] [--json] [--check] [--thresholds FILE] [--write-thresholds FILE]`.
 pub fn cmd_art_audit(args: &[String]) -> Result<(), String> {
-    let usage = "usage: farust art-audit [GAME_DIR] [--pkg DIR] [--units ID,..|--pilots] [--faction F] [--no-fa] [--fa-rows] [--json] [--check] [--thresholds FILE] [--write-thresholds FILE]";
+    let usage = "usage: farust art-audit [GAME_DIR] [--pkg DIR] [--units ID,..|--pilots] [--faction F] [--no-fa] [--fa-rows] [--rim] [--json] [--check] [--thresholds FILE] [--write-thresholds FILE]";
     let mut game_dir = None;
     let mut pkg = PathBuf::from("content/farust-content");
     let (mut json, mut check, mut no_fa, mut fa_rows, mut pilots) = (false, false, false, false, false);
@@ -1436,6 +1459,10 @@ pub fn cmd_art_audit(args: &[String]) -> Result<(), String> {
             "--no-fa" => no_fa = true,
             "--fa-rows" => fa_rows = true,
             "--pilots" => pilots = true,
+            // Phase 188: content units scored with the rim light at full (darkest-ground) weight.
+            "--rim" => {
+                CONTENT_RIM.store(crate::content_look::rim_weight(1.0).to_bits(), std::sync::atomic::Ordering::Relaxed)
+            }
             "--pkg" => pkg = PathBuf::from(next(&mut i)?),
             "--units" => {
                 units = Some(next(&mut i)?.split(',').map(|s| s.trim().to_ascii_lowercase()).collect());

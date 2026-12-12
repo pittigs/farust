@@ -36,6 +36,7 @@ UnitBlueprint {
         AnimationWalk = 'factions/bloom/anims/bloom_lilypad_move.sca',
         Clips = {
             { Name = 'death', File = 'factions/bloom/anims/bloom_lilypad_death.sca', Loop = false },
+            { Name = 'fire', File = 'factions/bloom/anims/bloom_lilypad_fire.sca', Loop = false },
             { Name = 'idle', File = 'factions/bloom/anims/bloom_lilypad_idle.sca', Loop = true },
             { Name = 'move', File = 'factions/bloom/anims/bloom_lilypad_move.sca', Loop = true },
         },
@@ -44,10 +45,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/bloom/audio/voice/bloom_lilypad_select.wav',
     },
-    SizeX = 0.624, SizeY = 0.794, SizeZ = 1.5,
+    SizeX = 1.437, SizeY = 0.415, SizeZ = 1.52,
     Import = {
         Source = 'bloom_lilypad.glb',
-        SourceSha256 = '51ff6362c52da58310daaa006e964c55220fa5220116a1e50cc04292a5e97863',
+        SourceSha256 = '2ab26d39faf1687eed2a52d4549249d7084b6745ab5e2e980e26e2f612f8784e',
         Class = 't2',
         Importer = 'farust asset import (Phase 123)',
     },

@@ -42,10 +42,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/bloom/audio/voice/bloom_canopy_select.wav',
     },
-    SizeX = 1.861, SizeY = 1.012, SizeZ = 1.861,
+    SizeX = 1.916, SizeY = 0.96, SizeZ = 1.92,
     Import = {
         Source = 'bloom_canopy.glb',
-        SourceSha256 = '4d2d89c2b57a5c4e861d58e018f49ec30765d0b09d4f6df48b46362c54c88c21',
+        SourceSha256 = '44547b9adf1302889e72c22b01dad26368de7591a6d3104048d68b598d901385',
         Class = 't2',
         Importer = 'farust asset import (Phase 123)',
     },

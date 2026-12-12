@@ -36,6 +36,7 @@ UnitBlueprint {
         AnimationWalk = 'factions/rustborn/anims/rustborn_brawler_move.sca',
         Clips = {
             { Name = 'death', File = 'factions/rustborn/anims/rustborn_brawler_death.sca', Loop = false },
+            { Name = 'fire', File = 'factions/rustborn/anims/rustborn_brawler_fire.sca', Loop = false },
             { Name = 'idle', File = 'factions/rustborn/anims/rustborn_brawler_idle.sca', Loop = true },
             { Name = 'move', File = 'factions/rustborn/anims/rustborn_brawler_move.sca', Loop = true },
         },
@@ -44,10 +45,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/rustborn/audio/voice/rustborn_brawler_select.wav',
     },
-    SizeX = 0.86, SizeY = 0.81, SizeZ = 1.526,
+    SizeX = 1.194, SizeY = 1.007, SizeZ = 1.868,
     Import = {
         Source = 'rustborn_brawler.glb',
-        SourceSha256 = 'c26c4582ad07085a0309b9e8f077e9942d81fd9267168020fb4cebc24d1cbd3c',
+        SourceSha256 = 'fb2d0722108657d3aa868444fa9fb7426896c1fb193d974193da323e9785117f',
         Class = 't2',
         Importer = 'farust asset import (Phase 123)',
     },

@@ -34,6 +34,7 @@ UnitBlueprint {
         },
         AnimationIdle = 'factions/rustborn/anims/rustborn_field_depot_idle.sca',
         Clips = {
+            { Name = 'build', File = 'factions/rustborn/anims/rustborn_field_depot_build.sca', Loop = true },
             { Name = 'death', File = 'factions/rustborn/anims/rustborn_field_depot_death.sca', Loop = false },
             { Name = 'idle', File = 'factions/rustborn/anims/rustborn_field_depot_idle.sca', Loop = true },
         },
@@ -42,10 +43,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/rustborn/audio/voice/rustborn_field_depot_select.wav',
     },
-    SizeX = 0.85, SizeY = 0.553, SizeZ = 0.85,
+    SizeX = 0.844, SizeY = 0.704, SizeZ = 0.87,
     Import = {
         Source = 'rustborn_field_depot.glb',
-        SourceSha256 = 'b9868009da0909a98a30211c619b069ad8e2c8744c08f233ca03e01823c24d98',
+        SourceSha256 = '5dcbbbf646f636a2817f2dbd5a7e3c29fc8f9e0f7e99c96a39b05ccd96a9d375',
         Class = 't1',
         Importer = 'farust asset import (Phase 123)',
     },

@@ -35,6 +35,7 @@ UnitBlueprint {
         AnimationIdle = 'factions/bloom/anims/bloom_grafter_idle.sca',
         AnimationWalk = 'factions/bloom/anims/bloom_grafter_move.sca',
         Clips = {
+            { Name = 'build', File = 'factions/bloom/anims/bloom_grafter_build.sca', Loop = true },
             { Name = 'death', File = 'factions/bloom/anims/bloom_grafter_death.sca', Loop = false },
             { Name = 'idle', File = 'factions/bloom/anims/bloom_grafter_idle.sca', Loop = true },
             { Name = 'move', File = 'factions/bloom/anims/bloom_grafter_move.sca', Loop = true },
@@ -44,10 +45,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/bloom/audio/voice/bloom_grafter_select.wav',
     },
-    SizeX = 1.38, SizeY = 0.993, SizeZ = 1.1,
+    SizeX = 1.095, SizeY = 0.864, SizeZ = 0.979,
     Import = {
         Source = 'bloom_grafter.glb',
-        SourceSha256 = 'e903f77202697dc1d2ef082fa8ef547fa62ddb08f5877925339454bb2557c979',
+        SourceSha256 = '635b6ec3e63845f010c6ba16a1eb84d881be1f7f7564b4b07852e0e8ddad9b7b',
         Class = 't2',
         Importer = 'farust asset import (Phase 123)',
     },

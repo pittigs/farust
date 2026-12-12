@@ -36,6 +36,7 @@ UnitBlueprint {
         AnimationWalk = 'factions/bloom/anims/bloom_strangler_vine_move.sca',
         Clips = {
             { Name = 'death', File = 'factions/bloom/anims/bloom_strangler_vine_death.sca', Loop = false },
+            { Name = 'fire', File = 'factions/bloom/anims/bloom_strangler_vine_fire.sca', Loop = false },
             { Name = 'idle', File = 'factions/bloom/anims/bloom_strangler_vine_idle.sca', Loop = true },
             { Name = 'move', File = 'factions/bloom/anims/bloom_strangler_vine_move.sca', Loop = true },
         },
@@ -44,10 +45,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/bloom/audio/voice/bloom_strangler_vine_select.wav',
     },
-    SizeX = 1.334, SizeY = 1.37, SizeZ = 1.526,
+    SizeX = 1.06, SizeY = 1.107, SizeZ = 1.224,
     Import = {
         Source = 'bloom_strangler_vine.glb',
-        SourceSha256 = '59621f8044876a9a0fab10c999513328df119a6b93d9965b2f46d20f7d3d861a',
+        SourceSha256 = '354dba65ba11ac4d0640c00ebc2ced1bef4ebccb07d72ccd82b14289f45810c5',
         Class = 't2',
         Importer = 'farust asset import (Phase 123)',
     },

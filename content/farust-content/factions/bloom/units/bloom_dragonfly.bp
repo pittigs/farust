@@ -44,10 +44,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/bloom/audio/voice/bloom_dragonfly_select.wav',
     },
-    SizeX = 1.412, SizeY = 0.479, SizeZ = 1.682,
+    SizeX = 1.533, SizeY = 0.491, SizeZ = 1.43,
     Import = {
         Source = 'bloom_dragonfly.glb',
-        SourceSha256 = '0e87c7bea04d8a18e2cdd3ee96b7549a47c7958bedf1877e6a13e03df5fdf5b6',
+        SourceSha256 = '94e4d7ea3e4dd8d82b14ab65f5331b496d9ae4e2d715a959dd1dd9f8acd4b1b2',
         Class = 't1',
         Importer = 'farust asset import (Phase 123)',
     },

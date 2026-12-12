@@ -35,6 +35,7 @@ UnitBlueprint {
         AnimationIdle = 'factions/bloom/anims/bloom_spore_turret_idle.sca',
         Clips = {
             { Name = 'death', File = 'factions/bloom/anims/bloom_spore_turret_death.sca', Loop = false },
+            { Name = 'fire', File = 'factions/bloom/anims/bloom_spore_turret_fire.sca', Loop = false },
             { Name = 'idle', File = 'factions/bloom/anims/bloom_spore_turret_idle.sca', Loop = true },
         },
         StrategicIcon = { Rest = 'factions/bloom/icons/bloom_spore_turret_rest.png', Selected = 'factions/bloom/icons/bloom_spore_turret_sel.png' },
@@ -42,10 +43,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/bloom/audio/voice/bloom_spore_turret_select.wav',
     },
-    SizeX = 0.848, SizeY = 1.165, SizeZ = 0.765,
+    SizeX = 0.825, SizeY = 1.131, SizeZ = 0.802,
     Import = {
         Source = 'bloom_spore_turret.glb',
-        SourceSha256 = '969ce5559f3808a2b3c34338eaccd817ff15c9f5b977e44433da26b12dbdf74a',
+        SourceSha256 = 'caed5ee4f1f7b22bbaace13cab70e8edfa0659b861c3b9912b614c237b1dd162',
         Class = 't1',
         Importer = 'farust asset import (Phase 123)',
     },
