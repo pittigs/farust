@@ -79,7 +79,7 @@ def build_mesh(rig, lod=0):
                  bottom=False)
         # Leading-edge strake.
         p0, p1 = [sx * 0.14, WY + 0.035, 0.38], [sx * (OX - 0.02), WY + 0.035, -0.4]
-        ak.box(m, ak.Frame.along(p0, p1), 0.03, 0.012, ak.vlen(ak.sub(p1, p0)) * 0.5, L.DARK, b, trim=L.TRIM,
+        ak.box(m, L.mid_frame(p0, p1), 0.03, 0.012, ak.vlen(ak.sub(p1, p0)) * 0.5, L.DARK, b, trim=L.TRIM,
                mats={"+y": L.DARK, "-y": L.BASALT})
         # Outboard hull.
         L.pod(m, b, -0.78, 0.22, 0.06, 0.055, 0.08, lod, cx=sx * OX, mats=(L.SLATE, L.BASALT, L.CER_A, L.DARK, L.CER_B, L.TEAM_B),

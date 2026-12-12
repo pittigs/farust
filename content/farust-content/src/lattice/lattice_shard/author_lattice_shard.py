@@ -62,7 +62,7 @@ def build_mesh(rig, lod=0):
                     roll=sx * 0.35, mats=(L.SLATE, L.BASALT, L.TEAM_B, L.DARK))
         # Side strakes.
         p0, p1 = [sx * 0.2, 0.09, 0.42], [sx * 0.29, 0.09, -0.6]
-        ak.box(m, ak.Frame.along(p0, p1), 0.016, 0.02, ak.vlen(ak.sub(p1, p0)) * 0.5, L.BASALT, "body", trim=L.TRIM,
+        ak.box(m, L.mid_frame(p0, p1), 0.016, 0.02, ak.vlen(ak.sub(p1, p0)) * 0.5, L.BASALT, "body", trim=L.TRIM,
                taper=(0.6, 1.0), mats={"+y": L.DARK})
         if lod < 3:
             lc.lens184(m, ak.Frame([sx * 0.13, 0.1, -0.9], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]), 0.035, 0.03,

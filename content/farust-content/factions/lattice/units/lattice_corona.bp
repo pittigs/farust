@@ -47,7 +47,7 @@ UnitBlueprint {
     SizeX = 1.375, SizeY = 0.237, SizeZ = 1.67,
     Import = {
         Source = 'lattice_corona.glb',
-        SourceSha256 = 'f4e89c0bfbb45fb3133176f728f250f9f453faf2b228babef4ad3450b8d61979',
+        SourceSha256 = 'e78394dc03ec275e9b14e594f5797f886ba58a0271a29d253e2dbc5a39d358b4',
         Class = 't3',
         Importer = 'farust asset import (Phase 123)',
     },

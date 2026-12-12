@@ -260,6 +260,18 @@ def twin_shells(m, wing, y0, lod, s=1.0, bones=("shell_l", "shell_r"), cap=TEAM,
     return top
 
 
+def tri_hull(m, centre, side, y0, lod, s=1.0, bones=("hull", "shell_l", "shell_r"), cap=TEAM, centre_lo=None, side_lo=None,
+             top_taper=0.64, side_taper=0.62, ht=0.075, side_y0=None):
+    """T3 hull (ART_STYLE 4.5: "a tri-hull convergence blade"): a centre split shell plus two
+    side shells mirrored either side of it, each on its own bone. `centre` is the full outline,
+    `side` the left-hand one (x > 0). Returns (centre top, side top)."""
+    tc = shell_pair(m, centre, y0, lod, s=s, top=bones[0], bot=bones[0], mid=bones[0], cap=cap, low=centre_lo,
+                    top_taper=top_taper, ht=ht)
+    ts = twin_shells(m, side, y0 if side_y0 is None else side_y0, lod, s=s, bones=bones[1:], cap=cap, wing_lo=side_lo,
+                     top_taper=side_taper, ht=ht)
+    return tc, ts
+
+
 def strut(m, bone, p0, p1, r, lod, mat=PALL, sides=6, r1=None, caps=True):
     ak.cylinder(m, p0, p1, r, r if r1 is None else r1, mat, bone, sides=lv(lod, sides, sides, 4, 3), smooth=HARD,
                 caps=caps and lod < 3)
@@ -567,6 +579,13 @@ def orbit_shards(m, bone, c, r, lod, n=6, size=1.0):
         fr = ak.Frame.at(p, yaw=-a, pitch=0.0, roll=0.4)
         ak.crystal(m, fr, 0.03 * size, -0.05 * size, 0.03 * size, 0.05 * size, CER_A if i % 2 else CER_B, bone, sides=4,
                    top_scale=0.8, mats=[CER_A, SLATE, CER_B, CORE] if lod == 0 else [CER_A, SLATE, CER_B, TEAM_B])
+
+
+def mid_frame(p0, p1):
+    """Frame centred between `p0` and `p1` with +Z along the segment (for `box` spans; the
+    artkit `Frame.along` puts its origin at `p0`, and boxes are centred on their origin)."""
+    fr = ak.Frame.along(p0, p1)
+    return ak.Frame(ak.vlerp(p0, p1, 0.5), fr.r, fr.u, fr.f)
 
 
 def beam(m, bone, p0, p1, w, h, lod, mat=PALL, top=TEAM_B, bottom=DARK):

@@ -922,43 +922,8 @@ ai_assisted = true
 notes = "Procedural, rebuilt in Phase 187 on the art standard: geometry, rig, clips, PBR textures and icon/sounds come from src/lattice/lattice_core/author_lattice_core.py, src/lattice/lattice187.py (Phase 187 archetypes), src/lattice/lattice_common.py (Phase 184 section) and src/artkit.py, scripts written by Claude (Anthropic) for farust (icon and sounds still come from the original synth helpers in src/lattice/lattice_common.py, written with Gemini 4 Neon (Google)); FA units served only as a numeric detail bar (farust art-audit), nothing was traced, converted or derived from any game's assets. No image, model or sound generator and no external asset was used."
 
 [[asset]]
-paths = ["factions/lattice/units/lattice_architect.bp",
-         "factions/lattice/meshes/lattice_architect_*.scm",
-         "factions/lattice/anims/lattice_architect_*.sca",
-         "factions/lattice/textures/lattice_architect_*.dds",
-         "factions/lattice/icons/lattice_architect_*.png",
-         "factions/lattice/audio/*/lattice_architect_*.wav",
-         "factions/lattice/units/lattice_conduit.bp",
-         "factions/lattice/meshes/lattice_conduit_*.scm",
-         "factions/lattice/anims/lattice_conduit_*.sca",
-         "factions/lattice/textures/lattice_conduit_*.dds",
-         "factions/lattice/icons/lattice_conduit_*.png",
-         "factions/lattice/audio/*/lattice_conduit_*.wav",
-         "factions/lattice/units/lattice_monolith_drone.bp",
-         "factions/lattice/meshes/lattice_monolith_drone_*.scm",
-         "factions/lattice/anims/lattice_monolith_drone_*.sca",
-         "factions/lattice/textures/lattice_monolith_drone_*.dds",
-         "factions/lattice/icons/lattice_monolith_drone_*.png",
-         "factions/lattice/audio/*/lattice_monolith_drone_*.wav",
-         "factions/lattice/units/lattice_nexus_walker.bp",
-         "factions/lattice/meshes/lattice_nexus_walker_*.scm",
-         "factions/lattice/anims/lattice_nexus_walker_*.sca",
-         "factions/lattice/textures/lattice_nexus_walker_*.dds",
-         "factions/lattice/icons/lattice_nexus_walker_*.png",
-         "factions/lattice/audio/*/lattice_nexus_walker_*.wav",
-         "factions/lattice/units/lattice_pylon_lance.bp",
-         "factions/lattice/meshes/lattice_pylon_lance_*.scm",
-         "factions/lattice/anims/lattice_pylon_lance_*.sca",
-         "factions/lattice/textures/lattice_pylon_lance_*.dds",
-         "factions/lattice/icons/lattice_pylon_lance_*.png",
-         "factions/lattice/audio/*/lattice_pylon_lance_*.wav",
-         "factions/lattice/units/lattice_swarm_mother.bp",
-         "factions/lattice/meshes/lattice_swarm_mother_*.scm",
-         "factions/lattice/anims/lattice_swarm_mother_*.sca",
-         "factions/lattice/textures/lattice_swarm_mother_*.dds",
-         "factions/lattice/icons/lattice_swarm_mother_*.png",
-         "factions/lattice/audio/*/lattice_swarm_mother_*.wav"]
-title = "The Lattice roster kit (Phase 126): 6 units still from the kit (Land Matrix rebuilt in Phase 184, 40 more in Phase 187) — meshes, rigs, idle/move/death clips, 128² textures, icons, select sounds"
+paths = []
+title = "The Lattice roster kit (Phase 126): 0 units still from the kit (Land Matrix rebuilt in Phase 184, 46 more in Phase 187) — meshes, rigs, idle/move/death clips, 128² textures, icons, select sounds"
 authors = ["farust-content contributors"]
 licence = "CC-BY-SA-4.0"
 year = 2026
@@ -1315,8 +1280,44 @@ paths = ["factions/lattice/units/lattice_spark.bp",
          "factions/lattice/anims/lattice_bastion_hull_*.sca",
          "factions/lattice/textures/lattice_bastion_hull_*.dds",
          "factions/lattice/icons/lattice_bastion_hull_*.png",
-         "factions/lattice/audio/*/lattice_bastion_hull_*.wav"]
-title = "The Lattice roster, Phase 187 rebuild of 40 former kit units: meshes, rigs, idle/move/fire/build/death clips, textures, icons, select sounds"
+         "factions/lattice/audio/*/lattice_bastion_hull_*.wav",
+         "factions/lattice/units/lattice_architect.bp",
+         "factions/lattice/meshes/lattice_architect_*.scm",
+         "factions/lattice/anims/lattice_architect_*.sca",
+         "factions/lattice/textures/lattice_architect_*.dds",
+         "factions/lattice/icons/lattice_architect_*.png",
+         "factions/lattice/audio/*/lattice_architect_*.wav",
+         "factions/lattice/units/lattice_monolith_drone.bp",
+         "factions/lattice/meshes/lattice_monolith_drone_*.scm",
+         "factions/lattice/anims/lattice_monolith_drone_*.sca",
+         "factions/lattice/textures/lattice_monolith_drone_*.dds",
+         "factions/lattice/icons/lattice_monolith_drone_*.png",
+         "factions/lattice/audio/*/lattice_monolith_drone_*.wav",
+         "factions/lattice/units/lattice_pylon_lance.bp",
+         "factions/lattice/meshes/lattice_pylon_lance_*.scm",
+         "factions/lattice/anims/lattice_pylon_lance_*.sca",
+         "factions/lattice/textures/lattice_pylon_lance_*.dds",
+         "factions/lattice/icons/lattice_pylon_lance_*.png",
+         "factions/lattice/audio/*/lattice_pylon_lance_*.wav",
+         "factions/lattice/units/lattice_swarm_mother.bp",
+         "factions/lattice/meshes/lattice_swarm_mother_*.scm",
+         "factions/lattice/anims/lattice_swarm_mother_*.sca",
+         "factions/lattice/textures/lattice_swarm_mother_*.dds",
+         "factions/lattice/icons/lattice_swarm_mother_*.png",
+         "factions/lattice/audio/*/lattice_swarm_mother_*.wav",
+         "factions/lattice/units/lattice_nexus_walker.bp",
+         "factions/lattice/meshes/lattice_nexus_walker_*.scm",
+         "factions/lattice/anims/lattice_nexus_walker_*.sca",
+         "factions/lattice/textures/lattice_nexus_walker_*.dds",
+         "factions/lattice/icons/lattice_nexus_walker_*.png",
+         "factions/lattice/audio/*/lattice_nexus_walker_*.wav",
+         "factions/lattice/units/lattice_conduit.bp",
+         "factions/lattice/meshes/lattice_conduit_*.scm",
+         "factions/lattice/anims/lattice_conduit_*.sca",
+         "factions/lattice/textures/lattice_conduit_*.dds",
+         "factions/lattice/icons/lattice_conduit_*.png",
+         "factions/lattice/audio/*/lattice_conduit_*.wav"]
+title = "The Lattice roster, Phase 187 rebuild of 46 former kit units: meshes, rigs, idle/move/fire/build/death clips, textures, icons, select sounds"
 authors = ["farust-content contributors"]
 licence = "CC-BY-SA-4.0"
 year = 2026

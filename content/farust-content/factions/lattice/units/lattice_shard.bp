@@ -45,10 +45,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/lattice/audio/voice/lattice_shard_select.wav',
     },
-    SizeX = 0.58, SizeY = 0.44, SizeZ = 1.91,
+    SizeX = 0.612, SizeY = 0.44, SizeZ = 1.91,
     Import = {
         Source = 'lattice_shard.glb',
-        SourceSha256 = 'b4d65b377f7d866158fda57e1149169cbfe31745121505a4a3313cd2314308ca',
+        SourceSha256 = '60a7bd810d1d97ebfe735b8298626171b6e104b822b0325753dee29ed4092ed5',
         Class = 't3',
         Importer = 'farust asset import (Phase 123)',
     },

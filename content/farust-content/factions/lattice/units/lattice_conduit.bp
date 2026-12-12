@@ -43,6 +43,7 @@ UnitBlueprint {
         AnimationWalk = 'factions/lattice/anims/lattice_conduit_move.sca',
         Clips = {
             { Name = 'death', File = 'factions/lattice/anims/lattice_conduit_death.sca', Loop = false },
+            { Name = 'fire', File = 'factions/lattice/anims/lattice_conduit_fire.sca', Loop = false },
             { Name = 'idle', File = 'factions/lattice/anims/lattice_conduit_idle.sca', Loop = true },
             { Name = 'move', File = 'factions/lattice/anims/lattice_conduit_move.sca', Loop = true },
         },
@@ -51,10 +52,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/lattice/audio/voice/lattice_conduit_select.wav',
     },
-    SizeX = 5.06, SizeY = 5.898, SizeZ = 5.06,
+    SizeX = 3.859, SizeY = 5.805, SizeZ = 3.859,
     Import = {
         Source = 'lattice_conduit.glb',
-        SourceSha256 = '2232accab1131d02a3f278d8356462f60e27cb6ae7247c0b94a04961f1b3c670',
+        SourceSha256 = '689c6a3e1a8bcb321b37d729f7830a3424abc6a4f63bb3b122f76054291032e7',
         Class = 'experimental',
         Importer = 'farust asset import (Phase 123)',
     },
