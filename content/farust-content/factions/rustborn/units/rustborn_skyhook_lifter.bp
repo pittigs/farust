@@ -44,10 +44,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/rustborn/audio/voice/rustborn_skyhook_lifter_select.wav',
     },
-    SizeX = 0.588, SizeY = 0.32, SizeZ = 1.127,
+    SizeX = 1.134, SizeY = 0.655, SizeZ = 1.189,
     Import = {
         Source = 'rustborn_skyhook_lifter.glb',
-        SourceSha256 = '70415b4f9d3e191e3bc18ffd89ebe39db8f3cea8c1c9168f55e2ec812bb065ef',
+        SourceSha256 = 'fbb54671dd5b57ac54b9cbb0539a628493ed29960af84c7652c63bfdca36dfc9',
         Class = 't1',
         Importer = 'farust asset import (Phase 123)',
     },

@@ -2180,9 +2180,9 @@ def duct186(b, parent, bone, c, dr, k=1.0, depth=0.14, axis="z", fin=True, team=
             mats=[R_WELD, R_TEAM if team else R_WELD, R_CORTEN_A if axis == "y" else R_CORTEN_B, R_WELD, R_DARK])
     hub0 = ak.add(c, ak.mul(ax, 0.03 * k))
     hub1 = ak.add(c, ak.mul(ax, -0.03 * k))
-    b.cyl(hub0, hub1, 0.025 * k, 0.025 * k, R_STEEL, bone, upto=2, sides=6, cap_mat=R_CAUTION,
+    b.cyl(hub0, hub1, 0.025 * k, 0.025 * k, R_STEEL, bone, upto=1, sides=6, cap_mat=R_CAUTION,
           up_hint=(0.0, 1.0, 0.0) if axis == "z" else (0.0, 0.0, 1.0))
-    nb = (5, 4, 0, 0)[min(b.lod, 3)] if b.on() else 0
+    nb = (5, 3, 0, 0)[min(b.lod, 3)] if b.on() else 0
     for i in range(nb):
         a = 2.0 * math.pi * i / nb
         if axis == "z":

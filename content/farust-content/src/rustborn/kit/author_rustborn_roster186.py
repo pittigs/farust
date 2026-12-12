@@ -1499,6 +1499,176 @@ def rig_engineer(b):
     rc.antenna186(b, "body", [0.18, 0.44, 0.20], 0.28, "antenna_01")
 
 
+# =============================================================================================
+# Air (batch 4): ducted fans and box wings
+# =============================================================================================
+
+
+def boxwing186(b, bone, x0, x1, ylo, yhi, z0, chord, team=True, upto=9, team_frac=0.45):
+    """Box wing: lower and upper slabs from x0 to x1 (each side) joined by end plates; the upper
+    wing carries a team panel over `team_frac` of its span and a tread-plate walkway."""
+    for sx in (1.0, -1.0):
+        for y, m, top in ((ylo, GN, GB), (yhi, CB, GB)):
+            c = [sx * (x0 + x1) * 0.5, y, z0 - chord * 0.5]
+            b.box(c, ((x1 - x0) * 0.5, 0.012, chord * 0.5), m, bone, upto=upto, bev=0.006, trim=WE, mats={"+y": top})
+        if team:
+            w = (x1 - x0) * team_frac
+            b.box([sx * (x1 - w * 0.5 - 0.02), yhi + 0.014, z0 - chord * 0.5], (w * 0.5, 0.003, chord * 0.42), TM, bone,
+                  upto=min(upto, 2), trim=WE)
+        b.box([sx * (x0 + 0.04), yhi + 0.014, z0 - chord * 0.5], (0.03, 0.003, chord * 0.42), TR, bone, upto=min(upto, 1))
+        b.box([sx * x1, (ylo + yhi) * 0.5, z0 - chord * 0.5], (0.012, (yhi - ylo) * 0.5 + 0.012, chord * 0.5), CA, bone,
+              upto=min(upto, 2), bev=0.005, trim=WE, mats={"+x": CB, "-x": CB})
+
+
+def kite(b):
+    """T1 air scout: a small single-duct tilt-rotor (`tilt`, fan `rotor_01`) over a slim pod with
+    a sensor ball, twin booms and a box tail."""
+    b.bone("root", None, [0.0, 0.0, 0.0])
+    b.bone("body", "root", [0.0, 0.10, 0.0])
+    b.box([0.0, 0.10, 0.06], (0.065, 0.045, 0.19), GN, "body", bev=0.012, trim=WE, taper=(0.85, 0.8),
+          mats={"+y": CA, "+x": CB, "-x": CB})
+    b.box([0.0, 0.135, 0.19], (0.045, 0.02, 0.05), DK, "body", upto=1, bev=0.006)
+    b.cyl([0.0, 0.07, 0.26], [0.0, 0.07, 0.30], 0.035, 0.03, GN, "body", upto=2, sides=8, cap_mat=DK)
+    for sx in (1.0, -1.0):
+        b.beam([sx * 0.06, 0.008, 0.18], [sx * 0.06, 0.008, -0.08], 0.008, CT, "body", upto=1)
+        b.beam([sx * 0.06, 0.008, 0.10], [sx * 0.04, 0.07, 0.10], 0.006, GN, "body", upto=1)
+        b.box([sx * 0.066, 0.10, 0.04], (0.004, 0.025, 0.08), GR, "body", upto=1)
+        b.beam([sx * 0.05, 0.11, -0.10], [sx * 0.10, 0.12, -0.40], 0.012, GN, "body", upto=2, bev=0.003)
+        b.box([sx * 0.13, 0.17, -0.42], (0.008, 0.06, 0.05), CA, "body", upto=2, bev=0.004, trim=WE, mats={"+y": CT, "+x": TM, "-x": TM})
+    b.box([0.0, 0.125, -0.42], (0.15, 0.008, 0.06), GN, "body", upto=2, bev=0.004, trim=WE, mats={"+y": TM})
+    b.box([0.0, 0.147, 0.10], (0.035, 0.004, 0.08), TM, "body", upto=2, trim=WE)
+    b.box([0.0, 0.08, -0.02], (0.10, 0.012, 0.06), CB, "body", upto=1, bev=0.004, mats={"+y": TM})
+    b.bone("tilt", "body", [0.0, 0.16, -0.02])
+    for sx in (1.0, -1.0):
+        b.beam([sx * 0.05, 0.12, -0.02], [sx * 0.14, 0.17, -0.02], 0.012, GN, "tilt", upto=2)
+    rc.duct186(b, "tilt", "rotor_01", [0.0, 0.19, -0.02], 0.16, k=1.0, depth=0.07, axis="y", team=True)
+    rc.antenna186(b, "body", [0.04, 0.15, 0.10], 0.14, "antenna_01")
+
+
+def kite_clips(rig, S):
+    def move(t, dur=0.8):
+        w = 2.0 * math.pi * t / dur
+        return {"body": P(rig, S, "body", [0.02 * math.sin(w), 0.02 * math.cos(2.0 * w), 0.0],
+                          ak.qeuler(pitch=-math.radians(5.0), roll=math.radians(9.0) * math.sin(w))),
+                "tilt": P(rig, S, "tilt", q=ak.qeuler(pitch=math.radians(22.0))),
+                "rotor_01": P(rig, S, "rotor_01", q=ak.quat_axis([0.0, 1.0, 0.0], 5.0 * w)),
+                "antenna_01": P(rig, S, "antenna_01", q=ak.qeuler(pitch=-math.radians(20.0)))}
+
+    return {"move": (0.8, move)}
+
+
+def skyhook_lifter(b):
+    """T1 transport: a spine frame on four lift ducts (`rotor_01..04`) with a cab, a winch and
+    a magnet head (`magnet_head`) on its cable for carried units and wrecks."""
+    b.bone("root", None, [0.0, 0.0, 0.0])
+    b.bone("body", "root", [0.0, 0.20, 0.0])
+    b.box([0.0, 0.20, -0.02], (0.06, 0.04, 0.30), GN, "body", bev=0.012, trim=WE, mats={"+y": CA, "+x": CB, "-x": CB})
+    b.box([0.0, 0.21, 0.31], (0.075, 0.055, 0.07), CA, "body", bev=0.014, trim=WE, taper=(0.9, 0.85),
+          mats={"+x": CB, "-x": PR, "+y": TM, "+z": GN})
+    b.box([0.0, 0.225, 0.383], (0.06, 0.025, 0.006), DK, "body", upto=0)
+    b.box([0.0, 0.246, -0.10], (0.065, 0.004, 0.18), TM, "body", upto=2, trim=WE)
+    for sx in (1.0, -1.0):
+        b.box([sx * 0.062, 0.20, -0.02], (0.004, 0.025, 0.20), GR, "body", upto=0)
+    for i, (sx, sz) in enumerate(((1.0, 1.0), (-1.0, 1.0), (1.0, -1.0), (-1.0, -1.0))):
+        c = [sx * 0.24, 0.22, sz * 0.22 - 0.02]
+        b.beam([sx * 0.05, 0.21, sz * 0.12 - 0.02], [c[0] - sx * 0.10, 0.22, c[2] - sz * 0.05], 0.014, GN, "body", upto=1, bev=0.003)
+        rc.duct186(b, "body", "rotor_%02d" % (i + 1), c, 0.11, k=0.8, depth=0.06, axis="y", team=True)
+    # Winch frame, cable and the magnet head.
+    b.box([0.0, 0.15, -0.02], (0.07, 0.03, 0.08), CB, "body", bev=0.008, trim=WE, mats={"-y": GN})
+    b.cyl([-0.06, 0.15, -0.02], [0.06, 0.15, -0.02], 0.035, 0.035, TR, "body", upto=0, sides=8, up_hint=(0.0, 0.0, 1.0))
+    b.bone("magnet_head", "body", [0.0, 0.12, -0.02], tag="hook")
+    b.cyl([0.0, 0.12, -0.02], [0.0, 0.04, -0.02], 0.005, 0.005, ST, "magnet_head", upto=0, sides=4)
+    b.cyl([0.0, 0.04, -0.02], [0.0, 0.0, -0.02], 0.08, 0.085, GN, "magnet_head", upto=2, sides=10, cap_mat=CT)
+    b.box([0.0, 0.002, -0.02], (0.05, 0.002, 0.05), FU, "magnet_head", upto=0)
+    rc.antenna186(b, "body", [-0.05, 0.24, 0.24], 0.16, "antenna_01")
+
+
+def junk_bomber(b):
+    """T2 bomber: a heavy box wing over a fuselage pod with an open bomb bay full of scrap bales
+    (`hold_fill`, doors `bay_l/bay_r`), two thrust ducts between the wings, twin fins."""
+    b.bone("root", None, [0.0, 0.0, 0.0])
+    b.bone("body", "root", [0.0, 0.16, 0.0])
+    b.box([0.0, 0.16, 0.02], (0.09, 0.07, 0.34), GN, "body", bev=0.016, trim=WE, taper=(0.85, 0.9),
+          mats={"+y": CA, "+x": CB, "-x": CB})
+    b.box([0.0, 0.21, 0.28], (0.06, 0.03, 0.07), DK, "body", upto=1, bev=0.008)
+    b.box([0.0, 0.232, -0.05], (0.06, 0.004, 0.18), TM, "body", upto=2, trim=WE)
+    boxwing186(b, "body", 0.08, 0.52, 0.10, 0.25, 0.10, 0.24, team=True, team_frac=0.34)
+    for sx in (1.0, -1.0):
+        b.box([sx * 0.30, 0.25, 0.105], (0.21, 0.014, 0.012), CT, "body", upto=1, trim=WE)
+    for i, sx in enumerate((1.0, -1.0)):
+        rc.duct186(b, "body", "rotor_%02d" % (i + 1), [sx * 0.26, 0.175, -0.05], 0.065, k=0.8, depth=0.12, axis="z")
+        b.box([sx * 0.10, 0.27, -0.33], (0.008, 0.07, 0.05), CA, "body", upto=2, bev=0.004, trim=WE, mats={"+y": CT})
+    b.box([0.0, 0.17, -0.36], (0.14, 0.008, 0.05), GN, "body", upto=2, bev=0.004, mats={"+y": TM})
+    # Bomb bay: walls, the bales on hold_fill, the doors swung open.
+    b.box([0.0, 0.085, 0.0], (0.08, 0.008, 0.13), SO, "body", upto=1)
+    fb = b.bone("hold_fill", "body", [0.0, 0.10, 0.0])
+    for i, (x, z, m) in enumerate(((0.04, 0.07, ST), (-0.04, 0.07, CB), (0.04, -0.07, PR), (-0.04, -0.07, ST))):
+        b.box([x, 0.10, z], (0.035, 0.025, 0.05), m, "hold_fill", upto=1 if i < 2 else 0, bev=0.004, yaw=0.1 * (i - 1.5))
+    for sx, nm in ((1.0, "bay_l"), (-1.0, "bay_r")):
+        b.bone(nm, "body", [sx * 0.09, 0.09, 0.0])
+        b.box([sx * 0.10, 0.045, 0.0], (0.006, 0.045, 0.13), CB, nm, upto=2, trim=WE, mats={"+x" if sx > 0 else "-x": CA})
+    rc.antenna186(b, "body", [0.0, 0.23, 0.12], 0.14, "antenna_01")
+
+
+def rotor_unit(b):
+    """T2 gunship: tandem lift ducts on pylons (`rotor_01/02`) over a gunmetal fuselage, stub
+    wings with rocket pods and a chin gun cassette (`turret`, twin barrels)."""
+    b.bone("root", None, [0.0, 0.0, 0.0])
+    b.bone("body", "root", [0.0, 0.13, 0.0])
+    b.box([0.0, 0.13, 0.02], (0.075, 0.06, 0.30), GN, "body", bev=0.014, trim=WE, taper=(0.85, 0.85),
+          mats={"+y": CB, "+x": CA, "-x": CA})
+    b.box([0.0, 0.17, 0.25], (0.05, 0.03, 0.07), DK, "body", upto=1, bev=0.008)
+    b.box([0.0, 0.192, -0.02], (0.055, 0.004, 0.14), TM, "body", upto=2, trim=WE)
+    for i, (z, y, dr) in enumerate(((0.20, 0.25, 0.15), (-0.24, 0.29, 0.16))):
+        b.box([0.0, (0.18 + y) * 0.5, z], (0.035, (y - 0.18) * 0.5 + 0.01, 0.05), CA, "body", upto=2, bev=0.006, trim=WE,
+              mats={"+y": GN})
+        rc.duct186(b, "body", "rotor_%02d" % (i + 1), [0.0, y + 0.02, z], dr, k=1.0, depth=0.06, axis="y", team=True)
+    for sx in (1.0, -1.0):
+        b.box([sx * 0.14, 0.12, -0.02], (0.075, 0.01, 0.08), GN, "body", upto=2, bev=0.004, trim=WE, mats={"+y": TM})
+        b.box([sx * 0.076, 0.13, 0.05], (0.004, 0.03, 0.10), GR, "body", upto=1)
+        b.box([sx * 0.19, 0.10, -0.01], (0.03, 0.03, 0.08), CA, "body", upto=2, bev=0.006, trim=WE, mats={"+z": GN})
+        if b.on(1):
+            for dy in (-0.012, 0.012):
+                b.cyl([sx * 0.19, 0.10 + dy, 0.07], [sx * 0.19, 0.10 + dy, 0.08], 0.011, 0.011, ST, "body", sides=6, cap_mat=DK)
+        b.beam([sx * 0.05, 0.008, 0.15], [sx * 0.05, 0.008, -0.15], 0.008, CT, "body", upto=1)
+        b.beam([sx * 0.05, 0.008, 0.08], [sx * 0.04, 0.07, 0.08], 0.006, GN, "body", upto=0)
+    b.beam([0.0, 0.13, -0.30], [0.0, 0.16, -0.44], 0.02, GN, "body", upto=2)
+    b.box([0.0, 0.20, -0.44], (0.008, 0.05, 0.05), CA, "body", upto=2, bev=0.004, mats={"+y": CT, "+x": TM, "-x": TM})
+    rc.turret186(b, "body", [0.0, 0.03, 0.25], k=0.55, style="drum", barrels=2, blen=0.30, br=0.02, smoke=False, team_stripe=False)
+    rc.antenna186(b, "body", [0.04, 0.19, 0.05], 0.12, "antenna_01")
+
+
+def vulture(b):
+    """T3 interceptor: a long fuselage with a box wing carrying a thrust duct at each tip
+    (`rotor_01/02`), a long tail boom with twin fins and two nose cannons."""
+    b.bone("root", None, [0.0, 0.0, 0.0])
+    b.bone("body", "root", [0.0, 0.12, 0.0])
+    b.box([0.0, 0.12, 0.08], (0.07, 0.055, 0.32), GN, "body", bev=0.014, trim=WE, taper=(0.8, 0.75),
+          mats={"+y": CA, "+x": CB, "-x": CB})
+    b.box([0.0, 0.16, 0.30], (0.045, 0.025, 0.08), DK, "body", upto=1, bev=0.006)
+    b.box([0.0, 0.178, 0.0], (0.045, 0.004, 0.14), TM, "body", upto=2, trim=WE)
+    boxwing186(b, "body", 0.06, 0.38, 0.08, 0.20, 0.10, 0.20, team=True)
+    for i, sx in enumerate((1.0, -1.0)):
+        rc.duct186(b, "body", "rotor_%02d" % (i + 1), [sx * 0.46, 0.14, 0.0], 0.085, k=0.9, depth=0.16, axis="z", team=False)
+        bn, mn = "barrel_%02d" % (i + 1), "muzzle_%02d" % (i + 1)
+        p = [sx * 0.045, 0.07, 0.30]
+        b.bone(bn, "body", p)
+        b.barrel(p, ak.add(p, [0.0, 0.0, 0.16]), 0.014, bn, collars=((0.1, 1.6, 0.02),))
+        b.bone(mn, bn, ak.add(p, [0.0, 0.0, 0.16]))
+    b.beam([0.0, 0.13, -0.22], [0.0, 0.15, -0.56], 0.022, GN, "body", upto=3, bev=0.005)
+    for sx in (1.0, -1.0):
+        b.box([sx * 0.08, 0.20, -0.56], (0.008, 0.06, 0.05), CA, "body", upto=2, bev=0.004, trim=WE, mats={"+y": CT})
+        b.beam([sx * 0.05, 0.08, 0.10], [sx * 0.06, 0.006, 0.12], 0.008, GN, "body", upto=1)
+        b.box([sx * 0.06, 0.006, 0.12], (0.012, 0.006, 0.04), TR, "body", upto=1)
+        b.box([sx * 0.072, 0.12, 0.05], (0.004, 0.03, 0.12), GR, "body", upto=1)
+    b.beam([0.0, 0.08, -0.16], [0.0, 0.006, -0.16], 0.008, GN, "body", upto=1)
+    b.box([0.0, 0.006, -0.16], (0.012, 0.006, 0.03), TR, "body", upto=1)
+    b.box([0.0, 0.15, -0.56], (0.10, 0.008, 0.05), GN, "body", upto=2, bev=0.004, mats={"+y": TM})
+    for sx in (1.0, -1.0):
+        b.cyl([sx * 0.04, 0.10, -0.20], [sx * 0.05, 0.10, -0.30], 0.022, 0.026, GN, "body", upto=1, sides=8, cap_mat=SO)
+    rc.antenna186(b, "body", [0.03, 0.17, 0.12], 0.12, "antenna_01")
+
+
 # Roster value gains over the Phase 184 bake: brighter flank rust (more faction orange on the
 # sides) and tread-plate decks; per-unit `gains` override.
 ROSTER_GAINS = {rc.R_CORTEN_B: 0.38, rc.R_GUN_B: 0.45, rc.R_STEEL: 0.85}
@@ -1565,6 +1735,12 @@ UNITS = {
                                   move_period=1.3, extra=wreck_cannon_clips, bob=1.8),
     "rustborn_rig_engineer": dict(fn=rig_engineer, S=2.0, cls="t3", name="Rig engineer", kind="ground", builder=True, seed=470,
                                   move_period=1.2),
+    # Batch 4: air.
+    "rustborn_kite": dict(fn=kite, S=1.45, cls="t1", name="Kite", kind="air", seed=510, move_period=0.8, extra=kite_clips),
+    "rustborn_skyhook_lifter": dict(fn=skyhook_lifter, S=1.6, cls="t1", name="Skyhook lifter", kind="air", seed=520),
+    "rustborn_junk_bomber": dict(fn=junk_bomber, S=1.7, cls="t2", name="Junk bomber", kind="air", seed=530),
+    "rustborn_rotor": dict(fn=rotor_unit, S=1.55, cls="t2", name="Rotor", kind="air", armed=True, seed=540),
+    "rustborn_vulture": dict(fn=vulture, S=2.15, cls="t3", name="Vulture", kind="air", armed=True, seed=550),
 }
 
 
