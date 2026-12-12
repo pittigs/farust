@@ -11433,7 +11433,7 @@ No gameplay change in this arc: blueprints' gameplay values, footprints and hitb
 `RULES_VERSION` and all golden hashes stay. Every asset stays original (no FA assets reused
 or traced; FA is only the bar for detail density and motion).
 
-### Phase 184 — Art standard, animation runtime and pilot units (claimed 2026-12-12)
+### Phase 184 — Art standard, animation runtime and pilot units (done 2026-12-12; awaiting the owner's look check)
 - Measure the gap: an `art-audit` tool that scores a unit's mesh and textures (hard-edge
   share, triangle and silhouette detail, texture detail density, visible weapon geometry,
   animation coverage: move, turret aim, recoil / fire, build, death) and reports FA units
@@ -11448,6 +11448,227 @@ or traced; FA is only the bar for detail density and motion).
   unit of the same role, for the owner's look check.
 - Exit: the nine pilot units pass `art-audit` at FA-derived thresholds; before / after
   sheets exist; content package verifies; no sim hash moves.
+
+**Status (2026-12-12).** Done in branch `t3/art-standard-pilot-units`; the owner's look check
+of the nine sheets gates 185–187. No gameplay change: gameplay blueprints untouched,
+`RULES_VERSION` 34, `tests/golden-hashes.txt` unchanged, `sim-run --ticks 10000 --hash` still
+`35db8f2bd7a6faf2`.
+
+**Pilots (3 per faction).** Bloom: `bloom_thornback` (T1 land walker), `bloom_land_nursery`
+(factory), `bloom_wasp` (air). Rustborn: `rustborn_clanker` (T1 tank), `rustborn_generator`
+(structure), `rustborn_buzzard` (air). Lattice: `lattice_prism_drone` (T1 hover tank),
+`lattice_land_matrix` (factory), `lattice_needle` (air). Only these nine units' shipped files
+changed (plus `CREDITS.toml` and `package.toml`). Ten more unit types already pointed at the
+nursery / land matrix art (`bloom_{land,air,naval}_nursery[_t2,_t3]`,
+`lattice_land_matrix_t2/_t3`) and so render with the new art too. The kit scripts skip
+`rustborn_buzzard` and `lattice_land_matrix` (`REBUILT_184`), which now have their own author
+scripts. Non-pilot regeneration was checked: re-running the three kits and three hand-authored
+non-pilots changes no file.
+
+**`farust art-audit`** (`src/art_audit.rs`; `[--units ID,..|--pilots] [--faction F] [--check]
+[--no-fa] [--json] [--thresholds FILE] [--write-thresholds FILE]`). Per unit, from the LOD0
+SCM, the albedo / SpecTeam DDS and the clips:
+- tris
+- hard-edge share: split-normal edges / all edges
+- silhouette detail: outline length of the top and side views over the convex hull
+- texture detail: mean albedo gradient energy over the used UV area, scaled to 512²
+- weapon geometry share: the triangles skinned to turret / barrel / muzzle bones
+- move-cycle amplitude: the largest bone travel in `move`, over the span
+- clips: move, aim (turret bones), recoil / fire, build (clip or build bones), death
+
+Buckets: land, structure, air, naval. The thresholds are FA percentiles of the 349 buildable FA
+units in the local install: hard edges and texture detail at p50; tris, silhouette and weapon
+share at p25; move amplitude ≥ 0.05. A clip is required when ≥ 50 % of the bucket's FA units
+have it, and every content unit needs move and death. Without FA the tool reads the stored
+numbers from `data/art_audit/thresholds.json` (percentiles only, no FA data). `--check` fails
+on any failing unit, and a test (`phase184_pilot_units_pass_the_art_standard`) runs it on the
+nine pilots with the stored thresholds.
+
+FA bar (p25 / p50):
+
+| bucket | n | tris | hard edges | silhouette | tex detail | weapon |
+|---|---|---|---|---|---|---|
+| land | 82 | 593 / 842 | 0.002 / 0.161 | 0.713 / 1.030 | 3.15 / 5.04 | 0.245 / 0.447 |
+| structure | 186 | 828 / 1342 | 0.008 / 0.164 | 0.615 / 0.892 | 2.77 / 3.84 | 0.311 / 0.587 |
+| air | 44 | 459 / 626 | 0.001 / 0.053 | 0.596 / 0.727 | 3.05 / 4.20 | 0 / 0 |
+| naval | 37 | 995 / 1428 | 0.007 / 0.112 | 0.460 / 0.628 | 2.35 / 4.62 | 0.076 / 0.203 |
+
+For scale, FA's UEF T1 tank (UEL0201) is 469 tris on a 512² texture: hard 0, silhouette
+0.38, tex 7.99, weapon 0.50. The Seraphim T1 tank (XSL0201) is 737 tris: hard 0.36, tex 6.19.
+
+Pilots before → after (before: 0 / 9 pass; after: 9 / 9 pass, with and without FA):
+
+| pilot | bucket | tris | hard | silh | tex px | tex detail | weapon | move amp | before failed on |
+|---|---|---|---|---|---|---|---|---|---|
+| bloom_thornback | land | 1484 → 1390 | 0 → .523 | .814 → 1.340 | 256 → 512 | 1.42 → 11.04 | .151 → .288 | → .084 | hard, tex, weapon |
+| bloom_land_nursery | structure | 2688 → 2264 | 0 → .541 | .638 → 1.101 | 256 → 512 | 1.36 → 12.07 | – | – | hard, tex |
+| bloom_wasp | air | 1176 → 980 | 0 → .487 | .932 → 1.040 | 256 → 512 | 1.35 → 11.40 | → .176 | → .170 | hard, tex |
+| rustborn_clanker | land | 1056 → 1440 | 0 → .647 | .376 → .769 | 256 → 512 | 5.35 → 10.47 | → .268 | .046 → .053 | hard, silh, move amp |
+| rustborn_generator | structure | 984 → 1204 | 0 → .625 | .454 → .999 | 256 → 512 | 5.32 → 9.35 | – | – | hard, silh |
+| rustborn_buzzard | air | 352 → 1300 | 0 → .582 | .646 → 1.403 | 128 → 512 | 1.60 → 9.21 | → .102 | .046 → .189 | tris, hard, tex, move amp |
+| lattice_prism_drone | land | 256 → 742 | .214 → .569 | .567 → .742 | 256 → 512 | 2.16 → 14.03 | .031 → .598 | → .336 | tris, silh, tex, weapon, no aim |
+| lattice_land_matrix | structure | 368 → 1170 | .152 → .587 | .99 → 1.342 | 128 → 512 | 1.13 → 13.82 | – | – | tris, hard, tex, no build |
+| lattice_needle | air | 398 → 518 | .191 → .614 | .587 → .855 | 256 → 512 | .91 → 13.54 | → .409 | → .643 | tris, silh, tex |
+
+Whole roster today: 19 / 194 content units pass: the 9 pilots and the 10 that share their art.
+Failures across the other 175, by criterion:
+
+| criterion | units failing |
+|---|---|
+| texture detail | 169 |
+| hard edges | 125 |
+| tris | 108 |
+| silhouette | 80 |
+| weapon geometry | 68 |
+| turret aim | 48 |
+| recoil / fire | 34 |
+| move amplitude | 32 |
+| build | 13 |
+
+**Budgets per class** (importer, `--strict`):
+
+| class | tris LOD0 / 1 / 2 / 3 | max texture | max bones |
+|---|---|---|---|
+| T1 | 1500 / 650 / 250 | 512² | 20 |
+| T2 | 2800 / 1200 / 450 | 1024² | 32 |
+| T3 | 4500 / 1900 / 700 | 1024² | 48 |
+| ACU and factories (`acu`) | 8000 / 3400 / 1200 / 500 | 2048² | 64 |
+| experimental | 25000 / 10500 / 3800 / 1500 | 2048² | 96 |
+| swarm | 700 / 300 / 120 | 512² | 8 |
+
+The pilots use 512² for every class: Albedo and SpecTeam at 512², normals at 256². For
+reference, FA's T1 tank is ≈ 500 tris at 512². The art-audit floor is the bucket's FA p25
+(land 593, structure 828, air 459, naval 995); the ceiling is the class budget.
+
+**Kit.**
+- `content/farust-content/src/artkit.py` is new and shared by all three factions:
+  - hard-edged primitives (box with bevel and trim, faceted cylinder / lathe, plate, `HMesh`
+    with auto-smooth by angle)
+  - a 512² atlas of 4 × 4 material cells with gutters
+  - a texture bake: material painters per cell, panel cuts with per-panel tint, emboss and
+    AO baked into the albedo (the unit shader has no normal maps), and a dark floor (40 / 255)
+    so the importer's ≤ 5 % dark-texel rule holds
+  - `write_glb(..., lods=())` for hand-authored LOD meshes `<id>_LOD1..3` sharing the skin
+  - quaternion and IK helpers (`ik_leg`, `gait_foot`) for planted-foot walk cycles
+- Each `*_common.py` gained an appended "Phase 184" section (nothing above it changed, so
+  regenerating non-pilots is byte-identical). It holds the faction's cells, materials, bake
+  and parts:
+  - Bloom (organic): ridged shell bands, root legs, thorn blades, seed barrels, blisters,
+    veined fronds, sap glow
+  - Rustborn (welded salvage): corten / primer plates with chipped team paint, caution
+    stripes, wheels, tracks, exhausts, worn edges
+  - Lattice (cut ceramic): faceted hulls and rings, palladium trim, lenses, circuit seams;
+    the glow cells are quarter strips so the glow cap holds
+
+**Animation runtime (presentation only).** `render_prep::content_unit_assets` now builds the
+FA rig path (`build_unit_rig_and_fx`) for every content unit. Before, only the 33 structures
+with `IdleLife` had it. Content units now get:
+- idle, move (speed-scaled), fire, build and death clips through the same `UnitRig` slots as FA
+  units (`ContentUnit::rig` / `clip_library`)
+- turret yaw and pitch aim from `turret[_NN]` / `turret_pitch[_NN]` (120° / 90° per s, ±60°
+  pitch)
+- barrel recoil on `barrel[_NN]`: 6 % of the mesh span, back in 0.32 s, like FA's
+  `RackRecoilDistance`
+- muzzle flashes and projectile origins from `muzzle[_NN]`
+- build beams from `build[_NN]`
+- domain motion models: flight banking, naval roll, land
+
+All of it comes from reserved bone names via `ContentUnit::display_info` and `weapon_display`.
+No gameplay or display-blueprint field was added and nothing enters the sim hash. The rig path
+loads only the LOD0 mesh and the clips (`load_content_unit_rig`): no textures, no icons.
+`farust asset view` gained `--aim YAW[,PITCH]` and `--shot SECS` to render aim and recoil.
+`farust motion-audit` reports 0 failures for clanker, prism drone and thornback; the thornback's
+IK gait dropped foot slide from 1.425 to 0.373.
+
+**Evidence.** One sheet per pilot in `docs/art/phase184/<id>.png` (960 × 928):
+- before / after at close zoom and at play zoom (camera at 25 m, 1080p crop ×2)
+- after: two frames of `move` (or `idle` for structures) at t = 0.15 / 0.45 s
+- after: two frames of `fire` (or `build`) at t = 0.04 / 0.14 s, with aim and recoil applied
+
+No FA render is committed. The FA side-by-side (UEL0201, the UEF T1 tank, same viewer and
+camera) was rendered to a temp folder only. In text:
+- The Rustborn pilots now come closest to FA density: panel lines, bolts, hard bevels and
+  readable treads and wheels.
+- Thornback and wasp read as plated organic units instead of smooth blobs.
+- The Lattice pilots are crisp but render pale and near-white in the viewer's light. FA's
+  silver Aeon / Seraphim art has darker value contrast.
+- The biggest remaining gap is value contrast. UEL0201 has near-black recesses and vents
+  against lit panels and strong team blue. Our pilots are light overall (the bake's AO is
+  mild and the dark floor lifts recesses), so the team panels read washed-out (Rustborn's
+  ochre and Lattice's violet look pale), and at play zoom they read by shape, not by contrast.
+  The first lever for 185–187 is a deeper AO / cavity pass in the bake and darker under-
+  and side-surfaces.
+- FA's textures carry more large-scale shading (painted AO, grime gradients). Ours reach
+  higher detail numbers mostly through fine panel and noise patterns, so tex detail above
+  FA's median does not mean "as good as FA".
+
+**Checks.**
+- `cargo fmt --check`, `clippy -D warnings`, `FA_PATH=/nonexistent cargo test --release` and
+  the release build: green.
+- `asset check`, `modding-ref --check`, `loc-lint --strict --max 0`, `ui-snapshots --check`
+  and `ui-audit --baseline`: green.
+- `perf-budget --check`: green after a re-baseline with `scripts/perf-budget-rebaseline.sh`:
+  - `content_factions` peak heap 116.4 → 156.2 MiB and load 79 → ~110 ms. The rig path now
+    runs for 194 content units instead of 33 (≈ 10 MiB of rigs and clips), and the nine
+    pilots' 512² textures are held by the play mesh cache (≈ 12 MiB).
+  - The first version decoded every content unit's textures in the rig path (200 MiB); that
+    was fixed before the re-baseline.
+  - The other three scenes moved only within noise (frame +4–8 %). Their scene hashes had
+    already changed since the rules-32 baseline (Phases 182 / 152, not this phase).
+- Phase 140 readability audit (three content factions, all stock maps, 1 800 renders): before
+  10 renders below the gates, after 6.
+  - Mesh layer before: Buzzard ×2, Prism Drone on tundra snow 8.6, Wasp. Mesh layer after: none.
+  - The Needle first read 9.4 on tundra snow and got a slate rear wing panel to fix it.
+  - The 6 left are factory icons on Fields of Isis gravel, identical before and after; a
+    non-pilot (`rustborn_land_crawler_t1`) shares them.
+  - Pilot mesh px ΔE00 medians stay 23.8–45.4. Team cover of the content pilots is 7.4–8.6 %
+    of unit pixels (gate 5 %).
+
+**Not verified.**
+- Not screenshotted in a live skirmish. The renders come from `farust asset view`, which uses
+  the same rig path; the perf and readability scenes exercise the in-game path headless.
+- Treads, fans and wheels do not spin or scroll: no UV scroll, and wheels are not separate
+  bones in the pilots.
+- No owner look check yet.
+- Kit-driven icons were regenerated unchanged; no icon was redrawn for the new silhouettes.
+- Display-only `SizeX/Y/Z` in the pilots' display blueprints changed with the new meshes.
+  Content units with `UniformScale = 1` draw at raw mesh size, so the nursery draws at
+  2.4 m instead of 3.3 m: inside its sibling factories' 1.9–2.9 m range. Footprints are
+  unchanged.
+
+**Guidance for 185–187 (rebuilding a unit).**
+1. Start from a pilot of the same faction and role: copy its author script next to the
+   unit's old one. Keep the old bone names and the clips the unit had (and the old positions
+   of attach and cassette bones); add `turret` / `turret_pitch` / `barrel[_NN]` /
+   `muzzle[_NN]` / `build[_NN]` as the role needs.
+2. Build LOD0 from the faction's Phase 184 parts at about 60–90 % of the class budget. Author
+   LOD1 / LOD2 (and LOD3 for `acu`) by hand with fewer sides and no bevels. The importer's
+   simplifier cannot collapse hard-edged seams, so an un-authored LOD fails the budget.
+3. Run the author script, then:
+   - `farust asset import src/<f>/<id> --package . --id <id> --faction <f> --class <c>
+     --name "<roster name>" --strict`. Use the exact roster name from
+     `src/asset_view.rs`'s roster tests, or the committed-import tests fail.
+   - `farust asset pack .` and `farust art-audit --units <id> --check`
+   - `farust motion-audit` for walkers
+   - `farust asset view` renders at close and play zoom
+4. Re-run the faction's readability audit and the perf budget. Each 512² unit adds ≈ 1.4 MiB
+   of retained CPU texture; at 194 units that is ≈ 270 MiB. Before the full rollout, have the
+   play mesh cache drop its CPU copy after GPU upload, or ship BC-compressed DDS.
+
+Pitfalls, all hit in the pilots:
+- `--strict` fails on any warning: team colour must cover 18–30 % of the top view; ≤ 10 % of
+  masked texels may sit at a mid team value; ≤ 5 % may be darker than #24 outside glow (the
+  bake's dark floor handles it); glow is capped at 6–12 % of texels (Lattice glow cells are
+  quarter strips for this); the lowest vertex must sit at y ≈ 0 (hover and air too).
+- Walkers foot-slide unless the move clip plants feet: use `ak.ik_leg` + `ak.gait_foot`.
+- Barrels must not be animated in `fire` clips (the engine recoil would fight them).
+- Pale palettes (Lattice) lose on snow and ice: keep a darker panel on top surfaces.
+- A kit change shows up in every kit unit on the next regeneration. Add a rebuilt unit to the
+  kit's `REBUILT_184` skip list and check `git status` after regenerating.
+
+Time per unit, once the kit exists: about 30–60 min for a T1 unit or structure, including
+two or three audit and render passes. The first unit of each faction took several hours
+(kit parts and bake). T2 / T3 / experimental units need more parts but follow the same loop.
 
 ### Phase 185 — Bloom roster to the art standard (planned; after the owner accepts the 184 pilot)
 ### Phase 186 — Rustborn roster to the art standard (planned; after the owner accepts the 184 pilot)

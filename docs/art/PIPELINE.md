@@ -80,6 +80,7 @@ Reserved bone names the engine and blueprints refer to:
 | `root`, `body` | all | see above |
 | `turret`, `turret_pitch` | armed units | yaw, then pitch; sim aims them |
 | `muzzle_01` … | armed units | projectile spawn, +Z of the bone = fire direction |
+| `barrel`, `barrel_01` … | armed units | Phase 184: the engine kicks it back along its local −Z on each shot (6 % of the mesh span, 0.32 s); `fire` clips leave it alone |
 | `exhaust_01` …, `light_01` … | all | VFX attach points |
 | `build_01` … | engineers, factories, ACUs | build-beam emitters |
 | `reclaim_01` … | Rustborn reclaimers | reclaim-beam emitters; scrap flies to `hold_fill` |
@@ -211,6 +212,19 @@ filled with the faction's default army colour. The faction's card frame is added
 baked in.
 
 ---
+
+### 4.4 The Phase 184 art standard and `farust art-audit`
+`farust art-audit [--units ID,..|--pilots] [--check] [--no-fa]` scores a unit against FA's own
+units of the same role bucket (land, structure, air, naval): triangle count, hard-edge share,
+silhouette detail, texture detail, visible weapon geometry, move-cycle amplitude and clip
+coverage (move, turret aim, recoil / fire, build, death). Thresholds are FA percentiles
+(hard edges and texture detail at the median, the rest at the 25th percentile) computed from
+the local FA install, or read from `data/art_audit/thresholds.json` when there is none
+(`--write-thresholds` refreshes that file; it holds numbers only, no FA data). Units built to
+the standard use the shared kit `src/artkit.py` (hard-edged primitives, a 512² atlas of 4 × 4
+material cells, emboss + AO bake with a dark floor, hand-authored LOD meshes
+`<id>_LOD1..3`, IK leg helpers) and the "Phase 184" section at the end of each faction's
+`*_common.py`. See `docs/PLAN.md` Phase 184 for the recipe and the pitfalls.
 
 ## 5. `farust-content` package layout
 
