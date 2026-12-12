@@ -129,6 +129,87 @@ pub struct GameFacts {
     pub worst_window_tick: u64,
     /// Value lost in [0-5, 5-10, 10-20, 20+] minute bands.
     pub loss_by_band: [i64; 4],
+    /// Phase 138: which new-faction mechanics the player used in this game.
+    pub mech: MechFacts,
+}
+
+/// Phase 138: how much a player used each new-faction mechanic in one game (whole counts;
+/// all zero for a player of an FA faction). Bloom: root seeds planted, biomass sources
+/// built, mutation orders; Rustborn: haulers built, reclaim share of credited mass,
+/// deploy and hardpoint-swap orders; Lattice: field nodes built (not the commander),
+/// phase-gate transit orders. Summed over games in a [`PlayerModel`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MechFacts {
+    pub root_seeds: u32,
+    pub biomass_sources: u32,
+    pub mutations: u32,
+    pub haulers: u32,
+    pub reclaim_permille: u32,
+    pub deploys: u32,
+    pub swaps: u32,
+    pub field_nodes: u32,
+    pub gate_transits: u32,
+}
+
+impl MechFacts {
+    /// The mechanics used, as `faction::AiReact` bits (`FIELD` / `BIOMASS` / `SALVAGE`).
+    pub fn bits(&self) -> u8 {
+        use crate::faction::AiReact;
+        let mut b = 0;
+        if self.root_seeds + self.biomass_sources + self.mutations > 0 {
+            b |= AiReact::BIOMASS;
+        }
+        // A reclaim share (salvage factions only) counts once it is a real part of the
+        // economy (15 %).
+        if self.haulers + self.deploys + self.swaps > 0 || self.reclaim_permille >= 150 {
+            b |= AiReact::SALVAGE;
+        }
+        if self.field_nodes + self.gate_transits > 0 {
+            b |= AiReact::FIELD;
+        }
+        b
+    }
+
+    fn add(&mut self, o: &MechFacts) {
+        self.root_seeds += o.root_seeds;
+        self.biomass_sources += o.biomass_sources;
+        self.mutations += o.mutations;
+        self.haulers += o.haulers;
+        self.reclaim_permille += o.reclaim_permille;
+        self.deploys += o.deploys;
+        self.swaps += o.swaps;
+        self.field_nodes += o.field_nodes;
+        self.gate_transits += o.gate_transits;
+    }
+
+    fn fields(&self) -> [(&'static str, u32); 9] {
+        [
+            ("roots", self.root_seeds),
+            ("biomass", self.biomass_sources),
+            ("mutations", self.mutations),
+            ("haulers", self.haulers),
+            ("reclaim", self.reclaim_permille),
+            ("deploys", self.deploys),
+            ("swaps", self.swaps),
+            ("nodes", self.field_nodes),
+            ("gates", self.gate_transits),
+        ]
+    }
+
+    fn set(&mut self, key: &str, v: u32) {
+        match key {
+            "roots" => self.root_seeds = v,
+            "biomass" => self.biomass_sources = v,
+            "mutations" => self.mutations = v,
+            "haulers" => self.haulers = v,
+            "reclaim" => self.reclaim_permille = v,
+            "deploys" => self.deploys = v,
+            "swaps" => self.swaps = v,
+            "nodes" => self.field_nodes = v,
+            "gates" => self.gate_transits = v,
+            _ => {}
+        }
+    }
 }
 
 pub(crate) fn role_token(role: Role) -> &'static str {
@@ -167,10 +248,13 @@ fn composition_class(u: &crate::skirmish::Unit) -> Option<usize> {
     if u.role.is_structure() || u.role == Role::Commander {
         return None;
     }
+    // Phase 138: hover / amphibious units are land armies (Lattice drones, Bloom beetles,
+    // Aeon hover tanks); only ships count as naval. Counting them as naval made the
+    // predictor expect a fleet from a land army and switched the land counters off.
     Some(match u.domain {
         NavDomain::Air => 1,
-        NavDomain::Naval | NavDomain::Amphibious => 2,
-        NavDomain::Land => 0,
+        NavDomain::Naval => 2,
+        NavDomain::Amphibious | NavDomain::Land => 0,
     })
 }
 
@@ -212,6 +296,8 @@ struct Observer {
     engineer_lost_count: u32,
     loss_windows: BTreeMap<u64, i64>,
     loss_by_band: [i64; 4],
+    /// Phase 138: new-faction mechanic units built (roots, biomass, haulers, nodes).
+    mech: MechFacts,
 }
 
 impl Observer {
@@ -245,6 +331,7 @@ impl Observer {
             engineer_lost_count: 0,
             loss_windows: BTreeMap::new(),
             loss_by_band: [0; 4],
+            mech: MechFacts::default(),
         }
     }
 
@@ -296,6 +383,24 @@ impl Observer {
                 }
                 if u.role == Role::AntiAir && self.first_aa.is_none() {
                     self.first_aa = Some(tick);
+                }
+                // Phase 138: new-faction mechanic units (the commander's own reach /
+                // field / hold come with the faction and say nothing about the player).
+                if u.role != Role::Commander
+                    && let Some(t) = world.catalog().get(&u.type_id)
+                {
+                    let l = &t.ext.layer;
+                    if l.root_seed {
+                        self.mech.root_seeds += 1;
+                    } else if l.biomass_radius > 0 && u.role.is_structure() {
+                        self.mech.biomass_sources += 1;
+                    }
+                    if t.ext.salv.is_hauler {
+                        self.mech.haulers += 1;
+                    }
+                    if l.field.field_radius > 0 {
+                        self.mech.field_nodes += 1;
+                    }
                 }
             }
         }
@@ -428,8 +533,29 @@ pub fn extract_game_facts(rep: &Replay, catalog: Catalog, map: &MapContext, army
             }
         }
     }
+    // Phase 138: new-faction mechanic orders.
+    let mut mech_cmds = MechFacts::default();
+    for c in rep.commands.iter().filter(|c| c.army == army && c.tick < rep.final_tick) {
+        match &c.command {
+            Command::Mutate { .. } => mech_cmds.mutations += 1,
+            Command::Deploy { .. } => mech_cmds.deploys += 1,
+            Command::SwapHardpoint { .. } => mech_cmds.swaps += 1,
+            Command::GateTransit { .. } => mech_cmds.gate_transits += 1,
+            _ => {}
+        }
+    }
     let mut obs = Observer::new(army);
     let (world, _) = rep.resimulate(catalog, map, None, &mut |w| obs.observe(w))?;
+    let mut mech = obs.mech;
+    mech.add(&mech_cmds);
+    // The reclaim share is a mechanic only for a faction whose economy is salvage (every
+    // faction reclaims wrecks; an FA player's reclaim says nothing about haulers).
+    if let Some(a) = world.armies().get(usize::from(army)).filter(|_| world.salvage_rule(army).is_some()) {
+        let credited = a.mass_from_income.max(0) + a.mass_from_reclaim.max(0);
+        if credited > 0 {
+            mech.reclaim_permille = (a.mass_from_reclaim.max(0) as i128 * 1000 / credited as i128) as u32;
+        }
+    }
     let faction_key = world
         .catalog()
         .factions
@@ -487,6 +613,7 @@ pub fn extract_game_facts(rep: &Replay, catalog: Catalog, map: &MapContext, army
         worst_window_mass,
         worst_window_tick,
         loss_by_band: obs.loss_by_band,
+        mech,
     })
 }
 
@@ -708,6 +835,25 @@ pub struct PlayerModel {
     pub attack_target_counts: [u32; 3],
     /// Phase 133: per-cluster prediction histograms, aligned with `clusters`.
     pub cluster_stats: Vec<ClusterPredStats>,
+    /// Phase 138: new-faction mechanic use summed over the games, and in how many games
+    /// each mechanic (`faction::AiReact` bit order: field, biomass, salvage) was used.
+    pub mech_sum: MechFacts,
+    pub mech_games: [u32; 3],
+}
+
+impl PlayerModel {
+    /// Phase 138: the new-faction mechanics this player uses — each one used in at least
+    /// half of the model's games (`faction::AiReact` bits; 0 for an FA-only player).
+    pub fn mechanics_used(&self) -> u8 {
+        use crate::faction::AiReact;
+        let mut b = 0;
+        for (i, bit) in [AiReact::FIELD, AiReact::BIOMASS, AiReact::SALVAGE].into_iter().enumerate() {
+            if self.mech_games[i] > 0 && self.mech_games[i] * 2 >= self.games {
+                b |= bit;
+            }
+        }
+        b
+    }
 }
 
 fn median_sorted(sorted: &[u64]) -> Option<u64> {
@@ -851,6 +997,20 @@ pub fn build_model(profile: &str, facts: &[GameFacts]) -> PlayerModel {
         attack_time_hist,
         attack_target_counts,
         cluster_stats,
+        mech_sum: fs.iter().fold(MechFacts::default(), |mut a, f| {
+            a.add(&f.mech);
+            a
+        }),
+        mech_games: {
+            use crate::faction::AiReact;
+            let mut g = [0u32; 3];
+            for f in &fs {
+                for (i, bit) in [AiReact::FIELD, AiReact::BIOMASS, AiReact::SALVAGE].into_iter().enumerate() {
+                    g[i] += u32::from(f.mech.bits() & bit != 0);
+                }
+            }
+            g
+        },
     }
 }
 
@@ -951,6 +1111,18 @@ impl PlayerModel {
             self.loss_by_band_avg[2],
             self.loss_by_band_avg[3]
         ));
+        // Phase 138: only written when a new-faction mechanic was seen, so the bytes of a
+        // model of FA games (and every replay header holding one) are unchanged.
+        if self.mech_sum != MechFacts::default() || self.mech_games != [0; 3] {
+            let kvs: Vec<String> = self.mech_sum.fields().iter().map(|(k, v)| format!("{k}={v}")).collect();
+            o.push_str(&format!(
+                "mech games={},{},{} {}\n",
+                self.mech_games[0],
+                self.mech_games[1],
+                self.mech_games[2],
+                kvs.join(" ")
+            ));
+        }
         o.push_str("end\n");
         o.into_bytes()
     }
@@ -993,6 +1165,8 @@ impl PlayerModel {
             attack_time_hist: [0; PRED_BINS],
             attack_target_counts: [0; 3],
             cluster_stats: Vec::new(),
+            mech_sum: MechFacts::default(),
+            mech_games: [0; 3],
         };
         let kv = |s: &str, key: &str| -> Option<String> {
             s.split_whitespace().find_map(|p| p.strip_prefix(&format!("{key}=")).map(str::to_string))
@@ -1118,6 +1292,18 @@ impl PlayerModel {
                         let v: Vec<i64> = band.split(',').filter_map(|s| s.parse().ok()).collect();
                         if v.len() == 4 {
                             m.loss_by_band_avg = [v[0], v[1], v[2], v[3]];
+                        }
+                    }
+                }
+                Some("mech") => {
+                    for p in parts {
+                        let Some((k, v)) = p.split_once('=') else { continue };
+                        if k == "games" {
+                            for (i, x) in v.split(',').filter_map(|x| x.parse().ok()).take(3).enumerate() {
+                                m.mech_games[i] = x;
+                            }
+                        } else if let Ok(x) = v.parse() {
+                            m.mech_sum.set(k, x);
                         }
                     }
                 }
@@ -1492,5 +1678,7 @@ pub mod predict;
 pub mod robust;
 pub mod session;
 
+#[cfg(test)]
+mod faction_tests;
 #[cfg(test)]
 pub(crate) mod tests;

@@ -118,6 +118,19 @@ of every phase are in `docs/PLAN.md`.
   or from `.github/workflows/perf-budget.yml`. New `farust cold-start` measures process launch
   to interactive menu (0.51–0.78 s on the Linux RTX 5080 reference machine with 60 FA maps,
   against the 5 s budget). Details in `docs/PERF-BUDGET.md`.
+- **Phase 138: Nemesis for the new factions** (no rules or protocol change, replay format
+  unchanged; partial, see docs/PLAN.md). Nemesis now has its own plan sets for Bloom,
+  Rustborn and Lattice (8 plans each, `data/ai/strategies.txt`). It learns which of their
+  mechanics you use (root networks and biomass, salvage haulers and deploys, control fields
+  and phase gates), and once it knows your style it hunts them: raids and pushes go for
+  haulers, field nodes and root seeds first, and it raids earlier against salvage and
+  biomass players. Hover and amphibious armies (every content faction's land army) are no
+  longer mistaken for navies. A forced `--ai-plan` on a content faction now plays that
+  faction's own plan instead of plain hard; every other AI level plays exactly as before.
+  Measured in seven-faction mirrors against a fixed-plan hard stand-in: Nemesis beats plain
+  hard on the same seeds by 2–8 games of 18 in games 13–15 for every faction, but Phase 134's
+  full exit holds for Rustborn only (hard already beats the stand-in more than half the time
+  for the other six, and Bloom/Lattice end at 72 %/78 %).
 - **Phase 136: Nemesis micro learning** (no rules or protocol change, replay format
   unchanged). After each game against the Nemesis level (with learning on) it now also
   learns how you fight: how often your units step back from an enemy that closes in
