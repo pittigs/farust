@@ -36,6 +36,7 @@ UnitBlueprint {
         AnimationWalk = 'factions/bloom/anims/bloom_stinger_swarm_move.sca',
         Clips = {
             { Name = 'death', File = 'factions/bloom/anims/bloom_stinger_swarm_death.sca', Loop = false },
+            { Name = 'fire', File = 'factions/bloom/anims/bloom_stinger_swarm_fire.sca', Loop = false },
             { Name = 'idle', File = 'factions/bloom/anims/bloom_stinger_swarm_idle.sca', Loop = true },
             { Name = 'move', File = 'factions/bloom/anims/bloom_stinger_swarm_move.sca', Loop = true },
         },
@@ -44,10 +45,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/bloom/audio/voice/bloom_stinger_swarm_select.wav',
     },
-    SizeX = 1.892, SizeY = 0.697, SizeZ = 1.682,
+    SizeX = 1.753, SizeY = 0.38, SizeZ = 1.422,
     Import = {
         Source = 'bloom_stinger_swarm.glb',
-        SourceSha256 = '65f9902292034a607e1d0e8bd15bbf5c1a868e1127a8a4e656b24a95866f993f',
+        SourceSha256 = 'a420c7ce1272f1129c33711b69383de8b4e456b56adba6e1ed612db6ff92cf88',
         Class = 't2',
         Importer = 'farust asset import (Phase 123)',
     },

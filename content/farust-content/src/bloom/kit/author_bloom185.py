@@ -1601,6 +1601,709 @@ def tendril_launcher():
 
 
 # ---------------------------------------------------------------------------------------------
+# Batch 4: air (flyer archetype: seed-pod fuselage, samara wings, root skids)
+# ---------------------------------------------------------------------------------------------
+
+
+def flyer(cy):
+    sp = Spec()
+    sp.rig.add("body", "root", [0.0, cy, 0.0])
+    return sp
+
+
+def fuselage(m, bone, st, lod, mats=None, crest=0.012, step=0.012):
+    """Seed-pod fuselage: overlapping shell bands, `st` = [(z, rx, ry, cy)] nose to tail."""
+    if lod >= 2 and len(st) > 4:
+        st = [st[0]] + st[1:-1][::2] + [st[-1]]
+    bc.shell_bands(m, bone, st, n=bc.pick_lod(lod, 10, 8, 6), crest=crest, step=step,
+                   mats=mats or [bc.C_SHELL_A, bc.C_TRIM, bc.C_DARK])
+
+
+def nose_tail(m, bone, nose, tail, r, lod, spike=0.18):
+    """Ochre thorn nose at `nose` (pointing +Z) and a glowing sap exhaust at `tail`."""
+    ak.cylinder(m, ak.add(nose, [0.0, 0.0, -0.03]), ak.add(nose, [0.0, 0.0, spike]), r, 0.004, bc.C_OCHRE, bone,
+                sides=bc.pick_lod(lod, 6, 5, 4), smooth=ak.SMOOTH_HARD, caps=False)
+    ak.cylinder(m, tail, ak.add(tail, [0.0, 0.0, -0.07]), r * 1.1, r * 0.8, bc.C_SAP, bone, sides=bc.pick_lod(lod, 8, 5, 4),
+                cap_mat=bc.C_SAP)
+    if lod < 2:
+        ak.cylinder(m, ak.add(tail, [0.0, 0.0, 0.015]), ak.add(tail, [0.0, 0.0, -0.015]), r * 1.25, r * 1.25, bc.C_VERD, bone,
+                    sides=bc.pick_lod(lod, 8, 5), smooth=ak.SMOOTH_HARD)
+
+
+def skids(m, bone, x, top_y, z0, z1, lod, r=0.012):
+    """Two root landing skids reaching the ground (y = 0) under the fuselage."""
+    if lod >= 2:
+        return
+    for sx in (1.0, -1.0):
+        ak.tube(m, [[sx * x * 0.7, top_y, z0], [sx * x, top_y * 0.3, (z0 + z1) * 0.5 + 0.04], [sx * x, 0.0, (z0 + z1) * 0.5],
+                    [sx * x * 0.9, top_y * 0.08, z1]], [r, r * 0.85, r * 0.75, r * 0.5], bc.C_ROOT, bone, sides=bc.pick_lod(lod, 4, 3),
+                smooth=40.0)
+
+
+def gun_pod(m, i, p0, p1, r, lod, pod_bone="body"):
+    """Breech pod (`pod_bone`) and a thin seed barrel on `barrel_NN` from `p0` to `p1` (+Z)."""
+    d = ak.norm(ak.sub(p1, p0))
+    base = ak.sub(p0, ak.mul(d, r * 9.0))
+    if lod < 2:
+        ak.lathe(m, ak.Frame(base, [1.0, 0.0, 0.0], d, [0.0, -1.0, 0.0]),
+                 [(0.0, r * 0.9), (r * 2.0, r * 2.8), (r * 8.0, r * 3.0), (r * 11.0, r * 1.9)], bc.C_SHELL_A, pod_bone,
+                 sides=bc.pick_lod(lod, 8, 6), smooth=36.0, mats=[bc.C_VERD, bc.C_SHELL_A, bc.C_VERD])
+    b = "barrel_%02d" % i
+    if lod == 0:
+        ak.barrel(m, p0, p1, r, bc.C_BARREL, b, sides=6, collars=((0.15, 1.6, r * 1.4), (0.6, 1.35, r)), collar_mat=bc.C_VERD)
+        ak.cylinder(m, ak.add(p1, ak.mul(d, -0.03)), ak.add(p1, ak.mul(d, 0.012)), r * 1.7, r * 1.15, bc.C_OCHRE, b, sides=6,
+                    smooth=ak.SMOOTH_HARD)
+    else:
+        ak.cylinder(m, p0, p1, r * 1.05, r * 0.95, bc.C_BARREL, b, sides=4, caps=False)
+
+
+def wing_ribs(m, bone, fr, sx, span, chord, sweep, lod, fracs=(0.33, 0.66), mat=None, thick=0.016):
+    """Dark cross ribs over a `bc.wing185` plate (frame `fr`), at `fracs` of the span (LOD0/1)."""
+    if lod >= 2:
+        return
+    for f in fracs:
+        x = sx * span * f
+        lead = chord * 0.55 - f * (chord * 0.5 + sweep)  # the bc.wing185 leading edge
+        trail = -chord * 0.45 - sweep * f
+        ak.cylinder(m, fr.p(x, thick * 0.6, lead * 0.92), fr.p(x, thick * 0.6, trail * 0.95), thick * 0.55, thick * 0.4,
+                    mat or bc.C_DARK, bone, sides=3, smooth=ak.SMOOTH_HARD, caps=False)
+
+
+def offset_into(m, sub, off):
+    """Appends the faces of `sub` to `m`, moved by `off`."""
+    for f in sub.faces:
+        m.faces.append(tuple([ak.add(p, off) for p in f[:3]]) + f[3:])
+
+
+def gun_bones(rig, guns, parent="body"):
+    for i, (p0, p1) in enumerate(guns):
+        rig.add("barrel_%02d" % (i + 1), parent, p0)
+        rig.add("muzzle_%02d" % (i + 1), "barrel_%02d" % (i + 1), p1)
+
+
+def air_clips(sp, wings, period=1.0, flex=11.0, roll=12.0, bob=0.03, fire=True, extra=None, death_drop=0.15, scale=1.0):
+    """Idle hover, samara cruise (wing beat, bank and bob), fire kick, falling death. `wings` =
+    [(bone, sx, phase)]."""
+    rig = sp.rig
+    extra = extra or {}
+
+    def ex(name, t):
+        fn = extra.get(name)
+        return fn(t) if fn else {}
+
+    def beat(amp, w):
+        return {b: rig.pose(b, q=ak.qeuler(roll=sx * R(amp) * math.sin(w + ph))) for b, sx, ph in wings}
+
+    def idle(t):
+        w = 2.0 * math.pi * t / 3.0
+        p = beat(4.0, w + 0.5)
+        p["body"] = rig.pose("body", [0.0, bob * 0.4 * math.sin(w), 0.0], ak.qeuler(pitch=R(1.5) * math.sin(w), roll=R(2.5) * math.sin(w)))
+        p.update(ex("idle", t))
+        return p
+
+    def move(t):
+        w = 2.0 * math.pi * t / period
+        p = beat(flex, 2.0 * w - 0.4)
+        p["body"] = rig.pose("body", [bob * 0.7 * math.sin(w), bob * math.cos(2.0 * w), 0.0],
+                             ak.qeuler(pitch=R(3.0), roll=R(roll) * math.sin(w)))
+        p.update(ex("move", t))
+        return p
+
+    def fire_pose(t, dur=0.45):
+        k = ak.kick(t, dur, 0.2)
+        p = beat(-5.0 * k, math.pi / 2.0)
+        p["body"] = rig.pose("body", [0.0, 0.01 * k * scale, -0.04 * k * scale], ak.qeuler(pitch=R(3.0) * k))
+        p.update(ex("fire", t))
+        return p
+
+    def death(t, dur=1.3):
+        k = ak.smoothstep(t / dur)
+        p = {b: rig.pose(b, q=ak.qeuler(roll=-sx * R(24.0 + 8.0 * i) * k)) for i, (b, sx, _) in enumerate(wings)}
+        p["body"] = rig.pose("body", [0.05 * k * scale, -death_drop * k, 0.0],
+                             ak.qeuler(pitch=-R(16.0) * k, yaw=R(18.0) * k, roll=R(34.0) * k))
+        p.update(ex("death", t))
+        return p
+
+    out = [("idle", 3.0, idle), ("move", period, move)]
+    if fire:
+        out.append(("fire", 0.45, fire_pose))
+    out.append(("death", 1.3, death))
+    sp.clip_list = out
+
+
+@unit("bloom_dragonfly", "t1", 8100, gains={bc.C_SHELL_A: 0.85})
+def dragonfly():
+    """T1 air scout: a long slim pod with two pairs of narrow samara vanes, a large seed-glass
+    sensor eye at the nose, a whip antenna and a long segmented tail spike."""
+    cy = 0.18
+    sp = flyer(cy)
+    rig = sp.rig
+    wings = []
+    for name, sx, z, ph in (("wing_fl", 1.0, 0.2, 0.0), ("wing_fr", -1.0, 0.2, 0.0), ("wing_rl", 1.0, 0.03, 1.6),
+                            ("wing_rr", -1.0, 0.03, 1.6)):
+        rig.add(name, "body", [sx * 0.06, cy + 0.03, z])
+        wings.append((name, sx, ph))
+    rig.add("tail", "body", [0.0, cy, -0.4])
+
+    def body(m, lod):
+        st = [(0.52, 0.03, 0.03, cy), (0.4, 0.07, 0.065, cy + 0.005), (0.22, 0.085, 0.075, cy + 0.01), (0.0, 0.075, 0.07, cy + 0.01),
+              (-0.2, 0.06, 0.055, cy + 0.005), (-0.4, 0.035, 0.035, cy)]
+        fuselage(m, "body", st, lod, mats=[bc.C_SHELL_A, bc.C_DARK, bc.C_SHELL_C])
+        ak.cylinder(m, [0.0, cy, 0.49], [0.0, cy, 0.62], 0.03, 0.004, bc.C_OCHRE, "body", sides=bc.pick_lod(lod, 6, 5, 4),
+                    smooth=ak.SMOOTH_HARD, caps=False)
+        bc.blister(m, [0.0, cy + 0.045, 0.34], 0.06, "body", axis=(0.0, 0.6, 1.0), lod=min(lod, 1))
+        if lod < 2:
+            ak.tube(m, [[0.0, cy + 0.07, 0.2], [0.0, cy + 0.2, 0.3], [0.0, cy + 0.3, 0.46]], [0.008, 0.006, 0.003], bc.C_VERD, "body",
+                    sides=3, smooth=40.0)
+            ak.box(m, ak.Frame([0.0, cy + 0.075, 0.02]), 0.035, 0.012, 0.12, bc.C_OCHRE, "body", bevel=0.005 if lod == 0 else 0.0,
+                   trim=bc.C_DARK, taper=(0.6, 0.8))
+        skids(m, "body", 0.05, cy - 0.05, 0.16, -0.14, lod)
+
+    def vanes(m, lod):
+        for name, sx, _ in wings:
+            front = name.startswith("wing_f")
+            fr = bc.wing185(m, name, rig.gpos[name], sx, 0.66 if front else 0.56, 0.22 if front else 0.18, 0.08, lod,
+                            mat=bc.C_FROND_B, roll=0.06 if front else 0.1, tip_hook=front)
+            wing_ribs(m, name, fr, sx, 0.66 if front else 0.56, 0.22 if front else 0.18, 0.08, lod, fracs=(0.35, 0.7))
+
+    def tail(m, lod):
+        t0 = rig.gpos["tail"]
+        pts = [t0, [0.0, cy + 0.02, -0.58], [0.0, cy + 0.05, -0.78]]
+        ak.tube(m, pts, [0.03, 0.022, 0.012], bc.C_SHELL_C, "tail", sides=bc.pick_lod(lod, 6, 4, 3), smooth=ak.SMOOTH_HARD)
+        if lod < 2:
+            for k in range(3):
+                q = ak.vlerp(pts[0], pts[2], 0.2 + 0.25 * k)
+                ak.cylinder(m, ak.add(q, [0, 0, 0.01]), ak.add(q, [0, 0, -0.01]), 0.034 - 0.006 * k, 0.034 - 0.006 * k,
+                            bc.C_OCHRE if k % 2 else bc.C_DARK, "tail", sides=bc.pick_lod(lod, 6, 4), smooth=ak.SMOOTH_HARD)
+            for sx in (1.0, -1.0):
+                fr = ak.Frame.at([0.0, cy + 0.05, -0.72], roll=sx * 0.5)
+                o = [(0.0, 0.05), (0.0, -0.05), (sx * 0.1, -0.09), (sx * 0.11, -0.03)]
+                ak.plate(m, fr, o if sx > 0 else [(a, b) for (a, b) in reversed(o)], 0.01, bc.C_FROND_B, "tail", rim=bc.C_DARK)
+
+    sp.parts += [body, vanes, tail]
+    air_clips(sp, wings, period=0.8, flex=14.0, roll=10.0, bob=0.03, fire=False,
+              extra={"move": lambda t: {"tail": rig.pose("tail", q=ak.qeuler(yaw=R(8.0) * math.sin(2 * math.pi * t / 0.8)))},
+                     "idle": lambda t: {"tail": rig.pose("tail", q=ak.qeuler(pitch=R(3.0) * math.sin(2 * math.pi * t / 3.0)))}})
+    return sp
+
+
+@unit("bloom_dropper", "t1", 8200, gains={bc.C_SHELL_A: 0.8})
+def dropper():
+    """T1 bomber: a fat seed belly on short broad samara wings with a downward drop calyx."""
+    cy = 0.3
+    sp = flyer(cy)
+    rig = sp.rig
+    wings = [("wing_l", 1.0, 0.0), ("wing_r", -1.0, 0.0)]
+    rig.add("wing_l", "body", [0.15, cy + 0.06, 0.04])
+    rig.add("wing_r", "body", [-0.15, cy + 0.06, 0.04])
+    rig.add("barrel", "body", [0.0, cy - 0.14, 0.0])
+    rig.add("muzzle_01", "barrel", [0.0, 0.02, 0.0])
+
+    def body(m, lod):
+        st = [(0.44, 0.06, 0.05, cy), (0.32, 0.16, 0.13, cy + 0.005), (0.12, 0.22, 0.18, cy), (-0.1, 0.21, 0.17, cy),
+              (-0.28, 0.15, 0.12, cy + 0.01), (-0.42, 0.05, 0.05, cy + 0.01)]
+        fuselage(m, "body", st, lod, mats=[bc.C_SHELL_A, bc.C_SHELL_C, bc.C_DARK])
+        nose_tail(m, "body", [0.0, cy, 0.44], [0.0, cy + 0.01, -0.43], 0.04, lod, spike=0.12)
+        bc.blister(m, [0.0, cy + 0.15, 0.22], 0.06, "body", axis=(0.0, 0.8, 1.0), lod=min(lod, 1))
+        bc.dorsal_plate185(m, "body", cy + 0.17, -0.06, 0.16, 0.36, lod, mat=bc.C_FROND_B)
+        if lod < 2:
+            for sx in (1.0, -1.0):
+                fr = ak.Frame.at([sx * 0.04, cy + 0.06, -0.38], roll=sx * 0.6)
+                o = [(0.0, 0.06), (0.0, -0.06), (sx * 0.16, -0.12), (sx * 0.17, -0.04)]
+                ak.plate(m, fr, o if sx > 0 else [(a, b) for (a, b) in reversed(o)], 0.012, bc.C_FROND, "body", rim=bc.C_DARK)
+
+    def wings_fn(m, lod):
+        for name, sx, _ in wings:
+            fr = bc.wing185(m, name, rig.gpos[name], sx, 0.62, 0.32, 0.18, lod, mat=bc.C_FROND_B, roll=0.12)
+            wing_ribs(m, name, fr, sx, 0.62, 0.32, 0.18, lod, fracs=(0.3, 0.55, 0.8), thick=0.03)
+
+    def calyx(m, lod):
+        bc.calyx185(m, [0.0, cy - 0.1, 0.0], (0.0, -1.0, 0.0), 0.13, 0.17, "barrel", lod, petals=bc.pick_lod(lod, 5, 4, 0))
+        if lod < 2:
+            for k in range(3):
+                az = 2.0 * math.pi * k / 3.0
+                ak.tube(m, [bc.radial(az, 0.16, cy - 0.06), bc.radial(az, 0.17, cy - 0.16), bc.radial(az, 0.12, cy - 0.26)],
+                        [0.016, 0.014, 0.01], bc.C_VERD, "body", sides=4, smooth=40.0)
+
+    sp.parts += [body, wings_fn, calyx]
+    air_clips(sp, wings, period=1.1, flex=12.0, roll=10.0, bob=0.035,
+              extra={"fire": lambda t: {"barrel": rig.pose("barrel", [0.0, 0.03 * ak.kick(t, 0.45, 0.15), 0.0])}})
+    return sp
+
+
+@unit("bloom_sky_pod", "t1", 8300, gains={bc.C_SHELL_A: 0.8, bc.C_SHELL_B: 0.5})
+def sky_pod():
+    """T1 transport: a banded gas bladder with a team saddle, four small stabiliser vanes and an
+    open root cradle hanging beneath, swinging as it flies."""
+    cy = 0.56
+    sp = flyer(cy)
+    rig = sp.rig
+    wings = []
+    for name, sx, z, ph in (("wing_fl", 1.0, 0.22, 0.0), ("wing_fr", -1.0, 0.22, 0.0), ("wing_rl", 1.0, -0.22, 1.2),
+                            ("wing_rr", -1.0, -0.22, 1.2)):
+        rig.add(name, "body", [sx * 0.22, cy + 0.02, z])
+        wings.append((name, sx, ph))
+    rig.add("cradle", "body", [0.0, cy - 0.24, 0.0])
+
+    def bladder(m, lod):
+        bc.pod185(m, "body", [0.0, cy, 0.0], 0.26, 0.84, lod, axis=(0.0, 0.0, 1.0),
+                  mats=[bc.C_VERD, bc.C_SHELL_B, bc.C_SHELL_A, bc.C_SHELL_B, bc.C_VERD])
+        if lod < 2:
+            for i, z in enumerate((-0.3, -0.15, 0.0, 0.15, 0.3) if lod == 0 else (-0.2, 0.0, 0.2)):
+                rz = 0.27 * math.sqrt(max(0.2, 1.0 - (z / 0.44) ** 2))
+                ak.cylinder(m, [0.0, cy, z - 0.02], [0.0, cy, z + 0.02], rz, rz, (bc.C_VERD, bc.C_DARK)[i % 2] if z else bc.C_OCHRE, "body",
+                            sides=bc.pick_lod(lod, 10, 8), smooth=ak.SMOOTH_HARD, caps=False)
+            bc.blister(m, [0.0, cy + 0.06, 0.4], 0.05, "body", axis=(0.0, 0.4, 1.0), lod=lod)
+        ak.box(m, ak.Frame.at([0.0, cy + 0.25, 0.0]), 0.1, 0.025, 0.28, bc.C_FROND, "body", bevel=0.012 if lod == 0 else 0.0,
+               trim=bc.C_VERD, taper=(0.75, 0.85))
+        ak.cylinder(m, [0.0, cy, -0.42], [0.0, cy, -0.5], 0.05, 0.035, bc.C_SAP, "body", sides=bc.pick_lod(lod, 6, 5, 4))
+
+    def vanes(m, lod):
+        for name, sx, _ in wings:
+            bc.wing185(m, name, rig.gpos[name], sx, 0.24, 0.13, 0.04, lod, mat=bc.C_FROND_B, roll=0.0, tip_hook=False)
+
+    def cradle(m, lod):
+        n = bc.pick_lod(lod, 3, 3, 2)
+        for k in range(n):
+            z = -0.24 + 0.48 * k / (n - 1)
+            pts = [[0.17, cy - 0.16, z], [0.19, 0.16, z], [0.0, 0.02, z], [-0.19, 0.16, z], [-0.17, cy - 0.16, z]]
+            ak.tube(m, pts, [0.022] * 5, bc.C_ROOT, "cradle", sides=bc.pick_lod(lod, 5, 4, 3), smooth=40.0)
+        for x, y in ((0.0, 0.02), (0.15, 0.2), (-0.15, 0.2)):
+            if lod >= 2 and x:
+                continue
+            ak.cylinder(m, [x, y, -0.28], [x, y, 0.28], 0.018, 0.018, bc.C_SINEW, "cradle", sides=bc.pick_lod(lod, 5, 4, 3),
+                        smooth=40.0, caps=False)
+        if lod == 0:
+            bc.pod185(m, "cradle", [0.0, 0.14, 0.0], 0.09, 0.3, lod, axis=(0.0, 0.0, 1.0),
+                      mats=[bc.C_OCHRE, bc.C_SHELL_B, bc.C_SAP, bc.C_SHELL_B, bc.C_OCHRE])
+
+    sp.parts += [bladder, vanes, cradle]
+    air_clips(sp, wings, period=1.6, flex=10.0, roll=6.0, bob=0.04, fire=False,
+              extra={"move": lambda t: {"cradle": rig.pose("cradle", q=ak.qeuler(pitch=R(7.0) * math.sin(2 * math.pi * t / 1.6)))},
+                     "idle": lambda t: {"cradle": rig.pose("cradle", q=ak.qeuler(roll=R(3.0) * math.sin(2 * math.pi * t / 3.0)))}})
+    return sp
+
+
+@unit("bloom_stinger_swarm", "t2", 8400, gains={bc.C_SHELL_A: 0.65, bc.C_SHELL_C: 0.6})
+def stinger_swarm():
+    """T2 gunship: three small pod gliders in a tight triangle joined by glowing sap tendrils;
+    each pod carries a thorn gun and flies a little out of step with the others."""
+    cy = 0.24
+    sp = flyer(cy)
+    rig = sp.rig
+    pods = [("pod_01", [0.0, cy + 0.04, 0.36]), ("pod_02", [0.38, cy, -0.24]), ("pod_03", [-0.38, cy, -0.24])]
+    wings = []
+    for i, (name, c) in enumerate(pods):
+        rig.add(name, "body", c)
+        rig.add("barrel_%02d" % (i + 1), name, [c[0], c[1] - 0.06, c[2] + 0.1])
+        rig.add("muzzle_%02d" % (i + 1), "barrel_%02d" % (i + 1), [c[0], c[1] - 0.06, c[2] + 0.44])
+
+    def pod(m, lod):
+        for i, (name, c) in enumerate(pods):
+            x, y, z = c
+            st = [(z + 0.3, 0.03, 0.03, y), (z + 0.2, 0.075, 0.065, y + 0.005), (z + 0.02, 0.09, 0.08, y + 0.01),
+                  (z - 0.16, 0.07, 0.06, y + 0.005), (z - 0.3, 0.03, 0.03, y)]
+            # shell_bands is centred on x = 0: build each pod at the origin, then move it into place.
+            sub = ak.HMesh(rig)
+            fuselage(sub, name, [(zz - z, rx, ry, yy) for (zz, rx, ry, yy) in st], lod, mats=[bc.C_SHELL_A, bc.C_DARK, bc.C_SHELL_C])
+            offset_into(m, sub, [x, 0.0, z])
+            nose_tail(m, name, [x, y, z + 0.28], [x, y + 0.005, z - 0.3], 0.03, lod, spike=0.1)
+            if lod < 2:
+                bc.blister(m, [x, y + 0.06, z + 0.12], 0.04, name, axis=(0.0, 0.8, 1.0), lod=lod)
+            if lod < 2:
+                ak.box(m, ak.Frame([x, y + 0.08, z - 0.08]), 0.055, 0.01, 0.15, bc.C_FROND, name, bevel=0.004 if lod == 0 else 0.0,
+                       trim=bc.C_VERD, taper=(0.6, 0.8))
+            for sx in (1.0, -1.0):
+                fr = bc.wing185(m, name, [x + sx * 0.07, y + 0.03, z + 0.02], sx, 0.4, 0.2, 0.12, lod, mat=bc.C_FROND_B,
+                                roll=0.12, tip_hook=lod == 0, spar=lod < 2)
+                wing_ribs(m, name, fr, sx, 0.4, 0.2, 0.12, lod, fracs=(0.45, 0.8) if lod == 0 else (0.6,), thick=0.026)
+            gun_pod(m, i + 1, [x, y - 0.06, z + 0.1], [x, y - 0.06, z + 0.44], 0.014, lod, pod_bone=name)
+            if lod < 2:
+                for sx in (1.0, -1.0):
+                    ak.tube(m, [[x + sx * 0.04, y - 0.06, z + 0.06], [x + sx * 0.06, 0.0, z]], [0.01, 0.007], bc.C_ROOT, name,
+                            sides=3, smooth=40.0)
+
+    def tendrils(m, lod):
+        # Seed-glass web stretched between the three pods (the swarm reads as one body).
+        web = [ak.add(c, [0.0, -0.03, 0.0]) for _, c in pods]
+        ak.prism(m, ak.WORLD, [(p[0], p[2]) for p in (web[0], web[2], web[1])], cy - 0.04, cy - 0.025, bc.C_GLASS, bc.C_GLASS, "body",
+                 bottom=True)
+        if lod >= 2:
+            return
+        for a, b in ((0, 1), (1, 2), (2, 0)):
+            pa, pb = pods[a][1], pods[b][1]
+            mid = ak.add(ak.vlerp(pa, pb, 0.5), [0.0, -0.05, 0.0])
+            ak.tube(m, [pa, mid, pb], [0.012, 0.016, 0.012], bc.C_SAP, "body", sides=bc.pick_lod(lod, 5, 4), smooth=40.0)
+
+    sp.parts += [pod, tendrils]
+    period = 1.0
+
+    def pods_move(amp, per):
+        return lambda t: {name: rig.pose(name, [0.0, 0.03 * math.sin(2 * math.pi * t / per + i * 2.1), 0.0],
+                                         ak.qeuler(roll=R(amp) * math.sin(2 * math.pi * t / per + i * 2.1)))
+                          for i, (name, _) in enumerate(pods)}
+
+    air_clips(sp, [], period=period, roll=8.0, bob=0.03, extra={"move": pods_move(12.0, period), "idle": pods_move(4.0, 3.0)})
+    return sp
+
+
+def mirror(o, sx):
+    """Outline for side `sx` (convex, counter-clockwise for +x; mirrored and reversed for -x)."""
+    return o if sx > 0 else [(-a, b) for (a, b) in reversed(o)]
+
+
+@unit("bloom_pollen_bomber", "t2", 8500, gains={bc.C_SHELL_A: 0.7})
+def pollen_bomber():
+    """T2 torpedo bomber: low, flat and wide wing on a short flat fuselage, with a long seed
+    torpedo slung under the belly (ochre warhead, frond fins)."""
+    cy = 0.24
+    sp = flyer(cy)
+    rig = sp.rig
+    wings = [("wing_l", 1.0, 0.0), ("wing_r", -1.0, 0.0)]
+    rig.add("wing_l", "body", [0.17, cy + 0.02, 0.06])
+    rig.add("wing_r", "body", [-0.17, cy + 0.02, 0.06])
+    rig.add("barrel", "body", [0.0, cy - 0.13, 0.0])
+    rig.add("muzzle_01", "barrel", [0.0, cy - 0.13, 0.62])
+
+    def body(m, lod):
+        st = [(0.6, 0.05, 0.04, cy), (0.44, 0.14, 0.08, cy), (0.18, 0.2, 0.1, cy), (-0.14, 0.19, 0.09, cy), (-0.4, 0.11, 0.06, cy),
+              (-0.56, 0.04, 0.04, cy)]
+        fuselage(m, "body", st, lod, mats=[bc.C_SHELL_A, bc.C_SHELL_C, bc.C_DARK])
+        nose_tail(m, "body", [0.0, cy, 0.6], [0.0, cy, -0.56], 0.035, lod, spike=0.12)
+        bc.blister(m, [0.0, cy + 0.08, 0.36], 0.05, "body", axis=(0.0, 0.6, 1.0), lod=min(lod, 1))
+        bc.dorsal_plate185(m, "body", cy + 0.1, -0.1, 0.12, 0.42, lod, mat=bc.C_FROND)
+        if lod < 2:
+            for sx in (1.0, -1.0):
+                ak.cylinder(m, [sx * 0.2, cy, -0.24], [sx * 0.2, cy, -0.36], 0.045, 0.035, bc.C_SAP, "body", sides=bc.pick_lod(lod, 6, 5),
+                            cap_mat=bc.C_SAP)
+                ak.cylinder(m, [sx * 0.2, cy, -0.06], [sx * 0.2, cy, -0.25], 0.05, 0.05, bc.C_SHELL_C, "body",
+                            sides=bc.pick_lod(lod, 6, 5), smooth=ak.SMOOTH_HARD)
+
+    def wing(m, lod):
+        for name, sx, _ in wings:
+            fr = bc.wing185(m, name, rig.gpos[name], sx, 1.05, 0.5, 0.32, lod, mat=bc.C_FROND_B, roll=0.03, thick=0.02)
+            wing_ribs(m, name, fr, sx, 1.05, 0.5, 0.32, lod, fracs=(0.25, 0.5, 0.75), thick=0.035)
+
+    def torpedo(m, lod):
+        bc.pod185(m, "barrel", [0.0, cy - 0.13, 0.04], 0.075, 1.0, lod, axis=(0.0, 0.0, 1.0),
+                  mats=[bc.C_SHELL_B, bc.C_SHELL_A, bc.C_DARK, bc.C_SHELL_A, bc.C_OCHRE])
+        if lod < 2:
+            for k in range(4 if lod == 0 else 2):
+                az = math.pi / 4.0 + 2.0 * math.pi * k / 4.0
+                fr = ak.Frame.at([0.0, cy - 0.13, -0.4], roll=az)
+                ak.plate(m, fr, [(0.0, 0.08), (0.0, -0.06), (0.1, -0.1), (0.1, -0.02)], 0.01, bc.C_FROND_B, "barrel", rim=bc.C_DARK)
+            for z in (-0.1, 0.25):
+                ak.tube(m, [[0.0, cy - 0.06, z], [0.0, cy - 0.09, z]], [0.02, 0.02], bc.C_VERD, "body", sides=4)
+        skids(m, "body", 0.14, cy - 0.06, 0.24, -0.2, lod)
+
+    sp.parts += [body, wing, torpedo]
+    air_clips(sp, wings, period=1.3, flex=7.0, roll=9.0, bob=0.04, scale=1.6,
+              extra={"fire": lambda t: {"barrel": rig.pose("barrel", [0.0, -0.08 * ak.kick(t, 0.45, 0.1), 0.0])}})
+    return sp
+
+
+@unit("bloom_glider", "t2", 8600, gains={bc.C_SHELL_A: 0.65, bc.C_SHELL_C: 0.62})
+def glider():
+    """T2 fighter-bomber: one very wide gliding-seed wing (a crescent of translucent seed glass
+    over bark ribs, frond outer panels) with the seed body and its guns at the centre."""
+    cy = 0.22
+    sp = flyer(cy)
+    rig = sp.rig
+    wings = [("wing_l", 1.0, 0.0), ("wing_r", -1.0, 0.0)]
+    rig.add("wing_l", "body", [0.12, cy + 0.04, 0.0])
+    rig.add("wing_r", "body", [-0.12, cy + 0.04, 0.0])
+    gun_bones(rig, [([0.07, cy - 0.06, 0.22], [0.07, cy - 0.06, 0.66]), ([-0.07, cy - 0.06, 0.22], [-0.07, cy - 0.06, 0.66])])
+
+    def seed(m, lod):
+        bc.pod185(m, "body", [0.0, cy, 0.04], 0.15, 0.62, lod, axis=(0.0, 0.0, 1.0),
+                  mats=[bc.C_OCHRE, bc.C_SHELL_A, bc.C_SHELL_B, bc.C_SHELL_A, bc.C_DARK])
+        bc.blister(m, [0.0, cy + 0.11, 0.12], 0.06, "body", axis=(0.0, 0.8, 1.0), lod=min(lod, 1))
+        for i, sx in ((1, 1.0), (2, -1.0)):
+            gun_pod(m, i, [sx * 0.07, cy - 0.06, 0.22], [sx * 0.07, cy - 0.06, 0.66], 0.016, lod)
+        skids(m, "body", 0.08, cy - 0.1, 0.18, -0.16, lod)
+
+    def wing(m, lod):
+        segs = [
+            ([(0.0, 0.3), (0.0, -0.22), (0.46, -0.26), (0.46, 0.3)], bc.C_GLASS),
+            ([(0.46, 0.3), (0.46, -0.26), (0.96, -0.34), (0.96, 0.18)], bc.C_FROND_B),
+            ([(0.96, 0.18), (0.96, -0.34), (1.3, -0.5), (1.32, -0.14)], bc.C_SHELL_C),
+        ]
+        for name, sx, _ in wings:
+            fr = ak.Frame.at(rig.gpos[name], roll=sx * 0.1)
+            for k, (o, mat) in enumerate(segs):
+                o = [(sx * a, b) for (a, b) in o]
+                if sx < 0:
+                    o = list(reversed(o))
+                ak.plate(m, fr, o, 0.018, mat, name, rim=bc.C_DARK, bevel=0.006 if lod == 0 else 0.0)
+            # Leading-edge spar and the ribs between the panels.
+            le = [fr.p(0.0, 0.012, 0.3), fr.p(sx * 0.46, 0.012, 0.3), fr.p(sx * 0.96, 0.012, 0.18), fr.p(sx * 1.32, 0.012, -0.14)]
+            if lod >= 2:
+                le = [le[0], le[2], le[3]]
+            ak.tube(m, le, [0.03, 0.026, 0.02, 0.012][:len(le)], bc.C_SHELL_C, name, sides=bc.pick_lod(lod, 5, 4, 3),
+                    smooth=ak.SMOOTH_HARD)
+            if lod < 2:
+                for x0, z0, z1 in ((0.46, 0.3, -0.26), (0.96, 0.18, -0.34)):
+                    ak.cylinder(m, fr.p(sx * x0, 0.012, z0), fr.p(sx * x0, 0.012, z1), 0.02, 0.014, bc.C_SHELL_B, name, sides=4,
+                                smooth=ak.SMOOTH_HARD, caps=False)
+                for x0 in (0.22, 0.72):
+                    ak.cylinder(m, fr.p(sx * x0, 0.012, 0.28), fr.p(sx * x0, 0.012, -0.26), 0.012, 0.008, bc.C_DARK, name, sides=3,
+                                smooth=ak.SMOOTH_HARD, caps=False)
+                if lod == 0:
+                    ak.cylinder(m, fr.p(sx * 1.28, 0.01, -0.3), fr.p(sx * 1.4, 0.01, -0.62), 0.016, 0.002, bc.C_OCHRE, name, sides=4,
+                                smooth=ak.SMOOTH_HARD, caps=False)
+
+    sp.parts += [seed, wing]
+    air_clips(sp, wings, period=1.6, flex=8.0, roll=14.0, bob=0.04, scale=1.6)
+    return sp
+
+
+@unit("bloom_monarch", "t3", 8700, gains={bc.C_SHELL_A: 0.75})
+def monarch():
+    """T3 interceptor: the fastest Bloom outline: a long needle seed fuselage with long paired
+    sail wings swept far back, small frond canards and twin ochre tail spikes."""
+    cy = 0.24
+    sp = flyer(cy)
+    rig = sp.rig
+    wings = [("wing_l", 1.0, 0.0), ("wing_r", -1.0, 0.0), ("canard_l", 1.0, 0.8), ("canard_r", -1.0, 0.8)]
+    rig.add("wing_l", "body", [0.13, cy + 0.03, 0.2])
+    rig.add("wing_r", "body", [-0.13, cy + 0.03, 0.2])
+    rig.add("canard_l", "body", [0.08, cy + 0.02, 0.72])
+    rig.add("canard_r", "body", [-0.08, cy + 0.02, 0.72])
+    gun_bones(rig, [([0.2, cy - 0.03, 0.42], [0.2, cy - 0.03, 0.98]), ([-0.2, cy - 0.03, 0.42], [-0.2, cy - 0.03, 0.98])])
+
+    def body(m, lod):
+        st = [(1.08, 0.04, 0.04, cy), (0.88, 0.1, 0.085, cy), (0.55, 0.15, 0.12, cy + 0.01), (0.15, 0.17, 0.13, cy + 0.01),
+              (-0.25, 0.14, 0.11, cy), (-0.65, 0.09, 0.075, cy), (-0.98, 0.04, 0.04, cy)]
+        fuselage(m, "body", st, lod, mats=[bc.C_SHELL_A, bc.C_DARK, bc.C_SHELL_C, bc.C_TRIM])
+        nose_tail(m, "body", [0.0, cy, 1.07], [0.0, cy, -0.98], 0.035, lod, spike=0.22)
+        bc.blister(m, [0.0, cy + 0.11, 0.62], 0.065, "body", axis=(0.0, 0.5, 1.0), lod=min(lod, 1))
+        bc.dorsal_plate185(m, "body", cy + 0.13, -0.15, 0.08, 0.5, lod, mat=bc.C_FROND_B)
+        for i, sx in ((1, 1.0), (2, -1.0)):
+            gun_pod(m, i, [sx * 0.2, cy - 0.03, 0.42], [sx * 0.2, cy - 0.03, 0.98], 0.018, lod)
+        if lod < 2:
+            for sx in (1.0, -1.0):
+                ak.cylinder(m, [sx * 0.06, cy + 0.04, -0.8], [sx * 0.2, cy + 0.12, -1.22], 0.035, 0.003, bc.C_OCHRE, "body", sides=5,
+                            smooth=ak.SMOOTH_HARD, caps=False)
+                fr = ak.Frame.at([sx * 0.05, cy + 0.05, -0.72], roll=sx * 0.9)
+                ak.plate(m, fr, mirror([(0.0, 0.14), (0.0, -0.12), (0.2, -0.24), (0.22, -0.1)], sx), 0.014, bc.C_FROND_B, "body",
+                         rim=bc.C_DARK)
+        skids(m, "body", 0.1, cy - 0.08, 0.36, -0.3, lod, r=0.016)
+
+    def wing(m, lod):
+        for name, sx, _ in wings:
+            if name.startswith("wing"):
+                fr = bc.wing185(m, name, rig.gpos[name], sx, 1.4, 0.46, 0.95, lod, mat=bc.C_FROND_B, roll=0.04, thick=0.022)
+                wing_ribs(m, name, fr, sx, 1.4, 0.46, 0.95, lod, fracs=(0.2, 0.4, 0.6, 0.8) if lod == 0 else (0.35, 0.7), thick=0.038)
+            else:
+                bc.wing185(m, name, rig.gpos[name], sx, 0.3, 0.14, 0.12, lod, mat=bc.C_SHELL_C, roll=0.0, tip_hook=False, thick=0.016)
+
+    sp.parts += [body, wing]
+    air_clips(sp, wings, period=0.9, flex=6.0, roll=16.0, bob=0.04, scale=2.0)
+    return sp
+
+
+@unit("bloom_blight_bomber", "t3", 8800, gains={bc.C_SHELL_A: 0.7})
+def blight_bomber():
+    """T3 strategic bomber: a broad flying wing of layered frond terraces around a heavy seed
+    hull, a central downward bomb calyx and a row of glowing spore vents (the trail) behind."""
+    cy = 0.36
+    sp = flyer(cy)
+    rig = sp.rig
+    wings = [("wing_l", 1.0, 0.0), ("wing_r", -1.0, 0.0)]
+    rig.add("wing_l", "body", [0.26, cy + 0.04, 0.05])
+    rig.add("wing_r", "body", [-0.26, cy + 0.04, 0.05])
+    rig.add("barrel", "body", [0.0, cy - 0.18, 0.0])
+    rig.add("muzzle_01", "barrel", [0.0, 0.02, 0.0])
+
+    def body(m, lod):
+        st = [(0.74, 0.06, 0.05, cy), (0.54, 0.2, 0.13, cy), (0.18, 0.3, 0.18, cy + 0.01), (-0.2, 0.28, 0.17, cy + 0.01),
+              (-0.5, 0.18, 0.12, cy), (-0.72, 0.06, 0.06, cy)]
+        fuselage(m, "body", st, lod, mats=[bc.C_SHELL_A, bc.C_SHELL_C, bc.C_DARK])
+        nose_tail(m, "body", [0.0, cy, 0.74], [0.0, cy, -0.72], 0.045, lod, spike=0.16)
+        bc.blister(m, [0.0, cy + 0.15, 0.42], 0.07, "body", axis=(0.0, 0.6, 1.0), lod=min(lod, 1))
+        bc.dorsal_plate185(m, "body", cy + 0.19, -0.08, 0.16, 0.6, lod, mat=bc.C_FROND_B)
+        # Spore vents along the trailing edge (the spore trail).
+        for k in range(bc.pick_lod(lod, 5, 3, 1)):
+            x = (k - (bc.pick_lod(lod, 5, 3, 1) - 1) / 2.0) * 0.16
+            ak.cylinder(m, [x, cy + 0.04, -0.5], [x, cy + 0.06, -0.66], 0.04, 0.05, bc.C_SHELL_B, "body", sides=bc.pick_lod(lod, 6, 5, 4),
+                        smooth=ak.SMOOTH_HARD, cap_mat=bc.C_SAP)
+        skids(m, "body", 0.2, cy - 0.12, 0.4, -0.3, lod, r=0.02)
+
+    def wing(m, lod):
+        for name, sx, _ in wings:
+            root = rig.gpos[name]
+            fr = bc.wing185(m, name, root, sx, 1.55, 0.78, 0.6, lod, mat=bc.C_SHELL_B, roll=0.05, thick=0.024)
+            wing_ribs(m, name, fr, sx, 1.55, 0.78, 0.6, lod, fracs=(0.3, 0.6, 0.85), thick=0.04)
+            # Terraces: two smaller frond layers stacked on the main wing.
+            bc.wing185(m, name, ak.add(root, [0.0, 0.03, 0.06]), sx, 1.15, 0.52, 0.42, lod, mat=bc.C_FROND_B, roll=0.05,
+                       spar=lod < 2, tip_hook=False, thick=0.02)
+            if lod < 2:
+                bc.wing185(m, name, ak.add(root, [0.0, 0.055, 0.1]), sx, 0.7, 0.3, 0.22, lod, mat=bc.C_FROND, roll=0.05,
+                           spar=False, tip_hook=False, thick=0.018)
+
+    def calyx(m, lod):
+        bc.calyx185(m, [0.0, cy - 0.12, 0.0], (0.0, -1.0, 0.0), 0.18, 0.2, "barrel", lod, petals=bc.pick_lod(lod, 6, 4, 0))
+
+    sp.parts += [body, wing, calyx]
+    air_clips(sp, wings, period=1.6, flex=6.0, roll=8.0, bob=0.05, scale=2.0,
+              extra={"fire": lambda t: {"barrel": rig.pose("barrel", [0.0, 0.04 * ak.kick(t, 0.45, 0.15), 0.0])}})
+    return sp
+
+
+@unit("bloom_leviathan_moth", "t3", 8900, gains={bc.C_SHELL_A: 0.6, bc.C_SHELL_C: 0.65, bc.C_SHELL_B: 0.35})
+def leviathan_moth():
+    """T3 gunship: a heavy armoured seed body hanging under four broad soft wings with glowing
+    sap veins (air regeneration), a chin pod turret with twin thorn guns and dangling root legs."""
+    cy = 0.56
+    sp = flyer(cy)
+    rig = sp.rig
+    wings = []
+    for name, sx, z, ph in (("wing_fl", 1.0, 0.22, 0.0), ("wing_fr", -1.0, 0.22, 0.0), ("wing_rl", 1.0, -0.3, 1.0),
+                            ("wing_rr", -1.0, -0.3, 1.0)):
+        rig.add(name, "body", [sx * 0.16, cy + 0.24, z])
+        wings.append((name, sx, ph))
+    rig.add("turret", "body", [0.0, cy - 0.2, 0.5])
+    rig.add("turret_pitch", "turret", [0.0, cy - 0.28, 0.56])
+    for i, sx in ((1, 1.0), (2, -1.0)):
+        rig.add("barrel_%02d" % i, "turret_pitch", [sx * 0.07, cy - 0.28, 0.66])
+        rig.add("muzzle_%02d" % i, "barrel_%02d" % i, [sx * 0.07, cy - 0.28, 1.08])
+
+    def body(m, lod):
+        st = [(0.82, 0.08, 0.07, cy), (0.62, 0.24, 0.2, cy), (0.26, 0.32, 0.27, cy + 0.01), (-0.16, 0.3, 0.26, cy + 0.01),
+              (-0.52, 0.22, 0.19, cy), (-0.78, 0.08, 0.08, cy)]
+        fuselage(m, "body", st, lod, mats=[bc.C_SHELL_A, bc.C_SHELL_C, bc.C_DARK, bc.C_SHELL_B], crest=0.02, step=0.016)
+        nose_tail(m, "body", [0.0, cy, 0.82], [0.0, cy, -0.78], 0.06, lod, spike=0.14)
+        bc.blister(m, [0.0, cy + 0.2, 0.5], 0.07, "body", axis=(0.0, 0.6, 1.0), lod=min(lod, 1))
+        # Wing saddle (team) and the sap regen bladders on the flanks.
+        ak.box(m, ak.Frame.at([0.0, cy + 0.27, -0.04]), 0.24, 0.03, 0.52, bc.C_SHELL_C, "body", bevel=0.015 if lod == 0 else 0.0,
+               trim=bc.C_TRIM, mats={"+y": bc.C_OCHRE}, taper=(0.8, 0.9))
+        if lod < 2:
+            for sx in (1.0, -1.0):
+                bc.sap_bladder185(m, "body", [sx * 0.3, cy - 0.02, 0.06], [sx * 0.3, cy - 0.02, -0.3], 0.08, lod)
+            # Dangling root legs.
+            for sx, z in ((1.0, 0.3), (-1.0, 0.3), (1.0, -0.3), (-1.0, -0.3)):
+                ak.tube(m, [[sx * 0.16, cy - 0.18, z], [sx * 0.26, cy * 0.45, z + 0.04], [sx * 0.28, 0.0, z - 0.02]],
+                        [0.035, 0.028, 0.014], bc.C_ROOT, "body", sides=bc.pick_lod(lod, 5, 4), smooth=40.0)
+
+    def wing(m, lod):
+        for name, sx, _ in wings:
+            front = name.startswith("wing_f")
+            span, chord = (1.5, 0.82) if front else (1.2, 0.66)
+            fr = ak.Frame.at(rig.gpos[name], roll=sx * (0.14 if front else 0.08))
+            o = [(0.0, chord * 0.5), (0.0, -chord * 0.5), (span * 0.45, -chord * 0.62), (span * 0.85, -chord * 0.48),
+                 (span, -chord * 0.1), (span * 0.9, chord * 0.3), (span * 0.5, chord * 0.55)]
+            ak.plate(m, fr, mirror(o, sx), 0.024, bc.C_FROND_B if front else bc.C_SHELL_C, name, rim=bc.C_DARK,
+                     bevel=0.008 if lod == 0 else 0.0)
+            if front and lod < 2:
+                # Outer panel in darker bark (two-tone wing).
+                o2 = [(span * 0.5, chord * 0.53), (span * 0.5, -chord * 0.55), (span * 0.85, -chord * 0.46), (span * 0.98, -chord * 0.1),
+                      (span * 0.88, chord * 0.28)]
+                fr2 = ak.Frame(fr.p(0.0, 0.008, 0.0), fr.r, fr.u, fr.f)
+                ak.plate(m, fr2, mirror(o2, sx), 0.016, bc.C_FROND, name, rim=bc.C_DARK)
+            ak.cylinder(m, fr.p(0.0, 0.016, chord * 0.42), fr.p(sx * span * 0.9, 0.016, chord * 0.2), 0.045, 0.02, bc.C_SHELL_C, name,
+                        sides=bc.pick_lod(lod, 6, 4, 3), smooth=40.0, caps=lod == 0)
+            if lod < 2:
+                for j, f in enumerate((0.2, 0.36, 0.52, 0.68, 0.84) if lod == 0 else (0.5,)):
+                    x = sx * span * f
+                    ak.cylinder(m, fr.p(x, 0.02, chord * 0.5 * (1.0 - f * 0.5)), fr.p(x, 0.02, -chord * 0.55 * (1.0 - f * 0.3)), 0.032,
+                                0.024, (bc.C_DARK, bc.C_OCHRE)[j % 2], name, sides=3, smooth=ak.SMOOTH_HARD, caps=False)
+                for f, zf in ((0.35, -0.55), (0.65, -0.45), (0.9, -0.05)):
+                    ak.cylinder(m, fr.p(sx * span * f * 0.3, 0.016, 0.0), fr.p(sx * span * f, 0.016, chord * zf), 0.028, 0.012,
+                                bc.C_SAP if front and f > 0.5 else bc.C_SHELL_B, name, sides=3, smooth=ak.SMOOTH_HARD, caps=False)
+
+    def turret(m, lod):
+        bc.pod185(m, "turret_pitch", [0.0, cy - 0.28, 0.54], 0.13, 0.32, lod, axis=(0.0, 0.0, 1.0),
+                  mats=[bc.C_SHELL_B, bc.C_SHELL_A, bc.C_SHELL_C, bc.C_VERD, bc.C_DARK])
+        ak.cylinder(m, [0.0, cy - 0.2, 0.5], [0.0, cy - 0.14, 0.5], 0.1, 0.12, bc.C_VERD, "turret", sides=bc.pick_lod(lod, 8, 6, 5),
+                    smooth=ak.SMOOTH_HARD)
+        if lod < 2:
+            ak.box(m, ak.Frame.at([0.0, cy - 0.17, 0.56]), 0.12, 0.02, 0.12, bc.C_SHELL_C, "turret_pitch", bevel=0.008 if lod == 0 else 0.0,
+                   trim=bc.C_TRIM, mats={"+y": bc.C_FROND_B})
+        for i, sx in ((1, 1.0), (2, -1.0)):
+            p0, p1 = [sx * 0.07, cy - 0.28, 0.66], [sx * 0.07, cy - 0.28, 1.08]
+            ak.barrel(m, p0, p1, 0.024, bc.C_BARREL, "barrel_%02d" % i, sides=bc.pick_lod(lod, 7, 5, 4),
+                      collars=((0.2, 1.5, 0.03), (0.75, 1.3, 0.024)) if lod == 0 else (), collar_mat=bc.C_VERD)
+            if lod == 0:
+                ak.cylinder(m, ak.add(p1, [0, 0, -0.04]), ak.add(p1, [0, 0, 0.015]), 0.04, 0.03, bc.C_OCHRE, "barrel_%02d" % i, sides=6,
+                            smooth=ak.SMOOTH_HARD)
+
+    sp.parts += [body, wing, turret]
+    air_clips(sp, wings, period=1.8, flex=12.0, roll=6.0, bob=0.06, death_drop=0.3, scale=2.0)
+    return sp
+
+
+@unit("bloom_great_sky_pod", "t3", 9000, gains={bc.C_SHELL_A: 0.75, bc.C_SHELL_B: 0.5})
+def great_sky_pod():
+    """T3 transport: three banded gas bladders bound side by side in a bark beam frame, four
+    stabiliser vanes, and a large open root cradle hanging beneath."""
+    cy = 0.9
+    sp = flyer(cy)
+    rig = sp.rig
+    wings = []
+    for name, sx, z, ph in (("wing_fl", 1.0, 0.7, 0.0), ("wing_fr", -1.0, 0.7, 0.0), ("wing_rl", 1.0, -0.8, 1.2),
+                            ("wing_rr", -1.0, -0.8, 1.2)):
+        rig.add(name, "body", [sx * 0.86, cy - 0.02, z])
+        wings.append((name, sx, ph))
+    rig.add("cradle", "body", [0.0, cy - 0.38, 0.0])
+    bladders = [([0.0, cy + 0.12, 0.0], 0.42, 2.0), ([0.62, cy - 0.04, -0.05], 0.32, 1.6), ([-0.62, cy - 0.04, -0.05], 0.32, 1.6)]
+
+    def lift(m, lod):
+        for i, (c, r, h) in enumerate(bladders):
+            bc.pod185(m, "body", c, r, h, lod, axis=(0.0, 0.0, 1.0),
+                      mats=[bc.C_VERD, bc.C_SHELL_B, bc.C_SHELL_A, bc.C_SHELL_B, bc.C_VERD])
+            if lod < 2:
+                for k, f in enumerate((-0.3, -0.1, 0.1, 0.3) if lod == 0 else (-0.2, 0.2)):
+                    z = c[2] + f * h
+                    rz = r * math.sqrt(max(0.2, 1.0 - (2.0 * f) ** 2)) * 1.02
+                    ak.cylinder(m, [c[0], c[1], z - 0.025], [c[0], c[1], z + 0.025], rz, rz, (bc.C_DARK, bc.C_OCHRE)[k % 2], "body",
+                                sides=bc.pick_lod(lod, 10, 8), smooth=ak.SMOOTH_HARD, caps=False)
+            # Team saddle on each bladder.
+            ak.box(m, ak.Frame.at([c[0], c[1] + r * 0.97, c[2]]), r * 0.42, 0.03, h * 0.3, bc.C_FROND, "body",
+                   bevel=0.014 if lod == 0 else 0.0, trim=bc.C_VERD, taper=(0.75, 0.85))
+        # Beam frame across the bladders and the long keel.
+        for z in ((-0.6, 0.0, 0.6) if lod < 2 else (-0.5, 0.5)):
+            ak.box(m, ak.Frame([0.0, cy + 0.06, z]), 0.92, 0.05, 0.06, bc.C_SHELL_B, "body", bevel=0.015 if lod == 0 else 0.0,
+                   trim=bc.C_TRIM)
+            if lod == 0:
+                for sx in (1.0, -1.0):
+                    ak.box(m, ak.Frame([sx * 0.9, cy + 0.06, z]), 0.05, 0.08, 0.08, bc.C_VERD, "body", bevel=0.01)
+        ak.box(m, ak.Frame([0.0, cy - 0.3, 0.0]), 0.06, 0.05, 1.0, bc.C_SHELL_B, "body", bevel=0.015 if lod == 0 else 0.0, trim=bc.C_TRIM)
+        bc.blister(m, [0.0, cy + 0.1, 1.0], 0.09, "body", axis=(0.0, 0.3, 1.0), lod=min(lod, 1))
+        for c, r, h in bladders:
+            ak.cylinder(m, [c[0], c[1], c[2] - h * 0.5 + 0.02], [c[0], c[1], c[2] - h * 0.5 - 0.08], r * 0.25, r * 0.18, bc.C_SAP, "body",
+                        sides=bc.pick_lod(lod, 6, 5, 4))
+
+    def vanes(m, lod):
+        for name, sx, _ in wings:
+            fr = bc.wing185(m, name, rig.gpos[name], sx, 0.5, 0.3, 0.1, lod, mat=bc.C_FROND_B, roll=0.0, tip_hook=False, thick=0.02)
+            wing_ribs(m, name, fr, sx, 0.5, 0.3, 0.1, lod, fracs=(0.5,), thick=0.03)
+
+    def cradle(m, lod):
+        n = bc.pick_lod(lod, 5, 3, 2)
+        top = cy - 0.36
+        for k in range(n):
+            z = -1.0 + 2.0 * k / (n - 1)
+            pts = [[0.5, top, z], [0.58, 0.28, z], [0.3, 0.04, z], [-0.3, 0.04, z], [-0.58, 0.28, z], [-0.5, top, z]]
+            if lod >= 2:
+                pts = [pts[0], pts[2], pts[3], pts[5]]
+            ak.tube(m, pts, [0.04] * len(pts), bc.C_ROOT, "cradle", sides=bc.pick_lod(lod, 5, 4, 3), smooth=40.0)
+        for x, y in ((0.3, 0.04), (-0.3, 0.04), (0.56, 0.3), (-0.56, 0.3)):
+            if lod >= 2 and abs(x) > 0.4:
+                continue
+            ak.cylinder(m, [x, y, -1.05], [x, y, 1.05], 0.03, 0.03, bc.C_SINEW, "cradle", sides=bc.pick_lod(lod, 5, 4, 3), smooth=40.0,
+                        caps=False)
+        if lod < 2:
+            for x, y in ((0.3, 0.04), (-0.3, 0.04)):
+                ak.cylinder(m, [x, y, 0.0], [x, y - 0.04, 0.0], 0.05, 0.05, bc.C_VERD, "cradle", sides=6)
+
+    sp.parts += [lift, vanes, cradle]
+    air_clips(sp, wings, period=2.0, flex=10.0, roll=4.0, bob=0.06, fire=False, scale=2.5,
+              extra={"move": lambda t: {"cradle": rig.pose("cradle", q=ak.qeuler(pitch=R(5.0) * math.sin(2 * math.pi * t / 2.0)))},
+                     "idle": lambda t: {"cradle": rig.pose("cradle", q=ak.qeuler(roll=R(2.0) * math.sin(2 * math.pi * t / 3.0)))}})
+    return sp
+
+
+# ---------------------------------------------------------------------------------------------
 # Driver
 # ---------------------------------------------------------------------------------------------
 
