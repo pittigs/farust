@@ -41,6 +41,7 @@ fn fake_facts(digest: &str, opening: &[&str]) -> GameFacts {
         worst_window_mass: 400,
         worst_window_tick: 1500,
         loss_by_band: [100, 400, 700, 0],
+        mech: MechFacts::default(),
     }
 }
 

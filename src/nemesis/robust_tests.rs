@@ -581,6 +581,7 @@ fn game(digest: &str, opening: &[&str], target: u8, attack_tick: Option<u64>) ->
         worst_window_mass: 0,
         worst_window_tick: 0,
         loss_by_band: [0; 4],
+        mech: MechFacts::default(),
     }
 }
 

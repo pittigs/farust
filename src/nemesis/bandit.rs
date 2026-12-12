@@ -98,8 +98,9 @@ pub fn counter_plan_for(pred: &crate::nemesis::predict::Prediction) -> &'static 
 }
 
 /// The bandit context key for a player model: dominant opening cluster,
-/// dominant first-attack target, and the first-attack timing bin. Coarse on
-/// purpose — a profile sees few games, so contexts must repeat.
+/// dominant first-attack target, and the first-attack timing bin (plus, from Phase 138,
+/// the new-faction mechanics the player uses). Coarse on purpose — a profile sees few
+/// games, so contexts must repeat.
 pub fn context_key(model: &PlayerModel) -> String {
     let cluster = model
         .clusters
@@ -114,7 +115,14 @@ pub fn context_key(model: &PlayerModel) -> String {
         .max_by(|a, b| a.1.cmp(b.1).then_with(|| b.0.cmp(&a.0)))
         .filter(|(_, c)| **c > 0)
         .map_or(0usize, |(i, _)| i + 1);
-    format!("c{cluster}:t{target}:a{}", pred_bin(model.first_attack_median_tick))
+    let key = format!("c{cluster}:t{target}:a{}", pred_bin(model.first_attack_median_tick));
+    // Phase 138: a player who uses new-faction mechanics (roots / haulers / fields) gets
+    // their own contexts — what beats a root network need not beat a salvage fleet. An
+    // FA-only player keeps the Phase 134 key, so stored bandit records stay valid.
+    match model.mechanics_used() {
+        0 => key,
+        m => format!("{key}:m{m}"),
+    }
 }
 
 /// Per-(context, plan) results.
@@ -462,6 +470,7 @@ mod bandit_tests {
             attack_target_class: class,
             attack_target_permille: 900,
             scout_urgency: 0,
+            mechanics: 0,
         };
         assert_eq!(counter_plan_for(&pred([100, 700, 100, 100], 1)), "air-first");
         assert_eq!(counter_plan_for(&pred([100, 100, 700, 100], 1)), "naval");
