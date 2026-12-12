@@ -48,7 +48,7 @@ UnitBlueprint {
     SizeX = 3.838, SizeY = 0.606, SizeZ = 1.967,
     Import = {
         Source = 'bloom_blight_bomber.glb',
-        SourceSha256 = 'c79025cbf2a834c6c1c3f8b6ebfbfc46ef6d6e7b329b7ad2771ae111a208b2d0',
+        SourceSha256 = '4737c2c762be97272b3bb9b9d33f15d503ff964a46069e7ad15b8a0df5471e8c',
         Class = 't3',
         Importer = 'farust asset import (Phase 123)',
     },

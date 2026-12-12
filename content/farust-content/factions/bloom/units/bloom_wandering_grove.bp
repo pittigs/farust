@@ -55,7 +55,7 @@ UnitBlueprint {
     SizeX = 6.302, SizeY = 7.645, SizeZ = 6.073,
     Import = {
         Source = 'bloom_wandering_grove.glb',
-        SourceSha256 = 'a1b7578228254c50949705e345a54e30861105cf7bd21354202026c6be068aa4',
+        SourceSha256 = 'dd82dcf49492359768252498a0fac055369128ffe675f925279f1c9044fe97c8',
         Class = 'experimental',
         Importer = 'farust asset import (Phase 123)',
     },

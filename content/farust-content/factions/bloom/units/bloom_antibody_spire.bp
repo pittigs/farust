@@ -46,7 +46,7 @@ UnitBlueprint {
     SizeX = 2.167, SizeY = 2.741, SizeZ = 1.935,
     Import = {
         Source = 'bloom_antibody_spire.glb',
-        SourceSha256 = 'f113a1ef0be6fa7ec386b6cfa4afb26a6fca5cb2385a0e7a9719822be3741b71',
+        SourceSha256 = '798a5399a87a4d4fdc7a06f94ea6a2ad5211f91c66ecf5e6c73bd1aef0e9f8e9',
         Class = 't3',
         Importer = 'farust asset import (Phase 123)',
     },

@@ -48,7 +48,7 @@ UnitBlueprint {
     SizeX = 1.621, SizeY = 0.525, SizeZ = 1.06,
     Import = {
         Source = 'bloom_dropper.glb',
-        SourceSha256 = 'a8db924532ff40d9b3ffced3be99b27d14fe4bf3cea7de802bff1080582a062b',
+        SourceSha256 = 'db67a0cbc62178e90a0e86251d3e2c76976b04be3c9ece41685d27c4c91ca067',
         Class = 't1',
         Importer = 'farust asset import (Phase 123)',
     },

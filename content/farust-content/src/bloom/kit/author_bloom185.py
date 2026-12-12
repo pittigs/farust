@@ -1841,8 +1841,7 @@ def dropper():
                         [0.016, 0.014, 0.01], bc.C_VERD, "body", sides=4, smooth=40.0)
 
     sp.parts += [body, wings_fn, calyx]
-    air_clips(sp, wings, period=1.1, flex=12.0, roll=10.0, bob=0.035,
-              extra={"fire": lambda t: {"barrel": rig.pose("barrel", [0.0, 0.03 * ak.kick(t, 0.45, 0.15), 0.0])}})
+    air_clips(sp, wings, period=1.1, flex=12.0, roll=10.0, bob=0.035)
     return sp
 
 
@@ -2012,8 +2011,7 @@ def pollen_bomber():
         skids(m, "body", 0.14, cy - 0.06, 0.24, -0.2, lod)
 
     sp.parts += [body, wing, torpedo]
-    air_clips(sp, wings, period=1.3, flex=7.0, roll=9.0, bob=0.04, scale=1.6,
-              extra={"fire": lambda t: {"barrel": rig.pose("barrel", [0.0, -0.08 * ak.kick(t, 0.45, 0.1), 0.0])}})
+    air_clips(sp, wings, period=1.3, flex=7.0, roll=9.0, bob=0.04, scale=1.6)
     return sp
 
 
@@ -2160,8 +2158,7 @@ def blight_bomber():
         bc.calyx185(m, [0.0, cy - 0.12, 0.0], (0.0, -1.0, 0.0), 0.18, 0.2, "barrel", lod, petals=bc.pick_lod(lod, 6, 4, 0))
 
     sp.parts += [body, wing, calyx]
-    air_clips(sp, wings, period=1.6, flex=6.0, roll=8.0, bob=0.05, scale=2.0,
-              extra={"fire": lambda t: {"barrel": rig.pose("barrel", [0.0, 0.04 * ak.kick(t, 0.45, 0.15), 0.0])}})
+    air_clips(sp, wings, period=1.6, flex=6.0, roll=8.0, bob=0.05, scale=2.0)
     return sp
 
 
@@ -3099,10 +3096,8 @@ def antibody_spire():
 
     def fire(t):
         k = ak.kick(t, 0.45, 0.12)
-        p = {"turret_pitch": rig.pose("turret_pitch", q=ak.qeuler(pitch=-R(4.0) * k))}
-        for i, sx, tip in arms:
-            p["barrel_%02d" % i] = rig.pose("barrel_%02d" % i, [-sx * 0.02 * k, -0.08 * k, 0.0])
-        return p
+        # Barrels are left to the engine's recoil; the fork shudders on its pitch bone.
+        return {"turret_pitch": rig.pose("turret_pitch", [0.0, -0.05 * k, 0.0], ak.qeuler(pitch=-R(4.0) * k))}
 
     struct_clips(sp, idle, fire=fire, idle_dur=6.0, death_dur=1.8,
                  death_extra=lambda k: {"turret": rig.pose("turret", q=ak.qeuler(roll=R(40.0) * k, pitch=R(12.0) * k)),
@@ -3155,9 +3150,10 @@ def rot_seed_silo():
                 q = bc.radial(az, 0.79, 0.44)
                 ak.box(m, ak.Frame.at(q, yaw=az), 0.05, 0.1, 0.03, bc.C_DARK, "turret", bevel=0.008 if lod == 0 else 0.0,
                        taper=(0.6, 1.0))
-        # The rot seed: dark veined bulb on the barrel bone, an ochre-ringed tip.
+        # The rot seed: dark veined bulb on the pitch bone (the barrel bone only carries the muzzle;
+        # the engine owns barrel recoil), an ochre-ringed tip.
         ak.lathe(m, ak.Frame([0.0, 0.5, 0.0]), [(0.0, 0.3), (0.2, 0.46), (0.5, 0.5), (0.85, 0.4), (1.15, 0.2), (1.36, 0.0)],
-                 bc.C_VEINBARK, "barrel", sides=bc.pick_lod(lod, 14, 10, 6), smooth=30.0,
+                 bc.C_VEINBARK, "turret_pitch", sides=bc.pick_lod(lod, 14, 10, 6), smooth=30.0,
                  mats=[bc.C_ROOT, bc.C_VEINBARK, bc.C_ROOT, bc.C_DARK, bc.C_OCHRE], cap0=True)
         # Seed holder ribs on the pitch bone.
         for k in range(bc.pick_lod(lod, 6, 4, 3)):
@@ -3193,17 +3189,17 @@ def rot_seed_silo():
 
     def idle(t):
         p = petal_pose(0.0, 3.0, t)
-        p["barrel"] = rig.pose("barrel", [0.0, 0.01 * math.sin(2 * math.pi * t / 2.5), 0.0])
+        p["turret_pitch"] = rig.pose("turret_pitch", [0.0, 0.01 * math.sin(2 * math.pi * t / 2.5), 0.0])
         return p
 
     def fire(t):
         k = ak.smoothstep(min(1.0, t / 0.25)) * (1.0 - ak.smoothstep(max(0.0, (t - 0.3) / 0.15)))
         p = petal_pose(48.0 * k)
-        p["barrel"] = rig.pose("barrel", [0.0, 0.28 * k, 0.0])
+        p["turret_pitch"] = rig.pose("turret_pitch", [0.0, 0.28 * k, 0.0])
         return p
 
     struct_clips(sp, idle, fire=fire, idle_dur=5.0, death_dur=1.8,
-                 death_extra=lambda k: dict(petal_pose(70.0 * k), barrel=rig.pose("barrel", [0.0, -0.3 * k, 0.0], ak.qeuler(roll=R(25.0) * k))))
+                 death_extra=lambda k: dict(petal_pose(70.0 * k), turret_pitch=rig.pose("turret_pitch", [0.0, -0.3 * k, 0.0], ak.qeuler(roll=R(25.0) * k))))
     return sp
 
 
@@ -3346,10 +3342,8 @@ def wandering_grove():
 
     def slam(t):
         k = ak.kick(t, 0.45, 0.2)
-        p = {"turret_pitch": rig.pose("turret_pitch", q=ak.qeuler(pitch=R(28.0) * k))}
-        for b, az, c in pod_pts:
-            p[b] = rig.pose(b, [0.0, -0.08 * k, 0.0])
-        return p
+        return {"turret_pitch": rig.pose("turret_pitch", q=ak.qeuler(pitch=R(28.0) * k)),
+                "canopy": rig.pose("canopy", [0.0, -0.06 * k, 0.0])}
 
     w.anim = {"idle": sway(2.0, 3.0), "move": sway(6.0, 2.6), "fire": slam,
               "death": lambda t: {"canopy": rig.pose("canopy", q=ak.qeuler(roll=R(30.0) * ak.smoothstep(t / 1.3)))}}

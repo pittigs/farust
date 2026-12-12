@@ -46,7 +46,7 @@ UnitBlueprint {
     SizeX = 2.903, SizeY = 1.86, SizeZ = 2.903,
     Import = {
         Source = 'bloom_rot_seed_silo.glb',
-        SourceSha256 = '745d1fc13455727b0ba33e5f00332b81fd707ccdffe2bf75a4336e8e3d2c46eb',
+        SourceSha256 = 'f804b37d5d06daa4415615f25da7a1044015bca04bb5989fc44744addc9cf683',
         Class = 't3',
         Importer = 'farust asset import (Phase 123)',
     },

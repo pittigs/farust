@@ -48,7 +48,7 @@ UnitBlueprint {
     SizeX = 2.59, SizeY = 0.379, SizeZ = 1.35,
     Import = {
         Source = 'bloom_pollen_bomber.glb',
-        SourceSha256 = '720749d0acc8f8dee86dc0bf4d5ae839a770b74a760f5a2d5d369d6c31b65c5a',
+        SourceSha256 = '84419e1fec4dc1f8a7b0cae7d54cd9b15678ff68f1b1648cb7df30c9dd2f0fc6',
         Class = 't2',
         Importer = 'farust asset import (Phase 123)',
     },
