@@ -11781,7 +11781,97 @@ two or three audit and render passes. The first unit of each faction took severa
 (kit parts and bake). T2 / T3 / experimental units need more parts but follow the same loop.
 
 ### Phase 185 — Bloom roster to the art standard (planned; after the owner accepts the 184 pilot)
-### Phase 186 — Rustborn roster to the art standard (planned; after the owner accepts the 184 pilot)
+### Phase 186 — Rustborn roster to the art standard (done 2026-12-12; awaiting the owner's look check)
+
+All 57 Rustborn gameplay units now pass `art-audit --faction rustborn --check` (before 3 / 57:
+the Phase 184 Clanker, Generator and Buzzard). Presentation only: no gameplay value moved,
+`RULES_VERSION` stays 34, `tests/golden-hashes.txt` is unchanged and `sim-run --ticks 10000
+--hash` stays `35db8f2bd7a6faf2` after every batch.
+
+**What was built.**
+- 38 existing Rustborn arts rebuilt, plus one new art, `rustborn_reactor_truck`. The reactor
+  truck T2 / T3 used the Generator mesh; their `Display.ContentUnit` now names the truck. Only
+  that line changed in the two gameplay blueprints; idle life still comes from the Generator
+  through `life_art` in `gen_rustborn_units.py`.
+- Together with the three pilots that is 42 arts for the 57 units. Sharing is unchanged:
+  `rustborn_land_crawler_t1` still serves 9 units (crawler T1–T3, barges, skyhooks),
+  `rustborn_tripod` and `rustborn_tapper` 3 each, `rustborn_picker` and `rustborn_hauler` 2 each.
+- Look: welded scrap machinery in rust-orange and hazard yellow over dark gunmetal,
+  near-black running gear, thick barrels and a saturated team area of 18–30 % of the top view.
+- Code: a Phase 186 parts section in `src/rustborn/rustborn_common.py` (tracks, wheels, hulls,
+  turret family, cranes, gantries, ducts, wings, ship hulls, clips). One roster script,
+  `src/rustborn/kit/author_rustborn_roster186.py`, holds every rebuilt unit, with per-unit value
+  gains in `roster186_gains.json`.
+  - The Rustborn kit script skips those units.
+  - The seven hand-authored unit scripts now call the roster script and keep their own icons
+    and sounds.
+  - Every rebuilt unit has move / idle / death clips. Armed units also have fire, builders build,
+    and the silo, fuel tank, junk yard, tapper, refinery and reactor truck have their own
+    clips.
+- Batches (commits) and contact sheets in `docs/art/phase186/` (close view, play zoom on light
+  ground, play zoom on near-black ground, two armies). Pass count after each batch:
+
+  | Batch | Units | Sheet | Pass count |
+  |---|---|---|---|
+  | 1 | land core: foreman, picker, hauler, hopper, tripod, scrap buggy, slag mortar, radar mast, brawler, land crawler | `batch1_land_core.png` | 25 / 57 |
+  | 2 | structures and economy | `batch2_structures_economy.png` | 38 / 57 |
+  | 3 | T2 / T3 land | `batch3_land_t2_t3.png` | 45 / 57 |
+  | 4 | air | `batch4_air.png` | 50 / 57 |
+  | 5 | naval | `batch5_naval.png` | 56 / 57 |
+  | 6 | Scrap Leviathan | `batch6_experimental.png` | 57 / 57 |
+
+  - The Scrap Leviathan has three tracked segments that yaw in the move cycle, twin bow
+    howitzers with two cassettes, a flak basket, a glowing smelting pit under a twin-arch
+    gantry, hook cranes and a rear ramp. It is 5 784 tris, LOD3 548, 71 bones.
+- Icons: unchanged. The strategic icons are drawn from role, frame and tier, not the mesh.
+  The new reactor truck art writes its own icon set. `ui-snapshots --check` passes without
+  re-approval.
+- Regeneration: re-running the roster script, every import and the seven hand scripts leaves
+  no diff. The hopper script had lost its local sound helper in batch 1; it was restored.
+
+**Readability (Phase 140 audit, `readability-audit --mod content/farust-content --factions
+rustborn`, 600 renders; before = the content at the branch point, same binary).**
+- Renders below the gates: before 4, after 6.
+- Unchanged: the Generator (Phase 184 pilot) on `geo_lavamd_02` / `_03`, and the
+  land-crawler icon on Fields of Isis gravel at icon@220 and icon@400.
+- New: Tripod on geothermal `geo_lavamd_03` (normal 12.2, protan 9.2, deutan 9.7) and Hopper on
+  `geo_lavamd_02` (normal 14.5, protan 9.9). Both are colour-blind near-misses on the darkest
+  ground. As the brief asked, the tops were not brightened to chase them.
+- Mesh px ΔE00 medians fell on dark and warm ground and rose on desert:
+
+  | Ground | Before | After |
+  |---|---|---|
+  | lava | 43.5 | 27.3–29.1 |
+  | geothermal | 30.0 | 16.2–16.4 |
+  | crystalline | 24.7 | 15.0 |
+  | desert | 21.1 | 26.3 |
+
+  Every unit is darker now, because the FA bars demand a dark share. Every mesh minimum on
+  normal vision is still ≥ 10.8.
+
+**Budgets.**
+- `perf-budget`: `content_factions` failed the old baseline: load +75 %, memory +76 %. Most
+  rebuilt arts went from 128² to 512² textures (≈ 1.4 MiB each).
+- Re-baselined with `scripts/perf-budget-rebaseline.sh`. `content_factions` load 117 → 197 ms,
+  peak heap 164 → 288 MB, frame 1.01 → 1.04 ms. Scene hashes unchanged. The other scenes
+  moved within noise.
+- Triangles per unit stay inside the importer's class budgets. Strict import has no warnings.
+
+**Not verified.**
+- Not screenshotted in a live skirmish. Renders come from `farust asset view` (same rig path)
+  and the headless audit scenes.
+- No owner look check yet.
+- Weaker units by eye:
+  - The smoke truck is small and plain.
+  - The bulldozer blade reads as slats.
+  - The junk bomber fuselage is short.
+  - The viewer shows the reactor truck anchored in its idle pose.
+  - The nine units on the land-crawler art and the tapper / tripod tiers still share one mesh
+    per family, so tier upgrades do not read as progression there. Separate T2 / T3 arts
+    would need new `ContentUnit` names in the gameplay generator.
+- The gameplay generator `gen_rustborn_units.py` drops `Elevation = 0.25` from the hopper's
+  gameplay blueprint when re-run. This drift predates the phase and was not committed.
+
 ### Phase 187 — Lattice roster to the art standard (planned; after the owner accepts the 184 pilot)
 - Each: every unit of the faction rebuilt with the Phase 184 kit and animation set;
   `art-audit` green for the whole roster; icons regenerated where the silhouette changed;
