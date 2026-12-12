@@ -42,10 +42,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/bloom/audio/voice/bloom_mycelium_sensor_select.wav',
     },
-    SizeX = 0.636, SizeY = 1.173, SizeZ = 0.574,
+    SizeX = 0.754, SizeY = 0.884, SizeZ = 0.717,
     Import = {
         Source = 'bloom_mycelium_sensor.glb',
-        SourceSha256 = '657500dc4b3db29a7d3a65a6e6e518b8daee0ca7b90e6c17f7c6635c19fb4689',
+        SourceSha256 = 'cb1449ca192ad6d445d4acb83473fdc426e0919774070258283a4c515647d7a4',
         Class = 't1',
         Importer = 'farust asset import (Phase 123)',
     },

@@ -33,6 +33,18 @@ of every phase are in `docs/PLAN.md`.
     it.
   - `asset view` gained `--no-rim` and `--tread METRES`; `art-audit` gained `--rim`. Before /
     after sheets are in `docs/art/phase188/`.
+- **Phase 185: Bloom roster on the art standard** (presentation only; rules, replays and sim
+  hashes unchanged).
+  - All 66 Verdant Bloom units now pass `farust art-audit` (was 11 / 66). 50 art meshes were
+    rebuilt from one generator (`src/bloom/kit/author_bloom185.py`) with walker, structure,
+    flyer and new naval-hull archetypes.
+  - Every unit has 512² PBR textures and LODs, plus `move` / `fire` / `build` / `idle` /
+    `death` clips as its role needs. Armed units have turret, pitch, barrel and muzzle bones.
+  - Distinct T3 and strategic silhouettes: Antibody Spire fork, Rot Seed Silo with opening
+    petals, Wandering Grove walking tree, and five different naval hull forms.
+  - Contact sheets per batch are in `docs/art/phase185/`.
+  - `art-audit` now treats `COMMANDER` / `SUBCOMMANDER` units as the commander tier.
+  - The perf baseline was refreshed: the content scene holds 50 more 512² unit textures.
 - **Phase 184: art standard, animation runtime and pilot units** (presentation only; rules,
   replays and sim hashes unchanged).
   - New `farust art-audit` scores units against FA's own units of the same role: triangles,

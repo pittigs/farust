@@ -35,6 +35,7 @@ UnitBlueprint {
         AnimationIdle = 'factions/bloom/anims/bloom_rot_seed_silo_idle.sca',
         Clips = {
             { Name = 'death', File = 'factions/bloom/anims/bloom_rot_seed_silo_death.sca', Loop = false },
+            { Name = 'fire', File = 'factions/bloom/anims/bloom_rot_seed_silo_fire.sca', Loop = false },
             { Name = 'idle', File = 'factions/bloom/anims/bloom_rot_seed_silo_idle.sca', Loop = true },
         },
         StrategicIcon = { Rest = 'factions/bloom/icons/bloom_rot_seed_silo_rest.png', Selected = 'factions/bloom/icons/bloom_rot_seed_silo_sel.png' },
@@ -42,10 +43,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/bloom/audio/voice/bloom_rot_seed_silo_select.wav',
     },
-    SizeX = 3.18, SizeY = 2.379, SizeZ = 2.851,
+    SizeX = 2.903, SizeY = 1.86, SizeZ = 2.903,
     Import = {
         Source = 'bloom_rot_seed_silo.glb',
-        SourceSha256 = '2904410eedc51fb16db835887cef4ae76e463aa9e0bdb92150bc13a4b46952a4',
+        SourceSha256 = 'f804b37d5d06daa4415615f25da7a1044015bca04bb5989fc44744addc9cf683',
         Class = 't3',
         Importer = 'farust asset import (Phase 123)',
     },

@@ -19,7 +19,7 @@ licence = "CC-BY-SA-4.0"
 year = 2026
 original = true          # made for farust from ART_STYLE §2.6; not traced or derived from any game's assets
 ai_assisted = true
-notes = "Procedural: geometry, animation, textures, icon SVG and synthesised sounds come from src/bloom/bloom_gnat/author_bloom_gnat.py, a script written by Claude (Anthropic) for farust; no image, model or sound generator and no external asset was used."
+notes = "Procedural, rebuilt in Phase 185 on the art standard: geometry, rig, clips and PBR textures come from src/bloom/kit/author_bloom185.py (called by src/bloom/bloom_gnat/author_bloom_gnat.py), src/bloom/bloom_common.py (Phase 185 section) and src/artkit.py, scripts written by Claude (Anthropic) for farust; the icon SVG and synthesised sounds still come from the per-unit script (written by Claude (Anthropic)). FA units served only as a numeric detail bar (farust art-audit), nothing was traced, converted or derived from any game's assets. No image, model or sound generator and no external asset was used."
 
 [[asset]]
 paths = ["factions/bloom/units/bloom_gardener.bp",
@@ -34,7 +34,7 @@ licence = "CC-BY-SA-4.0"
 year = 2026
 original = true
 ai_assisted = true
-notes = "Procedural: geometry, animation, PBR/normal textures, icon SVG and synthesised sounds come from src/bloom/bloom_gardener/author_bloom_gardener.py and src/bloom/bloom_common.py, scripts written with Gemini 4 Neon (Google) for farust; no image, model or sound generator and no external asset was used."
+notes = "Procedural, rebuilt in Phase 185 on the art standard: geometry, rig, clips and PBR textures come from src/bloom/kit/author_bloom185.py (called by src/bloom/bloom_gardener/author_bloom_gardener.py), src/bloom/bloom_common.py (Phase 185 section) and src/artkit.py, scripts written by Claude (Anthropic) for farust; the icon SVG and synthesised sounds still come from the per-unit script (written with Gemini 4 Neon (Google)). FA units served only as a numeric detail bar (farust art-audit), nothing was traced, converted or derived from any game's assets. No image, model or sound generator and no external asset was used."
 
 [[asset]]
 paths = ["factions/bloom/units/bloom_seedling.bp",
@@ -49,7 +49,7 @@ licence = "CC-BY-SA-4.0"
 year = 2026
 original = true
 ai_assisted = true
-notes = "Procedural: geometry, animation, PBR/normal textures, icon SVG and synthesised sounds come from src/bloom/bloom_seedling/author_bloom_seedling.py and src/bloom/bloom_common.py, scripts written with Gemini 4 Neon (Google) for farust; no image, model or sound generator and no external asset was used."
+notes = "Procedural, rebuilt in Phase 185 on the art standard: geometry, rig, clips and PBR textures come from src/bloom/kit/author_bloom185.py (called by src/bloom/bloom_seedling/author_bloom_seedling.py), src/bloom/bloom_common.py (Phase 185 section) and src/artkit.py, scripts written by Claude (Anthropic) for farust; the icon SVG and synthesised sounds still come from the per-unit script (written with Gemini 4 Neon (Google)). FA units served only as a numeric detail bar (farust art-audit), nothing was traced, converted or derived from any game's assets. No image, model or sound generator and no external asset was used."
 
 [[asset]]
 paths = ["factions/bloom/units/bloom_land_nursery.bp",
@@ -79,7 +79,7 @@ licence = "CC-BY-SA-4.0"
 year = 2026
 original = true
 ai_assisted = true
-notes = "Procedural: geometry, animation, PBR/normal textures, icon SVG and synthesised sounds come from src/bloom/bloom_tap_root/author_bloom_tap_root.py and src/bloom/bloom_common.py, scripts written with Gemini 4 Neon (Google) for farust; no image, model or sound generator and no external asset was used."
+notes = "Procedural, rebuilt in Phase 185 on the art standard: geometry, rig, clips and PBR textures come from src/bloom/kit/author_bloom185.py (called by src/bloom/bloom_tap_root/author_bloom_tap_root.py), src/bloom/bloom_common.py (Phase 185 section) and src/artkit.py, scripts written by Claude (Anthropic) for farust; the icon SVG and synthesised sounds still come from the per-unit script (written with Gemini 4 Neon (Google)). FA units served only as a numeric detail bar (farust art-audit), nothing was traced, converted or derived from any game's assets. No image, model or sound generator and no external asset was used."
 
 [[asset]]
 paths = ["factions/bloom/units/bloom_sun_spire.bp",
@@ -94,7 +94,7 @@ licence = "CC-BY-SA-4.0"
 year = 2026
 original = true
 ai_assisted = true
-notes = "Procedural: geometry, animation, PBR/normal textures, icon SVG and synthesised sounds come from src/bloom/bloom_sun_spire/author_bloom_sun_spire.py and src/bloom/bloom_common.py, scripts written with Gemini 4 Neon (Google) for farust; no image, model or sound generator and no external asset was used."
+notes = "Procedural, rebuilt in Phase 185 on the art standard: geometry, rig, clips and PBR textures come from src/bloom/kit/author_bloom185.py (called by src/bloom/bloom_sun_spire/author_bloom_sun_spire.py), src/bloom/bloom_common.py (Phase 185 section) and src/artkit.py, scripts written by Claude (Anthropic) for farust; the icon SVG and synthesised sounds still come from the per-unit script (written with Gemini 4 Neon (Google)). FA units served only as a numeric detail bar (farust art-audit), nothing was traced, converted or derived from any game's assets. No image, model or sound generator and no external asset was used."
 
 [[asset]]
 paths = ["factions/bloom/units/bloom_thornback.bp",
@@ -124,7 +124,7 @@ licence = "CC-BY-SA-4.0"
 year = 2026
 original = true
 ai_assisted = true
-notes = "Procedural: geometry, animation, PBR/normal textures, icon SVG and synthesised sounds come from src/bloom/bloom_puffball/author_bloom_puffball.py and src/bloom/bloom_common.py, scripts written with Gemini 4 Neon (Google) for farust; no image, model or sound generator and no external asset was used."
+notes = "Procedural, rebuilt in Phase 185 on the art standard: geometry, rig, clips and PBR textures come from src/bloom/kit/author_bloom185.py (called by src/bloom/bloom_puffball/author_bloom_puffball.py), src/bloom/bloom_common.py (Phase 185 section) and src/artkit.py, scripts written by Claude (Anthropic) for farust; the icon SVG and synthesised sounds still come from the per-unit script (written with Gemini 4 Neon (Google)). FA units served only as a numeric detail bar (farust art-audit), nothing was traced, converted or derived from any game's assets. No image, model or sound generator and no external asset was used."
 
 [[asset]]
 paths = ["factions/bloom/units/bloom_wasp.bp",
@@ -417,13 +417,13 @@ paths = ["factions/bloom/units/bloom_antibody_spire.bp",
          "factions/bloom/textures/bloom_wandering_grove_*.dds",
          "factions/bloom/icons/bloom_wandering_grove_*.png",
          "factions/bloom/audio/*/bloom_wandering_grove_*.wav"]
-title = "Verdant Bloom roster kit (Phase 124): 44 units — meshes, rigs, idle/move/death clips, 128² textures, icons, select sounds"
+title = "Verdant Bloom roster kit (Phase 124, meshes rebuilt in Phase 185): 44 units — meshes, rigs, idle/move/fire/build/death clips, 512² PBR textures, icons, select sounds"
 authors = ["farust-content contributors"]
 licence = "CC-BY-SA-4.0"
 year = 2026
 original = true          # made for farust from ART_STYLE §2.6 archetypes; not traced or derived from any game's assets
 ai_assisted = true
-notes = "Procedural: every unit comes from src/bloom/kit/author_bloom_kit.py (walker / flyer / ship / structure / grove archetypes over src/bloom/bloom_common.py), written by Claude (Anthropic) for farust; simple placeholder-grade art by design (Phase 128 polishes presentation). Phase 186 rebuilt these on the art standard from src/rustborn/kit/author_rustborn_roster186.py (geometry, rig, clips, PBR textures; icons and select sounds still from the kit; FA units served only as a numeric detail bar, nothing traced or derived): rustborn_brawler, rustborn_bulldozer, rustborn_dirty_bomb_silo, rustborn_diver, rustborn_dreadnought_scrap, rustborn_field_depot, rustborn_fuel_tank, rustborn_interceptor_battery, rustborn_ironclad, rustborn_junk_bomber, rustborn_junk_golem, rustborn_junk_yard, rustborn_kite, rustborn_launch_rack, rustborn_magnet_truck, rustborn_radar_mast, rustborn_raft, rustborn_rail_tripod, rustborn_ram_ship, rustborn_rig_engineer, rustborn_rotor, rustborn_salvage_carrier, rustborn_scrap_buggy, rustborn_scrap_leviathan, rustborn_scrap_wall, rustborn_skyhook_lifter, rustborn_slag_mortar, rustborn_smoke_truck, rustborn_tapper, rustborn_vulture, rustborn_wreck_cannon."
+notes = "Procedural. Phase 185 rebuilt every mesh on the art standard: geometry, rigs, clips and PBR textures come from src/bloom/kit/author_bloom185.py (walker / structure / flyer / naval hull archetypes over the Phase 185 section of src/bloom/bloom_common.py and src/artkit.py); icons and select sounds still come from src/bloom/kit/author_bloom_kit.py (Phase 124). Both were written by Claude (Anthropic) for farust. FA units served only as a numeric detail bar (farust art-audit), nothing was traced, converted or derived from any game's assets. No image, model or sound generator and no external asset was used."
 
 [[asset]]
 paths = ["loc/us/bloom_units.lua"]
@@ -799,7 +799,7 @@ licence = "CC-BY-SA-4.0"
 year = 2026
 original = true          # made for farust from ART_STYLE §3 archetypes; not traced or derived from any game's assets
 ai_assisted = true
-notes = "Procedural: every unit comes from src/rustborn/kit/author_rustborn_kit.py (vehicle / walker / tripod / flyer / ship / structure / leviathan archetypes over src/rustborn/rustborn_common.py), written by Claude (Anthropic) for farust; simple placeholder-grade art by design (Phase 128 polishes presentation). No image, model or sound generator and no external asset was used."
+notes = "Procedural: every unit comes from src/rustborn/kit/author_rustborn_kit.py (vehicle / walker / tripod / flyer / ship / structure / leviathan archetypes over src/rustborn/rustborn_common.py), written by Claude (Anthropic) for farust; simple placeholder-grade art by design (Phase 128 polishes presentation). No image, model or sound generator and no external asset was used. Phase 186 rebuilt these on the art standard from src/rustborn/kit/author_rustborn_roster186.py (geometry, rig, clips, PBR textures; icons and select sounds still from the kit; FA units served only as a numeric detail bar, nothing traced or derived): rustborn_brawler, rustborn_bulldozer, rustborn_dirty_bomb_silo, rustborn_diver, rustborn_dreadnought_scrap, rustborn_field_depot, rustborn_fuel_tank, rustborn_interceptor_battery, rustborn_ironclad, rustborn_junk_bomber, rustborn_junk_golem, rustborn_junk_yard, rustborn_kite, rustborn_launch_rack, rustborn_magnet_truck, rustborn_radar_mast, rustborn_raft, rustborn_rail_tripod, rustborn_ram_ship, rustborn_rig_engineer, rustborn_rotor, rustborn_salvage_carrier, rustborn_scrap_buggy, rustborn_scrap_leviathan, rustborn_scrap_wall, rustborn_skyhook_lifter, rustborn_slag_mortar, rustborn_smoke_truck, rustborn_tapper, rustborn_vulture, rustborn_wreck_cannon."
 
 [[asset]]
 paths = ["factions/lattice/units/lattice_kernel.bp",

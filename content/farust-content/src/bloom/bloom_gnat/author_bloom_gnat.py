@@ -562,12 +562,14 @@ def write_sounds():
 
 
 def main():
-    m = build_mesh()
-    tris, verts = write_glb(m)
-    write_textures()
+    # Phase 185: the mesh, rig, clips and textures come from kit/author_bloom185.py (the code
+    # above is the Phase 124 art, kept for reference); this script keeps the icons and sounds.
+    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "kit"))
+    import author_bloom185  # noqa: E402
+
+    author_bloom185.author(ID)
     write_icons()
     write_sounds()
-    print(f"{ID}: {tris} triangles, {verts} vertices, {len(BONES)} bones, clips {[c[0] for c in CLIPS]}")
 
 
 if __name__ == "__main__":

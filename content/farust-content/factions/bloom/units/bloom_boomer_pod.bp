@@ -36,6 +36,7 @@ UnitBlueprint {
         AnimationWalk = 'factions/bloom/anims/bloom_boomer_pod_move.sca',
         Clips = {
             { Name = 'death', File = 'factions/bloom/anims/bloom_boomer_pod_death.sca', Loop = false },
+            { Name = 'fire', File = 'factions/bloom/anims/bloom_boomer_pod_fire.sca', Loop = false },
             { Name = 'idle', File = 'factions/bloom/anims/bloom_boomer_pod_idle.sca', Loop = true },
             { Name = 'move', File = 'factions/bloom/anims/bloom_boomer_pod_move.sca', Loop = true },
         },
@@ -44,10 +45,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/bloom/audio/voice/bloom_boomer_pod_select.wav',
     },
-    SizeX = 1.398, SizeY = 1.248, SizeZ = 1.4,
+    SizeX = 1.161, SizeY = 1.163, SizeZ = 1.097,
     Import = {
         Source = 'bloom_boomer_pod.glb',
-        SourceSha256 = '939b095fd9876a205d92c786085f1ca1a44a8201db7bd95410352bea7a2feb87',
+        SourceSha256 = 'db8ae9b45246a30cddf51ba92696cce04dcd2f3b07e1ac3352fe2b3bdae3693f',
         Class = 't2',
         Importer = 'farust asset import (Phase 123)',
     },

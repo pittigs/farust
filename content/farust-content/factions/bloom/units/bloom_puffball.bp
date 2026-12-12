@@ -47,10 +47,10 @@ UnitBlueprint {
         move = 'factions/bloom/audio/movement/bloom_puffball_move.wav',
         select = 'factions/bloom/audio/voice/bloom_puffball_select.wav',
     },
-    SizeX = 0.711, SizeY = 0.933, SizeZ = 0.715,
+    SizeX = 0.643, SizeY = 0.944, SizeZ = 0.618,
     Import = {
         Source = 'bloom_puffball.glb',
-        SourceSha256 = 'd653aa12145daf0040bdd5302debb046dfa1f79b359b7b2a3f5e0a37775ea5b3',
+        SourceSha256 = '4688d44abf305e2a60b2d866b616161c9061c8a11c79c9ec06475bf78add16c7',
         Class = 't1',
         Importer = 'farust asset import (Phase 123)',
     },

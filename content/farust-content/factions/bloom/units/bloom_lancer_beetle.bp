@@ -36,6 +36,7 @@ UnitBlueprint {
         AnimationWalk = 'factions/bloom/anims/bloom_lancer_beetle_move.sca',
         Clips = {
             { Name = 'death', File = 'factions/bloom/anims/bloom_lancer_beetle_death.sca', Loop = false },
+            { Name = 'fire', File = 'factions/bloom/anims/bloom_lancer_beetle_fire.sca', Loop = false },
             { Name = 'idle', File = 'factions/bloom/anims/bloom_lancer_beetle_idle.sca', Loop = true },
             { Name = 'move', File = 'factions/bloom/anims/bloom_lancer_beetle_move.sca', Loop = true },
         },
@@ -44,10 +45,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/bloom/audio/voice/bloom_lancer_beetle_select.wav',
     },
-    SizeX = 1.379, SizeY = 1.028, SizeZ = 2.343,
+    SizeX = 1.471, SizeY = 0.627, SizeZ = 1.91,
     Import = {
         Source = 'bloom_lancer_beetle.glb',
-        SourceSha256 = 'e1d1a08f5d010b58992f59929b578802671f64afc78e809fa6c8066e57224a6e',
+        SourceSha256 = 'aab8637366dfaa3f8d6a213ae3e21374bd12ee89e48c1815f1200ad5c78b177d',
         Class = 't2',
         Importer = 'farust asset import (Phase 123)',
     },

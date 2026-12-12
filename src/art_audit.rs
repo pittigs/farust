@@ -107,7 +107,9 @@ pub fn traits_of(bp: &Value) -> Traits {
     } else {
         Bucket::Land
     };
-    let tier = if has("COMMANDER") || has("SUBCOMMANDER") {
+    // FA's ACUs (and the content commanders) carry `COMMAND`, not `COMMANDER`.
+    let commander = has("COMMAND") || has("COMMANDER") || has("SUBCOMMANDER");
+    let tier = if commander {
         5
     } else if has("EXPERIMENTAL") {
         4
@@ -131,7 +133,7 @@ pub fn traits_of(bp: &Value) -> Traits {
         bucket,
         tier,
         armed,
-        builder: has("ENGINEER") || has("COMMANDER") || has("SUBCOMMANDER") || has("ENGINEERSTATION"),
+        builder: has("ENGINEER") || commander || has("ENGINEERSTATION"),
         factory: has("FACTORY") && structure,
         mobile: !structure,
     }

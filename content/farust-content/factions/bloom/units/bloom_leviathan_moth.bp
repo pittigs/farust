@@ -36,6 +36,7 @@ UnitBlueprint {
         AnimationWalk = 'factions/bloom/anims/bloom_leviathan_moth_move.sca',
         Clips = {
             { Name = 'death', File = 'factions/bloom/anims/bloom_leviathan_moth_death.sca', Loop = false },
+            { Name = 'fire', File = 'factions/bloom/anims/bloom_leviathan_moth_fire.sca', Loop = false },
             { Name = 'idle', File = 'factions/bloom/anims/bloom_leviathan_moth_idle.sca', Loop = true },
             { Name = 'move', File = 'factions/bloom/anims/bloom_leviathan_moth_move.sca', Loop = true },
         },
@@ -44,10 +45,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/bloom/audio/voice/bloom_leviathan_moth_select.wav',
     },
-    SizeX = 3.827, SizeY = 1.092, SizeZ = 3.921,
+    SizeX = 3.294, SizeY = 1.027, SizeZ = 1.945,
     Import = {
         Source = 'bloom_leviathan_moth.glb',
-        SourceSha256 = '09de6d6c8d426da4b72bbd139c5f68c7363bd5879da3716452abb766c97a059e',
+        SourceSha256 = '5965bff1810eb1209f4ad78beb6a62706167f5e4b42f1eff04cd673b0116b776',
         Class = 't3',
         Importer = 'farust asset import (Phase 123)',
     },

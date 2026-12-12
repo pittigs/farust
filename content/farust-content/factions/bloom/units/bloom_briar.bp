@@ -35,6 +35,7 @@ UnitBlueprint {
         AnimationIdle = 'factions/bloom/anims/bloom_briar_idle.sca',
         Clips = {
             { Name = 'death', File = 'factions/bloom/anims/bloom_briar_death.sca', Loop = false },
+            { Name = 'fire', File = 'factions/bloom/anims/bloom_briar_fire.sca', Loop = false },
             { Name = 'idle', File = 'factions/bloom/anims/bloom_briar_idle.sca', Loop = true },
         },
         StrategicIcon = { Rest = 'factions/bloom/icons/bloom_briar_rest.png', Selected = 'factions/bloom/icons/bloom_briar_sel.png' },
@@ -42,10 +43,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/bloom/audio/voice/bloom_briar_select.wav',
     },
-    SizeX = 0.806, SizeY = 1.005, SizeZ = 0.871,
+    SizeX = 0.686, SizeY = 0.895, SizeZ = 0.912,
     Import = {
         Source = 'bloom_briar.glb',
-        SourceSha256 = 'ce940ce433987df2e7786890677707937c7a55ff35f2c1c122a24b521907a8e5',
+        SourceSha256 = 'fdaa9d2154fb10c12c49b9a1fa0eea51e6d0a0bccdce89a2a509dcccbd59bc73',
         Class = 't1',
         Importer = 'farust asset import (Phase 123)',
     },

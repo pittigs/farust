@@ -35,6 +35,7 @@ UnitBlueprint {
         AnimationIdle = 'factions/bloom/anims/bloom_arborist_idle.sca',
         AnimationWalk = 'factions/bloom/anims/bloom_arborist_move.sca',
         Clips = {
+            { Name = 'build', File = 'factions/bloom/anims/bloom_arborist_build.sca', Loop = true },
             { Name = 'death', File = 'factions/bloom/anims/bloom_arborist_death.sca', Loop = false },
             { Name = 'idle', File = 'factions/bloom/anims/bloom_arborist_idle.sca', Loop = true },
             { Name = 'move', File = 'factions/bloom/anims/bloom_arborist_move.sca', Loop = true },
@@ -44,10 +45,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/bloom/audio/voice/bloom_arborist_select.wav',
     },
-    SizeX = 1.807, SizeY = 1.292, SizeZ = 1.5,
+    SizeX = 1.887, SizeY = 1.338, SizeZ = 1.69,
     Import = {
         Source = 'bloom_arborist.glb',
-        SourceSha256 = 'd73941508e25cebd6f2c5b8a076511b6a0514251419243f1290f48c0dadd1788',
+        SourceSha256 = '40f32aa69de8a3389bce0e26dfbbfebb5e2c9f1b41ee2794885b23e3b778f70d',
         Class = 't3',
         Importer = 'farust asset import (Phase 123)',
     },

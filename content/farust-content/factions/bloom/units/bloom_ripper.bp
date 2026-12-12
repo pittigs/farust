@@ -36,6 +36,7 @@ UnitBlueprint {
         AnimationWalk = 'factions/bloom/anims/bloom_ripper_move.sca',
         Clips = {
             { Name = 'death', File = 'factions/bloom/anims/bloom_ripper_death.sca', Loop = false },
+            { Name = 'fire', File = 'factions/bloom/anims/bloom_ripper_fire.sca', Loop = false },
             { Name = 'idle', File = 'factions/bloom/anims/bloom_ripper_idle.sca', Loop = true },
             { Name = 'move', File = 'factions/bloom/anims/bloom_ripper_move.sca', Loop = true },
         },
@@ -44,10 +45,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/bloom/audio/voice/bloom_ripper_select.wav',
     },
-    SizeX = 1.042, SizeY = 0.761, SizeZ = 1.432,
+    SizeX = 1.153, SizeY = 0.583, SizeZ = 1.25,
     Import = {
         Source = 'bloom_ripper.glb',
-        SourceSha256 = 'c4e3c4786506681ed59aafcb50895933a19bf698c6f2bc9f91018b0fcf336d9d',
+        SourceSha256 = '9de33c7b09fa96e566388cbcae89f455c692cf8a9b4d744f1afc34c2bf85ad18',
         Class = 't1',
         Importer = 'farust asset import (Phase 123)',
     },

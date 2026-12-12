@@ -36,6 +36,7 @@ UnitBlueprint {
         AnimationWalk = 'factions/bloom/anims/bloom_eel_move.sca',
         Clips = {
             { Name = 'death', File = 'factions/bloom/anims/bloom_eel_death.sca', Loop = false },
+            { Name = 'fire', File = 'factions/bloom/anims/bloom_eel_fire.sca', Loop = false },
             { Name = 'idle', File = 'factions/bloom/anims/bloom_eel_idle.sca', Loop = true },
             { Name = 'move', File = 'factions/bloom/anims/bloom_eel_move.sca', Loop = true },
         },
@@ -44,10 +45,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/bloom/audio/voice/bloom_eel_select.wav',
     },
-    SizeX = 0.395, SizeY = 0.397, SizeZ = 1.4,
+    SizeX = 0.613, SizeY = 0.47, SizeZ = 1.54,
     Import = {
         Source = 'bloom_eel.glb',
-        SourceSha256 = '9f5fdbdb19a3185f3d9615d92b6e5a0995d201d6b2e9cb35d51a126c815e51e8',
+        SourceSha256 = '84e8ae14b541a23ee8b938c65f53efc49691ba16f9c8abb385f3b965b97a2ae1',
         Class = 't2',
         Importer = 'farust asset import (Phase 123)',
     },
