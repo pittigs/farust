@@ -859,8 +859,10 @@ def tap_root():
     sp = structure(0.0)
     rig = sp.rig
     rig.add("drill", "body", [0.0, 0.2, 0.0])
-    rig.add("pump", "body", [0.0, 0.74, 0.0])
-    rig.add("build_01", "pump", [0.0, 1.2, 0.0])
+    rig.add("pump_bulb", "body", [0.0, 0.74, 0.0])
+    rig.add("collar_ring", "body", [0.0, 0.72, 0.0])
+    rig.add("cap_spire", "pump_bulb", [0.0, 1.1, 0.0])
+    rig.add("build_01", "pump_bulb", [0.0, 1.2, 0.0])
 
     def base(m, lod):
         bc.plinth185(m, "body", 0.42, 0.14, lod, n=bc.pick_lod(lod, 9, 8, 6), buttresses=3, tiers=1, root_len=1.4)
@@ -873,7 +875,7 @@ def tap_root():
             if lod == 0:
                 ak.box(m, ak.Frame.at(bc.radial(az, 0.4, 0.4), yaw=az, pitch=-0.15), 0.09, 0.16, 0.03, bc.C_SHELL_C, "body",
                        bevel=0.01, taper=(0.7, 1.0), trim=bc.C_TRIM, mats={"+z": bc.C_FROND_B})
-        ak.lathe(m, ak.Frame([0.0, 0.72, 0.0]), [(0.0, 0.2), (0.06, 0.22), (0.1, 0.2)], bc.C_VERD, "body",
+        ak.lathe(m, ak.Frame([0.0, 0.72, 0.0]), [(0.0, 0.2), (0.06, 0.22), (0.1, 0.2)], bc.C_VERD, "collar_ring",
                  sides=bc.pick_lod(lod, 9, 8, 6), smooth=ak.SMOOTH_HARD, cap0=False)
 
     def drill(m, lod):
@@ -888,26 +890,26 @@ def tap_root():
         ak.loft(m, rings, bc.C_ROOT, "drill", smooth=ak.SMOOTH_HARD, mats=[bc.C_ROOT, bc.C_OCHRE], cap0=True, cap1=False)
 
     def pump(m, lod):
-        bc.pod185(m, "pump", [0.0, 0.92, 0.0], 0.2, 0.42, lod, mats=[bc.C_VERD, bc.C_SHELL_B, bc.C_SAP, bc.C_SHELL_A, bc.C_OCHRE])
-        frond_ring(m, "pump", [0.0, 0.96, 0.0], bc.pick_lod(lod, 6, 4, 3), 0.14, 0.32, 0.22, 0.5, lod, phase=0.3,
+        bc.pod185(m, "pump_bulb", [0.0, 0.92, 0.0], 0.2, 0.42, lod, mats=[bc.C_VERD, bc.C_SHELL_B, bc.C_SAP, bc.C_SHELL_A, bc.C_OCHRE])
+        frond_ring(m, "pump_bulb", [0.0, 0.96, 0.0], bc.pick_lod(lod, 6, 4, 3), 0.14, 0.32, 0.22, 0.5, lod, phase=0.3,
                    mat=[bc.C_FROND, bc.C_FROND_B, bc.C_VEINBARK])
         if lod < 2:
-            ak.cylinder(m, [0.0, 1.1, 0.0], [0.0, 1.22, 0.0], 0.045, 0.03, bc.C_SAP, "pump", sides=6)
+            ak.cylinder(m, [0.0, 1.1, 0.0], [0.0, 1.22, 0.0], 0.045, 0.03, bc.C_SAP, "cap_spire", sides=6)
 
     sp.parts += [base, drill, pump]
 
     def idle(t, per=2.0):
         x = 2.0 * math.pi * t / per
-        return {"pump": rig.pose("pump", [0.0, -0.035 * (0.5 + 0.5 * math.sin(x)), 0.0]),
+        return {"pump_bulb": rig.pose("pump_bulb", [0.0, -0.035 * (0.5 + 0.5 * math.sin(x)), 0.0]),
                 "drill": rig.pose("drill", q=ak.qeuler(yaw=-2.0 * math.pi * t / per))}
 
     def build(t):
         x = 2.0 * math.pi * t / 2.4
-        return {"pump": rig.pose("pump", [0.0, 0.05 * math.sin(x), 0.0], ak.qeuler(yaw=R(20.0) * math.sin(x))),
+        return {"pump_bulb": rig.pose("pump_bulb", [0.0, 0.05 * math.sin(x), 0.0], ak.qeuler(yaw=R(20.0) * math.sin(x))),
                 "drill": rig.pose("drill", q=ak.qeuler(yaw=-4.0 * math.pi * t / 2.4))}
 
     struct_clips(sp, idle, idle_dur=2.0, build=build, death_extra=lambda k: {
-        "pump": rig.pose("pump", [0.0, -0.25 * k, 0.0], ak.qeuler(roll=R(25.0) * k))})
+        "pump_bulb": rig.pose("pump_bulb", [0.0, -0.25 * k, 0.0], ak.qeuler(roll=R(25.0) * k))})
     return sp
 
 
@@ -917,10 +919,11 @@ def sun_spire():
     roots carrying three layered solar leaf fans that track the sun."""
     sp = structure(0.0)
     rig = sp.rig
-    fans = [("fan_01", 0.62, 0.0, 0.56), ("fan_02", 0.98, 2.1, 0.48), ("fan_03", 1.3, 4.2, 0.38)]
+    fans = [("whorl_low", 0.62, 0.0, 0.56), ("fan_02", 0.98, 2.1, 0.48), ("whorl_high", 1.3, 4.2, 0.38)]
     for name, y, _, _ in fans:
         rig.add(name, "body", [0.0, y, 0.0])
-    rig.add("build_01", "body", [0.0, 1.55, 0.0])
+    rig.add("collector", "body", [0.0, 1.48, 0.0])
+    rig.add("build_01", "collector", [0.0, 1.55, 0.0])
 
     def trunk(m, lod):
         bc.plinth185(m, "body", 0.46, 0.18, lod, n=bc.pick_lod(lod, 9, 8, 5), buttresses=5, tiers=bc.pick_lod(lod, 2, 2, 1), root_len=1.2,
@@ -928,15 +931,15 @@ def sun_spire():
         plinth_top(m, "body", 0.16, 0.4, 0.18, lod, n=5, phase=0.3)
         bc.stalk185(m, "body", 0.14, 1.5, 0.13, 0.05, lod, collars=bc.pick_lod(lod, 3, 2, 0))
         if lod < 2:
-            ak.cylinder(m, [0.0, 1.48, 0.0], [0.0, 1.62, 0.0], 0.05, 0.004, bc.C_OCHRE, "body", sides=bc.pick_lod(lod, 6, 5))
+            ak.cylinder(m, [0.0, 1.48, 0.0], [0.0, 1.62, 0.0], 0.05, 0.004, bc.C_OCHRE, "collector", sides=bc.pick_lod(lod, 6, 5))
 
     def fan(m, lod):
         for name, y, ph, r in fans:
             n = bc.pick_lod(lod, 4, 3, 3)
             frond_ring(m, name, [0.0, y, 0.0], n, 0.05, r, r * 0.55, 0.18, lod,
-                       mat={"fan_01": [bc.C_VEINBARK, bc.C_FROND], "fan_02": [bc.C_FROND_B, bc.C_VEINBARK],
-                            "fan_03": [bc.C_OCHRE, bc.C_SHELL_C]}[name],
-                       phase=ph, thick=0.02, rib=bc.C_OCHRE if name != "fan_03" else bc.C_DARK)
+                       mat={"whorl_low": [bc.C_VEINBARK, bc.C_FROND], "fan_02": [bc.C_FROND_B, bc.C_VEINBARK],
+                            "whorl_high": [bc.C_OCHRE, bc.C_SHELL_C]}[name],
+                       phase=ph, thick=0.02, rib=bc.C_OCHRE if name != "whorl_high" else bc.C_DARK)
             ak.cylinder(m, [0.0, y - 0.035, 0.0], [0.0, y + 0.035, 0.0], 0.075, 0.075, bc.C_VERD, name,
                         sides=bc.pick_lod(lod, 6, 5, 4), smooth=ak.SMOOTH_HARD)
 
@@ -963,6 +966,7 @@ def seed_vault():
     sp = structure(0.0)
     rig = sp.rig
     rig.add("cone", "body", [0.0, 0.2, 0.0])
+    rig.add("top", "cone", [0.0, 1.24, 0.0])
 
     def base(m, lod):
         bc.plinth185(m, "body", 0.6, 0.2, lod, n=bc.pick_lod(lod, 12, 8, 6), buttresses=6, tiers=2)
@@ -980,7 +984,7 @@ def seed_vault():
             if lod < 2:
                 ak.cylinder(m, [0.0, y + 0.01, 0.0], [0.0, y + 0.045, 0.0], r * 1.04, r * 1.04, bc.C_VERD, "cone", sides=n,
                             smooth=ak.SMOOTH_HARD)
-        ak.cylinder(m, [0.0, 1.24, 0.0], [0.0, 1.5, 0.0], 0.07, 0.0, bc.C_OCHRE, "cone", sides=bc.pick_lod(lod, 6, 5, 4))
+        ak.cylinder(m, [0.0, 1.24, 0.0], [0.0, 1.5, 0.0], 0.07, 0.0, bc.C_OCHRE, "top", sides=bc.pick_lod(lod, 6, 5, 4))
         # Four armour fins down the cone (a notched outline) and team bract scales between them.
         for k in range(4):
             az = 2.0 * math.pi * k / 4.0 + math.pi / 4.0
@@ -1002,7 +1006,7 @@ def sap_cistern():
     verdigris hoops, with team frond saddle plates."""
     sp = structure(0.0)
     rig = sp.rig
-    rig.add("bladder", "body", [0.0, 0.62, 0.0])
+    rig.add("top", "body", [0.0, 0.62, 0.0])
 
     def cradle(m, lod):
         bc.plinth185(m, "body", 0.62, 0.14, lod, n=bc.pick_lod(lod, 10, 8, 6), buttresses=6, tiers=1)
@@ -1018,19 +1022,19 @@ def sap_cistern():
                            bevel=0.008, trim=bc.C_VERD)
 
     def bladder(m, lod):
-        bc.pod185(m, "bladder", [0.0, 0.6, 0.0], 0.46, 1.1, lod, axis=(0.0, 0.0, 1.0),
+        bc.pod185(m, "top", [0.0, 0.6, 0.0], 0.46, 1.1, lod, axis=(0.0, 0.0, 1.0),
                   mats=[bc.C_VERD, bc.C_SAP, bc.C_SAP, bc.C_SAP, bc.C_VERD])
         if lod < 2:
             for z in (-0.2, 0.2):
-                ak.cylinder(m, [0.0, 0.6, z - 0.03], [0.0, 0.6, z + 0.03], 0.47, 0.47, bc.C_VERD, "bladder",
+                ak.cylinder(m, [0.0, 0.6, z - 0.03], [0.0, 0.6, z + 0.03], 0.47, 0.47, bc.C_VERD, "top",
                             sides=bc.pick_lod(lod, 10, 8), smooth=ak.SMOOTH_HARD, caps=False)
         # Team saddle on top.
         fr = ak.Frame.at([0.0, 1.06, 0.0])
-        ak.box(m, fr, 0.32, 0.03, 0.46, bc.C_FROND, "bladder", bevel=0.015 if lod == 0 else 0.0, trim=bc.C_VERD, taper=(0.8, 0.9))
+        ak.box(m, fr, 0.32, 0.03, 0.46, bc.C_FROND, "top", bevel=0.015 if lod == 0 else 0.0, trim=bc.C_VERD, taper=(0.8, 0.9))
 
     sp.parts += [cradle, bladder]
-    struct_clips(sp, lambda t: {"bladder": rig.pose("bladder", [0.0, 0.015 * math.sin(2 * math.pi * t / 3.0), 0.0])},
-                 idle_dur=3.0, death_extra=lambda k: {"bladder": rig.pose("bladder", [0.0, -0.3 * k, 0.0], ak.qeuler(pitch=R(10.0) * k))})
+    struct_clips(sp, lambda t: {"top": rig.pose("top", [0.0, 0.015 * math.sin(2 * math.pi * t / 3.0), 0.0])},
+                 idle_dur=3.0, death_extra=lambda k: {"top": rig.pose("top", [0.0, -0.3 * k, 0.0], ak.qeuler(pitch=R(10.0) * k))})
     return sp
 
 
@@ -1145,7 +1149,7 @@ def mycelium_sensor():
     the area; a sap sensor bud on top."""
     sp = structure(0.0)
     rig = sp.rig
-    rig.add("gills", "body", [0.0, 0.62, 0.0])
+    rig.add("top", "body", [0.0, 0.62, 0.0])
 
     def base(m, lod):
         bc.plinth185(m, "body", 0.3, 0.14, lod, n=bc.pick_lod(lod, 10, 6, 5), buttresses=5, tiers=2, root_len=1.5)
@@ -1158,14 +1162,14 @@ def mycelium_sensor():
             a = R(-70.0) + R(140.0) * k / (n - 1)
             fr = ak.Frame.at([0.0, 0.66, 0.0], yaw=a + math.pi, pitch=0.55)
             mat = bc.C_FROND if k % 2 == 0 else bc.C_SHELL_C
-            ak.plate(m, fr, [(-0.035, 0.0), (0.035, 0.0), (0.09, 0.3), (0.0, 0.42), (-0.09, 0.3)], 0.018, mat, "gills",
+            ak.plate(m, fr, [(-0.035, 0.0), (0.035, 0.0), (0.09, 0.3), (0.0, 0.42), (-0.09, 0.3)], 0.018, mat, "top",
                      rim=bc.C_VERD if mat == bc.C_FROND else bc.C_TRIM, bevel=0.006 if lod == 0 else 0.0)
-        ak.box(m, ak.Frame.at([0.0, 0.66, 0.02]), 0.09, 0.05, 0.07, bc.C_VERD, "gills", bevel=0.01 if lod == 0 else 0.0)
-        bc.pod185(m, "gills", [0.0, 0.8, 0.08], 0.06, 0.16, lod, axis=(0.0, 0.5, 1.0), mats=[bc.C_VERD, bc.C_SAP, bc.C_SAP, bc.C_GLASS, bc.C_VERD])
+        ak.box(m, ak.Frame.at([0.0, 0.66, 0.02]), 0.09, 0.05, 0.07, bc.C_VERD, "top", bevel=0.01 if lod == 0 else 0.0)
+        bc.pod185(m, "top", [0.0, 0.8, 0.08], 0.06, 0.16, lod, axis=(0.0, 0.5, 1.0), mats=[bc.C_VERD, bc.C_SAP, bc.C_SAP, bc.C_GLASS, bc.C_VERD])
 
     sp.parts += [base, gills]
-    struct_clips(sp, lambda t: {"gills": rig.pose("gills", q=ak.qeuler(yaw=2.0 * math.pi * t / 4.0))},
-                 death_extra=lambda k: {"gills": rig.pose("gills", [0.0, -0.15 * k, 0.0], ak.qeuler(roll=R(40.0) * k))})
+    struct_clips(sp, lambda t: {"top": rig.pose("top", q=ak.qeuler(yaw=2.0 * math.pi * t / 4.0))},
+                 death_extra=lambda k: {"top": rig.pose("top", [0.0, -0.15 * k, 0.0], ak.qeuler(roll=R(40.0) * k))})
     return sp
 
 

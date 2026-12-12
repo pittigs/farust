@@ -47,7 +47,7 @@ UnitBlueprint {
     SizeX = 1.205, SizeY = 1.62, SizeZ = 1.205,
     Import = {
         Source = 'bloom_sun_spire.glb',
-        SourceSha256 = '114237c3f182732c124ada716b91153aab4590dfa607aeb37e7f5f0e88dfb014',
+        SourceSha256 = '34d6d02351b838d9d4b0ee6db068f72e6210c6c96581aa9cedb64b180b037997',
         Class = 't1',
         Importer = 'farust asset import (Phase 123)',
     },

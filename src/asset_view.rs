@@ -641,7 +641,17 @@ mod tests {
         let dest = crate::content_pack::install_bundle(&bundle, Some(&sha), &mods).unwrap();
         // Tampering with one byte of the albedo inside the bundle is refused.
         let tex = std::fs::read(pkg.join("factions/bloom/textures/bloom_gnat_Albedo.dds")).unwrap();
-        let at = bundle.windows(64).position(|w| w == &tex[200..264]).unwrap();
+        // A 64-byte run of the albedo that occurs once in the bundle (flat texel runs can repeat
+        // in other units' textures, and tampering there would blame the wrong file).
+        let at = (200..tex.len() - 64)
+            .step_by(64)
+            .find_map(|o| {
+                let run = &tex[o..o + 64];
+                let mut hits = bundle.windows(64).enumerate().filter(|(_, w)| *w == run).map(|(i, _)| i);
+                let first = hits.next()?;
+                hits.next().is_none().then_some(first)
+            })
+            .expect("a unique albedo run in the bundle");
         let mut bad = bundle.clone();
         bad[at + 7] ^= 0x10;
         let err = crate::content_pack::install_bundle(&bad, None, &s.0.join("mods_bad")).unwrap_err();

@@ -45,7 +45,7 @@ UnitBlueprint {
     SizeX = 0.754, SizeY = 0.884, SizeZ = 0.717,
     Import = {
         Source = 'bloom_mycelium_sensor.glb',
-        SourceSha256 = 'effedc2565d656ae363130f4897e99978657e19de2d208dd820f6a50e77552e4',
+        SourceSha256 = 'cb1449ca192ad6d445d4acb83473fdc426e0919774070258283a4c515647d7a4',
         Class = 't1',
         Importer = 'farust asset import (Phase 123)',
     },

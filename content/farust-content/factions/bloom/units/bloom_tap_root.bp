@@ -47,7 +47,7 @@ UnitBlueprint {
     SizeX = 0.96, SizeY = 1.22, SizeZ = 0.951,
     Import = {
         Source = 'bloom_tap_root.glb',
-        SourceSha256 = 'b4fc8fbdf05bb423dba174a63014f4b941c45cde8073132efa8f066def75246f',
+        SourceSha256 = '67d76c10671092ae29839e17bb9eb1159991eccc8355afad035b64bd13468f18',
         Class = 't1',
         Importer = 'farust asset import (Phase 123)',
     },
