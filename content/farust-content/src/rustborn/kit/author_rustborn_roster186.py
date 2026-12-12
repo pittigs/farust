@@ -1669,6 +1669,213 @@ def vulture(b):
     rc.antenna186(b, "body", [0.03, 0.17, 0.12], 0.12, "antenna_01")
 
 
+# =============================================================================================
+# Naval (batch 5)
+# =============================================================================================
+
+
+def radar186(b, parent, base, h, w, name="dish"):
+    """Lattice radar mast with a spinning ochre radar bar (`dish`, spun about y by the clips)."""
+    b.beam(base, ak.add(base, [0.0, h, 0.0]), 0.008, GN, parent, upto=2)
+    if b.on(0):
+        for i in range(3):
+            y0 = base[1] + h * i / 3.0
+            b.beam([base[0] - 0.012, y0, base[2]], [base[0] + 0.012, y0 + h / 3.0, base[2]], 0.003, CT, parent)
+    top = ak.add(base, [0.0, h, 0.0])
+    b.bone(name, parent, top, spin=[0.0, 1.0, 0.0])
+    b.box(top, (w, 0.012, 0.012), CT, name, upto=2, bev=0.004, mats={"+z": GR, "-z": GN})
+    b.box(ak.add(top, [0.0, 0.016, 0.0]), (0.012, 0.006, 0.012), GN, name, upto=1, mats={"+y": LP})
+
+
+def pontoon186(b, bone, x, y, z0, z1, r, mat=None):
+    """Cylindrical pontoon along z with a pointed bow."""
+    L = z1 - z0
+    fr = ak.Frame([x, y, z0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0])
+    b.lathe(fr, [(0.0, r * 0.6), (L * 0.06, r), (L * 0.78, r), (L * 0.95, r * 0.45), (L, r * 0.1)], mat or GN, bone, sides=10,
+            smooth=40.0, mats=[GN, mat or CB, CB, GN], cap0=True, cap1=True)
+
+
+def raft(b):
+    """T1 frigate: a flat catamaran: two pontoons under a deck platform with a claw deck crane
+    (reclaims sea wrecks), a gun cassette forward, a twin drum aft and a small wheelhouse."""
+    b.bone("root", None, [0.0, 0.0, 0.0])
+    b.bone("body", "root", [0.0, 0.08, 0.0])
+    for sx in (1.0, -1.0):
+        pontoon186(b, "body", sx * 0.15, 0.06, -0.48, 0.50, 0.06)
+        b.box([sx * 0.15, 0.09, -0.02], (0.064, 0.006, 0.36), CT, "body", upto=1)
+    b.box([0.0, 0.135, -0.02], (0.22, 0.018, 0.36), GN, "body", bev=0.008, trim=WE, mats={"+y": GB})
+    b.box([0.0, 0.156, -0.20], (0.18, 0.004, 0.14), TM, "body", upto=2, trim=WE)
+    b.box([0.07, 0.21, -0.36], (0.07, 0.055, 0.06), CA, "body", bev=0.012, trim=WE, mats={"+x": CB, "-x": PR, "+y": TM})
+    b.box([0.07, 0.225, -0.297], (0.055, 0.02, 0.005), DK, "body", upto=1)
+    rc.collar186(b, [0.0, 0.153, 0.26], 0.08, 0.018)
+    rc.turret186(b, "body", [0.0, 0.17, 0.26], k=0.72, style="cassette", blen=0.36, br=0.02, top=GB, side=CA)
+    rc.collar186(b, [-0.10, 0.153, -0.38], 0.06, 0.015)
+    rc.turret186(b, "body", [-0.10, 0.168, -0.38], k=0.5, sfx="_02", style="drum", barrels=2, blen=0.26, br=0.016,
+                 smoke=False, team_stripe=False, first_muzzle=2)
+    rc.crane186(b, "body", [-0.10, 0.155, 0.02], k=0.9, head="claw", boom=0.36, jib=0.20, boom_up=0.85, jib_down=-0.9,
+                team=True, build=False)
+    b.bone("reclaim_01", "crane_jib", b.rig.gpos["crane_jib"])
+    radar186(b, "body", [0.10, 0.26, -0.36], 0.14, 0.07)
+
+
+def diver(b):
+    """T1 submarine: a stubby cylinder hull with a bolted conning tower, a slewing deck gun
+    (`turret`), bow torpedo doors, dive planes and a shrouded screw (`rotor_01`)."""
+    b.bone("root", None, [0.0, 0.0, 0.0])
+    b.bone("body", "root", [0.0, 0.10, 0.0])
+    fr = ak.Frame([0.0, 0.106, -0.42], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0])
+    b.lathe(fr, [(0.0, 0.02), (0.06, 0.07), (0.16, 0.10), (0.66, 0.10), (0.78, 0.085), (0.84, 0.04), (0.86, 0.0)], CB, "body",
+            sides=12, smooth=40.0, mats=[GN, CB, CB, GN, GN, GN], cap0=True, cap1=False)
+    for i in range(4 if b.on(0) else 0):
+        z = -0.20 + 0.15 * i
+        b.cyl([0.0, 0.106, z - 0.008], [0.0, 0.106, z + 0.008], 0.104, 0.104, GN, "body", sides=12)
+    b.box([0.0, 0.205, 0.0], (0.055, 0.006, 0.30), GB, "body", upto=2, trim=WE, mats={"+y": TM})
+    for z in (0.33, -0.33):
+        b.box([0.0, 0.20, z], (0.035, 0.005, 0.03), GN, "body", upto=1, mats={"+y": TR})
+    # Conning tower with the team top, periscope and radar.
+    b.box([0.0, 0.25, 0.06], (0.045, 0.06, 0.09), CA, "body", bev=0.012, trim=WE, taper=(0.85, 0.8),
+          mats={"+x": CB, "-x": CB, "+y": TM, "+z": GN})
+    b.box([0.0, 0.27, 0.152], (0.03, 0.012, 0.004), DK, "body", upto=1)
+    for sx in (1.0, -1.0):
+        b.box([sx * 0.07, 0.27, 0.08], (0.03, 0.006, 0.025), GN, "body", upto=1, bev=0.003, mats={"+y": CT})
+        b.box([sx * 0.12, 0.10, -0.30], (0.04, 0.006, 0.03), GN, "body", upto=1, bev=0.003, mats={"+y": CT})
+        b.box([sx * 0.10, 0.12, 0.28], (0.035, 0.005, 0.025), GN, "body", upto=1, mats={"+y": TM})
+    b.cyl([0.02, 0.31, 0.04], [0.02, 0.40, 0.04], 0.006, 0.006, ST, "body", upto=1, sides=4)
+    radar186(b, "body", [-0.02, 0.31, 0.02], 0.07, 0.045)
+    for dx in (-0.035, 0.035):
+        b.cyl([dx, 0.09, 0.42], [dx, 0.09, 0.425], 0.018, 0.018, DK, "body", upto=1, sides=6)
+    # Screw shroud and screw.
+    b.cyl([0.0, 0.10, -0.43], [0.0, 0.10, -0.49], 0.06, 0.062, GN, "body", upto=2, sides=10, caps=False)
+    b.bone("rotor_01", "body", [0.0, 0.10, -0.46], spin=[0.0, 0.0, 1.0])
+    for i in range(4 if b.on(1) else 0):
+        a = math.pi * 0.5 * i
+        b.box([0.03 * math.cos(a), 0.10 + 0.03 * math.sin(a), -0.46], (0.028, 0.008, 0.003), ST, "rotor_01", roll=a)
+    b.box([0.0, 0.10, -0.40], (0.004, 0.09, 0.03), GN, "body", upto=1)
+    # Deck gun aft of the tower.
+    rc.collar186(b, [0.0, 0.205, -0.14], 0.05, 0.012)
+    rc.turret186(b, "body", [0.0, 0.217, -0.14], k=0.42, style="cassette", blen=0.30, br=0.016, top=GB, side=CA, smoke=False)
+
+
+def ironclad(b):
+    """T2 destroyer: a slab-sided armoured hull with a sloped casemate, two gun cassettes,
+    depth-charge racks at the stern, twin funnels, a bridge and a radar mast."""
+    b.bone("root", None, [0.0, 0.0, 0.0])
+    b.bone("body", "root", [0.0, 0.08, 0.0])
+    H = rc.ship_hull186(b, 1.16, 0.40, 0.13, deck=GB, flank=GN, bow=0.24)
+    b.box([0.0, H + 0.05, -0.02], (0.15, 0.05, 0.26), CB, "body", bev=0.014, trim=WE, taper=(0.82, 0.92),
+          mats={"+y": TM, "+x": CA, "-x": CA})
+    for sx in (1.0, -1.0):
+        b.box([sx * 0.155, H + 0.05, -0.02], (0.004, 0.018, 0.20), GR, "body", upto=1)
+        b.box([sx * 0.19, H + 0.012, 0.0], (0.012, 0.012, 0.36), CA, "body", upto=1, trim=WE)
+        b.box([sx * 0.16, H + 0.018, 0.17], (0.028, 0.006, 0.13), TM, "body", upto=2, trim=WE)
+    rc.bridge186(b, "body", [0.0, H + 0.10, 0.10], 0.09, 0.035, 0.07, tiers=2)
+    for i, z in enumerate((-0.06, -0.16)):
+        rc.stack186(b, [0.0, H + 0.10, z], 0.14, 0.035, "body", upto=2, lod_bias=0)
+    rc.collar186(b, [0.0, H, 0.33], 0.09, 0.02)
+    rc.turret186(b, "body", [0.0, H + 0.02, 0.33], k=0.85, style="cassette", blen=0.34, br=0.022, top=CA, side=CB)
+    rc.collar186(b, [0.0, H, -0.36], 0.09, 0.02)
+    rc.turret186(b, "body", [0.0, H + 0.02, -0.36], k=0.85, sfx="_02", style="cassette", blen=0.30, br=0.022, top=CA, side=CB,
+                 first_muzzle=2)
+    # Depth-charge racks at the stern.
+    for sx in (1.0, -1.0):
+        b.box([sx * 0.13, H + 0.02, -0.52], (0.04, 0.012, 0.05), GN, "body", upto=1, mats={"+y": TR})
+        for i in range(3 if b.on(0) else 1):
+            b.cyl([sx * 0.13 - 0.02, H + 0.04, -0.49 - 0.03 * i], [sx * 0.13 + 0.02, H + 0.04, -0.49 - 0.03 * i], 0.014, 0.014,
+                  CT if i % 2 == 0 else PR, "body", sides=6, up_hint=(0.0, 0.0, 1.0))
+    b.box([0.0, H + 0.018, 0.46], (0.10, 0.006, 0.06), TM, "body", upto=2, trim=WE)
+    radar186(b, "body", [0.0, H + 0.24, 0.07], 0.12, 0.08)
+
+
+def ram_ship(b):
+    """T2 assault cruiser: a reinforced blade bow (raw steel ram over the stem), twin flak
+    cassettes behind it, a midships bridge, stacks and a stern deck."""
+    b.bone("root", None, [0.0, 0.0, 0.0])
+    b.bone("body", "root", [0.0, 0.08, 0.0])
+    H = rc.ship_hull186(b, 1.10, 0.40, 0.12, deck=GB, flank=GN, bow=0.30)
+    # Ram: a raw-steel wedge with ochre-edged reinforcing ribs.
+    wedge = [(-0.17, 0.0), (0.17, 0.0), (0.0, 0.30)]
+    b.prism(ak.Frame([0.0, 0.0, 0.34]), [(x, z) for (x, z) in reversed(wedge)], 0.0, H + 0.035, ST, GN, "body", bev=0.008,
+            bottom=False)
+    for sx in (1.0, -1.0):
+        b.beam([sx * 0.15, H * 0.5, 0.36], [sx * 0.01, H * 0.4, 0.64], 0.012, CT, "body", upto=1)
+        b.beam([sx * 0.16, H + 0.02, 0.36], [sx * 0.01, H + 0.02, 0.62], 0.012, CB, "body", upto=1)
+    for i, z in enumerate((0.24, 0.10)):
+        rc.collar186(b, [0.0, H, z], 0.08, 0.018)
+        rc.turret186(b, "body", [0.0, H + 0.018, z], k=0.75, sfx="" if i == 0 else "_02", style="flak", barrels=4, blen=0.18,
+                     br=0.012, top=CA, side=CB, first_muzzle=1 + 4 * i)
+    rc.bridge186(b, "body", [0.0, H, -0.08], 0.11, 0.04, 0.08, tiers=2)
+    for sx in (1.0, -1.0):
+        rc.stack186(b, [sx * 0.07, H + 0.08, -0.24], 0.14, 0.03, "body", upto=2, lod_bias=0)
+    b.box([0.0, H + 0.018, -0.38], (0.15, 0.006, 0.12), TM, "body", upto=2, trim=WE)
+    b.box([0.0, H + 0.018, 0.02], (0.14, 0.006, 0.04), TM, "body", upto=2, trim=WE)
+    for sx in (1.0, -1.0):
+        b.box([sx * 0.155, H + 0.018, -0.12], (0.03, 0.006, 0.14), TM, "body", upto=2, trim=WE)
+    b.box([0.0, H + 0.02, -0.48], (0.12, 0.012, 0.04), GN, "body", upto=1, mats={"+y": TR})
+    radar186(b, "body", [0.0, H + 0.17, -0.10], 0.12, 0.08)
+
+
+def dreadnought_scrap(b):
+    """T3 battleship: a big welded hull with three heavy cassette turrets (two superfiring
+    forward), a tall bridge tower, funnels, a deck crane aft and raw-steel rebuilt patches."""
+    b.bone("root", None, [0.0, 0.0, 0.0])
+    b.bone("body", "root", [0.0, 0.08, 0.0])
+    H = rc.ship_hull186(b, 1.18, 0.44, 0.13, deck=GB, flank=GN, bow=0.24)
+    b.box([0.0, H + 0.04, 0.12], (0.13, 0.04, 0.10), GN, "body", bev=0.012, trim=WE, mats={"+y": TM, "+x": CB, "-x": CB})
+    for sx in (1.0, -1.0):
+        b.box([sx * 0.17, H + 0.018, -0.10], (0.04, 0.006, 0.26), TM, "body", upto=2, trim=WE)
+    b.box([0.0, H + 0.05, -0.10], (0.16, 0.05, 0.16), CB, "body", bev=0.014, trim=WE, taper=(0.85, 0.9),
+          mats={"+y": TM, "+x": CA, "-x": CA})
+    rc.bridge186(b, "body", [0.0, H + 0.10, -0.02], 0.09, 0.035, 0.07, tiers=3)
+    for z in (-0.14, -0.22):
+        rc.stack186(b, [0.0, H + 0.10, z], 0.16, 0.038, "body", upto=2, lod_bias=0)
+    turrets = ((0.40, H + 0.015, "", 1, CA), (0.24, H + 0.095, "_02", 3, ST), (-0.38, H + 0.015, "_03", 5, CA))
+    for z, y, sfx, fm, top in turrets:
+        rc.collar186(b, [0.0, y - 0.015, z], 0.10, 0.02)
+        rc.turret186(b, "body", [0.0, y, z], k=0.95, sfx=sfx, style="cassette", barrels=2, blen=0.34, br=0.02, top=top,
+                     side=CB if top == CA else GN, first_muzzle=fm)
+    for sx in (1.0, -1.0):
+        b.box([sx * 0.205, H * 0.6, 0.05], (0.006, 0.04, 0.10), ST, "body", upto=1, trim=WE)
+        b.box([sx * 0.18, H + 0.01, -0.22], (0.03, 0.012, 0.10), GN, "body", upto=1, mats={"+y": TR})
+    rc.crane186(b, "body", [0.12, H, -0.50], k=0.9, head="hook", boom=0.30, jib=0.16, boom_up=0.8, jib_down=-1.2, team=True,
+                build=False)
+    b.box([0.0, H + 0.018, 0.52], (0.10, 0.006, 0.06), TM, "body", upto=2, trim=WE)
+    b.box([-0.08, H + 0.018, -0.52], (0.08, 0.006, 0.05), TM, "body", upto=2, trim=WE)
+    radar186(b, "body", [0.0, H + 0.31, -0.05], 0.14, 0.09)
+
+
+def salvage_carrier(b):
+    """T3 carrier: a flat flight deck over a workshop hangar (open stern door glowing), a
+    starboard island, a deck crane, a point-defence cassette and parked scrap drones."""
+    b.bone("root", None, [0.0, 0.0, 0.0])
+    b.bone("body", "root", [0.0, 0.08, 0.0])
+    H = rc.ship_hull186(b, 1.10, 0.42, 0.12, deck=GB, flank=GN, bow=0.20)
+    # Hangar and flight deck.
+    b.box([0.0, H + 0.06, -0.04], (0.20, 0.06, 0.44), CB, "body", bev=0.012, trim=WE, mats={"+x": CA, "-x": CA, "-z": GN})
+    b.box([0.0, H + 0.06, -0.485], (0.13, 0.045, 0.006), FU, "body", upto=1, mats={"-z": FU})
+    for sx in (1.0, -1.0):
+        b.box([sx * 0.202, H + 0.06, -0.04], (0.004, 0.025, 0.36), GR, "body", upto=1)
+    D = H + 0.125
+    b.box([0.0, D, 0.0], (0.25, 0.012, 0.52), GN, "body", bev=0.006, trim=WE, mats={"+y": GB})
+    b.box([0.0, D + 0.013, 0.05], (0.03, 0.002, 0.40), CT, "body", upto=1)
+    for z in (0.33, -0.30):
+        b.box([0.0, D + 0.014, z], (0.12, 0.003, 0.09), TM, "body", upto=2, trim=WE)
+    b.box([-0.12, D + 0.014, 0.0], (0.06, 0.003, 0.12), TM, "body", upto=2, trim=WE)
+    # Island (starboard).
+    rc.bridge186(b, "body", [0.19, D, -0.10], 0.05, 0.04, 0.10, tiers=2, team=True)
+    rc.stack186(b, [0.19, D + 0.12, -0.18], 0.12, 0.03, "body", upto=2)
+    radar186(b, "body", [0.19, D + 0.16, -0.06], 0.10, 0.07)
+    # Deck crane, PD cassette, parked drones.
+    rc.crane186(b, "body", [-0.16, D, -0.40], k=0.85, head="magnet", boom=0.28, jib=0.14, boom_up=0.9, jib_down=-1.2, team=False,
+                build=False)
+    rc.collar186(b, [-0.16, D, 0.40], 0.06, 0.015)
+    rc.turret186(b, "body", [-0.16, D + 0.015, 0.40], k=0.55, style="drum", barrels=2, blen=0.24, br=0.014, smoke=False)
+    for i, (x, z) in enumerate(((0.06, 0.18), (-0.06, 0.10), (0.06, -0.02))):
+        if not b.on(1) and i:
+            continue
+        b.box([x, D + 0.03, z], (0.035, 0.015, 0.03), CA, "body", upto=2, bev=0.004, mats={"+y": TM if i == 1 else CB})
+        b.cyl([x, D + 0.05, z], [x, D + 0.056, z], 0.03, 0.03, GN, "body", upto=1, sides=8, caps=False)
+
+
 # Roster value gains over the Phase 184 bake: brighter flank rust (more faction orange on the
 # sides) and tread-plate decks; per-unit `gains` override.
 ROSTER_GAINS = {rc.R_CORTEN_B: 0.38, rc.R_GUN_B: 0.45, rc.R_STEEL: 0.85}
@@ -1741,6 +1948,15 @@ UNITS = {
     "rustborn_junk_bomber": dict(fn=junk_bomber, S=1.7, cls="t2", name="Junk bomber", kind="air", seed=530),
     "rustborn_rotor": dict(fn=rotor_unit, S=1.55, cls="t2", name="Rotor", kind="air", armed=True, seed=540),
     "rustborn_vulture": dict(fn=vulture, S=2.15, cls="t3", name="Vulture", kind="air", armed=True, seed=550),
+    # Batch 5: naval.
+    "rustborn_raft": dict(fn=raft, S=1.5, cls="t2", name="Raft", kind="naval", armed=True, seed=610),
+    "rustborn_diver": dict(fn=diver, S=1.45, cls="t2", name="Diver", kind="naval", armed=True, seed=620),
+    "rustborn_ironclad": dict(fn=ironclad, S=2.0, cls="t3", name="Ironclad", kind="naval", armed=True, seed=630),
+    "rustborn_ram_ship": dict(fn=ram_ship, S=2.0, cls="t3", name="Ram ship", kind="naval", armed=True, seed=640),
+    "rustborn_dreadnought_scrap": dict(fn=dreadnought_scrap, S=2.2, cls="acu", name="Dreadnought scrap", kind="naval", armed=True,
+                                       lods=4, seed=650),
+    "rustborn_salvage_carrier": dict(fn=salvage_carrier, S=2.2, cls="acu", name="Salvage carrier", kind="naval", armed=True,
+                                     lods=4, seed=660),
 }
 
 

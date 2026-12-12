@@ -13,6 +13,13 @@
   "R_TREAD": 0.84
  },
  "rustborn_dirty_bomb_silo": {},
+ "rustborn_diver": {
+  "R_CAUTION": 1.0,
+  "R_GRILLE": 0.896,
+  "R_GUN": 0.7776,
+  "R_STEEL": 0.952,
+  "R_TREAD": 0.84
+ },
  "rustborn_foreman": {
   "R_CORTEN_B": 0.2816,
   "R_GUN": 0.6336,
