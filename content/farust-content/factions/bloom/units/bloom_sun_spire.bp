@@ -44,10 +44,10 @@ UnitBlueprint {
         ambient = 'factions/bloom/audio/ambience/bloom_sun_spire_ambient.wav',
         select = 'factions/bloom/audio/voice/bloom_sun_spire_select.wav',
     },
-    SizeX = 1.287, SizeY = 1.61, SizeZ = 1.287,
+    SizeX = 1.205, SizeY = 1.62, SizeZ = 1.205,
     Import = {
         Source = 'bloom_sun_spire.glb',
-        SourceSha256 = 'd6622a05f412f51ec9d543aa0ae0a84915189dc1becc44d0c4a64e637b5fdc17',
+        SourceSha256 = '114237c3f182732c124ada716b91153aab4590dfa607aeb37e7f5f0e88dfb014',
         Class = 't1',
         Importer = 'farust asset import (Phase 123)',
     },

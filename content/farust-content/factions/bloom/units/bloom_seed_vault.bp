@@ -42,10 +42,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/bloom/audio/voice/bloom_seed_vault_select.wav',
     },
-    SizeX = 1.696, SizeY = 1.295, SizeZ = 1.521,
+    SizeX = 1.506, SizeY = 1.5, SizeZ = 1.739,
     Import = {
         Source = 'bloom_seed_vault.glb',
-        SourceSha256 = 'e26d091b451e91141efd7b4b3865e7a50abc11730f4312a5f0cedd6b7f9c3c13',
+        SourceSha256 = '4e2559362eab0f9be7325f13878bf882a32868f75d6e8cff6a88ec173f6e47ee',
         Class = 't1',
         Importer = 'farust asset import (Phase 123)',
     },

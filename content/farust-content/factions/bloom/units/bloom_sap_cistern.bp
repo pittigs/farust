@@ -42,10 +42,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/bloom/audio/voice/bloom_sap_cistern_select.wav',
     },
-    SizeX = 1.59, SizeY = 1.386, SizeZ = 1.429,
+    SizeX = 1.488, SizeY = 1.157, SizeZ = 1.33,
     Import = {
         Source = 'bloom_sap_cistern.glb',
-        SourceSha256 = 'e1873bf08d8cfec3edc172b31268e064afa3ef18a0a391a0e2aa5346711542bd',
+        SourceSha256 = 'b868e564167100596c5660e3dc86e64a7dcd68c446d0190cda20b9f6a281fcb3',
         Class = 't1',
         Importer = 'farust asset import (Phase 123)',
     },

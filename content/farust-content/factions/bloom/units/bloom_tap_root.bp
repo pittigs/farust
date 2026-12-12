@@ -44,10 +44,10 @@ UnitBlueprint {
         ambient = 'factions/bloom/audio/ambience/bloom_tap_root_ambient.wav',
         select = 'factions/bloom/audio/voice/bloom_tap_root_select.wav',
     },
-    SizeX = 0.887, SizeY = 1.418, SizeZ = 0.887,
+    SizeX = 0.96, SizeY = 1.22, SizeZ = 0.951,
     Import = {
         Source = 'bloom_tap_root.glb',
-        SourceSha256 = 'a214363320110f54451dc36bcdc65c0255cf55682f0a624bb53ac3e4a76d403b',
+        SourceSha256 = 'b4fc8fbdf05bb423dba174a63014f4b941c45cde8073132efa8f066def75246f',
         Class = 't1',
         Importer = 'farust asset import (Phase 123)',
     },

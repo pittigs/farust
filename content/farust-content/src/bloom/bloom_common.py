@@ -1804,7 +1804,7 @@ def shell185(m, bone, L, W, H, y, z0=0.0, lod=0, crest=0.02, step=0.02, mats=Non
     st = [(z0 + L * 0.5 - t * L, W * 0.5 * a, H * 0.5 * b, y + H * c) for (t, a, b, c) in prof]
     if lod == 1 and len(st) > 4:
         st = st[0:1] + st[1:-1:2] + st[-1:]
-    if lod == 2 and len(st) > 3:
+    if lod >= 2 and len(st) > 3:
         st = [st[0], st[len(st) // 2], st[-1]]
         n = min(n, 5)
     mats = mats or SHELLS
@@ -1847,7 +1847,7 @@ def head185(m, bone, y, z, w, h, l, lod, blister_r=None, mats=None):
     head = [shell_ring(0.0, y, z - l * 0.45, w * 0.5, h * 0.5, hn),
             shell_ring(0.0, y + h * 0.05, z + l * 0.05, w * 0.45, h * 0.47, hn, crest=h * 0.06),
             shell_ring(0.0, y - h * 0.05, z + l * 0.45, w * 0.3, h * 0.3, hn)]
-    if lod == 2:
+    if lod >= 2:
         head = [head[0], head[2]]
     ak.loft(m, head, C_SHELL_B, bone, smooth=34.0, mats=mats or [C_SHELL_B, C_SHELL_A, C_VEINBARK], cap_mat=C_SHELL_C)
     if blister_r and lod < 2:
@@ -1873,7 +1873,7 @@ def graft_arm185(m, bone, shoulder, elbow, tip, r, lod, claw=True):
     """Jointed graft arm on `bone`: sinew limb, verdigris elbow collar, ochre caliper claws and a
     seed-glass emitter at `tip`."""
     ak.tube(m, [shoulder, elbow, tip], [r, r * 0.85, r * 0.6], C_SINEW, bone, sides=pick_lod(lod, 6, 5, 4), smooth=40.0)
-    if lod == 2:
+    if lod >= 2:
         return
     ak.cylinder(m, ak.vlerp(shoulder, elbow, 0.86), ak.vlerp(elbow, tip, 0.14), r * 1.15, r * 1.15, C_VERD, bone,
                 sides=pick_lod(lod, 6, 5), smooth=ak.SMOOTH_HARD)
@@ -1894,7 +1894,7 @@ def calyx185(m, base, axis, r, h, bone, lod, petals=5, throat=True, mats=None):
     fr = ak.Frame.along(base, ak.add(base, d))
     f2 = ak.Frame(base, fr.r, fr.f, ak.mul(fr.u, -1.0))
     prof = [(0.0, r * 0.55), (h * 0.2, r * 0.5), (h * 0.55, r * 0.62), (h * 0.85, r * 0.88), (h, r)]
-    if lod == 2:
+    if lod >= 2:
         prof = [(0.0, r * 0.55), (h * 0.5, r * 0.55), (h, r)]
     ak.lathe(m, f2, prof, C_SHELL_A, bone, sides=pick_lod(lod, 10, 8, 6), smooth=36.0,
              mats=mats or [C_VERD, C_SHELL_B, C_VEINBARK, C_SHELL_A], cap0=True, cap1=False)
@@ -1942,7 +1942,7 @@ def plinth185(m, bone, r, h, lod, n=None, buttresses=6, tiers=2, top_mat=None, r
                  bevel=min(0.03, hs * 0.3) if lod == 0 else 0.0, bottom=False,
                  side_mats=([C_ROOT, C_SHELL_C] if t == 0 else [C_SHELL_A, C_SHELL_B, C_VEINBARK]) if lod == 0 else None)
     for i in range(buttresses):
-        if lod == 2 and i % 2:
+        if lod >= 2 and i % 2:
             continue
         az = az0 + 2.0 * math.pi * (i + 0.5) / buttresses
         bw = r * 0.09
@@ -1975,7 +1975,7 @@ def pod185(m, bone, c, r, h, lod, mats=None, axis=(0.0, 1.0, 0.0)):
     fr = ak.Frame.along(base, ak.add(base, d))
     f2 = ak.Frame(base, fr.r, fr.f, ak.mul(fr.u, -1.0))
     prof = [(0.0, r * 0.35), (h * 0.12, r * 0.8), (h * 0.4, r), (h * 0.72, r * 0.88), (h * 0.92, r * 0.45), (h, 0.0)]
-    if lod == 2:
+    if lod >= 2:
         prof = [(0.0, r * 0.4), (h * 0.45, r), (h, 0.0)]
     ak.lathe(m, f2, prof, C_SHELL_A, bone, sides=pick_lod(lod, 10, 6, 5), smooth=30.0,
              mats=mats or [C_VERD, C_SHELL_B, C_SHELL_A, C_VEINBARK, C_TRIM])
@@ -2051,7 +2051,7 @@ class Walker185:
     def legs_mesh(self, m, lod, mat=None, plate_mat=None):
         for name, az, _ in self.legs:
             hip, knee, foot = self.leg_pts(az)
-            if lod == 2:
+            if lod >= 2:
                 # Lean far level: two three-sided limbs per leg.
                 r0 = self.leg_r
                 ak.cylinder(m, hip, knee, r0 * 1.1, r0 * 0.85, mat or C_SINEW, name + "_01", sides=3, smooth=ak.SMOOTH_HARD,

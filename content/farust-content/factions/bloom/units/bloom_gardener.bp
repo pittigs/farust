@@ -56,10 +56,10 @@ UnitBlueprint {
         move = 'factions/bloom/audio/movement/bloom_gardener_move.wav',
         select = 'factions/bloom/audio/voice/bloom_gardener_select.wav',
     },
-    SizeX = 1.886, SizeY = 2.197, SizeZ = 2.406,
+    SizeX = 1.738, SizeY = 2.016, SizeZ = 2.431,
     Import = {
         Source = 'bloom_gardener.glb',
-        SourceSha256 = 'b4654633f5ebb5b73fb013dc71fe99366b132e5674f3de833179fd85e4dca428',
+        SourceSha256 = '7d2e5bb25ea3e49f5f6bbd8ec1321a8e67a4af80f33a82606d48bc4572347b5e',
         Class = 'acu',
         Importer = 'farust asset import (Phase 123)',
     },

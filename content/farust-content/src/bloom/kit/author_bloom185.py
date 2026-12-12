@@ -609,6 +609,983 @@ def carapace():
 
 
 # ---------------------------------------------------------------------------------------------
+# Batch 2: the commander, economy and defence structures
+# ---------------------------------------------------------------------------------------------
+
+
+@unit("bloom_gardener", "acu", 6000, gains={bc.C_SHELL_A: 0.8})
+def gardener():
+    """ACU: a four-legged carapace walker, bulkier than any Bloom tank: three overlapping shell
+    tiers, a broad greenhouse dome over the pilot blister, two graft arms (build), the thorn
+    cannon on the right shoulder and a ring of short root tendrils trailing behind (its moving
+    root reach). The torso (`turret`) turns to aim, as FA's commanders do."""
+    w = walker("bloom_gardener", 4, hip=(0.36, 0.84), knee=(0.74, 1.06), foot=0.92, body=[0.0, 0.9, 0.0], leg_r=0.15,
+               period=1.3, stride=0.42, lift=0.15, bob=0.03, fire_kick=(0.04, 3.0), death_drop=0.5)
+    w.lod3 = True
+    rig = w.rig
+    rig.add("torso", "body", [0.0, 1.22, 0.02])
+    rig.add("turret", "torso", [0.0, 1.3, 0.02])
+    rig.add("turret_pitch", "turret", [-0.56, 1.54, 0.14])
+    rig.add("barrel", "turret_pitch", [-0.56, 1.54, 0.2])
+    rig.add("muzzle_01", "barrel", [-0.56, 1.56, 1.18])
+    for sx, a1, a2, b in ((1.0, "arm_l_01", "arm_l_02", "build_01"), (-1.0, "arm_r_01", "arm_r_02", "build_02")):
+        rig.add(a1, "turret", [sx * 0.48, 1.22 if sx > 0 else 1.2, 0.24 if sx > 0 else 0.26])
+        rig.add(a2, a1, [sx * 0.68 if sx > 0 else -0.66, 1.06 if sx > 0 else 1.02, 0.56])
+        rig.add(b, a2, [0.56 if sx > 0 else -0.54, 1.02 if sx > 0 else 0.98, 0.96 if sx > 0 else 0.94])
+    for name, x, z in (("tendril_l", 0.22, -0.34), ("tendril_c", 0.0, -0.38), ("tendril_r", -0.22, -0.34)):
+        rig.add(name, "body", [x, 0.78 if x else 0.76, z])
+    w.clip_names = ["idle", "move", "fire", "build", "death"]
+    add_legs(w)
+    add_shell(w, 1.36, 1.12, 0.62, 1.0, z0=-0.08, tier=3, crest=0.03)
+    add_mantles(w, 0.36, 1.25, -0.14, 0.58, 1.1, roll=0.38)
+
+    def upper(m, lod):
+        # Turret ring / torso collar.
+        ak.lathe(m, ak.Frame([0.0, 1.2, 0.02]), [(0.0, 0.5), (0.08, 0.5), (0.12, 0.44)], bc.C_VERD, "turret",
+                 sides=bc.pick_lod(lod, 12, 10, 8, 6), smooth=ak.SMOOTH_HARD, cap0=False)
+        # Greenhouse dome: glass panes between verdigris ribs over a bark base ring.
+        ak.lathe(m, ak.Frame([0.0, 1.3, 0.06]), [(0.0, 0.42), (0.12, 0.4), (0.26, 0.33), (0.38, 0.2), (0.44, 0.0)],
+                 bc.C_GLASS, "turret", sides=bc.pick_lod(lod, 12, 10, 8, 6), smooth=ak.SMOOTH_HARD,
+                 mats=[bc.C_FROND, bc.C_GLASS, bc.C_FROND_B, bc.C_FROND])
+        if lod < 2:
+            for k in range(8 if lod == 0 else 4):
+                az = 2.0 * math.pi * (k + 0.5) / (8 if lod == 0 else 4)
+                pts = [bc.radial(az, rr + 0.012, 1.3 + yy) for (yy, rr) in ((0.0, 0.42), (0.12, 0.4), (0.26, 0.33), (0.38, 0.2))]
+                for p_ in pts:
+                    p_[2] += 0.06
+                ak.tube(m, pts, [0.022] * 4, bc.C_VERD, "turret", sides=4, smooth=ak.SMOOTH_HARD, caps=False)
+            bc.blister(m, [0.0, 1.34, 0.44], 0.1, "turret", axis=(0.0, 0.4, 1.0), lod=lod)
+        # Frond crest on the dome (commander read).
+        for k in range(bc.pick_lod(lod, 5, 3, 3, 0)):
+            a = R(-50.0) + R(100.0) * k / 4.0 if lod == 0 else R(-40.0) + R(80.0) * k / 2.0
+            fr = ak.Frame.at([math.sin(a) * 0.08, 1.72, -0.02 + math.cos(a) * 0.02], yaw=a, pitch=1.25)
+            ak.plate(m, fr, [(-0.06, 0.0), (0.06, 0.0), (0.08, 0.2), (0.0, 0.3), (-0.08, 0.2)], 0.02, bc.C_FROND, "turret",
+                     rim=bc.C_OCHRE, bevel=0.006 if lod == 0 else 0.0)
+        # Shoulder pauldrons (team) over the arm roots, and the cannon's armoured mount.
+        for sx in (1.0, -1.0):
+            fr = ak.Frame.at([sx * 0.52, 1.42, 0.08], roll=sx * 0.4)
+            ak.box(m, fr, 0.3, 0.05, 0.36, bc.C_SHELL_C, "turret", bevel=0.025 if lod == 0 else 0.0, taper=(0.8, 0.85),
+                   trim=bc.C_TRIM, mats={"+y": bc.C_FROND_B})
+        ak.box(m, ak.Frame([-0.56, 1.5, 0.02]), 0.12, 0.1, 0.2, bc.C_SHELL_B, "turret", bevel=0.02 if lod == 0 else 0.0,
+               trim=bc.C_TRIM)
+        bc.seed_barrel(m, rig, [-0.56, 1.54, 0.2], [-0.56, 1.56, 1.16], 0.07, "turret_pitch", "barrel", 0.14,
+                       lod=min(lod, 2), petals=6)
+        # Graft arms: upper arm on _01, forearm with caliper and emitter on _02.
+        for a1, a2, b in (("arm_l_01", "arm_l_02", "build_01"), ("arm_r_01", "arm_r_02", "build_02")):
+            sh, el, tip = rig.gpos[a1], rig.gpos[a2], rig.gpos[b]
+            ak.tube(m, [sh, el], [0.075, 0.065], bc.C_SINEW, a1, sides=bc.pick_lod(lod, 6, 5, 4, 3), smooth=40.0)
+            if lod < 2:
+                ak.box(m, ak.Frame.along(sh, el), 0.1, 0.05, ak.vlen(ak.sub(el, sh)) * 0.42, bc.C_SHELL_C, a1,
+                       bevel=0.012 if lod == 0 else 0.0, trim=bc.C_TRIM, mats={"+y": bc.C_FROND_B})
+            bc.graft_arm185(m, a2, el, ak.vlerp(el, tip, 0.5), tip, 0.06, min(lod, 2))
+
+    def tendrils(m, lod):
+        for name in ("tendril_l", "tendril_c", "tendril_r"):
+            p0 = rig.gpos[name]
+            sx = 0.0 if p0[0] == 0 else (1.0 if p0[0] > 0 else -1.0)
+            pts = [p0, [p0[0] + sx * 0.12, 0.45, p0[2] - 0.3], [p0[0] + sx * 0.2, 0.12, p0[2] - 0.6], [p0[0] + sx * 0.24, 0.02, p0[2] - 0.78]]
+            ak.tube(m, pts, [0.07, 0.055, 0.04, 0.02], bc.C_ROOT, name, sides=bc.pick_lod(lod, 6, 5, 4, 3), smooth=40.0)
+            if lod == 0:
+                ak.cylinder(m, ak.vlerp(pts[2], pts[3], 0.3), ak.vlerp(pts[2], pts[3], 0.6), 0.045, 0.04, bc.C_SAP, name, sides=6,
+                            smooth=ak.SMOOTH_HARD)
+
+    w.parts += [upper, tendrils]
+
+    def tendril_sway(amp, per):
+        return lambda t: {n: rig.pose(n, q=ak.qeuler(yaw=R(amp) * math.sin(2 * math.pi * t / per + i), pitch=R(amp * 0.4) *
+                                                     math.cos(2 * math.pi * t / per + i)))
+                          for i, n in enumerate(("tendril_l", "tendril_c", "tendril_r"))}
+
+    def arms(pitch_amp, yaw0, per):
+        def f(t):
+            x = 2.0 * math.pi * t / per
+            return {"arm_l_01": rig.pose("arm_l_01", q=ak.qeuler(pitch=R(pitch_amp) * math.sin(x), yaw=R(-yaw0) + R(yaw0) * math.cos(x))),
+                    "arm_r_01": rig.pose("arm_r_01", q=ak.qeuler(pitch=-R(pitch_amp) * math.sin(x), yaw=R(yaw0) - R(yaw0) * math.cos(x))),
+                    "arm_l_02": rig.pose("arm_l_02", q=ak.qeuler(pitch=R(pitch_amp * 0.8) * math.cos(x))),
+                    "arm_r_02": rig.pose("arm_r_02", q=ak.qeuler(pitch=-R(pitch_amp * 0.8) * math.cos(x)))}
+        return f
+
+    w.anim = {"idle": lambda t: ak.merge(tendril_sway(5.0, 3.0)(t), arms(3.0, 0.0, 3.0)(t)),
+              "move": tendril_sway(12.0, 1.3),
+              "build": lambda t: ak.merge(tendril_sway(5.0, 2.4)(t), arms(16.0, 12.0, 2.4)(t)),
+              "death": lambda t: {"turret": rig.pose("turret", q=ak.qeuler(pitch=-R(14.0) * ak.smoothstep(t / 1.3),
+                                                                           yaw=R(20.0) * ak.smoothstep(t / 1.3)))}}
+    return w
+
+
+# --- Structures -------------------------------------------------------------------------------
+
+
+def structure(body_y=0.1):
+    sp = Spec()
+    sp.rig.add("body", "root", [0.0, body_y, 0.0])
+    return sp
+
+
+def struct_clips(sp, idle, death_extra=None, build=None, fire=None, idle_dur=4.0, death_dur=1.5):
+    rig = sp.rig
+
+    def death(t):
+        k = ak.smoothstep(t / death_dur)
+        pose = {"body": rig.pose("body", [0.0, -0.06 * k, 0.0], ak.qeuler(roll=R(5.0) * k, pitch=R(3.0) * k))}
+        if death_extra:
+            pose.update(death_extra(k))
+        return pose
+
+    out = [("idle", idle_dur, idle)]
+    if build:
+        out.append(("build", 2.4, build))
+    if fire:
+        out.append(("fire", 0.45, fire))
+    out.append(("death", death_dur, death))
+    sp.clip_list = out
+
+
+def frond_ring(m, bone, c, n, r, length, width, lift, lod, mat=None, phase=0.0, rim=None, thick=0.022, rib=None):
+    """Ring of hard frond plates (team) radiating from `c`, tips lifted by `lift` radians."""
+    for k in range(n):
+        az = phase + 2.0 * math.pi * k / n
+        base = bc.radial(az, r, c[1])
+        base[0] += c[0]
+        base[2] += c[2]
+        fr = ak.Frame.at(base, yaw=az, pitch=lift)
+        o = [(-width * 0.35, 0.0), (width * 0.35, 0.0), (width * 0.5, length * 0.55), (0.0, length), (-width * 0.5, length * 0.55)]
+        mk = (mat[k % len(mat)] if isinstance(mat, (list, tuple)) else mat) or bc.C_FROND
+        ak.plate(m, fr, list(reversed(o)), thick, mk, bone, rim=rim or bc.C_VERD, bevel=thick * 0.35 if lod == 0 else 0.0)
+        if rib and lod == 0:
+            # Midrib: a raised contrasting spine along the plate.
+            p0 = fr.p(0.0, thick * 0.9, length * 0.05)
+            p1 = fr.p(0.0, thick * 0.9, length * 0.8)
+            ak.box(m, ak.Frame.along(p0, p1), width * 0.08, thick * 0.8, length * 0.375, rib, bone)
+
+
+def plinth_top(m, bone, r_in, r_out, y, lod, n=5, phase=0.0, ring=True):
+    """Plinth-top detail (LOD0/1): radial root ridges over the deck and a glowing sap channel ring
+    around the core, so the large flat deck reads at play zoom."""
+    if lod >= 2:
+        return
+    for k in range(n if lod == 0 else max(3, n // 2)):
+        az = phase + 2.0 * math.pi * k / (n if lod == 0 else max(3, n // 2))
+        ak.tube(m, [bc.radial(az, r_in, y + 0.02), bc.radial(az, (r_in + r_out) * 0.5, y + 0.035), bc.radial(az, r_out, y + 0.01)],
+                [0.03, 0.028, 0.015], bc.C_SINEW, bone, sides=bc.pick_lod(lod, 5, 4), smooth=40.0, caps=False)
+    if ring:
+        ak.lathe(m, ak.Frame([0.0, y, 0.0]), [(0.0, r_in + 0.02), (0.012, r_in + 0.05), (0.0, r_in + 0.08)], bc.C_SAP, bone,
+                 sides=bc.pick_lod(lod, 10, 8), smooth=ak.SMOOTH_HARD, cap0=False, cap1=False)
+
+
+@unit("bloom_root_node", "t1", 6100, gains={bc.C_SHELL_A: 0.5, bc.C_SHELL_C: 0.5, bc.C_ROOT: 0.42})
+def root_node():
+    """The most common Bloom building: a tri-lobed (clover) root base gripping the soil with a
+    short glowing bulb in a verdigris cage, three lifted frond plates."""
+    sp = structure(0.0)
+    rig = sp.rig
+    rig.add("bulb", "body", [0.0, 0.42, 0.0])
+    for i in range(3):
+        rig.add("frond_%02d" % (i + 1), "body", bc.radial(2.0 * math.pi * i / 3.0 + math.pi / 3.0, 0.12, 0.34))
+
+    def base(m, lod):
+        for i in range(3):
+            az = 2.0 * math.pi * i / 3.0
+            c = bc.radial(az, 0.16, 0.0)
+            n = bc.pick_lod(lod, 10, 6, 5)
+            o = [(c[0] + 0.17 * math.cos(2 * math.pi * k / n), c[2] + 0.17 * math.sin(2 * math.pi * k / n)) for k in range(n)]
+            ak.prism(m, ak.WORLD, o, 0.0, 0.12, bc.C_ROOT, bc.C_SHELL_C, "body", bevel=0.025 if lod == 0 else 0.0,
+                     top_scale=0.82, bottom=False)
+            if lod < 2:
+                # Root claw over each lobe.
+                for da in ((-0.35, 0.35) if lod == 0 else (0.0,)):
+                    p0 = bc.radial(az + da * 0.5, 0.12, 0.2)
+                    ak.tube(m, [p0, bc.radial(az + da, 0.26, 0.14), bc.radial(az + da * 1.2, 0.34, 0.02)], [0.04, 0.032, 0.014],
+                            bc.C_SINEW, "body", sides=bc.pick_lod(lod, 6, 4), smooth=40.0)
+                ak.box(m, ak.Frame.at(bc.radial(az, 0.24, 0.155), yaw=az, pitch=-0.4), 0.05, 0.012, 0.03, bc.C_VERD, "body")
+                if lod == 0:
+                    bc.pod185(m, "body", bc.radial(az + 0.6, 0.2, 0.14), 0.045, 0.1, lod,
+                              mats=[bc.C_ROOT, bc.C_SHELL_B, bc.C_OCHRE, bc.C_SAP, bc.C_OCHRE])
+        bc.stalk185(m, "body", 0.1, 0.36, 0.1, 0.07, lod, collars=1)
+        # Bulb cage ring (verdigris) and the glowing bulb.
+        ak.lathe(m, ak.Frame([0.0, 0.3, 0.0]), [(0.0, 0.12), (0.03, 0.14), (0.06, 0.12)], bc.C_VERD, "body",
+                 sides=bc.pick_lod(lod, 8, 6, 5), smooth=ak.SMOOTH_HARD, cap0=False)
+
+    def bulb(m, lod):
+        bc.pod185(m, "bulb", [0.0, 0.47, 0.0], 0.11, 0.3, lod, mats=[bc.C_VERD, bc.C_SAP, bc.C_SAP, bc.C_VEINBARK, bc.C_OCHRE])
+        if lod < 2:
+            for k in range(3):
+                az = 2.0 * math.pi * k / 3.0 + math.pi / 3.0
+                ak.tube(m, [bc.radial(az, 0.11, 0.34), bc.radial(az, 0.125, 0.48), bc.radial(az, 0.05, 0.62)], [0.016, 0.016, 0.01],
+                        bc.C_VERD, "bulb", sides=4, smooth=ak.SMOOTH_HARD)
+
+    def fronds(m, lod):
+        for i in range(3):
+            az = 2.0 * math.pi * i / 3.0 + math.pi / 3.0
+            b = "frond_%02d" % (i + 1)
+            frond_ring(m, b, [0.0, 0.3, 0.0], 1, 0.08, 0.27, 0.19, 0.5, lod, phase=az, thick=0.024)
+
+    sp.parts += [base, bulb, fronds]
+
+    def idle(t):
+        x = 2.0 * math.pi * t / 4.0
+        pose = {"bulb": rig.pose("bulb", [0.0, 0.012 * math.sin(x), 0.0], ak.qeuler(yaw=R(6.0) * math.sin(x)))}
+        for i in range(3):
+            b = "frond_%02d" % (i + 1)
+            az = 2.0 * math.pi * i / 3.0 + math.pi / 3.0
+            pose[b] = rig.pose(b, q=ak.quat_axis([math.cos(az), 0.0, -math.sin(az)], R(4.0) * math.sin(x + i)))
+        return pose
+
+    struct_clips(sp, idle, death_extra=lambda k: {
+        "bulb": rig.pose("bulb", [0.0, -0.1 * k, 0.0], ak.qeuler(roll=R(30.0) * k)),
+        **{"frond_%02d" % (i + 1): rig.pose("frond_%02d" % (i + 1), q=ak.qeuler(pitch=R(30.0) * k)) for i in range(3)}})
+    return sp
+
+
+@unit("bloom_tap_root", "t1", 6200, gains={bc.C_SHELL_A: 0.7, bc.C_SHELL_C: 0.7, bc.C_VERD: 1.0, bc.C_OCHRE: 1.1})
+def tap_root():
+    """Mass extractor (T1–T3 share this art, scaled): a spiral taproot drilling into the mass
+    point under a pump bulb held by three root struts; the bulb pumps and the drill turns."""
+    sp = structure(0.0)
+    rig = sp.rig
+    rig.add("drill", "body", [0.0, 0.2, 0.0])
+    rig.add("pump", "body", [0.0, 0.74, 0.0])
+    rig.add("build_01", "pump", [0.0, 1.2, 0.0])
+
+    def base(m, lod):
+        bc.plinth185(m, "body", 0.42, 0.14, lod, n=bc.pick_lod(lod, 9, 8, 6), buttresses=3, tiers=1, root_len=1.4)
+        plinth_top(m, "body", 0.16, 0.4, 0.14, lod, n=6, phase=0.5)
+        # Three root struts to the pump collar.
+        for k in range(3):
+            az = 2.0 * math.pi * (k + 0.5) / 3.0
+            pts = [bc.radial(az, 0.38, 0.1), bc.radial(az, 0.36, 0.48), bc.radial(az, 0.2, 0.78)]
+            ak.tube(m, pts, [0.06, 0.05, 0.04], bc.C_SINEW, "body", sides=bc.pick_lod(lod, 7, 5, 3), smooth=40.0)
+            if lod == 0:
+                ak.box(m, ak.Frame.at(bc.radial(az, 0.4, 0.4), yaw=az, pitch=-0.15), 0.09, 0.16, 0.03, bc.C_SHELL_C, "body",
+                       bevel=0.01, taper=(0.7, 1.0), trim=bc.C_TRIM, mats={"+z": bc.C_FROND_B})
+        ak.lathe(m, ak.Frame([0.0, 0.72, 0.0]), [(0.0, 0.2), (0.06, 0.22), (0.1, 0.2)], bc.C_VERD, "body",
+                 sides=bc.pick_lod(lod, 9, 8, 6), smooth=ak.SMOOTH_HARD, cap0=False)
+
+    def drill(m, lod):
+        # Spiral taproot: a twisted fluted cone going into the ground.
+        n = bc.pick_lod(lod, 6, 5, 4)
+        prof = [(0.0, 0.03), (0.2, 0.09), (0.45, 0.13), (0.62, 0.11)]
+        twist = 0.9
+        rings = []
+        for (y, r) in prof:
+            ph = y * twist * 4.0
+            rings.append([[r * math.cos(ph + 2 * math.pi * k / n), 0.02 + y, -r * math.sin(ph + 2 * math.pi * k / n)] for k in range(n)])
+        ak.loft(m, rings, bc.C_ROOT, "drill", smooth=ak.SMOOTH_HARD, mats=[bc.C_ROOT, bc.C_OCHRE], cap0=True, cap1=False)
+
+    def pump(m, lod):
+        bc.pod185(m, "pump", [0.0, 0.92, 0.0], 0.2, 0.42, lod, mats=[bc.C_VERD, bc.C_SHELL_B, bc.C_SAP, bc.C_SHELL_A, bc.C_OCHRE])
+        frond_ring(m, "pump", [0.0, 0.96, 0.0], bc.pick_lod(lod, 6, 4, 3), 0.14, 0.32, 0.22, 0.5, lod, phase=0.3,
+                   mat=[bc.C_FROND, bc.C_FROND_B, bc.C_VEINBARK])
+        if lod < 2:
+            ak.cylinder(m, [0.0, 1.1, 0.0], [0.0, 1.22, 0.0], 0.045, 0.03, bc.C_SAP, "pump", sides=6)
+
+    sp.parts += [base, drill, pump]
+
+    def idle(t, per=2.0):
+        x = 2.0 * math.pi * t / per
+        return {"pump": rig.pose("pump", [0.0, -0.035 * (0.5 + 0.5 * math.sin(x)), 0.0]),
+                "drill": rig.pose("drill", q=ak.qeuler(yaw=-2.0 * math.pi * t / per))}
+
+    def build(t):
+        x = 2.0 * math.pi * t / 2.4
+        return {"pump": rig.pose("pump", [0.0, 0.05 * math.sin(x), 0.0], ak.qeuler(yaw=R(20.0) * math.sin(x))),
+                "drill": rig.pose("drill", q=ak.qeuler(yaw=-4.0 * math.pi * t / 2.4))}
+
+    struct_clips(sp, idle, idle_dur=2.0, build=build, death_extra=lambda k: {
+        "pump": rig.pose("pump", [0.0, -0.25 * k, 0.0], ak.qeuler(roll=R(25.0) * k))})
+    return sp
+
+
+@unit("bloom_sun_spire", "t1", 6300, gains={bc.C_SHELL_A: 0.55, bc.C_SHELL_C: 0.55})
+def sun_spire():
+    """Power generator (T1–T3 share this art, scaled): a tall thin armoured trunk on buttress
+    roots carrying three layered solar leaf fans that track the sun."""
+    sp = structure(0.0)
+    rig = sp.rig
+    fans = [("fan_01", 0.62, 0.0, 0.56), ("fan_02", 0.98, 2.1, 0.48), ("fan_03", 1.3, 4.2, 0.38)]
+    for name, y, _, _ in fans:
+        rig.add(name, "body", [0.0, y, 0.0])
+    rig.add("build_01", "body", [0.0, 1.55, 0.0])
+
+    def trunk(m, lod):
+        bc.plinth185(m, "body", 0.46, 0.18, lod, n=bc.pick_lod(lod, 9, 8, 5), buttresses=5, tiers=bc.pick_lod(lod, 2, 2, 1), root_len=1.2,
+                      top_mat=bc.C_BELLY)
+        plinth_top(m, "body", 0.16, 0.4, 0.18, lod, n=5, phase=0.3)
+        bc.stalk185(m, "body", 0.14, 1.5, 0.13, 0.05, lod, collars=bc.pick_lod(lod, 3, 2, 0))
+        if lod < 2:
+            ak.cylinder(m, [0.0, 1.48, 0.0], [0.0, 1.62, 0.0], 0.05, 0.004, bc.C_OCHRE, "body", sides=bc.pick_lod(lod, 6, 5))
+
+    def fan(m, lod):
+        for name, y, ph, r in fans:
+            n = bc.pick_lod(lod, 4, 3, 3)
+            frond_ring(m, name, [0.0, y, 0.0], n, 0.05, r, r * 0.55, 0.18, lod,
+                       mat={"fan_01": [bc.C_VEINBARK, bc.C_FROND], "fan_02": [bc.C_FROND_B, bc.C_VEINBARK],
+                            "fan_03": [bc.C_OCHRE, bc.C_SHELL_C]}[name],
+                       phase=ph, thick=0.02, rib=bc.C_OCHRE if name != "fan_03" else bc.C_DARK)
+            ak.cylinder(m, [0.0, y - 0.035, 0.0], [0.0, y + 0.035, 0.0], 0.075, 0.075, bc.C_VERD, name,
+                        sides=bc.pick_lod(lod, 6, 5, 4), smooth=ak.SMOOTH_HARD)
+
+    sp.parts += [trunk, fan]
+
+    def idle(t, per=6.0):
+        x = 2.0 * math.pi * t / per
+        return {name: rig.pose(name, q=ak.qeuler(yaw=R(12.0) * math.sin(x + i), pitch=R(3.0) * math.cos(x + i)))
+                for i, (name, _, _, _) in enumerate(fans)}
+
+    def build(t):
+        x = 2.0 * math.pi * t / 2.4
+        return {name: rig.pose(name, q=ak.qeuler(yaw=x * (1 if i % 2 else -1) * 0.5)) for i, (name, _, _, _) in enumerate(fans)}
+
+    struct_clips(sp, idle, idle_dur=6.0, build=build, death_extra=lambda k: {
+        name: rig.pose(name, [0.0, -0.1 * k * (i + 1), 0.0], ak.qeuler(pitch=R(25.0 + 10 * i) * k)) for i, (name, _, _, _) in enumerate(fans)})
+    return sp
+
+
+@unit("bloom_seed_vault", "t1", 6400, gains={bc.C_SHELL_A: 0.55, bc.C_SHELL_C: 0.55, bc.C_SHELL_B: 0.4})
+def seed_vault():
+    """Mass storage: a closed armoured seed cone of overlapping bark plates on a rooted plinth,
+    verdigris hoops and team frond scales; the plates breathe slightly."""
+    sp = structure(0.0)
+    rig = sp.rig
+    rig.add("cone", "body", [0.0, 0.2, 0.0])
+
+    def base(m, lod):
+        bc.plinth185(m, "body", 0.6, 0.2, lod, n=bc.pick_lod(lod, 12, 8, 6), buttresses=6, tiers=2)
+
+    def cone(m, lod):
+        n = bc.pick_lod(lod, 7, 6, 5)
+        tiers = [(0.2, 0.62, 0.44), (0.52, 0.5, 0.4), (0.82, 0.36, 0.34), (1.08, 0.2, 0.26)]
+        if lod >= 2:
+            tiers = tiers[::2]
+        for ti, (y, r, h) in enumerate(tiers):
+            ph = (ti % 2) * math.pi / n
+            mats = [bc.C_SHELL_A, bc.C_FROND, bc.C_SHELL_C] if ti % 2 == 0 else [bc.C_SHELL_C, bc.C_SHELL_A, bc.C_FROND]
+            ak.lathe(m, ak.Frame([0.0, y, 0.0]), [(0.0, r), (h * 0.7, r * 0.82), (h, r * 0.55)], bc.C_SHELL_A, "cone", sides=n,
+                     smooth=ak.SMOOTH_HARD, phase=ph, mats=[mats[0], mats[1]], cap0=ti == 0, cap1=False)
+            if lod < 2:
+                ak.cylinder(m, [0.0, y + 0.01, 0.0], [0.0, y + 0.045, 0.0], r * 1.04, r * 1.04, bc.C_VERD, "cone", sides=n,
+                            smooth=ak.SMOOTH_HARD)
+        ak.cylinder(m, [0.0, 1.24, 0.0], [0.0, 1.5, 0.0], 0.07, 0.0, bc.C_OCHRE, "cone", sides=bc.pick_lod(lod, 6, 5, 4))
+        # Four armour fins down the cone (a notched outline) and team bract scales between them.
+        for k in range(4):
+            az = 2.0 * math.pi * k / 4.0 + math.pi / 4.0
+            fr = ak.Frame.at(bc.radial(az, 0.46, 0.62), yaw=az, pitch=-0.42)
+            ak.box(m, fr, 0.04, 0.4, 0.24, bc.C_SHELL_B, "cone", bevel=0.012 if lod == 0 else 0.0, taper=(1.0, 0.3),
+                   trim=bc.C_OCHRE)
+        frond_ring(m, "cone", [0.0, 0.46, 0.0], bc.pick_lod(lod, 6, 4, 3), 0.36, 0.53, 0.3, 0.3, lod, phase=0.0)
+
+    sp.parts += [base, cone]
+    struct_clips(sp, lambda t: {"cone": rig.pose("cone", [0.0, 0.01 * math.sin(2 * math.pi * t / 4.0), 0.0],
+                                                 ak.qeuler(yaw=R(2.0) * math.sin(2 * math.pi * t / 4.0)))},
+                 death_extra=lambda k: {"cone": rig.pose("cone", [0.0, -0.2 * k, 0.0], ak.qeuler(roll=R(14.0) * k))})
+    return sp
+
+
+@unit("bloom_sap_cistern", "t1", 6500, gains={bc.C_SHELL_A: 0.55, bc.C_SHELL_C: 0.55})
+def sap_cistern():
+    """Energy storage: a big translucent sap bladder lying in a cradle of arched roots, bound by
+    verdigris hoops, with team frond saddle plates."""
+    sp = structure(0.0)
+    rig = sp.rig
+    rig.add("bladder", "body", [0.0, 0.62, 0.0])
+
+    def cradle(m, lod):
+        bc.plinth185(m, "body", 0.62, 0.14, lod, n=bc.pick_lod(lod, 10, 8, 6), buttresses=6, tiers=1)
+        for k in range(bc.pick_lod(lod, 4, 3, 2)):
+            z = -0.42 + 0.84 * k / (bc.pick_lod(lod, 4, 3, 2) - 1)
+            pts = [[0.62, 0.1, z], [0.6, 0.6, z], [0.32, 1.0, z], [0.0, 1.1, z], [-0.32, 1.0, z], [-0.6, 0.6, z], [-0.62, 0.1, z]]
+            if lod >= 2:
+                pts = pts[::2]
+            ak.tube(m, pts, [0.06] * len(pts), bc.C_SINEW, "body", sides=bc.pick_lod(lod, 5, 4, 3), smooth=40.0)
+            if lod == 0:
+                for sx in (1.0, -1.0):
+                    ak.box(m, ak.Frame.at([sx * 0.52, 0.82, z], roll=sx * 0.75), 0.12, 0.025, 0.07, bc.C_FROND_B, "body",
+                           bevel=0.008, trim=bc.C_VERD)
+
+    def bladder(m, lod):
+        bc.pod185(m, "bladder", [0.0, 0.6, 0.0], 0.46, 1.1, lod, axis=(0.0, 0.0, 1.0),
+                  mats=[bc.C_VERD, bc.C_SAP, bc.C_SAP, bc.C_SAP, bc.C_VERD])
+        if lod < 2:
+            for z in (-0.2, 0.2):
+                ak.cylinder(m, [0.0, 0.6, z - 0.03], [0.0, 0.6, z + 0.03], 0.47, 0.47, bc.C_VERD, "bladder",
+                            sides=bc.pick_lod(lod, 10, 8), smooth=ak.SMOOTH_HARD, caps=False)
+        # Team saddle on top.
+        fr = ak.Frame.at([0.0, 1.06, 0.0])
+        ak.box(m, fr, 0.32, 0.03, 0.46, bc.C_FROND, "bladder", bevel=0.015 if lod == 0 else 0.0, trim=bc.C_VERD, taper=(0.8, 0.9))
+
+    sp.parts += [cradle, bladder]
+    struct_clips(sp, lambda t: {"bladder": rig.pose("bladder", [0.0, 0.015 * math.sin(2 * math.pi * t / 3.0), 0.0])},
+                 idle_dur=3.0, death_extra=lambda k: {"bladder": rig.pose("bladder", [0.0, -0.3 * k, 0.0], ak.qeuler(pitch=R(10.0) * k))})
+    return sp
+
+
+def pod_turret(sp, base_y, pod_c, pod_r, barrel_from, barrel_to, barrel_r, stalk=(0.06, 0.05), lod_petals=5):
+    """Stalked pod turret: the stalk and pod turn (`turret`), the pod pitches (`turret_pitch`),
+    the seed barrel recoils (`barrel`), `muzzle_01` at the throat."""
+    rig = sp.rig
+    rig.add("turret", "body", [0.0, base_y, 0.0])
+    rig.add("turret_pitch", "turret", pod_c)
+    rig.add("barrel", "turret_pitch", barrel_from)
+    rig.add("muzzle_01", "barrel", barrel_to)
+
+    def fn(m, lod):
+        bc.stalk185(m, "turret", base_y, pod_c[1] - pod_r * 0.6, stalk[0], stalk[1], lod, collars=bc.pick_lod(lod, 2, 1, 0))
+        bc.seed_barrel(m, rig, barrel_from, barrel_to, barrel_r, "turret_pitch", "barrel", pod_r, lod=lod, petals=lod_petals)
+
+    return fn
+
+
+@unit("bloom_briar", "t1", 6600, gains={bc.C_SHELL_A: 0.6, bc.C_SHELL_C: 0.6})
+def briar():
+    """T1 point defence, fragile on purpose: one slim stalked pod turret on a root base."""
+    sp = structure(0.0)
+    rig = sp.rig
+    turret = pod_turret(sp, 0.16, [0.0, 0.74, 0.0], 0.14, [0.0, 0.74, 0.06], [0.0, 0.76, 0.5], 0.045)
+
+    def base(m, lod):
+        bc.plinth185(m, "body", 0.36, 0.16, lod, n=bc.pick_lod(lod, 8, 6, 5), buttresses=4, tiers=1, root_len=1.4)
+        frond_ring(m, "body", [0.0, 0.17, 0.0], 3, 0.1, 0.24, 0.2, 0.12, lod, phase=0.5)
+
+    def head(m, lod):
+        # Armoured hood over the pod with team side plates.
+        fr = ak.Frame.at([0.0, 0.86, -0.02])
+        ak.box(m, fr, 0.12, 0.035, 0.16, bc.C_SHELL_C, "turret_pitch", bevel=0.015 if lod == 0 else 0.0, taper=(0.75, 0.8),
+               trim=bc.C_TRIM, mats={"+y": bc.C_FROND_B})
+        for sx in (1.0, -1.0):
+            ak.plate(m, ak.Frame.at([sx * 0.15, 0.76, -0.02], roll=sx * 1.1),
+                     [(-0.06, -0.11), (0.06, -0.11), (0.07, 0.07), (0.0, 0.12), (-0.07, 0.07)], 0.022, bc.C_FROND, "turret_pitch",
+                     rim=bc.C_VERD, bevel=0.007 if lod == 0 else 0.0)
+        if lod < 2:
+            bc.blister(m, [0.0, 0.84, 0.1], 0.04, "turret_pitch", axis=(0.0, 0.6, 1.0), lod=lod)
+            # Thorn collar on the stalk.
+            for k in range(4):
+                az = 2.0 * math.pi * (k + 0.5) / 4.0
+                ak.cylinder(m, bc.radial(az, 0.05, 0.4), bc.radial(az, 0.2, 0.5), 0.025, 0.003, bc.C_OCHRE, "turret", sides=3,
+                            smooth=ak.SMOOTH_HARD, caps=False)
+
+    sp.parts += [base, turret, head]
+
+    def idle(t):
+        x = 2.0 * math.pi * t / 4.0
+        return {"turret": rig.pose("turret", q=ak.qeuler(yaw=R(15.0) * math.sin(x))),
+                "turret_pitch": rig.pose("turret_pitch", q=ak.qeuler(pitch=R(4.0) * math.sin(2 * x)))}
+
+    def fire(t):
+        k = ak.kick(t, 0.45, 0.15)
+        return {"turret": rig.pose("turret", q=ak.qeuler(pitch=-R(6.0) * k))}
+
+    struct_clips(sp, idle, fire=fire, death_extra=lambda k: {"turret": rig.pose("turret", q=ak.qeuler(roll=R(55.0) * k, pitch=R(15.0) * k))})
+    return sp
+
+
+@unit("bloom_spore_turret", "t1", 6700, gains={bc.C_SHELL_A: 0.6, bc.C_SHELL_C: 0.6})
+def spore_turret():
+    """Anti-air (T1; the T2 shares it, scaled): a stalk crowned with an upward ring of spore
+    vents in an armoured collar."""
+    sp = structure(0.0)
+    rig = sp.rig
+    rig.add("turret", "body", [0.0, 0.16, 0.0])
+    rig.add("turret_pitch", "turret", [0.0, 0.84, 0.0])
+    vents = 5
+    for i in range(vents):
+        az = 2.0 * math.pi * i / vents
+        rig.add("barrel_%02d" % (i + 1), "turret_pitch", bc.radial(az, 0.16, 0.86))
+        rig.add("muzzle_%02d" % (i + 1), "barrel_%02d" % (i + 1), bc.radial(az, 0.25, 1.12))
+
+    def base(m, lod):
+        bc.plinth185(m, "body", 0.4, 0.16, lod, n=bc.pick_lod(lod, 8, 6, 4), buttresses=4, tiers=1, root_len=1.3)
+        frond_ring(m, "body", [0.0, 0.17, 0.0], 3, 0.12, 0.3, 0.24, 0.12, lod, phase=0.5)
+
+    def head(m, lod):
+        bc.stalk185(m, "turret", 0.16, 0.7, 0.08, 0.06, lod, collars=bc.pick_lod(lod, 2, 1, 0))
+        # Armoured collar (team plates around the cup).
+        ak.lathe(m, ak.Frame([0.0, 0.66, 0.0]), [(0.0, 0.1), (0.08, 0.22), (0.2, 0.26)], bc.C_SHELL_A, "turret_pitch",
+                 sides=bc.pick_lod(lod, 10, 8, 4), smooth=ak.SMOOTH_HARD, mats=[bc.C_SHELL_B, bc.C_SHELL_A], cap1=False)
+        ak.lathe(m, ak.Frame([0.0, 0.8, 0.0]), [(0.0, 0.0), (0.0, 0.2), (0.05, 0.24)], bc.C_DARK, "turret_pitch",
+                 sides=bc.pick_lod(lod, 10, 8, 5), smooth=ak.SMOOTH_HARD, mats=[bc.C_SAP, bc.C_DARK], cap0=False, cap1=False)
+        frond_ring(m, "turret_pitch", [0.0, 0.74, 0.0], bc.pick_lod(lod, 5, 5, 3), 0.2, 0.24, 0.2, -0.35, lod, phase=math.pi / vents)
+        for i in range(vents):
+            az = 2.0 * math.pi * i / vents
+            p0, p1 = bc.radial(az, 0.14, 0.82), bc.radial(az, 0.25, 1.12)
+            ak.barrel(m, p0, p1, 0.04, bc.C_BARREL, "barrel_%02d" % (i + 1), sides=bc.pick_lod(lod, 6, 5, 3),
+                      collars=((0.8, 1.35, 0.035),) if lod == 0 else (), collar_mat=bc.C_VERD)
+
+    sp.parts += [base, head]
+
+    def idle(t):
+        x = 2.0 * math.pi * t / 4.0
+        return {"turret": rig.pose("turret", q=ak.qeuler(yaw=R(20.0) * math.sin(x)))}
+
+    def fire(t):
+        k = ak.kick(t, 0.45, 0.15)
+        return {"turret_pitch": rig.pose("turret_pitch", [0.0, -0.02 * k, 0.0])}
+
+    struct_clips(sp, idle, fire=fire, death_extra=lambda k: {"turret": rig.pose("turret", q=ak.qeuler(roll=R(48.0) * k))})
+    return sp
+
+
+@unit("bloom_mycelium_sensor", "t1", 6800, gains={bc.C_SHELL_A: 0.6, bc.C_SHELL_C: 0.6})
+def mycelium_sensor():
+    """Radar / omni sensor: a fan of fungal gill plates on a stalk that turns slowly, sweeping
+    the area; a sap sensor bud on top."""
+    sp = structure(0.0)
+    rig = sp.rig
+    rig.add("gills", "body", [0.0, 0.62, 0.0])
+
+    def base(m, lod):
+        bc.plinth185(m, "body", 0.3, 0.14, lod, n=bc.pick_lod(lod, 10, 6, 5), buttresses=5, tiers=2, root_len=1.5)
+        frond_ring(m, "body", [0.0, 0.15, 0.0], 3, 0.08, 0.17, 0.14, 0.1, lod, phase=0.5)
+        bc.stalk185(m, "body", 0.14, 0.62, 0.07, 0.05, lod, collars=bc.pick_lod(lod, 3, 1, 0))
+
+    def gills(m, lod):
+        n = bc.pick_lod(lod, 7, 5, 3)
+        for k in range(n):
+            a = R(-70.0) + R(140.0) * k / (n - 1)
+            fr = ak.Frame.at([0.0, 0.66, 0.0], yaw=a + math.pi, pitch=0.55)
+            mat = bc.C_FROND if k % 2 == 0 else bc.C_SHELL_C
+            ak.plate(m, fr, [(-0.035, 0.0), (0.035, 0.0), (0.09, 0.3), (0.0, 0.42), (-0.09, 0.3)], 0.018, mat, "gills",
+                     rim=bc.C_VERD if mat == bc.C_FROND else bc.C_TRIM, bevel=0.006 if lod == 0 else 0.0)
+        ak.box(m, ak.Frame.at([0.0, 0.66, 0.02]), 0.09, 0.05, 0.07, bc.C_VERD, "gills", bevel=0.01 if lod == 0 else 0.0)
+        bc.pod185(m, "gills", [0.0, 0.8, 0.08], 0.06, 0.16, lod, axis=(0.0, 0.5, 1.0), mats=[bc.C_VERD, bc.C_SAP, bc.C_SAP, bc.C_GLASS, bc.C_VERD])
+
+    sp.parts += [base, gills]
+    struct_clips(sp, lambda t: {"gills": rig.pose("gills", q=ak.qeuler(yaw=2.0 * math.pi * t / 4.0))},
+                 death_extra=lambda k: {"gills": rig.pose("gills", [0.0, -0.15 * k, 0.0], ak.qeuler(roll=R(40.0) * k))})
+    return sp
+
+
+# ---------------------------------------------------------------------------------------------
+# Batch 3: T2 land variants and T2 structures
+# ---------------------------------------------------------------------------------------------
+
+
+@unit("bloom_siegeshell", "t2", 7100, gains={bc.C_SHELL_A: 0.8, bc.C_OCHRE: 1.0})
+def siegeshell():
+    """Carapace Thorn branch (long range, slow): one very long spine barrel on a raised neck,
+    rear legs ending in wide spades, ochre-tipped spurs."""
+    legs = bc.leg_set(6)
+
+    def pts(az):
+        h, k, f = bc.radial(az, 0.3, 0.42), bc.radial(az, 0.56, 0.54), bc.radial(az, 0.7, 0.02)
+        return h, k, f
+
+    w = bc.Walker185("bloom_siegeshell", legs, pts, [0.0, 0.44, -0.06], period=1.1, stride=0.24, lift=0.08, bob=0.014,
+                     leg_r=0.085, fire_kick=(0.07, -4.0), death_drop=0.2)
+    w.leg_bevel = False
+    rig = w.rig
+    rig.add("neck", "body", [0.0, 0.66, 0.0])
+    rig.add("turret", "neck", [0.0, 0.92, 0.04])
+    rig.add("turret_pitch", "turret", [0.0, 0.98, 0.1])
+    rig.add("barrel", "turret_pitch", [0.0, 0.98, 0.16])
+    rig.add("muzzle_01", "barrel", [0.0, 1.06, 0.98])
+    fire_extra(w)
+    add_legs(w)
+    add_shell(w, 0.9, 0.78, 0.4, 0.48, z0=-0.12, crest=0.02, split=0.05)
+    add_mantles(w, 0.24, 0.66, -0.2, 0.32, 0.6, roll=0.32)
+
+    def neck(m, lod):
+        ak.tube(m, [[0.0, 0.6, -0.02], [0.0, 0.78, 0.0], [0.0, 0.92, 0.04]], [0.12, 0.1, 0.09], bc.C_SINEW, "neck",
+                sides=bc.pick_lod(lod, 8, 6, 4), smooth=40.0)
+        if lod < 2:
+            for y in (0.7, 0.84):
+                ak.cylinder(m, [0.0, y - 0.025, 0.0], [0.0, y + 0.025, 0.02], 0.13, 0.12, bc.C_VERD, "neck", sides=bc.pick_lod(lod, 8, 6),
+                            smooth=ak.SMOOTH_HARD)
+
+    def gun(m, lod):
+        bc.head185(m, "turret", 0.96, 0.06, 0.3, 0.2, 0.3, lod, blister_r=0.05)
+        bc.seed_barrel(m, rig, [0.0, 0.98, 0.18], [0.0, 1.06, 0.98], 0.05, "turret_pitch", "barrel", 0.1, lod=lod, petals=5)
+        if lod < 2:
+            # Barrel brace: a spine rib along the top of the barrel.
+            ak.box(m, ak.Frame.along([0.0, 1.05, 0.3], [0.0, 1.1, 0.7]), 0.02, 0.025, 0.2, bc.C_OCHRE, "barrel",
+                   bevel=0.006 if lod == 0 else 0.0)
+
+    def spades(m, lod):
+        if lod > 0:
+            return
+        for name, az, _ in w.legs:
+            if math.cos(az) > -0.3:
+                continue
+            _, _, foot = pts(az)
+            fr = ak.Frame.at([foot[0], 0.1, foot[2] - 0.05], yaw=az, pitch=1.0)
+            ak.box(m, fr, 0.11, 0.015, 0.1, bc.C_OCHRE, name + "_02", bevel=0.006, taper=(0.6, 0.8), trim=bc.C_TRIM)
+
+    w.parts += [neck, gun, spades]
+    w.anim = {"fire": lambda t: {"neck": rig.pose("neck", q=ak.qeuler(pitch=-R(6.0) * ak.kick(t, 0.45, 0.15)))}}
+    return w
+
+
+@unit("bloom_hornet_nest", "t2", 7200, gains={bc.C_SHELL_A: 0.75})
+def hornet_nest():
+    """Carapace Burl branch: a domed burl shell ringed with vent pores the samara-seed drones
+    spin out of; rounded knots, spore-teal glass, low wide stance."""
+    w = walker("bloom_hornet_nest", 6, hip=(0.32, 0.38), knee=(0.56, 0.48), foot=0.68, body=[0.0, 0.42, -0.02], leg_r=0.085,
+               period=1.05, stride=0.22, lift=0.08, bob=0.014, fire_kick=(0.02, 2.0), death_drop=0.2)
+    w.leg_bevel = False
+    rig = w.rig
+    rig.add("turret", "body", [0.0, 0.62, 0.0])
+    rig.add("turret_pitch", "turret", [0.0, 0.8, 0.0])
+    pores = 6
+    for i in range(pores):
+        az = 2.0 * math.pi * (i + 0.5) / pores
+        rig.add("barrel_%02d" % (i + 1), "turret_pitch", bc.radial(az, 0.3, 0.86))
+        rig.add("muzzle_%02d" % (i + 1), "barrel_%02d" % (i + 1), bc.radial(az, 0.4, 0.96))
+    fire_extra(w)
+    add_legs(w)
+    add_shell(w, 0.86, 0.8, 0.34, 0.46, z0=-0.04, crest=0.01, split=0.04)
+    add_mantles(w, 0.27, 0.6, 0.02, 0.3, 0.6, roll=0.5)
+
+    def dome(m, lod):
+        # Domed burl on the turret: layered bark bands, pore ring on the pitch bone.
+        ak.lathe(m, ak.Frame([0.0, 0.56, -0.02]), [(0.0, 0.4), (0.12, 0.42), (0.24, 0.38), (0.34, 0.28), (0.42, 0.12), (0.46, 0.0)],
+                 bc.C_SHELL_A, "turret", sides=bc.pick_lod(lod, 12, 8, 6), smooth=ak.SMOOTH_HARD,
+                 mats=[bc.C_SHELL_B, bc.C_SHELL_C, bc.C_FROND_B, bc.C_SHELL_A, bc.C_VEINBARK], phase=math.pi / 12.0)
+        if lod < 2:
+            for k in range(5):
+                az = 2.0 * math.pi * k / 5.0
+                ak.lathe(m, ak.Frame.at(bc.radial(az, 0.4, 0.66), yaw=az, pitch=1.3), [(0.0, 0.06), (0.03, 0.055), (0.06, 0.0)],
+                         bc.C_ROOT, "turret", sides=bc.pick_lod(lod, 6, 5), smooth=ak.SMOOTH_HARD)
+            bc.blister(m, [0.0, 0.66, 0.38], 0.06, "turret", axis=(0.0, 0.5, 1.0), lod=lod)
+        for i in range(pores):
+            az = 2.0 * math.pi * (i + 0.5) / pores
+            p0, p1 = bc.radial(az, 0.27, 0.84), bc.radial(az, 0.4, 0.96)
+            ak.cylinder(m, p0, p1, 0.06, 0.055, bc.C_VERD, "barrel_%02d" % (i + 1), sides=bc.pick_lod(lod, 6, 5, 4),
+                        smooth=ak.SMOOTH_HARD, cap_mat=bc.C_SAP)
+        ak.cylinder(m, [0.0, 0.98, -0.02], [0.0, 1.04, -0.02], 0.1, 0.06, bc.C_SAP, "turret_pitch", sides=bc.pick_lod(lod, 8, 6, 4))
+
+    w.parts.append(dome)
+    w.anim = {"idle": lambda t: {"turret_pitch": rig.pose("turret_pitch", q=ak.qeuler(yaw=R(8.0) * math.sin(2 * math.pi * t / 3.0)))}}
+    return w
+
+
+@unit("bloom_strangler_vine", "t2", 7300, gains={bc.C_SHELL_A: 0.8})
+def strangler_vine():
+    """T2 support: a low shell carrying a large coiled vine reel and no barrel; the vine whips
+    out to root its target."""
+    w = walker("bloom_strangler_vine", 4, hip=(0.26, 0.34), knee=(0.48, 0.42), foot=0.58, body=[0.0, 0.36, 0.0], leg_r=0.08,
+               period=0.95, stride=0.22, lift=0.08, bob=0.014, fire_kick=(0.03, 3.0), death_drop=0.18)
+    rig = w.rig
+    rig.add("turret", "body", [0.0, 0.6, 0.0])
+    rig.add("turret_pitch", "turret", [0.0, 0.86, -0.02])
+    rig.add("barrel", "turret_pitch", [0.0, 0.9, 0.24])
+    rig.add("muzzle_01", "barrel", [0.0, 1.06, 0.72])
+    fire_extra(w)
+    add_legs(w)
+    prof = [(0.0, 0.5, 0.48, -0.06), (0.16, 0.86, 0.82, -0.02), (0.4, 1.0, 1.0, 0.0), (0.66, 1.0, 1.0, 0.0),
+            (0.86, 0.86, 0.82, -0.02), (1.0, 0.5, 0.48, -0.06)]
+    add_shell(w, 0.84, 0.7, 0.28, 0.42, z0=-0.04, prof=prof, crest=0.012, split=0.04)
+    add_mantles(w, 0.24, 0.55, -0.08, 0.28, 0.62, roll=0.36)
+
+    def reel(m, lod):
+        # Reel cradle (turret) and the coiled vine drum (pitch).
+        for sx in (1.0, -1.0):
+            ak.box(m, ak.Frame([sx * 0.24, 0.72, -0.02]), 0.035, 0.14, 0.12, bc.C_SHELL_C, "turret", bevel=0.012 if lod == 0 else 0.0,
+                   taper=(0.7, 0.7), trim=bc.C_TRIM, mats={"+x" if sx > 0 else "-x": bc.C_FROND_B})
+        ak.lathe(m, ak.Frame([0.0, 0.6, -0.02]), [(0.0, 0.26), (0.06, 0.26), (0.08, 0.2)], bc.C_VERD, "turret",
+                 sides=bc.pick_lod(lod, 10, 8, 6), smooth=ak.SMOOTH_HARD, cap0=False)
+        hub = ak.Frame([-0.2, 0.86, -0.02], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0])
+        ak.lathe(m, hub, [(0.0, 0.2), (0.04, 0.2), (0.06, 0.15), (0.34, 0.15), (0.36, 0.2), (0.4, 0.2)], bc.C_ROOT, "turret_pitch",
+                 sides=bc.pick_lod(lod, 10, 8, 6), smooth=ak.SMOOTH_HARD,
+                 mats=[bc.C_VERD, bc.C_SHELL_B, bc.C_ROOT, bc.C_SHELL_B, bc.C_VERD])
+        if lod < 2:
+            # Coils of vine on the drum.
+            for k in range(bc.pick_lod(lod, 4, 2)):
+                x = -0.13 + 0.26 * k / (bc.pick_lod(lod, 4, 2) - 1)
+                ak.lathe(m, ak.Frame([x - 0.025, 0.86, -0.02], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+                         [(0.0, 0.16), (0.025, 0.19), (0.05, 0.16)], bc.C_SINEW, "turret_pitch", sides=bc.pick_lod(lod, 10, 8),
+                         smooth=40.0, cap0=False, cap1=False)
+        # The vine whip leaving the drum (recoils on fire).
+        pts = [[0.0, 0.92, 0.18], [0.0, 1.02, 0.4], [0.0, 1.06, 0.6], [0.0, 1.04, 0.72]]
+        ak.tube(m, pts, [0.05, 0.04, 0.03, 0.015], bc.C_SINEW, "barrel", sides=bc.pick_lod(lod, 6, 5, 4), smooth=40.0)
+        if lod < 2:
+            for k in range(3):
+                p0 = ak.vlerp(pts[1], pts[2], k / 2.0)
+                ak.cylinder(m, p0, ak.add(p0, [0.05 * (1 if k % 2 else -1), 0.05, -0.02]), 0.018, 0.002, bc.C_OCHRE, "barrel", sides=3,
+                            smooth=ak.SMOOTH_HARD, caps=False)
+
+    w.parts.append(reel)
+    w.anim = {"fire": lambda t: {"turret_pitch": rig.pose("turret_pitch", q=ak.quat_axis([1.0, 0.0, 0.0], -R(70.0) * ak.kick(t, 0.45, 0.3)))},
+              "idle": lambda t: {"turret_pitch": rig.pose("turret_pitch", q=ak.quat_axis([1.0, 0.0, 0.0], R(5.0) * math.sin(2 * math.pi * t / 3.0)))}}
+    return w
+
+
+@unit("bloom_spore_bearer", "t2", 7400, gains={bc.C_SHELL_A: 0.8})
+def spore_bearer():
+    """T2 support (mobile cloud): a tall swaying spore chimney with glowing vent bands on a
+    narrow shell."""
+    w = walker("bloom_spore_bearer", 4, hip=(0.22, 0.36), knee=(0.42, 0.46), foot=0.52, body=[0.0, 0.4, 0.0], leg_r=0.075,
+               period=0.9, stride=0.22, lift=0.08, bob=0.016, death_drop=0.2)
+    rig = w.rig
+    rig.add("chimney", "body", [0.0, 0.58, -0.06])
+    rig.add("chimney_top", "chimney", [0.0, 0.84, -0.1])
+    add_legs(w)
+    add_shell(w, 0.74, 0.5, 0.32, 0.44, z0=0.0, crest=0.015)
+    add_mantles(w, 0.15, 0.56, 0.06, 0.24, 0.5, roll=0.4)
+
+    def chimney(m, lod):
+        ak.lathe(m, ak.Frame([0.0, 0.54, -0.06]), [(0.0, 0.17), (0.1, 0.15), (0.26, 0.13)], bc.C_SHELL_B, "chimney",
+                 sides=bc.pick_lod(lod, 10, 8, 6), smooth=34.0, mats=[bc.C_VERD, bc.C_SHELL_C], cap0=False, cap1=False)
+        ak.lathe(m, ak.Frame([0.0, 0.8, -0.1]), [(0.0, 0.13), (0.06, 0.16), (0.1, 0.12), (0.22, 0.12), (0.26, 0.16), (0.3, 0.14)],
+                 bc.C_SHELL_A, "chimney_top", sides=bc.pick_lod(lod, 10, 8, 6), smooth=ak.SMOOTH_HARD,
+                 mats=[bc.C_VERD, bc.C_SAP, bc.C_SHELL_A, bc.C_VERD, bc.C_SAP], cap0=False, cap1=False)
+        ak.lathe(m, ak.Frame([0.0, 1.06, -0.1]), [(0.0, 0.0), (0.0, 0.12), (0.03, 0.14)], bc.C_DARK, "chimney_top",
+                 sides=bc.pick_lod(lod, 10, 8, 6), smooth=ak.SMOOTH_HARD, mats=[bc.C_SAP, bc.C_DARK], cap0=False, cap1=False)
+        frond_ring(m, "chimney_top", [0.0, 1.06, -0.1], bc.pick_lod(lod, 5, 4, 3), 0.12, 0.2, 0.15, 0.7, lod, mat=bc.C_FROND_B)
+        if lod < 2:
+            # Feed hoses from the shell to the chimney.
+            for sx in (1.0, -1.0):
+                ak.tube(m, [[sx * 0.18, 0.56, 0.16], [sx * 0.16, 0.68, 0.0], [sx * 0.1, 0.72, -0.08]], [0.03, 0.028, 0.025],
+                        bc.C_VERD, "body", sides=5, smooth=40.0)
+            bc.blister(m, [0.0, 0.56, 0.32], 0.055, "body", axis=(0.0, 0.5, 1.0), lod=lod)
+
+    w.parts.append(chimney)
+
+    def sway(amp, per):
+        def f(t):
+            x = 2.0 * math.pi * t / per
+            return {"chimney": rig.pose("chimney", q=ak.qeuler(pitch=R(amp) * math.sin(x), roll=R(amp * 0.6) * math.cos(x))),
+                    "chimney_top": rig.pose("chimney_top", q=ak.qeuler(pitch=R(amp * 0.8) * math.sin(x - 0.6)))}
+        return f
+
+    w.anim = {"idle": sway(4.0, 3.0), "move": sway(8.0, 0.9)}
+    return w
+
+
+@unit("bloom_lancer_beetle", "t2", 7500, gains={bc.C_SHELL_A: 0.8, bc.C_OCHRE: 1.0})
+def lancer_beetle():
+    """T2 amphibious assault: a long low shell with one heavy forward lance horn; the legs end in
+    webbed reed fins for water."""
+    w = walker("bloom_lancer_beetle", 6, hip=(0.28, 0.34), knee=(0.5, 0.42), foot=0.62, body=[0.0, 0.36, -0.1], leg_r=0.075,
+               period=0.85, stride=0.26, lift=0.08, bob=0.014, fire_kick=(0.06, 4.0), death_drop=0.18)
+    w.leg_bevel = False
+    rig = w.rig
+    rig.add("turret", "body", [0.0, 0.42, 0.36])
+    rig.add("turret_pitch", "turret", [0.0, 0.42, 0.46])
+    rig.add("barrel", "turret_pitch", [0.0, 0.42, 0.5])
+    rig.add("muzzle_01", "barrel", [0.0, 0.44, 1.12])
+    fire_extra(w)
+    add_legs(w)
+    prof = [(0.0, 0.44, 0.45, -0.05), (0.14, 0.82, 0.8, -0.02), (0.38, 1.0, 1.0, 0.0), (0.62, 1.0, 0.98, 0.0),
+            (0.84, 0.82, 0.76, -0.03), (1.0, 0.42, 0.4, -0.06)]
+    add_shell(w, 1.1, 0.66, 0.3, 0.42, z0=-0.2, prof=prof, crest=0.02, split=0.04)
+    add_mantles(w, 0.2, 0.56, -0.22, 0.28, 0.8, roll=0.32)
+
+    def lance(m, lod):
+        bc.head185(m, "turret", 0.42, 0.38, 0.38, 0.22, 0.28, lod, blister_r=0.05)
+        # Heavy horn: a faceted ochre lance on a bark sleeve.
+        ak.cylinder(m, [0.0, 0.42, 0.5], [0.0, 0.44, 0.78], 0.09, 0.075, bc.C_SHELL_C, "barrel", sides=bc.pick_lod(lod, 8, 6, 4),
+                    smooth=ak.SMOOTH_HARD)
+        ak.cylinder(m, [0.0, 0.44, 0.76], [0.0, 0.46, 1.16], 0.075, 0.006, bc.C_OCHRE, "barrel", sides=bc.pick_lod(lod, 6, 5, 4),
+                    smooth=ak.SMOOTH_HARD, caps=False)
+        if lod < 2:
+            for k in range(3):
+                z = 0.56 + 0.08 * k
+                ak.cylinder(m, [0.0, 0.42, z - 0.015], [0.0, 0.42, z + 0.015], 0.1, 0.1, bc.C_VERD, "barrel", sides=bc.pick_lod(lod, 8, 6),
+                            smooth=ak.SMOOTH_HARD)
+            for sx in (1.0, -1.0):
+                ak.plate(m, ak.Frame.at([sx * 0.15, 0.48, 0.42], yaw=sx * 0.2, roll=sx * 0.8),
+                         [(-0.07, -0.12), (0.07, -0.12), (0.08, 0.09), (0.0, 0.15), (-0.08, 0.09)], 0.024, bc.C_FROND_B, "turret",
+                         rim=bc.C_VERD, bevel=0.008 if lod == 0 else 0.0)
+
+    def fins(m, lod):
+        if lod > 0:
+            return
+        for name, az, _ in w.legs:
+            _, _, foot = bc.leg_geom((0.28, 0.34), (0.5, 0.42), 0.62)(az)
+            fr = ak.Frame.at([foot[0], 0.06, foot[2]], yaw=az)
+            ak.plate(m, fr, [(-0.06, -0.02), (0.06, -0.02), (0.09, 0.08), (0.0, 0.11), (-0.09, 0.08)], 0.01, bc.C_VEINBARK,
+                     name + "_02", rim=bc.C_VERD)
+
+    w.parts += [lance, fins]
+    return w
+
+
+@unit("bloom_boomer_pod", "t2", 7600, gains={bc.C_SHELL_A: 0.8})
+def boomer_pod():
+    """T2 artillery: a rosette of six seed tubes angled up and forward on a broad carriage."""
+    w = walker("bloom_boomer_pod", 4, hip=(0.3, 0.32), knee=(0.54, 0.4), foot=0.64, body=[0.0, 0.34, -0.02], leg_r=0.085,
+               period=1.0, stride=0.22, lift=0.07, bob=0.012, fire_kick=(0.05, -5.0), death_drop=0.16)
+    rig = w.rig
+    rig.add("turret", "body", [0.0, 0.54, 0.0])
+    rig.add("turret_pitch", "turret", [0.0, 0.66, 0.02])
+    tubes = 6
+    tube_pts = []
+    for i in range(tubes):
+        a = 2.0 * math.pi * i / tubes
+        off = [math.cos(a) * 0.13, math.sin(a) * 0.13]
+        p0 = [off[0], 0.66 + off[1] * 0.7, 0.0 + off[1] * 0.7]
+        d = ak.norm([0.0, 0.8, 0.6])
+        p1 = ak.add(p0, ak.mul(d, 0.5))
+        tube_pts.append((p0, p1))
+        rig.add("barrel_%02d" % (i + 1), "turret_pitch", p0)
+        rig.add("muzzle_%02d" % (i + 1), "barrel_%02d" % (i + 1), p1)
+    fire_extra(w)
+    add_legs(w)
+    prof = [(0.0, 0.55, 0.5, -0.06), (0.16, 0.9, 0.84, -0.02), (0.4, 1.0, 1.0, 0.0), (0.66, 1.0, 1.0, 0.0),
+            (0.86, 0.9, 0.84, -0.02), (1.0, 0.55, 0.5, -0.06)]
+    add_shell(w, 0.84, 0.86, 0.26, 0.36, z0=-0.04, prof=prof, crest=0.01, split=0.04)
+    add_mantles(w, 0.29, 0.48, -0.1, 0.32, 0.58, roll=0.34)
+
+    def rosette(m, lod):
+        ak.lathe(m, ak.Frame([0.0, 0.48, 0.0]), [(0.0, 0.28), (0.05, 0.28), (0.09, 0.22)], bc.C_VERD, "turret",
+                 sides=bc.pick_lod(lod, 10, 8, 6), smooth=ak.SMOOTH_HARD, cap0=False)
+        for sx in (1.0, -1.0):
+            ak.box(m, ak.Frame([sx * 0.26, 0.64, 0.0]), 0.04, 0.12, 0.1, bc.C_SHELL_C, "turret", bevel=0.012 if lod == 0 else 0.0,
+                   trim=bc.C_TRIM, mats={"+x" if sx > 0 else "-x": bc.C_FROND_B})
+        # Bundle collar (pitch) and the six tubes.
+        d = ak.norm([0.0, 0.8, 0.6])
+        bc.calyx185(m, ak.sub([0.0, 0.66, 0.0], ak.mul(d, 0.08)), d, 0.24, 0.16, "turret_pitch", lod, petals=0, throat=False,
+                    mats=[bc.C_VERD, bc.C_SHELL_B, bc.C_SHELL_A, bc.C_VERD])
+        for i, (p0, p1) in enumerate(tube_pts):
+            ak.barrel(m, p0, p1, 0.05, bc.C_BARREL, "barrel_%02d" % (i + 1), sides=bc.pick_lod(lod, 7, 5, 4),
+                      collars=((0.75, 1.3, 0.04),) if lod == 0 else (), collar_mat=bc.C_OCHRE)
+
+    w.parts.append(rosette)
+    return w
+
+
+@unit("bloom_hydra_bloom", "t2", 7700, gains={bc.C_SHELL_A: 0.6, bc.C_SHELL_C: 0.6})
+def hydra_bloom():
+    """T2 point defence: three stalked pod turrets growing from one root base; the cluster turns
+    as one and each pod carries a seed barrel."""
+    sp = structure(0.0)
+    rig = sp.rig
+    rig.add("turret", "body", [0.0, 0.24, 0.0])
+    heads = []
+    for i in range(3):
+        az = 2.0 * math.pi * i / 3.0 + math.pi
+        base = bc.radial(az, 0.26, 0.24)
+        top = bc.radial(az, 0.34, 0.9 + 0.22 * (i == 0))
+        top[2] += 0.12
+        heads.append((base, top))
+    rig.add("turret_pitch", "turret", [0.0, 1.0, 0.1])
+    for i, (base, top) in enumerate(heads):
+        rig.add("barrel_%02d" % (i + 1), "turret_pitch", ak.add(top, [0.0, 0.0, 0.08]))
+        rig.add("muzzle_%02d" % (i + 1), "barrel_%02d" % (i + 1), ak.add(top, [0.0, 0.02, 0.52]))
+
+    def base(m, lod):
+        bc.plinth185(m, "body", 0.66, 0.2, lod, buttresses=6, tiers=2)
+        frond_ring(m, "body", [0.0, 0.2, 0.0], 3, 0.36, 0.28, 0.24, 0.1, lod, phase=0.0)
+
+    def heads_fn(m, lod):
+        ak.lathe(m, ak.Frame([0.0, 0.2, 0.0]), [(0.0, 0.36), (0.06, 0.34), (0.1, 0.26)], bc.C_VERD, "turret",
+                 sides=bc.pick_lod(lod, 10, 8, 6), smooth=ak.SMOOTH_HARD, cap0=False)
+        for i, (b0, top) in enumerate(heads):
+            ak.tube(m, [b0, ak.vlerp(b0, top, 0.5), ak.sub(top, [0.0, 0.1, 0.0])], [0.075, 0.06, 0.055], bc.C_SINEW, "turret",
+                    sides=bc.pick_lod(lod, 7, 5, 4), smooth=40.0)
+            if lod < 2:
+                ak.cylinder(m, ak.vlerp(b0, top, 0.45), ak.vlerp(b0, top, 0.52), 0.085, 0.085, bc.C_VERD, "turret", sides=bc.pick_lod(lod, 7, 5),
+                            smooth=ak.SMOOTH_HARD)
+            bc.pod185(m, "turret", top, 0.13, 0.3, lod, axis=(0.0, 0.4, 1.0))
+            ak.box(m, ak.Frame.at(ak.add(top, [0.0, 0.1, -0.02])), 0.1, 0.025, 0.12, bc.C_SHELL_C, "turret",
+                   bevel=0.01 if lod == 0 else 0.0, taper=(0.75, 0.8), trim=bc.C_TRIM, mats={"+y": bc.C_FROND_B})
+            p0 = ak.add(top, [0.0, 0.0, 0.08])
+            p1 = ak.add(top, [0.0, 0.02, 0.5])
+            ak.barrel(m, p0, p1, 0.04, bc.C_BARREL, "barrel_%02d" % (i + 1), sides=bc.pick_lod(lod, 7, 5, 4),
+                      collars=((0.1, 1.4, 0.03), (0.8, 1.3, 0.025)) if lod == 0 else (), collar_mat=bc.C_VERD)
+            if lod == 0:
+                bc.calyx185(m, ak.add(p1, [0.0, 0.0, -0.03]), [0.0, 0.0, 1.0], 0.055, 0.05, "barrel_%02d" % (i + 1), lod, petals=4,
+                            throat=False)
+
+    sp.parts += [base, heads_fn]
+
+    def idle(t):
+        x = 2.0 * math.pi * t / 5.0
+        return {"turret": rig.pose("turret", q=ak.qeuler(yaw=R(14.0) * math.sin(x)))}
+
+    def fire(t):
+        k = ak.kick(t, 0.45, 0.15)
+        return {"turret_pitch": rig.pose("turret_pitch", [0.0, 0.0, -0.03 * k])}
+
+    struct_clips(sp, idle, idle_dur=5.0, fire=fire, death_extra=lambda k: {"turret": rig.pose("turret", [0.0, -0.1 * k, 0.0], ak.qeuler(roll=R(30.0) * k))})
+    return sp
+
+
+@unit("bloom_canopy", "t2", 7800, gains={bc.C_SHELL_A: 0.6, bc.C_SHELL_C: 0.6})
+def canopy():
+    """Artillery shield (the spore dome): a stalk carrying a wide umbrella of armoured fronds on
+    a verdigris rib frame, slowly turning, with spore emitter buds along the rim."""
+    sp = structure(0.0)
+    rig = sp.rig
+    rig.add("umbrella", "body", [0.0, 0.78, 0.0])
+
+    def base(m, lod):
+        bc.plinth185(m, "body", 0.5, 0.16, lod, n=bc.pick_lod(lod, 10, 8, 6), buttresses=5, tiers=2)
+        bc.stalk185(m, "body", 0.16, 0.8, 0.11, 0.08, lod, collars=bc.pick_lod(lod, 2, 1, 0))
+
+    def umbrella(m, lod):
+        n = bc.pick_lod(lod, 8, 6, 5)
+        ak.lathe(m, ak.Frame([0.0, 0.74, 0.0]), [(0.0, 0.08), (0.08, 0.16), (0.14, 0.12), (0.22, 0.0)], bc.C_VERD, "umbrella",
+                 sides=n, smooth=ak.SMOOTH_HARD, mats=[bc.C_VERD, bc.C_SAP, bc.C_OCHRE])
+        for k in range(n):
+            az = 2.0 * math.pi * k / n
+            fr = ak.Frame.at(bc.radial(az, 0.1, 0.86), yaw=az, pitch=-0.24)
+            mat = bc.C_FROND if k % 2 == 0 else bc.C_VEINBARK
+            o = [(-0.06, 0.0), (0.06, 0.0), (0.3, 0.5), (0.0, 0.84), (-0.3, 0.5)]
+            ak.plate(m, fr, list(reversed(o)), 0.022, mat, "umbrella", rim=bc.C_VERD, bevel=0.008 if lod == 0 else 0.0)
+            if lod < 2:
+                tip = bc.radial(az, 0.92, 0.66)
+                ak.tube(m, [bc.radial(az, 0.1, 0.84), bc.radial(az, 0.5, 0.78), tip], [0.022, 0.02, 0.016], bc.C_SHELL_C, "umbrella",
+                        sides=4, smooth=ak.SMOOTH_HARD)
+                if lod == 0:
+                    bc.pod185(m, "umbrella", ak.add(tip, [0.0, -0.04, 0.0]), 0.04, 0.1, lod,
+                              mats=[bc.C_VERD, bc.C_SAP, bc.C_SAP, bc.C_GLASS, bc.C_VERD])
+
+    sp.parts += [base, umbrella]
+    struct_clips(sp, lambda t: {"umbrella": rig.pose("umbrella", [0.0, 0.01 * math.sin(2 * math.pi * t / 6.0), 0.0],
+                                                     ak.qeuler(yaw=2.0 * math.pi * t / 12.0))},
+                 idle_dur=12.0, death_extra=lambda k: {"umbrella": rig.pose("umbrella", [0.0, -0.3 * k, 0.0], ak.qeuler(roll=R(28.0) * k))})
+    return sp
+
+
+@unit("bloom_tendril_launcher", "t2", 7900, gains={bc.C_SHELL_A: 0.6, bc.C_SHELL_C: 0.6})
+def tendril_launcher():
+    """Tactical missile launcher: a vertical cluster of three armoured seed tubes bound in
+    verdigris hoops; their petal caps open to launch."""
+    sp = structure(0.0)
+    rig = sp.rig
+    tubes = []
+    for i in range(3):
+        az = 2.0 * math.pi * i / 3.0
+        c = bc.radial(az, 0.2, 0.0)
+        tubes.append(c)
+        rig.add("cap_%02d" % (i + 1), "body", [c[0], 2.2, c[2]])
+        rig.add("muzzle_%02d" % (i + 1), "cap_%02d" % (i + 1), [c[0], 2.3, c[2]])
+
+    def base(m, lod):
+        bc.plinth185(m, "body", 0.62, 0.22, lod, buttresses=6, tiers=2)
+        frond_ring(m, "body", [0.0, 0.22, 0.0], 3, 0.36, 0.3, 0.26, 0.1, lod, phase=math.pi / 3.0)
+
+    def cluster(m, lod):
+        for i, c in enumerate(tubes):
+            ak.lathe(m, ak.Frame([c[0], 0.2, c[2]]), [(0.0, 0.16), (0.1, 0.15), (1.9, 0.13), (2.0, 0.14)], bc.C_SHELL_A, "body",
+                     sides=bc.pick_lod(lod, 8, 6, 5), smooth=34.0, mats=[bc.C_VERD, bc.C_SHELL_B, bc.C_VERD], cap0=False, cap1=False,
+                     phase=i)
+            if lod < 2:
+                for y in (0.7, 1.3):
+                    ak.cylinder(m, [c[0], y - 0.04, c[2]], [c[0], y + 0.04, c[2]], 0.155, 0.155, bc.C_OCHRE, "body",
+                                sides=bc.pick_lod(lod, 8, 6), smooth=ak.SMOOTH_HARD, caps=False)
+            # Petal cap (opens to launch).
+            for k in range(bc.pick_lod(lod, 4, 3, 2)):
+                az = 2.0 * math.pi * k / bc.pick_lod(lod, 4, 3, 2)
+                fr = ak.Frame.at([c[0] + math.sin(az) * 0.1, 2.2, c[2] + math.cos(az) * 0.1], yaw=az + math.pi, pitch=1.05)
+                ak.plate(m, fr, [(-0.07, 0.0), (0.07, 0.0), (0.05, 0.14), (0.0, 0.18), (-0.05, 0.14)], 0.02, bc.C_FROND,
+                         "cap_%02d" % (i + 1), rim=bc.C_VERD)
+        # Shared armour spine between the tubes.
+        ak.prism(m, ak.WORLD, [(0.09 * math.cos(a), 0.09 * math.sin(a)) for a in (0.0, 2.1, 4.2)], 0.2, 2.3, bc.C_SHELL_C, bc.C_SAP,
+                 "body", bevel=0.02 if lod == 0 else 0.0, bottom=False)
+
+    sp.parts += [base, cluster]
+
+    def idle(t):
+        x = 2.0 * math.pi * t / 4.0
+        return {"cap_%02d" % (i + 1): rig.pose("cap_%02d" % (i + 1), [0.0, 0.01 * math.sin(x + i), 0.0]) for i in range(3)}
+
+    struct_clips(sp, idle, death_extra=lambda k: {"cap_%02d" % (i + 1): rig.pose("cap_%02d" % (i + 1), [0.0, -0.4 * k, 0.0],
+                                                                                ak.qeuler(roll=R(40.0) * k * (1 if i % 2 else -1))) for i in range(3)})
+    return sp
+
+
+# ---------------------------------------------------------------------------------------------
 # Driver
 # ---------------------------------------------------------------------------------------------
 
