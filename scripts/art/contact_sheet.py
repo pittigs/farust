@@ -38,8 +38,12 @@ def label(im, text):
     d.text((4, 1), text, fill=(235, 235, 225), font=font)
     return im
 
+def play_dist(span):
+    # 25 m (the start-of-match zoom) for everything up to T3 size; experimentals pull back.
+    return max(25.0, span * 7.0)
+
 def play(u, ground, span):
-    args = ["--distance", "25", "--size", "1920x1080", "--armies", "#3070E6,#E02C26", "--spacing", "%.2f" % max(1.6, span * 1.3)]
+    args = ["--distance", "%.0f" % play_dist(span), "--size", "1920x1080", "--armies", "#3070E6,#E02C26", "--spacing", "%.2f" % max(1.6, span * 1.3)]
     if ground:
         args += ["--ground", ground]
     im = view(u, f"{tmp}/{u}_play_{ground}.png", *args)
@@ -52,8 +56,8 @@ def row(u):
     span = max(sx, sy, sz)
     dist = max(2.0, span * 2.4)
     tiles = [label(view(u, f"{tmp}/{u}_close.png", "--distance", "%.2f" % dist, "--size", f"{TW}x{TH}", "--anim", "none"), "close")]
-    tiles.append(label(play(u, None, span), "play 25 m, light"))
-    tiles.append(label(play(u, "#040504", span), "play 25 m, dark"))
+    tiles.append(label(play(u, None, span), "play %.0f m, light" % play_dist(span)))
+    tiles.append(label(play(u, "#040504", span), "play %.0f m, dark" % play_dist(span)))
     cl = clips(u)
     a = "move" if "move" in cl else ("build" if "build" in cl else "idle")
     tiles.append(label(view(u, f"{tmp}/{u}_a1.png", "--distance", "%.2f" % dist, "--size", f"{TW}x{TH}", "--anim", a, "--anim-time", "0.2", "--yaw", "1.2"), f"{a} t=0.2 (side)"))

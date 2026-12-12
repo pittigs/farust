@@ -43,6 +43,7 @@ UnitBlueprint {
         AnimationWalk = 'factions/bloom/anims/bloom_wandering_grove_move.sca',
         Clips = {
             { Name = 'death', File = 'factions/bloom/anims/bloom_wandering_grove_death.sca', Loop = false },
+            { Name = 'fire', File = 'factions/bloom/anims/bloom_wandering_grove_fire.sca', Loop = false },
             { Name = 'idle', File = 'factions/bloom/anims/bloom_wandering_grove_idle.sca', Loop = true },
             { Name = 'move', File = 'factions/bloom/anims/bloom_wandering_grove_move.sca', Loop = true },
         },
@@ -51,10 +52,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/bloom/audio/voice/bloom_wandering_grove_select.wav',
     },
-    SizeX = 5.92, SizeY = 8.079, SizeZ = 5.92,
+    SizeX = 6.302, SizeY = 7.645, SizeZ = 6.073,
     Import = {
         Source = 'bloom_wandering_grove.glb',
-        SourceSha256 = '2d9a9b6b7c813755593bd2cb5ea736c63933c3bfff4a88ea166f18ec07926040',
+        SourceSha256 = 'a1b7578228254c50949705e345a54e30861105cf7bd21354202026c6be068aa4',
         Class = 'experimental',
         Importer = 'farust asset import (Phase 123)',
     },
