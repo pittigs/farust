@@ -226,6 +226,31 @@ material cells, emboss + AO bake with a dark floor, hand-authored LOD meshes
 `<id>_LOD1..3`, IK leg helpers) and the "Phase 184" section at the end of each faction's
 `*_common.py`. See `docs/PLAN.md` Phase 184 for the recipe and the pitfalls.
 
+**Look metrics (Phase 184 second pass).** The audit also renders LOD0 on the CPU with the
+engine's default light (orthographic, 50° elevation, the army colour on the team mask) and
+scores the value structure, so a unit cannot pass on fine noise alone:
+
+| Metric | What it measures | Bar |
+| --- | --- | --- |
+| `lum50` | median rendered luminance | at most the FA 75th percentile ("too light") |
+| `dark` | share of rendered pixels with luminance below 0.25 | at least FA p25 |
+| `blown` | share of non-team pixels above 0.92 | at most FA p90 |
+| `color` | mean chroma (max − min) of non-team pixels | at least FA p50 |
+| `team` | mean team-mask weight over the render | at least FA p50 |
+| army colour | chroma of the team-coloured pixels | at least FA p25 (units with team pixels) |
+| `play` | detail that survives a 6 × box downscale (32 px, play zoom) | at least FA p50 |
+| `gcont` | contrast against a light and a dark ground at that size (worse of the two) | at least FA p50 |
+| texture noise | texture detail | at most FA p90 |
+
+The bars live in `data/art_audit/thresholds.json` (format `farust-art-audit-2`, p25 / p50 /
+p75 / p90 per bucket; numbers only). Authoring rules that follow from them, in the kits:
+`HMesh.tone` / `write_glb(tone=…)` move top-, side- and bottom-facing faces to lighter /
+darker variant cells (lit tops, darker flanks, near-black bellies and treads); `bake` takes a
+per-region value gain and an optional in-region `soften`; team areas are dark paint
+(≈ #141416) under a 0.64 mask, which the importer accepts as a mid mask over dark paint.
+`farust asset view … --ground '#RRGGBB'` renders on any ground colour (the review sheets use
+the default and `#040504`).
+
 ## 5. `farust-content` package layout
 
 Matches FACTIONS.md ("Data"): one directory per faction with `faction.toml`, blueprints, AI

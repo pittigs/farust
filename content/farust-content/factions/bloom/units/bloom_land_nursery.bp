@@ -55,7 +55,7 @@ UnitBlueprint {
     SizeX = 2.362, SizeY = 1.992, SizeZ = 2.463,
     Import = {
         Source = 'bloom_land_nursery.glb',
-        SourceSha256 = '381695b52d8aeb905fea7cf8cfab4101ef140b782deaecdb939da234d0cd8102',
+        SourceSha256 = 'f9297ad12c613558c9c58f01da9bfa628e435471ff5deebb7a1400e2942fdef9',
         Class = 'acu',
         Importer = 'farust asset import (Phase 123)',
     },

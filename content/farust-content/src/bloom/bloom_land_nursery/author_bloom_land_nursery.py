@@ -148,7 +148,7 @@ def build_mesh(rig, lod=0):
     # --- Exit ramp and curbs ---------------------------------------------------------------
     ramp = ak.Frame.at([0.0, FLOOR * 0.5, 1.02], pitch=-0.42)
     ak.box(m, ramp, 0.34, 0.025, 0.24, bc.C_SHELL_C, "body", bevel=0.01 if lod == 0 else 0.0, trim=bc.C_TRIM,
-           mats={"+y": bc.C_FROND_B})
+           mats={"+y": bc.C_FROND})
     if lod < 2:
         for sx in (1.0, -1.0):
             ak.box(m, ak.Frame.at([sx * 0.37, FLOOR * 0.5 + 0.04, 1.0], pitch=-0.42), 0.03, 0.045, 0.27, bc.C_VERD, "body",
@@ -247,8 +247,11 @@ def main():
     # Factory class: four LOD levels (the coarsest repeats LOD2, which already fits its budget).
     lods = [build_mesh(rig, 1), build_mesh(rig, 2), build_mesh(rig, 2)]
     clips = make_clips(rig)
-    tris, verts = ak.write_glb(HERE, ID, rig, mesh, clips, f"farust author_{ID}.py (Phase 184)", lods=lods)
-    bc.bloom184_bake(HERE, ID, SEED)
+    tris, verts = ak.write_glb(HERE, ID, rig, mesh, clips, f"farust author_{ID}.py (Phase 184)", lods=lods,
+                               tone=bc.TONE184)
+    # A large structure seen mostly from above: darker shell tops keep its FA-range value
+    # structure (the readability margin on dark ground is wide).
+    bc.bloom184_bake(HERE, ID, SEED, gains={bc.C_SHELL_A: 0.52, bc.C_SHELL_C: 0.5, bc.C_VERD: 0.58, bc.C_ROOT: 0.52})
     bc.write_icons(HERE, ID, "structure", "fac", tier=1, comment="Bloom structure frame (petal cup), factory glyph, T1 pip")
     write_sounds()
     lo, hi = mesh.bounds()

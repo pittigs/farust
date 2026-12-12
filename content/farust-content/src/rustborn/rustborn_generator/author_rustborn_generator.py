@@ -60,10 +60,10 @@ def build_mesh(rig, lod=0):
         ak.box(m, ak.Frame([sx, 0.083, 0.0]), 0.055, 0.008, 0.42, rc.R_GUN_B, "body", bevel=0.003 * bev)
     for sz in (0.40, -0.40):
         ak.box(m, ak.Frame([0.0, 0.06, sz]), 0.33, 0.035, 0.03, rc.R_CAUTION, "body", bevel=0.008 * bev, trim=rc.R_WELD)
-    ak.box(m, ak.Frame([0.0, 0.10, 0.0]), 0.29, 0.012, 0.37, rc.R_GUN_B, "body", skip=("-y",))
+    ak.box(m, ak.Frame([0.0, 0.10, 0.0]), 0.29, 0.012, 0.37, rc.R_GUN, "body", skip=("-y",))
     # --- Container -------------------------------------------------------------------------
     ak.box(m, ak.Frame([CX, 0.285, 0.01]), 0.21, 0.17, 0.33, rc.R_CORTEN_A, "body", bevel=0.02 * bev, trim=rc.R_WELD,
-           mats={"+x": rc.R_CORTEN_B, "-x": rc.R_CORTEN_A, "+z": rc.R_PRIMER, "-z": rc.R_CORTEN_B, "+y": rc.R_GUN})
+           mats={"+x": rc.R_CORTEN_B, "-x": rc.R_CORTEN_B, "+z": rc.R_CORTEN_B, "-z": rc.R_CORTEN_B, "+y": rc.R_CORTEN_A})
     if lod == 0:
         # Welded rib strakes (corrugation) on both flanks.
         for sx in (1.0, -1.0):
@@ -207,8 +207,10 @@ def main():
     mesh = build_mesh(rig)
     lods = [build_mesh(rig, 1), build_mesh(rig, 2)]
     clips = make_clips(rig)
-    tris, verts = ak.write_glb(HERE, ID, rig, mesh, clips, f"farust author_{ID}.py (Phase 184)", lods=lods)
-    rc.rustborn184_bake(HERE, ID, SEED)
+    tris, verts = ak.write_glb(HERE, ID, rig, mesh, clips, f"farust author_{ID}.py (Phase 184)", lods=lods,
+                               tone=rc.TONE184)
+    # Darker grille flanks (dark share), the lit roof stays bright (contrast on dark ground).
+    rc.rustborn184_bake(HERE, ID, SEED, gains={rc.R_GRILLE: 0.35, rc.R_SOOT: 0.6, rc.R_CORTEN_B: 0.24, rc.R_GUN_B: 0.24})
     rc.write_icons(HERE, ID, frame_kind="clamp", role="power", tier=1, comment="Rustborn clamp block, power bolt rhombus, T1 pip")
     rc.write_ogg(HERE, f"{ID}_select.ogg", rc.synth_radio_select(seed=701, tone_hz=360.0, pitch2=540.0))
     rc.write_wav(HERE, f"{ID}_ambient.wav", synth_diesel_ambient(seed=702, dur=1.2))

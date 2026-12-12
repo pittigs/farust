@@ -58,7 +58,9 @@ def build_mesh(rig, lod=0):
     n = (10, 8, 6)[lod]
     st = [(0.50, 0.035, 0.032, CY), (0.38, 0.082, 0.072, CY + 0.005), (0.18, 0.108, 0.094, CY + 0.01),
           (-0.05, 0.098, 0.084, CY + 0.01), (-0.25, 0.068, 0.058, CY + 0.005), (-0.42, 0.034, 0.034, CY)]
-    bc.shell_bands(m, "body", st if lod < 2 else [st[0], st[2], st[4], st[5]], n=n, crest=0.012, step=0.012)
+    # Phase 184 second pass: dark ring bands between the green shells (read as stripes at play zoom).
+    bc.shell_bands(m, "body", st if lod < 2 else [st[0], st[2], st[4], st[5]], n=n, crest=0.012, step=0.012,
+                   mats=[bc.C_SHELL_A, bc.C_TRIM, bc.C_DARK])
     # Ochre thorn nose and sap exhaust.
     ak.cylinder(m, [0.0, CY, 0.47], [0.0, CY, 0.66], 0.04, 0.004, bc.C_OCHRE, "body", sides=(6, 5, 4)[lod],
                 smooth=ak.SMOOTH_HARD, caps=False)
@@ -73,10 +75,10 @@ def build_mesh(rig, lod=0):
     for sx, bone in ((1.0, "wing_l"), (-1.0, "wing_r")):
         root = rig.gpos[bone]
         fr = ak.Frame.at(root, roll=sx * 0.08)
-        ak.plate(m, fr, wing_outline(sx), 0.016, bc.C_FROND, bone, rim=bc.C_VERD, bevel=0.006 if lod == 0 else 0.0)
+        ak.plate(m, fr, wing_outline(sx), 0.016, bc.C_FROND_B, bone, rim=bc.C_DARK, bevel=0.006 if lod == 0 else 0.0)
         a = fr.p(0.0, 0.006, 0.14)
         b = fr.p(sx * 0.42, 0.006, -0.20)
-        ak.cylinder(m, a, b, 0.022, 0.010, bc.C_SHELL_A, bone, sides=(6, 4, 3)[lod], smooth=40.0, caps=lod == 0)
+        ak.cylinder(m, a, b, 0.03, 0.014, bc.C_SHELL_C, bone, sides=(6, 4, 3)[lod], smooth=40.0, caps=lod == 0)
         if lod == 0:
             # Rear rib and ochre tip hook.
             ak.cylinder(m, fr.p(0.0, 0.004, -0.10), fr.p(sx * 0.30, 0.004, -0.32), 0.010, 0.006, bc.C_SHELL_C, bone, sides=4,
@@ -182,8 +184,10 @@ def main():
     mesh = build_mesh(rig)
     lods = [build_mesh(rig, 1), build_mesh(rig, 2)]
     clips = make_clips(rig)
-    tris, verts = ak.write_glb(HERE, ID, rig, mesh, clips, f"farust author_{ID}.py (Phase 184)", lods=lods)
-    bc.bloom184_bake(HERE, ID, SEED)
+    tris, verts = ak.write_glb(HERE, ID, rig, mesh, clips, f"farust author_{ID}.py (Phase 184)", lods=lods,
+                               tone=bc.TONE184)
+    # Seen from above at play zoom: brighter shell tops (contrast on dark ground).
+    bc.bloom184_bake(HERE, ID, SEED, gains={bc.C_SHELL_A: 0.95, bc.C_TRIM: 1.15})
     bc.write_icons(HERE, ID, "air", "int", tier=1, comment="Bloom air frame (samara arc), interceptor split needle, T1 pip")
     write_sounds()
     lo, hi = mesh.bounds()

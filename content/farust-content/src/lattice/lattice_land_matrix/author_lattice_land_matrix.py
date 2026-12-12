@@ -160,7 +160,8 @@ def main():
     # Factory class: four LOD levels (the coarsest repeats LOD2, which already fits its budget).
     lods = [build_mesh(rig, 1), build_mesh(rig, 2), build_mesh(rig, 2)]
     clips = make_clips(rig)
-    tris, verts = ak.write_glb(HERE, ID, rig, mesh, clips, f"farust author_{ID}.py (Phase 184)", lods=lods)
+    tris, verts = ak.write_glb(HERE, ID, rig, mesh, clips, f"farust author_{ID}.py (Phase 184)", lods=lods,
+                               tone=lc.TONE184)
     lc.lattice184_bake(HERE, ID, SEED)
     kit.write_kit_icons(HERE, ID, "struct", "factory", 1, "Lattice struct frame, factory glyph (kit)")
     seed = sum(ord(c) for c in ID)

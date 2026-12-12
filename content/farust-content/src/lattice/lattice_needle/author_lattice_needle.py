@@ -202,7 +202,8 @@ def main():
     mesh = build_mesh(rig)
     lods = [build_mesh(rig, 1), build_mesh(rig, 2)]
     clips = make_clips(rig)
-    tris, verts = ak.write_glb(HERE, ID, rig, mesh, clips, f"farust author_{ID}.py (Phase 184)", lods=lods)
+    tris, verts = ak.write_glb(HERE, ID, rig, mesh, clips, f"farust author_{ID}.py (Phase 184)", lods=lods,
+                               tone=lc.TONE184)
     lc.lattice184_bake(HERE, ID, SEED)
     lc.write_icons(HERE, ID, "air", "interceptor", 1,
                    "Lattice T1 Needle interceptor: concave origami dart + split needle + T1 pip")

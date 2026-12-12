@@ -201,8 +201,9 @@ def main():
     mesh = build_mesh(rig)
     lods = [build_mesh(rig, 1), build_mesh(rig, 2)]
     clips = make_clips(rig)
-    tris, verts = ak.write_glb(HERE, ID, rig, mesh, clips, f"farust author_{ID}.py (Phase 184)", lods=lods)
-    lc.lattice184_bake(HERE, ID, SEED)
+    tris, verts = ak.write_glb(HERE, ID, rig, mesh, clips, f"farust author_{ID}.py (Phase 184)", lods=lods,
+                               tone=lc.TONE184)
+    lc.lattice184_bake(HERE, ID, SEED, gains={lc.L_CER_A: 1.0, lc.L_TRIM: 0.75, lc.L_CER_B: 0.5, lc.L_CER_MID: 0.55})
     lc.write_icons(HERE, ID, "land", "tank", 1,
                    "Lattice T1 Prism Drone: split-waist rhombus + direct-fire chevron + T1 pip")
     lc.write_wav(HERE, f"{ID}_fire.wav", lc.synth_beam_fire(base_hz=1040.0, sub_hz=125.0, dur=0.40))

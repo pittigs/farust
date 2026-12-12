@@ -109,7 +109,7 @@ def build_mesh(rig, lod=0):
                     smooth=ak.SMOOTH_HARD, caps=False)
     # Visor and spine.
     ak.box(m, ak.Frame.at([0.0, Y + 0.065, 0.14], pitch=-0.25), 0.045, 0.02, 0.07, rc.R_GUN, "body", bevel=0.008 * bev,
-           mats={"+y": rc.R_LAMP, "+z": rc.R_LAMP})
+           mats={"+y": rc.R_DARK, "+z": rc.R_LAMP})
     if lod < 2:
         ak.box(m, ak.Frame([0.0, Y + 0.07, -0.14]), 0.025, 0.018, 0.16, rc.R_GUN, "body", bevel=0.006 * bev, taper=(0.6, 0.8))
     # --- Box wing --------------------------------------------------------------------------
@@ -196,8 +196,10 @@ def main():
     mesh = build_mesh(rig)
     lods = [build_mesh(rig, 1), build_mesh(rig, 2)]
     clips = make_clips(rig)
-    tris, verts = ak.write_glb(HERE, ID, rig, mesh, clips, f"farust author_{ID}.py (Phase 184)", lods=lods)
-    rc.rustborn184_bake(HERE, ID, SEED)
+    tris, verts = ak.write_glb(HERE, ID, rig, mesh, clips, f"farust author_{ID}.py (Phase 184)", lods=lods,
+                               tone=rc.TONE184)
+    # Seen from above at play zoom: brighter dull-rust wing tops (contrast on dark ground).
+    rc.rustborn184_bake(HERE, ID, SEED, gains={rc.R_CORTEN_B: 0.75})
     kit.write_icons(HERE, ID, "air", "aa", 1, "Rustborn air frame, aa glyph (kit)")
     seed = sum(ord(c) for c in ID)
     rc.write_ogg(HERE, ID + "_select.ogg", rc.synth_radio_select(seed=seed, tone_hz=300.0 + (seed % 7) * 30.0,

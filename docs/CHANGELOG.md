@@ -25,6 +25,17 @@ of every phase are in `docs/PLAN.md`.
     reserved bone names.
   - Before / after sheets in `docs/art/phase184/`. The perf baseline was refreshed: the
     content scene holds more rigs and the pilots' 512² textures.
+  - Second pass after review: FA-range values instead of washed-out light art.
+    - `art-audit` adds look metrics with FA-derived bars: median luminance, dark and blown
+      share, colour, team share, army-colour chroma, play-zoom detail, contrast on light and
+      dark ground, and a texture-noise cap.
+    - The kits got lit / dark face variants, region value gains and calmer, wider panel
+      lines. Lattice moved to deep violet ceramic with bright edges; team panels are dark
+      paint under a partial mask.
+    - The Thornback is heavier, and the Clanker's road wheels spin.
+    - The play client frees the CPU copies of unit textures after GPU upload.
+    - `asset view --ground` was added; the sheets show light and dark ground in two army
+      colours.
 - **Phase 152: formation catch-up** (rules bump; replays of rules 33 play in the archived
   build `cf88180`). Groups moving in formation kept a drifting shape: the formation marches
   at its slowest member's speed, so a slow unit that started behind its slot (the block

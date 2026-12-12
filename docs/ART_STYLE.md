@@ -152,6 +152,14 @@ temperate, oceanic, volcanic, arid and tundra maps.
 | **Rustborn** | original | **24°** | **`#DE6A26`** foundry orange | weathered corten, galvanised girder, caution ochre | asymmetric open trusses, gantries, bolted cassettes | furnace `#FF8F2E`, arc white `#FFECC2` |
 | **Lattice** | original | **265°** | **`#8464FF`** astral violet | pale ceramic, anodised basalt, brushed palladium | planar facets, split shells, open ringed node frames | violet `#9C7AFF`, core white `#ECE8FF` |
 
+Phase 184 (second pass, owner review 2026-12-12): units rebuilt to the art standard use FA-range
+values: mid-to-dark bodies, near-black recesses, undersides and treads, a few bright accents.
+Rustborn is rust-orange and hazard ochre over dark gunmetal, and Bloom deep greens and bark
+browns with bright sap. **Lattice deviates from "pale ceramic"**: its ceramic is deep indigo /
+violet (`#2C2858`–`#4A4288`) with bright violet bevel edges (`#9E8CE6`) and emissive cores,
+because pale ceramic read as a near-white shape at play zoom. Older kit units keep the pale
+palette until the faction's rollout phase rebuilds them.
+
 The FA rows only record the hue each FA faction already occupies; we never describe, imitate or
 draw their designs. The new hues (24°, 86°, 265°) sit in the gaps between them, and the
 material and shape families are ones no FA faction uses.
@@ -1092,9 +1100,14 @@ seams few on large panels, or the generator stops above budget and says so.
   (warning), `_rme` the size of `_albedo_team` (error).
 - Team mask measured on the **top-projected LOD0 area** (the importer rasterises the top view
   and samples the mask): 12–45 % allowed, 18–30 % target (warnings). Further warnings: more than
-  10 % of masked texels at mid values (`0.46–0.84`), saturated RGB under panels (keep
-  `#B8B8B8`–`#D4D4D4`), emissive texels carrying team mask (glow stays faction-coloured), glow
-  area above the caps, more than 5 % of the albedo darker than `#282A2E`.
+  10 % of masked texels at mid values (`0.46–0.84`) over paint lighter than `#505050`, saturated
+  RGB under panels (keep `#B8B8B8`–`#D4D4D4` for full masks), emissive texels carrying team mask
+  (glow stays faction-coloured), glow area above the caps, more than 5 % of the unmasked albedo
+  darker than `#282A2E`.
+- Phase 184 standard: team panels are dark paint (about `#141416`) under a 0.64 mask instead
+  of light grey under a full mask. The army colour then reads saturated and shaded, like FA's
+  team areas, instead of a pale flat patch under the engine's sun (it multiplies gamma albedo by
+  about 1.9). The importer accepts mid masks over paint darker than `#505050`.
 - Shipped as the engine's FA-compatible pair: `_Albedo.dds` (RGB) + `_SpecTeam.dds` (R metallic,
   G legacy specular, B emissive, A team mask), mixed in the unit shader as
   `mix(albedo, army, mask × 0.85)`.

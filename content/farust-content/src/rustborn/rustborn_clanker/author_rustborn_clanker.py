@@ -46,6 +46,10 @@ def build_rig():
     rig.add("barrel", "turret_pitch", [0.0, BY, 0.15])
     rig.add("muzzle_01", "barrel", [0.0, BY, 0.70])
     rig.add("exhaust_01", "body", [0.15, 0.48, -0.27])
+    # Phase 184 second pass: one bone per road wheel (`wheel_*`), spun by the engine from speed.
+    for sx, side, track in ((1.0, "l", "track_l"), (-1.0, "r", "track_r")):
+        for i, c in enumerate(rc.track184_wheel_centres(sx * 0.25, 0.0, 0.18, -0.40, 0.39, 0.13, wheels=4, side=sx)):
+            rig.add("wheel_%s_%02d" % (side, i + 1), track, c)
     return rig
 
 
@@ -54,12 +58,15 @@ def build_mesh(rig, lod=0):
     bev = (1.0, 0.0, 0.0)[lod]
     # --- Tracks ----------------------------------------------------------------------------
     for sx, bone in ((1.0, "track_l"), (-1.0, "track_r")):
-        rc.track184(m, sx * 0.25, 0.0, 0.18, -0.40, 0.39, 0.13, bone, lod=lod, wheels=4, side=sx)
+        wb = ["wheel_%s_%02d" % (bone[-1], i + 1) for i in range(4)]
+        rc.track184(m, sx * 0.25, 0.0, 0.18, -0.40, 0.39, 0.13, bone, lod=lod, wheels=4, side=sx, wheel_bones=wb)
     # --- Hull ------------------------------------------------------------------------------
-    ak.box(m, ak.Frame([0.0, 0.19, -0.01]), 0.18, 0.065, 0.36, rc.R_CORTEN_A, "body", bevel=0.02 * bev, trim=rc.R_WELD,
+    ak.box(m, ak.Frame([0.0, 0.19, -0.01]), 0.18, 0.065, 0.36, rc.R_GUN, "body", bevel=0.02 * bev, trim=rc.R_WELD,
            mats={"+y": rc.R_GUN_B, "-z": rc.R_GUN})
-    ak.box(m, ak.Frame([0.0, 0.275, -0.05]), 0.215, 0.035, 0.30, rc.R_GUN_B, "body", bevel=0.015 * bev, taper=(0.92, 0.9),
-           trim=rc.R_WELD, mats={"+y": rc.R_TEAM, "+x": rc.R_CORTEN_B, "-x": rc.R_PRIMER})
+    ak.box(m, ak.Frame([0.0, 0.275, -0.05]), 0.215, 0.035, 0.30, rc.R_CORTEN_A, "body", bevel=0.015 * bev, taper=(0.92, 0.9),
+           trim=rc.R_WELD, mats={"+y": rc.R_CORTEN_A, "+x": rc.R_CORTEN_B, "-x": rc.R_PRIMER})
+    # Team-painted engine deck panel behind the turret ring.
+    ak.box(m, ak.Frame([0.0, 0.314, -0.27]), 0.17, 0.006, 0.075, rc.R_TEAM, "body", bevel=0.004 * bev, trim=rc.R_WELD)
     ak.box(m, ak.Frame.at([0.0, 0.245, 0.33], pitch=-0.55), 0.20, 0.018, 0.10, rc.R_PRIMER, "body", bevel=0.008 * bev,
            trim=rc.R_WELD, mats={"+y": rc.R_TEAM_B})
     if lod == 0:
@@ -105,7 +112,7 @@ def build_mesh(rig, lod=0):
             ak.box(m, ak.Frame([-0.25, 0.215, z]), 0.035, 0.03, 0.045, rc.R_CAUTION if z > 0 else rc.R_PRIMER, "body",
                    skip=("-y",), mats={"+y": rc.R_TEAM_B})
     # --- Cassette turret -------------------------------------------------------------------
-    ak.box(m, ak.Frame([0.0, 0.405, -0.03]), 0.13, 0.06, 0.17, rc.R_TEAM_B, "turret", bevel=0.012 * bev, trim=rc.R_WELD,
+    ak.box(m, ak.Frame([0.0, 0.405, -0.03]), 0.13, 0.06, 0.17, rc.R_CORTEN_A, "turret", bevel=0.012 * bev, trim=rc.R_WELD,
            mats={"+y": rc.R_TEAM, "-y": rc.R_GUN, "+z": rc.R_GUN, "-z": rc.R_CORTEN_B})
     if lod < 2:
         for sx in (1.0, -1.0):
@@ -207,7 +214,8 @@ def main():
     mesh = build_mesh(rig)
     lods = [build_mesh(rig, 1), build_mesh(rig, 2)]
     clips = make_clips(rig)
-    tris, verts = ak.write_glb(HERE, ID, rig, mesh, clips, f"farust author_{ID}.py (Phase 184)", lods=lods)
+    tris, verts = ak.write_glb(HERE, ID, rig, mesh, clips, f"farust author_{ID}.py (Phase 184)", lods=lods,
+                               tone=rc.TONE184)
     rc.rustborn184_bake(HERE, ID, SEED)
     rc.write_icons(HERE, ID, frame_kind="land", role="tank", tier=1, comment="Rustborn cargo tag, tank chevron, T1 pip")
     rc.write_ogg(HERE, f"{ID}_select.ogg", rc.synth_radio_select(seed=101, tone_hz=390.0, pitch2=585.0))

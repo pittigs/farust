@@ -50,7 +50,7 @@ UnitBlueprint {
     SizeX = 1.18, SizeY = 0.429, SizeZ = 1.17,
     Import = {
         Source = 'bloom_wasp.glb',
-        SourceSha256 = 'dfe289ca4ae345725dea9b5f9a31c6fef30f0a3564206d773c40adddcf791b20',
+        SourceSha256 = '76714ffd2c9fbae9513a81e2a1147fae9e9cd4c707b7d13465463e4113411dd8',
         Class = 't1',
         Importer = 'farust asset import (Phase 123)',
     },

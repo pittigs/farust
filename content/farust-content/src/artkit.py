@@ -227,6 +227,30 @@ class HMesh:
     def tri_count(self):
         return len(self.faces)
 
+    def tone(self, remap, up=0.55, down=-0.35):
+        """Value structure by orientation: `remap` maps a material cell (rect) to
+        `(top, side, bottom)` cells; each face whose UVs sit in a mapped cell moves to the variant
+        its normal picks (n.y > `up`: top, < `down`: bottom, else side). Lit tops keep the base
+        value, flanks go darker, undersides near-black (the atlas is shared by many faces, so
+        this is where a per-mesh top-down gradient lives)."""
+        table = {cell_of(k): tuple(cell_of(v) for v in vs) for k, vs in remap.items()}
+        out = []
+        for f in self.faces:
+            cu = (f[3][0] + f[4][0] + f[5][0]) / 3.0
+            cv = (f[3][1] + f[4][1] + f[5][1]) / 3.0
+            c = (min(3, int(cu * 4.0)), min(3, int(cv * 4.0)))
+            t = table.get(c)
+            if t is not None:
+                n = norm(cross(sub(f[1], f[0]), sub(f[2], f[0])))
+                tgt = t[0] if n[1] > up else (t[2] if n[1] < down else t[1])
+                if tgt != c:
+                    du, dv = (tgt[0] - c[0]) * 0.25, (tgt[1] - c[1]) * 0.25
+                    f = (f[0], f[1], f[2], [f[3][0] + du, f[3][1] + dv], [f[4][0] + du, f[4][1] + dv],
+                         [f[5][0] + du, f[5][1] + dv], f[6], f[7])
+            out.append(f)
+        self.faces = out
+        return self
+
     def bounds(self):
         pts = [p for f in self.faces for p in f[:3]]
         lo = [min(p[k] for p in pts) for k in range(3)]
@@ -288,6 +312,11 @@ def cell(col, row, w=1, h=1):
     """UV rect `(u0, v0, u1, v1)` of the atlas cell(s) at `col`, `row` (inset by a gutter)."""
     u0, v0 = col * 0.25, row * 0.25
     return (u0 + GUTTER, v0 + GUTTER, u0 + 0.25 * w - GUTTER, v0 + 0.25 * h - GUTTER)
+
+
+def cell_of(rect):
+    """`(col, row)` of the atlas cell a UV rect lies in."""
+    return (min(3, int((rect[0] + rect[2]) * 0.5 * 4.0)), min(3, int((rect[1] + rect[3]) * 0.5 * 4.0)))
 
 
 def ruv(rect, s, k):
@@ -641,12 +670,16 @@ class _Bin:
 LOOPING = {"idle", "move", "build"}
 
 
-def write_glb(out_dir, unit_id, rig, mesh, clips, generator, lods=()):
+def write_glb(out_dir, unit_id, rig, mesh, clips, generator, lods=(), tone=None):
     """Writes `<out_dir>/<unit_id>.glb`. `clips`: `(name, seconds, pose_fn)`; `pose_fn(t)` returns
     `{bone: (local translation, quaternion xyzw)}` (missing bones hold the rest pose). Looping
     clips snap their last frame to the first. `lods`: hand-authored LOD1, LOD2, ... meshes on the
     same rig (hard-edged meshes have too many locked seams for the importer's simplifier).
-    Returns `(triangles, vertices)` of LOD0."""
+    Returns `(triangles, vertices)` of LOD0. `tone`: an [`HMesh.tone`] remap applied to every
+    mesh first."""
+    if tone is not None:
+        for lm in [mesh] + list(lods):
+            lm.tone(tone)
     b = _Bin()
     prims = []
     for lm in [mesh] + list(lods):
@@ -853,22 +886,30 @@ def write_png(path, w, h, rgba):
 DARK_FLOOR = 40.0
 
 
-def bake(out_dir, uid, regions, pad, size=ATLAS, normal_size=256, emboss=0.9, normal_strength=3.5):
-    """Bakes the atlas. `regions`: `[(uv_rect, fn)]`, `fn(s, k)` ->
+def bake(out_dir, uid, regions, pad, size=ATLAS, normal_size=256, emboss=0.9, normal_strength=3.5, soften=0.0):
+    """Bakes the atlas. `regions`: `[(uv_rect, fn)]` or `[(uv_rect, fn, gain)]`, `fn(s, k)` ->
     `(rgb, team_mask, rough, metal, emissive, ao, height)`; `pad` is the same tuple for texels
     outside every region. The baked edge light: albedo x `(1 + emboss x (dh/dx - dh/dy))` lit
-    from the upper left of each cell, and x `ao`."""
+    from the upper left of each cell, and x `ao`. `gain` scales a region's painted value
+    (non-glowing, non-team texels); `soften` (0..1) blends each texel toward its 5 x 5
+    in-region mean, trading speckle for broad value blocks."""
     data = [None] * (size * size)
     rid = [-1] * (size * size)
+    gains = [r[2] if len(r) > 2 else 1.0 for r in regions]
     for y in range(size):
         v = (y + 0.5) / size
         for x in range(size):
             u = (x + 0.5) / size
             hit = -1
-            for ri, (r, fn) in enumerate(regions):
+            for ri, reg in enumerate(regions):
+                r, fn = reg[0], reg[1]
                 if r[0] <= u <= r[2] and r[1] <= v <= r[3]:
                     hit = ri
-                    data[y * size + x] = fn((u - r[0]) / (r[2] - r[0]), (v - r[1]) / (r[3] - r[1]))
+                    d = fn((u - r[0]) / (r[2] - r[0]), (v - r[1]) / (r[3] - r[1]))
+                    g = gains[ri]
+                    if g != 1.0 and d[4] <= 0.05 and d[1] < 0.5:
+                        d = (shade(d[0], g),) + tuple(d[1:])
+                    data[y * size + x] = d
                     break
             if hit < 0:
                 data[y * size + x] = pad
@@ -910,6 +951,28 @@ def bake(out_dir, uid, regions, pad, size=ATLAS, normal_size=256, emboss=0.9, no
             rme[o + 1] = clamp(int(round(metal * 255.0)), 0, 255)
             rme[o + 2] = clamp(int(round(emis * 255.0)), 0, 255)
             rme[o + 3] = clamp(int(round(ao * 255.0)), 0, 255)
+    if soften > 0.0:
+        src = bytes(alb)
+        for y in range(size):
+            for x in range(size):
+                i = y * size + x
+                r = rid[i]
+                if data[i][4] > 0.05:
+                    continue
+                acc = [0, 0, 0]
+                n = 0
+                for yy in range(max(0, y - 2), min(size, y + 3)):
+                    for xx in range(max(0, x - 2), min(size, x + 3)):
+                        j = yy * size + xx
+                        if rid[j] == r and data[j][4] <= 0.05:
+                            o2 = j * 4
+                            acc[0] += src[o2]
+                            acc[1] += src[o2 + 1]
+                            acc[2] += src[o2 + 2]
+                            n += 1
+                o = i * 4
+                for c in range(3):
+                    alb[o + c] = clamp(int(round(src[o + c] + (acc[c] / n - src[o + c]) * soften)), 0, 255)
     write_png(os.path.join(out_dir, uid + "_albedo_team.png"), size, size, alb)
     write_png(os.path.join(out_dir, uid + "_rme.png"), size, size, rme)
     nrm = bytearray(normal_size * normal_size * 4)

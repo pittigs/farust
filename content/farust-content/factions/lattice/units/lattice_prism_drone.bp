@@ -50,7 +50,7 @@ UnitBlueprint {
     SizeX = 0.6, SizeY = 0.341, SizeZ = 0.79,
     Import = {
         Source = 'lattice_prism_drone.glb',
-        SourceSha256 = '89f74aaa0db3158bfef2027f86469e412bd923bb433e714530a7fcaf63804a55',
+        SourceSha256 = '5068fa2e82e6ce3dd99c33fdcdf92def44715137266d6cec231cb939d1d747ed',
         Class = 't1',
         Importer = 'farust asset import (Phase 123)',
     },

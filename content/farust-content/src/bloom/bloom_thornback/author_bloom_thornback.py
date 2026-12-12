@@ -42,9 +42,10 @@ BODY = [0.0, 0.40, -0.04]
 
 
 def leg_points(az):
-    hip = bc.radial(az, 0.21, 0.40)
-    knee = bc.radial(az, 0.47, 0.60)
-    foot = bc.radial(az, 0.60, 0.02)
+    # Phase 184 second pass: a crouched, heavy stance (knees barely above the shell crest).
+    hip = bc.radial(az, 0.24, 0.40)
+    knee = bc.radial(az, 0.46, 0.52)
+    foot = bc.radial(az, 0.58, 0.02)
     for p in (hip, knee, foot):
         p[2] -= 0.04
     return hip, knee, foot
@@ -70,8 +71,8 @@ def build_mesh(rig, lod=0):
     m = ak.HMesh(rig)
     n = (12, 8, 6)[lod]
     # --- Shell: overlapping bark-laminate bands, belly plate -------------------------------
-    st = [(0.16, 0.21, 0.13, 0.43), (0.03, 0.26, 0.16, 0.44), (-0.13, 0.27, 0.17, 0.45), (-0.29, 0.24, 0.15, 0.44),
-          (-0.43, 0.15, 0.10, 0.42)]
+    st = [(0.16, 0.25, 0.15, 0.43), (0.03, 0.30, 0.18, 0.44), (-0.13, 0.31, 0.19, 0.45), (-0.29, 0.28, 0.17, 0.44),
+          (-0.43, 0.18, 0.12, 0.42)]
     bc.shell_bands(m, "body", st if lod < 2 else st[::2], n=n, crest=0.02, step=0.02)
     if lod < 2:
         ak.box(m, ak.Frame([0.0, 0.33, -0.12]), 0.16, 0.035, 0.27, bc.C_BELLY, "body", bevel=0.02 if lod == 0 else 0.0,
@@ -80,12 +81,12 @@ def build_mesh(rig, lod=0):
         # Flank graft straps (verdigris) where the bands meet.
         for sx in (1.0, -1.0):
             for z in (0.03, -0.29):
-                fr = ak.Frame.at([sx * 0.255, 0.42, z], yaw=0.0, roll=sx * 0.25)
+                fr = ak.Frame.at([sx * 0.295, 0.42, z], yaw=0.0, roll=sx * 0.25)
                 ak.box(m, fr, 0.018, 0.07, 0.035, bc.C_VERD, "body", skip=("-x" if sx > 0 else "+x",))
     # --- Frond mantle plates (team colour) on both flanks ----------------------------------
     for sx in (1.0, -1.0):
-        fr = ak.Frame.at([sx * 0.155, 0.59, -0.12], roll=sx * 0.42)
-        outline = [(-0.10, -0.30), (0.09, -0.24), (0.12, 0.10), (0.03, 0.25), (-0.10, 0.17)]
+        fr = ak.Frame.at([sx * 0.18, 0.62, -0.12], roll=sx * 0.42)
+        outline = [(-0.11, -0.32), (0.10, -0.26), (0.13, 0.11), (0.03, 0.27), (-0.11, 0.18)]
         if sx < 0:
             outline = [(-x, z) for (x, z) in reversed(outline)]
         ak.plate(m, fr, outline, 0.03, bc.C_FROND, "body", rim=bc.C_VERD, bevel=0.012 if lod == 0 else 0.0)
@@ -93,10 +94,10 @@ def build_mesh(rig, lod=0):
     for i, (z, h, ln) in enumerate([(0.02, 0.21, 0.15), (-0.14, 0.18, 0.13), (-0.29, 0.13, 0.11)]):
         if lod == 2 and i == 2:
             continue
-        bc.thorn_blade(m, [0.0, 0.58 - 0.01 * i, z], h, ln, 0.018, "body", lean=0.55, mat=bc.SHELLS[i % 3])
+        bc.thorn_blade(m, [0.0, 0.61 - 0.01 * i, z], h, ln, 0.028, "body", lean=0.55, mat=bc.SHELLS[i % 3])
         if lod == 0:
             tip_z = z + ln * 0.1 - 0.55 * h
-            ak.crystal(m, ak.Frame.at([0.0, 0.58 + h * 0.86, tip_z + 0.012], pitch=-0.9), 0.016, 0.0, 0.03, 0.05, bc.C_OCHRE,
+            ak.crystal(m, ak.Frame.at([0.0, 0.61 + h * 0.86, tip_z + 0.012], pitch=-0.9), 0.016, 0.0, 0.03, 0.05, bc.C_OCHRE,
                        "body", sides=3)
     # --- Rear sap bladder in a verdigris cage ----------------------------------------------
     fr = ak.Frame.along([0.0, 0.45, -0.40], [0.0, 0.47, -0.56])
@@ -112,7 +113,7 @@ def build_mesh(rig, lod=0):
     # --- Legs ------------------------------------------------------------------------------
     for name, az, _ in LEGS:
         hip, knee, foot = leg_points(az)
-        bc.root_leg(m, rig, name, hip, knee, foot, 0.052, toes=3, sides=6, lod=lod)
+        bc.root_leg(m, rig, name, hip, knee, foot, 0.088, toes=3, sides=6, lod=lod)
     # --- Turret: armoured head hump with blister and cheek guards -------------------------
     hn = (10, 8, 6)[lod]
     head = [bc.shell_ring(0.0, 0.45, 0.12, 0.20, 0.13, hn), bc.shell_ring(0.0, 0.46, 0.25, 0.18, 0.12, hn, crest=0.015),
@@ -130,7 +131,7 @@ def build_mesh(rig, lod=0):
             break
         ak.plate(m, fr, outline, 0.022, bc.C_FROND_B, "turret", rim=bc.C_VERD, bevel=0.008 if lod == 0 else 0.0)
     # --- Pod (turret_pitch) and seed barrel (barrel) --------------------------------------
-    bc.seed_barrel(m, rig, [0.0, 0.44, 0.36], [0.0, 0.44, 0.90], 0.03, "turret_pitch", "barrel", 0.075, lod=lod)
+    bc.seed_barrel(m, rig, [0.0, 0.44, 0.36], [0.0, 0.44, 0.90], 0.046, "turret_pitch", "barrel", 0.095, lod=lod)
     return m
 
 
@@ -224,7 +225,8 @@ def main():
     mesh = build_mesh(rig)
     lods = [build_mesh(rig, 1), build_mesh(rig, 2)]
     clips = make_clips(rig)
-    tris, verts = ak.write_glb(HERE, ID, rig, mesh, clips, f"farust author_{ID}.py (Phase 184)", lods=lods)
+    tris, verts = ak.write_glb(HERE, ID, rig, mesh, clips, f"farust author_{ID}.py (Phase 184)", lods=lods,
+                               tone=bc.TONE184)
     bc.bloom184_bake(HERE, ID, SEED)
     bc.write_icons(HERE, ID, "land", "tank", tier=1, comment="Bloom land frame (leaf shield), main tank chevron, T1 pip")
     write_sounds()

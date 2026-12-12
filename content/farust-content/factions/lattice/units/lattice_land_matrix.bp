@@ -53,7 +53,7 @@ UnitBlueprint {
     SizeX = 1.848, SizeY = 1.13, SizeZ = 2.044,
     Import = {
         Source = 'lattice_land_matrix.glb',
-        SourceSha256 = 'b68d526da464cb713898a94764c1c6bc5318750f0eaa816568b44d9b837f24de',
+        SourceSha256 = '568c49e9f22d94045e36797e7dac828469b0e9e3a83691473e6c5ab5cb7e063d',
         Class = 'acu',
         Importer = 'farust asset import (Phase 123)',
     },

@@ -11449,8 +11449,9 @@ or traced; FA is only the bar for detail density and motion).
 - Exit: the nine pilot units pass `art-audit` at FA-derived thresholds; before / after
   sheets exist; content package verifies; no sim hash moves.
 
-**Status (2026-12-12).** Done in branch `t3/art-standard-pilot-units`; the owner's look check
-of the nine sheets gates 185–187. No gameplay change: gameplay blueprints untouched,
+**Status (2026-12-12).** Done in branch `t3/art-standard-pilot-units`, with a second pass after
+the orchestrator's review (see "Second pass" below); the owner's look check of the nine sheets
+gates 185–187. No gameplay change: gameplay blueprints untouched,
 `RULES_VERSION` 34, `tests/golden-hashes.txt` unchanged, `sim-run --ticks 10000 --hash` still
 `35db8f2bd7a6faf2`.
 
@@ -11627,14 +11628,123 @@ camera) was rendered to a temp folder only. In text:
 **Not verified.**
 - Not screenshotted in a live skirmish. The renders come from `farust asset view`, which uses
   the same rig path; the perf and readability scenes exercise the in-game path headless.
-- Treads, fans and wheels do not spin or scroll: no UV scroll, and wheels are not separate
-  bones in the pilots.
+- Treads do not scroll (no UV scroll in the unit shader). Since the second pass the Clanker's
+  road wheels spin (`wheel_*` bones), and the Buzzard's and Generator's rotors spin.
 - No owner look check yet.
 - Kit-driven icons were regenerated unchanged; no icon was redrawn for the new silhouettes.
 - Display-only `SizeX/Y/Z` in the pilots' display blueprints changed with the new meshes.
   Content units with `UniformScale = 1` draw at raw mesh size, so the nursery draws at
   2.4 m instead of 3.3 m: inside its sibling factories' 1.9–2.9 m range. Footprints are
   unchanged.
+
+**Second pass (2026-12-12, after the orchestrator's review).** The review found the first pass
+washed out and too light. The Clanker had lost its orange, and the Prism Drone was a
+near-white shape at play zoom that read worse than before. Detail was fine high-frequency noise
+that turned to grain at play zoom, and the Thornback's legs and barrel were thin sticks.
+
+What changed:
+- `art-audit` gained look metrics from a CPU render of LOD0 (engine default light, 50°
+  elevation, army colour on the team mask), with FA-derived bars:
+  - median luminance at most FA p75 ("too light")
+  - dark share (luminance below 0.25) at least FA p25
+  - blown share (non-team pixels above 0.92) at most FA p90
+  - colour (non-team chroma) at least FA p50
+  - team-mask share at least FA p50
+  - army-colour chroma at least FA p25
+  - play-zoom detail (6 × box downscale to 32 px) at least FA p50
+  - contrast against a light and a dark ground at that size at least FA p50
+  - a texture-noise cap at FA p90
+  `data/art_audit/thresholds.json` is now format 2 (p25 / p50 / p75 / p90 per bucket, numbers
+  only), rewritten from the local FA install (349 buildable units). PIPELINE.md §4.4 lists the
+  metrics.
+- Kits:
+  - `artkit.HMesh.tone` / `write_glb(tone=…)` move top-, side- and bottom-facing faces to
+    lighter / darker variant cells (each faction's `TONE184`).
+  - `bake` takes a per-region value gain and an in-region `soften`. Each faction's
+    `*184_bake(…, gains=)` takes per-unit gain overrides.
+  - Panel lines are fewer, wider and darker; speckle, scratches and fine fibre were removed.
+  - Rustborn: rust-orange and hazard ochre over dark gunmetal, near-black treads and soot.
+  - Bloom: deep-green and bark-brown shells, darker bellies, dimmer sap.
+  - Lattice: re-paletted to deep indigo / violet ceramic with bright violet bevel edges (a
+    documented deviation from "pale ceramic", ART_STYLE.md §1).
+  - Team panels: dark paint under a 0.64 mask. The importer's mid-mask warning now ignores
+    mid masks over paint darker than `#505050`, so the army colour reads saturated and
+    shaded.
+- Mass: the Thornback has a wider shell, a crouched stance, thicker legs (r 0.052 → 0.088)
+  with shin armour, and a thicker barrel and thorns. The Wasp has dark / pale abdomen bands
+  and banded wings. The Clanker's turret sides are rust-orange. The Generator's roof is
+  rust-orange and its flanks darker.
+- Motion: the Clanker's eight road wheels are now `wheel_l/r_01..04` bones. `render_prep` puts
+  content ground vehicles with `wheel_*` bones on the tracked / wheeled motion model, so the
+  wheels spin with speed (test `phase184_content_wheel_bones_spin`). The Buzzard's and
+  Generator's `rotor_*` bones already spun.
+- Memory: `UnitMeshCache::release_cpu_textures` drops the CPU copies of unit textures once
+  `PlayApp::init_window` has uploaded them; `init_window` runs once per match. This saves
+  about 1.3 MiB per 512² content unit, about 270 MiB for the full rollout. The headless perf
+  scenes do not call it, so the perf baseline does not show the saving.
+- `farust asset view --ground '#RRGGBB'` (display only). The sheets now show play-zoom tiles
+  on the default light ground and on `#040504`, in two army colours (`#3070E6`, `#E02C26`).
+
+Look numbers (no-FA run, stored FA bars). Columns per unit are original → first pass →
+second pass:
+
+| Pilot | lum50 | dark | colour | team | army chroma | play | gcont | tex |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| clanker (land) | .60 → .67 → .30 | .08 → .07 → .46 | .38 → .10 → .11 | .18 → .18 → .10 | .164 → .141 → .212 | 18.7 → 16.1 → 23.0 | .156 → .127 → .230 | 5.35 → 10.47 → 5.86 |
+| generator (structure) | .64 → .60 → .34 | .04 → .06 → .39 | .39 → .18 → .15 | .17 → .14 → .09 | .171 → .155 → .237 | 18.0 → 18.7 → 24.1 | .135 → .143 → .246 | 5.32 → 9.35 → 4.21 |
+| buzzard (air) | .61 → .61 → .46 | .03 → .06 → .27 | .46 → .28 → .25 | .24 → .20 → .14 | .156 → .152 → .234 | 17.1 → 26.5 → 31.6 | .135 → .129 → .226 | 1.60 → 9.21 → 4.66 |
+| thornback (land) | .63 → .52 → .33 | .05 → .12 → .37 | .25 → .24 → .18 | .22 → .18 → .11 | .172 → .169 → .250 | 20.7 → 17.3 → 21.8 | .130 → .162 → .190 | 1.42 → 11.04 → 6.06 |
+| nursery (structure) | .63 → .58 → .33 | .05 → .22 → .42 | .28 → .23 → .18 | .22 → .27 → .18 | .188 → .167 → .247 | 13.0 → 22.2 → 17.1 | .137 → .211 → .242 | 1.36 → 12.07 → 5.11 |
+| wasp (air) | .66 → .62 → .51 | .03 → .06 → .29 | .27 → .26 → .19 | .28 → .29 → .15 | .170 → .156 → .243 | 16.6 → 12.6 → 29.1 | .115 → .142 → .189 | 1.35 → 11.40 → 5.98 |
+| prism drone (land) | .86 → .89 → .39 | .06 → .04 → .38 | .08 → .06 → .25 | .18 → .19 → .12 | .157 → .158 → .239 | 27.8 → 12.1 → 24.6 | .136 → .133 → .238 | 2.16 → 14.03 → 5.72 |
+| land matrix (structure) | .89 → .87 → .32 | .08 → .09 → .46 | .10 → .09 → .19 | .21 → .19 → .12 | .153 → .148 → .230 | 20.5 → 22.2 → 28.5 | .178 → .154 → .218 | 1.13 → 13.82 → 6.38 |
+| needle (air) | .81 → .88 → .31 | .10 → .04 → .47 | .14 → .10 → .18 | .23 → .24 → .15 | .154 → .135 → .212 | 25.8 → 21.2 → 24.6 | .153 → .137 → .254 | 0.91 → 13.54 → 5.59 |
+
+FA bars for the same metrics:
+
+| Bucket | lum50 cap (p75) | dark (p25) | colour (p50) | team (p50) | army chroma (p25) | play (p50) | gcont (p50) | tex (p50 / p90) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| land | .40 | .36 | .065 | .052 | .210 | 19.0 | .142 | 5.04 / 8.77 |
+| structure | .35 | .39 | .057 | .038 | .213 | 15.5 | .145 | 3.84 / 7.43 |
+| air | .57 | .26 | .084 | .088 | .201 | 20.4 | .156 | 4.20 / 9.07 |
+
+Pilots under the new rules: 0 / 9 original, 0 / 9 first pass, 9 / 9 second pass (with FA and with
+`--no-fa`). Every first-pass pilot failed "texture noise" and "too light". Whole content
+roster with the stored bars: 19 / 194 pass, the nine pilots plus ten units that share their
+art.
+
+Second-pass checks beyond the first pass:
+- Non-pilots regenerate byte-identically: the three kit scripts (`bloom_ripper`,
+  `rustborn_magnet_truck`, `lattice_naval_matrix`) and six hand-authored units leave no diff.
+- Phase 140 readability audit (1 800 renders): 11 below the gates (first pass 6, original 10).
+  - The 6 factory icons on Fields of Isis gravel are unchanged.
+  - **5 pilot mesh renders now miss ΔE00 10 by 0.1–0.7**, all on the darkest grounds: Wasp on
+    geothermal `geo_lavamd_03` 9.6 and crystalline `cr_sandwet` 9.5, Needle on
+    `geo_lavamd_03` 9.3, Generator on `geo_lavamd_03` 9.4 and `geo_lavamd_02` 9.9.
+  - Brighter tops close the dark-ground gap but break the FA "too light" bar, and on
+    mid-value ground (red barrens) they open new misses. Per-unit gains brought the misses
+    from 14 to 5 without breaking the look bars.
+  - By eye the units stay readable on those maps: orange / violet / green bodies and the
+    army-colour roof on the blue-green ground.
+  - Mesh team cover in the audit is 4.4–5.6 % (first pass 7.4–8.6 %).
+- The army colour is still lighter in the GPU renders than in FA's. The engine feeds the sRGB
+  army colour into the shader as linear and multiplies gamma albedo by about 1.9 in full sun,
+  so sunlit team panels tone-map toward pastel. That is engine-wide (FA units share it) and was
+  left alone; the audit's army-colour metric mirrors the shader.
+
+Second-pass judgement against FA at play zoom (FA UEL0201 rendered to a temp folder only):
+- All nine now have FA's value structure: dark hulls and treads, lighter plates, a coloured
+  team area, a few bright accents.
+- Every pilot reads at least as well as its "before" at play zoom. The Lattice pilots and the
+  Prism Drone now read as violet units with visible army colour instead of a white shape. The
+  Thornback reads as a heavy armoured walker.
+- Where they still fall short of FA:
+  - FA's large-scale painted shading (grime gradients, painted AO) is richer.
+  - Our team panels are flat, cleanly bounded patches.
+  - The Clanker shows less orange than its "before": team plates take the turret top and
+    glacis.
+  - No tread scrolling.
+  - The 5 marginal readability misses on the darkest maps.
 
 **Guidance for 185–187 (rebuilding a unit).**
 1. Start from a pilot of the same faction and role: copy its author script next to the

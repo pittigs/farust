@@ -47,7 +47,7 @@ UnitBlueprint {
     SizeX = 0.678, SizeY = 0.755, SizeZ = 0.86,
     Import = {
         Source = 'rustborn_generator.glb',
-        SourceSha256 = 'a435f21fd778dd1c0689ddedcbaf36db168035374cdae971aaa2036568008567',
+        SourceSha256 = '3421cacdc7e2994747e3df45b770bf7b8075f56e27f6313ae6b6243304927017',
         Class = 't1',
         Importer = 'farust asset import (Phase 123)',
     },

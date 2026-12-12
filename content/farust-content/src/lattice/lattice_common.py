@@ -1144,47 +1144,50 @@ L_CIRCUIT = ak.cell(2, 3)
 L_DARK = ak.cell(3, 3)
 L_CERAMICS = [L_CER_A, L_CER_B, L_CER_MID]
 
-_P = PAL
+_P = dict(PAL)
+# Phase 184 second pass: deep indigo / violet crystal bodies (FA-style value blocks: dark
+# hull, lighter facets, near-black recesses), bright violet edges and emissive cores.
+_P.update({
+    "ceramic": (0x3A, 0x34, 0x6E),
+    "ceramic_mid": (0x2C, 0x28, 0x58),
+    "ceramic_lit": (0x4A, 0x42, 0x88),
+    "ceramic_seam": (0x1C, 0x1A, 0x34),
+    "ceramic_deep": (0x22, 0x1F, 0x44),
+    "edge": (0x9E, 0x8C, 0xE6),
+    "basalt": (0x26, 0x24, 0x3A),
+    "basalt_edge": (0x34, 0x31, 0x50),
+    "slate": (0x3A, 0x36, 0x5E),
+    "palladium": (0x70, 0x72, 0x92),
+    "palladium_hi": (0x8C, 0x8E, 0xAE),
+})
 
 
-def l184_ceramic(base_lo, base_hi, seed, grid=3, ticks=True):
-    """Sintered ceramic facet: a precise lattice of laser-etched seams (straight, thin, dark),
-    a raised polished bevel at the rim, registration ticks and engraved glyph dashes, a faint
-    sinter grain and a cool sheen gradient."""
+def l184_ceramic(base_lo, base_hi, seed, grid=2, ticks=False):
+    """Crystal facet: deep indigo body with a soft sheen gradient, a bright violet bevel at the
+    rim, a few wide dark etched grooves (one diagonal facet line every other panel)."""
 
     def fn(s, k):
         P = ak.CELL
         b = ak.border_px(s, k)
-        grain = ak.vnoise(s * 64.0, k * 64.0, seed)
-        g = 0.45 + 0.35 * (s - 0.5) - 0.2 * (k - 0.5) + 0.12 * grain
+        g = 0.45 + 0.45 * (s - 0.5) - 0.3 * (k - 0.5) + 0.06 * ak.fbm(s * 3.0, k * 3.0, seed, 2)
         col = ak.mix(base_lo, base_hi, ak.clamp(g, 0.0, 1.0))
-        h, ao, rough, metal = 0.7, 1.0, 0.36, 0.12
-        if b < 2.0:
-            return ak.mix(_P["ceramic_lit"], (236, 238, 245), 0.5), 0.0, 0.3, 0.15, 0.0, 1.0, 0.95
-        if b < 4.0:
-            return _P["ceramic_seam"], 0.0, 0.42, 0.2, 0.0, 0.75, 0.3
-        # Etched seam lattice (offset per seed).
+        h, ao, rough, metal = 0.7, 1.0, 0.32, 0.15
+        if b < 3.0:
+            return _P["edge"], 0.0, 0.3, 0.2, 0.0, 1.0, 0.95
+        if b < 5.0:
+            return _P["ceramic_seam"], 0.0, 0.42, 0.2, 0.0, 0.6, 0.25
         off = ak.hash2(seed, 1, 3) * 0.3
         gx = abs(((s + off) * grid) % 1.0 - 0.5) * P / grid
         gy = abs(((k + off * 0.7) * grid) % 1.0 - 0.5) * P / grid
         d = min(gx, gy)
-        # Diagonal facet line across every other panel.
         cx, cy = int((s + off) * grid), int((k + off * 0.7) * grid)
         if (cx + cy + seed) % 2 == 0:
             fx, fy = ((s + off) * grid) % 1.0, ((k + off * 0.7) * grid) % 1.0
             d = min(d, abs(fx - fy) * P / grid * 0.7)
-        if d < 0.9:
-            col, h, ao = ak.shade(_P["ceramic_seam"], 0.85), 0.25, 0.8
-        elif d < 1.9:
-            col, h = ak.mix(col, (240, 242, 248), 0.45), 0.85
-        if ticks:
-            # Registration ticks along the inner rim and glyph dashes in one panel corner.
-            if 5.0 < b < 8.0 and abs((s * 16.0 + k * 16.0) % 2.0 - 1.0) < 0.12:
-                col, h = _P["ceramic_seam"], 0.35
-            q = ak.hash2(cx, cy, seed)
-            lx, ly = ((s + off) * grid) % 1.0, ((k + off * 0.7) * grid) % 1.0
-            if q > 0.55 and 0.12 < lx < 0.42 and abs(ly - 0.2) < 0.03 and (int(lx * 24) % 3 != 0):
-                col, h = ak.shade(_P["ceramic_seam"], 0.9), 0.4
+        if d < 2.2:
+            col, h, ao = _P["ceramic_seam"], 0.2, 0.55
+        elif d < 3.4:
+            col, h = ak.mix(col, _P["edge"], 0.25), 0.85
         return col, 0.0, rough, metal, 0.0, ao, h
 
     return fn
@@ -1203,13 +1206,13 @@ def l184_team(seed, chevron=False):
             return _P["palladium_hi"], 0.0, 0.25, 0.9, 0.0, 1.0, 0.85
         n = ak.vnoise(s * 50.0, k * 50.0, seed)
         g0 = int(192 + 18 * n + 14 * (0.5 - k))
-        col, mask, h = (g0, g0, g0), 0.96, 0.75
+        col, mask, h = (20, 20, 26), 0.64, 0.75
         gx = abs((s * 2.0) % 1.0 - 0.5) * P / 2.0
-        gy = abs((k * 3.0) % 1.0 - 0.5) * P / 3.0
-        if min(gx, gy) < 1.0:
-            col, mask, h = (110, 110, 110), 0.35, 0.3
+        gy = abs((k * 2.0) % 1.0 - 0.5) * P / 2.0
+        if min(gx, gy) < 2.0:
+            col, mask, h = (40, 38, 60), 0.2, 0.3
         if chevron and abs(abs(s - 0.5) * 1.2 - (k - 0.3)) < 0.03:
-            col, mask, h = (110, 110, 110), 0.35, 0.3
+            col, mask, h = (40, 38, 60), 0.2, 0.3
         return col, mask, 0.38, 0.15, 0.0, 1.0, h
 
     return fn
@@ -1220,15 +1223,15 @@ def l184_basalt(seed):
 
     def fn(s, k):
         P = ak.CELL
-        x, y = s * 14.0, k * 14.0 * 1.1547
+        x, y = s * 5.0, k * 5.0 * 1.1547
         row = math.floor(y)
         xo = x + (0.5 if row % 2 else 0.0)
         fx, fy = xo % 1.0 - 0.5, y % 1.0 - 0.5
         d = max(abs(fx), abs(fy) * 1.15)
         col = ak.mix(_P["basalt"], _P["basalt_edge"], 0.3 + 0.3 * ak.vnoise(s * 9.0, k * 9.0, seed))
         h = 0.5
-        if d > 0.42:
-            col, h = ak.mix(_P["basalt_edge"], _P["slate"], 0.7), 0.8
+        if d > 0.40:
+            col, h = ak.mix(_P["basalt_edge"], _P["slate"], 0.5), 0.8
         b = ak.border_px(s, k)
         if b < 2.5:
             col, h = _P["palladium"], 0.9
@@ -1311,7 +1314,7 @@ def l184_trim(seed):
 
     def fn(s, k):
         mid = abs(k - 0.5) * 2.0
-        col = ak.mix((232, 235, 243), _P["ceramic_lit"], mid)
+        col = ak.mix(_P["edge"], _P["ceramic_lit"], mid)
         return col, 0.0, 0.28, 0.15, 0.0, 1.0, 0.95 - 0.2 * mid
 
     return fn
@@ -1355,30 +1358,51 @@ def l184_dark(seed):
 
 def lattice184_regions(seed):
     return [
-        (L_CER_A, l184_ceramic(_P["ceramic_mid"], _P["ceramic_lit"], seed, 3)),
-        (L_CER_B, l184_ceramic(_P["ceramic_mid"], _P["ceramic"], seed + 5, 4)),
-        (L_CER_MID, l184_ceramic(_P["ceramic_seam"], _P["ceramic_mid"], seed + 9, 2)),
+        (L_CER_A, l184_ceramic(_P["ceramic_mid"], _P["ceramic_lit"], seed, 2), 1.1),
+        (L_CER_B, l184_ceramic(_P["ceramic_deep"], _P["ceramic"], seed + 5, 2), 0.68),
+        (L_CER_MID, l184_ceramic(_P["ceramic_seam"], _P["ceramic_deep"], seed + 9, 1), 0.7),
         (L_TEAM, l184_team(seed)),
         (L_BASALT, l184_basalt(seed)),
-        (L_SLATE, l184_slate(seed)),
-        (L_PALL, l184_pall(seed)),
-        (L_PALL_B, l184_pall(seed + 2, engraved=True)),
+        (L_SLATE, l184_slate(seed), 0.95),
+        (L_PALL, l184_pall(seed), 0.9),
+        (L_PALL_B, l184_pall(seed + 2, engraved=True), 0.7),
         (L_GLOW, l184_glow(seed)),
         (L_CORE, l184_glow(seed, core=True)),
         (L_LENS, l184_lens(seed)),
         (L_TEAM_B, l184_team(seed + 4, chevron=True)),
-        (L_TRIM, l184_trim(seed)),
+        (L_TRIM, l184_trim(seed), 0.9),
         (L_SEAM, l184_seam(seed)),
         (L_CIRCUIT, l184_circuit(seed)),
         (L_DARK, l184_dark(seed)),
     ]
 
 
-LATTICE184_PAD = ((0x98, 0x9F, 0xB0), 0.0, 0.42, 0.14, 0.0, 0.95, 0.5)
+LATTICE184_PAD = ((0x30, 0x2C, 0x58), 0.0, 0.42, 0.14, 0.0, 0.95, 0.5)
 
 
-def lattice184_bake(out_dir, uid, seed):
-    ak.bake(out_dir, uid, lattice184_regions(seed), LATTICE184_PAD)
+# Top / side / bottom variants (`artkit.HMesh.tone`): lit tops, darker sides, near-black bellies.
+TONE184 = {
+    L_CER_A: (L_CER_A, L_CER_B, L_BASALT),
+    L_CER_B: (L_CER_B, L_CER_MID, L_BASALT),
+    L_CER_MID: (L_CER_MID, L_CER_MID, L_DARK),
+    L_SLATE: (L_SLATE, L_SLATE, L_DARK),
+    L_PALL: (L_PALL, L_PALL, L_SEAM),
+    L_PALL_B: (L_PALL_B, L_PALL_B, L_SEAM),
+    L_TRIM: (L_TRIM, L_TRIM, L_SEAM),
+    L_TEAM: (L_TEAM, L_TEAM, L_DARK),
+    L_TEAM_B: (L_TEAM_B, L_TEAM_B, L_DARK),
+}
+
+
+def _with_gains(regions, gains):
+    """`gains`: {cell: gain} per-unit overrides of the regions' value gains."""
+    if not gains:
+        return regions
+    return [(r[0], r[1], gains.get(r[0], r[2] if len(r) > 2 else 1.0)) for r in regions]
+
+
+def lattice184_bake(out_dir, uid, seed, gains=None):
+    ak.bake(out_dir, uid, _with_gains(lattice184_regions(seed), gains), LATTICE184_PAD, emboss=0.6, soften=0.12)
 
 
 # --- Parts ------------------------------------------------------------------------------------
