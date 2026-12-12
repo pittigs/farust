@@ -693,6 +693,8 @@ pub struct ProceduralPose {
     /// Phase 179: seconds each gate has been running (counts back down when it stops), driving
     /// held sliders and turn-once rotators.
     pub idle_open: [f32; 2],
+    /// Phase 188: tread scroll phase (in pattern periods, `0..1`) of the −X and +X tracks.
+    pub tread_phase: [f32; 2],
 }
 
 impl ProceduralPose {
@@ -704,6 +706,7 @@ impl ProceduralPose {
             && self.gear_deploy.abs() < 1e-3
             && self.nacelle_tilt.abs() < 1e-3
             && self.idle_clock.iter().chain(&self.idle_open).all(|v| v.abs() < 1e-4)
+            && self.tread_phase.iter().all(|v| v.abs() < 1e-5)
     }
 }
 
@@ -796,6 +799,20 @@ pub struct RigBoneControls {
     pub nacelle_bones: Vec<usize>,
     /// Phase 179: structure idle rotators and sliders (FA unit scripts, `Display.IdleLife`).
     pub idle_bones: Vec<IdleBone>,
+    /// Phase 188: scrolling tread bones of content rigs (never set for FA units).
+    pub tread_bones: Vec<TreadControl>,
+}
+
+/// Phase 188: one scrolling tread bone (`crate::content_look::tread_bones`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TreadControl {
+    pub bone: usize,
+    /// `0` = hull side −X, `1` = +X (the two tracks run at different speeds in a turn).
+    pub side: u8,
+    /// U per raw mesh unit along the belt.
+    pub uv_per_unit: f32,
+    /// Lateral position (raw mesh X).
+    pub side_x: f32,
 }
 
 /// Smoothstep crossfade weight of the *new* clip `elapsed` seconds into a `duration` fade.
@@ -1417,6 +1434,13 @@ impl UnitRig {
             })
             .collect();
         skin_from_local_mats_into(&self.bones, &locals, self.norm_offset, self.norm_scale, out);
+        // Phase 188: the tread scroll rides in the matrix's fourth row, which skinning never
+        // reads (`(bm * p).xyz`); the instanced shader shifts U by it.
+        for t in &self.controls.tread_bones {
+            if let Some(m) = out.get_mut(t.bone) {
+                m[0][3] = crate::content_look::tread_offset(pp.tread_phase[usize::from(t.side.min(1))]);
+            }
+        }
     }
 
     /// Phase 151: advances the walk clock `walk_t` (clip seconds) by `dt` at `ground_speed`

@@ -47,6 +47,7 @@ mod combat;
 mod command_card;
 mod community_servers;
 mod contact_shadows;
+mod content_look;
 mod content_pack;
 mod controls;
 mod crash;

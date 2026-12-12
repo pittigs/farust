@@ -2352,6 +2352,9 @@ impl ContentUnit {
         let build = self.build_bone_names();
         let refs: Vec<&str> = build.iter().map(String::as_str).collect();
         rig.set_build_bones(&refs, None);
+        if let Some((lod0, _)) = self.lods.first() {
+            rig.controls.tread_bones = crate::content_look::tread_controls(lod0);
+        }
         rig
     }
 }

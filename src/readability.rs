@@ -948,6 +948,16 @@ pub fn run_audit(opts: &AuditOptions) -> Result<AuditResult, String> {
             for (si, spot) in spots.iter().enumerate() {
                 let (cx, cz) = spot.center;
                 let cy = crate::play::sample_terrain_y(&map.scmap, cx, cz);
+                if let Some(g) = res.ground_luma() {
+                    // Phase 188: what the content rim light reads under this line-up.
+                    eprintln!(
+                        "readability-audit: {map_id} spot {si} ({}): ground darkness {:.2} (lit Y {:.4}), content rim weight {:.3}",
+                        spot.terrain,
+                        g.darkness_at(cx, cz),
+                        g.y_at(cx, cz),
+                        crate::content_look::rim_weight(g.darkness_at(cx, cz))
+                    );
+                }
                 let cam_at = |dist: f32| {
                     let mut cam = cam0.clone();
                     cam.target = [cx, cy, cz];
