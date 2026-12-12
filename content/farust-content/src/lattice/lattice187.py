@@ -410,6 +410,256 @@ def hover_clips(rig, hover, *, idle_dur=3.0, move_dur=0.8, fire_dur=0.45, bank=8
 
 
 # ---------------------------------------------------------------------------------------------
+# Structures (plinths, pylons, emitter heads, orbit shards)
+# ---------------------------------------------------------------------------------------------
+
+
+def plinth(m, bone, outline, y0, y1, lod, inset=0.9, y2=None, top=CER_B, team_cap=None):
+    """Stepped plinth: a basalt base course from `y0` to `y1` and a ceramic tier (outline scaled
+    by `inset`) up to `y2` (default y1 + 60 % of the base height), with a glow seam between."""
+    y2 = y2 if y2 is not None else y1 + (y1 - y0) * 0.6
+    ak.prism(m, F([0.0, y0, 0.0]), outline, 0.0, y1 - y0, BASALT, SLATE, bone, bevel=lv(lod, 0.02, 0.0), smooth=HARD,
+             bottom=False, side_mats=[BASALT, DARK] if lod == 0 else None)
+    inner = scaled(outline, inset)
+    ak.prism(m, F([0.0, y1, 0.0]), inner, 0.0, y2 - y1, CER_A, team_cap or top, bone, bevel=lv(lod, 0.02, 0.0),
+             top_scale=0.97, smooth=HARD, bottom=False, side_mats=[CER_A, CER_B, SLATE] if lod == 0 else None)
+    if lod < 2:
+        ak.prism(m, F([0.0, y1 - 0.004, 0.0]), scaled(outline, (1.0 + inset) * 0.5), 0.0, 0.012, GLOW, SEAM, bone,
+                 smooth=HARD, bottom=False)
+    return y2
+
+
+def pylon(m, bone, x, z, y0, y1, r, lod, lean=(0.0, 0.0), foot=True, mats=(CER_A, CER_B, SLATE, CER_B, CER_A, TEAM_B)):
+    """Faceted crystal pylon with a slate footing (team cap), palladium collar and glow band;
+    `lean` = (dx, dz) of the tip."""
+    if foot:
+        ak.prism(m, F([x, y0 - 0.02, z]), octo(r * 2.0), 0.0, 0.08, SLATE, TEAM, bone, bevel=lv(lod, 0.012, 0.0), smooth=HARD,
+                 bottom=False)
+    top = [x + lean[0], y1, z + lean[1]]
+    base = [x, y0 + 0.06, z]
+    axis = ak.norm(ak.sub(top, base))
+    fa = F.along(base, top, (0.0, 0.0, 1.0))
+    fr = F(base, fa.r, axis, ak.cross(fa.r, axis))
+    h = ak.vlen(ak.sub(top, base))
+    ak.crystal(m, fr, r, 0.0, h - r * 1.6, r * 1.6, mats[0], bone, sides=lv(lod, 6, 5, 4, 4), top_scale=0.7,
+               mats=list(mats))
+    if lod < 2:
+        for k, mat, hh in ((0.35, PALL_B, 0.025), (0.62, GLOW, 0.008)):
+            c = fr.p(0.0, h * k, 0.0)
+            ak.cylinder(m, ak.sub(c, ak.mul(fr.u, hh)), ak.add(c, ak.mul(fr.u, hh)), r * 1.08, r * 1.06, mat, bone,
+                        sides=lv(lod, 6, 5), smooth=HARD, caps=mat != GLOW)
+    return top
+
+
+def emitter_head(m, bone, p, lod, s=1.0, down_axis=(0.0, -1.0, 0.0)):
+    """Build emitter head: a faceted hex pod with a fresnel lens looking along `down_axis`."""
+    d = ak.norm(list(down_axis))
+    side = [1.0, 0.0, 0.0] if abs(d[0]) < 0.9 else [0.0, 0.0, 1.0]
+    r = ak.norm(ak.cross(side, d))
+    f = ak.cross(d, r)
+    fr = ak.Frame(p, r, ak.mul(d, -1.0), f)
+    ak.box(m, ak.Frame(fr.p(0.0, 0.03 * s, 0.0), fr.r, fr.u, fr.f), 0.05 * s, 0.03 * s, 0.06 * s, SLATE, bone,
+           bevel=lv(lod, 0.01 * s, 0.0), trim=TRIM, taper=(0.75, 0.75), mats={"+y": TEAM_B, "-y": DARK})
+    lc.lens184(m, ak.Frame(p, r, d, f), 0.03 * s, 0.04 * s, bone, sides=lv(lod, 8, 6, 4, 4))
+
+
+def orbit_shards(m, bone, c, r, lod, n=6, size=1.0):
+    """Ring of tilted ceramic shards orbiting `c` (crystal ring_01 of matrices / nodes)."""
+    n = lv(lod, n, n, max(3, n // 2), 3)
+    for i in range(n):
+        a = 2.0 * math.pi * i / n
+        p = [c[0] + math.cos(a) * r, c[1], c[2] + math.sin(a) * r]
+        fr = ak.Frame.at(p, yaw=-a, pitch=0.0, roll=0.4)
+        ak.crystal(m, fr, 0.03 * size, -0.05 * size, 0.03 * size, 0.05 * size, CER_A if i % 2 else CER_B, bone, sides=4,
+                   top_scale=0.8, mats=[CER_A, SLATE, CER_B, CORE] if lod == 0 else [CER_A, SLATE, CER_B, TEAM_B])
+
+
+def beam(m, bone, p0, p1, w, h, lod, mat=PALL, top=TEAM_B, bottom=DARK):
+    """Square-section frame beam from p0 to p1 (team strip on top)."""
+    fr = ak.Frame.along(p0, p1)
+    ak.box(m, ak.Frame(ak.vlerp(p0, p1, 0.5), fr.r, fr.u, fr.f), w * 0.5, h * 0.5, ak.vlen(ak.sub(p1, p0)) * 0.5, mat, bone,
+           bevel=lv(lod, min(w, h) * 0.25, 0.0), trim=TRIM, mats={"+y": top, "-y": bottom})
+
+
+def struct_clips(rig, *, spin=(), bob=(), death=(), idle_dur=4.0, death_dur=1.4, build=None, build_dur=2.0, sink=0.04,
+                 extra_idle=None, extra_build=None):
+    """Structure clips: idle (spin: [(bone, turns per idle cycle)], bob: [(bone, amplitude)]),
+    optional build ([(bone, offset, rot)] swept with sin, spinners at 3x) and death (the body
+    sinks and tilts, `death` parts fall: [(bone, offset, rot)])."""
+
+    def idle_pose(t):
+        w = 2.0 * math.pi * t / idle_dur
+        p = {}
+        for bone, turns in spin:
+            p[bone] = rig.pose(bone, q=ak.quat_axis([0.0, 1.0, 0.0], w * turns))
+        for i, (bone, amp) in enumerate(bob):
+            off, q = p.get(bone, rig.pose(bone))
+            p[bone] = (ak.add(off, [0.0, amp * math.sin(w + i * 1.7), 0.0]), q)
+        if extra_idle:
+            p.update(extra_idle(t, w))
+        return p
+
+    def build_pose(t):
+        w = 2.0 * math.pi * t / build_dur
+        p = {}
+        for bone, turns in spin:
+            p[bone] = rig.pose(bone, q=ak.quat_axis([0.0, 1.0, 0.0], w * turns * 3.0))
+        for i, (bone, off, rot) in enumerate(build or ()):
+            k = math.sin(w + i * 1.3)
+            o, q = part_pose(rig, bone, off, rot, k)
+            if bone in p:
+                q = ak.quat_mul(p[bone][1], q)
+            p[bone] = (o, q)
+        if extra_build:
+            p.update(extra_build(t, w))
+        return p
+
+    def death_pose(t):
+        e = ak.smoothstep(min(1.0, t / death_dur))
+        p = {"body": rig.pose("body", [0.0, -sink * e, 0.0], ak.qeuler(roll=math.radians(3.0) * e, pitch=math.radians(2.0) * e))}
+        for (bone, off, rot) in death:
+            p[bone] = part_pose(rig, bone, off, rot, e)
+        return p
+
+    clips = [("idle", idle_dur, idle_pose)]
+    if build is not None:
+        clips.append(("build", build_dur, build_pose))
+    clips.append(("death", death_dur, death_pose))
+    return clips
+
+
+# ---------------------------------------------------------------------------------------------
+# Static nodes (pylon / hub / nexus): rings 1 / 2 / 3 on wide tripod bases
+# ---------------------------------------------------------------------------------------------
+
+
+class NodeTower:
+    """Static node frame. `k` scales the whole frame; `rings` = number of nested rings
+    (`ring_01..`); bones: `body`, `core`, `ring_NN`, `outrigger_01..03` (the tripod legs, which
+    open on deploy)."""
+
+    def __init__(self, k=1.0, rings=1, core_y=0.86, seg=(9, 11, 13)):
+        self.k, self.n, self.core_y, self.seg = k, rings, core_y * k, seg
+        self.legs = [math.radians(a) for a in (0.0, 120.0, 240.0)]
+
+    def rad(self, a, r, y):
+        return [math.sin(a) * r * self.k, y, math.cos(a) * r * self.k]
+
+    def rig(self):
+        rig = ak.Rig()
+        rig.add("root", None, [0.0, 0.0, 0.0])
+        rig.add("body", "root", [0.0, 0.14 * self.k, 0.0])
+        for j in range(self.n):
+            rig.add("ring_%02d" % (j + 1), "body", [0.0, self.core_y + 0.02 * j * self.k, 0.0])
+        rig.add("core", "body", [0.0, self.core_y, 0.0])
+        for i, a in enumerate(self.legs):
+            rig.add("outrigger_%02d" % (i + 1), "body", self.rad(a, 0.24, 0.16 * self.k))
+        return rig
+
+    def mesh(self, rig, lod):
+        m = ak.HMesh(rig)
+        k, cy = self.k, self.core_y
+        # Hub: hexagonal basalt drum with a team cap ring and a glow seam.
+        hub = hexo(0.2 * k, phase=math.pi / 6.0)
+        ak.prism(m, F([0.0, 0.0, 0.0]), hub, 0.0, 0.16 * k, BASALT, SLATE, "body", top_scale=0.8, bevel=lv(lod, 0.015 * k, 0.0),
+                 smooth=HARD, bottom=False, side_mats=[BASALT, DARK] * 3 if lod == 0 else None)
+        ak.prism(m, F([0.0, 0.16 * k - 0.01, 0.0]), scaled(hub, 0.75), 0.0, 0.05 * k, CER_A, TEAM_B, "body", top_scale=0.7,
+                 smooth=HARD, bottom=False, side_mats=[CER_A, CER_B, SLATE] * 2 if lod == 0 else None)
+        # Mast up to the core.
+        ak.crystal(m, F([0.0, 0.2 * k, 0.0]), 0.045 * k, 0.0, cy - 0.2 * k - 0.16 * k, 0.04 * k, SLATE, "body",
+                   sides=lv(lod, 6, 4, 4, 3), top_scale=0.6, mats=[SLATE, BASALT, DARK])
+        if lod < 2:
+            for y in (0.38, 0.56):
+                ak.cylinder(m, [0.0, y * k, 0.0], [0.0, (y + 0.03) * k, 0.0], 0.06 * k, 0.055 * k, PALL_B, "body", sides=6,
+                            smooth=HARD)
+        # Tripod legs: a foot pad, a ground strut and an upright tine curving in to the ring.
+        for i, a in enumerate(self.legs):
+            b = "outrigger_%02d" % (i + 1)
+            foot = self.rad(a, 0.46, 0.0)
+            hip = self.rad(a, 0.17, 0.12 * k)
+            ak.prism(m, F(foot), [(x, z) for (x, z) in octo(0.075 * k)], 0.0, 0.05 * k, SLATE, TEAM, b, top_scale=0.7,
+                     bevel=lv(lod, 0.01 * k, 0.0), smooth=HARD, bottom=False)
+            strut(m, b, hip, ak.add(foot, [0.0, 0.04 * k, 0.0]), 0.03 * k, lod, mat=TEAM_B, sides=4, r1=0.022 * k)
+            p1 = self.rad(a, 0.44, 0.3 * k)
+            p2 = self.rad(a, 0.36, cy - 0.12 * k)
+            p3 = self.rad(a, 0.22, cy + (0.2 + 0.08 * self.n) * k)
+            strut(m, b, ak.add(foot, [0.0, 0.04 * k, 0.0]), p1, 0.026 * k, lod, mat=TEAM_B, sides=4)
+            strut(m, b, p1, p2, 0.024 * k, lod, mat=SLATE, sides=4, r1=0.02 * k)
+            strut(m, b, p2, p3, 0.02 * k, lod, mat=BASALT, sides=4, r1=0.008 * k)
+            if lod < 2:
+                ak.crystal(m, F(p3), 0.018 * k, 0.0, 0.0, 0.05 * k, GLOW, b, sides=4, mats=[GLOW, CORE])
+                c = ak.vlerp(p1, p2, 0.5)
+                ak.box(m, ak.Frame.at(c, yaw=a), 0.035 * k, 0.05 * k, 0.025 * k, SLATE, b,
+                       bevel=lv(lod, 0.008 * k, 0.0), trim=TRIM, mats={"+z": TEAM_B, "-z": DARK, "+y": TEAM_B})
+        # Core.
+        octa(m, "core", [0.0, cy, 0.0], 0.11 * k, lod, h=0.14 * k, mats=(TEAM, BASALT, TEAM, SLATE))
+        if lod < 2:
+            ak.crystal(m, F([0.0, cy + 0.14 * k, 0.0]), 0.016 * k, 0.0, 0.0, 0.05 * k, LENS, "core", sides=4, mats=[LENS, CORE])
+        # Rings, nested and tilted differently.
+        tilts = ((8.0, 0.0), (-18.0, 12.0), (24.0, -20.0))
+        mats = ((PALL_B, TEAM_B, BASALT, DARK), (TEAM_B, BASALT, TEAM_B, DARK), (TEAM_B, DARK, SLATE, BASALT))
+        for j in range(self.n):
+            b = "ring_%02d" % (j + 1)
+            c = rig.gpos[b]
+            r = (0.25 + 0.1 * j) * k
+            segment_ring(m, b, c, r, 0.045 * k, 0.04 * k, lod, n=self.seg[j], gap=0.22, mats=mats[j],
+                         tilt=ak.Frame.at(c, pitch=math.radians(tilts[j][0]), roll=math.radians(tilts[j][1])))
+        return m
+
+    def clips(self, rig, deploy=False, build=True):
+        legs = [("outrigger_%02d" % (i + 1), a) for i, a in enumerate(self.legs)]
+        rings = ["ring_%02d" % (j + 1) for j in range(self.n)]
+
+        def tang(a):
+            return [math.cos(a), 0.0, -math.sin(a)]
+
+        def idle_pose(t, dur=4.0):
+            w = 2.0 * math.pi * t / dur
+            p = {"core": rig.pose("core", [0.0, 0.02 * self.k * math.sin(w), 0.0], ak.quat_axis([0.0, 1.0, 0.0], -w))}
+            for j, b in enumerate(rings):
+                p[b] = rig.pose(b, q=ak.quat_axis([0.0, 1.0, 0.0], w * (1.0 if j % 2 == 0 else -1.0) * (1.0 + 0.5 * j)))
+            return p
+
+        def build_pose(t, dur=2.0):
+            w = 2.0 * math.pi * t / dur
+            s = 0.5 - 0.5 * math.cos(w)
+            p = {"core": rig.pose("core", [0.0, -0.18 * self.k * s, 0.0], ak.quat_axis([0.0, 1.0, 0.0], -w))}
+            for j, b in enumerate(rings):
+                p[b] = rig.pose(b, [0.0, -0.14 * self.k * s, 0.0], ak.quat_axis([0.0, 1.0, 0.0], w * (1 if j % 2 == 0 else -1)))
+            for b, a in legs:
+                p[b] = rig.pose(b, q=ak.quat_axis(tang(a), -math.radians(12.0) * s))
+            return p
+
+        def deploy_pose(t, dur=2.0):
+            e = ak.smoothstep(min(1.0, t / dur))
+            p = {"core": rig.pose("core", [0.0, 0.08 * self.k * e, 0.0], ak.quat_axis([0.0, 1.0, 0.0], -math.radians(120.0) * e))}
+            for j, b in enumerate(rings):
+                p[b] = rig.pose(b, [0.0, 0.06 * self.k * e, 0.0], ak.quat_axis([0.0, 1.0, 0.0], math.radians(120.0) * e))
+            for b, a in legs:
+                p[b] = rig.pose(b, q=ak.quat_axis(tang(a), math.radians(14.0) * (1.0 - e) - math.radians(4.0) * e))
+            return p
+
+        def death_pose(t, dur=1.4):
+            e = ak.smoothstep(min(1.0, t / dur))
+            p = {"body": rig.pose("body", [0.0, -0.03 * self.k * e, 0.0], ak.qeuler(roll=math.radians(4.0) * e)),
+                 "core": rig.pose("core", [-0.04 * e, -0.5 * self.k * e, 0.06 * e], ak.quat_axis([1.0, 0.3, 0.6], math.radians(78.0) * e))}
+            for j, b in enumerate(rings):
+                p[b] = rig.pose(b, [0.06 * e * (j + 1), -(0.5 - 0.05 * j) * self.k * e, 0.04 * e],
+                                ak.qeuler(pitch=math.radians(28.0 + 10.0 * j) * e, roll=math.radians(18.0) * e))
+            for i, (b, a) in enumerate(legs):
+                p[b] = rig.pose(b, q=ak.quat_axis(tang(a), -math.radians((46.0, 24.0, 54.0)[i]) * e))
+            return p
+
+        out = [("idle", 4.0, idle_pose)]
+        if build:
+            out.append(("build", 2.0, build_pose))
+        if deploy:
+            out.append(("deploy", 2.0, deploy_pose))
+        out.append(("death", 1.4, death_pose))
+        return out
+
+
+# ---------------------------------------------------------------------------------------------
 # Node walkers (tensegrity legs, planted-foot IK gait)
 # ---------------------------------------------------------------------------------------------
 
@@ -469,10 +719,11 @@ class Legs:
 # ---------------------------------------------------------------------------------------------
 
 
-def kit_extras(here, uid, tier=None, glyph=None, frame=None):
-    """Icons and select chime exactly as the Phase 126 kit wrote them (optionally another tier)."""
+def kit_extras(here, uid, tier=None, glyph=None, frame=None, base=None):
+    """Icons and select chime exactly as the Phase 126 kit wrote them for `base` (default `uid`;
+    tier variants pass their T1 id and their own `tier`)."""
     import author_lattice_kit as kit  # noqa: E402
-    arch, cls, kframe, kglyph, ktier, _ = kit.UNITS[uid]
+    arch, cls, kframe, kglyph, ktier, _ = kit.UNITS[base or uid]
     kit.write_kit_icons(here, uid, frame or kframe, glyph or kglyph, tier or ktier,
                         f"Lattice {frame or kframe} frame, {glyph or kglyph} glyph (kit)")
     seed = sum(ord(c) for c in uid)

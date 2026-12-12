@@ -947,7 +947,8 @@ REBUILT_184 = {"lattice_land_matrix": "lattice_land_matrix/author_lattice_land_m
 REBUILT_187 = [
     "lattice_spark", "lattice_ping", "lattice_flak_drone", "lattice_focus_drone", "lattice_lancet", "lattice_arc_drone",
     "lattice_bastion_drone", "lattice_mirror_drone", "lattice_relay_drone", "lattice_seed", "lattice_assembler",
-    "lattice_hub_crawler",
+    "lattice_hub_crawler", "lattice_air_matrix", "lattice_naval_matrix", "lattice_siphon", "lattice_capacitor",
+    "lattice_mass_vault", "lattice_spike_tower", "lattice_flak_spire", "lattice_node_hub", "lattice_node_nexus",
 ]
 REBUILT_184.update({uid: f"{uid}/author_{uid}.py" for uid in REBUILT_187})
 

@@ -42,10 +42,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/lattice/audio/voice/lattice_siphon_select.wav',
     },
-    SizeX = 0.72, SizeY = 0.77, SizeZ = 0.72,
+    SizeX = 0.692, SizeY = 0.72, SizeZ = 0.799,
     Import = {
         Source = 'lattice_siphon.glb',
-        SourceSha256 = 'a4158a31e6c18c6ff1ca4b8674885359d09a37c75ba49b3aff236cf4a5ccb41e',
+        SourceSha256 = 'c21a52f468018e4f1ecc3b0f546e3856576f7e285cb04e9bfc8c2447c9034c94',
         Class = 't1',
         Importer = 'farust asset import (Phase 123)',
     },

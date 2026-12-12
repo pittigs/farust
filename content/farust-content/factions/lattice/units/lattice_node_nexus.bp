@@ -42,10 +42,10 @@ UnitBlueprint {
     Audio = {
         select = 'factions/lattice/audio/voice/lattice_node_nexus_select.wav',
     },
-    SizeX = 1.753, SizeY = 2.443, SizeZ = 1.753,
+    SizeX = 1.59, SizeY = 2.295, SizeZ = 1.654,
     Import = {
         Source = 'lattice_node_nexus.glb',
-        SourceSha256 = 'aac902ab8d80e5d862f891683461f2a5ceab63fec5912a4239ab967a1a82d7ad',
+        SourceSha256 = '7bcbed26563262659bbdd9125ec6fc73b733121cc756410b4a5461c97766e5af',
         Class = 't3',
         Importer = 'farust asset import (Phase 123)',
     },
