@@ -12,6 +12,11 @@
 # Phase 155: reactive opponent play (react: Ai.React counter-battery curve, expansion raid
 # defence, ACU caution, scout refresh, stall re-targeting, stall discipline) and teching
 # when the income affords it (tech_afford) switched on.
+# Phase 183: stall_expand switched on (keep expanding while mass-stalled). Without it the
+# Phase 155 factory catch-up froze this profile at six extractors whenever a mass stall
+# blocked the factory it was waiting for (the Phase 118 25 % on the Phase 124 maps). The
+# Phase 183 re-tuned candidate is data/ai/hard-phase183-candidate.profile (not shipped:
+# docs/PLAN.md, Phase 183).
 # Keys marked with a trailing comment differ from the base profile.
 base = hard52
 think = 10
@@ -81,3 +86,4 @@ arty = 0
 arty_income = 250
 react = 1  # hard52 0
 tech_afford = 1  # hard52 0
+stall_expand = 1  # hard52 0

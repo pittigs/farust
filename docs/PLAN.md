@@ -5787,6 +5787,7 @@ check each). Leftovers of 71/73/78–91 are folded in below where they fit.
   The pipeline's AI check is relative (before vs after), so it passes, but the Phase 79
   tuning looks stale on these maps and rules. Worth a re-tune (Phase 79 tooling) or a
   look at those maps.
+  Phase 183 traced it to an expansion deadlock (`stall_expand`), not stale parameters.
 - Left / open:
   - The rendezvous matchmaker does not assign season arms, stream or enable arm patches,
     or log the arm and factions in `matches.log`. That needs a protocol / privacy-registry
@@ -9285,7 +9286,9 @@ change can flip them. An intermediate variant of this rule (guards, pace from th
 gave early 11/18 and failed. The orchestrator then decided to leave them red rather than touch
 `src/nemesis/` while Phase 183 re-tunes the hard AI, and to re-measure them at the merge after
 183. With the final rule they pass, and nothing under `src/nemesis/` changed. Re-check them
-after 183 anyway.
+after 183 anyway. (Re-checked at Phase 183: with the shipped hard, old profile +
+`stall_expand`, both give exactly these numbers. The not-shipped re-tuned candidate moves
+them: Phase 183.)
 
 **Checks (rules 34).** `cargo fmt --all --check` and `cargo clippy --release --all-targets
 --locked -- -D warnings` clean. `FA_PATH=/nonexistent cargo test --release --locked`: 1429
@@ -11396,7 +11399,7 @@ script feeding such a value into the game could desync players. Rules bump 32 �
   - Lua 5.0's `math.asin`, `math.acos`, `math.log10`, `math.frexp` and `math.ldexp` are still
     not provided by the VM. Adding them would go through `det_math`.
 
-### Phase 183 — Hard AI re-tune on the current map pool (claimed 2026-12-12, owner decision)
+### Phase 183 — Hard AI re-tune on the current map pool (partial 2026-12-12: the expansion deadlock is fixed and shipped; exit not met — 46.7 % vs `hard52` on held-out seeds; the re-tuned candidate is not shipped; rules 34, no rules change)
 Phase 118 found that the tuned hard AI scores only 25 % against its `hard52` anchor on the
 Phase 124 maps: the Phase 79 tuning predates the current map pool and rules. The owner
 decided on 2026-12-12 to re-tune it now.
@@ -11408,6 +11411,163 @@ decided on 2026-12-12 to re-tune it now.
 - Exit: the new hard AI scores at least 50 % against both the old tuned AI and `hard52`
   on held-out seeds across the pool, with no map or faction pairing collapsing; the AI
   digest change is noted in the CHANGELOG (older online peers are refused).
+
+**Result (2026-12-12).** Not met. The main cause was an AI logic deadlock, not stale
+parameters. The fix (`stall_expand`) ships in `hard`. The re-tuned profile adds nothing
+measurable against `hard52` on held-out seeds, and it breaks the synthetic stand-in
+calibration, so it is kept as data (`data/ai/hard-phase183-candidate.profile`) for an owner
+decision and is not shipped.
+
+- **Diagnosis (reproduced on rules 33 and again on rules 34 after the formation catch-up
+  merge).** `ai-tune eval hard hard52 --maps SCMP_012,013,016,019,023 --seeds 1-2 --factions
+  uef:uef` gave 5-15-0 (25 %) on rules 33, exactly Phase 118's number. On rules 34 it gives
+  3-17-0 (15 %). With all four FA mirrors and seeds 1-4: 10-30-0 (25 %) on rules 33,
+  11-29-0 (27.5 %) on rules 34. The cause shows in a trace (SCMP_012, UEF, seed 1, both
+  rules): the tuned hard stops at **6 extractors / 13 mass/s for the whole game** (efficiency
+  22–56 %), while `hard52` reaches 15–17 extractors and 60–90 mass/s.
+  - Mechanism (`ScriptedAi::pick_job`): under Phase 155 `react`, extractor expansion pauses
+    from six extractors until the land factories reach `want.land = 1 + income /
+    fac_per_income` (the SCMP_007 mass-float fix). But factories are skipped during a mass
+    stall (`heavy && v.mass_stall()`). With the Phase 79 `fac_per_income = 3`, the AI wants
+    5 factories at 13 mass/s. Its 4 factories keep it mass-stalled, so the 5th never starts
+    and expansion never resumes: a deadlock. `hard52` has `react = 0`. Bloom and Lattice are
+    exempt from the pause (root / field economy), which is why their rows did not change
+    below.
+  - The Phase 124 maps hit it because their start areas hold about 6 extractors. Most stock
+    maps have enough reclaim and extractors that the stall clears before the pause bites.
+  - Fix: new profile knob **`stall_expand`** (off in every built-in profile except `hard`).
+    With it on, the factory catch-up only pauses expansion while mass is not stalled. The
+    same 40 games: 25 % → 45 % (rules 33) and 27.5 % → 53.8 % (rules 34). UEF seeds 1-2 on
+    rules 34: 15 % → 47.5 %. The trace now keeps expanding (7 → 9–10 extractors).
+  - Parameters (rules 33, Phase 124 maps, FA mirrors, seeds 1-4, 40 games each, on top of
+    the fix). Reverting each Phase 79 knob to `hard52`'s value: `energy_margin` 110→100
+    56 %, `fac_per_income` 3→4 52.5 %, `mex_parallel` 1→2 52.5 %, `max_pgen_batch` 4→2 50 %,
+    `mex_danger` 180→150 50 %, `air_income` 14→18 47.5 %, `queue_opening` 1→3 46 %,
+    `tech_push` on 45 %, `mex_t3_income` 35→40 45 %, `guards` 5→3 42.5 %. All ten together:
+    50 %. Every one is within one standard error (about 8 points) of the 45 % baseline, so
+    no single Phase 79 knob explains the loss; the deadlock does.
+  - Hard-only switches (rules 33, the 15-map pool, seeds 3-4, all seven factions, 60 games
+    each, on top of stage A below), vs `hard52`: stage A 46.7 %, `tech_afford` off 58.3 %,
+    experimentals off 56.7 %, navy off 50.8 %, nukes + SMD off 47.5 %, air control off
+    47.5 %, drops off 45 %, `react` off 40 %. All Phase 80 / 81 / 155 extras off: 60.8 %,
+    with 29 of 60 games drawn. The Seraphim mirror was 0–4 of 8 in every variant.
+- **Tooling (`src/ai_tune.rs`).** `--factions mirrors` (every faction the catalog offers as
+  a mirror pair: the FA four, plus Bloom / Rustborn / Lattice with `--mod
+  content/farust-content`). `--spread` cycles faction pairs over all map × seed slots, so
+  two seeds still cover seven factions. `ai-tune eval` now prints the score % per map and a
+  per-faction-pairing tally, and `--json` records the factions. `tech_afford` is now
+  searchable. The new knob is `Profile::stall_expand` (`src/skirmish_ai.rs`).
+- **Protocol.** Pool: the Phase 79 tuning maps SCMP_001 / 002 / 005 / 009 / 014, its
+  held-out maps SCMP_003 / 004 / 006 / 007 / 010, and the Phase 124 maps SCMP_012 / 013 /
+  016 / 019 / 023. All seven factions as mirrors (`--spread`). Opponents: `hard52` (anchor)
+  and the previous tuned hard (the Phase 79 profile file; with `stall_expand` absent it
+  plays bit for bit as shipped before). Seed roles were fixed before any run:
+  - tuning seeds 1-2;
+  - diagnostics seeds 3-4;
+  - selection seeds 51-53;
+  - held-out seeds 101-110, used only for the final measurement: 15 maps × 10 seeds × 2
+    sides = 300 games per pairing, 36 000-tick limit.
+  - "Collapse" was fixed before the held-out run: a map or faction cell below 30 % score.
+- **Tuning.**
+  - Stage A (rules 33): from the Phase 79 profile + `stall_expand`, 25 economy /
+    engagement knobs, `--seeds 1-2 --max-ticks 30000 --race 3 --rng 183`, 120 games per
+    candidate, 23 iterations in 110 min, 3 accepted. Tuning Elo +36 → +104 over `hard52`
+    (28-14-18 vs `hard52`, 35-14-11 vs the old hard). Selection seeds: 45.6 % vs `hard52`,
+    61.7 % vs the old hard. It overfit; Bloom 17 % and SCMP_012 / 013 / 016 17 % each.
+  - Stage B (rules 33, adding the switches) was stopped after 2 minutes when the rules 34
+    formation fix merged.
+  - Stage C (rules 34): from stage A, 27 knobs including the switches, `--rng 1834`, 19
+    iterations, 6 accepted. Changes: `tech_afford` off, `attack_ratio` 110→70, `raids`
+    1→3, `exp_income` 100→120, `nuke_income` 200→240, `fac_t2_income` 15→21, `air_ctl`
+    1→2, `air_income` 14. Stage A had already changed `queue_opening` 1→3, `max_pgen_batch`
+    4→2, `energy_ratio` 5→6, `fac_t3_income` 35→25, `pd_income` 10→12. Tuning seeds: Elo
+    +109 (36-12-12 vs `hard52`, 32-19-9 vs the old hard). Selection seeds (90 games each):
+    53.9 % vs `hard52` (SCMP_014 0-6), 68.9 % vs the old hard. Logs:
+    `data/ai/hard-phase183.tune.log`.
+- **Held-out acceptance (seeds 101-110, rules 34, 300 games per column; W-L-D, score %;
+  bold = below the 30 % collapse line).** "candidate" = stage C. "old+stall_expand" is what
+  ships. It was measured on the same seeds after the candidate, as a fixed, pre-motivated
+  alternative (the bare deadlock fix), never tuned on them.
+
+  | | old vs hard52 | old+stall_expand vs hard52 | candidate vs hard52 | old+stall_expand vs old | candidate vs old |
+  |---|---|---|---|---|---|
+  | **all 300** | 105-152-43 (42.2) | 118-138-44 (46.7) | 117-136-47 (46.8) | 151-107-42 (57.3) | 163-99-38 (60.7) |
+  | SCMP_001 | 9-3-8 (65.0) | 8-3-9 (62.5) | 6-3-11 (57.5) | 10-4-6 (65.0) | 7-6-7 (52.5) |
+  | SCMP_002 | 9-11-0 (45.0) | 12-8-0 (60.0) | 10-8-2 (55.0) | 9-10-1 (47.5) | 11-9-0 (55.0) |
+  | SCMP_003 | 6-12-2 (35.0) | **4-13-3 (27.5)** | 6-13-1 (32.5) | 12-5-3 (67.5) | 7-12-1 (37.5) |
+  | SCMP_004 | 7-12-1 (37.5) | 8-10-2 (45.0) | 9-9-2 (50.0) | 8-7-5 (52.5) | 11-7-2 (60.0) |
+  | SCMP_005 | 3-0-17 (57.5) | 3-0-17 (57.5) | 1-0-19 (52.5) | 1-4-15 (42.5) | 2-0-18 (55.0) |
+  | SCMP_006 | 4-6-10 (45.0) | 4-10-6 (35.0) | 5-10-5 (37.5) | 6-5-9 (52.5) | 5-11-4 (35.0) |
+  | SCMP_007 | 12-8-0 (60.0) | 10-10-0 (50.0) | 11-9-0 (55.0) | 11-8-1 (57.5) | 10-10-0 (50.0) |
+  | SCMP_009 | 13-7-0 (65.0) | 14-6-0 (70.0) | 12-8-0 (60.0) | 10-9-1 (52.5) | 11-8-1 (57.5) |
+  | SCMP_010 | **4-14-2 (25.0)** | 6-12-2 (35.0) | 10-9-1 (52.5) | 12-8-0 (60.0) | 15-4-1 (77.5) |
+  | SCMP_014 | 8-9-3 (47.5) | 9-8-3 (52.5) | 7-9-4 (45.0) | 9-10-1 (47.5) | 12-6-2 (65.0) |
+  | SCMP_012 | **2-18-0 (10.0)** | **4-15-1 (22.5)** | **3-16-1 (17.5)** | 14-6-0 (70.0) | 16-4-0 (80.0) |
+  | SCMP_013 | 10-10-0 (50.0) | 11-9-0 (55.0) | 11-9-0 (55.0) | 10-10-0 (50.0) | 14-6-0 (70.0) |
+  | SCMP_016 | **2-18-0 (10.0)** | **5-15-0 (25.0)** | 8-12-0 (40.0) | 14-6-0 (70.0) | 13-6-1 (67.5) |
+  | SCMP_019 | **5-15-0 (25.0)** | 6-13-1 (32.5) | **5-14-1 (27.5)** | 12-8-0 (60.0) | 13-6-1 (67.5) |
+  | SCMP_023 | 11-9-0 (55.0) | 14-6-0 (70.0) | 13-7-0 (65.0) | 13-7-0 (65.0) | 16-4-0 (80.0) |
+  | uef:uef | 17-21-6 (45.5) | 18-21-5 (46.6) | 17-18-9 (48.9) | 22-15-7 (58.0) | 25-12-7 (64.8) |
+  | cybran:cybran | **6-31-7 (21.6)** | 18-23-3 (44.3) | 15-25-4 (38.6) | 33-8-3 (78.4) | 29-8-7 (73.9) |
+  | aeon:aeon | 20-19-5 (51.1) | 21-19-4 (52.3) | 31-9-4 (75.0) | 25-13-6 (63.6) | 28-15-1 (64.8) |
+  | seraphim:seraphim | 13-27-2 (33.3) | 12-23-7 (36.9) | **10-29-3 (27.4)** | 22-18-2 (54.8) | 26-13-3 (65.5) |
+  | bloom:bloom | **9-28-5 (27.4)** | **9-28-5 (27.4)** | **9-27-6 (28.6)** | 18-18-6 (50.0) | 20-19-3 (51.2) |
+  | lattice:lattice | 27-6-9 (75.0) | 27-6-9 (75.0) | 17-13-12 (54.8) | 17-17-8 (50.0) | 15-21-6 (42.9) |
+  | rustborn:rustborn | 13-20-9 (41.7) | 13-18-11 (44.0) | 18-15-9 (53.6) | 14-18-10 (45.2) | 20-11-11 (60.7) |
+
+  - Neither profile reaches 50 % against `hard52`. Both clear 50 % against the old hard.
+  - Collapsing cells vs `hard52`:
+    - shipped: SCMP_003, SCMP_012, SCMP_016, the Bloom mirror;
+    - candidate: SCMP_012, SCMP_019, the Seraphim and Bloom mirrors.
+  - Against the old hard no cell collapses for either profile.
+  - The stage C tuning gains 0.1 points over the bare fix against `hard52` and 3.4 points
+    against the old hard: the tuning-seed Elo (+109) was mostly overfit, as Phase 79 warned.
+- **Why the candidate is not shipped: synthetic-catalog tests (`FA_PATH=/nonexistent`).**
+  With the candidate as `hard`, five tests fail. Each passes with the old profile and with
+  old + `stall_expand`:
+  - `phase134_exit_nemesis_climbs_and_every_game_replays`: hard control vs the Phase 134
+    stand-in 8/15 → 3/15 ("hard stays near 50 %"); Nemesis pooled early 9/18 → 7/18,
+    late 18/18 → 13/18.
+  - `phase135_guard_keeps_the_phase134_climb`: early 9/18 → 7/18, late 18/18 → 12/18
+    (needs ≥ 80 %).
+  - `hard_ai_fields_the_conduit_gates_and_wells_with_the_income_for_it`: no units sent
+    through Lattice phase gates by tick 40 000 (base: 8 by tick 33 610).
+  - `phase105_exit_20_synthetic_games_flag_injected_mistakes`: 25/26 injected mistakes
+    detected (game 15's mass-overflow window shrank to 18 s and was missed).
+  - The `ai.hard_vs_normal_4242` golden pin moves to `3ec3a211ef82bf93`, the same as
+    `hard52`'s: the candidate's opening is `hard52`'s for those 3000 ticks.
+  - Bisect, one knob back at a time:
+    - The stand-in loss comes from the opening group (`queue_opening 3`, `max_pgen_batch 2`,
+      `energy_ratio 6`). Restoring the Phase 79 values brings Phase 134 back to exactly 9/18,
+      18/18, 8/15.
+    - The Lattice gate test comes from `tech_afford` off.
+    - `attack_ratio`, `raids`, `air_ctl` and `fac_t2_income` do not move Phase 134.
+  - So the AI-vs-AI tuner prefers `hard52`'s opening, while the scripted human-like
+    stand-in punishes it. Neither seeds nor test bounds were changed.
+- **What ships.** `data/ai/hard.profile` = the Phase 79 profile + `stall_expand = 1`.
+  - Nemesis and the Phase 131 / 138 strategy templates are built over `hard`, so they
+    inherit the knob; adaptive's top end is `hard` as well.
+  - `normal`, `easy`, the frozen benchmarks and the adaptive floor keep it off and play as
+    before.
+  - No sim rule changes: `RULES_VERSION` stays 34, and `tests/golden-hashes.txt` and
+    `sim-run --ticks 10000 --hash` (`35db8f2bd7a6faf2`) are unchanged. The pinned 3000-tick
+    test-catalog match never reaches the stall.
+  - Every profile digest covers the new knob, so the net handshake's AI digest
+    (`skirmish_ai::profiles_digest`) changes and peers of older builds are refused.
+- **Unverified / next.**
+  - Bloom mirrors are 27.4 % vs `hard52` with or without the fix (root factions are exempt
+    from the pause), and the Phase 124 maps SCMP_012 / 016 still lose to `hard52`. A trace
+    (SCMP_012, UEF, seed 7, candidate) shows a similar extractor count but much lower income
+    (21 vs 31 mass/s at 3600 ticks with 10 vs 13 extractors; 23 vs 45 at 5400). That points
+    at extractor upgrades: `hard52` runs `mex_parallel 2` and `tech_push`. This lead is not
+    measured.
+  - The tuner never tried per-map or per-faction profiles, or the opening with the stand-in
+    as an opponent.
+  - Owner decision needed: adopt the candidate anyway? That means re-calibrating the
+    Phase 134 stand-in (the test says "tune the stand-in, not the AI"), the Lattice gate
+    expectation and the coach window, and moving the golden pin. Or keep the shipped bare
+    fix and re-tune with the stand-in in the pool.
+  - No human games were played against either profile.
 
 ### Owner decisions, 2026-12-12
 - Phase 118: the "expected direction" gate keeps its two-standard-error tolerance as the
