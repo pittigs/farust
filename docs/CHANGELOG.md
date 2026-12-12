@@ -8,7 +8,25 @@ of every phase are in `docs/PLAN.md`.
 
 ## 0.1.0 (unreleased)
 
-### rules v33 — current (protocol v31, replay header v10, settings schema 19)
+### rules v34 — current (protocol v31, replay header v10, settings schema 19)
+
+- **Phase 152: formation catch-up** (rules bump; replays of rules 33 play in the archived
+  build `cf88180`). Groups moving in formation kept a drifting shape: the formation marches
+  at its slowest member's speed, so a slow unit that started behind its slot (the block
+  re-ranks direct-fire units to the front) could never catch up (Cybran and Bloom blocks:
+  shape drift 1.92 / 1.97, over the audit's limit). Now the formation's leader slows for
+  members that are behind, never below half speed, until they have caught up; members match
+  the leader's actual pace, may run faster than it only as fast as their own `MaxBrake` lets
+  them stop back onto their slot, and a member ahead of its slot keeps driving on, slower,
+  instead of turning back or standing. In a choke and on short moves the formation keeps full
+  speed. Shape drift is 0.00–0.01 for all seven factions and no unit exceeds its top speed by
+  more than 1.5 % in the formation audit (limit 5 %). FA's own rule is not in the game data;
+  this rule is farust's own design. Mixed 200-unit marches take ~8 % longer.
+  FA-vs-FA win rates (hard AI) shift by at most 3 points on seeds 1–20 and swing back on
+  fresh seeds (≤ 1.5 points pooled over 400 games): noise from the changed games. Details in
+  `docs/PLAN.md`.
+
+### rules v33 (protocol v31)
 
 - **Phase 182: deterministic Lua maths** (rules bump; replays of rules 32 play in the
   archived build `d655799`). Map scripts run inside the simulation, but the Lua VM's

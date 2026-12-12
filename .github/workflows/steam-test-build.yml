@@ -1,0 +1,51 @@
+# Phase 86 follow-up: a manually started build of the optional `steam` feature for Windows
+# x86_64, so the owner can hand a friend a build for a two-machine Steam test (docs/STEAM.md).
+# It never runs on its own (workflow_dispatch only), publishes no release, and the artifact
+# expires after a few days. Read "Licensing" in docs/STEAM.md before passing it on: a steam
+# build links Valve's proprietary steam_api64.dll.
+name: Steam test build (manual)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  FA_PATH: /nonexistent
+  FARUST_BUILD_ID: steam-${{ github.sha }}
+
+jobs:
+  windows:
+    name: Windows x86_64, feature steam
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build release binaries with Steam
+        run: cargo build --release --locked --features steam
+      - name: Steam library next to the binary
+        shell: pwsh
+        run: |
+          if (-not (Test-Path target/release/steam_api64.dll)) { throw 'build.rs did not copy steam_api64.dll next to farust.exe' }
+          ./target/release/farust.exe version
+      - name: Package (portable zip layout, no MSI)
+        shell: pwsh
+        run: |
+          ./packaging/windows/package.ps1 -SkipBuild -NoMsi
+          $stage = (Get-ChildItem dist -Directory | Where-Object Name -like 'frontier-rift-*-windows-*' | Select-Object -First 1).FullName
+          if (-not $stage) { throw 'staged folder not found in dist/' }
+          Copy-Item target/release/steam_api64.dll $stage
+          Copy-Item docs/STEAM.md (Join-Path $stage 'docs')
+          $out = "$stage-steam"
+          Move-Item $stage $out
+          & (Join-Path $out 'farust.exe') version
+          "STAGE=$out" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frontier-rift-windows-x86_64-steam
+          path: ${{ env.STAGE }}
+          retention-days: 5
+          if-no-files-found: error

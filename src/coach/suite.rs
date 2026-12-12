@@ -458,6 +458,18 @@ pub fn synthetic_suite_cases() -> Vec<SuiteCase> {
                     inj.target_start_tick = 1500;
                 }
             }
+            // Phase 152 (rules 34, formation catch-up): formations keep their shape on the move
+            // and these two synthetic games end sooner (case 5 at 05:46, case 18 at 05:41),
+            // before the injected idle window would close; inject earlier so each window
+            // completes (case 18: idle 01:30, then its overflow, which starts at 04:10).
+            for inj in &mut c.injections {
+                match (c.id, inj.kind) {
+                    (5, MistakeKind::IdleFactory2m) => inj.target_start_tick = 1800,
+                    (18, MistakeKind::IdleFactory2m) => inj.target_start_tick = 900,
+                    (18, MistakeKind::MassOverflow1m) => inj.target_start_tick = 2700,
+                    _ => {}
+                }
+            }
             c
         })
         .collect()

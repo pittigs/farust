@@ -326,19 +326,15 @@ fn slot_lag(w: &Skirmish, id: UnitId) -> Option<i64> {
     Some(isqrt(dist_sq(t, (u.pos.x, u.pos.y))))
 }
 
-/// Phase 152, **open** item (Phase 151 leftover "Cybran / Bloom formation catch-up drift"):
-/// pins today's behaviour so that a fix has to update this test on purpose. The formation
-/// marches at its slowest member's speed and its anchor starts far enough forward that nobody
-/// begins ahead of its moving slot; a member behind its slot catches up at up to its own top
-/// speed. The slowest member has no speed to spare, so when it starts behind its slot (here a
-/// 3 m/s direct-fire unit at the back of the block, ranked into the front row) the gap never
-/// closes and the block's shape drifts while the faster members settle. `motion-audit
-/// --groups`: Cybran URL0202 starts 20 m behind (never closes), Bloom BOOMER_POD 8.7 m;
-/// faster back-row members close at their speed surplus only (URL0205: 0.2 m/s, 14.6 m →
-/// 72 s). FA's engine rule for members out of position (whether the formation waits, forms up
-/// first, ...) is not in the install's data, so it is left open (docs/PLAN.md Phase 152).
+/// Phase 152 (rules 34), the Phase 151 leftover "Cybran / Bloom formation catch-up drift": a
+/// formation marches at its slowest member's speed and its anchor starts far enough forward
+/// that nobody begins ahead of its moving slot, so a slowest member that starts behind its slot
+/// (here a 3 m/s direct-fire unit at the back of the block, ranked into the front row) had no
+/// speed to spare and never closed the gap (rules 33: 17.0 m behind at 3 s, 17.1 m at 30 s).
+/// The anchor now paces for it (farust design, see `formation`), so the gap closes, while no
+/// member moves faster than 5 % over its top speed in any tick and nobody reverses.
 #[test]
-fn open_formation_slowest_member_never_closes_a_start_lag() {
+fn formation_slowest_member_closes_a_start_lag() {
     let mut w = test_world(21);
     let mut slow = w.catalog.types["RT"].clone();
     slow.id = "RSLOWT".into();
@@ -352,13 +348,70 @@ fn open_formation_slowest_member_never_closes_a_start_lag() {
         ids.push(w.spawn_unit(0, "RT", (60 * SCALE, y * SCALE)).unwrap());
     }
     w.issue(0, Command::Move { units: ids.clone(), x: 200 * SCALE, y: 62 * SCALE, queue: false });
-    w.run(30);
-    let early = slot_lag(&w, s).expect("in formation");
-    w.run(270);
+    let pos = |w: &Skirmish, id: UnitId| {
+        let u = w.unit(id).unwrap();
+        (u.pos.x, u.pos.y)
+    };
+    let mut prev: Vec<(i64, i64)> = ids.iter().map(|&id| pos(&w, id)).collect();
+    let mut prev_step: Vec<Option<(i64, i64)>> = vec![None; ids.len()];
+    let (mut early, mut reversals, mut worst_pct) = (0, 0, 0);
+    for tick in 1..=300 {
+        w.step();
+        for (i, &id) in ids.iter().enumerate() {
+            let now = pos(&w, id);
+            let v = (now.0 - prev[i].0, now.1 - prev[i].1);
+            let speed = w.unit(id).unwrap().speed;
+            worst_pct = worst_pct.max(isqrt(dist_sq(prev[i], now)) * 100 / speed);
+            let moving = v.0.abs() + v.1.abs() > 5;
+            if let Some(p) = prev_step[i]
+                && moving
+                && (v.0 as i128) * (p.0 as i128) + (v.1 as i128) * (p.1 as i128) < 0
+            {
+                reversals += 1;
+            }
+            prev_step[i] = if moving { Some(v) } else { None };
+            prev[i] = now;
+        }
+        if tick == 30 {
+            early = slot_lag(&w, s).expect("in formation");
+        }
+    }
     let late = slot_lag(&w, s).expect("still in formation");
     let fast_late: Vec<i64> = ids[1..].iter().filter_map(|&id| slot_lag(&w, id)).collect();
-    eprintln!("slow member lag {early} -> {late}; fast members {fast_late:?}");
+    eprintln!(
+        "slow member lag {early} -> {late}; fast {fast_late:?}; peak {worst_pct} % of top speed; reversals {reversals}"
+    );
     assert!(early > 8 * SCALE, "starts well behind its slot: {early}");
-    assert!(late >= early - SCALE, "the gap does not close: {early} -> {late}");
+    assert!(late < SCALE, "the gap closes: {early} -> {late}");
     assert!(fast_late.iter().all(|&l| l < SCALE), "faster members settle: {fast_late:?}");
+    assert!(worst_pct <= 105, "a member ran {worst_pct} % of its top speed");
+    assert_eq!(reversals, 0, "no member reverses");
+}
+
+/// Phase 152 (rules 34): the anchor paces only for members within the block's reach (`depth +
+/// 4 spacings`): once the block itself has formed up it marches at full speed, although a
+/// straggler of the same speed is still ~80 m behind (it never closes, as before rules 34).
+#[test]
+fn formation_far_straggler_does_not_slow_the_block() {
+    let mut w = test_world(26);
+    let mut ids: Vec<UnitId> = (0..4)
+        .map(|i| w.spawn_unit(0, "RT", ((100 + 4 * (i % 2)) * SCALE, (120 + 4 * (i / 2)) * SCALE)).unwrap())
+        .collect();
+    let straggler = w.spawn_unit(0, "RT", (20 * SCALE, 120 * SCALE)).unwrap();
+    ids.push(straggler);
+    w.issue(0, Command::Move { units: ids.clone(), x: 300 * SCALE, y: 120 * SCALE, queue: false });
+    w.run(70);
+    let fid = w.unit(ids[0]).unwrap().formation;
+    assert_ne!(fid, 0, "moving as a formation");
+    let block: Vec<i64> = ids[..4].iter().filter_map(|&id| slot_lag(&w, id)).collect();
+    assert!(block.iter().all(|&l| l < SCALE), "the block has formed up: {block:?}");
+    let x0 = w.formations[&fid].travelled;
+    w.run(50);
+    let moved = w.formations[&fid].travelled - x0;
+    let speed = w.formations[&fid].speed;
+    let behind = slot_lag(&w, straggler).expect("straggler still in formation");
+    assert!(behind > 60 * SCALE, "straggler far behind: {behind}");
+    // Members a few centimetres behind their slot still pace by `lag / 10`; a straggler inside
+    // the reach would hold the block near half speed.
+    assert!(moved >= 49 * speed, "anchor held back by the straggler: {moved} in 50 ticks at {speed}/tick");
 }

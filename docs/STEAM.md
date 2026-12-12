@@ -123,6 +123,12 @@ client farust ──TCP 127.0.0.1──▶ tunnel ══ Steam networking socket
   so a friend can see / join it.
 - CI type-checks and lints the feature (`cargo clippy --features steam` on Linux); it never
   runs Steam.
+- **Windows build for a friend:** the workflow `Steam test build (manual)`
+  (`.github/workflows/steam-test-build.yml`) builds Windows x86_64 with `--features steam`
+  only when started by hand in the Actions tab (pick the branch both of you play). Its
+  artifact `frontier-rift-windows-x86_64-steam` is the portable folder plus
+  `steam_api64.dll`; it expires after 5 days and is not a release. Both players need a
+  build of the same commit. The licensing note below applies to passing it on.
 
 ## Licensing — read before distributing a steam build
 

@@ -17,9 +17,16 @@
 //!   block bends along the route and keeps its shape in the open. Where the shifted point is
 //!   blocked or not in line of sight of the trail (a choke, a ramp) the lateral offset is
 //!   halved down to zero: the formation funnels into a column and fans out again behind it.
-//! * Members behind their moving slot run at up to their own top speed to catch up (`formation
-//!   speed + lag / 10` per tick), members ahead of it wait for it, and once the anchor has
-//!   arrived everyone finishes to its exact slot.
+//! * Members behind their moving slot run faster than it to catch up: up to `lag / 10` per tick
+//!   above the anchor's pace, never faster than they can brake back to that pace within the
+//!   lag (`MaxBrake`), and never above their own top speed. Phase 152 (rules 34; farust's
+//!   design, FA's engine rule for members out of position is not in the install's data): the
+//!   anchor *paces* for laggards — a member in the open, within `depth + 4 spacings` of its
+//!   slot and in line of sight of it, holds the anchor to `its speed - its catch-up`, so even
+//!   the slowest member closes a start lag; never below half the formation speed, and not
+//!   while the block is squeezed through a choke. Members ahead of their slot keep driving
+//!   along the route, slower than it by the share of a spacing they are ahead (a full spacing
+//!   ahead they wait). Once the anchor has arrived everyone finishes to its exact slot.
 
 use std::collections::VecDeque;
 
@@ -68,6 +75,9 @@ pub struct Formation {
     pub depth: i64,
     /// The anchor has arrived: members finish to their exact slots.
     pub done: bool,
+    /// Phase 152 (rules 34): the anchor's step for the next tick (milli-units / tick), set
+    /// from the members' slot lags each tick (`speed` until then).
+    pub pace: i64,
 }
 
 /// Unit vector (scaled by `SCALE`) from `a` to `b`, or `fallback` for a zero vector.
@@ -89,7 +99,7 @@ fn dot(a: (i64, i64), b: (i64, i64)) -> i64 {
     (((a.0 as i128) * (b.0 as i128) + (a.1 as i128) * (b.1 as i128)) / SCALE as i128) as i64
 }
 
-fn add_scaled(p: (i64, i64), d: (i64, i64), len: i64) -> (i64, i64) {
+pub fn add_scaled(p: (i64, i64), d: (i64, i64), len: i64) -> (i64, i64) {
     (
         p.0 + ((d.0 as i128) * (len as i128) / SCALE as i128) as i64,
         p.1 + ((d.1 as i128) * (len as i128) / SCALE as i128) as i64,
@@ -223,7 +233,23 @@ impl Formation {
             members: ms,
             depth,
             done: false,
+            pace: speed.max(1),
         }
+    }
+
+    /// True when the anchor still has at least `len` to go along its path.
+    pub fn route_left_at_least(&self, len: i64) -> bool {
+        let mut from = self.anchor;
+        let mut d = 0i64;
+        for &wp in &self.path {
+            let (dx, dy) = ((wp.0 - from.0) as i128, (wp.1 - from.1) as i128);
+            d = d.saturating_add(isqrt(dx * dx + dy * dy));
+            if d >= len {
+                return true;
+            }
+            from = wp;
+        }
+        d >= len
     }
 
     /// Moves the anchor up to `budget` along its path (recording the trail).
@@ -285,11 +311,20 @@ impl Formation {
         (p, unit_dir(a, b, self.fwd))
     }
 
-    /// Where member `m` should be this tick, and whether it is *ahead* of that point (then it
-    /// waits). `grid` is the anchor layer's grid.
+    /// Where member `m` should be this tick, and whether it is more than half a spacing
+    /// *ahead* of that point. `grid` is the anchor layer's grid.
+    #[cfg(test)]
     pub fn member_target(&self, m: &Member, pos: (i64, i64), grid: &PathGrid) -> ((i64, i64), bool) {
+        let s = self.member_slot(m, pos, grid);
+        (s.target, s.lag < -self.spacing / 2)
+    }
+
+    /// Member `m`'s moving slot this tick: the target, the route direction there, the signed
+    /// lag along it (`dot(target - pos, dir)`: positive = behind the slot) and whether the
+    /// lateral offset had to shrink (a choke, a ramp).
+    pub fn member_slot(&self, m: &Member, pos: (i64, i64), grid: &PathGrid) -> SlotFrame {
         if self.done {
-            return (m.slot, false);
+            return SlotFrame { target: m.slot, dir: self.fwd, lag: 0, squeezed: false };
         }
         let (p, dir) = self.trail_point(self.travelled - m.back);
         let right = right_of(dir);
@@ -308,9 +343,18 @@ impl Formation {
             }
             lat = if lat.abs() < self.spacing { 0 } else { lat / 2 };
         };
-        let ahead = dot((target.0 - pos.0, target.1 - pos.1), dir) < -self.spacing / 2;
-        (target, ahead)
+        let lag = dot((target.0 - pos.0, target.1 - pos.1), dir);
+        SlotFrame { target, dir, lag, squeezed: lat != m.lateral }
     }
+}
+
+/// A member's moving slot this tick (see [`Formation::member_slot`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SlotFrame {
+    pub target: (i64, i64),
+    pub dir: (i64, i64),
+    pub lag: i64,
+    pub squeezed: bool,
 }
 
 #[cfg(test)]
