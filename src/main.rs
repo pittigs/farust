@@ -30,6 +30,7 @@ mod audio_play;
 mod balance_parity;
 mod balance_patch;
 mod base_manager;
+mod bc_encode;
 mod blueprint;
 mod branding;
 mod camera;

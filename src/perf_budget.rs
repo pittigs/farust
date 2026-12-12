@@ -606,7 +606,10 @@ fn run_content_factions(inject_mem_bytes: usize, process_heap: bool, quick: bool
     let (map, meshes, mut session, cam) = {
         let _p = profiler::scope("perf.load");
         let (map, world) = build_content_factions_world()?;
-        let meshes = UnitMeshCache::load(None, world.catalog());
+        let mut meshes = UnitMeshCache::load(None, world.catalog());
+        // Phase 189: the play client drops the CPU texture copies once they are on the GPU
+        // (Phase 184); this headless scene never uploads them, so it drops them at the same point.
+        meshes.release_cpu_textures();
         let mut session = PlaySession::new(world, 0, true, 1);
         let sel: Vec<_> = session.world.units().filter(|u| u.army == 0).take(32).map(|u| u.id).collect();
         session.selected = sel;

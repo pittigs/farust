@@ -1441,9 +1441,122 @@ const HEADER: &str = "unit                         source  faction   bucket     
 
 /// `farust art-audit [GAME_DIR] [--pkg DIR] [--units a,b|--pilots] [--faction F] [--no-fa]
 /// [--fa-rows] [--json] [--check] [--thresholds FILE] [--write-thresholds FILE]`.
+/// Phase 189: art ids of the committed content units (`factions/*/units/*.bp`), sorted.
+pub fn content_art_ids(pkg: &Path) -> Result<Vec<String>, String> {
+    let mut ids = Vec::new();
+    let fdir = pkg.join("factions");
+    let factions = std::fs::read_dir(&fdir).map_err(|e| format!("{}: {e}", fdir.display()))?;
+    for f in factions.flatten() {
+        let Ok(units) = std::fs::read_dir(f.path().join("units")) else { continue };
+        for u in units.flatten() {
+            let name = u.file_name().to_string_lossy().into_owned();
+            if let Some(id) = name.strip_suffix(".bp") {
+                ids.push(id.to_string());
+            }
+        }
+    }
+    ids.sort();
+    Ok(ids)
+}
+
+/// Phase 189: `art-audit --textures` — per-channel PSNR of every shipped content texture
+/// against its uncompressed source (all mips of at least 16 px), with the importer's floors.
+pub fn texture_audit(
+    pkg: &Path,
+    units: Option<&BTreeSet<String>>,
+    faction: Option<&str>,
+    check: bool,
+) -> Result<(), String> {
+    let ids: Vec<String> = content_art_ids(pkg)?
+        .into_iter()
+        .filter(|id| units.is_none_or(|u| u.contains(id)))
+        .filter(|id| faction.is_none_or(|f| id.starts_with(f)))
+        .collect();
+    let threads = crate::jobs::default_thread_count().min(8);
+    let rows =
+        crate::jobs::par_map_ordered(&ids, threads, |_, id| crate::asset_import::committed_texture_quality(pkg, id));
+    // (faction, map, channel) -> [(worst PSNR, mean abs error)] per unit.
+    type ChannelKey = (String, &'static str, &'static str);
+    let mut by_channel: BTreeMap<ChannelKey, Vec<(f64, f64)>> = BTreeMap::new();
+    let mut fails = Vec::new();
+    println!(
+        "art-audit --textures: floors {:.0} dB colour / {:.0} dB team mask / {:.0} dB normal (worst of mip 0 and every mip >= {} px)",
+        crate::asset_import::PSNR_FLOOR_COLOR,
+        crate::asset_import::PSNR_FLOOR_TEAM,
+        crate::asset_import::PSNR_FLOOR_NORMAL,
+        crate::asset_import::QUALITY_MIN_MIP
+    );
+    let exceptions = crate::asset_import::uncompressed_albedo_ids(
+        &pkg.join("src").join(crate::asset_import::UNCOMPRESSED_ALBEDO_LIST),
+    )
+    .unwrap_or_default();
+    if !exceptions.is_empty() {
+        println!(
+            "albedo shipped uncompressed (src/{}): {}",
+            crate::asset_import::UNCOMPRESSED_ALBEDO_LIST,
+            exceptions.join(", ")
+        );
+    }
+    println!("{:<34} {:>8} {:>8} {:>8} {:>8}  worst channel", "unit", "albedo", "spec", "team", "normal");
+    for (id, r) in ids.iter().zip(rows) {
+        let q = match r {
+            Ok(q) => q,
+            Err(e) => {
+                fails.push(format!("{id}: {e}"));
+                continue;
+            }
+        };
+        let fac = id.split('_').next().unwrap_or("").to_string();
+        let worst = |pred: &dyn Fn(&crate::asset_import::ChannelQuality) -> bool| {
+            q.channels.iter().filter(|c| pred(c)).map(|c| c.psnr.min(c.worst_mip)).fold(f64::INFINITY, f64::min)
+        };
+        let f = |v: f64| if v.is_finite() { format!("{v:.1}") } else { "exact".into() };
+        let low = q
+            .channels
+            .iter()
+            .min_by(|a, b| (a.psnr.min(a.worst_mip) - a.floor).total_cmp(&(b.psnr.min(b.worst_mip) - b.floor)))
+            .map(|c| format!("{} {} {:.1} (mae {:.2})", c.map, c.channel, c.psnr.min(c.worst_mip), c.mean_abs))
+            .unwrap_or_default();
+        println!(
+            "{:<34} {:>8} {:>8} {:>8} {:>8}  {low}",
+            id,
+            f(worst(&|c| c.map == "albedo")),
+            f(worst(&|c| c.map == "spec_team" && c.channel != "team")),
+            f(worst(&|c| c.channel == "team")),
+            f(worst(&|c| c.map == "normal")),
+        );
+        for c in &q.channels {
+            by_channel.entry((fac.clone(), c.map, c.channel)).or_default().push((c.psnr.min(c.worst_mip), c.mean_abs));
+            if !c.pass() {
+                fails.push(format!("{id}: {} {} {:.1} dB < {:.0}", c.map, c.channel, c.psnr.min(c.worst_mip), c.floor));
+            }
+        }
+    }
+    println!("per faction and channel: min / median PSNR (dB), max mean abs error (8-bit steps)");
+    for ((fac, map, ch), mut v) in by_channel {
+        v.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mae = v.iter().map(|x| x.1).fold(0.0, f64::max);
+        let f = |x: f64| if x.is_finite() { format!("{x:.1}") } else { "exact".into() };
+        println!("  {fac:<9} {map:<9} {ch:<6} {:>6} / {:>6}  mae {mae:.2}", f(v[0].0), f(v[v.len() / 2].0));
+    }
+    println!(
+        "textures: {}/{} units pass",
+        ids.len() - fails.iter().map(|f| f.split(':').next()).collect::<BTreeSet<_>>().len(),
+        ids.len()
+    );
+    for f in &fails {
+        println!("  FAIL {f}");
+    }
+    if check && !fails.is_empty() {
+        return Err(format!("art-audit --textures: {} channel(s) below the compression floor", fails.len()));
+    }
+    Ok(())
+}
+
 pub fn cmd_art_audit(args: &[String]) -> Result<(), String> {
-    let usage = "usage: farust art-audit [GAME_DIR] [--pkg DIR] [--units ID,..|--pilots] [--faction F] [--no-fa] [--fa-rows] [--rim] [--json] [--check] [--thresholds FILE] [--write-thresholds FILE]";
+    let usage = "usage: farust art-audit [GAME_DIR] [--pkg DIR] [--units ID,..|--pilots] [--faction F] [--no-fa] [--fa-rows] [--rim] [--json] [--check] [--thresholds FILE] [--write-thresholds FILE] [--textures]";
     let mut game_dir = None;
+    let mut textures = false;
     let mut pkg = PathBuf::from("content/farust-content");
     let (mut json, mut check, mut no_fa, mut fa_rows, mut pilots) = (false, false, false, false, false);
     let (mut units, mut faction, mut th_file, mut write_th) = (None::<BTreeSet<String>>, None::<String>, None, None);
@@ -1459,6 +1572,8 @@ pub fn cmd_art_audit(args: &[String]) -> Result<(), String> {
             "--no-fa" => no_fa = true,
             "--fa-rows" => fa_rows = true,
             "--pilots" => pilots = true,
+            // Phase 189: block-compression error of the shipped textures against their sources.
+            "--textures" => textures = true,
             // Phase 188: content units scored with the rim light at full (darkest-ground) weight.
             "--rim" => {
                 CONTENT_RIM.store(crate::content_look::rim_weight(1.0).to_bits(), std::sync::atomic::Ordering::Relaxed)
@@ -1474,6 +1589,9 @@ pub fn cmd_art_audit(args: &[String]) -> Result<(), String> {
             a => return Err(format!("art-audit: unknown flag {a}\n{usage}")),
         }
         i += 1;
+    }
+    if textures {
+        return texture_audit(&pkg, units.as_ref(), faction.as_deref(), check);
     }
     let stored = match &th_file {
         Some(p) => Thresholds::parse(&std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?)?,
