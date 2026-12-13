@@ -4421,10 +4421,14 @@ fn content_unit_assets(
         let (norm_offset, norm_scale) = normalization_for_bounds(b.min, b.max, span);
         let span_raw = raw_mesh_span(b.min, b.max);
         let max_speed = utype.speed_per_tick as f32 / crate::sim::SCALE as f32 * crate::sim::TICK_HZ as f32;
+        // Phase 190: content land hover units (Lattice drones, Rustborn hopper) declare
+        // `RULEUMT_Hover`; they used to be drawn as land units sitting on the ground.
+        let hover = utype.motion.motion_kind == crate::skirmish::MotionKind::Hover;
         let motion_type = match utype.domain {
             NavDomain::Air => "RULEUMT_Air",
             NavDomain::Naval => "RULEUMT_Water",
             _ if utype.role.is_structure() => "RULEUMT_None",
+            _ if hover => "RULEUMT_Hover",
             _ => "RULEUMT_Land",
         };
         // The move clip plays at its authored speed when the unit runs at `MaxSpeed`.
@@ -4447,6 +4451,9 @@ fn content_unit_assets(
         match utype.domain {
             NavDomain::Air => fx.motion_kind = MotionAnimKind::FlightModel,
             NavDomain::Naval => fx.motion_kind = MotionAnimKind::NavalModel,
+            // Phase 190: hover hulls ride the hover model (lift, bob, banking) even when they
+            // have a move clip (the clip keeps playing from the sim's `moving` flag).
+            _ if hover && !utype.role.is_structure() => fx.motion_kind = MotionAnimKind::HoverModel,
             _ if !utype.role.is_structure()
                 && fx.motion_kind != MotionAnimKind::HoverModel
                 && rig.controls.wheel_bones.is_empty()
@@ -4515,6 +4522,13 @@ fn content_unit_assets(
             rig.walk_clip_slip = Some(slip);
             rig.walk_foot_bones = feet;
         }
+        // Phase 190: `Physics.Elevation` in template units (the content template spans the
+        // unit's world size, so template units are world units before `render_scale`).
+        let hover_elevation = if fx.motion_kind == MotionAnimKind::HoverModel {
+            utype.motion.hover_elevation as f32 / crate::sim::SCALE as f32
+        } else {
+            0.0
+        };
         let audit = UnitLodAudit {
             id: id.clone(),
             loaded_levels: 1,
@@ -4535,7 +4549,7 @@ fn content_unit_assets(
                 fx,
                 half_ext,
                 ground,
-                hover_elevation: 0.0,
+                hover_elevation,
                 idle,
                 idle_res,
                 mesh_extents: [None; 3],
@@ -9638,6 +9652,34 @@ mod tests {
         // Units without `wheel_*` bones keep their clip-driven motion.
         let (_, thornback) = assets.iter().find(|(id, _)| id == "BLOOM_THORNBACK").expect("thornback assets");
         assert!(thornback.rig.as_ref().is_some_and(|r| r.controls.wheel_bones.is_empty()));
+    }
+
+    /// Phase 190: content land hover units (Lattice drones, Rustborn hopper) render with the
+    /// hover model at their blueprint `Physics.Elevation` (they sat on the ground as land units).
+    #[test]
+    fn phase190_content_hover_units_render_as_hovers() {
+        let content_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("content/farust-content");
+        let m = crate::mods::Mod::load_dir(&content_dir).expect("content package loads");
+        let catalog = crate::skirmish::Catalog::from_roots_with_mods(
+            std::path::Path::new("/nonexistent"),
+            crate::faction::tests::synthetic_fa_roots(),
+            &[m],
+        )
+        .expect("synthetic catalog with content factions");
+        let assets = content_unit_assets(&catalog, &BTreeMap::new());
+        let mut hovers = 0;
+        for (id, a) in &assets {
+            let t = catalog.get(id).expect("asset type");
+            if t.motion.motion_kind != crate::skirmish::MotionKind::Hover || t.role.is_structure() {
+                continue;
+            }
+            hovers += 1;
+            assert_eq!(a.fx.motion_kind, MotionAnimKind::HoverModel, "{id}");
+            assert!((0.11..=0.5).contains(&a.hover_elevation), "{id} hover elevation {}", a.hover_elevation);
+        }
+        assert!(hovers >= 10, "content land hover units: {hovers}");
+        let (_, hopper) = assets.iter().find(|(id, _)| id == "RUSTBORN_HOPPER").expect("hopper assets");
+        assert_eq!(hopper.hover_elevation, 0.25);
     }
 
     /// Phase 188: the Clanker's `track_l` / `track_r` belts scroll; nothing else does.

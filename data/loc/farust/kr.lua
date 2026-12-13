@@ -2019,3 +2019,4 @@ tt.share.field="클릭 후 비율을 입력하고 Enter (왼쪽 / 오른쪽: -/+
 hud.score.col_share_m="질량 -/+"
 hud.score.col_share_e="에너지 -/+"
 coach.sum.sharing="팀 공유: 보냄 질량 {gm}, 에너지 {ge} · 받음 질량 {rm}, 에너지 {re}"
+hud.net.turn="턴"

@@ -1883,3 +1883,4 @@ tt.share.field="Anklicken, Prozentwert tippen und Enter drücken (Links / Rechts
 hud.score.col_share_m="MASSE -/+"
 hud.score.col_share_e="ENERG -/+"
 coach.sum.sharing="Teilen im Team: gegeben Masse {gm}, Energie {ge} · erhalten Masse {rm}, Energie {re}"
+hud.net.turn="ZUG"

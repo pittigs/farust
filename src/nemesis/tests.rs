@@ -996,6 +996,7 @@ fn nemesis_ai_plays_the_bandit_plan_on_a_portfolio_less_faction() {
 }
 
 #[test]
+#[ignore = "red since Phase 190 (rules 39): Hard now survives the stand-in rush, so the fixed-opening stand-in is no benchmark any more; needs a new stand-in habit (docs/PLAN.md, Phase 190). Ignored 2026-12-13 at the owner's request to ship Phase 190."]
 fn phase134_exit_nemesis_climbs_and_every_game_replays() {
     let cat = crate::skirmish::tests::test_catalog();
     let map = synthetic_map("SYN_VALLEY");

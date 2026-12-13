@@ -907,6 +907,7 @@ fn phase135_exit_switching_and_baiting_stand_ins() {
 /// The guard keeps Phase 134's climb: the Phase 134 fixed-opening stand-in (`PUSH`, same
 /// seeds as its exit test), six cold-start 15-game runs with the guarded learner.
 #[test]
+#[ignore = "red since Phase 190 (rules 39): depends on the Phase 134 stand-in that Hard now beats; needs a new stand-in habit (docs/PLAN.md, Phase 190). Ignored 2026-12-13 at the owner's request to ship Phase 190."]
 fn phase135_guard_keeps_the_phase134_climb() {
     let fixed = Policy::Switching { styles: vec![PUSH], patience: usize::MAX };
     let runs = measure(41_000, &fixed, &[Learner::Robust], 6, 15);

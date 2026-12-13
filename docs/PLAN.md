@@ -14574,3 +14574,441 @@ log:
   - `platform-proof run`: ok.
   - `balance-patch run balance/samples/sample-striker-v1.0.0 --synthetic`: all gates
     passed.
+
+### Phase 200 — Real network ping in the multiplayer status line (done 2026-12-13; protocol 34, rules 38 unchanged)
+
+**The report.** Two game sessions on one machine, connected directly on the local network,
+showed `PING` of about 100 ms. The owner: "this looks so much off".
+
+**What the old number measured.**
+- `AsyncLockstepBridge::spawn` timed `transport.exchange(pkt)`: from submitting the local
+  turn packet to receiving that turn's bundle. `format_status` printed it, smoothed, as
+  `PING`.
+- That is a *turn* latency. Each peer runs its own turn clock, and peers stay offset by up
+  to the input delay (2 turns = 600 ms) without ever stalling: the game that finished
+  loading first stays ahead. The peer ahead waits for the others' packets every turn.
+- **Breakdown on loopback** (`farust net-ping-check`, 300 ms turns, mean over turns 4–29):
+
+  | case | peer | old `PING` (now `TURN`) | wait for other peers | network + scheduling | real ping |
+  |---|---|---|---|---|---|
+  | TCP, client starts 100 ms late | host | 99.9 ms | 99.7 ms | 0.1 ms | 0.15 ms |
+  | | client | 0.2 ms | 0.0 ms | 0.2 ms | 0.24 ms |
+  | UDP, client 100 ms late | host | 100.1 ms | 99.8 ms | 0.3 ms | 0.19 ms |
+  | TCP, 3 players, last 250 ms late | host | 250.8 ms | 250.6 ms | 0.2 ms | 0.17 ms |
+  | TCP, nobody late | both | 0.2–0.5 ms | ≤ 0.1 ms | 0.1–0.4 ms | 0.15–0.20 ms |
+
+  So the owner's ~100 ms was the clock offset between the two sessions, shown on the peer
+  that is ahead. The network was well under a millisecond.
+
+**What is measured now, per transport.**
+- **Direct TCP, rendezvous relay, Steam.** All three carry the turn stream over a TCP byte
+  stream: the relay copies bytes, and Steam bridges a local TCP socket over Steam Datagram
+  Relay.
+  - When the turn stream starts, the link moves onto a `PingLink` (`src/net/ping.rs`). A
+    network reader thread takes every frame off the socket at once and answers an echo
+    request (`MSG_NET_PING` 40) immediately with a reply (`MSG_NET_PONG` 41) that echoes
+    the sender's timestamp. Turn frames go to the lockstep thread in order, through a
+    channel.
+  - A pinger thread sends one request per second. It starts after the first frame from the
+    peer arrives, so no request waits in a socket while the other side is still accepting
+    players or syncing.
+  - Samples go into the Karn/Jacobson estimator (smoothed RTT + mean deviation) that UDP
+    already used.
+  - Through the relay or Steam, the echo crosses the whole path, so the value is the
+    end-to-end round trip.
+  - The Steam networking link stats (`rtt_ms`, `transport_ping_ms` in `steam_net.rs`) are
+    not used. They cover the Steam Datagram Relay hop only, not the local bridge.
+- **UDP.** The reliable channel's smoothed RTT (acks are answered by the mux thread). The
+  board reads the channel's live counters (`UdpChannel::stats_handle`). No echo frames are
+  sent on UDP.
+- **Per-player values.**
+  - The host sends its per-link table (`MSG_NET_PINGS` 42: army, srtt, rttvar) after a
+    bundle, about once per second.
+  - A client's latency to another player is its own round trip to the host plus the host's
+    round trip to that player. That is the path every turn travels in the star topology.
+  - Live observers are clients and see the same values.
+- **Robustness.**
+  - A plain TCP or UDP link that reads link frames itself answers requests inline and
+    passes the table to the board. A link frame can never reach the turn decoder.
+  - Dropping a `PingLink` shuts the socket, as dropping a plain stream closes it.
+  - Measurement touches no sim state, no bundle and no hash.
+- **Not measured.**
+  - After a host migration the status line shows `--`: the migrated host's relay sends no
+    echo requests.
+  - Delayed-broadcast watchers have no link to measure and also show `--`.
+
+**Display.**
+- The status line is `NET A0 P2 PING 1MS TURN 98MS BUF 2/2 LAG 2`, with ` WAIT n` and
+  ` DROPPED n` as before.
+  - `PING` is the worst measured round trip to another player. It reads `<1MS` under half a
+    millisecond and `--` before the first sample.
+  - `TURN` is the old submit → bundle value.
+- `TURN` is a new loc key (`hud.net.turn`) in all eleven tables. The rest of the line was
+  and stays hard-coded (`loc-lint` does not scan it).
+- The ping is drawn in its own colour: the line's green up to 150 ms, the UI kit's gold
+  above, and the kit's "bad" colour above 300 ms (red; orange in colour-blind mode).
+- The three parts are measured with the font that draws them (`label_w`), so the line stays
+  right-aligned under the top-right pod. The longest possible line is ≤ 72 characters
+  (test).
+- **Score pod** (top right, players): each other human player's ping is shown in small type
+  left of their score, coloured the same way. The name column gives up 36 px only in
+  networked matches.
+- **Observer table, lobby.** The observer table gets no ping column: it has fixed columns
+  and snapshots, and a column would be a new layout. Observers see the worst player ping in
+  their status line. No lobby shows a ping today, so there was nothing to feed.
+
+**Adaptive input delay.**
+- It never used the inflated value:
+  - `LockstepHost::worst_rtt_stats` reads `PeerStream::rtt_stats`, which is the UDP
+    channel's ack RTT.
+  - TCP hosts (direct, lobby, code/relay) create the controller disabled.
+  - Mixed code hosts enable it only when a UDP peer joined, and count only UDP peers.
+- Left unchanged. TCP echo RTTs are *not* fed to it: that would turn on adaptive delay for
+  TCP games, a game-feel change.
+- **Follow-up, with numbers.** `compute_adaptive_delay` keeps 2 turns up to
+  `srtt + 2·rttvar` = 150 ms, 3 turns up to 300 ms, 4 turns up to 450 ms.
+  - Fed with the echo RTT, LAN and loopback TCP games stay at 2 turns.
+  - Fed with the old `TURN` value it would have raised a 100–250 ms offset game to 3
+    turns for nothing.
+  - Enabling it for TCP (and counting relayed TCP peers in mixed games) is a small change.
+    It needs its own play test.
+
+**Protocol.**
+- `PROTOCOL_VERSION` 33 → 34, with a doc entry in `src/net.rs` and the CHANGELOG heading.
+- Mixed versions are refused at the handshake. A v33 client decoding a v34 handshake fails
+  with "lockstep protocol mismatch: host v34, local v33" and sends the Phase 157 refusal
+  frame. The host logs "peer refused the match: …" and keeps the slot open. Steam lobbies
+  filter on `farust_proto`.
+- **This build does not connect to protocol-33 builds** (the owner's current game-night
+  build). It ships together with a server update.
+  - The rendezvous and relay node do not parse lockstep frames (the relay copies bytes), so
+    the new frames pass through an older server.
+  - The project rule still holds: the kokuria server must run the matching build.
+- Rules 38, replay header v11, save v3 and settings schema 20 are unchanged.
+  `sim-run --ticks 10000 --hash` = `35db8f2bd7a6faf2`.
+
+**Headless check.**
+- `farust net-ping-check [--link tcp|udp|relay] [--players N] [--turn-ms 300] [--turns 30]
+  [--netem delay=D] [--slow-peer-ms MS] [--expect-max-ms MS]`. It runs interactive-paced
+  peers (bridge worker, primed turns, own clock, per-frame polling) on loopback and prints
+  per peer: the real ping, per-player values, and `TURN` split into the wait for other
+  peers plus network/scheduling.
+- **Delay.** Applied each way: `--netem` on both UDP ends, or a byte-delaying proxy in front
+  of the TCP host.
+- **Relay.** Runs an in-process rendezvous and relay node.
+- `farust host/join --headless-ticks N` now also prints `lockstep <role> ping: worst …
+  (army …)` at the end.
+- **Measured** (300 ms turns):
+  - TCP with D = 40 ms: 80.5 ms on both peers.
+  - UDP with D = 40 ms: 87 ms.
+  - Relay: 0.2–0.4 ms (2 and 4 players).
+  - UDP, 3 players, D = 20 ms, slow third peer: 45–47 ms to the host. The clients see
+    89–90 ms to each other, through the host.
+
+**Tests** (`src/net/ping.rs`, `src/net/ping_check.rs`, `src/net.rs`):
+- frame codecs and tags;
+- far-player latency through the host;
+- levels and text;
+- a loopback pair with a 150 ms late peer: ping < 15 ms while the host's `TURN` is over
+  100 ms and explained by the wait;
+- D = 30 ms gives 2·D within tolerance at 100 ms and 300 ms turns;
+- UDP with D = 30 ms;
+- a slow third peer moves only `TURN`;
+- relayed links;
+- link frames never reach the turn stream, and dropping a pinged link closes it;
+- status-line text, thresholds and the longest line;
+- a paced real match over TCP stays in sync with pings flowing and both boards measure.
+
+**Files.**
+- New: `src/net/ping.rs`, `src/net/ping_check.rs`.
+- Changed: `src/net.rs`, `src/net/rejoin.rs`, `src/net/broadcast.rs`, `src/net_migrate.rs`,
+  `src/udp_transport.rs`, `src/hud.rs`, `src/hud_alerts.rs`, `src/main.rs`, the 11
+  `data/loc/farust/*.lua`, `docs/COMMANDS.md`, `docs/CHANGELOG.md`, `docs/PLAN.md`.
+- Not touched: the sim, `src/skirmish*`, replay, save, settings.
+
+**Unverified.**
+- Two real windows over a real LAN.
+- A Steam (SDR) match, and a match over the hosted relay.
+- The HUD colours and the score-pod column on screen. No UI snapshot covers a networked
+  session, so no snapshot changed.
+
+**Perf** (the baseline file was not re-baselined).
+- **Method.** Alternating A/B, 6 pairs, `taskset -c 0`, `perf-budget --rounds 1`. A is base
+  `39fc06c9`, B is head; separate binaries, same machine. Frame ms:
+
+  | scene | A min | A median | B min | B median | Δ min | Δ median | hash |
+  |---|---|---|---|---|---|---|---|
+  | `sim_battle` | 1.128 | 1.157 | 1.138 | 1.158 | +0.9 % | +0.1 % | same |
+  | `render_crowd` | 1.254 | 1.269 | 1.258 | 1.271 | +0.3 % | +0.2 % | same |
+  | `content_factions` | 0.977 | 1.000 | 0.992 | 1.014 | +1.6 % | +1.3 % | same |
+  | `menu_shell` | 4.409 | 4.603 | 4.612 | 4.663 | +4.6 % | +1.3 % | same |
+
+- **Gate.** `perf-budget --compare` passes. Peak heap is unchanged (−210 bytes at most). No
+  scene runs a networked session. The `menu_shell` minimum is a single fast base run; the
+  medians are within 1.3 %.
+
+**Checks** (all run in the foreground on the final tree):
+- `cargo fmt --all --check`: ok.
+- `cargo clippy --release --all-targets --locked -- -D warnings`: ok.
+- `FA_PATH=/nonexistent cargo test --release --locked`: 1 522 passed, 0 failed, 13 ignored.
+- `cargo build --release --locked`: ok. `cargo check --release --locked --features steam`:
+  ok.
+- With `FA_PATH=/nonexistent`:
+  - `sim-run --ticks 10000 --hash`: `35db8f2bd7a6faf2`.
+  - `loc-lint --strict --max 0`: 0.
+  - `loc-coverage --min 100`: 100 % in every language.
+  - `modding-ref --check`: up to date.
+  - `ui-audit --baseline docs/ui-audit/baseline.json`: no count above it.
+  - `ui-snapshots --check`: 486 within tolerance.
+  - `platform-proof run`: ok.
+
+### Phase 190 — Commander pathing and units inside construction sites (done 2026-12-13; rules 38 → 39)
+**Status.** Done on `t3/commander-pathing-build-sites` (branched from `f76e534`, rules 34),
+then merged with `roadmap-28-57` at `39fc06c9` and again at `4ea11245` (rules 38, protocol 34). Phase 190 is **rules 39**: legacy
+build `lb(38, 4ea11245, …)`, `base_rules = 39` under `balance/`; protocol, replay header,
+save and settings versions are unchanged. `sim-run --ticks 10000 --hash` is unchanged
+(`35db8f2bd7a6faf2`: the self-test has no structures). The two AI golden pins moved with
+Phase 190 (`ai.hard52_vs_normal_4242` `3ec3a211ef82bf93` → `4d53f0831cc8987f`,
+`ai.hard_vs_normal_4242` `aab91d9762e6cd5b` → `ed7bc288228c0d60`; rules 35–38 do not move
+them). The measurements below up to "Tests that moved" were taken on the branch before the
+merge: "rules 34" is the base and "rules 35" the Phase 190 rules (now 39). "On the merged
+tree" gives the re-measurements on rules 39.
+
+**Owner report** (8 hard AIs on SCMP_009, all 7 factions, rules 34): the ACU path-finds badly;
+units stand inside structures under construction; hover units shake and do not hover.
+
+**Reproduction** (headless, FA install, `FARUST_MODS=content/farust-content`; probes are
+`#[ignore]` tests in `src/skirmish/pathing190_tests.rs`):
+- `phase190_probe_scmp009_ai_commanders`: 8 hard AIs on SCMP_009, 7 seeds × 6000 ticks (the
+  first 10 minutes), commander counters per faction.
+- `phase190_probe_scripted_scenarios_scmp009`: UEF ACU through the map's densest prop field;
+  ACU and engineer build queues next to and under themselves; a tank crossing a started
+  factory site.
+- `phase190_probe_hover_block` / `phase190_probe_hover_jitter_scmp009`: 11 of each hover type
+  given the same Move every 6 s; every hover unit in an 8-army AI game (12 000 ticks).
+
+| commander counters, 7 seeds × 6000 ticks | rules 34 | rules 35 |
+| --- | --- | --- |
+| ticks with the centre inside a structure's FA footprint | 5 696 | 0 |
+| ticks inside a construction site (own site) | 18 028 (15 796) | 0 |
+| ticks moving / stalled (told to move, neither moved nor turned) | 70 036 / 3 579 | 73 792 / 3 179 |
+| reversals / re-plans | 739 / 1 083 | 1 073 / 911 |
+| distance travelled | 11 352 m | 11 366 m |
+| path length ÷ straight line, per leg: mean / worst | 114 % / 765 % | 130 % / 402 % |
+
+In rules 34 the commanders walked through buildings (footprint ticks: Lattice 1 922,
+Rustborn 2 045, Aeon 1 005), so their legs were short; in rules 35 they walk round them (mean
+leg 130 %), with fewer stalls and no leg worse than 402 %. No commander stalls for more than
+115 ticks in a game (rules 34: 134).
+
+| scripted scenario | rules 34 | rules 35 |
+| --- | --- | --- |
+| ACU through 74 props (80 m line) | 80 m, 483 ticks | same |
+| ACU queue: 4 generators + factory on / next to its spot | 125 ticks in a footprint, 124 in its own site; 800 ticks | 0 / 0; 835 ticks |
+| engineer queue: 4 generators | 250 / 249; 1 000 ticks | 0 / 0; 1 026 ticks |
+| tank across a started factory site (40 m line) | 15 ticks inside the site; 40 m, 132 ticks | 0; 45 m, 153 ticks |
+
+**Causes and fixes.** "FA" = taken from FA data or FA behaviour; "design" = farust's own rule.
+1. *Construction sites were not obstacles* (a site is a `BuildJob` on its builder until it
+   completes). A started site now blocks like the structure (FA: the frame is placed when
+   building starts). **FA.**
+2. *Builders built under themselves.* A builder standing on the site walks off to the nearest
+   free face within build reach before it starts (FA engineers step off the frame). Mobile
+   builders (Phase 32 eggs) and air builders are exempt. **FA** behaviour; the face choice is
+   design.
+3. *Units walked through buildings.* The path grid blocked only the 4 m cells whose centre a
+   skirt covered, so 1 × 1 / 2 × 2 buildings blocked nothing. Now:
+   - every structure blocks the cell under its centre and the cells whose centre lies within
+     its FA `Footprint` + 0.5 m (**FA** footprint; cell rule and clearance are design);
+   - ground units keep their centre `min(radius, 0.5 m)` outside every footprint. A unit
+     inside one is pushed to the nearest free face (FA pushes units off a placed building);
+     movers steer along the face toward the corner on the shorter way round
+     (`ObstacleView::slide`); crowd pushes never shove a unit in (**design**).
+   - A plain "nearest corner" steer flipped between two stacked buildings; walking the
+     perimeter both ways fixed it. Making 1 × 1 / 2 × 2 buildings steer-only (no cell of
+     their own) was tried twice and rejected: with perimeter steering, commander stalls went
+     from 3 179 to 10 193 and reversals from 1 073 to 3 135.
+4. *Detours for a 4 m step.* A builder at most 8 m outside build reach with a clear straight
+   line walks straight in instead of along the grid path (**design**). Without it the mean
+   leg was 124 % but distance travelled was 14 162 m; with it, 11 366 m.
+5. *Goal rewrite into buildings.* The Phase 28 goal rewrite now applies to walls only; units
+   whose target stands on a blocked cell walk to the nearest open cell, then close straight
+   up to the footprint (**design**).
+6. *Hover units shook in place.* A group move re-issued to where the block already stands
+   took its facing from the block's centroid, which flipped the formation 180° on every
+   re-issue (the AI re-issues every few seconds), so the whole block swapped sides. The block
+   now keeps its facing, and every member keeps the slot it holds. Rules 34: 542 m shuffled
+   and 285 rad turned in the pinned test; rules 35: 3.3 m and 3.8 rad (**design**; a farust
+   bug). In the hover-block probe (11 units, re-issue every 6 s, 60 s) every type moved
+   ~470–515 m in rules 34 (UAL0201 485 m); in rules 35 UAL0201 1.8 m, Hopper 1.0 m,
+   Lattice Ping 2.0 m, DAL0310 7.2 m, UAL0208 / XSL0208 27.8 m.
+7. *Rally crowds next to factories shook.* Fixing 3 moved more formation slots off buildings.
+   Stand-in slots could then land 0.5 m from a neighbour's slot, and a re-issue swapped units
+   between stand-ins. Stand-ins now avoid the cells of the command's other slots and are
+   handed out in slot order; a re-issue to where the block stands keeps each member on its slot
+   (rules 39: only for such in-place destinations, see "On the merged tree"). 24 tanks rallying on a
+   factory face, AttackMove re-issued every 6 s: rules 34 280 shake ticks and 1 308 m
+   shuffled; rules 35 without this 1 174 and 197 m; rules 35: 0 and 0 (**design**).
+   Units sent one by one to the same point still jostle; that is unchanged from rules 34
+   (identical numbers in both builds).
+8. *Hover units did not hover.* Content hover units (Lattice drones, Hopper, …) were rendered
+   as land units at elevation 0: the generators dropped `Physics.Elevation`. They render as
+   hovers now with the blueprint elevation (Hopper 0.25 m), and the generators emit it
+   (byte-identical units). **FA** data; presentation only.
+9. *Sealed-in armies.* With 1–8, the FA-vs-FA run drew many UEF games. Dense AI bases at a
+   map edge form pockets that building skirts seal off on the 4 m grid (rules 34 has them
+   too). A factory whose exit lies in such a pocket rolled its output into it; in SCMP_012
+   seed 1 (UEF vs Seraphim) 828 UEF land units were sealed in by 55:00 and the game drew. A
+   factory now rolls a unit off onto the nearest open cell of the largest connected part of
+   the map (rings up to 40 m) instead (**design**). Pocketed land units (open cell outside
+   the map's largest component), sampled every minute in 8 UEF games
+   (`phase190_probe_pockets`): rules 34 3 459 / 30 unit-samples for army 0 / 1 (peaks 163,
+   65, 29: whole rally crowds sealed in for the rest of the game); rules 35 53 / 38 (peak 5).
+   A pocket escape for units already inside (a breadth-first walk over open terrain to the
+   main component) was tried and dropped: 51 / 28, no measurable gain.
+
+Props are not a cause: farust props never block (`MapProp` has no blocking flag; the ACU's
+80 m walk through 74 props is a straight line). In FA, trees have `BlockPath = false` and most
+rocks `true` (186 of 334 prop blueprints). Blocking rocks are left for a later phase.
+
+**Hover shake in the AI game** (SCMP_009 seed 1, 12 000 ticks; shake = moved while staying
+within 1 m over 3 s): URL0103 2.4 % → 2.7 %, UEL0201 2.2 % → 1.4 %, UAL0201 4.0 % → 3.4 %,
+XSL0103 2.4 % → 2.7 %. The games differ, so this compares only the level; Lattice drones'
+~10 order changes per unit-minute are the AI's re-issues in both builds.
+
+**Pinned** (`src/skirmish/pathing190_tests.rs`, synthetic; the sim ones fail on rules 34):
+- `phase190_builders_walk_off_their_site_before_starting`
+- `phase190_started_sites_push_units_off_and_are_walked_around`
+- `phase190_small_buildings_block_and_columns_are_passed_without_stalls`
+- `phase190_reissued_group_move_keeps_the_block_still`
+- `phase190_rally_crowd_next_to_a_factory_stays_still`
+- `phase190_factory_output_never_rolls_off_into_a_sealed_pocket`
+- `phase190_hover_elevation_comes_from_the_blueprint`, and
+  `render_prep::phase190_content_hover_units_render_as_hovers`.
+
+**FA-vs-FA win rates** (`faction-balance --ai hard`, maps SCMP_012/013/016/019/023, both
+sides; 200 games per pairing and seed set, first-named faction's win %):
+
+| pairing | rules 34, seeds 1–20 / 21–40 | rules 35, seeds 1–20 / 21–40 | change (400 games) |
+| --- | --- | --- | --- |
+| UEF – UEF | 44.0 / 49.0 | 46.0 / 57.0 | +5.0 |
+| UEF – Cybran | 1.0 / 0.5 | 0.5 / 0.5 | −0.25 |
+| UEF – Aeon | 25.0 / 23.0 | 8.0 / 6.5 | **−16.75** |
+| UEF – Seraphim | 31.0 / 27.5 | 16.5 / 18.5 | **−11.75** |
+| Cybran – Aeon | 97.5 / 94.5 | 91.0 / 90.5 | −5.25 |
+| Cybran – Seraphim | 96.5 / 94.5 | 98.5 / 97.5 | +2.5 |
+| Aeon – Seraphim | 80.0 / 79.0 | 85.0 / 82.0 | +4.0 |
+
+The rules-34 seed sets differ by at most 5 points, so the UEF moves are real. No faction,
+unit or weapon data was changed to compensate. Why they move:
+- *Openings, not fights.* The hard AI's first five minutes hardly depend on the opponent or
+  the seed: a map and side give nearly the same opening every game, so the 200 games per
+  pairing rest on about ten openings per faction. The UEF losses sit in the openings whose
+  economy fell. Wins of UEF vs Aeon per map / side, seeds 1–20 and 21–40:
+  SCMP_016 army 1 16 → 0 and 18 → 0; SCMP_012 army 1 11 → 1 and 13 → 3; SCMP_019 army 0
+  5 → 0 and 5 → 0. The one UEF opening that improved, SCMP_019 army 1, went 0 → 3 and 0 → 2.
+  UEF's economy at 5:00 in those openings (`phase190_probe_builders`): SCMP_016 army 1, 40
+  units built and 10 extractors → 27 and 6; SCMP_012 army 1, 45 / 12 → 39 / 8; SCMP_023
+  army 1, 31 / 6 → 22 / 3. Over 30 UEF games: 37.6 units → 33.9, 8.5 extractors → 7.3,
+  mass income −10 %. Cybran's opening does not change (36.2 → 36.4 units). Aeon's and
+  Seraphim's fall by 2–9 %.
+- *Which fix.* Ablation (each Phase 190 part switched off in a scratch build; same 30
+  games): only switching off the builder walk-off (cause 2) brings UEF back (38.0 units,
+  8.8 extractors). Turning off the other parts one at a time — building cells, push-out,
+  steering, safe crowd push, straight build approach, roll-off — leaves UEF at 33.9–34.8 units.
+  The walk-off itself is cheap: about 30 ticks per commander and 12 per engineer in the
+  first five minutes. But it shifts when each structure starts (the first factory starts at
+  tick 34, not 8), and the hard AI's build order amplifies that. On SCMP_016 army 1, UEF
+  falls into an energy stall at 2:00, its hydrocarbon takes 2 000 ticks instead of about
+  900, and it stops expanding. The walk-off is FA behaviour and removes 15 796 ticks of
+  commanders building inside their own site, so it stays. Making the AI's opening robust
+  against such shifts is AI work for a later phase. UEF was already the weakest faction
+  (rules 26+ order Cybran ≈ Aeon ≫ Seraphim > UEF); it stays last, further behind.
+- *The other pairings* move the same way, in single openings that repeat on both seed sets:
+  - Cybran – Aeon: SCMP_019 army 0 19 → 14 and 19 → 12; SCMP_013 army 1 20 → 13 and 20 → 16.
+  - Aeon – Seraphim: SCMP_016 army 0 6 → 18 and 5 → 18; army 1 20 → 12 and 19 → 10.
+  - The UEF mirror shifts with UEF's army-0 and army-1 openings.
+- *Pockets are not the cause.* Pocketed units are rarer in rules 35 than in rules 34 (cause
+  9).
+
+**Tests that moved** (all emergent; nothing re-pinned by picking seeds):
+- `rendezvous_tournament` cup: mirror matches are decided by materiel at the tick limit.
+  At 240 ticks every match now draws, so the limit is 300; 240, 400 and 600 all drew.
+- Coach synthetic suite: the injected idle / overflow times for cases 3, 15, 19 and 20 move
+  inside the now shorter games (3 ends 04:51, 15 06:00, 19 05:28, 20 05:00).
+- `nemesis` climb tests stay **red**:
+  - `phase134_exit_nemesis_climbs_and_every_game_replays`: early 9 / 18 → 18 / 18, late
+    18 / 18 → 18 / 18, hard 8 / 15 → 15 / 15, so "hard stays near 50 %" fails;
+  - `phase135_guard_keeps_the_phase134_climb`: early 9 / 18 → 18 / 18, fails.
+  - `nemesis::micro::tests::learned_policy_plays_a_full_match_and_replays_from_its_header`:
+    rules 34 Nemesis wins at tick 5 828 (1 089 backsteps, 53 holds); rules 35 Hard wins at
+    4 578 and the policy takes no action. Fails.
+  In rules 34 the stand-in won by an early rush; the hard AI now keeps more of its units
+  (no unit is lost inside a site), so the stand-in loses every game.
+- Phase 126 `skirmish::field_tests::hard_ai_fields_the_conduit_gates_and_wells_with_the_income_for_it`
+  stays **red**: army 0 parks 581 units on the invulnerable enemy
+  commander, so no unit ever walks through a gate. Conduit at tick 25 290, 2 gates, 0
+  transits, 10 wells by tick 40 000. Rules 34 passes at about 33 610.
+
+**On the merged tree (rules 39, `roadmap-28-57` at `39fc06c9` merged in).**
+- *Merge.* Conflicts only in the rules / legacy / balance / golden version lines, the rules
+  doc and the docs. The coach and tournament edits from rules 35 were dropped and re-measured.
+- *Cost fix.* sim_battle (perf-budget, `taskset -c 0`) was +11.8 % (min) / +14.0 % (median)
+  against the roadmap head. Bisecting the branch put all of it on the keep-slot pick of
+  cause 7: it ran on every AI re-issue, also of far moves, where members kept stale slots,
+  left their formation and routed by flow fields (`flowfield.compute` 0 → 0.14 ms per tick).
+  It now runs only when the destination lies within the block's own extent (the test that
+  keeps the facing), the rally / hover-block case it was made for. Toggling off the
+  footprint push, steering, safe crowd push, straight approach, footprint cells or site
+  blocking moved sim_battle by at most 2 %. The golden pins and every Phase 190 pin are
+  unchanged by this.
+- *Perf A/B* against the roadmap head binary (6 alternating pairs, `taskset -c 0`, min /
+  median frame time; the owner's game was running, load average 10–25):
+  - sim_battle +3.5 % / +3.8 % (a quiet single run: 1.139 vs 1.106 ms, +3.0 %);
+  - content_factions +5.3 % / +5.7 %;
+  - render_crowd +0.1 % / +0.1 %;
+  - menu_shell +0.4 % / 0.0 %;
+  - heap and load times are flat or lower.
+- *UEF on the merged tree* (`faction-balance --ai hard`, seeds 1–10, 100 games per pairing,
+  roadmap head → rules 39): UEF – Aeon 41 % → 36 %, UEF – Seraphim 17 % → 17 %. The opening
+  collapse measured on rules 35 is gone with Phase 196's `power_tech`, so no AI change was
+  made. The per-side split still moves (UEF – Aeon army 0 30 % → 40 %, army 1 52 % → 32 %):
+  openings still re-roll per map and side.
+- *Tests on the merged tree:*
+  - The field gate test and the Nemesis micro test pass again: the rules 36–38 AI and
+    content changes re-rolled those games.
+  - `rendezvous::tournament_srv::tests::eight_player_headless_bracket_runs_to_a_champion`:
+    the cup's tick limit is 300 again (240 drew every mirror match).
+  - Coach synthetic suite: cases 15, 19 and 20 end sooner (06:49, 07:40, 05:52). Their idle
+    windows start at 01:00, 01:30 and 01:00, and their overflow windows at 04:00, 04:30 and
+    04:00.
+  - Still **red**: `phase134_exit_nemesis_climbs_and_every_game_replays` (hard control
+    15 / 15, Nemesis early 18 / 18 and late 18 / 18) and `phase135_guard_keeps_the_phase134_climb`
+    (early 18 / 18). Not a broken side.
+    - In seed 41 000 on the roadmap head, the stand-in's first wave (7 tanks) kills hard's
+      commander at tick 1 892: it keeps building a generator under fire, with one armed unit
+      left.
+    - On rules 39 hard has 10 armed units at tick 1 400 (head: 7), its commander pulls back,
+      and the wave dies.
+    - The stand-in's own script runs the same in both builds (same structures, tanks and wave
+      times; its two dropped point defences collide with its own buildings in both).
+    - So hard's early game got stronger against the scripted rush.
+  - The Phase 152 precedent is to re-tune the stand-in only. `standin134_sweep` plus the full
+    test over 25 stand-in configs (wave 4–8, 0–2 expansion extractors, 0–9 point defences,
+    a third factory or extractor, waves aimed at expansions / split, artillery, no opening
+    point defence) found configs with hard near 50 %. Examples: wave 7 with 2 extractors
+    6 / 15; wave 6 with 2 extractors and 6 point defences 5 / 15; wave 8 with 2 extractors
+    10 / 15. But Nemesis does not climb against any of them (late 1–10 / 18, never ≥ 80 %).
+    Nemesis learned to beat the rush habit, which hard now handles by itself. Re-pinning
+    therefore loses the test's intent. The tests are left unchanged and red for an owner
+    decision, e.g. a new stand-in habit for Nemesis to learn.
+- *Other checks on the merged tree:*
+  - `balance-patch run balance/samples/sample-striker-v1.0.0 --synthetic` fails one gate:
+    "tuned hard AI keeps its edge over hard52", 75.0 % → 62.5 % over 12 mirror games, i.e.
+    1.5 games. The roadmap head passes it at 70.8 % → 70.8 %. No AI or data was changed to
+    pass it.
+  - `ui-audit` passes. On the rules-39 build before the cost fix, the Analysis screen's
+    fixture game (`analysis_screen_fixture`, a simulated replay) produced a longer summary
+    line that clipped at 600 px in es / pl / cz. The line sits at that edge, so the next sim
+    change can clip it again; the layout lives in `src/menu`, outside this phase.
+

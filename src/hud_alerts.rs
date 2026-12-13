@@ -432,6 +432,9 @@ pub struct ArmyScoreEntry {
     pub score: i64,
     pub defeated: bool,
     pub is_human: bool,
+    /// Phase 200: measured network round trip to this player (networked matches; other
+    /// players only).
+    pub ping_ms: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -476,6 +479,7 @@ impl ScorePodView {
         let near_cap = unit_cap > 0 && units_current as u32 * 10 >= unit_cap * 9;
         // In spectate mode the detailed observer table already occupies top-right.
         let collapsed = session.spectate || session.top_bar.score_collapsed;
+        let pings = session.net.as_ref().map(|n| n.player_pings()).unwrap_or_default();
         let mut armies: Vec<ArmyScoreEntry> = session
             .world
             .armies()
@@ -487,6 +491,7 @@ impl ScorePodView {
                 score: compute_army_score(session, a.id),
                 defeated: a.defeated,
                 is_human: !session.spectate && a.id == session.human_army,
+                ping_ms: pings.get(&a.id).copied(),
             })
             .collect();
         // Put the player's army first, then rivals sorted by descending score.
