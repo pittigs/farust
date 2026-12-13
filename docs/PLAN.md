@@ -15289,7 +15289,7 @@ the nearest enemy strategic-defence structure (the sim's intercept event names n
 UEF 20, Aeon 40, Cybran 20, Seraphim 45 particles; a few metres wide, ≈1–2 s.
 
 **Content factions (own looks, procedural, for the owner's check).** Bloom
-(`bloom_rot_seed_silo`, 60000 to 26 m): a sap-green flash and 12 s ground light, a spore
+(`bloom_rot_seed_silo`, 60000 to 26 m): a sap-green flash and 6 s ground light, a spore
 burst thrown up and out, then a purple-brown rot cloud that settles and lingers. Lattice
 (`lattice_cascade_silo`, CascadeEMP 14000 to 40 m): a short cyan-white flash, a light pillar
 of thin glows and crystal glints, gone in ≈3 s. Rustborn (`rustborn_dirty_bomb_silo`, 60000
