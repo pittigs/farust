@@ -32,4 +32,4 @@ shader.decal_shadows_off = fdb44c4968236615
 # Phase 140: shader.instanced re-pinned (FA ComputeLight); Phase 146: shader.terrain and shader.decal re-pinned
 # (FA terrain light); Phase 159: shader.instanced re-pinned (per-faction construction build-up).
 # rules 30 -> 31 (2026-12-10, on f7aa732): ai.hard52_vs_normal_4242 was f9502286a3d8983f, ai.hard_vs_normal_4242 was 6458c9db98840f4c
-# rules 34 -> 35 (2026-12-13, on 807a5dda, Phase 190: structures and started sites block their footprints, movers steer round them, builders step off and take a straight last approach, group-move stand-ins stay apart, factory roll-offs never land in sealed pockets): ai.hard52_vs_normal_4242 was 3ec3a211ef82bf93, ai.hard_vs_normal_4242 was aab91d9762e6cd5b
+# rules 38 -> 39 (2026-12-13, Phase 190 merged onto roadmap 39fc06c9, pins unchanged by rules 35-38; Phase 190: structures and started sites block their footprints, movers steer round them, builders step off and take a straight last approach, group-move stand-ins stay apart, factory roll-offs never land in sealed pockets): ai.hard52_vs_normal_4242 was 3ec3a211ef82bf93, ai.hard_vs_normal_4242 was aab91d9762e6cd5b

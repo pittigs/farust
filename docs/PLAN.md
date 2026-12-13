@@ -14576,14 +14576,16 @@ log:
     passed.
 
 ### Phase 190 — Commander pathing and units inside construction sites (done 2026-12-13; rules 38 → 39)
-**Status.** Done on `t3/commander-pathing-build-sites` (base `f76e534`). Rules 34 → 35, legacy
-build `lb(34, f76e534, …)`, `base_rules = 35` under `balance/`. `sim-run --ticks 10000 --hash`
-is unchanged (`35db8f2bd7a6faf2`: the self-test has no structures). The two AI golden pins
-moved (`ai.hard52_vs_normal_4242` `3ec3a211ef82bf93` → `4d53f0831cc8987f`,
-`ai.hard_vs_normal_4242` `aab91d9762e6cd5b` → `ed7bc288228c0d60`): every game with structures
-changes. Four emergent tests stay red and were not re-pinned: the three `nemesis` climb /
-replay tests and the Phase 126 field gate test (see "Tests that moved"). UEF falls further
-behind in FA-vs-FA (see "FA-vs-FA win rates"). Both are for the owner to decide.
+**Status.** Done on `t3/commander-pathing-build-sites` (branched from `f76e534`, rules 34),
+then merged with `roadmap-28-57` at `39fc06c9` (rules 38). Phase 190 is **rules 39**: legacy
+build `lb(38, 39fc06c9, …)`, `base_rules = 39` under `balance/`; protocol, replay header,
+save and settings versions are unchanged. `sim-run --ticks 10000 --hash` is unchanged
+(`35db8f2bd7a6faf2`: the self-test has no structures). The two AI golden pins moved with
+Phase 190 (`ai.hard52_vs_normal_4242` `3ec3a211ef82bf93` → `4d53f0831cc8987f`,
+`ai.hard_vs_normal_4242` `aab91d9762e6cd5b` → `ed7bc288228c0d60`; rules 35–38 do not move
+them). The measurements below up to "Tests that moved" were taken on the branch before the
+merge: "rules 34" is the base and "rules 35" the Phase 190 rules (now 39). "On the merged
+tree" gives the re-measurements on rules 39.
 
 **Owner report** (8 hard AIs on SCMP_009, all 7 factions, rules 34): the ACU path-finds badly;
 units stand inside structures under construction; hover units shake and do not hover.

@@ -7258,7 +7258,8 @@ impl Skirmish {
             // the block around and sent each member through it (the "shaking" hover block).
             let cols = isqrt(members.len() as i128).max(1) + 1;
             let near = cols * spacing / 2 + spacing;
-            let fwd = if dist_sq(centre, dest) <= (near as i128) * (near as i128) {
+            let in_place = dist_sq(centre, dest) <= (near as i128) * (near as i128);
+            let fwd = if in_place {
                 // The block's last facing (lowest member id that has one), else the mean hull
                 // heading.
                 let kept = members.iter().find_map(|id| self.units[id].block_facing);
@@ -7289,9 +7290,11 @@ impl Skirmish {
                     (!g.is_blocked(c.0, c.1)).then_some(c)
                 })
                 .collect();
-            // Phase 190 (rules 35): stand-ins are handed out in slot order (not member order) and
-            // a member already holding (or standing on) one of the command's final slots keeps
-            // it, so the AI re-issuing the same move does not swap units between stand-ins.
+            // Phase 190 (rules 39): stand-ins are handed out in slot order (not member order) and,
+            // for a destination within the block's own extent (a gather / rally re-issued where
+            // the block stands), a member already holding (or standing on) one of the command's
+            // final slots keeps it, so the AI re-issuing the same move does not swap units
+            // between stand-ins. Moves elsewhere hand out slots by layout as before.
             let n = raw.len();
             let mut by_slot: Vec<usize> = (0..n).collect();
             by_slot.sort_by_key(|&i| (raw[i].1, raw[i].0));
@@ -7302,7 +7305,7 @@ impl Skirmish {
                 finals[i] = self.reachable_goal_avoiding(id, p, &mut taken, &reserved);
             }
             let mut pick: Vec<Option<usize>> = vec![None; n];
-            if !queue {
+            if !queue && in_place {
                 let mut free = vec![true; n];
                 let near = (spacing / 2) as i128;
                 for (k, &(id, _)) in raw.iter().enumerate() {
