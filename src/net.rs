@@ -4542,6 +4542,62 @@ pub(crate) mod tests {
         assert_eq!(peers[0].0.state_hash(), peers[1].0.state_hash());
     }
 
+    /// Phase 199: a Fortress AI slot (state, rings and crew planned on every peer) stays
+    /// in sync over the lockstep loopback, beside a hard one.
+    #[test]
+    fn fortress_ai_slot_stays_in_lockstep() {
+        use crate::skirmish_ai::Difficulty;
+        let hs = handshake(2, 4, 42, 0);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let hs_host = hs.clone();
+        let host_t =
+            std::thread::spawn(move || LockstepHost::accept_players(listener, &hs_host, &mut |_, _| {}).unwrap());
+        let (client, hs_c) = LockstepClient::connect_retry(&addr, Duration::from_secs(10)).unwrap();
+        let host = host_t.join().unwrap();
+        let levels = [(2, Difficulty::Fortress), (3, Difficulty::Hard)];
+        let core_for = |hs: &Handshake| {
+            let w = world(&hs.setups, hs.seed);
+            let mut core = LockstepCore::from_handshake(&w, hs);
+            core.set_ai_levels(&levels);
+            core
+        };
+        let mut peers = vec![
+            (world(&hs.setups, hs.seed), AsyncLockstepBridge::spawn(Box::new(host)), core_for(&hs)),
+            (world(&hs_c.setups, hs_c.seed), AsyncLockstepBridge::spawn(Box::new(client)), core_for(&hs_c)),
+        ];
+        assert_eq!(peers[0].2.shared_ai_difficulty(2), Some(Difficulty::Fortress));
+        for (w, b, core) in &mut peers {
+            for p in core.prime(w) {
+                b.submit(p).unwrap();
+            }
+        }
+        let ticks = 1_500;
+        for _ in 0..ticks {
+            for (w, b, core) in &mut peers {
+                loop {
+                    match core.tick(w) {
+                        TickOutcome::Stalled => {
+                            let (bundle, _) = b.recv_timeout(Duration::from_secs(5)).expect("bundle").expect("ok");
+                            core.receive(bundle).unwrap();
+                        }
+                        TickOutcome::Stepped(pkts) | TickOutcome::Paused(pkts) => {
+                            for p in pkts {
+                                b.submit(p).unwrap();
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+            assert_eq!(peers[0].0.state_hash(), peers[1].0.state_hash(), "desync at tick {}", peers[0].0.tick());
+        }
+        assert_eq!(peers[0].0.tick(), ticks);
+        // The Fortress slot actually played: it owns more than its starting units.
+        let owned = peers[0].0.units().filter(|u| u.army == 2 && u.alive).count();
+        assert!(owned > 3, "fortress slot built nothing ({owned} units)");
+    }
+
     // ----- Phase 21 match session -------------------------------------------------------
 
     type Hook = Box<dyn FnMut(&mut LockstepCore, &Skirmish) -> bool + Send>;

@@ -563,3 +563,32 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Phase 199 content smoke (CI has no FA data): a Fortress plays each original content
+    /// faction against hard on the synthetic three-faction arena, plans its rings, builds
+    /// defences and stays deterministic.
+    #[test]
+    fn fortress_plays_the_content_factions() {
+        let (map, catalog, _) = crate::platform_proof::build_content_three_factions_map_and_catalog().unwrap();
+        for faction in ["bloom", "lattice", "rustborn"] {
+            let fi = catalog.faction_index(faction).unwrap();
+            let run = || {
+                let setups = Skirmish::on_map_setups(&map, &[(0, fi), (1, fi)]).unwrap();
+                let mut w =
+                    Skirmish::new(catalog.clone(), map.grid.clone(), map.size, map.mass_points.clone(), &setups, 5)
+                        .unwrap();
+                w.attach_map(&map);
+                play(w, &[Difficulty::Fortress, Difficulty::Hard], 9_000, false, true)
+            };
+            let g = run();
+            let [built, ..] = g.side[0].fort.expect("fortress stats");
+            assert!(built >= 2, "{faction}: built {built}\n{}", g.base_report.unwrap_or_default());
+            assert!(g.side[1].fort.is_none(), "hard carries no fortress state");
+            assert_eq!(run().hash, g.hash, "{faction}: deterministic");
+        }
+    }
+}

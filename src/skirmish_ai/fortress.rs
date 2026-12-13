@@ -364,18 +364,18 @@ pub fn priority(ring: Ring, def: Def, main: bool, rebuild: bool, attacked: bool)
         (Ring::Outer, Def::Pd1 | Def::Aa1) => 15,
         (Ring::Inner, Def::Pd1) => 18,
         (Ring::Outpost, Def::Pd1) => 20,
-        (Ring::Outpost, Def::Aa1) => 25,
-        (Ring::Firebase, Def::Shield2) => 26,
-        (Ring::Firebase, Def::Arty2) => 27,
-        (Ring::Firebase, Def::Radar | Def::Pd2) => 28,
+        (Ring::Outer, Def::Pd2 | Def::Aa2) => 22,
+        (Ring::Firebase, Def::Shield2) => 24,
+        (Ring::Firebase, Def::Arty2) => 25,
+        (Ring::Firebase, Def::Radar | Def::Pd2) => 26,
+        (Ring::Outer, Def::Shield2) => 27,
+        (Ring::Core, Def::Shield2) => 28,
         (Ring::Outer, Def::Wall) => 29,
-        (Ring::Outer, Def::Pd2 | Def::Aa2) => 30,
-        (Ring::Firebase, _) => 31,
-        (Ring::Outer, Def::Shield2) => 32,
-        (Ring::Core, Def::Shield2) => 33,
-        (Ring::Outer, Def::Tmd) => 34,
+        (Ring::Firebase, _) => 30,
+        (Ring::Outer, Def::Tmd) => 31,
+        (Ring::Outer, Def::Arty2) => 32,
+        (Ring::Outpost, Def::Aa1) => 33,
         (Ring::Inner, Def::Aa2) => 35,
-        (Ring::Outer, Def::Arty2) => 36,
         (Ring::Core, Def::EngStation) => 38,
         (Ring::Outpost, Def::Pd2) => 40,
         (Ring::Outpost, Def::Shield2) => 42,
@@ -534,6 +534,12 @@ pub fn approach_path(grid: &PathGrid, home: (i64, i64), enemy: (i64, i64)) -> Op
     let mut pts = res.waypoints;
     pts.reverse();
     pts.insert(0, home);
+    // A search that gave up next to the base (blocked start cell, partial result) is no
+    // approach: the caller falls back to the straight line.
+    let reach = pts.iter().map(|p| d2(*p, home)).max().unwrap_or(0);
+    if reach * 4 < d2(enemy, home) {
+        return None;
+    }
     Some(pts)
 }
 
@@ -936,10 +942,10 @@ impl Smart {
             }
         }
         // Then idle engineers (lowest ids) fill the crew.
-        let mut cands: Vec<(bool, u8, UnitId)> = engs
+        let mut cands: Vec<(std::cmp::Reverse<u8>, bool, UnitId)> = engs
             .iter()
             .filter(|e| allowed(e) && !f.crew.contains(&e.id))
-            .map(|e| (!is_idle(e), e.tier, e.id))
+            .map(|e| (std::cmp::Reverse(e.tier.min(2)), !is_idle(e), e.id))
             .collect();
         cands.sort();
         for (_, _, id) in cands {
@@ -1432,8 +1438,19 @@ impl Smart {
         let attacked = f.last_hit > 0 && tick < f.last_hit + c.attack_window as u64;
         let crew: Vec<&Unit> = v.engineers.iter().copied().filter(|e| f.crew.contains(&e.id)).collect();
         // Tech first: no new slot during a mass stall, or while a factory upgrade needs the mass.
+        // Tech and economy first: at most `cap` new defences under construction at once —
+        // one per 15 mass/s, halved in a mass stall, one while a factory upgrade needs the
+        // mass (unless attacked). Rebuilds are not capped.
         let upgrading_fac = v.factories.iter().any(|x| upgrading(x));
-        let tech_hold = !attacked && upgrading_fac && v.mass < 250 * U;
+        let tech_hold = !attacked && upgrading_fac && v.mass < 100 * U && v.inc_m_s() < 40;
+        let mut cap = 1 + (v.inc_m_s() / 15).max(0) as usize;
+        if v.mass_stall() {
+            cap = cap.div_ceil(2);
+        }
+        if tech_hold {
+            cap = 1;
+        }
+        let mut pending = f.slots.iter().filter(|s| s.issued > 0 && s.unit.is_none() && !s.rebuild).count();
         let mut order: Vec<(u32, std::cmp::Reverse<i64>, usize)> = f
             .slots
             .iter()
@@ -1446,7 +1463,8 @@ impl Smart {
             })
             .collect();
         order.sort();
-        let mut next = 0usize;
+        // Slots handed out (or found unplaceable) this think.
+        let mut taken: BTreeSet<usize> = BTreeSet::new();
         let mut assists: BTreeMap<UnitId, Vec<UnitId>> = BTreeMap::new();
         for e in crew {
             if !out.room() {
@@ -1460,9 +1478,10 @@ impl Smart {
             let ep = pos(e);
             // 1. + 3. Rebuilds come first in `order`, then new slots by priority.
             let mut issued = false;
-            while next < order.len() {
-                let (prio, _, si) = order[next];
-                next += 1;
+            for &(prio, _, si) in &order {
+                if taken.contains(&si) {
+                    continue;
+                }
                 let s = &f.slots[si];
                 let Some(Some(ty)) = f.types.get(&s.def).cloned() else { continue };
                 let Some(t) = v.w.catalog().get(&ty) else { continue };
@@ -1471,7 +1490,7 @@ impl Smart {
                 }
                 let cost = (t.cost_mass / SCALE).max(1);
                 let rebuild = prio == 0;
-                if !rebuild && (v.mass_stall() || tech_hold) {
+                if !rebuild && pending >= cap {
                     continue;
                 }
                 let credit = if rebuild { c.allowance } else { 0 };
@@ -1484,6 +1503,7 @@ impl Smart {
                 } else {
                     self.find_site(v, &ty, want, 5)
                 };
+                taken.insert(si);
                 let Some(site) = site else { continue };
                 let items = vec![(ty.clone(), site)];
                 self.issue_builds(v, e.id, items, out);
@@ -1494,6 +1514,9 @@ impl Smart {
                 s.builder = Some(e.id);
                 s.cost = cost;
                 f.stats.def_spent += cost;
+                if !rebuild {
+                    pending += 1;
+                }
                 issued = true;
                 break;
             }
@@ -1523,7 +1546,18 @@ impl Smart {
                 }
                 continue;
             }
-            // 4. Reclaim what died at the walls.
+            // 4. Help a crew build nearby (tiered builds go faster), else reclaim what
+            // died at the walls.
+            let crew_build = v
+                .engineers
+                .iter()
+                .filter(|b| b.id != e.id && f.crew.contains(&b.id) && b.build.is_some() && d2(pos(b), ep) <= sq(60 * U))
+                .min_by_key(|b| (d2(pos(b), ep), b.id))
+                .map(|b| b.id);
+            if idle && let Some(t) = crew_build {
+                assists.entry(t).or_default().push(e.id);
+                continue;
+            }
             let tm = self.tm();
             if v.mass * 10 < v.mass_cap * 8 {
                 let zone = f
@@ -1586,6 +1620,7 @@ impl Smart {
             f.pushing = true;
         }
         self.fort_acu_upgrade(v, &mut f, &c, out);
+        self.fort_engineers(v, out);
         self.fort_shields(v, out);
         if self.phase == Phase::Gather && bt.power == 0 && !army.is_empty() {
             let exp_target =
@@ -1644,6 +1679,50 @@ impl Smart {
         self.fort = Some(f);
     }
 
+    /// Tiered engineers for the crew: the economy keeps T1 engineers until T3, but T2
+    /// defences need a T2 builder. An idle T2+ land factory (before the usual factory plan
+    /// gives it work) makes one when the army has too few.
+    fn fort_engineers(&mut self, v: &View, out: &mut Out) {
+        let tick = v.tick;
+        let inc = v.inc_m_s();
+        let want = 1 + usize::from(inc >= 40) + usize::from(inc >= 80);
+        let have = v.engineers.iter().filter(|e| e.tier == 2).count()
+            + v.engineers.iter().filter(|e| e.tier >= 3).count().min(1);
+        let tiered = |t: &str| {
+            (!v.f.t2_engineer.is_empty() && t == v.f.t2_engineer)
+                || (!v.f.t3_engineer.is_empty() && t == v.f.t3_engineer)
+        };
+        let queued: usize = v
+            .factories
+            .iter()
+            .map(|x| {
+                x.production.iter().filter(|t| tiered(t)).count()
+                    + usize::from(x.build.as_ref().is_some_and(|j| tiered(&j.unit_type)))
+            })
+            .sum();
+        if have + queued >= want || !out.room() {
+            return;
+        }
+        let fac = v
+            .factories
+            .iter()
+            .filter(|x| {
+                x.role == Role::Factory
+                    && x.tier >= 2
+                    && !upgrading(x)
+                    && x.production.is_empty()
+                    && x.build.is_none()
+                    && x.orders.is_empty()
+                    && !self.recent(x.id, tick, v.p.reorder)
+            })
+            .min_by_key(|x| (x.tier, x.id));
+        let Some(fac) = fac else { return };
+        let Some(ty) = Self::engineer_for(v, fac.tier.min(2)) else { return };
+        if out.push(Command::Produce { factory: fac.id, unit_type: ty, count: 1 }) {
+            self.mark(&[fac.id], tick);
+        }
+    }
+
     /// Mobile shield generators (no weapons, so no army task) follow the army: at home they
     /// wait at the rally, on a push they guard a unit at the front.
     fn fort_shields(&mut self, v: &View, out: &mut Out) {
@@ -1687,11 +1766,12 @@ impl Smart {
         }
     }
 
-    /// An idle commander at home installs an engineering suite, then a shield.
+    /// An idle (or assisting) commander at home installs an engineering suite, then a shield.
     fn fort_acu_upgrade(&mut self, v: &View, f: &mut Fortress, c: &Cfg, out: &mut Out) {
         let Some(acu) = v.acu else { return };
         let tick = v.tick;
-        if !is_idle(acu)
+        let free = is_idle(acu) || matches!(acu.orders.front(), Some(UnitOrder::Assist(_)));
+        if !free
             || self.recent(acu.id, tick, v.p.reorder)
             || v.inc_m_s() < c.acu_upgrade_income
             || v.mass_stall()
@@ -1935,5 +2015,52 @@ mod tests {
             template(Ring::Firebase, false, false, 0).iter().filter(|x| x.0 == Def::Arty2).map(|x| x.1).sum::<u8>()
                 >= 2
         );
+    }
+
+    fn play_small(seed: u64, ticks: u64) -> (crate::skirmish::Skirmish, ScriptedAi) {
+        let mut w = crate::skirmish::tests::test_world(seed);
+        let mut ais =
+            [ScriptedAi::with_difficulty(0, Difficulty::Fortress), ScriptedAi::with_difficulty(1, Difficulty::Normal)];
+        for _ in 0..ticks {
+            for ai in &mut ais {
+                ai.think(&mut w);
+            }
+            w.step();
+            if w.result().is_some() {
+                break;
+            }
+        }
+        let [f, _] = ais;
+        (w, f)
+    }
+
+    /// End to end on the small CI map (no FA data, two mass points at home, no start
+    /// markers, so the rings come from the first attack): the fortress builds defences on
+    /// them and has sent its banked army out by the twenty-minute mark.
+    #[test]
+    fn fortress_builds_defences_and_pushes_on_a_small_map() {
+        let (w, ai) = play_small(7, 12_000);
+        let f = ai.fortress().expect("fortress state");
+        assert!(f.planned && f.groups.len() >= 2, "{:?}", f.groups);
+        let standing = f.slots.iter().filter(|s| s.unit.is_some_and(|u| w.unit(u).is_some_and(|u| u.alive))).count();
+        assert!(
+            f.stats.def_built >= 3 && standing >= 3,
+            "built {} (standing {standing})\n{}",
+            f.stats.def_built,
+            f.report(&w)
+        );
+        assert!(f.stats.def_spent > 0);
+        assert!(!f.stats.pushes.is_empty(), "no push by 20:00\n{}", f.report(&w));
+        // Other levels carry no fortress state.
+        assert!(ScriptedAi::with_difficulty(0, Difficulty::Hard).fortress().is_none());
+    }
+
+    /// Same seed, same game: the fortress state is a pure function of the sim.
+    #[test]
+    fn fortress_games_are_deterministic() {
+        let (a, fa) = play_small(11, 3_000);
+        let (b, fb) = play_small(11, 3_000);
+        assert_eq!(a.state_hash(), b.state_hash());
+        assert_eq!(fa.fortress(), fb.fortress());
     }
 }

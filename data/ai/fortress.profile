@@ -16,14 +16,17 @@ retreat_ratio = 140
 attack_ratio = 130
 # Extra engineers for the defence crew come on top (fortress.crew_*).
 eng_max = 16
-# Long-range pressure is central: heavy artillery, strategic missiles and the anti-nuke
-# come earlier than hard (hard: arty off, nuke_income 200, smd_tick 21000).
+# Long-range pressure is central: heavy artillery (off for hard) and the anti-nuke come
+# earlier than hard (hard: arty off, smd_tick 21000). Strategic missiles stay at a higher
+# income than hard's 200: a nuke missile under construction drains the energy that the
+# extractors need for upkeep, and at 140 mass/s it crashed the economy for ten minutes in
+# the measurement games.
 arty = 1
-arty_income = 120
-nuke_income = 140
+arty_income = 180
+nuke_income = 240
 smd_tick = 15000
 # Experimentals as the spearhead of a push, with a bigger escort.
-exp_income = 80
+exp_income = 90
 exp_escort = 10
 # Air control everywhere (gunships / bombers snipe undefended eco), no transport drops.
 air_ctl = 2
@@ -50,8 +53,8 @@ fortress.allowance = 120
 # Defence crew: crew_base + income / crew_per_income engineers, at most crew_max (and at
 # most half the engineers).
 fortress.crew_base = 1
-fortress.crew_per_income = 15
-fortress.crew_max = 6
+fortress.crew_per_income = 12
+fortress.crew_max = 10
 # Damaged structures under this percent of health are repaired.
 fortress.repair_pct = 75
 # Extractors farther than outpost_dist from the start get an outpost from outpost_income
