@@ -1170,7 +1170,7 @@ mod tests {
     /// Debug trace (not a test of record): hard AI on one FA map, printing mex geometry
     /// and engineer orders. `TRACE_MAP=SCMP_023 cargo test ai_trace -- --ignored --nocapture`.
     #[test]
-    #[ignore]
+    #[ignore = "probe: hard-AI debug trace on one FA map"]
     fn ai_trace() {
         use crate::skirmish::{Catalog, MapContext};
         use crate::skirmish_ai::ScriptedAi;

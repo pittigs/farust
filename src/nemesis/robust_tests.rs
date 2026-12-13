@@ -345,7 +345,7 @@ fn style_by_name(name: &str) -> Option<Style> {
 /// --ignored --nocapture`, style names from `FARUST_SWEEP135`, comma-separated): plain
 /// `hard` against each style over 15 seeds.
 #[test]
-#[ignore]
+#[ignore = "probe: plain hard against named stand-in styles"]
 fn style135_sweep() {
     let spec = std::env::var("FARUST_SWEEP135").unwrap_or_else(|_| "push,push-exp,eco,arty".into());
     let names: Vec<String> = spec.split(',').map(|s| s.trim().to_string()).collect();
@@ -589,7 +589,7 @@ fn measure(
 /// Measurement aid (`cargo test --release robust135_probe -- --ignored --nocapture`,
 /// `FARUST_PROBE135=switch|bait|mirror`, `FARUST_PROBE135_RUNS`, `FARUST_PROBE135_GAMES`).
 #[test]
-#[ignore]
+#[ignore = "probe: Phase 135 learners against a stand-in policy"]
 fn robust135_probe() {
     let which = std::env::var("FARUST_PROBE135").unwrap_or_else(|_| "switch".into());
     let runs: u64 = std::env::var("FARUST_PROBE135_RUNS").ok().and_then(|v| v.parse().ok()).unwrap_or(3);
@@ -1014,7 +1014,7 @@ fn phase135_guard_keeps_the_phase134_climb() {
 /// `hard` with the model and no plan (the counters alone), and every portfolio plan with
 /// the model. A learnable habit has `hard` near 50 % and most rows with the model high.
 #[test]
-#[ignore]
+#[ignore = "probe: Phase 228 stand-in habit search (hard and every plan with a learned model)"]
 fn habit228_probe() {
     let spec = std::env::var("FARUST_HABIT228").unwrap_or_else(|_| "push~a4".into());
     let train: u64 = std::env::var("FARUST_HABIT228_TRAIN").ok().and_then(|v| v.parse().ok()).unwrap_or(6);

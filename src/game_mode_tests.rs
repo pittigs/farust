@@ -469,7 +469,7 @@ fn phase103_survival_overruns_an_idle_player() {
 /// Debug probe (not a test of record): seed sweep for the FA exit below.
 /// `cargo test koth_seed_sweep -- --ignored --nocapture`.
 #[test]
-#[ignore]
+#[ignore = "probe: Phase 103 KOTH / survival seed sweep on FA data"]
 fn koth_seed_sweep() {
     let game_dir = crate::scd::default_game_dir();
     let cat = Catalog::load(&game_dir).unwrap();
