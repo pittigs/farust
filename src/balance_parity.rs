@@ -1522,7 +1522,7 @@ pub fn measure_death_parity(roots: &BTreeMap<String, Value>, cat: &Catalog) -> V
             });
         }
         // Chain: one energy storage (2000 / r5, 500 hp) takes its neighbour with it.
-        if let Some(mut w) = bench_world_for(cat, 0, 1).ok() {
+        if let Ok(mut w) = bench_world_for(cat, 0, 1) {
             let a = w.spawn_unit(0, "UEB1105", (100 * SCALE, 100 * SCALE)).unwrap();
             let b = w.spawn_unit(0, "UEB1105", (103 * SCALE, 100 * SCALE)).unwrap();
             w.script_unit_mut(a).unwrap().hp = 0;
