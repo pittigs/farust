@@ -3563,7 +3563,10 @@ impl Smart {
     /// may start (FA: a T1 engineer does not place a T2 shield). 0 when nothing waits.
     fn job_tier_needed(&self, v: &View) -> u8 {
         let (w, f) = (v.w, v.f);
-        let staging = staging_type(w, f).unwrap_or_default();
+        if v.want.shield + v.want.tml + v.want.exp + v.want.staging + v.want.radar == 0 {
+            return 0;
+        }
+        let staging = if v.want.staging > 0 { staging_type(w, f).unwrap_or_default() } else { String::new() };
         let rows: [(Role, &String, u32); 5] = [
             (Role::Shield, &f.shield, v.want.shield),
             (Role::MissileSilo, &f.tac_missile, v.want.tml),

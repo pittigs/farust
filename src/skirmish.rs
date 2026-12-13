@@ -3291,16 +3291,15 @@ impl Catalog {
     /// - A hand-made builder outside the roster (unit-test catalogs) builds the faction's
     ///   slot structures up to its tier ([`crate::command_card::builder_accepts`]).
     pub fn may_build_type(&self, fi: usize, builder_type: &str, builder_tier: u8, unit_type: &str) -> bool {
-        let Some(t) = self.types.get(unit_type) else {
-            return false;
-        };
-        if self.roster.options.contains_key(builder_type) {
-            return self.builder_can_build(builder_type, unit_type);
+        if let Some(opts) = self.roster.options.get(builder_type) {
+            return opts.iter().any(|o| o.kind == roster::BuildKind::Build && o.id == unit_type)
+                && self.types.contains_key(unit_type);
         }
         if self.roster.entries.contains_key(builder_type) {
             return false;
         }
-        self.faction_can_build(fi, unit_type) && crate::command_card::builder_accepts(builder_tier, t.tier)
+        self.faction_can_build(fi, unit_type)
+            && self.types.get(unit_type).is_some_and(|t| crate::command_card::builder_accepts(builder_tier, t.tier))
     }
 
     /// Phase 203: whether some builder of faction `fi` places `unit_type` directly (not only
@@ -3319,11 +3318,12 @@ impl Catalog {
     /// Phase 203: [`Catalog::may_build_type`] for live unit `b`, with the commander's
     /// engineering-suite gate (Phase 18: commanders build up to their suite's tier).
     pub fn unit_may_build(&self, fi: usize, b: &Unit, unit_type: &str) -> bool {
-        let tier = if b.role == Role::Commander { b.enh.engineering_tier.max(1) } else { b.tier.clamp(1, 3) };
-        if b.role == Role::Commander && self.types.get(unit_type).is_some_and(|t| t.tier > tier) {
-            return false;
+        if b.role == Role::Commander {
+            let tier = b.enh.engineering_tier.max(1);
+            return self.types.get(unit_type).is_some_and(|t| t.tier <= tier)
+                && self.may_build_type(fi, &b.type_id, tier, unit_type);
         }
-        self.may_build_type(fi, &b.type_id, tier, unit_type)
+        self.may_build_type(fi, &b.type_id, b.tier.clamp(1, 3), unit_type)
     }
 
     /// Phase 24: factory blueprint `factory_type` can queue `unit_type`.
