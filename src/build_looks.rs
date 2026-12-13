@@ -627,7 +627,7 @@ pub(crate) fn build_look_variant(src: &str) -> String {
 // ---------------------------------------------------------------------------------------------
 
 /// `farust build-looks snapshot [GAME_DIR] [--out DIR] [--factions a,b] [--scenes s,t]
-/// [--progress 10,50,90] [--zoom 8,play] [--map M] [--size WxH] [--tag NAME] [--frames]`:
+/// [--progress 10,50,90] [--zoom 8,play] [--map M] [--size WxH] [--tag NAME] [--content] [--frames]`:
 /// a T1 power generator and a land factory going up (engineer) and a T1 tank leaving a land
 /// factory, at each progress, at an 8 m camera and the start-of-match play zoom. Writes
 /// `build_<faction>_<scene>_<zoom>_<tag>.png` strips (`FARUST_BUILD_LOOKS=0`: the before look).
@@ -637,7 +637,7 @@ pub fn cmd(args: &[String]) -> Result<(), String> {
     if args.get(2).map(String::as_str) != Some("snapshot") {
         return Err("usage: farust build-looks snapshot [GAME_DIR] [--out DIR] [--factions a,b] [--scenes \
                     pgen,landfactory,factory_tank] [--progress 10,50,90] [--zoom 8,play] [--map M] [--size WxH] \
-                    [--tag NAME] [--frames]"
+                    [--tag NAME] [--content] [--frames]"
             .into());
     }
     let list = |k: &str, d: &str| -> Vec<String> {
@@ -667,7 +667,14 @@ pub fn cmd(args: &[String]) -> Result<(), String> {
     let tag = flag("--tag").unwrap_or_else(|| if enabled() { "after".into() } else { "before".into() });
     let keep_frames = args.iter().any(|a| a == "--frames");
     std::fs::create_dir_all(&out).map_err(|e| format!("cannot create {}: {e}", out.display()))?;
-    let cat = crate::skirmish::Catalog::load(&game_dir)?;
+    // `--content`: the bundled content package too (the content factions' looks, for the
+    // unchanged-proof against `FARUST_BUILD_LOOKS=0`).
+    let cat = if args.iter().any(|a| a == "--content") {
+        let content = crate::faction::default_content_dir().ok_or("no content package found")?;
+        crate::skirmish::Catalog::load_with_mods(&game_dir, &[crate::mods::Mod::load_dir(&content)?])?
+    } else {
+        crate::skirmish::Catalog::load(&game_dir)?
+    };
     let map = crate::skirmish::MapContext::load(&game_dir, &map_id)?;
     let meshes = crate::play::UnitMeshCache::load(Some(&game_dir), &cat);
     for key in &factions {
