@@ -15324,6 +15324,9 @@ the fallback sprite. Texture layers in use: 86 of 256.
     in the particles.
   - Trunk against branch: the closest pair (branch 1 / trunk 3) differs by **0 px** at
     ≥16 levels, with a maximum channel difference of 5. That is the same as same-binary noise.
+- With the shader clock pinned (`FARUST_FIXED_TIME=1`), the first trunk frame and the first
+  branch frame of that scene are **byte-identical PNGs** (md5 `2b0c43e5…`). A second run of
+  either binary still differs by 41 px at ≥16 levels, so some per-run particle noise remains.
 - Control scene (Cybran units against UEF): same-binary frames differ by ≤16 px; trunk
   against branch differs by 3988–4246 px. So the method does catch a real change.
 - Not proven: the comparison covers these units in one scene; it does not cover every weapon
@@ -15348,6 +15351,24 @@ Each fires at held UEF T1 tanks from 70% of its range.
 - `fa_beam_width_is_twice_the_thickness_with_floor_and_cap`
 - `beam_window_follows_fa_lifetime`
 - `verdict_checks_kind_width_ticks_and_shell`
+
+**Checks (2026-12-13).**
+- `cargo fmt --check` and `cargo clippy --release -- -D warnings`: clean.
+- `cargo test --release --no-fail-fast`: 1534 passed, 23 ignored, 2 failed. The two failures
+  are the known trunk reds `game_mode::tests::phase103_exit_modes_on_fa_data` and
+  `skirmish::layer_tests::phase124_ai_plays_bloom_on_fa_data`.
+- `sim-run --ticks 10000 --hash`: `35db8f2bd7a6faf2`.
+- Perf gate (`taskset -c 0`), run while the machine was busy (load average 12–33):
+  - `menu_shell` load fails, as it does on the trunk.
+  - `render_crowd` and `content_factions` frame times swing between PASS and FAIL from run to
+    run for **both** binaries:
+
+    | binary | `render_crowd` | `content_factions` |
+    |---|---|---|
+    | branch | +14.2%, +5.1% | +11.2%, +12.3% |
+    | trunk | +16.4%, +1.0% | +14.4%, +8.0% |
+
+  - The gate needs a rerun on a quiet machine before it says anything about this branch.
 
 **SIM deltas found (not fixed; for a rules phase).**
 1. The Loyalist `EMP` is a live sim weapon: it auto-fires every 2 s for 1 damage plus an EMP
