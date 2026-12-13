@@ -9150,7 +9150,7 @@ pub fn cmd_anim_snapshots(
     if map.scmap.water.has_water {
         let wl = map.scmap.water.elevation;
         let h_at = |x: f32, z: f32| crate::scene::sample_scmap_height(&map.scmap, x, z);
-        let (mw, mh) = (map.scmap.map_width as f32, map.scmap.map_height as f32);
+        let (mw, mh) = (map.scmap.map_width, map.scmap.map_height);
         // Deep spot (at least 6 m of water) with the nearest shore (dry land) within 90 m.
         let mut best: Option<(f32, [f32; 2], [f32; 2])> = None;
         for gz in (24..map.scmap.map_height as i64 - 24).step_by(12) {
@@ -9306,7 +9306,7 @@ pub fn cmd_anim_snapshots(
                     cam.yaw = dir[0].atan2(dir[1]) + 1.5;
                     cam.pitch = 0.5;
                     let _ = crate::play::build_skirmish_render_frame(&session, &map.scmap, &m_fresh, &cam);
-                    if !(building && d > 0.8 && session.world.tick() % 5 == 0) {
+                    if !(building && d > 0.8 && session.world.tick().is_multiple_of(5)) {
                         continue;
                     }
                     let out = out_dir.join("seabed_acu.png");
