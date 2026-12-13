@@ -14,6 +14,9 @@ UnitBlueprint {
     Display = {
         ContentUnit = 'rustborn_slag_mortar',
         UniformScale = 1,
+        IdleLife = {
+            Wheels = { 'wheel_l_01', 'wheel_r_01', 'wheel_l_02', 'wheel_r_02' },
+        },
     },
     Economy = {
         BuildCostMass = 43,

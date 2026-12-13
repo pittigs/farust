@@ -14,6 +14,9 @@ UnitBlueprint {
     Display = {
         ContentUnit = 'rustborn_junk_golem',
         UniformScale = 1,
+        IdleLife = {
+            Wheels = { 'wheel_l_01', 'wheel_l_02', 'wheel_l_03', 'wheel_r_01', 'wheel_r_02', 'wheel_r_03', 'wheel_l_04', 'wheel_l_05', 'wheel_l_06', 'wheel_r_04', 'wheel_r_05', 'wheel_r_06' },
+        },
     },
     Economy = {
         BuildCostMass = 172,
@@ -55,7 +58,8 @@ UnitBlueprint {
             },
             RangeCategory = 'UWRC_DirectFire',
             WeaponCategory = 'Direct Fire',
-            TurretBoneYaw = 'body',
+            TurretBoneYaw = 'turret',
+            TurretBonePitch = 'turret_pitch',
             TurretYawSpeed = 120,
         },
     },

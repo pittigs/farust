@@ -16,6 +16,11 @@ then `farust asset pack PACKAGE_DIR` to refresh the manifest hashes.
 
 Distances (`Goal`, `Offset`) are in the art's raw mesh units (all three factions model
 ~1 unit per footprint cell, Y up); speeds in degrees or units per second.
+
+Phase 212: every bone the renderer would otherwise move for its name is declared here, so
+content units do not depend on the Phase 61 name rules: `Wheels` (the rig's `wheel_*` bones,
+which docs/art/PIPELINE.md §2.3 says the engine spins from speed) and `ClipOnly` (bones the
+art's own clips move, from `CLIP_ONLY` below with the authoring script that says so).
 """
 
 import os
@@ -23,6 +28,8 @@ import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import rig_bones  # noqa: E402
 
 
 def rot(bone, axis, speed, accel=None, when=None, goal=None):
@@ -185,9 +192,39 @@ IDLE_LIFE = {
 }
 
 
-def display(art):
-    """Extra `Display` entries of a unit with art `art` (`{}` without idle life)."""
-    life = IDLE_LIFE.get(art)
+# Phase 212: art id -> bones only its clips move. The Phase 61 name rules would move them a
+# second time (door swing, spin about local y); each entry names the clip that moves them.
+CLIP_ONLY = {
+    # Graft arms carrying the build emitters: swung by the idle and build clips
+    # (bloom_land_nursery/author_bloom_land_nursery.py make_clips); not factory doors.
+    "bloom_land_nursery": ["arm_l", "arm_r"],
+    # The crawler's hinged rear ramp: swung by its build clip (kit/author_rustborn_roster186.py
+    # crawler_clips.build); no door.
+    "rustborn_land_crawler_t1": ["rear_ramp"],
+    # Ducted fans: spun about their own axis by the clips (buzzard: its move clip; kit units:
+    # `duct186`, "spun about its axis by the clips"; the Kite about y in `kite_clips`).
+    "rustborn_buzzard": ["rotor_01", "rotor_02"],
+    "rustborn_junk_bomber": ["rotor_01", "rotor_02"],
+    "rustborn_kite": ["rotor_01"],
+    "rustborn_rotor": ["rotor_01", "rotor_02"],
+    "rustborn_skyhook_lifter": ["rotor_01", "rotor_02", "rotor_03", "rotor_04"],
+    "rustborn_vulture": ["rotor_01", "rotor_02"],
+    # The scout's radar: one turn per idle loop, two per move loop (lattice_ping/
+    # author_lattice_ping.py `hover_clips(spin=[("radar_01", ...)])`).
+    "lattice_ping": ["radar_01"],
+}
+
+
+def display(life_art, art=None):
+    """Extra `Display` entries of a unit with art `art` whose idle life is `life_art`'s (`{}`
+    without idle life or declared motion)."""
+    art = art or life_art
+    life = dict(IDLE_LIFE.get(life_art) or {})
+    wheels = rig_bones.declared_wheels(art)
+    if wheels:
+        life["Wheels"] = wheels
+    if CLIP_ONLY.get(art):
+        life["ClipOnly"] = list(CLIP_ONLY[art])
     return {"IdleLife": life} if life else {}
 
 

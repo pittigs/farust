@@ -32,6 +32,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", ".."))
 import idle_life  # noqa: E402  (Phase 179: Display.IdleLife table shared by the factions)
+import rig_bones  # noqa: E402  (Phase 212: the art rig's aim bones)
 PKG = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else os.path.abspath(os.path.join(HERE, "..", "..", ".."))
 
 # Faction-wide balance multipliers (percent). Values are the Phase 125 tuned result
@@ -591,7 +592,7 @@ def build(u):
         "Description": u["name"],
         "Categories": cats,
         "Defense": defense,
-        "Display": {"ContentUnit": u["art"], "UniformScale": float(u.get("art_scale", 1.0)), **idle_life.display(u.get("life_art", u["art"]))},
+        "Display": {"ContentUnit": u["art"], "UniformScale": float(u.get("art_scale", 1.0)), **idle_life.display(u.get("life_art", u["art"]), u["art"])},
         "Economy": econ,
         "General": general,
         "Intel": intel,
@@ -605,11 +606,15 @@ def build(u):
     for k in ("SizeX", "SizeY", "SizeZ", "Air", "Transport"):
         if k in bp:
             out[k] = bp[k]
+    # Phase 212: aim with the rig's own turret bones, not `body` (one plan over every loadout).
+    every = list(u.get("weapons") or []) + [w for o in (u.get("hardpoints") or {}).get("Options", []) for w in o["Weapon"]]
+    plan = rig_bones.aim_plan(u["art"], every)
     if u.get("weapons"):
-        out["Weapon"] = [scale_weapon(w, u, combat, ti) for w in u["weapons"]]
+        out["Weapon"] = [rig_bones.aimed(scale_weapon(w, u, combat, ti), plan) for w in u["weapons"]]
     if u.get("hardpoints"):
         h = dict(u["hardpoints"])
-        h["Options"] = [{"Name": o["Name"], "Weapon": [scale_weapon(w, u, combat, ti) for w in o["Weapon"]]}
+        h["Options"] = [{"Name": o["Name"],
+                         "Weapon": [rig_bones.aimed(scale_weapon(w, u, combat, ti), plan) for w in o["Weapon"]]}
                         for o in h["Options"]]
         out["Hardpoints"] = h
     if u.get("enhancements"):
