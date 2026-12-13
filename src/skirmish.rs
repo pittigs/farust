@@ -12402,6 +12402,26 @@ impl Skirmish {
         let _ = shield_ids;
         let n = self.units[&id].weapons.len();
         for wi in 0..n {
+            // Phase 193 (rules 35): ground fire unpacks like target fire (FA
+            // `defaultweapons.lua`) and respects `MinRadius`.
+            let d2 = dist_sq(pos, g);
+            let min_sq = {
+                let m = self.units[&id].weapons[wi].fire.min_range as i128;
+                m * m
+            };
+            if self.units[&id].weapons[wi].fire.unpacks {
+                let ws = &mut self.units.get_mut(&id).unwrap().weapons[wi];
+                let full = ws.fire.unpack_ticks + 1;
+                if ws.anti_surface && d2 <= ws.range_sq && d2 >= min_sq {
+                    ws.idle_unpacked = 0;
+                    ws.unpacked = (ws.unpacked + 1).min(full);
+                } else if ws.unpacked > 0 {
+                    ws.idle_unpacked = ws.idle_unpacked.saturating_add(1);
+                    if ws.idle_unpacked > ws.fire.repack_wait {
+                        ws.unpacked -= 1;
+                    }
+                }
+            }
             let mut w = self.units[&id].weapons[wi].clone();
             if w.cooldown > 0 {
                 w.cooldown -= 1;
@@ -12410,7 +12430,14 @@ impl Skirmish {
                     continue;
                 }
             }
-            if w.energy_debt > 0 || !w.anti_surface || w.kamikaze || w.naval_only || dist_sq(pos, g) > w.range_sq {
+            if w.energy_debt > 0
+                || !w.anti_surface
+                || w.kamikaze
+                || w.naval_only
+                || d2 > w.range_sq
+                || (min_sq > 0 && d2 < min_sq)
+                || (w.fire.unpacks && w.unpacked <= w.fire.unpack_ticks)
+            {
                 continue;
             }
             let tick = self.tick;

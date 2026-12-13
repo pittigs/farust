@@ -226,6 +226,40 @@ fn unpacking_weapon_stops_the_unit_and_waits_before_firing() {
 }
 
 #[test]
+fn ground_fire_unpacks_first_and_respects_min_radius() {
+    let spec = ArtySpec { randomness_milli: 0, fragments: 0, fragment_ring: 0, ..lobo_spec() };
+    let mut w = arty_world(12, Some(spec), |wt| {
+        wt.fire.unpacks = true;
+        wt.fire.unpack_locks_motion = true;
+        wt.fire.unpack_ticks = 16;
+        wt.fire.min_range = 5 * SCALE;
+    });
+    let s = (60 * SCALE, 128 * SCALE);
+    let a = w.spawn_unit(0, "RA", s).unwrap();
+    w.rebuild_spatial();
+    // Inside MinRadius: never fires, never unpacks.
+    w.issue(0, Command::AttackGround { units: vec![a], x: s.0 + 3 * SCALE, y: s.1, queue: false });
+    for _ in 0..60 {
+        w.step();
+    }
+    assert_eq!(w.shots_fired(), 0, "ground point 3 m away is inside MinRadius 5");
+    assert_eq!(w.unit(a).unwrap().weapons[0].unpacked, 0, "no unpack for a point inside MinRadius");
+    // In range: the first shell leaves after the 16-tick unpack.
+    w.issue(0, Command::AttackGround { units: vec![a], x: s.0 + 20 * SCALE, y: s.1, queue: false });
+    let start = w.tick();
+    let mut fired = None;
+    for _ in 0..80 {
+        w.step();
+        if w.shots_fired() > 0 {
+            fired = Some(w.tick() - start);
+            break;
+        }
+    }
+    let t = fired.expect("ground fire once unpacked");
+    assert!(t > 16, "unpack first: fired after {t} ticks");
+}
+
+#[test]
 fn medusa_stun_only_hits_allowed_tiers() {
     // `URL0103`: `Buffs = { { BuffType = 'STUN', Duration = 3, Radius = 2,
     // TargetAllow = 'TECH1,TECH2' } }`.
