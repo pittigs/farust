@@ -12737,7 +12737,7 @@ the weakest, and Aeon is.
   - `cargo fmt --all --check`: pass. `cargo clippy --release --all-targets --locked -- -D warnings`: pass.
   - `FA_PATH=/nonexistent cargo test --release --locked`: the first run had 1 failure, the
     modding reference missing the 13 FA keys the sim now reads. Fixed in `2d633592` (keys
-    added, `modding-ref --write`). The final run is recorded in the closing commit.
+    added, `modding-ref --write`). Final run: 1 458 passed, 0 failed, 13 ignored.
   - Nemesis bound tests, on their bounds and passing:
     `phase134_exit_nemesis_climbs_and_every_game_replays` (early 9/18, late 18/18, hard control
     8/15) and `phase135_guard_keeps_the_phase134_climb` (Robust 81/90, guard early 9/18, late
