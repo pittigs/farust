@@ -57,6 +57,10 @@ feel, look and whether the game reads well.
 - [ ] **Phase 179 (living structures):** look at power generators and other FA structures
       at rest: rotating parts, sliders and ambient glows move (UEB1101 rotors, UAB1301
       sphere, XSB1301 orb).
+- [ ] **Phase 195 (team sharing):** press `Ctrl+Shift+T` (or click SHARE on the economy
+      bar). Give your AI ally 25 % of your energy and 10 % of your mass. The badge shows
+      what goes out, the score screen at the end shows MASS −/+ and ENGY −/+. Can you tell
+      at a glance how much of your income goes to whom? Does your ally ever share with you?
 - [ ] Press F1 (hotkey overlay): nothing draws on top of it, not even the score graph or
       the observer panel. Close it.
 - [ ] Score screen at the end (Shift+Tab during play, or after the match).

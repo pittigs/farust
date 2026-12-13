@@ -138,8 +138,9 @@ Left-click / drag selects, right-click orders (Shift queues), right-drag draws a
 line, mouse wheel zooms out to the strategic view. `F` selects the commander, `H` the
 factories, `.` an idle engineer, `Ctrl+1..9` / `1..9` control groups, `Space` pauses,
 `+` / `-` change speed, `Esc` opens the pause menu (save, load, options), `Shift+Tab` the
-score screen, `Enter` chat, `F9` files a playtest report. Every key can be remapped in
-Options → Keys.
+score screen, `Ctrl+Shift+T` the team-share panel (how much of your mass and energy income
+goes to each ally; also the SHARE badge on the economy bar), `Enter` chat, `F9` files a
+playtest report. Every key can be remapped in Options → Keys.
 
 ## Features by area
 
