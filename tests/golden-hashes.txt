@@ -18,8 +18,8 @@ rules = 35
 sim.selftest_10k = 35db8f2bd7a6faf2
 # Test-catalog AI matches, seed 4242, 3000 ticks, vs `normal`: the frozen Phase 52 `hard52`
 # and the self-play tuned `hard` (data/ai/hard.profile).
-ai.hard52_vs_normal_4242 = 9b5ed9fd10e5d80e
-ai.hard_vs_normal_4242 = e3ca9e8a8a70573c
+ai.hard52_vs_normal_4242 = 1cd593559b380a6e
+ai.hard_vs_normal_4242 = 8202e5dd05caec00
 # Shadows-off shader sources (Phase 75 contract: Off renders the pre-Phase-75 image).
 shader.terrain_shadows_off = 891d5b040099d9d7
 shader.instanced_shadows_off = d932e5eb33e87773
@@ -32,4 +32,4 @@ shader.decal_shadows_off = fdb44c4968236615
 # Phase 140: shader.instanced re-pinned (FA ComputeLight); Phase 146: shader.terrain and shader.decal re-pinned
 # (FA terrain light); Phase 159: shader.instanced re-pinned (per-faction construction build-up).
 # rules 30 -> 31 (2026-12-10, on f7aa732): ai.hard52_vs_normal_4242 was f9502286a3d8983f, ai.hard_vs_normal_4242 was 6458c9db98840f4c
-# rules 34 -> 35 (2026-12-13, on 4cab387c, Phase 190: structures and started sites block their footprints): ai.hard52_vs_normal_4242 was 3ec3a211ef82bf93, ai.hard_vs_normal_4242 was aab91d9762e6cd5b
+# rules 34 -> 35 (2026-12-13, on 6501df0f, Phase 190: structures and started sites block their footprints, movers steer round them, builders step off and take a straight last approach, group-move stand-ins stay apart): ai.hard52_vs_normal_4242 was 3ec3a211ef82bf93, ai.hard_vs_normal_4242 was aab91d9762e6cd5b
