@@ -2393,8 +2393,10 @@ pub fn load_effect_library_with(game_dir: &Path, unit_ids: &[String], idle_paths
     used_bps.extend(slot_only.iter().cloned());
     // Phase 207: the staged nuke sequences' emitters; their sprites rank after everything else.
     let nuke_path = |n: &str| format!("effects/emitters/{n}_emit.bp");
+    // Phase 217: the death emitters ride along (same lookup, sprites after everything else).
     let nuke_only: BTreeSet<String> = crate::nuke_fx::FA_EMITTERS
         .iter()
+        .chain(crate::death_fx::FA_EMITTERS)
         .map(|n| nuke_path(n))
         .filter(|p| valid_bps.contains(p) && !used_bps.contains(p))
         .collect();
@@ -2675,6 +2677,7 @@ pub fn load_effect_library_with(game_dir: &Path, unit_ids: &[String], idle_paths
         idle: idle_list.iter().filter_map(|p| Some((p.clone(), compile_emitter(p)?))).collect(),
         nuke_fa: crate::nuke_fx::FA_EMITTERS
             .iter()
+            .chain(crate::death_fx::FA_EMITTERS)
             .filter_map(|n| Some((n.to_string(), compile_emitter(&nuke_path(n))?)))
             .collect(),
         nuke_ramps: crate::nuke_fx::FA_LIGHT_RAMPS

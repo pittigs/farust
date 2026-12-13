@@ -16846,7 +16846,12 @@ pub(crate) mod tests {
             let nuke = &decals.marks[crate::decals::NUKE_BASE..];
             // The smallest FA nuke mark is Cybran's 28 m `nuke_scorch_001`.
             assert!(nuke.iter().any(|q| q.iter().any(|m| m.radius >= 14.0)), "nuke mark after ACU death: {nuke:?}");
-            assert!(crate::decals::LIFE_TICKS[crate::decals::NUKE_BASE..].iter().all(|&l| l == 0), "permanent");
+            assert!(
+                crate::decals::LIFE_TICKS[crate::decals::NUKE_BASE..crate::decals::DEATH_SCORCH_BASE]
+                    .iter()
+                    .all(|&l| l == 0),
+                "permanent"
+            );
             return;
         }
         assert!(
