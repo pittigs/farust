@@ -469,14 +469,15 @@ pub fn synthetic_suite_cases() -> Vec<SuiteCase> {
                     (18, MistakeKind::MassOverflow1m) => inj.target_start_tick = 2700,
                     // Phase 190 (rules 35, commander pathing and construction sites): the AI
                     // bases build faster and four synthetic games end sooner (case 3 at 04:51,
-                    // 15 at 06:00, 19 at 05:28, 20 at 07:44); inject earlier so each window
+                    // 15 at 06:00, 19 at 05:28, 20 at 05:00); inject earlier so each window
                     // completes before the game ends, the overflow well after the idle window.
                     (3, MistakeKind::IdleFactory2m) => inj.target_start_tick = 1500,
                     (15, MistakeKind::IdleFactory2m) => inj.target_start_tick = 600,
                     (15, MistakeKind::MassOverflow1m) => inj.target_start_tick = 2400,
                     (19, MistakeKind::IdleFactory2m) => inj.target_start_tick = 900,
                     (19, MistakeKind::MassOverflow1m) => inj.target_start_tick = 2700,
-                    (20, MistakeKind::IdleFactory2m) => inj.target_start_tick = 2400,
+                    (20, MistakeKind::IdleFactory2m) => inj.target_start_tick = 600,
+                    (20, MistakeKind::MassOverflow1m) => inj.target_start_tick = 2400,
                     _ => {}
                 }
             }
