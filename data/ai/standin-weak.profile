@@ -37,3 +37,8 @@ wave_grow = 1
 react = 0
 tech_afford = 0
 team_share = 0  # Phase 195: frozen benchmark, no team sharing
+# Phase 204: frozen — without the generator siting and power tiers the `normal` base
+# gained in that phase.
+power_tech = 0
+power_site = 0
+power_afford = 120

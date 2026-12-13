@@ -1258,7 +1258,15 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 ///      AI level, the campaign base managers and the legacy AI pick a builder that may start
 ///      the job and produce an engineer of the needed tier first. Changes AI games (FA and
 ///      content factions) and any game whose orders used the hole.
-pub const RULES_VERSION: u32 = 40;
+/// 41 = Phase 204 AI power (AI only, no sim rule changed): the menu levels (easy, normal,
+///      hard and what builds on it: Nemesis, Fortress) site every generator flush against a
+///      land / air factory side while one is free, then in compact rows against their other
+///      generators, never in a factory's roll-off lane (`power_site`); `normal` builds power
+///      at its generator tier (Phase 196's `power_tech`, from 90 s of income instead of
+///      hard's 120 s, `power_afford`); with both, an idle T1 engineer reclaims a T1
+///      generator that touches no adjacency partner once T2 / T3 power carries the drain.
+///      Changes every game with one of those AIs.
+pub const RULES_VERSION: u32 = 41;
 
 /// Phase 99: a unit death captured during `step_cleanup` for active map scripts.
 #[derive(Debug, Clone)]

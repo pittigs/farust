@@ -96,3 +96,4 @@ stall_expand = 1  # hard52 0
 team_share = 1  # hard52 0
 team_share_pct = 25
 power_tech = 1  # hard52 0
+power_site = 1  # hard52 0
