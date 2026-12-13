@@ -16370,13 +16370,125 @@ budget waiver**:
 - Exit: table per class; strips for a T1 tank, a T3 bot, a bomber, a destroyer, a
   structure, an experimental and an ACU.
 
-### Phase 218 — Upgrades, deploys and unpacking (planned; presentation only)
-- Structure upgrades (the upgrade clip, the old unit hiding, FA's upgrade effects), units
-  that deploy or unpack before firing (mobile artillery, missile launchers: Phase 193 did
-  the sim side), open / close clips of anti-air and point defence, landing platforms.
-- Exit: every blueprint animation key (`AnimationUpgrade`, `AnimationDeploy`,
-  `AnimationOpen`, `AnimationActivate`, …) is either played at the right moment or waived
-  by name in `anim --coverage`.
+### Phase 218 — Upgrades, deploys and unpacking (done 2026-12-14 on `t3/phase-218-upgrade-deploy-clips`; presentation only; strips await the owner's eye)
+- Scope: structure upgrades (the upgrade clip, hiding the new unit, FA's upgrade effects);
+  units that deploy or unpack before they fire (mobile artillery and missile launchers; the
+  sim side is Phase 193); open / close clips of anti-air, point defence, silos and landing
+  platforms.
+- Exit (met): `farust anim --coverage --keys --check` judges every `.sca` that an FA
+  blueprint names (`Display.*` and every `Weapon[]` key, read recursively) and every clip
+  file in a unit folder, against the moment FA plays it. It exits non-zero on any wrong,
+  missing or unknown row, so a new key that is neither played nor waived by name fails
+  the gate. The same gate runs as the test
+  `clip_moments::tests::fa_clip_keys_are_played_at_fa_moments_or_waived`.
+- FA rules used (read from the install, `lua.scd` / `mohodata.scd`):
+  - `StructureUnit.UpgradingState`: the old unit plays `AnimationUpgrade`, scrubbed by the
+    fraction complete of the new unit.
+  - `StartUpgradeEffects` hides bone 0 of the new unit until the upgrade completes. If the
+    upgrade fails, the animator is destroyed and the old unit snaps back.
+  - `Unit.OnStartBuild` skips the build effects for an upgrade unless
+    `Display.ShowBuildEffectsDuringUpgrade` is set. No FA blueprint sets it.
+  - `defaultweapons.lua`: `WeaponUnpackingState` plays `WeaponUnpackAnimation` at
+    `WeaponUnpackAnimationRate`. `WeaponPackingState` waits `WeaponRepackTimeout`, then
+    plays the clip backwards.
+  - `Unit.OnStopBeingBuilt` plays `AnimationPermOpen` once and holds it.
+  - `AnimationTakeOff` is played while an air unit climbs, and `AnimationLand` while it
+    comes down.
+- Measured before (the gate run on trunk logic): 437 clips on 225 FA units: right 343,
+  waived 69, wrong 11, missing 14. After: 434 clips on 223 FA units: right 365,
+  waived 69, wrong 0, missing 0, unknown 0. (Three rows and two units fewer because the
+  wrong folder fallbacks are gone.)
+
+  | Key | Units | Before right / wrong / missing | After right / waived |
+  |---|---|---|---|
+  | AnimationUpgrade | 53 | 50 / 0 / 0 (already right, Phase 161) | 50 / 3 |
+  | AnimationOpen | 39 | 28 / 3 / 0 | 31 / 10 |
+  | AnimationPermOpen | 13 | 1 / 2 / 10 | 13 / 0 |
+  | WeaponUnpackAnimation | 17 | 15 / 2 / 0 | 17 / 1 |
+  | AnimationActivate | 12 | 8 / 2 / 0 | 10 / 2 |
+  | AnimationTakeOff | 3 | 0 / 0 / 3 | 3 / 0 |
+  | LandAnimationDeath | 1 | 0 / 0 / 1 | 0 / 1 |
+  | folder clips (no key) | 6 → 3 | 0 / 2 / 0 | 0 / 3 |
+  | AnimationDeath, Walk, Water, Build, Land, FinishBuildLand, Idle, Reload, LoopingAnimation, WaterAnimationDeath | 168 | all right or waived | unchanged |
+  | TransportAnimation / TransportDropAnimation, CannonOpenAnimation, AnimationSurface, AnimationTransform, script clips | 42 | all waived | unchanged |
+
+- Already right, so not changed: the upgrade clip was already scrubbed by upgrade
+  progress (50 of 53; the 3 waived clips are not shipped or borrowed). FinishBuildLand
+  doors, walk, water, death and reload clips were also already right.
+- Done (new module `src/clip_moments.rs`; small local hooks in `render_prep.rs`):
+  - Upgrades:
+    - The construction ghost of the new unit is hidden while the old unit plays its
+      upgrade clip.
+    - No build beams while upgrading.
+    - The upgrade clip eases in over 0.35 s and snaps back on cancel.
+    - When the type changes in place, the clip state is reset, so the new type's idle
+      life spins up from rest.
+  - Unpack: the weapon's unpack clip follows the sim's per-weapon unpack progress (the
+    Phase 193 `WeaponState`) for the clip's own weapon slot, at FA speed. It packs back
+    after `WeaponRepackTimeout`. XSL0304 `attack01` is no longer played as fire.
+  - Silos: the hatch opens when the sim launches a missile. It stays open for the clip
+    length plus the repack timeout.
+  - `AnimationPermOpen`: played once and held on 13 units (10 had it missing; UAB2204 and
+    XSB4203 looped it).
+  - Removed wrong plays:
+    - UAA0107 `Open` as a transport clip.
+    - UAL0401 / XSL0401 `AnimationActivate` looped.
+    - URB2305 `aactivate` looped.
+    - UEB1104 folder `_aactivate`, XEB2306 folder `_afire`, URL0105 folder
+      `_aconstruct`. For FA units, no folder fallback for fire, attack or construct.
+    - XEB0204 open played as work; FA holds it.
+  - Air: URA0104 / URA0107 / URA0401 play `AnimationTakeOff` while climbing.
+  - Waivers: every waiver names its unit and key and gives the reason, in `WAIVERS` and
+    `folder_waiver`. Content units are untouched (`content_art` units keep their
+    folder fallbacks).
+  - `farust anim --clip-strips DIR [GAME_DIR] [--map M] [--size WxH]` renders the evidence
+    strips.
+- Tests: 9 in `clip_moments`:
+  - upgrade hides the new unit only behind an upgrade clip
+  - upgrade weight eases in and snaps out on cancel
+  - unpack follows the sim at FA speed
+  - unpack uses the weapon of the clip's slot
+  - gear take-off / land
+  - silo hatch open / repack
+  - key judgement
+  - key scan of `Display`, `Weapon` and nested tables
+  - the install gate (0 gaps, plus specific rows)
+- Numbers (on top of `origin/roadmap-28-57` cd2c97f6):
+  - `cargo test --release --no-fail-fast`: 1590 passed, 0 failed, 21 ignored.
+  - fmt and clippy `-D warnings`: clean.
+  - `art-audit --check`: 194/194 pass.
+  - `sim-run --ticks 10000 --hash`: 35db8f2bd7a6faf2, unchanged.
+  - `RULES_VERSION`: 39, unchanged.
+  - perf gate, `taskset -c 0`, trunk and branch run back to back twice: both PASS.
+  - Frame times are within noise of each other (content_factions +9.9% / +9.9% against
+    the baseline on both, close to the 10% limit before this phase).
+  - Heap: render_crowd +0.02 MiB (three new `UnitVis` fields).
+- Evidence (FA art, kept under `/tmp/p218/strips/`, not committed):
+  - factory and mex upgrades for all four factions
+  - deploying artillery for UEF, Cybran and Seraphim, the Aeon sniper and the UEF MML
+  - opening AA: the Aeon T3 SAM and T2 flak
+  - PermOpen silos for UEF, Cybran and Seraphim
+- Not verified:
+  - Side by side with FA running. The strips were judged by eye against the FA Lua only.
+  - The Aeon factory folds during its upgrade clip; whether that is FA's look is not
+    checked.
+  - UEF, Cybran and Seraphim have no opening AA in FA data: URB2104 `Open` is never
+    played by FA, and the UEF / Seraphim AA have no key. So the "opening AA per faction"
+    strip exists only for Aeon.
+  - Holding clips on walkers and air units (URA0104 Open, UEL0111 Open, URL0402 /
+    XRL0403 Activate, XEA0306) are waived. An overlay at weight 1 replaces the whole pose
+    in `sample_job_pose`, so they need per-bone layering first.
+- Sim deltas for a rules phase (not done here):
+  - FA opens the silo hatch before it fires; the sim launches at once.
+  - URS0201 has no land mode.
+  - UAS0401 and XSS0203 / XSS0304 do not surface.
+  - The Mavor (UEB2401) opens on its first target (FA script state).
+  - Carried units do not fold (`TransportAnimation`).
+  - The XEB2402 / XEA0002 satellite and the UES0401 hangars are not in the sim.
+- Open points for the owner:
+  - Look at the strips.
+  - Decide whether per-bone layering (for the holding clips above) is worth a phase.
+  - Decide whether the silo-hatch timing should move into the sim.
 
 ### Phase 219 — Tarmac pads under structures (done 2026-12-13 on `t3/phase-219-tarmac-pads`; presentation only; look awaits the owner's base shots)
 - Open since Phase 159: FA's `Display.Tarmacs` decals (12 textures, terrain variants in
