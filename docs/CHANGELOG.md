@@ -30,6 +30,38 @@ of every phase are in `docs/PLAN.md`.
 
 ### rules v37 (protocol v32, replay header v10, settings schema 20)
 
+- **Phase 196: the hard AI techs up its power** (AI only; rules, replays and sim hashes
+  unchanged).
+  - **Problem.** The hard AI answered every energy shortfall with the tier of whichever
+    builder went idle. Its T1 engineers filled the engineer cap, so an 8-army game ended with
+    80+ T1 generators per army and often no T2 or T3 generator.
+  - **New rules** (profile knob `power_tech`, on for `hard` and so for Nemesis and the strategy
+    plans; `normal`, `easy` and the benchmarks are unchanged):
+    - power is built at the army's highest affordable generator tier, by a builder of that
+      tier;
+    - lower-tier engineers assist it instead of adding T1;
+    - T1 is built only in the opening or in a real energy emergency;
+    - the frontier land factory goes T2 at 10 T1 generators;
+    - each new factory tier first makes its own engineers;
+    - stale generator orders are re-tasked;
+    - T1 generators are reclaimed near the unit cap.
+  - **SCMP_009, 8 armies.**
+    - T1 generators per army at 40 min: 84 → 23.
+    - T1 share of energy at 30 min: 87 % → 31 %.
+    - First T2 engineer: 21.6 → 8.9 min (median). First T2 generator: 32.2 → 14.9 min.
+  - **Strength.** Held-out seeds 301–310, 300 mirror games:
+    - 56.7 % (+30 Elo) against the previous hard, no map or faction below 42 %;
+    - 49.8 % against `hard52`.
+  - **Lattice Wells.** With `power_tech`, Wells still under construction count against the
+    energy income. Without that, the hard Lattice AI on rules 37 ordered Wells until they took
+    all stored energy every tick and nothing could be built again.
+  - **Coach suite.** `farust coach suite` and the Phase 105 exit tests now play a frozen
+    profile, `data/ai/coach-suite.profile` (the hard AI before this phase), so tuning the
+    hard AI no longer moves the coach's detection test.
+  - **Network.** The AI digest changes, so online peers on older builds are refused.
+  - **New command.** `farust ai-tune power` measures any AI's power build-up per army over
+    time.
+
 - **Phase 195: team resource sharing.**
   - **What it does.** In a team game you can give each ally a share of your income: per ally,
     separately for mass and energy, a whole percentage of what you produce. It keeps flowing

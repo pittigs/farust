@@ -19,6 +19,10 @@
 # docs/PLAN.md, Phase 183).
 # Phase 195: team_share switched on (share a sustained surplus with a stalling teammate,
 # team_share_pct 25 % of gross income; no effect without teammates).
+# Phase 196: power_tech switched on (energy is built at the army's highest affordable
+# generator tier; lower-tier engineers assist it; T1 generators only in an energy
+# emergency). Without it the hard AI covered its base with 60+ T1 generators late in
+# the game (docs/PLAN.md, Phase 196).
 # Keys marked with a trailing comment differ from the base profile.
 base = hard52
 think = 10
@@ -91,3 +95,4 @@ tech_afford = 1  # hard52 0
 stall_expand = 1  # hard52 0
 team_share = 1  # hard52 0
 team_share_pct = 25
+power_tech = 1  # hard52 0

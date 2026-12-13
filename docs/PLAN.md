@@ -13780,3 +13780,430 @@ deals damage when the falling wreck lands, farust on the death tick) is
 presentation-level and unmeasured. Nemesis bound tests and the perf A/B are in the
 final report. No live multiplayer game was played with the new option (wire
 round-trips are unit-tested).
+
+### Phase 196 — AI energy tech-up (done 2026-12-13 for `hard`; no rules change)
+The owner's report from a live 8-army skirmish (SCMP_009 Seton's Clutch, 4v4, all seven
+factions, AI on every slot): "our ai is really stupid in building energy it dont succeeds to
+the new level fast enough so it dont have to build the t1 units". The screenshot showed an Aeon
+AI base late in the game with about sixty T1 power generators, several factories, shields and an
+experimental, and no T2 or T3 generator.
+
+**Tool.** `farust ai-tune power [GAME_DIR] --maps .. --seeds .. [--factions a,b|all] [--armies N]
+[--ai hard|FILE] [--max-ticks N] [--threads K]` (`src/skirmish_ai/power_probe.rs`). It plays N-army
+AI games built like the menu skirmish (`game_mode::build_world`, two teams split along the map's
+longer axis, so 8 spots = 4v4; factions rotate over the seeds). Per army at 5 / 10 / 15 / 20 / 30 /
+40 min it records:
+- energy and mass income;
+- T1 / T2 / T3 generators and hydrocarbon plants standing;
+- the share of energy income coming from T1 generators;
+- cumulative energy-stall seconds (ticks with energy efficiency below 100 %);
+- the first T2 / T3 engineer and generator;
+- T1 generators built in total and after the first T2 engineer.
+
+It also prints every faction's generator blueprints from the loaded catalog.
+
+**Generator numbers from the install and the content pack** (mass, energy, build time at a
+build rate of 5, output in energy/s, mass per 100 energy/s):
+
+| faction | T1 | hydro | T2 | T3 |
+|---|---|---|---|---|
+| UEF / Cybran / Aeon / Seraphim (all equal) | 75 m, 750 e, 25 s, 20 e/s (375) | 160 m, 800 e, 80 s, 100 e/s (160) | 1 200 m, 12 000 e, 400 s, 500 e/s (240) | 3 240 m, 57 600 e, 1 080 s, 2 500 e/s (129) |
+| Bloom | 75 m, 750 e, 25 s, 22 e/s (340) | – | 1 200 m, 12 000 e, 438 s, 550 e/s (218) | 3 240 m, 57 600 e, 1 274 s, 2 750 e/s (117) |
+| Lattice | 72 m, 850 e, 24 s, 26 e/s (276) | – | 1 120 m, 14 500 e, 310 s, 566 e/s (197) | 3 000 m, 68 000 e, 1 000 s, 2 610 e/s (114) |
+| Rustborn | 75 m, 750 e, 25 s, 21 e/s (357) | – | 1 200 m, 12 000 e, 438 s, 425 e/s (282) | 3 240 m, 57 600 e, 1 274 s, 2 125 e/s (152) |
+
+So in FA one T2 generator replaces 25 T1 generators for 64 % of their mass and one footprint, and a
+T3 replaces 125 for 35 %. Content factions keep the same ratios within ±15 %. A competent player
+(rule of thumb, not measured here) opens on roughly 6–10 T1 generators, has a T2 engineer
+between about 7 and 10 minutes, and from then on builds all new power as T2. T3 power follows once
+T3 engineers and roughly 30+ mass/s exist. Past the opening, T1 generators are only built for
+adjacency or a short emergency, and late-game T1 generators are reclaimed when space or unit cap
+gets tight.
+
+**Before (the shipped hard).** SCMP_009 with 8 armies, seeds 1–4, 40 min (32 army samples):
+- 48 T1 generators per army at 20 min, 71 at 30 min and 84 at 40 min;
+- 96 % of the energy came from T1 generators at 20 min;
+- first T2 engineer at 21.6 min (median);
+- first T2 generator at 32.2 min, never in 11 of 32 armies;
+- T3 generator never in 27 of 32;
+- 31.8 T1 generators per army were built after the army already had a T2 engineer.
+
+The 2-army games (SCMP_013 5 km, SCMP_023 10 km, SCMP_004 20 km, seven seeds each) looked the same,
+and so did SCMP_007 with 6 armies.
+
+**Diagnosis** (traced per decision with a temporary debug trace; the trace code is not shipped):
+1. **The generator tier was the tier of whichever builder went idle**
+   (`ScriptedAi::pick_job`). A T1 engineer always built a T1 generator. The engineer cap
+   (`eng_max` 14) fills with T1 engineers in the opening, and a T2 engineer only appeared when the
+   engineer count dropped below `want.eng`. So nearly every shortfall in the mid and late game
+   was answered with T1. T3 generators were also limited to strategic profiles at 60 mass/s.
+   *Main cause.*
+2. **A pending generator blocked the factory upgrade.** `pick_factory_upgrade` returned nothing
+   while `want.pgens > 0`, unless `tech_reserve` held (`tech_afford`: 35 mass/s and three
+   factories). With T1 power always short, the T1→T2 upgrade waited until 35 mass/s, so the first
+   T2 engineer came at about 22 min. This is the owner's "it doesn't get to the new level fast
+   enough".
+3. **A new T2 factory went straight on to T3** (`tech_afford`, frontier first). It produced no T2
+   engineers until the T3 upgrade finished: Seraphim's first T2 engineer at 17.5 min, after the
+   factory had been T2 since 11 min.
+4. **Planned energy was counted as T1 output.** A T2 or T3 generator under construction counted as
+   one T1 (20 e/s), so every think during its build asked for more generators.
+5. **Content faction, Bloom.** The T3 engineers sat on long wreck-reclaim orders and never went
+   idle for power. A T3 spire order that never started (no `build` for 5 000+ ticks) counted as
+   2 750 e/s planned once fix 4 was in, and blocked every energy want for the rest of the game
+   (energy stall 600 s out of 600 s from 30 to 40 min).
+
+   Not causes: `tech_afford` never gated generators; the energy target is
+   `max(drain × energy_margin, mass income × energy_ratio)`, not a factory count; adjacency siting
+   asks only for T2 / T3 givers (Phase 155). No faction data gap: every content faction has T2 / T3
+   generators and engineers in its roster. Lattice's low energy reading comes from its Wells
+   converting energy into mass, before and after.
+
+**Rules the hard AI now follows** (profile knob `power_tech`, on only in `data/ai/hard.profile`, so
+also in Nemesis and the strategy plans, which build on hard; `normal`, `easy`, the benchmarks and
+the adaptive floor play exactly as before):
+1. **Power tier.** The army's generator tier is the highest one for which:
+   - a living builder of at least that tech tier can build it; and
+   - 120 s of mass income and 120 s of energy income pay for one (FA: T2 from 10 mass/s and
+     100 e/s, T3 from 27 mass/s and 480 e/s).
+2. **Who builds.** A builder of that tier builds that tier's generator. A T2 builder in a T3 army
+   builds T2.
+3. **No T1 for plain shortfalls.** A lower-tier engineer assists the nearest T2 / T3 generator
+   under construction (at most 6 helpers each). If none is under way, it does other work, and the
+   higher-tier builder takes the shortfall at its next idle think (energy is its first job).
+4. **When T1 generators are still built:**
+   - while the army's tier is 1 (the opening is unchanged);
+   - in an energy emergency (storage under 10 % and income below the drain) with no generator of
+     any tier under way, one at a time.
+5. **Emergency in a T2+ army.** The army always wants power, even with a big generator under
+   construction:
+   - the tier drops from T3 to T2 (a fifth of the energy cost);
+   - once two T2 / T3 generators are under way, further builders assist instead, with up to 12
+     helpers each.
+6. **Tech-up for power.** At 10 T1 generators, 2 land factories and `fac_t2_income` (15 mass/s),
+   the frontier land factory is reserved for T2 even while generators are wanted.
+7. **Engineers of the new tier.** A land factory of a new top tier first produces 2 engineers of
+   that tier (+1 per 50 mass/s, at most 6) before it upgrades further. These are built on top of
+   `want.eng`.
+8. **T3 power before strategic work.** While T3 power is wanted and none is under way, a T3
+   engineer builds it before strategic work.
+9. **Re-tasking.** While T2+ power is wanted and none is under way, a T2+ engineer on a reclaim
+   order, or on a generator order that has not started 60 s after it was issued, is re-tasked.
+   Such a stale order no longer counts as planned energy.
+10. **Real output.** Unfinished generators count with their real output.
+11. **Reclaim at the unit cap.** At 95 % of the unit cap, with T2 / T3 generators standing, no
+    energy want, storage at least half full and a surplus of more than twice the generator's
+    output, an idle T1 engineer reclaims one T1 generator per think. Not seen triggering in the
+    measured games: the default cap is 1 000 per army.
+
+**After — SCMP_009, 8 armies (4v4), seeds 1–4, 40 min, all seven factions** (T1 / T2 / T3
+generators standing · T1 share of energy income · energy income in e/s · cumulative stall seconds;
+`n` = armies alive at that time):
+
+| faction | min | before | after |
+|---|---|---|---|
+| uef | 20 | 62/0/0.0 · 98 % · 1174 · 88 (n6) | 25/2/0.0 · 44 % · 1356 · 88 (n6) |
+| uef | 30 | 113/0/0.0 · 91 % · 2147 · 100 (n5) | 25/3/0.2 · 34 % · 2256 · 114 (n6) |
+| uef | 40 | 131/1/1.8 · 63 % · 7171 · 129 (n5) | 25/4/0.5 · 18 % · 3783 · 336 (n6) |
+| cybran | 20 | 41/0/0.0 · 94 % · 857 · 116 (n5) | 25/1/0.0 · 50 % · 1049 · 119 (n6) |
+| cybran | 30 | 69/0/0.0 · 98 % · 1337 · 116 (n5) | 25/1/0.2 · 46 % · 1454 · 120 (n6) |
+| cybran | 40 | 81/4/0.0 · 59 % · 3452 · 105 (n3) | 27/2/0.2 · 28 % · 2270 · 192 (n4) |
+| aeon | 20 | 42/0/0.0 · 92 % · 905 · 54 (n4) | 21/0/0.0 · 62 % · 741 · 54 (n4) |
+| aeon | 30 | 70/0/0.0 · 95 % · 1458 · 54 (n4) | 24/2/0.0 · 35 % · 1370 · 59 (n3) |
+| aeon | 40 | 94/1/0.2 · 70 % · 3156 · 135 (n4) | 24/6/0.0 · 14 % · 3359 · 175 (n3) |
+| seraphim | 20 | 58/0/0.0 · 99 % · 1127 · 104 (n4) | 28/2/0.0 · 38 % · 1456 · 109 (n4) |
+| seraphim | 30 | 61/0/0.0 · 98 % · 1228 · 104 (n4) | 28/3/0.0 · 31 % · 1903 · 109 (n4) |
+| seraphim | 40 | 66/4/0.0 · 40 % · 3521 · 118 (n3) | 23/2/0.0 · 22 % · 1562 · 114 (n4) |
+| bloom | 20 | 65/0/0.0 · 98 % · 1463 · 12 (n4) | 19/2/0.2 · 24 % · 1950 · 43 (n4) |
+| bloom | 30 | 99/0/0.3 · 81 % · 3128 · 299 (n3) | 19/3/0.5 · 10 % · 4032 · 87 (n4) |
+| bloom | 40 | 98/0/0.3 · 81 % · 3115 · 486 (n3) | 14/2/0.3 · 6 % · 3013 · 514 (n3) |
+| lattice | 20 | 38/0/0.0 · 98 % · 1000 · 80 (n4) | 24/6/0.0 · 53 % · 1295 · 80 (n4) |
+| lattice | 30 | 44/2/0.0 · 74 % · 1596 · 80 (n4) | 24/20/1.2 · 18 % · 2144 · 124 (n4) |
+| lattice | 40 | 53/28/0.3 · 64 % · 2096 · 148 (n3) | 29/24/2.0 · 34 % · 1726 · 400 (n4) |
+| rustborn | 20 | 26/0/0.0 · 95 % · 574 · 0 (n4) | 15/1/0.0 · 36 % · 863 · 0 (n4) |
+| rustborn | 30 | 38/2/0.0 · 70 % · 1464 · 0 (n4) | 15/2/0.0 · 32 % · 969 · 0 (n4) |
+| rustborn | 40 | 45/3/0.0 · 43 % · 2356 · 11 (n4) | 15/3/0.3 · 17 % · 2313 · 82 (n3) |
+| all | 20 | 48/0/0.0 · 96 % · 1020 · 68 (n31) | 23/2/0.0 · 45 % · 1239 · 75 (n32) |
+| all | 30 | 71/1/0.0 · 87 % · 1717 · 101 (n29) | 23/4/0.3 · 31 % · 2018 · 92 (n31) |
+| all | 40 | 84/5/0.5 · 60 % · 3778 · 152 (n25) | 23/6/0.5 · 21 % · 2629 · 265 (n27) |
+
+| faction | first T2 eng (min) | first T2 gen | first T3 gen | T1 built total | T1 built after first T2 eng |
+|---|---|---|---|---|---|
+| uef | 19.1 → 9.6 | 28.5 (4 never) → 14.6 | 34.8 (4 never) → 31.4 (3 never) | 122.8 → 26.7 | 59.3 → 2.3 |
+| cybran | 25.4 (1 never) → 8.9 | 32.4 (1 never) → 15.9 | never (6 never) → 32.9 (4 never) | 83.7 → 25.8 | 27.8 → 1.8 |
+| aeon | 34.3 → 9.1 | 32.9 (2 never) → 20.3 | 35.7 (3 never) → never (4 never) | 94.2 → 21.2 | 28.8 → 0.0 |
+| seraphim | 21.6 → 9.4 | 34.5 → 15.0 | never (4 never) → never (4 never) | 72.8 → 29.2 | 13.5 → 3.2 |
+| bloom | 16.9 → 8.5 | never (4 never) → 12.6 | 27.3 (3 never) → 20.2 (2 never) | 103.0 → 22.0 | 51.8 → 1.5 |
+| lattice | 23.8 → 8.9 | 27.2 → 12.8 | 39.5 (3 never) → 27.2 | 55.2 → 33.8 | 12.8 → 5.8 |
+| rustborn | 27.2 → 12.4 | 37.2 → 17.7 | never (4 never) → 38.7 (2 never) | 46.8 → 16.2 | 17.2 → 1.8 |
+| all | 21.6 (1 never) → 8.9 | 32.2 (11 never) → 14.9 | 34.8 (27 never) → 29.8 (19 never) | 85.2 → 25.2 | 31.8 → 2.3 |
+
+At 10 min, before and after are the same within noise (22–23 T1, 91–92 % T1 share): the opening
+is unchanged.
+
+**After — 2-army games** (SCMP_013 5 km, SCMP_023 10 km, SCMP_004 20 km, seeds 1–7, every faction
+twice per map):
+
+| faction | first T2 eng (min) | first T2 gen | first T3 gen | T1 built total | T1 built after first T2 eng |
+|---|---|---|---|---|---|
+| uef | 17.5 (2 never) → 9.8 | 24.5 (5 never) → 15.6 (1 never) | 26.8 (5 never) → 32.3 (4 never) | 51.0 → 18.5 | 18.0 → 1.7 |
+| cybran | 15.9 (3 never) → 9.8 | never (6 never) → 19.4 (3 never) | never (6 never) → 21.7 (5 never) | 61.7 → 23.8 | 20.8 → 2.0 |
+| aeon | 18.0 → 9.3 (1 never) | 30.9 (4 never) → 16.2 (2 never) | 23.6 (5 never) → never (6 never) | 77.2 → 18.8 | 33.3 → 1.7 |
+| seraphim | 18.2 (2 never) → 10.1 | 29.5 (4 never) → 15.8 (2 never) | never (6 never) → never (6 never) | 56.7 → 22.5 | 21.2 → 3.5 |
+| bloom | 15.2 (1 never) → 8.7 | 21.3 (4 never) → 14.0 (3 never) | 20.4 (5 never) → 31.1 (5 never) | 72.2 → 18.8 | 32.8 → 2.5 |
+| lattice | 14.8 (1 never) → 9.3 | 25.4 (4 never) → 13.0 (1 never) | 19.8 (4 never) → 26.7 (3 never) | 48.0 → 20.2 | 18.3 → 1.7 |
+| rustborn | 18.0 (3 never) → 10.9 (3 never) | 24.2 (5 never) → 22.5 (3 never) | never (6 never) → 25.4 (5 never) | 24.5 → 16.0 | 1.5 → 0.5 |
+| all | 16.1 (12 never) → 9.6 (4 never) | 24.5 (32 never) → 15.0 (15 never) | 20.4 (37 never) → 27.3 (34 never) | 55.9 → 19.8 | 20.9 → 1.9 |
+
+- **SCMP_004 (20 km), all armies:**
+  - 30 min: 97 → 20 T1, 75 → 14 % T1 share, 3 091 → 3 226 e/s, stall 473 → 405 s;
+  - 40 min: 108 → 22 T1, 77 → 14 %.
+- **SCMP_007, 6 armies, seeds 1–2:** T1 at 20 min 56 → 19; first T2 engineer 18.2 → 8.4 min;
+  T1 built after it 19.2 → 0.9.
+
+**Strength** (`ai-tune eval`, the Phase 183 pool: SCMP_001 / 002 / 005 / 009 / 014 / 003 / 004 /
+006 / 007 / 010 / 012 / 013 / 016 / 019 / 023, all seven factions as mirrors with `--spread`,
+36 000-tick limit). "old" is `data/ai/hard.profile` with `power_tech = 0`; that profile replays the
+base build's `hard` bit for bit (same game hashes).
+- **Seed roles, fixed before the runs.**
+  - Seeds 1–2 were used for development (the power probe ran on seeds 1–7).
+  - Seeds 301–310 are held out. They had never been used in this phase, and the shipped version
+    was measured on them before any decision.
+- **Tuning seeds 1–2, 60 games each.**
+  - vs old: 28-21-11, 55.8 % score.
+  - vs `hard52`: 31-22-7, 57.5 %.
+- **Held-out seeds 301–310, 300 games per column.** W-L-D (score %); **bold** = below the 30 %
+  collapse line.
+
+| | new vs old | new vs `hard52` | old vs `hard52` (reference, same seeds) |
+|---|---|---|---|
+| **all 300** | 154-114-32 (56.7) | 134-135-31 (49.8) | 123-137-40 (47.7) |
+| SCMP_001 | 10-6-4 (60.0) | 11-1-8 (75.0) | 8-2-10 (65.0) |
+| SCMP_002 | 11-7-2 (60.0) | 10-10-0 (50.0) | 7-11-2 (40.0) |
+| SCMP_005 | 2-5-13 (42.5) | 6-1-13 (62.5) | 5-1-14 (60.0) |
+| SCMP_009 | 15-5-0 (75.0) | 11-9-0 (55.0) | 9-11-0 (45.0) |
+| SCMP_014 | 12-8-0 (60.0) | 10-9-1 (52.5) | 11-7-2 (60.0) |
+| SCMP_003 | 13-5-2 (70.0) | 9-11-0 (45.0) | 12-8-0 (60.0) |
+| SCMP_004 | 14-3-3 (77.5) | 6-12-2 (35.0) | 5-13-2 (30.0) |
+| SCMP_006 | 9-7-4 (55.0) | 7-9-4 (45.0) | 4-10-6 (35.0) |
+| SCMP_007 | 11-8-1 (57.5) | 12-7-1 (62.5) | 11-7-2 (60.0) |
+| SCMP_010 | 10-10-0 (50.0) | **4-15-1 (22.5)** | 9-11-0 (45.0) |
+| SCMP_012 | 11-8-1 (57.5) | 7-13-0 (35.0) | **5-14-1 (27.5)** |
+| SCMP_013 | 10-10-0 (50.0) | 11-8-1 (57.5) | 7-13-0 (35.0) |
+| SCMP_016 | 8-11-1 (42.5) | 6-14-0 (30.0) | 9-11-0 (45.0) |
+| SCMP_019 | 10-10-0 (50.0) | 10-10-0 (50.0) | 9-10-1 (47.5) |
+| SCMP_023 | 8-11-1 (42.5) | 14-6-0 (70.0) | 12-8-0 (60.0) |
+| uef:uef | 17-20-7 (46.6) | 20-20-4 (50.0) | 14-20-10 (43.2) |
+| cybran:cybran | 26-17-1 (60.2) | 13-24-7 (37.5) | 20-21-3 (48.9) |
+| aeon:aeon | 21-17-6 (54.5) | 27-15-2 (63.6) | 25-15-4 (61.4) |
+| seraphim:seraphim | 22-19-1 (53.6) | 19-22-1 (46.4) | 20-20-2 (50.0) |
+| bloom:bloom | 27-11-4 (69.0) | 15-23-4 (40.5) | **10-27-5 (29.8)** |
+| lattice:lattice | 22-16-4 (57.1) | 26-10-6 (69.0) | 23-12-7 (63.1) |
+| rustborn:rustborn | 19-14-9 (56.0) | 14-21-7 (41.7) | 11-22-9 (36.9) |
+
+- **Against the old hard:** +30 Elo (56.7 %). No map or faction cell collapses; the lowest are
+  SCMP_005, SCMP_016 and SCMP_023 at 42.5 %.
+- **Against `hard52`:** 49.8 %. The old hard scores 47.7 % (Elo −22) on the same 300 games, so
+  the change adds about 2 points against the anchor, within noise.
+  - The old hard had two collapsing cells against `hard52`: SCMP_012 (27.5 %) and Bloom
+    (29.8 %). The new hard lifts them to 35.0 % and 40.5 %.
+  - SCMP_010 (Sung Island, an island map) drops from 45.0 % to 22.5 % and is the new hard's one
+    collapsing cell against the anchor. It is unexplained; the same map is 50.0 % against the
+    old hard.
+- **By game length** (a game's own length; endogenous, so only a rough split):
+
+  | | < 20 min | 20–40 min | ≥ 40 min or time limit |
+  |---|---|---|---|
+  | vs old | 21-27-0 (43.8 %, 48 games) | 98-50-0 (66.2 %, 148) | 35-37-32 (49.0 %, 104) |
+  | vs `hard52` | 29-31-0 (48.3 %, 60) | 81-64-0 (55.9 %, 145) | 24-40-31 (41.6 %, 95) |
+  | old vs `hard52` (reference) | 31-30-0 (50.8 %, 61) | 59-55-0 (51.8 %, 114) | 33-52-40 (42.4 %, 125) |
+
+  - The new hard wins most where its T2 / T3 economy has come on line: games decided between 20
+    and 40 min.
+  - Games decided before 20 min are 43.8 % against the old hard. That is within noise (one
+    standard error is about 7 points on 48 games), but the 27 early losses cluster on small maps:
+    8 on SCMP_016, 7 on SCMP_013 and 5 on SCMP_019. On the five small maps (SCMP_012, 013, 016,
+    019, 023) the new hard scores 47-50-3 (48.5 %) over all 100 games.
+  - Games that reach 40 min or the time limit are even: 49.0 %, 32 of 104 drawn.
+  - Against `hard52`, games past 40 min score 41.6 %, against 42.4 % for the old hard. The
+    deficit in long games against the anchor is unchanged, not caused by this phase.
+  - So the brief's "clearly stronger in long games" holds for games decided between 20 and 40
+    minutes, **not** for games that run past 40 min. "Not weaker in short games" is unproven
+    either way at this sample size.
+- **Rejected variant (diagnostic, on held-out seeds 301–310, small maps only).** Requiring 3 land
+  factories for the power tech-up (the Phase 155 guard) scored 43-53-4 (45.0 %) against old on the
+  five small maps. The shipped 2-factory rule scored 47-50-3 (48.5 %) on the same 100 games. The
+  variant was reverted. The shipped AI is the one measured on seeds 301–310 before that look.
+
+**Tests that moved** (`FA_PATH=/nonexistent`). Base numbers were measured on this branch with
+`power_tech = 0` in `hard.profile`, which reproduces the base `hard` bit for bit.
+- `coach::tests::phase105_exit_20_synthetic_games_flag_injected_mistakes`: **fails**. Base: all
+  26 injected mistakes detected (pass). New: 23 / 26 detected.
+  - The coach suite plays hard vs hard. On the synthetic catalog (no T2 generator) the only new
+    rule that acts is the power tech-up (rule 6), so games reach T2 units sooner and three games
+    end before their injected windows close.
+  - Case 1's idle window (02:30–04:30) is cut at 04:13, case 14's overflow window (05:30) starts
+    after the game ended at 05:17, and case 20's idle window (07:00–09:00) is cut at 08:46.
+  - *Resolved after the merge onto rules 37 (below):* the suite now plays the frozen
+    `data/ai/coach-suite.profile` and passes 26/26 again.
+- `phase134_exit_nemesis_climbs_and_every_game_replays`: unchanged (early 9/18, late 18/18, hard vs
+  stand-in 8/15, identical sequence `L L W W L L W L W W W L W L W`).
+- `phase135_guard_keeps_the_phase134_climb`: unchanged (9/18, 18/18).
+- `hard_ai_fields_the_conduit_gates_and_wells_with_the_income_for_it` (Lattice gate): passes. The
+  conduit now stands at tick 6 830 instead of 28 260, with 56 units sent through gates by tick
+  6 840 (base: 8 by tick 33 610).
+- The `ai.hard_vs_normal_4242` golden pin passes unchanged.
+- **Balance-patch sample `sample-striker-v1.0.0` (`--synthetic`): fails one gate.** It is a
+  separate CI workflow, not part of `ci-ok`.
+  - The tuner's "no pairing moves more than 15 points further from 50 %" gate (24 games per
+    pairing, hard AI):
+    - base: uef vs cybran 41.7 % → 29.2 % (+12.5 points), all gates pass;
+    - new: 41.7 % → 25.0 % (+16.7 points), FAIL.
+  - The unpatched side is the same; the patched side lost one more game in 24. One standard
+    error at this size is about 10 points.
+  - The other tuner gates pass: the "expected uef up" gate and the hard-vs-`hard52` edge gate
+    (62.5 % → 87.5 %, same as base).
+  - *On the merged tree (rules 37) all gates pass without touching the sample (below).*
+- New test `power_tech_builds_power_at_the_armys_tier`:
+  - the T2 engineer builds T2;
+  - a T1 engineer builds no T1 for a plain shortfall, but builds one in an emergency;
+  - with the knob off, the old T1 answer.
+- Updated assertions: the knob count (73) and the `power_tech` state of each built-in profile.
+- No sim-rules change: `RULES_VERSION` stays 34, `sim-run --ticks 10000 --hash` stays
+  `35db8f2bd7a6faf2`, `tests/golden-hashes.txt` is untouched. The profile digest covers the new
+  knob, so the network handshake's AI digest changes and peers on older builds are refused.
+
+**Shared files touched:**
+- `src/ai_tune.rs`: the `power` subcommand dispatch (4 lines);
+- `src/main.rs`: one usage line.
+
+Everything else is in `src/skirmish_ai.rs`, `src/skirmish_ai/power_probe.rs` (new) and
+`data/ai/hard.profile`.
+
+**Unverified / open.**
+- **Late-game energy stalls.**
+  - With 8 armies, stall time between 30 and 40 min is higher than before: +173 s against
+    +51 s over those 10 minutes (army means; the set of living armies changes between the two
+    samples). The growth is largest for Bloom (+427 s, before +187 s), Lattice (+276 s, before
+    +68 s; Wells eat the energy) and UEF (+222 s, before +29 s).
+  - A likely but unproven cause is strategic missile loading: the new hard reaches strategic
+    launchers far more often. Tuning seeds: 25 silos in 24 of 60 games and 27 missiles fired,
+    against 7 silos in 7 games and 1 missile. Held-out seeds: 88 silos and 79 missiles, against
+    46 and 26.
+  - Energy income at 40 min is lower than with 80+ T1 generators (2 629 vs 3 778 e/s) while
+    T1 share drops from 60 % to 21 %.
+  - The rules give power priority when stalled, but no rule tunes how much headroom strategic
+    builds get.
+- Rule 11 (reclaim at the unit cap) never triggered in the measured games (the cap was not
+  reached). It is reasoned, not measured.
+- `normal` (the menu default) still has the old behaviour. The owner's game may have been on
+  `normal`; switching it on there is a one-line profile change, but it was not measured.
+- No human games; no live 8-army game in the client.
+- Perf-budget `menu_shell` load (see Checks) could not be measured cleanly on this machine.
+
+**Checks** (2026-12-13, all in the foreground):
+- `cargo fmt --all --check`: clean.
+- `cargo clippy --release --all-targets --locked -- -D warnings`: clean.
+- `FA_PATH=/nonexistent cargo test --release --locked`: 1 447 passed, **1 failed** (the coach
+  synthetic suite above), 13 ignored.
+- `cargo test --release --locked` with the FA install: 1 445 passed, 3 failed, 13 ignored.
+  - The coach synthetic suite fails as above.
+  - `phase104_exit_every_solution_reaches_gold` (`hold_the_ridge` scores 1 and loses) and
+    `phase103_exit_modes_on_fa_data` (KotH is won by army 1, but not by the hill) also fail with
+    `power_tech = 0`, which reproduces the base `hard`. They are pre-existing FA-data failures,
+    not caused by this phase; the KotH game ends at tick 8 541 instead of 8 369.
+  - `phase105_exit_20_fa_games_flag_injected_mistakes` and
+    `phase155_hard_plays_varga_pass_and_winter_duel_on_fa_data` pass.
+- `cargo build --release --locked`: ok.
+- `farust sim-run --ticks 10000 --hash`: `35db8f2bd7a6faf2` (unchanged).
+- `farust modding-ref --check`: up to date (6 pages).
+- `balance-patch run balance/samples/sample-striker-v1.0.0 --synthetic`: **gates FAILED**, one
+  tuner gate (see above; base passes).
+- `taskset -c 0 farust perf-budget --check tests/perf-budget-baseline.json`: **FAIL** on
+  `menu_shell` load: 27.9 → 70.4 ms (+152 %); frame times and heap are within budget.
+  - The base binary (f76e534) fails the same way in the same minute: 70.1 ms, +151 %.
+  - The machine was loaded by other agents' matches (load average 18–25), and the settings file
+    was written by a newer build (schema 20).
+  - Not caused by this phase, which does not touch the menu. Not re-measured on an idle
+    machine.
+
+**Merged onto rules 37 (2026-12-13, branch `merge/196-wip`).** The roadmap head now includes
+Phase 193 (artillery parity, rules 36), Phase 195 (team sharing, rules 37 / protocol 32) and
+Phases 191, 192, 194 and 198. On that tree two tests failed; both are fixed. The strength
+numbers above were measured on rules 34 and were not re-run on rules 37.
+- **`phase126_lattice_ai_match_is_deterministic_on_1_and_n_threads`: hard Lattice did not
+  beat easy Cybran in 60 000 ticks.**
+  - **Symptom** (per-5-minute trace of the test game):
+    - from 35 min the hard army's income froze at 186 e/s net and 142 mass/s, with 0 energy
+      stored;
+    - its engineers kept the same orders for 65 minutes (T3 Wells, a T2 core, the Conduit and
+      assists), and nothing finished;
+    - it still had 21 T1, 12 T2 and 3 T3 cores, about 15 000 e/s gross.
+  - **Cause.** Lattice Wells take their energy before construction is paid. The Well rule
+    (`fields.rs`, Phase 126: a Well while energy income exceeds 25 × mass income) only saw
+    finished Wells' drain. With `power_tech` the army had 7–10 T3 engineers and big energy
+    jumps from T2 / T3 cores, so it ordered T3 Wells in successive thinks before the first
+    ones finished. Once online they drained all stored energy every tick, construction starved
+    and no generator could be built again.
+  - The same deadlock exists without `power_tech`: storage 0 and stall growing by 300 s every
+    5 min from 65 min on. That game only ended at tick 49 520 because a strategic silo was
+    already standing.
+  - **Fix (rule 12, `power_tech` only):** Wells ordered or under construction (builders' jobs,
+    queued orders and orders not yet applied) count against the energy income in the Well
+    check. Other AIs play as before.
+  - **Result:** the test game ends at tick 25 132 (`Victory(0)`; 49 520 with `power_tech`
+    off). The Lattice gate test still passes: conduit at tick 6 890, 40 units through gates.
+- **Sanity sample** (synthetic map, hard vs easy, seeds 1–2, every faction; Cybran plays UEF,
+  the rest play Cybran): all 14 games won by hard.
+  - With `power_tech`: ticks 11 085–15 248.
+  - Lattice: 15 248 and 12 801 ticks, against 56 183 and 49 585 with `power_tech` off.
+  - The other six factions are within ±2 400 ticks of `power_tech` off.
+- **Coach exit suite (`phase105_exit_20_synthetic…`).**
+  - `farust coach suite` and the Phase 105 exit tests now play every army with
+    `data/ai/coach-suite.profile`. It is a frozen copy of `hard.profile` with `power_tech = 0`,
+    the hard AI before this phase, kept out of future tuning.
+  - What the suite asserts is unchanged. Synthetic: 26/26 detected, every injected window fully
+    inside its game (cases 1, 14 and 20 back to 02:30–04:30, 05:10–06:10 and 07:00–09:00),
+    no control or other-army false positives.
+  - The FA-data suite passes too.
+  - New test `phase196_coach_suite_plays_a_frozen_profile`.
+- **Merge leftover:** `profile_files_round_trip_and_reject_bad_input` asserted both 73 and 75
+  knobs; it now asserts 75 (Phase 195's two plus `power_tech`).
+- **Headline on the merged tree** (SCMP_009, 8 armies, seeds 1–2; old = `coach-suite.profile`):
+
+  | | old | new |
+  |---|---|---|
+  | T1 generators per army at 20 / 30 / 40 min | 50 / 74 / 87 | 22 / 22 / 16 |
+  | T1 share of energy at 20 / 30 / 40 min | 95 / 79 / 73 % | 45 / 28 / 29 % |
+  | Energy income at 30 / 40 min (e/s) | 2 026 / 2 923 | 2 359 / 2 770 |
+  | First T2 engineer (median) | 19.7 min | 9.3 min |
+  | First T2 generator | 26.0 min (10 never) | 14.8 min (2 never) |
+  | T1 generators built after the first T2 engineer | 24.3 | 1.6 |
+
+- **Late energy stalls, re-checked: still open.**
+  - Cumulative stall at 30 / 40 min is 55 / 161 s old and 72 / 317 s new (army means; only 6
+    armies live at 40 min).
+  - On seed 2, stall growth from 30 to 40 min was:
+    - UEF +446 s at 6 464 e/s (old +168 s at 2 866 e/s);
+    - Cybran +429 s (old +200 s);
+    - Bloom +399 s (its generators were destroyed: 2 163 → 108 e/s);
+    - Rustborn +236 s (old 0 s).
+  - An army stalling 74 % of the time at 6 464 e/s is short of headroom for its strategic and
+    experimental projects, not of generators. No cheap and clearly correct rule was found
+    within this phase, so it stays documented (a candidate: limit concurrent strategic projects
+    while energy-stalled).
+- **Checks on the merged tree** (all in the foreground):
+
+  | check | result |
+  |---|---|
+  | `cargo fmt --all --check` | clean |
+  | `cargo clippy --release --all-targets --locked -- -D warnings` | clean |
+  | `FA_PATH=/nonexistent cargo test --release --locked` | 1 496 passed, 0 failed, 13 ignored |
+  | `cargo build --release --locked` | ok |
+  | `farust sim-run --ticks 10000 --hash` | `35db8f2bd7a6faf2` |
+  | `farust modding-ref --check` | up to date (6 pages) |
+  | `balance-patch run balance/samples/sample-striker-v1.0.0 --synthetic` | all gates pass (largest move +4.2 points; hard vs `hard52` 70.8 % → 70.8 %) |
+  | Phase 134 / 135 Nemesis tests | unchanged: early 9/18, late 18/18, hard 8/15 (`L L W W L L W L W W W L W L W`); guard 9/18, 18/18 |
+
+  - `RULES_VERSION` stays 37.
+  - Perf was not re-baselined.
