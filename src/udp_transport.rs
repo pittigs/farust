@@ -1407,6 +1407,12 @@ impl UdpChannel {
         self.stats.lock().map(|g| *g).unwrap_or_default()
     }
 
+    /// Phase 200: the live counters (the mux thread keeps them current; the ping board reads
+    /// the smoothed RTT from here without going through the lockstep thread).
+    pub(crate) fn stats_handle(&self) -> Arc<Mutex<ChannelStats>> {
+        self.stats.clone()
+    }
+
     pub fn rtt_stats(&self) -> Option<(f64, f64)> {
         let st = self.stats();
         st.has_rtt.then_some((st.srtt_ms, st.rttvar_ms))

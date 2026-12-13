@@ -381,6 +381,10 @@ fn announce_ip(stream: &PeerStream) -> IpAddr {
             _ => s.peer_addr().map(route_ip).unwrap_or(Ipv4Addr::LOCALHOST.into()),
         },
         PeerStream::Udp(c) => route_ip(c.peer_addr()),
+        PeerStream::Pinged(l) => match l.local_addr() {
+            Some(a) if !a.ip().is_unspecified() => a.ip(),
+            _ => Ipv4Addr::LOCALHOST.into(),
+        },
     }
 }
 
@@ -504,6 +508,10 @@ impl InitialLink {
 
     fn netem_stats(&self) -> Option<NetemStats> {
         self.client().netem_stats()
+    }
+
+    fn ping_board(&self) -> Option<crate::net::PingBoard> {
+        self.client().ping_board()
     }
 
     fn link_status(&self) -> Option<LinkStatus> {
@@ -788,6 +796,7 @@ impl MigratingClient {
             return Err(format!("new host resumes at turn {resume}, this peer is at turn {}", self.next_turn).into());
         };
         eprintln!("host migration: army {c} is the new host from turn {resume}; army {old} goes to the AI");
+        self.forget_pings();
         self.link = Link::Follower(stream);
         self.host_army = c;
         self.migrations.push(Migration { resume_turn: resume, old_host: old, new_host: c, caught_up });
@@ -915,6 +924,7 @@ impl MigratingClient {
         } else {
             relay.exchange(pkt)?
         };
+        self.forget_pings();
         self.link = Link::Host(relay);
         self.host_army = local;
         self.resume_broadcast = self.cfg.broadcast_handoff.is_some();
@@ -961,12 +971,32 @@ fn is_link_loss(e: &str) -> bool {
     !(e.contains("turn mismatch") || e.contains("submitted turn"))
 }
 
+impl MigratingClient {
+    /// Phase 200: the links after a migration are not measured (the relay of a migrated
+    /// host sends no echo requests); the status line shows `--` instead of the old host's
+    /// round trips.
+    fn forget_pings(&self) {
+        if let Link::Initial(c) = &self.link
+            && let Some(b) = c.ping_board()
+        {
+            b.clear();
+        }
+    }
+}
+
 impl TurnTransport for MigratingClient {
     /// The Phase 64 reconnect state of the initial link (shared with the UI for the whole
     /// match; it stays idle after a migration).
     fn link_status(&self) -> Option<LinkStatus> {
         match &self.link {
             Link::Initial(c) => c.link_status(),
+            _ => None,
+        }
+    }
+
+    fn ping_board(&self) -> Option<crate::net::PingBoard> {
+        match &self.link {
+            Link::Initial(c) => c.ping_board(),
             _ => None,
         }
     }

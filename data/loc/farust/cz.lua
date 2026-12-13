@@ -2019,3 +2019,4 @@ tt.share.field="Klikni, napiš procento a stiskni Enter (Vlevo / Vpravo: -/+ 5, 
 hud.score.col_share_m="HMOTA -/+"
 hud.score.col_share_e="ENERG -/+"
 coach.sum.sharing="Sdílení v týmu: dáno hmota {gm}, energie {ge} · přijato hmota {rm}, energie {re}"
+hud.net.turn="TAH"

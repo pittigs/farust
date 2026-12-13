@@ -14574,3 +14574,190 @@ log:
   - `platform-proof run`: ok.
   - `balance-patch run balance/samples/sample-striker-v1.0.0 --synthetic`: all gates
     passed.
+
+### Phase 200 — Real network ping in the multiplayer status line (done 2026-12-13; protocol 34, rules 38 unchanged)
+
+**The report.** Two game sessions on one machine, connected directly on the local network,
+showed `PING` of about 100 ms. The owner: "this looks so much off".
+
+**What the old number measured.**
+- `AsyncLockstepBridge::spawn` timed `transport.exchange(pkt)`: from submitting the local
+  turn packet to receiving that turn's bundle. `format_status` printed it, smoothed, as
+  `PING`.
+- That is a *turn* latency. Each peer runs its own turn clock, and peers stay offset by up
+  to the input delay (2 turns = 600 ms) without ever stalling: the game that finished
+  loading first stays ahead. The peer ahead waits for the others' packets every turn.
+- **Breakdown on loopback** (`farust net-ping-check`, 300 ms turns, mean over turns 4–29):
+
+  | case | peer | old `PING` (now `TURN`) | wait for other peers | network + scheduling | real ping |
+  |---|---|---|---|---|---|
+  | TCP, client starts 100 ms late | host | 99.9 ms | 99.7 ms | 0.1 ms | 0.15 ms |
+  | | client | 0.2 ms | 0.0 ms | 0.2 ms | 0.24 ms |
+  | UDP, client 100 ms late | host | 100.1 ms | 99.8 ms | 0.3 ms | 0.19 ms |
+  | TCP, 3 players, last 250 ms late | host | 250.8 ms | 250.6 ms | 0.2 ms | 0.17 ms |
+  | TCP, nobody late | both | 0.2–0.5 ms | ≤ 0.1 ms | 0.1–0.4 ms | 0.15–0.20 ms |
+
+  So the owner's ~100 ms was the clock offset between the two sessions, shown on the peer
+  that is ahead. The network was well under a millisecond.
+
+**What is measured now, per transport.**
+- **Direct TCP, rendezvous relay, Steam.** All three carry the turn stream over a TCP byte
+  stream: the relay copies bytes, and Steam bridges a local TCP socket over Steam Datagram
+  Relay.
+  - When the turn stream starts, the link moves onto a `PingLink` (`src/net/ping.rs`). A
+    network reader thread takes every frame off the socket at once and answers an echo
+    request (`MSG_NET_PING` 40) immediately with a reply (`MSG_NET_PONG` 41) that echoes
+    the sender's timestamp. Turn frames go to the lockstep thread in order, through a
+    channel.
+  - A pinger thread sends one request per second. It starts after the first frame from the
+    peer arrives, so no request waits in a socket while the other side is still accepting
+    players or syncing.
+  - Samples go into the Karn/Jacobson estimator (smoothed RTT + mean deviation) that UDP
+    already used.
+  - Through the relay or Steam, the echo crosses the whole path, so the value is the
+    end-to-end round trip.
+  - The Steam networking link stats (`rtt_ms`, `transport_ping_ms` in `steam_net.rs`) are
+    not used. They cover the Steam Datagram Relay hop only, not the local bridge.
+- **UDP.** The reliable channel's smoothed RTT (acks are answered by the mux thread). The
+  board reads the channel's live counters (`UdpChannel::stats_handle`). No echo frames are
+  sent on UDP.
+- **Per-player values.**
+  - The host sends its per-link table (`MSG_NET_PINGS` 42: army, srtt, rttvar) after a
+    bundle, about once per second.
+  - A client's latency to another player is its own round trip to the host plus the host's
+    round trip to that player. That is the path every turn travels in the star topology.
+  - Live observers are clients and see the same values.
+- **Robustness.**
+  - A plain TCP or UDP link that reads link frames itself answers requests inline and
+    passes the table to the board. A link frame can never reach the turn decoder.
+  - Dropping a `PingLink` shuts the socket, as dropping a plain stream closes it.
+  - Measurement touches no sim state, no bundle and no hash.
+- **Not measured.**
+  - After a host migration the status line shows `--`: the migrated host's relay sends no
+    echo requests.
+  - Delayed-broadcast watchers have no link to measure and also show `--`.
+
+**Display.**
+- The status line is `NET A0 P2 PING 1MS TURN 98MS BUF 2/2 LAG 2`, with ` WAIT n` and
+  ` DROPPED n` as before.
+  - `PING` is the worst measured round trip to another player. It reads `<1MS` under half a
+    millisecond and `--` before the first sample.
+  - `TURN` is the old submit → bundle value.
+- `TURN` is a new loc key (`hud.net.turn`) in all eleven tables. The rest of the line was
+  and stays hard-coded (`loc-lint` does not scan it).
+- The ping is drawn in its own colour: the line's green up to 150 ms, the UI kit's gold
+  above, and the kit's "bad" colour above 300 ms (red; orange in colour-blind mode).
+- The three parts are measured with the font that draws them (`label_w`), so the line stays
+  right-aligned under the top-right pod. The longest possible line is ≤ 72 characters
+  (test).
+- **Score pod** (top right, players): each other human player's ping is shown in small type
+  left of their score, coloured the same way. The name column gives up 36 px only in
+  networked matches.
+- **Observer table, lobby.** The observer table gets no ping column: it has fixed columns
+  and snapshots, and a column would be a new layout. Observers see the worst player ping in
+  their status line. No lobby shows a ping today, so there was nothing to feed.
+
+**Adaptive input delay.**
+- It never used the inflated value:
+  - `LockstepHost::worst_rtt_stats` reads `PeerStream::rtt_stats`, which is the UDP
+    channel's ack RTT.
+  - TCP hosts (direct, lobby, code/relay) create the controller disabled.
+  - Mixed code hosts enable it only when a UDP peer joined, and count only UDP peers.
+- Left unchanged. TCP echo RTTs are *not* fed to it: that would turn on adaptive delay for
+  TCP games, a game-feel change.
+- **Follow-up, with numbers.** `compute_adaptive_delay` keeps 2 turns up to
+  `srtt + 2·rttvar` = 150 ms, 3 turns up to 300 ms, 4 turns up to 450 ms.
+  - Fed with the echo RTT, LAN and loopback TCP games stay at 2 turns.
+  - Fed with the old `TURN` value it would have raised a 100–250 ms offset game to 3
+    turns for nothing.
+  - Enabling it for TCP (and counting relayed TCP peers in mixed games) is a small change.
+    It needs its own play test.
+
+**Protocol.**
+- `PROTOCOL_VERSION` 33 → 34, with a doc entry in `src/net.rs` and the CHANGELOG heading.
+- Mixed versions are refused at the handshake. A v33 client decoding a v34 handshake fails
+  with "lockstep protocol mismatch: host v34, local v33" and sends the Phase 157 refusal
+  frame. The host logs "peer refused the match: …" and keeps the slot open. Steam lobbies
+  filter on `farust_proto`.
+- **This build does not connect to protocol-33 builds** (the owner's current game-night
+  build). It ships together with a server update.
+  - The rendezvous and relay node do not parse lockstep frames (the relay copies bytes), so
+    the new frames pass through an older server.
+  - The project rule still holds: the kokuria server must run the matching build.
+- Rules 38, replay header v11, save v3 and settings schema 20 are unchanged.
+  `sim-run --ticks 10000 --hash` = `35db8f2bd7a6faf2`.
+
+**Headless check.**
+- `farust net-ping-check [--link tcp|udp|relay] [--players N] [--turn-ms 300] [--turns 30]
+  [--netem delay=D] [--slow-peer-ms MS] [--expect-max-ms MS]`. It runs interactive-paced
+  peers (bridge worker, primed turns, own clock, per-frame polling) on loopback and prints
+  per peer: the real ping, per-player values, and `TURN` split into the wait for other
+  peers plus network/scheduling.
+- **Delay.** Applied each way: `--netem` on both UDP ends, or a byte-delaying proxy in front
+  of the TCP host.
+- **Relay.** Runs an in-process rendezvous and relay node.
+- `farust host/join --headless-ticks N` now also prints `lockstep <role> ping: worst …
+  (army …)` at the end.
+- **Measured** (300 ms turns):
+  - TCP with D = 40 ms: 80.5 ms on both peers.
+  - UDP with D = 40 ms: 87 ms.
+  - Relay: 0.2–0.4 ms (2 and 4 players).
+  - UDP, 3 players, D = 20 ms, slow third peer: 45–47 ms to the host. The clients see
+    89–90 ms to each other, through the host.
+
+**Tests** (`src/net/ping.rs`, `src/net/ping_check.rs`, `src/net.rs`):
+- frame codecs and tags;
+- far-player latency through the host;
+- levels and text;
+- a loopback pair with a 150 ms late peer: ping < 15 ms while the host's `TURN` is over
+  100 ms and explained by the wait;
+- D = 30 ms gives 2·D within tolerance at 100 ms and 300 ms turns;
+- UDP with D = 30 ms;
+- a slow third peer moves only `TURN`;
+- relayed links;
+- link frames never reach the turn stream, and dropping a pinged link closes it;
+- status-line text, thresholds and the longest line;
+- a paced real match over TCP stays in sync with pings flowing and both boards measure.
+
+**Files.**
+- New: `src/net/ping.rs`, `src/net/ping_check.rs`.
+- Changed: `src/net.rs`, `src/net/rejoin.rs`, `src/net/broadcast.rs`, `src/net_migrate.rs`,
+  `src/udp_transport.rs`, `src/hud.rs`, `src/hud_alerts.rs`, `src/main.rs`, the 11
+  `data/loc/farust/*.lua`, `docs/COMMANDS.md`, `docs/CHANGELOG.md`, `docs/PLAN.md`.
+- Not touched: the sim, `src/skirmish*`, replay, save, settings.
+
+**Unverified.**
+- Two real windows over a real LAN.
+- A Steam (SDR) match, and a match over the hosted relay.
+- The HUD colours and the score-pod column on screen. No UI snapshot covers a networked
+  session, so no snapshot changed.
+
+**Perf** (the baseline file was not re-baselined).
+- **Method.** Alternating A/B, 6 pairs, `taskset -c 0`, `perf-budget --rounds 1`. A is base
+  `39fc06c9`, B is head; separate binaries, same machine. Frame ms:
+
+  | scene | A min | A median | B min | B median | Δ min | Δ median | hash |
+  |---|---|---|---|---|---|---|---|
+  | `sim_battle` | 1.128 | 1.157 | 1.138 | 1.158 | +0.9 % | +0.1 % | same |
+  | `render_crowd` | 1.254 | 1.269 | 1.258 | 1.271 | +0.3 % | +0.2 % | same |
+  | `content_factions` | 0.977 | 1.000 | 0.992 | 1.014 | +1.6 % | +1.3 % | same |
+  | `menu_shell` | 4.409 | 4.603 | 4.612 | 4.663 | +4.6 % | +1.3 % | same |
+
+- **Gate.** `perf-budget --compare` passes. Peak heap is unchanged (−210 bytes at most). No
+  scene runs a networked session. The `menu_shell` minimum is a single fast base run; the
+  medians are within 1.3 %.
+
+**Checks** (all run in the foreground on the final tree):
+- `cargo fmt --all --check`: ok.
+- `cargo clippy --release --all-targets --locked -- -D warnings`: ok.
+- `FA_PATH=/nonexistent cargo test --release --locked`: 1 522 passed, 0 failed, 13 ignored.
+- `cargo build --release --locked`: ok. `cargo check --release --locked --features steam`:
+  ok.
+- With `FA_PATH=/nonexistent`:
+  - `sim-run --ticks 10000 --hash`: `35db8f2bd7a6faf2`.
+  - `loc-lint --strict --max 0`: 0.
+  - `loc-coverage --min 100`: 100 % in every language.
+  - `modding-ref --check`: up to date.
+  - `ui-audit --baseline docs/ui-audit/baseline.json`: no count above it.
+  - `ui-snapshots --check`: 486 within tolerance.
+  - `platform-proof run`: ok.

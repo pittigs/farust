@@ -2019,3 +2019,4 @@ tt.share.field="Щёлкните, введите процент и нажмит�
 hud.score.col_share_m="МАССА -/+"
 hud.score.col_share_e="ЭНЕРГ -/+"
 coach.sum.sharing="Обмен в команде: отдано массы {gm}, энергии {ge} · получено массы {rm}, энергии {re}"
+hud.net.turn="ХОД"
