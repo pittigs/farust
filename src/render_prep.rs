@@ -675,6 +675,22 @@ fn dot3(a: [f32; 3], b: [f32; 3]) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
+/// Phase 208: pixel floor (full width) of an FA weapon beam drawn at FA width: FA draws a
+/// 0.02 m particle-cannon beam sub-pixel at battle zoom and lets its additive texture carry it;
+/// farust keeps such a beam a 2 px line instead of letting it vanish (Phase 162 does the same
+/// for adjacency beams), never a bar.
+pub(crate) const FA_BEAM_MIN_PX: f32 = 2.0;
+
+/// Phase 208: largest drawn FA weapon beam width (m), the Phase 181 cap.
+pub(crate) const FA_BEAM_MAX_W: f32 = 4.0;
+
+/// Phase 208: drawn full width (m) of an FA weapon beam: FA's `Thickness` ×
+/// [`crate::vfx::FA_BEAM_WIDTH_PER_THICKNESS`] × `scale`, at least `min_w` (the pixel floor at
+/// the beam's distance), at most [`FA_BEAM_MAX_W`].
+pub(crate) fn fa_beam_width(beam: &crate::effects::CompiledBeam, scale: f32, min_w: f32) -> f32 {
+    (beam.bp.thickness * crate::vfx::FA_BEAM_WIDTH_PER_THICKNESS * scale).max(min_w).min(FA_BEAM_MAX_W)
+}
+
 #[inline]
 fn dist3(a: [f32; 3], b: [f32; 3]) -> f32 {
     let d = sub3(b, a);
@@ -1107,6 +1123,9 @@ struct UnitFxInfo {
     /// Projectile template keys for shells / missiles (`None` = glow tracer fallback).
     shell_proj: Option<String>,
     missile_proj: Option<String>,
+    /// Phase 208: projectile template key of each blueprint weapon slot (per-weapon units,
+    /// [`crate::effects::per_weapon_fx`]; empty for the others).
+    slot_proj: Vec<Option<String>>,
     personal_shield: bool,
     bank_factor: f32,
     winged: bool,
@@ -1165,6 +1184,7 @@ impl Default for UnitFxInfo {
             indirect: false,
             shell_proj: None,
             missile_proj: None,
+            slot_proj: Vec::new(),
             personal_shield: false,
             bank_factor: 2.0,
             winged: true,
@@ -1980,6 +2000,18 @@ struct BeamDraw {
     max_len_m: f32,
     /// True for builder / construction beams (not weapon / projectile beams).
     is_build: bool,
+    /// Phase 208: FA width (`Thickness` × [`crate::vfx::FA_BEAM_WIDTH_PER_THICKNESS`] ×
+    /// `width_scale`, pixel floor `min_px`) instead of the Phase 181 width.
+    fa_width: bool,
+}
+
+/// Phase 208: one weapon beam drawn this frame ([`LivingBattlefield::audit_weapon_beams`]).
+#[derive(Debug, Clone)]
+pub struct WeaponBeamRecord {
+    /// Drawn full width (m) before the screen-pixel floor.
+    pub width_m: f32,
+    /// A procedural fallback beam (no FA `BeamBlueprint`).
+    pub procedural: bool,
 }
 
 /// Phase 181: one procedural tapered tracer / laser bolt / fallback weapon beam ribbon.
@@ -3004,27 +3036,34 @@ fn update_unit_vis<'a>(
     if let Some((tid, shot_tick)) = u.last_shot {
         let seen = if primed { st.shot_seen } else { None };
         let fresh = is_new_shot(shot_tick, seen, tick);
-        let compute_muzzle = |st: &UnitVis, dir_xz: [f32; 3], len_xz: f32| -> [f32; 3] {
+        // Phase 208: `force` = the blueprint weapon slot whose muzzle to use (per-weapon units
+        // know which weapon fired; FA display weapons are listed in blueprint order).
+        let compute_muzzle = |st: &UnitVis, dir_xz: [f32; 3], len_xz: f32, force: Option<usize>| -> [f32; 3] {
             // Phase 194: the flash comes from a muzzle of the weapon that can hit the target
             // (main guns at ships, AA at aircraft, torpedo tubes at submarines), aimed with
             // that weapon's own turret pose — not from the next muzzle in a unit-wide cycle.
             if let Some(r) = rig
                 && !r.controls.muzzle_bone_weapon.is_empty()
-                && let Some(tg) = st.weapon_target.as_deref().copied()
             {
-                let slot = fx.weapon_aim.iter().enumerate().find(|(wi, w)| {
-                    let matches = if tg.air {
-                        w.anti_air
-                    } else if !w.anti_surface {
-                        false
-                    } else if w.sub_only {
-                        tg.sub
-                    } else if w.naval_only {
-                        tg.naval
-                    } else {
-                        true
-                    };
-                    matches && r.controls.muzzle_bone_weapon.iter().any(|(_, s)| *s as usize == *wi)
+                let has_bones = |wi: usize| r.controls.muzzle_bone_weapon.iter().any(|(_, s)| *s as usize == wi);
+                let forced =
+                    force.filter(|&wi| wi < fx.weapon_aim.len() && has_bones(wi)).map(|wi| (wi, &fx.weapon_aim[wi]));
+                let slot = forced.or_else(|| {
+                    let tg = st.weapon_target.as_deref().copied()?;
+                    fx.weapon_aim.iter().enumerate().find(|(wi, w)| {
+                        let matches = if tg.air {
+                            w.anti_air
+                        } else if !w.anti_surface {
+                            false
+                        } else if w.sub_only {
+                            tg.sub
+                        } else if w.naval_only {
+                            tg.naval
+                        } else {
+                            true
+                        };
+                        matches && has_bones(*wi)
+                    })
                 });
                 if let Some((wi, w)) = slot {
                     let bones: Vec<usize> = r
@@ -3078,33 +3117,99 @@ fn update_unit_vis<'a>(
                 st.fire_anim_at = t;
                 st.reload_anim_at = t + 0.15;
             }
-            let muzzle = compute_muzzle(st, dir, len);
+            // Phase 208: per-weapon units ([`crate::effects::per_weapon_fx`]) draw the FA
+            // effects of the weapon that fired (`last_shot_slot`): a beam only for a weapon whose
+            // FA class has a `BeamType`, for its `BeamLifetime`, at FA width. Every other unit
+            // keeps the Phase 181 unit-wide look (Phases 214–216).
+            let per_weapon = crate::effects::per_weapon_fx(&u.type_id) && effects.by_slot.contains_key(&u.type_id);
+            let fired_slot = (u.last_shot_slot != crate::skirmish::NO_BP_SLOT).then_some(usize::from(u.last_shot_slot));
+            let slot_fx = if per_weapon {
+                match fired_slot {
+                    Some(s) => effects.weapon_slot_fx(&u.type_id, s as u8),
+                    // Overcharge (the sim records no slot for it).
+                    None => effects.weapon_label_fx(&u.type_id, "OverCharge"),
+                }
+            } else {
+                None
+            };
+            let muzzle = compute_muzzle(st, dir, len, fired_slot.filter(|_| per_weapon));
             st.last_muzzle_pos = Some(muzzle);
 
-            let wfx = effects.unit_weapon_fx(&u.type_id);
+            let wfx = if per_weapon { slot_fx } else { effects.unit_weapon_fx(&u.type_id) };
             let style = projectile_style(&u.type_id, army_rgb_fast(u.army));
-            let is_beam_weapon = u.weapons.iter().any(|w| w.beam) || wfx.is_some_and(|w| w.beam.is_some());
+            let is_beam_weapon = if per_weapon {
+                slot_fx.is_some_and(|w| w.beam.is_some())
+            } else {
+                u.weapons.iter().any(|w| w.beam) || wfx.is_some_and(|w| w.beam.is_some())
+            };
             let max_beam_range = (u.max_range + tgt.radius) as f32 / scale + 3.0;
             // Clip continuous weapon beams against covering enemy shields so they impact the dome.
-            let beam_end = if is_beam_weapon {
+            let clip_beam = |from: [f32; 3]| {
                 ctx.shields
                     .iter()
                     .filter(|s| !world.are_allies(s.3, u.army))
-                    .filter_map(|s| segment_sphere_entry(muzzle, tp, s.1, s.2))
+                    .filter_map(|s| segment_sphere_entry(from, tp, s.1, s.2))
                     .min_by(|a, b| {
-                        let da = sub3(*a, muzzle);
-                        let db = sub3(*b, muzzle);
+                        let da = sub3(*a, from);
+                        let db = sub3(*b, from);
                         dot3(da, da).total_cmp(&dot3(db, db))
                     })
                     .unwrap_or(tp)
-            } else {
-                tp
             };
+            let beam_end = if is_beam_weapon { clip_beam(muzzle) } else { tp };
             let bd = sub3(beam_end, muzzle);
             let beam_len = dot3(bd, bd).sqrt();
+            if per_weapon {
+                // Every FA beam weapon of the unit that is still within its beam window
+                // (`cooldown` restarts at `reset` on each shot, so `reset - cooldown` is the
+                // ticks since that weapon last fired).
+                for ws in &u.weapons {
+                    let Some(bfx) = effects.weapon_slot_fx(&u.type_id, ws.bp_slot) else {
+                        continue;
+                    };
+                    let Some(beam) = bfx.beam.as_ref() else {
+                        continue;
+                    };
+                    let since = ws.reset.saturating_sub(ws.cooldown);
+                    let reach = (crate::skirmish::isqrt(ws.range_sq) + tgt.radius) as f32 / scale + 3.0;
+                    if !vis
+                        || ws.cooldown == 0
+                        || since >= bfx.beam_window_ticks(ws.reset)
+                        || !tgt.alive
+                        || tgt.carried_by.is_some()
+                    {
+                        continue;
+                    }
+                    let a = if Some(usize::from(ws.bp_slot)) == fired_slot {
+                        muzzle
+                    } else {
+                        compute_muzzle(st, dir, len, Some(usize::from(ws.bp_slot)))
+                    };
+                    let b = clip_beam(a);
+                    let l = dist3(a, b);
+                    if l <= 0.05 || l > reach {
+                        continue;
+                    }
+                    for (i, layer) in std::iter::once(beam).chain(&bfx.extra_beams).enumerate() {
+                        out.beams.push(BeamDraw {
+                            a,
+                            b,
+                            beam: layer.clone(),
+                            width_scale: 1.0,
+                            min_px: if i == 0 { FA_BEAM_MIN_PX } else { 0.0 },
+                            fade_end: false,
+                            tint: None,
+                            max_len_m: reach,
+                            is_build: false,
+                            fa_width: true,
+                        });
+                    }
+                }
+            }
             // Phase 181: beam weapons draw strictly while actively firing, shooter & target alive,
             // and target within weapon range (never sticking past beam end or warping across map).
-            if vis
+            if !per_weapon
+                && vis
                 && is_beam_weapon
                 && tick.saturating_sub(shot_tick) <= 2
                 && tgt.alive
@@ -3125,6 +3230,7 @@ fn update_unit_vis<'a>(
                         tint: None,
                         max_len_m: max_beam_range,
                         is_build: false,
+                        fa_width: false,
                     });
                     for extra in &w.extra_beams {
                         out.beams.push(BeamDraw {
@@ -3137,6 +3243,7 @@ fn update_unit_vis<'a>(
                             tint: None,
                             max_len_m: max_beam_range,
                             is_build: false,
+                            fa_width: false,
                         });
                     }
                 } else {
@@ -3163,22 +3270,41 @@ fn update_unit_vis<'a>(
             if fresh {
                 out.shots.push((muzzle, beam_end));
                 if vis {
-                    // Muzzle flash ALWAYS spawns at the real muzzle bone.
+                    // Muzzle flash ALWAYS spawns at the real muzzle bone. Phase 208: a per-weapon
+                    // unit flashes with its firing weapon's FA emitters only (FA weapons with an
+                    // empty `FxMuzzleFlash` show none), never the generic flash or glow.
                     if let Some(w) = wfx
                         && !w.muzzle.is_empty()
                     {
                         out.vfx.push(VfxOp::Emitters(&w.muzzle, muzzle, dir, 0.85));
-                    } else {
+                    } else if !per_weapon {
                         out.vfx.push(VfxOp::MuzzleFlash(muzzle, dir, 0.85));
                     }
-                    out.glows.push((muzzle, 0.9, 4.5, 2.4, style.muzzle));
+                    if !per_weapon {
+                        out.glows.push((muzzle, 0.9, 4.5, 2.4, style.muzzle));
+                    }
 
                     // Phase 181: distinguish instant beams, hitscan AA, and travelling projectiles.
                     // Travelling projectile weapons spawn their impact when the shell arrives/hits,
                     // NOT prematurely at firing time!
-                    let aa_hitscan_w = (tgt.domain == NavDomain::Air && !is_beam_weapon)
-                        .then(|| u.weapons.iter().find(|w| w.anti_air && w.splash_radius == 0 && !w.beam))
-                        .flatten();
+                    let aa_hitscan_w = if per_weapon {
+                        (tgt.domain == NavDomain::Air && !is_beam_weapon)
+                            .then(|| {
+                                // Only a sim-hitscan AA shot needs a visual bolt; flak (splash)
+                                // flies a real sim shell.
+                                u.weapons.iter().find(|w| {
+                                    fired_slot == Some(usize::from(w.bp_slot))
+                                        && w.anti_air
+                                        && w.splash_radius == 0
+                                        && !w.beam
+                                })
+                            })
+                            .flatten()
+                    } else {
+                        (tgt.domain == NavDomain::Air && !is_beam_weapon)
+                            .then(|| u.weapons.iter().find(|w| w.anti_air && w.splash_radius == 0 && !w.beam))
+                            .flatten()
+                    };
                     if let Some(aw) = aa_hitscan_w {
                         let spd_mps =
                             ((aw.muzzle_velocity as f32 / scale) * crate::sim::TICK_HZ as f32).clamp(32.0, 95.0);
@@ -3213,19 +3339,29 @@ fn update_unit_vis<'a>(
             st.reload_anim_at = t + 0.15;
             let yaw = uvis.turret_yaw;
             let dir = [yaw.sin(), 0.25, yaw.cos()];
-            let muzzle = compute_muzzle(st, dir, 1.0);
+            let ag_slot = (crate::effects::per_weapon_fx(&u.type_id)
+                && u.last_shot_slot != crate::skirmish::NO_BP_SLOT)
+                .then_some(usize::from(u.last_shot_slot));
+            let muzzle = compute_muzzle(st, dir, 1.0, ag_slot);
             st.last_muzzle_pos = Some(muzzle);
             if vis {
-                let wfx = effects.unit_weapon_fx(&u.type_id);
+                let per_weapon = crate::effects::per_weapon_fx(&u.type_id) && effects.by_slot.contains_key(&u.type_id);
+                let wfx = if per_weapon {
+                    ag_slot.and_then(|s| effects.weapon_slot_fx(&u.type_id, s as u8))
+                } else {
+                    effects.unit_weapon_fx(&u.type_id)
+                };
                 let style = projectile_style(&u.type_id, army_rgb_fast(u.army));
                 if let Some(w) = wfx
                     && !w.muzzle.is_empty()
                 {
                     out.vfx.push(VfxOp::Emitters(&w.muzzle, muzzle, dir, 0.85));
-                } else {
+                } else if !per_weapon {
                     out.vfx.push(VfxOp::MuzzleFlash(muzzle, dir, 0.85));
                 }
-                out.glows.push((muzzle, 0.9, 4.5, 2.4, style.muzzle));
+                if !per_weapon {
+                    out.glows.push((muzzle, 0.9, 4.5, 2.4, style.muzzle));
+                }
             }
         }
         st.shot_seen = Some(shot_tick);
@@ -4363,6 +4499,9 @@ fn build_unit_rig_and_fx(
                 .iter()
                 .filter(|w| w.projectile_id.as_deref().is_some_and(|p| p.contains("missile") || p.contains("nuke")))
                 .find_map(|w| proj_key(&w.projectile_id));
+            if crate::effects::per_weapon_fx(&utype.id) {
+                fx.slot_proj = ws.iter().map(|w| proj_key(&w.projectile_id)).collect();
+            }
             fx.is_sub = utype.ext.categories.iter().any(|c| c == "SUBMERSIBLE");
             fx.personal_shield = inf.personal_shield;
             fx.bank_factor = if inf.bank_factor > 0.0 { inf.bank_factor } else { 2.0 };
@@ -5524,6 +5663,12 @@ impl LivingBattlefield {
             return (None, shooter_type);
         }
         let fx = self.fx_info(&shooter.type_id);
+        // Phase 208: a per-weapon unit's shell uses its own weapon's `ProjectileId` mesh, and
+        // none when that FA projectile has no mesh (Cybran electron bolts are trails / bolts
+        // only), never another weapon's.
+        if let Some(k) = fx.slot_proj.get(usize::from(p.weapon_slot)) {
+            return (k.clone(), shooter_type);
+        }
         let mesh_key = if p.is_missile || p.is_nuke { fx.missile_proj } else { fx.shell_proj };
         (mesh_key, shooter_type)
     }
@@ -5587,6 +5732,40 @@ impl LivingBattlefield {
             });
         }
         out
+    }
+
+    /// Phase 208: weapon beams drawn this frame (FA beam layers and procedural fallback beams;
+    /// build beams and projectile bolts left out), with the width each is drawn at before the
+    /// screen-pixel floor.
+    pub fn audit_weapon_beams(&self) -> Vec<WeaponBeamRecord> {
+        let f = self.frame.borrow();
+        let mut out = Vec::new();
+        for b in f.beams.iter().filter(|b| !b.is_build && !b.fade_end) {
+            let width_m = if b.fa_width {
+                fa_beam_width(&b.beam, b.width_scale, 0.0)
+            } else {
+                (b.beam.bp.thickness * 4.8 * b.width_scale).clamp(0.10, 4.0)
+            };
+            out.push(WeaponBeamRecord { width_m, procedural: false });
+        }
+        for s in f.streaks.iter().filter(|s| s.is_weapon_beam) {
+            out.push(WeaponBeamRecord { width_m: s.width.min(s.max_w), procedural: true });
+        }
+        out
+    }
+
+    /// Phase 208: hitscan anti-air visual shots spawned so far and still flying.
+    pub fn audit_visual_shot_count(&self) -> usize {
+        self.frame.borrow().visual_shots.len()
+    }
+
+    /// Phase 208: the projectile mesh key the renderer gives shell `p` (parity harness).
+    pub fn projectile_mesh_key(
+        &self,
+        world: &crate::skirmish::Skirmish,
+        p: &crate::skirmish::Projectile,
+    ) -> Option<String> {
+        self.resolve_projectile_key(world, p).0
     }
 
     /// Phase 181: count of live visual projectile meshes + trails + tracers + non-build beams in
@@ -6251,7 +6430,13 @@ impl LivingBattlefield {
                 let r = if p.is_nuke { 18.0 } else { (p.splash_radius as f32 / scale).max(0.8) };
                 let key = proj_kind.get(&p.id).and_then(Option::as_ref);
                 let shooter_tid = proj_shooter.get(&p.id).map(String::as_str);
-                let wfx = shooter_tid.and_then(|tid| effects.unit_weapon_fx(tid));
+                // Phase 208: a per-weapon unit's shell carries its own weapon's FA effects.
+                let wfx = shooter_tid.and_then(|tid| {
+                    (p.weapon_slot != crate::skirmish::NO_BP_SLOT && crate::effects::per_weapon_fx(tid))
+                        .then(|| effects.weapon_slot_fx(tid, p.weapon_slot))
+                        .flatten()
+                        .or_else(|| effects.unit_weapon_fx(tid))
+                });
                 let mesh_len = key.and_then(|k| proj_meshes.get(&**k)).map(|m| m.length);
                 // Phase 181: draw projectile meshes at exact blueprint scale (`UniformScale`),
                 // lifting ONLY at zoom-out to meet the Phase 140 screen-pixel floor.
@@ -6316,7 +6501,13 @@ impl LivingBattlefield {
                 prev_trail_tail,
             } = o;
             let tail = add_scaled(pos, dir, -len * 0.5);
-            if !proj_seen(p.army, pos) {
+            // Phase 208: an FA beam weapon the sim flies as an area shell (`DamageRadius > 0`:
+            // Monkeylord microwave laser, ACU MLG) is drawn as its beam at the shooter, not as
+            // a second shell.
+            let beam_stand_in = p.weapon_slot != crate::skirmish::NO_BP_SLOT
+                && shooter_tid.is_some_and(crate::effects::per_weapon_fx)
+                && proj_wfx.is_some_and(|w| w.beam.is_some());
+            if beam_stand_in || !proj_seen(p.army, pos) {
                 f.proj_hidden.insert(id, ());
                 f.prev_proj.insert(
                     id,
@@ -6382,6 +6573,7 @@ impl LivingBattlefield {
                             tint: None,
                             max_len_m: pbeam.bp.length,
                             is_build: false,
+                            fa_width: false,
                         });
                     }
                 } else {
@@ -6514,6 +6706,7 @@ impl LivingBattlefield {
                                 tint: None,
                                 max_len_m: pbeam.bp.length,
                                 is_build: false,
+                                fa_width: false,
                             });
                             drew_fa_ribbon = true;
                         }
@@ -6801,6 +6994,7 @@ impl LivingBattlefield {
                                 tint: None,
                                 max_len_m: pbeam.bp.length,
                                 is_build: false,
+                                fa_width: false,
                             });
                             drew_fa = true;
                         }
@@ -6898,6 +7092,7 @@ impl LivingBattlefield {
                     tint: (!material).then_some(b.rgb),
                     max_len_m: 32.0,
                     is_build: true,
+                    fa_width: false,
                 });
             }
             let bfx = self.effects.build_sparks_fx(b.faction);
@@ -7344,6 +7539,21 @@ impl LivingBattlefield {
                         for bd in &beams[a..b] {
                             let mid = [(bd.a[0] + bd.b[0]) * 0.5, (bd.a[1] + bd.b[1]) * 0.5, (bd.a[2] + bd.b[2]) * 0.5];
                             let min_w = vm.px_to_world(mid, bd.min_px);
+                            if bd.fa_width {
+                                crate::vfx::append_fa_beam_w(
+                                    vv,
+                                    vi,
+                                    bd.a,
+                                    bd.b,
+                                    &bd.beam,
+                                    fa_beam_width(&bd.beam, bd.width_scale, min_w),
+                                    bd.fade_end,
+                                    time,
+                                    eye,
+                                    bd.tint,
+                                );
+                                continue;
+                            }
                             crate::vfx::append_fa_beam_ex(
                                 vv,
                                 vi,
@@ -9874,6 +10084,7 @@ mod tests {
             kind: crate::skirmish::DamageKind::Normal,
             outer: (0, 0),
             shell: crate::skirmish::ShellExtra::default(),
+            weapon_slot: crate::skirmish::NO_BP_SLOT,
         };
         for uid in ["UEL0201", "URL0107", "XSL0201"] {
             for poly in &lib.unit_weapon_fx(uid).unwrap().poly_trails {

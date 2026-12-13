@@ -15231,7 +15231,7 @@ check the drawn radius against the damage rings (inner / outer `NukeInnerRingRad
 FA stages; the owner's look check in a match; render and audio only; performance gates
 pass with two nukes on screen.
 
-### Phase 208 — Cybran weapon fire against FA (planned; presentation only)
+### Phase 208 — Cybran weapon fire against FA (done in code; owner look check open; presentation only)
 
 **Report (owner, 2026-12-13).** "cybran have still the wrong gun fire animation", with a
 screenshot of Cybran units firing two thick, pink-white beams across half the screen that
@@ -15246,6 +15246,163 @@ to every Cybran direct-fire weapon and fix by data, not by eye.
 
 **Exit.** Parity harness rows for all Cybran direct-fire weapons; before / after strips of
 the weapons in the owner's shot; the owner's look check; no sim change.
+
+**Status (2026-12-13).** Done in code on branch `t3/phase-208-cybran-weapon-fire`. The owner's
+look check is still open. Presentation only: `RULES_VERSION`, protocol and golden pins are
+unchanged, and `farust sim-run --ticks 10000 --hash` is still `35db8f2bd7a6faf2`.
+
+**What the shot was (measured, reproduced).** The two thick pink-white beams that end in a
+large burst are the **Loyalist URL0303**. FA gives it no beam weapon: the Disintegrator and
+HeavyBolter are projectiles. Its third weapon, `EMP`, is FA's death-only weapon
+(`EMPDeathWeapon`, `SetWeaponEnabled(false)`, fired from `OnKilled`). That weapon has
+`MuzzleVelocity = 0`, and the sim reads `MuzzleVelocity <= 0` as `beam`. farust chose one
+weapon look per unit and asked "does any weapon have `beam`?" for the whole unit. So every
+Loyalist shot was drawn as the procedural fallback beam (`render_prep`, 0.85 m wide for these units,
+2.8 px floor, glow at both ends, 3 ticks). Rendering the fire-line scene
+with the old path (`FARUST_PER_WEAPON_FX=0`) shows the owner's picture. With the new path
+those beams are gone; the purple Disintegrator shots and small bolter tracers remain.
+
+**Measured: FA against farust, per Cybran weapon.** `farust weapon-fire parity [--before]`
+gives one row for each non-dummy weapon of each Cybran unit, including ACU enhancement
+weapons, which are measured per enhancement stage. The full table is
+`docs/balance/phase208_cybran_weapon_fire_parity.txt` (text only, no FA art). Result:
+**91 of 91 rows within now, 55 of 91 before.** These rows were wrong before:
+
+| unit / weapon | FA | farust before | farust now |
+|---|---|---|---|
+| URL0303 Loyalist: Disintegrator, HeavyBolter, EMP | projectiles (EMP death-only) | procedural beam 0.85 m, 3 t | no beam; own projectile meshes |
+| URL0402 Monkeylord MainGun | collision beam, Thickness 0.55 → 1.10 m, continuous | beam 2.64 m | beam 1.10 m while firing |
+| URL0402 bolters ×2, torpedo | projectiles | beam 2.64 m | no beam |
+| URL0402 AA missiles ×2 | AA projectiles | beam 2.64 m | AA bolt |
+| URL0001 ACU RightRipper, Torpedo | projectiles | beam 1.2 m (the MLG look, the highest-damage weapon) | no beam |
+| URL0001 ACU MLG (enhancement) | beam 0.50 m, continuous | beam 1.2 m | beam 0.50 m |
+| URL0202 Rhino MainGun | beam 0.04 m, `BeamLifetime` 0.1 s | 0.10 m, 3 t | 0.04 m, 1 t |
+| URB2301 Cerberus MainGun | beam 0.04 m, `BeamLifetime` 0.6 s | 0.10 m, 3 t | 0.04 m, 6 t |
+| URA0103 / URA0304 Bomb | projectile (`MuzzleVelocity` 0) | procedural beam 0.85 m | no beam |
+| URA0304 AAGun1 / AAGun2 | AA projectiles | procedural beam 0.85 m | AA bolt |
+
+Width follows FA's `particle.fx` `BeamVS`: each vertex is offset by ±`Thickness`, so the
+drawn width is 2 × `Thickness` (`vfx::FA_BEAM_WIDTH_PER_THICKNESS`). Phase 181 used
+`Thickness × 4.8`. The width has a 2 px floor on the first layer only (`FA_BEAM_MIN_PX`) and a
+4 m cap. The beam stays on for `ceil(BeamLifetime × 10)` ticks after the shot; with
+`BeamLifetime = 0` it stays on for the weapon's whole reload. Texture, colour, muzzle
+(`FxBeamStartPoint`) and impact (`FxBeamEndPoint`) emitters come from the weapon's own
+`BeamType` collision beam in `lua/defaultcollisionbeams.lua`, read through the Phase 181
+loader. Emitters of the new per-weapon sets use their FA sprite: 615 of 615 emitters, none on
+the fallback sprite. Texture layers in use: 86 of 256.
+
+**Root cause, and what was done.**
+- The sim now records which blueprint weapon fired. These fields are not in `state_hash`, and
+  the hash was checked unchanged:
+  - `WeaponType.bp_slot` / `WeaponState.bp_slot`
+  - `Unit.last_shot_slot`
+  - `Projectile.weapon_slot`
+- `EffectLibrary.by_slot` compiles every weapon of a Cybran unit, not only its "primary"
+  (highest-damage) weapon. Accessors: `weapon_slot_fx` and `weapon_label_fx` (Overcharge).
+  Textures used only by these per-weapon sets are added after the existing ones, so other
+  factions' texture layers keep their indices.
+- `render_prep` handles Cybran units (FA ids, `effects::per_weapon_fx`) as follows:
+  - Beams are drawn per weapon, from that weapon's own FA beam, width and window
+    (`BeamDraw.fa_width`, `vfx::append_fa_beam_w`). There is no procedural fallback beam and
+    no generic muzzle glow.
+  - Muzzles are found per fired slot.
+  - A projectile takes the look and mesh of the weapon that launched it. A weapon with no FA
+    mesh gets no stand-in mesh: this fixes the Monkeylord bolters, which showed a missile.
+  - A shell the sim flies in place of an FA beam is hidden, and the beam is drawn instead.
+  - An AA bolt is drawn only for a fired AA weapon with no splash and no beam. This stops a
+    double draw for flak.
+- Other factions keep the old per-unit path. `FARUST_PER_WEAPON_FX=0` switches Cybran back
+  to the old path, for evidence only.
+
+**Proof that UEF, Aeon and Seraphim look the same.**
+- Method: `bench-render --showcase` at 1280×720, warm-up 25 ticks, camera distance 110, with
+  the trunk binary (`origin/roadmap-28-57`, built in the worktree's `target/p208-trunk`) and
+  the branch binary.
+- UEF / Aeon / Seraphim scene: UEL0401, UAL0401, XSL0401, the three ACUs, the three T3 and
+  the three T2 assault units, all firing at each other. Four frames per binary.
+  - Two frames from the same binary differ by up to 69 px at ≥16 levels. This is timing noise
+    in the particles.
+  - Trunk against branch: the closest pair (branch 1 / trunk 3) differs by **0 px** at
+    ≥16 levels, with a maximum channel difference of 5. That is the same as same-binary noise.
+- With the shader clock pinned (`FARUST_FIXED_TIME=1`), the first trunk frame and the first
+  branch frame of that scene are **byte-identical PNGs** (md5 `2b0c43e5…`). A second run of
+  either binary still differs by 41 px at ≥16 levels, so some per-run particle noise remains.
+- Control scene (Cybran units against UEF): same-binary frames differ by ≤16 px; trunk
+  against branch differs by 3988–4246 px. So the method does catch a real change.
+- Not proven: the comparison covers these units in one scene; it does not cover every weapon
+  of every non-Cybran unit.
+
+**Before / after frames** (scratch, not committed; they contain FA art). Command:
+`farust weapon-fire snapshot`. Six panels: Loyalist ×2, Monkeylord, Rhino, Brick, Mantis.
+Each fires at held UEF T1 tanks from 70% of its range.
+- Pink-white pixel counts (R,B > 200, G > 140) per panel:
+  - before: 1888 / 2111 / 1052 / 912 / 1056 / 1033
+  - after: 219 / 1064 / 1034 / 870 / 1045 / 1016
+- The Loyalist panels lose the beams. The other panels change by ≤ 5%, partly because HUD and
+  terrain highlights are counted too.
+- The `effects strip projectile:<ID>` strips do not show the change. `ProjStripClass::classify`
+  still treats a unit as a beam unit if any weapon has `beam`. That tool was left as it was.
+
+**Tests.**
+- `weapon_fire::tests::phase208_cybran_weapon_fire_matches_fa_on_fa_data`: every Cybran row
+  must be within.
+- `phase208_sim_records_the_firing_weapon_slot_on_fa_data`
+- `per_weapon_fx_is_fa_cybran_ids_only`
+- `fa_beam_width_is_twice_the_thickness_with_floor_and_cap`
+- `beam_window_follows_fa_lifetime`
+- `verdict_checks_kind_width_ticks_and_shell`
+
+**Checks (2026-12-13).**
+- `cargo fmt --check` and `cargo clippy --release -- -D warnings`: clean.
+- `cargo test --release --no-fail-fast`: 1534 passed, 23 ignored, 2 failed. The two failures
+  are the known trunk reds `game_mode::tests::phase103_exit_modes_on_fa_data` and
+  `skirmish::layer_tests::phase124_ai_plays_bloom_on_fa_data`.
+- `sim-run --ticks 10000 --hash`: `35db8f2bd7a6faf2`.
+- Perf gate (`taskset -c 0`), run while the machine was busy (load average 12–33):
+  - `menu_shell` load fails, as it does on the trunk.
+  - `render_crowd` and `content_factions` frame times swing between PASS and FAIL from run to
+    run for **both** binaries:
+
+    | binary | `render_crowd` | `content_factions` |
+    |---|---|---|
+    | branch | +14.2%, +5.1% | +11.2%, +12.3% |
+    | trunk | +16.4%, +1.0% | +14.4%, +8.0% |
+
+  - The gate needs a rerun on a quiet machine before it says anything about this branch.
+
+**SIM deltas found (not fixed; for a rules phase).**
+1. The Loyalist `EMP` is a live sim weapon: it auto-fires every 2 s for 1 damage plus an EMP
+   stun at range 3. In FA it fires only on death.
+2. The Monkeylord MainGun and the ACU MLG have `DamageRadius = 0.5`. The sim checks
+   `splash_radius > 0` and launches an area shell before it reaches the beam branch, so these
+   FA collision beams fly as shells in the sim. Their damage timing and hit rules are not those
+   of a beam. The render hides that shell.
+3. Bombs with `MuzzleVelocity 0` are flagged `beam` in the sim (URA0103, URA0304 and others).
+4. AA is hitscan in the sim. This is known from earlier phases.
+
+**For Phases 214–216 (same cause, other factions; not changed here).** The old path still
+applies to UEF, Aeon and Seraphim:
+- One weapon look per unit, taken from the highest-damage weapon including enhancement
+  weapons. For example the UEF ACU's look follows its enhancement gun.
+- `any(w.beam)` per unit, so death weapons and bombs with `MuzzleVelocity 0` make a unit a
+  "beam" unit.
+- Phase 181's beam width of `Thickness × 4.8`, against FA's 2 × `Thickness`.
+
+Turning on `effects::per_weapon_fx` for a faction and running `farust weapon-fire parity
+--faction F` is the way in.
+
+**Not verified.**
+- The live look in a real match. Only headless frames were checked.
+- The large, square-edged white burst at the Monkeylord beam's end. It comes from the
+  `CMicrowaveLaserEndPoint01` emitters, is the same before and after, and was not compared
+  with FA.
+- Beam colour and alpha. The Phase 181 alpha floor of 0.55 is unchanged.
+- The Overcharge look.
+- Whether the 2 × `Thickness` width reads right at game zoom: the Rhino's 4 cm beam sits on
+  the 2 px floor.
+
+**Open for the owner.** A look check of a Cybran fight (Loyalist, Monkeylord, Rhino, ACU with
+MLG). Is the thin FA-width beam right, or does it need a larger pixel floor?
 
 ### Phase 209 — Seabed walkers walk on the seabed (planned; note from the owner's play, 2026-12-13)
 
