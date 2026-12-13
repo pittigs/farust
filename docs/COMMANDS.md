@@ -58,6 +58,7 @@ farust relay --rendezvous HOST:15050 --public-addr ME:15060 --relay-key-file KEY
 farust server-info HOST:15050                             # name, MOTD, open games, relay nodes, ping
 farust healthcheck 127.0.0.1:15051                        # exit 0 when the server's /healthz is ok
 farust relay-bench                                        # 50 headless matches through one relay node (Phase 113 exit)
+farust net-ping-check --link tcp|udp|relay [--netem delay=40] [--slow-peer-ms 100]   # loopback: real PING vs TURN (Phase 200)
 farust host --code SCMP_001 --rendezvous HOST:15050 --play     # prints an invite code
 farust join --code XXXX-XXXX --rendezvous HOST:15050 --play
 farust host 0.0.0.0:15000 SCMP_001 --players 2 --play --broadcast --broadcast-delay 180
