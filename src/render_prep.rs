@@ -1338,6 +1338,15 @@ pub fn proc_motions(
         };
         out.push(ProcMotion { bone, kind, gate, source });
     }
+    // Phase 212: wheels the blueprint declares (`Display.IdleLife.Wheels`).
+    for &b in rig.controls.declared_wheels.iter().filter(|b| rig.controls.wheel_bones.contains(b)) {
+        out.push(ProcMotion {
+            bone: name(b),
+            kind: "wheel",
+            gate: "always",
+            source: Some("Display.IdleLife.Wheels".into()),
+        });
+    }
     for (b, rule) in rig.name_motion_bones() {
         let bone = name(b);
         let source = (rule == "nacelle")
@@ -4338,6 +4347,7 @@ fn build_unit_rig_and_fx(
     folder_scas: &[String],
     script_plays_idle: bool,
     proj_key: &dyn Fn(&Option<String>) -> Option<String>,
+    name_rules: bool,
 ) -> (crate::sca::UnitRig, UnitFxInfo, f32) {
     use crate::flowfield::NavDomain;
     let names: Vec<&str> = scm.bones.iter().map(|b| b.name.as_str()).collect();
@@ -4366,7 +4376,8 @@ fn build_unit_rig_and_fx(
     let is_air = utype.domain == NavDomain::Air;
     let is_mobile = !utype.role.is_structure();
     // Phase 210: bones move by their name only on content units (FA units: by script / clip).
-    let by_name = utype.ext.content_art.is_some();
+    // Phase 212: content units declare their motion too (`FARUST_CONTENT_NAME_RULES=1`: back on).
+    let by_name = utype.ext.content_art.is_some() && name_rules;
     fx.is_factory = is_factory;
     fx.is_builder = is_builder;
     fx.is_transport = is_transport;
@@ -4659,6 +4670,55 @@ fn rig_names(scm: &ScmMesh) -> Vec<&str> {
     scm.bones.iter().map(|b| b.name.as_str()).collect()
 }
 
+/// Phase 212: whether content units still get the Phase 61 name rules (bones that spin,
+/// roll or swing for their name). Off: every bundled content unit declares its motion
+/// (`Display.IdleLife.Wheels` / `ClipOnly`, rotators), and with the rules on or off every one
+/// draws the same motion (`farust anim --content-motions`). Developer switch
+/// `FARUST_CONTENT_NAME_RULES=1` turns them back on for a before / after comparison.
+pub fn content_name_rules() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("FARUST_CONTENT_NAME_RULES").is_ok_and(|v| v.trim() == "1"))
+}
+
+/// Phase 212: one line per content unit with everything its rig moves by itself at run time
+/// (motion model, wheel / spinner / door / gear / nacelle bones, idle bones), for
+/// `farust anim --content-motions`. Two runs that differ only in `FARUST_CONTENT_NAME_RULES`
+/// print the same lines when no content unit depends on its bone names.
+pub fn content_motion_lines(catalog: &crate::skirmish::Catalog) -> Vec<String> {
+    motion_lines(&content_unit_assets(catalog, &BTreeMap::new()))
+}
+
+fn motion_lines(assets: &[(String, UnitRenderAssets)]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (id, a) in assets {
+        let Some(rig) = a.rig.as_ref() else { continue };
+        let n = |b: &usize| rig.bones.get(*b).map_or_else(|| "?".to_string(), |x| x.name.trim().to_string());
+        let list = |v: &[usize]| {
+            let mut v: Vec<String> = v.iter().map(n).collect();
+            v.sort();
+            v.join(",")
+        };
+        let c = &rig.controls;
+        let mut doors: Vec<String> = c.door_bones.iter().map(|(b, s)| format!("{}:{s}", n(b))).collect();
+        doors.sort();
+        let mut idle: Vec<String> =
+            c.idle_bones.iter().map(|ib| format!("{}:{:?}:{}", n(&ib.bone), ib.motion, ib.gate)).collect();
+        idle.sort();
+        out.push(format!(
+            "{id} model={:?} wheels=[{}] spinners=[{}] doors=[{}] gear=[{}] nacelles=[{}] idle=[{}]",
+            a.fx.motion_kind,
+            list(&c.wheel_bones),
+            list(&c.spinner_bones),
+            doors.join(","),
+            list(&c.gear_bones),
+            list(&c.nacelle_bones),
+            idle.join(";")
+        ));
+    }
+    out.sort();
+    out
+}
+
 /// Render assets of content-package units (rig from the package art's LOD0, normalised like
 /// `play::UnitMeshCache`'s template). Phase 179 wired the structures that declare
 /// `Display.IdleLife`; Phase 184 gives every content unit the FA rig path
@@ -4669,11 +4729,23 @@ fn content_unit_assets(
     catalog: &crate::skirmish::Catalog,
     templates: &BTreeMap<String, Vec<String>>,
 ) -> Vec<(String, UnitRenderAssets)> {
+    content_unit_assets_with(catalog, templates, content_name_rules())
+}
+
+/// [`content_unit_assets`] with the Phase 61 name rules on or off (Phase 212 comparison).
+fn content_unit_assets_with(
+    catalog: &crate::skirmish::Catalog,
+    templates: &BTreeMap<String, Vec<String>>,
+    name_rules: bool,
+) -> Vec<(String, UnitRenderAssets)> {
     use crate::flowfield::NavDomain;
     let mut out = Vec::new();
     for (id, utype) in &catalog.types {
         let Some(art) = utype.ext.content_art.as_deref() else { continue };
-        let life = utype.ext.idle_life.as_deref().filter(|_| crate::structure_idle::enabled());
+        // Phase 212: `declared` may only declare wheels / clip-only bones (no idle runtime: the
+        // unit keeps its plain idle clip); those apply even with idle life switched off.
+        let declared = utype.ext.idle_life.as_deref();
+        let life = declared.filter(|l| l.has_runtime()).filter(|_| crate::structure_idle::enabled());
         // Loaded per type and dropped after the rig is built: holding every unit's mesh and
         // clips at once doubled the content scene's peak heap (perf-budget).
         let Some(cu) =
@@ -4715,6 +4787,7 @@ fn content_unit_assets(
             &[],
             life.is_none(),
             &|_| None,
+            name_rules,
         );
         let mut rig = rig;
         match utype.domain {
@@ -4726,18 +4799,27 @@ fn content_unit_assets(
             _ if !utype.role.is_structure()
                 && fx.motion_kind != MotionAnimKind::HoverModel
                 && rig.controls.wheel_bones.is_empty()
-                && scm.bones.iter().any(|b| b.name.to_ascii_lowercase().starts_with("wheel_")) =>
+                && ((name_rules && scm.bones.iter().any(|b| b.name.to_ascii_lowercase().starts_with("wheel_")))
+                    || declared.is_some_and(|l| !l.wheels.is_empty())) =>
             {
-                // Wheeled / tracked content units (`wheel_*` bones) roll their wheels from speed and
-                // ride the suspension model; the move clip keeps playing on top.
+                // Wheeled / tracked content units (`wheel_*` bones; Phase 212: the wheels their
+                // `IdleLife.Wheels` declares) roll their wheels from speed and ride the suspension
+                // model; the move clip keeps playing on top.
                 let attach = rig.controls.transport_attach_bones.clone();
-                rig.detect_procedural_bones(false, false, false, false, true, true);
+                rig.detect_procedural_bones(false, false, false, false, true, name_rules);
                 rig.controls.transport_attach_bones = attach;
+                if let Some(l) = declared {
+                    rig.apply_declared_motion(l);
+                }
                 if !rig.controls.wheel_bones.is_empty() {
                     fx.motion_kind = MotionAnimKind::TrackedWheeled;
                 }
             }
             _ => {}
+        }
+        // Phase 212: declared wheels / clip-only bones leave every name list.
+        if let Some(l) = declared {
+            rig.apply_declared_motion(l);
         }
         // Phase 188: `track_*` / `tread*` bones scroll their UVs with the track speed.
         rig.controls.tread_bones = crate::content_look::tread_controls(scm);
@@ -4759,6 +4841,13 @@ fn content_unit_assets(
             }
             None => (None, None),
         };
+        // Phase 212: declared wheels roll only on the wheeled model (a structure, a hover hull
+        // or a ship keeps them still, as the name rule did).
+        if fx.motion_kind != MotionAnimKind::TrackedWheeled {
+            let declared = std::mem::take(&mut rig.controls.declared_wheels);
+            rig.controls.wheel_bones.retain(|b| !declared.contains(b));
+            rig.controls.declared_wheels = declared;
+        }
         if !(rig.is_animated()
             || idle.is_some()
             || !rig.controls.muzzle_bones.is_empty()
@@ -5056,6 +5145,7 @@ impl LivingBattlefield {
                     fscas,
                     idle_scripts.contains(&dir_key),
                     &proj_key,
+                    content_name_rules(),
                 );
                 // Phase 179: idle rotators / sliders / clips / effects of the structure.
                 let mut rig = rig;
@@ -8493,6 +8583,7 @@ pub fn compute_anim_coverage(game_dir: &Path) -> Result<AnimCoverageReport, Stri
                     fscas,
                     idle_scripts.contains(&dir_key),
                     &no_proj,
+                    content_name_rules(),
                 );
                 (Some(rig), fx)
             }
@@ -8845,7 +8936,9 @@ pub fn compute_idle_coverage(game_dir: Option<&Path>) -> Result<Vec<IdleCoverage
         if t.ext.content_art.is_none() {
             continue;
         }
-        match t.ext.idle_life.as_deref() {
+        // Phase 212: a table that only declares wheels / clip-only bones has no idle life to
+        // cover; it is listed like an undeclared unit (its motions, with their sources).
+        match t.ext.idle_life.as_deref().filter(|l| l.has_runtime()) {
             Some(life) => rows.push(row_for(id, "bp", life)),
             None if crate::structure_idle::wants_idle_life(t) => {
                 let mut row = row_for(id, "bp", &crate::structure_idle::IdleLife::default());
@@ -8858,7 +8951,8 @@ pub fn compute_idle_coverage(game_dir: Option<&Path>) -> Result<Vec<IdleCoverage
             }
             None => {
                 // Phase 210: content units that move bones by name only (lint).
-                let row = row_for(id, "bp", &crate::structure_idle::IdleLife::default());
+                let none = crate::structure_idle::IdleLife::default();
+                let row = row_for(id, "bp", t.ext.idle_life.as_deref().unwrap_or(&none));
                 if !row.motions.is_empty() {
                     rows.push(IdleCoverageRow { lint_only: true, ..row });
                 }
@@ -10493,7 +10587,8 @@ mod tests {
     }
 
     /// Phase 184: content ground vehicles with one `wheel_*` bone per wheel (the Clanker's road
-    /// wheels) spin them from speed on the tracked / wheeled motion model.
+    /// wheels) spin them from speed on the tracked / wheeled motion model (Phase 212: as their
+    /// `Display.IdleLife.Wheels` declares).
     #[test]
     fn phase184_content_wheel_bones_spin() {
         let content_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("content/farust-content");
@@ -10512,6 +10607,72 @@ mod tests {
         // Units without `wheel_*` bones keep their clip-driven motion.
         let (_, thornback) = assets.iter().find(|(id, _)| id == "BLOOM_THORNBACK").expect("thornback assets");
         assert!(thornback.rig.as_ref().is_some_and(|r| r.controls.wheel_bones.is_empty()));
+    }
+
+    /// Phase 212: no content unit depends on its bone names. With the Phase 61 name rules on
+    /// and off every bundled content unit draws the same procedural motion, so a new unit whose
+    /// `rotor` / `wheel_*` / `door` bone is not declared in `Display.IdleLife` fails here (the
+    /// Rustborn bulldozer's `blade` once spun like a propeller, Phase 201). Every turret of a
+    /// multi-turret rig is aimed, and paired with the sim weapon that names it.
+    #[test]
+    fn phase212_content_units_declare_their_motion_and_aim_every_turret() {
+        let content_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("content/farust-content");
+        let m = crate::mods::Mod::load_dir(&content_dir).expect("content package loads");
+        let catalog = crate::skirmish::Catalog::from_roots_with_mods(
+            std::path::Path::new("/nonexistent"),
+            crate::faction::tests::synthetic_fa_roots(),
+            &[m],
+        )
+        .expect("synthetic catalog with content factions");
+        let on = content_unit_assets_with(&catalog, &BTreeMap::new(), true);
+        let off = content_unit_assets_with(&catalog, &BTreeMap::new(), false);
+        let (on_lines, off_lines) = (motion_lines(&on), motion_lines(&off));
+        assert!(on_lines.len() >= 190, "content units with render assets: {}", on_lines.len());
+        let differ: Vec<String> = on_lines
+            .iter()
+            .zip(&off_lines)
+            .filter(|(a, b)| a != b)
+            .map(|(a, b)| format!("with name rules: {a}\nwithout:         {b}"))
+            .collect();
+        assert!(
+            differ.is_empty() && on_lines.len() == off_lines.len(),
+            "content units moving bones by name (declare them in Display.IdleLife):\n{}",
+            differ.join("\n")
+        );
+        // Declared motion: the bulldozer rolls its 12 declared wheels and nothing moves its blade.
+        let (_, dozer) = off.iter().find(|(id, _)| id == "RUSTBORN_BULLDOZER").expect("bulldozer assets");
+        let rig = dozer.rig.as_ref().expect("bulldozer rig");
+        assert_eq!(dozer.fx.motion_kind, MotionAnimKind::TrackedWheeled);
+        assert_eq!(rig.controls.wheel_bones.len(), 12);
+        let blade = rig.bones.iter().position(|b| b.name.eq_ignore_ascii_case("blade")).expect("blade bone");
+        let c = &rig.controls;
+        assert!(
+            !c.spinner_bones.contains(&blade)
+                && !c.wheel_bones.contains(&blade)
+                && !c.door_bones.iter().any(|(b, _)| *b == blade)
+                && !c.idle_bones.iter().any(|ib| ib.bone == blade),
+            "the dozer blade must not move"
+        );
+        // Rotors spun by their clips: no rule spins them a second time.
+        let (_, rotor) = off.iter().find(|(id, _)| id == "RUSTBORN_ROTOR").expect("rotor assets");
+        assert!(rotor.rig.as_ref().is_some_and(|r| r.controls.spinner_bones.is_empty()));
+        // Aim: every turret group of the Reef Titan slews, the cannon's on the sim cannon.
+        let (_, titan) = off.iter().find(|(id, _)| id == "BLOOM_REEF_TITAN").expect("reef titan assets");
+        let aim: Vec<(Option<&str>, Option<usize>)> =
+            titan.fx.weapon_aim.iter().map(|w| (w.yaw_bone.as_deref(), w.sim_idx)).collect();
+        assert_eq!(aim.iter().filter(|(y, _)| y.is_some()).count(), 3, "{aim:?}");
+        let t = catalog.get("BLOOM_REEF_TITAN").expect("reef titan type");
+        let cannon = t.weapons.iter().position(|w| w.label == "ReefCannon").expect("ReefCannon");
+        assert!(aim.contains(&(Some("turret"), Some(cannon))), "{aim:?}");
+        // No content weapon aims with its hull where the rig has a turret.
+        for (id, a) in &off {
+            let t = catalog.get(id).expect("asset type");
+            if a.fx.weapon_aim.iter().any(|w| w.yaw_bone.is_some()) {
+                for w in &t.weapons {
+                    assert_ne!(w.turret_yaw_bone.as_deref(), Some("body"), "{id} {} aims with its hull", w.label);
+                }
+            }
+        }
     }
 
     /// Phase 190: content land hover units (Lattice drones, Rustborn hopper) render with the

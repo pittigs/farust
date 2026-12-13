@@ -2498,11 +2498,12 @@ pub fn reserved_bones(names: &[&str]) -> [Vec<usize>; 5] {
     let mut out: [Vec<usize>; 5] = Default::default();
     for (i, n) in names.iter().enumerate() {
         let l = n.to_ascii_lowercase();
+        // `p`, `p_01`, and (Phase 212) `p_02_01`: the barrels of a second turret.
         let numbered = |p: &str| {
             l == p
-                || l.strip_prefix(p)
-                    .and_then(|r| r.strip_prefix('_'))
-                    .is_some_and(|r| !r.is_empty() && r.chars().all(|c| c.is_ascii_digit()))
+                || l.strip_prefix(p).and_then(|r| r.strip_prefix('_')).is_some_and(|r| {
+                    r.starts_with(|c: char| c.is_ascii_digit()) && r.chars().all(|c| c.is_ascii_digit() || c == '_')
+                })
         };
         let slot = if numbered("turret") {
             0
@@ -2531,7 +2532,11 @@ impl ContentUnit {
             .map_or(1.0, |b| (b.max[0] - b.min[0]).abs().max((b.max[2] - b.min[2]).abs()).max(1e-3))
     }
 
-    /// Phase 184: the weapon display entry the reserved bones describe (empty: no weapon bones).
+    /// Phase 184: the weapon display entries the reserved bones describe (empty: no weapon
+    /// bones). Phase 212: one entry per turret group (`turret[_NN]` with the `turret_pitch*`,
+    /// `barrel*` and `muzzle*` bones below it), so every turret of a multi-turret rig slews;
+    /// the renderer pairs each with the sim weapon whose `TurretBoneYaw` / `TurretBonePitch`
+    /// names it. Barrels and muzzles under no turret (fixed guns) form one more entry.
     pub fn weapon_display(&self) -> Vec<crate::scene::WeaponDisplayInfo> {
         let names: Vec<&str> = self.bones.iter().map(|b| b.name.as_str()).collect();
         let [yaw, pitch, recoil, muzzle, _] = reserved_bones(&names);
@@ -2539,20 +2544,52 @@ impl ContentUnit {
             return Vec::new();
         }
         let name = |i: &usize| self.bones[*i].name.clone();
+        let under = |mut b: usize, anc: usize| {
+            for _ in 0..64 {
+                if b == anc {
+                    return true;
+                }
+                match usize::try_from(self.bones[b].parent_index) {
+                    Ok(p) if p < self.bones.len() && p != b => b = p,
+                    _ => return false,
+                }
+            }
+            false
+        };
+        // Unnumbered `turret` first, then by number (bone order breaks ties).
+        let mut groups = yaw.clone();
+        groups.sort_by_key(|&i| {
+            let n = self.bones[i].name.to_ascii_lowercase();
+            let num: u32 = n.chars().filter(char::is_ascii_digit).collect::<String>().parse().unwrap_or(0);
+            (n != "turret", num, i)
+        });
         let dist = -CONTENT_RECOIL_FRAC * self.span_raw();
-        vec![crate::scene::WeaponDisplayInfo {
-            label: "content".into(),
-            yaw_bone: yaw.first().map(name),
-            pitch_bone: pitch.first().map(name),
-            rack_bones: recoil.iter().map(name).collect(),
-            muzzle_bones: muzzle.iter().map(name).collect(),
-            recoil_distance: dist,
-            recoil_return_speed: dist.abs() / CONTENT_RECOIL_SECS,
-            pitch_range_deg: 60.0,
-            yaw_speed_deg: 120.0,
-            pitch_speed_deg: 90.0,
-            ..Default::default()
-        }]
+        let entry = |label: &str, y: Option<usize>, p: Option<usize>, r: Vec<usize>, m: Vec<usize>| {
+            crate::scene::WeaponDisplayInfo {
+                label: label.into(),
+                yaw_bone: y.as_ref().map(name),
+                pitch_bone: p.as_ref().map(name),
+                rack_bones: r.iter().map(name).collect(),
+                muzzle_bones: m.iter().map(name).collect(),
+                recoil_distance: dist,
+                recoil_return_speed: dist.abs() / CONTENT_RECOIL_SECS,
+                pitch_range_deg: 60.0,
+                yaw_speed_deg: 120.0,
+                pitch_speed_deg: 90.0,
+                ..Default::default()
+            }
+        };
+        let mut out = Vec::new();
+        for &g in &groups {
+            let below = |set: &[usize]| set.iter().copied().filter(|&b| under(b, g)).collect::<Vec<_>>();
+            out.push(entry("content", Some(g), below(&pitch).first().copied(), below(&recoil), below(&muzzle)));
+        }
+        let loose = |set: &[usize]| set.iter().copied().filter(|&b| !groups.iter().any(|&g| under(b, g))).collect();
+        let (lp, lr, lm): (Vec<usize>, Vec<usize>, Vec<usize>) = (loose(&pitch), loose(&recoil), loose(&muzzle));
+        if !lp.is_empty() || !lr.is_empty() || !lm.is_empty() {
+            out.push(entry("content", None, lp.first().copied(), lr, lm));
+        }
+        out
     }
 
     /// Phase 184: `build[_NN]` bone names (build-beam emitters).

@@ -78,16 +78,16 @@ Reserved bone names the engine and blueprints refer to:
 | Bone | Used by | Notes |
 |---|---|---|
 | `root`, `body` | all | see above |
-| `turret`, `turret_pitch` | armed units | yaw, then pitch; sim aims them |
+| `turret`, `turret_pitch` | armed units | yaw, then pitch; sim aims them. Phase 212: more turrets as `turret_02` / `turret_pitch_02` …, each with its own `barrel*` / `muzzle*` bones below it; the gameplay blueprint's `TurretBoneYaw` / `TurretBonePitch` name the group each weapon aims with (the generators pick it, `src/rig_bones.py`) |
 | `muzzle_01` … | armed units | projectile spawn, +Z of the bone = fire direction |
 | `barrel`, `barrel_01` … | armed units | Phase 184: the engine kicks it back along its local −Z on each shot (6 % of the mesh span, 0.32 s); `fire` clips leave it alone |
 | `exhaust_01` …, `light_01` … | all | VFX attach points |
 | `build_01` … | engineers, factories, ACUs | build-beam emitters |
 | `reclaim_01` … | Rustborn reclaimers | reclaim-beam emitters; scrap flies to `hold_fill` |
-| `wheel_l_01`, `bogie_r_02`, `track_l` | Rustborn ground | wheels spin from speed; `track_l` / `track_r` carry the pod (no scrolling) |
+| `wheel_l_01`, `bogie_r_02`, `track_l` | Rustborn ground | wheels spin from speed (Phase 212: as `Display.IdleLife.Wheels` declares them; the generators list every `wheel_*` bone); `track_l` / `track_r` carry the pod (no scrolling) |
 | `tread_l`, `tread_r`, `tread*` | tracked units | Phase 188, opt-in: the belt's UVs scroll from each side's track speed (§3.4); skin only the belt to it |
 | `leg_l_01` … | Bloom walkers, Lattice node walkers | IK baked into `move` |
-| `rotor_01` …, `wing_l` / `wing_r` | air | spin / bank |
+| `rotor_01` …, `wing_l` / `wing_r` | air | spin / bank in the unit's own clips (Phase 212: listed in `Display.IdleLife.ClipOnly`, so nothing spins them a second time) |
 | `attach_01` … | transports, Crawler T2 racks, Cargo Frame, Big Hauler deck | carried-unit sockets |
 | `hold_fill` | every unit with a hold | **scalable** in local Z from `0.05` (empty) to `1.0` (full); the engine drives it from hold mass |
 | `cassette_01`, `cassette_02` | Rustborn modular units, Field Depot rack | cassette `.glb` files attach here; the dovetail rail sits exactly at the bone |
