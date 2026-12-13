@@ -9167,6 +9167,34 @@ mod tests {
         assert!(thornback.rig.as_ref().is_some_and(|r| r.controls.wheel_bones.is_empty()));
     }
 
+    /// Phase 190: content land hover units (Lattice drones, Rustborn hopper) render with the
+    /// hover model at their blueprint `Physics.Elevation` (they sat on the ground as land units).
+    #[test]
+    fn phase190_content_hover_units_render_as_hovers() {
+        let content_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("content/farust-content");
+        let m = crate::mods::Mod::load_dir(&content_dir).expect("content package loads");
+        let catalog = crate::skirmish::Catalog::from_roots_with_mods(
+            std::path::Path::new("/nonexistent"),
+            crate::faction::tests::synthetic_fa_roots(),
+            &[m],
+        )
+        .expect("synthetic catalog with content factions");
+        let assets = content_unit_assets(&catalog, &BTreeMap::new());
+        let mut hovers = 0;
+        for (id, a) in &assets {
+            let t = catalog.get(id).expect("asset type");
+            if t.motion.motion_kind != crate::skirmish::MotionKind::Hover || t.role.is_structure() {
+                continue;
+            }
+            hovers += 1;
+            assert_eq!(a.fx.motion_kind, MotionAnimKind::HoverModel, "{id}");
+            assert!((0.11..=0.5).contains(&a.hover_elevation), "{id} hover elevation {}", a.hover_elevation);
+        }
+        assert!(hovers >= 10, "content land hover units: {hovers}");
+        let (_, hopper) = assets.iter().find(|(id, _)| id == "RUSTBORN_HOPPER").expect("hopper assets");
+        assert_eq!(hopper.hover_elevation, 0.25);
+    }
+
     /// Phase 188: the Clanker's `track_l` / `track_r` belts scroll; nothing else does.
     #[test]
     fn phase188_clanker_treads_scroll() {

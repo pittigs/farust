@@ -5544,13 +5544,7 @@ impl Skirmish {
     /// small building straddling a 4 m cell edge blocks only the cell under its centre, and a
     /// unit parked on that cell re-plans from the open neighbour straight back through the
     /// building (pushed out again every tick: a stall). `None` if all four fail.
-    fn footprint_exit(
-        &self,
-        p: (i64, i64),
-        b: RectBox,
-        clearance: i64,
-        layer: Option<NavLayer>,
-    ) -> Option<(i64, i64)> {
+    fn footprint_exit(&self, p: (i64, i64), b: RectBox, clearance: i64, layer: Option<NavLayer>) -> Option<(i64, i64)> {
         let e = b.expanded(clearance);
         let mut faces = [
             (p.0 - e.x0, (e.x0, p.1)),
@@ -5608,10 +5602,7 @@ impl Skirmish {
             let exit = if self.obstacle_owner[i] == u.id {
                 // Its own site (it coasted in after starting): off to a free edge in build reach;
                 // a builder without one (or laying an egg) keeps working in place.
-                self.site_keys
-                    .iter()
-                    .find(|k| k.0 == u.id)
-                    .and_then(|k| self.site_walk_off(u.id, &k.1, (k.2, k.3)))
+                self.site_keys.iter().find(|k| k.0 == u.id).and_then(|k| self.site_walk_off(u.id, &k.1, (k.2, k.3)))
             } else {
                 self.footprint_exit(p, self.obstacles[i], c, Self::unit_layer(u))
             };
@@ -5643,7 +5634,8 @@ impl Skirmish {
         }
         let (_, range) = self.unit_build_stats(u)?;
         let reach = (range + t.radius + u.radius) as i128;
-        self.footprint_exit((u.pos.x, u.pos.y), b, c, Self::unit_layer(u)).filter(|&q| dist_sq(q, site) <= reach * reach)
+        self.footprint_exit((u.pos.x, u.pos.y), b, c, Self::unit_layer(u))
+            .filter(|&q| dist_sq(q, site) <= reach * reach)
     }
 
     /// Phase 28: re-derives the structure overlay of the land / amphibious / naval / hover
@@ -9716,7 +9708,12 @@ impl Skirmish {
         } else {
             100
         };
-        let obs = ObstacleView { boxes: &self.obstacles, cells: &self.obstacle_cells, grid: &self.base_grid, size: self.size };
+        let obs = ObstacleView {
+            boxes: &self.obstacles,
+            cells: &self.obstacle_cells,
+            grid: &self.base_grid,
+            size: self.size,
+        };
         let u = self.units.get_mut(&id).unwrap();
         u.moving = true;
         if (u.pos.x, u.pos.y) == goal {
@@ -9881,7 +9878,8 @@ impl Skirmish {
         // The hull turns toward the target at its blueprint turn rate.
         let desired = combat::atan2_mrad(to.0 - from.0, to.1 - from.1);
         let turn = u.motion.turn_rate_mrad.max(1);
-        u.heading_mrad = combat::wrap_mrad(u.heading_mrad + combat::wrap_mrad(desired - u.heading_mrad).clamp(-turn, turn));
+        u.heading_mrad =
+            combat::wrap_mrad(u.heading_mrad + combat::wrap_mrad(desired - u.heading_mrad).clamp(-turn, turn));
         u.heading_init = true;
     }
 

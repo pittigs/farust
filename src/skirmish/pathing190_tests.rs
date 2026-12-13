@@ -4,7 +4,7 @@
 //! owner's report on the real install (SCMP_009, all seven factions with
 //! `FARUST_MODS=$PWD/content/farust-content`) and print the violation counts PLAN.md quotes.
 
-use super::tests::{test_catalog, test_world};
+use super::tests::test_world;
 use super::*;
 
 /// Per-unit movement health counters, sampled once per tick after [`Skirmish::step`].
@@ -87,7 +87,8 @@ impl MoveProbe {
                 continue;
             }
             let Some(j) = b.build.as_ref() else { continue };
-            let Some(t) = w.catalog().get(&j.unit_type).filter(|t| t.role.is_structure() && t.speed_per_tick == 0) else {
+            let Some(t) = w.catalog().get(&j.unit_type).filter(|t| t.role.is_structure() && t.speed_per_tick == 0)
+            else {
                 continue;
             };
             if b.role.is_factory() {
@@ -148,7 +149,12 @@ impl MoveProbe {
                         u.path_goal,
                         u.path.iter().take(4).collect::<Vec<_>>(),
                         u.orders.front(),
-                        w.obstacles.iter().zip(&w.obstacle_owner).filter(|(b, _)| b.expanded(6 * SCALE).strictly_contains(p.0, p.1)).map(|(b, o)| (*b, *o, w.unit(*o).map(|x| x.type_id.clone()))).collect::<Vec<_>>()
+                        w.obstacles
+                            .iter()
+                            .zip(&w.obstacle_owner)
+                            .filter(|(b, _)| b.expanded(6 * SCALE).strictly_contains(p.0, p.1))
+                            .map(|(b, o)| (*b, *o, w.unit(*o).map(|x| x.type_id.clone())))
+                            .collect::<Vec<_>>()
                     );
                 }
             }
@@ -262,8 +268,8 @@ fn phase190_probe_scmp009_ai_commanders() {
     for &seed in &seeds {
         let armies: Vec<(usize, usize)> = (0..8).map(|i| (i, (i + seed as usize) % nf)).collect();
         let setups = Skirmish::on_map_setups(&map, &armies).unwrap();
-        let mut w = crate::game_mode::build_world(cat.clone(), &map, setups, seed, GameOptions::default(), None)
-            .unwrap();
+        let mut w =
+            crate::game_mode::build_world(cat.clone(), &map, setups, seed, GameOptions::default(), None).unwrap();
         let mut ais: Vec<crate::skirmish_ai::ScriptedAi> = (0..8)
             .map(|a| crate::skirmish_ai::ScriptedAi::with_difficulty(a as ArmyId, crate::skirmish_ai::Difficulty::Hard))
             .collect();
@@ -327,7 +333,8 @@ impl JitterTracker {
         self.hist.retain(|id, _| live.contains(id));
         for u in w.units().filter(|u| u.alive && u.carried_by.is_none() && u.speed > 0 && filter(u)) {
             let p = (u.pos.x, u.pos.y);
-            let e = self.hist.entry(u.id).or_insert_with(|| (VecDeque::new(), u.heading_mrad, u.orders.front().cloned()));
+            let e =
+                self.hist.entry(u.id).or_insert_with(|| (VecDeque::new(), u.heading_mrad, u.orders.front().cloned()));
             let pr = self.by_type.entry(u.type_id.clone()).or_default();
             pr.unit_ticks += 1;
             let last = e.0.back().copied();
@@ -373,8 +380,7 @@ fn phase190_probe_hover_jitter_scmp009() {
     let seed: u64 = std::env::var("PHASE190_SEEDS").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
     let armies: Vec<(usize, usize)> = (0..8).map(|i| (i, (i + seed as usize) % nf)).collect();
     let setups = Skirmish::on_map_setups(&map, &armies).unwrap();
-    let mut w =
-        crate::game_mode::build_world(cat.clone(), &map, setups, seed, GameOptions::default(), None).unwrap();
+    let mut w = crate::game_mode::build_world(cat.clone(), &map, setups, seed, GameOptions::default(), None).unwrap();
     let mut ais: Vec<crate::skirmish_ai::ScriptedAi> = (0..8)
         .map(|a| crate::skirmish_ai::ScriptedAi::with_difficulty(a as ArmyId, crate::skirmish_ai::Difficulty::Hard))
         .collect();
@@ -411,7 +417,12 @@ fn phase190_probe_hover_jitter_scmp009() {
 
 /// Per-tick motion of a standing block: `(moved unit-ticks, total |step| milli, heading-change
 /// unit-ticks, max |step| milli)` of `ids` over `ticks` ticks.
-pub(super) fn block_motion(w: &mut Skirmish, ids: &[UnitId], ticks: u64, reissue: Option<(u64, (i64, i64))>) -> (u64, i64, u64, i64) {
+pub(super) fn block_motion(
+    w: &mut Skirmish,
+    ids: &[UnitId],
+    ticks: u64,
+    reissue: Option<(u64, (i64, i64))>,
+) -> (u64, i64, u64, i64) {
     let mut last: BTreeMap<UnitId, ((i64, i64), i64)> =
         ids.iter().filter_map(|&id| w.unit(id).map(|u| (id, ((u.pos.x, u.pos.y), u.heading_mrad)))).collect();
     let (mut moved, mut dist, mut turned, mut max_step) = (0u64, 0i64, 0u64, 0i64);
@@ -480,4 +491,356 @@ fn phase190_probe_hover_block() {
             t.radius, arrive.0, idle.0, idle.1, idle.2, idle.3, reissued.0, reissued.1, reissued.2, reissued.3
         );
     }
+}
+
+/// One scripted FA-data scenario: drives `w` for at most `max` ticks after `setup`, watching
+/// `watch` with a [`MoveProbe`] until `done` holds.
+fn scenario(w: &mut Skirmish, watch: UnitId, max: u64, done: impl Fn(&Skirmish) -> bool) -> (u64, MoveProbe) {
+    let mut probe = MoveProbe::default();
+    let t0 = w.tick();
+    while w.tick() - t0 < max {
+        w.step();
+        probe.observe(w, watch);
+        if done(w) {
+            break;
+        }
+    }
+    (w.tick() - t0, probe)
+}
+
+/// Reproduction: scripted scenarios on SCMP_009 with FA's UEF units (no AI):
+/// 1. the commander walks 80 m through the map's densest prop field;
+/// 2. the commander builds a queue of four T1 power generators and a land factory on and next
+///    to the spot it stands on; 3. an engineer builds four generators the same way;
+/// 4. a tank crosses a land factory site an engineer has started.
+/// `cargo test --release -- --ignored --nocapture phase190_probe_scripted`
+#[test]
+#[ignore]
+fn phase190_probe_scripted_scenarios_scmp009() {
+    let Some(game_dir) = fa_dir() else {
+        eprintln!("skipping phase190_probe_scripted_scenarios_scmp009: no FA install");
+        return;
+    };
+    let cat = Catalog::load(&game_dir).unwrap();
+    let map = MapContext::load(&game_dir, "SCMP_009").unwrap();
+    let uef = cat.faction_index("uef").unwrap();
+    let mk = || {
+        let setups = Skirmish::on_map_setups(&map, &[(0, uef), (1, uef)]).unwrap();
+        let mut w = crate::game_mode::build_world(cat.clone(), &map, setups, 1, GameOptions::default(), None).unwrap();
+        w.armies[0].mass = 100_000 * SCALE;
+        w.armies[0].energy = 1_000_000 * SCALE;
+        w
+    };
+    let row = |name: &str, ticks: u64, p: &MoveProbe, extra: String| {
+        println!("  {name:<28} ticks {ticks:>5} | {} | {extra}", p.row());
+    };
+
+    // 1. Densest 32 m prop square (props counted on a 32 m lattice), crossed west -> east.
+    {
+        let mut w = mk();
+        let mut count: BTreeMap<(i64, i64), u32> = BTreeMap::new();
+        for p in w.props() {
+            *count.entry((p.pos.0 / (32 * SCALE), p.pos.1 / (32 * SCALE))).or_default() += 1;
+        }
+        let (&(cx, cz), &n) = count.iter().max_by_key(|(k, n)| (**n, std::cmp::Reverse(**k))).unwrap();
+        let mid = (cx * 32 * SCALE + 16 * SCALE, cz * 32 * SCALE + 16 * SCALE);
+        let (a, b) = ((mid.0 - 40 * SCALE, mid.1), (mid.0 + 40 * SCALE, mid.1));
+        let acu = w.commander_of(0).unwrap().id;
+        w.units.get_mut(&acu).unwrap().pos = Vec2 { x: a.0, y: a.1 };
+        w.issue(0, Command::Move { units: vec![acu], x: b.0, y: b.1, queue: false });
+        let (ticks, p) = scenario(&mut w, acu, 2_000, |w| w.unit(acu).is_some_and(|u| u.orders.is_empty()));
+        let end = w.unit(acu).map(|u| (u.pos.x, u.pos.y)).unwrap();
+        row("acu through prop field", ticks, &p, format!("{n} props in the square, ideal 80 m, end {end:?}"));
+    }
+
+    // 2./3. Build queues on and next to the builder.
+    for (name, builder) in [("acu build queue", None), ("engineer build queue", Some("UEL0105"))] {
+        let mut w = mk();
+        let acu = w.commander_of(0).unwrap().id;
+        let id = match builder {
+            Some(t) => {
+                let at = w.unit(acu).map(|u| (u.pos.x + 20 * SCALE, u.pos.y)).unwrap();
+                w.spawn_unit(0, t, at).unwrap()
+            }
+            None => acu,
+        };
+        w.step();
+        let p0 = w.unit(id).map(|u| (u.pos.x, u.pos.y)).unwrap();
+        // Snap to the 1 m build grid (FA: odd footprints centre on +0.5 m).
+        let snap = |v: i64| v.div_euclid(SCALE) * SCALE + SCALE / 2;
+        let mut queue = vec![("UEB1101", 0, 0), ("UEB1101", 2, 0), ("UEB1101", -2, 0), ("UEB1101", 0, 2)];
+        if builder.is_none() {
+            queue.push(("UEB0101", 0, -6));
+        }
+        for (k, (t, dx, dz)) in queue.iter().enumerate() {
+            w.issue(
+                0,
+                Command::Build {
+                    builder: id,
+                    unit_type: (*t).into(),
+                    x: snap(p0.0 + dx * SCALE),
+                    y: snap(p0.1 + dz * SCALE),
+                    queue: k > 0,
+                },
+            );
+        }
+        let (ticks, p) =
+            scenario(&mut w, id, 6_000, |w| w.unit(id).is_some_and(|u| u.orders.is_empty() && u.build.is_none()));
+        let built = w.units().filter(|u| u.alive && u.army == 0 && u.is_immobile_structure()).count();
+        row(name, ticks, &p, format!("{built} structures standing"));
+    }
+
+    // 4. A tank crosses a started land factory site.
+    {
+        let mut w = mk();
+        let acu = w.commander_of(0).unwrap().id;
+        let base = w.unit(acu).map(|u| (u.pos.x, u.pos.y + 30 * SCALE)).unwrap();
+        let site = (base.0.div_euclid(SCALE) * SCALE + SCALE / 2, base.1.div_euclid(SCALE) * SCALE + SCALE / 2);
+        let eng = w.spawn_unit(0, "UEL0105", (site.0 + 8 * SCALE, site.1)).unwrap();
+        w.step();
+        w.issue(0, Command::Build { builder: eng, unit_type: "UEB0101".into(), x: site.0, y: site.1, queue: false });
+        for _ in 0..300 {
+            w.step();
+            if w.unit(eng).is_some_and(|u| u.build.is_some()) {
+                break;
+            }
+        }
+        let tank = w.spawn_unit(0, "UEL0201", (site.0 - 20 * SCALE, site.1)).unwrap();
+        w.issue(0, Command::Move { units: vec![tank], x: site.0 + 20 * SCALE, y: site.1, queue: false });
+        let b = fa_footprint_box(
+            &w,
+            &w.unit(eng)
+                .cloned()
+                .map(|mut u| {
+                    u.type_id = "UEB0101".into();
+                    u.pos = Vec2 { x: site.0, y: site.1 };
+                    u
+                })
+                .unwrap(),
+        );
+        let mut inside = 0u32;
+        let mut probe = MoveProbe::default();
+        let t0 = w.tick();
+        while w.tick() - t0 < 1_000 {
+            w.step();
+            probe.observe(&w, tank);
+            let u = w.unit(tank).unwrap();
+            inside += u32::from(strictly_inside(&b, (u.pos.x, u.pos.y)));
+            if u.orders.is_empty() {
+                break;
+            }
+        }
+        row(
+            "tank across factory site",
+            w.tick() - t0,
+            &probe,
+            format!("{inside} ticks inside the site footprint, ideal 40 m"),
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Synthetic pins (no FA data). `test_catalog` uses FA's footprints: generator 1 x 1, factory
+// 5 x 5; commander build range 10 m, engineer 6 m; mobile radius 0.5 m.
+// ---------------------------------------------------------------------------------------------
+
+fn rich(w: &mut Skirmish) {
+    for a in 0..2 {
+        w.armies[a].mass = 100_000 * SCALE;
+        w.armies[a].energy = 1_000_000 * SCALE;
+    }
+}
+
+/// Footprint box of `type_id` centred on `p` (FA `Footprint`, no clearance).
+fn fp_box(w: &Skirmish, type_id: &str, p: (i64, i64)) -> RectBox {
+    let fp = w.catalog().get(type_id).unwrap().footprint_cells;
+    RectBox::from_center(p.0, p.1, (fp.0 as i64 * SCALE / 2, fp.1 as i64 * SCALE / 2))
+}
+
+/// Runs until `builder` has finished every order (or `max` ticks) and returns, per tick of an
+/// active build job, whether the builder's centre was strictly inside that job's footprint.
+fn build_and_watch(w: &mut Skirmish, builder: UnitId, max: u32) -> (u32, u32, u32) {
+    let (mut ticks, mut building, mut inside) = (0u32, 0u32, 0u32);
+    while ticks < max {
+        w.step();
+        ticks += 1;
+        let u = w.unit(builder).unwrap();
+        if let Some(j) = u.build.as_ref() {
+            building += 1;
+            if strictly_inside(&fp_box(w, &j.unit_type.clone(), (j.x, j.y)), (u.pos.x, u.pos.y)) {
+                inside += 1;
+            }
+        }
+        if u.orders.is_empty() && u.build.is_none() {
+            break;
+        }
+    }
+    (ticks, building, inside)
+}
+
+/// Phase 190: a builder ordered to build on the spot it stands on steps off the site before it
+/// starts (FA: the builder moves off the footprint first), for a 1 x 1 under an engineer and a
+/// 5 x 5 factory under a commander; both structures get built.
+#[test]
+fn phase190_builders_walk_off_their_site_before_starting() {
+    for (builder_type, target, at) in
+        [("RENG", "RP", (120 * SCALE + 500, 120 * SCALE + 500)), ("RC", "RF", (140 * SCALE, 140 * SCALE))]
+    {
+        let mut w = test_world(190);
+        rich(&mut w);
+        let b = w.spawn_unit(0, builder_type, at).unwrap();
+        w.step();
+        w.issue(0, Command::Build { builder: b, unit_type: target.into(), x: at.0, y: at.1, queue: false });
+        let (ticks, building, inside) = build_and_watch(&mut w, b, 3_000);
+        assert!(building > 0, "{builder_type} built {target}");
+        assert_eq!(inside, 0, "{builder_type} stood inside its {target} site for {inside} of {building} build ticks");
+        assert!(
+            w.units().any(|u| u.alive && u.type_id == target && (u.pos.x, u.pos.y) == at),
+            "{target} finished at the ordered spot within {ticks} ticks"
+        );
+    }
+}
+
+/// Phase 190: once construction starts the site blocks: a unit standing on it is pushed off,
+/// and a unit ordered straight across it walks around (its centre never inside the footprint).
+#[test]
+fn phase190_started_sites_push_units_off_and_are_walked_around() {
+    let mut w = test_world(191);
+    rich(&mut w);
+    let site = (128 * SCALE, 128 * SCALE);
+    let eng = w.spawn_unit(0, "RENG", (136 * SCALE, 128 * SCALE)).unwrap();
+    let squatter = w.spawn_unit(0, "RT", (128 * SCALE + 300, 128 * SCALE - 200)).unwrap();
+    w.step();
+    w.issue(0, Command::Build { builder: eng, unit_type: "RF".into(), x: site.0, y: site.1, queue: false });
+    let b = fp_box(&w, "RF", site);
+    let mut started = None;
+    for t in 0..200 {
+        w.step();
+        if w.unit(eng).unwrap().build.is_some() {
+            started = Some(t);
+            break;
+        }
+    }
+    assert!(started.is_some(), "the engineer started the factory");
+    w.step();
+    let s = w.unit(squatter).unwrap();
+    assert!(!strictly_inside(&b, (s.pos.x, s.pos.y)), "squatter pushed off the started site: {:?}", s.pos);
+
+    let walker = w.spawn_unit(0, "RT", (104 * SCALE, 128 * SCALE + 500)).unwrap();
+    w.issue(0, Command::Move { units: vec![walker], x: 152 * SCALE, y: 128 * SCALE + 500, queue: false });
+    let mut arrived = None;
+    for t in 0..600 {
+        w.step();
+        let u = w.unit(walker).unwrap();
+        assert!(!strictly_inside(&b, (u.pos.x, u.pos.y)), "walker crossed the site at {:?} (tick {t})", u.pos);
+        if u.orders.is_empty() {
+            arrived = Some(t);
+            break;
+        }
+    }
+    assert!(arrived.is_some(), "walker went around the site and arrived");
+}
+
+/// Phase 190: a 1 x 1 building blocks at least the cell under its centre (it used to block
+/// nothing when its skirt covered no cell centre), and units moving past a tight column of
+/// them (3 m apart, like the AI packs generators) neither clip a footprint nor stall.
+#[test]
+fn phase190_small_buildings_block_and_columns_are_passed_without_stalls() {
+    let mut w = test_world(192);
+    let g = (100 * SCALE + 500, 100 * SCALE + 500);
+    w.spawn_unit(0, "RP", g).unwrap();
+    w.step();
+    let grid = w.layer_grid(NavLayer::Land);
+    let c = grid.world_to_cell(g.0, g.1);
+    assert!(grid.is_blocked(c.0, c.1), "the generator blocks its centre cell");
+
+    let mut w = test_world(193);
+    let col: Vec<(i64, i64)> = (0..4).map(|k| (130 * SCALE + 500, (120 + 3 * k) * SCALE + 500)).collect();
+    for &p in &col {
+        w.spawn_unit(0, "RP", p).unwrap();
+    }
+    w.step();
+    let start = (124 * SCALE, 125 * SCALE + 500);
+    let goal = (140 * SCALE, 125 * SCALE + 500);
+    let t = w.spawn_unit(0, "RT", start).unwrap();
+    w.issue(0, Command::Move { units: vec![t], x: goal.0, y: goal.1, queue: false });
+    let (mut ticks, mut stalled, mut last) = (0u32, 0u32, (start, 0));
+    while ticks < 600 {
+        w.step();
+        ticks += 1;
+        let u = w.unit(t).unwrap();
+        let p = (u.pos.x, u.pos.y);
+        for &q in &col {
+            assert!(!strictly_inside(&fp_box(&w, "RP", q), p), "clipped the generator at {q:?}: {p:?}");
+        }
+        // Stalled: told to move, yet neither moved nor turned (pivoting on the spot is fine).
+        if u.moving && (p, u.heading_mrad) == last {
+            stalled += 1;
+        }
+        last = (p, u.heading_mrad);
+        if u.orders.is_empty() {
+            break;
+        }
+    }
+    assert!(w.unit(t).unwrap().orders.is_empty(), "arrived past the column ({ticks} ticks, {stalled} stalled)");
+    assert!(stalled <= 5, "{stalled} stalled ticks");
+    assert!(ticks <= 120, "16 m past the column took {ticks} ticks");
+}
+
+/// Phase 190: re-issuing a group's move to where the block already stands neither turns nor
+/// shuffles the block (the owner's "shaking" hover tanks: the AI re-issues such orders).
+#[test]
+fn phase190_reissued_group_move_keeps_the_block_still() {
+    let mut w = test_world(194);
+    let ids: Vec<UnitId> = (0..11)
+        .map(|k| w.spawn_unit(0, "RT", ((100 + 3 * (k % 4)) * SCALE, (100 + 3 * (k / 4)) * SCALE)).unwrap())
+        .collect();
+    let dest = (140 * SCALE, 120 * SCALE);
+    w.issue(0, Command::Move { units: ids.clone(), x: dest.0, y: dest.1, queue: false });
+    w.run(400);
+    assert!(ids.iter().all(|id| w.unit(*id).unwrap().orders.is_empty()), "block arrived");
+    let snap = |w: &Skirmish| {
+        ids.iter()
+            .map(|id| {
+                let u = w.unit(*id).unwrap();
+                (u.pos.x, u.pos.y, u.heading_mrad)
+            })
+            .collect::<Vec<_>>()
+    };
+    let before = snap(&w);
+    let (mut moved, mut turned) = (0i64, 0i64);
+    let mut last = before.clone();
+    for k in 0..600 {
+        if k % 60 == 0 {
+            w.issue(0, Command::Move { units: ids.clone(), x: dest.0, y: dest.1, queue: false });
+        }
+        w.step();
+        let now = snap(&w);
+        for (a, b) in last.iter().zip(&now) {
+            moved += isqrt(dist_sq((a.0, a.1), (b.0, b.1)));
+            turned += crate::combat::wrap_mrad(b.2 - a.2).abs();
+        }
+        last = now;
+    }
+    // Rules 34: 542 m shuffled and 285 rad turned in total; rules 35: 3.3 m and 3.8 rad.
+    assert!(moved <= 5 * SCALE, "block shuffled {moved} mm over 10 re-issues");
+    assert!(turned <= 6_283, "block turned {turned} mrad over 10 re-issues");
+}
+
+/// Phase 190: `Physics.Elevation` of a hover blueprint reaches the (render-only) motion spec.
+#[test]
+fn phase190_hover_elevation_comes_from_the_blueprint() {
+    let src = |mt: &str| {
+        format!(
+            "UnitBlueprint {{ Categories = {{'MOBILE','LAND'}}, Defense = {{ MaxHealth = 100 }}, \
+             Physics = {{ MotionType = '{mt}', Elevation = 0.25, MaxSpeed = 3 }} }}"
+        )
+    };
+    let hover =
+        UnitType::from_blueprint("H", Role::Mobile, &crate::blueprint::parse_blueprint(&src("RULEUMT_Hover")).unwrap());
+    assert_eq!(hover.motion.motion_kind, MotionKind::Hover);
+    assert_eq!(hover.motion.hover_elevation, SCALE / 4);
+    let land =
+        UnitType::from_blueprint("L", Role::Mobile, &crate::blueprint::parse_blueprint(&src("RULEUMT_Land")).unwrap());
+    assert_eq!(land.motion.hover_elevation, 0);
 }
