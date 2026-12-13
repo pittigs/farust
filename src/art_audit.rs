@@ -189,9 +189,55 @@ pub struct ArtRow {
     pub weapon_share: Option<f32>,
     pub anim: AnimCoverage,
     pub look: LookMetrics,
-    /// Phase 210: content bones the renderer moves only for their name (`(bone, rule)`), not
-    /// declared in the blueprint's `Display.IdleLife` (a lint: declare them). Empty for FA.
+    /// Phase 210: content bones a Phase 61 name rule picks (`(bone, rule)`) that the blueprint's
+    /// `Display.IdleLife` does not declare (a lint: declare them). Phase 212: the renderer no
+    /// longer moves content bones by name, so such a bone stays still. Empty for FA.
     pub name_moved: Vec<(String, &'static str)>,
+    /// Phase 212: armed content units only (empty otherwise).
+    pub aim: AimBones,
+}
+
+/// Phase 212: what an armed content unit aims with.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AimBones {
+    /// Turret groups of the rig (`turret[_NN]` bones).
+    pub turrets: usize,
+    /// Weapons whose `TurretBoneYaw` / `TurretBonePitch` names something other than the rig's
+    /// `turret*` / `turret_pitch*` bones although the rig has a turret (`"Label -> bone"`):
+    /// in FA terms the hull (`body`) or a missing bone would slew to aim.
+    pub wrong: Vec<String>,
+    /// Armed but no turret bone in the rig: fixed guns, the hull aims (listed, not a failure).
+    pub fixed_mount: bool,
+}
+
+/// Phase 212: checks the blueprint's weapon aim bones against the rig's reserved turret bones.
+pub fn aim_bones(bp: &Value, names: &[&str], traits: &Traits) -> AimBones {
+    if !traits.armed {
+        return AimBones::default();
+    }
+    let [yaw, pitch, ..] = crate::asset_import::reserved_bones(names);
+    let is = |set: &[usize], b: &str| set.iter().any(|&i| names[i].eq_ignore_ascii_case(b.trim()));
+    let mut weapons = bp.get("Weapon").map(|w| w.table_list()).unwrap_or_default();
+    if let Some(h) = bp.get("Hardpoints").and_then(|h| h.get("Options")) {
+        for o in h.table_list() {
+            weapons.extend(o.get("Weapon").map(|w| w.table_list()).unwrap_or_default());
+        }
+    }
+    let mut wrong = Vec::new();
+    if !yaw.is_empty() {
+        for w in weapons {
+            let label = w.get_str("Label").unwrap_or("?");
+            for (key, set) in [("TurretBoneYaw", &yaw), ("TurretBonePitch", &pitch)] {
+                if let Some(b) = w.get_str(key).filter(|b| !is(set, b)) {
+                    let msg = format!("{label} {key} '{b}'");
+                    if !wrong.contains(&msg) {
+                        wrong.push(msg);
+                    }
+                }
+            }
+        }
+    }
+    AimBones { turrets: yaw.len(), wrong, fixed_mount: yaw.is_empty() }
 }
 
 /// Phase 210: bones of a content rig moved by the name rules (`sca::detect_procedural_bones`)
@@ -205,7 +251,9 @@ pub fn name_moved_bones(rig: &crate::sca::UnitRig, bp: &Value, traits: &Traits) 
     let winged = bp.get("Air").and_then(|a| a.get_bool("Winged")).unwrap_or(false);
     let transport = cats.contains("TRANSPORTATION") || cats.contains("AIRSTAGINGPLATFORM");
     let hover = bp.get("Physics").and_then(|p| p.get_str("MotionType")) == Some("RULEUMT_Hover");
-    let land_vehicle = traits.mobile && traits.bucket == Bucket::Land && rig.walk.is_none() && !hover;
+    // Content land units roll `wheel_*` bones even with a move clip (`render_prep`'s content
+    // wheel branch), so the walk clip does not exempt them here (Phase 212).
+    let land_vehicle = traits.mobile && traits.bucket == Bucket::Land && !hover;
     rig.detect_procedural_bones(is_air, winged, traits.factory, transport, land_vehicle, true);
     if let Some(life) = crate::structure_idle::from_blueprint(bp) {
         rig.set_idle_bones(&life, 1.0);
@@ -891,6 +939,7 @@ pub fn audit_content_unit(pkg: &Path, id: &str, art: &str, bp: &Value) -> Result
     });
     let rig = cu.rig();
     let name_moved = name_moved_bones(&rig, bp, &traits);
+    let aim = aim_bones(bp, &names, &traits);
     let clip = |n: &str| cu.clips.iter().any(|(c, _, _)| c == n || c.starts_with(&format!("{n}.")));
     let move_amp = traits.mobile.then(|| rig.walk.as_ref().map_or(0.0, |c| clip_amplitude(scm, &rig, c)));
     let anim = AnimCoverage {
@@ -918,6 +967,7 @@ pub fn audit_content_unit(pkg: &Path, id: &str, art: &str, bp: &Value) -> Result
             f32::from_bits(CONTENT_RIM.load(std::sync::atomic::Ordering::Relaxed)),
         ),
         name_moved,
+        aim,
     })
 }
 
@@ -1057,6 +1107,7 @@ pub fn audit_fa(game_dir: &Path, only: Option<&BTreeSet<String>>) -> Result<Vec<
             anim,
             look,
             name_moved: Vec::new(),
+            aim: AimBones::default(),
         })
     });
     Ok(rows.into_iter().flatten().collect())
@@ -1393,6 +1444,10 @@ pub fn failures(row: &ArtRow, th: &Thresholds) -> Vec<String> {
     }
     if !a.death && (content || need("death")) {
         out.push("no death clip".into());
+    }
+    // Phase 212: a content rig with a turret aims with it, never with its hull.
+    for w in &row.aim.wrong {
+        out.push(format!("aims with a non-turret bone ({w})"));
     }
     out
 }
@@ -1740,10 +1795,24 @@ pub fn cmd_art_audit(args: &[String]) -> Result<(), String> {
         for (r, f) in &results {
             println!("{}", row_line(r, f));
         }
+        // Phase 212: what the armed content units aim with.
+        let armed: Vec<&ArtRow> = content.iter().filter(|r| r.traits.armed).collect();
+        let fixed: Vec<&str> = armed.iter().filter(|r| r.aim.fixed_mount).map(|r| r.id.as_str()).collect();
+        let wrong = armed.iter().filter(|r| !r.aim.wrong.is_empty()).count();
+        println!(
+            "aim: {} armed content units, {} aim with their turret bones, {wrong} with a non-turret bone, {} fixed mounts (no turret bone: the hull aims): {}",
+            armed.len(),
+            armed.len() - fixed.len() - wrong,
+            fixed.len(),
+            if fixed.is_empty() { "-".to_string() } else { fixed.join(", ") }
+        );
         // Phase 210: name-moved bones are a lint, not a failure.
         for r in &content {
             for (bone, rule) in &r.name_moved {
-                println!("LINT {:<28} bone '{bone}' moves by its name ({rule}): declare it in Display.IdleLife", r.id);
+                println!(
+                    "LINT {:<28} bone '{bone}' looks like a {rule} but Display.IdleLife does not declare it (Wheels, ClipOnly, Rotators): it stays still",
+                    r.id
+                );
             }
         }
         let content_pass = content.len() - content_fails;

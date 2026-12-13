@@ -22,6 +22,9 @@ UnitBlueprint {
     Display = {
         ContentUnit = 'rustborn_magnet_truck',
         UniformScale = 1,
+        IdleLife = {
+            Wheels = { 'wheel_l_01', 'wheel_r_01', 'wheel_l_02', 'wheel_r_02', 'wheel_l_03', 'wheel_r_03' },
+        },
     },
     Economy = {
         BuildCostMass = 160,

@@ -845,6 +845,9 @@ pub struct RigBoneControls {
     pub idle_bones: Vec<IdleBone>,
     /// Phase 188: scrolling tread bones of content rigs (never set for FA units).
     pub tread_bones: Vec<TreadControl>,
+    /// Phase 212: wheel bones `Display.IdleLife.Wheels` declares (they roll like name-rule
+    /// wheels but are not moved by their name).
+    pub declared_wheels: Vec<usize>,
 }
 
 /// Phase 188: one scrolling tread bone (`crate::content_look::tread_bones`).
@@ -1172,6 +1175,7 @@ impl UnitRig {
         let c = &mut self.controls;
         c.transport_attach_bones.clear();
         c.wheel_bones.clear();
+        c.declared_wheels.clear();
         c.spinner_bones.clear();
         c.door_bones.clear();
         c.gear_bones.clear();
@@ -1371,7 +1375,28 @@ impl UnitRig {
         c.nacelle_bones.retain(taken);
         c.door_bones.retain(|(b, _)| taken(b));
         c.idle_bones = out;
-        resolved
+        resolved + self.apply_declared_motion(life)
+    }
+
+    /// Phase 212: applies `life`'s declared wheels (`Wheels`: roll with the ground speed, like
+    /// the wheel name rule) and clip-only bones (`ClipOnly`: no rule moves them) and takes them
+    /// out of every name list. Idempotent; returns how many declared bones resolved. Whether
+    /// the wheels roll is the motion model's call (only tracked / wheeled land units roll).
+    pub fn apply_declared_motion(&mut self, life: &crate::structure_idle::IdleLife) -> usize {
+        let find = |n: &str| self.bones.iter().position(|b| b.name.trim().eq_ignore_ascii_case(n.trim()));
+        let wheels: Vec<usize> = life.wheels.iter().filter_map(|n| find(n)).collect();
+        let still: Vec<usize> = life.clip_only.iter().filter_map(|n| find(n)).collect();
+        let free = |b: &usize| !wheels.contains(b) && !still.contains(b);
+        let c = &mut self.controls;
+        c.spinner_bones.retain(free);
+        c.wheel_bones.retain(free);
+        c.gear_bones.retain(free);
+        c.nacelle_bones.retain(free);
+        c.door_bones.retain(|(b, _)| free(b));
+        c.idle_bones.retain(|ib| !still.contains(&ib.bone));
+        c.wheel_bones.extend(wheels.iter().copied());
+        c.declared_wheels = wheels;
+        c.declared_wheels.len() + still.len()
     }
 
     /// Phase 210: bones moved only because of their name (`(bone, rule)`: `spinner`, `wheel`,
@@ -1381,7 +1406,7 @@ impl UnitRig {
         let c = &self.controls;
         let mut out: Vec<(usize, &'static str)> = Vec::new();
         out.extend(c.spinner_bones.iter().map(|&b| (b, "spinner")));
-        out.extend(c.wheel_bones.iter().map(|&b| (b, "wheel")));
+        out.extend(c.wheel_bones.iter().filter(|b| !c.declared_wheels.contains(b)).map(|&b| (b, "wheel")));
         out.extend(c.door_bones.iter().map(|&(b, _)| (b, "door")));
         out.extend(c.gear_bones.iter().map(|&b| (b, "gear")));
         out.extend(c.nacelle_bones.iter().map(|&b| (b, "nacelle")));

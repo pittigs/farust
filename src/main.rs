@@ -1053,6 +1053,15 @@ fn cmd_anim(args: &[String]) -> Result<(), String> {
     if has_flag(args, "--coverage") || args.get(2).is_some_and(|a| a.eq_ignore_ascii_case("coverage")) {
         return render_prep::cmd_anim_coverage(args);
     }
+    // Phase 212: every content unit's runtime procedural motion (diff it with
+    // `FARUST_CONTENT_NAME_RULES=0` to see what still depends on bone names).
+    if has_flag(args, "--content-motions") {
+        let mods = faction::mods_with_content(None);
+        for line in render_prep::content_motion_lines(&render_prep::content_only_catalog(&mods)) {
+            println!("{line}");
+        }
+        return Ok(());
+    }
     // Phase 210: what the script extractor reads for some FA units (`--idle-dump A,B`).
     if let Some(ids) = flag_str(args, "--idle-dump") {
         let ids: Vec<String> =

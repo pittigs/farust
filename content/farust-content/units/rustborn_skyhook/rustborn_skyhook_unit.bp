@@ -14,6 +14,10 @@ UnitBlueprint {
     Display = {
         ContentUnit = 'rustborn_land_crawler_t1',
         UniformScale = 1.15,
+        IdleLife = {
+            Wheels = { 'wheel_l_01', 'wheel_l_02', 'wheel_l_03', 'wheel_r_01', 'wheel_r_02', 'wheel_r_03' },
+            ClipOnly = { 'rear_ramp' },
+        },
     },
     Economy = {
         BuildCostMass = 2400,

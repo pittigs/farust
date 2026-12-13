@@ -14,6 +14,9 @@ UnitBlueprint {
     Display = {
         ContentUnit = 'rustborn_vulture',
         UniformScale = 1,
+        IdleLife = {
+            ClipOnly = { 'rotor_01', 'rotor_02' },
+        },
     },
     Economy = {
         BuildCostMass = 255,
