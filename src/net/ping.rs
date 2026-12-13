@@ -107,7 +107,9 @@ pub(crate) fn decode_pings(frame: &[u8]) -> Result<Vec<(ArmyId, Rtt)>, String> {
         return Err(format!("ping table of {n} entries has {} bytes", frame.len()));
     }
     Ok(frame[2..]
-        .chunks_exact(5)
+        .as_chunks::<5>()
+        .0
+        .iter()
         .map(|c| {
             let srtt = u16::from_le_bytes([c[1], c[2]]) as f64;
             let var = u16::from_le_bytes([c[3], c[4]]) as f64;
@@ -321,7 +323,7 @@ impl PingLink {
                                 if let Some(pong) = pong_for(&frame)
                                     && let Ok(mut w) = writer.lock()
                                 {
-                                    let _ = super::write_frame(&mut *w, &pong);
+                                    let _ = super::write_frame(&mut w, &pong);
                                 }
                             }
                             MSG_NET_PONG => {
@@ -362,7 +364,7 @@ impl PingLink {
                     }
                     while !stop.load(Ordering::Relaxed) {
                         let t = epoch.elapsed().as_micros() as u64;
-                        let sent = writer.lock().map(|mut w| super::write_frame(&mut *w, &encode_ping(t)).is_ok());
+                        let sent = writer.lock().map(|mut w| super::write_frame(&mut w, &encode_ping(t)).is_ok());
                         if !matches!(sent, Ok(true)) {
                             return;
                         }
@@ -379,7 +381,7 @@ impl PingLink {
 
     pub fn write_frame(&mut self, payload: &[u8]) -> Result<(), String> {
         let mut w = self.writer.lock().map_err(|_| "net write: link poisoned".to_string())?;
-        super::write_frame(&mut *w, payload)
+        super::write_frame(&mut w, payload)
     }
 
     /// Next turn-stream frame, honouring the read timeout.
