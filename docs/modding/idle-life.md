@@ -14,8 +14,11 @@ changing it does not change replays, desync checks or balance.
 - Only for finished units. Ghosts and units still being built stay still.
 - Items with `When = 'Always'` (the default) run for as long as the unit stands.
 - Items with `When = 'Active'` run only while the unit works. They spin down, slide back and
-  stop emitting while the unit is paused, short of energy or mass upkeep, has its intel turned
-  off, is stunned or is being upgraded. They start again when it resumes.
+  stop emitting while the unit is paused, short of energy or mass upkeep, has its intel or its
+  shield turned off, is stunned or is being upgraded. They start again when it resumes.
+- Items with `When = 'Stopped'` run only while a mobile unit stands still, and stop while it
+  moves (FA plays a mobile unit's `Display.IdleEffects` this way: the ripples around a ship
+  at anchor, the ground glow under a hovering engineer). On a structure they always run.
 - Effects on the `Water` layer play only when the unit sits on water. `Land` effects play only
   on land.
 - Units that are not visible (outside the view, or hidden by fog of war) emit no particles.
@@ -72,7 +75,7 @@ Display = {
 | `Accel` | degrees per second² (default `0` = instant) | How fast it spins up and down. |
 | `Goal` | degrees | Turn once to this angle at `Speed` and hold, instead of spinning. |
 | `Sweep` | degrees | Swing between rest and this angle and back, instead of spinning; `Speed` is the peak speed (one swing takes `4 × Sweep / Speed` seconds). |
-| `When` | `'Always'` (default) \| `'Active'` | See "When it plays". |
+| `When` | `'Always'` (default) \| `'Active'` \| `'Stopped'` | See "When it plays". |
 
 ### Storage
 
@@ -93,7 +96,15 @@ The bone glides between the two as the army's stores change (FA `CreateStorageMa
 | `Goal` | `{ x, y, z }` in mesh units, required | Offset in the bone's own frame. |
 | `Speed` | mesh units per second (default `1`) | |
 | `Mode` | `'Hold'` (default) \| `'PingPong'` | `Hold` slides to the goal once and stays. `PingPong` glides between rest and the goal. |
-| `When` | `'Always'` (default) \| `'Active'` | |
+| `When` | `'Always'` (default) \| `'Active'` \| `'Stopped'` | |
+
+Slider and storage units differ on purpose, the same way they differ in FA. A slider
+`Goal` is in raw mesh units, the units of the `.scm` file, like FA's `CreateSlider`
+without `SetWorldUnits`. In the game it moves `Goal × UniformScale` metres, or for
+content art fitted to its footprint, `Goal` times that fit. Storage `Empty` and `Full`
+are metres, like FA's `CreateStorageManip`. Both are offsets in the bone's own frame.
+Phase 211 measured every FA slider and storage bone this way; see
+`fa_slider_and_storage_travel_matches_fa_metres`.
 
 ### Effect
 
@@ -111,9 +122,23 @@ Each effect needs at least one of `Kind`, `Emitter` or `Template`.
 | `Offset` | `{ x, y, z }` world units | Moves the spawn point from the bone. |
 | `Rate` | spawns per second per bone, 0–30 (default: the emitter's own rate or the kind's default) | Kind defaults: Glow 3, Motes 2, Smoke 2.5, Steam 2.5, Sparks 1.5, Ripple 0.6. |
 | `Layer` | `'Land'` \| `'Water'` | Play only on that layer. |
-| `When` | `'Always'` (default) \| `'Active'` | |
+| `When` | `'Always'` (default) \| `'Active'` \| `'Stopped'` | |
 
 Unknown keys and wrong values are reported. The rest of the table still loads.
+
+## Bones that move by their name
+
+Without `Display.IdleLife` the renderer still moves some bones of a bundled-faction or mod
+unit because of their name: `spinner` / `radar` (and `blade` / `rotor` on aircraft) spin about
+their own y axis, `wheel` / `tire` bones of land vehicles roll, factory `door` / `hatch` /
+`pad_` / `arm_` bones swing open, landing-gear bones of aircraft fold, and engine bones of
+gunships tilt. A bone that `Display.IdleLife` names moves only as declared there, never by its
+name as well. `farust art-audit` and `farust anim --coverage` print a `LINT` line for every
+bone that still moves only by its name: declare it, so the motion is what you meant.
+
+FA units never move a bone by its name. What moves on them is what their scripts create
+(below), their clips, and the engines FA hands a thrust controller (UEF transports and
+gunships: `CreateThrustController` on `EngineRotateBones`).
 
 ## Forged Alliance units
 
@@ -123,6 +148,8 @@ emitters, `AmbientEffects` templates, `Display.IdleEffects`, `Display.BlinkingLi
 pings and open / looping clips. A blueprint that declares `Display.IdleLife` replaces what was
 read from the script. Units of a mod that is based on an FA unit can use this to change it.
 
-`farust anim --coverage --idle` lists every economy and intel structure with what was read,
-what is drawn and, per unit, what could not be read. Add `--json` for a machine-readable list
+`farust anim --coverage --idle` lists every FA unit with idle life (structures, and mobile
+units such as ships with radar masts) with what was read, what is drawn and, per unit, what
+could not be read, then every bone the renderer moves by itself with the script file and
+function it comes from (`UES0201_script.lua: UES0201.RadarThread`). Add `--json` for a machine-readable list
 and `--faction NAME` for one faction. Without FA data only the bundled factions are listed.

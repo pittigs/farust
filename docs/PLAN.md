@@ -15308,7 +15308,7 @@ owner allows a push.
 
 ### Arc AF — Presentation by FA data (210–221)
 
-### Phase 210 — No motion by bone name (planned; presentation only)
+### Phase 210 — No motion by bone name (done 2026-12-13 on `t3/phase-210-211-motion-by-script`; presentation only; awaiting the owner's look check)
 - Source: Phases 192 and 201 (factory doors, Cybran radar, bulldozer blade) were all the
   Phase 61 name rules. Eleven FA mobile units still spin `Spinner` / `Radar` bones by name
   (list in Phase 201).
@@ -15319,7 +15319,82 @@ owner allows a push.
 - Exit: `farust anim --coverage` lists, per FA unit, every procedural motion with its
   script line; zero motions without one; the eleven units before / after.
 
-### Phase 211 — Slider and rotator units against FA (planned; presentation only)
+**Measured first (FA data against farust before the change).**
+
+| Name rule | What FA does | farust before | Verdict |
+|---|---|---|---|
+| spinner (`Spinner*`, `*Radar*`, ...) | Only the rotators the unit script creates (`CreateRotator`), with its own axis, speed and accel | Spun every matching bone about local Y at one generic rate | Wrong on the eleven units; removed for FA |
+| wheel (`*Wheel*`) | Wheels turn only in the units' own walk / `_AWheels` clips | 0 FA units had wheel bones by name (`anim --coverage`: wheels 0) | Already right; struck, the rule is now off for FA anyway |
+| gear (`*Gear*`, `*Leg*` on air) | Landing gear only from per-unit `AnimationLand` / `AnimationTakeOff` clips (6 units) | 6 of 80 air units, all through those clips | Already right; struck |
+| nacelle (`*Engine*`, `*Nacelle*`) | `CreateThrustController` on `EngineRotateBones` only: UEA0104, UEA0107, UEA0203, UEA0305, XEA0306 | Tilted every name match | Now only the thrust-controller bones tilt (by the existing speed tilt) |
+| door (`*Door*`) | Factory doors are clips | Off for FA factories since Phase 192 | Already right; struck |
+
+**Done.**
+- `structure_idle` runs over every FA unit, mobile ones included (184 → 271 units read).
+  Each rotator / slider / storage manip carries its source (`<ID>_script.lua: Class.func`,
+  `lua base class: ...`, `CreateStorageManip in <func>`); new roots `OnShieldEnabled`
+  (gate Active) and `OnShieldDisabled` (stop); `if not X then return` guards on missing
+  blueprint keys stop a handler; `CreateRotator(.., nil, speed, 0, 0)` keeps the created
+  speed (URS0103's radars); swings start from the created target speed. A class name a
+  script defines twice no longer hands one unit another's rotators (XES0307 got UES0302's).
+- Gates: a new `'Stopped'` gate (FA creates a mobile unit's `Display.IdleEffects` when it
+  stops and destroys them when it moves); `Active` also needs the shield on for units with
+  a shield (FA `OnShieldEnabled` / `OnShieldDisabled`). Moving units: their clips are
+  played by their own clip states, not idle life. Weapon-firing gates are not modelled
+  (see below).
+- `sca::detect_procedural_bones(.., by_name)`: FA units (`by_name = false`) get no name
+  rules; transport attach slots are kept. Idle-declared bones are removed from every name
+  list, so content units can override a name rule. FA engines tilt only when the script
+  gives them a thrust controller (`set_thrust_bones`).
+- `farust anim --coverage --idle` prints a procedural-motion line and a per-unit motion list
+  with sources; content name-rule bones print `LINT` lines; `farust anim --idle-dump ID,..`
+  prints one unit's extraction. `farust art-audit` prints `LINT <id> bone '<b>' moves by its
+  name (<rule>): declare it in Display.IdleLife` (also in its JSON). Docs:
+  `docs/modding/idle-life.md` ("Bones that move by their name", `'Stopped'`, shield gate).
+- Numbers after: idle life 271 FA units, 258 drawn, 13 waived, 0 gaps; procedural motions
+  131 bones on 66 FA units, **0 moved by name only**. Content: 171 bones on 41 units still
+  move by name (lint); `art-audit --no-fa` 194 / 194 pass with 32 LINT lines (Bloom
+  nursery `arm_l` / `arm_r` as doors, Lattice `radar_01`, Rustborn `rotor_*` on air units).
+  Structures are unchanged except the shield generators (UAB4202, UAB4301, UEB4202,
+  UEB4301, URB4202, URB4204–4207, XSB4202, XSB4301), which gain their shield-on rotators,
+  clips and effects.
+
+**The eleven units, before / after.** Before, every one spun its name-matched bones about
+local Y at the generic spinner rate.
+
+| Unit | After (script source) |
+|---|---|
+| UAL0208, UAL0309, UES0203, XRS0205 | Nothing moves; the script creates no rotator. Only their `'Stopped'` idle effects |
+| UES0103 | `Spinner01` 360°/s, `Spinner02` 90°/s, `Spinner03` -180°/s about Y (`OnStopBeingBuilt`) |
+| UES0201 | `Spinner01` 180°/s about Y; `Spinner02` swings -90° about X in 4 s (`RadarThread`) |
+| UES0202 | `Spinner01` 45°/s, `Spinner03` -30°/s; `Spinner04` swings -67.5° about X in 6 s |
+| UES0302 | `Spinner01` -45°/s, `Spinner02` 90°/s |
+| URL0101 | `Spinner` 90°/s, spun up with accel 5 |
+| URS0103 | `Cybran_Radar` 90°/s, `Back_Radar` -360°/s, `Front_Radar` -180°/s |
+| UEL0307 | `Spinner` 30°/s (accel 5) only while the shield is on, `AnimationOpen` held, shield emitters |
+
+**Tests.** `structure_idle`: `mobile_unit_scripts_give_spins_swings_shield_gates_and_thrust_engines`;
+`fa_units_are_drawn_or_waived` (FA data: no name-only motion, the eleven units as above,
+UEA0107 has four thrust engines); storage / swing round-trips with sources. `sca`: an FA
+rig gets no name-motion bones but keeps its transport slot. `render_prep`:
+`fa_idle_emitters_all_get_a_sprite_layer` (107 idle emitters, all textured, 227 of 256
+layers).
+
+**Not verified.**
+- No live look in the game; the before / after above is read from the extraction, not seen.
+- Weapon-gated motions are not drawn: the phalanx barrels (UES0202, UES0302, XES0307
+  `PlayFxWeaponUnpackSequence`), weapon manipulators on UES0304, URL0401, XSL0401,
+  DEL0204, and DEA0202 / DRA0202 `RotateWings` (target-dependent).
+- Thrust tilt: FA's `SetThrustingParam` values are not modelled; the five units' engines use
+  the existing speed tilt (≤ 0.45 rad about X).
+- UAB4202 / UAB4301 name an `AnimationOpen` clip FA does not ship (`uab4202_aopen.sca`);
+  waived. Whether FA aborts the rest of that handler is not checked.
+- The shield generators' new shield-on effects were not looked at in play.
+
+**Open for the owner.** Should content keep moving bones by name (with the lint) or should
+the generators declare `IdleLife` for those 171 bones and the name rules go entirely?
+
+### Phase 211 — Slider and rotator units against FA (done 2026-12-13 on `t3/phase-210-211-motion-by-script`; presentation only; no conversion change)
 - Source: found while doing the storage tanks (Phase 201): FA's `CreateStorageManip`
   offsets are metres, but Phase 179 applies `CreateSlider` goals as raw mesh units, 7 to
   10 times smaller on a typical structure. Not confirmed for sliders.
@@ -15327,6 +15402,70 @@ owner allows a push.
   units whose motion is known from play (an extractor's arm, a radar mast, a factory
   lifter). Fix the unit conversion once in `sca`; re-run the Phase 179 snapshots.
 - Exit: per-unit table of slider travel in metres, FA against farust, within 10 %.
+
+**Result: the suspicion was wrong. Phase 179's sliders and Phase 201's storage manips were
+both already right; nothing was converted differently.**
+
+**FA's slider semantics, from FA's own data.**
+- `SetWorldUnits(true)` appears only in `lua/EffectUtilities.lua`: build-sink sliders whose
+  goals come from the blueprint's `SizeY` in metres. So a slider without it does **not** use
+  world units: its goal is in raw mesh units, as Phase 179 draws it.
+- Geometry agrees. Measured from the FA LOD0 meshes, slider goals read as mesh units move a
+  part 0.1–2.8 times its own size; read as metres they would move it 1–28 times:
+
+  | Unit | Bone | Goal | `UniformScale` | Goal / part (mesh units) | Goal / part (if metres) |
+  |---|---|---|---|---|---|
+  | UEB1101 | B03 | 3 | 0.04 | 0.34 | 8.5 |
+  | UEB1104 | B03 | 1 | 0.095 | 0.10 | 1.0 |
+  | UEB0102 | Arm01 (build slider) | 6 | 0.1 | 0.34 | 3.4 |
+  | URB0103 | Right_Arm03 (build slider) | 40 | 0.1 | 2.8 | 28 |
+  | UEA0104 | Char01 (cargo slider) | 35 | 0.059 | 0.96 | 16 |
+
+- Storage manips are the other way: read as metres the parts move 0.3–0.9 of their size,
+  read as mesh units only 3–29 % (UEB1105 B01 0.6 m of a ~1 m tank). Phase 201's metres stay.
+- Axis frame: both are offsets in the bone's own frame. Every FA store's offset is along the
+  bone's Z or Y, which the bind pose turns into mesh up; read in the mesh frame most would
+  slide sideways. In farust every FA store rises straight up as it fills (test below).
+- Rotators carry no length unit (degrees per second); Phase 210 fixed their speed /
+  accel reading, so there is nothing more here for them.
+- The plan's "three units known from play": extractor arms are `AnimationOpen` clips and
+  radar masts rotators, so neither has a slider; the factory lifters (UEB0102, URB0103) are
+  build-time sliders that idle life does not draw. They are in the geometry table above.
+
+**FA against farust, slider travel in metres** (test
+`render_prep::fa_slider_and_storage_travel_matches_fa_metres`, measured from the rig's
+skinning palette; FA = goal × `UniformScale` for sliders, the offset itself for storage):
+
+| Unit | Bone | Kind | FA (m) | farust (m) | Difference |
+|---|---|---|---|---|---|
+| UEB1101 | B03, B04, B05, B06 | slider (hold) | 0.120 | 0.120 | 0 % |
+| UEB1104 | B03 | slider (ping-pong) | 0.095 | 0.095 | 0 % |
+| UAB1105 | Side_Pods, Center_Pod | storage | 0.300 | 0.300 | 0 % |
+| UAB1106 | B01 | storage | 0.410 | 0.410 | 0 % |
+| UEB1105 | B01 | storage | 0.600 | 0.600 | 0 % |
+| UEB1106 | Block | storage | 0.300 | 0.300 | 0 % |
+| URB1105 | Lift | storage | 0.800 | 0.800 | 0 % |
+| URB1106 | B01 | storage | 0.610 | 0.610 | 0 % |
+| XSB1105 | B01 | storage | 0.700 | 0.700 | 0 % |
+| XSB1106 | B01 | storage | 0.750 | 0.750 | 0 % |
+
+These are the only FA sliders and storage manips idle life draws (14 bones).
+
+**Done.** The test above; a paragraph in `docs/modding/idle-life.md` on why slider `Goal`
+(raw mesh units) and storage `Empty` / `Full` (metres) differ. `Display.IdleLife` is
+unchanged, so the 33 content blueprints and `content/farust-content/src/idle_life.py`
+(which already says "raw mesh units") need no migration.
+
+**Snapshots.** `farust anim --idle-snapshots <tmp> --size 960x540`, Phase 179's 21 frames
+(seven factions' power generators, three frames each), before Phase 210 against after
+Phase 211: 6 945 pixels changed by more than 8 / 255 over all 21 frames (worst frame
+`uef_pgens_f1` 0.32 %). Two runs of the same build differ by 8 777 pixels (particles), so
+the change is below run-to-run noise, as expected with no conversion change. Images stay
+in the temp folder.
+
+**Not verified.** FA's engine source is not available, so "storage = metres" rests on the
+geometry and on the stores rising straight up, not on the engine's code. Slider *speed* is
+taken in the same mesh units per second as the goal; no FA unit's timing was compared.
 
 ### Phase 212 — Content turrets turn their turret (planned; presentation only)
 - Source: 76 content blueprints carry `TurretBoneYaw = 'body'` (generator default), the
