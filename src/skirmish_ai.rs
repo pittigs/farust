@@ -1123,6 +1123,23 @@ impl ScriptedAi {
     /// changes; below it the plan template (or, without a plan, the difficulty profile)
     /// is interpolated toward `normal` knob by knob, like the adaptive AI's levels.
     /// Ignored by the legacy AI.
+    /// Phase 195: forces the profile's `team_share` knob on or off (benchmarks); the rest
+    /// of the difficulty stays as it is. Ignored by the legacy AI.
+    pub fn with_team_share(mut self, on: bool) -> Self {
+        if let Brain::Smart(s) = &mut self.brain {
+            s.team_share = Some(on);
+        }
+        self
+    }
+
+    /// Phase 195: team shares this AI started and stopped.
+    pub fn share_counts(&self) -> (u32, u32) {
+        match &self.brain {
+            Brain::Smart(s) => (s.share.started, s.share.stopped),
+            Brain::Legacy(_) => (0, 0),
+        }
+    }
+
     pub fn with_strength(mut self, permille: i64) -> Self {
         if let Brain::Smart(s) = &mut self.brain {
             let permille = permille.clamp(0, 1_000);
@@ -1849,6 +1866,8 @@ struct Smart {
     lent: BTreeMap<UnitId, u64>,
     /// Phase 79: explicit profile overriding the difficulty's (tuner candidates).
     custom: Option<Profile>,
+    /// Phase 195: forces the `team_share` knob (`team-share-bench`); `None` = the profile's.
+    team_share: Option<bool>,
     /// Phase 131: forced strategy plan (a portfolio name or `auto`), and the template it
     /// resolved to for this army's faction on the first think (name, profile).
     plan: Option<String>,
@@ -1937,6 +1956,7 @@ impl Smart {
             ping_seen: (0, 0),
             lent: BTreeMap::new(),
             custom: None,
+            team_share: None,
             plan: None,
             plan_resolved: None,
             predictor: None,
@@ -2158,6 +2178,9 @@ impl Smart {
         let mut out = Out { cmds: Vec::new(), budget: p.max_cmds };
 
         // Phase 195: team shares first (rare, one command per change).
+        if let Some(on) = self.team_share {
+            p.team_share = on;
+        }
         self.share.plan(w, self.army, &p, &mut out);
         self.plan_acu(&mut v, &bt, &mut out);
         self.plan_mutations(&v, &mut out);
