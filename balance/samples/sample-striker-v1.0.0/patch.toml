@@ -21,9 +21,10 @@ reason = "Illustration only: UEF is the weakest FA faction under the hard AI (FA
 [gates]
 factions = ["uef"]
 seeds = "1-12"
-# 12 AI mirror games: at 4 games one flipped game is 25 points against the 10-point bar
-# (failed by noise after the Phase 193 rules change). The bar itself is unchanged.
-ai_seeds = "1-6"
+# 24 AI mirror games: at 4 games one flipped game is 25 points against the 10-point bar,
+# and at 12 games the Phase 190 rules change failed it by 1.5 games (75.0 -> 62.5 %; with 24
+# games 68.8 -> 72.9 %). The bar itself is unchanged.
+ai_seeds = "1-12"
 max_ticks = 36000
 ai = "hard"
 # Phase 183 changed the hard AI. With 24 games per pairing one standard error is about 10
