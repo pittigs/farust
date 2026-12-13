@@ -833,7 +833,7 @@ pub fn record_game(
     }
 
     let mut ais: Vec<ScriptedAi> =
-        world.armies().iter().map(|a| ScriptedAi::with_profile(a.id, suite_profile().clone())).collect();
+        world.armies().iter().map(|a| ScriptedAi::with_profile(a.id, *suite_profile())).collect();
 
     let mut idle_facs: Vec<ActiveIdleFac> = injections
         .iter()
