@@ -16473,7 +16473,9 @@ trunk run and one branch run). These rounds ran the per-frame code of the final 
 fix that came after changes only how the effect library is built at load. Seven more pairs with
 the final head ran while other agents loaded the machine (load average 12–42): trunk and branch
 both FAILed by similar margins (trunk alone +6 % … +48 % on `render_crowd`), so they say nothing
-either way; the gate needs a quiet rerun before merge.
+either way. The last two pairs ran quieter, and both binaries PASSed: `content_factions`
+1.073 / 1.075 and 1.078 / 1.075 ms (trunk / head), `render_crowd` 1.282 / 1.288 and
+1.299 / 1.300, `sim_battle` 1.201 / 1.198 twice. The final head therefore matches the trunk.
 
 **Tests.**
 - `weapon_fire::tests::phase215_aeon_weapon_fire_matches_fa_on_fa_data` (all rows, CZAR 6 m
