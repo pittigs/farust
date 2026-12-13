@@ -626,6 +626,10 @@ pub(crate) fn encode_command(out: &mut Vec<u8>, cmd: &Command) {
             write_str(out, unit_type);
             out.extend_from_slice(&count.to_le_bytes());
         }
+        // Phase 195 (rules 35): team resource share.
+        Command::SetShare { to, resource, pct } => {
+            out.extend_from_slice(&[38, *to, *resource, *pct]);
+        }
     }
 }
 
@@ -759,6 +763,9 @@ pub(crate) fn decode_command(data: &[u8], pos: &mut usize) -> Result<Command, St
             queue: read_u8(data, pos)? != 0,
         }),
         37 => Ok(Command::TetherNode { unit: read_u32(data, pos)?, target: read_u32(data, pos)? }),
+        38 => {
+            Ok(Command::SetShare { to: read_u8(data, pos)?, resource: read_u8(data, pos)?, pct: read_u8(data, pos)? })
+        }
         31 => Ok(Command::Teleport { units: read_ids(data, pos)?, x: read_i64(data, pos)?, y: read_i64(data, pos)? }),
         18 => Ok(Command::Enhance { unit: read_u32(data, pos)?, name: read_str(data, pos)? }),
         19 => Ok(Command::SetRepeat { factories: read_ids(data, pos)?, enabled: read_u8(data, pos)? != 0 }),
@@ -1165,6 +1172,8 @@ mod tests {
             Command::Ferry { transports: vec![30], from: (1_000, 2_000), to: (-5, 90_000), queue: true },
             Command::Ping { kind: 2, x: 4_000, y: -7 },
             Command::GiveUnits { units: vec![5, 9, 12], to: 3 },
+            Command::SetShare { to: 2, resource: 1, pct: 25 },
+            Command::SetShare { to: 0, resource: 0, pct: 100 },
         ];
         let mut buf = Vec::new();
         for c in &all {

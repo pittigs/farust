@@ -125,7 +125,8 @@ const ADAPTIVE_DOWN_HYSTERESIS: u8 = 2;
 /// keeps the slot open. The lobby `Hello` is followed by the client's fingerprint
 /// (`ClientRequest::DataFingerprint`) and lobby peers carry the names of differing archives.
 /// Sim rules unchanged.
-pub const PROTOCOL_VERSION: u32 = 31;
+/// v32 (Phase 195): `Command::SetShare` (command tag 38, team resource sharing); sim rules v35.
+pub const PROTOCOL_VERSION: u32 = 32;
 /// The host's army (star-topology relay); only it may change the game speed.
 pub const HOST_ARMY: ArmyId = 0;
 /// Sender id of host-generated control messages (`Dropped`).
@@ -4031,6 +4032,9 @@ pub(crate) mod tests {
                     queue: false,
                 }),
                 (0, 20) => tank().map(|(_, id)| Command::GiveUnits { units: vec![id], to: 1 }),
+                // Phase 195: team resource shares over lockstep (both directions).
+                (0, 25) => Some(Command::SetShare { to: 1, resource: 1, pct: 30 }),
+                (1, 30) => Some(Command::SetShare { to: 0, resource: 0, pct: 40 }),
                 (1, 40) => Some(Command::Ping { kind: 1, x: 120 * SCALE, y: 120 * SCALE }),
                 (1, 90) => w.units().find(|u| u.army == 1 && u.type_id == "RT").map(|u| Command::Move {
                     units: vec![u.id],
@@ -4118,6 +4122,11 @@ pub(crate) mod tests {
             assert!(lent.pos.x > 80 * SCALE, "army 1 moved it ({})", lent.pos.x);
             assert_eq!(w.units().filter(|u| u.type_id == "RT" && u.army == 0).count(), 1);
             assert!(w.pings().any(|p| p.1 == 1 && p.2 == 1), "army 1's ping reached army {army}");
+            // Phase 195: both peers' share settings and delivered totals are identical (the
+            // commanders' storage is full in this operation, so the shares stay with the givers).
+            let ts = w.team_shares();
+            assert_eq!((ts.pct_of(0, 1, 1), ts.pct_of(1, 0, 0)), (30, 40), "army {army}");
+            assert_eq!(ts.pair_total, w0.team_shares().pair_total, "army {army}");
         }
     }
 
