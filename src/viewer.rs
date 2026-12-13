@@ -174,7 +174,10 @@ pub(crate) fn scene_variant_sources(
     // Phase 188: content-unit rim light and tread UV scroll on top of the dither.
     // Phase 191: the content factions' construction looks on top of both.
     let i = crate::content_look::rim_variant(&crate::mesh_lod::dither_variant(&i));
-    (t, std::borrow::Cow::Owned(crate::construction_style::construction_variant(&i)), d)
+    let i = crate::construction_style::construction_variant(&i);
+    // Phase 202: FA's Seraphim / Aeon build shaders (`FARUST_BUILD_LOOKS=0`: the Phase 191 look).
+    let i = if crate::build_looks::enabled() { crate::build_looks::build_look_variant(&i) } else { i };
+    (t, std::borrow::Cow::Owned(i), d)
 }
 
 #[repr(C)]
@@ -1683,6 +1686,11 @@ struct ScenePipelines {
     terrain_pipeline: wgpu::RenderPipeline,
     water_pipeline: wgpu::RenderPipeline,
     instanced_pipeline: wgpu::RenderPipeline,
+    /// Phase 202: translucent construction ghosts (FA `SeraphimBuild`): a depth-only pass of the
+    /// instanced shader, then the colour pass alpha-blended on that depth (only the nearest
+    /// surface blends, as FA's `SeraphimBuildDepth` pre-pass does).
+    ghost_depth_pipeline: wgpu::RenderPipeline,
+    ghost_pipeline: wgpu::RenderPipeline,
     shield_pipeline: wgpu::RenderPipeline,
     vfx_pipeline: wgpu::RenderPipeline,
     /// Phase 78: compute-pool particle quads (`vs_particle`, instanced, indirect).
@@ -1998,6 +2006,8 @@ pub(crate) struct GpuSceneResources {
     /// Eye of the last [`Self::update_camera`] (prop LOD distances).
     last_eye: [f32; 3],
     unit_batches: Vec<UnitBatchGpu>,
+    /// Phase 202: translucent construction ghosts (FA `SeraphimBuild`), drawn after the units.
+    ghost_batches: Vec<UnitBatchGpu>,
     /// Phase 74: compute-shader frustum + LOD culling into indirect draws (`None` = CPU
     /// fallback through `unit_batches`), and whether this frame's units went through it.
     unit_cull: Option<crate::gpu_cull::GpuCuller>,
@@ -3563,6 +3573,59 @@ fn build_scene_pipelines(
         cache: None,
     });
 
+    // Phase 202: the translucent ghost passes (same shader, layout and buffers as the units).
+    let ghost_pass =
+        |label: &str, blend: Option<wgpu::BlendState>, write_mask: wgpu::ColorWrites, depth_write: bool| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(inst_pl),
+                vertex: wgpu::VertexState {
+                    module: inst_shader,
+                    entry_point: Some("vs_main"),
+                    buffers: &[vertex_layout.clone(), instance_layout.clone()],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: inst_shader,
+                    entry_point: Some("fs_main"),
+                    targets: &[Some(wgpu::ColorTargetState { format: HDR_FORMAT, blend, write_mask })],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    front_face: wgpu::FrontFace::Ccw,
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: depth_write,
+                    depth_compare: wgpu::CompareFunction::LessEqual,
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                }),
+                multisample: msaa,
+                multiview: None,
+                cache: None,
+            })
+        };
+    let ghost_depth_pipeline = ghost_pass("ghost_depth_pipeline", None, wgpu::ColorWrites::empty(), true);
+    // Colour blended over the scene; the destination alpha (the water pass's refraction mask)
+    // is kept.
+    let ghost_blend = wgpu::BlendState {
+        color: wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::SrcAlpha,
+            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+            operation: wgpu::BlendOperation::Add,
+        },
+        alpha: wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::Zero,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Add,
+        },
+    };
+    let ghost_pipeline = ghost_pass("ghost_pipeline", Some(ghost_blend), wgpu::ColorWrites::ALL, false);
+
     let shield_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("shield_pipeline"),
         layout: Some(uniform_only_pl),
@@ -3681,6 +3744,8 @@ fn build_scene_pipelines(
         terrain_pipeline,
         water_pipeline,
         instanced_pipeline,
+        ghost_depth_pipeline,
+        ghost_pipeline,
         shield_pipeline,
         vfx_pipeline,
         vfx_particle_pipeline,
@@ -4990,6 +5055,7 @@ impl GpuSceneResources {
             device: device.clone(),
             last_eye: camera.eye_position(),
             unit_batches: Vec::new(),
+            ghost_batches: Vec::new(),
             unit_cull: None,
             unit_cull_active: false,
             particles: None,
@@ -5181,6 +5247,7 @@ impl GpuSceneResources {
         reflection: Option<&crate::gpu_cull::CullView>,
         pool: Option<&crate::jobs::WorkerPool>,
     ) {
+        self.set_ghost_batches(device, list, templates);
         if let Some(c) = self.unit_cull.as_mut() {
             let shadow = &shadow[..shadow.len().min(crate::shadows::MAX_CASCADES)];
             self.cull_shadow_views = shadow.len() as u32;
@@ -5245,6 +5312,31 @@ impl GpuSceneResources {
             None => refl.clear(),
         }
         self.refl_unit_batches = Some(refl);
+    }
+
+    /// Phase 202: uploads `list`'s translucent construction ghosts, one batch per template, in
+    /// list order (sorted by template so equal meshes share a draw).
+    fn set_ghost_batches(
+        &mut self,
+        device: &wgpu::Device,
+        list: &crate::gpu_cull::UnitDrawList,
+        templates: &std::collections::BTreeMap<String, GpuMeshTemplate>,
+    ) {
+        if list.translucent.is_empty() && self.ghost_batches.is_empty() {
+            return;
+        }
+        let mut per: std::collections::BTreeMap<u32, Vec<GpuUnitInstance>> = std::collections::BTreeMap::new();
+        for (b, inst) in &list.translucent {
+            per.entry(*b).or_default().push(*inst);
+        }
+        let batches: Vec<(&GpuMeshTemplate, &[GpuUnitInstance])> = per
+            .iter()
+            .filter_map(|(b, insts)| {
+                let key = list.keys.get(*b as usize)?;
+                Some((templates.get(key)?, insts.as_slice()))
+            })
+            .collect();
+        fill_unit_batches(device, &self.queue, &mut self.ghost_batches, batches);
     }
 
     /// Phase 75: cull views of this frame's shadow cascades for `camera` (empty when shadows
@@ -6789,6 +6881,24 @@ impl GpuSceneResources {
                     c.draw(&mut rpass, d);
                 }
                 st.cull_candidates = u64::from(c.candidates());
+            }
+        }
+        // Phase 202: translucent construction ghosts (FA `SeraphimBuild`): depth first, then
+        // the colour blended on the nearest surface.
+        if !self.ghost_batches.is_empty() {
+            rpass.set_bind_group(1, &self.shadow_bind_group, &[]);
+            rpass.set_bind_group(2, &self.bone_bind_group, &[]);
+            for pipe in [&self.scene_pipes.ghost_depth_pipeline, &self.scene_pipes.ghost_pipeline] {
+                rpass.set_pipeline(pipe);
+                for (vb, ib, idx_n, bg, inst_b, inst_n) in &self.ghost_batches {
+                    st.unit_batches += 1;
+                    rpass.set_bind_group(0, bg, &[]);
+                    rpass.set_vertex_buffer(0, vb.slice(..));
+                    rpass.set_vertex_buffer(1, inst_b.slice(..));
+                    rpass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                    st.add(*idx_n, *inst_n);
+                    rpass.draw_indexed(0..*idx_n, 0, 0..*inst_n);
+                }
             }
         }
 

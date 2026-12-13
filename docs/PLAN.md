@@ -15078,48 +15078,120 @@ Left open by this report:
   `gen_rustborn_units.py`), the bulldozer among them although its rig has a `turret` bone.
   Check whether the whole hull slews to aim on any of them.
 
-### Phase 202 — Build looks by FA data: Seraphim, and Aeon rising from the pool (planned; presentation only)
+### Phase 202 — Build looks by FA data: Seraphim, and Aeon rising from the pool (done, branch `t3/phase-202-build-looks`; presentation only)
 
 **Report (owner, 2026-12-13).** "the seraphin have the building animation of uef", and on a
 screenshot of Aeon structures being built: "the ground fix hasnt work right".
 
-**What is drawn today.** All four FA factions share one build-up in the instanced shader
-(`src/viewer.rs`, `extra.w` = progress): the mesh is cut at `progress × height` and tinted
-per faction. Seraphim is that cut with a white-gold seam, so it reads as a white UEF build.
-Aeon got FA's mercury pool in Phase 159, but its old amber build-up with a noisy cut edge
-still runs on top; the speckled gold disc in the owner's screenshot is taken to be the two
-meeting (not reproduced yet: reproduce first, and ask the owner if "ground fix" meant
-something else).
+**Reproduced.** `farust aeon-pool snapshot --distance 8` on the old build: a half-built Aeon
+T1 generator shows a gold octagonal ring with a speckled gold interior inside the silver
+pool. With `FARUST_AEON_POOL=0` the speckle stays, so it is not the pool mesh, a z-fight or
+the Phase 139 ground: it is the old Aeon branch of the build-up shader, a per-pixel noisy cut
+(hash of `world_pos.xz`, ±0.16 × height) with a gold glow on the cut's inner faces. Seraphim
+went through the same cut with a white-gold seam, so it read as a white UEF build.
 
-**What FA does** (`lua/EffectUtilities.lua`, read from the install):
-- *Seraphim structure* (`CreateSeraphimBuildBaseThread`): the `SeraphimBuildEffect01`
-  entity on the ground, scaled to `MeshExtentsX / Z` (fallback `Footprint × 0.5`), with
-  `seraphim_being_built_ambient_01` on it and `_02 … _05` on the unit; every 0.5 s the
-  emitters are scaled to `1 + footprint × 0.65 × fraction`; at completion a `glow_02` light
-  flash of `footprint × 7` and the tarmac; the base goes 0.5 s later.
-- *Seraphim factory* (`CreateSeraphimFactoryBuildingEffects`): the same base 0.05 below the
-  build bone, the four ambient emitters per build bone, and a slider that lifts the unit
-  out; the base shrinks at 80 %.
-- *Builder side*: `seraphim_build_01` at each build bone and the `SeraphimBuildBeams01`
-  beams.
-- *Aeon* (`CreateAeonBuildBaseThread` / `CreateAeonFactoryBuildingEffects`): the unit is
-  sunk with a slider and rises out of the pool; the two `aeon_being_built_ambient` emitters
-  (both left out in Phase 159).
+**Measured: what FA does vs. what farust drew** (FA from the install, read-only:
+`mohodata.scd` `lua/EffectUtilities.lua`, `lua/defaultunits.lua`, `lua/system/Blueprints.lua`;
+`effects.scd` `effects/mesh.fx` and the emitter blueprints; the full notes are the doc
+comment of `src/build_looks.rs`):
 
-**Work.**
-- Seraphim: draw the base entity like the Aeon pool (`src/aeon_pool.rs` is the pattern:
-  site tracker, FA scale, shrink), compile the five ambient emitters next to the weapon
-  effects and scale them with progress, add the completion flash. Check FA's Seraphim
-  build mesh shader before deciding whether the unit keeps a cut at all.
-- Aeon: replace the amber cut by the rise out of the pool at FA's slider speeds; add the
-  two ambient emitters; no noisy edge against the pool surface.
-- UEF and Cybran stay as they are unless the owner names them.
-- Content factions keep their Phase 191 `ConstructionStyle`.
+| | FA | farust before | farust now |
+|---|---|---|---|
+| Build mesh | `ExtractBuildMeshBlueprint`: shader `<Faction>Build`, no cut line in the Aeon / Seraphim shaders | one cut at `progress × height` for all FA factions | Aeon / Seraphim: FA's shader terms, no cut |
+| Seraphim size | `SeraphimBuildVS`: `position × (0.25 + 0.75 p)` | full size, cut | `0.25 + 0.75 p` about the unit origin |
+| Seraphim colour | `SeraphimBuildPS`: albedo × ambient fill + env × spec.r × falloff.a + falloff.rgb × albedo.a, alpha `max(p, 0.25)` (alpha-blended, depth pre-pass), uv swim ≤ 0.03 still from 90 % | white-gold cut, opaque | the same terms (falloff row and env approximated, below), alpha `max(p, 0.25)`, new translucent ghost pass with a depth pre-pass |
+| Aeon size | `AeonBuildVS`: `position × max(p, 0.75)` | full size, cut | `max(p, 0.75)` |
+| Aeon colour | `AeonBuildPS` opaque, 0.6 × light + shadow fill, army colour from 90 %; `AeonBuildOverlayPS` scrolling liquid-metal mask lerped 75 % to grey, fades 95→100 % | amber noisy cut, gold glow | the same (mask procedural, below) |
+| Aeon slider | structures: sink `MeshExtentsY` (fallback `sx + sz`) after 0.1 s, rise 0.05 / s; factories the same, snap 2 / s from 80 % | none | the same (`build_looks::Thread::slider`) |
+| Seraphim slider | structures: none; factories: unit `sy` *above* the bone, lowered 0.05 / s, snap 2 / s from 80 % | none | the same |
+| Seraphim base entity | `SeraphimBuildEffect01`: a projectile with **no mesh** (emitter anchor only) | — | nothing drawn (FA draws nothing) |
+| Seraphim emitters | structure: `seraphim_being_built_ambient_01` on the base, `_02 … _05` on the unit, scaled `1 + footprint × 0.65 × p` every 0.5 s; experimental (`XSA0402` only): `ScaleEmitter(2)`, `2 + …`; factory: `_02 … _05` per build bone × 2 beams, unscaled | builder sparks | from the effect library at those scales |
+| Seraphim completion | `glow_02` light of `footprint × 7` (×4 experimental), 8 ticks, `ramp_blue_22` | — | a mote flash of that size and colour, 0.8 s |
+| Seraphim builder | `seraphim_build_01` at each build bone, beams to the unit origin | sparks at the target, beams to the build point | `seraphim_build_01` at the builder, beams to the unit origin, no target sparks |
+| Aeon emitters | `aeon_being_built_ambient_01` (structures) / `_02` (factories), X / Z spread `sx × 1.5` / `sz × 1.5`; `_03` `ScaleEmitter((sx + sz) × 0.3)` | none (left out in Phase 159) | from the effect library at those spreads / scales |
+| UEF, Cybran, content | — | Phase 158 / 191 looks | unchanged (pixel-identical, below) |
 
-**Exit.** Before / after snapshots of a T1 generator and a land factory build for Seraphim
-and Aeon at 10 / 50 / 90 %, at the 8 m camera and at play zoom, in `docs/phase202/`; the
-owner's side-by-side with FA; render only (rules, protocol, `sim-run` hash and golden pins
-unchanged); Phase 154 / 175 performance gates pass with ten builds on screen.
+**Done.**
+- `src/build_looks.rs` (new): the two looks, FA's five build threads (`thread_of` by builder /
+  built class, quantum gate `UAB0304` excluded as in FA), the slider maths, the emitter tables,
+  a per-site clock (`SiteClock`: thread time from first sight, seeded from the job's progress
+  and build rate when first seen part-way, replay seeks reset), the completion flash, the
+  WGSL (`build_look_variant`, applied after the construction variant; the base shader
+  constant is untouched, so `shadows_off_uses_the_pre_phase_shaders` stays pinned) and
+  `farust build-looks snapshot` (strips of 10 / 50 / 90 %, 8 m camera and play zoom).
+- `src/render_prep.rs`: `build_look_pass` sets each Aeon / Seraphim site's ghost scale and
+  slider offset and fires the ambient emitters; Seraphim ghosts go to the translucent list;
+  the Seraphim builder side.
+- `src/viewer.rs` / `src/gpu_cull.rs`: a translucent ghost pass (depth-only pre-pass, then
+  alpha-blended colour with depth test, dest alpha kept), drawn after the opaque units.
+- Kill switch `FARUST_BUILD_LOOKS=0` (`src/env_vars.rs`, `docs/SETTINGS.md`).
+- Images: `docs/phase202/<faction>_<scene>_<8m|play_zoom>_before_after.png` (farust renders
+  of FA units, the Phase 159 precedent; FA's own game was not captured). Scenes: engineer
+  builds T1 generator (`pgen`), engineer builds land factory, land factory builds T1 tank.
+  Measured on the 8 m strips (pixels of the panel, 10 / 50 / 90 %):
+  - Aeon land factory, gold pixels (R > 150, G > 120, B < 0.75 G): before 0.0 / 6.6 / 8.7 %,
+    after 0.0 / 0.0 / 0.0 %; Aeon generator 0.0 / 0.2 / 1.0 % → 0.0 %. Mean |Laplacian| (a
+    speckle proxy) of the Aeon land factory panel: 16.3 / 9.5 / 11.9 → 4.5 / 6.1 / 7.0.
+  - Seraphim land factory, white pixels (all channels > 200): before 24.1 / 23.6 / 22.7 %,
+    after 0.2 / 0.0 / 0.0 %; blue lightning pixels (B > 150, B > R + 20) 0.0 % → 6.4 / 3.6 /
+    5.2 %. Seraphim generator white 1.2–1.6 % → 0.0–0.3 %.
+  - At play zoom the strips show strategic icons and small sprites only; the difference is a
+    few blue pixels.
+
+**Tests.** `build_looks::tests` (7: looks follow the FA shaders, threads follow the FA
+classes, sliders run at FA speeds, emitters follow the FA threads, site clock and completion
+flash, the variant keeps every other branch and validates with naga, the falloff row);
+`render_prep::tests::phase202_seraphim_and_aeon_builds_follow_fa_build_shaders` (a Seraphim
+engineer and factory, an Aeon engineer: Seraphim ghosts only in the translucent list with
+scale `0.25 + 0.75 p`, Aeon ghosts opaque at `max(p, 0.75)`, never above the ground and sunk
+at the start); Phase 159 pool tests still pass.
+
+**Unchanged (checked).** `RULES_VERSION` 39, no sim / protocol file touched,
+`farust sim-run --ticks 10000 --hash` = `35db8f2bd7a6faf2`. UEF and Cybran:
+`farust build-looks snapshot --factions uef,cybran` with `FARUST_BUILD_LOOKS=0` and `=1`,
+all three scenes at both zooms: 12 strips (36 frames) byte-identical (0 differing pixels).
+Content factions (Bloom, Rustborn, Lattice; their Phase 191 `ConstructionStyle`):
+`build-looks snapshot --content --scenes pgen,landfactory --zoom 8` with
+`FARUST_FIXED_TIME=1` (pins the shader clock; without it two runs of the *same* setting
+already differ, through the content beams' animation, also in `construction snapshot`):
+6 strips (18 frames) byte-identical.
+
+**Performance.** Ten builds on screen (`bench-render --construction FACTION:10`, pinned to
+core 0, frame p50 / p95 ms over the three rows of one run each, off → on): Seraphim 2.75–2.84 /
+4.22–4.62 → 2.50–2.78 / 3.81–4.19 (inst 68 → 88: the translucent ghosts), Aeon 2.40–2.48 /
+3.39–3.83 → 2.27–2.48 / 3.47–3.74: no cost above noise. Perf gate
+(`taskset -c 0 farust perf-budget --check tests/perf-budget-baseline.json`): `sim_battle`,
+`render_crowd` pass; `menu_shell` load fails (known red on trunk); `content_factions` frame
+sat at +9.3 … +14.9 % on this branch and +8.3 … +16.9 % on a trunk build of
+`origin/roadmap-28-57` measured alternately in the same minutes (load average 13–29 from other
+builds on the machine), and the same on / off with the kill switch: noise, not this phase (it is
+headless CPU render prep with no Aeon / Seraphim build in it).
+
+**Not verified.**
+- Not watched in a live match, and not compared side by side with FA's own game: the
+  looks follow FA's shader and script data, the owner's comparison with FA is still open.
+- Seraphim falloff: farust bakes Phase 140's falloff / env into the albedo; the build shader
+  uses one sampled row of `Falloff_seraphim_lookup.dds` (the shared default row, not the
+  per-army 16-px bands) and recovers albedo alpha from the bake; the environment is a flat
+  `DefaultEnvCube` mean, not a cube lookup.
+- `SeraphimBuildSpecular.dds` / `AeonBuildSpecular.dds` are not loaded: the swim and the
+  liquid-metal mask use a smooth procedural mask with the textures' measured mean (R 0.37 /
+  0.48), so their pattern differs from FA's.
+- Seraphim ghosts cast no shadow and are not in the water reflection (FA's `SeraphimBuild`
+  has only Med / Low fidelity techniques; not checked what FA's shadow pass does with them).
+- A finished Seraphim unit is drawn bright (Phase 140), the build look dark (FA's
+  `SeraphimBuildPS` on the dark albedo): there is a visible step at 100 %. Whether FA shows
+  the same step is not checked.
+- Emitter rates are capped at 12 / s per emitter and particle size at 1.25 × footprint
+  (the library draws FA sizes × 2.4); FA has no cap. The Aeon builder-side emitters
+  (`aeon_build_0x`) were not part of this phase.
+- `SetSpeed(-1)` is taken as "at once"; the thread clock of a site first seen part-way
+  (load, fog) is estimated from the job's build rate.
+
+**Open points for the owner.**
+- Compare Seraphim and Aeon builds with FA's game; say if the Seraphim build should be
+  brighter (the falloff row) or the 100 % step bothers.
+- UEF and Cybran were left as they are (not named in the report).
 
 ### Phase 203 — Builders build only what their blueprint allows (planned; rules bump)
 
