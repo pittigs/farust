@@ -12541,3 +12541,188 @@ briefed, no art was changed to chase them.
   on x86-64 Linux only.
 - The look in a live skirmish.
 - A GPU path for BC textures (not built, see above).
+
+### Phase 190 — Commander pathing and units inside construction sites (done 2026-12-13; rules 34 → 35)
+**Status.** Done on `t3/commander-pathing-build-sites` (base `f76e534`). Rules 34 → 35, legacy
+build `lb(34, f76e534, …)`, `base_rules = 35` under `balance/`. `sim-run --ticks 10000 --hash`
+is unchanged (`35db8f2bd7a6faf2`: the self-test has no structures). The two AI golden pins
+moved (`ai.hard52_vs_normal_4242` `3ec3a211ef82bf93` → `4d53f0831cc8987f`,
+`ai.hard_vs_normal_4242` `aab91d9762e6cd5b` → `ed7bc288228c0d60`): every game with structures
+changes. Four emergent tests stay red and were not re-pinned: the three `nemesis` climb /
+replay tests and the Phase 126 field gate test (see "Tests that moved"). UEF falls further
+behind in FA-vs-FA (see "FA-vs-FA win rates"). Both are for the owner to decide.
+
+**Owner report** (8 hard AIs on SCMP_009, all 7 factions, rules 34): the ACU path-finds badly;
+units stand inside structures under construction; hover units shake and do not hover.
+
+**Reproduction** (headless, FA install, `FARUST_MODS=content/farust-content`; probes are
+`#[ignore]` tests in `src/skirmish/pathing190_tests.rs`):
+- `phase190_probe_scmp009_ai_commanders`: 8 hard AIs on SCMP_009, 7 seeds × 6000 ticks (the
+  first 10 minutes), commander counters per faction.
+- `phase190_probe_scripted_scenarios_scmp009`: UEF ACU through the map's densest prop field;
+  ACU and engineer build queues next to and under themselves; a tank crossing a started
+  factory site.
+- `phase190_probe_hover_block` / `phase190_probe_hover_jitter_scmp009`: 11 of each hover type
+  given the same Move every 6 s; every hover unit in an 8-army AI game (12 000 ticks).
+
+| commander counters, 7 seeds × 6000 ticks | rules 34 | rules 35 |
+| --- | --- | --- |
+| ticks with the centre inside a structure's FA footprint | 5 696 | 0 |
+| ticks inside a construction site (own site) | 18 028 (15 796) | 0 |
+| ticks moving / stalled (told to move, neither moved nor turned) | 70 036 / 3 579 | 73 792 / 3 179 |
+| reversals / re-plans | 739 / 1 083 | 1 073 / 911 |
+| distance travelled | 11 352 m | 11 366 m |
+| path length ÷ straight line, per leg: mean / worst | 114 % / 765 % | 130 % / 402 % |
+
+In rules 34 the commanders walked through buildings (footprint ticks: Lattice 1 922,
+Rustborn 2 045, Aeon 1 005), so their legs were short; in rules 35 they walk round them (mean
+leg 130 %), with fewer stalls and no leg worse than 402 %. No commander stalls for more than
+115 ticks in a game (rules 34: 134).
+
+| scripted scenario | rules 34 | rules 35 |
+| --- | --- | --- |
+| ACU through 74 props (80 m line) | 80 m, 483 ticks | same |
+| ACU queue: 4 generators + factory on / next to its spot | 125 ticks in a footprint, 124 in its own site; 800 ticks | 0 / 0; 835 ticks |
+| engineer queue: 4 generators | 250 / 249; 1 000 ticks | 0 / 0; 1 026 ticks |
+| tank across a started factory site (40 m line) | 15 ticks inside the site; 40 m, 132 ticks | 0; 45 m, 153 ticks |
+
+**Causes and fixes.** "FA" = taken from FA data or FA behaviour; "design" = farust's own rule.
+1. *Construction sites were not obstacles* (a site is a `BuildJob` on its builder until it
+   completes). A started site now blocks like the structure (FA: the frame is placed when
+   building starts). **FA.**
+2. *Builders built under themselves.* A builder standing on the site walks off to the nearest
+   free face within build reach before it starts (FA engineers step off the frame). Mobile
+   builders (Phase 32 eggs) and air builders are exempt. **FA** behaviour; the face choice is
+   design.
+3. *Units walked through buildings.* The path grid blocked only the 4 m cells whose centre a
+   skirt covered, so 1 × 1 / 2 × 2 buildings blocked nothing. Now:
+   - every structure blocks the cell under its centre and the cells whose centre lies within
+     its FA `Footprint` + 0.5 m (**FA** footprint; cell rule and clearance are design);
+   - ground units keep their centre `min(radius, 0.5 m)` outside every footprint. A unit
+     inside one is pushed to the nearest free face (FA pushes units off a placed building);
+     movers steer along the face toward the corner on the shorter way round
+     (`ObstacleView::slide`); crowd pushes never shove a unit in (**design**).
+   - A plain "nearest corner" steer flipped between two stacked buildings; walking the
+     perimeter both ways fixed it. Making 1 × 1 / 2 × 2 buildings steer-only (no cell of
+     their own) was tried twice and rejected: with perimeter steering, commander stalls went
+     from 3 179 to 10 193 and reversals from 1 073 to 3 135.
+4. *Detours for a 4 m step.* A builder at most 8 m outside build reach with a clear straight
+   line walks straight in instead of along the grid path (**design**). Without it the mean
+   leg was 124 % but distance travelled was 14 162 m; with it, 11 366 m.
+5. *Goal rewrite into buildings.* The Phase 28 goal rewrite now applies to walls only; units
+   whose target stands on a blocked cell walk to the nearest open cell, then close straight
+   up to the footprint (**design**).
+6. *Hover units shook in place.* A group move re-issued to where the block already stands
+   took its facing from the block's centroid, which flipped the formation 180° on every
+   re-issue (the AI re-issues every few seconds), so the whole block swapped sides. The block
+   now keeps its facing, and every member keeps the slot it holds. Rules 34: 542 m shuffled
+   and 285 rad turned in the pinned test; rules 35: 3.3 m and 3.8 rad (**design**; a farust
+   bug). In the hover-block probe (11 units, re-issue every 6 s, 60 s) every type moved
+   ~470–515 m in rules 34 (UAL0201 485 m); in rules 35 UAL0201 1.8 m, Hopper 1.0 m,
+   Lattice Ping 2.0 m, DAL0310 7.2 m, UAL0208 / XSL0208 27.8 m.
+7. *Rally crowds next to factories shook.* Fixing 3 moved more formation slots off buildings.
+   Stand-in slots could then land 0.5 m from a neighbour's slot, and a re-issue swapped units
+   between stand-ins. Stand-ins now avoid the cells of the command's other slots and are
+   handed out in slot order; a re-issue keeps each member on its slot. 24 tanks rallying on a
+   factory face, AttackMove re-issued every 6 s: rules 34 280 shake ticks and 1 308 m
+   shuffled; rules 35 without this 1 174 and 197 m; rules 35: 0 and 0 (**design**).
+   Units sent one by one to the same point still jostle; that is unchanged from rules 34
+   (identical numbers in both builds).
+8. *Hover units did not hover.* Content hover units (Lattice drones, Hopper, …) were rendered
+   as land units at elevation 0: the generators dropped `Physics.Elevation`. They render as
+   hovers now with the blueprint elevation (Hopper 0.25 m), and the generators emit it
+   (byte-identical units). **FA** data; presentation only.
+9. *Sealed-in armies.* With 1–8, the FA-vs-FA run drew many UEF games. Dense AI bases at a
+   map edge form pockets that building skirts seal off on the 4 m grid (rules 34 has them
+   too). A factory whose exit lies in such a pocket rolled its output into it; in SCMP_012
+   seed 1 (UEF vs Seraphim) 828 UEF land units were sealed in by 55:00 and the game drew. A
+   factory now rolls a unit off onto the nearest open cell of the largest connected part of
+   the map (rings up to 40 m) instead (**design**). Pocketed land units (open cell outside
+   the map's largest component), sampled every minute in 8 UEF games
+   (`phase190_probe_pockets`): rules 34 3 459 / 30 unit-samples for army 0 / 1 (peaks 163,
+   65, 29: whole rally crowds sealed in for the rest of the game); rules 35 53 / 38 (peak 5).
+   A pocket escape for units already inside (a breadth-first walk over open terrain to the
+   main component) was tried and dropped: 51 / 28, no measurable gain.
+
+Props are not a cause: farust props never block (`MapProp` has no blocking flag; the ACU's
+80 m walk through 74 props is a straight line). In FA, trees have `BlockPath = false` and most
+rocks `true` (186 of 334 prop blueprints). Blocking rocks are left for a later phase.
+
+**Hover shake in the AI game** (SCMP_009 seed 1, 12 000 ticks; shake = moved while staying
+within 1 m over 3 s): URL0103 2.4 % → 2.7 %, UEL0201 2.2 % → 1.4 %, UAL0201 4.0 % → 3.4 %,
+XSL0103 2.4 % → 2.7 %. The games differ, so this compares only the level; Lattice drones'
+~10 order changes per unit-minute are the AI's re-issues in both builds.
+
+**Pinned** (`src/skirmish/pathing190_tests.rs`, synthetic; the sim ones fail on rules 34):
+- `phase190_builders_walk_off_their_site_before_starting`
+- `phase190_started_sites_push_units_off_and_are_walked_around`
+- `phase190_small_buildings_block_and_columns_are_passed_without_stalls`
+- `phase190_reissued_group_move_keeps_the_block_still`
+- `phase190_rally_crowd_next_to_a_factory_stays_still`
+- `phase190_factory_output_never_rolls_off_into_a_sealed_pocket`
+- `phase190_hover_elevation_comes_from_the_blueprint`, and
+  `render_prep::phase190_content_hover_units_render_as_hovers`.
+
+**FA-vs-FA win rates** (`faction-balance --ai hard`, maps SCMP_012/013/016/019/023, both
+sides; 200 games per pairing and seed set, first-named faction's win %):
+
+| pairing | rules 34, seeds 1–20 / 21–40 | rules 35, seeds 1–20 / 21–40 | change (400 games) |
+| --- | --- | --- | --- |
+| UEF – UEF | 44.0 / 49.0 | 46.0 / 57.0 | +5.0 |
+| UEF – Cybran | 1.0 / 0.5 | 0.5 / 0.5 | −0.25 |
+| UEF – Aeon | 25.0 / 23.0 | 8.0 / 6.5 | **−16.75** |
+| UEF – Seraphim | 31.0 / 27.5 | 16.5 / 18.5 | **−11.75** |
+| Cybran – Aeon | 97.5 / 94.5 | 91.0 / 90.5 | −5.25 |
+| Cybran – Seraphim | 96.5 / 94.5 | 98.5 / 97.5 | +2.5 |
+| Aeon – Seraphim | 80.0 / 79.0 | 85.0 / 82.0 | +4.0 |
+
+The rules-34 seed sets differ by at most 5 points, so the UEF moves are real. No faction,
+unit or weapon data was changed to compensate. Why they move:
+- *Openings, not fights.* The hard AI's first five minutes hardly depend on the opponent or
+  the seed: a map and side give nearly the same opening every game, so the 200 games per
+  pairing rest on about ten openings per faction. The UEF losses sit in the openings whose
+  economy fell. Wins of UEF vs Aeon per map / side, seeds 1–20 and 21–40:
+  SCMP_016 army 1 16 → 0 and 18 → 0; SCMP_012 army 1 11 → 1 and 13 → 3; SCMP_019 army 0
+  5 → 0 and 5 → 0. The one UEF opening that improved, SCMP_019 army 1, went 0 → 3 and 0 → 2.
+  UEF's economy at 5:00 in those openings (`phase190_probe_builders`): SCMP_016 army 1, 40
+  units built and 10 extractors → 27 and 6; SCMP_012 army 1, 45 / 12 → 39 / 8; SCMP_023
+  army 1, 31 / 6 → 22 / 3. Over 30 UEF games: 37.6 units → 33.9, 8.5 extractors → 7.3,
+  mass income −10 %. Cybran's opening does not change (36.2 → 36.4 units). Aeon's and
+  Seraphim's fall by 2–9 %.
+- *Which fix.* Ablation (each Phase 190 part switched off in a scratch build; same 30
+  games): only switching off the builder walk-off (cause 2) brings UEF back (38.0 units,
+  8.8 extractors). Turning off the other parts one at a time — building cells, push-out,
+  steering, safe crowd push, straight build approach, roll-off — leaves UEF at 33.9–34.8 units.
+  The walk-off itself is cheap: about 30 ticks per commander and 12 per engineer in the
+  first five minutes. But it shifts when each structure starts (the first factory starts at
+  tick 34, not 8), and the hard AI's build order amplifies that. On SCMP_016 army 1, UEF
+  falls into an energy stall at 2:00, its hydrocarbon takes 2 000 ticks instead of about
+  900, and it stops expanding. The walk-off is FA behaviour and removes 15 796 ticks of
+  commanders building inside their own site, so it stays. Making the AI's opening robust
+  against such shifts is AI work for a later phase. UEF was already the weakest faction
+  (rules 26+ order Cybran ≈ Aeon ≫ Seraphim > UEF); it stays last, further behind.
+- *The other pairings* move the same way, in single openings that repeat on both seed sets:
+  - Cybran – Aeon: SCMP_019 army 0 19 → 14 and 19 → 12; SCMP_013 army 1 20 → 13 and 20 → 16.
+  - Aeon – Seraphim: SCMP_016 army 0 6 → 18 and 5 → 18; army 1 20 → 12 and 19 → 10.
+  - The UEF mirror shifts with UEF's army-0 and army-1 openings.
+- *Pockets are not the cause.* Pocketed units are rarer in rules 35 than in rules 34 (cause
+  9).
+
+**Tests that moved** (all emergent; nothing re-pinned by picking seeds):
+- `rendezvous_tournament` cup: mirror matches are decided by materiel at the tick limit.
+  At 240 ticks every match now draws, so the limit is 300; 240, 400 and 600 all drew.
+- Coach synthetic suite: the injected idle / overflow times for cases 3, 15, 19 and 20 move
+  inside the now shorter games (3 ends 04:51, 15 06:00, 19 05:28, 20 05:00).
+- `nemesis` climb tests stay **red**:
+  - `phase134_exit_nemesis_climbs_and_every_game_replays`: early 9 / 18 → 18 / 18, late
+    18 / 18 → 18 / 18, hard 8 / 15 → 15 / 15, so "hard stays near 50 %" fails;
+  - `phase135_guard_keeps_the_phase134_climb`: early 9 / 18 → 18 / 18, fails.
+  - `nemesis::micro::tests::learned_policy_plays_a_full_match_and_replays_from_its_header`:
+    rules 34 Nemesis wins at tick 5 828 (1 089 backsteps, 53 holds); rules 35 Hard wins at
+    4 578 and the policy takes no action. Fails.
+  In rules 34 the stand-in won by an early rush; the hard AI now keeps more of its units
+  (no unit is lost inside a site), so the stand-in loses every game.
+- Phase 126 `skirmish::field_tests::hard_ai_fields_the_conduit_gates_and_wells_with_the_income_for_it`
+  stays **red**: army 0 parks 581 units on the invulnerable enemy
+  commander, so no unit ever walks through a gate. Conduit at tick 25 290, 2 gates, 0
+  transits, 10 wells by tick 40 000. Rules 34 passes at about 33 610.
