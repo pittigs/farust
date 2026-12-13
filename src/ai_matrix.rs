@@ -150,6 +150,9 @@ impl Cell {
     }
 }
 
+/// (row level, column level, row faction, column faction) indices.
+pub type CellKey = (usize, usize, usize, usize);
+
 /// A played matrix: cells keyed by (row level, column level, row faction, column faction),
 /// row level index < column level index.
 #[derive(Debug, Clone)]
@@ -159,7 +162,7 @@ pub struct Matrix {
     pub data: String,
     pub levels: Vec<String>,
     pub factions: Vec<String>,
-    pub cells: BTreeMap<(usize, usize, usize, usize), Cell>,
+    pub cells: BTreeMap<CellKey, Cell>,
     pub games: usize,
     pub wall_secs: f64,
     pub threads: usize,
@@ -362,7 +365,7 @@ pub fn run(st: &Settings, game_dir: Option<&Path>, threads: usize, options: Game
     let seeds = crate::ai_tune::parse_seed_list(&st.seeds)?;
     let map_count = if st.synthetic { 1 } else { maps.len() };
     // Every unordered level pair × ordered faction pairing × map × seed × both sides.
-    let mut games: Vec<(Game, (usize, usize, usize, usize), bool)> = Vec::new();
+    let mut games: Vec<(Game, CellKey, bool)> = Vec::new();
     for a in 0..levels.len() {
         for b in a + 1..levels.len() {
             for (ia, &fa) in fidx.iter().enumerate() {
@@ -389,7 +392,7 @@ pub fn run(st: &Settings, game_dir: Option<&Path>, threads: usize, options: Game
     };
     let t0 = Instant::now();
     let out = play_games(&plain, &who, threads, st.max_ticks, &make)?;
-    let mut cells: BTreeMap<(usize, usize, usize, usize), Cell> = BTreeMap::new();
+    let mut cells: BTreeMap<CellKey, Cell> = BTreeMap::new();
     for ((_, key, swapped), o) in games.iter().zip(&out) {
         let c = cells.entry(*key).or_default();
         // Army 0 is the left contestant; the row level is left unless the game is swapped.

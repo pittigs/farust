@@ -900,8 +900,12 @@ impl MenuState {
             settings::set_active(Some(s.clone()));
             s
         };
+        // Tests never read the user's settings, hermetic or not.
         #[cfg(test)]
-        let settings = Settings::default();
+        let settings = {
+            let _ = opts.hermetic;
+            Settings::default()
+        };
 
         #[cfg(not(test))]
         crate::loc::init(game_dir);

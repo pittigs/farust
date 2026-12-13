@@ -181,13 +181,14 @@ fn play135(seed: u64, standin: Standin, opponent: ScriptedAi, nemesis: Vec<Nemes
             let opening_done =
                 world.units().filter(|u| u.alive && u.army == 0 && u.role.is_structure()).count() >= st.opening.len();
             // Phase 228 tech-up: the first T1 factory upgrades once, at a fixed time.
-            if !t2_issued && tick >= st.t2_at && tick.is_multiple_of(30) {
-                if let Some(fid) =
+            if !t2_issued
+                && tick >= st.t2_at
+                && tick.is_multiple_of(30)
+                && let Some(fid) =
                     world.units().filter(|u| u.alive && u.army == 0 && u.type_id == "RF").map(|u| u.id).min()
-                {
-                    t2_issued = true;
-                    send(&mut world, Command::Upgrade { unit: fid, target_type: "RF2".into() });
-                }
+            {
+                t2_issued = true;
+                send(&mut world, Command::Upgrade { unit: fid, target_type: "RF2".into() });
             }
             if opening_done && tick > 0 && tick.is_multiple_of(30) {
                 for (fid, t2) in world
