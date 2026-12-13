@@ -1075,6 +1075,9 @@ pub fn run(game_dir: &Path, opts: &Options) -> Result<Report, String> {
         // Phase 152: the armour reference comes from the install's `lua.scd`.
         let armor = crate::gameplay_parity::read_armor_table(game_dir);
         rep.gameplay = crate::gameplay_parity::measure_gameplay_parity(&roots, &cat, &armor);
+        // Phase 193: artillery flight, spread, lead, MinRadius and unpack rows.
+        let phys = crate::artillery_parity::projectile_physics(game_dir);
+        rep.gameplay.extend(crate::artillery_parity::parity_rows(&roots, &cat, &phys));
     }
     Ok(rep)
 }
@@ -1714,6 +1717,10 @@ pub fn cmd_balance_parity(args: &[String]) -> Result<(), String> {
         .unwrap_or_else(crate::scd::default_game_dir);
     if args.iter().any(|a| a == "--cross-faction" || a == "--arty-dps") {
         return crate::faction_ttk::cmd(args, &game_dir);
+    }
+    if args.iter().any(|a| a == "--artillery") {
+        // Phase 193: the artillery table and its parity checks.
+        return crate::artillery_parity::cmd(&game_dir);
     }
     if args.iter().any(|a| a == "--gameplay") {
         // Phase 152: only the gameplay parity rows.

@@ -5478,6 +5478,12 @@ impl Skirmish {
         }
     }
 
+    /// Phase 193 (balance-parity bench): a new game seed (per-shot artillery randomness) for a
+    /// fresh bench world. Never used by normal play.
+    pub fn reseed_for_bench(&mut self, seed: u64) {
+        self.seed = seed;
+    }
+
     /// Phase 193 (balance-parity bench): artillery shells land on their aim point. Never used
     /// by normal play.
     pub fn bench_exact_aim(&mut self, on: bool) {
