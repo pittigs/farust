@@ -824,6 +824,17 @@ struct LuaClassFx {
     direct_bp_impact: Vec<String>,
     direct_bp_trails: Vec<String>,
     direct_bp_poly_trails: Vec<String>,
+    /// Phase 215: `FxMuzzleFlash` alone (template names / quoted paths) and whether the class
+    /// assigns it (an empty `{}` still overrides the parent's, as in FA's class tables).
+    flash: Vec<String>,
+    direct_bp_flash: Vec<String>,
+    flash_set: bool,
+    /// Phase 215: `FxChargeMuzzleFlash` alone; FA plays it `MuzzleChargeDelay` before the shell
+    /// (`DefaultProjectileWeapon.PlayFxMuzzleChargeSequence`). `muzzle` above keeps both merged
+    /// (the Phase 181 / 208 / 214 look).
+    charge: Vec<String>,
+    direct_bp_charge: Vec<String>,
+    charge_set: bool,
 }
 
 /// Active multi-line Lua table field while scanning inside a class block.
@@ -831,6 +842,8 @@ struct LuaClassFx {
 enum ActiveFxField {
     None,
     Muzzle,
+    /// Phase 215: `FxChargeMuzzleFlash` (also merged into the muzzle list, as before).
+    Charge,
     Impact,
     FxTrails,
     PolyTrails,
@@ -982,8 +995,18 @@ fn extract_fx_fields_from_line(
     let push_to = |ctx: ActiveFxField, fx: &mut LuaClassFx, bps: Vec<String>, et: Option<String>| match ctx {
         ActiveFxField::Muzzle => {
             if let Some(et) = et {
+                fx.flash.push(et.clone());
                 fx.muzzle.push(et);
             }
+            fx.direct_bp_flash.extend(bps.iter().cloned());
+            fx.direct_bp_muzzle.extend(bps);
+        }
+        ActiveFxField::Charge => {
+            if let Some(et) = et {
+                fx.charge.push(et.clone());
+                fx.muzzle.push(et);
+            }
+            fx.direct_bp_charge.extend(bps.iter().cloned());
             fx.direct_bp_muzzle.extend(bps);
         }
         ActiveFxField::Impact => {
@@ -1064,9 +1087,15 @@ fn extract_fx_fields_from_line(
         }
     };
     match key {
-        "FxMuzzleFlash" | "FxChargeMuzzleFlash" => {
+        "FxMuzzleFlash" => {
+            fx.flash_set = true;
             push_to(ActiveFxField::Muzzle, fx, extract_quoted_bps(rhs), extract_et_name(rhs));
             set_ctx(ActiveFxField::Muzzle, field_ctx, field_depth);
+        }
+        "FxChargeMuzzleFlash" => {
+            fx.charge_set = true;
+            push_to(ActiveFxField::Charge, fx, extract_quoted_bps(rhs), extract_et_name(rhs));
+            set_ctx(ActiveFxField::Charge, field_ctx, field_depth);
         }
         "FxImpactUnit" | "FxImpactLand" | "FxImpactAirUnit" | "FxImpactWater" | "FxImpactProp" | "FxImpactNone" => {
             push_to(ActiveFxField::Impact, fx, extract_quoted_bps(rhs), extract_et_name(rhs));
@@ -1204,6 +1233,17 @@ fn resolve_class_fx(start: &str, classes: &HashMap<String, LuaClassFx>) -> LuaCl
         if acc.direct_bp_muzzle.is_empty() {
             acc.direct_bp_muzzle = c.direct_bp_muzzle.clone();
         }
+        // Phase 215: FA inheritance per field: the nearest class that assigns it wins.
+        if !acc.flash_set && c.flash_set {
+            acc.flash_set = true;
+            acc.flash = c.flash.clone();
+            acc.direct_bp_flash = c.direct_bp_flash.clone();
+        }
+        if !acc.charge_set && c.charge_set {
+            acc.charge_set = true;
+            acc.charge = c.charge.clone();
+            acc.direct_bp_charge = c.direct_bp_charge.clone();
+        }
         if acc.direct_bp_impact.is_empty() {
             acc.direct_bp_impact = c.direct_bp_impact.clone();
         }
@@ -1283,6 +1323,14 @@ pub struct WeaponEffectPaths {
     /// Phase 181: `FxTrailScale` multiplier (`1.0` default).
     pub trail_scale: f32,
     pub source: MappingSource,
+    /// Phase 215: what FA plays when the shell leaves: `FxMuzzleFlash` (plus a beam's
+    /// `FxBeamStartPoint`). Equal to `muzzle` for a weapon without a charge flash.
+    pub flash: Vec<String>,
+    /// Phase 215: `FxChargeMuzzleFlash`, which FA plays `MuzzleChargeDelay` before the shell
+    /// (and never when that delay is 0). `muzzle` holds `flash` and `charge` merged.
+    pub charge: Vec<String>,
+    /// Phase 215: `MuzzleChargeDelay` (s; `0` when absent).
+    pub charge_delay: f32,
 }
 
 impl WeaponEffectPaths {
@@ -1322,10 +1370,10 @@ impl CoverageReport {
 }
 
 /// Phase 214: the FA factions whose units draw per-weapon fire ([`per_weapon_fx`]) by default.
-/// Phase 208 checked Cybran and Phase 214 UEF against FA (`farust weapon-fire parity`); Phases
-/// 215 / 216 add Aeon and Seraphim here once their tables are green. The draw path itself is the
+/// Phase 208 checked Cybran, Phase 214 UEF and Phase 215 Aeon against FA (`farust weapon-fire
+/// parity`); Phase 216 adds Seraphim here once its table is green. The draw path itself is the
 /// same for every faction.
-pub const PER_WEAPON_FX_FACTIONS: &[Faction] = &[Faction::Cybran, Faction::Uef];
+pub const PER_WEAPON_FX_FACTIONS: &[Faction] = &[Faction::Cybran, Faction::Uef, Faction::Aeon];
 
 /// Phase 214: bit of `f` in the [`PER_WEAPON_FX`] faction mask.
 const fn faction_bit(f: Faction) -> u8 {
@@ -1378,6 +1426,17 @@ pub fn per_weapon_fx(unit_id: &str) -> bool {
         && mask & faction_bit(Faction::from_unit_id(unit_id)) != 0
 }
 
+/// Phase 215: FA factions whose per-weapon units draw FA's charge flash
+/// (`FxChargeMuzzleFlash`) on its own, `MuzzleChargeDelay` before the shot, instead of merged
+/// into the shot's muzzle flash. Cybran and UEF keep the merged look of Phases 208 / 214 (their
+/// pixels must not change here); the parity table names those rows.
+pub const CHARGE_TIMED_FACTIONS: &[Faction] = &[Faction::Aeon, Faction::Seraphim];
+
+/// Phase 215: [`per_weapon_fx`] units of a [`CHARGE_TIMED_FACTIONS`] faction.
+pub fn charge_timed_fx(unit_id: &str) -> bool {
+    per_weapon_fx(unit_id) && CHARGE_TIMED_FACTIONS.contains(&Faction::from_unit_id(unit_id))
+}
+
 /// Phase 208 / 214: per-weapon effects switch: bit 7 = read, bits 0..3 = factions (by
 /// [`Faction`] index).
 static PER_WEAPON_FX: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
@@ -1422,6 +1481,8 @@ pub struct WeaponSpec {
     pub damage: f32,
     /// Phase 208: `BeamLifetime` in seconds (`0` when absent).
     pub beam_lifetime: f32,
+    /// Phase 215: `MuzzleChargeDelay` in seconds (`0` when absent).
+    pub charge_delay: f32,
 }
 
 pub fn extract_weapon_specs(unit_id: &str, bp: &Value) -> Vec<WeaponSpec> {
@@ -1439,6 +1500,7 @@ pub fn extract_weapon_specs(unit_id: &str, bp: &Value) -> Vec<WeaponSpec> {
             let dummy = w.get_bool("DummyWeapon").unwrap_or(false);
             let damage = w.get_f64("Damage").map(|v| finite_or(v, 0.0)).unwrap_or(0.0);
             let beam_lifetime = w.get_f64("BeamLifetime").map(|v| finite_or(v, 0.0).max(0.0)).unwrap_or(0.0);
+            let charge_delay = w.get_f64("MuzzleChargeDelay").map(|v| finite_or(v, 0.0).max(0.0)).unwrap_or(0.0);
             WeaponSpec {
                 unit_id: unit_id.to_string(),
                 faction,
@@ -1448,6 +1510,7 @@ pub fn extract_weapon_specs(unit_id: &str, bp: &Value) -> Vec<WeaponSpec> {
                 dummy,
                 damage,
                 beam_lifetime,
+                charge_delay,
             }
         })
         .collect()
@@ -1671,11 +1734,15 @@ fn map_weapon(
     let mut proj_beams = Vec::new();
     let mut trail_scale = 1.0f32;
     let mut exact_hit = false;
+    let mut flash = Vec::new();
+    let mut charge = Vec::new();
 
     // 1a. Unit script -> WeaponClass -> FxMuzzleFlash / BeamType
     if let Some(wclass) = unit_script_weapons.get(&(uid_l, lbl_l)) {
         let wfx = resolve_class_fx(wclass, weapon_classes);
         muzzle.extend(resolve_bp_list(&wfx.muzzle, &wfx.direct_bp_muzzle, templates, valid_bps));
+        flash = resolve_bp_list(&wfx.flash, &wfx.direct_bp_flash, templates, valid_bps);
+        charge = resolve_bp_list(&wfx.charge, &wfx.direct_bp_charge, templates, valid_bps);
         if let Some(ref bt) = wfx.beam_type {
             let bfx = resolve_class_fx(bt, beam_classes);
             // Phase 214: per-weapon units also read `FxBeam = EffectTemplate.X` (the UEF
@@ -1691,7 +1758,9 @@ fn map_weapon(
                 }
             }
             impact.extend(resolve_bp_list(&bfx.impact, &bfx.direct_bp_impact, templates, valid_bps));
-            muzzle.extend(resolve_bp_list(&bfx.muzzle, &bfx.direct_bp_muzzle, templates, valid_bps));
+            let start = resolve_bp_list(&bfx.muzzle, &bfx.direct_bp_muzzle, templates, valid_bps);
+            flash.extend(start.iter().filter(|p| !flash.contains(p)).cloned().collect::<Vec<_>>());
+            muzzle.extend(start);
         }
         if !muzzle.is_empty() || !beams.is_empty() || !impact.is_empty() {
             exact_hit = true;
@@ -1779,7 +1848,25 @@ fn map_weapon(
         }
     }
 
-    WeaponEffectPaths { is_death, muzzle, impact, trails, poly_trails, beams, proj_beams, trail_scale, source }
+    // Phase 215: no class flash / charge lists (name match or faction fallback): the shot
+    // plays the muzzle list.
+    if flash.is_empty() && charge.is_empty() {
+        flash = muzzle.clone();
+    }
+    WeaponEffectPaths {
+        is_death,
+        muzzle,
+        impact,
+        trails,
+        poly_trails,
+        beams,
+        proj_beams,
+        trail_scale,
+        source,
+        flash,
+        charge,
+        charge_delay: spec.charge_delay,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1833,6 +1920,16 @@ pub struct UnitWeaponFx {
     /// Phase 208: the weapon blueprint's `BeamLifetime` in seconds (`0` = the beam stays on
     /// while the weapon keeps firing, FA `DefaultBeamWeapon` without a lifetime thread).
     pub beam_lifetime: f32,
+    /// Phase 215: a [`charge_timed_fx`] weapon with a charge flash: FA's `FxMuzzleFlash` (plus
+    /// beam start), drawn at a shot that a timed charge came before. `muzzle` is then what a
+    /// shot without one draws (an engagement's first shot: the sim fires at the start of FA's
+    /// charge): flash and charge together, at most 3. Empty for every other weapon.
+    pub flash: Vec<CompiledEmitter>,
+    /// Phase 215: FA's `FxChargeMuzzleFlash` (at most 3), drawn [`Self::charge_lead`] ticks
+    /// before the weapon's next shot.
+    pub charge: Vec<CompiledEmitter>,
+    /// Phase 215: `MuzzleChargeDelay` in whole ticks (`0` = no timed charge).
+    pub charge_lead: u32,
 }
 
 impl UnitWeaponFx {
@@ -1860,6 +1957,9 @@ impl Default for UnitWeaponFx {
             extra_beams: Vec::new(),
             trail_scale: 1.0,
             beam_lifetime: 0.0,
+            flash: Vec::new(),
+            charge: Vec::new(),
+            charge_lead: 0,
         }
     }
 }
@@ -1874,6 +1974,21 @@ pub struct SlotFx {
     /// Phase 214: FA's own emitter counts for this weapon before the Phase 181 budget caps
     /// (`[muzzle, impact, beam layers]`; the compiled `fx` keeps at most 3 / 4 / 2).
     pub fa_counts: [usize; 3],
+    /// Phase 215: FA's shot (`FxMuzzleFlash` + beam start) and charge (`FxChargeMuzzleFlash`)
+    /// emitter ids, each as the library keeps them (at most 3), for every per-weapon unit
+    /// (also where the render still draws them merged, [`charge_timed_fx`] false).
+    pub fa_flash: Vec<String>,
+    pub fa_charge: Vec<String>,
+    /// Phase 215: FA's uncapped `[flash, charge]` counts.
+    pub fa_flash_charge_counts: [usize; 2],
+    /// Phase 215: `MuzzleChargeDelay` in whole ticks (`0` = FA plays no charge flash).
+    pub fa_charge_lead: u32,
+}
+
+/// Phase 215: `MuzzleChargeDelay` (s) in whole sim ticks, at least one for a delay above 0
+/// (`0` = none: FA then never plays `FxChargeMuzzleFlash`).
+pub fn charge_lead_ticks(delay_s: f32) -> u32 {
+    if delay_s > 0.0 { ((delay_s * MOHO_TICK_HZ).round() as u32).max(1) } else { 0 }
 }
 
 /// Packed uniform-size RGBA8 layers for the GPU `texture_2d_array`.
@@ -1986,6 +2101,11 @@ impl EffectLibrary {
     /// ([`SlotFx::fa_counts`]).
     pub fn weapon_slot_fa_counts(&self, unit_id: &str, slot: u8) -> Option<[usize; 3]> {
         self.by_slot.get(unit_id)?.iter().find(|s| s.slot == slot).map(|s| s.fa_counts)
+    }
+
+    /// Phase 215: weapon `slot`'s record ([`SlotFx`]: FA's flash / charge lists and counts).
+    pub fn weapon_slot(&self, unit_id: &str, slot: u8) -> Option<&SlotFx> {
+        self.by_slot.get(unit_id)?.iter().find(|s| s.slot == slot)
     }
 
     /// Phase 208: the effects of the weapon labelled `label` of a [`per_weapon_fx`] unit.
@@ -2379,11 +2499,14 @@ pub fn load_effect_library_with(game_dir: &Path, unit_ids: &[String], idle_paths
     // Phase 208: the other weapons of per-weapon units. Their sprites rank after every primary
     // weapon, burst and idle sprite, so the texture layers of everything else stay as they were.
     let mut slot_only: BTreeSet<String> = BTreeSet::new();
-    for (_, slots) in &slot_mappings {
+    for (uid, slots) in &slot_mappings {
+        // Phase 215: a timed charge draws its flash and charge lists on their own.
+        let timed = charge_timed_fx(uid);
         for SlotPaths { m, .. } in slots {
             let paths = m.muzzle.iter().take(3).chain(m.impact.iter().take(4)).chain(m.trails.iter().take(2));
             let paths = paths.chain(m.poly_trails.iter().take(3)).chain(m.beams.iter().take(2));
-            for p in paths.chain(m.proj_beams.iter().take(1)) {
+            let split = m.flash.iter().take(3).chain(m.charge.iter().take(3)).filter(|_| timed);
+            for p in paths.chain(m.proj_beams.iter().take(1)).chain(split) {
                 if !used_bps.contains(p) {
                     slot_only.insert(p.clone());
                 }
@@ -2634,6 +2757,9 @@ pub fn load_effect_library_with(game_dir: &Path, unit_ids: &[String], idle_paths
             extra_beams,
             trail_scale: m.trail_scale,
             beam_lifetime: 0.0,
+            flash: Vec::new(),
+            charge: Vec::new(),
+            charge_lead: 0,
         }
     };
     let mut by_unit = HashMap::with_capacity(unit_mappings.len());
@@ -2643,13 +2769,40 @@ pub fn load_effect_library_with(game_dir: &Path, unit_ids: &[String], idle_paths
 
     let mut by_slot: HashMap<String, Vec<SlotFx>> = HashMap::with_capacity(slot_mappings.len());
     for (uid, slots) in &slot_mappings {
+        let timed = charge_timed_fx(uid);
         let fx = slots
             .iter()
-            .map(|sp| SlotFx {
-                slot: sp.slot,
-                label: sp.label.clone(),
-                fx: UnitWeaponFx { beam_lifetime: sp.life, ..compile_fx(&sp.m) },
-                fa_counts: [sp.m.muzzle.len(), sp.m.impact.len(), sp.m.beams.len()],
+            .map(|sp| {
+                let flash = compile_emitters(&sp.m.flash, 3);
+                let lead = charge_lead_ticks(sp.m.charge_delay);
+                // FA plays `FxChargeMuzzleFlash` only when `MuzzleChargeDelay` > 0.
+                let charge = if lead > 0 { compile_emitters(&sp.m.charge, 3) } else { Vec::new() };
+                let ids = |v: &[CompiledEmitter]| v.iter().map(|e| e.bp.id.clone()).collect::<Vec<_>>();
+                let (fa_flash, fa_charge) = (ids(&flash), ids(&charge));
+                let mut fx = UnitWeaponFx { beam_lifetime: sp.life, ..compile_fx(&sp.m) };
+                if timed {
+                    // Phase 215: a shot without a timed charge before it plays FA's flash and
+                    // charge together (at most 3, the Phase 181 muzzle budget per spawn).
+                    fx.muzzle = flash.iter().chain(&charge).take(3).cloned().collect();
+                    fx.charge_lead = if charge.is_empty() { 0 } else { lead };
+                    fx.flash = flash;
+                    fx.charge = charge;
+                }
+                let n_charge = if lead > 0 { sp.m.charge.len() } else { 0 };
+                SlotFx {
+                    slot: sp.slot,
+                    label: sp.label.clone(),
+                    fa_counts: [
+                        if timed { sp.m.flash.len() } else { sp.m.muzzle.len() },
+                        sp.m.impact.len(),
+                        sp.m.beams.len(),
+                    ],
+                    fx,
+                    fa_flash,
+                    fa_charge,
+                    fa_flash_charge_counts: [sp.m.flash.len(), n_charge],
+                    fa_charge_lead: lead,
+                }
             })
             .collect();
         by_slot.insert(uid.clone(), fx);
@@ -4074,6 +4227,7 @@ TDFGaussProj = Class(EmitterProjectile) {
             projectile_id: Some("projectiles/tdfgauss01/tdfgauss01_proj.bp".into()),
             dummy: false,
             beam_lifetime: 0.0,
+            charge_delay: 0.0,
             damage: 24.0,
         };
         let mapped = map_weapon(
@@ -4100,6 +4254,7 @@ TDFGaussProj = Class(EmitterProjectile) {
             projectile_id: None,
             dummy: false,
             beam_lifetime: 0.0,
+            charge_delay: 0.0,
             damage: 12.0,
         };
         let mapped_fb = map_weapon(

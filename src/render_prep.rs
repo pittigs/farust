@@ -685,8 +685,12 @@ fn dot3(a: [f32; 3], b: [f32; 3]) -> f32 {
 /// for adjacency beams), never a bar.
 pub(crate) const FA_BEAM_MIN_PX: f32 = 2.0;
 
-/// Phase 208: largest drawn FA weapon beam width (m), the Phase 181 cap.
-pub(crate) const FA_BEAM_MAX_W: f32 = 4.0;
+/// Phase 208: largest drawn FA weapon beam width (m). Phase 215: FA's widest weapon beam, the
+/// CZAR's `quantum_generator_beam_01` (`Thickness` 3.0, so 6.0 m at FA's 2 × `Thickness`).
+/// Phase 181's 4.0 m cap was set for its `Thickness × 4.8` width, under which this beam would
+/// have been 14.4 m; at FA's factor the cap only guards modded data. No Cybran or UEF weapon
+/// beam is wider than 1.1 m, so their beams are unchanged.
+pub(crate) const FA_BEAM_MAX_W: f32 = 6.0;
 
 /// Phase 208: drawn full width (m) of an FA weapon beam: FA's `Thickness` ×
 /// [`crate::vfx::FA_BEAM_WIDTH_PER_THICKNESS`] × `scale`, at least `min_w` (the pixel floor at
@@ -1763,6 +1767,9 @@ struct UnitVis {
     asset_idx: Option<usize>,
     vis_fx: Option<FxUnit>,
     shot_seen: Option<u64>,
+    /// Phase 215: `(weapon slot, tick)` of each timed charge flash drawn and not yet followed by
+    /// that weapon's shot (empty, no allocation, for every unit without one).
+    charge_at: Vec<(u8, u64)>,
     // Clip crossfade.
     mode: Option<crate::sca::AnimMode>,
     prev_mode: crate::sca::AnimMode,
@@ -1874,6 +1881,7 @@ impl Default for UnitVis {
             asset_idx: None,
             vis_fx: None,
             shot_seen: None,
+            charge_at: Vec::new(),
             mode: None,
             prev_mode: crate::sca::AnimMode::Rest,
             mode_since: f32::NEG_INFINITY,
@@ -3257,6 +3265,20 @@ fn update_unit_vis<'a>(
                     let Some(bfx) = effects.weapon_slot_fx(&u.type_id, ws.bp_slot) else {
                         continue;
                     };
+                    // Phase 215: FA's charge flash (`FxChargeMuzzleFlash`), `MuzzleChargeDelay`
+                    // before this weapon's next shot (the sim fires when `cooldown` runs out),
+                    // once per sim tick.
+                    if bfx.charge_lead > 0
+                        && ws.cooldown == bfx.charge_lead
+                        && vis
+                        && tgt.alive
+                        && !st.charge_at.contains(&(ws.bp_slot, tick))
+                    {
+                        let a = compute_muzzle(st, dir, len, Some(usize::from(ws.bp_slot)));
+                        out.vfx.push(VfxOp::Emitters(&bfx.charge, a, dir, 0.85));
+                        st.charge_at.retain(|&(s, _)| s != ws.bp_slot);
+                        st.charge_at.push((ws.bp_slot, tick));
+                    }
                     let Some(beam) = bfx.beam.as_ref() else {
                         continue;
                     };
@@ -3359,11 +3381,31 @@ fn update_unit_vis<'a>(
             }
             if fresh {
                 out.shots.push((muzzle, beam_end));
+                // Phase 215: a shot that a timed charge flash came before plays FA's
+                // `FxMuzzleFlash` alone; any other shot plays `muzzle` (flash and charge).
+                let after_charge = match (wfx, fired_slot) {
+                    (Some(w), Some(s)) if w.charge_lead > 0 => {
+                        let s = s as u8;
+                        let hit = st
+                            .charge_at
+                            .iter()
+                            .any(|&(cs, ct)| cs == s && ct <= tick && tick - ct <= u64::from(w.charge_lead) + 2);
+                        st.charge_at.retain(|&(cs, _)| cs != s);
+                        hit
+                    }
+                    _ => false,
+                };
                 if vis {
                     // Muzzle flash ALWAYS spawns at the real muzzle bone. Phase 208: a per-weapon
                     // unit flashes with its firing weapon's FA emitters only (FA weapons with an
                     // empty `FxMuzzleFlash` show none), never the generic flash or glow.
                     if let Some(w) = wfx
+                        && after_charge
+                    {
+                        if !w.flash.is_empty() {
+                            out.vfx.push(VfxOp::Emitters(&w.flash, muzzle, dir, 0.85));
+                        }
+                    } else if let Some(w) = wfx
                         && !w.muzzle.is_empty()
                     {
                         out.vfx.push(VfxOp::Emitters(&w.muzzle, muzzle, dir, 0.85));
@@ -5986,6 +6028,14 @@ impl LivingBattlefield {
         let ids = |v: &[crate::effects::CompiledEmitter]| v.iter().map(|e| e.bp.id.clone()).collect();
         shell_weapon_fx(&self.effects, type_id, slot)
             .map_or((Vec::new(), Vec::new()), |w| (ids(&w.trail_emitters), ids(&w.impact)))
+    }
+
+    /// Phase 215: ticks a timed charge flash of weapon `slot` leads its shot (`0` = none drawn).
+    pub fn charge_lead(&self, type_id: &str, slot: u8) -> u32 {
+        if !crate::effects::per_weapon_fx(type_id) {
+            return 0;
+        }
+        self.effects.weapon_slot_fx(type_id, slot).map_or(0, |w| w.charge_lead)
     }
 
     /// Phase 208: hitscan anti-air visual shots spawned so far and still flying.

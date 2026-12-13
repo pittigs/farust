@@ -41,7 +41,21 @@ pub struct FaWeapon {
     /// `MuzzleVelocity` (m/s).
     pub muzzle_velocity: f32,
     /// Phase 214: FA muzzle emitters (`FxMuzzleFlash`, plus the beam's `FxBeamStartPoint`).
+    /// Phase 215: without `FxChargeMuzzleFlash` (that is `charge`).
     pub muzzle: Vec<String>,
+    /// Phase 215: FA's charge flash (`FxChargeMuzzleFlash`), played `charge_lead` ticks before
+    /// the shell; empty when FA plays none (no list, or `MuzzleChargeDelay` 0).
+    pub charge: Vec<String>,
+    /// Phase 215: `MuzzleChargeDelay` in whole ticks.
+    pub charge_lead: u32,
+    /// Phase 215: the render draws the charge on its own (Aeon / Seraphim,
+    /// [`crate::effects::charge_timed_fx`]); otherwise merged into the shot's muzzle flash.
+    pub charge_timed: bool,
+    /// Phase 215: the emitters a shot without a timed charge before it draws (the library's
+    /// `muzzle`: flash and charge merged, at most 3).
+    pub shot_list: Vec<String>,
+    /// Phase 215: FA's uncapped charge emitter count.
+    pub fa_charge_count: usize,
     /// Phase 214: FA impact emitters (the projectile's `FxImpact*`, or the beam's
     /// `FxBeamEndPoint`).
     pub impact: Vec<String>,
@@ -63,11 +77,32 @@ pub fn budget_waiver(fa: &FaWeapon) -> Option<String> {
     // The impact count is the union of the weapon's FA impact types (`FxImpactUnit`,
     // `FxImpactLand`, `FxImpactWater`, ..); FA plays one type per hit, farust one set for all.
     let names = ["muzzle", "impact union", "beam layers"];
-    let over: Vec<String> = (0..3)
+    let mut over: Vec<String> = (0..3)
         .filter(|&i| fa.fa_counts[i] > FX_CAPS[i])
         .map(|i| format!("{} {}→{}", names[i], fa.fa_counts[i], FX_CAPS[i]))
         .collect();
+    // Phase 215: a timed charge flash is its own spawn, under the muzzle cap.
+    if fa.charge_timed && fa.fa_charge_count > FX_CAPS[0] {
+        over.push(format!("charge {}→{}", fa.fa_charge_count, FX_CAPS[0]));
+    }
+    // An engagement's first shot plays flash and charge together, at most 3 (the sim fires at
+    // the start of FA's charge).
+    if fa.charge_timed && !fa.charge.is_empty() && fa.muzzle.len() + fa.charge.len() > FX_CAPS[0] {
+        over.push(format!("first shot flash+charge {}→{}", fa.muzzle.len() + fa.charge.len(), FX_CAPS[0]));
+    }
     (!over.is_empty()).then(|| format!("waiver: Phase 181 budget ({})", over.join(", ")))
+}
+
+/// Phase 215: Cybran and UEF keep FA's charge flash merged into the shot (their pixels must
+/// not change in Phase 215): a named waiver for a row where that differs from FA's shot.
+pub fn charge_waiver(fa: &FaWeapon) -> Option<String> {
+    (!fa.charge_timed && fa.shot_list != fa.muzzle).then(|| {
+        format!(
+            "waiver: charge flash merged into the shot (Cybran / UEF look kept; FA charge {}, {} t ahead)",
+            n_fx(&fa.charge),
+            fa.charge_lead
+        )
+    })
 }
 
 /// What farust draws for one shot of the weapon.
@@ -92,6 +127,12 @@ pub struct Drawn {
     pub shell_trail: Vec<String>,
     /// Phase 214: impact emitters a shell of this weapon spawns.
     pub shell_impact: Vec<String>,
+    /// Phase 215: a timed charge flash drawn before the next shot: `(ticks before that shot,
+    /// emitters)`.
+    pub charge: Option<(u32, Vec<String>)>,
+    /// Phase 215: the effects of the shot that follows a timed charge (measured only for a
+    /// weapon that has one).
+    pub after_charge_fx: Vec<crate::render_prep::FxAuditRecord>,
 }
 
 /// One parity row.
@@ -157,23 +198,80 @@ pub fn verdict(fa: &FaWeapon, reset_ticks: u32, d: &Drawn) -> Option<String> {
     }
     // Phase 214: the effects spawned on the frame of the shot are FA's muzzle emitters (none for
     // a weapon whose FA class has none) and, for a beam, its end-point emitters; nothing generic.
+    // Phase 215: a shot without a timed charge before it (the first of an engagement) plays the
+    // charge with it; see [`expected_first_shot`].
+    let first = expected_first_shot(fa);
+    if let Some(v) = check_shot_fx(fa, &first, &d.shot_fx, "") {
+        return Some(v);
+    }
+    // Phase 215: the timed charge, then the next shot with FA's `FxMuzzleFlash` alone; nothing
+    // between the shots of any other weapon.
+    let timed = fa.charge_timed && !fa.charge.is_empty();
+    if !timed && let Some((_, ids)) = &d.charge {
+        return Some(format!("between shots: {} drawn, FA plays no charge flash", n_fx(ids)));
+    }
+    if timed {
+        match &d.charge {
+            Some((lead, ids)) if *lead == fa.charge_lead && *ids == fa.charge => {}
+            Some((lead, ids)) => {
+                return Some(format!(
+                    "charge: FA {} {} t ahead / drawn {} {lead} t ahead",
+                    n_fx(&fa.charge),
+                    fa.charge_lead,
+                    n_fx(ids)
+                ));
+            }
+            None => return Some(format!("charge: FA {} {} t ahead / none drawn", n_fx(&fa.charge), fa.charge_lead)),
+        }
+        if let Some(v) = check_shot_fx(fa, &fa.muzzle, &d.after_charge_fx, "after the charge: ") {
+            return Some(v);
+        }
+    }
+    None
+}
+
+/// Phase 215: what the first shot of a weapon (no timed charge before it) should draw at the
+/// muzzle: FA's flash, plus its charge flash for a timed weapon (at most 3 together); a
+/// Cybran / UEF weapon draws its merged list ([`charge_waiver`]).
+pub fn expected_first_shot(fa: &FaWeapon) -> Vec<String> {
+    if !fa.charge_timed {
+        return fa.shot_list.clone();
+    }
+    let mut v = fa.muzzle.clone();
+    for c in &fa.charge {
+        if !v.contains(c) {
+            v.push(c.clone());
+        }
+    }
+    v.truncate(FX_CAPS[0]);
+    v
+}
+
+/// Phase 214 / 215: the muzzle effects of one shot frame are `want` (nothing generic; a beam's
+/// end-point emitters besides).
+fn check_shot_fx(
+    fa: &FaWeapon,
+    want: &[String],
+    got: &[crate::render_prep::FxAuditRecord],
+    what: &str,
+) -> Option<String> {
     use crate::render_prep::FxAuditRecord as A;
-    for r in &d.shot_fx {
+    for r in got {
         match r {
-            A::GenericFlash => return Some("muzzle: generic flash, not FA's".into()),
-            A::GenericExplosion => return Some("beam end: generic explosion, not FA's".into()),
-            A::Emitters(ids) if *ids != fa.muzzle && !(fa.beam && *ids == fa.impact) => {
-                return Some(format!("shot effects: FA muzzle {} / drawn {}", n_fx(&fa.muzzle), n_fx(ids)));
+            A::GenericFlash => return Some(format!("{what}muzzle: generic flash, not FA's")),
+            A::GenericExplosion => return Some(format!("{what}beam end: generic explosion, not FA's")),
+            A::Emitters(ids) if ids.as_slice() != want && !(fa.beam && *ids == fa.impact) => {
+                return Some(format!("{what}shot effects: FA muzzle {} / drawn {}", n_fx(want), n_fx(ids)));
             }
             A::Emitters(_) => {}
         }
     }
-    let drew = |want: &Vec<String>| d.shot_fx.iter().any(|r| matches!(r, A::Emitters(ids) if ids == want));
-    if !fa.muzzle.is_empty() && !drew(&fa.muzzle) {
-        return Some(format!("muzzle: FA {} / none drawn", n_fx(&fa.muzzle)));
+    let drew = |w: &[String]| got.iter().any(|r| matches!(r, A::Emitters(ids) if ids.as_slice() == w));
+    if !want.is_empty() && !drew(want) {
+        return Some(format!("{what}muzzle: FA {} / none drawn", n_fx(want)));
     }
     if fa.beam && !fa.impact.is_empty() && !drew(&fa.impact) {
-        return Some(format!("beam end: FA {} / none drawn", n_fx(&fa.impact)));
+        return Some(format!("{what}beam end: FA {} / none drawn", n_fx(&fa.impact)));
     }
     None
 }
@@ -223,6 +321,7 @@ pub fn fa_weapons(unit_id: &str, bp: &Value, lib: &crate::effects::EffectLibrary
         .filter_map(|(i, w)| {
             let slot = u8::try_from(i).ok()?;
             let fx = lib.weapon_slot_fx(unit_id, slot);
+            let rec = lib.weapon_slot(unit_id, slot);
             let beam = fx.and_then(|f| f.beam.as_ref());
             let ids = |v: Option<&Vec<crate::effects::CompiledEmitter>>| -> Vec<String> {
                 v.map(|v| v.iter().map(|e| e.bp.id.clone()).collect()).unwrap_or_default()
@@ -236,7 +335,14 @@ pub fn fa_weapons(unit_id: &str, bp: &Value, lib: &crate::effects::EffectLibrary
                 beam_lifetime: w.get_f64("BeamLifetime").unwrap_or(0.0).max(0.0) as f32,
                 projectile: w.get_str("ProjectileId").map(crate::effects::norm_asset_path).filter(|s| !s.is_empty()),
                 muzzle_velocity: w.get_f64("MuzzleVelocity").unwrap_or(0.0) as f32,
-                muzzle: ids(fx.map(|f| &f.muzzle)),
+                muzzle: rec.map(|r| r.fa_flash.clone()).unwrap_or_default(),
+                charge: rec.map(|r| r.fa_charge.clone()).unwrap_or_default(),
+                charge_lead: rec.map_or(0, |r| r.fa_charge_lead),
+                // The "now" pass measures with the faction's per-weapon bit on.
+                charge_timed: crate::effects::CHARGE_TIMED_FACTIONS
+                    .contains(&crate::effects::Faction::from_unit_id(unit_id)),
+                shot_list: ids(fx.map(|f| &f.muzzle)),
+                fa_charge_count: rec.map_or(0, |r| r.fa_flash_charge_counts[1]),
                 impact: ids(fx.map(|f| &f.impact)),
                 trail: ids(fx.map(|f| &f.trail_emitters)),
                 beam_tex: fx
@@ -353,18 +459,28 @@ fn measure_slot(
         let mut d = Drawn::default();
         let shot_tick = w.tick() + 1;
         let span = reset.max(1) + 4;
+        // Phase 215: a weapon with a timed charge flash fires a second shot one cycle later: the
+        // charge shows `lead` ticks before it, and that shot plays FA's flash alone.
+        let type_id = w.unit(me).map(|u| u.type_id.clone()).unwrap_or_default();
+        let lead = living.charge_lead(&type_id, slot);
+        let second = (lead > 0 && reset > lead).then_some(reset);
         // Long enough for the longest FA beam window (Novax `BeamLifetime` 8 s = 80 ticks).
-        for k in 0..span.min(120) {
+        let frames = if second.is_some() { span } else { span.min(120) };
+        for k in 0..frames {
             interp.capture_before_step(w);
             w.step();
             for &(id, pos) in hold {
                 w.bench_hold(id, pos, None, true);
             }
+            let (at, since) = match second {
+                Some(r) if k >= r => (shot_tick + u64::from(r), k - r),
+                _ => (shot_tick, k),
+            };
             if let Some(u) = w.bench_unit_mut(me) {
-                u.last_shot = Some((tid, shot_tick));
+                u.last_shot = Some((tid, at));
                 u.last_shot_slot = slot;
                 for ws in &mut u.weapons {
-                    ws.cooldown = if ws.bp_slot == slot { reset.saturating_sub(k) } else { 0 };
+                    ws.cooldown = if ws.bp_slot == slot { reset.saturating_sub(since) } else { 0 };
                 }
             }
             interp.sync_world(w);
@@ -376,6 +492,14 @@ fn measure_slot(
             if k == 0 {
                 d.aa_shot = living.audit_visual_shot_count() > shots_before;
                 d.shot_fx = fx;
+            } else if second == Some(k) {
+                d.after_charge_fx = fx;
+            } else if d.charge.is_none() {
+                use crate::render_prep::FxAuditRecord as A;
+                if let Some(A::Emitters(ids)) = fx.into_iter().find(|r| matches!(r, A::Emitters(_))) {
+                    // Ticks from this frame to the weapon's next shot (`cooldown` runs out).
+                    d.charge = Some((reset.saturating_sub(k), ids));
+                }
             }
             let beams = living.audit_weapon_beams();
             if !beams.is_empty() {
@@ -557,7 +681,12 @@ pub fn format_rows(rows: &[Row]) -> String {
                 .first()
                 .map(|t| t.rsplit('/').next().unwrap_or(t).trim_end_matches(".dds").to_string())
                 .unwrap_or_default();
-        let fx = format!("m{} i{} t{} {}", r.fa.fa_counts[0], r.fa.fa_counts[1], r.fa.trail.len(), tex);
+        let charge = if r.fa.charge.is_empty() {
+            String::new()
+        } else {
+            format!(" c{}@{}t", r.fa.fa_charge_count, r.fa.charge_lead)
+        };
+        let fx = format!("m{} i{} t{}{charge} {}", r.fa.fa_counts[0], r.fa.fa_counts[1], r.fa.trail.len(), tex);
         s.push_str(&format!(
             "{:<8} {:>4} {:<21} {:<11} {:<9} {:<9} {:>4}t {:<41} | {:<27} | {:<27} | {}\n",
             r.fa.unit,
@@ -571,7 +700,11 @@ pub fn format_rows(rows: &[Row]) -> String {
             fmt_drawn(&r.before),
             fmt_drawn(&r.now),
             {
-                let w = budget_waiver(&r.fa).map(|w| format!("; {w}")).unwrap_or_default();
+                let w: String = [budget_waiver(&r.fa), charge_waiver(&r.fa)]
+                    .into_iter()
+                    .flatten()
+                    .map(|w| format!("; {w}"))
+                    .collect();
                 match (&r.verdict, verdict(&r.fa, r.reset_ticks, &r.before)) {
                     (Some(v), _) => v.clone(),
                     (None, Some(b)) => format!("ok{w} (before: {b})"),
@@ -582,12 +715,20 @@ pub fn format_rows(rows: &[Row]) -> String {
     }
     let green = rows.iter().filter(|r| r.verdict.is_none()).count();
     let waived = rows.iter().filter(|r| r.verdict.is_none() && budget_waiver(&r.fa).is_some()).count();
+    let charge_waived = rows.iter().filter(|r| r.verdict.is_none() && charge_waiver(&r.fa).is_some()).count();
+    let timed = rows.iter().filter(|r| r.fa.charge_timed && !r.fa.charge.is_empty()).count();
     let before_green = rows.iter().filter(|r| verdict(&r.fa, r.reset_ticks, &r.before).is_none()).count();
     s.push_str(&format!(
         "{green} of {} rows within, {waived} of them on the Phase 181 emitter budget waiver (before: {before_green} of {})\n",
         rows.len(),
         rows.len()
     ));
+    if timed + charge_waived > 0 {
+        s.push_str(&format!(
+            "charge flash (FxChargeMuzzleFlash, MuzzleChargeDelay > 0): {timed} rows drawn ahead of the shot, \
+             {charge_waived} rows on the merged-charge waiver\n"
+        ));
+    }
     s
 }
 
@@ -840,7 +981,8 @@ fn cmd_parity(args: &[String]) -> Result<(), String> {
     let (mut with, mut without) = (0, 0);
     for slots in lib.by_slot.values() {
         for sf in slots {
-            for e in sf.fx.muzzle.iter().chain(&sf.fx.impact).chain(&sf.fx.trail_emitters) {
+            let split = sf.fx.flash.iter().chain(&sf.fx.charge);
+            for e in sf.fx.muzzle.iter().chain(&sf.fx.impact).chain(&sf.fx.trail_emitters).chain(split) {
                 if e.has_texture || e.bp.texture.is_empty() {
                     with += 1;
                 } else {
@@ -890,6 +1032,11 @@ mod tests {
             projectile: (!beam).then(|| "projectiles/cdfbolter02/cdfbolter02_proj.bp".into()),
             muzzle_velocity: 30.0,
             muzzle: Vec::new(),
+            charge: Vec::new(),
+            charge_lead: 0,
+            charge_timed: false,
+            shot_list: Vec::new(),
+            fa_charge_count: 0,
             impact: Vec::new(),
             trail: Vec::new(),
             beam_tex: Vec::new(),
@@ -1017,17 +1164,123 @@ mod tests {
         assert!(acu.fa.muzzle.iter().all(|m| m.contains("terran_commander_cannon_flash")), "{:?}", acu.fa.muzzle);
     }
 
+    /// Phase 215: every Aeon weapon the sim fires is drawn as FA's data says; the CZAR's
+    /// quantum beam at FA's 6 m, the Galactic Colossus' phason eye beam and tractor claws at
+    /// their FA widths, the bombers without the procedural beam, and FA's charge flashes
+    /// (`FxChargeMuzzleFlash`) `MuzzleChargeDelay` ahead of the shot.
+    #[test]
+    fn phase215_aeon_weapon_fire_matches_fa_on_fa_data() {
+        let Some(g) = fa_game_dir() else {
+            return;
+        };
+        if !crate::effects::per_weapon_fx_enabled() {
+            return;
+        }
+        let rows = parity(&g, "aeon", None, false).expect("parity");
+        assert!(rows.len() >= 70, "{} rows", rows.len());
+        let red: Vec<String> = rows
+            .iter()
+            .filter_map(|r| r.verdict.as_ref().map(|v| format!("{} {} {}: {v}", r.fa.unit, r.fa.slot, r.fa.label)))
+            .collect();
+        assert!(red.is_empty(), "red rows:\n{}", red.join("\n"));
+        let row = |u: &str, l: &str| rows.iter().find(|r| r.fa.unit == u && r.fa.label == l).expect(l);
+        let czar = row("UAA0310", "QuantumBeamGeneratorWeapon");
+        assert!(czar.fa.beam && (czar.fa.beam_width - 6.0).abs() < 1e-3);
+        assert!(czar.now.beam && (czar.now.beam_width - 6.0).abs() < 1e-3 && czar.now.beam_ticks == czar.reset_ticks);
+        for (l, w) in [("EyeWeapon", 3.1), ("RightArmTractor", 1.706), ("LeftArmTractor", 1.706)] {
+            let d = &row("UAL0401", l).now;
+            assert!(d.beam && !d.procedural && (d.beam_width - w).abs() < 1e-3, "Colossus {l}: {d:?}");
+        }
+        for (u, l) in [("UAA0103", "Bomb"), ("UAA0304", "Bomb"), ("UAA0310", "SonicPulseBattery1")] {
+            assert!(!row(u, l).now.beam, "{u} {l} drew a beam");
+        }
+        // The Oblivion cannon: FA has only a charge flash (3 emitters, 2.5 s ahead), no
+        // `FxMuzzleFlash`, so the shot after the charge draws nothing at the muzzle.
+        let obl = row("UAS0201", "FrontTurret");
+        assert!(obl.fa.muzzle.is_empty() && obl.fa.charge.len() == 3 && obl.fa.charge_lead == 25);
+        assert_eq!(obl.now.charge.as_ref().map(|c| c.0), Some(25));
+        assert!(obl.now.after_charge_fx.is_empty(), "{:?}", obl.now.after_charge_fx);
+        let tempest = row("XAL0305", "MainGun");
+        assert_eq!(tempest.now.charge.as_ref().map(|c| c.0), Some(10));
+        // Phase 214's Aeon measurement had 75 of 76; FA's charge flashes are now checked too.
+        assert!(rows.iter().filter(|r| r.fa.charge_timed && !r.fa.charge.is_empty()).count() >= 8);
+    }
+
+    #[test]
+    fn verdict_checks_the_timed_charge() {
+        use crate::render_prep::FxAuditRecord as A;
+        let mut f = fa(false, 0.0, 0.0);
+        f.muzzle = vec!["m".into()];
+        f.charge = vec!["c1".into(), "c2".into()];
+        f.charge_lead = 5;
+        f.charge_timed = true;
+        f.shot_list = vec!["m".into(), "c1".into(), "c2".into()];
+        assert_eq!(expected_first_shot(&f), f.shot_list);
+        let ok = Drawn {
+            shot_fx: vec![A::Emitters(f.shot_list.clone())],
+            charge: Some((5, f.charge.clone())),
+            after_charge_fx: vec![A::Emitters(vec!["m".into()])],
+            ..Drawn::default()
+        };
+        assert!(verdict(&f, 20, &ok).is_none());
+        // No charge, a charge at the shot, the wrong lead, or the merged list after a charge.
+        assert!(verdict(&f, 20, &Drawn { charge: None, ..ok.clone() }).is_some());
+        assert!(verdict(&f, 20, &Drawn { charge: Some((0, f.charge.clone())), ..ok.clone() }).is_some());
+        assert!(verdict(&f, 20, &Drawn { charge: Some((3, f.charge.clone())), ..ok.clone() }).is_some());
+        assert!(
+            verdict(&f, 20, &Drawn { after_charge_fx: vec![A::Emitters(f.shot_list.clone())], ..ok.clone() }).is_some()
+        );
+        // The first shot only flashes: the charge is missing from it.
+        assert!(verdict(&f, 20, &Drawn { shot_fx: vec![A::Emitters(vec!["m".into()])], ..ok.clone() }).is_some());
+        // A weapon without a charge flash draws nothing between its shots.
+        let mut g = f.clone();
+        g.charge.clear();
+        g.charge_lead = 0;
+        g.shot_list = g.muzzle.clone();
+        let plain = Drawn { shot_fx: vec![A::Emitters(g.muzzle.clone())], ..Drawn::default() };
+        assert!(verdict(&g, 20, &plain).is_none());
+        assert!(verdict(&g, 20, &Drawn { charge: Some((4, vec!["x".into()])), ..plain }).is_some());
+        // Cybran / UEF: the merged look is kept and named.
+        let mut h = f.clone();
+        h.charge_timed = false;
+        let merged = Drawn { shot_fx: vec![A::Emitters(h.shot_list.clone())], ..Drawn::default() };
+        assert!(verdict(&h, 20, &merged).is_none());
+        assert!(charge_waiver(&h).is_some() && charge_waiver(&g).is_none());
+        // Five flash + charge emitters: the first shot keeps 3 (named).
+        let mut big = f.clone();
+        big.muzzle = vec!["m1".into(), "m2".into(), "m3".into()];
+        assert_eq!(expected_first_shot(&big), big.muzzle);
+        assert!(budget_waiver(&big).is_some_and(|w| w.contains("first shot flash+charge 5→3")));
+    }
+
+    #[test]
+    fn charge_lead_rounds_muzzle_charge_delay_to_ticks() {
+        use crate::effects::charge_lead_ticks;
+        assert_eq!(charge_lead_ticks(0.0), 0);
+        assert_eq!(charge_lead_ticks(0.04), 1);
+        assert_eq!(charge_lead_ticks(0.25), 3);
+        assert_eq!(charge_lead_ticks(2.5), 25);
+    }
+
     #[test]
     fn per_weapon_fx_is_fa_ids_of_the_listed_factions_only() {
         if crate::effects::per_weapon_fx_mask() != crate::effects::parse_per_weapon_fx(None) {
             return;
         }
-        for id in ["URL0303", "url0402", "XRB2308", "DRA0202", "URS0202", "UEL0201", "XES0307", "DEA0202", "uel0001"] {
+        for id in [
+            "URL0303", "url0402", "XRB2308", "DRA0202", "URS0202", "UEL0201", "XES0307", "DEA0202", "uel0001",
+            "UAL0401", "XAL0203", "uaa0310", "DAL0310",
+        ] {
             assert!(crate::effects::per_weapon_fx(id), "{id}");
         }
-        // Aeon and Seraphim keep the Phase 181 look until Phases 215 / 216; content units always.
-        for id in ["UAL0401", "XAL0203", "XSL0303", "drone_pod", "rustborn_rail_tripod", "URL03030", "UEL02010"] {
+        // Seraphim keeps the Phase 181 look until Phase 216; content units always.
+        for id in ["XSL0303", "XSL0401", "drone_pod", "rustborn_rail_tripod", "URL03030", "UEL02010", "UAL04010"] {
             assert!(!crate::effects::per_weapon_fx(id), "{id}");
+        }
+        // Phase 215: the timed charge flash is Aeon / Seraphim only (Cybran / UEF stay merged).
+        assert!(crate::effects::charge_timed_fx("UAS0201") && crate::effects::charge_timed_fx("XAL0305"));
+        for id in ["URL0303", "UEL0201", "XSL0401", "bloom_lancer_beetle"] {
+            assert!(!crate::effects::charge_timed_fx(id), "{id}");
         }
     }
 
@@ -1040,9 +1293,9 @@ mod tests {
             per_weapon_fx_bit(Faction::Cybran),
             per_weapon_fx_bit(Faction::Seraphim),
         );
-        assert_eq!(parse_per_weapon_fx(None), c | u);
-        assert_eq!(parse_per_weapon_fx(Some("1")), c | u);
-        assert_eq!(parse_per_weapon_fx(Some("")), c | u);
+        assert_eq!(parse_per_weapon_fx(None), c | u | a);
+        assert_eq!(parse_per_weapon_fx(Some("1")), c | u | a);
+        assert_eq!(parse_per_weapon_fx(Some("")), c | u | a);
         assert_eq!(parse_per_weapon_fx(Some("0")), 0);
         // The look before Phase 214 (Cybran only) and a Phase 215 preview.
         assert_eq!(parse_per_weapon_fx(Some("cybran")), c);
@@ -1056,6 +1309,7 @@ mod tests {
         use crate::render_prep::FxAuditRecord as A;
         let mut p = fa(false, 0.0, 0.0);
         p.muzzle = vec!["m1".into(), "m2".into()];
+        p.shot_list = p.muzzle.clone();
         p.impact = vec!["i1".into()];
         p.trail = vec!["t1".into()];
         let ok = Drawn {
@@ -1076,11 +1330,13 @@ mod tests {
         // FA lists no muzzle emitters: nothing may be drawn at the muzzle.
         let mut q = p.clone();
         q.muzzle.clear();
+        q.shot_list.clear();
         assert!(verdict(&q, 5, &Drawn { shot_fx: vec![], ..ok.clone() }).is_none());
         assert!(verdict(&q, 5, &ok).is_some());
         // A beam: its end-point emitters and its textures.
         let mut b = fa(true, 0.66, 1.0);
         b.muzzle = vec!["m".into()];
+        b.shot_list = b.muzzle.clone();
         b.impact = vec!["hit".into()];
         b.beam_tex = vec!["hiro.dds".into()];
         let beam = Drawn {
@@ -1135,7 +1391,10 @@ mod tests {
         // The screen-pixel floor lifts a 0.04 m particle cannon to a visible line ...
         b.bp.thickness = 0.02;
         assert!((crate::render_prep::fa_beam_width(&b, 1.0, 0.15) - 0.15).abs() < 1e-6);
-        // ... and the cap holds a huge beam.
+        // Phase 215: FA's widest weapon beam (the CZAR, `Thickness` 3.0) is drawn at FA's 6 m ...
+        b.bp.thickness = 3.0;
+        assert!((crate::render_prep::fa_beam_width(&b, 1.0, 0.0) - 6.0).abs() < 1e-6);
+        // ... and the cap holds a huge (modded) beam.
         b.bp.thickness = 5.0;
         assert!((crate::render_prep::fa_beam_width(&b, 1.0, 0.0) - crate::render_prep::FA_BEAM_MAX_W).abs() < 1e-6);
     }
