@@ -163,6 +163,11 @@ pub const ENV_VARS: &[EnvVar] = &[
         "=0 turns off structure idle motion and ambient effects (Phase 179 before / after timings)",
     ),
     env("FARUST_AEON_POOL", Class::Dev, "=0 turns off the Aeon build mercury pool (Phase 159 before / after shots)"),
+    env(
+        "FARUST_CONSTRUCTION_STYLES",
+        Class::Dev,
+        "=0 turns off the content factions' construction looks (Phase 191 A/B and frame-time measurement)",
+    ),
     env("FARUST_STRICT_PERF", Class::Dev, "enforce the latency-probe frame budget in debug builds"),
     env("FARUST_NET_LOG", Class::Dev, "log lockstep turn traffic every 100 turns"),
     env("FARUST_FORCE_TCP_FALLBACK", Class::Dev, "=1 skips UDP hole punching (tests the TCP relay path)"),
