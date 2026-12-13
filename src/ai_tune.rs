@@ -893,6 +893,10 @@ fn world_fn<'a>(l: &'a Loaded, options: GameOptions) -> impl Fn(&Game) -> Result
 pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
     let eval = args.get(2).is_some_and(|a| a == "eval");
     let water = args.get(2).is_some_and(|a| a == "water");
+    if args.get(2).is_some_and(|a| a == "power") {
+        // Phase 196: the energy tech-up probe.
+        return crate::skirmish_ai::power_probe::cmd(args, options);
+    }
     let mut c = Common {
         game_dir: None,
         maps: "SCMP_001,SCMP_002,SCMP_005,SCMP_009,SCMP_014".into(),
