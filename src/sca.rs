@@ -1192,7 +1192,10 @@ impl UnitRig {
                 c.wheel_bones.push(i);
             }
             // Radar dishes, spinners, turbine blades (never hijack weapon yaw/pitch/recoil bones).
-            if (l.contains("spinner") || l.contains("radar") || l.contains("blade") || l.contains("rotor"))
+            // `blade` / `rotor` only on aircraft: a bulldozer's `blade` is no propeller.
+            if (l.contains("spinner")
+                || l.contains("radar")
+                || (is_air && (l.contains("blade") || l.contains("rotor"))))
                 && !c.yaw_bones.contains(&i)
                 && !c.pitch_bones.contains(&i)
             {
@@ -2146,6 +2149,20 @@ mod tests {
         );
         row.detect_procedural_bones(false, false, false, false, true);
         assert!(row.controls.wheel_bones.is_empty());
+        // A dozer's `blade` is no propeller (Rustborn bulldozer); an aircraft's still spins.
+        let dozer = || {
+            UnitRig::new(
+                vec![mk("root", -1, [0.0; 3], [0.0; 3]), mk("blade", 0, [0.0, 0.2, 0.6], [0.0, 0.2, 0.6])],
+                [0.0; 3],
+                1.0,
+            )
+        };
+        let mut land = dozer();
+        land.detect_procedural_bones(false, false, false, false, true);
+        assert!(land.controls.spinner_bones.is_empty());
+        let mut air = dozer();
+        air.detect_procedural_bones(true, false, false, false, false);
+        assert_eq!(air.controls.spinner_bones, vec![1]);
         assert_eq!(rig.controls.spinner_bones, vec![4]);
         assert_eq!(rig.controls.door_bones, vec![(5, -1.0)]);
         assert_eq!(rig.controls.transport_attach_bones, vec![(6, 2)]);

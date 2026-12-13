@@ -15061,13 +15061,22 @@ case in `idle_bones_spin_turn_and_slide_on_their_own_clocks`. Not verified: the 
 match, and that FA's offsets are metres along the bone's own axes (taken from the sizes: 0.6
 against a 2.2 m tall UEB1105; a wrong axis would show as tanks sliding sideways).
 
-**Open from the same report: "spinning error again there by one unit"** (screenshot of a
-teal vehicle with a long dark part swung across it). The unit is not identified yet; the
-owner is asked for its name. Eleven FA mobile units still get the name-based spin (UAL0208,
-UAL0309, UEL0307, UES0103, UES0201, UES0202, UES0203, UES0302, URL0101, URS0103, XRS0205);
-their scripts differ from it (UAL0208, UAL0309, UES0203 and XRS0205 never turn the bone;
-UES0201 / UES0202 swing one about x; speeds 45–360°/s). Follow-up: run the Phase 179
-extractor over mobile units too and drop the name rule.
+**Fourth item, same report: "spinning error again there by one unit" — the Rustborn
+bulldozer.** Its rig has a bone named `blade` (the dozer blade). The Phase 61 name rule
+spins every `blade` / `rotor` bone about local Y, so the blade turned like a propeller.
+The rule now takes `blade` / `rotor` only on aircraft (`sca::detect_procedural_bones`);
+`spinner` / `radar` names are unchanged. Test: the dozer case in the procedural-bone test.
+Not verified in a match.
+
+Left open by this report:
+- Eleven FA mobile units still get the name-based spin (UAL0208, UAL0309, UEL0307, UES0103,
+  UES0201, UES0202, UES0203, UES0302, URL0101, URS0103, XRS0205); their scripts differ from
+  it (UAL0208, UAL0309, UES0203 and XRS0205 never turn the bone; UES0201 / UES0202 swing one
+  about x; speeds 45–360°/s). Follow-up: run the Phase 179 extractor over mobile units too
+  and drop the name rule.
+- 76 content blueprints carry `TurretBoneYaw = 'body'` (generator default,
+  `gen_rustborn_units.py`), the bulldozer among them although its rig has a `turret` bone.
+  Check whether the whole hull slews to aim on any of them.
 
 ### Phase 202 — Build looks by FA data: Seraphim, and Aeon rising from the pool (planned; presentation only)
 
