@@ -2256,6 +2256,9 @@ pub(crate) fn build_skirmish_render_frame_ex(
         if let Some(ref job) = u.build
             && (u.role.is_builder() || u.role.is_factory())
             && !view.has_effect_library()
+            // Phase 191: content builders draw their faction's own effect (render_prep).
+            && crate::construction_style::style_for(world, u.army, &u.type_id)
+                == crate::construction_style::ConstructionStyle::Fa
         {
             let (bx, bz) = if u.role.is_factory() && u.speed > 0 {
                 (wx, wz)

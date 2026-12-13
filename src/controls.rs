@@ -624,7 +624,9 @@ pub fn unit_pick_half_px(
     if camera.distance >= crate::strategic_icons::FA_ICON_FADE_IN_ZOOM
         && let Some(t) = session.world.catalog().get(&u.type_id)
     {
-        let spec = crate::strategic_icons::parse_name(&t.strategic_icon)
+        // Phase 191: content units draw their classified symbol (their catalog name is only
+        // the role fallback), so they are picked by that symbol's size too.
+        let spec = crate::strategic_icons::parse_name(&crate::strategic_icons::icon_name_for(t, None))
             .unwrap_or_else(|| crate::strategic_icons::classify(t, None));
         let (iw, ih) = spec.drawn_size(session.selected.contains(&u.id));
         best = best.max(iw.max(ih) * 0.5);

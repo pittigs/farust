@@ -94,6 +94,10 @@ pub struct Slot {
     pub ai: u8,
     /// Phase 171: army colour index 0..8, unique among active slots.
     pub color: u8,
+    /// Phase 191: the slot names a faction this game does not have (a saved or received
+    /// setup from a session with another mod set): index into [`LobbyState::unavailable`].
+    /// Shown on the slot; START stays off until the faction is available or changed.
+    pub missing: Option<u8>,
 }
 
 /// Phase 171: team presets shared by skirmish, MP lobby and tournament setup.
@@ -280,15 +284,40 @@ impl LobbyLaunch {
     }
 }
 
+/// Phase 191: the faction keys the pre-191 `v1` setup form indexed: the FA four in lobby
+/// order, then the bundled content package's factions in their `LobbyOrder` (the only mod
+/// factions a v1 setup could hold in practice). An index past this list cannot be recovered
+/// and becomes `#<index>` (shown as a missing faction).
+pub const LEGACY_FACTION_ORDER: [&str; 7] = ["uef", "aeon", "cybran", "seraphim", "bloom", "lattice", "rustborn"];
+
+/// Phase 191: the key a `v1` faction index stood for (see [`LEGACY_FACTION_ORDER`]).
+pub fn legacy_faction_key(index: usize) -> String {
+    LEGACY_FACTION_ORDER.get(index).map_or_else(|| format!("#{index}"), |k| (*k).to_string())
+}
+
 /// Phase 171: a named/saved setup (map + slots + seed) stored in settings.
 /// Settings API: `Settings.last_skirmish` holds the last setup and
 /// `Settings.skirmish_presets` holds `name=encoded;...`; both use this encoding:
-/// `v1|map|seed|spot:kind:faction:team:ai:color,...` (kind h/a/o/c).
+/// `v2|map|seed|kind:faction:team:ai:color,...` (kind h/a/o/c; Phase 191: `faction` is the
+/// faction key, e.g. `bloom`). The Phase 171 `v1` form stored the faction's index in the
+/// lobby list, which depends on the enabled mods; it is still read
+/// ([`LEGACY_FACTION_ORDER`]) and settings schema 20 rewrites it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SavedSetup {
     pub map_id: String,
     pub seed: u64,
+    /// Slot kind, team, AI and colour (`faction` / `missing` are not stored: see `factions`).
     pub slots: Vec<Slot>,
+    /// Phase 191: faction key per slot.
+    pub factions: Vec<String>,
+}
+
+/// A faction key as stored in a setup (no separators of the encoding).
+fn clean_key(k: &str) -> String {
+    k.chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '#'))
+        .collect::<String>()
+        .to_ascii_lowercase()
 }
 
 impl SavedSetup {
@@ -296,27 +325,34 @@ impl SavedSetup {
         let slots: Vec<String> = self
             .slots
             .iter()
-            .map(|s| {
+            .enumerate()
+            .map(|(i, s)| {
                 let k = match s.kind {
                     SlotKind::Human => "h",
                     SlotKind::Ai => "a",
                     SlotKind::Open => "o",
                     SlotKind::Closed => "c",
                 };
-                format!("{k}:{}:{}:{}:{}", s.faction, s.team, s.ai, s.color)
+                let f = self.factions.get(i).map(|f| clean_key(f)).unwrap_or_else(|| FACTIONS[0].into());
+                format!("{k}:{f}:{}:{}:{}", s.team, s.ai, s.color)
             })
             .collect();
-        format!("v1|{}|{}|{}", self.map_id.replace('|', ""), self.seed, slots.join(","))
+        format!("v2|{}|{}|{}", self.map_id.replace('|', ""), self.seed, slots.join(","))
     }
+
+    /// Reads the `v2` (faction keys) and the Phase 171 `v1` (faction indices) form.
     pub fn decode(text: &str) -> Option<Self> {
         let mut p = text.trim().split('|');
-        if p.next()? != "v1" {
-            return None;
-        }
+        let legacy = match p.next()? {
+            "v1" => true,
+            "v2" => false,
+            _ => return None,
+        };
         let map_id = p.next()?.to_string();
         let seed: u64 = p.next()?.parse().ok()?;
         let raw = p.next().unwrap_or("");
         let mut slots = Vec::new();
+        let mut factions = Vec::new();
         if !raw.is_empty() {
             for part in raw.split(',') {
                 let f: Vec<&str> = part.split(':').collect();
@@ -329,16 +365,28 @@ impl SavedSetup {
                     "c" => SlotKind::Closed,
                     _ => SlotKind::Open,
                 };
+                let key = if legacy { legacy_faction_key(f[1].parse().ok()?) } else { clean_key(f[1]) };
+                if key.is_empty() {
+                    return None;
+                }
+                factions.push(key);
                 slots.push(Slot {
                     kind,
-                    faction: f[1].parse().ok()?,
+                    faction: 0,
                     team: f[2].parse().ok()?,
                     ai: f[3].parse().ok()?,
                     color: f[4].parse().ok()?,
+                    missing: None,
                 });
             }
         }
-        Some(Self { map_id, seed, slots })
+        Some(Self { map_id, seed, slots, factions })
+    }
+
+    /// Phase 191: `text` in the `v2` form (a `v1` setup rewritten with
+    /// [`LEGACY_FACTION_ORDER`]); `None` when it is not a setup.
+    pub fn upgrade_text(text: &str) -> Option<String> {
+        Self::decode(text).map(|s| s.encode())
     }
 }
 
@@ -434,6 +482,9 @@ pub struct LobbyState {
     game_dir: PathBuf,
     /// Phase 102: random map generator settings.
     pub random: RandomMapCfg,
+    /// Phase 191: faction keys named by a restored setup that this game does not have
+    /// ([`Slot::missing`] indexes this list).
+    pub unavailable: Vec<String>,
 }
 
 impl LobbyState {
@@ -475,6 +526,7 @@ impl LobbyState {
             previews: HashMap::new(),
             game_dir: game_dir.to_path_buf(),
             random: RandomMapCfg::default(),
+            unavailable: Vec::new(),
         };
         if !s.maps.is_empty() {
             s.select_map(selected);
@@ -503,6 +555,7 @@ impl LobbyState {
                 team: i as u8,
                 ai: 1, // Normal
                 color: i as u8 % 8,
+                missing: None,
             });
         }
         self.slots.truncate(n);
@@ -539,7 +592,13 @@ impl LobbyState {
                 self.slots[i].kind = next;
             }
             LobbyAction::CycleFaction(i) => {
-                self.slots[i].faction = (self.slots[i].faction + 1) % self.factions.len().max(1);
+                // Phase 191: a slot whose faction was missing starts over at the first one.
+                if self.slots[i].missing.take().is_some() {
+                    self.slots[i].faction = 0;
+                } else {
+                    self.slots[i].faction = (self.slots[i].faction + 1) % self.factions.len().max(1);
+                }
+                self.refresh_missing_notice();
             }
             LobbyAction::CycleTeam(i) => {
                 let n = self.slots.len() as u8;
@@ -589,7 +648,9 @@ impl LobbyState {
                     random_factions(self.slots.len(), self.factions.len().max(1), self.seed ^ (self.selected as u64));
                 for (i, s) in self.slots.iter_mut().enumerate() {
                     s.faction = f[i];
+                    s.missing = None;
                 }
+                self.refresh_missing_notice();
             }
             LobbyAction::ToggleGrid => self.grid_view = !self.grid_view,
             LobbyAction::ToggleFavourite => {
@@ -741,11 +802,43 @@ impl LobbyState {
     }
 
     /// Phase 171: current setup for settings (`last_skirmish` / presets / Rematch).
+    /// Phase 191: factions by key (a still-missing faction keeps its key).
     pub fn saved_setup(&self) -> SavedSetup {
-        SavedSetup { map_id: self.map().id.clone(), seed: self.seed, slots: self.slots.clone() }
+        let factions = self.slots.iter().map(|s| self.slot_faction_key(s)).collect();
+        let slots = self.slots.iter().map(|s| Slot { faction: 0, missing: None, ..*s }).collect();
+        SavedSetup { map_id: self.map().id.clone(), seed: self.seed, slots, factions }
+    }
+
+    /// Phase 191: the faction key slot `s` stands for (its missing key, else its list entry).
+    pub fn slot_faction_key(&self, s: &Slot) -> String {
+        if let Some(k) = s.missing.and_then(|m| self.unavailable.get(usize::from(m))) {
+            return k.clone();
+        }
+        self.factions.get(s.faction).map(|(k, _)| k.clone()).unwrap_or_else(|| FACTIONS[0].into())
+    }
+
+    /// Phase 191: points slot `i` at faction `key`; an unavailable key marks the slot missing
+    /// (never silently another faction).
+    fn set_slot_faction_key(&mut self, i: usize, key: &str) {
+        if let Some(idx) = self.factions.iter().position(|(k, _)| k.eq_ignore_ascii_case(key)) {
+            self.slots[i].faction = idx;
+            self.slots[i].missing = None;
+        } else {
+            let m = match self.unavailable.iter().position(|k| k.eq_ignore_ascii_case(key)) {
+                Some(m) => m,
+                None => {
+                    self.unavailable.push(key.to_ascii_lowercase());
+                    self.unavailable.len() - 1
+                }
+            };
+            self.slots[i].faction = 0;
+            self.slots[i].missing = Some(m.min(u8::MAX as usize) as u8);
+        }
     }
 
     /// Phase 171: restore a saved setup (map selected if present, slots resized to it).
+    /// Phase 191: factions are matched by key; a faction this game does not have marks its
+    /// slot missing and sets the notice ([`Self::missing_notice`]).
     pub fn apply_saved(&mut self, s: &SavedSetup) {
         if let Some(i) = self.maps.iter().position(|m| m.id.eq_ignore_ascii_case(&s.map_id)) {
             self.select_map(i);
@@ -753,8 +846,71 @@ impl LobbyState {
         self.seed = s.seed;
         for (i, slot) in s.slots.iter().enumerate() {
             if i < self.slots.len() {
-                self.slots[i] = *slot;
+                self.slots[i] = Slot { faction: 0, missing: None, ..*slot };
+                let key = s.factions.get(i).cloned().unwrap_or_else(|| FACTIONS[0].into());
+                self.set_slot_faction_key(i, &key);
             }
+        }
+        self.refresh_missing_notice();
+    }
+
+    /// Phase 191: re-reads the selectable factions (e.g. after the content package was
+    /// enabled) keeping every slot's faction by key; missing factions that are available now
+    /// are resolved.
+    pub fn refresh_factions(&mut self, entries: Vec<(String, String)>) {
+        if entries.is_empty() {
+            return;
+        }
+        let keys: Vec<String> = self.slots.iter().map(|s| self.slot_faction_key(s)).collect();
+        self.factions = entries;
+        for (i, k) in keys.iter().enumerate() {
+            self.set_slot_faction_key(i, k);
+        }
+        self.refresh_missing_notice();
+    }
+
+    /// Phase 191: the keys of the missing factions of the slots that play (in slot order).
+    pub fn missing_factions(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for s in self.slots.iter().filter(|s| !matches!(s.kind, SlotKind::Open | SlotKind::Closed)) {
+            if let Some(k) = s.missing.and_then(|m| self.unavailable.get(usize::from(m)))
+                && !out.contains(k)
+            {
+                out.push(k.clone());
+            }
+        }
+        out
+    }
+
+    /// Phase 191: the one-line notice for the missing factions (`None` when all are there).
+    pub fn missing_notice(&self) -> Option<String> {
+        let missing = self.missing_factions();
+        let (_, package) = missing_faction_label(missing.first()?);
+        let names = missing.iter().map(|k| missing_faction_label(k).0).collect::<Vec<_>>().join(", ");
+        Some(
+            tr(
+                "ui.lobby.missing_faction",
+                "Missing faction: {f} - enable {p} (FACTIONS > SELECT FOR SKIRMISH, or MODS) or pick another faction",
+            )
+            .replace("{f}", &names)
+            .replace("{p}", &package),
+        )
+    }
+
+    /// Shows [`Self::missing_notice`] in the status line, or clears a stale one.
+    fn refresh_missing_notice(&mut self) {
+        let prefix = tr("ui.lobby.missing_faction", "Missing faction: {f}");
+        let prefix = prefix.split("{f}").next().unwrap_or("").to_string();
+        match self.missing_notice() {
+            Some(n) => {
+                self.status = n;
+                self.status_err = true;
+            }
+            None if self.status_err && !prefix.is_empty() && self.status.starts_with(&prefix) => {
+                self.status = tr("ui.lobby.hint2", "Pick a map, set slots and teams - Enter starts - Esc goes back");
+                self.status_err = false;
+            }
+            None => {}
         }
     }
 
@@ -769,8 +925,16 @@ impl LobbyState {
             if s.kind == SlotKind::Human {
                 human = Some(armies.len() as ArmyId);
             }
-            let key = self.factions.get(s.faction).map(|(k, _)| k.clone()).unwrap_or_else(|| FACTIONS[0].into());
-            armies.push((spot, key, s.team));
+            // Phase 191: never another faction in place of a missing one.
+            if s.missing.is_some() {
+                return Err(self.missing_notice().unwrap_or_else(|| self.slot_faction_key(s)));
+            }
+            let Some((key, _)) = self.factions.get(s.faction) else {
+                return Err(
+                    tr("ui.lobby.err_no_faction", "slot {n} has no faction").replace("{n}", &(spot + 1).to_string())
+                );
+            };
+            armies.push((spot, key.clone(), s.team));
             ai_levels.push(s.ai);
         }
         if armies.len() < 2 {
@@ -1236,9 +1400,20 @@ pub fn draw(c: &mut Canvas, state: &LobbyState) {
             }
             LobbyAction::CycleFaction(i) => {
                 let s = state.slots[i];
-                let lbl =
-                    state.factions.get(s.faction).map(|(_, n)| n.clone()).unwrap_or_else(|| faction_label(s.faction));
-                c.dropdown(*r, &lbl, false, WState { disabled: s.kind == SlotKind::Open, ..st });
+                if let Some(key) = s.missing.and_then(|m| state.unavailable.get(usize::from(m))) {
+                    // Phase 191: the saved faction, marked, instead of a silent substitute.
+                    let lbl =
+                        tr("ui.lobby.faction_missing", "{f} (missing)").replace("{f}", &missing_faction_label(key).0);
+                    c.dropdown(*r, &lbl, false, WState { disabled: s.kind == SlotKind::Open, ..st });
+                    c.outline(*r, 2.0, theme::bad());
+                } else {
+                    let lbl = state
+                        .factions
+                        .get(s.faction)
+                        .map(|(_, n)| n.clone())
+                        .unwrap_or_else(|| faction_label(s.faction));
+                    c.dropdown(*r, &lbl, false, WState { disabled: s.kind == SlotKind::Open, ..st });
+                }
             }
             LobbyAction::CycleTeam(i) => {
                 let s = state.slots[i];
@@ -1305,7 +1480,9 @@ pub fn draw(c: &mut Canvas, state: &LobbyState) {
             LobbyAction::SeedUp => c.button(*r, "+", st),
             LobbyAction::SeedRandom => c.button(*r, &tr("ui.lobby.random", "RANDOM"), st),
             LobbyAction::Start => {
-                c.button(*r, &tr("ui.lobby.start_game", "START GAME"), WState { primary: true, ..st })
+                // Phase 191: off while a playing slot's faction is missing.
+                let disabled = !state.missing_factions().is_empty();
+                c.button(*r, &tr("ui.lobby.start_game", "START GAME"), WState { primary: true, disabled, ..st })
             }
             LobbyAction::Back => c.button(*r, &tr("ui.back", "BACK"), st),
             LobbyAction::GenSeedDown => c.button(*r, "-", st),
@@ -1324,6 +1501,38 @@ pub fn draw(c: &mut Canvas, state: &LobbyState) {
     }
     // Phase 176: BACK and FACTIONS sit left of the status (two 160 px buttons).
     c.footer_status_between(&f, 344.0, 230.0, &state.status, if state.status_err { theme::bad() } else { theme::DIM });
+}
+
+/// Phase 191: `(display name, package)` of a faction key this game may not have loaded: the
+/// name and mod from the bundled / installed faction definitions when known, else the key.
+pub fn missing_faction_label(key: &str) -> (String, String) {
+    if let Some(i) = key.strip_prefix('#') {
+        return (
+            tr("ui.lobby.faction_unknown", "faction #{n} of an older save").replace("{n}", i),
+            tr("ui.lobby.its_mod", "its mod"),
+        );
+    }
+    let defs = if cfg!(test) { Vec::new() } else { crate::faction::presentation_registry() };
+    if let Some(d) = defs.iter().find(|d| d.key.eq_ignore_ascii_case(key)) {
+        let pkg = match &d.source {
+            crate::faction::FactionSource::Mod { name, .. } => name.clone(),
+            crate::faction::FactionSource::BuiltIn => tr("ui.lobby.its_mod", "its mod"),
+        };
+        return (d.name.clone(), pkg);
+    }
+    // The bundled factions by key (tests and a missing package folder).
+    let name = match key {
+        "bloom" => "Verdant Bloom".to_string(),
+        "lattice" => "The Lattice".to_string(),
+        "rustborn" => "Rustborn Salvage Fleets".to_string(),
+        k => k.to_string(),
+    };
+    let pkg = if LEGACY_FACTION_ORDER[4..].contains(&key) {
+        "farust-content".to_string()
+    } else {
+        tr("ui.lobby.its_mod", "its mod")
+    };
+    (name, pkg)
 }
 
 /// Display name of lobby faction index `i` (the FA four in [`FACTIONS`] order, then the
@@ -1543,6 +1752,74 @@ mod tests {
         assert_eq!(TeamPreset::TwoVsTwo.teams(4), Some(vec![0, 0, 1, 1]));
         assert_eq!(TeamPreset::MeAiVsAi.teams(3), Some(vec![0, 0, 1]));
         assert_eq!(TeamPreset::Ffa.teams(3), Some(vec![0, 1, 2]));
+    }
+
+    /// Phase 191: the owner's setup (seven factions by v1 index, content package not enabled)
+    /// no longer turns the content factions into UEF: the slots are marked, START refuses with
+    /// a notice naming them, and enabling the package resolves them by key.
+    #[test]
+    fn phase191_missing_faction_is_marked_never_substituted() {
+        let owner = "v1|B|64087|h:0:0:1:0,a:4:1:1:1,a:5:0:1:2,a:6:1:1:3";
+        let saved = SavedSetup::decode(owner).unwrap();
+        assert_eq!(saved.factions, vec!["uef", "bloom", "lattice", "rustborn"]);
+        // v2 round trip, and the upgrade used by settings schema 20.
+        let enc = saved.encode();
+        assert_eq!(enc, "v2|B|64087|h:uef:0:1:0,a:bloom:1:1:1,a:lattice:0:1:2,a:rustborn:1:1:3");
+        assert_eq!(SavedSetup::decode(&enc), Some(saved.clone()));
+        assert_eq!(SavedSetup::upgrade_text(owner).as_deref(), Some(enc.as_str()));
+        assert_eq!(legacy_faction_key(12), "#12");
+
+        // FA-only game: the three content slots are missing, nothing became UEF.
+        let mut s = state();
+        assert_eq!(s.factions.len(), 4, "FA factions only in tests");
+        s.apply_saved(&saved);
+        assert_eq!(s.slots.len(), 4);
+        assert_eq!(s.slots[0].missing, None);
+        assert!(s.slots[1..].iter().all(|x| x.missing.is_some()));
+        assert_eq!(s.missing_factions(), vec!["bloom", "lattice", "rustborn"]);
+        assert!(
+            s.status_err && s.status.contains("Verdant Bloom") && s.status.contains("farust-content"),
+            "{}",
+            s.status
+        );
+        let err = s.apply(LobbyAction::Start);
+        assert!(err.is_none(), "START must not launch");
+        assert!(s.launch().unwrap_err().contains("Verdant Bloom"));
+        // Saving keeps the missing keys (the setup survives a session without the package).
+        assert_eq!(s.saved_setup().factions, saved.factions);
+        // Drawing marks the slots and keeps START (disabled) on screen.
+        let fonts = crate::ui_kit::Fonts::fallback();
+        let store = crate::ui_kit::ImageStore::default();
+        let mut c = Canvas::new(1280.0, 800.0, &fonts, &store, None);
+        draw(&mut c, &s);
+
+        // Picking another faction for a slot clears its mark; a closed slot does not count.
+        s.apply(LobbyAction::CycleFaction(1));
+        assert_eq!(s.slots[1].missing, None);
+        assert_eq!(s.factions[s.slots[1].faction].0, "uef");
+        s.slots[3].kind = SlotKind::Closed;
+        assert_eq!(s.missing_factions(), vec!["lattice"]);
+
+        // The package enabled (Faction Select): the slots resolve by key.
+        let mut entries = s.factions.clone();
+        for (k, n) in [("bloom", "Verdant Bloom"), ("lattice", "The Lattice"), ("rustborn", "Rustborn Salvage Fleets")]
+        {
+            entries.push((k.into(), n.into()));
+        }
+        s.slots[3].kind = SlotKind::Ai;
+        s.refresh_factions(entries);
+        assert!(s.slots.iter().all(|x| x.missing.is_none()));
+        assert!(!s.status_err, "notice cleared: {}", s.status);
+        let l = s.launch().expect("launch");
+        let keys: Vec<&str> = l.armies.iter().map(|a| a.1.as_str()).collect();
+        assert_eq!(keys, vec!["uef", "uef", "lattice", "rustborn"]);
+    }
+
+    #[test]
+    fn phase191_out_of_range_index_is_an_error_not_uef() {
+        let mut s = state();
+        s.slots[1].faction = 99;
+        assert!(s.launch().is_err());
     }
 
     #[test]

@@ -100,12 +100,18 @@ FactionBlueprint {
     Theme = { Primary = '#C04A2A', Border = '#D06F5F', Accent = '#E5A887', PanelBg = '#160C0CE0' },
     Voice = 'ember',              -- your original voice set (§8); an FA key ('uef', ...) reuses FA's
     Effects = 'uef',              -- weapon-effect style: 'uef' | 'cybran' | 'aeon' | 'seraphim'
+    ConstructionStyle = 'Scrap',  -- build-up look: 'Fa' (default) | 'Sprout' | 'Scrap' | 'Facet'
     Ai = { ... },                 -- §6
 }
 ```
 
 - `Theme`: `Primary` (panel tint), `Border`, `Accent` (highlights), `PanelBg` (`#RRGGBBAA`)
   recolour the HUD and the Faction Select screen for players of your faction.
+- `ConstructionStyle` (display only) picks how the faction's structures and factory-built
+  units appear while being built, and what its builders draw. `Sprout`: roots, stalk, then the
+  plates unfold, with sap tendrils. `Scrap`: girder cage, then welded plates, with a welding
+  arc. `Facet`: crystal fills a lattice wireframe from the core, with light threads. `Fa` (or
+  no key) keeps FA's per-family look. `farust construction snapshot --factions KEY` renders it.
 - Optional `Base = 'uef'` inherits every unset roster slot, AI table, theme, voice, effects and
   mechanic from an FA faction; `Reskin`, `Units` and `Names` build a faction out of re-skinned
   FA units without new blueprints. See FACTIONS.md "Faction definition files".

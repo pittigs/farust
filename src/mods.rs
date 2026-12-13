@@ -518,9 +518,31 @@ pub fn discover_in(root: &Path) -> Vec<(PathBuf, Result<Mod, String>)> {
 }
 
 /// Resolves a `--mod` spec: an existing directory, or a folder / mod name / uid in [`mods_dir`].
+/// Phase 191: else the bundled content package ([`crate::faction::default_content_dir`]) when
+/// the spec names it (its uid or name) or is a directory path that no longer exists whose
+/// folder name is the bundled package's uid (a settings file from a deleted checkout).
 pub fn resolve(spec: &str) -> Result<Mod, String> {
     resolve_in(spec, &mods_dir())
+        .or_else(|e| resolve_bundled(spec, crate::faction::default_content_dir().as_deref()).ok_or(e))
         .map_err(|_| format!("mod '{spec}' not found (not a directory, nor a mod in {})", mods_dir().display()))
+}
+
+/// Phase 191: the bundled package at `bundled` when `spec` stands for it (see [`resolve`]).
+pub fn resolve_bundled(spec: &str, bundled: Option<&Path>) -> Option<Mod> {
+    let m = Mod::load_dir(bundled?).ok()?;
+    let p = Path::new(spec);
+    let stale_path = (p.is_absolute() || spec.contains(['/', '\\']))
+        && !p.is_dir()
+        && p.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(&m.uid));
+    (stale_path || spec.eq_ignore_ascii_case(&m.uid) || spec.eq_ignore_ascii_case(&m.name)).then_some(m)
+}
+
+/// Phase 191: whether `m` is the bundled content package (same uid as the package that
+/// [`crate::faction::default_content_dir`] finds).
+pub fn is_bundled(m: &Mod) -> bool {
+    crate::faction::default_content_dir()
+        .and_then(|d| Mod::load_dir(&d).ok())
+        .is_some_and(|b| b.uid.eq_ignore_ascii_case(&m.uid))
 }
 
 /// Phase 87: [`resolve`] against an explicit mods folder (a directory, or a folder name / mod
@@ -909,6 +931,11 @@ pub fn decode_identities(data: &[u8], pos: &mut usize) -> Result<Vec<ModIdentity
 /// Canonical spec to store in `settings.ini` for `m` (`uid` when discoverable in
 /// [`mods_dir`], otherwise its directory path or fallback spec).
 pub fn canonical_spec_for(m: &Mod, fallback: &str) -> String {
+    // Phase 191: the bundled package by uid (it moves with the install / checkout; an
+    // absolute path into one checkout breaks once that folder is gone).
+    if is_bundled(m) {
+        return m.uid.clone();
+    }
     let md = mods_dir();
     if let Some(ref d) = m.dir
         && d.starts_with(&md)
@@ -1462,5 +1489,18 @@ mod tests {
         assert_ne!(h_stock, h_mod, "modded weapon override must change sim hash");
         assert!(enemy_dead_mod, "modded heavy weapon should destroy enemy quickly");
         let _ = enemy_dead_stock;
+    }
+    /// Phase 191: a settings path into a deleted checkout falls back to the bundled package
+    /// (same uid) instead of dropping every mod; other missing paths still fail.
+    #[test]
+    fn stale_content_path_falls_back_to_the_bundled_package() {
+        let bundled = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("content/farust-content");
+        let gone = "/nonexistent/worktrees/farust/merge-overnight/content/farust-content";
+        let m = resolve_bundled(gone, Some(&bundled)).expect("stale path -> bundled");
+        assert_eq!(m.uid, "farust-content");
+        assert!(resolve_bundled("farust-content", Some(&bundled)).is_some(), "by uid");
+        assert!(resolve_bundled("/nonexistent/other-mod", Some(&bundled)).is_none());
+        assert!(resolve_bundled("heavy-armor", Some(&bundled)).is_none());
+        assert!(resolve_bundled(gone, None).is_none());
     }
 }

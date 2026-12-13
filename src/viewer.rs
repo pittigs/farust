@@ -172,7 +172,9 @@ pub(crate) fn scene_variant_sources(
 ) -> (std::borrow::Cow<'static, str>, std::borrow::Cow<'static, str>, std::borrow::Cow<'static, str>) {
     let (t, i, d) = shadow_variant_sources(enabled);
     // Phase 188: content-unit rim light and tread UV scroll on top of the dither.
-    (t, std::borrow::Cow::Owned(crate::content_look::rim_variant(&crate::mesh_lod::dither_variant(&i))), d)
+    // Phase 191: the content factions' construction looks on top of both.
+    let i = crate::content_look::rim_variant(&crate::mesh_lod::dither_variant(&i));
+    (t, std::borrow::Cow::Owned(crate::construction_style::construction_variant(&i)), d)
 }
 
 #[repr(C)]
@@ -1898,6 +1900,11 @@ pub(crate) struct GpuSceneResources {
     uniform_only_bg: wgpu::BindGroup,
     vfx_bgl: wgpu::BindGroupLayout,
     vfx_bind_group: wgpu::BindGroup,
+    /// Phase 191: the FA effect texture array was uploaded into these resources (a renderer
+    /// sharing a unit cache with an earlier one still needs its own upload).
+    vfx_array_set: bool,
+    /// Phase 191: the strategic icon atlas was uploaded into these resources.
+    strat_icons_set: bool,
 
     post_single_bgl: wgpu::BindGroupLayout,
     tonemap_bgl: wgpu::BindGroupLayout,
@@ -4913,6 +4920,8 @@ impl GpuSceneResources {
             uniform_only_bg,
             vfx_bgl,
             vfx_bind_group,
+            vfx_array_set: false,
+            strat_icons_set: false,
             post_single_bgl,
             tonemap_bgl,
             post_uniform_buf,
@@ -5895,6 +5904,11 @@ impl GpuSceneResources {
             height,
             layers,
         );
+        self.vfx_array_set = true;
+    }
+
+    pub(crate) fn has_vfx_texture_array(&self) -> bool {
+        self.vfx_array_set
     }
 
     #[allow(dead_code)] // the living battlefield uploads segments
@@ -5944,6 +5958,11 @@ impl GpuSceneResources {
             img,
             "strat_icons_tex",
         );
+        self.strat_icons_set = true;
+    }
+
+    pub(crate) fn has_strategic_icons_texture(&self) -> bool {
+        self.strat_icons_set
     }
 
     pub(crate) fn set_hud_strategic_icons(&mut self, device: &wgpu::Device, verts: &[HudVertex], indices: &[u32]) {
