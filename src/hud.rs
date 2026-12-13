@@ -2863,7 +2863,7 @@ fn build_hud_geometry_layers(
         if let MatchMenu::Score { series } = &session.menu {
             let rows = session.stats.rows(&session.world);
             let ty = py + 48.0;
-            let hdr = format!(
+            let mut hdr = format!(
                 "{:<10} {:>5} {:>5} {:>5} {:>7} {:>7} {:>7} {:>4}",
                 crate::loc::tr("hud.score.col_army", "ARMY"),
                 crate::loc::tr("hud.score.col_built", "BUILT"),
@@ -2874,6 +2874,15 @@ fn build_hud_geometry_layers(
                 crate::loc::tr("hud.score.col_energy", "ENGY+"),
                 "APM"
             );
+            // Phase 195: given / received through team sharing, only when anyone shared.
+            let shared = rows.iter().any(|r| r.shared_any());
+            if shared {
+                hdr.push_str(&format!(
+                    " {:>13} {:>13}",
+                    crate::loc::tr("hud.score.col_share_m", "MASS -/+"),
+                    crate::loc::tr("hud.score.col_share_e", "ENGY -/+")
+                ));
+            }
             hud_audit_set_bounds(Some(Rect::new(px + 18.0, ty, (pw - 36.0).max(4.0), 20.0)));
             draw_label(
                 &mut fg_v,
@@ -2894,10 +2903,14 @@ fn build_hud_geometry_layers(
                 let rgb = army_rgb(&session.world, r.army);
                 push_rect(&mut fg_v, &mut fg_i, px + 18.0, ry + 2.0, 8.0, 12.0, [rgb[0], rgb[1], rgb[2], 1.0], w, h);
                 let nm: String = r.name.chars().take(9).collect();
-                let line = format!(
+                let mut line = format!(
                     "{:<10} {:>5} {:>5} {:>5} {:>7} {:>7} {:>7} {:>4.0}",
                     nm, r.built, r.lost, r.kills, r.damage, r.mass_collected, r.energy_collected, r.apm
                 );
+                if shared {
+                    let gr = |k: usize| format!("-{}/+{}", r.shared_given[k], r.shared_received[k]);
+                    line.push_str(&format!(" {:>13} {:>13}", gr(0), gr(1)));
+                }
                 let col = if r.defeated { [0.62, 0.66, 0.72, 1.0] } else { [0.92, 0.96, 1.0, 1.0] };
                 hud_audit_set_bounds(Some(Rect::new(px + 30.0, ry, (pw - 48.0).max(4.0), 22.0)));
                 draw_label(

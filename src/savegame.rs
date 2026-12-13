@@ -885,6 +885,43 @@ mod tests {
         assert_eq!(again.replay.commands.len(), orig.build_save("TEST", "Test").unwrap().replay.commands.len());
     }
 
+    /// Phase 195: a save carries team-share settings and totals. Saves are replays, the
+    /// `SetShare` commands are in the command stream and the percentages are in the state
+    /// hash, so no save-format change is needed: loading re-simulates to the same shares.
+    #[test]
+    fn save_load_restores_team_shares() {
+        use crate::sim::SCALE;
+        use crate::skirmish::team_share::SHARE_ENERGY;
+        let setups = [
+            ArmySetup { name: "A".into(), faction: 0, start: (50 * SCALE, 50 * SCALE), team: 0 },
+            ArmySetup { name: "B".into(), faction: 1, start: (80 * SCALE, 50 * SCALE), team: 0 },
+            ArmySetup { name: "C".into(), faction: 0, start: (200 * SCALE, 200 * SCALE), team: 1 },
+        ];
+        let mk = || {
+            let mass = vec![(40 * SCALE, 40 * SCALE), (210 * SCALE, 210 * SCALE)];
+            let grid = crate::pathfinding::PathGrid::new(64, 64, 4 * SCALE);
+            let cat = crate::skirmish::tests::test_catalog();
+            Skirmish::new(cat, grid, (256 * SCALE, 256 * SCALE), mass, &setups, 31).unwrap()
+        };
+        let mut orig = PlaySession::new(mk(), 0, false, 1);
+        run(&mut orig, 30);
+        orig.world.issue(0, Command::SetShare { to: 1, resource: SHARE_ENERGY, pct: 35 });
+        run(&mut orig, 200);
+        assert_eq!(orig.world.team_shares().pct_of(0, 1, SHARE_ENERGY), 35);
+        let save = orig.build_save("TEST", "Test").unwrap();
+        assert!(save.replay.commands.iter().any(|c| matches!(c.command, Command::SetShare { pct: 35, .. })));
+        let decoded = SaveGame::from_bytes(&save.to_bytes()).unwrap();
+        let mut loaded = decoded.into_session(mk()).unwrap();
+        let res = loop {
+            if let Some(r) = loaded.pump_load(Duration::from_millis(50)) {
+                break r;
+            }
+        };
+        assert!(res.verified(), "{res:?}");
+        assert_eq!(loaded.world.team_shares(), orig.world.team_shares());
+        assert_eq!(loaded.world.state_hash(), orig.world.state_hash());
+    }
+
     #[test]
     fn plain_replay_loads_and_hands_army_zero_to_the_player() {
         let mut orig = PlaySession::new(test_world(77), 0, true, 1);

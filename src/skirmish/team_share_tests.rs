@@ -218,3 +218,31 @@ fn stores_never_go_negative_under_heavy_spending() {
         assert!(w.armies().iter().all(|a| a.mass >= 0 && a.energy >= 0));
     }
 }
+
+/// The end-of-match score rows report each army's given / received totals (whole units),
+/// straight from the sim's counters, and flag only the armies that shared.
+#[test]
+fn score_rows_report_given_and_received() {
+    let mut w = world();
+    w.issue(0, Command::SetShare { to: 1, resource: SHARE_MASS, pct: 50 });
+    w.issue(3, Command::SetShare { to: 0, resource: SHARE_ENERGY, pct: 20 });
+    for _ in 0..200 {
+        w.step();
+    }
+    let rows = crate::stats::ScoreSampler::default().rows(&w);
+    let ts = w.team_shares();
+    for r in &rows {
+        let (gm, rm) = ts.totals(r.army, SHARE_MASS);
+        let (ge, re) = ts.totals(r.army, SHARE_ENERGY);
+        assert_eq!(r.shared_given, [gm / SCALE, ge / SCALE]);
+        assert_eq!(r.shared_received, [rm / SCALE, re / SCALE]);
+    }
+    assert!(rows[0].shared_given[0] > 0 && rows[0].shared_received[1] > 0);
+    assert!(rows[1].shared_received[0] > 0 && rows[3].shared_given[1] > 0);
+    assert!(!rows[2].shared_any(), "the enemy neither gave nor received");
+    // Conservation over the whole match.
+    let sum = |f: fn(&crate::stats::ScoreRow) -> [i64; 2]| rows.iter().map(|r| f(r)[0] + f(r)[1]).sum::<i64>();
+    let (gm, rm) = (ts.given.iter().map(|g| g[0]).sum::<i64>(), ts.received.iter().map(|g| g[0]).sum::<i64>());
+    assert_eq!(gm, rm);
+    assert!(sum(|r| r.shared_given) > 0 && sum(|r| r.shared_received) > 0);
+}
