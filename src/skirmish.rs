@@ -59,6 +59,8 @@ pub mod layers;
 mod movement_tests;
 #[cfg(test)]
 mod parity152_tests;
+#[cfg(test)]
+mod pathing190_tests;
 pub mod salvage;
 #[cfg(test)]
 mod salvage_tests;
@@ -100,6 +102,9 @@ pub const FORMATION_SPACING: i64 = 3 * SCALE;
 pub const FORMATION_PACE_REACH_SPACINGS: i64 = 12;
 /// ... and only while it still has at least this many spacings of route ahead.
 pub const FORMATION_PACE_ROUTE_SPACINGS: i64 = 10;
+/// Phase 190 (rules 35): ground units keep their centre at least `min(radius, this)` outside
+/// a structure's or construction site's FA `Footprint` box.
+pub const FOOTPRINT_CLEARANCE: i64 = SCALE / 2;
 /// Snap radius for placing an extractor onto a mass marker or hydro onto hydro marker (milli).
 pub const MASS_SNAP: i64 = 8 * SCALE;
 /// Energy cost of one ACU Overcharge shot (5000 energy in FA).
@@ -1061,6 +1066,16 @@ impl RectBox {
         x >= self.x0 && x <= self.x1 && z >= self.z0 && z <= self.z1
     }
 
+    /// Phase 190: true if `(x, z)` lies strictly inside this box (not on its boundary).
+    pub const fn strictly_contains(&self, x: i64, z: i64) -> bool {
+        x > self.x0 && x < self.x1 && z > self.z0 && z < self.z1
+    }
+
+    /// Phase 190: this box grown by `d` on every side.
+    pub const fn expanded(&self, d: i64) -> Self {
+        Self { x0: self.x0 - d, z0: self.z0 - d, x1: self.x1 + d, z1: self.z1 + d }
+    }
+
     /// True if the closed line segment from `a` to `b` intersects this box (UI helper).
     pub fn intersects_segment(&self, a: (i64, i64), b: (i64, i64)) -> bool {
         if self.contains_point(a.0, a.1) || self.contains_point(b.0, b.1) {
@@ -1262,6 +1277,9 @@ pub struct MotionSpec {
     pub bomber: bool,
     /// Blueprint locomotion classification for speed auditing.
     pub motion_kind: MotionKind,
+    /// Phase 190: `Physics.Elevation` of a land hover unit (milli). Render-only: the renderer
+    /// draws hover units this high above the ground; the sim never reads it.
+    pub hover_elevation: i64,
 }
 
 impl MotionSpec {
@@ -1288,6 +1306,7 @@ impl MotionSpec {
                 break_off_trigger: if winged { 15 * SCALE } else { 0 },
                 bomber: false,
                 motion_kind: MotionKind::Air,
+                hover_elevation: 0,
             }
         } else {
             let turn = match domain {
@@ -1312,6 +1331,7 @@ impl MotionSpec {
                 break_off_trigger: 0,
                 bomber: false,
                 motion_kind,
+                hover_elevation: 0,
             }
         }
     }
@@ -1414,6 +1434,7 @@ impl MotionSpec {
                 break_off_trigger,
                 bomber,
                 motion_kind,
+                hover_elevation: 0,
             };
         }
 
@@ -1446,6 +1467,11 @@ impl MotionSpec {
             break_off_trigger: 0,
             bomber: false,
             motion_kind,
+            hover_elevation: if motion_kind == MotionKind::Hover {
+                phys.and_then(|p| p.get_f64("Elevation")).map(|e| q(e.clamp(0.0, 4.0))).unwrap_or(0)
+            } else {
+                0
+            },
         }
     }
 }
@@ -3705,6 +3731,9 @@ pub struct Unit {
     pub shield_refill: bool,
     /// Phase 98: formation this unit marches in (0 = none; see [`crate::formation`]).
     pub formation: u32,
+    /// Phase 190 (rules 35): facing (unit vector x `SCALE`) of the last formation block this
+    /// unit was given a slot in; a group re-ordered within its own block keeps it.
+    pub block_facing: Option<(i64, i64)>,
     /// Phase 98: the end of the current path is the nearest reachable stand-in for an
     /// unreachable `path_goal`.
     path_snap: Option<(i64, i64)>,
@@ -4299,7 +4328,20 @@ pub struct Skirmish {
     /// Phase 28/29: live structures (walls and, since Phase 29, every structure) per
     /// land-grid cell (row-major, `base_grid` layout).
     wall_cells: Vec<u16>,
+    /// Phase 190: cells touched by a live `Role::Wall` section (same layout as `wall_cells`).
+    wall_flags: Vec<bool>,
     walls_dirty: bool,
+    /// Phase 190 (rules 35): FA `Footprint` boxes of live immobile structures and of active
+    /// construction sites (ascending unit / builder id), rebuilt with the wall overlay. Ground
+    /// units never stand inside one ([`Skirmish::resolve_footprints`]).
+    obstacles: Vec<RectBox>,
+    /// Phase 190: the structure (or, for a site, the builder) each obstacle belongs to.
+    obstacle_owner: Vec<UnitId>,
+    /// Phase 190: obstacle indices per land-grid cell their box (plus [`FOOTPRINT_CLEARANCE`])
+    /// touches.
+    obstacle_cells: BTreeMap<u32, Vec<u32>>,
+    /// Phase 190: active construction sites `(builder, type, x, z)` the overlay was built from.
+    site_keys: Vec<(UnitId, String, i64, i64)>,
     /// Set when any structure spawns, upgrades, dies, is reclaimed, moves, or changes army.
     adjacency_dirty: bool,
     /// Fast-path flag: true while any unit has a weapon with `energy_debt > 0`.
@@ -4431,7 +4473,12 @@ impl Skirmish {
             wrecks: BTreeMap::new(),
             projectiles: BTreeMap::new(),
             wall_cells: vec![0; (grid_arc.width as usize) * (grid_arc.height as usize)],
+            wall_flags: Vec::new(),
             walls_dirty: false,
+            obstacles: Vec::new(),
+            obstacle_owner: Vec::new(),
+            obstacle_cells: BTreeMap::new(),
+            site_keys: Vec::new(),
             adjacency_dirty: false,
             weapon_charge_active: false,
             grid: Arc::clone(&grid_arc),
@@ -5358,6 +5405,17 @@ impl Skirmish {
         self.wall_cells.get((cz as usize) * (g.width as usize) + cx as usize).is_some_and(|&c| c > 0)
     }
 
+    /// Phase 190: whether a live `Role::Wall` section touches the grid cell containing `p`
+    /// ([`Skirmish::is_wall_cell`] counts every structure).
+    fn is_true_wall_cell(&self, p: (i64, i64)) -> bool {
+        let g = &self.base_grid;
+        if p.0 < 0 || p.1 < 0 {
+            return false;
+        }
+        let (cx, cz) = g.world_to_cell(p.0, p.1);
+        self.wall_flags.get((cz as usize) * (g.width as usize) + cx as usize).is_some_and(|&c| c)
+    }
+
     /// Phase 28: number of grid cells currently blocked by walls.
     pub fn wall_cell_count(&self) -> usize {
         self.wall_cells.iter().filter(|&&c| c > 0).count()
@@ -5372,26 +5430,216 @@ impl Skirmish {
         g
     }
 
-    /// Phase 28: re-derives the wall overlay from live `Role::Wall` units when a wall was
-    /// spawned or died. On change, the land / amphibious grids are re-stamped, flow fields
-    /// and cached paths are dropped (so movers re-route around the new layout), and ground
-    /// units standing on a freshly walled cell are pushed to the nearest open cell.
-    /// A no-op (no hash-visible side effects) when the wall layout is unchanged.
+    /// Phase 190: FA `Footprint` half-extents of `t` (`Footprint.SizeX/SizeZ`, at least one
+    /// build cell): the box a structure (or its construction site) occupies for movement.
+    pub fn fa_footprint_half(t: &UnitType) -> (i64, i64) {
+        ((t.footprint_cells.0.max(1) as i64) * SCALE / 2, (t.footprint_cells.1.max(1) as i64) * SCALE / 2)
+    }
+
+    /// Phase 190: active construction sites `(builder, type, x, z)`: builders whose front order
+    /// is the `Build` of an immobile structure they have started (ascending builder id).
+    fn active_sites(&self) -> Vec<(UnitId, String, i64, i64)> {
+        self.units
+            .values()
+            .filter(|u| u.build.is_some() && u.alive && u.carried_by.is_none())
+            .filter_map(|u| {
+                let j = u.build.as_ref()?;
+                if !matches!(u.orders.front(), Some(UnitOrder::Build { .. })) {
+                    return None;
+                }
+                let t = self.catalog.get(&j.unit_type)?;
+                (t.role.is_structure() && t.speed_per_tick == 0).then(|| (u.id, j.unit_type.clone(), j.x, j.y))
+            })
+            .collect()
+    }
+
+    /// Phase 190: the obstacle boxes (with `clearance`) containing `p` strictly, by index.
+    fn obstacles_at(&self, p: (i64, i64), clearance: i64) -> impl Iterator<Item = usize> + '_ {
+        let g = &self.base_grid;
+        let key = if p.0 < 0 || p.1 < 0 || p.0 > self.size.0 || p.1 > self.size.1 {
+            None
+        } else {
+            let (cx, cz) = g.world_to_cell(p.0, p.1);
+            Some(cz * g.width + cx)
+        };
+        key.and_then(|k| self.obstacle_cells.get(&k))
+            .into_iter()
+            .flatten()
+            .map(|&i| i as usize)
+            .filter(move |&i| self.obstacles[i].expanded(clearance).strictly_contains(p.0, p.1))
+    }
+
+    /// Phase 190: the terrain-only grid of `layer` (no structures stamped).
+    fn base_layer_grid(&self, layer: NavLayer) -> &PathGrid {
+        match layer {
+            NavLayer::Land => &self.base_grid,
+            NavLayer::Amphibious => &self.base_amphib,
+            NavLayer::Naval => &self.base_naval,
+            NavLayer::Hover => &self.base_hover,
+        }
+    }
+
+    /// Phase 190: nearest point on the edge of `b` (grown by `clearance`) for a unit at `p`
+    /// inside it that is on the map, on open terrain of `layer` and outside every other
+    /// obstacle; faces by distance, ties west, east, north, south. `None` if all four fail.
+    fn footprint_exit(
+        &self,
+        p: (i64, i64),
+        b: RectBox,
+        clearance: i64,
+        layer: Option<NavLayer>,
+    ) -> Option<(i64, i64)> {
+        let e = b.expanded(clearance);
+        let mut faces = [
+            (p.0 - e.x0, (e.x0, p.1)),
+            (e.x1 - p.0, (e.x1, p.1)),
+            (p.1 - e.z0, (p.0, e.z0)),
+            (e.z1 - p.1, (p.0, e.z1)),
+        ];
+        faces.sort_by_key(|f| f.0);
+        faces.into_iter().map(|(_, q)| q).find(|&q| {
+            q.0 >= 0
+                && q.1 >= 0
+                && q.0 <= self.size.0
+                && q.1 <= self.size.1
+                && layer.is_none_or(|l| {
+                    let g = self.base_layer_grid(l);
+                    let c = g.world_to_cell(q.0, q.1);
+                    !g.is_blocked(c.0, c.1)
+                })
+                && self.obstacles_at(q, clearance).next().is_none()
+        })
+    }
+
+    /// Phase 190 (rules 35): a ground unit whose centre stands inside a structure's or
+    /// construction site's FA `Footprint` (grown by `min(radius, FOOTPRINT_CLEARANCE)`) is
+    /// pushed to the nearest free edge of that box, like FA pushes units off a building that is
+    /// placed on them. Ascending unit id; inert without structures.
+    fn resolve_footprints(&mut self) {
+        if self.obstacles.is_empty() {
+            return;
+        }
+        let mut moves = Vec::new();
+        for u in self.units.values() {
+            if !u.alive
+                || u.carried_by.is_some()
+                || u.speed <= 0
+                || u.domain == NavDomain::Air
+                || u.is_immobile_structure()
+            {
+                continue;
+            }
+            let p = (u.pos.x, u.pos.y);
+            let c = u.radius.clamp(0, FOOTPRINT_CLEARANCE);
+            let Some(i) = self.obstacles_at(p, c).next() else { continue };
+            let exit = if self.obstacle_owner[i] == u.id {
+                // Its own site (it coasted in after starting): off to a free edge in build reach;
+                // a builder without one (or laying an egg) keeps working in place.
+                self.site_keys
+                    .iter()
+                    .find(|k| k.0 == u.id)
+                    .and_then(|k| self.site_walk_off(u.id, &k.1, (k.2, k.3)))
+            } else {
+                self.footprint_exit(p, self.obstacles[i], c, Self::unit_layer(u))
+            };
+            if let Some(q) = exit {
+                moves.push((u.id, q));
+            }
+        }
+        for (id, q) in moves {
+            let u = self.units.get_mut(&id).unwrap();
+            u.pos = Vec2 { x: q.0, y: q.1 };
+        }
+    }
+
+    /// Phase 190: where builder `id` must first walk to before it starts building `type_id` at
+    /// `site`: off the structure's FA footprint (FA builders step off a site before placing the
+    /// frame). `None` when it already stands clear, is airborne, or there is no free edge.
+    fn site_walk_off(&self, id: UnitId, type_id: &str, site: (i64, i64)) -> Option<(i64, i64)> {
+        let u = self.units.get(&id)?;
+        let t = self.catalog.get(type_id)?;
+        let bt = self.catalog.get(&u.type_id)?;
+        // Mobile builders (Phase 32) lay their eggs underneath themselves.
+        if u.domain == NavDomain::Air || bt.ext.mobile_builder || !t.role.is_structure() || t.speed_per_tick != 0 {
+            return None;
+        }
+        let b = RectBox::from_center(site.0, site.1, Self::fa_footprint_half(t));
+        let c = u.radius.clamp(0, FOOTPRINT_CLEARANCE);
+        if !b.expanded(c).strictly_contains(u.pos.x, u.pos.y) {
+            return None;
+        }
+        let (_, range) = self.unit_build_stats(u)?;
+        let reach = (range + t.radius + u.radius) as i128;
+        self.footprint_exit((u.pos.x, u.pos.y), b, c, Self::unit_layer(u)).filter(|&q| dist_sq(q, site) <= reach * reach)
+    }
+
+    /// Phase 28: re-derives the structure overlay of the land / amphibious / naval / hover
+    /// grids when a structure spawned, upgraded or died (Phase 190: or a construction site
+    /// started or ended). A structure blocks the cells whose centre lies in its skirt box and,
+    /// since Phase 190, the cell under its centre (so 1 x 1 / 2 x 2 buildings block at least one
+    /// 4 m cell) and every cell whose centre lies within its FA `Footprint` grown by
+    /// [`FOOTPRINT_CLEARANCE`]; a wall blocks every cell it touches. On change, flow fields and
+    /// cached paths are dropped (so movers re-route around the new layout), and ground units
+    /// standing on a freshly walled cell are pushed to the nearest open cell (units inside
+    /// other footprints are moved off by [`Skirmish::resolve_footprints`]).
+    /// A no-op (no hash-visible side effects) when the layout is unchanged.
     fn sync_walls(&mut self) {
+        let sites = self.active_sites();
+        if sites != self.site_keys {
+            self.site_keys = sites;
+            self.walls_dirty = true;
+        }
         if !self.walls_dirty {
             return;
         }
         self.walls_dirty = false;
         let mut cells = vec![0u16; self.wall_cells.len()];
+        let mut wall_only = vec![false; self.wall_cells.len()];
         let w = self.base_grid.width as usize;
+        let mut obstacles: Vec<RectBox> = Vec::new();
+        let mut blockers: Vec<((i64, i64), (i64, i64), (i64, i64), bool, UnitId)> = Vec::new();
         for u in self.units.values().filter(|u| u.alive && u.is_immobile_structure() && u.carried_by.is_none()) {
-            for (cx, cz) in
-                Self::footprint_cells(&self.base_grid, (u.pos.x, u.pos.y), u.half_extents, u.role == Role::Wall)
-            {
-                let c = &mut cells[(cz as usize) * w + cx as usize];
-                *c = c.saturating_add(1);
+            let fp = self.catalog.get(&u.type_id).map_or(u.half_extents, Self::fa_footprint_half);
+            blockers.push(((u.pos.x, u.pos.y), u.half_extents, fp, u.role == Role::Wall, u.id));
+        }
+        for (b, ty, x, z) in &self.site_keys {
+            if let Some(t) = self.catalog.get(ty) {
+                blockers.push(((*x, *z), t.box_half(), Self::fa_footprint_half(t), t.role == Role::Wall, *b));
             }
         }
+        self.obstacle_owner = blockers.iter().map(|b| b.4).collect();
+        for &(p, skirt, fp, wall, _) in &blockers {
+            let mut own = Self::footprint_cells(&self.base_grid, p, skirt, wall);
+            if !wall {
+                // Phase 190: the cell under the centre, and every cell whose centre lies within
+                // the footprint grown by the clearance (so no open cell centre, i.e. no path
+                // waypoint, is ever inside a footprint).
+                let c = FOOTPRINT_CLEARANCE;
+                own.extend(Self::footprint_cells(&self.base_grid, p, (fp.0 + c + 1, fp.1 + c + 1), false));
+                if p.0 >= 0 && p.1 >= 0 {
+                    own.push(self.base_grid.world_to_cell(p.0, p.1));
+                }
+                own.sort_unstable();
+                own.dedup();
+            }
+            for (cx, cz) in own {
+                let i = (cz as usize) * w + cx as usize;
+                cells[i] = cells[i].saturating_add(1);
+                wall_only[i] |= wall;
+            }
+            obstacles.push(RectBox::from_center(p.0, p.1, fp));
+        }
+        let mut obstacle_cells: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+        for (i, b) in obstacles.iter().enumerate() {
+            let c = ((b.x0 + b.x1) / 2, (b.z0 + b.z1) / 2);
+            let half = ((b.x1 - b.x0) / 2 + FOOTPRINT_CLEARANCE, (b.z1 - b.z0) / 2 + FOOTPRINT_CLEARANCE);
+            for (cx, cz) in Self::footprint_cells(&self.base_grid, c, half, true) {
+                obstacle_cells.entry(cz * self.base_grid.width + cx).or_default().push(i as u32);
+            }
+        }
+        self.obstacles = obstacles;
+        self.obstacle_cells = obstacle_cells;
+        self.wall_flags.clone_from(&wall_only);
         if cells == self.wall_cells {
             return;
         }
@@ -5451,7 +5699,8 @@ impl Skirmish {
             }
             if u.alive && u.speed > 0 && u.carried_by.is_none() {
                 let (cx, cz) = self.base_grid.world_to_cell(u.pos.x, u.pos.y);
-                if newly[(cz as usize) * w + cx as usize] {
+                let i = (cz as usize) * w + cx as usize;
+                if newly[i] && wall_only[i] {
                     evict.push(u.id);
                 }
             }
@@ -6401,9 +6650,28 @@ impl Skirmish {
                 })
                 .collect();
             let centre = formation::centroid(info.iter().map(|i| i.1));
-            let fwd = formation::unit_dir(centre, dest, (0, SCALE));
             let max_r = members.iter().map(|id| self.units[id].radius).max().unwrap_or(0);
             let spacing = shape.map_or((2 * max_r + SCALE).max(FORMATION_SPACING), |(_, sp)| sp.max(2 * SCALE));
+            // Phase 190 (rules 35): a destination within the block's own extent keeps the
+            // group's facing (the mean hull heading). The centroid -> destination direction
+            // there only reflects the uneven last row, so every re-issued gather order turned
+            // the block around and sent each member through it (the "shaking" hover block).
+            let cols = isqrt(members.len() as i128).max(1) + 1;
+            let near = cols * spacing / 2 + spacing;
+            let fwd = if dist_sq(centre, dest) <= (near as i128) * (near as i128) {
+                // The block's last facing (lowest member id that has one), else the mean hull
+                // heading.
+                let kept = members.iter().find_map(|id| self.units[id].block_facing);
+                let (sx, sy) = members.iter().fold((0i64, 0i64), |(sx, sy), id| {
+                    let (c, s) = Self::cos_sin_mrad(self.units[id].heading_mrad);
+                    (sx + s, sy + c)
+                });
+                kept.unwrap_or_else(|| {
+                    formation::unit_dir((0, 0), (sx, sy), formation::unit_dir(centre, dest, (0, SCALE)))
+                })
+            } else {
+                formation::unit_dir(centre, dest, (0, SCALE))
+            };
             let raw: Vec<(UnitId, (i64, i64))> = if shape.is_some() {
                 members.iter().map(|id| (*id, shaped[id])).collect()
             } else {
@@ -6422,6 +6690,11 @@ impl Skirmish {
             }
             if queue || k == 2 || slots.len() < 2 {
                 continue;
+            }
+            if shape.is_none() {
+                for &(id, ..) in &slots {
+                    self.units.get_mut(&id).unwrap().block_facing = Some(fwd);
+                }
             }
             let layer = if k == 1 {
                 NavLayer::Naval
@@ -6468,6 +6741,7 @@ impl Skirmish {
                 u.path_goal = None;
                 u.path_snap = None;
                 u.formation = 0;
+                u.block_facing = None;
                 u.air_breakoff_ticks = 0;
                 u.salv.ferry_target = None;
                 u.salv.swap = None;
@@ -7291,6 +7565,7 @@ impl Skirmish {
                 econ_frac: 0,
                 still_ticks: 0,
                 formation: 0,
+                block_facing: None,
                 path_snap: None,
                 rolloff_n: 0,
                 omni_mask: 0,
@@ -7662,6 +7937,7 @@ impl Skirmish {
         {
             let _p = scope("sim.separation");
             self.step_separation();
+            self.resolve_footprints();
         }
         {
             let _p = scope("sim.transport");
@@ -8943,6 +9219,10 @@ impl Skirmish {
                             // Phase 18 unit cap: wait in place until a slot frees up.
                             continue;
                         }
+                        // Phase 190 (rules 35): not while the builder stands on the site.
+                        if self.units[&id].build.is_none() && self.site_walk_off(id, &unit_type, (x, y)).is_some() {
+                            continue;
+                        }
                         // Phase 124 / 126: roots / control field must cover the site.
                         if self.units[&id].build.is_none()
                             && self.layers.is_some()
@@ -9482,6 +9762,34 @@ impl Skirmish {
         } else {
             false
         }
+    }
+
+    /// Phase 190 (rules 35): one straight step of ground unit `id` toward `goal` past the end of
+    /// its snapped path: guarded by the terrain-only grid of its layer, and never into a
+    /// structure's or construction site's footprint (it stops at the edge instead).
+    fn final_approach(&mut self, id: UnitId, goal: (i64, i64)) {
+        let Some(u) = self.units.get(&id) else { return };
+        let Some(layer) = Self::unit_layer(u) else { return };
+        let from = (u.pos.x, u.pos.y);
+        let step = u.speed.min(u.cur_speed + u.motion.accel_per_tick.max(1));
+        let c = u.radius.clamp(0, FOOTPRINT_CLEARANCE);
+        let mut to = Vec2 { x: from.0, y: from.1 };
+        Self::approach(&mut to, goal, step);
+        let to = Self::guard_step(self.base_layer_grid(layer), from, (to.x, to.y));
+        let blocked = to == from || self.obstacles_at(to, c).next().is_some();
+        let u = self.units.get_mut(&id).unwrap();
+        if blocked {
+            u.cur_speed = (u.cur_speed - u.motion.brake_per_tick.max(1)).max(0);
+            return;
+        }
+        u.pos = Vec2 { x: to.0, y: to.1 };
+        u.cur_speed = step;
+        u.moving = true;
+        // The hull turns toward the target at its blueprint turn rate.
+        let desired = combat::atan2_mrad(to.0 - from.0, to.1 - from.1);
+        let turn = u.motion.turn_rate_mrad.max(1);
+        u.heading_mrad = combat::wrap_mrad(u.heading_mrad + combat::wrap_mrad(desired - u.heading_mrad).clamp(-turn, turn));
+        u.heading_init = true;
     }
 
     /// Phase 59: aircraft movement & flight model (winged passes/dogfights, gunship strafe
@@ -10058,6 +10366,13 @@ impl Skirmish {
                     let range = self.catalog.get(&u.type_id).map(|t| t.build_range).unwrap_or(0);
                     let reach = (range + target_r + u.radius) as i128;
                     if dist_sq(pos, (x, y)) <= reach * reach {
+                        // Phase 190 (rules 35): a builder standing on the site steps off its
+                        // footprint before it starts the structure.
+                        if u.build.is_none()
+                            && let Some(off) = self.site_walk_off(id, &unit_type, (x, y))
+                        {
+                            return Some(MoveIntent::Waypoint { goal: off });
+                        }
                         return None;
                     }
                     return Some(if domain == NavDomain::Air {
@@ -10626,10 +10941,12 @@ impl Skirmish {
             };
             let domain = self.units[&id].domain;
             // Phase 28: a goal inside a wall (e.g. attacking a wall section) is reached from
-            // the nearest open cell instead of walking straight through the wall line.
+            // the nearest open cell instead of walking straight through the wall line. Phase 190:
+            // only wall lines; other structures' cells are reached by the snapped path plus
+            // [`Skirmish::final_approach`].
             if domain != NavDomain::Air {
                 let g = intent.goal();
-                if self.is_wall_cell(g) {
+                if self.is_true_wall_cell(g) {
                     intent.set_goal(self.walkable_near(id, g));
                 }
             }
@@ -10805,6 +11122,22 @@ impl Skirmish {
                         _ => GoalExit::Through,
                     }
                 };
+                // Phase 190 (rules 35): a unit whose target (a structure, a site, a unit next to
+                // one) stands on a blocked cell walks its path to the nearest open cell; once it is
+                // at least as close to the target as that cell, it closes the rest of the way
+                // straight on open terrain, up to the footprints.
+                if goal != intent.goal() && !follow.contains_key(&id) {
+                    let u = &self.units[&id];
+                    let t = intent.goal();
+                    let reaching = !matches!(
+                        u.orders.front(),
+                        None | Some(UnitOrder::Move { .. } | UnitOrder::AttackMove { .. } | UnitOrder::Patrol { .. })
+                    );
+                    if reaching && dist_sq((u.pos.x, u.pos.y), t) <= dist_sq(goal, t) {
+                        self.final_approach(id, t);
+                        continue;
+                    }
+                }
                 let arrived = self.advance_along_path(id, goal, cap, exit) || (may_finish && self.goal_taken(id, goal));
                 if arrived
                     && may_finish
@@ -12994,6 +13327,10 @@ impl Skirmish {
                 m(&mut h, &v.to_le_bytes());
             }
             m(&mut h, &[u8::from(u.heading_init)]);
+            if let Some(f) = u.block_facing {
+                m(&mut h, &f.0.to_le_bytes());
+                m(&mut h, &f.1.to_le_bytes());
+            }
             m(&mut h, &u.air_breakoff_ticks.to_le_bytes());
             m(&mut h, &u.silo_missiles.to_le_bytes());
             m(&mut h, &u.fuel.to_le_bytes());

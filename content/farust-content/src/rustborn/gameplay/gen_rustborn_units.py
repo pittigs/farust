@@ -476,8 +476,11 @@ def build(u):
             footprint = {"SizeX": fp, "SizeZ": fp}
         if u.get("weapons") and "INDIRECTFIRE" not in u["cats"] and "ANTIAIR" not in u["cats"]:
             cats += ["DIRECTFIRE"]
-        phys.update(MotionType=u.get("motion", "RULEUMT_Land"), MaxSpeed=u["speed"], MaxAcceleration=u["speed"],
-                    TurnRate=90)
+        # Land hovers ride FA's land-hover height (Phase 152 item 5: the Hopper 0.25); the
+        # renderer reads it (Phase 190), the sim does not.
+        hover = {"Elevation": 0.25} if u.get("motion") == "RULEUMT_Hover" else {}
+        phys.update(MotionType=u.get("motion", "RULEUMT_Land"), **hover, MaxSpeed=u["speed"],
+                    MaxAcceleration=u["speed"], TurnRate=90)
         bp["SizeX"], bp["SizeY"], bp["SizeZ"] = [(0.7, 0.6, 1.0), (1.1, 0.9, 1.5), (1.8, 1.6, 2.4)][tier - 1]
         bp["Transport"] = {"TransportClass": tier}
     elif kind == "air":

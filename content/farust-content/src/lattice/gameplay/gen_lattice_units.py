@@ -593,7 +593,10 @@ def build(u):
         if u.get("weapons") and "ANTIAIR" not in u["cats"] and "INDIRECTFIRE" not in u["cats"]:
             cats.append("DIRECTFIRE")
         spd = round(u["speed"] * (RAIDER_SPEED / 100.0 if uid == "lattice_spark" else 1.0), 3)
-        phys.update(MotionType=DRONE_MOTION if not is_node else "RULEUMT_Land",
+        # Hover drones ride FA's land-hover height (Phase 152 item 5: T1 / T2 0.25, T3 0.5);
+        # the renderer reads it (Phase 190), the sim does not.
+        hover = {} if is_node else {"Elevation": 0.25 if tier < 3 else 0.5}
+        phys.update(MotionType=DRONE_MOTION if not is_node else "RULEUMT_Land", **hover,
                     MaxSpeed=spd, MaxAcceleration=spd, TurnRate=110)
         s = {1: 0.7, 2: 1.0, 3: 1.5}[tier]
         bp.update(SizeX=s, SizeY=s * 0.8, SizeZ=s * 1.2, Transport={"TransportClass": tier})

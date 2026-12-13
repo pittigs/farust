@@ -4160,10 +4160,14 @@ fn content_unit_assets(
         let (norm_offset, norm_scale) = normalization_for_bounds(b.min, b.max, span);
         let span_raw = raw_mesh_span(b.min, b.max);
         let max_speed = utype.speed_per_tick as f32 / crate::sim::SCALE as f32 * crate::sim::TICK_HZ as f32;
+        // Phase 190: content land hover units (Lattice drones, Rustborn hopper) declare
+        // `RULEUMT_Hover`; they used to be drawn as land units sitting on the ground.
+        let hover = utype.motion.motion_kind == crate::skirmish::MotionKind::Hover;
         let motion_type = match utype.domain {
             NavDomain::Air => "RULEUMT_Air",
             NavDomain::Naval => "RULEUMT_Water",
             _ if utype.role.is_structure() => "RULEUMT_None",
+            _ if hover => "RULEUMT_Hover",
             _ => "RULEUMT_Land",
         };
         // The move clip plays at its authored speed when the unit runs at `MaxSpeed`.
@@ -4186,6 +4190,9 @@ fn content_unit_assets(
         match utype.domain {
             NavDomain::Air => fx.motion_kind = MotionAnimKind::FlightModel,
             NavDomain::Naval => fx.motion_kind = MotionAnimKind::NavalModel,
+            // Phase 190: hover hulls ride the hover model (lift, bob, banking) even when they
+            // have a move clip (the clip keeps playing from the sim's `moving` flag).
+            _ if hover && !utype.role.is_structure() => fx.motion_kind = MotionAnimKind::HoverModel,
             _ if !utype.role.is_structure()
                 && fx.motion_kind != MotionAnimKind::HoverModel
                 && rig.controls.wheel_bones.is_empty()
@@ -4254,6 +4261,13 @@ fn content_unit_assets(
             rig.walk_clip_slip = Some(slip);
             rig.walk_foot_bones = feet;
         }
+        // Phase 190: `Physics.Elevation` in template units (the content template spans the
+        // unit's world size, so template units are world units before `render_scale`).
+        let hover_elevation = if fx.motion_kind == MotionAnimKind::HoverModel {
+            utype.motion.hover_elevation as f32 / crate::sim::SCALE as f32
+        } else {
+            0.0
+        };
         let audit = UnitLodAudit {
             id: id.clone(),
             loaded_levels: 1,
@@ -4274,7 +4288,7 @@ fn content_unit_assets(
                 fx,
                 half_ext,
                 ground,
-                hover_elevation: 0.0,
+                hover_elevation,
                 idle,
                 idle_res,
                 mesh_extents: [None; 3],
