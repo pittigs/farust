@@ -26,6 +26,7 @@ pub mod adaptive;
 mod air;
 pub mod engage;
 mod fields;
+pub mod fortress;
 mod navy;
 mod salvage;
 mod strategic;
@@ -91,21 +92,42 @@ pub enum Difficulty {
     /// base strategy portfolio on the `hard` profile; the menu attaches the local, opt-in
     /// model (prediction, bandit plan, counters) through [`crate::nemesis::session`].
     Nemesis,
+    /// Phase 199: the fortress builder — layered, planned defence rings over the tuned
+    /// `hard` economy, a siege line that creeps forward, and banked doom pushes
+    /// ([`fortress`]; profile `data/ai/fortress.profile`).
+    Fortress,
 }
 
 impl Difficulty {
-    /// The levels the menus offer. `Nemesis` is last so stored `ALL` indices stay valid.
-    pub const ALL: [Difficulty; 6] = [
+    /// The levels the menus offer. New levels are appended so stored `ALL` indices stay
+    /// valid (`Nemesis` 5, Phase 199 `Fortress` 6).
+    pub const ALL: [Difficulty; 7] = [
         Difficulty::Easy,
         Difficulty::Normal,
         Difficulty::Hard,
         Difficulty::Adaptive,
         Difficulty::Legacy,
         Difficulty::Nemesis,
+        Difficulty::Fortress,
     ];
     /// Phase 137: the levels a shared (multiplayer / co-op) lobby offers: `ALL` without
-    /// `Nemesis`, whose player model is local and never leaves this machine.
-    pub const SHARED: usize = 5;
+    /// `Nemesis`, whose player model is local and never leaves this machine. Phase 199:
+    /// a list of `ALL` indices (no longer a prefix length) since `Fortress` comes after
+    /// `Nemesis`.
+    pub const SHARED_LEVELS: [u8; 6] = [0, 1, 2, 3, 4, 6];
+
+    /// Phase 199: the shared-lobby level stored as `ALL` index `ai`. An index outside
+    /// [`Self::SHARED_LEVELS`] keeps its Phase 137 meaning (`ALL[ai % 5]`), so `Nemesis`
+    /// never reaches a shared lobby.
+    pub fn shared_level(ai: u8) -> Difficulty {
+        if Self::SHARED_LEVELS.contains(&ai) { Self::ALL[ai as usize] } else { Self::ALL[ai as usize % 5] }
+    }
+
+    /// Phase 199: the next shared-lobby level after `ALL` index `ai` (cycling).
+    pub fn next_shared(ai: u8) -> u8 {
+        let i = Self::SHARED_LEVELS.iter().position(|x| *x == ai).map_or(0, |i| i + 1);
+        Self::SHARED_LEVELS[i % Self::SHARED_LEVELS.len()]
+    }
 
     pub fn name(self) -> &'static str {
         match self {
@@ -119,6 +141,7 @@ impl Difficulty {
             Difficulty::StandinWeak => "standin-weak",
             Difficulty::StandinStrong => "standin-strong",
             Difficulty::Nemesis => "nemesis",
+            Difficulty::Fortress => "fortress",
         }
     }
 
@@ -137,6 +160,9 @@ impl Difficulty {
             Difficulty::StandinWeak => "human stand-in: a beginner (slow, idle factories, small waves)",
             Difficulty::StandinStrong => "human stand-in: a good player (hard macro at human APM)",
             Difficulty::Nemesis => "learns how you play from your replays (opt-in, local) and counters it",
+            Difficulty::Fortress => {
+                "fortress builder: layered defence rings, a creeping artillery line and big timed pushes"
+            }
         }
     }
 }
@@ -161,7 +187,10 @@ impl FromStr for Difficulty {
             "hard" => Ok(Difficulty::Hard),
             "adaptive" | "auto" => Ok(Difficulty::Adaptive),
             "nemesis" => Ok(Difficulty::Nemesis),
-            other => Err(format!("unknown AI difficulty '{other}' (easy, normal, hard, adaptive, nemesis, legacy)")),
+            "fortress" | "turtle-ai" => Ok(Difficulty::Fortress),
+            other => Err(format!(
+                "unknown AI difficulty '{other}' (easy, normal, hard, adaptive, nemesis, fortress, legacy)"
+            )),
         }
     }
 }
@@ -551,6 +580,8 @@ impl Profile {
             // Phase 79: hard is data — the self-play tuned profile checked in as
             // `data/ai/hard.profile` (over hard52).
             Difficulty::Hard | Difficulty::Nemesis => *tuned_hard(),
+            // Phase 199: the fortress profile over the tuned hard (`data/ai/fortress.profile`).
+            Difficulty::Fortress => fortress::profile(),
             Difficulty::StandinWeak => *embedded(0),
             Difficulty::StandinStrong => *embedded(1),
             // Phase 52: hard keeps hard19's economy / APM but fights like a committed
@@ -873,6 +904,8 @@ pub fn profiles_digest() -> u64 {
     .fold(0x5157_1a1e_u64, |h, d| splitmix(h ^ Profile::of(*d).digest()));
     // Phase 82: the adaptive floor anchor (the rest of its range is normal / hard).
     let h = splitmix(h ^ adaptive::floor().digest());
+    // Phase 199: the fortress profile and its fortress knobs.
+    let h = splitmix(h ^ fortress::profile().digest() ^ fortress::cfg().digest());
     // Phase 131: the strategy portfolio is AI behaviour too, so it joins the handshake.
     strategy_portfolio()
         .iter()
@@ -1258,6 +1291,15 @@ impl ScriptedAi {
         match &self.brain {
             Brain::Smart(s) => s.behaviour,
             Brain::Legacy(_) => Behaviour::default(),
+        }
+    }
+
+    /// Phase 199: the fortress layer's state (`None` unless [`Difficulty::Fortress`]); for
+    /// reports only, never read by an AI decision.
+    pub fn fortress(&self) -> Option<&fortress::Fortress> {
+        match &self.brain {
+            Brain::Smart(s) => s.fort.as_deref(),
+            Brain::Legacy(_) => None,
         }
     }
 
@@ -1874,6 +1916,8 @@ struct Smart {
     fields: fields::FieldAi,
     /// Phase 155: decision counters for `farust ai-report` (write-only).
     behaviour: Behaviour,
+    /// Phase 199: the fortress layer (`Some` only for [`Difficulty::Fortress`]).
+    fort: Option<Box<fortress::Fortress>>,
 }
 
 impl Smart {
@@ -1939,6 +1983,7 @@ impl Smart {
             strat: strategic::Strategic::default(),
             fields: fields::FieldAi::default(),
             behaviour: Behaviour::default(),
+            fort: (level == Difficulty::Fortress).then(Box::default),
         }
     }
 
@@ -2137,17 +2182,27 @@ impl Smart {
         if Self::strat_on(&p) {
             self.strat_plan(&mut v, &bt);
         }
+        // Phase 199: the fortress plan (rings, budget, crew, rally point behind the walls).
+        if self.fort.is_some() {
+            self.fort_update(&mut v, &bt);
+        }
         let mut out = Out { cmds: Vec::new(), budget: p.max_cmds };
 
         self.plan_acu(&mut v, &bt, &mut out);
         self.plan_mutations(&v, &mut out);
         self.plan_salvage(&v, &mut out);
         self.answer_pings(&v, &mut out);
+        if self.fort.is_some() {
+            self.fort_push(&v, &bt, &mut out);
+        }
         self.plan_army(&v, &bt, &mut out);
         if p.exps {
             self.plan_experimentals(&v, &bt, &mut out);
         }
         self.plan_factories(&mut v, &mut out);
+        if self.fort.is_some() {
+            self.fort_crew(&mut v, &bt, &mut out);
+        }
         self.plan_engineers(&mut v, &mut out);
         self.plan_mex_upgrades(&v, &mut out);
         self.plan_air_naval(&v, &bt, &mut out);
@@ -3967,6 +4022,12 @@ impl Smart {
     }
 
     fn land_choice(&mut self, v: &View, fac: &Unit) -> Option<String> {
+        // Phase 199: the fortress mixes mobile shields / anti-air / artillery into its army.
+        if self.fort.is_some()
+            && let Some(id) = self.fort_support_pick(v, fac)
+        {
+            return Some(id);
+        }
         let f = v.f;
         let cat = v.w.catalog();
         let mut cands: Vec<(&String, &UnitType)> = Vec::new();
@@ -4455,6 +4516,10 @@ impl Smart {
             if self.lent.contains_key(&e.id) {
                 continue;
             }
+            // Phase 199: the fortress crew takes its orders from the fortress layer.
+            if self.fort.as_ref().is_some_and(|f| f.crew.contains(&e.id)) {
+                continue;
+            }
             if !out.room() {
                 break;
             }
@@ -4849,6 +4914,8 @@ impl Smart {
                     let need = (risk * p.attack_ratio / 100).max(p.min_attack_power);
                     power >= need || (tick > self.phase_tick + 3_000 && army.len() >= 24)
                 };
+                // Phase 199: the fortress banks its army and launches its own pushes.
+                let ready = ready && self.fort.is_none();
                 let ally = if p.team_coord { self.ally_push(v) } else { None };
                 let join = ally.is_some() && power * 2 >= p.min_attack_power;
                 // Phase 134 (Nemesis only): a confidently predicted attack

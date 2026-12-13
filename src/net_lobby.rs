@@ -424,7 +424,7 @@ impl NetLobbyState {
     /// Phase 171: per-slot AI level (shared slot component).
     pub fn cycle_ai(&mut self, slot: usize) {
         if let Some(s) = self.slots.get_mut(slot) {
-            s.ai = (s.ai + 1) % crate::skirmish_ai::Difficulty::SHARED as u8;
+            s.ai = crate::skirmish_ai::Difficulty::next_shared(s.ai);
         }
     }
 
@@ -474,11 +474,7 @@ impl NetLobbyState {
             .filter(|(_, slot)| self.slots[**slot].kind == NetSlotKind::Ai)
             .map(|(army, slot)| {
                 let slot = *slot;
-                (
-                    army as crate::skirmish::ArmyId,
-                    crate::skirmish_ai::Difficulty::ALL
-                        [(self.slots[slot].ai as usize) % crate::skirmish_ai::Difficulty::SHARED],
-                )
+                (army as crate::skirmish::ArmyId, crate::skirmish_ai::Difficulty::shared_level(self.slots[slot].ai))
             })
             .collect()
     }

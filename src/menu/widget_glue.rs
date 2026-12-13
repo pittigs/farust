@@ -31,6 +31,7 @@ pub(super) fn ai_level_label(d: Difficulty) -> String {
         Difficulty::Adaptive => crate::loc::tr("ui.ai_level.adaptive", "Adaptive"),
         Difficulty::Legacy => crate::loc::tr("ui.ai_level.legacy", "Legacy"),
         Difficulty::Nemesis => crate::loc::tr("ui.ai_level.nemesis", "Nemesis"),
+        Difficulty::Fortress => crate::loc::tr("ui.ai_level.fortress", "Fortress"),
         other => other.name().to_string(),
     }
 }
