@@ -15394,7 +15394,7 @@ layers).
 **Open for the owner.** Should content keep moving bones by name (with the lint) or should
 the generators declare `IdleLife` for those 171 bones and the name rules go entirely?
 
-### Phase 211 — Slider and rotator units against FA (planned; presentation only)
+### Phase 211 — Slider and rotator units against FA (done 2026-12-13 on `t3/phase-210-211-motion-by-script`; presentation only; no conversion change)
 - Source: found while doing the storage tanks (Phase 201): FA's `CreateStorageManip`
   offsets are metres, but Phase 179 applies `CreateSlider` goals as raw mesh units, 7 to
   10 times smaller on a typical structure. Not confirmed for sliders.
@@ -15402,6 +15402,70 @@ the generators declare `IdleLife` for those 171 bones and the name rules go enti
   units whose motion is known from play (an extractor's arm, a radar mast, a factory
   lifter). Fix the unit conversion once in `sca`; re-run the Phase 179 snapshots.
 - Exit: per-unit table of slider travel in metres, FA against farust, within 10 %.
+
+**Result: the suspicion was wrong. Phase 179's sliders and Phase 201's storage manips were
+both already right; nothing was converted differently.**
+
+**FA's slider semantics, from FA's own data.**
+- `SetWorldUnits(true)` appears only in `lua/EffectUtilities.lua`: build-sink sliders whose
+  goals come from the blueprint's `SizeY` in metres. So a slider without it does **not** use
+  world units: its goal is in raw mesh units, as Phase 179 draws it.
+- Geometry agrees. Measured from the FA LOD0 meshes, slider goals read as mesh units move a
+  part 0.1–2.8 times its own size; read as metres they would move it 1–28 times:
+
+  | Unit | Bone | Goal | `UniformScale` | Goal / part (mesh units) | Goal / part (if metres) |
+  |---|---|---|---|---|---|
+  | UEB1101 | B03 | 3 | 0.04 | 0.34 | 8.5 |
+  | UEB1104 | B03 | 1 | 0.095 | 0.10 | 1.0 |
+  | UEB0102 | Arm01 (build slider) | 6 | 0.1 | 0.34 | 3.4 |
+  | URB0103 | Right_Arm03 (build slider) | 40 | 0.1 | 2.8 | 28 |
+  | UEA0104 | Char01 (cargo slider) | 35 | 0.059 | 0.96 | 16 |
+
+- Storage manips are the other way: read as metres the parts move 0.3–0.9 of their size,
+  read as mesh units only 3–29 % (UEB1105 B01 0.6 m of a ~1 m tank). Phase 201's metres stay.
+- Axis frame: both are offsets in the bone's own frame. Every FA store's offset is along the
+  bone's Z or Y, which the bind pose turns into mesh up; read in the mesh frame most would
+  slide sideways. In farust every FA store rises straight up as it fills (test below).
+- Rotators carry no length unit (degrees per second); Phase 210 fixed their speed /
+  accel reading, so there is nothing more here for them.
+- The plan's "three units known from play": extractor arms are `AnimationOpen` clips and
+  radar masts rotators, so neither has a slider; the factory lifters (UEB0102, URB0103) are
+  build-time sliders that idle life does not draw. They are in the geometry table above.
+
+**FA against farust, slider travel in metres** (test
+`render_prep::fa_slider_and_storage_travel_matches_fa_metres`, measured from the rig's
+skinning palette; FA = goal × `UniformScale` for sliders, the offset itself for storage):
+
+| Unit | Bone | Kind | FA (m) | farust (m) | Difference |
+|---|---|---|---|---|---|
+| UEB1101 | B03, B04, B05, B06 | slider (hold) | 0.120 | 0.120 | 0 % |
+| UEB1104 | B03 | slider (ping-pong) | 0.095 | 0.095 | 0 % |
+| UAB1105 | Side_Pods, Center_Pod | storage | 0.300 | 0.300 | 0 % |
+| UAB1106 | B01 | storage | 0.410 | 0.410 | 0 % |
+| UEB1105 | B01 | storage | 0.600 | 0.600 | 0 % |
+| UEB1106 | Block | storage | 0.300 | 0.300 | 0 % |
+| URB1105 | Lift | storage | 0.800 | 0.800 | 0 % |
+| URB1106 | B01 | storage | 0.610 | 0.610 | 0 % |
+| XSB1105 | B01 | storage | 0.700 | 0.700 | 0 % |
+| XSB1106 | B01 | storage | 0.750 | 0.750 | 0 % |
+
+These are the only FA sliders and storage manips idle life draws (14 bones).
+
+**Done.** The test above; a paragraph in `docs/modding/idle-life.md` on why slider `Goal`
+(raw mesh units) and storage `Empty` / `Full` (metres) differ. `Display.IdleLife` is
+unchanged, so the 33 content blueprints and `content/farust-content/src/idle_life.py`
+(which already says "raw mesh units") need no migration.
+
+**Snapshots.** `farust anim --idle-snapshots <tmp> --size 960x540`, Phase 179's 21 frames
+(seven factions' power generators, three frames each), before Phase 210 against after
+Phase 211: 6 945 pixels changed by more than 8 / 255 over all 21 frames (worst frame
+`uef_pgens_f1` 0.32 %). Two runs of the same build differ by 8 777 pixels (particles), so
+the change is below run-to-run noise, as expected with no conversion change. Images stay
+in the temp folder.
+
+**Not verified.** FA's engine source is not available, so "storage = metres" rests on the
+geometry and on the stores rising straight up, not on the engine's code. Slider *speed* is
+taken in the same mesh units per second as the goal; no FA unit's timing was compared.
 
 ### Phase 212 — Content turrets turn their turret (planned; presentation only)
 - Source: 76 content blueprints carry `TurretBoneYaw = 'body'` (generator default), the
