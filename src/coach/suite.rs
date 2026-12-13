@@ -709,6 +709,7 @@ pub fn synthetic_catalog() -> Catalog {
                 energy_drain_per_tick: 0,
                 energy_charge_first: false,
                 fire: crate::skirmish::FireModel::default(),
+                bp_slot: crate::skirmish::NO_BP_SLOT,
             }]
         } else {
             vec![]
