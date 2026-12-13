@@ -125,6 +125,9 @@ pub struct Outcome {
     pub adapt: [Option<AdaptSum>; 2],
     /// Phase 228: commands the sim rejected in this game, both sides together.
     pub rejected: u64,
+    /// Phase 203: per side, `Command::Build` orders the sim refused because the builder may
+    /// not start that structure ([`Skirmish::build_rule_refusals`]).
+    pub build_refused: [u64; 2],
 }
 
 /// Phase 82: how an adaptive AI's level moved over one game (0..=1000).
@@ -336,6 +339,7 @@ pub fn play_traced(
             strat: watch.s,
             adapt: [AdaptSum::of(&a0), AdaptSum::of(&a1)],
             rejected: w.commands_rejected(),
+            build_refused: [w.build_rule_refusals(0), w.build_rule_refusals(1)],
         };
         Ok((o, log))
     })

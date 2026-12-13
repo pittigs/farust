@@ -118,6 +118,9 @@ pub struct Cell {
     pub capped: u32,
     /// Commands the sim rejected, both sides together (`Skirmish::commands_rejected`).
     pub rejected: u64,
+    /// Phase 203: build orders the sim refused by the builder rule
+    /// (`Skirmish::build_rule_refusals`), `[row level, column level]`.
+    pub build_refused: [u64; 2],
 }
 
 /// Sum / count helper for the median-free tick average (`[sum, n, max]`).
@@ -143,6 +146,8 @@ impl Cell {
         self.ticks[2] = self.ticks[2].max(o.ticks[2]);
         self.capped += o.capped;
         self.rejected += o.rejected;
+        self.build_refused[0] += o.build_refused[0];
+        self.build_refused[1] += o.build_refused[1];
     }
 
     fn mean_ticks(&self) -> u64 {
@@ -180,8 +185,21 @@ impl Matrix {
         }
         if a > b {
             std::mem::swap(&mut c.wins, &mut c.losses);
+            c.build_refused.swap(0, 1);
         }
         c
+    }
+
+    /// Phase 203: per level, (build orders refused by the builder rule, games played).
+    pub fn build_refusals(&self) -> Vec<(u64, u64)> {
+        let mut v = vec![(0u64, 0u64); self.levels.len()];
+        for ((a, b, _, _), c) in &self.cells {
+            v[*a].0 += c.build_refused[0];
+            v[*b].0 += c.build_refused[1];
+            v[*a].1 += u64::from(c.games());
+            v[*b].1 += u64::from(c.games());
+        }
+        v
     }
 
     pub fn to_text(&self) -> String {
@@ -216,6 +234,12 @@ impl Matrix {
             }
             s.push('\n');
         }
+        // Phase 203: the builder rule (a hard AI rule: every level stays at 0).
+        s.push_str("#\n# build orders refused by the builder rule, per game:");
+        for (l, (n, g)) in self.levels.iter().zip(self.build_refusals()) {
+            s.push_str(&format!(" {l} {:.1}", n as f64 / g.max(1) as f64));
+        }
+        s.push('\n');
         s.push_str("#\n# pool / pair: row-level column-level row-faction column-faction wins losses draws\n");
         s.push_str("# score% mean-ticks capped rejected-commands-per-game (both AIs)\n");
         for a in 0..n {
@@ -407,6 +431,8 @@ pub fn run(st: &Settings, game_dir: Option<&Path>, threads: usize, options: Game
         c.ticks[1] += 1;
         c.ticks[2] = c.ticks[2].max(o.ticks);
         c.rejected += o.rejected;
+        c.build_refused[0] += o.build_refused[usize::from(row_army)];
+        c.build_refused[1] += o.build_refused[usize::from(1 - row_army)];
     }
     Ok(Matrix {
         settings: st.clone(),
@@ -535,6 +561,81 @@ mod tests {
         assert_eq!(body(&text), body(&again));
         // The diff of a matrix with itself reports no pairing change.
         assert!(diff(&p, &p).contains("changed: 0 of 4"), "{}", diff(&p, &p));
+    }
+
+    /// Phase 203 (AI rule): no AI level issues a build order its builder's blueprint does
+    /// not allow — every level against every other on the synthetic blueprints, and on the
+    /// FA install (one seed, every pairing) when it is there.
+    #[test]
+    fn no_level_issues_a_build_its_builder_may_not_start() {
+        let st = Settings {
+            maps: "synthetic-512".into(),
+            seeds: "1".into(),
+            levels: "easy,normal,hard,fortress,nemesis".into(),
+            factions: "uef,cybran,aeon,seraphim".into(),
+            max_ticks: 9_000,
+            synthetic: true,
+        };
+        let mut runs = vec![run(&st, None, 8, GameOptions::default()).unwrap()];
+        let gd = crate::scd::default_game_dir();
+        if crate::scd::gamedata_dir(&gd).join("units.scd").is_file() {
+            let fa = Settings {
+                maps: "SCMP_016".into(),
+                factions: "cybran,seraphim".into(),
+                max_ticks: 15_000,
+                synthetic: false,
+                ..st.clone()
+            };
+            runs.push(run(&fa, Some(&gd), 8, GameOptions::default()).unwrap());
+        }
+        for m in &runs {
+            for (l, (n, g)) in m.levels.iter().zip(m.build_refusals()) {
+                crate::ai_rule!(
+                    n == 0,
+                    "{l} issued {n} build orders the builder's blueprint does not allow in {g} games ({})",
+                    m.data
+                );
+            }
+        }
+    }
+
+    /// Phase 203 (AI rule): the content factions' AI (every level, each against the
+    /// others' factions) on the synthetic FA blueprints plus the content package.
+    #[test]
+    fn content_faction_ais_issue_no_build_their_builder_may_not_start() {
+        use crate::ai_tune::{Contestant, Game, play_games};
+        let content_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("content/farust-content");
+        let m = crate::mods::Mod::load_dir(&content_dir).expect("content package loads");
+        let cat = Catalog::from_roots_with_mods(
+            Path::new("/nonexistent"),
+            crate::faction::synthetic::synthetic_fa_roots(),
+            &[m],
+        )
+        .unwrap();
+        let fi: Vec<usize> = ["bloom", "lattice", "rustborn"].iter().map(|k| cat.faction_index(k).unwrap()).collect();
+        let who: Vec<Contestant> =
+            ["easy", "normal", "hard", "fortress"].iter().map(|l| level_contestant(l).unwrap()).collect();
+        let mut games = Vec::new();
+        for (k, _) in who.iter().enumerate() {
+            for (i, &a) in fi.iter().enumerate() {
+                let b = fi[(i + 1) % fi.len()];
+                games.push(Game { map: 0, seed: 1 + i as u64, factions: (a, b), left: k, right: (k + 1) % who.len() });
+            }
+        }
+        let make = |g: &Game| crate::balance_patch::synthetic_world(cat.clone(), g.factions.0, g.factions.1, g.seed);
+        let out = play_games(&games, &who, 8, 9_000, &make).unwrap();
+        for (g, o) in games.iter().zip(&out) {
+            for (side, lvl) in [(0, g.left), (1, g.right)] {
+                let f = if side == 0 { g.factions.0 } else { g.factions.1 };
+                crate::ai_rule!(
+                    o.build_refused[side] == 0,
+                    "{} ({}) issued {} build orders its builders may not start",
+                    who[lvl].name,
+                    cat.factions[f].key,
+                    o.build_refused[side]
+                );
+            }
+        }
     }
 
     #[test]
