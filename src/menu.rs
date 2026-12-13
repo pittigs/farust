@@ -1465,8 +1465,11 @@ impl MenuState {
                         Err(e) => (Vec::new(), Some(e)),
                     };
                     let dir = m.dir.clone();
+                    // Phase 191: the bundled package is stored by uid from now on (a path
+                    // into one checkout breaks once that folder is gone).
+                    let spec = if crate::mods::is_bundled(&m) { m.uid.clone() } else { sp.clone() };
                     items.push(ModListItem {
-                        spec: sp.clone(),
+                        spec,
                         loaded: Some(m),
                         error: bp_err,
                         dir,
@@ -7296,12 +7299,27 @@ mod tests {
             matches!(ev, MenuEvent::StartChallenge(ref src) if src.contains("challenge bloom_roots tutorial")),
             "PLAY TUTORIAL should launch bloom_roots challenge"
         );
+        // Phase 191: SELECT FOR SKIRMISH persists the content package (a temp settings file,
+        // never the real one), stored by uid.
+        let ini = std::env::temp_dir().join(format!("farust-191-faction-select-{}.ini", std::process::id()));
+        let _ = std::fs::remove_file(&ini);
+        st.settings_file = Some(ini.clone());
+        st.settings.mods.clear();
         let ws = st.faction_widgets(1280.0, 720.0);
         let choose = ws.iter().find(|(_, a)| *a == Action::FactionChooseForSkirmish).unwrap().0;
         st.click(1280.0, 720.0, choose.center().0, choose.center().1);
         assert_eq!(st.screen, ScreenId::Skirmish);
         let lob = st.lobby.as_ref().unwrap();
         assert_eq!(lob.factions[lob.slots[0].faction].0, "bloom");
+        assert_eq!(st.settings.mods, vec!["farust-content".to_string()]);
+        let saved = crate::settings::Settings::load_from(&ini).0;
+        assert_eq!(saved.mods, vec!["farust-content".to_string()], "persisted like the mod manager");
+        // Choosing again does not add it twice.
+        let def = st.factions.current().cloned().unwrap();
+        let again = st.enable_faction_mods(&def, &crate::faction::mods_with_content(None)).unwrap();
+        assert!(again.is_empty(), "{again:?}");
+        let _ = std::fs::remove_file(&ini);
+        st.settings_file = None;
 
         // Opening Factions from Skirmish returns to Skirmish on BACK.
         let sws = st.skirmish_widgets(1280.0, 720.0);
