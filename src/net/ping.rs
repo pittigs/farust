@@ -175,11 +175,6 @@ impl PingBoard {
         });
     }
 
-    /// Whether a direct link to `army` is registered.
-    pub(crate) fn has_link(&self, army: ArmyId) -> bool {
-        self.with(|b| b.links.contains_key(&army)).unwrap_or(false)
-    }
-
     pub(crate) fn remove(&self, army: ArmyId) {
         self.with(|b| b.links.remove(&army));
     }
@@ -194,11 +189,6 @@ impl PingBoard {
             b.via_host = table;
             b.via_host_at = Some(Instant::now());
         });
-    }
-
-    /// Round trip of the direct link to `army`, once measured.
-    pub fn link(&self, army: ArmyId) -> Option<Rtt> {
-        self.with(|b| b.links.get(&army).and_then(Source::read)).flatten()
     }
 
     /// Every measured direct link (the host's [`MSG_NET_PINGS`] table).
@@ -283,7 +273,6 @@ pub struct PingLink {
     rx: Receiver<Result<Vec<u8>, String>>,
     read_timeout: Option<Duration>,
     stop: Arc<AtomicBool>,
-    est: Arc<Mutex<RttEstimator>>,
     local_addr: Option<SocketAddr>,
     /// The reader thread reported EOF / an error (every later read fails at once).
     closed: bool,
@@ -292,6 +281,11 @@ pub struct PingLink {
 impl PingLink {
     /// Moves `stream` onto a reader and a pinger thread. `board` receives the host's ping
     /// table when this link is a client's link to the host.
+    ///
+    /// The first echo request goes out once a frame from the peer arrived: the peer is then
+    /// in the turn phase with its own reader running, so no request waits in its socket
+    /// while it still accepts other players or syncs (a sample that long would linger in the
+    /// smoothed value for many seconds).
     pub fn start(
         stream: TcpStream,
         est: Arc<Mutex<RttEstimator>>,
@@ -305,10 +299,11 @@ impl PingLink {
         let _ = reader.set_read_timeout(None);
         let writer = Arc::new(Mutex::new(stream));
         let stop = Arc::new(AtomicBool::new(false));
+        let live = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel();
         let epoch = Instant::now();
         {
-            let (writer, est) = (writer.clone(), est.clone());
+            let (writer, live) = (writer.clone(), live.clone());
             std::thread::Builder::new()
                 .name("net-link-read".into())
                 .spawn(move || {
@@ -320,6 +315,7 @@ impl PingLink {
                                 return;
                             }
                         };
+                        live.store(true, Ordering::Relaxed);
                         match frame[0] {
                             MSG_NET_PING => {
                                 if let Some(pong) = pong_for(&frame)
@@ -358,6 +354,12 @@ impl PingLink {
             std::thread::Builder::new()
                 .name("net-link-ping".into())
                 .spawn(move || {
+                    while !live.load(Ordering::Relaxed) {
+                        if stop.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
                     while !stop.load(Ordering::Relaxed) {
                         let t = epoch.elapsed().as_micros() as u64;
                         let sent = writer.lock().map(|mut w| super::write_frame(&mut *w, &encode_ping(t)).is_ok());
@@ -372,7 +374,7 @@ impl PingLink {
                 })
                 .map_err(|e| format!("ping link pinger: {e}"))?;
         }
-        Ok(Self { writer, rx, read_timeout: None, stop, est, local_addr, closed: false })
+        Ok(Self { writer, rx, read_timeout: None, stop, local_addr, closed: false })
     }
 
     pub fn write_frame(&mut self, payload: &[u8]) -> Result<(), String> {
@@ -427,10 +429,6 @@ impl PingLink {
         if let Ok(w) = self.writer.lock() {
             let _ = w.shutdown(Shutdown::Both);
         }
-    }
-
-    pub fn rtt(&self) -> Option<Rtt> {
-        Source::Echo(self.est.clone()).read()
     }
 
     pub fn local_addr(&self) -> Option<SocketAddr> {
