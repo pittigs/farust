@@ -15215,7 +15215,7 @@ to 205 change its ground (tiered builders, power, air), so re-measure after them
 **Exit.** The owner plays one match against it and calls it a fortress; it holds its
 Phase 199 result against `hard` and does not lose to `normal` more often than `hard` does.
 
-### Phase 207 — Nuke that looks like one (planned; presentation only)
+### Phase 207 — Nuke that looks like one (done in code; owner look check open; presentation only)
 
 **Report (owner, 2026-12-13).** "nukes are also underwhellming", with a screenshot: a pale
 ring and a dark patch, a few units wide.
@@ -15230,6 +15230,177 @@ check the drawn radius against the damage rings (inner / outer `NukeInnerRingRad
 **Exit.** A frame strip (`farust effects strip NUKE`) at 0 / 1 / 3 / 6 / 12 s next to the
 FA stages; the owner's look check in a match; render and audio only; performance gates
 pass with two nukes on screen.
+
+**Status (2026-12-13).** Done in code on branch `t3/phase-207-nuke-look`. Not watched in a
+live match (see "Not verified"). `RULES_VERSION` (39), protocol, golden pins and
+`sim-run --ticks 10000 --hash` (`35db8f2bd7a6faf2`) are unchanged.
+
+**Units used.** One world unit = one sim metre = one FA unit. FA particle sizes are the half
+width of the `-1..1` quad (`particle.fx` `ParticleVS`), so the drawn width is 2 × size ×
+`ScaleEmitter`. `LifetimeCurve` / `Lifetime` are ticks (10 per s); velocity is per tick.
+Acceleration is taken as ×10 per s (an assumption). `Sphere01` has radius 0.5.
+
+**Damage rings (FA data against the sim).** All four FA launchers (UEB / UAB / URB / XSB2305):
+inner 70000 to 30 m (`NukeInnerRingTicks` 24), outer 500 to 40 m (`NukeOuterRingTicks` 20),
+both with `TotalTime` 0, so FA applies both rings at once. The sim does the same (instant
+inner ring + `missile_outer`): already right. The drawn stages are sized against these
+rings: UEF dome 8.5 → 18.7 m, `ring_01` to 76 m in 1 s; Aeon rings to ≈36 m, closing ring
+18–44 m; Cybran concussion ring 44 m; Seraphim ring from r 30 m.
+
+**FA stages per faction against what farust drew before.** Before (all factions alike): the
+vanished-projectile path with `r >= 18` spawned `lib.nuke` (`TNukeRings01`,
+`TNukeHeadEffects01`, `TNukeBaseEffects01`, `TNukeFlavorPlume01` at scale 2.5, at most 96 m
+wide, ≤ 15 s, ≤ 14 particles per emitter) plus `spawn_acu_nuke`: 68 particles at peak, a pale
+grey ring and grey puffs (the owner's shot). A shot-down missile drew the same full nuke in
+mid-air. Sound: `UEF_Nuke_Impact` for every faction. Decal: a 60 m splash scorch for 3 min.
+
+| faction (controller) | time | FA stage | now drawn |
+|---|---|---|---|
+| UEF (`UEFNukeEffectController01`; ACU death: same) | 0 s | light r 35 / 4 ticks (`ramp_red_02`) | yes |
+| | 0.25 s | light r 80 / 20 ticks (`ramp_fire_06`); dome (Sphere ×17, 8.5 → 18.7 m over 4 s, rises 3 m/s, flattens, shrinks from 9 s, 45 s); `TNukeRings01` (`ring_01` 1 → 76 m in 1 s, `ring_02` 15 → 90 m in 15 s); 12 `Shockwave01` + 32 `Shockwave02` carriers; 10 head-convection spinners (fire, smoke after 6 s); 8 flavour plumes; `nuke_plume_01` from 4 s | yes, as carriers / emitters; the dome mesh as procedural fire puffs sized from the mesh bounds × the script's scale curve |
+| | 0.8 s | light r 300 / 250 ticks (`ramp_nuke_04`); decals `Crater01` 50 m + `nuke_scorch_003` 60 m, permanent | yes |
+| | 9.8 s | `nuke_mist_01` + 8 × `nuke_base05` (ground convection) | yes |
+| | — | no `ShakeCamera`; sound `UEF_Nuke_Impact` (projectile) + `Cybran_Nuke_Impact` (controller bp) | no shake; both cues |
+| Aeon (`AIFQuantumWarhead02`; ACU death: same) | 0 s | light r 200 / 200 ticks; `quantum_warhead_01` rings to ≈36 m; shake (75, 3, 0, 10) | yes |
+| | 0–5 s | 50 cloud flares (`quantum_warhead_02` / `04`, 4 m), a small light every 11th | yes |
+| | 0.5 s / 2.5 s | decal `Crater01` 50 m; shakes (105, 10, 0, 2) and (75, 1, 0, 15) | yes |
+| | ≈5 s | closing ring `quantum_warhead_ring_01` (18–44 m); distortion sphere 4.3 → 13.2 m over 17 s | ring yes; the sphere mesh as a soft procedural glow ring of the same size |
+| | — | sound `Aeon_Nuke_Impact` | yes |
+| Cybran (`CIFEMPFluxWarhead02`; ACU death: same) | 0 s | light r 200 / 200 ticks (`ramp_red_09`); shake (75, 3, 0, 20); concussion ring 44 m; `fallout_01` | yes |
+| | 0–24 s | 3 rising plume spheres (to ≈66 m) carrying `empfluxwarhead_concussion_ring_02`, `_01`, `_02`, `_03`; 5 star-cloud dispersals (`_04`) | emitters yes, as carriers; the sphere meshes as procedural puffs |
+| | 0.5 s | decal `nuke_scorch_001` 28 m | yes |
+| | — | sound `Cybran_Nuke_Impact` | yes |
+| Seraphim (`InainoEffectController01`; ACU death: same) | 0 s | `SIFInainoHit01`; 5 ground fingers (v 15) | yes |
+| | 1.75 s / 2 s | 5 inward fingers from r 25; `SIFInainoHit02` | yes |
+| | 5 s | light r 160 / 14 ticks; decal `Scorch_012` 80 m; `SIFInainoDetonate01` (11 emitters); shake (55, 10, 0, 2.5) | yes |
+| | 5.3 s | plume (v 10 up, −0.35, 5.35 s) and 16-carrier ring from r 30 (v 10, 12 s) | yes |
+| | — | sound `XSB2305_Impact` | yes |
+
+What was already right: the damage rings and their timing; Phase 159's rule that a shot
+hidden in the fog draws no impact; the ACU death using the faction's nuke (FA's death weapons
+run the same four controllers).
+
+**Interception.** FA spawns no nuke controller when the missile hits a projectile; the
+interceptor's own `FxImpactProjectile` plays: UEF `TMissileHit01` × 5, Aeon `ASaintImpact01`,
+Cybran `TMissileHit01` × 1, Seraphim `SKhuAntiNukeHit` (9 emitters; its tendril projectiles
+are not modelled). farust now plays the defender's burst at the last position when a nuke
+vanishes before 80 % of its flight (the renderer's existing "reached" rule); the defender is
+the nearest enemy strategic-defence structure (the sim's intercept event names none). Peaks:
+UEF 20, Aeon 40, Cybran 20, Seraphim 45 particles; a few metres wide, ≈1–2 s.
+
+**Content factions (own looks, procedural, for the owner's check).** Bloom
+(`bloom_rot_seed_silo`, 60000 to 26 m): a sap-green flash and 12 s ground light, a spore
+burst thrown up and out, then a purple-brown rot cloud that settles and lingers. Lattice
+(`lattice_cascade_silo`, CascadeEMP 14000 to 40 m): a short cyan-white flash, a light pillar
+of thin glows and crystal glints, gone in ≈3 s. Rustborn (`rustborn_dirty_bomb_silo`, 60000
+to 26 m): an orange flash, a dirty fireball, stem and brown cap with a toxic green cast. Each
+has a scorch (52 / 40 / 52 m, after 0.5 / 0.3 / 0.5 s) and a short shake.
+
+**What was done.**
+- `src/nuke_fx.rs`: per-faction stage lists with FA's times, emitters and carriers
+  (`NukeSequence`, emitters run tick by tick from their own `EmitRateCurve`, capped per stage);
+  shakes, decals, `NukeLook::of_army` (faction key, else its FA effect style, else UEF).
+  `FARUST_NUKE_FX=0` restores the Phase 144 burst.
+- `vfx::spawn_emitter_fa_metric`: FA-metric emitters (no size clamp below 400 m, life ≤ 60 s).
+  Sprites whose shape is only in alpha (`ring_white_04`, `cloud_smoke_alpha_12` / `_17`,
+  `glow_02`) drew as full squares through the additive "brightest channel" lift; they now
+  use FA's `SrcAlpha, One` blend (new particle mode 10, `effects::sprite_edge`). Alpha sprites
+  on an opaque black border (`bubble_02`) draw additively.
+- Budget: nuke particles are burst class, high priority. A small pool (CPU fallback 1,536
+  burst slots or the low-end budget scale) thins every stage by burst budget / 3,000.
+- Decals: 4 permanent kinds (`crater01`, `nuke_scorch_003`, `nuke_scorch_001`, `Scorch_012`),
+  stamped at FA's delay when a missile lands (not when shot down) and for ACU deaths; drawn
+  under the other marks. When the deciding ACU death ends the game, pending marks stamp at
+  once (the sim tick stops).
+- Camera: FA's `ShakeCamera` falloff (max at the epicentre to min at `radius` around the
+  camera focus), held for FA's interval (`SmoothCamera::hold_shake`). FA's magnitude has no
+  world unit: 10 maps to ≈1 % of the view distance (clamped).
+- Sound: the launcher's faction cues (above); content factions their bank's nuke cue.
+- CLI: `farust nuke-fx snapshot [--faction F] [--two] [--distances 80,700]` (real renderer,
+  frames before impact and at 0 / 1 / 3 / 6 / 12 s, pixel coverage); `farust nuke-fx budget`
+  (peaks, evictions, emitters without a texture); `farust effects strip NUKE [--faction F]
+  [--intercept]`.
+
+**Measured.** Peak live particles over 40 s on the GPU budgets (burst class 53,248), no
+evictions:
+
+| look | one nuke | two nukes |
+|---|---|---|
+| UEF | 944 | 1,885 |
+| Aeon | 34 | 68 |
+| Cybran | 460 | 920 |
+| Seraphim | 438 | 875 |
+| Bloom | 82 | 164 |
+| Lattice | 61 | 122 |
+| Rustborn | 58 | 116 |
+
+Before: 68 (CPU strip), 313 in the real snapshot (the scene's other effects included). Real
+snapshot, UEF two nukes 60 m apart: 899 live particles at peak in the first 12 s.
+
+Pixel coverage, real renderer (`nuke-fx snapshot`, 960×600 = 576,000 px, SCMP_001 centre,
+pitch 0.95; changed = any channel > 24 levels off the frame 3 ticks before impact). Before
+is look-independent (UEF shown):
+
+| look | camera | 0 s | 0.9 s | 2.9 s | 5.9 s | 11.9 s |
+|---|---|---|---|---|---|---|
+| before | 80 m | 140,203 | 157,952 | 202,748 | 270,255 | 263,130 |
+| before | 700 m | 1,922 | 2,105 | 2,426 | 3,227 | 4,210 |
+| UEF | 80 m | 153,389 | 423,943 | 383,014 | 471,218 | 407,084 |
+| UEF | 700 m | 2,421 | 53,881 | 55,572 | 63,734 | 55,457 |
+| Aeon | 80 m | 288,357 | 326,592 | 338,107 | 338,584 | 345,559 |
+| Aeon | 700 m | 6,590 | 9,662 | 17,707 | 31,335 | 34,866 |
+| Cybran | 80 m | 338,506 | 336,744 | 337,581 | 360,365 | 338,338 |
+| Cybran | 700 m | 15,195 | 16,231 | 18,478 | 23,728 | 37,399 |
+| Seraphim | 80 m | 276,647 | 198,249 | 238,217 | 500,469 | 262,509 |
+| Seraphim | 700 m | 3,375 | 2,727 | 2,882 | 31,721 | 6,534 |
+| Bloom | 700 m | 11,004 | 9,629 | 10,350 | 2,563 | 2,096 |
+| Lattice | 700 m | 13,936 | 13,612 | 1,238 | 990 | 1,018 |
+| Rustborn | 700 m | 12,613 | 10,906 | 10,759 | 9,991 | 1,581 |
+
+At 700 m (strategic zoom) the frames show, by look: UEF a white flash, then a fireball with a
+ring spreading over the island; Aeon a flash and a growing pale ring; Cybran a flash, a ring
+and a red wash; Seraphim a small blue flash and fingers, then the bright ring at 5 s (FA's
+delayed main blast). Evidence frames stay in the agent's temp folder (they contain FA art).
+
+**Tests.** `nuke_fx::tests` (stage times per FA script, every stage fires at its time, shake
+falloff, content looks, two nukes within the budget on FA data incl. the CPU fallback);
+`decals::tests::phase207_landed_nuke_leaves_fa_decals_and_intercepted_none`;
+`render_prep::tests::phase207_nuke_in_the_fog_plays_nothing_for_that_viewer`;
+`camera::tests::phase207_held_shake_lasts_its_interval_then_settles`;
+`effects::tests::phase207_sprite_edge_classes`; Phase 144's ACU decal test follows the new
+marks.
+
+**Sim deltas for a rules phase (not changed here).**
+- Flight: the sim flies 8 m/s with total ticks capped at 400 and a 95 m arc. FA: a launch phase
+  of ≈9.5 s, then `MaxSpeed` 30 m/s (UEF) / 40 m/s (others) with acceleration 3. So the
+  time from launch to impact differs from FA.
+- The sim's intercept event names no defender (the renderer guesses the nearest enemy
+  strategic defence).
+- Damage rings and their timing match FA (no delta).
+
+**Not verified.**
+- No live match was watched; the look follows FA's data as read, not FA on screen.
+- FA blend modes: additive is taken as `SrcAlpha, One`, blend 1 as alpha. Particle size =
+  half width and acceleration ×10 per s are readings of `particle.fx` / the blueprints.
+- FA lights (`CreateLightParticle`) are dynamic terrain lights; farust draws a flat additive
+  ground disc (+ a billboard for the big ones). Cybran's r 200 / 20 s light washes the ground
+  pale for 20 s and hides the 28 m scorch in the frames; the decals were not seen in a frame.
+- Fog: FA passes the army to every emitter, light and decal; the engine-side visibility rule
+  is not readable from Lua. farust keeps Phase 159's rule (hidden shot = no effect). Decals
+  are not fog-checked (as before for all marks).
+- FA's emitters have `LODCutoff` 500: past 500 m camera distance FA hides most of them.
+  farust draws them at any zoom (the owner asked to see a nuke at strategic zoom).
+- Shake magnitude mapping, the UEF double impact sound, the content looks.
+- Mode 10 is used only by the nuke emitters; other FA effects with alpha-shaped additive
+  sprites probably show the same square edges (a follow-up).
+- Found, not changed: the viewer draws only dynamic decal kinds 0–3 and the nuke kinds; the
+  Phase 159 tarmac kinds (4–15) are never drawn.
+
+**Open points for the owner.** (1) Look check in a match, all four factions plus Bloom,
+Lattice and Rustborn, at close and strategic zoom. (2) Is the long pale light wash of the
+Aeon / Cybran nukes (FA r 200, 20 s) too strong? (3) Seraphim keeps FA's 5 s delay before
+its main blast: fine at strategic zoom? (4) UEF plays both FA cues; keep? (5) Follow FA's
+`LODCutoff` 500 (less at strategic zoom) or keep drawing?
 
 ### Phase 208 — Cybran weapon fire against FA (done in code; owner look check open; presentation only)
 
