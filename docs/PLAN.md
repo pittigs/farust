@@ -12645,23 +12645,22 @@ render), `src/viewer.rs` (scene uniforms / water), `src/play.rs` (redraw loop),
   (no render baseline moved; water in snapshots is pinned by `FARUST_FIXED_TIME`-style
   fixed clocks, so stills do not change).
 - `platform-proof run`: pass (rc 0).
-- `taskset -c 0 target/release/farust perf-budget --check tests/perf-budget-baseline.json`:
-  PASS after a deliberate re-baseline (below). Frame-time cost of this phase, measured
-  interleaved against the parent commit `f76e534` (two alternating 3-round runs each,
-  `FA_PATH=/nonexistent`, core 0): head ≈ base within noise on every scene (render_crowd
-  1.468 vs 1.457 ms, content_factions 1.031 vs 1.038 ms in the calmer round) — the
-  per-weapon aim, the water clock refresh and the wake change cost no measurable frame
-  time (the first palette draft, which zeroed two 256-entry tables per pose, was replaced
-  by a 32-entry stack list before measuring). The old baseline itself failed on this
-  machine for both the parent and the head binary (parent: render_crowd +12.9 %,
-  menu_shell load +160 %; load average 27–40 from parallel phases), so the baseline was
-  refreshed with `scripts/perf-budget-rebaseline.sh --no-build` (5 rounds, core 0). What
-  moved, old → new: sim_battle frame 1.140 → 1.186 ms, render_crowd 1.239 → 1.563 ms,
-  content_factions 0.993 → 1.075 ms, menu_shell 4.626 → 4.965 ms; loads 0.6 → 0.7,
-  15.0 → 16.9, 334.4 → 370.4, 27.9 → 73.8 ms (the menu load jump is present for the
-  parent binary too and is a machine-condition move, not this change); peak heap
-  +1.9 % / +0.0 % / +0.0 % / −0.0 %. First check after the refresh: all four scenes PASS
-  (+1.0 %, +1.7 %, −2.0 %, −1.3 % frame).
+- Perf (orchestrator review, re-measured): a first version cost +6 % median / +3.8 % min
+  on `render_crowd` in an interleaved parent-vs-head A/B. The cost sat in the per-unit
+  frame path, not in posing: a catalog lookup per unit per frame for `SUBMERSIBLE`, a
+  per-weapon target built for every turreted unit (the Phase 151 rule sets `aim_target`
+  even with no target), rest elevation at `TurretPitch` keeping idle turrets out of the
+  bind-pose early-out, and 160 new inline bytes in `UnitVis`. Fixed by caching the sub
+  flag per type in `UnitFxInfo`, building the weapon target only for units with an
+  actual target, resting at bind elevation with a settled-skip in the slew, and boxing
+  the slew/target state (allocated once, reused). Final A/B, 8 alternating pairs,
+  parent `f76e534` vs head, `taskset -c 0`, frame ms median/min: sim_battle
+  1.153/1.149 → 1.157/1.154 (+0.3 %/+0.4 %), render_crowd 1.393/1.367 → 1.405/1.350
+  (+0.8 %/−1.2 %), content_factions 1.007/0.994 → 1.014/0.995 (+0.7 %/+0.1 %),
+  menu_shell 4.728/4.682 → 4.723/4.663 (−0.1 %/−0.4 %) — no measurable cost remains.
+  `tests/perf-budget-baseline.json` is restored unchanged from `f76e534` (the
+  orchestrator owns it); on this loaded machine both binaries miss its absolute
+  render_crowd/menu-load numbers, the parent included.
 - `motion-audit`: 2 failures (UEL0106 and LATTICE_SEED foot-slide, land walkers); turret lag
   0.00° for every faction. The two failures are in walk-clip code this phase does not touch.
 
@@ -12675,8 +12674,6 @@ render), `src/viewer.rs` (scene uniforms / water), `src/play.rs` (redraw loop),
 - Torpedo wakes, splashes on water vs land impacts, anti-torpedo tracking, dive/surface
   cycles, and sonar pings (see the table).
 - The water at `--water off|low|high` in the live game (the regression test covers all
-  three qualities headless; bench-render stills are time-pinned). The perf baseline was
-  refreshed under load, so its absolute numbers should be re-measured once on an idle
-  machine; the interleaved head-vs-parent comparison above is load-independent.
+  three qualities headless; bench-render stills are time-pinned).
 - Content-faction naval units in a rendered engagement (code path shared and coverage
   unchanged, but no content naval snapshot was rendered).
