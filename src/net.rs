@@ -54,12 +54,16 @@ use crate::skirmish_ai::ScriptedAi;
 use crate::udp_transport::{NetemConfig, NetemStats, ROLE_HOST, UdpChannel, UdpMux};
 
 mod broadcast;
+mod ping;
+mod ping_check;
 mod rejoin;
 #[cfg(test)]
 pub use broadcast::RELAY_OBSERVER_ARMY;
 pub use broadcast::{
     Broadcaster, Broadcasting, DEFAULT_BROADCAST_DELAY, RelayObserver, broadcast_handshake, run_watch_headless,
 };
+pub use ping::{PingBoard, PingLevel, PingLink, format_ms, ping_level};
+pub use ping_check::cmd_net_ping_check;
 pub(crate) use rejoin::ConnRoute;
 pub use rejoin::{LinkStatus, Reconnect, RejoinSources, RejoiningClient};
 /// Phase 65 host migration (child module so it can reuse the private framing and codecs).
@@ -128,7 +132,12 @@ const ADAPTIVE_DOWN_HYSTERESIS: u8 = 2;
 /// v32 (Phase 195): `Command::SetShare` (command tag 38, team resource sharing); sim rules v37.
 /// v33 (Phase 197): the handshake and the lobby state carry the economy-rank option
 /// (`GameOptions::eco_ranks`) after the share condition; sim rules v38.
-pub const PROTOCOL_VERSION: u32 = 33;
+/// v34 (Phase 200): network round trips on the turn connection (`net/ping.rs`): TCP links
+/// exchange echo requests / replies (`MSG_NET_PING` 40 / `MSG_NET_PONG` 41, answered by the
+/// receiver's network thread) about once per second, and the host sends its per-link table
+/// (`MSG_NET_PINGS` 42) after a bundle about once per second. UI only: nothing enters the sim,
+/// the bundles or the hashes; sim rules unchanged (v38).
+pub const PROTOCOL_VERSION: u32 = 34;
 /// The host's army (star-topology relay); only it may change the game speed.
 pub const HOST_ARMY: ArmyId = 0;
 /// Sender id of host-generated control messages (`Dropped`).
@@ -1051,12 +1060,21 @@ pub trait TurnTransport: Send {
     fn link_status(&self) -> Option<LinkStatus> {
         None
     }
+
+    /// Phase 200: the measured network round trips of this transport's links (shared with
+    /// the UI; the transport itself moves onto the lockstep worker thread).
+    fn ping_board(&self) -> Option<PingBoard> {
+        None
+    }
 }
 
 /// Transport abstraction so the lockstep core runs identically over TCP or reliable-ordered UDP.
 pub enum PeerStream {
     Tcp(TcpStream),
     Udp(UdpChannel),
+    /// Phase 200: a TCP link in the turn phase, read by a network thread that answers
+    /// round-trip probes at once ([`PingLink`]).
+    Pinged(PingLink),
 }
 
 impl PeerStream {
@@ -1064,13 +1082,71 @@ impl PeerStream {
         match self {
             PeerStream::Tcp(s) => write_frame(s, payload),
             PeerStream::Udp(c) => c.write_frame(payload),
+            PeerStream::Pinged(l) => l.write_frame(payload),
         }
     }
 
+    /// The next frame that is not Phase 200 link traffic (a ping reaching a link that has no
+    /// network thread yet is answered here; table frames are dropped).
     pub fn read_frame(&mut self) -> Result<Vec<u8>, String> {
+        self.read_frame_with(None)
+    }
+
+    /// [`Self::read_frame`] that hands the host's ping table to `board`.
+    pub(crate) fn read_frame_with(&mut self, board: Option<&PingBoard>) -> Result<Vec<u8>, String> {
+        loop {
+            let frame = match self {
+                PeerStream::Tcp(s) => read_frame(s)?,
+                PeerStream::Udp(c) => c.read_frame()?,
+                PeerStream::Pinged(l) => return l.read_frame(),
+            };
+            if !ping::is_link_frame(&frame) {
+                return Ok(frame);
+            }
+            self.link_frame(&frame, board);
+        }
+    }
+
+    /// Handles a link frame read by the lockstep thread itself (plain TCP or UDP links).
+    fn link_frame(&mut self, frame: &[u8], board: Option<&PingBoard>) {
+        if let Some(pong) = ping::pong_for(frame) {
+            let _ = self.write_frame(&pong);
+        } else if frame[0] == ping::MSG_NET_PINGS
+            && let (Some(b), Ok(table)) = (board, ping::decode_pings(frame))
+        {
+            b.set_via_host(table);
+        }
+    }
+
+    /// Phase 200: registers this link's round trip on `board` as the link to `army`: a plain
+    /// TCP link moves onto a [`PingLink`] (network reader + 1 Hz echo requests), a UDP link
+    /// exposes its ack-based estimator. Called when the turn stream starts (and again for
+    /// links replaced during the match); a no-op for links already registered.
+    pub(crate) fn start_pings(&mut self, board: &PingBoard, army: ArmyId) {
         match self {
-            PeerStream::Tcp(s) => read_frame(s),
-            PeerStream::Udp(c) => c.read_frame(),
+            PeerStream::Udp(c) => board.udp_link(army, c.stats_handle()),
+            // Registered when it was converted.
+            PeerStream::Pinged(_) => {}
+            PeerStream::Tcp(s) => {
+                let Ok(clone) = s.try_clone() else {
+                    return;
+                };
+                let _ = s.set_nodelay(true);
+                let read_timeout = s.read_timeout().ok().flatten();
+                let est = board.echo_link(army);
+                // Only a client's link to the host receives the host's table.
+                let table = (army == HOST_ARMY).then(|| board.clone());
+                match PingLink::start(clone, est, table, ping::PING_INTERVAL) {
+                    Ok(mut link) => {
+                        link.set_read_timeout(read_timeout);
+                        *self = PeerStream::Pinged(link);
+                    }
+                    Err(e) => {
+                        board.remove(army);
+                        eprintln!("lockstep: no round-trip measurement on the link to army {army}: {e}");
+                    }
+                }
+            }
         }
     }
 
@@ -1080,6 +1156,7 @@ impl PeerStream {
                 let _ = s.set_read_timeout(timeout);
             }
             PeerStream::Udp(c) => c.set_read_timeout(timeout),
+            PeerStream::Pinged(l) => l.set_read_timeout(timeout),
         }
     }
 
@@ -1089,19 +1166,22 @@ impl PeerStream {
                 let _ = s.shutdown(Shutdown::Both);
             }
             PeerStream::Udp(c) => c.shutdown(),
+            PeerStream::Pinged(l) => l.shutdown(),
         }
     }
 
+    /// UDP `(srtt_ms, rttvar_ms)` for the adaptive input delay. Phase 200 leaves TCP links out
+    /// on purpose (their echo RTT is shown, not yet fed to the delay controller).
     pub fn rtt_stats(&self) -> Option<(f64, f64)> {
         match self {
-            PeerStream::Tcp(_) => None,
+            PeerStream::Tcp(_) | PeerStream::Pinged(_) => None,
             PeerStream::Udp(c) => c.rtt_stats(),
         }
     }
 
     pub fn netem_stats(&self) -> Option<NetemStats> {
         match self {
-            PeerStream::Tcp(_) => None,
+            PeerStream::Tcp(_) | PeerStream::Pinged(_) => None,
             PeerStream::Udp(c) => Some(c.netem_stats()),
         }
     }
@@ -1189,6 +1269,9 @@ pub struct LockstepHost {
     rejoin: RejoinState,
     /// Phase 110: in-game chat flood guard (lines past the limit never reach a bundle).
     chat_throttle: crate::chat::ChatThrottle,
+    /// Phase 200: round trips of every client link, and when the table last went out.
+    pings: PingBoard,
+    pings_sent: Option<Instant>,
 }
 
 /// Phase 45: host-side reconnect & late-join bookkeeping.
@@ -1461,6 +1544,8 @@ impl LockstepHost {
             adaptive: AdaptiveDelayController::new(true, hs.input_delay, hs.turn_ticks),
             rejoin: RejoinState::default(),
             chat_throttle: Default::default(),
+            pings: Default::default(),
+            pings_sent: None,
         })
     }
 
@@ -1617,6 +1702,8 @@ impl LockstepHost {
             adaptive: AdaptiveDelayController::new(has_udp, hs.input_delay, hs.turn_ticks),
             rejoin: RejoinState::default(),
             chat_throttle: Default::default(),
+            pings: Default::default(),
+            pings_sent: None,
         };
         host.rejoin.spare =
             RejoinSources { tcp: spare_tcp, udp: Some(udp_mux), registration: Some(reg), route: Some(route) };
@@ -1752,6 +1839,8 @@ impl LockstepHost {
             adaptive: AdaptiveDelayController::new(false, hs.input_delay, hs.turn_ticks),
             rejoin: RejoinState::default(),
             chat_throttle: Default::default(),
+            pings: Default::default(),
+            pings_sent: None,
         };
         host.rejoin.spare = RejoinSources { tcp: spare_tcp, udp: None, registration: Some(reg), route: Some(route) };
         Ok((host, local_addr, code))
@@ -1804,6 +1893,8 @@ impl LockstepHost {
             adaptive: AdaptiveDelayController::new(false, hs.input_delay, hs.turn_ticks),
             rejoin: RejoinState::default(),
             chat_throttle: Default::default(),
+            pings: Default::default(),
+            pings_sent: None,
         })
     }
 }
@@ -1823,6 +1914,10 @@ impl TurnTransport for LockstepHost {
         controls.extend(pkt.controls.into_iter().filter(NetControl::peer_may_send).map(|c| (local, c)));
         // Phase 45: peers reconnecting after an AI takeover, and late observers.
         self.adopt_late_joiners(turn, &mut controls);
+        // Phase 200: links (new ones too: rejoins, late observers) measure round trips.
+        for (army, stream) in &mut self.clients {
+            stream.start_pings(&self.pings, *army);
+        }
         // Phase 21: a client that fails (EOF, socket error, read timeout, garbage, wrong
         // turn) is dropped instead of ending the match; the bundle announces it. Phase 45:
         // with rejoin enabled the turn is first held for the player to reconnect.
@@ -1859,6 +1954,7 @@ impl TurnTransport for LockstepHost {
         if !dropped.is_empty() {
             self.clients.retain(|(a, _)| !dropped.contains(a));
             for &a in &dropped {
+                self.pings.remove(a);
                 self.rejoin.listen_from.remove(&a);
                 if !is_observer(a) && !self.rejoin.ai_armies.contains(&a) {
                     self.rejoin.ai_armies.push(a);
@@ -1878,15 +1974,30 @@ impl TurnTransport for LockstepHost {
         if self.rejoin.rx.is_some() {
             self.rejoin.log.push(encoded.clone());
         }
+        // Phase 200: about once per second the clients get the host's round trips (after the
+        // bundle, so turn traffic is never held back by it).
+        let table = if self.pings_sent.is_none_or(|t| t.elapsed() >= ping::PING_INTERVAL) {
+            let direct = self.pings.direct();
+            self.pings_sent = Some(Instant::now());
+            (!direct.is_empty()).then(|| ping::encode_pings(&direct))
+        } else {
+            None
+        };
         for (army, stream) in &mut self.clients {
             if let Err(e) = stream.write_frame(&encoded) {
                 // The next read fails too, so the drop is announced in the next bundle.
                 eprintln!("lockstep host: send to army {army} failed: {e}");
                 stream.shutdown();
+            } else if let Some(t) = &table {
+                let _ = stream.write_frame(t);
             }
         }
         self.next_turn += 1;
         Ok(bundle)
+    }
+
+    fn ping_board(&self) -> Option<PingBoard> {
+        Some(self.pings.clone())
     }
 }
 
@@ -1898,6 +2009,8 @@ pub struct LockstepClient {
     silent_until: u64,
     /// Phase 45: turn history received on rejoin, consumed before the live stream.
     backlog: VecDeque<Vec<u8>>,
+    /// Phase 200: round trip to the host and the host's table of the other links.
+    pings: PingBoard,
 }
 
 impl LockstepClient {
@@ -1927,8 +2040,14 @@ impl LockstepClient {
             let _ = stream.set_write_timeout(Some(NET_TIMEOUT));
             (PeerStream::Tcp(stream), hs)
         };
-        let client =
-            Self { stream, local_army: hs.assigned_army, next_turn: 0, silent_until: 0, backlog: VecDeque::new() };
+        let client = Self {
+            stream,
+            local_army: hs.assigned_army,
+            next_turn: 0,
+            silent_until: 0,
+            backlog: VecDeque::new(),
+            pings: Default::default(),
+        };
         Ok((client, hs))
     }
 
@@ -1958,8 +2077,14 @@ impl LockstepClient {
         let raw = read_frame(&mut stream)?;
         let mut ps = PeerStream::Tcp(stream);
         let (hs, synced, _) = client_finish_handshake_and_sync(&mut ps, &raw, local_mods, cache_dir, false, maps)?;
-        let client =
-            Self { stream: ps, local_army: hs.assigned_army, next_turn: 0, silent_until: 0, backlog: VecDeque::new() };
+        let client = Self {
+            stream: ps,
+            local_army: hs.assigned_army,
+            next_turn: 0,
+            silent_until: 0,
+            backlog: VecDeque::new(),
+            pings: Default::default(),
+        };
         Ok((client, hs, synced))
     }
 
@@ -1978,8 +2103,14 @@ impl LockstepClient {
             &crate::map_pack::MapSyncCfg::user_default(),
         )?;
         activate_synced_mods(&hs, synced, dl);
-        let client =
-            Self { stream: ps, local_army: hs.assigned_army, next_turn: 0, silent_until: 0, backlog: VecDeque::new() };
+        let client = Self {
+            stream: ps,
+            local_army: hs.assigned_army,
+            next_turn: 0,
+            silent_until: 0,
+            backlog: VecDeque::new(),
+            pings: Default::default(),
+        };
         Ok((client, hs))
     }
 
@@ -2118,12 +2249,14 @@ impl TurnTransport for LockstepClient {
         if pkt.turn != turn {
             return Err(format!("client submitted turn {} but expected {turn}", pkt.turn));
         }
+        // Phase 200: the link to the host measures its round trip (a no-op once running).
+        self.stream.start_pings(&self.pings, HOST_ARMY);
         if pkt.turn >= self.silent_until {
             self.stream.write_frame(&encode_turn(&pkt))?;
         }
         let raw = match self.backlog.pop_front() {
             Some(raw) => raw,
-            None => self.stream.read_frame().map_err(|e| format!("host disconnected: {e}"))?,
+            None => self.stream.read_frame_with(Some(&self.pings)).map_err(|e| format!("host disconnected: {e}"))?,
         };
         let bundle = decode_turn_bundle(&raw)?;
         if bundle.turn != turn {
@@ -2134,6 +2267,10 @@ impl TurnTransport for LockstepClient {
         }
         self.next_turn += 1;
         Ok(bundle)
+    }
+
+    fn ping_board(&self) -> Option<PingBoard> {
+        Some(self.pings.clone())
     }
 }
 
@@ -2259,6 +2396,8 @@ impl LockstepHost {
             adaptive: AdaptiveDelayController::new(false, hs.input_delay, hs.turn_ticks),
             rejoin: RejoinState::default(),
             chat_throttle: Default::default(),
+            pings: Default::default(),
+            pings_sent: None,
         })
     }
 }
@@ -2274,6 +2413,7 @@ impl LockstepClient {
             next_turn: 0,
             silent_until: 0,
             backlog: VecDeque::new(),
+            pings: Default::default(),
         }
     }
 }
@@ -3201,7 +3341,9 @@ pub struct NetPlay {
     core: LockstepCore,
     bridge: AsyncLockstepBridge,
     failure: Option<String>,
-    rtt_ms: f64,
+    /// Smoothed time from submitting a turn packet to receiving that turn's bundle (the
+    /// status line's `TURN`; it was shown as `PING` before Phase 200).
+    turn_ms: f64,
     stall_ticks: u64,
     stalled_now: bool,
     desync: Option<DesyncState>,
@@ -3215,6 +3357,8 @@ pub struct NetPlay {
     catch_up_to: u64,
     /// Phase 110: refuses this client's own chat past the host's flood limit (with a notice).
     chat_throttle: crate::chat::ChatThrottle,
+    /// Phase 200: measured network round trips (`None` for transports without links).
+    pings: Option<PingBoard>,
 }
 
 /// Shared handle stored on [`PlaySession::net`] (Clone + Debug like the session).
@@ -3247,6 +3391,7 @@ impl NetHandle {
         let mut core = LockstepCore::from_handshake(world, hs);
         core.set_ai_levels(levels);
         let link = transport.link_status();
+        let pings = transport.ping_board();
         let bridge = AsyncLockstepBridge::spawn(transport);
         for pkt in core.prime(world) {
             bridge.submit(pkt)?;
@@ -3255,7 +3400,7 @@ impl NetHandle {
             core,
             bridge,
             failure: None,
-            rtt_ms: 0.0,
+            turn_ms: 0.0,
             stall_ticks: 0,
             stalled_now: false,
             desync: None,
@@ -3264,6 +3409,7 @@ impl NetHandle {
             link,
             catch_up_to: 0,
             chat_throttle: Default::default(),
+            pings,
         }))))
     }
 
@@ -3332,9 +3478,9 @@ impl NetHandle {
         }
         while let Some(msg) = n.bridge.try_recv() {
             match msg {
-                Ok((bundle, rtt)) => {
-                    let ms = rtt.as_secs_f64() * 1000.0;
-                    n.rtt_ms = if n.rtt_ms == 0.0 { ms } else { n.rtt_ms * 0.85 + ms * 0.15 };
+                Ok((bundle, turn_time)) => {
+                    let ms = turn_time.as_secs_f64() * 1000.0;
+                    n.turn_ms = if n.turn_ms == 0.0 { ms } else { n.turn_ms * 0.85 + ms * 0.15 };
                     if let Err(d) = n.core.receive(bundle) {
                         let text = d.to_string();
                         eprintln!("{text}");
@@ -3423,7 +3569,7 @@ impl NetHandle {
                             local,
                             s.world.tick(),
                             pkt.hash,
-                            format_status(n)
+                            format_status(n).text()
                         );
                     }
                     if let Err(e) = n.bridge.submit(pkt) {
@@ -3456,9 +3602,32 @@ impl NetHandle {
         flush_events(n, s);
     }
 
-    /// One-line HUD status: ping, buffered turns, stall time.
+    /// One-line HUD status: ping, turn time, buffered turns, stall time.
+    #[allow(dead_code)]
     pub fn hud_line(&self) -> String {
-        self.0.lock().map(|n| format_status(&n)).unwrap_or_default()
+        self.hud_status().map(|l| l.text()).unwrap_or_default()
+    }
+
+    /// Phase 200: [`Self::hud_line`] in parts (the ping is coloured by its level).
+    pub fn hud_status(&self) -> Option<NetStatusLine> {
+        self.0.lock().ok().map(|n| format_status(&n))
+    }
+
+    /// Phase 200: measured lockstep latency (round trip, ms) to every other player army.
+    pub fn player_pings(&self) -> BTreeMap<ArmyId, f64> {
+        self.0
+            .lock()
+            .ok()
+            .and_then(|n| {
+                let b = n.pings.as_ref()?;
+                Some(
+                    b.player_pings(n.core.local_army, n.core.player_count)
+                        .into_iter()
+                        .map(|(a, r)| (a, r.srtt_ms))
+                        .collect(),
+                )
+            })
+            .unwrap_or_default()
     }
 
     /// Red banner text after a desync or a network failure.
@@ -3633,17 +3802,64 @@ fn pump_desync(n: &mut NetPlay, s: &mut PlaySession) {
     }
 }
 
-fn format_status(n: &NetPlay) -> String {
-    format!(
-        "NET A{} P{} PING {:.0}MS BUF {}/{} LAG {}{}{}",
+/// Phase 200: the multiplayer status line in three parts so the HUD can colour the ping:
+/// `NET A0 P2 PING ` + `23MS` + ` TURN 140MS BUF 2/2 LAG 2`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NetStatusLine {
+    pub before: String,
+    /// The worst measured network round trip to another player (`--` before the first).
+    pub ping: String,
+    pub level: PingLevel,
+    pub after: String,
+}
+
+impl NetStatusLine {
+    pub fn text(&self) -> String {
+        format!("{}{}{}", self.before, self.ping, self.after)
+    }
+}
+
+/// Builds the status line. `PING` is the real network round trip (worst other player);
+/// `TURN` is the smoothed time from sending a turn to receiving its bundle, which also
+/// contains the wait for the other peers to reach that turn.
+#[allow(clippy::too_many_arguments)]
+fn status_line(
+    local: ArmyId,
+    players: usize,
+    ping_ms: Option<f64>,
+    turn_ms: f64,
+    buffered: usize,
+    input_delay: u64,
+    in_flight: u64,
+    wait: Option<u64>,
+    dropped: usize,
+) -> NetStatusLine {
+    let turn = if turn_ms > 0.0 { format_ms(Some(turn_ms)) } else { format_ms(None) };
+    NetStatusLine {
+        before: format!("NET A{local} P{players} PING "),
+        ping: format_ms(ping_ms),
+        level: ping_ms.map_or(PingLevel::Good, ping_level),
+        after: format!(
+            " {} {turn} BUF {buffered}/{input_delay} LAG {in_flight}{}{}",
+            crate::loc::tr("hud.net.turn", "TURN"),
+            wait.map(|w| format!(" WAIT {w}")).unwrap_or_default(),
+            if dropped == 0 { String::new() } else { format!(" DROPPED {dropped}") }
+        ),
+    }
+}
+
+fn format_status(n: &NetPlay) -> NetStatusLine {
+    let ping = n.pings.as_ref().and_then(|b| b.worst(n.core.local_army, n.core.player_count));
+    status_line(
         n.core.local_army,
         n.core.player_count,
-        n.rtt_ms,
+        ping,
+        n.turn_ms,
         n.core.buffered_turns(),
         n.core.input_delay,
         n.core.in_flight_turns(),
-        if n.stalled_now { format!(" WAIT {}", n.stall_ticks) } else { String::new() },
-        if n.core.dropped.is_empty() { String::new() } else { format!(" DROPPED {}", n.core.dropped.len()) }
+        n.stalled_now.then_some(n.stall_ticks),
+        n.core.dropped.len(),
     )
 }
 
@@ -5522,5 +5738,126 @@ pub(crate) mod tests {
             let t = bad_cfg.progress.as_ref().unwrap().lock().unwrap().clone().unwrap();
             assert!(matches!(t.finished, Some(Err(_))), "{case}: {t:?}");
         }
+    }
+
+    // -----------------------------------------------------------------------------------
+    // Phase 200: real network round trips
+    // -----------------------------------------------------------------------------------
+
+    /// Exchanges turn `k` no earlier than `epoch + k * period` (a live game's pacing).
+    struct Paced<T: TurnTransport> {
+        inner: T,
+        epoch: Instant,
+        period: Duration,
+    }
+
+    impl<T: TurnTransport> TurnTransport for Paced<T> {
+        fn exchange(&mut self, pkt: TurnPacket) -> Result<TurnBundle, String> {
+            let due = self.epoch + self.period * pkt.turn as u32;
+            let now = Instant::now();
+            if due > now {
+                std::thread::sleep(due - now);
+            }
+            self.inner.exchange(pkt)
+        }
+
+        fn ping_board(&self) -> Option<PingBoard> {
+            self.inner.ping_board()
+        }
+    }
+
+    /// A real (scripted-AI) match over loopback TCP paced at 60 ms turns for ~2.5 s: echo
+    /// requests flow on both links the whole time, the peers stay in sync, and both boards
+    /// end with a small round trip.
+    #[test]
+    fn lockstep_stays_in_sync_with_pings_flowing() {
+        let hs = handshake(2, 2, 200, 120);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let epoch = Instant::now() + Duration::from_millis(300);
+        let period = Duration::from_millis(60);
+        let hs_h = hs.clone();
+        let host = std::thread::spawn(move || {
+            let t = LockstepHost::accept_players_with_mods(listener, &hs_h, &[], &mut |_, _| {}).unwrap();
+            let mut t = Paced { inner: t, epoch, period };
+            let mut w = world(&hs_h.setups, hs_h.seed);
+            let mut core = LockstepCore::from_handshake(&w, &hs_h);
+            let h = run_headless(&mut t, &mut core, &mut w, hs_h.tick_limit).unwrap();
+            (h, t.ping_board().unwrap())
+        });
+        let (c, chs) =
+            LockstepClient::connect_with_mods(&addr, &[], &std::env::temp_dir()).map(|(c, h, _)| (c, h)).unwrap();
+        let mut c = Paced { inner: c, epoch, period };
+        let mut w = world(&chs.setups, chs.seed);
+        let mut core = LockstepCore::from_handshake(&w, &chs);
+        let ch = run_headless(&mut c, &mut core, &mut w, chs.tick_limit).unwrap();
+        let cb = c.ping_board().unwrap();
+        let (hh, hb) = host.join().unwrap();
+        assert_eq!(hh, ch, "peers out of sync with pings flowing");
+        let (h_ping, c_ping) = (hb.worst(0, 2), cb.worst(1, 2));
+        eprintln!("phase 200 in-sync match: host ping {h_ping:?} ms, client ping {c_ping:?} ms");
+        assert!(h_ping.is_some_and(|p| p < 15.0), "host measured {h_ping:?}");
+        assert!(c_ping.is_some_and(|p| p < 15.0), "client measured {c_ping:?}");
+    }
+
+    /// The pinged link keeps turn frames in order, answers echo requests by itself and
+    /// takes the host's table; a plain link answers echo requests inline.
+    #[test]
+    fn link_frames_never_reach_the_turn_stream() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let peer = std::thread::spawn(move || listener.accept().unwrap().0);
+        let a = TcpStream::connect(addr).unwrap();
+        let b = peer.join().unwrap();
+        // `a` is a client's link to the host; `b` (the "host") stays a plain stream.
+        let board = PingBoard::default();
+        let mut pa = PeerStream::Tcp(a);
+        pa.start_pings(&board, HOST_ARMY);
+        assert!(matches!(pa, PeerStream::Pinged(_)));
+        let mut pb = PeerStream::Tcp(b);
+        pb.write_frame(&[MSG_TURN_BUNDLE, 1]).unwrap();
+        pb.write_frame(&ping::encode_ping(5)).unwrap();
+        pb.write_frame(&ping::encode_pings(&[(1, ping::Rtt { srtt_ms: 12.0, rttvar_ms: 1.0 })])).unwrap();
+        pb.write_frame(&[MSG_TURN_BUNDLE, 2]).unwrap();
+        pa.set_read_timeout(Some(Duration::from_secs(5)));
+        assert_eq!(pa.read_frame().unwrap(), vec![MSG_TURN_BUNDLE, 1]);
+        assert_eq!(pa.read_frame().unwrap(), vec![MSG_TURN_BUNDLE, 2]);
+        pa.write_frame(&[MSG_TURN, 9]).unwrap();
+        // The plain side sees the turn frame, never the link traffic (the pong to its own
+        // request and the pinged side's requests, which it answers while reading).
+        pb.set_read_timeout(Some(Duration::from_secs(5)));
+        assert_eq!(pb.read_frame().unwrap(), vec![MSG_TURN, 9]);
+        let t = Instant::now();
+        pb.set_read_timeout(Some(Duration::from_millis(100)));
+        while board.worst(2, 3).is_none() && t.elapsed() < Duration::from_secs(5) {
+            let _ = pb.read_frame();
+        }
+        let p = board.player_pings(2, 3);
+        let up = p.get(&HOST_ARMY).expect("round trip to the host measured").srtt_ms;
+        assert!(up < 50.0, "loopback round trip {up:.2} ms");
+        let far = p.get(&1).expect("army 1 through the host's table").srtt_ms;
+        assert!((far - up - 12.0).abs() < 0.01, "far = up + host's 12 ms: {far} vs {up}");
+        drop(pa);
+        pb.set_read_timeout(Some(Duration::from_secs(5)));
+        assert!(pb.read_frame().is_err(), "dropping a pinged link closes the connection");
+    }
+
+    #[test]
+    fn status_line_shows_ping_and_turn_separately() {
+        let l = status_line(0, 2, Some(23.4), 140.2, 2, 2, 2, None, 0);
+        assert_eq!(l.text(), "NET A0 P2 PING 23MS TURN 140MS BUF 2/2 LAG 2");
+        assert_eq!(l.ping, "23MS");
+        assert_eq!(l.level, PingLevel::Good);
+        let l = status_line(1, 3, Some(210.0), 0.0, 1, 3, 4, Some(12), 1);
+        assert_eq!(l.text(), "NET A1 P3 PING 210MS TURN -- BUF 1/3 LAG 4 WAIT 12 DROPPED 1");
+        assert_eq!(l.level, PingLevel::Warn);
+        assert_eq!(status_line(0, 2, Some(450.0), 10.0, 2, 2, 2, None, 0).level, PingLevel::Bad);
+        let none = status_line(0, 2, None, 0.0, 0, 2, 0, None, 0);
+        assert_eq!(none.ping, "--");
+        assert_eq!(none.level, PingLevel::Good);
+        // Same width budget as before Phase 200 plus the TURN field (the line is
+        // right-aligned under the top-right pod, which is ≥ 236 px wide at UI scale 1).
+        let worst = status_line(255, 8, Some(9999.0), 9999.0, 8, 8, 8, Some(99_999), 8);
+        assert!(worst.text().len() <= 72, "{}", worst.text());
     }
 }

@@ -8,10 +8,10 @@ of every phase are in `docs/PLAN.md`.
 
 ## 0.1.0 (unreleased)
 
-### rules v39 — current (protocol v33, replay header v11, save v3, settings schema 20)
+### rules v39 — current (protocol v34, replay header v11, save v3, settings schema 20)
 
 - **Phase 190: commander pathing and construction sites** (rules bump; replays of rules 38
-  play in the archived build `39fc06c`).
+  play in the archived build `4ea1124`).
   - **Construction sites** block once their builder starts them, as in FA. Units standing on
     a started site are pushed off. A builder standing on its own site steps off first (the
     commander used to build under itself: 124 of 800 ticks in a scripted queue). Mobile
@@ -41,7 +41,31 @@ of every phase are in `docs/PLAN.md`.
     (details in `docs/PLAN.md`).
   - Details in `docs/PLAN.md`.
 
-### rules v38 (protocol v33, replay header v11, save v3, settings schema 20)
+### rules v38 (protocol v34, replay header v11, save v3, settings schema 20)
+
+- **Phase 200: real network ping in the multiplayer status line** (protocol v34; rules,
+  replays, saves and sim hashes unchanged).
+  - **What was wrong.** `PING` was the time from sending a turn to receiving that turn's
+    bundle. That includes the wait for the other players to reach the same turn: each game
+    runs its own clock, and the one that finished loading first stays ahead. Two games on
+    one machine showed about 100 ms although the network round trip was 0.2 ms.
+  - **Now `PING` is the real network round trip.**
+    - Direct, relayed and Steam games (TCP) send a small echo request once per second. The
+      other side's network thread answers it at once.
+    - UDP games use the round trip the reliable channel already measures.
+    - In games with more than two players the line shows the slowest other player.
+  - **The old number is still there, named `TURN`:** `NET A0 P2 PING 1MS TURN 98MS BUF 2/2
+    LAG 2`. `TURN` is new in all eleven languages.
+  - **Colours.** The ping turns gold above 150 ms and red (orange in colour-blind mode)
+    above 300 ms.
+  - **Per player.** In multiplayer the top-right score pod shows each other player's ping
+    left of their score. Clients and observers see players beyond the host as their own
+    round trip plus the host's.
+  - **Not compatible with protocol 33.** This build does not connect to protocol-33 builds
+    (the current game-night build) or Steam lobbies of protocol 33. Ship it together with a
+    matching rendezvous / relay server build.
+  - **New: `farust net-ping-check`** shows the real ping next to `TURN` on loopback (TCP,
+    UDP, relay; optional delay and a late peer), without a window.
 
 - **Phase 197: economy ranks + death-explosion audit.**
   - **New lobby option "ECO RANKS" (on by default in the lobby; headless tools and

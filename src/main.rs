@@ -347,6 +347,7 @@ pub const USAGE: &[&str] = &[
     "  farust rendezvous [BIND_ADDR] [--data-dir DIR] [--replay-dir DIR] [--max-replay-mb N] [--max-storage-mb N] [--ratings-dir DIR] [--match-ticks N] [--maps-1v1 A,B] [--maps-2v2 A,B] [--mods-dir DIR] [--max-mods-mb N] [--min-broadcast-delay SECS] [--handoff-window SECS] [--name TEXT] [--motd TEXT] [--metrics ADDR] [--admin-token-file FILE] [--relay-key-file FILE] [--lobbies-per-ip-per-min N]",
     "  farust relay --rendezvous HOST:PORT [--bind 0.0.0.0:15060] [--public-addr HOST:PORT] [--capacity N] [--relay-key-file FILE] [--metrics ADDR]   (Phase 113: relay node; docs/SELF-HOSTING.md)",
     "  farust healthcheck [ADDR] [--path /healthz] [--timeout SECS] [--quiet] | server-info [HOST:PORT]   (Phase 113: container health check, community-list info)",
+    "  farust net-ping-check [--link tcp|udp|relay] [--players N] [--turn-ms 300] [--turns 30] [--netem delay=D] [--slow-peer-ms MS] [--expect-max-ms MS]   (Phase 200: loopback round trips vs the turn time of the status line)",
     "  farust relay-bench [--matches 50] [--ticks 900] [--turn-ms 100] [--in-process | --rendezvous ADDR --relay-metrics ADDR] [--json FILE]   (Phase 113: N headless matches through one relay node, added latency p95)",
     "  farust mod publish DIR [--name NAME] | search [TEXT] [--sort name|newest|downloads] [--page N] | info UID | install UID[@REQ] [--enable] [--mods-dir DIR]   [--rendezvous ADDR]",
     "  farust mod check DIR [GAME_DIR]   (Phase 116: static checks of a blueprint / ability mod)",
@@ -460,6 +461,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "healthcheck" => selfhost::cmd_healthcheck(args),
         "server-info" => selfhost::cmd_server_info(args),
         "relay-bench" => relay_bench::cmd_relay_bench(args),
+        "net-ping-check" => net::cmd_net_ping_check(args),
         "ai-arena" => cmd_ai_arena(args),
         "team-share-bench" => team_share_bench::cmd(args),
         "balance-parity" => balance_parity::cmd_balance_parity(args),
@@ -3594,6 +3596,16 @@ fn run_headless_peer(
         core.exec_turn(),
         t0.elapsed().as_secs_f64() * 1000.0
     );
+    // Phase 200: the measured network round trips (what the status line shows as PING).
+    if let Some(board) = transport.ping_board() {
+        let per = board.player_pings(hs.assigned_army, hs.player_count);
+        let list: Vec<String> = per.iter().map(|(a, r)| format!("army {a} {:.2} ms", r.srtt_ms)).collect();
+        println!(
+            "lockstep {role} ping: worst {} ({})",
+            net::format_ms(board.worst(hs.assigned_army, hs.player_count)),
+            if list.is_empty() { "no measurement yet".to_string() } else { list.join(", ") }
+        );
+    }
     // Phase 70: co-op operations report the script's outcome and objectives.
     if let Some(rt) = world.mission() {
         let report = campaign::MatchReport::from_world(&world, hs.assigned_army, &[]);

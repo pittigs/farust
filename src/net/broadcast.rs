@@ -339,6 +339,10 @@ impl<T: TurnTransport> TurnTransport for Broadcasting<T> {
     fn link_status(&self) -> Option<LinkStatus> {
         self.inner.link_status()
     }
+
+    fn ping_board(&self) -> Option<PingBoard> {
+        self.inner.ping_board()
+    }
 }
 
 /// A relay observer's transport: the delayed broadcast feed.

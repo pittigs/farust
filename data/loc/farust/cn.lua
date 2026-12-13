@@ -2019,3 +2019,4 @@ tt.share.field="点击，输入比例并按回车（左 / 右：-/+ 5，Shift：
 hud.score.col_share_m="质量 -/+"
 hud.score.col_share_e="能量 -/+"
 coach.sum.sharing="队伍共享：送出质量 {gm}，能量 {ge} · 收到质量 {rm}，能量 {re}"
+hud.net.turn="回合"

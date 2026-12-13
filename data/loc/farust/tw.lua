@@ -2019,3 +2019,4 @@ tt.share.field="點擊，輸入比例並按 Enter（左 / 右：-/+ 5，Shift：
 hud.score.col_share_m="質量 -/+"
 hud.score.col_share_e="能量 -/+"
 coach.sum.sharing="隊伍共享：送出質量 {gm}，能量 {ge} · 收到質量 {rm}，能量 {re}"
+hud.net.turn="回合"

@@ -2018,3 +2018,4 @@ tt.share.field="Cliquez, tapez un pourcentage et appuyez sur Entrée (Gauche / D
 hud.score.col_share_m="MASSE -/+"
 hud.score.col_share_e="ÉNERG -/+"
 coach.sum.sharing="Partage d'équipe : donné masse {gm}, énergie {ge} · reçu masse {rm}, énergie {re}"
+hud.net.turn="TOUR"

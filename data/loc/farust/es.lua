@@ -2018,3 +2018,4 @@ tt.share.field="Haz clic, escribe un porcentaje y pulsa Intro (Izq. / Der.: -/+ 
 hud.score.col_share_m="MASA -/+"
 hud.score.col_share_e="ENERG -/+"
 coach.sum.sharing="Reparto de equipo: dado masa {gm}, energía {ge} · recibido masa {rm}, energía {re}"
+hud.net.turn="TURNO"

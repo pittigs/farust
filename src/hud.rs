@@ -2098,23 +2098,35 @@ fn build_hud_geometry_layers(
             right_y += 22.0;
         }
         // Phase 15 lockstep status (ping / turn buffer) and desync / network-failure banner.
+        // Phase 200: `PING` is the measured network round trip, coloured when it is high.
         if let Some(net) = &session.net {
-            let nline = net.hud_line();
-            let nw = text_w(&nline, 1.35) + 12.0;
-            draw_label(
-                &mut fg_v,
-                &mut fg_i,
-                &mut ttf_v,
-                &mut ttf_i,
-                ttf_fonts.as_deref(),
-                clock[0] + clock[2] - nw,
-                right_y,
-                1.35,
-                &nline,
-                [0.60, 0.95, 0.80, 0.95],
-                w,
-                h,
-            );
+            if let Some(status) = net.hud_status() {
+                let base = [0.60, 0.95, 0.80, 0.95];
+                let parts = [
+                    (status.before.as_str(), base),
+                    (status.ping.as_str(), net_ping_color(status.level, base)),
+                    (status.after.as_str(), base),
+                ];
+                let widths = parts.map(|(t, _)| label_w(ttf_fonts.as_deref(), 1.35, t));
+                let mut nx = clock[0] + clock[2] - widths.iter().sum::<f32>() - 12.0;
+                for ((text, col), tw) in parts.into_iter().zip(widths) {
+                    draw_label(
+                        &mut fg_v,
+                        &mut fg_i,
+                        &mut ttf_v,
+                        &mut ttf_i,
+                        ttf_fonts.as_deref(),
+                        nx,
+                        right_y,
+                        1.35,
+                        text,
+                        col,
+                        w,
+                        h,
+                    );
+                    nx += tw;
+                }
+            }
             if let Some(fail) = net.failure_banner() {
                 let fail: String = fail.chars().take(60).collect();
                 push_rect(&mut v, &mut i, w * 0.5 - 260.0, 88.0, 520.0, 30.0, [0.55, 0.04, 0.04, 0.92], w, h);
@@ -4298,6 +4310,8 @@ fn draw_top_right_pod(session: &PlaySession, layout: &HudLayout, b: &mut HudBufs
     }
     let sep_col = b.pal.map_or([0.24, 0.36, 0.52, 0.50], |p| p.border_inner);
     b.fg([px + 6.0, py + 28.0, (pw - 12.0).max(0.0), 1.0], sep_col);
+    // Phase 200: networked matches show each other player's round trip left of the score.
+    let ping_col_w = if view.armies.iter().any(|a| a.ping_ms.is_some()) { 36.0 } else { 0.0 };
 
     for (k, army) in view.armies.iter().take(4).enumerate() {
         let ry = py + 31.0 + k as f32 * 15.0;
@@ -4319,8 +4333,13 @@ fn draw_top_right_pod(session: &PlaySession, layout: &HudLayout, b: &mut HudBufs
         } else {
             [0.84, 0.90, 0.96, alpha]
         };
-        b.draw_px(px + 20.0, ry, 11.5, army.is_human, &army.name, (pw - 86.0).max(40.0), name_col);
+        b.draw_px(px + 20.0, ry, 11.5, army.is_human, &army.name, (pw - 86.0 - ping_col_w).max(40.0), name_col);
         b.draw_px_right(px + pw - 8.0, ry, 11.5, true, &score_s, 58.0, score_col);
+        if let Some(ms) = army.ping_ms {
+            let txt = crate::net::format_ms(Some(ms));
+            let col = net_ping_color(crate::net::ping_level(ms), [0.66, 0.74, 0.82, 0.95 * alpha]);
+            b.draw_px_right(px + pw - 68.0, ry + 1.5, 9.5, false, &txt, ping_col_w - 2.0, col);
+        }
     }
 }
 
@@ -5903,6 +5922,29 @@ pub(crate) fn push_rect_outline(
     push_rect(verts, indices, x, y + rh - t, rw, t, color, w, h);
     push_rect(verts, indices, x, y, t, rh, color, w, h);
     push_rect(verts, indices, x + rw - t, y, t, rh, color, w, h);
+}
+
+/// Phase 200: width [`draw_label`] gives `text` (TTF when loaded, else the 3×5 font).
+pub(crate) fn label_w(fonts: Option<&Fonts>, scale: f32, text: &str) -> f32 {
+    match fonts {
+        Some(f) => {
+            let px = (scale * 7.5).clamp(9.0, 26.0);
+            let st = if scale >= 1.55 { ttf_bold(px) } else { ttf_body(px) };
+            cached_measure_ttf(f, st, text)
+        }
+        None => text_w(text, scale),
+    }
+}
+
+/// Phase 200: colour of a network round trip: the line's own colour when fine, the UI kit's
+/// warning gold above 150 ms, its "bad" colour (colour-blind aware) above 300 ms
+/// ([`crate::net::ping_level`]).
+pub(crate) fn net_ping_color(level: crate::net::PingLevel, normal: [f32; 4]) -> [f32; 4] {
+    match level {
+        crate::net::PingLevel::Good => normal,
+        crate::net::PingLevel::Warn => crate::ui_kit::theme::GOLD,
+        crate::net::PingLevel::Bad => crate::ui_kit::theme::bad(),
+    }
 }
 
 /// Phase 142: HUD label through the one TrueType font when loaded
