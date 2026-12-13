@@ -15012,3 +15012,169 @@ unit or weapon data was changed to compensate. Why they move:
     line that clipped at 600 px in es / pl / cz. The line sits at that edge, so the next sim
     change can clip it again; the layout lives in `src/menu`, outside this phase.
 
+
+### Phase 201 — Owner play report 2026-12-13: Cybran radar (done on `t3/owner-report-radar-build-looks`; presentation only; awaiting the owner's look check)
+
+**Report.** "cybran have the bug that the radar is spinning", with a screenshot of a Cybran
+T1 radar whose mast lies on its side.
+
+**Cause.** The three Cybran radar meshes (URB3101, URB3201, URB3104) share one skeleton with
+`Spinner`, `Radar01..03`, `Extender01..03` and `Dish01..03`. FA's scripts turn only the
+dishes. The Phase 61 name rule (`spinner` / `radar` / `blade` / `rotor` in a bone name spins
+it about local Y) still ran on the bones the Phase 179 idle life did not take over, and
+tipped the mast. The dishes themselves stood still: the extractor read the opening
+`SetGoal(0)` as "turn to 0 and hold".
+
+**Fix.**
+- A structure whose FA script was read, or that declares `Display.IdleLife`, gets no
+  name-based spinner bones (`render_prep::FaIdle::scripted`). Mobile units keep the rule
+  (rotors, blades).
+- New rotator key `Sweep` (degrees): swing between rest and the angle and back, `Speed` is
+  the peak speed, one swing takes `4 × Sweep / Speed` seconds. The extractor emits it when a
+  rotator gets idle `SetTargetSpeed` values of both signs with an acceleration: the swing is
+  v² / accel each way (Cybran dishes: 15°/s at 5°/s², 45°, 12 s). Documented in
+  `docs/modding/idle-life.md`.
+
+**Tests.** `structure_idle::tests::alternating_target_speeds_become_a_swing_not_a_spin`,
+the `Sweep` case in `sca::tests::idle_bones_spin_turn_and_slide_on_their_own_clocks`.
+
+**Not verified.** The look in a live match. FA's random one-second pauses between swings and
+the 2 s / 5 s start offsets of the second and third dish are not drawn (all three swing in
+step). No sim change: rules, protocol and golden pins untouched.
+
+### Phase 202 — Build looks by FA data: Seraphim, and Aeon rising from the pool (planned; presentation only)
+
+**Report (owner, 2026-12-13).** "the seraphin have the building animation of uef", and on a
+screenshot of Aeon structures being built: "the ground fix hasnt work right".
+
+**What is drawn today.** All four FA factions share one build-up in the instanced shader
+(`src/viewer.rs`, `extra.w` = progress): the mesh is cut at `progress × height` and tinted
+per faction. Seraphim is that cut with a white-gold seam, so it reads as a white UEF build.
+Aeon got FA's mercury pool in Phase 159, but its old amber build-up with a noisy cut edge
+still runs on top; the speckled gold disc in the owner's screenshot is taken to be the two
+meeting (not reproduced yet: reproduce first, and ask the owner if "ground fix" meant
+something else).
+
+**What FA does** (`lua/EffectUtilities.lua`, read from the install):
+- *Seraphim structure* (`CreateSeraphimBuildBaseThread`): the `SeraphimBuildEffect01`
+  entity on the ground, scaled to `MeshExtentsX / Z` (fallback `Footprint × 0.5`), with
+  `seraphim_being_built_ambient_01` on it and `_02 … _05` on the unit; every 0.5 s the
+  emitters are scaled to `1 + footprint × 0.65 × fraction`; at completion a `glow_02` light
+  flash of `footprint × 7` and the tarmac; the base goes 0.5 s later.
+- *Seraphim factory* (`CreateSeraphimFactoryBuildingEffects`): the same base 0.05 below the
+  build bone, the four ambient emitters per build bone, and a slider that lifts the unit
+  out; the base shrinks at 80 %.
+- *Builder side*: `seraphim_build_01` at each build bone and the `SeraphimBuildBeams01`
+  beams.
+- *Aeon* (`CreateAeonBuildBaseThread` / `CreateAeonFactoryBuildingEffects`): the unit is
+  sunk with a slider and rises out of the pool; the two `aeon_being_built_ambient` emitters
+  (both left out in Phase 159).
+
+**Work.**
+- Seraphim: draw the base entity like the Aeon pool (`src/aeon_pool.rs` is the pattern:
+  site tracker, FA scale, shrink), compile the five ambient emitters next to the weapon
+  effects and scale them with progress, add the completion flash. Check FA's Seraphim
+  build mesh shader before deciding whether the unit keeps a cut at all.
+- Aeon: replace the amber cut by the rise out of the pool at FA's slider speeds; add the
+  two ambient emitters; no noisy edge against the pool surface.
+- UEF and Cybran stay as they are unless the owner names them.
+- Content factions keep their Phase 191 `ConstructionStyle`.
+
+**Exit.** Before / after snapshots of a T1 generator and a land factory build for Seraphim
+and Aeon at 10 / 50 / 90 %, at the 8 m camera and at play zoom, in `docs/phase202/`; the
+owner's side-by-side with FA; render only (rules, protocol, `sim-run` hash and golden pins
+unchanged); Phase 154 / 175 performance gates pass with ten builds on screen.
+
+### Phase 203 — Builders build only what their blueprint allows (planned; rules bump)
+
+**Report (owner, 2026-12-13).** "the agent t1 can build t2 shield", with a screenshot of a
+UEF T1 engineer building a T2 shield generator.
+
+**Cause.** `Command::Build` accepts a structure when the faction has it in a slot *or* the
+builder's blueprint lists it (`!faction_can_build && !builder_can_build → reject` in
+`src/skirmish.rs`). So any constructor may place the faction's shield, T2 / T3 generator,
+missile sites and experimental. The player's build card is tier-gated
+(`command_card::builder_accepts`), so only the AI (`skirmish_ai.rs`, same either-or check)
+and scripts get through. FA: UEL0105 builds `BUILTBYTIER1ENGINEER UEF`; UEB4202 is
+`BUILTBYTIER2ENGINEER` and up.
+
+**Work.**
+- The sim accepts a build only if the builder's own roster options list it; the faction
+  slot fallback stays for hand-made test factions whose builders have no roster. The
+  commander's engineering-suite gate stays.
+- Every AI level picks a builder that may build the job, and makes the tiered engineer
+  first (Phase 196 did this for `hard` power, Phase 199 for the Fortress crew). Audit every
+  `Build` the AIs issue: shields, T2 / T3 power, artillery, missile sites, experimentals.
+- Mission scripts keep their bypass (`scripting`).
+- `RULES_VERSION` bump, golden re-pin, `ai-arena` before / after per level and faction.
+
+**Exit.** A test over every FA and content builder × structure pair: accepted exactly when
+the blueprint allows it; no AI level loses more than the agreed band against its pre-change
+self; campaign missions and tutorials still complete.
+
+### Phase 204 — AI power: generators at the factories, tiers at every level (planned; AI only)
+
+**Report (owner, 2026-12-13).** "the ai is building the energy wrong": not next to the
+factories, and too many low-tier generators.
+
+**Known state.** Phase 196 fixed the tier choice for `hard` (and what builds on it) only;
+`normal`, `easy` and the benchmarks were left. Generator spacing was left open twice
+(Phase 199, item B4). Phase 203 changes who may build T2 / T3 power, so do this after it or
+together with it.
+
+**Work.**
+- Measure first with `farust ai-tune power` per level and faction: T1 / T2 / T3 counts,
+  the share of energy from T1, and a new figure: the share of generators that touch a
+  factory or another adjacency partner.
+- Siting: generators go flush to a factory side while a free side exists (FA adjacency:
+  cheaper production), then in compact rows; never scattered singles in the base lanes.
+- Tier rule for the levels Phase 196 skipped, scaled to the level (an easy AI may be late,
+  but it does not build sixty T1 generators).
+- Late game: reclaim T1 generators that no longer touch anything once T2 / T3 power
+  carries the drain.
+
+**Exit.** Per level, on the Phase 196 map set: at least an agreed share of generators
+adjacent at 10 min; T1 share of energy income at 20 / 30 min under an agreed bound; no
+level's win rate against its pre-change self drops below 45 %.
+
+### Phase 205 — AI air war (planned; AI only)
+
+**Report (owner, 2026-12-13).** "they dont fight with aircrafts".
+
+**Known state.** `data/ai/hard.profile` has `air_ctl = 1`: the Phase 80 air control
+(interceptor screens, strikes by class, transports) runs only on water maps; on land maps
+`hard` keeps the Phase 19 air cover and strikes. Fortress tried `air_ctl = 2` and dropped
+it (it lost its army to the first land wave at 7–8 min); the Phase 183 candidate with
+`air_ctl = 2` was not shipped.
+
+**Work.**
+- Measure per level on land maps: air factories, air units built by class, sorties, damage
+  dealt and taken by air, enemy air shot down.
+- An air share that scales with income instead of the all-or-nothing switch: air superiority
+  when the enemy flies, bombers / gunships against undefended extractors and engineers,
+  scouting; anti-air in the army and base when the enemy flies.
+- Keep the land opening intact (the Fortress finding): no air spending before the first
+  land wave can be held.
+
+**Exit.** On land maps every level from `normal` up fields air by 10 min and trades with it
+(figures above not zero, agreed minimums); `hard` does not fall below 45 % against its
+pre-change self.
+
+### Phase 206 — Fortress AI, second pass (planned; AI only; needs the owner's notes)
+
+**Report (owner, 2026-12-13).** "the fortress ai is really bad in my opinion".
+
+**Known weak points** (Phase 199's own numbers): Fortress loses to `normal` more often than
+`hard` does (79 % vs 92 %); it is the weaker 2v2 partner (67 % vs 83 %); firebases are
+often lost or given up before their guns stand (0.1–2.3 kills per game for most factions,
+3 % siege wins); generator spacing is open; air plays as for `hard`.
+
+**Open question for the owner.** What looked bad: no defence where the attack came, too
+slow, no pushes, a weak economy, or how the base is laid out? A replay or F9 notes from one
+match would settle it.
+
+**Work (after the answer).** Fix what the owner saw first, then the list above; Phases 203
+to 205 change its ground (tiered builders, power, air), so re-measure after them.
+
+**Exit.** The owner plays one match against it and calls it a fortress; it holds its
+Phase 199 result against `hard` and does not lose to `normal` more often than `hard` does.
