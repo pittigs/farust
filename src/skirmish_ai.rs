@@ -71,6 +71,14 @@ const POWER_AFFORD_S: i64 = 120;
 const POWER_ASSISTS: usize = 4;
 /// Phase 196: engineers of the top land-factory tier a `power_tech` army keeps.
 const POWER_ENGINEERS: usize = 2;
+/// Phase 196: T1 generators standing at which a `power_tech` army with only T1 land
+/// factories reserves its frontier factory for T2 (the next tier is then the answer to
+/// its energy demand; a pending generator no longer blocks that upgrade).
+const POWER_T1_TECH: u32 = 10;
+/// Phase 196: a generator order not started this many ticks after it was issued no
+/// longer counts as planned energy, and its T2+ engineer is re-tasked (a Bloom T3 spire
+/// order that never started blocked every energy want for the rest of a game).
+const POWER_STALE: u64 = 600;
 
 // ---------------------------------------------------------------------------
 // Difficulty & profiles
@@ -2235,7 +2243,12 @@ impl Smart {
         }
         self.tasks.retain(|id, _| alive(id));
         self.last_cmd.retain(|id, _| alive(id));
-        self.jobs.retain(|id, j| alive(id) && tick < j.tick + 600);
+        // Phase 196: a generator job stays on record while its first order has not started
+        // (`power_order_stale` needs its issue tick).
+        let unstarted = |id: &UnitId| {
+            w.unit(*id).is_some_and(|u| u.build.is_none() && matches!(u.orders.front(), Some(UnitOrder::Build { .. })))
+        };
+        self.jobs.retain(|id, j| alive(id) && (tick < j.tick + 600 || (j.energy > 0 && unstarted(id))));
         self.unreachable.retain(|(_, until)| tick < *until);
     }
 
@@ -2366,7 +2379,9 @@ impl Smart {
                             && let Some(r) = role
                         {
                             v.planned[r.code() as usize] += 1;
-                            v.add_planned_power(unit_type);
+                            if !(k == 0 && self.power_order_stale(u, v.tick)) {
+                                v.add_planned_power(unit_type);
+                            }
                         }
                     }
                 }
@@ -2806,6 +2821,13 @@ impl Smart {
         }
         want.pgens = pg.min(p.max_pgen_batch);
         want.power_tier = if p.power_tech { self.power_tier(v) } else { 1 };
+        // Phase 196: an energy emergency always wants power, even with a big generator
+        // under construction (it crawls while the army stalls; `power_job` decides
+        // between another T2 generator and assisting it).
+        // T1-only armies keep the old opening rule above.
+        if p.power_tech && v.energy_emergency() && (want.power_tier >= 2 || v.planned_gen[2..].iter().sum::<u32>() > 0) {
+            want.pgens = want.pgens.max(1);
+        }
 
         let lands = v.count(Role::Factory);
         want.land = ((1 + inc / p.fac_per_income.max(1)) as u32).clamp(1, p.max_land_fac as u32);
@@ -3258,7 +3280,12 @@ impl Smart {
         let inc = v.inc_m_s();
         for (tier, ty) in [(3u8, &f.t3_pgen), (2, &f.t2_pgen)] {
             let Some(t) = w.catalog().get(ty) else { continue };
-            if t.role != Role::Generator || inc * POWER_AFFORD_S * 1000 < t.cost_mass {
+            // Mass and energy: a T3 generator's 57 600 energy started on a small energy
+            // income stalls everything for minutes.
+            if t.role != Role::Generator
+                || inc * POWER_AFFORD_S * 1000 < t.cost_mass
+                || v.inc_e * TICK_HZ as i64 * POWER_AFFORD_S < t.cost_energy
+            {
                 continue;
             }
             if v.engineers.iter().chain(v.acu.iter()).any(|b| b.tier >= tier && builder_may_build(w, f, b, ty)) {
@@ -3270,9 +3297,11 @@ impl Smart {
 
     /// Phase 196: the energy job for builder `b` under `power_tech` (`None`: no energy
     /// work for this builder; it goes on to its other jobs). Rules:
-    /// 1. a builder of the army's power tier builds that tier's generator;
+    /// 1. a builder of the army's power tier builds that tier's generator; a T2 builder in
+    ///    a T3 army builds a T2 generator;
     /// 2. a lower-tier engineer assists the nearest higher-tier generator under
-    ///    construction (at most `POWER_ASSISTS` helpers each);
+    ///    construction (at most `POWER_ASSISTS` helpers each, twice that in an energy
+    ///    emergency, when T2+ builders also assist once two such generators are under way);
     /// 3. otherwise it builds a T1 generator only in an energy emergency (storage under
     ///    10 %, income below the drain) while no higher-tier generator and no other T1
     ///    generator is under way — one at a time, never a batch;
@@ -3280,8 +3309,13 @@ impl Smart {
     ///    next idle think (energy is its first job).
     fn power_job(&self, v: &mut View, b: &Unit, is_acu: bool) -> Option<Work> {
         let (w, f) = (v.w, v.f);
-        let top = v.want.power_tier.max(1);
         let types = [&f.generator, &f.t2_pgen, &f.t3_pgen];
+        let mut top = v.want.power_tier.max(1);
+        // In an energy emergency a T2 generator (a fifth of a T3's energy cost, a third of
+        // its build work) comes on line first.
+        if top == 3 && v.energy_emergency() && has(w, types[1]) {
+            top = 2;
+        }
         let can = |t: u8| {
             let ty = types[(t - 1) as usize];
             has(w, ty) && (t == 1 || (b.tier >= t && builder_may_build(w, f, b, ty)))
@@ -3295,22 +3329,38 @@ impl Smart {
             v.want.pgens -= (out / one).max(1);
             Some(Work::Build(vec![(ty, site)]))
         };
-        if can(top) {
-            return build(self, v, top);
-        }
+        let emergency = v.energy_emergency();
         let hi_planned: u32 = v.planned_gen[2..].iter().sum();
-        if !is_acu && hi_planned > 0 && let Some(id) = self.power_assist_target(v, pos(b)) {
+        // The best generator this builder can build: the army's tier, or a T2 one by a
+        // T2 builder while the T3 builders are busy. In an emergency with two higher-tier
+        // generators already under way it helps them instead.
+        if let Some(t) = (1..=top).rev().find(|&t| can(t)).filter(|&t| t == top || t >= 2)
+            && !(emergency && t >= 2 && hi_planned >= 2)
+            && let Some(job) = build(self, v, t)
+        {
+            return Some(job);
+        }
+        if !is_acu && hi_planned > 0 && let Some(id) = self.power_assist_target(v, pos(b), emergency) {
             return Some(Work::Assist(id));
         }
-        if v.energy_emergency() && hi_planned == 0 && v.planned_gen[1] == 0 {
+        if emergency && hi_planned == 0 && v.planned_gen[1] == 0 {
             return build(self, v, 1);
         }
         None
     }
 
+    /// Phase 196: `u`'s first order is a generator / hydro build that has not started
+    /// `POWER_STALE` ticks after this AI issued it.
+    fn power_order_stale(&self, u: &Unit, tick: u64) -> bool {
+        u.build.is_none()
+            && matches!(u.orders.front(), Some(UnitOrder::Build { .. }))
+            && self.jobs.get(&u.id).is_some_and(|j| tick > j.tick + POWER_STALE && j.energy > 0)
+    }
+
     /// Phase 196: the nearest own builder working on a T2 / T3 generator that has fewer
-    /// than `POWER_ASSISTS` engineers assisting it.
-    fn power_assist_target(&self, v: &View, from: (i64, i64)) -> Option<UnitId> {
+    /// than `POWER_ASSISTS` engineers (twice that in an emergency) assisting it.
+    fn power_assist_target(&self, v: &View, from: (i64, i64), emergency: bool) -> Option<UnitId> {
+        let cap = if emergency { 2 * POWER_ASSISTS } else { POWER_ASSISTS };
         let w = v.w;
         let mut best: Option<(i128, UnitId)> = None;
         for b in v.engineers.iter().chain(v.acu.iter()) {
@@ -3323,7 +3373,7 @@ impl Smart {
                 .iter()
                 .filter(|e| matches!(e.orders.front(), Some(UnitOrder::Assist(t)) if *t == b.id))
                 .count();
-            if helpers >= POWER_ASSISTS {
+            if helpers >= cap {
                 continue;
             }
             let d = d2(from, pos(b));
@@ -4423,7 +4473,19 @@ impl Smart {
     /// no factory ever idle at a think) kept the tuned hard at T1 for whole 15-minute
     /// games even at 50+ mass/s (measured by `ai-report`).
     fn tech_reserve(&self, v: &View) -> bool {
-        v.p.tech_push || self.tech_afford_now(v)
+        v.p.tech_push || self.tech_afford_now(v) || self.power_tech_up(v)
+    }
+
+    /// Phase 196 (`power_tech`): an army still on T1 power with `POWER_T1_TECH` T1
+    /// generators, two land factories and the `fac_t2_income` techs its frontier factory
+    /// to T2 — for T2 engineers and so T2 power — even while generators are wanted.
+    fn power_tech_up(&self, v: &View) -> bool {
+        v.p.power_tech
+            && v.want.power_tier <= 1
+            && v.have[Role::Generator.code() as usize] >= POWER_T1_TECH
+            && v.inc_m_s() >= v.p.fac_t2_income
+            && v.factories.iter().filter(|f| f.role == Role::Factory).count() >= 2
+            && v.factories.iter().filter(|f| f.role == Role::Factory).all(|f| f.tier < 2)
     }
 
     /// The Phase 155 half of [`Self::tech_reserve`] alone (the maxed-factories gate
@@ -4457,7 +4519,7 @@ impl Smart {
             return None;
         }
         let maxed = v.count(Role::Factory) >= v.want.land;
-        if !(maxed || v.mass_float() || wl || self.tech_afford_now(v)) {
+        if !(maxed || v.mass_float() || wl || self.tech_afford_now(v) || self.power_tech_up(v)) {
             return None;
         }
         // Phase 155: on the afford path alone (factories not maxed, no float), only
@@ -4483,6 +4545,13 @@ impl Smart {
         if frontier_only {
             let top = lands.iter().map(|f| f.tier).max().unwrap_or(1);
             cands.retain(|f| f.role == Role::Factory && f.tier == top);
+        }
+        // Phase 196: a land factory of the new top tier first produces that tier's
+        // engineers (`power_engineers_short`) — a T2 factory that went straight on to T3
+        // left the army without T2 builders (and on T1 power) for another six minutes.
+        if self.power_engineers_short(v) > 0 {
+            let top = lands.iter().map(|f| f.tier).max().unwrap_or(1);
+            cands.retain(|f| !(f.role == Role::Factory && f.tier == top));
         }
         if self.tech_afford_now(v) && !lands.iter().any(|f| f.tier >= 3) {
             // Frontier first until a T3 factory stands: the highest-tier factory
@@ -4722,6 +4791,22 @@ impl Smart {
                     Some(false) => break,
                     None => {}
                 }
+            }
+            // Phase 196: while T2 / T3 power is wanted and none is under way, a T2+
+            // engineer on a (long, wandering) reclaim order is re-tasked to it — Bloom's
+            // T3 engineers otherwise reclaimed wrecks for minutes while their army waited.
+            // So is one whose own generator order never started (`POWER_STALE`).
+            let repick = p.power_tech
+                && e.tier >= 2
+                && v.want.pgens > 0
+                && v.want.power_tier >= 2
+                && v.planned_gen[2..].iter().sum::<u32>() == 0
+                && (matches!(e.orders.front(), Some(UnitOrder::Reclaim { .. })) || self.power_order_stale(e, tick));
+            if repick && !self.recent(e.id, tick, p.reorder) {
+                if let Some(Work::Build(items)) = self.pick_job(v, e, false) {
+                    self.issue_builds(v, e.id, items, out);
+                }
+                continue;
             }
             if !(idle || assisting) || self.recent(e.id, tick, if idle { p.reorder } else { 300 }) {
                 continue;
