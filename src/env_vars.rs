@@ -163,6 +163,11 @@ pub const ENV_VARS: &[EnvVar] = &[
         "=0 turns off structure idle motion and ambient effects (Phase 179 before / after timings)",
     ),
     env(
+        "FARUST_CONTENT_NAME_RULES",
+        Class::Dev,
+        "=1 moves content bones by their name again (wheels, rotors, doors; Phase 212 before / after)",
+    ),
+    env(
         "FARUST_PER_WEAPON_FX",
         Class::Dev,
         "=0 draws Cybran weapon fire the old per-unit way (Phase 208 before / after shots)",

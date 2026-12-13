@@ -64,6 +64,11 @@ Display = {
 | `Storage` | list of storage tables | Bones that follow the army's stored mass or energy (tanks that sink as the stores run low). |
 | `Sliders` | list of slider tables | Bones that slide in their own frame. |
 | `Effects` | list of effect tables | Particles at bones. |
+| `Wheels` | list of bone names | Wheels of a land vehicle: they roll about their own x axis with the unit's ground speed (and while it turns on the spot). Ships, hover hulls and structures keep them still. |
+| `ClipOnly` | list of bone names | Bones that only the unit's own animation clips move: a rotor its move clip spins, a factory arm its build clip swings, a dozer blade that must stay put. Nothing else moves them. |
+
+A table that holds only `Wheels` and `ClipOnly` changes nothing else: the unit keeps playing
+its own idle clip as before (no `IdleClip = true` needed).
 
 ### Rotator
 
@@ -128,13 +133,15 @@ Unknown keys and wrong values are reported. The rest of the table still loads.
 
 ## Bones that move by their name
 
-Without `Display.IdleLife` the renderer still moves some bones of a bundled-faction or mod
-unit because of their name: `spinner` / `radar` (and `blade` / `rotor` on aircraft) spin about
-their own y axis, `wheel` / `tire` bones of land vehicles roll, factory `door` / `hatch` /
-`pad_` / `arm_` bones swing open, landing-gear bones of aircraft fold, and engine bones of
-gunships tilt. A bone that `Display.IdleLife` names moves only as declared there, never by its
-name as well. `farust art-audit` and `farust anim --coverage` print a `LINT` line for every
-bone that still moves only by its name: declare it, so the motion is what you meant.
+Bones do not move because of their name. A unit's wheels, rotors, radar dishes and factory
+arms move only as its blueprint declares them (`Rotators`, `Sliders`, `Wheels`) or as its
+animation clips move them (`ClipOnly` says so explicitly). Until Phase 212 the renderer still
+moved some bones of a bundled-faction or mod unit for their name (`spinner` / `radar` spun,
+`wheel` / `tire` rolled, factory `door` / `hatch` / `arm_` swung); the bundled factions now
+declare all of them, and with the old rules on or off they draw the same motion
+(`farust anim --content-motions`; the developer switch `FARUST_CONTENT_NAME_RULES=1` turns the
+old rules back on for a comparison). `farust art-audit` prints a `LINT` line for every bone
+that looks like one of those parts but that nothing declares: declare it, or it stays still.
 
 FA units never move a bone by its name. What moves on them is what their scripts create
 (below), their clips, and the engines FA hands a thrust controller (UEF transports and
