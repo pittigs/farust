@@ -12709,6 +12709,25 @@ the panel):
 None of the Phase 190, 191, 193 or 194 areas, nor the FA factory rendering, were touched.
 No faction, unit or weapon data changed.
 
+**Checks** (`FA_PATH=/nonexistent`):
+- Pass:
+  - `cargo fmt --check` and `clippy -D warnings`;
+  - `cargo test --release` (1464 passed, 0 failed, including both Nemesis 1v1 exit tests);
+  - `sim-run` `35db8f2bd7a6faf2`;
+  - `loc-lint --strict --max 0`, `loc-coverage --min 100`, `modding-ref --check`;
+  - `ui-audit` at the baseline and `ui-snapshots --check`;
+  - `platform-proof run`, and `balance-patch run … --synthetic` (all gates).
+- **`perf-budget --check` on core 0 fails**, but not because of this branch. Other
+  sessions' benchmarks held the load average at 26–37 throughout. Base `f76e534` and this
+  branch were run alternately on core 0 under the same load:
+
+  | binary | menu_shell load | render_crowd frame |
+  | --- | --- | --- |
+  | base `f76e534` | +165 % | +13 % / +25 % |
+  | this branch | +162 % / +169 % | +13 % / +30 % |
+
+  Both fail the same way. It needs a re-run on a quiet machine.
+
 **Unverified:**
 - The look and feel in a live match, with a mouse, a gamepad and a real ally.
 - Two-machine lockstep with sharing. Only the in-process co-op lockstep test was run.
