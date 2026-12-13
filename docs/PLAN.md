@@ -15121,32 +15121,215 @@ and Aeon at 10 / 50 / 90 %, at the 8 m camera and at play zoom, in `docs/phase20
 owner's side-by-side with FA; render only (rules, protocol, `sim-run` hash and golden pins
 unchanged); Phase 154 / 175 performance gates pass with ten builds on screen.
 
-### Phase 203 — Builders build only what their blueprint allows (planned; rules bump)
+### Phase 203 — Builders build only what their blueprint allows (done 2026-12-13, branch `t3/phase-203-builder-tier-rule`; rules 39 → 40)
 
 **Report (owner, 2026-12-13).** "the agent t1 can build t2 shield", with a screenshot of a
 UEF T1 engineer building a T2 shield generator.
 
-**Cause.** `Command::Build` accepts a structure when the faction has it in a slot *or* the
-builder's blueprint lists it (`!faction_can_build && !builder_can_build → reject` in
-`src/skirmish.rs`). So any constructor may place the faction's shield, T2 / T3 generator,
-missile sites and experimental. The player's build card is tier-gated
-(`command_card::builder_accepts`), so only the AI (`skirmish_ai.rs`, same either-or check)
-and scripts get through. FA: UEL0105 builds `BUILTBYTIER1ENGINEER UEF`; UEB4202 is
-`BUILTBYTIER2ENGINEER` and up.
+**Cause.** `Command::Build` accepted a structure when the faction had it in a slot *or* the
+builder's blueprint listed it (`!faction_can_build && !builder_can_build → reject` in
+`src/skirmish.rs`). So any constructor could place the faction's shield, T2 / T3 generator,
+missile sites and experimental. The player's build card was tier-gated
+(`command_card::builder_accepts`), so only the AI (`skirmish_ai.rs`, same either-or check),
+base managers and scripts got through. FA: UEL0105 builds `BUILTBYTIER1ENGINEER UEF`;
+UEB4202 is `BUILTBYTIER2ENGINEER` and up.
 
-**Work.**
-- The sim accepts a build only if the builder's own roster options list it; the faction
-  slot fallback stays for hand-made test factions whose builders have no roster. The
-  commander's engineering-suite gate stays.
-- Every AI level picks a builder that may build the job, and makes the tiered engineer
-  first (Phase 196 did this for `hard` power, Phase 199 for the Fortress crew). Audit every
-  `Build` the AIs issue: shields, T2 / T3 power, artillery, missile sites, experimentals.
-- Mission scripts keep their bypass (`scripting`).
-- `RULES_VERSION` bump, golden re-pin, `ai-arena` before / after per level and faction.
+**Measured first (rules 39, branch base `9a3d38f4`).**
 
-**Exit.** A test over every FA and content builder × structure pair: accepted exactly when
-the blueprint allows it; no AI level loses more than the agreed band against its pre-change
-self; campaign missions and tutorials still complete.
+(a) Builders × structures, FA install + content package (every constructor with a roster
+entry; "extra" = slot structures the sim accepted although the blueprint does not list them;
+161 such pairs in all):
+
+| builder | blueprint options | extra accepted by the sim |
+|---|---|---|
+| T1 engineers UEL0105 / UAL0105 / URL0105 / XSL0105 | 14 | 10: T2 / T3 generator, TML, SML, TMD, SMD, T2 shield, T3 shield, T2 radar, experimental (Cybran: ED2 shield URB4204 instead of a T3 shield) |
+| T2 engineers UEL0208 / URL0208 (29), UAL0208 / XSL0208 (28) | 28–29 | 5: T3 generator, SML, SMD, T3 shield, experimental (Cybran: URB4204) |
+| T3 engineers and SACUs (UEL0309 / 0301 …) | 45 (Seraphim 41) | 0 (Cybran: URB4204) |
+| ACUs (with all engineering suites) | 45 (Seraphim 41) | 0 (Cybran: URB4204); the suite tier gate already applied |
+| UEF Sparky XEL0209 (T2 field engineer) | 11 | 16: all T1 economy and factories, T2 generator / radar, T3 structures |
+| UEF Kennel drone XEA3204 | none | 21: everything in the slot table |
+| Megalith XRL0403 (eggs) | 4 | 21 |
+| Bloom Seedling, Lattice Seed / Builder Swarm, Rustborn Picker (T1) | 11 | 7 each: T2 / T3 generator, T2 shield, launchers, T3 anti-missile, experimental (Rustborn: Junk Yard) |
+| Bloom Grafter, Lattice Assembler, Rustborn Tinker (T2) | 16–20 | 4 each: T3 generator, silo, anti-missile, experimental |
+| content T3 engineers and commanders | 20–26 | 0 |
+
+Already right: the card for every roster builder except Cybran's T2 / T3 engineers and
+SACU (and a Cybran ACU with the T2 suite), which showed the upgrade-only URB4204 (Cybran's
+`T3Shield` slot); the sim for T3 engineers, SACUs and commanders (except URB4204).
+
+(b) What the AIs issued (`ai-tune matrix`, SCMP_016 seeds 1–3, 384 games per level; orders
+per game; "hole" = accepted on rules 39 only because of the slot table = the behaviour
+change; "refused" = already refused on rules 39, by the commander's suite gate):
+
+| level | hole: T2 shield by T1 | hole: TML by T1 | hole: experimental by T1 / T2 | hole: T3 SMD | refused: commander T2 staging / shield / TML |
+|---|---|---|---|---|---|
+| easy | 0 | 0 | 0 | 0 | 0 |
+| normal | 0.68 | 0 | 0.05 | 0 | 4.95 / 11.41 / 0 |
+| hard | 1.02 | 0.13 | 0.03 | 0.00 | 6.10 / 0.90 / 0.12 |
+| fortress | 0.02 (Cybran URB4204 by T2) | 0 | 0.07 | 0.00 | 12.91 / 0 / 0 |
+| nemesis | 0.93 | 0.12 | 0.07 | 0.00 | 6.69 / 1.02 / 0.15 |
+
+So the hole was small (≤ 1.2 orders per game) and the rules-39 "rejected commands" of the
+matrix (3–38 per game) were nearly all the commander ordering T2 structures without its
+engineering suite: `builder_may_build` asked the roster (the ACU lists the suite's adds)
+without the suite gate. T2 / T3 generators did not use the hole: Phase 196's `power_tech`
+and the old T2 path both checked the builder's tier. T2 / T3 extractors are `Upgrade`s, not
+builds. The 8-army Seton's probe (`ai-tune power`, SCMP_009 seeds 1–4, hard, all seven
+factions) agrees: 935 refused orders (commander staging / shields / launchers) and 82 hole
+orders (shields 38, launchers 12, Rustborn Junk Yard by Pickers 10, SMD 7, experimentals 6).
+The campaign suite (9 operations, hard AI as the player) showed two more uses: a gifted Aeon
+SACU in X1CA_005 / 006 placing UEF T1 extractors, and X1CA_006 Fletcher's base rebuilding its
+T2 TMD with Kennel drones (and trying T2 / T3 AA, artillery and PD thousands of times,
+refused already).
+
+**Done.**
+- *Sim* (`Catalog::may_build_type`, `Catalog::unit_may_build`, `Skirmish::may_build`):
+  - a builder with roster options builds exactly its options (`BuildableCategory` plus
+    enhancement adds, own faction); commanders only up to their suite tier (as before);
+  - a blueprint the roster knows without build options (Kennel / Hive drones) builds
+    nothing;
+  - a hand-made builder outside the roster (unit-test catalogs) keeps the faction slots, now
+    also gated by its tier (`builder_accepts`, the card's old fallback). No unit test needed
+    a change.
+  - refusals are counted per army and type (`build_rule_refusals`, diagnostics, not hashed
+    or saved).
+- *Card*: `command_card::unit_can_build` is the same rule; a roster builder's card is its own
+  option list (cheaper than testing every catalog type). Cybran's T2 / T3 engineers no
+  longer show URB4204.
+- *Assist* stays open: any engineer may assist / repair a build it could not start. Basis:
+  known FA behaviour (T1 engineers assisting experimentals is standard play; the engine's
+  assist / repair has no build-category check). This is engine code, not blueprint data, and
+  was not verified against the engine itself.
+- *AI*:
+  - `builder_may_build` (all levels, benchmarks, Nemesis, content factions) is the sim's
+    test, commander suite gate included;
+  - `pick_job` and `issue_builds` keep only items the builder may start (a foreign engineer
+    or a commander without the suite gets other work);
+  - `job_engineers_short` (every profile): when a wanted structure (shield, TML, staging,
+    experimental, radar) has no own builder that may start it and a land factory of the
+    needed tier stands, that factory produces one engineer of the tier, on top of
+    `want.eng` (the Phase 196 cap trap), and the top land factory waits for it before
+    upgrading again. No forced factory upgrade: when the tier is not there yet the profile's
+    own tech pacing decides;
+  - the non-`power_tech` T2 generator path checks the builder;
+  - Fortress: `resolve` picks only types some builder places directly (Cybran's `Shield3`
+    slot named ED2; the slot now stays empty for Cybran);
+  - campaign base managers: upgrade chains and rebuild candidates use the rule, only
+    engineers that may start the site are tried (no refusal spam);
+  - the `legacy` AI: engineers start only what their blueprint lists.
+- *Diagnostics*: `ai_tune::Outcome.build_refused`; `ai-tune matrix` prints refused build
+  orders per game per level; `ai-tune power` prints a `refused` line per army.
+- *Rules*: `RULES_VERSION` 39 → 40 (doc comment), `LEGACY_BUILDS` entry for rules 39 = the
+  branch base `9a3d38f4` (the trunk has since moved to `5066d760` without a rules change; the
+  merge may point the entry at the last rules-39 trunk commit), sample balance patch and
+  season `base_rules = 40` (all gates pass, `--synthetic`). Protocol unchanged.
+- *Golden re-pin* (`scripts/golden-rebaseline.sh`): **no pin moved** (rules line 39 → 40,
+  history comment added). `sim.selftest_10k` stays `35db8f2bd7a6faf2` (synthetic scene,
+  no AI builds); `ai.hard52_vs_normal_4242` `4d53f0831cc8987f` and `ai.hard_vs_normal_4242`
+  `ed7bc288228c0d60` play the hand-made test catalog, whose builders have no roster and
+  never used the hole.
+
+**Checked but not changed (the same either-or hole elsewhere).**
+- `Command::Upgrade`: only the unit's own `upgrades_to`. No hole.
+- `Command::Produce`: `faction_can_produce || builder_can_produce`, the same hole for
+  factories (the card is already strict for roster factories). Skirmish AIs never use it
+  (0 orders in a 320-game matrix and in 8-army games). **Campaign base managers do**: 396
+  orders in one seed of the 9 operations, e.g. Aeon land factories producing T2 gunships
+  (UAB0201 → UAA0203), T3 air factories producing Harbingers (UAB0302 → UAL0303),
+  Seraphim T3 factories T2 units; content factions' T1 factories producing T2 units /
+  engineers. Closing it changes which waves the missions field: owner decision (below).
+- Mission scripts: `scripting` still bypasses build restrictions only. Script-issued builds
+  follow the builder rule; none was refused in the 9-operation suite.
+
+**Tests** (new):
+- `skirmish::build_rule_tests::every_installed_builder_builds_exactly_what_its_blueprint_allows`
+  (FA install + content package; skipped without an install): every constructor (commanders
+  at suite 1, 2 and 3) × every structure / experimental, expected answer derived straight
+  from the blueprints (`BuildableCategory` / enhancement adds matched against the target's
+  categories, same faction), checked against `Command::Build`'s refusal and against the
+  player's build card: 1 178 allowed pairs, 0 mismatches.
+- `…every_synthetic_builder_builds_exactly_what_its_blueprint_allows` (synthetic FA +
+  content, always runs): 390 allowed pairs; no T1 engineer of the seven factions may start
+  its shield / T3 generator / experimental.
+- `…hand_made_builders_use_the_faction_slots_up_to_their_tier`.
+- `ai_rule!` gates: `ai_matrix::tests::no_level_issues_a_build_its_builder_may_not_start`
+  (easy, normal, hard, fortress, nemesis against each other; synthetic, plus SCMP_016
+  Cybran / Seraphim with the install; 58 s) — with the old either-or AI check it fails
+  ("normal issued 1167 build orders …"); `content_faction_ais_issue_no_build_their_builder_may_not_start`
+  (Bloom / Lattice / Rustborn, easy to fortress, synthetic).
+
+**Before / after.**
+- `farust ai-tune matrix --diff tests/ai-matrix/rules-39.txt` (960 games), stored as
+  `tests/ai-matrix/rules-40.txt`. Refused build orders per game: 0.0 at every level.
+  Rejected commands per game (both AIs): 3.1–37.9 → 0.0–0.2. Pooled rows (row's score):
+
+  | | rules 39 | rules 40 | Δ |
+  |---|---|---|---|
+  | easy vs normal | 15.6 | 16.7 | +1.1 |
+  | easy vs hard | 11.5 | 11.5 | 0 |
+  | easy vs fortress | 21.9 | 21.9 | 0 |
+  | easy vs nemesis | 12.5 | 12.5 | 0 |
+  | normal vs hard | 11.5 | 9.4 | −2.1 |
+  | normal vs fortress | 7.3 | 13.0 | +5.7 |
+  | normal vs nemesis | 12.0 | 8.3 | −3.7 |
+  | hard vs fortress | 32.3 | 35.4 | +3.1 |
+  | hard vs nemesis | 47.9 | 49.0 | +1.1 |
+  | fortress vs nemesis | 64.6 | 60.9 | −3.7 |
+
+  Mean score against the other four levels: easy 15.4 → 15.7, normal 28.8 → 28.5, hard
+  64.3 → 65.9, fortress 75.8 → 72.7, nemesis 65.8 → 67.3. No level moved more than 6
+  points in any pooled row (the bar was 10). 38 of 160 faction pairings changed (6 games
+  each, ±20 points noise). `tests/ai-bands.txt` needed no re-pin: every band test passes.
+- 8-army Seton's (`ai-tune power --maps SCMP_009 --seeds 1-4 --ai hard`, all seven
+  factions; median minutes): first T2 engineer 8.8 → 8.8, **first T2 generator 14.6 →
+  14.6** (2 never → 2 never), first T3 generator 26.9 → 24.2 (never in 16 → 21 armies;
+  two of the four games now end at 18.5 and 22.8 min instead of running 40), T1 generators
+  built 23.0 → 22.7 per army. Refused orders 935 → 0.
+- Campaign suite (`mission --suite all --human-ai hard`): seeds 64087, 1: won 16 / 18 →
+  14 / 18; on X1CA_001 / 005 / 006 with five seeds 7 / 15 → 6 / 15 (X1CA_005 1 → 3,
+  X1CA_006 4 → 2, X1CA_001 2 → 1). Noise for the hard AI playing the player; the X1CA_006
+  5:30 loss on seed 7 is the same on rules 39. Refused orders in the suite: 0.
+- `phase129_fc_001/002/003_headless_exit` (slow, ignored; hard wins 5 / 5 seeds, easy on
+  hard loses 5 / 5, co-op wins): pass. Every non-ignored campaign, mission and tutorial test
+  passes.
+
+**Checks** (2026-12-13, foreground, other sessions loading the machine, load 14–30):
+- `cargo fmt --check`: clean. `cargo clippy --release -- -D warnings` and with
+  `--all-targets`: clean. `cargo build --release`: ok.
+- `cargo test --release --no-fail-fast`: **1 551 passed, 0 failed, 21 ignored** (200 s; the
+  run before the gate was trimmed and the two AI-gate tests were re-run after it).
+- `farust sim-run --ticks 10000 --hash`: `35db8f2bd7a6faf2` (unchanged).
+- `taskset -c 0 farust perf-budget --check tests/perf-budget-baseline.json`: **PASS** twice
+  (frame: sim_battle +5.4 / +5.8 %, render_crowd +5.6 / +6.9 %, content_factions +7.5 /
+  +9.3 %, menu_shell +3.2 / +2.8 %). Before the card change `content_factions` failed
+  (+10.2 to +17.7 %); back to back with the trunk binary the scene hash and sim time were
+  equal and only render (the HUD's build card for 32 selected units) was ~4 % slower. The
+  card now reads the builder's option list: render 0.44–0.45 ms vs 0.45–0.46 ms on the
+  trunk binary.
+
+**Not verified.**
+- FA's engine rule for assisting (stated from known play, not from engine code).
+- FA's engine rule for script-issued builds (`IssueBuildMobile`) with a builder that cannot
+  build the blueprint; here the builder rule applies to scripts too.
+- Whether a commander with the T3 suite may start experimentals in FA (blueprint
+  categories); the Phase 18 gate (tier ≤ suite, experimentals are tier 4) is unchanged.
+- The matrix is one map and three seeds; the campaign comparison is five seeds on three
+  operations.
+- Lattice / Bloom / Rustborn AI strength was not re-measured beyond the 8-army probe and the
+  synthetic gate (no content-faction matrix exists).
+
+**Open points for the owner.**
+1. *Production hole* (above): close `Command::Produce`'s slot fallback too (FA: factories
+   produce only their `BuildableCategory`)? It changes campaign waves (land factories
+   currently also build the base's air wave). Needs a mission pass: base factories per
+   wave, or waves restricted to what the base's factories make.
+2. Campaign bases that can no longer rebuild: X1CA_006 `m2_fletcher` (its only builders are
+   Kennel drones: T2 / T3 factories, T3 generators, T3 shields, TMD / SMD, storage) and X1CA_001
+   `m2_assault` (T3 generator with T2 engineers). Declare real engineers for them
+   (`engineers UEL0309 x2`, `UAL0309 x2`) to restore rebuilding, or leave them as FA's rules
+   make them?
+3. Fortress Cybran has no T3 shield slot now (ED2–ED5 are upgrades). An "upgrade the ED1
+   to ED3+" step for Fortress / the AIs is not done.
 
 ### Phase 204 — AI power: generators at the factories, tiers at every level (planned; AI only)
 
