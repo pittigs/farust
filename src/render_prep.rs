@@ -1080,6 +1080,8 @@ struct WeaponTarget {
 struct UnitFxInfo {
     /// Phase 194: per-weapon aim (empty = the unit-wide aim below drives every turret).
     weapon_aim: Vec<WeaponAimFx>,
+    /// Phase 194: the type is `SUBMERSIBLE` (cached once per type, not looked up per frame).
+    is_sub: bool,
     /// Max barrel elevation (radians) and turret slew speeds (rad/s).
     max_pitch: f32,
     yaw_speed: f32,
@@ -1106,6 +1108,7 @@ impl Default for UnitFxInfo {
     fn default() -> Self {
         Self {
             weapon_aim: Vec::new(),
+            is_sub: false,
             max_pitch: 1.2,
             yaw_speed: 1.6,
             pitch_speed: 1.0,
@@ -1608,6 +1611,9 @@ struct UnitVis {
     aim_w_world: [f32; crate::sca::MAX_WEAPON_AIM],
     aim_w_pitch: [f32; crate::sca::MAX_WEAPON_AIM],
     aim_w_init: bool,
+    /// Phase 194: every weapon has slewed back to its rest facing and no target is tracked;
+    /// the per-weapon slew is then skipped until a target appears again.
+    aim_w_settled: bool,
     weapon_target: Option<WeaponTarget>,
     /// Phase 194: this unit is a `SUBMERSIBLE` (drawn submerged, no surface wake).
     is_sub: bool,
@@ -1709,6 +1715,7 @@ impl Default for UnitVis {
             aim_w_world: [0.0; crate::sca::MAX_WEAPON_AIM],
             aim_w_pitch: [0.0; crate::sca::MAX_WEAPON_AIM],
             aim_w_init: false,
+            aim_w_settled: false,
             weapon_target: None,
             is_sub: false,
             shot_at: f32::NEG_INFINITY,
@@ -3113,10 +3120,11 @@ fn update_unit_vis<'a>(
         st.aim_target = Some((uvis.turret_yaw, pitch));
     }
     // Phase 194: per-weapon target (each turret tracks only what its own weapon may hit) and
-    // the submersible flag (submarines ride submerged and throw no surface wake).
-    st.is_sub = world.catalog().get(&u.type_id).is_some_and(|ty| ty.ext.categories.iter().any(|c| c == "SUBMERSIBLE"));
+    // the submersible flag (submarines ride submerged and throw no surface wake). Both flags
+    // come from the per-type cache in `fx`, never from a catalog lookup in the frame loop.
+    st.is_sub = fx.is_sub;
     st.weapon_target = None;
-    if st.aim_target.is_some() {
+    if st.aim_target.is_some() && !fx.weapon_aim.is_empty() {
         let tid = u.last_shot.map(|(t, _)| t).filter(|&t| t != 0).or_else(|| match u.orders.front() {
             Some(crate::skirmish::UnitOrder::Attack(t)) => Some(*t),
             _ => None,
@@ -3131,10 +3139,7 @@ fn update_unit_vis<'a>(
                 dy: tp[1] - pos[1],
                 air: tgt.domain == NavDomain::Air,
                 naval: tgt.domain == NavDomain::Naval,
-                sub: world
-                    .catalog()
-                    .get(&tgt.type_id)
-                    .is_some_and(|ty| ty.ext.categories.iter().any(|c| c == "SUBMERSIBLE")),
+                sub: ctx.asset(&tgt.type_id).is_some_and(|a| a.fx.is_sub),
             });
         } else if let Some(crate::skirmish::UnitOrder::AttackGround { x, y }) = u.orders.front() {
             let tp = ctx.ground(*x, *y, 0.35);
@@ -4186,6 +4191,7 @@ fn build_unit_rig_and_fx(
                 .iter()
                 .filter(|w| w.projectile_id.as_deref().is_some_and(|p| p.contains("missile") || p.contains("nuke")))
                 .find_map(|w| proj_key(&w.projectile_id));
+            fx.is_sub = utype.ext.categories.iter().any(|c| c == "SUBMERSIBLE");
             fx.personal_shield = inf.personal_shield;
             fx.bank_factor = if inf.bank_factor > 0.0 { inf.bank_factor } else { 2.0 };
             fx.winged = inf.winged;
@@ -7320,8 +7326,11 @@ fn skin_unit(
     // turret neither aims through the hull nor elevates like an AA gun.
     let mut weapon_aim = [AimPose::default(); crate::sca::MAX_WEAPON_AIM];
     let mut weapon_aim_mask = 0u16;
-    if !fx.weapon_aim.is_empty() {
+    // Settled weapons at rest keep the bind pose through the unit-wide aim, so an idle
+    // turreted unit costs exactly the pre-Phase-194 path (no slew, no per-weapon pose).
+    if !fx.weapon_aim.is_empty() && !(st.weapon_target.is_none() && st.aim_w_settled) {
         let hull_pos = [inst.row0[3], inst.row1[3], inst.row2[3]];
+        let mut all_rest = st.weapon_target.is_none();
         for (wi, w) in fx.weapon_aim.iter().enumerate().take(crate::sca::MAX_WEAPON_AIM) {
             if w.yaw_bone.is_none() && w.pitch_bone.is_none() {
                 continue;
@@ -7352,7 +7361,9 @@ fn skin_unit(
                 let pitch = crate::sca::aim_pitch(tg.dist, tg.dy, arc, lo.min(hi), hi.max(lo));
                 (sim_yaw, pitch.clamp(lo.min(hi), hi.max(lo)))
             } else {
-                (yaw + w.bind_yaw + w.yaw_center, w.pitch_center)
+                // Rest is the bind facing at bind elevation, as before Phase 194; the
+                // pitch centre only bounds active elevation, it is not a rest angle.
+                (yaw + w.bind_yaw + w.yaw_center, 0.0)
             };
             if !st.aim_w_init {
                 st.aim_w_world[wi] = desired_world;
@@ -7369,7 +7380,14 @@ fn skin_unit(
             }
             weapon_aim[wi] = AimPose { yaw: rel, pitch: st.aim_w_pitch[wi], recoil: aim.recoil };
             weapon_aim_mask |= 1u16 << wi;
+            if all_rest
+                && (crate::sca::wrap_angle_pi(st.aim_w_world[wi] - desired_world).abs() > 1e-3
+                    || st.aim_w_pitch[wi].abs() > 1e-3)
+            {
+                all_rest = false;
+            }
         }
+        st.aim_w_settled = all_rest;
         st.aim_w_init = true;
     }
     let nacelle_tilt = if !rig.controls.nacelle_bones.is_empty() {
