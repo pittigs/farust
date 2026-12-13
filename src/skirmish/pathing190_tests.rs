@@ -15,7 +15,8 @@ pub(super) struct MoveProbe {
     pub inside_footprint: u64,
     /// Centre strictly inside a live immobile structure's skirt box.
     pub inside_skirt: u64,
-    /// Centre strictly inside an active construction site (a builder's job box).
+    /// Centre strictly inside an active construction site (a builder's job box; immobile
+    /// structures only: a mobile factory such as Rustborn's land crawler is a unit, not a site).
     pub inside_site: u64,
     /// ... of which the site is this unit's own job.
     pub inside_own_site: u64,
@@ -86,7 +87,9 @@ impl MoveProbe {
                 continue;
             }
             let Some(j) = b.build.as_ref() else { continue };
-            let Some(t) = w.catalog().get(&j.unit_type).filter(|t| t.role.is_structure()) else { continue };
+            let Some(t) = w.catalog().get(&j.unit_type).filter(|t| t.role.is_structure() && t.speed_per_tick == 0) else {
+                continue;
+            };
             if b.role.is_factory() {
                 continue;
             }
@@ -107,11 +110,47 @@ impl MoveProbe {
             let c = g.world_to_cell(p.0, p.1);
             self.on_blocked += u64::from(g.is_blocked(c.0, c.1));
         }
+        if self.trace
+            && std::env::var("PHASE190_FOLLOW").ok().and_then(|s| s.parse::<UnitId>().ok()) == Some(id)
+            && w.tick().is_multiple_of(5)
+        {
+            println!(
+                "    FOLLOW t{} at {p:?} moving {} spd {} goal {:?} snap {:?} path {:?} order {:?} build {:?}",
+                w.tick(),
+                u.moving,
+                u.cur_speed,
+                u.path_goal,
+                u.path_snap,
+                u.path.iter().take(5).collect::<Vec<_>>(),
+                u.orders.front(),
+                u.build.as_ref().map(|j| (&j.unit_type, j.x, j.y))
+            );
+        }
         let step = self.last_pos.map_or((0, 0), |q| (p.0 - q.0, p.1 - q.1));
         if u.moving {
             self.moving += 1;
             if step == (0, 0) {
                 self.stalled += 1;
+                if self.trace && self.stalled % 500 == 1 {
+                    let l = Skirmish::unit_layer(u);
+                    let blocked = l.map(|l| {
+                        let g = w.layer_grid(l);
+                        let c = g.world_to_cell(p.0, p.1);
+                        (c, g.is_blocked(c.0, c.1))
+                    });
+                    println!(
+                        "    STALL t{} unit {id} {} at {p:?} r{} {:?} cell {:?} goal {:?} path {:?} order {:?} obst {:?}",
+                        w.tick(),
+                        u.type_id,
+                        u.radius,
+                        l,
+                        blocked,
+                        u.path_goal,
+                        u.path.iter().take(4).collect::<Vec<_>>(),
+                        u.orders.front(),
+                        w.obstacles.iter().zip(&w.obstacle_owner).filter(|(b, _)| b.expanded(6 * SCALE).strictly_contains(p.0, p.1)).map(|(b, o)| (*b, *o, w.unit(*o).map(|x| x.type_id.clone()))).collect::<Vec<_>>()
+                    );
+                }
             }
         }
         if (step.0 as i128) * (self.last_step.0 as i128) + (step.1 as i128) * (self.last_step.1 as i128) < 0 {

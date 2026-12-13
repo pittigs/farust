@@ -1034,6 +1034,71 @@ fn is_enemy_with_matrix(
 /// operations that already declare 8 armies).
 pub const MAX_ARMIES: usize = 16;
 
+/// Phase 190: borrowed view of the structure / construction-site footprint boxes
+/// (disjoint from `Skirmish::units`, so movement can query it while it moves a unit).
+#[derive(Clone, Copy)]
+struct ObstacleView<'a> {
+    boxes: &'a [RectBox],
+    cells: &'a BTreeMap<u32, Vec<u32>>,
+    grid: &'a PathGrid,
+    size: (i64, i64),
+}
+
+impl<'a> ObstacleView<'a> {
+    /// The obstacle boxes (grown by `clearance`) containing `p` strictly, by index.
+    fn at(self, p: (i64, i64), clearance: i64) -> impl Iterator<Item = usize> + 'a {
+        let g = self.grid;
+        let key = if p.0 < 0 || p.1 < 0 || p.0 > self.size.0 || p.1 > self.size.1 {
+            None
+        } else {
+            let (cx, cz) = g.world_to_cell(p.0, p.1);
+            Some(cz * g.width + cx)
+        };
+        let boxes = self.boxes;
+        key.and_then(|k| self.cells.get(&k))
+            .into_iter()
+            .flatten()
+            .map(|&i| i as usize)
+            .filter(move |&i| boxes[i].expanded(clearance).strictly_contains(p.0, p.1))
+    }
+
+    /// Steering around a footprint box. `None` when the step `from -> to` enters no box (or the
+    /// mover already stands inside one: [`Skirmish::resolve_footprints`] moves it out).
+    /// Otherwise `Some((q, goal_inside))`: `q` is the same-length step along the box's face
+    /// toward the corner (visible from `from`) that leaves the shortest way to `wp` (or `from`
+    /// when that is blocked too), and `goal_inside` says `wp` itself lies in the box.
+    ///
+    /// The 4 m path grid blocks only the cell under a small building's centre (FA paths on a
+    /// 1 m grid), so a leg through an open neighbour cell may clip the building's body; without
+    /// this the mover walked in, got pushed back out, and stalled there for minutes.
+    fn slide(self, from: (i64, i64), to: (i64, i64), wp: (i64, i64), c: i64) -> Option<((i64, i64), bool)> {
+        let i = self.at(to, c).next()?;
+        if self.at(from, c).next().is_some() {
+            return None;
+        }
+        let e = self.boxes[i].expanded(c);
+        if e.strictly_contains(wp.0, wp.1) {
+            return Some((from, true));
+        }
+        // A corner is visible (reachable along the outside) when `from` lies on the outer side
+        // of one of the two faces meeting there.
+        let visible = |k: (i64, i64)| {
+            (if k.0 == e.x0 { from.0 <= e.x0 } else { from.0 >= e.x1 })
+                || (if k.1 == e.z0 { from.1 <= e.z0 } else { from.1 >= e.z1 })
+        };
+        let corner = [(e.x0, e.z0), (e.x1, e.z0), (e.x0, e.z1), (e.x1, e.z1)]
+            .into_iter()
+            .filter(|&k| k != from && visible(k))
+            .min_by_key(|&k| isqrt(dist_sq(from, k)) + isqrt(dist_sq(k, wp)));
+        let Some(corner) = corner else { return Some((from, false)) };
+        let mut q = Vec2 { x: from.0, y: from.1 };
+        Skirmish::approach(&mut q, corner, isqrt(dist_sq(from, to)).max(1));
+        let q = (q.x, q.y);
+        let ok = q.0 >= 0 && q.1 >= 0 && q.0 <= self.size.0 && q.1 <= self.size.1 && self.at(q, c).next().is_none();
+        Some((if ok { q } else { from }, false))
+    }
+}
+
 /// Phase 60: axis-aligned rectangular structure box in milli-units (`[x0, x1] × [z0, z1]`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RectBox {
@@ -5455,18 +5520,11 @@ impl Skirmish {
 
     /// Phase 190: the obstacle boxes (with `clearance`) containing `p` strictly, by index.
     fn obstacles_at(&self, p: (i64, i64), clearance: i64) -> impl Iterator<Item = usize> + '_ {
-        let g = &self.base_grid;
-        let key = if p.0 < 0 || p.1 < 0 || p.0 > self.size.0 || p.1 > self.size.1 {
-            None
-        } else {
-            let (cx, cz) = g.world_to_cell(p.0, p.1);
-            Some(cz * g.width + cx)
-        };
-        key.and_then(|k| self.obstacle_cells.get(&k))
-            .into_iter()
-            .flatten()
-            .map(|&i| i as usize)
-            .filter(move |&i| self.obstacles[i].expanded(clearance).strictly_contains(p.0, p.1))
+        self.obstacle_view().at(p, clearance)
+    }
+
+    fn obstacle_view(&self) -> ObstacleView<'_> {
+        ObstacleView { boxes: &self.obstacles, cells: &self.obstacle_cells, grid: &self.base_grid, size: self.size }
     }
 
     /// Phase 190: the terrain-only grid of `layer` (no structures stamped).
@@ -5481,7 +5539,11 @@ impl Skirmish {
 
     /// Phase 190: nearest point on the edge of `b` (grown by `clearance`) for a unit at `p`
     /// inside it that is on the map, on open terrain of `layer` and outside every other
-    /// obstacle; faces by distance, ties west, east, north, south. `None` if all four fail.
+    /// obstacle; faces by distance, ties west, east, north, south. A face whose point lies on
+    /// a cell left open by the structure overlay wins over a nearer one on a blocked cell: a
+    /// small building straddling a 4 m cell edge blocks only the cell under its centre, and a
+    /// unit parked on that cell re-plans from the open neighbour straight back through the
+    /// building (pushed out again every tick: a stall). `None` if all four fail.
     fn footprint_exit(
         &self,
         p: (i64, i64),
@@ -5497,18 +5559,29 @@ impl Skirmish {
             (e.z1 - p.1, (p.0, e.z1)),
         ];
         faces.sort_by_key(|f| f.0);
-        faces.into_iter().map(|(_, q)| q).find(|&q| {
+        let open = |g: &PathGrid, q: (i64, i64)| {
+            let c = g.world_to_cell(q.0, q.1);
+            !g.is_blocked(c.0, c.1)
+        };
+        let ok = |q: (i64, i64)| {
             q.0 >= 0
                 && q.1 >= 0
                 && q.0 <= self.size.0
                 && q.1 <= self.size.1
-                && layer.is_none_or(|l| {
-                    let g = self.base_layer_grid(l);
-                    let c = g.world_to_cell(q.0, q.1);
-                    !g.is_blocked(c.0, c.1)
-                })
+                && layer.is_none_or(|l| open(self.base_layer_grid(l), q))
                 && self.obstacles_at(q, clearance).next().is_none()
-        })
+        };
+        let free = |q: (i64, i64)| layer.is_none_or(|l| open(self.layer_grid(l), q));
+        let mut fallback = None;
+        for (_, q) in faces {
+            if ok(q) {
+                if free(q) {
+                    return Some(q);
+                }
+                fallback.get_or_insert(q);
+            }
+        }
+        fallback
     }
 
     /// Phase 190 (rules 35): a ground unit whose centre stands inside a structure's or
@@ -9643,6 +9716,7 @@ impl Skirmish {
         } else {
             100
         };
+        let obs = ObstacleView { boxes: &self.obstacles, cells: &self.obstacle_cells, grid: &self.base_grid, size: self.size };
         let u = self.units.get_mut(&id).unwrap();
         u.moving = true;
         if (u.pos.x, u.pos.y) == goal {
@@ -9652,6 +9726,7 @@ impl Skirmish {
             u.cur_speed = (u.cur_speed - u.motion.brake_per_tick.max(1)).max(0);
             return true;
         }
+        let clearance = u.radius.clamp(0, FOOTPRINT_CLEARANCE);
         let mut max_speed = u.speed.min(cap);
         // Phase 124: enemy biomass underfoot.
         if u.lay.slow_pct > 0 {
@@ -9746,6 +9821,24 @@ impl Skirmish {
                     u.pos = Vec2 { x: p.0, y: p.1 };
                     break;
                 }
+            }
+            // Phase 190 (rules 35): never step into a structure's / site's footprint; slide
+            // along its face toward the corner that leads on to the waypoint instead. A goal
+            // inside the box is as close as the unit gets: it arrives at the face.
+            if let Some((q, goal_inside)) = obs.slide((before.x, before.y), (u.pos.x, u.pos.y), wp, clearance) {
+                let q = match &grid {
+                    Some(g) if Self::guard_step(g, (before.x, before.y), q) != q => (before.x, before.y),
+                    _ => q,
+                };
+                u.pos = Vec2 { x: q.0, y: q.1 };
+                if goal_inside && wp == goal && u.path.len() <= 1 {
+                    u.path.clear();
+                    u.path_goal = None;
+                    u.moving = false;
+                    u.cur_speed = 0;
+                    return true;
+                }
+                break;
             }
             let moved = isqrt(dist_sq((before.x, before.y), (u.pos.x, u.pos.y)));
             budget -= moved.max(1);
