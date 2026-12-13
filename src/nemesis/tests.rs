@@ -690,8 +690,13 @@ fn phase133_exit_heldout_beats_population_baseline() {
         (bt2 - pt2) / bt2 * 100.0,
         (btg - ptg) / btg * 100.0
     );
-    assert!(pt2 <= bt2 * 0.8, "T2 timing: personal {pt2:.3} must beat population {bt2:.3} by >= 20%");
-    assert!(ptg <= btg * 0.8, "attack target: personal {ptg:.3} must beat population {btg:.3} by >= 20%");
+    // Strength bands (tests/ai-bands.txt): personal over population log-loss.
+    crate::ai_bands::value("phase133.t2_logloss_personal_over_population", pt2 / bt2, "T2 timing log-loss ratio");
+    crate::ai_bands::value(
+        "phase133.target_logloss_personal_over_population",
+        ptg / btg,
+        "attack target log-loss ratio",
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -829,8 +834,9 @@ fn phase134_exit_nemesis_climbs_and_every_game_replays() {
                 }));
             }
             for h in hs {
-                let report = h.join().unwrap().expect("nemesis game replays to its final hash");
-                assert!(report.checkpoints_verified >= 1);
+                let report = h.join().unwrap();
+                crate::ai_rule!(report.is_ok(), "nemesis game replays to its final hash: {:?}", report.err());
+                crate::ai_rule!(report.unwrap().checkpoints_verified >= 1, "the replay has verified checkpoints");
             }
         }
     }
@@ -843,12 +849,15 @@ fn phase134_exit_nemesis_climbs_and_every_game_replays() {
         let rebuilt_model = PlayerModel::from_bytes(&entry.model).expect("header model parses");
         let run_facts: Vec<GameFacts> =
             r[..14].iter().map(|(_, _, rp)| extract_game_facts(rp, cat.clone(), &map, 0).expect("run facts")).collect();
-        assert_eq!(rebuilt_model, build_model("StandIn", &run_facts), "header snapshot is the model the match used");
+        crate::ai_rule!(
+            rebuilt_model == build_model("StandIn", &run_facts),
+            "run {ri}: header snapshot is the model the match used"
+        );
         let ai = ScriptedAi::with_difficulty(1, Difficulty::Hard)
             .with_nemesis(rebuilt_model, Some(entry.plan.clone()), entry.seed)
             .unwrap();
         let (rep2, _) = play134_game(rep.header.seed, ai, rep.header.nemesis.clone());
-        assert_eq!(rep2.final_hash, rep.final_hash, "run {ri}: header-only re-play matches the recorded hash");
+        crate::ai_rule!(rep2.final_hash == rep.final_hash, "run {ri}: header-only re-play matches the recorded hash");
     }
 
     let seq = |games: &[(String, Option<crate::skirmish::ArmyId>, Replay)]| -> String {
@@ -888,23 +897,25 @@ fn phase134_exit_nemesis_climbs_and_every_game_replays() {
     let hard_late = hard_games.iter().skip(7).filter(|(_, w)| *w == Some(1)).count();
     eprintln!("phase134 hard control: {} ({hard_wins}/15, first7 {hard_early}, last8 {hard_late})", hard_seq.join(" "));
     eprintln!("phase134 nemesis pooled: early {early_w}/{early_n}, late {late_w}/{late_n}; hard {hard_wins}/15");
-    assert!(
-        (4..=11).contains(&hard_wins),
-        "hard stays near 50% vs the stand-in ({hard_wins}/15) — tune the stand-in, not the AI"
+    // Strength bands (tests/ai-bands.txt). The climb is measured on the first and last 3
+    // games of each run: hard counters need a 3-game model (see `counter_model_ready`), so
+    // the first games are played on plan profiles alone while the last games have the full
+    // model, counters and a converged bandit.
+    use crate::ai_bands::{count, rate};
+    count("phase134.hard_wins_of_15", hard_wins as i64, "plain hard vs the stand-in (tune the stand-in, not the AI)");
+    rate(
+        "phase134.hard_first7_minus_last8",
+        hard_early as i64 * 8 - hard_late as i64 * 7,
+        56,
+        &format!("hard first-7 rate minus last-8 rate ({hard_early}/7, {hard_late}/8)"),
     );
-    assert!(
-        hard_early * 8 <= hard_late * 7 + 28 && hard_late * 7 <= hard_early * 8 + 28,
-        "hard stays flat (first7 {hard_early}/7, last8 {hard_late}/8)"
-    );
-    // The climb, measured on the first and last 3 games of each run: hard
-    // counters need a 3-game model (see `counter_model_ready`), so the first
-    // games are played on plan profiles alone while the last games have the
-    // full model, counters and a converged bandit.
-    assert!(early_w * 100 <= early_n * 50, "nemesis starts at <= 50% (early {early_w}/{early_n})");
-    assert!(late_w * 100 >= late_n * 80, "nemesis climbs to >= 80% within 15 games (late {late_w}/{late_n})");
-    assert!(
-        late_w * 15 >= hard_wins * late_n + 20 * late_n / 5,
-        "nemesis late ({late_w}/{late_n}) beats flat hard ({hard_wins}/15) by a wide margin"
+    rate("phase134.nemesis_early", early_w as i64, early_n as i64, "Nemesis games 1-3");
+    rate("phase134.nemesis_late", late_w as i64, late_n as i64, "Nemesis games 13-15");
+    rate(
+        "phase134.nemesis_late_minus_hard",
+        late_w as i64 * 15 - hard_wins as i64 * late_n as i64,
+        15 * late_n as i64,
+        &format!("Nemesis late ({late_w}/{late_n}) minus flat hard ({hard_wins}/15)"),
     );
 }
 

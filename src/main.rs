@@ -17,6 +17,8 @@
 mod achievements;
 mod adjacency_view;
 mod aeon_pool;
+#[cfg(test)]
+mod ai_bands;
 mod ai_build;
 mod ai_legacy;
 mod ai_report;

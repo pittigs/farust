@@ -500,7 +500,19 @@ fn koth_seed_sweep() {
     }
 }
 
-/// Phase 103 exit with FA data (skipped without it): KOTH and survival on a real map.
+/// Phase 103 exit with FA data (skipped without it): KOTH and survival on a real map,
+/// hard vs hard on seeds 1-8.
+///
+/// Rules gates (`ai_rule!`, never re-pinned): every game ends within the cap; when the hill
+/// decides, the game's result is the hill's outcome; seed 6 of each mode replays to its
+/// final hash and plays the same on 4 threads. Strength bands (`tests/ai-bands.txt`): how
+/// many KOTH games the hill decides and how many survival games the players win.
+///
+/// Until Phase 228 this test asserted one picked seed (re-picked under rules 26, 27, 29 and
+/// 31, each time because games got decisive earlier and a commander kill beat the hill);
+/// rules 36-39 moved seed 6 again (commander kill at tick 11 691, hill 90 / 165 of 300).
+/// The sweep over all eight seeds keeps the intent (the hill can decide, players can hold)
+/// without a seed to re-pick.
 #[test]
 fn phase103_exit_modes_on_fa_data() {
     let game_dir = crate::scd::default_game_dir();
@@ -509,36 +521,22 @@ fn phase103_exit_modes_on_fa_data() {
     }
     let Ok(cat) = Catalog::load(&game_dir) else { return };
     let Ok(map) = MapContext::load(&game_dir, "SCMP_013") else { return };
-    for (id, armies, cap) in
-        [("koth", vec![(0usize, 0usize), (1, 1)], 16_000u64), ("survival", vec![(0, 0), (1, 2)], 16_000)]
-    {
+    const SEEDS: std::ops::RangeInclusive<u64> = 1..=8;
+    const CAP: u64 = 16_000;
+    for (id, armies) in [("koth", vec![(0usize, 0usize), (1, 1)]), ("survival", vec![(0, 0), (1, 2)])] {
         let mode = builtin(id);
         let mut options = GameOptions::default();
         mode.apply_options(&mut options);
         let s = Skirmish::on_map_setups(&map, &armies).unwrap();
-        let run = |threads: usize| {
-            // Seed 5 since rules 26 (FA adjacency + structure upkeep): seed 7's survival game now
-            // falls on the last wave (wave army wins at tick 10 325; players won at 10 309 under
-            // rules 25). Over seeds 1-7 hard-AI players survive 6 / 7 before and 5 / 7 after.
-            // Seed 4 since rules 27 (Phase 155 AI: working raids, afford-tech): seed 5's KOTH
-            // game now ends by commander kill at tick 8 199 with the hill at 271 / 300, before
-            // the hill can decide. Sweep (`koth_seed_sweep`, seeds 1-8): the hill decides on
-            // seeds 4 and 7 only; hard-AI players survive 6 / 8 (seeds 1-2 fall to the waves).
-            // Seed 2 since rules 29 (Phase 155 merged over Phase 151 motion + factory
-            // catch-up): games got decisive earlier — re-sweep seeds 1-8: the hill decides
-            // only on seed 2 (commander kills at 5 485–9 799 elsewhere); players survive
-            // 5 / 8 (seeds 1, 4, 7 fall to the waves).
-            // Seed 6 since rules 31 (Phase 152: proportional stalls, armour, Overcharge pause):
-            // re-sweep seeds 1-8: the hill decides on seeds 6, 7, 8 (commander kills at
-            // 5 973–9 230 elsewhere); players survive 7 / 8 (seed 4 falls to the waves).
-            let mut w = build_world(cat.clone(), &map, s.clone(), 6, options, Some(&mode)).unwrap();
+        let run = |seed: u64, threads: usize| {
+            let mut w = build_world(cat.clone(), &map, s.clone(), seed, options, Some(&mode)).unwrap();
             if threads > 1 {
                 w.set_worker_pool(Some(Arc::new(WorkerPool::new(threads))));
             }
             let mut rec = ReplayRecorder::for_world(&map.map_id, &w);
             let mut ais: Vec<ScriptedAi> =
                 (0..armies.len()).map(|a| ScriptedAi::with_difficulty(a as ArmyId, Difficulty::Hard)).collect();
-            while w.tick() < cap && w.result().is_none() {
+            while w.tick() < CAP && w.result().is_none() {
                 for a in &mut ais {
                     a.think(&mut w);
                 }
@@ -552,20 +550,54 @@ fn phase103_exit_modes_on_fa_data() {
             let rep = rec.finish(w.tick(), w.state_hash());
             (w, rep)
         };
-        let (w, rep) = run(1);
-        eprintln!("FA {id} on SCMP_013: {:?} at tick {} ({})", w.result(), w.tick(), w.mode().unwrap().status_line(&w));
-        assert!(w.result().is_some(), "{id}: no result in {cap} ticks");
-        if id == "survival" {
-            assert!(
-                matches!(w.result(), Some(GameResult::Victory(a)) if (a as usize) < armies.len()),
-                "{id}: players survive"
+        let games: Vec<(u64, Skirmish, crate::replay::Replay)> = std::thread::scope(|sc| {
+            let hs: Vec<_> = SEEDS.map(|seed| (seed, sc.spawn(move || run(seed, 1)))).collect();
+            hs.into_iter()
+                .map(|(seed, h)| {
+                    let (w, rep) = h.join().unwrap();
+                    (seed, w, rep)
+                })
+                .collect()
+        });
+        let (mut hill, mut held) = (0i64, 0i64);
+        for (seed, w, _) in &games {
+            let outcome = w.mode().unwrap().outcome;
+            eprintln!(
+                "FA {id} on SCMP_013 seed {seed}: {:?} at tick {} ({})",
+                w.result(),
+                w.tick(),
+                w.mode().unwrap().status_line(w)
+            );
+            crate::ai_rule!(w.result().is_some(), "{id} seed {seed}: no result in {CAP} ticks");
+            crate::ai_rule!(
+                outcome.is_none() || outcome == w.result(),
+                "{id} seed {seed}: the hill decided {outcome:?} but the game ended {:?}",
+                w.result()
+            );
+            hill += i64::from(outcome.is_some());
+            held += i64::from(matches!(w.result(), Some(GameResult::Victory(a)) if (a as usize) < armies.len()));
+        }
+        let (seed, w, rep) = games.iter().find(|g| g.0 == 6).expect("seed 6 played");
+        let v = rep.verify(cat.clone(), &map).unwrap();
+        crate::ai_rule!(v.final_hash == w.state_hash(), "{id} seed {seed}: the replay reproduces the final hash");
+        let (w4, _) = run(*seed, 4);
+        crate::ai_rule!(
+            (w4.result(), w4.tick(), w4.state_hash()) == (w.result(), w.tick(), w.state_hash()),
+            "{id} seed {seed}: 1 thread vs 4 threads"
+        );
+        let n = games.len();
+        if id == "koth" {
+            crate::ai_bands::count(
+                "phase103.koth_hill_decides_of_8",
+                hill,
+                &format!("KOTH games of {n} the hill decides"),
             );
         } else {
-            assert_eq!(w.mode().unwrap().outcome, w.result(), "{id}: decided by the hill");
+            crate::ai_bands::count(
+                "phase103.survival_players_win_of_8",
+                held,
+                &format!("survival games of {n} the players win"),
+            );
         }
-        let v = rep.verify(cat.clone(), &map).unwrap();
-        assert_eq!(v.final_hash, w.state_hash());
-        let (w4, _) = run(4);
-        assert_eq!((w4.result(), w4.tick(), w4.state_hash()), (w.result(), w.tick(), w.state_hash()), "{id}: 1t vs 4t");
     }
 }

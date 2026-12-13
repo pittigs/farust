@@ -877,8 +877,9 @@ fn check_replays(policy: &Policy, runs: &[Vec<GameRec>]) {
             })
             .collect();
         for h in hs {
-            let report = h.join().unwrap().expect("nemesis game replays to its final hash");
-            assert!(report.checkpoints_verified >= 1);
+            let report = h.join().unwrap();
+            crate::ai_rule!(report.is_ok(), "nemesis game replays to its final hash: {:?}", report.err());
+            crate::ai_rule!(report.unwrap().checkpoints_verified >= 1, "the replay has verified checkpoints");
         }
     }
     for (ri, r) in runs.iter().enumerate() {
@@ -886,7 +887,10 @@ fn check_replays(policy: &Policy, runs: &[Vec<GameRec>]) {
         let entry = &last.rep.header.nemesis[0];
         let snapshot = PlayerModel::from_bytes(&entry.model).expect("header model parses");
         let earlier: Vec<GameFacts> = r[..r.len() - 1].iter().map(|g| g.facts.clone()).collect();
-        assert_eq!(snapshot, robust_model("StandIn", &earlier).model, "run {ri}: header holds the guarded model");
+        crate::ai_rule!(
+            snapshot == robust_model("StandIn", &earlier).model,
+            "run {ri}: header holds the guarded model"
+        );
         let ai = ScriptedAi::with_difficulty(1, Difficulty::Hard)
             .with_nemesis(snapshot, (!entry.plan.is_empty()).then(|| entry.plan.clone()), entry.seed)
             .unwrap();
@@ -895,7 +899,7 @@ fn check_replays(policy: &Policy, runs: &[Vec<GameRec>]) {
             _ => Standin::Script(style_by_name(&last.style).expect("scripted style")),
         };
         let (again, _) = play135(last.rep.header.seed, standin, ai, last.rep.header.nemesis.clone());
-        assert_eq!(again.final_hash, last.rep.final_hash, "run {ri}: header-only re-play matches");
+        crate::ai_rule!(again.final_hash == last.rep.final_hash, "run {ri}: header-only re-play matches");
     }
 }
 
@@ -964,12 +968,27 @@ fn phase135_exit_switching_and_baiting_stand_ins() {
     check_replays(&baiting, bt_nem);
     eprintln!("phase135 timing: games {:?}, replay checks {:?}", t1 - t0, t1.elapsed());
 
-    assert!(snw * 100 >= snn * 55, "switching: nemesis {snw}/{snn} < 55 %");
-    // "Never more than 5 points below": rate_n >= rate_h - 5 %, in integers.
-    let not_below = |(nw, nn): (usize, usize), (hw, hn): (usize, usize)| nw * hn * 100 + 5 * nn * hn >= hw * nn * 100;
-    assert!(not_below((bnw, bnn), (bhw, bhn)), "baiting: nemesis {bnw}/{bnn} vs hard {bhw}/{bhn}");
+    // Strength bands (tests/ai-bands.txt).
+    crate::ai_bands::rate("phase135.switching_nemesis", snw as i64, snn as i64, "switching: Nemesis win rate");
+    // "Never more than 5 points below": Nemesis rate minus hard rate, exactly.
+    let minus = |id: &str, (nw, nn): (usize, usize), (hw, hn): (usize, usize), what: String| {
+        if nn > 0 && hn > 0 {
+            crate::ai_bands::rate(id, (nw * hn) as i64 - (hw * nn) as i64, (nn * hn) as i64, &what);
+        }
+    };
+    minus(
+        "phase135.baiting_nemesis_minus_hard",
+        (bnw, bnn),
+        (bhw, bhn),
+        format!("baiting: Nemesis {bnw}/{bnn} minus hard {bhw}/{bhn}"),
+    );
     for (i, (n, h)) in nb.iter().zip(&hb).enumerate() {
-        assert!(not_below(*n, *h), "baiting block {i}: nemesis {n:?} vs hard {h:?}");
+        minus(
+            "phase135.baiting_block_nemesis_minus_hard",
+            *n,
+            *h,
+            format!("baiting block {i}: Nemesis {n:?} minus hard {h:?}"),
+        );
     }
 }
 
@@ -984,8 +1003,8 @@ fn phase135_guard_keeps_the_phase134_climb() {
     let early: usize = runs.iter().map(|r| r.iter().take(3).filter(|g| g.winner == Some(1)).count()).sum();
     let late: usize = runs.iter().map(|r| r.iter().skip(12).filter(|g| g.winner == Some(1)).count()).sum();
     eprintln!("phase135 guard on the phase134 stand-in: early {early}/18, late {late}/18");
-    assert!(early * 2 <= 18, "starts at <= 50 % ({early}/18)");
-    assert!(late * 10 >= 18 * 8, "climbs to >= 80 % ({late}/18)");
+    crate::ai_bands::rate("phase135.guard_early", early as i64, 18, "guarded Nemesis games 1-3");
+    crate::ai_bands::rate("phase135.guard_late", late as i64, 18, "guarded Nemesis games 13-15");
 }
 
 /// Phase 228 search aid for a new Phase 134 stand-in habit (`cargo test --release
