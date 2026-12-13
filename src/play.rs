@@ -49,6 +49,26 @@ pub fn sample_terrain_y(scmap: &ScMap, wx: f32, wz: f32) -> f32 {
     if scmap.water.has_water { terrain.max(scmap.water.elevation) } else { terrain }
 }
 
+/// Phase 209: drawn ground height of a unit standing at `(wx, wz)`: the seabed (the drawn
+/// terrain under the water) for a seabed walker, else [`sample_terrain_y`] (terrain or the
+/// water surface).
+pub fn sample_ground_y(scmap: &ScMap, wx: f32, wz: f32, seabed: bool) -> f32 {
+    if seabed { scene::sample_terrain_mesh_height(scmap, wx, wz) } else { sample_terrain_y(scmap, wx, wz) }
+}
+
+/// Phase 209: how far (`<= 0`) a seabed walker at `(wx, wz)` is drawn below
+/// [`sample_terrain_y`]: minus the water depth over the drawn terrain, `0` on land. It is
+/// continuous at the waterline, so a walker follows the shore slope down with no pop.
+pub fn seabed_drop(scmap: &ScMap, wx: f32, wz: f32) -> f32 {
+    sample_ground_y(scmap, wx, wz, true) - sample_terrain_y(scmap, wx, wz)
+}
+
+/// Phase 209: whether `u` is drawn on the seabed when over water (a `RULEUMT_Amphibious`
+/// walker that is not riding a transport).
+pub fn walks_on_seabed(u: &crate::skirmish::Unit) -> bool {
+    u.motion.seabed && u.carried_by.is_none() && u.domain != crate::flowfield::NavDomain::Air
+}
+
 pub fn pick_terrain_point(
     camera: &OrbitCamera,
     scmap: &ScMap,

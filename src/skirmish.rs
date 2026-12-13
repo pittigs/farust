@@ -1637,6 +1637,11 @@ pub struct MotionSpec {
     /// Phase 190: `Physics.Elevation` of a land hover unit (milli). Render-only: the renderer
     /// draws hover units this high above the ground; the sim never reads it.
     pub hover_elevation: i64,
+    /// Phase 209: `RULEUMT_Amphibious` (ACUs, SACUs, Monkeylord, Wagner, ...): walks on the
+    /// seabed under water, unlike `RULEUMT_AmphibiousFloating` (engineers) that floats.
+    /// Render-only: the renderer draws these on the terrain under the water; the sim never
+    /// reads it (FA's `Seabed` layer rules are Phase 222).
+    pub seabed: bool,
 }
 
 impl MotionSpec {
@@ -1664,6 +1669,7 @@ impl MotionSpec {
                 bomber: false,
                 motion_kind: MotionKind::Air,
                 hover_elevation: 0,
+                seabed: false,
             }
         } else {
             let turn = match domain {
@@ -1689,6 +1695,7 @@ impl MotionSpec {
                 bomber: false,
                 motion_kind,
                 hover_elevation: 0,
+                seabed: false,
             }
         }
     }
@@ -1792,6 +1799,7 @@ impl MotionSpec {
                 bomber,
                 motion_kind,
                 hover_elevation: 0,
+                seabed: false,
             };
         }
 
@@ -1824,6 +1832,7 @@ impl MotionSpec {
             break_off_trigger: 0,
             bomber: false,
             motion_kind,
+            seabed: motion == "RULEUMT_Amphibious",
             hover_elevation: if motion_kind == MotionKind::Hover {
                 phys.and_then(|p| p.get_f64("Elevation")).map(|e| q(e.clamp(0.0, 4.0))).unwrap_or(0)
             } else {

@@ -158,6 +158,8 @@ mod scenario;
 mod scene;
 mod scm;
 mod scmap;
+#[cfg(test)]
+mod seabed209_tests;
 mod selfhost;
 mod settings;
 mod settings_migrate;
