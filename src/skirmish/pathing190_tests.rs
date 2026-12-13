@@ -4,7 +4,7 @@
 //! owner's report on the real install (SCMP_009, all seven factions with
 //! `FARUST_MODS=$PWD/content/farust-content`) and print the violation counts PLAN.md quotes.
 
-use super::tests::test_world;
+use super::tests::{test_catalog, test_world};
 use super::*;
 
 /// Per-unit movement health counters, sampled once per tick after [`Skirmish::step`].
@@ -798,18 +798,21 @@ fn phase190_started_sites_push_units_off_and_are_walked_around() {
     assert!(arrived.is_some(), "walker went around the site and arrived");
 }
 
-/// Phase 190: a 1 x 1 building blocks at least the cell under its centre (it used to block
-/// nothing when its skirt covered no cell centre), and units moving past a tight column of
-/// them (3 m apart, like the AI packs generators) neither clip a footprint nor stall.
+/// Phase 190: a 5 x 5 factory blocks the 4 m cells whose centre its footprint (+ 0.5 m) or
+/// skirt covers, and units moving past a tight column of 1 x 1 generators (3 m apart, like the AI
+/// packs them; they block no cell) neither clip a footprint nor stall.
 #[test]
 fn phase190_small_buildings_block_and_columns_are_passed_without_stalls() {
     let mut w = test_world(192);
-    let g = (100 * SCALE + 500, 100 * SCALE + 500);
-    w.spawn_unit(0, "RP", g).unwrap();
+    let f = (102 * SCALE + 500, 102 * SCALE + 500);
+    w.spawn_unit(0, "RF", f).unwrap();
     w.step();
     let grid = w.layer_grid(NavLayer::Land);
-    let c = grid.world_to_cell(g.0, g.1);
-    assert!(grid.is_blocked(c.0, c.1), "the generator blocks its centre cell");
+    // Cells are [4k, 4k + 4); the one centred on (102, 102) is covered, (110, 110) is not.
+    for (x, z, blocked) in [(102, 102, true), (110, 110, false)] {
+        let c = grid.world_to_cell(x * SCALE, z * SCALE);
+        assert_eq!(grid.is_blocked(c.0, c.1), blocked, "cell centred on ({x}, {z})");
+    }
 
     let mut w = test_world(193);
     let col: Vec<(i64, i64)> = (0..4).map(|k| (130 * SCALE + 500, (120 + 3 * k) * SCALE + 500)).collect();
@@ -900,6 +903,67 @@ fn phase190_hover_elevation_comes_from_the_blueprint() {
     let land =
         UnitType::from_blueprint("L", Role::Mobile, &crate::blueprint::parse_blueprint(&src("RULEUMT_Land")).unwrap());
     assert_eq!(land.motion.hover_elevation, 0);
+}
+
+/// Phase 190: a factory whose exit lies in a pocket that blocked cells seal off from the rest
+/// of the map (dense AI bases at the map edge: skirts block 4 m cells) rolls its units off onto
+/// the nearest open cell connected to the map instead, so they can leave. Rules 34 and 35
+/// before the fix: the tank was born in the pocket and never left it (FA-vs-FA SCMP_012 seed 1,
+/// UEF vs Seraphim: 828 UEF land units sealed in by 55:00 and a draw).
+#[test]
+fn phase190_factory_output_never_rolls_off_into_a_sealed_pocket() {
+    let mut g = PathGrid::new(64, 64, 4 * SCALE);
+    for x in 27..=37 {
+        g.set_blocked(x, 59, true);
+    }
+    for z in 59..64 {
+        g.set_blocked(27, z, true);
+        g.set_blocked(37, z, true);
+    }
+    let mut w = Skirmish::new(
+        test_catalog(),
+        g.clone(),
+        (256 * SCALE, 256 * SCALE),
+        Vec::new(),
+        &[
+            ArmySetup { name: "A".into(), faction: 0, start: (10 * SCALE, 10 * SCALE), team: 0 },
+            ArmySetup { name: "B".into(), faction: 1, start: (246 * SCALE, 10 * SCALE), team: 1 },
+        ],
+        7,
+    )
+    .unwrap();
+    w.set_domain_grids(g.clone(), g, Vec::new());
+    w.set_options(GameOptions { victory: VictoryCondition::Sandbox, ..GameOptions::default() });
+    rich(&mut w);
+    let f = w.spawn_unit(0, "RF", (128 * SCALE, 238 * SCALE)).unwrap();
+    w.step();
+    let hz = w.unit(f).unwrap().half_extents.1;
+    let grid = w.layer_grid(NavLayer::Land);
+    let exit = grid.world_to_cell(128 * SCALE, 238 * SCALE + hz + 2 * SCALE);
+    assert!((28..=36).contains(&exit.0) && exit.1 >= 60, "the exit {exit:?} lies in the pocket");
+    w.issue(0, Command::Produce { factory: f, unit_type: "RT".into(), count: 1 });
+    let mut tank = None;
+    for _ in 0..3000 {
+        w.step();
+        tank = w.units().find(|u| u.alive && u.type_id == "RT").map(|u| u.id);
+        if tank.is_some() {
+            break;
+        }
+    }
+    let tank = tank.expect("the factory built the tank");
+    let p = w.unit(tank).map(|u| (u.pos.x, u.pos.y)).unwrap();
+    let c = w.layer_grid(NavLayer::Land).world_to_cell(p.0, p.1);
+    assert!(!((28..=36).contains(&c.0) && c.1 >= 60), "the tank rolled off into the pocket at {p:?}");
+    w.issue(0, Command::Move { units: vec![tank], x: 128 * SCALE, y: 128 * SCALE, queue: false });
+    for _ in 0..1200 {
+        w.step();
+    }
+    let u = w.unit(tank).unwrap();
+    assert!(
+        dist_sq((u.pos.x, u.pos.y), (128 * SCALE, 128 * SCALE)) < (4 * SCALE as i128).pow(2),
+        "the tank left the base: {:?}",
+        u.pos
+    );
 }
 
 /// Phase 190: 24 tanks rallying on a factory face while the AI re-issues their AttackMove every
@@ -1079,23 +1143,57 @@ fn phase190_probe_fa_game_stuck_units() {
         let v: Vec<i64> = s.split(',').filter_map(|x| x.parse().ok()).collect();
         (v.len() == 2).then(|| (v[0], v[1]))
     }) {
-        let g = w.layer_grid(NavLayer::Land);
+        let hier = w.hierarchy(NavLayer::Land);
+        let g = Arc::clone(w.layer_grid(NavLayer::Land));
         let (cx, cz) = g.world_to_cell(at.0, at.1);
-        for z in cz.saturating_sub(6)..(cz + 4).min(g.height) {
-            let row: String = (cx.saturating_sub(2)..(cx + 10).min(g.width))
+        let main = hier.component_at(g.world_to_cell(128 * SCALE, 128 * SCALE));
+        let mut count: BTreeMap<(u32, u32), usize> = BTreeMap::new();
+        for u in w.units().filter(|u| u.alive && u.speed > 0 && u.domain == NavDomain::Land) {
+            *count.entry(g.world_to_cell(u.pos.x, u.pos.y)).or_default() += 1;
+        }
+        for z in cz.saturating_sub(10)..(cz + 6).min(g.height) {
+            let row: String = (cx.saturating_sub(4)..(cx + 12).min(g.width))
                 .map(|x| {
-                    let here = (x, z) == (cx, cz);
                     let b = g.is_blocked(x, z);
                     let base = w.base_layer_grid(NavLayer::Land).is_blocked(x, z);
-                    match (here, b, base) {
-                        (true, _, _) => '@',
-                        (_, true, true) => '#',
-                        (_, true, false) => 'S',
+                    let n = count.get(&(x, z)).copied().unwrap_or(0);
+                    let c = match (b, base) {
+                        (true, true) => '#',
+                        (true, false) => 'S',
+                        _ if hier.component_at((x, z)) != main => 'p',
                         _ => '.',
-                    }
+                    };
+                    let d = if n == 0 {
+                        ' '
+                    } else if n < 10 {
+                        char::from(b'0' + n as u8)
+                    } else {
+                        '+'
+                    };
+                    format!("{c}{d}")
                 })
                 .collect();
             println!("  grid z{z:3} {row}");
+        }
+        let mut seen = BTreeSet::new();
+        for z in cz.saturating_sub(10)..(cz + 6).min(g.height) {
+            for x in cx.saturating_sub(4)..(cx + 12).min(g.width) {
+                if !g.is_blocked(x, z) || w.base_layer_grid(NavLayer::Land).is_blocked(x, z) {
+                    continue;
+                }
+                let c = g.cell_to_world(x, z);
+                for u in w.units().filter(|u| u.alive && u.is_immobile_structure()) {
+                    let t = w.catalog().get(&u.type_id).unwrap();
+                    let fp = Skirmish::fa_footprint_half(t);
+                    let sk = u.half_extents;
+                    let in_fp = (c.0 - u.pos.x).abs() <= fp.0 + FOOTPRINT_CLEARANCE
+                        && (c.1 - u.pos.y).abs() <= fp.1 + FOOTPRINT_CLEARANCE;
+                    let in_sk = (c.0 - u.pos.x).abs() <= sk.0 && (c.1 - u.pos.y).abs() <= sk.1;
+                    if (in_fp || in_sk) && seen.insert((u.type_id.clone(), in_fp, in_sk)) {
+                        println!("  blocker {} fp {:?} skirt {:?} by-fp {in_fp} by-skirt {in_sk}", u.type_id, fp, sk);
+                    }
+                }
+            }
         }
         for (b, o) in w.obstacles.iter().zip(&w.obstacle_owner) {
             if b.expanded(20 * SCALE).strictly_contains(at.0, at.1) {
@@ -1170,4 +1268,58 @@ fn phase190_probe_duplicate_slots() {
             goals.len()
         );
     }
+}
+
+/// Probe: FA-vs-FA hard-AI games (`PHASE190_GAMES=MAP:f0:f1:seed;...`); every 3000 ticks the
+/// land units per army that stand on an open cell cut off from the enemy start's component
+/// ("pocketed"), and the result.
+#[test]
+#[ignore]
+fn phase190_probe_pockets() {
+    let Some(game_dir) = fa_dir() else { return };
+    let cat = Catalog::load(&game_dir).unwrap();
+    let spec = std::env::var("PHASE190_GAMES").unwrap_or_else(|_| "SCMP_012:uef:seraphim:1".into());
+    let stop: u64 = std::env::var("PHASE190_TICKS").ok().and_then(|s| s.parse().ok()).unwrap_or(36_000);
+    let mut total = [0u64; 2];
+    for g in spec.split(';') {
+        let v: Vec<&str> = g.split(':').collect();
+        let map = MapContext::load(&game_dir, v[0]).unwrap();
+        let (f0, f1) = (cat.faction_index(v[1]).unwrap(), cat.faction_index(v[2]).unwrap());
+        let seed: u64 = v[3].parse().unwrap();
+        let mut w = Skirmish::on_map(cat.clone(), &map, &[(0, f0), (1, f1)], seed).unwrap();
+        let mut ais = [
+            crate::skirmish_ai::ScriptedAi::with_difficulty(0, crate::skirmish_ai::Difficulty::Hard),
+            crate::skirmish_ai::ScriptedAi::with_difficulty(1, crate::skirmish_ai::Difficulty::Hard),
+        ];
+        let mut line = String::new();
+        let mut peak = [0usize; 2];
+        while w.tick() < stop && w.result().is_none() {
+            for ai in &mut ais {
+                ai.think(&mut w);
+            }
+            w.step();
+            if !w.tick().is_multiple_of(3000) {
+                continue;
+            }
+            let hier = w.hierarchy(NavLayer::Land);
+            let grid = std::sync::Arc::clone(w.layer_grid(NavLayer::Land));
+            let mut n = [0usize; 2];
+            for u in
+                w.units().filter(|u| u.alive && u.speed > 0 && u.domain == NavDomain::Land && (u.army as usize) < 2)
+            {
+                let e = w.armies()[1 - u.army as usize].start;
+                let main = hier.nearest_open(grid.world_to_cell(e.0, e.1), 6).map_or(0, |c| hier.component_at(c));
+                let c = grid.world_to_cell(u.pos.x, u.pos.y);
+                if !grid.is_blocked(c.0, c.1) && hier.component_at(c) != main {
+                    n[u.army as usize] += 1;
+                }
+            }
+            peak = [peak[0].max(n[0]), peak[1].max(n[1])];
+            total[0] += n[0] as u64;
+            total[1] += n[1] as u64;
+            line += &format!(" {}:{}/{}", w.tick() / 600, n[0], n[1]);
+        }
+        println!("POCKET {g}: result {:?} at {} | peak {peak:?} | per minute a0/a1:{line}", w.result(), w.tick());
+    }
+    println!("POCKET total pocketed unit-samples {total:?}");
 }

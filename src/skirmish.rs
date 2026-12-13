@@ -1001,8 +1001,9 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 ///      straight to a site when that line is clear, units whose target stands on a blocked
 ///      cell close the rest straight, the Phase 28 goal rewrite applies to walls only, a group
 ///      move re-issued to where the block already stands keeps the block's facing (it flipped
-///      180° each time) and every member on the slot it holds, and slots moved off a building
-///      avoid the other slots' cells. Changes every game with structures.
+///      180° each time) and every member on the slot it holds, slots moved off a building
+///      avoid the other slots' cells, and a factory never rolls a unit off into a pocket its
+///      base's buildings seal off from the map. Changes every game with structures.
 pub const RULES_VERSION: u32 = 35;
 
 /// Phase 99: a unit death captured during `step_cleanup` for active map scripts.
@@ -9343,6 +9344,9 @@ impl Skirmish {
                     if let Some(nid) = self.spawn_unit(army, &job.unit_type, exit) {
                         // Phase 29: roll off onto open ground when the exit is built over.
                         let free = self.walkable_near(nid, exit);
+                        // Phase 190 (rules 35): never into a pocket of the base that its
+                        // buildings' skirts seal off from the rest of the map.
+                        let free = self.unpocketed(nid, free);
                         if let Some(nu) = self.units.get_mut(&nid) {
                             nu.pos = Vec2 { x: free.0, y: free.1 };
                         }
@@ -11715,6 +11719,55 @@ impl Skirmish {
     }
 
     /// Nearest unblocked cell centre (spiral search, 4 rings) for dropping unit `id` at `p`.
+    /// Phase 190 (rules 35): `p` (an open cell), or the nearest open cell (rings up to 10
+    /// cells, 40 m) of the largest connected part of unit `id`'s layer when `p` lies in a pocket
+    /// that buildings seal off from it. Densely built AI bases (skirts block 4 m cells; FA paths
+    /// on a 1 m grid and leaves the gaps open) can wall a factory exit in at the map edge, and a
+    /// sealed-in roll-off never leaves the base. Farust design, not FA data.
+    fn unpocketed(&mut self, id: UnitId, p: (i64, i64)) -> (i64, i64) {
+        let Some(layer) = self.units.get(&id).and_then(Self::unit_layer) else { return p };
+        let hier = self.hierarchy(layer);
+        let grid = Arc::clone(self.layer_grid(layer));
+        let mut size: BTreeMap<u32, u64> = BTreeMap::new();
+        for r in &hier.regions {
+            *size.entry(r.component).or_default() += u64::from(r.cells);
+        }
+        let Some(main) = size.iter().max_by_key(|&(c, n)| (*n, std::cmp::Reverse(*c))).map(|(c, _)| *c) else {
+            return p;
+        };
+        let (cx, cz) = grid.world_to_cell(p.0, p.1);
+        if grid.is_blocked(cx, cz) || hier.component_at((cx, cz)) == main {
+            return p;
+        }
+        for ring in 1..=10i64 {
+            let mut best: Option<(i128, (u32, u32))> = None;
+            for dz in -ring..=ring {
+                for dx in -ring..=ring {
+                    if dx.abs() != ring && dz.abs() != ring {
+                        continue;
+                    }
+                    let (nx, nz) = (cx as i64 + dx, cz as i64 + dz);
+                    if nx < 0 || nz < 0 || nx >= grid.width as i64 || nz >= grid.height as i64 {
+                        continue;
+                    }
+                    let c = (nx as u32, nz as u32);
+                    if grid.is_blocked(c.0, c.1) || hier.component_at(c) != main {
+                        continue;
+                    }
+                    let d = dist_sq(grid.cell_to_world(c.0, c.1), p);
+                    if best.is_none_or(|b| (d, c) < b) {
+                        best = Some((d, c));
+                    }
+                }
+            }
+            if let Some((_, c)) = best {
+                let q = grid.cell_to_world(c.0, c.1);
+                return self.clamp_to_map(q.0, q.1);
+            }
+        }
+        p
+    }
+
     fn walkable_near(&self, id: UnitId, p: (i64, i64)) -> (i64, i64) {
         let layer = match self.units.get(&id) {
             Some(u) => match Self::unit_layer(u) {
