@@ -4914,8 +4914,6 @@ impl Smart {
                     let need = (risk * p.attack_ratio / 100).max(p.min_attack_power);
                     power >= need || (tick > self.phase_tick + 3_000 && army.len() >= 24)
                 };
-                // Phase 199: the fortress banks its army and launches its own pushes.
-                let ready = ready && self.fort.is_none();
                 let ally = if p.team_coord { self.ally_push(v) } else { None };
                 let join = ally.is_some() && power * 2 >= p.min_attack_power;
                 // Phase 134 (Nemesis only): a confidently predicted attack

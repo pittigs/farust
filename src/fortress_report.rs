@@ -61,6 +61,10 @@ pub struct Side {
     pub first_t3: u64,
     /// Fortress only: defences built / lost / rebuilt, firebases, commander upgrades.
     pub fort: Option<[u32; 5]>,
+    /// Wall-clock time in `ScriptedAi::think` and the number of AI updates (one per
+    /// `think` ticks) — reported only, never fed back into a game.
+    pub ai_ns: u128,
+    pub ai_updates: u64,
 }
 
 /// One game.
@@ -96,6 +100,9 @@ fn new_ai(d: Difficulty, army: ArmyId) -> ScriptedAi {
 
 /// Plays one game: `ais[i]` drives army `i`; `subject` armies are reported as side 0, the
 /// rest as side 1 (2v2: armies 0 and 2 are one team).
+/// `--trace`: per-minute economy / army lines on stderr (diagnostics only).
+static TRACE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub fn play(mut w: Skirmish, levels: &[Difficulty], max_ticks: u64, team: bool, base_report: bool) -> Game {
     let mut ais: Vec<ScriptedAi> = levels.iter().enumerate().map(|(i, d)| new_ai(*d, i as ArmyId)).collect();
     let side_of = |a: ArmyId| if team { usize::from(a % 2 == 1) } else { usize::from(a != 0) };
@@ -105,8 +112,10 @@ pub fn play(mut w: Skirmish, levels: &[Difficulty], max_ticks: u64, team: bool, 
     let mut attacks = vec![0u32; ais.len()];
     let cat_cost = |w: &Skirmish, ty: &str| w.catalog().get(ty).map(|t| t.cost_mass / SCALE).unwrap_or(0);
     while w.tick() < max_ticks && w.result().is_none() {
-        for ai in &mut ais {
+        for (i, ai) in ais.iter_mut().enumerate() {
+            let t0 = Instant::now();
             ai.think(&mut w);
+            sides[side_of(i as ArmyId)].ai_ns += t0.elapsed().as_nanos();
         }
         w.step();
         let tick = w.tick();
@@ -128,6 +137,36 @@ pub fn play(mut w: Skirmish, levels: &[Difficulty], max_ticks: u64, team: bool, 
                 if i <= 1 {
                     sides[side_of(i as ArmyId)].waves.push((tick, n));
                 }
+            }
+        }
+        if TRACE.load(std::sync::atomic::Ordering::Relaxed) && tick.is_multiple_of(MIN) {
+            for (i, ai) in ais.iter().enumerate() {
+                let Some(a) = w.army(i as ArmyId) else { continue };
+                let mine = || w.units().filter(move |u| u.alive && u.army == i as ArmyId);
+                let mobile = mine().filter(|u| u.role == Role::Mobile && !u.weapons.is_empty() && u.speed > 0).count();
+                let power: i64 = mine()
+                    .filter(|u| u.role == Role::Mobile && u.speed > 0)
+                    .map(|u| i64::from(crate::ai_threat::unit_power(u).surface))
+                    .sum();
+                let mexes = mine().filter(|u| u.role == Role::Extractor).count();
+                let engs = mine().filter(|u| u.role == Role::Engineer).count();
+                let defs = mine().filter(|u| u.role.is_structure() && is_def(u.role)).count();
+                let fort =
+                    ai.fortress().map(|f| format!(" defspent {} pushes {}", f.stats.def_spent, f.stats.pushes.len()));
+                eprintln!(
+                    "trace {:>2}m a{i} {:<8} inc {:>4} mass {:>5} mobile {:>3} power {:>6} mexes {:>2} engs {:>2} defs {:>3} kills {:>4}{}",
+                    tick / MIN,
+                    levels[i].name(),
+                    a.income_mass / 100,
+                    a.mass / SCALE,
+                    mobile,
+                    power,
+                    mexes,
+                    engs,
+                    defs,
+                    a.kills,
+                    fort.unwrap_or_default()
+                );
             }
         }
         if !tick.is_multiple_of(10) {
@@ -207,6 +246,9 @@ pub fn play(mut w: Skirmish, levels: &[Difficulty], max_ticks: u64, team: bool, 
         s.kills += a.kills;
         s.mass_total += (a.mass_from_income + a.mass_from_reclaim) / SCALE;
     }
+    for (i, d) in levels.iter().enumerate() {
+        sides[side_of(i as ArmyId)].ai_updates += w.tick() / crate::skirmish_ai::Profile::of(*d).think.max(1);
+    }
     for (i, ai) in ais.iter().enumerate() {
         if let Some(f) = ai.fortress() {
             let st = &f.stats;
@@ -237,6 +279,17 @@ pub fn play(mut w: Skirmish, levels: &[Difficulty], max_ticks: u64, team: bool, 
     }
 }
 
+/// A win in which artillery and missile structures (firebases, heavy artillery, launchers)
+/// scored at least a tenth of the subject's kills.
+fn siege_win(g: &Game) -> bool {
+    let s = &g.side[0];
+    g.won == Some(true) && s.kills > 0 && u64::from(s.siege_kills) * 10 >= u64::from(s.kills)
+}
+
+fn us_per_update(s: &Side) -> Option<f64> {
+    (s.ai_updates > 0).then(|| s.ai_ns as f64 / 1000.0 / s.ai_updates as f64)
+}
+
 fn mmss(t: u64) -> String {
     if t == 0 { "  -  ".into() } else { format!("{:>2}:{:02}", t / 600, t / 10 % 60) }
 }
@@ -255,7 +308,7 @@ pub fn render(games: &[Game]) -> String {
     keys.dedup();
     let _ = writeln!(
         s,
-        "{:<9} {:<9} {:<9} {:>3} {:>5} {:>5} {:>5} {:>6} | {:>4} {:>4} {:>4} {:>5} {:>7} {:>7} {:>5} {:>6} {:>6} {:>6} {:>6} {:>5} {:>5}",
+        "{:<9} {:<9} {:<9} {:>3} {:>5} {:>5} {:>5} {:>6} | {:>4} {:>4} {:>4} {:>5} {:>7} {:>7} {:>5} {:>6} {:>6} {:>6} {:>6} {:>5} {:>5} {:>6} {:>6} {:>6}",
         "subject",
         "vs",
         "faction",
@@ -276,7 +329,10 @@ pub fn render(games: &[Game]) -> String {
         "siegeK",
         "statK",
         "t2",
-        "t3"
+        "t3",
+        "siegeW",
+        "aiUs",
+        "oppUs"
     );
     let add_row = |s: &mut String, label: (&str, &str, &str), gs: &[&Game]| {
         let n = gs.len();
@@ -285,7 +341,7 @@ pub fn render(games: &[Game]) -> String {
         let big = |g: &Game| g.side[0].waves.iter().find(|w| w.1 >= 20).map(|w| w.0 as f64 / 600.0);
         let _ = writeln!(
             s,
-            "{:<9} {:<9} {:<9} {:>3} {:>5.0} {:>5.0} {:>5.0} {:>5.1}m | {:>4.0} {:>4.0} {:>4.0} {:>5.1} {:>7.0} {:>7.0} {:>5.1} {:>6.1} {:>5.1}m {:>6.1} {:>6.1} {:>4.1}m {:>4.1}m",
+            "{:<9} {:<9} {:<9} {:>3} {:>5.0} {:>5.0} {:>5.0} {:>5.1}m | {:>4.0} {:>4.0} {:>4.0} {:>5.1} {:>7.0} {:>7.0} {:>5.1} {:>6.1} {:>5.1}m {:>6.1} {:>6.1} {:>4.1}m {:>4.1}m {:>6.0} {:>6.0} {:>6.0}",
             label.0,
             label.1,
             label.2,
@@ -309,6 +365,9 @@ pub fn render(games: &[Game]) -> String {
             avg(&|g| Some(f64::from(g.side[0].static_kills))),
             avg(&|g| (g.side[0].first_t2 > 0).then(|| g.side[0].first_t2 as f64 / 600.0)),
             avg(&|g| (g.side[0].first_t3 > 0).then(|| g.side[0].first_t3 as f64 / 600.0)),
+            pct(&|g| siege_win(g)),
+            avg(&|g| us_per_update(&g.side[0])),
+            avg(&|g| us_per_update(&g.side[1])),
         );
     };
     for k in &keys {
@@ -330,7 +389,9 @@ pub fn render(games: &[Game]) -> String {
          defence structures standing at 10/20/30 min (games that lasted); def% = mass of completed defence and \
          siege structures / mass income+reclaim; baseK / baseL = mass value killed / lost within {BASE_R} m of own \
          start; waves = attacks launched, wSize = mean mobile combat units at launch, 1stBig = first launch with >= 20 \
-         units; siegeK / statK = kills by artillery+missile structures / by other defences; t2 / t3 = first T2 / T3 factory."
+         units; siegeK / statK = kills by artillery+missile structures / by other defences; t2 / t3 = first T2 / T3 factory; \
+         siegeW = % of games won with >= 10 % of the winner's kills by artillery / missile structures; aiUs / oppUs = \
+         mean wall-clock microseconds per AI update (subject / opponents; busy-machine numbers)."
     );
     let _ = writeln!(s, "\ngames:");
     for g in games {
@@ -392,6 +453,7 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
             "--team" => team = true,
             "--synthetic" => synthetic = true,
             "--base-report" => base_report = true,
+            "--trace" => TRACE.store(true, std::sync::atomic::Ordering::Relaxed),
             "--json" => json = Some(value(args, &mut i, a)?.into()),
             "--victory" | "--unit-cap" | "--share" | "--mode" => i += 1,
             f if f.starts_with("--") => return Err(format!("unknown flag '{f}' for fortress-report")),

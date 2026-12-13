@@ -6,14 +6,12 @@
 base = hard
 
 # --- hard knobs changed for the fortress character ---------------------------------------
-# No trickle raids: the army banks behind the walls for big pushes.
-raids = 0
-# A large home garrison (guards) on top of the static defence.
-guards = 8
 # Falls back behind its walls sooner instead of trading down (hard 180).
 retreat_ratio = 140
-# Mid-push re-targeting asks for a clearer edge than hard (110).
+# The brain's own attack check asks for a clearer edge and a bigger army than hard (110 %,
+# 900): on top of it come the fortress triggers (counter-attack, tech, bank, spearhead).
 attack_ratio = 130
+min_attack_power = 1200
 # Extra engineers for the defence crew come on top (fortress.crew_*).
 eng_max = 16
 # Long-range pressure is central: heavy artillery (off for hard) and the anti-nuke come
@@ -28,9 +26,6 @@ smd_tick = 15000
 # Experimentals as the spearhead of a push, with a bigger escort.
 exp_income = 90
 exp_escort = 10
-# Air control everywhere (gunships / bombers snipe undefended eco), no transport drops.
-air_ctl = 2
-drops = 0
 
 # --- fortress knobs ------------------------------------------------------------------------
 # Ring radii (world units): inner gate and outer firebase on each approach path.
@@ -53,6 +48,8 @@ fortress.allowance = 120
 # Defence crew: crew_base + income / crew_per_income engineers, at most crew_max (and at
 # most half the engineers).
 fortress.crew_base = 1
+# No crew before this tick (4:00) unless the base is attacked: expansion comes first.
+fortress.crew_tick = 2400
 fortress.crew_per_income = 12
 fortress.crew_max = 10
 # Damaged structures under this percent of health are repaired.
@@ -66,14 +63,14 @@ fortress.outpost_income = 12
 # beating off an attack of counter_peak power, with counter_power; push_cooldown ticks
 # between pushes; a bank of bank_units goes anyway; max_quiet ticks without a push goes at
 # two thirds of push_power.
-fortress.push_power = 3000
+fortress.push_power = 2200
 fortress.push_ratio = 150
 fortress.counter_window = 900
-fortress.counter_peak = 300
-fortress.counter_power = 1500
+fortress.counter_peak = 200
+fortress.counter_power = 1000
 fortress.push_cooldown = 1200
-fortress.bank_units = 70
-fortress.max_quiet = 7200
+fortress.bank_units = 50
+fortress.max_quiet = 4800
 # Siege creep: forward firebases (at most firebase_max per game) from firebase_income
 # mass/s, where the threat is under firebase_threat (or the army doubles it).
 fortress.firebase_max = 4

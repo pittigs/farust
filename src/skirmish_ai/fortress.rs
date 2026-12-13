@@ -17,20 +17,25 @@
 //!   the core). Slots open as the tech and the income arrive; types are found in the
 //!   faction's roster by role, tier and FA categories, so content factions work too.
 //! - **Outposts.** Extractor clusters away from the base get a small defended outpost.
-//! - **A crew.** A few engineers (more with income) take their orders from here: rebuild
-//!   lost defences first, repair damaged ones, build the next open slot, reclaim the
-//!   wrecks in front of the walls, assist.
+//! - **A crew.** From 4:00 (earlier only when attacked) a few engineers (more with income,
+//!   the best tier first) take their orders from here: rebuild lost defences first, repair
+//!   damaged ones, build the next open slot, assist each other, reclaim the wrecks in front
+//!   of the walls. A site under enemy threat waits; an order whose builder died or fled
+//!   waits 90 s before it is tried again.
 //! - **Budget.** Defence spending follows [`share_pct`]: a share of the mass income
-//!   (`fortress.share_*` knobs) that rises when attacked and falls in calm; no new slot is
-//!   started during a mass stall or while a factory upgrade needs the mass.
+//!   (`fortress.share_*` knobs) that rises when attacked and falls in calm. How many new
+//!   defences may be under construction at once grows with income, halves in a mass stall
+//!   and drops to one while a factory upgrade needs the mass.
 //! - **Siege creep.** From T2 the crew builds forward firebases (shield, artillery, point
 //!   defence, flak, launcher, radar) on the approach path within artillery range of known
 //!   enemy structures; the army's rally moves to the newest firebase (a standing escort).
-//! - **Doom pushes.** The army banks behind the walls and attacks in one go when a trigger
-//!   fires ([`push_trigger`]: counter-attack after beating off an attack, tech or an
-//!   experimental ready, a clear power advantage, a full bank, or a long quiet), with
-//!   mobile shields, anti-air and artillery mixed in; pushes that go wrong fall back behind
-//!   the walls (the profile retreats sooner than `hard`).
+//! - **Pushes.** The army gathers behind the walls. It attacks when the brain's own
+//!   power-vs-defence check passes (stricter than `hard`: `attack_ratio`,
+//!   `min_attack_power`) or when a fortress trigger fires ([`push_trigger`]: counter-attack
+//!   after beating off an attack, tech or an experimental ready, a clear power advantage, a
+//!   full bank, or a long quiet). Mobile shields, anti-air and artillery are mixed in;
+//!   pushes that go wrong fall back behind the walls (the profile retreats sooner than
+//!   `hard`).
 //! - **Commander upgrades.** An idle commander at home installs engineering (then shield)
 //!   enhancements once the income affords it.
 //!
@@ -49,6 +54,8 @@ const DIR: i64 = 1_000;
 const MAX_OUTPOSTS: usize = 8;
 /// A build order its builder is no longer working on is dropped after this many ticks.
 const ISSUE_TIMEOUT: u64 = 4 * JOB_GRACE;
+/// A slot whose order was abandoned waits this long (90 s) before it is tried again.
+const RETRY_AFTER: u64 = 900;
 /// Log lines kept for the base report.
 const LOG_MAX: usize = 400;
 
@@ -106,6 +113,7 @@ fortress_knobs!(
     calm_ticks = 3_600,
     allowance = 120,
     crew_base = 1,
+    crew_tick = 2_400,
     crew_per_income = 15,
     crew_max = 6,
     repair_pct = 75,
@@ -361,8 +369,8 @@ pub fn priority(ring: Ring, def: Def, main: bool, rebuild: bool, attacked: bool)
     let base: u32 = match (ring, def) {
         (Ring::Outer, Def::Pd1 | Def::Aa1) if main => 10,
         (Ring::Inner, Def::Aa1) => 12,
+        (Ring::Inner, Def::Pd1) => 14,
         (Ring::Outer, Def::Pd1 | Def::Aa1) => 15,
-        (Ring::Inner, Def::Pd1) => 18,
         (Ring::Outpost, Def::Pd1) => 20,
         (Ring::Outer, Def::Pd2 | Def::Aa2) => 22,
         (Ring::Firebase, Def::Shield2) => 24,
@@ -579,6 +587,8 @@ pub struct Slot {
     pub built: u32,
     pub lost: u32,
     pub rebuild: bool,
+    /// Not retried before this tick (its last order was abandoned: builder killed or fled).
+    pub retry: u64,
 }
 
 /// One launched push.
@@ -684,6 +694,7 @@ impl Fortress {
                     built: 0,
                     lost: 0,
                     rebuild: false,
+                    retry: 0,
                 });
             }
         }
@@ -899,9 +910,14 @@ impl Smart {
         }
         f.t3_facs = t3;
         f.exps = exps;
-        // Crew: grows with income, at most half the engineers.
+        // Crew: grows with income, at most half the engineers. None in the opening (the
+        // expansion engineers come first) unless the base is already under attack.
         let inc = v.inc_m_s();
-        let want = ((c.crew_base + inc / c.crew_per_income.max(1)) as usize).min(c.crew_max as usize);
+        let want = if tick < c.crew_tick as u64 {
+            usize::from(bt.power > 0)
+        } else {
+            ((c.crew_base + inc / c.crew_per_income.max(1)) as usize).min(c.crew_max as usize)
+        };
         let engs: Vec<&Unit> = v.engineers.iter().copied().filter(|e| !self.lent.contains_key(&e.id)).collect();
         let cap = if engs.len() >= 2 { engs.len() / 2 } else { 0 };
         let want = want.min(cap.max(usize::from(engs.len() >= 2)));
@@ -1295,6 +1311,7 @@ impl Smart {
                 s.cost = 0;
                 s.issued = 0;
                 s.builder = None;
+                s.retry = tick + RETRY_AFTER;
                 if !s.rebuild {
                     s.site = None;
                 }
@@ -1335,7 +1352,7 @@ impl Smart {
     /// Whether slot `s` may be started now (tech, income, conditions).
     fn fort_slot_open(&self, v: &View, f: &Fortress, s: &Slot) -> bool {
         let g = &f.groups[s.group];
-        if g.dead || s.unit.is_some() || s.issued > 0 {
+        if g.dead || s.unit.is_some() || s.issued > 0 || v.tick < s.retry {
             return false;
         }
         if !matches!(f.types.get(&s.def), Some(Some(_))) {
@@ -1505,6 +1522,15 @@ impl Smart {
                 };
                 taken.insert(si);
                 let Some(site) = site else { continue };
+                // No crew walks into a fight: a contested site waits (the threat map is
+                // the AI's own scouting, as for every other build).
+                let contested = {
+                    let tm = self.tm();
+                    tm.surface_threat(site, 20 * U) > tm.sum(&tm.ally, site, 20 * U) * 2 + 60
+                };
+                if contested {
+                    continue;
+                }
                 let items = vec![(ty.clone(), site)];
                 self.issue_builds(v, e.id, items, out);
                 let s = &mut f.slots[si];
@@ -1551,7 +1577,9 @@ impl Smart {
             let crew_build = v
                 .engineers
                 .iter()
-                .filter(|b| b.id != e.id && f.crew.contains(&b.id) && b.build.is_some() && d2(pos(b), ep) <= sq(60 * U))
+                .filter(|b| {
+                    b.id != e.id && f.crew.contains(&b.id) && b.build.is_some() && d2(pos(b), ep) <= sq(150 * U)
+                })
                 .min_by_key(|b| (d2(pos(b), ep), b.id))
                 .map(|b| b.id);
             if idle && let Some(t) = crew_build {
@@ -1616,8 +1644,18 @@ impl Smart {
             }
         }
         if self.phase == Phase::Attack && !f.pushing {
-            // An allied joint push (or any other start) counts as a push too.
+            // The brain's own launch (its power-vs-defence check, with the fortress's
+            // stricter `attack_ratio` / `min_attack_power`) or an allied joint push.
             f.pushing = true;
+            f.stats.pushes.push(Push {
+                tick,
+                trigger: Trigger::Advantage,
+                units: army.len(),
+                power,
+                target: self.target.unwrap_or(v.gather),
+                end: 0,
+                end_power: 0,
+            });
         }
         self.fort_acu_upgrade(v, &mut f, &c, out);
         self.fort_engineers(v, out);
@@ -1896,7 +1934,7 @@ mod tests {
         let hard = Profile::of(Difficulty::Hard);
         assert_ne!(p, hard);
         assert!(p.arty && p.nukes && p.exps && p.smd, "{p:?}");
-        assert_eq!(p.raids, 0, "no trickle raids");
+        assert!(p.min_attack_power > hard.min_attack_power, "bigger waves than hard");
         assert!(p.retreat_ratio < hard.retreat_ratio, "falls back sooner than hard");
         assert_eq!(Profile::of(Difficulty::Fortress), p);
         assert!(c.share_mid >= 30 && c.share_mid <= 40, "{c:?}");
