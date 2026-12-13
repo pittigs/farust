@@ -1903,6 +1903,8 @@ pub(crate) struct GpuSceneResources {
     /// Phase 191: the FA effect texture array was uploaded into these resources (a renderer
     /// sharing a unit cache with an earlier one still needs its own upload).
     vfx_array_set: bool,
+    /// Phase 191: the strategic icon atlas was uploaded into these resources.
+    strat_icons_set: bool,
 
     post_single_bgl: wgpu::BindGroupLayout,
     tonemap_bgl: wgpu::BindGroupLayout,
@@ -4919,6 +4921,7 @@ impl GpuSceneResources {
             vfx_bgl,
             vfx_bind_group,
             vfx_array_set: false,
+            strat_icons_set: false,
             post_single_bgl,
             tonemap_bgl,
             post_uniform_buf,
@@ -5955,6 +5958,11 @@ impl GpuSceneResources {
             img,
             "strat_icons_tex",
         );
+        self.strat_icons_set = true;
+    }
+
+    pub(crate) fn has_strategic_icons_texture(&self) -> bool {
+        self.strat_icons_set
     }
 
     pub(crate) fn set_hud_strategic_icons(&mut self, device: &wgpu::Device, verts: &[HudVertex], indices: &[u32]) {

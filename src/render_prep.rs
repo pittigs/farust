@@ -1897,6 +1897,7 @@ struct LivingFrame {
     icons: Vec<IconAnchor>,
     fow_digest: Option<u64>,
     icons_uploaded: bool,
+    vfx_tex_uploaded: bool,
     units: UnitVisTable,
     dead_poses: U32Map<DeadPose>,
     dying: Vec<Dying>,
@@ -6848,12 +6849,13 @@ impl LivingBattlefield {
             resources.set_bone_palette_with(device, &queue, palette.len(), |dst| palette.write(assets, dst, pool));
         }
 
-        // Phase 191: per GPU resources (a second renderer on the same cache, e.g. a second
-        // snapshot in one process, used to sample the blank array: build beams became planks).
-        if !resources.has_vfx_texture_array()
+        // Phase 191: per battlefield and per GPU resources (a second renderer on the same cache,
+        // e.g. a second snapshot in one process, sampled the blank array: build beams became planks).
+        if (!f.vfx_tex_uploaded || !resources.has_vfx_texture_array())
             && let Some(ref arr) = self.effects.texture_array
         {
             resources.set_vfx_texture_array(device, &queue, arr.width, arr.height, &arr.layers);
+            f.vfx_tex_uploaded = true;
         }
 
         let view = camera.view_matrix();
@@ -6993,7 +6995,8 @@ impl LivingBattlefield {
         resources.set_shield_instances(device, &f.shields);
 
         if let Some(atlas) = &self.icon_atlas {
-            if !f.icons_uploaded {
+            // Phase 191: per battlefield and per GPU resources (see the VFX array above).
+            if !f.icons_uploaded || !resources.has_strategic_icons_texture() {
                 resources.set_strategic_icons_texture(device, &queue, &atlas.image);
                 f.icons_uploaded = true;
             }
