@@ -1332,6 +1332,14 @@ pub fn enhancement_description(unit_id: &str, enh_key: &str) -> Option<String> {
     with_db(|db, lang| db.enhancement_description_lang(lang, unit_id, enh_key))
 }
 
+/// Phase 198: the blueprint `Icon` of `unit_id`'s enhancement `enh_key` (FA button stem).
+pub fn enhancement_icon(unit_id: &str, enh_key: &str) -> Option<String> {
+    with_db(|db, _| {
+        let pair = (unit_id.to_ascii_lowercase(), enh_key.to_ascii_lowercase());
+        db.enh_meta.get(&pair).map(|(icon, _)| icon.clone()).filter(|i| !i.is_empty())
+    })
+}
+
 pub fn order_tooltip(tooltip_id: &str, fallback_title: &str, fallback_help: &str) -> (String, String) {
     with_db(|db, lang| db.order_tooltip_lang(lang, tooltip_id, fallback_title, fallback_help))
 }

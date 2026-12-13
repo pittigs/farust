@@ -1496,12 +1496,12 @@ impl PlaySession {
             }
             HudAction::UnloadTransport => self.trigger_unload_mode(),
             HudAction::ToggleRepeat => self.trigger_toggle_repeat(),
-            HudAction::EnhanceNext => {
-                // Phase 142 (H-09): the Enhance action opens the panel;
-                // cycling the choice only happens while it is open.
-                self.ui.enh_open = true;
-                self.trigger_enhance_selected(shift);
-            }
+            // Phase 198: K opens / closes the panel (or installs the row chosen with
+            // Shift+K); it no longer starts an enhancement on its own.
+            HudAction::EnhanceNext => self.upgrades_key(shift),
+            HudAction::ToggleUpgrades => self.toggle_upgrades(),
+            HudAction::EnhRemove(idx) => self.remove_enhancement_row(idx as usize),
+            HudAction::EnhCancel(idx) => self.cancel_enhance_row(idx as usize),
             HudAction::ToggleShield => self.trigger_toggle_shield(),
             HudAction::Order(kind) => self.trigger_order(kind),
             HudAction::CardItem(idx) => self.trigger_card_item(idx as usize, shift, false),
@@ -3200,6 +3200,8 @@ pub(crate) fn upload_hud_icons(
     crate::hud_alerts::load_fa_top_bar_metrics(game_dir);
     let mut extra = crate::command_card::order_icons(game_dir);
     extra.extend(crate::command_card::hud_top_icons(game_dir));
+    // Phase 198: enhancement pictograms (and FA's enhancement buttons when installed).
+    extra.extend(crate::upgrades::enhancement_icons(game_dir));
     // Phase 149: symbol tiles for content factions (and for every faction
     // with the panel-symbols option); the pale mesh silhouettes are gone.
     // FA unit pictures stay for FA factions by default, even where the
@@ -4337,6 +4339,11 @@ impl PlayApp {
             // Phase 174: Esc closes the hotkey overlay first.
             KA::CancelOrMenu if self.session.ui.hotkey_overlay.is_some() => {
                 self.session.ui.hotkey_overlay = None;
+                ui_changed = true;
+            }
+            // Phase 198: Esc closes the upgrades panel first.
+            KA::CancelOrMenu if self.session.ui.enh_open && self.session.upgrades_unit().is_some() => {
+                self.session.toggle_upgrades();
                 ui_changed = true;
             }
             // Phase 101: Esc closes the transmission log first.

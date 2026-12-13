@@ -973,8 +973,14 @@ fn hud_base_fixture() -> (crate::skirmish::MapContext, crate::play::PlaySession,
             build_work: 600,
             ..Default::default()
         };
-        rc.ext.enhancements =
-            vec![mk_enh("XenoRig", "LCH", None), mk_enh("OpticPod", "Back", None), mk_enh("PulseCore", "RCH", None)];
+        // Phase 198: each fixture enhancement has an effect, so the panel shows its summary line.
+        let mut xeno = mk_enh("XenoRig", "LCH", None);
+        xeno.engineering_tier = 2;
+        let mut optic = mk_enh("OpticPod", "Back", None);
+        optic.radar_stealth = true;
+        let mut pulse = mk_enh("PulseCore", "RCH", None);
+        pulse.teleport = true;
+        rc.ext.enhancements = vec![xeno, optic, pulse];
     }
     let map = crate::coach::suite::synthetic_map("SYN_VALLEY");
     let setups = [
