@@ -1024,6 +1024,8 @@ enum HudScenario {
     Hint,
     /// Phase 176: the F1 overlay while watching (observer panel, live graphs, PiP open).
     ObserverHotkeys,
+    /// Phase 197: a ranked economy building selected (rank pips + progress line).
+    EcoRank,
     /// Phase 111: the build radial menu open (opt-in, see [`HudScenario::PAD`]).
     PadRadial,
     /// Phase 111: the gamepad controls overlay (opt-in).
@@ -1031,7 +1033,7 @@ enum HudScenario {
 }
 
 impl HudScenario {
-    const ALL: [Self; 12] = [
+    const ALL: [Self; 13] = [
         Self::Match,
         Self::StallAlerts,
         Self::MultiSelect,
@@ -1044,6 +1046,7 @@ impl HudScenario {
         Self::HotkeyOverlay,
         Self::Hint,
         Self::ObserverHotkeys,
+        Self::EcoRank,
     ];
 
     /// Phase 111: pad scenarios, drawn only when `--screens` names `Pad` (or `--handheld`).
@@ -1065,6 +1068,7 @@ impl HudScenario {
             Self::HotkeyOverlay => "HotkeyOverlay",
             Self::Hint => "Hint",
             Self::ObserverHotkeys => "ObserverHotkeys",
+            Self::EcoRank => "EcoRank",
         }
     }
 }
@@ -1141,6 +1145,18 @@ fn build_hud_scenario(base: &crate::play::PlaySession, scenario: HudScenario) ->
                 s.selected = vec![acu_id];
                 s.ui.enh_open = true;
                 s.queue_enhancement(acu_id, "OpticPod");
+            }
+        }
+        HudScenario::EcoRank => {
+            // Phase 197: rank option on, a rank-2 generator half-way to rank 3 selected.
+            s.world.set_options(crate::skirmish::GameOptions { eco_ranks: true, ..s.world.options() });
+            let base_pos = s.world.commander_of(0).map(|u| (u.pos.x, u.pos.y)).unwrap_or((50 * SCALE, 50 * SCALE));
+            if let Some(g) = s.world.spawn_unit(0, "RP", (base_pos.0 + 14 * SCALE, base_pos.1)) {
+                if let Some(u) = s.world.bench_unit_mut(g) {
+                    u.eco_rank = 2;
+                    u.eco_progress = 3_600_000;
+                }
+                s.selected = vec![g];
             }
         }
         HudScenario::Overlays => {

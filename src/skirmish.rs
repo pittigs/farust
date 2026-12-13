@@ -309,14 +309,17 @@ pub fn eco_rank_bonus_pct(rank: u8) -> i64 {
 }
 
 /// Phase 197: milli-resource of base production (counted before adjacency and before
-/// the rank bonus itself) a type with per-tick base rate `rate_per_tick` must have
-/// produced to reach `rank + 1` from rank `rank`; `None` at the top rank. Integer
-/// only: `rate × ticks/s × cumulative seconds`, so no rounding drift accumulates.
+/// the rank bonus itself) a type with per-tick base rate `rate_per_tick` must produce
+/// to advance from `rank` to `rank + 1`; `None` at the top rank. Progress resets at
+/// each rank, so the span is the *delta* between cumulative marks (240, 300, 360,
+/// 420, 480 s), which puts rank-ups at 4, 9, 15, 22 and 30 minutes of production.
+/// Integer only, so no rounding drift accumulates.
 pub fn eco_rank_threshold(rate_per_tick: i64, rank: u8) -> Option<i64> {
     if rank >= ECO_RANK_MAX || rate_per_tick <= 0 {
         return None;
     }
-    Some(rate_per_tick * TICK_HZ as i64 * ECO_RANK_CUM_SECS[rank as usize])
+    let span = ECO_RANK_CUM_SECS[rank as usize] - if rank == 0 { 0 } else { ECO_RANK_CUM_SECS[(rank - 1) as usize] };
+    Some(rate_per_tick * TICK_HZ as i64 * span)
 }
 
 /// Phase 197: scales adjacency-scaled production by the rank bonus, integer only.
@@ -14809,10 +14812,11 @@ pub(crate) mod tests {
     /// rank on adjacency-scaled output and gains are tracked per army.
     #[test]
     fn phase197_eco_rank_thresholds_and_bonus() {
-        // T1-generator-like type: 2000 milli/tick = 20/s. Rank 1 at 240 s of base
-        // production, rank 2 at 540 s cumulative.
+        // T1-generator-like type: 2000 milli/tick = 20/s. Rank spans are the deltas
+        // 240/300/360/420/480 s, so rank-ups land at 4/9/15/22/30 minutes.
         assert_eq!(eco_rank_threshold(2000, 0), Some(2000 * 10 * 240));
-        assert_eq!(eco_rank_threshold(2000, 4), Some(2000 * 10 * 1800));
+        assert_eq!(eco_rank_threshold(2000, 1), Some(2000 * 10 * 300));
+        assert_eq!(eco_rank_threshold(2000, 4), Some(2000 * 10 * 480));
         assert_eq!(eco_rank_threshold(2000, 5), None);
         let mut w = test_world(197);
         w.set_options(GameOptions { eco_ranks: true, ..Default::default() });
@@ -14829,6 +14833,12 @@ pub(crate) mod tests {
         w.run(10);
         assert_eq!(w.armies()[0].eco_rank_gain_energy, g0 + 10 * 100, "bonus tracked per tick");
         assert_eq!(w.unit(pgen).unwrap().eco_rank, 1, "bonus output does not speed up rank 2");
+        // Rank 5 lands at 30 minutes of production in total (1800 s = 18000 ticks);
+        // the +25% rate applies from the next tick.
+        w.run(18000 - 2411);
+        assert_eq!(w.unit(pgen).unwrap().eco_rank, 5, "rank 5 at 30 minutes");
+        w.run(1);
+        assert_eq!(w.armies()[0].income_energy, 2000 + 2500, "rank 5 is +25%");
     }
 
     /// Phase 197: with the option off the original rules hold — no ranks, no bonus,
