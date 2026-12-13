@@ -227,6 +227,9 @@ pub struct UnitEcon {
     pub energy_out_actual: f32,
     /// Phase 180: the army cannot fully pay this unit's consumption right now.
     pub stalling: bool,
+    /// Phase 197: economy-rank bonus (percent) already included in `*_in`; the
+    /// adjacency note divides it back out so ranks are never shown as adjacency.
+    pub rank_pct: i64,
 }
 
 impl UnitEcon {
@@ -261,6 +264,8 @@ impl UnitEcon {
         self.mass_out_actual += o.mass_out_actual;
         self.energy_out_actual += o.energy_out_actual;
         self.stalling |= o.stalling;
+        // Phase 197: a summed view has no single rank; 0 keeps its note rank-free.
+        self.rank_pct = 0;
     }
 }
 
@@ -284,6 +289,7 @@ pub fn unit_econ_with(world: &Skirmish, u: &Unit, adj: &AdjState) -> UnitEcon {
     // Phase 197: with the rank option on, production (not the base rate) carries the
     // building's rank bonus, exactly as `step_income` credits it.
     let rank_pct = if world.options().eco_ranks { crate::skirmish::eco_rank_bonus_pct(u.eco_rank) } else { 0 };
+    e.rank_pct = rank_pct;
     let ranked = |milli_per_tick: i64| milli_per_tick * (100 + rank_pct) / 100;
     if u.eco[0] > 0 && (!u.maint_stalled || u.role == Role::Extractor) {
         e.mass_in += per_s(ranked(AdjState::scale_prod(u.eco[0], adj.mass_prod_ppm)));
@@ -394,7 +400,18 @@ fn fmt_amount(v: f32) -> String {
 /// Phase 180: one resource's economy line (`M +3.0  -12.0`), with the adjacency
 /// base (`-12.0 E (-15.0 base, adjacency -20 %)`) and, while stalling, the amount
 /// actually paid (`-6.0 of -12.0 E`). `None` when the resource does not flow.
-fn econ_resource_line(label: &str, inn: f32, in_base: f32, out: f32, out_base: f32, out_actual: f32) -> Option<String> {
+fn econ_resource_line(
+    label: &str,
+    inn: f32,
+    in_base: f32,
+    out: f32,
+    out_base: f32,
+    out_actual: f32,
+    rank_pct: i64,
+) -> Option<String> {
+    // Phase 197: the headline rate keeps the rank bonus; only the adjacency note
+    // below divides it back out, so ranks are never shown as adjacency.
+    let inn_adj = if rank_pct > 0 { inn / (1.0 + rank_pct as f32 / 100.0) } else { inn };
     if inn == 0.0 && out == 0.0 {
         return None;
     }
@@ -413,8 +430,8 @@ fn econ_resource_line(label: &str, inn: f32, in_base: f32, out: f32, out_base: f
     // Adjacency note: consumption first (the Phase 180 example), else production.
     let (adj_val, adj_base) = if out_base > 0.05 && (out - out_base).abs() > out_base * 0.01 {
         (out, out_base)
-    } else if in_base > 0.05 && (inn - in_base).abs() > in_base * 0.01 {
-        (inn, in_base)
+    } else if in_base > 0.05 && (inn_adj - in_base).abs() > in_base * 0.01 {
+        (inn_adj, in_base)
     } else {
         (0.0, 0.0)
     };
@@ -437,6 +454,7 @@ impl UnitEcon {
             self.mass_out,
             self.mass_out_base,
             self.mass_out_actual,
+            self.rank_pct,
         )
     }
 
@@ -449,6 +467,7 @@ impl UnitEcon {
             self.energy_out,
             self.energy_out_base,
             self.energy_out_actual,
+            self.rank_pct,
         )
     }
 

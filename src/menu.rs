@@ -130,17 +130,17 @@ pub(crate) fn eco_ranks_tooltip() -> String {
 }
 
 /// Phase 103: the multiplayer lobby's option row (mode, unit cap, share) right of the
-/// `SLOTS & PLAYERS` label. Phase 197 adds the economy-rank toggle as a fourth cell.
-fn mp_option_rects(c: Rect, left_w: f32) -> [(Rect, Action); 4] {
+/// `SLOTS & PLAYERS` label. Phase 197: the economy-rank toggle sits beside NEW SEED
+/// on the map row (a fourth cell here would clip at narrow sizes, per ui-audit).
+fn mp_option_rects(c: Rect, left_w: f32) -> [(Rect, Action); 3] {
     let x0 = c.x + 160.0;
     let total = (left_w - 172.0).max(150.0);
-    let w = (total - 18.0) / 4.0;
+    let w = (total - 12.0) / 3.0;
     let y = c.y + 82.0;
     [
         (Rect::new(x0, y, w, 24.0), Action::MpHostCycleMode),
         (Rect::new(x0 + w + 6.0, y, w, 24.0), Action::MpHostCycleUnitCap),
         (Rect::new(x0 + 2.0 * (w + 6.0), y, w, 24.0), Action::MpHostCycleShare),
-        (Rect::new(x0 + 3.0 * (w + 6.0), y, w, 24.0), Action::MpHostCycleEcoRanks),
     ]
 }
 
@@ -2340,8 +2340,10 @@ impl MenuState {
                 }
                 // Phase 70: a co-op lobby plays the host's briefed operation (no map choice).
                 if st.coop.is_none() {
-                    out.push((Rect::new(c.x + 12.0, c.y + 44.0, mw - 120.0, 28.0), Action::MpHostNextMap));
+                    out.push((Rect::new(c.x + 12.0, c.y + 44.0, mw - 278.0, 28.0), Action::MpHostNextMap));
                 }
+                // Phase 197: economy-rank toggle beside the seed button.
+                out.push((Rect::new(c.x + 12.0 + mw - 270.0, c.y + 44.0, 150.0, 28.0), Action::MpHostCycleEcoRanks));
                 out.push((Rect::new(c.x + 12.0 + mw - 112.0, c.y + 44.0, 112.0, 28.0), Action::MpHostSeedRandom));
                 out.push((f.footer_button(1, false, 190.0), Action::MpHostTeamPreset));
                 if st.coop.is_none() {
@@ -2638,11 +2640,7 @@ impl MenuState {
                 Action::MpHostCycleEcoRanks => {
                     if let Some(ls) = lobby_state {
                         let lbl = crate::loc::tr("ui.eco_ranks", "ECO RANKS");
-                        let full = format!("{lbl}: {}", eco_ranks_label(ls.options.eco_ranks));
-                        let px = (r.h * 0.55).clamp(11.0, 17.0);
-                        let (_, fitted) = c.fonts.fit_shrink(body(px), &full, r.w - 40.0, 10.0);
-                        let shown = if fitted == full { full } else { eco_ranks_label(ls.options.eco_ranks) };
-                        c.dropdown(r, &shown, self.dropdown_open(act), st);
+                        c.button(r, &format!("{lbl}: {}", eco_ranks_label(ls.options.eco_ranks)), st);
                     }
                 }
                 Action::MpHostCycleKind(i) => {
