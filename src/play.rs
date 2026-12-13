@@ -5208,6 +5208,16 @@ impl ApplicationHandler for PlayApp {
                 }
             }
         }
+        // Phase 207: FA's `ShakeCamera` calls of the nuke stages that fired this frame: FA's
+        // falloff from the epicenter to `radius` around the camera's focus, held for FA's
+        // interval. FA's magnitude has no world unit; 10 maps to ~1 % of the view distance.
+        for sh in self.meshes.living.take_nuke_shakes() {
+            let s = sh.strength_at([st.camera.target[0], st.camera.target[2]]);
+            if s > 0.0 {
+                let amp = s * 0.1 * (st.camera.distance * 0.012).clamp(0.6, 6.0);
+                st.smooth_cam.hold_shake(amp, sh.secs);
+            }
+        }
         // Phase 62: step smooth camera pan / zoom / orbit interpolation.
         let cam_anim =
             st.smooth_cam.step(&mut st.camera, dt as f32, bounds, |x, z| sample_terrain_y(&self.map.scmap, x, z));
