@@ -12541,3 +12541,183 @@ briefed, no art was changed to chase them.
   on x86-64 Linux only.
 - The look in a live skirmish.
 - A GPU path for BC textures (not built, see above).
+
+### Phase 195 — Team resource sharing (done 2026-12-13 on `t3/phase-195-team-resource-sharing`; rules 35, protocol 32; awaiting the owner's look check)
+
+**Status.** Done. The owner asked for a sharing system for teams, to decide and see how much
+of their current mass or energy income goes to whom. Chosen model: a percentage of income per
+ally, per resource, flowing until changed. AI teammates give and receive.
+
+> **Version clash at merge.** This branch bumps `RULES_VERSION` 34 → 35 and
+> `PROTOCOL_VERSION` 31 → 32. Other branches cut from the same base also bump rules 34 → 35;
+> the merge has to renumber one of them (`src/skirmish.rs`, `src/net.rs`, `src/legacy.rs`,
+> `tests/golden-hashes.txt`, both `base_rules` files under `balance/`, `docs/CHANGELOG.md`).
+
+**The rule** (`src/skirmish/team_share.rs`, called from `Skirmish::step_income`):
+1. Each army sets, per ally and per resource (mass, energy), a share in whole percent,
+   0–100. The sum over all allies per resource is capped at 100. A command asking for more
+   is clamped to what is left (decision: clamp, not reject, so a slider drag never fails).
+2. **Base: gross production.** `G` is everything `step_income` credits as production this
+   tick:
+   - unconditional production (generators, hydrocarbons, RAS, mission base managers);
+   - the efficiency-scaled output of maintained producers (extractors, fabricators).
+   Reclaim, salvage and anything received from allies (shares or overflow) are not
+   production. So a chain A → B → C passes on only B's own production, and there is no
+   feedback within a tick.
+3. **Wanted flow** to each ally: `floor(G × pct / 100)` milli-units. The rounding remainder
+   stays with the giver.
+4. **Giver cap.** The transfer runs after production and structure upkeep, before the
+   storage clamp. If the giver stores less than the sum of its wanted flows, every flow is
+   scaled by `stored / sum` (floor). Sharing never puts an army in debt.
+5. **Receiver room.** An ally takes at most `cap − stored` (≥ 0). If incoming flows exceed
+   that, each is scaled by `room / incoming` (floor). What does not fit **stays with the
+   giver**; the giver's own full-storage overflow then follows the existing Phase 18 overflow
+   rule. That rule is unchanged, and so is the FA default of overflow to allies.
+6. **Order-independent.** All amounts come from one pre-transfer snapshot and are applied
+   at once. A giver's loss equals the sum of its allies' gains to the milli-unit, every
+   tick (tested).
+7. **Who may share.** Only between two live, allied, non-scripted armies (`may_share_with`
+   uses the alliance matrix, so map-script alliances count). A command to self, an enemy,
+   a defeated army, a resource index > 1 or `pct > 100` is rejected and counted in
+   `commands_rejected`. A share is cleared (logged as `Cleared`) as soon as either side is
+   defeated or they stop being allies.
+8. **Income readout.** `income_mass` / `income_energy` of both sides include the transfer.
+   The economy bar, the AI and the coach read net income; a giver's "collected" totals in
+   the score table and coach are therefore net of what it gave.
+9. **Hash and determinism.** Only the percentages enter the state hash, and only when any
+   is set. Games without sharing hash exactly as before (`sim-run` `35db8f2bd7a6faf2`; all
+   6 golden pins unchanged apart from the `rules` line). Integer maths, `BTreeMap` only, no
+   floats in the sim path.
+
+**Command and versions.**
+- `Command::SetShare { to, resource, pct }` is replay / net tag 38, encoded as
+  `[38, to, resource, pct]`. It is covered by the codec round-trip test, and the co-op
+  lockstep test now sets shares on both peers, which stay desync-free with equal settings.
+- Rules 34 → 35 (`legacy.rs` entry: rules 34 = `f76e534`), protocol 31 → 32, `base_rules`
+  35 in the sample season and the sample patch.
+- **Saves.** Saves are replays plus metadata, and `SetShare` is in the command stream. Loading
+  re-simulates to the same shares, and the hash check covers the percentages. So there is no
+  `SAVE_VERSION` bump (decision; test `save_load_restores_team_shares`).
+- Old replays play in the legacy build as before.
+
+**UI** (`src/team_share_ui.rs`, `src/hud.rs`; Modern and Classic HUD share the economy bar and
+the panel):
+- **Opening.** `Ctrl+Shift+T` (keymap `team_share`, remappable, also in the pad key menu), or
+  click the **SHARE** badge beside the idle indicators on the economy bar.
+- **Panel, per ally:**
+  - colour, name and faction, plus "gives you … M / … E per s";
+  - a mass slider and an energy slider (a red mark shows the headroom left by other shares);
+  - a typed value box;
+  - quick buttons 0 / 10 / 25 / 50, and −/+ 5 where they fit;
+  - the flow out per second.
+- **Summary:** GROSS / OUT / IN / NET per resource.
+- **Keys:** Up / Down / Tab move between sliders, Left / Right step 5 (Shift: 1), digits +
+  Enter type, Backspace edits, Esc cancels typing, then closes.
+- **Controls:** every target is ≥ 24 px. The caret blinks only where HUD motion is on, so it
+  is steady under reduced motion.
+- **Badge.** Two language-free rows, `−out` and `+in`, mass left and energy right. The
+  tooltip gives the totals and one line per ally ("To Beta: Mass 25 % (3.5/s) …", "From …").
+  Players with an ally always see it; observers and replays see it once any share is set,
+  with "n active".
+- **Observers and replays** get a read-only table of every army's shares and flows.
+- **Strings:** 24 new keys in all 11 languages (`loc-coverage --min 100` passes). The CJK
+  wording avoids characters missing from the bundled font subset (团 / 團 → 队伍 / 隊伍, 百分比 →
+  比例, 唯讀 → 只讀, Korean 총수입 → 전체 수입, 끔 → 꺼짐). This keeps the binary font file
+  unchanged.
+- **Snapshots** (new; us and de at 1920×1080, 2560×1440 and 1280×800):
+  - `docs/ui-snapshots/{us,de}/{size}/HUD_{Modern,Classic}_TeamShare.png`;
+  - `…_TeamShareObserver.png`;
+  - `…_TeamShareBadge.png` (badge tooltip).
+  - Re-approved because the new binding shows there: `Keys.png` and
+    `HUD_{Modern,Classic}_{HotkeyOverlay,ObserverHotkeys}.png`.
+  - Not re-approved: `Main`, `Replays`, `Options_About` and `Analysis` differ within
+    tolerance. That drift predates this branch: they were last approved in Phase 176 (rules
+    label, and the Analysis fixture's AI match under later rules).
+- **`ui-audit`:** three new scenarios (`TeamShare`, `TeamShareObserver`,
+  `TeamShareBadge`), and the result stays at the baseline.
+
+**AI** (`src/skirmish_ai/team_share.rs`; knobs `team_share` and `team_share_pct`):
+- **Which AIs.** On, 25 %, for normal, hard (`data/ai/hard.profile`), Nemesis and adaptive.
+  Off for easy, the frozen `hard52` and the stand-in benchmarks.
+- **Rule, per resource and at every think:**
+  - **surplus:** storage ≥ 90 %, positive income, own efficiency 100 %, for 3 thinks;
+  - **stalling teammate:** efficiency < 90 % for 3 thinks;
+  - **start:** share 25 % with the teammate that has stalled longest, at most one per
+    resource;
+  - **stop at once** when storage < 50 % or own efficiency < 100 % (never starve);
+  - **stop when the teammate recovered:** efficiency 100 % and storage ≥ 30 % for 3 thinks,
+    after at least 30 s;
+  - **cooldown:** 60 s before the same teammate and resource again.
+- Settings are re-read from the sim every think. Without allies nothing runs.
+- **Bench.** `farust team-share-bench`. JSON for each run is in `docs/balance/phase195_*.json`.
+  - FA maps; seeds 1–100 per setting, one game per seed.
+  - Factions `(seed + i) mod 4`; hard / normal alternating, mirrored for team 1.
+  - Teams split along the map's wider axis.
+
+| size | maps | cap | sharing | team 0 / team 1 / time limit | mean length (decided / all) | games with a share; shares started | identical to "off" |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1v1 | SCMP_016, 019 | 30000 | off | 31 / 67 / 2 | 19.3 min / 11937 ticks | — | — |
+| 1v1 | SCMP_016, 019 | 30000 | on | 31 / 67 / 2 | 19.3 min / 11937 ticks | 0; 0 | **100 / 100 (hashes)** |
+| 2v2 | SCMP_015, 017, 022, 031 | 30000 | off | 51 / 47 / 2 | 19.6 min / 12139 | — | — |
+| 2v2 | same | 30000 | on | 51 / 46 / 3 | 19.1 min / 12030 | 22; 29 | 78 / 100 |
+| 2v2 | same | 30000 | team 0 only | 51 / 48 / 1 | 19.7 min / 12026 | 8; 10 | 92 / 100 |
+| 3v3 | SCMP_007, 025, 033 | 18000 | off | 21 / 37 / 42 | 21.5 min / 15027 | — | — |
+| 3v3 | same | 18000 | on | 28 / 32 / 40 | 21.1 min / 14807 | 85; 147 | 15 / 100 |
+| 4v4 | SCMP_001, 009 | 18000 | off | 0 / 6 / 94 | 26.9 min / 17890 | — | — |
+| 4v4 | same | 18000 | on | 0 / 6 / 94 | 28.8 min / 17955 | 91; 511 | 9 / 100 |
+
+**What the bench shows:**
+- **Mostly energy.** AIs are mass-stalled most of the time and float energy, so sharing is
+  mostly energy and rarely mass. Per game in 4v4 the AIs gave about 1 500 mass and
+  25 000 energy; in 2v2 about 390 mass and 3 900 energy.
+- **No winner shift.**
+  - Win rates move within noise. In 2v2, 3 of 100 winners changed; with only team 0
+  sharing, team 0 won 51 both times.
+  - The 3v3 shift (team 0 21 → 28 wins) comes with 21 changed winners out of 100, with both
+    teams sharing. That is chaotic divergence of the same seeds, not an edge for one side.
+  - In 4v4 the time limit decides 94 of 100 games either way. The kill leaders in those 94
+    were 47 / 47 off and 54 / 40 on.
+- **Length unchanged.** Match length moves by under 2 minutes in every size.
+- Sharing is a support feature, not a balance lever for the AI. The AI's sharing is
+  deliberately conservative: it never starves itself.
+- **1v1 is bit-identical** with the knob on and off over 100 games. The golden AI pins are
+  unchanged, and `phase134_exit_nemesis_climbs_and_every_game_replays` and
+  `phase135_guard_keeps_the_phase134_climb` pass.
+
+**Stats:**
+- **Score table:** MASS −/+ and ENGY −/+ columns (given / received), only when anyone shared,
+  so existing score snapshots do not move.
+- **Coach:** `mass_given`, `mass_received`, `energy_given` and `energy_received` in the JSON
+  summary, the text report and the Analysis summary tab. The new JSON fields are additive;
+  the schema string is unchanged.
+- **Replay vault:** a new bookmark kind `SHARE` (code 4, lowest priority, so ACU / nuke /
+  experimental / clash markers always win the cap). Each marker reads, for example, "Red
+  shares mass 25%, energy 10% with Gold". Indexes written by this build hold code 4; older
+  builds reject such an index entry and re-scan.
+
+**Shared files touched:**
+- `src/skirmish.rs`, `src/skirmish_ai.rs`, `src/replay.rs`, `src/net.rs`, `src/legacy.rs`;
+- `src/hud.rs`, `src/play.rs`, `src/keymap.rs`, `src/menu/pad_menu.rs`,
+  `src/menu/analysis_screen.rs`, `src/ui_audit.rs`;
+- `src/stats.rs`, `src/coach.rs`, `src/vault.rs`, `src/savegame.rs`, `src/main.rs`,
+  `src/audio_play.rs`, `src/pending_orders.rs`;
+- `data/ai/hard.profile`, `data/ai/standin-weak.profile`, all 11 `data/loc/farust/*.lua`;
+- `balance/seasons/sample-season.toml`, `balance/samples/sample-striker-v1.0.0/patch.toml`,
+  `tests/golden-hashes.txt`;
+- `README.md`, `docs/CHANGELOG.md`, `docs/PLAY-SESSION.md`.
+
+None of the Phase 190, 191, 193 or 194 areas, nor the FA factory rendering, were touched.
+No faction, unit or weapon data changed.
+
+**Unverified:**
+- The look and feel in a live match, with a mouse, a gamepad and a real ally.
+- Two-machine lockstep with sharing. Only the in-process co-op lockstep test was run.
+- 4v4 win rates: the 30-minute cap decides almost every AI 4v4 game. A longer cap costs
+  about 2 h per 100 games.
+- Translations are machine-quality and await native review.
+
+**Future work:**
+- One-off gifts ("send 500 mass now").
+- Configurable overflow sharing: the Phase 18 overflow stays as is.
+- A share preset per ally that carries over between matches.
+- AI requests in chat ("need energy").
