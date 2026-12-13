@@ -16127,7 +16127,233 @@ noise. The content package hash changes (sha256 `abffe795…`): only the faction
   presentation deltas separately.
 - Exit: one test per system on a half-built unit; the table in the phase notes.
 
-### Phase 214 — UEF weapon fire against FA (planned; presentation only)
+### Phase 214 — UEF weapon fire against FA (done 2026-12-13 on `t3/phase-214-uef-weapon-fire`; presentation only; owner look check open)
+
+**Status.** Done in code. Presentation only: `RULES_VERSION`, protocol and golden pins are
+unchanged, and `farust sim-run --ticks 10000 --hash` is still `35db8f2bd7a6faf2`. The owner's
+look check of a UEF fight is open.
+
+**Measured first (trunk `40bee89d`).** `farust weapon-fire parity --faction uef` on the trunk
+gave **58 of 92** rows within. That table could not show FA's side of the two UEF beam weapons:
+the per-weapon effects were compiled for Cybran only, so the Battlecruiser's Hiro cannons and
+the Novax laser read as "FA: none". The red rows had the Phase 208 causes:
+- One weapon look per unit and `any(w.beam)` per unit: the T1 bomber (UEA0103), the strategic
+  bomber (UEA0304: bomb and both AA guns), the Janus fighter-bomber DEA0202 (all three
+  weapons) and the Battlecruiser XES0307 (both Hiro cannons and the torpedo) drew the 0.85 m
+  procedural beam for 3 ticks. The bombs have `MuzzleVelocity 0`.
+- The unit's "primary" shell mesh on every weapon: the Fatboy's riot guns, AA guns and torpedo
+  flew the gauss shell (`tdfgauss04`); destroyer / cruiser / battleship / Atlantis AA and
+  torpedoes flew the main gun's or the cruise missile's mesh; the Strategic Missile Sub
+  (UES0304) cruise missiles flew the nuke mesh; the Continental transport's (XEA0306) plasma
+  guns flew an AA missile.
+- Phase 181 beam width `Thickness × 4.8`: the Novax beam was 1.92 m for 3 ticks (FA: 0.80 m for
+  its 8 s `BeamLifetime`).
+
+Already right before this phase, with evidence (rows within on the trunk and pixel-identical
+strips below): single-weapon direct-fire and artillery units — Mech Marine, Striker, Lobo,
+Pillar, Titan, Percival, the T1 / T2 point defences, the T2 / T3 artillery structures, the
+Riptide, the Cooper, the Valiant's and the Summit's main guns.
+
+**Harness extended (all factions).** Phase 208's rows checked kind, beam width, beam ticks and
+shell mesh. Each row now also checks, per weapon, against the weapon's own FA effects read
+through the Phase 181 Lua loader:
+- the emitters spawned on the frame of the shot (FA's `FxMuzzleFlash` plus, for a beam,
+  `FxBeamStartPoint` / `FxBeamEndPoint`; a generic flash or explosion is red),
+- the beam textures of every `FxBeam` layer,
+- the trail and impact emitters a shell of this weapon carries (`FxTrails`, `FxImpact*`).
+
+The render records the spawned weapon effects only when the harness asks
+(`LivingBattlefield::set_fx_audit`; off in play). The table also lists FA's emitter counts per
+weapon. With these stricter checks the trunk scores **53 of 92** for UEF and Cybran's trunk
+look scores 45 of 91. The full table is `docs/balance/phase214_uef_weapon_fire_parity.txt`
+(text only, no FA art).
+
+**Result: 92 of 92 UEF rows within** (Cybran stays 91 of 91 under the stricter checks). Rows
+that changed:
+
+| unit / weapon | FA | farust before | farust now |
+|---|---|---|---|
+| UEA0103 Bomb, UEA0304 Bomb, DEA0202 Bomb | projectile bomb (`MuzzleVelocity 0`) | procedural beam 0.85 m, 3 t | no beam |
+| UEA0304 LinkedRailGun ×2, DEA0202 Left/RightBeam | AA projectiles | procedural beam 0.85 m, 3 t | AA bolt |
+| XES0307 HiroCannonFront / Back | collision beam `TDFHiroCollisionBeam`, `FxBeam = EffectTemplate.TDFHiroGeneratorBeam`, 0.66 m, `BeamLifetime` 1 s | procedural beam 0.85 m, 3 t | FA beam 0.66 m, 10 t, `beam_uef_hiro_01` |
+| XES0307 TorpedoLeft01 | projectile | procedural beam 0.85 m | no beam |
+| XEA0002 Novax OrbitalDeathLaser | beam 0.80 m, `BeamLifetime` 8 s | beam 1.92 m, 3 t | beam 0.80 m, 80 t |
+| UEL0401 Fatboy riot guns, AA, torpedo | own projectiles (`tdfriot02` has no mesh, `taarailgun01`, `tananglertorpedo02`) | gauss shell `tdfgauss04` | own mesh, none for the riot guns |
+| UES0103 / UES0201 / UES0302 AA, UES0201 torpedo, UES0202 gun and AA, UES0203 plasma gun, UES0401 AA ×4, UES0304 cruise missiles, XEA0306 plasma ×2, DEL0204 gatling | own projectiles | another weapon's mesh | own mesh |
+| UEL0001 ACU RightZephyr | `TLaserMuzzleFlash`, trail `terran_commander_cannon_fxtrail_01` | missile trail `missile_munition_trail_01` (primary weapon = an enhancement launcher) | its own muzzle and trail |
+| UEA0104 riot guns, UES0401 torpedo | own trails | none / the SAM trail | own trail |
+| UEA0305 Broadsword AAGun | muzzle `muzzle_flash_01` | the plasma cannon's 3 muzzle emitters | its own |
+
+**Root cause, and what was done.**
+- `effects::per_weapon_fx` is now one switch for all FA factions: a faction set
+  (`PER_WEAPON_FX_FACTIONS` = Cybran, UEF) instead of `== Cybran`. The draw path is Phase
+  208's, unchanged and faction-agnostic.
+  - `FARUST_PER_WEAPON_FX`: unset / `1` = the set; `0` = no faction (all per-unit, the Phase
+    181 look); a faction list picks factions (`cybran` = the look before Phase 214;
+    `cybran,uef,aeon` = a preview of Phase 215; `all`).
+  - `weapon-fire parity --faction F` measures F with its bit on ("now") and off ("before"),
+    whatever the default set says, so Phases 215 / 216 can measure before they switch.
+- **Phases 215 / 216 only need to add `Faction::Aeon` / `Faction::Seraphim` to
+  `PER_WEAPON_FX_FACTIONS`** (and fix what their tables show). Measured today with the bit on:
+  - Aeon 75 of 76 within: the CZAR `QuantumBeamGeneratorWeapon` is FA 6.0 m wide, the Phase
+    181 cap draws 4.0 m.
+  - Seraphim 69 of 69.
+
+  After Phase 216 the per-unit path is left only for `FARUST_PER_WEAPON_FX=0` and can be
+  removed.
+- `FxBeam = EffectTemplate.X` (a template name, not a quoted path) was not read: that is why
+  FA's Hiro cannon had no beam in farust. The Lua loader now reads it.
+  - It applies for per-weapon units only (`map_weapon(.., template_beams)`), so the other
+    factions keep today's mapping and pixels.
+  - Seraphim's Ythotha phason beam, the Ultrachromatic beam and Othuy lightning, and the
+    Aeon CZAR tractor beam use the same form. They get their FA beam when Phases 215 / 216
+    switch their faction on.
+- Shell effects go through one helper (`render_prep::shell_weapon_fx`). The draw code and
+  the harness use the same choice.
+- `weapon-fire snapshot --water` (or `--centre X,Z`) places the firing line on open water. A
+  ship fires at a held UEF frigate there.
+
+**Proof that Cybran, Aeon, Seraphim and the content factions look the same.**
+- Method: Phase 208's, with `FARUST_FIXED_TIME=1`, trunk binary (`40bee89d`) against branch
+  binary.
+- Scene: `weapon-fire snapshot --faction F` (no commanders; the targets are held, non-firing
+  UEF tanks, so no UEF weapon fires in it).
+  - Default 6-unit lines, 4 frames, 3 runs per binary: Cybran and Seraphim are **byte-identical
+    in all 6 runs**. Aeon: one branch run is byte-identical to a trunk run. The other runs
+    differ only inside one 237 × 23 px HUD block (y 32–54), which also differs between two trunk
+    runs.
+  - 12-unit lines per faction (ACU, T1–T3 land, experimentals, T1 / T2 point defence, T2 air),
+    1280×720, 3 frames, 2 runs per binary:
+    - Cybran: trunk 1 = trunk 2 = branch 2, byte-identical.
+    - Seraphim: trunk 1 = branch 2, byte-identical.
+    - Aeon: every pair differs only in a ≤ 3 px wide HUD column (x 1420–1422 or 2704–2706,
+      y 14–55, 30–60 px). Two trunk runs differ by the same amount.
+- `bench-render --showcase` is not a clean scene for this: it keeps both armies' commanders,
+  so the UEF ACU fires in every scene and shifts the shared particle RNG. With
+  `FARUST_PER_WEAPON_FX=cybran` (the trunk look) the branch matches trunk outputs byte for byte
+  in some runs; the UEF-only showcase matched in every run. The HUD energy readout differs
+  between runs of the same binary.
+- Content factions: `effects strip projectile:<id> --mod content/farust-content` is
+  byte-identical, trunk against branch, for all 6 units checked:
+  - `bloom_lancer_beetle`, `bloom_ironwood_mortar`
+  - `lattice_prism_drone`, `lattice_conduit`, `lattice_flak_drone`
+  - `rustborn_rail_tripod`
+
+  `per_weapon_fx` stays false for every non-FA id (test).
+
+**Before / after strips (scratch, not committed; FA art).**
+- Command: `weapon-fire snapshot --faction uef --units <id> --frames 4 --size 640x400`, camera
+  20–70 m. "Before" is `FARUST_PER_WEAPON_FX=cybran` (the trunk look). Ships use `--water`.
+- Measured on the scene crop (HUD cut off), per frame: pixels changed by ≥ 16 levels / bright
+  pixels (mean > 200), before → after.
+
+| unit | frames 0–3 | what changed |
+|---|---|---|
+| UEL0001 ACU | 0, 1934, 553, 634 changed; bright 102 → 166 at the shot | the yellow missile-trail shot is now FA's blue commander-cannon bolt and trail |
+| UEL0106 Mech Marine | 290 / 0 / 0 / 274; bright 122 → 64 | the generic muzzle glow is gone (FA flash emitters only) |
+| UEL0201 Striker | 0 / 244 / 0 / 0; bright 109 → 55 | generic muzzle glow gone |
+| UEL0103 Lobo (shell in flight) | 0 / 0 / 0 / 0 | identical: same mesh, same trail |
+| UEL0202 Pillar | 277 / 0 / 0 / 0; bright 123 → 80 | generic muzzle glow gone |
+| UEL0303 Titan | 250 / 0 / 0 / 263; bright 256 → 186 | generic muzzle glow gone |
+| XEL0305 Percival | 0 / 0 / 0 / 0 at ≥ 16; bright 214 → 199 in frame 1 | small: the muzzle glow under the FA flash |
+| UEB2101 T1 PD | 185 / 0 / 0 / 227; bright 102 → 65 | generic muzzle glow gone |
+| UEB2301 T2 PD | 0 / 0 / 0 / 0 | identical (no shot fired inside the 4 frames; shell in flight the same) |
+| UEA0305 Broadsword | 0 / 0 / 0 / 0 at ≥ 16 (45 px at ≥ 1 in the full frame) | AA muzzle; nearly invisible at this zoom |
+| UES0201 Valiant destroyer (water) | 48 / 47 / 50 / 51; bright 8 → 13 | AA and torpedo shells with their own meshes and trails |
+| UEA0103 T1 bomber (extra) | 0 / 25614 / 25777 / 25661; bright 2802 → 76 | the vertical white procedural beam (full frame height, a burst at its foot) is gone |
+| XES0307 Battlecruiser (extra, water) | frames at the volley: the 0.85 m white procedural beam with a large glow (≈ 280 bright px at 320×200) | two thin blue FA Hiro beams |
+
+- The common change on single-weapon guns is that Phase 181's generic additive muzzle glow
+  (`style.muzzle`, 0.9 m, 4.5 px floor) is gone. FA draws only the weapon's `FxMuzzleFlash`
+  emitters. This is the same rule Phase 208 set for Cybran.
+
+**Owner question from Phase 208 (2 px beam floor; the floor was not changed).** UEF has two
+beam weapons:
+- At 1080p and the 45° camera, the floor is 0.00153 m per metre of camera distance.
+- The Hiro cannon (0.66 m) sits on the 2 px floor beyond about 430 m camera distance.
+- The Novax laser (0.80 m) sits on it beyond about 520 m.
+- At the default play camera of 220 m, both are above the floor (Hiro about 4.3 px). No UEF
+  weapon sits on the floor at normal zoom.
+
+**Tests.**
+- `weapon_fire::tests::phase214_uef_weapon_fire_matches_fa_on_fa_data` (all UEF rows within,
+  plus the rows above by name)
+- `per_weapon_fx_is_fa_ids_of_the_listed_factions_only` (replaces the Cybran-only test)
+- `per_weapon_fx_switch_parses_faction_lists`
+- `verdict_checks_muzzle_impact_trail_and_texture`
+- `budget_waiver_names_what_the_library_drops`
+- The Phase 208 Cybran test still passes under the stricter verdict.
+
+**Checks (2026-12-13).**
+- `cargo fmt --check` and `cargo clippy --release -- -D warnings`: clean.
+- `cargo test --release --no-fail-fast`: **1558 passed, 0 failed, 21 ignored**.
+- `sim-run --ticks 10000 --hash`: `35db8f2bd7a6faf2`.
+- Perf gate (`taskset -c 0`, machine loaded by other agents, load average 13–28):
+  - The first branch run was a **PASS**:
+    - `sim_battle` +4.9%
+    - `render_crowd` +2.0%
+    - `content_factions` +8.4%
+    - `menu_shell` +0.3%
+  - Then two back-to-back trunk / branch pairs both FAILed on the same frame metrics by
+    similar margins, so this is load, not the branch:
+
+    | binary | `sim_battle` | `render_crowd` | `content_factions` |
+    |---|---|---|---|
+    | trunk | +11.0%, +12.7% | +19.2%, +21.1% | +16.9%, +20.3% |
+    | branch | +12.4%, +10.0% | +21.7%, +15.0% | +19.3%, +16.7% |
+
+  - Heap is unchanged.
+
+**What is waived, with the reason.** 73 of the 92 green rows carry the **Phase 181 emitter
+budget waiver**:
+- The effect library keeps at most 3 muzzle emitters, 4 impact emitters and 2 beam layers per
+  weapon.
+- FA's own counts are in the table. Examples: the ACU's `TLaserMuzzleFlash` has 5 muzzle
+  emitters and 3 are drawn; the gauss and plasma flashes have 4 and 3 are drawn.
+- The impact count is a union. farust merges every FA impact type (`FxImpactUnit`, `Land`,
+  `Water`, `Air`, `Shield`, ...) into one list and draws its first 4 on every hit. FA plays one
+  type's template per hit.
+- Changing either rule touches every faction (Cybran's pixels too) and the particle budget, so
+  it is left for an owner / perf decision.
+
+**SIM deltas found (not fixed; for a rules phase).**
+1. XES0307 Hiro cannons (`DamageRadius 1`) and XEA0002 Novax (`DamageRadius 1`) are FA
+   collision beams that the sim flies as area shells, as Phase 208 found for the Monkeylord.
+   - Their damage per volley already counts the beam pulses (Phase 97).
+   - What differs is the timing: one hit when the shell lands, not pulses along a 1 s / 8 s
+     beam.
+   - The render hides the shell and draws the beam.
+2. Bombs with `MuzzleVelocity 0` are flagged `beam` in the sim: UEA0103, UEA0304, DEA0202
+   (Phase 208 item 3).
+3. AA is hitscan in the sim (known). The UEF AA rows draw the Phase 181 AA bolt.
+4. The UEF ACU's `TacMissile` / `TacNukeMissile` fire through the manual launch path, whose
+   shells carry no weapon slot (`weapon_slot = NO_BP_SLOT`, `skirmish.rs` missile launch). A
+   per-weapon ACU missile therefore keeps the ACU's primary-weapon trail and impact, as before.
+   Recording the slot is a sim-file change (not in the hash); it was left out because Phase 203
+   is changing the sim in parallel.
+
+**Not verified.**
+- The live look in a real match: only headless frames and the harness.
+- Beam colour and alpha: the Phase 181 alpha floor is unchanged.
+- The Overcharge look.
+- Whether dropping the generic muzzle glow reads well at game zoom. FA has none; the owner
+  should judge.
+- That the Lua loader's FA column is right for every weapon. Spot-checked against the raw
+  Lua:
+  - ACU `TDFZephyrCannonWeapon` → `TLaserMuzzleFlash`, 5 emitters
+  - `TDFGaussCannonWeapon` → `TGaussCannonFlash`, 4
+  - `TDFHeavyPlasmaCannonWeapon` → `TPlasmaCannonHeavyMuzzleFlash`, 4
+  - Hiro → `TDFHiroCollisionBeam`
+- The Lobo and T2 PD strips caught a shell in flight but no fresh shot.
+- Air and naval units were shown on one map only (SCMP_001; its lake for the ships).
+
+**Open points.**
+- Owner look check of a UEF fight: Battlecruiser, bombers, ACU, Fatboy, a T1 / T2 gun line.
+- Owner / perf decision on the emitter budget (muzzle 3, impact union 4).
+- The ACU missile slot (SIM delta 4).
+- Phases 215 / 216: add the faction to `PER_WEAPON_FX_FACTIONS`; Aeon's CZAR beam width cap
+  (6.0 m in FA against the 4.0 m cap).
+
 ### Phase 215 — Aeon weapon fire against FA (planned; presentation only)
 ### Phase 216 — Seraphim weapon fire against FA (planned; presentation only)
 - Same method as Phase 208 (Cybran), one faction each so the owner can check a faction in

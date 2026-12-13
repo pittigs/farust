@@ -812,6 +812,9 @@ struct LuaClassFx {
     poly_trail: Vec<String>,
     beam_type: Option<String>,
     fx_beam: Vec<String>,
+    /// Phase 214: `FxBeam = EffectTemplate.X` (a template name, e.g. the UEF Battlecruiser's
+    /// `TDFHiroGeneratorBeam`), resolved for [`per_weapon_fx`] units only.
+    fx_beam_et: Vec<String>,
     /// Phase 181: `BeamName = '/effects/emitters/...'` attached to a projectile (laser bolt or
     /// missile thruster exhaust beam).
     proj_beam: Vec<String>,
@@ -1004,6 +1007,11 @@ fn extract_fx_fields_from_line(
             fx.direct_bp_poly_trails.extend(bps);
         }
         ActiveFxField::FxBeam => {
+            if let Some(et) = et
+                && !fx.fx_beam_et.contains(&et)
+            {
+                fx.fx_beam_et.push(et);
+            }
             fx.fx_beam.extend(bps);
         }
         ActiveFxField::FxBeamStart => {
@@ -1094,7 +1102,7 @@ fn extract_fx_fields_from_line(
             }
         }
         "FxBeam" => {
-            push_to(ActiveFxField::FxBeam, fx, extract_quoted_bps(rhs), None);
+            push_to(ActiveFxField::FxBeam, fx, extract_quoted_bps(rhs), extract_et_name(rhs));
             set_ctx(ActiveFxField::FxBeam, field_ctx, field_depth);
         }
         "FxBeamStartPoint" => {
@@ -1178,6 +1186,11 @@ fn resolve_class_fx(start: &str, classes: &HashMap<String, LuaClassFx>) -> LuaCl
         }
         if acc.beam_type.is_none() {
             acc.beam_type = c.beam_type.clone();
+        }
+        // Phase 214: a template-named `FxBeam` counts only when no closer class set quoted
+        // beam paths (the quoted inheritance below stays as it was for the per-unit look).
+        if acc.fx_beam.is_empty() && acc.fx_beam_et.is_empty() {
+            acc.fx_beam_et = c.fx_beam_et.clone();
         }
         if acc.fx_beam.is_empty() {
             acc.fx_beam = c.fx_beam.clone();
@@ -1308,11 +1321,52 @@ impl CoverageReport {
     }
 }
 
-/// Phase 208: units whose shots draw the FA effects of the weapon that fired (instead of one
-/// "primary" weapon's for every shot). Cybran first; Phases 214–216 extend it to UEF, Aeon and
-/// Seraphim once each faction's weapons are checked against FA the same way.
+/// Phase 214: the FA factions whose units draw per-weapon fire ([`per_weapon_fx`]) by default.
+/// Phase 208 checked Cybran and Phase 214 UEF against FA (`farust weapon-fire parity`); Phases
+/// 215 / 216 add Aeon and Seraphim here once their tables are green. The draw path itself is the
+/// same for every faction.
+pub const PER_WEAPON_FX_FACTIONS: &[Faction] = &[Faction::Cybran, Faction::Uef];
+
+/// Phase 214: bit of `f` in the [`PER_WEAPON_FX`] faction mask.
+const fn faction_bit(f: Faction) -> u8 {
+    1 << (f as u8)
+}
+
+/// Phase 214: the default faction mask ([`PER_WEAPON_FX_FACTIONS`]).
+fn default_per_weapon_mask() -> u8 {
+    PER_WEAPON_FX_FACTIONS.iter().fold(0, |m, &f| m | faction_bit(f))
+}
+
+/// Phase 214: reads `FARUST_PER_WEAPON_FX`: unset, empty or `1` = [`PER_WEAPON_FX_FACTIONS`];
+/// `0` = no faction (the Phase 181 look for all); otherwise a comma list of FA faction names
+/// (`cybran` = the look before Phase 214; `cybran,uef,aeon` = a preview of Phase 215), or `all`.
+pub fn parse_per_weapon_fx(v: Option<&str>) -> u8 {
+    let Some(v) = v.map(str::trim) else {
+        return default_per_weapon_mask();
+    };
+    match v {
+        "" | "1" => default_per_weapon_mask(),
+        "0" => 0,
+        _ => v.split(',').fold(0, |m, t| {
+            m | match t.trim().to_ascii_lowercase().as_str() {
+                "uef" => faction_bit(Faction::Uef),
+                "aeon" => faction_bit(Faction::Aeon),
+                "cybran" => faction_bit(Faction::Cybran),
+                "seraphim" => faction_bit(Faction::Seraphim),
+                "all" => 0x0f,
+                _ => 0,
+            }
+        }),
+    }
+}
+
+/// Phase 208 / 214: units whose shots draw the FA effects of the weapon that fired (instead of
+/// one "primary" weapon's for every shot): FA unit ids of a faction in the per-weapon mask
+/// ([`PER_WEAPON_FX_FACTIONS`] unless `FARUST_PER_WEAPON_FX` or [`set_per_weapon_fx_factions`]
+/// says otherwise).
 pub fn per_weapon_fx(unit_id: &str) -> bool {
-    if !per_weapon_fx_enabled() {
+    let mask = per_weapon_fx_mask();
+    if mask == 0 {
         return false;
     }
     // FA unit ids only (`URL0402`, `XRB2308`, `DRA0202`): content units keep their own looks.
@@ -1321,31 +1375,39 @@ pub fn per_weapon_fx(unit_id: &str) -> bool {
         && matches!(b[0].to_ascii_uppercase(), b'U' | b'X' | b'D')
         && b[2].is_ascii_alphabetic()
         && b[3..].iter().all(u8::is_ascii_digit)
-        && Faction::from_unit_id(unit_id) == Faction::Cybran
+        && mask & faction_bit(Faction::from_unit_id(unit_id)) != 0
 }
 
-/// Phase 208: per-weapon effects switch: 0 = not yet read, 1 = on, 2 = off.
+/// Phase 208 / 214: per-weapon effects switch: bit 7 = read, bits 0..3 = factions (by
+/// [`Faction`] index).
 static PER_WEAPON_FX: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
-/// Phase 208: [`per_weapon_fx`] is on unless `FARUST_PER_WEAPON_FX=0` (the before look for
-/// evidence frames, like `FARUST_AEON_POOL=0`) or [`set_per_weapon_fx_enabled`] turned it off.
-pub fn per_weapon_fx_enabled() -> bool {
+/// Phase 214: the factions [`per_weapon_fx`] is on for, as a mask of `1 << Faction`.
+pub fn per_weapon_fx_mask() -> u8 {
     use std::sync::atomic::Ordering;
-    match PER_WEAPON_FX.load(Ordering::Relaxed) {
-        1 => true,
-        2 => false,
-        _ => {
-            let on = std::env::var("FARUST_PER_WEAPON_FX").map_or(true, |v| v.trim() != "0");
-            PER_WEAPON_FX.store(if on { 1 } else { 2 }, Ordering::Relaxed);
-            on
-        }
+    let v = PER_WEAPON_FX.load(Ordering::Relaxed);
+    if v & 0x80 != 0 {
+        return v & 0x0f;
     }
+    let m = parse_per_weapon_fx(std::env::var("FARUST_PER_WEAPON_FX").ok().as_deref());
+    PER_WEAPON_FX.store(0x80 | m, Ordering::Relaxed);
+    m
 }
 
-/// Phase 208: switches [`per_weapon_fx`] on or off for this process (the parity harness
-/// measures the before and after looks in one run). Load the effect library after switching.
-pub fn set_per_weapon_fx_enabled(on: bool) {
-    PER_WEAPON_FX.store(if on { 1 } else { 2 }, std::sync::atomic::Ordering::Relaxed);
+/// Phase 208: [`per_weapon_fx`] is on for at least one faction (`FARUST_PER_WEAPON_FX=0` turns
+/// it off for all, the before look for evidence frames, like `FARUST_AEON_POOL=0`).
+pub fn per_weapon_fx_enabled() -> bool {
+    per_weapon_fx_mask() != 0
+}
+
+/// Phase 214: sets the per-weapon faction mask (`1 << Faction` bits) for this process.
+pub fn set_per_weapon_fx_factions(mask: u8) {
+    PER_WEAPON_FX.store(0x80 | (mask & 0x0f), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Phase 214: the mask bit of `f` (for [`set_per_weapon_fx_factions`]).
+pub fn per_weapon_fx_bit(f: Faction) -> u8 {
+    faction_bit(f)
 }
 
 /// Metadata extracted from a unit blueprint's `Weapon = { ... }` for effect mapping.
@@ -1595,6 +1657,7 @@ fn map_weapon(
     proj_classes: &HashMap<String, LuaClassFx>,
     templates: &BTreeMap<String, Vec<String>>,
     valid_bps: &BTreeSet<String>,
+    template_beams: bool,
 ) -> WeaponEffectPaths {
     let uid_l = spec.unit_id.to_ascii_lowercase();
     let lbl_l = spec.label.to_ascii_lowercase();
@@ -1615,7 +1678,13 @@ fn map_weapon(
         muzzle.extend(resolve_bp_list(&wfx.muzzle, &wfx.direct_bp_muzzle, templates, valid_bps));
         if let Some(ref bt) = wfx.beam_type {
             let bfx = resolve_class_fx(bt, beam_classes);
-            for bp in &bfx.fx_beam {
+            // Phase 214: per-weapon units also read `FxBeam = EffectTemplate.X` (the UEF
+            // Battlecruiser's Hiro cannon); other units keep the Phase 181 mapping, which
+            // reads only quoted paths.
+            let from_template =
+                if template_beams { resolve_bp_list(&bfx.fx_beam_et, &[], templates, valid_bps) } else { Vec::new() };
+            let quoted: &[String] = if from_template.is_empty() { &bfx.fx_beam } else { &from_template };
+            for bp in quoted {
                 let n = norm_asset_path(bp);
                 if valid_bps.contains(&n) && !beams.contains(&n) {
                     beams.push(n);
@@ -1802,6 +1871,9 @@ pub struct SlotFx {
     pub slot: u8,
     pub label: String,
     pub fx: UnitWeaponFx,
+    /// Phase 214: FA's own emitter counts for this weapon before the Phase 181 budget caps
+    /// (`[muzzle, impact, beam layers]`; the compiled `fx` keeps at most 3 / 4 / 2).
+    pub fa_counts: [usize; 3],
 }
 
 /// Packed uniform-size RGBA8 layers for the GPU `texture_2d_array`.
@@ -1908,6 +1980,12 @@ impl EffectLibrary {
     /// unit (`None` for other units, unknown slots and death / dummy weapons).
     pub fn weapon_slot_fx(&self, unit_id: &str, slot: u8) -> Option<&UnitWeaponFx> {
         self.by_slot.get(unit_id)?.iter().find(|s| s.slot == slot).map(|s| &s.fx)
+    }
+
+    /// Phase 214: FA's uncapped `[muzzle, impact, beam layer]` counts of weapon `slot`
+    /// ([`SlotFx::fa_counts`]).
+    pub fn weapon_slot_fa_counts(&self, unit_id: &str, slot: u8) -> Option<[usize; 3]> {
+        self.by_slot.get(unit_id)?.iter().find(|s| s.slot == slot).map(|s| s.fa_counts)
     }
 
     /// Phase 208: the effects of the weapon labelled `label` of a [`per_weapon_fx`] unit.
@@ -2180,6 +2258,7 @@ pub fn load_effect_library_with(game_dir: &Path, unit_ids: &[String], idle_paths
                     &lua_idx.proj_classes,
                     &lua_idx.templates,
                     &valid_bps,
+                    per_weapon_fx(&uid),
                 )
             };
             let mapped = map(primary);
@@ -2570,6 +2649,7 @@ pub fn load_effect_library_with(game_dir: &Path, unit_ids: &[String], idle_paths
                 slot: sp.slot,
                 label: sp.label.clone(),
                 fx: UnitWeaponFx { beam_lifetime: sp.life, ..compile_fx(&sp.m) },
+                fa_counts: [sp.m.muzzle.len(), sp.m.impact.len(), sp.m.beams.len()],
             })
             .collect();
         by_slot.insert(uid.clone(), fx);
@@ -2705,6 +2785,7 @@ pub fn compute_weapon_coverage(game_dir: &Path) -> Result<(CoverageReport, Vec<W
             &lua_idx.proj_classes,
             &lua_idx.templates,
             &valid_bps,
+            per_weapon_fx(&spec.unit_id),
         );
         report.total_weapons += 1;
         if !m.is_death {
@@ -4004,6 +4085,7 @@ TDFGaussProj = Class(EmitterProjectile) {
             &proj_classes,
             &templates,
             &valid_bps,
+            false,
         );
         assert_eq!(mapped.source, MappingSource::ExactLua);
         assert_eq!(mapped.muzzle, vec!["effects/emitters/t_muzzle_emit.bp"]);
@@ -4029,6 +4111,7 @@ TDFGaussProj = Class(EmitterProjectile) {
             &proj_classes,
             &templates,
             &valid_bps,
+            false,
         );
         assert_eq!(mapped_fb.source, MappingSource::FactionCategoryFallback);
         assert_eq!(mapped_fb.muzzle, vec!["effects/emitters/c_muzzle_emit.bp"]);
