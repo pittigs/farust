@@ -12541,3 +12541,166 @@ briefed, no art was changed to chase them.
   on x86-64 Linux only.
 - The look in a live skirmish.
 - A GPU path for BC textures (not built, see above).
+
+### Phase 197 — Economy ranks and death-explosion audit (done 2026-12-13; rules 35)
+
+**Status.** Done on `t3/economy-ranks-death-audit`, two commits (Part A ranks `97fc2a8f`,
+Part B death audit `a1e63213`, plus docs/measurements commit). **RULES_VERSION 34 → 35**
+(the orchestrator renumbers at merge; Phases 190/193/194/195 also claim 35 today),
+`PROTOCOL_VERSION` 31 → **32**, replay header v10 → **v11**, `SAVE_VERSION` 2 → **3**,
+`base_rules` 34 → 35 in `balance/`, legacy entry for rules 34 added. Shared files touched:
+`src/lobby.rs` untouched (brief expected an edit there; the skirmish lobby options live in
+`src/menu.rs`, the multiplayer lobby state in `src/net_lobby.rs`). Other shared files:
+`src/skirmish.rs` (both parts, separate hunks per commit), `src/main.rs` (CLI), `src/net.rs`,
+`src/replay.rs`, `src/savegame.rs`, `src/legacy.rs`, `src/menu.rs`, `src/net_lobby.rs`,
+`src/hud.rs`, `src/hud_parity.rs`, `src/ui_parity.rs`, `src/ui_audit.rs` (one snapshot
+scenario), `src/stats.rs`, `src/audio_play.rs`, `src/balance_parity.rs` (Part B rows),
+`src/fuzz_files.rs`, `src/game_mode_tests.rs`, `src/challenge_tests.rs` (format-splice
+tests), `tests/golden-hashes.txt` (rules line only for Part A), all eleven
+`data/loc/farust/*.lua`, `assets/fonts/NotoSansCJK-UI-subset.ttf` (one new Hangul glyph,
+regenerated with the sanctioned script), `docs/modding/reference/cli.md` (regenerated),
+`balance/samples/sample-striker-v1.0.0/patch.toml`, `balance/seasons/sample-season.toml`.
+
+#### Part A — economy ranks (farust-only; not in FA)
+
+Owner's decisions, as built: every economy building that produces — power generators
+(T1/T2/T3), hydrocarbon plants, mass extractors (all tiers) and mass fabricators of all
+seven factions — ranks up by output. Storage never ranks.
+
+Decisions made here (each stated once):
+
+- **Thresholds.** One rule for every tier and faction: a building ranks after cumulative
+  **4, 9, 15, 22, 30 minutes** of full-rate production (deltas 4/5/6/7/8 min), expressed as
+  resource amounts from the building's own blueprint rate
+  (`threshold = rate_per_tick × 10 ticks/s × cumulative seconds`, integer milli only).
+  The curve is deliberately back-loaded: rank 1 is an early nudge every surviving
+  building gets, ranks 4–5 reward bases that live half an hour. Producer table (base
+  rate → rank-5 total):
+
+  | building (UEF ids) | rate | rank 1 | rank 3 | rank 5 |
+  | --- | --- | --- | --- | --- |
+  | T1 power UEB1101 | 20 E/s | 4 800 E | 18 000 E | 36 000 E |
+  | T2 power UEB1201 | 500 E/s | 120 000 E | 450 000 E | 900 000 E |
+  | T3 power UEB1301 | 2 500 E/s | 600 000 E | 2.25 M E | 4.5 M E |
+  | Hydrocarbon UEB1102 | 100 E/s | 24 000 E | 90 000 E | 180 000 E |
+  | T1 extractor UEB1103 | 2 M/s | 480 M | 1 800 M | 3 600 M |
+  | T2 extractor | 6 M/s | 1 440 M | 5 400 M | 10 800 M |
+  | T3 extractor | 18 M/s | 4 320 M | 16 200 M | 32 400 M |
+  | T2 mass fabricator UEB1104 | 1 M/s | 240 M | 900 M | 1 800 M |
+  | T3 mass fabricator UEB1303 | 12 M/s | 2 880 M | 10 800 M | 21 600 M |
+
+  (Content-faction buildings use the same seconds table over their own rates; e.g. Bloom
+  Sun Spire 22/550/2750 E/s, Tap Root 2/7/20 M/s; Lattice Core 26/566/2610 E/s, Siphon
+  2/7/20-class M/s; Rustborn Generator, Tapper, and the deployable Reactor Trucks as
+  their T2/T3 generators.)
+- **What the bonus multiplies.** Each rank adds **+5 %** (rank 5 = +25 %) on the
+  building's own production *after* FA adjacency scaling (multiplicative stacking,
+  integer `× (100 + 5·rank) / 100`), so adjacency and ranks combine like FA buffs.
+  Upkeep is not reduced. Progress counts **base output only** (blueprint rate, before
+  adjacency and before the rank bonus), so the bonus never speeds up later ranks.
+  Enhancement production (Resource Allocation) does not rank and earns nothing.
+  Lattice Wells convert energy→mass outside the production fields: their conversion is
+  not ranked and earns no progress (a Well with blueprint production of its own would
+  rank on that; the stock Wells have none). Bloom biomass income is layer income, not
+  building production, and does not rank. Ranked income flows through the normal
+  economy, so the Phase 18 team overflow sharing shares the bonus like any income,
+  and the Phase 195 team-sharing rule (parallel work) applies unchanged to the totals.
+- **Stalled / off / unfinished.** Progress follows what is actually produced: a
+  maintenance producer (extractors, fabricators) counts the efficiency fraction of
+  its base rate, so at zero efficiency it earns nothing; a paused (switched-off) or
+  stunned building earns no progress; structures exist only once finished, so an
+  unfinished building earns nothing. (The base sim still credits a paused building's
+  production today; that is pre-existing behaviour, untouched, and only *progress*
+  is gated — noted as a finding, not changed, to keep the off-game bit-exact.)
+- **Upgrade / capture / rebuild.** An in-place upgrade restarts at rank 0 — it is a new
+  building (the old one's progress is not carried, so teching up stays a real choice).
+  A captured or gifted building keeps rank and progress (only the owner changes).
+  A building rebuilt from a wreck is a fresh spawn: rank 0.
+- **Determinism.** Integer milli maths only, no drift: progress is a milli counter,
+  thresholds are exact products, the bonus is one floor division per tick. Rank and
+  progress live on the unit (`eco_rank`, `eco_progress`), are mixed into the state
+  hash **only with the option on**, ride the replay header (v11) and saves (v3, via
+  the embedded replay), and the per-army rank gains are hashed with the option on.
+- **The option.** `GameOptions::eco_ranks`, a lobby game option **on by default** in
+  the skirmish lobby and the multiplayer lobby (host cycles it; the lobby state and
+  the lockstep handshake sync it; the replay header and saved setups record it; the
+  match score screen names it in the stats). **Headless tools and tests default off**
+  (`GameOptions::default()`, `--eco-ranks on|off` on `skirmish` / `ai-arena` / `host`),
+  so parity work keeps measuring the original rules: with the option off the sim is
+  bit-identical to rules 34 — `sim-run --ticks 10000 --hash` stays `35db8f2bd7a6faf2`
+  and every golden pin is unchanged apart from the `rules = 35` line.
+- **Presentation.** Teal rank pips plus a progress bar under the veterancy pips in the
+  selection panel, an `ECO RANK n +p% NEXT q%` line, the bonus inside the Phase 180
+  building economy readout (production values rank-scaled, base shown unchanged), the
+  army income bars (they read credited income), a soft completion cue on rank-up
+  (`SimEvent::EcoRankUp`), an end-of-match `RANK BONUS` statistics line from the
+  per-army tracked gains, and a new `HUD EcoRank` snapshot scenario. All strings in
+  all eleven `data/loc/farust/*.lua` tables. AI behaviour is untouched (no build
+  logic reads ranks; the Phase 196 T1-power replacement question stays the owner's).
+
+**Measured effect** (SCMP_009, hard AI; curves: mirror matches, 6 seeds × 2 armies,
+sampled every minute; win rates: 60 games per pairing and setting, seeds 1–60,
+hard vs hard — the 200-game matrix was cut to 60 on the loaded owner machine, see
+the uncertainty note): mean income at 18 minutes rises +3…+12 % mass and +2…+9 %
+energy across the seven factions (UEF +11.8/+5.1, Cybran +7.0/+6.0, Aeon
++8.3/+7.4, Seraphim +3.1/+8.7, Bloom +5.9/+4.1, Lattice +6.1/+2.3, Rustborn
++5.6/+2.3). Per 20-minute game the ranks credit roughly 2 400–5 400 mass and
+49 000–87 000 energy across both armies — real but not match-deciding; no faction
+data was changed to compensate (balance belongs to the players). Win rates: no
+pairing changes direction with ranks on. Most pairings are lopsided already and
+most games draw at the 12 000-tick limit, so decisive counts per pairing are
+small (1–37 of 60); the only nonzero deltas are Aeon–Seraphim (+50 pp on 2
+decisive games) and Lattice–Rustborn (+25 pp on 4) — both inside the noise of
+their samples (standard error ±22–35 pp). At n = 60 per pairing the honest
+statement is: nothing moves noticeably; a pairing would need a swing beyond
+roughly ±25 pp on its decisive games to show here. Part B alone changed zero of
+12 sampled base-vs-head games (identical hashes, UEF–Cybran, option off), so it
+does not move AI outcomes; the Nemesis bound tests pass unpinned and unmoved.
+
+#### Part B — death explosions and passives audit
+
+Built the full list from the install (all 568 blueprints scanned; 99 carry a death
+entry) and checked each against farust (damage, radius, type, friendly fire, chain
+reactions, presentation). FA rules from `lua/sim/Unit.lua` / `lua/defaultunits.lua`:
+`DoDeathWeapon` fires only the first `DeathWeapon` weapon on death (fire-on-death
+weapons fire their projectile/effect controller; others `DamageArea` after 0.1 s);
+`DeathImpact` runs only from `AirUnit.OnImpact`, i.e. when a falling aircraft hits
+the ground.
+
+| group (FA data) | farust before | after this phase |
+| --- | --- | --- |
+| ACU death nuke (4 factions, 45000/30 + 5000/40, Deathnuke) | applied (Phase 152) | unchanged; parity rows exist (Phase 152) |
+| SCU death (1000/10, fire-on-death projectile) | applied | unchanged |
+| Paragon XAB1401 (35000/25 + 35000/25 rings) | applied | unchanged |
+| T1/T2/T3 power (250/2, 1500/5, 8000/10), all factions | applied | unchanged |
+| Mass fabricators T2/T3 (370/5, 5000/14) | applied | unchanged |
+| Energy storage (2000/5) | applied | unchanged |
+| Strategic launcher (10000/6, loaded or not — FA has no loaded bonus) | applied | unchanged |
+| Experimentals with entries (Colossus 7500–10000, Megalith 7500/4, Fatboy 4000/7, UEF exp. ship 4000/7, CZAR crash 10000/8, soul-ripping air exp. 15000/15) | applied | unchanged |
+| Experimentals without entries (Monkeylord, Tempest-class naval exps, satellite centres) | none (matches FA) | none |
+| Hydrocarbon plants (100 E/s) | **no death weapon in FA** | none (audit answer: they do not explode in FA) |
+| Mass storage | **no death weapon in FA** | none |
+| Air `DeathImpact` (64 aircraft, 10–15000 dmg, r1–15) | **wrong**: merged into the death weapon, applied on every death incl. landed/staging aircraft | **fixed**: separate crash fields, applied only when the unit dies airborne; explosion event scaled to the crash radius |
+| DamageFriendly | all 99 entries `true` in stock data | farust always friendly-fire: matches |
+| Chain reactions (adjacent generators/storage) | resolved next tick | unchanged; bench-verified |
+| Regen (16 blueprints), stealth/cloak/jammer fields (29), auras/shields | loaded (Phases 18/89/152) | unchanged |
+| Content factions (Bloom/Rustborn/Lattice) | — | no content unit carries any death entry: **every** content economy building (Sun Spires, Tap Roots, Cores, Siphons, Wells, Generator, Tappers, Reactor Trucks, storages) has **no death effect**; owner's decision pending |
+
+Deviation kept and documented: FA destroys about half of killed air units mid-air
+with no fall (`DestroyNoFallRandomChance = 0.5`, a `Random()` call farust's
+deterministic sim does not reproduce); farust now always crashes an airborne death
+with the blueprint's crash damage. New parity coverage: `balance-parity` gained a
+death & crash section (206 rows: every blueprint death/crash field vs the loaded
+catalog, plus bench rows — T3 generator blast 8000 on a neighbour, energy-storage
+chain kill, gunship crash airborne 500 vs landed 0), all within tolerance.
+
+**Versions.** Rules 35, protocol 32, replay v11, save v3 (save header unchanged;
+the embedded replay carries the option). The rules-34 legacy entry names this
+branch's base commit and wants re-checking at merge like the other phases' numbers.
+
+**Not verified.** The Paragon/XAB1401 ring stacking was compared at blueprint-field
+level only (its effect-controller script was not re-read). Air-crash *timing* (FA
+deals damage when the falling wreck lands, farust on the death tick) is
+presentation-level and unmeasured. Nemesis bound tests and the perf A/B are in the
+final report. No live multiplayer game was played with the new option (wire
+round-trips are unit-tested).

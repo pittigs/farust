@@ -8,7 +8,27 @@ of every phase are in `docs/PLAN.md`.
 
 ## 0.1.0 (unreleased)
 
-### rules v34 — current (protocol v31, replay header v10, settings schema 19)
+### rules v35 — current (protocol v32, replay header v11, save v3, settings schema 19)
+
+- **Phase 197: economy ranks + death-explosion audit.**
+  - **New lobby option "ECO RANKS" (on by default in the lobby; headless tools and
+    tests keep it off).** Economy buildings that produce — power generators of every
+    tier, hydrocarbon plants, mass extractors and mass fabricators of all seven
+    factions — earn up to 5 ranks by producing (4/9/15/22/30 minutes of full-rate
+    production of their own blueprint rate). Each rank adds +5 % output (at most
+    +25 %), shown as teal pips in the selection panel and in the end-of-match
+    statistics. Upgrades restart at rank 0; captured buildings keep their rank.
+    With the option off the game plays exactly by the original rules (hashes and
+    replays of older versions are unaffected; the option is in the replay and the
+    multiplayer handshake).
+  - **Death explosions audited against the original.** Every FA death weapon,
+    experimental death blast and air-crash value now matches the install, and
+    `balance-parity` checks all 206 death/crash values. One fix: aircraft that die
+    while landed no longer deal crash damage; only aircraft killed in the air do
+    (as in the original). Hydrocarbon plants and mass storage correctly do not
+    explode; energy storage does.
+
+### rules v34 (protocol v31, replay header v10, settings schema 19)
 
 - **Phase 189: compressed content textures** (presentation and packaging only; rules, replays
   and sim hashes unchanged).
