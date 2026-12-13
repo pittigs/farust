@@ -254,10 +254,8 @@ impl Smart {
         n
     }
 
-    /// Some own engineer may build `ty`.
-    /// Some own engineer may build `ty`, and we have T3 tech (a T3 factory or engineer) — the
-    /// sim lets any engineer place the faction table's T3 / experimental structures, but FA
-    /// needs T3 tech for them.
+    /// Some own engineer may build `ty` (Phase 203: its blueprint lists it), and we have T3
+    /// tech (a T3 factory or engineer).
     fn can_build_now(&self, v: &View, ty: &str) -> bool {
         let t3 = v.factories.iter().any(|f| f.tier >= 3) || v.engineers.iter().any(|e| e.tier >= 3);
         t3 && has(v.w, ty) && v.engineers.iter().any(|e| builder_may_build(v.w, v.f, e, ty))

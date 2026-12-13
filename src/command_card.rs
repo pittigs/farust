@@ -171,15 +171,11 @@ fn sort_items(cat: &Catalog, items: &mut [CardItem]) {
 /// Whether `builder` (given `faction`) may place structure / experimental `t`
 /// — matches [`crate::skirmish::Skirmish`] `Command::Build` validation.
 pub fn unit_can_build(cat: &Catalog, faction: usize, builder: &crate::skirmish::Unit, t: &UnitType) -> bool {
+    // Phase 203: `Catalog::unit_may_build` with the target type already in hand.
     if builder.role == Role::Commander && t.tier > builder_tier(builder) {
         return false;
     }
-    if !cat.roster.options.is_empty() && cat.roster.options.contains_key(&builder.type_id) {
-        cat.builder_can_build(&builder.type_id, &t.id)
-            || (cat.faction_can_build(faction, &t.id) && builder_accepts(builder_tier(builder), t.tier))
-    } else {
-        cat.faction_can_build(faction, &t.id) && builder_accepts(builder_tier(builder), t.tier)
-    }
+    cat.may_build_type(faction, &builder.type_id, builder_tier(builder), &t.id)
 }
 
 /// Whether `factory` (given `faction`) may queue mobile unit `t`
@@ -221,10 +217,23 @@ pub fn construction_options_for_units(
             unique.push(b);
         }
     }
-    let mut out: Vec<CardItem> = cat
-        .types
-        .values()
-        .filter(|t| unique.iter().any(|b| unit_can_build(cat, faction, b, t)))
+    // Phase 203: a roster builder's card is its own option list (what the sim accepts);
+    // only hand-made builders outside the roster scan the whole catalog.
+    let mut ids: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+    for b in &unique {
+        if cat.roster.options.contains_key(&b.type_id) {
+            for o in cat.build_options(&b.type_id) {
+                if cat.types.get(&o.id).is_some_and(|t| unit_can_build(cat, faction, b, t)) {
+                    ids.insert(o.id.as_str());
+                }
+            }
+        } else {
+            ids.extend(cat.types.values().filter(|t| unit_can_build(cat, faction, b, t)).map(|t| t.id.as_str()));
+        }
+    }
+    let mut out: Vec<CardItem> = ids
+        .into_iter()
+        .filter_map(|id| cat.types.get(id))
         .map(|t| CardItem { unit_type: t.id.clone(), tier: t.tier.clamp(1, 4), group: structure_group(t) })
         .collect();
     sort_items(cat, &mut out);

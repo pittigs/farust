@@ -789,7 +789,10 @@ pub fn resolve(w: &Skirmish, f: &Faction, d: Def) -> Option<String> {
     let cat = w.catalog();
     let fi = cat.factions.iter().position(|x| x.key == f.key)?;
     let has_cat = |t: &UnitType, c: &str| t.ext.categories.iter().any(|x| x == c);
-    let named = |id: &String| (!id.is_empty() && cat.get(id).is_some()).then(|| id.clone());
+    // Phase 203: only types a builder places directly (Cybran's T3 shield slot names ED2,
+    // an upgrade of the ED1 generator that no engineer may start).
+    let named =
+        |id: &String| (!id.is_empty() && cat.get(id).is_some() && cat.directly_buildable(fi, id)).then(|| id.clone());
     let heavy = |t: &UnitType| t.max_range() >= 300 * U;
     let arty = |t: &UnitType| has_cat(t, "ARTILLERY") || has_cat(t, "INDIRECTFIRE");
     let pred: Box<dyn Fn(&UnitType) -> bool> = match d {
@@ -851,7 +854,13 @@ pub fn resolve(w: &Skirmish, f: &Faction, d: Def) -> Option<String> {
     let wet_kind = matches!(d, Def::Torpedo | Def::Sonar);
     cat.faction_roster(fi)
         .into_iter()
-        .filter(|t| t.role.is_structure() && pred(t) && (wet_kind || !t.ext.water_only) && t.cost_mass > 0)
+        .filter(|t| {
+            t.role.is_structure()
+                && pred(t)
+                && (wet_kind || !t.ext.water_only)
+                && t.cost_mass > 0
+                && cat.directly_buildable(fi, &t.id)
+        })
         .map(|t| {
             let dps: i64 =
                 t.weapons.iter().map(|wp| ai_threat::weapon_dps(wp.damage, wp.reset) * wp.burst.shots().max(1)).sum();

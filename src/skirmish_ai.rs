@@ -87,6 +87,9 @@ const POWER_TECH_FACTORIES: usize = 2;
 /// longer counts as planned energy, and its T2+ engineer is re-tasked (a Bloom T3 spire
 /// order that never started blocked every energy want for the rest of a game).
 const POWER_STALE: u64 = 600;
+/// Phase 203: engineers of a needed tier queued at once when a wanted structure has no
+/// builder that may start it.
+const JOB_ENGINEERS: usize = 1;
 
 // ---------------------------------------------------------------------------
 // Difficulty & profiles
@@ -1474,12 +1477,11 @@ fn staging_type(w: &Skirmish, f: &Faction) -> Option<String> {
         .min()
 }
 
-/// Whether builder `b` may place `ty` (fixed faction structures, or a roster option of its
-/// own blueprint — the same test `Command::Build` applies).
+/// Whether builder `b` may place `ty` — the same test `Command::Build` applies
+/// ([`Skirmish::may_build`], Phase 203: the builder's own blueprint decides).
 fn builder_may_build(w: &Skirmish, f: &Faction, b: &Unit, ty: &str) -> bool {
     let cat = w.catalog();
-    cat.factions.iter().position(|x| x.key == f.key).is_some_and(|fi| cat.faction_can_build(fi, ty))
-        || cat.builder_can_build(&b.type_id, ty)
+    cat.factions.iter().position(|x| x.key == f.key).is_some_and(|fi| w.may_build(b, fi, ty))
 }
 
 fn role_of(w: &Skirmish, id: &str) -> Option<Role> {
@@ -3543,6 +3545,76 @@ impl Smart {
         want.saturating_sub(have + queued)
     }
 
+    /// Phase 203: the lowest engineer tier whose blueprint may start `ty` for this army
+    /// (`None`: no engineer of the faction places it; T1 counts the plain engineer).
+    fn engineer_tier_for(v: &View, ty: &str) -> Option<u8> {
+        let (w, f) = (v.w, v.f);
+        let cat = w.catalog();
+        let fi = cat.factions.iter().position(|x| x.key == f.key)?;
+        [(1u8, &f.engineer), (2, &f.t2_engineer), (3, &f.t3_engineer)].into_iter().find_map(|(t, e)| {
+            let tier = cat.get(e).map(|u| u.tier.clamp(1, 3))?;
+            cat.may_build_type(fi, e, tier, ty).then_some(t)
+        })
+    }
+
+    /// Phase 203: the engineer tier the army's structure wants need and no living builder
+    /// has — the highest such tier over the wants (shields, launchers, staging,
+    /// experimentals, ...) whose count is not met and that no own engineer or commander
+    /// may start (FA: a T1 engineer does not place a T2 shield). 0 when nothing waits.
+    fn job_tier_needed(&self, v: &View) -> u8 {
+        let (w, f) = (v.w, v.f);
+        if v.want.shield + v.want.tml + v.want.exp + v.want.staging + v.want.radar == 0 {
+            return 0;
+        }
+        let staging = if v.want.staging > 0 { staging_type(w, f).unwrap_or_default() } else { String::new() };
+        let rows: [(Role, &String, u32); 5] = [
+            (Role::Shield, &f.shield, v.want.shield),
+            (Role::MissileSilo, &f.tac_missile, v.want.tml),
+            (Role::Experimental, &f.experimental, v.want.exp),
+            (Role::AirStaging, &staging, v.want.staging),
+            (Role::Radar, &f.radar, v.want.radar),
+        ];
+        let mut need = 0u8;
+        for (role, ty, want) in rows {
+            if want == 0 || v.count(role) >= want || !has(w, ty) {
+                continue;
+            }
+            if v.engineers.iter().chain(v.acu.iter()).any(|b| builder_may_build(w, f, b, ty)) {
+                continue;
+            }
+            if let Some(t) = Self::engineer_tier_for(v, ty) {
+                need = need.max(t);
+            }
+        }
+        need
+    }
+
+    /// Phase 203: engineers of the needed tier ([`Self::job_tier_needed`]) still to
+    /// produce — one, built on top of `want.eng` like the Phase 196 power engineers (an
+    /// engineer cap full of T1 engineers otherwise never makes room), from a land factory
+    /// of that tier. 0 while no land factory has the tier yet (the factory upgrade comes
+    /// first, by the profile's own tech pacing).
+    fn job_engineers_short(&self, v: &View) -> (usize, u8) {
+        let need = self.job_tier_needed(v);
+        if need < 2 {
+            return (0, 0);
+        }
+        let top = v.factories.iter().filter(|f| f.role == Role::Factory).map(|f| f.tier).max().unwrap_or(1);
+        if top < need {
+            return (0, need);
+        }
+        let Some(ty) = Self::engineer_for(v, need) else { return (0, need) };
+        let queued: usize = v
+            .factories
+            .iter()
+            .map(|f| {
+                f.production.iter().filter(|t| **t == ty).count()
+                    + usize::from(f.build.as_ref().is_some_and(|j| j.unit_type == ty))
+            })
+            .sum();
+        (JOB_ENGINEERS.saturating_sub(queued), need)
+    }
+
     /// Phase 196: a T1 generator for an idle T1 engineer to reclaim — only while the army
     /// is at 95 % of its unit cap, has T2 / T3 generators, no energy want, storage at
     /// least half full and an energy surplus over the drain of more than twice the
@@ -3759,8 +3831,21 @@ impl Smart {
         Some(Work::Build(items))
     }
 
-    /// Dynamic (post-opening) builder job.
+    /// Dynamic (post-opening) builder job. Phase 203: a build job keeps only the leading
+    /// items `b`'s blueprint may start (a foreign engineer, a commander without the
+    /// engineering suite); none left means no build job for this builder.
     fn pick_job(&mut self, v: &mut View, b: &Unit, is_acu: bool) -> Option<Work> {
+        match self.pick_job_any(v, b, is_acu) {
+            Some(Work::Build(items)) => {
+                let items: Vec<_> =
+                    items.into_iter().take_while(|(ty, _)| builder_may_build(v.w, v.f, b, ty)).collect();
+                (!items.is_empty()).then_some(Work::Build(items))
+            }
+            other => other,
+        }
+    }
+
+    fn pick_job_any(&mut self, v: &mut View, b: &Unit, is_acu: bool) -> Option<Work> {
         let w = v.w;
         let f = v.f;
         let bp = pos(b);
@@ -3818,7 +3903,8 @@ impl Smart {
                     && has(w, &f.t3_pgen)
                     && v.inc_m >= 6_000
                     && builder_may_build(w, f, b, &f.t3_pgen);
-                let t2 = b.tier >= 2 && has(w, &f.t2_pgen) && v.inc_m >= 1_500;
+                let t2 =
+                    b.tier >= 2 && has(w, &f.t2_pgen) && v.inc_m >= 1_500 && builder_may_build(w, f, b, &f.t2_pgen);
                 let ty = if t3 {
                     f.t3_pgen.clone()
                 } else if t2 {
@@ -3979,6 +4065,10 @@ impl Smart {
         let items = self.with_root_nodes(v, builder, items);
         let items = self.with_field_nodes(v, builder, items);
         let w = v.w;
+        // Phase 203: never an order the sim refuses for the builder's blueprint (the
+        // root / field nodes prepended above included).
+        let Some(b) = w.unit(builder) else { return };
+        let items: Vec<_> = items.into_iter().take_while(|(ty, _)| builder_may_build(w, v.f, b, ty)).collect();
         let mut job = Job { tick: v.tick, items: Vec::new(), energy: 0, gen_tiers: [0; 4], well_e: 0 };
         for (k, (ty, (x, y))) in items.into_iter().enumerate() {
             let Some(role) = role_of(w, &ty) else { break };
@@ -4688,9 +4778,9 @@ impl Smart {
             cands.retain(|f| f.role == Role::Factory && f.tier == top);
         }
         // Phase 196: a land factory of the new top tier first produces that tier's
-        // engineers (`power_engineers_short`) — a T2 factory that went straight on to T3
+        // engineers (`power_engineers_short`; Phase 203: `job_engineers_short`) — a T2 factory that went straight on to T3
         // left the army without T2 builders (and on T1 power) for another six minutes.
-        if self.power_engineers_short(v) > 0 {
+        if self.power_engineers_short(v) > 0 || self.job_engineers_short(v).0 > 0 {
             let top = lands.iter().map(|f| f.tier).max().unwrap_or(1);
             cands.retain(|f| !(f.role == Role::Factory && f.tier == top));
         }
@@ -4734,6 +4824,7 @@ impl Smart {
         let mut eng_now = v.eng_queued;
         let mut t3_short = self.t3_engineers_short(v);
         let mut power_short = self.power_engineers_short(v);
+        let (mut job_short, job_tier) = self.job_engineers_short(v);
         let top_land = v.factories.iter().filter(|f| f.role == Role::Factory).map(|f| f.tier).max().unwrap_or(1);
         let mut facs = v.factories.clone();
         if p.busy_fac > 0 {
@@ -4805,6 +4896,11 @@ impl Smart {
                     } else if power_short > 0 && fac.tier >= top_land && eng_now < p.eng_parallel {
                         // Phase 196: builders for the top tier's generators.
                         power_short -= 1;
+                        is_eng = true;
+                        Self::engineer_for(v, fac.tier)
+                    } else if job_short > 0 && fac.tier >= job_tier && eng_now < p.eng_parallel {
+                        // Phase 203: a builder that may start the wanted structure.
+                        job_short -= 1;
                         is_eng = true;
                         Self::engineer_for(v, fac.tier)
                     } else if eng_total < v.want.eng && eng_now < p.eng_parallel {
