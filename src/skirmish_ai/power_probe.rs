@@ -38,6 +38,8 @@ struct ArmyLog {
     rows: Vec<String>,
     /// Phase 203: `Command::Build` orders the sim refused by the builder rule.
     build_refused: u64,
+    /// Phase 204 (`--layout`): the army's structure boxes per sample.
+    layout: Vec<String>,
 }
 
 fn teams_by_axis(map: &MapContext, n: usize) -> Vec<u8> {
@@ -66,6 +68,7 @@ fn play(
     who: &Contestant,
     max_ticks: u64,
     options: GameOptions,
+    layout: bool,
 ) -> Result<(Vec<ArmyLog>, String), String> {
     let n = factions.len();
     let teams = teams_by_axis(map, n);
@@ -100,6 +103,9 @@ fn play(
             for (a, log) in logs.iter_mut().enumerate() {
                 let row = sample(&w, a as u8, log, tick);
                 log.rows.push(row);
+                if layout {
+                    log.layout.extend(layout_lines(&w, a as u8, tick));
+                }
             }
         }
     }
@@ -161,12 +167,15 @@ fn sample(w: &Skirmish, a: u8, log: &ArmyLog, tick: u64) -> String {
             _ => {}
         }
     }
+    let (adj, touch, fac, gens) = siting(w, a);
+    let (sealed, lands) = sealed_exits(w, a);
+    let pct = |n: u32| if gens > 0 { n * 100 / gens } else { 0 };
     let ar = w.army(a);
     let (ei, mi, defeated) = ar.map(|x| (x.income_energy, x.income_mass, x.defeated)).unwrap_or((0, 0, true));
     let share = if ei > 0 { (t1_out * 100 / ei).min(100) } else { 0 };
     // milli per tick -> per second: * TICK_HZ / 1000.
     format!(
-        "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+        "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
         tick / (60 * TICK_HZ),
         ei * TICK_HZ as i64 / 1000,
         mi * TICK_HZ as i64 / 1000,
@@ -177,8 +186,131 @@ fn sample(w: &Skirmish, a: u8, log: &ArmyLog, tick: u64) -> String {
         share,
         log.stall_ticks / TICK_HZ,
         units,
-        u8::from(defeated)
+        u8::from(defeated),
+        pct(adj),
+        pct(touch),
+        pct(fac),
+        sealed,
+        lands
     )
+}
+
+/// Phase 204 (`--layout`): one line per own structure at a sample: minute, role, tier,
+/// box (metres, `x0 z0 x1 z1`), and for land factories whether the exit is sealed.
+fn layout_lines(w: &Skirmish, a: u8, tick: u64) -> Vec<String> {
+    let m = tick / (60 * TICK_HZ);
+    let k = crate::sim::SCALE as f64;
+    let mut out = Vec::new();
+    if let Some(s) = w.army(a).map(|x| x.start) {
+        out.push(format!(
+            "{m}\tstart\t0\t{:.1}\t{:.1}\t{:.1}\t{:.1}\t0",
+            s.0 as f64 / k,
+            s.1 as f64 / k,
+            s.0 as f64 / k,
+            s.1 as f64 / k
+        ));
+    }
+    for u in w.units().filter(|u| u.alive && u.army == a && u.role.is_structure() && u.carried_by.is_none()) {
+        let b = u.footprint_box();
+        let sealed = u.role == Role::Factory && sealed_exits_of(w, u);
+        out.push(format!(
+            "{m}\t{:?}\t{}\t{:.1}\t{:.1}\t{:.1}\t{:.1}\t{}",
+            u.role,
+            u.tier,
+            b.x0 as f64 / k,
+            b.z0 as f64 / k,
+            b.x1 as f64 / k,
+            b.z1 as f64 / k,
+            u8::from(sealed)
+        ));
+    }
+    out
+}
+
+fn sealed_exits_of(w: &Skirmish, f: &crate::skirmish::Unit) -> bool {
+    let grid = w.layer_grid(crate::flowfield::NavLayer::Land);
+    let hier = crate::hpath::NavHierarchy::build(grid);
+    exit_sealed(w, grid, &hier, f)
+}
+
+fn main_component(hier: &crate::hpath::NavHierarchy) -> Option<u32> {
+    let mut size: std::collections::BTreeMap<u32, u64> = std::collections::BTreeMap::new();
+    for r in &hier.regions {
+        *size.entry(r.component).or_default() += u64::from(r.cells);
+    }
+    size.iter().max_by_key(|&(c, n)| (*n, std::cmp::Reverse(*c))).map(|(c, _)| *c)
+}
+
+fn exit_sealed(
+    w: &Skirmish,
+    grid: &crate::pathfinding::PathGrid,
+    hier: &crate::hpath::NavHierarchy,
+    f: &crate::skirmish::Unit,
+) -> bool {
+    let Some(main) = main_component(hier) else { return false };
+    let exit_z = f.pos.y + f.half_extents.1 + 2 * crate::sim::SCALE;
+    let (cx, cz) = grid.world_to_cell(f.pos.x, exit_z.min(w.size().1));
+    let open = (-1i64..=1).any(|dz| {
+        (-1i64..=1).any(|dx| {
+            let (nx, nz) = (cx as i64 + dx, cz as i64 + dz);
+            nx >= 0
+                && nz >= 0
+                && nx < grid.width as i64
+                && nz < grid.height as i64
+                && !grid.is_blocked(nx as u32, nz as u32)
+                && hier.component_at((nx as u32, nz as u32)) == main
+        })
+    });
+    !open
+}
+
+/// Phase 204: army `a`'s land factories whose roll-off point (the sim's exit, 2 m past the
+/// box's south edge) has no open land cell within one cell that belongs to the largest
+/// connected part of the land grid — a unit built there could not leave the base (the sim
+/// would move it, `Skirmish::unpocketed`). `(sealed, land factories)`.
+pub fn sealed_exits(w: &Skirmish, a: u8) -> (u32, u32) {
+    let grid = w.layer_grid(crate::flowfield::NavLayer::Land);
+    let hier = crate::hpath::NavHierarchy::build(grid);
+    let (mut sealed, mut lands) = (0u32, 0u32);
+    for f in w.units().filter(|u| u.alive && u.army == a && u.role == Role::Factory) {
+        lands += 1;
+        sealed += u32::from(exit_sealed(w, grid, &hier, f));
+    }
+    (sealed, lands)
+}
+
+/// Phase 204: how army `a`'s power generators (T1 / T2 / T3, not mass fabricators) stand,
+/// by the sim's own contact rule (same-army structure boxes sharing an edge of positive
+/// length, `RectBox::touches_edge`): `(adjacent, touching, at a factory, generators)`.
+/// *Adjacent*: touches a structure that FA's adjacency table pairs with it in either
+/// direction (the generator gives it a bonus, e.g. a factory's build cost or an
+/// extractor's upkeep, or receives one, e.g. from an energy storage). *Touching*: touches
+/// any own structure (a compact row of generators touches, but gives nothing).
+pub fn siting(w: &Skirmish, a: u8) -> (u32, u32, u32, u32) {
+    let cat = w.catalog();
+    let table = &cat.adjacency;
+    let structs: Vec<_> =
+        w.units().filter(|u| u.alive && u.army == a && u.role.is_structure() && u.carried_by.is_none()).collect();
+    let (mut adj, mut touch, mut fac, mut gens) = (0u32, 0u32, 0u32, 0u32);
+    for g in structs.iter().filter(|u| u.role == Role::Generator) {
+        let Some(gt) = cat.get(&g.type_id).filter(|t| !t.is_fabricator()) else { continue };
+        gens += 1;
+        let gb = g.footprint_box();
+        let (mut is_adj, mut is_touch, mut is_fac) = (false, false, false);
+        for o in structs.iter().filter(|o| o.id != g.id && o.footprint_box().touches_edge(&gb)) {
+            is_touch = true;
+            is_fac |= o.role.is_factory();
+            if let Some(ot) = cat.get(&o.type_id)
+                && (!table.pair_effects(gt, ot).is_empty() || !table.pair_effects(ot, gt).is_empty())
+            {
+                is_adj = true;
+            }
+        }
+        adj += u32::from(is_adj);
+        touch += u32::from(is_touch);
+        fac += u32::from(is_fac);
+    }
+    (adj, touch, fac, gens)
 }
 
 fn minutes(t: Option<u64>) -> String {
@@ -217,6 +349,7 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
     let mut ai = "hard".to_string();
     let mut max_ticks = 24_000u64;
     let mut threads = jobs::default_thread_count();
+    let mut layout = false;
     let mut i = 3;
     while i < args.len() {
         let a = args[i].as_str();
@@ -232,6 +365,7 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
             "--ai" => ai = val()?,
             "--max-ticks" => max_ticks = val()?.parse().map_err(|_| "invalid --max-ticks")?,
             "--threads" => threads = val()?.parse::<usize>().map_err(|_| "invalid --threads")?.max(1),
+            "--layout" => layout = true,
             "--victory" | "--unit-cap" | "--share" | "--mode" => i += 1,
             f if f.starts_with("--") => return Err(format!("unknown flag '{f}' for ai-tune power")),
             p => game_dir = Some(PathBuf::from(p)),
@@ -240,7 +374,8 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
     }
     let game_dir = game_dir.unwrap_or_else(crate::scd::default_game_dir);
     let catalog = Catalog::load(&game_dir)?;
-    let who = Contestant::parse(&ai)?;
+    // Phase 204: a menu level name plays as the matrix plays it (`nemesis` = hard + `auto` plan).
+    let who = crate::ai_matrix::level_contestant(&ai).or_else(|_| Contestant::parse(&ai))?;
     let fac: Vec<usize> = if factions == "all" {
         (0..catalog.factions.len()).collect()
     } else {
@@ -265,9 +400,11 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
             games.push((m, s, f));
         }
     }
-    println!("row\tmap\tseed\tarmy\tfaction\tmin\te_s\tm_s\tt1\tt2\tt3\thydro\tt1_share\tstall_s\tunits\tdead");
+    println!(
+        "row\tmap\tseed\tarmy\tfaction\tmin\te_s\tm_s\tt1\tt2\tt3\thydro\tt1_share\tstall_s\tunits\tdead\tadj_pct\ttouch_pct\tfac_pct\tsealed_exits\tland_facs"
+    );
     let out = jobs::par_map_ordered(&games, threads, |_, (m, s, f)| {
-        play(&catalog, &loaded[*m], f, *s, &who, max_ticks, options).map(|r| (*m, *s, f.clone(), r))
+        play(&catalog, &loaded[*m], f, *s, &who, max_ticks, options, layout).map(|r| (*m, *s, f.clone(), r))
     });
     for r in out {
         let (m, s, f, (logs, result)) = r?;
@@ -288,6 +425,9 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
                 log.t1_after_t2
             );
             println!("refused\t{map}\t{s}\t{a}\t{key}\t{}", log.build_refused);
+            for l in &log.layout {
+                println!("box\t{map}\t{s}\t{a}\t{key}\t{l}");
+            }
         }
     }
     Ok(())
