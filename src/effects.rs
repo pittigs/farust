@@ -1832,6 +1832,11 @@ pub struct EffectLibrary {
     pub nuke: Vec<CompiledEmitter>,
     /// Phase 179: structure idle / ambient emitters by normalized path (`effects/emitters/…`).
     pub idle: HashMap<String, CompiledEmitter>,
+    /// Phase 207: the FA emitters of the staged strategic-nuke sequences
+    /// ([`crate::nuke_fx::FA_EMITTERS`]), by bare emitter name (`nuke_concussion_ring_01`).
+    pub nuke_fa: HashMap<String, CompiledEmitter>,
+    /// Phase 207: FA ramps of the nuke controllers' `CreateLightParticle` calls, by bare name.
+    pub nuke_ramps: HashMap<String, ColorRamp>,
     pub texture_array: Option<VfxTextureArray>,
 }
 
@@ -1856,6 +1861,11 @@ impl EffectLibrary {
     }
 
     /// Phase 179: a compiled structure idle emitter (`path` as a unit script names it).
+    /// Phase 207: a compiled nuke-sequence emitter by bare name.
+    pub fn nuke_emitter(&self, name: &str) -> Option<&CompiledEmitter> {
+        self.nuke_fa.get(name)
+    }
+
     pub fn idle_emitter(&self, path: &str) -> Option<&CompiledEmitter> {
         self.idle.get(&norm_asset_path(path))
     }
@@ -2247,6 +2257,14 @@ pub fn load_effect_library_with(game_dir: &Path, unit_ids: &[String], idle_paths
         }
     }
     used_bps.extend(slot_only.iter().cloned());
+    // Phase 207: the staged nuke sequences' emitters; their sprites rank after everything else.
+    let nuke_path = |n: &str| format!("effects/emitters/{n}_emit.bp");
+    let nuke_only: BTreeSet<String> = crate::nuke_fx::FA_EMITTERS
+        .iter()
+        .map(|n| nuke_path(n))
+        .filter(|p| valid_bps.contains(p) && !used_bps.contains(p))
+        .collect();
+    used_bps.extend(nuke_only.iter().cloned());
 
     // Parse all used effect blueprints in parallel.
     let used_list: Vec<String> = used_bps.into_iter().collect();
@@ -2266,7 +2284,9 @@ pub fn load_effect_library_with(game_dir: &Path, unit_ids: &[String], idle_paths
         match bp {
             // Phase 179: idle-only sprites rank after every weapon / burst sprite (below);
             // Phase 208: per-weapon-only sprites after those.
-            EffectBp::Emitter(e) if idle_only.contains(path) || slot_only.contains(path) => {
+            EffectBp::Emitter(e)
+                if idle_only.contains(path) || slot_only.contains(path) || nuke_only.contains(path) =>
+            {
                 if !e.ramp_texture.is_empty() {
                     ramp_paths.insert(e.ramp_texture.clone());
                 }
@@ -2342,6 +2362,26 @@ pub fn load_effect_library_with(game_dir: &Path, unit_ids: &[String], idle_paths
         if !sprite_ranked.iter().any(|(p, _)| *p == tex) {
             sprite_ranked.push((tex, 0));
         }
+    }
+    let mut nuke_tex: Vec<String> = nuke_only
+        .iter()
+        .filter_map(|p| match parsed_bps.get(p) {
+            Some(EffectBp::Emitter(e)) if !e.texture.is_empty() => Some(e.texture.clone()),
+            _ => None,
+        })
+        .collect();
+    nuke_tex.sort();
+    nuke_tex.dedup();
+    for tex in nuke_tex {
+        if sprite_ranked.len() + 1 >= MAX_VFX_TEX_LAYERS {
+            break;
+        }
+        if !sprite_ranked.iter().any(|(p, _)| *p == tex) {
+            sprite_ranked.push((tex, 0));
+        }
+    }
+    for r in crate::nuke_fx::FA_LIGHT_RAMPS {
+        ramp_paths.insert(format!("textures/particles/{r}.dds"));
     }
     let wanted_tex: BTreeSet<String> =
         sprite_ranked.iter().map(|(p, _)| p.clone()).chain(ramp_paths.iter().cloned()).collect();
@@ -2498,6 +2538,17 @@ pub fn load_effect_library_with(game_dir: &Path, unit_ids: &[String], idle_paths
         explosion_large: compile_emitters(&exp_large_paths, 5),
         nuke: compile_emitters(&nuke_paths, 5),
         idle: idle_list.iter().filter_map(|p| Some((p.clone(), compile_emitter(p)?))).collect(),
+        nuke_fa: crate::nuke_fx::FA_EMITTERS
+            .iter()
+            .filter_map(|n| Some((n.to_string(), compile_emitter(&nuke_path(n))?)))
+            .collect(),
+        nuke_ramps: crate::nuke_fx::FA_LIGHT_RAMPS
+            .iter()
+            .filter_map(|r| {
+                let img = ramp_images.get(&format!("textures/particles/{r}.dds"))?;
+                Some((r.to_string(), ColorRamp::from_rgba_image(img, 0.0)))
+            })
+            .collect(),
         texture_array: Some(VfxTextureArray { width: VFX_TEX_SIZE, height: VFX_TEX_SIZE, layers }),
     }
 }
@@ -2627,6 +2678,9 @@ pub const STRIP_FRAME_W: u32 = 256;
 pub const STRIP_FRAME_H: u32 = 192;
 
 /// Phase 144: evenly spaced capture times (seconds) over an effect's lifetime.
+/// Phase 207: the owner's frame times for nuke strips (s after impact; `0` = the first tick).
+pub const NUKE_STRIP_TIMES: [f32; 5] = [0.1, 1.0, 3.0, 6.0, 12.0];
+
 pub fn strip_frame_times(duration: f32, frames: usize) -> Vec<f32> {
     let n = frames.max(2);
     let d = if duration.is_finite() && duration > 0.0 { duration } else { 1.0 };
@@ -2734,12 +2788,14 @@ impl ProjStripClass {
 /// What an `effects strip` snapshot shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StripKind {
-    /// A commander's death (the nuke sequence).
-    AcuDeath,
+    /// A commander's death (the nuke sequence; Phase 207: its faction's nuke look).
+    AcuDeath(crate::nuke_fx::NukeLook),
     /// Any other unit's death, scaled by its world radius in metres.
     Death,
-    /// A strategic-nuke impact.
-    NukeImpact,
+    /// A strategic-nuke impact (Phase 207: per faction look).
+    NukeImpact(crate::nuke_fx::NukeLook),
+    /// Phase 207: a nuke shot down by the given faction's anti-nuke.
+    NukeIntercept(crate::nuke_fx::NukeLook),
     /// The named unit type's primary-weapon impact.
     Impact(String),
     /// Phase 181: full shot lifecycle (muzzle flash -> flight/beam -> impact & clean end).
@@ -2757,7 +2813,7 @@ fn strip_spawn(vfx: &mut crate::vfx::VfxSystem, lib: &EffectLibrary, kind: &Stri
     let pos = [0.0, 0.6, 0.0];
     let up = [0.0, 1.0, 0.0];
     match kind {
-        StripKind::AcuDeath | StripKind::NukeImpact => {
+        StripKind::AcuDeath(_) | StripKind::NukeImpact(_) | StripKind::NukeIntercept(_) => {
             if !lib.nuke.is_empty() {
                 vfx.spawn_emitters(&lib.nuke, pos, up, 2.5, None, crate::vfx::FxClass::Burst);
             }
@@ -3221,26 +3277,37 @@ pub fn render_strip(lib: &EffectLibrary, kind: &StripKind, radius_m: f32) -> Str
     if let StripKind::Projectile(unit_id, cls) = kind {
         return render_projectile_strip(lib, unit_id, *cls);
     }
+    // Phase 207: nukes play FA's staged sequence, framed at the owner's 0 / 1 / 3 / 6 / 12 s.
+    let spot = [0.0, 0.6, 0.0];
+    let mut seq = match kind {
+        StripKind::AcuDeath(l) | StripKind::NukeImpact(l) if crate::nuke_fx::enabled() => {
+            Some(crate::nuke_fx::NukeSequence::impact(spot, *l))
+        }
+        StripKind::NukeIntercept(l) => Some(crate::nuke_fx::NukeSequence::intercept([0.0, 40.0, 0.0], *l)),
+        _ => None,
+    };
     let (duration, extent) = match kind {
-        StripKind::AcuDeath | StripKind::NukeImpact => (12.0, 110.0),
+        _ if seq.is_some() => (12.0, 240.0),
+        StripKind::AcuDeath(_) | StripKind::NukeImpact(_) | StripKind::NukeIntercept(_) => (12.0, 110.0),
         StripKind::Death if radius_m >= 6.0 => (7.0, 52.0),
         StripKind::Death => (4.0, 24.0),
         StripKind::Impact(_) => (3.0, 24.0),
         StripKind::Projectile(_, _) => unreachable!(),
     };
-    let times = strip_frame_times(duration, STRIP_FRAMES);
+    let times = if seq.is_some() { NUKE_STRIP_TIMES.to_vec() } else { strip_frame_times(duration, STRIP_FRAMES) };
+    let frames = times.len();
     let (fw, fh) = (STRIP_FRAME_W as usize, STRIP_FRAME_H as usize);
     let mut img = RgbaImage {
-        width: STRIP_FRAME_W * STRIP_FRAMES as u32,
+        width: STRIP_FRAME_W * frames as u32,
         height: STRIP_FRAME_H,
-        pixels: vec![0u8; (STRIP_FRAME_W * STRIP_FRAMES as u32 * STRIP_FRAME_H * 4) as usize],
+        pixels: vec![0u8; (STRIP_FRAME_W * frames as u32 * STRIP_FRAME_H * 4) as usize],
     };
     // Dark sky / ground background per frame.
-    for f in 0..STRIP_FRAMES {
+    for f in 0..frames {
         let ground = (fh as f32 * 0.78) as usize;
         for y in 0..fh {
             for x in 0..fw {
-                let i = (y * STRIP_FRAMES * fw + f * fw + x) * 4;
+                let i = (y * frames * fw + f * fw + x) * 4;
                 let (r, g, b) = if y >= ground { (26u8, 20, 13) } else { (10, 13, 20) };
                 img.pixels[i] = r;
                 img.pixels[i + 1] = g;
@@ -3250,11 +3317,22 @@ pub fn render_strip(lib: &EffectLibrary, kind: &StripKind, radius_m: f32) -> Str
         }
     }
     let mut vfx = crate::vfx::VfxSystem::new();
-    strip_spawn(&mut vfx, lib, kind, radius_m);
+    if seq.is_none() {
+        strip_spawn(&mut vfx, lib, kind, radius_m);
+    }
     let mut peak = 0usize;
     let mut t_prev = 0.0f32;
     for (f, &t) in times.iter().enumerate() {
-        if t > t_prev {
+        if let Some(sq) = seq.as_mut() {
+            // 10 Hz, like the sim-paced live view.
+            while t_prev < t - 1e-4 {
+                let dt = (t - t_prev).min(0.1);
+                sq.advance(dt, &mut vfx, lib);
+                vfx.step(dt);
+                t_prev += dt;
+                peak = peak.max(vfx.active_count());
+            }
+        } else if t > t_prev {
             vfx.step(t - t_prev);
             t_prev = t;
         }
@@ -3306,7 +3384,7 @@ pub fn render_strip(lib: &EffectLibrary, kind: &StripKind, radius_m: f32) -> Str
         for y in 0..fh {
             for x in 0..fw {
                 let idx = y * fw + x;
-                let i = (y * STRIP_FRAMES * fw + f * fw + x) * 4;
+                let i = (y * frames * fw + f * fw + x) * 4;
                 for c in 0..3 {
                     let v = (buf[idx * 3 + c] * 255.0).clamp(0.0, 255.0) as u8;
                     img.pixels[i + c] = img.pixels[i + c].saturating_add(v);
@@ -3345,7 +3423,7 @@ pub fn write_indexed_png(img: &RgbaImage, out: &Path) -> Result<(), String> {
 fn cmd_effects_strip(args: &[String]) -> Result<(), String> {
     let pos = args.iter().position(|a| a == "strip").expect("strip present");
     let target = args.get(pos + 1).filter(|a| !a.starts_with("--")).ok_or_else(|| {
-        "usage: farust effects strip <UNIT_ID|impact:UNIT_ID|projectile:UNIT_ID|NUKE> [--mod DIR] [--out FILE.png] [GAME_DIR]".to_string()
+        "usage: farust effects strip <UNIT_ID|impact:UNIT_ID|projectile:UNIT_ID|NUKE [--faction F] [--intercept]> [--mod DIR] [--out FILE.png] [GAME_DIR]".to_string()
     })?;
     let flag_val = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).cloned();
     let out = flag_val("--out").map_or_else(|| std::path::PathBuf::from("effects-strip.png"), std::path::PathBuf::from);
@@ -3361,7 +3439,7 @@ fn cmd_effects_strip(args: &[String]) -> Result<(), String> {
             skip_next = false;
             continue;
         }
-        if a == "--out" || a == "--mod" {
+        if a == "--out" || a == "--mod" || a == "--faction" {
             skip_next = true;
             continue;
         }
@@ -3417,7 +3495,17 @@ fn cmd_effects_strip(args: &[String]) -> Result<(), String> {
         let id = id.to_ascii_uppercase();
         (StripKind::Impact(id.clone()), id, 2.0)
     } else if target.eq_ignore_ascii_case("NUKE") {
-        (StripKind::NukeImpact, "NUKE".to_string(), 30.0)
+        // Phase 207: `--faction F` picks the nuke look (default UEF), `--intercept` the
+        // defender's interceptor burst instead.
+        let look = flag_val("--faction")
+            .map(|f| crate::nuke_fx::NukeLook::from_key(&f).ok_or_else(|| format!("unknown nuke look {f}")))
+            .transpose()?
+            .unwrap_or(crate::nuke_fx::NukeLook::Uef);
+        if args.iter().any(|a| a == "--intercept") {
+            (StripKind::NukeIntercept(look), "NUKE".to_string(), 30.0)
+        } else {
+            (StripKind::NukeImpact(look), "NUKE".to_string(), 30.0)
+        }
     } else {
         let id = target.to_ascii_uppercase();
         let (is_acu, radius) = catalog
@@ -3427,7 +3515,17 @@ fn cmd_effects_strip(args: &[String]) -> Result<(), String> {
                     .map(|t| (t.role == crate::skirmish::Role::Commander, t.radius as f32 / crate::sim::SCALE as f32))
             })
             .unwrap_or((id.ends_with("0001") && id.len() == 7, 2.0));
-        if is_acu { (StripKind::AcuDeath, id, radius) } else { (StripKind::Death, id, radius) }
+        if is_acu {
+            let look = match id.get(..2) {
+                Some("UA") => crate::nuke_fx::NukeLook::Aeon,
+                Some("UR") => crate::nuke_fx::NukeLook::Cybran,
+                Some("XS") => crate::nuke_fx::NukeLook::Seraphim,
+                _ => crate::nuke_fx::NukeLook::Uef,
+            };
+            (StripKind::AcuDeath(look), id, radius)
+        } else {
+            (StripKind::Death, id, radius)
+        }
     };
     let lib =
         if has_fa { load_effect_library(&game_dir, std::slice::from_ref(&unit_id)) } else { EffectLibrary::default() };
@@ -3439,7 +3537,8 @@ fn cmd_effects_strip(args: &[String]) -> Result<(), String> {
     }
     write_indexed_png(&r.image, &out)?;
     println!(
-        "effects strip {target}: kind={kind:?} frames={STRIP_FRAMES} over {:.1}s peak_particles={} -> {}",
+        "effects strip {target}: kind={kind:?} frames={} over {:.1}s peak_particles={} -> {}",
+        r.image.width / STRIP_FRAME_W,
         r.duration,
         r.peak_particles,
         out.display()
@@ -3632,7 +3731,7 @@ TrailEmitterBlueprint {
         assert!(t.windows(2).all(|w| w[1] > w[0]));
         // No FA data needed: the procedural fallbacks must still draw a visible effect.
         let lib = EffectLibrary::default();
-        let acu = render_strip(&lib, &StripKind::AcuDeath, 2.0);
+        let acu = render_strip(&lib, &StripKind::AcuDeath(crate::nuke_fx::NukeLook::Uef), 2.0);
         assert!(acu.peak_particles >= 20, "ACU nuke spawns layered particles ({})", acu.peak_particles);
         let lit = acu.image.pixels.as_chunks::<4>().0.iter().filter(|p| p[0] > 40 || p[1] > 40).count();
         assert!(lit > 300, "strip has lit pixels ({lit})");
