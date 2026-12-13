@@ -989,9 +989,9 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 ///      turning back or standing (a full spacing ahead it still waits). Changes every game
 ///      that moves surface units as a group.
 /// 35 = Phase 190 commander pathing and construction sites: a construction site blocks once
-///      its builder starts it (FA), structures of 3 x 3 and up also block the 4 m cells whose
-///      centre lies within their FA `Footprint` + 0.5 m (it was their skirt only), ground
-///      units keep their centre `min(radius, 0.5 m)` outside
+///      its builder starts it (FA), every structure blocks the 4 m cell under its centre and
+///      the cells whose centre lies within its FA `Footprint` + 0.5 m (1 x 1 / 2 x 2 buildings
+///      used to block nothing), ground units keep their centre `min(radius, 0.5 m)` outside
 ///      every footprint (pushed to the nearest free face, steered along faces instead of
 ///      walking in), builders step off the site they stand on before starting (FA; mobile
 ///      builders' eggs excepted), units whose target stands on a blocked cell close the rest
@@ -5651,9 +5651,9 @@ impl Skirmish {
     /// Phase 28: re-derives the structure overlay of the land / amphibious / naval / hover
     /// grids when a structure spawned, upgraded or died (Phase 190: or a construction site
     /// started or ended). A structure blocks the cells whose centre lies in its skirt box and,
-    /// since Phase 190, when its FA `Footprint` grown by [`FOOTPRINT_CLEARANCE`] spans half a
-    /// cell or more, every cell whose centre lies within that (smaller footprints are steered
-    /// around, not pathed around); a wall blocks every cell it touches. On change, flow fields and
+    /// since Phase 190, the cell under its centre (so 1 x 1 / 2 x 2 buildings block at least one
+    /// 4 m cell) and every cell whose centre lies within its FA `Footprint` grown by
+    /// [`FOOTPRINT_CLEARANCE`]; a wall blocks every cell it touches. On change, flow fields and
     /// cached paths are dropped (so movers re-route around the new layout), and ground units
     /// standing on a freshly walled cell are pushed to the nearest open cell (units inside
     /// other footprints are moved off by [`Skirmish::resolve_footprints`]).
@@ -5686,18 +5686,13 @@ impl Skirmish {
         for &(p, skirt, fp, wall, _) in &blockers {
             let mut own = Self::footprint_cells(&self.base_grid, p, skirt, wall);
             if !wall {
-                // Phase 190: a footprint that, grown by the clearance, spans half a path cell
-                // or more (FA 3 x 3 and up) blocks every cell whose centre it covers, so no open
-                // cell centre (no path waypoint) is inside it, wherever it stands on the grid.
-                // Smaller ones (1 x 1, 2 x 2) block no cell of their own: movers steer around
-                // their boxes ([`ObstacleView::slide`]). Blocking the cell under each of them
-                // sent builders on 40 m walks around their base for a 4 m step, and blocking
-                // only the cells whose centre they happen to cover made a base's pathing depend
-                // on where its start sits on the 4 m grid.
+                // Phase 190: the cell under the centre, and every cell whose centre lies within
+                // the footprint grown by the clearance (so no open cell centre, i.e. no path
+                // waypoint, is ever inside a footprint).
                 let c = FOOTPRINT_CLEARANCE;
-                let half_cell = self.base_grid.cell_size_milli / 2;
-                if fp.0 + c >= half_cell && fp.1 + c >= half_cell {
-                    own.extend(Self::footprint_cells(&self.base_grid, p, (fp.0 + c + 1, fp.1 + c + 1), false));
+                own.extend(Self::footprint_cells(&self.base_grid, p, (fp.0 + c + 1, fp.1 + c + 1), false));
+                if p.0 >= 0 && p.1 >= 0 {
+                    own.push(self.base_grid.world_to_cell(p.0, p.1));
                 }
                 own.sort_unstable();
                 own.dedup();
