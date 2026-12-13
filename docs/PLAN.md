@@ -14658,7 +14658,8 @@ leg 130 %), with fewer stalls and no leg worse than 402 %. No commander stalls f
 7. *Rally crowds next to factories shook.* Fixing 3 moved more formation slots off buildings.
    Stand-in slots could then land 0.5 m from a neighbour's slot, and a re-issue swapped units
    between stand-ins. Stand-ins now avoid the cells of the command's other slots and are
-   handed out in slot order; a re-issue keeps each member on its slot. 24 tanks rallying on a
+   handed out in slot order; a re-issue to where the block stands keeps each member on its slot
+   (rules 39: only for such in-place destinations, see "On the merged tree"). 24 tanks rallying on a
    factory face, AttackMove re-issued every 6 s: rules 34 280 shake ticks and 1 308 m
    shuffled; rules 35 without this 1 174 and 197 m; rules 35: 0 and 0 (**design**).
    Units sent one by one to the same point still jostle; that is unchanged from rules 34
@@ -14761,3 +14762,66 @@ unit or weapon data was changed to compensate. Why they move:
   stays **red**: army 0 parks 581 units on the invulnerable enemy
   commander, so no unit ever walks through a gate. Conduit at tick 25 290, 2 gates, 0
   transits, 10 wells by tick 40 000. Rules 34 passes at about 33 610.
+
+**On the merged tree (rules 39, `roadmap-28-57` at `39fc06c9` merged in).**
+- *Merge.* Conflicts only in the rules / legacy / balance / golden version lines, the rules
+  doc and the docs. The coach and tournament edits from rules 35 were dropped and re-measured.
+- *Cost fix.* sim_battle (perf-budget, `taskset -c 0`) was +11.8 % (min) / +14.0 % (median)
+  against the roadmap head. Bisecting the branch put all of it on the keep-slot pick of
+  cause 7: it ran on every AI re-issue, also of far moves, where members kept stale slots,
+  left their formation and routed by flow fields (`flowfield.compute` 0 → 0.14 ms per tick).
+  It now runs only when the destination lies within the block's own extent (the test that
+  keeps the facing), the rally / hover-block case it was made for. Toggling off the
+  footprint push, steering, safe crowd push, straight approach, footprint cells or site
+  blocking moved sim_battle by at most 2 %. The golden pins and every Phase 190 pin are
+  unchanged by this.
+- *Perf A/B* against the roadmap head binary (6 alternating pairs, `taskset -c 0`, min /
+  median frame time; the owner's game was running, load average 10–25):
+  - sim_battle +3.5 % / +3.8 % (a quiet single run: 1.139 vs 1.106 ms, +3.0 %);
+  - content_factions +5.3 % / +5.7 %;
+  - render_crowd +0.1 % / +0.1 %;
+  - menu_shell +0.4 % / 0.0 %;
+  - heap and load times are flat or lower.
+- *UEF on the merged tree* (`faction-balance --ai hard`, seeds 1–10, 100 games per pairing,
+  roadmap head → rules 39): UEF – Aeon 41 % → 36 %, UEF – Seraphim 17 % → 17 %. The opening
+  collapse measured on rules 35 is gone with Phase 196's `power_tech`, so no AI change was
+  made. The per-side split still moves (UEF – Aeon army 0 30 % → 40 %, army 1 52 % → 32 %):
+  openings still re-roll per map and side.
+- *Tests on the merged tree:*
+  - The field gate test and the Nemesis micro test pass again: the rules 36–38 AI and
+    content changes re-rolled those games.
+  - `rendezvous::tournament_srv::tests::eight_player_headless_bracket_runs_to_a_champion`:
+    the cup's tick limit is 300 again (240 drew every mirror match).
+  - Coach synthetic suite: cases 15, 19 and 20 end sooner (06:49, 07:40, 05:52). Their idle
+    windows start at 01:00, 01:30 and 01:00, and their overflow windows at 04:00, 04:30 and
+    04:00.
+  - Still **red**: `phase134_exit_nemesis_climbs_and_every_game_replays` (hard control
+    15 / 15, Nemesis early 18 / 18 and late 18 / 18) and `phase135_guard_keeps_the_phase134_climb`
+    (early 18 / 18). Not a broken side.
+    - In seed 41 000 on the roadmap head, the stand-in's first wave (7 tanks) kills hard's
+      commander at tick 1 892: it keeps building a generator under fire, with one armed unit
+      left.
+    - On rules 39 hard has 10 armed units at tick 1 400 (head: 7), its commander pulls back,
+      and the wave dies.
+    - The stand-in's own script runs the same in both builds (same structures, tanks and wave
+      times; its two dropped point defences collide with its own buildings in both).
+    - So hard's early game got stronger against the scripted rush.
+  - The Phase 152 precedent is to re-tune the stand-in only. `standin134_sweep` plus the full
+    test over 25 stand-in configs (wave 4–8, 0–2 expansion extractors, 0–9 point defences,
+    a third factory or extractor, waves aimed at expansions / split, artillery, no opening
+    point defence) found configs with hard near 50 %. Examples: wave 7 with 2 extractors
+    6 / 15; wave 6 with 2 extractors and 6 point defences 5 / 15; wave 8 with 2 extractors
+    10 / 15. But Nemesis does not climb against any of them (late 1–10 / 18, never ≥ 80 %).
+    Nemesis learned to beat the rush habit, which hard now handles by itself. Re-pinning
+    therefore loses the test's intent. The tests are left unchanged and red for an owner
+    decision, e.g. a new stand-in habit for Nemesis to learn.
+- *Other checks on the merged tree:*
+  - `balance-patch run balance/samples/sample-striker-v1.0.0 --synthetic` fails one gate:
+    "tuned hard AI keeps its edge over hard52", 75.0 % → 62.5 % over 12 mirror games, i.e.
+    1.5 games. The roadmap head passes it at 70.8 % → 70.8 %. No AI or data was changed to
+    pass it.
+  - `ui-audit` passes. On the rules-39 build before the cost fix, the Analysis screen's
+    fixture game (`analysis_screen_fixture`, a simulated replay) produced a longer summary
+    line that clipped at 600 px in es / pl / cz. The line sits at that edge, so the next sim
+    change can clip it again; the layout lives in `src/menu`, outside this phase.
+

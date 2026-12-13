@@ -28,19 +28,16 @@ of every phase are in `docs/PLAN.md`.
   - **Hover shake fixed.** A group move re-issued where the block already stands flipped the
     formation 180° each time (the AI re-issues every few seconds), so blocks of hovers swapped
     sides on the spot (~480 m shuffled per type per minute in a probe; now 1–28 m). Re-issues
-    keep the facing and each member's slot; slots moved off buildings no longer land on a
+    keep the facing and, for a re-issue where the block stands, each member's slot; slots moved off buildings no longer land on a
     neighbour's.
   - **Hovering.** Content hover units (Lattice drones, Hopper, …) render as hovers at their
     blueprint elevation; they were drawn on the ground (presentation only).
   - **Sealed-in factories.** A factory whose exit lies in a pocket that dense base buildings
     seal off at a map edge no longer rolls units into it (one FA-vs-FA game had 828 UEF units
     stuck at home and drew).
-  - **FA-vs-FA balance moves** (hard AI, 400 games per pairing): UEF vs Aeon 24.0 % →
-    7.25 %, UEF vs Seraphim 29.25 % → 17.5 %, Cybran vs Aeon 96.0 % → 90.75 %, Aeon vs
-    Seraphim 79.5 % → 83.5 %, Cybran vs Seraphim 95.5 % → 98.0 %. Builders now step off
-    their site before they start, as in FA. That shifts the hard AI's opening timing, and
-    several UEF openings fall into an energy stall. No faction data changed. The
-    `nemesis` climb tests and the Phase 126 field gate test are red on this rule set
+  - **FA-vs-FA balance** (hard AI, 100 games per pairing against rules 38): UEF vs Aeon
+    41 % → 36 %, UEF vs Seraphim 17 % → 17 %. No faction data changed. The two `nemesis`
+    climb tests are red on this rule set: hard now holds the Phase 134 stand-in's rush
     (details in `docs/PLAN.md`).
   - Details in `docs/PLAN.md`.
 
