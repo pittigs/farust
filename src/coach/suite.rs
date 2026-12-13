@@ -467,6 +467,16 @@ pub fn synthetic_suite_cases() -> Vec<SuiteCase> {
                     (5, MistakeKind::IdleFactory2m) => inj.target_start_tick = 1800,
                     (18, MistakeKind::IdleFactory2m) => inj.target_start_tick = 900,
                     (18, MistakeKind::MassOverflow1m) => inj.target_start_tick = 2700,
+                    // Phase 190 (rules 39, structures block their footprints, builders step off
+                    // their site): three synthetic games end sooner (case 15 at 06:49, 19 at
+                    // 07:40, 20 at 05:52); inject so each window completes before the game ends,
+                    // the idle window first and the overflow after it.
+                    (15, MistakeKind::IdleFactory2m) => inj.target_start_tick = 600,
+                    (15, MistakeKind::MassOverflow1m) => inj.target_start_tick = 2400,
+                    (19, MistakeKind::IdleFactory2m) => inj.target_start_tick = 900,
+                    (19, MistakeKind::MassOverflow1m) => inj.target_start_tick = 2700,
+                    (20, MistakeKind::IdleFactory2m) => inj.target_start_tick = 600,
+                    (20, MistakeKind::MassOverflow1m) => inj.target_start_tick = 2400,
                     _ => {}
                 }
             }

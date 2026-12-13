@@ -8,7 +8,40 @@ of every phase are in `docs/PLAN.md`.
 
 ## 0.1.0 (unreleased)
 
-### rules v38 — current (protocol v34, replay header v11, save v3, settings schema 20)
+### rules v39 — current (protocol v34, replay header v11, save v3, settings schema 20)
+
+- **Phase 190: commander pathing and construction sites** (rules bump; replays of rules 38
+  play in the archived build `4ea1124`).
+  - **Construction sites** block once their builder starts them, as in FA. Units standing on
+    a started site are pushed off. A builder standing on its own site steps off first (the
+    commander used to build under itself: 124 of 800 ticks in a scripted queue). Mobile
+    builders still lay eggs under themselves.
+  - **Buildings are obstacles.** Every structure blocks the 4 m path cell under its centre
+    and the cells its FA footprint (+ 0.5 m) covers; 1 × 1 and 2 × 2 buildings used to block
+    nothing. Ground units keep out of every footprint: they steer round it and are pushed
+    off it, never shoved in by a crowd. Commanders on SCMP_009 (8 AIs, first 10 minutes,
+    7 seeds) spent 5 696 ticks inside buildings and 18 028 inside sites; now 0 and 0, with
+    fewer stalls (3 579 → 3 179). They walk round bases now, so legs are longer (mean 114 %
+    → 130 % of the straight line; worst 765 % → 402 %).
+  - **Builders** a few metres short of build range walk straight in when the line is clear,
+    instead of looping round the base on the 4 m grid.
+  - **Hover shake fixed.** A group move re-issued where the block already stands flipped the
+    formation 180° each time (the AI re-issues every few seconds), so blocks of hovers swapped
+    sides on the spot (~480 m shuffled per type per minute in a probe; now 1–28 m). Re-issues
+    keep the facing and, for a re-issue where the block stands, each member's slot; slots moved off buildings no longer land on a
+    neighbour's.
+  - **Hovering.** Content hover units (Lattice drones, Hopper, …) render as hovers at their
+    blueprint elevation; they were drawn on the ground (presentation only).
+  - **Sealed-in factories.** A factory whose exit lies in a pocket that dense base buildings
+    seal off at a map edge no longer rolls units into it (one FA-vs-FA game had 828 UEF units
+    stuck at home and drew).
+  - **FA-vs-FA balance** (hard AI, 100 games per pairing against rules 38): UEF vs Aeon
+    41 % → 36 %, UEF vs Seraphim 17 % → 17 %. No faction data changed. The two `nemesis`
+    climb tests are red on this rule set: hard now holds the Phase 134 stand-in's rush
+    (details in `docs/PLAN.md`).
+  - Details in `docs/PLAN.md`.
+
+### rules v38 (protocol v34, replay header v11, save v3, settings schema 20)
 
 - **Phase 200: real network ping in the multiplayer status line** (protocol v34; rules,
   replays, saves and sim hashes unchanged).
