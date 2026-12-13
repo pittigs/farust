@@ -52,6 +52,9 @@ pub struct ScoreRow {
     pub energy_collected: i64,
     pub energy_spent: i64,
     pub apm: f64,
+    /// Phase 197: whole resources credited by economy rank bonuses this match.
+    pub rank_gain_mass: i64,
+    pub rank_gain_energy: i64,
 }
 
 /// Graph selector.
@@ -215,6 +218,8 @@ impl ScoreSampler {
                     energy_collected: t.energy_collected / SCALE,
                     energy_spent: t.energy_spent / SCALE,
                     apm: t.actions as f64 / minutes,
+                    rank_gain_mass: a.eco_rank_gain_mass / SCALE,
+                    rank_gain_energy: a.eco_rank_gain_energy / SCALE,
                 }
             })
             .collect()

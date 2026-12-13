@@ -125,7 +125,9 @@ const ADAPTIVE_DOWN_HYSTERESIS: u8 = 2;
 /// keeps the slot open. The lobby `Hello` is followed by the client's fingerprint
 /// (`ClientRequest::DataFingerprint`) and lobby peers carry the names of differing archives.
 /// Sim rules unchanged.
-pub const PROTOCOL_VERSION: u32 = 31;
+/// v32 (Phase 197): the handshake and the lobby state carry the economy-rank option
+/// (`GameOptions::eco_ranks`) after the share condition; sim rules v35.
+pub const PROTOCOL_VERSION: u32 = 32;
 /// The host's army (star-topology relay); only it may change the game speed.
 pub const HOST_ARMY: ArmyId = 0;
 /// Sender id of host-generated control messages (`Dropped`).
@@ -472,6 +474,8 @@ pub(crate) fn encode_handshake(h: &Handshake) -> Vec<u8> {
     out.push(h.options.victory.code());
     out.extend_from_slice(&h.options.unit_cap.to_le_bytes());
     out.push(h.options.share.code());
+    // Protocol v32 (Phase 197): economy-rank option.
+    out.push(h.options.eco_ranks as u8);
     match &h.game_mode {
         Some(src) => {
             out.push(1);
@@ -535,7 +539,8 @@ pub(crate) fn decode_handshake(data: &[u8]) -> Result<Handshake, String> {
     let sc = read_u8(data, &mut pos)?;
     let share =
         crate::skirmish::ShareCondition::from_code(sc).ok_or_else(|| format!("unknown share condition {sc}"))?;
-    let options = crate::skirmish::GameOptions { victory, unit_cap, share };
+    let eco_ranks = read_u8(data, &mut pos)? != 0;
+    let options = crate::skirmish::GameOptions { victory, unit_cap, share, eco_ranks };
     let game_mode = match read_u8(data, &mut pos)? {
         0 => None,
         _ => Some(read_str(data, &mut pos)?),

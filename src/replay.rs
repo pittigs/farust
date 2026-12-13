@@ -39,7 +39,9 @@ pub const REPLAY_VERSION_V8: u32 = 8;
 /// Phase 104: session kind + perspective army (achievements are recomputed from replays).
 pub const REPLAY_VERSION_V9: u32 = 9;
 /// Phase 134: per-army Nemesis setup (model snapshot + bandit plan + seed).
-pub const REPLAY_VERSION: u32 = 10;
+/// Phase 197: header carries the economy-rank option after the share condition (v11;
+/// older files mean ranks off).
+pub const REPLAY_VERSION: u32 = 11;
 pub const CHECKPOINT_INTERVAL: u64 = 300;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -789,6 +791,7 @@ impl Replay {
         out.push(self.header.options.victory.code());
         out.extend_from_slice(&self.header.options.unit_cap.to_le_bytes());
         out.push(self.header.options.share.code());
+        out.push(self.header.options.eco_ranks as u8);
         crate::mods::encode_identities(&mut out, &self.header.mods);
         out.extend_from_slice(&self.header.rules.to_le_bytes());
         match &self.header.mission {
@@ -869,7 +872,8 @@ impl Replay {
             } else {
                 crate::skirmish::ShareCondition::default()
             };
-            GameOptions { victory, unit_cap, share }
+            let eco_ranks = if ver >= REPLAY_VERSION { read_u8(data, &mut pos)? != 0 } else { false };
+            GameOptions { victory, unit_cap, share, eco_ranks }
         } else {
             GameOptions::default()
         };

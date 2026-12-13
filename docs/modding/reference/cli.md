@@ -58,7 +58,7 @@ farust modding-ref [--write | --check] [--out DIR]   (Phase 116: generated moddi
 Headless AI matches (`--mod DIR` loads your mod; `--built` lists what each army built).
 
 ```text
-farust skirmish [MAP] [GAME_DIR] [--armies 1,2] [--factions uef,cybran] [--ai D] [--ai-plan NAME[,NAME]] [--nemesis PROFILE] [--mode M] [--victory V] [--unit-cap N] [--share S] [--seed S] [--max-ticks N] [--record FILE] [--quiet] [--json]
+farust skirmish [MAP] [GAME_DIR] [--armies 1,2] [--factions uef,cybran] [--ai D] [--ai-plan NAME[,NAME]] [--nemesis PROFILE] [--mode M] [--victory V] [--unit-cap N] [--share S] [--eco-ranks on|off] [--seed S] [--max-ticks N] [--record FILE] [--quiet] [--json]
 ```
 
 ## `farust mission`

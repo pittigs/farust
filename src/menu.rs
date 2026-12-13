@@ -116,17 +116,31 @@ pub(crate) fn share_tooltip(s: crate::skirmish::ShareCondition) -> String {
     }
 }
 
+/// Phase 197: display name of the economy-rank option.
+pub(crate) fn eco_ranks_label(on: bool) -> String {
+    if on { crate::loc::tr("ui.on", "ON") } else { crate::loc::tr("ui.off", "OFF") }
+}
+
+/// Phase 197: tooltip of the economy-rank option.
+pub(crate) fn eco_ranks_tooltip() -> String {
+    crate::loc::tr(
+        "tt.eco_ranks",
+        "Economy buildings (power, hydrocarbon, extractors, fabricators) gain up to 5 ranks by producing: +5% output per rank. Off = original rules.",
+    )
+}
+
 /// Phase 103: the multiplayer lobby's option row (mode, unit cap, share) right of the
-/// `SLOTS & PLAYERS` label.
-fn mp_option_rects(c: Rect, left_w: f32) -> [(Rect, Action); 3] {
+/// `SLOTS & PLAYERS` label. Phase 197 adds the economy-rank toggle as a fourth cell.
+fn mp_option_rects(c: Rect, left_w: f32) -> [(Rect, Action); 4] {
     let x0 = c.x + 160.0;
     let total = (left_w - 172.0).max(150.0);
-    let w = (total - 12.0) / 3.0;
+    let w = (total - 18.0) / 4.0;
     let y = c.y + 82.0;
     [
         (Rect::new(x0, y, w, 24.0), Action::MpHostCycleMode),
         (Rect::new(x0 + w + 6.0, y, w, 24.0), Action::MpHostCycleUnitCap),
         (Rect::new(x0 + 2.0 * (w + 6.0), y, w, 24.0), Action::MpHostCycleShare),
+        (Rect::new(x0 + 3.0 * (w + 6.0), y, w, 24.0), Action::MpHostCycleEcoRanks),
     ]
 }
 
@@ -584,6 +598,8 @@ enum Action {
     CycleUnitCap,
     /// Phase 103: share condition.
     CycleShare,
+    /// Phase 197: economy-rank option.
+    CycleEcoRanks,
     // Multiplayer Hub
     Focus(FocusField),
     ToggleMpUseCode,
@@ -600,6 +616,8 @@ enum Action {
     MpHostCycleMode,
     MpHostCycleUnitCap,
     MpHostCycleShare,
+    /// Phase 197: economy-rank option.
+    MpHostCycleEcoRanks,
     MpHostMoveSlot(usize),
     MpHostCycleKind(usize),
     MpHostCycleAi(usize),
@@ -933,7 +951,8 @@ impl MenuState {
             lobby,
             ai_difficulty: Difficulty::Normal,
             mp_preset_idx: 0,
-            game_options: GameOptions::default(),
+            // Phase 197: the skirmish lobby defaults economy ranks on.
+            game_options: GameOptions { eco_ranks: true, ..Default::default() },
             game_mode: crate::game_mode::builtin_modes().remove(0),
             modes: crate::game_mode::all_modes().0,
             vault_dir,
@@ -1950,7 +1969,10 @@ impl MenuState {
                 cy += 30.0;
             }
             if cy + 26.0 <= seed_y - 4.0 {
-                out.push((Rect::new(info_x + 126.0, cy, cw2, 26.0), Action::CycleShare));
+                // Phase 197: share and economy ranks share this row.
+                let half = (cw2 - 6.0) * 0.5;
+                out.push((Rect::new(info_x + 126.0, cy, half, 26.0), Action::CycleShare));
+                out.push((Rect::new(info_x + 126.0 + half + 6.0, cy, half, 26.0), Action::CycleEcoRanks));
             } else if cw >= 200.0 {
                 let half = (cw - 6.0) * 0.5;
                 if let Some((r, _)) = out.iter_mut().find(|(_, a)| matches!(a, Action::CycleUnitCap)) {
@@ -1971,6 +1993,7 @@ impl MenuState {
                 "Most units (and started constructions) each army may have at once.",
             )),
             Action::CycleShare => Some(share_tooltip(self.game_options.share)),
+            Action::CycleEcoRanks => Some(eco_ranks_tooltip()),
             _ => None,
         }
     }
@@ -2041,6 +2064,20 @@ impl MenuState {
                     c.text_in(Rect::new(r.x - 126.0, r.y, 120.0, r.h), lsty, &lbl, theme::DIM, Align::Left);
                     c.dropdown(r, &unit_cap_label(self.game_options.unit_cap), self.dropdown_open(act), st);
                 }
+                Action::CycleEcoRanks => {
+                    let lbl = crate::loc::tr("ui.eco_ranks", "ECO RANKS");
+                    let value = eco_ranks_label(self.game_options.eco_ranks);
+                    if r.x > self.skirmish_label_x(c.w, c.h) + 120.0 {
+                        let full = format!("{lbl}: {value}");
+                        let px = (r.h * 0.55).clamp(11.0, 17.0);
+                        let (_, fitted) = c.fonts.fit_shrink(body(px), &full, r.w - 40.0, 10.0);
+                        let shown = if fitted == full { full } else { value };
+                        c.dropdown(r, &shown, self.dropdown_open(act), st);
+                    } else {
+                        c.text_in(Rect::new(r.x - 126.0, r.y, 120.0, r.h), bold(11.0), &lbl, theme::DIM, Align::Left);
+                        c.dropdown(r, &value, self.dropdown_open(act), st);
+                    }
+                }
                 Action::CycleShare => {
                     let lbl = crate::loc::tr("ui.share", "SHARE");
                     if r.x > self.skirmish_label_x(c.w, c.h) + 120.0 {
@@ -2073,7 +2110,7 @@ impl MenuState {
     /// Phase 103: a client's tooltip for the lobby's game options.
     fn mp_options_tooltip(&self, ls: &crate::net_lobby::NetLobbyState) -> String {
         let mode = mode_tooltip(&self.modes, &ls.mode_id);
-        format!("{} {}", mode, share_tooltip(ls.options.share)).trim().to_string()
+        format!("{} {} {}", mode, share_tooltip(ls.options.share), eco_ranks_tooltip()).trim().to_string()
     }
 
     /// Left edge of the option cyclers' labels on the skirmish screen.
@@ -2596,6 +2633,16 @@ impl MenuState {
                 Action::MpHostCycleShare => {
                     if let Some(ls) = lobby_state {
                         c.dropdown(r, &share_label(ls.options.share), self.dropdown_open(act), st);
+                    }
+                }
+                Action::MpHostCycleEcoRanks => {
+                    if let Some(ls) = lobby_state {
+                        let lbl = crate::loc::tr("ui.eco_ranks", "ECO RANKS");
+                        let full = format!("{lbl}: {}", eco_ranks_label(ls.options.eco_ranks));
+                        let px = (r.h * 0.55).clamp(11.0, 17.0);
+                        let (_, fitted) = c.fonts.fit_shrink(body(px), &full, r.w - 40.0, 10.0);
+                        let shown = if fitted == full { full } else { eco_ranks_label(ls.options.eco_ranks) };
+                        c.dropdown(r, &shown, self.dropdown_open(act), st);
                     }
                 }
                 Action::MpHostCycleKind(i) => {
@@ -3754,6 +3801,17 @@ impl MenuState {
                 self.game_mode.apply_options(&mut self.game_options);
                 self.set_status(format!("{}: {}", self.game_mode.label(), self.game_mode.tooltip()), false);
             }
+            Action::CycleEcoRanks => {
+                self.game_options.eco_ranks = !self.game_options.eco_ranks;
+                self.set_status(
+                    format!(
+                        "{}: {}",
+                        crate::loc::tr("ui.eco_ranks", "ECO RANKS"),
+                        eco_ranks_label(self.game_options.eco_ranks)
+                    ),
+                    false,
+                );
+            }
             Action::CycleShare => {
                 let all = crate::skirmish::ShareCondition::ALL;
                 let i = all.iter().position(|v| *v == self.game_options.share).unwrap_or(0);
@@ -3887,6 +3945,14 @@ impl MenuState {
                         let all = crate::skirmish::ShareCondition::ALL;
                         let i = all.iter().position(|v| *v == s.options.share).unwrap_or(0);
                         s.options.share = all[(i + 1) % all.len()];
+                        Vec::new()
+                    });
+                }
+            }
+            Action::MpHostCycleEcoRanks => {
+                if let MpSession::Host(ref mut host) = self.mp_session {
+                    host.edit(|s| {
+                        s.options.eco_ranks = !s.options.eco_ranks;
                         Vec::new()
                     });
                 }

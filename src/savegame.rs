@@ -36,7 +36,9 @@ use crate::skirmish::{ArmyId, ArmySetup, Catalog, Command, MapContext, Skirmish}
 use crate::skirmish_ai::{Difficulty, Personality, ScriptedAi};
 
 pub const SAVE_MAGIC: &[u8; 8] = b"FARSAV1\0";
-pub const SAVE_VERSION: u32 = 2;
+/// v3 (Phase 197): the embedded replay is v11 (economy-rank option in the header);
+/// the save header itself is unchanged and v1/v2 saves stay readable.
+pub const SAVE_VERSION: u32 = 3;
 pub const SAVE_EXT: &str = "farust-save";
 pub const REPLAY_EXT: &str = "farust-replay";
 pub const QUICKSAVE_FILE: &str = "quicksave.farust-save";

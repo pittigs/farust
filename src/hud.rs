@@ -2793,6 +2793,39 @@ fn build_hud_geometry_layers(
                 w,
                 h,
             );
+            // Phase 197: one line of resources gained from economy ranks, when the
+            // match used the option and anyone gained anything.
+            if session.world.options().eco_ranks && rows.iter().any(|r| r.rank_gain_mass > 0 || r.rank_gain_energy > 0)
+            {
+                let parts: Vec<String> = rows
+                    .iter()
+                    .filter(|r| r.rank_gain_mass > 0 || r.rank_gain_energy > 0)
+                    .map(|r| {
+                        format!(
+                            "{} M +{} E +{}",
+                            r.name.chars().take(9).collect::<String>(),
+                            r.rank_gain_mass,
+                            r.rank_gain_energy
+                        )
+                    })
+                    .collect();
+                let line = format!("{}: {}", crate::loc::tr("hud.score.rank_bonus", "RANK BONUS"), parts.join("   "));
+                let ry = ty + 20.0 + rows.len().min(8) as f32 * 22.0 + 2.0;
+                draw_label(
+                    &mut fg_v,
+                    &mut fg_i,
+                    &mut ttf_v,
+                    &mut ttf_i,
+                    ttf_fonts.as_deref(),
+                    px + 18.0,
+                    ry,
+                    1.3,
+                    &line,
+                    [0.62, 0.95, 0.75, 1.0],
+                    w,
+                    h,
+                );
+            }
             for (ri, r) in rows.iter().take(8).enumerate() {
                 let ry = ty + 20.0 + ri as f32 * 22.0;
                 let rgb = army_rgb(&session.world, r.army);

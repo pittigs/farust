@@ -285,13 +285,57 @@ pub struct GameOptions {
     pub unit_cap: u32,
     /// Phase 103: what happens to a defeated army's units.
     pub share: ShareCondition,
+    /// Phase 197: economy buildings rank up by output (+5 % production per rank, 5 ranks).
+    /// A farust-only rule (not in FA). The lobby defaults it on; `Default` (headless
+    /// tools, tests, replays of older versions) keeps it off, which reproduces the
+    /// original rules bit-exactly.
+    pub eco_ranks: bool,
 }
 
 impl Default for GameOptions {
     fn default() -> Self {
-        Self { victory: VictoryCondition::Assassination, unit_cap: DEFAULT_UNIT_CAP, share: ShareCondition::Destroy }
+        Self {
+            victory: VictoryCondition::Assassination,
+            unit_cap: DEFAULT_UNIT_CAP,
+            share: ShareCondition::Destroy,
+            eco_ranks: false,
+        }
     }
 }
+
+/// Phase 197: production bonus (percent) at `rank` (`+5 %` per rank, `+25 %` at rank 5).
+pub fn eco_rank_bonus_pct(rank: u8) -> i64 {
+    ECO_RANK_PCT * i64::from(rank.min(ECO_RANK_MAX))
+}
+
+/// Phase 197: milli-resource of base production (counted before adjacency and before
+/// the rank bonus itself) a type with per-tick base rate `rate_per_tick` must have
+/// produced to reach `rank + 1` from rank `rank`; `None` at the top rank. Integer
+/// only: `rate × ticks/s × cumulative seconds`, so no rounding drift accumulates.
+pub fn eco_rank_threshold(rate_per_tick: i64, rank: u8) -> Option<i64> {
+    if rank >= ECO_RANK_MAX || rate_per_tick <= 0 {
+        return None;
+    }
+    Some(rate_per_tick * TICK_HZ as i64 * ECO_RANK_CUM_SECS[rank as usize])
+}
+
+/// Phase 197: scales adjacency-scaled production by the rank bonus, integer only.
+fn eco_rank_scale(scaled: i64, rank: u8) -> i64 {
+    if rank == 0 || scaled <= 0 {
+        scaled
+    } else {
+        ((scaled as i128 * (100 + ECO_RANK_PCT * i64::from(rank)) as i128) / 100) as i64
+    }
+}
+
+/// Phase 197: highest economy rank.
+pub const ECO_RANK_MAX: u8 = 5;
+/// Phase 197: production bonus per economy rank, in percent.
+pub const ECO_RANK_PCT: i64 = 5;
+/// Phase 197: cumulative minutes of full-rate base production at which ranks 1..=5 are
+/// reached (deltas 4, 5, 6, 7, 8 minutes). The threshold of a building is this table
+/// scaled by its own blueprint production, so every tier and faction follows one rule.
+pub const ECO_RANK_CUM_SECS: [i64; 5] = [240, 540, 900, 1320, 1800];
 
 /// Phase 18 blueprint `Intel` block (stealth, cloak, omni, jammer).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -983,7 +1027,13 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 ///      and a member ahead of its slot keeps driving along the route, slower, instead of
 ///      turning back or standing (a full spacing ahead it still waits). Changes every game
 ///      that moves surface units as a group.
-pub const RULES_VERSION: u32 = 34;
+/// 35 = Phase 197 (orchestrator renumbers at merge; other phases today also claim 35):
+///      economy ranks (lobby option, on in the lobby, off by default in headless tools —
+///      with it off the sim is bit-identical to rules 34) and the death-explosion audit
+///      (air `DeathImpact` crash damage only when the unit dies airborne, split from the
+///      `DeathWeapon` fields). Changes every game with the rank option on, and games
+///      where a landed aircraft dies, under either setting.
+pub const RULES_VERSION: u32 = 35;
 
 /// Phase 99: a unit death captured during `step_cleanup` for active map scripts.
 #[derive(Debug, Clone)]
@@ -1706,6 +1756,19 @@ impl UnitType {
     /// Phase 60: true for mass fabricators (classified under `Role::Generator` with mass output).
     pub fn is_fabricator(&self) -> bool {
         self.role == Role::Generator && self.mass_per_tick > 0
+    }
+
+    /// Phase 197: `(mass, energy)` base production per tick (milli) when this type takes
+    /// part in economy ranks — every producing generator (incl. mass fabricators),
+    /// hydrocarbon plant and mass extractor of any faction. Storage never ranks.
+    pub fn eco_rank_rate(&self) -> Option<(i64, i64)> {
+        if matches!(self.role, Role::Generator | Role::Hydro | Role::Extractor)
+            && (self.mass_per_tick > 0 || self.energy_per_tick > 0)
+        {
+            Some((self.mass_per_tick.max(0), self.energy_per_tick.max(0)))
+        } else {
+            None
+        }
     }
 
     #[allow(dead_code)]
@@ -3602,6 +3665,10 @@ pub struct Unit {
     pub shield_recharge_cd: u32,
     pub vet_kills: u32,
     pub vet_level: u8,
+    /// Phase 197: economy rank (0..=5) and milli-resource of base production counted
+    /// towards the next rank. Kept on capture / gift, reset by an in-place upgrade.
+    pub eco_rank: u8,
+    pub eco_progress: i64,
     pub hydro_point: Option<usize>,
     pub silo_missiles: u32,
     pub silo_progress: i64,
@@ -3951,6 +4018,12 @@ pub enum SimEvent {
         pos: (i64, i64, i64),
         army: ArmyId,
     },
+    /// Phase 197: an economy building reached economy `rank` (rank option on).
+    EcoRankUp {
+        pos: (i64, i64, i64),
+        army: ArmyId,
+        rank: u8,
+    },
     /// Phase 89: a unit warped from `from` to `to`.
     Teleported {
         from: (i64, i64, i64),
@@ -3978,6 +4051,10 @@ pub struct Army {
     pub units_lost: u32,
     pub kills: u32,
     pub damage_dealt: i64,
+    /// Phase 197 telemetry (hashed only with the rank option on): cumulative resources
+    /// credited by economy rank bonuses (milli).
+    pub eco_rank_gain_mass: i64,
+    pub eco_rank_gain_energy: i64,
     /// Phase 125 telemetry (not hashed): cumulative mass from passive income vs reclaim/salvage (milli).
     pub mass_from_income: i64,
     pub mass_from_reclaim: i64,
@@ -4511,6 +4588,8 @@ impl Skirmish {
                 units_lost: 0,
                 kills: 0,
                 damage_dealt: 0,
+                eco_rank_gain_mass: 0,
+                eco_rank_gain_energy: 0,
                 mass_from_income: 0,
                 mass_from_reclaim: 0,
                 salvage_events: [0; 4],
@@ -7250,6 +7329,8 @@ impl Skirmish {
                 shield_recharge_cd: 0,
                 vet_kills: 0,
                 vet_level: 0,
+                eco_rank: 0,
+                eco_progress: 0,
                 hydro_point: None,
                 silo_missiles: 0,
                 silo_progress: 0,
@@ -7759,16 +7840,39 @@ impl Skirmish {
         let mut caps = vec![(0i64, 0i64); n_armies];
         let mut income = vec![(0i64, 0i64); n_armies];
         let mut maint_units: Vec<UnitId> = Vec::new();
+        // Phase 197: rank progress earned this tick `(unit, base milli produced)` and the
+        // bonus credited per army `(mass, energy)`. Empty with the option off.
+        let ranks_on = self.options.eco_ranks;
+        let mut rank_progress: Vec<(UnitId, i64)> = Vec::new();
+        let mut rank_gains = vec![(0i64, 0i64); n_armies];
         for u in self.units.values().filter(|u| u.alive) {
             let a = u.army as usize;
             caps[a].0 += u.eco[2];
             caps[a].1 += u.eco[3];
             let has_maint = u.maint_eco[0] > 0 || u.maint_eco[1] > 0 || u.eco[0] < 0 || u.eco[1] < 0;
+            let rank = if ranks_on { u.eco_rank } else { 0 };
+            // Phase 197: a paused (switched-off) or stunned building earns no progress.
+            let ranks_here = ranks_on
+                && !u.build_paused
+                && u.stunned == 0
+                && self.catalog.get(&u.type_id).is_some_and(|t| t.eco_rank_rate().is_some());
             if u.eco[1] > 0 && !self.deploy_blocks_power(u) {
-                income[a].1 += AdjState::scale_prod(u.eco[1], u.adj.energy_prod_ppm);
+                let scaled = AdjState::scale_prod(u.eco[1], u.adj.energy_prod_ppm);
+                let credited = eco_rank_scale(scaled, rank);
+                income[a].1 += credited;
+                rank_gains[a].1 += credited - scaled;
+                if ranks_here {
+                    rank_progress.push((u.id, u.eco[1]));
+                }
             }
             if u.eco[0] > 0 && !has_maint {
-                income[a].0 += AdjState::scale_prod(u.eco[0], u.adj.mass_prod_ppm);
+                let scaled = AdjState::scale_prod(u.eco[0], u.adj.mass_prod_ppm);
+                let credited = eco_rank_scale(scaled, rank);
+                income[a].0 += credited;
+                rank_gains[a].0 += credited - scaled;
+                if ranks_here {
+                    rank_progress.push((u.id, u.eco[0]));
+                }
             }
             if has_maint {
                 maint_units.push(u.id);
@@ -7801,7 +7905,7 @@ impl Skirmish {
         // `Intel.ReactivateTime` while still drawing (`Unit.lua` `IntelWatchThread`).
         let check_intel = self.tick.is_multiple_of(5);
         for id in maint_units {
-            let (army, eco0, maint_m, maint_e, adj, intel, reactivate) = {
+            let (army, eco0, maint_m, maint_e, adj, intel, reactivate, rank, eligible) = {
                 let u = &self.units[&id];
                 let t = self.catalog.get(&u.type_id);
                 let intel = u.radar_radius > 0
@@ -7815,7 +7919,12 @@ impl Skirmish {
                             || i.jam_radius.1 > 0
                     });
                 let reactivate = t.map(|t| t.ext.intel.reactivate_ticks).unwrap_or(100);
-                (u.army, u.eco[0], u.maint_eco[0], u.maint_eco[1], u.adj, intel, reactivate)
+                // Phase 197: rank of a maintenance producer (0 with the option off);
+                // paused or stunned producers earn nothing.
+                let eligible =
+                    ranks_on && !u.build_paused && u.stunned == 0 && t.is_some_and(|t| t.eco_rank_rate().is_some());
+                let rank = if eligible { u.eco_rank } else { 0 };
+                (u.army, u.eco[0], u.maint_eco[0], u.maint_eco[1], u.adj, intel, reactivate, rank, eligible)
             };
             let eco1 = self.units[&id].eco[1];
             let need_m = AdjState::scale_maint(maint_m + (-eco0).max(0), adj.mass_maint_ppm);
@@ -7830,8 +7939,20 @@ impl Skirmish {
             if eco0 > 0 {
                 let full_m = AdjState::scale_prod(eco0, adj.mass_prod_ppm);
                 let prod_m = ((full_m as i128 * f as i128) / EFF_FULL as i128) as i64;
-                income[army as usize].0 += prod_m;
-                a.mass += prod_m;
+                // Phase 197: the rank bonus scales what upkeep-scaled production
+                // actually credits; progress counts the base output actually made
+                // (the efficiency fraction of the blueprint rate), so a stalled
+                // extractor or fabricator earns nothing.
+                let credited = eco_rank_scale(prod_m, rank);
+                income[army as usize].0 += credited;
+                a.mass += credited;
+                rank_gains[army as usize].0 += credited - prod_m;
+                if eligible && f > 0 {
+                    let base_made = ((eco0 as i128 * f as i128) / EFF_FULL as i128) as i64;
+                    if base_made > 0 {
+                        rank_progress.push((id, base_made));
+                    }
+                }
             }
             if let Some(u) = self.units.get_mut(&id) {
                 if intel {
@@ -7857,6 +7978,36 @@ impl Skirmish {
             overflow[i] = ((want_m - a.mass).clamp(0, m.max(0)), (want_e - a.energy).clamp(0, e.max(0)));
         }
         self.share_overflow(&overflow);
+        // Phase 197: credit rank gains and apply the progress earned this tick.
+        // Progress counts base output only, so the bonus never speeds up later ranks;
+        // thresholds come from each type's own blueprint rate.
+        if ranks_on {
+            for (i, a) in self.armies.iter_mut().enumerate() {
+                a.eco_rank_gain_mass += rank_gains[i].0;
+                a.eco_rank_gain_energy += rank_gains[i].1;
+            }
+            for (id, made) in rank_progress {
+                let mut ups: Vec<((i64, i64, i64), ArmyId, u8)> = Vec::new();
+                if let Some(u) = self.units.get_mut(&id)
+                    && u.alive
+                    && u.eco_rank < ECO_RANK_MAX
+                    && let Some((mpt, ept)) = self.catalog.get(&u.type_id).and_then(|t| t.eco_rank_rate())
+                {
+                    u.eco_progress += made;
+                    while let Some(th) = eco_rank_threshold(mpt + ept, u.eco_rank) {
+                        if u.eco_progress < th {
+                            break;
+                        }
+                        u.eco_progress -= th;
+                        u.eco_rank += 1;
+                        ups.push(((u.pos.x, u.pos.y, SCALE), u.army, u.eco_rank));
+                    }
+                }
+                for (pos, army, rank) in ups {
+                    self.emit_event(SimEvent::EcoRankUp { pos, army, rank });
+                }
+            }
+        }
         self.step_wells();
     }
 
@@ -8155,6 +8306,11 @@ impl Skirmish {
         u.half_extents = new_t.box_half();
         u.height = new_t.size[1].max(SCALE / 4);
         u.eco = [new_t.mass_per_tick, new_t.energy_per_tick, new_t.storage_mass, new_t.storage_energy];
+        // Phase 197: an in-place upgrade is a new building — its economy rank restarts
+        // at 0 (a captured or gifted building keeps its rank; a rebuilt wreck is a
+        // fresh spawn and also starts at 0).
+        u.eco_rank = 0;
+        u.eco_progress = 0;
         u.maint_eco = [new_t.ext.maint_mass_per_tick, new_t.ext.maint_energy_per_tick];
         u.maint_stalled = false;
         u.adj = AdjState::NEUTRAL;
@@ -13049,6 +13205,13 @@ impl Skirmish {
                     m(&mut h, &v.to_le_bytes());
                 }
             }
+            // Phase 197 economy rank state, mixed only with the option on (off keeps
+            // the rules-34 hash stream).
+            if self.options.eco_ranks && (u.eco_rank > 0 || u.eco_progress > 0) {
+                m(&mut h, b"P197E");
+                m(&mut h, &[u.eco_rank]);
+                m(&mut h, &u.eco_progress.to_le_bytes());
+            }
             // Phase 152 Overcharge / stall state, mixed only when set.
             if u.oc_pause > 0 || u.oc_debt > 0 {
                 m(&mut h, b"P152OC");
@@ -13100,6 +13263,13 @@ impl Skirmish {
             if self.options.share != ShareCondition::default() {
                 m(&mut h, b"P103S");
                 m(&mut h, &[self.options.share.code()]);
+            }
+            if self.options.eco_ranks {
+                m(&mut h, b"P197R");
+                for a in &self.armies {
+                    m(&mut h, &a.eco_rank_gain_mass.to_le_bytes());
+                    m(&mut h, &a.eco_rank_gain_energy.to_le_bytes());
+                }
             }
         }
         if let Some(md) = &self.mode {
@@ -14551,6 +14721,83 @@ pub(crate) mod tests {
         assert_eq!((mex.pos.x, mex.pos.y), (40 * SCALE, 40 * SCALE));
         assert_eq!(w.mass_claim(0), Some(mex.id));
         assert_eq!(w.armies()[0].income_mass, 300);
+    }
+
+    /// Phase 197: thresholds scale with the type's own rate; the bonus is +5 % per
+    /// rank on adjacency-scaled output and gains are tracked per army.
+    #[test]
+    fn phase197_eco_rank_thresholds_and_bonus() {
+        // T1-generator-like type: 2000 milli/tick = 20/s. Rank 1 at 240 s of base
+        // production, rank 2 at 540 s cumulative.
+        assert_eq!(eco_rank_threshold(2000, 0), Some(2000 * 10 * 240));
+        assert_eq!(eco_rank_threshold(2000, 4), Some(2000 * 10 * 1800));
+        assert_eq!(eco_rank_threshold(2000, 5), None);
+        let mut w = test_world(197);
+        w.set_options(GameOptions { eco_ranks: true, ..Default::default() });
+        let pgen = w.spawn_unit(0, "RP", (60 * SCALE, 60 * SCALE)).unwrap();
+        w.run(2399);
+        assert_eq!(w.unit(pgen).unwrap().eco_rank, 0, "no rank before 240 s of production");
+        w.run(1);
+        let u = w.unit(pgen).unwrap();
+        assert_eq!((u.eco_rank, u.eco_progress), (1, 0), "rank 1 exactly at the threshold");
+        // Income from the next tick: commander 2000 + generator 2000 * 1.05 (milli/tick).
+        w.run(1);
+        assert_eq!(w.armies()[0].income_energy, 2000 + 2100);
+        let g0 = w.armies()[0].eco_rank_gain_energy;
+        w.run(10);
+        assert_eq!(w.armies()[0].eco_rank_gain_energy, g0 + 10 * 100, "bonus tracked per tick");
+        assert_eq!(w.unit(pgen).unwrap().eco_rank, 1, "bonus output does not speed up rank 2");
+    }
+
+    /// Phase 197: with the option off the original rules hold — no ranks, no bonus,
+    /// no progress (and the state hash matches the rules-34 stream, see golden pins).
+    #[test]
+    fn phase197_eco_ranks_off_is_original_rules() {
+        let mut w = test_world(197);
+        let pgen = w.spawn_unit(0, "RP", (60 * SCALE, 60 * SCALE)).unwrap();
+        w.run(3000);
+        let u = w.unit(pgen).unwrap();
+        assert_eq!((u.eco_rank, u.eco_progress), (0, 0));
+        assert_eq!(w.armies()[0].income_energy, 4000);
+        assert_eq!(w.armies()[0].eco_rank_gain_energy, 0);
+    }
+
+    /// Phase 197: a paused (switched-off) building earns no progress while paused.
+    #[test]
+    fn phase197_paused_building_earns_nothing() {
+        let mut w = test_world(197);
+        w.set_options(GameOptions { eco_ranks: true, ..Default::default() });
+        let pgen = w.spawn_unit(0, "RP", (60 * SCALE, 60 * SCALE)).unwrap();
+        w.issue(0, Command::SetBuildPaused { units: vec![pgen], paused: true });
+        w.run(100);
+        assert_eq!(w.unit(pgen).unwrap().eco_progress, 0);
+        w.issue(0, Command::SetBuildPaused { units: vec![pgen], paused: false });
+        w.run(100);
+        assert_eq!(w.unit(pgen).unwrap().eco_progress, 100 * 2000);
+    }
+
+    /// Phase 197: an in-place upgrade restarts at rank 0; a gifted building keeps its
+    /// rank. (Wreck rebuilds spawn fresh units, which start at 0 by construction.)
+    #[test]
+    fn phase197_upgrade_resets_and_gift_keeps_rank() {
+        let mut w = test_world(197);
+        w.set_options(GameOptions { eco_ranks: true, ..Default::default() });
+        let fac = w.spawn_unit(0, "RF", (60 * SCALE, 60 * SCALE)).unwrap();
+        let pgen = w.spawn_unit(0, "RP", (70 * SCALE, 60 * SCALE)).unwrap();
+        for id in [fac, pgen] {
+            let u = w.units.get_mut(&id).unwrap();
+            u.eco_rank = 3;
+            u.eco_progress = 12345;
+        }
+        // Factory RF -> RF2 is an in-place upgrade (synthetic catalog).
+        w.complete_upgrade(fac, "RF2");
+        let u = w.unit(fac).unwrap();
+        assert_eq!((u.eco_rank, u.eco_progress), (0, 0), "new building, new rank");
+        // Gifts go to allies: put both armies on one team, then hand the building over.
+        w.armies[1].team = 0;
+        w.give_units(0, &[pgen], 1);
+        let u = w.unit(pgen).unwrap();
+        assert_eq!((u.army, u.eco_rank, u.eco_progress), (1, 3, 12345), "gift keeps the rank");
     }
 
     #[test]

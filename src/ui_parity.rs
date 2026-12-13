@@ -281,12 +281,16 @@ pub fn unit_econ_with(world: &Skirmish, u: &Unit, adj: &AdjState) -> UnitEcon {
     if !u.alive || u.carried_by.is_some() {
         return e;
     }
+    // Phase 197: with the rank option on, production (not the base rate) carries the
+    // building's rank bonus, exactly as `step_income` credits it.
+    let rank_pct = if world.options().eco_ranks { crate::skirmish::eco_rank_bonus_pct(u.eco_rank) } else { 0 };
+    let ranked = |milli_per_tick: i64| milli_per_tick * (100 + rank_pct) / 100;
     if u.eco[0] > 0 && (!u.maint_stalled || u.role == Role::Extractor) {
-        e.mass_in += per_s(AdjState::scale_prod(u.eco[0], adj.mass_prod_ppm));
+        e.mass_in += per_s(ranked(AdjState::scale_prod(u.eco[0], adj.mass_prod_ppm)));
         e.mass_in_base += per_s(u.eco[0]);
     }
     if u.eco[1] > 0 {
-        e.energy_in += per_s(AdjState::scale_prod(u.eco[1], adj.energy_prod_ppm));
+        e.energy_in += per_s(ranked(AdjState::scale_prod(u.eco[1], adj.energy_prod_ppm)));
         e.energy_in_base += per_s(u.eco[1]);
     }
     let maint_m_base = u.maint_eco[0] + (-u.eco[0]).max(0);
@@ -725,6 +729,9 @@ pub struct UnitView {
     pub hold: Option<(i64, i64)>,
     pub vet_level: u8,
     pub kills: u32,
+    /// Phase 197: economy rank of a ranked building `(rank, bonus %, progress 0..1 to
+    /// the next rank)`; `None` when the option is off or the building never ranks.
+    pub eco_rank: Option<(u8, i64, f32)>,
     /// Kills needed for the next veterancy level (`None` at the top).
     pub vet_next: Option<u32>,
     /// Kills at the current level's threshold (bar start).
@@ -881,6 +888,18 @@ impl UnitView {
         let missiles = (u.role == Role::MissileSilo || u.enh.missile.is_some()).then_some(u.silo_missiles);
         let adj_links = unit_adjacency_links(world, id);
         let adj_line = format_unit_adj_line(&u.adj, &adj_links);
+        // Phase 197: rank view of a ranked economy building.
+        let eco_rank = if world.options().eco_ranks {
+            t.and_then(|t| t.eco_rank_rate()).map(|(mpt, ept)| {
+                let frac = match crate::skirmish::eco_rank_threshold(mpt + ept, u.eco_rank) {
+                    Some(th) if th > 0 => (u.eco_progress as f32 / th as f32).clamp(0.0, 1.0),
+                    _ => 1.0,
+                };
+                (u.eco_rank, crate::skirmish::eco_rank_bonus_pct(u.eco_rank), frac)
+            })
+        } else {
+            None
+        };
         let adj_details =
             if adj_links.is_empty() { Vec::new() } else { crate::adjacency_view::unit_view_lines(world, id) };
         Some(Self {
@@ -897,6 +916,7 @@ impl UnitView {
             hold,
             vet_level: u.vet_level,
             kills: u.vet_kills,
+            eco_rank,
             vet_next,
             vet_prev,
             dps_surface: dps_surface as f32,
@@ -916,6 +936,20 @@ impl UnitView {
             missiles,
             selection_count,
         })
+    }
+
+    /// Phase 197: selection-panel line of the economy rank
+    /// (`ECO RANK II  +10%  NEXT 62%`), empty without a rank view.
+    pub fn eco_rank_line(&self) -> String {
+        match self.eco_rank {
+            Some((rank, pct, frac)) => {
+                let lbl = crate::loc::tr("hud.uv.eco_rank", "ECO RANK {r}  +{p}%  NEXT {n}%");
+                lbl.replace("{r}", &rank.to_string())
+                    .replace("{p}", &pct.to_string())
+                    .replace("{n}", &format!("{:.0}", frac * 100.0))
+            }
+            None => String::new(),
+        }
     }
 
     /// Veterancy bar fill in `[0, 1]` (1 at max level).

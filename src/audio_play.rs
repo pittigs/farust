@@ -2742,6 +2742,10 @@ impl GameAudio {
             SimEvent::UpgradeComplete { pos, .. } => {
                 self.play("GLB_Enhance_Stop", SPEC_ENHANCE, Some(to_world(pos.0, pos.1, pos.2)), 1.0);
             }
+            // Phase 197: a soft completion cue at the building that ranked up.
+            SimEvent::EcoRankUp { pos, .. } => {
+                self.play("GLB_Enhance_Stop", SPEC_ENHANCE, Some(to_world(pos.0, pos.1, pos.2)), 0.7);
+            }
             SimEvent::Teleported { to, .. } => {
                 self.trace_event = "teleport".to_string();
                 self.play_first(
