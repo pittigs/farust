@@ -145,7 +145,9 @@ impl Shape {
             Shape::Ship => (dx / (w * 0.5)).powi(2) + ((py - h) / h).powi(2) <= 1.0,
             Shape::Sub => dx <= (w * 0.5) * ((h - py) / (h * 0.5)).min(1.0) + 0.3,
             Shape::Factory | Shape::Structure => true,
-            Shape::Commander => dx + dy <= w * 0.5 + 2.6,
+            // Phase 191: a standing figure (head, shoulders with arms, two legs). The old
+            // octagon read as FA's own experimental symbol next to FA's commander figure.
+            Shape::Commander => commander_mask(px / w, py / h),
             Shape::Experimental => dx * dx + dy * dy <= (w * 0.5) * (w * 0.5),
             Shape::Strategic => dx + dy <= w * 0.5,
         }
@@ -189,11 +191,14 @@ pub(crate) enum Glyph {
     Bomb,
     Wall,
     FerryPoint,
+    /// Phase 191: network / control-field node (Bloom root nodes, Lattice pylons and hubs,
+    /// mobile field nodes and relays): a square ring around a hub dot.
+    Node,
     Generic,
 }
 
 impl Glyph {
-    pub(crate) const ALL: [Glyph; 22] = [
+    pub(crate) const ALL: [Glyph; 23] = [
         Glyph::DirectFire,
         Glyph::Artillery,
         Glyph::AntiAir,
@@ -215,6 +220,7 @@ impl Glyph {
         Glyph::Bomb,
         Glyph::Wall,
         Glyph::FerryPoint,
+        Glyph::Node,
         Glyph::Generic,
     ];
 
@@ -241,6 +247,7 @@ impl Glyph {
             Glyph::Bomb => "bomb",
             Glyph::Wall => "wall",
             Glyph::FerryPoint => "ferrypoint",
+            Glyph::Node => "node",
             Glyph::Generic => "generic",
         }
     }
@@ -272,6 +279,7 @@ impl Glyph {
             Glyph::Naval => &[".#...", "#.#.#", "...#."],
             Glyph::Bomb => &["#####", ".###.", "..#.."],
             Glyph::FerryPoint => &["#", "#"],
+            Glyph::Node => &["#####", "#...#", "#.#.#", "#...#", "#####"],
             Glyph::Wall | Glyph::Generic => &[],
         }
     }
@@ -419,6 +427,90 @@ pub(crate) fn catalog_icon_names(catalog: &crate::skirmish::Catalog) -> BTreeMap
     catalog.types.iter().map(|(id, t)| (id.clone(), icon_name_for(t, cats.get(&id.to_ascii_uppercase())))).collect()
 }
 
+/// Phase 191: symbol audit of the content (non-FA) units: every path that draws a content
+/// unit's symbol (the far-zoom / minimap atlas name, classified with blueprint categories,
+/// and the panel / build-card symbol, classified without) must give the experimental shape
+/// only to experimentals and the no-glyph ("generic") symbol only to commanders and
+/// experimentals (FA marks those two by shape alone).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct SymbolAudit {
+    pub content_units: usize,
+    pub experimental: usize,
+    pub commander: usize,
+    /// `id: path name -> why` for every wrong symbol.
+    pub wrong: Vec<String>,
+    /// Pixel overlap (IoU, 0..1) of the commander and experimental silhouettes at rest.
+    pub commander_vs_experimental_iou: f32,
+}
+
+/// Whether `spec` is a wrong symbol for `t` (see [`SymbolAudit`]).
+fn wrong_symbol(t: &UnitType, cats: Option<&BTreeSet<String>>, spec: IconSpec) -> Option<&'static str> {
+    let experimental = t.role == Role::Experimental || cats.is_some_and(|c| c.contains("EXPERIMENTAL"));
+    if spec.shape == Shape::Experimental && !experimental {
+        Some("experimental symbol on a non-experimental unit")
+    } else if experimental && spec.shape != Shape::Experimental {
+        Some("experimental drawn without the experimental symbol")
+    } else if spec.glyph == Glyph::Generic && !matches!(spec.shape, Shape::Commander | Shape::Experimental) {
+        Some("generic symbol (no role glyph)")
+    } else {
+        None
+    }
+}
+
+/// Pixel IoU of two shapes' rest fills (both drawn without glyph or bars).
+pub(crate) fn silhouette_iou(a: Shape, b: Shape) -> f32 {
+    let mask = |s: Shape| render(IconSpec { shape: s, glyph: Glyph::Generic, tier: 0 }, IconState::Rest);
+    let (ia, ib) = (mask(a), mask(b));
+    let (w, h) = (ia.width.max(ib.width) as i32, ia.height.max(ib.height) as i32);
+    let at = |img: &RgbaImage, x: i32, y: i32| {
+        // Centre both images in the common box.
+        let (ox, oy) = ((w - img.width as i32) / 2, (h - img.height as i32) / 2);
+        let (lx, ly) = (x - ox, y - oy);
+        (0..img.width as i32).contains(&lx) && (0..img.height as i32).contains(&ly) && {
+            // Army-coloured fill only (the 1 px ink outline blurs every shape into a blob).
+            let i = ((ly * img.width as i32 + lx) * 4) as usize;
+            img.pixels[i + 3] > 0 && img.pixels[i] >= FILL_SHADE && img.pixels[i] < WHITE
+        }
+    };
+    let (mut inter, mut union) = (0u32, 0u32);
+    for y in 0..h {
+        for x in 0..w {
+            let (pa, pb) = (at(&ia, x, y), at(&ib, x, y));
+            inter += u32::from(pa && pb);
+            union += u32::from(pa || pb);
+        }
+    }
+    if union == 0 { 1.0 } else { inter as f32 / union as f32 }
+}
+
+/// Runs the [`SymbolAudit`] over `catalog`'s content units.
+pub(crate) fn symbol_audit(catalog: &crate::skirmish::Catalog) -> SymbolAudit {
+    let cats = content_categories(catalog);
+    let mut a = SymbolAudit {
+        commander_vs_experimental_iou: silhouette_iou(Shape::Commander, Shape::Experimental),
+        ..SymbolAudit::default()
+    };
+    for (id, t) in catalog.types.iter().filter(|(id, _)| !is_fa_style_id(id)) {
+        a.content_units += 1;
+        let c = cats.get(&id.to_ascii_uppercase());
+        let atlas_name = icon_name_for(t, c);
+        let panel = classify(t, None);
+        if let Some(spec) = parse_name(&atlas_name) {
+            a.experimental += usize::from(spec.shape == Shape::Experimental);
+            a.commander += usize::from(spec.shape == Shape::Commander);
+            if let Some(why) = wrong_symbol(t, c, spec) {
+                a.wrong.push(format!("{id}: map/minimap {atlas_name}: {why}"));
+            }
+        } else {
+            a.wrong.push(format!("{id}: map/minimap {atlas_name}: not a symbol name"));
+        }
+        if let Some(why) = wrong_symbol(t, None, panel) {
+            a.wrong.push(format!("{id}: panel {}: {why}", panel.stem()));
+        }
+    }
+    a
+}
+
 /// Upper-case `Categories` of a blueprint root.
 pub(crate) fn blueprint_categories(root: &crate::blueprint::Value) -> BTreeSet<String> {
     root.get("Categories")
@@ -449,6 +541,10 @@ pub(crate) fn classify(t: &UnitType, cats: Option<&BTreeSet<String>>) -> IconSpe
         Shape::Commander
     } else if t.role == Role::Experimental || has("EXPERIMENTAL") {
         Shape::Experimental
+    } else if mobile_factory(t, cats) {
+        // Phase 191: Rustborn's deployable crawler / skyhook / barge factories are the
+        // faction's factories; they read as factories, not as a generic land / air / ship.
+        Shape::Factory
     } else if structure {
         if has("FACTORY") || matches!(t.role, Role::Factory | Role::AirFactory | Role::NavalFactory) {
             Shape::Factory
@@ -547,6 +643,19 @@ pub(crate) fn classify(t: &UnitType, cats: Option<&BTreeSet<String>>) -> IconSpe
         || t.radar_radius > 0
     {
         Glyph::Intel
+    } else if has("NETWORKNODE")
+        || t.role == Role::NetworkNode
+        || t.ext.layer.field.field_radius > 0
+        || (t.ext.layer.field.needs_field && t.weapons.is_empty() && !structure)
+    {
+        // Phase 191: root / control-field nodes and field relays.
+        Glyph::Node
+    } else if mobile && t.weapons.is_empty() && t.ext.salv.hold_cap > 0 {
+        // Phase 191: salvage haulers carry reclaim.
+        Glyph::Transport
+    } else if mobile && t.weapons.is_empty() && t.ext.layer.spore_radius > 0 {
+        // Phase 191: spore carriers conceal (counter-intelligence).
+        Glyph::CounterIntel
     } else {
         Glyph::Generic
     };
@@ -557,6 +666,21 @@ pub(crate) fn classify(t: &UnitType, cats: Option<&BTreeSet<String>>) -> IconSpe
         t.tier.clamp(1, 3)
     };
     IconSpec { shape, glyph, tier }
+}
+
+/// Phase 191: a mobile (deployable) factory of a content faction: `FACTORY` with `DEPLOYABLE`
+/// / `MOBILE`, or without categories a factory role that moves. FA's mobile factories are
+/// experimentals or carriers and keep their own icons.
+fn mobile_factory(t: &UnitType, cats: &BTreeSet<String>) -> bool {
+    if is_fa_style_id(&t.id) {
+        return false;
+    }
+    let factory_role = matches!(t.role, Role::Factory | Role::AirFactory | Role::NavalFactory);
+    if cats.is_empty() {
+        factory_role && t.speed_per_tick > 0
+    } else {
+        cats.contains("FACTORY") && (cats.contains("DEPLOYABLE") || cats.contains("MOBILE"))
+    }
 }
 
 /// Grey levels of FA's convention: `0x80` = army colour under the overlay tint.
@@ -769,6 +893,22 @@ pub(crate) fn assign_callsigns(types: &[&UnitType]) -> std::collections::BTreeMa
 /// Phase 149: normalised shape test (`u, v` in `0..=1` over the shape box),
 /// mirroring [`Shape::inside`] so a symbol can be rasterised directly at any
 /// pixel size instead of scaling the small strategic bitmap.
+/// Phase 191: the commander figure in normalised shape coordinates (`u` right, `v` down, both
+/// 0..1): a head, a shoulder bar with hanging arms, a torso and two legs. Original pictogram;
+/// it must not read as a disc (FA draws experimentals as a disc).
+fn commander_mask(u: f32, v: f32) -> bool {
+    if !(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v) {
+        return false;
+    }
+    let x = (u - 0.5).abs();
+    let head = v <= 0.24 && x <= 0.15;
+    let shoulders = (0.26..=0.42).contains(&v) && x <= 0.5;
+    let torso = (0.26..=0.66).contains(&v) && x <= 0.24;
+    let arms = (0.26..=0.60).contains(&v) && (0.36..=0.5).contains(&x);
+    let legs = v >= 0.66 && (0.06..=0.24).contains(&x);
+    head || shoulders || torso || arms || legs
+}
+
 fn inside_norm(shape: Shape, u: f32, v: f32) -> bool {
     if !(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v) {
         return false;
@@ -783,7 +923,7 @@ fn inside_norm(shape: Shape, u: f32, v: f32) -> bool {
         Shape::Ship => dx * dx + (1.0 - v) * (1.0 - v) * 4.0 <= 1.05,
         Shape::Sub => dx <= ((0.5 - v) * 2.0).clamp(0.0, 1.0) + 0.05,
         Shape::Factory | Shape::Structure => true,
-        Shape::Commander => dx + dy <= 1.35,
+        Shape::Commander => commander_mask(u, v),
         Shape::Experimental => dx * dx + dy * dy <= 1.0,
         Shape::Strategic => dx + dy <= 1.0,
     }
@@ -1037,5 +1177,67 @@ mod tests {
         assert!(is_fa_style_id("XSB2301"));
         assert!(!is_fa_style_id("bloom_briar"));
         assert!(!is_fa_style_id("uel010"));
+    }
+}
+
+#[cfg(test)]
+mod phase191_tests {
+    use super::*;
+
+    fn content_catalog() -> crate::skirmish::Catalog {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("content/farust-content");
+        let m = crate::mods::Mod::load_dir(&dir).expect("bundled content package");
+        crate::skirmish::Catalog::from_roots_with_mods(
+            std::path::Path::new("/nonexistent"),
+            crate::faction::tests::synthetic_fa_roots(),
+            &[m],
+        )
+        .expect("content catalog")
+    }
+
+    /// Phase 191: no content unit resolves to the experimental symbol (or a symbol without a
+    /// role glyph) unless it is an experimental (or commander), on the map / minimap and in the
+    /// panels; and the commander figure no longer reads as a disc.
+    #[test]
+    fn no_content_unit_draws_the_experimental_or_generic_symbol_wrongly() {
+        let a = symbol_audit(&content_catalog());
+        assert!(a.content_units >= 194, "{}", a.content_units);
+        assert!(a.wrong.is_empty(), "{:#?}", a.wrong);
+        assert_eq!(a.experimental, 3, "one experimental per content faction");
+        assert_eq!(a.commander, 3, "one commander per content faction");
+        assert!(a.commander_vs_experimental_iou < 0.65, "{}", a.commander_vs_experimental_iou);
+    }
+
+    #[test]
+    fn wrong_symbols_are_detected() {
+        let cat = content_catalog();
+        let tank = cat.types.get("BLOOM_THORNBACK").or_else(|| cat.types.values().find(|t| t.role == Role::Mobile));
+        let tank = tank.expect("a mobile content unit");
+        let exp = IconSpec { shape: Shape::Experimental, glyph: Glyph::Generic, tier: 0 };
+        assert!(wrong_symbol(tank, None, exp).is_some());
+        let generic = IconSpec { shape: Shape::Land, glyph: Glyph::Generic, tier: 1 };
+        assert!(wrong_symbol(tank, None, generic).is_some());
+        let ok = IconSpec { shape: Shape::Land, glyph: Glyph::DirectFire, tier: 1 };
+        assert!(wrong_symbol(tank, None, ok).is_none());
+    }
+
+    #[test]
+    fn mobile_factories_and_nodes_get_their_role() {
+        let cat = content_catalog();
+        let names = catalog_icon_names(&cat);
+        let want = [
+            ("RUSTBORN_LAND_CRAWLER_T1", "farust_factory1_land"),
+            ("RUSTBORN_SKYHOOK_T2", "farust_factory2_air"),
+            ("RUSTBORN_BARGE_T3", "farust_factory3_naval"),
+            ("RUSTBORN_HAULER", "farust_land1_transport"),
+            ("BLOOM_ROOT_NODE", "farust_structure1_node"),
+            ("LATTICE_NODE_PYLON", "farust_structure1_node"),
+            ("BLOOM_SPORE_BEARER", "farust_land2_counterintel"),
+            ("BLOOM_GARDENER", "farust_commander_generic"),
+            ("BLOOM_WANDERING_GROVE", "farust_experimental_generic"),
+        ];
+        for (id, name) in want {
+            assert_eq!(names.get(id).map(String::as_str), Some(name), "{id}");
+        }
     }
 }

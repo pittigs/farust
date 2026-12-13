@@ -797,7 +797,7 @@ fn draw_detail_content(c: &mut Canvas, player: &PlayerReport, tab: AnalysisTab, 
         AnalysisTab::Summary => {
             let s = &player.summary;
             let f1 = |v: i64| format!("{:.1}", v as f64 / SCALE as f64);
-            let lines = [
+            let mut lines = vec![
                 fmt_loc(
                     &tr("coach.sum.mass", "Mass: +{c} collected · {s} spent · {w} wasted"),
                     &[
@@ -852,6 +852,21 @@ fn draw_detail_content(c: &mut Canvas, player: &PlayerReport, tab: AnalysisTab, 
                     ],
                 ),
             ];
+            // Phase 195: team sharing, only when this army gave or received anything.
+            if s.mass_given + s.mass_received + s.energy_given + s.energy_received > 0 {
+                lines.push(fmt_loc(
+                    &tr(
+                        "coach.sum.sharing",
+                        "Team sharing: gave mass {gm}, energy {ge} · received mass {rm}, energy {re}",
+                    ),
+                    &[
+                        ("gm", &s.mass_given.to_string()),
+                        ("ge", &s.energy_given.to_string()),
+                        ("rm", &s.mass_received.to_string()),
+                        ("re", &s.energy_received.to_string()),
+                    ],
+                ));
+            }
             // Phase 170 (U-12): wrapped, not shortened.
             let mut y = panel.y + 68.0;
             for line in &lines {

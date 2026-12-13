@@ -26,8 +26,9 @@ farust ai-arena --maps SCMP_001 --seeds 2 --matchups hard:normal,normal:easy
 
 Victory conditions and modes: `--victory assassination|supremacy|annihilation|sandbox`,
 `--mode ID` (`farust modes` lists `data/modes/`). AI levels: `easy`, `normal`, `hard`,
-`adaptive`, plus the frozen `hard52` / `hard19`; `--ai-plan NAME` forces a strategy
-(`farust ai-plans --list`).
+`adaptive`, `fortress` (Phase 199: builds layered defences, then pushes with a banked
+army and a creeping artillery line), plus the frozen `hard52` / `hard19`; `--ai-plan NAME`
+forces a strategy (`farust ai-plans --list`).
 
 ## Replays, saves and analysis
 
@@ -139,6 +140,7 @@ farust balance-parity --quick ; farust faction-balance --faction uef --vs cybran
 farust balance-patch run balance/samples/sample-striker-v1.0.0 [--synthetic]   # patch -> harness -> self-play -> notes (docs/BALANCE-PATCHES.md)
 farust balance-patch season balance/seasons/sample-season.toml RESULTS... [--arm-of MATCH_ID]
 farust ai-report --quick ; farust ai-tune eval hard hard52 --maps SCMP_003 --seeds 101-110
+farust fortress-report --seeds 1,2,3 --opponents hard,normal --base-report   # Fortress AI vs others (Phase 199; --synthetic, --team)
 farust mapgen-check --seeds 1-10 --sizes 5,10 ; farust soak --minutes 30
 farust playthrough                                        # every menu flow, scripted
 farust loc-lint --strict --max 0                          # hard-coded UI strings in text-drawing files

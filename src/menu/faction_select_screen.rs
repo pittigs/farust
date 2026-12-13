@@ -350,6 +350,47 @@ impl MenuState {
         c.footer_status(&f, &self.status, if self.status_err { theme::bad() } else { theme::DIM });
     }
 
+    /// Phase 191: enables every mod of `mods` that provides `def` (the bundled package for the
+    /// Bloom / Rustborn / Lattice) and persists it: `mods::enable_in_settings` on the settings
+    /// file plus this menu's settings, so the faction is still there next session and a saved
+    /// setup that names it is not turned into another faction.
+    pub(super) fn enable_faction_mods(
+        &mut self,
+        def: &FactionDef,
+        mods: &[crate::mods::Mod],
+    ) -> Result<Vec<String>, String> {
+        let crate::faction::FactionSource::Mod { uid, .. } = &def.source else {
+            return Ok(Vec::new());
+        };
+        let mut added = Vec::new();
+        for m in mods.iter().filter(|m| m.uid.eq_ignore_ascii_case(uid)) {
+            let fallback = m.dir.as_ref().map_or_else(|| m.uid.clone(), |d| d.display().to_string());
+            let spec = crate::mods::canonical_spec_for(m, &fallback);
+            let already = self.settings.mods.iter().any(|e| {
+                e.eq_ignore_ascii_case(&spec)
+                    || e.eq_ignore_ascii_case(&m.uid)
+                    || crate::mods::resolve(e).is_ok_and(|em| em.uid.eq_ignore_ascii_case(&m.uid))
+            });
+            if already {
+                continue;
+            }
+            if let Some(path) = self.settings_file.clone() {
+                crate::mods::enable_in_settings(&spec, &path).map_err(|e| format!("{}: {e}", m.name))?;
+            }
+            self.settings.mods.push(spec.clone());
+            added.push(spec);
+        }
+        if !added.is_empty() {
+            self.draft.mods = self.settings.mods.clone();
+            #[cfg(not(test))]
+            {
+                settings::set_active(Some(self.settings.clone()));
+                crate::mods::set_runtime_enabled(self.settings.mods.clone());
+            }
+        }
+        Ok(added)
+    }
+
     pub(super) fn faction_select_relative(&mut self, delta: i32) -> MenuEvent {
         let len = self.factions.factions.len();
         if len == 0 {
@@ -382,13 +423,16 @@ impl MenuState {
                 if let Some(fa_idx) = FACTION_KEYS.iter().position(|k| *k == def.key) {
                     self.settings.default_faction = fa_idx;
                 } else {
-                    #[cfg(not(test))]
+                    // Phase 191: enable the faction's package and keep it enabled (saved to
+                    // settings.ini like the mod manager does; before, it only lasted the session).
+                    let mods = crate::faction::mods_with_content(None);
+                    if let Err(e) = self.enable_faction_mods(&def, &mods) {
+                        self.set_status(e, true);
+                    }
+                    if let Some(ref mut lob) = self.lobby
+                        && let Ok(defs) = crate::faction::registry(&mods)
                     {
-                        let mods = crate::faction::mods_with_content(None);
-                        if !mods.is_empty() {
-                            crate::mods::set_active_mods(mods);
-                            let _ = crate::faction::active_lobby_entries();
-                        }
+                        lob.refresh_factions(crate::faction::lobby_entries(&defs));
                     }
                 }
                 if let Some(ref mut lob) = self.lobby {

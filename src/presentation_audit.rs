@@ -114,6 +114,8 @@ pub struct PresentationReport {
     pub units: Vec<UnitPresentationAudit>,
     pub fa_install: bool,
     pub fa_sounds: bool,
+    /// Phase 191: content-unit symbol audit (experimental / generic misuse).
+    pub symbols: crate::strategic_icons::SymbolAudit,
 }
 
 #[cfg(test)]
@@ -441,7 +443,8 @@ pub fn audit_loaded(
         });
     }
 
-    PresentationReport { factions: factions_out, units: all_units, fa_install, fa_sounds }
+    let symbols = crate::strategic_icons::symbol_audit(catalog);
+    PresentationReport { factions: factions_out, units: all_units, fa_install, fa_sounds, symbols }
 }
 
 /// Runs the full presentation coverage audit against `game_dir` and `content_dir`.
@@ -570,7 +573,13 @@ pub fn cmd_presentation(args: &[String]) -> Result<(), String> {
                 f.missing.len(),
             ));
         }
-        out.push_str("]}");
+        out.push_str(&format!(
+            "],\"symbols\":{{\"content_units\":{},\"experimental\":{},\"commander\":{},\"wrong\":{}}}}}",
+            rep.symbols.content_units,
+            rep.symbols.experimental,
+            rep.symbols.commander,
+            rep.symbols.wrong.len()
+        ));
         println!("{out}");
     } else {
         println!(
@@ -646,6 +655,20 @@ pub fn cmd_presentation(args: &[String]) -> Result<(), String> {
                 );
             }
         }
+        // Phase 191: no content unit may draw the experimental symbol (or a symbol without a
+        // role glyph) unless it is an experimental (commander).
+        let sy = &rep.symbols;
+        println!(
+            "symbols: {} content units, experimental symbol on {} (experimentals only), commander figure on {}, wrong {}, commander vs experimental silhouette overlap {:.0} %",
+            sy.content_units,
+            sy.experimental,
+            sy.commander,
+            sy.wrong.len(),
+            sy.commander_vs_experimental_iou * 100.0
+        );
+        for w in &sy.wrong {
+            println!("  wrong symbol: {w}");
+        }
         if show_missing {
             for f in &rows {
                 for m in &f.missing {
@@ -662,6 +685,9 @@ pub fn cmd_presentation(args: &[String]) -> Result<(), String> {
         .collect();
     if !failed.is_empty() {
         return Err(format!("original faction presentation coverage below 100%: {}", failed.join(", ")));
+    }
+    if !rep.symbols.wrong.is_empty() {
+        return Err(format!("{} content units draw a wrong strategic symbol", rep.symbols.wrong.len()));
     }
     Ok(())
 }

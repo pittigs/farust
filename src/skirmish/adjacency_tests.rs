@@ -158,6 +158,7 @@ fn make_adj_catalog() -> crate::skirmish::Catalog {
             energy_required: req * SCALE,
             energy_drain_per_tick: drain * SCALE / TICK_HZ as i64,
             energy_charge_first: false,
+            fire: crate::skirmish::FireModel::default(),
         }];
         a
     };

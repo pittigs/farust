@@ -804,6 +804,7 @@ pub const FA_KEYS: &[&str] = &[
     "NewBuildRate",
     "NewDamageMod",
     "NewDamageRadius",
+    "NewDamageRadiusMod",
     "NewHealth",
     "NewJammerRadius",
     "NewMaxRadius",
@@ -873,6 +874,20 @@ pub const FA_KEYS: &[&str] = &[
     "WeaponCategory",
     "Winged",
     "ZephyrDamageMod",
+    // Phase 193: artillery ballistics, spread, MinRadius, unpacking, missile physics, stun tiers.
+    "Acceleration",
+    "BallisticArc",
+    "FiringRandomness",
+    "InitialSpeed",
+    "MinRadius",
+    "MuzzleVelocityReduceDistance",
+    "TargetAllow",
+    "TrackTarget",
+    "WeaponRepackTimeout",
+    "WeaponUnpackAnimation",
+    "WeaponUnpackAnimationRate",
+    "WeaponUnpackLocksMotion",
+    "WeaponUnpacks",
 ];
 
 /// Generic sub-keys of farust blocks (documented in their block's value column) and literals the
@@ -1013,7 +1028,7 @@ pub const ENHANCEMENT_FIELDS: &[Field] = &[
         "FA keys, translated to one permanent buff (`NewHealth` adds max health).",
     ),
     f(
-        "NewMaxRadius, NewRateOfFire, NewDamageRadius, ZephyrDamageMod / NewDamageMod / AdditionalDamage",
+        "NewMaxRadius, NewRateOfFire, NewDamageRadius / NewDamageRadiusMod, ZephyrDamageMod / NewDamageMod / AdditionalDamage",
         "numbers",
         "FA keys on the primary (first) weapon: new range, new shots per second, splash, added damage.",
     ),

@@ -52,6 +52,20 @@ pub struct ScoreRow {
     pub energy_collected: i64,
     pub energy_spent: i64,
     pub apm: f64,
+    /// Phase 195: team sharing totals `[mass, energy]` (whole units), from the sim's own
+    /// counters (`Skirmish::team_shares`), so replays and observers see the same numbers.
+    pub shared_given: [i64; 2],
+    pub shared_received: [i64; 2],
+    /// Phase 197: whole resources credited by economy rank bonuses this match.
+    pub rank_gain_mass: i64,
+    pub rank_gain_energy: i64,
+}
+
+impl ScoreRow {
+    /// Whether this army gave or received anything through team sharing.
+    pub fn shared_any(&self) -> bool {
+        self.shared_given.iter().chain(&self.shared_received).any(|v| *v > 0)
+    }
 }
 
 /// Graph selector.
@@ -202,6 +216,9 @@ impl ScoreSampler {
             .enumerate()
             .map(|(i, a)| {
                 let t = self.totals.get(i).cloned().unwrap_or_default();
+                let ts = world.team_shares();
+                let (gm, rm) = ts.totals(a.id, crate::skirmish::team_share::SHARE_MASS);
+                let (ge, re) = ts.totals(a.id, crate::skirmish::team_share::SHARE_ENERGY);
                 ScoreRow {
                     army: a.id,
                     name: a.name.clone(),
@@ -215,6 +232,10 @@ impl ScoreSampler {
                     energy_collected: t.energy_collected / SCALE,
                     energy_spent: t.energy_spent / SCALE,
                     apm: t.actions as f64 / minutes,
+                    shared_given: [gm / SCALE, ge / SCALE],
+                    shared_received: [rm / SCALE, re / SCALE],
+                    rank_gain_mass: a.eco_rank_gain_mass / SCALE,
+                    rank_gain_energy: a.eco_rank_gain_energy / SCALE,
                 }
             })
             .collect()

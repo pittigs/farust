@@ -62,6 +62,8 @@ pub enum Action {
     ToggleRepeat,
     /// Phase 70: lend the selected units to the co-op partner / nearest ally.
     GiveToAlly,
+    /// Phase 195: open / close the team resource sharing panel.
+    TeamShare,
     Pause,
     SpeedUp,
     SpeedDown,
@@ -228,11 +230,12 @@ fn build_table() -> Vec<ActionInfo> {
         (A::ProduceArtillery, "produce_arty", "Produce artillery (Shift x5)", Shift, "U"),
         (A::OverchargeNearest, "overcharge_nearest", "Overcharge nearest enemy", Shift, "O"),
         (A::UnloadMode, "unload", "Transport unload mode", Shift, "L"),
-        (A::Enhance, "enhance", "Start selected enhancement", Exact, "K"),
-        (A::EnhanceCycle, "enhance_cycle", "Cycle enhancement choice", Exact, "Shift+K"),
+        (A::Enhance, "enhance", "Upgrades panel / install chosen upgrade", Exact, "K"),
+        (A::EnhanceCycle, "enhance_cycle", "Choose next upgrade", Exact, "Shift+K"),
         (A::ToggleShield, "toggle_shield", "Toggle shields", Shift, "X"),
         (A::ToggleRepeat, "toggle_repeat", "Toggle factory repeat", Shift, "Z,Ctrl+R"),
         (A::GiveToAlly, "give_ally", "Give selected units to your ally (co-op)", Exact, "Ctrl+Shift+G"),
+        (A::TeamShare, "team_share", "Team resource sharing panel", Exact, "Ctrl+Shift+T"),
         (A::Pause, "pause", "Pause", Shift, "Space"),
         (A::SpeedUp, "speed_up", "Game speed +", Shift, "Equal,NumpadAdd"),
         (A::SpeedDown, "speed_down", "Game speed -", Shift, "Minus,NumpadSubtract"),
@@ -968,6 +971,7 @@ impl KeyGroup {
             | A::RangeOverlay
             | A::PingWheel
             | A::TransmissionLog
+            | A::TeamShare
             | A::HotkeyOverlay => KeyGroup::Ui,
         }
     }
@@ -1282,6 +1286,7 @@ mod tests {
             A::ToggleShield,
             A::ToggleRepeat,
             A::GiveToAlly,
+            A::TeamShare,
             A::Pause,
             A::SpeedUp,
             A::SpeedDown,
@@ -1346,6 +1351,7 @@ mod tests {
                 A::BuildPointDefense | A::BuildRadar | A::ProduceEngineer | A::ProduceTank | A::ProduceBot => {}
                 A::ProduceArtillery | A::OverchargeNearest | A::UnloadMode | A::Enhance | A::EnhanceCycle => {}
                 A::ToggleShield | A::ToggleRepeat | A::GiveToAlly | A::Pause | A::SpeedUp | A::SpeedDown => {}
+                A::TeamShare => {}
                 A::ToggleAi | A::ToggleFog | A::ToggleProfiler | A::OrderMove | A::OrderPatrol => {}
                 A::OrderAssist | A::OrderGuard | A::OrderRepair | A::OrderReclaim | A::OrderLoad => {}
                 A::OrderOvercharge | A::OrderLaunchMissile | A::CardNextTab | A::HotbuildFactory => {}

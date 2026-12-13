@@ -125,7 +125,10 @@ const ADAPTIVE_DOWN_HYSTERESIS: u8 = 2;
 /// keeps the slot open. The lobby `Hello` is followed by the client's fingerprint
 /// (`ClientRequest::DataFingerprint`) and lobby peers carry the names of differing archives.
 /// Sim rules unchanged.
-pub const PROTOCOL_VERSION: u32 = 31;
+/// v32 (Phase 195): `Command::SetShare` (command tag 38, team resource sharing); sim rules v37.
+/// v33 (Phase 197): the handshake and the lobby state carry the economy-rank option
+/// (`GameOptions::eco_ranks`) after the share condition; sim rules v38.
+pub const PROTOCOL_VERSION: u32 = 33;
 /// The host's army (star-topology relay); only it may change the game speed.
 pub const HOST_ARMY: ArmyId = 0;
 /// Sender id of host-generated control messages (`Dropped`).
@@ -472,6 +475,8 @@ pub(crate) fn encode_handshake(h: &Handshake) -> Vec<u8> {
     out.push(h.options.victory.code());
     out.extend_from_slice(&h.options.unit_cap.to_le_bytes());
     out.push(h.options.share.code());
+    // Protocol v33 (Phase 197): economy-rank option.
+    out.push(h.options.eco_ranks as u8);
     match &h.game_mode {
         Some(src) => {
             out.push(1);
@@ -535,7 +540,8 @@ pub(crate) fn decode_handshake(data: &[u8]) -> Result<Handshake, String> {
     let sc = read_u8(data, &mut pos)?;
     let share =
         crate::skirmish::ShareCondition::from_code(sc).ok_or_else(|| format!("unknown share condition {sc}"))?;
-    let options = crate::skirmish::GameOptions { victory, unit_cap, share };
+    let eco_ranks = read_u8(data, &mut pos)? != 0;
+    let options = crate::skirmish::GameOptions { victory, unit_cap, share, eco_ranks };
     let game_mode = match read_u8(data, &mut pos)? {
         0 => None,
         _ => Some(read_str(data, &mut pos)?),
@@ -4031,6 +4037,9 @@ pub(crate) mod tests {
                     queue: false,
                 }),
                 (0, 20) => tank().map(|(_, id)| Command::GiveUnits { units: vec![id], to: 1 }),
+                // Phase 195: team resource shares over lockstep (both directions).
+                (0, 25) => Some(Command::SetShare { to: 1, resource: 1, pct: 30 }),
+                (1, 30) => Some(Command::SetShare { to: 0, resource: 0, pct: 40 }),
                 (1, 40) => Some(Command::Ping { kind: 1, x: 120 * SCALE, y: 120 * SCALE }),
                 (1, 90) => w.units().find(|u| u.army == 1 && u.type_id == "RT").map(|u| Command::Move {
                     units: vec![u.id],
@@ -4118,6 +4127,11 @@ pub(crate) mod tests {
             assert!(lent.pos.x > 80 * SCALE, "army 1 moved it ({})", lent.pos.x);
             assert_eq!(w.units().filter(|u| u.type_id == "RT" && u.army == 0).count(), 1);
             assert!(w.pings().any(|p| p.1 == 1 && p.2 == 1), "army 1's ping reached army {army}");
+            // Phase 195: both peers' share settings and delivered totals are identical (the
+            // commanders' storage is full in this operation, so the shares stay with the givers).
+            let ts = w.team_shares();
+            assert_eq!((ts.pct_of(0, 1, 1), ts.pct_of(1, 0, 0)), (30, 40), "army {army}");
+            assert_eq!(ts.pair_total, w0.team_shares().pair_total, "army {army}");
         }
     }
 
@@ -4540,6 +4554,62 @@ pub(crate) mod tests {
         }
         assert_eq!(peers[0].0.tick(), 90);
         assert_eq!(peers[0].0.state_hash(), peers[1].0.state_hash());
+    }
+
+    /// Phase 199: a Fortress AI slot (state, rings and crew planned on every peer) stays
+    /// in sync over the lockstep loopback, beside a hard one.
+    #[test]
+    fn fortress_ai_slot_stays_in_lockstep() {
+        use crate::skirmish_ai::Difficulty;
+        let hs = handshake(2, 4, 42, 0);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let hs_host = hs.clone();
+        let host_t =
+            std::thread::spawn(move || LockstepHost::accept_players(listener, &hs_host, &mut |_, _| {}).unwrap());
+        let (client, hs_c) = LockstepClient::connect_retry(&addr, Duration::from_secs(10)).unwrap();
+        let host = host_t.join().unwrap();
+        let levels = [(2, Difficulty::Fortress), (3, Difficulty::Hard)];
+        let core_for = |hs: &Handshake| {
+            let w = world(&hs.setups, hs.seed);
+            let mut core = LockstepCore::from_handshake(&w, hs);
+            core.set_ai_levels(&levels);
+            core
+        };
+        let mut peers = vec![
+            (world(&hs.setups, hs.seed), AsyncLockstepBridge::spawn(Box::new(host)), core_for(&hs)),
+            (world(&hs_c.setups, hs_c.seed), AsyncLockstepBridge::spawn(Box::new(client)), core_for(&hs_c)),
+        ];
+        assert_eq!(peers[0].2.shared_ai_difficulty(2), Some(Difficulty::Fortress));
+        for (w, b, core) in &mut peers {
+            for p in core.prime(w) {
+                b.submit(p).unwrap();
+            }
+        }
+        let ticks = 1_500;
+        for _ in 0..ticks {
+            for (w, b, core) in &mut peers {
+                loop {
+                    match core.tick(w) {
+                        TickOutcome::Stalled => {
+                            let (bundle, _) = b.recv_timeout(Duration::from_secs(5)).expect("bundle").expect("ok");
+                            core.receive(bundle).unwrap();
+                        }
+                        TickOutcome::Stepped(pkts) | TickOutcome::Paused(pkts) => {
+                            for p in pkts {
+                                b.submit(p).unwrap();
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+            assert_eq!(peers[0].0.state_hash(), peers[1].0.state_hash(), "desync at tick {}", peers[0].0.tick());
+        }
+        assert_eq!(peers[0].0.tick(), ticks);
+        // The Fortress slot actually played: it owns more than its starting units.
+        let owned = peers[0].0.units().filter(|u| u.army == 2 && u.alive).count();
+        assert!(owned > 3, "fortress slot built nothing ({owned} units)");
     }
 
     // ----- Phase 21 match session -------------------------------------------------------

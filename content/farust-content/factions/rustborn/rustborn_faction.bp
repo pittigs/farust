@@ -16,6 +16,8 @@ FactionBlueprint {
     },
     Category = 'RUSTBORN',
     LobbyOrder = 20,
+    -- Phase 191: construction look (display only, docs/ART_STYLE.md animation sections).
+    ConstructionStyle = 'Scrap',
     Roster = {
         Commander = 'rustborn_foreman',
         Factory = 'rustborn_land_crawler_t1',

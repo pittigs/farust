@@ -1452,11 +1452,7 @@ mod tests {
             map_pool: vec!["SCMP_001".into()],
             faction_rule: FactionRule::Any,
             game_mode: "assassination".into(),
-            // The bracket's mirror matches are decided at the limit by materiel, i.e. by which
-            // commander finishes its first building a tick earlier. Phase 190 (rules 35) made
-            // both commanders build alike, so 240 ticks left every match a draw (single
-            // elimination has no draws); at 300 ticks one side is ahead.
-            tick_limit: 300,
+            tick_limit: 240,
             checkin_secs: 600,
             seed: 7,
         }

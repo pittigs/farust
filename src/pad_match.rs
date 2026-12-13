@@ -63,6 +63,10 @@ pub enum RadialItem {
     Order(OrderKind),
     /// The next page of a long category.
     More,
+    /// Phase 198: the commander's upgrades (opens the enhancement ring and panel).
+    Upgrades,
+    /// Phase 198: one enhancement of the selected commander (queued on pick).
+    Enhancement(String),
 }
 
 /// The open radial menu.
@@ -78,6 +82,8 @@ pub struct Radial {
     pub hover: Option<usize>,
     /// The stick went back to the centre since the last pick (production picks repeat).
     pub rearmed: bool,
+    /// Phase 198: the ring lists the selected commander's enhancements.
+    pub upgrades: bool,
 }
 
 /// The order ring.
@@ -165,10 +171,15 @@ impl Radial {
         let mut groups: Vec<CardGroup> = all.iter().map(|i| i.group).collect();
         groups.sort();
         groups.dedup();
-        // One category: straight to its entries.
-        let category = category.or(if groups.len() == 1 { groups.first().copied() } else { None });
+        // One category: straight to its entries (unless the Upgrades entry is there too).
+        let upgrades = s.upgrades_unit().is_some();
+        let category = category.or(if groups.len() == 1 && !upgrades { groups.first().copied() } else { None });
         let Some(g) = category else {
-            return Some(groups.into_iter().map(RadialItem::Category).collect());
+            let mut out: Vec<RadialItem> = groups.into_iter().map(RadialItem::Category).collect();
+            if upgrades {
+                out.push(RadialItem::Upgrades);
+            }
+            return Some(out);
         };
         let mut items: Vec<&CardItem> = all.iter().filter(|i| i.group == g).collect();
         items.sort_by_key(|i| i.tier);
@@ -187,10 +198,40 @@ impl Radial {
         Some(out)
     }
 
+    /// Phase 198: the enhancements of the selected commander that can be queued now.
+    fn upgrade_ring(s: &PlaySession) -> Option<Vec<RadialItem>> {
+        let (unit, rows) = s.enhancement_panel()?;
+        let u = s.world.unit(unit)?;
+        let t = s.world.catalog().get(&u.type_id)?;
+        Some(
+            rows.iter()
+                .filter(|r| {
+                    crate::upgrades::actionable(t, r, &u.enh.installed)
+                        && s.ui.enh_queue.position(unit, &r.name).is_none()
+                })
+                .take(MAX_RING)
+                .map(|r| RadialItem::Enhancement(r.name.clone()))
+                .collect(),
+        )
+    }
+
     fn open(s: &PlaySession, kind: RadialKind, button: Option<PadButton>) -> Option<Self> {
         let (items, category) = match kind {
             RadialKind::Build => {
-                let items = Self::build_ring(s, None, 0)?;
+                let Some(items) = Self::build_ring(s, None, 0) else {
+                    // Phase 198: a commander-like unit that builds nothing: its upgrades.
+                    let items = Self::upgrade_ring(s)?;
+                    return Some(Self {
+                        kind,
+                        button,
+                        category: None,
+                        page: 0,
+                        items,
+                        hover: None,
+                        rearmed: true,
+                        upgrades: true,
+                    });
+                };
                 let cat = items.iter().all(|i| !matches!(i, RadialItem::Category(_))).then(|| {
                     build_entries(s).and_then(|(a, _)| a.first().map(|i| i.group)).unwrap_or(CardGroup::Economy)
                 });
@@ -198,7 +239,7 @@ impl Radial {
             }
             RadialKind::Order => (ORDER_RING.iter().map(|k| RadialItem::Order(*k)).collect(), None),
         };
-        Some(Self { kind, button, category, page: 0, items, hover: None, rearmed: true })
+        Some(Self { kind, button, category, page: 0, items, hover: None, rearmed: true, upgrades: false })
     }
 
     /// Localized label of entry `i`.
@@ -214,6 +255,13 @@ impl Radial {
                 .unwrap_or_else(|| unit_type.clone()),
             Some(RadialItem::Order(k)) => k.tooltip().0,
             Some(RadialItem::More) => crate::loc::tr("pad.radial.more", "More"),
+            Some(RadialItem::Upgrades) => crate::loc::tr("hud.upgrades", "Upgrades"),
+            Some(RadialItem::Enhancement(n)) => s
+                .upgrades_unit()
+                .and_then(|id| s.world.unit(id))
+                .and_then(|u| s.world.catalog().get(&u.type_id))
+                .and_then(|t| t.ext.enhancement(n).map(|sp| crate::loc::enhancement_name(&t.id, &sp.name, &sp.display)))
+                .unwrap_or_else(|| n.clone()),
             None => String::new(),
         }
     }
@@ -290,6 +338,33 @@ impl PlaySession {
                 self.ui.pad.radial = None;
                 true
             }
+            RadialItem::Upgrades => {
+                self.ui.enh_open = true;
+                match Radial::upgrade_ring(self) {
+                    Some(items) if !items.is_empty() => {
+                        if let Some(rr) = self.ui.pad.radial.as_mut() {
+                            rr.upgrades = true;
+                            rr.category = None;
+                            rr.items = items;
+                            rr.hover = None;
+                            rr.rearmed = false;
+                        }
+                        false
+                    }
+                    _ => {
+                        self.ui_error(crate::loc::tr("enh.banner.all_done", "No more upgrades to install"));
+                        self.ui.pad.radial = None;
+                        true
+                    }
+                }
+            }
+            RadialItem::Enhancement(name) => {
+                if let Some(unit) = self.upgrades_unit() {
+                    self.queue_enhancement(unit, &name);
+                }
+                self.ui.pad.radial = None;
+                true
+            }
         }
     }
 
@@ -324,11 +399,13 @@ impl PlaySession {
             g.dedup();
             g.len() <= 1
         });
-        if r.kind == RadialKind::Build && r.category.is_some() && !single_category {
+        let to_categories = (r.category.is_some() && !single_category) || (r.upgrades && build_entries(self).is_some());
+        if r.kind == RadialKind::Build && to_categories {
             if let Some(items) = Radial::build_ring(self, None, 0)
                 && let Some(rr) = self.ui.pad.radial.as_mut()
             {
                 rr.category = None;
+                rr.upgrades = false;
                 rr.items = items;
                 rr.hover = None;
                 rr.rearmed = false;
@@ -426,9 +503,9 @@ impl PlaySession {
                 let holder = self.ui.pad.radial.as_ref().and_then(|r| r.button);
                 if holder == Some(*b) {
                     let on_item = self.ui.pad.radial.as_ref().is_some_and(|r| {
-                        r.hover
-                            .and_then(|i| r.items.get(i))
-                            .is_some_and(|i| !matches!(i, RadialItem::Category(_) | RadialItem::More))
+                        r.hover.and_then(|i| r.items.get(i)).is_some_and(|i| {
+                            !matches!(i, RadialItem::Category(_) | RadialItem::More | RadialItem::Upgrades)
+                        })
                     });
                     if on_item {
                         self.pad_radial_pick();
@@ -570,6 +647,7 @@ pub fn draw_radial(d: &mut Draw, s: &PlaySession) {
     }
     // Title in the middle.
     let title = match (r.kind, r.category) {
+        (RadialKind::Build, _) if r.upgrades => crate::loc::tr("hud.upgrades", "Upgrades").to_uppercase(),
         (RadialKind::Order, _) => crate::loc::tr("pad.radial.orders", "ORDERS"),
         (RadialKind::Build, Some(g)) => g.tooltip().0.to_uppercase(),
         (RadialKind::Build, None) => crate::loc::tr("pad.radial.build", "BUILD"),
@@ -577,7 +655,7 @@ pub fn draw_radial(d: &mut Draw, s: &PlaySession) {
     let tw = d.measure(&title, 12.0, true).min(RING_INNER * 1.8);
     d.text(cx - tw * 0.5, cy - 7.0, 12.0, true, &title, RING_INNER * 1.8, d.title_col());
     let style = s.ui.pad.style;
-    let back = if r.kind == RadialKind::Build && r.category.is_some() {
+    let back = if r.kind == RadialKind::Build && (r.category.is_some() || (r.upgrades && build_entries(s).is_some())) {
         crate::loc::tr("pad.hint.back", "Back")
     } else {
         crate::loc::tr("pad.hint.close", "Close")
@@ -899,7 +977,7 @@ impl PadHost {
             st.axes[AXIS_LX] = a.sin();
             st.axes[AXIS_LY] = a.cos();
             self.frame(s, st);
-            let is_leaf = !matches!(r.items[i], RadialItem::Category(_) | RadialItem::More);
+            let is_leaf = !matches!(r.items[i], RadialItem::Category(_) | RadialItem::More | RadialItem::Upgrades);
             if is_leaf {
                 // Release the button on the item (picks it), stick still pointing.
                 let mut up = st;
@@ -1305,5 +1383,30 @@ mod tests {
         }
         assert!(objective(&s, "defend"), "scouts destroyed by pad ({:?})", host.log);
         assert_eq!(s.world.result(), Some(GameResult::Victory(0)), "tutorial won at tick {}", s.world.tick());
+    }
+
+    /// Phase 198: the build radial offers the commander's upgrades; picking one queues it.
+    #[test]
+    fn build_radial_lists_upgrades_and_queues_one() {
+        let (mut s, acu) = crate::ui_parity::test_session_with_acu_enhancements();
+        s.selected = vec![acu];
+        assert!(s.pad_open_radial(RadialKind::Build, Some(PadButton::West)));
+        let items = s.ui.pad.radial.as_ref().unwrap().items.clone();
+        let up = items.iter().position(|i| *i == RadialItem::Upgrades).expect("Upgrades entry");
+        s.ui.pad.radial.as_mut().unwrap().hover = Some(up);
+        assert!(!s.pad_radial_pick(), "the upgrades ring stays open");
+        assert!(s.ui.enh_open, "the panel opens with the ring");
+        let r = s.ui.pad.radial.clone().unwrap();
+        assert!(r.upgrades && r.items.iter().all(|i| matches!(i, RadialItem::Enhancement(_))), "{:?}", r.items);
+        let first = r.items.iter().position(|i| *i == RadialItem::Enhancement("AdvancedEngineering".into())).unwrap();
+        assert_eq!(r.label(&s, first), "AdvancedEngineering");
+        // B goes back to the categories, A on the entry again, then pick an enhancement.
+        s.pad_radial_back();
+        assert!(s.ui.pad.radial.as_ref().is_some_and(|r| !r.upgrades && r.items.contains(&RadialItem::Upgrades)));
+        s.ui.pad.radial.as_mut().unwrap().hover = Some(up);
+        s.pad_radial_pick();
+        s.ui.pad.radial.as_mut().unwrap().hover = Some(first);
+        assert!(s.pad_radial_pick(), "an enhancement closes the ring");
+        assert_eq!(s.ui.enh_queue.queued(acu), vec!["AdvancedEngineering".to_string()]);
     }
 }

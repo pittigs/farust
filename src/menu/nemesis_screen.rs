@@ -870,13 +870,18 @@ mod tests {
         }
     }
 
-    /// Nemesis is the last menu level, so stored level indices keep their meaning, and a
-    /// shared lobby never reaches it.
+    /// Nemesis keeps its menu index 5 (stored level indices keep their meaning; Phase 199
+    /// appended `Fortress` after it), and a shared lobby never reaches it.
     #[test]
     fn nemesis_is_a_local_only_level() {
-        assert_eq!(Difficulty::ALL[Difficulty::SHARED], Difficulty::Nemesis);
-        assert_eq!(Difficulty::ALL.len(), Difficulty::SHARED + 1);
-        assert!(!Difficulty::ALL[..Difficulty::SHARED].contains(&Difficulty::Nemesis));
+        assert_eq!(Difficulty::ALL[5], Difficulty::Nemesis);
+        assert!(Difficulty::SHARED_LEVELS.iter().all(|i| Difficulty::ALL[*i as usize] != Difficulty::Nemesis));
+        let mut ai = 0u8;
+        for _ in 0..20 {
+            ai = Difficulty::next_shared(ai);
+            assert_ne!(Difficulty::shared_level(ai), Difficulty::Nemesis);
+        }
+        assert_eq!(Difficulty::shared_level(5), Difficulty::Easy, "the pre-199 mapping of index 5");
         assert_eq!("nemesis".parse::<Difficulty>(), Ok(Difficulty::Nemesis));
         assert_eq!(ScreenId::from_str("nemesis").unwrap(), ScreenId::Nemesis);
     }
