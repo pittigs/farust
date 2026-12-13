@@ -1064,6 +1064,13 @@ struct WeaponAimFx {
     sub_only: bool,
 }
 
+/// Phase 194: slewed world yaw + pitch per weapon slot (see `UnitVis::aim_w`).
+#[derive(Debug, Clone, Default)]
+struct AimWState {
+    world: [f32; crate::sca::MAX_WEAPON_AIM],
+    pitch: [f32; crate::sca::MAX_WEAPON_AIM],
+}
+
 /// Phase 194: the unit's current aim target as the per-weapon aim sees it.
 #[derive(Debug, Clone, Copy, Default)]
 struct WeaponTarget {
@@ -1607,9 +1614,9 @@ struct UnitVis {
     aim_yaw: f32,
     aim_pitch: f32,
     aim_init: bool,
-    /// Phase 194: per-weapon slewed world yaw + pitch, and the target they track.
-    aim_w_world: [f32; crate::sca::MAX_WEAPON_AIM],
-    aim_w_pitch: [f32; crate::sca::MAX_WEAPON_AIM],
+    /// Phase 194: per-weapon slewed world yaw + pitch (boxed: only turreted units ever
+    /// allocate it, so the per-unit frame state keeps its old size for everyone else).
+    aim_w: Option<Box<AimWState>>,
     aim_w_init: bool,
     /// Phase 194: every weapon has slewed back to its rest facing and no target is tracked;
     /// the per-weapon slew is then skipped until a target appears again.
@@ -1712,8 +1719,7 @@ impl Default for UnitVis {
             aim_yaw: 0.0,
             aim_pitch: 0.0,
             aim_init: false,
-            aim_w_world: [0.0; crate::sca::MAX_WEAPON_AIM],
-            aim_w_pitch: [0.0; crate::sca::MAX_WEAPON_AIM],
+            aim_w: None,
             aim_w_init: false,
             aim_w_settled: false,
             weapon_target: None,
@@ -2902,9 +2908,11 @@ fn update_unit_vis<'a>(
                         .map(|(b, _)| *b)
                         .collect();
                     let bi = bones[st.shot_seq as usize % bones.len()];
+                    let (wy, wp) =
+                        st.aim_w.as_ref().map_or((st.heading + w.bind_yaw, 0.0), |s| (s.world[wi], s.pitch[wi]));
                     let aim = crate::sca::AimPose {
-                        yaw: crate::sca::wrap_angle_pi(st.aim_w_world[wi] - st.heading - w.bind_yaw),
-                        pitch: st.aim_w_pitch[wi],
+                        yaw: crate::sca::wrap_angle_pi(wy - st.heading - w.bind_yaw),
+                        pitch: wp,
                         recoil: crate::sca::recoil_curve(t - st.shot_at, fx.recoil_return_secs),
                     };
                     return transform_inst_point(&hull_inst, r.bone_norm_pos(bi, aim));
@@ -7337,6 +7345,7 @@ fn skin_unit(
     // turreted unit costs exactly the pre-Phase-194 path (no slew, no per-weapon pose).
     if !fx.weapon_aim.is_empty() && !(st.weapon_target.is_none() && st.aim_w_settled) {
         let hull_pos = [inst.row0[3], inst.row1[3], inst.row2[3]];
+        let aim_w = st.aim_w.get_or_insert_with(|| Box::new(AimWState::default()));
         let mut all_rest = st.weapon_target.is_none();
         for (wi, w) in fx.weapon_aim.iter().enumerate().take(crate::sca::MAX_WEAPON_AIM) {
             if w.yaw_bone.is_none() && w.pitch_bone.is_none() {
@@ -7373,23 +7382,23 @@ fn skin_unit(
                 (yaw + w.bind_yaw + w.yaw_center, 0.0)
             };
             if !st.aim_w_init {
-                st.aim_w_world[wi] = desired_world;
-                st.aim_w_pitch[wi] = desired_pitch;
+                aim_w.world[wi] = desired_world;
+                aim_w.pitch[wi] = desired_pitch;
             } else {
-                st.aim_w_world[wi] =
-                    crate::sca::slew_angle(st.aim_w_world[wi], desired_world, w.yaw_speed * dt + hull_turn.abs());
-                st.aim_w_pitch[wi] = approach(st.aim_w_pitch[wi], desired_pitch, w.pitch_speed * dt);
+                aim_w.world[wi] =
+                    crate::sca::slew_angle(aim_w.world[wi], desired_world, w.yaw_speed * dt + hull_turn.abs());
+                aim_w.pitch[wi] = approach(aim_w.pitch[wi], desired_pitch, w.pitch_speed * dt);
             }
-            let mut rel = crate::sca::wrap_angle_pi(st.aim_w_world[wi] - yaw - w.bind_yaw);
+            let mut rel = crate::sca::wrap_angle_pi(aim_w.world[wi] - yaw - w.bind_yaw);
             if w.yaw_range > 1e-3 && w.yaw_range < core::f32::consts::PI - 1e-3 {
                 rel = rel.clamp(w.yaw_center - w.yaw_range, w.yaw_center + w.yaw_range);
-                st.aim_w_world[wi] = yaw + w.bind_yaw + rel;
+                aim_w.world[wi] = yaw + w.bind_yaw + rel;
             }
-            weapon_aim[wi] = AimPose { yaw: rel, pitch: st.aim_w_pitch[wi], recoil: aim.recoil };
+            weapon_aim[wi] = AimPose { yaw: rel, pitch: aim_w.pitch[wi], recoil: aim.recoil };
             weapon_aim_mask |= 1u16 << wi;
             if all_rest
-                && (crate::sca::wrap_angle_pi(st.aim_w_world[wi] - desired_world).abs() > 1e-3
-                    || st.aim_w_pitch[wi].abs() > 1e-3)
+                && (crate::sca::wrap_angle_pi(aim_w.world[wi] - desired_world).abs() > 1e-3
+                    || aim_w.pitch[wi].abs() > 1e-3)
             {
                 all_rest = false;
             }
