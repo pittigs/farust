@@ -22,10 +22,17 @@ pub use crate::faction::ConstructionStyle;
 /// The construction style of a unit built (or building) for `army`: FA-style ids always keep
 /// FA's look; content ids take their army's faction definition's style.
 pub fn style_for(world: &crate::skirmish::Skirmish, army: crate::skirmish::ArmyId, type_id: &str) -> ConstructionStyle {
-    if crate::strategic_icons::is_fa_style_id(type_id) {
+    if !enabled() || crate::strategic_icons::is_fa_style_id(type_id) {
         return ConstructionStyle::Fa;
     }
     world.faction(army).and_then(|f| f.def.as_ref()).map_or(ConstructionStyle::Fa, |d| d.construction_style)
+}
+
+/// `FARUST_CONSTRUCTION_STYLES=0` turns the content styles off (every unit builds up in FA's
+/// look again, content units in UEF's): the A/B switch for evidence and frame-time measurement.
+pub fn enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("FARUST_CONSTRUCTION_STYLES").map_or(true, |v| v.trim() != "0"))
 }
 
 /// WGSL of the content construction looks. `construction_look` returns the shaded colour and
