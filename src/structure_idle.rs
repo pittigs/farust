@@ -103,6 +103,10 @@ pub struct Rotator {
     pub accel: f32,
     /// Turn once to this angle (degrees) and hold, instead of spinning.
     pub goal: Option<f32>,
+    /// Swing between rest and this angle (degrees) and back, peaking at `speed`, instead of
+    /// spinning (FA scripts that alternate `SetTargetSpeed(-v)` / `(0)` / `(v)` / `(0)`:
+    /// the Cybran radar dishes).
+    pub sweep: Option<f32>,
     pub gate: Gate,
 }
 
@@ -125,6 +129,18 @@ pub struct Slider {
     pub speed: f32,
     pub mode: SlideMode,
     pub gate: Gate,
+}
+
+/// A bone that follows the army's stored mass or energy (FA `CreateStorageManip`): the
+/// storage tanks sink when the stores run low.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StorageSlide {
+    pub bone: String,
+    /// `true`: follows stored energy; `false`: stored mass.
+    pub energy: bool,
+    /// Bone-local offset in metres with empty / full stores.
+    pub empty: [f32; 3],
+    pub full: [f32; 3],
 }
 
 /// Procedural particle looks (no FA data needed; content factions and fallbacks).
@@ -256,6 +272,7 @@ pub struct IdleLife {
     pub loop_gate: Gate,
     pub rotators: Vec<Rotator>,
     pub sliders: Vec<Slider>,
+    pub storage: Vec<StorageSlide>,
     pub effects: Vec<IdleEffect>,
 }
 
@@ -269,6 +286,7 @@ impl IdleLife {
             && self.loop_clip.is_none()
             && self.rotators.is_empty()
             && self.sliders.is_empty()
+            && self.storage.is_empty()
             && self.effects.is_empty()
     }
 
@@ -349,9 +367,10 @@ pub fn lint_blueprint(root: &Value) -> Vec<String> {
     }
 }
 
-const TOP_KEYS: [&str; 8] =
-    ["IdleClip", "OpenClip", "OpenWhen", "LoopClip", "LoopWhen", "Rotators", "Sliders", "Effects"];
-const ROT_KEYS: [&str; 6] = ["Bone", "Axis", "Speed", "Accel", "Goal", "When"];
+const TOP_KEYS: [&str; 9] =
+    ["IdleClip", "OpenClip", "OpenWhen", "LoopClip", "LoopWhen", "Rotators", "Sliders", "Storage", "Effects"];
+const STORE_KEYS: [&str; 4] = ["Bone", "Resource", "Empty", "Full"];
+const ROT_KEYS: [&str; 7] = ["Bone", "Axis", "Speed", "Accel", "Goal", "Sweep", "When"];
 const SLIDE_KEYS: [&str; 5] = ["Bone", "Goal", "Speed", "Mode", "When"];
 const FX_KEYS: [&str; 12] =
     ["Bone", "Bones", "Emitter", "EmitterOff", "Template", "Kind", "Color", "Scale", "Offset", "Rate", "Layer", "When"];
@@ -422,6 +441,7 @@ fn parse_table(t: &Value) -> (IdleLife, Vec<String>) {
             speed: speed.clamp(-2000.0, 2000.0),
             accel: fin(r.get_f64("Accel").unwrap_or(0.0), 0.0).abs().min(10_000.0),
             goal: r.get_f64("Goal").map(|g| fin(g, 0.0).clamp(-3600.0, 3600.0)),
+            sweep: r.get_f64("Sweep").map(|g| fin(g, 0.0).clamp(-360.0, 360.0)).filter(|g| g.abs() > 1e-3),
             gate: gate_of(r, &what, &mut errs),
         });
     }
@@ -448,6 +468,29 @@ fn parse_table(t: &Value) -> (IdleLife, Vec<String>) {
         };
         let speed = fin(s.get_f64("Speed").unwrap_or(1.0), 1.0).abs().clamp(1e-3, 1000.0);
         life.sliders.push(Slider { bone: bone.to_string(), goal, speed, mode, gate: gate_of(s, &what, &mut errs) });
+    }
+    for (i, s) in t.get("Storage").map(Value::table_list).unwrap_or_default().into_iter().enumerate() {
+        let what = format!("IdleLife.Storage[{}]", i + 1);
+        unknown_keys(s, &STORE_KEYS, &what, &mut errs);
+        let Some(bone) = s.get_str("Bone") else {
+            errs.push(format!("{what}: Bone is missing"));
+            continue;
+        };
+        let energy = match s.get_str("Resource").map(str::to_ascii_lowercase).as_deref() {
+            Some("energy") => true,
+            Some("mass") => false,
+            other => {
+                errs.push(format!("{what}: Resource = '{}' is not 'Mass' or 'Energy'", other.unwrap_or("")));
+                continue;
+            }
+        };
+        let lim = |v: [f32; 3]| v.map(|x| fin(f64::from(x), 0.0).clamp(-100.0, 100.0));
+        let (empty, full) = (lim(vec3(s.get("Empty"), [0.0; 3])), lim(vec3(s.get("Full"), [0.0; 3])));
+        if empty == full {
+            errs.push(format!("{what}: Empty and Full are the same offset"));
+            continue;
+        }
+        life.storage.push(StorageSlide { bone: bone.to_string(), energy, empty, full });
     }
     for (i, f) in t.get("Effects").map(Value::table_list).unwrap_or_default().into_iter().enumerate() {
         let what = format!("IdleLife.Effects[{}]", i + 1);
@@ -519,9 +562,10 @@ pub fn to_lua(life: &IdleLife) -> String {
         s.push_str("    Rotators = {\n");
         for r in &life.rotators {
             let goal = r.goal.map(|g| format!(", Goal = {}", f(g))).unwrap_or_default();
+            let sweep = r.sweep.map(|g| format!(", Sweep = {}", f(g))).unwrap_or_default();
             let _ = writeln!(
                 s,
-                "        {{ Bone = '{}', Axis = '{}', Speed = {}, Accel = {}{goal}, When = '{}' }},",
+                "        {{ Bone = '{}', Axis = '{}', Speed = {}, Accel = {}{goal}{sweep}, When = '{}' }},",
                 r.bone,
                 r.axis.name(),
                 f(r.speed),
@@ -542,6 +586,21 @@ pub fn to_lua(life: &IdleLife) -> String {
                 v3(sl.goal),
                 f(sl.speed),
                 sl.gate.name()
+            );
+        }
+        s.push_str("    },\n");
+    }
+    if !life.storage.is_empty() {
+        s.push_str("    Storage = {\n");
+        for st in &life.storage {
+            let v = |g: [f32; 3]| format!("{{ {}, {}, {} }}", f(g[0]), f(g[1]), f(g[2]));
+            let _ = writeln!(
+                s,
+                "        {{ Bone = '{}', Resource = '{}', Empty = {}, Full = {} }},",
+                st.bone,
+                if st.energy { "Energy" } else { "Mass" },
+                v(st.empty),
+                v(st.full)
             );
         }
         s.push_str("    },\n");
@@ -1840,9 +1899,17 @@ fn analyse_unit(set: &ClassSet, leaf: &str, id: &str, bp: Option<&Value>, data: 
                 for a in chained("SetTargetSpeed") {
                     target = a.first().and_then(SV::num).map(|v| v as f32);
                 }
+                // Target speeds of both signs: the script swings the bone back and forth.
+                let mut swing: Option<f32> = None;
+                let mut both_signs = false;
                 for a in idle_calls(&c.name, "SetTargetSpeed") {
                     if let Some(v) = a.first().and_then(SV::num).filter(|v| v.abs() > 1e-6) {
                         target = Some(v as f32);
+                        match swing {
+                            None => swing = Some(v as f32),
+                            Some(first) if (first > 0.0) != (v > 0.0) => both_signs = true,
+                            Some(_) => {}
+                        }
                     }
                 }
                 let mut accel = arg(5).unwrap_or(0.0);
@@ -1863,7 +1930,17 @@ fn analyse_unit(set: &ClassSet, leaf: &str, id: &str, bp: Option<&Value>, data: 
                         speed_set = Some(v as f32);
                     }
                 }
-                let speed = if goal.is_some() {
+                // A swing from rest: FA ramps to the target speed and back to 0 at `accel`,
+                // which covers v² / accel degrees each way (a `SetGoal(0)` only parks it first).
+                let sweep = swing
+                    .filter(|_| both_signs && accel.abs() > 1e-3)
+                    .map(|v| (v * v / accel.abs()).min(360.0) * v.signum());
+                if sweep.is_some() {
+                    goal = None;
+                }
+                let speed = if let Some(v) = swing.filter(|_| sweep.is_some()) {
+                    v
+                } else if goal.is_some() {
                     speed_set.filter(|s| s.abs() > 1e-6).unwrap_or(1000.0)
                 } else {
                     match target.filter(|s| s.abs() > 1e-6).or(arg(6).filter(|s| s.abs() > 1e-6)) {
@@ -1902,6 +1979,7 @@ fn analyse_unit(set: &ClassSet, leaf: &str, id: &str, bp: Option<&Value>, data: 
                         speed: speed.clamp(-2000.0, 2000.0),
                         accel: accel.abs().min(10_000.0),
                         goal,
+                        sweep,
                         gate,
                     };
                     // Created again on every restart (`OnIntelEnabled`): one is enough.
@@ -2199,7 +2277,47 @@ pub fn extract_sources(
             ex.notes.retain(|n| !n.text.contains("TimedIdleSonarEffects"));
             ex.life.effects.extend(pings);
         }
+        // Storage tanks: `CreateStorageManip` literals in the unit's own script.
+        if let Some(src) = scripts.get(&id) {
+            let slides = storage_manips(src);
+            if !slides.is_empty() {
+                ex.notes.retain(|n| !n.text.contains("StorageManip"));
+                ex.life.storage = slides;
+            }
+        }
         out.insert(id, ex);
+    }
+    out
+}
+
+/// `CreateStorageManip(self, 'Bone', 'MASS' | 'ENERGY', minX, minY, minZ, maxX, maxY, maxZ)`
+/// calls of a unit script: the bone sits at min with empty stores and at max with full ones.
+pub fn storage_manips(src: &str) -> Vec<StorageSlide> {
+    let mut out = Vec::new();
+    for line in src.lines() {
+        let code = line.split("--").next().unwrap_or("");
+        let code = code.split('#').next().unwrap_or("");
+        let Some(at) = code.find("CreateStorageManip(") else { continue };
+        let rest = &code[at + "CreateStorageManip(".len()..];
+        let Some(end) = rest.find(')') else { continue };
+        let args: Vec<&str> = rest[..end].split(',').map(|a| a.trim().trim_matches(['\'', '"'])).collect();
+        if args.len() < 9 {
+            continue;
+        }
+        let energy = match args[2].to_ascii_uppercase().as_str() {
+            "ENERGY" => true,
+            "MASS" => false,
+            _ => continue,
+        };
+        let nums: Vec<f32> =
+            args[3..9].iter().filter_map(|a| a.parse::<f32>().ok().filter(|v| v.is_finite())).collect();
+        if nums.len() != 6 || args[1].is_empty() {
+            continue;
+        }
+        let (empty, full) = ([nums[0], nums[1], nums[2]], [nums[3], nums[4], nums[5]]);
+        if empty != full {
+            out.push(StorageSlide { bone: args[1].to_string(), energy, empty, full });
+        }
     }
     out
 }
@@ -2456,6 +2574,83 @@ EnergyCreationUnit = Class(StructureUnit) {
     }
 
     #[test]
+    fn storage_manips_are_read_and_round_trip() {
+        let ex = extract(
+            "XEB5",
+            r#"
+local S = import('/lua/defaultunits.lua').StructureUnit
+XEB5 = Class(S) {
+    OnStopBeingBuilt = function(self, builder, layer)
+        S.OnStopBeingBuilt(self, builder, layer)
+        self.Trash:Add(CreateStorageManip(self, 'B01', 'ENERGY', 0, 0, -0.6, 0, 0, 0))
+        local m = CreateStorageManip(self, 'Lift', 'MASS', 0, 0, 0, 0, .8, 0)
+    end,
+}
+TypeClass = XEB5
+"#,
+            None,
+        );
+        assert_eq!(
+            ex.life.storage,
+            vec![
+                StorageSlide { bone: "B01".into(), energy: true, empty: [0.0, 0.0, -0.6], full: [0.0; 3] },
+                StorageSlide { bone: "Lift".into(), energy: false, empty: [0.0; 3], full: [0.0, 0.8, 0.0] },
+            ]
+        );
+        let back = from_blueprint(&bp(&to_lua(&ex.life))).expect("life");
+        assert_eq!(back.storage, ex.life.storage);
+    }
+
+    #[test]
+    fn alternating_target_speeds_become_a_swing_not_a_spin() {
+        // The Cybran radar dishes (URB3101 / URB3201 / URB3104).
+        let ex = extract(
+            "XRB3",
+            r#"
+local S = import('/lua/defaultunits.lua').StructureUnit
+XRB3 = Class(S) {
+    OnIntelDisabled = function(self)
+        S.OnIntelDisabled(self)
+        self.Dish1Rotator:SetTargetSpeed(0)
+    end,
+    OnIntelEnabled = function(self)
+        S.OnIntelEnabled(self)
+        self.Thread1 = self:ForkThread(self.Dish1Behavior)
+    end,
+    Dish1Behavior = function(self)
+        if not self.Dish1Rotator then
+            self.Dish1Rotator = CreateRotator(self, 'Dish01', 'x')
+            self.Trash:Add(self.Dish1Rotator)
+        end
+        self.Dish1Rotator:SetSpeed(5):SetGoal(0)
+        WaitFor(self.Dish1Rotator)
+        self.Dish1Rotator:SetSpeed(0)
+        self.Dish1Rotator:ClearGoal()
+        self.Dish1Rotator:SetAccel(5)
+        while true do
+            self.Dish1Rotator:SetTargetSpeed(-15)
+            WaitFor(self.Dish1Rotator)
+            self.Dish1Rotator:SetTargetSpeed(0)
+            WaitFor(self.Dish1Rotator)
+            self.Dish1Rotator:SetTargetSpeed(15)
+            WaitFor(self.Dish1Rotator)
+            self.Dish1Rotator:SetTargetSpeed(0)
+            WaitFor(self.Dish1Rotator)
+        end
+    end,
+}
+TypeClass = XRB3
+"#,
+            None,
+        );
+        let r = ex.life.rotators.iter().find(|r| r.bone == "Dish01").expect("dish rotator");
+        // 15°/s reached and left at 5°/s²: 45° each way, starting towards the negative side.
+        assert_eq!((r.axis, r.speed, r.accel, r.goal, r.sweep), (Axis::X, -15.0, 5.0, None, Some(-45.0)), "{:?}", ex);
+        let back = from_blueprint(&bp(&to_lua(&ex.life)));
+        assert_eq!(back.map(|l| l.rotators), Some(ex.life.rotators.clone()));
+    }
+
+    #[test]
     fn schema_round_trips_through_lua_and_the_blueprint_reader() {
         let life = IdleLife {
             idle_clip: true,
@@ -2469,6 +2664,7 @@ EnergyCreationUnit = Class(StructureUnit) {
                 speed: -45.0,
                 accel: 15.0,
                 goal: None,
+                sweep: None,
                 gate: Gate::Active,
             }],
             sliders: vec![Slider {
@@ -2478,6 +2674,7 @@ EnergyCreationUnit = Class(StructureUnit) {
                 mode: SlideMode::PingPong,
                 gate: Gate::Always,
             }],
+            storage: vec![StorageSlide { bone: "Tank".into(), energy: false, empty: [0.0, -0.5, 0.0], full: [0.0; 3] }],
             effects: vec![IdleEffect {
                 bones: vec!["Stack".into()],
                 kind: Some(ProcKind::Smoke),

@@ -58,6 +58,7 @@ Display = {
 | `LoopClip` | a `Display` key or a `.sca` path | Loop this clip for as long as it runs (FA `Display.LoopingAnimation`). |
 | `LoopWhen` | `'Always'` (default) \| `'Active'` | With `'Active'` the loop pauses while the unit is stopped. |
 | `Rotators` | list of rotator tables | Bones that spin, or turn once and hold. |
+| `Storage` | list of storage tables | Bones that follow the army's stored mass or energy (tanks that sink as the stores run low). |
 | `Sliders` | list of slider tables | Bones that slide in their own frame. |
 | `Effects` | list of effect tables | Particles at bones. |
 
@@ -70,7 +71,19 @@ Display = {
 | `Speed` | degrees per second, required | The sign sets the direction. Clamped to ±2000. |
 | `Accel` | degrees per second² (default `0` = instant) | How fast it spins up and down. |
 | `Goal` | degrees | Turn once to this angle at `Speed` and hold, instead of spinning. |
+| `Sweep` | degrees | Swing between rest and this angle and back, instead of spinning; `Speed` is the peak speed (one swing takes `4 × Sweep / Speed` seconds). |
 | `When` | `'Always'` (default) \| `'Active'` | See "When it plays". |
+
+### Storage
+
+| Key | Value | Meaning |
+|---|---|---|
+| `Bone` | bone name, required | Case does not matter. |
+| `Resource` | `'Mass'` \| `'Energy'`, required | Which store of the owning army the bone follows. |
+| `Empty` | `{ x, y, z }` in metres (default `{ 0, 0, 0 }`) | Offset in the bone's own frame with empty stores. |
+| `Full` | `{ x, y, z }` in metres (default `{ 0, 0, 0 }`) | Offset with full stores. Must differ from `Empty`. |
+
+The bone glides between the two as the army's stores change (FA `CreateStorageManip`).
 
 ### Slider
 

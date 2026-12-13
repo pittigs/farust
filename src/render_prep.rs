@@ -1287,6 +1287,7 @@ fn build_idle_runtime(
     life: &crate::structure_idle::IdleLife,
     templates: &BTreeMap<String, Vec<String>>,
     clip: &dyn Fn(&str) -> Option<crate::sca::AnimClip>,
+    mesh_per_m: f32,
 ) -> (Option<IdleRuntime>, IdleResolve) {
     use crate::structure_idle::{Gate, Layer, SlideMode};
     let has_bone = |n: &str| n.is_empty() || rig.bones.iter().any(|b| b.name.trim().eq_ignore_ascii_case(n));
@@ -1299,7 +1300,7 @@ fn build_idle_runtime(
         ),
         effects: (0, life.effects.len()),
     };
-    let resolved = rig.set_idle_bones(life);
+    let resolved = rig.set_idle_bones(life, mesh_per_m);
     let mut rt = IdleRuntime { spin_secs: [0.4; 2], open_gate: 0, loop_gate: 0, ..IdleRuntime::default() };
     for r in &life.rotators {
         let g = r.gate.index();
@@ -1730,6 +1731,8 @@ struct UnitVis {
     // Phase 179: structure idle life per gate (`[Always, Active]`): spin level `0..=1`,
     // speed-weighted clock, seconds open, and the effect clock.
     idle_init: bool,
+    /// The army's stored `[mass, energy]` fraction as drawn on storage tanks (eased).
+    storage_fill: [f32; 2],
     idle_level: [f32; 2],
     idle_clock: [f32; 2],
     idle_open: [f32; 2],
@@ -1817,6 +1820,7 @@ impl Default for UnitVis {
             last_inst: None,
             last_inst_frame: 0,
             idle_init: false,
+            storage_fill: [1.0; 2],
             idle_level: [0.0; 2],
             idle_clock: [0.0; 2],
             idle_open: [0.0; 2],
@@ -3321,6 +3325,14 @@ fn update_unit_vis<'a>(
         // Fresh units out of construction spin up; units already there when the view opens
         // are drawn running.
         let snap = !st.idle_init && !(is_new_unit && primed);
+        // Storage tanks follow the army's stores (FA `CreateStorageManip`), eased over ~1 s.
+        if let Some(a) = world.army(u.army) {
+            let frac = |have: i64, cap: i64| if cap > 0 { (have as f32 / cap as f32).clamp(0.0, 1.0) } else { 0.0 };
+            let want = [frac(a.mass, a.mass_cap), frac(a.energy, a.energy_cap)];
+            for (cur, w) in st.storage_fill.iter_mut().zip(want) {
+                *cur = if st.idle_init { approach(*cur, w, dt) } else { w };
+            }
+        }
         if !st.idle_init {
             st.idle_init = true;
             let ph = unit_anim_phase(u.id) * 60.0;
@@ -4340,6 +4352,9 @@ fn build_unit_rig_and_fx(
 #[derive(Debug, Default)]
 struct FaIdle {
     lives: BTreeMap<String, crate::structure_idle::IdleLife>,
+    /// Structures whose FA unit script was read: what moves on them is what the script
+    /// moves, so bone names (`Spinner`, `Radar01`) start no spin of their own.
+    scripted: BTreeSet<String>,
     templates: BTreeMap<String, Vec<String>>,
 }
 
@@ -4355,8 +4370,9 @@ impl FaIdle {
             .map(|(k, _)| k.clone())
             .collect();
         let (ex, templates) = crate::structure_idle::extract_fa_full(game_dir, &ids);
+        let scripted = ex.iter().filter(|(_, e)| !e.chain.is_empty()).map(|(k, _)| k.clone()).collect();
         let lives = ex.into_iter().filter(|(_, e)| !e.life.is_empty()).map(|(k, e)| (k, e.life)).collect();
-        Self { lives, templates }
+        Self { lives, scripted, templates }
     }
 
     /// The idle life `utype` draws: its blueprint's `Display.IdleLife`, else the extraction.
@@ -4479,7 +4495,13 @@ fn content_unit_assets(
         };
         let (idle, idle_res) = match life {
             Some(life) => {
-                let (rt, res) = build_idle_runtime(&mut rig, life, templates, &clip);
+                // Raw mesh units per drawn metre (content art is fitted to the footprint).
+                let mesh_per_m = scm.bounds.map_or(1.0, |b| {
+                    let raw = raw_mesh_span(b.min, b.max);
+                    let drawn = unit_mesh_span(utype, raw, None);
+                    if drawn > 1e-6 { raw / drawn } else { 1.0 }
+                });
+                let (rt, res) = build_idle_runtime(&mut rig, life, templates, &clip, mesh_per_m);
                 (rt, Some(res))
             }
             None => (None, None),
@@ -4780,13 +4802,21 @@ impl LivingBattlefield {
                 );
                 // Phase 179: idle rotators / sliders / clips / effects of the structure.
                 let mut rig = rig;
+                // The Cybran radars carry `Spinner` / `Radar01..03` bones their scripts never
+                // turn (only the dishes swing): spinning them by name tipped the mast over.
+                if utype.role.is_structure() && (fa_idle.scripted.contains(id) || fa_idle.life_of(id, utype).is_some())
+                {
+                    rig.controls.spinner_bones.clear();
+                }
                 let (idle, idle_res) = fa_idle.life_of(id, utype).map_or((None, None), |life| {
                     let inf = infos[i].as_ref();
                     let clip = |k: &str| {
                         let p = inf.and_then(|inf| display_clip_path(inf, k))?;
                         crate::sca::AnimClip::new(anims.get(&lc_norm(p))?.clone(), &rig_names(&scm))
                     };
-                    let (rt, res) = build_idle_runtime(&mut rig, life, &fa_idle.templates, &clip);
+                    // Raw mesh units per drawn metre (FA: 1 / `UniformScale`).
+                    let mesh_per_m = if target_span > 1e-6 { span_raw / target_span } else { 1.0 };
+                    let (rt, res) = build_idle_runtime(&mut rig, life, &fa_idle.templates, &clip, mesh_per_m);
                     (rt, Some(res))
                 });
                 let rig = (!scm.bones.is_empty()
@@ -7552,6 +7582,12 @@ fn skin_unit(
         idle_clock: if rig.controls.idle_bones.is_empty() { [0.0; 2] } else { st.idle_clock },
         idle_open: if rig.controls.idle_bones.is_empty() { [0.0; 2] } else { st.idle_open },
         tread_phase: if rig.controls.tread_bones.is_empty() { [0.0; 2] } else { st.tread_phase },
+        storage: rig
+            .controls
+            .idle_bones
+            .iter()
+            .any(|b| matches!(b.motion, crate::sca::IdleMotion::Storage { .. }))
+            .then_some(st.storage_fill),
     };
     let hold_open_t = match (&rig.hold_open, asset.idle.as_ref()) {
         (Some(_), Some(i)) => st.idle_open[usize::from(i.open_gate.min(1))],
