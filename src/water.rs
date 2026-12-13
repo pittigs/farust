@@ -449,6 +449,11 @@ impl WakeTracker {
             if u.domain != crate::flowfield::NavDomain::Naval || u.carried_by.is_some() || u.altitude < 0 {
                 continue;
             }
+            // Phase 194: submerged submarines leave no surface wake ribbon (checked only
+            // for naval units, so land crowds never pay the catalog lookup).
+            if w.catalog().get(&u.type_id).is_some_and(|ty| ty.ext.categories.iter().any(|c| c == "SUBMERSIBLE")) {
+                continue;
+            }
             let visible = viewer.is_none_or(|a| w.intel_visibility(a, u) == crate::skirmish::IntelVisibility::Visible);
             seen.insert(u.id);
             let (x, z) = (u.pos.x as f32 / s, u.pos.y as f32 / s);

@@ -2994,6 +2994,10 @@ pub(crate) fn upload_unit_templates(
     templates
 }
 
+/// Phase 194: frame interval (ms) of the wall-clock surface animation while nothing else
+/// asks for frames (paused game, speed 0, idle camera).
+const AMBIENT_FRAME_MS: u64 = 33;
+
 #[allow(clippy::too_many_arguments)] // established render entry point: device, resources and per-frame inputs
 pub(crate) fn upload_frame_resources(
     device: &wgpu::Device,
@@ -3640,6 +3644,8 @@ struct PlayGpuState {
     sim_clock: crate::interp::SimClock,
     net_pause_accum: f64,
     dirty_dynamic: bool,
+    /// Phase 194: last frame asked for only because water / sky animate on the wall clock.
+    last_ambient_frame: Instant,
     /// Phase 23: window focus (edge scrolling) and the OS cursor currently shown.
     focused: bool,
     cursor_icon: winit::window::CursorIcon,
@@ -4040,6 +4046,7 @@ impl PlayApp {
             sim_clock: crate::interp::SimClock::new(),
             net_pause_accum: 0.0,
             dirty_dynamic: false,
+            last_ambient_frame: Instant::now(),
             focused: true,
             cursor_icon: winit::window::CursorIcon::Default,
             props_hidden: 0,
@@ -5162,6 +5169,19 @@ impl ApplicationHandler for PlayApp {
             st.window.request_redraw();
         }
 
+        // Phase 194: water, wakes, shore surf and sky cirrus run on the wall clock, so a paused
+        // game (or speed 0) still asks for frames while they are on screen, at 30 Hz. Reduced
+        // motion keeps a still screen instead.
+        if !animating_sim
+            && !st.occluded
+            && !st.minimized
+            && !crate::settings::reduced_motion()
+            && st.resources.surface_animating()
+            && now.duration_since(st.last_ambient_frame) >= Duration::from_millis(AMBIENT_FRAME_MS)
+        {
+            st.last_ambient_frame = now;
+            st.window.request_redraw();
+        }
         let wake_ms = if animating_sim || cam_anim || markers_active || nis_anim { 4 } else { 16 };
         event_loop.set_control_flow(ControlFlow::WaitUntil(now + Duration::from_millis(wake_ms)));
     }
@@ -6180,6 +6200,9 @@ impl ApplicationHandler for PlayApp {
                     prep_ms = t_prep.elapsed().as_secs_f64() * 1000.0;
                     st.cached_hud = None;
                     st.dirty_dynamic = false;
+                } else if st.resources.water2_active() {
+                    // Phase 194: shore surf keeps rolling on frames without new unit data.
+                    st.resources.update_shore_waves(&st.device, &st.camera);
                 }
                 let frame = match st.surface.get_current_texture() {
                     Ok(f) => f,

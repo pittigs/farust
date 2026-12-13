@@ -669,11 +669,20 @@ impl AimPose {
     }
 }
 
+/// Phase 194: max weapons with their own aim pose (battleships carry nine).
+pub const MAX_WEAPON_AIM: usize = 16;
+
 /// Procedural pose layered over sampled clips (Phase 17 aim/recoil + Phase 61 wheels, spinners,
 /// factory doors, landing gear and VTOL engine nacelles).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct ProceduralPose {
     pub aim: AimPose,
+    /// Phase 194: aim per weapon (index = the weapon's order in `WeaponDisplayInfo`), for the
+    /// bones wired to that weapon; `weapon_aim_mask` bit `i` marks slot `i` as live. Ships aim
+    /// their main guns, AA and anti-torpedo turrets at different targets, so one shared
+    /// [`Self::aim`] pointed every turret of a battleship at the same thing.
+    pub weapon_aim: [AimPose; MAX_WEAPON_AIM],
+    pub weapon_aim_mask: u16,
     /// Monotonic shot index used to alternate multi-barrel recoil racks.
     pub shot_seq: u32,
     /// Cumulative wheel rotation angle (radians, around local X).
@@ -700,6 +709,7 @@ pub struct ProceduralPose {
 impl ProceduralPose {
     pub fn is_neutral(&self) -> bool {
         self.aim.is_neutral()
+            && self.weapon_aim.iter().all(|a| a.is_neutral())
             && self.wheel_angle.abs() < 1e-3
             && self.spinner_angle.abs() < 1e-3
             && self.door_open.abs() < 1e-3
@@ -777,6 +787,13 @@ impl IdleBone {
 pub struct RigBoneControls {
     pub yaw_bones: Vec<usize>,
     pub pitch_bones: Vec<usize>,
+    /// Phase 194: `(bone, weapon slot)` for yaw / pitch bones that belong to one weapon, and
+    /// `(yaw bone, bind-pose facing offset in radians from the hull forward)` so a stern
+    /// turret's rest facing is backwards, not forwards.
+    pub yaw_bone_weapon: Vec<(usize, u8)>,
+    pub pitch_bone_weapon: Vec<(usize, u8)>,
+    pub muzzle_bone_weapon: Vec<(usize, u8)>,
+    pub yaw_bone_bind: Vec<(usize, f32)>,
     /// `(rack bone, RackRecoilDistance)` in raw mesh units along the bone's local Z.
     pub recoil_bones: Vec<(usize, f32)>,
     /// Resolved weapon muzzle bone indices (for exact world-space flashes, beams and tracers).
@@ -1030,6 +1047,62 @@ impl UnitRig {
                 }
             }
         }
+    }
+
+    /// Phase 194: bind-pose facing of bone `idx` as a yaw offset from the hull forward (+Z),
+    /// from the bind rotations of its ancestor chain.
+    pub fn bone_bind_yaw(&self, idx: usize) -> f32 {
+        let mut chain = Vec::new();
+        let mut cur = idx;
+        while cur < self.bones.len() && !chain.contains(&cur) {
+            chain.push(cur);
+            let p = self.bones[cur].parent_index;
+            if p < 0 || p as usize >= self.bones.len() || p as usize == cur {
+                break;
+            }
+            cur = p as usize;
+        }
+        let mut global = mat4_identity();
+        for &bi in chain.iter().rev() {
+            let b = &self.bones[bi];
+            global = mat4_mul(&global, &mat4_from_trs_wxyz(b.position, b.rotation));
+        }
+        // Local +Z in world space (the third basis vector, read as in `skin_point`).
+        let f = [global[2][0], global[2][1], global[2][2]];
+        if f[0].abs() + f[2].abs() < 1e-6 { 0.0 } else { f[0].atan2(f[2]) }
+    }
+
+    /// Phase 194: wires each weapon's yaw / pitch bones to its slot (the weapon's order in the
+    /// caller's weapon list, capped at [`MAX_WEAPON_AIM`]) and records bind facings.
+    pub fn set_weapon_aim_bones(&mut self, weapons: &[(Option<&str>, Option<&str>, Vec<&str>)]) {
+        let find = |n: &str| self.bones.iter().position(|b| b.name.eq_ignore_ascii_case(n));
+        let bind: Vec<(usize, f32)> = self.controls.yaw_bones.iter().map(|&b| (b, self.bone_bind_yaw(b))).collect();
+        let c = &mut self.controls;
+        c.yaw_bone_bind = bind;
+        c.yaw_bone_weapon.clear();
+        c.pitch_bone_weapon.clear();
+        c.muzzle_bone_weapon.clear();
+        for (wi, (yaw, pitch, muzzles)) in weapons.iter().enumerate().take(MAX_WEAPON_AIM) {
+            if let Some(i) = yaw.and_then(find) {
+                c.yaw_bone_weapon.push((i, wi as u8));
+            }
+            if let Some(i) = pitch.and_then(find)
+                && !c.yaw_bone_weapon.iter().any(|(b, _)| *b == i)
+            {
+                c.pitch_bone_weapon.push((i, wi as u8));
+            }
+            for n in muzzles {
+                if let Some(i) = find(n) {
+                    c.muzzle_bone_weapon.push((i, wi as u8));
+                }
+            }
+        }
+    }
+
+    /// Phase 194: bind facing offset of the weapon slot's yaw bone, if wired.
+    pub fn weapon_bind_yaw(&self, slot: usize) -> Option<f32> {
+        let &(bone, _) = self.controls.yaw_bone_weapon.iter().find(|(_, w)| *w as usize == slot)?;
+        self.controls.yaw_bone_bind.iter().find(|(b, _)| *b == bone).map(|(_, o)| *o)
     }
 
     /// Resolves `General.BuildBones.BuildEffectBones` and `BuildAttachBone` onto rig bone indices.
@@ -1367,6 +1440,24 @@ impl UnitRig {
     pub fn palette_from_pose_ex_into(&self, pose: &[ScaBonePose], pp: ProceduralPose, out: &mut [[[f32; 4]; 4]]) {
         let aim = pp.aim;
         let yaw = wrap_angle_pi(aim.yaw);
+        // Phase 194: the (few) bones with their own weapon aim, resolved once per pose; the
+        // bone loop below scans this tiny list instead of the unit-wide aim only.
+        let mut bone_aim = [(0u16, 0.0f32, 0.0f32); MAX_WEAPON_AIM * 2];
+        let mut bone_aim_n = 0usize;
+        if pp.weapon_aim_mask != 0 {
+            for &(b, w) in self.controls.yaw_bone_weapon.iter().chain(&self.controls.pitch_bone_weapon) {
+                if pp.weapon_aim_mask & (1u16 << w) != 0 && bone_aim_n < bone_aim.len() {
+                    let a = pp.weapon_aim[usize::from(w)];
+                    if let Some(e) = bone_aim[..bone_aim_n].iter_mut().find(|e| e.0 as usize == b) {
+                        e.1 = wrap_angle_pi(a.yaw);
+                        e.2 = a.pitch;
+                    } else {
+                        bone_aim[bone_aim_n] = (b as u16, wrap_angle_pi(a.yaw), a.pitch);
+                        bone_aim_n += 1;
+                    }
+                }
+            }
+        }
         let recoil_n = self.controls.recoil_bones.len();
         let active_recoil_slot = if recoil_n > 1 { Some((pp.shot_seq as usize) % recoil_n) } else { None };
         let locals: Vec<[[f32; 4]; 4]> = (0..self.bones.len())
@@ -1376,12 +1467,17 @@ impl UnitRig {
                     .copied()
                     .unwrap_or(ScaBonePose { position: self.bones[i].position, rotation_wxyz: self.bones[i].rotation });
                 let mut m = mat4_from_trs_wxyz(p.position, p.rotation_wxyz);
-                if yaw.abs() > 1e-4 && self.controls.yaw_bones.contains(&i) {
-                    m = mat4_mul(&m, &mat4_rot_y(yaw));
+                // Phase 194: a bone wired to a weapon with its own aim uses that aim, not the
+                // unit-wide one (a battleship's AA must not follow its main guns).
+                let own = bone_aim[..bone_aim_n].iter().find(|e| e.0 as usize == i);
+                let yaw_i = own.map_or(yaw, |e| e.1);
+                let pitch_i = own.map_or(aim.pitch, |e| e.2);
+                if yaw_i.abs() > 1e-4 && self.controls.yaw_bones.contains(&i) {
+                    m = mat4_mul(&m, &mat4_rot_y(yaw_i));
                 }
-                if aim.pitch.abs() > 1e-4 && self.controls.pitch_bones.contains(&i) {
+                if pitch_i.abs() > 1e-4 && self.controls.pitch_bones.contains(&i) {
                     // `mat4_rot_x(+a)` dips local +Z; elevation is the opposite rotation.
-                    m = mat4_mul(&m, &mat4_rot_x(-aim.pitch));
+                    m = mat4_mul(&m, &mat4_rot_x(-pitch_i));
                 }
                 if aim.recoil.abs() > 1e-4
                     && let Some((slot, (_, d))) =
@@ -1919,6 +2015,54 @@ mod tests {
         // Full recoil slides barrel -1.0 along Z: raw (0, 2, 2) * 0.5 = (0, 1, 1).
         let pr = rig.bone_norm_pos(3, AimPose { recoil: 1.0, ..AimPose::default() });
         assert!(pr[0].abs() < 1e-4 && (pr[1] - 1.0).abs() < 1e-4 && (pr[2] - 1.0).abs() < 1e-4);
+    }
+
+    /// Phase 194: two turrets of one hull aim independently, and a stern turret's bind facing
+    /// is backwards.
+    #[test]
+    fn per_weapon_aim_turns_only_its_own_turret() {
+        let mk = |name: &str, parent: i32, pos: [f32; 3], g: [f32; 3], rot: [f32; 4]| crate::scm::ScmBone {
+            inv_bind_pose: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -g[0], -g[1], -g[2], 1.0],
+            name: name.to_string(),
+            parent_index: parent,
+            position: pos,
+            rotation: rot,
+        };
+        let id = [1.0, 0.0, 0.0, 0.0];
+        let flip = [0.0, 0.0, 1.0, 0.0]; // 180 deg about Y (wxyz)
+        let bones = vec![
+            mk("Hull", -1, [0.0; 3], [0.0; 3], id),
+            mk("FrontTurret", 0, [0.0, 1.0, 2.0], [0.0, 1.0, 2.0], id),
+            mk("FrontMuzzle", 1, [0.0, 0.0, 2.0], [0.0, 1.0, 4.0], id),
+            mk("BackTurret", 0, [0.0, 1.0, -2.0], [0.0, 1.0, -2.0], flip),
+            mk("BackMuzzle", 3, [0.0, 0.0, 2.0], [0.0, 1.0, -4.0], id),
+        ];
+        let mut rig = UnitRig::new(bones, [0.0; 3], 1.0);
+        rig.set_weapon_bones_ex(&["FrontTurret", "BackTurret"], &[], &[], &["FrontMuzzle", "BackMuzzle"], 10.0);
+        rig.set_weapon_aim_bones(&[
+            (Some("FrontTurret"), None, vec!["FrontMuzzle"]),
+            (Some("BackTurret"), None, vec!["BackMuzzle"]),
+        ]);
+        assert!(rig.weapon_bind_yaw(0).is_some_and(|o| o.abs() < 1e-3), "{:?}", rig.weapon_bind_yaw(0));
+        assert!(
+            (rig.weapon_bind_yaw(1).unwrap_or(0.0).abs() - std::f32::consts::PI).abs() < 1e-3,
+            "{:?}",
+            rig.weapon_bind_yaw(1)
+        );
+        assert_eq!(rig.controls.muzzle_bone_weapon, vec![(2, 0), (4, 1)]);
+
+        let mut weapon_aim = [AimPose::default(); MAX_WEAPON_AIM];
+        weapon_aim[0] = AimPose { yaw: std::f32::consts::FRAC_PI_2, ..AimPose::default() };
+        let pal = rig.palette_from_pose_ex(
+            &rig.bind_pose(),
+            ProceduralPose { weapon_aim, weapon_aim_mask: 0b11, ..ProceduralPose::default() },
+        );
+        // Front muzzle swings about its turret at (0,1,2): (0,1,4) -> (2,1,2); the stern
+        // muzzle stays aft at (0,1,-4).
+        let front = skin_point(&pal[2], [0.0, 1.0, 4.0]);
+        let back = skin_point(&pal[4], [0.0, 1.0, -4.0]);
+        assert!((front[0] - 2.0).abs() < 1e-3 && (front[2] - 2.0).abs() < 1e-3, "{front:?}");
+        assert!(back[0].abs() < 1e-3 && (back[2] + 4.0).abs() < 1e-3, "{back:?}");
     }
 
     #[test]

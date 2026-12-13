@@ -435,6 +435,11 @@ pub struct WeaponDisplayInfo {
     pub recoil_return_speed: f32,
     /// `TurretPitchRange` in degrees (`90` when absent).
     pub pitch_range_deg: f32,
+    /// Phase 194: `TurretYaw` / `TurretYawRange` / `TurretPitch` in degrees (FA aim-manipulator
+    /// centre and half-range, relative to the yaw bone's bind facing; `0` range = unrestricted).
+    pub yaw_center_deg: f32,
+    pub yaw_range_deg: f32,
+    pub pitch_center_deg: f32,
     /// `TurretYawSpeed` / `TurretPitchSpeed` in degrees per second.
     pub yaw_speed_deg: f32,
     pub pitch_speed_deg: f32,
@@ -608,6 +613,9 @@ pub fn parse_weapon_display_info(bp: &Value) -> Vec<WeaponDisplayInfo> {
                 recoil_distance: f("RackRecoilDistance", 0.0),
                 recoil_return_speed: f("RackRecoilReturnSpeed", 0.0).abs(),
                 pitch_range_deg: f("TurretPitchRange", 90.0).abs(),
+                yaw_center_deg: f("TurretYaw", 0.0),
+                yaw_range_deg: f("TurretYawRange", 0.0).abs(),
+                pitch_center_deg: f("TurretPitch", 0.0),
                 yaw_speed_deg: f("TurretYawSpeed", 90.0).abs(),
                 pitch_speed_deg: f("TurretPitchSpeed", 60.0).abs(),
                 projectile_id: s("ProjectileId").and_then(|p| norm_asset_path(&p)).map(|p| p.to_ascii_lowercase()),
@@ -629,6 +637,12 @@ pub fn apply_weapon_bones(rig: &mut crate::sca::UnitRig, weapons: &[WeaponDispla
         weapons.iter().flat_map(|w| w.rack_bones.iter().map(move |b| (b.as_str(), w.recoil_distance))).collect();
     let muzzles: Vec<&str> = weapons.iter().flat_map(|w| w.muzzle_bones.iter().map(String::as_str)).collect();
     rig.set_weapon_bones_ex(&yaw, &pitch, &recoil, &muzzles, span_raw);
+    // Phase 194: keep the per-weapon grouping (slot = position in `weapons`).
+    let grouped: Vec<(Option<&str>, Option<&str>, Vec<&str>)> = weapons
+        .iter()
+        .map(|w| (w.yaw_bone.as_deref(), w.pitch_bone.as_deref(), w.muzzle_bones.iter().map(String::as_str).collect()))
+        .collect();
+    rig.set_weapon_aim_bones(&grouped);
 }
 
 /// Phase 159: a unit blueprint's `Display.UniformScale` (finite and positive), if any.
