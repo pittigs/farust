@@ -1594,6 +1594,7 @@ mod tests {
             energy_required: 0,
             energy_drain_per_tick: 0,
             energy_charge_first: false,
+            fire: crate::skirmish::FireModel::default(),
             turret_yaw_bone: None,
             turret_pitch_bone: None,
         }];

@@ -9094,6 +9094,7 @@ mod tests {
             wreck_mass: 0,
             kind: crate::skirmish::DamageKind::Normal,
             outer: (0, 0),
+            shell: crate::skirmish::ShellExtra::default(),
         };
         for uid in ["UEL0201", "URL0107", "XSL0201"] {
             for poly in &lib.unit_weapon_fx(uid).unwrap().poly_trails {
