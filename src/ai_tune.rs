@@ -123,6 +123,8 @@ pub struct Outcome {
     pub strat: [Strat; 2],
     /// Phase 82: per side adaptive-difficulty summary (`None` unless `adaptive`).
     pub adapt: [Option<AdaptSum>; 2],
+    /// Phase 228: commands the sim rejected in this game, both sides together.
+    pub rejected: u64,
 }
 
 /// Phase 82: how an adaptive AI's level moved over one game (0..=1000).
@@ -333,6 +335,7 @@ pub fn play_traced(
             ops: [a0.ops(), a1.ops()],
             strat: watch.s,
             adapt: [AdaptSum::of(&a0), AdaptSum::of(&a1)],
+            rejected: w.commands_rejected(),
         };
         Ok((o, log))
     })
@@ -893,6 +896,10 @@ fn world_fn<'a>(l: &'a Loaded, options: GameOptions) -> impl Fn(&Game) -> Result
 pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
     let eval = args.get(2).is_some_and(|a| a == "eval");
     let water = args.get(2).is_some_and(|a| a == "water");
+    if args.get(2).is_some_and(|a| a == "matrix") {
+        // Phase 228: every AI level against every other, keyed by RULES_VERSION.
+        return crate::ai_matrix::cmd(args, options);
+    }
     if args.get(2).is_some_and(|a| a == "power") {
         // Phase 196: the energy tech-up probe.
         return crate::skirmish_ai::power_probe::cmd(args, options);

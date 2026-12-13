@@ -707,7 +707,7 @@ mod tests {
     /// build through the legacy mechanism (release asset, else a local build of the table's
     /// commit) and that build plays the replay to its recorded final hash.
     #[test]
-    #[ignore]
+    #[ignore = "slow: needs FA data and builds an old commit (minutes)"]
     fn legacy_exit_rules14_replay_plays_to_its_recorded_hash() {
         let game_dir = crate::scd::default_game_dir();
         if !game_dir.join("gamedata").is_dir() {

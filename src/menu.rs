@@ -375,6 +375,11 @@ pub struct MenuOptions {
     pub hub: Option<shell::Hub>,
     /// Phase 120: measure cold start to interactive menu and exit after the first frame.
     pub startup_probe: Option<StartupProbe>,
+    /// Phase 228: ignore the user's `settings.ini` (defaults, nothing read or migrated), so a
+    /// measurement does not depend on whose machine it runs on. Used by the `menu_shell`
+    /// perf scene and `menu-profile`: an owner's settings that enable the content package
+    /// made the scene's cold init 72 ms instead of 28 ms.
+    pub hermetic: bool,
 }
 
 /// Phase 169: parses a main-menu hub name (`--hub`).
@@ -885,13 +890,22 @@ impl MenuState {
         let mut timings = StartupTimings::default();
         let t_stage = Instant::now();
         #[cfg(not(test))]
-        let settings = {
+        let settings = if opts.hermetic {
+            // Active too: `mods::enabled_specs` and other readers fall back to the file
+            // when no settings are active.
+            settings::set_active(Some(Settings::default()));
+            Settings::default()
+        } else {
             let s = settings::settings_path().map(|p| settings::load_upgrading(&p)).unwrap_or_default();
             settings::set_active(Some(s.clone()));
             s
         };
+        // Tests never read the user's settings, hermetic or not.
         #[cfg(test)]
-        let settings = Settings::default();
+        let settings = {
+            let _ = opts.hermetic;
+            Settings::default()
+        };
 
         #[cfg(not(test))]
         crate::loc::init(game_dir);

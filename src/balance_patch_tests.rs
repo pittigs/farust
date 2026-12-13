@@ -294,3 +294,21 @@ fn expectations_allow_game_count_noise_but_not_a_real_move_the_wrong_way() {
     // A pairing that was not played fails.
     assert!(!expect_gate(&Expect { vs: "aeon".into(), ..up }, &[row(t(1, 1), t(1, 1))]).passed);
 }
+
+/// Phase 228: the tuned-AI gate fails a drop only when it is beyond both the declared bar
+/// and two standard errors of the difference.
+#[test]
+fn ai_drop_gate_needs_more_than_noise_to_fail() {
+    // The Phase 190 failure: 1.5 games of 12 (2 SE = 37.5 points).
+    let g = ai_drop_gate(75.0, 62.5, 12, 10.0, "uef");
+    assert!(g.passed, "{}", g.detail);
+    assert!(g.detail.contains("37.5"), "{}", g.detail);
+    // A real collapse fails even at 24 games (2 SE = 26.7).
+    assert!(!ai_drop_gate(75.0, 40.0, 24, 10.0, "uef").passed);
+    // With enough games the declared bar is the bar.
+    let big = ai_drop_gate(70.0, 58.0, 400, 10.0, "uef");
+    assert!(!big.passed && big.detail.contains("declared"), "{}", big.detail);
+    assert!(ai_drop_gate(70.0, 61.0, 400, 10.0, "uef").passed);
+    // Gains never fail.
+    assert!(ai_drop_gate(40.0, 90.0, 4, 0.0, "uef").passed);
+}

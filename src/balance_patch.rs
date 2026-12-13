@@ -25,7 +25,8 @@
 //!    and the patched rules with the same maps and seeds: per pairing the win rate before /
 //!    after (no pairing may move further from 50 % than `max_worsen` points, declared
 //!    expectations must hold), and the tuned `hard` AI vs `hard52` (the tuner's own anchor)
-//!    may not lose more than `max_ai_drop` points of score — i.e. the patch does not
+//!    may not lose more than `max_ai_drop` points of score, or two standard errors when the
+//!    games are too few to resolve that (Phase 228) — i.e. the patch does not
 //!    invalidate the AI tuning. The games are also written as a self-play A / B season
 //!    (`ab-selfplay.results`, arm A = baseline, arm B = patch);
 //! 4. **release notes** — `release-notes.md` + `report.json`: changelog, data diff, measured
@@ -1244,16 +1245,40 @@ fn tuner_stage(
         };
         let before = score(&crate::ai_tune::play_games(&ag, &tuned, run.threads, max_ticks, &mb)?);
         let after = score(&crate::ai_tune::play_games(&ag, &tuned, run.threads, max_ticks, &ma)?);
-        let ok = after >= before - g.max_ai_drop;
-        gates.push(gate(
-            "tuner",
-            &format!("tuned hard AI keeps its edge over hard52 (max drop {} points)", fmt_num(g.max_ai_drop)),
-            ok,
-            format!("score {before:.1} % → {after:.1} % over {} mirror games ({})", ag.len(), factions.join(",")),
-        ));
+        gates.push(ai_drop_gate(before, after, ag.len(), g.max_ai_drop, &factions.join(",")));
         ai = Some(AiCheck { games: ag.len(), before, after });
     }
     Ok(TunerOut { pairings: rows, ai, desc, ab, gates })
+}
+
+/// Phase 228: the tuned-AI gate. The score may drop by `max_drop` points, or by two
+/// standard errors of the before / after difference when the games are too few to tell a
+/// smaller drop from noise (24 games: about 26 points). Before Phase 228 the bar was
+/// `max_drop` alone, and a rules change failed it by 1.5 games of 12 (75.0 % → 62.5 %).
+pub fn ai_drop_gate(before: f64, after: f64, games: usize, max_drop: f64, factions: &str) -> GateResult {
+    let n = games.max(1) as f64;
+    let var = |pct: f64| {
+        let p = (pct / 100.0).clamp(0.0, 1.0);
+        p * (1.0 - p) / n
+    };
+    let two_se = 200.0 * (var(before) + var(after)).sqrt();
+    let tol = max_drop.max(two_se);
+    let how = if two_se > max_drop {
+        format!("2 standard errors; {games} games cannot resolve the declared {} points", fmt_num(max_drop))
+    } else {
+        format!("declared; 2 standard errors are {two_se:.1}")
+    };
+    gate(
+        "tuner",
+        &format!(
+            "tuned hard AI keeps its edge over hard52 (max drop {} points or 2 standard errors)",
+            fmt_num(max_drop)
+        ),
+        before - after <= tol,
+        format!(
+            "score {before:.1} % → {after:.1} % over {games} mirror games ({factions}); fails beyond a drop of {tol:.1} points ({how})"
+        ),
+    )
 }
 
 /// The `[[gates.expect]]` gate: the pairing's win rate may not move the wrong way by more

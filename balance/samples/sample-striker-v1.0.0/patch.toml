@@ -23,7 +23,9 @@ factions = ["uef"]
 seeds = "1-12"
 # 24 AI mirror games: at 4 games one flipped game is 25 points against the 10-point bar,
 # and at 12 games the Phase 190 rules change failed it by 1.5 games (75.0 -> 62.5 %; with 24
-# games 68.8 -> 72.9 %). The bar itself is unchanged.
+# games 68.8 -> 72.9 %). Since Phase 228 the gate also allows two standard errors of the
+# difference (about 26 points at 24 games), so noise alone no longer fails it; a real patch
+# that wants the 10-point bar to bite needs about 170 games (ai_seeds 1-85 on one map).
 ai_seeds = "1-12"
 max_ticks = 36000
 ai = "hard"

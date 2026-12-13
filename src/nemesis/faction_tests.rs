@@ -363,7 +363,7 @@ fn env_or<T: std::str::FromStr>(key: &str, default: T) -> T {
 /// and Bloom (72 %) and Lattice (78 %) stay under 80 % in games 13-15.
 
 #[test]
-#[ignore]
+#[ignore = "slow (~7 min) and FAILS since Phase 138: hard already beats the per-faction stand-in for six factions; see docs/PLAN.md Phase 138"]
 fn phase138_exit_nemesis_climbs_for_each_faction() {
     let threads = env_or("FARUST_P138_THREADS", 6usize);
     let t0 = std::time::Instant::now();
@@ -387,7 +387,7 @@ fn phase138_exit_nemesis_climbs_for_each_faction() {
 /// `FARUST_P138_GAMES` (15), `FARUST_P138_SEED` (61000: the calibration seeds),
 /// `FARUST_P138_HARD_ONLY=1`, `FARUST_P138_THREADS` (6). The stand-in plan is fixed.
 #[test]
-#[ignore]
+#[ignore = "probe: Phase 138 per-faction learning runs"]
 fn faction138_probe() {
     let factions: Vec<&'static str> = std::env::var("FARUST_P138_FACTIONS")
         .ok()

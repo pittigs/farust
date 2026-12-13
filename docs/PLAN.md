@@ -15736,7 +15736,7 @@ taken in the same mesh units per second as the goal; no FA unit's timing was com
 
 ### Arc AH — A believable opponent (228–236)
 
-### Phase 228 — A readable AI test bed (planned; tests and data only; do this first)
+### Phase 228 — A readable AI test bed (done 2026-12-13, branch `t3/phase-228-ai-test-bed`; tests, tools and data only)
 - Two Nemesis tests and one balance-patch gate are red on the trunk since the Phase 190
   merge and were left for the owner. Phases 203 to 205 will move them again.
 - Decide with the owner: a new stand-in habit for Nemesis to learn, or new pins. Split
@@ -15744,6 +15744,157 @@ taken in the same mesh units per second as the goal; no FA unit's timing was com
   recorded reason). One command prints every level's win-rate matrix on a fixed seed set.
 - Exit: the suite is green on the trunk; the matrix command exists and its output is
   stored per rules version.
+
+No gameplay or AI change: `RULES_VERSION` stays 39, golden pins untouched. The owner was
+asleep; the recorded preference ("a new stand-in habit for Nemesis to learn" over new pins)
+was followed.
+
+**Measured first (rules 39, `roadmap-28-57` at `4bef114a`).**
+
+| Item | What was there | Verdict |
+|---|---|---|
+| `phase103_exit_modes_on_fa_data` | red: KOTH seed 6 ends by commander kill at tick 11 691, hill 90 / 165 of 300 | expectation moved by the rules, not a defect. `koth_seed_sweep` seeds 1–8: the hill decides 3 / 8 (seeds 3, 4, 5); players survive 8 / 8. Fifth seed re-pick since rules 26. |
+| `phase124_ai_plays_bloom_on_fa_data` | red: "the AI mutates units (0)" | pre-existing AI weakness made visible by shorter games. A probe of the 4 games: 94 root nodes, 59 counter-battery artillery, 1 cocoon (Thornback, tick 4 541) that stalls at 46 % on an empty energy bank and dies. 3 of 4 games end by tick 8 300–9 600. Phase 124 saw only 3 mutations finish, "most stall on its empty mass bank". |
+| Phase 134 / 135 climb tests | ignored since Phase 190 | Plain `hard` beats every tank-only scripted style 14–15 / 15 (`style135_sweep`: push, push-exp, push-mid, push-field, eco, eco-exp, rush). Only artillery-heavy styles beat it. |
+| `balance-patch run sample-striker --synthetic` | the task said: fails 75.0 → 62.5 % over 12 games | already passes on the trunk: someone raised `ai_seeds` to 1–12 (24 games, 68.8 → 72.9 %). But a fixed 10-point bar over 24 games is still within one standard error (~13 points). |
+| perf gate `menu_shell load` | red since 2026-12-13, 27.9 → 70 ms | not a code regression. The scene read the owner's `settings.ini`, which enables the content package since 2026-12-12 23:13 (`settings.ini.before-content-enable.bak`); menu cold init then loads it. Alternating runs on core 0: owner profile 71.7–73.8 ms, empty profile 27.7–29.1 ms, owner settings with `mods=` cleared 27.7–29.3 ms. |
+
+**Done.**
+- *New stand-in habit: the timed push* (`TIMED_PUSH` in `src/nemesis/robust_tests.rs`;
+  the Phase 134 test's `play134_game` now plays it through the shared Phase 135 harness).
+  It keeps the Phase 134 opening and macro, makes every fourth factory batch artillery,
+  holds the whole army home until 05:00 (tick 3 000), then pushes everything; later waves
+  are ten strong. The exploitable pattern is the fixed attack time after a passive five
+  minutes: with a model of a few games Nemesis pre-positions for it, and plans like
+  `rush` strike first. Plain `hard` has no model and wins about half.
+  - Search, with two new knobs (`~h<tick>` hold, `~t<tick>` T2 tech-up) and a probe
+    (`habit228_probe`: a model from 6 games, then plain hard, hard + model and each of the
+    8 plans with the model on the 15 control seeds):
+    - tank-only styles, tech-ups (`push~t1800/2400`, `eco~t1800/2400`, `rush~t1500`) and
+      timed tank pushes (`push~h3000/3600/4200`, `eco~h3600`): hard 13–15 / 15;
+    - artillery timed pushes without the push mix (`arty~h3000`: hard 1 / 15) or too
+      early (`push~a4~w5/w6~h2700`): plans with the model only 68–70 %;
+    - `push~a4~h3000~mex1`: hard 1 / 15, plans 20 %;
+    - grid `push~a4~w{5,6,8}~h{2700,3000,3300,3600}` plus pd / arty / aim variants: plans
+      with the model 76–88 %, best `push~a4~w8~h3000` (hard 6 / 15, 88 %).
+  - Full cold-start learning runs (`robust135_probe`, fixed policy, 6 runs × 15 games,
+    Phase 134 seeds; "Plain" = the Phase 134 procedure, "Robust" = the Phase 135 guard):
+
+    | style | hard all runs | hard run 0 (first 7 / last 8) | early | late Plain | late Robust |
+    |---|---|---|---|---|---|
+    | `push~a4` | 35 / 90 | 5 / 15 | 6 / 18 | 12 / 18 | — |
+    | `push~a4~w8~h3000` | 33 / 90 | 6 (4 / 2) | 5 / 18 | 17 / 18 | 14 / 18 |
+    | `push~a4~w7~h3000` | 38 / 90 | 7 (4 / 3) | 5 / 18 | 16 / 18 | 14 / 18 |
+    | `push~a4~w9~h3000` | 42 / 90 | 7 (4 / 3) | 6 / 18 | 16 / 18 | 15 / 18 |
+    | **`push~a4~w10~h3000` (chosen)** | **44 / 90** | **7 (4 / 3)** | **7 / 18** | **16 / 18** | **16 / 18** |
+    | `push~a4~w8~h3150` | 57 / 90 | 11 | 12 / 18 | 15 / 18 | 16 / 18 |
+    | `push~a4~w8~h2850` | 31 / 90 | 5 | 7 / 18 | 14 / 18 | 12 / 18 |
+    | `push~a4~h3000~exp` | 64 / 90 | 9 | 12 / 18 | 16 / 18 | 17 / 18 |
+
+    `arty~a6`, `eco~a4` and `rush~a5` were also run: hard 68 / 90 (too strong), 25 / 90 and
+    49 / 90; the last two show no clear climb (Plain total 42 / 90 and 52 / 90).
+  - Result: `phase134_exit_nemesis_climbs_and_every_game_replays` and
+    `phase135_guard_keeps_the_phase134_climb` run again (no `#[ignore]`) and pass: hard
+    control 7 / 15 (first 7: 4, last 8: 3), Nemesis early 7 / 18 → late 16 / 18; guard
+    early 7 / 18 → late 16 / 18. Both bars hold by one game.
+  - The old `Standin134` harness, `standin134_sweep` and `FARUST_SWEEP134` are gone;
+    `FARUST_HABIT228*` are new (docs/SETTINGS.md).
+- *Two groups of AI gates* (`src/ai_bands.rs`, `tests/ai-bands.txt`):
+  - "Plays by the rules": `ai_rule!` (message prefix `[AI rule]`), a hard fail, never
+    re-pinned. Applied to the replay / header-snapshot / 1-vs-4-thread checks of the
+    Phase 103, 124, 134 and 135 tests, and to "every game ends" and "the hill's outcome is
+    the game's result" in Phase 103.
+  - "Strength bands": `ai_bands::rate / count / value` read every bar from
+    `tests/ai-bands.txt` (bounds, rules version, date, reason per line; rates compare
+    exactly, so 15/18 ≥ 80 % holds and 14/18 does not). A failure prints the band, its pin
+    and how to re-pin. A test checks every pinned band is used by a test and has a
+    reason. Moved there unchanged: Phase 133 (2 bands), 134 (5), 135 (5), 136 (2), 124 (3).
+    New or re-pinned, each with its reason in the file:
+    - `phase103.koth_hill_decides_of_8` ≥ 1 and `phase103.survival_players_win_of_8` ≥ 5:
+      the FA test plays seeds 1–8 (in parallel, ~10 s) instead of one picked seed;
+    - `phase124.bloom_mutations_completed_fa` 1 → 0 (diagnosis above).
+  - The bare `#[ignore]`s (probes, traces, the slow legacy and Phase 138 tests) now say
+    why in the attribute.
+- *Balance-patch AI gate*: fails a drop only beyond the declared `max_ai_drop` and beyond
+  two standard errors of the difference, and says when the games cannot resolve the bar
+  (`ai_drop_gate`, test `ai_drop_gate_needs_more_than_noise_to_fail`). The Phase 190 case
+  (75.0 → 62.5 % over 12) passes (2 SE = 37.5); 75 → 40 % over 24 fails; with 400 games the
+  declared 10 points is the bar. The sample keeps 24 games; its comment says about 170
+  games are needed before the 10-point bar is the binding one.
+- *`farust ai-tune matrix`* (`src/ai_matrix.rs`): every pair of easy, normal, hard,
+  fortress and nemesis (the menu level before any learning: `hard` profile plus an `auto`
+  portfolio plan, as `nemesis::session::equip` sets it up; a bare `Difficulty::Nemesis` is
+  exactly `hard`), every ordered UEF / Cybran / Aeon / Seraphim pairing, both sides, on
+  SCMP_016 seeds 1–3: 960 games, **184–196 s on 20 threads**. Text output with a pooled
+  square and one diffable row per level pair and per faction pairing (W-L-D, score, mean
+  ticks, games at the tick cap, rejected commands per game).
+  - `--save` writes `tests/ai-matrix/rules-<RULES_VERSION>.txt`; the rules-39 file is
+    committed (188 lines, 16 KB).
+  - `farust ai-tune matrix --diff tests/ai-matrix/rules-39.txt` re-plays the stored settings
+    on the current build and prints what moved (`--against NEW` compares two files without
+    playing). On this branch with 10 threads: 0 of 160 pairings changed, 305 s, so the
+    matrix is thread-count independent.
+  - `--synthetic` plays the synthetic FA blueprints without game data (unit tests use it).
+  - Rules 39 (row's score vs column, %):
+
+    | | easy | normal | hard | fortress | nemesis |
+    |---|---|---|---|---|---|
+    | easy | – | 15.6 | 11.5 | 21.9 | 12.5 |
+    | normal | 84.4 | – | 11.5 | 7.3 | 12.0 |
+    | hard | 88.5 | 88.5 | – | 32.3 | 47.9 |
+    | fortress | 78.1 | 92.7 | 67.7 | – | 64.6 |
+    | nemesis | 87.5 | 88.0 | 52.1 | 35.4 | – |
+
+    Readings for later phases (not acted on here): hard does not separate easy from normal
+    (both 11.5 %); easy does better against fortress (21.9 %) than against normal
+    (15.6 %); fortress beats hard 67.7 %; the AIs issue 3–38 rejected commands per game.
+- *Perf gate*: the `menu_shell` scene and `menu-profile` run on default settings
+  (`MenuOptions::hermetic`, also set as the active settings so `mods::enabled_specs` does
+  not fall back to the file). Owner profile and empty profile now give the same scene hash
+  (`f316133c321fa048`) and load (26.2–28.4 ms).
+
+**Checks** (2026-12-13, foreground, the other session's matches running, load 9–15):
+- `cargo fmt --check`: clean. `cargo clippy --release -- -D warnings` and with
+  `--all-targets`: clean.
+- `cargo test --release` (FA install present): **1 537 passed, 0 failed, 21 ignored**,
+  162.8 s. Ignored, each with its reason in the attribute:
+  - slow exits: `legacy_exit_rules14_replay_plays_to_its_recorded_hash` (builds an old
+    commit), `phase129_fc_00{1,2,3}_headless_exit` (5-seed campaign runs),
+    `phase138_exit_nemesis_climbs_for_each_faction` (~7 min, fails since Phase 138);
+  - probes and traces: `koth_seed_sweep`, `ai_trace`, `style135_sweep`, `robust135_probe`,
+    `habit228_probe`, `faction138_probe`, `field_trace`, `leviathan_trace` and the eight
+    `phase190_probe_*`.
+- `taskset -c 0 farust perf-budget --check tests/perf-budget-baseline.json`: **PASS**
+  (frame / load / heap vs baseline: sim_battle +5.1 / +5.7 / −11.1 %, render_crowd
+  +1.2 / +7.5 / −1.1 %, content_factions +9.4 / +3.7 / 0.0 %, menu_shell −0.8 / +0.6 /
+  0.0 %; content_factions' frame is close to the +10 % bar under this load).
+- `balance-patch run balance/samples/sample-striker-v1.0.0 --synthetic`: all gates pass;
+  AI gate 68.8 → 72.9 % over 24 games, "fails beyond a drop of 26.2 points".
+- `farust ai-tune matrix --save`: 960 games, 184 s; `--diff` of the stored file: 0 changes.
+
+**Not verified.**
+- The new stand-in's bars hold by one game each (late 16 / 18 vs 15 needed); Phases 203–205
+  will likely move them. Re-pin in `tests/ai-bands.txt` or re-tune `TIMED_PUSH` with
+  `habit228_probe` / `robust135_probe`, never the AI.
+- `phase135_exit_switching_and_baiting_stand_ins` passes but no longer tests much: plain
+  hard wins 75 / 80 against the switching styles and 79 / 80 against baiting. Its styles
+  could rotate the timed push in; not done (its bars were not in this phase's red list).
+- `phase138_exit_nemesis_climbs_for_each_faction` (ignored, ~7 min, fails since Phase 138)
+  was not re-run; its per-faction stand-in has the same problem the timed push solved.
+- The matrix is one map and three seeds: a pairing cell is 6 games (noise ±20 points);
+  read the pooled rows (96 games, ±5 points). Nemesis in the matrix has no player model.
+- Other AI tests that check behaviour (Phase 155 sanity, Fortress, Phase 122) were left as
+  they are; they assert that the AI does things, not how well.
+- The Phase 124 mutation weakness is not fixed (AI change, out of scope).
+
+**Open points for the owner.**
+- Follow-up (Phase 229 or 233): the hard AI starts Bloom mutations it cannot pay for
+  (`plan_mutations` checks charge and safety, not the bank); cocoons stall and die.
+- Is the timed push the habit you want Nemesis measured against? Alternatives tried are in
+  the table above.
+- Your own `settings.ini` enables the content package from the `merge-overnight` worktree
+  (`mods=…/merge-overnight/content/farust-content`); if that worktree goes away the menu
+  loses the content factions.
 
 ### Phase 229 — Easy and normal that feel like people (planned; AI only)
 - Phase 196 fixed power for `hard` only. Easy and normal should lose in human ways (slow

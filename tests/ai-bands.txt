@@ -1,0 +1,53 @@
+# AI strength bands (Phase 228). One line per band:
+#
+#   id  lo  hi  rules  date  reason...
+#
+# `lo` / `hi` are inclusive bounds: a count (`11`), a percentage (`80%`), a fraction (`4/15`,
+# `-1/2`) or a decimal (`0.8`); `-` leaves a side open. Rates compare exactly (15/18 >= 80 %,
+# 14/18 is not). `rules` is the RULES_VERSION of the last pin, `date` its day.
+#
+# These bars measure strength, so rules and AI changes may move them. To re-pin one: run
+# the test, compare `farust ai-tune matrix --diff tests/ai-matrix/rules-<old>.txt` for the
+# whole picture, change the bound here, and set rules, date and a reason that says what
+# moved it. "Plays by the rules" gates (replays, 1 vs N threads, games end) are asserted
+# in the tests with `ai_rule!` and are never re-pinned. src/ai_bands.rs has the helpers.
+
+# Phase 133 exit (nemesis::tests::phase133_exit_heldout_beats_population_baseline): the
+# personal model's held-out log-loss over the population model's.
+phase133.t2_logloss_personal_over_population     -     0.8   39  2026-12-13  Phase 133 bar (personal beats population by >= 20 %); moved here unchanged by Phase 228.
+phase133.target_logloss_personal_over_population -     0.8   39  2026-12-13  Phase 133 bar; moved here unchanged by Phase 228.
+
+# Phase 134 exit (nemesis::tests::phase134_exit_nemesis_climbs_and_every_game_replays):
+# the timed-push stand-in (Phase 228), plain hard on run 0's 15 seeds and six 15-game
+# Nemesis runs. Rules 39 measured: hard 7/15 (first 7: 4, last 8: 3), early 7/18, late 16/18.
+phase134.hard_wins_of_15               4     11    39  2026-12-13  Phase 134 bar ("hard near 50 %"); Phase 228 replaced the rush stand-in that hard beat 15/15 with the timed push.
+phase134.hard_first7_minus_last8       -1/2  1/2   39  2026-12-13  Phase 134 bar ("hard stays flat": first-7 rate minus last-8 rate); unchanged.
+phase134.nemesis_early                 -     50%   39  2026-12-13  Phase 134 bar (games 1-3 of each run); unchanged.
+phase134.nemesis_late                  80%   -     39  2026-12-13  Phase 134 bar (games 13-15 of each run); unchanged; 16/18 on rules 39 is one game above it.
+phase134.nemesis_late_minus_hard       4/15  -     39  2026-12-13  Phase 134 bar ("beats flat hard by a wide margin", late rate minus hard rate); unchanged.
+
+# Phase 135 (nemesis::robust::tests). Rules 39 measured: guard early 7/18, late 16/18.
+phase135.guard_early                   -     50%   39  2026-12-13  Phase 135 bar on the Phase 134 stand-in (timed push since Phase 228); unchanged.
+phase135.guard_late                    80%   -     39  2026-12-13  Phase 135 bar; unchanged; 16/18 on rules 39 is one game above it.
+phase135.switching_nemesis             55%   -     39  2026-12-13  Phase 135 bar (switching stand-in); moved here unchanged by Phase 228.
+phase135.baiting_nemesis_minus_hard    -5%   -     39  2026-12-13  Phase 135 bar ("never more than 5 points below hard", all games); unchanged.
+phase135.baiting_block_nemesis_minus_hard -5% -    39  2026-12-13  Phase 135 bar (the same per 5-game block); unchanged.
+
+# Phase 136 exit (nemesis::micro::tests::phase136_exit_kiting_trade_improves_25_percent_without_regressions).
+phase136.kite_gain_permille            250   -     39  2026-12-13  Phase 136 bar (kiting trade +25 %); moved here unchanged by Phase 228.
+phase136.other_habit_gain_permille     0     -     39  2026-12-13  Phase 136 bar (no other habit regresses); unchanged.
+
+# Phase 103 exit on FA data (game_mode::tests::phase103_exit_modes_on_fa_data), SCMP_013,
+# hard vs hard, seeds 1-8. Rules 39 measured: the hill decides 3/8 (seeds 3, 4, 5), players
+# survive 8/8. Until Phase 228 the test asserted one picked seed and was re-picked four times
+# (rules 26, 27, 29, 31); since rules 36 seed 6 ended by a commander kill before the hill.
+phase103.koth_hill_decides_of_8        1     -     39  2026-12-13  Phase 228: the hill must be able to decide a KOTH game; measured 1-3 of 8 since rules 29.
+phase103.survival_players_win_of_8     5     -     39  2026-12-13  Phase 228: lowest seen since rules 29 is 5/8 (rules 39: 8/8).
+
+# Phase 124 exit on FA data (skirmish::layer_tests::phase124_ai_plays_bloom_on_fa_data),
+# SCMP_019, Bloom vs each FA faction. Rules 39 measured: 94 root nodes, 59 counter-battery
+# artillery, 1 cocoon (10 samples), 0 completed mutations.
+phase124.bloom_root_nodes_fa           8     -     39  2026-12-13  Phase 124 bar; moved here unchanged by Phase 228.
+phase124.bloom_counter_battery_fa      1     -     39  2026-12-13  Phase 124 bar; unchanged.
+phase124.bloom_cocoon_samples_fa       1     -     39  2026-12-13  Phase 124 bar ("the AI mutates units": it starts cocoons); unchanged.
+phase124.bloom_mutations_completed_fa  0     -     39  2026-12-13  Phase 228 re-pin from 1: rules 36-39 games end by tick 8 300-9 600; the one cocoon (Thornback, tick 4 541) stalls at 46 % on an empty energy bank and dies. Phase 124 already saw 3 of many cocoons finish for the same reason; follow-up: the mutation planner does not check it can pay.

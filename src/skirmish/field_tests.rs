@@ -992,7 +992,7 @@ fn phase126_ai_plays_lattice_on_fa_data() {
 /// Debug trace (not a test of record): a hard-AI Lattice game on FA data, printing the
 /// commander's and engineers' orders. `cargo test --release field_trace -- --ignored --nocapture`.
 #[test]
-#[ignore]
+#[ignore = "probe: hard-AI Lattice game trace on FA data"]
 fn field_trace() {
     let game_dir = crate::scd::default_game_dir();
     let roots = Catalog::read_blueprints(&game_dir).unwrap();

@@ -17,8 +17,11 @@
 mod achievements;
 mod adjacency_view;
 mod aeon_pool;
+#[cfg(test)]
+mod ai_bands;
 mod ai_build;
 mod ai_legacy;
+mod ai_matrix;
 mod ai_report;
 mod ai_threat;
 mod ai_tune;
@@ -325,6 +328,7 @@ pub const USAGE: &[&str] = &[
     "  farust ai-tune eval A B [GAME_DIR] [--maps M1,M2] [--seeds 101-120] [--factions A:B,..|mirrors] [--spread] [--max-ticks N] [--threads K] [--json FILE] [--trace TICKS]",
     "  farust ai-tune water [GAME_DIR] [--maps M1,M2]",
     "  farust ai-tune power [GAME_DIR] [--maps M1,M2] [--seeds 1-2] [--factions a,b|all] [--armies N] [--ai hard|FILE] [--max-ticks N] [--threads K]  (Phase 196: energy tech-up probe)",
+    "  farust ai-tune matrix [GAME_DIR] [--levels easy,normal,hard,fortress,nemesis] [--factions uef,cybran,aeon,seraphim] [--maps SCMP_016] [--seeds 1-3] [--max-ticks N] [--synthetic] [--threads K] [--out FILE] [--save] [--diff OLD [--against NEW]]  (Phase 228: every level's win-rate matrix; --save writes tests/ai-matrix/rules-<N>.txt)",
     "  farust ai-report [GAME_DIR] [--maps M1,M2] [--seeds 1-2] [--matchups A:B,C:D] [--factions A:B] [--max-ticks N] [--threads K] [--json FILE] [--quick]  (Phase 155: opponent-behaviour sanity report)",
     "  farust fortress-report [GAME_DIR] [--maps M1,M2] [--seeds 1-2] [--subjects fortress,hard] [--opponents hard,normal,nemesis] [--factions uef,cybran,..] [--max-ticks N] [--threads K] [--team] [--synthetic] [--base-report] [--json FILE]  (Phase 199: Fortress AI character and win-rate report)",
     "  farust ai-plans [GAME_DIR] [--list] [--games N] [--maps M1,M2] [--max-ticks N] [--threads K] [--json FILE]  (Phase 131: strategy-portfolio signatures + score vs hard; contestant forms plan/<name>, plan/<faction>/<name> also work in ai-tune/ai-report)",
@@ -3859,6 +3863,7 @@ fn cmd_menu(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> 
         } else {
             None
         },
+        hermetic: false,
     };
     // Phase 86: Steam (feature `steam`) for the interactive menu only, never for snapshots.
     if opts.snapshot.is_none() && opts.startup_probe != Some(menu::StartupProbe::Headless) {

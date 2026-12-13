@@ -780,10 +780,15 @@ mod tests {
             );
             // Each stand-in is recognised as its own class.
             assert_eq!(r.chosen.as_deref(), Some(r.habit.name()), "{:?}", r.habit);
+            // Strength bands (tests/ai-bands.txt).
             if r.habit == Habit::Kite {
-                assert!(r.gain_permille() >= 250, "kite gain {} permille < 250", r.gain_permille());
+                crate::ai_bands::count("phase136.kite_gain_permille", r.gain_permille(), "kite trade gain (permille)");
             } else {
-                assert!(r.gain_permille() >= 0, "{:?} regressed: {} permille", r.habit, r.gain_permille());
+                crate::ai_bands::count(
+                    "phase136.other_habit_gain_permille",
+                    r.gain_permille(),
+                    &format!("{:?} trade gain (permille)", r.habit),
+                );
             }
         }
     }

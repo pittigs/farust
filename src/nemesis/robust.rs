@@ -293,4 +293,4 @@ pub fn robust_model(profile: &str, facts: &[GameFacts]) -> RobustModel {
 
 #[cfg(test)]
 #[path = "robust_tests.rs"]
-mod tests;
+pub(crate) mod tests;
