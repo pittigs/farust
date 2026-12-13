@@ -12842,7 +12842,7 @@ base build's `hard` bit for bit (same game hashes).
   knob, so the network handshake's AI digest changes and peers on older builds are refused.
 
 **Shared files touched:**
-- `src/ai_tune.rs`: the `power` subcommand dispatch (3 lines);
+- `src/ai_tune.rs`: the `power` subcommand dispatch (4 lines);
 - `src/main.rs`: one usage line.
 
 Everything else is in `src/skirmish_ai.rs`, `src/skirmish_ai/power_probe.rs` (new) and
