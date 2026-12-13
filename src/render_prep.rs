@@ -1872,6 +1872,10 @@ struct BuilderFx {
     faction: crate::effects::Faction,
     /// A factory building (FA picks a separate Aeon beam set for factories).
     factory: bool,
+    /// Phase 191: the builder's construction style (content factions draw their own effect).
+    style: crate::construction_style::ConstructionStyle,
+    /// Builder unit id (decorrelates the procedural effects of several builders).
+    id: u32,
 }
 
 /// Strategic icon anchor: world position, atlas UV rect, tint, native size `[w, h]` in pixels.
@@ -3355,8 +3359,9 @@ fn update_unit_vis<'a>(
             } else {
                 origins.push([pos[0], pos[1] + 0.7 * zb, pos[2]]);
             }
+            let style = crate::construction_style::style_for(world, u.army, &u.type_id);
             for &src in &origins {
-                out.builders.push(BuilderFx { src, dst, rgb: col, faction: fac, factory });
+                out.builders.push(BuilderFx { src, dst, rgb: col, faction: fac, factory, style, id: u.id });
             }
             out.origins.push((u.id, origins));
         }
@@ -6444,7 +6449,43 @@ impl LivingBattlefield {
         } else {
             6
         };
-        for b in &builders {
+        for (bi, b) in builders.iter().enumerate() {
+            if b.style != crate::construction_style::ConstructionStyle::Fa {
+                // Phase 191: the content factions' own builder effect instead of FA's beams.
+                let seed = b.id.wrapping_mul(31).wrapping_add(bi as u32);
+                for st in crate::construction_style::builder_strands(b.style, b.src, b.dst, t, seed, zb) {
+                    // Chained 5-point ribbons sharing their end points, colours along the line.
+                    let n = st.pts.len().saturating_sub(1).max(1) as f32;
+                    let mut i = 0;
+                    while i + 1 < st.pts.len() {
+                        let j = (i + 4).min(st.pts.len() - 1);
+                        let mut pts = [[0.0; 3]; 5];
+                        pts[..=j - i].copy_from_slice(&st.pts[i..=j]);
+                        let mix = |k: usize| -> [f32; 4] {
+                            let f = k as f32 / n;
+                            std::array::from_fn(|c| st.head[c] + (st.tail[c] - st.head[c]) * f)
+                        };
+                        f.streaks.push(RibbonDraw {
+                            pts,
+                            count: (j - i + 1) as u8,
+                            width: st.width,
+                            min_px: st.min_px,
+                            max_w: st.width * 3.0,
+                            head_color: mix(i),
+                            tail_color: mix(j),
+                            additive: true,
+                            taper_tail: false,
+                            max_len_m: 40.0,
+                            is_weapon_beam: false,
+                        });
+                        i = j;
+                    }
+                }
+                for m in crate::construction_style::builder_motes(b.style, b.dst, spark_n, t, seed, zb) {
+                    f.vfx.spawn_mote(m.pos, m.vel, m.gravity, m.size, m.rgba, m.life);
+                }
+                continue;
+            }
             for beam in self.effects.build_beam_fx(b.faction, b.factory) {
                 // Phase 159: alpha-blended textured strands carry FA's material (Aeon's
                 // `debris_alpha_03` liquid metal) in its own colour; only the glow beams take
@@ -6691,6 +6732,11 @@ impl LivingBattlefield {
                     crate::scene::ShaderFamily::Aeon => 2.0,
                     crate::scene::ShaderFamily::Seraphim => 3.0,
                 };
+                // Phase 191: content factions build up in their own style (codes 4..6, with the
+                // template half width in `extra.x`); FA ids keep exactly the FA extra.
+                let style = crate::construction_style::style_for(world, u.army, &job.unit_type);
+                let half_w = self.asset(&job.unit_type).map_or(1.0, |a| a.half_ext[0].max(a.half_ext[1]));
+                let ghost_extra = crate::construction_style::ghost_extra(style, fam_code, height, half_w, prog);
                 batches.push_always(
                     &job.unit_type,
                     GpuUnitInstance::from_pos_yaw_scale(
@@ -6706,7 +6752,7 @@ impl LivingBattlefield {
                             crate::play::TEAM_MASK_STRENGTH,
                         ],
                     )
-                    .with_extra([0.0, height, -1.0 - fam_code, prog])
+                    .with_extra(ghost_extra)
                     .icon_faded(),
                 );
             }

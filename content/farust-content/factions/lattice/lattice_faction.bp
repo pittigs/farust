@@ -16,6 +16,8 @@ FactionBlueprint {
     },
     Category = 'LATTICE',
     LobbyOrder = 12,
+    -- Phase 191: construction look (display only, docs/ART_STYLE.md animation sections).
+    ConstructionStyle = 'Facet',
     Roster = {
         Commander = 'lattice_kernel',
         Factory = 'lattice_land_matrix',

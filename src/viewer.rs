@@ -172,7 +172,9 @@ pub(crate) fn scene_variant_sources(
 ) -> (std::borrow::Cow<'static, str>, std::borrow::Cow<'static, str>, std::borrow::Cow<'static, str>) {
     let (t, i, d) = shadow_variant_sources(enabled);
     // Phase 188: content-unit rim light and tread UV scroll on top of the dither.
-    (t, std::borrow::Cow::Owned(crate::content_look::rim_variant(&crate::mesh_lod::dither_variant(&i))), d)
+    // Phase 191: the content factions' construction looks on top of both.
+    let i = crate::content_look::rim_variant(&crate::mesh_lod::dither_variant(&i));
+    (t, std::borrow::Cow::Owned(crate::construction_style::construction_variant(&i)), d)
 }
 
 #[repr(C)]

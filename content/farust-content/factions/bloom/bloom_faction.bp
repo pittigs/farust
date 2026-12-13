@@ -16,6 +16,8 @@ FactionBlueprint {
     },
     Category = 'BLOOM',
     LobbyOrder = 10,
+    -- Phase 191: construction look (display only, docs/ART_STYLE.md animation sections).
+    ConstructionStyle = 'Sprout',
     Roster = {
         Commander = 'bloom_gardener',
         Factory = 'bloom_land_nursery',
