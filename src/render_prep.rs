@@ -3124,11 +3124,18 @@ fn update_unit_vis<'a>(
     // come from the per-type cache in `fx`, never from a catalog lookup in the frame loop.
     st.is_sub = fx.is_sub;
     st.weapon_target = None;
-    if st.aim_target.is_some() && !fx.weapon_aim.is_empty() {
-        let tid = u.last_shot.map(|(t, _)| t).filter(|&t| t != 0).or_else(|| match u.orders.front() {
-            Some(crate::skirmish::UnitOrder::Attack(t)) => Some(*t),
-            _ => None,
-        });
+    // Only an actual target (last shot, Attack or AttackGround order) needs the per-weapon
+    // target; `aim_target` alone is also set for every turreted unit by the Phase 151 rule
+    // above, and following it here would cost a unit/asset/terrain lookup per turreted
+    // unit per frame.
+    let tid0 = u.last_shot.map(|(t, _)| t).filter(|&t| t != 0).or_else(|| match u.orders.front() {
+        Some(crate::skirmish::UnitOrder::Attack(t)) => Some(*t),
+        _ => None,
+    });
+    let has_target =
+        tid0.is_some() || matches!(u.orders.front(), Some(crate::skirmish::UnitOrder::AttackGround { .. }));
+    if has_target && !fx.weapon_aim.is_empty() {
+        let tid = tid0;
         if let Some(tgt) = tid.and_then(|t| world.unit(t)).filter(|t| t.alive) {
             let tvis = interp.unit_visual(tgt);
             let tgt_alt = if tgt.domain == NavDomain::Air && tvis.altitude > 0.0 { tvis.altitude } else { 0.0 };
