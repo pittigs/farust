@@ -23,6 +23,7 @@ mod ai_report;
 mod ai_threat;
 mod ai_tune;
 mod art_audit;
+mod artillery_parity;
 mod asset_import;
 mod asset_view;
 mod atmosphere;
@@ -307,7 +308,7 @@ pub const USAGE: &[&str] = &[
     "  farust soak [GAME_DIR] [--hours H | --minutes M] [--out DIR] [--sample-secs S] [--warmup-min M] [--window-min M] [--max-drift PCT] [--match-ticks N] [--net-ticks N] [--seed S] [--maps A,B]",
     "  farust skirmish [MAP] [GAME_DIR] [--armies 1,2] [--factions uef,cybran] [--ai D] [--ai-plan NAME[,NAME]] [--nemesis PROFILE] [--mode M] [--victory V] [--unit-cap N] [--share S] [--seed S] [--max-ticks N] [--record FILE] [--quiet] [--json]",
     "  farust ai-arena [GAME_DIR] [--maps M1,M2] [--seeds N|S1,S2] [--matchups A:B,C:D] [--factions F0,F1] [--max-ticks N] [--victory V] [--unit-cap N] [--threads K] [--json [FILE]]",
-    "  farust balance-parity [GAME_DIR] [--units FILTER] [--json FILE] [--threads N] [--quick]",
+    "  farust balance-parity [GAME_DIR] [--units FILTER] [--json FILE] [--threads N] [--quick] [--gameplay] [--artillery]   (Phase 193: --artillery = shell flight, spread, lead, MinRadius, unpack table)",
     "  farust balance-parity [GAME_DIR] --cross-faction KEYS [--vs KEYS] [--tiers 1,2,3] [--threads N] [--json FILE]   (Phase 127: equal-mass cross-faction fights)",
     "  farust balance-patch run PATCH_DIR [GAME_DIR] [--synthetic] [--out DIR] [--threads N] [--seeds S] [--ai-seeds S] [--maps M]   (Phase 118: validate -> parity harness -> self-play tuner check -> release notes)",
     "  farust balance-patch validate PATCH_DIR [GAME_DIR] [--synthetic] | new ID [--dir DIR] | season SEASON.toml [RESULTS ..] [--arm-of MATCH_ID]",

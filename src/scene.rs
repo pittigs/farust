@@ -439,6 +439,8 @@ pub struct WeaponDisplayInfo {
     /// centre and half-range, relative to the yaw bone's bind facing; `0` range = unrestricted).
     pub yaw_center_deg: f32,
     pub yaw_range_deg: f32,
+    /// `TurretPitch` in degrees (`0` when absent): the centre of the pitch range, so the
+    /// barrel reaches `TurretPitch + TurretPitchRange` (Phase 193).
     pub pitch_center_deg: f32,
     /// `TurretYawSpeed` / `TurretPitchSpeed` in degrees per second.
     pub yaw_speed_deg: f32,

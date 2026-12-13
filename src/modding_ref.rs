@@ -874,6 +874,20 @@ pub const FA_KEYS: &[&str] = &[
     "WeaponCategory",
     "Winged",
     "ZephyrDamageMod",
+    // Phase 193: artillery ballistics, spread, MinRadius, unpacking, missile physics, stun tiers.
+    "Acceleration",
+    "BallisticArc",
+    "FiringRandomness",
+    "InitialSpeed",
+    "MinRadius",
+    "MuzzleVelocityReduceDistance",
+    "TargetAllow",
+    "TrackTarget",
+    "WeaponRepackTimeout",
+    "WeaponUnpackAnimation",
+    "WeaponUnpackAnimationRate",
+    "WeaponUnpackLocksMotion",
+    "WeaponUnpacks",
 ];
 
 /// Generic sub-keys of farust blocks (documented in their block's value column) and literals the

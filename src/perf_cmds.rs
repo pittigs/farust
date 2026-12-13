@@ -1381,6 +1381,7 @@ pub fn synthetic_probe_map_and_catalog() -> (MapContext, Catalog) {
                 energy_required: 0,
                 energy_drain_per_tick: 0,
                 energy_charge_first: false,
+                fire: crate::skirmish::FireModel::default(),
             }]
         } else {
             Vec::new()

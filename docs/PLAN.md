@@ -13125,3 +13125,286 @@ render), `src/viewer.rs` (scene uniforms / water), `src/play.rs` (redraw loop),
   three qualities headless; bench-render stills are time-pinned).
 - Content-faction naval units in a rendered engagement (code path shared and coverage
   unchanged, but no content naval snapshot was rendered).
+
+### Phase 193 — Mobile artillery and missile launchers against FA (done 2026-12-13; sim fixes in rules 35 move FA-vs-FA win rates a lot (fragments); presentation fixes; parity harness 58/58; open: Trebuchet impact black fan, the balance-patch sample AI gate)
+
+**Brief.** The owner reported: "the look of the mobile artillery is wrong and also how the
+projectile behaves". The task was to check the attacks and looks of these units against FA
+and FAF:
+- T1 artillery: UEL0103 Lobo, URL0103 Medusa, UAL0103 Fervor, XSL0103 Zthuee.
+- T3 artillery: UEL0304 Demolisher, URL0304 Trebuchet, UAL0304 Serenity, XSL0304 Suthanus.
+- T2 mobile missile launchers: UEL0111, URL0111, UAL0111, XSL0111.
+
+Rules:
+- Where farust differs from the original game it is a bug: fix it, add a test and add a parity row.
+- Where FAF differs from the original and farust matches the original, only tabulate it.
+- Import no FAF-only effects.
+
+Branch `t3/mobile-artillery-look-projectiles`, base `f76e534` (rules 34). Commits:
+- `a0c4c06e` and `4cefd3f0`: sim, `RULES_VERSION` 34 → 35. The second commit covers ground fire.
+- `b2a29b85`: parity harness.
+- `bf6a748f`: presentation.
+- The docs commit that adds this section.
+
+**Sources.**
+- **A, the original install.** Unit blueprints and weapon tables (`units.scd`).
+- **A, projectiles.** Projectile blueprints and scripts (`projectiles.scd`), including the
+  fragmentation scripts and the missile `Physics`.
+- **A, weapon state machine.** `lua/sim/defaultweapons.lua` from `mohodata.scd`; the
+  `WeaponUnpacking` / `WeaponPacking` states.
+- **A, animations.** The unpack `.sca` durations.
+- **A, effects.** `effects/particle.fx` and the emitter blueprints (`effects.scd`).
+- **B, FAF.** `github.com/FAForever/fa`, an anonymous shallow clone of `develop` at
+  `c22b0048e8f6ce7672ef9f12e4dcfe01783d68ee` (2026-12-09, "Fix kicking observers after an earlier
+  observer left (#7452)"), outside the repository.
+  - **Licence.** The repository root has no licence file and the README states no licence for
+    the game code. `docs/LICENSE` (MIT) covers only the documentation website template.
+  - **What was taken.** Only numbers and short descriptions were recorded. No FAF file, code
+    or asset is in this repository.
+- **C, farust.** Measured in bench worlds with the new `balance-parity --artillery` harness and
+  in renders. The evidence images stay in a temp folder (not in git) and are described below.
+
+**Original game (A) against farust before this phase (C, base `f76e534`).** Every unit had
+the same faults: one shared code path fired every area weapon as a flat-speed lob.
+
+| behaviour | original FA | farust before | farust now |
+|---|---|---|---|
+| shell flight | engine ballistic solution at gravity 4.9 m/s²; `BallisticArc` high or low; muzzle velocity scaled by sqrt(d / MVRD) below `MuzzleVelocityReduceDistance` | horizontal speed = `MuzzleVelocity`; Lobo at 28 m: 2.0 s (FA 5.27 s); T3 at 86 m: 3.8 s (FA 7.78 s) | same solution in integer maths; Lobo at 28 m: 5.16 s; T3 at 86 m: 7.38–7.55 s |
+| arc apex | from the solution: T1 at 28 m 17.0 m, T3 at 86 m 37.1 m | `min(d/4, 18 m)`: 7.1 m and 18.0 m | 16.6–17.0 m and 34.2–35.8 m |
+| spread | `FiringRandomness`, grows with distance | none: every shell hit its aim point | uniform inside a disc of radius `FR · d / 12`; mean miss at 24 m: Medusa 2.08 m (model 2.00), Demolisher at 72 m 4.67 m (model 5.00) |
+| moving targets | weapons lead by the flight time (`LeadTarget` defaults to true) | aimed at the current position: 0 of 24 hits on a crossing T1 tank (24 of 24 standing) | two-pass lead on the flight time; Lobo at 28 m: 24 of 24 crossing |
+| `MinRadius` (T1 5–6 m, MML 3–5 m; static T3 artillery and game-enders 100–175 m) | no shot inside, for target fire and ground fire alike | ignored: 1–5 of 24 shots at a target 2 m in front, and ground fire anywhere in range | 0 shots for both |
+| fragmentation | Lobo `TIFFragmentationSensorShell01`: 1 straight + 4 dispersed children on a ~1 m ring at 3 m height, each with full damage. Zthuee `SIFThunthoArtilleryShell01`: 5 children on a ~0.35 m ring | 1 impact per shell | 5 impacts per shell (centre + 4, or 5 on the ring); harness row "impacts per shell" 5.0 |
+| `WeaponUnpacks` / `WeaponUnpackLocksMotion` (Demolisher, Trebuchet, Suthanus; UEL0111 unpacks without the lock) | the unit stops, plays the unpack animation (`.sca` length / rate: 1.0 / 1.6 / 1.0 / 3.33 s), then fires; it packs up after `WeaponRepackTimeout`. FA's `OnGotTarget` checks the misspelt `WeaponUnpackLockMotion`, so the weapon unpacks even while the unit moves | fired on the move at once (first shot 0.1 s); ground fire as well | first shot 1.1 / 1.7 / 1.1 / 3.4 s; the unit holds still while unpacked; attack-ground orders unpack first too (commit `4cefd3f0`) |
+| MML missiles (`TIFMissileCruise03`, `CIFMissileTactical01`, `AIFMissileSerpentine01`, `SIFLaanseTacticalMissile01`) | InitialSpeed 3, Acceleration 3, MaxSpeed 12, `TrackTarget`; `TACTICAL MISSILE` (TMD can intercept) | a slow lob: speed clamped to 0.5 / tick and capped at 12 s, not tracking, not interceptable; 0 of 24 hits on a crossing tank at 48 m | missiles accelerating 3 → 12 m/s, homing, interceptable; 60 m in 6.1 s; 24 of 24 crossing hits |
+| Medusa stun | STUN buff `TargetAllow = 'TECH1,TECH2'` (3 s, radius 2) | stunned every tier, the ACU included | only TECH1 / TECH2 (`stun_tiers` mask from `TargetAllow`) |
+| barrel elevation (render) | turret pitch over `TurretPitch ± TurretPitchRange` to the launch angle | `atan(4 · min(d/4, 18) / d)`, capped at `TurretPitchRange`: Lobo 45° at 28 m; T3 capped at 45° | the FA launch angle: Lobo 67.8° at 28 m; T3 59.7° at 86 m, with a 75° cap |
+| projectile arc (render) | — | drawn from the sim's `arc_height`, so it was flat | the same path now draws the real apex |
+| strip tool (`effects strip`) | — | the T3 artillery was classed DirectFire | Artillery |
+
+Unchanged and matching the original: damage, `DamageRadius`, range, rate of fire, salvo,
+`TurretYawSpeed` 30°/s for T3, `MuzzleChargeDelay`, model, recoil, muzzle flashes and
+projectile meshes. Recoil and muzzle effects come from the blueprints and effect templates.
+The Phase 144 `effects --coverage` was 404 / 404 before and after.
+
+**Original (A) against FAF (B), farust matching the original (not changed).** For each unit
+and parameter: original / FAF; farust = original.
+
+| unit | parameter | original | FAF | farust |
+|---|---|---|---|---|
+| UEL0103 Lobo | damage per fragment, `RateOfFire`, HP | 120, 0.1, 200 | 100, 10/83, 205 | original |
+| URL0103 Medusa | damage, `FiringRandomness`, `RateOfFire` | 195, 1.5, 0.2 | 230, 1.35, 1/6 | original |
+| URL0103 Medusa | stun | T1 + T2, 3 s, r 2 | T1 3 s r 2, T2 2 s r 2.55, walls excluded | original |
+| XSL0103 Zthuee | `MinRadius`, `FiringTolerance`, `RateOfFire` | 6, —, 0.35 | 8, 1, 10/29 | original |
+| all T3 artillery | `MinRadius`, `MuzzleVelocity`, unit `MaxSpeed` | 0, 22, 2.5 | 25, 24, 2.2 | original |
+| URL0304 Trebuchet | `DamageRadius`, `FiringTolerance` | 7, 2 | 6, 0 | original |
+| UAL0304 Serenity | `DoTTime` | 5 | 4.2 | original (see *Open*) |
+| XSL0304 Suthanus | `DamageRadius`, `TurretPitchRange` | 6, 40 | 5, 50 | original |
+| all MML | `MaxRadius`, `HeadingArcRange` | 60, — | 65, 60 | original |
+| all MML | `MinRadius` UEF / Cybran / Aeon / Seraphim | 5 / 4 / 3 / 4 | 12 / 4 / 15 / 10 | original |
+| UEL0111 | salvo, `RateOfFire`, `DamageRadius` | 1, 0.2, 0.5 | 2 missiles 1.8 s apart, 0.1, 1.0 | original |
+| URL0111 | `DamageRadius` | 0.5 | 1.0 | original |
+| XSL0111 | `MuzzleVelocity`, salvo reload | —, 6.67 | 4, 5.8 | original |
+| MML missiles | Accel / MaxSpeed (UEF, Cybran, Aeon, Seraphim) | 3 / 12 each | 5/20, 9/18, 6/12 + zig-zag 4 (InitialSpeed 2), 14/28 (InitialSpeed 4) | original |
+| all T1 / T3 artillery | `FiringRandomnessWhileMoving` | FA's `defaultweapons.lua` reads it, but no FA unit sets it | set | not modelled (no FA unit uses it) |
+
+The fragment count stays 5 in FAF too; FAF only records it as `Physics.Fragments = 5`.
+
+What a FAF player notices most, in order:
+1. **T3 artillery `MinRadius` 25 m.** In the original, and in farust, T3 artillery shells
+   targets at any distance, even right next to it. A FAF player expects a dead zone and can
+   no longer rush it.
+2. **MML missiles.** They are slower: 12 m/s against 18–28 m/s in FAF. They also have 5 m
+   less range and much smaller dead zones (UEF 5 against 12 m, Aeon 3 against 15 m). They take
+   longer to land and give TMD more time.
+3. **T1 artillery numbers.** The Lobo hits harder (120 per fragment against 100). The Medusa
+   hits softer (195 against 230), its stun ignores the T2 split, and the Zthuee fires faster.
+4. **T3 artillery mobility.** It moves at 2.5 against 2.2 and fires at 22 against 24 m/s.
+
+**Parity harness.**
+- **Command.** `farust balance-parity --artillery` (`src/artillery_parity.rs`) prints a
+  per-unit table at 33 / 66 / 95 % of range. Each cell has 24 shells, each in a fresh world
+  and seed, aimed at a T1 tank (UEL0201) that is standing or crossing at its top speed.
+- **Checks.** 58 parity checks: flight, apex, mean miss, hit share standing and crossing,
+  impacts per shell, tracking-missile hits, `MinRadius` shots and unpack delay.
+- **Reference.** Read from the raw blueprints; the sim's `UnitType` is not used.
+- **Default run.** The same rows are added to the default `balance-parity` gameplay section.
+- **Results.**
+  - Head: 58 of 58 within (`docs/balance/phase193_artillery_parity.txt`).
+  - Base `f76e534` with the harness back-ported for measurement only: 5 of 58
+    (`docs/balance/phase193_artillery_parity_base_f76e534.txt`).
+- **Damage rows.** The Phase 97 DPS and TTK rows now measure with exact aim (spread off) and
+  count fragments × damage, so they still compare cycle × damage.
+
+**Sim (rules 35).**
+- **New data.** `FireModel` on every weapon: `min_range`, `ArtySpec`, `MissileFlight`, unpack
+  timing and the stun tier mask. `ShellExtra` on every projectile: fragments, homing target
+  and stun tiers.
+- **New logic.** `artillery_flight` and `missile_flight_ticks`, and the unpack state machine
+  in `step_weapons`. Spread uses a per-shot RNG seeded from the game seed and the projectile
+  id; the world RNG is untouched.
+- **Determinism.** Everything is integer maths.
+- **Sim hash.** `sim-run --ticks 10000 --hash` is unchanged (`35db8f2bd7a6faf2`); its battle
+  fields no FA artillery.
+- **Golden pins.** `scripts/golden-rebaseline.sh` moved 0 of 6 pins; only the `rules` line
+  went from 34 to 35.
+- **Legacy entry.** `lb(34, "f76e534…", …)`.
+- **Balance samples.** `base_rules = 35` in `balance/samples/sample-striker-v1.0.0/patch.toml`
+  and `balance/seasons/sample-season.toml`.
+- **Tests.** `src/skirmish/arty193_tests.rs` (9 tests, including
+  `ground_fire_unpacks_first_and_respects_min_radius`): flight against the float reference,
+  the spread disc, the Lobo's five fragments, leading a crossing target, no fire inside
+  `MinRadius`, the unpack stop and delay, Medusa stun tiers, and missile tracking and speed.
+  Further tests: `artillery_parity::tests::reference_reads_the_blueprint_and_solves_the_fa_arc`
+  and `render_prep::tests::artillery_barrel_pitch_is_the_fa_launch_angle`. The Phase 181 strip
+  test now checks the classifier too.
+
+**Presentation.**
+- **Files.** `src/render_prep.rs`, `src/effects.rs` and `src/scene.rs`, a shared file: one
+  additive field, `WeaponDisplayInfo.pitch_center_deg`.
+- **Not touched.** No shader, no movement or pathing, no icon, lobby or factory code.
+
+**Evidence** (temp folder, not in git; `bench-render --showcase` from the play camera, pitch
+0.80, and from the side, pitch 0.12, at warmup ticks 36 / 42 / 48 / 54, base and head binaries):
+- **Before.** Shells crossed in a flat hop of about 1 s and landed before the camera saw an
+  arc. The barrels sat at about 40°.
+- **After.** Shells climb visibly above the units and fall back about 5 s (T1) and 7 s (T3)
+  later. T3 barrels stand at the launch angle, and the Demolisher and Trebuchet visibly settle
+  before the first shot.
+- **Since `d147230`.** Nothing changed for FA artillery. Those commits touch content-unit
+  treads and rigs only, so they are not the cause of the owner's report.
+
+**Win rates, FA vs FA** (hard AI, 5 maps × seeds 1–20 × 2 sides = 200 games per pairing; win %
+of the first faction; per-game results with hashes in
+`docs/balance/phase193_{uef,cybran,aeon}_ff_seeds1-20_rules35.json`; baseline: the rules-34
+files of Phase 152):
+
+| pairing | rules 34 | rules 35, fragments off (ablation) | rules 35 | games with a different hash | outcomes changed |
+|---|---|---|---|---|---|
+| UEF beats Cybran | 0.5 (1-199-0) | — | 17.0 (34-165-1) | 200 | 36 |
+| UEF beats Aeon | 12.5 (25-174-1) | 24.5 (49-151-0) | **55.5** (111-89-0) | 200 | 89 |
+| UEF beats Seraphim | 32.0 (64-133-3) | — | 30.5 (61-133-6) | 200 | 69 |
+| Cybran beats Aeon | 87.5 (175-25-0) | — | 89.5 (179-21-0) | 200 | 32 |
+| Cybran beats Seraphim | 100.0 (200-0-0) | — | **69.0** (138-59-3) | 200 | 62 |
+| Aeon beats Seraphim | 86.0 (172-26-2) | 75.0 (150-50-0) | **41.5** (83-117-0) | 200 | 109 |
+| UEF mirror (first army) | 36.0 (72-126-2) | — | 47.0 (94-104-2) | 100 of 100 compared | 36 |
+
+Five pairings move by more than 1.5 points, four of them far beyond the noise. A 200-game
+difference has a standard error of 3–5 points.
+
+*Main cause: fragment damage.* The FA fragmentation scripts give each of the five Lobo and
+Zthuee fragments the full weapon damage. Together with the other fixes, this multiplies the
+effective T1 artillery damage of exactly two factions, UEF and Seraphim, by about 5. The
+moves follow that split:
+- **One side gains, the other does not:** UEF vs Cybran +16.5, UEF vs Aeon +43.0, Cybran vs
+  Seraphim −31.0, Aeon vs Seraphim −44.5.
+- **Both or neither gain:** UEF vs Seraphim −1.5, Cybran vs Aeon +2.0.
+- **Ablation.** A build with fragments switched off and everything else of rules 35 kept was
+  run on the two largest movers, same seeds. UEF vs Aeon falls back from 55.5 to 24.5 and
+  Aeon vs Seraphim from 41.5 to 75.0. So fragments account for about 31 of 43 and 34 of 44.5
+  points.
+- **The rest.** About 11–12 points per pairing come from the other fixes together: spread,
+  leading, missiles, `MinRadius`, unpacking and stun tiers. They were not separated further.
+
+*Wider spread.* The hard AI's T1 artillery was a weak single-impact lob before; it now does
+its full FA damage.
+
+*UEF mirror.* This number is the first army's share. Its +11 points over 100 compared games
+is within about two standard errors, and side bias is not a faction property.
+
+*No compensation.* Reported, not tuned, and no faction data changed. FA parity is the
+requirement. The new spread is the hard AI's FA strength axis on rules 35: UEF is no longer
+the weakest, and Aeon is.
+
+**Checks** (2026-12-13, head `2d633592` plus this docs commit):
+- **Format, lint and tests.**
+  - `cargo fmt --all --check`: pass. `cargo clippy --release --all-targets --locked -- -D warnings`: pass.
+  - `FA_PATH=/nonexistent cargo test --release --locked`: the first run had 1 failure, the
+    modding reference missing the 13 FA keys the sim now reads. Fixed in `2d633592` (keys
+    added, `modding-ref --write`). Final run: 1 458 passed, 0 failed, 13 ignored.
+  - Nemesis bound tests, on their bounds and passing:
+    `phase134_exit_nemesis_climbs_and_every_game_replays` (early 9/18, late 18/18, hard control
+    8/15) and `phase135_guard_keeps_the_phase134_climb` (Robust 81/90, guard early 9/18, late
+    18/18). Not re-pinned.
+- **Build and determinism.**
+  - `cargo build --release --locked`: pass.
+  - `sim-run --ticks 10000 --hash`: `35db8f2bd7a6faf2`, unchanged.
+  - Golden pins: 0 of 6 moved; the rules line is 35.
+  - `platform-proof run`: exit 0; every scenario hash is identical to the base binary
+    (threads 1 and 4).
+- **Parity and references.**
+  - `balance-parity --quick` (install): 488 ok, 1 engine approximation (the known XSS0202
+    anti-air hitscan row), 0 suspected bugs, 121/122 units within. Identical to the base. The
+    gameplay section has 79 checks (21 + 58 artillery), all within.
+  - `modding-ref --check`: up to date (6 pages).
+  - `FA_PATH=/nonexistent ui-snapshots --check`: 426 snapshots, all within tolerance.
+- **`FA_PATH=/nonexistent balance-patch run balance/samples/sample-striker-v1.0.0
+  --synthetic`: FAILS on one gate** (all other gates pass).
+  - *Failing gate.* "tuned hard AI keeps its edge over hard52 (max drop 10 points)": score
+    75.0 % → 50.0 % over 4 mirror games (UEF).
+  - *Base.* The same command on the base `f76e534` passes it (62.5 % → 87.5 %).
+  - *Why.* The gate has 4 games, so one flipped game is 25 points, against a fixed 10-point
+    bar. Rules 35 re-rolls these games, the same way Phase 183 moved this sample (commit
+    `7bf2a2ef` raised its `max_worsen` above the noise).
+  - *Not changed here.* The sample's bar and seeds are left as they are: any value that
+    passes would be picked after seeing the result. Phase 190's sim change will re-roll these
+    games again.
+  - *For the orchestrator.* Decide at merge, for example `ai_seeds = "1-6"` (12 games) with
+    the bar kept at 10, measured once on the merged rules.
+- **Perf** (`perf-budget`; machine busy with other agents, baseline not refreshed).
+  Alternating A/B with 8 pairs, `taskset -c 0`, base `f76e534` (A) against head (B), frame ms:
+
+  | scene | A min | A median | B min | B median | Δ min | Δ median | hash |
+  |---|---|---|---|---|---|---|---|
+  | `sim_battle` | 1.139 | 1.143 | 1.158 | 1.160 | +1.7 % | +1.5 % | same |
+  | `render_crowd` | 1.282 | 1.310 | 1.290 | 1.322 | +0.6 % | +0.9 % | same |
+  | `content_factions` | 0.986 | 0.995 | 0.993 | 1.000 | +0.6 % | +0.4 % | same |
+  | `menu_shell` | 4.595 | 4.701 | 4.613 | 4.690 | +0.4 % | −0.2 % | differs (prints the rules version) |
+
+  - `sim_battle`: +1.5 % from the larger per-weapon state and the unpack / `MinRadius` checks.
+  - Peak heap: `sim_battle` 9.63 → 9.69 MB (+0.6 %); others +0.0–1.2 %.
+
+**Open.**
+- **Trebuchet impact: black fan (pre-existing, present on base `f76e534` too; not fixed).**
+  - *Symptom.* At each URL0304 shell impact, a 20 m fan of dark, opaque rotated quads stands
+    for about 1 s. Every look capture with a Trebuchet hit shows it.
+  - *Source.* FA's `CProtonArtilleryHit01` includes `proton_artillery_hit_02_emit.bp`:
+    `Blendmode = 1`, texture `sparkle_06.dds` with a black background, `Lifetime` 10.
+  - *Cause.* farust's `BlendMode::from_code` treats modes 0 and 1 as alpha blending, so the
+    black background is drawn opaque.
+  - *What FA does.* FA's `particle.fx` has `MODULATEINVERSE` (dst · (1 − src)) and
+    `MODULATE2XINVERSE` techniques. In both, black texels leave the scene unchanged.
+  - *Usage.* Mode 1 is used by 168 FA emitters across all factions, for example
+    `napalm_thick_smoke` with `fire_multiply_01`.
+  - *Proposed fix.* A darken-by-texture path in the particle shader: premultiplied output
+    (0, 0, 0, luminance · a).
+  - *Why not here.* Which modulate variant mode 1 selects is not in readable FA data. The fix
+    changes every faction's effects and the shared particle shader in `src/viewer.rs`.
+  - *Next step.* A short effects phase with side-by-side captures.
+- **Serenity DoT.** FA deals 95 × 15 pulses over 5 s; farust lumps the 1 425 damage into
+  the impact. This was already so for every DoT weapon.
+- **Trebuchet `ForceThread`.** Two 1-damage `Force` areas and a 1-damage `Fire` ring
+  (radius 10–15) after each hit are not modelled. Their damage is negligible; their effect is
+  pushing props.
+- **Unverified models.** The engine formulas are not in readable data. Each fits the harness
+  rows and is pinned only by farust's own tests:
+  - the sqrt(d / MVRD) velocity reduction;
+  - the `FR · d / 12` disc. FAF's `FixedSpreadRadius` relation is "obtained empirically";
+  - the missile path length (1.25 · d) and its apex (0.3 · d, clamped to 6–25 m);
+  - the fragment ring radii, derived from the scripts' child velocities.
+- **Deployed T3 artillery and move orders (owner feel check).**
+  - *What FA's scripts do.* `WeaponUnpackingState` calls `SetImmobile(true)`.
+    `WeaponPackingState` releases it only after the weapon loses its target, then
+    `WeaponRepackTimeout`, then the pack animation. `OnMotionHorzEventChange` packs the
+    weapon when the unit starts moving.
+  - *Unknown.* Whether the engine lets a player's move order start motion on an immobile unit.
+  - *What farust does.* It follows the scripts literally. A Demolisher, Trebuchet or Suthanus
+    with an enemy in range stays deployed; its move order runs after it packs. Hold fire
+    (target dropped) releases it.
+  - *Typo.* Because of FA's `WeaponUnpackLockMotion` typo, these units also stop to deploy
+    when a target comes into range while they are moving. FAF is reported to have fixed this;
+    not checked in the clone.
+- **Not modelled.** Shells hitting terrain (a ridge) mid-flight. Shells resolve at their
+  landing point, where an enemy shield covering it absorbs the hit (the existing
+  `impact_layer` path, unchanged). FAF-only `FiringRandomnessWhileMoving` is not modelled
+  on purpose.

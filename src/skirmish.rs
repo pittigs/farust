@@ -50,6 +50,8 @@ pub mod adjacency;
 #[cfg(test)]
 mod adjacency_tests;
 #[cfg(test)]
+mod arty193_tests;
+#[cfg(test)]
 mod enhancement_audit_tests;
 #[cfg(test)]
 mod field_tests;
@@ -830,6 +832,152 @@ pub struct WeaponType {
     /// The weapon charges before its first salvo (FA default; `EnergyChargeForFirstShot = false`
     /// clears it).
     pub energy_charge_first: bool,
+    /// Phase 193: minimum range, ballistic / missile flight, unpacking and stun filters.
+    pub fire: FireModel,
+}
+
+/// Phase 193 (rules 35): the parts of FA's fire model beyond the Phase 29 / 97 fire cycle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FireModel {
+    /// `MinRadius` (milli): the weapon neither picks nor fires at targets closer than this.
+    pub min_range: i64,
+    /// A ballistic artillery shell (`WeaponCategory = 'Artillery'` with a `BallisticArc`).
+    pub arty: Option<ArtySpec>,
+    /// A tracking tactical missile (`WeaponCategory = 'Missile'` auto weapon; flight from
+    /// the projectile blueprint's `Physics`).
+    pub missile: Option<MissileFlight>,
+    /// `WeaponUnpacks`: ticks the unpack animation takes before the first shot (FA
+    /// `defaultweapons.lua` `WeaponUnpackingState`: animation length / `WeaponUnpackAnimationRate`).
+    pub unpack_ticks: u32,
+    pub unpacks: bool,
+    /// `WeaponUnpackLocksMotion`: the unit is immobile from the moment the weapon starts to
+    /// unpack until it has packed up again.
+    pub unpack_locks_motion: bool,
+    /// `WeaponRepackTimeout` (ticks) before packing up once the target is gone.
+    pub repack_wait: u32,
+    /// The weapon's stun buff `TargetAllow` as a tier mask (bit 1–3 = `TECH1`–`TECH3`, bit 4
+    /// = `EXPERIMENTAL`, bit 5 = `COMMAND`); 0 = every mobile unit.
+    pub stun_tiers: u8,
+}
+
+/// Phase 193: FA engine ballistics of an artillery shell (`RULEUBA_HighArc` / `LowArc`).
+/// Gravity is FA's 4.9 m/s² (FAF `Projectile.lua`: "default is -4.9, which is expected by
+/// the engine's weapon targeting").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ArtySpec {
+    pub high_arc: bool,
+    /// `MuzzleVelocity` (milli / s).
+    pub velocity: i64,
+    /// `MuzzleVelocityReduceDistance` (milli): closer targets are shot with a reduced muzzle
+    /// velocity `v · sqrt(d / reduce)` that keeps the launch angle of that distance.
+    pub reduce_dist: i64,
+    /// `FiringRandomness` (milli): shells land uniformly inside a disc of radius
+    /// `FiringRandomness · d / 12` around the aim point (the distance scaling FAF documents
+    /// for `FixedSpreadRadius`: `randomness = 12 · radius / distance`).
+    pub randomness_milli: i64,
+    /// Sub-munitions the shell splits into just above the ground (FA projectile scripts);
+    /// each deals the full weapon damage in the weapon's `DamageRadius`.
+    pub fragments: u8,
+    /// One fragment continues straight to the aim point; the others land on the ring.
+    pub fragment_center: bool,
+    /// Ring radius (milli) of the dispersed fragments around the aim point.
+    pub fragment_ring: i64,
+}
+
+/// Phase 193: speed profile of a tactical missile (`Physics.InitialSpeed`, `Acceleration`,
+/// `MaxSpeed`, milli / s and milli / s²) and whether it follows its target (`TrackTarget`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MissileFlight {
+    pub v0: i64,
+    pub accel: i64,
+    pub vmax: i64,
+    pub tracking: bool,
+}
+
+/// FA gravity (milli / s²).
+pub const FA_GRAVITY_MILLI: i64 = 4_900;
+
+/// Phase 193: shells that split into fragments, transcribed from the FA projectile scripts
+/// (`OnImpact` creating `CreateChildProjectile` copies that each `PassDamageData`):
+/// `(ProjectileId, fragments, one straight fragment, ring radius milli)`. The ring radius is
+/// where the dispersed fragments land around the parent's impact point after the split at
+/// `DetonateBelowHeight = 3` (Lobo: 4 children at +0.5 / tick lateral velocity renormalised to
+/// 6 m/s → about 1 m; Zthuee: 5 children at +0.15 / tick renormalised to 18 m/s → about
+/// 0.35 m).
+pub const FA_FRAGMENTING_SHELLS: &[(&str, u8, bool, i64)] = &[
+    ("/projectiles/tiffragmentationsensorshell01/tiffragmentationsensorshell01_proj.bp", 5, true, 1_000),
+    ("/projectiles/sifthunthoartilleryshell01/sifthunthoartilleryshell01_proj.bp", 5, false, 350),
+];
+
+/// Phase 193: the fragment entry of a weapon's `ProjectileId` (case-insensitive).
+pub fn fragmenting_shell(projectile_id: &str) -> Option<(u8, bool, i64)> {
+    let p = projectile_id.to_ascii_lowercase();
+    FA_FRAGMENTING_SHELLS.iter().find(|e| e.0 == p).map(|e| (e.1, e.2, e.3))
+}
+
+/// Phase 193: `TargetAllow` categories as the [`FireModel::stun_tiers`] mask (0 = no filter or
+/// an unknown category).
+fn stun_tier_mask(allow: Option<&str>) -> u8 {
+    let Some(a) = allow else { return 0 };
+    let mut m = 0u8;
+    for c in a.split([',', ' ']).map(str::trim).filter(|c| !c.is_empty()) {
+        m |= match c.to_ascii_uppercase().as_str() {
+            "TECH1" => 1 << 1,
+            "TECH2" => 1 << 2,
+            "TECH3" => 1 << 3,
+            "EXPERIMENTAL" => 1 << 4,
+            "COMMAND" => 1 << 5,
+            _ => return 0,
+        };
+    }
+    m
+}
+
+/// Phase 193: flight of an artillery shell over horizontal distance `d` (milli) with height
+/// difference `dh` (target minus muzzle, milli): `(ticks, apex above the higher end, milli)`.
+/// FA engine ballistics at gravity 4.9 m/s²: launch angle `tan θ = (v² ± sqrt(v⁴ − g(g d² +
+/// 2 dh v²))) / (g d)` (high arc `+`), flight time `sqrt(N² + (g d)²) / (g v)` with `N` the
+/// numerator, apex `v² sin² θ / 2g`. A target out of reach is shot at 45° (the discriminant is
+/// clamped at 0). Integer maths only.
+pub fn artillery_flight(a: &ArtySpec, d: i64, dh: i64) -> (u32, i64) {
+    let d = d.max(1);
+    let g = FA_GRAVITY_MILLI as i128;
+    let mut v = a.velocity.max(1) as i128;
+    if a.reduce_dist > 0 && d < a.reduce_dist {
+        v = isqrt(v * v * d as i128 / a.reduce_dist as i128).max(1) as i128;
+    }
+    let v2 = v * v;
+    let dd = d as i128;
+    let disc = v2 * v2 - g * (g * dd * dd + 2 * dh as i128 * v2);
+    let s = if disc > 0 { isqrt(disc) as i128 } else { 0 };
+    let n = if a.high_arc { v2 + s } else { (v2 - s).max(0) };
+    let den = g * dd;
+    let hyp2 = n * n + den * den;
+    let hyp = isqrt(hyp2) as i128;
+    // ticks = 10 · hyp / (g · v), rounded.
+    let ticks = ((TICK_HZ as i128 * hyp * 2 + g * v) / (2 * g * v)).clamp(1, 600) as u32;
+    let apex = (v2 * n / hyp.max(1)) * n / hyp.max(1) / (2 * g);
+    (ticks, apex.max(0) as i64 + dh.max(0))
+}
+
+/// Phase 193: flight ticks of a tactical missile over path length `len` (milli): accelerates
+/// from `v0` at `accel` to `vmax`, then cruises.
+pub fn missile_flight_ticks(m: &MissileFlight, len: i64) -> u32 {
+    let (v0, a, vmax) = (m.v0.max(1) as i128, m.accel.max(1) as i128, m.vmax.max(m.v0).max(1) as i128);
+    let len = len.max(1) as i128;
+    if m.accel <= 0 {
+        return ((len * TICK_HZ as i128 + vmax / 2) / vmax).clamp(1, 400) as u32;
+    }
+    // Accelerating phase length (milli): (vmax² - v0²) / 2a.
+    let acc_len = (vmax * vmax - v0 * v0) / (2 * a);
+    // Time in ms: below acc_len solve len = v0 t + a t²/2.
+    let t_ms = if len <= acc_len {
+        let root = isqrt(v0 * v0 + 2 * a * len) as i128;
+        (root - v0) * 1000 / a
+    } else {
+        (vmax - v0) * 1000 / a + (len - acc_len) * 1000 / vmax
+    };
+    ((t_ms * TICK_HZ as i128 + 500) / 1000).clamp(1, 400) as u32
 }
 
 /// Phase 33: the first `BuffType = 'STUN'` entry of a weapon's `Buffs` list that applies
@@ -989,7 +1137,18 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 ///      Foreman Overclock: -5 hp/s, as documented; total regen still clamped at 0) and FA's
 ///      `NewDamageRadiusMod` widens the primary weapon's blast (Aeon SCU Stability
 ///      Suppressant: +4). Only games that install one of those two enhancements change.
-pub const RULES_VERSION: u32 = 35;
+/// 36 = Phase 193 artillery parity (FA weapon / projectile rules that were ignored): artillery
+///      shells (`WeaponCategory = 'Artillery'` with a `BallisticArc`) fly FA's ballistic arc at
+///      gravity 4.9 m/s² with `MuzzleVelocityReduceDistance`, lead moving targets by that
+///      flight time, land uniformly inside a `FiringRandomness · d / 12` disc and the Lobo /
+///      Zthuee shells split into 5 full-damage fragments; weapons neither pick nor fire at
+///      targets inside `MinRadius`; `WeaponUnpacks` weapons unpack (animation length) before
+///      firing and `WeaponUnpackLocksMotion` holds the unit still while unpacked; auto-fire
+///      tactical missiles (`WeaponCategory = 'Missile'`) fly their projectile's speed
+///      profile, track their target and can be intercepted by tactical missile defence; stun
+///      buffs respect `TargetAllow` (Medusa: `TECH1,TECH2`). Changes games with artillery,
+///      mobile missile launchers, minimum-range weapons or EMP stun weapons.
+pub const RULES_VERSION: u32 = 36;
 
 /// Phase 99: a unit death captured during `step_cleanup` for active map scripts.
 #[derive(Debug, Clone)]
@@ -1555,6 +1714,44 @@ fn weapon_type_from(t: &Value, label: String, r: f64, role: Role, tier: u8, is_w
     // `EnergyChargeForFirstShot = false` (L81-83): the first salvo is free (Mavor, Scathis);
     // every other energy weapon charges before its first shot too.
     let energy_charge_first = energy_required > 0 && t.get_bool("EnergyChargeForFirstShot") != Some(false);
+    // Phase 193: FA fire-model details.
+    let arc = t.get_str("BallisticArc").unwrap_or("RULEUBA_None");
+    let arty = (t.get_str("WeaponCategory") == Some("Artillery")
+        && matches!(arc, "RULEUBA_HighArc" | "RULEUBA_LowArc")
+        && splash_radius > 0
+        && muzzle_velocity > 0
+        && !beam
+        && !kamikaze)
+        .then(|| {
+            let frag = t.get_str("ProjectileId").and_then(fragmenting_shell);
+            ArtySpec {
+                high_arc: arc == "RULEUBA_HighArc",
+                velocity: q(t.get_f64("MuzzleVelocity").unwrap_or(0.0)),
+                reduce_dist: q(t.get_f64("MuzzleVelocityReduceDistance").unwrap_or(0.0).max(0.0)),
+                randomness_milli: q(t.get_f64("FiringRandomness").unwrap_or(0.0).max(0.0)),
+                fragments: frag.map_or(0, |f| f.0),
+                fragment_center: frag.is_some_and(|f| f.1),
+                fragment_ring: frag.map_or(0, |f| f.2),
+            }
+        });
+    let stun_tiers = t
+        .get("Buffs")
+        .map(Value::table_list)
+        .unwrap_or_default()
+        .into_iter()
+        .find(|b| b.get_str("BuffType") == Some("STUN"))
+        .map_or(0, |b| stun_tier_mask(b.get_str("TargetAllow")));
+    let unpacks = t.get_bool("WeaponUnpacks").unwrap_or(false);
+    let fire = FireModel {
+        min_range: q(t.get_f64("MinRadius").unwrap_or(0.0).max(0.0)),
+        arty,
+        missile: None,
+        unpack_ticks: 0,
+        unpacks,
+        unpack_locks_motion: unpacks && t.get_bool("WeaponUnpackLocksMotion").unwrap_or(false),
+        repack_wait: (t.get_f64("WeaponRepackTimeout").unwrap_or(0.0).max(0.0) * TICK_HZ as f64).round() as u32,
+        stun_tiers,
+    };
     Some(WeaponType {
         label,
         damage: q(d),
@@ -1581,6 +1778,7 @@ fn weapon_type_from(t: &Value, label: String, r: f64, role: Role, tier: u8, is_w
         energy_required,
         energy_drain_per_tick,
         energy_charge_first,
+        fire,
     })
 }
 
@@ -2661,6 +2859,69 @@ impl Catalog {
         }
     }
 
+    /// Phase 193: weapon data that lives outside the unit blueprint — the unpack animation's
+    /// length (`units.scd` `.sca`, divided by `WeaponUnpackAnimationRate`) and the tactical
+    /// missile speed profile of auto-fire `WeaponCategory = 'Missile'` area weapons
+    /// (`projectiles.scd` `Physics`). Without the files the weapons unpack in one tick and the
+    /// missiles keep the Phase 29 shell.
+    fn fill_weapon_assets(&mut self, game_dir: &Path, roots: &BTreeMap<String, Value>) {
+        let gd = scd::gamedata_dir(game_dir);
+        let (units_scd, proj_scd) = (gd.join("units.scd"), gd.join("projectiles.scd"));
+        let mut anim_cache: BTreeMap<String, Option<f32>> = BTreeMap::new();
+        let mut proj_cache: BTreeMap<String, Option<Value>> = BTreeMap::new();
+        let ids: Vec<String> = self.types.keys().cloned().collect();
+        for id in ids {
+            let Some(root) = roots.get(&id) else { continue };
+            let raw = root.get("Weapon").map(Value::table_list).unwrap_or_default();
+            let Some(t) = self.types.get_mut(&id) else { continue };
+            for wt in t.weapons.iter_mut() {
+                let Some(w) = raw.iter().find(|w| w.get_str("Label").unwrap_or("") == wt.label) else { continue };
+                if wt.fire.unpacks
+                    && let Some(anim) = w.get_str("WeaponUnpackAnimation")
+                {
+                    let secs = *anim_cache.entry(anim.to_ascii_lowercase()).or_insert_with(|| {
+                        let (_, bytes) = scd::read_scd_file_ci(&units_scd, anim.trim_start_matches('/')).ok()?;
+                        crate::sca::ScaAnimation::parse(&bytes).ok().map(|a| a.duration)
+                    });
+                    let rate = w.get_f64("WeaponUnpackAnimationRate").unwrap_or(1.0).abs().max(0.01);
+                    if let Some(secs) = secs {
+                        wt.fire.unpack_ticks = ((f64::from(secs) / rate) * TICK_HZ as f64).round().max(0.0) as u32;
+                    }
+                }
+                let missile_weapon = w.get_str("WeaponCategory") == Some("Missile")
+                    && wt.fire.arty.is_none()
+                    && wt.splash_radius > 0
+                    && !wt.beam
+                    && !wt.anti_air
+                    && !w.get_bool("ManualFire").unwrap_or(false);
+                if missile_weapon && let Some(pid) = w.get_str("ProjectileId") {
+                    let phys = proj_cache
+                        .entry(pid.to_ascii_lowercase())
+                        .or_insert_with(|| {
+                            let (_, bytes) = scd::read_scd_file_ci(&proj_scd, pid.trim_start_matches('/')).ok()?;
+                            let (_, root) = blueprint::parse_any_blueprint(&String::from_utf8_lossy(&bytes)).ok()?;
+                            root.get("Physics").cloned()
+                        })
+                        .clone();
+                    if let Some(ph) = phys {
+                        let q = |v: f64| (v * SCALE as f64).round() as i64;
+                        let v0 = q(ph.get_f64("InitialSpeed").unwrap_or(0.0).max(0.0))
+                            .max(q(w.get_f64("MuzzleVelocity").unwrap_or(0.0)));
+                        let vmax = q(ph.get_f64("MaxSpeed").unwrap_or(0.0).max(0.0)).max(v0);
+                        if vmax > 0 {
+                            wt.fire.missile = Some(MissileFlight {
+                                v0: v0.max(1),
+                                accel: q(ph.get_f64("Acceleration").unwrap_or(0.0).max(0.0)),
+                                vmax,
+                                tracking: ph.get_bool("TrackTarget").unwrap_or(false),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// [`Faction::can_build`] plus Phase 18 extras.
     pub fn faction_can_build(&self, faction: usize, unit_type: &str) -> bool {
         self.factions.get(faction).is_some_and(|f| f.can_build(unit_type))
@@ -3058,6 +3319,7 @@ impl Catalog {
             }
         }
         cat.fill_missile_costs(game_dir);
+        cat.fill_weapon_assets(game_dir, roots);
         cat.apply_mechanics();
         Ok(cat)
     }
@@ -3528,6 +3790,13 @@ pub struct WeaponState {
     pub energy_drain_per_tick: i64,
     /// Remaining milli-energy to drain before the next shot can fire (0 = charged).
     pub energy_debt: i64,
+    /// Phase 193: copied from [`WeaponType`].
+    pub fire: FireModel,
+    /// Phase 193: unpack progress in ticks (0 = packed, `fire.unpack_ticks` = ready to fire).
+    pub unpacked: u32,
+    /// Phase 193: ticks without a target while unpacked (packing starts after
+    /// `fire.repack_wait`).
+    pub idle_unpacked: u32,
 }
 
 impl WeaponState {
@@ -3559,6 +3828,9 @@ impl WeaponState {
             // The first charge uses the blueprint value (FA starts it when the weapon goes idle
             // on completion; later salvos use the adjacency-scaled `EnergyRequired`).
             energy_debt: if w.energy_charge_first { w.energy_required } else { 0 },
+            fire: w.fire,
+            unpacked: 0,
+            idle_unpacked: 0,
         }
     }
 
@@ -3787,6 +4059,8 @@ struct UnitSpatialSnap {
     /// Phase 97: every surface weapon is a torpedo (acquires naval targets only).
     surface_naval_only: bool,
     max_range: i64,
+    /// Phase 193: smallest weapon `MinRadius` (0 when any weapon has none).
+    min_range: i64,
     /// Phase 18: cloaked, and the armies whose omni reveals it.
     cloaked: bool,
     omni_mask: u16,
@@ -3838,6 +4112,25 @@ pub struct Projectile {
     pub kind: DamageKind,
     /// Phase 152: a strategic missile's outer ring `(damage, radius)` (0 = none).
     pub outer: (i64, i64),
+    /// Phase 193: fragments, homing and stun filter.
+    pub shell: ShellExtra,
+}
+
+/// Phase 193 (rules 35): what an artillery shell or tactical missile carries beyond the
+/// Phase 29 projectile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ShellExtra {
+    /// Fragments the shell splits into (0 = one impact); see [`ArtySpec::fragments`].
+    pub fragments: u8,
+    pub fragment_center: bool,
+    /// Ring radius (milli) of the dispersed fragments.
+    pub fragment_ring: i64,
+    /// Seed of the fragment pattern.
+    pub fragment_seed: u64,
+    /// Unit a tracking missile follows (0 = none).
+    pub homing: UnitId,
+    /// The stun's [`FireModel::stun_tiers`] filter.
+    pub stun_tiers: u8,
 }
 
 /// Phase 152: FA `DamageType` of a hit — the keys of `lua/armordefinition.lua`
@@ -4278,6 +4571,9 @@ pub struct Skirmish {
     tick: u64,
     seed: u64,
     rng: u64,
+    /// Phase 193 (balance-parity bench only): artillery lands on its aim point (no
+    /// `FiringRandomness` disc), so the Phase 97 fire-cycle rows measure cycle × damage.
+    bench_exact_aim: bool,
     next_id: UnitId,
     next_project: u64,
     next_projectile_id: u32,
@@ -4388,6 +4684,38 @@ fn overcharge_range(u: &Unit) -> i64 {
     u.weapons.first().map(|w| isqrt(w.range_sq)).unwrap_or(0).max(OVERCHARGE_RANGE)
 }
 
+/// Phase 193: SplitMix64 step (per-shot randomness, independent of the world RNG).
+fn splitmix(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+/// Phase 193: the randomness state of shot `projectile_id` in a game with `seed`.
+fn shot_rng(seed: u64, projectile_id: u32) -> u64 {
+    let mut s = seed ^ (u64::from(projectile_id).wrapping_mul(0xD6E8_FEB8_6659_FD93));
+    splitmix(&mut s);
+    s
+}
+
+/// Phase 193: a uniform point in the disc of radius `r` (milli; rejection sampling, integer).
+fn rand_in_disc(rng: &mut u64, r: i64) -> (i64, i64) {
+    if r <= 0 {
+        return (0, 0);
+    }
+    let span = (2 * r + 1) as u64;
+    for _ in 0..16 {
+        let x = (splitmix(rng) % span) as i64 - r;
+        let y = (splitmix(rng) % span) as i64 - r;
+        if i128::from(x) * i128::from(x) + i128::from(y) * i128::from(y) <= i128::from(r) * i128::from(r) {
+            return (x, y);
+        }
+    }
+    (0, 0)
+}
+
 pub fn isqrt(v: i128) -> i64 {
     if v <= 0 {
         return 0;
@@ -4429,6 +4757,7 @@ impl Skirmish {
             tick: 0,
             seed,
             rng: seed ^ 0x9E37_79B9_7F4A_7C15,
+            bench_exact_aim: false,
             next_id: 1,
             next_project: 0,
             next_projectile_id: 1,
@@ -5153,6 +5482,18 @@ impl Skirmish {
             u.hp = u.max_hp;
             u.shield_hp = u.shield_max_hp;
         }
+    }
+
+    /// Phase 193 (balance-parity bench): a new game seed (per-shot artillery randomness) for a
+    /// fresh bench world. Never used by normal play.
+    pub fn reseed_for_bench(&mut self, seed: u64) {
+        self.seed = seed;
+    }
+
+    /// Phase 193 (balance-parity bench): artillery shells land on their aim point. Never used
+    /// by normal play.
+    pub fn bench_exact_aim(&mut self, on: bool) {
+        self.bench_exact_aim = on;
     }
 
     /// Phase 97 (balance-parity bench): direct mutable access to a unit (fire state, test
@@ -7481,6 +7822,7 @@ impl Skirmish {
                 surface_naval_only: u.can_fire_surface
                     && u.weapons.iter().filter(|w| w.anti_surface).all(|w| w.naval_only),
                 max_range: if self.deploy_blocks_fire(u) { 0 } else { u.max_range },
+                min_range: u.weapons.iter().map(|w| w.fire.min_range).min().unwrap_or(0),
                 cloaked: u.cloaked,
                 omni_mask: u.omni_mask,
                 moving: u.moving,
@@ -8557,6 +8899,7 @@ impl Skirmish {
         let old_cd: Vec<u32> = u.weapons.iter().map(|w| w.cooldown).collect();
         let old_yaw: Vec<i64> = u.weapons.iter().map(|w| w.yaw).collect();
         let old_debt: Vec<i64> = u.weapons.iter().map(|w| w.energy_debt).collect();
+        let old_unpack: Vec<(u32, u32)> = u.weapons.iter().map(|w| (w.unpacked, w.idle_unpacked)).collect();
         let adj_rof_ppm = u.adj.effective_rof_ppm();
         // Phase 125: modular hardpoint loadout replaces the blueprint's base weapons.
         let base_weapons: &[WeaponType] = t
@@ -8595,6 +8938,8 @@ impl Skirmish {
                     splash_radius: splash,
                     yaw: old_yaw.get(i).copied().unwrap_or(0),
                     energy_debt: old_debt.get(i).copied().unwrap_or(0),
+                    unpacked: old_unpack.get(i).map_or(0, |u| u.0.min(w.fire.unpack_ticks)),
+                    idle_unpacked: old_unpack.get(i).map_or(0, |u| u.1),
                     ..WeaponState::from_type(w)
                 }
             })
@@ -9947,7 +10292,15 @@ impl Skirmish {
                 self.salvage_auto_fold(id);
             }
             let u = self.units.get(&id)?;
-            if !u.alive || u.speed <= 0 || u.carried_by.is_some() || u.stunned > 0 || self.deploy_blocks_move(u) {
+            // Phase 193: an unpacked `WeaponUnpackLocksMotion` weapon holds the unit still.
+            let unpacked_lock = u.weapons.iter().any(|w| w.fire.unpack_locks_motion && w.unpacked > 0);
+            if !u.alive
+                || u.speed <= 0
+                || u.carried_by.is_some()
+                || u.stunned > 0
+                || self.deploy_blocks_move(u)
+                || unpacked_lock
+            {
                 return None;
             }
             let head = u.orders.front().cloned()?;
@@ -11356,6 +11709,7 @@ impl Skirmish {
                 wreck_mass: 0,
                 kind: if is_overcharge { DamageKind::Overcharge } else { DamageKind::Normal },
                 outer: (0, 0),
+                shell: ShellExtra::default(),
             },
         );
     }
@@ -11543,7 +11897,7 @@ impl Skirmish {
             }
             let reach = (u.max_range + o.radius) as i128;
             let d = dist_sq(p, (o.x, o.y));
-            if d > lim_sq || d > reach * reach {
+            if d > lim_sq || d > reach * reach || d < (u.min_range as i128) * (u.min_range as i128) {
                 return;
             }
             let slot = if o.is_wall {
@@ -11786,6 +12140,33 @@ impl Skirmish {
                         ws.yaw = combat::wrap_mrad(my_heading + rel - step);
                     }
                 }
+                // Phase 193 (rules 35): FA `WeaponUnpacks` (`defaultweapons.lua`): a weapon with
+                // a target in its range band unpacks for `unpack_ticks` before it can fire
+                // (`WeaponUnpackLocksMotion` holds the unit still from the first unpack tick);
+                // without a target it waits `WeaponRepackTimeout`, then packs up as long.
+                if self.units[&id].weapons[wi].fire.unpacks {
+                    let ws = &self.units[&id].weapons[wi];
+                    let engaged = tinfo.is_some_and(|(tid, tp, tr, _, t_air, _, _)| {
+                        let d2 = dist_sq(pos, tp);
+                        let reach = (isqrt(ws.range_sq) + tr) as i128;
+                        let min = ws.fire.min_range as i128;
+                        ((t_air && ws.anti_air) || (!t_air && ws.anti_surface))
+                            && self.units.get(&tid).is_some_and(|t| t.alive)
+                            && d2 <= reach * reach
+                            && d2 >= min * min
+                    });
+                    let ws = &mut self.units.get_mut(&id).unwrap().weapons[wi];
+                    let full = ws.fire.unpack_ticks + 1;
+                    if engaged {
+                        ws.idle_unpacked = 0;
+                        ws.unpacked = (ws.unpacked + 1).min(full);
+                    } else if ws.unpacked > 0 {
+                        ws.idle_unpacked = ws.idle_unpacked.saturating_add(1);
+                        if ws.idle_unpacked > ws.fire.repack_wait {
+                            ws.unpacked -= 1;
+                        }
+                    }
+                }
                 let mut w = self.units[&id].weapons[wi].clone();
                 // Phase 97: a weapon with cooldown `reset` fires every `reset` ticks (the
                 // cooldown runs down and the weapon fires in the same tick).
@@ -11802,11 +12183,14 @@ impl Skirmish {
                 let Some((tid, tp, tr, t_alt, t_air, t_height, t_vel)) = tinfo else {
                     continue;
                 };
+                let min_sq = (w.fire.min_range as i128) * (w.fire.min_range as i128);
                 if (t_air && !w.anti_air)
                     || (!t_air && !w.anti_surface)
                     || !aimed
                     || (w.naval_only && !t_naval)
                     || (w.sub_only && !t_sub)
+                    || (w.fire.unpacks && w.unpacked <= w.fire.unpack_ticks)
+                    || (min_sq > 0 && dist_sq(pos, tp) < min_sq)
                 {
                     continue;
                 }
@@ -11912,22 +12296,11 @@ impl Skirmish {
                         break;
                     }
                     if w.splash_radius > 0 {
-                        let spd = if w.muzzle_velocity > 0 { w.muzzle_velocity } else { 14 * SCALE / TICK_HZ as i64 };
-                        self.spawn_projectile_full(
-                            army,
-                            Vec2 { x: pos.0, y: pos.1 },
-                            Vec2 { x: tp.0, y: tp.1 },
-                            spd,
-                            w.damage,
-                            w.splash_radius,
-                            false,
-                            false,
-                            false,
-                            t_air,
-                        );
+                        self.launch_area_shell(id, army, pos, tp, &w, t_vel, t_air, tid);
                         if let Some(p) = self.projectiles.get_mut(&(self.next_projectile_id - 1)) {
                             // Phase 55: renderers resolve the shell look from its shooter.
                             p.shooter = id;
+                            p.shell.stun_tiers = w.fire.stun_tiers;
                             if let Some((ticks, radius)) = stun {
                                 p.stun_ticks = ticks;
                                 p.stun_radius = radius;
@@ -12035,6 +12408,26 @@ impl Skirmish {
         let _ = shield_ids;
         let n = self.units[&id].weapons.len();
         for wi in 0..n {
+            // Phase 193 (rules 35): ground fire unpacks like target fire (FA
+            // `defaultweapons.lua`) and respects `MinRadius`.
+            let d2 = dist_sq(pos, g);
+            let min_sq = {
+                let m = self.units[&id].weapons[wi].fire.min_range as i128;
+                m * m
+            };
+            if self.units[&id].weapons[wi].fire.unpacks {
+                let ws = &mut self.units.get_mut(&id).unwrap().weapons[wi];
+                let full = ws.fire.unpack_ticks + 1;
+                if ws.anti_surface && d2 <= ws.range_sq && d2 >= min_sq {
+                    ws.idle_unpacked = 0;
+                    ws.unpacked = (ws.unpacked + 1).min(full);
+                } else if ws.unpacked > 0 {
+                    ws.idle_unpacked = ws.idle_unpacked.saturating_add(1);
+                    if ws.idle_unpacked > ws.fire.repack_wait {
+                        ws.unpacked -= 1;
+                    }
+                }
+            }
             let mut w = self.units[&id].weapons[wi].clone();
             if w.cooldown > 0 {
                 w.cooldown -= 1;
@@ -12043,7 +12436,14 @@ impl Skirmish {
                     continue;
                 }
             }
-            if w.energy_debt > 0 || !w.anti_surface || w.kamikaze || w.naval_only || dist_sq(pos, g) > w.range_sq {
+            if w.energy_debt > 0
+                || !w.anti_surface
+                || w.kamikaze
+                || w.naval_only
+                || d2 > w.range_sq
+                || (min_sq > 0 && d2 < min_sq)
+                || (w.fire.unpacks && w.unpacked <= w.fire.unpack_ticks)
+            {
                 continue;
             }
             let tick = self.tick;
@@ -12078,19 +12478,10 @@ impl Skirmish {
                 anti_air: false,
             });
             if w.splash_radius > 0 {
-                let spd = if w.muzzle_velocity > 0 { w.muzzle_velocity } else { 14 * SCALE / TICK_HZ as i64 };
-                self.spawn_projectile_full(
-                    army,
-                    Vec2 { x: pos.0, y: pos.1 },
-                    Vec2 { x: g.0, y: g.1 },
-                    spd,
-                    w.damage,
-                    w.splash_radius,
-                    false,
-                    false,
-                    false,
-                    false,
-                );
+                self.launch_area_shell(id, army, pos, g, &w, (0, 0), false, 0);
+                if let Some(p) = self.projectiles.get_mut(&(self.next_projectile_id - 1)) {
+                    p.shooter = id;
+                }
             } else if !w.beam {
                 let muzzle =
                     (pos.0, pos.1, self.terrain.height_at(pos.0, pos.1) + alt + (height * 3 / 4).max(SCALE / 2));
@@ -12104,6 +12495,136 @@ impl Skirmish {
                 );
             }
         }
+    }
+
+    /// Phase 29 / 193: launches area weapon `w`'s shell from `pos` at `tp` (target velocity
+    /// `t_vel` per tick, `homing` the target unit for tracking missiles). Phase 193 (rules 35):
+    /// FA artillery flies the engine's ballistic arc ([`artillery_flight`]), leads a moving
+    /// target by its flight time (`LeadTarget`), lands inside the `FiringRandomness` disc and
+    /// may split into fragments; tactical missiles fly their projectile's speed profile, track
+    /// their target and can be intercepted. Other area weapons keep the Phase 29 shell.
+    #[allow(clippy::too_many_arguments)]
+    fn launch_area_shell(
+        &mut self,
+        shooter: UnitId,
+        army: ArmyId,
+        pos: (i64, i64),
+        tp: (i64, i64),
+        w: &WeaponState,
+        t_vel: (i64, i64),
+        t_air: bool,
+        homing: UnitId,
+    ) {
+        let spd = if w.muzzle_velocity > 0 { w.muzzle_velocity } else { 14 * SCALE / TICK_HZ as i64 };
+        let mut target = tp;
+        let mut plan: Option<(u32, i64)> = None;
+        let mut extra = ShellExtra::default();
+        let mut is_missile = false;
+        if let Some(a) = w.fire.arty.filter(|_| !t_air) {
+            let h0 = self.terrain.height_at(pos.0, pos.1);
+            let flight = |s: &Self, p: (i64, i64)| {
+                artillery_flight(&a, isqrt(dist_sq(pos, p)), s.terrain.height_at(p.0, p.1) - h0)
+            };
+            let mut f = flight(self, target);
+            if w.lead_target && t_vel != (0, 0) {
+                for _ in 0..2 {
+                    let t = i64::from(f.0);
+                    target = self.clamp_to_map(tp.0 + t_vel.0 * t, tp.1 + t_vel.1 * t);
+                    f = flight(self, target);
+                }
+            }
+            let mut rng = shot_rng(self.seed, self.next_projectile_id);
+            let d = isqrt(dist_sq(pos, target));
+            let r = (a.randomness_milli as i128 * d as i128 / 12_000) as i64;
+            if r > 0 && !self.bench_exact_aim {
+                let (ox, oy) = rand_in_disc(&mut rng, r);
+                target = self.clamp_to_map(target.0 + ox, target.1 + oy);
+                f = flight(self, target);
+            }
+            plan = Some(f);
+            extra.fragments = a.fragments;
+            extra.fragment_center = a.fragment_center;
+            extra.fragment_ring = a.fragment_ring;
+            extra.fragment_seed = splitmix(&mut rng);
+        } else if let Some(m) = w.fire.missile.filter(|_| !t_air) {
+            is_missile = true;
+            let d = isqrt(dist_sq(pos, target));
+            // Tactical missiles climb and dive: about 5 / 4 of the ground distance.
+            plan = Some((missile_flight_ticks(&m, d * 5 / 4), (d * 3 / 10).clamp(6 * SCALE, 25 * SCALE)));
+            if m.tracking {
+                extra.homing = homing;
+            }
+        }
+        self.spawn_projectile_full(
+            army,
+            Vec2 { x: pos.0, y: pos.1 },
+            Vec2 { x: target.0, y: target.1 },
+            spd,
+            w.damage,
+            w.splash_radius,
+            false,
+            is_missile,
+            false,
+            t_air,
+        );
+        if let Some(p) = self.projectiles.get_mut(&(self.next_projectile_id - 1)) {
+            p.shooter = shooter;
+            p.shell = extra;
+            if let Some((ticks, apex)) = plan {
+                let d = isqrt(dist_sq(pos, target));
+                p.total_ticks = ticks.max(1);
+                p.arc_height = apex.max(SCALE / 2);
+                // Only the end of the flight may stop it (the speed is the arrival radius).
+                p.speed = (d / i64::from(ticks.max(1)) / 2).max(1);
+            }
+        }
+    }
+
+    /// Phase 193: the impact points of an exploding shell — its target, or its fragments.
+    fn impact_points(p: &Projectile) -> Vec<(i64, i64)> {
+        let c = (p.target.x, p.target.y);
+        let n = p.shell.fragments as i64;
+        if n <= 1 || p.shell.fragment_ring <= 0 {
+            return vec![c];
+        }
+        let mut rng = p.shell.fragment_seed;
+        let mut out = Vec::with_capacity(n as usize);
+        let ring_n = if p.shell.fragment_center {
+            out.push(c);
+            n - 1
+        } else {
+            n
+        };
+        // A random base direction (ppm), then evenly spaced with jitter (FA: `angleVariation`).
+        let (mut bx, mut by) = (0i64, 0i64);
+        for _ in 0..16 {
+            (bx, by) = rand_in_disc(&mut rng, 1_000_000);
+            if bx * bx + by * by > 10_000_000_000 {
+                break;
+            }
+        }
+        if bx == 0 && by == 0 {
+            bx = 1_000_000;
+        }
+        let len = isqrt(i128::from(bx) * i128::from(bx) + i128::from(by) * i128::from(by)).max(1);
+        let (bx, by) = (bx * 1_000_000 / len, by * 1_000_000 / len);
+        // cos / sin of 2π / ring_n (ppm) for 3–6 fragments on the ring.
+        let (cs, sn) = match ring_n {
+            3 => (-500_000, 866_025),
+            4 => (0, 1_000_000),
+            5 => (309_017, 951_057),
+            _ => (500_000, 866_025),
+        };
+        let (mut dx, mut dy) = (bx, by);
+        for _ in 0..ring_n {
+            let jit = (splitmix(&mut rng) % 600_001) as i64 - 300_000;
+            let (jx, jy) = (dx - dy * jit / 1_000_000, dy + dx * jit / 1_000_000);
+            let jl = isqrt(i128::from(jx) * i128::from(jx) + i128::from(jy) * i128::from(jy)).max(1);
+            let r = p.shell.fragment_ring;
+            out.push((c.0 + jx * r / jl, c.1 + jy * r / jl));
+            (dx, dy) = ((dx * cs - dy * sn) / 1_000_000, (dx * sn + dy * cs) / 1_000_000);
+        }
+        out
     }
 
     /// Phase 29: a straight-flying direct-fire shell from `start` to `target` (3-D, milli).
@@ -12151,6 +12672,7 @@ impl Skirmish {
                 wreck_mass: 0,
                 kind: DamageKind::Normal,
                 outer: (0, 0),
+                shell: ShellExtra::default(),
             },
         );
     }
@@ -12282,6 +12804,21 @@ impl Skirmish {
             self.step_direct_projectile(pid, &shield_ids);
         }
         let pids: Vec<u32> = self.projectiles.values().filter(|p| !p.direct).map(|p| p.id).collect();
+        // Phase 193: tracking missiles steer onto their target's current position.
+        let homing: Vec<(u32, (i64, i64))> = self
+            .projectiles
+            .values()
+            .filter(|p| !p.direct && p.shell.homing != 0)
+            .filter_map(|p| {
+                let t = self.units.get(&p.shell.homing).filter(|t| t.alive && t.carried_by.is_none())?;
+                Some((p.id, (t.pos.x, t.pos.y)))
+            })
+            .collect();
+        for (pid, tp) in homing {
+            if let Some(p) = self.projectiles.get_mut(&pid) {
+                p.target = Vec2 { x: tp.0, y: tp.1 };
+            }
+        }
         let mut exploded = Vec::new();
         let mut intercepted = Vec::new();
         for pid in pids {
@@ -12340,46 +12877,58 @@ impl Skirmish {
         let mut cand = Vec::new();
         for pid in exploded {
             let Some(p) = self.projectiles.remove(&pid) else { continue };
-            let layer = self.impact_layer(p.army, (p.target.x, p.target.y), p.target_air, &shield_ids);
-            self.emit_event(SimEvent::Explosion {
-                pos: (p.target.x, p.target.y, SCALE / 2),
-                radius: p.splash_radius.max(2 * SCALE),
-                is_nuke: p.is_nuke,
-                army: p.army,
-                kind: if p.kind == DamageKind::Normal && p.stun_ticks > 0 { DamageKind::Emp } else { p.kind },
-                layer,
-            });
-            let r = p.splash_radius.max(SCALE);
-            cand.clear();
-            self.spatial.for_each_in_radius(p.target.x, p.target.y, r.max(p.outer.1) + 4 * SCALE, |idx| {
-                cand.push(self.spatial_snap[idx as usize].id);
-            });
-            cand.sort_unstable();
-            for &uid in &cand {
-                let Some((t_army, tx, ty, tr, t_alt)) =
-                    self.units.get(&uid).filter(|t| t.alive).map(|t| (t.army, t.pos.x, t.pos.y, t.radius, t.altitude))
-                else {
-                    continue;
-                };
-                if self.are_allies(p.army, t_army) {
-                    continue;
-                }
-                if t_alt > 4 * SCALE && !p.target_air && !p.is_nuke {
-                    continue;
-                }
-                let reach = (r + tr) as i128;
-                let d2 = dist_sq((p.target.x, p.target.y), (tx, ty));
-                if d2 <= reach * reach {
-                    self.apply_shield_and_damage_kind(uid, p.damage, p.army, None, p.kind, &shield_ids);
-                }
-                // Phase 152: the outer ring lands on top (FA nuke controllers: two `DamageArea`s).
-                let outer_reach = (p.outer.1 + tr) as i128;
-                if p.outer.0 > 0 && d2 <= outer_reach * outer_reach {
-                    self.apply_shield_and_damage_kind(uid, p.outer.0, p.army, None, p.kind, &shield_ids);
+            // Phase 193: a fragmenting shell lands as several impacts, each with full damage.
+            for at in Self::impact_points(&p) {
+                let layer = self.impact_layer(p.army, at, p.target_air, &shield_ids);
+                self.emit_event(SimEvent::Explosion {
+                    pos: (at.0, at.1, SCALE / 2),
+                    radius: p.splash_radius.max(2 * SCALE),
+                    is_nuke: p.is_nuke,
+                    army: p.army,
+                    kind: if p.kind == DamageKind::Normal && p.stun_ticks > 0 { DamageKind::Emp } else { p.kind },
+                    layer,
+                });
+                let r = p.splash_radius.max(SCALE);
+                cand.clear();
+                self.spatial.for_each_in_radius(at.0, at.1, r.max(p.outer.1) + 4 * SCALE, |idx| {
+                    cand.push(self.spatial_snap[idx as usize].id);
+                });
+                cand.sort_unstable();
+                for &uid in &cand {
+                    let Some((t_army, tx, ty, tr, t_alt)) = self
+                        .units
+                        .get(&uid)
+                        .filter(|t| t.alive)
+                        .map(|t| (t.army, t.pos.x, t.pos.y, t.radius, t.altitude))
+                    else {
+                        continue;
+                    };
+                    if self.are_allies(p.army, t_army) {
+                        continue;
+                    }
+                    if t_alt > 4 * SCALE && !p.target_air && !p.is_nuke {
+                        continue;
+                    }
+                    let reach = (r + tr) as i128;
+                    let d2 = dist_sq(at, (tx, ty));
+                    if d2 <= reach * reach {
+                        self.apply_shield_and_damage_kind(uid, p.damage, p.army, None, p.kind, &shield_ids);
+                    }
+                    // Phase 152: the outer ring lands on top (FA nuke controllers: two `DamageArea`s).
+                    let outer_reach = (p.outer.1 + tr) as i128;
+                    if p.outer.0 > 0 && d2 <= outer_reach * outer_reach {
+                        self.apply_shield_and_damage_kind(uid, p.outer.0, p.army, None, p.kind, &shield_ids);
+                    }
                 }
             }
             if p.stun_ticks > 0 {
-                self.apply_stun(p.army, (p.target.x, p.target.y), p.stun_radius, p.stun_ticks);
+                self.apply_stun_tiers(
+                    p.army,
+                    (p.target.x, p.target.y),
+                    p.stun_radius,
+                    p.stun_ticks,
+                    p.shell.stun_tiers,
+                );
                 // Phase 126: Cascade Silo EMP missile shuts down enemy shields in stun radius.
                 if p.emp_shield_break {
                     let lim = (p.stun_radius.max(SCALE) as i128).pow(2);
@@ -12424,9 +12973,28 @@ impl Skirmish {
     /// `ticks` (FA `Buffs.Stun`, `TargetAllow = 'MOBILE'`). Phase 126: also disrupts enemy
     /// static field nodes so EMP shuts down their control fields for the stun duration.
     fn apply_stun(&mut self, army: ArmyId, p: (i64, i64), radius: i64, ticks: u32) {
+        self.apply_stun_tiers(army, p, radius, ticks, 0);
+    }
+
+    /// Phase 193: [`Skirmish::apply_stun`] limited to the units the stun buff's `TargetAllow`
+    /// names ([`FireModel::stun_tiers`]; 0 = all), e.g. the Medusa's `TECH1,TECH2`.
+    fn apply_stun_tiers(&mut self, army: ArmyId, p: (i64, i64), radius: i64, ticks: u32, tiers: u8) {
         if ticks == 0 {
             return;
         }
+        let allowed = |s: &Self, u: &Unit| {
+            tiers == 0
+                || s.catalog.get(&u.type_id).is_some_and(|t| {
+                    let bit = if t.role == Role::Commander {
+                        5
+                    } else if t.tier >= 4 {
+                        4
+                    } else {
+                        t.tier.max(1)
+                    };
+                    tiers & (1 << bit) != 0
+                })
+        };
         let lim = (radius.max(SCALE) as i128).pow(2);
         let has_fields = self.fields().is_some();
         let ids: Vec<UnitId> = self
@@ -12442,6 +13010,7 @@ impl Skirmish {
                     && u.carried_by.is_none()
                     && !self.are_allies(army, u.army)
                     && dist_sq(p, (u.pos.x, u.pos.y)) <= lim
+                    && allowed(self, u)
             })
             .map(|u| u.id)
             .collect();
@@ -13214,6 +13783,7 @@ pub(crate) mod synthetic {
                     energy_required: 0,
                     energy_drain_per_tick: 0,
                     energy_charge_first: false,
+                    fire: FireModel::default(),
                 }]
             } else {
                 vec![]

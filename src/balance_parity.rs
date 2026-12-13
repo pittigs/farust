@@ -198,6 +198,15 @@ impl RefWeapon {
             }
             damage * pulses + w.get_f64("InitialDamage").unwrap_or(0.0)
         };
+        // Phase 193: shells that split into fragments deal the damage once per fragment (FA
+        // projectile scripts; FAF's unit view multiplies by `Physics.Fragments` likewise).
+        let shot_damage = match w.get_str("ProjectileId").and_then(crate::skirmish::fragmenting_shell) {
+            Some((n, _, _)) if beam_life <= 0.0 => {
+                notes.push("fragments");
+                shot_damage * f64::from(n)
+            }
+            _ => shot_damage,
+        };
         if w.get_f64("EnergyRequired").unwrap_or(0.0) > 0.0 {
             notes.push("energy-charged");
         }
@@ -541,6 +550,8 @@ fn engine_cycle(cat: &Catalog, id: &str) -> u32 {
 /// `None` when the unit never hits within 60 s.
 pub fn measure_dps(cat: &Catalog, id: &str, b: Bucket, d: f64, ref_cycle: u32) -> Option<f64> {
     let mut w = bench_world(cat).ok()?;
+    // Phase 193: cycle × damage only; artillery accuracy has its own rows.
+    w.bench_exact_aim(true);
     let s_pos = (150 * SCALE, 256 * SCALE);
     let t_pos = (s_pos.0 + milli(d), s_pos.1);
     let shooter = w.spawn_unit(0, id, s_pos)?;
@@ -583,6 +594,8 @@ pub fn measure_dps(cat: &Catalog, id: &str, b: Bucket, d: f64, ref_cycle: u32) -
 /// `victim` at distance `d`; `None` when it never kills within the cap.
 pub fn measure_ttk(cat: &Catalog, id: &str, victim: &str, d: f64, cap_secs: f64) -> Option<f64> {
     let mut w = bench_world(cat).ok()?;
+    // Phase 193: cycle × damage only; artillery accuracy has its own rows.
+    w.bench_exact_aim(true);
     let s_pos = (150 * SCALE, 256 * SCALE);
     let t_pos = (s_pos.0 + milli(d), s_pos.1);
     let shooter = w.spawn_unit(0, id, s_pos)?;
@@ -1062,6 +1075,9 @@ pub fn run(game_dir: &Path, opts: &Options) -> Result<Report, String> {
         // Phase 152: the armour reference comes from the install's `lua.scd`.
         let armor = crate::gameplay_parity::read_armor_table(game_dir);
         rep.gameplay = crate::gameplay_parity::measure_gameplay_parity(&roots, &cat, &armor);
+        // Phase 193: artillery flight, spread, lead, MinRadius and unpack rows.
+        let phys = crate::artillery_parity::projectile_physics(game_dir);
+        rep.gameplay.extend(crate::artillery_parity::parity_rows(&roots, &cat, &phys));
     }
     Ok(rep)
 }
@@ -1701,6 +1717,10 @@ pub fn cmd_balance_parity(args: &[String]) -> Result<(), String> {
         .unwrap_or_else(crate::scd::default_game_dir);
     if args.iter().any(|a| a == "--cross-faction" || a == "--arty-dps") {
         return crate::faction_ttk::cmd(args, &game_dir);
+    }
+    if args.iter().any(|a| a == "--artillery") {
+        // Phase 193: the artillery table and its parity checks.
+        return crate::artillery_parity::cmd(&game_dir);
     }
     if args.iter().any(|a| a == "--gameplay") {
         // Phase 152: only the gameplay parity rows.

@@ -87,7 +87,8 @@ pub const LEGACY_BUILDS: &[LegacyBuild] = &[
     lb(31, "7201103c1f622281ce8f3bb5c25a819d45362cd2", "Phase 152 gameplay parity leftovers (rules 31)"),
     lb(32, "d655799f39ac027125de44999924e1d7f2e13d8e", "Phase 152 movement leftovers (rules 32)"),
     lb(33, "cf8818071afc73d5ef37e6cb916521abe63018bc", "Phase 182 deterministic Lua maths (rules 33)"),
-    lb(34, "f76e534387fc15ba530e93d6c2d5965960304f2e", "Phase 152 formation catch-up (rules 34)"),
+    lb(34, "f76e534387fc15ba530e93d6c2d5965960304f2e", "Phase 152 formation catch-up + Phases 184-189 (rules 34)"),
+    lb(35, "d379c9ea298e8411d7d83ccaff346bb30d3dd50d", "Phase 198 enhancement audit + Phases 191/192/194 (rules 35)"),
 ];
 
 /// How a replay of `rules` is played.
