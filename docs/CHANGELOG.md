@@ -10,6 +10,36 @@ of every phase are in `docs/PLAN.md`.
 
 ### rules v36 — current (protocol v31, replay header v10, settings schema 20)
 
+- **Phase 199: Fortress AI** (no rules, protocol or settings change; the existing AI
+  levels play exactly as before). A new AI level for every faction that builds layered
+  defences and attacks well. Pick **Fortress** for an AI slot in the skirmish lobby, or use
+  `--ai fortress`.
+  - **Defence rings.** It plans rings on the paths the enemy actually walks to its base and
+    strengthens the side it is attacked from.
+  - **Defences by tech.** Point defence, anti-air and walls; then flak, shields, missile
+    defence and artillery; T3 defences later. Each extractor cluster gets a small outpost.
+  - **Building crew.** A crew of engineers rebuilds lost defences first and repairs damaged
+    ones.
+  - **Siege.** From T2 it pushes forward artillery firebases toward your base.
+  - **Attacks.** It attacks as hard does, but only with a clearer edge and a bigger army.
+    It also counter-attacks right after beating off your attack, and pushes when T3 or an
+    experimental arrives.
+  - **Commander.** It upgrades its commander.
+  - **Fair play.** No resource or vision bonus.
+  - **Strength against hard.** Against hard on Varga Pass, Open Palms and Winter Duel, with
+    the four FA factions mirrored, it wins 58 % of 36 games, loses 36 % and reaches the
+    time limit in 6 %. Hard wins 67 % on the same seeds and starts; the gap is within
+    sampling noise.
+  - **Defences in place.** It has 14 defences standing at 20 minutes, against hard's 6. It
+    spends 2.5 times hard's share of mass on defences. Its defences score 9 times as many
+    kills.
+  - **Other opponents.** It beats normal in 79 % of 24 games and Nemesis in 62 % of 24.
+    Hard's figures are 92 % and 58 %.
+  - **Known gaps.** It reaches T3 about 2 minutes later than hard, and its artillery
+    firebases mostly pay off only for Cybran (`docs/PLAN.md`, Phase 199).
+  - **New command.** `farust fortress-report` measures it: win rates, defences standing,
+    waves, a base report, `--team` 2v2 and `--trace`.
+
 - **Phase 193: mobile artillery and missile launchers match FA** (rules 36; rules-35 replays
   play in the archived build).
   - **Units.** The T1 and T3 mobile artillery of all four factions and the T2 mobile missile

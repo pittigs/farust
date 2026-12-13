@@ -54,7 +54,10 @@ pub struct Side {
     pub lost: i64,
     /// `(tick, mobile combat units)` per launched attack.
     pub waves: Vec<(u64, u32)>,
+    /// Deaths inside the blast of a shell / missile from an artillery or missile structure
+    /// within a second of its impact, and their mass value.
     pub siege_kills: u32,
+    pub siege_value: i64,
     pub static_kills: u32,
     pub kills: u32,
     pub first_t2: u64,
@@ -83,11 +86,19 @@ pub struct Game {
     pub base_report: Option<String>,
 }
 
+/// Last sample of a live unit: army, position, mass value, defence, siege, kills.
+type Seen = (ArmyId, (i64, i64), i64, bool, bool, u32);
+
 #[derive(Default)]
 struct Track {
-    alive: BTreeMap<UnitId, (ArmyId, (i64, i64), i64, bool, bool, u32)>,
+    alive: BTreeMap<UnitId, Seen>,
     seen_def: std::collections::BTreeSet<UnitId>,
     kills_by: BTreeMap<UnitId, (ArmyId, bool, bool, u32)>,
+    /// Shells / missiles in flight from artillery and missile structures: side, aim point,
+    /// reach (the sim credits no unit for area damage, so impacts are matched to deaths).
+    shots: BTreeMap<u32, (usize, (i64, i64), i64)>,
+    impacts: Vec<(u64, usize, (i64, i64), i64)>,
+    siege_unit: BTreeMap<UnitId, bool>,
 }
 
 fn new_ai(d: Difficulty, army: ArmyId) -> ScriptedAi {
@@ -169,11 +180,32 @@ pub fn play(mut w: Skirmish, levels: &[Difficulty], max_ticks: u64, team: bool, 
                 );
             }
         }
+        // Siege shots: new projectiles from artillery / missile structures, and their impacts.
+        let mut live = std::collections::BTreeSet::new();
+        for p in w.projectiles() {
+            live.insert(p.id);
+            if tr.shots.contains_key(&p.id) {
+                continue;
+            }
+            let siege = *tr.siege_unit.entry(p.shooter).or_insert_with(|| {
+                w.unit(p.shooter).is_some_and(|u| u.role.is_structure() && is_siege(&w, &u.type_id))
+            });
+            if siege {
+                tr.shots
+                    .insert(p.id, (side_of(p.army), (p.target.x, p.target.y), p.splash_radius.max(SCALE) + 6 * SCALE));
+            }
+        }
+        let gone: Vec<u32> = tr.shots.keys().filter(|id| !live.contains(id)).copied().collect();
+        for id in gone {
+            if let Some((sd, at, r)) = tr.shots.remove(&id) {
+                tr.impacts.push((tick, sd, at, r));
+            }
+        }
         if !tick.is_multiple_of(10) {
             continue;
         }
         // Deaths since the last sample (last seen position and value).
-        let mut now: BTreeMap<UnitId, (ArmyId, (i64, i64), i64, bool, bool, u32)> = BTreeMap::new();
+        let mut now: BTreeMap<UnitId, Seen> = BTreeMap::new();
         for u in w.units().filter(|u| u.alive) {
             let p = (u.pos.x, u.pos.y);
             let def = u.role.is_structure() && is_def(u.role);
@@ -203,6 +235,16 @@ pub fn play(mut w: Skirmish, levels: &[Difficulty], max_ticks: u64, team: bool, 
             let other = 1 - mine;
             sides[mine].lost += cost;
             sides[other].killed += cost;
+            let shelled = tr.impacts.iter().any(|(t, sd, at, r)| {
+                *sd == other && tick <= t + 12 && {
+                    let (dx, dz) = ((p.0 - at.0) as i128, (p.1 - at.1) as i128);
+                    dx * dx + dz * dz <= (*r as i128) * (*r as i128)
+                }
+            });
+            if shelled {
+                sides[other].siege_kills += 1;
+                sides[other].siege_value += cost;
+            }
             // Inside the base of an army of the other side: a kill "at their walls".
             let near = |s: usize| {
                 starts.iter().enumerate().any(|(a, st)| {
@@ -221,6 +263,7 @@ pub fn play(mut w: Skirmish, levels: &[Difficulty], max_ticks: u64, team: bool, 
             }
         }
         tr.alive = now;
+        tr.impacts.retain(|(t, ..)| tick < t + 12);
         for (k, at) in [10 * MIN, 20 * MIN, 30 * MIN].into_iter().enumerate() {
             if tick == at {
                 for s in 0..2 {
@@ -233,11 +276,9 @@ pub fn play(mut w: Skirmish, levels: &[Difficulty], max_ticks: u64, team: bool, 
             }
         }
     }
-    for (_, (army, def, siege, k)) in tr.kills_by {
+    for (_, (army, def, _, k)) in tr.kills_by {
         let s = &mut sides[side_of(army)];
-        if siege {
-            s.siege_kills += k;
-        } else if def {
+        if def {
             s.static_kills += k;
         }
     }
@@ -280,10 +321,10 @@ pub fn play(mut w: Skirmish, levels: &[Difficulty], max_ticks: u64, team: bool, 
 }
 
 /// A win in which artillery and missile structures (firebases, heavy artillery, launchers)
-/// scored at least a tenth of the subject's kills.
+/// killed at least a tenth of the mass value the subject killed.
 fn siege_win(g: &Game) -> bool {
     let s = &g.side[0];
-    g.won == Some(true) && s.kills > 0 && u64::from(s.siege_kills) * 10 >= u64::from(s.kills)
+    g.won == Some(true) && s.killed > 0 && s.siege_value * 10 >= s.killed
 }
 
 fn us_per_update(s: &Side) -> Option<f64> {
@@ -389,8 +430,9 @@ pub fn render(games: &[Game]) -> String {
          defence structures standing at 10/20/30 min (games that lasted); def% = mass of completed defence and \
          siege structures / mass income+reclaim; baseK / baseL = mass value killed / lost within {BASE_R} m of own \
          start; waves = attacks launched, wSize = mean mobile combat units at launch, 1stBig = first launch with >= 20 \
-         units; siegeK / statK = kills by artillery+missile structures / by other defences; t2 / t3 = first T2 / T3 factory; \
-         siegeW = % of games won with >= 10 % of the winner's kills by artillery / missile structures; aiUs / oppUs = \
+         units; siegeK = deaths in the blast of a shell / missile from an artillery or missile \
+         structure within a second of impact (the sim credits no unit for area damage); statK = kills by other defences; t2 / t3 = first T2 / T3 factory; \
+         siegeW = % of games won with >= 10 % of the mass value killed by artillery / missile structures; aiUs / oppUs = \
          mean wall-clock microseconds per AI update (subject / opponents; busy-machine numbers)."
     );
     let _ = writeln!(s, "\ngames:");
@@ -589,7 +631,7 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
         for (k, g) in games.iter().enumerate() {
             let side = |s: &Side| {
                 format!(
-                    "{{\"defs_at\":[{}],\"def_mass\":{},\"mass_total\":{},\"base_killed\":{},\"base_lost\":{},\"killed\":{},\"lost\":{},\"waves\":[{}],\"siege_kills\":{},\"static_kills\":{},\"kills\":{},\"first_t2\":{},\"first_t3\":{}}}",
+                    "{{\"defs_at\":[{}],\"def_mass\":{},\"mass_total\":{},\"base_killed\":{},\"base_lost\":{},\"killed\":{},\"lost\":{},\"waves\":[{}],\"siege_kills\":{},\"siege_value\":{},\"static_kills\":{},\"kills\":{},\"first_t2\":{},\"first_t3\":{}}}",
                     s.defs_at.iter().map(|d| d.map_or("null".into(), |v| v.to_string())).collect::<Vec<_>>().join(","),
                     s.def_mass,
                     s.mass_total,
@@ -599,6 +641,7 @@ pub fn cmd(args: &[String], options: GameOptions) -> Result<(), String> {
                     s.lost,
                     s.waves.iter().map(|w| format!("[{},{}]", w.0, w.1)).collect::<Vec<_>>().join(","),
                     s.siege_kills,
+                    s.siege_value,
                     s.static_kills,
                     s.kills,
                     s.first_t2,

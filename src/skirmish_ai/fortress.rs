@@ -1204,7 +1204,9 @@ impl Smart {
         let target =
             self.strat.structs.values().map(|s| s.pos).min_by_key(|p| (d2(*p, home), *p)).or(v.focus.map(|x| x.1));
         let Some(target) = target else { return };
-        let reach = range - 6 * U;
+        // Three quarters of the range: the guns stand a few metres off the centre and the
+        // remembered structures are not the only targets near it.
+        let reach = range * 3 / 4;
         let p = f.path_out.windows(2).find_map(|w2| {
             let (a, b) = (w2[0], w2[1]);
             let len = dist(a, b).max(1);
@@ -1803,9 +1805,11 @@ impl Smart {
                 {
                     self.mark(&[g.id], tick);
                 }
-            } else if !pushing && d2(pos(g), v.gather) > sq(25 * U) && g.orders.is_empty() {
-                self.push_group(out, vec![g.id], v.gather, 1, tick);
-            } else if !pushing && matches!(g.orders.front(), Some(UnitOrder::Guard(_))) {
+            } else if !pushing
+                && ((d2(pos(g), v.gather) > sq(25 * U) && g.orders.is_empty())
+                    || matches!(g.orders.front(), Some(UnitOrder::Guard(_))))
+            {
+                // Back to the rally: idle and away from it, or still guarding a pushed unit.
                 self.push_group(out, vec![g.id], v.gather, 1, tick);
             }
         }

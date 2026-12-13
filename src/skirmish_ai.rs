@@ -93,8 +93,9 @@ pub enum Difficulty {
     /// model (prediction, bandit plan, counters) through [`crate::nemesis::session`].
     Nemesis,
     /// Phase 199: the fortress builder — layered, planned defence rings over the tuned
-    /// `hard` economy, a siege line that creeps forward, and banked doom pushes
-    /// ([`fortress`]; profile `data/ai/fortress.profile`).
+    /// `hard` economy, a siege line that creeps forward, and pushes on a stricter attack
+    /// check plus counter-attack / tech / bank triggers ([`fortress`]; profile
+    /// `data/ai/fortress.profile`).
     Fortress,
 }
 
