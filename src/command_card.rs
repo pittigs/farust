@@ -171,15 +171,7 @@ fn sort_items(cat: &Catalog, items: &mut [CardItem]) {
 /// Whether `builder` (given `faction`) may place structure / experimental `t`
 /// — matches [`crate::skirmish::Skirmish`] `Command::Build` validation.
 pub fn unit_can_build(cat: &Catalog, faction: usize, builder: &crate::skirmish::Unit, t: &UnitType) -> bool {
-    if builder.role == Role::Commander && t.tier > builder_tier(builder) {
-        return false;
-    }
-    if !cat.roster.options.is_empty() && cat.roster.options.contains_key(&builder.type_id) {
-        cat.builder_can_build(&builder.type_id, &t.id)
-            || (cat.faction_can_build(faction, &t.id) && builder_accepts(builder_tier(builder), t.tier))
-    } else {
-        cat.faction_can_build(faction, &t.id) && builder_accepts(builder_tier(builder), t.tier)
-    }
+    cat.unit_may_build(faction, builder, &t.id)
 }
 
 /// Whether `factory` (given `faction`) may queue mobile unit `t`

@@ -1248,7 +1248,17 @@ pub const LOF_CLEARANCE: i64 = SCALE / 4;
 ///      180° each time) and every member on the slot it holds, slots moved off a building
 ///      avoid the other slots' cells, and a factory never rolls a unit off into a pocket its
 ///      base's buildings seal off from the map. Changes every game with structures.
-pub const RULES_VERSION: u32 = 39;
+/// 40 = Phase 203 builders build only what their blueprint allows: `Command::Build` accepts a
+///      structure only if the builder's own `Economy.BuildableCategory` (plus its
+///      engineering-suite enhancements, commanders up to the suite's tier) lists it
+///      ([`Catalog::may_build_type`]); the faction's slot table used to let any constructor
+///      place any slot structure (a T1 engineer a T2 shield, T3 generator, missile site or
+///      experimental). Blueprints without build options (engineering drones) build nothing;
+///      hand-made builders outside the roster keep the slot table up to their tier. Every
+///      AI level, the campaign base managers and the legacy AI pick a builder that may start
+///      the job and produce an engineer of the needed tier first. Changes AI games (FA and
+///      content factions) and any game whose orders used the hole.
+pub const RULES_VERSION: u32 = 40;
 
 /// Phase 99: a unit death captured during `step_cleanup` for active map scripts.
 #[derive(Debug, Clone)]
@@ -3272,6 +3282,50 @@ impl Catalog {
         self.roster.can(builder_type, unit_type, roster::BuildKind::Build) && self.types.contains_key(unit_type)
     }
 
+    /// Phase 203 (rules 40): whether a builder of blueprint `builder_type` with engineering
+    /// tier `builder_tier` (commanders: their suite) may start `unit_type` for faction `fi`.
+    /// - A builder with roster options (every FA / content constructor) builds exactly what
+    ///   its blueprint's `BuildableCategory` (plus its enhancements') lists.
+    /// - A blueprint the roster knows without build options (Kennel / Hive drones, ...)
+    ///   builds nothing.
+    /// - A hand-made builder outside the roster (unit-test catalogs) builds the faction's
+    ///   slot structures up to its tier ([`crate::command_card::builder_accepts`]).
+    pub fn may_build_type(&self, fi: usize, builder_type: &str, builder_tier: u8, unit_type: &str) -> bool {
+        let Some(t) = self.types.get(unit_type) else {
+            return false;
+        };
+        if self.roster.options.contains_key(builder_type) {
+            return self.builder_can_build(builder_type, unit_type);
+        }
+        if self.roster.entries.contains_key(builder_type) {
+            return false;
+        }
+        self.faction_can_build(fi, unit_type) && crate::command_card::builder_accepts(builder_tier, t.tier)
+    }
+
+    /// Phase 203: whether some builder of faction `fi` places `unit_type` directly (not only
+    /// by upgrade, like Cybran's ED2–ED5 shields). Types outside the roster (hand-made test
+    /// catalogs) count as placeable when the faction's slots list them.
+    pub fn directly_buildable(&self, fi: usize, unit_type: &str) -> bool {
+        if !self.roster.entries.contains_key(unit_type) || self.roster.options.is_empty() {
+            return self.faction_can_build(fi, unit_type);
+        }
+        self.roster.options.iter().any(|(b, opts)| {
+            self.roster.playable.get(fi).is_none_or(|p| p.contains(b))
+                && opts.iter().any(|o| o.kind == roster::BuildKind::Build && o.id == unit_type)
+        })
+    }
+
+    /// Phase 203: [`Catalog::may_build_type`] for live unit `b`, with the commander's
+    /// engineering-suite gate (Phase 18: commanders build up to their suite's tier).
+    pub fn unit_may_build(&self, fi: usize, b: &Unit, unit_type: &str) -> bool {
+        let tier = if b.role == Role::Commander { b.enh.engineering_tier.max(1) } else { b.tier.clamp(1, 3) };
+        if b.role == Role::Commander && self.types.get(unit_type).is_some_and(|t| t.tier > tier) {
+            return false;
+        }
+        self.may_build_type(fi, &b.type_id, tier, unit_type)
+    }
+
     /// Phase 24: factory blueprint `factory_type` can queue `unit_type`.
     pub fn builder_can_produce(&self, factory_type: &str, unit_type: &str) -> bool {
         self.roster.can(factory_type, unit_type, roster::BuildKind::Produce) && self.types.contains_key(unit_type)
@@ -4951,6 +5005,10 @@ pub struct Skirmish {
     paths_solved: u64,
     commands_applied: u64,
     commands_rejected: u64,
+    /// Phase 203 diagnostics (never hashed, not saved): `Command::Build` orders refused
+    /// because the builder may not start that structure ([`Skirmish::may_build`]), by
+    /// (army, structure type).
+    build_rule_refusals: BTreeMap<(ArmyId, String), u64>,
     /// Phase 38: (tick, army) of recently applied commands, for the observer APM readout.
     /// Presentation only: never hashed, trimmed to the last [`APM_WINDOW_TICKS`].
     apm_log: VecDeque<(u64, ArmyId)>,
@@ -5127,6 +5185,7 @@ impl Skirmish {
             paths_solved: 0,
             commands_applied: 0,
             commands_rejected: 0,
+            build_rule_refusals: BTreeMap::new(),
             apm_log: VecDeque::new(),
             result: None,
             options: GameOptions::default(),
@@ -6493,6 +6552,29 @@ impl Skirmish {
         self.commands_rejected
     }
 
+    /// Phase 203: `Command::Build` orders of `army` refused by the builder rule
+    /// ([`Skirmish::may_build`]).
+    pub fn build_rule_refusals(&self, army: ArmyId) -> u64 {
+        self.build_rule_refusals
+            .range((army, String::new())..)
+            .take_while(|((a, _), _)| *a == army)
+            .map(|(_, n)| n)
+            .sum()
+    }
+
+    /// Phase 203: every refused (army, structure type) with its count.
+    pub fn build_rule_refusal_log(&self) -> &BTreeMap<(ArmyId, String), u64> {
+        &self.build_rule_refusals
+    }
+
+    /// Phase 203 (rules 40): whether builder `b` of an army of faction `fi` may start
+    /// structure `unit_type` — FA's rule: the builder's own blueprint lists it
+    /// ([`Catalog::may_build_type`]); commanders only up to their engineering-suite tier.
+    /// The build card ([`crate::command_card::unit_can_build`]) and the AIs use the same test.
+    pub fn may_build(&self, b: &Unit, fi: usize, unit_type: &str) -> bool {
+        self.catalog.unit_may_build(fi, b, unit_type)
+    }
+
     /// Phase 38: actions per minute of `army` over the last [`APM_WINDOW_TICKS`] (or the
     /// elapsed game time if shorter). Counts accepted commands only.
     pub fn apm(&self, army: ArmyId) -> u32 {
@@ -7594,9 +7676,10 @@ impl Skirmish {
                 let Some(fi) = self.army(army).map(|a| a.faction) else {
                     return false;
                 };
-                if !self.catalog.faction_can_build(fi, &unit_type)
-                    && !self.catalog.builder_can_build(&b.type_id, &unit_type)
-                {
+                // Phase 203: the builder's blueprint decides (rules 40; the faction's slots
+                // used to let any constructor place any of them).
+                if !self.catalog.unit_may_build(fi, b, &unit_type) {
+                    *self.build_rule_refusals.entry((army, unit_type)).or_default() += 1;
                     return false;
                 }
                 if !self.scripting && self.is_build_restricted(army, &unit_type) {
@@ -7604,12 +7687,6 @@ impl Skirmish {
                 }
                 // Phase 122: the faction's construction rule hook (FA: every legal site).
                 if !self.catalog.factions.get(fi).is_none_or(|f| f.mechanics().construction.allows_site()) {
-                    return false;
-                }
-                // Phase 18: Commanders build up to their engineering-suite tech level.
-                if b.role == Role::Commander
-                    && self.catalog.get(&unit_type).is_some_and(|t| t.tier > b.enh.engineering_tier.max(1))
-                {
                     return false;
                 }
                 if self.at_unit_cap(army) {
@@ -16835,3 +16912,7 @@ pub(crate) mod tests {
         assert_eq!(w.unit(t2).unwrap().army, 0, "receiver at its unit cap");
     }
 }
+
+#[cfg(test)]
+#[path = "build_rule_tests.rs"]
+mod build_rule_tests;
