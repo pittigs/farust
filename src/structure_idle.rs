@@ -103,6 +103,10 @@ pub struct Rotator {
     pub accel: f32,
     /// Turn once to this angle (degrees) and hold, instead of spinning.
     pub goal: Option<f32>,
+    /// Swing between rest and this angle (degrees) and back, peaking at `speed`, instead of
+    /// spinning (FA scripts that alternate `SetTargetSpeed(-v)` / `(0)` / `(v)` / `(0)`:
+    /// the Cybran radar dishes).
+    pub sweep: Option<f32>,
     pub gate: Gate,
 }
 
@@ -351,7 +355,7 @@ pub fn lint_blueprint(root: &Value) -> Vec<String> {
 
 const TOP_KEYS: [&str; 8] =
     ["IdleClip", "OpenClip", "OpenWhen", "LoopClip", "LoopWhen", "Rotators", "Sliders", "Effects"];
-const ROT_KEYS: [&str; 6] = ["Bone", "Axis", "Speed", "Accel", "Goal", "When"];
+const ROT_KEYS: [&str; 7] = ["Bone", "Axis", "Speed", "Accel", "Goal", "Sweep", "When"];
 const SLIDE_KEYS: [&str; 5] = ["Bone", "Goal", "Speed", "Mode", "When"];
 const FX_KEYS: [&str; 12] =
     ["Bone", "Bones", "Emitter", "EmitterOff", "Template", "Kind", "Color", "Scale", "Offset", "Rate", "Layer", "When"];
@@ -422,6 +426,7 @@ fn parse_table(t: &Value) -> (IdleLife, Vec<String>) {
             speed: speed.clamp(-2000.0, 2000.0),
             accel: fin(r.get_f64("Accel").unwrap_or(0.0), 0.0).abs().min(10_000.0),
             goal: r.get_f64("Goal").map(|g| fin(g, 0.0).clamp(-3600.0, 3600.0)),
+            sweep: r.get_f64("Sweep").map(|g| fin(g, 0.0).clamp(-360.0, 360.0)).filter(|g| g.abs() > 1e-3),
             gate: gate_of(r, &what, &mut errs),
         });
     }
@@ -519,9 +524,10 @@ pub fn to_lua(life: &IdleLife) -> String {
         s.push_str("    Rotators = {\n");
         for r in &life.rotators {
             let goal = r.goal.map(|g| format!(", Goal = {}", f(g))).unwrap_or_default();
+            let sweep = r.sweep.map(|g| format!(", Sweep = {}", f(g))).unwrap_or_default();
             let _ = writeln!(
                 s,
-                "        {{ Bone = '{}', Axis = '{}', Speed = {}, Accel = {}{goal}, When = '{}' }},",
+                "        {{ Bone = '{}', Axis = '{}', Speed = {}, Accel = {}{goal}{sweep}, When = '{}' }},",
                 r.bone,
                 r.axis.name(),
                 f(r.speed),
@@ -1840,9 +1846,17 @@ fn analyse_unit(set: &ClassSet, leaf: &str, id: &str, bp: Option<&Value>, data: 
                 for a in chained("SetTargetSpeed") {
                     target = a.first().and_then(SV::num).map(|v| v as f32);
                 }
+                // Target speeds of both signs: the script swings the bone back and forth.
+                let mut swing: Option<f32> = None;
+                let mut both_signs = false;
                 for a in idle_calls(&c.name, "SetTargetSpeed") {
                     if let Some(v) = a.first().and_then(SV::num).filter(|v| v.abs() > 1e-6) {
                         target = Some(v as f32);
+                        match swing {
+                            None => swing = Some(v as f32),
+                            Some(first) if (first > 0.0) != (v > 0.0) => both_signs = true,
+                            Some(_) => {}
+                        }
                     }
                 }
                 let mut accel = arg(5).unwrap_or(0.0);
@@ -1863,7 +1877,17 @@ fn analyse_unit(set: &ClassSet, leaf: &str, id: &str, bp: Option<&Value>, data: 
                         speed_set = Some(v as f32);
                     }
                 }
-                let speed = if goal.is_some() {
+                // A swing from rest: FA ramps to the target speed and back to 0 at `accel`,
+                // which covers v² / accel degrees each way (a `SetGoal(0)` only parks it first).
+                let sweep = swing
+                    .filter(|_| both_signs && accel.abs() > 1e-3)
+                    .map(|v| (v * v / accel.abs()).min(360.0) * v.signum());
+                if sweep.is_some() {
+                    goal = None;
+                }
+                let speed = if let Some(v) = swing.filter(|_| sweep.is_some()) {
+                    v
+                } else if goal.is_some() {
                     speed_set.filter(|s| s.abs() > 1e-6).unwrap_or(1000.0)
                 } else {
                     match target.filter(|s| s.abs() > 1e-6).or(arg(6).filter(|s| s.abs() > 1e-6)) {
@@ -1902,6 +1926,7 @@ fn analyse_unit(set: &ClassSet, leaf: &str, id: &str, bp: Option<&Value>, data: 
                         speed: speed.clamp(-2000.0, 2000.0),
                         accel: accel.abs().min(10_000.0),
                         goal,
+                        sweep,
                         gate,
                     };
                     // Created again on every restart (`OnIntelEnabled`): one is enough.
@@ -2456,6 +2481,55 @@ EnergyCreationUnit = Class(StructureUnit) {
     }
 
     #[test]
+    fn alternating_target_speeds_become_a_swing_not_a_spin() {
+        // The Cybran radar dishes (URB3101 / URB3201 / URB3104).
+        let ex = extract(
+            "XRB3",
+            r#"
+local S = import('/lua/defaultunits.lua').StructureUnit
+XRB3 = Class(S) {
+    OnIntelDisabled = function(self)
+        S.OnIntelDisabled(self)
+        self.Dish1Rotator:SetTargetSpeed(0)
+    end,
+    OnIntelEnabled = function(self)
+        S.OnIntelEnabled(self)
+        self.Thread1 = self:ForkThread(self.Dish1Behavior)
+    end,
+    Dish1Behavior = function(self)
+        if not self.Dish1Rotator then
+            self.Dish1Rotator = CreateRotator(self, 'Dish01', 'x')
+            self.Trash:Add(self.Dish1Rotator)
+        end
+        self.Dish1Rotator:SetSpeed(5):SetGoal(0)
+        WaitFor(self.Dish1Rotator)
+        self.Dish1Rotator:SetSpeed(0)
+        self.Dish1Rotator:ClearGoal()
+        self.Dish1Rotator:SetAccel(5)
+        while true do
+            self.Dish1Rotator:SetTargetSpeed(-15)
+            WaitFor(self.Dish1Rotator)
+            self.Dish1Rotator:SetTargetSpeed(0)
+            WaitFor(self.Dish1Rotator)
+            self.Dish1Rotator:SetTargetSpeed(15)
+            WaitFor(self.Dish1Rotator)
+            self.Dish1Rotator:SetTargetSpeed(0)
+            WaitFor(self.Dish1Rotator)
+        end
+    end,
+}
+TypeClass = XRB3
+"#,
+            None,
+        );
+        let r = ex.life.rotators.iter().find(|r| r.bone == "Dish01").expect("dish rotator");
+        // 15°/s reached and left at 5°/s²: 45° each way, starting towards the negative side.
+        assert_eq!((r.axis, r.speed, r.accel, r.goal, r.sweep), (Axis::X, -15.0, 5.0, None, Some(-45.0)), "{:?}", ex);
+        let back = from_blueprint(&bp(&to_lua(&ex.life)));
+        assert_eq!(back.map(|l| l.rotators), Some(ex.life.rotators.clone()));
+    }
+
+    #[test]
     fn schema_round_trips_through_lua_and_the_blueprint_reader() {
         let life = IdleLife {
             idle_clip: true,
@@ -2469,6 +2543,7 @@ EnergyCreationUnit = Class(StructureUnit) {
                 speed: -45.0,
                 accel: 15.0,
                 goal: None,
+                sweep: None,
                 gate: Gate::Active,
             }],
             sliders: vec![Slider {

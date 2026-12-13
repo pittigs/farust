@@ -727,6 +727,8 @@ pub enum IdleMotion {
     Spin { axis: u8, rad_per_sec: f32 },
     /// Turns once to `goal_rad` at `rad_per_sec` and holds.
     Turn { axis: u8, rad_per_sec: f32, goal_rad: f32 },
+    /// Swings between rest and `amp_rad` and back, once every `period` seconds.
+    Sweep { axis: u8, amp_rad: f32, period: f32 },
     /// Slides to `goal` (raw mesh units, bone-local) at `speed` units/s and holds.
     Hold { goal: [f32; 3], speed: f32 },
     /// Glides between rest and `goal` at `speed` units/s.
@@ -761,6 +763,10 @@ impl IdleBone {
         match self.motion {
             IdleMotion::Spin { axis, rad_per_sec } => {
                 let a = (clock[g] * rad_per_sec).rem_euclid(std::f32::consts::TAU);
+                (a.abs() > 1e-5 && a.is_finite()).then(|| rot(axis, a))
+            }
+            IdleMotion::Sweep { axis, amp_rad, period } => {
+                let a = amp_rad * 0.5 * (1.0 - (clock[g] * std::f32::consts::TAU / period.max(1e-3)).cos());
                 (a.abs() > 1e-5 && a.is_finite()).then(|| rot(axis, a))
             }
             IdleMotion::Turn { axis, rad_per_sec, goal_rad } => {
@@ -1292,9 +1298,15 @@ impl UnitRig {
                 Axis::Z => 2,
             };
             let rad = r.speed.to_radians();
-            let motion = match r.goal {
-                Some(g) => IdleMotion::Turn { axis, rad_per_sec: rad, goal_rad: g.to_radians() },
-                None => IdleMotion::Spin { axis, rad_per_sec: rad },
+            let motion = match (r.sweep, r.goal) {
+                // Ramp up and down each way: 2 × sweep / speed per leg, two legs per swing.
+                (Some(sw), _) => IdleMotion::Sweep {
+                    axis,
+                    amp_rad: sw.to_radians(),
+                    period: (4.0 * sw.abs() / r.speed.abs().max(1e-3)).clamp(0.2, 600.0),
+                },
+                (None, Some(g)) => IdleMotion::Turn { axis, rad_per_sec: rad, goal_rad: g.to_radians() },
+                (None, None) => IdleMotion::Spin { axis, rad_per_sec: rad },
             };
             out.push(IdleBone { bone, motion, gate: r.gate.index() as u8 });
         }
@@ -1619,6 +1631,12 @@ mod tests {
         assert!(spin.local_mat([5.0, 0.0], [0.0; 2]).is_none());
         let m = spin.local_mat([0.0, std::f32::consts::FRAC_PI_2], [0.0; 2]).unwrap();
         assert!((m[0][1].abs() - 1.0).abs() < 1e-5, "{m:?}");
+        let sweep = IdleBone { bone: 0, motion: IdleMotion::Sweep { axis: 0, amp_rad: -0.8, period: 12.0 }, gate: 0 };
+        // Rest at the start and after a full swing, the far end half way.
+        assert!(sweep.local_mat([0.0; 2], [0.0; 2]).is_none());
+        assert!(sweep.local_mat([12.0, 0.0], [0.0; 2]).is_none());
+        let far = sweep.local_mat([6.0, 0.0], [0.0; 2]).unwrap();
+        assert!((far[1][1] - (0.8f32).cos()).abs() < 1e-5, "{far:?}");
         let turn =
             IdleBone { bone: 0, motion: IdleMotion::Turn { axis: 1, rad_per_sec: 1.0, goal_rad: -0.5 }, gate: 0 };
         let a = turn.local_mat([0.0; 2], [9.0, 0.0]).unwrap();

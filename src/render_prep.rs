@@ -4340,6 +4340,9 @@ fn build_unit_rig_and_fx(
 #[derive(Debug, Default)]
 struct FaIdle {
     lives: BTreeMap<String, crate::structure_idle::IdleLife>,
+    /// Structures whose FA unit script was read: what moves on them is what the script
+    /// moves, so bone names (`Spinner`, `Radar01`) start no spin of their own.
+    scripted: BTreeSet<String>,
     templates: BTreeMap<String, Vec<String>>,
 }
 
@@ -4355,8 +4358,9 @@ impl FaIdle {
             .map(|(k, _)| k.clone())
             .collect();
         let (ex, templates) = crate::structure_idle::extract_fa_full(game_dir, &ids);
+        let scripted = ex.iter().filter(|(_, e)| !e.chain.is_empty()).map(|(k, _)| k.clone()).collect();
         let lives = ex.into_iter().filter(|(_, e)| !e.life.is_empty()).map(|(k, e)| (k, e.life)).collect();
-        Self { lives, templates }
+        Self { lives, scripted, templates }
     }
 
     /// The idle life `utype` draws: its blueprint's `Display.IdleLife`, else the extraction.
@@ -4780,6 +4784,12 @@ impl LivingBattlefield {
                 );
                 // Phase 179: idle rotators / sliders / clips / effects of the structure.
                 let mut rig = rig;
+                // The Cybran radars carry `Spinner` / `Radar01..03` bones their scripts never
+                // turn (only the dishes swing): spinning them by name tipped the mast over.
+                if utype.role.is_structure() && (fa_idle.scripted.contains(id) || fa_idle.life_of(id, utype).is_some())
+                {
+                    rig.controls.spinner_bones.clear();
+                }
                 let (idle, idle_res) = fa_idle.life_of(id, utype).map_or((None, None), |life| {
                     let inf = infos[i].as_ref();
                     let clip = |k: &str| {

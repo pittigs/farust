@@ -70,6 +70,7 @@ Display = {
 | `Speed` | degrees per second, required | The sign sets the direction. Clamped to ±2000. |
 | `Accel` | degrees per second² (default `0` = instant) | How fast it spins up and down. |
 | `Goal` | degrees | Turn once to this angle at `Speed` and hold, instead of spinning. |
+| `Sweep` | degrees | Swing between rest and this angle and back, instead of spinning; `Speed` is the peak speed (one swing takes `4 × Sweep / Speed` seconds). |
 | `When` | `'Always'` (default) \| `'Active'` | See "When it plays". |
 
 ### Slider
