@@ -70,6 +70,7 @@ mod faction_ttk;
 mod first_run;
 mod flowfield;
 mod formation;
+mod fortress_report;
 mod fuzz;
 mod fuzz_files;
 mod fuzz_net;
@@ -323,6 +324,7 @@ pub const USAGE: &[&str] = &[
     "  farust ai-tune water [GAME_DIR] [--maps M1,M2]",
     "  farust ai-tune power [GAME_DIR] [--maps M1,M2] [--seeds 1-2] [--factions a,b|all] [--armies N] [--ai hard|FILE] [--max-ticks N] [--threads K]  (Phase 196: energy tech-up probe)",
     "  farust ai-report [GAME_DIR] [--maps M1,M2] [--seeds 1-2] [--matchups A:B,C:D] [--factions A:B] [--max-ticks N] [--threads K] [--json FILE] [--quick]  (Phase 155: opponent-behaviour sanity report)",
+    "  farust fortress-report [GAME_DIR] [--maps M1,M2] [--seeds 1-2] [--subjects fortress,hard] [--opponents hard,normal,nemesis] [--factions uef,cybran,..] [--max-ticks N] [--threads K] [--team] [--synthetic] [--base-report] [--json FILE]  (Phase 199: Fortress AI character and win-rate report)",
     "  farust ai-plans [GAME_DIR] [--list] [--games N] [--maps M1,M2] [--max-ticks N] [--threads K] [--json FILE]  (Phase 131: strategy-portfolio signatures + score vs hard; contestant forms plan/<name>, plan/<faction>/<name> also work in ai-tune/ai-report)",
     "  farust playthrough [GAME_DIR] [--only GROUP,..] [--threads K] [--json FILE] [--md FILE] [--keep-profile]  (Phase 156: every flow through the menu played to its end by a scripted player)",
     "  farust play [MAP] [GAME_DIR] [--armies 1,2] [--factions uef,cybran] [--ai D] [--ai-plan NAME[,NAME]] [--victory V] [--unit-cap N] [--seed S] [--speed N] [--load FILE] [--spectate] [--lobby [--lobby-autostart]] [--fow] [--mute] [--no-record] [--record FILE] [--camera-dist F] [--size WxH] [--snapshot OUT.png] [--snapshot-ticks N] [--snapshot-alpha A] [--snapshot-select] [--latency-probe [--headless] [--synthetic] [--no-gpu]]",
@@ -467,6 +469,7 @@ fn run(args: &[String], connect_lobby: Option<&str>) -> Result<(), String> {
         "construction" => construction_style::cmd(args),
         "ai-tune" => ai_tune::cmd(args, parse_game_options(args)?),
         "ai-report" => ai_report::cmd(args, parse_game_options(args)?),
+        "fortress-report" => fortress_report::cmd(args, parse_game_options(args)?),
         "ai-plans" => ai_report::cmd_plans(args, parse_game_options(args)?),
         "faction-balance" => faction_balance::cmd(args, parse_game_options(args)?),
         "inventory" => {

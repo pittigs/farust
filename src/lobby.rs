@@ -1432,6 +1432,7 @@ pub fn draw(c: &mut Canvas, state: &LobbyState) {
                     crate::skirmish_ai::Difficulty::Adaptive => tr("ui.ai_level.adaptive", "Adaptive"),
                     crate::skirmish_ai::Difficulty::Legacy => tr("ui.ai_level.legacy", "Legacy"),
                     crate::skirmish_ai::Difficulty::Nemesis => tr("ui.ai_level.nemesis", "Nemesis"),
+                    crate::skirmish_ai::Difficulty::Fortress => tr("ui.ai_level.fortress", "Fortress"),
                     other => other.name().to_string(),
                 };
                 c.dropdown(*r, &lbl, false, WState { disabled: s.kind != SlotKind::Ai, ..st });

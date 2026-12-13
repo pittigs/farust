@@ -1704,6 +1704,7 @@ tt.nem.profile="Nemesis가 누구의 저장된 모델을 상대로 플레이할�
 tt.nem.strength="Nemesis가 계획을 얼마나 강하게 실행하는지: 100 %는 최대, 0 %는 보통 수준"
 tt.nem.view="이 프로필에 저장된 모든 내용을 보거나 보고서로 돌아갑니다"
 ui.ai_level.nemesis="네메시스"
+ui.ai_level.fortress="요새"
 ui.hub.hint.nemesis="당신의 플레이를 학습하는 AI: 설정, 개인정보, 학습한 내용"
 ui.nem.after="{t} 이후"
 ui.nem.at=" (리플레이 {t})"

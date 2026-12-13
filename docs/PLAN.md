@@ -14207,3 +14207,370 @@ numbers above were measured on rules 34 and were not re-run on rules 37.
 
   - `RULES_VERSION` stays 37.
   - Perf was not re-baselined.
+
+### Phase 199 — Fortress AI (done 2026-12-13; AI only: a new level, existing levels bit-identical; rules 36, protocol and settings schema unchanged; the handshake's AI-profile digest changes)
+
+**Asked.** The owner: "i would like to have an ai whats propuse is to build massive defens
+and also attacks quite well, can you design one?"
+
+**How to pick it.**
+- **Lobby.** Cycle an AI slot's level to **Fortress**. It comes after Nemesis in a local
+  lobby and after Legacy in online lobbies, which don't offer Nemesis. Its tooltip: "fortress builder: layered defence rings, a
+  creeping artillery line and big timed pushes".
+- **Command line.** `--ai fortress` (alias `turtle-ai`) for `play`, `skirmish` and
+  `ai-arena`.
+- **Coverage.** All seven factions: the defence types are found in each roster by role,
+  tier and FA categories.
+
+**Design as built** (`src/skirmish_ai/fortress.rs`, `data/ai/fortress.profile`).
+- **Brain.** Fortress is the tuned `hard` brain with its profile (knobs over `hard`) plus a
+  `fort` layer that only a Fortress brain carries. Every other level has `fort = None`, so
+  its games are unchanged; the golden pins and `sim-run` hash still match.
+- **Rings.**
+  - *Planned at the start.* On the first think it runs A* on the land grid from every enemy
+    start to its own start. It puts an outer group where that path crosses 48 m and an
+    inner gate where it crosses 20 m, on the choke the enemy actually walks through. A core
+    group covers the base.
+  - *Fallback.* If the path search gives up next to the base, it uses the straight line.
+  - *Re-weighting.* Each attack adds weight to the approach it came through. An attack from
+    a direction no approach covers creates a new approach (at most 4).
+- **Composition by tech.** Each group has a template, and slots open with tier and income:
+  - T1: point defence and anti-air, with walls in front of standing point defences.
+  - T2: point defence, flak, tactical missile defence, artillery, shields, and a tactical
+    missile launcher on the main approach.
+  - T3: anti-air, point defence, heavy shields.
+  - Water approach: torpedo defence and sonar.
+  - Core: a shield over the base, an engineering station and a stealth field.
+  - Outposts: point defence and anti-air at every extractor cluster from 60 m out.
+- **Crew.**
+  - *Size.* From 4:00 (earlier only when the base is attacked) a crew of engineers takes its
+    orders from the fortress: 1 + income/12, at most 10 and at most half the engineers. The
+    best tier joins first; the crew keeps one T3 engineer at most.
+  - *Order of work.* Rebuild lost defences first (no cap), repair below 75 % health, build
+    the next open slot by priority, help each other's builds, reclaim wrecks at the walls.
+  - *Contested sites.* A site under enemy threat waits. An order whose builder died or
+    fled waits 90 s.
+  - *Tiered engineers.* An idle T2 factory makes 1–3 T2 engineers for the T2 slots. It
+    never uses the factory the tech-up is about to upgrade.
+- **Budget.**
+  - *Curve.* Defence may use 12 % of the integrated mass income up to 5:00, rising to 35 %
+    at 15:00. That is +15 % within 3 minutes of an attack and −10 % after 6 calm minutes.
+  - *Tech guard.* At most 1 + income/15 new defences are under construction at once. That
+    limit halves in a mass stall and is 1 while a T1 factory upgrades. While a factory goes
+    to T3, no new slot starts unless the base is attacked.
+  - *Rebuilds* are never held back.
+- **Siege creep.**
+  - *Firebases.* From T2 and 30 mass/s the crew builds a forward firebase: shield, T2
+    artillery, point defence, flak, launcher and radar. It stands on the approach path,
+    within artillery range of a remembered enemy structure, at most 4 per game. The army's
+    rally moves to the newest firebase as its escort.
+  - *Giving up.* A firebase that loses 4 structures is abandoned.
+  - *Long range.* Heavy artillery is on from 180 mass/s; `hard` has it off. The anti-nuke
+    comes from 25:00 (`hard` 35:00). Nukes come at 240 mass/s, later than hard's 200, see
+    "changed" below. Experimentals come at 90 mass/s (`hard` 100) with an escort of 10.
+- **Pushes.**
+  - *Rally.* The army gathers behind the walls.
+  - *Launch.* It attacks when the brain's own power-vs-defence check passes. That check is
+    stricter than hard: `attack_ratio` 130 % (hard 110) and `min_attack_power` 1 200
+    (hard 900).
+  - *Fortress triggers.* On top of that:
+    - counter-attack within 90 s of beating off an attack of power ≥ 200;
+    - a new T3 factory or experimental;
+    - an experimental attacking (the army escorts it);
+    - a clear advantage (power 2 200 and 150 % of the target's defence);
+    - a bank of 50 units;
+    - 8 quiet minutes.
+  - *Support units.* Mobile shields, anti-air and artillery are mixed into land production
+    (target shares of the land army: 8 / 10 / 15 %). Mobile shields follow the army.
+  - *Retreat.* Pushes fall back sooner than hard: `retreat_ratio` 140 (hard 180).
+- **Commander upgrades.** When the commander is idle or assisting at home and the income
+  affords it, it installs engineering, then shield enhancements, through the existing
+  `Command::Enhance`.
+- **Team play.** There is no new code for teams: the sim's overflow sharing and the
+  brain's ally pushes are unchanged and apply.
+- **Fair play.** It reads the same intel as `hard`: its own threat map, remembered
+  structures, and map start positions that every player knows. No resource or vision bonus.
+- **Determinism.**
+  - Integer maths only, `Vec` / `BTree*` in id or index order, no clocks.
+  - The profile is embedded at build time and part of `profiles_digest()`, so peers with a
+    different Fortress profile are refused at the handshake.
+  - A lockstep loopback test runs a Fortress slot and a hard slot for 1 500 ticks with equal
+    hashes every tick.
+  - The fortress state is a pure function of the game: two runs give equal state.
+- **Reporting.** A base report (`Fortress::report`) lists rings, slots, pushes and a
+  time-stamped log, for example "built T2 point defence at (174, 154) in outer group 1"
+  and "push (counter) with 53 units".
+
+**Changed from the brief, and why.**
+- **Pushes use hard's attack check as well (stricter), not only banked triggers.**
+  - *What happened.* With pure banking (hard's launch switched off), Fortress won 25 % of
+    36 games against hard. With lowered triggers it won 31 %; the hard control in the same
+    seat wins 67 %.
+  - *Why.* The army waited at home while hard took the map and out-expanded it.
+  - *Now.* Fortress attacks when hard would but needs a clearer edge (130 %, 1 200 power).
+    The fortress triggers come on top.
+- **No forced air control, no raid ban, hard's guards and mex upgrades.**
+  - *Air control.* `air_ctl = 2` (air control on land maps) sank so much early mass into
+    air that Fortress lost its whole army to the first land wave at 7–8 minutes. A 4-game
+    check went from 0/4 to 3/4 wins without it.
+  - *Others.* `raids = 0`, `guards = 8` and earlier mex upgrades (10 mass/s, 2 at once)
+    cost early army as well.
+  - *Now.* All of these use hard's values.
+- **Nukes later than hard (240 mass/s, hard 200).** At 140 mass/s a nuke missile under
+  construction drained the energy the extractors need for upkeep. The economy fell from
+  205 to 26 mass/s for 10 minutes.
+- **No crew in the opening.** A crew from 0:00 cost an expansion engineer: at 4:00
+  Fortress had 6 extractors to hard's 9. The crew now starts at 4:00, or earlier when
+  attacked.
+- **Generator spacing (B4) is not done.** Generator placement belongs to Phase 196's area
+  of `skirmish_ai.rs`. Shields cover the core and the firebases.
+- **Defence share.** The 30–40 % mid-game budget is a ceiling; the crew's construction cap
+  and the contested-site rule are what actually limit spending. Fortress puts 8.6 % of its
+  mass into defence and siege structures against hard's 3.1 %, about 2.8 times as much. It
+  does not reach 30 %: spending more on defence lost games.
+
+**Knobs** (`data/ai/fortress.profile`; `fortress.*` keys are read by `fortress.rs`, the rest
+are `hard` profile keys). Any `fortress.*` key a profile omits takes its built-in default.
+
+| knob | value | what it does |
+|---|---|---|
+| `retreat_ratio` / `attack_ratio` / `min_attack_power` | 140 / 130 / 1 200 | falls back sooner and attacks with a clearer edge and a bigger army than hard (180 / 110 / 900) |
+| `eng_max` | 16 | room for the crew (hard 14) |
+| `arty`, `arty_income` | on, 180 | heavy artillery (hard: off) |
+| `nuke_income` | 240 | strategic missiles after the economy can carry them (hard 200) |
+| `smd_tick` | 15 000 | anti-nuke from 25:00 (hard 35:00) |
+| `exp_income`, `exp_escort` | 90, 10 | experimental spearheads (hard 100, 8) |
+| `fortress.inner_radius` / `outer_radius` | 20 / 48 m | ring distances on the approach path |
+| `fortress.max_approaches` / `approach_merge` | 4 / 28 m | how many approaches; attacks closer than this merge |
+| `fortress.share_early` / `share_mid` | 12 / 35 % | defence budget before 5:00 / from 15:00 (linear between) |
+| `fortress.share_attacked` / `share_calm` | +15 / −10 % | within 3:00 of an attack / after 6:00 of calm (mid-game) |
+| `fortress.early_tick` / `mid_tick` / `attack_window` / `calm_ticks` | 3 000 / 9 000 / 1 800 / 3 600 | the budget curve's clock |
+| `fortress.allowance` | 120 | mass head start for the first defences |
+| `fortress.crew_base` / `crew_per_income` / `crew_max` / `crew_tick` | 1 / 12 / 10 / 2 400 | crew size and start |
+| `fortress.repair_pct` | 75 | repair below this health |
+| `fortress.outpost_dist` / `outpost_income` | 60 m / 12 | extractor outposts |
+| `fortress.push_power` / `push_ratio` | 2 200 / 150 % | advantage push |
+| `fortress.counter_window` / `counter_peak` / `counter_power` | 900 / 200 / 1 000 | counter-attack |
+| `fortress.push_cooldown` / `bank_units` / `max_quiet` | 1 200 / 50 / 4 800 | rest between pushes, full bank, quiet push |
+| `fortress.firebase_max` / `firebase_income` / `firebase_threat` | 4 / 30 / 400 | siege creep |
+| `fortress.support_shield` / `support_aa` / `support_arty` | 8 / 10 / 15 % | support units in the land army |
+| `fortress.acu_upgrade_income` | 20 | commander upgrades |
+
+**Measurements** (`farust fortress-report`; FA install; 60-minute limit; mirror factions,
+same seeds and spawns for the Fortress games and the hard control; final build).
+
+*Fortress vs hard, 4 FA factions × 3 maps × seeds 1–3 = 36 games each.*
+
+| map | Fortress W / L / limit | len | hard (control) W / L / limit | len |
+|---|---|---|---|---|
+| SCMP_023 Varga Pass (choke) | 5 / 5 / 2 | 36.7 m | 7 / 5 / 0 | 29.9 m |
+| SCMP_007 Open Palms (open) | 9 / 3 / 0 | 30.5 m | 8 / 4 / 0 | 32.7 m |
+| SCMP_013 Winter Duel (small) | 7 / 5 / 0 | 23.2 m | 9 / 3 / 0 | 21.2 m |
+| **all** | **58 % / 36 % / 6 %** | 30.2 m | **67 % / 33 % / 0 %** | 27.9 m |
+
+- **Win rate.** The difference is inside one standard error (about 8 points at n = 36).
+  The build before the last firebase fix (firebases at full range, so their artillery
+  hardly fired) measured 67 / 33 / 0 on the same 36 games.
+- **By faction (wins).** Fortress: Aeon 56 %, Cybran 44 %, Seraphim 67 %, UEF 67 %. Hard:
+  67 / 67 / 89 / 44 %.
+- **Time limit.** 6 % (2 UEF games on Varga Pass) against 0 % for hard. Nothing to fix
+  there.
+
+*Character, Fortress vs the hard control on the same 36 seeds.*
+
+| metric | Fortress | hard |
+|---|---|---|
+| defences standing at 10 / 20 / 30 min | 3 / 14 / 23 | 2 / 6 / 9 |
+| mass into defence and siege structures | 7.6 % | 3.1 % |
+| mass killed / lost within 80 m of its own start | 5 420 / 9 489 (0.57) | 5 411 / 13 724 (0.39) |
+| kills by its defences (excluding artillery) | 45.7 / game | 5.2 / game |
+| deaths in the blast of its artillery / missiles | 5.7 / game (Cybran 19.3) | 0 |
+| games won with ≥ 10 % of the kill value by artillery / missiles | 3 % | 0 % |
+| attack launches / mean size / first ≥ 20-unit launch | 13.0 / 44 / 9.5 min | 15.2 / 39 / 8.8 min |
+| first T2 / T3 factory | 11.2 / 18.0 min | 10.9 / 15.9 min |
+
+- **Fortress activity.** Over 36 games it built 1 012 defences, lost 277, rebuilt 126,
+  started 36 firebases and installed 19 commander upgrades.
+- **"Attack launches".** These count the brain's launch events. A wave that re-targets
+  counts again, as for hard.
+- **Artillery kills.** The sim credits no unit for area damage. The report therefore
+  matches impacts of shells and missiles fired by artillery and missile structures with
+  deaths inside the blast within a second.
+
+*Fortress and hard against other levels (4 factions × 3 maps × seeds 1–2 = 24 games each).*
+
+| | vs normal W / L | len | vs Nemesis (base portfolio) W / L | len |
+|---|---|---|---|---|
+| Fortress | 79 % / 21 % | 25.0 m | 62 % / 38 % | 25.8 m |
+| hard | 92 % / 8 % | 23.7 m | 58 % / 42 % | 26.1 m |
+
+*2v2, Fortress + hard vs hard + hard* (SCMP_007 and SCMP_017, UEF and Cybran, seeds 1–3 =
+12 games): 67 % / 33 %, 33.0 m. The control, hard + hard vs hard + hard on the same games:
+83 % / 17 %, 23.7 m.
+
+*Content factions, no FA data* (`--synthetic`, the three-faction arena, seeds 1–3 = 9
+games): Fortress 44 % / 56 %, hard control 44 % / 44 % / 11 % limit. The CI test
+`fortress_plays_the_content_factions` runs each content faction for 15 minutes.
+
+*Base report.* One sample game, SCMP_007 seed 2, Cybran mirror, cut. The full report lists
+every group and slot and the whole log.
+```
+groups 14  slots 73  defences built 43  lost 23  rebuilt 2  repairs 17  reclaims 128  firebases 1
+[1] outer    at ( 169, 159) facing   45° weight 4  — approach path from an enemy start at 0:00
+      T1 point defence           URB2101   lost       ( 171, 162)  built 1 lost 1
+      wall                       URB5101   lost       ( 173, 160)  built 1 lost 1
+      T2 point defence           URB2301   lost       ( 174, 154)  built 1 lost 1
+      T2 flak                    URB2204   lost       ( 160, 162)  built 1 lost 1
+      shield                     URB4202   lost       ( 162, 152)  built 1 lost 1
+[3] outpost  at ( 162, 184) facing   43° weight 1 1 extractors  — extractor outpost at 3:11
+[11] firebase at ( 282, 273) facing  347° weight 1  — siege firebase at 13:54
+[12] outer    at ( 106, 162) facing  127° weight 3  — learned from an attack at 16:04
+pushes:
+    9:02 advantage               16 units power   1231 at ( 296, 360) -> back 13:26 with power 2754
+   17:23 advantage               58 units power   3955 at ( 232, 376) -> back 24:27 with power 5070
+   24:28 advantage               59 units power   5153 at ( 344, 328) -> back 30:17 with power 964
+log:
+    6:27 built T1 point defence (URB2101) at (171, 162) in outer group 1
+   16:04 learned from an attack: outer at (106, 162), inner at (122, 138)
+```
+
+*Tuning history* (Fortress vs hard, the same 36 games each; the hard control is always
+67 %):
+- 25 %: banked pushes only.
+- 31 %: crew from 4:00, lower push triggers, earlier mex upgrades.
+- 33 %: hard's attack check (stricter), contested sites skipped.
+- 61 %: without `air_ctl = 2`, `raids = 0` and `guards = 8`.
+- 67 %: crew leaves the teching factory alone.
+- 47 %: with `fac_t3_income = 28`, which brought T3 to 16.6 min. Reverted.
+- 58 %: firebases at ¾ range (final).
+
+**Perf** (the baseline file was not re-baselined).
+- **Method.** Alternating A/B, 6 pairs, `taskset -c 0`, `perf-budget --rounds 1`. A is
+  base `20c29a5a`, B is head; separate binaries, same machine. Frame ms:
+
+  | scene | A min | A median | B min | B median | Δ min | Δ median | hash |
+  |---|---|---|---|---|---|---|---|
+  | `sim_battle` | 1.154 | 1.156 | 1.154 | 1.158 | +0.0 % | +0.1 % | same |
+  | `render_crowd` | 1.247 | 1.256 | 1.249 | 1.266 | +0.2 % | +0.8 % | same |
+  | `content_factions` | 0.991 | 0.996 | 0.993 | 1.006 | +0.2 % | +1.0 % | same |
+  | `menu_shell` | 4.536 | 4.605 | 4.576 | 4.613 | +0.9 % | +0.2 % | same |
+
+- **Gate.** `perf-budget --compare` passes. Peak heap is unchanged (+16 bytes at most).
+- **AI think time.** 16 games on SCMP_007 and SCMP_023, the four factions, one core
+  (`taskset -c 0`, wall clock per `ScriptedAi::think` call divided by AI updates):
+  - Fortress: 143 µs per update.
+  - Hard as the subject in hard vs hard: 89 µs.
+  - Their hard opponents: 88 µs.
+  - Fortress costs about 1.6 times hard per update. Per game tick that is about 14 µs at
+    the profile's 10-tick think interval.
+- **Existing levels.** Base and head binaries give the same hashes:
+  - hard vs hard, SCMP_007 seed 3, 12 000 ticks: `0acd969259a116be`;
+  - adaptive vs normal, SCMP_023 seed 5: `38f8cce1d8385bc7`.
+
+**Versions and compatibility.**
+- **Rules.** Stay 36. Existing levels are bit-identical:
+  - `sim-run --ticks 10000 --hash` = `35db8f2bd7a6faf2`;
+  - the golden pins for hard52 and hard vs normal, and the Nemesis tests, pass;
+  - the hard-vs-hard games above reproduce the pre-change hashes.
+- **Protocol.** Stays 31.
+- **AI-profile digest.** The handshake's digest (`profiles_digest()`) now also covers the
+  Fortress profile, so this build refuses peers from older builds at the handshake. Every
+  AI-profile change does that.
+- **Settings.** Schema unchanged. Stored levels are `Difficulty::ALL` indices and Fortress
+  is appended (index 6), so saved lobbies and settings keep their meaning. Shared lobbies
+  use the explicit list `SHARED_LEVELS = [0, 1, 2, 3, 4, 6]`. Stored index 5 (Nemesis)
+  still maps to Easy there, as before.
+- **Savegames and replays.** A replay replays exactly. A save resumed with a Fortress AI
+  starts its fortress layer fresh: it re-plans its rings on the first think. Other levels
+  likewise resume without their in-game AI state.
+
+**Tests.**
+- **Fortress unit tests.**
+  - `shipped_profile_parses_over_hard`.
+  - `budget_curve_rises_under_attack_and_falls_in_calm`.
+  - `rebuilds_come_before_everything_and_attacks_pull_the_front_forward`: rebuild
+    priority.
+  - `push_triggers_bank_counter_and_quiet`.
+  - `rings_sit_on_the_choke_the_enemy_path_uses`: a 64×64 grid with a walled gap; the
+    rings sit on the path through the gap, not the straight line.
+  - `templates_grow_with_tech_and_cover_water`.
+- **End to end.**
+  - `fortress_builds_defences_and_pushes_on_a_small_map`: CI map; at least 3 defences
+    standing and a push by 20:00.
+  - `fortress_games_are_deterministic`.
+- **Lockstep.** `net::tests::fortress_ai_slot_stays_in_lockstep`: two peers over TCP
+  loopback, a Fortress and a hard slot, 1 500 ticks, hashes equal every tick.
+- **Content factions.** `fortress_report::tests::fortress_plays_the_content_factions`:
+  bloom, lattice and rustborn without FA data; deterministic.
+- **Existing levels.** `golden_hashes_pin_cross_platform_determinism` is unchanged and
+  passes. `nemesis_is_a_local_only_level` was updated for `SHARED_LEVELS`.
+
+**Shared files touched.**
+- `src/skirmish_ai.rs`, additive only:
+  - the enum variant and `ALL`;
+  - `SHARED_LEVELS`, `shared_level` and `next_shared`;
+  - `name` / `describe` / `FromStr`;
+  - `Profile::of`;
+  - the digest;
+  - the `fort` field;
+  - three hooks in `decide`;
+  - the `land_choice` hook;
+  - the crew skip in `plan_engineers`;
+  - the `fortress()` accessor.
+- `src/main.rs`: the command.
+- `src/lobby.rs` and `src/menu/widget_glue.rs`: labels.
+- `src/net_lobby.rs`: shared cycling.
+- `src/menu/nemesis_screen.rs`: test.
+- `src/net.rs`: test.
+- The 11 `data/loc/farust/*.lua` files (`ui.ai_level.fortress`).
+- Docs: README, `docs/COMMANDS.md`, `docs/ARCHITECTURE.md`, `docs/CHANGELOG.md`.
+- New files: `src/skirmish_ai/fortress.rs`, `data/ai/fortress.profile` and
+  `src/fortress_report.rs`.
+- Not touched: `data/ai/hard.profile` (Phase 196) and movement / pathing (Phase 190).
+
+**Weaknesses.**
+- **Tech pace.** T3 comes 2.1 minutes later than hard's (18.0 vs 15.9 min mean); T2 is at
+  parity (11.2 vs 10.9). The brief asked for "at least as fast as hard".
+  - *Tried.* Holding new defences during the T3 upgrade gained about 0.4 minutes. A lower
+    `fac_t3_income` (28) closed the gap to 0.7 minutes but cost 20 points of win rate.
+  - *Not solved here.*
+- **Defence share.** 7.6 % of mass rather than the planned 30–40 %. The construction cap
+  and the contested-site rule keep it low. Raising the spend lost games.
+- **Siege creep.** It works mostly for Cybran (19 artillery kills per game). For the
+  other factions it scores 0.1–2.3 per game: firebases are often lost or given up before
+  their guns stand. Siege wins: 3 %.
+- **Partner in 2v2.** Fortress is the weaker partner: Fortress + hard won 67 % against
+  83 % for hard + hard, over 12 games.
+- **vs normal.** Fortress loses more often than hard does (79 % vs 92 %).
+- **Generator spacing.** Not done.
+- **No dedicated air snipes.** Air plays as for hard.
+
+**Follow-ups.**
+- **Tech pace.** A tech-first gate that reserves the T3 upgrade's mass before defence
+  slots, measured on the same 36 games.
+- **Sturdier firebases.** Build the shield and point defence first and the artillery
+  last, with an escort hold until the guns stand. Then measure siege wins again.
+- **Generator spacing.** Once Phase 196 has settled `skirmish_ai.rs`.
+- **Ally cover.** Outposts and firebases for an ally's approach in team games.
+- **Air snipes.** Synced air snipes on artillery and launchers.
+- **Saves.** Fortress state could be stored, for the save format owner to decide.
+
+**Checks** (all run in the foreground on the final tree):
+- `cargo fmt --all --check`: ok.
+- `cargo clippy --release --all-targets --locked -- -D warnings`: ok.
+- `FA_PATH=/nonexistent cargo test --release --locked`: 1 487 passed, 0 failed, 13 ignored.
+  - *Font fix.* The first run failed `bundled_fonts_cover_every_loc_string`: the Chinese
+    names 堡垒 / 堡壘 need glyphs the bundled font subsets lack.
+  - *Now.* They are 坚城 / 堅城 ("strongly fortified city"), whose glyphs are covered.
+- `cargo build --release --locked`: ok.
+- With `FA_PATH=/nonexistent`:
+  - `sim-run --ticks 10000 --hash`: `35db8f2bd7a6faf2`.
+  - `loc-lint --strict --max 0`: 0.
+  - `loc-coverage --min 100`: 100 % in every language.
+  - `modding-ref --check`: up to date, after `--write` added `fortress` to the mission DSL's
+    AI levels.
+  - `ui-audit --baseline docs/ui-audit/baseline.json`: no count above it.
+  - `ui-snapshots --check`: 438 within tolerance.
+  - `platform-proof run`: ok.
+  - `balance-patch run balance/samples/sample-striker-v1.0.0 --synthetic`: all gates
+    passed.
