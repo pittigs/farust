@@ -426,6 +426,20 @@ fn phase190_probe_hover_jitter_scmp009() {
             let near =
                 w.units().filter(|u| u.alive && dist_sq((u.pos.x, u.pos.y), at) < (10 * SCALE as i128).pow(2)).count();
             println!("  units within 10 m of {at:?}: {near}");
+            for u in w.units().filter(|u| u.alive && dist_sq((u.pos.x, u.pos.y), at) < (6 * SCALE as i128).pow(2)) {
+                println!(
+                    "    {} {} a{} at ({}, {}) r {} moving {} order {:?} formation {}",
+                    u.id,
+                    u.type_id,
+                    u.army,
+                    u.pos.x,
+                    u.pos.y,
+                    u.radius,
+                    u.moving,
+                    u.orders.front(),
+                    u.formation
+                );
+            }
         }
         let mut top: Vec<_> = jt.per_unit.iter().collect();
         top.sort_by_key(|(id, c)| (std::cmp::Reverse(c.0), **id));
