@@ -202,6 +202,7 @@ pub const ENV_VARS: &[EnvVar] = &[
         "snapshot hook: pad prompts (`hints`, `gamepad`, `osk`; match: `radial`, `orders`, `overlay`; `,shapes` for shape glyphs)",
     ),
     env("FARUST_PLAYTEST_OUT", Class::Test, "playtest reproduction test: keep the report in this directory"),
+    env("FARUST_ENH_AUDIT", Class::Test, "enhancement audit tests: append the Phase 198 table to this file"),
     env(
         "FARUST_PLAYTHROUGH_PROFILE",
         Class::Test,

@@ -804,6 +804,7 @@ pub const FA_KEYS: &[&str] = &[
     "NewBuildRate",
     "NewDamageMod",
     "NewDamageRadius",
+    "NewDamageRadiusMod",
     "NewHealth",
     "NewJammerRadius",
     "NewMaxRadius",
@@ -1013,7 +1014,7 @@ pub const ENHANCEMENT_FIELDS: &[Field] = &[
         "FA keys, translated to one permanent buff (`NewHealth` adds max health).",
     ),
     f(
-        "NewMaxRadius, NewRateOfFire, NewDamageRadius, ZephyrDamageMod / NewDamageMod / AdditionalDamage",
+        "NewMaxRadius, NewRateOfFire, NewDamageRadius / NewDamageRadiusMod, ZephyrDamageMod / NewDamageMod / AdditionalDamage",
         "numbers",
         "FA keys on the primary (first) weapon: new range, new shots per second, splash, added damage.",
     ),
