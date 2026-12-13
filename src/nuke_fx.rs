@@ -1336,7 +1336,16 @@ impl NukeSequence {
                 if n >= 1.0 {
                     // The carried emitters spawn where the carrier is; their particles do not take its
                     // velocity (world-space FA emitters).
-                    vfx.spawn_emitter_fa_metric(em, r.pos, [0.0; 3], x, r.scale, n as usize, None);
+                    vfx.spawn_emitter_fa_metric(
+                        em,
+                        r.pos,
+                        [0.0; 3],
+                        x,
+                        r.scale,
+                        n as usize,
+                        None,
+                        lib.sprite_edge(em.tex_layer),
+                    );
                 }
                 r.tick += 1;
             }
@@ -1439,6 +1448,21 @@ fn budget_cmd(args: &[String]) -> Result<(), String> {
         .map(std::path::PathBuf::from)
         .unwrap_or_else(crate::scd::default_game_dir);
     let lib = crate::effects::load_effect_library(&game_dir, &[]);
+    let missing: Vec<&str> = FA_EMITTERS.iter().copied().filter(|n| lib.nuke_emitter(n).is_none()).collect();
+    let untextured: Vec<String> = FA_EMITTERS
+        .iter()
+        .filter_map(|n| {
+            lib.nuke_emitter(n)
+                .filter(|e| !e.has_texture || e.tex_layer == 0)
+                .map(|e| format!("{n} ({})", e.bp.texture))
+        })
+        .collect();
+    println!(
+        "FA emitters: {} listed, {} not loaded {missing:?}, {} without a texture layer {untextured:?}",
+        FA_EMITTERS.len(),
+        missing.len(),
+        untextured.len()
+    );
     println!(
         "look      | one nuke peak | two nukes peak | evicted (two) | burst budget {}",
         crate::vfx::PoolBudgets::GPU.0[0]

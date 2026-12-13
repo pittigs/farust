@@ -1837,7 +1837,62 @@ pub struct EffectLibrary {
     pub nuke_fa: HashMap<String, CompiledEmitter>,
     /// Phase 207: FA ramps of the nuke controllers' `CreateLightParticle` calls, by bare name.
     pub nuke_ramps: HashMap<String, ColorRamp>,
+    /// Phase 207: per texture layer, how its edge looks ([`sprite_edge`]): the nuke emitters
+    /// pick a draw mode that keeps the quad's outline invisible, as FA's blend does.
+    pub sprite_edges: Vec<SpriteEdge>,
     pub texture_array: Option<VfxTextureArray>,
+}
+
+/// Phase 207: what a sprite's border holds (see [`sprite_edge`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SpriteEdge {
+    /// Clear alpha at the border and the shape in alpha (`ring_white_04`: white RGB, the ring
+    /// in alpha; `cloud_smoke_alpha_12`: white RGB, alpha ≤ 18 / 255). FA's additive blend
+    /// (`SrcAlpha, One`) masks by alpha.
+    AlphaShape,
+    /// Opaque black border (`bubble_02`, `ring_03`): the shape is in RGB.
+    BlackOpaque,
+    #[default]
+    Other,
+}
+
+/// Phase 207: classifies `img`'s border (mean over the outermost texels).
+pub fn sprite_edge(img: &RgbaImage) -> SpriteEdge {
+    let (w, h) = (img.width as usize, img.height as usize);
+    if w < 2 || h < 2 || img.pixels.len() < w * h * 4 {
+        return SpriteEdge::Other;
+    }
+    let px = |x: usize, y: usize| &img.pixels[(y * w + x) * 4..(y * w + x) * 4 + 4];
+    let (mut a, mut rgb, mut n) = (0u64, 0u64, 0u64);
+    let mut add = |p: &[u8]| {
+        a += u64::from(p[3]);
+        rgb += u64::from(p[0].max(p[1]).max(p[2]));
+        n += 1;
+    };
+    for x in 0..w {
+        add(px(x, 0));
+        add(px(x, h - 1));
+    }
+    for y in 0..h {
+        add(px(0, y));
+        add(px(w - 1, y));
+    }
+    let (a, rgb) = (a / n.max(1), rgb / n.max(1));
+    let max_a = img.pixels.as_chunks::<4>().0.iter().map(|p| p[3]).max().unwrap_or(0);
+    if a < 12 && (max_a >= 32 || (rgb > 32 && max_a > 0)) {
+        SpriteEdge::AlphaShape
+    } else if a > 200 && rgb < 12 {
+        SpriteEdge::BlackOpaque
+    } else {
+        SpriteEdge::Other
+    }
+}
+
+impl EffectLibrary {
+    /// Phase 207: see [`Self::sprite_edges`].
+    pub fn sprite_edge(&self, layer: u32) -> SpriteEdge {
+        self.sprite_edges.get(layer as usize).copied().unwrap_or_default()
+    }
 }
 
 impl EffectLibrary {
@@ -2549,6 +2604,7 @@ pub fn load_effect_library_with(game_dir: &Path, unit_ids: &[String], idle_paths
                 Some((r.to_string(), ColorRamp::from_rgba_image(img, 0.0)))
             })
             .collect(),
+        sprite_edges: layers.iter().map(sprite_edge).collect(),
         texture_array: Some(VfxTextureArray { width: VFX_TEX_SIZE, height: VFX_TEX_SIZE, layers }),
     }
 }
@@ -3283,12 +3339,14 @@ pub fn render_strip(lib: &EffectLibrary, kind: &StripKind, radius_m: f32) -> Str
         StripKind::AcuDeath(l) | StripKind::NukeImpact(l) if crate::nuke_fx::enabled() => {
             Some(crate::nuke_fx::NukeSequence::impact(spot, *l))
         }
-        StripKind::NukeIntercept(l) => Some(crate::nuke_fx::NukeSequence::intercept([0.0, 40.0, 0.0], *l)),
+        StripKind::NukeIntercept(l) => Some(crate::nuke_fx::NukeSequence::intercept([0.0, 14.0, 0.0], *l)),
         _ => None,
     };
     let (duration, extent) = match kind {
+        // The interceptor burst is a few metres wide: framed closer than the nuke.
+        StripKind::NukeIntercept(_) => (12.0, 60.0),
         _ if seq.is_some() => (12.0, 240.0),
-        StripKind::AcuDeath(_) | StripKind::NukeImpact(_) | StripKind::NukeIntercept(_) => (12.0, 110.0),
+        StripKind::AcuDeath(_) | StripKind::NukeImpact(_) => (12.0, 110.0),
         StripKind::Death if radius_m >= 6.0 => (7.0, 52.0),
         StripKind::Death => (4.0, 24.0),
         StripKind::Impact(_) => (3.0, 24.0),
@@ -3612,6 +3670,34 @@ pub fn cmd_effects(args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn phase207_sprite_edge_classes() {
+        let img = |f: &dyn Fn(u32, u32) -> [u8; 4]| {
+            let mut pixels = Vec::new();
+            for y in 0..16 {
+                for x in 0..16 {
+                    pixels.extend_from_slice(&f(x, y));
+                }
+            }
+            RgbaImage { width: 16, height: 16, pixels }
+        };
+        let ring = img(&|x, y| {
+            let d = ((x as f32 - 7.5).powi(2) + (y as f32 - 7.5).powi(2)).sqrt();
+            [255, 255, 255, if (4.0..6.0).contains(&d) { 240 } else { 0 }]
+        });
+        assert_eq!(sprite_edge(&ring), SpriteEdge::AlphaShape, "white RGB, ring in alpha");
+        let faint = img(&|x, y| [230, 230, 230, if (5..11).contains(&x) && (5..11).contains(&y) { 18 } else { 0 }]);
+        assert_eq!(sprite_edge(&faint), SpriteEdge::AlphaShape, "white RGB, faint alpha smoke");
+        let opaque = img(&|x, _| [x as u8 * 16, 0, 0, 255]);
+        assert_eq!(sprite_edge(&opaque), SpriteEdge::Other, "alpha-less art, bright edge");
+        let black = img(&|x, y| {
+            if (5..11).contains(&x) && (5..11).contains(&y) { [200, 200, 255, 255] } else { [0, 0, 0, 255] }
+        });
+        assert_eq!(sprite_edge(&black), SpriteEdge::BlackOpaque, "shape in RGB on opaque black");
+        let clear = img(&|x, _| [x as u8 * 16, 0, 0, 0]);
+        assert_eq!(sprite_edge(&clear), SpriteEdge::Other, "shape only in RGB, no alpha");
+    }
 
     const SAMPLE_EMITTER: &str = r#"
 EmitterBlueprint {

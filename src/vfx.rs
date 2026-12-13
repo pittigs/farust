@@ -1244,14 +1244,24 @@ impl VfxSystem {
         scale: f32,
         n: usize,
         tint: Option<[f32; 4]>,
+        edge: crate::effects::SpriteEdge,
     ) {
+        use crate::effects::SpriteEdge;
         self.class = FxClass::Burst;
         let bp = &em.bp;
         let s = scale.clamp(0.05, 20.0);
         let strips = bp.texture_strip_count.max(1);
         let frames = bp.texture_frame_count.max(1);
+        // Mode 10: additive masked by the texture's alpha (FA `SrcAlpha, One`), for sprites
+        // whose shape lives in alpha; mode 5 lifts by the brightest channel (alpha-less art).
+        // An alpha-blended sprite on an opaque black border would draw a black square: it
+        // draws additively (its black adds nothing).
         let mode = if em.has_texture {
-            if bp.blend_mode.is_additive() { 5.0 } else { 4.0 }
+            match (bp.blend_mode.is_additive(), edge) {
+                (true, SpriteEdge::AlphaShape) => 10.0,
+                (true, _) | (false, SpriteEdge::BlackOpaque) => 5.0,
+                (false, _) => 4.0,
+            }
         } else if bp.blend_mode.is_additive() {
             0.0
         } else {
