@@ -36,3 +36,4 @@ wave_grow = 1
 # `normal` base gained in that phase.
 react = 0
 tech_afford = 0
+team_share = 0  # Phase 195: frozen benchmark, no team sharing

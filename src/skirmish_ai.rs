@@ -29,6 +29,7 @@ mod fields;
 mod navy;
 mod salvage;
 mod strategic;
+mod team_share;
 pub use navy::sea_report;
 
 use crate::ai_build::{self, FactoryStep, Step, StepCounts};
@@ -436,6 +437,13 @@ pub struct Profile {
     /// expansion while mass is not stalled. Off in every built-in profile except the
     /// tuned `hard` (`data/ai/hard.profile`), so `normal` and the benchmarks are unchanged.
     pub stall_expand: bool,
+    /// Phase 195: share a sustained surplus with a stalling teammate
+    /// ([`team_share`](self::team_share): start at 90 % storage, stop below 50 % or on an own
+    /// stall, hysteresis and cooldown) — `team_share_pct` percent of gross income of that
+    /// resource while it helps. On in `normal` and the tuned `hard` (so `adaptive` and
+    /// Nemesis); off in `easy` and the frozen benchmarks. No effect without teammates.
+    pub team_share: bool,
+    pub team_share_pct: i64,
 }
 
 impl Profile {
@@ -513,6 +521,8 @@ impl Profile {
             react: true,
             tech_afford: true,
             stall_expand: false,
+            team_share: true,
+            team_share_pct: 25,
         };
         match d {
             Difficulty::Easy => Self {
@@ -546,6 +556,7 @@ impl Profile {
                 naval: false,
                 react: false,
                 tech_afford: false,
+                team_share: false,
                 ..normal
             },
             // Phase 79: hard is data — the self-play tuned profile checked in as
@@ -595,6 +606,8 @@ impl Profile {
                 // Phase 155: frozen benchmark — none of the reactive opponent play.
                 react: false,
                 tech_afford: false,
+                // Phase 195: nor team sharing.
+                team_share: false,
                 ..normal
             },
             Difficulty::Normal | Difficulty::Adaptive | Difficulty::Legacy => normal,
@@ -769,6 +782,8 @@ profile_knobs!(
     react,
     tech_afford,
     stall_expand,
+    team_share,
+    team_share_pct,
 );
 
 impl Profile {
@@ -1874,6 +1889,8 @@ struct Smart {
     fields: fields::FieldAi,
     /// Phase 155: decision counters for `farust ai-report` (write-only).
     behaviour: Behaviour,
+    /// Phase 195: team resource sharing decisions.
+    share: team_share::ShareBrain,
 }
 
 impl Smart {
@@ -1939,6 +1956,7 @@ impl Smart {
             strat: strategic::Strategic::default(),
             fields: fields::FieldAi::default(),
             behaviour: Behaviour::default(),
+            share: team_share::ShareBrain::default(),
         }
     }
 
@@ -2139,6 +2157,8 @@ impl Smart {
         }
         let mut out = Out { cmds: Vec::new(), budget: p.max_cmds };
 
+        // Phase 195: team shares first (rare, one command per change).
+        self.share.plan(w, self.army, &p, &mut out);
         self.plan_acu(&mut v, &bt, &mut out);
         self.plan_mutations(&v, &mut out);
         self.plan_salvage(&v, &mut out);
@@ -5823,7 +5843,9 @@ mod tests {
         assert!(Profile::parse_text("attack_ratio = lots").unwrap_err().contains("integer"));
         assert!(Profile::parse_text("attack_ratio 5").unwrap_err().contains("key = value"));
         assert!(Profile::parse_text("base = hard").is_err(), "the tuned profile cannot be its own base");
-        assert_eq!(Profile::KNOBS.len(), 72); // +2 in Phase 155 (react, tech_afford), +1 in Phase 183 (stall_expand)
+        // +2 in Phase 155 (react, tech_afford), +1 in Phase 183 (stall_expand), +2 in Phase 195
+        // (team_share, team_share_pct).
+        assert_eq!(Profile::KNOBS.len(), 74);
         assert_ne!(Profile::of(Difficulty::Easy).digest(), Profile::of(Difficulty::Normal).digest());
     }
 
@@ -5868,6 +5890,10 @@ mod tests {
             let p = Profile::of(d);
             assert!(!p.react && !p.tech_afford, "{d} must play exactly as under rules 26");
             assert!(!p.stall_expand, "{d}: Phase 183 stall_expand is the tuned hard's only");
+            assert!(!p.team_share, "{d}: Phase 195 team sharing is off in the benchmarks");
+        }
+        for d in [Difficulty::Normal, Difficulty::Hard, Difficulty::Nemesis, Difficulty::Adaptive] {
+            assert!(Profile::of(d).team_share && Profile::of(d).team_share_pct == 25, "{d} shares with teammates");
         }
         let normal = Profile::of(Difficulty::Normal);
         assert!(normal.react && normal.tech_afford && !normal.stall_expand, "normal plays the Phase 155 opponent");
