@@ -12697,6 +12697,16 @@ chain kill, gunship crash airborne 500 vs landed 0), all within tolerance.
 **Versions.** Rules 35, protocol 32, replay v11, save v3 (save header unchanged;
 the embedded replay carries the option). The rules-34 legacy entry names this
 branch's base commit and wants re-checking at merge like the other phases' numbers.
+Perf: no measurable change — interleaved A/B against the parent commit `f76e534`
+(6 alternating pairs, `taskset -c 0`, the tool's own `--compare`): sim_battle
+1.140 → 1.135 ms, render_crowd 1.285 → 1.285, content_factions 0.985 → 0.987,
+menu_shell 4.681 → 4.693 (all frame medians, within ±0.4 %; the baseline file was
+not re-measured, as instructed for this loaded machine). Files carrying the
+rules-version and wire-format changes, for the merge renumbering: `src/skirmish.rs`
+(`RULES_VERSION` 35, `GameOptions::eco_ranks`, rank state/hash), `src/legacy.rs`
+(rules-34 row), `tests/golden-hashes.txt` (`rules = 35`), `balance/` `base_rules`,
+`src/net.rs` (`PROTOCOL_VERSION` 32), `src/net_lobby.rs` (lobby-state byte + lobby
+default on), `src/replay.rs` (header v11), `src/savegame.rs` (`SAVE_VERSION` 3).
 
 **Not verified.** The Paragon/XAB1401 ring stacking was compared at blueprint-field
 level only (its effect-controller script was not re-read). Air-crash *timing* (FA
