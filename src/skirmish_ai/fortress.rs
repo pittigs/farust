@@ -1454,11 +1454,12 @@ impl Smart {
         let p = v.p;
         let attacked = f.last_hit > 0 && tick < f.last_hit + c.attack_window as u64;
         let crew: Vec<&Unit> = v.engineers.iter().copied().filter(|e| f.crew.contains(&e.id)).collect();
-        // Tech first: no new slot during a mass stall, or while a factory upgrade needs the mass.
         // Tech and economy first: at most `cap` new defences under construction at once —
-        // one per 15 mass/s, halved in a mass stall, one while a factory upgrade needs the
-        // mass (unless attacked). Rebuilds are not capped.
+        // one per 15 mass/s, halved in a mass stall, one while a T1 factory upgrade needs
+        // the mass, none while a factory goes to T3 (unless attacked). Rebuilds are not
+        // capped.
         let upgrading_fac = v.factories.iter().any(|x| upgrading(x));
+        let to_t3 = v.factories.iter().any(|x| x.tier >= 2 && upgrading(x));
         let tech_hold = !attacked && upgrading_fac && v.mass < 100 * U && v.inc_m_s() < 40;
         let mut cap = 1 + (v.inc_m_s() / 15).max(0) as usize;
         if v.mass_stall() {
@@ -1466,6 +1467,9 @@ impl Smart {
         }
         if tech_hold {
             cap = 1;
+        }
+        if to_t3 && !attacked {
+            cap = 0;
         }
         let mut pending = f.slots.iter().filter(|s| s.issued > 0 && s.unit.is_none() && !s.rebuild).count();
         let mut order: Vec<(u32, std::cmp::Reverse<i64>, usize)> = f
@@ -1741,11 +1745,14 @@ impl Smart {
         if have + queued >= want || !out.room() {
             return;
         }
+        // Never the factory the tech-up is about to upgrade (it must stay idle for it).
+        let teching = self.pick_factory_upgrade(v).map(|(id, _)| id);
         let fac = v
             .factories
             .iter()
             .filter(|x| {
                 x.role == Role::Factory
+                    && Some(x.id) != teching
                     && x.tier >= 2
                     && !upgrading(x)
                     && x.production.is_empty()
